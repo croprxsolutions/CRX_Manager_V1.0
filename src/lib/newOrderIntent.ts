@@ -150,13 +150,13 @@ const ID_CHARS = '0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ
 export const plainId = (id: string): string => Array.from(id, (c) => ID_CHARS.charAt(ID_CHARS.indexOf(c))).join('');
 
 /**
- * What a press would make, as the server sees it: the mode and the exact create arguments (already trimmed and
- * normalised by buildDirectArgs/buildRushArgs), without who pressed. Two forms with the same key are the same order
- * (#3766: a PO with a trailing space is not a new order, Sol r1 HIGH).
+ * What a press would make: the mode and the create arguments, without who pressed and without spaces around any text.
+ * Two forms with the same key are the same order (#3766: a trailing space in the PO, notes or order name is not a new
+ * order, Sol r1 and r2 HIGH). For comparing only; the request itself is sent as typed.
  */
 export function saleArgsKey(request: Pick<NewOrderRequest, 'mode' | 'args'>): string {
   const { p_performed_by: _performer, ...args } = request.args;
-  return JSON.stringify([request.mode, args]);
+  return JSON.stringify([request.mode, args], (_key, value: unknown) => (typeof value === 'string' ? value.trim() || undefined : value));
 }
 
 export function markDraftFinished(draftId: string, orderId: string, argsKey?: string): void {

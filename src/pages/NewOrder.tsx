@@ -1045,6 +1045,12 @@ export default function NewOrder() {
   };
   // Only on the rep's click: the changed form becomes its own sale (#3766). Another tab's saved draft is never written here.
   const makeChangesNewOrder = () => {
+    // The form may have been put back to what was sold since the banner opened: that is the same order (Sol r2 HIGH).
+    const sold = findFinishedSale(draftId);
+    if (sold?.argsKey === saleArgsKey(pressRequestShape())) {
+      setFinishedOrder({ orderId: sold.orderId, kept: false });
+      return;
+    }
     const nextDraftId = crypto.randomUUID();
     // This tab's own saved copy (under the sold id, or re-keyed by the selling tab with these same contents) moves to the
     // new sale, so it can never come back later as an unsent copy of these edits (review HIGH, 15 Dec).

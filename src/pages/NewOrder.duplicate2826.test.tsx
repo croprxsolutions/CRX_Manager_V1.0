@@ -573,6 +573,55 @@ describe('NewOrder: one sale per draft when the reply is lost (#2826)', () => {
     expect(screen.queryByRole('button', { name: 'Make these changes a new order' })).toBeNull();
   });
 
+  // Sol r2 HIGH: the same for Notes and Order Name, which the server keeps as typed.
+  it.each([
+    ['notes', `${ORIGINAL_NOTES} `, {}],
+    ['order name', ORIGINAL_NOTES, { orderName: 'Spring ' }],
+  ])('a stale tab that differs only by a trailing space in the %s is told the order exists', async (_field, notes, extra) => {
+    seedDraft(ORIGINAL_NOTES, { orderName: 'Spring' });
+    const first = await openFilledForm();
+    await waitFor(() => expect(savedDraft()?.draftId).toBeTruthy());
+    const soldId = String(savedDraft()?.draftId);
+    H.createReplies.push(savedReply('order-5'));
+    press();
+    await waitFor(() => expect(createCalls()).toHaveLength(1));
+    await waitFor(() => expect(findFinishedOrder(soldId)).toBe('order-5'));
+    first.unmount();
+    seedDraft(notes, { draftId: soldId, orderName: 'Spring', ...extra });
+    await openFilledForm();
+    press();
+    await waitFor(() => expect(H.toast.toast).toHaveBeenCalledWith('warning', 'This order was already created. Nothing was sent.'));
+    expect(createCalls()).toHaveLength(1);
+    expect(screen.queryByRole('button', { name: 'Make these changes a new order' })).toBeNull();
+  });
+
+  // Sol r2 HIGH: the banner is open, then the rep puts the form back to what was sold. Its button must not sell it twice.
+  it('putting the form back to what was sold turns "Make these changes a new order" into "already created"', async () => {
+    seedDraft();
+    const first = await openFilledForm();
+    await waitFor(() => expect(savedDraft()?.draftId).toBeTruthy());
+    const soldId = String(savedDraft()?.draftId);
+    H.createReplies.push(savedReply('order-5'));
+    press();
+    await waitFor(() => expect(createCalls()).toHaveLength(1));
+    await waitFor(() => expect(findFinishedOrder(soldId)).toBe('order-5'));
+    first.unmount();
+    seedDraft(EDITED_NOTES, { draftId: soldId });
+    await openFilledForm();
+    await waitFor(() => expect(notesField()).toHaveValue(EDITED_NOTES));
+    press();
+    const makeNew = await screen.findByRole('button', { name: 'Make these changes a new order' });
+    fireEvent.change(notesField(), { target: { value: ORIGINAL_NOTES } });
+    await waitFor(() => expect(notesField()).toHaveValue(ORIGINAL_NOTES));
+    fireEvent.click(makeNew);
+    expect(await screen.findByText('This order was already created.')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Make these changes a new order' })).toBeNull();
+    // Still the sold sale: another press sends nothing.
+    press();
+    await waitFor(() => expect(H.toast.toast).toHaveBeenCalledWith('warning', 'This order was already created. Nothing was sent.'));
+    expect(createCalls()).toHaveLength(1);
+  });
+
   // Sol r1 MED-4: a press waiting on another tab's lock is dropped if the form changed before it got the lock.
   it('a Create press queued behind another tab is dropped when the form changes before it runs', async () => {
     let release: () => void = () => {};

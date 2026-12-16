@@ -86,9 +86,8 @@ export default function CropProgramSectionsEditor({ sections, onChange, unitConv
     if (!item) return;
     // A different product never keeps the old rate number (#3537); clearing blanks rate and unit.
     const rate = product ? pickedProgramRate(item, product) : { rate: 0, rate_unit: '' };
-    // A note belongs to the product it was written for; a different product starts without it.
-    const notes = product?.id === item.product_id ? item.notes : '';
-    setItem(key, idx, { ...rate, notes, product_id: product?.id ?? '', product_name: product?.product_name ?? '' });
+    // The staff note stays: relinking a missing product to its replacement must not wipe it (Sol, 2026-12-16).
+    setItem(key, idx, { ...rate, product_id: product?.id ?? '', product_name: product?.product_name ?? '' });
   };
 
   const unitOptions = (current: string) => [

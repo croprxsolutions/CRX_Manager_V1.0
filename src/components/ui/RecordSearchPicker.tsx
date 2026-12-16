@@ -161,7 +161,8 @@ export default function RecordSearchPicker<T extends { id: string }>({
   const term = isOpen && !disabled && query !== selectedLabel ? query.trim() : '';
   useLayoutEffect(() => {
     // A browsing box searches on open (term is '' both open and closed); a closed one needs no list.
-    if (browseOnFocus && !isOpen) return;
+    // Closing forgets the last list, so a reopen never offers rows read before the close.
+    if (browseOnFocus && !isOpen) { setSearchedFor(''); return; }
     const t = setTimeout(() => runSearch(term, searchKey), 200);
     return () => {
       clearTimeout(t);

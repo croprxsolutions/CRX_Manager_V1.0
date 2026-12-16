@@ -239,9 +239,10 @@ export default function CropPrograms() {
       toast('error', 'Add at least one product');
       return;
     }
-    const unnamed = formItems.find((i) => i.product_id && !i.section_name);
-    if (unnamed) {
-      toast('error', `Name the section that holds ${unnamed.product_name}`);
+    // One unnamed pass still saves (older programs have one; a quote loads it as "Program pass"); two would merge.
+    const unnamed = formSections.filter((s) => !s.name.trim() && s.items.some((i) => i.product_id));
+    if (unnamed.length > 1) {
+      toast('error', 'Two sections have no name. Name them so they stay separate passes.');
       return;
     }
     const twice = duplicateSectionName(formSections);

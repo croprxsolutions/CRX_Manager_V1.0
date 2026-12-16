@@ -89,6 +89,11 @@ DECLARE
   j_batch uuid := gen_random_uuid();
   j_ok_admin uuid := gen_random_uuid();
   j_ok_office uuid := gen_random_uuid();
+  v_c3 uuid := gen_random_uuid();
+  v_c4 uuid := gen_random_uuid();
+  appl2 uuid := gen_random_uuid();
+  inv uuid := gen_random_uuid();
+  ret uuid := gen_random_uuid();
   c record;
 BEGIN
   SELECT id INTO v_admin FROM public.profiles WHERE role = 'admin' AND is_active ORDER BY created_at, id LIMIT 1;
@@ -96,12 +101,13 @@ BEGIN
   IF v_admin IS NULL OR v_rep IS NULL THEN RAISE EXCEPTION 'SMOKE_FAIL: an active admin and sales rep are required'; END IF;
   SET LOCAL session_replication_role = replica;
   INSERT INTO auth.users (id, email)
-    SELECT id, id::text || '@fixture.example.test' FROM unnest(ARRAY[office_id, appl]) id;
+    SELECT id, id::text || '@fixture.example.test' FROM unnest(ARRAY[office_id, appl, appl2]) id;
   INSERT INTO public.profiles (id, email, full_name, role, is_active, denied_pages)
     SELECT id, id::text || '@fixture.example.test', '[SMOKE] ' || id::text, role, true, '{}'::text[]
-    FROM (VALUES (office_id, 'office'), (appl, 'applicator')) p(id, role);
+    FROM (VALUES (office_id, 'office'), (appl, 'applicator'), (appl2, 'applicator')) p(id, role);
   INSERT INTO public.customers (id, farm_name, is_active) VALUES
-    (v_c, '[R8] Invented token farm ' || v_c, true), (v_c2, '[R8] Invented prepay farm ' || v_c2, true);
+    (v_c, '[R8] Invented token farm ' || v_c, true), (v_c2, '[R8] Invented prepay farm ' || v_c2, true),
+    (v_c3, '[R9] Invented returned-check farm ' || v_c3, true), (v_c4, '[R9] Invented re-deposit farm ' || v_c4, true);
   INSERT INTO public.customers (id, farm_name, account_number) VALUES (customer, '[R8] Invented start farm', customer::text);
   INSERT INTO public.quotes (id, quote_number, customer_id, created_by, salesman_id, status)
     VALUES (booking, booking::text, customer, v_admin, v_rep, 'sent');
@@ -207,25 +213,78 @@ BEGIN
   END IF;
   -- [/G2]
 
-  -- [H3] Billing activity: definer-only events refused for everyone signed in; screen events only for admin and Office.
+  -- [H2r] A returned check still makes a sales rep's warning appear (they cannot read returns); admin and Office
+  -- still skip it.
+  RESET ROLE;
+  PERFORM set_config('request.jwt.claim.sub', v_admin::text, true);
+  PERFORM set_config('request.jwt.claims', jsonb_build_object('sub', v_admin, 'role', 'authenticated')::text, true);
+  SET LOCAL ROLE authenticated;
+  v_result := public.allocate_payment(v_c3, 43000, 'check', NULL, 'R9-401', current_date, 'smoke', '[]'::jsonb, v_admin, gen_random_uuid()::text);
+  PERFORM public.record_returned_check((v_result->>'allocation_set_id')::uuid, current_date, 'NSF (smoke)', v_admin, gen_random_uuid()::text);
+  PERFORM set_config('request.jwt.claim.sub', v_rep::text, true);
+  PERFORM set_config('request.jwt.claims', jsonb_build_object('sub', v_rep, 'role', 'authenticated')::text, true);
+  BEGIN
+    PERFORM public.allocate_payment(v_c3, 43000, 'check', NULL, 'R9-401', current_date, 'smoke', '[]'::jsonb, v_rep, gen_random_uuid()::text);
+    RAISE EXCEPTION 'SMOKE_FAIL: a returned check gave a sales rep no warning (H2r)';
+  EXCEPTION WHEN SQLSTATE 'P0001' THEN
+    IF SQLERRM LIKE 'SMOKE_FAIL%' THEN RAISE; END IF;
+    IF SQLERRM NOT LIKE 'DUPLICATE_CHECK_RECEIPT:%' THEN RAISE; END IF;
+    GET STACKED DIAGNOSTICS v_text = PG_EXCEPTION_DETAIL;
+    IF v_text::jsonb->'redacted' IS DISTINCT FROM 'true'::jsonb THEN RAISE EXCEPTION 'SMOKE_FAIL: (H2r) rep warning not redacted: %', v_text; END IF;
+  END;
+  RESET ROLE;
+  -- [/H2r]
+
+  -- [G4] Admin re-records a returned check without a warning (returns are readable to admin).
+  PERFORM set_config('request.jwt.claim.sub', v_admin::text, true);
+  PERFORM set_config('request.jwt.claims', jsonb_build_object('sub', v_admin, 'role', 'authenticated')::text, true);
+  SET LOCAL ROLE authenticated;
+  v_result := public.allocate_payment(v_c4, 44000, 'check', NULL, 'R9-501', current_date, 'smoke', '[]'::jsonb, v_admin, gen_random_uuid()::text);
+  PERFORM public.record_returned_check((v_result->>'allocation_set_id')::uuid, current_date, 'NSF (smoke)', v_admin, gen_random_uuid()::text);
+  v_result := public.allocate_payment(v_c4, 44000, 'check', NULL, 'R9-501', current_date, 'smoke', '[]'::jsonb, v_admin, gen_random_uuid()::text);
+  RESET ROLE;
+  IF (v_result->>'success')::boolean IS NOT TRUE THEN RAISE EXCEPTION 'SMOKE_FAIL: admin could not re-record a returned check (G4)'; END IF;
+  -- [/G4]
+
+  -- [H3] Billing activity: a client billing entry needs the committed operation it reports, by this caller, in the RPC's
+  -- own role. Fixtures (as their RPCs leave them): a write-off and a credited return by the admin, a prepay-apply audit
+  -- row by the admin; G1's Prepay Credits check (admin) is on v_c2.
+  RESET ROLE;
+  SET LOCAL session_replication_role = replica;
+  INSERT INTO public.invoices (id, invoice_number, customer_id, invoice_type, status, invoice_date, due_date, total_amount_cents, created_by)
+    VALUES (inv, '[R9]-' || inv, v_c, 'chemical_sale', 'draft', current_date, current_date + 30, 10000, v_admin);
+  INSERT INTO public.write_offs (invoice_id, customer_id, amount_cents, reason, approved_by, created_by)
+    VALUES (inv, v_c, 100, '[R9] smoke', v_admin, v_admin);
+  INSERT INTO public.returns (id, return_number, customer_id, order_id, reason, requested_by, status, credited_by, credited_at)
+    VALUES (ret, '[R9]-' || ret, v_c, gen_random_uuid(), 'overstock', v_admin, 'credited', v_admin, now());
+  INSERT INTO public.financial_audit_log (operation_type, entity_type, entity_id, actor_user_id, total_impact_cents, description)
+    VALUES ('prepay_batch_applied', 'prepay', v_c, v_admin, 100, '[R9] smoke');
+  SET LOCAL session_replication_role = origin;
   FOR c IN SELECT * FROM (VALUES
-      (v_rep, 'payment_returned', 'money_reversal', false), (v_rep, 'prepay_refunded_outside', 'prepay_credit', false),
-      (v_admin, 'payment_returned', 'money_reversal', false), (v_admin, 'payment_allocated', 'allocation_set', false),
-      (office_id, 'prepay_refunded_outside', NULL, false), (v_rep, 'prepay_applied', 'customer', false),
-      (v_rep, 'commission_payment_posted', 'commission_payment', false), (v_rep, 'job_started', 'job', true),
-      (v_admin, 'apply_write_off', 'invoice', true), (v_admin, 'write_off_reversed', 'invoice', true),
-      (v_admin, 'return_credited', 'return', true), (v_admin, 'prepay_check_created', 'customer', true),
-      (v_admin, 'prepay_applied', 'customer', true), (v_admin, 'prepay_batch_applied', NULL, true),
-      (v_admin, 'commission_payment_created', 'commission_payment', true), (v_admin, 'commission_payment_posted', 'commission_payment', true),
-      (v_admin, 'commission_payment_voided', 'commission_payment', true), (v_admin, 'commission_payment_batch_created', NULL, true),
-      (office_id, 'prepay_check_created', 'customer', true)
-    ) t(uid, ev, ent, allowed) LOOP
+      (v_rep, 'payment_returned', 'money_reversal', NULL::uuid, false), (v_rep, 'prepay_refunded_outside', 'prepay_credit', NULL, false),
+      (v_admin, 'payment_returned', 'money_reversal', NULL, false), (v_admin, 'payment_allocated', 'allocation_set', NULL, false),
+      (office_id, 'prepay_refunded_outside', NULL, NULL, false), (v_rep, 'job_started', 'job', NULL, true),
+      -- no committed operation behind it, or someone else's, or not the RPC's role
+      (v_admin, 'apply_write_off', 'invoice', gen_random_uuid(), false), (office_id, 'apply_write_off', 'invoice', inv, false),
+      (v_rep, 'apply_write_off', 'invoice', inv, false), (v_admin, 'apply_write_off', 'invoice', NULL, false),
+      (office_id, 'return_credited', 'return', ret, false), (v_admin, 'return_credited', 'return', gen_random_uuid(), false),
+      (office_id, 'prepay_check_created', 'customer', v_c2, false), (v_admin, 'prepay_check_created', 'customer', v_c, false),
+      (office_id, 'prepay_applied', 'customer', v_c, false), (v_admin, 'prepay_applied', 'customer', v_c2, false),
+      -- now written only by their RPCs (or off until M16 / disabled)
+      (v_admin, 'write_off_reversed', 'invoice', inv, false), (v_admin, 'commission_payment_voided', 'commission_payment', gen_random_uuid(), false),
+      (v_admin, 'commission_payment_created', 'commission_payment', gen_random_uuid(), false),
+      (v_admin, 'commission_payment_posted', 'commission_payment', gen_random_uuid(), false),
+      (v_admin, 'commission_payment_batch_created', NULL, NULL, false), (v_admin, 'prepay_batch_applied', NULL, NULL, false),
+      -- [G5] bound to the caller's own committed operation
+      (v_admin, 'apply_write_off', 'invoice', inv, true), (v_admin, 'return_credited', 'return', ret, true),
+      (v_admin, 'prepay_check_created', 'customer', v_c2, true), (v_admin, 'prepay_applied', 'customer', v_c, true)
+    ) t(uid, ev, ent, ent_id, allowed) LOOP
     PERFORM set_config('request.jwt.claim.sub', c.uid::text, true);
     PERFORM set_config('request.jwt.claims', jsonb_build_object('sub', c.uid, 'role', 'authenticated')::text, true);
     SET LOCAL ROLE authenticated;
     BEGIN
-      INSERT INTO public.activity_feed (event_type, description, performed_by, related_entity_type, customer_id)
-      VALUES (c.ev, '[R8] client entry', c.uid, c.ent, v_c);
+      INSERT INTO public.activity_feed (event_type, description, performed_by, related_entity_type, related_entity_id, customer_id)
+      VALUES (c.ev, '[R8] client entry', c.uid, c.ent, c.ent_id, v_c);
       v_ev := 'inserted';
     EXCEPTION WHEN insufficient_privilege THEN
       v_ev := 'refused';
@@ -235,31 +294,57 @@ BEGIN
       RAISE EXCEPTION 'SMOKE_FAIL: % (%) can no longer log % (H3)', c.uid, (SELECT role FROM public.profiles WHERE id = c.uid), c.ev;
     END IF;
     IF NOT c.allowed AND v_ev <> 'refused' THEN
-      RAISE EXCEPTION 'SMOKE_FAIL: a % inserted a forged % activity entry (H3)', (SELECT role FROM public.profiles WHERE id = c.uid), c.ev;
+      RAISE EXCEPTION 'SMOKE_FAIL: a % inserted an unbound % activity entry (H3)', (SELECT role FROM public.profiles WHERE id = c.uid), c.ev;
     END IF;
   END LOOP;
   -- [/H3]
 
-  -- [H4] Start: one refusal for a missing job (Office, applicator) and for Office on a batch job.
+  -- [H4] Job ids: a caller who cannot read jobs gets one refusal for a missing job and for a job hidden from them, on
+  -- Start, Complete and offline staging; an admin still gets the batch messages.
   FOR c IN SELECT * FROM (VALUES
-      ('office missing', office_id, gen_random_uuid(), 'Not authorized to start this job'),
-      ('applicator missing', appl, gen_random_uuid(), 'Not authorized to start this job'),
-      ('office batch', office_id, j_batch, 'Not authorized to start this job'),
-      ('admin batch', v_admin, j_batch, 'BATCH_JOB_START_FORBIDDEN:%')
-    ) t(label, uid, job, want) LOOP
+      ('start office missing', 'start', office_id, gen_random_uuid(), 'Not authorized to start this job'),
+      ('start applicator missing', 'start', appl, gen_random_uuid(), 'Not authorized to start this job'),
+      ('start office batch', 'start', office_id, j_batch, 'Not authorized to start this job'),
+      ('start other applicator batch', 'start', appl2, j_batch, 'Not authorized to start this job'),
+      ('start admin batch', 'start', v_admin, j_batch, 'BATCH_JOB_START_FORBIDDEN:%'),
+      ('complete office missing', 'complete', office_id, gen_random_uuid(), 'Not authorized to complete this job'),
+      ('complete applicator missing', 'complete', appl, gen_random_uuid(), 'Not authorized to complete this job'),
+      ('complete office batch', 'complete', office_id, j_batch, 'Not authorized to complete this job'),
+      ('complete other applicator batch', 'complete', appl2, j_batch, 'Not authorized to complete this job'),
+      ('complete other applicator at_completion', 'complete', appl2, j_ok_admin, 'Not authorized to complete this job'),
+      ('complete admin batch', 'complete', v_admin, j_batch, 'BATCH_JOB_COMPLETION_FORBIDDEN:%'),
+      ('stage office missing', 'stage', office_id, gen_random_uuid(), 'NOT_AUTHORIZED'),
+      ('stage applicator missing', 'stage', appl2, gen_random_uuid(), 'NOT_AUTHORIZED'),
+      ('stage office batch', 'stage', office_id, j_batch, 'NOT_AUTHORIZED'),
+      ('stage other applicator job', 'stage', appl2, j_ok_admin, 'NOT_AUTHORIZED'),
+      ('stage admin missing', 'stage', v_admin, gen_random_uuid(), 'TARGET_NOT_FOUND')
+    ) t(label, fn, uid, job, want) LOOP
     PERFORM set_config('request.jwt.claim.sub', c.uid::text, true);
     PERFORM set_config('request.jwt.claims', jsonb_build_object('sub', c.uid, 'role', 'authenticated')::text, true);
     SET LOCAL ROLE authenticated;
-    BEGIN
-      v_result := public.start_job(c.job, c.uid, gen_random_uuid()::text);
-      RAISE EXCEPTION 'SMOKE_FAIL: % started (H4): %', c.label, v_result;
-    EXCEPTION WHEN raise_exception THEN
-      IF SQLERRM LIKE 'SMOKE_FAIL%' THEN RAISE; END IF;
-      IF SQLERRM NOT LIKE c.want THEN
-        RAISE EXCEPTION 'SMOKE_FAIL: Start told % something else (H4): %', c.label, SQLERRM;
+    IF c.fn = 'stage' THEN
+      v_result := public.stage_offline_action(gen_random_uuid(), 'complete_job', c.job, 1, now(), '{}'::jsonb,
+                                              gen_random_uuid()::text, now());
+      RESET ROLE;
+      IF v_result->>'failure_code' IS DISTINCT FROM c.want THEN
+        RAISE EXCEPTION 'SMOKE_FAIL: offline staging told % something else (H4): %', c.label, v_result->>'failure_code';
       END IF;
-    END;
-    RESET ROLE;
+    ELSE
+      BEGIN
+        IF c.fn = 'start' THEN
+          v_result := public.start_job(c.job, c.uid, gen_random_uuid()::text);
+        ELSE
+          v_result := public.complete_job(c.job, '{}'::jsonb, c.uid, gen_random_uuid()::text);
+        END IF;
+        RAISE EXCEPTION 'SMOKE_FAIL: % went through (H4): %', c.label, v_result;
+      EXCEPTION WHEN raise_exception THEN
+        IF SQLERRM LIKE 'SMOKE_FAIL%' THEN RAISE; END IF;
+        IF SQLERRM NOT LIKE c.want THEN
+          RAISE EXCEPTION 'SMOKE_FAIL: % told something else (H4): %', c.label, SQLERRM;
+        END IF;
+      END;
+      RESET ROLE;
+    END IF;
   END LOOP;
   -- [/H4]
 

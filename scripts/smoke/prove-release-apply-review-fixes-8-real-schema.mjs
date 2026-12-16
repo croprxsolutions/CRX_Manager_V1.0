@@ -1,13 +1,16 @@
 #!/usr/bin/env node
 /**
- * Real-schema proof for 20270429140000_release_apply_review_fixes_8.sql (release v0.5.0 apply review 8: H1-H4).
+ * Real-schema proof for 20270429140000_release_apply_review_fixes_8.sql (release v0.5.0 apply review rounds 8 and 9).
  *
  * Builds the checked-in production baseline plus every post-baseline migration BEFORE the candidate in a
  * network-disabled PostgreSQL container (scripts/smoke/undo-paths/harness.mjs), then:
  *   BEFORE: smoke-release-apply-review-8.sql fails on each finding in turn (H1 a REPEATABLE READ transaction saves a
- *           payment; H2 two identical warnings carry the same token; H3 a sales rep inserts a forged payment_returned
- *           entry; H4 Start tells Office "Job not found"), while G1 (READ COMMITTED payment and Prepay Credits check),
- *           G2 (Record Anyway with a fresh token) and G3 (admin and Office start at-completion jobs) pass;
+ *           payment; H2 two identical warnings carry the same token; H2r a returned check gives a sales rep no warning;
+ *           H3 a sales rep inserts a forged payment_returned entry, an admin an unbound apply_write_off; H4 Start tells
+ *           Office "Job not found", Complete tells an applicator "Job not found" and an unassigned applicator
+ *           BATCH_JOB_COMPLETION_FORBIDDEN, offline staging tells Office TARGET_NOT_FOUND), while G1 (READ COMMITTED
+ *           payment and Prepay Credits check), G2 (Record Anyway with a fresh token), G3 (admin and Office start
+ *           at-completion jobs) and G4 (admin re-records a returned check) pass;
  *   APPLY:  refused outside one transaction (nothing changed) and when a catalog check fails; applied as one message, a
  *           second apply refused;
  *   AFTER:  the smoke passes (SERIALIZABLE refused too, a stale token refused, admin/Office still log the screens'
@@ -37,10 +40,18 @@ const SIGS = {
   start: 'public._start_job_replay_impl_20261015(uuid,uuid,text)',
   hidden: 'public._activity_row_hidden_from_caller(text,text)',
   billing: 'public._activity_is_billing(text,text)',
+  bound: 'public._activity_billing_insert_bound(text,text,uuid)',
+  completeBody: 'public._complete_job_replay_impl_20261015(uuid,jsonb,uuid,text)',
+  complete: 'public.complete_job(uuid,jsonb,uuid,text)',
+  stage: 'public.stage_offline_action(uuid,text,uuid,integer,timestamp with time zone,jsonb,text,timestamp with time zone)',
 };
-const OLD = { dup: '8b8bdbb533516a29701f842f92737a4e', start: 'ed05015351598b428fc58cea215c53c1', hidden: '819dbf02732897fc8799a023b254c8fe', billing: 'none' };
-const NEW = { dup: '45d6f5a27638827b0f548ca665e230e2', start: '7e5ee84cbf002a3c828a41199aba94be', hidden: 'de72a6298da182991934d9ecbd76c385', billing: '4c7b750c10d9ff67a4576986af48578d' };
-const PARTS = ['H1', 'G1', 'H2', 'G2', 'H3', 'H4', 'G3'];
+const OLD = { dup: '8b8bdbb533516a29701f842f92737a4e', start: 'ed05015351598b428fc58cea215c53c1', hidden: '819dbf02732897fc8799a023b254c8fe',
+  billing: 'none', bound: 'none', completeBody: '86353f999898888cd0bfcc172302f6b7', complete: '841a0b5fc92f5c9245fd3d16fcbca7a8',
+  stage: '47e95e851c97a91acef3a3e1196bd2f1' };
+const NEW = { dup: '5511787e648636f7f18157c78382b09b', start: '7e5ee84cbf002a3c828a41199aba94be', hidden: 'de72a6298da182991934d9ecbd76c385',
+  billing: '4c7b750c10d9ff67a4576986af48578d', bound: 'f1bd72dc4410fa735798c5e3c722c038', completeBody: 'fb7b86ff9a054a8d53a0bd592fe4f862',
+  complete: '756e24efda6ebe0a942f915b4186e13c', stage: '2923140ac0e6f0fe5ca51d1c4d3073ed' };
+const PARTS = ['H1', 'G1', 'H2', 'G2', 'H2r', 'G4', 'H3', 'H4', 'G3'];
 
 const md5 = (sig) => scalar(`SELECT COALESCE((SELECT md5(replace(prosrc, chr(13), '')) FROM pg_proc WHERE oid = to_regprocedure('${sig}')), 'none');`);
 const state = () => Object.fromEntries(Object.entries(SIGS).map(([k, sig]) => [k, md5(sig)]));
@@ -60,10 +71,17 @@ try {
   // ---- BEFORE
   assert.match(runSmoke(SMOKE), H1_RED);
   assert.match(runSmoke(only('G1', 'H2')), /SMOKE_FAIL: two identical warnings carry the same Record Anyway token \(H2\): admin/);
-  assert.match(runSmoke(only('H3')), /SMOKE_FAIL: a sales_rep inserted a forged payment_returned activity entry \(H3\)/);
-  assert.match(runSmoke(only('H4')), /SMOKE_FAIL: Start told office missing something else \(H4\): Job not found/);
-  assert.match(runSmoke(only('G1', 'G2', 'G3')), /SMOKE_PASS_ROLLBACK/, 'G1-G3 legitimate paths work before the fix');
-  console.log('[rar8] BEFORE smoke: H1 a REPEATABLE READ transaction saves a payment; H2 two identical duplicate warnings carry the same token; H3 a sales rep inserts a forged payment_returned entry; H4 Start tells Office "Job not found"; G1 READ COMMITTED payment and Prepay Credits check, G2 Record Anyway with a fresh token and G3 admin/Office Start work');
+  assert.match(runSmoke(only('H2r')), /SMOKE_FAIL: a returned check gave a sales rep no warning \(H2r\)/);
+  assert.match(runSmoke(only('G1', 'H3')), /SMOKE_FAIL: a sales_rep inserted an unbound payment_returned activity entry \(H3\)/);
+  assert.match(runSmoke(only('G1', 'H3').replace(/\(v_rep, 'payment_returned'[\s\S]*?-- no committed operation behind it, or someone else's, or not the RPC's role\n/, '')),
+    /SMOKE_FAIL: a admin inserted an unbound apply_write_off activity entry \(H3\)/);
+  assert.match(runSmoke(only('H4')), /SMOKE_FAIL: start office missing told something else \(H4\): Job not found/);
+  const h4 = (label) => only('H4').replace(/\('start office missing'[\s\S]*?\) t\(label/, (m) => m.split('\n').filter((l) => !/^\s*\('/.test(l) || l.includes(`'${label}'`)).join('\n').replace(/,(\s*\) t\(label)$/, '$1'));
+  assert.match(runSmoke(h4('complete applicator missing')), /SMOKE_FAIL: complete applicator missing told something else \(H4\): Job not found/);
+  assert.match(runSmoke(h4('complete other applicator batch')), /SMOKE_FAIL: complete other applicator batch told something else \(H4\): BATCH_JOB_COMPLETION_FORBIDDEN/);
+  assert.match(runSmoke(h4('stage office missing')), /SMOKE_FAIL: offline staging told stage office missing something else \(H4\): TARGET_NOT_FOUND/);
+  assert.match(runSmoke(only('G1', 'G2', 'G3', 'G4')), /SMOKE_PASS_ROLLBACK/, 'G1-G4 legitimate paths work before the fix');
+  console.log('[rar8] BEFORE smoke: H1 a REPEATABLE READ transaction saves a payment; H2 two identical duplicate warnings carry the same token; H2r a returned check gives a sales rep no warning; H3 a sales rep inserts a forged payment_returned entry and an admin an apply_write_off with no write-off behind it; H4 Start tells Office "Job not found", Complete tells an applicator "Job not found" and an unassigned applicator BATCH_JOB_COMPLETION_FORBIDDEN, offline staging tells Office TARGET_NOT_FOUND; G1 READ COMMITTED payment and Prepay Credits check, G2 Record Anyway with a fresh token, G3 admin/Office Start and G4 admin re-recording a returned check work');
 
   // ---- APPLY
   const auto = psql(readFileSync(FILE, 'utf8'), { allowFailure: true });
@@ -74,9 +92,14 @@ try {
       SET search_path = public, pg_temp AS $$ SELECT public._check_duplicate_receipt_20261213(NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL) $$;`,
       /RELEASE_APPLY_REVIEW_8_PREFLIGHT: duplicate lookup callers are not the three reviewed: .*r8_caller/],
     ['a second feed insert policy', 'CREATE POLICY r8_extra ON public.activity_feed FOR INSERT TO authenticated WITH CHECK (true);',
-      /RELEASE_APPLY_REVIEW_8_PREFLIGHT: activity_feed insert policy or row security is not the one reviewed/],
+      /RELEASE_APPLY_REVIEW_8_PREFLIGHT: activity_feed insert policy, row security or bound tables are not the ones reviewed/],
     ['FORCE ROW LEVEL SECURITY on the feed', 'ALTER TABLE public.activity_feed FORCE ROW LEVEL SECURITY;',
-      /RELEASE_APPLY_REVIEW_8_PREFLIGHT: activity_feed insert policy or row security is not the one reviewed/],
+      /RELEASE_APPLY_REVIEW_8_PREFLIGHT: activity_feed insert policy, row security or bound tables are not the ones reviewed/],
+    ['a drifted offline staging body', "ALTER FUNCTION public.stage_offline_action(uuid,text,uuid,integer,timestamptz,jsonb,text,timestamptz) SET search_path = public;",
+      /RELEASE_APPLY_REVIEW_8_PREFLIGHT: body, owner, search_path or grants wrong for: public.stage_offline_action/],
+    ['a second caller of the private Complete body', `CREATE FUNCTION public.r8_complete() RETURNS jsonb LANGUAGE sql SECURITY DEFINER
+      SET search_path = public, pg_temp AS $$ SELECT public._complete_job_replay_impl_20261015(NULL, NULL, NULL, NULL) $$;`,
+      /RELEASE_APPLY_REVIEW_8_PREFLIGHT: unexpected callers of the private Start or Complete body: .*r8_complete/],
     ['Office can read jobs', 'CREATE POLICY r8_office ON public.jobs FOR SELECT TO authenticated USING (public.is_office());',
       /RELEASE_APPLY_REVIEW_8_PREFLIGHT: jobs read policy is not the one reviewed/],
     ['a drifted Start body', `CREATE OR REPLACE FUNCTION public._start_job_replay_impl_20261015(p_job_id uuid, p_performed_by uuid, p_idempotency_key text DEFAULT NULL::text)
@@ -93,18 +116,18 @@ try {
   const again = applyAsOneMessage(FILE, { allowFailure: true });
   assert.notEqual(again.status, 0);
   assert.match(`${again.stdout}${again.stderr}`, /RELEASE_APPLY_REVIEW_8_PREFLIGHT: already applied/);
-  console.log('[rar8] APPLY: refused in autocommit, with a fourth duplicate-lookup caller, a second feed insert policy, FORCE ROW LEVEL SECURITY on the feed, an Office jobs read policy and a drifted Start body; applied as one message, a second apply refused (already applied)');
+  console.log('[rar8] APPLY: refused in autocommit, with a fourth duplicate-lookup caller, a second feed insert policy, FORCE ROW LEVEL SECURITY on the feed, a drifted offline staging body, a second caller of the private Complete body, an Office jobs read policy and a drifted Start body; applied as one message, a second apply refused (already applied)');
 
   // ---- AFTER
   assert.match(runSmoke(SMOKE), /SMOKE_PASS_ROLLBACK: release apply review 8/);
-  console.log('[rar8] AFTER smoke passes: H1 REPEATABLE READ and SERIALIZABLE payment and Prepay Credits check refused RECEIPT_NEEDS_READ_COMMITTED, nothing saved; H2 identical warnings (admin and redacted rep) carry different tokens, a stale token is refused; H3 forged definer-only billing entries refused for rep, admin and Office, screen billing events refused for a rep and still logged by admin and Office, a rep still logs an ordinary entry; H4 Office and an applicator get "Not authorized to start this job" for a missing job, Office for a batch job, admin still BATCH_JOB_START_FORBIDDEN; G1-G3 pass');
+  console.log('[rar8] AFTER smoke passes: H1 REPEATABLE READ and SERIALIZABLE payment and Prepay Credits check refused RECEIPT_NEEDS_READ_COMMITTED, nothing saved; H2 identical warnings (admin and redacted rep) carry different tokens, a stale token is refused; H2r a returned check still warns a sales rep (redacted) while G4 admin re-records it; H3 every client billing entry without its own committed operation (wrong target, someone else\'s, wrong role, no id, RPC-written or off events) is refused, the four bound events still log for the admin who did them, a rep still logs an ordinary entry; H4 Start, Complete and offline staging give Office and applicators one refusal for missing, hidden and batch jobs, admin keeps BATCH_JOB_*_FORBIDDEN and TARGET_NOT_FOUND; G1-G4 pass');
   for (const [name, pre] of [['smoke-release-apply-review-7.sql', ''], ['smoke-release-apply-review-5.sql', ''],
     ['smoke-release-apply-review-4.sql', ''], ['smoke-release-apply-review-3.sql', ''], ['smoke-release-apply-review-2.sql', ''],
     ['smoke-check-receipt-scope.sql', ''], ['smoke-payment-method-required.sql', ''], ['smoke-office-start-job-batch-path.sql', ''],
-    ['smoke-field-job-authority.sql', "SET crx.smoke_seller_draft = 'on';\n"]]) {
+    ['smoke-offline-action-receipts.sql', ''], ['smoke-field-job-authority.sql', "SET crx.smoke_seller_draft = 'on';\n"]]) {
     assert.match(runSmoke(smokeText(name), pre), /SMOKE_PASS_ROLLBACK/, name);
   }
-  console.log('[rar8] AFTER: release-apply-review-7, -5, -4, -3, -2, check-receipt-scope, payment-method-required, office-start-job-batch-path and field-job-authority (Start, Complete) still pass');
+  console.log('[rar8] AFTER: release-apply-review-7, -5, -4, -3, -2, check-receipt-scope, payment-method-required, office-start-job-batch-path, offline-action-receipts and field-job-authority (Start, Complete) still pass');
 
   // ---- ROLLBACK
   const reversed = psql(`BEGIN;\n${REVERSE}\nCOMMIT;`, { allowFailure: true });
@@ -119,7 +142,7 @@ try {
   const reverseAgain = psql(`BEGIN;\n${REVERSE}\nCOMMIT;`, { allowFailure: true });
   assert.notEqual(reverseAgain.status, 0);
   assert.match(reverseAgain.stderr, /RELEASE_APPLY_REVIEW_8_REVERSE_PREFLIGHT/);
-  console.log('[rar8] ROLLBACK: earlier bodies (md5) and activity_insert restored, classifier dropped, ledger row removed, H1 is back; the reverse refuses autocommit and a second run');
+  console.log('[rar8] ROLLBACK: earlier bodies (md5) and activity_insert restored, both helpers dropped, ledger row removed, H1 is back; the reverse refuses autocommit and a second run');
   console.log('RELEASE_APPLY_REVIEW_FIXES_8_PROOF_PASS');
 } finally {
   if (applied) {

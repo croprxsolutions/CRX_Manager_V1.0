@@ -24,7 +24,7 @@ import { hasReviewReceipt, receiptDirFor } from "../.claude/hooks/review-receipt
 
 const REPO = "croprxsolutions/CRX_Manager_V1.0";
 const THREADS_QUERY = `query($n:Int!,$after:String){repository(owner:"croprxsolutions",name:"CRX_Manager_V1.0"){pullRequest(number:$n){
-reviewThreads(first:100,after:$after){pageInfo{hasNextPage endCursor} nodes{isResolved isOutdated comments(first:1){nodes{author{login} path}}}}}}}`;
+reviewThreads(first:100,after:$after){pageInfo{hasNextPage endCursor} nodes{isResolved isOutdated comments(first:1){nodes{author{login __typename} path url}}}}}}}`;
 
 // The App leaves either a codex-review-state comment naming the head or a formal review on it.
 export function codexReviewedHead(view) {
@@ -172,6 +172,57 @@ export function badCheckLinks(rollup = [], runs = {}) {
   return links.size ? `  bad check links:${[...links].join("")}` : null;
 }
 
+// gh pr view strips [bot] and can omit actor type. Use GitHub's typed authors for attribution.
+// Never infer a clean review from silence, a request marker or an empty thread list.
+export function geminiLine(n, view, threadsNode, files) {
+  if (view.baseRefName !== "staging") return null;
+  const head = view.headRefOid;
+  const bot = (item) => item?.author?.login === "gemini-code-assist" && item.author.__typename === "Bot";
+  const comments = view.comments || [];
+  const reviews = (view.reviews || []).filter(bot);
+  const current = reviews.filter((r) => r.state === "COMMENTED" && r.commit?.oid === head);
+  const open = (threadsNode?.nodes || []).filter((t) => !t.isResolved && !t.isOutdated)
+    .map((t) => t.comments?.nodes?.[0]).filter(bot);
+  const marker = `/gemini review\n<!-- crx-gemini-request pr=${n} sha=${head} -->`;
+  const request = comments.find((c) => c.author?.login === "github-actions" && c.author.__typename === "Bot"
+    && c.body?.replaceAll("\r\n", "\n").trim() === marker);
+  const messages = comments.filter(bot);
+  const links = [...new Set([...open, ...current, ...messages, ...reviews, request].map((x) => x?.url).filter(Boolean))];
+  const notes = [];
+  if (open.length) notes.push(`${open.length} open thread(s) - investigate before merge`);
+  if (messages.length || reviews.length) notes.push("inspect summaries and comments for findings before merge");
+  if (view.incomplete) notes.push("incomplete - inspect full history");
+  if (files?.some((f) => [f.filename, f.previous_filename].some((p) => p?.startsWith(".github/workflows/")))) notes.push("review workflow files separately");
+  let status = "unavailable or no request seen";
+  if (view.incomplete) status = "coverage unverified";
+  else if (current.length && view.mergedAt && current.every((r) => Date.parse(r.submittedAt) >= Date.parse(view.mergedAt))) status = "late review after merge";
+  else if (current.length) status = "review on current commit - verify outcome";
+  else if (request) status = "requested - response unconfirmed";
+  else if (reviews.some((r) => r.state === "COMMENTED" && r.commit?.oid && r.commit.oid !== head)) status = "outdated review";
+  else if (open.length || messages.length || reviews.length) status = "feedback without verified current review";
+  else if (view.isDraft || view.state !== "OPEN" || view.headRefName === "main") status = "outside automatic requests";
+  return [`  Gemini advisory (${head.slice(0, 12)}): ${status}`, ...notes, ...links].join(" | ");
+}
+
+// gh pr view omits actor types. A failed advisory lookup cannot fail existing checks.
+export function geminiReport(n, view, threads, files, read) {
+  if (view.baseRefName !== "staging") return null;
+  const data = { ...view, comments: [], reviews: [] };
+  try {
+    const query = `query($n:Int!){repository(owner:"croprxsolutions",name:"CRX_Manager_V1.0"){pullRequest(number:$n){
+      headRefOid mergedAt comments(last:100){pageInfo{hasPreviousPage} nodes{author{login __typename} url body}}
+      reviews(last:100){pageInfo{hasPreviousPage} nodes{author{login __typename} url state submittedAt commit{oid}}}
+    }}}`;
+    const pr = JSON.parse(read(["api", "graphql", "-F", `n=${n}`, "-f", `query=${query}`])).data.repository.pullRequest;
+    if (!Array.isArray(pr.comments.nodes) || !Array.isArray(pr.reviews.nodes)) throw new Error("missing history");
+    data.incomplete = pr.headRefOid !== view.headRefOid || pr.comments.pageInfo.hasPreviousPage !== false || pr.reviews.pageInfo.hasPreviousPage !== false;
+    data.comments = pr.comments.nodes;
+    data.reviews = pr.reviews.nodes;
+    data.mergedAt = pr.mergedAt;
+  } catch { data.incomplete = true; }
+  return geminiLine(n, data, threads, files);
+}
+
 export function formatBlock(n, view, threadsNode, sol, teammates, runs = {}) {
   const { total, pending, bad, cancelledPassed } = checkCounts(view.statusCheckRollup, runs);
   const threads = openThreads(threadsNode);
@@ -317,7 +368,7 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
       // A feature PR's money migration needs the release's apply reviewers CLEAN first (ship.md Step 5a). A warning, not a gate.
       const preStaging = view.baseRefName === "staging"
         ? (files ? preStagingLine(files, dirs) : "  pre-staging apply review: UNREADABLE (PR file list) - NOT READY: check by hand (ship.md Step 5a)") : null;
-      console.log([formatBlock(n, view, threads, sol, teammates, headRuns(view, gh)), lane, solProofLine(sol, proof), preStaging, opus].filter(Boolean).join("\n") + "\n");
+      console.log([formatBlock(n, view, threads, sol, teammates, headRuns(view, gh)), geminiReport(n, view, threads, files, gh), lane, solProofLine(sol, proof), preStaging, opus].filter(Boolean).join("\n") + "\n");
     } catch (error) {
       failed = true;
       console.log(`#${n} UNREADABLE: ${String(error.message).split(/\r?\n/)[0]}\n`);

@@ -4,9 +4,9 @@
 **Owner:** Mason (pilot owner).
 
 The settings file controls what happens when a pull request opens. A later
-edit could turn automatic reviews back on. Add a regression check for the
-four disabled open-event options and disabled persistent memory with the
-staging requester. Confirm the settings on both base branches before enabling
+edit could turn automatic reviews back on. The PR readiness self-test now
+checks the four disabled open-event options and disabled persistent memory.
+Confirm the settings on both base branches before enabling
 the service. The default branch requires a human release.
 
 Test one ready staging PR first. Verify the request works, the review refers

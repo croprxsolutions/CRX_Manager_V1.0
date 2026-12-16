@@ -10,6 +10,13 @@ conversions, partial deliveries, duplicate submissions, retries and returns.
 Distinguish physical stock from the amount still booked. Check credits
 against the actual billing rules.
 
+Look for one concrete way the changed behavior can fail across steps.
+Try replaying a return, cancelling a delivery after a partial shipment,
+syncing an old offline edit, or applying a rebate a second time. For a
+migration, compare existing records with ones created after the change.
+Follow the quantities and cents through each step and check whether the
+user sees the same result that was saved. Only report supported findings.
+
 For a business error, identify the changed line, the expected and actual
 results, and a regression test using invented data. For access or security
 concerns, describe only the affected area and the intended protection.

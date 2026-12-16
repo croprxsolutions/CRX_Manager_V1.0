@@ -164,6 +164,8 @@ Check `git status --short --branch`, then commit on the branch. The pre-commit l
 
 ## Step 8 — Land
 
+**Gemini on staging (Mason, 2026-12-16).** Before merging, read the Gemini line in PR readiness and inspect the original bot reviews, conversation comments and inline threads on GitHub. Investigate every reported issue against the current code, including earlier feedback that might still apply. Record the finding link and test or concrete evidence for the fix or refutation in Proof on our PRs. Group fixes on the same PR and repeat the normal checks. Leave unresolved findings for investigation before merging. Respect Taha's comment-only rule. A missing, late or unavailable review never delays a merge. Silence proves nothing. See the [pilot procedure](../../docs/manual/AI_TOOLING_GUIDE.md#gemini-pilot).
+
 Present branch, commit, evidence, migration state and the exact production action, then:
 
 - **Autonomous landing** (moved from `AGENTS.md`). Claude or Codex merges into `staging` (Mason, 2026-12-10) when a clean Sol proof covers the PR (or it is off-list), no review asks for changes, every required check is green and any owner hold clears. A hotfix's or release's NON-destructive migration (rewrites and access changes too; Mason, 2026-11-11) is applied pre-merge by Claude, after Taha's fresh `Ready to merge: <sha>`, via the migration-apply-guard proof gate: both reviewer proofs and a content-bound Sol proof, each under 24 hours, with the ledger, pending set and PR state re-checked live at apply time. The merge and apply gates enforce it. Codex never touches production: its guard refuses any base but the app repository's `staging`, every live apply (dry runs too) and every deploy, so Codex hands applies to Claude.

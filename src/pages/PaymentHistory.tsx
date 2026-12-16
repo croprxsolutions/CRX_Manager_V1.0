@@ -158,15 +158,19 @@ function shownExpandedId(expandedId: string | null, shown: ReadonlyArray<{ id: s
   return expandedId && shown.some((p) => p.id === expandedId) ? expandedId : null;
 }
 
+// History can remount mid-void when staff switch A/R tabs. Only share completion, never payment details.
+const pendingVoids = new Map<string, Promise<void>>();
+
 export default function PaymentHistory() {
   const { profile } = useAuth();
   const { toast } = useToast();
-  const voidPaymentIdem = useIdempotencyKey('void_payment', profile?.id || '');
+  const operator = profile?.id || '';
+  const voidPaymentIdem = useIdempotencyKey('void_payment', operator);
 
   const [payments, setPayments] = useState<AllocationSet[]>([]);
   // X3/X7: what Month-End counts (payments, Prepay Credits checks, returned checks), for admin and Office alike.
   const [received, setReceived] = useState<ReceivedRow[]>([]);
-  const [loading, setLoading] = useState(true);
+  const [reading, setReading] = useState(true);
   // The last list read failed: no rows or totals, so it never reads as "No payments yet".
   const [loadFailed, setLoadFailed] = useState(false);
 
@@ -182,6 +186,8 @@ export default function PaymentHistory() {
   const [voidPayment, setVoidPayment] = useState<AllocationSet | null>(null);
   const [voidReason, setVoidReason] = useState('');
   const [savingVoid, setSavingVoid] = useState(false);
+  const dismissVoid = useRef<HTMLButtonElement>(null);
+  const loading = reading || savingVoid;
 
   // The payment being marked returned (M9).
   const [returnPayment, setReturnPayment] = useState<AllocationSet | null>(null);
@@ -199,7 +205,14 @@ export default function PaymentHistory() {
   const fetchSeq = useRef(0);
   const fetchPayments = useCallback(async () => {
     const seq = ++fetchSeq.current;
-    setLoading(true);
+    setReading(true);
+    const pending = pendingVoids.get(operator);
+    setSavingVoid(!!pending);
+    if (pending) {
+      await pending;
+      if (seq !== fetchSeq.current) return;
+      setSavingVoid(false);
+    }
     const { data, rows: receivedRows, failed } = await readPaymentHistory();
     if (seq !== fetchSeq.current) return;
 
@@ -219,7 +232,7 @@ export default function PaymentHistory() {
       setLoadingAllocs(false);
       // And any open void confirmation: it shows a payment from the list that failed to load.
       setVoidPayment(null);
-      setLoading(false);
+      setReading(false);
       return;
     }
     const mapped: AllocationSet[] = data.map((row: Record<string, unknown>) => ({
@@ -231,8 +244,8 @@ export default function PaymentHistory() {
     setLoadFailed(false);
     setPayments(mapped);
     setReceived(receivedRows);
-    setLoading(false);
-  }, [toast]);
+    setReading(false);
+  }, [operator, toast]);
 
   useEffect(() => {
     fetchPayments();
@@ -298,12 +311,14 @@ export default function PaymentHistory() {
   };
 
   const handleVoid = async () => {
+    if (pendingVoids.has(operator)) return;
     if (!voidPayment || !voidReason.trim()) {
       toast('error', 'A reason is required to void a payment');
       return;
     }
 
-    await runCriticalAction({
+    dismissVoid.current?.focus();
+    const pending = runCriticalAction({
       action: async () => {
         const { data, error } = await supabase.rpc('void_payment', {
           p_allocation_set_id: voidPayment.id,
@@ -331,6 +346,12 @@ export default function PaymentHistory() {
         fetchPayments();
       },
     });
+    pendingVoids.set(operator, pending);
+    try {
+      await pending;
+    } finally {
+      pendingVoids.delete(operator);
+    }
   };
 
   // A range that hides the opened payment closes it through the openId effect below.
@@ -476,6 +497,10 @@ export default function PaymentHistory() {
         </div>
       </div>
 
+      {savingVoid && !voidPayment && (
+        <p role="status">Waiting for the void to finish. You can leave this screen.</p>
+      )}
+
       {/* Date filter: totals a day's deposit or a month's payments. */}
       <PaymentDateFilter
         customerBox={(
@@ -522,7 +547,7 @@ export default function PaymentHistory() {
           />
 
           {/* Expanded allocations for selected payment */}
-          {openId && (
+          {!loading && openId && (
             <div className="mt-4 border-t border-gray-100 pt-4">
               <h3 className="text-sm font-semibold text-nav-dark mb-3">Invoice Allocations</h3>
               {loadingAllocs ? (
@@ -590,13 +615,17 @@ export default function PaymentHistory() {
             </div>
             <Input
               label="Reason *"
+              readOnly={savingVoid}
               value={voidReason}
               onChange={(e) => setVoidReason(e.target.value)}
               placeholder="Why is this payment being voided?"
               required
             />
-            <div className="flex justify-end gap-3 pt-2">
-              <Button variant="ghost" onClick={() => setVoidPayment(null)}>Cancel</Button>
+            {savingVoid && <p role="status">Voiding payment. Closing does not cancel it.</p>}
+            <div className="flex flex-wrap justify-end gap-3 pt-2">
+              <Button ref={dismissVoid} variant="ghost" onClick={() => setVoidPayment(null)}>
+                {savingVoid ? 'Close dialog' : 'Cancel'}
+              </Button>
               <Button
                 onClick={handleVoid}
                 loading={savingVoid}

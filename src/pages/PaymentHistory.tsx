@@ -184,9 +184,7 @@ export default function PaymentHistory() {
 
   // Void modal
   const [voidPayment, setVoidPayment] = useState<AllocationSet | null>(null);
-  const [voidReason, setVoidReason] = useState('');
   const [savingVoid, setSavingVoid] = useState(false);
-  const dismissVoid = useRef<HTMLButtonElement>(null);
   const loading = reading || savingVoid;
 
   // The payment being marked returned (M9).
@@ -305,19 +303,18 @@ export default function PaymentHistory() {
   // Void payment
   const openVoid = (payment: AllocationSet) => {
     setVoidPayment(payment);
-    setVoidReason('');
     // The key is kept across opens: the server binds it to this payment and reason, so another
     // payment is refused rather than replayed, and an unresolved void retried unchanged replays.
   };
 
-  const handleVoid = async () => {
+  const handleVoid = async (voidReason: string) => {
     if (pendingVoids.has(operator)) return;
     if (!voidPayment || !voidReason.trim()) {
       toast('error', 'A reason is required to void a payment');
       return;
     }
 
-    dismissVoid.current?.focus();
+    closeExpanded();
     const pending = runCriticalAction({
       action: async () => {
         const { data, error } = await supabase.rpc('void_payment', {
@@ -547,7 +544,7 @@ export default function PaymentHistory() {
           />
 
           {/* Expanded allocations for selected payment */}
-          {!loading && openId && (
+          {openId && (
             <div className="mt-4 border-t border-gray-100 pt-4">
               <h3 className="text-sm font-semibold text-nav-dark mb-3">Invoice Allocations</h3>
               {loadingAllocs ? (
@@ -587,57 +584,77 @@ export default function PaymentHistory() {
 
       <ReturnCheckDialog payment={returnPayment} onClose={() => setReturnPayment(null)} onRecorded={() => { void fetchPayments(); }} />
 
-      {/* Void Payment Modal */}
-      <Modal open={!!voidPayment} onClose={() => setVoidPayment(null)} title="Void Payment">
-        {voidPayment && (
-          <div className="space-y-4">
-            <p className="text-sm text-secondary">
-              Voiding will reverse all invoice allocations and mark this payment as inactive.
-              This action cannot be undone — to correct the payment, void it and re-enter.
-            </p>
-            <div className="bg-red-50 p-3 rounded-lg text-sm space-y-1">
-              <div className="flex justify-between">
-                <span className="text-secondary">Customer</span>
-                <span className="font-medium">{voidPayment.farm_name}</span>
-              </div>
-              <div className="flex justify-between">
-                <span className="text-secondary">Check/Ref</span>
-                <span className="font-medium">{voidPayment.check_number || voidPayment.reference_number || '—'}</span>
-              </div>
-              <div className="flex justify-between">
-                <span className="text-secondary">Total Payment</span>
-                <span className="font-medium text-red-600">{fmt(voidPayment.total_payment_cents || 0)}</span>
-              </div>
-              <div className="flex justify-between">
-                <span className="text-secondary">Allocated</span>
-                <span>{fmt(voidPayment.total_allocated_cents || 0)}</span>
-              </div>
-            </div>
-            <Input
-              label="Reason *"
-              readOnly={savingVoid}
-              value={voidReason}
-              onChange={(e) => setVoidReason(e.target.value)}
-              placeholder="Why is this payment being voided?"
-              required
-            />
-            {savingVoid && <p role="status">Voiding payment. Closing does not cancel it.</p>}
-            <div className="flex flex-wrap justify-end gap-3 pt-2">
-              <Button ref={dismissVoid} variant="ghost" onClick={() => setVoidPayment(null)}>
-                {savingVoid ? 'Close dialog' : 'Cancel'}
-              </Button>
-              <Button
-                onClick={handleVoid}
-                loading={savingVoid}
-                icon={<XCircle className="w-4 h-4" />}
-                className="bg-red-600 hover:bg-red-700 text-white"
-              >
-                Void Payment
-              </Button>
-            </div>
-          </div>
-        )}
-      </Modal>
+      {voidPayment && (
+        <VoidPaymentDialog
+          voidPayment={voidPayment}
+          savingVoid={savingVoid}
+          onClose={() => setVoidPayment(null)}
+          onSubmit={handleVoid}
+        />
+      )}
     </div>
+  );
+}
+
+function VoidPaymentDialog({ voidPayment, savingVoid, onClose, onSubmit }: {
+  voidPayment: AllocationSet;
+  savingVoid: boolean;
+  onClose: () => void;
+  onSubmit: (reason: string) => void;
+}) {
+  const [voidReason, setVoidReason] = useState('');
+  const dismissVoid = useRef<HTMLButtonElement>(null);
+  return (
+    <Modal open onClose={onClose} title="Void Payment">
+      <div className="space-y-4">
+        <p className="text-sm text-secondary">
+          Voiding will reverse all invoice allocations and mark this payment as inactive.
+          This action cannot be undone — to correct the payment, void it and re-enter.
+        </p>
+        <div className="bg-red-50 p-3 rounded-lg text-sm space-y-1">
+          <div className="flex justify-between">
+            <span className="text-secondary">Customer</span>
+            <span className="font-medium">{voidPayment.farm_name}</span>
+          </div>
+          <div className="flex justify-between">
+            <span className="text-secondary">Check/Ref</span>
+            <span className="font-medium">{voidPayment.check_number || voidPayment.reference_number || '—'}</span>
+          </div>
+          <div className="flex justify-between">
+            <span className="text-secondary">Total Payment</span>
+            <span className="font-medium text-red-600">{fmt(voidPayment.total_payment_cents || 0)}</span>
+          </div>
+          <div className="flex justify-between">
+            <span className="text-secondary">Allocated</span>
+            <span>{fmt(voidPayment.total_allocated_cents || 0)}</span>
+          </div>
+        </div>
+        <Input
+          label="Reason *"
+          readOnly={savingVoid}
+          value={voidReason}
+          onChange={(e) => setVoidReason(e.target.value)}
+          placeholder="Why is this payment being voided?"
+          required
+        />
+        {savingVoid && <p role="status">Voiding payment. Closing does not cancel it.</p>}
+        <div className="flex flex-wrap justify-end gap-3 pt-2">
+          <Button ref={dismissVoid} variant="ghost" onClick={onClose}>
+            {savingVoid ? 'Close dialog' : 'Cancel'}
+          </Button>
+          <Button
+            onClick={() => {
+              if (voidReason.trim()) dismissVoid.current?.focus();
+              onSubmit(voidReason);
+            }}
+            loading={savingVoid}
+            icon={<XCircle className="w-4 h-4" />}
+            className="bg-red-600 hover:bg-red-700 text-white"
+          >
+            Void Payment
+          </Button>
+        </div>
+      </div>
+    </Modal>
   );
 }

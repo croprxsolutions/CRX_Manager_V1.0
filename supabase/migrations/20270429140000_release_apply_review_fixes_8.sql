@@ -1,6 +1,6 @@
 -- Written 2026-12-16. Apply status is tracked in docs/reference/migrations.d/.
--- Release v0.5.0 combined live-apply review, rounds 8 and 9 (rls-security-reviewer). Round 8 found four HIGHs, round 9
--- three more in the same classes; this one file closes each class across the release.
+-- Release v0.5.0 combined live-apply review, rounds 8 to 10 (rls-security-reviewer). Round 8 found four HIGHs, rounds 9
+-- and 10 more in the same classes; this one file closes each class across the release.
 --   Receipts, isolation (r8 H1): allocate_payment and the Prepay Credits check writers take the customer's receipt lock
 --       and then run the duplicate lookup, but a REPEATABLE READ or SERIALIZABLE transaction keeps the snapshot it took
 --       before waiting for that lock. The lookup every receipt writer calls after the lock
@@ -14,16 +14,22 @@
 --       read. Swept: the other receipt and duplicate paths (Prepay Credits create and edit, returned check, outside
 --       refund) are admin or admin/Office only; allocate_payment's Record Anyway match list goes only to the admin-only
 --       audit log, and its activity text for others is the round-5 generic text.
---   Billing activity (r8 H3, r9 H1): one classifier, _activity_is_billing(event_type, related_entity_type), holds round
---       7's billing rule; _activity_row_hidden_from_caller uses it, and activity_insert refuses every client billing row
---       unless _activity_billing_insert_bound finds the committed operation it reports: done by this caller, within the
---       last 10 minutes, on the row named by related_entity_id, and the caller still holds that RPC's own role:
---         apply_write_off (invoice; a write-off this admin created on it), return_credited (return; credited by this
---         admin), prepay_check_created (customer; a Prepay Credits check audit row by this admin or Office user),
---         prepay_applied (customer; a prepay-apply audit row by this admin).
---       Every other billing event is written only by definer functions: write_off_reversed and
+--   Billing activity (r8 H3, r9 H1, r10 H1-H2): one classifier, _activity_is_billing(event_type, related_entity_type),
+--       holds round 7's billing rule; _activity_row_hidden_from_caller uses it, and activity_insert refuses every client
+--       billing row. The database writes the four billing entries the screens used to write, inside the operation, from
+--       its committed record (one trigger function, _activity_feed_from_billing_record, owner postgres):
+--         apply_write_off: a write_offs row of kind 'write_off' (early-pay discounts write none);
+--         return_credited: a return whose status becomes 'credited';
+--         prepay_check_created: the Prepay Credits check audit row (one per check, not per bucket);
+--         prepay_applied: each prepay_applications row (single-invoice apply; batch apply calls it per invoice).
+--       Same event type, description, related entity and actor as the screens wrote. The screens' own logActivity
+--       calls for them are now refused, and logActivity swallows that (it returns false). write_off_reversed and
 --       commission_payment_voided are already logged by their own RPCs; commission payment create, post and batch are
---       off until M16; batch prepay apply is disabled. The definer writers run as the table owner and are unaffected.
+--       off until M16; customer-wide prepay apply is disabled. The definer writers run as the table owner.
+--       The records the feed is built from cannot be inserted by a signed-in user: INSERT on write_offs is revoked from
+--       anon and authenticated (only the admin policy of 20260727145843 allowed it, and no screen uses it), and the
+--       pre- and postflight refuse any other role with INSERT on write_offs, prepay_applications, financial_audit_log or
+--       returns (service_role, the server key, is allowed).
 --   Job ids (r8 H4, r9 H3): a caller who cannot read jobs (jobs_select: admin and sales reps) never learns whether a
 --       job id exists or takes stock in batches. Swept every SECURITY DEFINER function in the release that takes a job
 --       id: Start (missing job: the common refusal for everyone; Office's batch refusal too), Complete (the wrapper's
@@ -49,7 +55,7 @@ BEGIN
     RAISE EXCEPTION 'RELEASE_APPLY_REVIEW_8_PREFLIGHT: run as one transaction';
   END IF;
   IF to_regprocedure('public._activity_is_billing(text,text)') IS NOT NULL
-     OR to_regprocedure('public._activity_billing_insert_bound(text,text,uuid)') IS NOT NULL THEN
+     OR to_regprocedure('public._activity_feed_from_billing_record()') IS NOT NULL THEN
     RAISE EXCEPTION 'RELEASE_APPLY_REVIEW_8_PREFLIGHT: already applied';
   END IF;
   -- The six bodies replaced, plus the Start wrapper left as it is.
@@ -80,7 +86,7 @@ BEGIN
   END IF;
   -- Billing activity: activity_insert is the feed's only insert policy and is as 20270427170000 left it; the feed is
   -- owned by postgres without FORCE ROW LEVEL SECURITY, so the definer writers (owner postgres) are not bound by it; the
-  -- columns the bindings read exist.
+  -- columns the feed triggers read exist, and write-offs have exactly the two reviewed kinds.
   IF (SELECT count(*) FROM pg_policy WHERE polrelid = 'public.activity_feed'::regclass AND polcmd IN ('a', '*')) <> 1
      OR NOT EXISTS (SELECT 1 FROM pg_policy
         WHERE polrelid = 'public.activity_feed'::regclass AND polname = 'activity_insert' AND polcmd = 'a' AND polpermissive
@@ -90,10 +96,29 @@ BEGIN
      OR NOT EXISTS (SELECT 1 FROM pg_class WHERE oid = 'public.activity_feed'::regclass AND relrowsecurity AND NOT relforcerowsecurity
                      AND pg_get_userbyid(relowner) = 'postgres')
      OR (SELECT count(*) FROM information_schema.columns WHERE table_schema = 'public'
-          AND (table_name, column_name) IN (('write_offs', 'invoice_id'), ('write_offs', 'created_by'), ('write_offs', 'created_at'),
-                                            ('returns', 'status'), ('returns', 'credited_by'), ('returns', 'credited_at'),
-                                            ('financial_audit_log', 'actor_user_id'), ('financial_audit_log', 'created_at'))) <> 8 THEN
-    RAISE EXCEPTION 'RELEASE_APPLY_REVIEW_8_PREFLIGHT: activity_feed insert policy, row security or bound tables are not the ones reviewed';
+          AND (table_name, column_name) IN (('write_offs', 'kind'), ('write_offs', 'created_by'), ('write_offs', 'reason'),
+                                            ('returns', 'return_number'), ('returns', 'credited_by'), ('returns', 'customer_id'),
+                                            ('financial_audit_log', 'actor_user_id'), ('financial_audit_log', 'new_values'),
+                                            ('prepay_applications', 'applied_by'), ('prepay_credits', 'customer_id'))) <> 10
+     OR NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid = 'public.write_offs'::regclass AND contype = 'c'
+                     AND pg_get_constraintdef(oid) = 'CHECK ((kind = ANY (ARRAY[''write_off''::text, ''early_pay_discount''::text])))')
+     OR EXISTS (SELECT 1 FROM pg_trigger WHERE NOT tgisinternal AND tgname = 'zz_activity_feed_from_billing_record') THEN
+    RAISE EXCEPTION 'RELEASE_APPLY_REVIEW_8_PREFLIGHT: activity_feed insert policy, row security or billing records are not the ones reviewed';
+  END IF;
+  -- The feed's billing entries are built from these records, so no signed-in user may insert them. Same reviewed role
+  -- set as 20270429130000 (authenticator, pg_write_all_data, postgres, supabase_*), plus service_role (the server key);
+  -- authenticated's INSERT on write_offs (20260727145843, admins only) is the one grant revoked below.
+  SELECT string_agg(r.rolname || ':' || t.tab, ',' ORDER BY r.rolname, t.tab) INTO v_bad
+    FROM pg_roles r
+    CROSS JOIN (VALUES ('public.write_offs'), ('public.prepay_applications'), ('public.financial_audit_log'), ('public.returns')) t(tab)
+   WHERE NOT r.rolsuper
+     AND r.rolname NOT IN ('authenticator', 'pg_write_all_data', 'postgres', 'service_role')
+     AND r.rolname NOT LIKE 'supabase\_%'
+     AND NOT pg_has_role(r.oid, (SELECT relowner FROM pg_class WHERE oid = t.tab::regclass), 'MEMBER')
+     AND NOT (r.rolname = 'authenticated' AND t.tab = 'public.write_offs')
+     AND EXISTS (SELECT 1 FROM pg_roles i WHERE pg_has_role(r.oid, i.oid, 'MEMBER') AND has_any_column_privilege(i.oid, t.tab, 'INSERT'));
+  IF v_bad IS NOT NULL THEN
+    RAISE EXCEPTION 'RELEASE_APPLY_REVIEW_8_PREFLIGHT: these roles can insert billing records directly: %', v_bad;
   END IF;
   -- Job ids: Billing Office and field roles have no read on jobs (jobs_select: admin and sales reps only), and only the
   -- reviewed wrappers call the private Start and Complete bodies.
@@ -325,42 +350,6 @@ $function$;
 REVOKE ALL ON FUNCTION public._activity_is_billing(text, text) FROM PUBLIC, anon;
 GRANT EXECUTE ON FUNCTION public._activity_is_billing(text, text) TO authenticated, service_role;
 
--- Billing activity. The only billing rows a signed-in user may insert: each bound to the committed operation it reports.
--- idempotency-body-check: exempt -- policy check, not a callable RPC.
--- ponytail: binding is "this caller did this operation on this row in the last 10 minutes"; a second entry for the same
--- operation inside that window is not refused. Upgrade path: the RPCs write their own entries and the four are dropped.
-CREATE OR REPLACE FUNCTION public._activity_billing_insert_bound(p_event_type text, p_related_entity_type text, p_related_entity_id uuid)
- RETURNS boolean
- LANGUAGE sql
- STABLE
- SECURITY DEFINER
- SET search_path TO 'public', 'pg_temp'
-AS $function$
-  -- v0.5.0 apply review 9 (H1): the screen logs these after their own RPC; the RPC's role and its committed row must match.
-  SELECT p_related_entity_id IS NOT NULL AND COALESCE(CASE p_event_type
-    WHEN 'apply_write_off' THEN p_related_entity_type = 'invoice' AND public.is_admin()
-      AND EXISTS (SELECT 1 FROM public.write_offs w
-                   WHERE w.invoice_id = p_related_entity_id AND w.created_by = (SELECT auth.uid())
-                     AND w.created_at > now() - interval '10 minutes')
-    WHEN 'return_credited' THEN p_related_entity_type = 'return' AND public.is_admin()
-      AND EXISTS (SELECT 1 FROM public.returns r
-                   WHERE r.id = p_related_entity_id AND r.status = 'credited' AND r.credited_by = (SELECT auth.uid())
-                     AND r.credited_at > now() - interval '10 minutes')
-    WHEN 'prepay_check_created' THEN p_related_entity_type = 'customer' AND (public.is_admin() OR public.is_office())
-      AND EXISTS (SELECT 1 FROM public.financial_audit_log a
-                   WHERE a.operation_type = 'prepay_credit_created' AND a.entity_type = 'prepay_credit'
-                     AND a.entity_id = p_related_entity_id AND a.actor_user_id = (SELECT auth.uid())
-                     AND a.created_at > now() - interval '10 minutes')
-    WHEN 'prepay_applied' THEN p_related_entity_type = 'customer' AND public.is_admin()
-      AND EXISTS (SELECT 1 FROM public.financial_audit_log a
-                   WHERE a.operation_type = 'prepay_batch_applied' AND a.entity_type = 'prepay'
-                     AND a.entity_id = p_related_entity_id AND a.actor_user_id = (SELECT auth.uid())
-                     AND a.created_at > now() - interval '10 minutes')
-  END, false);
-$function$;
-REVOKE ALL ON FUNCTION public._activity_billing_insert_bound(text, text, uuid) FROM PUBLIC, anon;
-GRANT EXECUTE ON FUNCTION public._activity_billing_insert_bound(text, text, uuid) TO authenticated, service_role;
-
 -- Billing activity. Body from 20270429130000; the billing test now calls the shared classifier, the rest is unchanged.
 -- idempotency-body-check: exempt -- read filter, not a callable RPC.
 CREATE OR REPLACE FUNCTION public._activity_row_hidden_from_caller(p_event_type text, p_related_entity_type text)
@@ -384,12 +373,73 @@ $function$;
 REVOKE ALL ON FUNCTION public._activity_row_hidden_from_caller(text, text) FROM PUBLIC, anon;
 GRANT EXECUTE ON FUNCTION public._activity_row_hidden_from_caller(text, text) TO authenticated, service_role;
 
--- Billing activity. A signed-in user may insert a billing entry only when it is bound to the operation it reports.
+-- Billing activity. A signed-in user cannot insert any billing entry; the database writes them.
 ALTER POLICY activity_insert ON public.activity_feed
   WITH CHECK (performed_by = (SELECT auth.uid()) AND event_type NOT LIKE 'auth\_password\_reset%'
               AND event_type <> 'duplicate_check_recorded_anyway'
-              AND (NOT public._activity_is_billing(event_type, related_entity_type)
-                   OR public._activity_billing_insert_bound(event_type, related_entity_type, related_entity_id)));
+              AND NOT public._activity_is_billing(event_type, related_entity_type));
+
+-- Billing activity. The four entries the screens wrote, now written by the database from the committed record, with
+-- the screens' event type, description, related entity and actor. No actor (a server job) writes no entry, so the
+-- operation itself never fails on the feed.
+-- idempotency-body-check: exempt -- trigger, not a callable RPC.
+CREATE OR REPLACE FUNCTION public._activity_feed_from_billing_record()
+ RETURNS trigger
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO 'public', 'pg_temp'
+AS $function$
+DECLARE
+  v_event text;
+  v_description text;
+  v_entity_type text;
+  v_entity_id uuid;
+  v_customer uuid;
+  v_actor uuid;
+BEGIN
+  -- v0.5.0 apply review 10 (H1, H2): clients cannot write billing entries, so the operation's own record writes them.
+  IF TG_TABLE_NAME = 'write_offs' THEN
+    SELECT 'apply_write_off', 'Write-off of $' || to_char(NEW.amount_cents / 100.0, 'FM999,999,999,990.00') || ' applied to invoice '
+             || i.invoice_number || '. Reason: ' || btrim(NEW.reason), 'invoice', NEW.invoice_id, NULL::uuid, NEW.created_by
+      INTO v_event, v_description, v_entity_type, v_entity_id, v_customer, v_actor
+      FROM public.invoices i WHERE i.id = NEW.invoice_id;
+  ELSIF TG_TABLE_NAME = 'returns' THEN
+    SELECT 'return_credited', 'Credit issued for return ' || NEW.return_number, 'return', NEW.id, NULL::uuid,
+           COALESCE(NEW.credited_by, auth.uid())
+      INTO v_event, v_description, v_entity_type, v_entity_id, v_customer, v_actor;
+  ELSIF TG_TABLE_NAME = 'financial_audit_log' THEN
+    SELECT 'prepay_check_created', 'Prepay check #' || (NEW.new_values ->> 'reference_number') || ' ($'
+             || to_char((NEW.new_values ->> 'total_cents')::numeric / 100.0, 'FM999,999,999,990.00') || ') split into '
+             || (NEW.new_values ->> 'split_count') || ' bucket(s)', 'customer', NEW.entity_id, NEW.entity_id, NEW.actor_user_id
+      INTO v_event, v_description, v_entity_type, v_entity_id, v_customer, v_actor;
+  ELSIF TG_TABLE_NAME = 'prepay_applications' THEN
+    SELECT 'prepay_applied', 'Applied $' || to_char(NEW.applied_amount_cents / 100.0, 'FM999,999,999,990.00')
+             || ' prepay to 1 invoice(s) for ' || c.farm_name, 'customer', c.id, c.id, COALESCE(NEW.applied_by, auth.uid())
+      INTO v_event, v_description, v_entity_type, v_entity_id, v_customer, v_actor
+      FROM public.prepay_credits pc JOIN public.customers c ON c.id = pc.customer_id WHERE pc.id = NEW.prepay_credit_id;
+  END IF;
+  IF v_event IS NOT NULL AND v_actor IS NOT NULL THEN
+    INSERT INTO public.activity_feed (event_type, description, performed_by, related_entity_type, related_entity_id, customer_id)
+    VALUES (v_event, v_description, v_actor, v_entity_type, v_entity_id, v_customer);
+  END IF;
+  RETURN NULL;
+END;
+$function$;
+REVOKE ALL ON FUNCTION public._activity_feed_from_billing_record() FROM PUBLIC, anon, authenticated, service_role;
+
+CREATE TRIGGER zz_activity_feed_from_billing_record AFTER INSERT ON public.write_offs
+  FOR EACH ROW WHEN (NEW.kind = 'write_off') EXECUTE FUNCTION public._activity_feed_from_billing_record();
+CREATE TRIGGER zz_activity_feed_from_billing_record AFTER UPDATE OF status ON public.returns
+  FOR EACH ROW WHEN (NEW.status = 'credited' AND OLD.status IS DISTINCT FROM 'credited')
+  EXECUTE FUNCTION public._activity_feed_from_billing_record();
+CREATE TRIGGER zz_activity_feed_from_billing_record AFTER INSERT ON public.financial_audit_log
+  FOR EACH ROW WHEN (NEW.operation_type = 'prepay_credit_created' AND NEW.entity_type = 'prepay_credit' AND NEW.new_values ? 'split_count')
+  EXECUTE FUNCTION public._activity_feed_from_billing_record();
+CREATE TRIGGER zz_activity_feed_from_billing_record AFTER INSERT ON public.prepay_applications
+  FOR EACH ROW EXECUTE FUNCTION public._activity_feed_from_billing_record();
+
+-- Billing records: no screen inserts write-offs (apply_write_off and the early-pay sync are definer functions).
+REVOKE INSERT ON public.write_offs FROM PUBLIC, anon, authenticated;
 
 -- Job ids: Start. Body from 20270429110000; only the missing-job refusal and Office's batch refusal are new.
 CREATE OR REPLACE FUNCTION public._start_job_replay_impl_20261015(p_job_id uuid, p_performed_by uuid, p_idempotency_key text DEFAULT NULL::text)
@@ -1689,7 +1739,7 @@ BEGIN
       ('public._start_job_replay_impl_20261015(uuid,uuid,text)', '7e5ee84cbf002a3c828a41199aba94be', true, '{postgres=X/postgres}'),
       ('public._activity_row_hidden_from_caller(text,text)', 'de72a6298da182991934d9ecbd76c385', false, '{postgres=X/postgres,authenticated=X/postgres,service_role=X/postgres}'),
       ('public._activity_is_billing(text,text)', '4c7b750c10d9ff67a4576986af48578d', false, '{postgres=X/postgres,authenticated=X/postgres,service_role=X/postgres}'),
-      ('public._activity_billing_insert_bound(text,text,uuid)', 'f1bd72dc4410fa735798c5e3c722c038', true, '{postgres=X/postgres,authenticated=X/postgres,service_role=X/postgres}'),
+      ('public._activity_feed_from_billing_record()', '28290fd1384b716110169f409a19e4df', true, '{postgres=X/postgres}'),
       ('public._complete_job_replay_impl_20261015(uuid,jsonb,uuid,text)', 'fb7b86ff9a054a8d53a0bd592fe4f862', true, '{postgres=X/postgres}'),
       ('public.complete_job(uuid,jsonb,uuid,text)', '756e24efda6ebe0a942f915b4186e13c', true, '{postgres=X/postgres,authenticated=X/postgres,service_role=X/postgres}'),
       ('public.stage_offline_action(uuid,text,uuid,integer,timestamp with time zone,jsonb,text,timestamp with time zone)', '2923140ac0e6f0fe5ca51d1c4d3073ed', true, '{postgres=X/postgres,authenticated=X/postgres,service_role=X/postgres}')
@@ -1706,9 +1756,26 @@ BEGIN
   IF NOT EXISTS (SELECT 1 FROM pg_policy
         WHERE polrelid = 'public.activity_feed'::regclass AND polname = 'activity_insert' AND polcmd = 'a'
           AND polroles = ARRAY['authenticated'::regrole]::oid[] AND polqual IS NULL
-          AND pg_get_expr(polwithcheck, polrelid) = '((performed_by = ( SELECT auth.uid() AS uid)) AND (event_type !~~ ''auth\_password\_reset%''::text) AND (event_type <> ''duplicate_check_recorded_anyway''::text) AND ((NOT _activity_is_billing(event_type, related_entity_type)) OR _activity_billing_insert_bound(event_type, related_entity_type, related_entity_id)))')
+          AND pg_get_expr(polwithcheck, polrelid) = '((performed_by = ( SELECT auth.uid() AS uid)) AND (event_type !~~ ''auth\_password\_reset%''::text) AND (event_type <> ''duplicate_check_recorded_anyway''::text) AND (NOT _activity_is_billing(event_type, related_entity_type)))')
      OR (SELECT count(*) FROM pg_policy WHERE polrelid = 'public.activity_feed'::regclass AND polcmd IN ('a', '*')) <> 1 THEN
     RAISE EXCEPTION 'RELEASE_APPLY_REVIEW_8_POSTFLIGHT: activity_insert is not the one applied';
+  END IF;
+  IF (SELECT count(*) FROM pg_trigger t WHERE NOT t.tgisinternal AND t.tgname = 'zz_activity_feed_from_billing_record'
+        AND t.tgenabled = 'O' AND t.tgfoid = 'public._activity_feed_from_billing_record()'::regprocedure
+        AND t.tgrelid IN ('public.write_offs'::regclass, 'public.returns'::regclass, 'public.financial_audit_log'::regclass,
+                          'public.prepay_applications'::regclass)) <> 4 THEN
+    RAISE EXCEPTION 'RELEASE_APPLY_REVIEW_8_POSTFLIGHT: the four billing feed triggers are not in place';
+  END IF;
+  SELECT string_agg(r.rolname || ':' || t.tab, ',' ORDER BY r.rolname, t.tab) INTO v_bad
+    FROM pg_roles r
+    CROSS JOIN (VALUES ('public.write_offs'), ('public.prepay_applications'), ('public.financial_audit_log'), ('public.returns')) t(tab)
+   WHERE NOT r.rolsuper
+     AND r.rolname NOT IN ('authenticator', 'pg_write_all_data', 'postgres', 'service_role')
+     AND r.rolname NOT LIKE 'supabase\_%'
+     AND NOT pg_has_role(r.oid, (SELECT relowner FROM pg_class WHERE oid = t.tab::regclass), 'MEMBER')
+     AND EXISTS (SELECT 1 FROM pg_roles i WHERE pg_has_role(r.oid, i.oid, 'MEMBER') AND has_any_column_privilege(i.oid, t.tab, 'INSERT'));
+  IF v_bad IS NOT NULL THEN
+    RAISE EXCEPTION 'RELEASE_APPLY_REVIEW_8_POSTFLIGHT: these roles can still insert billing records directly: %', v_bad;
   END IF;
 END;
 $postflight$;

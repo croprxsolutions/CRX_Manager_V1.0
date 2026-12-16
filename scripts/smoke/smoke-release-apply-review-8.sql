@@ -246,45 +246,24 @@ BEGIN
   IF (v_result->>'success')::boolean IS NOT TRUE THEN RAISE EXCEPTION 'SMOKE_FAIL: admin could not re-record a returned check (G4)'; END IF;
   -- [/G4]
 
-  -- [H3] Billing activity: a client billing entry needs the committed operation it reports, by this caller, in the RPC's
-  -- own role. Fixtures (as their RPCs leave them): a write-off and a credited return by the admin, a prepay-apply audit
-  -- row by the admin; G1's Prepay Credits check (admin) is on v_c2.
-  RESET ROLE;
-  SET LOCAL session_replication_role = replica;
-  INSERT INTO public.invoices (id, invoice_number, customer_id, invoice_type, status, invoice_date, due_date, total_amount_cents, created_by)
-    VALUES (inv, '[R9]-' || inv, v_c, 'chemical_sale', 'draft', current_date, current_date + 30, 10000, v_admin);
-  INSERT INTO public.write_offs (invoice_id, customer_id, amount_cents, reason, approved_by, created_by)
-    VALUES (inv, v_c, 100, '[R9] smoke', v_admin, v_admin);
-  INSERT INTO public.returns (id, return_number, customer_id, order_id, reason, requested_by, status, credited_by, credited_at)
-    VALUES (ret, '[R9]-' || ret, v_c, gen_random_uuid(), 'overstock', v_admin, 'credited', v_admin, now());
-  INSERT INTO public.financial_audit_log (operation_type, entity_type, entity_id, actor_user_id, total_impact_cents, description)
-    VALUES ('prepay_batch_applied', 'prepay', v_c, v_admin, 100, '[R9] smoke');
-  SET LOCAL session_replication_role = origin;
+  -- [H3] Billing activity: no signed-in user (rep, Office or admin) can insert any billing entry, the four the screens
+  -- used to write included; an ordinary entry still saves.
   FOR c IN SELECT * FROM (VALUES
-      (v_rep, 'payment_returned', 'money_reversal', NULL::uuid, false), (v_rep, 'prepay_refunded_outside', 'prepay_credit', NULL, false),
-      (v_admin, 'payment_returned', 'money_reversal', NULL, false), (v_admin, 'payment_allocated', 'allocation_set', NULL, false),
-      (office_id, 'prepay_refunded_outside', NULL, NULL, false), (v_rep, 'job_started', 'job', NULL, true),
-      -- no committed operation behind it, or someone else's, or not the RPC's role
-      (v_admin, 'apply_write_off', 'invoice', gen_random_uuid(), false), (office_id, 'apply_write_off', 'invoice', inv, false),
-      (v_rep, 'apply_write_off', 'invoice', inv, false), (v_admin, 'apply_write_off', 'invoice', NULL, false),
-      (office_id, 'return_credited', 'return', ret, false), (v_admin, 'return_credited', 'return', gen_random_uuid(), false),
-      (office_id, 'prepay_check_created', 'customer', v_c2, false), (v_admin, 'prepay_check_created', 'customer', v_c, false),
-      (office_id, 'prepay_applied', 'customer', v_c, false), (v_admin, 'prepay_applied', 'customer', v_c2, false),
-      -- now written only by their RPCs (or off until M16 / disabled)
-      (v_admin, 'write_off_reversed', 'invoice', inv, false), (v_admin, 'commission_payment_voided', 'commission_payment', gen_random_uuid(), false),
-      (v_admin, 'commission_payment_created', 'commission_payment', gen_random_uuid(), false),
-      (v_admin, 'commission_payment_posted', 'commission_payment', gen_random_uuid(), false),
-      (v_admin, 'commission_payment_batch_created', NULL, NULL, false), (v_admin, 'prepay_batch_applied', NULL, NULL, false),
-      -- [G5] bound to the caller's own committed operation
-      (v_admin, 'apply_write_off', 'invoice', inv, true), (v_admin, 'return_credited', 'return', ret, true),
-      (v_admin, 'prepay_check_created', 'customer', v_c2, true), (v_admin, 'prepay_applied', 'customer', v_c, true)
-    ) t(uid, ev, ent, ent_id, allowed) LOOP
+      (v_rep, 'payment_returned', 'money_reversal', false), (v_rep, 'prepay_refunded_outside', 'prepay_credit', false),
+      (v_admin, 'payment_allocated', 'allocation_set', false), (office_id, 'prepay_refunded_outside', NULL, false),
+      (v_admin, 'apply_write_off', 'invoice', false), (office_id, 'apply_write_off', 'invoice', false),
+      (v_admin, 'return_credited', 'return', false), (office_id, 'prepay_check_created', 'customer', false),
+      (v_admin, 'prepay_check_created', 'customer', false), (office_id, 'prepay_applied', 'customer', false),
+      (v_rep, 'prepay_applied', 'customer', false), (v_admin, 'write_off_reversed', 'invoice', false),
+      (v_admin, 'commission_payment_voided', 'commission_payment', false), (v_admin, 'prepay_batch_applied', NULL, false),
+      (v_rep, 'job_started', 'job', true)
+    ) t(uid, ev, ent, allowed) LOOP
     PERFORM set_config('request.jwt.claim.sub', c.uid::text, true);
     PERFORM set_config('request.jwt.claims', jsonb_build_object('sub', c.uid, 'role', 'authenticated')::text, true);
     SET LOCAL ROLE authenticated;
     BEGIN
       INSERT INTO public.activity_feed (event_type, description, performed_by, related_entity_type, related_entity_id, customer_id)
-      VALUES (c.ev, '[R8] client entry', c.uid, c.ent, c.ent_id, v_c);
+      VALUES (c.ev, '[R8] client entry', c.uid, c.ent, v_c, v_c);
       v_ev := 'inserted';
     EXCEPTION WHEN insufficient_privilege THEN
       v_ev := 'refused';
@@ -294,10 +273,66 @@ BEGIN
       RAISE EXCEPTION 'SMOKE_FAIL: % (%) can no longer log % (H3)', c.uid, (SELECT role FROM public.profiles WHERE id = c.uid), c.ev;
     END IF;
     IF NOT c.allowed AND v_ev <> 'refused' THEN
-      RAISE EXCEPTION 'SMOKE_FAIL: a % inserted an unbound % activity entry (H3)', (SELECT role FROM public.profiles WHERE id = c.uid), c.ev;
+      RAISE EXCEPTION 'SMOKE_FAIL: a % inserted a billing % activity entry (H3)', (SELECT role FROM public.profiles WHERE id = c.uid), c.ev;
     END IF;
   END LOOP;
   -- [/H3]
+
+  -- [H3s] The database writes exactly one entry for each operation, from its committed record, as its actor: a manual
+  -- write-off, a single-invoice prepay apply by an admin and by Office, a Prepay Credits check (G1's) and a return
+  -- credit; an early-pay discount writes none. A signed-in user cannot insert write-offs directly.
+  RESET ROLE;
+  SET LOCAL session_replication_role = replica;
+  INSERT INTO public.invoices (id, invoice_number, customer_id, invoice_type, status, invoice_date, due_date, total_amount_cents, created_by, posted_at)
+    VALUES (inv, '[R10]-' || inv, v_c2, 'chemical_sale', 'posted', current_date, current_date + 30, 10000, v_admin, now());
+  INSERT INTO public.orders (id, order_number, customer_id) VALUES (ret, '[R10]-' || ret, v_c2);
+  INSERT INTO public.returns (id, return_number, customer_id, order_id, reason, requested_by, status)
+    VALUES (ret, '[R10]-' || ret, v_c2, ret, 'overstock', v_admin, 'received');
+  SET LOCAL session_replication_role = origin;
+  FOR c IN SELECT * FROM (VALUES ('write_off', v_admin), ('apply', v_admin), ('apply', office_id)) t(op, uid) LOOP
+    PERFORM set_config('request.jwt.claim.sub', c.uid::text, true);
+    PERFORM set_config('request.jwt.claims', jsonb_build_object('sub', c.uid, 'role', 'authenticated')::text, true);
+    SET LOCAL ROLE authenticated;
+    IF c.op = 'write_off' THEN
+      PERFORM public.apply_write_off(inv, 100, '[R10] smoke reason', c.uid, gen_random_uuid()::text);
+    ELSE
+      PERFORM public.apply_prepay_to_invoice((SELECT id FROM public.prepay_credits WHERE customer_id = v_c2 LIMIT 1), inv, 100,
+                                             c.uid, gen_random_uuid()::text);
+    END IF;
+    RESET ROLE;
+  END LOOP;
+  INSERT INTO public.write_offs (invoice_id, customer_id, amount_cents, reason, approved_by, created_by, kind)
+    VALUES (inv, v_c2, 50, '[R10] early pay', v_admin, v_admin, 'early_pay_discount');
+  PERFORM set_config('app.return_rpc', 'true', true);
+  UPDATE public.returns SET status = 'credited', credited_by = v_admin, credited_at = now() WHERE id = ret;
+  PERFORM set_config('app.return_rpc', '', true);
+  FOR c IN SELECT * FROM (VALUES
+      ('apply_write_off', 'invoice', inv, v_admin, 1, 'Write-off of $1.00 applied to invoice [R10]-' || inv || '. Reason: [R10] smoke reason'),
+      ('prepay_applied', 'customer', v_c2, v_admin, 1, 'Applied $1.00 prepay to 1 invoice(s) for [R8] Invented prepay farm ' || v_c2),
+      ('prepay_applied', 'customer', v_c2, office_id, 1, 'Applied $1.00 prepay to 1 invoice(s) for [R8] Invented prepay farm ' || v_c2),
+      ('prepay_check_created', 'customer', v_c2, v_admin, 1, 'Prepay check #R8-301 ($420.00) split into 1 bucket(s)'),
+      ('return_credited', 'return', ret, v_admin, 1, 'Credit issued for return [R10]-' || ret)
+    ) t(ev, ent, ent_id, uid, n, descr) LOOP
+    IF (SELECT count(*) FROM public.activity_feed f WHERE f.event_type = c.ev AND f.related_entity_type = c.ent
+          AND f.related_entity_id = c.ent_id AND f.performed_by = c.uid AND f.description = c.descr) <> c.n
+       OR (SELECT count(*) FROM public.activity_feed f WHERE f.event_type = c.ev AND f.related_entity_id = c.ent_id) <>
+          (CASE c.ev WHEN 'prepay_applied' THEN 2 ELSE 1 END) THEN
+      RAISE EXCEPTION 'SMOKE_FAIL: the database did not write exactly one % entry by % (H3s): %', c.ev,
+        (SELECT role FROM public.profiles WHERE id = c.uid),
+        (SELECT string_agg(f.performed_by || ' ' || f.description, '; ') FROM public.activity_feed f WHERE f.event_type = c.ev AND f.related_entity_id = c.ent_id);
+    END IF;
+  END LOOP;
+  PERFORM set_config('request.jwt.claim.sub', v_admin::text, true);
+  PERFORM set_config('request.jwt.claims', jsonb_build_object('sub', v_admin, 'role', 'authenticated')::text, true);
+  SET LOCAL ROLE authenticated;
+  BEGIN
+    INSERT INTO public.write_offs (invoice_id, customer_id, amount_cents, reason, approved_by, created_by)
+      VALUES (inv, v_c2, 100, '[R10] direct', v_admin, v_admin);
+    RAISE EXCEPTION 'SMOKE_FAIL: an admin inserted a write-off directly (H3s)';
+  EXCEPTION WHEN insufficient_privilege THEN NULL;
+  END;
+  RESET ROLE;
+  -- [/H3s]
 
   -- [H4] Job ids: a caller who cannot read jobs gets one refusal for a missing job and for a job hidden from them, on
   -- Start, Complete and offline staging; an admin still gets the batch messages.

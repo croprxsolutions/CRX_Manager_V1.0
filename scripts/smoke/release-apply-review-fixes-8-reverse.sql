@@ -1,8 +1,10 @@
--- Reverse of 20270429140000_release_apply_review_fixes_8 (v0.5.0 apply review rounds 8 and 9): restores the duplicate
+-- Reverse of 20270429140000_release_apply_review_fixes_8 (v0.5.0 apply review rounds 8 to 10): restores the duplicate
 -- lookup body from 20270429110000 (any transaction isolation; a deterministic Record Anyway token; returned checks left
 -- out for every caller), Start's body from 20270429110000, Complete's body and offline staging from 20270428150000,
 -- Complete's wrapper from 20270429011900, the activity-feed helper body from 20270429130000 and the activity_insert policy
--- from 20270427170000, then drops _activity_billing_insert_bound and _activity_is_billing.
+-- from 20270427170000, drops the four billing feed triggers, _activity_feed_from_billing_record and _activity_is_billing,
+-- and gives authenticated back INSERT on write_offs (admins only, by the 20260727145843 policy). The screens' own
+-- logActivity calls for the four billing events work again.
 -- It also removes the migration's ledger row, so the next deploy applies 20270429140000 again instead of skipping it.
 -- A Record Anyway warning opened while the new body was live carries a 96-character token the old body never accepts:
 -- that screen shows a fresh warning, nothing is saved.
@@ -24,7 +26,7 @@ BEGIN
         ('public._start_job_replay_impl_20261015(uuid,uuid,text)', '7e5ee84cbf002a3c828a41199aba94be'),
         ('public._activity_row_hidden_from_caller(text,text)', 'de72a6298da182991934d9ecbd76c385'),
         ('public._activity_is_billing(text,text)', '4c7b750c10d9ff67a4576986af48578d'),
-        ('public._activity_billing_insert_bound(text,text,uuid)', 'f1bd72dc4410fa735798c5e3c722c038'),
+        ('public._activity_feed_from_billing_record()', '28290fd1384b716110169f409a19e4df'),
         ('public._complete_job_replay_impl_20261015(uuid,jsonb,uuid,text)', 'fb7b86ff9a054a8d53a0bd592fe4f862'),
         ('public.complete_job(uuid,jsonb,uuid,text)', '756e24efda6ebe0a942f915b4186e13c'),
         ('public.stage_offline_action(uuid,text,uuid,integer,timestamp with time zone,jsonb,text,timestamp with time zone)', '2923140ac0e6f0fe5ca51d1c4d3073ed')) AS e(sig, body_md5)
@@ -32,10 +34,11 @@ BEGIN
     RAISE EXCEPTION 'RELEASE_APPLY_REVIEW_8_REVERSE_PREFLIGHT: 20270429140000 is not in place as applied';
   END IF;
   -- Nothing but the activity_insert policy and the feed helper may use the two helpers being dropped.
-  IF EXISTS (SELECT 1 FROM pg_proc p WHERE p.prosrc ~ '_activity_(is_billing|billing_insert_bound)\(' AND p.proname <> '_activity_row_hidden_from_caller')
-     OR EXISTS (SELECT 1 FROM pg_policy pl WHERE pg_get_expr(pl.polwithcheck, pl.polrelid) ~ '_activity_(is_billing|billing_insert_bound)'
+  IF EXISTS (SELECT 1 FROM pg_proc p WHERE p.prosrc ~ '_activity_(is_billing|feed_from_billing_record)\(' AND p.proname <> '_activity_row_hidden_from_caller')
+     OR (SELECT count(*) FROM pg_trigger t WHERE NOT t.tgisinternal AND t.tgfoid = 'public._activity_feed_from_billing_record()'::regprocedure) <> 4
+     OR EXISTS (SELECT 1 FROM pg_policy pl WHERE pg_get_expr(pl.polwithcheck, pl.polrelid) ~ '_activity_(is_billing|feed_from_billing_record)'
                   AND NOT (pl.polrelid = 'public.activity_feed'::regclass AND pl.polname = 'activity_insert'))
-     OR EXISTS (SELECT 1 FROM pg_policy pl WHERE pg_get_expr(pl.polqual, pl.polrelid) ~ '_activity_(is_billing|billing_insert_bound)') THEN
+     OR EXISTS (SELECT 1 FROM pg_policy pl WHERE pg_get_expr(pl.polqual, pl.polrelid) ~ '_activity_(is_billing|feed_from_billing_record)') THEN
     RAISE EXCEPTION 'RELEASE_APPLY_REVIEW_8_REVERSE_PREFLIGHT: something else now uses the billing activity helpers';
   END IF;
 END;
@@ -1515,7 +1518,12 @@ ALTER POLICY activity_insert ON public.activity_feed
   WITH CHECK (performed_by = (SELECT auth.uid()) AND event_type NOT LIKE 'auth\_password\_reset%'
               AND event_type <> 'duplicate_check_recorded_anyway');
 
-DROP FUNCTION public._activity_billing_insert_bound(text, text, uuid);
+DROP TRIGGER zz_activity_feed_from_billing_record ON public.write_offs;
+DROP TRIGGER zz_activity_feed_from_billing_record ON public.returns;
+DROP TRIGGER zz_activity_feed_from_billing_record ON public.financial_audit_log;
+DROP TRIGGER zz_activity_feed_from_billing_record ON public.prepay_applications;
+DROP FUNCTION public._activity_feed_from_billing_record();
+GRANT INSERT ON public.write_offs TO authenticated;
 DROP FUNCTION public._activity_is_billing(text, text);
 
 DELETE FROM supabase_migrations.schema_migrations WHERE version = '20270429140000';
@@ -1531,7 +1539,8 @@ BEGIN
         ('public.stage_offline_action(uuid,text,uuid,integer,timestamp with time zone,jsonb,text,timestamp with time zone)', '47e95e851c97a91acef3a3e1196bd2f1')) AS e(sig, body_md5)
         JOIN pg_proc p ON p.oid = to_regprocedure(e.sig) AND md5(replace(p.prosrc, chr(13), '')) = e.body_md5) <> 6
      OR to_regprocedure('public._activity_is_billing(text,text)') IS NOT NULL
-     OR to_regprocedure('public._activity_billing_insert_bound(text,text,uuid)') IS NOT NULL
+     OR to_regprocedure('public._activity_feed_from_billing_record()') IS NOT NULL
+     OR NOT has_table_privilege('authenticated', 'public.write_offs', 'INSERT')
      OR NOT EXISTS (SELECT 1 FROM pg_policy
         WHERE polrelid = 'public.activity_feed'::regclass AND polname = 'activity_insert' AND polcmd = 'a'
           AND pg_get_expr(polwithcheck, polrelid) =

@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Real-schema proof for 20270429140000_release_apply_review_fixes_8.sql (release v0.5.0 apply review rounds 8 and 9).
+ * Real-schema proof for 20270429140000_release_apply_review_fixes_8.sql (release v0.5.0 apply review rounds 8 to 12).
  *
  * Builds the checked-in production baseline plus every post-baseline migration BEFORE the candidate in a
  * network-disabled PostgreSQL container (scripts/smoke/undo-paths/harness.mjs), then:
@@ -53,12 +53,12 @@ const OLD = { dup: '8b8bdbb533516a29701f842f92737a4e', start: 'ed05015351598b428
   billing: 'none', feedTrigger: 'none', completeBody: '86353f999898888cd0bfcc172302f6b7', complete: '841a0b5fc92f5c9245fd3d16fcbca7a8',
   stage: '47e95e851c97a91acef3a3e1196bd2f1', visible: 'none', authorizedNow: 'none', edit: '4d78fc3bcad1046cfe2bb26610f24270',
   process: '499e9b58a22430b2d657967ec1270699' };
-const NEW = { dup: 'd8d9f8c0e4760f19a5806cabe60bb7e7', start: 'a770a85e84c3af493a7627ecfb86bd3f', hidden: 'de72a6298da182991934d9ecbd76c385',
-  billing: '4c7b750c10d9ff67a4576986af48578d', feedTrigger: '28290fd1384b716110169f409a19e4df', completeBody: '5c278d2930bc0e4c2fb24ac094195949',
-  complete: 'e96a9881cadeb82cfede0e9bf70a80ff', stage: '5f53e30ed1de4ce851a0e977ce96114e', visible: '1ecd2b4b7da59c96bb0773b918bb013f',
-  authorizedNow: 'd140d56349f7ecc8111ba8bdf58c6f55', edit: '9ec86099899c6732057023a7f58c16d5',
-  process: '0ec9c1442a4ac3472c964c446ea6dc67' };
-const PARTS = ['H1', 'G1', 'H2', 'G2', 'H2r', 'G4', 'H3', 'H3s', 'H1e', 'H3p', 'H4', 'G3'];
+const NEW = { dup: '6c8c2e8ddad8ea6eb5e5fed8edf21776', start: 'a770a85e84c3af493a7627ecfb86bd3f', hidden: 'de72a6298da182991934d9ecbd76c385',
+  billing: '4c7b750c10d9ff67a4576986af48578d', feedTrigger: '18e93446d3814c071f3dafc6b47b27ae', completeBody: '5c278d2930bc0e4c2fb24ac094195949',
+  complete: 'e96a9881cadeb82cfede0e9bf70a80ff', stage: '6f045c18ba9525c99894f76d5052e3b1', visible: '1ecd2b4b7da59c96bb0773b918bb013f',
+  authorizedNow: 'aad1a173925a5eec881c467b0e2b9ff3', edit: '81181a0756c347952416b5cbbc7e826b',
+  process: '836d4ef15138c9bbfd5a354a65e2a421' };
+const PARTS = ['H1', 'G1', 'H2', 'G2', 'H2r', 'G4', 'H3', 'H3s', 'H1n', 'H2p', 'H1e', 'H3p', 'H4r', 'H4', 'G3'];
 
 const md5 = (sig) => scalar(`SELECT COALESCE((SELECT md5(replace(prosrc, chr(13), '')) FROM pg_proc WHERE oid = to_regprocedure('${sig}')), 'none');`);
 const state = () => Object.fromEntries(Object.entries(SIGS).map(([k, sig]) => [k, md5(sig)]));
@@ -89,8 +89,18 @@ try {
   assert.match(runSmoke(h4('complete other applicator batch')), /SMOKE_FAIL: complete other applicator batch told something else \(H4\): BATCH_JOB_COMPLETION_FORBIDDEN/);
   assert.match(runSmoke(h4('stage office missing')), /SMOKE_FAIL: offline staging told stage office missing something else \(H4\): TARGET_NOT_FOUND/);
   assert.match(runSmoke(h4('start assigned applicator batch')), /SMOKE_FAIL: start assigned applicator batch told something else \(H4\): BATCH_JOB_START_FORBIDDEN/);
-  assert.match(runSmoke(only('H1e')), /SMOKE_FAIL: the edit lookup's count depends on the caller's role \(H1e\): null for sales_rep/);
+  assert.match(runSmoke(only('H1e')), /SMOKE_FAIL: the edit lookup answered a caller who is not an admin \(H1e\): sales_rep/);
   assert.match(runSmoke(only('H3p')), /SMOKE_FAIL: offline processing told an applicator who lost the job something else \(H3p\): TARGET_STATE_CONFLICT/);
+  assert.match(runSmoke(only('H1n')), /SMOKE_FAIL: a check with no number did not write exactly one entry \(H1n\)/);
+  assert.match(runSmoke(only('H2p')), /SMOKE_FAIL: the post-lock role read let applicator save a allocate_payment receipt \(H2p\)/);
+  assert.match(runSmoke(only('H2p').replace(/\('allocate_payment', v_admin, true\)[\s\S]*?\) t\(kind, uid, ok\)/, "('allocate_payment', v_admin, true)) t(kind, uid, ok)")),
+    /SMOKE_FAIL: an Office user deactivated during the wait still saved a payment \(H2p\)/);
+  assert.match(runSmoke(only('H3p').replace(/  RESET ROLE;\n  v_text := \(SELECT updated_at::text FROM public\.jobs WHERE id = j_ok_office\);[\s\S]*?(  -- Round 12 H3:)/, '$1')),
+    /SMOKE_FAIL: offline processing told applicator something else for a batch job \(H3p\): TARGET_STATE_CONFLICT/);
+  assert.match(runSmoke(only('H4r')), /SMOKE_FAIL: a receipt whose completion is saved did not return it \(H4r\): \{"status": "needs_review"/);
+  assert.match(runSmoke(h4('stage assigned applicator batch')), /SMOKE_FAIL: offline staging told stage assigned applicator batch something else \(H4\): <NULL>/);
+  assert.match(runSmoke(h4('stage rep not owner missing')), /SMOKE_FAIL: offline staging told stage rep not owner missing something else \(H4\): TARGET_NOT_FOUND/);
+  console.log('[rar8] BEFORE smoke (round 12): a Prepay Credits check with no number gets no entry (H1n); the lookup never re-reads the role, so an applicator and a deactivated Office user pass it (H2p); offline processing tells an applicator TARGET_STATE_CONFLICT for a job turned batch (H3p); a receipt whose completion is already saved goes to needs_review (H4r); offline staging receives the assigned applicator\'s batch job and tells a rep who does not own the job TARGET_NOT_FOUND (H4)');
   console.log('[rar8] BEFORE smoke (round 11): the Prepay Credits edit lookup returns no count for a sales rep (H1e); Start tells the assigned applicator BATCH_JOB_START_FORBIDDEN (H4); offline processing tells an applicator who lost the job TARGET_STATE_CONFLICT (H3p)');
   assert.match(runSmoke(only('G1', 'G2', 'G3', 'G4')), /SMOKE_PASS_ROLLBACK/, 'G1-G4 legitimate paths work before the fix');
   console.log('[rar8] BEFORE smoke: H1 a REPEATABLE READ transaction saves a payment; H2 two identical duplicate warnings carry the same token; H2r a returned check gives a sales rep no warning; H3 a sales rep inserts a forged payment_returned entry and an admin an apply_write_off entry by hand; H3s a manual write-off writes no feed entry; H4 Start tells Office "Job not found", Complete tells an applicator "Job not found" and an unassigned applicator BATCH_JOB_COMPLETION_FORBIDDEN, offline staging tells Office TARGET_NOT_FOUND; G1 READ COMMITTED payment and Prepay Credits check, G2 Record Anyway with a fresh token, G3 admin/Office Start and G4 admin re-recording a returned check work');
@@ -138,7 +148,7 @@ try {
 
   // ---- AFTER
   assert.match(runSmoke(SMOKE), /SMOKE_PASS_ROLLBACK: release apply review 8/);
-  console.log('[rar8] AFTER smoke passes: H1 REPEATABLE READ and SERIALIZABLE payment and Prepay Credits check refused RECEIPT_NEEDS_READ_COMMITTED, nothing saved; H2 identical warnings (admin and redacted rep) carry different tokens, a stale token is refused; H2r a returned check still warns a sales rep (redacted) while G4 admin re-records it; H3 every client billing entry is refused for rep, Office and admin (the four the screens wrote included), a rep still logs an ordinary entry; H3s the database writes exactly one entry, as the actor and with the screens\' text, for a manual write-off, a prepay apply by admin and by Office, a Prepay Credits check and a return credit, none for an early-pay discount, and an admin cannot insert a write-off directly; H1e the edit lookup\'s count is the same for admin, rep and no profile, an edit into another check\'s number is refused and a fresh number saves; H3p an applicator who lost the job gets NOT_AUTHORIZED from offline processing; H4 the assigned applicator gets the common refusal on a batch job; H4 Start, Complete and offline staging give Office and applicators one refusal for missing, hidden and batch jobs, admin keeps BATCH_JOB_*_FORBIDDEN and TARGET_NOT_FOUND; G1-G4 pass');
+  console.log('[rar8] AFTER smoke passes: H1 REPEATABLE READ and SERIALIZABLE payment and Prepay Credits check refused RECEIPT_NEEDS_READ_COMMITTED, nothing saved; H2 identical warnings (admin and redacted rep) carry different tokens, a stale token is refused; H2r a returned check still warns a sales rep (redacted) while G4 admin re-records it; H3 every client billing entry is refused for rep, Office and admin (the four the screens wrote included), a rep still logs an ordinary entry; H3s the database writes exactly one entry, as the actor and with the screens\' text, for a manual write-off, a prepay apply by admin and by Office, a Prepay Credits check and a return credit, none for an early-pay discount, and an admin cannot insert a write-off directly; H1e the edit lookup gives an admin the unredacted count and refuses a rep or no profile (RECEIPT_NOT_AUTHORIZED), an edit into another check\'s number is refused and a fresh number saves; H3p an applicator who lost the job, and an applicator or Office whose job turned batch or is gone, get NOT_AUTHORIZED from offline processing; H1n a check with no number saves with one entry ("Prepay check (no number)"), a check record with no number, total or split count and records with no actor commit; H2p the lookup re-reads the role after the locks (each writer\'s roles; a deactivated Office user refused RECEIPT_NOT_AUTHORIZED); H4r a receipt whose exact completion is saved returns it twice, status succeeded, while other work or an expired completion is not taken; H4 the assigned applicator gets the common refusal on a batch job; offline staging gives the assigned applicator\'s batch job and a rep who does not own the job (missing, batch, other job) NOT_AUTHORIZED; H4 Start, Complete and offline staging give Office and applicators one refusal for missing, hidden and batch jobs, admin keeps BATCH_JOB_*_FORBIDDEN and TARGET_NOT_FOUND; G1-G4 pass');
   for (const [name, pre] of [['smoke-release-apply-review-7.sql', ''], ['smoke-release-apply-review-5.sql', ''],
     ['smoke-release-apply-review-4.sql', ''], ['smoke-release-apply-review-3.sql', ''], ['smoke-release-apply-review-2.sql', ''],
     ['smoke-check-receipt-scope.sql', ''], ['smoke-payment-method-required.sql', ''], ['smoke-office-start-job-batch-path.sql', ''],

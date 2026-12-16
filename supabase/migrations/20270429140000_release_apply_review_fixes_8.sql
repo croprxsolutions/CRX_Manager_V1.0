@@ -1,6 +1,6 @@
 -- Written 2026-12-16. Apply status is tracked in docs/reference/migrations.d/.
--- Release v0.5.0 combined live-apply review, rounds 8 to 11 (rls-security-reviewer). Round 8 found four HIGHs, rounds 9
--- to 11 more in the same classes; this one file closes each class across the release.
+-- Release v0.5.0 combined live-apply review, rounds 8 to 12 (rls-security-reviewer). Round 8 found four HIGHs, rounds 9
+-- to 12 more in the same classes; this one file closes each class across the release.
 --   Receipts, isolation (r8 H1): allocate_payment and the Prepay Credits check writers take the customer's receipt lock
 --       and then run the duplicate lookup, but a REPEATABLE READ or SERIALIZABLE transaction keeps the snapshot it took
 --       before waiting for that lock. The lookup every receipt writer calls after the lock
@@ -44,6 +44,23 @@
 --       sales reps), decides every such refusal, so the assigned applicator gets the common refusal on a batch job too;
 --       one helper, _job_action_authorized_now(job) (offline staging's rule), is checked by offline processing before it
 --       reports a pending job receipt's snapshot outcome (a completion already saved under the same key still replays).
+--   Round 12, each swept as a class across the final state:
+--     H1 (feed text): _activity_feed_from_billing_record builds every description with format() and COALESCE, so a
+--       missing optional value (a Prepay Credits check saved without a number: "Prepay check (no number)") never makes
+--       the NOT NULL description fail and roll back the receipt. Every branch was checked: the only nullable inputs are
+--       the check record's number, total and split count, and the actors (no actor still writes no entry).
+--     H2 (role after locks): the lookup every receipt writer calls after its locks (payment, Prepay Credits check create
+--       and edit; Record Anyway goes through them) reads the caller's role again there, for that writer's own roles,
+--       and holds the profile row FOR SHARE so a later change waits for the receipt (RECEIPT_NOT_AUTHORIZED, 42501).
+--       The edit's own admin read, after its locks and before its credit row lock, is held FOR SHARE too. The early
+--       checks stay for their messages.
+--     H3 (job ids, every role): _job_action_authorized_now applies complete_job's caller rules for every role, stock
+--       path included (nobody completes a batch job offline; Office only a live at-completion job), and offline staging
+--       tells only an admin that a job is missing, so for every other role a missing, batch or forbidden job is the same
+--       NOT_AUTHORIZED at staging and at processing.
+--     H4 (offline replay): offline processing first looks for this receipt's exact, unexpired completion (key, actor,
+--       job, complete_job's fingerprint of the payload: stage_offline_action's rule) and returns it, before any access or
+--       version check; round 11's looser exception is gone.
 -- Not fixed here: M1 (invoice void vs payment lock order) is a known, documented issue.
 -- Apply after 20270429130000 in one transaction.
 -- Rollback: scripts/smoke/release-apply-review-fixes-8-reverse.sql.
@@ -176,6 +193,21 @@ BEGIN
   IF current_setting('transaction_isolation') IS DISTINCT FROM 'read committed' THEN
     RAISE EXCEPTION 'RECEIPT_NEEDS_READ_COMMITTED: a payment or Prepay Credits check can be saved only in a read committed transaction (this one is %), so the duplicate check sees every receipt saved before it.',
       current_setting('transaction_isolation') USING ERRCODE = '0A000';
+  END IF;
+  -- v0.5.0 apply review 12 (H2): every receipt writer (payment, Prepay Credits check, its edit, Record Anyway through
+  -- them) checks the caller's role before it waits on the month and customer locks. A deactivation or role change
+  -- committed during that wait must still stop the save, so the role is read again here, after the locks, and the
+  -- profile row is held FOR SHARE: a later change to it waits until this receipt commits or rolls back (the pattern of
+  -- _job_staff_can_start_or_complete). The roles are each writer's own early check.
+  PERFORM 1 FROM public.profiles pr
+   WHERE pr.id = p_actor AND pr.is_active
+     AND pr.role = ANY (CASE p_kind WHEN 'allocate_payment' THEN ARRAY['admin', 'sales_rep', 'office']
+                                    WHEN 'create_prepay_check_splits' THEN ARRAY['admin', 'office']
+                                    WHEN 'edit_prepay_credit' THEN ARRAY['admin'] END)
+   FOR SHARE;
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'RECEIPT_NOT_AUTHORIZED: your access changed while this receipt was waiting to save. Nothing was saved.'
+      USING ERRCODE = '42501';
   END IF;
   -- Every receipt names a known method, so the duplicate test below always has a match group (release v0.5.0 apply review H2).
   IF (p_request->>'payment_method') IS NULL
@@ -415,28 +447,35 @@ DECLARE
 BEGIN
   -- v0.5.0 apply review 10 (H1, H2): clients cannot write billing entries, so the operation's own record writes them.
   IF TG_TABLE_NAME = 'write_offs' THEN
-    SELECT 'apply_write_off', 'Write-off of $' || to_char(NEW.amount_cents / 100.0, 'FM999,999,999,990.00') || ' applied to invoice '
-             || i.invoice_number || '. Reason: ' || btrim(NEW.reason), 'invoice', NEW.invoice_id, NULL::uuid, NEW.created_by
+    -- v0.5.0 apply review 12 (H1): format() writes a missing value as empty text, so no input can make the description
+    -- NULL (activity_feed.description is NOT NULL and a failed feed insert would roll back the receipt itself).
+    SELECT 'apply_write_off', format('Write-off of $%s applied to invoice %s. Reason: %s',
+             to_char(NEW.amount_cents / 100.0, 'FM999,999,999,990.00'), i.invoice_number, btrim(NEW.reason)),
+           'invoice', NEW.invoice_id, NULL::uuid, NEW.created_by
       INTO v_event, v_description, v_entity_type, v_entity_id, v_customer, v_actor
       FROM public.invoices i WHERE i.id = NEW.invoice_id;
   ELSIF TG_TABLE_NAME = 'returns' THEN
-    SELECT 'return_credited', 'Credit issued for return ' || NEW.return_number, 'return', NEW.id, NULL::uuid,
+    SELECT 'return_credited', format('Credit issued for return %s', NEW.return_number), 'return', NEW.id, NULL::uuid,
            COALESCE(NEW.credited_by, auth.uid())
       INTO v_event, v_description, v_entity_type, v_entity_id, v_customer, v_actor;
   ELSIF TG_TABLE_NAME = 'financial_audit_log' THEN
-    SELECT 'prepay_check_created', 'Prepay check #' || (NEW.new_values ->> 'reference_number') || ' ($'
-             || to_char((NEW.new_values ->> 'total_cents')::numeric / 100.0, 'FM999,999,999,990.00') || ') split into '
-             || (NEW.new_values ->> 'split_count') || ' bucket(s)', 'customer', NEW.entity_id, NEW.entity_id, NEW.actor_user_id
+    -- A check may be saved without a number (20270429001200): it reads "Prepay check (no number)".
+    SELECT 'prepay_check_created', format('Prepay check %s ($%s) split into %s bucket(s)',
+             COALESCE('#' || NULLIF(btrim(NEW.new_values ->> 'reference_number'), ''), '(no number)'),
+             COALESCE(to_char((NEW.new_values ->> 'total_cents')::numeric / 100.0, 'FM999,999,999,990.00'), '?'),
+             COALESCE(NEW.new_values ->> 'split_count', '?')),
+           'customer', NEW.entity_id, NEW.entity_id, NEW.actor_user_id
       INTO v_event, v_description, v_entity_type, v_entity_id, v_customer, v_actor;
   ELSIF TG_TABLE_NAME = 'prepay_applications' THEN
-    SELECT 'prepay_applied', 'Applied $' || to_char(NEW.applied_amount_cents / 100.0, 'FM999,999,999,990.00')
-             || ' prepay to 1 invoice(s) for ' || c.farm_name, 'customer', c.id, c.id, COALESCE(NEW.applied_by, auth.uid())
+    SELECT 'prepay_applied', format('Applied $%s prepay to 1 invoice(s) for %s',
+             to_char(NEW.applied_amount_cents / 100.0, 'FM999,999,999,990.00'), c.farm_name),
+           'customer', c.id, c.id, COALESCE(NEW.applied_by, auth.uid())
       INTO v_event, v_description, v_entity_type, v_entity_id, v_customer, v_actor
       FROM public.prepay_credits pc JOIN public.customers c ON c.id = pc.customer_id WHERE pc.id = NEW.prepay_credit_id;
   END IF;
   IF v_event IS NOT NULL AND v_actor IS NOT NULL THEN
     INSERT INTO public.activity_feed (event_type, description, performed_by, related_entity_type, related_entity_id, customer_id)
-    VALUES (v_event, v_description, v_actor, v_entity_type, v_entity_id, v_customer);
+    VALUES (v_event, COALESCE(v_description, v_event), v_actor, v_entity_type, v_entity_id, v_customer);
   END IF;
   RETURN NULL;
 END;
@@ -474,6 +513,9 @@ REVOKE ALL ON FUNCTION public._job_visible_to_caller() FROM PUBLIC, anon, authen
 
 -- Job ids. Whether the caller may complete this job right now: offline staging's own rule (20270428150000), shared with
 -- offline processing so a pending receipt never reports the job's state to someone who lost access (apply review 11, H3).
+-- v0.5.0 apply review 12 (H3): complete_job's caller rules for every role, its stock-path rules included (nobody
+-- completes a batch job here; Office only a live at-completion job), so for anyone but an admin a missing job, a batch
+-- job and a job they may not complete give the same NOT_AUTHORIZED at staging and at processing.
 -- idempotency-body-check: exempt -- read check, not a callable RPC.
 CREATE OR REPLACE FUNCTION public._job_action_authorized_now(p_entity_id uuid)
  RETURNS boolean
@@ -487,10 +529,17 @@ DECLARE
   v_actor_role text;
 BEGIN
   SELECT p.role INTO v_actor_role FROM public.profiles p WHERE p.id = v_actor AND p.is_active = true;
-  IF NOT FOUND OR NOT EXISTS (SELECT 1 FROM public.jobs WHERE id = p_entity_id) THEN RETURN false; END IF;
-  RETURN COALESCE((v_actor_role <> 'office' OR EXISTS (
-      SELECT 1 FROM public.jobs WHERE id = p_entity_id AND stock_path = 'at_completion' AND deleted_at IS NULL
-    )) AND (
+  IF NOT FOUND OR NOT COALESCE(public.is_admin() OR public.is_office() OR public.is_sales_rep() OR public.is_applicator(), false) THEN
+    RETURN false;
+  END IF;
+  IF NOT EXISTS (
+    SELECT 1 FROM public.jobs j
+     WHERE j.id = p_entity_id AND j.stock_path IS DISTINCT FROM 'batch'
+       AND (NOT public.is_office() OR (j.stock_path = 'at_completion' AND j.deleted_at IS NULL))
+  ) THEN
+    RETURN false;
+  END IF;
+  RETURN COALESCE((
       public._job_staff_can_start_or_complete(p_entity_id, false)
       OR public._is_job_applicator(p_entity_id)  -- KI-73 part C: access ends when the job ends
       OR (
@@ -1700,9 +1749,9 @@ BEGIN
 
   IF v_replay IS NOT NULL THEN
     v_initial_status := 'succeeded';
-  -- v0.5.0 apply review 9 (H3): a caller who cannot read jobs (jobs_select: admin and sales reps) gets NOT_AUTHORIZED
-  -- for a missing job too (v_authorized is false then), so a staged job action does not say which job ids exist.
-  ELSIF NOT v_target_exists AND (p_operation <> 'complete_job' OR public._job_visible_to_caller()) THEN
+  -- v0.5.0 apply review 9 (H3), 12 (H3): for a job, only an admin hears that it is missing; every other role gets
+  -- NOT_AUTHORIZED (v_authorized is false then), the outcome of a batch job or one they may not complete.
+  ELSIF NOT v_target_exists AND (p_operation <> 'complete_job' OR public.is_admin()) THEN
     v_initial_status := 'needs_review';
     v_failure_code := 'TARGET_NOT_FOUND';
     v_failure_summary := 'The referenced delivery or job no longer exists.';
@@ -1828,9 +1877,12 @@ BEGIN
 
   -- v0.5.0 apply review 11 (H1): the one role read, after the month and receipt locks. Codex P1 fix (2026-05-16):
   -- IS DISTINCT FROM treats NULL (deactivated user or missing profile row) as "not admin" and raises.
+  -- v0.5.0 apply review 12 (H2): held FOR SHARE, so a role change waits for this edit instead of landing during the
+  -- credit row wait below.
   SELECT role INTO v_actor_role
   FROM profiles
-  WHERE id = v_actor AND is_active = true;
+  WHERE id = v_actor AND is_active = true
+  FOR SHARE;
 
   IF v_actor_role IS DISTINCT FROM 'admin' THEN
     RAISE EXCEPTION 'Admin access required to edit prepay credits';
@@ -2054,15 +2106,50 @@ BEGIN
     END IF;
   END IF;
 
+  -- v0.5.0 apply review 12 (H4): this receipt's completion may already be saved (the reply was lost and the same work
+  -- reached complete_job under the same key). An exact, unexpired completion receipt (key, actor, job and complete_job's
+  -- own fingerprint of this payload, the rules stage_offline_action uses) is the result, before any access or version
+  -- check: the completed job has moved past the snapshot and its applicator's access has ended.
+  IF v_receipt.operation = 'complete_job' THEN
+    -- complete_job's per-request lock (taken above too when there is a snapshot; it is re-entrant).
+    PERFORM pg_advisory_xact_lock(hashtextextended('crx:idempotency:' || p_idempotency_key, 0));
+    SELECT k.result INTO v_result
+      FROM public.idempotency_keys k
+     WHERE k.idempotency_key = v_receipt.idempotency_key
+       AND k.operation = 'complete_job'
+       AND k.request_actor_id = v_actor
+       AND k.request_fingerprint = public._replay_fingerprint_20261015(jsonb_build_object(
+             'actor_id', v_actor, 'job_id', v_receipt.entity_id, 'applied_info',
+             CASE WHEN jsonb_typeof(v_receipt.request_payload) = 'object'
+                  THEN v_receipt.request_payload - 'expected_job_updated_at' ELSE v_receipt.request_payload END))
+       AND k.expires_at >= now()
+       AND jsonb_typeof(k.result) = 'object'
+       AND k.result->'success' = 'true'::jsonb
+       AND k.result->>'job_id' = v_receipt.entity_id::text
+       AND jsonb_typeof(k.result->'record_number') = 'string'
+       AND (k.result->>'record_number') ~ '[[:alnum:]]';
+    IF FOUND THEN
+      UPDATE public.offline_action_receipts
+         SET status = 'succeeded', result = v_result, failure_code = NULL, failure_summary = NULL,
+             succeeded_at = now(), needs_review_at = NULL
+       WHERE client_action_id = p_client_action_id
+       RETURNING * INTO v_receipt;
+      RETURN jsonb_build_object(
+        'client_action_id', v_receipt.client_action_id,
+        'operation', v_receipt.operation,
+        'entity_id', v_receipt.entity_id,
+        'status', v_receipt.status,
+        'result', v_receipt.result,
+        'attempt_count', v_receipt.attempt_count,
+        'succeeded_at', v_receipt.succeeded_at,
+        'updated_at', v_receipt.updated_at
+      );
+    END IF;
+  END IF;
+
   -- v0.5.0 apply review 11 (H3): a pending job receipt says nothing about the job (changed, missing) to a caller who
-  -- may no longer complete it; its already-saved completion (the same key) still replays.
-  IF v_receipt.operation = 'complete_job'
-     AND NOT public._job_action_authorized_now(v_receipt.entity_id)
-     AND NOT EXISTS (
-       SELECT 1 FROM public.idempotency_keys k
-        WHERE k.idempotency_key = v_receipt.idempotency_key AND k.operation = 'complete_job'
-          AND k.request_actor_id = v_actor AND jsonb_typeof(k.result) = 'object'
-          AND k.result->'success' = 'true'::jsonb AND k.result->>'job_id' = v_receipt.entity_id::text) THEN
+  -- may no longer complete it.
+  IF v_receipt.operation = 'complete_job' AND NOT public._job_action_authorized_now(v_receipt.entity_id) THEN
     UPDATE public.offline_action_receipts
        SET status = 'needs_review',
            failure_code = 'NOT_AUTHORIZED',
@@ -2274,18 +2361,18 @@ DECLARE
 BEGIN
   SELECT string_agg(e.sig, ', ') INTO v_bad
     FROM (VALUES
-      ('public._check_duplicate_receipt_20261213(uuid,text[],bigint,text,uuid,text,text,jsonb)', 'd8d9f8c0e4760f19a5806cabe60bb7e7', false, '{postgres=X/postgres}'),
+      ('public._check_duplicate_receipt_20261213(uuid,text[],bigint,text,uuid,text,text,jsonb)', '6c8c2e8ddad8ea6eb5e5fed8edf21776', false, '{postgres=X/postgres}'),
       ('public._start_job_replay_impl_20261015(uuid,uuid,text)', 'a770a85e84c3af493a7627ecfb86bd3f', true, '{postgres=X/postgres}'),
       ('public._activity_row_hidden_from_caller(text,text)', 'de72a6298da182991934d9ecbd76c385', false, '{postgres=X/postgres,authenticated=X/postgres,service_role=X/postgres}'),
       ('public._activity_is_billing(text,text)', '4c7b750c10d9ff67a4576986af48578d', false, '{postgres=X/postgres,authenticated=X/postgres,service_role=X/postgres}'),
-      ('public._activity_feed_from_billing_record()', '28290fd1384b716110169f409a19e4df', true, '{postgres=X/postgres}'),
+      ('public._activity_feed_from_billing_record()', '18e93446d3814c071f3dafc6b47b27ae', true, '{postgres=X/postgres}'),
       ('public._job_visible_to_caller()', '1ecd2b4b7da59c96bb0773b918bb013f', false, '{postgres=X/postgres}'),
-      ('public._job_action_authorized_now(uuid)', 'd140d56349f7ecc8111ba8bdf58c6f55', true, '{postgres=X/postgres}'),
-      ('public._edit_prepay_credit_replay_impl_20261015(uuid,bigint,text,text,text,uuid,text)', '9ec86099899c6732057023a7f58c16d5', true, '{postgres=X/postgres}'),
-      ('public.process_offline_action(uuid,text)', '0ec9c1442a4ac3472c964c446ea6dc67', true, '{postgres=X/postgres,authenticated=X/postgres,service_role=X/postgres}'),
+      ('public._job_action_authorized_now(uuid)', 'aad1a173925a5eec881c467b0e2b9ff3', true, '{postgres=X/postgres}'),
+      ('public._edit_prepay_credit_replay_impl_20261015(uuid,bigint,text,text,text,uuid,text)', '81181a0756c347952416b5cbbc7e826b', true, '{postgres=X/postgres}'),
+      ('public.process_offline_action(uuid,text)', '836d4ef15138c9bbfd5a354a65e2a421', true, '{postgres=X/postgres,authenticated=X/postgres,service_role=X/postgres}'),
       ('public._complete_job_replay_impl_20261015(uuid,jsonb,uuid,text)', '5c278d2930bc0e4c2fb24ac094195949', true, '{postgres=X/postgres}'),
       ('public.complete_job(uuid,jsonb,uuid,text)', 'e96a9881cadeb82cfede0e9bf70a80ff', true, '{postgres=X/postgres,authenticated=X/postgres,service_role=X/postgres}'),
-      ('public.stage_offline_action(uuid,text,uuid,integer,timestamp with time zone,jsonb,text,timestamp with time zone)', '5f53e30ed1de4ce851a0e977ce96114e', true, '{postgres=X/postgres,authenticated=X/postgres,service_role=X/postgres}')
+      ('public.stage_offline_action(uuid,text,uuid,integer,timestamp with time zone,jsonb,text,timestamp with time zone)', '6f045c18ba9525c99894f76d5052e3b1', true, '{postgres=X/postgres,authenticated=X/postgres,service_role=X/postgres}')
     ) AS e(sig, body_md5, secdef, acl)
     LEFT JOIN pg_proc p ON p.oid = to_regprocedure(e.sig)
    WHERE p.oid IS NULL

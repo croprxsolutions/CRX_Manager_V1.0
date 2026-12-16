@@ -94,6 +94,8 @@ DECLARE
   appl2 uuid := gen_random_uuid();
   inv uuid := gen_random_uuid();
   ret uuid := gen_random_uuid();
+  rep2 uuid := gen_random_uuid();
+  v_c5 uuid := gen_random_uuid();
   c record;
 BEGIN
   SELECT id INTO v_admin FROM public.profiles WHERE role = 'admin' AND is_active ORDER BY created_at, id LIMIT 1;
@@ -101,13 +103,14 @@ BEGIN
   IF v_admin IS NULL OR v_rep IS NULL THEN RAISE EXCEPTION 'SMOKE_FAIL: an active admin and sales rep are required'; END IF;
   SET LOCAL session_replication_role = replica;
   INSERT INTO auth.users (id, email)
-    SELECT id, id::text || '@fixture.example.test' FROM unnest(ARRAY[office_id, appl, appl2]) id;
+    SELECT id, id::text || '@fixture.example.test' FROM unnest(ARRAY[office_id, appl, appl2, rep2]) id;
   INSERT INTO public.profiles (id, email, full_name, role, is_active, denied_pages)
     SELECT id, id::text || '@fixture.example.test', '[SMOKE] ' || id::text, role, true, '{}'::text[]
-    FROM (VALUES (office_id, 'office'), (appl, 'applicator'), (appl2, 'applicator')) p(id, role);
+    FROM (VALUES (office_id, 'office'), (appl, 'applicator'), (appl2, 'applicator'), (rep2, 'sales_rep')) p(id, role);
   INSERT INTO public.customers (id, farm_name, is_active) VALUES
     (v_c, '[R8] Invented token farm ' || v_c, true), (v_c2, '[R8] Invented prepay farm ' || v_c2, true),
-    (v_c3, '[R9] Invented returned-check farm ' || v_c3, true), (v_c4, '[R9] Invented re-deposit farm ' || v_c4, true);
+    (v_c3, '[R9] Invented returned-check farm ' || v_c3, true), (v_c4, '[R9] Invented re-deposit farm ' || v_c4, true),
+    (v_c5, '[R12] Invented blank-check farm ' || v_c5, true);
   INSERT INTO public.customers (id, farm_name, account_number) VALUES (customer, '[R8] Invented start farm', customer::text);
   INSERT INTO public.quotes (id, quote_number, customer_id, created_by, salesman_id, status)
     VALUES (booking, booking::text, customer, v_admin, v_rep, 'sent');
@@ -334,9 +337,82 @@ BEGIN
   RESET ROLE;
   -- [/H3s]
 
-  -- [H1e] The Prepay Credits edit's duplicate guard: the lookup's internal count for the edit is never redacted and
-  -- does not depend on the caller's role (a demoted caller gets the same count); an admin cannot edit a check's number
-  -- into another check's, and can edit it to a fresh number.
+  -- [H1n] Round 12 H1: the feed entry never makes a receipt fail. A Prepay Credits check with no number saves with
+  -- exactly one entry; a check record without number, total or split count, a write-off with no author and a return
+  -- credited by nobody all commit.
+  RESET ROLE;
+  PERFORM set_config('request.jwt.claim.sub', v_admin::text, true);
+  PERFORM set_config('request.jwt.claims', jsonb_build_object('sub', v_admin, 'role', 'authenticated')::text, true);
+  SET LOCAL ROLE authenticated;
+  PERFORM public.create_prepay_check_splits(v_c5, NULL, '[{"label":"A","amount_cents":44000}]'::jsonb, v_admin,
+                                            gen_random_uuid()::text, 44000);
+  RESET ROLE;
+  IF (SELECT count(*) FROM public.activity_feed f WHERE f.event_type = 'prepay_check_created' AND f.related_entity_id = v_c5) <> 1
+     OR NOT EXISTS (SELECT 1 FROM public.activity_feed f WHERE f.event_type = 'prepay_check_created' AND f.related_entity_id = v_c5
+                      AND f.performed_by = v_admin AND f.description = 'Prepay check (no number) ($440.00) split into 1 bucket(s)') THEN
+    RAISE EXCEPTION 'SMOKE_FAIL: a check with no number did not write exactly one entry (H1n): %',
+      (SELECT string_agg(f.description, '; ') FROM public.activity_feed f WHERE f.related_entity_id = v_c5);
+  END IF;
+  INSERT INTO public.financial_audit_log (operation_type, entity_type, entity_id, actor_user_id, new_values)
+    VALUES ('prepay_credit_created', 'prepay_credit', v_c5, v_admin, '{"split_count": null}'::jsonb);
+  IF NOT EXISTS (SELECT 1 FROM public.activity_feed f WHERE f.related_entity_id = v_c5
+                    AND f.description = 'Prepay check (no number) ($?) split into ? bucket(s)') THEN
+    RAISE EXCEPTION 'SMOKE_FAIL: a check record with no number, total or split count wrote no entry (H1n)';
+  END IF;
+  PERFORM set_config('request.jwt.claim.sub', '', true);
+  PERFORM set_config('request.jwt.claims', '', true);
+  INSERT INTO public.write_offs (invoice_id, customer_id, amount_cents, reason, approved_by, created_by, kind)
+    VALUES (inv, v_c2, 10, '[R12] no author', v_admin, NULL, 'write_off');
+  SET LOCAL session_replication_role = replica;
+  INSERT INTO public.returns (id, return_number, customer_id, order_id, reason, requested_by, status)
+    VALUES (v_c5, '[R12]-' || v_c5, v_c2, ret, 'overstock', v_admin, 'received');
+  SET LOCAL session_replication_role = origin;
+  PERFORM set_config('app.return_rpc', 'true', true);
+  UPDATE public.returns SET status = 'credited', credited_by = NULL, credited_at = now() WHERE id = v_c5;
+  PERFORM set_config('app.return_rpc', '', true);
+  IF EXISTS (SELECT 1 FROM public.activity_feed f WHERE f.description LIKE '%[R12]%') THEN
+    RAISE EXCEPTION 'SMOKE_FAIL: a record with no actor wrote an entry (H1n)';
+  END IF;
+  -- [/H1n]
+
+  -- [H2p] Round 12 H2: every receipt writer's role is read again after its locks (in the duplicate lookup they all call
+  -- there), so a role lost while waiting refuses the save: a deactivated Office user, and each kind's roles exactly.
+  RESET ROLE;
+  FOR c IN SELECT * FROM (VALUES
+      ('allocate_payment', v_admin, true), ('allocate_payment', v_rep, true), ('allocate_payment', office_id, true),
+      ('allocate_payment', appl, false), ('create_prepay_check_splits', office_id, true),
+      ('create_prepay_check_splits', v_rep, false), ('edit_prepay_credit', office_id, false),
+      ('edit_prepay_credit', gen_random_uuid(), false), ('some_other_writer', v_admin, false)
+    ) t(kind, uid, ok) LOOP
+    BEGIN
+      PERFORM public._check_duplicate_receipt_20261213(v_c5, ARRAY['R12-NONE'], 1, NULL, c.uid, c.kind, NULL,
+                                                       '{"payment_method": "check"}'::jsonb);
+      IF NOT c.ok THEN
+        RAISE EXCEPTION 'SMOKE_FAIL: the post-lock role read let % save a % receipt (H2p)',
+          COALESCE((SELECT role FROM public.profiles WHERE id = c.uid), 'no profile'), c.kind;
+      END IF;
+    EXCEPTION WHEN insufficient_privilege THEN
+      IF c.ok OR SQLERRM NOT LIKE 'RECEIPT_NOT_AUTHORIZED:%' THEN RAISE; END IF;
+    END;
+  END LOOP;
+  SET LOCAL session_replication_role = replica;
+  UPDATE public.profiles SET is_active = false WHERE id = office_id;
+  SET LOCAL session_replication_role = origin;
+  BEGIN
+    PERFORM public._check_duplicate_receipt_20261213(v_c5, ARRAY['R12-NONE'], 1, NULL, office_id, 'allocate_payment', NULL,
+                                                     '{"payment_method": "check"}'::jsonb);
+    RAISE EXCEPTION 'SMOKE_FAIL: an Office user deactivated during the wait still saved a payment (H2p)';
+  EXCEPTION WHEN insufficient_privilege THEN
+    IF SQLERRM NOT LIKE 'RECEIPT_NOT_AUTHORIZED:%' THEN RAISE; END IF;
+  END;
+  SET LOCAL session_replication_role = replica;
+  UPDATE public.profiles SET is_active = true WHERE id = office_id;
+  SET LOCAL session_replication_role = origin;
+  -- [/H2p]
+
+  -- [H1e] The Prepay Credits edit's duplicate guard: the lookup's internal count for the edit is never redacted; a
+  -- caller who is not an active admin is refused by its post-lock role read (round 12 H2) instead of getting a count; an
+  -- admin cannot edit a check's number into another check's, and can edit it to a fresh number.
   RESET ROLE;
   PERFORM set_config('request.jwt.claim.sub', v_admin::text, true);
   PERFORM set_config('request.jwt.claims', jsonb_build_object('sub', v_admin, 'role', 'authenticated')::text, true);
@@ -349,9 +425,15 @@ BEGIN
       PERFORM public._check_duplicate_receipt_20261213(v_c4, ARRAY['R11-401'], 43000, NULL, c.uid, 'edit_prepay_credit', NULL,
                                                        '{"payment_method": "check"}'::jsonb);
       RAISE EXCEPTION 'SMOKE_FAIL: the edit lookup found no match (H1e)';
-    EXCEPTION WHEN SQLSTATE 'P0001' THEN
+    EXCEPTION WHEN insufficient_privilege THEN
+      IF c.uid = v_admin OR SQLERRM NOT LIKE 'RECEIPT_NOT_AUTHORIZED:%' THEN RAISE; END IF;
+    WHEN SQLSTATE 'P0001' THEN
       IF SQLERRM LIKE 'SMOKE_FAIL%' THEN RAISE; END IF;
       IF SQLERRM NOT LIKE 'DUPLICATE_CHECK_RECEIPT:%' THEN RAISE; END IF;
+      IF c.uid IS DISTINCT FROM v_admin THEN
+        RAISE EXCEPTION 'SMOKE_FAIL: the edit lookup answered a caller who is not an admin (H1e): %',
+          COALESCE((SELECT role FROM public.profiles WHERE id = c.uid), 'no profile');
+      END IF;
       GET STACKED DIAGNOSTICS v_text = PG_EXCEPTION_DETAIL;
       IF (v_text::jsonb ->> 'match_count') IS DISTINCT FROM '1' THEN
         RAISE EXCEPTION 'SMOKE_FAIL: the edit lookup''s count depends on the caller''s role (H1e): % for %', v_text::jsonb -> 'match_count',
@@ -399,7 +481,82 @@ BEGIN
   IF v_result->>'failure_code' IS DISTINCT FROM 'NOT_AUTHORIZED' THEN
     RAISE EXCEPTION 'SMOKE_FAIL: offline processing told an applicator who lost the job something else (H3p): %', v_result->>'failure_code';
   END IF;
+  -- Round 12 H3: a receipt staged on a job that has since turned batch, or is gone, is NOT_AUTHORIZED at processing too,
+  -- for the assigned applicator and for Office.
+  FOR c IN SELECT * FROM (VALUES (appl, 'batch'), (appl, 'missing'), (office_id, 'batch'), (office_id, 'missing')) t(uid, what) LOOP
+    v_text := (SELECT updated_at::text FROM public.jobs WHERE id = j_ok_admin);
+    PERFORM set_config('request.jwt.claim.sub', c.uid::text, true);
+    PERFORM set_config('request.jwt.claims', jsonb_build_object('sub', c.uid, 'role', 'authenticated')::text, true);
+    SET LOCAL ROLE authenticated;
+    v_key := gen_random_uuid()::text;
+    v_set := gen_random_uuid();
+    v_result := public.stage_offline_action(v_set, 'complete_job', j_ok_admin, 1, now(), '{}'::jsonb, v_key, v_text::timestamptz);
+    RESET ROLE;
+    IF v_result->>'status' IS DISTINCT FROM 'received' THEN
+      RAISE EXCEPTION 'SMOKE_FAIL: % could not stage Complete (H3p): %', c.uid, v_result;
+    END IF;
+    SET LOCAL session_replication_role = replica;
+    IF c.what = 'batch' THEN
+      UPDATE public.jobs SET stock_path = 'batch', updated_at = updated_at + interval '1 second' WHERE id = j_ok_admin;
+    ELSE
+      UPDATE public.offline_action_receipts SET entity_id = gen_random_uuid() WHERE client_action_id = v_set;
+    END IF;
+    SET LOCAL session_replication_role = origin;
+    SET LOCAL ROLE authenticated;
+    v_result := public.process_offline_action(v_set, v_key);
+    RESET ROLE;
+    SET LOCAL session_replication_role = replica;
+    UPDATE public.jobs SET stock_path = 'at_completion' WHERE id = j_ok_admin;
+    SET LOCAL session_replication_role = origin;
+    IF v_result->>'failure_code' IS DISTINCT FROM 'NOT_AUTHORIZED' THEN
+      RAISE EXCEPTION 'SMOKE_FAIL: offline processing told % something else for a % job (H3p): %',
+        (SELECT role FROM public.profiles WHERE id = c.uid), c.what, v_result->>'failure_code';
+    END IF;
+  END LOOP;
   -- [/H3p]
+
+  -- [H4r] Round 12 H4: a job receipt whose completion is already saved (exact key, actor, job and payload, unexpired)
+  -- returns that result before any access or version check, and processing it again returns the same; a completion
+  -- under the same key with other work, or an expired one, is not taken as this receipt's result.
+  FOR c IN SELECT * FROM (VALUES ('exact', '{}'::jsonb, interval '1 hour'), ('other work', '{"notes": "x"}'::jsonb, interval '1 hour'),
+                                  ('expired', '{}'::jsonb, interval '-1 hour')) t(label, work, ttl) LOOP
+    RESET ROLE;
+    v_text := (SELECT updated_at::text FROM public.jobs WHERE id = j_ok_admin);
+    PERFORM set_config('request.jwt.claim.sub', appl::text, true);
+    PERFORM set_config('request.jwt.claims', jsonb_build_object('sub', appl, 'role', 'authenticated')::text, true);
+    SET LOCAL ROLE authenticated;
+    v_key := gen_random_uuid()::text;
+    v_set := gen_random_uuid();
+    v_result := public.stage_offline_action(v_set, 'complete_job', j_ok_admin, 1, now(), '{}'::jsonb, v_key, v_text::timestamptz);
+    RESET ROLE;
+    IF v_result->>'status' IS DISTINCT FROM 'received' THEN
+      RAISE EXCEPTION 'SMOKE_FAIL: the applicator could not stage Complete (H4r): %', v_result;
+    END IF;
+    -- The completion saved under this key while the reply was lost (complete_job's receipt; the job moved on).
+    SET LOCAL session_replication_role = replica;
+    INSERT INTO public.idempotency_keys (idempotency_key, operation, result, expires_at, request_fingerprint, request_actor_id)
+      VALUES (v_key, 'complete_job',
+              jsonb_build_object('success', true, 'job_id', j_ok_admin, 'record_number', 'AR-R12-' || c.label),
+              now() + c.ttl,
+              public._replay_fingerprint_20261015(jsonb_build_object('actor_id', appl, 'job_id', j_ok_admin, 'applied_info', c.work)),
+              appl);
+    UPDATE public.jobs SET updated_at = updated_at + interval '1 second' WHERE id = j_ok_admin;
+    SET LOCAL session_replication_role = origin;
+    SET LOCAL ROLE authenticated;
+    v_result := public.process_offline_action(v_set, v_key);
+    IF c.label = 'exact' AND v_result->>'status' = 'succeeded' THEN v_detail := public.process_offline_action(v_set, v_key); END IF;
+    RESET ROLE;
+    IF c.label = 'exact' AND (v_result->>'status' IS DISTINCT FROM 'succeeded'
+         OR v_result->'result'->>'record_number' IS DISTINCT FROM 'AR-R12-exact'
+         OR v_detail->>'status' IS DISTINCT FROM 'succeeded' OR v_detail->'result' IS DISTINCT FROM v_result->'result'
+         OR (SELECT status FROM public.offline_action_receipts WHERE client_action_id = v_set) IS DISTINCT FROM 'succeeded') THEN
+      RAISE EXCEPTION 'SMOKE_FAIL: a receipt whose completion is saved did not return it (H4r): % then %', v_result, v_detail;
+    END IF;
+    IF c.label <> 'exact' AND v_result->>'status' = 'succeeded' THEN
+      RAISE EXCEPTION 'SMOKE_FAIL: a receipt took a completion that is not its own (H4r, %): %', c.label, v_result;
+    END IF;
+  END LOOP;
+  -- [/H4r]
 
   -- [H4] Job ids: a caller who cannot read jobs gets one refusal for a missing job and for a job hidden from them, on
   -- Start, Complete and offline staging; an admin still gets the batch messages.
@@ -421,6 +578,10 @@ BEGIN
       ('stage applicator missing', 'stage', appl2, gen_random_uuid(), 'NOT_AUTHORIZED'),
       ('stage office batch', 'stage', office_id, j_batch, 'NOT_AUTHORIZED'),
       ('stage other applicator job', 'stage', appl2, j_ok_admin, 'NOT_AUTHORIZED'),
+      ('stage assigned applicator batch', 'stage', appl, j_batch, 'NOT_AUTHORIZED'),
+      ('stage rep not owner missing', 'stage', rep2, gen_random_uuid(), 'NOT_AUTHORIZED'),
+      ('stage rep not owner batch', 'stage', rep2, j_batch, 'NOT_AUTHORIZED'),
+      ('stage rep not owner job', 'stage', rep2, j_ok_admin, 'NOT_AUTHORIZED'),
       ('stage admin missing', 'stage', v_admin, gen_random_uuid(), 'TARGET_NOT_FOUND')
     ) t(label, fn, uid, job, want) LOOP
     PERFORM set_config('request.jwt.claim.sub', c.uid::text, true);

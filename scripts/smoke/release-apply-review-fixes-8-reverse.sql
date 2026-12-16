@@ -24,18 +24,18 @@ BEGIN
     RAISE EXCEPTION 'RELEASE_APPLY_REVIEW_8_REVERSE_PREFLIGHT: run as one transaction';
   END IF;
   IF (SELECT count(*) FROM (VALUES
-        ('public._check_duplicate_receipt_20261213(uuid,text[],bigint,text,uuid,text,text,jsonb)', 'd8d9f8c0e4760f19a5806cabe60bb7e7'),
+        ('public._check_duplicate_receipt_20261213(uuid,text[],bigint,text,uuid,text,text,jsonb)', '6c8c2e8ddad8ea6eb5e5fed8edf21776'),
         ('public._start_job_replay_impl_20261015(uuid,uuid,text)', 'a770a85e84c3af493a7627ecfb86bd3f'),
         ('public._activity_row_hidden_from_caller(text,text)', 'de72a6298da182991934d9ecbd76c385'),
         ('public._activity_is_billing(text,text)', '4c7b750c10d9ff67a4576986af48578d'),
-        ('public._activity_feed_from_billing_record()', '28290fd1384b716110169f409a19e4df'),
+        ('public._activity_feed_from_billing_record()', '18e93446d3814c071f3dafc6b47b27ae'),
         ('public._job_visible_to_caller()', '1ecd2b4b7da59c96bb0773b918bb013f'),
-        ('public._job_action_authorized_now(uuid)', 'd140d56349f7ecc8111ba8bdf58c6f55'),
-        ('public._edit_prepay_credit_replay_impl_20261015(uuid,bigint,text,text,text,uuid,text)', '9ec86099899c6732057023a7f58c16d5'),
-        ('public.process_offline_action(uuid,text)', '0ec9c1442a4ac3472c964c446ea6dc67'),
+        ('public._job_action_authorized_now(uuid)', 'aad1a173925a5eec881c467b0e2b9ff3'),
+        ('public._edit_prepay_credit_replay_impl_20261015(uuid,bigint,text,text,text,uuid,text)', '81181a0756c347952416b5cbbc7e826b'),
+        ('public.process_offline_action(uuid,text)', '836d4ef15138c9bbfd5a354a65e2a421'),
         ('public._complete_job_replay_impl_20261015(uuid,jsonb,uuid,text)', '5c278d2930bc0e4c2fb24ac094195949'),
         ('public.complete_job(uuid,jsonb,uuid,text)', 'e96a9881cadeb82cfede0e9bf70a80ff'),
-        ('public.stage_offline_action(uuid,text,uuid,integer,timestamp with time zone,jsonb,text,timestamp with time zone)', '5f53e30ed1de4ce851a0e977ce96114e')) AS e(sig, body_md5)
+        ('public.stage_offline_action(uuid,text,uuid,integer,timestamp with time zone,jsonb,text,timestamp with time zone)', '6f045c18ba9525c99894f76d5052e3b1')) AS e(sig, body_md5)
         JOIN pg_proc p ON p.oid = to_regprocedure(e.sig) AND md5(replace(p.prosrc, chr(13), '')) = e.body_md5) <> 12 THEN
     RAISE EXCEPTION 'RELEASE_APPLY_REVIEW_8_REVERSE_PREFLIGHT: 20270429140000 is not in place as applied';
   END IF;

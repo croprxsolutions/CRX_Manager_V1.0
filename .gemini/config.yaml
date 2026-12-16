@@ -3,7 +3,7 @@ memory_config:
   disabled: true
 code_review:
   disable: false
-  comment_severity_threshold: MEDIUM
+  comment_severity_threshold: LOW
   pull_request_opened:
     include_drafts: false
     code_review: false

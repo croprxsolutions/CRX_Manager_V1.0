@@ -9,3 +9,4 @@ open, ready and targeting `staging`. This configuration sends no requests.
 The staging readiness report links Gemini feedback and distinguishes a
 request from a review of the latest commit. Agents must investigate findings
 and show evidence before merging. No Gemini response is required.
+Include low-severity findings and skip cosmetic preferences.

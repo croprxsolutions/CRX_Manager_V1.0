@@ -53,7 +53,8 @@ ask at CI start and check again at completion and on the schedule.
 The readiness line detects only marked workflow requests for the current
 commit. Check manual requests in the conversation. Neither proves a review.
 Open the linked originals. Check the full conversation and Files changed
-when coverage is incomplete. Inspect workflow files separately.
+when coverage is incomplete. Inspect workflow files separately. The thread
+count covers threads started by Gemini. Check replies in other threads too.
 
 Before merging, investigate every finding from the verified Gemini bot,
 including top-level comments and any earlier issue that still applies.
@@ -64,8 +65,10 @@ details private. On Taha's PRs only comment. Agents must not merge with
 unresolved findings. All other reviews and merge rules still apply.
 
 Do not wait for Gemini or count a missing answer as a pass. For the first
-50 eligible PRs record the reviewed commit, whether feedback arrived before
+50 eligible PRs record the reviewed commit in Proof along with whether feedback arrived before
 merge, delay, unique issues, duplicates, false alarms, gaps and cost.
+On Taha's PRs use a comment instead. Track the count and aggregate results
+in [the pilot record](known-issues.d/2026-12-15-gemini-activation.md).
 Check late findings separately. Report a quota failure as a gap.
 
 ## What runs where

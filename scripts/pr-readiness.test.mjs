@@ -275,7 +275,7 @@ assert.equal(readFileSync(new URL("../.gemini/config.yaml", import.meta.url), "u
   disabled: true
 code_review:
   disable: false
-  comment_severity_threshold: MEDIUM
+  comment_severity_threshold: LOW
   pull_request_opened:
     include_drafts: false
     code_review: false
@@ -300,7 +300,9 @@ code_review:
   assert.match(report({ comments: [request] }), /requested.*unconfirmed.*request-url/);
   assert.match(report({ comments: [{ ...request, body: request.body.replace("\n", "\r\n") }] }), /requested/);
   assert.match(report({ change: { mergedAt: "2026-12-16T13:00:00Z" },
-    reviews: ["12:59", "13:01"].map(time => ({ ...current, submittedAt: "2026-12-16T" + time + ":00Z" })) }), /review on current commit/);
+    reviews: ["12:59", "13:01"].map(time => ({ ...current, submittedAt: "2026-12-16T" + time + ":00Z" })) }), /review on current commit.*late feedback/);
+  assert.match(report({ change: { mergedAt: "2026-12-16T13:00:00Z" },
+    comments: [{ author: bot, createdAt: "2026-12-16T13:01:00Z" }] }), /late feedback/);
   assert.doesNotMatch(report({ comments: [{ ...request, body: request.body.replace(HEAD, OLD) }] }), /requested/);
   assert.match(report({ reviews: [current], comments: [request] }), /review on current commit.*inspect summaries.*review-url/);
   assert.match(report({ reviews: [{ ...current, commit: { oid: OLD } }] }), /outdated review/);
@@ -308,7 +310,8 @@ code_review:
     reviews: [{ ...current, submittedAt: "2026-12-16T13:01:00Z" }] }), /late review/);
   assert.match(report({ reviews: [{ ...current, author: { ...bot, __typename: "User" } }] }), /unavailable/);
   assert.match(report({ comments: [{ author: bot, url: "summary-url" }] }), /feedback without verified.*summary-url/);
-  assert.match(report({ nodes: [thread, { ...thread, isResolved: true }, { ...thread, isOutdated: true }] }), /1 open thread.*investigate.*inline-url/);
+  assert.match(report({ nodes: [thread, { ...thread, isResolved: true }, { ...thread, isOutdated: true }] }), /NOT READY.*1 open thread.*investigate.*inline-url/);
+  assert.doesNotMatch(report({ reviews: [current] }), /NOT READY/);
   assert.match(report({ files: [{ previous_filename: ".github/workflows/ci.yml" }] }), /workflow files separately/);
   assert.match(report({ change: { headRefOid: OLD }, reviews: [current] }), /coverage unverified/);
   assert.match(report({ change: { comments: { ...page([]), pageInfo: { hasPreviousPage: true } } } }), /inspect full history/);

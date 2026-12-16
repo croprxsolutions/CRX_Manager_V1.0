@@ -24,7 +24,7 @@ import { hasReviewReceipt, receiptDirFor } from "../.claude/hooks/review-receipt
 
 const REPO = "croprxsolutions/CRX_Manager_V1.0";
 const THREADS_QUERY = `query($n:Int!,$after:String){repository(owner:"croprxsolutions",name:"CRX_Manager_V1.0"){pullRequest(number:$n){
-reviewThreads(first:100,after:$after){pageInfo{hasNextPage endCursor} nodes{isResolved isOutdated comments(first:1){nodes{author{login __typename} path url}}}}}}}`;
+reviewThreads(first:100,after:$after){pageInfo{hasNextPage endCursor} nodes{isResolved isOutdated comments(first:1){nodes{author{login __typename} path url createdAt}}}}}}}`;
 
 // The App leaves either a codex-review-state comment naming the head or a formal review on it.
 export function codexReviewedHead(view) {
@@ -189,13 +189,16 @@ export function geminiLine(n, view, threadsNode, files) {
   const messages = comments.filter(bot);
   const links = [...new Set([...open, ...current, ...messages, ...reviews, request].map((x) => x?.url).filter(Boolean))];
   const notes = [];
-  if (open.length) notes.push(`${open.length} open thread(s) - investigate before merge`);
+  const late = (item) => Date.parse(item.submittedAt ?? item.createdAt) >= Date.parse(view.mergedAt);
+  if (view.mergedAt && [...messages, ...reviews, ...open].some(late)) notes.push("late feedback - investigate separately");
+  if (open.length) notes.push(`NOT READY: ${open.length} open thread(s) - investigate before merge`);
   if (messages.length || reviews.length) notes.push("inspect summaries and comments for findings before merge");
   if (view.incomplete) notes.push("incomplete - inspect full history");
-  if (files?.some((f) => [f.filename, f.previous_filename].some((p) => p?.startsWith(".github/workflows/")))) notes.push("review workflow files separately");
+  if (!files) notes.push("file list unavailable - check for workflow changes");
+  else if (files.some((f) => [f.filename, f.previous_filename].some((p) => p?.startsWith(".github/workflows/")))) notes.push("review workflow files separately");
   let status = "unavailable or no workflow request seen - check manual requests separately";
   if (view.incomplete) status = "coverage unverified";
-  else if (current.length && view.mergedAt && current.every((r) => Date.parse(r.submittedAt) >= Date.parse(view.mergedAt))) status = "late review after merge";
+  else if (current.length && view.mergedAt && current.every(late)) status = "late review after merge";
   else if (current.length) status = "review on current commit - verify outcome";
   else if (request) status = "requested - response unconfirmed";
   else if (reviews.some((r) => r.state === "COMMENTED" && r.commit?.oid && r.commit.oid !== head)) status = "outdated review";
@@ -210,7 +213,7 @@ export function geminiReport(n, view, threads, files, read) {
   const data = { ...view, comments: [], reviews: [] };
   try {
     const query = `query($n:Int!){repository(owner:"croprxsolutions",name:"CRX_Manager_V1.0"){pullRequest(number:$n){
-      headRefOid mergedAt comments(last:100){pageInfo{hasPreviousPage} nodes{author{login __typename} url body}}
+      headRefOid mergedAt comments(last:100){pageInfo{hasPreviousPage} nodes{author{login __typename} url body createdAt}}
       reviews(last:100){pageInfo{hasPreviousPage} nodes{author{login __typename} url state submittedAt commit{oid}}}
     }}}`;
     const pr = JSON.parse(read(["api", "graphql", "-F", `n=${n}`, "-f", `query=${query}`])).data.repository.pullRequest;

@@ -8,10 +8,10 @@ preferences and summaries.
 Trace business rules from the screen through the database operation to the
 saved result. Check balances, invoices, commissions, exact cents, package
 conversions, partial deliveries, duplicate submissions, retries and returns.
-Distinguish physical stock from the amount still booked. Check credits
-against the actual billing rules.
+Distinguish physical stock from the amount still booked. Check that
+applying a credit once reduces the outstanding balance exactly once.
 
-Look for one concrete way the changed behavior can fail across steps.
+Report every supported failure across steps, including minor errors.
 Try replaying a return, cancelling a delivery after a partial shipment,
 syncing an old offline edit, or applying a rebate a second time. For a
 migration, compare existing records with ones created after the change.

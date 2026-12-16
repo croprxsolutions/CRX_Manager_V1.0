@@ -3,7 +3,7 @@
  *
  * Sprint 11: Financial Workflows
  */
-import { useEffect, useState, useCallback, useRef, type ReactNode, type Ref } from 'react';
+import { useEffect, useState, useCallback, useRef, type ReactNode } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { XCircle, RefreshCw, ChevronDown, ChevronUp } from 'lucide-react';
 import {
@@ -186,8 +186,16 @@ export default function PaymentHistory() {
   const [voidPayment, setVoidPayment] = useState<AllocationSet | null>(null);
   const [savingVoid, setSavingVoid] = useState(false);
   const refreshButton = useRef<HTMLButtonElement>(null);
-  const dismissVoid = useRef<HTMLButtonElement>(null);
+  const restoreAfterVoid = useRef(false);
   const loading = reading || savingVoid;
+
+  // The original row action disappears during submission. Wait for the modal to release focus.
+  useEffect(() => {
+    if (!voidPayment && restoreAfterVoid.current) {
+      restoreAfterVoid.current = false;
+      refreshButton.current?.focus();
+    }
+  }, [voidPayment]);
 
   // The payment being marked returned (M9).
   const [returnPayment, setReturnPayment] = useState<AllocationSet | null>(null);
@@ -324,7 +332,7 @@ export default function PaymentHistory() {
     }
 
     closeExpanded();
-    dismissVoid.current?.focus();
+    restoreAfterVoid.current = true;
     const pending = runCriticalAction({
       action: async () => {
         const { data, error } = await supabase.rpc('void_payment', {
@@ -348,8 +356,6 @@ export default function PaymentHistory() {
       successMessage: `Voided payment ${voidPayment.check_number || voidPayment.reference_number || voidPayment.id.slice(0, 8)} (${fmt(voidPayment.total_payment_cents)})`,
       sentryTag: 'void_payment',
       onSuccess: () => {
-        // Don't move focus if the operator already closed the dialog and moved on.
-        if (dismissVoid.current) refreshButton.current?.focus();
         voidPaymentIdem.resetKey(); // confirmed success — next void is a new intent
         setVoidPayment(null);
         fetchPayments();
@@ -599,13 +605,9 @@ export default function PaymentHistory() {
 
       {voidPayment && (
         <VoidPaymentDialog
-          dismissRef={dismissVoid}
           voidPayment={voidPayment}
           savingVoid={savingVoid}
-          onClose={() => {
-            setVoidPayment(null);
-            if (savingVoid) refreshButton.current?.focus();
-          }}
+          onClose={() => setVoidPayment(null)}
           onSubmit={handleVoid}
         />
       )}
@@ -613,14 +615,14 @@ export default function PaymentHistory() {
   );
 }
 
-function VoidPaymentDialog({ voidPayment, savingVoid, dismissRef, onClose, onSubmit }: {
+function VoidPaymentDialog({ voidPayment, savingVoid, onClose, onSubmit }: {
   voidPayment: AllocationSet;
   savingVoid: boolean;
-  dismissRef: Ref<HTMLButtonElement>;
   onClose: () => void;
   onSubmit: (reason: string) => void;
 }) {
   const [voidReason, setVoidReason] = useState('');
+  const dismissVoid = useRef<HTMLButtonElement>(null);
   return (
     <Modal open onClose={onClose} title="Void Payment">
       <div className="space-y-4">
@@ -656,11 +658,14 @@ function VoidPaymentDialog({ voidPayment, savingVoid, dismissRef, onClose, onSub
         />
         {savingVoid && <p role="status" className="text-sm text-secondary">Voiding payment. Closing does not cancel it.</p>}
         <div className="flex flex-wrap justify-end gap-3 pt-2">
-          <Button ref={dismissRef} variant="ghost" onClick={onClose}>
+          <Button ref={dismissVoid} variant="ghost" onClick={onClose}>
             {savingVoid ? 'Close dialog' : 'Cancel'}
           </Button>
           <Button
-            onClick={() => onSubmit(voidReason)}
+            onClick={() => {
+              if (voidReason.trim()) dismissVoid.current?.focus();
+              onSubmit(voidReason);
+            }}
             loading={savingVoid}
             icon={<XCircle className="w-4 h-4" />}
             className="bg-red-600 hover:bg-red-700 text-white"

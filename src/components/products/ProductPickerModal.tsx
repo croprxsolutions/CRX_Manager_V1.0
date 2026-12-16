@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
 import { Search } from 'lucide-react';
 import Modal from '../ui/Modal';
 import { ProductSearchResultRow } from './ProductSearchResultRow';
@@ -47,6 +47,17 @@ export default function ProductPickerModal({
   const [rowCount, setRowCount] = useState(PRODUCT_PICKER_PAGE);
   const [timingOptions, setTimingOptions] = useState<UseTimingOption[]>([]);
   const listRef = useRef<HTMLDivElement>(null);
+  const searchRef = useRef<HTMLInputElement>(null);
+  // Arrow keys walk the search box and the result rows; Enter on a row picks it. The filters stay on Tab.
+  const moveFocus = (e: KeyboardEvent, from: 'search' | 'list') => {
+    if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return;
+    const rows = Array.from(listRef.current?.querySelectorAll<HTMLButtonElement>(':scope > button') ?? []);
+    const at = from === 'search' ? -1 : rows.indexOf(document.activeElement as HTMLButtonElement);
+    const next = e.key === 'ArrowDown' ? Math.min(at + 1, rows.length - 1) : at - 1;
+    if (next < 0) { if (from === 'list') { e.preventDefault(); searchRef.current?.focus(); } return; }
+    e.preventDefault();
+    rows[next]?.focus();
+  };
   // A parent's name or nickname finds its sizes (PAR-1).
   const { index: parentIndex } = useProductParents();
 
@@ -78,7 +89,7 @@ export default function ProductPickerModal({
     const narrowed = products.filter((p) => matchesProductCategory(p.category, category)
       && (timing === null || (p.use_timings ?? []).includes(timing)));
     if (!query.trim()) return narrowed;
-    const q = query.toLowerCase();
+    const q = query.trim().toLowerCase();
     return narrowed.filter(
       (p) =>
         p.product_name.toLowerCase().includes(q) ||
@@ -103,8 +114,10 @@ export default function ProductPickerModal({
         <div className="relative">
           <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-gray-400" />
           <input
+            ref={searchRef}
             value={query}
             onChange={(e) => setQuery(e.target.value)}
+            onKeyDown={(e) => moveFocus(e, 'search')}
             aria-label="Search products"
             className="w-full pl-9 pr-3 py-2 text-sm border border-gray-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-crx-green/20 focus:border-crx-green"
             placeholder="Search by name, SKU, category, or vendor..."
@@ -140,7 +153,7 @@ export default function ProductPickerModal({
             ))}
           </div>
         )}
-        <div ref={listRef} className="max-h-80 overflow-y-auto divide-y divide-gray-50">
+        <div ref={listRef} onKeyDown={(e) => moveFocus(e, 'list')} className="max-h-80 overflow-y-auto divide-y divide-gray-50">
           {filtered.length === 0 ? (
             <p className="text-sm text-secondary py-4 text-center">
               {narrowedBy ? `No products found in ${narrowedBy}. Try ${[category !== 'All' ? 'All' : null, timingLabel ? 'Any timing' : null].filter(Boolean).join(' and ')}.` : 'No products found'}

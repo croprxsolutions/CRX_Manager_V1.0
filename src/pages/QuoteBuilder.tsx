@@ -6603,7 +6603,8 @@ function QuoteBuilder() {
                 disabled={!!passLockReason}
                 title={passLockReason ?? undefined}
                 aria-describedby={passLockReason && !readOnly ? 'add-section-hint' : undefined}
-                wrapperClassName="relative min-w-0 flex-1 md:flex-none md:w-64"
+                // A usable floor: on a narrow phone a long total wraps under the name instead of squeezing it to nothing.
+                wrapperClassName="relative min-w-[10rem] flex-1 md:flex-none md:w-64"
                 inputClassName="disabled:cursor-not-allowed w-full h-11 md:h-10 -ml-1.5 pl-1.5 pr-8 rounded-md border border-transparent bg-transparent text-lg font-semibold font-heading text-nav-dark hover:border-gray-200 focus:border-crx-green focus:outline-none focus:ring-2 focus:ring-crx-green/20"
                 placeholder="Section name"
               />

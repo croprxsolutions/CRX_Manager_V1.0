@@ -14,7 +14,7 @@ import Button from '../components/ui/Button';
 import Input from '../components/ui/Input';
 import Dropdown from '../components/ui/Dropdown';
 import CropProgramSectionsEditor from '../components/crop-programs/CropProgramSectionsEditor';
-import { duplicateSectionName, emptyProgramSection, programItems, programSections, type ProgramFormSection } from '../lib/cropProgramSections';
+import { compareProgramsForList, duplicateSectionName, emptyProgramSection, programItems, programSections, type ProgramFormSection } from '../lib/cropProgramSections';
 import Modal from '../components/ui/Modal';
 import Badge from '../components/ui/Badge';
 import SplitHeading from '../components/ui/SplitHeading';
@@ -39,7 +39,7 @@ interface CropProgram {
   is_active: boolean;
   items: ProgramItem[];
   created_at: string;
-  updated_at: string;
+  updated_at?: string; // missing on some older saved programs
 }
 
 const CROP_TYPES = ['Corn', 'Soybeans', 'Wheat', 'Cotton', 'Hay/Forage', 'Other'];
@@ -310,10 +310,7 @@ export default function CropPrograms() {
     });
   };
 
-  const filtered = programs.sort((a, b) => {
-    if (a.is_active !== b.is_active) return a.is_active ? -1 : 1;
-    return b.updated_at.localeCompare(a.updated_at);
-  });
+  const filtered = programs.sort(compareProgramsForList);
 
   if (loading) {
     return (

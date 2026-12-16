@@ -42,3 +42,9 @@ export function duplicateSectionName(sections: ProgramFormSection[]): string | n
   }
   return null;
 }
+
+/** List order: active first, then newest edit. Older saved programs may have no updated_at; they sort last instead of crashing the page. */
+export const compareProgramsForList = (
+  a: { is_active: boolean; updated_at?: string | null },
+  b: { is_active: boolean; updated_at?: string | null },
+): number => (a.is_active !== b.is_active ? (a.is_active ? -1 : 1) : (b.updated_at ?? '').localeCompare(a.updated_at ?? ''));

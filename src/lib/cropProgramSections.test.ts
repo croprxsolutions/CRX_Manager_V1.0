@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { duplicateSectionName, programItems, programSections } from './cropProgramSections';
+import { compareProgramsForList, duplicateSectionName, programItems, programSections } from './cropProgramSections';
 
 const item = (section_name: string, product_id: string) => ({ product_id, product_name: product_id, rate: 1, rate_unit: 'gal', section_name, notes: '' });
 
@@ -31,5 +31,19 @@ describe('crop program sections', () => {
   it('reads an older saved item with no section name as an unnamed section', () => {
     const legacy = [{ ...item('', 'a'), section_name: undefined as unknown as string }];
     expect(programSections(legacy).map((s) => [s.name, s.items[0].section_name])).toEqual([['', '']]);
+  });
+});
+
+describe('compareProgramsForList', () => {
+  it('sorts a mix of dated and undated programs without crashing: active first, newest first, undated last', () => {
+    const programs = [
+      { id: 'old-undated', is_active: true },
+      { id: 'inactive-new', is_active: false, updated_at: '2026-12-15T00:00:00Z' },
+      { id: 'older', is_active: true, updated_at: '2026-01-01T00:00:00Z' },
+      { id: 'newer', is_active: true, updated_at: '2026-12-01T00:00:00Z' },
+      { id: 'inactive-undated', is_active: false, updated_at: null },
+    ];
+    expect([...programs].sort(compareProgramsForList).map((p) => p.id))
+      .toEqual(['newer', 'older', 'old-undated', 'inactive-new', 'inactive-undated']);
   });
 });

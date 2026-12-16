@@ -205,6 +205,13 @@ describe('Customer Transactions totals', () => {
 
   beforeEach(() => { H.searchTables.add('customers'); });
 
+  it('flags reversed dates even before a customer is picked', () => {
+    at('/customer-transactions', <CustomerTransactionReview />);
+    fireEvent.change(screen.getByLabelText('Report start date'), { target: { value: '2026-11-01' } });
+    fireEvent.change(screen.getByLabelText('Report end date'), { target: { value: '2026-10-31' } });
+    expect(screen.getByText('End date must be on or after start date')).toBeInTheDocument();
+  });
+
   it('asks for both dates and offers only supported shortcuts', async () => {
     at('/customer-transactions?customer=c1', <CustomerTransactionReview />);
     await waitFor(() => expect(customerBox()).toHaveValue('Big Farm'));

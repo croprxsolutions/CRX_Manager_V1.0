@@ -103,8 +103,8 @@ export default function CustomerTransactionReview() {
     setLoading(false);
   }, [customerId, startDate, endDate, toast]);
 
-  const datePrompt = requiredDateRangePrompt(startDate, endDate);
-  const ready = Boolean(customerId && !datePrompt);
+  const prompt = requiredDateRangePrompt(startDate, endDate, customerId ? undefined : 'Select a customer and date range');
+  const ready = !prompt;
   useEffect(() => {
     if (ready) fetchData();
     // A cleared customer or date: a read still running for the old choice must not land.
@@ -254,7 +254,7 @@ export default function CustomerTransactionReview() {
             <DataTable
               data={data as unknown as Record<string, unknown>[]}
               columns={columns as unknown as Column<Record<string, unknown>>[]}
-              emptyTitle={!customerId ? 'Select a customer and date range' : datePrompt ?? 'No transactions'}
+              emptyTitle={prompt ?? 'No transactions'}
               // A read left running for a cleared customer never finishes its loading state.
               loading={ready && !current}
               loadError={failed}

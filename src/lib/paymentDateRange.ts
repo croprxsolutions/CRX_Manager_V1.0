@@ -27,9 +27,10 @@ export function isRangeBackwards(from: string | null, to: string | null): boolea
 }
 
 /** Reports that need two ordered dates cannot infer an open end. */
-export function requiredDateRangePrompt(from: string, to: string): string | null {
-  if (!from || !to) return 'Select a date range';
-  return isRangeBackwards(from, to) ? 'End date must be on or after start date' : null;
+export function requiredDateRangePrompt(from: string, to: string, missingSelection?: string): string | null {
+  if (isRangeBackwards(from, to)) return 'End date must be on or after start date';
+  if (missingSelection) return missingSelection;
+  return from && to ? null : 'Select a date range';
 }
 
 /** Which quick choice the range matches ('all' when no dates are set), else null. */

@@ -53,9 +53,9 @@ export default function LogbookReport() {
   const entityLoadSeq = useRef(0);
   // The current tab's picker choices failed to load.
   const [entitiesFailed, setEntitiesFailed] = useState(false);
-  const datePrompt = requiredDateRangePrompt(startDate, endDate);
-  const hasSelection = tab === 'faa' || Boolean(entityId);
-  const canLoad = !datePrompt && hasSelection;
+  const missingSelection = tab !== 'faa' && !entityId ? `Select a ${tab} and date range to view logbook` : undefined;
+  const prompt = requiredDateRangePrompt(startDate, endDate, missingSelection);
+  const canLoad = !prompt;
   const selectionKey = JSON.stringify([tab, entityId, startDate, endDate]);
   const currentLoad = load?.selectionKey === selectionKey ? load : null;
   const currentData = currentLoad && 'rows' in currentLoad ? currentLoad.rows : [];
@@ -348,7 +348,7 @@ export default function LogbookReport() {
 
   const table = tab === 'faa'
     ? { columns: faaCols, emptyTitle: 'No aerial application records' }
-    : { columns: logbookCols, emptyTitle: 'No application records', prompt: `Select a ${tab} and date range to view logbook` };
+    : { columns: logbookCols, emptyTitle: 'No application records' };
 
   return (
     <div className="space-y-4">
@@ -407,7 +407,7 @@ export default function LogbookReport() {
             <DataTable
                 data={currentData as unknown as Record<string, unknown>[]}
                 columns={table.columns as unknown as Column<Record<string, unknown>>[]}
-                emptyTitle={hasSelection ? datePrompt ?? table.emptyTitle : table.prompt}
+                emptyTitle={prompt ?? table.emptyTitle}
                 loading={canLoad && currentLoad === null}
                 loadError={!!currentLoad && 'failed' in currentLoad}
                 onRetry={reloadLogbook}

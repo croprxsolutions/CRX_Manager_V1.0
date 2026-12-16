@@ -201,7 +201,9 @@ export default function PaymentHistory() {
   // A refresh after voiding a payment is a multi-page read; an older, slower
   // load must not overwrite the newer list, so only the latest may set state.
   const fetchSeq = useRef(0);
+  const activeOperator = useRef<string | null>(null);
   const fetchPayments = useCallback(async () => {
+    if (activeOperator.current !== operator) return;
     const seq = ++fetchSeq.current;
     setReading(true);
     const pending = pendingVoids.get(operator);
@@ -246,8 +248,13 @@ export default function PaymentHistory() {
   }, [operator, toast]);
 
   useEffect(() => {
+    activeOperator.current = operator;
     fetchPayments();
-  }, [fetchPayments]);
+    return () => {
+      activeOperator.current = null;
+      fetchSeq.current += 1;
+    };
+  }, [fetchPayments, operator]);
 
   // Fetch allocations for expanded row
   const fetchAllocations = useCallback(async (setId: string) => {

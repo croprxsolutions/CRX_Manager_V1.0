@@ -276,6 +276,8 @@ describe('Payment History counts payments the way Month-End does (X3/X7)', () =>
     expect(screen.queryByRole('button', { name: 'More actions for check 6311' })).not.toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'More actions for ach REF-7781' })).toBeEnabled();
     expect(H.rpc.mock.calls.filter(([name]) => name === 'void_payment')).toHaveLength(1);
+    // Initial list plus one read from the reopened screen, none from the old one.
+    expect(H.rpc.mock.calls.filter(([name]) => name === 'get_payments_received')).toHaveLength(2);
   });
 
   it('keeps a pending void reason read-only and allows correction or cancel after refusal', async () => {

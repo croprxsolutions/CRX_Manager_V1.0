@@ -102,6 +102,10 @@ DECLARE
   f1 uuid := gen_random_uuid();
   f2 uuid := gen_random_uuid();
   f3 uuid := gen_random_uuid();
+  drv1 uuid := gen_random_uuid();
+  drv2 uuid := gen_random_uuid();
+  d_ok uuid := gen_random_uuid();
+  d_live uuid := gen_random_uuid();
   c record;
 BEGIN
   SELECT id INTO v_admin FROM public.profiles WHERE role = 'admin' AND is_active ORDER BY created_at, id LIMIT 1;
@@ -109,10 +113,10 @@ BEGIN
   IF v_admin IS NULL OR v_rep IS NULL THEN RAISE EXCEPTION 'SMOKE_FAIL: an active admin and sales rep are required'; END IF;
   SET LOCAL session_replication_role = replica;
   INSERT INTO auth.users (id, email)
-    SELECT id, id::text || '@fixture.example.test' FROM unnest(ARRAY[office_id, appl, appl2, rep2]) id;
+    SELECT id, id::text || '@fixture.example.test' FROM unnest(ARRAY[office_id, appl, appl2, rep2, drv1, drv2]) id;
   INSERT INTO public.profiles (id, email, full_name, role, is_active, denied_pages)
     SELECT id, id::text || '@fixture.example.test', '[SMOKE] ' || id::text, role, true, '{}'::text[]
-    FROM (VALUES (office_id, 'office'), (appl, 'applicator'), (appl2, 'applicator'), (rep2, 'sales_rep')) p(id, role);
+    FROM (VALUES (office_id, 'office'), (appl, 'applicator'), (appl2, 'applicator'), (rep2, 'sales_rep'), (drv1, 'driver'), (drv2, 'driver')) p(id, role);
   INSERT INTO public.customers (id, farm_name, is_active) VALUES
     (v_c, '[R8] Invented token farm ' || v_c, true), (v_c2, '[R8] Invented prepay farm ' || v_c2, true),
     (v_c3, '[R9] Invented returned-check farm ' || v_c3, true), (v_c4, '[R9] Invented re-deposit farm ' || v_c4, true),
@@ -127,6 +131,9 @@ BEGIN
     FROM (VALUES (j_batch, 'batch'), (j_ok_admin, 'at_completion'), (j_ok_office, 'at_completion'), (j_done, 'at_completion'),
                  (j_lost, 'at_completion'), (j_live, 'at_completion')) j(id, path);
   UPDATE public.jobs SET status = 'completed' WHERE id = j_done;
+  INSERT INTO public.orders (id, order_number, customer_id, status) VALUES (d_ok, '[R13b]-' || d_ok, customer, 'confirmed');
+  INSERT INTO public.deliveries (id, delivery_number, order_id, customer_id, assigned_driver, scheduled_date, status, created_by)
+    SELECT d.id, '[R13b]-' || d.id, d_ok, customer, drv1, current_date, 'in_progress', v_admin FROM unnest(ARRAY[d_ok, d_live]) d(id);
   INSERT INTO public.fields (id, customer_id, field_name, crop_type, total_acres)
     SELECT f.id, customer, '[R13] field ' || f.id, 'soybeans', 20 FROM unnest(ARRAY[f1, f2, f3]) f(id);
   INSERT INTO public.job_fields (job_id, field_id, acres_to_treat, sort_order)
@@ -634,6 +641,73 @@ BEGIN
     RAISE EXCEPTION 'SMOKE_FAIL: a completion receipt in the earlier form did not replay (H4c): % / %', v_result, v_detail2;
   END IF;
   -- [/H4c]
+
+  -- [H5d] Round 13b: deliveries get the job rule. Offline staging tells only an admin that a delivery is missing (an
+  -- applicator and an unassigned driver get NOT_AUTHORIZED for a missing delivery and for one that is not theirs);
+  -- offline processing tells a driver who lost the delivery NOT_AUTHORIZED whether or not it changed; the assigned
+  -- driver still reaches complete_delivery.
+  FOR c IN SELECT * FROM (VALUES ('applicator missing', appl, gen_random_uuid(), 'NOT_AUTHORIZED'),
+                                 ('applicator not theirs', appl, d_ok, 'NOT_AUTHORIZED'),
+                                 ('unassigned driver missing', drv2, gen_random_uuid(), 'NOT_AUTHORIZED'),
+                                 ('unassigned driver not theirs', drv2, d_ok, 'NOT_AUTHORIZED'),
+                                 ('admin missing', v_admin, gen_random_uuid(), 'TARGET_NOT_FOUND')) t(label, uid, d, want) LOOP
+    RESET ROLE;
+    PERFORM set_config('request.jwt.claim.sub', c.uid::text, true);
+    PERFORM set_config('request.jwt.claims', jsonb_build_object('sub', c.uid, 'role', 'authenticated')::text, true);
+    SET LOCAL ROLE authenticated;
+    v_result := public.stage_offline_action(gen_random_uuid(), 'complete_delivery', c.d, 1, now(),
+                                            '{"signed_by": "R13b"}'::jsonb, gen_random_uuid()::text, now());
+    RESET ROLE;
+    IF v_result->>'failure_code' IS DISTINCT FROM c.want THEN
+      RAISE EXCEPTION 'SMOKE_FAIL: offline staging told the % delivery case something else (H5d): %', c.label, v_result->>'failure_code';
+    END IF;
+  END LOOP;
+  FOR c IN SELECT * FROM (VALUES ('unchanged', false), ('changed', true)) t(label, bump) LOOP
+    RESET ROLE;
+    SET LOCAL session_replication_role = replica;
+    UPDATE public.deliveries SET assigned_driver = drv1 WHERE id = d_ok;
+    SET LOCAL session_replication_role = origin;
+    v_text := (SELECT updated_at::text FROM public.deliveries WHERE id = d_ok);
+    PERFORM set_config('request.jwt.claim.sub', drv1::text, true);
+    PERFORM set_config('request.jwt.claims', jsonb_build_object('sub', drv1, 'role', 'authenticated')::text, true);
+    SET LOCAL ROLE authenticated;
+    v_key := gen_random_uuid()::text;
+    v_set := gen_random_uuid();
+    v_result := public.stage_offline_action(v_set, 'complete_delivery', d_ok, 1, now(), '{"signed_by": "R13b"}'::jsonb,
+                                            v_key, v_text::timestamptz);
+    RESET ROLE;
+    IF v_result->>'status' IS DISTINCT FROM 'received' THEN
+      RAISE EXCEPTION 'SMOKE_FAIL: the assigned driver could not stage a delivery (H5d): %', v_result;
+    END IF;
+    SET LOCAL session_replication_role = replica;
+    UPDATE public.deliveries SET assigned_driver = drv2,
+           updated_at = CASE WHEN c.bump THEN updated_at + interval '1 second' ELSE updated_at END WHERE id = d_ok;
+    SET LOCAL session_replication_role = origin;
+    SET LOCAL ROLE authenticated;
+    v_result := public.process_offline_action(v_set, v_key);
+    RESET ROLE;
+    IF v_result->>'failure_code' IS DISTINCT FROM 'NOT_AUTHORIZED' THEN
+      RAISE EXCEPTION 'SMOKE_FAIL: offline processing told a driver who lost the % delivery something else (H5d): %',
+        c.label, v_result->>'failure_code';
+    END IF;
+  END LOOP;
+  v_text := (SELECT updated_at::text FROM public.deliveries WHERE id = d_live);
+  PERFORM set_config('request.jwt.claim.sub', drv1::text, true);
+  PERFORM set_config('request.jwt.claims', jsonb_build_object('sub', drv1, 'role', 'authenticated')::text, true);
+  SET LOCAL ROLE authenticated;
+  v_key := gen_random_uuid()::text;
+  v_set := gen_random_uuid();
+  v_result := public.stage_offline_action(v_set, 'complete_delivery', d_live, 1, now(), '{"signed_by": "R13b"}'::jsonb,
+                                          v_key, v_text::timestamptz);
+  v_result := public.process_offline_action(v_set, v_key);
+  RESET ROLE;
+  -- The access check lets the assigned driver through to complete_delivery (this bare fixture then stops at its
+  -- completion-evidence rule; a full delivery completion is smoke-offline-action-receipts.sql).
+  IF v_result->>'failure_code' IN ('NOT_AUTHORIZED', 'TARGET_STATE_CONFLICT', 'TARGET_NOT_FOUND')
+     OR (v_result->>'attempt_count')::int IS DISTINCT FROM 1 THEN
+    RAISE EXCEPTION 'SMOKE_FAIL: the assigned driver did not reach complete_delivery offline (H5d): %', v_result;
+  END IF;
+  -- [/H5d]
 
   -- [H4] Job ids: a caller who cannot read jobs gets one refusal for a missing job and for a job hidden from them, on
   -- Start, Complete and offline staging; an admin still gets the batch messages.

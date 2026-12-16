@@ -74,6 +74,11 @@
 --       sorted by field id). complete_job, offline staging and offline processing all fingerprint that form, so the
 --       work staged and the same work completed online match. Receipts saved before it (the work as sent) still match:
 --       complete_job reuses an existing receipt's earlier fingerprint, staging and processing accept either form.
+--   Round 13b (deliveries, same class): offline staging tells only an admin that a job or a delivery is missing; every
+--     other role gets NOT_AUTHORIZED, the outcome of one they may not complete. Offline processing re-checks access
+--     for a delivery receipt too, before reporting its snapshot outcome, through _delivery_action_authorized_now
+--     (staging's rule: active admin or sales rep, or the active driver it is assigned to), which staging now uses as
+--     well. complete_job and complete_delivery are the only operations of both functions.
 -- Not fixed here: M1 (invoice void vs payment lock order) is a known, documented issue.
 -- Apply after 20270429130000 in one transaction.
 -- Rollback: scripts/smoke/release-apply-review-fixes-8-reverse.sql.
@@ -96,7 +101,8 @@ BEGIN
      OR to_regprocedure('public._activity_feed_from_billing_record()') IS NOT NULL
      OR to_regprocedure('public._job_visible_to_caller()') IS NOT NULL
      OR to_regprocedure('public._job_action_authorized_now(uuid)') IS NOT NULL
-     OR to_regprocedure('public._complete_job_work_canonical(jsonb)') IS NOT NULL THEN
+     OR to_regprocedure('public._complete_job_work_canonical(jsonb)') IS NOT NULL
+     OR to_regprocedure('public._delivery_action_authorized_now(uuid)') IS NOT NULL THEN
     RAISE EXCEPTION 'RELEASE_APPLY_REVIEW_8_PREFLIGHT: already applied';
   END IF;
   -- The six bodies replaced, plus the Start wrapper left as it is.
@@ -611,6 +617,26 @@ BEGIN
 END;
 $function$;
 REVOKE ALL ON FUNCTION public._job_action_authorized_now(uuid) FROM PUBLIC, anon, authenticated, service_role;
+
+-- Deliveries: offline Complete. Whether the caller may complete this delivery right now: offline staging's own rule
+-- (active admin or sales rep, or the active driver it is assigned to), shared with offline processing so a pending
+-- receipt never reports the delivery's state to someone who lost it (v0.5.0 apply review 13b).
+-- idempotency-body-check: exempt -- read check, not a callable RPC.
+CREATE OR REPLACE FUNCTION public._delivery_action_authorized_now(p_entity_id uuid)
+ RETURNS boolean
+ LANGUAGE sql
+ STABLE
+ SECURITY DEFINER
+ SET search_path TO 'public', 'pg_temp'
+AS $function$
+  SELECT EXISTS (
+    SELECT 1 FROM public.profiles p JOIN public.deliveries d ON d.id = p_entity_id
+     WHERE p.id = auth.uid() AND p.is_active = true
+       AND (p.role IN ('admin', 'sales_rep')
+            OR (p.role = 'driver' AND d.assigned_driver IS NOT NULL AND d.assigned_driver = p.id))
+  );
+$function$;
+REVOKE ALL ON FUNCTION public._delivery_action_authorized_now(uuid) FROM PUBLIC, anon, authenticated, service_role;
 
 -- Job ids: offline Complete. complete_job's work in one canonical form for the replay fingerprint, used by complete_job,
 -- offline staging and offline processing (v0.5.0 apply review 13, H2): the version precondition and JSON nulls dropped,
@@ -1654,10 +1680,8 @@ BEGIN
       FROM public.deliveries d
      WHERE d.id = p_entity_id;
     v_target_exists := FOUND;
-    v_authorized := v_target_exists AND (
-      v_actor_role IN ('admin', 'sales_rep')
-      OR (v_actor_role = 'driver' AND v_assigned_driver IS NOT NULL AND v_assigned_driver = v_actor)
-    );
+    -- v0.5.0 apply review 13b: the rule lives in _delivery_action_authorized_now, shared with offline processing.
+    v_authorized := v_target_exists AND public._delivery_action_authorized_now(p_entity_id);
 
     IF v_target_exists AND v_quantities IS NOT NULL AND EXISTS (
       SELECT 1
@@ -1831,9 +1855,9 @@ BEGIN
 
   IF v_replay IS NOT NULL THEN
     v_initial_status := 'succeeded';
-  -- v0.5.0 apply review 9 (H3), 12 (H3): for a job, only an admin hears that it is missing; every other role gets
-  -- NOT_AUTHORIZED (v_authorized is false then), the outcome of a batch job or one they may not complete.
-  ELSIF NOT v_target_exists AND (p_operation <> 'complete_job' OR public.is_admin()) THEN
+  -- v0.5.0 apply review 9 (H3), 12 (H3), 13b: for a job or a delivery, only an admin hears that it is missing; every
+  -- other role gets NOT_AUTHORIZED (v_authorized is false then), the outcome of one they may not complete.
+  ELSIF NOT v_target_exists AND public.is_admin() THEN
     v_initial_status := 'needs_review';
     v_failure_code := 'TARGET_NOT_FOUND';
     v_failure_summary := 'The referenced delivery or job no longer exists.';
@@ -2233,9 +2257,10 @@ BEGIN
     END IF;
   END IF;
 
-  -- v0.5.0 apply review 11 (H3): a pending job receipt says nothing about the job (changed, missing) to a caller who
-  -- may no longer complete it.
-  IF v_receipt.operation = 'complete_job' AND NOT public._job_action_authorized_now(v_receipt.entity_id) THEN
+  -- v0.5.0 apply review 11 (H3), 13b: a pending receipt says nothing about its job or delivery (changed, missing) to a
+  -- caller who may no longer complete it. These are the only two operations.
+  IF (v_receipt.operation = 'complete_job' AND NOT public._job_action_authorized_now(v_receipt.entity_id))
+     OR (v_receipt.operation = 'complete_delivery' AND NOT public._delivery_action_authorized_now(v_receipt.entity_id)) THEN
     UPDATE public.offline_action_receipts
        SET status = 'needs_review',
            failure_code = 'NOT_AUTHORIZED',
@@ -2455,11 +2480,12 @@ BEGIN
       ('public._job_visible_to_caller()', '1ecd2b4b7da59c96bb0773b918bb013f', false, '{postgres=X/postgres}'),
       ('public._job_action_authorized_now(uuid)', 'aad1a173925a5eec881c467b0e2b9ff3', true, '{postgres=X/postgres}'),
       ('public._complete_job_work_canonical(jsonb)', 'e3929a999bbca16ceb96c923f606372b', false, '{postgres=X/postgres}'),
+      ('public._delivery_action_authorized_now(uuid)', 'ba723dfcfa8331f208863d603724a2fd', true, '{postgres=X/postgres}'),
       ('public._edit_prepay_credit_replay_impl_20261015(uuid,bigint,text,text,text,uuid,text)', '81181a0756c347952416b5cbbc7e826b', true, '{postgres=X/postgres}'),
-      ('public.process_offline_action(uuid,text)', '81216ffdc3f542ce2d4bf79e0e4e6ab8', true, '{postgres=X/postgres,authenticated=X/postgres,service_role=X/postgres}'),
+      ('public.process_offline_action(uuid,text)', '9d00137bb13f02f657b6ed1313d648c0', true, '{postgres=X/postgres,authenticated=X/postgres,service_role=X/postgres}'),
       ('public._complete_job_replay_impl_20261015(uuid,jsonb,uuid,text)', '6993bdfa8c16795be127bf448a78568c', true, '{postgres=X/postgres}'),
       ('public.complete_job(uuid,jsonb,uuid,text)', '18d47799bcdd8d3eef531567ef104f24', true, '{postgres=X/postgres,authenticated=X/postgres,service_role=X/postgres}'),
-      ('public.stage_offline_action(uuid,text,uuid,integer,timestamp with time zone,jsonb,text,timestamp with time zone)', 'a9ad250ea9db7d3d8085bbe2ad4136f4', true, '{postgres=X/postgres,authenticated=X/postgres,service_role=X/postgres}')
+      ('public.stage_offline_action(uuid,text,uuid,integer,timestamp with time zone,jsonb,text,timestamp with time zone)', 'bc3d83d42933a664556c9c1250ae0750', true, '{postgres=X/postgres,authenticated=X/postgres,service_role=X/postgres}')
     ) AS e(sig, body_md5, secdef, acl)
     LEFT JOIN pg_proc p ON p.oid = to_regprocedure(e.sig)
    WHERE p.oid IS NULL

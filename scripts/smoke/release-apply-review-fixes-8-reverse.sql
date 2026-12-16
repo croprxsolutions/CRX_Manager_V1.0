@@ -32,12 +32,13 @@ BEGIN
         ('public._job_visible_to_caller()', '1ecd2b4b7da59c96bb0773b918bb013f'),
         ('public._job_action_authorized_now(uuid)', 'aad1a173925a5eec881c467b0e2b9ff3'),
         ('public._complete_job_work_canonical(jsonb)', 'e3929a999bbca16ceb96c923f606372b'),
+        ('public._delivery_action_authorized_now(uuid)', 'ba723dfcfa8331f208863d603724a2fd'),
         ('public._edit_prepay_credit_replay_impl_20261015(uuid,bigint,text,text,text,uuid,text)', '81181a0756c347952416b5cbbc7e826b'),
-        ('public.process_offline_action(uuid,text)', '81216ffdc3f542ce2d4bf79e0e4e6ab8'),
+        ('public.process_offline_action(uuid,text)', '9d00137bb13f02f657b6ed1313d648c0'),
         ('public._complete_job_replay_impl_20261015(uuid,jsonb,uuid,text)', '6993bdfa8c16795be127bf448a78568c'),
         ('public.complete_job(uuid,jsonb,uuid,text)', '18d47799bcdd8d3eef531567ef104f24'),
-        ('public.stage_offline_action(uuid,text,uuid,integer,timestamp with time zone,jsonb,text,timestamp with time zone)', 'a9ad250ea9db7d3d8085bbe2ad4136f4')) AS e(sig, body_md5)
-        JOIN pg_proc p ON p.oid = to_regprocedure(e.sig) AND md5(replace(p.prosrc, chr(13), '')) = e.body_md5) <> 13 THEN
+        ('public.stage_offline_action(uuid,text,uuid,integer,timestamp with time zone,jsonb,text,timestamp with time zone)', 'bc3d83d42933a664556c9c1250ae0750')) AS e(sig, body_md5)
+        JOIN pg_proc p ON p.oid = to_regprocedure(e.sig) AND md5(replace(p.prosrc, chr(13), '')) = e.body_md5) <> 14 THEN
     RAISE EXCEPTION 'RELEASE_APPLY_REVIEW_8_REVERSE_PREFLIGHT: 20270429140000 is not in place as applied';
   END IF;
   -- Nothing but the activity_insert policy and the feed helper may use the two helpers being dropped.
@@ -48,7 +49,7 @@ BEGIN
      OR EXISTS (SELECT 1 FROM pg_policy pl WHERE pg_get_expr(pl.polqual, pl.polrelid) ~ '_activity_(is_billing|feed_from_billing_record)') THEN
     RAISE EXCEPTION 'RELEASE_APPLY_REVIEW_8_REVERSE_PREFLIGHT: something else now uses the billing activity helpers';
   END IF;
-  IF EXISTS (SELECT 1 FROM pg_proc p WHERE p.prosrc ~ '_job_(visible_to_caller|action_authorized_now)\(|_complete_job_work_canonical\('
+  IF EXISTS (SELECT 1 FROM pg_proc p WHERE p.prosrc ~ '_job_(visible_to_caller|action_authorized_now)\(|_complete_job_work_canonical\(|_delivery_action_authorized_now\('
                AND p.proname NOT IN ('_start_job_replay_impl_20261015', '_complete_job_replay_impl_20261015', 'complete_job',
                                      'stage_offline_action', 'process_offline_action')) THEN
     RAISE EXCEPTION 'RELEASE_APPLY_REVIEW_8_REVERSE_PREFLIGHT: something else now uses the job visibility helpers';
@@ -1985,6 +1986,7 @@ GRANT EXECUTE ON FUNCTION public.process_offline_action(uuid, text) TO authentic
 DROP FUNCTION public._job_visible_to_caller();
 DROP FUNCTION public._job_action_authorized_now(uuid);
 DROP FUNCTION public._complete_job_work_canonical(jsonb);
+DROP FUNCTION public._delivery_action_authorized_now(uuid);
 
 DROP TRIGGER zz_activity_feed_from_billing_record ON public.write_offs;
 DROP TRIGGER zz_activity_feed_from_billing_record ON public.returns;
@@ -2013,6 +2015,7 @@ BEGIN
      OR to_regprocedure('public._job_visible_to_caller()') IS NOT NULL
      OR to_regprocedure('public._job_action_authorized_now(uuid)') IS NOT NULL
      OR to_regprocedure('public._complete_job_work_canonical(jsonb)') IS NOT NULL
+     OR to_regprocedure('public._delivery_action_authorized_now(uuid)') IS NOT NULL
      OR NOT has_table_privilege('authenticated', 'public.write_offs', 'INSERT')
      OR NOT EXISTS (SELECT 1 FROM pg_policy
         WHERE polrelid = 'public.activity_feed'::regclass AND polname = 'activity_insert' AND polcmd = 'a'

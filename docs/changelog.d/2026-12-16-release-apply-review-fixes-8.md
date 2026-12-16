@@ -1,7 +1,9 @@
-## 2026-12-16 - Payments and Prepay Credits checks save only in a read committed transaction; Record Anyway tokens are random and warnings no longer depend on returned checks; billing activity is written only by the database; job refusals no longer reveal which jobs exist (v0.5.0 apply review 8 to 10)
+## 2026-12-16 - Payments and Prepay Credits checks save only in a read committed transaction; Record Anyway tokens are random and warnings no longer depend on returned checks; billing activity is written only by the database; job refusals no longer reveal which jobs exist (v0.5.0 apply review 8 to 11)
 
 - A payment or Prepay Credits check is refused (`RECEIPT_NEEDS_READ_COMMITTED`) if it is saved inside a transaction at a stricter isolation level, so the duplicate-check lookup always sees every receipt saved before it. The app always saves at the default level, so screens are unchanged.
 - Each duplicate-check warning now carries a fresh Record Anyway token. It still confirms only that exact warning; a warning left open across this update just shows again.
 - A sales rep now gets the duplicate-check warning for a receipt that matches one whose check was returned (admin and Office still do not), so the warning never depends on returns a rep cannot see.
 - Billing activity entries are written only by the database. The four the screens used to add (write-off, return credit, Prepay Credits check, applying prepay to an invoice) are now written when the operation saves, with the same wording, and one per prepay application; an early-pay discount adds none. Signed-in users can no longer insert write-offs directly (no screen did).
 - Start, Complete and offline job sync give users who cannot open jobs the same refusal for a job that does not exist as for one they may not use, instead of naming the job or how it takes stock.
+- Editing a Prepay Credits check's number into another check's is always refused, even if the editor's access changes during the save.
+- Applicators get the same "Not authorized" answer as Office for a batch job on Start, and offline sync no longer tells a user who lost a job whether it changed.

@@ -1,8 +1,10 @@
--- Reverse of 20270429140000_release_apply_review_fixes_8 (v0.5.0 apply review rounds 8 to 10): restores the duplicate
+-- Reverse of 20270429140000_release_apply_review_fixes_8 (v0.5.0 apply review rounds 8 to 11): restores the duplicate
 -- lookup body from 20270429110000 (any transaction isolation; a deterministic Record Anyway token; returned checks left
 -- out for every caller), Start's body from 20270429110000, Complete's body and offline staging from 20270428150000,
--- Complete's wrapper from 20270429011900, the activity-feed helper body from 20270429130000 and the activity_insert policy
--- from 20270427170000, drops the four billing feed triggers, _activity_feed_from_billing_record and _activity_is_billing,
+-- Complete's wrapper from 20270429011900, the Prepay Credits edit from 20270429100000, offline processing from
+-- 20270428150000, the activity-feed helper body from 20270429130000 and the activity_insert policy
+-- from 20270427170000, drops the four billing feed triggers, _activity_feed_from_billing_record, _activity_is_billing, _job_visible_to_caller
+-- and _job_action_authorized_now,
 -- and gives authenticated back INSERT on write_offs (admins only, by the 20260727145843 policy). The screens' own
 -- logActivity calls for the four billing events work again.
 -- It also removes the migration's ledger row, so the next deploy applies 20270429140000 again instead of skipping it.
@@ -22,15 +24,19 @@ BEGIN
     RAISE EXCEPTION 'RELEASE_APPLY_REVIEW_8_REVERSE_PREFLIGHT: run as one transaction';
   END IF;
   IF (SELECT count(*) FROM (VALUES
-        ('public._check_duplicate_receipt_20261213(uuid,text[],bigint,text,uuid,text,text,jsonb)', '5511787e648636f7f18157c78382b09b'),
-        ('public._start_job_replay_impl_20261015(uuid,uuid,text)', '7e5ee84cbf002a3c828a41199aba94be'),
+        ('public._check_duplicate_receipt_20261213(uuid,text[],bigint,text,uuid,text,text,jsonb)', 'd8d9f8c0e4760f19a5806cabe60bb7e7'),
+        ('public._start_job_replay_impl_20261015(uuid,uuid,text)', 'a770a85e84c3af493a7627ecfb86bd3f'),
         ('public._activity_row_hidden_from_caller(text,text)', 'de72a6298da182991934d9ecbd76c385'),
         ('public._activity_is_billing(text,text)', '4c7b750c10d9ff67a4576986af48578d'),
         ('public._activity_feed_from_billing_record()', '28290fd1384b716110169f409a19e4df'),
-        ('public._complete_job_replay_impl_20261015(uuid,jsonb,uuid,text)', 'fb7b86ff9a054a8d53a0bd592fe4f862'),
-        ('public.complete_job(uuid,jsonb,uuid,text)', '756e24efda6ebe0a942f915b4186e13c'),
-        ('public.stage_offline_action(uuid,text,uuid,integer,timestamp with time zone,jsonb,text,timestamp with time zone)', '2923140ac0e6f0fe5ca51d1c4d3073ed')) AS e(sig, body_md5)
-        JOIN pg_proc p ON p.oid = to_regprocedure(e.sig) AND md5(replace(p.prosrc, chr(13), '')) = e.body_md5) <> 8 THEN
+        ('public._job_visible_to_caller()', '1ecd2b4b7da59c96bb0773b918bb013f'),
+        ('public._job_action_authorized_now(uuid)', 'd140d56349f7ecc8111ba8bdf58c6f55'),
+        ('public._edit_prepay_credit_replay_impl_20261015(uuid,bigint,text,text,text,uuid,text)', '9ec86099899c6732057023a7f58c16d5'),
+        ('public.process_offline_action(uuid,text)', '0ec9c1442a4ac3472c964c446ea6dc67'),
+        ('public._complete_job_replay_impl_20261015(uuid,jsonb,uuid,text)', '5c278d2930bc0e4c2fb24ac094195949'),
+        ('public.complete_job(uuid,jsonb,uuid,text)', 'e96a9881cadeb82cfede0e9bf70a80ff'),
+        ('public.stage_offline_action(uuid,text,uuid,integer,timestamp with time zone,jsonb,text,timestamp with time zone)', '5f53e30ed1de4ce851a0e977ce96114e')) AS e(sig, body_md5)
+        JOIN pg_proc p ON p.oid = to_regprocedure(e.sig) AND md5(replace(p.prosrc, chr(13), '')) = e.body_md5) <> 12 THEN
     RAISE EXCEPTION 'RELEASE_APPLY_REVIEW_8_REVERSE_PREFLIGHT: 20270429140000 is not in place as applied';
   END IF;
   -- Nothing but the activity_insert policy and the feed helper may use the two helpers being dropped.
@@ -40,6 +46,11 @@ BEGIN
                   AND NOT (pl.polrelid = 'public.activity_feed'::regclass AND pl.polname = 'activity_insert'))
      OR EXISTS (SELECT 1 FROM pg_policy pl WHERE pg_get_expr(pl.polqual, pl.polrelid) ~ '_activity_(is_billing|feed_from_billing_record)') THEN
     RAISE EXCEPTION 'RELEASE_APPLY_REVIEW_8_REVERSE_PREFLIGHT: something else now uses the billing activity helpers';
+  END IF;
+  IF EXISTS (SELECT 1 FROM pg_proc p WHERE p.prosrc ~ '_job_(visible_to_caller|action_authorized_now)\('
+               AND p.proname NOT IN ('_start_job_replay_impl_20261015', '_complete_job_replay_impl_20261015', 'complete_job',
+                                     'stage_offline_action', 'process_offline_action')) THEN
+    RAISE EXCEPTION 'RELEASE_APPLY_REVIEW_8_REVERSE_PREFLIGHT: something else now uses the job visibility helpers';
   END IF;
 END;
 $preflight$;
@@ -1518,6 +1529,461 @@ ALTER POLICY activity_insert ON public.activity_feed
   WITH CHECK (performed_by = (SELECT auth.uid()) AND event_type NOT LIKE 'auth\_password\_reset%'
               AND event_type <> 'duplicate_check_recorded_anyway');
 
+CREATE OR REPLACE FUNCTION public._edit_prepay_credit_replay_impl_20261015(p_credit_id uuid, p_new_balance_cents bigint DEFAULT NULL::bigint, p_reference_number text DEFAULT NULL::text, p_bucket_label text DEFAULT NULL::text, p_notes text DEFAULT NULL::text, p_performed_by uuid DEFAULT NULL::uuid, p_idempotency_key text DEFAULT NULL::text)
+ RETURNS jsonb
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO 'public', 'pg_temp'
+AS $function$
+DECLARE
+  v_credit      record;
+  v_old_balance bigint;
+  v_delta       bigint;
+  v_actor       uuid;
+  v_actor_role  text;
+  v_existing    jsonb;
+  v_sum_applied bigint;
+  v_check_cents bigint;
+  v_matches_before integer;
+  v_matches_after integer;
+  v_dup_detail  text;
+BEGIN
+  IF p_idempotency_key IS NOT NULL THEN
+    SELECT result INTO v_existing
+      FROM idempotency_keys
+      WHERE idempotency_key = p_idempotency_key AND operation = 'edit_prepay_credit';
+    IF v_existing IS NOT NULL THEN
+      RETURN jsonb_build_object('success', true, 'credit_id', p_credit_id, 'idempotent', true);
+    END IF;
+  END IF;
+
+  v_actor := auth.uid();
+  IF v_actor IS NULL THEN RAISE EXCEPTION 'AUTH_REQUIRED'; END IF;
+  IF p_performed_by IS NOT NULL AND p_performed_by IS DISTINCT FROM v_actor THEN
+    RAISE EXCEPTION 'ACTOR_MISMATCH';
+  END IF;
+
+  -- Codex P1 fix (2026-05-16): IS DISTINCT FROM treats NULL (deactivated user
+  -- or missing profile row) as "not admin" and raises. Prior `!= 'admin'`
+  -- evaluated to NULL when subquery was empty and silently allowed mutation.
+  SELECT role INTO v_actor_role
+  FROM profiles
+  WHERE id = v_actor AND is_active = true;
+
+  IF v_actor_role IS DISTINCT FROM 'admin' THEN
+    RAISE EXCEPTION 'Admin access required to edit prepay credits';
+  END IF;
+
+  -- The month lock(s) this writer will need, then the customer's receipt lock, before any row lock: a payment save's
+  -- order (check_period_open, then the receipt lock), so a queued Month-End Close cannot deadlock them (apply review 3 r2).
+  -- An edit rewrites the credit (its month, by the closed-month trigger).
+  PERFORM _lock_accounting_months(ARRAY(SELECT (c.created_at AT TIME ZONE 'America/Chicago')::date FROM prepay_credits c WHERE c.id = p_credit_id), false);
+  PERFORM pg_advisory_xact_lock(hashtextextended('crx.receipt_customer:' || c.customer_id::text, 0))
+     FROM prepay_credits c WHERE c.id = p_credit_id;
+  SELECT * INTO v_credit FROM prepay_credits WHERE id = p_credit_id FOR UPDATE;
+  IF NOT FOUND THEN RAISE EXCEPTION 'Prepay credit not found: %', p_credit_id; END IF;
+
+  -- M9: a credit with a refund or a returned check recorded on it keeps its amounts (the edit would rewrite its
+  -- original amount and erase them). Reference, label and notes can still change; the screen always sends the
+  -- balance, so an unchanged balance is treated as no balance change.
+  -- A Prepayment Manager check's amounts are locked too (its creation entry records them; a mistyped check is deleted
+  -- whole and entered again). So is an overpayment's: its payment records it (an edit would break the payment's totals
+  -- and stop the customer's refunds and returns); the payment is voided instead.
+  IF public._prepay_credit_reversed_20270225(p_credit_id)
+     OR (v_credit.source_type = 'check' AND v_credit.allocation_set_id IS NULL)
+     OR v_credit.source_type = 'overpayment' THEN
+    IF p_new_balance_cents IS NOT NULL AND p_new_balance_cents IS DISTINCT FROM v_credit.balance_cents THEN
+      IF public._prepay_credit_reversed_20270225(p_credit_id) THEN
+        RAISE EXCEPTION 'PREPAY_CREDIT_HAS_REVERSALS: this credit has a refund or returned check recorded; its balance cannot be edited';
+      END IF;
+      IF v_credit.source_type = 'overpayment' THEN
+        RAISE EXCEPTION 'PREPAY_OVERPAYMENT_LOCKED: an overpayment''s amount comes from its payment and cannot be edited; void the payment to undo it';
+      END IF;
+      RAISE EXCEPTION 'PREPAY_CHECK_AMOUNT_LOCKED: a prepayment check''s amount cannot be edited; delete the whole check and enter it again';
+    END IF;
+    p_new_balance_cents := NULL;
+  END IF;
+
+  v_old_balance := v_credit.balance_cents;
+
+  SELECT COALESCE(SUM(applied_amount_cents), 0) INTO v_sum_applied
+  FROM prepay_applications WHERE prepay_credit_id = p_credit_id;
+
+  -- A new reference on a Prepayment Manager check must not make it match another active receipt (same customer, number
+  -- and check total): an edit has no Record Anyway. The duplicate lookup counts the matches for the new number before
+  -- and after the change, under the receipt lock taken above (v0.5.0 apply review 3, H2).
+  IF p_reference_number IS NOT NULL AND v_credit.source_type = 'check' AND v_credit.allocation_set_id IS NULL
+     AND v_credit.original_amount_cents > 0 THEN
+    -- The check's total as the lookup sums it: every bucket of the same entry.
+    SELECT COALESCE(sum(p.original_amount_cents), 0)::bigint INTO v_check_cents
+      FROM prepay_credits p
+     WHERE p.customer_id = v_credit.customer_id AND p.source_type = 'check' AND p.allocation_set_id IS NULL
+       AND p.original_amount_cents > 0 AND p.created_at = v_credit.created_at
+       AND p.source_reference IS NOT DISTINCT FROM v_credit.source_reference
+       AND (SELECT a.id FROM financial_audit_log a
+             WHERE a.operation_type = 'prepay_credit_created' AND a.entity_type = 'prepay_credit'
+               AND a.entity_id = v_credit.customer_id AND a.new_values -> 'credit_ids' ? p.id::text ORDER BY a.id LIMIT 1)
+           IS NOT DISTINCT FROM
+           (SELECT a.id FROM financial_audit_log a
+             WHERE a.operation_type = 'prepay_credit_created' AND a.entity_type = 'prepay_credit'
+               AND a.entity_id = v_credit.customer_id AND a.new_values -> 'credit_ids' ? p_credit_id::text ORDER BY a.id LIMIT 1);
+    BEGIN
+      PERFORM public._check_duplicate_receipt_20261213(v_credit.customer_id, ARRAY[p_reference_number], v_check_cents,
+        NULL, v_actor, 'edit_prepay_credit', NULL, '{"payment_method": "check"}'::jsonb);
+      v_matches_before := 0;
+    EXCEPTION WHEN SQLSTATE 'P0001' THEN
+      IF SQLERRM NOT LIKE 'DUPLICATE_CHECK_RECEIPT:%' THEN RAISE; END IF;
+      GET STACKED DIAGNOSTICS v_dup_detail = PG_EXCEPTION_DETAIL;
+      v_matches_before := (v_dup_detail::jsonb ->> 'match_count')::integer;
+    END;
+  END IF;
+
+  UPDATE prepay_credits SET
+    balance_cents    = COALESCE(p_new_balance_cents, balance_cents),
+    original_amount_cents = CASE
+      WHEN p_new_balance_cents IS NOT NULL THEN p_new_balance_cents + v_sum_applied
+      ELSE original_amount_cents
+    END,
+    reference_number = COALESCE(p_reference_number, reference_number),
+    bucket_label     = COALESCE(p_bucket_label, bucket_label),
+    notes            = COALESCE(p_notes, notes),
+    updated_at       = now()
+  WHERE id = p_credit_id;
+
+  -- Another receipt already matched the new number; the change added this check to them.
+  IF v_matches_before > 0 THEN
+    BEGIN
+      PERFORM public._check_duplicate_receipt_20261213(v_credit.customer_id, ARRAY[p_reference_number], v_check_cents,
+        NULL, v_actor, 'edit_prepay_credit', NULL, '{"payment_method": "check"}'::jsonb);
+      v_matches_after := 0;
+    EXCEPTION WHEN SQLSTATE 'P0001' THEN
+      IF SQLERRM NOT LIKE 'DUPLICATE_CHECK_RECEIPT:%' THEN RAISE; END IF;
+      GET STACKED DIAGNOSTICS v_dup_detail = PG_EXCEPTION_DETAIL;
+      v_matches_after := (v_dup_detail::jsonb ->> 'match_count')::integer;
+    END;
+    IF v_matches_after > v_matches_before THEN
+      RAISE EXCEPTION 'PREPAY_EDIT_DUPLICATE_RECEIPT: Another receipt already has this check number and amount. Nothing was saved.';
+    END IF;
+  END IF;
+
+  IF p_new_balance_cents IS NOT NULL AND p_new_balance_cents != v_old_balance THEN
+    v_delta := p_new_balance_cents - v_old_balance;
+    UPDATE customers
+    SET prepay_balance_cents = GREATEST(prepay_balance_cents + v_delta, 0), updated_at = now() /* M9: the cached balance changed */
+    WHERE id = v_credit.customer_id;
+  END IF;
+
+  INSERT INTO financial_audit_log (
+    operation_type, entity_type, entity_id,
+    actor_user_id, old_values, new_values,
+    total_impact_cents, description
+  ) VALUES (
+    'prepay_edited', 'prepay', p_credit_id, v_actor,
+    jsonb_build_object(
+      'balance_cents', v_old_balance,
+      'original_amount_cents', v_credit.original_amount_cents,
+      'sum_applied_cents', v_sum_applied,
+      'reference_number', v_credit.reference_number,
+      'bucket_label', v_credit.bucket_label
+    ),
+    jsonb_build_object(
+      'balance_cents', COALESCE(p_new_balance_cents, v_old_balance),
+      'original_amount_cents', CASE
+        WHEN p_new_balance_cents IS NOT NULL THEN p_new_balance_cents + v_sum_applied
+        ELSE v_credit.original_amount_cents
+      END,
+      'reference_number', COALESCE(p_reference_number, v_credit.reference_number),
+      'bucket_label', COALESCE(p_bucket_label, v_credit.bucket_label)
+    ),
+    COALESCE(p_new_balance_cents - v_old_balance, 0),
+    'Edited prepay credit ' || COALESCE(v_credit.reference_number, v_credit.id::text)
+  );
+
+  IF p_idempotency_key IS NOT NULL THEN
+    INSERT INTO idempotency_keys (idempotency_key, operation, result)
+    VALUES (p_idempotency_key, 'edit_prepay_credit', jsonb_build_object('credit_id', p_credit_id));
+  END IF;
+
+  RETURN jsonb_build_object(
+    'success', true, 'credit_id', p_credit_id,
+    'old_balance_cents', v_old_balance,
+    'new_balance_cents', COALESCE(p_new_balance_cents, v_old_balance)
+  );
+END;
+$function$;
+REVOKE ALL ON FUNCTION public._edit_prepay_credit_replay_impl_20261015(uuid, bigint, text, text, text, uuid, text) FROM PUBLIC, anon, authenticated, service_role;
+
+CREATE OR REPLACE FUNCTION public.process_offline_action(p_client_action_id uuid, p_idempotency_key text DEFAULT NULL::text)
+ RETURNS jsonb
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO 'public', 'pg_temp'
+AS $function$
+DECLARE
+  v_actor uuid := auth.uid();
+  v_receipt public.offline_action_receipts%ROWTYPE;
+  v_result jsonb;
+  v_sqlstate text;
+  v_message text;
+  v_failure_code text;
+  v_failure_summary text;
+  v_target_updated_at timestamptz;
+BEGIN
+  IF v_actor IS NULL THEN
+    RAISE EXCEPTION 'AUTH_REQUIRED';
+  END IF;
+  IF NOT EXISTS (
+    SELECT 1 FROM public.profiles p
+    WHERE p.id = v_actor AND p.is_active = true
+  ) THEN
+    RAISE EXCEPTION 'NOT_AUTHORIZED: active profile required';
+  END IF;
+  IF p_client_action_id IS NULL OR p_idempotency_key IS NULL OR btrim(p_idempotency_key) = '' THEN
+    RAISE EXCEPTION 'PAYLOAD_INVALID: action ID and idempotency key are required';
+  END IF;
+
+  SELECT *
+    INTO v_receipt
+    FROM public.offline_action_receipts r
+   WHERE r.client_action_id = p_client_action_id
+   FOR UPDATE;
+
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'TARGET_NOT_FOUND: offline receipt not found';
+  END IF;
+  IF v_receipt.actor_id IS DISTINCT FROM v_actor THEN
+    RAISE EXCEPTION 'ACTOR_MISMATCH';
+  END IF;
+  IF v_receipt.idempotency_key IS DISTINCT FROM p_idempotency_key THEN
+    RAISE EXCEPTION 'IDEMPOTENCY_KEY_REUSE';
+  END IF;
+
+  IF v_receipt.status = 'succeeded' THEN
+    RETURN jsonb_build_object(
+      'client_action_id', v_receipt.client_action_id,
+      'operation', v_receipt.operation,
+      'entity_id', v_receipt.entity_id,
+      'status', v_receipt.status,
+      'result', v_receipt.result,
+      'attempt_count', v_receipt.attempt_count,
+      'succeeded_at', v_receipt.succeeded_at,
+      'updated_at', v_receipt.updated_at
+    );
+  END IF;
+  IF v_receipt.status = 'needs_review' THEN
+    RAISE EXCEPTION 'OFFLINE_ACTION_NEEDS_REVIEW';
+  END IF;
+
+  -- Re-check immediately before the canonical mutation. This closes the gap
+  -- where staging committed as received, the target changed, and processing
+  -- retried later after a weak-connection interruption.
+  IF v_receipt.entity_snapshot_at IS NOT NULL THEN
+    IF v_receipt.operation = 'complete_delivery' THEN
+      SELECT d.updated_at INTO v_target_updated_at
+      FROM public.deliveries d
+      WHERE d.id = v_receipt.entity_id
+      FOR UPDATE;
+    ELSE
+      -- Take the same per-request lock as online completion before the job lock.
+      PERFORM pg_advisory_xact_lock(hashtextextended('crx:idempotency:' || p_idempotency_key, 0));
+      SELECT j.updated_at INTO v_target_updated_at
+      FROM public.jobs j
+      WHERE j.id = v_receipt.entity_id
+      FOR UPDATE;
+    END IF;
+  END IF;
+
+  IF v_receipt.entity_snapshot_at IS NULL
+     OR v_target_updated_at IS DISTINCT FROM v_receipt.entity_snapshot_at THEN
+    v_failure_code := CASE
+      WHEN v_receipt.entity_snapshot_at IS NULL THEN 'LEGACY_OUTCOME_UNKNOWN'
+      ELSE 'TARGET_STATE_CONFLICT'
+    END;
+    v_failure_summary := CASE
+      WHEN v_receipt.entity_snapshot_at IS NULL
+        THEN 'This saved action does not include a target snapshot. Office review is required before it can run.'
+      ELSE 'The delivery or job changed after this action reached the server. Office review is required.'
+    END;
+    UPDATE public.offline_action_receipts
+       SET status = 'needs_review',
+           failure_code = v_failure_code,
+           failure_summary = v_failure_summary,
+           needs_review_at = now()
+     WHERE client_action_id = p_client_action_id;
+    RETURN jsonb_build_object(
+      'client_action_id', v_receipt.client_action_id,
+      'operation', v_receipt.operation,
+      'entity_id', v_receipt.entity_id,
+      'status', 'needs_review',
+      'failure_code', v_failure_code,
+      'failure_summary', v_failure_summary,
+      'attempt_count', v_receipt.attempt_count
+    );
+  END IF;
+
+  IF v_receipt.attempt_count >= 50 THEN
+    UPDATE public.offline_action_receipts
+       SET status = 'needs_review',
+           failure_code = 'RETRY_LIMIT',
+           failure_summary = 'The server retry limit was reached. Office review is required.',
+           needs_review_at = now()
+     WHERE client_action_id = p_client_action_id;
+    RETURN jsonb_build_object(
+      'client_action_id', v_receipt.client_action_id,
+      'operation', v_receipt.operation,
+      'entity_id', v_receipt.entity_id,
+      'status', 'needs_review',
+      'failure_code', 'RETRY_LIMIT',
+      'failure_summary', 'The server retry limit was reached. Office review is required.'
+    );
+  END IF;
+
+  UPDATE public.offline_action_receipts
+     SET attempt_count = attempt_count + 1,
+         last_attempt_at = now()
+   WHERE client_action_id = p_client_action_id;
+
+  BEGIN
+    IF v_receipt.operation = 'complete_delivery' THEN
+      SELECT public.complete_delivery(
+        p_delivery_id => v_receipt.entity_id,
+        p_signed_by => v_receipt.request_payload->>'signed_by',
+        p_performed_by => v_actor,
+        p_quantities => v_receipt.request_payload->'quantities',
+        p_issue_type => v_receipt.request_payload->>'issue_type',
+        p_issue_notes => v_receipt.request_payload->>'issue_notes',
+        p_idempotency_key => v_receipt.idempotency_key,
+        p_completed_at => (v_receipt.request_payload->>'completed_at')::timestamptz
+      ) INTO v_result;
+
+      IF jsonb_typeof(v_result) <> 'object'
+         OR v_result->>'delivery_id' IS DISTINCT FROM v_receipt.entity_id::text
+         OR v_result->>'status' NOT IN ('completed', 'partial') THEN
+        RAISE EXCEPTION 'OFFLINE_RESULT_INVALID';
+      END IF;
+
+    ELSIF v_receipt.operation = 'complete_job' THEN
+      SELECT public.complete_job(
+        p_job_id => v_receipt.entity_id,
+        -- Forward the checked version without changing the stored payload or replay fingerprint.
+        p_applied_info => v_receipt.request_payload ||
+          jsonb_build_object('expected_job_updated_at', v_receipt.entity_snapshot_at),
+        p_performed_by => v_actor,
+        p_idempotency_key => v_receipt.idempotency_key
+      ) INTO v_result;
+
+      IF jsonb_typeof(v_result) <> 'object'
+         OR v_result->'success' IS DISTINCT FROM 'true'::jsonb
+         OR v_result->>'job_id' IS DISTINCT FROM v_receipt.entity_id::text
+         OR COALESCE(btrim(v_result->>'record_number'), '') = '' THEN
+        RAISE EXCEPTION 'OFFLINE_RESULT_INVALID';
+      END IF;
+
+    ELSE
+      RAISE EXCEPTION 'UNSUPPORTED_OPERATION';
+    END IF;
+
+  EXCEPTION WHEN OTHERS THEN
+    GET STACKED DIAGNOSTICS
+      v_sqlstate = RETURNED_SQLSTATE,
+      v_message = MESSAGE_TEXT;
+
+    -- These classes are retryable infrastructure/transaction failures. Re-raise
+    -- so this entire call, including attempt_count, rolls back to received.
+    IF left(v_sqlstate, 2) IN ('08', '40', '53', '57', '58') THEN
+      RAISE;
+    END IF;
+
+    -- The canonical functions currently use stable English tokens rather than
+    -- structured SQLSTATEs for business failures. Keep these phrases aligned
+    -- with their live definitions; the rolled-back smoke deliberately catches
+    -- drift in the lifecycle-conflict phrase.
+    IF v_message = 'OFFLINE_RESULT_INVALID' THEN
+      v_failure_code := 'RESULT_INVALID';
+      v_failure_summary := 'The business action returned an unexpected result. Office review is required.';
+    ELSIF v_message IN (
+      'Not authorized to complete this delivery',
+      'Not authorized to complete this job',
+      'This job needs its selling rep or job creator with Jobs access. Ask an admin for help.'
+    ) THEN
+      v_failure_code := 'NOT_AUTHORIZED';
+      v_failure_summary := 'The current user is not authorized to complete this delivery or job.';
+    ELSIF v_message LIKE 'Delivery not found:%'
+       OR v_message LIKE 'Job not found:%' THEN
+      v_failure_code := 'TARGET_NOT_FOUND';
+      v_failure_summary := 'The referenced delivery or job no longer exists.';
+    ELSIF v_message LIKE 'Delivery must be in_progress to complete%'
+       OR v_message LIKE 'Job must be in_progress before completion.%' THEN
+      v_failure_code := 'TARGET_STATE_CONFLICT';
+      v_failure_summary := 'The delivery or job changed after this offline action was saved. Office comparison is required.';
+    ELSIF v_message ILIKE '%IDEMPOTENCY%CROSS%OP%'
+       OR v_message ILIKE '%idempotency%reuse%' THEN
+      v_failure_code := 'IDEMPOTENCY_KEY_REUSE';
+      v_failure_summary := 'The idempotency key is already tied to different work. Office review is required.';
+    ELSIF v_sqlstate = '23505' THEN
+      -- A canonical UNIQUE failure is not necessarily an idempotency collision
+      -- (for example, a record-number collision). Do not mislabel it.
+      v_failure_code := 'UNEXPECTED_SERVER_ERROR';
+      v_failure_summary := 'The business action hit an unexpected uniqueness conflict. Office review is required.';
+    ELSIF v_receipt.operation = 'complete_job' AND
+        (v_message LIKE 'Confirm acres sprayed%' OR v_message LIKE 'NOTHING_SPRAYED:%') THEN
+      v_failure_code := 'PAYLOAD_INVALID';
+      v_failure_summary := 'Check the acres sprayed on every field before completing this job.';
+    ELSIF left(v_sqlstate, 2) IN ('22', '23') THEN
+      v_failure_code := 'PAYLOAD_INVALID';
+      v_failure_summary := 'The saved action no longer satisfies the database contract. Office review is required.';
+    ELSE
+      v_failure_code := 'UNEXPECTED_SERVER_ERROR';
+      v_failure_summary := 'The server could not safely complete this action. Office review is required.';
+    END IF;
+
+    UPDATE public.offline_action_receipts
+       SET status = 'needs_review',
+           result = NULL,
+           failure_code = v_failure_code,
+           failure_summary = v_failure_summary,
+           needs_review_at = now()
+     WHERE client_action_id = p_client_action_id;
+
+    RETURN jsonb_build_object(
+      'client_action_id', v_receipt.client_action_id,
+      'operation', v_receipt.operation,
+      'entity_id', v_receipt.entity_id,
+      'status', 'needs_review',
+      'failure_code', v_failure_code,
+      'failure_summary', v_failure_summary,
+      'attempt_count', v_receipt.attempt_count + 1
+    );
+  END;
+
+  UPDATE public.offline_action_receipts
+     SET status = 'succeeded',
+         result = v_result,
+         failure_code = NULL,
+         failure_summary = NULL,
+         succeeded_at = now(),
+         needs_review_at = NULL
+   WHERE client_action_id = p_client_action_id
+   RETURNING * INTO v_receipt;
+
+  RETURN jsonb_build_object(
+    'client_action_id', v_receipt.client_action_id,
+    'operation', v_receipt.operation,
+    'entity_id', v_receipt.entity_id,
+    'status', v_receipt.status,
+    'result', v_receipt.result,
+    'attempt_count', v_receipt.attempt_count,
+    'succeeded_at', v_receipt.succeeded_at,
+    'updated_at', v_receipt.updated_at
+  );
+END;
+$function$;
+REVOKE ALL ON FUNCTION public.process_offline_action(uuid, text) FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.process_offline_action(uuid, text) TO authenticated, service_role;
+
+DROP FUNCTION public._job_visible_to_caller();
+DROP FUNCTION public._job_action_authorized_now(uuid);
+
 DROP TRIGGER zz_activity_feed_from_billing_record ON public.write_offs;
 DROP TRIGGER zz_activity_feed_from_billing_record ON public.returns;
 DROP TRIGGER zz_activity_feed_from_billing_record ON public.financial_audit_log;
@@ -1536,10 +2002,14 @@ BEGIN
         ('public._activity_row_hidden_from_caller(text,text)', '819dbf02732897fc8799a023b254c8fe'),
         ('public._complete_job_replay_impl_20261015(uuid,jsonb,uuid,text)', '86353f999898888cd0bfcc172302f6b7'),
         ('public.complete_job(uuid,jsonb,uuid,text)', '841a0b5fc92f5c9245fd3d16fcbca7a8'),
-        ('public.stage_offline_action(uuid,text,uuid,integer,timestamp with time zone,jsonb,text,timestamp with time zone)', '47e95e851c97a91acef3a3e1196bd2f1')) AS e(sig, body_md5)
-        JOIN pg_proc p ON p.oid = to_regprocedure(e.sig) AND md5(replace(p.prosrc, chr(13), '')) = e.body_md5) <> 6
+        ('public.stage_offline_action(uuid,text,uuid,integer,timestamp with time zone,jsonb,text,timestamp with time zone)', '47e95e851c97a91acef3a3e1196bd2f1'),
+        ('public._edit_prepay_credit_replay_impl_20261015(uuid,bigint,text,text,text,uuid,text)', '4d78fc3bcad1046cfe2bb26610f24270'),
+        ('public.process_offline_action(uuid,text)', '499e9b58a22430b2d657967ec1270699')) AS e(sig, body_md5)
+        JOIN pg_proc p ON p.oid = to_regprocedure(e.sig) AND md5(replace(p.prosrc, chr(13), '')) = e.body_md5) <> 8
      OR to_regprocedure('public._activity_is_billing(text,text)') IS NOT NULL
      OR to_regprocedure('public._activity_feed_from_billing_record()') IS NOT NULL
+     OR to_regprocedure('public._job_visible_to_caller()') IS NOT NULL
+     OR to_regprocedure('public._job_action_authorized_now(uuid)') IS NOT NULL
      OR NOT has_table_privilege('authenticated', 'public.write_offs', 'INSERT')
      OR NOT EXISTS (SELECT 1 FROM pg_policy
         WHERE polrelid = 'public.activity_feed'::regclass AND polname = 'activity_insert' AND polcmd = 'a'

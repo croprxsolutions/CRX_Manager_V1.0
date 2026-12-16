@@ -334,6 +334,73 @@ BEGIN
   RESET ROLE;
   -- [/H3s]
 
+  -- [H1e] The Prepay Credits edit's duplicate guard: the lookup's internal count for the edit is never redacted and
+  -- does not depend on the caller's role (a demoted caller gets the same count); an admin cannot edit a check's number
+  -- into another check's, and can edit it to a fresh number.
+  RESET ROLE;
+  PERFORM set_config('request.jwt.claim.sub', v_admin::text, true);
+  PERFORM set_config('request.jwt.claims', jsonb_build_object('sub', v_admin, 'role', 'authenticated')::text, true);
+  SET LOCAL ROLE authenticated;
+  PERFORM public.create_prepay_check_splits(v_c4, 'R11-401', '[{"label":"A","amount_cents":43000}]'::jsonb, v_admin, gen_random_uuid()::text, 43000);
+  PERFORM public.create_prepay_check_splits(v_c4, 'R11-402', '[{"label":"A","amount_cents":43000}]'::jsonb, v_admin, gen_random_uuid()::text, 43000);
+  RESET ROLE;
+  FOR c IN SELECT * FROM (VALUES (v_admin), (v_rep), (gen_random_uuid())) t(uid) LOOP
+    BEGIN
+      PERFORM public._check_duplicate_receipt_20261213(v_c4, ARRAY['R11-401'], 43000, NULL, c.uid, 'edit_prepay_credit', NULL,
+                                                       '{"payment_method": "check"}'::jsonb);
+      RAISE EXCEPTION 'SMOKE_FAIL: the edit lookup found no match (H1e)';
+    EXCEPTION WHEN SQLSTATE 'P0001' THEN
+      IF SQLERRM LIKE 'SMOKE_FAIL%' THEN RAISE; END IF;
+      IF SQLERRM NOT LIKE 'DUPLICATE_CHECK_RECEIPT:%' THEN RAISE; END IF;
+      GET STACKED DIAGNOSTICS v_text = PG_EXCEPTION_DETAIL;
+      IF (v_text::jsonb ->> 'match_count') IS DISTINCT FROM '1' THEN
+        RAISE EXCEPTION 'SMOKE_FAIL: the edit lookup''s count depends on the caller''s role (H1e): % for %', v_text::jsonb -> 'match_count',
+          COALESCE((SELECT role FROM public.profiles WHERE id = c.uid), 'no profile');
+      END IF;
+    END;
+  END LOOP;
+  PERFORM set_config('request.jwt.claim.sub', v_admin::text, true);
+  PERFORM set_config('request.jwt.claims', jsonb_build_object('sub', v_admin, 'role', 'authenticated')::text, true);
+  SET LOCAL ROLE authenticated;
+  BEGIN
+    PERFORM public.edit_prepay_credit((SELECT id FROM public.prepay_credits WHERE customer_id = v_c4 AND reference_number = 'R11-402'),
+                                      NULL, 'R11-401', NULL, NULL, v_admin, gen_random_uuid()::text);
+    RAISE EXCEPTION 'SMOKE_FAIL: an edit gave a check another check''s number (H1e)';
+  EXCEPTION WHEN SQLSTATE 'P0001' THEN
+    IF SQLERRM NOT LIKE 'PREPAY_EDIT_DUPLICATE_RECEIPT:%' THEN RAISE; END IF;
+  END;
+  PERFORM public.edit_prepay_credit((SELECT id FROM public.prepay_credits WHERE customer_id = v_c4 AND reference_number = 'R11-402'),
+                                    NULL, 'R11-403', NULL, NULL, v_admin, gen_random_uuid()::text);
+  RESET ROLE;
+  IF NOT EXISTS (SELECT 1 FROM public.prepay_credits WHERE customer_id = v_c4 AND reference_number = 'R11-403') THEN
+    RAISE EXCEPTION 'SMOKE_FAIL: an admin could not edit a check to a fresh number (H1e)';
+  END IF;
+  -- [/H1e]
+
+  -- [H3p] Offline processing: a job receipt staged while the applicator had the job says nothing about the job once
+  -- they lose it (NOT_AUTHORIZED, not TARGET_STATE_CONFLICT).
+  RESET ROLE;
+  v_text := (SELECT updated_at::text FROM public.jobs WHERE id = j_ok_office);
+  PERFORM set_config('request.jwt.claim.sub', appl::text, true);
+  PERFORM set_config('request.jwt.claims', jsonb_build_object('sub', appl, 'role', 'authenticated')::text, true);
+  SET LOCAL ROLE authenticated;
+  v_key := gen_random_uuid()::text;
+  v_result := public.stage_offline_action(inv, 'complete_job', j_ok_office, 1, now(), '{}'::jsonb, v_key, v_text::timestamptz);
+  RESET ROLE;
+  IF v_result->>'status' IS DISTINCT FROM 'received' THEN
+    RAISE EXCEPTION 'SMOKE_FAIL: the assigned applicator could not stage Complete (H3p): %', v_result;
+  END IF;
+  SET LOCAL session_replication_role = replica;
+  UPDATE public.jobs SET applicator_id = appl2, updated_at = updated_at + interval '1 second' WHERE id = j_ok_office;
+  SET LOCAL session_replication_role = origin;
+  SET LOCAL ROLE authenticated;
+  v_result := public.process_offline_action(inv, v_key);
+  RESET ROLE;
+  IF v_result->>'failure_code' IS DISTINCT FROM 'NOT_AUTHORIZED' THEN
+    RAISE EXCEPTION 'SMOKE_FAIL: offline processing told an applicator who lost the job something else (H3p): %', v_result->>'failure_code';
+  END IF;
+  -- [/H3p]
+
   -- [H4] Job ids: a caller who cannot read jobs gets one refusal for a missing job and for a job hidden from them, on
   -- Start, Complete and offline staging; an admin still gets the batch messages.
   FOR c IN SELECT * FROM (VALUES
@@ -341,11 +408,13 @@ BEGIN
       ('start applicator missing', 'start', appl, gen_random_uuid(), 'Not authorized to start this job'),
       ('start office batch', 'start', office_id, j_batch, 'Not authorized to start this job'),
       ('start other applicator batch', 'start', appl2, j_batch, 'Not authorized to start this job'),
+      ('start assigned applicator batch', 'start', appl, j_batch, 'Not authorized to start this job'),
       ('start admin batch', 'start', v_admin, j_batch, 'BATCH_JOB_START_FORBIDDEN:%'),
       ('complete office missing', 'complete', office_id, gen_random_uuid(), 'Not authorized to complete this job'),
       ('complete applicator missing', 'complete', appl, gen_random_uuid(), 'Not authorized to complete this job'),
       ('complete office batch', 'complete', office_id, j_batch, 'Not authorized to complete this job'),
       ('complete other applicator batch', 'complete', appl2, j_batch, 'Not authorized to complete this job'),
+      ('complete assigned applicator batch', 'complete', appl, j_batch, 'Not authorized to complete this job'),
       ('complete other applicator at_completion', 'complete', appl2, j_ok_admin, 'Not authorized to complete this job'),
       ('complete admin batch', 'complete', v_admin, j_batch, 'BATCH_JOB_COMPLETION_FORBIDDEN:%'),
       ('stage office missing', 'stage', office_id, gen_random_uuid(), 'NOT_AUTHORIZED'),

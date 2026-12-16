@@ -185,6 +185,7 @@ export default function PaymentHistory() {
   // Void modal
   const [voidPayment, setVoidPayment] = useState<AllocationSet | null>(null);
   const [savingVoid, setSavingVoid] = useState(false);
+  const refreshButton = useRef<HTMLButtonElement>(null);
   const loading = reading || savingVoid;
 
   // The payment being marked returned (M9).
@@ -481,6 +482,7 @@ export default function PaymentHistory() {
         </div>
         <div className="flex gap-2">
           <Button
+            ref={refreshButton}
             variant="secondary"
             size="sm"
             icon={<RefreshCw className="w-4 h-4" />}
@@ -502,7 +504,7 @@ export default function PaymentHistory() {
       </div>
 
       {savingVoid && !voidPayment && (
-        <p role="status">Waiting for the void to finish. You can leave this screen.</p>
+        <p role="status" className="text-sm text-secondary">Waiting for the void to finish. You can leave this screen.</p>
       )}
 
       {/* Date filter: totals a day's deposit or a month's payments. */}
@@ -595,7 +597,10 @@ export default function PaymentHistory() {
         <VoidPaymentDialog
           voidPayment={voidPayment}
           savingVoid={savingVoid}
-          onClose={() => setVoidPayment(null)}
+          onClose={() => {
+            setVoidPayment(null);
+            if (savingVoid) refreshButton.current?.focus();
+          }}
           onSubmit={handleVoid}
         />
       )}
@@ -644,7 +649,7 @@ function VoidPaymentDialog({ voidPayment, savingVoid, onClose, onSubmit }: {
           placeholder="Why is this payment being voided?"
           required
         />
-        {savingVoid && <p role="status">Voiding payment. Closing does not cancel it.</p>}
+        {savingVoid && <p role="status" className="text-sm text-secondary">Voiding payment. Closing does not cancel it.</p>}
         <div className="flex flex-wrap justify-end gap-3 pt-2">
           <Button ref={dismissVoid} variant="ghost" onClick={onClose}>
             {savingVoid ? 'Close dialog' : 'Cancel'}

@@ -312,6 +312,9 @@ code_review:
   assert.match(report({ comments: [{ author: bot, url: "summary-url" }] }), /feedback without verified.*summary-url/);
   assert.match(report({ nodes: [thread, { ...thread, isResolved: true }, { ...thread, isOutdated: true }] }), /NOT READY.*1 open thread.*investigate.*inline-url/);
   assert.doesNotMatch(report({ reviews: [current] }), /NOT READY/);
+  assert.match(report({ files: null }), /file list unavailable/);
+  assert.match(report({ change: { mergedAt: "2026-12-16T13:00:00Z" },
+    nodes: [{ ...thread, comments: { nodes: [{ author: bot, createdAt: "2026-12-16T13:01:00Z" }] } }] }), /late feedback/);
   assert.match(report({ files: [{ previous_filename: ".github/workflows/ci.yml" }] }), /workflow files separately/);
   assert.match(report({ change: { headRefOid: OLD }, reviews: [current] }), /coverage unverified/);
   assert.match(report({ change: { comments: { ...page([]), pageInfo: { hasPreviousPage: true } } } }), /inspect full history/);

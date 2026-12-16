@@ -254,6 +254,11 @@ export default function RecordSearchPicker<T extends { id: string }>({
     };
   }, [listShown]);
 
+  // A browsing list opened on an empty box picks on Enter only after the arrow keys moved to a row:
+  // Enter on a filled-in box must not swap the record for the first one listed.
+  const arrowedRef = useRef(false);
+  useEffect(() => { arrowedRef.current = false; }, [term, isOpen]);
+
   // A shorter result list must not leave the highlight past its end.
   useEffect(() => {
     setHighlightedIndex((i) => Math.min(i, Math.max(options.length - 1, 0)));
@@ -263,12 +268,14 @@ export default function RecordSearchPicker<T extends { id: string }>({
     if (event.key === 'ArrowDown') {
       event.preventDefault();
       setIsOpen(true);
+      arrowedRef.current = true;
       setHighlightedIndex((i) => Math.max(0, Math.min(i + 1, options.length - 1)));
     } else if (event.key === 'ArrowUp') {
       event.preventDefault();
+      arrowedRef.current = true;
       setHighlightedIndex((i) => Math.max(i - 1, 0));
     } else if (event.key === 'Enter') {
-      if (!showList || !options[highlightedIndex]) return;
+      if (!showList || !options[highlightedIndex] || (!term && !arrowedRef.current)) return;
       event.preventDefault();
       select(options[highlightedIndex]);
     } else if (event.key === 'Escape') {

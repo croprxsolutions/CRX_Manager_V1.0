@@ -48,6 +48,20 @@ describe('CustomerSearchPicker', () => {
     expect(onSelect).toHaveBeenCalledWith(expect.objectContaining({ id: 'c-2' }));
   });
 
+  it('with browseOnFocus, Enter on a picked customer keeps it; only the arrow keys then Enter choose from the list', async () => {
+    mocks.limit.mockResolvedValue({ data: [{ id: 'c-1', farm_name: 'Alder Farm' }, { id: 'c-2', farm_name: 'Birch Farm' }], error: null });
+    const onSelect = vi.fn();
+    render(<CustomerSearchPicker value="c-9" selectedLabel="Zenith Farms" onSelect={onSelect} ariaLabel="Customer" browseOnFocus />);
+    const box = screen.getByRole('combobox', { name: 'Customer' });
+    fireEvent.focus(box);
+    await screen.findByRole('option', { name: /Alder Farm/ });
+    fireEvent.keyDown(box, { key: 'Enter' });
+    expect(onSelect).not.toHaveBeenCalled();
+    fireEvent.keyDown(box, { key: 'ArrowDown' });
+    fireEvent.keyDown(box, { key: 'Enter' });
+    expect(onSelect).toHaveBeenCalledWith(expect.objectContaining({ id: 'c-2' }));
+  });
+
   it('without browseOnFocus, clicking in searches nothing until text is typed', async () => {
     mocks.limit.mockResolvedValue({ data: [], error: null });
     render(<CustomerSearchPicker value="" selectedLabel="" onSelect={vi.fn()} ariaLabel="Customer" />);

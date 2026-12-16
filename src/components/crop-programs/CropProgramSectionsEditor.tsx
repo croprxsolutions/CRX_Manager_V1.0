@@ -43,7 +43,7 @@ export default function CropProgramSectionsEditor({ sections, onChange, unitConv
     let live = true;
     fetchAllRows((from, to) => pageWithList(supabase
       .from('products')
-      .select(PRODUCT_COLUMNS, { count: 'exact' })
+      .select(`${PRODUCT_COLUMNS}, product_family:product_families(name)`, { count: 'exact' })
       .eq('is_active', true)
       .order('product_name')
       .order('id')
@@ -86,7 +86,9 @@ export default function CropProgramSectionsEditor({ sections, onChange, unitConv
     if (!item) return;
     // A different product never keeps the old rate number (#3537); clearing blanks rate and unit.
     const rate = product ? pickedProgramRate(item, product) : { rate: 0, rate_unit: '' };
-    setItem(key, idx, { ...rate, product_id: product?.id ?? '', product_name: product?.product_name ?? '' });
+    // A note belongs to the product it was written for; a different product starts without it.
+    const notes = product?.id === item.product_id ? item.notes : '';
+    setItem(key, idx, { ...rate, notes, product_id: product?.id ?? '', product_name: product?.product_name ?? '' });
   };
 
   const unitOptions = (current: string) => [
@@ -184,6 +186,7 @@ export default function CropProgramSectionsEditor({ sections, onChange, unitConv
                       <label className="mb-1 block text-xs font-medium text-secondary" htmlFor={`${section.key}-note-${idx}`}>Staff note</label>
                       <input
                         id={`${section.key}-note-${idx}`}
+                        aria-label={`Staff note for ${row}`}
                         value={item.notes}
                         onChange={(e) => setItem(section.key, idx, { notes: e.target.value })}
                         className="h-11 md:h-10 w-full rounded-lg border border-gray-300 px-2 text-base md:text-sm focus:border-crx-green focus:outline-none focus:ring-2 focus:ring-crx-green/20"

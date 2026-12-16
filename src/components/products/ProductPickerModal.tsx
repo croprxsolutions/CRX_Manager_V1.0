@@ -92,7 +92,7 @@ export default function ProductPickerModal({
   useEffect(() => {
     setRowCount(PRODUCT_PICKER_PAGE);
     if (listRef.current) listRef.current.scrollTop = 0;
-  }, [query, category, timing, open]);
+  }, [query, category, timing, open, resetKey]);
   const left = Math.max(0, filtered.length - rowCount);
   const timingLabel = timingChoices.find((o) => o.code === timing)?.label;
   const narrowedBy = [category !== 'All' ? category : null, timingLabel].filter(Boolean).join(' · ');

@@ -213,6 +213,10 @@ test('100 acres at 7 fl oz with 7.5 gal typed: $/acre from the rate, total from 
   await page.reload();
   await page.getByRole('button', { name: 'Schedule job' }).click();
   await expect(page.getByText(`"${P.ounces.name}" has 7.5 Gal entered by hand; rate × acres needs 5.47 Gal.`)).toBeVisible();
+  // Both answers are on screen once the question has slid in, on the phone too.
+  await expect(page.getByRole('button', { name: 'Schedule anyway' })).toBeInViewport({ ratio: 1 });
+  await expect(page.getByRole('alertdialog').getByRole('button', { name: 'Cancel' })).toBeInViewport({ ratio: 1 });
+  await page.waitForTimeout(500);
   await test.info().attach('schedule-confirm', { body: await page.screenshot(), contentType: 'image/png' });
   expect(localSql(`SELECT count(*) FROM public.jobs WHERE quote_id = '${id}'`)).toBe('0');
   await page.getByRole('button', { name: 'Schedule anyway' }).click();

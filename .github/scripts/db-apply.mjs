@@ -75,12 +75,12 @@ export function planMigrations({ files, highWater, ledgerNames, oneShots, allowO
 // live early as 20270427160300; 20270427160600 takes it back off on live, so the v0.5.0 originals run there unchanged.
 // Staging ran those originals: the first file would refuse and the second would remove work staging needs. Only these
 // exact bytes, only on staging, and only once the last original is in its ledger. A staging restored from live lacks
-// that row and runs the whole sequence in order, as live does.
+// that row; there the handover refuses to commit on its own, so that database needs the release's --batch apply first.
 export const STAGING_ALREADY_HAS = {
   after: '20270429130000_release_apply_review_fixes_7',
   files: {
     '20270427160300_quoting_release': 'dae1e2444e16780289d8a7bf0bf12b7889253cb783ac91195d625db7059975d6',
-    '20270427160600_v050_quoting_handover': '2ec020c2da6888edea56019b16fce046303904a470c88e1f827ce39179c9bcfc',
+    '20270427160600_v050_quoting_handover': 'fd5747b6de8a9ed03b810929f9dbc964ad83a90ca1b85039751a9ca7327ed654',
   },
 };
 const isPinnedForStaging = (stem, sha) => Object.hasOwn(STAGING_ALREADY_HAS.files, stem) && STAGING_ALREADY_HAS.files[stem] === sha;

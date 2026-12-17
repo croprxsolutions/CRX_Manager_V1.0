@@ -448,7 +448,7 @@ test('the two pinned quoting files are recorded on staging only, only after the 
   assert.deepEqual(stagingRecordOnly(args()), [release, handover]);
   assert.deepEqual(stagingRecordOnly(args({ ref: 'rhyzpcqhnizqbxphqdkr' })), [], 'live runs them');
   assert.deepEqual(stagingRecordOnly(args({ ref: 'local' })), [], 'a local database runs them');
-  assert.deepEqual(stagingRecordOnly(args({ ledgerNames: new Set([release]) })), [], 'staging restored from live runs them');
+  assert.deepEqual(stagingRecordOnly(args({ ledgerNames: new Set([release]) })), [], 'staging restored from live does not skip them');
   assert.deepEqual(stagingRecordOnly(args({ ledgerNames: new Set([STAGING_ALREADY_HAS.after, release]) })), [handover], 'already recorded');
   assert.throws(() => stagingRecordOnly(args({ files: new Map([[handover, 'edited']]) })), /not the file pinned/);
   const steps = planMigrations({ files: [...files.keys()].map((n) => `${n}.sql`), highWater: '20270401000000', ledgerNames: args().ledgerNames, oneShots: new Set(stagingRecordOnly(args())), allowOutOfOrder: true }).steps;

@@ -25,6 +25,41 @@
       "description": "Migration 20270429090000: the Record Anyway token is keyed by a server-only secret no API role can read (a token from another key is refused, the current one saves), the receipt lock triggers are in place, and non-finite or negative conversion factors are refused. Terminal rollback.",
       "covers": ["_check_duplicate_receipt_20261213", "allocate_payment", "_lock_receipt_customer_20261215", "unit_conversions"]
     },
+    "quote_finite_and_prepay_insert": {
+      "chain": "smoke-quote-finite-and-prepay-insert.sql",
+      "container_prover": "prove-quote-finite-and-prepay-insert-real-schema.mjs",
+      "area": ["pricing", "billing", "security", "regression"],
+      "description": "Migration 20270429100200: a rate x acres quote line cannot store a NaN or Infinity oz/acre or $/acre (zero-factor stock unit case refused, finite rate still saves), and prepay credits take no direct inserts (no INSERT policy, a signed-in admin is refused, the check split writer still saves). Terminal rollback.",
+      "covers": ["save_quote", "quote_items", "prepay_credits", "create_prepay_check_splits"]
+    },
+    "release_apply_review_7": {
+      "chain": "smoke-release-apply-review-7.sql",
+      "container_prover": "prove-release-apply-review-fixes-7-real-schema.mjs",
+      "area": ["security", "billing", "lifecycle", "regression"],
+      "description": "Migration 20270429130000 (v0.5.0 apply review 7): a sales rep reads no receipt or payment activity entry (returned check, payment allocation and every billing event type a function or screen writes) through the feed policy or the dashboard, while admin and Office read them and the rep still reads ordinary entries; service_role cannot write jobs directly (no start by field_work_done_at, no insert or delete) but still reads them; save_job and every other writer can only create a job as scheduled (JOB_MUST_START_SCHEDULED); save_job with no status, Start and Cancel still work. Terminal rollback.",
+      "covers": ["_activity_row_hidden_from_caller", "activity_feed", "operational_dashboard_summary", "_assign_and_lock_job_stock_path", "save_job", "start_job", "edit_jobs", "jobs"]
+    },
+    "release_apply_review_5": {
+      "chain": "smoke-release-apply-review-5.sql",
+      "container_prover": "prove-release-apply-review-fixes-5-real-schema.mjs",
+      "area": ["lifecycle", "security", "billing", "regression"],
+      "description": "Migration 20270429120000 (v0.5.0 apply review 5): save_job refuses a new batch job sent as in progress (BATCH_JOB_MUST_BE_BORN_OPEN; with no status it saves scheduled); an update that is not field work cannot move a scheduled batch job to in progress (BATCH_JOB_IN_PROGRESS_FROM_FIELD_WORK), while at-completion jobs still move and the first confirmed load, a saved work pass and Job done still start a batch job; an admin's Record Anyway on a check payment and a Prepayment Manager check leaves an activity entry a sales rep reads with no earlier-receipt detail, and the admin-only audit keeps the match. Terminal rollback.",
+      "covers": ["_assign_and_lock_job_stock_path", "save_job", "confirm_field_load", "save_field_work_pass", "set_field_job_done", "allocate_payment", "create_prepay_check_splits", "activity_feed"]
+    },
+    "release_apply_review_4": {
+      "chain": "smoke-release-apply-review-4.sql",
+      "container_prover": "prove-release-apply-review-fixes-4-real-schema.mjs",
+      "area": ["billing", "security", "lifecycle", "regression"],
+      "description": "Migration 20270429110000 (v0.5.0 apply review 4): an ACH payment with a check number is refused PAYMENT_CHECK_NUMBER_NOT_CHECK and saves nothing, even when an active check receipt has that number and amount (ACH with a reference only still saves); a Record Anyway token is refused when only an earlier receipt's set of matching numbers changes, and when only the warning's redaction changes, while each fresh one saves, and a signed-in admin or rep cannot insert, change or delete the override activity entry; Start refuses a batch job for admin, Office, the booking's rep and the assigned applicator with no effects, while at-completion jobs still start. The zero-to-positive job line case is proved in Docker. Terminal rollback.",
+      "covers": ["_check_duplicate_receipt_20261213", "allocate_payment", "start_job", "_start_job_replay_impl_20261015", "_job_chemical_unit_convertible"]
+    },
+    "release_apply_review_3": {
+      "chain": "smoke-release-apply-review-3.sql",
+      "container_prover": "prove-release-apply-review-fixes-3-real-schema.mjs",
+      "area": ["billing", "security", "regression"],
+      "description": "Migration 20270429100000: a prepay check's reference cannot be edited to match another receipt; a sales rep's duplicate warning names no other receipt and no count, only which of the rep's own entries matched, but Record Anyway still works (admin and Office keep the details); the month lock, then the receipt lock, come first in returned check, void, outside refund and prepay edit and delete (deadlocks, including one with Month-End Close queued, proved in Docker). Terminal rollback.",
+      "covers": ["_check_duplicate_receipt_20261213", "allocate_payment", "edit_prepay_credit", "void_payment", "record_returned_check"]
+    },
     "check_duplicate_blend_ticket": {
       "chain": "smoke-blend-duplicate-access.sql",
       "area": ["regression", "security"],
@@ -1188,8 +1223,10 @@
     },
     "_quote_item_per_acre_from_rate_20270428": {
       "chain": "smoke-quote-per-acre-finite-rate.sql",
+      "container_only": true,
+      "container_prover": "prove-booking-draws-firm-first-real-schema.mjs",
       "area": ["pricing", "regression"],
-      "description": "REQUIRES 20270428230900. Save typed quantities with missing, nonpositive, non-finite and valid rates. Check both per-acre values and the billed total including a rounded-up purchase.",
+      "description": "REQUIRES 20270427160300. Save typed quantities with missing, nonpositive, non-finite and valid rates. Check both per-acre values and the billed total including a rounded-up purchase.",
       "covers": ["_quote_item_per_acre_from_rate_20270428", "save_quote"]
     },
     "save_quote": {
@@ -2554,6 +2591,12 @@
       "description": "X3/X7 (migration 20270412120000): Payment History and Month-End count one database list. For each of the last 14 months Month-End's payments figure equals the list's count and sum, and get_payments_received (as an active admin) returns exactly the list's rows; with no signed-in user it is refused. Chain: a check recorded and returned today adds 1 to this month's count and leaves its total unchanged, with a + counted payment row and a - uncounted Returned check row. Full cases (closed October unchanged, Prepay Credits checks, year boundary, void vs returned, Office = admin, rollback) run in scripts/smoke/prove-payments-received-one-list-real-schema.mjs. Self-contained fixtures and terminal rollback.",
       "covers": ["get_payments_received", "_payments_received_rows_20270410", "_month_payments_received_20270208"],
       "area": ["billing"]
+    },
+    "office_start_job_batch_path": {
+      "chain": "smoke-office-start-job-batch-path.sql",
+      "area": ["security", "lifecycle", "regression"],
+      "description": "Migration 20270429100100 (v0.5.0 apply review H1): Billing Office starts an at-completion job, and is refused BATCH_JOB_START_FORBIDDEN on a scheduled or in-progress batch job with no status, start time, feed or receipt change; an admin and the job's own rep still start batch jobs. Real-schema red/green: scripts/smoke/prove-office-start-job-batch-path-real-schema.mjs. Terminal rollback.",
+      "covers": ["start_job", "_start_job_replay_impl_20261015"]
     },
     "field_job_authority": {
       "chain": "smoke-field-job-authority.sql",

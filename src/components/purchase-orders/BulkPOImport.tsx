@@ -1,6 +1,7 @@
 import { useState, useEffect, useRef } from 'react';
 import { Upload, CheckCircle, AlertCircle, ChevronDown, ChevronRight, Trash2, Search, Sparkles } from 'lucide-react';
 import Modal from '../ui/Modal';
+import NumberBox from '../quotes/NumberBox';
 import Button from '../ui/Button';
 import Badge from '../ui/Badge';
 import { useToast } from '../ui/Toast';
@@ -1017,11 +1018,10 @@ export default function BulkPOImport({ open, onClose, onSuccess }: BulkPOImportP
                                       )}
                                     </td>
                                     <td className="px-3 py-2">
-                                      <input
-                                        type="number"
+                                      <NumberBox
                                         value={item.quantity_ordered || ''}
-                                        onChange={(e) =>
-                                          updateItemField(poIdx, itemIdx, 'quantity_ordered', parseFloat(e.target.value) || 0)
+                                        onText={(text) =>
+                                          updateItemField(poIdx, itemIdx, 'quantity_ordered', parseFloat(text) || 0)
                                         }
                                         min="0"
                                         className="w-full px-2 py-1 text-sm border border-gray-200 rounded-lg focus:outline-none focus:ring-1 focus:ring-crx-green/30 focus:border-crx-green"

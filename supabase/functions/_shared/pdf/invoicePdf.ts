@@ -1558,9 +1558,9 @@ export function paidInFullOn(data: InvoicePdfData): string | null {
   if (data.balance_cents !== 0 || data.total_amount_cents <= 0 || isDeadStatus(data.status) || data.invoice_type === 'credit_memo') return null;
   const rows = invoiceActivityLog(data).slice(1);
   if (rows.some((r) => r.transaction === 'WRITE-OFF')) return null;
-  const paid = rows.filter((r) => r.transaction !== 'DISCOUNT');
-  // Money came in (a payment or prepay), not only a credit (Luna r2 LOW).
-  if (!paid.some((r) => r.transaction === 'PAY' || r.transaction === 'PREPAY')) return null;
+  const paid = rows.filter((r) => r.transaction !== 'DISCOUNT' && r.transaction !== 'RETURNED');
+  // Money came in and was kept (a payment or prepay, net of returned checks), not only a credit (Luna r2 LOW).
+  if (data.paid_amount_cents <= 0 && data.prepay_applied_cents <= 0) return null;
   return paid.every((r) => r.date) ? paid[paid.length - 1].date : null;
 }
 

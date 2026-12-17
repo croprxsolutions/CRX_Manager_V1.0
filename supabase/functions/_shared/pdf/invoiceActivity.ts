@@ -7,11 +7,14 @@
  * total (a read the role may not make, a row cap, a change since the page loaded), that kind prints as one undated
  * row of the stored total instead, so the log still ends at the balance the totals print.
  *
+ * A returned check (M9) keeps its payment row and adds a Returned check row on the day it was entered, as Payment
+ * History and Month-End count it (X3/X7). Admin and Office only (RLS): a rep gets the stored total.
+ *
  * Shared by the app and send-email (no Deno, browser or app imports).
  */
 import type { SupabaseClient } from "npm:@supabase/supabase-js@2.57.4";
 
-export type ActivityKind = 'PAY' | 'PREPAY' | 'CREDIT' | 'DISCOUNT' | 'WRITE-OFF';
+export type ActivityKind = 'PAY' | 'PREPAY' | 'CREDIT' | 'DISCOUNT' | 'WRITE-OFF' | 'RETURNED';
 
 /** One ledger row behind a stored total; cents is the amount as entered (positive). */
 export interface InvoiceActivityEntry {
@@ -20,6 +23,10 @@ export interface InvoiceActivityEntry {
   date: string | null;
   cents: number;
   description: string;
+  /** RETURNED only: the stored total the returned check came off. */
+  returned_from?: 'PAY' | 'PREPAY';
+  /** The day this payment or prepay was entered as returned. */
+  returned_on?: string;
 }
 
 export interface InvoiceActivityRow {
@@ -72,11 +79,15 @@ const KINDS: Array<{ kind: ActivityKind; stored: (inv: ActivityInvoice) => numbe
 ];
 
 /**
- * Undated (stored-total) rows after the dated ones; same day in the KINDS order, then a fixed order, so neither the PDF
+ * Undated (stored-total) rows after the dated ones; same day in the KINDS order (a returned check before them, so its
+ * replacement follows it, but after its own payment), then a fixed order, so neither the PDF
  * nor send-email's fingerprint of its data depends on the order a read returns rows in (Sol r2, r3).
  */
 function byLogOrder(a: InvoiceActivityEntry, b: InvoiceActivityEntry): number {
-  const order = (e: InvoiceActivityEntry) => KINDS.findIndex((k) => k.kind === e.kind);
+  const order = (e: InvoiceActivityEntry) => {
+    if (e.returned_on && e.returned_on === e.date) return -2;
+    return e.kind === 'RETURNED' ? -1 : KINDS.findIndex((k) => k.kind === e.kind);
+  };
   return (a.date ?? '9999').localeCompare(b.date ?? '9999') || order(a) - order(b)
     || a.description.localeCompare(b.description) || a.cents - b.cents;
 }
@@ -90,12 +101,13 @@ export function invoiceActivityLog(inv: ActivityInvoice): InvoiceActivityRow[] {
   const entries: InvoiceActivityEntry[] = [];
   for (const { kind, stored, total } of KINDS) {
     const want = stored(inv);
-    if (want === 0) continue;
+    const returned = (inv.activity ?? []).filter((e) => e.returned_from === kind);
+    if (want === 0 && returned.length === 0) continue;
     const mine = (inv.activity ?? []).filter((e) => e.kind === kind);
-    const sum = mine.reduce((s, e) => s + e.cents, 0);
+    const sum = mine.reduce((s, e) => s + e.cents, 0) - returned.reduce((s, e) => s + e.cents, 0);
     if (mine.length > 0 && sum === want) {
-      entries.push(...mine);
-    } else {
+      entries.push(...mine, ...returned);
+    } else if (want !== 0) {
       entries.push({ kind, date: null, cents: want, description: total });
     }
   }
@@ -112,7 +124,7 @@ export function invoiceActivityLog(inv: ActivityInvoice): InvoiceActivityRow[] {
   }];
   for (const e of entries) {
     // A credit memo's credit used brings its (negative) balance up toward 0, as invoices.balance_cents does.
-    const amount = e.kind === 'CREDIT' && isCreditMemo ? e.cents : -e.cents;
+    const amount = e.kind === 'RETURNED' || (e.kind === 'CREDIT' && isCreditMemo) ? e.cents : -e.cents;
     balance += amount;
     rows.push({
       date: e.date,
@@ -141,7 +153,7 @@ type Read = { data: unknown; error: unknown };
 
 /**
  * The ledger rows behind an invoice's stored totals. Best-effort: a read the role may not make (a rep can't read
- * write_offs) or one that fails leaves that kind out, and invoiceActivityLog prints its stored total instead.
+ * write_offs or returned checks) or one that fails leaves that kind out, and invoiceActivityLog prints its stored total instead.
  */
 export async function loadInvoiceActivity(db: SupabaseClient, invoiceId: string, invoiceType: string | null | undefined): Promise<InvoiceActivityEntry[]> {
   const isCreditMemo = invoiceType === 'credit_memo';
@@ -154,17 +166,21 @@ export async function loadInvoiceActivity(db: SupabaseClient, invoiceId: string,
       return [];
     }
   };
-  const [allocs, prepays, credits, writeOffs] = await Promise.all([
+  const [allocs, prepays, credits, writeOffs, returns] = await Promise.all([
     settle(() => db.from('invoice_line_allocations')
       .select('allocation_set_id, amount_cents, allocation_sets!invoice_line_allocations_allocation_set_id_fkey(is_active, entity_type, payment_method, check_number, reference_number, payment_date)')
       .eq('invoice_id', invoiceId)),
-    settle(() => db.from('prepay_applications').select('applied_amount_cents, applied_at').eq('invoice_id', invoiceId)),
+    settle(() => db.from('prepay_applications').select('id, applied_amount_cents, applied_at').eq('invoice_id', invoiceId)),
     settle(() => isCreditMemo
       ? db.from('credit_memo_applications').select('amount_cents, applied_at, other:invoices!credit_memo_applications_target_invoice_id_fkey(invoice_number)')
         .eq('credit_memo_id', invoiceId).is('reversed_at', null)
       : db.from('credit_memo_applications').select('amount_cents, applied_at, other:invoices!credit_memo_applications_credit_memo_id_fkey(invoice_number)')
         .eq('target_invoice_id', invoiceId).is('reversed_at', null)),
     settle(() => db.from('write_offs').select('amount_cents, created_at, kind').eq('invoice_id', invoiceId).is('reversed_at', null)),
+    // This invoice's part of each returned check: what it had paid here, and the prepay it funded that was applied here.
+    settle(() => db.from('money_reversal_lines')
+      .select('reversal_id, line_kind, prepay_application_id, amount_cents, money_reversals!money_reversal_lines_reversal_id_fkey(kind, allocation_set_id, entry_date, reference)')
+      .eq('invoice_id', invoiceId)),
   ]);
 
   // One row per payment (allocation set): a payment can cover several lines of the invoice.
@@ -178,12 +194,29 @@ export async function loadInvoiceActivity(db: SupabaseClient, invoiceId: string,
     const how = s.check_number ? `check #${s.check_number}` : [s.payment_method, s.reference_number].filter(Boolean).join(' ');
     pays.set(a.allocation_set_id, { kind: 'PAY', date: businessDay(s.payment_date), cents: Number(a.amount_cents), description: how ? `Payment, ${how}` : 'Payment' });
   }
-  type Prepay = { applied_amount_cents: number; applied_at: string | null };
+  type Return = { reversal_id: string; line_kind: string; prepay_application_id: string | null; amount_cents: number; money_reversals: { kind: string; allocation_set_id: string | null; entry_date: string; reference: string | null } | null };
+  // One row per returned check (it can take back several prepay applications).
+  const returned = new Map<string, InvoiceActivityEntry>();
+  const returnedApplications = new Map<string | null, string>();
+  for (const l of returns as Return[]) {
+    const m = l.money_reversals;
+    if (m?.kind !== 'returned_check') continue;
+    const from = l.line_kind === 'prepay_application' ? 'PREPAY' : 'PAY';
+    const pay = pays.get(m.allocation_set_id ?? '');
+    if (from === 'PREPAY') returnedApplications.set(l.prepay_application_id, m.entry_date);
+    else if (pay) pay.returned_on = m.entry_date;
+    const key = `${l.reversal_id} ${from}`;
+    const prev = returned.get(key);
+    if (prev) { prev.cents += Number(l.amount_cents); continue; }
+    returned.set(key, { kind: 'RETURNED', date: m.entry_date, cents: Number(l.amount_cents), description: m.reference ? `Returned check #${m.reference}` : 'Returned check', returned_from: from });
+  }
+  type Prepay = { id: string; applied_amount_cents: number; applied_at: string | null };
   type Credit = { amount_cents: number; applied_at: string | null; other: { invoice_number: string | null } | null };
   type WriteOff = { amount_cents: number; created_at: string | null; kind?: string | null };
   return ([
     ...pays.values(),
-    ...(prepays as Prepay[]).map((p): InvoiceActivityEntry => ({ kind: 'PREPAY', date: businessDay(p.applied_at), cents: Number(p.applied_amount_cents), description: 'Prepay applied' })),
+    ...returned.values(),
+    ...(prepays as Prepay[]).map((p): InvoiceActivityEntry => ({ kind: 'PREPAY', date: businessDay(p.applied_at), cents: Number(p.applied_amount_cents), description: 'Prepay applied', returned_on: returnedApplications.get(p.id) })),
     ...(credits as Credit[]).map((c): InvoiceActivityEntry => ({
       kind: 'CREDIT', date: businessDay(c.applied_at), cents: Number(c.amount_cents),
       description: isCreditMemo ? `Applied to invoice ${c.other?.invoice_number ?? ''}`.trim() : `Credit memo ${c.other?.invoice_number ?? ''} applied`.replace('  ', ' '),

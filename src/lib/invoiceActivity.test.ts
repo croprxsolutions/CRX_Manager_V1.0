@@ -6,7 +6,7 @@ import { chicagoToday } from '../../supabase/functions/_shared/pdf/earlyPay.ts';
 import {
   invoiceActivityLog, loadInvoiceActivity, type ActivityInvoice,
 } from '../../supabase/functions/_shared/pdf/invoiceActivity.ts';
-import { readablePayerPages } from '../../supabase/functions/_shared/pdf/invoicePdf.ts';
+import { paidInFullOn, readablePayerPages } from '../../supabase/functions/_shared/pdf/invoicePdf.ts';
 
 const base: ActivityInvoice = {
   invoice_number: 'CS-2026-0012-1', invoice_date: '2026-11-03', invoice_type: 'chemical_sale',
@@ -120,18 +120,124 @@ describe('invoiceActivityLog', () => {
   });
 });
 
-/** A query-builder stub: every chain call returns itself; awaiting it yields the table's reply. */
+/** A query-builder stub: every chain call returns itself; awaiting it yields the table's reply. eq filters rows that carry the column. */
 function fakeDb(replies: Record<string, { data: unknown; error: unknown }>) {
   return {
     from(table: string) {
-      const reply = replies[table] ?? { data: [], error: null };
+      let reply = replies[table] ?? { data: [], error: null };
       const q: Record<string, unknown> = {};
-      for (const m of ['select', 'eq', 'is', 'order']) q[m] = () => q;
+      for (const m of ['select', 'is', 'order']) q[m] = () => q;
+      q.eq = (col: string, value: unknown) => {
+        if (Array.isArray(reply.data)) reply = { ...reply, data: reply.data.filter((r) => !(col in r) || r[col] === value) };
+        return q;
+      };
       q.then = (ok: (r: unknown) => unknown, bad: (e: unknown) => unknown) => Promise.resolve(reply).then(ok, bad);
       return q;
     },
   } as never;
 }
+
+describe('returned checks (M9)', () => {
+  const alloc = (id: string, cents: number, check: string, date: string, invoice_id = 'inv-1') => ({
+    invoice_id, allocation_set_id: id, amount_cents: cents,
+    allocation_sets: { is_active: true, entity_type: 'payment', payment_method: 'check', check_number: check, reference_number: null, payment_date: date },
+  });
+  /** A money_reversal_lines row. The bank returned every check here on 11/12, before the day it was entered. */
+  const back = (id: string, cents: number, check: string, entry_date: string, extra = {}) => ({
+    invoice_id: 'inv-1', reversal_id: `r-${id}`, line_kind: 'invoice_payment', prepay_application_id: null, amount_cents: cents,
+    money_reversals: { kind: 'returned_check', allocation_set_id: id, entry_date, occurred_on: '2026-11-12', reference: check }, ...extra,
+  });
+  const read = (tables: Record<string, unknown[]>) => loadInvoiceActivity(
+    fakeDb(Object.fromEntries(Object.entries(tables).map(([t, data]) => [t, { data, error: null }]))), 'inv-1', 'chemical_sale');
+  const sale = { ...base, total_amount_cents: 50001, paid_amount_cents: 0, credit_applied_cents: 0, balance_cents: 50001 };
+  const log = async (inv: Partial<ActivityInvoice>, tables: Record<string, unknown[]>) =>
+    invoiceActivityLog({ ...sale, ...inv, activity: await read(tables) }).slice(1).map((r) => [r.date, r.transaction, r.description, r.amountCents, r.balanceCents]);
+
+  it('a full return keeps the payment and adds a Returned check row on the day it was entered, ending at the balance', async () => {
+    expect(await log({}, {
+      invoice_line_allocations: [alloc('s1', 50001, '1043', '2026-11-10')],
+      money_reversal_lines: [back('s1', 50001, '1043', '2026-11-14')],
+    })).toEqual([
+      ['2026-11-10', 'PAY', 'Payment, check #1043', -50001, 0],
+      ['2026-11-14', 'RETURNED', 'Returned check #1043', 50001, 50001],
+    ]);
+  });
+
+  it('a check split over two invoices takes back only this invoice\'s part', async () => {
+    expect(await log({ paid_amount_cents: 10000, balance_cents: 40001 }, {
+      invoice_line_allocations: [alloc('s0', 10000, '1001', '2026-11-05'), alloc('s1', 20000, '1043', '2026-11-10'), alloc('s1', 1, '1043', '2026-11-10'), alloc('s1', 77777, '1043', '2026-11-10', 'inv-2')],
+      money_reversal_lines: [back('s1', 20001, '1043', '2026-11-14'), back('s1', 77777, '1043', '2026-11-14', { invoice_id: 'inv-2' })],
+    })).toEqual([
+      ['2026-11-05', 'PAY', 'Payment, check #1001', -10000, 40001],
+      ['2026-11-10', 'PAY', 'Payment, check #1043', -20001, 20000],
+      ['2026-11-14', 'RETURNED', 'Returned check #1043', 20001, 40001],
+    ]);
+  });
+
+  it('a replacement payment follows the return, on the same day too, and dates "Paid in full"', async () => {
+    for (const day of ['2026-11-14', '2026-11-20']) {
+      const tables = {
+        invoice_line_allocations: [alloc('s1', 50001, '1043', '2026-11-10'), alloc('s2', 50001, '1050', day)],
+        money_reversal_lines: [back('s1', 50001, '1043', '2026-11-14')],
+      };
+      const paid = { paid_amount_cents: 50001, balance_cents: 0 };
+      expect(await log(paid, tables)).toEqual([
+        ['2026-11-10', 'PAY', 'Payment, check #1043', -50001, 0],
+        ['2026-11-14', 'RETURNED', 'Returned check #1043', 50001, 50001],
+        [day, 'PAY', 'Payment, check #1050', -50001, 0],
+      ]);
+      expect(paidInFullOn({ ...sale, ...paid, status: 'paid', activity: await read(tables) } as never)).toBe(day);
+    }
+  });
+
+  it('paid, returned and replaced all in one day: its own payment still comes before the return', async () => {
+    expect((await log({ paid_amount_cents: 50001, balance_cents: 0 }, {
+      invoice_line_allocations: [alloc('s2', 50001, '1000', '2026-11-14'), alloc('s1', 50001, '1043', '2026-11-14')],
+      money_reversal_lines: [back('s1', 50001, '1043', '2026-11-14')],
+    })).map((r) => [r[2], r[4]])).toEqual([['Payment, check #1043', 0], ['Returned check #1043', 50001], ['Payment, check #1000', 0]]);
+  });
+
+  it('a returned check then a credit is not "Paid in full": no money was kept', async () => {
+    const activity = await read({
+      invoice_line_allocations: [alloc('s1', 50001, '1043', '2026-11-10')],
+      money_reversal_lines: [back('s1', 50001, '1043', '2026-11-14')],
+      credit_memo_applications: [{ amount_cents: 50001, applied_at: '2026-11-20', other: { invoice_number: 'CM-2026-0003' } }],
+    });
+    const inv = { ...sale, credit_applied_cents: 50001, balance_cents: 0, status: 'paid', activity };
+    expect(invoiceActivityLog(inv).map((r) => r.transaction)).toEqual(['CS-2026-0012-1', 'PAY', 'RETURNED', 'CREDIT']);
+    expect(paidInFullOn(inv as never)).toBeNull();
+  });
+
+  it('a returned check that funded prepay takes back the prepay applied here, as one row', async () => {
+    const app = (id: string) => ({ reversal_id: 'r-s1', line_kind: 'prepay_application', prepay_application_id: id });
+    expect(await log({ prepay_applied_cents: 700, balance_cents: 49301 }, {
+      prepay_applications: [
+        { id: 'a1', applied_amount_cents: 300, applied_at: '2026-11-11T15:00:00Z' }, { id: 'a2', applied_amount_cents: 200, applied_at: '2026-11-14T15:00:00Z' },
+        { id: 'a3', applied_amount_cents: 700, applied_at: '2026-11-14T15:00:00Z' },
+      ],
+      money_reversal_lines: [back('s1', 300, '1043', '2026-11-14', app('a1')), back('s1', 200, '1043', '2026-11-14', app('a2'))],
+    })).toEqual([
+      ['2026-11-11', 'PREPAY', 'Prepay applied', -300, 49701],
+      ['2026-11-14', 'PREPAY', 'Prepay applied', -200, 49501],
+      ['2026-11-14', 'RETURNED', 'Returned check #1043', 500, 50001],
+      ['2026-11-14', 'PREPAY', 'Prepay applied', -700, 49301],
+    ]);
+  });
+
+  it('a sales rep (the returned-check read gives no rows) sees the stored total only, never the return', async () => {
+    const allocs = [alloc('s1', 50001, '1043', '2026-11-10'), alloc('s2', 20000, '1050', '2026-11-20')];
+    expect(await log({ paid_amount_cents: 20000, balance_cents: 30001 }, { invoice_line_allocations: allocs }))
+      .toEqual([[null, 'PAY', 'Payments', -20000, 30001]]);
+    expect(await log({}, { invoice_line_allocations: allocs.slice(0, 1) })).toEqual([]);
+  });
+
+  it('never prints a returned check as the receipt for other money (an older payment with no ledger row, or totals read before the return)', async () => {
+    expect(await log({ paid_amount_cents: 50001, balance_cents: 0 }, {
+      invoice_line_allocations: [alloc('s1', 50001, '1043', '2026-11-10')],
+      money_reversal_lines: [back('s1', 50001, '1043', '2026-11-14')],
+    })).toEqual([[null, 'PAY', 'Payments', -50001, 0]]);
+  });
+});
 
 describe('loadInvoiceActivity', () => {
   it('makes one PAY row per payment, skips inactive and non-payment sets, and reads the credit memo number', async () => {

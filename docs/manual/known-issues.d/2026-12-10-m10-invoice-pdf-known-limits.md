@@ -6,7 +6,7 @@ Every line below changes only the words or the activity log's detail; the totals
 
 MED (Sol r3; Taha 10 Dec: record, do not fix in M10):
 
-- Returned checks (M9): the allocations stay active and returned prepay applications read as active, so the log prints one undated "Payments" row instead of each check and its return, or a sale-only log once net payments reach zero; with a legacy payment beside a bounced allocated check of the same amount, the bounced check can print as the receipt.
+- Returned checks (M9): fixed 17 Dec. The log keeps the payment and adds a Returned check row (admin, Office and the emailed PDF). Left: a rep cannot read returned checks, so a rep's own print shows one undated net "Payments" row (no payment row once the net is zero), and with a legacy payment beside a bounced allocated check of the same amount it can still print the bounced check as the receipt.
 - Payments recorded before allocations existed (legacy `payments` rows) and any ledger read over its row cap collapse to one undated total for that kind.
 - A backdated payment (dated before the sale) prints above the sale row's order only by date, and "Paid in full on" shows that earlier date.
 - Single and list print use the invoice totals loaded with the page and a fresh ledger read: money posted in between gives a stub asking for the old total due, and the log either prints nothing or reconciles to those old totals. An early-pay discount taken after the totals were read is left out (Sol r4).

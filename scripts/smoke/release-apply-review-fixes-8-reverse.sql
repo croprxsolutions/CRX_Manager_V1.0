@@ -2,7 +2,9 @@
 -- lookup body from 20270429110000 (any transaction isolation; a deterministic Record Anyway token; returned checks left
 -- out for every caller), Start's body from 20270429110000, Complete's body and offline staging from 20270428150000,
 -- Complete's wrapper from 20270429011900, the Prepay Credits edit from 20270429100000, offline processing from
--- 20270428150000, the activity-feed helper body from 20270429130000 and the activity_insert policy
+-- 20270428150000, payment void and prepay delete from 20270429100000, the label correction writer from 20270429100300,
+-- the choice editors' receipt helper from 20270429040000, get_job_billed_customers from 20261217100000,
+-- the activity-feed helper body from 20270429130000 and the activity_insert policy
 -- from 20270427170000, drops the four billing feed triggers, _activity_feed_from_billing_record, _activity_is_billing, _job_visible_to_caller
 -- and _job_action_authorized_now,
 -- and gives authenticated back INSERT on write_offs (admins only, by the 20260727145843 policy). The screens' own
@@ -25,20 +27,25 @@ BEGIN
   END IF;
   IF (SELECT count(*) FROM (VALUES
         ('public._check_duplicate_receipt_20261213(uuid,text[],bigint,text,uuid,text,text,jsonb)', '6c8c2e8ddad8ea6eb5e5fed8edf21776'),
-        ('public._start_job_replay_impl_20261015(uuid,uuid,text)', 'a770a85e84c3af493a7627ecfb86bd3f'),
+        ('public._start_job_replay_impl_20261015(uuid,uuid,text)', '833269ab641feef91bb5be60a91b6351'),
         ('public._activity_row_hidden_from_caller(text,text)', 'de72a6298da182991934d9ecbd76c385'),
         ('public._activity_is_billing(text,text)', '4c7b750c10d9ff67a4576986af48578d'),
         ('public._activity_feed_from_billing_record()', '18e93446d3814c071f3dafc6b47b27ae'),
         ('public._job_visible_to_caller()', '1ecd2b4b7da59c96bb0773b918bb013f'),
         ('public._job_action_authorized_now(uuid)', 'aad1a173925a5eec881c467b0e2b9ff3'),
-        ('public._complete_job_work_canonical(jsonb)', 'e3929a999bbca16ceb96c923f606372b'),
+        ('public._complete_job_work_canonical(jsonb)', '0f394c9291ed5c9ff07276799a447069'),
         ('public._delivery_action_authorized_now(uuid)', 'ba723dfcfa8331f208863d603724a2fd'),
         ('public._edit_prepay_credit_replay_impl_20261015(uuid,bigint,text,text,text,uuid,text)', '81181a0756c347952416b5cbbc7e826b'),
         ('public.process_offline_action(uuid,text)', '9d00137bb13f02f657b6ed1313d648c0'),
-        ('public._complete_job_replay_impl_20261015(uuid,jsonb,uuid,text)', '6993bdfa8c16795be127bf448a78568c'),
+        ('public._complete_job_replay_impl_20261015(uuid,jsonb,uuid,text)', '8fa122da529828dbc678a597682fe863'),
         ('public.complete_job(uuid,jsonb,uuid,text)', '18d47799bcdd8d3eef531567ef104f24'),
-        ('public.stage_offline_action(uuid,text,uuid,integer,timestamp with time zone,jsonb,text,timestamp with time zone)', 'bc3d83d42933a664556c9c1250ae0750')) AS e(sig, body_md5)
-        JOIN pg_proc p ON p.oid = to_regprocedure(e.sig) AND md5(replace(p.prosrc, chr(13), '')) = e.body_md5) <> 14 THEN
+        ('public.stage_offline_action(uuid,text,uuid,integer,timestamp with time zone,jsonb,text,timestamp with time zone)', 'bc3d83d42933a664556c9c1250ae0750'),
+        ('public._cmp_choice(text,jsonb,text)', 'd791e395870b5a6075a8b18dbfdc23cb'),
+        ('public.get_job_billed_customers(uuid)', '25f08d4a89223446bac495ea37446158'),
+        ('public._void_payment_replay_impl_20261015(uuid,text,uuid,text)', '798533bfc5dc455eae8e9a4753d71747'),
+        ('public._delete_prepay_credit_replay_impl_20261015(uuid,text,uuid,text)', 'cb87a672d825bf750593f32e1050d561'),
+        ('public._apply_label_correction(uuid,jsonb,text,text,text)', '63cf847b865f0109f0bd17b572a6b5f7')) AS e(sig, body_md5)
+        JOIN pg_proc p ON p.oid = to_regprocedure(e.sig) AND md5(replace(p.prosrc, chr(13), '')) = e.body_md5) <> 19 THEN
     RAISE EXCEPTION 'RELEASE_APPLY_REVIEW_8_REVERSE_PREFLIGHT: 20270429140000 is not in place as applied';
   END IF;
   -- Nothing but the activity_insert policy and the feed helper may use the two helpers being dropped.
@@ -51,7 +58,7 @@ BEGIN
   END IF;
   IF EXISTS (SELECT 1 FROM pg_proc p WHERE p.prosrc ~ '_job_(visible_to_caller|action_authorized_now)\(|_complete_job_work_canonical\(|_delivery_action_authorized_now\('
                AND p.proname NOT IN ('_start_job_replay_impl_20261015', '_complete_job_replay_impl_20261015', 'complete_job',
-                                     'stage_offline_action', 'process_offline_action')) THEN
+                                     'stage_offline_action', 'process_offline_action', 'get_job_billed_customers')) THEN
     RAISE EXCEPTION 'RELEASE_APPLY_REVIEW_8_REVERSE_PREFLIGHT: something else now uses the job visibility helpers';
   END IF;
 END;
@@ -1983,6 +1990,689 @@ $function$;
 REVOKE ALL ON FUNCTION public.process_offline_action(uuid, text) FROM PUBLIC, anon;
 GRANT EXECUTE ON FUNCTION public.process_offline_action(uuid, text) TO authenticated, service_role;
 
+CREATE OR REPLACE FUNCTION public._cmp_choice(p_fingerprint text, p_response jsonb, p_idempotency_key text DEFAULT NULL)
+RETURNS jsonb LANGUAGE plpgsql SET search_path = public, pg_temp AS $function$
+DECLARE
+  v_actor uuid := auth.uid();
+  v_receipt jsonb;
+BEGIN
+  IF nullif(btrim(p_idempotency_key), '') IS NULL THEN RAISE EXCEPTION 'IDEMPOTENCY_KEY_REQUIRED'; END IF;
+  IF p_response IS NULL THEN
+    v_receipt := public.check_idempotency(p_idempotency_key, '_cmp_choice');
+    IF v_receipt IS NOT NULL AND (v_receipt->>'actor_id' IS DISTINCT FROM v_actor::text
+       OR v_receipt->>'request_fingerprint' IS DISTINCT FROM p_fingerprint) THEN
+      RAISE EXCEPTION 'IDEMPOTENCY_PAYLOAD_MISMATCH';
+    END IF;
+    RETURN v_receipt->'response';
+  END IF;
+  PERFORM public.save_idempotency(p_idempotency_key, '_cmp_choice',
+    jsonb_build_object('actor_id', v_actor, 'request_fingerprint', p_fingerprint, 'response', p_response));
+  RETURN p_response;
+END;
+$function$;
+REVOKE ALL ON FUNCTION public._cmp_choice(text, jsonb, text) FROM PUBLIC, anon, authenticated, service_role, metabase_ro;
+
+CREATE OR REPLACE FUNCTION public.get_job_billed_customers(p_job_id uuid)
+ RETURNS TABLE(customer_id uuid, farm_name text, account_number text, is_primary boolean)
+ LANGUAGE plpgsql
+ STABLE SECURITY DEFINER
+ SET search_path TO 'public', 'pg_temp'
+AS $function$
+DECLARE
+  v_primary_customer_id uuid;
+  v_applicator_id uuid;
+BEGIN
+  -- Load the job's gate columns (definer-privileged read).
+  SELECT j.customer_id, j.applicator_id
+    INTO v_primary_customer_id, v_applicator_id
+  FROM jobs j
+  WHERE j.id = p_job_id;
+
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'Job not found' USING ERRCODE = 'no_data_found';
+  END IF;
+
+  -- SELF-GATE: mirror the FULL live jobs visibility — BOTH SELECT policies OR'd:
+  --   jobs_select:                     is_admin OR is_sales_rep OR (is_applicator AND applicator_id = auth.uid())
+  --   jobs_select_location_dispatchee: _is_dispatched_to_me(job_id)  (per-location / crew dispatch)
+  -- Without the dispatch leg a per-location-dispatched applicator (who CAN see the
+  -- job) is refused here and their compliance PDF is blocked — the exact bug FIX 5
+  -- closes. The dispatch helper is SECURITY DEFINER + re-checks active profile / active
+  -- crew, so it never widens visibility beyond the live policy. Reject a caller who
+  -- can't view the job (do NOT return a partial set — compliance is complete-or-refused).
+  -- IS NOT TRUE, not NOT (...): on a job with no whole-job applicator the applicator leg is
+  -- NULL, and NOT NULL never refused, so any active applicator got any such job's billed
+  -- customers (row 11.4 part B).
+  IF (
+    is_admin()
+    OR is_sales_rep()
+    OR public._is_job_applicator(p_job_id)  -- KI-73 part C: access ends when the job ends
+    OR _is_dispatched_to_me(p_job_id)
+  ) IS NOT TRUE THEN
+    RAISE EXCEPTION 'Not authorized to view this job''s billed customers'
+      USING ERRCODE = 'insufficient_privilege';
+  END IF;
+
+  RETURN QUERY
+  WITH job_field_ids AS (
+    -- Every field on the job (field_id is the unit of billing precedence).
+    SELECT DISTINCT jf.field_id
+    FROM job_fields jf
+    WHERE jf.job_id = p_job_id AND jf.field_id IS NOT NULL
+  ),
+  fields_with_share AS (
+    -- Only shares whose field is ACTUALLY on the job (guard against an orphan
+    -- job_field_shares row for a field no longer on the job).
+    SELECT DISTINCT jfs.field_id
+    FROM job_field_shares jfs
+    JOIN job_field_ids jfi ON jfi.field_id = jfs.field_id
+    WHERE jfs.job_id = p_job_id
+  ),
+  resolved AS (
+    -- 1. Saved per-field shares (explicit split) — only for fields on the job, so an
+    --    orphan share (field removed from the job) never adds a customer (Codex LOW).
+    SELECT jfs.customer_id
+    FROM job_field_shares jfs
+    JOIN job_field_ids jfi ON jfi.field_id = jfs.field_id
+    WHERE jfs.job_id = p_job_id AND jfs.customer_id IS NOT NULL
+
+    UNION ALL
+
+    -- 2. field_billing_defaults for fields WITHOUT a saved share.
+    SELECT fbd.customer_id
+    FROM job_field_ids jfi
+    JOIN field_billing_defaults fbd ON fbd.field_id = jfi.field_id
+    WHERE jfi.field_id NOT IN (SELECT field_id FROM fields_with_share)
+      AND fbd.customer_id IS NOT NULL
+
+    UNION ALL
+
+    -- 3. The job's PRIMARY customer for fields that have neither a saved share
+    --    nor a billing default.
+    SELECT v_primary_customer_id
+    FROM job_field_ids jfi
+    WHERE jfi.field_id NOT IN (SELECT field_id FROM fields_with_share)
+      AND NOT EXISTS (
+        SELECT 1 FROM field_billing_defaults fbd WHERE fbd.field_id = jfi.field_id
+      )
+      AND v_primary_customer_id IS NOT NULL
+
+    UNION ALL
+
+    -- 4. SAFETY FALLBACK: a job with NO fields at all still has a primary customer
+    --    — surface it so the resolver never returns an empty set for a real job
+    --    (mirrors the frontend "if custMap empty → add primary" fallback).
+    SELECT v_primary_customer_id
+    WHERE NOT EXISTS (SELECT 1 FROM job_field_ids)
+      AND v_primary_customer_id IS NOT NULL
+  )
+  -- LEFT JOIN (not INNER) so a billed customer_id that does NOT resolve to a
+  -- customers row (e.g. a since-removed customer) still surfaces — as a row with a
+  -- NULL farm_name. The frontend resolver treats a NULL/blank name as an INCOMPLETE
+  -- resolution and ABORTS the compliance PDF, rather than silently omitting that
+  -- billed party.
+  SELECT
+    d.customer_id,
+    c.farm_name,
+    c.account_number,
+    (d.customer_id = v_primary_customer_id) AS is_primary
+  FROM (SELECT DISTINCT r.customer_id FROM resolved r) d
+  LEFT JOIN customers c ON c.id = d.customer_id
+  ORDER BY (d.customer_id = v_primary_customer_id) DESC, c.farm_name NULLS LAST;
+END;
+$function$;
+REVOKE ALL ON FUNCTION public.get_job_billed_customers(uuid) FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.get_job_billed_customers(uuid) TO authenticated, service_role;
+
+CREATE OR REPLACE FUNCTION public._void_payment_replay_impl_20261015(p_allocation_set_id uuid, p_reason text, p_performed_by uuid DEFAULT NULL::uuid, p_idempotency_key text DEFAULT NULL::text)
+ RETURNS jsonb
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO 'public', 'pg_temp'
+AS $function$
+DECLARE
+  v_set              record;
+  v_alloc            record;
+  v_actor            uuid;
+  v_reversed_cents   bigint := 0;
+  v_invoice_count    int    := 0;
+  v_prepay_reversed  bigint := 0;
+  v_old_balance      bigint;
+  v_credit           record;
+  v_app              record;
+  v_apps_reversed_cents bigint := 0;
+  v_existing         jsonb;
+BEGIN
+  v_actor := auth.uid();
+  IF v_actor IS NULL THEN RAISE EXCEPTION 'AUTH_REQUIRED'; END IF;
+  IF p_performed_by IS NOT NULL AND p_performed_by IS DISTINCT FROM v_actor THEN
+    RAISE EXCEPTION 'ACTOR_MISMATCH';
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM profiles WHERE id = v_actor AND is_active = true AND role = 'admin') THEN
+    RAISE EXCEPTION 'INSUFFICIENT_ROLE';
+  END IF;
+
+  IF p_idempotency_key IS NOT NULL THEN
+    SELECT result INTO v_existing
+      FROM idempotency_keys
+      WHERE idempotency_key = p_idempotency_key AND operation = 'void_payment';
+    IF v_existing IS NOT NULL THEN
+      RETURN jsonb_build_object('success', true, 'allocation_set_id', p_allocation_set_id, 'idempotent', true);
+    END IF;
+  END IF;
+
+  -- The month lock(s) this writer will need, then the customer's receipt lock, before any row lock: a payment save's
+  -- order (check_period_open, then the receipt lock), so a queued Month-End Close cannot deadlock them (apply review 3 r2).
+  -- A void checks the payment's month and zeroes its overpayment credits (each credit's month, by the closed-month trigger).
+  PERFORM _lock_accounting_months(ARRAY(
+    SELECT COALESCE(a.payment_date, (now() AT TIME ZONE 'America/Chicago')::date) FROM allocation_sets a WHERE a.id = p_allocation_set_id
+    UNION ALL
+    SELECT (pc.created_at AT TIME ZONE 'America/Chicago')::date FROM prepay_credits pc
+     WHERE pc.allocation_set_id = p_allocation_set_id AND pc.source_type = 'overpayment'), false);
+  PERFORM pg_advisory_xact_lock(hashtextextended('crx.receipt_customer:' || a.customer_id::text, 0))
+     FROM allocation_sets a WHERE a.id = p_allocation_set_id;
+  SELECT * INTO v_set FROM allocation_sets WHERE id = p_allocation_set_id FOR UPDATE;
+  IF NOT FOUND THEN RAISE EXCEPTION 'Allocation set not found: %', p_allocation_set_id; END IF;
+  IF NOT v_set.is_active THEN RAISE EXCEPTION 'Payment already voided'; END IF;
+
+  -- M9: a check recorded as returned (bounced) is not voided as well, and a payment whose prepay was partly refunded
+  -- cannot be voided (its credit would go below $0). The credits are locked first, as a refund locks them.
+  -- Only a payment is voided here (an order or invoice allocation set is not money received).
+  IF v_set.entity_type IS DISTINCT FROM 'payment' THEN
+    RAISE EXCEPTION 'NOT_A_PAYMENT: this allocation set is not a payment; only a payment can be voided';
+  END IF;
+  PERFORM 1 FROM prepay_credits
+   WHERE allocation_set_id = p_allocation_set_id AND source_type = 'overpayment' ORDER BY id FOR UPDATE;
+  IF EXISTS (SELECT 1 FROM money_reversals WHERE kind = 'returned_check' AND allocation_set_id = p_allocation_set_id) THEN
+    RAISE EXCEPTION 'PAYMENT_RETURNED: this check is recorded as returned (bounced); it cannot also be voided';
+  END IF;
+  IF EXISTS (SELECT 1 FROM money_reversal_lines l JOIN prepay_credits pc ON pc.id = l.prepay_credit_id
+              WHERE pc.allocation_set_id = p_allocation_set_id AND pc.source_type = 'overpayment') THEN
+    RAISE EXCEPTION 'PAYMENT_PREPAY_REFUNDED: part of this payment''s prepay was refunded to the customer; it cannot be voided';
+  END IF;
+
+  PERFORM check_period_open(COALESCE(v_set.payment_date, (now() AT TIME ZONE 'America/Chicago')::date));
+
+  -- M9: every invoice this void touches (its payment lines and its prepay's applications), locked in one id-ordered
+  -- pass, the order record_returned_check takes them in.
+  PERFORM 1 FROM invoices
+   WHERE id IN (SELECT ila.invoice_id FROM invoice_line_allocations ila
+                 WHERE ila.allocation_set_id = p_allocation_set_id AND ila.invoice_id IS NOT NULL
+                UNION
+                SELECT pa.invoice_id FROM prepay_applications pa JOIN prepay_credits pc ON pc.id = pa.prepay_credit_id
+                 WHERE pc.allocation_set_id = p_allocation_set_id AND pc.source_type = 'overpayment')
+   ORDER BY id FOR UPDATE;
+
+  FOR v_alloc IN
+    SELECT ila.invoice_id, SUM(ila.amount_cents) AS total_amount
+    FROM invoice_line_allocations ila
+    WHERE ila.allocation_set_id = p_allocation_set_id AND ila.invoice_id IS NOT NULL
+    GROUP BY ila.invoice_id
+  LOOP
+    UPDATE invoices
+    SET paid_amount_cents = GREATEST(paid_amount_cents - v_alloc.total_amount, 0),
+        status = CASE
+          WHEN status IN ('paid', 'posted') THEN
+            -- CREDIT-APPLY: include credit_applied_cents in the settled recompute
+            CASE WHEN (total_amount_cents - (GREATEST(paid_amount_cents - v_alloc.total_amount, 0) + prepay_applied_cents + write_off_cents + credit_applied_cents)) <= 0
+                 THEN 'paid' ELSE 'posted' END
+          ELSE status
+        END,
+        updated_at = now()
+    WHERE id = v_alloc.invoice_id;
+    v_reversed_cents := v_reversed_cents + v_alloc.total_amount;
+    v_invoice_count  := v_invoice_count + 1;
+  END LOOP;
+
+  FOR v_credit IN
+    SELECT id, balance_cents
+    FROM prepay_credits
+    WHERE source_type = 'overpayment'
+      AND customer_id = v_set.customer_id
+      AND allocation_set_id = p_allocation_set_id
+    FOR UPDATE
+  LOOP
+    FOR v_app IN
+      SELECT pa.invoice_id, pa.applied_amount_cents
+      FROM prepay_applications pa
+      WHERE pa.prepay_credit_id = v_credit.id
+    LOOP
+      PERFORM 1 FROM invoices WHERE id = v_app.invoice_id FOR UPDATE;
+      UPDATE invoices
+      SET prepay_applied_cents = GREATEST(prepay_applied_cents - v_app.applied_amount_cents, 0),
+          status = CASE
+            WHEN status IN ('paid', 'posted') THEN
+              CASE WHEN (total_amount_cents - (paid_amount_cents + GREATEST(prepay_applied_cents - v_app.applied_amount_cents, 0) + write_off_cents + credit_applied_cents)) <= 0
+                   THEN 'paid' ELSE 'posted' END
+            ELSE status
+          END,
+          updated_at = now()
+      WHERE id = v_app.invoice_id;
+      v_apps_reversed_cents := v_apps_reversed_cents + v_app.applied_amount_cents;
+    END LOOP;
+
+    DELETE FROM prepay_applications WHERE prepay_credit_id = v_credit.id;
+
+    UPDATE prepay_credits
+    SET balance_cents = 0, original_amount_cents = 0, notes = COALESCE(notes, '') || ' [VOIDED: ' || p_reason || ']', updated_at = now()
+    WHERE id = v_credit.id;
+    v_prepay_reversed := v_prepay_reversed + v_credit.balance_cents;
+  END LOOP;
+
+  IF v_prepay_reversed > 0 THEN
+    UPDATE customers SET prepay_balance_cents = GREATEST(prepay_balance_cents - v_prepay_reversed, 0), updated_at = now() /* M9: the cached balance changed */ WHERE id = v_set.customer_id;
+  END IF;
+
+  UPDATE allocation_sets SET is_active = false, notes = COALESCE(notes, '') || ' [VOIDED: ' || p_reason || ']', updated_at = now() WHERE id = p_allocation_set_id;
+
+  INSERT INTO financial_audit_log (
+    operation_type, entity_type, entity_id, actor_user_id, old_values, new_values, total_impact_cents, description
+  ) VALUES (
+    'payment_voided', 'allocation_set', p_allocation_set_id, v_actor,
+    jsonb_build_object('total_payment_cents', v_set.total_payment_cents, 'total_allocated_cents', v_set.total_allocated_cents, 'payment_method', v_set.payment_method, 'check_number', v_set.check_number, 'customer_id', v_set.customer_id),
+    jsonb_build_object('reason', p_reason, 'invoices_reversed', v_invoice_count, 'prepay_reversed_cents', v_prepay_reversed, 'prepay_applications_reversed_cents', v_apps_reversed_cents),
+    -1 * v_reversed_cents,
+    'Voided payment ' || COALESCE(v_set.check_number, v_set.reference_number, v_set.id::text) || ' — ' || p_reason
+  );
+
+  IF p_idempotency_key IS NOT NULL THEN
+    INSERT INTO idempotency_keys (idempotency_key, operation, result)
+    VALUES (p_idempotency_key, 'void_payment', to_jsonb(p_allocation_set_id));
+  END IF;
+
+  RETURN jsonb_build_object('success', true, 'allocation_set_id', p_allocation_set_id, 'reversed_cents', v_reversed_cents, 'invoices_affected', v_invoice_count, 'prepay_reversed_cents', v_prepay_reversed, 'prepay_applications_reversed_cents', v_apps_reversed_cents);
+END;
+$function$;
+REVOKE ALL ON FUNCTION public._void_payment_replay_impl_20261015(uuid, text, uuid, text) FROM PUBLIC, anon, authenticated, service_role;
+
+CREATE OR REPLACE FUNCTION public._delete_prepay_credit_replay_impl_20261015(p_credit_id uuid, p_reason text, p_performed_by uuid DEFAULT NULL::uuid, p_idempotency_key text DEFAULT NULL::text)
+ RETURNS jsonb
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO 'public', 'pg_temp'
+AS $function$
+DECLARE
+  v_credit      record;
+  v_old_balance bigint;
+  v_actor       uuid;
+  v_actor_role  text;
+  v_existing    jsonb;
+  v_sum_applied bigint;
+BEGIN
+  IF p_idempotency_key IS NOT NULL THEN
+    SELECT result INTO v_existing
+      FROM idempotency_keys
+      WHERE idempotency_key = p_idempotency_key AND operation = 'delete_prepay_credit';
+    IF v_existing IS NOT NULL THEN
+      -- M9: a whole-check delete saved its full receipt; a retry answers with it.
+      IF v_existing ? 'credit_ids' THEN RETURN v_existing || jsonb_build_object('idempotent', true); END IF;
+      RETURN jsonb_build_object('success', true, 'credit_id', p_credit_id, 'idempotent', true);
+    END IF;
+  END IF;
+
+  v_actor := auth.uid();
+  IF v_actor IS NULL THEN RAISE EXCEPTION 'AUTH_REQUIRED'; END IF;
+  IF p_performed_by IS NOT NULL AND p_performed_by IS DISTINCT FROM v_actor THEN
+    RAISE EXCEPTION 'ACTOR_MISMATCH';
+  END IF;
+
+  -- Codex P1 fix (2026-05-16): null-safe admin check via IS DISTINCT FROM.
+  SELECT role INTO v_actor_role
+  FROM profiles
+  WHERE id = v_actor AND is_active = true;
+
+  IF v_actor_role IS DISTINCT FROM 'admin' THEN
+    RAISE EXCEPTION 'Admin access required to delete prepay credits';
+  END IF;
+
+  -- The month lock(s) this writer will need, then the customer's receipt lock, before any row lock: a payment save's
+  -- order (check_period_open, then the receipt lock), so a queued Month-End Close cannot deadlock them (apply review 3 r2).
+  -- A delete checks and rewrites the credit (its month); a whole check's buckets share its entry time.
+  PERFORM _lock_accounting_months(ARRAY(SELECT (c.created_at AT TIME ZONE 'America/Chicago')::date FROM prepay_credits c WHERE c.id = p_credit_id), false);
+  PERFORM pg_advisory_xact_lock(hashtextextended('crx.receipt_customer:' || c.customer_id::text, 0))
+     FROM prepay_credits c WHERE c.id = p_credit_id;
+  -- M9: the customer's credits first, in id order (a refund's order), so a whole-check delete cannot deadlock with it.
+  PERFORM 1 FROM prepay_credits
+   WHERE customer_id = (SELECT pc.customer_id FROM prepay_credits pc WHERE pc.id = p_credit_id) ORDER BY id FOR UPDATE;
+  SELECT * INTO v_credit FROM prepay_credits WHERE id = p_credit_id FOR UPDATE;
+  IF NOT FOUND THEN RAISE EXCEPTION 'Prepay credit not found: %', p_credit_id; END IF;
+
+  -- M9: a credit with a refund or a returned check recorded on it cannot be deleted (the delete would rewrite its
+  -- original amount and erase them).
+  IF public._prepay_credit_reversed_20270225(p_credit_id) THEN
+    RAISE EXCEPTION 'PREPAY_CREDIT_HAS_REVERSALS: this credit has a refund or returned check recorded; it cannot be deleted';
+  END IF;
+  -- M9: an overpayment comes from its payment (a delete would break the payment's totals and stop the customer's
+  -- refunds and returns); the payment is voided instead, which removes its credit.
+  IF v_credit.source_type = 'overpayment' THEN
+    RAISE EXCEPTION 'PREPAY_OVERPAYMENT_LOCKED: an overpayment comes from its payment and cannot be deleted; void the payment to undo it';
+  END IF;
+  -- M9: a Prepayment Manager check is deleted whole: every bucket its creation entry lists, together, in one audit
+  -- row, refused when any bucket was applied or has a refund / returned-check line. Its amounts go to $0 (the entry
+  -- stays; the gate skips an entry deleted whole).
+  IF v_credit.source_type = 'check' AND v_credit.allocation_set_id IS NULL THEN
+    DECLARE
+      v_ids    uuid[];
+      v_total  bigint;
+      v_before jsonb;
+      v_result jsonb;
+    BEGIN
+      IF (SELECT count(*) FROM financial_audit_log fal
+           WHERE fal.operation_type = 'prepay_credit_created' AND jsonb_typeof(fal.new_values -> 'credit_ids') = 'array'
+             AND fal.new_values -> 'credit_ids' @> jsonb_build_array(p_credit_id::text)) <> 1 THEN
+        RAISE EXCEPTION 'RECORD_NEEDS_HAND_CHECK: CHECK_BUCKETS (this prepayment check''s entry cannot be identified; delete it by hand)';
+      END IF;
+      SELECT array_agg(DISTINCT b.id::uuid) INTO v_ids
+        FROM financial_audit_log fal
+        CROSS JOIN LATERAL jsonb_array_elements_text(CASE WHEN jsonb_typeof(fal.new_values -> 'credit_ids') = 'array'
+                                                          THEN fal.new_values -> 'credit_ids' END) AS b(id)
+       WHERE fal.operation_type = 'prepay_credit_created' AND jsonb_typeof(fal.new_values -> 'credit_ids') = 'array'
+         AND fal.new_values -> 'credit_ids' @> jsonb_build_array(p_credit_id::text);
+      PERFORM 1 FROM prepay_credits WHERE id = ANY (v_ids) ORDER BY id FOR UPDATE;
+      IF (SELECT count(*) FROM prepay_credits WHERE id = ANY (v_ids) AND customer_id = v_credit.customer_id
+             AND source_type = 'check' AND allocation_set_id IS NULL) <> cardinality(v_ids) THEN
+        RAISE EXCEPTION 'RECORD_NEEDS_HAND_CHECK: CHECK_BUCKETS (this prepayment check''s buckets do not agree; delete it by hand)';
+      END IF;
+      IF EXISTS (SELECT 1 FROM prepay_applications WHERE prepay_credit_id = ANY (v_ids)) THEN
+        RAISE EXCEPTION 'PREPAY_CHECK_APPLIED: part of this check was applied to an invoice; it cannot be deleted';
+      END IF;
+      IF EXISTS (SELECT 1 FROM unnest(v_ids) c(id) WHERE public._prepay_credit_reversed_20270225(c.id)) THEN
+        RAISE EXCEPTION 'PREPAY_CREDIT_HAS_REVERSALS: this check has a refund or returned check recorded; it cannot be deleted';
+      END IF;
+      IF EXISTS (SELECT 1 FROM prepay_credits WHERE id = ANY (v_ids) AND balance_cents IS DISTINCT FROM original_amount_cents) THEN
+        RAISE EXCEPTION 'RECORD_NEEDS_HAND_CHECK: CREDIT_DRIFT (a bucket of this check does not match its amount; delete it by hand)';
+      END IF;
+      SELECT COALESCE(sum(balance_cents), 0) INTO v_total FROM prepay_credits WHERE id = ANY (v_ids);
+      IF v_total = 0 THEN RAISE EXCEPTION 'Prepay credit already has zero balance'; END IF;
+      -- The month the check was received in must be open (its Month-End receipt would move), under the month lock
+      -- taken first; then the customer.
+      PERFORM check_period_open((v_credit.created_at AT TIME ZONE 'America/Chicago')::date);
+      PERFORM 1 FROM customers WHERE id = v_credit.customer_id FOR UPDATE;
+      -- The entry must be one whole receipt of this customer, by the refund / return gate's own rules.
+      PERFORM public._m9_check_records_20270225(v_credit.customer_id, NULL, v_ids, v_ids, ARRAY[]::uuid[], 0);
+      -- The before-image, read before anything is zeroed.
+      SELECT jsonb_agg(jsonb_build_object('id', id, 'original_amount_cents', original_amount_cents,
+                                          'balance_cents', balance_cents, 'bucket_label', bucket_label) ORDER BY id)
+        INTO v_before FROM prepay_credits WHERE id = ANY (v_ids);
+      IF (SELECT COALESCE(prepay_balance_cents, 0) FROM customers WHERE id = v_credit.customer_id) < v_total THEN
+        RAISE EXCEPTION 'RECORD_NEEDS_HAND_CHECK: STORED_BALANCE_LOW (the customer''s stored prepay is below this check; delete it by hand)';
+      END IF;
+      UPDATE prepay_credits
+         SET balance_cents = 0, original_amount_cents = 0,
+             notes = COALESCE(notes, '') || ' [DELETED: ' || p_reason || ']', updated_at = now()
+       WHERE id = ANY (v_ids);
+      UPDATE customers SET prepay_balance_cents = prepay_balance_cents - v_total, updated_at = now()
+       WHERE id = v_credit.customer_id;
+      INSERT INTO financial_audit_log (
+        operation_type, entity_type, entity_id, actor_user_id, old_values, new_values, total_impact_cents, description
+      ) VALUES (
+        'prepay_deleted', 'prepay', p_credit_id, v_actor,
+        jsonb_build_object('total_cents', v_total, 'reference_number', v_credit.source_reference, 'buckets', v_before),
+        jsonb_build_object('whole_check', true, 'credit_ids', to_jsonb(v_ids), 'balance_cents', 0, 'original_amount_cents', 0,
+                           'reason', p_reason),
+        -1 * v_total,
+        'Deleted prepayment check ' || COALESCE(v_credit.source_reference, v_credit.id::text) || ' (' || cardinality(v_ids)
+          || ' bucket(s)) — ' || p_reason
+      );
+      v_result := jsonb_build_object('success', true, 'credit_id', p_credit_id, 'credit_ids', to_jsonb(v_ids),
+                                     'deleted_balance_cents', v_total);
+      IF p_idempotency_key IS NOT NULL THEN
+        -- The whole receipt is kept, so a retry with the same key answers exactly as this call did.
+        INSERT INTO idempotency_keys (idempotency_key, operation, result)
+        VALUES (p_idempotency_key, 'delete_prepay_credit', v_result);
+      END IF;
+      RETURN v_result;
+    END;
+  END IF;
+
+  v_old_balance := v_credit.balance_cents;
+  IF v_old_balance = 0 THEN RAISE EXCEPTION 'Prepay credit already has zero balance'; END IF;
+
+  SELECT COALESCE(SUM(applied_amount_cents), 0) INTO v_sum_applied
+  FROM prepay_applications WHERE prepay_credit_id = p_credit_id;
+
+  UPDATE prepay_credits
+  SET balance_cents         = 0,
+      original_amount_cents = v_sum_applied,
+      notes                 = COALESCE(notes, '') || ' [DELETED: ' || p_reason || ']',
+      updated_at            = now()
+  WHERE id = p_credit_id;
+
+  UPDATE customers
+  SET prepay_balance_cents = GREATEST(prepay_balance_cents - v_old_balance, 0), updated_at = now() /* M9: the cached balance changed */
+  WHERE id = v_credit.customer_id;
+
+  INSERT INTO financial_audit_log (
+    operation_type, entity_type, entity_id,
+    actor_user_id, old_values, new_values,
+    total_impact_cents, description
+  ) VALUES (
+    'prepay_deleted', 'prepay', p_credit_id, v_actor,
+    jsonb_build_object(
+      'balance_cents', v_old_balance,
+      'original_amount_cents', v_credit.original_amount_cents,
+      'sum_applied_cents', v_sum_applied,
+      'reference_number', v_credit.reference_number,
+      'bucket_label', v_credit.bucket_label
+    ),
+    jsonb_build_object('balance_cents', 0, 'original_amount_cents', v_sum_applied, 'reason', p_reason),
+    -1 * v_old_balance,
+    'Deleted prepay credit ' || COALESCE(v_credit.reference_number, v_credit.id::text) || ' — ' || p_reason
+  );
+
+  IF p_idempotency_key IS NOT NULL THEN
+    INSERT INTO idempotency_keys (idempotency_key, operation, result)
+    VALUES (p_idempotency_key, 'delete_prepay_credit', jsonb_build_object('credit_id', p_credit_id));
+  END IF;
+
+  RETURN jsonb_build_object(
+    'success', true, 'credit_id', p_credit_id, 'deleted_balance_cents', v_old_balance
+  );
+END;
+$function$;
+REVOKE ALL ON FUNCTION public._delete_prepay_credit_replay_impl_20261015(uuid, text, uuid, text) FROM PUBLIC, anon, authenticated, service_role;
+
+CREATE OR REPLACE FUNCTION public._apply_label_correction(p_parent_id uuid, p_corrections jsonb, p_epa_registration text,
+  p_label_url text, p_reason text)
+RETURNS jsonb
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $function$
+DECLARE
+  v_actor uuid := auth.uid();
+  v_parent record;
+  v_version bigint;
+  v_number text := public._normalize_epa_registration(p_epa_registration);
+  v_link record;
+  v_before jsonb;
+  v_after jsonb;
+  v_entry jsonb;
+  v_row public.product_parent_ingredients;
+  v_old public.active_ingredients;
+  v_new public.active_ingredients;
+  v_new_id uuid;
+  v_new_row uuid;
+  v_s jsonb;
+  v_printed text;
+  v_places smallint;
+  v_label_date date;
+  v_registration_url text;
+  v_registration_version bigint;
+  v_precision_url text;
+  v_precision_version bigint;
+  v_precision_date date;
+  v_start uuid[];
+  v_rows uuid[] := '{}';
+  v_targets uuid[] := '{}';
+  v_moves jsonb := '[]'::jsonb;
+  v_event bigint;
+BEGIN
+  IF v_actor IS NULL THEN RAISE EXCEPTION 'AUTH_REQUIRED'; END IF;
+  IF p_corrections IS NULL OR jsonb_typeof(p_corrections) IS DISTINCT FROM 'array' OR jsonb_array_length(p_corrections) = 0 THEN
+    RAISE EXCEPTION 'CHEMISTRY_EMPTY: nothing to save';
+  END IF;
+  IF jsonb_array_length(p_corrections) > 50 THEN
+    RAISE EXCEPTION 'CHEMISTRY_CHANGE_INVALID: at most 50 corrections in one save';
+  END IF;
+  IF p_label_url IS NULL OR p_label_url !~ '^https?://[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+(:[0-9]+)?([/?#][^[:space:]]*)?$' OR length(p_label_url) > 1000 THEN
+    RAISE EXCEPTION 'LABEL_LINK_REQUIRED: give the link to this product''s label (http or https, up to 1000 characters)';
+  END IF;
+  SELECT id, name, is_active INTO v_parent FROM public.product_parents WHERE id = p_parent_id;
+  IF NOT FOUND THEN RAISE EXCEPTION 'PRODUCT_PARENT_NOT_FOUND'; END IF;
+  SELECT chemistry_version INTO v_version FROM public.product_parent_chemistry_state WHERE parent_id = p_parent_id FOR UPDATE;
+  IF NOT FOUND THEN RAISE EXCEPTION 'CHEMISTRY_NOT_LOCKED: lock the parent''s chemistry first'; END IF;
+  IF NOT v_parent.is_active THEN
+    RAISE EXCEPTION 'PRODUCT_PARENT_INACTIVE: "%" is inactive', v_parent.name;
+  END IF;
+  -- Only products whose chemistry comes from EPA (D-Z); every other product keeps the normal correction.
+  IF public._parent_chemistry_epa_refusal(p_parent_id) IS NULL THEN
+    RAISE EXCEPTION 'LABEL_CORRECTION_NOT_EPA: "%" has no EPA number; use the normal chemistry correction', v_parent.name;
+  END IF;
+  -- The label must be one of this product's own registrations (generic, size, brand or legacy brand).
+  SELECT * INTO v_link FROM public._epa_find_link(p_parent_id, v_number);
+  SELECT label_accepted_on, label_url, registration_version INTO v_label_date, v_registration_url, v_registration_version
+    FROM public.epa_registrations WHERE epa_registration = v_number;
+  IF v_number IS NULL OR v_link.link_id IS NULL THEN
+    RAISE EXCEPTION 'LABEL_REGISTRATION_NOT_ON_PRODUCT: pick which of "%"''s EPA numbers this label is for', v_parent.name;
+  END IF;
+  -- Where the printed precision is recorded as read: the registration's label, or with none on file the admin's own
+  -- link, with no registry edition or label date (it was never checked against a registry label).
+  v_precision_url := COALESCE(v_registration_url, btrim(p_label_url));
+  v_precision_version := CASE WHEN v_registration_url IS NOT NULL THEN v_registration_version END;
+  v_precision_date := CASE WHEN v_registration_url IS NOT NULL THEN v_label_date END;
+  v_before := public._parent_chemistry_values(p_parent_id);
+  v_start := ARRAY(SELECT ingredient_id FROM public.product_parent_ingredients WHERE parent_id = p_parent_id AND status = 'active');
+
+  FOR v_entry IN SELECT e FROM jsonb_array_elements(p_corrections) e LOOP
+    IF jsonb_typeof(v_entry) IS DISTINCT FROM 'object' THEN RAISE EXCEPTION 'CHEMISTRY_CHANGE_INVALID: each correction is an object'; END IF;
+    IF EXISTS (SELECT 1 FROM jsonb_object_keys(v_entry) k
+                WHERE k NOT IN ('row_id', 'ingredient_id', 'strength_value', 'strength_unit', 'strength_basis', 'printed_strength'))
+       OR NOT (v_entry ?& ARRAY['row_id', 'ingredient_id', 'strength_value', 'strength_unit', 'strength_basis']) THEN
+      RAISE EXCEPTION 'CHEMISTRY_CHANGE_INVALID: a label correction gives row_id, ingredient_id, strength_value, strength_unit and strength_basis';
+    END IF;
+    -- The label states the figure: no "unknown" here.
+    IF jsonb_typeof(v_entry->'strength_value') IS DISTINCT FROM 'number' THEN
+      RAISE EXCEPTION 'LABEL_STRENGTH_REQUIRED: enter the strength the label states';
+    END IF;
+    v_s := public._chemistry_strength(v_entry - 'row_id' - 'ingredient_id' - 'printed_strength'
+             || jsonb_build_object('source', 'label', 'source_note', p_label_url), 'correct');
+    IF scale((v_s->>'value')::numeric) > 10 THEN
+      RAISE EXCEPTION 'CHEMISTRY_STRENGTH_INVALID: at most 10 decimal places';
+    END IF;
+
+    -- The old app sends only a number. It cannot attest to trailing zeros.
+    v_places := NULL;
+    IF v_entry ? 'printed_strength' THEN
+      v_printed := v_entry->>'printed_strength';
+      IF jsonb_typeof(v_entry->'printed_strength') <> 'string' OR length(v_printed) > 20
+         OR v_printed !~ '^([0-9]+|[0-9]*[.][0-9]{1,10})$' THEN
+        RAISE EXCEPTION 'CHEMISTRY_STRENGTH_INVALID: enter the printed number with up to 10 decimal places';
+      END IF;
+      IF v_printed::numeric <> (v_s->>'value')::numeric THEN
+        RAISE EXCEPTION 'CHEMISTRY_STRENGTH_INVALID: the printed number must match the strength';
+      END IF;
+      v_places := scale(v_printed::numeric);
+      -- With a label on file, the printed precision is recorded against the registry's label, so it must be read from
+      -- that same label (v0.5.0 apply review 3, CMP-2 H1): an older or different label cannot attest to the current edition.
+      IF v_registration_url IS NOT NULL AND btrim(p_label_url) IS DISTINCT FROM v_registration_url THEN
+        RAISE EXCEPTION 'CHEMISTRY_LABEL_NOT_REGISTRY_LABEL: the printed number can only be checked against the label on file for EPA %. Use the label link from the registration (%), or leave the printed number blank.',
+          v_number, v_registration_url;
+      END IF;
+    END IF;
+
+    SELECT * INTO v_row FROM public.product_parent_ingredients
+     WHERE id = public._chemistry_uuid(v_entry->'row_id', 'row_id') AND parent_id = p_parent_id AND status = 'active' FOR UPDATE;
+    IF NOT FOUND THEN RAISE EXCEPTION 'CHEMISTRY_ROW_NOT_FOUND: that ingredient row is not active on this product; reload'; END IF;
+    IF v_row.id = ANY (v_rows) THEN RAISE EXCEPTION 'CHEMISTRY_DUPLICATE_CHANGE: one ingredient row is corrected twice in this save'; END IF;
+    v_rows := v_rows || v_row.id;
+    v_new_id := public._chemistry_uuid(v_entry->'ingredient_id', 'ingredient_id');
+    -- The preview fingerprint compares IDs as text, so only the canonical spelling is accepted.
+    IF v_new_id::text <> (v_entry->>'ingredient_id') OR v_row.id::text <> (v_entry->>'row_id') THEN
+      RAISE EXCEPTION 'CHEMISTRY_CHANGE_INVALID: IDs must be lowercase';
+    END IF;
+
+    IF v_new_id = v_row.ingredient_id THEN
+      IF v_row.strength_value IS NOT DISTINCT FROM (v_s->>'value')::numeric AND v_row.strength_unit = v_s->>'unit'
+         AND v_row.strength_basis = v_s->>'basis' AND v_row.source = 'label' AND v_row.source_note IS NOT DISTINCT FROM p_label_url
+         AND (v_places IS NULL OR (v_row.label_decimal_places IS NOT DISTINCT FROM v_places
+              AND v_row.label_precision_registration IS NOT DISTINCT FROM v_number
+              AND public._cmp_precision_current(v_row))) THEN
+        RAISE EXCEPTION 'CHEMISTRY_NO_CHANGE: nothing differs on that ingredient row';
+      END IF;
+      UPDATE public.product_parent_ingredients
+         SET strength_value = (v_s->>'value')::numeric, strength_unknown = false, strength_unit = v_s->>'unit',
+             strength_basis = v_s->>'basis', source = 'label', source_note = p_label_url,
+             row_version = row_version + 1, updated_by = v_actor, updated_at = now()
+       WHERE id = v_row.id;
+      -- A changed label clears the prior verification before this explicit recheck.
+      IF v_places IS NOT NULL THEN
+        UPDATE public.product_parent_ingredients SET label_decimal_places = v_places,
+          label_precision_registration = v_number, label_precision_date = v_precision_date,
+          label_precision_url = v_precision_url, label_precision_registration_version = v_precision_version
+        WHERE id = v_row.id;
+      END IF;
+    ELSE
+      -- Another form of the same chemical. Both records are held still until commit, so no acid-link edit lands
+      -- between this check and the save (_lock_parent_chemistry already holds the ingredient-list lock).
+      PERFORM 1 FROM public.active_ingredients WHERE id IN (v_new_id, v_row.ingredient_id) ORDER BY id FOR SHARE;
+      SELECT * INTO v_old FROM public.active_ingredients WHERE id = v_row.ingredient_id;
+      SELECT * INTO v_new FROM public.active_ingredients WHERE id = v_new_id;
+      IF NOT FOUND OR v_new.status <> 'active' THEN
+        RAISE EXCEPTION 'INGREDIENT_NOT_FOUND: pick an active ingredient record';
+      END IF;
+      -- Same chemical = the same acid by the stored one-step link (a form names its acid; an acid is its own).
+      IF COALESCE(v_old.canonical_ingredient_id, v_old.id) IS DISTINCT FROM COALESCE(v_new.canonical_ingredient_id, v_new.id) THEN
+        RAISE EXCEPTION 'LABEL_FORM_NOT_SAME_CHEMICAL: % is not a form of the same chemical as %; only the EPA lookup changes which chemicals a product has',
+          v_new.name, v_old.name;
+      END IF;
+      -- Checked against the product before this save, so the order of the corrections never matters.
+      IF v_new_id = ANY (v_start) OR v_new_id = ANY (v_targets) THEN
+        RAISE EXCEPTION 'INGREDIENT_ALREADY_ON_PARENT: % is already on this product or chosen twice', v_new.name;
+      END IF;
+      v_targets := v_targets || v_new_id;
+      INSERT INTO public.product_parent_ingredients (parent_id, ingredient_id, strength_value, strength_unknown, strength_unit,
+        strength_basis, source, source_note, label_decimal_places, label_precision_registration, label_precision_date,
+        label_precision_url, label_precision_registration_version, created_by, updated_by)
+      VALUES (p_parent_id, v_new_id, (v_s->>'value')::numeric, false, v_s->>'unit', v_s->>'basis', 'label', p_label_url, v_places,
+              CASE WHEN v_places IS NOT NULL THEN v_number END, CASE WHEN v_places IS NOT NULL THEN v_precision_date END,
+              CASE WHEN v_places IS NOT NULL THEN v_precision_url END,
+              CASE WHEN v_places IS NOT NULL THEN v_precision_version END, v_actor, v_actor)
+      RETURNING id INTO v_new_row;
+      UPDATE public.product_parent_ingredients
+         SET status = 'retired', replaced_by_row_id = v_new_row, row_version = row_version + 1, updated_by = v_actor, updated_at = now()
+       WHERE id = v_row.id;
+      -- Modes of action move to the new form as typed: the EPA lookup confirmed them for the old form, not this one.
+      INSERT INTO public.product_parent_modes_of_action (parent_id, ingredient_id, scheme, group_code, source, created_by, updated_by)
+      SELECT p_parent_id, v_new_id, m.scheme, m.group_code, 'typed', v_actor, v_actor
+        FROM public.product_parent_modes_of_action m
+       WHERE m.parent_id = p_parent_id AND m.ingredient_id = v_row.ingredient_id AND m.status = 'active'
+      ON CONFLICT (parent_id, ingredient_id, scheme, group_code) WHERE status = 'active' DO NOTHING;
+      UPDATE public.product_parent_modes_of_action SET status = 'retired', row_version = row_version + 1, updated_by = v_actor, updated_at = now()
+       WHERE parent_id = p_parent_id AND ingredient_id = v_row.ingredient_id AND status = 'active';
+      v_moves := v_moves || jsonb_build_array(jsonb_build_object('from_row_id', v_row.id, 'from_ingredient_id', v_old.id,
+        'from_name', v_old.name, 'from_cas', v_old.cas, 'to_row_id', v_new_row, 'to_ingredient_id', v_new.id,
+        'to_name', v_new.name, 'to_cas', v_new.cas));
+    END IF;
+  END LOOP;
+
+  PERFORM public._check_parent_chemistry(p_parent_id);
+  v_after := public._parent_chemistry_values(p_parent_id);
+  UPDATE public.product_parent_chemistry_state
+     SET chemistry_version = v_version + 1, updated_by = v_actor, updated_at = now()
+   WHERE parent_id = p_parent_id;
+  -- after_values.source_path = 'label'; after_values.label_correction holds the registration, link, label date and moves.
+  INSERT INTO public.product_chemistry_events (parent_id, event_type, chemistry_version, reason, evidence, before_values,
+    after_values, changed_by)
+  VALUES (p_parent_id, 'corrected', v_version + 1, p_reason, p_label_url, v_before,
+    v_after || jsonb_build_object('source_path', 'label', 'label_correction', jsonb_build_object(
+      'epa_registration', v_number, 'label_url', p_label_url,
+      'label_accepted_on', v_label_date, 'registration_version', v_registration_version,
+      'row_ids', to_jsonb(v_rows), 'moves', v_moves)), v_actor)
+  RETURNING id INTO v_event;
+  RETURN jsonb_build_object('parent_id', p_parent_id, 'changed', true, 'chemistry_version', v_version + 1,
+    'event_id', v_event, 'chemistry', v_after);
+END;
+$function$;
+REVOKE ALL ON FUNCTION public._apply_label_correction(uuid, jsonb, text, text, text) FROM PUBLIC, anon, authenticated, service_role;
+
 DROP FUNCTION public._job_visible_to_caller();
 DROP FUNCTION public._job_action_authorized_now(uuid);
 DROP FUNCTION public._complete_job_work_canonical(jsonb);
@@ -2008,8 +2698,13 @@ BEGIN
         ('public.complete_job(uuid,jsonb,uuid,text)', '841a0b5fc92f5c9245fd3d16fcbca7a8'),
         ('public.stage_offline_action(uuid,text,uuid,integer,timestamp with time zone,jsonb,text,timestamp with time zone)', '47e95e851c97a91acef3a3e1196bd2f1'),
         ('public._edit_prepay_credit_replay_impl_20261015(uuid,bigint,text,text,text,uuid,text)', '4d78fc3bcad1046cfe2bb26610f24270'),
-        ('public.process_offline_action(uuid,text)', '499e9b58a22430b2d657967ec1270699')) AS e(sig, body_md5)
-        JOIN pg_proc p ON p.oid = to_regprocedure(e.sig) AND md5(replace(p.prosrc, chr(13), '')) = e.body_md5) <> 8
+        ('public.process_offline_action(uuid,text)', '499e9b58a22430b2d657967ec1270699'),
+        ('public._cmp_choice(text,jsonb,text)', '3b824226360cc1ff71649c415007efec'),
+        ('public.get_job_billed_customers(uuid)', '316d0eb63b76ef9a640a70db22b4f40c'),
+        ('public._void_payment_replay_impl_20261015(uuid,text,uuid,text)', '9b95839c63cb1d26f3c6d876a7ce7dfc'),
+        ('public._delete_prepay_credit_replay_impl_20261015(uuid,text,uuid,text)', '9fb6f352ef7d5d41e21656092198e98b'),
+        ('public._apply_label_correction(uuid,jsonb,text,text,text)', '96e65035c3cff8bf0327686b69d8c8f6')) AS e(sig, body_md5)
+        JOIN pg_proc p ON p.oid = to_regprocedure(e.sig) AND md5(replace(p.prosrc, chr(13), '')) = e.body_md5) <> 13
      OR to_regprocedure('public._activity_is_billing(text,text)') IS NOT NULL
      OR to_regprocedure('public._activity_feed_from_billing_record()') IS NOT NULL
      OR to_regprocedure('public._job_visible_to_caller()') IS NOT NULL

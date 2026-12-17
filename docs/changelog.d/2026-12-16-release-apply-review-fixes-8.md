@@ -1,4 +1,4 @@
-## 2026-12-16 - Payments and Prepay Credits checks save only in a read committed transaction; Record Anyway tokens are random and warnings no longer depend on returned checks; billing activity is written only by the database; job refusals no longer reveal which jobs exist (v0.5.0 apply review 8 to 13b)
+## 2026-12-16 - Payments and Prepay Credits checks save only in a read committed transaction; Record Anyway tokens are random and warnings no longer depend on returned checks; billing activity is written only by the database; job refusals no longer reveal which jobs exist (v0.5.0 apply review 8 to 15)
 
 - A payment or Prepay Credits check is refused (`RECEIPT_NEEDS_READ_COMMITTED`) if it is saved inside a transaction at a stricter isolation level, so the duplicate-check lookup always sees every receipt saved before it. The app always saves at the default level, so screens are unchanged.
 - Each duplicate-check warning now carries a fresh Record Anyway token. It still confirms only that exact warning; a warning left open across this update just shows again.
@@ -14,3 +14,5 @@
 - Completing a job that is not in progress tells Billing Office and applicators only "Not authorized to complete this job", not the job's status (admins and sales reps still see it).
 - An offline job completion also syncs as done when the same work was completed online first under the same request, whatever order the phone listed the fields in or how it wrote the numbers.
 - Offline delivery sync gives drivers, applicators and other non-admins the same "not authorized" answer for a missing delivery as for one that is not theirs, and a driver who was taken off a delivery no longer learns whether it changed.
+- Voiding a payment, deleting a prepay credit, correcting a product label and saving a Brand vs Generic choice are refused, or finish first, when the admin loses access while the save is waiting for another one.
+- The billed customers of a job: someone who cannot open jobs gets the same "not authorized" answer for a job that does not exist.

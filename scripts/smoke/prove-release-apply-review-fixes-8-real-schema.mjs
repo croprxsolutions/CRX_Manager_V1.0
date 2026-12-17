@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Real-schema proof for 20270429140000_release_apply_review_fixes_8.sql (release v0.5.0 apply review rounds 8 to 13b).
+ * Real-schema proof for 20270429140000_release_apply_review_fixes_8.sql (release v0.5.0 apply review rounds 8 to 15).
  *
  * Builds the checked-in production baseline plus every post-baseline migration BEFORE the candidate in a
  * network-disabled PostgreSQL container (scripts/smoke/undo-paths/harness.mjs), then:
@@ -23,11 +23,12 @@
  * up to (not including) the candidate: UNDO_PATHS_CONTAINER=<name> RAR8_PROOF_REUSE=1 (the reverse leaves it there again).
  */
 import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 
 process.env.UNDO_PATHS_CONTAINER ||= `crx-rar8-${process.pid}-${Date.now().toString(36)}`;
-const { ROOT, applyAsOneMessage, buildContainer, psql, removeContainer, scalar, seedUsers } =
+const { NAME, ROOT, applyAsOneMessage, buildContainer, psql, removeContainer, scalar, seedUsers } =
   await import('./undo-paths/harness.mjs');
 
 const CANDIDATE = '20270429140000_release_apply_review_fixes_8.sql';
@@ -50,17 +51,24 @@ const SIGS = {
   deliveryNow: 'public._delivery_action_authorized_now(uuid)',
   edit: 'public._edit_prepay_credit_replay_impl_20261015(uuid,bigint,text,text,text,uuid,text)',
   process: 'public.process_offline_action(uuid,text)',
+  choice: 'public._cmp_choice(text,jsonb,text)',
+  billed: 'public.get_job_billed_customers(uuid)',
+  voidPayment: 'public._void_payment_replay_impl_20261015(uuid,text,uuid,text)',
+  deletePrepay: 'public._delete_prepay_credit_replay_impl_20261015(uuid,text,uuid,text)',
+  label: 'public._apply_label_correction(uuid,jsonb,text,text,text)',
 };
 const OLD = { dup: '8b8bdbb533516a29701f842f92737a4e', start: 'ed05015351598b428fc58cea215c53c1', hidden: '819dbf02732897fc8799a023b254c8fe',
   billing: 'none', feedTrigger: 'none', completeBody: '86353f999898888cd0bfcc172302f6b7', complete: '841a0b5fc92f5c9245fd3d16fcbca7a8',
   stage: '47e95e851c97a91acef3a3e1196bd2f1', visible: 'none', authorizedNow: 'none', canonical: 'none', deliveryNow: 'none', edit: '4d78fc3bcad1046cfe2bb26610f24270',
-  process: '499e9b58a22430b2d657967ec1270699' };
-const NEW = { dup: '6c8c2e8ddad8ea6eb5e5fed8edf21776', start: 'a770a85e84c3af493a7627ecfb86bd3f', hidden: 'de72a6298da182991934d9ecbd76c385',
-  billing: '4c7b750c10d9ff67a4576986af48578d', feedTrigger: '18e93446d3814c071f3dafc6b47b27ae', completeBody: '6993bdfa8c16795be127bf448a78568c',
+  process: '499e9b58a22430b2d657967ec1270699', choice: '3b824226360cc1ff71649c415007efec', billed: '316d0eb63b76ef9a640a70db22b4f40c',
+  voidPayment: '9b95839c63cb1d26f3c6d876a7ce7dfc', deletePrepay: '9fb6f352ef7d5d41e21656092198e98b', label: '96e65035c3cff8bf0327686b69d8c8f6' };
+const NEW = { dup: '6c8c2e8ddad8ea6eb5e5fed8edf21776', start: '833269ab641feef91bb5be60a91b6351', hidden: 'de72a6298da182991934d9ecbd76c385',
+  billing: '4c7b750c10d9ff67a4576986af48578d', feedTrigger: '18e93446d3814c071f3dafc6b47b27ae', completeBody: '8fa122da529828dbc678a597682fe863',
   complete: '18d47799bcdd8d3eef531567ef104f24', stage: 'bc3d83d42933a664556c9c1250ae0750', visible: '1ecd2b4b7da59c96bb0773b918bb013f',
-  authorizedNow: 'aad1a173925a5eec881c467b0e2b9ff3', canonical: 'e3929a999bbca16ceb96c923f606372b', deliveryNow: 'ba723dfcfa8331f208863d603724a2fd', edit: '81181a0756c347952416b5cbbc7e826b',
-  process: '9d00137bb13f02f657b6ed1313d648c0' };
-const PARTS = ['H1', 'G1', 'H2', 'G2', 'H2r', 'G4', 'H3', 'H3s', 'H1n', 'H2p', 'H1e', 'H3p', 'H4r', 'H4c', 'H5d', 'H4', 'G3'];
+  authorizedNow: 'aad1a173925a5eec881c467b0e2b9ff3', canonical: '0f394c9291ed5c9ff07276799a447069', deliveryNow: 'ba723dfcfa8331f208863d603724a2fd', edit: '81181a0756c347952416b5cbbc7e826b',
+  process: '9d00137bb13f02f657b6ed1313d648c0', choice: 'd791e395870b5a6075a8b18dbfdc23cb', billed: '25f08d4a89223446bac495ea37446158',
+  voidPayment: '798533bfc5dc455eae8e9a4753d71747', deletePrepay: 'cb87a672d825bf750593f32e1050d561', label: '63cf847b865f0109f0bd17b572a6b5f7' };
+const PARTS = ['H1', 'G1', 'H2', 'G2', 'H2r', 'G4', 'H3', 'H3s', 'H1n', 'H2p', 'H1e', 'H3p', 'H4r', 'H4c', 'H5d', 'H4', 'H1c', 'H1l', 'H2t', 'H3b', 'G3'];
 
 const md5 = (sig) => scalar(`SELECT COALESCE((SELECT md5(replace(prosrc, chr(13), '')) FROM pg_proc WHERE oid = to_regprocedure('${sig}')), 'none');`);
 const state = () => Object.fromEntries(Object.entries(SIGS).map(([k, sig]) => [k, md5(sig)]));
@@ -71,6 +79,50 @@ function runSmoke(text, pre = '') {
 const without = (...parts) => parts.reduce((s, p) => s.replace(new RegExp(` {2}-- \\[${p}\\][\\s\\S]*?-- \\[/${p}\\]\\n`), ''), SMOKE);
 const only = (...parts) => without(...PARTS.filter((p) => !parts.includes(p)));
 let applied = false;
+const background = (sql) => new Promise((resolve) => {
+  const child = spawn('docker', ['exec', '-i', NAME, 'psql', '-U', 'postgres', '-d', 'postgres', '-X', '-q', '-At', '-v', 'ON_ERROR_STOP=1']);
+  let text = '';
+  child.stdout.on('data', (x) => { text += x; });
+  child.stderr.on('data', (x) => { text += x; });
+  child.on('close', (code) => resolve({ code, text }));
+  child.stdin.end(sql);
+});
+async function until(sql, want, label) {
+  for (let i = 0; i < 100; i += 1) {
+    if (scalar(sql) === want) return;
+    await new Promise((r) => { setTimeout(r, 100); });
+  }
+  throw new Error(`timed out waiting for ${label}`);
+}
+/**
+ * Two real sessions (round 15 H1): an admin's void or prepay delete waits for the customer's receipt lock while someone
+ * else demotes that admin. Returns whether the demotion got in during the wait and whether the write was saved.
+ */
+async function demotedWhileWaiting(kind) {
+  const [admin, cust, key] = [1, 2, 3].map(() => scalar('SELECT gen_random_uuid();'));
+  const as = (sql) => `BEGIN; SELECT set_config('request.jwt.claim.sub', '${admin}', true), set_config('request.jwt.claims', '{"sub":"${admin}","role":"authenticated"}', true);
+    SET LOCAL ROLE authenticated; ${sql} COMMIT;`;
+  psql(`INSERT INTO auth.users (id, email, raw_user_meta_data) VALUES ('${admin}', '${admin}@example.invalid', '{"full_name":"[R15] Admin ${admin}","role":"admin"}'::jsonb);
+    INSERT INTO public.customers (id, farm_name, is_active) VALUES ('${cust}', '[R15] Invented farm ${cust}', true);`);
+  psql(as(kind === 'void'
+    ? `SELECT public.allocate_payment('${cust}', 40000, 'check', NULL, 'R15-${cust}', NULL, 'smoke', '[]'::jsonb, '${admin}', gen_random_uuid()::text);`
+    : `SELECT public.create_prepay_check_splits('${cust}', 'R15-${cust}', '[{"label":"A","amount_cents":40000}]'::jsonb, '${admin}', gen_random_uuid()::text, 40000);`));
+  const target = scalar(kind === 'void' ? `SELECT id FROM public.allocation_sets WHERE customer_id = '${cust}';`
+    : `SELECT id FROM public.prepay_credits WHERE customer_id = '${cust}';`);
+  const held = background(`BEGIN; SET LOCAL application_name = 'r15-holder'; SELECT pg_advisory_xact_lock(hashtextextended('crx.receipt_customer:${cust}', 0)); SELECT pg_sleep(60); COMMIT;`);
+  await until("SELECT count(*) FROM pg_stat_activity WHERE application_name = 'r15-holder' AND wait_event = 'PgSleep';", '1', 'the receipt lock holder');
+  const write = background(`SET application_name = 'r15-writer'; ${as(kind === 'void' ? `SELECT public.void_payment('${target}', 'smoke', '${admin}', '${key}');`
+    : `SELECT public.delete_prepay_credit('${target}', 'smoke', '${admin}', '${key}');`)}`);
+  await until("SELECT count(*) FROM pg_stat_activity WHERE application_name = 'r15-writer' AND wait_event_type = 'Lock';", '1', 'the waiting write');
+  const demote = psql(`BEGIN; SET LOCAL lock_timeout = '1s'; SET LOCAL session_replication_role = replica;
+    UPDATE public.profiles SET role = 'office' WHERE id = '${admin}'; COMMIT;`, { allowFailure: true });
+  if (demote.status !== 0) assert.match(demote.stderr, /lock timeout/);
+  scalar("SELECT count(pg_terminate_backend(pid)) FROM pg_stat_activity WHERE application_name = 'r15-holder';");
+  await held;
+  const saved = await write;
+  assert.equal(saved.code, 0, saved.text);
+  return { demotedDuringWait: demote.status === 0, saved: saved.text.includes('"success": true') };
+}
 const H1_RED = /SMOKE_FAIL: a REPEATABLE READ transaction saved a payment \(H1\)/;
 
 try {
@@ -109,6 +161,14 @@ try {
   assert.match(runSmoke(only('H5d')), /SMOKE_FAIL: offline staging told the applicator missing delivery case something else \(H5d\): TARGET_NOT_FOUND/);
   assert.match(runSmoke(only('H5d').replace(/  FOR c IN SELECT \* FROM \(VALUES \('applicator missing'[\s\S]*?  END LOOP;\n/, '')),
     /SMOKE_FAIL: offline processing told a driver who lost the changed delivery something else \(H5d\): TARGET_STATE_CONFLICT/);
+  assert.match(runSmoke(only('H1c')), /SMOKE_FAIL: a demoted admin got through a comparison choice save \(H1c\)/);
+  assert.match(runSmoke(only('H1l')), /SMOKE_FAIL: the label correction writer did not read the admin role again \(H1l\): CHEMISTRY_EMPTY/);
+  for (const kind of ['void', 'delete']) {
+    assert.deepEqual(await demotedWhileWaiting(kind), { demotedDuringWait: true, saved: true }, `${kind} before`);
+  }
+  console.log('[rar8] BEFORE race (round 15): an admin demoted while their payment void or prepay delete waits for the receipt lock still completes it; the label writer never reads the role again (H1l)');
+  assert.match(runSmoke(only('H3b')), /SMOKE_FAIL: billed customers told office missing something else \(H3b\): P0002/);
+  console.log('[rar8] BEFORE smoke (round 15): an admin demoted while a Brand vs Generic choice waited still saves it (H1c); billed customers tells Office a job does not exist (H3b)');
   console.log('[rar8] BEFORE smoke (round 13b): offline staging tells an applicator TARGET_NOT_FOUND for a missing delivery; offline processing tells a driver who lost the delivery TARGET_STATE_CONFLICT once it changed (H5d)');
   console.log('[rar8] BEFORE smoke (round 13): Complete tells Office its at-completion job is scheduled or completed and the assigned applicator that it is scheduled (H4); a completion saved online under the staged key, with the phone\'s field order and decimal strings, sends the receipt to review (H4c)');
   console.log('[rar8] BEFORE smoke (round 12): a Prepay Credits check with no number gets no entry (H1n); the lookup never re-reads the role, so an applicator and a deactivated Office user pass it (H2p); offline processing tells an applicator TARGET_STATE_CONFLICT for a job turned batch (H3p); a receipt whose completion is already saved goes to needs_review (H4r); offline staging receives the assigned applicator\'s batch job and tells a rep who does not own the job TARGET_NOT_FOUND (H4)');
@@ -160,6 +220,10 @@ try {
   // ---- AFTER
   assert.match(runSmoke(SMOKE), /SMOKE_PASS_ROLLBACK: release apply review 8/);
   console.log('[rar8] AFTER smoke passes: H1 REPEATABLE READ and SERIALIZABLE payment and Prepay Credits check refused RECEIPT_NEEDS_READ_COMMITTED, nothing saved; H2 identical warnings (admin and redacted rep) carry different tokens, a stale token is refused; H2r a returned check still warns a sales rep (redacted) while G4 admin re-records it; H3 every client billing entry is refused for rep, Office and admin (the four the screens wrote included), a rep still logs an ordinary entry; H3s the database writes exactly one entry, as the actor and with the screens\' text, for a manual write-off, a prepay apply by admin and by Office, a Prepay Credits check and a return credit, none for an early-pay discount, and an admin cannot insert a write-off directly; H1e the edit lookup gives an admin the unredacted count and refuses a rep or no profile (RECEIPT_NOT_AUTHORIZED), an edit into another check\'s number is refused and a fresh number saves; H3p an applicator who lost the job, and an applicator or Office whose job turned batch or is gone, get NOT_AUTHORIZED from offline processing; H1n a check with no number saves with one entry ("Prepay check (no number)"), a check record with no number, total or split count and records with no actor commit; H2p the lookup re-reads the role after the locks (each writer\'s roles; a deactivated Office user refused RECEIPT_NOT_AUTHORIZED); H5d offline staging gives an applicator and an unassigned driver NOT_AUTHORIZED for a missing delivery and for one not theirs (admin keeps TARGET_NOT_FOUND), offline processing gives a driver who lost the delivery NOT_AUTHORIZED whether or not it changed, and the assigned driver still reaches complete_delivery; H4c the lost-reply path with fields out of order and decimal strings (stage, complete online under the same key, process) returns the saved completion, a receipt in the earlier fingerprint form still replays online and at staging, and Office completes a live at-completion job in progress; H4 Complete gives Office and the assigned applicator the common refusal for a scheduled or completed job while an admin keeps the status message; H4r a receipt whose exact completion is saved returns it twice, status succeeded, while other work or an expired completion is not taken; H4 the assigned applicator gets the common refusal on a batch job; offline staging gives the assigned applicator\'s batch job and a rep who does not own the job (missing, batch, other job) NOT_AUTHORIZED; H4 Start, Complete and offline staging give Office and applicators one refusal for missing, hidden and batch jobs, admin keeps BATCH_JOB_*_FORBIDDEN and TARGET_NOT_FOUND; G1-G4 pass');
+  for (const kind of ['void', 'delete']) {
+    assert.deepEqual(await demotedWhileWaiting(kind), { demotedDuringWait: false, saved: true }, `${kind} after`);
+  }
+  console.log('[rar8] AFTER race: the demotion waits until the payment void or prepay delete has committed');
   for (const [name, pre] of [['smoke-release-apply-review-7.sql', ''], ['smoke-release-apply-review-5.sql', ''],
     ['smoke-release-apply-review-4.sql', ''], ['smoke-release-apply-review-3.sql', ''], ['smoke-release-apply-review-2.sql', ''],
     ['smoke-check-receipt-scope.sql', ''], ['smoke-payment-method-required.sql', ''], ['smoke-office-start-job-batch-path.sql', ''],

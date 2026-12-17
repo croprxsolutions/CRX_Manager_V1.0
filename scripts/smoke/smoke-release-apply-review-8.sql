@@ -772,6 +772,77 @@ BEGIN
   END LOOP;
   -- [/H4]
 
+  -- [H1c] Round 15 H1: an admin whose access went while a choice save waited is refused at the save and at a replay.
+  RESET ROLE;
+  FOR c IN SELECT * FROM (VALUES ('demoted'), ('deactivated'), ('denied the page'), ('still admin')) t(label) LOOP
+    PERFORM set_config('request.jwt.claim.sub', office_id::text, true);
+    PERFORM set_config('request.jwt.claims', jsonb_build_object('sub', office_id, 'role', 'authenticated')::text, true);
+    SET LOCAL session_replication_role = replica;
+    UPDATE public.profiles SET role = CASE c.label WHEN 'demoted' THEN 'office' ELSE 'admin' END,
+      is_active = c.label <> 'deactivated',
+      denied_pages = CASE c.label WHEN 'denied the page' THEN ARRAY['brand-vs-generic'] ELSE '{}'::text[] END
+     WHERE id = office_id;
+    SET LOCAL session_replication_role = origin;
+    FOREACH v_text IN ARRAY ARRAY['save', 'replay'] LOOP
+      BEGIN
+        PERFORM public._cmp_choice('r15', CASE v_text WHEN 'save' THEN '{"success": true}'::jsonb END, 'r15-' || c.label);
+        IF c.label <> 'still admin' THEN
+          RAISE EXCEPTION 'SMOKE_FAIL: a % admin got through a comparison choice % (H1c)', c.label, v_text;
+        END IF;
+      EXCEPTION WHEN insufficient_privilege THEN
+        IF c.label = 'still admin' OR SQLERRM <> 'CMP_ACCESS_DENIED' THEN RAISE; END IF;
+      END;
+    END LOOP;
+  END LOOP;
+  SET LOCAL session_replication_role = replica;
+  UPDATE public.profiles SET role = 'office', is_active = true, denied_pages = '{}'::text[] WHERE id = office_id;
+  SET LOCAL session_replication_role = origin;
+  -- [/H1c]
+
+  -- [H1l] Round 15 H1, class: the label correction writer reads the admin role again, after its caller's locks.
+  RESET ROLE;
+  PERFORM set_config('request.jwt.claim.sub', office_id::text, true);
+  PERFORM set_config('request.jwt.claims', jsonb_build_object('sub', office_id, 'role', 'authenticated')::text, true);
+  BEGIN
+    PERFORM public._apply_label_correction(gen_random_uuid(), '[]'::jsonb, NULL, NULL, NULL);
+  EXCEPTION WHEN raise_exception THEN
+    IF SQLERRM <> 'ADMIN_REQUIRED' THEN
+      RAISE EXCEPTION 'SMOKE_FAIL: the label correction writer did not read the admin role again (H1l): %', SQLERRM;
+    END IF;
+  END;
+  -- [/H1l]
+
+  -- [H2t] Round 15 H2: different times never share a fingerprint; one moment written two ways still does.
+  IF (SELECT count(DISTINCT public._complete_job_work_canonical(jsonb_build_object('actual_end_time', t)))
+        FROM unnest(ARRAY['2026-06-01 10:00:00+00', '2026-06-01 10:00:00+00 BC', '2026-06-01 10:00:00.000001+00',
+                          'infinity', '-infinity']) t) <> 5
+     OR public._complete_job_work_canonical('{"actual_end_time": "2026-06-01T10:00:00Z"}')
+        IS DISTINCT FROM public._complete_job_work_canonical('{"actual_end_time": "2026-06-01 05:00:00.000-05"}') THEN
+    RAISE EXCEPTION 'SMOKE_FAIL: the completion fingerprint confuses times (H2t)';
+  END IF;
+  -- [/H2t]
+
+  -- [H3b] Round 15 H3: only a caller who reads jobs learns that a job is missing.
+  FOR c IN SELECT * FROM (VALUES
+      ('office missing', office_id, gen_random_uuid(), '42501'), ('office existing', office_id, j_done, '42501'),
+      ('applicator missing', appl2, gen_random_uuid(), '42501'), ('applicator existing', appl2, j_done, '42501'),
+      ('admin missing', v_admin, gen_random_uuid(), 'P0002'), ('rep missing', v_rep, gen_random_uuid(), 'P0002'),
+      ('admin existing', v_admin, j_done, 'none')) t(label, uid, job, want) LOOP
+    PERFORM set_config('request.jwt.claim.sub', c.uid::text, true);
+    PERFORM set_config('request.jwt.claims', jsonb_build_object('sub', c.uid, 'role', 'authenticated')::text, true);
+    SET LOCAL ROLE authenticated;
+    v_text := 'none';
+    BEGIN
+      PERFORM * FROM public.get_job_billed_customers(c.job);
+    EXCEPTION WHEN insufficient_privilege OR no_data_found THEN v_text := SQLSTATE;
+    END;
+    RESET ROLE;
+    IF v_text <> c.want THEN
+      RAISE EXCEPTION 'SMOKE_FAIL: billed customers told % something else (H3b): %', c.label, v_text;
+    END IF;
+  END LOOP;
+  -- [/H3b]
+
   -- [G3] Admin and Office still start at-completion jobs.
   FOR c IN SELECT * FROM (VALUES (v_admin, j_ok_admin), (office_id, j_ok_office)) t(uid, job) LOOP
     PERFORM set_config('request.jwt.claim.sub', c.uid::text, true);

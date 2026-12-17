@@ -134,6 +134,12 @@ export const RpcErrorCodes = {
   QUOTE_ALL_PRODUCTS_TURNED_OFF: 'QUOTE_ALL_PRODUCTS_TURNED_OFF',
   // 20270424000000: an open booking whose turned-off product still has anything left to roll over (Taha 2026-12-11, option 2).
   ROLLOVER_PRODUCT_TURNED_OFF: 'ROLLOVER_PRODUCT_TURNED_OFF',
+  // 20270420170000 (B7): a rolled-over booking's first send names the product or section to fix.
+  ROLLOVER_SOURCE_CHANGED: 'ROLLOVER_SOURCE_CHANGED',
+  ROLLOVER_FIRM_NEEDS_DATE: 'ROLLOVER_FIRM_NEEDS_DATE',
+  ROLLOVER_SOURCE_NOT_SENT: 'ROLLOVER_SOURCE_NOT_SENT',
+  // 20270427160400 (KI-193): a never-sent draft's first send names a line that is not ready (save it first).
+  QUOTE_FIRST_SEND_NOT_READY: 'QUOTE_FIRST_SEND_NOT_READY',
   EMPTY_DRAW: 'EMPTY_DRAW',
   // restore_quote_version, once 20260816120000 is applied. A version restore
   // mints brand-new quote_items ids, so it cannot carry the per-line billing
@@ -145,6 +151,8 @@ export const RpcErrorCodes = {
   // accepted save refuse a quote whose prices, lines or customer differ from the version last
   // sent. The detail after the token is a plain-English instruction (re-send, or rewind).
   QUOTE_RESEND_REQUIRED: 'QUOTE_RESEND_REQUIRED',
+  // create_job_from_quote_section (#3866): only an admin or the booking's saved rep may schedule a job.
+  QUOTE_NOT_YOUR_BOOKING: 'QUOTE_NOT_YOUR_BOOKING',
   // A quote becomes sent or revised only once a version was sent (migration 20261105160000).
   QUOTE_SEND_REQUIRED: 'QUOTE_SEND_REQUIRED',
   // draw_down_quote per-tier order lines (migration 20260816120000). A booked
@@ -234,6 +242,7 @@ export const RpcErrorCodes = {
   BOOKING_HAS_ACTIVE_JOBS: 'BOOKING_HAS_ACTIVE_JOBS',
   // create_job_from_quote_section — an accepted booking is a chemical sale; make a standalone job (U5 #103)
   QUOTE_ALREADY_CONVERTED: 'QUOTE_ALREADY_CONVERTED',
+  JOB_QUOTE_UNIT_MISMATCH: 'JOB_QUOTE_UNIT_MISMATCH',
   // post_invoice / post_invoice_group ship-now-price-later gate (sell-side roadmap #2)
   PRICING_INCOMPLETE: 'PRICING_INCOMPLETE',
   // post_invoice / post_invoice_group deliver-before-billing gate (Wave A fix #5,

@@ -15,7 +15,7 @@ const product = (key: string) => ({ id: randomUUID(), name: `Pass ${key} ${run}`
 const P = {
   rate: product('Rate'), qty: product('Qty'), override: product('Override'), hold: product('Hold'),
   freed: product('Freed'), raised: product('Raised'), twice: product('Twice'), a: product('Alpha'), b: product('Beta'),
-  off: product('Off'), notes: product('Notes'), tie: product('Tie'),
+  off: product('Off'), notes: product('Notes'), tie: product('Tie'), priced: product('Priced'), mixed: product('Mixed'),
 };
 type Product = typeof P.rate;
 let adminId: string;
@@ -138,12 +138,16 @@ async function duplicate(page: Page, name: string) {
   await (await sectionMenu(page, name)).getByRole('menuitem', { name: /Duplicate section/ }).click();
 }
 
-async function markPresented(page: Page) {
+async function markPresented(page: Page, handPrices = false) {
   await page.getByRole('button', { name: 'Preview & send', exact: true }).click();
   const dialog = page.getByRole('dialog', { name: 'Preview and send' });
   await dialog.getByRole('button', { name: 'Mark as presented', exact: true }).click();
+  if (handPrices) await keepHandPrices(page);
   await expect(dialog).toBeHidden();
 }
+
+/** A never-sent quote whose price was set by hand asks before it goes out (#4115). */
+const keepHandPrices = (page: Page) => page.getByRole('button', { name: 'Keep prices and mark as presented', exact: true }).click();
 
 async function revise(page: Page, id: string) {
   await page.getByRole('button', { name: 'Revise quote', exact: true }).click();
@@ -172,8 +176,8 @@ test('case 1 and 10: pass names, one-section menu, and another rep’s revised b
   test.setTimeout(150_000);
   await startDraft(page);
   // The nine suggestions are offered on the name box; free typing stays.
-  await expect(names(page).first()).toHaveAttribute('list', 'section-name-suggestions');
-  const options = await page.locator('#section-name-suggestions option').evaluateAll((els) => els.map((el) => (el as HTMLOptionElement).value));
+  await names(page).first().click();
+  const options = await page.getByRole('listbox').getByRole('option').allTextContents();
   expect(options).toEqual(['Burndown', 'Pre-emerge corn', 'Post-emerge corn', 'Pre-emerge soybean', 'Post-emerge soybean',
     'Fungicide corn', 'Fungicide soybean', 'Side dress', 'Seed treatment']);
   await names(page).first().fill('Pre-emerge corn');
@@ -254,7 +258,8 @@ test('case 2 and 7a: Duplicate makes a clean Just quoting copy at today’s pric
   localSql(`INSERT INTO public.fields (id, field_name, customer_id, total_acres, is_active) VALUES ('${randomUUID()}', '${fieldName}', '${customerId}', 75, true)`);
   await page.getByRole('combobox', { name: 'Field for Pre-emerge corn' }).fill(fieldName.slice(0, 12));
   await page.getByRole('option', { name: new RegExp(fieldName) }).click();
-  await expect(page.getByText(/^Field changed: check/)).toHaveCount(1);
+  // All three: the two typed quantities filled their own blank acres (#3943).
+  await expect(page.getByText(/^Field changed: check/)).toHaveCount(3);
   await duplicate(page, 'Pre-emerge corn');
   await expectValues(names(page), ['Pre-emerge corn', 'Pre-emerge corn (copy)']);
   await expect(page.getByText(/as Just quoting with \d+ product lines?\. 1 price changed to today's price\./)).toBeVisible();
@@ -262,7 +267,7 @@ test('case 2 and 7a: Duplicate makes a clean Just quoting copy at today’s pric
   await expect(copy.getByRole('radio', { name: 'Just quoting', exact: true })).toBeChecked();
   await expect(copy.getByText(/^Job /)).toHaveCount(0);
   await expect(copy.getByText('Set by hand')).toHaveCount(0);
-  await expect(copy.getByText(/^Field changed: check/)).toHaveCount(1);
+  await expect(copy.getByText(/^Field changed: check/)).toHaveCount(3);
   await expect(copy.getByRole('spinbutton', { name: 'Quantity' }).nth(1)).toHaveValue('7');
   await expect(names(page).last()).toBeFocused();
   await shot(page, 'case2-duplicate-copy');
@@ -287,7 +292,118 @@ test('case 2 and 7a: Duplicate makes a clean Just quoting copy at today’s pric
   await evidence('case2-7a-stored', { before, after });
 });
 
-test('case 3 and 4: a copy of a drawn Firm pass on a revised booking follows the rule-9 draw order, at today’s price', async ({ page }) => {
+async function drawFour(page: Page, product: Product) {
+  await page.getByRole('button', { name: 'Draw from booking', exact: true }).click();
+  await page.getByRole('menuitem', { name: /Choose amounts/ }).click();
+  await page.getByLabel('Quantity to draw for ' + product.name).fill('4');
+  await page.getByRole('button', { name: 'Create order', exact: true }).click();
+  const confirm = page.getByRole('button', { name: 'Create order anyway' });
+  const orderUrl = /\/orders\/[0-9a-f-]{36}$/i;
+  await expect.poll(async () => orderUrl.test(page.url()) || await confirm.isVisible()).toBe(true);
+  if (await confirm.isVisible()) await confirm.click();
+  await expect(page).toHaveURL(orderUrl);
+  return page.url().split('/').at(-1)!;
+}
+
+const purchasing = (product: Product) => json<{ committed: number; suggested: number; could_add: number; rows: Array<{ kind: string; quantity: number }> }>(`BEGIN;
+    SET LOCAL ROLE authenticated;
+    SET LOCAL request.jwt.claim.sub = '${adminId}';
+    SELECT p FROM jsonb_array_elements(public.get_purchasing_plan(6)->'products') p
+    WHERE p->>'product_id' = '${product.id}';
+    ROLLBACK;`);
+
+test('#3546: a mixed-unit draft explains the correction and stays unchanged', async ({ page }) => {
+  await startDraft(page);
+  await names(page).first().fill('Mixed units');
+  await addLine(page, P.mixed, { first: true, qty: 12 });
+  const id = await save(page);
+  const field = randomUUID();
+  localSql(`BEGIN;
+    INSERT INTO public.fields(id, customer_id, field_name, total_acres, is_active)
+      VALUES ('${field}', '${customerId}', 'West ${run}', 6, true);
+    UPDATE public.quotes SET is_planned = true WHERE id = '${id}';
+    UPDATE public.quote_sections SET field_id = '${field}' WHERE quote_id = '${id}';
+    UPDATE public.quote_items SET price_unit = 'qt' WHERE quote_id = '${id}';
+    COMMIT;`);
+  const before = stored(id);
+  await page.reload();
+  const schedule = card(page, 'Mixed units').getByRole('button', { name: 'Schedule job', exact: true });
+  await schedule.click();
+  const response = page.waitForResponse(r => r.url().endsWith('/rpc/create_job_from_quote_section') && r.request().method() === 'POST');
+  await page.getByRole('button', { name: 'Schedule anyway' }).click();
+  expect((await (await response).json()).message).toBe('JOB_QUOTE_UNIT_MISMATCH');
+  await expect(page.getByText(/Job not scheduled. Match Price unit and quantity/).first()).toBeVisible();
+  await expect(schedule).toBeEnabled();
+  await shot(page, 'mixed-units-refused');
+  expect(stored(id)).toEqual(before);
+  expect(localSql(`SELECT count(*) FROM public.jobs WHERE quote_id = '${id}'`)).toBe('0');
+});
+
+test('#3503, #3546 and #3577: order four, then schedule ten against the same product', async ({ page }) => {
+  test.setTimeout(120_000);
+  await startDraft(page);
+  await names(page).first().fill('Price only');
+  await addLine(page, P.priced, { first: true, qty: 10, price: '12' });
+  await addSection(page, 'Firm');
+  await addLine(page, P.priced, { first: true, qty: 10 });
+  await level(page, 'Firm').last().click();
+  const id = await save(page);
+  const field = randomUUID();
+  localSql(`BEGIN;
+    INSERT INTO public.fields(id, customer_id, field_name, total_acres, is_active)
+      VALUES ('${field}', '${customerId}', 'East ${run}', 5, true);
+    UPDATE public.quotes SET is_planned = true WHERE id = '${id}';
+    UPDATE public.quote_sections SET needed_by_date = (now() AT TIME ZONE 'America/Chicago')::date + 10,
+      field_id = CASE WHEN section_name = 'Price only' THEN '${field}'::uuid ELSE field_id END
+      WHERE quote_id = '${id}';
+    COMMIT;`);
+  await page.reload();
+  await page.getByRole('button', { name: 'Preview & send', exact: true }).click();
+  await page.getByRole('button', { name: 'Mark as presented', exact: true }).click();
+  const reminder = page.getByRole('alertdialog', { name: /just quoting/ });
+  await reminder.getByRole('button', { name: 'Mark as presented' }).click();
+  await keepHandPrices(page);
+  await page.getByRole('button', { name: 'Revise quote', exact: true }).click();
+  await reminder.getByRole('button', { name: 'Revise', exact: true }).click();
+  await expect(saveChanges(page)).toBeDisabled();
+  const order = await drawFour(page, P.priced);
+  const billed = json<{price: number; qty: number; section: string}>(`SELECT jsonb_build_object(
+    'price', oi.price_per_unit, 'qty', oi.total_units_needed, 'section', s.section_name)
+    FROM public.order_items oi JOIN public.quote_items qi ON qi.id = oi.quote_item_id
+    JOIN public.quote_sections s ON s.id = qi.section_id WHERE oi.order_id = '${order}'`);
+  expect(billed).toEqual({ price: 12, qty: 4, section: 'Price only' });
+  const held = localSql(`SELECT trim_scale(sum(quantity)) FROM public.inventory_holds
+    WHERE source_id = '${id}' AND product_id = '${P.priced.id}' AND hold_type = 'crop_program' AND is_active`);
+  expect(held).toBe('6');
+  const result = purchasing(P.priced);
+  expect(result).toMatchObject({ committed: 10, suggested: 10, could_add: 0 });
+  expect(result.rows).toHaveLength(2);
+  expect(result.rows).toEqual(expect.arrayContaining([
+    expect.objectContaining({ kind: 'order', quantity: 4 }),
+    expect.objectContaining({ kind: 'booking', confidence: 'firm', quantity: 6 }),
+  ]));
+  await evidence('price-only-order', { billed, held, result });
+
+  await page.goto(`/quotes/${id}`);
+  await card(page, 'Price only').getByRole('button', { name: 'Schedule job', exact: true }).click();
+  await expect(page).toHaveURL(/\/jobs\/[0-9a-f-]{36}$/i);
+  const job = page.url().split('/').at(-1)!;
+  const holds = json<{ job: number; booking: number }>(`SELECT jsonb_build_object(
+    'job', coalesce(sum(quantity) FILTER (WHERE source_id = '${job}' AND hold_type = 'job'), 0),
+    'booking', coalesce(sum(quantity) FILTER (WHERE source_id = '${id}' AND hold_type = 'crop_program'), 0))
+    FROM public.inventory_holds WHERE product_id = '${P.priced.id}' AND is_active`);
+  expect(holds).toEqual({ job: 10, booking: 0 });
+  const scheduled = purchasing(P.priced);
+  expect(scheduled).toMatchObject({ committed: 14, suggested: 14, could_add: 0 });
+  expect(scheduled.rows).toHaveLength(2);
+  expect(scheduled.rows).toEqual(expect.arrayContaining([
+    expect.objectContaining({ kind: 'order', quantity: 4 }),
+    expect.objectContaining({ kind: 'job', quantity: 10 }),
+  ]));
+  await evidence('order-then-job', { holds, scheduled });
+});
+
+test('case 3 and 4: copying a Firm pass keeps the same hold after an order and uses today’s price', async ({ page }) => {
   test.setTimeout(150_000);
   await startDraft(page);
   await names(page).first().fill('Firm pass');
@@ -298,15 +414,17 @@ test('case 3 and 4: a copy of a drawn Firm pass on a revised booking follows the
   await page.reload();
   await markPresented(page);
   await revise(page, id);
-  // An order drew 4 (an order draw names no line), then the booking is saved once so holds reflect it.
-  localSql(`INSERT INTO public.quote_product_draws (quote_id, product_id, quantity_drawn) VALUES ('${id}', '${P.hold.id}', 4)`);
+  await drawFour(page, P.hold);
+  await page.goto(`/quotes/${id}`);
+  await expect(saveChanges(page)).toBeDisabled();
+
   const holdsNow = () => json<Array<{ expires: string; held: number }>>(`SELECT coalesce(jsonb_agg(jsonb_build_object('expires', e, 'held', q) ORDER BY e), '[]') FROM (
     SELECT expires_at::date::text AS e, sum(quantity) AS q FROM public.inventory_holds
     WHERE source_id = '${id}' AND hold_type = 'crop_program' AND is_active AND product_id = '${P.hold.id}' GROUP BY 1) h`);
   const remaining = () => json<Array<{ section: string; remaining: number }>>(`SELECT coalesce(jsonb_agg(jsonb_build_object('section', s.section_name, 'remaining', r.remaining)
     ORDER BY s.sort_order), '[]') FROM public._booking_line_remaining('${id}') r JOIN public.quote_sections s ON s.id = r.section_id`);
-  localSql(`SELECT public._sync_planned_holds('${id}', '${adminId}')`);
-  const baseline = { holds: holdsNow(), remaining: remaining() };
+  const baseline = { holds: holdsNow(), remaining: remaining(), purchasing: purchasing(P.hold) };
+  expect(baseline.purchasing).toMatchObject({ committed: 10, suggested: 10, could_add: 0 });
   expect(baseline.remaining).toEqual([{ section: 'Firm pass', remaining: 6 }]);
   expect(baseline.holds.map((h) => h.held)).toEqual([6]);
 
@@ -323,22 +441,57 @@ test('case 3 and 4: a copy of a drawn Firm pass on a revised booking follows the
   await expect(sentMenu.getByRole('menuitem', { name: /Move up/ })).toHaveAttribute('aria-disabled', 'true');
   await expect(sentMenu.getByText('Passes on a sent quote keep their order.').first()).toBeVisible();
   await page.keyboard.press('Escape');
+  // Commit the copy, lose the reply, then retry the same save.
+  await page.route('**/rpc/save_quote', async (route) => {
+    const response = await route.fetch();
+    expect(response.ok(), await response.text()).toBe(true);
+    await route.abort('connectionreset');
+  }, { times: 1 });
+  await saveChanges(page).click();
+  await expect.poll(() => stored(id).sections.length).toBe(2);
+  await expect(saveChanges(page)).toBeEnabled();
+  const committedCopy = stored(id);
+  expect(holdsNow()).toEqual(baseline.holds);
   await save(page, saveChanges(page));
-  const blankCopy = { holds: holdsNow(), remaining: remaining() };
-  // Rule 9: the 4 drawn come off the blank copy first, so Firm holds its full 10.
-  expect(blankCopy.remaining).toEqual([{ section: 'Firm pass', remaining: 10 }, { section: 'Firm pass (copy)', remaining: 6 }]);
-  expect(blankCopy.holds.map((h) => h.held)).toEqual([10]);
+  expect(stored(id)).toEqual(committedCopy);
+  const blankCopy = { holds: holdsNow(), remaining: remaining(), purchasing: purchasing(P.hold) };
+  expect(blankCopy.remaining).toEqual([{ section: 'Firm pass', remaining: 6 }, { section: 'Firm pass (copy)', remaining: 10 }]);
+  expect(blankCopy.holds).toEqual(baseline.holds);
+  await evidence('case3-draw', { baseline, blankCopy });
+  await page.goto('/inventory');
+  await page.getByRole('tab', { name: 'Purchasing' }).click();
+  const row = page.getByRole('row').filter({ has: page.getByRole('button', { name: 'Show details for ' + P.hold.name }) });
+  await expect(row).toBeVisible();
+  await shot(page, 'case3-purchasing');
+  await expect(page.getByRole('columnheader', { name: 'Could add' })).toHaveCount(0);
+  const table = page.getByRole('table').filter({ has: row });
+  const columns = await table.getByRole('columnheader').allTextContents();
+  for (const name of ['Committed', 'To buy']) {
+    expect(columns).toContain(name);
+    await expect(row.getByRole('cell').nth(columns.indexOf(name))).toHaveText('10');
+  }
+  await page.goto(`/quotes/${id}`);
+  expect(holdsNow()).toEqual(blankCopy.holds);
+  expect(blankCopy.purchasing).toEqual(baseline.purchasing);
   const prices = stored(id).items.map((i) => i.price_per_unit);
   expect(prices).toEqual([10, 11.25]);
 
+  const quantity = card(page, 'Firm pass (copy)').getByRole('spinbutton', { name: 'Quantity' });
+  await quantity.fill('17');
+  await save(page, saveChanges(page));
+  expect(purchasing(P.hold)).toEqual(baseline.purchasing);
+  expect(holdsNow()).toEqual(baseline.holds);
+  await quantity.fill('10');
   await level(page, 'Firm', card(page, 'Firm pass (copy)')).click();
   await save(page, saveChanges(page));
-  const bothFirm = { holds: holdsNow(), remaining: remaining() };
+  const bothFirm = { holds: holdsNow(), remaining: remaining(), purchasing: purchasing(P.hold) };
+  expect(bothFirm.purchasing).toMatchObject({ committed: 20, suggested: 20, could_add: 0 });
   expect(bothFirm.holds.map((h) => h.held)).toEqual([16]);
 
   await removeSection(page, 'Firm pass (copy)');
   await save(page, saveChanges(page));
-  const removed = { holds: holdsNow(), remaining: remaining() };
+  const removed = { holds: holdsNow(), remaining: remaining(), purchasing: purchasing(P.hold) };
+  expect(removed.purchasing).toEqual(baseline.purchasing);
   expect(removed.holds.map((h) => h.held)).toEqual([6]);
   expect(removed.holds.map((h) => h.expires)).toEqual(baseline.holds.map((h) => h.expires));
   await evidence('case3-4-holds', { baseline, blankCopy, bothFirm, removed, prices });
@@ -415,6 +568,46 @@ test('case 6: Move up and down saves the new order and changes nothing else', as
   await evidence('case6-move', { before, after, countsBefore, countsAfter: counts() });
 });
 
+test('Move up and Move down on a product save its new place and change nothing else; a sent quote keeps its order (Mason 2026-12-17)', async ({ page }) => {
+  test.setTimeout(150_000);
+  await startDraft(page);
+  await names(page).first().fill('Burndown');
+  await addLine(page, P.a, { first: true, qty: 2 });
+  await addLine(page, P.b, { qty: 3 });
+  await addLine(page, P.notes, { qty: 4 });
+  // Maybe, so sending it below doesn't stop on the just quoting question.
+  await level(page, 'Maybe').click();
+  const id = await save(page);
+  const before = stored(id);
+  await page.reload();
+  const lineMenu = async (n: number) => {
+    await page.getByRole('button', { name: `Actions for line ${n} in Burndown`, exact: true }).click();
+    return page.getByRole('menu');
+  };
+  const first = await lineMenu(1);
+  await expect(first.getByRole('menuitem', { name: /Move up/ })).toHaveAttribute('aria-disabled', 'true');
+  // Not shot(): a full-page screenshot resizes the window, which closes the menu.
+  await test.info().attach('line-move-menu', { body: await page.screenshot(), contentType: 'image/png' });
+  await first.getByRole('menuitem', { name: /Move down/ }).click();
+  await (await lineMenu(3)).getByRole('menuitem', { name: /Move up/ }).click();
+  await expectValues(page.getByRole('spinbutton', { name: 'Quantity' }), ['3', '4', '2']);
+  await save(page);
+  await page.reload();
+  await expectValues(page.getByRole('spinbutton', { name: 'Quantity' }), ['3', '4', '2']);
+  const after = stored(id);
+  expect(after.items.map((i) => i.product_id)).toEqual([P.b.id, P.notes.id, P.a.id]);
+  const stable = (s: Stored) => s.items.map((i) => ({ id: i.id, product: i.product_id, price: i.price_per_unit, cost: i.cost_at_quote_cents,
+    qty: i.total_units_needed, total: i.total_price, acres: i.acres, notes: i.notes })).sort((x, y) => x.id.localeCompare(y.id));
+  expect(stable(after)).toEqual(stable(before));
+  await shot(page, 'line-move-saved');
+  await markPresented(page);
+  await revise(page, id);
+  const sent = await lineMenu(2);
+  for (const item of [/Move up/, /Move down/]) await expect(sent.getByRole('menuitem', { name: item })).toHaveAttribute('aria-disabled', 'true');
+  await expect(sent.getByText('Products on a sent quote keep their order.').first()).toBeVisible();
+  await evidence('line-move', { before, after });
+});
+
 
 test('case 13: on a sent quote, removing an unsaved copy keeps tied passes in place, so a draw bills the same price', async ({ page }) => {
   test.setTimeout(150_000);
@@ -439,7 +632,7 @@ test('case 13: on a sent quote, removing an unsaved copy keeps tied passes in pl
     COMMIT;`);
   await page.reload();
   await expectValues(names(page), [early.name, late.name]);
-  await markPresented(page);
+  await markPresented(page, true);
   await revise(page, id);
   // The price a fresh 10-unit order (a draw that names no line) bills first: draw_down_quote takes
   // undrawn lines in (pass position, line position, line id) order (20261029110000_booking_over_draw.sql).
@@ -543,6 +736,10 @@ test('case 8: section acres fill blank and 0 lines only, refills its own fill, a
   await addLine(page, P.qty, { acres: '', qty: 7 });
   const acres = () => page.getByLabel('Acres', { exact: true });
   const quantities = page.getByRole('spinbutton', { name: 'Quantity' });
+  // 7 Gal at 2 Gal/acre filled its own acres (#3943), so that line is not blank.
+  await expectValues(acres(), ['', '0', '80', '3.5']);
+  await expect(page.getByText('2 lines with blank or 0 acres can be filled. 2 lines stay unchanged.')).toBeVisible();
+  await acres().last().fill('');
   await expectValues(acres(), ['', '0', '80', '']);
   const box = page.getByLabel('Acres for this section');
   const fill = page.getByRole('button', { name: 'Fill blank lines' });
@@ -589,17 +786,22 @@ test('case 9: each pass shows its selling $/acre while building, mixed acres, an
   await addLine(page, P.a, { first: true, qty: 1, acres: 8, price: '1.00' });
   const first = card(page, 'Pre-emerge corn');
   const second = card(page, 'Side dress');
-  await expect(first.getByText('$12.35 per acre for this section')).toHaveCount(1);
-  await expect(first.getByText('$12.35 / acre')).toBeVisible();
+  // Price x rate summed over the lines, never the total over the acres (Mason, 2026-12-14): ($1,000.00 + $234.56) x 2 Gal.
+  await expect(first.getByText('$2,469.12 per acre for this section')).toHaveCount(1);
+  await expect(first.getByText('$2,469.12 / acre')).toBeVisible();
+  // A half cent rounds up: $1.00 x 0.125 Gal = $0.125.
+  await second.getByLabel('Actual rate', { exact: true }).fill('0.125');
   await expect(second.getByText('$0.13 per acre for this section')).toHaveCount(1);
   await shot(page, 'case9-per-acre-desktop');
   await page.setViewportSize({ width: 390, height: 900 });
   await shot(page, 'case9-per-acre-390px');
   await page.setViewportSize({ width: 1440, height: 900 });
   await first.getByLabel('Acres', { exact: true }).nth(1).fill('90');
-  await expect(first.getByText('Mixed acres')).toBeVisible();
+  // Mixed acres no longer hide the figure (Mason, 2026-12-15).
+  await expect(first.getByText('Mixed acres')).toHaveCount(0);
+  // Nor do blank acres (Mason, 2026-12-15): the figure is price x rate, whatever the acres.
   await first.getByLabel('Acres', { exact: true }).nth(1).fill('');
-  await expect(first.getByText(/per acre for this section|Mixed acres/)).toHaveCount(0);
+  await expect(first.getByText('$2,469.12 per acre for this section')).toHaveCount(1);
   await page.getByRole('button', { name: 'More actions' }).click();
   await page.getByRole('menuitem', { name: /Customer view/ }).click();
   await expect(page.getByText(/^Customer view: cost/)).toBeVisible();
@@ -689,6 +891,9 @@ test('case 14: fill hint counts, incomplete lines, the exact-cents pass price an
   await addLine(page, P.rate, { acres: 80 });
   await addLine(page, P.qty, { acres: '', qty: 7 });
   const fillCard = card(page, 'Fill pass');
+  // The typed quantity filled its own acres (#3943); clear them so the section box can fill that line.
+  await expect(fillCard.getByLabel('Acres', { exact: true }).last()).toHaveValue('3.5');
+  await fillCard.getByLabel('Acres', { exact: true }).last().fill('');
   const box = fillCard.getByLabel('Acres for this section');
   await box.fill('1200');
   await box.press('Enter');
@@ -699,7 +904,7 @@ test('case 14: fill hint counts, incomplete lines, the exact-cents pass price an
   await box.fill('120');
   await box.press('Enter');
   await expect(page.getByText('Corrected 2 lines')).toBeVisible();
-  await expect(fillCard.getByText('Mixed acres')).toBeVisible();
+  await expect(fillCard.getByText('Mixed acres')).toHaveCount(0);
 
   await addSection(page, 'Price pass');
   await addLine(page, P.a, { first: true, qty: 1, acres: 8, price: '0.10' });
@@ -707,15 +912,16 @@ test('case 14: fill hint counts, incomplete lines, the exact-cents pass price an
   await addLine(page, P.a, { qty: 1, acres: 8, price: '0.70' });
   const priceCard = card(page, 'Price pass');
   await expect(priceCard.getByText('$1.00', { exact: true })).toBeVisible();
-  await expect(priceCard.getByText('$0.13 / acre')).toBeVisible();
+  // Price x rate (2 Gal), summed (Mason, 2026-12-14).
+  await expect(priceCard.getByText('$2.00 / acre')).toBeVisible();
   await addLine(page, P.rate, { acres: 8 });
   await priceCard.getByRole('spinbutton', { name: 'Actual rate' }).last().fill('0');
   await expect(priceCard.getByText('Incomplete line')).toBeVisible();
   await expect(priceCard.getByText(/per acre for this section/)).toHaveCount(0);
   await priceCard.getByRole('spinbutton', { name: 'Actual rate' }).last().fill('2');
-  // 16 Gal at $10 plus $1.00 = $161.00 over 8 acres: $20.125 rounds half away to $20.13.
+  // 16 Gal at $10 plus $1.00 = $161.00; per acre $10 x 2 Gal plus the $2.00 above.
   await expect(priceCard.getByText('$161.00', { exact: true })).toBeVisible();
-  await expect(priceCard.getByText('$20.13 / acre')).toBeVisible();
+  await expect(priceCard.getByText('$22.00 / acre')).toBeVisible();
   await priceCard.getByRole('button', { name: 'Collapse section' }).click();
   await expect(priceCard.getByText('4 product lines · 8 acres', { exact: true })).toBeVisible();
   for (const width of [360, 390, 768, 1024, 1366]) {

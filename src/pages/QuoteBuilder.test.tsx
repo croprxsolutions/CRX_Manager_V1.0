@@ -187,6 +187,7 @@ vi.mock('../lib/db', async () => {
       CUSTOMER_STALE_WRITE: 'CUSTOMER_STALE_WRITE', COMMISSION_SPLIT_CONFLICT: 'COMMISSION_SPLIT_CONFLICT',
       IDEMPOTENCY_PAYLOAD_CONFLICT: 'IDEMPOTENCY_PAYLOAD_CONFLICT',
       QUOTE_VERSION_LEGACY_UNTRUSTED: 'QUOTE_VERSION_LEGACY_UNTRUSTED',
+      JOB_QUOTE_UNIT_MISMATCH: 'JOB_QUOTE_UNIT_MISMATCH',
       QUOTE_RESEND_REQUIRED: 'QUOTE_RESEND_REQUIRED', ROLLOVER_ALREADY_ROLLED: 'ROLLOVER_ALREADY_ROLLED',
       BOOKING_FULLY_DRAWN: 'BOOKING_FULLY_DRAWN', QUOTE_ALL_PRODUCTS_TURNED_OFF: 'QUOTE_ALL_PRODUCTS_TURNED_OFF',
       ROLLOVER_PRODUCT_TURNED_OFF: 'ROLLOVER_PRODUCT_TURNED_OFF',
@@ -204,7 +205,7 @@ vi.mock('../lib/db', async () => {
 });
 
 // The signed-in role; a test may change it to re-run the reference load (a role change does).
-const authState = vi.hoisted(() => ({ role: 'admin' }));
+const authState = vi.hoisted(() => ({ role: 'admin', denied: [] as string[] }));
 
 // The credit line (To-Do 1.8) has its own tests; its RPC would consume these tests' save_quote answers.
 // The saved tier re-read (KI-105) answers Tier 1, like the fixtures' customers; a test overrides it.
@@ -216,7 +217,7 @@ vi.mock('../components/quotes/QuoteCustomerChecks', async (importOriginal) => ({
 vi.mock('../lib/customerTier', () => ({ readAssignedTier: mockReadAssignedTier }));
 
 vi.mock('../contexts/AuthContext', () => ({
-  useAuth: () => ({ profile: { id: 'user-1', role: authState.role, full_name: 'Test Admin' }, role: authState.role }),
+  useAuth: () => ({ profile: { id: 'user-1', role: authState.role, denied_pages: authState.denied, full_name: 'Test Admin' }, role: authState.role, deniedPages: authState.denied }),
 }));
 
 vi.mock('../components/ui/Toast', () => ({
@@ -596,28 +597,58 @@ describe('QuoteBuilder', () => {
     expect(mockRpc.mock.calls.some(([name]) => name === 'save_quote')).toBe(false);
   });
 
-  it('keeps Schedule job working on another rep’s planned draft without saving the draft', async () => {
+  // #3866: the booking's saved rep (salesman_id) schedules even when someone else created the draft, without saving it,
+  // and even without the Job Schedule page (Mason 2026-12-14), staying on the booking instead of opening the job.
+  it.each(['allowed', 'denied', 'mixed units'])('the booking rep schedules on a draft someone else created, separate from editing (%s)', async (scenario) => {
+    if (scenario === 'denied') authState.denied = ['jobs'];
     authState.role = 'sales_rep';
     const fixture = makeQuoteFixture('draft', 7);
-    const quote = { ...fixture.quote, created_by: 'other-user', is_planned: true };
+    const quote = { ...fixture.quote, created_by: 'other-user', salesman_id: 'user-1', is_planned: true };
     const section = { ...fixture.section, field_id: 'field-1' };
     mockFrom.mockImplementation((table: string) => buildChain({ data: table === 'quotes' ? quote
       : table === 'quote_sections' ? [section] : table === 'quote_items' ? [fixture.item]
         : table === 'products' ? [fixture.product] : table === 'fields' ? [HOME_QUARTER_OF_CUSTOMER_1] : [], error: null }));
     mockRpc.mockImplementation((name: string) => Promise.resolve({
-      data: name === 'create_job_from_quote_section' ? { job_id: 'job-1881' } : null, error: null,
+      data: name === 'create_job_from_quote_section' ? { job_id: 'job-1881' } : null,
+      error: name === 'create_job_from_quote_section' && scenario === 'mixed units' ? { message: 'JOB_QUOTE_UNIT_MISMATCH' } : null,
     }));
     renderQuoteBuilder(quote.id);
+    expect(await screen.findByText(/Only this draft’s creator or an admin can edit it/)).toBeInTheDocument();
     const schedule = await screen.findByRole('button', { name: 'Schedule job' });
     expect(schedule).toBeEnabled();
-    expect(screen.getByText(/Only this draft’s creator or an admin can edit it/)).toBeInTheDocument();
     fireEvent.click(schedule);
     fireEvent.click(await screen.findByRole('button', { name: 'Schedule anyway' }));
     await waitFor(() => expect(mockRpc).toHaveBeenCalledWith('create_job_from_quote_section', expect.objectContaining({
       p_quote_id: quote.id, p_section_id: section.id, p_performed_by: 'user-1',
     })));
     expect(mockRpc.mock.calls.some(([name]) => name === 'save_quote')).toBe(false);
+    if (scenario === 'mixed units') {
+      await waitFor(() => expect(mockToast).toHaveBeenCalledWith('error', expect.stringMatching(/Price unit.*stock unit/)));
+      expect(mockNavigate).not.toHaveBeenCalledWith('/jobs/job-1881');
+      expect(schedule).toBeEnabled();
+      return;
+    }
+    if (scenario === 'denied') {
+      await waitFor(() => expect(mockToast).toHaveBeenCalledWith('success', expect.stringMatching(/^Job .*scheduled from/)));
+      expect(mockNavigate).not.toHaveBeenCalledWith('/jobs/job-1881');
+      return;
+    }
     await waitFor(() => expect(mockNavigate).toHaveBeenCalledWith('/jobs/job-1881'));
+  });
+
+  it('hides Schedule job from a rep who is not the booking rep, even its creator (#3866)', async () => {
+    authState.role = 'sales_rep';
+    const fixture = makeQuoteFixture('draft', 7);
+    const quote = { ...fixture.quote, created_by: 'user-1', salesman_id: 'other-user', is_planned: true };
+    const section = { ...fixture.section, field_id: 'field-1' };
+    mockFrom.mockImplementation((table: string) => buildChain({ data: table === 'quotes' ? quote
+      : table === 'quote_sections' ? [section] : table === 'quote_items' ? [fixture.item]
+        : table === 'products' ? [fixture.product] : table === 'fields' ? [HOME_QUARTER_OF_CUSTOMER_1] : [], error: null }));
+    renderQuoteBuilder(quote.id);
+    expect(await screen.findByRole('combobox', { name: 'Customer' })).toBeInTheDocument();
+    expect(await screen.findByText('Section total')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Schedule job' })).not.toBeInTheDocument();
+    expect(screen.getByText("Only the booking's rep can schedule")).toBeInTheDocument();
   });
 
   it('keeps another rep’s revised booking price edits available', async () => {
@@ -739,6 +770,7 @@ describe('QuoteBuilder', () => {
     quoteIdempotencyHandles.clear();
     sessionStorage.clear();
     dirtyStates.length = 0;
+    authState.denied = [];
     authState.role = 'admin';
     mockFrom.mockImplementation(() => buildChain({ data: [], error: null }));
     mockRpc.mockImplementation((name: string) => Promise.resolve({
@@ -3604,6 +3636,68 @@ describe('QuoteBuilder', () => {
 
       expect(expiresTrigger()).toHaveTextContent('Sep 30, 2026 (season end)');
       expect((await saveDraftPayload()).chosen_expiry_date).toBeNull();
+    });
+
+    // 20270428100000 (Mason 2026-12-10): a quote rolled over to a later season runs to that season's end.
+    it('a rolled-over quote for next season opens on next season end', async () => {
+      const quote = serveDraft({ chosen_expiry_date: null, season: 2027 });
+      renderQuoteBuilder(quote.id);
+      await screen.findByText('Save draft');
+
+      expect(expiresTrigger()).toHaveTextContent('Sep 30, 2027 (season end)');
+      expect(screen.getByText(/Expires Sep 30, 2027/)).toBeInTheDocument();
+      const payload = await saveDraftPayload();
+      expect(payload.chosen_expiry_date).toBeNull();
+      expect(payload.expires_at).toBe('2027-09-30');
+    });
+
+    // Sol 2026-12-14: a rolled-over quote sent before the fix keeps its stored date; the header shows that,
+    // not next season's end, while Expires still offers what a re-send would store.
+    it('a sent quote shows its stored expiry, not a re-worked one', async () => {
+      const quote = serveDraft({ chosen_expiry_date: null, season: 2027, status: 'sent', expires_at: '2026-09-30' });
+      renderQuoteBuilder(quote.id);
+
+      expect(await screen.findByText(/Expires Sep 30, 2026/)).toBeInTheDocument();
+      expect(screen.queryByText(/Expires Sep 30, 2027/)).not.toBeInTheDocument();
+    });
+
+    // Codex on #3850: Revise quote (no reload) prints what the revision's next send stores, not the stored date.
+    it('revising that sent quote shows the season end its next send stores', async () => {
+      const quote = serveDraft({ chosen_expiry_date: null, season: 2027, status: 'sent', expires_at: '2026-09-30' });
+      renderQuoteBuilder(quote.id);
+      expect(await screen.findByText(/Expires Sep 30, 2026/)).toBeInTheDocument();
+
+      fireEvent.click(await screen.findByRole('button', { name: 'Revise quote' }));
+      expect(await screen.findByText(/Expires Sep 30, 2027/)).toBeInTheDocument();
+    });
+
+    // Sol 2026-12-14 round 2: a revised quote's pick switched back to season end shows the season end the next send stores.
+    it('a revised quote with a pick switched to season end shows the season end', async () => {
+      const quote = serveDraft({ chosen_expiry_date: '2026-12-15', status: 'revised', expires_at: '2026-12-15' });
+      renderQuoteBuilder(quote.id);
+      expect(await screen.findByText(/Expires Dec 15, 2026/)).toBeInTheDocument();
+
+      await waitFor(() => expect(expiresTrigger()).toBeEnabled());
+      fireEvent.click(expiresTrigger());
+      fireEvent.click(screen.getByRole('option', { name: 'Sep 30, 2026 (season end)' }));
+      expect(await screen.findByText(/Expires Sep 30, 2026/)).toBeInTheDocument();
+    });
+
+    // Sol 2026-12-14 round 3: a saved, unsent revision with its pick cleared shows what its next send stores.
+    it('a saved revision with its pick cleared shows the season end, not the old stored pick', async () => {
+      const quote = serveDraft({ chosen_expiry_date: null, status: 'revised', expires_at: '2026-12-15' });
+      renderQuoteBuilder(quote.id);
+
+      expect(await screen.findByText(/Expires Sep 30, 2026/)).toBeInTheDocument();
+      expect(screen.queryByText(/Expires Dec 15, 2026/)).not.toBeInTheDocument();
+    });
+
+    it('a quote with an earlier season keeps this season end', async () => {
+      const quote = serveDraft({ chosen_expiry_date: null, season: 2025 });
+      renderQuoteBuilder(quote.id);
+      await screen.findByText('Save draft');
+
+      expect(expiresTrigger()).toHaveTextContent('Sep 30, 2026 (season end)');
     });
   });
 
@@ -7364,7 +7458,7 @@ describe('QuoteBuilder', () => {
         const cells = within(firstRow()).getAllByRole('cell');
         expect(cells[6].textContent).toMatch(/^\$20\.00\$2\.50 \/ acre/);
         const second = within(table).getAllByRole('row')[2];
-        expect(within(second).getAllByRole('cell')[6].textContent).toMatch(/^\$30\.00– \/ acre/);
+        expect(within(second).getAllByRole('cell')[6].textContent).toMatch(/^\$30\.00Add a rate to show \$\/acre/);
         expect(screen.getByRole('columnheader', { name: 'Cost · margin' })).toBeInTheDocument();
         expect(cells[6].textContent).toBe('$20.00$2.50 / acre');
         expect(cells[7].textContent).toMatch(/\$8\.00 · 40\.0%$/);
@@ -7626,8 +7720,8 @@ describe('QuoteBuilder', () => {
     it('PR 10: Per Acre is in the layout list, and preview and email print the screen pass $/acre with no cost', async () => {
       const fixture = makeQuoteFixture('draft', 7);
       const quote = { ...fixture.quote, status: 'sent' };
-      // 2 gal at $10 over 8 acres: $20.00 / 8 = $2.50 per acre.
-      const item = { ...fixture.item, acres: 8, price_per_acre: 2.5 };
+      // 2 gal at $10 over 8 acres at 0.25 gal/acre: $10 x 0.25 = $2.50 per acre.
+      const item = { ...fixture.item, acres: 8, actual_rate: 0.25, rate_unit: 'gal', price_per_acre: 2.5 };
       let quoteReads = 0;
       mockFrom.mockImplementation((table: string) => buildChain({
         data: table === 'quotes'
@@ -7635,7 +7729,8 @@ describe('QuoteBuilder', () => {
           : table === 'quote_sections' ? [fixture.section]
             : table === 'quote_items' ? [item]
               : table === 'customers' ? [QUOTE_FIXTURE_CUSTOMER]
-                : table === 'products' ? [fixture.product] : [],
+                : table === 'products' ? [fixture.product]
+                  : table === 'unit_conversions' ? [{ id: 'c-gal', unit: 'gal', factor_oz: 128, unit_type: 'liquid', notes: null }] : [],
         error: null,
       }));
       mockRpc.mockImplementation((name: string) => Promise.resolve(
@@ -7664,10 +7759,10 @@ describe('QuoteBuilder', () => {
       expect(emailed).toEqual(expect.objectContaining({ created_at: RECENT_QUOTE_CREATED_AT, expires_at: new Date(2026, 10, 25).toISOString() }));
     });
 
-    it('PR 10: a pass with no acres gets no pass $/acre, and a line with no acres no $/acre', async () => {
+    it('PR 10: a pass with no acres gets no pass $/acre; a hand-typed line keeps its rate $/acre (Sol)', async () => {
       const fixture = makeQuoteFixture('draft', 7);
-      // A typed-quantity line whose stored $/acre outlived its acres.
-      const item = { ...fixture.item, acres: null, price_per_acre: 2.5 };
+      // A typed-quantity line's $/acre comes from its rate, so it still prints without acres.
+      const item = { ...fixture.item, acres: null, actual_rate: 0.125, rate_unit: 'gal', price_per_acre: 2.5 };
       mockFrom.mockImplementation((table: string) => buildChain({
         data: table === 'quotes' ? fixture.quote
           : table === 'quote_sections' ? [fixture.section]
@@ -7680,7 +7775,7 @@ describe('QuoteBuilder', () => {
       await openPreview();
       const pdf = (mockGenerateQuotePdf.mock.calls.at(-1) as unknown as [{ sections: Array<{ per_acre?: number; items: Array<{ price_per_acre?: number }> }> }])[0];
       expect(pdf.sections[0].per_acre).toBeUndefined();
-      expect(pdf.sections[0].items[0].price_per_acre).toBeUndefined();
+      expect(pdf.sections[0].items[0].price_per_acre).toBe(2.5);
     });
 
     describe('preview rebuilds', () => {
@@ -8167,7 +8262,8 @@ describe('QuoteBuilder load failures', () => {
       mockFrom.mockImplementation((table: string) => buildChain({ data: table === 'quotes' ? quote
         : table === 'quote_sections' ? sections : table === 'quote_items' ? items
           : table === 'customers' ? [{ ...QUOTE_FIXTURE_CUSTOMER }] : table === 'products' ? (opts.products ?? [fixture.product])
-            : table === 'jobs' ? (opts.jobs ?? []) : table === 'inventory_holds' ? (opts.holds ?? []) : [], error: null }));
+            : table === 'jobs' ? (opts.jobs ?? []) : table === 'inventory_holds' ? (opts.holds ?? [])
+              : table === 'unit_conversions' ? [{ id: 'c-gal', unit: 'gal', factor_oz: 128, unit_type: 'liquid', notes: null }] : [], error: null }));
       mockRpc.mockImplementation((name: string) => (name === 'save_quote' && opts.save ? opts.save() : Promise.resolve(name === 'save_quote'
         ? { data: { status: 'saved', quote_id: quote.id, row_version: 8, item_ids: {} }, error: null }
         : { data: name === 'get_quote_versions' ? [] : name === 'get_booking_settlement' ? (opts.settlement ?? null) : null, error: null })));
@@ -8713,8 +8809,9 @@ describe('QuoteBuilder load failures', () => {
       const fixture = makeQuoteFixture('draft', 7);
       const unpriced = { ...fixture.product, id: 'product-2', product_name: 'Unpriced', tier1_price: null };
       setUpPasses({ products: [fixture.product, unpriced], items: [
-        { ...fixture.item, id: 'a1', acres: 100, current_cost: 4.75 },
-        { ...fixture.item, id: 'a2', product_id: 'product-2', product: unpriced, acres: 100, price_per_unit: 0, total_price: 0, total_units_needed: 2 },
+        // Hand-typed lines count at their rate $/acre (Mason, 2026-12-14): 0.02 gal/acre.
+        { ...fixture.item, id: 'a1', acres: 100, current_cost: 4.75, actual_rate: 0.02, rate_unit: 'gal', price_per_acre: 0.2 },
+        { ...fixture.item, id: 'a2', product_id: 'product-2', product: unpriced, acres: 100, price_per_unit: 0, total_price: 0, total_units_needed: 2, actual_rate: 0.02, rate_unit: 'gal' },
       ] });
       expect(await screen.findByText('No tier 1 price. Type one.')).toBeInTheDocument();
       expect(screen.queryByText(/per acre for this section/)).not.toBeInTheDocument();
@@ -8727,8 +8824,9 @@ describe('QuoteBuilder load failures', () => {
       const fixture = makeQuoteFixture('draft', 7);
       const second = { ...fixture.section, id: 'section-2', section_name: 'Burndown', sort_order: 2 };
       setUpPasses({ sections: [{ ...fixture.section, sort_order: 1, section_name: 'Pre-emerge corn' }, second], items: [
-        { ...fixture.item, id: 'a1', acres: 100, total_units_needed: 100, total_price: 1000.01 },
-        { ...fixture.item, id: 'a2', acres: 100, total_units_needed: 23.45, total_price: 234.55 },
+        // Hand-typed lines add their rate $/acre: $10.00 + $2.35.
+        { ...fixture.item, id: 'a1', acres: 100, total_units_needed: 100, total_price: 1000.01, actual_rate: 1, rate_unit: 'gal', price_per_acre: 10 },
+        { ...fixture.item, id: 'a2', acres: 100, total_units_needed: 23.45, total_price: 234.55, actual_rate: 0.235, rate_unit: 'gal', price_per_acre: 2.35 },
         { ...fixture.item, id: 'b1', section_id: 'section-2', acres: 100 },
         { ...fixture.item, id: 'b2', section_id: 'section-2', acres: 90 },
       ] });

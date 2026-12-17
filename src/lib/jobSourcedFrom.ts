@@ -38,6 +38,9 @@ export function jobSaveErrorMessage(error: unknown): string | null {
   if (hasErrorCodePrefix(error, 'CHEM_COST_UNIT_UNCONVERTIBLE')) {
     return `Nothing was saved. The catalog cost could not be converted to a chemical line’s unit.${line} Use the product’s stock unit or ask an admin to enter the cost in the line’s unit.`;
   }
+  if (hasErrorCodePrefix(error, 'JOB_UNIT_UNCONVERTIBLE')) {
+    return `Nothing was saved. A job scheduled from a booking must use a unit that converts to the product’s stock unit.${line} Change the line to the stock unit (for example lb instead of g) and save again.`;
+  }
   if (hasErrorCodePrefix(error, 'CHEM_COST_CATALOG_MISSING')) {
     return `Nothing was saved. Enter a cost for the chemical line whose catalog cost is missing.${line}`;
   }
@@ -157,6 +160,28 @@ export async function loadJobStockPath(jobId: string): Promise<JobStockPathRead>
     if (error || !row) return unavailableStockPath;
     const path = row[JOB_STOCK_PATH_COLUMN];
     if (path === 'at_completion' || path === 'batch') return { available: true, path };
+  } catch {
+    return unavailableStockPath;
+  }
+  return unavailableStockPath;
+}
+
+/**
+ * A crew member cannot read jobs.stock_path (office-only policy). get_field_job_work checks the path right after the
+ * caller and the job: it refuses FIELD_WORK_BATCH_ONLY on an at-completion job, and on a batch job it answers, or refuses
+ * on the caller's scope (FIELD_WORK_SCOPE...). Anything else leaves the path unknown.
+ */
+export async function loadCrewJobStockPath(jobId: string): Promise<JobStockPathRead> {
+  try {
+    const { assertRpcResult, supabaseUntyped } = await import('./db');
+    const { data, error } = await supabaseUntyped.rpc('get_field_job_work', { p_job_id: jobId });
+    if (!error) {
+      assertRpcResult<unknown>(data, 'get_field_job_work');
+      return { available: true, path: 'batch' };
+    }
+    const message = typeof error.message === 'string' ? error.message : '';
+    if (message.startsWith('FIELD_WORK_BATCH_ONLY')) return { available: true, path: 'at_completion' };
+    if (message.startsWith('FIELD_WORK_SCOPE')) return { available: true, path: 'batch' };
   } catch {
     return unavailableStockPath;
   }

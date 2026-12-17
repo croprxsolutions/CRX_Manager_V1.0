@@ -145,6 +145,8 @@ export const RpcErrorCodes = {
   // accepted save refuse a quote whose prices, lines or customer differ from the version last
   // sent. The detail after the token is a plain-English instruction (re-send, or rewind).
   QUOTE_RESEND_REQUIRED: 'QUOTE_RESEND_REQUIRED',
+  // create_job_from_quote_section (#3866): only an admin or the booking's saved rep may schedule a job.
+  QUOTE_NOT_YOUR_BOOKING: 'QUOTE_NOT_YOUR_BOOKING',
   // A quote becomes sent or revised only once a version was sent (migration 20261105160000).
   QUOTE_SEND_REQUIRED: 'QUOTE_SEND_REQUIRED',
   // draw_down_quote per-tier order lines (migration 20260816120000). A booked
@@ -204,6 +206,8 @@ export const RpcErrorCodes = {
   PRODUCT_BRANDS_BELONG_TO_PARENT: 'PRODUCT_BRANDS_BELONG_TO_PARENT',
   // Raised by the screen, not SQL: the size joined, left or moved parents since its brand list loaded.
   PRODUCT_BRANDS_PARENT_CHANGED: 'PRODUCT_BRANDS_PARENT_CHANGED',
+  CMP_STALE: 'CMP_STALE',
+  CMP_IMPACT_CHANGED: 'CMP_IMPACT_CHANGED',
   // Delivery brands (20270104120000): someone else saved this delivery's brands since the screen loaded,
   // and a correction that would change a posted invoice.
   BRAND_PICKS_CHANGED: 'BRAND_PICKS_CHANGED',
@@ -234,6 +238,7 @@ export const RpcErrorCodes = {
   BOOKING_HAS_ACTIVE_JOBS: 'BOOKING_HAS_ACTIVE_JOBS',
   // create_job_from_quote_section — an accepted booking is a chemical sale; make a standalone job (U5 #103)
   QUOTE_ALREADY_CONVERTED: 'QUOTE_ALREADY_CONVERTED',
+  JOB_QUOTE_UNIT_MISMATCH: 'JOB_QUOTE_UNIT_MISMATCH',
   // post_invoice / post_invoice_group ship-now-price-later gate (sell-side roadmap #2)
   PRICING_INCOMPLETE: 'PRICING_INCOMPLETE',
   // post_invoice / post_invoice_group deliver-before-billing gate (Wave A fix #5,
@@ -464,6 +469,9 @@ export const RpcErrorCodes = {
   // balances (nothing saved), or the list sent is malformed.
   STALE_INVOICE_LIST: 'STALE_INVOICE_LIST',
   STALE_INVOICE_LIST_INVALID: 'STALE_INVOICE_LIST_INVALID',
+  // allocate_payment / create_prepay_check_splits (20270427170000): the same customer already has a receipt with this
+  // check number and total. Nothing saved; the DETAIL (JSON) carries the matches and the Record Anyway token.
+  DUPLICATE_CHECK_RECEIPT: 'DUPLICATE_CHECK_RECEIPT',
   // check_idempotency (20260714230000_gauntlet_core_guards.sql) — raised when a
   // key already on file was minted for a DIFFERENT operation string. RPCs whose
   // operation scope includes the payload (the EDIT path of

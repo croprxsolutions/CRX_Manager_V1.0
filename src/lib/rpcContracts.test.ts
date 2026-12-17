@@ -3057,6 +3057,9 @@ const MUTATOR_INVENTORY_EXEMPT: Record<string, string> = {
     'AFTER row trigger (20270429140000) on write_offs, returns, financial_audit_log and prepay_applications; writes the billing feed entry inside the keyed money RPC. All API-role EXECUTE is revoked.',
   _apply_label_correction:
     'Private CMP2-10 writer replaced by CMP-2. Only the keyed label correction and its rolled-back preview call it. All API-role EXECUTE grants are revoked.',
+  // B7, re-emitted by 20270427160400: trigger function, never an RPC.
+  _rollover_send_guard_20270417:
+    'BEFORE UPDATE OF status row trigger on quotes, first Send of a rolled-over booking only: after its checks pass it stamps quote_rollover_sources.send_checked_at once (later Sends return early), inside the Send RPC\'s own keyed transaction, so a replay writes nothing; API-role EXECUTE revoked and Postgres refuses direct calls of a trigger function.',
   _cmp_registration_changed:
     'AFTER UPDATE trigger on parent and size registration changes. Only changes the verification time on existing memberships. Direct calls are impossible and API-role EXECUTE is revoked.',
   // 20270417120000 field-work helpers: private capture/status triggers execute only within protected work RPCs;

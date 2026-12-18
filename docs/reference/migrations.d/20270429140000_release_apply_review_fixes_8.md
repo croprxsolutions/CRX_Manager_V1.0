@@ -1,4 +1,4 @@
-**LOCAL CANDIDATE — NOT APPLIED.** Release v0.5.0 combined apply review, rounds 8 to 23 (rls-security-reviewer: four HIGHs, then three, two, three, four, two and three more, then two on 18 Dec, then one more fixed and two accepted, then two more, then three of five (two accepted), then three of four (one accepted), then one, then one (fixed in round 22); round 14 gave no verdict), `20270429140000_release_apply_review_fixes_8.sql` (SQL sha256: `8536f6f0d79b5e2bd1858455f2475e791290820098392097fa77dd4515fd1812`). Rounds 9 to 23 amended this file in place before any apply.
+**LOCAL CANDIDATE — NOT APPLIED.** Release v0.5.0 combined apply review, rounds 8 to 23 (rls-security-reviewer: four HIGHs, then three, two, three, four, two and three more, then two on 18 Dec, then one more fixed and two accepted, then two more, then three of five (two accepted), then three of four (one accepted), then one, then one (fixed in round 22); round 14 gave no verdict), `20270429140000_release_apply_review_fixes_8.sql` (SQL sha256: `39869b74ec35ede9309717eb33bf0a56a0a08764a43a22ec7bf5649fc931fa47`). Rounds 9 to 23 amended this file in place before any apply.
 
 - Apply after `20270429130000` in one transaction as `postgres`. Preflight refuses autocommit and refuses if `_activity_is_billing(text,text)` or `_activity_feed_from_billing_record()`, `_job_visible_to_caller()` or `_job_action_authorized_now(uuid)` already exists, then pins with owner, security mode, search path and grants: `_check_duplicate_receipt_20261213(...)` (md5 `8b8bdbb533516a29701f842f92737a4e`, from `20270429110000`), `_start_job_replay_impl_20261015(uuid,uuid,text)` (`ed05015351598b428fc58cea215c53c1`, from `20270429110000`), `_activity_row_hidden_from_caller(text,text)` (`819dbf02732897fc8799a023b254c8fe`, from `20270429130000`), `_complete_job_replay_impl_20261015(uuid,jsonb,uuid,text)` (`86353f999898888cd0bfcc172302f6b7`, from `20270428150000`), `complete_job(uuid,jsonb,uuid,text)` (`841a0b5fc92f5c9245fd3d16fcbca7a8`, from `20270429011900`), `stage_offline_action(...)` (`47e95e851c97a91acef3a3e1196bd2f1`, from `20270428150000`), `_edit_prepay_credit_replay_impl_20261015(...)` (`4d78fc3bcad1046cfe2bb26610f24270`, from `20270429100000`), `process_offline_action(uuid,text)` (`499e9b58a22430b2d657967ec1270699`, from `20270428150000`) and the unchanged `start_job(uuid,uuid,text)` wrapper (`4200e7e704d3adcedb556802c436ffe0`). Catalog checks: the lookup's only callers are `allocate_payment`, `_create_prepay_check_splits_replay_impl_20261015` and `_edit_prepay_credit_replay_impl_20261015`; `activity_insert` is the feed's only insert policy, exactly as `20270427170000` left it; `activity_feed` is owned by `postgres` with row security on and not forced (definer writers bypass the policy); the columns the feed triggers read exist and `write_offs.kind` allows exactly `write_off` and `early_pay_discount`; no role outside the reviewed set (authenticator, pg_write_all_data, postgres, `supabase_%`, service_role, owner members) can INSERT into `write_offs`, `prepay_applications`, `financial_audit_log` or `returns`, except authenticated on `write_offs`, which this migration revokes (postflight repeats the check with no exception); `jobs_select` is the only jobs read policy and reads `(is_admin() OR is_sales_rep())`; only `start_job` and `complete_job` call the private Start and Complete bodies. No role names are listed.
 - Receipts, isolation (r8 H1): `_check_duplicate_receipt_20261213` (new md5 `6c8c2e8ddad8ea6eb5e5fed8edf21776`) first refuses any transaction whose `transaction_isolation` is not `read committed` (`RECEIPT_NEEDS_READ_COMMITTED`, SQLSTATE `0A000`). Every receipt writer calls it after taking the customer receipt lock and before writing, so one guard covers payments, Prepay Credits check create and edit. PostgREST runs READ COMMITTED; no `src/` change.
@@ -57,3 +57,402 @@ Round 7 count: job_applied_info 0 rows; non-finite actual_start_time 0, actual_e
 Round 8 privileges (live): offline_action_receipts has no INSERT/UPDATE for anon or authenticated (service_role only), so staged_version and status are written only by definer functions. job_applied_info: authenticated may INSERT/UPDATE actual_gallons_applied and actual_start_time under the admin/rep/crew-applicator RLS policies; the new CHECK constraints bound every writer.
 
 Round 23 read-only pre-check (to run before apply): `SELECT count(*) FROM quote_items WHERE actual_rate IS NOT NULL AND NOT (actual_rate > '-Infinity' AND actual_rate < 'Infinity')` (live had 0) and the same on `job_chemicals.rate_per_acre`. A non-zero count does not block the apply (NOT VALID), but such a row refuses any later update until its rate is fixed, and Complete refuses its job.
+
+## Design notes (moved from the migration)
+
+Round 23b, 18 Dec: these comments sat outside every function body and DO block in the migration; they were moved here verbatim (no SQL changed, no body md5 changed) to keep the review prompt under its size limit. Each block is headed by the statement it preceded.
+
+**File header**
+
+```text
+Release v0.5.0 combined live-apply review, rounds 8 to 13 (rls-security-reviewer). Round 8 found four HIGHs, rounds 9
+to 13 more in the same classes; this one file closes each class across the release.
+  Receipts, isolation (r8 H1): allocate_payment and the Prepay Credits check writers take the customer's receipt lock
+      and then run the duplicate lookup, but a REPEATABLE READ or SERIALIZABLE transaction keeps the snapshot it took
+      before waiting for that lock. The lookup every receipt writer calls after the lock
+      (_check_duplicate_receipt_20261213: allocate_payment, Prepay Credits check create and edit) now refuses any
+      transaction that is not READ COMMITTED (RECEIPT_NEEDS_READ_COMMITTED, SQLSTATE 0A000) before anything is saved.
+  Receipts, what a redacted warning reveals (r8 H2, r9 H2): (a) the Record Anyway token is a random 32-hex nonce
+      followed by HMAC(key, nonce || the bound inputs), so identical requests get different tokens and Record Anyway
+      recomputes it with the nonce it sends back (a changed match set still makes it stale); (b) a returned check is
+      left out of the matches only for admin and Office, who may read returns; for everyone else it still matches,
+      so whether a warning appears and which entries it names never depend on returned-check state they cannot
+      read. Swept: the other receipt and duplicate paths (Prepay Credits create and edit, returned check, outside
+      refund) are admin or admin/Office only; allocate_payment's Record Anyway match list goes only to the admin-only
+      audit log, and its activity text for others is the round-5 generic text.
+  Billing activity (r8 H3, r9 H1, r10 H1-H2): one classifier, _activity_is_billing(event_type, related_entity_type),
+      holds round 7's billing rule; _activity_row_hidden_from_caller uses it, and activity_insert refuses every client
+      billing row. The database writes the four billing entries the screens used to write, inside the operation, from
+      its committed record (one trigger function, _activity_feed_from_billing_record, owner postgres):
+        apply_write_off: a write_offs row of kind 'write_off' (early-pay discounts write none);
+        return_credited: a return whose status becomes 'credited';
+        prepay_check_created: the Prepay Credits check audit row (one per check, not per bucket);
+        prepay_applied: each prepay_applications row (single-invoice apply; batch apply calls it per invoice).
+      Same event type, description, related entity and actor as the screens wrote. The screens' own logActivity
+      calls for them are now refused, and logActivity swallows that (it returns false). write_off_reversed and
+      commission_payment_voided are already logged by their own RPCs; commission payment create, post and batch are
+      off until M16; customer-wide prepay apply is disabled. The definer writers run as the table owner.
+      The records the feed is built from cannot be inserted by a signed-in user: INSERT on write_offs is revoked from
+      anon and authenticated (only the admin policy of 20260727145843 allowed it, and no screen uses it), and the
+      pre- and postflight refuse any other role with INSERT on write_offs, prepay_applications, financial_audit_log or
+      returns (service_role, the server key, is allowed).
+  Receipts, one decision (r11 H1): the duplicate decision never depends on redaction or on a role read twice. The
+      lookup reads the caller's role once, after the caller's locks; the Prepay Credits edit (admin only, its role read
+      moved after its month and receipt locks) gets the lookup's internal count (admin matching, never redacted, not
+      tied to the caller's role) and refuses if a count is missing. Payments and Prepay Credits check create refuse on
+      any match whatever the redaction.
+  Job ids (r8 H4, r9 H3, r11 H2-H3): a caller who cannot read jobs (jobs_select: admin and sales reps) never learns whether a
+      job id exists or takes stock in batches. Swept every SECURITY DEFINER function in the release that takes a job
+      id: Start (missing job: the common refusal for everyone; Office's batch refusal too), Complete (the wrapper's
+      batch refusal and the body's missing-job refusal), offline staging (a missing job is NOT_AUTHORIZED, not
+      TARGET_NOT_FOUND), offline processing (maps Complete's refusals; unchanged). The other release functions take no
+      job id (job creation takes a quote) or are triggers. One helper, _job_visible_to_caller() (jobs_select: admin and
+      sales reps), decides every such refusal, so the assigned applicator gets the common refusal on a batch job too;
+      one helper, _job_action_authorized_now(job) (offline staging's rule), is checked by offline processing before it
+      reports a pending job receipt's snapshot outcome (a completion already saved under the same key still replays).
+  Round 12, each swept as a class across the final state:
+    H1 (feed text): _activity_feed_from_billing_record builds every description with format() and COALESCE, so a
+      missing optional value (a Prepay Credits check saved without a number: "Prepay check (no number)") never makes
+      the NOT NULL description fail and roll back the receipt. Every branch was checked: the only nullable inputs are
+      the check record's number, total and split count, and the actors (no actor still writes no entry).
+    H2 (role after locks): the lookup every receipt writer calls after its locks (payment, Prepay Credits check create
+      and edit; Record Anyway goes through them) reads the caller's role again there, for that writer's own roles,
+      and holds the profile row FOR SHARE so a later change waits for the receipt (RECEIPT_NOT_AUTHORIZED, 42501).
+      The edit's own admin read, after its locks and before its credit row lock, is held FOR SHARE too. The early
+      checks stay for their messages.
+    H3 (job ids, every role): _job_action_authorized_now applies complete_job's caller rules for every role, stock
+      path included (nobody completes a batch job offline; Office only a live at-completion job), and offline staging
+      tells only an admin that a job is missing, so for every other role a missing, batch or forbidden job is the same
+      NOT_AUTHORIZED at staging and at processing.
+    H4 (offline replay): offline processing first looks for this receipt's exact, unexpired completion (key, actor,
+      job, complete_job's fingerprint of the payload: stage_offline_action's rule) and returns it, before any access or
+      version check; round 11's looser exception is gone.
+  Round 13:
+    H1 (job status): the private Complete body's status refusal goes through _job_visible_to_caller() like every other
+      job-specific refusal, so Billing Office and the assigned applicator get the common refusal for a scheduled or
+      completed job (Start's status refusal already did). Swept the final state: every job-id RPC granted to signed-in
+      users. Inside this release only Complete's status refusal was ungated. Outside it: get_job_billed_customers
+      (Job not found before its role gate: closed in round 15); record_job_pre/post_notifications (admin and sales reps only,
+      who read jobs); confirm_field_load and get_mixable_job_recipe (one refusal for any job not open on the batch
+      path, missing included); close_field_job and end_field_job_unsprayed (Office's own batch field review).
+    H2 (offline fingerprint): one function, _complete_job_work_canonical, gives complete_job's work one canonical form
+      (precondition and nulls dropped, decimal strings as numbers without trailing zeros, times in UTC, field_acres
+      sorted by field id). complete_job, offline staging and offline processing all fingerprint that form, so the
+      work staged and the same work completed online match. Receipts saved before it (the work as sent) still match:
+      complete_job reuses an existing receipt's earlier fingerprint, staging and processing accept either form.
+  Round 13b (deliveries, same class): offline staging tells only an admin that a job or a delivery is missing; every
+    other role gets NOT_AUTHORIZED, the outcome of one they may not complete. Offline processing re-checks access
+    for a delivery receipt too, before reporting its snapshot outcome, through _delivery_action_authorized_now
+    (staging's rule: active admin or sales rep, or the active driver it is assigned to), which staging now uses as
+    well. complete_job and complete_delivery are the only operations of both functions.
+    Not added: an exact-replay lookup for delivery receipts. complete_delivery keeps an idempotency receipt, but its
+    fingerprint includes the completion evidence (20270104), which an offline payload cannot carry; offline
+    processing calls it without evidence, and that path only replays a pre-evidence receipt and otherwise completes
+    nothing (Goal 5, 20261022075000): the receipt goes to Office review. No offline delivery receipt can be the same
+    work as a completion saved since then, so there is no committed result to return.
+  Round 15 (17 Dec; round 14 gave no verdict):
+    H1 (Brand vs Generic choices): _cmp_choice, which all three choice editors call after their locks and writes, reads
+      the caller's admin role, active status and page access again with the profile row held FOR SHARE, on a save and on
+      a replay. Access lost while a save waited refuses it (CMP_ACCESS_DENIED) and nothing is kept.
+    H2 (completion fingerprint): _complete_job_work_canonical writes a time as its exact epoch, so two different times
+      (a BC and an AD year, infinity and -infinity) never share a fingerprint. to_char dropped the era.
+    H3 (job ids): get_job_billed_customers says "Job not found" only to callers who read jobs (_job_visible_to_caller);
+      everyone else gets its ordinary refusal for a missing job too. This closes the last path round 13 listed.
+    H1, swept as a class (access read before a lock wait and not held to commit): void_payment and delete_prepay_credit
+      now hold the admin's profile row from their role check, before the month, receipt and row locks this release
+      added; _apply_label_correction, the writer behind the label correction save and preview, reads the admin role
+      again after its caller's locks; Start and Complete hold an applicator's profile row as they hold staff's.
+      Left as they are on live, for a later release: scheduling a job from a booking and sending a quote (their
+      bodies are the ones 20270427160600 requires unchanged at commit).
+  Round 15, 18 Dec (release review):
+    H4 (feed text): a return closed at $0 (credited, total 0, no credit memo) reads "Return X closed at $0: no credit
+      issued"; only a return with a credit total reads "Credit issued for return X".
+    Accepted for after v0.5.0 (LOW): H1 lock-before-access timing and H2 crew rows not held (need split-second
+      timing); H3 a receipt staged before the apply whose same work was completed online before it goes to Office
+      review for up to 24 h (the safe direction; a match without the payload check could hide different work).
+      docs/manual/known-issues.d/2026-12-18-v050-accepted-job-followups.md.
+  Round 16, 18 Dec (release review):
+    H3 (acreage in the fingerprint): the canonical completion form keeps an explicit null field_acres, which the
+      Complete body refuses, apart from omitted acres, which it accepts, so an online retry and offline processing can
+      no longer match refused acreage to a saved completion and return or record its success; offline staging refuses
+      an explicit null (PAYLOAD_INVALID) instead of storing it as omitted acres.
+    Accepted (LOW, visibility only): H1 Brand vs Generic tables in the admin-readable weekly snapshots, H2 field-work
+      refusal order; same known-issues entry.
+  Round 17, 18 Dec (release review): one validator, _complete_job_work_check, holds the Complete body's payload checks
+    and runs in complete_job before its fingerprint and in offline staging before anything is stored.
+    H1 (signed zero acres): "-0", which the body refuses, no longer replays a completion saved with 0 acres online or
+      at staging; "0.00", ".0" and the number 0 still replay it.
+    H2 (applied volume): actual_gallons_applied must be omitted, null or a finite number of 0 or more
+      (APPLIED_VOLUME_INVALID) before the job changes status; it feeds job_applied_info and the legal record's
+      total_volume.
+    An explicit null field_acres (round 16) now gets the writer's FIELD_ACRES_INVALID from the validator, online and at
+      staging.
+  Round 18, 18 Dec (release review):
+    H1 (legacy receipts): a completion receipt still pending from the earlier stager, which dropped an explicit null
+      field_acres, and saved without field_acres goes to Office review at apply (PAYLOAD_INVALID); it is never sent to
+      Complete (planned acres) or matched to a saved completion. New receipts keep field_acres as sent.
+    H3 (application date): _complete_job_work_check also refuses a start or end time that is unreadable or not finite
+      (APPLIED_TIME_INVALID), online and at staging, before the fingerprint and before anything is written.
+    H5 (planned acreage): NOT VALID checks keep quote_items.acres, job_fields.acres_to_treat and jobs.total_acres blank
+      or finite and 0 or more for every new or changed row, quote-backed or standalone.
+  Round 19, 18 Dec (release review; H4 accepted by a separate charter PR):
+    H1, H2 (legacy receipts): every completion receipt still pending from the earlier stager goes to Office review at
+      apply (PAYLOAD_INVALID), with or without field_acres: it may hold "-0" acres stored as 0, or times and gallons the
+      writer now refuses. process_offline_action also checks stored work before a saved result can answer it.
+    H3 (resolved acreage): Complete refuses (FIELD_ACRES_INVALID) a job whose planned acres (job field, else master
+      field) or total are not finite and 0 or more, before anything is written; NOT VALID checks on fields.total_acres,
+      application_record_fields.acres and application_records.total_acres and planned_acres.
+  Round 20, 18 Dec (release review):
+    H1 (in-flight legacy stager): offline_action_receipts.staged_version, set by the new stager on every receipt;
+      process_offline_action sends a completion receipt without it to Office review (PAYLOAD_INVALID), always.
+    Round 7 check (application date): Complete refuses a stored start time that is not finite (APPLIED_TIME_INVALID).
+  Round 21, 18 Dec (release review; H1, zero-plan all-zero report, fixed in round 22):
+    Privileges: CHECKs on job_applied_info (gallons blank or finite and 0 or more; times blank or finite; validated) and
+      on application_records.total_volume and application_date (NOT VALID), since authenticated may write
+      job_applied_info directly under its RLS policies.
+  Round 22, 18 Dec (release review round 8 H1; Taha option 1b): Complete refuses (NOTHING_SPRAYED) 0 acres sprayed on
+    a job with fields and any product line above 0, whatever the plan and whoever the caller; a 0-acre plan with no
+    product completes as before.
+  Round 23, 18 Dec (release review round 10):
+    H1: a sales rep writes job_applied_info only on a job they may Start and Complete (_job_applied_info_rep_may_write).
+    H2: only the definer stager and processor write offline_action_receipts (service_role keeps SELECT).
+    H3: product rates are blank or finite on quote_items and job_chemicals (NOT VALID); Complete refuses to file
+      one that is not (JOB_RATE_INVALID).
+Not fixed here: M1 (invoice void vs payment lock order) is a known, documented issue.
+Apply after 20270429130000 in one transaction.
+Rollback: scripts/smoke/release-apply-review-fixes-8-reverse.sql.
+```
+
+**Before `DO $preflight_r23$`**
+
+```text
+v0.5.0 apply review 23, 18 Dec: the job_applied_info write policies and the receipt grants this file changes are the
+ones it expects, so the reverse restores exactly what was there.
+```
+
+**Before `CREATE OR REPLACE FUNCTION public._check_duplicate_receipt_20261213(p_customer_id uuid, p_refs text[], p_total_cents big`**
+
+```text
+Receipts. Body from 20270429110000; the isolation refusal, the randomized token and the returned-check rule are new.
+```
+
+**Before `-- ponytail: billing is a name pattern plus two named events (round 7's ceiling and smoke scan carry over).`**
+
+```text
+Billing activity. Round 7's billing rule (20270429130000), unchanged, as the one classifier the read and insert rules share.
+idempotency-body-check: exempt -- read filter, not a callable RPC.
+```
+
+**Before `CREATE OR REPLACE FUNCTION public._activity_row_hidden_from_caller(p_event_type text, p_related_entity_type text)`**
+
+```text
+Billing activity. Body from 20270429130000; the billing test now calls the shared classifier, the rest is unchanged.
+idempotency-body-check: exempt -- read filter, not a callable RPC.
+```
+
+**Before `ALTER POLICY activity_insert ON public.activity_feed`**
+
+```text
+Billing activity. A signed-in user cannot insert any billing entry; the database writes them.
+```
+
+**Before `CREATE OR REPLACE FUNCTION public._activity_feed_from_billing_record()`**
+
+```text
+Billing activity. The four entries the screens wrote, now written by the database from the committed record, with
+the screens' event type, description, related entity and actor. No actor (a server job) writes no entry, so the
+operation itself never fails on the feed.
+idempotency-body-check: exempt -- trigger, not a callable RPC.
+```
+
+**Before `REVOKE INSERT ON public.write_offs FROM PUBLIC, anon, authenticated;`**
+
+```text
+Billing records: no screen inserts write-offs (apply_write_off and the early-pay sync are definer functions).
+```
+
+**Before `CREATE OR REPLACE FUNCTION public._job_visible_to_caller()`**
+
+```text
+Job ids. Whether the caller can read jobs at all (jobs_select: admin and sales reps). Every job RPC in the release asks
+this before any job-specific refusal (missing job, stock path, status): a caller who cannot read jobs gets the common
+refusal instead (v0.5.0 apply review 11, H2).
+idempotency-body-check: exempt -- read check, not a callable RPC.
+```
+
+**Before `CREATE OR REPLACE FUNCTION public._job_action_authorized_now(p_entity_id uuid)`**
+
+```text
+Job ids. Whether the caller may complete this job right now: offline staging's own rule (20270428150000), shared with
+offline processing so a pending receipt never reports the job's state to someone who lost access (apply review 11, H3).
+v0.5.0 apply review 12 (H3): complete_job's caller rules for every role, its stock-path rules included (nobody
+completes a batch job here; Office only a live at-completion job), so for anyone but an admin a missing job, a batch
+job and a job they may not complete give the same NOT_AUTHORIZED at staging and at processing.
+idempotency-body-check: exempt -- read check, not a callable RPC.
+```
+
+**Before `CREATE OR REPLACE FUNCTION public._delivery_action_authorized_now(p_entity_id uuid)`**
+
+```text
+Deliveries: offline Complete. Whether the caller may complete this delivery right now: offline staging's own rule
+(active admin or sales rep, or the active driver it is assigned to), shared with offline processing so a pending
+receipt never reports the delivery's state to someone who lost it (v0.5.0 apply review 13b).
+idempotency-body-check: exempt -- read check, not a callable RPC.
+```
+
+**Before `CREATE OR REPLACE FUNCTION public._complete_job_work_canonical(p_applied_info jsonb)`**
+
+```text
+Job ids: offline Complete. complete_job's work in one canonical form for the replay fingerprint, used by complete_job,
+offline staging and offline processing (v0.5.0 apply review 13, H2): the version precondition and JSON nulls dropped,
+decimal strings as numbers without trailing zeros, times as exact epochs, field_acres as {field_id, acres_applied} sorted by
+field id. Values it cannot read are kept as sent (complete_job validates them). Staging's stored payload and the
+payload it came from give the same form.
+idempotency-body-check: exempt -- pure transform, not a callable RPC.
+```
+
+**Before `CREATE OR REPLACE FUNCTION public._complete_job_work_check(p_applied_info jsonb)`**
+
+```text
+v0.5.0 apply review 17 (H1, H2), 18 Dec: the payload checks the Complete body makes (field_acres shape and acres, as
+in its own loop) plus applied volume, run by complete_job before its fingerprint and by offline staging before it
+stores anything, so work the writer refuses never matches a saved completion or reaches a receipt. Volume may be
+omitted or null; otherwise it must be a finite number of 0 or more.
+idempotency-body-check: exempt -- pure validation, not a callable RPC.
+```
+
+**Before `CREATE OR REPLACE FUNCTION public._start_job_replay_impl_20261015(p_job_id uuid, p_performed_by uuid, p_idempotency_key `**
+
+```text
+Job ids: Start. Body from 20270429110000; only the missing-job refusal and the common refusal on stock path and status
+for callers who cannot read jobs are new.
+```
+
+**Before `CREATE OR REPLACE FUNCTION public._complete_job_replay_impl_20261015(p_job_id uuid, p_applied_info jsonb, p_performed_by`**
+
+```text
+Job ids: Complete's body. Body from 20270428150000; only the missing-job refusal for a caller who cannot read jobs is new.
+```
+
+**Before `CREATE OR REPLACE FUNCTION public.complete_job(p_job_id uuid, p_applied_info jsonb, p_performed_by uuid, p_idempotency_k`**
+
+```text
+Job ids: Complete. Body from 20270429011900; only the batch refusal for a caller who cannot read jobs is new.
+```
+
+**Before `CREATE OR REPLACE FUNCTION public.stage_offline_action(p_client_action_id uuid, p_operation text, p_entity_id uuid, p_sc`**
+
+```text
+Job ids: offline staging. Body from 20270428150000; only the missing-job outcome for a caller who cannot read jobs is new.
+```
+
+**Before `CREATE OR REPLACE FUNCTION public._edit_prepay_credit_replay_impl_20261015(p_credit_id uuid, p_new_balance_cents bigint `**
+
+```text
+Receipts: the Prepay Credits edit. Body from 20270429100000; only the role read (moved after the locks) and the
+refusal on a missing count are new (v0.5.0 apply review 11, H1).
+```
+
+**Before `CREATE OR REPLACE FUNCTION public.process_offline_action(p_client_action_id uuid, p_idempotency_key text DEFAULT NULL::t`**
+
+```text
+Job ids: offline processing. Body from 20270428150000; only the authorization check before the snapshot outcome is new.
+```
+
+**Before `CREATE OR REPLACE FUNCTION public._cmp_choice(p_fingerprint text, p_response jsonb, p_idempotency_key text DEFAULT NULL)`**
+
+```text
+Brand vs Generic choices. Body from 20270429040000; only the access read after the locks is new (round 15, H1).
+idempotency-body-check: exempt -- the choice editors' own receipt helper; they require and check the key here.
+```
+
+**Before `CREATE OR REPLACE FUNCTION public.get_job_billed_customers(p_job_id uuid)`**
+
+```text
+Job ids: billed customers. Body from 20261217100000; only who is told a job is missing changes (round 15, H3).
+```
+
+**Before `CREATE OR REPLACE FUNCTION public._void_payment_replay_impl_20261015(p_allocation_set_id uuid, p_reason text, p_performe`**
+
+```text
+Receipts: void and prepay delete. Bodies from 20270429100000; only the held role read is new (round 15, H1).
+```
+
+**Before `CREATE OR REPLACE FUNCTION public._apply_label_correction(p_parent_id uuid, p_corrections jsonb, p_epa_registration text`**
+
+```text
+Label correction writer. Body from 20270429100300; only the admin read after the locks is new (round 15, H1).
+idempotency-body-check: exempt -- private writer; correct_parent_chemistry_from_label keeps the receipt.
+```
+
+**Before `LOCK TABLE public.offline_action_receipts IN EXCLUSIVE MODE;`**
+
+```text
+v0.5.0 apply review 18 (H1), 18 Dec: the stager before this release dropped an explicit null field_acres before it
+saved the work, so a pending completion receipt saved by it without field_acres may be acres the phone never
+confirmed; Complete would file planned acres for it, or processing would match it to a completion with omitted acres.
+v0.5.0 apply review 19 (H1, H2), 18 Dec: it also stored "-0" acres as 0 and kept non-finite times and negative
+gallons, which a saved result of the earlier writer could replay; what the phone sent cannot be checked now. So every
+completion receipt still pending from the earlier stager goes to Office review. From here the stager checks the work
+as the writer does and keeps field_acres as sent. The lock holds off a stager or processor still running the earlier
+bodies until this commits.
+```
+
+**Before `ALTER TABLE public.offline_action_receipts ADD COLUMN staged_version smallint;`**
+
+```text
+v0.5.0 apply review 20 (H1), 18 Dec: the step above cannot reach an earlier stager call that is still running and
+inserts after this commits. The new stager sets staged_version on every receipt it stores; the earlier one never
+names the column, so its receipts stay NULL and process_offline_action sends such completions to Office review. Only
+SECURITY DEFINER functions write this table (no INSERT or UPDATE grant), so no caller can set it.
+```
+
+**Before `ALTER TABLE public.quote_items ADD CONSTRAINT quote_items_acres_finite_nonneg_chk`**
+
+```text
+v0.5.0 apply review 18 (H5), 18 Dec: planned acreage is blank or a finite number of 0 or more, on quote lines (the
+scheduler copies their largest acres to the job) and on every job and job field, however created. NOT VALID: new and
+changed rows only; existing rows are not rescanned. In PostgreSQL numeric, NaN sorts above Infinity, so
+"< Infinity" also refuses NaN.
+```
+
+**Before `ALTER TABLE public.fields ADD CONSTRAINT fields_total_acres_finite_nonneg_chk`**
+
+```text
+v0.5.0 apply review 19 (H3), 18 Dec: the same for the master field's acres (Complete's fallback) and the acres filed on
+the legal record (its fields' existing "acres >= 0" check lets NaN through).
+```
+
+**Before `ALTER TABLE public.job_applied_info ADD CONSTRAINT job_applied_info_gallons_finite_nonneg_chk`**
+
+```text
+v0.5.0 apply review 21 (privileges), 18 Dec: authenticated may write job_applied_info directly under its RLS policies
+(admin, sales rep or the crew's applicator), so the completion figures are bounded by the table itself, whoever writes
+them: gallons blank or a finite number of 0 or more (NaN sorts above Infinity, so it is refused), times blank or
+finite. Live job_applied_info is empty, so these are validated now. The legal record's volume and date get the same
+checks NOT VALID (existing rows are not rescanned).
+```
+
+**Before `CREATE FUNCTION public._job_applied_info_rep_may_write(p_job_id uuid)`**
+
+```text
+v0.5.0 apply review 23 (H1), 18 Dec: a sales rep wrote job_applied_info (the start time the legal record is dated by)
+on any job. A rep may now write it only on a job they may Start and Complete (the booking's selling rep, or the
+creator of a standalone job, with Jobs access), the rule Start and Complete use. Admin and the crew applicator keep
+their paths unchanged. The policy runs as the caller, so this definer helper carries the rule.
+```
+
+**Before `REVOKE ALL ON TABLE public.offline_action_receipts FROM service_role, anon, authenticated;`**
+
+```text
+v0.5.0 apply review 23 (H2), 18 Dec: only the definer stager and processor (owner postgres) write offline receipts,
+so staged_version and a succeeded status cannot be written around them. service_role keeps SELECT.
+```
+
+**Before `ALTER TABLE public.quote_items ADD CONSTRAINT quote_items_actual_rate_finite_chk`**
+
+```text
+v0.5.0 apply review 23 (H3), 18 Dec: a product rate is blank or a real number on the booking line and on the job's
+product line (the scheduler copies the first into the second, Complete files the second on the legal record).
+Existing rows are not rescanned; Complete refuses to file one that is not.
+```

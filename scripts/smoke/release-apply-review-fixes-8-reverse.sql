@@ -6,7 +6,7 @@
 -- the choice editors' receipt helper from 20270429040000, get_job_billed_customers from 20261217100000,
 -- the activity-feed helper body from 20270429130000 and the activity_insert policy
 -- from 20270427170000, drops the four billing feed triggers, _activity_feed_from_billing_record, _activity_is_billing, _job_visible_to_caller
--- and _job_action_authorized_now,
+-- and _job_action_authorized_now, and the apply-time marker _complete_job_canonical_since (round 15, 18 Dec),
 -- and gives authenticated back INSERT on write_offs (admins only, by the 20260727145843 policy). The screens' own
 -- logActivity calls for the four billing events work again.
 -- It also removes the migration's ledger row, so the next deploy applies 20270429140000 again instead of skipping it.
@@ -30,13 +30,13 @@ BEGIN
         ('public._start_job_replay_impl_20261015(uuid,uuid,text)', '833269ab641feef91bb5be60a91b6351'),
         ('public._activity_row_hidden_from_caller(text,text)', 'de72a6298da182991934d9ecbd76c385'),
         ('public._activity_is_billing(text,text)', '4c7b750c10d9ff67a4576986af48578d'),
-        ('public._activity_feed_from_billing_record()', '18e93446d3814c071f3dafc6b47b27ae'),
+        ('public._activity_feed_from_billing_record()', '66c0bca1a0174aba5fa0b5eb2a620bc0'),
         ('public._job_visible_to_caller()', '1ecd2b4b7da59c96bb0773b918bb013f'),
         ('public._job_action_authorized_now(uuid)', 'aad1a173925a5eec881c467b0e2b9ff3'),
         ('public._complete_job_work_canonical(jsonb)', '0f394c9291ed5c9ff07276799a447069'),
         ('public._delivery_action_authorized_now(uuid)', 'ba723dfcfa8331f208863d603724a2fd'),
         ('public._edit_prepay_credit_replay_impl_20261015(uuid,bigint,text,text,text,uuid,text)', '81181a0756c347952416b5cbbc7e826b'),
-        ('public.process_offline_action(uuid,text)', '9d00137bb13f02f657b6ed1313d648c0'),
+        ('public.process_offline_action(uuid,text)', '91ff690315c39df4391e42c4cec43c79'),
         ('public._complete_job_replay_impl_20261015(uuid,jsonb,uuid,text)', '8fa122da529828dbc678a597682fe863'),
         ('public.complete_job(uuid,jsonb,uuid,text)', '18d47799bcdd8d3eef531567ef104f24'),
         ('public.stage_offline_action(uuid,text,uuid,integer,timestamp with time zone,jsonb,text,timestamp with time zone)', 'bc3d83d42933a664556c9c1250ae0750'),
@@ -56,7 +56,7 @@ BEGIN
      OR EXISTS (SELECT 1 FROM pg_policy pl WHERE pg_get_expr(pl.polqual, pl.polrelid) ~ '_activity_(is_billing|feed_from_billing_record)') THEN
     RAISE EXCEPTION 'RELEASE_APPLY_REVIEW_8_REVERSE_PREFLIGHT: something else now uses the billing activity helpers';
   END IF;
-  IF EXISTS (SELECT 1 FROM pg_proc p WHERE p.prosrc ~ '_job_(visible_to_caller|action_authorized_now)\(|_complete_job_work_canonical\(|_delivery_action_authorized_now\('
+  IF EXISTS (SELECT 1 FROM pg_proc p WHERE p.prosrc ~ '_job_(visible_to_caller|action_authorized_now)\(|_complete_job_work_canonical\(|_delivery_action_authorized_now\(|_complete_job_canonical_since\('
                AND p.proname NOT IN ('_start_job_replay_impl_20261015', '_complete_job_replay_impl_20261015', 'complete_job',
                                      'stage_offline_action', 'process_offline_action', 'get_job_billed_customers')) THEN
     RAISE EXCEPTION 'RELEASE_APPLY_REVIEW_8_REVERSE_PREFLIGHT: something else now uses the job visibility helpers';
@@ -2677,6 +2677,7 @@ DROP FUNCTION public._job_visible_to_caller();
 DROP FUNCTION public._job_action_authorized_now(uuid);
 DROP FUNCTION public._complete_job_work_canonical(jsonb);
 DROP FUNCTION public._delivery_action_authorized_now(uuid);
+DROP FUNCTION public._complete_job_canonical_since();
 
 DROP TRIGGER zz_activity_feed_from_billing_record ON public.write_offs;
 DROP TRIGGER zz_activity_feed_from_billing_record ON public.returns;
@@ -2711,6 +2712,7 @@ BEGIN
      OR to_regprocedure('public._job_action_authorized_now(uuid)') IS NOT NULL
      OR to_regprocedure('public._complete_job_work_canonical(jsonb)') IS NOT NULL
      OR to_regprocedure('public._delivery_action_authorized_now(uuid)') IS NOT NULL
+     OR to_regprocedure('public._complete_job_canonical_since()') IS NOT NULL
      OR NOT has_table_privilege('authenticated', 'public.write_offs', 'INSERT')
      OR NOT EXISTS (SELECT 1 FROM pg_policy
         WHERE polrelid = 'public.activity_feed'::regclass AND polname = 'activity_insert' AND polcmd = 'a'

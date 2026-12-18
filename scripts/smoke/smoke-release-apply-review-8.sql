@@ -94,6 +94,7 @@ DECLARE
   appl2 uuid := gen_random_uuid();
   inv uuid := gen_random_uuid();
   ret uuid := gen_random_uuid();
+  ret0 uuid := gen_random_uuid();
   rep2 uuid := gen_random_uuid();
   v_c5 uuid := gen_random_uuid();
   j_done uuid := gen_random_uuid();
@@ -303,13 +304,16 @@ BEGIN
   -- [H3s] The database writes exactly one entry for each operation, from its committed record, as its actor: a manual
   -- write-off, a single-invoice prepay apply by an admin and by Office, a Prepay Credits check (G1's) and a return
   -- credit; an early-pay discount writes none. A signed-in user cannot insert write-offs directly.
+  -- Round 15 (18 Dec) H4: a return closed at $0 (issue_return_credit's nothing-to-credit path: credited, total 0, no credit
+  -- memo) says so; a return credited with a credit memo says "Credit issued".
   RESET ROLE;
   SET LOCAL session_replication_role = replica;
   INSERT INTO public.invoices (id, invoice_number, customer_id, invoice_type, status, invoice_date, due_date, total_amount_cents, created_by, posted_at)
     VALUES (inv, '[R10]-' || inv, v_c2, 'chemical_sale', 'posted', current_date, current_date + 30, 10000, v_admin, now());
-  INSERT INTO public.orders (id, order_number, customer_id) VALUES (ret, '[R10]-' || ret, v_c2);
+  INSERT INTO public.orders (id, order_number, customer_id) VALUES (ret, '[R10]-' || ret, v_c2), (ret0, '[R10]-' || ret0, v_c2);
   INSERT INTO public.returns (id, return_number, customer_id, order_id, reason, requested_by, status)
-    VALUES (ret, '[R10]-' || ret, v_c2, ret, 'overstock', v_admin, 'received');
+    VALUES (ret, '[R10]-' || ret, v_c2, ret, 'overstock', v_admin, 'received'),
+           (ret0, '[R10]-' || ret0, v_c2, ret0, 'overstock', v_admin, 'received');
   SET LOCAL session_replication_role = origin;
   FOR c IN SELECT * FROM (VALUES ('write_off', v_admin), ('apply', v_admin), ('apply', office_id)) t(op, uid) LOOP
     PERFORM set_config('request.jwt.claim.sub', c.uid::text, true);
@@ -326,14 +330,19 @@ BEGIN
   INSERT INTO public.write_offs (invoice_id, customer_id, amount_cents, reason, approved_by, created_by, kind)
     VALUES (inv, v_c2, 50, '[R10] early pay', v_admin, v_admin, 'early_pay_discount');
   PERFORM set_config('app.return_rpc', 'true', true);
-  UPDATE public.returns SET status = 'credited', credited_by = v_admin, credited_at = now() WHERE id = ret;
+  -- The two writes issue_return_credit makes (20261103120000 credit memo; 20270409110000 nothing to credit).
+  UPDATE public.returns SET status = 'credited', total_credit_cents = 1250, credit_invoice_id = inv, credited_by = v_admin,
+         credited_at = now() WHERE id = ret;
+  UPDATE public.returns SET status = 'credited', total_credit_cents = 0, credited_by = v_admin, credited_at = now(),
+         notes = 'Nothing to credit: none of these units was billed.' WHERE id = ret0;
   PERFORM set_config('app.return_rpc', '', true);
   FOR c IN SELECT * FROM (VALUES
       ('apply_write_off', 'invoice', inv, v_admin, 1, 'Write-off of $1.00 applied to invoice [R10]-' || inv || '. Reason: [R10] smoke reason'),
       ('prepay_applied', 'customer', v_c2, v_admin, 1, 'Applied $1.00 prepay to 1 invoice(s) for [R8] Invented prepay farm ' || v_c2),
       ('prepay_applied', 'customer', v_c2, office_id, 1, 'Applied $1.00 prepay to 1 invoice(s) for [R8] Invented prepay farm ' || v_c2),
       ('prepay_check_created', 'customer', v_c2, v_admin, 1, 'Prepay check #R8-301 ($420.00) split into 1 bucket(s)'),
-      ('return_credited', 'return', ret, v_admin, 1, 'Credit issued for return [R10]-' || ret)
+      ('return_credited', 'return', ret, v_admin, 1, 'Credit issued for return [R10]-' || ret),
+      ('return_credited', 'return', ret0, v_admin, 1, 'Return [R10]-' || ret0 || ' closed at $0: no credit issued')
     ) t(ev, ent, ent_id, uid, n, descr) LOOP
     IF (SELECT count(*) FROM public.activity_feed f WHERE f.event_type = c.ev AND f.related_entity_type = c.ent
           AND f.related_entity_id = c.ent_id AND f.performed_by = c.uid AND f.description = c.descr) <> c.n

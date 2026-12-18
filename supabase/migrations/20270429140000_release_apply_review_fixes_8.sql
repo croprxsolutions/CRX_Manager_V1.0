@@ -98,6 +98,17 @@
 --       again after its caller's locks; Start and Complete hold an applicator's profile row as they hold staff's.
 --       Left as they are on live, for a later release: scheduling a job from a booking and sending a quote (their
 --       bodies are the ones 20270427160600 requires unchanged at commit).
+--   Round 15, 18 Dec (release review):
+--     H3 (upgrade path): staging before this release stored only its normalized copy of the work, and complete_job
+--       before it fingerprinted the work as sent, so a receipt staged then whose same work was completed online then
+--       matched neither fingerprint and went to Office review although the record exists. Offline processing also
+--       takes that pair on key, actor, job and a successful result, only when the receipt was staged before the apply
+--       (_complete_job_canonical_since, this file's apply time) and the completion was saved after the receipt and
+--       before the apply. Ends by itself when those completions expire (24 h).
+--     H4 (feed text): a return closed at $0 (credited, total 0, no credit memo) reads "Return X closed at $0: no credit
+--       issued"; only a return with a credit total reads "Credit issued for return X".
+--     Accepted for after v0.5.0 (LOW, needs split-second timing): H1 lock-before-access timing, H2 crew rows not held;
+--       docs/manual/known-issues.d/2026-12-18-job-lock-timing-and-crew-hold.md.
 -- Not fixed here: M1 (invoice void vs payment lock order) is a known, documented issue.
 -- Apply after 20270429130000 in one transaction.
 -- Rollback: scripts/smoke/release-apply-review-fixes-8-reverse.sql.
@@ -121,6 +132,7 @@ BEGIN
      OR to_regprocedure('public._job_visible_to_caller()') IS NOT NULL
      OR to_regprocedure('public._job_action_authorized_now(uuid)') IS NOT NULL
      OR to_regprocedure('public._complete_job_work_canonical(jsonb)') IS NOT NULL
+     OR to_regprocedure('public._complete_job_canonical_since()') IS NOT NULL
      OR to_regprocedure('public._delivery_action_authorized_now(uuid)') IS NOT NULL THEN
     RAISE EXCEPTION 'RELEASE_APPLY_REVIEW_8_PREFLIGHT: already applied';
   END IF;
@@ -499,7 +511,11 @@ BEGIN
       INTO v_event, v_description, v_entity_type, v_entity_id, v_customer, v_actor
       FROM public.invoices i WHERE i.id = NEW.invoice_id;
   ELSIF TG_TABLE_NAME = 'returns' THEN
-    SELECT 'return_credited', format('Credit issued for return %s', NEW.return_number), 'return', NEW.id, NULL::uuid,
+    -- v0.5.0 apply review 15 (H4), 18 Dec: issue_return_credit's nothing-to-credit path closes a return as credited at $0
+    -- with no credit memo (20270409110000), so only a return with a credit total reads "Credit issued".
+    SELECT 'return_credited', CASE WHEN NEW.total_credit_cents > 0 THEN format('Credit issued for return %s', NEW.return_number)
+                                   ELSE format('Return %s closed at $0: no credit issued', NEW.return_number) END,
+           'return', NEW.id, NULL::uuid,
            COALESCE(NEW.credited_by, auth.uid())
       INTO v_event, v_description, v_entity_type, v_entity_id, v_customer, v_actor;
   ELSIF TG_TABLE_NAME = 'financial_audit_log' THEN
@@ -713,6 +729,24 @@ BEGIN
 END;
 $function$;
 REVOKE ALL ON FUNCTION public._complete_job_work_canonical(jsonb) FROM PUBLIC, anon, authenticated, service_role;
+
+-- v0.5.0 apply review 15 (H3), 18 Dec: the time this file was applied (its transaction's start). Before it, offline
+-- staging stored only its normalized copy of the work (decimal strings as numbers, times re-written, field_acres
+-- sorted) and complete_job fingerprinted the work as sent, so a receipt staged then cannot recompute the fingerprint of
+-- a completion saved then. Offline processing uses this time to recognise exactly that pair (below). The body is the
+-- literal timestamp, so its md5 differs per database: the postflight checks its value instead.
+-- idempotency-body-check: exempt -- constant read, not a callable RPC.
+DO $cutover$
+BEGIN
+  EXECUTE format($sql$CREATE FUNCTION public._complete_job_canonical_since()
+ RETURNS timestamp with time zone
+ LANGUAGE sql
+ IMMUTABLE
+ SET search_path TO 'public', 'pg_temp'
+AS $function$SELECT %L::timestamptz$function$$sql$, now());
+END;
+$cutover$;
+REVOKE ALL ON FUNCTION public._complete_job_canonical_since() FROM PUBLIC, anon, authenticated, service_role;
 
 -- Job ids: Start. Body from 20270429110000; only the missing-job refusal and the common refusal on stock path and status
 -- for callers who cannot read jobs are new.
@@ -2254,12 +2288,22 @@ BEGIN
        AND k.request_actor_id = v_actor
        -- v0.5.0 apply review 13 (H2): complete_job's canonical form of the stored work (the same for the work as sent
        -- and as staging stored it), or a receipt saved before that form for this stored work.
-       AND k.request_fingerprint IN (
+       AND (k.request_fingerprint IN (
              public._replay_fingerprint_20261015(jsonb_build_object('actor_id', v_actor, 'job_id', v_receipt.entity_id,
                'applied_info', public._complete_job_work_canonical(v_receipt.request_payload))),
              public._replay_fingerprint_20261015(jsonb_build_object('actor_id', v_actor, 'job_id', v_receipt.entity_id,
                'applied_info', CASE WHEN jsonb_typeof(v_receipt.request_payload) = 'object'
                                     THEN v_receipt.request_payload - 'expected_job_updated_at' ELSE v_receipt.request_payload END)))
+             -- v0.5.0 apply review 15 (H3), 18 Dec: a receipt staged before this release and a completion saved before
+             -- it. Staging kept only its normalized copy and complete_job hashed the work as sent, so neither form can be
+             -- recomputed here; the pair matches on key, actor, job and a successful result. The key is the phone's own
+             -- for one action (unique per receipt). Only a completion saved after the receipt was staged: staging
+             -- compared the exact sent work with any completion saved before it, and that one did not match. Both rows
+             -- predate the apply, so this ends when those completions expire (24 h) and never takes work saved under
+             -- the key after the release.
+             OR (v_receipt.received_at < public._complete_job_canonical_since()
+                 AND k.created_at >= v_receipt.received_at
+                 AND k.created_at < public._complete_job_canonical_since()))
        AND k.expires_at >= now()
        AND jsonb_typeof(k.result) = 'object'
        AND k.result->'success' = 'true'::jsonb
@@ -3208,13 +3252,13 @@ BEGIN
       ('public._start_job_replay_impl_20261015(uuid,uuid,text)', '833269ab641feef91bb5be60a91b6351', true, '{postgres=X/postgres}'),
       ('public._activity_row_hidden_from_caller(text,text)', 'de72a6298da182991934d9ecbd76c385', false, '{postgres=X/postgres,authenticated=X/postgres,service_role=X/postgres}'),
       ('public._activity_is_billing(text,text)', '4c7b750c10d9ff67a4576986af48578d', false, '{postgres=X/postgres,authenticated=X/postgres,service_role=X/postgres}'),
-      ('public._activity_feed_from_billing_record()', '18e93446d3814c071f3dafc6b47b27ae', true, '{postgres=X/postgres}'),
+      ('public._activity_feed_from_billing_record()', '66c0bca1a0174aba5fa0b5eb2a620bc0', true, '{postgres=X/postgres}'),
       ('public._job_visible_to_caller()', '1ecd2b4b7da59c96bb0773b918bb013f', false, '{postgres=X/postgres}'),
       ('public._job_action_authorized_now(uuid)', 'aad1a173925a5eec881c467b0e2b9ff3', true, '{postgres=X/postgres}'),
       ('public._complete_job_work_canonical(jsonb)', '0f394c9291ed5c9ff07276799a447069', false, '{postgres=X/postgres}'),
       ('public._delivery_action_authorized_now(uuid)', 'ba723dfcfa8331f208863d603724a2fd', true, '{postgres=X/postgres}'),
       ('public._edit_prepay_credit_replay_impl_20261015(uuid,bigint,text,text,text,uuid,text)', '81181a0756c347952416b5cbbc7e826b', true, '{postgres=X/postgres}'),
-      ('public.process_offline_action(uuid,text)', '9d00137bb13f02f657b6ed1313d648c0', true, '{postgres=X/postgres,authenticated=X/postgres,service_role=X/postgres}'),
+      ('public.process_offline_action(uuid,text)', '91ff690315c39df4391e42c4cec43c79', true, '{postgres=X/postgres,authenticated=X/postgres,service_role=X/postgres}'),
       ('public._complete_job_replay_impl_20261015(uuid,jsonb,uuid,text)', '8fa122da529828dbc678a597682fe863', true, '{postgres=X/postgres}'),
       ('public.complete_job(uuid,jsonb,uuid,text)', '18d47799bcdd8d3eef531567ef104f24', true, '{postgres=X/postgres,authenticated=X/postgres,service_role=X/postgres}'),
       ('public.stage_offline_action(uuid,text,uuid,integer,timestamp with time zone,jsonb,text,timestamp with time zone)', 'bc3d83d42933a664556c9c1250ae0750', true, '{postgres=X/postgres,authenticated=X/postgres,service_role=X/postgres}'),
@@ -3232,6 +3276,13 @@ BEGIN
       OR p.proacl::text IS DISTINCT FROM e.acl;
   IF v_bad IS NOT NULL THEN
     RAISE EXCEPTION 'RELEASE_APPLY_REVIEW_8_POSTFLIGHT: body, owner, search_path or grants wrong for: %', v_bad;
+  END IF;
+  -- v0.5.0 apply review 15 (H3): the apply time, as this transaction started; invoker, no API grant.
+  IF NOT EXISTS (SELECT 1 FROM pg_proc p WHERE p.oid = to_regprocedure('public._complete_job_canonical_since()')
+                    AND pg_get_userbyid(p.proowner) = 'postgres' AND NOT p.prosecdef AND p.provolatile = 'i'
+                    AND p.proconfig = ARRAY['search_path=public, pg_temp'] AND p.proacl::text = '{postgres=X/postgres}')
+     OR public._complete_job_canonical_since() IS DISTINCT FROM now() THEN
+    RAISE EXCEPTION 'RELEASE_APPLY_REVIEW_8_POSTFLIGHT: _complete_job_canonical_since is not the apply time';
   END IF;
   IF NOT EXISTS (SELECT 1 FROM pg_policy
         WHERE polrelid = 'public.activity_feed'::regclass AND polname = 'activity_insert' AND polcmd = 'a'

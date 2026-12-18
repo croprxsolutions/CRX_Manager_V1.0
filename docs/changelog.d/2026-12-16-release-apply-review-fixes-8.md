@@ -16,3 +16,5 @@
 - Offline delivery sync gives drivers, applicators and other non-admins the same "not authorized" answer for a missing delivery as for one that is not theirs, and a driver who was taken off a delivery no longer learns whether it changed.
 - Voiding a payment, deleting a prepay credit, correcting a product label and saving a Brand vs Generic choice are refused, or finish first, when the admin loses access while the save is waiting for another one.
 - The billed customers of a job: someone who cannot open jobs gets the same "not authorized" answer for a job that does not exist.
+- An offline job completion staged before this update, whose same work was then completed online before it under the same request, syncs as done instead of going to Office review.
+- A return closed at $0 with nothing to credit now shows "Return ... closed at $0: no credit issued" in the activity feed instead of "Credit issued".

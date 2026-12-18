@@ -9112,13 +9112,13 @@ describe('QuoteBuilder load failures', () => {
       fireEvent.click(await screen.findByRole('button', { name: `Actions for section ${name}` }));
       return screen.getByRole('menu');
     };
-    const setUpPasses = (opts: { status?: 'draft' | 'revised'; createdBy?: string; sections?: Array<Record<string, unknown>>;
+    const setUpPasses = (opts: { tier?: number; status?: 'draft' | 'revised'; createdBy?: string; sections?: Array<Record<string, unknown>>;
       items?: Array<Record<string, unknown>>; jobs?: Array<Record<string, unknown>>; role?: string;
       products?: Array<Record<string, unknown>>; save?: () => Promise<unknown>;
       holds?: Array<Record<string, unknown>>; settlement?: Record<string, unknown> } = {}) => {
       authState.role = opts.role ?? 'admin';
       const fixture = makeQuoteFixture(opts.status === 'revised' ? 'sent' : 'draft', 7);
-      const quote = { ...fixture.quote, status: opts.status ?? 'draft', created_by: opts.createdBy ?? 'user-1' };
+      const quote = { ...fixture.quote, tier: opts.tier ?? 1, status: opts.status ?? 'draft', created_by: opts.createdBy ?? 'user-1' };
       const section = { ...fixture.section, confidence: 'firm', confidence_set_at_switch_on: true, sort_order: 1,
         section_name: 'Pre-emerge corn', section_notes: 'Before planting', timing: 'pre_plant', needed_by_date: '2027-04-01' };
       const sections = opts.sections ?? [section];
@@ -9134,6 +9134,17 @@ describe('QuoteBuilder load failures', () => {
       renderQuoteBuilder(quote.id);
       return { fixture, quote, section };
     };
+
+    it('keeps the selling price but hides the Tier 2 fallback in the Customer view picker', async () => {
+      setUpPasses({ tier: 2 });
+      fireEvent.click(await screen.findByRole('button', { name: 'More actions' }));
+      fireEvent.click(await screen.findByRole('menuitem', { name: /Customer view/ }));
+      fireEvent.click(await screen.findByRole('button', { name: 'Add product' }));
+      fireEvent.click(await screen.findByRole('button', { name: 'Select product' }));
+      const picker = await screen.findByRole('dialog');
+      expect(await within(picker).findByText('$10.00')).toBeVisible();
+      expect(picker).not.toHaveTextContent(/Tier 2|T1 fallback/);
+    });
 
     it('offers the nine pass names while keeping free typing', async () => {
       setUpPasses();

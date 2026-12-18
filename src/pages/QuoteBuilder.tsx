@@ -7640,7 +7640,16 @@ function QuoteBuilder() {
           // product's own rate + units (NOT the broken tierN_price_per_acre
           // columns) — matches what the line will show once added.
           const perAcre = catalogPricePerAcre(p, tier, unitConversions);
-          return <><p className="font-mono text-sm text-nav-dark">{fmt(getTierPrice(p, tier))}</p><p className="text-xs text-secondary">{tier === 2 ? (p.tier2_price == null ? 'Tier 2 · T1 fallback' : 'Tier 2 price') : `T${tier} price`}</p>{perAcre != null && <p className="text-xs font-mono text-crx-green" title={`Approx. $/acre at tier ${tier}, applied at this product's standard rate`}>{fmt(perAcre)}/ac</p>}</>;
+          const priceLabel = tier === 2 ? (p.tier2_price == null ? 'Tier 2 · T1 fallback' : 'Tier 2 price') : `T${tier} price`;
+          return (
+            <>
+              <p className="font-mono text-sm text-nav-dark">{fmt(getTierPrice(p, tier))}</p>
+              <p className="text-xs text-secondary">{customerView ? 'Selling price' : priceLabel}</p>
+              {perAcre != null && (
+                <p className="text-xs font-mono text-crx-green" title="Approx. $/acre at this product's standard rate">{fmt(perAcre)}/ac</p>
+              )}
+            </>
+          );
         }}
       />
 

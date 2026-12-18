@@ -108,7 +108,7 @@ export default function Quotes() {
   // Held here (not inside the table) so the result count matches the rows shown.
   const search = list.q;
   // Held here too, so the phone Sort chip and the table headers share one sort.
-  const sort = parseListSort(list.sort, SORTABLE_KEYS);
+  const sort = parseListSort(list.sort.replace(/^status:/, 'displayStatus:'), SORTABLE_KEYS);
   const setSort = (next: { key: string | null; dir: SortDir }) => setList({ sort: listSortParam(next) });
   const isPhone = useIsPhone();
   // Right-edge fade while the phone chip row has more to scroll sideways.

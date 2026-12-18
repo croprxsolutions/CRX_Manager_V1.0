@@ -946,6 +946,8 @@ function QuoteBuilder() {
   // Only a new quote allocates a number; an existing quote's number arrives with its row.
   const [quoteNumberLoading, setQuoteNumberLoading] = useState(!id);
   const [status, setStatus] = useState<QuoteStatus>('draft');
+  // The balance describes the last save, even while a section is removed in the editor.
+  const [sentStatus, setSentStatus] = useState('presented');
   // Header and PDF: a picked date, else what an issued quote's last send stored, else what the next send will
   // store. A revision in progress (Revise quote, no reload) prints what its next send stores.
   const shownExpiry = chosenExpiryDate
@@ -2041,6 +2043,7 @@ function QuoteBuilder() {
     );
     setSavedLineIdByKey(new Map(savedLineIdsRef.current));
     setLoadedSections(localSections);
+    setSentStatus(quoteDisplayStatus('sent', localSections));
 
     // U13 (#111): which sections already have a job scheduled from them, so the
     // badge renders and the "Schedule Job" button hides on load (not just after
@@ -3656,6 +3659,7 @@ function QuoteBuilder() {
       const sectionIds = result.section_ids && typeof result.section_ids === 'object' && !Array.isArray(result.section_ids)
         ? result.section_ids
         : null;
+      setSentStatus(quoteDisplayStatus('sent', sections));
       // The saved level is now the baseline: a changed or reviewed level cleared its switch-on tag.
       const saved = (sec: LocalSection): LocalSection => ({
         ...sec,
@@ -5857,8 +5861,6 @@ function QuoteBuilder() {
     : primary === 'createOrder' && showCreateOrder
       ? createOrderMenu('primary')
       : null;
-  const savedLevels = sections.map((s) => ({ confidence: s.confidence_loaded }));
-  const sentStatus = quoteDisplayStatus('sent', savedLevels);
   const displayStatus = currentStatus === 'sent' ? sentStatus : currentStatus;
   const balanceLabel = sentStatus === 'booked' ? 'Booked' : 'Quoted';
   const statusBadge = isEditing && (
@@ -8033,7 +8035,7 @@ function QuoteBuilder() {
               name: target.section_name,
               lineCount: passLineCount(target.items),
               sent: !!target.id && (currentStatus === 'sent' || currentStatus === 'revised'),
-              booked: sentStatus === 'booked',
+              booked: target.confidence_loaded === 'firm',
               // Held now: the same per-product match the section's "Held for this booking" line uses.
               held: target.confidence_loaded === 'firm'
                 && target.items.some((item) => !!item.product_id && activePlannedHolds.some((hold) => hold.product_id === item.product_id)),

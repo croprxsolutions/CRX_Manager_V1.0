@@ -69,6 +69,13 @@ beforeEach(() => { H.tables = {}; H.role = 'admin'; });
 afterEach(cleanup);
 
 describe('Quotes list', () => {
+  it('keeps old status sort links working with the displayed levels', async () => {
+    H.tables.quotes = [quote(1, 'sent', { quote_sections: [] }), quote(2, 'sent')];
+    at('/quotes?sort=status:asc');
+    await screen.findByText('Q-TEST-1');
+    expect(screen.getAllByText(/^Q-TEST-/).map((el) => el.textContent)).toEqual(['Q-TEST-2', 'Q-TEST-1']);
+  });
+
   it('filters sent quotes by level and reveals cancelled quotes without losing the others', async () => {
     H.tables.quotes = [
       quote(1, 'sent', { quote_sections: [{ confidence: null }] }),

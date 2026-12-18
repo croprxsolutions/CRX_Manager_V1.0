@@ -9514,7 +9514,7 @@ describe('QuoteBuilder load failures', () => {
       // A Maybe section holds no stock, so it does not mention any.
       fireEvent.click(within(await sectionMenu('Burndown')).getByRole('menuitem', { name: 'Remove section…' }));
       dialog = await screen.findByRole('alertdialog', { name: 'Remove this section?' });
-      expect(within(dialog).getByText(/This quote is booked\./)).toBeInTheDocument();
+      expect(within(dialog).getByText(/Saving changes the presented quote\./)).toBeInTheDocument();
       expect(within(dialog).queryByText(/stock/)).not.toBeInTheDocument();
       fireEvent.click(within(dialog).getByRole('button', { name: 'Keep section' }));
       await waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument());
@@ -9575,7 +9575,9 @@ describe('QuoteBuilder load failures', () => {
 
     it('keeps Remove section allowed when another section still covers what was drawn', async () => {
       // 2 gal drawn; the other section's 2 gal covers it.
-      setUpPasses({ status: 'revised', ...drawnSections(), settlement: drawnSettlement(2) });
+      const mixed = drawnSections();
+      mixed.sections[0].confidence = 'firm';
+      setUpPasses({ status: 'revised', ...mixed, settlement: drawnSettlement(2) });
       // The balance has loaded (the summary strip shows it), so the rule has run.
       await screen.findAllByText('Left to draw');
       const menu = await sectionMenu('Pre-emerge corn');
@@ -9584,6 +9586,8 @@ describe('QuoteBuilder load failures', () => {
       const dialog = await screen.findByRole('alertdialog', { name: 'Remove this section?' });
       fireEvent.click(within(dialog).getByRole('button', { name: 'Remove section' }));
       await waitFor(() => expect(screen.getAllByRole<HTMLInputElement>('combobox', { name: 'Section name' }).map((i) => i.value)).toEqual(['Burndown']));
+      // Until Save, the balance still represents the saved Firm section.
+      expect(screen.getByText('Booked')).toBeInTheDocument();
     });
 
     it('does not block while the booking balance is unknown; Save stays the backstop', async () => {

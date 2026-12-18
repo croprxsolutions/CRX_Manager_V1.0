@@ -22,3 +22,5 @@
 - An offline job completion saved on a phone before this release without acres sprayed goes to Office review instead of completing with planned acres.
 - Completing a job refuses a start or end time that is not a real date and time, online and offline, so the application record always has a real date.
 - Quote lines, jobs and job fields refuse planned acres below 0 or not a real number.
+- Every offline job completion saved on a phone before this release and not yet processed goes to Office review at the update, so its acres, times and gallons are checked before the job is completed.
+- Completing a job refuses planned acres that are below 0 or not a real number (from the job, its fields or the master field), and master fields and application records refuse such acres too.

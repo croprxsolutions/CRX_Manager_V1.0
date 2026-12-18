@@ -115,6 +115,14 @@ DECLARE
   j_r5 uuid := gen_random_uuid();
   j_t1 uuid := gen_random_uuid();
   j_t2 uuid := gen_random_uuid();
+  j_p1 uuid := gen_random_uuid();
+  j_p2 uuid := gen_random_uuid();
+  j_u1 uuid := gen_random_uuid();
+  j_u2 uuid := gen_random_uuid();
+  j_u3 uuid := gen_random_uuid();
+  f9 uuid := gen_random_uuid();
+  f10 uuid := gen_random_uuid();
+  f11 uuid := gen_random_uuid();
   f7 uuid := gen_random_uuid();
   f8 uuid := gen_random_uuid();
   v_bad jsonb;
@@ -148,15 +156,17 @@ BEGIN
     FROM (VALUES (j_batch, 'batch'), (j_ok_admin, 'at_completion'), (j_ok_office, 'at_completion'), (j_done, 'at_completion'),
                  (j_lost, 'at_completion'), (j_live, 'at_completion'), (j_n1, 'at_completion'), (j_n2, 'at_completion'), (j_n3, 'at_completion'),
                  (j_r1, 'at_completion'), (j_r2, 'at_completion'), (j_r3, 'at_completion'), (j_r4, 'at_completion'), (j_r5, 'at_completion'),
-                 (j_t1, 'at_completion'), (j_t2, 'at_completion')) j(id, path);
+                 (j_t1, 'at_completion'), (j_t2, 'at_completion'),
+                 (j_p1, 'at_completion'), (j_p2, 'at_completion'), (j_u1, 'at_completion'), (j_u2, 'at_completion'), (j_u3, 'at_completion')) j(id, path);
   UPDATE public.jobs SET status = 'completed' WHERE id = j_done;
   INSERT INTO public.orders (id, order_number, customer_id, status) VALUES (d_ok, '[R13b]-' || d_ok, customer, 'confirmed');
   INSERT INTO public.deliveries (id, delivery_number, order_id, customer_id, assigned_driver, scheduled_date, status, created_by)
     SELECT d.id, '[R13b]-' || d.id, d_ok, customer, drv1, current_date, 'in_progress', v_admin FROM unnest(ARRAY[d_ok, d_live]) d(id);
   INSERT INTO public.fields (id, customer_id, field_name, crop_type, total_acres)
-    SELECT f.id, customer, '[R13] field ' || f.id, 'soybeans', 20 FROM unnest(ARRAY[f1, f2, f3, f4, f5, f6, f7, f8]) f(id);
+    SELECT f.id, customer, '[R13] field ' || f.id, 'soybeans', 20 FROM unnest(ARRAY[f1, f2, f3, f4, f5, f6, f7, f8, f9, f10, f11]) f(id);
   INSERT INTO public.job_fields (job_id, field_id, acres_to_treat, sort_order)
-    VALUES (j_lost, f1, 5, 1), (j_lost, f2, 5, 2), (j_live, f3, 5, 1), (j_n1, f4, 5, 1), (j_n2, f5, 5, 1), (j_n3, f6, 5, 1), (j_r1, f7, 5, 1), (j_r1, f8, 5, 2);
+    VALUES (j_lost, f1, 5, 1), (j_lost, f2, 5, 2), (j_live, f3, 5, 1), (j_n1, f4, 5, 1), (j_n2, f5, 5, 1), (j_n3, f6, 5, 1), (j_r1, f7, 5, 1), (j_r1, f8, 5, 2),
+      (j_u1, f9, 5, 1), (j_u2, f10, 5, 1), (j_u3, f11, 5, 1);
   SET LOCAL session_replication_role = origin;
 
   PERFORM set_config('request.jwt.claim.sub', v_admin::text, true);
@@ -1081,6 +1091,108 @@ BEGIN
   END LOOP;
   SET LOCAL session_replication_role = origin;
   -- [/R18A]
+  -- [R19P] Round 19 H2: a pending receipt whose stored work the writer refuses (here a negative volume) never takes a
+  -- saved result for that work; processing sends it to Office review (PAYLOAD_INVALID).
+  RESET ROLE;
+  PERFORM set_config('request.jwt.claim.sub', v_admin::text, true);
+  PERFORM set_config('request.jwt.claims', jsonb_build_object('sub', v_admin, 'role', 'authenticated')::text, true);
+  SET LOCAL ROLE authenticated;
+  PERFORM public.start_job(j_p1, v_admin, gen_random_uuid()::text);
+  RESET ROLE;
+  PERFORM set_config('request.jwt.claim.sub', appl::text, true);
+  PERFORM set_config('request.jwt.claims', jsonb_build_object('sub', appl, 'role', 'authenticated')::text, true);
+  v_key := gen_random_uuid()::text;
+  v_set := gen_random_uuid();
+  v_text := (SELECT updated_at::text FROM public.jobs WHERE id = j_p1);
+  SET LOCAL ROLE authenticated;
+  v_detail2 := public.stage_offline_action(v_set, 'complete_job', j_p1, 1, now(), '{"notes": "[R19] cached"}'::jsonb, v_key,
+    v_text::timestamptz);
+  RESET ROLE;
+  IF v_detail2->>'status' IS DISTINCT FROM 'received' THEN
+    RAISE EXCEPTION 'SMOKE_FAIL: the applicator could not stage Complete (R19P): %', v_detail2;
+  END IF;
+  v_detail := '{"actual_gallons_applied": -5}'::jsonb;
+  UPDATE public.offline_action_receipts SET request_payload = v_detail WHERE client_action_id = v_set;
+  SET LOCAL session_replication_role = replica;
+  INSERT INTO public.idempotency_keys (idempotency_key, operation, result, expires_at, request_fingerprint, request_actor_id)
+    VALUES (v_key, 'complete_job', jsonb_build_object('success', true, 'job_id', j_p1, 'record_number', 'AR-R19-cached'),
+            now() + interval '1 hour',
+            public._replay_fingerprint_20261015(jsonb_build_object('actor_id', appl, 'job_id', j_p1,
+              'applied_info', public._complete_job_work_canonical(v_detail))),
+            appl);
+  SET LOCAL session_replication_role = origin;
+  SET LOCAL ROLE authenticated;
+  v_result := public.process_offline_action(v_set, v_key);
+  RESET ROLE;
+  IF v_result->>'status' IS DISTINCT FROM 'needs_review' OR v_result->>'failure_code' IS DISTINCT FROM 'PAYLOAD_INVALID' THEN
+    RAISE EXCEPTION 'SMOKE_FAIL: stored work the writer refuses took a saved result (R19P): %', v_result;
+  END IF;
+  -- [/R19P]
+  -- [R19A] Round 19 H3: master field and legal record acres are blank or finite and 0 or more; Complete refuses a job whose
+  -- planned acres (job field, else master field) are not, even on rows saved before the checks.
+  RESET ROLE;
+  PERFORM set_config('request.jwt.claim.sub', v_admin::text, true);
+  PERFORM set_config('request.jwt.claims', jsonb_build_object('sub', v_admin, 'role', 'authenticated')::text, true);
+  SET LOCAL ROLE authenticated;
+  PERFORM public.start_job(x, v_admin, gen_random_uuid()::text) FROM unnest(ARRAY[j_u1, j_u2, j_u3, j_p2]) x;
+  RESET ROLE;
+  PERFORM set_config('request.jwt.claim.sub', appl::text, true);
+  PERFORM set_config('request.jwt.claims', jsonb_build_object('sub', appl, 'role', 'authenticated')::text, true);
+  SET LOCAL ROLE authenticated;
+  v_result := public.complete_job(j_u3, '{"notes": "[R19] planned acres"}'::jsonb, appl, gen_random_uuid()::text);
+  RESET ROLE;
+  IF v_result->'success' IS DISTINCT FROM 'true'::jsonb THEN
+    RAISE EXCEPTION 'SMOKE_FAIL: a job planned at 5 acres did not complete (R19A): %', v_result;
+  END IF;
+  SET LOCAL session_replication_role = replica;
+  FOR c IN SELECT * FROM (VALUES (-1::numeric, false), ('NaN', false), ('Infinity', false), (0, true), (7.5, true)) t(acres, ok) LOOP
+    FOR v_text IN SELECT * FROM unnest(ARRAY['fields', 'application_record_fields', 'application_records.total_acres',
+                                             'application_records.planned_acres']) LOOP
+      v_ev := 'saved';
+      BEGIN
+        IF v_text = 'fields' THEN
+          UPDATE public.fields SET total_acres = c.acres WHERE id = f11;
+        ELSIF v_text = 'application_record_fields' THEN
+          UPDATE public.application_record_fields SET acres = c.acres
+           WHERE application_record_id = (v_result->>'application_record_id')::uuid;
+        ELSIF v_text = 'application_records.total_acres' THEN
+          UPDATE public.application_records SET total_acres = c.acres WHERE id = (v_result->>'application_record_id')::uuid;
+        ELSE
+          UPDATE public.application_records SET planned_acres = c.acres WHERE id = (v_result->>'application_record_id')::uuid;
+        END IF;
+      EXCEPTION WHEN check_violation OR numeric_value_out_of_range THEN v_ev := SQLSTATE;
+      END;
+      IF (v_ev = 'saved') IS DISTINCT FROM c.ok THEN
+        RAISE EXCEPTION 'SMOKE_FAIL: % acres % gave % (R19A)', v_text, c.acres, v_ev;
+      END IF;
+    END LOOP;
+  END LOOP;
+  SET LOCAL session_replication_role = origin;
+  -- Rows saved before the checks: a job field at NaN, a blank job field whose master field is at NaN (its column is
+  -- numeric(10,2), so it cannot hold Infinity), and a job total of -3.
+  SET CONSTRAINTS ALL IMMEDIATE;  -- fires pending deferred checks, so the tables can be altered
+  ALTER TABLE public.job_fields DROP CONSTRAINT IF EXISTS job_fields_acres_to_treat_finite_nonneg_chk;
+  ALTER TABLE public.fields DROP CONSTRAINT IF EXISTS fields_total_acres_finite_nonneg_chk;
+  UPDATE public.job_fields SET acres_to_treat = 'NaN' WHERE job_id = j_u1;
+  UPDATE public.job_fields SET acres_to_treat = NULL WHERE job_id = j_u2;
+  UPDATE public.fields SET total_acres = 'NaN' WHERE id = f10;
+  ALTER TABLE public.jobs DROP CONSTRAINT IF EXISTS jobs_total_acres_finite_nonneg_chk;
+  UPDATE public.jobs SET total_acres = -3 WHERE id = j_p2;
+  SET CONSTRAINTS ALL DEFERRED;  -- back to commit-time checks (the only immediate deferrable one is a return_items key)
+  FOR c IN SELECT * FROM (VALUES ('job field NaN', j_u1), ('master field NaN', j_u2), ('job total -3', j_p2)) t(label, job) LOOP
+    v_ev := 'none';
+    v_detail2 := NULL;
+    SET LOCAL ROLE authenticated;
+    BEGIN
+      v_detail2 := public.complete_job(c.job, '{"notes": "[R19] planned acres"}'::jsonb, appl, gen_random_uuid()::text);
+    EXCEPTION WHEN OTHERS THEN v_ev := SQLERRM;
+    END;
+    RESET ROLE;
+    IF v_detail2 IS NOT NULL OR v_ev NOT LIKE 'FIELD_ACRES_INVALID: this job''s planned acres%' THEN
+      RAISE EXCEPTION 'SMOKE_FAIL: % was filed (R19A): % / %', c.label, v_ev, v_detail2;
+    END IF;
+  END LOOP;
+  -- [/R19A]
   -- [G3] Admin and Office still start at-completion jobs.
   FOR c IN SELECT * FROM (VALUES (v_admin, j_ok_admin), (office_id, j_ok_office)) t(uid, job) LOOP
     PERFORM set_config('request.jwt.claim.sub', c.uid::text, true);

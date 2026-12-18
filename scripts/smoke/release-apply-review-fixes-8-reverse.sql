@@ -7,7 +7,7 @@
 -- the activity-feed helper body from 20270429130000 and the activity_insert policy
 -- from 20270427170000, drops the four billing feed triggers, _activity_feed_from_billing_record, _activity_is_billing, _job_visible_to_caller,
 -- _job_action_authorized_now, _complete_job_work_canonical, _complete_job_work_check and _delivery_action_authorized_now,
--- drops the three planned acreage checks (round 18; completion receipts sent to Office review stay there),
+-- drops the seven acreage checks (rounds 18 and 19; completion receipts sent to Office review stay there),
 -- and gives authenticated back INSERT on write_offs (admins only, by the 20260727145843 policy). The screens' own
 -- logActivity calls for the four billing events work again.
 -- It also removes the migration's ledger row, so the next deploy applies 20270429140000 again instead of skipping it.
@@ -38,8 +38,8 @@ BEGIN
         ('public._complete_job_work_check(jsonb)', 'f9e738c22176b30f1ec10b041a68768b'),
         ('public._delivery_action_authorized_now(uuid)', 'ba723dfcfa8331f208863d603724a2fd'),
         ('public._edit_prepay_credit_replay_impl_20261015(uuid,bigint,text,text,text,uuid,text)', '81181a0756c347952416b5cbbc7e826b'),
-        ('public.process_offline_action(uuid,text)', '9d00137bb13f02f657b6ed1313d648c0'),
-        ('public._complete_job_replay_impl_20261015(uuid,jsonb,uuid,text)', '8fa122da529828dbc678a597682fe863'),
+        ('public.process_offline_action(uuid,text)', 'ee28f00ab8b1eb5c6a25a041be19b7bd'),
+        ('public._complete_job_replay_impl_20261015(uuid,jsonb,uuid,text)', '4962f478a0cb71a522c603f4deb016b2'),
         ('public.complete_job(uuid,jsonb,uuid,text)', '3dee6dec122e07ff0b789abf6f02ac85'),
         ('public.stage_offline_action(uuid,text,uuid,integer,timestamp with time zone,jsonb,text,timestamp with time zone)', '948e6fda6b9e1d1af3cbf9ec6fe18c31'),
         ('public._cmp_choice(text,jsonb,text)', 'd791e395870b5a6075a8b18dbfdc23cb'),
@@ -2684,6 +2684,11 @@ DROP FUNCTION public._complete_job_work_check(jsonb);
 ALTER TABLE public.quote_items DROP CONSTRAINT quote_items_acres_finite_nonneg_chk;
 ALTER TABLE public.job_fields DROP CONSTRAINT job_fields_acres_to_treat_finite_nonneg_chk;
 ALTER TABLE public.jobs DROP CONSTRAINT jobs_total_acres_finite_nonneg_chk;
+-- Round 19 H3: the master field and legal record acreage checks.
+ALTER TABLE public.fields DROP CONSTRAINT fields_total_acres_finite_nonneg_chk;
+ALTER TABLE public.application_record_fields DROP CONSTRAINT application_record_fields_acres_finite_nonneg_chk;
+ALTER TABLE public.application_records DROP CONSTRAINT application_records_total_acres_finite_nonneg_chk;
+ALTER TABLE public.application_records DROP CONSTRAINT application_records_planned_acres_finite_nonneg_chk;
 DROP FUNCTION public._delivery_action_authorized_now(uuid);
 
 DROP TRIGGER zz_activity_feed_from_billing_record ON public.write_offs;
@@ -2721,7 +2726,9 @@ BEGIN
      OR to_regprocedure('public._complete_job_work_check(jsonb)') IS NOT NULL
      OR to_regprocedure('public._delivery_action_authorized_now(uuid)') IS NOT NULL
      OR EXISTS (SELECT 1 FROM pg_constraint WHERE conname IN ('quote_items_acres_finite_nonneg_chk',
-                  'job_fields_acres_to_treat_finite_nonneg_chk', 'jobs_total_acres_finite_nonneg_chk'))
+                  'job_fields_acres_to_treat_finite_nonneg_chk', 'jobs_total_acres_finite_nonneg_chk',
+                  'fields_total_acres_finite_nonneg_chk', 'application_record_fields_acres_finite_nonneg_chk',
+                  'application_records_total_acres_finite_nonneg_chk', 'application_records_planned_acres_finite_nonneg_chk'))
      OR NOT has_table_privilege('authenticated', 'public.write_offs', 'INSERT')
      OR NOT EXISTS (SELECT 1 FROM pg_policy
         WHERE polrelid = 'public.activity_feed'::regclass AND polname = 'activity_insert' AND polcmd = 'a'

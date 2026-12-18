@@ -1431,6 +1431,240 @@ BEGIN
     RAISE EXCEPTION 'SMOKE_FAIL: a 0-acre plan with no product did not complete as before (R22): %', v_result;
   END IF;
   -- [/R22]
+  -- [R23] Round 23 (release review round 10). H1: a sales rep writes job_applied_info only on a job they may Start and
+  -- Complete; the selling rep's saved start still dates the legal record, and the crew applicator and admin still write.
+  -- H2: only the definer stager and processor write offline receipts (stage then process still succeeds).
+  -- H3: a product rate is blank or finite on the booking line and the job's line; the scheduler and Complete refuse
+  -- older non-finite rows, and a direct-quantity booking still schedules and completes with its quantity.
+  DECLARE
+    j23a uuid := gen_random_uuid(); j23b uuid := gen_random_uuid(); j23c uuid := gen_random_uuid(); j23d uuid := gen_random_uuid();
+    f23a uuid := gen_random_uuid(); f23c uuid := gen_random_uuid(); f23d uuid := gen_random_uuid();
+    q23 uuid := gen_random_uuid(); s23 uuid := gen_random_uuid(); s23b uuid := gen_random_uuid();
+    p23 uuid; v23 jsonb; v23e text; v23n integer; v23chk text; v23rec uuid;
+  BEGIN
+    RESET ROLE;
+    SET LOCAL session_replication_role = replica;
+    INSERT INTO public.products (product_name, unit_size, epa_registration, product_form, inventory_unit)
+      VALUES ('[R23] product ' || j23a, 'Gal', '999999-99923', 'liquid', 'Gal') RETURNING id INTO p23;
+    INSERT INTO public.inventory (product_id, location, quantity_available, quantity_prebooked, manufactured_at_delivery)
+      VALUES (p23, 'Main Warehouse', 100, 0, false);
+    INSERT INTO public.jobs (id, job_number, customer_id, job_date, status, created_by, total_acres, stock_path,
+                             quote_id, quote_section_id, season, applicator_id)
+      SELECT j, j::text, customer, current_date, 'scheduled', v_admin, 5, 'at_completion', booking, section, 2026, appl
+      FROM unnest(ARRAY[j23a, j23b, j23c, j23d]) j;
+    INSERT INTO public.fields (id, customer_id, field_name, crop_type, total_acres)
+      SELECT f, customer, '[R23] field ' || f, 'soybeans', 20 FROM unnest(ARRAY[f23a, f23c, f23d]) f;
+    INSERT INTO public.job_fields (job_id, field_id, acres_to_treat, sort_order)
+      VALUES (j23a, f23a, 5, 1), (j23c, f23c, 5, 1), (j23d, f23d, 5, 1);
+    INSERT INTO public.job_chemicals (job_id, product_id, quantity, unit, rate_per_acre, rate_unit, cost_per_unit_cents, price_per_unit_cents, sort_order)
+      VALUES (j23c, p23, 8, 'Gal', 1.6, 'Gal', 2000, 5000, 1);
+    SET LOCAL session_replication_role = origin;
+
+    -- H1: an unrelated active rep (Jobs access, not this booking's rep) can neither add nor change the start time.
+    PERFORM set_config('request.jwt.claim.sub', rep2::text, true);
+    PERFORM set_config('request.jwt.claims', jsonb_build_object('sub', rep2, 'role', 'authenticated')::text, true);
+    v23e := 'none';
+    SET LOCAL ROLE authenticated;
+    BEGIN
+      INSERT INTO public.job_applied_info (job_id, actual_start_time) VALUES (j23b, '2026-11-02 15:00+00');
+    EXCEPTION WHEN insufficient_privilege THEN v23e := SQLSTATE;
+    END;
+    RESET ROLE;
+    IF v23e IS DISTINCT FROM '42501' OR EXISTS (SELECT 1 FROM public.job_applied_info WHERE job_id = j23b) THEN
+      RAISE EXCEPTION 'SMOKE_FAIL: an unrelated sales rep added a start time to a job (R23 H1): %', v23e;
+    END IF;
+    -- The selling rep saves the start time.
+    PERFORM set_config('request.jwt.claim.sub', v_rep::text, true);
+    PERFORM set_config('request.jwt.claims', jsonb_build_object('sub', v_rep, 'role', 'authenticated')::text, true);
+    SET LOCAL ROLE authenticated;
+    INSERT INTO public.job_applied_info (job_id, actual_start_time) VALUES (j23a, '2026-12-01 15:00+00');
+    RESET ROLE;
+    PERFORM set_config('request.jwt.claim.sub', rep2::text, true);
+    PERFORM set_config('request.jwt.claims', jsonb_build_object('sub', rep2, 'role', 'authenticated')::text, true);
+    SET LOCAL ROLE authenticated;
+    UPDATE public.job_applied_info SET actual_start_time = '2026-11-02 15:00+00' WHERE job_id = j23a;
+    GET DIAGNOSTICS v23n = ROW_COUNT;
+    RESET ROLE;
+    IF v23n <> 0 OR (SELECT actual_start_time FROM public.job_applied_info WHERE job_id = j23a) IS DISTINCT FROM '2026-12-01 15:00+00'::timestamptz THEN
+      RAISE EXCEPTION 'SMOKE_FAIL: an unrelated sales rep changed a job''s start time (R23 H1): % rows', v23n;
+    END IF;
+    -- The crew applicator and an admin still write it.
+    FOR c IN SELECT * FROM (VALUES (appl, 5), (v_admin, 6)) t(uid, wind) LOOP
+      PERFORM set_config('request.jwt.claim.sub', c.uid::text, true);
+      PERFORM set_config('request.jwt.claims', jsonb_build_object('sub', c.uid, 'role', 'authenticated')::text, true);
+      SET LOCAL ROLE authenticated;
+      UPDATE public.job_applied_info SET wind_speed = c.wind WHERE job_id = j23a;
+      GET DIAGNOSTICS v23n = ROW_COUNT;
+      RESET ROLE;
+      IF v23n <> 1 THEN
+        RAISE EXCEPTION 'SMOKE_FAIL: % could no longer write job_applied_info on its job (R23 H1)', c.uid;
+      END IF;
+    END LOOP;
+    -- Start keeps the saved time and Complete dates the legal record by it (Central date of 09:00 CST, 1 Dec 2026).
+    PERFORM set_config('request.jwt.claim.sub', v_admin::text, true);
+    PERFORM set_config('request.jwt.claims', jsonb_build_object('sub', v_admin, 'role', 'authenticated')::text, true);
+    SET LOCAL ROLE authenticated;
+    PERFORM public.start_job(x, v_admin, gen_random_uuid()::text) FROM unnest(ARRAY[j23a, j23c, j23d]) x;
+    RESET ROLE;
+    PERFORM set_config('request.jwt.claim.sub', appl::text, true);
+    PERFORM set_config('request.jwt.claims', jsonb_build_object('sub', appl, 'role', 'authenticated')::text, true);
+    SET LOCAL ROLE authenticated;
+    v23 := public.complete_job(j23a, jsonb_build_object('field_acres', jsonb_build_array(jsonb_build_object('field_id', f23a, 'acres_applied', 5))),
+      appl, gen_random_uuid()::text);
+    RESET ROLE;
+    IF v23->'success' IS DISTINCT FROM 'true'::jsonb
+       OR (SELECT application_date FROM public.application_records WHERE id = (v23->>'application_record_id')::uuid) IS DISTINCT FROM '2026-12-01'::date THEN
+      RAISE EXCEPTION 'SMOKE_FAIL: the selling rep''s saved start did not date the record (R23 H1): % / %', v23,
+        (SELECT application_date FROM public.application_records WHERE id = (v23->>'application_record_id')::uuid);
+    END IF;
+
+    -- H2: no role but the owner writes offline receipts; service_role still reads them.
+    IF NOT has_table_privilege('service_role', 'public.offline_action_receipts', 'SELECT')
+       OR has_table_privilege('service_role', 'public.offline_action_receipts', 'INSERT')
+       OR has_table_privilege('service_role', 'public.offline_action_receipts', 'UPDATE')
+       OR has_table_privilege('service_role', 'public.offline_action_receipts', 'DELETE')
+       OR has_table_privilege('service_role', 'public.offline_action_receipts', 'TRUNCATE')
+       OR has_any_column_privilege('service_role', 'public.offline_action_receipts', 'INSERT')
+       OR has_any_column_privilege('service_role', 'public.offline_action_receipts', 'UPDATE')
+       OR has_any_column_privilege('authenticated', 'public.offline_action_receipts', 'INSERT, UPDATE')
+       OR has_any_column_privilege('anon', 'public.offline_action_receipts', 'INSERT, UPDATE') THEN
+      RAISE EXCEPTION 'SMOKE_FAIL: a role other than the owner can still write offline receipts (R23 H2)';
+    END IF;
+    v23e := 'none';
+    SET LOCAL ROLE service_role;
+    BEGIN
+      UPDATE public.offline_action_receipts SET status = 'succeeded', staged_version = 1 WHERE false;
+    EXCEPTION WHEN insufficient_privilege THEN v23e := SQLSTATE;
+    END;
+    RESET ROLE;
+    IF v23e IS DISTINCT FROM '42501' THEN
+      RAISE EXCEPTION 'SMOKE_FAIL: service_role could still update offline receipts (R23 H2): %', v23e;
+    END IF;
+    -- The stager and processor still write: an offline completion with acres stages and succeeds.
+    v_key := gen_random_uuid()::text;
+    v_set := gen_random_uuid();
+    v_text := (SELECT updated_at::text FROM public.jobs WHERE id = j23c);
+    SET LOCAL ROLE authenticated;
+    v_detail2 := public.stage_offline_action(v_set, 'complete_job', j23c, 1, now(),
+      jsonb_build_object('field_acres', jsonb_build_array(jsonb_build_object('field_id', f23c, 'acres_applied', 5))), v_key, v_text::timestamptz);
+    v_result := public.process_offline_action(v_set, v_key);
+    RESET ROLE;
+    IF v_detail2->>'status' IS DISTINCT FROM 'received' OR v_result->>'status' IS DISTINCT FROM 'succeeded'
+       OR (SELECT staged_version FROM public.offline_action_receipts WHERE idempotency_key = v_key) IS DISTINCT FROM 1
+       OR (SELECT status FROM public.jobs WHERE id = j23c) IS DISTINCT FROM 'completed'
+       OR (SELECT (product_data->0->>'rate_per_acre')::numeric FROM public.application_records
+            WHERE source_type = 'job' AND source_id = j23c) IS DISTINCT FROM 1.6 THEN
+      RAISE EXCEPTION 'SMOKE_FAIL: stage then process no longer completes an offline job (R23 H2): % / %', v_detail2, v_result;
+    END IF;
+
+    -- H3: new non-finite rates are refused on the booking line and the job's line.
+    FOR c IN SELECT * FROM (VALUES ('quote NaN'), ('quote Infinity'), ('job NaN'), ('job -Infinity')) t(label) LOOP
+      v23e := 'none';
+      BEGIN
+        SET LOCAL session_replication_role = replica;
+        IF c.label LIKE 'quote%' THEN
+          INSERT INTO public.quote_items (quote_id, section_id, product_id, sort_order, price_per_unit, current_cost, total_units_needed, acres, actual_rate, rate_unit)
+            VALUES (booking, section, p23, 9, 10, 1, 8, 5, split_part(c.label, ' ', 2)::numeric, 'Gal');
+        ELSE
+          INSERT INTO public.job_chemicals (job_id, product_id, quantity, unit, rate_per_acre, rate_unit, cost_per_unit_cents, price_per_unit_cents, sort_order)
+            VALUES (j23b, p23, 8, 'Gal', split_part(c.label, ' ', 2)::numeric, 'Gal', 2000, 5000, 9);
+        END IF;
+      EXCEPTION WHEN check_violation THEN v23e := SQLERRM;
+      END;
+      SET LOCAL session_replication_role = origin;
+      IF v23e NOT LIKE (CASE c.label LIKE 'quote%' WHEN true THEN '%quote_items_actual_rate_finite_chk%' ELSE '%job_chemicals_rate_per_acre_finite_chk%' END) THEN
+        RAISE EXCEPTION 'SMOKE_FAIL: a non-finite rate was saved (% , R23 H3): %', c.label, v23e;
+      END IF;
+    END LOOP;
+    -- A direct-quantity booking line (8 Gal, no rate) schedules and completes with its quantity.
+    SET LOCAL session_replication_role = replica;
+    INSERT INTO public.quotes (id, quote_number, customer_id, created_by, salesman_id, status, is_planned)
+      VALUES (q23, q23::text, customer, v_admin, v_admin, 'draft', true);
+    INSERT INTO public.quote_sections (id, quote_id, section_name, sort_order) VALUES (s23, q23, 'A', 0), (s23b, q23, 'B', 1);
+    INSERT INTO public.quote_items (quote_id, section_id, product_id, sort_order, price_per_unit, current_cost, total_units_needed, acres, actual_rate, rate_unit, unit_size, price_unit)
+      VALUES (q23, s23, p23, 0, 10, 1, 8, 0, NULL, 'Gal', 'Gal', 'Gal');
+    SET LOCAL session_replication_role = origin;
+    PERFORM set_config('request.jwt.claim.sub', v_admin::text, true);
+    PERFORM set_config('request.jwt.claims', jsonb_build_object('sub', v_admin, 'role', 'authenticated')::text, true);
+    SET LOCAL ROLE authenticated;
+    v23 := public.create_job_from_quote_section(q23, s23, v_admin, gen_random_uuid()::text);
+    PERFORM public.start_job((v23->>'job_id')::uuid, v_admin, gen_random_uuid()::text);
+    v_result := public.complete_job((v23->>'job_id')::uuid, '{}'::jsonb, v_admin, gen_random_uuid()::text);
+    RESET ROLE;
+    v23rec := (v_result->>'application_record_id')::uuid;
+    IF v_result->'success' IS DISTINCT FROM 'true'::jsonb
+       OR (SELECT (product_data->0->>'quantity')::numeric FROM public.application_records WHERE id = v23rec) IS DISTINCT FROM 8
+       OR (SELECT product_data->0->'rate_per_acre' FROM public.application_records WHERE id = v23rec) IS DISTINCT FROM 'null'::jsonb THEN
+      RAISE EXCEPTION 'SMOKE_FAIL: a direct-quantity booking did not schedule and complete with its quantity (R23 H3): % / %', v23, v_result;
+    END IF;
+    -- An older non-finite booking rate (saved before the check) is refused by the scheduler, with no job made.
+    v23chk := (SELECT pg_get_constraintdef(oid) FROM pg_constraint WHERE conname = 'quote_items_actual_rate_finite_chk');
+    SET CONSTRAINTS ALL IMMEDIATE;
+    ALTER TABLE public.quote_items DROP CONSTRAINT IF EXISTS quote_items_actual_rate_finite_chk;
+    SET LOCAL session_replication_role = replica;
+    INSERT INTO public.quote_items (quote_id, section_id, product_id, sort_order, price_per_unit, current_cost, total_units_needed, acres, actual_rate, rate_unit, unit_size, price_unit)
+      VALUES (q23, s23b, p23, 0, 10, 1, 8, 5, 'NaN', 'Gal', 'Gal', 'Gal');
+    SET LOCAL session_replication_role = origin;
+    IF v23chk IS NOT NULL THEN
+      EXECUTE 'ALTER TABLE public.quote_items ADD CONSTRAINT quote_items_actual_rate_finite_chk ' || v23chk;
+    END IF;
+    SET CONSTRAINTS ALL DEFERRED;
+    v23e := 'none';
+    SET LOCAL ROLE authenticated;
+    BEGIN
+      v23 := public.create_job_from_quote_section(q23, s23b, v_admin, gen_random_uuid()::text);
+    EXCEPTION WHEN check_violation THEN v23e := SQLERRM;
+    END;
+    RESET ROLE;
+    IF v23e NOT LIKE '%job_chemicals_rate_per_acre_finite_chk%'
+       OR EXISTS (SELECT 1 FROM public.jobs WHERE quote_section_id = s23b) THEN
+      RAISE EXCEPTION 'SMOKE_FAIL: the scheduler copied a non-finite booking rate to a job (R23 H3): %', v23e;
+    END IF;
+    -- An older non-finite job rate is refused by Complete online and sent to Office review offline, nothing written.
+    v23chk := (SELECT pg_get_constraintdef(oid) FROM pg_constraint WHERE conname = 'job_chemicals_rate_per_acre_finite_chk');
+    SET CONSTRAINTS ALL IMMEDIATE;
+    ALTER TABLE public.job_chemicals DROP CONSTRAINT IF EXISTS job_chemicals_rate_per_acre_finite_chk;
+    SET LOCAL session_replication_role = replica;
+    INSERT INTO public.job_chemicals (job_id, product_id, quantity, unit, rate_per_acre, rate_unit, cost_per_unit_cents, price_per_unit_cents, sort_order)
+      VALUES (j23d, p23, 8, 'Gal', 'NaN', 'Gal', 2000, 5000, 1);
+    SET LOCAL session_replication_role = origin;
+    IF v23chk IS NOT NULL THEN
+      EXECUTE 'ALTER TABLE public.job_chemicals ADD CONSTRAINT job_chemicals_rate_per_acre_finite_chk ' || v23chk;
+    END IF;
+    SET CONSTRAINTS ALL DEFERRED;
+    PERFORM set_config('request.jwt.claim.sub', appl::text, true);
+    PERFORM set_config('request.jwt.claims', jsonb_build_object('sub', appl, 'role', 'authenticated')::text, true);
+    v23e := 'none';
+    v23 := NULL;
+    SET LOCAL ROLE authenticated;
+    BEGIN
+      v23 := public.complete_job(j23d, jsonb_build_object('field_acres', jsonb_build_array(jsonb_build_object('field_id', f23d, 'acres_applied', 5))),
+        appl, gen_random_uuid()::text);
+    EXCEPTION WHEN invalid_parameter_value THEN v23e := SQLERRM;
+    END;
+    RESET ROLE;
+    IF v23 IS NOT NULL
+       OR v23e IS DISTINCT FROM 'JOB_RATE_INVALID: a product on this job has a rate that is not a real number. Correct the product''s rate on the job, then complete it. Nothing was completed.'
+       OR (SELECT status FROM public.jobs WHERE id = j23d) IS DISTINCT FROM 'in_progress'
+       OR EXISTS (SELECT 1 FROM public.application_records WHERE source_type = 'job' AND source_id = j23d)
+       OR EXISTS (SELECT 1 FROM public.inventory_transactions WHERE job_id = j23d) THEN
+      RAISE EXCEPTION 'SMOKE_FAIL: Complete filed a non-finite product rate (R23 H3): % / %', v23e, v23;
+    END IF;
+    v_key := gen_random_uuid()::text;
+    v_set := gen_random_uuid();
+    v_text := (SELECT updated_at::text FROM public.jobs WHERE id = j23d);
+    SET LOCAL ROLE authenticated;
+    v_detail2 := public.stage_offline_action(v_set, 'complete_job', j23d, 1, now(),
+      jsonb_build_object('field_acres', jsonb_build_array(jsonb_build_object('field_id', f23d, 'acres_applied', 5))), v_key, v_text::timestamptz);
+    v_result := public.process_offline_action(v_set, v_key);
+    RESET ROLE;
+    IF v_result->>'status' IS DISTINCT FROM 'needs_review' OR v_result->>'failure_code' IS DISTINCT FROM 'PAYLOAD_INVALID'
+       OR (SELECT status FROM public.jobs WHERE id = j23d) IS DISTINCT FROM 'in_progress'
+       OR EXISTS (SELECT 1 FROM public.application_records WHERE source_type = 'job' AND source_id = j23d) THEN
+      RAISE EXCEPTION 'SMOKE_FAIL: an offline completion filed a non-finite product rate (R23 H3): % / %', v_detail2, v_result;
+    END IF;
+  END;
+  -- [/R23]
   -- [G3] Admin and Office still start at-completion jobs.
   FOR c IN SELECT * FROM (VALUES (v_admin, j_ok_admin), (office_id, j_ok_office)) t(uid, job) LOOP
     PERFORM set_config('request.jwt.claim.sub', c.uid::text, true);

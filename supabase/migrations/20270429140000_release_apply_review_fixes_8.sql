@@ -147,6 +147,11 @@
 --   Round 22, 18 Dec (release review round 8 H1; Taha option 1b): Complete refuses (NOTHING_SPRAYED) 0 acres sprayed on
 --     a job with fields and any product line above 0, whatever the plan and whoever the caller; a 0-acre plan with no
 --     product completes as before.
+--   Round 23, 18 Dec (release review round 10):
+--     H1: a sales rep writes job_applied_info only on a job they may Start and Complete (_job_applied_info_rep_may_write).
+--     H2: only the definer stager and processor write offline_action_receipts (service_role keeps SELECT).
+--     H3: product rates are blank or finite on quote_items and job_chemicals (NOT VALID); Complete refuses to file
+--       one that is not (JOB_RATE_INVALID).
 -- Not fixed here: M1 (invoice void vs payment lock order) is a known, documented issue.
 -- Apply after 20270429130000 in one transaction.
 -- Rollback: scripts/smoke/release-apply-review-fixes-8-reverse.sql.
@@ -172,12 +177,14 @@ BEGIN
      OR to_regprocedure('public._complete_job_work_canonical(jsonb)') IS NOT NULL
      OR to_regprocedure('public._complete_job_work_check(jsonb)') IS NOT NULL
      OR to_regprocedure('public._delivery_action_authorized_now(uuid)') IS NOT NULL
+     OR to_regprocedure('public._job_applied_info_rep_may_write(uuid)') IS NOT NULL
      OR EXISTS (SELECT 1 FROM pg_constraint WHERE conname IN ('quote_items_acres_finite_nonneg_chk',
                   'job_fields_acres_to_treat_finite_nonneg_chk', 'jobs_total_acres_finite_nonneg_chk',
                   'fields_total_acres_finite_nonneg_chk', 'application_record_fields_acres_finite_nonneg_chk',
                   'application_records_total_acres_finite_nonneg_chk', 'application_records_planned_acres_finite_nonneg_chk',
                   'job_applied_info_gallons_finite_nonneg_chk', 'job_applied_info_times_finite_chk',
-                  'application_records_total_volume_finite_nonneg_chk', 'application_records_application_date_finite_chk'))
+                  'application_records_total_volume_finite_nonneg_chk', 'application_records_application_date_finite_chk',
+                  'quote_items_actual_rate_finite_chk', 'job_chemicals_rate_per_acre_finite_chk'))
      OR EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = 'public.offline_action_receipts'::regclass
                 AND attname = 'staged_version' AND NOT attisdropped) THEN
     RAISE EXCEPTION 'RELEASE_APPLY_REVIEW_8_PREFLIGHT: already applied';
@@ -267,6 +274,41 @@ BEGIN
   END IF;
 END;
 $preflight$;
+
+-- v0.5.0 apply review 23, 18 Dec: the job_applied_info write policies and the receipt grants this file changes are the
+-- ones it expects, so the reverse restores exactly what was there.
+DO $preflight_r23$
+BEGIN
+  IF (SELECT count(*) FROM pg_policy p
+       WHERE p.polrelid = 'public.job_applied_info'::regclass
+         AND ((p.polname = 'job_applied_info_insert' AND p.polcmd = 'a' AND p.polqual IS NULL
+               AND pg_get_expr(p.polwithcheck, p.polrelid) = '(is_admin() OR is_sales_rep() OR (is_applicator() AND (EXISTS ( SELECT 1
+   FROM jobs_crew j
+  WHERE ((j.id = job_applied_info.job_id) AND (j.applicator_id = ( SELECT auth.uid() AS uid)))))))')
+           OR (p.polname = 'job_applied_info_update' AND p.polcmd = 'w'
+               AND pg_get_expr(p.polqual, p.polrelid) = '(is_admin() OR is_sales_rep() OR (is_applicator() AND (EXISTS ( SELECT 1
+   FROM jobs_crew j
+  WHERE ((j.id = job_applied_info.job_id) AND (j.applicator_id = ( SELECT auth.uid() AS uid)))))))'
+               AND pg_get_expr(p.polwithcheck, p.polrelid) = '(is_admin() OR is_sales_rep() OR (is_applicator() AND (EXISTS ( SELECT 1
+   FROM jobs_crew j
+  WHERE ((j.id = job_applied_info.job_id) AND (j.applicator_id = ( SELECT auth.uid() AS uid)))))))'))) <> 2 THEN
+    RAISE EXCEPTION 'RELEASE_APPLY_REVIEW_8_PREFLIGHT: job_applied_info write policies are not the expected ones';
+  END IF;
+  IF EXISTS (SELECT 1 FROM pg_policy p WHERE p.polrelid = 'public.job_applied_info'::regclass AND p.polcmd <> 'r'
+               AND p.polname NOT IN ('job_applied_info_insert', 'job_applied_info_update')) THEN
+    RAISE EXCEPTION 'RELEASE_APPLY_REVIEW_8_PREFLIGHT: another job_applied_info write policy exists';
+  END IF;
+  IF NOT (has_table_privilege('service_role', 'public.offline_action_receipts', 'SELECT')
+          AND has_table_privilege('service_role', 'public.offline_action_receipts', 'INSERT')
+          AND has_table_privilege('service_role', 'public.offline_action_receipts', 'UPDATE')
+          AND has_table_privilege('service_role', 'public.offline_action_receipts', 'DELETE')
+          AND has_table_privilege('service_role', 'public.offline_action_receipts', 'TRUNCATE'))
+     OR has_table_privilege('authenticated', 'public.offline_action_receipts', 'INSERT, UPDATE, DELETE')
+     OR has_table_privilege('anon', 'public.offline_action_receipts', 'INSERT, UPDATE, DELETE') THEN
+    RAISE EXCEPTION 'RELEASE_APPLY_REVIEW_8_PREFLIGHT: offline_action_receipts grants are not the expected ones';
+  END IF;
+END;
+$preflight_r23$;
 
 -- Receipts. Body from 20270429110000; the isolation refusal, the randomized token and the returned-check rule are new.
 CREATE OR REPLACE FUNCTION public._check_duplicate_receipt_20261213(p_customer_id uuid, p_refs text[], p_total_cents bigint, p_token text, p_actor uuid, p_kind text, p_idempotency_key text, p_request jsonb)
@@ -1184,6 +1226,13 @@ BEGIN
                            (SELECT jai.actual_start_time FROM job_applied_info jai WHERE jai.job_id = p_job_id),
                            now())) THEN
     RAISE EXCEPTION 'APPLIED_TIME_INVALID: start and end times must be real dates and times. Nothing was completed.' USING ERRCODE = '22023';
+  END IF;
+  -- v0.5.0 apply review 23 (H3), 18 Dec: the rate filed for each product on the legal record must be blank or a real
+  -- number; rows saved before the check on job_chemicals.rate_per_acre are not rescanned.
+  IF EXISTS (SELECT 1 FROM job_chemicals jc
+              WHERE jc.job_id = p_job_id AND jc.rate_per_acre IS NOT NULL
+                AND NOT (jc.rate_per_acre > '-Infinity'::numeric AND jc.rate_per_acre < 'Infinity'::numeric)) THEN
+    RAISE EXCEPTION 'JOB_RATE_INVALID: a product on this job has a rate that is not a real number. Correct the product''s rate on the job, then complete it. Nothing was completed.' USING ERRCODE = '22023';
   END IF;
 
   UPDATE jobs SET status = 'completed' WHERE id = p_job_id;
@@ -3436,6 +3485,48 @@ ALTER TABLE public.application_records ADD CONSTRAINT application_records_total_
 ALTER TABLE public.application_records ADD CONSTRAINT application_records_application_date_finite_chk
   CHECK (application_date IS NULL OR isfinite(application_date)) NOT VALID;
 
+-- v0.5.0 apply review 23 (H1), 18 Dec: a sales rep wrote job_applied_info (the start time the legal record is dated by)
+-- on any job. A rep may now write it only on a job they may Start and Complete (the booking's selling rep, or the
+-- creator of a standalone job, with Jobs access), the rule Start and Complete use. Admin and the crew applicator keep
+-- their paths unchanged. The policy runs as the caller, so this definer helper carries the rule.
+CREATE FUNCTION public._job_applied_info_rep_may_write(p_job_id uuid)
+ RETURNS boolean
+ LANGUAGE sql
+ STABLE
+ SECURITY DEFINER
+ SET search_path = public, pg_temp
+AS $function$
+  SELECT COALESCE(public.is_sales_rep() AND public._job_staff_can_start_or_complete(p_job_id, false), false)
+$function$;
+REVOKE ALL ON FUNCTION public._job_applied_info_rep_may_write(uuid) FROM PUBLIC, anon, service_role;
+GRANT EXECUTE ON FUNCTION public._job_applied_info_rep_may_write(uuid) TO authenticated;
+DROP POLICY job_applied_info_insert ON public.job_applied_info;
+CREATE POLICY job_applied_info_insert ON public.job_applied_info AS PERMISSIVE FOR INSERT TO public
+  WITH CHECK ((public.is_admin() OR public._job_applied_info_rep_may_write(job_id) OR (public.is_applicator() AND (EXISTS ( SELECT 1
+   FROM public.jobs_crew j
+  WHERE ((j.id = job_applied_info.job_id) AND (j.applicator_id = ( SELECT auth.uid() AS uid))))))));
+DROP POLICY job_applied_info_update ON public.job_applied_info;
+CREATE POLICY job_applied_info_update ON public.job_applied_info AS PERMISSIVE FOR UPDATE TO public
+  USING ((public.is_admin() OR public._job_applied_info_rep_may_write(job_id) OR (public.is_applicator() AND (EXISTS ( SELECT 1
+   FROM public.jobs_crew j
+  WHERE ((j.id = job_applied_info.job_id) AND (j.applicator_id = ( SELECT auth.uid() AS uid))))))))
+  WITH CHECK ((public.is_admin() OR public._job_applied_info_rep_may_write(job_id) OR (public.is_applicator() AND (EXISTS ( SELECT 1
+   FROM public.jobs_crew j
+  WHERE ((j.id = job_applied_info.job_id) AND (j.applicator_id = ( SELECT auth.uid() AS uid))))))));
+
+-- v0.5.0 apply review 23 (H2), 18 Dec: only the definer stager and processor (owner postgres) write offline receipts,
+-- so staged_version and a succeeded status cannot be written around them. service_role keeps SELECT.
+REVOKE ALL ON TABLE public.offline_action_receipts FROM service_role, anon, authenticated;
+GRANT SELECT ON TABLE public.offline_action_receipts TO service_role;
+
+-- v0.5.0 apply review 23 (H3), 18 Dec: a product rate is blank or a real number on the booking line and on the job's
+-- product line (the scheduler copies the first into the second, Complete files the second on the legal record).
+-- Existing rows are not rescanned; Complete refuses to file one that is not.
+ALTER TABLE public.quote_items ADD CONSTRAINT quote_items_actual_rate_finite_chk
+  CHECK (actual_rate IS NULL OR (actual_rate > '-Infinity'::numeric AND actual_rate < 'Infinity'::numeric)) NOT VALID;
+ALTER TABLE public.job_chemicals ADD CONSTRAINT job_chemicals_rate_per_acre_finite_chk
+  CHECK (rate_per_acre IS NULL OR (rate_per_acre > '-Infinity'::numeric AND rate_per_acre < 'Infinity'::numeric)) NOT VALID;
+
 DO $postflight$
 DECLARE
   v_bad text;
@@ -3454,14 +3545,15 @@ BEGIN
       ('public._delivery_action_authorized_now(uuid)', 'ba723dfcfa8331f208863d603724a2fd', true, '{postgres=X/postgres}'),
       ('public._edit_prepay_credit_replay_impl_20261015(uuid,bigint,text,text,text,uuid,text)', '81181a0756c347952416b5cbbc7e826b', true, '{postgres=X/postgres}'),
       ('public.process_offline_action(uuid,text)', '6d6646250fbae1dfe21d519ca289076a', true, '{postgres=X/postgres,authenticated=X/postgres,service_role=X/postgres}'),
-      ('public._complete_job_replay_impl_20261015(uuid,jsonb,uuid,text)', 'db2f13fdafa9337539c4a3ec4f2cf7a7', true, '{postgres=X/postgres}'),
+      ('public._complete_job_replay_impl_20261015(uuid,jsonb,uuid,text)', '3669e015bfa4b7b80a945720023807f4', true, '{postgres=X/postgres}'),
       ('public.complete_job(uuid,jsonb,uuid,text)', '3dee6dec122e07ff0b789abf6f02ac85', true, '{postgres=X/postgres,authenticated=X/postgres,service_role=X/postgres}'),
       ('public.stage_offline_action(uuid,text,uuid,integer,timestamp with time zone,jsonb,text,timestamp with time zone)', '763a768c2e58af589874e1c605ce2bb8', true, '{postgres=X/postgres,authenticated=X/postgres,service_role=X/postgres}'),
       ('public._cmp_choice(text,jsonb,text)', 'd791e395870b5a6075a8b18dbfdc23cb', false, '{postgres=X/postgres}'),
       ('public.get_job_billed_customers(uuid)', '25f08d4a89223446bac495ea37446158', true, '{postgres=X/postgres,authenticated=X/postgres,service_role=X/postgres}'),
       ('public._void_payment_replay_impl_20261015(uuid,text,uuid,text)', '798533bfc5dc455eae8e9a4753d71747', true, '{postgres=X/postgres}'),
       ('public._delete_prepay_credit_replay_impl_20261015(uuid,text,uuid,text)', 'cb87a672d825bf750593f32e1050d561', true, '{postgres=X/postgres}'),
-      ('public._apply_label_correction(uuid,jsonb,text,text,text)', '63cf847b865f0109f0bd17b572a6b5f7', true, '{postgres=X/postgres}')
+      ('public._apply_label_correction(uuid,jsonb,text,text,text)', '63cf847b865f0109f0bd17b572a6b5f7', true, '{postgres=X/postgres}'),
+      ('public._job_applied_info_rep_may_write(uuid)', '002613fd5fa750e078e33bc7f6c3d842', true, '{postgres=X/postgres,authenticated=X/postgres}')
     ) AS e(sig, body_md5, secdef, acl)
     LEFT JOIN pg_proc p ON p.oid = to_regprocedure(e.sig)
    WHERE p.oid IS NULL
@@ -3534,6 +3626,42 @@ BEGIN
                 OR (c.conname = 'application_records_application_date_finite_chk'
                     AND pg_get_constraintdef(c.oid) = 'CHECK (((application_date IS NULL) OR isfinite(application_date))) NOT VALID')))) <> 4 THEN
     RAISE EXCEPTION 'RELEASE_APPLY_REVIEW_8_POSTFLIGHT: the round 21 completion figure checks are wrong or missing';
+  END IF;
+  -- Round 23 H1, H2, H3.
+  IF (SELECT count(*) FROM pg_policy p
+       WHERE p.polrelid = 'public.job_applied_info'::regclass
+         AND ((p.polname = 'job_applied_info_insert' AND p.polcmd = 'a' AND p.polqual IS NULL
+               AND pg_get_expr(p.polwithcheck, p.polrelid) = '(is_admin() OR _job_applied_info_rep_may_write(job_id) OR (is_applicator() AND (EXISTS ( SELECT 1
+   FROM jobs_crew j
+  WHERE ((j.id = job_applied_info.job_id) AND (j.applicator_id = ( SELECT auth.uid() AS uid)))))))')
+           OR (p.polname = 'job_applied_info_update' AND p.polcmd = 'w'
+               AND pg_get_expr(p.polqual, p.polrelid) = '(is_admin() OR _job_applied_info_rep_may_write(job_id) OR (is_applicator() AND (EXISTS ( SELECT 1
+   FROM jobs_crew j
+  WHERE ((j.id = job_applied_info.job_id) AND (j.applicator_id = ( SELECT auth.uid() AS uid)))))))'
+               AND pg_get_expr(p.polwithcheck, p.polrelid) = '(is_admin() OR _job_applied_info_rep_may_write(job_id) OR (is_applicator() AND (EXISTS ( SELECT 1
+   FROM jobs_crew j
+  WHERE ((j.id = job_applied_info.job_id) AND (j.applicator_id = ( SELECT auth.uid() AS uid)))))))'))) <> 2 THEN
+    RAISE EXCEPTION 'RELEASE_APPLY_REVIEW_8_POSTFLIGHT: job_applied_info write policies are wrong';
+  END IF;
+  IF EXISTS (SELECT 1 FROM pg_policy p WHERE p.polrelid = 'public.job_applied_info'::regclass AND p.polcmd <> 'r'
+               AND p.polname NOT IN ('job_applied_info_insert', 'job_applied_info_update')) THEN
+    RAISE EXCEPTION 'RELEASE_APPLY_REVIEW_8_POSTFLIGHT: another job_applied_info write policy exists';
+  END IF;
+  IF EXISTS (SELECT 1 FROM pg_class c, aclexplode(c.relacl) a
+              WHERE c.oid = 'public.offline_action_receipts'::regclass AND a.grantee <> c.relowner
+                AND a.privilege_type <> 'SELECT')
+     OR EXISTS (SELECT 1 FROM pg_attribute t, aclexplode(t.attacl) a
+                 WHERE t.attrelid = 'public.offline_action_receipts'::regclass AND a.privilege_type <> 'SELECT')
+     OR NOT has_table_privilege('service_role', 'public.offline_action_receipts', 'SELECT') THEN
+    RAISE EXCEPTION 'RELEASE_APPLY_REVIEW_8_POSTFLIGHT: a role other than the owner can still write offline_action_receipts';
+  END IF;
+  IF (SELECT count(*) FROM pg_constraint c
+       WHERE NOT c.convalidated
+         AND ((c.conrelid = 'public.quote_items'::regclass AND c.conname = 'quote_items_actual_rate_finite_chk'
+               AND pg_get_constraintdef(c.oid) = 'CHECK (((actual_rate IS NULL) OR ((actual_rate > ''-Infinity''::numeric) AND (actual_rate < ''Infinity''::numeric)))) NOT VALID')
+           OR (c.conrelid = 'public.job_chemicals'::regclass AND c.conname = 'job_chemicals_rate_per_acre_finite_chk'
+               AND pg_get_constraintdef(c.oid) = 'CHECK (((rate_per_acre IS NULL) OR ((rate_per_acre > ''-Infinity''::numeric) AND (rate_per_acre < ''Infinity''::numeric)))) NOT VALID'))) <> 2 THEN
+    RAISE EXCEPTION 'RELEASE_APPLY_REVIEW_8_POSTFLIGHT: the round 23 rate checks are wrong or missing';
   END IF;
 END;
 $postflight$;

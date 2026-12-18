@@ -28,3 +28,4 @@
 - Completing a job refuses a saved start time that is not a real date and time, so the application record always has a real date.
 - A job's saved completion details refuse gallons below 0 or not a real number and start or end times that are not real, whoever saves them; application records refuse such a volume or date too.
 - Completing a job with products now needs the acres actually sprayed, even when the job was planned at 0 acres: 0 acres sprayed on every field is refused with "Enter the acres actually sprayed, or cancel the job". A job with no products planned at 0 acres completes as before.
+- Only the booking's own sales rep (or the creator of a standalone job) can change a job's saved start time; offline sync records can only be written by the app's own sync steps; product rates that are not real numbers are refused on quotes and jobs, and a job with one cannot be completed until the rate is corrected.

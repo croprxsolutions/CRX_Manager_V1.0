@@ -34,6 +34,10 @@
  *     checks, whoever writes them.
  *   Round 22 (18 Dec): R22 0 acres sprayed on a job with product is refused whatever the plan (online and offline,
  *     nothing written); 5 acres on a 0-acre plan draws and records the booked quantity; no product completes as before.
+ *   Round 23 (18 Dec): R23 H1 an unrelated sales rep cannot add or change job_applied_info, the selling rep's saved
+ *     start dates the record, the crew applicator and admin still write; H2 only the owner writes offline receipts
+ *     (service_role keeps SELECT), stage then process still succeeds; H3 non-finite rates are refused on quote and job
+ *     lines, the scheduler and Complete (online and offline) refuse older ones, a direct-quantity booking completes.
  *   ROLLBACK: the reverse refuses autocommit, restores the exact earlier bodies, policy and write_offs grant, drops the triggers,
  *           removes the ledger row, H1 is back, a second reverse is refused.
  *
@@ -83,12 +87,12 @@ const OLD = { dup: '8b8bdbb533516a29701f842f92737a4e', start: 'ed05015351598b428
   process: '499e9b58a22430b2d657967ec1270699', choice: '3b824226360cc1ff71649c415007efec', billed: '316d0eb63b76ef9a640a70db22b4f40c',
   voidPayment: '9b95839c63cb1d26f3c6d876a7ce7dfc', deletePrepay: '9fb6f352ef7d5d41e21656092198e98b', label: '96e65035c3cff8bf0327686b69d8c8f6' };
 const NEW = { dup: '6c8c2e8ddad8ea6eb5e5fed8edf21776', start: '833269ab641feef91bb5be60a91b6351', hidden: 'de72a6298da182991934d9ecbd76c385',
-  billing: '4c7b750c10d9ff67a4576986af48578d', feedTrigger: '66c0bca1a0174aba5fa0b5eb2a620bc0', completeBody: 'db2f13fdafa9337539c4a3ec4f2cf7a7',
+  billing: '4c7b750c10d9ff67a4576986af48578d', feedTrigger: '66c0bca1a0174aba5fa0b5eb2a620bc0', completeBody: '3669e015bfa4b7b80a945720023807f4',
   complete: '3dee6dec122e07ff0b789abf6f02ac85', stage: '763a768c2e58af589874e1c605ce2bb8', visible: '1ecd2b4b7da59c96bb0773b918bb013f',
   authorizedNow: 'aad1a173925a5eec881c467b0e2b9ff3', canonical: '108aefcc7b180226a529a21447d0da8a', workCheck: 'f9e738c22176b30f1ec10b041a68768b', deliveryNow: 'ba723dfcfa8331f208863d603724a2fd', edit: '81181a0756c347952416b5cbbc7e826b',
   process: '6d6646250fbae1dfe21d519ca289076a', choice: 'd791e395870b5a6075a8b18dbfdc23cb', billed: '25f08d4a89223446bac495ea37446158',
   voidPayment: '798533bfc5dc455eae8e9a4753d71747', deletePrepay: 'cb87a672d825bf750593f32e1050d561', label: '63cf847b865f0109f0bd17b572a6b5f7' };
-const PARTS = ['H1', 'G1', 'H2', 'G2', 'H2r', 'G4', 'H3', 'H3s', 'H1n', 'H2p', 'H1e', 'H3p', 'H4r', 'H4c', 'H5d', 'H4', 'H1c', 'H1l', 'H2t', 'H3b', 'R16H3', 'R17', 'R18T', 'R18A', 'R19P', 'R19A', 'R20L', 'R20S', 'R21P', 'R22', 'G3'];
+const PARTS = ['H1', 'G1', 'H2', 'G2', 'H2r', 'G4', 'H3', 'H3s', 'H1n', 'H2p', 'H1e', 'H3p', 'H4r', 'H4c', 'H5d', 'H4', 'H1c', 'H1l', 'H2t', 'H3b', 'R16H3', 'R17', 'R18T', 'R18A', 'R19P', 'R19A', 'R20L', 'R20S', 'R21P', 'R22', 'R23', 'G3'];
 
 const md5 = (sig) => scalar(`SELECT COALESCE((SELECT md5(replace(prosrc, chr(13), '')) FROM pg_proc WHERE oid = to_regprocedure('${sig}')), 'none');`);
 const state = () => Object.fromEntries(Object.entries(SIGS).map(([k, sig]) => [k, md5(sig)]));
@@ -241,6 +245,15 @@ try {
   assert.equal(result.status, 0, `${result.stdout}\n${result.stderr}`);
   applied = true;
   assert.deepEqual(state(), NEW);
+  const receiptWrites = `SELECT string_agg(r || ':' || has_table_privilege(r, 'public.offline_action_receipts', 'INSERT')
+      || has_table_privilege(r, 'public.offline_action_receipts', 'UPDATE') || has_table_privilege(r, 'public.offline_action_receipts', 'DELETE')
+      || has_any_column_privilege(r, 'public.offline_action_receipts', 'INSERT, UPDATE') || has_table_privilege(r, 'public.offline_action_receipts', 'SELECT'), ' ' ORDER BY r)
+    FROM unnest(ARRAY['anon', 'authenticated', 'service_role']) r;`;
+  assert.equal(scalar(receiptWrites), 'anon:falsefalsefalsefalsefalse authenticated:falsefalsefalsefalsefalse service_role:falsefalsefalsefalsetrue',
+    'round 23 H2: only the owner writes offline receipts, service_role still reads them');
+  console.log('[rar8] APPLY (round 23 H2): anon, authenticated and service_role have no INSERT, UPDATE or DELETE (table or column) on offline_action_receipts; service_role keeps SELECT');
+  assert.equal(scalar(`SELECT string_agg(r || ':' || has_table_privilege(r, 'public.offline_action_receipts', 'INSERT, UPDATE, DELETE, TRUNCATE')::text, ' ' ORDER BY r)
+    FROM unnest(ARRAY['anon', 'authenticated', 'service_role']) r;`), 'anon:false authenticated:false service_role:false');
   assert.equal(scalar(`SELECT string_agg(operation || ':' || status || ':' || COALESCE(failure_code, '-') || ':' || COALESCE(failure_summary, '-'), ' | '
       ORDER BY client_action_id = '${legacyDelivery}', client_action_id = '${legacyAcres}')
     FROM public.offline_action_receipts WHERE client_action_id IN ('${legacyNoAcres}', '${legacyAcres}', '${legacyDelivery}');`),
@@ -261,6 +274,7 @@ try {
     assert.deepEqual(await demotedWhileWaiting(kind), { demotedDuringWait: false, saved: true }, `${kind} after`);
   }
   console.log('[rar8] AFTER race: the demotion waits until the payment void or prepay delete has committed');
+  console.log('[rar8] AFTER (round 23, 18 Dec) release review round 10, in the AFTER smoke: H1 an unrelated active sales rep is refused adding job_applied_info (42501) and changes 0 rows; the selling rep saves the start, the crew applicator and an admin still write, Start keeps the saved start and the legal record is dated 2026-12-01; H2 service_role is refused an UPDATE of offline receipts (42501), an offline completion stages (received, staged_version 1) and processes (succeeded, rate 1.6 filed); H3 NaN, Infinity and -Infinity rates are refused on quote_items and job_chemicals, a direct-quantity booking (8 Gal, no rate) schedules and completes with 8 Gal and a blank rate, an older NaN booking rate makes the scheduler refuse with no job made, an older NaN job rate is refused by Complete (JOB_RATE_INVALID, nothing written) and goes to Office review offline (PAYLOAD_INVALID)');
   console.log('[rar8] AFTER (round 22, 18 Dec) round 8 H1, in the AFTER smoke: on a booking-backed 0-acre plan with an 8 Gal line, typed 0 and acres not sent are refused (NOTHING_SPRAYED) with the job in progress, no record and stock unchanged, and offline go to Office review; 5 acres completes, draws 8 Gal (stock 100 to 92) with sprayed_revision 1 and 5 acres on the record; a 0-acre plan with no product completes with 0 acres as before');
   console.log('[rar8] AFTER (round 21, 18 Dec) privileges, in the AFTER smoke: the job applicator\'s direct job_applied_info writes of -5, NaN or Infinity gallons and infinite start or end are refused, 12.5, blank and real times save; the legal record refuses -1, NaN and Infinity volume and an infinite date');
   console.log('[rar8] AFTER (round 20, 18 Dec) H1, round 7, in the AFTER smoke: a completion receipt inserted after the apply without staged_version (field_acres omitted, snapshot matching) goes to Office review (PAYLOAD_INVALID) and the job stays in progress; receipts from the new stager carry staged_version 1; a completion with no start time is dated by the stored start; a stored infinite start is refused (APPLIED_TIME_INVALID)');
@@ -282,6 +296,10 @@ try {
   assert.equal(reversed.status, 0, reversed.stderr);
   applied = false;
   assert.deepEqual(state(), OLD, 'the reverse restores the exact earlier bodies and drops the classifier');
+  assert.equal(scalar(`SELECT has_table_privilege('service_role', 'public.offline_action_receipts', 'INSERT, UPDATE, DELETE, TRUNCATE')::text
+      || (SELECT count(*) FROM pg_policy WHERE polrelid = 'public.job_applied_info'::regclass AND pg_get_expr(polwithcheck, polrelid) ~ 'is_sales_rep\\(\\)')
+      || (SELECT count(*) FROM pg_constraint WHERE conname IN ('quote_items_actual_rate_finite_chk', 'job_chemicals_rate_per_acre_finite_chk'));`), 'true20',
+    'round 23: the reverse gives service_role its receipt writes back, restores both rep policies and drops the rate checks');
   assert.equal(scalar(`SELECT count(*) FROM supabase_migrations.schema_migrations WHERE version = '${CANDIDATE.slice(0, 14)}';`), '0',
     'the reverse removes the ledger row');
   assert.match(runSmoke(SMOKE), H1_RED);

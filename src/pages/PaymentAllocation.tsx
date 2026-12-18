@@ -53,7 +53,7 @@ import { isDefinitiveRpcRejection } from '../lib/idempotency';
 import { useUnsavedChanges } from '../hooks/useUnsavedChanges';
 import { hasPageAccess } from '../lib/pagePermissions';
 import { fetchAllRows, pageWithList } from '../lib/pagedRead';
-import { MONEY_PRECISION_MESSAGE, parseDollarsToCents } from '../lib/parseCents';
+import { isWholeCentDollarInput, MONEY_PRECISION_MESSAGE, parseDollarsToCents } from '../lib/parseCents';
 import { formatCents as fmt } from '../lib/money';
 import type { PaymentAllocationEntry, PaymentAllocationResult, InvoiceType } from '../types';
 import { toSentryError } from '../lib/sentryError';
@@ -69,6 +69,20 @@ const daysBetween = (from: string, to: Date): number => {
   if (isNaN(d.getTime())) return 0;
   return Math.max(0, Math.floor((to.getTime() - d.getTime()) / (1000 * 60 * 60 * 24)));
 };
+
+// Check the original sign before the shared positive-only parser can discard it.
+function readCheckAmount(input: string) {
+  const invalid = { cents: 0, problem: 'Enter a positive check amount, such as $125.00.' };
+  if (!input.trim()) return { cents: 0, problem: null };
+  const bare = input.trim().replace(/^\$\s*/, '');
+  if (bare.includes(',') && !/^\d{1,3}(,\d{3})+(\.\d*)?$/.test(bare)) return invalid;
+  const plain = bare.replace(/,/g, '');
+  if (!isWholeCentDollarInput(plain)) {
+    return /^\d*\.\d{3,}$/.test(plain) ? { cents: 0, problem: MONEY_PRECISION_MESSAGE } : invalid;
+  }
+  const cents = parseDollarsToCents(plain);
+  return cents === null ? { cents: 0, problem: MONEY_PRECISION_MESSAGE } : { cents, problem: null };
+}
 
 /** Auto-allocate: distribute check amount across invoices, oldest first */
 // eslint-disable-next-line react-refresh/only-export-components
@@ -420,12 +434,7 @@ export default function PaymentAllocation() {
 
   /* ── Allocation helpers ────────────────────────────────────────────── */
 
-  // null = the typed check amount has more than two decimals (refused). It is
-  // kept separate from checkCents so the two submit paths can name the reason
-  // instead of reporting "Enter a check amount" for an amount that IS entered.
-  const checkCentsParsed = parseDollarsToCents(checkAmountInput);
-  const checkAmountRefused = checkCentsParsed === null;
-  const checkCents = checkCentsParsed ?? 0;
+  const { cents: checkCents, problem: checkAmountProblem } = readCheckAmount(checkAmountInput);
 
   const setAllocationForInvoice = useCallback((invoiceId: string, cents: number) => {
     setInvoices((prev) =>
@@ -436,8 +445,8 @@ export default function PaymentAllocation() {
   }, []);
 
   const handleAutoAllocate = useCallback(() => {
-    if (checkAmountRefused) {
-      toast('error', MONEY_PRECISION_MESSAGE);
+    if (checkAmountProblem) {
+      toast('error', checkAmountProblem);
       return;
     }
     if (checkCents <= 0) {
@@ -454,14 +463,14 @@ export default function PaymentAllocation() {
         allocated_cents: allocMap.get(inv.invoice_id) || 0,
       })),
     );
-  }, [checkAmountRefused, checkCents, invoices, toast]);
+  }, [checkAmountProblem, checkCents, invoices, toast]);
 
   // Pays every open invoice in full, in the order and by the rules Auto-Allocate uses. It only
   // fills the screen: nothing is saved until Apply Payment, which checks everything as before.
   const handlePayFullBalance = useCallback(() => {
     if (!canPayFullBalance) return;
-    if (checkAmountRefused) {
-      toast('error', MONEY_PRECISION_MESSAGE);
+    if (checkAmountProblem) {
+      toast('error', checkAmountProblem);
       return;
     }
     // The check amount always comes from the paper check, never from the balance owed (Mason,
@@ -488,7 +497,7 @@ export default function PaymentAllocation() {
         allocated_cents: allocMap.get(inv.invoice_id) || 0,
       })),
     );
-  }, [canPayFullBalance, checkAmountRefused, checkCents, invoices, toast]);
+  }, [canPayFullBalance, checkAmountProblem, checkCents, invoices, toast]);
 
   const handleClearAllocations = useCallback(() => {
     setInvoices((prev) => prev.map((inv) => ({ ...inv, allocated_cents: 0 })));
@@ -579,7 +588,7 @@ export default function PaymentAllocation() {
   // Why Apply Payment cannot go ahead with what is on screen, or null.
   const entryProblem = (): string | null => {
     if (invoicesNotReady) return 'Wait for the open invoices to load before applying the check.';
-    if (checkAmountRefused) return MONEY_PRECISION_MESSAGE;
+    if (checkAmountProblem) return checkAmountProblem;
     if (checkCents <= 0) return 'Enter a check amount';
     if (totalAllocated > checkCents) return 'Allocations exceed check amount';
     if (hasValidationError) return 'Some allocations exceed invoice balances';
@@ -943,15 +952,13 @@ export default function PaymentAllocation() {
                     // Choose the customer first: the open invoices to pay come from them.
                     disabled={submitting || !selectedCustomer}
                     onChange={(e) => setCheckAmountInput(e.target.value)}
-                    aria-invalid={checkAmountRefused}
-                    className={`w-full pl-9 pr-3 py-2 text-sm font-semibold bg-white border rounded-lg focus:outline-none focus:ring-2 focus:ring-crx-green/20 focus:border-crx-green disabled:bg-gray-50 ${checkAmountRefused ? 'border-red-400' : 'border-gray-200'}`}
+                    aria-invalid={!!checkAmountProblem}
+                    aria-describedby={checkAmountProblem ? 'payment-check-error' : undefined}
+                    className={`w-full pl-9 pr-3 py-2 text-sm font-semibold bg-white border rounded-lg focus:outline-none focus:ring-2 focus:ring-crx-green/20 focus:border-crx-green disabled:bg-gray-50 ${checkAmountProblem ? 'border-red-400' : 'border-gray-200'}`}
                   />
                 </div>
-                {/* A refused amount (more than two decimals) parses to null, so checkCents is
-                    0 and both action buttons stay disabled — the handler toasts can never
-                    fire. Say why right under the field instead (CodeRabbit on PR #588). */}
-                {checkAmountRefused && (
-                  <p role="alert" className="mt-1 text-sm text-red-600">{MONEY_PRECISION_MESSAGE}</p>
+                {checkAmountProblem && (
+                  <p id="payment-check-error" role="alert" className="mt-1 text-sm text-red-600">{checkAmountProblem}</p>
                 )}
               </div>
 
@@ -1056,7 +1063,7 @@ export default function PaymentAllocation() {
                         icon={<ListChecks className="w-4 h-4" />}
                         onClick={handlePayFullBalance}
                         showChevron={false}
-                        disabled={submitting || customerBeingChanged || invoicesNotReady || invoices.length === 0 || checkAmountRefused || checkCents <= 0}
+                        disabled={submitting || customerBeingChanged || invoicesNotReady || invoices.length === 0 || checkCents <= 0}
                         title="Enter the check amount first. Fills every open invoice with its full balance; any extra becomes prepay credit. Nothing is saved until Apply Payment."
                       >
                         Pay full balance

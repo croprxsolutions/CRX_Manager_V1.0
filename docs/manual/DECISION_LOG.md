@@ -1,13 +1,5 @@
 # Decision Log
 
-## 2026-12-18 — v0.5.0: release apply reviews report Mason's accepted known issues as tracked MEDs
-
-**Decision (Mason, Slack DM to Taha).** 2026-12-15: "I accept them as known issues ... Skip them, or anything else rare that's holding the release ... Use your judgment, including the documented accept-a-reviewed-risk route you suggested." 2026-12-16: the permissions and who-can-see-what items "don't let those edge cases hold up the release. Log them as known issues." Taha (2026-12-15) asked that this be a documented route sent as a PR, not a loosened gate.
-
-**Why:** the combined v0.5.0 apply review found new rare HIGHs in every round (rounds 1–3 on 2026-12-18: 4, 1, 3), mostly who-can-see-what timing and refusal-message cases, and the apply gate had no way to accept one.
-
-**What this implies:** the two apply reviewer charters list each accepted defect by object for the current release only; a matching finding is MED tagged KNOWN-ISSUE and tracked in `docs/manual/known-issues.d/`. Anything else keeps its severity, and a finding that can write or keep a wrong money, stock, quantity or acreage figure is never covered. The list is emptied when the release ships.
-
 ## 2026-11-27 — Field app: a line's vendor is where we got the product; "Customer" is a vendor
 
 **Decision (Mason, Slack #crx-work reply to Taha, 2026-11-27).** The vendor on a product line is always where we got the product, changeable per line. A grower's own product uses the vendor "Customer", linked to that customer, and prints "(customer)"; it bills $0 but stays on the application record and year-end summary. "Customer supplied" derives from vendor = Customer and is never set on another vendor's line. A customer's dropped-off chemical can be kept in our inventory under vendor Customer, linked to them, without price; it is theirs and is never sold to another customer or counted as ours in stock holds or the purchasing plan.

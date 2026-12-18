@@ -8059,9 +8059,9 @@ function QuoteBuilder() {
               name: target.section_name,
               lineCount: passLineCount(target.items),
               sent: !!target.id && (currentStatus === 'sent' || currentStatus === 'revised'),
-              booked: target.confidence_loaded === 'firm',
+              booked: !customerView && target.confidence_loaded === 'firm',
               // Held now: the same per-product match the section's "Held for this booking" line uses.
-              held: target.confidence_loaded === 'firm'
+              held: !customerView && target.confidence_loaded === 'firm'
                 && target.items.some((item) => !!item.product_id && activePlannedHolds.some((hold) => hold.product_id === item.product_id)),
             })}
             confirmLabel="Remove section"

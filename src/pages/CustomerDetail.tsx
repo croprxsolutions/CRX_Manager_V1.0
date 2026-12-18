@@ -1042,10 +1042,12 @@ export default function CustomerDetail() {
     openSection(section);
   };
 
-  // Revealing cancelled history should never change the source for Repeat last quote.
-  const lastQuote = quotes.find((q) => q.status !== 'cancelled');
+  // Keep the original source. Never silently substitute an older quote for a hidden one.
+  const lastQuote = quotes[0];
+  const repeatVisible = lastQuote && (lastQuote.status !== 'cancelled'
+    || (showCancelledQuotes && (!quotePlannedFilter || lastQuote.is_planned)));
   const repeatLastQuote = async () => {
-    if (!lastQuote) return;
+    if (!repeatVisible) return;
     try {
       // Keyed per source quote: the server binds the key to the quote it copies (KI-10 batch 4c).
       const idemKey = duplicateQuoteIdem.getKeyFor(lastQuote.id);
@@ -1604,7 +1606,8 @@ export default function CustomerDetail() {
             canSell={profile?.role === 'admin' || profile?.role === 'sales_rep'}
             canReactivate={(isAdmin || profile?.role === 'sales_rep') && customer.is_active === false}
             reactivateDisabled={saving}
-            hasLastQuote={!!lastQuote}
+            repeatLabel={repeatVisible ? (lastQuote.status === 'cancelled'
+              ? `Repeat cancelled quote ${lastQuote.quote_number}` : 'Repeat last quote') : null}
             onReactivate={() => setReactivateOpenFor(id ? { id, rowVersion: customerRowVersionRef.current } : null)}
             customerId={id ?? ''}
             onRepeatLastQuote={() => void repeatLastQuote()}

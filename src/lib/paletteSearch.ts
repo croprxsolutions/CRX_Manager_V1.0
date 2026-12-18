@@ -1,4 +1,4 @@
-import type { QuoteLevels } from './quoteStatusLabel';
+import type { Quote } from '../types';
 import { supabase } from './db';
 import { ilikeOrPattern } from './recordSearch';
 import { searchByNumberOrCustomerName } from './customerNameSearch';
@@ -9,7 +9,7 @@ import { searchByNumberOrCustomerName } from './customerNameSearch';
 const QUOTE_SEARCH_SELECT = 'id, quote_number, status, created_at, quote_sections(confidence), customer:customers(farm_name)';
 const QUOTE_SEARCH_BY_CUSTOMER_SELECT = 'id, quote_number, status, created_at, quote_sections(confidence), customer:customers!inner(farm_name)';
 
-export interface PaletteQuoteResult extends QuoteLevels {
+export interface PaletteQuoteResult extends Pick<Quote, 'quote_sections'> {
   id: string;
   quote_number: string;
   status: string;

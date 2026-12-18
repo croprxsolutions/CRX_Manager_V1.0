@@ -72,7 +72,7 @@ import { ORDER_COLUMNS, QUOTE_COLUMNS, withAdminCosts } from '../lib/costFields'
 import type { YearEndSummaryOptions } from '../lib/yearEndSummaryPdf';
 import type { YearEndSummaryData } from '../types';
 import { toSentryError } from '../lib/sentryError';
-import { quoteDisplayStatus, quoteStatusLabel, type QuoteLevels } from '../lib/quoteStatusLabel';
+import { quoteDisplayStatus, quoteStatusLabel } from '../lib/quoteStatusLabel';
 
 // P3 perf: lazy-load the heavy Mapbox map components so CustomerDetail (a
 // high-traffic page) doesn't pull the ~1.68 MB vendor-mapbox chunk on initial
@@ -264,7 +264,7 @@ export default function CustomerDetail() {
   const [timeline, setTimeline] = useState<ActivityFeedItem[]>([]);
   const [timelineLoading, setTimelineLoading] = useState(false);
 
-  const [quotes, setQuotes] = useState<(Quote & QuoteLevels)[]>([]);
+  const [quotes, setQuotes] = useState<Quote[]>([]);
   const [showCancelledQuotes, setShowCancelledQuotes] = useState(false);
   const [orders, setOrders] = useState<(Order & { fulfillment_pct: number })[]>([]);
   const [deliveries, setDeliveries] = useState<(Delivery & { driver_name: string })[]>([]);
@@ -734,7 +734,7 @@ export default function CustomerDetail() {
         .is('deleted_at', null)
         .order('created_at', { ascending: false });
       // Cost is admin-only (Mason, 2026-10-15).
-      let quoteRows = (data || []) as (Quote & QuoteLevels)[];
+      let quoteRows = (data || []) as Quote[];
       try {
         quoteRows = await withAdminCosts('quotes', quoteRows, isAdmin);
       } catch (err) {

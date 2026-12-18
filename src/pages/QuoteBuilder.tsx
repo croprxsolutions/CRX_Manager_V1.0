@@ -5158,7 +5158,7 @@ function QuoteBuilder() {
         // (e.g. another draw landed from a second tab) — surface it as-is.
         toast('error', errMsg);
       } else if (hasRpcCode(error, RpcErrorCodes.BOOKING_CLOSED)) {
-        toast('error', 'This booking is closed. You can draw only from a presented or revised quote.');
+        toast('error', 'This booking is closed. You can draw only from a sent or revised quote.');
       } else if (hasRpcCode(error, RpcErrorCodes.EMPTY_DRAW)) {
         toast('warning', 'Enter a quantity for at least one product');
       } else if (hasRpcCode(error, RpcErrorCodes.BOOKING_QUANTITY_INVALID)) {
@@ -5444,7 +5444,7 @@ function QuoteBuilder() {
       if (hasRpcCode(error, RpcErrorCodes.BOOKING_PARTIALLY_DRAWN)) {
         toast('warning', 'This booking has already been partly drawn. Use "Choose amounts" under Draw from booking for what is left instead of drawing the whole booking.');
       } else if (hasRpcCode(error, RpcErrorCodes.BOOKING_CLOSED)) {
-        toast('error', 'This booking is closed. You can draw only from a presented or revised quote.');
+        toast('error', 'This booking is closed. You can draw only from a sent or revised quote.');
       } else if (hasRpcCode(error, RpcErrorCodes.QUOTE_RESEND_REQUIRED)) {
         toast('error', resendRequiredMessage(error));
       } else if (hasRpcCode(error, RpcErrorCodes.COST_BASIS_REQUIRED)) {
@@ -5756,13 +5756,13 @@ function QuoteBuilder() {
       id: 'convert', label: 'Whole booking', icon: <ShoppingCart className="w-4 h-4" />,
       onAction: () => setConfirmConvertOpen(true),
       disabled: !canConvert || converting,
-      disabledReason: canConvert ? undefined : 'Drawing the whole booking is available once the quote is presented or revised.',
+      disabledReason: canConvert ? undefined : 'Drawing the whole booking is available once the quote is sent or revised.',
     },
     {
       id: 'draw', label: 'Choose amounts…', icon: <PackageOpen className="w-4 h-4" />,
       onAction: () => { openDrawDownModal(); },
       disabled: !canDraw || drawLoading,
-      disabledReason: canDraw ? undefined : 'Draw from booking is available once the quote is presented or revised.',
+      disabledReason: canDraw ? undefined : 'Draw from booking is available once the quote is sent or revised.',
     },
   ];
   const moreItems: ActionMenuItem[] = [

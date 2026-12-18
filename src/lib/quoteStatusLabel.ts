@@ -1,8 +1,5 @@
 import type { BadgeVariant } from '../components/ui/Badge';
 
-// Plain-English label for a quote status. Values stay unchanged; only display differs.
-export type QuoteLevels = { quote_sections?: { confidence: string | null }[] };
-
 // Keep the database status for all actions. Only a saved Firm section earns the Booked label.
 export function quoteDisplayStatus(status: string, sections?: { confidence?: string | null }[]): string {
   if (status !== 'sent') return status;

@@ -51,6 +51,7 @@ const quote = (n: number, status: string, over: Row = {}): Row => ({
   id: `q${n}`,
   quote_number: `Q-TEST-${n}`,
   status,
+  quote_sections: [{ confidence: 'firm' }],
   tier: 1,
   is_planned: false,
   customer_id: 'c1',
@@ -68,6 +69,27 @@ beforeEach(() => { H.tables = {}; H.role = 'admin'; });
 afterEach(cleanup);
 
 describe('Quotes list', () => {
+  it('filters sent quotes by level and reveals cancelled quotes without losing the others', async () => {
+    H.tables.quotes = [
+      quote(1, 'sent', { quote_sections: [{ confidence: null }] }),
+      quote(2, 'sent', { quote_sections: [{ confidence: 'maybe' }] }),
+      quote(3, 'sent'), quote(4, 'cancelled'),
+    ];
+    at('/quotes');
+    await screen.findByText('Q-TEST-1');
+    expect(screen.queryByText('Q-TEST-4')).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Show cancelled (1)' }));
+    expect(screen.getByText('Q-TEST-4')).toBeInTheDocument();
+    expect(screen.getByText('Q-TEST-1')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Hide cancelled (1)' }));
+    expect(screen.queryByText('Q-TEST-4')).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'All Status' }));
+    fireEvent.click(screen.getByRole('option', { name: 'Presented' }));
+    expect(screen.getByText('Q-TEST-1')).toBeInTheDocument();
+    expect(screen.queryByText('Q-TEST-2')).not.toBeInTheDocument();
+    expect(screen.queryByText('Q-TEST-3')).not.toBeInTheDocument();
+  });
+
   it('Planned programs chip toggles the filter', async () => {
     H.tables.quotes = [quote(1, 'draft', { is_planned: true }), quote(2, 'sent')];
     at('/quotes');
@@ -258,7 +280,7 @@ describe('Quotes list', () => {
     expect(await screen.findByText('Closed short', { selector: 'span' })).not.toHaveClass('capitalize');
     fireEvent.click(screen.getByRole('button', { name: 'All Status' }));
     const options = screen.getAllByRole('option').map((el) => el.textContent);
-    expect(options).toEqual(['All', 'Draft', 'Booked', 'Revised', 'Accepted', 'Declined', 'Expired', 'Cancelled', 'Fulfilled', 'Closed short']);
+    expect(options).toEqual(['All', 'Draft', 'Presented', 'Maybe', 'Booked', 'All sent', 'Revised', 'Accepted', 'Declined', 'Expired', 'Cancelled', 'Fulfilled', 'Closed short']);
   });
 
   it('desktop search uses the long board placeholder, and Import quotes is reachable on phone too', async () => {
@@ -427,7 +449,7 @@ describe('Quotes list on a phone', () => {
 
     fireEvent.click(screen.getByRole('button', { name: /^Total, high to low/ }));
     fireEvent.click(screen.getByRole('option', { name: 'Status, A to Z' }));
-    expect(cards()).toEqual(['Q-TEST-5', 'Q-TEST-3', 'Q-TEST-2']); // draft, revised, sent
+    expect(cards()).toEqual(['Q-TEST-2', 'Q-TEST-5', 'Q-TEST-3']); // Booked, Draft, Revised
 
     fireEvent.click(screen.getByRole('button', { name: /^Status, A to Z/ }));
     fireEvent.click(screen.getByRole('option', { name: 'As listed' }));

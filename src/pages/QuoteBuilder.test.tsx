@@ -4500,7 +4500,7 @@ describe('QuoteBuilder', () => {
     fireEvent.click(await screen.findByRole('menuitem', { name: 'Un-accept' }));
     fireEvent.change(screen.getByPlaceholderText('Why is this quote being reopened?'), { target: { value: 'Corrected customer request' } });
     fireEvent.click(screen.getByRole('button', { name: 'Un-accept' }));
-    await waitFor(() => expect(screen.getByText('Booked')).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByText('Presented')).toBeInTheDocument());
     expect(mockToast).toHaveBeenCalledWith('warning', expect.stringContaining('was reopened'));
     expect(mockToast).not.toHaveBeenCalledWith('success', 'Quote reopened to sent.');
   });
@@ -4523,7 +4523,7 @@ describe('QuoteBuilder', () => {
     await waitFor(() => expect(mockRpc).toHaveBeenCalledWith('create_quote_version', expect.objectContaining({
       p_expected_row_version: 8,
     })));
-    await waitFor(() => expect(screen.getByText('Booked')).toBeInTheDocument());
+    await waitFor(() => expect(within(screen.getByTestId('quote-header')).getByText('Maybe')).toBeInTheDocument());
     fireEvent.click(await screen.findByRole('button', { name: 'Revise quote' }));
     await waitFor(() => expect(mockRpc).toHaveBeenCalledWith('save_quote', expect.objectContaining({
       p_quote_payload: expect.objectContaining({ row_version_expected: 9 }),
@@ -4552,7 +4552,7 @@ describe('QuoteBuilder', () => {
     // Version still recording: an edit made now would not be in the sent booking.
     expect(screen.getByDisplayValue('Products')).toBeDisabled();
     finishVersion({ data: { version_number: 1, row_version: 9 }, error: null });
-    await waitFor(() => expect(screen.getByText('Booked')).toBeInTheDocument());
+    await waitFor(() => expect(within(screen.getByTestId('quote-header')).getByText('Maybe')).toBeInTheDocument());
   });
 
   it('requires a numeric reload and a new confirmed freeze before retrying an aborted email', async () => {
@@ -6994,6 +6994,14 @@ describe('QuoteBuilder', () => {
     // Each figure is a label with its value right after it.
     const figure = (label: string) => within(summary()).queryByText(label)?.nextElementSibling?.textContent ?? null;
 
+    it('shows a negative line and summary margin in red', async () => {
+      serve('draft');
+      const price = await screen.findByLabelText('Price per unit');
+      fireEvent.change(price, { target: { value: '4' } });
+      expect(within(summary()).getByText(/-50\.0%/)).toHaveClass('text-red-700');
+      expect(screen.getByText(/-\$4\.00 · -50\.0%/)).toHaveClass('text-red-700');
+    });
+
     it('summary shows total, cost, profit and margin for admin', async () => {
       serve('draft');
       // The fixture line: 2 gal at $10.00 (cost $6.00), so $20.00, cost $12.00, profit $8.00, 40.0%.
@@ -7027,10 +7035,10 @@ describe('QuoteBuilder', () => {
     it('booking figures show only when the settlement shows today', async () => {
       const settlement = { found: true, booked_cents: 10000, drawn_cents: 2500, remaining_cents: 7500, prepay_remaining_cents: 0, prepay_earmarked_cents: 0, prepay_applied_cents: 0, lines: [] };
       serve('sent', settlement);
-      await waitFor(() => expect(figure('Booked')).toBe('$100.00'));
+      await waitFor(() => expect(figure('Quoted')).toBe('$100.00'));
       expect(figure('Drawn')).toBe('$25.00');
       expect(figure('Left to draw')).toBe('$75.00');
-      expect(within(summary()).getByRole('progressbar', { name: 'Drawn of booked' })).toHaveAttribute('aria-valuenow', '25');
+      expect(within(summary()).getByRole('progressbar', { name: 'Drawn of quoted' })).toHaveAttribute('aria-valuenow', '25');
       // Valid list markup: every child of a dl item is a dt or dd.
       for (const item of Array.from(summary().querySelectorAll('dl > div'))) {
         expect(Array.from(item.children).map((el) => el.tagName)).toEqual(['DT', 'DD']);
@@ -7078,6 +7086,7 @@ describe('QuoteBuilder', () => {
       const sentSwitch = await screen.findByRole('switch', { name: /^Planned program/ });
       await screen.findByRole('button', { name: 'Revise quote' });
       expect(sentSwitch).toBeDisabled();
+      expect(screen.queryByText(/This quote is booked/i)).not.toBeInTheDocument();
     });
   });
 
@@ -7131,9 +7140,8 @@ describe('QuoteBuilder', () => {
       serveTabs('sent', { settlement: { ...SETTLEMENT, lines: [{ product_id: 'p', product_name: 'Tab Product', booked_qty: 5, drawn_qty: 1, remaining_qty: 4 }] } });
       fireEvent.click(await screen.findByRole('tab', { name: 'Booking balance' }));
       expect(await screen.findByText('Tab Product')).toBeInTheDocument();
-      // The strip is the only place in the tab that shows Booked once its duplicate figures are gone
-      // (the header's status badge also reads Booked for a sent quote).
-      expect(screen.getAllByText('Booked')).toHaveLength(3); // status badge + strip label + table header
+      expect(screen.getAllByText('Quoted')).toHaveLength(2); // strip label + table header
+      expect(screen.queryByText('Booked')).not.toBeInTheDocument();
       expect(screen.queryByText('Remaining to draw')).not.toBeInTheDocument();
       cleanup();
 
@@ -8024,16 +8032,17 @@ describe('QuoteBuilder', () => {
       expect(mockToast).not.toHaveBeenCalledWith('warning', expect.anything());
     });
 
-    it("column chips keep today's defaults and toggle the same 12 columns", async () => {
+    it("column chips keep today's defaults with manufacturer available", async () => {
       serveAt('draft');
       const dialog = await openPreview();
       const chips = within(within(dialog).getByRole('group', { name: 'Columns on the PDF' })).getAllByRole('button');
       expect(chips.map((c) => c.textContent)).toEqual([
-        'Product', 'Category', 'Notes', 'Suggested rate', 'Rate', 'Unit', 'Acres', 'Quantity', 'Container', 'Price', '$/Acre', 'Total',
+        'Product', 'Manufacturer', 'Category', 'Notes', 'Suggested rate', 'Rate', 'Unit', 'Acres', 'Quantity', 'Container', 'Price', '$/Acre', 'Total',
       ]);
       expect(chips.filter((c) => c.getAttribute('aria-pressed') === 'true').map((c) => c.textContent))
         .toEqual(['Product', 'Rate', 'Acres', 'Quantity', 'Price', 'Total']);
 
+      fireEvent.click(within(dialog).getByRole('button', { name: 'Manufacturer' }));
       fireEvent.click(within(dialog).getByRole('button', { name: 'Category' }));
       fireEvent.click(within(dialog).getByRole('button', { name: 'Total' }));
       expect(within(dialog).getByRole('button', { name: 'Category' })).toHaveAttribute('aria-pressed', 'true');
@@ -8042,7 +8051,7 @@ describe('QuoteBuilder', () => {
       fireEvent.click(within(dialog).getByRole('button', { name: 'Download' }));
       await waitFor(() => expect(vi.mocked(downloadQuotePdf)).toHaveBeenCalledWith(
         expect.anything(),
-        ['product', 'actual_rate', 'acres', 'qty', 'price_unit', 'category'],
+        ['product', 'manufacturer', 'actual_rate', 'acres', 'qty', 'price_unit', 'category'],
       ));
     });
 
@@ -9084,8 +9093,8 @@ describe('QuoteBuilder load failures', () => {
       ? { data: { found: true, booked_cents: 12345, drawn_cents: 0, remaining_cents: 12345, prepay_remaining_cents: 0, prepay_earmarked_cents: 0, prepay_applied_cents: 0, lines: [] }, error: null }
       : { data: null, error: null }));
     fireEvent.click(screen.getByRole('button', { name: /Try again/ }));
-    // "Booked" shows once, in the summary strip (the balance tab holds the per-product table).
-    expect(await screen.findAllByText('Booked')).toHaveLength(1);
+    // "Quoted" shows once, in the summary strip (the balance tab holds the per-product table).
+    expect(await screen.findAllByText('Quoted')).toHaveLength(1);
     expect(screen.queryByText('The booking settlement could not be loaded')).not.toBeInTheDocument();
   });
 

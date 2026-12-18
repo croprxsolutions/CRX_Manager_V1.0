@@ -72,7 +72,7 @@ import { ORDER_COLUMNS, QUOTE_COLUMNS, withAdminCosts } from '../lib/costFields'
 import type { YearEndSummaryOptions } from '../lib/yearEndSummaryPdf';
 import type { YearEndSummaryData } from '../types';
 import { toSentryError } from '../lib/sentryError';
-import { quoteStatusLabel } from '../lib/quoteStatusLabel';
+import { quoteDisplayStatus, quoteStatusLabel, type QuoteLevels } from '../lib/quoteStatusLabel';
 
 // P3 perf: lazy-load the heavy Mapbox map components so CustomerDetail (a
 // high-traffic page) doesn't pull the ~1.68 MB vendor-mapbox chunk on initial
@@ -264,7 +264,8 @@ export default function CustomerDetail() {
   const [timeline, setTimeline] = useState<ActivityFeedItem[]>([]);
   const [timelineLoading, setTimelineLoading] = useState(false);
 
-  const [quotes, setQuotes] = useState<Quote[]>([]);
+  const [quotes, setQuotes] = useState<(Quote & QuoteLevels)[]>([]);
+  const [showCancelledQuotes, setShowCancelledQuotes] = useState(false);
   const [orders, setOrders] = useState<(Order & { fulfillment_pct: number })[]>([]);
   const [deliveries, setDeliveries] = useState<(Delivery & { driver_name: string })[]>([]);
   const [fields, setFields] = useState<(Field & { customer_name: string })[]>([]);
@@ -727,13 +728,13 @@ export default function CustomerDetail() {
     } else if (selectedTab === 'quotes') {
       const { data } = await supabase
         .from('quotes')
-        .select(QUOTE_COLUMNS)
+        .select(`${QUOTE_COLUMNS}, quote_sections(confidence)`)
         .eq('customer_id', id!)
         // "Repeat last quote" copies quotes[0]: a deleted quote must never be it.
         .is('deleted_at', null)
         .order('created_at', { ascending: false });
       // Cost is admin-only (Mason, 2026-10-15).
-      let quoteRows = (data || []) as Quote[];
+      let quoteRows = (data || []) as (Quote & QuoteLevels)[];
       try {
         quoteRows = await withAdminCosts('quotes', quoteRows, isAdmin);
       } catch (err) {
@@ -1636,12 +1637,19 @@ export default function CustomerDetail() {
 
       {!isNew && <FoldBand section={FOLD_BY_ID.quotes} open={openSections.has('quotes')} onToggle={() => toggleSection('quotes')} />}
       {openSections.has('quotes') && !isNew && (() => {
-        const filteredQuotes = quotePlannedFilter ? quotes.filter((q) => q.is_planned) : quotes;
+        const matching = quotePlannedFilter ? quotes.filter((q) => q.is_planned) : quotes;
+        const cancelled = matching.filter((q) => q.status === 'cancelled').length;
+        const filteredQuotes = showCancelledQuotes ? matching : matching.filter((q) => q.status !== 'cancelled');
         return (
         <Card padding={false}>
           <div className="p-5">
             {/* The fold band above names this section; New quote and Repeat last quote sit in the page header. */}
             <div className="flex flex-wrap justify-end gap-2 items-center">
+              {cancelled > 0 && (
+                <Button variant="secondary" onClick={() => setShowCancelledQuotes(!showCancelledQuotes)}>
+                  {showCancelledQuotes ? 'Hide' : 'Show'} cancelled ({cancelled})
+                </Button>
+              )}
               <button
                 onClick={() => setQuotePlannedFilter(!quotePlannedFilter)}
                 className={`px-3 py-1.5 text-xs rounded-lg transition-colors ${quotePlannedFilter ? 'bg-amber-100 text-amber-800 border border-amber-200' : 'border border-gray-200 text-secondary hover:bg-gray-50'}`}
@@ -1658,7 +1666,7 @@ export default function CustomerDetail() {
             </div>
           ) : filteredQuotes.length === 0 ? (
             <div className="px-5 pb-5">
-              <p className="text-sm text-secondary">{quotePlannedFilter ? 'No planned programs for this customer.' : 'No quotes for this customer yet.'}</p>
+              <p className="text-sm text-secondary">{cancelled ? 'Cancelled quotes are hidden.' : quotePlannedFilter ? 'No planned programs for this customer.' : 'No quotes for this customer yet.'}</p>
             </div>
           ) : (
             <div className="overflow-x-auto">
@@ -1684,7 +1692,7 @@ export default function CustomerDetail() {
                       <td data-label="Status" className="px-4 py-3">
                         <>
                           <Badge variant={statusToBadgeVariant[q.status] || 'default'}>
-                            {q.status === 'closed_by_application' ? 'Fulfilled (Applied)' : q.status === 'closed_short' ? 'Closed — Short' : quoteStatusLabel(q.status)}
+                            {q.status === 'closed_by_application' ? 'Fulfilled (Applied)' : q.status === 'closed_short' ? 'Closed — Short' : quoteStatusLabel(quoteDisplayStatus(q.status, q.quote_sections))}
                           </Badge>
                           {q.is_planned && (
                             <span className="ml-1 px-1.5 py-0.5 text-[10px] font-medium bg-amber-100 text-amber-800 rounded">

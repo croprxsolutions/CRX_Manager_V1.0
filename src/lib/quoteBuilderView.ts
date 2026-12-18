@@ -46,11 +46,12 @@ export function sectionNeedsRemoveConfirm(s: {
 }
 
 /** B3 (PR 1): names the section and its product line count; a saved section of a booked quote says what Save would change. */
-export function removeSectionMessage(s: { name: string; lineCount: number; booked: boolean; held: boolean }): string {
+export function removeSectionMessage(s: { name: string; lineCount: number; sent: boolean; booked: boolean; held: boolean }): string {
   const name = s.name.trim() || 'Untitled section';
   const lines = s.lineCount === 0 ? '' : ` and its ${s.lineCount} ${s.lineCount === 1 ? 'line' : 'lines'}`;
   const question = `Remove section "${name}"${lines}?`;
-  if (!s.booked) return question;
+  if (!s.sent) return question;
+  if (!s.booked) return `${question} Saving changes the presented quote. If some was already drawn, Save may refuse and say why.`;
   return `${question} This quote is booked. Saving takes ${s.lineCount === 0 ? 'this section' : 'these lines'} off the grower's booking`
     + `${s.held ? ' and lets go of the stock held for it' : ''}. `
     + 'If some was already drawn, Save may refuse and say why.';

@@ -21,7 +21,7 @@ import { convertQuoteToOrderWithRowVersion } from '../lib/quoteLifecycleRpc';
 import { resendRequiredMessage } from '../lib/quotePriceLock';
 import { fetchAllRows, fetchAllRowsForIds, pageWithList } from '../lib/pagedRead';
 import { QUOTE_COLUMNS } from '../lib/costFields';
-import { quoteStatusLabel, quoteBadgeVariant } from '../lib/quoteStatusLabel';
+import { quoteDisplayStatus, quoteStatusLabel, quoteBadgeVariant } from '../lib/quoteStatusLabel';
 import { applyTableSearchSort, type SortDir } from '../lib/tableSearchSort';
 import { useIsPhone } from '../hooks/useIsPhone';
 import { listSortParam, oneOf, parseListSort, useUrlListState } from '../hooks/useUrlListState';
@@ -43,10 +43,10 @@ import { trackBusinessEvent } from '../lib/metrics';
 import type { Quote, BookingRolloverRow } from '../types';
 
 const DELETABLE = ['draft', 'sent', 'revised'];
-const STATUSES = ['draft', 'sent', 'revised', 'accepted', 'declined', 'expired', 'cancelled', 'closed_by_application', 'closed_short'];
+const STATUSES = ['draft', 'presented', 'maybe', 'booked', 'sent', 'revised', 'accepted', 'declined', 'expired', 'cancelled', 'closed_by_application', 'closed_short'];
 // The Dropdown needs a real key for "no status filter"; it maps back to ''.
 const ALL = 'all';
-const STATUS_OPTIONS = [{ value: ALL, label: 'All' }, ...STATUSES.map((s) => ({ value: s, label: quoteStatusLabel(s) }))];
+const STATUS_OPTIONS = [{ value: ALL, label: 'All' }, ...STATUSES.map((s) => ({ value: s, label: s === 'sent' ? 'All sent' : quoteStatusLabel(s) }))];
 const SEARCH_KEYS = ['quote_number', 'customer_name', 'product_names'];
 const SEARCH_LABEL = 'Search by quote number, customer or product';
 // Phone sort chip wording per sortable column (ascending, descending); others read "<Header>, A to Z / Z to A".
@@ -61,22 +61,24 @@ const SORT_WORDS: Record<string, [string, string, string]> = {
 const quotesWord = (n: number) => (n === 1 ? 'quote' : 'quotes');
 // Search, filters, sort and Mine/All live in the address, so Back from a quote brings the same view back.
 // `filter=planned` is the address the dashboard's planned-programs alert already links to.
-const LIST_DEFAULTS = { q: '', status: '', filter: '', sort: '', mine: '' } as const;
+const LIST_DEFAULTS = { q: '', status: '', filter: '', sort: '', mine: '', cancelled: '' } as const;
 const STATUS_VALUES = ['', ...STATUSES];
-const SORTABLE_KEYS = ['quote_number', 'status', 'tier', 'total_price', 'created_at', 'expires_at'];
+const SORTABLE_KEYS = ['quote_number', 'displayStatus', 'tier', 'total_price', 'created_at', 'expires_at'];
 
 const shortDate = (d: Date, withYear = true) =>
   d.toLocaleDateString('en-US', withYear ? { month: 'short', day: 'numeric', year: 'numeric' } : { month: 'short', day: 'numeric' });
 
 // Row shape with denormalized, searchable strings (F1: search by product/customer).
-interface QuoteRow extends Quote {
+interface QuoteRow extends Pick<Quote, 'id' | 'quote_number' | 'customer_id' | 'created_by' | 'salesman_id' | 'tier' | 'is_planned' | 'total_price' | 'expires_at' | 'created_at' | 'row_version'> {
+  status: string;
+  displayStatus: string;
   customer_name: string;
   /** The customer's assigned sales rep, for Mine. */
   customer_rep_id: string | null;
   product_names: string;
 }
 
-// Today's row actions and conditions: Draw whole booking only for sent (Booked) and revised.
+// Today's row actions and conditions: Draw whole booking only for sent and revised.
 // A component (not an inline items list) so the handlers stay event props, never render-time calls.
 function RowMenu({ row, onConvert, onDuplicate }: { row: QuoteRow; onConvert: (row: QuoteRow) => void; onDuplicate: (id: string) => void }) {
   const items: ActionMenuItem[] = [
@@ -101,6 +103,7 @@ export default function Quotes() {
   const [loadFailed, setLoadFailed] = useState(false);
   const [list, setList] = useUrlListState(LIST_DEFAULTS);
   const statusFilter = oneOf(list.status, STATUS_VALUES, '');
+  const showCancelled = list.cancelled === '1';
   const plannedFilter = list.filter === 'planned';
   // Held here (not inside the table) so the result count matches the rows shown.
   const search = list.q;
@@ -326,7 +329,7 @@ export default function Quotes() {
       if (hasRpcCode(err, RpcErrorCodes.BOOKING_PARTIALLY_DRAWN)) {
         toast('warning', 'This booking has already been partly drawn. Open it and use Draw from booking for what is left instead of drawing the whole booking.');
       } else if (hasRpcCode(err, RpcErrorCodes.BOOKING_CLOSED)) {
-        toast('error', 'This booking is closed. You can draw only from a booked or revised quote.');
+        toast('error', 'This booking is closed. You can draw only from a presented or revised quote.');
       } else if (hasRpcCode(err, RpcErrorCodes.QUOTE_RESEND_REQUIRED)) {
         // The sent-price lock (20261027040000): an expected refusal with a plain-English instruction.
         toast('error', resendRequiredMessage(err));
@@ -355,7 +358,7 @@ export default function Quotes() {
     // Read every page: a single request is silently cut off at the server's row cap.
     const { data, error } = await fetchAllRows((from, to) => pageWithList(supabase
       .from('quotes')
-      .select(`${QUOTE_COLUMNS}, customer:customers(farm_name, assigned_sales_rep)`, { count: 'exact' })
+      .select(`${QUOTE_COLUMNS}, quote_sections(confidence), customer:customers(farm_name, assigned_sales_rep)`, { count: 'exact' })
       .is('deleted_at', null)
       .order('created_at', { ascending: false })
       .order('id')
@@ -373,9 +376,10 @@ export default function Quotes() {
 
     // Seed rows with searchable strings; customer name is denormalized off the join.
     const quoteList: QuoteRow[] = data.map((q) => {
-      const customer = (q as { customer?: { farm_name?: string; assigned_sales_rep?: string | null } | null }).customer;
+      const customer = q.customer;
       return {
-        ...(q as Quote),
+        ...q,
+        displayStatus: quoteDisplayStatus(q.status, q.quote_sections),
         customer_name: customer?.farm_name || '',
         customer_rep_id: customer?.assigned_sales_rep ?? null,
         product_names: '',
@@ -438,9 +442,11 @@ export default function Quotes() {
     fetchQuotes();
   }, [fetchQuotes]);
 
+  const cancelledCount = quotes.filter((q) => q.status === 'cancelled').length;
   const filtered = quotes.filter((q) => {
     if (plannedFilter && !q.is_planned) return false;
-    if (statusFilter && q.status !== statusFilter) return false;
+    if (statusFilter && statusFilter !== q.status && statusFilter !== q.displayStatus) return false;
+    if (!statusFilter && !showCancelled && q.status === 'cancelled') return false;
     if (mineOnly && !isMyRecord(q, q.customer_rep_id, myId)) return false;
     return true;
   });
@@ -476,8 +482,8 @@ export default function Quotes() {
     ),
   };
 
-  const filtersActive = !!statusFilter || plannedFilter || mineOnly;
-  const clearFilters = () => setList({ status: '', filter: '', mine: '' });
+  const filtersActive = !!statusFilter || plannedFilter || mineOnly || showCancelled;
+  const clearFilters = () => setList({ status: '', filter: '', mine: '', cancelled: '' });
   const shownCount = visible.length;
 
   // ─── Bulk action handlers ───────────────────────────────────
@@ -488,7 +494,7 @@ export default function Quotes() {
         const c = v as { farm_name?: string } | undefined;
         return c?.farm_name || '-';
       }},
-      { key: 'status', header: 'Status' },
+      { key: 'displayStatus', header: 'Status', format: (v) => quoteStatusLabel(String(v)) },
       { key: 'tier', header: 'Tier' },
       { key: 'total_price', header: 'Total', format: (v) => fmtCSV(v as number) },
       { key: 'created_at', header: 'Created', format: (v) => fmtDateCSV(v as string) },
@@ -506,7 +512,7 @@ export default function Quotes() {
           const c = v as { farm_name?: string } | undefined;
           return c?.farm_name || '-';
         }},
-        { header: 'Status', key: 'status' },
+        { header: 'Status', key: 'displayStatus', format: (v) => quoteStatusLabel(String(v)) },
         { header: 'Tier', key: 'tier', format: (v) => `Tier ${v}` },
         { header: 'Total', key: 'total_price', align: 'right', format: (v) => fmt(Number(v)) },
         { header: 'Created', key: 'created_at', format: (v) => v ? new Date(String(v)).toLocaleDateString() : '-' },
@@ -584,12 +590,12 @@ export default function Quotes() {
     { key: 'delete', label: 'Delete quotes', shortLabel: 'Delete', icon: <Trash2 className="w-4 h-4" />, onClick: () => setDeleteModalOpen(true), variant: 'danger' as const },
   ];
 
-  const customerName = (row: QuoteRow) => (row.customer as unknown as { farm_name: string })?.farm_name || '-';
+  const customerName = (row: QuoteRow) => row.customer_name || '-';
   const isPastDue = (row: QuoteRow) =>
     !!row.expires_at && (row.status === 'sent' || row.status === 'revised') && row.expires_at.slice(0, 10) < localToday();
   const statusBadge = (row: QuoteRow) => (
-    <Badge variant={quoteBadgeVariant(row.status)} normalCase dot>
-      {quoteStatusLabel(row.status)}
+    <Badge variant={quoteBadgeVariant(row.displayStatus)} normalCase dot>
+      {quoteStatusLabel(row.displayStatus)}
     </Badge>
   );
 
@@ -608,7 +614,7 @@ export default function Quotes() {
       render: (row) => <span className="block max-w-64 truncate" title={customerName(row)}>{customerName(row)}</span>,
     },
     {
-      key: 'status',
+      key: 'displayStatus',
       header: 'Status',
       sortable: true,
       render: (row) => (
@@ -782,7 +788,7 @@ export default function Quotes() {
     const ro = new ResizeObserver(checkChips);
     ro.observe(el);
     return () => ro.disconnect();
-  }, [checkChips, loading, isPhone, statusFilter, plannedFilter, list.sort, mineOnly]);
+  }, [checkChips, loading, isPhone, statusFilter, plannedFilter, list.sort, mineOnly, showCancelled, cancelledCount]);
 
   if (loading) {
     return (
@@ -842,7 +848,7 @@ export default function Quotes() {
                     {rolloverRows.length}
                   </span>
                 )}
-                <HelpTip text="Every open booking (a booked or revised quote) with what was booked, what has been drawn and what is left. Use it at season end to see what is still outstanding. A Prepaid left column shows when a booking has prepayment set aside." />
+                <HelpTip text="Every open booking (a sent or revised quote) with what was booked, what has been drawn and what is left. Use it at season end to see what is still outstanding. A Prepaid left column shows when a booking has prepayment set aside." />
               </div>
               <button
                 type="button"
@@ -966,6 +972,13 @@ export default function Quotes() {
                 <span className="hidden lg:inline">Planned programs</span>
               </button>
               {/* Phones have no column headers, so the sort lives here (the same key and direction a header click sets). */}
+              {cancelledCount > 0 && (!statusFilter || statusFilter === 'cancelled') && (
+                <Button variant="secondary" className="shrink-0" onClick={() => setList({
+                  status: '', cancelled: showCancelled || statusFilter === 'cancelled' ? '' : '1',
+                })}>
+                  {showCancelled || statusFilter === 'cancelled' ? 'Hide' : 'Show'} cancelled ({cancelledCount})
+                </Button>
+              )}
               {isPhone && (
                 <Dropdown
                   inline
@@ -999,10 +1012,10 @@ export default function Quotes() {
             phoneSort={false}
             onRowClick={(row) => navigate(`/quotes/${row.id}`)}
             mobileRow={mobileRow}
-            emptyTitle={filtersActive || search ? 'No matching quotes' : 'No quotes yet'}
-            emptyDescription={filtersActive || search
+            emptyTitle={filtersActive || search ? 'No matching quotes' : cancelledCount ? 'Cancelled quotes are hidden' : 'No quotes yet'}
+            emptyDescription={cancelledCount && !filtersActive && !search ? 'Choose Show cancelled to see earlier quotes.' : filtersActive || search
               ? 'Try a different search or clear the filters.'
-              : 'Quotes are the first step. Build a quote and send it to your customer to book it, then draw orders from the booking.'}
+              : 'Create a quote to share prices. Set a section to Firm to book product when you present it.'}
             emptyAction={filtersActive ? (
               <Button variant="secondary" onClick={clearFilters}>Clear filters</Button>
             ) : search ? undefined : (

@@ -29,6 +29,9 @@ There is also a **Quick Delivery** shortcut that creates an order + delivery + d
 - `src/pages/QuoteBuilder.tsx` — multi-line quote editor (both `/quotes/new` and `/quotes/:id`)
 
 ### Status transitions
+
+The screens label a saved `sent` quote by its strongest section. Any Firm section shows **Booked**, otherwise any Maybe section shows **Maybe**, and all other sent quotes show **Presented**. These labels do not change draws, pricing, stock holds or transitions. Cancelled quotes remain available through **Show cancelled** on Quotes and in customer history.
+
 Allowed values: `draft`, `sent`, `revised`, `accepted`, `declined`, `expired`, `cancelled`, `closed_by_application`, `closed_short`.
 
 The database trigger `_enforce_quote_status_transition()` is authoritative. Without an explicit admin override, anything not listed raises `Invalid quote status transition`:

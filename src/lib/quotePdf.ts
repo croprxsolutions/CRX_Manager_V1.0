@@ -38,6 +38,7 @@ interface PdfQuoteSection {
 
 interface PdfQuoteItem {
   product_name: string;
+  manufacturer?: string;
   category?: string;
   notes?: string;
   suggested_rate?: string;
@@ -79,6 +80,7 @@ interface PdfQuoteData {
 // Column definitions for the dynamic PDF column system
 const PDF_COLUMN_DEFS: Record<string, { label: string; getValue: (item: PdfQuoteItem) => string; align?: 'right' }> = {
   product: { label: 'Product', getValue: (item) => item.product_name },
+  manufacturer: { label: 'Manufacturer', getValue: (item) => item.manufacturer || '' },
   category: { label: 'Category', getValue: (item) => item.category || '' },
   notes: { label: 'Notes', getValue: (item) => item.notes || '' },
   sug_rate: { label: 'Sug. Rate', getValue: (item) => item.suggested_rate || '-' },

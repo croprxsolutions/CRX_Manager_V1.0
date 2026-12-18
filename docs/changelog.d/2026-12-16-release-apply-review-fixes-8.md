@@ -19,3 +19,6 @@
 - A return closed at $0 with nothing to credit now shows "Return ... closed at $0: no credit issued" in the activity feed instead of "Credit issued".
 - Retrying a job completion with the field acres sent as empty (null) under the same request as a completion that used planned acres is now refused instead of returning the earlier result, online and in offline sync.
 - Completing a job refuses acres sprayed written as "-0" and a negative, NaN or infinite gallons applied, online and when an offline completion is saved, so they can no longer match an earlier completion or reach the application record. Blank, 0 and positive gallons still complete.
+- An offline job completion saved on a phone before this release without acres sprayed goes to Office review instead of completing with planned acres.
+- Completing a job refuses a start or end time that is not a real date and time, online and offline, so the application record always has a real date.
+- Quote lines, jobs and job fields refuse planned acres below 0 or not a real number.

@@ -21,6 +21,9 @@
  *   H1, H2 (round 17, 18 Dec, in the AFTER smoke, R17): "-0" acres never replay a 0-acre completion (online, staging) while
  *     "0.00", ".0" and 0 do; negative, NaN and Infinity volume are refused online and at staging; omitted, 0 and positive
  *     volume complete online and offline.
+ *   Round 18 (18 Dec): H1 at apply, pending legacy completion receipts without field_acres go to Office review; H3 (R18T)
+ *     non-finite or unreadable start/end times are refused online and at staging; H5 (R18A) quote line, job field and job
+ *     acres must be blank or finite and 0 or more.
  *   ROLLBACK: the reverse refuses autocommit, restores the exact earlier bodies, policy and write_offs grant, drops the triggers,
  *           removes the ledger row, H1 is back, a second reverse is refused.
  *
@@ -72,10 +75,10 @@ const OLD = { dup: '8b8bdbb533516a29701f842f92737a4e', start: 'ed05015351598b428
 const NEW = { dup: '6c8c2e8ddad8ea6eb5e5fed8edf21776', start: '833269ab641feef91bb5be60a91b6351', hidden: 'de72a6298da182991934d9ecbd76c385',
   billing: '4c7b750c10d9ff67a4576986af48578d', feedTrigger: '66c0bca1a0174aba5fa0b5eb2a620bc0', completeBody: '8fa122da529828dbc678a597682fe863',
   complete: '3dee6dec122e07ff0b789abf6f02ac85', stage: '948e6fda6b9e1d1af3cbf9ec6fe18c31', visible: '1ecd2b4b7da59c96bb0773b918bb013f',
-  authorizedNow: 'aad1a173925a5eec881c467b0e2b9ff3', canonical: '108aefcc7b180226a529a21447d0da8a', workCheck: '66eb771473afd3f1a9225dfbd5f81ea8', deliveryNow: 'ba723dfcfa8331f208863d603724a2fd', edit: '81181a0756c347952416b5cbbc7e826b',
+  authorizedNow: 'aad1a173925a5eec881c467b0e2b9ff3', canonical: '108aefcc7b180226a529a21447d0da8a', workCheck: 'f9e738c22176b30f1ec10b041a68768b', deliveryNow: 'ba723dfcfa8331f208863d603724a2fd', edit: '81181a0756c347952416b5cbbc7e826b',
   process: '9d00137bb13f02f657b6ed1313d648c0', choice: 'd791e395870b5a6075a8b18dbfdc23cb', billed: '25f08d4a89223446bac495ea37446158',
   voidPayment: '798533bfc5dc455eae8e9a4753d71747', deletePrepay: 'cb87a672d825bf750593f32e1050d561', label: '63cf847b865f0109f0bd17b572a6b5f7' };
-const PARTS = ['H1', 'G1', 'H2', 'G2', 'H2r', 'G4', 'H3', 'H3s', 'H1n', 'H2p', 'H1e', 'H3p', 'H4r', 'H4c', 'H5d', 'H4', 'H1c', 'H1l', 'H2t', 'H3b', 'R16H3', 'R17', 'G3'];
+const PARTS = ['H1', 'G1', 'H2', 'G2', 'H2r', 'G4', 'H3', 'H3s', 'H1n', 'H2p', 'H1e', 'H3p', 'H4r', 'H4c', 'H5d', 'H4', 'H1c', 'H1l', 'H2t', 'H3b', 'R16H3', 'R17', 'R18T', 'R18A', 'G3'];
 
 const md5 = (sig) => scalar(`SELECT COALESCE((SELECT md5(replace(prosrc, chr(13), '')) FROM pg_proc WHERE oid = to_regprocedure('${sig}')), 'none');`);
 const state = () => Object.fromEntries(Object.entries(SIGS).map(([k, sig]) => [k, md5(sig)]));
@@ -215,10 +218,23 @@ try {
     const bad = psql(`BEGIN;\n${pre}\n${readFileSync(FILE, 'utf8')}\nROLLBACK;`, { allowFailure: true });
     assert.match(`${bad.stdout}${bad.stderr}`, refusal, label);
   }
+  // Round 18 H1: two completion receipts the earlier stager left pending, one without field_acres (its acres may have
+  // been an explicit null it dropped) and one with them.
+  const [legacyNoAcres, legacyAcres] = [1, 2].map(() => scalar('SELECT gen_random_uuid();'));
+  psql(`SET session_replication_role = replica;
+    INSERT INTO public.offline_action_receipts (client_action_id, actor_id, operation, entity_id, schema_version, client_created_at,
+      entity_snapshot_at, request_payload, idempotency_key)
+    VALUES ('${legacyNoAcres}', (SELECT id FROM public.profiles LIMIT 1), 'complete_job', gen_random_uuid(), 1, now(), now(), '{"notes": "[R18] legacy"}', 'r18-${legacyNoAcres}'),
+           ('${legacyAcres}', (SELECT id FROM public.profiles LIMIT 1), 'complete_job', gen_random_uuid(), 1, now(), now(), '{"field_acres": []}', 'r18-${legacyAcres}');`);
   const result = applyAsOneMessage(FILE, { allowFailure: true });
   assert.equal(result.status, 0, `${result.stdout}\n${result.stderr}`);
   applied = true;
   assert.deepEqual(state(), NEW);
+  assert.equal(scalar(`SELECT string_agg(status || ':' || COALESCE(failure_code, '-'), ',' ORDER BY client_action_id = '${legacyAcres}')
+    FROM public.offline_action_receipts WHERE client_action_id IN ('${legacyNoAcres}', '${legacyAcres}');`),
+  'needs_review:PAYLOAD_INVALID,received:-', 'round 18 H1: a pending legacy completion without acres goes to Office review, one with acres stays');
+  psql(`DELETE FROM public.offline_action_receipts WHERE client_action_id IN ('${legacyNoAcres}', '${legacyAcres}');`);
+  console.log('[rar8] APPLY (round 18 H1): a pending completion receipt saved without field_acres by the earlier stager goes to Office review (PAYLOAD_INVALID) at apply; one with field_acres stays received');
   const again = applyAsOneMessage(FILE, { allowFailure: true });
   assert.notEqual(again.status, 0);
   assert.match(`${again.stdout}${again.stderr}`, /RELEASE_APPLY_REVIEW_8_PREFLIGHT: already applied/);
@@ -231,6 +247,7 @@ try {
     assert.deepEqual(await demotedWhileWaiting(kind), { demotedDuringWait: false, saved: true }, `${kind} after`);
   }
   console.log('[rar8] AFTER race: the demotion waits until the payment void or prepay delete has committed');
+  console.log('[rar8] AFTER (round 18, 18 Dec) H3, H5, in the AFTER smoke: infinite and unreadable start or end times are refused online and at staging (APPLIED_TIME_INVALID) and a real start dates the legal record; quote line, job field and job acres of -1, NaN or Infinity are refused by their checks, blank, 0 and 13.33 save');
   console.log('[rar8] AFTER (round 17, 18 Dec) H1, H2, in the AFTER smoke: "-0" acres are refused (FIELD_ACRES_INVALID) on a retry of a 0-acre completion and at staging, "0.00", ".0" and 0 replay it; negative, NaN, Infinity and non-numeric volume are refused online and negative at staging (APPLIED_VOLUME_INVALID); omitted, 0 and 12.5 gallons complete online and offline with matching job_applied_info and application_records.total_volume');
   console.log('[rar8] AFTER (round 16, 18 Dec) H3, in the AFTER smoke: the canonical completion form keeps an explicit null field_acres, so under the key of a completion saved with omitted (planned) acres an online retry and offline staging are refused (FIELD_ACRES_INVALID since round 17) and offline staging and processing do not record it as succeeded');
   console.log('[rar8] AFTER (round 15, 18 Dec) H4, in the AFTER smoke: a return closed at $0 reads "closed at $0: no credit issued", a credit-memo return "Credit issued"');

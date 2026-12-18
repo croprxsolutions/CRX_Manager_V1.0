@@ -7,6 +7,7 @@
 -- the activity-feed helper body from 20270429130000 and the activity_insert policy
 -- from 20270427170000, drops the four billing feed triggers, _activity_feed_from_billing_record, _activity_is_billing, _job_visible_to_caller,
 -- _job_action_authorized_now, _complete_job_work_canonical, _complete_job_work_check and _delivery_action_authorized_now,
+-- drops the three planned acreage checks (round 18; completion receipts sent to Office review stay there),
 -- and gives authenticated back INSERT on write_offs (admins only, by the 20260727145843 policy). The screens' own
 -- logActivity calls for the four billing events work again.
 -- It also removes the migration's ledger row, so the next deploy applies 20270429140000 again instead of skipping it.
@@ -34,7 +35,7 @@ BEGIN
         ('public._job_visible_to_caller()', '1ecd2b4b7da59c96bb0773b918bb013f'),
         ('public._job_action_authorized_now(uuid)', 'aad1a173925a5eec881c467b0e2b9ff3'),
         ('public._complete_job_work_canonical(jsonb)', '108aefcc7b180226a529a21447d0da8a'),
-        ('public._complete_job_work_check(jsonb)', '66eb771473afd3f1a9225dfbd5f81ea8'),
+        ('public._complete_job_work_check(jsonb)', 'f9e738c22176b30f1ec10b041a68768b'),
         ('public._delivery_action_authorized_now(uuid)', 'ba723dfcfa8331f208863d603724a2fd'),
         ('public._edit_prepay_credit_replay_impl_20261015(uuid,bigint,text,text,text,uuid,text)', '81181a0756c347952416b5cbbc7e826b'),
         ('public.process_offline_action(uuid,text)', '9d00137bb13f02f657b6ed1313d648c0'),
@@ -2678,6 +2679,11 @@ DROP FUNCTION public._job_visible_to_caller();
 DROP FUNCTION public._job_action_authorized_now(uuid);
 DROP FUNCTION public._complete_job_work_canonical(jsonb);
 DROP FUNCTION public._complete_job_work_check(jsonb);
+-- Round 18 H5: the planned acreage checks. Round 18 H1's completion receipts stay in Office review (no reverse: their
+-- acres were already lost before this release).
+ALTER TABLE public.quote_items DROP CONSTRAINT quote_items_acres_finite_nonneg_chk;
+ALTER TABLE public.job_fields DROP CONSTRAINT job_fields_acres_to_treat_finite_nonneg_chk;
+ALTER TABLE public.jobs DROP CONSTRAINT jobs_total_acres_finite_nonneg_chk;
 DROP FUNCTION public._delivery_action_authorized_now(uuid);
 
 DROP TRIGGER zz_activity_feed_from_billing_record ON public.write_offs;
@@ -2714,6 +2720,8 @@ BEGIN
      OR to_regprocedure('public._complete_job_work_canonical(jsonb)') IS NOT NULL
      OR to_regprocedure('public._complete_job_work_check(jsonb)') IS NOT NULL
      OR to_regprocedure('public._delivery_action_authorized_now(uuid)') IS NOT NULL
+     OR EXISTS (SELECT 1 FROM pg_constraint WHERE conname IN ('quote_items_acres_finite_nonneg_chk',
+                  'job_fields_acres_to_treat_finite_nonneg_chk', 'jobs_total_acres_finite_nonneg_chk'))
      OR NOT has_table_privilege('authenticated', 'public.write_offs', 'INSERT')
      OR NOT EXISTS (SELECT 1 FROM pg_policy
         WHERE polrelid = 'public.activity_feed'::regclass AND polname = 'activity_insert' AND polcmd = 'a'

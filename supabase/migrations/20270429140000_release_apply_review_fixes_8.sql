@@ -121,6 +121,14 @@
 --       total_volume.
 --     An explicit null field_acres (round 16) now gets the writer's FIELD_ACRES_INVALID from the validator, online and at
 --       staging.
+--   Round 18, 18 Dec (release review):
+--     H1 (legacy receipts): a completion receipt still pending from the earlier stager, which dropped an explicit null
+--       field_acres, and saved without field_acres goes to Office review at apply (PAYLOAD_INVALID); it is never sent to
+--       Complete (planned acres) or matched to a saved completion. New receipts keep field_acres as sent.
+--     H3 (application date): _complete_job_work_check also refuses a start or end time that is unreadable or not finite
+--       (APPLIED_TIME_INVALID), online and at staging, before the fingerprint and before anything is written.
+--     H5 (planned acreage): NOT VALID checks keep quote_items.acres, job_fields.acres_to_treat and jobs.total_acres blank
+--       or finite and 0 or more for every new or changed row, quote-backed or standalone.
 -- Not fixed here: M1 (invoice void vs payment lock order) is a known, documented issue.
 -- Apply after 20270429130000 in one transaction.
 -- Rollback: scripts/smoke/release-apply-review-fixes-8-reverse.sql.
@@ -145,7 +153,9 @@ BEGIN
      OR to_regprocedure('public._job_action_authorized_now(uuid)') IS NOT NULL
      OR to_regprocedure('public._complete_job_work_canonical(jsonb)') IS NOT NULL
      OR to_regprocedure('public._complete_job_work_check(jsonb)') IS NOT NULL
-     OR to_regprocedure('public._delivery_action_authorized_now(uuid)') IS NOT NULL THEN
+     OR to_regprocedure('public._delivery_action_authorized_now(uuid)') IS NOT NULL
+     OR EXISTS (SELECT 1 FROM pg_constraint WHERE conname IN ('quote_items_acres_finite_nonneg_chk',
+                  'job_fields_acres_to_treat_finite_nonneg_chk', 'jobs_total_acres_finite_nonneg_chk')) THEN
     RAISE EXCEPTION 'RELEASE_APPLY_REVIEW_8_PREFLIGHT: already applied';
   END IF;
   -- The bodies replaced, plus the Start wrapper left as it is.
@@ -760,8 +770,23 @@ DECLARE
   v_elem jsonb;
   v_acres_txt text;
   v_volume numeric;
+  v_key text;
+  v_time timestamptz;
 BEGIN
   IF jsonb_typeof(p_applied_info) IS DISTINCT FROM 'object' THEN RETURN; END IF;
+  -- v0.5.0 apply review 18 (H3), 18 Dec: the start time becomes the legal record's application date, so a start or end
+  -- time, when sent, must be a real (finite) date and time.
+  FOREACH v_key IN ARRAY ARRAY['actual_start_time', 'actual_end_time'] LOOP
+    IF p_applied_info->>v_key IS NOT NULL THEN
+      BEGIN
+        v_time := (p_applied_info->>v_key)::timestamptz;
+      EXCEPTION WHEN data_exception THEN v_time := 'infinity';
+      END;
+      IF NOT isfinite(v_time) THEN
+        RAISE EXCEPTION 'APPLIED_TIME_INVALID: start and end times must be real dates and times. Nothing was completed.' USING ERRCODE = '22023';
+      END IF;
+    END IF;
+  END LOOP;
   IF p_applied_info ? 'field_acres' THEN
     IF jsonb_typeof(p_applied_info->'field_acres') IS DISTINCT FROM 'array' THEN
       RAISE EXCEPTION 'FIELD_ACRES_INVALID: the acres sprayed must be sent as a list of fields. Nothing was completed.' USING ERRCODE = '22023';
@@ -3279,6 +3304,29 @@ END;
 $function$;
 REVOKE ALL ON FUNCTION public._apply_label_correction(uuid, jsonb, text, text, text) FROM PUBLIC, anon, authenticated, service_role;
 
+-- v0.5.0 apply review 18 (H1), 18 Dec: the stager before this release dropped an explicit null field_acres before it
+-- saved the work, so a pending completion receipt saved by it without field_acres may be acres the phone never
+-- confirmed; Complete would file planned acres for it, or processing would match it to a completion with omitted acres.
+-- Every such receipt goes to Office review now. From here the stager refuses that null and keeps field_acres as sent,
+-- so a receipt saved after this apply without it means acres were omitted on purpose. The lock holds off a stager or
+-- processor still running the earlier bodies until this commits.
+LOCK TABLE public.offline_action_receipts IN EXCLUSIVE MODE;
+UPDATE public.offline_action_receipts
+   SET status = 'needs_review', needs_review_at = now(), failure_code = 'PAYLOAD_INVALID',
+       failure_summary = 'Saved offline before v0.5.0 without acres sprayed. Check the acres sprayed on every field before completing this job.'
+ WHERE operation = 'complete_job' AND status = 'received' AND NOT (request_payload ? 'field_acres');
+
+-- v0.5.0 apply review 18 (H5), 18 Dec: planned acreage is blank or a finite number of 0 or more, on quote lines (the
+-- scheduler copies their largest acres to the job) and on every job and job field, however created. NOT VALID: new and
+-- changed rows only; existing rows are not rescanned. In PostgreSQL numeric, NaN sorts above Infinity, so
+-- "< Infinity" also refuses NaN.
+ALTER TABLE public.quote_items ADD CONSTRAINT quote_items_acres_finite_nonneg_chk
+  CHECK (acres IS NULL OR (acres >= 0 AND acres < 'Infinity'::numeric)) NOT VALID;
+ALTER TABLE public.job_fields ADD CONSTRAINT job_fields_acres_to_treat_finite_nonneg_chk
+  CHECK (acres_to_treat IS NULL OR (acres_to_treat >= 0 AND acres_to_treat < 'Infinity'::numeric)) NOT VALID;
+ALTER TABLE public.jobs ADD CONSTRAINT jobs_total_acres_finite_nonneg_chk
+  CHECK (total_acres IS NULL OR (total_acres >= 0 AND total_acres < 'Infinity'::numeric)) NOT VALID;
+
 DO $postflight$
 DECLARE
   v_bad text;
@@ -3293,7 +3341,7 @@ BEGIN
       ('public._job_visible_to_caller()', '1ecd2b4b7da59c96bb0773b918bb013f', false, '{postgres=X/postgres}'),
       ('public._job_action_authorized_now(uuid)', 'aad1a173925a5eec881c467b0e2b9ff3', true, '{postgres=X/postgres}'),
       ('public._complete_job_work_canonical(jsonb)', '108aefcc7b180226a529a21447d0da8a', false, '{postgres=X/postgres}'),
-      ('public._complete_job_work_check(jsonb)', '66eb771473afd3f1a9225dfbd5f81ea8', false, '{postgres=X/postgres}'),
+      ('public._complete_job_work_check(jsonb)', 'f9e738c22176b30f1ec10b041a68768b', false, '{postgres=X/postgres}'),
       ('public._delivery_action_authorized_now(uuid)', 'ba723dfcfa8331f208863d603724a2fd', true, '{postgres=X/postgres}'),
       ('public._edit_prepay_credit_replay_impl_20261015(uuid,bigint,text,text,text,uuid,text)', '81181a0756c347952416b5cbbc7e826b', true, '{postgres=X/postgres}'),
       ('public.process_offline_action(uuid,text)', '9d00137bb13f02f657b6ed1313d648c0', true, '{postgres=X/postgres,authenticated=X/postgres,service_role=X/postgres}'),
@@ -3338,6 +3386,21 @@ BEGIN
      AND EXISTS (SELECT 1 FROM pg_roles i WHERE pg_has_role(r.oid, i.oid, 'MEMBER') AND has_any_column_privilege(i.oid, t.tab, 'INSERT'));
   IF v_bad IS NOT NULL THEN
     RAISE EXCEPTION 'RELEASE_APPLY_REVIEW_8_POSTFLIGHT: these roles can still insert billing records directly: %', v_bad;
+  END IF;
+  -- Round 18 H1 and H5.
+  IF EXISTS (SELECT 1 FROM public.offline_action_receipts
+              WHERE operation = 'complete_job' AND status = 'received' AND NOT (request_payload ? 'field_acres')) THEN
+    RAISE EXCEPTION 'RELEASE_APPLY_REVIEW_8_POSTFLIGHT: a pending completion receipt without acres is not in Office review';
+  END IF;
+  IF (SELECT count(*) FROM pg_constraint c
+       WHERE c.contype = 'c' AND NOT c.convalidated
+         AND ((c.conrelid = 'public.quote_items'::regclass AND c.conname = 'quote_items_acres_finite_nonneg_chk'
+               AND pg_get_constraintdef(c.oid) = 'CHECK (((acres IS NULL) OR ((acres >= (0)::numeric) AND (acres < ''Infinity''::numeric)))) NOT VALID')
+           OR (c.conrelid = 'public.job_fields'::regclass AND c.conname = 'job_fields_acres_to_treat_finite_nonneg_chk'
+               AND pg_get_constraintdef(c.oid) = 'CHECK (((acres_to_treat IS NULL) OR ((acres_to_treat >= (0)::numeric) AND (acres_to_treat < ''Infinity''::numeric)))) NOT VALID')
+           OR (c.conrelid = 'public.jobs'::regclass AND c.conname = 'jobs_total_acres_finite_nonneg_chk'
+               AND pg_get_constraintdef(c.oid) = 'CHECK (((total_acres IS NULL) OR ((total_acres >= (0)::numeric) AND (total_acres < ''Infinity''::numeric)))) NOT VALID'))) <> 3 THEN
+    RAISE EXCEPTION 'RELEASE_APPLY_REVIEW_8_POSTFLIGHT: the planned acreage checks are not the ones applied';
   END IF;
 END;
 $postflight$;

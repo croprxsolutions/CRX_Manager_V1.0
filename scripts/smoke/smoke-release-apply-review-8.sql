@@ -113,6 +113,8 @@ DECLARE
   j_r3 uuid := gen_random_uuid();
   j_r4 uuid := gen_random_uuid();
   j_r5 uuid := gen_random_uuid();
+  j_t1 uuid := gen_random_uuid();
+  j_t2 uuid := gen_random_uuid();
   f7 uuid := gen_random_uuid();
   f8 uuid := gen_random_uuid();
   v_bad jsonb;
@@ -145,7 +147,8 @@ BEGIN
     SELECT j.id, j.id::text, customer, current_date, 'scheduled', v_admin, 10, j.path, booking, section, 2026, appl
     FROM (VALUES (j_batch, 'batch'), (j_ok_admin, 'at_completion'), (j_ok_office, 'at_completion'), (j_done, 'at_completion'),
                  (j_lost, 'at_completion'), (j_live, 'at_completion'), (j_n1, 'at_completion'), (j_n2, 'at_completion'), (j_n3, 'at_completion'),
-                 (j_r1, 'at_completion'), (j_r2, 'at_completion'), (j_r3, 'at_completion'), (j_r4, 'at_completion'), (j_r5, 'at_completion')) j(id, path);
+                 (j_r1, 'at_completion'), (j_r2, 'at_completion'), (j_r3, 'at_completion'), (j_r4, 'at_completion'), (j_r5, 'at_completion'),
+                 (j_t1, 'at_completion'), (j_t2, 'at_completion')) j(id, path);
   UPDATE public.jobs SET status = 'completed' WHERE id = j_done;
   INSERT INTO public.orders (id, order_number, customer_id, status) VALUES (d_ok, '[R13b]-' || d_ok, customer, 'confirmed');
   INSERT INTO public.deliveries (id, delivery_number, order_id, customer_id, assigned_driver, scheduled_date, status, created_by)
@@ -1010,6 +1013,74 @@ BEGIN
     RAISE EXCEPTION 'SMOKE_FAIL: omitted, 0 and positive volume did not complete online and offline (R17): %', v_detail2;
   END IF;
   -- [/R17]
+  -- [R18T] Round 18 H3: a start or end time that is not a finite date and time is refused online and at staging
+  -- (APPLIED_TIME_INVALID); a real start time completes and dates the legal record.
+  PERFORM set_config('request.jwt.claim.sub', v_admin::text, true);
+  PERFORM set_config('request.jwt.claims', jsonb_build_object('sub', v_admin, 'role', 'authenticated')::text, true);
+  SET LOCAL ROLE authenticated;
+  PERFORM public.start_job(x, v_admin, gen_random_uuid()::text) FROM unnest(ARRAY[j_t1, j_t2]) x;
+  RESET ROLE;
+  PERFORM set_config('request.jwt.claim.sub', appl::text, true);
+  PERFORM set_config('request.jwt.claims', jsonb_build_object('sub', appl, 'role', 'authenticated')::text, true);
+  FOR v_bad IN SELECT * FROM unnest(ARRAY['{"actual_start_time": "infinity"}'::jsonb, '{"actual_end_time": "-infinity"}',
+                                          '{"actual_start_time": "not a time"}']) LOOP
+    v_ev := 'none';
+    v_detail2 := NULL;
+    SET LOCAL ROLE authenticated;
+    BEGIN
+      v_detail2 := public.complete_job(j_t1, v_bad, appl, gen_random_uuid()::text);
+    EXCEPTION WHEN OTHERS THEN v_ev := SQLERRM;
+    END;
+    RESET ROLE;
+    IF v_detail2 IS NOT NULL OR v_ev NOT LIKE 'APPLIED_TIME_INVALID:%' THEN
+      RAISE EXCEPTION 'SMOKE_FAIL: completion times % were not refused online (R18T): % / %', v_bad, v_ev, v_detail2;
+    END IF;
+  END LOOP;
+  v_ev := 'none';
+  v_detail2 := NULL;
+  SET LOCAL ROLE authenticated;
+  BEGIN
+    v_detail2 := public.stage_offline_action(gen_random_uuid(), 'complete_job', j_t2, 1, now(),
+      '{"actual_start_time": "infinity"}'::jsonb, gen_random_uuid()::text, (SELECT updated_at FROM public.jobs WHERE id = j_t2));
+  EXCEPTION WHEN OTHERS THEN v_ev := SQLERRM;
+  END;
+  RESET ROLE;
+  IF v_detail2 IS NOT NULL OR v_ev NOT LIKE 'APPLIED_TIME_INVALID:%' THEN
+    RAISE EXCEPTION 'SMOKE_FAIL: an infinite start time was not refused at staging (R18T): % / %', v_ev, v_detail2;
+  END IF;
+  SET LOCAL ROLE authenticated;
+  v_result := public.complete_job(j_t1, '{"actual_start_time": "2026-06-01T15:00:00Z", "actual_end_time": "2026-06-01T17:00:00Z"}'::jsonb,
+    appl, gen_random_uuid()::text);
+  RESET ROLE;
+  IF v_result->'success' IS DISTINCT FROM 'true'::jsonb
+     OR (SELECT application_date FROM public.application_records WHERE source_type = 'job' AND source_id = j_t1) IS DISTINCT FROM DATE '2026-06-01' THEN
+    RAISE EXCEPTION 'SMOKE_FAIL: a real start time did not complete and date the record (R18T): %', v_result;
+  END IF;
+  -- [/R18T]
+  -- [R18A] Round 18 H5: planned acreage on quote lines, job fields and jobs is blank or a finite number of 0 or more,
+  -- whoever writes it (checked with triggers off: the constraints alone).
+  RESET ROLE;
+  SET LOCAL session_replication_role = replica;
+  FOR c IN SELECT * FROM (VALUES (-1::numeric, false), ('NaN', false), ('Infinity', false), (NULL, true), (0, true), (13.33, true)) t(acres, ok) LOOP
+    FOR v_text IN SELECT * FROM unnest(ARRAY['quote_items', 'job_fields', 'jobs']) LOOP
+      v_ev := 'saved';
+      BEGIN
+        IF v_text = 'quote_items' THEN
+          INSERT INTO public.quote_items (quote_id, section_id, product_id, acres) VALUES (booking, section, gen_random_uuid(), c.acres);
+        ELSIF v_text = 'job_fields' THEN
+          UPDATE public.job_fields SET acres_to_treat = c.acres WHERE job_id = j_n1;
+        ELSE
+          UPDATE public.jobs SET total_acres = c.acres WHERE id = j_n1;
+        END IF;
+      EXCEPTION WHEN check_violation OR numeric_value_out_of_range THEN v_ev := SQLSTATE;
+      END;
+      IF (v_ev = 'saved') IS DISTINCT FROM c.ok THEN
+        RAISE EXCEPTION 'SMOKE_FAIL: % acres % gave % (R18A)', v_text, c.acres, v_ev;
+      END IF;
+    END LOOP;
+  END LOOP;
+  SET LOCAL session_replication_role = origin;
+  -- [/R18A]
   -- [G3] Admin and Office still start at-completion jobs.
   FOR c IN SELECT * FROM (VALUES (v_admin, j_ok_admin), (office_id, j_ok_office)) t(uid, job) LOOP
     PERFORM set_config('request.jwt.claim.sub', c.uid::text, true);

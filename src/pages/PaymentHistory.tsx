@@ -158,7 +158,7 @@ function shownExpandedId(expandedId: string | null, shown: ReadonlyArray<{ id: s
   return expandedId && shown.some((p) => p.id === expandedId) ? expandedId : null;
 }
 
-export default function PaymentHistory() {
+export default function PaymentHistory({ onRefresh }: { onRefresh?: () => void }) {
   const { profile } = useAuth();
   const { toast } = useToast();
   const voidPaymentIdem = useIdempotencyKey('void_payment', profile?.id || '');
@@ -237,6 +237,12 @@ export default function PaymentHistory() {
   useEffect(() => {
     fetchPayments();
   }, [fetchPayments]);
+
+  // Explicit reloads and confirmed reversals also invalidate the workspace totals.
+  function refreshHistory() {
+    onRefresh?.();
+    void fetchPayments();
+  }
 
   // Fetch allocations for expanded row
   const fetchAllocations = useCallback(async (setId: string) => {
@@ -328,7 +334,7 @@ export default function PaymentHistory() {
       onSuccess: () => {
         voidPaymentIdem.resetKey(); // confirmed success — next void is a new intent
         setVoidPayment(null);
-        fetchPayments();
+        refreshHistory();
       },
     });
   };
@@ -459,7 +465,7 @@ export default function PaymentHistory() {
             variant="secondary"
             size="sm"
             icon={<RefreshCw className="w-4 h-4" />}
-            onClick={fetchPayments}
+            onClick={refreshHistory}
             showChevron={false}
           >
             Refresh
@@ -518,7 +524,7 @@ export default function PaymentHistory() {
             emptyDescription={emptyText.description}
             loading={loading}
             loadError={loadFailed}
-            onRetry={() => { void fetchPayments(); }}
+            onRetry={refreshHistory}
           />
 
           {/* Expanded allocations for selected payment */}
@@ -560,7 +566,7 @@ export default function PaymentHistory() {
         </div>
       </Card>
 
-      <ReturnCheckDialog payment={returnPayment} onClose={() => setReturnPayment(null)} onRecorded={() => { void fetchPayments(); }} />
+      <ReturnCheckDialog payment={returnPayment} onClose={() => setReturnPayment(null)} onRecorded={refreshHistory} />
 
       {/* Void Payment Modal */}
       <Modal open={!!voidPayment} onClose={() => setVoidPayment(null)} title="Void Payment">

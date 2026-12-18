@@ -46,8 +46,13 @@ export default function AccountsReceivable() {
   const [owedExcluded, setOwedExcluded] = useState(0);
   // The strip's last read failed: it says so instead of silently disappearing.
   const [summaryFailed, setSummaryFailed] = useState(false);
-  // Bumped by Try again to read the strip once more.
   const [summaryAttempt, setSummaryAttempt] = useState(0);
+
+  function refreshSummary() {
+    setOwed(null);
+    setSummaryFailed(false);
+    setSummaryAttempt((n) => n + 1);
+  }
 
   useEffect(() => {
     let cancelled = false;
@@ -130,7 +135,7 @@ export default function AccountsReceivable() {
 
       {summaryFailed && (
         <Card>
-          <LoadFailedState title="The money summary could not be loaded" onRetry={() => { setSummaryFailed(false); setSummaryAttempt((n) => n + 1); }} />
+          <LoadFailedState title="The money summary could not be loaded" onRetry={refreshSummary} />
         </Card>
       )}
 
@@ -195,7 +200,7 @@ export default function AccountsReceivable() {
 
       <div>
         {tab === 'aging' && <ARaging />}
-        {tab === 'payments' && <PaymentHistory />}
+        {tab === 'payments' && <PaymentHistory onRefresh={refreshSummary} />}
         {tab === 'ledger' && <CustomerTransactionReview />}
       </div>
     </div>

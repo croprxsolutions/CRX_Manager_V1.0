@@ -33,3 +33,4 @@
 - A job's saved completion details (start time, weather, gallons) can no longer be changed directly once the job is completed, invoiced or cancelled, by anyone.
 - The server key can read a job's saved completion details but no longer change them directly.
 - Round 26 (19 Dec): the server key can no longer write the six money tables (payment receipts and allocations, prepay credits and applications, write-offs); it still reads them.
+- Round 27 (19 Dec): the server key can no longer write filed application records or their field acres; it still reads them.

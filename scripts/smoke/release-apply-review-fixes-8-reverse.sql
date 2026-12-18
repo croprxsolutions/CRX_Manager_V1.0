@@ -2706,7 +2706,7 @@ DROP TRIGGER zz_job_applied_info_advances_job ON public.job_applied_info;
 DROP FUNCTION public._job_applied_info_advances_job();
 GRANT ALL ON TABLE public.offline_action_receipts TO service_role;
 GRANT INSERT, UPDATE, DELETE, TRUNCATE ON TABLE public.job_applied_info TO service_role;
-GRANT INSERT, UPDATE, DELETE, TRUNCATE ON TABLE public.allocation_sets, public.invoice_line_allocations, public.order_line_allocations, public.prepay_credits, public.prepay_applications, public.write_offs TO service_role;
+GRANT INSERT, UPDATE, DELETE, TRUNCATE ON TABLE public.allocation_sets, public.invoice_line_allocations, public.order_line_allocations, public.prepay_credits, public.prepay_applications, public.write_offs, public.application_records, public.application_record_fields TO service_role;
 ALTER TABLE public.quote_items DROP CONSTRAINT quote_items_actual_rate_finite_chk;
 ALTER TABLE public.job_chemicals DROP CONSTRAINT job_chemicals_rate_per_acre_finite_chk;
 -- Round 18 H5: the planned acreage checks. Round 18 H1's completion receipts stay in Office review (no reverse: their

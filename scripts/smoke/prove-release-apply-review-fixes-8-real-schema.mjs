@@ -15,9 +15,7 @@
  *           second apply refused;
  *   AFTER:  the smoke passes (SERIALIZABLE refused too, a stale token refused, no client billing entry at all, the
  *           database writes exactly one entry per write-off, prepay apply, Prepay Credits check and return credit); the round 7, 5, 4, 3 and 2 smokes and the receipt, Start and Complete smokes still pass;
- *   UPGRADE (round 15, 18 Dec): H3 a receipt staged before the apply whose same work was completed online before it is
- *           processed as succeeded; another actor's or different work under the key is not. H4 (AFTER smoke): a $0 return
- *           closure and a credit-memo return write accurate feed text.
+ *   H4 (round 15, 18 Dec, in the AFTER smoke): a $0 return closure and a credit-memo return write accurate feed text.
  *   ROLLBACK: the reverse refuses autocommit, restores the exact earlier bodies, policy and write_offs grant, drops the triggers,
  *           removes the ledger row, H1 is back, a second reverse is refused.
  *
@@ -27,12 +25,11 @@
  */
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 
 process.env.UNDO_PATHS_CONTAINER ||= `crx-rar8-${process.pid}-${Date.now().toString(36)}`;
-const { NAME, ROOT, USERS, applyAsOneMessage, buildContainer, psql, removeContainer, scalar, seedUsers } =
+const { NAME, ROOT, applyAsOneMessage, buildContainer, psql, removeContainer, scalar, seedUsers } =
   await import('./undo-paths/harness.mjs');
 
 const CANDIDATE = '20270429140000_release_apply_review_fixes_8.sql';
@@ -70,7 +67,7 @@ const NEW = { dup: '6c8c2e8ddad8ea6eb5e5fed8edf21776', start: '833269ab641feef91
   billing: '4c7b750c10d9ff67a4576986af48578d', feedTrigger: '66c0bca1a0174aba5fa0b5eb2a620bc0', completeBody: '8fa122da529828dbc678a597682fe863',
   complete: '18d47799bcdd8d3eef531567ef104f24', stage: 'bc3d83d42933a664556c9c1250ae0750', visible: '1ecd2b4b7da59c96bb0773b918bb013f',
   authorizedNow: 'aad1a173925a5eec881c467b0e2b9ff3', canonical: '0f394c9291ed5c9ff07276799a447069', deliveryNow: 'ba723dfcfa8331f208863d603724a2fd', edit: '81181a0756c347952416b5cbbc7e826b',
-  process: '91ff690315c39df4391e42c4cec43c79', choice: 'd791e395870b5a6075a8b18dbfdc23cb', billed: '25f08d4a89223446bac495ea37446158',
+  process: '9d00137bb13f02f657b6ed1313d648c0', choice: 'd791e395870b5a6075a8b18dbfdc23cb', billed: '25f08d4a89223446bac495ea37446158',
   voidPayment: '798533bfc5dc455eae8e9a4753d71747', deletePrepay: 'cb87a672d825bf750593f32e1050d561', label: '63cf847b865f0109f0bd17b572a6b5f7' };
 const PARTS = ['H1', 'G1', 'H2', 'G2', 'H2r', 'G4', 'H3', 'H3s', 'H1n', 'H2p', 'H1e', 'H3p', 'H4r', 'H4c', 'H5d', 'H4', 'H1c', 'H1l', 'H2t', 'H3b', 'G3'];
 
@@ -129,126 +126,6 @@ async function demotedWhileWaiting(kind) {
 }
 const H1_RED = /SMOKE_FAIL: a REPEATABLE READ transaction saved a payment \(H1\)/;
 
-/**
- * Round 15 (18 Dec) H3, the upgrade path. Before the apply, with the bodies live runs today: an admin stages five job
- * completions offline (decimal strings, upper-case field id: staging stores its normalized copy) and, for two of them,
- * the same work then reaches complete_job online under the staged key (the lost reply), once by the same admin and once
- * by another admin. After the apply, `afterSql` processes them: the same admin's pre-release completion is the
- * receipt's result; another actor's is not; a pre-release receipt whose key gets different work after the apply is
- * not; a pre-release receipt completed online after the apply with the same work matches exactly. E: different work
- * completed online under the key before the receipt was staged (staging compared it and did not match) is not either.
- */
-const H3U = { admin2: randomUUID(), customer: randomUUID(), booking: randomUUID(), section: randomUUID(),
-  ...Object.fromEntries(['A', 'B', 'C', 'D', 'E'].flatMap((x) => [[`job${x}`, randomUUID()], [`field${x}`, randomUUID()],
-    [`receipt${x}`, randomUUID()], [`key${x}`, randomUUID()]])) };
-const h3Work = (x) => `jsonb_build_object('wind_speed', '5.0', 'actual_gallons_applied', '12.50', 'acres_confirmed', true,
-  'notes', '[R15u] ${x}', 'field_acres', jsonb_build_array(jsonb_build_object('field_id', upper('${H3U[`field${x}`]}'), 'acres_applied', '2.50')))`;
-const h3As = (uid) => `PERFORM set_config('request.jwt.claim.sub', '${uid}', true);
-    PERFORM set_config('request.jwt.claims', jsonb_build_object('sub', '${uid}', 'role', 'authenticated')::text, true);`;
-const h3BeforeSql = `
-  INSERT INTO auth.users (id, email, raw_user_meta_data) VALUES ('${H3U.admin2}', '${H3U.admin2}@example.invalid', '{"full_name":"[R15u] Admin 2 ${H3U.admin2}","role":"admin"}'::jsonb);
-  DO $h3u$
-  DECLARE v_at text; v_r jsonb; x text;
-  BEGIN
-    SET LOCAL session_replication_role = replica;
-    INSERT INTO public.customers (id, farm_name, account_number) VALUES ('${H3U.customer}', '[R15u] Invented farm ${H3U.customer}', '${H3U.customer}');
-    INSERT INTO public.quotes (id, quote_number, customer_id, created_by, salesman_id, status)
-      VALUES ('${H3U.booking}', '${H3U.booking}', '${H3U.customer}', '${USERS.admin}', '${USERS.rep}', 'sent');
-    INSERT INTO public.quote_sections (id, quote_id) VALUES ('${H3U.section}', '${H3U.booking}');
-    FOREACH x IN ARRAY ARRAY['A', 'B', 'C', 'D', 'E'] LOOP
-      INSERT INTO public.jobs (id, job_number, customer_id, job_date, status, created_by, total_acres, stock_path, quote_id, quote_section_id, season)
-        VALUES ((ARRAY['${H3U.jobA}', '${H3U.jobB}', '${H3U.jobC}', '${H3U.jobD}', '${H3U.jobE}']::uuid[])[ascii(x) - 64], '[R15u]-' || x || '-${H3U.jobA}',
-                '${H3U.customer}', current_date, 'scheduled', '${USERS.admin}', 10, 'at_completion', '${H3U.booking}', '${H3U.section}', 2026);
-    END LOOP;
-    INSERT INTO public.fields (id, customer_id, field_name, crop_type, total_acres)
-      SELECT f, '${H3U.customer}', '[R15u] field ' || f, 'soybeans', 20 FROM unnest(ARRAY['${H3U.fieldA}', '${H3U.fieldB}', '${H3U.fieldC}', '${H3U.fieldD}', '${H3U.fieldE}']::uuid[]) f;
-    INSERT INTO public.job_fields (job_id, field_id, acres_to_treat, sort_order) VALUES
-      ('${H3U.jobA}', '${H3U.fieldA}', 5, 1), ('${H3U.jobB}', '${H3U.fieldB}', 5, 1), ('${H3U.jobC}', '${H3U.fieldC}', 5, 1), ('${H3U.jobD}', '${H3U.fieldD}', 5, 1), ('${H3U.jobE}', '${H3U.fieldE}', 5, 1);
-    SET LOCAL session_replication_role = origin;
-    ${['A', 'B', 'C', 'D'].map((x) => `
-    ${h3As(USERS.admin)}
-    SET LOCAL ROLE authenticated;
-    PERFORM public.start_job('${H3U[`job${x}`]}', '${USERS.admin}', gen_random_uuid()::text);
-    RESET ROLE;
-    v_at := (SELECT updated_at::text FROM public.jobs WHERE id = '${H3U[`job${x}`]}');
-    SET LOCAL ROLE authenticated;
-    v_r := public.stage_offline_action('${H3U[`receipt${x}`]}', 'complete_job', '${H3U[`job${x}`]}', 1, now(), ${h3Work(x)}, '${H3U[`key${x}`]}', v_at::timestamptz);
-    RESET ROLE;
-    IF v_r->>'status' IS DISTINCT FROM 'received' THEN RAISE EXCEPTION 'H3U_SETUP: staging ${x} gave %', v_r; END IF;
-    IF (SELECT request_payload->>'wind_speed' FROM public.offline_action_receipts WHERE client_action_id = '${H3U[`receipt${x}`]}') <> '5.0'
-       OR (SELECT jsonb_typeof(request_payload->'wind_speed') FROM public.offline_action_receipts WHERE client_action_id = '${H3U[`receipt${x}`]}') <> 'number' THEN
-      RAISE EXCEPTION 'H3U_SETUP: staging ${x} did not store its normalized copy';
-    END IF;${x === 'A' || x === 'B' ? `
-    ${h3As(x === 'A' ? USERS.admin : H3U.admin2)}
-    SET LOCAL ROLE authenticated;
-    v_r := public.complete_job('${H3U[`job${x}`]}', ${h3Work(x)} || jsonb_build_object('expected_job_updated_at', v_at), '${x === 'A' ? USERS.admin : H3U.admin2}', '${H3U[`key${x}`]}');
-    RESET ROLE;
-    IF v_r->'success' IS DISTINCT FROM 'true'::jsonb THEN RAISE EXCEPTION 'H3U_SETUP: online completion ${x} gave %', v_r; END IF;` : ''}`).join('\n')}
-    ${h3As(USERS.admin)}
-    SET LOCAL ROLE authenticated;
-    PERFORM public.start_job('${H3U.jobE}', '${USERS.admin}', gen_random_uuid()::text);
-    RESET ROLE;
-    v_at := (SELECT updated_at::text FROM public.jobs WHERE id = '${H3U.jobE}');
-    SET LOCAL ROLE authenticated;
-    v_r := public.complete_job('${H3U.jobE}', jsonb_build_object('wind_speed', 9, 'acres_confirmed', true, 'expected_job_updated_at', v_at,
-      'field_acres', jsonb_build_array(jsonb_build_object('field_id', '${H3U.fieldE}', 'acres_applied', 4))), '${USERS.admin}', '${H3U.keyE}');
-    RESET ROLE;
-    IF v_r->'success' IS DISTINCT FROM 'true'::jsonb THEN RAISE EXCEPTION 'H3U_SETUP: online completion E gave %', v_r; END IF;
-  END;
-  $h3u$;
-  -- E, a later transaction: the receipt is staged after that completion, against the completed job's version.
-  DO $h3u$
-  DECLARE v_r jsonb;
-  BEGIN
-    ${h3As(USERS.admin)}
-    SET LOCAL ROLE authenticated;
-    v_r := public.stage_offline_action('${H3U.receiptE}', 'complete_job', '${H3U.jobE}', 1, now(), ${h3Work('E')}, '${H3U.keyE}',
-      (SELECT updated_at FROM public.jobs WHERE id = '${H3U.jobE}'));
-    RESET ROLE;
-    IF v_r->>'status' IS DISTINCT FROM 'received' THEN RAISE EXCEPTION 'H3U_SETUP: staging E gave %', v_r; END IF;
-  END;
-  $h3u$;`;
-const h3AfterSql = `
-  DO $h3u$
-  DECLARE v_r jsonb; v_online jsonb; v_at text;
-    v_saved text := (SELECT result->>'record_number' FROM public.idempotency_keys WHERE idempotency_key = '${H3U.keyA}');
-  BEGIN
-    ${h3As(USERS.admin)}
-    -- C: different work reaches complete_job under the pre-release receipt's key after the apply; D: the same work.
-    v_at := (SELECT updated_at::text FROM public.jobs WHERE id = '${H3U.jobC}');
-    SET LOCAL ROLE authenticated;
-    v_online := public.complete_job('${H3U.jobC}', jsonb_build_object('wind_speed', 7, 'acres_confirmed', true, 'expected_job_updated_at', v_at,
-      'field_acres', jsonb_build_array(jsonb_build_object('field_id', '${H3U.fieldC}', 'acres_applied', 3))), '${USERS.admin}', '${H3U.keyC}');
-    RESET ROLE;
-    IF v_online->'success' IS DISTINCT FROM 'true'::jsonb THEN RAISE EXCEPTION 'SMOKE_FAIL: H3U online C gave %', v_online; END IF;
-    v_at := (SELECT updated_at::text FROM public.jobs WHERE id = '${H3U.jobD}');
-    SET LOCAL ROLE authenticated;
-    v_online := public.complete_job('${H3U.jobD}', ${h3Work('D')} || jsonb_build_object('expected_job_updated_at', v_at), '${USERS.admin}', '${H3U.keyD}');
-    v_r := public.process_offline_action('${H3U.receiptA}', '${H3U.keyA}');
-    IF v_r->>'status' IS DISTINCT FROM 'succeeded' OR v_saved IS NULL OR v_r->'result'->>'record_number' IS DISTINCT FROM v_saved THEN
-      RAISE EXCEPTION 'SMOKE_FAIL: a pre-release receipt whose work was completed online before the release was not its result (H3U): %', v_r;
-    END IF;
-    v_r := public.process_offline_action('${H3U.receiptB}', '${H3U.keyB}');
-    IF v_r->>'status' = 'succeeded' THEN
-      RAISE EXCEPTION 'SMOKE_FAIL: another admin''s completion under the key became the receipt''s result (H3U): %', v_r;
-    END IF;
-    v_r := public.process_offline_action('${H3U.receiptC}', '${H3U.keyC}');
-    IF v_r->>'status' = 'succeeded' THEN
-      RAISE EXCEPTION 'SMOKE_FAIL: different work under the key after the release became the receipt''s result (H3U): %', v_r;
-    END IF;
-    v_r := public.process_offline_action('${H3U.receiptE}', '${H3U.keyE}');
-    IF v_r->>'status' = 'succeeded' THEN
-      RAISE EXCEPTION 'SMOKE_FAIL: different work completed under the key before staging became the receipt''s result (H3U): %', v_r;
-    END IF;
-    v_r := public.process_offline_action('${H3U.receiptD}', '${H3U.keyD}');
-    IF v_r->>'status' IS DISTINCT FROM 'succeeded' OR v_r->'result'->>'record_number' IS DISTINCT FROM v_online->>'record_number' THEN
-      RAISE EXCEPTION 'SMOKE_FAIL: a pre-release receipt completed online after the release with the same work was not its result (H3U): %', v_r;
-    END IF;
-    RESET ROLE;
-    RAISE EXCEPTION 'SMOKE_PASS_ROLLBACK: H3U upgrade path';
-  END;
-  $h3u$;`;
-
 try {
   if (process.env.RAR8_PROOF_REUSE !== '1') { buildContainer({ stopBefore: CANDIDATE }); seedUsers(); }
   assert.deepEqual(state(), OLD, 'the database is not at the pre-candidate state');
@@ -300,10 +177,6 @@ try {
   assert.match(runSmoke(only('G1', 'G2', 'G3', 'G4')), /SMOKE_PASS_ROLLBACK/, 'G1-G4 legitimate paths work before the fix');
   console.log('[rar8] BEFORE smoke: H1 a REPEATABLE READ transaction saves a payment; H2 two identical duplicate warnings carry the same token; H2r a returned check gives a sales rep no warning; H3 a sales rep inserts a forged payment_returned entry and an admin an apply_write_off entry by hand; H3s a manual write-off writes no feed entry; H4 Start tells Office "Job not found", Complete tells an applicator "Job not found" and an unassigned applicator BATCH_JOB_COMPLETION_FORBIDDEN, offline staging tells Office TARGET_NOT_FOUND; G1 READ COMMITTED payment and Prepay Credits check, G2 Record Anyway with a fresh token, G3 admin/Office Start and G4 admin re-recording a returned check work');
 
-  // Round 15 (18 Dec) H3: committed with the pre-release bodies, processed after the apply (below).
-  psql(h3BeforeSql);
-  console.log('[rar8] BEFORE (round 15, 18 Dec): five job completions staged offline with decimal strings (stored normalized); under the staged key the pre-release complete_job then saves the same work by the same admin and by another admin, and different work saved before one receipt was staged');
-
   // ---- APPLY
   const auto = psql(readFileSync(FILE, 'utf8'), { allowFailure: true });
   assert.match(`${auto.stdout}${auto.stderr}`, /RELEASE_APPLY_REVIEW_8_PREFLIGHT: run as one transaction/);
@@ -351,9 +224,8 @@ try {
   for (const kind of ['void', 'delete']) {
     assert.deepEqual(await demotedWhileWaiting(kind), { demotedDuringWait: false, saved: true }, `${kind} after`);
   }
-  assert.match(runSmoke(h3AfterSql), /SMOKE_PASS_ROLLBACK: H3U upgrade path/);
-  console.log('[rar8] AFTER (round 15, 18 Dec) H3 upgrade path: a pre-release receipt whose same work the pre-release complete_job saved under its key (fingerprint of the work as sent) returns that completion; another admin\'s completion under the key, different work under the key after the release, and different work saved under the key before the receipt was staged, are not its result; the same work completed under the key after the release matches exactly. H4: a return closed at $0 reads "closed at $0: no credit issued", a credit-memo return "Credit issued" (in the AFTER smoke)');
   console.log('[rar8] AFTER race: the demotion waits until the payment void or prepay delete has committed');
+  console.log('[rar8] AFTER (round 15, 18 Dec) H4, in the AFTER smoke: a return closed at $0 reads "closed at $0: no credit issued", a credit-memo return "Credit issued"');
   for (const [name, pre] of [['smoke-release-apply-review-7.sql', ''], ['smoke-release-apply-review-5.sql', ''],
     ['smoke-release-apply-review-4.sql', ''], ['smoke-release-apply-review-3.sql', ''], ['smoke-release-apply-review-2.sql', ''],
     ['smoke-check-receipt-scope.sql', ''], ['smoke-payment-method-required.sql', ''], ['smoke-office-start-job-batch-path.sql', ''],

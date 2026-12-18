@@ -1792,6 +1792,44 @@ BEGIN
     END IF;
   END;
   -- [/R24]
+  -- [R25] Round 25 (release review round 12, H2): job_applied_info is written directly only while the job is
+  -- scheduled or in progress. On a completed, invoiced or cancelled job the selling rep, the crew applicator and an
+  -- admin change nothing and cannot add a row; earlier parts show pre-completion writes and Complete still work.
+  DECLARE
+    jx uuid := gen_random_uuid(); jy uuid := gen_random_uuid(); jz uuid := gen_random_uuid(); jw uuid := gen_random_uuid();
+    n25 integer; e25 text;
+  BEGIN
+    RESET ROLE;
+    SET LOCAL session_replication_role = replica;
+    INSERT INTO public.jobs (id, job_number, customer_id, job_date, status, created_by, total_acres, stock_path,
+                             quote_id, quote_section_id, season, applicator_id)
+      SELECT j.id, j.id::text, customer, current_date, j.st, v_admin, 5, 'at_completion', booking, section, 2026, appl
+      FROM (VALUES (jx, 'completed'), (jy, 'invoiced'), (jz, 'cancelled'), (jw, 'completed')) j(id, st);
+    INSERT INTO public.job_applied_info (job_id, actual_start_time, actual_gallons_applied, wind_speed)
+      SELECT j, '2026-12-01 15:00+00', 10, 5 FROM unnest(ARRAY[jx, jy, jz]) j;
+    SET LOCAL session_replication_role = origin;
+    FOR c IN SELECT * FROM (VALUES (v_rep), (appl), (v_admin)) t(uid) LOOP
+      PERFORM set_config('request.jwt.claim.sub', c.uid::text, true);
+      PERFORM set_config('request.jwt.claims', jsonb_build_object('sub', c.uid, 'role', 'authenticated')::text, true);
+      e25 := 'none';
+      SET LOCAL ROLE authenticated;
+      UPDATE public.job_applied_info SET actual_start_time = '2026-11-02 15:00+00', actual_gallons_applied = 99, wind_speed = 30
+       WHERE job_id IN (jx, jy, jz);
+      GET DIAGNOSTICS n25 = ROW_COUNT;
+      BEGIN
+        INSERT INTO public.job_applied_info (job_id, actual_start_time, actual_gallons_applied) VALUES (jw, '2026-11-02 15:00+00', 99);
+      EXCEPTION WHEN insufficient_privilege THEN e25 := SQLSTATE;
+      END;
+      RESET ROLE;
+      IF n25 <> 0 OR e25 IS DISTINCT FROM '42501'
+         OR (SELECT count(*) FROM public.job_applied_info WHERE job_id IN (jx, jy, jz)
+               AND actual_start_time = '2026-12-01 15:00+00' AND actual_gallons_applied = 10 AND wind_speed = 5) <> 3
+         OR EXISTS (SELECT 1 FROM public.job_applied_info WHERE job_id = jw) THEN
+        RAISE EXCEPTION 'SMOKE_FAIL: % changed or added completion data on a closed job (R25 H2): % rows, insert %', c.uid, n25, e25;
+      END IF;
+    END LOOP;
+  END;
+  -- [/R25]
   -- [G3] Admin and Office still start at-completion jobs.
   FOR c IN SELECT * FROM (VALUES (v_admin, j_ok_admin), (office_id, j_ok_office)) t(uid, job) LOOP
     PERFORM set_config('request.jwt.claim.sub', c.uid::text, true);

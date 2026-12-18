@@ -10,7 +10,7 @@
 -- drops the seven acreage checks (rounds 18 and 19; completion receipts sent to Office review stay there),
 -- restores the job_applied_info write policies and service_role's writes on offline_action_receipts, drops
 -- _job_applied_info_rep_may_write and the two product rate checks (round 23), and the job_applied_info version
--- trigger and its function (round 24),
+-- trigger and its function (round 24), and the closed-job guard _job_applied_info_job_open (round 25),
 -- and gives authenticated back INSERT on write_offs (admins only, by the 20260727145843 policy). The screens' own
 -- logActivity calls for the four billing events work again.
 -- It also removes the migration's ledger row, so the next deploy applies 20270429140000 again instead of skipping it.
@@ -51,8 +51,9 @@ BEGIN
         ('public._delete_prepay_credit_replay_impl_20261015(uuid,text,uuid,text)', 'cb87a672d825bf750593f32e1050d561'),
         ('public._apply_label_correction(uuid,jsonb,text,text,text)', '63cf847b865f0109f0bd17b572a6b5f7'),
         ('public._job_applied_info_rep_may_write(uuid)', '1deb1868da4de72b54af8423a23b6c9a'),
-        ('public._job_applied_info_advances_job()', '6d82dbda515282d13d7acd47903d5fbd')) AS e(sig, body_md5)
-        JOIN pg_proc p ON p.oid = to_regprocedure(e.sig) AND md5(replace(p.prosrc, chr(13), '')) = e.body_md5) <> 22 THEN
+        ('public._job_applied_info_advances_job()', '6d82dbda515282d13d7acd47903d5fbd'),
+        ('public._job_applied_info_job_open(uuid)', 'b4c116c3d2653320b29aa0a9c0ebd6aa')) AS e(sig, body_md5)
+        JOIN pg_proc p ON p.oid = to_regprocedure(e.sig) AND md5(replace(p.prosrc, chr(13), '')) = e.body_md5) <> 23 THEN
     RAISE EXCEPTION 'RELEASE_APPLY_REVIEW_8_REVERSE_PREFLIGHT: 20270429140000 is not in place as applied';
   END IF;
   -- Nothing but the activity_insert policy and the feed helper may use the two helpers being dropped.
@@ -2700,6 +2701,7 @@ CREATE POLICY job_applied_info_update ON public.job_applied_info AS PERMISSIVE F
    FROM public.jobs_crew j
   WHERE ((j.id = job_applied_info.job_id) AND (j.applicator_id = ( SELECT auth.uid() AS uid))))))));
 DROP FUNCTION public._job_applied_info_rep_may_write(uuid);
+DROP FUNCTION public._job_applied_info_job_open(uuid);
 DROP TRIGGER zz_job_applied_info_advances_job ON public.job_applied_info;
 DROP FUNCTION public._job_applied_info_advances_job();
 GRANT ALL ON TABLE public.offline_action_receipts TO service_role;
@@ -2760,6 +2762,7 @@ BEGIN
      OR to_regprocedure('public._delivery_action_authorized_now(uuid)') IS NOT NULL
      OR to_regprocedure('public._job_applied_info_rep_may_write(uuid)') IS NOT NULL
      OR to_regprocedure('public._job_applied_info_advances_job()') IS NOT NULL
+     OR to_regprocedure('public._job_applied_info_job_open(uuid)') IS NOT NULL
      OR (SELECT count(*) FROM pg_policy p
           WHERE p.polrelid = 'public.job_applied_info'::regclass
             AND ((p.polname = 'job_applied_info_insert' AND p.polcmd = 'a' AND p.polqual IS NULL

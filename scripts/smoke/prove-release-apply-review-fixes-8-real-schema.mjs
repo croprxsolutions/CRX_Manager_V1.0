@@ -41,6 +41,8 @@
  *   Round 24 (18 Dec): R24 H1 a rep is refused job_applied_info on their own batch job; H2 a direct start-time
  *     correction after staging sends the offline completion to review, a print does not; H3 another actor's receipt
  *     key or id gets one generic OFFLINE_STAGE_CONFLICT, an own retry returns the receipt.
+ *   Round 25 (18 Dec): R25 on completed, invoiced and cancelled jobs the selling rep, the crew applicator and an admin
+ *     change no job_applied_info and cannot add a row.
  *   ROLLBACK: the reverse refuses autocommit, restores the exact earlier bodies, policy and write_offs grant, drops the triggers,
  *           removes the ledger row, H1 is back, a second reverse is refused.
  *
@@ -95,7 +97,7 @@ const NEW = { dup: '6c8c2e8ddad8ea6eb5e5fed8edf21776', start: '833269ab641feef91
   authorizedNow: 'aad1a173925a5eec881c467b0e2b9ff3', canonical: '108aefcc7b180226a529a21447d0da8a', workCheck: 'f9e738c22176b30f1ec10b041a68768b', deliveryNow: 'ba723dfcfa8331f208863d603724a2fd', edit: '81181a0756c347952416b5cbbc7e826b',
   process: '6d6646250fbae1dfe21d519ca289076a', choice: 'd791e395870b5a6075a8b18dbfdc23cb', billed: '25f08d4a89223446bac495ea37446158',
   voidPayment: '798533bfc5dc455eae8e9a4753d71747', deletePrepay: 'cb87a672d825bf750593f32e1050d561', label: '63cf847b865f0109f0bd17b572a6b5f7' };
-const PARTS = ['H1', 'G1', 'H2', 'G2', 'H2r', 'G4', 'H3', 'H3s', 'H1n', 'H2p', 'H1e', 'H3p', 'H4r', 'H4c', 'H5d', 'H4', 'H1c', 'H1l', 'H2t', 'H3b', 'R16H3', 'R17', 'R18T', 'R18A', 'R19P', 'R19A', 'R20L', 'R20S', 'R21P', 'R22', 'R23', 'R24', 'G3'];
+const PARTS = ['H1', 'G1', 'H2', 'G2', 'H2r', 'G4', 'H3', 'H3s', 'H1n', 'H2p', 'H1e', 'H3p', 'H4r', 'H4c', 'H5d', 'H4', 'H1c', 'H1l', 'H2t', 'H3b', 'R16H3', 'R17', 'R18T', 'R18A', 'R19P', 'R19A', 'R20L', 'R20S', 'R21P', 'R22', 'R23', 'R24', 'R25', 'G3'];
 
 const md5 = (sig) => scalar(`SELECT COALESCE((SELECT md5(replace(prosrc, chr(13), '')) FROM pg_proc WHERE oid = to_regprocedure('${sig}')), 'none');`);
 const state = () => Object.fromEntries(Object.entries(SIGS).map(([k, sig]) => [k, md5(sig)]));
@@ -277,6 +279,7 @@ try {
     assert.deepEqual(await demotedWhileWaiting(kind), { demotedDuringWait: false, saved: true }, `${kind} after`);
   }
   console.log('[rar8] AFTER race: the demotion waits until the payment void or prepay delete has committed');
+  console.log('[rar8] AFTER (round 25, 18 Dec) release review round 12 H2, in the AFTER smoke: on completed, invoiced and cancelled jobs the selling rep, the crew applicator and an admin update 0 job_applied_info rows (start, gallons and wind unchanged) and are refused a new row (42501); pre-completion writes (R23, R24) and Complete still work');
   console.log('[rar8] AFTER (round 24, 18 Dec) release review round 11, in the AFTER smoke: H1 the selling rep is refused (42501) adding job_applied_info on their own batch job and still adds it on their at-completion job; H2 an admin\'s direct start-time correction after staging advances the job version, so the offline completion goes to needs_review with no record, while a print-only update keeps the version and the other completion succeeds; H3 another actor reusing the applicator\'s receipt key or its id gets the identical P0001 OFFLINE_STAGE_CONFLICT, and the applicator\'s own retry returns their receipt');
   console.log('[rar8] AFTER (round 23, 18 Dec) release review round 10, in the AFTER smoke: H1 an unrelated active sales rep is refused adding job_applied_info (42501) and changes 0 rows; the selling rep saves the start, the crew applicator and an admin still write, Start keeps the saved start and the legal record is dated 2026-12-01; H2 service_role is refused an UPDATE of offline receipts (42501), an offline completion stages (received, staged_version 1) and processes (succeeded, rate 1.6 filed); H3 NaN, Infinity and -Infinity rates are refused on quote_items and job_chemicals, a direct-quantity booking (8 Gal, no rate) schedules and completes with 8 Gal and a blank rate, an older NaN booking rate makes the scheduler refuse with no job made, an older NaN job rate is refused by Complete (JOB_RATE_INVALID, nothing written) and goes to Office review offline (PAYLOAD_INVALID)');
   console.log('[rar8] AFTER (round 22, 18 Dec) round 8 H1, in the AFTER smoke: on a booking-backed 0-acre plan with an 8 Gal line, typed 0 and acres not sent are refused (NOTHING_SPRAYED) with the job in progress, no record and stock unchanged, and offline go to Office review; 5 acres completes, draws 8 Gal (stock 100 to 92) with sprayed_revision 1 and 5 acres on the record; a 0-acre plan with no product completes with 0 acres as before');

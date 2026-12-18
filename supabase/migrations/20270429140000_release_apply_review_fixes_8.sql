@@ -25,6 +25,7 @@ BEGIN
      OR to_regprocedure('public._delivery_action_authorized_now(uuid)') IS NOT NULL
      OR to_regprocedure('public._job_applied_info_rep_may_write(uuid)') IS NOT NULL
      OR to_regprocedure('public._job_applied_info_advances_job()') IS NOT NULL
+     OR to_regprocedure('public._job_applied_info_job_open(uuid)') IS NOT NULL
      OR EXISTS (SELECT 1 FROM pg_constraint WHERE conname IN ('quote_items_acres_finite_nonneg_chk',
                   'job_fields_acres_to_treat_finite_nonneg_chk', 'jobs_total_acres_finite_nonneg_chk',
                   'fields_total_acres_finite_nonneg_chk', 'application_record_fields_acres_finite_nonneg_chk',
@@ -3270,17 +3271,30 @@ AS $function$
 $function$;
 REVOKE ALL ON FUNCTION public._job_applied_info_rep_may_write(uuid) FROM PUBLIC, anon, service_role;
 GRANT EXECUTE ON FUNCTION public._job_applied_info_rep_may_write(uuid) TO authenticated;
+CREATE FUNCTION public._job_applied_info_job_open(p_job_id uuid)
+ RETURNS boolean
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path = public, pg_temp
+AS $function$
+BEGIN
+  PERFORM 1 FROM public.jobs j WHERE j.id = p_job_id AND j.deleted_at IS NULL AND j.status IN ('scheduled', 'in_progress') FOR SHARE;
+  RETURN FOUND;
+END;
+$function$;
+REVOKE ALL ON FUNCTION public._job_applied_info_job_open(uuid) FROM PUBLIC, anon, service_role;
+GRANT EXECUTE ON FUNCTION public._job_applied_info_job_open(uuid) TO authenticated;
 DROP POLICY job_applied_info_insert ON public.job_applied_info;
 CREATE POLICY job_applied_info_insert ON public.job_applied_info AS PERMISSIVE FOR INSERT TO public
-  WITH CHECK ((public.is_admin() OR public._job_applied_info_rep_may_write(job_id) OR (public.is_applicator() AND (EXISTS ( SELECT 1
+  WITH CHECK (public._job_applied_info_job_open(job_id) AND (public.is_admin() OR public._job_applied_info_rep_may_write(job_id) OR (public.is_applicator() AND (EXISTS ( SELECT 1
    FROM public.jobs_crew j
   WHERE ((j.id = job_applied_info.job_id) AND (j.applicator_id = ( SELECT auth.uid() AS uid))))))));
 DROP POLICY job_applied_info_update ON public.job_applied_info;
 CREATE POLICY job_applied_info_update ON public.job_applied_info AS PERMISSIVE FOR UPDATE TO public
-  USING ((public.is_admin() OR public._job_applied_info_rep_may_write(job_id) OR (public.is_applicator() AND (EXISTS ( SELECT 1
+  USING (public._job_applied_info_job_open(job_id) AND (public.is_admin() OR public._job_applied_info_rep_may_write(job_id) OR (public.is_applicator() AND (EXISTS ( SELECT 1
    FROM public.jobs_crew j
   WHERE ((j.id = job_applied_info.job_id) AND (j.applicator_id = ( SELECT auth.uid() AS uid))))))))
-  WITH CHECK ((public.is_admin() OR public._job_applied_info_rep_may_write(job_id) OR (public.is_applicator() AND (EXISTS ( SELECT 1
+  WITH CHECK (public._job_applied_info_job_open(job_id) AND (public.is_admin() OR public._job_applied_info_rep_may_write(job_id) OR (public.is_applicator() AND (EXISTS ( SELECT 1
    FROM public.jobs_crew j
   WHERE ((j.id = job_applied_info.job_id) AND (j.applicator_id = ( SELECT auth.uid() AS uid))))))));
 
@@ -3333,7 +3347,8 @@ BEGIN
       ('public._delete_prepay_credit_replay_impl_20261015(uuid,text,uuid,text)', 'cb87a672d825bf750593f32e1050d561', true, '{postgres=X/postgres}'),
       ('public._apply_label_correction(uuid,jsonb,text,text,text)', '63cf847b865f0109f0bd17b572a6b5f7', true, '{postgres=X/postgres}'),
       ('public._job_applied_info_rep_may_write(uuid)', '1deb1868da4de72b54af8423a23b6c9a', true, '{postgres=X/postgres,authenticated=X/postgres}'),
-      ('public._job_applied_info_advances_job()', '6d82dbda515282d13d7acd47903d5fbd', true, '{postgres=X/postgres}')
+      ('public._job_applied_info_advances_job()', '6d82dbda515282d13d7acd47903d5fbd', true, '{postgres=X/postgres}'),
+      ('public._job_applied_info_job_open(uuid)', 'b4c116c3d2653320b29aa0a9c0ebd6aa', true, '{postgres=X/postgres,authenticated=X/postgres}')
     ) AS e(sig, body_md5, secdef, acl)
     LEFT JOIN pg_proc p ON p.oid = to_regprocedure(e.sig)
    WHERE p.oid IS NULL
@@ -3411,16 +3426,16 @@ BEGIN
   IF (SELECT count(*) FROM pg_policy p
        WHERE p.polrelid = 'public.job_applied_info'::regclass
          AND ((p.polname = 'job_applied_info_insert' AND p.polcmd = 'a' AND p.polqual IS NULL
-               AND pg_get_expr(p.polwithcheck, p.polrelid) = '(is_admin() OR _job_applied_info_rep_may_write(job_id) OR (is_applicator() AND (EXISTS ( SELECT 1
+               AND pg_get_expr(p.polwithcheck, p.polrelid) = '(_job_applied_info_job_open(job_id) AND (is_admin() OR _job_applied_info_rep_may_write(job_id) OR (is_applicator() AND (EXISTS ( SELECT 1
    FROM jobs_crew j
-  WHERE ((j.id = job_applied_info.job_id) AND (j.applicator_id = ( SELECT auth.uid() AS uid)))))))')
+  WHERE ((j.id = job_applied_info.job_id) AND (j.applicator_id = ( SELECT auth.uid() AS uid))))))))')
            OR (p.polname = 'job_applied_info_update' AND p.polcmd = 'w'
-               AND pg_get_expr(p.polqual, p.polrelid) = '(is_admin() OR _job_applied_info_rep_may_write(job_id) OR (is_applicator() AND (EXISTS ( SELECT 1
+               AND pg_get_expr(p.polqual, p.polrelid) = '(_job_applied_info_job_open(job_id) AND (is_admin() OR _job_applied_info_rep_may_write(job_id) OR (is_applicator() AND (EXISTS ( SELECT 1
    FROM jobs_crew j
-  WHERE ((j.id = job_applied_info.job_id) AND (j.applicator_id = ( SELECT auth.uid() AS uid)))))))'
-               AND pg_get_expr(p.polwithcheck, p.polrelid) = '(is_admin() OR _job_applied_info_rep_may_write(job_id) OR (is_applicator() AND (EXISTS ( SELECT 1
+  WHERE ((j.id = job_applied_info.job_id) AND (j.applicator_id = ( SELECT auth.uid() AS uid))))))))'
+               AND pg_get_expr(p.polwithcheck, p.polrelid) = '(_job_applied_info_job_open(job_id) AND (is_admin() OR _job_applied_info_rep_may_write(job_id) OR (is_applicator() AND (EXISTS ( SELECT 1
    FROM jobs_crew j
-  WHERE ((j.id = job_applied_info.job_id) AND (j.applicator_id = ( SELECT auth.uid() AS uid)))))))'))) <> 2 THEN
+  WHERE ((j.id = job_applied_info.job_id) AND (j.applicator_id = ( SELECT auth.uid() AS uid))))))))'))) <> 2 THEN
     RAISE EXCEPTION 'RELEASE_APPLY_REVIEW_8_POSTFLIGHT: job_applied_info write policies are wrong';
   END IF;
   IF EXISTS (SELECT 1 FROM pg_policy p WHERE p.polrelid = 'public.job_applied_info'::regclass AND p.polcmd <> 'r'

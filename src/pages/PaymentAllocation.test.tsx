@@ -801,6 +801,50 @@ describe('Record Payments: faster entry', () => {
     });
   });
 
+  it('drops a late invoice error after leaving Payments', async () => {
+    const { router } = renderPayments();
+    let fail!: () => void;
+    const pending = new Promise((resolve) => {
+      fail = () => resolve({ data: null, error: { message: 'Offline' } });
+    });
+    const lookup = buildChain({ data: null, error: null });
+    lookup.then = pending.then.bind(pending);
+    mockFrom.mockImplementation((table: string) => table === 'invoices' ? lookup
+      : buildChain({ data: table === 'customers' ? [customer] : [], error: null }));
+
+    fireEvent.change(screen.getByRole('combobox', { name: 'Customer' }), { target: { value: 'Big' } });
+    fireEvent.click(await screen.findByRole('option', { name: /Big Farm/ }));
+    expect(mockFrom).toHaveBeenCalledWith('invoices');
+    await act(async () => { await router.navigate('/elsewhere'); });
+    expect(await screen.findByText('Somewhere else')).toBeInTheDocument();
+    await act(async () => { fail(); });
+    expect(mockToast).not.toHaveBeenCalledWith('error', 'Failed to load invoices');
+  });
+
+  it('drops a late changed-balance warning after discarding a payment during the offer read', async () => {
+    const { router } = renderPayments();
+    await chooseByKeyboard();
+    fireEvent.change(screen.getByLabelText('Check Amount'), { target: { value: '80.00' } });
+    fireEvent.click(screen.getByRole('button', { name: /Pay full balance/ }));
+    const changed = { ...openInvoices[0], balance_cents: 4000, discount_earned_cents: 100 };
+    mockFrom.mockImplementation((table: string) => buildChain({
+      data: table === 'customers' ? [customer] : table === 'invoices' ? [changed] : [], error: null,
+    }));
+    let release!: () => void;
+    mockRpc.mockReturnValueOnce(new Promise((resolve) => {
+      release = () => resolve({ data: [], error: null });
+    }));
+
+    fireEvent.change(screen.getByRole('combobox', { name: 'Customer' }), { target: { value: 'Big' } });
+    fireEvent.click(await screen.findByRole('option', { name: /Big Farm/ }));
+    await waitFor(() => expect(mockRpc).toHaveBeenCalledWith('get_invoice_early_pay', { p_invoice_ids: ['i1'] }));
+    await act(async () => { await router.navigate('/elsewhere'); });
+    fireEvent.click(await screen.findByRole('button', { name: 'Discard changes' }));
+    expect(await screen.findByText('Somewhere else')).toBeInTheDocument();
+    await act(async () => { release(); });
+    expect(mockToast).not.toHaveBeenCalledWith('warning', expect.stringMatching(/open invoices changed since you allocated/));
+  });
+
   it('leaves without asking when nothing is typed', async () => {
     const { router } = renderPayments();
     await chooseByKeyboard();

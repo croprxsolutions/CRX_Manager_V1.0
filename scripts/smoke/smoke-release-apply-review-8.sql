@@ -117,6 +117,10 @@ DECLARE
   j_t2 uuid := gen_random_uuid();
   j_p1 uuid := gen_random_uuid();
   j_p2 uuid := gen_random_uuid();
+  j_l1 uuid := gen_random_uuid();
+  j_s1 uuid := gen_random_uuid();
+  j_s2 uuid := gen_random_uuid();
+  f12 uuid := gen_random_uuid();
   j_u1 uuid := gen_random_uuid();
   j_u2 uuid := gen_random_uuid();
   j_u3 uuid := gen_random_uuid();
@@ -157,16 +161,16 @@ BEGIN
                  (j_lost, 'at_completion'), (j_live, 'at_completion'), (j_n1, 'at_completion'), (j_n2, 'at_completion'), (j_n3, 'at_completion'),
                  (j_r1, 'at_completion'), (j_r2, 'at_completion'), (j_r3, 'at_completion'), (j_r4, 'at_completion'), (j_r5, 'at_completion'),
                  (j_t1, 'at_completion'), (j_t2, 'at_completion'),
-                 (j_p1, 'at_completion'), (j_p2, 'at_completion'), (j_u1, 'at_completion'), (j_u2, 'at_completion'), (j_u3, 'at_completion')) j(id, path);
+                 (j_p1, 'at_completion'), (j_p2, 'at_completion'), (j_l1, 'at_completion'), (j_s1, 'at_completion'), (j_s2, 'at_completion'), (j_u1, 'at_completion'), (j_u2, 'at_completion'), (j_u3, 'at_completion')) j(id, path);
   UPDATE public.jobs SET status = 'completed' WHERE id = j_done;
   INSERT INTO public.orders (id, order_number, customer_id, status) VALUES (d_ok, '[R13b]-' || d_ok, customer, 'confirmed');
   INSERT INTO public.deliveries (id, delivery_number, order_id, customer_id, assigned_driver, scheduled_date, status, created_by)
     SELECT d.id, '[R13b]-' || d.id, d_ok, customer, drv1, current_date, 'in_progress', v_admin FROM unnest(ARRAY[d_ok, d_live]) d(id);
   INSERT INTO public.fields (id, customer_id, field_name, crop_type, total_acres)
-    SELECT f.id, customer, '[R13] field ' || f.id, 'soybeans', 20 FROM unnest(ARRAY[f1, f2, f3, f4, f5, f6, f7, f8, f9, f10, f11]) f(id);
+    SELECT f.id, customer, '[R13] field ' || f.id, 'soybeans', 20 FROM unnest(ARRAY[f1, f2, f3, f4, f5, f6, f7, f8, f9, f10, f11, f12]) f(id);
   INSERT INTO public.job_fields (job_id, field_id, acres_to_treat, sort_order)
     VALUES (j_lost, f1, 5, 1), (j_lost, f2, 5, 2), (j_live, f3, 5, 1), (j_n1, f4, 5, 1), (j_n2, f5, 5, 1), (j_n3, f6, 5, 1), (j_r1, f7, 5, 1), (j_r1, f8, 5, 2),
-      (j_u1, f9, 5, 1), (j_u2, f10, 5, 1), (j_u3, f11, 5, 1);
+      (j_u1, f9, 5, 1), (j_u2, f10, 5, 1), (j_u3, f11, 5, 1), (j_l1, f12, 5, 1);
   SET LOCAL session_replication_role = origin;
 
   PERFORM set_config('request.jwt.claim.sub', v_admin::text, true);
@@ -1193,6 +1197,78 @@ BEGIN
     END IF;
   END LOOP;
   -- [/R19A]
+  -- [R20L] Round 20 H1: a completion receipt stored by the earlier stager after this release committed (an invocation
+  -- already running; no staged_version, field_acres dropped, the snapshot still matching) goes to Office review at
+  -- processing (PAYLOAD_INVALID) and the job is not completed with planned acres.
+  RESET ROLE;
+  PERFORM set_config('request.jwt.claim.sub', v_admin::text, true);
+  PERFORM set_config('request.jwt.claims', jsonb_build_object('sub', v_admin, 'role', 'authenticated')::text, true);
+  SET LOCAL ROLE authenticated;
+  PERFORM public.start_job(j_l1, v_admin, gen_random_uuid()::text);
+  RESET ROLE;
+  v_key := gen_random_uuid()::text;
+  v_set := gen_random_uuid();
+  -- The earlier stager's insert: it names no staged_version.
+  SET LOCAL session_replication_role = replica;
+  INSERT INTO public.offline_action_receipts (client_action_id, actor_id, operation, entity_id, schema_version,
+      client_created_at, entity_snapshot_at, request_payload, idempotency_key)
+    VALUES (v_set, appl, 'complete_job', j_l1, 1, now(), (SELECT updated_at FROM public.jobs WHERE id = j_l1),
+            '{"notes": "[R20] legacy in flight"}'::jsonb, v_key);
+  SET LOCAL session_replication_role = origin;
+  PERFORM set_config('request.jwt.claim.sub', appl::text, true);
+  PERFORM set_config('request.jwt.claims', jsonb_build_object('sub', appl, 'role', 'authenticated')::text, true);
+  SET LOCAL ROLE authenticated;
+  v_result := public.process_offline_action(v_set, v_key);
+  RESET ROLE;
+  IF v_result->>'status' IS DISTINCT FROM 'needs_review' OR v_result->>'failure_code' IS DISTINCT FROM 'PAYLOAD_INVALID'
+     OR (SELECT status FROM public.jobs WHERE id = j_l1) IS DISTINCT FROM 'in_progress'
+     OR EXISTS (SELECT 1 FROM public.application_records WHERE source_type = 'job' AND source_id = j_l1) THEN
+    RAISE EXCEPTION 'SMOKE_FAIL: a receipt from the earlier stager was processed (R20L): % / job %', v_result,
+      (SELECT status FROM public.jobs WHERE id = j_l1);
+  END IF;
+  -- The new stager marks what it stores.
+  IF EXISTS (SELECT 1 FROM public.offline_action_receipts r
+              WHERE r.operation = 'complete_job' AND r.client_action_id <> v_set AND r.staged_version IS DISTINCT FROM 1
+                AND r.idempotency_key NOT LIKE 'r18-%') THEN
+    RAISE EXCEPTION 'SMOKE_FAIL: the new stager stored a completion receipt without staged_version (R20L)';
+  END IF;
+  -- [/R20L]
+  -- [R20S] Round 20 (round 7 check): a completion with no start time is dated by the stored start; a stored start that
+  -- is not a real time is refused (APPLIED_TIME_INVALID) and nothing is completed.
+  RESET ROLE;
+  PERFORM set_config('request.jwt.claim.sub', v_admin::text, true);
+  PERFORM set_config('request.jwt.claims', jsonb_build_object('sub', v_admin, 'role', 'authenticated')::text, true);
+  SET LOCAL ROLE authenticated;
+  PERFORM public.start_job(x, v_admin, gen_random_uuid()::text) FROM unnest(ARRAY[j_s1, j_s2]) x;
+  RESET ROLE;
+  SET LOCAL session_replication_role = replica;
+  UPDATE public.job_applied_info SET actual_start_time = '2026-05-02T15:00:00Z' WHERE job_id = j_s1;
+  UPDATE public.job_applied_info SET actual_start_time = 'infinity' WHERE job_id = j_s2;
+  SET LOCAL session_replication_role = origin;
+  IF (SELECT count(*) FROM public.job_applied_info WHERE job_id IN (j_s1, j_s2)) <> 2 THEN
+    RAISE EXCEPTION 'SMOKE_FAIL: Start did not store a start time (R20S)';
+  END IF;
+  PERFORM set_config('request.jwt.claim.sub', appl::text, true);
+  PERFORM set_config('request.jwt.claims', jsonb_build_object('sub', appl, 'role', 'authenticated')::text, true);
+  SET LOCAL ROLE authenticated;
+  v_result := public.complete_job(j_s1, '{"notes": "[R20] no start"}'::jsonb, appl, gen_random_uuid()::text);
+  RESET ROLE;
+  IF v_result->'success' IS DISTINCT FROM 'true'::jsonb
+     OR (SELECT application_date FROM public.application_records WHERE source_type = 'job' AND source_id = j_s1) IS DISTINCT FROM DATE '2026-05-02' THEN
+    RAISE EXCEPTION 'SMOKE_FAIL: a completion with no start time was not dated by the stored start (R20S): %', v_result;
+  END IF;
+  v_ev := 'none';
+  v_detail2 := NULL;
+  SET LOCAL ROLE authenticated;
+  BEGIN
+    v_detail2 := public.complete_job(j_s2, '{"notes": "[R20] no start"}'::jsonb, appl, gen_random_uuid()::text);
+  EXCEPTION WHEN OTHERS THEN v_ev := SQLERRM;
+  END;
+  RESET ROLE;
+  IF v_detail2 IS NOT NULL OR v_ev NOT LIKE 'APPLIED_TIME_INVALID:%' THEN
+    RAISE EXCEPTION 'SMOKE_FAIL: a stored infinite start dated the record (R20S): % / %', v_ev, v_detail2;
+  END IF;
+  -- [/R20S]
   -- [G3] Admin and Office still start at-completion jobs.
   FOR c IN SELECT * FROM (VALUES (v_admin, j_ok_admin), (office_id, j_ok_office)) t(uid, job) LOOP
     PERFORM set_config('request.jwt.claim.sub', c.uid::text, true);

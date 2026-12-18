@@ -136,6 +136,10 @@
 --     H3 (resolved acreage): Complete refuses (FIELD_ACRES_INVALID) a job whose planned acres (job field, else master
 --       field) or total are not finite and 0 or more, before anything is written; NOT VALID checks on fields.total_acres,
 --       application_record_fields.acres and application_records.total_acres and planned_acres.
+--   Round 20, 18 Dec (release review):
+--     H1 (in-flight legacy stager): offline_action_receipts.staged_version, set by the new stager on every receipt;
+--       process_offline_action sends a completion receipt without it to Office review (PAYLOAD_INVALID), always.
+--     Round 7 check (application date): Complete refuses a stored start time that is not finite (APPLIED_TIME_INVALID).
 -- Not fixed here: M1 (invoice void vs payment lock order) is a known, documented issue.
 -- Apply after 20270429130000 in one transaction.
 -- Rollback: scripts/smoke/release-apply-review-fixes-8-reverse.sql.
@@ -164,7 +168,9 @@ BEGIN
      OR EXISTS (SELECT 1 FROM pg_constraint WHERE conname IN ('quote_items_acres_finite_nonneg_chk',
                   'job_fields_acres_to_treat_finite_nonneg_chk', 'jobs_total_acres_finite_nonneg_chk',
                   'fields_total_acres_finite_nonneg_chk', 'application_record_fields_acres_finite_nonneg_chk',
-                  'application_records_total_acres_finite_nonneg_chk', 'application_records_planned_acres_finite_nonneg_chk')) THEN
+                  'application_records_total_acres_finite_nonneg_chk', 'application_records_planned_acres_finite_nonneg_chk'))
+     OR EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = 'public.offline_action_receipts'::regclass
+                AND attname = 'staged_version' AND NOT attisdropped) THEN
     RAISE EXCEPTION 'RELEASE_APPLY_REVIEW_8_PREFLIGHT: already applied';
   END IF;
   -- The bodies replaced, plus the Start wrapper left as it is.
@@ -1163,6 +1169,13 @@ BEGIN
      OR NOT (COALESCE(v_job.total_acres, 0) >= 0 AND COALESCE(v_job.total_acres, 0) < 'Infinity'::numeric) THEN
     RAISE EXCEPTION 'FIELD_ACRES_INVALID: this job''s planned acres are not a number of 0 or more. Correct the job''s acres, then complete it. Nothing was completed.' USING ERRCODE = '22023';
   END IF;
+  -- v0.5.0 apply review 20 (round 7 check), 18 Dec: the start that dates the legal record (the one sent, else the one
+  -- stored) must be a real time; the stored one is not rechecked by _complete_job_work_check.
+  IF NOT isfinite(COALESCE((p_applied_info->>'actual_start_time')::timestamptz,
+                           (SELECT jai.actual_start_time FROM job_applied_info jai WHERE jai.job_id = p_job_id),
+                           now())) THEN
+    RAISE EXCEPTION 'APPLIED_TIME_INVALID: start and end times must be real dates and times. Nothing was completed.' USING ERRCODE = '22023';
+  END IF;
 
   UPDATE jobs SET status = 'completed' WHERE id = p_job_id;
 
@@ -2037,13 +2050,15 @@ BEGIN
   INSERT INTO public.offline_action_receipts (
     client_action_id, actor_id, operation, entity_id, schema_version,
     client_created_at, entity_snapshot_at, request_payload, idempotency_key,
-    status, failure_code, failure_summary, needs_review_at, result, succeeded_at
+    status, failure_code, failure_summary, needs_review_at, result, succeeded_at,
+    staged_version  -- v0.5.0 apply review 20 (H1), 18 Dec: this stager's work checks were run on this receipt
   ) VALUES (
     p_client_action_id, v_actor, p_operation, p_entity_id, p_schema_version,
     p_client_created_at, p_entity_snapshot_at, v_canonical, p_idempotency_key,
     v_initial_status, v_failure_code, v_failure_summary,
     CASE WHEN v_initial_status = 'needs_review' THEN v_now ELSE NULL END,
-    v_replay, CASE WHEN v_initial_status = 'succeeded' THEN v_now ELSE NULL END
+    v_replay, CASE WHEN v_initial_status = 'succeeded' THEN v_now ELSE NULL END,
+    1
   )
   ON CONFLICT DO NOTHING;
 
@@ -2346,6 +2361,27 @@ BEGIN
   END IF;
   IF v_receipt.status = 'needs_review' THEN
     RAISE EXCEPTION 'OFFLINE_ACTION_NEEDS_REVIEW';
+  END IF;
+
+  -- v0.5.0 apply review 20 (H1), 18 Dec: a completion receipt not stored by this stager (no staged_version) may have
+  -- come from an earlier stager still running when this release committed; it may have dropped a null field_acres or
+  -- kept work the writer refuses. It goes to Office review, never to a saved result or Complete.
+  IF v_receipt.operation = 'complete_job' AND v_receipt.staged_version IS NULL THEN
+    UPDATE public.offline_action_receipts
+       SET status = 'needs_review',
+           failure_code = 'PAYLOAD_INVALID',
+           failure_summary = 'Saved offline before v0.5.0. Check the acres sprayed, times and gallons before completing this job.',
+           needs_review_at = now()
+     WHERE client_action_id = p_client_action_id;
+    RETURN jsonb_build_object(
+      'client_action_id', v_receipt.client_action_id,
+      'operation', v_receipt.operation,
+      'entity_id', v_receipt.entity_id,
+      'status', 'needs_review',
+      'failure_code', 'PAYLOAD_INVALID',
+      'failure_summary', 'Saved offline before v0.5.0. Check the acres sprayed, times and gallons before completing this job.',
+      'attempt_count', v_receipt.attempt_count
+    );
   END IF;
 
   -- Re-check immediately before the canonical mutation. This closes the gap
@@ -3341,6 +3377,11 @@ REVOKE ALL ON FUNCTION public._apply_label_correction(uuid, jsonb, text, text, t
 -- as the writer does and keeps field_acres as sent. The lock holds off a stager or processor still running the earlier
 -- bodies until this commits.
 LOCK TABLE public.offline_action_receipts IN EXCLUSIVE MODE;
+-- v0.5.0 apply review 20 (H1), 18 Dec: the step above cannot reach an earlier stager call that is still running and
+-- inserts after this commits. The new stager sets staged_version on every receipt it stores; the earlier one never
+-- names the column, so its receipts stay NULL and process_offline_action sends such completions to Office review. Only
+-- SECURITY DEFINER functions write this table (no INSERT or UPDATE grant), so no caller can set it.
+ALTER TABLE public.offline_action_receipts ADD COLUMN staged_version smallint;
 UPDATE public.offline_action_receipts
    SET status = 'needs_review', needs_review_at = now(), failure_code = 'PAYLOAD_INVALID',
        failure_summary = 'Saved offline before v0.5.0. Check the acres sprayed, times and gallons before completing this job.'
@@ -3384,10 +3425,10 @@ BEGIN
       ('public._complete_job_work_check(jsonb)', 'f9e738c22176b30f1ec10b041a68768b', false, '{postgres=X/postgres}'),
       ('public._delivery_action_authorized_now(uuid)', 'ba723dfcfa8331f208863d603724a2fd', true, '{postgres=X/postgres}'),
       ('public._edit_prepay_credit_replay_impl_20261015(uuid,bigint,text,text,text,uuid,text)', '81181a0756c347952416b5cbbc7e826b', true, '{postgres=X/postgres}'),
-      ('public.process_offline_action(uuid,text)', 'ee28f00ab8b1eb5c6a25a041be19b7bd', true, '{postgres=X/postgres,authenticated=X/postgres,service_role=X/postgres}'),
-      ('public._complete_job_replay_impl_20261015(uuid,jsonb,uuid,text)', '4962f478a0cb71a522c603f4deb016b2', true, '{postgres=X/postgres}'),
+      ('public.process_offline_action(uuid,text)', '6d6646250fbae1dfe21d519ca289076a', true, '{postgres=X/postgres,authenticated=X/postgres,service_role=X/postgres}'),
+      ('public._complete_job_replay_impl_20261015(uuid,jsonb,uuid,text)', 'c101bbf8490661627a615f30f930ad30', true, '{postgres=X/postgres}'),
       ('public.complete_job(uuid,jsonb,uuid,text)', '3dee6dec122e07ff0b789abf6f02ac85', true, '{postgres=X/postgres,authenticated=X/postgres,service_role=X/postgres}'),
-      ('public.stage_offline_action(uuid,text,uuid,integer,timestamp with time zone,jsonb,text,timestamp with time zone)', '948e6fda6b9e1d1af3cbf9ec6fe18c31', true, '{postgres=X/postgres,authenticated=X/postgres,service_role=X/postgres}'),
+      ('public.stage_offline_action(uuid,text,uuid,integer,timestamp with time zone,jsonb,text,timestamp with time zone)', '763a768c2e58af589874e1c605ce2bb8', true, '{postgres=X/postgres,authenticated=X/postgres,service_role=X/postgres}'),
       ('public._cmp_choice(text,jsonb,text)', 'd791e395870b5a6075a8b18dbfdc23cb', false, '{postgres=X/postgres}'),
       ('public.get_job_billed_customers(uuid)', '25f08d4a89223446bac495ea37446158', true, '{postgres=X/postgres,authenticated=X/postgres,service_role=X/postgres}'),
       ('public._void_payment_replay_impl_20261015(uuid,text,uuid,text)', '798533bfc5dc455eae8e9a4753d71747', true, '{postgres=X/postgres}'),
@@ -3427,7 +3468,11 @@ BEGIN
   IF v_bad IS NOT NULL THEN
     RAISE EXCEPTION 'RELEASE_APPLY_REVIEW_8_POSTFLIGHT: these roles can still insert billing records directly: %', v_bad;
   END IF;
-  -- Round 18 H1 and H5.
+  -- Round 18 H1 and H5; round 20 H1.
+  IF NOT EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = 'public.offline_action_receipts'::regclass
+                    AND attname = 'staged_version' AND atttypid = 'smallint'::regtype AND NOT attisdropped) THEN
+    RAISE EXCEPTION 'RELEASE_APPLY_REVIEW_8_POSTFLIGHT: offline_action_receipts.staged_version is missing';
+  END IF;
   IF EXISTS (SELECT 1 FROM public.offline_action_receipts WHERE operation = 'complete_job' AND status = 'received') THEN
     RAISE EXCEPTION 'RELEASE_APPLY_REVIEW_8_POSTFLIGHT: a completion receipt saved before this apply is still pending';
   END IF;

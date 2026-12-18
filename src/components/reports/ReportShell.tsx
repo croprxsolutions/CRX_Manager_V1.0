@@ -27,14 +27,14 @@ function getPresetDates(preset: string): { start: string; end: string } {
       const s = computeSeason();
       return { start: seasonStartDate(s), end: todayInBusinessTz() };
     }
-    // One read of today, so a click at midnight cannot mix two dates.
+    // Both bounds count. Include today once, even when a click spans midnight.
     case 'last30': {
       const today = todayInBusinessTz();
-      return { start: addDaysToDate(today, -30), end: today };
+      return { start: addDaysToDate(today, -29), end: today };
     }
     case 'last90': {
       const today = todayInBusinessTz();
-      return { start: addDaysToDate(today, -90), end: today };
+      return { start: addDaysToDate(today, -89), end: today };
     }
     default:
       return { start: '', end: '' };
@@ -120,7 +120,7 @@ export default function ReportShell({
                 className="px-3 py-2 text-sm border border-gray-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-crx-green/20 focus:border-crx-green"
               />
             </div>
-            <div className="flex gap-1.5">
+            <div className="flex flex-wrap gap-1.5">
               {presets.filter((p) => showAllTime || p.key !== 'all').map((p) => (
                 <button
                   key={p.key}

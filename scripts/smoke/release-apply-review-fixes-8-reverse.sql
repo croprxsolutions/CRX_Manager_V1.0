@@ -2689,6 +2689,11 @@ ALTER TABLE public.fields DROP CONSTRAINT fields_total_acres_finite_nonneg_chk;
 ALTER TABLE public.application_record_fields DROP CONSTRAINT application_record_fields_acres_finite_nonneg_chk;
 ALTER TABLE public.application_records DROP CONSTRAINT application_records_total_acres_finite_nonneg_chk;
 ALTER TABLE public.application_records DROP CONSTRAINT application_records_planned_acres_finite_nonneg_chk;
+-- Round 21: the completion figure checks.
+ALTER TABLE public.job_applied_info DROP CONSTRAINT job_applied_info_gallons_finite_nonneg_chk;
+ALTER TABLE public.job_applied_info DROP CONSTRAINT job_applied_info_times_finite_chk;
+ALTER TABLE public.application_records DROP CONSTRAINT application_records_total_volume_finite_nonneg_chk;
+ALTER TABLE public.application_records DROP CONSTRAINT application_records_application_date_finite_chk;
 -- Round 20 H1: the staging version (the earlier processor and stager do not read it).
 ALTER TABLE public.offline_action_receipts DROP COLUMN staged_version;
 DROP FUNCTION public._delivery_action_authorized_now(uuid);
@@ -2730,7 +2735,9 @@ BEGIN
      OR EXISTS (SELECT 1 FROM pg_constraint WHERE conname IN ('quote_items_acres_finite_nonneg_chk',
                   'job_fields_acres_to_treat_finite_nonneg_chk', 'jobs_total_acres_finite_nonneg_chk',
                   'fields_total_acres_finite_nonneg_chk', 'application_record_fields_acres_finite_nonneg_chk',
-                  'application_records_total_acres_finite_nonneg_chk', 'application_records_planned_acres_finite_nonneg_chk'))
+                  'application_records_total_acres_finite_nonneg_chk', 'application_records_planned_acres_finite_nonneg_chk',
+                  'job_applied_info_gallons_finite_nonneg_chk', 'job_applied_info_times_finite_chk',
+                  'application_records_total_volume_finite_nonneg_chk', 'application_records_application_date_finite_chk'))
      OR EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = 'public.offline_action_receipts'::regclass
                 AND attname = 'staged_version' AND NOT attisdropped)
      OR NOT has_table_privilege('authenticated', 'public.write_offs', 'INSERT')

@@ -140,6 +140,10 @@
 --     H1 (in-flight legacy stager): offline_action_receipts.staged_version, set by the new stager on every receipt;
 --       process_offline_action sends a completion receipt without it to Office review (PAYLOAD_INVALID), always.
 --     Round 7 check (application date): Complete refuses a stored start time that is not finite (APPLIED_TIME_INVALID).
+--   Round 21, 18 Dec (release review; H1, zero-plan all-zero report, open, not changed here):
+--     Privileges: CHECKs on job_applied_info (gallons blank or finite and 0 or more; times blank or finite; validated) and
+--       on application_records.total_volume and application_date (NOT VALID), since authenticated may write
+--       job_applied_info directly under its RLS policies.
 -- Not fixed here: M1 (invoice void vs payment lock order) is a known, documented issue.
 -- Apply after 20270429130000 in one transaction.
 -- Rollback: scripts/smoke/release-apply-review-fixes-8-reverse.sql.
@@ -168,7 +172,9 @@ BEGIN
      OR EXISTS (SELECT 1 FROM pg_constraint WHERE conname IN ('quote_items_acres_finite_nonneg_chk',
                   'job_fields_acres_to_treat_finite_nonneg_chk', 'jobs_total_acres_finite_nonneg_chk',
                   'fields_total_acres_finite_nonneg_chk', 'application_record_fields_acres_finite_nonneg_chk',
-                  'application_records_total_acres_finite_nonneg_chk', 'application_records_planned_acres_finite_nonneg_chk'))
+                  'application_records_total_acres_finite_nonneg_chk', 'application_records_planned_acres_finite_nonneg_chk',
+                  'job_applied_info_gallons_finite_nonneg_chk', 'job_applied_info_times_finite_chk',
+                  'application_records_total_volume_finite_nonneg_chk', 'application_records_application_date_finite_chk'))
      OR EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = 'public.offline_action_receipts'::regclass
                 AND attname = 'staged_version' AND NOT attisdropped) THEN
     RAISE EXCEPTION 'RELEASE_APPLY_REVIEW_8_PREFLIGHT: already applied';
@@ -3407,6 +3413,19 @@ ALTER TABLE public.application_records ADD CONSTRAINT application_records_total_
   CHECK (total_acres IS NULL OR (total_acres >= 0 AND total_acres < 'Infinity'::numeric)) NOT VALID;
 ALTER TABLE public.application_records ADD CONSTRAINT application_records_planned_acres_finite_nonneg_chk
   CHECK (planned_acres IS NULL OR (planned_acres >= 0 AND planned_acres < 'Infinity'::numeric)) NOT VALID;
+-- v0.5.0 apply review 21 (privileges), 18 Dec: authenticated may write job_applied_info directly under its RLS policies
+-- (admin, sales rep or the crew's applicator), so the completion figures are bounded by the table itself, whoever writes
+-- them: gallons blank or a finite number of 0 or more (NaN sorts above Infinity, so it is refused), times blank or
+-- finite. Live job_applied_info is empty, so these are validated now. The legal record's volume and date get the same
+-- checks NOT VALID (existing rows are not rescanned).
+ALTER TABLE public.job_applied_info ADD CONSTRAINT job_applied_info_gallons_finite_nonneg_chk
+  CHECK (actual_gallons_applied IS NULL OR (actual_gallons_applied >= 0 AND actual_gallons_applied < 'Infinity'::numeric));
+ALTER TABLE public.job_applied_info ADD CONSTRAINT job_applied_info_times_finite_chk
+  CHECK ((actual_start_time IS NULL OR isfinite(actual_start_time)) AND (actual_end_time IS NULL OR isfinite(actual_end_time)));
+ALTER TABLE public.application_records ADD CONSTRAINT application_records_total_volume_finite_nonneg_chk
+  CHECK (total_volume IS NULL OR (total_volume >= 0 AND total_volume < 'Infinity'::numeric)) NOT VALID;
+ALTER TABLE public.application_records ADD CONSTRAINT application_records_application_date_finite_chk
+  CHECK (application_date IS NULL OR isfinite(application_date)) NOT VALID;
 
 DO $postflight$
 DECLARE
@@ -3492,6 +3511,20 @@ BEGIN
            OR (c.conrelid = 'public.application_record_fields'::regclass AND c.conname = 'application_record_fields_acres_finite_nonneg_chk'
                AND pg_get_constraintdef(c.oid) = 'CHECK (((acres IS NULL) OR ((acres >= (0)::numeric) AND (acres < ''Infinity''::numeric)))) NOT VALID'))) <> 7 THEN
     RAISE EXCEPTION 'RELEASE_APPLY_REVIEW_8_POSTFLIGHT: the planned acreage checks are not the ones applied';
+  END IF;
+  -- Round 21 (privileges): job_applied_info's checks are validated, the legal record's are NOT VALID.
+  IF (SELECT count(*) FROM pg_constraint c
+       WHERE (c.conrelid = 'public.job_applied_info'::regclass AND c.convalidated
+              AND ((c.conname = 'job_applied_info_gallons_finite_nonneg_chk'
+                    AND pg_get_constraintdef(c.oid) = 'CHECK (((actual_gallons_applied IS NULL) OR ((actual_gallons_applied >= (0)::numeric) AND (actual_gallons_applied < ''Infinity''::numeric))))')
+                OR (c.conname = 'job_applied_info_times_finite_chk'
+                    AND pg_get_constraintdef(c.oid) = 'CHECK ((((actual_start_time IS NULL) OR isfinite(actual_start_time)) AND ((actual_end_time IS NULL) OR isfinite(actual_end_time))))')))
+          OR (c.conrelid = 'public.application_records'::regclass AND NOT c.convalidated
+              AND ((c.conname = 'application_records_total_volume_finite_nonneg_chk'
+                    AND pg_get_constraintdef(c.oid) = 'CHECK (((total_volume IS NULL) OR ((total_volume >= (0)::numeric) AND (total_volume < ''Infinity''::numeric)))) NOT VALID')
+                OR (c.conname = 'application_records_application_date_finite_chk'
+                    AND pg_get_constraintdef(c.oid) = 'CHECK (((application_date IS NULL) OR isfinite(application_date))) NOT VALID')))) <> 4 THEN
+    RAISE EXCEPTION 'RELEASE_APPLY_REVIEW_8_POSTFLIGHT: the round 21 completion figure checks are wrong or missing';
   END IF;
 END;
 $postflight$;

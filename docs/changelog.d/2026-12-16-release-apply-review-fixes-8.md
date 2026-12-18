@@ -26,3 +26,4 @@
 - Completing a job refuses planned acres that are below 0 or not a real number (from the job, its fields or the master field), and master fields and application records refuse such acres too.
 - An offline job completion saved by the earlier version of the app's server code, even one arriving just after the update, always goes to Office review instead of completing.
 - Completing a job refuses a saved start time that is not a real date and time, so the application record always has a real date.
+- A job's saved completion details refuse gallons below 0 or not a real number and start or end times that are not real, whoever saves them; application records refuse such a volume or date too.

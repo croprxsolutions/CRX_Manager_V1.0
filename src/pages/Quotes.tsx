@@ -442,14 +442,15 @@ export default function Quotes() {
     fetchQuotes();
   }, [fetchQuotes]);
 
-  const cancelledCount = quotes.filter((q) => q.status === 'cancelled').length;
-  const filtered = quotes.filter((q) => {
+  const matching = quotes.filter((q) => {
     if (plannedFilter && !q.is_planned) return false;
     if (statusFilter && statusFilter !== q.status && statusFilter !== q.displayStatus) return false;
-    if (!statusFilter && !showCancelled && q.status === 'cancelled') return false;
     if (mineOnly && !isMyRecord(q, q.customer_rep_id, myId)) return false;
     return true;
   });
+
+  const cancelledCount = applyTableSearchSort(matching.filter((q) => q.status === 'cancelled'), SEARCH_KEYS, search, null, 'asc').length;
+  const filtered = showCancelled || statusFilter === 'cancelled' ? matching : matching.filter((q) => q.status !== 'cancelled');
 
   // Rows on screen: status/Planned filters AND the search box, matched exactly as DataTable does.
   // Selection, "Select all" and every bulk action work over these only; a selected row the

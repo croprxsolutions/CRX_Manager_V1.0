@@ -73,15 +73,20 @@ describe('Quotes list', () => {
     H.tables.quotes = [
       quote(1, 'sent', { quote_sections: [{ confidence: null }] }),
       quote(2, 'sent', { quote_sections: [{ confidence: 'maybe' }] }),
-      quote(3, 'sent'), quote(4, 'cancelled'),
+      quote(3, 'sent'), quote(4, 'cancelled'), quote(5, 'cancelled'),
     ];
     at('/quotes');
     await screen.findByText('Q-TEST-1');
     expect(screen.queryByText('Q-TEST-4')).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Show cancelled (2)' })).toBeVisible();
+    const search = screen.getByRole('textbox', { name: 'Search by quote number, customer or product' });
+    fireEvent.change(search, { target: { value: 'Farm 4' } });
     fireEvent.click(screen.getByRole('button', { name: 'Show cancelled (1)' }));
+    expect(screen.queryByText('Q-TEST-5')).not.toBeInTheDocument();
+    fireEvent.change(search, { target: { value: '' } });
     expect(screen.getByText('Q-TEST-4')).toBeInTheDocument();
     expect(screen.getByText('Q-TEST-1')).toBeInTheDocument();
-    fireEvent.click(screen.getByRole('button', { name: 'Hide cancelled (1)' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Hide cancelled (2)' }));
     expect(screen.queryByText('Q-TEST-4')).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'All Status' }));
     fireEvent.click(screen.getByRole('option', { name: 'Presented' }));

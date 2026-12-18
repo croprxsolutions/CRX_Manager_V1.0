@@ -72,7 +72,7 @@ import { ORDER_COLUMNS, QUOTE_COLUMNS, withAdminCosts } from '../lib/costFields'
 import type { YearEndSummaryOptions } from '../lib/yearEndSummaryPdf';
 import type { YearEndSummaryData } from '../types';
 import { toSentryError } from '../lib/sentryError';
-import { quoteDisplayStatus, quoteStatusLabel } from '../lib/quoteStatusLabel';
+import { quoteBadgeVariant, quoteDisplayStatus, quoteStatusLabel } from '../lib/quoteStatusLabel';
 
 // P3 perf: lazy-load the heavy Mapbox map components so CustomerDetail (a
 // high-traffic page) doesn't pull the ~1.68 MB vendor-mapbox chunk on initial
@@ -1640,6 +1640,14 @@ export default function CustomerDetail() {
         const matching = quotePlannedFilter ? quotes.filter((q) => q.is_planned) : quotes;
         const cancelled = matching.filter((q) => q.status === 'cancelled').length;
         const filteredQuotes = showCancelledQuotes ? matching : matching.filter((q) => q.status !== 'cancelled');
+        const statusBadge = (q: Quote) => {
+          const status = quoteDisplayStatus(q.status, q.quote_sections);
+          return (
+            <Badge variant={quoteBadgeVariant(status)}>
+              {status === 'closed_by_application' ? 'Fulfilled (Applied)' : status === 'closed_short' ? 'Closed — Short' : quoteStatusLabel(status)}
+            </Badge>
+          );
+        };
         return (
         <Card padding={false}>
           <div className="p-5">
@@ -1691,9 +1699,7 @@ export default function CustomerDetail() {
                       <td className="px-5 py-3 font-medium text-nav-dark">{q.quote_number}</td>
                       <td data-label="Status" className="px-4 py-3">
                         <>
-                          <Badge variant={statusToBadgeVariant[q.status] || 'default'}>
-                            {q.status === 'closed_by_application' ? 'Fulfilled (Applied)' : q.status === 'closed_short' ? 'Closed — Short' : quoteStatusLabel(quoteDisplayStatus(q.status, q.quote_sections))}
-                          </Badge>
+                          {statusBadge(q)}
                           {q.is_planned && (
                             <span className="ml-1 px-1.5 py-0.5 text-[10px] font-medium bg-amber-100 text-amber-800 rounded">
                               Planned
@@ -1703,7 +1709,7 @@ export default function CustomerDetail() {
                       </td>
                       <td data-label="Tier" className="px-4 py-3">T{q.tier}</td>
                       <td data-label="Total" className="px-4 py-3 font-mono">{fmt(q.total_price)}</td>
-                      {isAdmin && <td data-label="Margin" className="px-4 py-3 font-mono text-emerald-600">{q.total_margin_pct == null ? '—' : `${q.total_margin_pct.toFixed(1)}%`}</td>}
+                      {isAdmin && <td data-label="Margin" className={`px-4 py-3 font-mono ${(q.total_margin_pct ?? 0) < 0 ? 'text-red-700' : 'text-emerald-600'}`}>{q.total_margin_pct == null ? '—' : `${q.total_margin_pct.toFixed(1)}%`}</td>}
                       <td data-label="Created" className="px-4 py-3 text-secondary">
                         {new Date(q.created_at).toLocaleDateString()}
                       </td>

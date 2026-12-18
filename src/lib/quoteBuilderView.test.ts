@@ -29,7 +29,7 @@ describe('removeSectionMessage', () => {
   });
   it('says what saving changes on a booked quote, and the held stock only when held now', () => {
     const presented = removeSectionMessage({ name: 'Burndown', lineCount: 2, sent: true, booked: false, held: false });
-    expect(presented).toContain('Saving changes the presented quote.');
+    expect(presented).toContain('Saving removes this section from the quote.');
     expect(presented).not.toContain('booked');
     const maybe = removeSectionMessage({ name: 'Burndown', lineCount: 2, sent: true, booked: true, held: false });
     expect(maybe).toContain("takes these lines off the grower's booking.");

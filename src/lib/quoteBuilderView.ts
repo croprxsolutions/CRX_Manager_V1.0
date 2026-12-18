@@ -51,7 +51,7 @@ export function removeSectionMessage(s: { name: string; lineCount: number; sent:
   const lines = s.lineCount === 0 ? '' : ` and its ${s.lineCount} ${s.lineCount === 1 ? 'line' : 'lines'}`;
   const question = `Remove section "${name}"${lines}?`;
   if (!s.sent) return question;
-  if (!s.booked) return `${question} Saving changes the presented quote. If some was already drawn, Save may refuse and say why.`;
+  if (!s.booked) return `${question} Saving removes this section from the quote. If some was already drawn, Save may refuse and say why.`;
   return `${question} This quote is booked. Saving takes ${s.lineCount === 0 ? 'this section' : 'these lines'} off the grower's booking`
     + `${s.held ? ' and lets go of the stock held for it' : ''}. `
     + 'If some was already drawn, Save may refuse and say why.';

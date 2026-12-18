@@ -9514,7 +9514,7 @@ describe('QuoteBuilder load failures', () => {
       // A Maybe section holds no stock, so it does not mention any.
       fireEvent.click(within(await sectionMenu('Burndown')).getByRole('menuitem', { name: 'Remove section…' }));
       dialog = await screen.findByRole('alertdialog', { name: 'Remove this section?' });
-      expect(within(dialog).getByText(/Saving changes the presented quote\./)).toBeInTheDocument();
+      expect(within(dialog).getByText(/Saving removes this section from the quote\./)).toBeInTheDocument();
       expect(within(dialog).queryByText(/stock/)).not.toBeInTheDocument();
       fireEvent.click(within(dialog).getByRole('button', { name: 'Keep section' }));
       await waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument());

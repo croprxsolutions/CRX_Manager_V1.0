@@ -18,6 +18,9 @@
  *   H4 (round 15, 18 Dec, in the AFTER smoke): a $0 return closure and a credit-memo return write accurate feed text.
  *   H3 (round 16, 18 Dec, in the AFTER smoke, R16H3): an explicit null field_acres never inherits a completion saved with
  *     omitted acres under the same key (online retry, offline staging, offline processing).
+ *   H1, H2 (round 17, 18 Dec, in the AFTER smoke, R17): "-0" acres never replay a 0-acre completion (online, staging) while
+ *     "0.00", ".0" and 0 do; negative, NaN and Infinity volume are refused online and at staging; omitted, 0 and positive
+ *     volume complete online and offline.
  *   ROLLBACK: the reverse refuses autocommit, restores the exact earlier bodies, policy and write_offs grant, drops the triggers,
  *           removes the ledger row, H1 is back, a second reverse is refused.
  *
@@ -51,6 +54,7 @@ const SIGS = {
   visible: 'public._job_visible_to_caller()',
   authorizedNow: 'public._job_action_authorized_now(uuid)',
   canonical: 'public._complete_job_work_canonical(jsonb)',
+  workCheck: 'public._complete_job_work_check(jsonb)',
   deliveryNow: 'public._delivery_action_authorized_now(uuid)',
   edit: 'public._edit_prepay_credit_replay_impl_20261015(uuid,bigint,text,text,text,uuid,text)',
   process: 'public.process_offline_action(uuid,text)',
@@ -62,16 +66,16 @@ const SIGS = {
 };
 const OLD = { dup: '8b8bdbb533516a29701f842f92737a4e', start: 'ed05015351598b428fc58cea215c53c1', hidden: '819dbf02732897fc8799a023b254c8fe',
   billing: 'none', feedTrigger: 'none', completeBody: '86353f999898888cd0bfcc172302f6b7', complete: '841a0b5fc92f5c9245fd3d16fcbca7a8',
-  stage: '47e95e851c97a91acef3a3e1196bd2f1', visible: 'none', authorizedNow: 'none', canonical: 'none', deliveryNow: 'none', edit: '4d78fc3bcad1046cfe2bb26610f24270',
+  stage: '47e95e851c97a91acef3a3e1196bd2f1', visible: 'none', authorizedNow: 'none', canonical: 'none', workCheck: 'none', deliveryNow: 'none', edit: '4d78fc3bcad1046cfe2bb26610f24270',
   process: '499e9b58a22430b2d657967ec1270699', choice: '3b824226360cc1ff71649c415007efec', billed: '316d0eb63b76ef9a640a70db22b4f40c',
   voidPayment: '9b95839c63cb1d26f3c6d876a7ce7dfc', deletePrepay: '9fb6f352ef7d5d41e21656092198e98b', label: '96e65035c3cff8bf0327686b69d8c8f6' };
 const NEW = { dup: '6c8c2e8ddad8ea6eb5e5fed8edf21776', start: '833269ab641feef91bb5be60a91b6351', hidden: 'de72a6298da182991934d9ecbd76c385',
   billing: '4c7b750c10d9ff67a4576986af48578d', feedTrigger: '66c0bca1a0174aba5fa0b5eb2a620bc0', completeBody: '8fa122da529828dbc678a597682fe863',
-  complete: '18d47799bcdd8d3eef531567ef104f24', stage: 'e8d5b7f96b6fed730f6df1f55da8e95d', visible: '1ecd2b4b7da59c96bb0773b918bb013f',
-  authorizedNow: 'aad1a173925a5eec881c467b0e2b9ff3', canonical: '108aefcc7b180226a529a21447d0da8a', deliveryNow: 'ba723dfcfa8331f208863d603724a2fd', edit: '81181a0756c347952416b5cbbc7e826b',
+  complete: '3dee6dec122e07ff0b789abf6f02ac85', stage: '948e6fda6b9e1d1af3cbf9ec6fe18c31', visible: '1ecd2b4b7da59c96bb0773b918bb013f',
+  authorizedNow: 'aad1a173925a5eec881c467b0e2b9ff3', canonical: '108aefcc7b180226a529a21447d0da8a', workCheck: '66eb771473afd3f1a9225dfbd5f81ea8', deliveryNow: 'ba723dfcfa8331f208863d603724a2fd', edit: '81181a0756c347952416b5cbbc7e826b',
   process: '9d00137bb13f02f657b6ed1313d648c0', choice: 'd791e395870b5a6075a8b18dbfdc23cb', billed: '25f08d4a89223446bac495ea37446158',
   voidPayment: '798533bfc5dc455eae8e9a4753d71747', deletePrepay: 'cb87a672d825bf750593f32e1050d561', label: '63cf847b865f0109f0bd17b572a6b5f7' };
-const PARTS = ['H1', 'G1', 'H2', 'G2', 'H2r', 'G4', 'H3', 'H3s', 'H1n', 'H2p', 'H1e', 'H3p', 'H4r', 'H4c', 'H5d', 'H4', 'H1c', 'H1l', 'H2t', 'H3b', 'R16H3', 'G3'];
+const PARTS = ['H1', 'G1', 'H2', 'G2', 'H2r', 'G4', 'H3', 'H3s', 'H1n', 'H2p', 'H1e', 'H3p', 'H4r', 'H4c', 'H5d', 'H4', 'H1c', 'H1l', 'H2t', 'H3b', 'R16H3', 'R17', 'G3'];
 
 const md5 = (sig) => scalar(`SELECT COALESCE((SELECT md5(replace(prosrc, chr(13), '')) FROM pg_proc WHERE oid = to_regprocedure('${sig}')), 'none');`);
 const state = () => Object.fromEntries(Object.entries(SIGS).map(([k, sig]) => [k, md5(sig)]));
@@ -227,7 +231,8 @@ try {
     assert.deepEqual(await demotedWhileWaiting(kind), { demotedDuringWait: false, saved: true }, `${kind} after`);
   }
   console.log('[rar8] AFTER race: the demotion waits until the payment void or prepay delete has committed');
-  console.log('[rar8] AFTER (round 16, 18 Dec) H3, in the AFTER smoke: the canonical completion form keeps an explicit null field_acres, so under the key of a completion saved with omitted (planned) acres an online retry is refused (IDEMPOTENCY_INTENT_MISMATCH) and offline staging and processing do not record it as succeeded');
+  console.log('[rar8] AFTER (round 17, 18 Dec) H1, H2, in the AFTER smoke: "-0" acres are refused (FIELD_ACRES_INVALID) on a retry of a 0-acre completion and at staging, "0.00", ".0" and 0 replay it; negative, NaN, Infinity and non-numeric volume are refused online and negative at staging (APPLIED_VOLUME_INVALID); omitted, 0 and 12.5 gallons complete online and offline with matching job_applied_info and application_records.total_volume');
+  console.log('[rar8] AFTER (round 16, 18 Dec) H3, in the AFTER smoke: the canonical completion form keeps an explicit null field_acres, so under the key of a completion saved with omitted (planned) acres an online retry and offline staging are refused (FIELD_ACRES_INVALID since round 17) and offline staging and processing do not record it as succeeded');
   console.log('[rar8] AFTER (round 15, 18 Dec) H4, in the AFTER smoke: a return closed at $0 reads "closed at $0: no credit issued", a credit-memo return "Credit issued"');
   for (const [name, pre] of [['smoke-release-apply-review-7.sql', ''], ['smoke-release-apply-review-5.sql', ''],
     ['smoke-release-apply-review-4.sql', ''], ['smoke-release-apply-review-3.sql', ''], ['smoke-release-apply-review-2.sql', ''],

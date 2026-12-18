@@ -108,6 +108,14 @@ DECLARE
   j_n1 uuid := gen_random_uuid();
   j_n2 uuid := gen_random_uuid();
   j_n3 uuid := gen_random_uuid();
+  j_r1 uuid := gen_random_uuid();
+  j_r2 uuid := gen_random_uuid();
+  j_r3 uuid := gen_random_uuid();
+  j_r4 uuid := gen_random_uuid();
+  j_r5 uuid := gen_random_uuid();
+  f7 uuid := gen_random_uuid();
+  f8 uuid := gen_random_uuid();
+  v_bad jsonb;
   f6 uuid := gen_random_uuid();
   drv1 uuid := gen_random_uuid();
   drv2 uuid := gen_random_uuid();
@@ -136,15 +144,16 @@ BEGIN
                            quote_id, quote_section_id, season, applicator_id)
     SELECT j.id, j.id::text, customer, current_date, 'scheduled', v_admin, 10, j.path, booking, section, 2026, appl
     FROM (VALUES (j_batch, 'batch'), (j_ok_admin, 'at_completion'), (j_ok_office, 'at_completion'), (j_done, 'at_completion'),
-                 (j_lost, 'at_completion'), (j_live, 'at_completion'), (j_n1, 'at_completion'), (j_n2, 'at_completion'), (j_n3, 'at_completion')) j(id, path);
+                 (j_lost, 'at_completion'), (j_live, 'at_completion'), (j_n1, 'at_completion'), (j_n2, 'at_completion'), (j_n3, 'at_completion'),
+                 (j_r1, 'at_completion'), (j_r2, 'at_completion'), (j_r3, 'at_completion'), (j_r4, 'at_completion'), (j_r5, 'at_completion')) j(id, path);
   UPDATE public.jobs SET status = 'completed' WHERE id = j_done;
   INSERT INTO public.orders (id, order_number, customer_id, status) VALUES (d_ok, '[R13b]-' || d_ok, customer, 'confirmed');
   INSERT INTO public.deliveries (id, delivery_number, order_id, customer_id, assigned_driver, scheduled_date, status, created_by)
     SELECT d.id, '[R13b]-' || d.id, d_ok, customer, drv1, current_date, 'in_progress', v_admin FROM unnest(ARRAY[d_ok, d_live]) d(id);
   INSERT INTO public.fields (id, customer_id, field_name, crop_type, total_acres)
-    SELECT f.id, customer, '[R13] field ' || f.id, 'soybeans', 20 FROM unnest(ARRAY[f1, f2, f3, f4, f5, f6]) f(id);
+    SELECT f.id, customer, '[R13] field ' || f.id, 'soybeans', 20 FROM unnest(ARRAY[f1, f2, f3, f4, f5, f6, f7, f8]) f(id);
   INSERT INTO public.job_fields (job_id, field_id, acres_to_treat, sort_order)
-    VALUES (j_lost, f1, 5, 1), (j_lost, f2, 5, 2), (j_live, f3, 5, 1), (j_n1, f4, 5, 1), (j_n2, f5, 5, 1), (j_n3, f6, 5, 1);
+    VALUES (j_lost, f1, 5, 1), (j_lost, f2, 5, 2), (j_live, f3, 5, 1), (j_n1, f4, 5, 1), (j_n2, f5, 5, 1), (j_n3, f6, 5, 1), (j_r1, f7, 5, 1), (j_r1, f8, 5, 2);
   SET LOCAL session_replication_role = origin;
 
   PERFORM set_config('request.jwt.claim.sub', v_admin::text, true);
@@ -911,12 +920,96 @@ BEGIN
     END;
     RESET ROLE;
     IF v_detail2->'success' = 'true'::jsonb OR v_detail2->>'status' = 'succeeded'
-       OR (c.label = 'online retry' AND v_ev NOT LIKE 'IDEMPOTENCY_INTENT_MISMATCH%')
-       OR (c.label = 'offline staging' AND v_ev NOT LIKE 'PAYLOAD_INVALID: field_acres must be an array%') THEN
+       OR (c.label = 'online retry' AND v_ev NOT LIKE 'FIELD_ACRES_INVALID: the acres sprayed must be sent as a list of fields.%')
+       OR (c.label = 'offline staging' AND v_ev NOT LIKE 'FIELD_ACRES_INVALID: the acres sprayed must be sent as a list of fields.%') THEN
       RAISE EXCEPTION 'SMOKE_FAIL: an explicit null field_acres inherited the saved completion on % (R16H3): % / %', c.label, v_ev, v_detail2;
     END IF;
   END LOOP;
   -- [/R16H3]
+  -- [R17] Round 17 H1: signed zero acres ("-0"), which the writer refuses, never replays a completion saved with 0 acres,
+  -- online or at offline staging, while equivalent valid formats ("0.00", ".0", the number 0) still replay it.
+  -- Round 17 H2: an invalid applied volume (negative, NaN, Infinity) is refused online and at staging; omitted, 0 and a
+  -- positive volume complete, online and offline.
+  PERFORM set_config('request.jwt.claim.sub', v_admin::text, true);
+  PERFORM set_config('request.jwt.claims', jsonb_build_object('sub', v_admin, 'role', 'authenticated')::text, true);
+  SET LOCAL ROLE authenticated;
+  PERFORM public.start_job(x, v_admin, gen_random_uuid()::text) FROM unnest(ARRAY[j_r1, j_r2, j_r3, j_r4, j_r5]) x;
+  RESET ROLE;
+  PERFORM set_config('request.jwt.claim.sub', appl::text, true);
+  PERFORM set_config('request.jwt.claims', jsonb_build_object('sub', appl, 'role', 'authenticated')::text, true);
+  v_key := gen_random_uuid()::text;
+  SET LOCAL ROLE authenticated;
+  v_result := public.complete_job(j_r1, jsonb_build_object('field_acres', jsonb_build_array(
+    jsonb_build_object('field_id', f7, 'acres_applied', '2'), jsonb_build_object('field_id', f8, 'acres_applied', '0'))), appl, v_key);
+  RESET ROLE;
+  IF v_result->'success' IS DISTINCT FROM 'true'::jsonb THEN
+    RAISE EXCEPTION 'SMOKE_FAIL: the applicator could not complete with 0 acres on one field (R17): %', v_result;
+  END IF;
+  FOR c IN SELECT * FROM (VALUES ('"0.00"'::jsonb, true), ('".0"', true), ('0', true), ('"-0"', false), ('"-0.0"', false)) t(acres, ok) LOOP
+    v_ev := 'none';
+    v_detail2 := NULL;
+    SET LOCAL ROLE authenticated;
+    BEGIN
+      v_detail2 := public.complete_job(j_r1, jsonb_build_object('field_acres', jsonb_build_array(
+        jsonb_build_object('field_id', f7, 'acres_applied', '2'), jsonb_build_object('field_id', f8, 'acres_applied', c.acres))), appl, v_key);
+    EXCEPTION WHEN OTHERS THEN v_ev := SQLERRM;
+    END;
+    RESET ROLE;
+    IF (c.ok AND v_detail2->>'record_number' IS DISTINCT FROM v_result->>'record_number')
+       OR (NOT c.ok AND (v_detail2 IS NOT NULL OR v_ev NOT LIKE 'FIELD_ACRES_INVALID: acres sprayed must be a number of 0 or more%')) THEN
+      RAISE EXCEPTION 'SMOKE_FAIL: acres % on a retry of a saved completion gave the wrong answer (R17): % / %', c.acres, v_ev, v_detail2;
+    END IF;
+  END LOOP;
+  v_text := (SELECT updated_at::text FROM public.jobs WHERE id = j_r5);
+  FOR c IN SELECT * FROM (VALUES ('staging -0 acres', j_r1,
+        jsonb_build_object('field_acres', jsonb_build_array(jsonb_build_object('field_id', f7, 'acres_applied', '2'),
+                                                             jsonb_build_object('field_id', f8, 'acres_applied', '-0'))),
+        'FIELD_ACRES_INVALID: acres sprayed must be a number of 0 or more%'),
+      ('staging negative volume', j_r5, jsonb_build_object('actual_gallons_applied', '-5'), 'APPLIED_VOLUME_INVALID:%')) t(label, job, work, want) LOOP
+    v_ev := 'none';
+    v_detail2 := NULL;
+    SET LOCAL ROLE authenticated;
+    BEGIN
+      v_detail2 := public.stage_offline_action(gen_random_uuid(), 'complete_job', c.job, 1, now(), c.work,
+        CASE WHEN c.job = j_r1 THEN v_key ELSE gen_random_uuid()::text END, v_text::timestamptz);
+    EXCEPTION WHEN OTHERS THEN v_ev := SQLERRM;
+    END;
+    RESET ROLE;
+    IF v_detail2 IS NOT NULL OR v_ev NOT LIKE c.want THEN
+      RAISE EXCEPTION 'SMOKE_FAIL: % was not refused (R17): % / %', c.label, v_ev, v_detail2;
+    END IF;
+  END LOOP;
+  FOR v_bad IN SELECT * FROM unnest(ARRAY['"-5"'::jsonb, '-1', '"NaN"', '"Infinity"', '"-Infinity"', '"abc"']) LOOP
+    v_ev := 'none';
+    v_detail2 := NULL;
+    SET LOCAL ROLE authenticated;
+    BEGIN
+      v_detail2 := public.complete_job(j_r2, jsonb_build_object('actual_gallons_applied', v_bad), appl, gen_random_uuid()::text);
+    EXCEPTION WHEN OTHERS THEN v_ev := SQLERRM;
+    END;
+    RESET ROLE;
+    IF v_detail2 IS NOT NULL OR v_ev NOT LIKE 'APPLIED_VOLUME_INVALID:%' THEN
+      RAISE EXCEPTION 'SMOKE_FAIL: volume % was not refused online (R17): % / %', v_bad, v_ev, v_detail2;
+    END IF;
+  END LOOP;
+  SET LOCAL ROLE authenticated;
+  PERFORM public.complete_job(j_r2, '{"notes": "[R17] no volume"}'::jsonb, appl, gen_random_uuid()::text);
+  PERFORM public.complete_job(j_r3, '{"actual_gallons_applied": "0"}'::jsonb, appl, gen_random_uuid()::text);
+  PERFORM public.complete_job(j_r4, '{"actual_gallons_applied": "12.5"}'::jsonb, appl, gen_random_uuid()::text);
+  v_key := gen_random_uuid()::text;
+  v_set := gen_random_uuid();
+  v_detail2 := public.stage_offline_action(v_set, 'complete_job', j_r5, 1, now(), '{"actual_gallons_applied": 0}'::jsonb, v_key, v_text::timestamptz);
+  v_detail2 := public.process_offline_action(v_set, v_key);
+  RESET ROLE;
+  IF v_detail2->>'status' IS DISTINCT FROM 'succeeded'
+     OR (SELECT count(*) FROM public.job_applied_info i JOIN public.jobs j ON j.id = i.job_id AND j.status = 'completed'
+          WHERE (i.job_id, i.actual_gallons_applied) IN ((j_r3, 0), (j_r4, 12.5), (j_r5, 0))
+             OR (i.job_id = j_r2 AND i.actual_gallons_applied IS NULL)) <> 4
+     OR (SELECT count(*) FROM public.application_records r WHERE r.source_type = 'job' AND r.source_id IN (j_r2, j_r3, j_r4, j_r5)
+          AND r.total_volume IS NOT DISTINCT FROM CASE r.source_id WHEN j_r4 THEN 12.5 WHEN j_r2 THEN NULL ELSE 0 END) <> 4 THEN
+    RAISE EXCEPTION 'SMOKE_FAIL: omitted, 0 and positive volume did not complete online and offline (R17): %', v_detail2;
+  END IF;
+  -- [/R17]
   -- [G3] Admin and Office still start at-completion jobs.
   FOR c IN SELECT * FROM (VALUES (v_admin, j_ok_admin), (office_id, j_ok_office)) t(uid, job) LOOP
     PERFORM set_config('request.jwt.claim.sub', c.uid::text, true);

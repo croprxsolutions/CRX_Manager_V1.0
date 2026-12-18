@@ -5,8 +5,8 @@
 -- 20270428150000, payment void and prepay delete from 20270429100000, the label correction writer from 20270429100300,
 -- the choice editors' receipt helper from 20270429040000, get_job_billed_customers from 20261217100000,
 -- the activity-feed helper body from 20270429130000 and the activity_insert policy
--- from 20270427170000, drops the four billing feed triggers, _activity_feed_from_billing_record, _activity_is_billing, _job_visible_to_caller
--- and _job_action_authorized_now,
+-- from 20270427170000, drops the four billing feed triggers, _activity_feed_from_billing_record, _activity_is_billing, _job_visible_to_caller,
+-- _job_action_authorized_now, _complete_job_work_canonical, _complete_job_work_check and _delivery_action_authorized_now,
 -- and gives authenticated back INSERT on write_offs (admins only, by the 20260727145843 policy). The screens' own
 -- logActivity calls for the four billing events work again.
 -- It also removes the migration's ledger row, so the next deploy applies 20270429140000 again instead of skipping it.
@@ -34,18 +34,19 @@ BEGIN
         ('public._job_visible_to_caller()', '1ecd2b4b7da59c96bb0773b918bb013f'),
         ('public._job_action_authorized_now(uuid)', 'aad1a173925a5eec881c467b0e2b9ff3'),
         ('public._complete_job_work_canonical(jsonb)', '108aefcc7b180226a529a21447d0da8a'),
+        ('public._complete_job_work_check(jsonb)', '66eb771473afd3f1a9225dfbd5f81ea8'),
         ('public._delivery_action_authorized_now(uuid)', 'ba723dfcfa8331f208863d603724a2fd'),
         ('public._edit_prepay_credit_replay_impl_20261015(uuid,bigint,text,text,text,uuid,text)', '81181a0756c347952416b5cbbc7e826b'),
         ('public.process_offline_action(uuid,text)', '9d00137bb13f02f657b6ed1313d648c0'),
         ('public._complete_job_replay_impl_20261015(uuid,jsonb,uuid,text)', '8fa122da529828dbc678a597682fe863'),
-        ('public.complete_job(uuid,jsonb,uuid,text)', '18d47799bcdd8d3eef531567ef104f24'),
-        ('public.stage_offline_action(uuid,text,uuid,integer,timestamp with time zone,jsonb,text,timestamp with time zone)', 'e8d5b7f96b6fed730f6df1f55da8e95d'),
+        ('public.complete_job(uuid,jsonb,uuid,text)', '3dee6dec122e07ff0b789abf6f02ac85'),
+        ('public.stage_offline_action(uuid,text,uuid,integer,timestamp with time zone,jsonb,text,timestamp with time zone)', '948e6fda6b9e1d1af3cbf9ec6fe18c31'),
         ('public._cmp_choice(text,jsonb,text)', 'd791e395870b5a6075a8b18dbfdc23cb'),
         ('public.get_job_billed_customers(uuid)', '25f08d4a89223446bac495ea37446158'),
         ('public._void_payment_replay_impl_20261015(uuid,text,uuid,text)', '798533bfc5dc455eae8e9a4753d71747'),
         ('public._delete_prepay_credit_replay_impl_20261015(uuid,text,uuid,text)', 'cb87a672d825bf750593f32e1050d561'),
         ('public._apply_label_correction(uuid,jsonb,text,text,text)', '63cf847b865f0109f0bd17b572a6b5f7')) AS e(sig, body_md5)
-        JOIN pg_proc p ON p.oid = to_regprocedure(e.sig) AND md5(replace(p.prosrc, chr(13), '')) = e.body_md5) <> 19 THEN
+        JOIN pg_proc p ON p.oid = to_regprocedure(e.sig) AND md5(replace(p.prosrc, chr(13), '')) = e.body_md5) <> 20 THEN
     RAISE EXCEPTION 'RELEASE_APPLY_REVIEW_8_REVERSE_PREFLIGHT: 20270429140000 is not in place as applied';
   END IF;
   -- Nothing but the activity_insert policy and the feed helper may use the two helpers being dropped.
@@ -56,7 +57,7 @@ BEGIN
      OR EXISTS (SELECT 1 FROM pg_policy pl WHERE pg_get_expr(pl.polqual, pl.polrelid) ~ '_activity_(is_billing|feed_from_billing_record)') THEN
     RAISE EXCEPTION 'RELEASE_APPLY_REVIEW_8_REVERSE_PREFLIGHT: something else now uses the billing activity helpers';
   END IF;
-  IF EXISTS (SELECT 1 FROM pg_proc p WHERE p.prosrc ~ '_job_(visible_to_caller|action_authorized_now)\(|_complete_job_work_canonical\(|_delivery_action_authorized_now\('
+  IF EXISTS (SELECT 1 FROM pg_proc p WHERE p.prosrc ~ '_job_(visible_to_caller|action_authorized_now)\(|_complete_job_work_(canonical|check)\(|_delivery_action_authorized_now\('
                AND p.proname NOT IN ('_start_job_replay_impl_20261015', '_complete_job_replay_impl_20261015', 'complete_job',
                                      'stage_offline_action', 'process_offline_action', 'get_job_billed_customers')) THEN
     RAISE EXCEPTION 'RELEASE_APPLY_REVIEW_8_REVERSE_PREFLIGHT: something else now uses the job visibility helpers';
@@ -2676,6 +2677,7 @@ REVOKE ALL ON FUNCTION public._apply_label_correction(uuid, jsonb, text, text, t
 DROP FUNCTION public._job_visible_to_caller();
 DROP FUNCTION public._job_action_authorized_now(uuid);
 DROP FUNCTION public._complete_job_work_canonical(jsonb);
+DROP FUNCTION public._complete_job_work_check(jsonb);
 DROP FUNCTION public._delivery_action_authorized_now(uuid);
 
 DROP TRIGGER zz_activity_feed_from_billing_record ON public.write_offs;
@@ -2710,6 +2712,7 @@ BEGIN
      OR to_regprocedure('public._job_visible_to_caller()') IS NOT NULL
      OR to_regprocedure('public._job_action_authorized_now(uuid)') IS NOT NULL
      OR to_regprocedure('public._complete_job_work_canonical(jsonb)') IS NOT NULL
+     OR to_regprocedure('public._complete_job_work_check(jsonb)') IS NOT NULL
      OR to_regprocedure('public._delivery_action_authorized_now(uuid)') IS NOT NULL
      OR NOT has_table_privilege('authenticated', 'public.write_offs', 'INSERT')
      OR NOT EXISTS (SELECT 1 FROM pg_policy

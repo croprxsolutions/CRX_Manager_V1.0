@@ -112,6 +112,15 @@
 --       an explicit null (PAYLOAD_INVALID) instead of storing it as omitted acres.
 --     Accepted (LOW, visibility only): H1 Brand vs Generic tables in the admin-readable weekly snapshots, H2 field-work
 --       refusal order; same known-issues entry.
+--   Round 17, 18 Dec (release review): one validator, _complete_job_work_check, holds the Complete body's payload checks
+--     and runs in complete_job before its fingerprint and in offline staging before anything is stored.
+--     H1 (signed zero acres): "-0", which the body refuses, no longer replays a completion saved with 0 acres online or
+--       at staging; "0.00", ".0" and the number 0 still replay it.
+--     H2 (applied volume): actual_gallons_applied must be omitted, null or a finite number of 0 or more
+--       (APPLIED_VOLUME_INVALID) before the job changes status; it feeds job_applied_info and the legal record's
+--       total_volume.
+--     An explicit null field_acres (round 16) now gets the writer's FIELD_ACRES_INVALID from the validator, online and at
+--       staging.
 -- Not fixed here: M1 (invoice void vs payment lock order) is a known, documented issue.
 -- Apply after 20270429130000 in one transaction.
 -- Rollback: scripts/smoke/release-apply-review-fixes-8-reverse.sql.
@@ -135,6 +144,7 @@ BEGIN
      OR to_regprocedure('public._job_visible_to_caller()') IS NOT NULL
      OR to_regprocedure('public._job_action_authorized_now(uuid)') IS NOT NULL
      OR to_regprocedure('public._complete_job_work_canonical(jsonb)') IS NOT NULL
+     OR to_regprocedure('public._complete_job_work_check(jsonb)') IS NOT NULL
      OR to_regprocedure('public._delivery_action_authorized_now(uuid)') IS NOT NULL THEN
     RAISE EXCEPTION 'RELEASE_APPLY_REVIEW_8_PREFLIGHT: already applied';
   END IF;
@@ -734,6 +744,50 @@ BEGIN
 END;
 $function$;
 REVOKE ALL ON FUNCTION public._complete_job_work_canonical(jsonb) FROM PUBLIC, anon, authenticated, service_role;
+
+-- v0.5.0 apply review 17 (H1, H2), 18 Dec: the payload checks the Complete body makes (field_acres shape and acres, as
+-- in its own loop) plus applied volume, run by complete_job before its fingerprint and by offline staging before it
+-- stores anything, so work the writer refuses never matches a saved completion or reaches a receipt. Volume may be
+-- omitted or null; otherwise it must be a finite number of 0 or more.
+-- idempotency-body-check: exempt -- pure validation, not a callable RPC.
+CREATE OR REPLACE FUNCTION public._complete_job_work_check(p_applied_info jsonb)
+ RETURNS void
+ LANGUAGE plpgsql
+ IMMUTABLE
+ SET search_path TO 'public', 'pg_temp'
+AS $function$
+DECLARE
+  v_elem jsonb;
+  v_acres_txt text;
+  v_volume numeric;
+BEGIN
+  IF jsonb_typeof(p_applied_info) IS DISTINCT FROM 'object' THEN RETURN; END IF;
+  IF p_applied_info ? 'field_acres' THEN
+    IF jsonb_typeof(p_applied_info->'field_acres') IS DISTINCT FROM 'array' THEN
+      RAISE EXCEPTION 'FIELD_ACRES_INVALID: the acres sprayed must be sent as a list of fields. Nothing was completed.' USING ERRCODE = '22023';
+    END IF;
+    FOR v_elem IN SELECT e FROM jsonb_array_elements(p_applied_info->'field_acres') e LOOP
+      IF jsonb_typeof(v_elem) IS DISTINCT FROM 'object' THEN
+        RAISE EXCEPTION 'FIELD_ACRES_INVALID: each field''s acres sprayed must name its field. Nothing was completed.' USING ERRCODE = '22023';
+      END IF;
+      v_acres_txt := btrim(v_elem->>'acres_applied');
+      IF v_acres_txt IS NULL OR v_acres_txt !~ '^([0-9]+(\.[0-9]*)?|\.[0-9]+)$' THEN
+        RAISE EXCEPTION 'FIELD_ACRES_INVALID: acres sprayed must be a number of 0 or more for every field. Nothing was completed.' USING ERRCODE = '22023';
+      END IF;
+    END LOOP;
+  END IF;
+  IF p_applied_info->>'actual_gallons_applied' IS NOT NULL THEN
+    BEGIN
+      v_volume := (p_applied_info->>'actual_gallons_applied')::numeric;
+    EXCEPTION WHEN data_exception THEN v_volume := 'NaN';
+    END;
+    IF v_volume IN ('NaN', 'Infinity', '-Infinity') OR v_volume < 0 THEN
+      RAISE EXCEPTION 'APPLIED_VOLUME_INVALID: gallons applied must be a number of 0 or more. Nothing was completed.' USING ERRCODE = '22023';
+    END IF;
+  END IF;
+END;
+$function$;
+REVOKE ALL ON FUNCTION public._complete_job_work_check(jsonb) FROM PUBLIC, anon, authenticated, service_role;
 
 -- Job ids: Start. Body from 20270429110000; only the missing-job refusal and the common refusal on stock path and status
 -- for callers who cannot read jobs are new.
@@ -1519,6 +1573,8 @@ BEGIN
   IF p_performed_by IS DISTINCT FROM v_actor THEN
     RAISE EXCEPTION 'ACTOR_MISMATCH: p_performed_by does not match authenticated user';
   END IF;
+  -- v0.5.0 apply review 17 (H1, H2), 18 Dec: work the writer refuses is refused before it can match a saved completion.
+  PERFORM public._complete_job_work_check(p_applied_info);
   -- v0.5.0 apply review 13 (H2): the work in its one canonical form (offline staging and processing use the same).
   v_fingerprint := public._replay_fingerprint_20261015(jsonb_build_object(
     'actor_id', v_actor, 'job_id', p_job_id, 'applied_info', public._complete_job_work_canonical(p_applied_info)));
@@ -1747,6 +1803,8 @@ BEGIN
     END IF;
 
   ELSE
+    -- v0.5.0 apply review 17 (H1, H2), 18 Dec: the writer's own checks first (signed zero acres, invalid volume).
+    PERFORM public._complete_job_work_check(p_payload);
     IF (p_payload - ARRAY[
       'actual_start_time', 'actual_end_time', 'wind_speed', 'wind_direction',
       'temperature', 'humidity', 'actual_gallons_applied', 'notes', 'field_acres', 'acres_confirmed'
@@ -3235,12 +3293,13 @@ BEGIN
       ('public._job_visible_to_caller()', '1ecd2b4b7da59c96bb0773b918bb013f', false, '{postgres=X/postgres}'),
       ('public._job_action_authorized_now(uuid)', 'aad1a173925a5eec881c467b0e2b9ff3', true, '{postgres=X/postgres}'),
       ('public._complete_job_work_canonical(jsonb)', '108aefcc7b180226a529a21447d0da8a', false, '{postgres=X/postgres}'),
+      ('public._complete_job_work_check(jsonb)', '66eb771473afd3f1a9225dfbd5f81ea8', false, '{postgres=X/postgres}'),
       ('public._delivery_action_authorized_now(uuid)', 'ba723dfcfa8331f208863d603724a2fd', true, '{postgres=X/postgres}'),
       ('public._edit_prepay_credit_replay_impl_20261015(uuid,bigint,text,text,text,uuid,text)', '81181a0756c347952416b5cbbc7e826b', true, '{postgres=X/postgres}'),
       ('public.process_offline_action(uuid,text)', '9d00137bb13f02f657b6ed1313d648c0', true, '{postgres=X/postgres,authenticated=X/postgres,service_role=X/postgres}'),
       ('public._complete_job_replay_impl_20261015(uuid,jsonb,uuid,text)', '8fa122da529828dbc678a597682fe863', true, '{postgres=X/postgres}'),
-      ('public.complete_job(uuid,jsonb,uuid,text)', '18d47799bcdd8d3eef531567ef104f24', true, '{postgres=X/postgres,authenticated=X/postgres,service_role=X/postgres}'),
-      ('public.stage_offline_action(uuid,text,uuid,integer,timestamp with time zone,jsonb,text,timestamp with time zone)', 'e8d5b7f96b6fed730f6df1f55da8e95d', true, '{postgres=X/postgres,authenticated=X/postgres,service_role=X/postgres}'),
+      ('public.complete_job(uuid,jsonb,uuid,text)', '3dee6dec122e07ff0b789abf6f02ac85', true, '{postgres=X/postgres,authenticated=X/postgres,service_role=X/postgres}'),
+      ('public.stage_offline_action(uuid,text,uuid,integer,timestamp with time zone,jsonb,text,timestamp with time zone)', '948e6fda6b9e1d1af3cbf9ec6fe18c31', true, '{postgres=X/postgres,authenticated=X/postgres,service_role=X/postgres}'),
       ('public._cmp_choice(text,jsonb,text)', 'd791e395870b5a6075a8b18dbfdc23cb', false, '{postgres=X/postgres}'),
       ('public.get_job_billed_customers(uuid)', '25f08d4a89223446bac495ea37446158', true, '{postgres=X/postgres,authenticated=X/postgres,service_role=X/postgres}'),
       ('public._void_payment_replay_impl_20261015(uuid,text,uuid,text)', '798533bfc5dc455eae8e9a4753d71747', true, '{postgres=X/postgres}'),

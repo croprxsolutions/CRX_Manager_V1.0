@@ -105,6 +105,13 @@
 --       timing); H3 a receipt staged before the apply whose same work was completed online before it goes to Office
 --       review for up to 24 h (the safe direction; a match without the payload check could hide different work).
 --       docs/manual/known-issues.d/2026-12-18-v050-accepted-job-followups.md.
+--   Round 16, 18 Dec (release review):
+--     H3 (acreage in the fingerprint): the canonical completion form keeps an explicit null field_acres, which the
+--       Complete body refuses, apart from omitted acres, which it accepts, so an online retry and offline processing can
+--       no longer match refused acreage to a saved completion and return or record its success; offline staging refuses
+--       an explicit null (PAYLOAD_INVALID) instead of storing it as omitted acres.
+--     Accepted (LOW, visibility only): H1 Brand vs Generic tables in the admin-readable weekly snapshots, H2 field-work
+--       refusal order; same known-issues entry.
 -- Not fixed here: M1 (invoice void vs payment lock order) is a known, documented issue.
 -- Apply after 20270429130000 in one transaction.
 -- Rollback: scripts/smoke/release-apply-review-fixes-8-reverse.sql.
@@ -693,7 +700,10 @@ DECLARE
 BEGIN
   IF jsonb_typeof(p_applied_info) IS DISTINCT FROM 'object' THEN RETURN p_applied_info; END IF;
   SELECT COALESCE(jsonb_object_agg(e.key, e.value), '{}'::jsonb) INTO v
-    FROM jsonb_each(p_applied_info - 'expected_job_updated_at') e WHERE e.value <> 'null'::jsonb;
+    FROM jsonb_each(p_applied_info - 'expected_job_updated_at') e
+   -- v0.5.0 apply review 16 (H3), 18 Dec: an explicit null field_acres stays. The Complete body refuses it but accepts
+   -- omitted acres (planned acres), so the two must never share a fingerprint and replay each other's result.
+   WHERE e.value <> 'null'::jsonb OR e.key = 'field_acres';
   FOREACH v_key IN ARRAY ARRAY['wind_speed', 'temperature', 'humidity', 'actual_gallons_applied'] LOOP
     IF jsonb_typeof(v -> v_key) IN ('number', 'string') AND (v ->> v_key) ~ v_num THEN
       v := v || jsonb_build_object(v_key, trim_scale((v ->> v_key)::numeric));
@@ -1794,7 +1804,9 @@ BEGIN
       END IF;
     END LOOP;
 
-    IF p_payload ? 'field_acres' AND p_payload->'field_acres' <> 'null'::jsonb THEN
+    -- v0.5.0 apply review 16 (H3), 18 Dec: an explicit null is refused, as complete_job refuses it, instead of being
+    -- stored as omitted acres (planned acres) and matched to a completion saved with them.
+    IF p_payload ? 'field_acres' THEN
       IF jsonb_typeof(p_payload->'field_acres') <> 'array' THEN
         RAISE EXCEPTION 'PAYLOAD_INVALID: field_acres must be an array';
       END IF;
@@ -3222,13 +3234,13 @@ BEGIN
       ('public._activity_feed_from_billing_record()', '66c0bca1a0174aba5fa0b5eb2a620bc0', true, '{postgres=X/postgres}'),
       ('public._job_visible_to_caller()', '1ecd2b4b7da59c96bb0773b918bb013f', false, '{postgres=X/postgres}'),
       ('public._job_action_authorized_now(uuid)', 'aad1a173925a5eec881c467b0e2b9ff3', true, '{postgres=X/postgres}'),
-      ('public._complete_job_work_canonical(jsonb)', '0f394c9291ed5c9ff07276799a447069', false, '{postgres=X/postgres}'),
+      ('public._complete_job_work_canonical(jsonb)', '108aefcc7b180226a529a21447d0da8a', false, '{postgres=X/postgres}'),
       ('public._delivery_action_authorized_now(uuid)', 'ba723dfcfa8331f208863d603724a2fd', true, '{postgres=X/postgres}'),
       ('public._edit_prepay_credit_replay_impl_20261015(uuid,bigint,text,text,text,uuid,text)', '81181a0756c347952416b5cbbc7e826b', true, '{postgres=X/postgres}'),
       ('public.process_offline_action(uuid,text)', '9d00137bb13f02f657b6ed1313d648c0', true, '{postgres=X/postgres,authenticated=X/postgres,service_role=X/postgres}'),
       ('public._complete_job_replay_impl_20261015(uuid,jsonb,uuid,text)', '8fa122da529828dbc678a597682fe863', true, '{postgres=X/postgres}'),
       ('public.complete_job(uuid,jsonb,uuid,text)', '18d47799bcdd8d3eef531567ef104f24', true, '{postgres=X/postgres,authenticated=X/postgres,service_role=X/postgres}'),
-      ('public.stage_offline_action(uuid,text,uuid,integer,timestamp with time zone,jsonb,text,timestamp with time zone)', 'bc3d83d42933a664556c9c1250ae0750', true, '{postgres=X/postgres,authenticated=X/postgres,service_role=X/postgres}'),
+      ('public.stage_offline_action(uuid,text,uuid,integer,timestamp with time zone,jsonb,text,timestamp with time zone)', 'e8d5b7f96b6fed730f6df1f55da8e95d', true, '{postgres=X/postgres,authenticated=X/postgres,service_role=X/postgres}'),
       ('public._cmp_choice(text,jsonb,text)', 'd791e395870b5a6075a8b18dbfdc23cb', false, '{postgres=X/postgres}'),
       ('public.get_job_billed_customers(uuid)', '25f08d4a89223446bac495ea37446158', true, '{postgres=X/postgres,authenticated=X/postgres,service_role=X/postgres}'),
       ('public._void_payment_replay_impl_20261015(uuid,text,uuid,text)', '798533bfc5dc455eae8e9a4753d71747', true, '{postgres=X/postgres}'),

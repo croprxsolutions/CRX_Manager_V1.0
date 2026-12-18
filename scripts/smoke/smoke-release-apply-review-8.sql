@@ -103,6 +103,12 @@ DECLARE
   f1 uuid := gen_random_uuid();
   f2 uuid := gen_random_uuid();
   f3 uuid := gen_random_uuid();
+  f4 uuid := gen_random_uuid();
+  f5 uuid := gen_random_uuid();
+  j_n1 uuid := gen_random_uuid();
+  j_n2 uuid := gen_random_uuid();
+  j_n3 uuid := gen_random_uuid();
+  f6 uuid := gen_random_uuid();
   drv1 uuid := gen_random_uuid();
   drv2 uuid := gen_random_uuid();
   d_ok uuid := gen_random_uuid();
@@ -130,15 +136,15 @@ BEGIN
                            quote_id, quote_section_id, season, applicator_id)
     SELECT j.id, j.id::text, customer, current_date, 'scheduled', v_admin, 10, j.path, booking, section, 2026, appl
     FROM (VALUES (j_batch, 'batch'), (j_ok_admin, 'at_completion'), (j_ok_office, 'at_completion'), (j_done, 'at_completion'),
-                 (j_lost, 'at_completion'), (j_live, 'at_completion')) j(id, path);
+                 (j_lost, 'at_completion'), (j_live, 'at_completion'), (j_n1, 'at_completion'), (j_n2, 'at_completion'), (j_n3, 'at_completion')) j(id, path);
   UPDATE public.jobs SET status = 'completed' WHERE id = j_done;
   INSERT INTO public.orders (id, order_number, customer_id, status) VALUES (d_ok, '[R13b]-' || d_ok, customer, 'confirmed');
   INSERT INTO public.deliveries (id, delivery_number, order_id, customer_id, assigned_driver, scheduled_date, status, created_by)
     SELECT d.id, '[R13b]-' || d.id, d_ok, customer, drv1, current_date, 'in_progress', v_admin FROM unnest(ARRAY[d_ok, d_live]) d(id);
   INSERT INTO public.fields (id, customer_id, field_name, crop_type, total_acres)
-    SELECT f.id, customer, '[R13] field ' || f.id, 'soybeans', 20 FROM unnest(ARRAY[f1, f2, f3]) f(id);
+    SELECT f.id, customer, '[R13] field ' || f.id, 'soybeans', 20 FROM unnest(ARRAY[f1, f2, f3, f4, f5, f6]) f(id);
   INSERT INTO public.job_fields (job_id, field_id, acres_to_treat, sort_order)
-    VALUES (j_lost, f1, 5, 1), (j_lost, f2, 5, 2), (j_live, f3, 5, 1);
+    VALUES (j_lost, f1, 5, 1), (j_lost, f2, 5, 2), (j_live, f3, 5, 1), (j_n1, f4, 5, 1), (j_n2, f5, 5, 1), (j_n3, f6, 5, 1);
   SET LOCAL session_replication_role = origin;
 
   PERFORM set_config('request.jwt.claim.sub', v_admin::text, true);
@@ -852,6 +858,65 @@ BEGIN
   END LOOP;
   -- [/H3b]
 
+  -- [R16H3] Round 16 H3: an explicit null field_acres (refused by complete_job) never inherits the success of the same
+  -- work completed with acres omitted (planned acres) under the same key: not on an online retry, not at offline staging
+  -- or processing.
+  -- The assigned applicator may omit acres (planned acres); Admin starts the jobs.
+  FOR c IN SELECT * FROM (VALUES ('online retry', j_n1), ('offline staging', j_n2), ('offline processing', j_n3)) t(label, job) LOOP
+    PERFORM set_config('request.jwt.claim.sub', v_admin::text, true);
+    PERFORM set_config('request.jwt.claims', jsonb_build_object('sub', v_admin, 'role', 'authenticated')::text, true);
+    SET LOCAL ROLE authenticated;
+    PERFORM public.start_job(c.job, v_admin, gen_random_uuid()::text);
+    RESET ROLE;
+    v_text := (SELECT updated_at::text FROM public.jobs WHERE id = c.job);
+    v_key := gen_random_uuid()::text;
+    PERFORM set_config('request.jwt.claim.sub', appl::text, true);
+    PERFORM set_config('request.jwt.claims', jsonb_build_object('sub', appl, 'role', 'authenticated')::text, true);
+    v_detail := jsonb_build_object('notes', '[R16] omitted acres', 'field_acres', NULL::jsonb);
+    SET LOCAL ROLE authenticated;
+    IF c.label = 'offline processing' THEN
+      -- Staged first (the phone), then the same key completed online with acres omitted, then processed. Staging stores
+      -- omitted acres and now refuses an explicit null, so the null is put in the stored work directly: processing must
+      -- not match it to the saved completion either.
+      v_set := gen_random_uuid();
+      v_detail2 := public.stage_offline_action(v_set, 'complete_job', c.job, 1, now(), v_detail - 'field_acres', v_key, v_text::timestamptz);
+      RESET ROLE;
+      IF v_detail2->>'status' IS DISTINCT FROM 'received' THEN
+        RAISE EXCEPTION 'SMOKE_FAIL: the applicator could not stage Complete (R16H3): %', v_detail2;
+      END IF;
+      UPDATE public.offline_action_receipts SET request_payload = request_payload || jsonb_build_object('field_acres', NULL::jsonb)
+       WHERE client_action_id = v_set;
+      SET LOCAL ROLE authenticated;
+    END IF;
+    v_result := public.complete_job(c.job, jsonb_build_object('notes', '[R16] omitted acres'), appl, v_key);
+    IF v_result->'success' IS DISTINCT FROM 'true'::jsonb THEN
+      RESET ROLE;
+      RAISE EXCEPTION 'SMOKE_FAIL: the applicator could not complete with planned acres (R16H3): %', v_result;
+    END IF;
+    v_ev := 'no refusal';
+    v_detail2 := NULL;
+    BEGIN
+      IF c.label = 'online retry' THEN
+        v_detail2 := public.complete_job(c.job, v_detail, appl, v_key);
+      ELSIF c.label = 'offline processing' THEN
+        v_detail2 := public.process_offline_action(v_set, v_key);
+      ELSE
+        v_set := gen_random_uuid();
+        v_detail2 := public.stage_offline_action(v_set, 'complete_job', c.job, 1, now(), v_detail, v_key, v_text::timestamptz);
+        IF v_detail2->>'status' = 'received' THEN
+          v_detail2 := public.process_offline_action(v_set, v_key);
+        END IF;
+      END IF;
+    EXCEPTION WHEN OTHERS THEN v_ev := SQLERRM;
+    END;
+    RESET ROLE;
+    IF v_detail2->'success' = 'true'::jsonb OR v_detail2->>'status' = 'succeeded'
+       OR (c.label = 'online retry' AND v_ev NOT LIKE 'IDEMPOTENCY_INTENT_MISMATCH%')
+       OR (c.label = 'offline staging' AND v_ev NOT LIKE 'PAYLOAD_INVALID: field_acres must be an array%') THEN
+      RAISE EXCEPTION 'SMOKE_FAIL: an explicit null field_acres inherited the saved completion on % (R16H3): % / %', c.label, v_ev, v_detail2;
+    END IF;
+  END LOOP;
+  -- [/R16H3]
   -- [G3] Admin and Office still start at-completion jobs.
   FOR c IN SELECT * FROM (VALUES (v_admin, j_ok_admin), (office_id, j_ok_office)) t(uid, job) LOOP
     PERFORM set_config('request.jwt.claim.sub', c.uid::text, true);

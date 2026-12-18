@@ -32,6 +32,8 @@
  *     infinite start is refused.
  *   Round 21 (18 Dec): R21P job_applied_info gallons and times and the legal record's volume and date are bounded by
  *     checks, whoever writes them.
+ *   Round 22 (18 Dec): R22 0 acres sprayed on a job with product is refused whatever the plan (online and offline,
+ *     nothing written); 5 acres on a 0-acre plan draws and records the booked quantity; no product completes as before.
  *   ROLLBACK: the reverse refuses autocommit, restores the exact earlier bodies, policy and write_offs grant, drops the triggers,
  *           removes the ledger row, H1 is back, a second reverse is refused.
  *
@@ -81,12 +83,12 @@ const OLD = { dup: '8b8bdbb533516a29701f842f92737a4e', start: 'ed05015351598b428
   process: '499e9b58a22430b2d657967ec1270699', choice: '3b824226360cc1ff71649c415007efec', billed: '316d0eb63b76ef9a640a70db22b4f40c',
   voidPayment: '9b95839c63cb1d26f3c6d876a7ce7dfc', deletePrepay: '9fb6f352ef7d5d41e21656092198e98b', label: '96e65035c3cff8bf0327686b69d8c8f6' };
 const NEW = { dup: '6c8c2e8ddad8ea6eb5e5fed8edf21776', start: '833269ab641feef91bb5be60a91b6351', hidden: 'de72a6298da182991934d9ecbd76c385',
-  billing: '4c7b750c10d9ff67a4576986af48578d', feedTrigger: '66c0bca1a0174aba5fa0b5eb2a620bc0', completeBody: 'c101bbf8490661627a615f30f930ad30',
+  billing: '4c7b750c10d9ff67a4576986af48578d', feedTrigger: '66c0bca1a0174aba5fa0b5eb2a620bc0', completeBody: 'db2f13fdafa9337539c4a3ec4f2cf7a7',
   complete: '3dee6dec122e07ff0b789abf6f02ac85', stage: '763a768c2e58af589874e1c605ce2bb8', visible: '1ecd2b4b7da59c96bb0773b918bb013f',
   authorizedNow: 'aad1a173925a5eec881c467b0e2b9ff3', canonical: '108aefcc7b180226a529a21447d0da8a', workCheck: 'f9e738c22176b30f1ec10b041a68768b', deliveryNow: 'ba723dfcfa8331f208863d603724a2fd', edit: '81181a0756c347952416b5cbbc7e826b',
   process: '6d6646250fbae1dfe21d519ca289076a', choice: 'd791e395870b5a6075a8b18dbfdc23cb', billed: '25f08d4a89223446bac495ea37446158',
   voidPayment: '798533bfc5dc455eae8e9a4753d71747', deletePrepay: 'cb87a672d825bf750593f32e1050d561', label: '63cf847b865f0109f0bd17b572a6b5f7' };
-const PARTS = ['H1', 'G1', 'H2', 'G2', 'H2r', 'G4', 'H3', 'H3s', 'H1n', 'H2p', 'H1e', 'H3p', 'H4r', 'H4c', 'H5d', 'H4', 'H1c', 'H1l', 'H2t', 'H3b', 'R16H3', 'R17', 'R18T', 'R18A', 'R19P', 'R19A', 'R20L', 'R20S', 'R21P', 'G3'];
+const PARTS = ['H1', 'G1', 'H2', 'G2', 'H2r', 'G4', 'H3', 'H3s', 'H1n', 'H2p', 'H1e', 'H3p', 'H4r', 'H4c', 'H5d', 'H4', 'H1c', 'H1l', 'H2t', 'H3b', 'R16H3', 'R17', 'R18T', 'R18A', 'R19P', 'R19A', 'R20L', 'R20S', 'R21P', 'R22', 'G3'];
 
 const md5 = (sig) => scalar(`SELECT COALESCE((SELECT md5(replace(prosrc, chr(13), '')) FROM pg_proc WHERE oid = to_regprocedure('${sig}')), 'none');`);
 const state = () => Object.fromEntries(Object.entries(SIGS).map(([k, sig]) => [k, md5(sig)]));
@@ -259,6 +261,7 @@ try {
     assert.deepEqual(await demotedWhileWaiting(kind), { demotedDuringWait: false, saved: true }, `${kind} after`);
   }
   console.log('[rar8] AFTER race: the demotion waits until the payment void or prepay delete has committed');
+  console.log('[rar8] AFTER (round 22, 18 Dec) round 8 H1, in the AFTER smoke: on a booking-backed 0-acre plan with an 8 Gal line, typed 0 and acres not sent are refused (NOTHING_SPRAYED) with the job in progress, no record and stock unchanged, and offline go to Office review; 5 acres completes, draws 8 Gal (stock 100 to 92) with sprayed_revision 1 and 5 acres on the record; a 0-acre plan with no product completes with 0 acres as before');
   console.log('[rar8] AFTER (round 21, 18 Dec) privileges, in the AFTER smoke: the job applicator\'s direct job_applied_info writes of -5, NaN or Infinity gallons and infinite start or end are refused, 12.5, blank and real times save; the legal record refuses -1, NaN and Infinity volume and an infinite date');
   console.log('[rar8] AFTER (round 20, 18 Dec) H1, round 7, in the AFTER smoke: a completion receipt inserted after the apply without staged_version (field_acres omitted, snapshot matching) goes to Office review (PAYLOAD_INVALID) and the job stays in progress; receipts from the new stager carry staged_version 1; a completion with no start time is dated by the stored start; a stored infinite start is refused (APPLIED_TIME_INVALID)');
   console.log('[rar8] AFTER (round 19, 18 Dec) H2, H3, in the AFTER smoke: a pending receipt whose stored work has -5 gallons is not answered by a saved result and goes to Office review (PAYLOAD_INVALID); master field, record field and record total and planned acres of -1, NaN or Infinity are refused by their checks, 0 and 7.5 save; Complete refuses (FIELD_ACRES_INVALID) a job field at NaN, a master field at NaN and a job total of -3');

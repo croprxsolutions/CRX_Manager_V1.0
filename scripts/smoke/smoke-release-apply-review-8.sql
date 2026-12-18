@@ -120,6 +120,15 @@ DECLARE
   j_l1 uuid := gen_random_uuid();
   j_c1 uuid := gen_random_uuid();
   v_saved_chk text;
+  j_z1 uuid := gen_random_uuid();
+  j_z2 uuid := gen_random_uuid();
+  j_z3 uuid := gen_random_uuid();
+  j_z4 uuid := gen_random_uuid();
+  f13 uuid := gen_random_uuid();
+  f14 uuid := gen_random_uuid();
+  f15 uuid := gen_random_uuid();
+  f16 uuid := gen_random_uuid();
+  p22 uuid;
   j_s1 uuid := gen_random_uuid();
   j_s2 uuid := gen_random_uuid();
   f12 uuid := gen_random_uuid();
@@ -163,16 +172,17 @@ BEGIN
                  (j_lost, 'at_completion'), (j_live, 'at_completion'), (j_n1, 'at_completion'), (j_n2, 'at_completion'), (j_n3, 'at_completion'),
                  (j_r1, 'at_completion'), (j_r2, 'at_completion'), (j_r3, 'at_completion'), (j_r4, 'at_completion'), (j_r5, 'at_completion'),
                  (j_t1, 'at_completion'), (j_t2, 'at_completion'),
-                 (j_p1, 'at_completion'), (j_p2, 'at_completion'), (j_l1, 'at_completion'), (j_c1, 'at_completion'), (j_s1, 'at_completion'), (j_s2, 'at_completion'), (j_u1, 'at_completion'), (j_u2, 'at_completion'), (j_u3, 'at_completion')) j(id, path);
+                 (j_p1, 'at_completion'), (j_p2, 'at_completion'), (j_l1, 'at_completion'), (j_c1, 'at_completion'), (j_z1, 'at_completion'), (j_z2, 'at_completion'), (j_z3, 'at_completion'), (j_z4, 'at_completion'), (j_s1, 'at_completion'), (j_s2, 'at_completion'), (j_u1, 'at_completion'), (j_u2, 'at_completion'), (j_u3, 'at_completion')) j(id, path);
   UPDATE public.jobs SET status = 'completed' WHERE id = j_done;
   INSERT INTO public.orders (id, order_number, customer_id, status) VALUES (d_ok, '[R13b]-' || d_ok, customer, 'confirmed');
   INSERT INTO public.deliveries (id, delivery_number, order_id, customer_id, assigned_driver, scheduled_date, status, created_by)
     SELECT d.id, '[R13b]-' || d.id, d_ok, customer, drv1, current_date, 'in_progress', v_admin FROM unnest(ARRAY[d_ok, d_live]) d(id);
   INSERT INTO public.fields (id, customer_id, field_name, crop_type, total_acres)
-    SELECT f.id, customer, '[R13] field ' || f.id, 'soybeans', 20 FROM unnest(ARRAY[f1, f2, f3, f4, f5, f6, f7, f8, f9, f10, f11, f12]) f(id);
+    SELECT f.id, customer, '[R13] field ' || f.id, 'soybeans', 20 FROM unnest(ARRAY[f1, f2, f3, f4, f5, f6, f7, f8, f9, f10, f11, f12, f13, f14, f15, f16]) f(id);
   INSERT INTO public.job_fields (job_id, field_id, acres_to_treat, sort_order)
     VALUES (j_lost, f1, 5, 1), (j_lost, f2, 5, 2), (j_live, f3, 5, 1), (j_n1, f4, 5, 1), (j_n2, f5, 5, 1), (j_n3, f6, 5, 1), (j_r1, f7, 5, 1), (j_r1, f8, 5, 2),
-      (j_u1, f9, 5, 1), (j_u2, f10, 5, 1), (j_u3, f11, 5, 1), (j_l1, f12, 5, 1);
+      (j_u1, f9, 5, 1), (j_u2, f10, 5, 1), (j_u3, f11, 5, 1), (j_l1, f12, 5, 1),
+      (j_z1, f13, 0, 1), (j_z2, f14, 0, 1), (j_z3, f15, 0, 1), (j_z4, f16, 0, 1);
   SET LOCAL session_replication_role = origin;
 
   PERFORM set_config('request.jwt.claim.sub', v_admin::text, true);
@@ -1337,6 +1347,90 @@ BEGIN
   END LOOP;
   SET LOCAL session_replication_role = origin;
   -- [/R21P]
+  -- [R22] Round 22 (round 8 H1, Taha option 1b): on a booking-backed job planned at 0 acres with a product line, 0 acres
+  -- sprayed (typed on every field, or not sent) is refused online and goes to Office review offline, with nothing
+  -- written; 5 acres completes, draws and bills the booked quantity; a 0-acre plan with no product completes as before.
+  RESET ROLE;
+  SET LOCAL session_replication_role = replica;
+  INSERT INTO public.products (product_name, unit_size, epa_registration, product_form, inventory_unit)
+    VALUES ('[R22] product ' || j_z1, 'Gal', '999999-99922', 'liquid', 'Gal') RETURNING id INTO p22;
+  INSERT INTO public.inventory (product_id, location, quantity_available, quantity_prebooked, manufactured_at_delivery)
+    VALUES (p22, 'Main Warehouse', 100, 0, false);
+  INSERT INTO public.job_chemicals (job_id, product_id, quantity, unit, rate_per_acre, rate_unit, cost_per_unit_cents, price_per_unit_cents, sort_order)
+    SELECT j, p22, 8, 'Gal', NULL, NULL, 2000, 5000, 1 FROM unnest(ARRAY[j_z1, j_z2, j_z4]) j;
+  SET LOCAL session_replication_role = origin;
+  PERFORM set_config('request.jwt.claim.sub', v_admin::text, true);
+  PERFORM set_config('request.jwt.claims', jsonb_build_object('sub', v_admin, 'role', 'authenticated')::text, true);
+  SET LOCAL ROLE authenticated;
+  PERFORM public.start_job(x, v_admin, gen_random_uuid()::text) FROM unnest(ARRAY[j_z1, j_z2, j_z3, j_z4]) x;
+  RESET ROLE;
+  PERFORM set_config('request.jwt.claim.sub', appl::text, true);
+  PERFORM set_config('request.jwt.claims', jsonb_build_object('sub', appl, 'role', 'authenticated')::text, true);
+  -- Refused online: 0 typed on the field (what Field View sends untouched for a 0-acre plan), and acres not sent.
+  FOR c IN SELECT * FROM (VALUES
+      ('typed 0', j_z1, jsonb_build_object('field_acres', jsonb_build_array(jsonb_build_object('field_id', f13, 'acres_applied', 0)))),
+      ('not sent', j_z4, '{"notes": "[R22] no acres"}'::jsonb)) t(label, job, work) LOOP
+    v_ev := 'none';
+    v_detail2 := NULL;
+    SET LOCAL ROLE authenticated;
+    BEGIN
+      v_detail2 := public.complete_job(c.job, c.work, appl, gen_random_uuid()::text);
+    EXCEPTION WHEN raise_exception THEN v_ev := SQLERRM;
+    END;
+    RESET ROLE;
+    IF v_detail2 IS NOT NULL
+       OR v_ev IS DISTINCT FROM 'NOTHING_SPRAYED: Every field on this job has 0 acres sprayed. Enter the acres actually sprayed, or cancel the job. Nothing was completed.'
+       OR (SELECT status FROM public.jobs WHERE id = c.job) IS DISTINCT FROM 'in_progress'
+       OR EXISTS (SELECT 1 FROM public.application_records WHERE source_type = 'job' AND source_id = c.job)
+       OR EXISTS (SELECT 1 FROM public.inventory_transactions WHERE job_id = c.job)
+       OR (SELECT quantity_available FROM public.inventory WHERE product_id = p22 AND location = 'Main Warehouse') <> 100 THEN
+      RAISE EXCEPTION 'SMOKE_FAIL: 0 acres sprayed (%) on a 0-acre plan with product was filed (R22): % / %', c.label, v_ev, v_detail2;
+    END IF;
+  END LOOP;
+  -- Offline: the same work staged and processed goes to Office review, never succeeded.
+  v_key := gen_random_uuid()::text;
+  v_set := gen_random_uuid();
+  v_text := (SELECT updated_at::text FROM public.jobs WHERE id = j_z1);
+  SET LOCAL ROLE authenticated;
+  v_detail2 := public.stage_offline_action(v_set, 'complete_job', j_z1, 1, now(),
+    jsonb_build_object('field_acres', jsonb_build_array(jsonb_build_object('field_id', f13, 'acres_applied', 0))), v_key, v_text::timestamptz);
+  v_result := public.process_offline_action(v_set, v_key);
+  RESET ROLE;
+  IF v_detail2->>'status' IS DISTINCT FROM 'received' OR v_result->>'status' IS DISTINCT FROM 'needs_review'
+     OR v_result->>'failure_code' IS DISTINCT FROM 'PAYLOAD_INVALID'
+     OR (SELECT status FROM public.jobs WHERE id = j_z1) IS DISTINCT FROM 'in_progress'
+     OR EXISTS (SELECT 1 FROM public.application_records WHERE source_type = 'job' AND source_id = j_z1)
+     OR EXISTS (SELECT 1 FROM public.inventory_transactions WHERE job_id = j_z1) THEN
+    RAISE EXCEPTION 'SMOKE_FAIL: offline 0 acres on a 0-acre plan with product was not sent to review (R22): % / %', v_detail2, v_result;
+  END IF;
+  -- 5 acres sprayed on the 0-acre plan: completes, stock and the record take the booked 8 Gal, the record bills 5 acres.
+  SET LOCAL ROLE authenticated;
+  v_result := public.complete_job(j_z2, jsonb_build_object('field_acres', jsonb_build_array(jsonb_build_object('field_id', f14, 'acres_applied', 5))),
+    appl, gen_random_uuid()::text);
+  RESET ROLE;
+  IF v_result->'success' IS DISTINCT FROM 'true'::jsonb
+     OR (SELECT status FROM public.jobs WHERE id = j_z2) IS DISTINCT FROM 'completed'
+     OR (SELECT sprayed_revision FROM public.application_records WHERE id = (v_result->>'application_record_id')::uuid) IS DISTINCT FROM 1
+     OR (SELECT total_acres FROM public.application_records WHERE id = (v_result->>'application_record_id')::uuid) IS DISTINCT FROM 5
+     OR (SELECT (product_data->0->>'quantity')::numeric FROM public.application_records WHERE id = (v_result->>'application_record_id')::uuid) IS DISTINCT FROM 8
+     OR (SELECT sum(quantity) FROM public.inventory_transactions WHERE job_id = j_z2 AND transaction_type = 'job_applied') IS DISTINCT FROM 8
+     OR (SELECT quantity_available FROM public.inventory WHERE product_id = p22 AND location = 'Main Warehouse') <> 92 THEN
+    RAISE EXCEPTION 'SMOKE_FAIL: 5 acres on a 0-acre plan did not complete, draw and record the booked quantity (R22): % / record % / stock %',
+      v_result, (SELECT row_to_json(ar)::text FROM public.application_records ar WHERE id = (v_result->>'application_record_id')::uuid),
+      (SELECT quantity_available FROM public.inventory WHERE product_id = p22 AND location = 'Main Warehouse');
+  END IF;
+  -- No product: 0 typed on a 0-acre plan completes as before (nothing to draw or bill per product).
+  SET LOCAL ROLE authenticated;
+  v_result := public.complete_job(j_z3, jsonb_build_object('field_acres', jsonb_build_array(jsonb_build_object('field_id', f15, 'acres_applied', 0))),
+    appl, gen_random_uuid()::text);
+  RESET ROLE;
+  IF v_result->'success' IS DISTINCT FROM 'true'::jsonb
+     OR (SELECT status FROM public.jobs WHERE id = j_z3) IS DISTINCT FROM 'completed'
+     OR (SELECT sprayed_revision FROM public.application_records WHERE id = (v_result->>'application_record_id')::uuid) IS NOT NULL
+     OR EXISTS (SELECT 1 FROM public.inventory_transactions WHERE job_id = j_z3) THEN
+    RAISE EXCEPTION 'SMOKE_FAIL: a 0-acre plan with no product did not complete as before (R22): %', v_result;
+  END IF;
+  -- [/R22]
   -- [G3] Admin and Office still start at-completion jobs.
   FOR c IN SELECT * FROM (VALUES (v_admin, j_ok_admin), (office_id, j_ok_office)) t(uid, job) LOOP
     PERFORM set_config('request.jwt.claim.sub', c.uid::text, true);

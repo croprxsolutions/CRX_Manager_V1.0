@@ -140,10 +140,13 @@
 --     H1 (in-flight legacy stager): offline_action_receipts.staged_version, set by the new stager on every receipt;
 --       process_offline_action sends a completion receipt without it to Office review (PAYLOAD_INVALID), always.
 --     Round 7 check (application date): Complete refuses a stored start time that is not finite (APPLIED_TIME_INVALID).
---   Round 21, 18 Dec (release review; H1, zero-plan all-zero report, open, not changed here):
+--   Round 21, 18 Dec (release review; H1, zero-plan all-zero report, fixed in round 22):
 --     Privileges: CHECKs on job_applied_info (gallons blank or finite and 0 or more; times blank or finite; validated) and
 --       on application_records.total_volume and application_date (NOT VALID), since authenticated may write
 --       job_applied_info directly under its RLS policies.
+--   Round 22, 18 Dec (release review round 8 H1; Taha option 1b): Complete refuses (NOTHING_SPRAYED) 0 acres sprayed on
+--     a job with fields and any product line above 0, whatever the plan and whoever the caller; a 0-acre plan with no
+--     product completes as before.
 -- Not fixed here: M1 (invoice void vs payment lock order) is a known, documented issue.
 -- Apply after 20270429130000 in one transaction.
 -- Rollback: scripts/smoke/release-apply-review-fixes-8-reverse.sql.
@@ -1365,9 +1368,15 @@ BEGIN
   SELECT COALESCE(sum(arf.acres), 0) INTO v_acres_sum FROM application_record_fields arf WHERE arf.application_record_id = v_record_id;
 
   -- KI-185 (Mason, 2026-11-22, answer 4): a job with 0 acres sprayed on every field is not completed; the office cancels it.
-  -- A job planned at 0 (blank) acres on every field is not a short spray: it completes and bills its plan, as today (Taha, 2026-12-07).
+  -- v0.5.0 apply review 22 (H1), 18 Dec: Taha 2026-12-18 (option 1b) replaces the 2026-12-07 zero-plan rule for jobs with
+  -- product: 0 acres sprayed is refused; enter acres or cancel. Product means a product line with a quantity above 0 (the
+  -- lines the record lists, stock draws and billing bills). Acres not sent fall back to the plan, so on a 0-acre plan they
+  -- are 0 too. A 0-acre plan with no product still completes, as before. The refusal rolls back everything above.
   IF v_acres_sum = 0 AND (v_confirm_acres OR (v_field_count > 0 AND v_planned > 0)) THEN
     RAISE EXCEPTION 'NOTHING_SPRAYED: every field on this job has 0 acres sprayed. Nothing was completed; cancel the job instead.' USING ERRCODE = 'P0001';
+  ELSIF v_acres_sum = 0 AND v_field_count > 0
+        AND EXISTS (SELECT 1 FROM job_chemicals jc WHERE jc.job_id = p_job_id AND jc.quantity > 0) THEN
+    RAISE EXCEPTION 'NOTHING_SPRAYED: Every field on this job has 0 acres sprayed. Enter the acres actually sprayed, or cancel the job. Nothing was completed.' USING ERRCODE = 'P0001';
   END IF;
 
   -- KI-185: the record keeps what was sprayed. Each product line carries its sprayed quantity (quantity) beside the
@@ -3445,7 +3454,7 @@ BEGIN
       ('public._delivery_action_authorized_now(uuid)', 'ba723dfcfa8331f208863d603724a2fd', true, '{postgres=X/postgres}'),
       ('public._edit_prepay_credit_replay_impl_20261015(uuid,bigint,text,text,text,uuid,text)', '81181a0756c347952416b5cbbc7e826b', true, '{postgres=X/postgres}'),
       ('public.process_offline_action(uuid,text)', '6d6646250fbae1dfe21d519ca289076a', true, '{postgres=X/postgres,authenticated=X/postgres,service_role=X/postgres}'),
-      ('public._complete_job_replay_impl_20261015(uuid,jsonb,uuid,text)', 'c101bbf8490661627a615f30f930ad30', true, '{postgres=X/postgres}'),
+      ('public._complete_job_replay_impl_20261015(uuid,jsonb,uuid,text)', 'db2f13fdafa9337539c4a3ec4f2cf7a7', true, '{postgres=X/postgres}'),
       ('public.complete_job(uuid,jsonb,uuid,text)', '3dee6dec122e07ff0b789abf6f02ac85', true, '{postgres=X/postgres,authenticated=X/postgres,service_role=X/postgres}'),
       ('public.stage_offline_action(uuid,text,uuid,integer,timestamp with time zone,jsonb,text,timestamp with time zone)', '763a768c2e58af589874e1c605ce2bb8', true, '{postgres=X/postgres,authenticated=X/postgres,service_role=X/postgres}'),
       ('public._cmp_choice(text,jsonb,text)', 'd791e395870b5a6075a8b18dbfdc23cb', false, '{postgres=X/postgres}'),

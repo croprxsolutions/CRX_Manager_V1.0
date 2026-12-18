@@ -108,6 +108,13 @@ test('picker filters by category and shows 50 at a time; section notes above and
   await expect(page).toHaveURL(/\/quotes\/[0-9a-f-]{36}$/i);
   const quoteId = page.url().split('/').at(-1)!;
 
+  // Creating the saved quote reloads the editor, but the rep is still on the same quote.
+  await page.getByRole('button', { name: new RegExp(`^Polish ${run}`) }).click();
+  await expect(dialog.getByRole('textbox', { name: 'Search products' })).toHaveValue(`Polish ${run}`);
+  await expect(toggle('Herbicide')).toHaveAttribute('aria-pressed', 'true');
+  await page.keyboard.press('Escape');
+  await expect(dialog).toBeHidden();
+
   // B5: a note printed below the section (older quotes, rollover, templates) gets a box.
   localSql(`UPDATE public.quote_sections SET section_notes = 'Old rollover note' WHERE quote_id = '${quoteId}'`);
   await page.reload();

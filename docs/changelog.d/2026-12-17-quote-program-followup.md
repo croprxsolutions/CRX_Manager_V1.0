@@ -1,6 +1,6 @@
 ## 2026-12-17 - Quote status, product selection and customer printouts
 
-- Sent quotes show Booked for any Firm section, Maybe for tentative sections with no Firm, and Presented for Just quoting. Cancelled quotes can be shown again on Quotes and on the customer.
+- Sent quotes show Booked for any Firm section, Maybe for tentative sections with no Firm, and Presented for Just quoting. Customer view keeps the neutral Sent label. Cancelled quotes can be shown again on Quotes and on the customer. Repeat last quote skips them.
 - Negative margin percentages show in red. The staff product picker in Quote Builder and Crop Programs shows manufacturer and Tier 2, remembers the search and scroll position, and filters by maker, Foliar Fertilizer and Liquid Fertilizer.
 - In Preview & send, turn on Manufacturer to print it beside Product. Default columns and selling prices stay unchanged.
 

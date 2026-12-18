@@ -3469,19 +3469,25 @@ describe('QuoteBuilder', () => {
     it('hides the PDF totals only for this quote: redraws the preview, locks during an email, resets on another quote', async () => {
       const fixture = makeQuoteFixture('draft', 7);
       mockFrom.mockImplementation((table: string) => buildChain({ data: table === 'quotes' ? fixture.quote : table === 'quote_sections' ? [fixture.section] : table === 'quote_items' ? [fixture.item] : table === 'customers' ? [{ id: 'customer-1', farm_name: 'Farm', email: 'grower@example.com', assigned_tier: 1, is_active: true }] : table === 'products' ? [fixture.product] : [], error: null }));
-      mockRpc.mockImplementation((name: string) => (name === 'create_quote_version' ? new Promise(() => {}) : Promise.resolve({ data: null, error: null })));
+      mockRpc.mockImplementation((name: string) => name === 'create_quote_version' ? new Promise(() => {})
+        : Promise.resolve({ data: name === 'quote_is_rollover_draft' ? true : null, error: null }));
       renderQuoteBuilderWithQuoteSwitch(fixture.quote.id, 'quote-b');
       const lastPdf = () => (mockGenerateQuotePdf.mock.calls.at(-1) as unknown as [{ hide_totals?: boolean }])[0];
       fireEvent.click(await screen.findByRole('button', { name: 'Preview & send' }));
       await waitFor(() => expect(lastPdf().hide_totals).toBe(false));
+      const maker = () => screen.getByRole('button', { name: 'Manufacturer' });
+      fireEvent.click(maker());
+      expect(maker()).toHaveAttribute('aria-pressed', 'true');
       fireEvent.click(screen.getByRole('switch', { name: /Hide totals on the PDF/ }));
       await waitFor(() => expect(lastPdf().hide_totals).toBe(true));
       await waitFor(() => expect(screen.getByRole('button', { name: 'Email to grower' })).toBeEnabled());
       fireEvent.click(screen.getByRole('button', { name: 'Email to grower' }));
       await waitFor(() => expect(screen.getByRole('switch', { name: /Hide totals on the PDF/ })).toBeDisabled());
+      expect(maker()).toBeDisabled();
       fireEvent.click(screen.getByText('Jump to quote B'));
       // The open panel stays; the other quote starts with totals shown.
       await waitFor(() => expect(screen.getByRole('switch', { name: /Hide totals on the PDF/ })).not.toBeChecked());
+      expect(maker()).toHaveAttribute('aria-pressed', 'false');
     });
 
     it('drops an older holds read that answers after a newer one (Sol r3 HIGH 2)', async () => {
@@ -7030,6 +7036,16 @@ describe('QuoteBuilder', () => {
       expect(within(summary()).queryByText('Total cost')).not.toBeInTheDocument();
       expect(within(summary()).queryByText('Profit · margin')).not.toBeInTheDocument();
       expect(summary().textContent).not.toMatch(/\$12\.00|\$8\.00|40\.0%/);
+    });
+
+    it('shows Sent instead of the internal confidence in Customer view', async () => {
+      serve('sent');
+      const header = await screen.findByTestId('quote-header');
+      expect(within(header).getByText('Maybe')).toBeVisible();
+      fireEvent.click(screen.getByRole('button', { name: 'More actions' }));
+      fireEvent.click(await screen.findByRole('menuitem', { name: /Customer view/ }));
+      expect(within(header).queryByText('Maybe')).not.toBeInTheDocument();
+      expect(within(header).getByText('Sent')).toBeVisible();
     });
 
     it('booking figures show only when the settlement shows today', async () => {

@@ -1036,7 +1036,7 @@ function QuoteBuilder() {
     setSectionAcresFilled(new Map());
     setSectionAcresInput({});
   }, []);
-  const [draftInstanceId, setDraftInstanceId] = useState(() => `new-quote-${nextKey()}`);
+  const [editorInstanceId, setEditorInstanceId] = useState(() => `new-quote-${nextKey()}`);
   const [cropProgramOpening, setCropProgramOpening] = useState<{ key: string; quoteContext: string } | null>(null);
   // The chosen customer's row: from the picker, the ?customer_id= link, or the saved quote. The
   // picker searches the database, so no customer list is loaded.
@@ -2190,7 +2190,13 @@ function QuoteBuilder() {
     keepPdfLayoutForRef.current = null;
     pdfLayoutPickedRef.current = false;
     // Hidden totals stay off on another quote, so one quote's choice never hides another's unseen.
-    if (!keepPdfLayout) setHidePdfTotals(false);
+    if (!keepPdfLayout) {
+      setHidePdfTotals(false);
+      setCustomColumns(null);
+      setSelectedTemplateId(null);
+      setProductSearchOpen(null);
+      if (id) setEditorInstanceId(id);
+    }
     // Fetch PDF templates (non-critical, inline to avoid TDZ issue with useCallback ordering)
     supabase.from('quote_pdf_templates').select('*').order('is_default', { ascending: false })
       .then(({ data }) => {
@@ -2225,7 +2231,7 @@ function QuoteBuilder() {
       fetchQuote(id);
     } else if (!newQuoteNumberRequestedRef.current) {
       newQuoteNumberRequestedRef.current = true;
-      setDraftInstanceId(`new-quote-${nextKey()}`);
+      setEditorInstanceId(`new-quote-${nextKey()}`);
       setPickedRep(null);
       generateQuoteNumber().then(() => {
         // Allow a tick for state to settle before tracking changes
@@ -5557,7 +5563,7 @@ function QuoteBuilder() {
     && (!profile?.id || loadedQuoteOwner?.quoteId !== id || loadedQuoteOwner?.createdBy !== profile.id);
   const planningLocked = editLocked || otherRepsQuote;
 
-  const programQuoteId = id ?? draftInstanceId;
+  const programQuoteId = id ?? editorInstanceId;
   const programQuoteContext = `${location.key}|${programQuoteId}|${quoteId ?? ''}|${quoteLoadCount}`;
   const canImportProgram = canEdit && !readOnly && !otherRepsQuote && !loading
     && (isEditing ? quoteId === id && installedQuoteId === id : !quoteNumberLoading);
@@ -5726,9 +5732,40 @@ function QuoteBuilder() {
     return true;
   };
 
+  // Keep the picker mounted through the new draft's first save and reload.
+  const productPicker = (
+    <ProductPickerModal
+      key={editorInstanceId}
+      open={!loading && productSearchOpen !== null}
+      onClose={closeProductPicker}
+      products={products}
+      onPick={pickQuoteProduct}
+      keepOpen={keepProductPickerOpen}
+      onKeepOpenChange={setKeepProductPickerOpen}
+      showTier2={!customerView && tier !== 2}
+      trailing={(p) => {
+        // P2-5: catalog $/acre at this tier, computed correctly from the
+        // product's own rate + units (NOT the broken tierN_price_per_acre
+        // columns) — matches what the line will show once added.
+        const perAcre = catalogPricePerAcre(p, tier, unitConversions);
+        const priceLabel = tier === 2 ? (p.tier2_price == null ? 'Tier 2 · T1 fallback' : 'Tier 2 price') : `T${tier} price`;
+        return (
+          <>
+            <p className="font-mono text-sm text-nav-dark">{fmt(getTierPrice(p, tier))}</p>
+            <p className="text-xs text-secondary">{customerView ? 'Catalog price' : priceLabel}</p>
+            {perAcre != null && (
+              <p className="text-xs font-mono text-crx-green" title="Approx. $/acre at this product's standard rate">{fmt(perAcre)}/ac</p>
+            )}
+          </>
+        );
+      }}
+    />
+  );
+
   if (loading) {
     return (
       <div className="animate-pulse space-y-4">
+        {productPicker}
         <div className="h-10 bg-gray-200 rounded w-48" />
         <div className="h-64 bg-gray-200 rounded" />
         <div className="h-64 bg-gray-200 rounded" />
@@ -5861,8 +5898,9 @@ function QuoteBuilder() {
     : primary === 'createOrder' && showCreateOrder
       ? createOrderMenu('primary')
       : null;
-  const displayStatus = currentStatus === 'sent' ? sentStatus : currentStatus;
-  const balanceLabel = sentStatus === 'booked' ? 'Booked' : 'Quoted';
+  const sentLabel = customerView ? 'sent' : sentStatus;
+  const displayStatus = currentStatus === 'sent' ? sentLabel : currentStatus;
+  const balanceLabel = sentLabel === 'booked' ? 'Booked' : 'Quoted';
   const statusBadge = isEditing && (
     <Badge normalCase dot variant={quoteBadgeVariant(displayStatus)}>{quoteStatusLabel(displayStatus)}</Badge>
   );
@@ -5978,6 +6016,7 @@ function QuoteBuilder() {
     // Scroll margins keep a focused control clear of the sticky bars: TopBar + quote header above
     // (about 112 px on a phone, up to about 210 px on desktop), MobileBottomNav + bottom bar below (about 115 px).
     <div className="space-y-4 [&_:is(a,button,input,select,textarea,[role=spinbutton],[tabindex])]:scroll-mt-32 md:[&_:is(a,button,input,select,textarea,[role=spinbutton],[tabindex])]:scroll-mt-56 max-md:[&_:is(a,button,input,select,textarea,[role=spinbutton],[tabindex])]:scroll-mb-32">
+      {productPicker}
       {isPhone ? (
         <>
           {/* top-14 = TopBar phone height (h-14); -mx-4 -mt-4 undo AppLayout main padding (p-4). */}
@@ -7626,33 +7665,6 @@ function QuoteBuilder() {
         onClose={closeCropProgram}
       />
 
-      <ProductPickerModal
-        key={quoteId ?? 'new'}
-        open={productSearchOpen !== null}
-        onClose={closeProductPicker}
-        products={products}
-        onPick={pickQuoteProduct}
-        keepOpen={keepProductPickerOpen}
-        onKeepOpenChange={setKeepProductPickerOpen}
-        showTier2={!customerView && tier !== 2}
-        trailing={(p) => {
-          // P2-5: catalog $/acre at this tier, computed correctly from the
-          // product's own rate + units (NOT the broken tierN_price_per_acre
-          // columns) — matches what the line will show once added.
-          const perAcre = catalogPricePerAcre(p, tier, unitConversions);
-          const priceLabel = tier === 2 ? (p.tier2_price == null ? 'Tier 2 · T1 fallback' : 'Tier 2 price') : `T${tier} price`;
-          return (
-            <>
-              <p className="font-mono text-sm text-nav-dark">{fmt(getTierPrice(p, tier))}</p>
-              <p className="text-xs text-secondary">{customerView ? 'Selling price' : priceLabel}</p>
-              {perAcre != null && (
-                <p className="text-xs font-mono text-crx-green" title="Approx. $/acre at this product's standard rate">{fmt(perAcre)}/ac</p>
-              )}
-            </>
-          );
-        }}
-      />
-
       <Modal
         open={confirmConvertOpen}
         onClose={() => { if (!converting) setConfirmConvertOpen(false); }}
@@ -7711,6 +7723,7 @@ function QuoteBuilder() {
             <div className="flex flex-col gap-5 p-4 md:overflow-y-auto md:border-l md:border-gray-200 md:px-6 md:py-5">
               <Dropdown
                 label="PDF layout"
+                disabled={emailingGrower}
                 value={selectedTemplateId}
                 placeholder="Default layout"
                 onChange={(v) => { pdfLayoutPickedRef.current = true; setSelectedTemplateId(v); setCustomColumns(null); }}
@@ -7725,12 +7738,14 @@ function QuoteBuilder() {
                     return (
                       <button
                         key={col.key}
+                        disabled={emailingGrower}
                         type="button"
                         aria-pressed={isActive}
                         onClick={() => {
                           const cols = [...activePdfColumns];
                           if (isActive) cols.splice(cols.indexOf(col.key), 1);
                           else if (col.key === 'manufacturer') cols.splice(cols.indexOf('product') + 1, 0, col.key);
+                          else if (col.key === 'product') cols.splice(Math.max(0, cols.indexOf('manufacturer')), 0, col.key);
                           else cols.push(col.key);
                           setCustomColumns(cols);
                         }}
@@ -8205,7 +8220,7 @@ function QuoteBuilder() {
         }>
           <div className="space-y-4">
             <p className="text-sm text-secondary">
-              Reopens quote {quoteNumber} back to <strong>{quoteStatusLabel(sentStatus)}</strong> so it can be edited,
+              Reopens quote {quoteNumber} back to <strong>{quoteStatusLabel(sentLabel)}</strong> so it can be edited,
               re-sent, or drawn from again.{' '}
               {currentStatus === 'accepted'
                 ? 'Blocked if an order has already been created from this quote.'

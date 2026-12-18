@@ -177,7 +177,7 @@ function FirstCycleTracker() {
   }, []);
 
   const steps = [
-    { label: 'Quote booked', icon: <FileText className="w-6 h-6" />, path: '/quotes', hint: 'Build a quote and send it to a customer. Only quotes with a Firm section show as Booked.' },
+    { label: 'Quote sent', icon: <FileText className="w-6 h-6" />, path: '/quotes', hint: 'Build a quote and send it to a customer. Only quotes with a Firm section show as Booked.' },
     { label: 'Order created', icon: <ShoppingCart className="w-6 h-6" />, path: '/orders', hint: 'Draw an order from a booked quote with Draw from booking.' },
     { label: 'Delivery completed', icon: <Truck className="w-6 h-6" />, path: '/deliveries', hint: 'Schedule a delivery, then Start and Complete it.' },
     { label: 'Invoice posted', icon: <Receipt className="w-6 h-6" />, path: '/invoices', hint: 'Post the draft invoice so it counts toward what customers owe.' },

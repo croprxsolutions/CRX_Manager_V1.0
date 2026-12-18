@@ -30,7 +30,7 @@ There is also a **Quick Delivery** shortcut that creates an order + delivery + d
 
 ### Status transitions
 
-The screens label a saved `sent` quote by its strongest section. Any Firm section shows **Booked**, otherwise any Maybe section shows **Maybe**, and all other sent quotes show **Presented**. These labels do not change draws, pricing, stock holds or transitions. Cancelled quotes remain available through **Show cancelled** on Quotes and in customer history.
+Staff screens label a saved `sent` quote by its strongest section. Any Firm section shows **Booked**, otherwise any Maybe section shows **Maybe**, and all other sent quotes show **Presented**. These labels do not change draws, pricing, stock holds or transitions. Customer view shows **Sent** without the internal confidence. Cancelled quotes remain available through **Show cancelled** on Quotes and in customer history. **Repeat last quote** uses the latest non-cancelled quote.
 
 Allowed values: `draft`, `sent`, `revised`, `accepted`, `declined`, `expired`, `cancelled`, `closed_by_application`, `closed_short`.
 

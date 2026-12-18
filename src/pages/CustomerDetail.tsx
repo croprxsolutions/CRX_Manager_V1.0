@@ -619,6 +619,7 @@ export default function CustomerDetail() {
     latestSectionLoad.current = {};
     setLoadingSections(new Set());
     setQuotes([]);
+    setShowCancelledQuotes(false);
     setOrders([]);
     setDeliveries([]);
     setFields([]);
@@ -730,7 +731,7 @@ export default function CustomerDetail() {
         .from('quotes')
         .select(`${QUOTE_COLUMNS}, quote_sections(confidence)`)
         .eq('customer_id', id!)
-        // "Repeat last quote" copies quotes[0]: a deleted quote must never be it.
+        // Deleted quotes never appear in history or Repeat last quote.
         .is('deleted_at', null)
         .order('created_at', { ascending: false });
       // Cost is admin-only (Mason, 2026-10-15).
@@ -1041,9 +1042,9 @@ export default function CustomerDetail() {
     openSection(section);
   };
 
-  // "Repeat last quote": copies the newest quote into a new draft through duplicate_quote.
+  // Revealing cancelled history should never change the source for Repeat last quote.
+  const lastQuote = quotes.find((q) => q.status !== 'cancelled');
   const repeatLastQuote = async () => {
-    const lastQuote = quotes[0];
     if (!lastQuote) return;
     try {
       // Keyed per source quote: the server binds the key to the quote it copies (KI-10 batch 4c).
@@ -1603,7 +1604,7 @@ export default function CustomerDetail() {
             canSell={profile?.role === 'admin' || profile?.role === 'sales_rep'}
             canReactivate={(isAdmin || profile?.role === 'sales_rep') && customer.is_active === false}
             reactivateDisabled={saving}
-            hasLastQuote={quotes.length > 0}
+            hasLastQuote={!!lastQuote}
             onReactivate={() => setReactivateOpenFor(id ? { id, rowVersion: customerRowVersionRef.current } : null)}
             customerId={id ?? ''}
             onRepeatLastQuote={() => void repeatLastQuote()}

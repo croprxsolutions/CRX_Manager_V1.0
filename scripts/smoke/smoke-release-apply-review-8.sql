@@ -1665,6 +1665,133 @@ BEGIN
     END IF;
   END;
   -- [/R23]
+  -- [R24] Round 24 (release review round 11). H1: a rep may not write job_applied_info on their own batch job.
+  -- H2: a direct start-time correction after staging sends the offline completion to review; a print does not.
+  -- H3: staging answers another actor's receipt key or id with one generic conflict; an own retry returns the receipt.
+  DECLARE
+    ja uuid := gen_random_uuid(); jb uuid := gen_random_uuid(); jc uuid := gen_random_uuid(); jd uuid := gen_random_uuid();
+    fc uuid := gen_random_uuid(); fd uuid := gen_random_uuid();
+    w24 jsonb; e24 text; e24b text; s24 text; k24 text; a24 uuid; t24 text; v_n integer;
+  BEGIN
+    RESET ROLE;
+    SET LOCAL session_replication_role = replica;
+    INSERT INTO public.jobs (id, job_number, customer_id, job_date, status, created_by, total_acres, stock_path,
+                             quote_id, quote_section_id, season, applicator_id)
+      SELECT j.id, j.id::text, customer, current_date, 'scheduled', v_admin, 5, j.path, booking, section, 2026, appl
+      FROM (VALUES (ja, 'at_completion'), (jb, 'batch'), (jc, 'at_completion'), (jd, 'at_completion')) j(id, path);
+    INSERT INTO public.fields (id, customer_id, field_name, crop_type, total_acres)
+      SELECT f, customer, '[R24] field ' || f, 'soybeans', 20 FROM unnest(ARRAY[fc, fd]) f;
+    INSERT INTO public.job_fields (job_id, field_id, acres_to_treat, sort_order) VALUES (jc, fc, 5, 1), (jd, fd, 5, 1);
+    SET LOCAL session_replication_role = origin;
+    -- H1: the selling rep is refused on their batch job and still writes their at-completion job.
+    PERFORM set_config('request.jwt.claim.sub', v_rep::text, true);
+    PERFORM set_config('request.jwt.claims', jsonb_build_object('sub', v_rep, 'role', 'authenticated')::text, true);
+    e24 := 'none';
+    SET LOCAL ROLE authenticated;
+    BEGIN
+      INSERT INTO public.job_applied_info (job_id, actual_start_time) VALUES (jb, '2026-12-01 15:00+00');
+    EXCEPTION WHEN insufficient_privilege THEN e24 := SQLSTATE;
+    END;
+    INSERT INTO public.job_applied_info (job_id, actual_start_time) VALUES (ja, '2026-12-01 15:00+00');
+    RESET ROLE;
+    IF e24 IS DISTINCT FROM '42501' OR EXISTS (SELECT 1 FROM public.job_applied_info WHERE job_id = jb)
+       OR NOT EXISTS (SELECT 1 FROM public.job_applied_info WHERE job_id = ja) THEN
+      RAISE EXCEPTION 'SMOKE_FAIL: a rep wrote completion data on their own batch job, or not on their at-completion job (R24 H1): %', e24;
+    END IF;
+    -- Every column: gallons too, on a new row and on a row the batch job already has.
+    e24 := 'none';
+    SET LOCAL ROLE authenticated;
+    BEGIN
+      INSERT INTO public.job_applied_info (job_id, actual_gallons_applied) VALUES (jb, 40);
+    EXCEPTION WHEN insufficient_privilege THEN e24 := SQLSTATE;
+    END;
+    RESET ROLE;
+    INSERT INTO public.job_applied_info (job_id, actual_gallons_applied) VALUES (jb, 10);
+    SET LOCAL ROLE authenticated;
+    UPDATE public.job_applied_info SET actual_gallons_applied = 40, actual_start_time = '2026-12-01 15:00+00' WHERE job_id = jb;
+    GET DIAGNOSTICS v_n = ROW_COUNT;
+    RESET ROLE;
+    IF e24 IS DISTINCT FROM '42501' OR v_n <> 0
+       OR (SELECT actual_gallons_applied FROM public.job_applied_info WHERE job_id = jb) IS DISTINCT FROM 10
+       OR (SELECT actual_start_time FROM public.job_applied_info WHERE job_id = jb) IS NOT NULL THEN
+      RAISE EXCEPTION 'SMOKE_FAIL: a rep wrote gallons or a start time on their own batch job (R24 H1): % / % rows', e24, v_n;
+    END IF;
+    -- H2: both jobs start, the applicator stages each completion (no start time in the work) with the job's version.
+    PERFORM set_config('request.jwt.claim.sub', v_admin::text, true);
+    PERFORM set_config('request.jwt.claims', jsonb_build_object('sub', v_admin, 'role', 'authenticated')::text, true);
+    SET LOCAL ROLE authenticated;
+    PERFORM public.start_job(x, v_admin, gen_random_uuid()::text) FROM unnest(ARRAY[jc, jd]) x;
+    RESET ROLE;
+    PERFORM set_config('request.jwt.claim.sub', appl::text, true);
+    PERFORM set_config('request.jwt.claims', jsonb_build_object('sub', appl, 'role', 'authenticated')::text, true);
+    s24 := (SELECT updated_at::text FROM public.jobs WHERE id = jc);
+    t24 := (SELECT updated_at::text FROM public.jobs WHERE id = jd);
+    a24 := gen_random_uuid();
+    k24 := gen_random_uuid()::text;
+    v_set := gen_random_uuid();
+    v_key := gen_random_uuid()::text;
+    SET LOCAL ROLE authenticated;
+    w24 := public.stage_offline_action(a24, 'complete_job', jc, 1, now(),
+      jsonb_build_object('field_acres', jsonb_build_array(jsonb_build_object('field_id', fc, 'acres_applied', 5))), k24, s24::timestamptz);
+    v_detail2 := public.stage_offline_action(v_set, 'complete_job', jd, 1, now(),
+      jsonb_build_object('field_acres', jsonb_build_array(jsonb_build_object('field_id', fd, 'acres_applied', 5))), v_key, t24::timestamptz);
+    RESET ROLE;
+    -- An admin corrects jc's start time directly; jd is only printed.
+    PERFORM set_config('request.jwt.claim.sub', v_admin::text, true);
+    PERFORM set_config('request.jwt.claims', jsonb_build_object('sub', v_admin, 'role', 'authenticated')::text, true);
+    SET LOCAL ROLE authenticated;
+    UPDATE public.job_applied_info SET actual_start_time = '2026-11-20 15:00+00' WHERE job_id = jc;
+    RESET ROLE;
+    UPDATE public.jobs SET printed_at = now(), last_printed_by = v_admin WHERE id = jd;  -- as the print audit writes it
+    IF (SELECT updated_at::text FROM public.jobs WHERE id = jd) IS DISTINCT FROM t24 THEN
+      RAISE EXCEPTION 'SMOKE_FAIL: a print-only update advanced the job version (R24 H2)';
+    END IF;
+    PERFORM set_config('request.jwt.claim.sub', appl::text, true);
+    PERFORM set_config('request.jwt.claims', jsonb_build_object('sub', appl, 'role', 'authenticated')::text, true);
+    SET LOCAL ROLE authenticated;
+    v_result := public.process_offline_action(a24, k24);
+    v_detail := public.process_offline_action(v_set, v_key);
+    RESET ROLE;
+    IF w24->>'status' IS DISTINCT FROM 'received' OR v_result->>'status' IS DISTINCT FROM 'needs_review'
+       OR (SELECT status FROM public.jobs WHERE id = jc) IS DISTINCT FROM 'in_progress'
+       OR EXISTS (SELECT 1 FROM public.application_records WHERE source_type = 'job' AND source_id = jc) THEN
+      RAISE EXCEPTION 'SMOKE_FAIL: a start-time correction after staging was filed by the offline completion (R24 H2): % / % / %', w24, v_result,
+        (SELECT application_date FROM public.application_records WHERE source_type = 'job' AND source_id = jc);
+    END IF;
+    IF v_detail->>'status' IS DISTINCT FROM 'succeeded' OR (SELECT status FROM public.jobs WHERE id = jd) IS DISTINCT FROM 'completed' THEN
+      RAISE EXCEPTION 'SMOKE_FAIL: a print-only update sent the offline completion to review (R24 H2): % / %', v_detail2, v_detail;
+    END IF;
+    -- H3: another actor using the applicator's receipt key, or its id, gets the same generic conflict.
+    PERFORM set_config('request.jwt.claim.sub', rep2::text, true);
+    PERFORM set_config('request.jwt.claims', jsonb_build_object('sub', rep2, 'role', 'authenticated')::text, true);
+    e24 := 'none'; e24b := 'none';
+    SET LOCAL ROLE authenticated;
+    BEGIN
+      PERFORM public.stage_offline_action(gen_random_uuid(), 'complete_job', jc, 1, now(),
+        jsonb_build_object('field_acres', jsonb_build_array(jsonb_build_object('field_id', fc, 'acres_applied', 5))), k24, s24::timestamptz);
+    EXCEPTION WHEN OTHERS THEN e24 := SQLSTATE || ' ' || SQLERRM;
+    END;
+    BEGIN
+      PERFORM public.stage_offline_action(a24, 'complete_job', jc, 1, now(),
+        jsonb_build_object('field_acres', jsonb_build_array(jsonb_build_object('field_id', fc, 'acres_applied', 5))), gen_random_uuid()::text, s24::timestamptz);
+    EXCEPTION WHEN OTHERS THEN e24b := SQLSTATE || ' ' || SQLERRM;
+    END;
+    RESET ROLE;
+    IF e24 IS DISTINCT FROM 'P0001 OFFLINE_STAGE_CONFLICT' OR e24b IS DISTINCT FROM e24 THEN
+      RAISE EXCEPTION 'SMOKE_FAIL: staging told another actor whose receipt key or id it hit (R24 H3): key % / id %', e24, e24b;
+    END IF;
+    -- The applicator's own retry returns their receipt.
+    PERFORM set_config('request.jwt.claim.sub', appl::text, true);
+    PERFORM set_config('request.jwt.claims', jsonb_build_object('sub', appl, 'role', 'authenticated')::text, true);
+    SET LOCAL ROLE authenticated;
+    w24 := public.stage_offline_action(a24, 'complete_job', jc, 1, (w24->>'client_created_at')::timestamptz,
+      jsonb_build_object('field_acres', jsonb_build_array(jsonb_build_object('field_id', fc, 'acres_applied', 5))), k24, s24::timestamptz);
+    RESET ROLE;
+    IF (w24->>'client_action_id')::uuid IS DISTINCT FROM a24 OR w24->>'status' IS DISTINCT FROM 'needs_review' THEN
+      RAISE EXCEPTION 'SMOKE_FAIL: the applicator''s own staging retry did not return their receipt (R24 H3): %', w24;
+    END IF;
+  END;
+  -- [/R24]
   -- [G3] Admin and Office still start at-completion jobs.
   FOR c IN SELECT * FROM (VALUES (v_admin, j_ok_admin), (office_id, j_ok_office)) t(uid, job) LOOP
     PERFORM set_config('request.jwt.claim.sub', c.uid::text, true);

@@ -24,6 +24,7 @@ BEGIN
      OR to_regprocedure('public._complete_job_work_check(jsonb)') IS NOT NULL
      OR to_regprocedure('public._delivery_action_authorized_now(uuid)') IS NOT NULL
      OR to_regprocedure('public._job_applied_info_rep_may_write(uuid)') IS NOT NULL
+     OR to_regprocedure('public._job_applied_info_advances_job()') IS NOT NULL
      OR EXISTS (SELECT 1 FROM pg_constraint WHERE conname IN ('quote_items_acres_finite_nonneg_chk',
                   'job_fields_acres_to_treat_finite_nonneg_chk', 'jobs_total_acres_finite_nonneg_chk',
                   'fields_total_acres_finite_nonneg_chk', 'application_record_fields_acres_finite_nonneg_chk',
@@ -1938,15 +1939,17 @@ BEGIN
     IF EXISTS (
       SELECT 1
       FROM public.offline_action_receipts r
-      WHERE r.idempotency_key = p_idempotency_key
+      WHERE r.idempotency_key = p_idempotency_key AND r.actor_id = v_actor
     ) THEN
       RAISE EXCEPTION 'IDEMPOTENCY_KEY_REUSE';
     END IF;
     RAISE EXCEPTION 'OFFLINE_STAGE_CONFLICT';
   END IF;
 
-  IF v_existing.actor_id IS DISTINCT FROM v_actor
-     OR v_existing.operation IS DISTINCT FROM p_operation
+  IF v_existing.actor_id IS DISTINCT FROM v_actor THEN
+    RAISE EXCEPTION 'OFFLINE_STAGE_CONFLICT';
+  END IF;
+  IF v_existing.operation IS DISTINCT FROM p_operation
      OR v_existing.entity_id IS DISTINCT FROM p_entity_id
      OR v_existing.schema_version IS DISTINCT FROM p_schema_version
      OR v_existing.client_created_at IS DISTINCT FROM p_client_created_at
@@ -3263,7 +3266,7 @@ CREATE FUNCTION public._job_applied_info_rep_may_write(p_job_id uuid)
  SECURITY DEFINER
  SET search_path = public, pg_temp
 AS $function$
-  SELECT COALESCE(public.is_sales_rep() AND public._job_staff_can_start_or_complete(p_job_id, false), false)
+  SELECT COALESCE(public.is_sales_rep() AND public._job_action_authorized_now(p_job_id), false)
 $function$;
 REVOKE ALL ON FUNCTION public._job_applied_info_rep_may_write(uuid) FROM PUBLIC, anon, service_role;
 GRANT EXECUTE ON FUNCTION public._job_applied_info_rep_may_write(uuid) TO authenticated;
@@ -3281,6 +3284,20 @@ CREATE POLICY job_applied_info_update ON public.job_applied_info AS PERMISSIVE F
    FROM public.jobs_crew j
   WHERE ((j.id = job_applied_info.job_id) AND (j.applicator_id = ( SELECT auth.uid() AS uid))))))));
 
+CREATE FUNCTION public._job_applied_info_advances_job()
+ RETURNS trigger
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path = public, pg_temp
+AS $function$
+BEGIN
+  UPDATE public.jobs SET updated_at = updated_at WHERE id IN (NEW.job_id, OLD.job_id);
+  RETURN NULL;
+END;
+$function$;
+REVOKE ALL ON FUNCTION public._job_applied_info_advances_job() FROM PUBLIC, anon, authenticated, service_role;
+CREATE TRIGGER zz_job_applied_info_advances_job AFTER INSERT OR UPDATE ON public.job_applied_info
+  FOR EACH ROW EXECUTE FUNCTION public._job_applied_info_advances_job();
 REVOKE ALL ON TABLE public.offline_action_receipts FROM service_role, anon, authenticated;
 GRANT SELECT ON TABLE public.offline_action_receipts TO service_role;
 
@@ -3309,13 +3326,14 @@ BEGIN
       ('public.process_offline_action(uuid,text)', '6d6646250fbae1dfe21d519ca289076a', true, '{postgres=X/postgres,authenticated=X/postgres,service_role=X/postgres}'),
       ('public._complete_job_replay_impl_20261015(uuid,jsonb,uuid,text)', '3669e015bfa4b7b80a945720023807f4', true, '{postgres=X/postgres}'),
       ('public.complete_job(uuid,jsonb,uuid,text)', '3dee6dec122e07ff0b789abf6f02ac85', true, '{postgres=X/postgres,authenticated=X/postgres,service_role=X/postgres}'),
-      ('public.stage_offline_action(uuid,text,uuid,integer,timestamp with time zone,jsonb,text,timestamp with time zone)', '763a768c2e58af589874e1c605ce2bb8', true, '{postgres=X/postgres,authenticated=X/postgres,service_role=X/postgres}'),
+      ('public.stage_offline_action(uuid,text,uuid,integer,timestamp with time zone,jsonb,text,timestamp with time zone)', '9a4b479ec6dc5833e4adf4bae12357e5', true, '{postgres=X/postgres,authenticated=X/postgres,service_role=X/postgres}'),
       ('public._cmp_choice(text,jsonb,text)', 'd791e395870b5a6075a8b18dbfdc23cb', false, '{postgres=X/postgres}'),
       ('public.get_job_billed_customers(uuid)', '25f08d4a89223446bac495ea37446158', true, '{postgres=X/postgres,authenticated=X/postgres,service_role=X/postgres}'),
       ('public._void_payment_replay_impl_20261015(uuid,text,uuid,text)', '798533bfc5dc455eae8e9a4753d71747', true, '{postgres=X/postgres}'),
       ('public._delete_prepay_credit_replay_impl_20261015(uuid,text,uuid,text)', 'cb87a672d825bf750593f32e1050d561', true, '{postgres=X/postgres}'),
       ('public._apply_label_correction(uuid,jsonb,text,text,text)', '63cf847b865f0109f0bd17b572a6b5f7', true, '{postgres=X/postgres}'),
-      ('public._job_applied_info_rep_may_write(uuid)', '002613fd5fa750e078e33bc7f6c3d842', true, '{postgres=X/postgres,authenticated=X/postgres}')
+      ('public._job_applied_info_rep_may_write(uuid)', '1deb1868da4de72b54af8423a23b6c9a', true, '{postgres=X/postgres,authenticated=X/postgres}'),
+      ('public._job_applied_info_advances_job()', '6d82dbda515282d13d7acd47903d5fbd', true, '{postgres=X/postgres}')
     ) AS e(sig, body_md5, secdef, acl)
     LEFT JOIN pg_proc p ON p.oid = to_regprocedure(e.sig)
    WHERE p.oid IS NULL
@@ -3408,6 +3426,11 @@ BEGIN
   IF EXISTS (SELECT 1 FROM pg_policy p WHERE p.polrelid = 'public.job_applied_info'::regclass AND p.polcmd <> 'r'
                AND p.polname NOT IN ('job_applied_info_insert', 'job_applied_info_update')) THEN
     RAISE EXCEPTION 'RELEASE_APPLY_REVIEW_8_POSTFLIGHT: another job_applied_info write policy exists';
+  END IF;
+  IF (SELECT count(*) FROM pg_trigger t WHERE t.tgrelid = 'public.job_applied_info'::regclass AND NOT t.tgisinternal
+        AND t.tgfoid = 'public._job_applied_info_advances_job()'::regprocedure AND t.tgenabled = 'O'
+        AND pg_get_triggerdef(t.oid) = 'CREATE TRIGGER zz_job_applied_info_advances_job AFTER INSERT OR UPDATE ON public.job_applied_info FOR EACH ROW EXECUTE FUNCTION _job_applied_info_advances_job()') <> 1 THEN
+    RAISE EXCEPTION 'RELEASE_APPLY_REVIEW_8_POSTFLIGHT: the job_applied_info version trigger is wrong or missing';
   END IF;
   IF EXISTS (SELECT 1 FROM pg_class c, aclexplode(c.relacl) a
               WHERE c.oid = 'public.offline_action_receipts'::regclass AND a.grantee <> c.relowner

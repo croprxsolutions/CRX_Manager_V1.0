@@ -3282,6 +3282,8 @@ const MUTATOR_INVENTORY_EXEMPT: Record<string, string> = {
   save_idempotency: 'idempotency infrastructure helper that stores the parent operation result',
   set_primary_customer_contact: 'convergent primary-contact promotion; replays settle to the same single-primary state; SECURITY INVOKER under customer RLS',
   settle_applied_record_acres: 'trigger-only derived-acre recomputation; direct client EXECUTE is revoked',
+  _job_applied_info_advances_job:
+    'AFTER INSERT/UPDATE trigger on job_applied_info (20270429140000 round 24) that only touches its job so the job version advances; Postgres refuses direct calls of a trigger function and every API-role EXECUTE is revoked; a repeat touch is convergent. Prune once the candidate is in the generated snapshot.',
   notify_mentioned_users_in_comment:
     'AFTER INSERT/UPDATE OF mentions trigger on team_note_comments (20270417055000); Postgres refuses direct calls of a trigger function and every API-role EXECUTE is revoked; an insert retry hits the primary key and an update notifies only ids not already in OLD.mentions. Prune once the candidate is in the generated snapshot.',
   // trg_recalc_order_totals was listed here only for the pre-apply window: the

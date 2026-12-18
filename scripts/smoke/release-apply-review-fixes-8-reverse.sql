@@ -9,7 +9,8 @@
 -- _job_action_authorized_now, _complete_job_work_canonical, _complete_job_work_check and _delivery_action_authorized_now,
 -- drops the seven acreage checks (rounds 18 and 19; completion receipts sent to Office review stay there),
 -- restores the job_applied_info write policies and service_role's writes on offline_action_receipts, drops
--- _job_applied_info_rep_may_write and the two product rate checks (round 23),
+-- _job_applied_info_rep_may_write and the two product rate checks (round 23), and the job_applied_info version
+-- trigger and its function (round 24),
 -- and gives authenticated back INSERT on write_offs (admins only, by the 20260727145843 policy). The screens' own
 -- logActivity calls for the four billing events work again.
 -- It also removes the migration's ledger row, so the next deploy applies 20270429140000 again instead of skipping it.
@@ -43,14 +44,15 @@ BEGIN
         ('public.process_offline_action(uuid,text)', '6d6646250fbae1dfe21d519ca289076a'),
         ('public._complete_job_replay_impl_20261015(uuid,jsonb,uuid,text)', '3669e015bfa4b7b80a945720023807f4'),
         ('public.complete_job(uuid,jsonb,uuid,text)', '3dee6dec122e07ff0b789abf6f02ac85'),
-        ('public.stage_offline_action(uuid,text,uuid,integer,timestamp with time zone,jsonb,text,timestamp with time zone)', '763a768c2e58af589874e1c605ce2bb8'),
+        ('public.stage_offline_action(uuid,text,uuid,integer,timestamp with time zone,jsonb,text,timestamp with time zone)', '9a4b479ec6dc5833e4adf4bae12357e5'),
         ('public._cmp_choice(text,jsonb,text)', 'd791e395870b5a6075a8b18dbfdc23cb'),
         ('public.get_job_billed_customers(uuid)', '25f08d4a89223446bac495ea37446158'),
         ('public._void_payment_replay_impl_20261015(uuid,text,uuid,text)', '798533bfc5dc455eae8e9a4753d71747'),
         ('public._delete_prepay_credit_replay_impl_20261015(uuid,text,uuid,text)', 'cb87a672d825bf750593f32e1050d561'),
         ('public._apply_label_correction(uuid,jsonb,text,text,text)', '63cf847b865f0109f0bd17b572a6b5f7'),
-        ('public._job_applied_info_rep_may_write(uuid)', '002613fd5fa750e078e33bc7f6c3d842')) AS e(sig, body_md5)
-        JOIN pg_proc p ON p.oid = to_regprocedure(e.sig) AND md5(replace(p.prosrc, chr(13), '')) = e.body_md5) <> 21 THEN
+        ('public._job_applied_info_rep_may_write(uuid)', '1deb1868da4de72b54af8423a23b6c9a'),
+        ('public._job_applied_info_advances_job()', '6d82dbda515282d13d7acd47903d5fbd')) AS e(sig, body_md5)
+        JOIN pg_proc p ON p.oid = to_regprocedure(e.sig) AND md5(replace(p.prosrc, chr(13), '')) = e.body_md5) <> 22 THEN
     RAISE EXCEPTION 'RELEASE_APPLY_REVIEW_8_REVERSE_PREFLIGHT: 20270429140000 is not in place as applied';
   END IF;
   -- Nothing but the activity_insert policy and the feed helper may use the two helpers being dropped.
@@ -63,7 +65,8 @@ BEGIN
   END IF;
   IF EXISTS (SELECT 1 FROM pg_proc p WHERE p.prosrc ~ '_job_(visible_to_caller|action_authorized_now)\(|_complete_job_work_(canonical|check)\(|_delivery_action_authorized_now\('
                AND p.proname NOT IN ('_start_job_replay_impl_20261015', '_complete_job_replay_impl_20261015', 'complete_job',
-                                     'stage_offline_action', 'process_offline_action', 'get_job_billed_customers')) THEN
+                                     'stage_offline_action', 'process_offline_action', 'get_job_billed_customers',
+                                     '_job_applied_info_rep_may_write')) THEN
     RAISE EXCEPTION 'RELEASE_APPLY_REVIEW_8_REVERSE_PREFLIGHT: something else now uses the job visibility helpers';
   END IF;
 END;
@@ -2697,6 +2700,8 @@ CREATE POLICY job_applied_info_update ON public.job_applied_info AS PERMISSIVE F
    FROM public.jobs_crew j
   WHERE ((j.id = job_applied_info.job_id) AND (j.applicator_id = ( SELECT auth.uid() AS uid))))))));
 DROP FUNCTION public._job_applied_info_rep_may_write(uuid);
+DROP TRIGGER zz_job_applied_info_advances_job ON public.job_applied_info;
+DROP FUNCTION public._job_applied_info_advances_job();
 GRANT ALL ON TABLE public.offline_action_receipts TO service_role;
 ALTER TABLE public.quote_items DROP CONSTRAINT quote_items_actual_rate_finite_chk;
 ALTER TABLE public.job_chemicals DROP CONSTRAINT job_chemicals_rate_per_acre_finite_chk;
@@ -2754,6 +2759,7 @@ BEGIN
      OR to_regprocedure('public._complete_job_work_check(jsonb)') IS NOT NULL
      OR to_regprocedure('public._delivery_action_authorized_now(uuid)') IS NOT NULL
      OR to_regprocedure('public._job_applied_info_rep_may_write(uuid)') IS NOT NULL
+     OR to_regprocedure('public._job_applied_info_advances_job()') IS NOT NULL
      OR (SELECT count(*) FROM pg_policy p
           WHERE p.polrelid = 'public.job_applied_info'::regclass
             AND ((p.polname = 'job_applied_info_insert' AND p.polcmd = 'a' AND p.polqual IS NULL

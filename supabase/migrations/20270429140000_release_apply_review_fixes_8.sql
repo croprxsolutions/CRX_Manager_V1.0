@@ -153,6 +153,10 @@ BEGIN
      OR has_table_privilege('anon', 'public.offline_action_receipts', 'INSERT, UPDATE, DELETE') THEN
     RAISE EXCEPTION 'RELEASE_APPLY_REVIEW_8_PREFLIGHT: offline_action_receipts grants are not the expected ones';
   END IF;
+  IF NOT has_table_privilege('service_role', 'public.job_applied_info', 'SELECT, INSERT, UPDATE, DELETE, TRUNCATE')
+     OR has_table_privilege('anon', 'public.job_applied_info', 'INSERT, UPDATE, DELETE, TRUNCATE') THEN
+    RAISE EXCEPTION 'RELEASE_APPLY_REVIEW_8_PREFLIGHT: job_applied_info grants are not the expected ones';
+  END IF;
 END;
 $preflight_r23$;
 
@@ -3313,6 +3317,7 @@ REVOKE ALL ON FUNCTION public._job_applied_info_advances_job() FROM PUBLIC, anon
 CREATE TRIGGER zz_job_applied_info_advances_job AFTER INSERT OR UPDATE ON public.job_applied_info
   FOR EACH ROW EXECUTE FUNCTION public._job_applied_info_advances_job();
 REVOKE ALL ON TABLE public.offline_action_receipts FROM service_role, anon, authenticated;
+REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON TABLE public.job_applied_info FROM service_role, anon;
 GRANT SELECT ON TABLE public.offline_action_receipts TO service_role;
 
 ALTER TABLE public.quote_items ADD CONSTRAINT quote_items_actual_rate_finite_chk
@@ -3454,6 +3459,13 @@ BEGIN
                  WHERE t.attrelid = 'public.offline_action_receipts'::regclass AND a.privilege_type <> 'SELECT')
      OR NOT has_table_privilege('service_role', 'public.offline_action_receipts', 'SELECT') THEN
     RAISE EXCEPTION 'RELEASE_APPLY_REVIEW_8_POSTFLIGHT: a role other than the owner can still write offline_action_receipts';
+  END IF;
+  IF NOT has_table_privilege('service_role', 'public.job_applied_info', 'SELECT')
+     OR has_table_privilege('service_role', 'public.job_applied_info', 'INSERT, UPDATE, DELETE, TRUNCATE')
+     OR has_any_column_privilege('service_role', 'public.job_applied_info', 'INSERT, UPDATE')
+     OR has_table_privilege('anon', 'public.job_applied_info', 'INSERT, UPDATE, DELETE, TRUNCATE')
+     OR has_any_column_privilege('anon', 'public.job_applied_info', 'INSERT, UPDATE') THEN
+    RAISE EXCEPTION 'RELEASE_APPLY_REVIEW_8_POSTFLIGHT: service_role or anon can still write job_applied_info';
   END IF;
   IF (SELECT count(*) FROM pg_constraint c
        WHERE NOT c.convalidated

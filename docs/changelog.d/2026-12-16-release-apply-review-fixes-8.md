@@ -31,3 +31,4 @@
 - Only the booking's own sales rep (or the creator of a standalone job) can change a job's saved start time; offline sync records can only be written by the app's own sync steps; product rates that are not real numbers are refused on quotes and jobs, and a job with one cannot be completed until the rate is corrected.
 - A sales rep cannot change a batch job's saved completion details; a direct change to a job's saved start time sends any completion saved offline before it to Office review; offline sync no longer tells a user whether another user's sync record exists.
 - A job's saved completion details (start time, weather, gallons) can no longer be changed directly once the job is completed, invoiced or cancelled, by anyone.
+- The server key can read a job's saved completion details but no longer change them directly.

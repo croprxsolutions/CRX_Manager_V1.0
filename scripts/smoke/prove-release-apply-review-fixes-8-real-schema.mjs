@@ -256,6 +256,11 @@ try {
     FROM unnest(ARRAY['anon', 'authenticated', 'service_role']) r;`;
   assert.equal(scalar(receiptWrites), 'anon:falsefalsefalsefalsefalse authenticated:falsefalsefalsefalsefalse service_role:falsefalsefalsefalsetrue',
     'round 23 H2: only the owner writes offline receipts, service_role still reads them');
+  assert.equal(scalar(`SELECT has_table_privilege('service_role', 'public.job_applied_info', 'SELECT')::text
+      || has_table_privilege('service_role', 'public.job_applied_info', 'INSERT, UPDATE, DELETE, TRUNCATE')
+      || has_table_privilege('anon', 'public.job_applied_info', 'INSERT, UPDATE, DELETE, TRUNCATE');`), 'truefalsefalse',
+    'round 25b: service_role keeps SELECT on job_applied_info and no longer writes it; anon cannot write it');
+  console.log('[rar8] APPLY (round 25b): service_role reads job_applied_info but cannot INSERT, UPDATE, DELETE or TRUNCATE it; anon cannot write it');
   console.log('[rar8] APPLY (round 23 H2): anon, authenticated and service_role have no INSERT, UPDATE or DELETE (table or column) on offline_action_receipts; service_role keeps SELECT');
   assert.equal(scalar(`SELECT string_agg(r || ':' || has_table_privilege(r, 'public.offline_action_receipts', 'INSERT, UPDATE, DELETE, TRUNCATE')::text, ' ' ORDER BY r)
     FROM unnest(ARRAY['anon', 'authenticated', 'service_role']) r;`), 'anon:false authenticated:false service_role:false');
@@ -307,6 +312,8 @@ try {
       || (SELECT count(*) FROM pg_policy WHERE polrelid = 'public.job_applied_info'::regclass AND pg_get_expr(polwithcheck, polrelid) ~ 'is_sales_rep\\(\\)')
       || (SELECT count(*) FROM pg_constraint WHERE conname IN ('quote_items_actual_rate_finite_chk', 'job_chemicals_rate_per_acre_finite_chk'));`), 'true20',
     'round 23: the reverse gives service_role its receipt writes back, restores both rep policies and drops the rate checks');
+  assert.equal(scalar(`SELECT has_table_privilege('service_role', 'public.job_applied_info', 'SELECT, INSERT, UPDATE, DELETE, TRUNCATE')::text;`), 'true',
+    'round 25b: the reverse gives service_role its job_applied_info writes back');
   assert.equal(scalar(`SELECT count(*) FROM supabase_migrations.schema_migrations WHERE version = '${CANDIDATE.slice(0, 14)}';`), '0',
     'the reverse removes the ledger row');
   assert.match(runSmoke(SMOKE), H1_RED);

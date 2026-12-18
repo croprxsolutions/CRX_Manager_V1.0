@@ -2706,6 +2706,7 @@ DROP TRIGGER zz_job_applied_info_advances_job ON public.job_applied_info;
 DROP FUNCTION public._job_applied_info_advances_job();
 GRANT ALL ON TABLE public.offline_action_receipts TO service_role;
 GRANT INSERT, UPDATE, DELETE, TRUNCATE ON TABLE public.job_applied_info TO service_role;
+GRANT INSERT, UPDATE, DELETE, TRUNCATE ON TABLE public.allocation_sets, public.invoice_line_allocations, public.order_line_allocations, public.prepay_credits, public.prepay_applications, public.write_offs TO service_role;
 ALTER TABLE public.quote_items DROP CONSTRAINT quote_items_actual_rate_finite_chk;
 ALTER TABLE public.job_chemicals DROP CONSTRAINT job_chemicals_rate_per_acre_finite_chk;
 -- Round 18 H5: the planned acreage checks. Round 18 H1's completion receipts stay in Office review (no reverse: their
@@ -2779,6 +2780,8 @@ BEGIN
   WHERE ((j.id = job_applied_info.job_id) AND (j.applicator_id = ( SELECT auth.uid() AS uid)))))))'))) <> 2
      OR NOT has_table_privilege('service_role', 'public.offline_action_receipts', 'INSERT, UPDATE, DELETE, TRUNCATE')
      OR NOT has_table_privilege('service_role', 'public.job_applied_info', 'INSERT, UPDATE, DELETE, TRUNCATE')
+     OR NOT has_table_privilege('service_role', 'public.write_offs', 'INSERT')
+     OR NOT has_table_privilege('service_role', 'public.allocation_sets', 'INSERT')
      OR EXISTS (SELECT 1 FROM pg_constraint WHERE conname IN ('quote_items_actual_rate_finite_chk', 'job_chemicals_rate_per_acre_finite_chk'))
      OR EXISTS (SELECT 1 FROM pg_constraint WHERE conname IN ('quote_items_acres_finite_nonneg_chk',
                   'job_fields_acres_to_treat_finite_nonneg_chk', 'jobs_total_acres_finite_nonneg_chk',

@@ -3318,6 +3318,9 @@ CREATE TRIGGER zz_job_applied_info_advances_job AFTER INSERT OR UPDATE ON public
   FOR EACH ROW EXECUTE FUNCTION public._job_applied_info_advances_job();
 REVOKE ALL ON TABLE public.offline_action_receipts FROM service_role, anon, authenticated;
 REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON TABLE public.job_applied_info FROM service_role, anon;
+-- Round 26 (release review round 14 H2): money rows are written only by the owner-run functions (apply, void,
+-- write-off and prepay RPCs); the Data API's service_role key keeps reading them but can no longer write them.
+REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON TABLE public.allocation_sets, public.invoice_line_allocations, public.order_line_allocations, public.prepay_credits, public.prepay_applications, public.write_offs FROM service_role, anon;
 GRANT SELECT ON TABLE public.offline_action_receipts TO service_role;
 
 ALTER TABLE public.quote_items ADD CONSTRAINT quote_items_actual_rate_finite_chk
@@ -3466,6 +3469,13 @@ BEGIN
      OR has_table_privilege('anon', 'public.job_applied_info', 'INSERT, UPDATE, DELETE, TRUNCATE')
      OR has_any_column_privilege('anon', 'public.job_applied_info', 'INSERT, UPDATE') THEN
     RAISE EXCEPTION 'RELEASE_APPLY_REVIEW_8_POSTFLIGHT: service_role or anon can still write job_applied_info';
+  END IF;
+  IF EXISTS (SELECT 1 FROM unnest(ARRAY['public.allocation_sets', 'public.invoice_line_allocations', 'public.order_line_allocations', 'public.prepay_credits', 'public.prepay_applications', 'public.write_offs']::regclass[]) AS t(rel), unnest(ARRAY['service_role', 'anon']) AS r(role)
+             WHERE has_table_privilege(r.role, t.rel, 'INSERT, UPDATE, DELETE, TRUNCATE')
+                OR has_any_column_privilege(r.role, t.rel, 'INSERT, UPDATE'))
+     OR EXISTS (SELECT 1 FROM unnest(ARRAY['public.allocation_sets', 'public.invoice_line_allocations', 'public.order_line_allocations', 'public.prepay_credits', 'public.prepay_applications', 'public.write_offs']::regclass[]) AS t(rel)
+                WHERE NOT has_table_privilege('service_role', t.rel, 'SELECT')) THEN
+    RAISE EXCEPTION 'RELEASE_APPLY_REVIEW_8_POSTFLIGHT: service_role or anon can still write a money table, or service_role lost SELECT';
   END IF;
   IF (SELECT count(*) FROM pg_constraint c
        WHERE NOT c.convalidated

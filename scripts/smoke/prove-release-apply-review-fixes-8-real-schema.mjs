@@ -261,6 +261,11 @@ try {
       || has_table_privilege('anon', 'public.job_applied_info', 'INSERT, UPDATE, DELETE, TRUNCATE');`), 'truefalsefalse',
     'round 25b: service_role keeps SELECT on job_applied_info and no longer writes it; anon cannot write it');
   console.log('[rar8] APPLY (round 25b): service_role reads job_applied_info but cannot INSERT, UPDATE, DELETE or TRUNCATE it; anon cannot write it');
+  assert.equal(scalar(`SELECT count(*)::text FROM unnest(ARRAY['public.allocation_sets', 'public.invoice_line_allocations', 'public.order_line_allocations', 'public.prepay_credits', 'public.prepay_applications', 'public.write_offs']::regclass[]) AS t(rel), unnest(ARRAY['service_role', 'anon']) AS r(role) WHERE has_table_privilege(r.role, t.rel, 'INSERT, UPDATE, DELETE, TRUNCATE');`), '0',
+    'round 26: service_role and anon cannot write the six money tables');
+  assert.equal(scalar(`SELECT bool_and(has_table_privilege('service_role', t, 'SELECT'))::text FROM unnest(ARRAY['public.allocation_sets', 'public.invoice_line_allocations', 'public.order_line_allocations', 'public.prepay_credits', 'public.prepay_applications', 'public.write_offs']::regclass[]) AS t;`), 'true',
+    'round 26: service_role still reads the six money tables');
+  console.log('[rar8] APPLY (round 26): service_role reads allocation_sets, invoice_line_allocations, order_line_allocations, prepay_credits, prepay_applications and write_offs but cannot write them');
   console.log('[rar8] APPLY (round 23 H2): anon, authenticated and service_role have no INSERT, UPDATE or DELETE (table or column) on offline_action_receipts; service_role keeps SELECT');
   assert.equal(scalar(`SELECT string_agg(r || ':' || has_table_privilege(r, 'public.offline_action_receipts', 'INSERT, UPDATE, DELETE, TRUNCATE')::text, ' ' ORDER BY r)
     FROM unnest(ARRAY['anon', 'authenticated', 'service_role']) r;`), 'anon:false authenticated:false service_role:false');
@@ -314,6 +319,8 @@ try {
     'round 23: the reverse gives service_role its receipt writes back, restores both rep policies and drops the rate checks');
   assert.equal(scalar(`SELECT has_table_privilege('service_role', 'public.job_applied_info', 'SELECT, INSERT, UPDATE, DELETE, TRUNCATE')::text;`), 'true',
     'round 25b: the reverse gives service_role its job_applied_info writes back');
+  assert.equal(scalar(`SELECT bool_and(has_table_privilege('service_role', t, 'INSERT, UPDATE, DELETE, TRUNCATE'))::text FROM unnest(ARRAY['public.allocation_sets', 'public.invoice_line_allocations', 'public.order_line_allocations', 'public.prepay_credits', 'public.prepay_applications', 'public.write_offs']::regclass[]) AS t;`), 'true',
+    'round 26: the reverse gives service_role its money-table writes back');
   assert.equal(scalar(`SELECT count(*) FROM supabase_migrations.schema_migrations WHERE version = '${CANDIDATE.slice(0, 14)}';`), '0',
     'the reverse removes the ledger row');
   assert.match(runSmoke(SMOKE), H1_RED);

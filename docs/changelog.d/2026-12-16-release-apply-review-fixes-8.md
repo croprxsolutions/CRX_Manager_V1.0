@@ -32,3 +32,4 @@
 - A sales rep cannot change a batch job's saved completion details; a direct change to a job's saved start time sends any completion saved offline before it to Office review; offline sync no longer tells a user whether another user's sync record exists.
 - A job's saved completion details (start time, weather, gallons) can no longer be changed directly once the job is completed, invoiced or cancelled, by anyone.
 - The server key can read a job's saved completion details but no longer change them directly.
+- Round 26 (19 Dec): the server key can no longer write the six money tables (payment receipts and allocations, prepay credits and applications, write-offs); it still reads them.

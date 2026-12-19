@@ -167,7 +167,7 @@ BEGIN
   INSERT INTO public.quote_sections (id, quote_id) VALUES (section, booking);
   INSERT INTO public.jobs (id, job_number, customer_id, job_date, status, created_by, total_acres, stock_path,
                            quote_id, quote_section_id, season, applicator_id)
-    SELECT j.id, j.id::text, customer, current_date, 'scheduled', v_admin, 10, j.path, booking, section, 2026, appl
+    SELECT j.id, j.id::text, customer, (now() AT TIME ZONE 'America/Chicago')::date, 'scheduled', v_admin, 10, j.path, booking, section, 2026, appl
     FROM (VALUES (j_batch, 'batch'), (j_ok_admin, 'at_completion'), (j_ok_office, 'at_completion'), (j_done, 'at_completion'),
                  (j_lost, 'at_completion'), (j_live, 'at_completion'), (j_n1, 'at_completion'), (j_n2, 'at_completion'), (j_n3, 'at_completion'),
                  (j_r1, 'at_completion'), (j_r2, 'at_completion'), (j_r3, 'at_completion'), (j_r4, 'at_completion'), (j_r5, 'at_completion'),
@@ -176,7 +176,7 @@ BEGIN
   UPDATE public.jobs SET status = 'completed' WHERE id = j_done;
   INSERT INTO public.orders (id, order_number, customer_id, status) VALUES (d_ok, '[R13b]-' || d_ok, customer, 'confirmed');
   INSERT INTO public.deliveries (id, delivery_number, order_id, customer_id, assigned_driver, scheduled_date, status, created_by)
-    SELECT d.id, '[R13b]-' || d.id, d_ok, customer, drv1, current_date, 'in_progress', v_admin FROM unnest(ARRAY[d_ok, d_live]) d(id);
+    SELECT d.id, '[R13b]-' || d.id, d_ok, customer, drv1, (now() AT TIME ZONE 'America/Chicago')::date, 'in_progress', v_admin FROM unnest(ARRAY[d_ok, d_live]) d(id);
   INSERT INTO public.fields (id, customer_id, field_name, crop_type, total_acres)
     SELECT f.id, customer, '[R13] field ' || f.id, 'soybeans', 20 FROM unnest(ARRAY[f1, f2, f3, f4, f5, f6, f7, f8, f9, f10, f11, f12, f13, f14, f15, f16]) f(id);
   INSERT INTO public.job_fields (job_id, field_id, acres_to_treat, sort_order)
@@ -286,12 +286,12 @@ BEGIN
   PERFORM set_config('request.jwt.claim.sub', v_admin::text, true);
   PERFORM set_config('request.jwt.claims', jsonb_build_object('sub', v_admin, 'role', 'authenticated')::text, true);
   SET LOCAL ROLE authenticated;
-  v_result := public.allocate_payment(v_c3, 43000, 'check', NULL, 'R9-401', current_date, 'smoke', '[]'::jsonb, v_admin, gen_random_uuid()::text);
-  PERFORM public.record_returned_check((v_result->>'allocation_set_id')::uuid, current_date, 'NSF (smoke)', v_admin, gen_random_uuid()::text);
+  v_result := public.allocate_payment(v_c3, 43000, 'check', NULL, 'R9-401', (now() AT TIME ZONE 'America/Chicago')::date, 'smoke', '[]'::jsonb, v_admin, gen_random_uuid()::text);
+  PERFORM public.record_returned_check((v_result->>'allocation_set_id')::uuid, (now() AT TIME ZONE 'America/Chicago')::date, 'NSF (smoke)', v_admin, gen_random_uuid()::text);
   PERFORM set_config('request.jwt.claim.sub', v_rep::text, true);
   PERFORM set_config('request.jwt.claims', jsonb_build_object('sub', v_rep, 'role', 'authenticated')::text, true);
   BEGIN
-    PERFORM public.allocate_payment(v_c3, 43000, 'check', NULL, 'R9-401', current_date, 'smoke', '[]'::jsonb, v_rep, gen_random_uuid()::text);
+    PERFORM public.allocate_payment(v_c3, 43000, 'check', NULL, 'R9-401', (now() AT TIME ZONE 'America/Chicago')::date, 'smoke', '[]'::jsonb, v_rep, gen_random_uuid()::text);
     RAISE EXCEPTION 'SMOKE_FAIL: a returned check gave a sales rep no warning (H2r)';
   EXCEPTION WHEN SQLSTATE 'P0001' THEN
     IF SQLERRM LIKE 'SMOKE_FAIL%' THEN RAISE; END IF;
@@ -306,9 +306,9 @@ BEGIN
   PERFORM set_config('request.jwt.claim.sub', v_admin::text, true);
   PERFORM set_config('request.jwt.claims', jsonb_build_object('sub', v_admin, 'role', 'authenticated')::text, true);
   SET LOCAL ROLE authenticated;
-  v_result := public.allocate_payment(v_c4, 44000, 'check', NULL, 'R9-501', current_date, 'smoke', '[]'::jsonb, v_admin, gen_random_uuid()::text);
-  PERFORM public.record_returned_check((v_result->>'allocation_set_id')::uuid, current_date, 'NSF (smoke)', v_admin, gen_random_uuid()::text);
-  v_result := public.allocate_payment(v_c4, 44000, 'check', NULL, 'R9-501', current_date, 'smoke', '[]'::jsonb, v_admin, gen_random_uuid()::text);
+  v_result := public.allocate_payment(v_c4, 44000, 'check', NULL, 'R9-501', (now() AT TIME ZONE 'America/Chicago')::date, 'smoke', '[]'::jsonb, v_admin, gen_random_uuid()::text);
+  PERFORM public.record_returned_check((v_result->>'allocation_set_id')::uuid, (now() AT TIME ZONE 'America/Chicago')::date, 'NSF (smoke)', v_admin, gen_random_uuid()::text);
+  v_result := public.allocate_payment(v_c4, 44000, 'check', NULL, 'R9-501', (now() AT TIME ZONE 'America/Chicago')::date, 'smoke', '[]'::jsonb, v_admin, gen_random_uuid()::text);
   RESET ROLE;
   IF (v_result->>'success')::boolean IS NOT TRUE THEN RAISE EXCEPTION 'SMOKE_FAIL: admin could not re-record a returned check (G4)'; END IF;
   -- [/G4]
@@ -353,7 +353,7 @@ BEGIN
   RESET ROLE;
   SET LOCAL session_replication_role = replica;
   INSERT INTO public.invoices (id, invoice_number, customer_id, invoice_type, status, invoice_date, due_date, total_amount_cents, created_by, posted_at)
-    VALUES (inv, '[R10]-' || inv, v_c2, 'chemical_sale', 'posted', current_date, current_date + 30, 10000, v_admin, now());
+    VALUES (inv, '[R10]-' || inv, v_c2, 'chemical_sale', 'posted', (now() AT TIME ZONE 'America/Chicago')::date, (now() AT TIME ZONE 'America/Chicago')::date + 30, 10000, v_admin, now());
   INSERT INTO public.orders (id, order_number, customer_id) VALUES (ret, '[R10]-' || ret, v_c2), (ret0, '[R10]-' || ret0, v_c2);
   INSERT INTO public.returns (id, return_number, customer_id, order_id, reason, requested_by, status)
     VALUES (ret, '[R10]-' || ret, v_c2, ret, 'overstock', v_admin, 'received'),
@@ -1450,7 +1450,7 @@ BEGIN
       VALUES (p23, 'Main Warehouse', 100, 0, false);
     INSERT INTO public.jobs (id, job_number, customer_id, job_date, status, created_by, total_acres, stock_path,
                              quote_id, quote_section_id, season, applicator_id)
-      SELECT j, j::text, customer, current_date, 'scheduled', v_admin, 5, 'at_completion', booking, section, 2026, appl
+      SELECT j, j::text, customer, (now() AT TIME ZONE 'America/Chicago')::date, 'scheduled', v_admin, 5, 'at_completion', booking, section, 2026, appl
       FROM unnest(ARRAY[j23a, j23b, j23c, j23d]) j;
     INSERT INTO public.fields (id, customer_id, field_name, crop_type, total_acres)
       SELECT f, customer, '[R23] field ' || f, 'soybeans', 20 FROM unnest(ARRAY[f23a, f23c, f23d]) f;
@@ -1677,7 +1677,7 @@ BEGIN
     SET LOCAL session_replication_role = replica;
     INSERT INTO public.jobs (id, job_number, customer_id, job_date, status, created_by, total_acres, stock_path,
                              quote_id, quote_section_id, season, applicator_id)
-      SELECT j.id, j.id::text, customer, current_date, 'scheduled', v_admin, 5, j.path, booking, section, 2026, appl
+      SELECT j.id, j.id::text, customer, (now() AT TIME ZONE 'America/Chicago')::date, 'scheduled', v_admin, 5, j.path, booking, section, 2026, appl
       FROM (VALUES (ja, 'at_completion'), (jb, 'batch'), (jc, 'at_completion'), (jd, 'at_completion')) j(id, path);
     INSERT INTO public.fields (id, customer_id, field_name, crop_type, total_acres)
       SELECT f, customer, '[R24] field ' || f, 'soybeans', 20 FROM unnest(ARRAY[fc, fd]) f;
@@ -1803,7 +1803,7 @@ BEGIN
     SET LOCAL session_replication_role = replica;
     INSERT INTO public.jobs (id, job_number, customer_id, job_date, status, created_by, total_acres, stock_path,
                              quote_id, quote_section_id, season, applicator_id)
-      SELECT j.id, j.id::text, customer, current_date, j.st, v_admin, 5, 'at_completion', booking, section, 2026, appl
+      SELECT j.id, j.id::text, customer, (now() AT TIME ZONE 'America/Chicago')::date, j.st, v_admin, 5, 'at_completion', booking, section, 2026, appl
       FROM (VALUES (jx, 'completed'), (jy, 'invoiced'), (jz, 'cancelled'), (jw, 'completed')) j(id, st);
     INSERT INTO public.job_applied_info (job_id, actual_start_time, actual_gallons_applied, wind_speed)
       SELECT j, '2026-12-01 15:00+00', 10, 5 FROM unnest(ARRAY[jx, jy, jz]) j;

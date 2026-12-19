@@ -42,7 +42,7 @@ BEGIN
         ('public._delivery_action_authorized_now(uuid)', 'ba723dfcfa8331f208863d603724a2fd'),
         ('public._edit_prepay_credit_replay_impl_20261015(uuid,bigint,text,text,text,uuid,text)', '81181a0756c347952416b5cbbc7e826b'),
         ('public.process_offline_action(uuid,text)', '6d6646250fbae1dfe21d519ca289076a'),
-        ('public._complete_job_replay_impl_20261015(uuid,jsonb,uuid,text)', '3669e015bfa4b7b80a945720023807f4'),
+        ('public._complete_job_replay_impl_20261015(uuid,jsonb,uuid,text)', 'd678b01192e22be7cf716b180f4069b6'),
         ('public.complete_job(uuid,jsonb,uuid,text)', '3dee6dec122e07ff0b789abf6f02ac85'),
         ('public.stage_offline_action(uuid,text,uuid,integer,timestamp with time zone,jsonb,text,timestamp with time zone)', '9a4b479ec6dc5833e4adf4bae12357e5'),
         ('public._cmp_choice(text,jsonb,text)', 'd791e395870b5a6075a8b18dbfdc23cb'),

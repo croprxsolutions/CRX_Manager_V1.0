@@ -971,6 +971,12 @@ BEGIN
     RAISE EXCEPTION 'Review the started job and confirm acres sprayed for every field before completing. Use a form that supports per-field acres.' USING ERRCODE = '22023';
   END IF;
 
+  -- Round 28 (fixes_8 review H1): hold this job's fields until commit, so an acreage correction
+  -- (set_field_boundary takes them FOR UPDATE) waits instead of changing the size the cap, the filed acres,
+  -- the stock draw and the bill read below.
+  PERFORM 1 FROM fields f WHERE f.id IN (SELECT jf.field_id FROM job_fields jf WHERE jf.job_id = p_job_id)
+    ORDER BY f.id FOR SHARE OF f;
+
   -- KI-185: the acres sprayed on each job field, by its master field (a field is on a job once:
   -- job_fields_job_id_field_id_key). A job field not listed keeps today's fallback (planned acres): the phone sends [] for a whole-job card and only
   -- the fields its card shows. A bad entry refuses
@@ -3347,7 +3353,7 @@ BEGIN
       ('public._delivery_action_authorized_now(uuid)', 'ba723dfcfa8331f208863d603724a2fd', true, '{postgres=X/postgres}'),
       ('public._edit_prepay_credit_replay_impl_20261015(uuid,bigint,text,text,text,uuid,text)', '81181a0756c347952416b5cbbc7e826b', true, '{postgres=X/postgres}'),
       ('public.process_offline_action(uuid,text)', '6d6646250fbae1dfe21d519ca289076a', true, '{postgres=X/postgres,authenticated=X/postgres,service_role=X/postgres}'),
-      ('public._complete_job_replay_impl_20261015(uuid,jsonb,uuid,text)', '3669e015bfa4b7b80a945720023807f4', true, '{postgres=X/postgres}'),
+      ('public._complete_job_replay_impl_20261015(uuid,jsonb,uuid,text)', 'd678b01192e22be7cf716b180f4069b6', true, '{postgres=X/postgres}'),
       ('public.complete_job(uuid,jsonb,uuid,text)', '3dee6dec122e07ff0b789abf6f02ac85', true, '{postgres=X/postgres,authenticated=X/postgres,service_role=X/postgres}'),
       ('public.stage_offline_action(uuid,text,uuid,integer,timestamp with time zone,jsonb,text,timestamp with time zone)', '9a4b479ec6dc5833e4adf4bae12357e5', true, '{postgres=X/postgres,authenticated=X/postgres,service_role=X/postgres}'),
       ('public._cmp_choice(text,jsonb,text)', 'd791e395870b5a6075a8b18dbfdc23cb', false, '{postgres=X/postgres}'),

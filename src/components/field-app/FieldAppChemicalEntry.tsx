@@ -10,6 +10,7 @@ import type { Product, ProductForm, UnitConversion } from '../../types';
 import { formatCents as fmt } from '../../lib/money';
 import { MONEY_PRECISION_MESSAGE, parseDollarsToCents } from '../../lib/parseCents';
 import { useToast } from '../ui/Toast';
+import NumberBox from '../quotes/NumberBox';
 import { toGallonOrLbEquivalent, fieldAppPricedQuantity } from '../../lib/chemCalculator';
 import { rateUnitOptionsForProduct } from '../../lib/units';
 import { isTierPriceMissing } from '../../lib/quoteCalc';
@@ -599,19 +600,20 @@ export default function FieldAppChemicalEntry({
                   <div className="flex items-center gap-1">
                     <div className="relative flex-1">
                       <span className="absolute left-2 top-1/2 -translate-y-1/2 text-gray-400 text-sm pointer-events-none">$</span>
-                      <input
-                        type="number"
+                      {/* Keeps what is typed: rewriting it as "1.00" after the first key saved 12.50 as $1.00. */}
+                      <NumberBox
+                        key={line.product_id ?? ''}
                         step="0.01"
                         min={0}
                         disabled={readOnly}
                         value={line.unit_price_cents ? (line.unit_price_cents / 100).toFixed(2) : ''}
-                        onChange={(e) => {
-                          const cents = e.target.value ? parseDollarsToCents(e.target.value) : 0;
+                        onText={(text) => {
+                          const cents = text ? parseDollarsToCents(text) : 0;
                           // null = a third decimal digit was typed. Refuse the keystroke: the
                           // controlled value stays at the last accepted price rather than
                           // saving a $0 manual override — and say why, so the vanished
                           // character is not mistaken for a typo.
-                          if (cents === null) { toast('error', MONEY_PRECISION_MESSAGE); return; }
+                          if (cents === null) { toast('error', MONEY_PRECISION_MESSAGE); return false; }
                           updateLine(line.id, { unit_price_cents: cents, manual_override: true });
                         }}
                         className="w-full pl-5 pr-2 py-1 border rounded text-right text-sm tabular-nums disabled:bg-gray-100 disabled:text-gray-500"

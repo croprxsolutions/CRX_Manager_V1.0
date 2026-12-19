@@ -16,6 +16,7 @@ import RecordVersionConflictDialog from '../components/ui/RecordVersionConflictD
 import { readRowVersion } from '../lib/recordVersionConcurrency';
 import { readOrderEditSnapshot } from '../lib/orderEditSnapshot';
 import Input from '../components/ui/Input';
+import NumberBox from '../components/quotes/NumberBox';
 import { LoadFailedState } from '../components/ui/EmptyState';
 import CustomerSearchPicker from '../components/customers/CustomerSearchPicker';
 import LineBillSplit, { type LineShare } from '../components/orders/LineBillSplit';
@@ -1996,12 +1997,11 @@ export default function OrderDetail() {
                         </td>
                         <td className={`${editCell} xl:text-right`}>
                           {mobileLabel('Ordered')}
-                          <input
-                            type="number"
+                          <NumberBox
                             aria-label={`Quantity for ${ni.product_name}`}
                             value={ni.total_units_needed || ''}
                             disabled={saving}
-                            onChange={(e) => updateNewItem(ni._tempKey, 'total_units_needed', Number(e.target.value))}
+                            onText={(text) => updateNewItem(ni._tempKey, 'total_units_needed', Number(text))}
                             className={`${lineInput} max-w-32`}
                             placeholder="Qty"
                           />

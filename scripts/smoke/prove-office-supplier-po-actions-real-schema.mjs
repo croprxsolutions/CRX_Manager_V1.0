@@ -349,8 +349,14 @@ try {
   assert.match(deniedCancel, /INSUFFICIENT_ROLE/i, `Page Access denial blocks direct cancel: ${deniedCancel}`);
   assert.equal(scalar(`SELECT status FROM public.purchase_orders WHERE id='${po}';`), 'draft', 'denied Office requests leave the draft unchanged');
   assert.equal(attempt(ADMIN, asUser(`SELECT count(*) INTO n FROM public.purchase_orders WHERE id='${po}'; v := n::text;`)), 'ok|1', 'admin PO access is unchanged by Office Page Access');
+  const poActivitySql = `SELECT count(*) INTO n FROM public.activity_feed WHERE related_entity_type = 'purchase_order' OR event_type LIKE 'po\\_%'; v := n::text;`;
+  const poActivityTotal = Number(scalar(`SELECT count(*) FROM public.activity_feed WHERE related_entity_type = 'purchase_order' OR event_type LIKE 'po\\_%';`));
+  assert.ok(poActivityTotal > 0, 'fixture has supplier PO activity');
+  assert.equal(attempt(OFFICE, asUser(poActivitySql)), 'ok|0', 'denied Office profile cannot read supplier PO activity');
+  assert.equal(attempt(ADMIN, asUser(poActivitySql)), `ok|${poActivityTotal}`, 'admin PO activity is unchanged by Office Page Access');
   setOfficeDeniedPages([], 'office-3608-restore-po-page');
   assert.equal(attempt(OFFICE, asUser(`SELECT count(*) INTO n FROM public.purchase_orders WHERE id='${po}'; v := n::text;`)), 'ok|1', 'Office PO access returns when Page Access is restored');
+  assert.equal(attempt(OFFICE, asUser(poActivitySql)), `ok|${poActivityTotal}`, 'Office PO activity returns when Page Access is restored');
   assert.equal(attempt(OFFICE, asUser(`v := public.caller_page_allowed('products')::text;`)), 'ok|true', 'adding Purchase Orders preserves the existing Products Page Access key');
   assert.equal(attempt(OFFICE, asUser(`v := public.caller_page_allowed('unknown-proof-page')::text;`)), 'ok|false', 'unknown Page Access keys still fail closed');
 

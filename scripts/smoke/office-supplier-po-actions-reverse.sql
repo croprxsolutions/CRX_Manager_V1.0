@@ -477,6 +477,46 @@ $function$;
 ALTER POLICY po_select ON public.purchase_orders USING (is_admin() OR is_sales_rep());
 ALTER POLICY po_items_select ON public.purchase_order_items USING (is_admin() OR is_sales_rep());
 
+-- Restore the v0.5.0 (20270429140000) activity visibility helper.
+DO $activity_reverse_preflight$
+BEGIN
+  IF md5(replace((SELECT prosrc FROM pg_proc WHERE oid = to_regprocedure('public._activity_row_hidden_from_caller(text,text)')), chr(13), ''))
+       IS DISTINCT FROM 'b2bc1c8d65ef22d6c3e43241077625ff' THEN
+    RAISE EXCEPTION 'OFFICE_PO_REVERSE: _activity_row_hidden_from_caller drifted after the forward migration';
+  END IF;
+END
+$activity_reverse_preflight$;
+
+CREATE OR REPLACE FUNCTION public._activity_row_hidden_from_caller(p_event_type text, p_related_entity_type text)
+ RETURNS boolean
+ LANGUAGE sql
+ STABLE
+ SET search_path TO 'public', 'pg_temp'
+AS $function$
+  -- v0.5.0 apply review 7, Rule A (Mason, 16 Dec): receipt and payment activity is for admins and Office only.
+  -- v0.5.0 apply review 8 (H3): the billing test is _activity_is_billing, shared with the activity_insert policy.
+  SELECT public._activity_is_billing(p_event_type, p_related_entity_type)
+     AND NOT EXISTS (
+       SELECT 1 FROM public.profiles p
+        WHERE p.id = (SELECT auth.uid()) AND p.role IN ('admin', 'office'))
+  OR (COALESCE(p_event_type, '') LIKE 'rebate\_%' OR COALESCE(p_related_entity_type, '') LIKE 'rebate\_%')
+    AND EXISTS (
+      SELECT 1 FROM public.profiles p
+       WHERE p.id = (SELECT auth.uid()) AND p.role <> 'admin'
+         AND (p.role <> 'sales_rep' OR 'rebates' = ANY(p.denied_pages)));
+$function$;
+REVOKE ALL ON FUNCTION public._activity_row_hidden_from_caller(text, text) FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public._activity_row_hidden_from_caller(text, text) TO authenticated, service_role;
+
+DO $activity_reverse_postflight$
+BEGIN
+  IF md5(replace((SELECT prosrc FROM pg_proc WHERE oid = to_regprocedure('public._activity_row_hidden_from_caller(text,text)')), chr(13), ''))
+       IS DISTINCT FROM 'de72a6298da182991934d9ecbd76c385' THEN
+    RAISE EXCEPTION 'OFFICE_PO_REVERSE: _activity_row_hidden_from_caller was not restored';
+  END IF;
+END
+$activity_reverse_postflight$;
+
 CREATE OR REPLACE FUNCTION public.caller_page_allowed(p_page text)
 RETURNS boolean
 LANGUAGE sql STABLE SECURITY DEFINER

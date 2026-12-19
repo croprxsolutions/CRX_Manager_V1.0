@@ -683,6 +683,58 @@ ALTER POLICY po_select ON public.purchase_orders
 ALTER POLICY po_items_select ON public.purchase_order_items
   USING (is_admin() OR is_sales_rep() OR ((SELECT public.is_office()) AND current_setting('transaction_isolation') = 'read committed' AND (SELECT public.caller_page_allowed('purchase-orders'))));
 
+-- Supplier PO activity follows the same Purchase Orders Page Access switch for Office (pre-staging review H1).
+DO $activity_preflight$
+BEGIN
+  IF md5(replace((SELECT prosrc FROM pg_proc WHERE oid = to_regprocedure('public._activity_row_hidden_from_caller(text,text)')), chr(13), ''))
+       IS DISTINCT FROM 'de72a6298da182991934d9ecbd76c385' THEN
+    RAISE EXCEPTION 'OFFICE_PO_PREFLIGHT: _activity_row_hidden_from_caller is not the v0.5.0 (20270429140000) definition';
+  END IF;
+END
+$activity_preflight$;
+
+CREATE OR REPLACE FUNCTION public._activity_row_hidden_from_caller(p_event_type text, p_related_entity_type text)
+ RETURNS boolean
+ LANGUAGE sql
+ STABLE
+ SET search_path TO 'public', 'pg_temp'
+AS $function$
+  -- v0.5.0 apply review 7, Rule A (Mason, 16 Dec): receipt and payment activity is for admins and Office only.
+  -- v0.5.0 apply review 8 (H3): the billing test is _activity_is_billing, shared with the activity_insert policy.
+  -- Supplier PO activity is hidden from Office staff whose Purchase Orders Page Access is off.
+  SELECT public._activity_is_billing(p_event_type, p_related_entity_type)
+     AND NOT EXISTS (
+       SELECT 1 FROM public.profiles p
+        WHERE p.id = (SELECT auth.uid()) AND p.role IN ('admin', 'office'))
+  OR (COALESCE(p_event_type, '') LIKE 'rebate\_%' OR COALESCE(p_related_entity_type, '') LIKE 'rebate\_%')
+    AND EXISTS (
+      SELECT 1 FROM public.profiles p
+       WHERE p.id = (SELECT auth.uid()) AND p.role <> 'admin'
+         AND (p.role <> 'sales_rep' OR 'rebates' = ANY(p.denied_pages)))
+  OR (COALESCE(p_event_type, '') LIKE 'po\_%' OR COALESCE(p_related_entity_type, '') = 'purchase_order')
+    AND EXISTS (
+      SELECT 1 FROM public.profiles p
+       WHERE p.id = (SELECT auth.uid()) AND p.role = 'office'
+         AND NOT (SELECT public.caller_page_allowed('purchase-orders')));
+$function$;
+REVOKE ALL ON FUNCTION public._activity_row_hidden_from_caller(text, text) FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public._activity_row_hidden_from_caller(text, text) TO authenticated, service_role;
+
+DO $activity_postflight$
+BEGIN
+  IF md5(replace((SELECT prosrc FROM pg_proc WHERE oid = to_regprocedure('public._activity_row_hidden_from_caller(text,text)')), chr(13), ''))
+       IS DISTINCT FROM 'b2bc1c8d65ef22d6c3e43241077625ff'
+     OR (SELECT (NOT prosecdef AND proowner = 'postgres'::regrole AND provolatile = 's'
+                 AND proconfig = ARRAY['search_path=public, pg_temp']::text[])
+         FROM pg_proc WHERE oid = to_regprocedure('public._activity_row_hidden_from_caller(text,text)')) IS DISTINCT FROM true
+     OR NOT has_function_privilege('authenticated', 'public._activity_row_hidden_from_caller(text,text)', 'EXECUTE')
+     OR NOT has_function_privilege('service_role', 'public._activity_row_hidden_from_caller(text,text)', 'EXECUTE')
+     OR has_function_privilege('anon', 'public._activity_row_hidden_from_caller(text,text)', 'EXECUTE') THEN
+    RAISE EXCEPTION 'OFFICE_PO_POSTFLIGHT: _activity_row_hidden_from_caller Purchase Orders rule drifted';
+  END IF;
+END
+$activity_postflight$;
+
 DO $postflight$
 DECLARE
   r record;

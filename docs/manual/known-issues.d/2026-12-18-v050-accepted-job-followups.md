@@ -28,3 +28,5 @@
     - Concurrent direct applied-info writes for one job can deadlock on the version trigger (one rolls back). Fix: take the job lock FOR UPDATE in the write path.
     - A failed automatic invoice draft can put a field name from its error into the feed that Billing Office reads. Fix: generic feed text.
     - Review packet gaps (not defects found): shared row types for inventory_transactions, offline receipts, financial audit and chemistry events weren't in the packet, so field-level type checks are unverified. Fix: include generated types in the packet.
+    - An online Complete call that omits the job version can file and bill acreage from before a field correction. Fix: require the job version on every Complete call.
+    - A completion that falls back to the plan reveals, through its distinct zero-spray refusal, that the job had planned acres. Fix: one generic refusal.

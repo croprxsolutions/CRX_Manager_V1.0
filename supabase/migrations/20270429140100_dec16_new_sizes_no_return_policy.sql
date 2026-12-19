@@ -16,15 +16,14 @@
 -- assert no active return -> authorize -> UPDATE -> de-authorize -> post-check.
 -- Re-runnable: rows already at their final value are accepted and left alone.
 --
--- REVERT (run as the migration role). It resets only rows still at the value
--- set here, so a later, different decision on any of them is left alone.
+-- REVERT (run as the migration role). Put in v_all ONLY the ids the apply's
+-- NOTICE listed as updated (a row that was already no_return before the apply
+-- is not listed and must keep it). It resets only rows still at the value set
+-- here, so a later, different decision on any of them is left alone.
 --   DO $revert$
 --   DECLARE
 --     v_all uuid[] := ARRAY[
---       '06bb47d2-3e6f-4074-a290-54e37bed25cc',
---       'a30f6fd9-ce34-4eee-8796-ed4861e5ca53',
---       'd9bbc426-ddbc-44a6-8b4f-00c81d5015f3',
---       'dcc43e54-b9ae-43f2-8b98-9132d3826625'
+--       -- the ids from 'dec16-new-sizes-no-return: N product(s) updated: {...}'
 --     ]::uuid[];
 --   BEGIN
 --     PERFORM set_config('lock_timeout', '10s', true);
@@ -48,6 +47,7 @@ DECLARE
   v_present integer;
   v_bad integer;
   v_updated integer;
+  v_changed uuid[];
 BEGIN
   PERFORM set_config('lock_timeout', '10s', true);
 
@@ -84,15 +84,21 @@ BEGIN
   -- Transaction-local, scoped to this UPDATE only.
   PERFORM set_config('app.phase3_metadata_authorized', 'true', true);
 
-  UPDATE public.products
-     SET return_policy = 'no_return',
-         updated_at    = now()
-   WHERE id = ANY (v_all)
-     AND return_policy IS DISTINCT FROM 'no_return';
-  GET DIAGNOSTICS v_updated = ROW_COUNT;
+  WITH changed AS (
+    UPDATE public.products
+       SET return_policy = 'no_return',
+           updated_at    = now()
+     WHERE id = ANY (v_all)
+       AND return_policy IS DISTINCT FROM 'no_return'
+    RETURNING id
+  )
+  SELECT count(*), coalesce(array_agg(id ORDER BY id), ARRAY[]::uuid[])
+    INTO v_updated, v_changed
+    FROM changed;
 
   PERFORM set_config('app.phase3_metadata_authorized', 'false', true);
-  RAISE NOTICE 'dec16-new-sizes-no-return: % product(s) updated.', v_updated;
+  -- The REVERT note above resets only the ids printed here.
+  RAISE NOTICE 'dec16-new-sizes-no-return: % product(s) updated: %', v_updated, v_changed;
 
   IF (SELECT count(*) FROM public.products
        WHERE id = ANY (v_all)

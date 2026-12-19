@@ -769,7 +769,9 @@ export default function BlendRecipes() {
                     key={item.product_id ?? ''}
                     step="0.01"
                     value={item.quantity || ''}
-                    onText={(text) => updateItem(idx, 'quantity', parseFloat(text) || 0)}
+                    // blend_recipe_items.quantity keeps 2 decimals and would silently round 0.085 to 0.09:
+                    // refuse a third decimal (or an exponent) so what is shown is what is saved.
+                    onText={(text) => (/[eE]|\.\d{3}/.test(text) ? false : updateItem(idx, 'quantity', parseFloat(text) || 0))}
                     placeholder="Qty"
                     className="w-20 px-2 py-1.5 text-sm border border-gray-200 rounded focus:outline-none focus:ring-1 focus:ring-crx-green"
                   />

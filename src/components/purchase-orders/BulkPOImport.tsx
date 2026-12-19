@@ -489,7 +489,8 @@ export default function BulkPOImport({ open, onClose, onSuccess }: BulkPOImportP
     value: string | number,
   ): false | undefined => {
     // false tells a NumberBox the edit was refused, so it shows the saved number again.
-    if (importingRef.current) return false;
+    const po = parsedPOs?.[poIdx];
+    if (importingRef.current || !po || po.unconfirmed || confirmedSourceIndicesRef.current.has(po.source_index)) return false;
     setParsedPOs((prev) => {
       if (!prev?.[poIdx] || prev[poIdx].unconfirmed || confirmedSourceIndicesRef.current.has(prev[poIdx].source_index)) return prev;
       const copy = [...prev];

@@ -412,7 +412,7 @@ describe('BulkPOImport', () => {
     })));
   });
 
-  it('a half-typed quantity ("2e") blanks the line and blocks its PO until a real quantity is typed', async () => {
+  it('a half-typed quantity ("0.09e") blanks the line and blocks its PO until a real quantity is typed', async () => {
     mocks.processDocumentWithOCR.mockResolvedValue({
       success: true,
       raw_text: 'parsed',
@@ -421,8 +421,7 @@ describe('BulkPOImport', () => {
         vendor_name: 'Vendor A',
         invoice_number: 'HALF-TYPED-QTY',
         invoice_date: '2026-07-16',
-        // The supplier's line total is for 0.09, so only the corrected quantity can import.
-        items: [{ product_name: product.product_name, quantity: 2, unit_cost_text: '10', extended_total_text: '0.90', hasTotal: true, unit_size: 'GAL' }],
+        items: [{ product_name: product.product_name, quantity: 0.09, unit_cost_text: '10', extended_total_text: '0.90', hasTotal: true, unit_size: 'GAL' }],
       },
       confidence: 1,
       processing_time_ms: 1,
@@ -434,6 +433,8 @@ describe('BulkPOImport', () => {
     });
     fireEvent.click(await screen.findByRole('button', { name: /process 1 file/i }));
     const quantity = await screen.findByRole<HTMLInputElement>('spinbutton', { name: /^Quantity for .*, PO 1, line 1$/ });
+    // Ready to import before the edit, so the block below comes from the half-typed quantity alone.
+    expect(screen.getByRole('button', { name: /import 1 po/i })).toBeEnabled();
     // The browser reports "2e" as badInput with an empty value; jsdom cannot, so say so.
     Object.defineProperty(quantity, 'validity', { configurable: true, value: { badInput: true } });
     fireEvent.change(quantity, { target: { value: '' } });

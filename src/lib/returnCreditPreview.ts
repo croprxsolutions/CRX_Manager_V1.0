@@ -124,8 +124,8 @@ export function billedRateLabel(sources: ReturnLineSource[] | null, unit: string
   const unbilled = sources[0]?.unbilled_first_qty ?? 0;
   // Ask for the first billed unit after unbilled quantities and any older, unlinked credits.
   const [first] = previewReturnCredit(sources, unbilled + 1).parts;
-  if (!first && sources.some((source) => source.on_draft)) return 'on a draft invoice: post it first';
+  const note = unbilled > 0 ? ` · ${unbilled} ${unit} unbilled first (no credit)` : '';
+  if (!first && sources.some((source) => source.on_draft)) return `on a draft invoice: post it first${note}`;
   if (!first) return 'not billed yet: no credit';
-  const rate = `billed ${formatCents(first.rateCents)}/${unit}`;
-  return unbilled > 0 ? `${rate} · ${unbilled} ${unit} unbilled first (no credit)` : rate;
+  return `billed ${formatCents(first.rateCents)}/${unit}${note}`;
 }

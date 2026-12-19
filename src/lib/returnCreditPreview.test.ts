@@ -76,6 +76,10 @@ describe('previewReturnCredit (X9: a return comes off the units on no invoice fi
     expect([4, 5, 10].map(qty => previewReturnCredit(lines, qty).totalCents)).toEqual([0, 4680, 28080]);
   });
 
+  it('names the unbilled units first when the billed rest is only on a draft invoice', () => {
+    expect(billedRateLabel(off([draft('d', 3, 14040)], 4), 'gal')).toBe('on a draft invoice: post it first · 4 gal unbilled first (no credit)');
+  });
+
   it('10 delivered, 6 billed, 4 returned: the 4 are the unbilled ones, no credit (Taha, 30 Nov Q1)', () => {
     const p = previewReturnCredit(off([lot('a', 6, 28080)], 4), 4);
     expect(p).toEqual({ parts: [], draftQty: 0, unbilledQty: 4, totalCents: 0 });

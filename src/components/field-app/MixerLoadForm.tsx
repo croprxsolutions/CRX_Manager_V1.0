@@ -77,7 +77,8 @@ export default function MixerLoadForm(props: MixerLoadFormProps) {
   }
 
   return (
-    <div className="space-y-6">
+    // Keep keyboard focus between the header and the pinned action plus bottom navigation.
+    <div className="space-y-6 [&_:is(input,button)]:scroll-mt-24 [&_:is(input,button)]:scroll-mb-[calc(9rem+env(safe-area-inset-bottom))]">
       <SectionCard id="mixer-load" icon={<Beaker className="h-5 w-5" />} title="Confirm load">
         <div className="space-y-4 p-4">
           <p className="text-base text-nav-dark">

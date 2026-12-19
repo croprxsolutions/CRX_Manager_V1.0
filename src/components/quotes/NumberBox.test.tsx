@@ -53,4 +53,18 @@ describe('NumberBox', () => {
     fireEvent.blur(box());
     expect(box().value).toBe('12');
   });
+
+  it('with clearOnBadInput, half a number blanks the value instead of keeping the last good one ("2e")', () => {
+    const seen: string[] = [];
+    function Qty() {
+      const [value, setValue] = useState<number | string>(2);
+      return <NumberBox clearOnBadInput aria-label="Qty" value={value || ''} onText={(text) => { seen.push(text); setValue(parseFloat(text) || 0); }} />;
+    }
+    render(<Qty />);
+    Object.defineProperty(box(), 'validity', { configurable: true, value: { badInput: true } });
+    type('');
+    expect(seen).toEqual(['']);
+    fireEvent.blur(box());
+    expect(box().value).toBe('');
+  });
 });

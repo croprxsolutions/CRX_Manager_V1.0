@@ -96,6 +96,7 @@ function makeQuoteData(overrides: Record<string, unknown> = {}) {
         items: [
           {
             product_name: 'Atrazine 4L',
+            manufacturer: 'Sample maker',
             calc_mode: 'rate_acres' as const,
             actual_rate: 2,
             rate_unit: 'QT',
@@ -197,6 +198,20 @@ describe('generateQuotePdf', () => {
     for (const line of ['Agricultural Input Solutions', '1 Main St, Town, IL', '555-0199']) expect(printed).toContain(line);
     expect(printed.some((t) => typeof t === 'string' && t.includes('office@testag.test'))).toBe(true);
     expect(printed).not.toContain('Crop RX Solutions');
+  });
+
+  it('prints manufacturer only when chosen and leaves missing makers blank', async () => {
+    const autoTable = vi.mocked((await import('jspdf-autotable')).default);
+    const data = makeQuoteData();
+    await generateQuotePdf(data);
+    expect(JSON.stringify(autoTable.mock.calls)).not.toContain('Sample maker');
+    autoTable.mockClear();
+    data.sections[0].items.push({ ...data.sections[0].items[0], manufacturer: '' });
+    await generateQuotePdf(data, ['product', 'manufacturer']);
+    expect(autoTable.mock.calls[0][1]).toMatchObject({
+      head: [[{ content: 'Product' }, { content: 'Manufacturer' }]],
+      body: [['Atrazine 4L', 'Sample maker'], ['Atrazine 4L', '']],
+    });
   });
 
   it('never prints the price tier on the customer quote', async () => {

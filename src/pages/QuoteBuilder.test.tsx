@@ -3469,19 +3469,25 @@ describe('QuoteBuilder', () => {
     it('hides the PDF totals only for this quote: redraws the preview, locks during an email, resets on another quote', async () => {
       const fixture = makeQuoteFixture('draft', 7);
       mockFrom.mockImplementation((table: string) => buildChain({ data: table === 'quotes' ? fixture.quote : table === 'quote_sections' ? [fixture.section] : table === 'quote_items' ? [fixture.item] : table === 'customers' ? [{ id: 'customer-1', farm_name: 'Farm', email: 'grower@example.com', assigned_tier: 1, is_active: true }] : table === 'products' ? [fixture.product] : [], error: null }));
-      mockRpc.mockImplementation((name: string) => (name === 'create_quote_version' ? new Promise(() => {}) : Promise.resolve({ data: null, error: null })));
+      mockRpc.mockImplementation((name: string) => name === 'create_quote_version' ? new Promise(() => {})
+        : Promise.resolve({ data: name === 'quote_is_rollover_draft' ? true : null, error: null }));
       renderQuoteBuilderWithQuoteSwitch(fixture.quote.id, 'quote-b');
       const lastPdf = () => (mockGenerateQuotePdf.mock.calls.at(-1) as unknown as [{ hide_totals?: boolean }])[0];
       fireEvent.click(await screen.findByRole('button', { name: 'Preview & send' }));
       await waitFor(() => expect(lastPdf().hide_totals).toBe(false));
+      const maker = () => screen.getByRole('button', { name: 'Manufacturer' });
+      fireEvent.click(maker());
+      expect(maker()).toHaveAttribute('aria-pressed', 'true');
       fireEvent.click(screen.getByRole('switch', { name: /Hide totals on the PDF/ }));
       await waitFor(() => expect(lastPdf().hide_totals).toBe(true));
       await waitFor(() => expect(screen.getByRole('button', { name: 'Email to grower' })).toBeEnabled());
       fireEvent.click(screen.getByRole('button', { name: 'Email to grower' }));
       await waitFor(() => expect(screen.getByRole('switch', { name: /Hide totals on the PDF/ })).toBeDisabled());
+      expect(maker()).toBeDisabled();
       fireEvent.click(screen.getByText('Jump to quote B'));
       // The open panel stays; the other quote starts with totals shown.
       await waitFor(() => expect(screen.getByRole('switch', { name: /Hide totals on the PDF/ })).not.toBeChecked());
+      expect(maker()).toHaveAttribute('aria-pressed', 'false');
     });
 
     it('drops an older holds read that answers after a newer one (Sol r3 HIGH 2)', async () => {
@@ -4500,7 +4506,7 @@ describe('QuoteBuilder', () => {
     fireEvent.click(await screen.findByRole('menuitem', { name: 'Un-accept' }));
     fireEvent.change(screen.getByPlaceholderText('Why is this quote being reopened?'), { target: { value: 'Corrected customer request' } });
     fireEvent.click(screen.getByRole('button', { name: 'Un-accept' }));
-    await waitFor(() => expect(screen.getByText('Booked')).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByText('Presented')).toBeInTheDocument());
     expect(mockToast).toHaveBeenCalledWith('warning', expect.stringContaining('was reopened'));
     expect(mockToast).not.toHaveBeenCalledWith('success', 'Quote reopened to sent.');
   });
@@ -4523,7 +4529,7 @@ describe('QuoteBuilder', () => {
     await waitFor(() => expect(mockRpc).toHaveBeenCalledWith('create_quote_version', expect.objectContaining({
       p_expected_row_version: 8,
     })));
-    await waitFor(() => expect(screen.getByText('Booked')).toBeInTheDocument());
+    await waitFor(() => expect(within(screen.getByTestId('quote-header')).getByText('Maybe')).toBeInTheDocument());
     fireEvent.click(await screen.findByRole('button', { name: 'Revise quote' }));
     await waitFor(() => expect(mockRpc).toHaveBeenCalledWith('save_quote', expect.objectContaining({
       p_quote_payload: expect.objectContaining({ row_version_expected: 9 }),
@@ -4552,7 +4558,7 @@ describe('QuoteBuilder', () => {
     // Version still recording: an edit made now would not be in the sent booking.
     expect(screen.getByDisplayValue('Products')).toBeDisabled();
     finishVersion({ data: { version_number: 1, row_version: 9 }, error: null });
-    await waitFor(() => expect(screen.getByText('Booked')).toBeInTheDocument());
+    await waitFor(() => expect(within(screen.getByTestId('quote-header')).getByText('Maybe')).toBeInTheDocument());
   });
 
   it('requires a numeric reload and a new confirmed freeze before retrying an aborted email', async () => {
@@ -6994,6 +7000,14 @@ describe('QuoteBuilder', () => {
     // Each figure is a label with its value right after it.
     const figure = (label: string) => within(summary()).queryByText(label)?.nextElementSibling?.textContent ?? null;
 
+    it('shows a negative line and summary margin in red', async () => {
+      serve('draft');
+      const price = await screen.findByLabelText('Price per unit');
+      fireEvent.change(price, { target: { value: '4' } });
+      expect(within(summary()).getByText(/-50\.0%/)).toHaveClass('text-red-700');
+      expect(screen.getByText(/-\$4\.00 · -50\.0%/)).toHaveClass('text-red-700');
+    });
+
     it('summary shows total, cost, profit and margin for admin', async () => {
       serve('draft');
       // The fixture line: 2 gal at $10.00 (cost $6.00), so $20.00, cost $12.00, profit $8.00, 40.0%.
@@ -7024,13 +7038,23 @@ describe('QuoteBuilder', () => {
       expect(summary().textContent).not.toMatch(/\$12\.00|\$8\.00|40\.0%/);
     });
 
+    it('shows Sent instead of the internal confidence in Customer view', async () => {
+      serve('sent');
+      const header = await screen.findByTestId('quote-header');
+      expect(within(header).getByText('Maybe')).toBeVisible();
+      fireEvent.click(screen.getByRole('button', { name: 'More actions' }));
+      fireEvent.click(await screen.findByRole('menuitem', { name: /Customer view/ }));
+      expect(within(header).queryByText('Maybe')).not.toBeInTheDocument();
+      expect(within(header).getByText('Sent')).toBeVisible();
+    });
+
     it('booking figures show only when the settlement shows today', async () => {
       const settlement = { found: true, booked_cents: 10000, drawn_cents: 2500, remaining_cents: 7500, prepay_remaining_cents: 0, prepay_earmarked_cents: 0, prepay_applied_cents: 0, lines: [] };
       serve('sent', settlement);
-      await waitFor(() => expect(figure('Booked')).toBe('$100.00'));
+      await waitFor(() => expect(figure('Quoted')).toBe('$100.00'));
       expect(figure('Drawn')).toBe('$25.00');
       expect(figure('Left to draw')).toBe('$75.00');
-      expect(within(summary()).getByRole('progressbar', { name: 'Drawn of booked' })).toHaveAttribute('aria-valuenow', '25');
+      expect(within(summary()).getByRole('progressbar', { name: 'Drawn of quoted' })).toHaveAttribute('aria-valuenow', '25');
       // Valid list markup: every child of a dl item is a dt or dd.
       for (const item of Array.from(summary().querySelectorAll('dl > div'))) {
         expect(Array.from(item.children).map((el) => el.tagName)).toEqual(['DT', 'DD']);
@@ -7078,6 +7102,7 @@ describe('QuoteBuilder', () => {
       const sentSwitch = await screen.findByRole('switch', { name: /^Planned program/ });
       await screen.findByRole('button', { name: 'Revise quote' });
       expect(sentSwitch).toBeDisabled();
+      expect(screen.queryByText(/This quote is booked/i)).not.toBeInTheDocument();
     });
   });
 
@@ -7131,9 +7156,8 @@ describe('QuoteBuilder', () => {
       serveTabs('sent', { settlement: { ...SETTLEMENT, lines: [{ product_id: 'p', product_name: 'Tab Product', booked_qty: 5, drawn_qty: 1, remaining_qty: 4 }] } });
       fireEvent.click(await screen.findByRole('tab', { name: 'Booking balance' }));
       expect(await screen.findByText('Tab Product')).toBeInTheDocument();
-      // The strip is the only place in the tab that shows Booked once its duplicate figures are gone
-      // (the header's status badge also reads Booked for a sent quote).
-      expect(screen.getAllByText('Booked')).toHaveLength(3); // status badge + strip label + table header
+      expect(screen.getAllByText('Quoted')).toHaveLength(2); // strip label + table header
+      expect(screen.queryByText('Booked')).not.toBeInTheDocument();
       expect(screen.queryByText('Remaining to draw')).not.toBeInTheDocument();
       cleanup();
 
@@ -8024,16 +8048,17 @@ describe('QuoteBuilder', () => {
       expect(mockToast).not.toHaveBeenCalledWith('warning', expect.anything());
     });
 
-    it("column chips keep today's defaults and toggle the same 12 columns", async () => {
+    it("column chips keep today's defaults with manufacturer available", async () => {
       serveAt('draft');
       const dialog = await openPreview();
       const chips = within(within(dialog).getByRole('group', { name: 'Columns on the PDF' })).getAllByRole('button');
       expect(chips.map((c) => c.textContent)).toEqual([
-        'Product', 'Category', 'Notes', 'Suggested rate', 'Rate', 'Unit', 'Acres', 'Quantity', 'Container', 'Price', '$/Acre', 'Total',
+        'Product', 'Manufacturer', 'Category', 'Notes', 'Suggested rate', 'Rate', 'Unit', 'Acres', 'Quantity', 'Container', 'Price', '$/Acre', 'Total',
       ]);
       expect(chips.filter((c) => c.getAttribute('aria-pressed') === 'true').map((c) => c.textContent))
         .toEqual(['Product', 'Rate', 'Acres', 'Quantity', 'Price', 'Total']);
 
+      fireEvent.click(within(dialog).getByRole('button', { name: 'Manufacturer' }));
       fireEvent.click(within(dialog).getByRole('button', { name: 'Category' }));
       fireEvent.click(within(dialog).getByRole('button', { name: 'Total' }));
       expect(within(dialog).getByRole('button', { name: 'Category' })).toHaveAttribute('aria-pressed', 'true');
@@ -8042,7 +8067,7 @@ describe('QuoteBuilder', () => {
       fireEvent.click(within(dialog).getByRole('button', { name: 'Download' }));
       await waitFor(() => expect(vi.mocked(downloadQuotePdf)).toHaveBeenCalledWith(
         expect.anything(),
-        ['product', 'actual_rate', 'acres', 'qty', 'price_unit', 'category'],
+        ['product', 'manufacturer', 'actual_rate', 'acres', 'qty', 'price_unit', 'category'],
       ));
     });
 
@@ -9084,8 +9109,8 @@ describe('QuoteBuilder load failures', () => {
       ? { data: { found: true, booked_cents: 12345, drawn_cents: 0, remaining_cents: 12345, prepay_remaining_cents: 0, prepay_earmarked_cents: 0, prepay_applied_cents: 0, lines: [] }, error: null }
       : { data: null, error: null }));
     fireEvent.click(screen.getByRole('button', { name: /Try again/ }));
-    // "Booked" shows once, in the summary strip (the balance tab holds the per-product table).
-    expect(await screen.findAllByText('Booked')).toHaveLength(1);
+    // "Quoted" shows once, in the summary strip (the balance tab holds the per-product table).
+    expect(await screen.findAllByText('Quoted')).toHaveLength(1);
     expect(screen.queryByText('The booking settlement could not be loaded')).not.toBeInTheDocument();
   });
 
@@ -9103,13 +9128,13 @@ describe('QuoteBuilder load failures', () => {
       fireEvent.click(await screen.findByRole('button', { name: `Actions for section ${name}` }));
       return screen.getByRole('menu');
     };
-    const setUpPasses = (opts: { status?: 'draft' | 'revised'; createdBy?: string; sections?: Array<Record<string, unknown>>;
+    const setUpPasses = (opts: { tier?: number; status?: 'draft' | 'revised'; createdBy?: string; sections?: Array<Record<string, unknown>>;
       items?: Array<Record<string, unknown>>; jobs?: Array<Record<string, unknown>>; role?: string;
       products?: Array<Record<string, unknown>>; save?: () => Promise<unknown>;
       holds?: Array<Record<string, unknown>>; settlement?: Record<string, unknown> } = {}) => {
       authState.role = opts.role ?? 'admin';
       const fixture = makeQuoteFixture(opts.status === 'revised' ? 'sent' : 'draft', 7);
-      const quote = { ...fixture.quote, status: opts.status ?? 'draft', created_by: opts.createdBy ?? 'user-1' };
+      const quote = { ...fixture.quote, tier: opts.tier ?? 1, status: opts.status ?? 'draft', created_by: opts.createdBy ?? 'user-1' };
       const section = { ...fixture.section, confidence: 'firm', confidence_set_at_switch_on: true, sort_order: 1,
         section_name: 'Pre-emerge corn', section_notes: 'Before planting', timing: 'pre_plant', needed_by_date: '2027-04-01' };
       const sections = opts.sections ?? [section];
@@ -9125,6 +9150,17 @@ describe('QuoteBuilder load failures', () => {
       renderQuoteBuilder(quote.id);
       return { fixture, quote, section };
     };
+
+    it('keeps the selling price but hides the Tier 2 fallback in the Customer view picker', async () => {
+      setUpPasses({ tier: 2 });
+      fireEvent.click(await screen.findByRole('button', { name: 'More actions' }));
+      fireEvent.click(await screen.findByRole('menuitem', { name: /Customer view/ }));
+      fireEvent.click(await screen.findByRole('button', { name: 'Add product' }));
+      fireEvent.click(await screen.findByRole('button', { name: 'Select product' }));
+      const picker = await screen.findByRole('dialog');
+      expect(await within(picker).findByText('$10.00')).toBeVisible();
+      expect(picker).not.toHaveTextContent(/Tier 2|T1 fallback/);
+    });
 
     it('offers the nine pass names while keeping free typing', async () => {
       setUpPasses();
@@ -9505,7 +9541,7 @@ describe('QuoteBuilder load failures', () => {
       // A Maybe section holds no stock, so it does not mention any.
       fireEvent.click(within(await sectionMenu('Burndown')).getByRole('menuitem', { name: 'Remove section…' }));
       dialog = await screen.findByRole('alertdialog', { name: 'Remove this section?' });
-      expect(within(dialog).getByText(/This quote is booked\./)).toBeInTheDocument();
+      expect(within(dialog).getByText(/Saving removes this section from the quote\./)).toBeInTheDocument();
       expect(within(dialog).queryByText(/stock/)).not.toBeInTheDocument();
       fireEvent.click(within(dialog).getByRole('button', { name: 'Keep section' }));
       await waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument());
@@ -9566,7 +9602,9 @@ describe('QuoteBuilder load failures', () => {
 
     it('keeps Remove section allowed when another section still covers what was drawn', async () => {
       // 2 gal drawn; the other section's 2 gal covers it.
-      setUpPasses({ status: 'revised', ...drawnSections(), settlement: drawnSettlement(2) });
+      const mixed = drawnSections();
+      mixed.sections[0].confidence = 'firm';
+      setUpPasses({ status: 'revised', ...mixed, settlement: drawnSettlement(2) });
       // The balance has loaded (the summary strip shows it), so the rule has run.
       await screen.findAllByText('Left to draw');
       const menu = await sectionMenu('Pre-emerge corn');
@@ -9575,6 +9613,8 @@ describe('QuoteBuilder load failures', () => {
       const dialog = await screen.findByRole('alertdialog', { name: 'Remove this section?' });
       fireEvent.click(within(dialog).getByRole('button', { name: 'Remove section' }));
       await waitFor(() => expect(screen.getAllByRole<HTMLInputElement>('combobox', { name: 'Section name' }).map((i) => i.value)).toEqual(['Burndown']));
+      // Until Save, the balance still represents the saved Firm section.
+      expect(screen.getByText('Booked')).toBeInTheDocument();
     });
 
     it('does not block while the booking balance is unknown; Save stays the backstop', async () => {

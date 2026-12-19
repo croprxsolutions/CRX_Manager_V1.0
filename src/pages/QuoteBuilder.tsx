@@ -121,7 +121,7 @@ import ActionMenu, { type ActionMenuItem } from '../components/ui/ActionMenu';
 import { useIsBelowXl, useIsPhone } from '../hooks/useIsPhone';
 import { lineNeedsRemoveConfirm, primaryAction, removeSectionMessage, sectionDrawnBlockReason, sectionNeedsRemoveConfirm, todaysPricesMessage } from '../lib/quoteBuilderView';
 import { formatChargedOn } from '../lib/lastChargedPrices';
-import { quoteBadgeVariant, quoteStatusLabel } from '../lib/quoteStatusLabel';
+import { quoteBadgeVariant, quoteDisplayStatus, quoteStatusLabel } from '../lib/quoteStatusLabel';
 import CommissionSplitEditor from '../components/ui/CommissionSplitEditor';
 import QuoteSplitNote, { type SplitNote } from '../components/quotes/QuoteSplitNote';
 import { customerSplit, sameSplit } from '../lib/commissionSplitSource';
@@ -946,6 +946,8 @@ function QuoteBuilder() {
   // Only a new quote allocates a number; an existing quote's number arrives with its row.
   const [quoteNumberLoading, setQuoteNumberLoading] = useState(!id);
   const [status, setStatus] = useState<QuoteStatus>('draft');
+  // The balance describes the last save, even while a section is removed in the editor.
+  const [sentStatus, setSentStatus] = useState('presented');
   // Header and PDF: a picked date, else what an issued quote's last send stored, else what the next send will
   // store. A revision in progress (Revise quote, no reload) prints what its next send stores.
   const shownExpiry = chosenExpiryDate
@@ -1034,7 +1036,7 @@ function QuoteBuilder() {
     setSectionAcresFilled(new Map());
     setSectionAcresInput({});
   }, []);
-  const [draftInstanceId, setDraftInstanceId] = useState(() => `new-quote-${nextKey()}`);
+  const [editorInstanceId, setEditorInstanceId] = useState(() => `new-quote-${nextKey()}`);
   const [cropProgramOpening, setCropProgramOpening] = useState<{ key: string; quoteContext: string } | null>(null);
   // The chosen customer's row: from the picker, the ?customer_id= link, or the saved quote. The
   // picker searches the database, so no customer list is loaded.
@@ -2041,6 +2043,7 @@ function QuoteBuilder() {
     );
     setSavedLineIdByKey(new Map(savedLineIdsRef.current));
     setLoadedSections(localSections);
+    setSentStatus(quoteDisplayStatus('sent', localSections));
 
     // U13 (#111): which sections already have a job scheduled from them, so the
     // badge renders and the "Schedule Job" button hides on load (not just after
@@ -2187,7 +2190,13 @@ function QuoteBuilder() {
     keepPdfLayoutForRef.current = null;
     pdfLayoutPickedRef.current = false;
     // Hidden totals stay off on another quote, so one quote's choice never hides another's unseen.
-    if (!keepPdfLayout) setHidePdfTotals(false);
+    if (!keepPdfLayout) {
+      setHidePdfTotals(false);
+      setCustomColumns(null);
+      setSelectedTemplateId(null);
+      setProductSearchOpen(null);
+      if (id) setEditorInstanceId(id);
+    }
     // Fetch PDF templates (non-critical, inline to avoid TDZ issue with useCallback ordering)
     supabase.from('quote_pdf_templates').select('*').order('is_default', { ascending: false })
       .then(({ data }) => {
@@ -2222,7 +2231,7 @@ function QuoteBuilder() {
       fetchQuote(id);
     } else if (!newQuoteNumberRequestedRef.current) {
       newQuoteNumberRequestedRef.current = true;
-      setDraftInstanceId(`new-quote-${nextKey()}`);
+      setEditorInstanceId(`new-quote-${nextKey()}`);
       setPickedRep(null);
       generateQuoteNumber().then(() => {
         // Allow a tick for state to settle before tracking changes
@@ -3656,6 +3665,7 @@ function QuoteBuilder() {
       const sectionIds = result.section_ids && typeof result.section_ids === 'object' && !Array.isArray(result.section_ids)
         ? result.section_ids
         : null;
+      setSentStatus(quoteDisplayStatus('sent', sections));
       // The saved level is now the baseline: a changed or reviewed level cleared its switch-on tag.
       const saved = (sec: LocalSection): LocalSection => ({
         ...sec,
@@ -4007,6 +4017,7 @@ function QuoteBuilder() {
           .map((i) => ({
             product_name: i.product?.product_name || '',
             category: i.product?.category || '',
+            manufacturer: i.product?.manufacturer?.trim() || undefined,
             notes: i.notes || undefined,
             suggested_rate: i.product?.suggested_rate || undefined,
             calc_mode: i.calc_mode,
@@ -4568,6 +4579,7 @@ function QuoteBuilder() {
 
   const AVAILABLE_PDF_COLUMNS = [
     { key: 'product', label: 'Product' },
+    { key: 'manufacturer', label: 'Manufacturer' },
     { key: 'category', label: 'Category' },
     { key: 'notes', label: 'Notes' },
     { key: 'sug_rate', label: 'Suggested rate' },
@@ -5156,7 +5168,7 @@ function QuoteBuilder() {
         // (e.g. another draw landed from a second tab) — surface it as-is.
         toast('error', errMsg);
       } else if (hasRpcCode(error, RpcErrorCodes.BOOKING_CLOSED)) {
-        toast('error', 'This booking is closed. You can draw only from a booked or revised quote.');
+        toast('error', 'This booking is closed. You can draw only from a sent or revised quote.');
       } else if (hasRpcCode(error, RpcErrorCodes.EMPTY_DRAW)) {
         toast('warning', 'Enter a quantity for at least one product');
       } else if (hasRpcCode(error, RpcErrorCodes.BOOKING_QUANTITY_INVALID)) {
@@ -5442,7 +5454,7 @@ function QuoteBuilder() {
       if (hasRpcCode(error, RpcErrorCodes.BOOKING_PARTIALLY_DRAWN)) {
         toast('warning', 'This booking has already been partly drawn. Use "Choose amounts" under Draw from booking for what is left instead of drawing the whole booking.');
       } else if (hasRpcCode(error, RpcErrorCodes.BOOKING_CLOSED)) {
-        toast('error', 'This booking is closed. You can draw only from a booked or revised quote.');
+        toast('error', 'This booking is closed. You can draw only from a sent or revised quote.');
       } else if (hasRpcCode(error, RpcErrorCodes.QUOTE_RESEND_REQUIRED)) {
         toast('error', resendRequiredMessage(error));
       } else if (hasRpcCode(error, RpcErrorCodes.COST_BASIS_REQUIRED)) {
@@ -5515,6 +5527,7 @@ function QuoteBuilder() {
 
   const fmt = formatUSD; // quote math is dollar-denominated (not cents)
 
+  const marginColor = (percent: number, normal: string) => percent < 0 ? 'text-red-700' : normal;
   const pct = (n: number) => `${n.toFixed(1)}%`; // net_margin is already stored as percentage
 
   // Save draft's disabled state, shared by the page's Save buttons, the preview's Save quote and Ctrl+S.
@@ -5550,7 +5563,7 @@ function QuoteBuilder() {
     && (!profile?.id || loadedQuoteOwner?.quoteId !== id || loadedQuoteOwner?.createdBy !== profile.id);
   const planningLocked = editLocked || otherRepsQuote;
 
-  const programQuoteId = id ?? draftInstanceId;
+  const programQuoteId = id ?? editorInstanceId;
   const programQuoteContext = `${location.key}|${programQuoteId}|${quoteId ?? ''}|${quoteLoadCount}`;
   const canImportProgram = canEdit && !readOnly && !otherRepsQuote && !loading
     && (isEditing ? quoteId === id && installedQuoteId === id : !quoteNumberLoading);
@@ -5719,9 +5732,40 @@ function QuoteBuilder() {
     return true;
   };
 
+  // Keep the picker mounted through the new draft's first save and reload.
+  const productPicker = (
+    <ProductPickerModal
+      key={editorInstanceId}
+      open={!loading && productSearchOpen !== null}
+      onClose={closeProductPicker}
+      products={products}
+      onPick={pickQuoteProduct}
+      keepOpen={keepProductPickerOpen}
+      onKeepOpenChange={setKeepProductPickerOpen}
+      showTier2={!customerView && tier !== 2}
+      trailing={(p) => {
+        // P2-5: catalog $/acre at this tier, computed correctly from the
+        // product's own rate + units (NOT the broken tierN_price_per_acre
+        // columns) — matches what the line will show once added.
+        const perAcre = catalogPricePerAcre(p, tier, unitConversions);
+        const priceLabel = tier === 2 ? (p.tier2_price == null ? 'Tier 2 · T1 fallback' : 'Tier 2 price') : `T${tier} price`;
+        return (
+          <>
+            <p className="font-mono text-sm text-nav-dark">{fmt(getTierPrice(p, tier))}</p>
+            <p className="text-xs text-secondary">{customerView ? 'Catalog price' : priceLabel}</p>
+            {perAcre != null && (
+              <p className="text-xs font-mono text-crx-green" title="Approx. $/acre at this product's standard rate">{fmt(perAcre)}/ac</p>
+            )}
+          </>
+        );
+      }}
+    />
+  );
+
   if (loading) {
     return (
       <div className="animate-pulse space-y-4">
+        {productPicker}
         <div className="h-10 bg-gray-200 rounded w-48" />
         <div className="h-64 bg-gray-200 rounded" />
         <div className="h-64 bg-gray-200 rounded" />
@@ -5753,13 +5797,13 @@ function QuoteBuilder() {
       id: 'convert', label: 'Whole booking', icon: <ShoppingCart className="w-4 h-4" />,
       onAction: () => setConfirmConvertOpen(true),
       disabled: !canConvert || converting,
-      disabledReason: canConvert ? undefined : 'Drawing the whole booking is available once the quote is booked (sent) or revised.',
+      disabledReason: canConvert ? undefined : 'Drawing the whole booking is available once the quote is sent or revised.',
     },
     {
       id: 'draw', label: 'Choose amounts…', icon: <PackageOpen className="w-4 h-4" />,
       onAction: () => { openDrawDownModal(); },
       disabled: !canDraw || drawLoading,
-      disabledReason: canDraw ? undefined : 'Draw from booking is available once the quote is booked (sent) or revised.',
+      disabledReason: canDraw ? undefined : 'Draw from booking is available once the quote is sent or revised.',
     },
   ];
   const moreItems: ActionMenuItem[] = [
@@ -5854,8 +5898,11 @@ function QuoteBuilder() {
     : primary === 'createOrder' && showCreateOrder
       ? createOrderMenu('primary')
       : null;
+  const sentLabel = customerView ? 'sent' : sentStatus;
+  const displayStatus = currentStatus === 'sent' ? sentLabel : currentStatus;
+  const balanceLabel = sentLabel === 'booked' ? 'Booked' : 'Quoted';
   const statusBadge = isEditing && (
-    <Badge normalCase dot variant={quoteBadgeVariant(currentStatus)}>{quoteStatusLabel(currentStatus)}</Badge>
+    <Badge normalCase dot variant={quoteBadgeVariant(displayStatus)}>{quoteStatusLabel(displayStatus)}</Badge>
   );
   const plannedChip = isPlanned && <Badge normalCase variant="warning">Planned</Badge>;
   const unsavedNote = isDirty && (
@@ -5916,18 +5963,18 @@ function QuoteBuilder() {
   if (!hideCost) {
     summaryFigures.push(
       { label: 'Total cost', value: fmt(totals.totalCost) },
-      { label: 'Profit · margin', value: <>{fmt(totals.totalProfit)} <span className="text-[15px] font-medium text-secondary">· {totals.totalMarginPct.toFixed(1)}%</span></> },
+      { label: 'Profit · margin', value: <>{fmt(totals.totalProfit)} <span className={`text-[15px] font-medium ${marginColor(totals.totalMarginPct, 'text-secondary')}`}>· {totals.totalMarginPct.toFixed(1)}%</span></> },
     );
   }
   if (settlement) {
     summaryFigures.push(
-      { label: 'Booked', value: formatCents(settlement.booked_cents ?? 0) },
+      { label: balanceLabel, value: formatCents(settlement.booked_cents ?? 0) },
       { label: 'Drawn', value: formatCents(settlement.drawn_cents ?? 0) },
       { label: 'Left to draw', value: formatCents(settlement.remaining_cents ?? 0) },
     );
   }
   const drawnBar = settlement && (
-    <div role="progressbar" aria-label="Drawn of booked" aria-valuemin={0} aria-valuemax={100} aria-valuenow={drawnPct} className="h-1.5 rounded-full bg-cream-dark">
+    <div role="progressbar" aria-label={`Drawn of ${balanceLabel.toLowerCase()}`} aria-valuemin={0} aria-valuemax={100} aria-valuenow={drawnPct} className="h-1.5 rounded-full bg-cream-dark">
       <div className="h-1.5 rounded-full bg-crx-green" style={{ width: `${drawnPct}%` }} />
     </div>
   );
@@ -5969,6 +6016,7 @@ function QuoteBuilder() {
     // Scroll margins keep a focused control clear of the sticky bars: TopBar + quote header above
     // (about 112 px on a phone, up to about 210 px on desktop), MobileBottomNav + bottom bar below (about 115 px).
     <div className="space-y-4 [&_:is(a,button,input,select,textarea,[role=spinbutton],[tabindex])]:scroll-mt-32 md:[&_:is(a,button,input,select,textarea,[role=spinbutton],[tabindex])]:scroll-mt-56 max-md:[&_:is(a,button,input,select,textarea,[role=spinbutton],[tabindex])]:scroll-mb-32">
+      {productPicker}
       {isPhone ? (
         <>
           {/* top-14 = TopBar phone height (h-14); -mx-4 -mt-4 undo AppLayout main padding (p-4). */}
@@ -6060,13 +6108,13 @@ function QuoteBuilder() {
 
       {isEditing && !canEdit && !draftEditLocked && currentStatus !== 'sent' && (
         <Notice tone="warn" icon={<Lock className="h-4.5 w-4.5" aria-hidden="true" />}>
-          <span>This quote is in <strong>{quoteStatusLabel(currentStatus)}</strong> status and cannot be edited.</span>
+          <span>This quote is in <strong>{quoteStatusLabel(displayStatus)}</strong> status and cannot be edited.</span>
         </Notice>
       )}
 
       {isEditing && currentStatus === 'sent' && !canEdit && (
         <Notice tone="info" icon={<Lock className="h-4.5 w-4.5" aria-hidden="true" />}>
-          <span>This quote is booked (sent to the customer). Click <strong>Revise quote</strong> to make changes, then re-send.</span>
+          <span>This version is locked. Click <strong>Revise quote</strong> to make changes, then present it again.</span>
         </Notice>
       )}
 
@@ -6742,7 +6790,7 @@ function QuoteBuilder() {
                   : null}
                 pricePerUnit={item.price_per_unit}
               />
-              <div className="mt-0.5 font-medium text-crx-green tabular-nums whitespace-nowrap">
+              <div className={`mt-0.5 font-medium tabular-nums whitespace-nowrap ${marginColor(item.net_margin, 'text-crx-green')}`}>
                 {fmt(item.profit)} · {pct(item.net_margin)}
               </div>
             </div>
@@ -7264,7 +7312,7 @@ function QuoteBuilder() {
                 <thead>
                   <tr className="border-b border-gray-100 text-secondary">
                     <th className="px-2 py-1 text-left font-medium">Product</th>
-                    <th className="px-2 py-1 text-right font-medium">Booked</th>
+                    <th className="px-2 py-1 text-right font-medium">{balanceLabel}</th>
                     <th className="px-2 py-1 text-right font-medium">Drawn</th>
                     <th className="px-2 py-1 text-right font-medium">Remaining</th>
                   </tr>
@@ -7429,7 +7477,7 @@ function QuoteBuilder() {
               <div className="text-sm text-secondary mb-3">
                 Total: {fmt(selectedVersion.snapshot_data?.quote?.total_price || 0)}
                 {' '}&middot;{' '}
-                {!hideCost && <>Margin: {(selectedVersion.snapshot_data?.quote?.total_margin_pct || 0).toFixed(1)}%</>}
+                {!hideCost && <span className={marginColor(selectedVersion.snapshot_data?.quote?.total_margin_pct ?? 0, '')}>Margin: {(selectedVersion.snapshot_data?.quote?.total_margin_pct || 0).toFixed(1)}%</span>}
               </div>
               {selectedVersion.snapshot_data?.sections?.map((sec, si) => (
                 <div key={si} className="mb-3">
@@ -7617,23 +7665,6 @@ function QuoteBuilder() {
         onClose={closeCropProgram}
       />
 
-      <ProductPickerModal
-        open={productSearchOpen !== null}
-        onClose={closeProductPicker}
-        products={products}
-        onPick={pickQuoteProduct}
-        keepOpen={keepProductPickerOpen}
-        onKeepOpenChange={setKeepProductPickerOpen}
-        resetKey={productSearchOpen?.itemKey}
-        trailing={(p) => {
-          // P2-5: catalog $/acre at this tier, computed correctly from the
-          // product's own rate + units (NOT the broken tierN_price_per_acre
-          // columns) — matches what the line will show once added.
-          const perAcre = catalogPricePerAcre(p, tier, unitConversions);
-          return <><p className="font-mono text-sm text-nav-dark">{fmt(getTierPrice(p, tier))}</p><p className="text-xs text-gray-400">T{tier} price</p>{perAcre != null && <p className="text-xs font-mono text-crx-green" title={`Approx. $/acre at tier ${tier}, applied at this product's standard rate`}>{fmt(perAcre)}/ac</p>}</>;
-        }}
-      />
-
       <Modal
         open={confirmConvertOpen}
         onClose={() => { if (!converting) setConfirmConvertOpen(false); }}
@@ -7692,6 +7723,7 @@ function QuoteBuilder() {
             <div className="flex flex-col gap-5 p-4 md:overflow-y-auto md:border-l md:border-gray-200 md:px-6 md:py-5">
               <Dropdown
                 label="PDF layout"
+                disabled={emailingGrower}
                 value={selectedTemplateId}
                 placeholder="Default layout"
                 onChange={(v) => { pdfLayoutPickedRef.current = true; setSelectedTemplateId(v); setCustomColumns(null); }}
@@ -7706,11 +7738,14 @@ function QuoteBuilder() {
                     return (
                       <button
                         key={col.key}
+                        disabled={emailingGrower}
                         type="button"
                         aria-pressed={isActive}
                         onClick={() => {
                           const cols = [...activePdfColumns];
                           if (isActive) cols.splice(cols.indexOf(col.key), 1);
+                          else if (col.key === 'manufacturer') cols.splice(cols.indexOf('product') + 1, 0, col.key);
+                          else if (col.key === 'product') cols.splice(Math.max(0, cols.indexOf('manufacturer')), 0, col.key);
                           else cols.push(col.key);
                           setCustomColumns(cols);
                         }}
@@ -8023,9 +8058,10 @@ function QuoteBuilder() {
             message={removeSectionMessage({
               name: target.section_name,
               lineCount: passLineCount(target.items),
-              booked: !!target.id && (currentStatus === 'sent' || currentStatus === 'revised'),
+              sent: !!target.id && (currentStatus === 'sent' || currentStatus === 'revised'),
+              booked: !customerView && target.confidence_loaded === 'firm',
               // Held now: the same per-product match the section's "Held for this booking" line uses.
-              held: target.confidence_loaded === 'firm'
+              held: !customerView && target.confidence_loaded === 'firm'
                 && target.items.some((item) => !!item.product_id && activePlannedHolds.some((hold) => hold.product_id === item.product_id)),
             })}
             confirmLabel="Remove section"
@@ -8184,7 +8220,7 @@ function QuoteBuilder() {
         }>
           <div className="space-y-4">
             <p className="text-sm text-secondary">
-              Reopens quote {quoteNumber} back to <strong>Booked</strong> so it can be edited,
+              Reopens quote {quoteNumber} back to <strong>{quoteStatusLabel(sentLabel)}</strong> so it can be edited,
               re-sent, or drawn from again.{' '}
               {currentStatus === 'accepted'
                 ? 'Blocked if an order has already been created from this quote.'

@@ -177,7 +177,7 @@ function FirstCycleTracker() {
   }, []);
 
   const steps = [
-    { label: 'Quote booked', icon: <FileText className="w-6 h-6" />, path: '/quotes', hint: 'Build a quote and send it to a customer. A sent quote shows as Booked.' },
+    { label: 'Quote sent', icon: <FileText className="w-6 h-6" />, path: '/quotes', hint: 'Build a quote and send it to a customer. Only quotes with a Firm section show as Booked.' },
     { label: 'Order created', icon: <ShoppingCart className="w-6 h-6" />, path: '/orders', hint: 'Draw an order from a booked quote with Draw from booking.' },
     { label: 'Delivery completed', icon: <Truck className="w-6 h-6" />, path: '/deliveries', hint: 'Schedule a delivery, then Start and Complete it.' },
     { label: 'Invoice posted', icon: <Receipt className="w-6 h-6" />, path: '/invoices', hint: 'Post the draft invoice so it counts toward what customers owe.' },
@@ -404,7 +404,7 @@ export default function GettingStarted() {
             <p>Each section has a booking level. <strong>Firm</strong> holds stock for the grower once the quote is sent (nothing is held while it is a draft). <strong>Maybe</strong> counts in the Maybe planning total on Purchasing but never holds or buys. <strong>Just quoting</strong> is price only. The <strong>&quot;Planned program&quot;</strong> switch is only needed to schedule spray jobs from the booking; it does not hold stock.</p>
           </GuideStep>
           <GuideStep num={5} title="Send to customer">
-            <p>Click <strong>&quot;Send Quote&quot;</strong>. This generates a PDF, emails it to the customer (if they have an email on file), and changes the status to &quot;Booked&quot;. You can revise and resend as many times as needed.</p>
+            <p>Click <strong>&quot;Send Quote&quot;</strong>. This generates a PDF, emails it to the customer (if they have an email on file), and shows Booked for a Firm section, Maybe for tentative plans, or Presented for Just quoting. You can revise and resend as many times as needed.</p>
           </GuideStep>
           <GuideStep num={6} title="Draw from booking">
             <p>When the customer wants product, click <strong>&quot;Draw from booking&quot;</strong>. <strong>&quot;Whole booking&quot;</strong> creates an order with all the quoted items, releases any inventory holds, and books the prebooked quantities; the quote status changes to &quot;Accepted&quot;. <strong>&quot;Choose amounts&quot;</strong> sends only part, and the rest stays on the booking for later draws.</p>

@@ -35,3 +35,4 @@
 - Round 26 (19 Dec): the server key can no longer write the six money tables (payment receipts and allocations, prepay credits and applications, write-offs); it still reads them.
 - Round 27 (19 Dec): the server key can no longer write filed application records or their field acres; it still reads them.
 - Round 28 (19 Dec): Complete holds the job's fields while it works, so an acreage correction can't change the acres it files, draws stock for and bills.
+- Round 29 (19 Dec): changing a field's acres marks its open jobs as changed, so a completion prepared before the change is refused or sent to Office review instead of filing and billing the new acres.

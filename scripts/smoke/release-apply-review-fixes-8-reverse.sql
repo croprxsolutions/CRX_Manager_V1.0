@@ -42,7 +42,7 @@ BEGIN
         ('public._delivery_action_authorized_now(uuid)', 'ba723dfcfa8331f208863d603724a2fd'),
         ('public._edit_prepay_credit_replay_impl_20261015(uuid,bigint,text,text,text,uuid,text)', '81181a0756c347952416b5cbbc7e826b'),
         ('public.process_offline_action(uuid,text)', '6d6646250fbae1dfe21d519ca289076a'),
-        ('public._complete_job_replay_impl_20261015(uuid,jsonb,uuid,text)', 'd678b01192e22be7cf716b180f4069b6'),
+        ('public._complete_job_replay_impl_20261015(uuid,jsonb,uuid,text)', 'b96f46e3e15ab6a5955667d1b68f905e'),
         ('public.complete_job(uuid,jsonb,uuid,text)', '3dee6dec122e07ff0b789abf6f02ac85'),
         ('public.stage_offline_action(uuid,text,uuid,integer,timestamp with time zone,jsonb,text,timestamp with time zone)', '9a4b479ec6dc5833e4adf4bae12357e5'),
         ('public._cmp_choice(text,jsonb,text)', 'd791e395870b5a6075a8b18dbfdc23cb'),
@@ -2703,6 +2703,8 @@ CREATE POLICY job_applied_info_update ON public.job_applied_info AS PERMISSIVE F
 DROP FUNCTION public._job_applied_info_rep_may_write(uuid);
 DROP FUNCTION public._job_applied_info_job_open(uuid);
 DROP TRIGGER zz_job_applied_info_advances_job ON public.job_applied_info;
+DROP TRIGGER zz_field_acres_advance_jobs ON public.fields;
+DROP FUNCTION public._field_acres_advance_jobs();
 DROP FUNCTION public._job_applied_info_advances_job();
 GRANT ALL ON TABLE public.offline_action_receipts TO service_role;
 GRANT INSERT, UPDATE, DELETE, TRUNCATE ON TABLE public.job_applied_info TO service_role;
@@ -2764,6 +2766,7 @@ BEGIN
      OR to_regprocedure('public._delivery_action_authorized_now(uuid)') IS NOT NULL
      OR to_regprocedure('public._job_applied_info_rep_may_write(uuid)') IS NOT NULL
      OR to_regprocedure('public._job_applied_info_advances_job()') IS NOT NULL
+     OR to_regprocedure('public._field_acres_advance_jobs()') IS NOT NULL
      OR to_regprocedure('public._job_applied_info_job_open(uuid)') IS NOT NULL
      OR (SELECT count(*) FROM pg_policy p
           WHERE p.polrelid = 'public.job_applied_info'::regclass

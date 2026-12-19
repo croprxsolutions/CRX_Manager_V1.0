@@ -25,6 +25,7 @@ BEGIN
      OR to_regprocedure('public._delivery_action_authorized_now(uuid)') IS NOT NULL
      OR to_regprocedure('public._job_applied_info_rep_may_write(uuid)') IS NOT NULL
      OR to_regprocedure('public._job_applied_info_advances_job()') IS NOT NULL
+     OR to_regprocedure('public._field_acres_advance_jobs()') IS NOT NULL
      OR to_regprocedure('public._job_applied_info_job_open(uuid)') IS NOT NULL
      OR EXISTS (SELECT 1 FROM pg_constraint WHERE conname IN ('quote_items_acres_finite_nonneg_chk',
                   'job_fields_acres_to_treat_finite_nonneg_chk', 'jobs_total_acres_finite_nonneg_chk',
@@ -870,6 +871,12 @@ BEGIN
     IF v_existing IS NOT NULL THEN RETURN v_existing; END IF;
   END IF;
 
+  -- Round 28/29 (fixes_8 review H1): hold this job's fields until commit, taken before the job row so Complete and a
+  -- field acreage change (which locks the field, then bumps its open jobs' version) lock in the same order. A
+  -- correction then waits instead of changing the size the cap, the filed acres, the stock draw and the bill read below.
+  PERFORM 1 FROM fields f WHERE f.id IN (SELECT jf.field_id FROM job_fields jf WHERE jf.job_id = p_job_id)
+    ORDER BY f.id FOR SHARE OF f;
+
   SELECT j.*, c.farm_name AS customer_name
     INTO v_job
     FROM jobs j
@@ -971,12 +978,6 @@ BEGIN
     RAISE EXCEPTION 'Review the started job and confirm acres sprayed for every field before completing. Use a form that supports per-field acres.' USING ERRCODE = '22023';
   END IF;
 
-  -- Round 28 (fixes_8 review H1): hold this job's fields until commit, so an acreage correction
-  -- (set_field_boundary takes them FOR UPDATE) waits instead of changing the size the cap, the filed acres,
-  -- the stock draw and the bill read below.
-  PERFORM 1 FROM fields f WHERE f.id IN (SELECT jf.field_id FROM job_fields jf WHERE jf.job_id = p_job_id)
-    ORDER BY f.id FOR SHARE OF f;
-
   -- KI-185: the acres sprayed on each job field, by its master field (a field is on a job once:
   -- job_fields_job_id_field_id_key). A job field not listed keeps today's fallback (planned acres): the phone sends [] for a whole-job card and only
   -- the fields its card shows. A bad entry refuses
@@ -1008,8 +1009,9 @@ BEGIN
                                     COALESCE((SELECT max(jf.acres_to_treat) FROM job_fields jf WHERE jf.job_id = p_job_id AND jf.field_id = f.id), 0))
         INTO v_field_name, v_field_size FROM fields f WHERE f.id = v_match;
       IF v_field_size > 0 AND v_acres_txt::numeric > v_field_size THEN
-        RAISE EXCEPTION 'FIELD_ACRES_TOO_LARGE: % acres sprayed is more than field % has (% acres). Check the number. Nothing was completed.',
-          v_acres_txt::numeric, v_field_name, v_field_size USING ERRCODE = '22023';
+        -- Round 29 (batch review H2): the refusal names no field and no size, which Billing Office cannot read.
+        RAISE EXCEPTION 'FIELD_ACRES_TOO_LARGE: % acres sprayed is more than the field has. Check the number. Nothing was completed.',
+          v_acres_txt::numeric USING ERRCODE = '22023';
       END IF;
       v_given := v_given || jsonb_build_object(v_match::text, v_acres_txt::numeric);
     END LOOP;
@@ -3322,6 +3324,27 @@ $function$;
 REVOKE ALL ON FUNCTION public._job_applied_info_advances_job() FROM PUBLIC, anon, authenticated, service_role;
 CREATE TRIGGER zz_job_applied_info_advances_job AFTER INSERT OR UPDATE ON public.job_applied_info
   FOR EACH ROW EXECUTE FUNCTION public._job_applied_info_advances_job();
+-- Round 29 (fixes_8 review H1, offline): a field's acreage change advances the version of every open job on that
+-- field, so a completion loaded or staged before it fails the version check (online refusal, offline Office review)
+-- instead of filing and billing the new acres.
+CREATE FUNCTION public._field_acres_advance_jobs()
+ RETURNS trigger
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path = public, pg_temp
+AS $function$
+BEGIN
+  UPDATE public.jobs j SET updated_at = j.updated_at
+   WHERE j.deleted_at IS NULL AND j.status IN ('scheduled', 'in_progress')
+     AND j.id IN (SELECT jf.job_id FROM public.job_fields jf WHERE jf.field_id = NEW.id);
+  RETURN NULL;
+END;
+$function$;
+REVOKE ALL ON FUNCTION public._field_acres_advance_jobs() FROM PUBLIC, anon, authenticated, service_role;
+CREATE TRIGGER zz_field_acres_advance_jobs AFTER UPDATE OF total_acres, override_acres, measured_acres ON public.fields
+  FOR EACH ROW WHEN (OLD.total_acres IS DISTINCT FROM NEW.total_acres OR OLD.override_acres IS DISTINCT FROM NEW.override_acres
+                     OR OLD.measured_acres IS DISTINCT FROM NEW.measured_acres)
+  EXECUTE FUNCTION public._field_acres_advance_jobs();
 REVOKE ALL ON TABLE public.offline_action_receipts FROM service_role, anon, authenticated;
 REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON TABLE public.job_applied_info FROM service_role, anon;
 -- Round 26 (release review round 14 H2) and 27 (fixes_8 review H1, filed acreage that invoices bill from): money
@@ -3353,7 +3376,7 @@ BEGIN
       ('public._delivery_action_authorized_now(uuid)', 'ba723dfcfa8331f208863d603724a2fd', true, '{postgres=X/postgres}'),
       ('public._edit_prepay_credit_replay_impl_20261015(uuid,bigint,text,text,text,uuid,text)', '81181a0756c347952416b5cbbc7e826b', true, '{postgres=X/postgres}'),
       ('public.process_offline_action(uuid,text)', '6d6646250fbae1dfe21d519ca289076a', true, '{postgres=X/postgres,authenticated=X/postgres,service_role=X/postgres}'),
-      ('public._complete_job_replay_impl_20261015(uuid,jsonb,uuid,text)', 'd678b01192e22be7cf716b180f4069b6', true, '{postgres=X/postgres}'),
+      ('public._complete_job_replay_impl_20261015(uuid,jsonb,uuid,text)', 'b96f46e3e15ab6a5955667d1b68f905e', true, '{postgres=X/postgres}'),
       ('public.complete_job(uuid,jsonb,uuid,text)', '3dee6dec122e07ff0b789abf6f02ac85', true, '{postgres=X/postgres,authenticated=X/postgres,service_role=X/postgres}'),
       ('public.stage_offline_action(uuid,text,uuid,integer,timestamp with time zone,jsonb,text,timestamp with time zone)', '9a4b479ec6dc5833e4adf4bae12357e5', true, '{postgres=X/postgres,authenticated=X/postgres,service_role=X/postgres}'),
       ('public._cmp_choice(text,jsonb,text)', 'd791e395870b5a6075a8b18dbfdc23cb', false, '{postgres=X/postgres}'),
@@ -3461,6 +3484,11 @@ BEGIN
         AND t.tgfoid = 'public._job_applied_info_advances_job()'::regprocedure AND t.tgenabled = 'O'
         AND pg_get_triggerdef(t.oid) = 'CREATE TRIGGER zz_job_applied_info_advances_job AFTER INSERT OR UPDATE ON public.job_applied_info FOR EACH ROW EXECUTE FUNCTION _job_applied_info_advances_job()') <> 1 THEN
     RAISE EXCEPTION 'RELEASE_APPLY_REVIEW_8_POSTFLIGHT: the job_applied_info version trigger is wrong or missing';
+  END IF;
+  IF (SELECT count(*) FROM pg_trigger t WHERE t.tgrelid = 'public.fields'::regclass AND NOT t.tgisinternal
+        AND t.tgfoid = 'public._field_acres_advance_jobs()'::regprocedure AND t.tgenabled = 'O') <> 1
+     OR has_function_privilege('authenticated', 'public._field_acres_advance_jobs()', 'EXECUTE') THEN
+    RAISE EXCEPTION 'RELEASE_APPLY_REVIEW_8_POSTFLIGHT: the field acreage version trigger is wrong or missing';
   END IF;
   IF EXISTS (SELECT 1 FROM pg_class c, aclexplode(c.relacl) a
               WHERE c.oid = 'public.offline_action_receipts'::regclass AND a.grantee <> c.relowner

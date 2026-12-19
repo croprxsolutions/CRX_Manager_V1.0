@@ -13,6 +13,7 @@ import {
 import Card, { CardHeader } from '../components/ui/Card';
 import Button from '../components/ui/Button';
 import Input from '../components/ui/Input';
+import NumberBox from '../components/quotes/NumberBox';
 import Modal from '../components/ui/Modal';
 import { useToast } from '../components/ui/Toast';
 import { useAuth } from '../contexts/AuthContext';
@@ -1361,13 +1362,14 @@ export default function NewOrder() {
                       <label className="block text-xs font-medium text-secondary mb-1">
                         Quantity *
                       </label>
-                      <Input
-                        type="number"
+                      {/* Keeps what is typed: 0.05 stayed 5 when "0.0" showed as empty (Mason's QA, 2026-12-16). */}
+                      <NumberBox
+                        key={item.product_id ?? ''}
                         step="0.01"
+                        aria-label="Quantity"
                         value={item.quantity || ''}
-                        onChange={(e) =>
-                          updateItem(item._key, 'quantity', parseFloat(e.target.value) || 0)
-                        }
+                        onText={(text) => updateItem(item._key, 'quantity', parseFloat(text) || 0)}
+                        className="w-full px-3 py-2.5 text-sm text-nav-dark bg-white border border-gray-300 rounded-lg placeholder:text-gray-500 focus:outline-none focus:ring-2 focus:ring-crx-green/20 focus:border-crx-green disabled:opacity-50 disabled:bg-gray-50 transition-colors duration-150"
                       />
                     </div>
                   </div>
@@ -1382,14 +1384,14 @@ export default function NewOrder() {
                         Price per Unit
                       </label>
                       <div className="flex items-center gap-1">
-                        <input
-                          type="number"
+                        <NumberBox
+                          key={item.product_id ?? ''}
                           step="any"
                           min={0}
                           disabled={priceLater}
                           value={item.price_per_unit || ''}
-                          onChange={(e) => {
-                            const val = e.target.value ? parseFloat(e.target.value) : 0;
+                          onText={(text) => {
+                            const val = text ? parseFloat(text) : 0;
                             const prod = products.find((p) => p.id === item.product_id);
                             const tierPrice = prod ? getTierPrice(prod, customerTier) : 0;
                             const isOverride = Math.abs(val - tierPrice) > 0.001;

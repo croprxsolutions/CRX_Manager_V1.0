@@ -1,4 +1,4 @@
--- Roll back 20270428210200_office_supplier_po_actions.
+-- Roll back 20270429150000_office_supplier_po_actions.
 -- Revert the Office PO screen first. Run this file in one transaction and stop on any drift.
 -- This does not delete Office-created PO or activity records.
 SET LOCAL lock_timeout = '5s';
@@ -164,7 +164,7 @@ DECLARE v_xid text; v_count integer;
 BEGIN
   SELECT xid INTO v_xid FROM pg_temp.office_po_reverse_xact;
   IF v_xid IS DISTINCT FROM pg_current_xact_id()::text THEN RAISE EXCEPTION 'OFFICE_PO_REVERSE: run this file in one transaction'; END IF;
-  IF NOT EXISTS (SELECT 1 FROM supabase_migrations.schema_migrations WHERE name='20270428210200_office_supplier_po_actions') THEN
+  IF NOT EXISTS (SELECT 1 FROM supabase_migrations.schema_migrations WHERE name='20270429150000_office_supplier_po_actions') THEN
     RAISE EXCEPTION 'OFFICE_PO_REVERSE: forward migration is not recorded';
   END IF;
   -- ALTER POLICY needs an ACCESS EXCLUSIVE table lock. Take it before checking policies so

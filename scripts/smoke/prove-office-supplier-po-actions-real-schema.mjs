@@ -21,7 +21,7 @@ const OFFICE = id('f3608');
 const ENTITY = id('f3609');
 const VENDOR = id('f3610');
 const PRODUCT = id('f3611');
-const MIGRATION = path.join(ROOT, 'supabase/migrations/20270428210200_office_supplier_po_actions.sql');
+const MIGRATION = path.join(ROOT, 'supabase/migrations/20270429150000_office_supplier_po_actions.sql');
 const REVERSE = path.join(ROOT, 'scripts/smoke/office-supplier-po-actions-reverse.sql');
 let keep = process.env.CRX_PROVER_KEEP_CONTAINER === '1';
 
@@ -179,7 +179,7 @@ function canonicalReverseSha256() {
 }
 
 try {
-  buildContainer({ stopBefore: '20270428210200_office_supplier_po_actions.sql' });
+  buildContainer({ stopBefore: '20270429150000_office_supplier_po_actions.sql' });
   applyCandidate();
   assert.equal(scalar(functionContractSql(['public.caller_page_allowed(p_page text)'])),
     'public.caller_page_allowed(p_page text)|d569eee40ca56b61a98d58ba4a1a681d',
@@ -239,12 +239,12 @@ try {
   }
   const migrationSql = readFileSync(MIGRATION, 'utf8').replace(/\r\n/g, '\n');
   const migrationHash = createHash('sha256').update(migrationSql, 'utf8').digest('hex');
-  const noteBeforeApply = readFileSync(path.join(ROOT, 'docs/reference/migrations.d/20270428210200_office_supplier_po_actions.md'), 'utf8');
+  const noteBeforeApply = readFileSync(path.join(ROOT, 'docs/reference/migrations.d/20270429150000_office_supplier_po_actions.md'), 'utf8');
   const sqlPin = /canonical LF SQL sha256: `([a-f0-9]{64})`/.exec(noteBeforeApply);
   assert.ok(sqlPin, 'migration note records canonical LF SQL digest');
   assert.equal(migrationHash, sqlPin[1], 'migration note SQL digest matches exact LF migration bytes');
   assert.equal(scalar(`SELECT encode(digest(convert_to(statements[1], 'UTF8'), 'sha256'), 'hex')
-    FROM supabase_migrations.schema_migrations WHERE name='20270428210200_office_supplier_po_actions';`),
+    FROM supabase_migrations.schema_migrations WHERE name='20270429150000_office_supplier_po_actions';`),
     migrationHash, 'stored migration-ledger SQL digest matches exact candidate migration bytes');
   assert.equal(scalar(`SELECT (NOT proleakproof)::text FROM pg_proc WHERE oid='public.caller_page_allowed(text)'::regprocedure;`),
     'true', 'the helper is not leakproof');
@@ -572,7 +572,7 @@ try {
   assert.match(restoreOffice, /^ok\|/i, `admin restores active Office for reverse proof: ${restoreOffice}`);
   const rollbackPo = saveDraft('OFFICE-3608-ROLLBACK');
   proveReverse(rollbackPo);
-  const migrationsNote = readFileSync(path.join(ROOT, 'docs/reference/migrations.d/20270428210200_office_supplier_po_actions.md'), 'utf8');
+  const migrationsNote = readFileSync(path.join(ROOT, 'docs/reference/migrations.d/20270429150000_office_supplier_po_actions.md'), 'utf8');
   const rollbackPin = /Rollback sha256 \(stamp normalized\): `([a-f0-9]{64})`/.exec(migrationsNote);
   assert.ok(rollbackPin, 'migration note records the canonical stamp-normalized rollback hash');
   assert.equal(canonicalReverseSha256(), rollbackPin[1],

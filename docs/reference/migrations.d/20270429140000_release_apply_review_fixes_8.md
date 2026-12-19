@@ -465,3 +465,5 @@ v0.5.0 apply review 23 (H3), 18 Dec: a product rate is blank or a real number on
 product line (the scheduler copies the first into the second, Complete files the second on the legal record).
 Existing rows are not rescanned; Complete refuses to file one that is not.
 ```
+
+- Live read-only check, 19 Dec 2026 ~05:55 Dubai (production `rhyzpcqhnizqbxphqdkr`, SELECT only, Taha's OK): `job_applied_info` rows with negative or non-finite gallons or non-finite times = **0**; `offline_action_receipts` rows = **0** (none received); `job_chemicals` rows with non-finite quantity, rate_per_acre or diluent_rate = **0**; no v0.5.0 migration name is in `supabase_migrations.schema_migrations`, and the latest applied name is `20270427160400_quote_first_send_check`, the release's immediate predecessor.

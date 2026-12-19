@@ -701,7 +701,8 @@ CREATE OR REPLACE FUNCTION public._activity_row_hidden_from_caller(p_event_type 
 AS $function$
   -- v0.5.0 apply review 7, Rule A (Mason, 16 Dec): receipt and payment activity is for admins and Office only.
   -- v0.5.0 apply review 8 (H3): the billing test is _activity_is_billing, shared with the activity_insert policy.
-  -- Supplier PO activity is hidden from Office staff whose Purchase Orders Page Access is off.
+  -- Supplier PO activity is hidden from Office staff whose Purchase Orders Page Access is off, and from
+  -- Office outside Read Committed (as the PO read policies), so an older snapshot cannot outlive a revocation.
   SELECT public._activity_is_billing(p_event_type, p_related_entity_type)
      AND NOT EXISTS (
        SELECT 1 FROM public.profiles p
@@ -715,7 +716,8 @@ AS $function$
     AND EXISTS (
       SELECT 1 FROM public.profiles p
        WHERE p.id = (SELECT auth.uid()) AND p.role = 'office'
-         AND NOT (SELECT public.caller_page_allowed('purchase-orders')));
+         AND (current_setting('transaction_isolation') <> 'read committed'
+              OR NOT (SELECT public.caller_page_allowed('purchase-orders'))));
 $function$;
 REVOKE ALL ON FUNCTION public._activity_row_hidden_from_caller(text, text) FROM PUBLIC, anon;
 GRANT EXECUTE ON FUNCTION public._activity_row_hidden_from_caller(text, text) TO authenticated, service_role;
@@ -723,7 +725,7 @@ GRANT EXECUTE ON FUNCTION public._activity_row_hidden_from_caller(text, text) TO
 DO $activity_postflight$
 BEGIN
   IF md5(replace((SELECT prosrc FROM pg_proc WHERE oid = to_regprocedure('public._activity_row_hidden_from_caller(text,text)')), chr(13), ''))
-       IS DISTINCT FROM 'b2bc1c8d65ef22d6c3e43241077625ff'
+       IS DISTINCT FROM '77d97963e9102366fa61561af1bc6157'
      OR (SELECT (NOT prosecdef AND proowner = 'postgres'::regrole AND provolatile = 's'
                  AND proconfig = ARRAY['search_path=public, pg_temp']::text[])
          FROM pg_proc WHERE oid = to_regprocedure('public._activity_row_hidden_from_caller(text,text)')) IS DISTINCT FROM true

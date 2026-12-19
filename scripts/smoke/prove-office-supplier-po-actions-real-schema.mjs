@@ -357,6 +357,9 @@ try {
   setOfficeDeniedPages([], 'office-3608-restore-po-page');
   assert.equal(attempt(OFFICE, asUser(`SELECT count(*) INTO n FROM public.purchase_orders WHERE id='${po}'; v := n::text;`)), 'ok|1', 'Office PO access returns when Page Access is restored');
   assert.equal(attempt(OFFICE, asUser(poActivitySql)), `ok|${poActivityTotal}`, 'Office PO activity returns when Page Access is restored');
+  const poActivityExpr = `to_jsonb((SELECT count(*) FROM public.activity_feed WHERE related_entity_type = 'purchase_order' OR event_type LIKE 'po\\_%'))`;
+  assert.equal(attemptAtRepeatableRead(OFFICE, poActivityExpr), 'ok|0', 'Office cannot read supplier PO activity from a Repeatable Read snapshot');
+  assert.equal(attemptAtRepeatableRead(ADMIN, poActivityExpr), `ok|${poActivityTotal}`, 'admin PO activity is unchanged under Repeatable Read');
   assert.equal(attempt(OFFICE, asUser(`v := public.caller_page_allowed('products')::text;`)), 'ok|true', 'adding Purchase Orders preserves the existing Products Page Access key');
   assert.equal(attempt(OFFICE, asUser(`v := public.caller_page_allowed('unknown-proof-page')::text;`)), 'ok|false', 'unknown Page Access keys still fail closed');
 

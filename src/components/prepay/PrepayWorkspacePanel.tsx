@@ -583,7 +583,7 @@ export default function PrepayWorkspacePanel() {
                         type="number"
                         step="0.01"
                         min="0"
-                        value={applyAmounts[inv.id] || ''}
+                        value={applyAmounts[inv.id] ?? ''}
                         onChange={(e) => setApplyAmounts((prev) => ({ ...prev, [inv.id]: e.target.value }))}
                         placeholder="0.00"
                         className="w-28"

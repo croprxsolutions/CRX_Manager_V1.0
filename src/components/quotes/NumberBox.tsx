@@ -5,11 +5,14 @@ import { useState, type ComponentProps } from 'react';
  * Showing the settled number after each key rewrote the text under the rep: 0.09 became $9 and 1.9999 became 29
  * (Mason's QA, 2026-12-16). Every change passes the WHOLE text; leaving the box shows the settled number. A number
  * changed from outside (Reset, a new customer) replaces the typed text at once. Give it a `key` per product, so typed
- * text never moves to another product.
+ * text never moves to another product. Return false from `onText` to refuse the key: the box goes back to what it showed.
+ * `clearOnBadInput`: half a number ("2e") passes '' to `onText` instead of keeping the last good number, for a box
+ * where silently keeping the old number is worse than a blank, invalid one (Bulk PO Import quantity).
  */
-export default function NumberBox({ value, onText, onBlur, ...rest }: Omit<ComponentProps<'input'>, 'type' | 'value' | 'onChange'> & {
+export default function NumberBox({ value, onText, onBlur, clearOnBadInput = false, ...rest }: Omit<ComponentProps<'input'>, 'type' | 'value' | 'onChange'> & {
   value: number | string;
-  onText: (text: string) => void;
+  onText: (text: string) => void | false;
+  clearOnBadInput?: boolean;
 }) {
   const [draft, setDraft] = useState<{ text: string; justTyped: boolean } | null>(null);
   const [seen, setSeen] = useState(value);
@@ -30,7 +33,8 @@ export default function NumberBox({ value, onText, onBlur, ...rest }: Omit<Compo
       onChange={(e) => {
         setDraft({ text: e.target.value, justTyped: true });
         // Half a number ("1e", "-") reads as blank: keep the last good one instead of clearing it.
-        if (!e.target.validity.badInput) onText(e.target.value);
+        const bad = e.target.validity.badInput;
+        if ((!bad || clearOnBadInput) && onText(bad ? '' : e.target.value) === false) setDraft(draft);
       }}
       onBlur={(e) => { setDraft(null); onBlur?.(e); }}
     />

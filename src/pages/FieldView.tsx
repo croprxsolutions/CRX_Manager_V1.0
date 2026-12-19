@@ -165,7 +165,20 @@ function emptyCompleteForm(): CompleteForm {
   };
 }
 
-function readAppliedAcres(card: FieldViewJobCard, fieldAcres: CompleteForm['fieldAcres']) {
+function completionNotesStatus(notes: string, completing: boolean) {
+  // An online save can fall back to offline. Count code points like the receipt, including emoji.
+  const left = 4000 - Array.from(notes).length;
+  return {
+    invalid: left < 0,
+    disabled: completing || left < 0,
+    message: left < 0
+      ? `Remove ${-left} more ${left === -1 ? 'character' : 'characters'} to fit the 4,000-character limit.`
+      : `${left} characters left`,
+  };
+}
+
+function readCompletion(card: FieldViewJobCard, fieldAcres: CompleteForm['fieldAcres'], notesInvalid: boolean) {
+  if (notesInvalid) return { error: 'Shorten the notes to 4,000 characters before completing.' };
   const fields = [];
   for (const location of card.locations) {
     // The RPC can only override acreage for locations linked to a master field.
@@ -755,6 +768,7 @@ export default function FieldView() {
     setCompleteForm(emptyCompleteForm());
   };
 
+  const notesStatus = completionNotesStatus(completeForm.notes, completing);
   const handleComplete = async () => {
     if (completionInFlight.current) return;
     const card = completeConfirmFor;
@@ -762,7 +776,7 @@ export default function FieldView() {
     setCompleteConfirmFor(null); // close confirm immediately
     // A completion for this job is already saved on this phone: a second one is never queued or sent.
     if (queuedJobIds.has(card.job_id)) return;
-    const acreage = readAppliedAcres(card, completeForm.fieldAcres);
+    const acreage = readCompletion(card, completeForm.fieldAcres, notesStatus.invalid);
     if (acreage.error) {
       toast('error', acreage.error);
       return;
@@ -862,8 +876,6 @@ export default function FieldView() {
       setCompletingCard((c) => (c === card ? null : c));
     }
   };
-
-  const canSubmitComplete = !completing;
 
   // --- Card renderer (shared by the Today-first list and the Done section) ---------
   function renderCard(card: FieldViewJobCard) {
@@ -1079,17 +1091,22 @@ export default function FieldView() {
                       <label htmlFor={`complete-notes-${card.job_id}`} className="block text-sm font-semibold text-nav-dark mb-1">Notes</label>
                       <textarea
                         id={`complete-notes-${card.job_id}`}
+                        aria-invalid={notesStatus.invalid}
+                        aria-describedby="completion-notes-length"
                         value={completeForm.notes}
                         onChange={(e) => setCompleteForm((p) => ({ ...p, notes: e.target.value }))}
                         rows={2}
                         className="w-full bg-white border border-gray-300 rounded-lg px-3 py-2 text-base text-nav-dark"
                       />
+                      <p id="completion-notes-length" className={notesStatus.invalid ? 'text-sm text-red-700' : 'text-sm text-secondary'}>
+                        {notesStatus.message}
+                      </p>
                     </div>
                     </fieldset>
                     <div className="flex gap-2">
                       <button
                         type="button"
-                        disabled={!canSubmitComplete}
+                        disabled={notesStatus.disabled}
                         onClick={() => requestComplete(openCard)}
                         className="flex-1 inline-flex h-14 items-center justify-center gap-2 bg-crx-green text-white font-heading text-xl font-bold rounded-xl hover:bg-crx-green-hover active:scale-[0.99] disabled:opacity-50"
                       >

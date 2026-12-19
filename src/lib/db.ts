@@ -134,6 +134,12 @@ export const RpcErrorCodes = {
   QUOTE_ALL_PRODUCTS_TURNED_OFF: 'QUOTE_ALL_PRODUCTS_TURNED_OFF',
   // 20270424000000: an open booking whose turned-off product still has anything left to roll over (Taha 2026-12-11, option 2).
   ROLLOVER_PRODUCT_TURNED_OFF: 'ROLLOVER_PRODUCT_TURNED_OFF',
+  // 20270420170000 (B7): a rolled-over booking's first send names the product or section to fix.
+  ROLLOVER_SOURCE_CHANGED: 'ROLLOVER_SOURCE_CHANGED',
+  ROLLOVER_FIRM_NEEDS_DATE: 'ROLLOVER_FIRM_NEEDS_DATE',
+  ROLLOVER_SOURCE_NOT_SENT: 'ROLLOVER_SOURCE_NOT_SENT',
+  // 20270427160400 (KI-193): a never-sent draft's first send names a line that is not ready (save it first).
+  QUOTE_FIRST_SEND_NOT_READY: 'QUOTE_FIRST_SEND_NOT_READY',
   EMPTY_DRAW: 'EMPTY_DRAW',
   // restore_quote_version, once 20260816120000 is applied. A version restore
   // mints brand-new quote_items ids, so it cannot carry the per-line billing
@@ -145,6 +151,8 @@ export const RpcErrorCodes = {
   // accepted save refuse a quote whose prices, lines or customer differ from the version last
   // sent. The detail after the token is a plain-English instruction (re-send, or rewind).
   QUOTE_RESEND_REQUIRED: 'QUOTE_RESEND_REQUIRED',
+  // create_job_from_quote_section (#3866): only an admin or the booking's saved rep may schedule a job.
+  QUOTE_NOT_YOUR_BOOKING: 'QUOTE_NOT_YOUR_BOOKING',
   // A quote becomes sent or revised only once a version was sent (migration 20261105160000).
   QUOTE_SEND_REQUIRED: 'QUOTE_SEND_REQUIRED',
   // draw_down_quote per-tier order lines (migration 20260816120000). A booked
@@ -204,6 +212,8 @@ export const RpcErrorCodes = {
   PRODUCT_BRANDS_BELONG_TO_PARENT: 'PRODUCT_BRANDS_BELONG_TO_PARENT',
   // Raised by the screen, not SQL: the size joined, left or moved parents since its brand list loaded.
   PRODUCT_BRANDS_PARENT_CHANGED: 'PRODUCT_BRANDS_PARENT_CHANGED',
+  CMP_STALE: 'CMP_STALE',
+  CMP_IMPACT_CHANGED: 'CMP_IMPACT_CHANGED',
   // Delivery brands (20270104120000): someone else saved this delivery's brands since the screen loaded,
   // and a correction that would change a posted invoice.
   BRAND_PICKS_CHANGED: 'BRAND_PICKS_CHANGED',
@@ -234,6 +244,7 @@ export const RpcErrorCodes = {
   BOOKING_HAS_ACTIVE_JOBS: 'BOOKING_HAS_ACTIVE_JOBS',
   // create_job_from_quote_section — an accepted booking is a chemical sale; make a standalone job (U5 #103)
   QUOTE_ALREADY_CONVERTED: 'QUOTE_ALREADY_CONVERTED',
+  JOB_QUOTE_UNIT_MISMATCH: 'JOB_QUOTE_UNIT_MISMATCH',
   // post_invoice / post_invoice_group ship-now-price-later gate (sell-side roadmap #2)
   PRICING_INCOMPLETE: 'PRICING_INCOMPLETE',
   // post_invoice / post_invoice_group deliver-before-billing gate (Wave A fix #5,
@@ -357,6 +368,10 @@ export const RpcErrorCodes = {
   QUOTE_STALE_WRITE: 'QUOTE_STALE_WRITE',
   // save_quote (20261104130000): on another rep's sent booking, a rep may change prices only.
   QUOTE_PRICE_ONLY_FOR_OTHER_REPS: 'QUOTE_PRICE_ONLY_FOR_OTHER_REPS',
+  // save_quote sales rep (20270426170000).
+  QUOTE_REP_NOT_ALLOWED: 'QUOTE_REP_NOT_ALLOWED',
+  QUOTE_REP_NOT_ELIGIBLE: 'QUOTE_REP_NOT_ELIGIBLE',
+  QUOTE_REP_INVALID: 'QUOTE_REP_INVALID',
   ORDER_STALE_WRITE: 'ORDER_STALE_WRITE',
   ORDER_EXPECTED_VERSION_REQUIRED: 'ORDER_EXPECTED_VERSION_REQUIRED',
   // restore_quote_version trust boundary (20260826220000). Legacy snapshots
@@ -389,6 +404,8 @@ export const RpcErrorCodes = {
   ZERO_APPLIED_ACRES: 'ZERO_APPLIED_ACRES',
   // save_field_app_invoice: a single-farm invoice's fields now bill another farm, or several (#2058)
   FIELD_APP_PAYER_CHANGED: 'FIELD_APP_PAYER_CHANGED',
+  // save_field_app_invoice: the draft was saved from another tab since this one loaded it (#2906)
+  FIELD_APP_DRAFT_CHANGED: 'FIELD_APP_DRAFT_CHANGED',
   // Field-application invoice edit guard: the invoice keeps its filed season, so
   // changing its date across the October 1 boundary is refused by preview and save.
   INVOICE_SEASON_DATE_CHANGE_NOT_ALLOWED: 'INVOICE_SEASON_DATE_CHANGE_NOT_ALLOWED',
@@ -458,6 +475,9 @@ export const RpcErrorCodes = {
   // balances (nothing saved), or the list sent is malformed.
   STALE_INVOICE_LIST: 'STALE_INVOICE_LIST',
   STALE_INVOICE_LIST_INVALID: 'STALE_INVOICE_LIST_INVALID',
+  // allocate_payment / create_prepay_check_splits (20270427170000): the same customer already has a receipt with this
+  // check number and total. Nothing saved; the DETAIL (JSON) carries the matches and the Record Anyway token.
+  DUPLICATE_CHECK_RECEIPT: 'DUPLICATE_CHECK_RECEIPT',
   // check_idempotency (20260714230000_gauntlet_core_guards.sql) — raised when a
   // key already on file was minted for a DIFFERENT operation string. RPCs whose
   // operation scope includes the payload (the EDIT path of

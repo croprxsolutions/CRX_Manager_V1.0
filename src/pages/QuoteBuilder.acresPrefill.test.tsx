@@ -643,7 +643,7 @@ describe('QuoteBuilder — rate after a product switch', () => {
     fireEvent.click(screen.getByText('Save draft'));
     const confirm = await screen.findByRole('button', { name: "Yes, they're right" }).catch(() => null);
     if (confirm) fireEvent.click(confirm);
-    await waitFor(() => expect(mockToast).toHaveBeenCalledWith('error', '"Gamma Chem" in "Section 1" has acres but no rate. Both are required.'));
+    await waitFor(() => expect(screen.getByRole('region', { name: 'Problems to fix before saving', hidden: true })).toHaveTextContent('"Gamma Chem" in "Section 1" has acres but no rate. Both are required.'));
     expect(mockRpc).not.toHaveBeenCalledWith('save_quote', expect.anything());
 
     fireEvent.change(rateBox(), { target: { value: '3' } });
@@ -669,6 +669,16 @@ describe('QuoteBuilder — rate after a product switch', () => {
     await waitFor(() => expect(screen.queryByText(/^Rate changed/)).not.toBeInTheDocument());
   });
 
+  it.each(['NaN', 'Infinity', '-Infinity', Infinity, 8])('saves a typed quantity with a finite rate or null for %s', async (rate) => {
+    renderSaved({ ...savedItem, calc_mode: 'units_direct', actual_rate: rate, total_units_needed: 150 });
+    await waitFor(() => expect(acres()).toEqual(['80']));
+    fireEvent.change(screen.getAllByLabelText('Quantity')[0], { target: { value: '160' } });
+    fireEvent.click(screen.getByText('Save draft'));
+    await waitFor(() => expect(mockRpc).toHaveBeenCalledWith('save_quote', expect.anything()));
+    const args = mockRpc.mock.calls.find(([name]) => name === 'save_quote')?.[1];
+    expect(args).toMatchObject({ p_sections: [{ items: [{ actual_rate: rate === 8 ? 8 : null, total_units_needed: 160 }] }] });
+  });
+
   it('keeps a direct quantity on a repeat pick; a switch clears it and asks for a rate (#3563)', { timeout: 20000 }, async () => {
     renderSaved({ ...savedItem, calc_mode: 'units_direct', total_units_needed: 77, price_per_unit: 8, price_override: 8, notes: 'Custom note' });
     await waitFor(() => expect(acres()).toEqual(['80']));
@@ -682,7 +692,7 @@ describe('QuoteBuilder — rate after a product switch', () => {
     fireEvent.click(screen.getByText('Save draft'));
     const confirm = await screen.findByRole('button', { name: "Yes, they're right" }).catch(() => null);
     if (confirm) fireEvent.click(confirm);
-    await waitFor(() => expect(mockToast).toHaveBeenCalledWith('error', '"Gamma Chem" in "Section 1" has acres but no rate. Both are required.'));
+    await waitFor(() => expect(screen.getByRole('region', { name: 'Problems to fix before saving', hidden: true })).toHaveTextContent('"Gamma Chem" in "Section 1" has acres but no rate. Both are required.'));
     expect(mockRpc).not.toHaveBeenCalledWith('save_quote', expect.anything());
   });
 

@@ -6,31 +6,20 @@ export interface ReleaseNotes {
 }
 
 export const releaseNotes: ReleaseNotes = {
-  "version": "0.3.0",
-  "date": "2026-12-10",
+  "version": "0.5.0",
+  "date": "2026-12-19",
   "items": [
-    "Nothing. Release tooling only.",
-    "On the Products page, the Inactive view now shows the date each product was turned off, so seasonal products can be found and turned back on together.",
-    "The Getting Started guide and Crop Programs page now correctly explain where crop programs load and which booking levels hold stock.",
-    "Nothing. Docs only.",
-    "Typed a task and pressed Escape or clicked outside by mistake? The form now asks before throwing the text away.",
-    "If the activity history can't load, the tab says so and offers Try again instead of claiming there is no activity.",
-    "Post or delete a comment and the number on the card and the Comments tab updates straight away.",
-    "If tags or team members can't load in Filters, the panel says so and offers Try again instead of looking empty.",
-    "Clicking a payment, return or commission notice on the Notifications page now lands on that screen's list instead of a page that doesn't exist.",
-    "If the Application Logbook can't load, you now also get an error message, not just a Try again box.",
-    "During a slow save, the X in the corner is greyed out instead of looking like it should work.",
-    "Nothing new on screen. Saving a field no longer quietly turns irrigation back off after another user turned it on.",
-    "the invoice and product links in the Overdue Tasks alert now open the invoice or product.",
-    "nothing changes on screen; screen-reader users hear what each control does.",
-    "two new choices in the Activity Log filter, and no dead clicks on removed tasks.",
-    "a clear \"could not be loaded\" message with Try again instead of an endless spinner after a dropped connection.",
-    "If a Compliance tab can't load, it now shows Try again instead of spinning forever.",
-    "after a save that picks up another user's owner change, the duplicate-name warning reflects the new owner.",
-    "nothing. This is local proof tooling only.",
-    "Team Board asks before throwing away a note you were typing.",
-    "If another admin changed a product while you had it open, Product Detail now asks you to reload instead of silently undoing their change.",
-    "None while the flags are off. Existing job create, edit and save are unchanged.",
-    "What's New now lists only real changes, and links show as plain words."
+    "While a job is starting, its form is briefly locked so nothing you type can be lost.",
+    "Section menus explain disabled actions, PO import supports keyboard removal, and reports distinguish planned acres and show zero without a minus sign.",
+    "Nothing in the app. Only agents see the clearer guard message.",
+    "My Day locks fields during submission, and a late receipt no longer closes a newer receiving form.",
+    "Cancelling Add User clears the draft before the next person is entered.",
+    "The PDF button shows progress and ignores extra clicks while preparing the file. You can try again after a failed download.",
+    "A warning dialog when the same check (same customer, same number, same amount) is entered a second time in any of the three screens, with Record Anyway for a genuinely different check.",
+    "None from this PR alone, except that a genuine duplicate is refused with a plain message until the screens PR (Record Anyway dialog) lands, which is why both ship in the same release.",
+    "Staff can check a pending EPA lookup or retry a document save without losing their next draft.",
+    "Sales Reports shows exact cents, flags incomplete totals, and prints the date cutoff even when only an end date is selected.",
+    "A late reply can no longer close the next Dispatch wizard. The crew member box keeps the next name typed during a save. Field review identifies which passes match and tells the office when a comparison is incomplete.",
+    "While saving, editing and closing are unavailable. A supplier reference appears under imported order numbers. On returning to the list in the same tab, check all unconfirmed documents against the originals. Show all orders dismisses that view."
   ]
 };

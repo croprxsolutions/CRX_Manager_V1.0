@@ -1,10 +1,21 @@
 import { describe, it, expect } from 'vitest';
-import { quoteStatusLabel, quoteBadgeVariant } from './quoteStatusLabel';
+import { quoteDisplayStatus, quoteStatusLabel, quoteBadgeVariant } from './quoteStatusLabel';
 
 describe('quoteStatusLabel', () => {
+  it('uses the strongest saved section for a sent quote only', () => {
+    const levels = [{ confidence: null }, { confidence: 'maybe' }, { confidence: 'firm' }];
+    expect(quoteDisplayStatus('sent', levels)).toBe('booked');
+    expect(quoteDisplayStatus('sent', levels.slice(0, 2))).toBe('maybe');
+    expect(quoteDisplayStatus('sent', levels.slice(0, 1))).toBe('presented');
+    expect(quoteDisplayStatus('sent', [])).toBe('presented');
+    expect(quoteDisplayStatus('cancelled', levels)).toBe('cancelled');
+  });
   it.each([
     ['draft', 'Draft'],
-    ['sent', 'Booked'],
+    ['sent', 'Sent'],
+    ['booked', 'Booked'],
+    ['maybe', 'Maybe'],
+    ['presented', 'Presented'],
     ['revised', 'Revised'],
     ['accepted', 'Accepted'],
     ['declined', 'Declined'],

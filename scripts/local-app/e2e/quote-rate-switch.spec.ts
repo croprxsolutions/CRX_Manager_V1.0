@@ -198,7 +198,7 @@ test('selecting the same product preserves the rate, incomplete unit, negotiated
   await picker.getByPlaceholder(/search by name/i).fill(product.name);
   await picker.getByRole('button', { name: new RegExp(product.name) }).click();
   await expect(picker).toBeVisible();
-  await expect(picker.getByPlaceholder(/search by name/i)).toHaveValue('');
+  await expect(picker.getByPlaceholder(/search by name/i)).toHaveValue(product.name);
   await picker.getByRole('button', { name: 'Close', exact: true }).click();
   await expect(page.getByLabel('Quantity', { exact: true })).toHaveCount(1);
   await expect(rate).toHaveValue('32');
@@ -207,7 +207,7 @@ test('selecting the same product preserves the rate, incomplete unit, negotiated
   let saveRequests = 0;
   const countSave = (request: Request) => { if (request.url().endsWith('/rpc/save_quote')) saveRequests += 1; };
   page.on('request', countSave);
-  const missingUnit = page.getByRole('alert').filter({ hasText: 'Please select a rate unit for all items with a rate' });
+  const missingUnit = page.getByRole('alert').filter({ hasText: 'Not saved: fix 1 item.' });
   await save.click();
   await expect(missingUnit).toBeVisible();
   await missingUnit.getByRole('button', { name: 'Dismiss notification' }).click();
@@ -260,6 +260,8 @@ test('selecting the same product preserves the rate, incomplete unit, negotiated
   await page.getByRole('button', { name: 'Preview & send', exact: true }).click();
   await page.getByRole('button', { name: 'Mark as presented', exact: true }).click();
   await page.getByRole('button', { name: 'Mark as presented', exact: true }).last().click();
+  // The negotiated price was set by hand, so a never-sent quote asks about it first (#4115).
+  await page.getByRole('button', { name: 'Keep prices and mark as presented', exact: true }).click();
   await page.getByRole('button', { name: 'Revise quote', exact: true }).click();
   const reminder = page.getByRole('alertdialog', { name: /^Revise with/ });
   await reminder.getByRole('button', { name: 'Revise', exact: true }).click();
@@ -301,7 +303,7 @@ test('a replacement recalculates a typed quantity from its own rate and the acre
   await choose(page, products[0].name, page.getByRole('button', { name: 'Select product', exact: true }));
   await page.getByLabel('Acres', { exact: true }).fill('80');
   await qty.fill('10');
-  await expect(page.getByText('Entered by hand', { exact: true })).toBeVisible();
+  await expect(page.getByText(/^Entered by hand/)).toBeVisible();
   const quoteId = await saveQuote(page);
   expect(stored(quoteId)).toEqual([expect.objectContaining({ product_id: products[0].id, total_units_needed: 10 })]);
 
@@ -311,7 +313,7 @@ test('a replacement recalculates a typed quantity from its own rate and the acre
   await choose(page, products[1].name, page.getByRole('button', { name: products[0].name, exact: true }));
   await expect(page.getByText('Typed quantity cleared. Quantity now uses 1 Gal per acre', { exact: true })).toBeVisible();
   await expect(qty).toHaveValue('80');
-  await expect(page.getByText('Entered by hand', { exact: true })).toHaveCount(0);
+  await expect(page.getByText(/^Entered by hand/)).toHaveCount(0);
   await test.info().attach('typed-quantity-recalculated', { body: await page.screenshot(), contentType: 'image/png' });
   const resaved = page.waitForResponse((r) => r.url().endsWith('/rpc/save_quote'));
   await page.getByRole('button', { name: 'Save draft', exact: true }).click();
@@ -324,7 +326,7 @@ test('a replacement recalculates a typed quantity from its own rate and the acre
 
   // Type 12 by hand on B, then switch to C (no default rate): the 12 is gone and Save asks for a rate.
   await qty.fill('12');
-  await expect(page.getByText('Entered by hand', { exact: true })).toBeVisible();
+  await expect(page.getByText(/^Entered by hand/)).toBeVisible();
   await choose(page, products[2].name, page.getByRole('button', { name: products[1].name, exact: true }));
   await expect(page.getByText('Typed quantity cleared. Enter a rate for this product', { exact: true })).toBeVisible();
   await expect(qty).not.toHaveValue('12');

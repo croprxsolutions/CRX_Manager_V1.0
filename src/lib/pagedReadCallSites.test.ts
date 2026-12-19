@@ -42,7 +42,6 @@ const SHARED_FILES = [
   'lib/m9Reversals.ts',
   'lib/marginFloors.ts',
   'lib/ordersPage.ts',
-  'lib/paymentDuplicate.ts',
   'lib/paymentsReceived.ts',
   'lib/productParentProposals.ts',
   'lib/productSetupChemistry.ts',
@@ -58,6 +57,7 @@ const SHARED_FILES = [
 // money, check, compliance and lookup panels. A file listed here must still exist.
 const COMPONENT_FILES = [
   'blendtickets/ManualTicketCreate.tsx',
+  'crop-programs/CropProgramSectionsEditor.tsx',
   'customers/CustomerContacts.tsx',
   'dashboard/CallbackAssignmentModal.tsx',
   'dashboard/SalesFollowUps.tsx',
@@ -74,6 +74,7 @@ const COMPONENT_FILES = [
   'integrity/IntegrityCleanupPanel.tsx',
   'inventory/TransactionLedgerModal.tsx',
   'invoices/FinanceChargePreviewModal.tsx',
+  'jobs/fieldWorkDetails.ts',
   'orders/BulkOrderImport.tsx',
   'products/NameBrandCheckSection.tsx',
   'products/ProductVendorsSection.tsx',

@@ -234,6 +234,10 @@ const OTHER_OPERATION_REFERENCES: Record<string, string[]> = {
   // Read-only: a queued Field Mode completion looks up the caller's own bound complete_job receipt
   // (same key, actor, fingerprint) to record a lost-reply copy as done (#3008). It never writes that namespace.
   stage_offline_action: ['complete_job'],
+  // Read-only, same shape: before reporting a pending receipt's snapshot outcome, offline processing checks
+  // whether the caller's own complete_job receipt under the same key already succeeded (20270429140000). Its
+  // complete_delivery / complete_job literals are the receipt's operation, not an idempotency namespace of its own.
+  process_offline_action: ['complete_job', 'complete_delivery'],
   // Direct EXECUTE is revoked (live 2026-09-05: proacl `postgres=X/postgres`;
   // anon and authenticated both false, while the public create_quick_delivery
   // wrapper carries authenticated + service_role). Migration 20260803010917
@@ -328,6 +332,9 @@ const OTHER_OPERATION_REFERENCES: Record<string, string[]> = {
   // wrapper's receipt namespace. 20261027040000 (sent-price lock) re-emits the live bodies;
   // changing the literal would orphan existing receipts.
   _save_quote_below_cost_impl_20260810: ['save_quote'],
+  // Same RENAME for duplicate_quote's body (20260812115237); 20270426170000 re-emits it only so the copy names the
+  // new-quote sales rep. Changing the literal would orphan existing receipts.
+  _duplicate_quote_below_cost_impl_20260810: ['duplicate_quote'],
   _create_quote_version_owner_impl: ['create_quote_version'],
   _convert_quote_to_order_below_cost_impl_20260810: ['convert_quote_to_order'],
   // Direct EXECUTE is revoked (proacl postgres-only, live 2026-10-13). These are the private

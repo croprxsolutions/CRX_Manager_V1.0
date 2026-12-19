@@ -72,7 +72,7 @@ import { ORDER_COLUMNS, QUOTE_COLUMNS, withAdminCosts } from '../lib/costFields'
 import type { YearEndSummaryOptions } from '../lib/yearEndSummaryPdf';
 import type { YearEndSummaryData } from '../types';
 import { toSentryError } from '../lib/sentryError';
-import { quoteStatusLabel } from '../lib/quoteStatusLabel';
+import { quoteBadgeVariant, quoteDisplayStatus, quoteStatusLabel } from '../lib/quoteStatusLabel';
 
 // P3 perf: lazy-load the heavy Mapbox map components so CustomerDetail (a
 // high-traffic page) doesn't pull the ~1.68 MB vendor-mapbox chunk on initial
@@ -265,6 +265,7 @@ export default function CustomerDetail() {
   const [timelineLoading, setTimelineLoading] = useState(false);
 
   const [quotes, setQuotes] = useState<Quote[]>([]);
+  const [showCancelledQuotes, setShowCancelledQuotes] = useState(false);
   const [orders, setOrders] = useState<(Order & { fulfillment_pct: number })[]>([]);
   const [deliveries, setDeliveries] = useState<(Delivery & { driver_name: string })[]>([]);
   const [fields, setFields] = useState<(Field & { customer_name: string })[]>([]);
@@ -618,6 +619,7 @@ export default function CustomerDetail() {
     latestSectionLoad.current = {};
     setLoadingSections(new Set());
     setQuotes([]);
+    setShowCancelledQuotes(false);
     setOrders([]);
     setDeliveries([]);
     setFields([]);
@@ -727,9 +729,9 @@ export default function CustomerDetail() {
     } else if (selectedTab === 'quotes') {
       const { data } = await supabase
         .from('quotes')
-        .select(QUOTE_COLUMNS)
+        .select(`${QUOTE_COLUMNS}, quote_sections(confidence)`)
         .eq('customer_id', id!)
-        // "Repeat last quote" copies quotes[0]: a deleted quote must never be it.
+        // Deleted quotes never appear in history or Repeat last quote.
         .is('deleted_at', null)
         .order('created_at', { ascending: false });
       // Cost is admin-only (Mason, 2026-10-15).
@@ -1040,10 +1042,12 @@ export default function CustomerDetail() {
     openSection(section);
   };
 
-  // "Repeat last quote": copies the newest quote into a new draft through duplicate_quote.
+  // Keep the original source. Never silently substitute an older quote for a hidden one.
+  const lastQuote = quotes[0];
+  const repeatVisible = lastQuote && (lastQuote.status !== 'cancelled'
+    || (showCancelledQuotes && (!quotePlannedFilter || lastQuote.is_planned)));
   const repeatLastQuote = async () => {
-    const lastQuote = quotes[0];
-    if (!lastQuote) return;
+    if (!repeatVisible) return;
     try {
       // Keyed per source quote: the server binds the key to the quote it copies (KI-10 batch 4c).
       const idemKey = duplicateQuoteIdem.getKeyFor(lastQuote.id);
@@ -1602,7 +1606,8 @@ export default function CustomerDetail() {
             canSell={profile?.role === 'admin' || profile?.role === 'sales_rep'}
             canReactivate={(isAdmin || profile?.role === 'sales_rep') && customer.is_active === false}
             reactivateDisabled={saving}
-            hasLastQuote={quotes.length > 0}
+            repeatLabel={repeatVisible ? (lastQuote.status === 'cancelled'
+              ? `Repeat cancelled quote ${lastQuote.quote_number}` : 'Repeat last quote') : null}
             onReactivate={() => setReactivateOpenFor(id ? { id, rowVersion: customerRowVersionRef.current } : null)}
             customerId={id ?? ''}
             onRepeatLastQuote={() => void repeatLastQuote()}
@@ -1636,12 +1641,27 @@ export default function CustomerDetail() {
 
       {!isNew && <FoldBand section={FOLD_BY_ID.quotes} open={openSections.has('quotes')} onToggle={() => toggleSection('quotes')} />}
       {openSections.has('quotes') && !isNew && (() => {
-        const filteredQuotes = quotePlannedFilter ? quotes.filter((q) => q.is_planned) : quotes;
+        const matching = quotePlannedFilter ? quotes.filter((q) => q.is_planned) : quotes;
+        const cancelled = matching.filter((q) => q.status === 'cancelled').length;
+        const filteredQuotes = showCancelledQuotes ? matching : matching.filter((q) => q.status !== 'cancelled');
+        const statusBadge = (q: Quote) => {
+          const status = quoteDisplayStatus(q.status, q.quote_sections);
+          return (
+            <Badge variant={quoteBadgeVariant(status)}>
+              {status === 'closed_by_application' ? 'Fulfilled (Applied)' : status === 'closed_short' ? 'Closed — Short' : quoteStatusLabel(status)}
+            </Badge>
+          );
+        };
         return (
         <Card padding={false}>
           <div className="p-5">
             {/* The fold band above names this section; New quote and Repeat last quote sit in the page header. */}
             <div className="flex flex-wrap justify-end gap-2 items-center">
+              {cancelled > 0 && (
+                <Button variant="secondary" onClick={() => setShowCancelledQuotes(!showCancelledQuotes)}>
+                  {showCancelledQuotes ? 'Hide' : 'Show'} cancelled ({cancelled})
+                </Button>
+              )}
               <button
                 onClick={() => setQuotePlannedFilter(!quotePlannedFilter)}
                 className={`px-3 py-1.5 text-xs rounded-lg transition-colors ${quotePlannedFilter ? 'bg-amber-100 text-amber-800 border border-amber-200' : 'border border-gray-200 text-secondary hover:bg-gray-50'}`}
@@ -1658,7 +1678,7 @@ export default function CustomerDetail() {
             </div>
           ) : filteredQuotes.length === 0 ? (
             <div className="px-5 pb-5">
-              <p className="text-sm text-secondary">{quotePlannedFilter ? 'No planned programs for this customer.' : 'No quotes for this customer yet.'}</p>
+              <p className="text-sm text-secondary">{cancelled ? 'Cancelled quotes are hidden.' : quotePlannedFilter ? 'No planned programs for this customer.' : 'No quotes for this customer yet.'}</p>
             </div>
           ) : (
             <div className="overflow-x-auto">
@@ -1683,9 +1703,7 @@ export default function CustomerDetail() {
                       <td className="px-5 py-3 font-medium text-nav-dark">{q.quote_number}</td>
                       <td data-label="Status" className="px-4 py-3">
                         <>
-                          <Badge variant={statusToBadgeVariant[q.status] || 'default'}>
-                            {q.status === 'closed_by_application' ? 'Fulfilled (Applied)' : q.status === 'closed_short' ? 'Closed — Short' : quoteStatusLabel(q.status)}
-                          </Badge>
+                          {statusBadge(q)}
                           {q.is_planned && (
                             <span className="ml-1 px-1.5 py-0.5 text-[10px] font-medium bg-amber-100 text-amber-800 rounded">
                               Planned
@@ -1695,7 +1713,7 @@ export default function CustomerDetail() {
                       </td>
                       <td data-label="Tier" className="px-4 py-3">T{q.tier}</td>
                       <td data-label="Total" className="px-4 py-3 font-mono">{fmt(q.total_price)}</td>
-                      {isAdmin && <td data-label="Margin" className="px-4 py-3 font-mono text-emerald-600">{q.total_margin_pct == null ? '—' : `${q.total_margin_pct.toFixed(1)}%`}</td>}
+                      {isAdmin && <td data-label="Margin" className={`px-4 py-3 font-mono ${(q.total_margin_pct ?? 0) < 0 ? 'text-red-700' : 'text-emerald-600'}`}>{q.total_margin_pct == null ? '—' : `${q.total_margin_pct.toFixed(1)}%`}</td>}
                       <td data-label="Created" className="px-4 py-3 text-secondary">
                         {new Date(q.created_at).toLocaleDateString()}
                       </td>
@@ -2122,8 +2140,8 @@ export default function CustomerDetail() {
 
       {/* key remounts on customer switch — see the CustomerPrepCard note above */}
       {!isNew && <FoldBand section={FOLD_BY_ID.documents} open={openSections.has('documents')} onToggle={() => toggleSection('documents')} />}
-      {openSections.has('documents') && !isNew && id && profile && (
-        <CustomerDocuments key={id} customerId={id} userId={profile.id} />
+      {!isNew && id && profile && (
+        <CustomerDocuments key={`${id}:${profile.id}`} customerId={id} userId={profile.id} open={openSections.has('documents')} />
       )}
 
       {!isNew && <FoldBand section={FOLD_BY_ID.timeline} open={openSections.has('timeline')} onToggle={() => toggleSection('timeline')} />}

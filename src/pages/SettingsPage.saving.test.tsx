@@ -5,14 +5,15 @@
  * after a successful one. The customer-notices save writes only the template that changed. A role
  * change is confirmed before admin_update_profile is called. Uses the REAL data router and blocker.
  */
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { RouterProvider, createMemoryRouter } from 'react-router';
 
 // Same module copy for the page's useNavigate and the hook's useBlocker.
 vi.mock('react-router-dom', async () => vi.importActual('react-router'));
 
-const { mockFrom, mockRpc, mockUpsert, mockUpdate, mockInsert, mockEq, mockToast, mockCheck } = vi.hoisted(() => ({
+const { mockFrom, mockRpc, mockUpsert, mockUpdate, mockInsert, mockEq, mockToast, mockCheck, mockGetSession } = vi.hoisted(() => ({
+  mockGetSession: vi.fn(),
   mockFrom: vi.fn(),
   mockRpc: vi.fn(),
   mockUpsert: vi.fn(),
@@ -28,7 +29,7 @@ vi.mock('../contexts/AuthContext', () => ({
 }));
 vi.mock('../components/ui/Toast', () => ({ useToast: () => ({ toast: mockToast }) }));
 vi.mock('../lib/db', () => ({
-  supabase: { from: mockFrom, rpc: mockRpc },
+  supabase: { from: mockFrom, rpc: mockRpc, auth: { getSession: mockGetSession } },
   assertRpcResult: <T,>(data: unknown): T => data as T,
   checkMutationResult: mockCheck,
   sanitizeError: (err: unknown) => (err instanceof Error ? err.message : String(err)),
@@ -446,6 +447,40 @@ describe('SettingsPage — concurrent edits and retries', () => {
     mockRpc.mockResolvedValue({ data: { success: true }, error: null });
   });
 
+  it('hides stale edits until a delayed refresh succeeds, including after a retry', async () => {
+    await renderPage();
+    const refresh = Promise.withResolvers<{ data: null; error: Error }>();
+    mockFrom.mockImplementationOnce(() => Object.assign(chain([]), { order: () => refresh.promise }));
+    changePhone(openUser('Sam Rep'), '555-0200');
+    await waitFor(() => expect(mockToast).toHaveBeenCalledWith('success', 'User updated successfully'));
+    expect(screen.queryAllByRole('button', { name: 'Edit Sam Rep' })).toHaveLength(0);
+
+    refresh.resolve({ data: null, error: new Error('offline') });
+    const retry = await screen.findByRole('button', { name: /try again/i });
+    expect(screen.queryAllByRole('button', { name: 'Edit Sam Rep' })).toHaveLength(0);
+    mockFrom.mockImplementationOnce(() => chain([{ ...USERS[0], phone: '555-0200' }]));
+    fireEvent.click(retry);
+    await screen.findAllByRole('button', { name: 'Edit Sam Rep' });
+    expect(openUser('Sam Rep').getByLabelText('Phone')).toHaveValue('555-0200');
+    expect(mockRpc).toHaveBeenCalledTimes(1);
+  });
+
+  it('Escape closes only the confirmation and returns focus to the draft save button', async () => {
+    await renderPage();
+    const draft = openUser('Sam Rep');
+    fireEvent.click(draft.getByLabelText('Active (can sign in)'));
+    const save = draft.getByRole('button', { name: 'Save Changes' });
+    save.focus();
+    fireEvent.click(save);
+    const confirmation = screen.getByRole('alertdialog');
+    await waitFor(() => expect(confirmation).toContainElement(document.activeElement as HTMLElement));
+    fireEvent.keyDown(document.activeElement!, { key: 'Escape' });
+    expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
+    expect(save).toHaveFocus();
+    expect(draft.getByLabelText('Active (can sign in)')).not.toBeChecked();
+    expect(mockRpc).not.toHaveBeenCalled();
+  });
+
   it('keeps the stale user draft, reloads the list, and uses the new version after reopening', async () => {
     const latest = { ...USERS[0], is_active: false, updated_at: '2026-12-02T11:00:00Z' };
     const profiles = vi.fn().mockReturnValueOnce(USERS).mockReturnValue([latest, USERS[1]]);
@@ -652,4 +687,73 @@ describe('SettingsPage — concurrent edits and retries', () => {
     expect(keys[3]).toBe(keys[0]);
   });
 
+});
+
+describe('SettingsPage — Add User draft after dismissal (#3794)', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mockFrom.mockImplementation((table: string) => chain(table === 'profiles' ? USERS : []));
+    mockRpc.mockResolvedValue({ data: {}, error: null });
+  });
+  afterEach(() => vi.restoreAllMocks());
+
+  const addUserDialog = () => screen.getByRole('dialog', { name: /Add/ });
+  const openAddUser = () => {
+    fireEvent.click(screen.getAllByRole('button', { name: 'Add User' })[0]);
+    return within(addUserDialog());
+  };
+  const fillDraft = (form: ReturnType<typeof within>) => {
+    fireEvent.change(form.getByLabelText('Full Name'), { target: { value: 'Invented Person' } });
+    fireEvent.change(form.getByLabelText('Email'), { target: { value: 'invented@example.test' } });
+    fireEvent.change(form.getByLabelText('Password'), { target: { value: 'not-a-real-pass' } });
+    fireEvent.change(form.getByLabelText('Role'), { target: { value: 'admin' } });
+    fireEvent.change(form.getByLabelText('Phone'), { target: { value: '555-0199' } });
+  };
+  const closed = () => waitFor(() => expect(screen.queryByRole('dialog', { name: /Add/ })).toBeNull());
+
+  const dismissals: [string, () => void][] = [
+    ['Cancel', () => fireEvent.click(within(addUserDialog()).getByRole('button', { name: 'Cancel' }))],
+    ['the Close button', () => fireEvent.click(within(addUserDialog()).getByRole('button', { name: 'Close' }))],
+    ['Escape', () => fireEvent.keyDown(document, { key: 'Escape' })],
+    ['the backdrop', () => fireEvent.click(addUserDialog().firstElementChild as HTMLElement)],
+  ];
+
+  it.each(dismissals)('starts a fresh draft after dismissing with %s', async (_name, dismiss) => {
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('Unexpected fetch'));
+    await renderPage();
+    fillDraft(openAddUser());
+
+    dismiss();
+    await closed();
+
+    const form = openAddUser();
+    expect(form.getByLabelText('Full Name')).toHaveValue('');
+    expect(form.getByLabelText('Email')).toHaveValue('');
+    expect(form.getByLabelText('Password')).toHaveValue('');
+    expect(form.getByLabelText('Role')).toHaveValue('sales_rep');
+    expect(form.getByLabelText('Phone')).toHaveValue('');
+    expect(mockGetSession).not.toHaveBeenCalled();
+    expect(fetchSpy).not.toHaveBeenCalled();
+    expect(mockRpc).not.toHaveBeenCalled();
+  });
+
+  it('keeps a submitted draft that is dismissed mid-request, so a failed create can be retried', async () => {
+    let finishSession!: (value: unknown) => void;
+    mockGetSession.mockReturnValue(new Promise((resolve) => { finishSession = resolve; }));
+    await renderPage();
+    const form = openAddUser();
+    fillDraft(form);
+    fireEvent.click(form.getByRole('button', { name: 'Create User' }));
+    await waitFor(() => expect(mockGetSession).toHaveBeenCalled());
+
+    fireEvent.click(within(addUserDialog()).getByRole('button', { name: 'Cancel' }));
+    await closed();
+    finishSession({ data: { session: null } });
+    await waitFor(() => expect(mockToast).toHaveBeenCalledWith('error', 'You are not logged in. Please sign in again.'));
+
+    const reopened = openAddUser();
+    expect(reopened.getByLabelText('Full Name')).toHaveValue('Invented Person');
+    expect(reopened.getByLabelText('Email')).toHaveValue('invented@example.test');
+    expect(reopened.getByLabelText('Role')).toHaveValue('admin');
+  });
 });

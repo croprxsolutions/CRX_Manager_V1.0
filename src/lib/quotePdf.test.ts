@@ -96,6 +96,7 @@ function makeQuoteData(overrides: Record<string, unknown> = {}) {
         items: [
           {
             product_name: 'Atrazine 4L',
+            manufacturer: 'Sample maker',
             calc_mode: 'rate_acres' as const,
             actual_rate: 2,
             rate_unit: 'QT',
@@ -159,7 +160,7 @@ describe('generateQuotePdf', () => {
     expect(doc).toBe(mockDoc);
   });
 
-  it('prints Manual quantity only in the Rate cell of a hand-entered line (#3596)', async () => {
+  it('prints the rate, not Manual quantity, on a hand-entered line (Mason 2026-12-14)', async () => {
     const section = makeQuoteData().sections[0];
     const manual = {
       ...section.items[0], calc_mode: 'units_direct' as const, actual_rate: 1, rate_unit: 'Gal',
@@ -169,12 +170,10 @@ describe('generateQuotePdf', () => {
     await generateQuotePdf(data);
     const table = vi.mocked((await import('jspdf-autotable')).default);
     expect(table.mock.calls[0][1].body).toEqual([
-      [manual.product_name, 'Manual quantity', '100', '7 Gal', '$7.25/Gal', '$50.75'],
+      [manual.product_name, '1 Gal', '100', '7 Gal', '$7.25/Gal', '$50.75'],
       [manual.product_name, '2 QT', '100', '6.25 Gallon', '$18.50/Gallon', '$115.63'],
     ]);
 
-    resetDoc();
-    await generateQuotePdf(data, ['product', 'qty']);
     expect(await allPrintedStrings()).not.toContain('Manual quantity');
   });
 
@@ -199,6 +198,20 @@ describe('generateQuotePdf', () => {
     for (const line of ['Agricultural Input Solutions', '1 Main St, Town, IL', '555-0199']) expect(printed).toContain(line);
     expect(printed.some((t) => typeof t === 'string' && t.includes('office@testag.test'))).toBe(true);
     expect(printed).not.toContain('Crop RX Solutions');
+  });
+
+  it('prints manufacturer only when chosen and leaves missing makers blank', async () => {
+    const autoTable = vi.mocked((await import('jspdf-autotable')).default);
+    const data = makeQuoteData();
+    await generateQuotePdf(data);
+    expect(JSON.stringify(autoTable.mock.calls)).not.toContain('Sample maker');
+    autoTable.mockClear();
+    data.sections[0].items.push({ ...data.sections[0].items[0], manufacturer: '' });
+    await generateQuotePdf(data, ['product', 'manufacturer']);
+    expect(autoTable.mock.calls[0][1]).toMatchObject({
+      head: [[{ content: 'Product' }, { content: 'Manufacturer' }]],
+      body: [['Atrazine 4L', 'Sample maker'], ['Atrazine 4L', '']],
+    });
   });
 
   it('never prints the price tier on the customer quote', async () => {
@@ -531,6 +544,18 @@ describe('pass $/acre and the Per Acre layout (PR 10)', () => {
     expect(printed).toContain('Prices valid for 30 days');
     expect(printed).toContain('Quote valid until the date shown above.');
     for (const hidden of ['$1,500.00', '$574.56', '27.7', 'Cost', 'Margin', 'Profit']) expect(printed).not.toContain(hidden);
+  });
+
+  it('hidden totals leave out every section total and the totals box, but keep line prices, the pass $/acre and the notes', async () => {
+    await generateQuotePdf({ ...data, hide_totals: true }, [...PER_ACRE_LAYOUT.columns]);
+    const text = printedText();
+    expect(text).toContain('$12.35 per acre');
+    expect(text.some((t) => /Section total|Quote total/.test(t))).toBe(false);
+    for (const total of ['$1,234.56', '$840.00', '$2,074.56']) expect(text).not.toContain(total);
+    const printed = (await allPrintedStrings()).join(' | ');
+    for (const linePrice of ['$800.00', '$434.56', '$600.00', '$240.00']) expect(printed).toContain(linePrice);
+    expect(printed).toContain('Prices valid for 30 days');
+    expect(printed).toContain('Quote valid until the date shown above.');
   });
 });
 

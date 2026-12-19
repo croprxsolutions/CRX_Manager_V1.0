@@ -12,6 +12,13 @@ describe('sanitizeError', () => {
       .toBe('The purchase order line details could not be verified. Reload the purchase order and try again');
   });
 
+  it('turns the statement prepayment refusals into plain words', () => {
+    expect(sanitizeError({ message: 'PREPAY_BALANCE_DRIFT: the stored prepayment balance does not match' }))
+      .toMatch(/^A customer's stored prepayment balance doesn't match their prepayment credits.*Ask an admin/);
+    expect(sanitizeError({ message: 'HISTORICAL_BALANCE_RECONSTRUCTION_UNAVAILABLE: later payment' }))
+      .toMatch(/^This statement date is in the past/);
+  });
+
   it('explains how to correct mismatched rebate claim links', () => {
     expect(sanitizeError({ message: 'REBATE_CLAIM_ORDER_CUSTOMER_MISMATCH' }))
       .toBe('Choose a customer billed on the selected order');
@@ -154,6 +161,14 @@ describe('sanitizeError', () => {
     const applied = sanitizeError({ message: 'PREPAY_CHECK_APPLIED: part of this check was applied to an invoice; it cannot be deleted' });
     expect(applied).toContain('applied to an invoice');
     expect(applied).not.toContain('PREPAY_CHECK_APPLIED');
+  });
+  // 20270429110000: the RAISE text of _check_duplicate_receipt_20261213 and _start_job_replay_impl_20261015.
+  it('explains a check number on a non-check payment and Start on a batch job without the raw token', () => {
+    const method = sanitizeError({ code: '22023', message: 'PAYMENT_CHECK_NUMBER_NOT_CHECK: a check number can be entered only for a check payment. Choose Check as the method, or clear the check number.' });
+    expect(method).toBe('Nothing was saved. A check number can be entered only for a check payment. Choose Check as the method, or clear the check number');
+    const batch = sanitizeError({ code: 'P0001', message: 'BATCH_JOB_START_FORBIDDEN: only jobs that take stock at completion use Start. A batch job starts from field work: its first confirmed load, a saved work pass or Job done.' });
+    expect(batch).toBe('This job takes stock in batches, so it is not started here. It starts from field work: its first confirmed load, a saved work pass or Job done');
+    expect(batch).not.toContain('BATCH_JOB_START_FORBIDDEN');
   });
   it('tells the clerk a payment met a changed invoice list, and keeps the malformed case apart', () => {
     const stale = sanitizeError({ message: "STALE_INVOICE_LIST: this customer's open invoices changed after the payment was allocated; nothing was saved" });
@@ -963,6 +978,9 @@ describe('M9 refund and returned-check refusals', () => {
   it('keeps the rollover Send check and close refusals, without control characters (B7)', () => {
     expect(sanitizeError({ message: "ROLLOVER_SOURCE_CHANGED: Check Atra\u202Ezine\n4L: last season's booking now has 70 gal Firm left (drawn on or changed since you rolled it over), but this booking still holds the 100 it copied. Change the Firm quantity, then send." }))
       .toBe("Check Atrazine 4L: last season's booking now has 70 gal Firm left (drawn on or changed since you rolled it over), but this booking still holds the 100 it copied. Change the Firm quantity, then send.");
+    // The wording from 20270427160400 (KI-193).
+    expect(sanitizeError({ message: "ROLLOVER_SOURCE_CHANGED: Check Atrazine 4L: last season's booking now has 588.77 Gal Firm left, but this booking holds 588.8 (it copied 588.77). Lower its Firm quantity to 588.77 or less (on a rate line, lower the acres), then send. To book more, revise it after it is sent." }))
+      .toBe("Check Atrazine 4L: last season's booking now has 588.77 Gal Firm left, but this booking holds 588.8 (it copied 588.77). Lower its Firm quantity to 588.77 or less (on a rate line, lower the acres), then send. To book more, revise it after it is sent.");
     expect(sanitizeError({ message: 'ROLLOVER_FIRM_NEEDS_DATE: Pre-plant has no need date. Give each Firm section a need date before sending.' }))
       .toBe('Pre-plant has no need date. Give each Firm section a need date before sending.');
     expect(sanitizeError({ message: "ROLLOVER_ALREADY_ROLLED: last season's booking was also rolled over to Q-2027-0042. Delete one of the two, then send." }))
@@ -973,5 +991,9 @@ describe('M9 refund and returned-check refusals', () => {
       .toBe("Q-2027-0042 was rolled over from last season's booking and was deleted, so it can't be brought back.");
     expect(sanitizeError({ message: 'ROLLOVER_SEASON_REQUIRED: choose the season to roll this booking over to' }))
       .toBe('Choose the season to roll this booking over to');
+  });
+  it('keeps the first-send check refusal, without control characters (KI-193)', () => {
+    expect(sanitizeError({ message: 'QUOTE_FIRST_SEND_NOT_READY: "Atra\u202Ezine\n4L" in "Pre-plant" has a rate but no acres. Nothing was sent.' }))
+      .toBe('"Atrazine 4L" in "Pre-plant" has a rate but no acres. Nothing was sent.');
   });
 });

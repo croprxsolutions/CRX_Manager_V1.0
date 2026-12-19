@@ -3290,6 +3290,12 @@ CREATE FUNCTION public._job_applied_info_job_open(p_job_id uuid)
  SET search_path = public, pg_temp
 AS $function$
 BEGIN
+  -- Batch review H1 (19 Dec): only a caller who may write this job's applied info takes the job lock.
+  IF NOT (public.is_admin() OR public._job_applied_info_rep_may_write(p_job_id)
+          OR (public.is_applicator() AND EXISTS (SELECT 1 FROM public.jobs_crew c
+                                                  WHERE c.id = p_job_id AND c.applicator_id = auth.uid()))) THEN
+    RETURN false;
+  END IF;
   PERFORM 1 FROM public.jobs j WHERE j.id = p_job_id AND j.deleted_at IS NULL AND j.status IN ('scheduled', 'in_progress') FOR SHARE;
   RETURN FOUND;
 END;
@@ -3386,7 +3392,7 @@ BEGIN
       ('public._apply_label_correction(uuid,jsonb,text,text,text)', '63cf847b865f0109f0bd17b572a6b5f7', true, '{postgres=X/postgres}'),
       ('public._job_applied_info_rep_may_write(uuid)', '1deb1868da4de72b54af8423a23b6c9a', true, '{postgres=X/postgres,authenticated=X/postgres}'),
       ('public._job_applied_info_advances_job()', '6d82dbda515282d13d7acd47903d5fbd', true, '{postgres=X/postgres}'),
-      ('public._job_applied_info_job_open(uuid)', 'b4c116c3d2653320b29aa0a9c0ebd6aa', true, '{postgres=X/postgres,authenticated=X/postgres}')
+      ('public._job_applied_info_job_open(uuid)', 'ff8d84fe5376e14c2e3ae2ee754a93b6', true, '{postgres=X/postgres,authenticated=X/postgres}')
     ) AS e(sig, body_md5, secdef, acl)
     LEFT JOIN pg_proc p ON p.oid = to_regprocedure(e.sig)
    WHERE p.oid IS NULL

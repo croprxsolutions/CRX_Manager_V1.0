@@ -24,3 +24,7 @@
     - The server key can insert a return already marked credited, with no credit memo, audit or feed entry. Fix: revoke the server key's INSERT on returns; create returns only through the governed writer.
     - Office can learn whether submitted acres exceed a field's limit from Complete's refusal, and completion errors reveal acreage information. Fix: check acreage against what the caller can read.
     - Invoice-draft errors name fields to callers who can't read fields. Fix: generic error for those callers.
+    - Online and offline Complete lock the job before the fields, so an acreage edit at the same moment can deadlock and roll one of them back (no wrong data). Fix: wrappers take the field locks first.
+    - Concurrent direct applied-info writes for one job can deadlock on the version trigger (one rolls back). Fix: take the job lock FOR UPDATE in the write path.
+    - A failed automatic invoice draft can put a field name from its error into the feed that Billing Office reads. Fix: generic feed text.
+    - Review packet gaps (not defects found): shared row types for inventory_transactions, offline receipts, financial audit and chemistry events weren't in the packet, so field-level type checks are unverified. Fix: include generated types in the packet.

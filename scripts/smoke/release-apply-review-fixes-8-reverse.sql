@@ -52,7 +52,7 @@ BEGIN
         ('public._apply_label_correction(uuid,jsonb,text,text,text)', '63cf847b865f0109f0bd17b572a6b5f7'),
         ('public._job_applied_info_rep_may_write(uuid)', '1deb1868da4de72b54af8423a23b6c9a'),
         ('public._job_applied_info_advances_job()', '6d82dbda515282d13d7acd47903d5fbd'),
-        ('public._job_applied_info_job_open(uuid)', 'b4c116c3d2653320b29aa0a9c0ebd6aa')) AS e(sig, body_md5)
+        ('public._job_applied_info_job_open(uuid)', 'ff8d84fe5376e14c2e3ae2ee754a93b6')) AS e(sig, body_md5)
         JOIN pg_proc p ON p.oid = to_regprocedure(e.sig) AND md5(replace(p.prosrc, chr(13), '')) = e.body_md5) <> 23 THEN
     RAISE EXCEPTION 'RELEASE_APPLY_REVIEW_8_REVERSE_PREFLIGHT: 20270429140000 is not in place as applied';
   END IF;

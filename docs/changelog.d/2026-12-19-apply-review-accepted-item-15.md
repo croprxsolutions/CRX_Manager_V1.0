@@ -1,3 +1,3 @@
-## 2026-12-19 - Apply review: v0.5.0 accepted known issue item 15 (live stock fallback)
+## 2026-12-19 - Apply review: v0.5.0 owner decision for the final round (item 15)
 
-- Complete's raw-quantity stock deduction for a unit that can't convert, live since July and flagged for Office review, is logged as a v0.5.0 known issue and fixed in the follow-up release.
+- Mason (19 Dec): v0.5.0 applies after the final review round. Its findings, including stock and acreage cases, are logged as known issues to fix first in the follow-up release; they are not fixed in v0.5.0. Blockers, anon reach and privilege gains still block.

@@ -1,13 +1,8 @@
 import { useLayoutEffect, useRef } from 'react';
+import type { PendingTank } from '../../types';
 
 const unavailable = 'Cannot protect this tank in this browser. Use a secure, updated browser with storage enabled. Check earlier loads with the office before mixing again.';
 const changed = 'Another tab changed the pending tank. Go back to jobs and check the saved loads before mixing again.';
-
-export interface PendingTank {
-  read: () => string | null;
-  keep: (id: string, expected: string | null) => void;
-  clear: (id: string) => void;
-}
 
 /** One reference per login, shared by tabs. Keep it on navigation away so reopening checks the receipt. */
 export function useUnsettledLoadId(profileId: string | undefined) {

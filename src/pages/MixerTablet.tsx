@@ -13,7 +13,8 @@ import { needsPlan, planFingerprint, proposeRows, type DraftInput } from '../com
 import MixerJobLoadsModal from '../components/field-app/MixerJobLoadsModal';
 import Modal from '../components/ui/Modal';
 import { currentInputs } from '../components/field-app/mixerLoadDraft';
-import { tankConfirmKey, useUnsettledLoadId, type PendingTank } from '../components/field-app/useUnsettledLoadId';
+import type { PendingTank } from '../types';
+import { tankConfirmKey, useUnsettledLoadId } from '../components/field-app/useUnsettledLoadId';
 import { useMixerJobs } from '../components/field-app/useMixerJobs';
 import {
   confirmLoad, correctLoad, loadFieldLoad, loadJobLoads, loadMixableJobs, loadRecipe,

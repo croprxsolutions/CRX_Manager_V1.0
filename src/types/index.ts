@@ -2098,6 +2098,13 @@ export interface BlendTicketWeightBasis {
   captured_at: string;
 }
 
+/** Browser-only operations while this login holds the mixer lock. */
+export interface PendingTank {
+  read: () => string | null;
+  keep: (id: string, expected: string | null) => void;
+  clear: (id: string) => void;
+}
+
 /** A saved loader worksheet's weight for one product; used only while worksheet_weight_is_valid. */
 export interface JobLoaderWorksheetWeight {
   worksheet_id: string;

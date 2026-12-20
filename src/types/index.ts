@@ -2100,6 +2100,7 @@ export interface BlendTicketWeightBasis {
 
 /** Browser-only operations while this login holds the mixer lock. */
 export interface PendingTank {
+  previous: () => string | null;
   read: () => string | null;
   keep: (id: string, expected: string | null) => void;
   clear: (id: string) => void;

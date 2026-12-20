@@ -34,7 +34,8 @@ export function validatePurchaseOrderItems(
     const product = products.find((candidate) => candidate.id === item.product_id);
     const line = product?.product_name ? `"${product.product_name}"` : `line ${index + 1}`;
     if (unfinished(index)) {
-      return { error: `Finish the quantity for ${line} or remove the line.` };
+      const action = items.length > 1 ? ' or remove the line' : '';
+      return { error: `Finish the quantity for ${line}${action}.` };
     }
     if (!item.product_id) {
       return { error: `Choose a product for ${line}.` };

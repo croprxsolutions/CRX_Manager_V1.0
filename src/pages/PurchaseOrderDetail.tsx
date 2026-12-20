@@ -2378,7 +2378,7 @@ export default function PurchaseOrderDetail() {
                       type="number"
                       min="0"
                       step="0.01"
-                      aria-label={`Quantity for ${item.product_name}`}
+                      aria-label={`Quantity for ${item.product_name}, line ${idx + 1}`}
                       value={item.quantity_ordered}
                       onBlur={(e) => restoreIncompleteQuantity(e.currentTarget, item.quantity_ordered)}
                       disabled={item.quantity_received > 0}

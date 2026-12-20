@@ -139,15 +139,17 @@ for (const mode of ['new', 'edit']) {
       }
       await extra.pressSequentially('1');
       await extra.press('Backspace');
+      await extra.blur();
       await expect(hint).toBeHidden();
       await expect(extra).toHaveValue('');
+      await page.getByRole('button', { name: 'Remove line item' }).last().click();
     }
     await leaveIncomplete(box);
     await leaveIncomplete(box);
     await submit.click();
     await expect(page.getByText(mode === 'edit'
       ? 'Enter a quantity for every purchase order line.'
-      : `Finish the quantity for "${product}" or remove the line.`, { exact: true })).toBeVisible();
+      : `Finish the quantity for "${product}".`, { exact: true })).toBeVisible();
     await expect(box).toHaveValue('');
     expect(saves).toBe(0);
     await box.pressSequentially('0.09');

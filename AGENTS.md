@@ -77,7 +77,7 @@ Choose the simplest complete implementation preserving business rules: existing 
 
 ## Knowledge Vaults
 
-Business context lives in Mason's Obsidian vaults; procedure: `docs/reference/knowledge-vaults.md`. Code, migrations and live data win over notes. His private vault is read-only: none of its facts (customer names, money, contacts, account numbers) go into code, commits, PRs or this public repo.
+For business context and before asking Mason for CRX decisions, follow `docs/reference/knowledge-vaults.md`. Code, migrations and live data win. Private vault: read-only. Keep private facts (names, money, contacts, accounts) out of code, commits, PRs and this public repo.
 
 ## Guidance Ownership
 

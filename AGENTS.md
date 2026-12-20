@@ -77,7 +77,7 @@ Choose the simplest complete implementation preserving business rules: existing 
 
 ## Knowledge Vaults
 
-For business context and CRX decisions use `docs/reference/knowledge-vaults.md`. Code, migrations and live data win. Mason's private vault is read-only. Keep private facts (customer names, money, contacts, account numbers) out of code, commits, PRs and this public repo.
+For business context and CRX decisions use `docs/reference/knowledge-vaults.md`. Code, migrations and live data win. Mason's private vault is read-only: none of its facts (customer names, money, contacts, account numbers) go into code, commits, PRs or this public repo.
 
 ## Guidance Ownership
 

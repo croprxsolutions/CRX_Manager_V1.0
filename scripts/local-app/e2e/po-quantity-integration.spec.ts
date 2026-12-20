@@ -71,7 +71,7 @@ test('purchase import refuses an unfinished quantity, then saves only the correc
     success: true,
     parsed_data: {
       vendor_name: 'Invented vendor', invoice_number: productId, invoice_date: '2026-10-01',
-      items: [{ product_name: product, quantity: 2, unit_size: 'Gal' }],
+      items: [{ product_name: 'Supplier alias XYZ', quantity: 2, unit_size: 'Gal' }],
     },
   } }));
   await page.goto('/purchase-orders');
@@ -80,7 +80,11 @@ test('purchase import refuses an unfinished quantity, then saves only the correc
     name: 'invented.png', mimeType: 'image/png', buffer: await page.screenshot({ clip: { x: 1, y: 1, width: 40, height: 40 } }),
   });
   await page.getByRole('button', { name: /Process 1 file/ }).click();
-  const box = page.getByRole('spinbutton', { name: /Quantity for Invented item/ });
+  // Explicitly match the supplier alias so this quantity test can wait for a slow catalog (#4168).
+  await page.getByRole('button', { name: 'Select Product', exact: true }).click();
+  await page.getByPlaceholder('Search by name, SKU, or vendor...').fill(product);
+  await page.getByRole('button', { name: new RegExp(product) }).click();
+  const box = page.getByRole('spinbutton', { name: /Quantity for Supplier alias XYZ/ });
   await expect(box).toHaveValue('2');
   await page.getByLabel('Unit cost for ' + product).fill('10.00');
   const submit = page.getByRole('button', { name: /^Import \d+ PO/ });

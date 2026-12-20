@@ -9,7 +9,8 @@ import { useIdempotencyKey } from '../hooks/useIdempotencyKey';
 import MixerJobList from '../components/field-app/MixerJobList';
 import MixerLoadForm from '../components/field-app/MixerLoadForm';
 import MixerLoadView from '../components/field-app/MixerLoadView';
-import { currentInputs, needsPlan, planFingerprint, proposeRows, type DraftInput } from '../components/field-app/mixerLoadDraft';
+import { tankCode } from '../components/field-app/tankCode';
+import { LEFTOVER_LABELS, currentInputs, needsPlan, planFingerprint, proposeRows, type DraftInput } from '../components/field-app/mixerLoadDraft';
 import MixerJobLoadsModal from '../components/field-app/MixerJobLoadsModal';
 import Modal from '../components/ui/Modal';
 import type { PendingTank } from '../types';
@@ -164,10 +165,11 @@ function OperatorMixer({ profileId }: { profileId?: string }) {
         {savedTank && (
           <div className="space-y-3">
             <p>No new amounts were saved. Compare this load with your entries before going back to jobs for a separate tank.</p>
+            <p>Tank {tankCode(savedTank.load_id)} · Leftover: {savedTank.leftover_disposition ? LEFTOVER_LABELS[savedTank.leftover_disposition] : 'not recorded'}{savedTank.leftover_gallons != null && ` · ${savedTank.leftover_gallons} gal`}</p>
             <p>{savedTank.jobs.map((job) => job.job_number).join(', ')} · {savedTank.vehicle_name} · {savedTank.finished_gallons} gal finished · {savedTank.water_gallons} gal water</p>
             <ul>
               {currentInputs(savedTank).map((row, index) => (
-                <li key={index}>{row.product_name} · {row.amount} {row.unit} · {row.warehouse}</li>
+                <li key={index}>{row.product_name} · {row.amount} {row.unit}{row.warehouse && ` · ${row.warehouse}`}</li>
               ))}
             </ul>
           </div>
@@ -252,6 +254,13 @@ function useTankActions(profileId: string | undefined, mixer: ReturnType<typeof 
   async function prepareTank(tank: PendingTank, ticked: MixableJob[]) {
     if (!choices) return;
     const unsettledLoadId = tank.read();
+    const previous = tank.previous();
+    if (previous && previous !== unsettledLoadId) {
+      if (await showIfSaved(tank, previous) === 'free') {
+        toast('error', 'Cannot verify the earlier tank. Check saved loads with the office before mixing again.');
+      }
+      return;
+    }
     if (unsettledLoadId && await showIfSaved(tank, unsettledLoadId) !== 'free') return;
     const picked = await readTicked(ticked);
     if (!picked) {

@@ -31,3 +31,9 @@ This applies to every Mixer Tablet login, including office staff using that scre
 On a conflicting confirmation show saved details alongside the still-mounted draft. Never state the new amounts were saved or allocate a second ID for them automatically. Return to jobs deliberately for a separate tank. Only a known billed or out-of-scope load retires a reference. Unknown errors preserve it. Invalid storage requires office reconciliation before clearing browser data. A cleanup failure after success leaves the saved load authoritative.
 
 Supported targets in vite.config.ts are Chrome and Edge 107, Firefox 104 and Safari 16. Test secure localhost Chrome and simulate missing Web Locks. Plain HTTP on a LAN must block. Before any rollout verify whether field loading is enabled, reconcile active devices if so and check that cached tabs have actually updated. This draft authorizes no rollout.
+
+## Receipt recovery during navigation
+
+A tab may return to Jobs before another finishes saving. Clearing the shared pending ID alone then hid the receipt in the second tab. A per-login sessionStorage copy of an observed ID survives Back and reload within that tab. This copy authorizes only a receipt lookup. Check it before opening a fresh tank and leave any different shared ID untouched. A missing receipt with a changed shared ID stops mixing for reconciliation. Never resubmit from a tab copy.
+
+Simulated two-tab Chrome reproduced a new form after Back on 11e75352f. The regression test now requires the saved load to open instead. Compare tank code, saved products, gallons and leftover disposition with the draft. A busy message covers both a competing tab and a request continuing after leaving the page.

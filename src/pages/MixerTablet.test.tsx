@@ -170,7 +170,7 @@ describe('MixerTablet start of a tank', () => {
     const request = vi.fn((_name: string, _options: unknown, run: (lock: null) => Promise<void>) => run(null));
     Object.defineProperty(navigator, 'locks', { configurable: true, value: { request } });
     fireEvent.click(button);
-    await waitFor(() => expect(toast).toHaveBeenCalledWith('error', expect.stringMatching(/another tab/i)));
+    await waitFor(() => expect(toast).toHaveBeenCalledWith('error', expect.stringMatching(/still running/i)));
     expect(request).toHaveBeenCalledWith(storageKey, { ifAvailable: true }, expect.any(Function));
     expect(api.confirmLoad).not.toHaveBeenCalled();
     expect(screen.getByLabelText(/Gallons mixed now/)).toHaveValue('60');
@@ -189,11 +189,44 @@ describe('MixerTablet start of a tank', () => {
     expect(write).not.toHaveBeenCalled();
   });
 
+  it('shows the saved receipt after Back to jobs even if the other tab already cleared the ID', async () => {
+    await openTank();
+    const id = localStorage.getItem(storageKey);
+    fireEvent.click(screen.getByRole('button', { name: 'Back to jobs' }));
+    localStorage.removeItem(storageKey);
+    api.loadFieldLoad.mockResolvedValue({
+      load_id: id, jobs: [], revisions: [], review_flags: [], carried_in_mix: [],
+    });
+    fireEvent.click(screen.getByRole('button', { name: /mix a load/i }));
+    expect(await screen.findByText(/Mark the tank/)).toBeVisible();
+    expect(api.loadFieldLoad).toHaveBeenCalledWith(id);
+    expect(localStorage.getItem(storageKey)).toBeNull();
+    expect(sessionStorage.getItem(storageKey)).toBeNull();
+    expect(api.confirmLoad).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: 'Back to jobs' }));
+    expect(screen.getByLabelText('Mix for J-1')).not.toBeChecked();
+  });
+
+  it.each(['FIELD_LOAD_ALREADY_INVOICED', 'FIELD_LOAD_NOT_IN_APPLICATOR_SCOPE'])(
+    'retires the matching reference on %s without opening a new form',
+    async (message) => {
+      localStorage.setItem(storageKey, first);
+      api.loadMixableJobs.mockResolvedValue([job('j-1', 40)]);
+      api.loadFieldLoad.mockRejectedValue(new Error(message));
+      await pickAndMix(['j-1']);
+      await waitFor(() => expect(toast).toHaveBeenCalledWith('info', expect.stringMatching(/already saved/)));
+      expect(localStorage.getItem(storageKey)).toBeNull();
+      expect(sessionStorage.getItem(storageKey)).toBeNull();
+      expect(api.loadRecipe).not.toHaveBeenCalled();
+    },
+  );
+
   beforeEach(() => {
     Object.defineProperty(navigator, 'locks', { configurable: true, value: {
       request: (_key: string, _options: unknown, run: (lock: object) => Promise<void>) => run({}),
     } });
     localStorage.clear();
+    sessionStorage.clear();
     toast.mockReset();
     Object.values(api).forEach((fn) => fn.mockReset());
   });

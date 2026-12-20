@@ -70,7 +70,7 @@ export default function NotificationsPanel() {
     // An unknown count shows a warning badge, never a number that looks right.
     setUnreadCount(unreadRes.error || typeof unreadRes.count !== 'number' ? null : unreadRes.count);
     if (unreadRes.error) {
-      Sentry.captureException(unreadRes.error, { extra: { context: 'count_unread_notifications' } });
+      Sentry.captureException(toSentryError(unreadRes.error), { extra: { context: 'count_unread_notifications' } });
     }
     if (listRes.error) {
       toast('error', 'Failed to load notifications');

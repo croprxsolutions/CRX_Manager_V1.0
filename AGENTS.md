@@ -40,7 +40,7 @@ Current code, migrations, tests, grants, and live read-only evidence outrank his
 | Codex model or effort | `docs/reference/codex-model-tuning.md` |
 | Push, PR finalization, merge, release, or a live migration apply | `.claude/commands/ship.md` |
 | Settled decisions, known problems, or current status | `docs/manual/DECISION_LOG.md` + `decision-log.d/`, `docs/manual/KNOWN_ISSUES.md` + `known-issues.d/`; `docs/manual/CURRENT_STATE.md` |
-| Research, app history or CRX decisions | `docs/research/`, CRX Notes (`docs/reference/knowledge-vaults.md`) |
+| Research, app history or asking Mason to decide | `docs/research/`, CRX Notes (`docs/reference/knowledge-vaults.md`) |
 | Mason asks how the system or agent process works | `docs/manual/OWNER_PLAYBOOK.md` |
 
 ## Engineering Principles

@@ -160,6 +160,30 @@ describe('PurchaseOrderDetail Product identity edit', () => {
     });
   });
 
+  it('clears unfinished text on blur and refuses to save the empty edited quantity', async () => {
+    render(
+      <MemoryRouter initialEntries={['/purchase-orders/po-1']}>
+        <Routes>
+          <Route path="/purchase-orders/:id" element={<PurchaseOrderDetail />} />
+        </Routes>
+      </MemoryRouter>,
+    );
+    fireEvent.click(await screen.findByRole('button', { name: /^edit$/i }));
+    const dialog = within(screen.getByRole('dialog', { name: /edit purchase.*order/i }));
+    expect(dialog.getByLabelText('Quantity for Same Name, line 1')).toBeDisabled();
+    const quantity = dialog.getByLabelText('Quantity for Same Name, line 2') as HTMLInputElement;
+    fireEvent.change(quantity, { target: { value: '' } });
+    const badInput = vi.spyOn(quantity.validity, 'badInput', 'get').mockReturnValue(true);
+    const reset = vi.spyOn(quantity, 'value', 'set');
+    fireEvent.blur(quantity);
+    expect(reset).toHaveBeenCalledWith('');
+    reset.mockRestore();
+    badInput.mockRestore();
+    fireEvent.click(dialog.getByRole('button', { name: /save changes/i }));
+    expect(mocks.toast).toHaveBeenCalledWith('error', 'Enter a quantity for every purchase order line.');
+    expect(mocks.rpc).not.toHaveBeenCalledWith('save_purchase_order', expect.anything());
+  });
+
   it('locks the received line and saves original UUID A plus selected sibling UUID B', async () => {
     render(
       <MemoryRouter initialEntries={['/purchase-orders/po-1']}>

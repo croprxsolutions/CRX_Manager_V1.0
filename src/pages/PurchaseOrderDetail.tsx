@@ -26,6 +26,7 @@ import {
   purchaseOrderUnitCostCents,
 } from '../lib/purchaseOrderMoney';
 import { buildPurchaseOrderEditItemsPayload } from '../lib/purchaseOrderEditPayload';
+import { restoreIncompleteQuantity } from '../lib/purchaseOrderDraft';
 import { notifyDamagedReceiving } from '../lib/notificationTriggers';
 import { logActivity } from '../lib/activityLogger';
 import Breadcrumbs from '../components/ui/Breadcrumbs';
@@ -2377,7 +2378,9 @@ export default function PurchaseOrderDetail() {
                       type="number"
                       min="0"
                       step="0.01"
+                      aria-label={`Quantity for ${item.product_name}, line ${idx + 1}`}
                       value={item.quantity_ordered}
+                      onBlur={(e) => restoreIncompleteQuantity(e.currentTarget, item.quantity_ordered)}
                       disabled={item.quantity_received > 0}
                       onChange={(e) => {
                         const newItems = [...editItems];

@@ -1,9 +1,9 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { MixableJob, RecipeLine } from '../components/field-app/mixerTabletApi';
 
 const api = vi.hoisted(() => ({
-  loadMixableJobs: vi.fn(), loadRecipe: vi.fn(), loadFieldLoad: vi.fn(),
+  loadMixableJobs: vi.fn(), loadRecipe: vi.fn(), loadFieldLoad: vi.fn(), confirmLoad: vi.fn(),
 }));
 const toast = vi.hoisted(() => vi.fn());
 vi.mock('../components/field-app/mixerTabletApi', async (importOriginal) => ({
@@ -11,6 +11,7 @@ vi.mock('../components/field-app/mixerTabletApi', async (importOriginal) => ({
   loadMixableJobs: api.loadMixableJobs,
   loadRecipe: api.loadRecipe,
   loadFieldLoad: api.loadFieldLoad,
+  confirmLoad: api.confirmLoad,
   loadRigs: async () => [{ id: 'r1', name: 'Rig 1' }],
   loadWarehouses: async () => [{ id: 'w-main', name: 'Main Warehouse' }],
   loadProducts: async () => [],
@@ -45,7 +46,127 @@ describe('MixerTablet start of a tank', () => {
     await waitFor(() => expect(toast).toHaveBeenCalledWith('error', expect.any(String)));
   });
 
+  const storageKey = 'crx-mixer-unsettled-load:u1';
+  const first = '11111111-1111-4111-8111-111111111111';
+  const second = '22222222-2222-4222-8222-222222222222';
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
+
+  it('keeps a newer reference when an older lookup finishes late', async () => {
+    api.loadMixableJobs.mockResolvedValue([job('j-1', 40)]);
+    localStorage.setItem(storageKey, first);
+    api.loadFieldLoad.mockImplementation(async () => {
+      localStorage.setItem(storageKey, second);
+      throw new Error('FIELD_LOAD_ALREADY_INVOICED');
+    });
+    await pickAndMix(['j-1']);
+    await waitFor(() => expect(toast).toHaveBeenCalled());
+    expect(localStorage.getItem(storageKey)).toBe(second);
+  });
+
+  it('refuses to open a tank without cross-tab coordination', async () => {
+    vi.stubGlobal('navigator', { ...navigator, locks: undefined });
+    api.loadMixableJobs.mockResolvedValue([job('j-1', 40)]);
+    api.loadRecipe.mockResolvedValue([line('j-1')]);
+    await pickAndMix(['j-1']);
+    await waitFor(() => expect(toast).toHaveBeenCalledWith('error', expect.stringMatching(/browser/i)));
+    expect(localStorage.getItem(storageKey)).toBeNull();
+  });
+
+  async function openTank() {
+    api.loadMixableJobs.mockResolvedValue([{ ...job('j-1', 40), rig_id: 'r1' }]);
+    api.loadRecipe.mockResolvedValue([line('j-1')]);
+    await pickAndMix(['j-1']);
+    fireEvent.change(await screen.findByLabelText(/Gallons mixed now/), { target: { value: '60' } });
+    fireEvent.change(screen.getByLabelText('Water gallons'), { target: { value: '20' } });
+    fireEvent.change(screen.getByLabelText('Tank amount'), { target: { value: '40' } });
+    return screen.getByRole('button', { name: 'Confirm load' });
+  }
+
+  it('shows the recorded load and keeps different entries when another tab saved first', async () => {
+    const button = await openTank();
+    const id = localStorage.getItem(storageKey);
+    expect(id).toBeTruthy();
+    localStorage.setItem(storageKey, second);
+    api.loadFieldLoad.mockResolvedValue({
+      load_id: id, jobs: [{ job_number: 'OTHER' }], finished_gallons: 32, revisions: [],
+    });
+    fireEvent.click(button);
+    expect(await screen.findByRole('dialog')).toHaveTextContent('OTHER');
+    expect(api.loadFieldLoad).toHaveBeenCalledWith(id);
+    expect(api.confirmLoad).not.toHaveBeenCalled();
+    expect(localStorage.getItem(storageKey)).toBe(second);
+    fireEvent.keyDown(document, { key: 'Escape' });
+    expect(screen.getByLabelText(/Gallons mixed now/)).toHaveValue('60');
+  });
+
+  it('keeps the same retry key on connection loss and clears only the matching ID on success', async () => {
+    const button = await openTank();
+    const id = localStorage.getItem(storageKey);
+    api.confirmLoad.mockRejectedValueOnce(new Error('network')).mockResolvedValue({
+      load_id: id, jobs: [], revisions: [], review_flags: [], carried_in_mix: [],
+    });
+    fireEvent.click(button);
+    await waitFor(() => expect(api.confirmLoad).toHaveBeenCalledOnce());
+    expect(localStorage.getItem(storageKey)).toBe(id);
+    expect(screen.getByLabelText(/Gallons mixed now/)).toHaveValue('60');
+    fireEvent.click(button);
+    await waitFor(() => expect(localStorage.getItem(storageKey)).toBeNull());
+    expect(api.confirmLoad.mock.calls.map(([, key]) => key)).toEqual([`mixer-tank:${id}`, `mixer-tank:${id}`]);
+  });
+
+  it('stops confirmation if storage becomes unwritable while the form is open', async () => {
+    const button = await openTank();
+    vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => { throw new Error('quota'); });
+    fireEvent.click(button);
+    await waitFor(() => expect(toast).toHaveBeenCalledWith('error', expect.stringMatching(/storage/)));
+    expect(api.confirmLoad).not.toHaveBeenCalled();
+  });
+
+  it('leaves another login alone and refuses to overwrite a change during plan loading', async () => {
+    const other = 'crx-mixer-unsettled-load:u2';
+    localStorage.setItem(other, first);
+    api.loadMixableJobs.mockResolvedValue([job('j-1', 40)]);
+    api.loadRecipe.mockImplementation(async () => {
+      localStorage.setItem(storageKey, second);
+      return [line('j-1')];
+    });
+    await pickAndMix(['j-1']);
+    await waitFor(() => expect(toast).toHaveBeenCalledWith('error', expect.stringMatching(/another tab/i)));
+    expect(localStorage.getItem(storageKey)).toBe(second);
+    expect(localStorage.getItem(other)).toBe(first);
+  });
+
+  it('preserves an unresolved reference on an unknown server refusal', async () => {
+    localStorage.setItem(storageKey, first);
+    api.loadMixableJobs.mockResolvedValue([job('j-1', 40)]);
+    api.loadFieldLoad.mockRejectedValue(new Error('FIELD_LOAD_UNAVAILABLE'));
+    await pickAndMix(['j-1']);
+    await waitFor(() => expect(toast).toHaveBeenCalled());
+    expect(localStorage.getItem(storageKey)).toBe(first);
+    expect(api.loadRecipe).not.toHaveBeenCalled();
+  });
+
+  it('recovers the saved receipt after a conflicting retry without replacing typed amounts', async () => {
+    const button = await openTank();
+    const id = localStorage.getItem(storageKey);
+    api.confirmLoad.mockRejectedValue(new Error('IDEMPOTENCY_INTENT_MISMATCH'));
+    api.loadFieldLoad.mockResolvedValue({
+      load_id: id, jobs: [{ job_number: 'ORIGINAL' }], finished_gallons: 32, revisions: [],
+    });
+    fireEvent.click(button);
+    expect(await screen.findByRole('dialog')).toHaveTextContent('ORIGINAL');
+    expect(localStorage.getItem(storageKey)).toBeNull();
+    expect(screen.getByLabelText(/Gallons mixed now/)).toHaveValue('60');
+  });
+
   beforeEach(() => {
+    vi.stubGlobal('navigator', { ...navigator, locks: {
+      request: (_key: string, _options: unknown, run: (lock: object) => Promise<void>) => run({}),
+    } });
     localStorage.clear();
     toast.mockReset();
     Object.values(api).forEach((fn) => fn.mockReset());

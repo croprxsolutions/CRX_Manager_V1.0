@@ -1,24 +1,63 @@
-import { useEffect, useState } from 'react';
+import { useLayoutEffect, useRef } from 'react';
 
-/**
- * One ID per tank (Mason, 2026-12-06, "mt-b yes"): made when the tank's form opens and kept on the tablet per login
- * until the database confirms that tank. Every retry, reload or back-out reuses it as both the load id and the retry
- * key, and the database keeps one load per id, so one tank's stock can never be taken twice, even after the retry
- * receipt has expired. If a reload reopens the form while the first save is still on its way and different amounts
- * are typed, the database refuses whichever arrives second (same id and key, other contents), so the one saved load
- * and its stock always agree; the screen then sends the mixer to open that load.
- */
-export function useUnsettledLoadId(profileId: string | undefined): [string | null, (loadId: string | null) => void] {
-  const storageKey = profileId ? `crx-mixer-unsettled-load:${profileId}` : null;
-  const [loadId, setState] = useState<string | null>(null);
-  useEffect(() => { setState(storageKey ? localStorage.getItem(storageKey) : null); }, [storageKey]);
-  const set = (next: string | null) => {
-    setState(next);
-    if (!storageKey) return;
-    if (next) localStorage.setItem(storageKey, next); else localStorage.removeItem(storageKey);
-  };
-  return [loadId, set];
+const unavailable = 'Cannot protect this tank in this browser. Use a secure, updated browser with storage enabled. Check earlier loads with the office before mixing again.';
+const changed = 'Another tab changed the pending tank. Go back to jobs and check the saved loads before mixing again.';
+
+export interface PendingTank {
+  read: () => string | null;
+  keep: (id: string, expected: string | null) => void;
+  clear: (id: string) => void;
 }
 
-/** The confirm retry key for a tank: fixed by its load id, so a reload or a new screen sends the same key. */
+/** One reference per login, shared by tabs. Keep it on navigation away so reopening checks the receipt. */
+export function useUnsettledLoadId(profileId: string | undefined) {
+  const active = useRef(false);
+  useLayoutEffect(() => {
+    active.current = true;
+    return () => { active.current = false; };
+  }, []);
+
+  return async (run: (tank: PendingTank) => Promise<void>) => {
+    if (!profileId || !navigator.locks) throw new Error(unavailable);
+    const key = `crx-mixer-unsettled-load:${profileId}`;
+    const read = () => {
+      if (!active.current) throw new Error(unavailable);
+      let id;
+      try {
+        id = localStorage.getItem(key);
+      } catch {
+        throw new Error(unavailable);
+      }
+      if (id !== null && !/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(id)) {
+        throw new Error('Invalid tank reference. Ask the office to check saved loads before resetting browser storage.');
+      }
+      return id;
+    };
+
+    await navigator.locks.request(key, { ifAvailable: true }, async (lock) => {
+      if (!lock) throw new Error('Another tab is checking or saving a tank. Wait for it to finish. If it is stuck, close that tab and reopen the mixer to check the load.');
+      await run({
+        read,
+        keep(id, expected) {
+          if (read() !== expected) throw new Error(changed);
+          try {
+            localStorage.setItem(key, id);
+          } catch {
+            throw new Error(unavailable);
+          }
+          if (read() !== id) throw new Error(unavailable);
+        },
+        clear(id) {
+          // The load is already settled. A failed cleanup must never invite a second submission.
+          try {
+            if (read() === id) localStorage.removeItem(key);
+          } catch {
+            // Reopening checks the retained reference against the server.
+          }
+        },
+      });
+    });
+  };
+}
+
 export const tankConfirmKey = (loadId: string) => `mixer-tank:${loadId}`;

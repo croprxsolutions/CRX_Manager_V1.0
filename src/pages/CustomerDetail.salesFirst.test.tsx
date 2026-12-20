@@ -127,6 +127,21 @@ describe('CustomerDetail puts sales first', () => {
     }
   });
 
+  it('never repeats a hidden quote and names a cancelled source when revealed', async () => {
+    const cancelled = { ...quotes[0], id: 'cancelled', quote_number: 'Q-300', status: 'cancelled' };
+    mockFrom.mockImplementation((table: string) => {
+      if (table === 'customers') return query(customer);
+      return query(table === 'quotes' ? [cancelled, ...quotes] : []);
+    });
+    renderAt('/customers/customer-1');
+    const reveal = await screen.findByRole('button', { name: 'Show cancelled (1)' });
+    expect(screen.queryByRole('button', { name: /Repeat/ })).not.toBeInTheDocument();
+    fireEvent.click(reveal);
+    expect(screen.getByText('Q-300')).toBeVisible();
+    fireEvent.click(screen.getByRole('button', { name: 'Repeat cancelled quote Q-300' }));
+    await waitFor(() => expect(mockUntypedRpc).toHaveBeenCalledWith('duplicate_quote', expect.objectContaining({ p_source_quote_id: 'cancelled' })));
+  });
+
   it('Repeat last quote sits next to New quote and copies the newest quote', async () => {
     renderAt('/customers/customer-1');
     await screen.findByDisplayValue('Sales Farm');

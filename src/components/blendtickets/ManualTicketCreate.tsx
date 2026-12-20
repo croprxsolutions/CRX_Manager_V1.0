@@ -4,6 +4,7 @@ import { Plus, Trash2, Save, AlertCircle, Beaker } from 'lucide-react';
 import Button from '../ui/Button';
 import Card from '../ui/Card';
 import Input from '../ui/Input';
+import NumberBox from '../quotes/NumberBox';
 import SearchableSelect from '../ui/SearchableSelect';
 import { supabase, assertRpcResult } from '../../lib/db';
 import { useAuth } from '../../contexts/AuthContext';
@@ -842,12 +843,12 @@ export function ManualTicketCreate({ customers, onComplete }: ManualTicketCreate
 
               <div className="col-span-4 md:col-span-1">
                 <label htmlFor={product.tempId + '-qty'} className="block text-xs font-medium text-gray-700 mb-1">Qty</label>
-                <Input
+                <NumberBox
                   id={product.tempId + '-qty'}
-                  type="number"
                   step="0.01"
                   value={product.quantity || ''}
-                  onChange={(e) => updateProduct(product.tempId, 'quantity', parseFloat(e.target.value) || 0)}
+                  onText={(text) => updateProduct(product.tempId, 'quantity', parseFloat(text) || 0)}
+                  className="w-full px-3 py-2.5 text-sm text-nav-dark bg-white border border-gray-300 rounded-lg placeholder:text-gray-500 focus:outline-none focus:ring-2 focus:ring-crx-green/20 focus:border-crx-green disabled:opacity-50 disabled:bg-gray-50 transition-colors duration-150"
                 />
               </div>
 

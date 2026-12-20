@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { Plus, Trash2 } from 'lucide-react';
 import { supabase, assertRpcResult } from '../../lib/db';
 import Dropdown from './Dropdown';
+import NumberBox from '../quotes/NumberBox';
 import type { CommissionSplit } from '../../types';
 
 // Fallback only — the live list comes from list_commission_recipients(),
@@ -124,10 +125,9 @@ export default function CommissionSplitEditor({
                 />
               </div>
               <div className="relative w-24 shrink-0">
-                <input
-                  type="number"
+                <NumberBox
                   value={split.percentage || ''}
-                  onChange={(e) => updateSplit(i, 'percentage', e.target.value)}
+                  onText={(text) => updateSplit(i, 'percentage', text)}
                   placeholder="0"
                   aria-label={`Commission percentage for split ${i + 1}`}
                   disabled={disabled}

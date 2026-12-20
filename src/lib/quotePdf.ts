@@ -38,6 +38,7 @@ interface PdfQuoteSection {
 
 interface PdfQuoteItem {
   product_name: string;
+  manufacturer?: string;
   category?: string;
   notes?: string;
   suggested_rate?: string;
@@ -79,6 +80,7 @@ interface PdfQuoteData {
 // Column definitions for the dynamic PDF column system
 const PDF_COLUMN_DEFS: Record<string, { label: string; getValue: (item: PdfQuoteItem) => string; align?: 'right' }> = {
   product: { label: 'Product', getValue: (item) => item.product_name },
+  manufacturer: { label: 'Manufacturer', getValue: (item) => item.manufacturer || '' },
   category: { label: 'Category', getValue: (item) => item.category || '' },
   notes: { label: 'Notes', getValue: (item) => item.notes || '' },
   sug_rate: { label: 'Sug. Rate', getValue: (item) => item.suggested_rate || '-' },
@@ -111,7 +113,7 @@ function quoteDetails(data: PdfQuoteData): [string, string][] {
   ];
 }
 
-// Summed in whole cents, as the screen's pass total (computeQuoteTotals), so it matches the $/acre's dividend.
+// Summed in whole cents, as the screen's pass total (computeQuoteTotals). The $/acre comes from price × rate, never from this total.
 function sectionTotal(section: PdfQuoteSection): number {
   return section.items.reduce((cents, item) => cents + Math.round(exactRound2([item.total_price]) * 100), 0) / 100;
 }

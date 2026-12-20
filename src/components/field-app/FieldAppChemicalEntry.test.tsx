@@ -11,7 +11,9 @@
  */
 
 import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { useState } from 'react';
 import { render, screen, fireEvent, act } from '@testing-library/react';
+import { ToastProvider } from '../ui/Toast';
 import FieldAppChemicalEntry, { type ChemicalLine } from './FieldAppChemicalEntry';
 
 const { mockFrom, mockLimit, mockSelectOrder } = vi.hoisted(() => {
@@ -133,6 +135,24 @@ describe('FieldAppChemicalEntry', () => {
     const next = onChange.mock.calls[onChange.mock.calls.length - 1][0] as ChemicalLine[];
     expect(next[0].unit_price_cents).toBe(7000);
     expect(next[0].manual_override).toBe(true);
+  });
+
+  // Typing one key at a time: the box rewrote the first key as "1.00", so 12.50 saved as $1.00 and 0.09 as $9.00.
+  it.each([['12.50', 1250], ['125', 12500], ['0.09', 9]])('a price typed key by key (%s) is kept and saved as typed', async (text, cents) => {
+    function Page() {
+      const [lines, setLines] = useState([makeLine()]);
+      return <><FieldAppChemicalEntry chemicals={lines} onChemicalsChange={setLines} totalAppliedAcres={50} /><output>{lines[0].unit_price_cents}</output></>;
+    }
+    await act(async () => { render(<ToastProvider><Page /></ToastProvider>); });
+    const box = screen.getByDisplayValue('65.00') as HTMLInputElement;
+    for (let i = 1; i <= text.length; i++) {
+      const step = text.slice(0, i);
+      fireEvent.change(box, { target: { value: step } });
+      if (!step.endsWith('.')) expect(box.value).toBe(step); // jsdom blanks "12."; a browser keeps it
+    }
+    fireEvent.blur(box);
+    expect(box.value).toBe((cents / 100).toFixed(2));
+    expect(document.querySelector('output')!.textContent).toBe(String(cents));
   });
 
   // Mason's 2026-09-03 decision: a price with more than two decimals is REFUSED.

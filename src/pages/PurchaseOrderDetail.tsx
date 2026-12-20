@@ -12,6 +12,7 @@ import { useAuth } from '../contexts/AuthContext';
 import { supabase, sanitizeError, assertRpcResult, hasRpcCode, RpcErrorCodes } from '../lib/db';
 import { runCriticalAction } from '../lib/criticalAction';
 import { useIdempotencyKey } from '../hooks/useIdempotencyKey';
+import { PURCHASE_ORDERS_CHANGED } from '../hooks/usePurchaseOrderFeedback';
 import { useActiveWarehouses, warehouseOptions } from '../hooks/useActiveWarehouses';
 import { fingerprintIntentPayload, getIdempotencyBindingRejection } from '../lib/idempotency';
 import {
@@ -1508,6 +1509,7 @@ export default function PurchaseOrderDetail() {
 
       if (error) throw error;
       assertRpcResult(data, 'cancel_purchase_order');
+      window.dispatchEvent(new Event(PURCHASE_ORDERS_CHANGED));
       cancelPOIdem.resetKeyFor(cancelScope);
 
       toast('success', 'Purchase order cancelled');

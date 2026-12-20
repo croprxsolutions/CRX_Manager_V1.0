@@ -18,6 +18,7 @@
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { render, screen, act, fireEvent, waitFor, within } from '@testing-library/react';
+import { sendEmail } from '../lib/emailService';
 import FieldApplicationInvoice from './FieldApplicationInvoice';
 import FieldApplicationInvoiceRoute from '../components/FieldApplicationInvoiceRoute';
 import { readFileSync } from 'node:fs';
@@ -79,6 +80,11 @@ vi.mock('../lib/db', () => ({
 
 vi.mock('../lib/sentry', () => ({
   Sentry: { captureException: vi.fn() },
+}));
+
+vi.mock('../lib/emailService', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../lib/emailService')>()),
+  sendEmail: vi.fn(),
 }));
 
 vi.mock('../lib/activityLogger', () => ({
@@ -848,6 +854,66 @@ describe('FieldApplicationInvoice — #33 discount on a NEW invoice reaches the 
     await waitFor(() => {
       expect(screen.queryByTitle(/Early-pay discount earned/i)).not.toBeInTheDocument();
     });
+  });
+});
+
+describe('FieldApplicationInvoice — proof preview', () => {
+  it.each(['success', 'failure'])('keeps the preview open through send until %s', async (outcome) => {
+    mockUseParams.mockReturnValue({ id: 'inv-solo' });
+    mockFrom.mockImplementation(makeFromMock({
+      invoices: { data: [{
+        id: 'inv-solo', invoice_number: 'INV-1001', invoice_type: 'field_application',
+        invoice_date: '2026-04-29', season: 2026, status: 'draft', job_id: 'job-1',
+        invoice_group_id: null, invoice_post_version: 'v1:inv-solo',
+      }] },
+      field_app_locations: { data: [{ id: 'loc-1', field_id: 'field-1', applied_acres: 20 }] },
+      jobs: { data: [{ id: 'job-1', status: 'invoiced', job_number: 'J-1', job_date: '2026-04-29' }] },
+    }));
+    mockRpc.mockImplementation(async (name: string) => {
+      if (name === 'get_job_proof_data') return { data: {
+        job_id: 'job-1', job_number: 'J-1', application_date: '2026-04-29', fields: [], products: [],
+      }, error: null };
+      if (name === 'record_job_post_notifications') return { data: {
+        recipients_with_email: 1, recipients_without_email: 0,
+        recipients: [{ customer_id: 'cust-1', has_email: true, email: 'test@example.invalid',
+          notification_id: 'notice-1', email_idempotency_key: 'test-key' }],
+      }, error: null };
+      return { data: { success: true }, error: null };
+    });
+    let finish!: () => void;
+    const pending = new Promise<void>((resolve) => { finish = resolve; });
+    vi.mocked(sendEmail).mockImplementationOnce(async () => {
+      await pending;
+      if (outcome === 'failure') throw new Error('Simulated send failure');
+      return { success: true };
+    });
+
+    await renderPage();
+    const open = await screen.findByRole('button', { name: 'Send Proof' });
+    await waitFor(() => expect(open).toBeEnabled());
+    fireEvent.click(open);
+    const dialog = await screen.findByRole('dialog', { name: /Your Field Was Sprayed/ });
+    const preview = within(dialog);
+    const send = preview.getByRole('button', { name: 'Send Proof' });
+    fireEvent.click(send);
+    await waitFor(() => expect(sendEmail).toHaveBeenCalledOnce());
+    expect(send).toBeDisabled();
+    expect(preview.getByRole('button', { name: 'Cancel' })).toBeDisabled();
+    expect(preview.getByRole('button', { name: 'Close' })).toBeDisabled();
+    fireEvent.keyDown(document, { key: 'Escape' });
+    fireEvent.click(dialog.querySelector('[aria-hidden="true"]')!);
+    expect(dialog).toBeInTheDocument();
+
+    await act(async () => finish());
+    if (outcome === 'success') {
+      expect(mockToast).toHaveBeenCalledWith('success', expect.stringContaining('Proof sent'));
+      expect(dialog).not.toBeInTheDocument();
+    } else {
+      expect(mockToast).toHaveBeenCalledWith('error', expect.stringContaining('failed'));
+      expect(send).toBeEnabled();
+      fireEvent.keyDown(document, { key: 'Escape' });
+      expect(dialog).not.toBeInTheDocument();
+    }
   });
 });
 

@@ -73,7 +73,7 @@ public signature, type, grant, or pricing implementation changes.
 
 ---
 
-## Manual comparison reviews (pending 20270429120300)
+## Manual comparison reviews (pending 20270429160000)
 
 Admins with page access open `list_cmp_label_options`, use `preview_cmp_label` for the affected choices and confirmation fingerprint, then call `save_cmp_label` with that fingerprint, the same label, expected revision and a retry key. A withdrawal requires its own preview. A new review replaces the selected package list for the family.
 

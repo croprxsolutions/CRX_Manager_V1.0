@@ -5,7 +5,7 @@ import { fileURLToPath } from 'node:url';
 import { applyAsOneMessage, buildContainer, psql, removeContainer, seedUsers } from './undo-paths/harness.mjs';
 
 try {
-  const candidate = '20270429120300_cmp2_manual_label.sql';
+  const candidate = '20270429160000_cmp2_manual_label.sql';
   buildContainer({ stopBefore: candidate });
   applyAsOneMessage(fileURLToPath(new URL('../../supabase/migrations/' + candidate, import.meta.url)));
   seedUsers();

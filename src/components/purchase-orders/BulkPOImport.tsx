@@ -1166,6 +1166,10 @@ export default function BulkPOImport({ open, onClose, onSuccess }: BulkPOImportP
                                       )}
                                       <NumberBox
                                         clearOnBadInput
+                                        onBlur={(e) => {
+                                          // A browser can retain "2e" even when .value is blank. Restore the accepted row value.
+                                          if (e.currentTarget.validity.badInput) e.currentTarget.value = String(item.quantity_ordered || '');
+                                        }}
                                         value={item.quantity_ordered || ''}
                                         aria-label={`Quantity for ${item.extracted_name}, PO ${poIdx + 1}, line ${itemIdx + 1}`}
                                         aria-invalid={Boolean(importQuantityError(item))}

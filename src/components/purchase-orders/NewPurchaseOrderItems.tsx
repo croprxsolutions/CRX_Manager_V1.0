@@ -6,6 +6,7 @@ import type { POItemDraft, Product } from '../../types';
 import { parsePurchaseOrderUnitCostDollars, purchaseOrderCentsToDollars, purchaseOrderLineTotalCents } from '../../lib/purchaseOrderMoney';
 import { formatUSD as fmt } from '../../lib/money';
 import { receiptUnitWarning } from '../../lib/usableReceiving';
+import { restoreIncompleteQuantity } from '../../lib/purchaseOrderDraft';
 
 type PickerProduct = Product & ProductOptionPresentationModel;
 
@@ -76,7 +77,14 @@ export default function NewPurchaseOrderItems({
                       <td className="px-4 py-3">
                         <input type="number" aria-label={`Quantity for ${product?.product_name || 'line'}`}
                           value={item.quantity_ordered} onChange={(event) => updateItem(item.key, 'quantity_ordered', event.target.value)}
-                          min="0" step="any" className="w-full px-2 py-1.5 text-sm border border-gray-200 rounded-lg focus:outline-none focus:ring-1 focus:ring-crx-green/30 focus:border-crx-green" />
+                          onInput={(event) => event.currentTarget.setCustomValidity('')}
+                          onBlur={({ currentTarget }) => {
+                            // Keep a started line visible to validation even if no product is selected yet.
+                            if (currentTarget.validity.badInput) currentTarget.setCustomValidity('Finish the quantity.');
+                            restoreIncompleteQuantity(currentTarget, item.quantity_ordered);
+                          }}
+                          min="0" step="any" className="peer w-full px-2 py-1.5 text-sm border border-gray-200 rounded-lg focus:outline-none focus:ring-1 focus:ring-crx-green/30 focus:border-crx-green invalid:border-red-500" />
+                        <span className="hidden peer-invalid:block text-xs text-red-700">Enter a complete quantity above zero.</span>
                       </td>
                       {isAdmin && (
                         <td className="px-4 py-3">

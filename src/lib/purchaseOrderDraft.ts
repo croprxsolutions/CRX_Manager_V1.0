@@ -14,23 +14,33 @@ export function purchaseOrderDraftIdentity(
   return JSON.stringify([vendor, expectedDate, notes, poId, lines.sort()]);
 }
 
+export function restoreIncompleteQuantity(input: HTMLInputElement, quantity: string | number) {
+  // A browser can retain "2e" even when .value is already blank.
+  if (input.validity.badInput) input.value = String(quantity);
+}
+
 export function validatePurchaseOrderItems(
   items: POItemDraft[],
   products: Product[],
   inputs: NodeListOf<HTMLInputElement> | undefined,
 ): { validItems: POItemDraft[] } | { error: string } {
+  // New PO has one number input per row, in line order.
+  const unfinished = (index: number) => inputs?.[index]?.validity.badInput || inputs?.[index]?.validity.customError;
   const startedItems = items.filter((item, index) =>
-    item.product_id || item.quantity_ordered || item.unit_cost.trim() || item.unit_size.trim() || inputs?.[index]?.validity.badInput,
+    item.product_id || item.quantity_ordered || item.unit_cost.trim() || item.unit_size.trim() || unfinished(index),
   );
   for (const item of startedItems) {
     const index = items.indexOf(item);
     const product = products.find((candidate) => candidate.id === item.product_id);
     const line = product?.product_name ? `"${product.product_name}"` : `line ${index + 1}`;
+    if (unfinished(index)) {
+      return { error: `Finish the quantity for ${line} or remove the line.` };
+    }
     if (!item.product_id) {
       return { error: `Choose a product for ${line}.` };
     }
     const quantity = Number(item.quantity_ordered);
-    if (inputs?.[index]?.validity.badInput || !Number.isFinite(quantity) || quantity <= 0) {
+    if (!Number.isFinite(quantity) || quantity <= 0) {
       return { error: `Enter a quantity greater than zero for ${line}.` };
     }
     const unit = product?.inventory_unit?.trim() || product?.unit_size?.trim() || '';

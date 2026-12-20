@@ -370,10 +370,11 @@ function LineAcres({ item, onAcres, disabled }: { item: LocalItem; onAcres: (acr
 const plansOnZeroAcres = (items: LocalItem[]) =>
   items.some((i) => (i.actual_rate ?? 0) > 0) && !items.some((i) => (i.acres ?? 0) > 0);
 
-/** KI-193: the database names the line or rolled-over product a first send refused and what to do. */
+/** KI-193: the database names the line, rolled-over product or passed expiry date a send refused and what to do. */
 const isNamedSendRefusal = (err: unknown) =>
   [RpcErrorCodes.QUOTE_FIRST_SEND_NOT_READY, RpcErrorCodes.ROLLOVER_SOURCE_CHANGED,
-    RpcErrorCodes.ROLLOVER_FIRM_NEEDS_DATE, RpcErrorCodes.ROLLOVER_SOURCE_NOT_SENT].some((code) => hasRpcCode(err, code));
+    RpcErrorCodes.ROLLOVER_FIRM_NEEDS_DATE, RpcErrorCodes.ROLLOVER_SOURCE_NOT_SENT,
+    RpcErrorCodes.ROLLOVER_ALREADY_ROLLED, RpcErrorCodes.QUOTE_EXPIRY_IN_PAST].some((code) => hasRpcCode(err, code));
 
 /** A section note's box, drawn where its text prints. Clear empties it and keeps it open; Remove
  *  closes it. An empty note saves as none either way. */
@@ -4487,7 +4488,10 @@ function QuoteBuilder() {
         customerId,
       });
     } catch (err) {
-      Sentry.captureException(err instanceof Error ? err : new Error(String(err)), { tags: { source: 'critical_action', action: 'email_quote_to_grower' } });
+      // A named refusal (e.g. a line with no quantity) is shown to the rep; it is not a fault (same as Mark as presented).
+      if (!isNamedSendRefusal(err)) {
+        Sentry.captureException(err instanceof Error ? err : new Error(String(err)), { tags: { source: 'critical_action', action: 'email_quote_to_grower' } });
+      }
       if (!emailStillShown()) return;
       if (hasRpcCode(err, RpcErrorCodes.QUOTE_STALE_WRITE)
         || hasRpcCode(err, RpcErrorCodes.IDEMPOTENCY_PAYLOAD_CONFLICT)) {
@@ -4511,10 +4515,22 @@ function QuoteBuilder() {
       return false;
     }
     if (!profile) return false;
+    // Opening another quote while this runs must not paint that quote as sent (Sol on #4187, MED).
+    const presentingFor = quoteId;
+    const presentLoad = quoteLoadSerialRef.current;
+    const presentStillShown = () => routeQuoteIdRef.current === presentingFor && quoteLoadSerialRef.current === presentLoad;
+    // This quote's version key, so a mark confirmed after the rep opened another quote still retires it.
+    const retireVersionKey = resetCreateVersionIdempotencyKey;
+    const notMarkedAfterLeaving = () => {
+      toast('warning', `Quote ${quoteNumber} was NOT marked as presented. Reopen it and try again.`);
+      return false;
+    };
     if (!priceLocked && !(await confirmManualPrices('Keep prices and mark as presented'))) return false;
+    if (!presentStillShown()) return notMarkedAfterLeaving();
     // Save current state first
     const savedId = await saveQuote(status === 'draft' ? 'draft' : status, false, { beforeSend: true });
     if (!savedId) return false;
+    if (!presentStillShown()) return notMarkedAfterLeaving();
     // The save moved the quote to a new row version: an attempt held from an earlier refused press names an old one
     // (same as the email path; Claude review, 15 Dec).
     resetCreateVersionAttempt();
@@ -4531,6 +4547,17 @@ function QuoteBuilder() {
       });
       if (error) throw error;
       const ver = versionData;
+      if (!presentStillShown()) {
+        // Committed for the quote the rep left: retire its key and log it, but leave the open quote's screen alone.
+        retireVersionKey();
+        toast('info', `Quote ${quoteNumber} was marked as presented (version ${ver.version_number}).`);
+        try {
+          await logActivity({ event: 'quote_presented', description: `Quote ${quoteNumber} V${ver.version_number} marked as presented to ${selectedCustomer?.farm_name || 'customer'}`, performedBy: profile.id, entityType: 'quote', entityId: savedId, customerId });
+        } catch (logError) {
+          Sentry.captureException(logError instanceof Error ? logError : new Error(String(logError)), { tags: { source: 'activity_log', action: 'quote_presented' } });
+        }
+        return false;
+      }
       // Version creation can update the quote. Keep the committed sent status
       // even if the follow-up version read fails; that condition clears the
       // local token and tells the operator to refresh instead of faking failure.
@@ -4563,6 +4590,8 @@ function QuoteBuilder() {
       return rowVersionConfirmed;
     } catch (err: unknown) {
       Sentry.captureException(err instanceof Error ? err : new Error(String(err)), { tags: { source: 'critical_action', action: 'create_quote_version' } });
+      // The refusal is about the quote the rep left: never open recovery on the one now shown.
+      if (!presentStillShown()) return notMarkedAfterLeaving();
       if (hasRpcCode(err, RpcErrorCodes.QUOTE_STALE_WRITE)
         || hasRpcCode(err, RpcErrorCodes.IDEMPOTENCY_PAYLOAD_CONFLICT)) {
         resetCreateVersionAfterReloadRef.current = true;

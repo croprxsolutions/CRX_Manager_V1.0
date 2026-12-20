@@ -1447,7 +1447,10 @@
       "url": "/purchase-orders",
       "pageKey": "purchase-orders",
       "page": {
-        "type": "lazy pages/PurchaseOrders"
+        "type": "OfficePurchaseOrderGate",
+        "children": {
+          "type": "lazy pages/PurchaseOrders"
+        }
       },
       "access": {
         "admin": "/purchase-orders shows /purchase-orders",
@@ -1465,7 +1468,10 @@
       "url": "/purchase-orders/id-123",
       "pageKey": "purchase-orders",
       "page": {
-        "type": "lazy pages/PurchaseOrderDetail"
+        "type": "OfficePurchaseOrderGate",
+        "children": {
+          "type": "lazy pages/PurchaseOrderDetail"
+        }
       },
       "access": {
         "admin": "/purchase-orders/id-123 shows /purchase-orders/:id",

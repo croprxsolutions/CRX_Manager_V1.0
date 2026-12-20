@@ -5,6 +5,7 @@
 import { lazy, type ReactNode } from 'react';
 import { Navigate } from 'react-router-dom';
 import LegacyTabRedirect from './components/LegacyTabRedirect';
+import OfficePurchaseOrderGate from './components/purchase-orders/OfficePurchaseOrderGate';
 import type { UserRole } from './types';
 
 /**
@@ -320,9 +321,9 @@ export const APP_PAGES = [
     // Office: view, submit and cancel only (Mason, 2026-12-13, #3608); the server checks the same Page Access key.
     key: 'purchase-orders', label: 'Purchase Orders', category: 'Inventory & Buying', roles: ['admin', 'sales_rep', 'office'],
     routes: [
-      { path: 'purchase-orders', element: <PurchaseOrders /> },
+      { path: 'purchase-orders', element: <OfficePurchaseOrderGate><PurchaseOrders /></OfficePurchaseOrderGate> },
       { path: 'purchase-orders/new', element: <NewPurchaseOrder />, roles: ['admin', 'sales_rep'] },
-      { path: 'purchase-orders/:id', element: <PurchaseOrderDetail /> },
+      { path: 'purchase-orders/:id', element: <OfficePurchaseOrderGate><PurchaseOrderDetail /></OfficePurchaseOrderGate> },
     ],
   },
   {

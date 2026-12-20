@@ -48,6 +48,10 @@ Refuted or not new: release ordering (18) is the Delivery paragraph above plus #
 
 Follow-ups (behavior shared with sales reps today, or needing an admin to flip Page Access while Office is mid-action; not introduced by this change): Page Access revoked mid-session can make the list read as empty or leave cached exports and a running batch (4, 5, 6, 10); stale-draft cancel right after submit (8); cancel against a PO changed by someone else (9); bulk summary wording and `already_cancelled` wording (11, 12); unpaged detail lines (14); export scope wording (19); lines without a product hidden from Outstanding Items (20); cancel recovery guidance (21); cross-screen retry keys (22); role-specific help text (24).
 
+## Sol round 1 fix (2026-12-20)
+
+Sol HIGH: if this screen reached an environment before #3878, Office's PO reads would return no rows (not an error) and the list would say nothing is on order. Fix: `OfficePurchaseOrderGate` wraps the list and detail routes. For Office it calls the server's `caller_page_allowed('purchase-orders')` (EXECUTE granted to `authenticated` since 20270422210000) and mounts the page only on an explicit `true`; `false` shows "Purchase Orders is not turned on for your account", a failed check shows a retryable error. Before #3878 the helper answers `false` for this unknown key (it fails closed), so the screen can never show Office a misleading empty list, whatever the merge order. Admins and sales reps pass through without a call.
+
 ## Open business decisions
 
 None.

@@ -1,15 +1,15 @@
-// Gemini staging review requests (Mason, 2026-12-15). Advisory only: posts the fixed comment `/gemini review`,
-// with a second-line HTML marker naming the PR and head, at most once per PR head, on open, ready PRs into
-// staging in this repository. It never waits for, or assumes, Gemini's answer. Anything it cannot read means
-// no comment for that PR and a red run (fail closed); incomplete data means that PR is skipped.
+// Gemini staging review requests (Mason, 2026-12-15; strictly opt-in per PR since 2026-12-20). Advisory only: posts the
+// fixed comment `/gemini review`, with a second-line HTML marker naming the PR and head, at most once per PR head, on
+// open, ready PRs into staging in this repository. It never waits for, or assumes, Gemini's answer. Anything it
+// cannot read means no comment for that PR and a red run (fail closed); incomplete data means that PR is skipped.
 // Unverified until the live manual trial: that Gemini still acts on the command when the marker line follows it.
-// Modes (workflow: .github/workflows/gemini-staging.yml):
-//   one <n>   manual trial for one PR; always allowed.
-//   event     the PRs of the CI run that triggered this run, when it starts (early) and again when it
-//             completes (fallback; the marker dedupes); only when GEMINI_STAGING_AUTO=on.
-//   catch-up  every open PR into staging; only when GEMINI_STAGING_AUTO=on.
-// Usage: node .github/scripts/gemini-staging.mjs <one <n>|event|catch-up> [--dry-run]
-// A real (non-dry) run only works inside this repository's workflow running from main; locally use --dry-run.
+// Modes (workflow: .github/workflows/gemini-staging.yml); nothing runs on its own, a person starts every request:
+//   one <n>  manual trial for one PR (workflow_dispatch from main).
+//   label    a person added the label `needs-gemini` to the PR (pull_request_target, from staging). Only that label
+//            counts; later pushes are never asked until the label is added again.
+// Usage: node .github/scripts/gemini-staging.mjs <one <n>|label> [--dry-run]
+// A real (non-dry) run only works inside this repository's workflow on its trusted branch (main for `one`, staging
+// for `label`); locally use --dry-run.
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { ownerHoldProblem } from '../../.claude/hooks/pr-owner-hold-lib.mjs';
@@ -18,9 +18,10 @@ export const REPO = 'croprxsolutions/CRX_Manager_V1.0';
 export const BASE = 'staging';
 export const COMMAND = '/gemini review';
 export const GEMINI_LOGIN = 'gemini-code-assist[bot]';
-export const MAIN_WORKFLOW_REF = `${REPO}/.github/workflows/gemini-staging.yml@refs/heads/main`;
-// Turning automation on must not flood every open PR at once; the next run picks up the rest.
-export const MAX_REQUESTS_PER_RUN = 5;
+export const LABEL = 'needs-gemini';
+const WORKFLOW = `${REPO}/.github/workflows/gemini-staging.yml`;
+export const MAIN_WORKFLOW_REF = `${WORKFLOW}@refs/heads/main`;
+export const LABEL_WORKFLOW_REF = `${WORKFLOW}@refs/heads/${BASE}`;
 export const READ_ATTEMPTS = 3;
 const GH_TIMEOUT_MS = 60_000;
 
@@ -32,13 +33,15 @@ export const marker = (n, head) => `<!-- crx-gemini-request pr=${n} sha=${String
 export const requestBody = (n, head) => `${COMMAND}\n${marker(n, head)}`;
 const lines = (body) => body.split(/\r?\n/).map((l) => l.trim());
 
-// Why this run may not proceed, or null. Writes need this repository's workflow running from main;
-// a dry run may also run locally (no repository set) but never against another repository.
-export function contextProblem(env, dry) {
+// Why this run may not proceed, or null. Writes need this repository's workflow running from its trusted branch
+// (main for a manual run, staging for a label run); a dry run may also run locally (no repository set) but never
+// against another repository.
+export function contextProblem(env, dry, mode = 'one') {
+  const [ref, wfRef] = mode === 'label' ? [`refs/heads/${BASE}`, LABEL_WORKFLOW_REF] : ['refs/heads/main', MAIN_WORKFLOW_REF];
   if (env.GITHUB_REPOSITORY && env.GITHUB_REPOSITORY !== REPO) return `wrong repository ${env.GITHUB_REPOSITORY}`;
   if (dry) return null;
-  if (env.GITHUB_ACTIONS !== 'true' || env.GITHUB_REPOSITORY !== REPO || env.GITHUB_REF !== 'refs/heads/main' || env.GITHUB_WORKFLOW_REF !== MAIN_WORKFLOW_REF) {
-    return `writes need ${MAIN_WORKFLOW_REF} in GitHub Actions; use --dry-run elsewhere`;
+  if (env.GITHUB_ACTIONS !== 'true' || env.GITHUB_REPOSITORY !== REPO || env.GITHUB_REF !== ref || env.GITHUB_WORKFLOW_REF !== wfRef) {
+    return `writes need ${wfRef} in GitHub Actions; use --dry-run elsewhere`;
   }
   return null;
 }
@@ -151,58 +154,28 @@ export function requestOne(gh, n, { expectedHead, dry = false, log = console.log
   return 'posted';
 }
 
-// The PRs this run may consider, as [{ n, expectedHead }], or { error } / { off }.
-export function targets(mode, arg, env, gh, log = console.log) {
+// The PRs this run may consider, as [{ n }], or { error }. A label run asks about the PR that got the label,
+// at its head now (a push after the label is a newer head and still the one the person asked about).
+export function targets(mode, arg, env, log = console.log) {
   if (mode === 'one') {
     return /^[1-9]\d*$/.test(String(arg ?? '')) ? [{ n: Number(arg) }] : { error: 'one needs a pull request number' };
   }
-  if (mode !== 'event' && mode !== 'catch-up') return { error: `unknown mode ${mode}` };
-  if (env.GEMINI_STAGING_AUTO !== 'on') return { off: true };
-  if (mode === 'catch-up') {
-    const out = [];
-    for (const p of pages(gh, `repos/${REPO}/pulls?state=open&base=${BASE}&per_page=100`)) {
-      if (Number.isInteger(p?.number) && p.number > 0) out.push({ n: p.number });
-      else log('skip: a listed pull request has no readable number');
-    }
-    return out;
-  }
-  const head = env.WORKFLOW_RUN_HEAD_SHA;
-  let prs;
-  try { prs = JSON.parse(env.WORKFLOW_RUN_PRS || '[]') ?? []; } catch { prs = undefined; }
-  if (!Array.isArray(prs) || !SHA_RE.test(head ?? '')) return { error: 'triggering CI run details unreadable' };
-  const linked = prs.filter((p) => Number.isInteger(p?.number));
-  // A base other than staging is never ours to ask about.
-  if (linked.length) return linked.filter((p) => p?.base?.ref === BASE).map((p) => ({ n: p.number, expectedHead: head }));
-  // GitHub sometimes sends no PR link (always for forks). Look up one page of open staging PRs on this repo's
-  // branch and keep only those whose head is exactly this commit; anything less is left to the catch-up.
-  const branch = env.WORKFLOW_RUN_HEAD_BRANCH;
-  if (env.WORKFLOW_RUN_HEAD_REPO !== REPO || !branch) return (log('skip: the CI run names no pull request and no branch in this repository'), []);
-  const query = `head=${encodeURIComponent(`${REPO.split('/')[0]}:${branch}`)}`;
-  const found = JSON.parse(gh.read(['api', `repos/${REPO}/pulls?state=open&base=${BASE}&${query}&per_page=100`]));
-  if (!Array.isArray(found)) throw new Error('unexpected pull request lookup');
-  return found.filter((p) => Number.isInteger(p?.number) && p?.base?.ref === BASE && sameSha(p?.head?.sha, head))
-    .map((p) => ({ n: p.number, expectedHead: head }));
+  if (mode !== 'label') return { error: `unknown mode ${mode}` };
+  if (env.LABEL_NAME !== LABEL) return (log(`skip: the label added was not ${LABEL}`), []);
+  return /^[1-9]\d*$/.test(String(env.LABEL_PR ?? '')) ? [{ n: Number(env.LABEL_PR) }] : { error: 'labelled pull request number unreadable' };
 }
 
 export function run(mode, arg, { env = process.env, gh = makeGh(), dry = false, log = console.log } = {}) {
-  const ctx = contextProblem(env, dry);
+  const ctx = contextProblem(env, dry, mode);
   if (ctx) return (log(`::error::${ctx}`), { posted: 0, failed: 1 });
-  let list;
-  try { list = targets(mode, arg, env, gh, log); } catch (e) { list = { error: `could not list PRs (${firstLine(e)})` }; }
-  if (list.off) return (log('Automatic requests are off (GEMINI_STAGING_AUTO is not "on"); nothing done.'), { posted: 0, failed: 0 });
+  const list = targets(mode, arg, env, log);
   if (list.error) return (log(`::error::${list.error}`), { posted: 0, failed: 1 });
   let posted = 0;
   let failed = 0;
-  for (const [i, t] of list.entries()) {
-    if (posted >= MAX_REQUESTS_PER_RUN) { log(`#${t.n} left for the next run: ${MAX_REQUESTS_PER_RUN} requests per run`); continue; }
-    const r = requestOne(gh, t.n, { expectedHead: t.expectedHead, dry, log });
+  for (const t of list) {
+    const r = requestOne(gh, t.n, { dry, log });
     if (r === 'posted' || r === 'would-post') posted++;
-    if (r === 'failed') {
-      // Bound outage traffic: the first failure ends the run; the next scheduled run starts over.
-      failed++;
-      if (i < list.length - 1) log(`stopping after a failure; ${list.length - 1 - i} PR(s) left for the next run`);
-      break;
-    }
+    if (r === 'failed') failed++;
   }
   return { posted, failed };
 }

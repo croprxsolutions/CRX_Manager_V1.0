@@ -48,9 +48,11 @@ should request a review. Check that the PR is still open, ready for review and
 targeting `staging` immediately before requesting it. Skip a version already
 requested or reviewed. The Gemini settings cannot enforce the target branch.
 
-After the workflow in PR #4051 ships and is enabled, it requests review
-when CI starts and checks again at completion and on the schedule.
-The readiness line detects only marked workflow requests for the current
+After the workflow in PR #4051 ships, it requests a review only when a person
+adds the label `needs-gemini` to a ready PR into `staging` (or runs the manual
+one-PR run). Nothing runs on a schedule, on CI or on a push: after a push, add
+the label again to ask about the new commit. Gemini stays advisory and never a
+required check. The readiness line detects only marked workflow requests for the current
 commit. Check manual requests in the conversation. Neither proves a review.
 Open the linked originals. Check the full conversation and Files changed
 when coverage is incomplete. Inspect workflow files separately. The report

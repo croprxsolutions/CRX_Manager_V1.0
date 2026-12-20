@@ -9,10 +9,9 @@ import { useIdempotencyKey } from '../hooks/useIdempotencyKey';
 import MixerJobList from '../components/field-app/MixerJobList';
 import MixerLoadForm from '../components/field-app/MixerLoadForm';
 import MixerLoadView from '../components/field-app/MixerLoadView';
-import { needsPlan, planFingerprint, proposeRows, type DraftInput } from '../components/field-app/mixerLoadDraft';
+import { currentInputs, needsPlan, planFingerprint, proposeRows, type DraftInput } from '../components/field-app/mixerLoadDraft';
 import MixerJobLoadsModal from '../components/field-app/MixerJobLoadsModal';
 import Modal from '../components/ui/Modal';
-import { currentInputs } from '../components/field-app/mixerLoadDraft';
 import type { PendingTank } from '../types';
 import { tankConfirmKey, useUnsettledLoadId } from '../components/field-app/useUnsettledLoadId';
 import { useMixerJobs } from '../components/field-app/useMixerJobs';
@@ -266,20 +265,22 @@ function useTankActions(profileId: string | undefined, mixer: ReturnType<typeof 
       toast('error', `${noPlan.join(', ')} ${noPlan.length === 1 ? 'has' : 'have'} no products planned yet. Ask the office to add them to the job before its first load.`);
       return;
     }
-    const note = 'Enter what really went in the tank. The plan for the acres left is shown under each product.'
+    const note = (unsettledLoadId ? 'An earlier save may still be processing. Use this form only for the same tank. Check saved loads before mixing another. ' : '')
+      + 'Enter what really went in the tank. The plan for the acres left is shown under each product.'
       + (changedPlan.length > 0 ? ` The office changed the plan for ${changedPlan.join(', ')} since the last tank, so this tank starts from the current plan: pick again any product you swapped last time, and check each warehouse.` : '');
     const tankId = unsettledLoadId ?? crypto.randomUUID();
     tank.keep(tankId, unsettledLoadId);
     setView({ kind: 'mix', loadId: tankId, jobs: picked, rows, recipe, note });
   }
 
-  /** 'shown': saved and now on screen; 'free': never saved, so its id may be reused; 'retired': saved but not openable. Throws when unknown. */
+  /** 'shown': saved and now on screen; 'free': not visible yet, reuse the same retry ID; 'retired': saved but not openable. Throws when unknown. */
   async function showIfSaved(tank: PendingTank, loadId: string): Promise<'shown' | 'free' | 'retired'> {
     try {
       const load = await loadFieldLoad(loadId);
       tank.clear(loadId);
       if (view.kind === 'mix') setSavedTank(load);
       else {
+        setSelected(new Set());
         toast('info', 'This tank was already recorded. Check the amounts before starting another.');
         setView({ kind: 'load', load });
       }

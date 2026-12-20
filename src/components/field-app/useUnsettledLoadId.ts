@@ -16,7 +16,7 @@ export function useUnsettledLoadId(profileId: string | undefined) {
     if (!profileId || !navigator.locks) throw new Error(unavailable);
     const key = `crx-mixer-unsettled-load:${profileId}`;
     const read = () => {
-      if (!active.current) throw new Error(unavailable);
+      if (!active.current) throw new Error('The mixer was closed. Reopen it to check this tank.');
       let id;
       try {
         id = localStorage.getItem(key);
@@ -51,6 +51,10 @@ export function useUnsettledLoadId(profileId: string | undefined) {
           }
         },
       });
+    }).catch((error: unknown) => {
+      if (!active.current) return;
+      if (error instanceof DOMException) throw new Error(unavailable);
+      throw error;
     });
   };
 }

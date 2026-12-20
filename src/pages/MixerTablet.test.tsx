@@ -50,8 +50,10 @@ describe('MixerTablet start of a tank', () => {
   const first = '11111111-1111-4111-8111-111111111111';
   const second = '22222222-2222-4222-8222-222222222222';
 
+  const originalLocks = Object.getOwnPropertyDescriptor(navigator, 'locks');
   afterEach(() => {
-    vi.unstubAllGlobals();
+    if (originalLocks) Object.defineProperty(navigator, 'locks', originalLocks);
+    else Reflect.deleteProperty(navigator, 'locks');
     vi.restoreAllMocks();
   });
 
@@ -68,7 +70,7 @@ describe('MixerTablet start of a tank', () => {
   });
 
   it('refuses to open a tank without cross-tab coordination', async () => {
-    vi.stubGlobal('navigator', { ...navigator, locks: undefined });
+    Object.defineProperty(navigator, 'locks', { configurable: true, value: undefined });
     api.loadMixableJobs.mockResolvedValue([job('j-1', 40)]);
     api.loadRecipe.mockResolvedValue([line('j-1')]);
     await pickAndMix(['j-1']);
@@ -163,8 +165,32 @@ describe('MixerTablet start of a tank', () => {
     expect(screen.getByLabelText(/Gallons mixed now/)).toHaveValue('60');
   });
 
+  it('refuses a competing confirmation under the same login without queuing a later save', async () => {
+    const button = await openTank();
+    const request = vi.fn((_name: string, _options: unknown, run: (lock: null) => Promise<void>) => run(null));
+    Object.defineProperty(navigator, 'locks', { configurable: true, value: { request } });
+    fireEvent.click(button);
+    await waitFor(() => expect(toast).toHaveBeenCalledWith('error', expect.stringMatching(/another tab/i)));
+    expect(request).toHaveBeenCalledWith(storageKey, { ifAvailable: true }, expect.any(Function));
+    expect(api.confirmLoad).not.toHaveBeenCalled();
+    expect(screen.getByLabelText(/Gallons mixed now/)).toHaveValue('60');
+  });
+
+  it.each(['damaged', 'unreadable'])('blocks a %s pending reference without replacing it', async (problem) => {
+    localStorage.setItem(storageKey, problem === 'damaged' ? 'not-a-uuid' : first);
+    const write = vi.spyOn(Storage.prototype, 'setItem');
+    if (problem === 'unreadable') {
+      vi.spyOn(Storage.prototype, 'getItem').mockImplementation(() => { throw new Error('denied'); });
+    }
+    api.loadMixableJobs.mockResolvedValue([job('j-1', 40)]);
+    await pickAndMix(['j-1']);
+    await waitFor(() => expect(toast).toHaveBeenCalledWith('error', expect.stringMatching(/storage/)));
+    expect(api.loadFieldLoad).not.toHaveBeenCalled();
+    expect(write).not.toHaveBeenCalled();
+  });
+
   beforeEach(() => {
-    vi.stubGlobal('navigator', { ...navigator, locks: {
+    Object.defineProperty(navigator, 'locks', { configurable: true, value: {
       request: (_key: string, _options: unknown, run: (lock: object) => Promise<void>) => run({}),
     } });
     localStorage.clear();

@@ -4,13 +4,13 @@
 
 In Chrome on staging 0615d8204d, two tabs for an invented operator opened before either stored a reference. A recorded tank A, then B recorded tank B. B survived a reload until A cleared its reference. B then reloaded empty. Only the real storage hook was exercised. No stock movement was tested.
 
-Keep the existing one unresolved ID per operator per browser (December 6 decision recorded in useUnsettledLoadId.ts). This ID locates a tank and supplies its stable retry key. It does not store amounts. Typed rows live in the form. A failed confirmation while the page stays open keeps the form. A reload rebuilds rows from the recipe. No new persistence of form contents.
+Keep the existing one unresolved ID per operator per browser ([December 6 decision](../manual/decision-log.d/2026-12-06-mixer-tablet-tank-id-and-blank-amounts.md)). This ID locates a tank and supplies its stable retry key. It does not store amounts. Typed rows live in the form. A failed confirmation while the page stays open keeps the form. A reload rebuilds rows from the recipe. No new persistence of form contents.
 
 ## Decision and scope
 
 Mason approved both rules on December 20, 2026. One login shares one pending tank across tabs on a tablet. The first successful save wins. A second form must show the saved load before another tank starts. Block new confirmations when the reference cannot be stored or tabs cannot coordinate. Explain how to recover without re-entering a possibly saved tank.
 
-Keep the same per-login UUID and key format. Update useUnsettledLoadId.ts, MixerTablet.tsx and tests only. No separate draft storage. No changes to quantities, server calls, permissions or stock. Migration 20270413210000_field_loads_and_stock.sql checks the actor, role and job scope, binds requests to a retry key and records load and stock together. Production was not queried.
+Keep the same per-login UUID and key format. Update useUnsettledLoadId.ts, MixerTablet.tsx its browser-only type in src/types/index.ts and tests. No separate draft storage. No changes to quantities, server writes, permissions or stock. Migration 20270413210000_field_loads_and_stock.sql checks the actor, role and job scope, binds requests to a retry key and records load and stock together. Production was not queried.
 
 ## Timing and failure
 

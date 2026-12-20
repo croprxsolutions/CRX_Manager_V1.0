@@ -265,7 +265,7 @@ function useTankActions(profileId: string | undefined, mixer: ReturnType<typeof 
       toast('error', `${noPlan.join(', ')} ${noPlan.length === 1 ? 'has' : 'have'} no products planned yet. Ask the office to add them to the job before its first load.`);
       return;
     }
-    const note = (unsettledLoadId ? 'An earlier save may still be processing. Use this form only for the same tank. Check saved loads before mixing another. ' : '')
+    const note = (unsettledLoadId ? 'If you already tapped Confirm, check saved loads first and retry only that same tank. If you backed out before confirming, continue here. ' : '')
       + 'Enter what really went in the tank. The plan for the acres left is shown under each product.'
       + (changedPlan.length > 0 ? ` The office changed the plan for ${changedPlan.join(', ')} since the last tank, so this tank starts from the current plan: pick again any product you swapped last time, and check each warehouse.` : '');
     const tankId = unsettledLoadId ?? crypto.randomUUID();
@@ -291,7 +291,7 @@ function useTankActions(profileId: string | undefined, mixer: ReturnType<typeof 
       if (message.startsWith('FIELD_LOAD_NOT_FOUND')) return 'free';
       if (message.startsWith('FIELD_LOAD_ALREADY_INVOICED') || message.startsWith('FIELD_LOAD_NOT_IN_APPLICATOR_SCOPE')) {
         tank.clear(loadId);
-        toast('info', 'Your earlier tank was saved, but it can no longer be opened here. Ask the office to check it.');
+        toast('info', 'This tank was already saved but cannot be opened here. Check with the office before mixing a separate tank.');
         return 'retired';
       }
       throw error;
@@ -315,6 +315,7 @@ function useTankActions(profileId: string | undefined, mixer: ReturnType<typeof 
     const stale = tank.read() !== id;
     if (stale || planChanged) {
       if (await showIfSaved(tank, id) !== 'free') return;
+      if (planChanged) void refresh();
       toast('error', stale
         ? 'The pending tank changed. Check saved loads with the office before starting again.'
         : 'The job plan changed or could not be checked. Go back to jobs and check this tank before starting again.');

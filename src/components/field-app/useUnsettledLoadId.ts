@@ -29,8 +29,10 @@ export function useUnsettledLoadId(profileId: string | undefined) {
       return id;
     };
 
+    let entered = false;
     await navigator.locks.request(key, { ifAvailable: true }, async (lock) => {
       if (!lock) throw new Error('Another tab is checking or saving a tank. Wait for it to finish. If it is stuck, close that tab and reopen the mixer to check the load.');
+      entered = true;
       await run({
         read,
         keep(id, expected) {
@@ -53,7 +55,7 @@ export function useUnsettledLoadId(profileId: string | undefined) {
       });
     }).catch((error: unknown) => {
       if (!active.current) return;
-      if (error instanceof DOMException) throw new Error(unavailable);
+      if (!entered && error instanceof DOMException) throw new Error(unavailable);
       throw error;
     });
   };

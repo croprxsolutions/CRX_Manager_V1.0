@@ -4561,7 +4561,10 @@ describe('QuoteBuilder', () => {
     await waitFor(() => expect(within(screen.getByTestId('quote-header')).getByText('Maybe')).toBeInTheDocument());
   });
 
-  it('does not show the next quote as sent when Mark as presented finishes after switching (Sol #4187 MED)', async () => {
+  it.each([
+    ['committed', { data: { version_number: 1, row_version: 9 }, error: null }, 'info', 'Quote Q-version-test was marked as presented (version 1).'],
+    ['lost reply', { data: null, error: new Error('Failed to fetch') }, 'warning', 'Quote Q-version-test may not have been marked as presented. Reopen it to check before trying again.'],
+  ])('does not show the next quote as sent when Mark as presented finishes after switching (%s; Sol #4187 MED)', async (_case, reply, level, message) => {
     const { quote, product, section, item } = makeQuoteFixture('draft', 7);
     const other = { ...quote, id: 'quote-other-draft', quote_number: 'Q-other' };
     let finishVersion: (value: unknown) => void = () => {};
@@ -4586,10 +4589,11 @@ describe('QuoteBuilder', () => {
     shown = other;
     await act(async () => { await router.navigate(`/quotes/${other.id}/edit`); });
     await screen.findByDisplayValue('Other products');
-    finishVersion({ data: { version_number: 1, row_version: 9 }, error: null });
-    await waitFor(() => expect(mockToast).toHaveBeenCalledWith('info', 'Quote Q-version-test was marked as presented (version 1).'));
+    finishVersion(reply);
+    await waitFor(() => expect(mockToast).toHaveBeenCalledWith(level, message));
     expect(mockToast).not.toHaveBeenCalledWith('success', expect.stringContaining('marked as presented'));
     expect(screen.queryByRole('button', { name: 'Revise quote' })).not.toBeInTheDocument();
+    expect(screen.queryByText('Reload Quote')).not.toBeInTheDocument();
   });
 
   it('requires a numeric reload and a new confirmed freeze before retrying an aborted email', async () => {

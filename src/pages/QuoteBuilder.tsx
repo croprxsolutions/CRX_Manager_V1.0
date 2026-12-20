@@ -4590,8 +4590,13 @@ function QuoteBuilder() {
       return rowVersionConfirmed;
     } catch (err: unknown) {
       Sentry.captureException(err instanceof Error ? err : new Error(String(err)), { tags: { source: 'critical_action', action: 'create_quote_version' } });
-      // The refusal is about the quote the rep left: never open recovery on the one now shown.
-      if (!presentStillShown()) return notMarkedAfterLeaving();
+      // The failure is about the quote the rep left: never open recovery on the one now shown.
+      if (!presentStillShown()) {
+        if (isDefinitiveRpcRejection(err)) return notMarkedAfterLeaving();
+        // A lost reply may still have committed (Luna): never claim it was not marked.
+        toast('warning', `Quote ${quoteNumber} may not have been marked as presented. Reopen it to check before trying again.`);
+        return false;
+      }
       if (hasRpcCode(err, RpcErrorCodes.QUOTE_STALE_WRITE)
         || hasRpcCode(err, RpcErrorCodes.IDEMPOTENCY_PAYLOAD_CONFLICT)) {
         resetCreateVersionAfterReloadRef.current = true;

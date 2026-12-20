@@ -1,7 +1,20 @@
 import { randomUUID } from 'node:crypto';
 import { expect, test } from '@playwright/test';
-import { localSql } from './local-db';
+import { deleteLocalProducts, localSql } from './local-db';
 import { IS_SCREEN_WALK } from '../target.mjs';
+
+let seededProduct: string | undefined;
+
+test.afterEach(() => {
+  if (!seededProduct) return;
+  // The test creates a unique product per run. Deleting its draft cascades to the line and import intent.
+  localSql(`DELETE FROM public.purchase_orders p
+    WHERE p.status = 'draft' AND p.vendor = 'Invented vendor'
+      AND EXISTS (SELECT 1 FROM public.purchase_order_items i
+        WHERE i.purchase_order_id = p.id AND i.product_id = '${seededProduct}');`);
+  deleteLocalProducts([seededProduct]);
+  seededProduct = undefined;
+});
 
 test('purchase import refuses an unfinished quantity, then saves only the corrected decimal', async ({ page }) => {
   test.skip(!IS_SCREEN_WALK, 'Requires the isolated walkthrough.');
@@ -9,6 +22,7 @@ test('purchase import refuses an unfinished quantity, then saves only the correc
   const product = `Invented item ${productId.slice(0, 8)}`;
   localSql(`INSERT INTO public.products (id, product_name, category, product_form, inventory_unit, unit_size, is_active)
     VALUES ('${productId}', '${product}', 'Herbicide', 'liquid', 'Gal', 'Gal', true);`);
+  seededProduct = productId;
   await page.route('**/functions/v1/process-document', route => route.fulfill({ json: {
     success: true,
     parsed_data: {

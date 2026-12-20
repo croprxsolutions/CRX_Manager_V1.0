@@ -858,6 +858,8 @@ export interface Quote {
   pdf_template_id: string | null;
   pdf_columns_override: Record<string, unknown> | null;
   customer?: Customer;
+  /** Included by lists and quick search to label a sent quote. */
+  quote_sections?: Pick<QuoteSection, 'confidence'>[];
 }
 
 export interface QuoteSection {

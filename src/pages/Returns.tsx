@@ -5,6 +5,7 @@ import Card from '../components/ui/Card';
 import Button from '../components/ui/Button';
 import Badge from '../components/ui/Badge';
 import Input from '../components/ui/Input';
+import NumberBox from '../components/quotes/NumberBox';
 import Modal from '../components/ui/Modal';
 import DataTable, { type Column } from '../components/ui/DataTable';
 import { LoadFailedState } from '../components/ui/EmptyState';
@@ -1160,15 +1161,14 @@ export default function Returns() {
                       {normalizeReturnPolicy(selectedOrderItem.product.return_policy) === 'no_return' && <p className="mt-1 text-xs font-medium text-red-700">This Product is no return and cannot be added to a return.</p>}
                     </div>
                   )}
-                  <input
+                  <NumberBox
                     aria-label={`Return quantity ${idx + 1}`}
-                    type="number"
                     step="0.01"
                     min="0"
                     max={item.max_quantity || undefined}
                     value={item.quantity || ''}
                     disabled={createPayloadLocked}
-                    onChange={(e) => updateItem(idx, 'quantity', parseFloat(e.target.value) || 0)}
+                    onText={(text) => updateItem(idx, 'quantity', parseFloat(text) || 0)}
                     placeholder="Qty"
                     className="w-full px-2 py-1.5 text-sm border border-gray-200 rounded focus:outline-none focus:ring-1 focus:ring-crx-green sm:w-20"
                   />

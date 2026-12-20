@@ -98,7 +98,8 @@ BEGIN
      OR v_detail->'entered' IS DISTINCT FROM '[{"field": "check_number", "number": "H3-1"}]'::jsonb THEN
     RAISE EXCEPTION 'SMOKE_FAIL: a sales rep''s warning names another receipt: %', v_detail;
   END IF;
-  IF v_detail->>'match_token' !~ '^[0-9a-f]{64}$' THEN RAISE EXCEPTION 'SMOKE_FAIL: no Record Anyway token for a sales rep'; END IF;
+  -- 20270429140000 (v0.5.0 apply review 8, H2) prefixes a 32-hex random nonce to the 64-hex HMAC.
+  IF v_detail->>'match_token' !~ '^([0-9a-f]{32})?[0-9a-f]{64}$' THEN RAISE EXCEPTION 'SMOKE_FAIL: no Record Anyway token for a sales rep'; END IF;
   -- Record Anyway still works for the rep.
   v_result := public.allocate_payment(v_c, 25000, 'check', NULL, 'H3-1', NULL, 'smoke', '[]'::jsonb, v_rep, v_key,
                                       p_confirm_duplicate_token => v_detail->>'match_token');
@@ -107,7 +108,10 @@ BEGIN
   RESET ROLE;
   IF (SELECT string_agg(description, ' | ') FROM public.activity_feed
        WHERE event_type = 'duplicate_check_recorded_anyway' AND customer_id = v_c)
-     IS DISTINCT FROM 'Check H3-1 for $250.00 recorded again on purpose; an earlier receipt dated an unknown date has the same check number and amount' THEN
+     IS DISTINCT FROM (CASE WHEN to_regprocedure('public._activity_duplicate_override_generic_text()') IS NULL
+       THEN 'Check H3-1 for $250.00 recorded again on purpose; an earlier receipt dated an unknown date has the same check number and amount'
+       -- 20270429120000 (v0.5.0 apply review 5, H2): one generic text for every override entry.
+       ELSE 'A receipt was recorded again on purpose after a duplicate warning (Record Anyway). Admins can see the matching receipt in the financial audit log.' END) THEN
     RAISE EXCEPTION 'SMOKE_FAIL: a sales rep''s override entry names the earlier receipt';
   END IF;
   IF (SELECT count(*) FROM public.financial_audit_log WHERE operation_type = 'payment_allocated'
@@ -134,7 +138,7 @@ BEGIN
     v_detail := v_text::jsonb;
   END;
   IF v_detail->'entered' IS DISTINCT FROM '[{"field": "reference", "number": "7111"}]'::jsonb
-     OR v_detail->'matches' IS DISTINCT FROM '[]'::jsonb OR v_detail->>'match_token' !~ '^[0-9a-f]{64}$' THEN
+     OR v_detail->'matches' IS DISTINCT FROM '[]'::jsonb OR v_detail->>'match_token' !~ '^([0-9a-f]{32})?[0-9a-f]{64}$' THEN
     RAISE EXCEPTION 'SMOKE_FAIL: a sales rep''s warning names the wrong entry: %', v_detail;
   END IF;
 

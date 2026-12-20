@@ -481,7 +481,7 @@ ALTER POLICY po_items_select ON public.purchase_order_items USING (is_admin() OR
 DO $activity_reverse_preflight$
 BEGIN
   IF md5(replace((SELECT prosrc FROM pg_proc WHERE oid = to_regprocedure('public._activity_row_hidden_from_caller(text,text)')), chr(13), ''))
-       IS DISTINCT FROM '77d97963e9102366fa61561af1bc6157' THEN
+       IS DISTINCT FROM '9859df26bbb8b57bbac1a47c86f93c55' THEN
     RAISE EXCEPTION 'OFFICE_PO_REVERSE: _activity_row_hidden_from_caller drifted after the forward migration';
   END IF;
 END

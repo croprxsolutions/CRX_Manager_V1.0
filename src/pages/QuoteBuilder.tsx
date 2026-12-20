@@ -4509,6 +4509,16 @@ function QuoteBuilder() {
     }
   };
 
+  const logQuotePresented = async (versionNumber: number | undefined, presentedId: string, performedBy: string) => {
+    try {
+      await logActivity({ event: 'quote_presented', description: `Quote ${quoteNumber} V${versionNumber} marked as presented to ${selectedCustomer?.farm_name || 'customer'}`, performedBy, entityType: 'quote', entityId: presentedId, customerId });
+    } catch (logError) {
+      // The version/status change already committed. Do not strand Book as Order
+      // because the secondary activity-feed write failed.
+      Sentry.captureException(logError instanceof Error ? logError : new Error(String(logError)), { tags: { source: 'activity_log', action: 'quote_presented' } });
+    }
+  };
+
   const handleMarkPresented = async (): Promise<boolean> => {
     if (!quoteId) {
       toast('error', 'Save the quote first, then mark it presented');
@@ -4551,11 +4561,7 @@ function QuoteBuilder() {
         // Committed for the quote the rep left: retire its key and log it, but leave the open quote's screen alone.
         retireVersionKey();
         toast('info', `Quote ${quoteNumber} was marked as presented (version ${ver.version_number}).`);
-        try {
-          await logActivity({ event: 'quote_presented', description: `Quote ${quoteNumber} V${ver.version_number} marked as presented to ${selectedCustomer?.farm_name || 'customer'}`, performedBy: profile.id, entityType: 'quote', entityId: savedId, customerId });
-        } catch (logError) {
-          Sentry.captureException(logError instanceof Error ? logError : new Error(String(logError)), { tags: { source: 'activity_log', action: 'quote_presented' } });
-        }
+        await logQuotePresented(ver.version_number, savedId, profile.id);
         return false;
       }
       // Version creation can update the quote. Keep the committed sent status
@@ -4574,13 +4580,7 @@ function QuoteBuilder() {
       setPreviewPdfBlob(null);
       setIsDirty(false);
       fetchVersions();
-      try {
-        await logActivity({ event: 'quote_presented', description: `Quote ${quoteNumber} V${ver.version_number} marked as presented to ${selectedCustomer?.farm_name || 'customer'}`, performedBy: profile.id, entityType: 'quote', entityId: savedId, customerId });
-      } catch (logError) {
-        // The version/status change already committed. Do not strand Book as Order
-        // because the secondary activity-feed write failed.
-        Sentry.captureException(logError instanceof Error ? logError : new Error(String(logError)), { tags: { source: 'activity_log', action: 'quote_presented' } });
-      }
+      await logQuotePresented(ver.version_number, savedId, profile.id);
       if (rowVersionConfirmed) {
         toast('success', `Quote marked as presented (version ${ver.version_number})`);
       }

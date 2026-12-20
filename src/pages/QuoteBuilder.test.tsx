@@ -6974,6 +6974,7 @@ describe('QuoteBuilder', () => {
           vi.unstubAllGlobals();
         }
       },
+      20_000, // renders the header for 2 roles; CI runners took ~5.3s
     );
   });
 
@@ -7801,7 +7802,7 @@ describe('QuoteBuilder', () => {
       // Back to an earlier search: it starts at 50 again, not the 60 shown before.
       fireEvent.change(search, { target: { value: 'Item' } });
       expect(pickerRows(dialog)).toHaveLength(50);
-    });
+    }, 20_000); // renders 60 picker rows; CI runners took ~5.3s
 
     it('E5: category toggles filter the picker (Fertilizer = any fertilizer), combine with search, and All restores', async () => {
       const catalog = [

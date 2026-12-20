@@ -511,7 +511,13 @@ GRANT EXECUTE ON FUNCTION public._activity_row_hidden_from_caller(text, text) TO
 DO $activity_reverse_postflight$
 BEGIN
   IF md5(replace((SELECT prosrc FROM pg_proc WHERE oid = to_regprocedure('public._activity_row_hidden_from_caller(text,text)')), chr(13), ''))
-       IS DISTINCT FROM 'de72a6298da182991934d9ecbd76c385' THEN
+       IS DISTINCT FROM 'de72a6298da182991934d9ecbd76c385'
+     OR (SELECT (NOT prosecdef AND proowner = 'postgres'::regrole AND provolatile = 's'
+                 AND proconfig = ARRAY['search_path=public, pg_temp']::text[])
+         FROM pg_proc WHERE oid = to_regprocedure('public._activity_row_hidden_from_caller(text,text)')) IS DISTINCT FROM true
+     OR NOT has_function_privilege('authenticated', 'public._activity_row_hidden_from_caller(text,text)', 'EXECUTE')
+     OR NOT has_function_privilege('service_role', 'public._activity_row_hidden_from_caller(text,text)', 'EXECUTE')
+     OR has_function_privilege('anon', 'public._activity_row_hidden_from_caller(text,text)', 'EXECUTE') THEN
     RAISE EXCEPTION 'OFFICE_PO_REVERSE: _activity_row_hidden_from_caller was not restored';
   END IF;
 END
@@ -522,7 +528,9 @@ DO $activity_insert_reverse_preflight$
 BEGIN
   IF NOT EXISTS (SELECT 1 FROM pg_policy
         WHERE polrelid = 'public.activity_feed'::regclass AND polname = 'activity_insert' AND polcmd = 'a'
-          AND pg_get_expr(polwithcheck, polrelid) = '((performed_by = ( SELECT auth.uid() AS uid)) AND (event_type !~~ ''auth\_password\_reset%''::text) AND (event_type <> ''duplicate_check_recorded_anyway''::text) AND (NOT _activity_is_billing(event_type, related_entity_type)) AND (event_type !~~ ''po\_%''::text))') THEN
+          AND polroles = ARRAY['authenticated'::regrole]::oid[] AND polqual IS NULL
+          AND pg_get_expr(polwithcheck, polrelid) = '((performed_by = ( SELECT auth.uid() AS uid)) AND (event_type !~~ ''auth\_password\_reset%''::text) AND (event_type <> ''duplicate_check_recorded_anyway''::text) AND (NOT _activity_is_billing(event_type, related_entity_type)) AND (event_type !~~ ''po\_%''::text))')
+     OR (SELECT count(*) FROM pg_policy WHERE polrelid = 'public.activity_feed'::regclass AND polcmd IN ('a', '*')) <> 1 THEN
     RAISE EXCEPTION 'OFFICE_PO_REVERSE: activity_insert drifted after the forward migration';
   END IF;
 END
@@ -537,7 +545,9 @@ DO $activity_insert_reverse_postflight$
 BEGIN
   IF NOT EXISTS (SELECT 1 FROM pg_policy
         WHERE polrelid = 'public.activity_feed'::regclass AND polname = 'activity_insert' AND polcmd = 'a'
-          AND pg_get_expr(polwithcheck, polrelid) = '((performed_by = ( SELECT auth.uid() AS uid)) AND (event_type !~~ ''auth\_password\_reset%''::text) AND (event_type <> ''duplicate_check_recorded_anyway''::text) AND (NOT _activity_is_billing(event_type, related_entity_type)))') THEN
+          AND polroles = ARRAY['authenticated'::regrole]::oid[] AND polqual IS NULL
+          AND pg_get_expr(polwithcheck, polrelid) = '((performed_by = ( SELECT auth.uid() AS uid)) AND (event_type !~~ ''auth\_password\_reset%''::text) AND (event_type <> ''duplicate_check_recorded_anyway''::text) AND (NOT _activity_is_billing(event_type, related_entity_type)))')
+     OR (SELECT count(*) FROM pg_policy WHERE polrelid = 'public.activity_feed'::regclass AND polcmd IN ('a', '*')) <> 1 THEN
     RAISE EXCEPTION 'OFFICE_PO_REVERSE: activity_insert was not restored';
   END IF;
 END

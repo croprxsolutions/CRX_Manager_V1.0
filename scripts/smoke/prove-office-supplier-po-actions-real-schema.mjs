@@ -362,6 +362,9 @@ try {
   assert.equal(attemptAtRepeatableRead(ADMIN, poActivityExpr), `ok|${poActivityTotal}`, 'admin PO activity is unchanged under Repeatable Read');
   assert.equal(scalar(`SET ROLE service_role; SELECT public._activity_row_hidden_from_caller('po_submitted', 'purchase_order')::text;`), 'false',
     'service_role can still run the activity visibility helper on supplier PO activity');
+  assert.equal(scalar(`SELECT count(*) FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace
+    AND p.prosrc ~ 'activity_feed' AND p.prosrc ~ '''po_[a-z_]+''' AND NOT (p.prosecdef AND p.proowner = 'postgres'::regrole);`), '0',
+    'every function writing po_* activity is a definer owned by postgres, so the client insert policy cannot block it');
   for (const [label, uid] of [['Office', OFFICE], ['sales rep', REP], ['admin', ADMIN]]) {
     for (const event of ['po_submitted', 'po_cancelled', 'po_status_changed']) {
       const forged = attempt(uid, asUser(`INSERT INTO public.activity_feed (event_type, description, performed_by, related_entity_type, related_entity_id)

@@ -360,6 +360,16 @@ try {
   const poActivityExpr = `to_jsonb((SELECT count(*) FROM public.activity_feed WHERE related_entity_type = 'purchase_order' OR event_type LIKE 'po\\_%'))`;
   assert.equal(attemptAtRepeatableRead(OFFICE, poActivityExpr), 'ok|0', 'Office cannot read supplier PO activity from a Repeatable Read snapshot');
   assert.equal(attemptAtRepeatableRead(ADMIN, poActivityExpr), `ok|${poActivityTotal}`, 'admin PO activity is unchanged under Repeatable Read');
+  for (const [label, uid] of [['Office', OFFICE], ['sales rep', REP], ['admin', ADMIN]]) {
+    for (const event of ['po_submitted', 'po_cancelled', 'po_status_changed']) {
+      const forged = attempt(uid, asUser(`INSERT INTO public.activity_feed (event_type, description, performed_by, related_entity_type, related_entity_id)
+        VALUES ('${event}', 'forged', '${uid}', 'purchase_order', '${po}'); v := 'inserted';`));
+      assert.match(forged, /^42501\|/, `${label} cannot write a ${event} activity line directly: ${forged}`);
+    }
+  }
+  assert.equal(attempt(REP, asUser(`INSERT INTO public.activity_feed (event_type, description, performed_by, related_entity_type, related_entity_id)
+    VALUES ('purchase_order_emailed', 'proof', '${REP}', 'purchase_order', '${po}'); v := 'inserted';`)), 'ok|inserted',
+    'ordinary client PO activity (emailed, reversed) can still be written');
   assert.equal(attempt(OFFICE, asUser(`v := public.caller_page_allowed('products')::text;`)), 'ok|true', 'adding Purchase Orders preserves the existing Products Page Access key');
   assert.equal(attempt(OFFICE, asUser(`v := public.caller_page_allowed('unknown-proof-page')::text;`)), 'ok|false', 'unknown Page Access keys still fail closed');
 

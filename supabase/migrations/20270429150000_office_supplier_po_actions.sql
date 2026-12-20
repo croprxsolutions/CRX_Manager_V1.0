@@ -737,6 +737,44 @@ BEGIN
 END
 $activity_postflight$;
 
+-- Supplier PO status lines (po_*) come only from the PO database functions, so signed-in users can no
+-- longer write them directly (pre-staging review round 3). Other activity inserts are unchanged.
+DO $activity_insert_preflight$
+BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_policy
+        WHERE polrelid = 'public.activity_feed'::regclass AND polname = 'activity_insert' AND polcmd = 'a'
+          AND polroles = ARRAY['authenticated'::regrole]::oid[] AND polqual IS NULL
+          AND pg_get_expr(polwithcheck, polrelid) = '((performed_by = ( SELECT auth.uid() AS uid)) AND (event_type !~~ ''auth\_password\_reset%''::text) AND (event_type <> ''duplicate_check_recorded_anyway''::text) AND (NOT _activity_is_billing(event_type, related_entity_type)))')
+     OR (SELECT count(*) FROM pg_policy WHERE polrelid = 'public.activity_feed'::regclass AND polcmd IN ('a', '*')) <> 1 THEN
+    RAISE EXCEPTION 'OFFICE_PO_PREFLIGHT: activity_insert is not the v0.5.0 (20270429140000) policy';
+  END IF;
+END
+$activity_insert_preflight$;
+
+ALTER POLICY activity_insert ON public.activity_feed
+  WITH CHECK (performed_by = (SELECT auth.uid()) AND event_type NOT LIKE 'auth\_password\_reset%'
+              AND event_type <> 'duplicate_check_recorded_anyway'
+              AND NOT public._activity_is_billing(event_type, related_entity_type)
+              AND event_type NOT LIKE 'po\_%');
+
+DO $activity_insert_postflight$
+BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_policy
+        WHERE polrelid = 'public.activity_feed'::regclass AND polname = 'activity_insert' AND polcmd = 'a'
+          AND polroles = ARRAY['authenticated'::regrole]::oid[] AND polqual IS NULL
+          AND pg_get_expr(polwithcheck, polrelid) = '((performed_by = ( SELECT auth.uid() AS uid)) AND (event_type !~~ ''auth\_password\_reset%''::text) AND (event_type <> ''duplicate_check_recorded_anyway''::text) AND (NOT _activity_is_billing(event_type, related_entity_type)) AND (event_type !~~ ''po\_%''::text))')
+     OR (SELECT count(*) FROM pg_policy WHERE polrelid = 'public.activity_feed'::regclass AND polcmd IN ('a', '*')) <> 1 THEN
+    RAISE EXCEPTION 'OFFICE_PO_POSTFLIGHT: activity_insert does not block client po_* lines';
+  END IF;
+  -- Every PO-status activity writer must bypass the client insert policy (definer, owned by the table owner).
+  IF EXISTS (SELECT 1 FROM pg_proc p
+              WHERE p.pronamespace = 'public'::regnamespace AND NOT p.prosecdef
+                AND p.prosrc ~ 'activity_feed' AND p.prosrc ~ '''po_[a-z_]+''') THEN
+    RAISE EXCEPTION 'OFFICE_PO_POSTFLIGHT: a non-definer function writes po_* activity';
+  END IF;
+END
+$activity_insert_postflight$;
+
 DO $postflight$
 DECLARE
   r record;

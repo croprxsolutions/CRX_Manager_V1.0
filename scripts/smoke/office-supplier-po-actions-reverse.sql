@@ -517,6 +517,32 @@ BEGIN
 END
 $activity_reverse_postflight$;
 
+-- Restore the v0.5.0 (20270429140000) activity_insert policy.
+DO $activity_insert_reverse_preflight$
+BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_policy
+        WHERE polrelid = 'public.activity_feed'::regclass AND polname = 'activity_insert' AND polcmd = 'a'
+          AND pg_get_expr(polwithcheck, polrelid) = '((performed_by = ( SELECT auth.uid() AS uid)) AND (event_type !~~ ''auth\_password\_reset%''::text) AND (event_type <> ''duplicate_check_recorded_anyway''::text) AND (NOT _activity_is_billing(event_type, related_entity_type)) AND (event_type !~~ ''po\_%''::text))') THEN
+    RAISE EXCEPTION 'OFFICE_PO_REVERSE: activity_insert drifted after the forward migration';
+  END IF;
+END
+$activity_insert_reverse_preflight$;
+
+ALTER POLICY activity_insert ON public.activity_feed
+  WITH CHECK (performed_by = (SELECT auth.uid()) AND event_type NOT LIKE 'auth\_password\_reset%'
+              AND event_type <> 'duplicate_check_recorded_anyway'
+              AND NOT public._activity_is_billing(event_type, related_entity_type));
+
+DO $activity_insert_reverse_postflight$
+BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_policy
+        WHERE polrelid = 'public.activity_feed'::regclass AND polname = 'activity_insert' AND polcmd = 'a'
+          AND pg_get_expr(polwithcheck, polrelid) = '((performed_by = ( SELECT auth.uid() AS uid)) AND (event_type !~~ ''auth\_password\_reset%''::text) AND (event_type <> ''duplicate_check_recorded_anyway''::text) AND (NOT _activity_is_billing(event_type, related_entity_type)))') THEN
+    RAISE EXCEPTION 'OFFICE_PO_REVERSE: activity_insert was not restored';
+  END IF;
+END
+$activity_insert_reverse_postflight$;
+
 CREATE OR REPLACE FUNCTION public.caller_page_allowed(p_page text)
 RETURNS boolean
 LANGUAGE sql STABLE SECURITY DEFINER

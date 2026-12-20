@@ -1664,7 +1664,12 @@ export default function PurchaseOrderDetail() {
       <div className="flex flex-wrap items-center justify-between gap-3">
         <h2 className="text-xl font-semibold font-heading text-nav-dark">
           {po.po_number}
-          <HelpTip text="Use Receive Items to record usable goods, including quantities and lot numbers. See Receiving History for past receipts." className="ml-1" />
+          <HelpTip
+            text={isOffice
+              ? 'Office can submit a draft or cancel an order here. Receiving, edits and costs stay with admins and sales reps.'
+              : 'Use Receive Items to record usable goods, including quantities and lot numbers. See Receiving History for past receipts.'}
+            className="ml-1"
+          />
         </h2>
         <div className="flex min-w-0 flex-wrap items-center gap-2">
           {canReceive && (blockedRetry || po.status === 'submitted' || po.status === 'partially_received') && (
@@ -2023,7 +2028,8 @@ export default function PurchaseOrderDetail() {
 
       {/* Enhanced Receive Modal */}
       <Modal
-        open={receiveOpen}
+        // Gated on canReceive too: a role change mid-session must not leave the receive form usable.
+        open={canReceive && receiveOpen}
         onClose={() => {
           if (canCloseReceive) setReceiveOpen(false);
         }}

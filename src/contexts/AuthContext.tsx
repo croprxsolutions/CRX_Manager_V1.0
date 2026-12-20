@@ -66,8 +66,8 @@ function profilesMatch(left: Profile | null, right: Profile | null): boolean {
 }
 
 /** Reads one profile with retries; returns undefined when every attempt failed.
- *  Reports once, after the last attempt, and only when asked: a failed background
- *  refresh keeps the profile, so a phone waking on weak signal is not an error (Sentry 23). */
+ *  Reports once, after the last attempt, and only when asked: a failed focus-time
+ *  re-check keeps the profile, so a phone waking on weak signal is not an error (Sentry 23). */
 async function readProfile(userId: string, retries: number, report: boolean): Promise<Profile | null | undefined> {
   for (let attempt = 0; attempt <= retries; attempt++) {
     const { data, error } = await supabase
@@ -105,12 +105,12 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const loaderSequenceRef = useRef<number | null>(null);
   const fullReadsRef = useRef(0);
 
-  const fetchProfile = async (userId: string, retries = 2, preserveExisting = false, ownsLoader = false): Promise<boolean> => {
+  const fetchProfile = async (userId: string, retries = 2, preserveExisting = false, ownsLoader = false, report = true): Promise<boolean> => {
     const sequence = ++profileSequenceRef.current;
     if (!preserveExisting) fullReadsRef.current++;
     if (ownsLoader) loaderSequenceRef.current = sequence;
     try {
-      const nextProfile = await readProfile(userId, retries, !preserveExisting);
+      const nextProfile = await readProfile(userId, retries, report);
       const isCurrentUser = !signedOutLocallyRef.current && activeUserIdRef.current === userId;
       if (nextProfile !== undefined) {
         // Ignore a response that finished after sign-out, a different user took
@@ -180,7 +180,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       if (isSameUser) {
         // Keep deactivation and page-permission changes timely without showing
         // the global loader. On failure, retain the last known profile.
-        if (event === 'SIGNED_IN' && fullReadsRef.current === 0) void fetchProfile(nextUserId, 0, true);
+        if (event === 'SIGNED_IN' && fullReadsRef.current === 0) void fetchProfile(nextUserId, 0, true, false, false);
         return;
       }
 

@@ -317,10 +317,11 @@ export const APP_PAGES = [
     routes: [{ path: 'group-products', element: <GroupProducts /> }],
   },
   {
-    key: 'purchase-orders', label: 'Purchase Orders', category: 'Inventory & Buying', roles: ['admin', 'sales_rep'],
+    // Office: view, submit and cancel only (Mason, 2026-12-13, #3608); the server checks the same Page Access key.
+    key: 'purchase-orders', label: 'Purchase Orders', category: 'Inventory & Buying', roles: ['admin', 'sales_rep', 'office'],
     routes: [
       { path: 'purchase-orders', element: <PurchaseOrders /> },
-      { path: 'purchase-orders/new', element: <NewPurchaseOrder /> },
+      { path: 'purchase-orders/new', element: <NewPurchaseOrder />, roles: ['admin', 'sales_rep'] },
       { path: 'purchase-orders/:id', element: <PurchaseOrderDetail /> },
     ],
   },

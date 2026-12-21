@@ -197,10 +197,11 @@ function paymentArgs(
   };
 }
 
-function requireConfirmedReceipt(result: PaymentAllocationResult) {
+function requireConfirmedReceipt(result: PaymentAllocationResult, total: number) {
   const count = (n: number) => Number.isSafeInteger(n) && n >= 0;
-  if (result?.success !== true || typeof result.allocation_set_id !== 'string' || !result.allocation_set_id.trim()
-    || !count(result.total_allocated_cents) || !count(result.prepay_created_cents) || !count(result.invoices_paid)) {
+  if (result?.success !== true || !/^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i.test(result.allocation_set_id)
+    || !count(result.total_allocated_cents) || !count(result.prepay_created_cents) || !count(result.invoices_paid)
+    || result.total_allocated_cents !== total - result.prepay_created_cents) {
     throw new Error('Payment was not confirmed. Check Payment History or ask the office before entering it again.');
   }
 }
@@ -745,10 +746,13 @@ function PaymentAllocation({ onChecked }: { onChecked: () => void }) {
     setPaymentToConfirm(null);
     setSubmitting(true);
     const earlierAttemptUnresolved = saveUnresolvedRef.current;
+    const idemKey = allocatePaymentIdem.getKey();
+    // Keep the original key and any Record Anyway day so a lost reply replays the same receipt.
+    const day = override?.paymentDate ?? (payment.dateChosen ? payment.paymentDate : overrideDayByKeyRef.current.get(idemKey));
     const started = await recovery.begin({
       customerId: payment.customerId,
       cents: payment.cents,
-      paymentDate: override?.paymentDate ?? payment.paymentDate,
+      paymentDate: day ?? todayInBusinessTz(),
       override: !!override,
     }, () => submitAttemptRef.current === attempt);
     if (started === 'busy') return;
@@ -759,17 +763,14 @@ function PaymentAllocation({ onChecked }: { onChecked: () => void }) {
     }
     try {
       if (!mountedRef.current || submitAttemptRef.current !== attempt) return;
-      const idemKey = allocatePaymentIdem.getKey();
       if (override) overrideDayByKeyRef.current.set(idemKey, override.paymentDate);
-      // Keep the original key and any Record Anyway day so a lost reply replays the same receipt.
-      const day = override?.paymentDate ?? (payment.dateChosen ? payment.paymentDate : overrideDayByKeyRef.current.get(idemKey));
       saveUnresolvedRef.current = true;
       const args = paymentArgs(payment, profile.id, idemKey, day, override?.token);
       const { data, error } = await supabase.rpc('allocate_payment', args);
       if (error) throw error;
       const result = assertRpcResult<PaymentAllocationResult>(data, 'allocate_payment');
-      requireConfirmedReceipt(result);
-      // A late reply cannot stand in for a receipt the clerk actually saw.
+      requireConfirmedReceipt(result, payment.cents);
+      recovery.confirmReceipt();
       if (!mountedRef.current) return;
       allocatePaymentIdem.resetKey();
       overrideDayByKeyRef.current.delete(idemKey);
@@ -821,6 +822,7 @@ function PaymentAllocation({ onChecked }: { onChecked: () => void }) {
   /* ── Post-success actions ──────────────────────────────────────────── */
 
   const handleNextCheck = () => {
+    if (!recovery.continueReceipt()) return;
     // Keep customer, clear amounts
     startNextCheck();
     if (selectedCustomer) {
@@ -851,6 +853,7 @@ function PaymentAllocation({ onChecked }: { onChecked: () => void }) {
   };
 
   const handleNewCustomer = () => {
+    if (!recovery.continueReceipt()) return;
     clearCustomer();
     startNextCheck();
     setPaymentMethod('check');
@@ -880,6 +883,7 @@ function PaymentAllocation({ onChecked }: { onChecked: () => void }) {
             <CheckCircle className="w-6 h-6 text-crx-green shrink-0 mt-0.5" />
             <div className="flex-1">
               <p className="font-medium text-nav-dark">Payment Applied Successfully</p>
+              {recovery.message && <p role="alert">{recovery.message}</p>
               <p className="text-sm text-secondary mt-1">
                 {fmt(lastResult.total_allocated_cents)} applied to {lastResult.invoices_paid} invoice(s)
                 {lastResult.prepay_created_cents > 0 && (

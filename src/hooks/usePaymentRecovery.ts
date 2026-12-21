@@ -7,7 +7,7 @@ interface PaymentHint {
   override: boolean;
 }
 
-export type PendingPayment = PaymentHint & { id: string; started: number; earlierDays?: string[] };
+export type PendingPayment = PaymentHint & { id: string; started: number; sentAt: number; saved: boolean; earlierDays?: string[] };
 interface HeldPayment { item: PendingPayment; startTick: number; release: () => void }
 const unavailable = 'Cannot protect this payment on this browser. Check site storage, update your browser and reload. If this continues, contact the office.';
 const busy = 'Another Payments tab is handling this check. Return to it or close it after checking the result, then reload.';
@@ -20,7 +20,7 @@ function read(key: string): PendingPayment | null {
   if (!item || typeof item.id !== 'string' || typeof item.customerId !== 'string'
     || !Number.isSafeInteger(item.cents) || item.cents <= 0 || typeof item.paymentDate !== 'string'
     || (item.earlierDays !== undefined && (!Array.isArray(item.earlierDays) || !item.earlierDays.every((day: unknown) => typeof day === 'string')))
-    || !Number.isSafeInteger(item.started) || typeof item.override !== 'boolean') throw new Error(unavailable);
+    || typeof item.saved !== 'boolean' || !Number.isSafeInteger(item.sentAt) || !Number.isSafeInteger(item.started) || typeof item.override !== 'boolean') throw new Error(unavailable);
   return item;
 }
 
@@ -38,8 +38,9 @@ export function usePaymentRecovery(actor: string) {
   const key = `crx:pending-payment:${actor}`;
   // One opaque value survives resolution so an older form cannot submit a stale copy.
   const resolvedKey = key + ':resolved';
+  const emptyVersion = '00000000-0000-0000-0000-000000000000';
   const [initial] = useState(() => {
-    try { return localStorage.getItem(resolvedKey); } catch { return undefined; }
+    try { return localStorage.getItem(resolvedKey) ?? emptyVersion; } catch { return undefined; }
   });
   const lastResolved = useRef(initial);
   const [pending, setPending] = useState(() => {
@@ -63,19 +64,17 @@ export function usePaymentRecovery(actor: string) {
     // Leave an hour of margin before the database may expire a 24-hour receipt.
     const age = Date.now() - item.started;
     const elapsed = performance.now() - held.startTick;
-    if (read(key)?.id !== item.id || hint.customerId !== item.customerId || hint.cents !== item.cents
+    if (item.saved || read(key)?.id !== item.id || hint.customerId !== item.customerId || hint.cents !== item.cents
       || age < 0 || elapsed < 0 || Math.max(age, elapsed) >= 23 * 60 * 60 * 1000) {
       setMessage('Finish checking the earlier payment first. Reload Payments and check with the office.');
       return false;
     }
-    if (hint.override || hint.paymentDate !== item.paymentDate) {
-      const updated = { ...item, override: item.override || hint.override, paymentDate: hint.paymentDate };
-      if (hint.paymentDate !== item.paymentDate) {
-        updated.earlierDays = [...new Set([...(item.earlierDays ?? []), item.paymentDate])];
-      }
-      localStorage.setItem(key, JSON.stringify(updated));
-      held.item = updated;
+    const updated = { ...item, sentAt: Date.now(), override: item.override || hint.override, paymentDate: hint.paymentDate };
+    if (hint.paymentDate !== item.paymentDate) {
+      updated.earlierDays = [...new Set([...(item.earlierDays ?? []), item.paymentDate])];
     }
+    localStorage.setItem(key, JSON.stringify(updated));
+    held.item = updated;
     return true;
   }
 
@@ -102,12 +101,17 @@ export function usePaymentRecovery(actor: string) {
           setPending(existing);
           return false;
         }
-        if (lastResolved.current !== localStorage.getItem(resolvedKey)) {
+        const version = localStorage.getItem(resolvedKey);
+        if (lastResolved.current === undefined) throw new Error(unavailable);
+        if (lastResolved.current !== (version ?? emptyVersion)) {
           setReloadRequired(true);
-          setMessage(changed);
+          setMessage('Another tab finished handling a payment. Reload Payments to open a fresh form.');
           return false;
         }
-        const item = { ...hint, id: crypto.randomUUID(), started: Date.now() };
+        // Reserve the resolution slot before sending so it can be overwritten even at quota.
+        if (version === null) localStorage.setItem(resolvedKey, emptyVersion);
+        const startedAt = Date.now();
+        const item = { ...hint, id: crypto.randomUUID(), started: startedAt, sentAt: startedAt, saved: false };
         localStorage.setItem(key, JSON.stringify(item));
         if (read(key)?.id !== item.id) throw new Error(unavailable);
         owner.current = { item, release, startTick: performance.now() };
@@ -132,12 +136,40 @@ export function usePaymentRecovery(actor: string) {
     localStorage.removeItem(key);
   }
 
+  function confirmReceipt() {
+    const held = owner.current;
+    if (!held) return;
+    held.item = { ...held.item, saved: true };
+    try {
+      if (read(key)?.id !== held.item.id) throw new Error(changed);
+      localStorage.setItem(key, JSON.stringify(held.item));
+    } catch {
+      setMessage('Payment saved. Keep this receipt and contact the office if the warning returns.');
+    }
+  }
+
+  function continueReceipt() {
+    const held = owner.current;
+    if (!held?.item.saved) return false;
+    try {
+      if (read(key)?.id !== held.item.id) { setMessage(changed); return false; }
+      retire(held.item);
+      held.release();
+      owner.current = null;
+      setMessage('');
+      return true;
+    } catch {
+      setMessage(unavailable);
+      return false;
+    }
+  }
+
   function finish(uncertain: boolean) {
     sending.current = false;
     const held = owner.current;
-    if (!held || (uncertain && mounted.current)) return;
+    if (!held || ((uncertain || held.item.saved) && mounted.current)) return;
     try {
-      if (!uncertain && read(key)?.id === held.item.id) retire(held.item);
+      if (!uncertain && !held.item.saved && read(key)?.id === held.item.id) retire(held.item);
     } catch {
       setMessage(unavailable);
     } finally {
@@ -154,6 +186,10 @@ export function usePaymentRecovery(actor: string) {
       if (!mounted.current) return false;
       if (!release) { setMessage(busy); return false; }
       if (JSON.stringify(read(key)) !== JSON.stringify(pending)) { setMessage(changed); return false; }
+      if (!pending.saved && Date.now() - pending.sentAt < 15_000) {
+        setMessage('The payment may still be processing. Wait 15 seconds, then check again before continuing.');
+        return false;
+      }
       retire(pending);
       return true;
     } catch {
@@ -164,5 +200,5 @@ export function usePaymentRecovery(actor: string) {
     }
   }
 
-  return { pending, message, reloadRequired, begin, finish, acknowledge };
+  return { pending, message, reloadRequired, begin, finish, confirmReceipt, continueReceipt, acknowledge };
 }

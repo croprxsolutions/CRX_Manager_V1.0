@@ -11,6 +11,7 @@ async function enterCheck(page: Page, number = '', note = '') {
 }
 
 test('reopens a payment after the server saves but confirmation is lost', async ({ page }) => {
+  test.setTimeout(120_000);
   await page.goto('/login');
   await page.fill('#email', process.env.LOCAL_TEST_EMAIL!);
   await page.fill('#password', process.env.LOCAL_TEST_PASSWORD!);
@@ -19,7 +20,7 @@ test('reopens a payment after the server saves but confirmation is lost', async 
   await page.goto('/payments');
   const keys: string[] = [];
   const receipts: string[] = [];
-  await page.route('**/rpc/allocate_payment*', async (route) => {
+  await page.context().route('**/rpc/allocate_payment*', async (route) => {
     keys.push(route.request().postDataJSON().p_idempotency_key);
     const response = await route.fetch();
     if (response.ok()) {
@@ -29,7 +30,15 @@ test('reopens a payment after the server saves but confirmation is lost', async 
     }
     if ([1, 2, 5].includes(keys.length)) {
       await route.fulfill({ status: 200, json: null });
-    } else await route.fulfill({ response });
+    } else {
+      if (keys.length === 3) {
+        const background = await page.context().newPage();
+        await background.bringToFront();
+        await route.fulfill({ response });
+        await expect(page.getByText('Payment Applied Successfully')).toBeVisible();
+        await background.close();
+      } else await route.fulfill({ response });
+    }
   });
   const stale = await page.context().newPage();
   await stale.goto('/payments');
@@ -65,6 +74,7 @@ test('reopens a payment after the server saves but confirmation is lost', async 
   expect(matches).toHaveLength(1);
   expect(matches[0].id).toBe(receipts[0]);
   await records.close();
+  await page.clock.setFixedTime(new Date(Date.now() + 60000 * keys.length));
   await page.getByRole('button', { name: /I checked the outcome/ }).click();
   await expect(page.getByRole('combobox', { name: 'Customer' })).toHaveValue('');
   expect(keys).toHaveLength(1);
@@ -80,13 +90,23 @@ test('reopens a payment after the server saves but confirmation is lost', async 
   await page.getByRole('button', { name: /^Continue/ }).click();
   await expect(page.getByText('Payment Applied Successfully')).toBeVisible();
   expect(receipts[1]).toBe(receipts[2]);
+  const reopened = await page.context().newPage();
+  await reopened.goto('/payments');
+  await expect(reopened.getByText('Payment already saved')).toBeVisible();
+  await reopened.getByRole('button', { name: 'Continue' }).click();
+  await expect(reopened.getByText(/Another Payments tab/)).toBeVisible();
+  await page.close();
+  page = reopened;
   await page.reload();
+  await expect(page.getByText('Payment already saved')).toBeVisible();
+  await page.getByRole('button', { name: 'Continue' }).click();
   await enterCheck(page, number);
   await page.getByRole('button', { name: 'Record Anyway' }).click();
   await page.getByRole('button', { name: 'Confirm Record Anyway' }).click();
   await expect(page.getByRole('button', { name: /Apply Payment/ })).toBeEnabled();
   await page.reload();
   await expect(page.getByText(/You chose Record Anyway/)).toBeVisible();
+  await page.clock.setFixedTime(new Date(Date.now() + 60000 * keys.length));
   await page.getByRole('button', { name: /I checked the outcome/ }).click();
   await expect(page.getByRole('combobox', { name: 'Customer' })).toBeVisible();
   expect(keys).toHaveLength(5);

@@ -247,6 +247,26 @@ describe('useIdempotencyKey persist (#4225)', () => {
     }
   });
 
+  it('stores the same key once storage accepts writes again, until its 10 minutes end', () => {
+    window.sessionStorage.clear();
+    const now = vi.spyOn(Date, 'now').mockReturnValue(1_000_000);
+    const set = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => { throw new Error('quota'); });
+    try {
+      const { result, unmount } = renderHook(() => useIdempotencyKey('duplicate_quote', 'user-1', '', true));
+      const key = result.current.getKeyFor('quote-1');
+      set.mockRestore();
+      expect(result.current.getKeyFor('quote-1')).toBe(key);
+      unmount();
+      const reopened = renderHook(() => useIdempotencyKey('duplicate_quote', 'user-1', '', true));
+      expect(reopened.result.current.getKeyFor('quote-1')).toBe(key);
+      now.mockReturnValue(1_000_000 + 11 * 60 * 1000);
+      expect(reopened.result.current.getKeyFor('quote-1')).not.toBe(key);
+    } finally {
+      set.mockRestore();
+      now.mockRestore();
+    }
+  });
+
   it('keeps working in memory when storage is blocked', () => {
     const spy = vi.spyOn(Storage.prototype, 'getItem').mockImplementation(() => { throw new Error('blocked'); });
     const set = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => { throw new Error('blocked'); });

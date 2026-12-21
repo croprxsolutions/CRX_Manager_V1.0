@@ -54,8 +54,8 @@ function readStored(slot: string): { available: boolean; key: string | null } {
     return { available: false, key: null };
   }
 }
-function writeStored(slot: string, key: string): boolean {
-  try { window.sessionStorage.setItem(PERSIST_PREFIX + slot, `${key}|${Date.now()}`); return true; } catch { return false; }
+function writeStored(slot: string, key: string, mintedAt: number): boolean {
+  try { window.sessionStorage.setItem(PERSIST_PREFIX + slot, `${key}|${mintedAt}`); return true; } catch { return false; }
 }
 function removeStored(slot: string): void {
   try { window.sessionStorage.removeItem(PERSIST_PREFIX + slot); } catch { /* nothing stored */ }
@@ -63,6 +63,8 @@ function removeStored(slot: string): void {
 
 export function useIdempotencyKey(operation: string, userId: string, intentScope = '', persist = false) {
   const keysRef = useRef(new Map<string, string>());
+  // When each persisted key was minted, so a key held only in memory (storage refused it) keeps its window.
+  const mintedRef = useRef(new Map<string, number>());
   const keyForSlot = useCallback((scope: string): string => {
     if (persist) {
       // Storage is the source of truth while it works, so an expired key is never revived from memory.
@@ -72,12 +74,17 @@ export function useIdempotencyKey(operation: string, userId: string, intentScope
         return stored.key;
       }
       if (stored.available) {
-        // A full or refused store must not mint a new key per retry: then the in-memory key below is kept.
-        const key = generateIdempotencyKey(operation, userId);
-        if (writeStored(scope, key)) {
-          keysRef.current.set(scope, key);
-          return key;
-        }
+        // A key kept only in memory while storage refused it is still the unresolved one: store that, not a new key.
+        const held = keysRef.current.get(scope);
+        const heldAt = mintedRef.current.get(scope);
+        const reuse = held && heldAt !== undefined && Date.now() - heldAt < PERSIST_WINDOW_MS;
+        const key = reuse ? held : generateIdempotencyKey(operation, userId);
+        const mintedAt = reuse ? heldAt : Date.now();
+        keysRef.current.set(scope, key);
+        mintedRef.current.set(scope, mintedAt);
+        // A full or refused store must not mint a new key per retry: the in-memory key above is kept.
+        writeStored(scope, key, mintedAt);
+        return key;
       }
     }
     let key = keysRef.current.get(scope);
@@ -89,6 +96,7 @@ export function useIdempotencyKey(operation: string, userId: string, intentScope
   }, [operation, persist, userId]);
   const dropSlot = useCallback((slot: string): void => {
     keysRef.current.delete(slot);
+    mintedRef.current.delete(slot);
     if (persist) removeStored(slot);
   }, [persist]);
   const scopedKey = useCallback(

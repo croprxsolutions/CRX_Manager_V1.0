@@ -7,7 +7,7 @@ let seededProduct: string | undefined;
 
 test.afterEach(() => {
   if (!seededProduct) return;
-  // The test creates a unique product per run. Deleting its draft cascades to the line and import intent.
+  // The test creates a unique product per run. Deleting its draft also removes the line item.
   localSql(`DELETE FROM public.purchase_orders p
     WHERE p.status = 'draft' AND p.vendor = 'Invented vendor'
       AND EXISTS (SELECT 1 FROM public.purchase_order_items i

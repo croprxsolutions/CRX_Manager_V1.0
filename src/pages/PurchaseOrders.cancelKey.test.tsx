@@ -432,13 +432,12 @@ describe('Purchase Orders bulk cancel retry code (KI-182)', () => {
     expect(H.toast).not.toHaveBeenCalledWith('warning', expect.stringContaining('PO-1001'));
   });
 
-
-
   it('finds an imported draft by supplier reference without matching unrelated notes', async () => {
     H.orders = [
       { ...PO, status: 'draft', notes: 'Imported from PDF: first.pdf. Vendor ref: INV.503-B. Vendor date: 2026-12-01' },
       { ...PO, id: 'po2', po_number: 'PO-1002', notes: 'Compare to INV.503-B' },
       { ...PO, id: 'po3', po_number: 'PO-1003', notes: 'Imported from PDF: INV.503-B.pdf. Vendor ref: ABC-42' },
+      { ...PO, id: 'po4', po_number: 'PO-1004', notes: 'Imported from PDF: file.pdf\nVendor ref: ABC-42\nDelivery at noon' },
     ];
     render(<MemoryRouter><PurchaseOrders /></MemoryRouter>);
     await screen.findByText('PO-1003');
@@ -450,6 +449,7 @@ describe('Purchase Orders bulk cancel retry code (KI-182)', () => {
     expect(screen.queryByText('PO-1003')).not.toBeInTheDocument();
     fireEvent.change(search, { target: { value: 'ABC-42' } });
     expect(screen.getByText('PO-1003')).toBeInTheDocument();
+    expect(screen.getByText('PO-1004')).toBeInTheDocument();
   });
 
   it('keeps manual PO creation available without offering document import', async () => {

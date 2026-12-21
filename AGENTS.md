@@ -40,7 +40,7 @@ Current code, migrations, tests, grants, and live read-only evidence outrank his
 | Codex model or effort | `docs/reference/codex-model-tuning.md` |
 | Push, PR finalization, merge, release, or a live migration apply | `.claude/commands/ship.md` |
 | Settled decisions, known problems, or current status | `docs/manual/DECISION_LOG.md` + `decision-log.d/`, `docs/manual/KNOWN_ISSUES.md` + `known-issues.d/`; `docs/manual/CURRENT_STATE.md` |
-| Research or app history | `docs/research/`, CRX Notes (`docs/reference/knowledge-vaults.md`) |
+| Research, app history or asking Mason to decide | `docs/research/`, CRX Notes (`docs/reference/knowledge-vaults.md`) |
 | Mason asks how the system or agent process works | `docs/manual/OWNER_PLAYBOOK.md` |
 
 ## Engineering Principles
@@ -77,7 +77,7 @@ Choose the simplest complete implementation preserving business rules: existing 
 
 ## Knowledge Vaults
 
-Business context lives in Mason's Obsidian vaults; procedure: `docs/reference/knowledge-vaults.md`. Code, migrations and live data win over notes. His private vault is read-only: none of its facts (customer names, money, contacts, account numbers) go into code, commits, PRs or this public repo.
+For business context and CRX decisions use `docs/reference/knowledge-vaults.md`. Code, migrations and live data win. Mason's private vault is read-only: none of its facts (customer names, money, contacts, account numbers) go into code, commits, PRs or this public repo.
 
 ## Guidance Ownership
 

@@ -3,12 +3,12 @@
  * and bulk selection (Quotes UI redesign, Task 7). Synthetic data only.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter, Route, Routes, useNavigate } from 'react-router-dom';
 
 type Row = Record<string, unknown>;
 
-const H = vi.hoisted(() => ({ tables: {} as Record<string, Row[]>, role: 'admin' }));
+const H = vi.hoisted(() => ({ tables: {} as Record<string, Row[]>, role: 'admin', dup: null as Promise<unknown> | null, dupCalls: 0, toast: vi.fn() }));
 
 // A query that ignores its filters and answers with the table's rows.
 function fixedQuery(rows: unknown): Record<string, unknown> {
@@ -26,7 +26,10 @@ vi.mock('../lib/db', async () => {
   const actual = await vi.importActual<typeof import('../lib/db')>('../lib/db');
   const client = {
     from: (table: string) => fixedQuery(H.tables[table] ?? []),
-    rpc: () => fixedQuery({ success: true, bookings: [] }),
+    rpc: (name: string) => {
+      if (name === 'duplicate_quote') H.dupCalls += 1;
+      return name === 'duplicate_quote' && H.dup ? H.dup : fixedQuery({ success: true, bookings: [] });
+    },
   };
   return { ...actual, supabase: client, supabaseUntyped: client };
 });
@@ -40,7 +43,7 @@ vi.mock('../contexts/AuthContext', () => ({
 vi.mock('../contexts/BelowCostApprovalContext', () => ({
   useBelowCostApproval: () => ({ runWithBelowCostApproval: (run: (reason: string | null) => unknown) => run(null) }),
 }));
-vi.mock('../components/ui/Toast', () => ({ useToast: () => ({ toast: vi.fn() }) }));
+vi.mock('../components/ui/Toast', () => ({ useToast: () => ({ toast: H.toast }) }));
 vi.mock('../hooks/useIdempotencyKey', () => ({
   useIdempotencyKey: () => ({ getKey: () => 'idem', resetKey: vi.fn(), getKeyFor: () => 'idem', resetKeyFor: vi.fn() }),
 }));
@@ -125,6 +128,36 @@ describe('Quotes list', () => {
     await screen.findByText('Q-TEST-1');
     expect(screen.getByRole('button', { name: 'Planned programs' })).toHaveAttribute('aria-pressed', 'true');
     expect(screen.queryByText('Q-TEST-2')).not.toBeInTheDocument();
+  });
+
+  it('Duplicate does not jump to the copy when the rep already left the page (#4209)', async () => {
+    let finish: (v: unknown) => void = () => {};
+    H.dup = new Promise((resolve) => { finish = resolve; });
+    H.dupCalls = 0;
+    H.tables.quotes = [quote(1, 'draft')];
+    render(
+      <MemoryRouter initialEntries={['/quotes']}>
+        <Routes>
+          <Route path="/quotes" element={<Quotes />} />
+          <Route path="/quotes/:id" element={<p>Quote page</p>} />
+        </Routes>
+      </MemoryRouter>,
+    );
+    await screen.findByText('Q-TEST-1');
+    fireEvent.click(screen.getByRole('button', { name: 'Actions for Q-TEST-1' }));
+    fireEvent.click(within(screen.getByRole('menu')).getByRole('menuitem', { name: 'Duplicate' }));
+
+    await waitFor(() => expect(H.dupCalls).toBe(1));
+    const before = window.location.href;
+    window.history.pushState({}, '', '/deliveries'); // the browser address moves before the next page shows
+    try {
+      finish({ data: { quote_id: 'q-copy', quote_number: 'Q-COPY' }, error: null });
+      await waitFor(() => expect(H.toast).toHaveBeenCalledWith('success', 'Quote duplicated as Q-COPY. Open it from Quotes.'));
+      expect(screen.queryByText('Quote page')).not.toBeInTheDocument();
+    } finally {
+      window.history.replaceState({}, '', before);
+      H.dup = null;
+    }
   });
 
   it('row menu offers Draw whole booking only for sent (Booked) and revised', async () => {

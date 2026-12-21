@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useState, useCallback, useRef } from 'react';
+import { Fragment, useEffect, useLayoutEffect, useState, useCallback, useRef } from 'react';
 import { billingM4Enabled } from '../lib/billingFeatures';
 import { Link, useParams, useNavigate, useSearchParams } from 'react-router-dom';
 import {
@@ -381,6 +381,11 @@ export default function InvoiceDetail({ routeArea }: { routeArea?: 'field' | 'ch
   const [payRetryRefused, setPayRetryRefused] = useState(false);
   // Moved on by leaving this invoice (or answering the duplicate warning), so a late reply drops its warning.
   const payAttemptRef = useRef(0);
+  const paymentViewer = useRef(profile?.id);
+  useLayoutEffect(() => {
+    paymentViewer.current = profile?.id;
+    return () => { paymentViewer.current = undefined; };
+  }, [profile?.id]);
   // The attempt the form was closed during: its late duplicate warning must not pop up over a form the person left.
   const payClosedRef = useRef(-1);
   // The day Record Anyway sent under each retry key: a plain retry after its lost reply must resend it, or the database
@@ -1856,7 +1861,12 @@ export default function InvoiceDetail({ routeArea }: { routeArea?: 'field' | 'ch
     let rows: Array<{ offer_cents: number; taken_cents: number; blocked: string | null; discount_date: string | null }>;
     try { rows = assertRpcResult(data, 'get_invoice_early_pay'); } catch { return; }
     const text = Array.isArray(rows) && rows[0] ? earlyPayMissedText(rows[0], owedCents) : null;
-    if (text) toast('warning', text);
+    if (!text || !profile?.id || paymentViewer.current !== profile.id) return;
+    // This render belongs to the payment, even if the clerk has since opened another invoice.
+    const number = invoice?.id === invoiceId ? invoice.invoice_number?.trim() : null;
+    toast('warning', number
+      ? `Invoice ${number}: ${text}`
+      : 'The early-pay discount was not taken. Check the original payment invoice for its balance.');
   };
 
   // Closing the form mid-save: the save still finishes, but a duplicate warning for it is no longer shown.

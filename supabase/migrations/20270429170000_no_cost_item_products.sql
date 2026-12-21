@@ -110,6 +110,55 @@ $function$;
 ALTER FUNCTION public._is_no_cost_item(uuid) OWNER TO postgres;
 REVOKE ALL ON FUNCTION public._is_no_cost_item(uuid) FROM PUBLIC, anon, authenticated, service_role, metabase_ro;
 
+-- 3b. Every quote, order and invoice line of a marked product, on every insert and update whatever columns it
+--     touches: sold at exactly $0 and recording a $0 cost. The mark is read under FOR KEY SHARE, which waits for
+--     a mark in progress (it holds the product FOR UPDATE) and then reads its result, so no line can race it.
+--     The refusal names only the price rule, never the mark or the cost. Fires last among the BEFORE triggers.
+CREATE FUNCTION public._enforce_no_cost_item_line()
+RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $function$
+DECLARE
+  v_marked boolean;
+BEGIN
+  IF NEW.product_id IS NULL THEN RETURN NEW; END IF;
+  SELECT p.no_cost_item INTO v_marked FROM public.products p WHERE p.id = NEW.product_id FOR KEY SHARE;
+  IF NOT COALESCE(v_marked, false) THEN RETURN NEW; END IF;
+  IF TG_TABLE_NAME = 'quote_items' THEN
+    IF COALESCE(NEW.price_per_unit, 0) <> 0 OR COALESCE(NEW.price_override, 0) <> 0
+       OR COALESCE(NEW.total_price, 0) <> 0 THEN
+      RAISE EXCEPTION 'PRICE_FIXED_AT_ZERO:%', NEW.product_id USING ERRCODE = 'P0001';
+    END IF;
+    IF NEW.cost_at_quote_cents IS DISTINCT FROM 0 THEN
+      RAISE EXCEPTION 'COST_BASIS_REQUIRED:%', NEW.product_id;
+    END IF;
+    NEW.current_cost := 0;
+    NEW.profit := 0;
+    NEW.net_margin := 0;
+  ELSIF TG_TABLE_NAME = 'order_items' THEN
+    IF COALESCE(NEW.price_per_unit, 0) <> 0 OR COALESCE(NEW.total_price, 0) <> 0 THEN
+      RAISE EXCEPTION 'PRICE_FIXED_AT_ZERO:%', NEW.product_id USING ERRCODE = 'P0001';
+    END IF;
+    NEW.cost_per_unit := 0;
+    NEW.cost_at_time_cents := 0;
+    NEW.profit := 0;
+    NEW.net_margin := 0;
+  ELSIF TG_TABLE_NAME = 'invoice_items' THEN
+    IF COALESCE(NEW.unit_price_cents, 0) <> 0 OR COALESCE(NEW.extended_cents, 0) <> 0 THEN
+      RAISE EXCEPTION 'PRICE_FIXED_AT_ZERO:%', NEW.product_id USING ERRCODE = 'P0001';
+    END IF;
+    NEW.cost_cents := 0;
+  END IF;
+  RETURN NEW;
+END;
+$function$;
+ALTER FUNCTION public._enforce_no_cost_item_line() OWNER TO postgres;
+REVOKE ALL ON FUNCTION public._enforce_no_cost_item_line() FROM PUBLIC, anon, authenticated, service_role, metabase_ro;
+CREATE TRIGGER zzzz_crx_no_cost_item_line BEFORE INSERT OR UPDATE ON public.quote_items
+  FOR EACH ROW EXECUTE FUNCTION public._enforce_no_cost_item_line();
+CREATE TRIGGER zzzz_crx_no_cost_item_line BEFORE INSERT OR UPDATE ON public.order_items
+  FOR EACH ROW EXECUTE FUNCTION public._enforce_no_cost_item_line();
+CREATE TRIGGER zzzz_crx_no_cost_item_line BEFORE INSERT OR UPDATE ON public.invoice_items
+  FOR EACH ROW EXECUTE FUNCTION public._enforce_no_cost_item_line();
+
 -- 4. Mark a product as a no-cost item (admin only, permanent, reason required, idempotent). The record (who, when,
 --    why) lives on the product row, where the guard makes it permanent; it is not copied to the activity feed,
 --    because sales reps read the feed and the mark tells a product's exact cost.
@@ -142,8 +191,17 @@ BEGIN
     RETURN v_replay->'result';
   END IF;
 
-  SELECT * INTO v_product FROM public.products WHERE id = p_product_id FOR NO KEY UPDATE;
+  -- FOR UPDATE (not NO KEY UPDATE) also conflicts with the FOR KEY SHARE that every foreign-key insert takes on
+  -- the product: a record pointing at it that is mid-insert is waited for and then seen by the history check
+  -- below, and one that starts later waits for this mark and then sees it (pre-staging review H1).
+  SELECT * INTO v_product FROM public.products WHERE id = p_product_id FOR UPDATE;
   IF NOT FOUND THEN RAISE EXCEPTION 'PRODUCT_NOT_FOUND' USING ERRCODE = 'P0002'; END IF;
+  -- Still an active admin after any wait, and held so through the write: a demotion or deactivation that
+  -- commits while this waits is seen here, and one that starts later waits for this mark (review H2).
+  PERFORM 1 FROM public.profiles pr
+   WHERE pr.id = v_actor AND pr.role = 'admin' AND pr.is_active = true
+     FOR SHARE;
+  IF NOT FOUND THEN RAISE EXCEPTION 'NOT_AUTHORIZED: admin required' USING ERRCODE = '42501'; END IF;
 
   IF NOT v_product.no_cost_item THEN
     IF v_product.current_cost IS DISTINCT FROM 0 THEN
@@ -320,7 +378,7 @@ BEGIN
     IF TG_TABLE_NAME = 'quote_items' THEN
       IF COALESCE(NEW.price_per_unit, 0) <> 0 OR COALESCE(NEW.price_override, 0) <> 0
          OR COALESCE(NEW.total_price, 0) <> 0 THEN
-        RAISE EXCEPTION 'NO_COST_ITEM_PRICE_MUST_BE_ZERO:%', NEW.product_id USING ERRCODE = 'P0001';
+        RAISE EXCEPTION 'PRICE_FIXED_AT_ZERO:%', NEW.product_id USING ERRCODE = 'P0001';
       END IF;
       IF NEW.cost_at_quote_cents IS DISTINCT FROM 0 THEN
         RAISE EXCEPTION 'COST_BASIS_REQUIRED:%', NEW.product_id;
@@ -330,7 +388,7 @@ BEGIN
       NEW.net_margin := 0;
     ELSIF TG_TABLE_NAME = 'order_items' THEN
       IF COALESCE(NEW.price_per_unit, 0) <> 0 OR COALESCE(NEW.total_price, 0) <> 0 THEN
-        RAISE EXCEPTION 'NO_COST_ITEM_PRICE_MUST_BE_ZERO:%', NEW.product_id USING ERRCODE = 'P0001';
+        RAISE EXCEPTION 'PRICE_FIXED_AT_ZERO:%', NEW.product_id USING ERRCODE = 'P0001';
       END IF;
       NEW.cost_per_unit := 0;
       NEW.cost_at_time_cents := 0;
@@ -338,7 +396,7 @@ BEGIN
       NEW.net_margin := 0;
     ELSIF TG_TABLE_NAME = 'invoice_items' THEN
       IF COALESCE(NEW.unit_price_cents, 0) <> 0 OR COALESCE(NEW.extended_cents, 0) <> 0 THEN
-        RAISE EXCEPTION 'NO_COST_ITEM_PRICE_MUST_BE_ZERO:%', NEW.product_id USING ERRCODE = 'P0001';
+        RAISE EXCEPTION 'PRICE_FIXED_AT_ZERO:%', NEW.product_id USING ERRCODE = 'P0001';
       END IF;
       NEW.cost_cents := 0;
     END IF;
@@ -557,7 +615,7 @@ BEGIN
     IF NOT FOUND THEN RAISE EXCEPTION 'PRODUCT_NOT_FOUND'; END IF;
     -- Re-checked under the lock: a line that raced the mark past the unlocked read above is still held to $0.
     IF v_no_cost AND v_price_cents <> 0 THEN
-      RAISE EXCEPTION 'NO_COST_ITEM_PRICE_MUST_BE_ZERO:%', v_product_id USING ERRCODE = 'P0001';
+      RAISE EXCEPTION 'PRICE_FIXED_AT_ZERO:%', v_product_id USING ERRCODE = 'P0001';
     END IF;
     IF v_kept_cents IS NOT NULL THEN
       -- A1: a kept order line keeps its booked cost; today's catalog cost is neither needed nor used. d8/15: so does an
@@ -3123,6 +3181,8 @@ DECLARE
 BEGIN
   IF has_function_privilege('authenticated', 'public._is_no_cost_item(uuid)', 'EXECUTE')
      OR has_function_privilege('anon', 'public._is_no_cost_item(uuid)', 'EXECUTE')
+     OR has_function_privilege('authenticated', 'public._enforce_no_cost_item_line()', 'EXECUTE')
+     OR has_function_privilege('anon', 'public._enforce_no_cost_item_line()', 'EXECUTE')
      OR has_function_privilege('anon', 'public.mark_product_no_cost_item(uuid,text,text)', 'EXECUTE')
      OR NOT has_function_privilege('authenticated', 'public.mark_product_no_cost_item(uuid,text,text)', 'EXECUTE') THEN
     RAISE EXCEPTION 'NO_COST_ITEM_POSTFLIGHT: unexpected function privileges';

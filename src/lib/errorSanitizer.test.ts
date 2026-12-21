@@ -3,7 +3,7 @@ import { isCommissionPayoutsOff, sanitizeError } from './errorSanitizer';
 
 describe('sanitizeError', () => {
   it('turns a no-cost item price refusal into plain words without the product id', () => {
-    const text = sanitizeError({ code: 'P0001', message: 'NO_COST_ITEM_PRICE_MUST_BE_ZERO:38fe6c9c-4974-40a3-96e4-d43a9e418407' });
+    const text = sanitizeError({ code: 'P0001', message: 'PRICE_FIXED_AT_ZERO:38fe6c9c-4974-40a3-96e4-d43a9e418407' });
     expect(text).toBe('Nothing was saved. A product on this line is always given at $0. Set its price to $0.00, then save again.');
     expect(text).not.toContain('38fe6c9c');
   });

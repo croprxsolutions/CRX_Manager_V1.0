@@ -462,7 +462,7 @@ export function isCommissionPayoutsOff(error: unknown): boolean {
 // 20270429170000: no-cost item refusals. A no-cost item is sold at exactly $0; that refusal carries only the
 // product id (never its cost). The others carry a sentence after the code that names the product and the fix.
 function noCostItemMessage(message: string): string | null {
-  if (/^NO_COST_ITEM_PRICE_MUST_BE_ZERO(?::|$)/.test(message)) {
+  if (/^PRICE_FIXED_AT_ZERO(?::|$)/.test(message)) {
     return 'Nothing was saved. A product on this line is always given at $0. Set its price to $0.00, then save again.';
   }
   if (/^NO_COST_ITEM_(?:PERMANENT|COST_LOCKED|PRICE_LOCKED|COST_NOT_ZERO|PRICE_NOT_ZERO|HAS_HISTORY|REASON_REQUIRED|RPC_REQUIRED):/.test(message)) {

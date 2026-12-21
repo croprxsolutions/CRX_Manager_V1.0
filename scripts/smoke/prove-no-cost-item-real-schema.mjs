@@ -10,7 +10,7 @@
  *            read or write the mark; a new product cannot start marked; the mark cannot be removed; the cost cannot
  *            move off $0 through the governed pricing path.
  *   quote    A rep saves a quote with Water at $0 and a $10 product: Water's line records 0 cost and 0 profit.
- *            Water at $0.50 is refused NO_COST_ITEM_PRICE_MUST_BE_ZERO; an unmarked $0 product is still refused.
+ *            Water at $0.50 is refused PRICE_FIXED_AT_ZERO; an unmarked $0 product is still refused.
  *   copy     duplicate_quote copies the Water line at 0 cost.
  *   version  A saved version restores with the Water line at 0 cost.
  *   convert  The booking converts: the Water order line has price 0, cost 0, profit 0; the commission row's profit is
@@ -73,7 +73,8 @@ const BODIES = `SELECT string_agg(p.proname || '=' || md5(replace(p.prosrc, chr(
   JOIN pg_namespace n ON n.oid = p.pronamespace WHERE n.nspname = 'public' AND p.proname IN ('_snapshot_quote_item_cost',
   '_enforce_below_cost_line', '_convert_quote_to_order_owner_impl', '_draw_down_quote_below_cost_impl_20260810',
   '_duplicate_quote_below_cost_impl_20260810', '_restore_quote_version_owner_impl', '_job_transfer_line_price_20270207',
-  'get_admin_cost_fields', 'mark_product_no_cost_item', '_is_no_cost_item', '_guard_product_no_cost_item')`;
+  'get_admin_cost_fields', 'mark_product_no_cost_item', '_is_no_cost_item', '_guard_product_no_cost_item',
+  '_enforce_no_cost_item_line')`;
 function reverseRun(installFirst) {
   docker(['cp', REVERSE, `${NAME}:/tmp/nc-reverse-${RUN}.sql`]);
   docker(['cp', path.join(ROOT, 'supabase', 'migrations', CANDIDATE), `${NAME}:/tmp/nc-candidate-${RUN}.sql`]);
@@ -193,7 +194,7 @@ try {
   ok(saveQuote(REP, 'q1', [line(P.water, 0, 100, 0), line(P.fert, 10, 10, 1)]), 'rep quotes water at $0');
   const Q1 = quoteId('q1');
   assert.equal(waterLine(Q1), '0|0.00|0.00');
-  refused(saveQuote(REP, 'q2', [line(P.water, 0.5, 100, 0)]), 'NO_COST_ITEM_PRICE_MUST_BE_ZERO', 'water at $0.50');
+  refused(saveQuote(REP, 'q2', [line(P.water, 0.5, 100, 0)]), 'PRICE_FIXED_AT_ZERO', 'water at $0.50');
   refused(saveQuote(REP, 'q3', [line(P.zero, 0, 100, 0)]), 'COST_BASIS_REQUIRED', 'unmarked $0 product');
   step('quote: Water at $0 saves with 0 cost and 0 profit; $0.50 refused; an unmarked $0 product still refused');
 
@@ -225,13 +226,21 @@ try {
   // order / invoice: a positive price is refused on every write path.
   refused(asOwner(`SELECT set_config('app.crx_below_cost_operation', 'update_order_items', true);
     UPDATE public.order_items SET price_per_unit = 0.50 WHERE order_id = '${ORDER}' AND product_id = '${P.water}';`),
-    'NO_COST_ITEM_PRICE_MUST_BE_ZERO', 'order line at $0.50');
+    'PRICE_FIXED_AT_ZERO', 'order line at $0.50');
   refused(asOwner(`SELECT set_config('app.crx_below_cost_operation', 'save_invoice', true);
     INSERT INTO public.invoices (id, invoice_number, customer_id, status, invoice_type) VALUES ('${randomUUID()}', 'INC-${RUN}', '${CUSTOMER}', 'draft', 'misc_charge');
     INSERT INTO public.invoice_items (invoice_id, product_id, description, quantity, unit_price_cents, extended_cents, cost_cents, sort_order)
     VALUES ((SELECT id FROM public.invoices WHERE invoice_number = 'INC-${RUN}'), '${P.water}', 'water', 10, 50, 500, 0, 0);`),
-    'NO_COST_ITEM_PRICE_MUST_BE_ZERO', 'invoice line at $0.50');
-  step('order/invoice: a Water line at $0.50 is refused (order edit and invoice line)');
+    'PRICE_FIXED_AT_ZERO', 'invoice line at $0.50');
+  // Writes that touch only totals or cost fields (outside the below-cost trigger's column list) are held too.
+  refused(asOwner(`UPDATE public.order_items SET total_price = 5 WHERE order_id = '${ORDER}' AND product_id = '${P.water}';`),
+    'PRICE_FIXED_AT_ZERO', 'order line total only');
+  ok(asOwner(`UPDATE public.order_items SET cost_per_unit = 3, profit = -30 WHERE order_id = '${ORDER}' AND product_id = '${P.water}';`), 'order line cost only');
+  assert.equal(scalar(`SELECT round(cost_per_unit, 2) || '|' || round(profit, 2) FROM public.order_items
+    WHERE order_id = '${ORDER}' AND product_id = '${P.water}';`), '0.00|0.00', 'a cost-only write is put back to $0');
+  const repRefusal = saveQuote(REP, 'q4', [line(P.water, 0.5, 100, 0)]);
+  assert.doesNotMatch(`${repRefusal.stdout}${repRefusal.stderr}`, /NO_COST|no-cost|cost is/i, 'the rep refusal names only the price rule');
+  step('order/invoice: a Water line at $0.50 is refused (order edit, invoice line, total-only edit); a cost-only edit is put back to $0; the rep sees only the price rule');
 
   // draw
   ok(saveQuote(REP, 'book', [line(P.water, 0, 200, 0), line(P.fert, 10, 20, 1)], { planned: true }), 'booking');

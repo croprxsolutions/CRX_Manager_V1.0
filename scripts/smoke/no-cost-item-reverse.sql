@@ -2865,6 +2865,10 @@ $function$
 ;
 
 DROP FUNCTION public.mark_product_no_cost_item(uuid, text, text);
+DROP TRIGGER zzzz_crx_no_cost_item_line ON public.quote_items;
+DROP TRIGGER zzzz_crx_no_cost_item_line ON public.order_items;
+DROP TRIGGER zzzz_crx_no_cost_item_line ON public.invoice_items;
+DROP FUNCTION public._enforce_no_cost_item_line();
 DROP TRIGGER trigger_a0_guard_product_no_cost_item ON public.products;
 DROP FUNCTION public._guard_product_no_cost_item();
 DROP FUNCTION public._is_no_cost_item(uuid);

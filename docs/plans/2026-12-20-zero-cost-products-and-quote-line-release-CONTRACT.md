@@ -73,7 +73,7 @@ exactly as today.
 5. Products page (admin only): "No cost item" shown on the product; a "Mark as no-cost item" action,
    offered only when cost is $0.00, with a confirm that says it is permanent. Reps see nothing new.
 6. **Interim price rule (until Part A2 lands):** a marked product's line must have price $0.00 on every
-   quote/order/invoice line (`_enforce_below_cost_line` refuses `NO_COST_ITEM_PRICE_MUST_BE_ZERO`). With
+   quote/order/invoice line (`_enforce_below_cost_line` refuses `PRICE_FIXED_AT_ZERO`). With
    price $0 its profit is $0, so it can never earn commission (M4) before the commission change exists.
    Water is free to customers today (F3), so this blocks nothing real. Part A2 lifts it.
 7. Water gets marked by Mason on the screen **after** the whole change is live (no data migration).
@@ -91,7 +91,7 @@ exactly as today.
 ## Proof cases (local migrated DB / real screen; never production data)
 1. Marked water at price $0: quote save, sent-quote save, convert, draw, duplicate, restore, order edit,
    invoice from order, job transfer invoice, blend-ticket invoice all succeed; every line stores 0 cost;
-   no below-cost prompt. Same at price $0.50 → `NO_COST_ITEM_PRICE_MUST_BE_ZERO` on every path.
+   no below-cost prompt. Same at price $0.50 → `PRICE_FIXED_AT_ZERO` on every path.
 2. Unmarked $0 product and NULL-cost product: every path above still refuses exactly as today.
 3. Rep calling `mark_product_no_cost_item` → `NOT_AUTHORIZED`; admin with cost $0.01 →
    `NO_COST_ITEM_COST_NOT_ZERO`; admin with $0 → marked, record (actor, time, reason) on the product row; repeat key → same result.
@@ -135,7 +135,7 @@ price rule.
     true→false and allows false→true only inside the marking RPC. New sizes and copies start unmarked.
   - **One enforcement point (28–32, 35, accepted):** at the TOP of `_enforce_below_cost_line`, before every
     early return, for a product line whose product is marked: price must be exactly $0 and any stored
-    extended/total amount $0 (`NO_COST_ITEM_PRICE_MUST_BE_ZERO`), and every stored cost field is set to 0
+    extended/total amount $0 (`PRICE_FIXED_AT_ZERO`), and every stored cost field is set to 0
     (quote `cost_at_quote_cents`/`current_cost`, order `cost_per_unit`/`cost_at_time_cents`, invoice
     `cost_cents`). Covers rush pending lines, invoice descendants, conversion and draw copies, all writers.
     The quote snapshot trigger runs first and stamps 0 for a marked product.
@@ -182,3 +182,15 @@ Reviewer agents (rls-security, migration-drift, compliance, types) found no BLOC
   other price or cost columns, and every RPC price update sets `price_per_unit`.
 - **Screen:** the cost button and tier price fields are locked for a marked product; the mark uses the kit
   ReasonModal with a question title naming the product and size.
+
+## Pre-staging apply review round 1 (2026-12-21): 3 HIGH, fixed
+
+- **H1, history race:** the mark now holds the product `FOR UPDATE`, which conflicts with the `FOR KEY SHARE`
+  every foreign-key insert takes; a pointing record mid-insert is waited for and then seen by the history check.
+- **H2, demoted admin:** after the product lock the mark re-reads and holds (`FOR SHARE`) the caller's active
+  admin profile, so a demotion during the wait refuses the mark.
+- **H3, disclosure:** the rep-facing refusal is now `PRICE_FIXED_AT_ZERO` (price rule only, never the mark or
+  cost). What remains is inherent to M5: a line that saves at $0 without a below-cost refusal implies a $0 cost.
+- **Coverage:** new trigger `zzzz_crx_no_cost_item_line` (last BEFORE trigger on quote, order and invoice
+  lines) runs on every insert and update, reads the mark under `FOR KEY SHARE` (waits out a mark in progress),
+  refuses a non-zero price and puts every cost field back to $0. Only marked products are affected.

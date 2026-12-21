@@ -62,7 +62,11 @@ import { earlyPayLine, earlyPayMatch, earlyPayMissedText, earlyPayTotal, formatE
 
 /* ─── Helpers ──────────────────────────────────────────────────────────── */
 
-const toDollarDisplay = (cents: number): string => (cents / 100).toFixed(2);
+const toDollarDisplay = (cents: number): string => {
+  if (!cents) return '';
+  const digits = String(cents).padStart(3, '0');
+  return `${digits.slice(0, -2)}.${digits.slice(-2)}`;
+};
 
 const daysBetween = (from: string, to: Date): number => {
   const d = new Date(from);
@@ -214,6 +218,7 @@ export default function PaymentAllocation() {
 
   // Invoice list + allocations
   const [invoices, setInvoices] = useState<PaymentAllocationEntry[]>([]);
+  const [lineEdit, setLineEdit] = useState<{ id: string; cents: number; text: string } | null>(null);
   const [loadingInvoices, setLoadingInvoices] = useState(false);
   // The last invoice load failed: an error shows instead of "no open invoices".
   const [invoicesFailed, setInvoicesFailed] = useState(false);
@@ -275,6 +280,7 @@ export default function PaymentAllocation() {
     const seq = ++invoiceLoadSeq.current;
     setLoadingInvoices(true);
     // The previous customer's invoices must never stay on screen to be paid against.
+    setLineEdit(null);
     if (!keepAllocations) setInvoices([]);
     const today = new Date();
     // Every open invoice, page by page: a check could only be applied to the
@@ -398,6 +404,7 @@ export default function PaymentAllocation() {
     setCustomerBoxText(null);
     prepayReadSeq.current += 1;
     setPrepayBalanceCents(null);
+    setLineEdit(null);
     setInvoices([]);
     setCheckAmountInput('');
     setReferenceNumber('');
@@ -491,6 +498,7 @@ export default function PaymentAllocation() {
   }, [canPayFullBalance, checkAmountRefused, checkCents, invoices, toast]);
 
   const handleClearAllocations = useCallback(() => {
+    setLineEdit(null);
     setInvoices((prev) => prev.map((inv) => ({ ...inv, allocated_cents: 0 })));
   }, []);
 
@@ -615,6 +623,7 @@ export default function PaymentAllocation() {
     setRetryRefused(false);
     setPaymentDateRefused(null);
     const attempt = ++submitAttemptRef.current;
+    setLineEdit(null);
     setSubmitting(true);
     const closedPeriod = await findClosedPeriod(payment.paymentDate);
     if (!mountedRef.current) return;
@@ -702,6 +711,7 @@ export default function PaymentAllocation() {
       return;
     }
     setPaymentToConfirm(null);
+    setLineEdit(null);
     setSubmitting(true);
     const earlierAttemptUnresolved = saveUnresolvedRef.current;
     try {
@@ -1151,15 +1161,32 @@ export default function PaymentAllocation() {
                                     aria-label={`Allocate to ${inv.invoice_number}`}
                                     aria-describedby={earlyPay.kind === 'none' ? undefined : lineId}
                                     type="text"
-                                    value={inv.allocated_cents > 0 ? toDollarDisplay(inv.allocated_cents) : ''}
+                                    inputMode="decimal"
+                                    value={lineEdit?.id === inv.invoice_id && lineEdit.cents === inv.allocated_cents
+                                      ? lineEdit.text : toDollarDisplay(inv.allocated_cents)}
+                                    onFocus={(e) => e.currentTarget.select()}
+                                    onBlur={() => setLineEdit(null)}
                                     placeholder="0.00"
                                     disabled={submitting}
                                     onChange={(e) => {
-                                      const cents = parseDollarsToCents(e.target.value);
-                                      // null = a third decimal digit. Refuse the keystroke rather than
-                                      // drop the allocation to 0 (which would bank the money as prepay).
+                                      // Reject the whole edit before the parser can drop a sign or clear an allocation.
+                                      setLineEdit(null);
+                                      const input = e.target.value === '.' && (e.nativeEvent as InputEvent).inputType === 'insertText'
+                                        ? '0.' : e.target.value;
+                                      const amount = input.trim().replace(/^\$\s*/, '');
+                                      const invalid = 'Allocation unchanged. Enter an amount such as 25.00 without a sign, or clear the field.';
+                                      if (input !== '' && !/^(?:(?:\d+|\d{1,3}(?:,\d{3})+)(?:\.\d*)?|\.\d+)$/.test(amount)) {
+                                        toast('error', invalid);
+                                        return;
+                                      }
+                                      const cents = parseDollarsToCents(amount);
                                       if (cents === null) { toast('error', MONEY_PRECISION_MESSAGE); return; }
+                                      if (!Number.isSafeInteger(cents)) { toast('error', invalid); return; }
                                       setAllocationForInvoice(inv.invoice_id, cents);
+                                      // Keep the decimal point and trailing zeros only during keyboard entry.
+                                      if (e.currentTarget === document.activeElement) {
+                                        setLineEdit({ id: inv.invoice_id, cents, text: amount.replace(/,/g, '') });
+                                      }
                                     }}
                                     className={`w-[120px] pl-5 pr-2 py-1.5 text-sm text-right border rounded-lg focus:outline-none focus:ring-2 ${
                                       overAllocated

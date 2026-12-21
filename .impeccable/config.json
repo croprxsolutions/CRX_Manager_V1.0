@@ -44,6 +44,24 @@
         ],
         "createdAt": "2026-11-07T06:28:37.230Z",
         "reason": "Claude: amber left-border warning is the app's existing alert pattern (10 uses in Deliveries, DeliveryDetail, FieldApplicationInvoice, FieldStop); CLAUDE.md says no restyles"
+      },
+      {
+        "rule": "ai-color-palette",
+        "value": "*",
+        "files": [
+          "src/components/receiving/ReceivingLogPanel.tsx"
+        ],
+        "createdAt": "2026-12-13T16:19:42.766Z",
+        "reason": "Codex source review: Existing Items Received YTD uses solid purple on a white card and a pale lavender icon tile; no gradient or neon on dark surfaces. The styling dates to commit 51a30aa7580."
+      },
+      {
+        "rule": "ai-color-palette",
+        "value": "*",
+        "files": [
+          "src/pages/Dashboard.tsx"
+        ],
+        "createdAt": "2026-12-20T21:18:36.119Z",
+        "reason": "Codex source review of Dashboard line 567 found a solid purple nonzero Remainders count matching the clipboard icon. This is an existing status cue with no gradient or neon-on-dark combination."
       }
     ]
   }

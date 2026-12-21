@@ -27,6 +27,7 @@ import LabelAdjuvants from '../components/products/LabelAdjuvants';
 import ProductMarginFloorCard from '../components/products/ProductMarginFloorCard';
 import ProductStockCard from '../components/products/ProductStockCard';
 import ProductRateCorrectionModal from '../components/products/ProductRateCorrectionModal';
+import NoCostItemPanel from '../components/products/NoCostItemPanel';
 import ProductParentPanel from '../components/products/ProductParentPanel';
 import ProductWeightCard from '../components/products/ProductWeightCard';
 import ProductChemistrySection from '../components/products/ProductChemistrySection';
@@ -2278,6 +2279,14 @@ export default function ProductDetail() {
             <PhoneSection title="Pricing & Margins" {...sectionProps('pricing', reloadRequired)}>
             <Card>
               <CardHeader title="Pricing" accent="& Margins" />
+              {isAdmin && !isNew && profile && persistedProduct && persistedProduct.id === id && (
+                <NoCostItemPanel
+                  product={persistedProduct}
+                  profileId={profile.id}
+                  busy={hasUnsavedProductChanges || reloadRequired || saving}
+                  onMarked={() => { void fetchProduct(); }}
+                />
+              )}
               {justCreated && persistedProduct?.tier1_price == null && persistedProduct?.tier2_price == null && persistedProduct?.tier3_price == null && (
                 <div className="p-3 mb-4 bg-green-50 border border-green-200 rounded-lg text-sm text-green-900" role="status">
                   Product created. Now set its prices: choose a pricing mode, enter them, and Apply. Until then it has no price, and quotes, jobs and orders refuse it.

@@ -157,3 +157,9 @@ price rule.
     Astra's two-table definition (eligible vs actual profit) as its starting point.
   - **Delivery (65):** one PR, DB + screens; migration applied before the screens deploy; rollback is
     forward-only once a product is marked (relaxed checks stay).
+
+## Build-time scope note (2026-12-21)
+- Inventory valuation (design step 4) is **deferred** to a follow-up: a marked product's stock still shows as
+  "no cost, value unknown" on Inventory and Reports instead of "$0". The dollar total is identical either way
+  ($0 adds nothing); only the "value unknown" count is one higher. Doing it right needs the flag in the
+  Reports inventory RPC (admin-only), which is out of this PR's smallest change. Tracked in known-issues.d.

@@ -11871,6 +11871,10 @@ export type Database = {
           max_label_rate: number | null
           max_label_rate_unit: string | null
           msrp_cents: number | null
+          no_cost_item: boolean
+          no_cost_item_marked_at: string | null
+          no_cost_item_marked_by: string | null
+          no_cost_item_reason: string | null
           notes: string | null
           packaging_variant: string | null
           phi_days: number | null
@@ -11925,6 +11929,10 @@ export type Database = {
           max_label_rate?: number | null
           max_label_rate_unit?: string | null
           msrp_cents?: number | null
+          no_cost_item?: boolean
+          no_cost_item_marked_at?: string | null
+          no_cost_item_marked_by?: string | null
+          no_cost_item_reason?: string | null
           notes?: string | null
           packaging_variant?: string | null
           phi_days?: number | null
@@ -11979,6 +11987,10 @@ export type Database = {
           max_label_rate?: number | null
           max_label_rate_unit?: string | null
           msrp_cents?: number | null
+          no_cost_item?: boolean
+          no_cost_item_marked_at?: string | null
+          no_cost_item_marked_by?: string | null
+          no_cost_item_reason?: string | null
           notes?: string | null
           packaging_variant?: string | null
           phi_days?: number | null
@@ -21711,6 +21723,14 @@ export type Database = {
           p_idempotency_key?: string
           p_inventory_id: string
           p_performed_by: string
+        }
+        Returns: Json
+      }
+      mark_product_no_cost_item: {
+        Args: {
+          p_idempotency_key?: string
+          p_product_id: string
+          p_reason: string
         }
         Returns: Json
       }

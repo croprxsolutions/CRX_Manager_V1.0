@@ -81,6 +81,14 @@
       "description": "Requires 20270429040000. Reviewed generics, clear and restore, activity, replay and rep reads. Full comparison fixtures run in Docker.",
       "covers": ["get_brand_vs_generic", "list_cmp_options", "list_cmp_reference_generics", "set_cmp_reference_generic", "set_cmp_copy", "set_cmp_generic_parent"]
     },
+    "mark_product_no_cost_item": {
+      "chain": "smoke-no-cost-item.sql",
+      "container_only": true,
+      "container_prover": "prove-no-cost-item-real-schema.mjs",
+      "area": ["pricing", "security", "idempotency"],
+      "description": "No-cost items: admin-only permanent mark of a $0-cost product with no history; it quotes at $0 with a $0 cost, a positive price is refused, the mark and the $0 cost are permanent. The container prover adds convert, draw, duplicate, restore, commission and every covering chain.",
+      "covers": ["mark_product_no_cost_item", "_is_no_cost_item", "_guard_product_no_cost_item", "_snapshot_quote_item_cost", "_enforce_below_cost_line", "_convert_quote_to_order_owner_impl", "_draw_down_quote_below_cost_impl_20260810", "_duplicate_quote_below_cost_impl_20260810", "_restore_quote_version_owner_impl", "_job_transfer_line_price_20270207", "get_admin_cost_fields"]
+    },
     "save_cmp_label": {
       "chain": "smoke-cmp2-manual-label.sql",
       "container_only": true,

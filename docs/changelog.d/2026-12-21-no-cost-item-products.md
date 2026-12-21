@@ -1,0 +1,20 @@
+## 2026-12-21 - No-cost items: a $0-cost product can be quoted, ordered and invoiced
+
+- Why: a quote with "Water - De-Chlorinated" (cost $0) could not be saved; every money path read a $0 cost as
+  "no cost entered" and refused it (`COST_BASIS_REQUIRED`).
+- Mason's decisions (2026-12-21): an admin marks a product a **no-cost item**; admins only; the mark is
+  permanent and the cost stays $0; a no-cost item never earns commission. Until commission skips these lines
+  (a later change that needs Taha's review), a no-cost item is sold at exactly $0.
+- Migration `20270429170000_no_cost_item_products.sql`: `products.no_cost_item` with its reason, actor and time
+  (no browser grant; admins read it through `get_admin_cost_fields`); a CHECK and guard trigger keep the mark
+  permanent and the cost at $0; `mark_product_no_cost_item` (admin, reason, idempotent) refuses a product
+  with any sales, purchasing, job, blend or pricing history. The quote cost snapshot, below-cost line guard,
+  convert, draw-down, duplicate, restore and job-transfer pricing accept exactly $0 for a marked product only;
+  an unmarked $0 or NULL cost is refused as before. Every quote, order and invoice line of a marked product
+  must be priced $0 and records a $0 cost.
+- Product page: admins see "Mark as no-cost item" on a $0-cost product, with a permanent-change confirm and
+  a required reason.
+- Contract: `docs/plans/2026-12-20-zero-cost-products-and-quote-line-release-CONTRACT.md`.
+- Proof: `node scripts/smoke/prove-no-cost-item-real-schema.mjs` (Docker; production baseline plus every
+  migration): red before, then mark, quote, copy, version restore, convert (commission profit excludes the
+  no-cost line), order and invoice price refusal, draw-down, and every covering smoke chain before and after.

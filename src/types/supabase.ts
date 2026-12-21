@@ -16036,6 +16036,11 @@ export type Database = {
         Args: { p_event_type: string; p_related_entity_type: string }
         Returns: boolean
       }
+      // Source-verified overlay from 20270422210000 (EXECUTE granted to authenticated); retain until live type regeneration.
+      caller_page_allowed: {
+        Args: { p_page: string }
+        Returns: boolean
+      }
       // Source-verified pending 20270110110000 overlay; retain until live type regeneration.
       get_rate_review_workbook: {
         Args: { p_include_inactive?: boolean }

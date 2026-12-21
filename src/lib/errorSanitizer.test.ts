@@ -2,6 +2,17 @@ import { describe, it, expect } from 'vitest';
 import { isCommissionPayoutsOff, sanitizeError } from './errorSanitizer';
 
 describe('sanitizeError', () => {
+  it('turns a no-cost item price refusal into plain words without the product id', () => {
+    const text = sanitizeError({ code: 'P0001', message: 'NO_COST_ITEM_PRICE_MUST_BE_ZERO:38fe6c9c-4974-40a3-96e4-d43a9e418407' });
+    expect(text).toBe('Nothing was saved. A product on this line is always given at $0. Set its price to $0.00, then save again.');
+    expect(text).not.toContain('38fe6c9c');
+  });
+
+  it('passes the server sentence for other no-cost item refusals, dropping control characters', () => {
+    expect(sanitizeError('NO_COST_ITEM_HAS_HISTORY: Water already has quote lines recorded, so it cannot become a no-cost item.\u202E'))
+      .toBe('Nothing was saved. Water already has quote lines recorded, so it cannot become a no-cost item.');
+  });
+
   it('tells the admin to reload after a stale purchase order cost correction', () => {
     expect(sanitizeError({ code: 'P0001', message: 'PO_COST_CHANGED_SINCE_LOADED: stale line' }))
       .toBe('A line’s cost or product changed since you opened this purchase order. Nothing was saved. Review the reloaded lines and save again');

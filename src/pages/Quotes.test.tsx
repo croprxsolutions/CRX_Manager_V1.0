@@ -221,6 +221,51 @@ describe('Quotes list', () => {
     }
   });
 
+  it('a late Duplicate reloads the list so the saved copy shows (#4223 Luna)', async () => {
+    let finish: (v: unknown) => void = () => {};
+    H.dup = new Promise((resolve) => { finish = resolve; });
+    H.dupCalls = 0;
+    H.tables.quotes = [quote(1, 'draft')];
+    render(
+      <MemoryRouter initialEntries={['/quotes']}>
+        <Routes>
+          <Route path="/quotes" element={<Quotes />} />
+          <Route path="/quotes/:id" element={<p>Quote page</p>} />
+        </Routes>
+      </MemoryRouter>,
+    );
+    await screen.findByText('Q-TEST-1');
+    fireEvent.click(screen.getByRole('button', { name: 'Actions for Q-TEST-1' }));
+    fireEvent.click(within(screen.getByRole('menu')).getByRole('menuitem', { name: 'Duplicate' }));
+    await waitFor(() => expect(H.dupCalls).toBe(1));
+    window.dispatchEvent(new PopStateEvent('popstate'));
+    H.tables.quotes = [quote(1, 'draft'), quote(2, 'draft')]; // the copy is now saved
+    try {
+      finish({ data: { quote_id: 'q2', quote_number: 'Q-TEST-2' }, error: null });
+      expect(await screen.findByText('Q-TEST-2')).toBeInTheDocument();
+    } finally {
+      H.dup = null;
+    }
+  });
+
+  it('a second Duplicate click while the first is running sends no second request (#4226)', async () => {
+    let finish: (v: unknown) => void = () => {};
+    H.dup = new Promise((resolve) => { finish = resolve; });
+    H.dupCalls = 0;
+    H.tables.quotes = [quote(1, 'draft')];
+    at('/quotes');
+    await screen.findByText('Q-TEST-1');
+    for (let i = 0; i < 2; i += 1) {
+      fireEvent.click(screen.getByRole('button', { name: 'Actions for Q-TEST-1' }));
+      fireEvent.click(within(screen.getByRole('menu')).getByRole('menuitem', { name: 'Duplicate' }));
+    }
+    await waitFor(() => expect(H.dupCalls).toBe(1));
+    await new Promise((r) => setTimeout(r, 20));
+    expect(H.dupCalls).toBe(1);
+    finish({ data: { quote_id: 'q-copy', quote_number: 'Q-COPY' }, error: null });
+    H.dup = null;
+  });
+
   it('row menu offers Draw whole booking only for sent (Booked) and revised', async () => {
     H.tables.quotes = [quote(1, 'draft'), quote(2, 'sent'), quote(3, 'revised'), quote(4, 'accepted')];
     at('/quotes');

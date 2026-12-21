@@ -256,13 +256,15 @@ after PR 1 is on staging.
 27. Finish refuses a sprayed pass whose tank holds no product.
 28. Label: a zero maximum, and a dose over the maximum in the fifth decimal, both need a note.
 12c. A Finish key never closes a second correction, even after its receipt expires.
+12d. A decision retried after the job was invoiced returns its saved result; a new rep decision is refused.
+15b. A product renamed during a correction is not a usage change.
 
 ## Cold challenge (Astra, gpt-6.3-astra high, 2026-12-21)
 
 62 findings. Accepted and built: unconvertible units on a closed job's tank fix, empty product list, unknown
 upstream carry, ended unsprayed, stale-state decisions, zero-price bound to quantity, price rule on every source,
 reprice rule, zero-acre Finish, changed-only re-filing with applicator and lots, per-segment and per-product label
-checks, durable retry keys and Finish by correction id, slice 3 duties, reverse refusal while open. Later reviews (security, schema drift, Luna round 1) added: crew never fix a closed job's tank, admin only once invoiced; an emptied job can be corrected again; mixed-source lines marked; convertible units on an upstream tank too; a zero label maximum counts; label rates compared unrounded (10 places); one Finish key per correction. Declined with
+checks, durable retry keys and Finish by correction id, slice 3 duties, reverse refusal while open. Later reviews (security, schema drift, Luna round 1) added: crew never fix a closed job's tank, admin only once invoiced; an emptied job can be corrected again; mixed-source lines marked; convertible units on an upstream tank too; a zero label maximum counts; label rates compared unrounded (10 places); one Finish key per correction; Luna round 2: a retry gets its saved result even if the job was invoiced meanwhile, and "usage changed" compares product and quantity only. Declined with
 reasons recorded in the session (pre-existing live stock-writer behavior, already enforced, flags rather than
 blocks, or B6/slice 3 scope). No business decision for Mason arose.
 

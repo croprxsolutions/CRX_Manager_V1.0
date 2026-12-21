@@ -548,6 +548,7 @@ DROP FUNCTION public.decide_field_job_product(uuid,uuid,text,text,numeric,text,t
 DROP FUNCTION public.field_job_billing_ready(uuid);
 DROP FUNCTION public.get_field_job_usage(uuid);
 DROP FUNCTION public._field_job_correction_result(uuid);
+DROP FUNCTION public._field_job_billable_changed(jsonb,jsonb);
 DROP FUNCTION public._field_job_office_write(uuid,uuid);
 DROP FUNCTION public._field_job_file_records(uuid,uuid,uuid);
 DROP FUNCTION public._field_job_capture_close_prices(uuid,boolean);
@@ -576,7 +577,7 @@ BEGIN
        AND p.proname IN ('_field_job_is_invoiced','_field_job_open_correction','_field_job_tank_used','_field_job_usage_detail',
              '_field_job_usage_lines','_field_job_billable','_field_job_label_check','_field_job_flags','_field_job_ready_reasons',
              '_field_job_lock_tanks','_field_job_close_checks','_field_job_capture_close_prices','_field_job_file_records',
-             '_field_job_office_write','_field_job_correction_result','get_field_job_usage','field_job_billing_ready',
+             '_field_job_office_write','_field_job_correction_result','_field_job_billable_changed','get_field_job_usage','field_job_billing_ready',
              'decide_field_job_product','confirm_field_job_zero_price','save_field_job_label_note','start_field_job_correction',
              'finish_field_job_correction')) THEN
     RAISE EXCEPTION 'FIELD_25_REVERSE_POSTFLIGHT: a 2.5 function is still present';

@@ -632,6 +632,24 @@ export async function prove({ H, say, CASES, SQL, HASH, CANDIDATE, REVERSE, spaw
     'IDEMPOTENCY_KEY_REUSED; the second correction stays open', `${reused.split(':')[0].split('|').at(-1)}; open ${stillOpen}`,
     refused(reused, 'IDEMPOTENCY_KEY_REUSED') && stillOpen === 't');
 
+  // 12d. A decision whose reply was lost still replays after the job is invoiced meanwhile (Luna r2).
+  const st12d = line(usage(J5.job), P5x).state;
+  const d12d = call(REP, decideExpr(J5.job, P5x, 'typed', st12d, 4, 'counted jugs', 'd12d-key'), 'decide 12d');
+  psql(`BEGIN; SET LOCAL session_replication_role=replica; UPDATE public.jobs SET status='invoiced' WHERE id='${J5.job}'; COMMIT;`);
+  const r12d = rpc(REP, decideExpr(J5.job, P5x, 'typed', st12d, 4, 'counted jugs', 'd12d-key'));
+  const fresh12d = rpc(REP, decideExpr(J5.job, P5x, 'typed', line(usage(J5.job), P5x).state, 5, 'recount', 'd12d-new'));
+  caseResult('12d', 'A rep retrying a decision whose reply was lost gets it back after the job is invoiced; a new rep decision is refused',
+    'same decision id; new one INVOICED_ADMIN_ONLY', `${r12d.startsWith('ok|') && JSON.parse(r12d.slice(3)).decision_id === d12d.decision_id ? 'same id' : r12d.slice(0, 80)}; ${fresh12d.split(':')[0].split('|').at(-1)}`,
+    r12d.startsWith('ok|') && JSON.parse(r12d.slice(3)).decision_id === d12d.decision_id && refused(fresh12d, 'FIELD_JOB_INVOICED_ADMIN_ONLY'));
+
+  // 15b. Renaming a product during a correction is not a usage change (Luna r2).
+  const c15b = call(ADMIN, startExpr(J1.job, 'rename check'), 'start 15b');
+  psql(`UPDATE public.products SET product_name='[F25] Renamed Product' WHERE id='${P1}';`);
+  const f15b = call(ADMIN, finishExpr(J1.job, c15b.correction_id), 'finish 15b');
+  caseResult('15b', 'A product renamed during a correction is not a usage change', 'usage_changed false, names differ',
+    `usage_changed ${f15b.usage_changed}, before ${f15b.billable_before[0].product_name} / after ${f15b.billable_after[0].product_name}`,
+    f15b.usage_changed === false && f15b.billable_before[0].product_name !== f15b.billable_after[0].product_name);
+
   // ---------------------------------------------------------------------------------------------------------------
   // 28. Label maximum of zero, and an excess in the fifth decimal (Luna r1 #2, #3).
   // ---------------------------------------------------------------------------------------------------------------

@@ -359,6 +359,20 @@ AS $function$
 $function$;
 REVOKE ALL ON FUNCTION public._field_job_billable(uuid) FROM PUBLIC, anon, authenticated, service_role;
 
+-- Did a correction change what bills? Compares product and quantity only, so a product renamed meanwhile is no change
+-- (Luna r2).
+CREATE FUNCTION public._field_job_billable_changed(p_before jsonb, p_after jsonb)
+RETURNS boolean LANGUAGE sql IMMUTABLE SECURITY DEFINER SET search_path = public, pg_temp
+AS $function$
+  SELECT p_after IS NOT NULL AND (
+    SELECT COALESCE(jsonb_agg(jsonb_build_object('product_id',e->'product_id','billable',e->'billable') ORDER BY e->>'product_id'),'[]'::jsonb)
+      FROM jsonb_array_elements(COALESCE(p_before,'[]'::jsonb)) e)
+    IS DISTINCT FROM (
+    SELECT COALESCE(jsonb_agg(jsonb_build_object('product_id',e->'product_id','billable',e->'billable') ORDER BY e->>'product_id'),'[]'::jsonb)
+      FROM jsonb_array_elements(p_after) e)
+$function$;
+REVOKE ALL ON FUNCTION public._field_job_billable_changed(jsonb,jsonb) FROM PUBLIC, anon, authenticated, service_role;
+
 -- Each product on each active sprayed pass compared with its label maximum, per tank segment (a pass that sprayed two
 -- tanks is checked on each, so an average across them cannot hide a high dose). The dose is the 2.2 measured rate:
 -- the tank's amount of the product (fresh plus carried in, all sources together) / (tank gallons / carrier rate).
@@ -1244,7 +1258,7 @@ BEGIN
         'opened_by',c.opened_by,'opened_by_name',(SELECT pr.full_name FROM public.profiles pr WHERE pr.id=c.opened_by),
         'opened_at',c.opened_at,'closed_by',c.closed_by,'closed_at',c.closed_at,
         'billable_before',c.billable_before,'billable_after',c.billable_after,
-        'usage_changed',c.closed_at IS NOT NULL AND c.billable_after IS DISTINCT FROM c.billable_before)
+        'usage_changed',c.closed_at IS NOT NULL AND public._field_job_billable_changed(c.billable_before,c.billable_after))
         ORDER BY c.opened_at DESC,c.id DESC) FROM public.field_job_corrections c WHERE c.job_id=p_job_id),'[]'::jsonb),
     'open_correction_id',public._field_job_open_correction(p_job_id),
     'ready_reasons',public._field_job_ready_reasons(p_job_id)
@@ -1291,7 +1305,9 @@ BEGIN
   ELSIF p_quantity IS NOT NULL THEN
     RAISE EXCEPTION 'FIELD_USAGE_QUANTITY_INVALID: Only a typed amount takes a quantity.';
   END IF;
-  v_job:=public._field_job_office_write(p_job_id,v_actor);
+  -- Read gate only before the retry checks: a retry whose job was invoiced meanwhile still gets its saved result (Luna r2).
+  IF NOT public._field_work_is_office(v_actor) THEN RAISE EXCEPTION 'FIELD_WORK_OFFICE_ONLY: Only the office can do this.'; END IF;
+  v_job:=public._field_work_assert_access(p_job_id,v_actor,false);
   v_fp:=public._replay_fingerprint_20261015(jsonb_build_object('actor_id',v_actor,'job_id',p_job_id,'product_id',p_product_id,
     'choice',p_choice,'state',btrim(p_state),'quantity',p_quantity,'reason',NULLIF(btrim(p_reason),'')));
   v_replay:=public.check_idempotency_intent(p_idempotency_key,'decide_field_job_product',v_actor,v_fp);
@@ -1350,7 +1366,9 @@ BEGIN
   IF p_idempotency_key IS NULL OR btrim(p_idempotency_key)='' THEN RAISE EXCEPTION 'FIELD_WORK_IDEMPOTENCY: A retry key is required.'; END IF;
   IF p_job_id IS NULL OR p_product_id IS NULL THEN RAISE EXCEPTION 'FIELD_USAGE_INVALID: Job and product are required.'; END IF;
   IF NULLIF(btrim(p_reason),'') IS NULL THEN RAISE EXCEPTION 'FIELD_USAGE_REASON_REQUIRED: Enter why this product bills at no charge.'; END IF;
-  v_job:=public._field_job_office_write(p_job_id,v_actor);
+  -- Read gate only before the retry checks: a retry whose job was invoiced meanwhile still gets its saved result (Luna r2).
+  IF NOT public._field_work_is_office(v_actor) THEN RAISE EXCEPTION 'FIELD_WORK_OFFICE_ONLY: Only the office can do this.'; END IF;
+  v_job:=public._field_work_assert_access(p_job_id,v_actor,false);
   v_fp:=public._replay_fingerprint_20261015(jsonb_build_object('actor_id',v_actor,'job_id',p_job_id,'product_id',p_product_id,
     'reason',btrim(p_reason)));
   v_replay:=public.check_idempotency_intent(p_idempotency_key,'confirm_field_job_zero_price',v_actor,v_fp);
@@ -1398,7 +1416,9 @@ BEGIN
     RAISE EXCEPTION 'FIELD_LABEL_NOTE_PRODUCT: Choose the product the note is for.';
   END IF;
   IF NULLIF(btrim(p_note),'') IS NULL THEN RAISE EXCEPTION 'FIELD_LABEL_NOTE_REQUIRED: Enter the label note.'; END IF;
-  v_job:=public._field_job_office_write(p_job_id,v_actor);
+  -- Read gate only before the retry checks: a retry whose job was invoiced meanwhile still gets its saved result (Luna r2).
+  IF NOT public._field_work_is_office(v_actor) THEN RAISE EXCEPTION 'FIELD_WORK_OFFICE_ONLY: Only the office can do this.'; END IF;
+  v_job:=public._field_work_assert_access(p_job_id,v_actor,false);
   v_fp:=public._replay_fingerprint_20261015(jsonb_build_object('actor_id',v_actor,'job_id',p_job_id,'product_id',p_product_id,
     'note',btrim(p_note)));
   v_replay:=public.check_idempotency_intent(p_idempotency_key,'save_field_job_label_note',v_actor,v_fp);
@@ -1435,7 +1455,9 @@ BEGIN
   IF v_actor IS NULL THEN RAISE EXCEPTION 'FIELD_WORK_AUTH: Sign in before correcting a job.'; END IF;
   IF p_idempotency_key IS NULL OR btrim(p_idempotency_key)='' THEN RAISE EXCEPTION 'FIELD_WORK_IDEMPOTENCY: A retry key is required.'; END IF;
   IF NULLIF(btrim(p_reason),'') IS NULL THEN RAISE EXCEPTION 'FIELD_CORRECTION_REASON_REQUIRED: Enter why this job needs a correction.'; END IF;
-  v_job:=public._field_job_office_write(p_job_id,v_actor);
+  -- Read gate only before the retry checks: a retry whose job was invoiced meanwhile still gets its saved result (Luna r2).
+  IF NOT public._field_work_is_office(v_actor) THEN RAISE EXCEPTION 'FIELD_WORK_OFFICE_ONLY: Only the office can do this.'; END IF;
+  v_job:=public._field_work_assert_access(p_job_id,v_actor,false);
   v_fp:=public._replay_fingerprint_20261015(jsonb_build_object('actor_id',v_actor,'job_id',p_job_id,'reason',btrim(p_reason)));
   v_replay:=public.check_idempotency_intent(p_idempotency_key,'start_field_job_correction',v_actor,v_fp);
   IF v_replay IS NOT NULL THEN RETURN v_replay->'result'; END IF;
@@ -1475,7 +1497,7 @@ CREATE FUNCTION public._field_job_correction_result(p_correction_id uuid)
 RETURNS jsonb LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public, pg_temp
 AS $function$
   SELECT jsonb_build_object('success',true,'job_id',c.job_id,'correction_id',c.id,
-    'usage_changed',c.billable_after IS DISTINCT FROM c.billable_before,'ended_unsprayed',c.ended_unsprayed,
+    'usage_changed',public._field_job_billable_changed(c.billable_before,c.billable_after),'ended_unsprayed',c.ended_unsprayed,
     'billable_before',c.billable_before,'billable_after',c.billable_after,
     'application_record_ids',COALESCE((SELECT jsonb_agg(ar.id ORDER BY ar.application_date,ar.id)
       FROM public.application_records ar WHERE ar.source_type='job' AND ar.source_id=c.job_id AND ar.job_applied_record_id IS NOT NULL),'[]'::jsonb))
@@ -1496,7 +1518,9 @@ BEGIN
   IF v_actor IS NULL THEN RAISE EXCEPTION 'FIELD_WORK_AUTH: Sign in before finishing a correction.'; END IF;
   IF p_idempotency_key IS NULL OR btrim(p_idempotency_key)='' THEN RAISE EXCEPTION 'FIELD_WORK_IDEMPOTENCY: A retry key is required.'; END IF;
   IF p_job_id IS NULL OR p_correction_id IS NULL THEN RAISE EXCEPTION 'FIELD_CORRECTION_NOT_OPEN: Name the correction to finish.'; END IF;
-  v_job:=public._field_job_office_write(p_job_id,v_actor);
+  -- Read gate only before the retry checks: a retry whose job was invoiced meanwhile still gets its saved result (Luna r2).
+  IF NOT public._field_work_is_office(v_actor) THEN RAISE EXCEPTION 'FIELD_WORK_OFFICE_ONLY: Only the office can do this.'; END IF;
+  v_job:=public._field_work_assert_access(p_job_id,v_actor,false);
   v_fp:=public._replay_fingerprint_20261015(jsonb_build_object('actor_id',v_actor,'job_id',p_job_id,'correction_id',p_correction_id));
   v_replay:=public.check_idempotency_intent(p_idempotency_key,'finish_field_job_correction',v_actor,v_fp);
   IF v_replay IS NOT NULL THEN RETURN v_replay->'result'; END IF;
@@ -1591,7 +1615,7 @@ BEGIN
            '_field_job_usage_detail','_field_job_usage_lines','_field_job_billable','_field_job_label_check','_field_job_flags',
            '_field_job_ready_reasons','_field_work_pass_products','_field_job_lock_tanks','_field_job_close_checks',
            '_field_job_capture_close_prices','_field_job_file_records','_field_work_assert_access','_field_job_office_write',
-           '_field_job_correction_result')
+           '_field_job_correction_result','_field_job_billable_changed')
          AND has_function_privilege(r.role, p.oid, 'EXECUTE')) THEN
     RAISE EXCEPTION 'FIELD_25_POSTFLIGHT: a private helper is executable by an API role';
   END IF;

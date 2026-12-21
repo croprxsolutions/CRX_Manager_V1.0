@@ -171,6 +171,7 @@ try {
   priceProduct(P.zero, '0.00', '1.00', `zero1-${RUN}`);
   refused(mark(ADMIN, P.zero, 'free', `nc-m6-${RUN}`), 'NO_COST_ITEM_PRICE_NOT_ZERO', '$0 cost but $1 tier prices');
   priceProduct(P.zero, '0.00', '0.00', `zero0-${RUN}`);
+  refused(mark(ADMIN, P.zero, 'free', `nc-m7-${RUN}`), 'a past cost or price', '$0 now but once priced $1');
   const first = ok(mark(ADMIN, P.water, 'Water is free to customers', `nc-m5-${RUN}`), 'admin marks water');
   const again = ok(mark(ADMIN, P.water, 'Water is free to customers', `nc-m5-${RUN}`), 'replay');
   assert.equal(again.trim(), first.trim(), 'the same key replays the same result');

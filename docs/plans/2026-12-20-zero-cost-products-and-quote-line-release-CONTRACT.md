@@ -194,3 +194,10 @@ Reviewer agents (rls-security, migration-drift, compliance, types) found no BLOC
 - **Coverage:** new trigger `zzzz_crx_no_cost_item_line` (last BEFORE trigger on quote, order and invoice
   lines) runs on every insert and update, reads the mark under `FOR KEY SHARE` (waits out a mark in progress),
   refuses a non-zero price and puts every cost field back to $0. Only marked products are affected.
+
+## Pre-staging apply review round 2 (2026-12-21)
+
+- **H1, pricing history:** marking also refuses a product whose `cost_history` ever records a cost or tier price
+  other than $0 (a product priced at $0 from the start, like water, stays eligible).
+- **H2, $0 cost inference (repeat of round 1 H3):** Mason accepted it (decision log
+  `2026-12-21-no-cost-item-rep-sees-zero-cost.md`); inherent to M5. Only that inference is accepted.

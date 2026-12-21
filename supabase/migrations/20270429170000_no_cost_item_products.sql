@@ -114,6 +114,9 @@ REVOKE ALL ON FUNCTION public._is_no_cost_item(uuid) FROM PUBLIC, anon, authenti
 --     touches: sold at exactly $0 and recording a $0 cost. The mark is read under FOR KEY SHARE, which waits for
 --     a mark in progress (it holds the product FOR UPDATE) and then reads its result, so no line can race it.
 --     The refusal names only the price rule, never the mark or the cost. Fires last among the BEFORE triggers.
+--     Accepted (Mason, 2026-12-21, docs/manual/decision-log.d/2026-12-21-no-cost-item-rep-sees-zero-cost.md): a rep
+--     may infer a no-cost item's $0 cost, since its lines save at $0 without a below-cost refusal; that is inherent
+--     to selling it at $0 (M5). The mark, its record and every other cost stay admin-only.
 CREATE FUNCTION public._enforce_no_cost_item_line()
 RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $function$
 DECLARE
@@ -239,6 +242,14 @@ BEGIN
       WHEN EXISTS (SELECT 1 FROM public.below_cost_approvals x WHERE x.product_id = p_product_id) THEN 'below-cost approvals'
       WHEN EXISTS (SELECT 1 FROM public.invoice_line_share_snapshots x WHERE x.product_id = p_product_id) THEN 'invoice shares'
       WHEN EXISTS (SELECT 1 FROM public.inventory_holds x WHERE x.product_id = p_product_id) THEN 'reservations'
+      -- A product that ever carried a real cost or price (its catalog pricing history) cannot become a no-cost
+      -- item; only a product priced at $0 from the start can (pre-staging review round 2, H1).
+      WHEN EXISTS (SELECT 1 FROM public.cost_history x WHERE x.product_id = p_product_id
+                      AND (COALESCE(x.old_cost, 0) <> 0 OR COALESCE(x.new_cost, 0) <> 0
+                           OR COALESCE(x.old_tier1_price, 0) <> 0 OR COALESCE(x.new_tier1_price, 0) <> 0
+                           OR COALESCE(x.old_tier2_price, 0) <> 0 OR COALESCE(x.new_tier2_price, 0) <> 0
+                           OR COALESCE(x.old_tier3_price, 0) <> 0 OR COALESCE(x.new_tier3_price, 0) <> 0))
+        THEN 'a past cost or price'
     END INTO v_history;
     IF v_history IS NOT NULL THEN
       RAISE EXCEPTION 'NO_COST_ITEM_HAS_HISTORY: % already has % recorded, so it cannot become a no-cost item. Add a new product for the no-cost version.',

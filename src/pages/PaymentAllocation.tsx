@@ -54,7 +54,7 @@ import { useUnsavedChanges } from '../hooks/useUnsavedChanges';
 import { hasPageAccess } from '../lib/pagePermissions';
 import { fetchAllRows, pageWithList } from '../lib/pagedRead';
 import { MONEY_PRECISION_MESSAGE, parseDollarsToCents } from '../lib/parseCents';
-import { formatCents as fmt } from '../lib/money';
+import { centsToDollarInput, formatExactCents } from '../lib/money';
 import type { PaymentAllocationEntry, PaymentAllocationResult, InvoiceType } from '../types';
 import { toSentryError } from '../lib/sentryError';
 import EarlyPayLine from '../components/invoices/EarlyPayLine';
@@ -62,7 +62,11 @@ import { earlyPayLine, earlyPayMatch, earlyPayMissedText, earlyPayTotal, formatE
 
 /* ─── Helpers ──────────────────────────────────────────────────────────── */
 
-const toDollarDisplay = (cents: number): string => (cents / 100).toFixed(2);
+const formatPaymentCents = (cents: number): string =>
+  Number.isSafeInteger(cents) ? formatExactCents(BigInt(cents)) : 'Amount out of range';
+
+const toDollarDisplay = (cents: number): string =>
+  Number.isSafeInteger(cents) ? centsToDollarInput(cents) : 'Out of range';
 
 const daysBetween = (from: string, to: Date): number => {
   const d = new Date(from);
@@ -130,7 +134,7 @@ interface PaymentToConfirm {
 const STALE_LIST_MESSAGE = "This customer's open invoices changed since you allocated. The amounts were cleared: allocate the check again.";
 
 const prepayMessage = (cents: number): string =>
-  `No invoices allocated. ${fmt(cents)} will be added as prepay credit. Continue?`;
+  `No invoices allocated. ${formatPaymentCents(cents)} will be added as prepay credit. Continue?`;
 
 // A payment received before its invoice existed is usually a wrong date: the statement would show it first.
 const laterInvoiceMessage = (numbers: string[], day: string): string =>
@@ -478,7 +482,7 @@ export default function PaymentAllocation() {
     if (fullBalanceCents <= 0) return;
     // A typed check smaller than the balance cannot pay it all; its amount is never changed here.
     if (checkCents < fullBalanceCents) {
-      toast('error', `This check is ${fmt(fullBalanceCents - checkCents)} short of the full balance of ${fmt(fullBalanceCents)}. Use Auto-Allocate to apply it oldest first.`);
+      toast('error', `This check is ${formatPaymentCents(fullBalanceCents - checkCents)} short of the full balance of ${formatPaymentCents(fullBalanceCents)}. Use Auto-Allocate to apply it oldest first.`);
       return;
     }
     const allocMap = autoAllocate(fullBalanceCents, owed);
@@ -532,7 +536,7 @@ export default function PaymentAllocation() {
   // One polite announcement when a discount will be taken or has ended (the rows themselves are not live regions).
   const earlyPayStatus = earlyPayRows.flatMap((r) => {
     const line = earlyPayLines.get(r.id);
-    if (line?.kind === 'filled') return [`${r.number}: early-pay discount ${fmt(line.offerCents)} will be taken.`];
+    if (line?.kind === 'filled') return [`${r.number}: early-pay discount ${formatPaymentCents(line.offerCents)} will be taken.`];
     if (line?.kind === 'ended') return [`${r.number}: early-pay discount ended (payment date ${formatEarlyPayDate(line.paymentDate)}).`];
     return [];
   }).join(' ');
@@ -742,9 +746,9 @@ export default function PaymentAllocation() {
         return line?.kind === 'filled' ? [[r.id, line.offerCents] as const] : [];
       })));
 
-      const parts = [`Applied ${fmt(result.total_allocated_cents)} to ${result.invoices_paid} invoice(s)`];
+      const parts = [`Applied ${formatPaymentCents(result.total_allocated_cents)} to ${result.invoices_paid} invoice(s)`];
       if (result.prepay_created_cents > 0) {
-        parts.push(`${fmt(result.prepay_created_cents)} added as prepay credit`);
+        parts.push(`${formatPaymentCents(result.prepay_created_cents)} added as prepay credit`);
       }
       toast('success', parts.join('. '));
     } catch (err: unknown) {
@@ -832,12 +836,12 @@ export default function PaymentAllocation() {
             <div className="flex-1">
               <p className="font-medium text-nav-dark">Payment Applied Successfully</p>
               <p className="text-sm text-secondary mt-1">
-                {fmt(lastResult.total_allocated_cents)} applied to {lastResult.invoices_paid} invoice(s)
+                {formatPaymentCents(lastResult.total_allocated_cents)} applied to {lastResult.invoices_paid} invoice(s)
                 {lastResult.prepay_created_cents > 0 && (
-                  <> &middot; {fmt(lastResult.prepay_created_cents)} added as prepay credit</>
+                  <> &middot; {formatPaymentCents(lastResult.prepay_created_cents)} added as prepay credit</>
                 )}
                 {discountsTaken.map((d) => (
-                  <span key={d.number} className="font-semibold text-emerald-800"> &middot; early-pay discount {fmt(d.cents)} taken on {d.number}</span>
+                  <span key={d.number} className="font-semibold text-emerald-800"> &middot; early-pay discount {formatPaymentCents(d.cents)} taken on {d.number}</span>
                 ))}
               </p>
               {discountsMissed.map((d) => (
@@ -912,7 +916,7 @@ export default function PaymentAllocation() {
                 )}
                 {selectedCustomer && prepayBalanceCents !== null && prepayBalanceCents > 0 && (
                   <p className="mt-1 text-xs text-secondary">
-                    Prepay on account: <span className="font-medium text-crx-green">{fmt(prepayBalanceCents)}</span>
+                    Prepay on account: <span className="font-medium text-crx-green">{formatPaymentCents(prepayBalanceCents)}</span>
                     {canApplyPrepay && (
                       <>
                         {' · '}
@@ -1034,7 +1038,7 @@ export default function PaymentAllocation() {
                     Open Invoices for {selectedCustomer.farm_name}
                     {invoices.length > 0 && (
                       <span className="ml-2 text-secondary font-normal">
-                        ({invoices.length} invoice{invoices.length !== 1 ? 's' : ''}, {fmt(invoices.reduce((s, i) => s + i.balance_cents, 0))} outstanding)
+                        ({invoices.length} invoice{invoices.length !== 1 ? 's' : ''}, {formatPaymentCents(invoices.reduce((s, i) => s + i.balance_cents, 0))} outstanding)
                       </span>
                     )}
                   </h2>
@@ -1142,8 +1146,8 @@ export default function PaymentAllocation() {
                                   {inv.days_aged}d
                                 </Badge>
                               </td>
-                              <td className="py-2.5 px-3 text-right text-secondary">{fmt(inv.total_amount_cents)}</td>
-                              <td className="py-2.5 px-3 text-right font-medium text-red-600">{fmt(inv.balance_cents)}</td>
+                              <td className="py-2.5 px-3 text-right text-secondary">{formatPaymentCents(inv.total_amount_cents)}</td>
+                              <td className="py-2.5 px-3 text-right font-medium text-red-600">{formatPaymentCents(inv.balance_cents)}</td>
                               <td className="py-2.5 px-3 text-right">
                                 <div className="relative inline-block">
                                   <span className="absolute left-2 top-1/2 -translate-y-1/2 text-gray-400 text-xs">$</span>
@@ -1218,11 +1222,11 @@ export default function PaymentAllocation() {
                 <div className="flex flex-wrap gap-x-6 gap-y-1 text-sm">
                   <div>
                     <span className="text-secondary">Check Total:</span>{' '}
-                    <span className="font-semibold text-nav-dark">{fmt(checkCents)}</span>
+                    <span className="font-semibold text-nav-dark">{formatPaymentCents(checkCents)}</span>
                   </div>
                   <div>
                     <span className="text-secondary">Allocated:</span>{' '}
-                    <span className="font-semibold text-nav-dark">{fmt(totalAllocated)}</span>
+                    <span className="font-semibold text-nav-dark">{formatPaymentCents(totalAllocated)}</span>
                   </div>
                   <div>
                     <span className="text-secondary">Remaining:</span>{' '}
@@ -1235,7 +1239,7 @@ export default function PaymentAllocation() {
                             : 'text-red-600'
                       }`}
                     >
-                      {fmt(Math.abs(remaining))}
+                      {formatPaymentCents(Math.abs(remaining))}
                       {remaining > 0 && ' → Prepay'}
                       {remaining < 0 && ' over-allocated!'}
                     </span>
@@ -1243,7 +1247,7 @@ export default function PaymentAllocation() {
                   {earlyPayDiscountCents > 0 && (
                     <div className="text-emerald-800">
                       <span className="hidden sm:inline">Early-pay discount</span><span className="sm:hidden">Discount</span>:{' '}
-                      <span className="font-semibold">{fmt(earlyPayDiscountCents)}</span>
+                      <span className="font-semibold">{formatPaymentCents(earlyPayDiscountCents)}</span>
                     </div>
                   )}
                 </div>
@@ -1251,7 +1255,7 @@ export default function PaymentAllocation() {
                   {remaining > 0 && (
                     <div className="flex items-center gap-1 text-xs text-amber-600 mr-2">
                       <AlertTriangle className="w-3.5 h-3.5" />
-                      <span>{fmt(remaining)} will become a prepay credit</span>
+                      <span>{formatPaymentCents(remaining)} will become a prepay credit</span>
                     </div>
                   )}
                   <Button

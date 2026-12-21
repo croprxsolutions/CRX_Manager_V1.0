@@ -789,6 +789,26 @@ export async function prove({ H, say, CASES, SQL, HASH, CANDIDATE, REVERSE, spaw
     refused(mixed31, 'FIELD_LOAD_CORRECTION_UNIT') && mixed31.includes('convert to one another'));
   call(ADMIN, finishExpr(J31.job, c31.correction_id), 'finish 31');
 
+  // 32. A pass corrected to zero acres does not account for its field (Sol r3).
+  const P32 = mkProduct();
+  const V32 = mkVehicle();
+  const J32 = mkJob({ fields: [10, 10], recipe: [{ product: P32, rate: 1 }], vehicle: V32 });
+  const L32 = nid();
+  confirm(L32, { vehicle: V32, jobs: [J32.job], finished: 300, inputs: [{ product: P32, amount: 30, job: J32.job, line: J32.lines[0] }] });
+  pass(J32.job, J32.fields[0], 10, [[L32, 10]], { hour: '08' });
+  const p32b = pass(J32.job, J32.fields[1], 10, [[L32, 10]], { hour: '10' });
+  close(J32.job);
+  const c32 = call(ADMIN, startExpr(J32.job, 'field B was not sprayed'), 'start 32');
+  const zero32 = editPassRaw(ADMIN, J32.job, p32b, J32.fields[1], 0, [[L32, 0]], { hour: '10' });
+  const fin32 = zero32.startsWith('ok|') ? rpc(ADMIN, finishExpr(J32.job, c32.correction_id), { commit: false }) : 'not reached';
+  caseResult(32, 'A pass corrected to zero acres does not account for its field: Finish needs sprayed acres or a closure there',
+    'zero-acre edit refused, or Finish refused MISSING_FIELD', `edit ${zero32.split(':')[0].split('|').at(-1).slice(0, 40)}; finish ${fin32.split(':')[0].split('|').at(-1)}`,
+    !zero32.startsWith('ok|') || refused(fin32, 'FIELD_JOB_CLOSE_MISSING_FIELD'));
+  if (zero32.startsWith('ok|')) {
+    editPassRaw(ADMIN, J32.job, p32b, J32.fields[1], 10, [[L32, 10]], { hour: '10' });
+  }
+  call(ADMIN, finishExpr(J32.job, c32.correction_id), 'finish 32');
+
   // ---------------------------------------------------------------------------------------------------------------
   // 21. A correction that removes every sprayed acre ends the job unsprayed (status unchanged, nothing to bill).
   // ---------------------------------------------------------------------------------------------------------------

@@ -35,8 +35,15 @@ const HASH = createHash('sha256').update(SQL, 'utf8').digest('hex');
 const MIGRATIONS_DIR = path.join(ROOT, 'supabase', 'migrations');
 const BASE_HASH = (() => {
   const h = createHash('sha256');
-  for (const name of readdirSync(MIGRATIONS_DIR).filter((x) => x.endsWith('.sql') && x < CANDIDATE).sort()) {
-    h.update(name).update('\0').update(readFileSync(path.join(MIGRATIONS_DIR, name), 'utf8').replaceAll('\r\n', '\n')).update('\0');
+  // Sol r3 LOW: the baseline files and the build scripts that replay them are inputs too.
+  const inputs = [
+    ...readdirSync(MIGRATIONS_DIR).filter((x) => x.endsWith('.sql') && x < CANDIDATE).sort().map((x) => path.join(MIGRATIONS_DIR, x)),
+    ...readdirSync(path.join(ROOT, 'supabase', 'baselines')).sort().map((x) => path.join(ROOT, 'supabase', 'baselines', x)),
+    path.join(ROOT, 'scripts', 'decompress-schema-baseline.mjs'),
+    path.join(ROOT, 'scripts', 'smoke', 'undo-paths', 'harness.mjs'),
+  ];
+  for (const file of inputs) {
+    h.update(path.relative(ROOT, file)).update('\0').update(readFileSync(file)).update('\0');
   }
   return h.digest('hex');
 })();
@@ -65,7 +72,11 @@ function prepareDatabase() {
     return;
   }
   if (KEEP && containerExists()) {
-    // The kept container's template was built from other earlier migrations (or has no stamp): rebuild it.
+    // The kept container's template was built from other inputs (or has no stamp). Sol r3: never remove a container
+    // this runner may not own unless told to.
+    if (process.env.FIELD25_REBUILD !== '1') {
+      throw new Error(`container ${NAME} has no matching f25_base stamp; set FIELD25_REBUILD=1 to remove and rebuild it`);
+    }
     docker(['rm', '-f', NAME], { allowFailure: true });
     say(`TEMPLATE_STALE_REBUILD container=${NAME}`);
   }

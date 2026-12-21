@@ -253,7 +253,9 @@ after PR 1 is on staging.
    another product does not count; a retried note adds no row); units not comparable → flag only.
 8. C9: per-field actuals add up exactly to the job actual.
 9. Correction (not invoiced): rep starts; admin adds 2 gal to a tank → stock −2, actual +2; rep edits acres →
-   planned follows, decision needed, decided; finish → original in history, same id and number, lot intact.
+   planned follows, decision needed, decided; finish → original in history, same id and number; the lot (typed for
+   the old acres) goes to history and the record is listed for lot review.
+32. A pass corrected to zero acres does not account for its field: Finish needs sprayed acres or a closure there.
 10. Invoiced: rep start/decide/edit/finish refused, admin allowed; finish → `billable_before` ≠ `billable_after`
     shown; prices keep their day; status stays invoiced.
 11. Roles: applicator, driver, anon, inactive admin and rep with Jobs denied refused on every new RPC; no direct

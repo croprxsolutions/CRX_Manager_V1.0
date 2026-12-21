@@ -239,10 +239,18 @@ AS $function$
     UNION ALL
     -- Sol r2: a carry recorded larger than its source tank held is not a measurement; its products are unknown, so the
     -- office types the bill amount instead of being offered an inflated actual.
+    -- (Sol r3) anywhere up the carry chain, since each carried mix is built from the one before it.
     SELECT t.id, c.product_id, COALESCE(c.customer_supplied, false),
-           CASE WHEN t.carried_in_gallons > src.finished_gallons + src.carried_in_gallons THEN NULL ELSE c.amount END,
-           t.carried_in_gallons > src.finished_gallons + src.carried_in_gallons
-      FROM t JOIN public.field_loads src ON src.id = t.carried_in_from_load_id
+           CASE WHEN ov.oversized THEN NULL ELSE c.amount END, ov.oversized
+      FROM t CROSS JOIN LATERAL (WITH RECURSIVE chain(load_id, depth) AS (
+               SELECT t.id, 0
+               UNION ALL
+               SELECT l.carried_in_from_load_id, chain.depth + 1 FROM chain JOIN public.field_loads l ON l.id = chain.load_id
+                WHERE l.carried_in_from_load_id IS NOT NULL AND l.carried_in_gallons > 0 AND chain.depth < 100)
+             SELECT EXISTS (SELECT 1 FROM chain JOIN public.field_loads l ON l.id = chain.load_id
+                              JOIN public.field_loads src ON src.id = l.carried_in_from_load_id
+                             WHERE l.carried_in_gallons > 0 AND l.carried_in_gallons > src.finished_gallons + src.carried_in_gallons)
+                    AS oversized) ov
       CROSS JOIN LATERAL jsonb_to_recordset(public._field_load_carried_mix(t.carried_in_from_load_id, t.carried_in_gallons))
         AS c(product_id uuid, amount numeric, customer_supplied boolean)
      WHERE t.carried_in_from_load_id IS NOT NULL AND t.carried_in_gallons > 0
@@ -340,7 +348,7 @@ AS $function$
     SELECT a.*, (NOT a.cs AND (a.planned IS NULL OR a.actual IS NULL OR (a.planned = 0 AND a.actual > 0)
              -- Compared at 10 places: per-tank shares are divisions, and their rounding must not tip a product exactly
              -- 5% off into a flag (Sol r2).
-             OR (a.planned > 0 AND abs(round(a.actual, 10) - a.planned) > a.planned * 0.05))) AS flagged
+             OR (a.planned > 0 AND round(abs(a.actual - a.planned), 10) > round(a.planned * 0.05, 10)))) AS flagged
       FROM agg a
   ), dec AS (
     SELECT DISTINCT ON (b.product_id) b.* FROM public.field_job_billing_decisions b
@@ -642,8 +650,10 @@ BEGIN
   -- Every planned field needs a kept/active pass, unless an office closure accounts for all planned acres.
   IF EXISTS (
     SELECT 1 FROM public.job_fields jf WHERE jf.job_id=p_job_id
+      -- Sol r3: a pass corrected to zero acres does not account for its field; it needs sprayed acres or a closure.
       AND NOT EXISTS (SELECT 1 FROM public.job_applied_records r JOIN public.job_applied_record_fields f ON f.application_record_id=r.id
-                       WHERE r.job_id=p_job_id AND f.field_id=jf.field_id AND r.review_decision IS DISTINCT FROM 'removed')
+                       WHERE r.job_id=p_job_id AND f.field_id=jf.field_id AND r.review_decision IS DISTINCT FROM 'removed'
+                         AND f.applied_acres>0)
       AND COALESCE((SELECT c.acres_closed FROM public.field_job_acre_closures c WHERE c.job_id=p_job_id AND c.field_id=jf.field_id
                      ORDER BY c.closed_at DESC,c.id DESC LIMIT 1),0)<public._field_work_planned_acres(jf.job_id,jf.field_id)) THEN
     RAISE EXCEPTION 'FIELD_JOB_CLOSE_MISSING_FIELD: Every planned field needs a pass or a full-acre closure.';
@@ -775,6 +785,31 @@ BEGIN
    WHERE r.job_id=p_job_id AND r.review_decision IS DISTINCT FROM 'removed' AND f.applied_acres>0
      AND l.carried_in_from_load_id IS NOT NULL AND l.carried_in_gallons>0 AND c.amount>0
    ORDER BY p.id,COALESCE(r.spray_date,r.application_date),l.confirmed_at
+  ON CONFLICT (job_id, product_id) DO NOTHING;
+  -- Sol r3: a product added to the recipe or a tank after the first capture still gets its first-spray price.
+  INSERT INTO public.field_job_price_snapshots(job_id, product_id, tier1_price_cents, tier2_price_cents,
+    tier3_price_cents, customer_tier, unit_price_cents, captured_on, source)
+  SELECT p_job_id, p.id,
+    CASE WHEN pp.tier1_price=round(pp.tier1_price,2) THEN (pp.tier1_price*100)::bigint END,
+    CASE WHEN pp.tier2_price=round(pp.tier2_price,2) THEN (pp.tier2_price*100)::bigint END,
+    CASE WHEN pp.tier3_price=round(pp.tier3_price,2) THEN (pp.tier3_price*100)::bigint END,
+    t.tier,
+    CASE t.tier WHEN 1 THEN CASE WHEN pp.tier1_price IS NULL THEN NULL ELSE public._field_work_price_cents(pp.tier1_price) END
+                WHEN 2 THEN CASE WHEN pp.tier2_price IS NULL THEN NULL ELSE public._field_work_price_cents(pp.tier2_price) END
+                ELSE CASE WHEN pp.tier3_price IS NULL THEN NULL ELSE public._field_work_price_cents(pp.tier3_price) END END,
+    fs.d, 'first_spray'
+    FROM (SELECT jc.product_id FROM public.job_chemicals jc WHERE jc.job_id=p_job_id
+          UNION
+          SELECT i.product_id FROM public.field_load_jobs lj JOIN public.field_loads l ON l.id=lj.load_id
+            JOIN public.field_load_inputs i ON i.revision_id=l.current_revision_id
+           WHERE lj.job_id=p_job_id AND i.input_amount>0) src
+    JOIN public.products p ON p.id=src.product_id
+    CROSS JOIN LATERAL (SELECT min(COALESCE(r.spray_date,r.application_date)) AS d FROM public.job_applied_records r
+                         WHERE r.job_id=p_job_id AND r.review_decision IS DISTINCT FROM 'removed' AND r.applied_acres>0) fs
+    CROSS JOIN LATERAL public._field_work_price_on(p.id,fs.d) pp
+    CROSS JOIN LATERAL (SELECT COALESCE((SELECT cu.assigned_tier FROM public.jobs j JOIN public.customers cu ON cu.id=j.customer_id
+                                          WHERE j.id=p_job_id),1) AS tier) t
+   WHERE fs.d IS NOT NULL
   ON CONFLICT (job_id, product_id) DO NOTHING;
   -- Invoiced: prices captured before the correction stay; a price first captured during it (for example by a pass save,
   -- at the tank's mix day) moves to the first spray day like any close price (Sol r2).
@@ -1299,14 +1334,20 @@ BEGIN
      OR v_closed_chain AND public._field_work_carried_unconverted(p_load_id) THEN
     RAISE EXCEPTION 'FIELD_LOAD_CORRECTION_UNIT: Enter each product in a unit that converts to its stock unit.';
   END IF;
-  -- Sol r2: one product is one spray-record line, so its sources (the grower's too) must be in units that convert to
-  -- one another, or Finish could not file it after the tank fix committed.
-  IF (v_closed_link OR v_closed_chain) AND EXISTS (SELECT 1 FROM public.field_loads l
-        JOIN public.field_load_inputs i ON i.revision_id=l.current_revision_id AND i.input_amount>0
-        JOIN public.field_load_inputs i2 ON i2.revision_id=i.revision_id AND i2.product_id=i.product_id AND i2.input_amount>0
-         AND i2.input_unit IS DISTINCT FROM i.input_unit
-        JOIN public.products p ON p.id=i.product_id
-       WHERE l.id=p_load_id AND public._field_load_convert_to_stock(1,i.input_unit,i2.input_unit,p.product_form::text) IS NULL) THEN
+  -- Sol r2, r3: one product is one spray-record line, so every source of it on every tank a closed job's pass sprayed
+  -- (the grower's too) must convert into that line, or Finish could not file it after the tank fix committed. Checked
+  -- by building the lines Finish would file for each such pass.
+  IF (v_closed_link OR v_closed_chain) AND EXISTS (
+      SELECT 1 FROM (WITH RECURSIVE down AS (
+            SELECT p_load_id AS id
+            UNION SELECT l.id FROM public.field_loads l JOIN down d ON l.carried_in_from_load_id=d.id AND l.carried_in_gallons>0)
+          SELECT DISTINCT r.id FROM down JOIN public.job_applied_record_segments s ON s.load_id=down.id AND s.applied_acres>0
+            JOIN public.job_applied_record_fields f ON f.id=s.record_field_id JOIN public.job_applied_records r ON r.id=f.application_record_id
+            JOIN public.jobs j ON j.id=r.job_id
+           WHERE r.review_decision IS DISTINCT FROM 'removed' AND f.applied_acres>0 AND j.status IN ('completed','invoiced')
+             AND r.carrier_rate_gpa>0) ps
+      CROSS JOIN LATERAL jsonb_array_elements(COALESCE(public._field_work_pass_products(ps.id),'[]'::jsonb)) e
+     WHERE jsonb_typeof(e->'quantity') IS DISTINCT FROM 'number') THEN
     RAISE EXCEPTION 'FIELD_LOAD_CORRECTION_UNIT: Enter each product''s sources in units that convert to one another.';
   END IF;
   -- The recorded leftover follows the fix when a closed job used the tank, or when its leftover was already carried into

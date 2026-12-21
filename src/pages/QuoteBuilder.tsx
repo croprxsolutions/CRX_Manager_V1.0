@@ -370,6 +370,13 @@ function LineAcres({ item, onAcres, disabled }: { item: LocalItem; onAcres: (acr
 const plansOnZeroAcres = (items: LocalItem[]) =>
   items.some((i) => (i.actual_rate ?? 0) > 0) && !items.some((i) => (i.acres ?? 0) > 0);
 
+/** A copy of a busy-quote set with one quote added or removed. */
+const withId = (ids: ReadonlySet<string>, quoteId: string, add: boolean): ReadonlySet<string> => {
+  const next = new Set(ids);
+  if (add) next.add(quoteId); else next.delete(quoteId);
+  return next;
+};
+
 /** KI-193: the database names the line, rolled-over product or passed expiry date a send refused and what to do. */
 const isNamedSendRefusal = (err: unknown) =>
   [RpcErrorCodes.QUOTE_FIRST_SEND_NOT_READY, RpcErrorCodes.ROLLOVER_SOURCE_CHANGED,
@@ -836,7 +843,7 @@ function QuoteBuilder() {
   const [quoteCreatedAt, setQuoteCreatedAt] = useState<string | null>(null);
   const [confirmConvertOpen, setConfirmConvertOpen] = useState(false);
   const [confirmBookAsOrderOpen, setConfirmBookAsOrderOpen] = useState(false);
-  const [bookingAsOrderFor, setBookingAsOrderFor] = useState<string | null>(null);
+  const [bookingAsOrderIds, setBookingAsOrderIds] = useState<ReadonlySet<string>>(new Set());
   const [duplicateOrderConfirmOpen, setDuplicateOrderConfirmOpen] = useState(false);
   const [duplicateOrderMsg, setDuplicateOrderMsg] = useState('');
 
@@ -1160,9 +1167,9 @@ function QuoteBuilder() {
   const [threadOrders, setThreadOrders] = useState<{ id: string; order_number: string; deliveries: { id: string; delivery_number: string }[]; invoices: { id: string; invoice_number: string }[] }[]>([]);
   const [previewPdfBlob, setPreviewPdfBlob] = useState<Blob | null>(null);
   // Held per quote, like emailing: a pending mark or booking on a quote the rep left neither locks nor marks the one now open.
-  const [markingPresentedFor, setMarkingPresentedFor] = useState<string | null>(null);
-  const markingPresented = quoteId !== null && markingPresentedFor === quoteId;
-  const bookingAsOrder = quoteId !== null && bookingAsOrderFor === quoteId;
+  const [markingPresentedIds, setMarkingPresentedIds] = useState<ReadonlySet<string>>(new Set());
+  const markingPresented = quoteId !== null && markingPresentedIds.has(quoteId);
+  const bookingAsOrder = quoteId !== null && bookingAsOrderIds.has(quoteId);
   // The columns the shown preview was drawn with; the effect below redraws when the chips change.
   const previewColumnsKeyRef = useRef<string | null>(null);
   // The key the preview on screen was built for (state, so Email can wait for a rebuild).
@@ -1286,6 +1293,8 @@ function QuoteBuilder() {
   useLayoutEffect(() => {
     routeQuoteIdRef.current = id ?? null;
     rolloverOpeningRef.current += 1;
+    // A Book and draw all question asked about the quote the rep left must not book the one now open (Luna).
+    setConfirmBookAsOrderOpen(false);
   }, [id]);
   // A screen closed by New (QuoteBuilderPage starts a fresh one) has left its quote: every late reply it still
   // awaits (tier check, save, below-cost approval, auto-save tick, draw) sees the route and load move, and stops.
@@ -4527,12 +4536,15 @@ function QuoteBuilder() {
     if (priceLocked || !quoteId) return false;
     if (!(await confirmManualPrices('Keep prices and mark as presented'))) return undefined;
     if (!stillShown()) return false;
-    let rolledOver = false;
+    let rolledOver: boolean;
     try {
+      // A missing helper (before its migration) keeps the earlier save-first behavior.
       rolledOver = (await readIsRolloverDraft(quoteId)) === true;
     } catch (err) {
-      // Unanswered: keep the earlier save-first behavior; the database's first-send check still checks a rollover.
+      // Unanswered: a save now could rewrite a rolled-over draft's quantities, so stop (Luna).
       Sentry.captureException(err instanceof Error ? err : new Error(String(err)), { tags: { source: 'read', action: 'quote_is_rollover_draft' } });
+      toast('error', 'The quote was NOT marked as presented: it could not be checked. Try again.');
+      return undefined;
     }
     if (rolledOver && isDirty) {
       toast('warning', 'You have unsaved changes. Save the quote before marking it presented.');
@@ -4625,7 +4637,10 @@ function QuoteBuilder() {
       // including during the supported pre-migration compatibility window.
       return rowVersionConfirmed;
     } catch (err: unknown) {
-      Sentry.captureException(err instanceof Error ? err : new Error(String(err)), { tags: { source: 'critical_action', action: 'create_quote_version' } });
+      // A named refusal (e.g. a line with no quantity) is shown to the rep; it is not a fault (Sentry 26).
+      if (!isNamedSendRefusal(err)) {
+        Sentry.captureException(err instanceof Error ? err : new Error(String(err)), { tags: { source: 'critical_action', action: 'create_quote_version' } });
+      }
       // The failure is about the quote the rep left: never open recovery on the one now shown.
       if (!presentStillShown()) {
         if (isDefinitiveRpcRejection(err)) return notMarkedAfterLeaving();
@@ -5560,7 +5575,7 @@ function QuoteBuilder() {
     const bookingFor = quoteId;
     const bookingLoad = quoteLoadSerialRef.current;
     const bookingStillShown = () => routeQuoteIdRef.current === bookingFor && quoteLoadSerialRef.current === bookingLoad;
-    setBookingAsOrderFor(bookingFor);
+    if (bookingFor) setBookingAsOrderIds((ids) => withId(ids, bookingFor, true));
     try {
       if (quoteVersionRecoveryRequiredRef.current) {
         staleSaveConflictScopeRef.current = NON_SAVE_RECOVERY;
@@ -5603,7 +5618,7 @@ function QuoteBuilder() {
       setConfirmBookAsOrderOpen(false);
       await handleConvertToOrder();
     } finally {
-      setBookingAsOrderFor((cur) => (cur === bookingFor ? null : cur));
+      if (bookingFor) setBookingAsOrderIds((ids) => withId(ids, bookingFor, false));
     }
   };
 
@@ -7902,8 +7917,9 @@ function QuoteBuilder() {
                 onClick={() => withLevelReminder('Mark as presented', () => {
                   void (async () => {
                     const markingFor = quoteId;
-                    setMarkingPresentedFor(markingFor);
-                    try { await handleMarkPresented(); } finally { setMarkingPresentedFor((cur) => (cur === markingFor ? null : cur)); }
+                    if (!markingFor) return;
+                    setMarkingPresentedIds((ids) => withId(ids, markingFor, true));
+                    try { await handleMarkPresented(); } finally { setMarkingPresentedIds((ids) => withId(ids, markingFor, false)); }
                   })();
                 })}
                 loading={markingPresented}

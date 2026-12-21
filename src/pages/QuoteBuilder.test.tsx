@@ -1029,7 +1029,7 @@ describe('QuoteBuilder', () => {
     authState.role = 'admin';
     mockFrom.mockImplementation(() => buildChain({ data: [], error: null }));
     mockRpc.mockImplementation((name: string) => Promise.resolve({
-      data: name === 'generate_quote_number' ? 'Q-2026-0042' : null, error: null,
+      data: name === 'generate_quote_number' ? 'Q-2026-0042' : name === 'quote_is_rollover_draft' ? false : null, error: null,
     }));
     mockSendEmail.mockResolvedValue({ deduplicated: false });
   });
@@ -3478,6 +3478,17 @@ describe('QuoteBuilder', () => {
       expect(mockRpc.mock.calls.some(([name]) => name === 'save_quote')).toBe(false);
     });
 
+    it('does not save or mark a draft whose rollover check fails (Luna)', async () => {
+      const fixture = makeQuoteFixture('draft', 7);
+      mockFrom.mockImplementation((table: string) => buildChain({ data: table === 'quotes' ? fixture.quote : table === 'quote_sections' ? [fixture.section] : table === 'quote_items' ? [fixture.item] : table === 'customers' ? [{ id: 'customer-1', farm_name: 'Farm', assigned_tier: 1, is_active: true }] : table === 'products' ? [fixture.product] : [], error: null }));
+      mockRpc.mockImplementation((name: string) => Promise.resolve(name === 'quote_is_rollover_draft' ? { data: null, error: { message: 'Failed to fetch' } } : { data: null, error: null }));
+      renderQuoteBuilder(fixture.quote.id);
+      fireEvent.click(await screen.findByRole('button', { name: 'Preview & send' }));
+      fireEvent.click(await screen.findByRole('button', { name: 'Mark as presented' }));
+      await waitFor(() => expect(mockToast).toHaveBeenCalledWith('error', 'The quote was NOT marked as presented: it could not be checked. Try again.'));
+      expect(mockRpc.mock.calls.some(([name]) => name === 'save_quote' || name === 'create_quote_version')).toBe(false);
+    });
+
     it('hides the PDF totals only for this quote: redraws the preview, locks during an email, resets on another quote', async () => {
       const fixture = makeQuoteFixture('draft', 7);
       mockFrom.mockImplementation((table: string) => buildChain({ data: table === 'quotes' ? fixture.quote : table === 'quote_sections' ? [fixture.section] : table === 'quote_items' ? [fixture.item] : table === 'customers' ? [{ id: 'customer-1', farm_name: 'Farm', email: 'grower@example.com', assigned_tier: 1, is_active: true }] : table === 'products' ? [fixture.product] : [], error: null }));
@@ -4560,7 +4571,7 @@ describe('QuoteBuilder', () => {
       ? Promise.resolve({ data: { quote_id: quote.id, row_version: 8 }, error: null })
       : name === 'create_quote_version'
         ? new Promise((resolve) => { finishVersion = resolve; })
-        : Promise.resolve({ data: null, error: null }));
+        : Promise.resolve({ data: name === 'quote_is_rollover_draft' ? false : null, error: null }));
     vi.stubGlobal('URL', { ...URL, createObjectURL: vi.fn(() => 'blob:quote'), revokeObjectURL: vi.fn() });
     renderQuoteBuilder(quote.id);
     expect(await screen.findByDisplayValue('Products')).toBeEnabled();
@@ -4586,7 +4597,7 @@ describe('QuoteBuilder', () => {
       ? Promise.resolve({ data: { quote_id: quote.id, row_version: 8 }, error: null })
       : name === 'create_quote_version'
         ? new Promise((resolve) => { finishVersion = resolve; })
-        : Promise.resolve({ data: null, error: null }));
+        : Promise.resolve({ data: name === 'quote_is_rollover_draft' ? false : null, error: null }));
     // Keep the URL class: the data router builds URLs with it.
     URL.createObjectURL = vi.fn(() => 'blob:quote');
     URL.revokeObjectURL = vi.fn();
@@ -5692,7 +5703,7 @@ describe('QuoteBuilder', () => {
           ? { data: { version_number: 1, status: 'created', row_version: 9 }, error: null }
           : name === 'convert_quote_to_order'
             ? { data: { status: 'converted', order_id: 'order-5', order_number: 'O-5', warnings: [] }, error: null }
-            : { data: null, error: null },
+            : { data: name === 'quote_is_rollover_draft' ? false : null, error: null },
     ));
 
     renderQuoteBuilder(quote.id);
@@ -5894,7 +5905,7 @@ describe('QuoteBuilder', () => {
         ? { data: { quote_id: quote.id, row_version: 8 }, error: null }
         : name === 'create_quote_version'
           ? { data: { version_number: 1, status: 'created', row_version: 9 }, error: null }
-          : { data: null, error: null },
+          : { data: name === 'quote_is_rollover_draft' ? false : null, error: null },
     ));
 
     renderQuoteBuilder(quote.id);

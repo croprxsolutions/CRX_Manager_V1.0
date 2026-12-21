@@ -170,6 +170,25 @@ describe('CustomerDetail puts sales first', () => {
     expect(screen.getByRole('status', { name: 'location' })).toHaveTextContent('/deliveries/new?customer_id=customer-1');
   });
 
+  it('does not jump when the address already changed but the next page is still loading (#4202)', async () => {
+    let finish: (v: unknown) => void = () => {};
+    mockUntypedRpc.mockImplementation(() => new Promise((resolve) => { finish = resolve; }));
+    renderAt('/customers/customer-1');
+    await screen.findByDisplayValue('Sales Farm');
+    fireEvent.click(await screen.findByRole('button', { name: 'Repeat last quote' }));
+    await waitFor(() => expect(mockUntypedRpc).toHaveBeenCalledWith('duplicate_quote', expect.anything()));
+
+    const before = window.location.href;
+    window.history.pushState({}, '', '/deliveries/new'); // the browser address moves before the lazy page shows
+    try {
+      finish({ data: { quote_id: 'quote-copy' }, error: null });
+      await new Promise((r) => setTimeout(r, 0));
+      expect(screen.getByRole('status', { name: 'location' })).toHaveTextContent('/customers/customer-1');
+    } finally {
+      window.history.replaceState({}, '', before);
+    }
+  });
+
   it('hides Repeat last quote when the customer has no quotes', async () => {
     mockFrom.mockImplementation((table: string) => (table === 'customers' ? query(customer) : query([])));
     renderAt('/customers/customer-1');

@@ -51,7 +51,7 @@ describe('buildPurchaseOrderEditItemsPayload', () => {
       quantity_ordered: '',
       unit_cost: '10',
       quantity_received: 0,
-    }], { includeCost: true })).toThrow('Invalid quantity ordered for purchase order line invalid-line');
+    }], { includeCost: true })).toThrow('Enter a quantity for every purchase order line.');
   });
 
   it.each(['', '  ', '10.005', '-1', '1e2', '$5'])('refuses unit cost %j instead of sending $0 or rounding', (cost) => {

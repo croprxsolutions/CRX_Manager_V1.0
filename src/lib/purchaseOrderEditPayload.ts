@@ -23,7 +23,7 @@ export function buildPurchaseOrderEditItemsPayload(
   return items.map((item) => {
     const quantityOrdered = Number.parseFloat(item.quantity_ordered);
     if (!Number.isFinite(quantityOrdered)) {
-      throw new Error(`Invalid quantity ordered for purchase order line ${item.id}`);
+      throw new Error('Enter a quantity for every purchase order line.');
     }
     const line = {
       id: item.id,

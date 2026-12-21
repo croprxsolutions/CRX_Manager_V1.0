@@ -2,7 +2,8 @@
 // Self-test for pr-readiness's pure helpers with fixture PR views.
 // Run: node scripts/pr-readiness.test.mjs
 import assert from "node:assert/strict";
-import { badCheckLinks, checkCounts, codexReviewedHead, formatBlock, headRuns, mainCiLine, openThreads, ownerHoldLine, rerunLine, solListLine, tahaApprovalLine, teammateLines } from "./pr-readiness.mjs";
+import { readFileSync } from "node:fs";
+import { badCheckLinks, checkCounts, codexReviewedHead, formatBlock, geminiReport, headRuns, mainCiLine, openThreads, ownerHoldLine, rerunLine, solListLine, tahaApprovalLine, teammateLines } from "./pr-readiness.mjs";
 
 const HEAD = "282ae54fa945a6a5f9a7030c7f643cf784ec69a8";
 const OLD = "ad4718cbd6d8d8833aeb486a55ade591ab8b8169";
@@ -270,4 +271,61 @@ assert.match(formatBlock(7, { title: "t", statusCheckRollup: [failRun] }, { node
   assert.match(line(`Builder: Codex Terra\n${rec.replace("CLEAN", "SETTLED").replace("findings: none", "findings: 1 LOW fixed")}`), /CHECK BY HAND - .*real output/, "SETTLED is a check-by-hand line, never recorded");
 }
 
+// Pin the whole small policy so a later edit cannot silently re-enable open events or memory.
+assert.equal(readFileSync(new URL("../.gemini/config.yaml", import.meta.url), "utf8")
+  .replaceAll("\r\n", "\n").replace(/^#.*\n/gm, "").trimEnd(), `memory_config:
+  disabled: true
+code_review:
+  disable: false
+  comment_severity_threshold: LOW
+  pull_request_opened:
+    include_drafts: false
+    code_review: false
+    summary: false
+    help: false`);
+
+{
+  const view = { baseRefName: "staging", state: "OPEN", headRefOid: HEAD };
+  const bot = { login: "gemini-code-assist", __typename: "Bot" };
+  const current = { author: bot, state: "COMMENTED", commit: { oid: HEAD }, url: "review-url" };
+  const request = { author: { login: "github-actions", __typename: "Bot" },
+    body: `/gemini review\n<!-- crx-gemini-request pr=7 sha=${HEAD} -->`, url: "request-url" };
+  const thread = { comments: { pageInfo: { hasNextPage: false }, nodes: [{ author: bot, url: "inline-url" }] }, isResolved: false, isOutdated: false };
+  const page = (nodes) => ({ pageInfo: { hasPreviousPage: false }, nodes });
+  function report({ comments = [], reviews = [], nodes = [], files = [], patch = {}, change = {} } = {}) {
+    const pullRequest = { headRefOid: HEAD, comments: page(comments), reviews: page(reviews), ...change };
+    return geminiReport(7, { ...view, ...patch }, { nodes }, files, () => JSON.stringify({ data: { repository: { pullRequest } } }));
+  }
+  assert.equal(report({ patch: { baseRefName: "main" } }), null);
+  assert.match(report(), /unavailable/);
+  assert.match(report({ patch: { isDraft: true } }), /outside automatic/);
+  assert.match(report({ comments: [request] }), /requested.*unconfirmed.*request-url/);
+  assert.match(report({ comments: [{ ...request, body: request.body.replace("\n", "\r\n") }] }), /requested/);
+  assert.match(report({ change: { mergedAt: "2026-12-16T13:00:00Z" },
+    reviews: ["12:59", "13:01"].map(time => ({ ...current, submittedAt: "2026-12-16T" + time + ":00Z" })) }), /review on current commit.*late feedback/);
+  assert.match(report({ change: { mergedAt: "2026-12-16T13:00:00Z" },
+    comments: [{ author: bot, createdAt: "2026-12-16T13:01:00Z" }] }), /late feedback/);
+  assert.doesNotMatch(report({ comments: [{ ...request, body: request.body.replace(HEAD, OLD) }] }), /requested/);
+  assert.match(report({ reviews: [current], comments: [request] }), /review on current commit.*inspect summaries.*review-url/);
+  assert.match(report({ reviews: [{ ...current, commit: { oid: OLD } }] }), /outdated review/);
+  assert.match(report({ change: { mergedAt: "2026-12-16T13:00:00Z" },
+    reviews: [{ ...current, submittedAt: "2026-12-16T13:01:00Z" }] }), /late review/);
+  assert.match(report({ reviews: [{ ...current, author: { ...bot, __typename: "User" } }] }), /unavailable/);
+  assert.match(report({ comments: [{ author: bot, url: "summary-url" }] }), /feedback without verified.*summary-url/);
+  assert.match(report({ nodes: [thread, { ...thread, isResolved: true }, { ...thread, isOutdated: true }] }), /NOT READY.*1 open thread.*investigate.*inline-url/);
+  assert.doesNotMatch(report({ reviews: [current] }), /NOT READY/);
+  const replies = [{ author: { login: "staff" } }, { author: bot, url: "reply-url" }, { author: bot, url: "more-url" }];
+  assert.match(report({ nodes: [{ comments: { ...thread.comments, nodes: replies } }] }), /1 open thread.*reply-url.*more-url/);
+  assert.match(report({ nodes: [{ comments: { nodes: [], pageInfo: { hasNextPage: true } } }] }), /coverage unverified.*inspect full history/);
+  assert.match(report({ files: null }), /file list unavailable/);
+  assert.match(report({ change: { mergedAt: "2026-12-16T13:00:00Z" },
+    nodes: [{ ...thread, comments: { nodes: [{ author: bot, createdAt: "2026-12-16T13:01:00Z" }] } }] }), /late feedback/);
+  assert.match(report({ files: [{ previous_filename: ".github/workflows/ci.yml" }] }), /workflow files separately/);
+  assert.match(report({ change: { headRefOid: OLD }, reviews: [current] }), /coverage unverified/);
+  const partial = { headRefOid: HEAD, comments: page([]), reviews: page([current]) };
+  assert.match(geminiReport(7, view, {}, [], () => JSON.stringify({ errors: [{}],
+    data: { repository: { pullRequest: partial } } })), /coverage unverified/);
+  assert.match(report({ change: { comments: { ...page([]), pageInfo: { hasPreviousPage: true } } } }), /inspect full history/);
+  assert.match(geminiReport(7, view, {}, [], () => { throw new Error("offline"); }), /coverage unverified/);
+}
 console.log("pr-readiness.test: all assertions passed");

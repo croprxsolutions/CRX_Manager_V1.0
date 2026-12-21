@@ -3001,6 +3001,10 @@ const MIGRATION_ONLY_RPCS_WITH_IDEMPOTENCY = new Set<string>([
   'correct_parent_chemistry_from_label', // 20270423120000 (CMP2-10). Prune once generated types cover this RPC.
   // CMP-2 (20270429040000). Retire these once the generated signatures include the keys.
   '_cmp_choice',
+  'save_cmp_label',
+  'set_cmp_copy_v2',
+  'set_cmp_generic_parent_v2',
+  'set_cmp_reference_generic_v2',
   'set_cmp_copy',
   'set_cmp_generic_parent',
   'set_cmp_reference_generic',

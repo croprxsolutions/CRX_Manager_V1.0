@@ -75,7 +75,7 @@ the actor.
 
 **Re-emitted live functions:** `_field_work_assert_access` (office write allowed on a `completed`/`invoiced` job
 with an open correction; admin-only when invoiced; crew still refused), `correct_field_load` (see 2.4),
-`close_field_job` (checks and filing moved into shared helpers used by close and finish; label-note block added;
+`close_field_job` (checks and filing moved into shared helpers used by close and finish; label maximum a warning only, Mason 2026-12-21;
 explicit refusal unless `scheduled`/`in_progress`), `end_field_job_unsprayed` (explicit refusal unless
 `scheduled`/`in_progress`, so it cannot run inside a correction), `_field_work_pass_products` (one line per product).
 
@@ -155,17 +155,18 @@ re-files on an invoiced job (Finish neither sets nor clears it; a retired record
   moves to the new revision unchanged (the fix is to contents, not the gauge reading). Stock moves through the live
   writer.
 - **Finish** (names its correction): same locks as close.
-  - Sprayed acres left: the same checks as close (one shared helper, label note per product included), then
+  - Sprayed acres left: the same checks as close (one shared helper; the label maximum is a warning, not a check), then
     re-files: a pass with a record is compared with what close would write now; only a changed record is copied
     (record + fields + lots as JSON) into `application_record_history` and updated in place (same id and record
     number; the filed applicator name and license stay unless the applicator changed; a lot whose product left the
-    record is removed, it stays in history); lots are typed per record (with a quantity), not per tank, so a re-filed
-    record keeps its lots only while its pass sprayed the same tanks as when the correction opened (`pass_tanks_before`)
-    and its products, amounts and acres are unchanged; otherwise its lots go to history and the record is listed in
-    `lots_to_review` (`tanks_changed` or `quantity_changed`) for the office to enter again (a change to notes, weather or
-    applicator keeps them); a new pass → new record; a record whose pass is removed or now 0 acres
-    → history, then deleted (numbers retire as Undo Filing does); a pass a later correction restores gets back its last removed record's lots
-    when it sprayed the same tanks with the same products, amounts and acres, else it is listed (`restored_changed`). Records are locked before they are copied, in the lot
+    record is removed, it stays in history); **lots: clear and re-enter** (Mason, 2026-12-21): a record the correction
+    changes loses its typed lots (history keeps them) and is listed in `lots_to_review` (`tanks_changed`,
+    `quantity_changed` or `record_changed`) for the office to enter them again. "Changed" is read from a snapshot taken
+    at Start (`pass_tanks_before`): the pass's fingerprint and every tank it drew from, up the carry chain, with its
+    revision, so any tank fix (same amounts from another warehouse included) counts. A record whose pass and tanks did
+    not change is left alone (a 2.2 record in its older shape too); a new pass → new record; a record whose pass is
+    removed or now 0 acres → history, then deleted (numbers retire as Undo Filing does); a pass a later correction
+    restores is filed with no lots and listed (`restored`). Records are locked before they are copied, in the lot
     editor's order. Finish stores the record ids it filed and the lot list, so a late retry returns them. A sprayed pass whose tank now holds no product is
     refused (`FIELD_JOB_CLOSE_PRODUCTS_EMPTY`). First-spray prices: missing ones are captured; on a job that is not
     invoiced every price moves to the (possibly corrected) first spray day, as close does; on an invoiced job
@@ -191,9 +192,11 @@ re-files on an invoiced job (Finish neither sets nor clears it; a retired record
 - **Not in v1**: changing a recorded leftover on a closed job (it changes only the reference actual; the office can
   type the bill amount). Consequence: the actual split stays as first recorded.
 
-- **Label notes** (Sol r2 HIGH 2): a note covers each pass it listed up to the rate it listed, against the same
-  maximum. Close and Finish need every pass over a maximum covered, so a correction that raises a dose, or a new
-  exceedance on another pass, needs a new note. `get_field_job_usage` lists each exceedance and whether it is covered.
+- **Label maximum: warn, don't block** (Mason, 2026-12-21, option B): `get_field_job_usage` lists each pass over its
+  size's label maximum (`label_over`, flag `LABEL_RATE_OVER`) and each it cannot compare (`LABEL_RATE_NOT_COMPARABLE`);
+  the office may add a note, which covers a pass up to the rate it listed against the same maximum. Close and Finish
+  never wait for a note. It reads the size's own maximum only: EPA-registry maxima and per-100-gallon limits are not
+  checked (named follow-up: a hard label gate reusing the product rate checker).
 - **Oversized carry** (Sol r2): a carry recorded larger than its source tank held makes that tank's carried products'
   actual unknown, so the office types the bill amount; the 5% flag compares the actual at 10 places.
 - **Deferred, named** (Sol r2 MEDs): a lot editor opened before a Finish that moved its pass can still save an empty-
@@ -287,10 +290,12 @@ after PR 1 is on staging.
 16c. Upstream tank fix: a grower product in an unconvertible unit is refused; the open source job keeps a current gauge
     and closes.
 29. A pass corrected onto another tank loses its typed lot (history keeps it) and is listed for lot review.
-30. A removed pass restored by a later correction gets its lots back and Lot Trace finds it again.
+30. A removed pass restored by a later correction is filed with no lots and listed (`restored`); a re-entered lot traces.
 12e. A Finish retried after its receipt expired and later corrections returns the records that Finish filed.
 28 (extended). A dotted `fl. oz/acre` label maximum is compared like `fl oz/acre`.
-7b. A label note covers the dose it documented; a correction raising that pass needs a new note.
+7b. A label note covers the dose it documented; a correction raising that pass shows uncovered; Finish never waits.
+33. A tank fix with the same amounts still clears the lots of records that sprayed it; other records keep theirs.
+33b. A correction that changes only a record's notes clears its lots (`record_changed`).
 12f. On an invoiced job even an admin changes the bill only inside a correction.
 29b. Same tank, acres changed: the typed lot goes to history and the record is listed.
 31. One product with our gallons and the grower's pounds on a closed job's tank: the fix is refused.
@@ -303,6 +308,15 @@ reprice rule, zero-acre Finish, changed-only re-filing with applicator and lots,
 checks, durable retry keys and Finish by correction id, slice 3 duties, reverse refusal while open. Later reviews (security, schema drift, Luna round 1) added: crew never fix a closed job's tank, admin only once invoiced; an emptied job can be corrected again; mixed-source lines marked; convertible units on an upstream tank too; a zero label maximum counts; label rates compared unrounded (10 places); one Finish key per correction; Luna round 2: a retry gets its saved result even if the job was invoiced meanwhile, and "usage changed" compares product and quantity only. Declined with
 reasons recorded in the session (pre-existing live stock-writer behavior, already enforced, flags rather than
 blocks, or B6/slice 3 scope). No business decision for Mason arose.
+
+## Mason's decisions (2026-12-21, after Sol round 3 hit the three-round stop on lots and label notes)
+
+1. **Lot numbers: clear and re-enter.** Any correction that changes a spray record clears that record's typed lot
+   numbers; history keeps a copy, and the record is listed for the office to type its lots again.
+2. **Who corrects filed spray records before invoicing: office can.** The current rule stays: office before an invoice,
+   admin after.
+3. **Label maximum: warn, don't block (option B).** Over-maximum passes show with an optional note; a hard gate
+   (size and EPA maxima, per acre and per 100 gallons, uncheckable passes needing a note) is a named follow-up.
 
 ## Open business decisions
 

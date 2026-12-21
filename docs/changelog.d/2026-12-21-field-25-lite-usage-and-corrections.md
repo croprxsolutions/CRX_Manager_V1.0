@@ -5,9 +5,10 @@ job the office now gets, from the database: what each product was planned to use
 tanks say it used (shared tanks and carried leftovers split by acres; reference only, never a bill); a flag on any
 product more than 5% off plan with a choice of planned, actual or a typed amount; a ready-to-bill check; correction
 mode for closed jobs (admin only once invoiced, the invoice never changed, a "usage changed" difference shown); a
-label-maximum note per product required at close; and one spray-record line per product. Stock still moves only
+label-maximum warning per pass with an optional office note (never blocks close); lots of a corrected spray record
+cleared for the office to re-enter; and one spray-record line per product. Stock still moves only
 through the live tank writer. Contract: `docs/plans/2026-12-21-field-25-lite-CONTRACT.md`.
 
-Proof observed: `node scripts/smoke/prove-field-25-lite-real-schema.mjs` passed 47/47 cases on a disposable database
+Proof observed: `node scripts/smoke/prove-field-25-lite-real-schema.mjs` passed 49/49 cases on a disposable database
 built from the production baseline (numbers, decisions, retries, races, roles, corrections, stock round trip, reverse).
 Not verified: any screen (PR 2), staging, or production; no live apply was made.

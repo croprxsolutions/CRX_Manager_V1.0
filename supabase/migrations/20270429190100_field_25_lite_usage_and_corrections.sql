@@ -69,7 +69,7 @@ CREATE TABLE public.field_job_billing_decisions (
 CREATE INDEX field_job_billing_decisions_latest_idx ON public.field_job_billing_decisions(job_id, product_id, kind, decided_at DESC, id DESC);
 CREATE INDEX field_job_billing_decisions_product_idx ON public.field_job_billing_decisions(product_id);
 
--- The office note required for each product a pass sprayed above its label maximum (SPEC G6). Append-only. covers is
+-- An optional office note for a product a pass sprayed above its label maximum (a warning, Mason 2026-12-21). Append-only. covers is
 -- what the note documents, taken when it is saved: each pass then over the maximum, with its highest rate and the
 -- maximum it was compared with. A note covers a pass only up to that rate against that maximum, so a later or higher
 -- exceedance needs a new note (Sol r2 HIGH 2).
@@ -142,7 +142,7 @@ CREATE TABLE public.application_record_history (
   fields jsonb NOT NULL CHECK (jsonb_typeof(fields) = 'array'),
   lots jsonb NOT NULL CHECK (jsonb_typeof(lots) = 'array'),
   -- The pass's tanks as filed: a restored pass gets these lots back only if it still sprayed the same tanks.
-  pass_tanks jsonb CHECK (pass_tanks IS NULL OR jsonb_typeof(pass_tanks) = 'array'),
+  pass_tanks jsonb CHECK (pass_tanks IS NULL OR jsonb_typeof(pass_tanks) = 'object'),
   archived_by uuid NOT NULL REFERENCES public.profiles(id) ON DELETE RESTRICT,
   archived_at timestamptz NOT NULL DEFAULT clock_timestamp(),
   created_at timestamptz NOT NULL DEFAULT now(),
@@ -415,8 +415,9 @@ REVOKE ALL ON FUNCTION public._field_job_label_unit(text) FROM PUBLIC, anon, aut
 -- Each product on each active sprayed pass compared with its label maximum, per tank segment (a pass that sprayed two
 -- tanks is checked on each, so an average across them cannot hide a high dose). The dose is the 2.2 measured rate:
 -- the tank's amount of the product (fresh plus carried in, all sources together) / (tank gallons / carrier rate).
--- comparable = false when a unit cannot be converted to the label unit (a flag only); over = above the maximum (close
--- needs a label note for that product). rate is the highest segment rate, in the label maximum's unit.
+-- comparable = false when a unit cannot be converted to the label unit; over = above the maximum. Both are warnings
+-- only (Mason, 2026-12-21). It reads the size's own maximum only; EPA-registry maxima and per-100-gallon limits are
+-- the hard-gate follow-up. rate is the highest segment rate, in the label maximum's unit.
 CREATE FUNCTION public._field_job_label_check(p_job_id uuid)
 RETURNS TABLE(record_id uuid, product_id uuid, product_name text, rate numeric, max_rate numeric,
   max_rate_unit text, comparable boolean, over boolean)
@@ -492,7 +493,7 @@ AS $function$
      WHERE EXISTS (SELECT 1 FROM public.field_load_jobs o JOIN public.jobs j ON j.id = o.job_id
                     WHERE o.load_id = l.id AND o.job_id <> p_job_id AND j.status IN ('scheduled','in_progress') AND j.deleted_at IS NULL)
     UNION ALL
-    -- Sol r2: an exceedance shows as over even when another segment of the pass cannot be compared (close needs its note).
+    -- Sol r2: an exceedance shows as over even when another segment of the pass cannot be compared.
     SELECT DISTINCT 'LABEL_RATE_OVER', NULL::uuid, c.product_id, NULL::numeric FROM public._field_job_label_check(p_job_id) c WHERE c.over
     UNION
     SELECT DISTINCT 'LABEL_RATE_NOT_COMPARABLE', NULL::uuid, c.product_id, NULL::numeric FROM public._field_job_label_check(p_job_id) c
@@ -736,15 +737,8 @@ BEGIN
     JOIN public.job_applied_record_fields f ON f.application_record_id=r.id
    WHERE r.job_id=p_job_id AND r.review_decision IS DISTINCT FROM 'removed';
   IF v_active_total<=0 THEN RAISE EXCEPTION 'FIELD_JOB_CLOSE_ZERO_ACRES: A job with zero sprayed acres must use the unsprayed end action.'; END IF;
-  -- 2.5 (SPEC G6): a pass over a product's label maximum needs an office label note before the record is filed.
-  -- Sol r2 HIGH 2: the note must cover this pass at this rate against this maximum.
-  IF EXISTS (SELECT 1 FROM public._field_job_label_check(p_job_id) c WHERE c.over
-       AND NOT EXISTS (SELECT 1 FROM public.field_job_label_notes n CROSS JOIN LATERAL jsonb_array_elements(n.covers) e
-                        WHERE n.job_id=p_job_id AND n.product_id=c.product_id AND e->>'record_id'=c.record_id::text
-                          AND (e->>'rate')::numeric>=round(c.rate,10) AND (e->>'max_rate')::numeric=c.max_rate
-                          AND e->>'max_rate_unit' IS NOT DISTINCT FROM c.max_rate_unit)) THEN
-    RAISE EXCEPTION 'FIELD_JOB_CLOSE_LABEL_NOTE: A pass went over a product''s label maximum rate. Add a label note for that product first.';
-  END IF;
+  -- Label maximum (Mason, 2026-12-21, option B): a warning, never a block. Passes over a size's label maximum show in
+  -- get_field_job_usage (label_over, LABEL_RATE_OVER) with an optional office note; a hard gate is a named follow-up.
 END;
 $function$;
 REVOKE ALL ON FUNCTION public._field_job_close_checks(uuid) FROM PUBLIC, anon, authenticated, service_role;
@@ -852,14 +846,33 @@ END;
 $function$;
 REVOKE ALL ON FUNCTION public._field_job_capture_close_prices(uuid,boolean) FROM PUBLIC, anon, authenticated, service_role;
 
--- The tanks a pass sprayed (segments with acres), as a sorted array of load ids; and every pass of a job, by pass id.
+-- What a pass's spray record is built from, taken when a correction starts and again at Finish (lots rule, Mason
+-- 2026-12-21: any correction that changes a record clears its typed lots). tanks: every tank the pass sprayed and every
+-- tank carried into it up the chain, each with its current revision, so any tank fix (amount, source, warehouse) shows.
+-- pass: a fingerprint of the pass, its fields, segments and crew. And every pass of a job, by pass id.
 CREATE FUNCTION public._field_job_pass_tanks(p_pass_id uuid)
 RETURNS jsonb LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public, pg_temp
 AS $function$
-  SELECT COALESCE(jsonb_agg(t.load_id ORDER BY t.load_id), '[]'::jsonb)
-    FROM (SELECT DISTINCT s.load_id FROM public.job_applied_record_fields f
-            JOIN public.job_applied_record_segments s ON s.record_field_id = f.id
-           WHERE f.application_record_id = p_pass_id AND s.applied_acres > 0) t
+  WITH RECURSIVE chain(load_id, depth) AS (
+    SELECT DISTINCT s.load_id, 0 FROM public.job_applied_record_fields f
+      JOIN public.job_applied_record_segments s ON s.record_field_id = f.id
+     WHERE f.application_record_id = p_pass_id AND s.applied_acres > 0
+    UNION
+    SELECT l.carried_in_from_load_id, chain.depth + 1 FROM chain JOIN public.field_loads l ON l.id = chain.load_id
+     WHERE l.carried_in_from_load_id IS NOT NULL AND l.carried_in_gallons > 0 AND chain.depth < 100
+  )
+  SELECT jsonb_build_object(
+    'tanks', COALESCE((SELECT jsonb_agg(jsonb_build_object('load_id', t.load_id, 'revision_id', l.current_revision_id)
+                                        ORDER BY t.load_id)
+                        FROM (SELECT DISTINCT load_id FROM chain) t JOIN public.field_loads l ON l.id = t.load_id), '[]'::jsonb),
+    'pass', md5(concat_ws('|',
+      (SELECT (to_jsonb(r) - 'updated_at')::text FROM public.job_applied_records r WHERE r.id = p_pass_id),
+      (SELECT jsonb_agg(to_jsonb(f) - 'updated_at' ORDER BY f.id)::text FROM public.job_applied_record_fields f
+        WHERE f.application_record_id = p_pass_id),
+      (SELECT jsonb_agg(to_jsonb(s) - 'updated_at' ORDER BY s.id)::text FROM public.job_applied_record_fields f
+         JOIN public.job_applied_record_segments s ON s.record_field_id = f.id WHERE f.application_record_id = p_pass_id),
+      (SELECT jsonb_agg(to_jsonb(c) - 'updated_at' ORDER BY c.member_id)::text FROM public.job_applied_record_crew c
+        WHERE c.application_record_id = p_pass_id))))
 $function$;
 REVOKE ALL ON FUNCTION public._field_job_pass_tanks(uuid) FROM PUBLIC, anon, authenticated, service_role;
 
@@ -877,11 +890,10 @@ REVOKE ALL ON FUNCTION public._field_job_tanks_by_pass(uuid) FROM PUBLIC, anon, 
 -- keeps that record's id and number and, only when something on it changed, is updated in place after its original
 -- (with field row and lots) is copied to history. The filed applicator name and license stay unless the applicator
 -- changed, and a lot whose product is no longer on the record is removed (it stays in history).
--- Lots (Sol r1 HIGH 1, 2; r2 HIGH 1): lots are typed per record, not per tank, with a quantity, so a lot stays on a
--- re-filed record only while its pass sprayed the same tanks as when the correction opened and its products, amounts and
--- acres are unchanged; otherwise the record's lots go to history and the record is listed for the office to enter its
--- lots again. A pass restored after a correction removed it gets back the lots of its last removed record when it
--- sprayed the same tanks with the same products, amounts and acres, else it is listed too. Records are locked before they are
+-- Lots (Mason, 2026-12-21: clear and re-enter): lots are typed per record with a quantity and a source, so a record
+-- the correction changes (its pass, or any tank it drew from, changed, and the filed record differs) loses its lots to
+-- history and is listed for the office to enter them again; a restored pass is listed too. A record whose pass and
+-- tanks did not change is left as it is, lots included. Records are locked before they are
 -- copied, in the lot editor's order (record, then its lots), so a lot saved meanwhile is neither lost nor missed.
 -- Returns the records listed for lot review: [{application_record_id, pass_id, reason}].
 CREATE FUNCTION public._field_job_file_records(p_job_id uuid, p_actor uuid, p_correction_id uuid)
@@ -889,8 +901,7 @@ RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_tem
 AS $function$
 DECLARE v_job public.jobs%ROWTYPE; v_record record; v_record_number text; v_app_record_id uuid; v_products jsonb;
   v_existing public.application_records%ROWTYPE; v_gone uuid; v_customer uuid; v_name text; v_license text;
-  v_before jsonb:='{}'::jsonb; v_tanks jsonb; v_tanks_changed boolean; v_review jsonb:='[]'::jsonb;
-  v_last public.application_record_history%ROWTYPE;
+  v_before jsonb:='{}'::jsonb; v_tanks jsonb; v_tanks_changed boolean; v_pass_changed boolean; v_review jsonb:='[]'::jsonb;
 BEGIN
   SELECT * INTO v_job FROM public.jobs WHERE id=p_job_id;
   IF p_correction_id IS NOT NULL THEN
@@ -946,7 +957,9 @@ BEGIN
     -- Sol r10 HIGH 3: a sprayed extra field is filed under its stored payer, as the proof shows it, not the job's customer.
     v_customer:=CASE WHEN v_record.extra_field THEN COALESCE(v_record.extra_added_under_customer_id,v_job.customer_id) ELSE v_job.customer_id END;
     v_tanks:=public._field_job_pass_tanks(v_record.id);
-    v_tanks_changed:=v_before ? v_record.id::text AND (v_before->(v_record.id::text)) IS DISTINCT FROM v_tanks;
+    v_tanks_changed:=v_before ? v_record.id::text AND (v_before->(v_record.id::text)->'tanks') IS DISTINCT FROM (v_tanks->'tanks');
+    v_pass_changed:=v_tanks_changed OR NOT (v_before ? v_record.id::text)
+      OR (v_before->(v_record.id::text)->'pass') IS DISTINCT FROM (v_tanks->'pass');
     SELECT * INTO v_existing FROM public.application_records ar WHERE ar.job_applied_record_id=v_record.id FOR UPDATE;
     IF FOUND THEN
       IF p_correction_id IS NULL THEN RAISE EXCEPTION 'FIELD_JOB_CLOSE_ALREADY_FILED: A pass on this job already has a spray record.'; END IF;
@@ -958,7 +971,9 @@ BEGIN
             AND al.is_active=true ORDER BY al.expiry_date DESC NULLS LAST LIMIT 1),
           (SELECT pr.applicator_license_number FROM public.profiles pr WHERE pr.id=v_record.applicator_id));
       END IF;
-      -- Nothing on the record changes: leave it and its history alone.
+      -- Neither the pass nor any tank it drew from changed (a 2.2 record filed in its older shape stays as it is), or
+      -- nothing on the record changes: leave it, its lots and its history alone.
+      IF NOT v_pass_changed THEN CONTINUE; END IF;
       IF ROW(v_existing.customer_id,v_existing.applicator_id,v_existing.field_id,v_existing.application_date,v_existing.application_time,
              v_existing.product_data,v_existing.total_acres,v_existing.total_volume,v_existing.vehicle_id,v_existing.weather_conditions,
              v_existing.crew_members,v_existing.notes,v_existing.season,v_existing.start_at,v_existing.end_at,v_existing.rup_values)
@@ -989,17 +1004,16 @@ BEGIN
        WHERE id=v_existing.id;
       UPDATE public.application_record_fields SET field_id=v_record.field_id,acres=v_record.field_acres
        WHERE application_record_id=v_existing.id;
-      IF v_tanks_changed OR v_existing.product_data IS DISTINCT FROM v_products
-         OR v_existing.total_acres IS DISTINCT FROM v_record.field_acres THEN
-        -- Another tank may hold another lot, and a typed lot quantity no longer matches a changed amount (Sol r2 HIGH 1):
-        -- the recorded lots go (history keeps them) and the office enters them again. A change to anything else (notes,
-        -- weather, applicator) keeps them.
-        IF EXISTS (SELECT 1 FROM public.application_record_lots lot WHERE lot.application_record_id=v_existing.id) THEN
-          v_review:=v_review||jsonb_build_array(jsonb_build_object('application_record_id',v_existing.id,'pass_id',v_record.id,
-            'reason',CASE WHEN v_tanks_changed THEN 'tanks_changed' ELSE 'quantity_changed' END));
-        END IF;
-        DELETE FROM public.application_record_lots lot WHERE lot.application_record_id=v_existing.id;
+      -- Lots (Mason, 2026-12-21: clear and re-enter): a correction that changes the record clears its typed lots
+      -- (history keeps them, copied above) and lists the record for the office to enter them again.
+      IF EXISTS (SELECT 1 FROM public.application_record_lots lot WHERE lot.application_record_id=v_existing.id) THEN
+        v_review:=v_review||jsonb_build_array(jsonb_build_object('application_record_id',v_existing.id,'pass_id',v_record.id,
+          'reason',CASE WHEN v_tanks_changed THEN 'tanks_changed'
+                        WHEN v_existing.product_data IS DISTINCT FROM v_products
+                          OR v_existing.total_acres IS DISTINCT FROM v_record.field_acres THEN 'quantity_changed'
+                        ELSE 'record_changed' END));
       END IF;
+      DELETE FROM public.application_record_lots lot WHERE lot.application_record_id=v_existing.id;
       CONTINUE;
     END IF;
     v_record_number:=public.next_application_record_number();
@@ -1022,28 +1036,13 @@ BEGIN
     RETURNING id INTO v_app_record_id;
     INSERT INTO public.application_record_fields(application_record_id,field_id,acres,sort_order)
       VALUES(v_app_record_id,v_record.field_id,v_record.field_acres,0);
-    -- A pass a correction removed and a later one restored: its last removed record's lots come back when it sprayed
-    -- the same tanks (products no longer on the record stay in history); otherwise the office enters them again.
-    IF p_correction_id IS NOT NULL THEN
-      SELECT * INTO v_last FROM public.application_record_history h
-       WHERE h.job_id=p_job_id AND h.action='deleted' AND h.record->>'job_applied_record_id'=v_record.id::text
-       ORDER BY h.archived_at DESC, h.id DESC LIMIT 1;
-      IF FOUND AND jsonb_array_length(v_last.lots)>0 THEN
-        IF v_last.pass_tanks IS NOT DISTINCT FROM v_tanks AND (v_last.record->'product_data') IS NOT DISTINCT FROM v_products
-           AND (v_last.record->>'total_acres')::numeric IS NOT DISTINCT FROM v_record.field_acres THEN
-          INSERT INTO public.application_record_lots(application_record_id,product_id,lot_number,source_receiving_record_id,
-            quantity_from_lot,unit,notes,created_by)
-          SELECT v_app_record_id,lot.product_id,lot.lot_number,
-                 (SELECT rr.id FROM public.receiving_records rr WHERE rr.id=lot.source_receiving_record_id),
-                 lot.quantity_from_lot,lot.unit,lot.notes,lot.created_by
-            FROM jsonb_to_recordset(v_last.lots) AS lot(product_id uuid, lot_number text, source_receiving_record_id uuid,
-                   quantity_from_lot numeric, unit text, notes text, created_by uuid)
-           WHERE EXISTS (SELECT 1 FROM jsonb_array_elements(v_products) e WHERE (e->>'product_id')::uuid=lot.product_id);
-        ELSE
-          v_review:=v_review||jsonb_build_array(jsonb_build_object('application_record_id',v_app_record_id,'pass_id',v_record.id,
-            'reason','restored_changed'));
-        END IF;
-      END IF;
+    -- A pass a correction removed and a later one restored is a changed record: its old lots stay in history and the
+    -- record is listed for the office to enter them again (Mason, 2026-12-21).
+    IF p_correction_id IS NOT NULL AND EXISTS (SELECT 1 FROM public.application_record_history h
+         WHERE h.job_id=p_job_id AND h.action='deleted' AND h.record->>'job_applied_record_id'=v_record.id::text
+           AND jsonb_array_length(h.lots)>0) THEN
+      v_review:=v_review||jsonb_build_array(jsonb_build_object('application_record_id',v_app_record_id,'pass_id',v_record.id,
+        'reason','restored'));
     END IF;
   END LOOP;
   RETURN v_review;
@@ -1429,7 +1428,7 @@ BEGIN
         'created_by_name',(SELECT pr.full_name FROM public.profiles pr WHERE pr.id=n.created_by),'created_at',n.created_at,
         'covers',n.covers)
         ORDER BY n.created_at DESC,n.id DESC) FROM public.field_job_label_notes n WHERE n.job_id=p_job_id),'[]'::jsonb),
-    -- Each pass over a product's label maximum, and whether a note covers it (close and Finish need every one covered).
+    -- Each pass over a product's label maximum, and whether a note covers it (a warning; neither close nor Finish waits).
     'label_over',COALESCE((SELECT jsonb_agg(jsonb_build_object('record_id',c.record_id,'product_id',c.product_id,
         'product_name',c.product_name,'rate',c.rate,'max_rate',c.max_rate,'max_rate_unit',c.max_rate_unit,
         'covered',EXISTS (SELECT 1 FROM public.field_job_label_notes n CROSS JOIN LATERAL jsonb_array_elements(n.covers) e

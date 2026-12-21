@@ -4684,6 +4684,11 @@ export interface FieldJobBillableLine {
   billable: number | null;
 }
 
+export interface FieldJobPassState {
+  tanks: { load_id: string; revision_id: string | null }[];
+  pass: string | null;
+}
+
 export interface FieldJobCorrection {
   id: string;
   job_id: string;
@@ -4700,11 +4705,12 @@ export interface FieldJobCorrection {
   start_fingerprint: string;
   finish_key: string | null;
   /** Each pass's tanks (load ids) when the correction opened, keyed by pass id. */
-  pass_tanks_before: Record<string, string[]>;
+  /** Per pass: the tanks it drew from (with revision) and a fingerprint of the pass, when the correction opened. */
+  pass_tanks_before: Record<string, FieldJobPassState>;
   /** Set at Finish: the job's spray record ids then. */
   filed_record_ids: string[] | null;
   /** Set at Finish: records whose lots the office must enter again. */
-  lots_to_review: { application_record_id: string; pass_id: string; reason: 'tanks_changed' | 'quantity_changed' | 'restored_changed' }[] | null;
+  lots_to_review: { application_record_id: string; pass_id: string; reason: 'tanks_changed' | 'quantity_changed' | 'record_changed' | 'restored' }[] | null;
   created_at: string;
   updated_at: string;
 }
@@ -4719,7 +4725,7 @@ export interface ApplicationRecordHistory {
   fields: Record<string, unknown>[];
   lots: Record<string, unknown>[];
   /** The pass's tanks (load ids) as filed. */
-  pass_tanks: string[] | null;
+  pass_tanks: FieldJobPassState | null;
   archived_by: string;
   archived_at: string;
   created_at: string;

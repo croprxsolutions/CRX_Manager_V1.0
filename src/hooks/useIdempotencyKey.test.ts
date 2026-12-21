@@ -272,9 +272,19 @@ describe('useIdempotencyKey persist (#4225)', () => {
     const spy = vi.spyOn(Storage.prototype, 'getItem').mockImplementation(() => { throw new Error('blocked'); });
     const set = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => { throw new Error('blocked'); });
     try {
-      const { result } = renderHook(() => useIdempotencyKey('duplicate_quote', 'user-1', '', true));
-      const key = result.current.getKeyFor('quote-1');
-      expect(result.current.getKeyFor('quote-1')).toBe(key);
+      const now = vi.spyOn(Date, 'now').mockReturnValue(1_000_000);
+      try {
+        const { result } = renderHook(() => useIdempotencyKey('duplicate_quote', 'user-1', '', true));
+        const key = result.current.getKeyFor('quote-1');
+        expect(result.current.getKeyFor('quote-1')).toBe(key);
+        expect(result.current.hasKeyFor('quote-1')).toBe(true);
+        // The 10-minute window still applies when storage cannot be read (#4244 Codex review).
+        now.mockReturnValue(1_000_000 + 11 * 60 * 1000);
+        expect(result.current.hasKeyFor('quote-1')).toBe(false);
+        expect(result.current.getKeyFor('quote-1')).not.toBe(key);
+      } finally {
+        now.mockRestore();
+      }
     } finally {
       spy.mockRestore();
       set.mockRestore();

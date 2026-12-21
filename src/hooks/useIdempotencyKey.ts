@@ -38,8 +38,8 @@ import { generateIdempotencyKey } from '../lib/idempotency';
  */
 // `persist` keeps an unresolved key in this tab's sessionStorage for PERSIST_WINDOW_MS, so a lost reply
 // can still be replayed after the page is left and reopened (#4225). After the window a click is a new
-// intent and gets a fresh key (Mason, 2026-12-20: 10 minutes). Off by default; blocked storage falls back
-// to the in-memory map.
+// intent and gets a fresh key (Mason, 2026-12-20: 10 minutes). Off by default; blocked storage keeps the key
+// in memory with the same window.
 const PERSIST_PREFIX = 'crx:idem:v1:';
 export const PERSIST_WINDOW_MS = 10 * 60 * 1000;
 function readStored(slot: string): { available: boolean; key: string | null } {
@@ -63,7 +63,7 @@ function removeStored(slot: string): void {
 
 export function useIdempotencyKey(operation: string, userId: string, intentScope = '', persist = false) {
   const keysRef = useRef(new Map<string, string>());
-  // When each persisted key was minted, so a key held only in memory (storage refused it) keeps its window.
+  // When each persisted key was minted, so a key held only in memory (storage refused or unreadable) keeps its window.
   const mintedRef = useRef(new Map<string, number>());
   const keyForSlot = useCallback((scope: string): string => {
     if (persist) {
@@ -73,19 +73,17 @@ export function useIdempotencyKey(operation: string, userId: string, intentScope
         keysRef.current.set(scope, stored.key);
         return stored.key;
       }
-      if (stored.available) {
-        // A key kept only in memory while storage refused it is still the unresolved one: store that, not a new key.
-        const held = keysRef.current.get(scope);
-        const heldAt = mintedRef.current.get(scope);
-        const reuse = held && heldAt !== undefined && Date.now() - heldAt < PERSIST_WINDOW_MS;
-        const key = reuse ? held : generateIdempotencyKey(operation, userId);
-        const mintedAt = reuse ? heldAt : Date.now();
-        keysRef.current.set(scope, key);
-        mintedRef.current.set(scope, mintedAt);
-        // A full or refused store must not mint a new key per retry: the in-memory key above is kept.
-        writeStored(scope, key, mintedAt);
-        return key;
-      }
+      // A key kept only in memory (storage refused or unreadable) is still the unresolved one until its window ends.
+      const held = keysRef.current.get(scope);
+      const heldAt = mintedRef.current.get(scope);
+      const reuse = held && heldAt !== undefined && Date.now() - heldAt < PERSIST_WINDOW_MS;
+      const key = reuse ? held : generateIdempotencyKey(operation, userId);
+      const mintedAt = reuse ? heldAt : Date.now();
+      keysRef.current.set(scope, key);
+      mintedRef.current.set(scope, mintedAt);
+      // A full or refused store must not mint a new key per retry: the in-memory key above is kept.
+      writeStored(scope, key, mintedAt);
+      return key;
     }
     let key = keysRef.current.get(scope);
     if (!key) {
@@ -137,11 +135,9 @@ export function useIdempotencyKey(operation: string, userId: string, intentScope
       if (persist) {
         const stored = readStored(slot);
         if (stored.key !== null) return true;
-        if (stored.available) {
-          // A key storage refused lives only in memory; it still counts until its 10 minutes end.
-          const heldAt = mintedRef.current.get(slot);
-          return keysRef.current.has(slot) && heldAt !== undefined && Date.now() - heldAt < PERSIST_WINDOW_MS;
-        }
+        // A key storage refused or could not read lives only in memory; it still counts until its 10 minutes end.
+        const heldAt = mintedRef.current.get(slot);
+        return keysRef.current.has(slot) && heldAt !== undefined && Date.now() - heldAt < PERSIST_WINDOW_MS;
       }
       return keysRef.current.has(slot);
     },

@@ -242,6 +242,7 @@ describe('useIdempotencyKey persist (#4225)', () => {
       const { result } = renderHook(() => useIdempotencyKey('duplicate_quote', 'user-1', '', true));
       const key = result.current.getKeyFor('quote-1');
       expect(result.current.getKeyFor('quote-1')).toBe(key);
+      expect(result.current.hasKeyFor('quote-1')).toBe(true);
     } finally {
       set.mockRestore();
     }

@@ -136,7 +136,12 @@ export function useIdempotencyKey(operation: string, userId: string, intentScope
       const slot = scopedKey(scopeValue);
       if (persist) {
         const stored = readStored(slot);
-        if (stored.available) return stored.key !== null;
+        if (stored.key !== null) return true;
+        if (stored.available) {
+          // A key storage refused lives only in memory; it still counts until its 10 minutes end.
+          const heldAt = mintedRef.current.get(slot);
+          return keysRef.current.has(slot) && heldAt !== undefined && Date.now() - heldAt < PERSIST_WINDOW_MS;
+        }
       }
       return keysRef.current.has(slot);
     },

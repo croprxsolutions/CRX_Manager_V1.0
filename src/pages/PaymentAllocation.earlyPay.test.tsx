@@ -4,7 +4,7 @@
  * hint, the discount in the totals bar and in the success card (read back from get_invoice_early_pay).
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 // One router package for the page and the test, as useUnsavedChanges' useBlocker comes from
 // 'react-router' (the same setup as QuoteBuilder.saveNavigation.test.tsx).
 import { createMemoryRouter, RouterProvider } from 'react-router';
@@ -225,6 +225,36 @@ describe('Record Payment: early-pay discount (M5)', () => {
     expect(screen.getByLabelText('Allocate to CS-2026-0029')).toHaveValue('');
     expect(screen.getByLabelText('Allocate to CS-2026-0037')).toHaveValue('1212.26');
     expect(screen.queryByText(/This check matches/)).not.toBeInTheDocument();
+  });
+
+  it.each(['stay', 'New Customer', 'Next Check'])('keeps a failed discount read on its saved receipt (%s)', async action => {
+    tables([inv('i-37', 'CS-2026-0037', 123700, 2474, '2099-12-11')]);
+    let fail!: (error: Error) => void;
+    const pending = new Promise((_, reject) => { fail = reject; });
+    let saved = false;
+    mockRpc.mockImplementation(async (name: string) => {
+      if (name === 'allocate_payment') {
+        saved = true;
+        return { data: { success: true, allocation_set_id: '601bc6b1-90c3-4526-919c-de9001b81059', total_allocated_cents: 121226, prepay_created_cents: 0, invoices_paid: 1 }, error: null };
+      }
+      if (name !== 'get_invoice_early_pay') return { data: null, error: null };
+      if (saved && mockRpc.mock.calls.filter(([n]) => n === name).length === 2) return pending;
+      return { data: [{ invoice_id: 'i-37', offer_cents: 2474, discount_date: '2099-12-11', taken_cents: 0, blocked: null }], error: null };
+    });
+    await pickCustomer();
+    await screen.findByText(/Early-pay discount/);
+    fireEvent.change(screen.getByLabelText('Check Amount'), { target: { value: '1212.26' } });
+    fireEvent.change(screen.getByLabelText('Check #'), { target: { value: '4473' } });
+    fireEvent.click(screen.getByRole('button', { name: /^Fill \$1,212\.26/ }));
+    fireEvent.click(screen.getByRole('button', { name: /Apply Payment/ }));
+    expect(await screen.findByText(/Checking early-pay discounts/)).toBeVisible();
+    if (action !== 'stay') fireEvent.click(screen.getByRole('button', { name: new RegExp(action) }));
+    await act(async () => fail(new Error('Disconnected')));
+    if (action === 'stay') {
+      expect(screen.getByText('Payment Applied Successfully')).toBeVisible();
+      expect(screen.getByText(/Payment saved\. Some early-pay discounts/)).toBeVisible();
+    } else expect(screen.queryByText(/Some early-pay discounts/)).toBeNull();
+    expect(mockRpc.mock.calls.filter(([n]) => n === 'allocate_payment')).toHaveLength(1);
   });
 
   it('names the discount taken in the success card, read back from the database', async () => {

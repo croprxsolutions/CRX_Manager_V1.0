@@ -268,6 +268,28 @@ describe('useIdempotencyKey persist (#4225)', () => {
     }
   });
 
+  it('keeps a restored key and its window when storage later becomes unreadable (#4244 Codex review)', () => {
+    window.sessionStorage.clear();
+    const now = vi.spyOn(Date, 'now').mockReturnValue(1_000_000);
+    let get: ReturnType<typeof vi.spyOn> | null = null;
+    try {
+      const first = renderHook(() => useIdempotencyKey('duplicate_quote', 'user-1', '', true));
+      const key = first.result.current.getKeyFor('quote-1');
+      first.unmount();
+      const reopened = renderHook(() => useIdempotencyKey('duplicate_quote', 'user-1', '', true));
+      expect(reopened.result.current.getKeyFor('quote-1')).toBe(key);
+      get = vi.spyOn(Storage.prototype, 'getItem').mockImplementation(() => { throw new Error('blocked'); });
+      now.mockReturnValue(1_000_000 + 5 * 60 * 1000);
+      expect(reopened.result.current.hasKeyFor('quote-1')).toBe(true);
+      expect(reopened.result.current.getKeyFor('quote-1')).toBe(key);
+      now.mockReturnValue(1_000_000 + 11 * 60 * 1000);
+      expect(reopened.result.current.getKeyFor('quote-1')).not.toBe(key);
+    } finally {
+      get?.mockRestore();
+      now.mockRestore();
+    }
+  });
+
   it('keeps working in memory when storage is blocked', () => {
     const spy = vi.spyOn(Storage.prototype, 'getItem').mockImplementation(() => { throw new Error('blocked'); });
     const set = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => { throw new Error('blocked'); });

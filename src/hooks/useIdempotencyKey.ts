@@ -42,16 +42,16 @@ import { generateIdempotencyKey } from '../lib/idempotency';
 // in memory with the same window.
 const PERSIST_PREFIX = 'crx:idem:v1:';
 export const PERSIST_WINDOW_MS = 10 * 60 * 1000;
-function readStored(slot: string): { available: boolean; key: string | null } {
+function readStored(slot: string): { available: boolean; key: string | null; mintedAt: number } {
   try {
     const raw = window.sessionStorage.getItem(PERSIST_PREFIX + slot);
-    if (!raw) return { available: true, key: null };
+    if (!raw) return { available: true, key: null, mintedAt: 0 };
     const [key, mintedAt] = raw.split('|');
-    if (key && Date.now() - Number(mintedAt) < PERSIST_WINDOW_MS) return { available: true, key };
+    if (key && Date.now() - Number(mintedAt) < PERSIST_WINDOW_MS) return { available: true, key, mintedAt: Number(mintedAt) };
     window.sessionStorage.removeItem(PERSIST_PREFIX + slot);
-    return { available: true, key: null };
+    return { available: true, key: null, mintedAt: 0 };
   } catch {
-    return { available: false, key: null };
+    return { available: false, key: null, mintedAt: 0 };
   }
 }
 function writeStored(slot: string, key: string, mintedAt: number): boolean {
@@ -71,6 +71,8 @@ export function useIdempotencyKey(operation: string, userId: string, intentScope
       const stored = readStored(scope);
       if (stored.key) {
         keysRef.current.set(scope, stored.key);
+        // Keep its mint time too, so a later unreadable store still keeps this key until its window ends.
+        mintedRef.current.set(scope, stored.mintedAt);
         return stored.key;
       }
       // A key kept only in memory (storage refused or unreadable) is still the unresolved one until its window ends.

@@ -113,6 +113,18 @@ function jobLevelFigures(record: SprayRecordRow): SprayedFigures {
   return { fieldAcres, plannedAcres: record.planned_acres == null ? null : Number(record.planned_acres), sprayedAcres };
 }
 
+function filedSource(customerSupplied: unknown): FiledProductSource {
+  return customerSupplied === true ? 'customer' : customerSupplied === false ? 'crx' : 'unrecorded';
+}
+
+/** Field 2.5 files one line per product; a line holding CRX stock and the grower's product carries each part. */
+function mixedSplit(crx: unknown, customer: unknown): { crx: number; customer: number } {
+  if (typeof crx !== 'number' || !Number.isFinite(crx) || typeof customer !== 'number' || !Number.isFinite(customer)) {
+    throw incompleteBatch();
+  }
+  return { crx, customer };
+}
+
 function filedSourceLine(value: unknown): FiledSourceLine {
   if (!value || typeof value !== 'object') throw incompleteBatch();
   const { product_id, product_name, quantity, unit, rate_unit, rate_per_acre, epa_registration, customer_supplied, source_vendor_name,
@@ -120,15 +132,12 @@ function filedSourceLine(value: unknown): FiledSourceLine {
   if (typeof product_id !== 'string' || typeof product_name !== 'string' || typeof unit !== 'string'
     || typeof rate_unit !== 'string' || typeof quantity !== 'number' || !Number.isFinite(quantity)
     || typeof rate_per_acre !== 'number' || !Number.isFinite(rate_per_acre)) throw incompleteBatch();
-  // Field 2.5 files one line per product; a line holding CRX stock and the grower's product carries each part.
-  if (mixed_sources === true && (typeof crx_quantity !== 'number' || !Number.isFinite(crx_quantity)
-    || typeof customer_quantity !== 'number' || !Number.isFinite(customer_quantity))) throw incompleteBatch();
+  const split = mixed_sources === true ? mixedSplit(crx_quantity, customer_quantity) : undefined;
   return {
     product: { product_id, product_name, unit, rate_unit, rate_per_acre, total_quantity: quantity,
       epa_registration: typeof epa_registration === 'string' ? epa_registration : null },
-    source: mixed_sources === true ? 'mixed'
-      : customer_supplied === true ? 'customer' : customer_supplied === false ? 'crx' : 'unrecorded',
-    ...(mixed_sources === true ? { split: { crx: crx_quantity as number, customer: customer_quantity as number } } : {}),
+    source: split ? 'mixed' : filedSource(customer_supplied),
+    ...(split ? { split } : {}),
     vendor: typeof source_vendor_name === 'string' ? source_vendor_name.trim() || null : null,
   };
 }

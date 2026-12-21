@@ -66,7 +66,7 @@ correction, so a record cannot go stale).
 | `field_job_billing_ready(job)` | office | `{ready, reasons[], billable[]}`; slice 3 calls the reasons helper under its own locks (see 2.3). |
 | `decide_field_job_product(job, product, choice, state, quantity, reason, key)` | office; admin once invoiced | Flagged CRX product only; `state` is what the screen showed. |
 | `confirm_field_job_zero_price(job, product, state, reason, key)` | office; admin once invoiced | Billable CRX product with no positive price only; bound to today's billable quantity. |
-| `save_field_job_label_note(job, product, note, key)` | office; admin once invoiced | Open job any time; closed job only inside a correction. |
+| `save_field_job_label_note(job, product, note, key)` | office; admin once invoiced | Open job any time; closed job only inside a correction. Refused (`FIELD_LABEL_NOTE_NOT_OVER`) unless a pass is over that product's maximum now; the note stores what it covers (each pass then over, its rate and the maximum). |
 | `start_field_job_correction(job, reason, key)` / `finish_field_job_correction(job, correction, key)` | office; admin once invoiced | Finish names the correction it closes. |
 
 "Invoiced" = `jobs.invoice_id IS NOT NULL OR jobs.status = 'invoiced'`. The screen sends only ids, the choice, the
@@ -115,7 +115,9 @@ explicit refusal unless `scheduled`/`in_progress`), `end_field_job_unsprayed` (e
   `FIELD_USAGE_UNKNOWN` when it is NULL) and take no quantity. `typed`: finite, ≥ 0, at most 4 decimals, reason
   required. Refused when the job is not closed, or the product is not flagged now or is Customer-supplied. Each row
   stores choice, quantity, unit, planned and actual at decision time, reason, who, when, its retry key and request
-  fingerprint. Latest row wins. Two offices deciding on the same state: the second is told it changed.
+  fingerprint. Latest row wins. Two offices deciding on the same state: the second is told it changed. On an invoiced
+  job a decision or zero-price confirmation needs an open correction (`FIELD_CORRECTION_REQUIRED`), so every bill
+  change after an invoice shows as "usage changed" (Sol r2).
 - `confirm_field_job_zero_price`: refused unless P is CRX, billable > 0 now and has no positive price. Stores the
   billable quantity it confirmed; a different billable quantity later needs a new confirmation. It names the line's
   `state` the office saw (a changed line is refused `FIELD_USAGE_CHANGED`), and only the latest confirmation for a
@@ -157,11 +159,13 @@ re-files on an invoiced job (Finish neither sets nor clears it; a retired record
     re-files: a pass with a record is compared with what close would write now; only a changed record is copied
     (record + fields + lots as JSON) into `application_record_history` and updated in place (same id and record
     number; the filed applicator name and license stay unless the applicator changed; a lot whose product left the
-    record is removed, it stays in history); lots are typed per record, not per tank, so a re-filed record keeps its lots
-    only while its pass sprayed the same tanks as when the correction opened (`pass_tanks_before`), else its lots go to
-    history and the record is listed in `lots_to_review` for the office to enter again; a new pass → new record; a record whose pass is removed or now 0 acres
+    record is removed, it stays in history); lots are typed per record (with a quantity), not per tank, so a re-filed
+    record keeps its lots only while its pass sprayed the same tanks as when the correction opened (`pass_tanks_before`)
+    and its products, amounts and acres are unchanged; otherwise its lots go to history and the record is listed in
+    `lots_to_review` (`tanks_changed` or `quantity_changed`) for the office to enter again (a change to notes, weather or
+    applicator keeps them); a new pass → new record; a record whose pass is removed or now 0 acres
     → history, then deleted (numbers retire as Undo Filing does); a pass a later correction restores gets back its last removed record's lots
-    when it sprayed the same tanks, else it is listed too. Records are locked before they are copied, in the lot
+    when it sprayed the same tanks with the same products, amounts and acres, else it is listed (`restored_changed`). Records are locked before they are copied, in the lot
     editor's order. Finish stores the record ids it filed and the lot list, so a late retry returns them. A sprayed pass whose tank now holds no product is
     refused (`FIELD_JOB_CLOSE_PRODUCTS_EMPTY`). First-spray prices: missing ones are captured; on a job that is not
     invoiced every price moves to the (possibly corrected) first spray day, as close does; on an invoiced job
@@ -186,6 +190,17 @@ re-files on an invoiced job (Finish neither sets nor clears it; a retired record
   difference on the job. The invoice is never touched; the admin credits or rebills by hand.
 - **Not in v1**: changing a recorded leftover on a closed job (it changes only the reference actual; the office can
   type the bill amount). Consequence: the actual split stays as first recorded.
+
+- **Label notes** (Sol r2 HIGH 2): a note covers each pass it listed up to the rate it listed, against the same
+  maximum. Close and Finish need every pass over a maximum covered, so a correction that raises a dose, or a new
+  exceedance on another pass, needs a new note. `get_field_job_usage` lists each exceedance and whether it is covered.
+- **Oversized carry** (Sol r2): a carry recorded larger than its source tank held makes that tank's carried products'
+  actual unknown, so the office types the bill amount; the 5% flag compares the actual at 10 places.
+- **Deferred, named** (Sol r2 MEDs): a lot editor opened before a Finish that moved its pass can still save an empty-
+  version lot (the live lot editor's version covers lot rows only; fix belongs to that editor); a tank fix inside a
+  correction commits stock before Finish re-files, and the spray log shows the old dose until Finish (the job shows the
+  open correction and billing is blocked; PR 2 shows it on the job); the live 2.2 carry helper does not cap an oversized
+  carry in the filed dose (pre-existing, own fix).
 
 ### 2.5 Legal record: one line per product
 
@@ -273,6 +288,10 @@ after PR 1 is on staging.
 30. A removed pass restored by a later correction gets its lots back and Lot Trace finds it again.
 12e. A Finish retried after its receipt expired and later corrections returns the records that Finish filed.
 28 (extended). A dotted `fl. oz/acre` label maximum is compared like `fl oz/acre`.
+7b. A label note covers the dose it documented; a correction raising that pass needs a new note.
+12f. On an invoiced job even an admin changes the bill only inside a correction.
+29b. Same tank, acres changed: the typed lot goes to history and the record is listed.
+31. One product with our gallons and the grower's pounds on a closed job's tank: the fix is refused.
 
 ## Cold challenge (Astra, gpt-6.3-astra high, 2026-12-21)
 

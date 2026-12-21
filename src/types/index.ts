@@ -4667,6 +4667,8 @@ export interface FieldJobLabelNote {
   job_id: string;
   product_id: string;
   note: string;
+  /** The exceedances this note documents: each pass then over the maximum, its rate and the maximum. */
+  covers: { record_id: string; rate: number; max_rate: number; max_rate_unit: string | null }[];
   created_by: string;
   created_at: string;
   idempotency_key: string;
@@ -4702,7 +4704,7 @@ export interface FieldJobCorrection {
   /** Set at Finish: the job's spray record ids then. */
   filed_record_ids: string[] | null;
   /** Set at Finish: records whose lots the office must enter again. */
-  lots_to_review: { application_record_id: string; pass_id: string; reason: 'tanks_changed' | 'restored_tanks_changed' }[] | null;
+  lots_to_review: { application_record_id: string; pass_id: string; reason: 'tanks_changed' | 'quantity_changed' | 'restored_changed' }[] | null;
   created_at: string;
   updated_at: string;
 }

@@ -16,6 +16,15 @@ BEGIN
   IF to_regclass('public.field_job_corrections') IS NULL OR to_regprocedure('public.get_field_job_usage(uuid)') IS NULL THEN
     RAISE EXCEPTION 'FIELD_25_REVERSE: 20270429190100 is not applied here';
   END IF;
+  -- Sol r2: replace only the 2.5 bodies this file reverses; a later migration that changed one of them must be
+  -- reversed or reconciled first, or this would silently erase its fix.
+  IF (SELECT md5(replace(p.prosrc, chr(13), '')) FROM pg_proc p WHERE p.oid='public._field_work_assert_access(uuid,uuid,boolean)'::regprocedure) IS DISTINCT FROM '106344f81b7a54f56db3c52f027f8381'
+     OR (SELECT md5(replace(p.prosrc, chr(13), '')) FROM pg_proc p WHERE p.oid='public.correct_field_load(uuid,uuid,text,jsonb,text)'::regprocedure) IS DISTINCT FROM 'dc1df57cfe3f37536143d302b9b64455'
+     OR (SELECT md5(replace(p.prosrc, chr(13), '')) FROM pg_proc p WHERE p.oid='public.close_field_job(uuid,text)'::regprocedure) IS DISTINCT FROM 'ba24b06a2bbbfbbea3fccb83f6cd6f24'
+     OR (SELECT md5(replace(p.prosrc, chr(13), '')) FROM pg_proc p WHERE p.oid='public.end_field_job_unsprayed(uuid,text,text)'::regprocedure) IS DISTINCT FROM '6f91d19e73f7bfbd7c46ea61da33f0f1'
+     OR (SELECT md5(replace(p.prosrc, chr(13), '')) FROM pg_proc p WHERE p.oid='public._field_work_pass_products(uuid)'::regprocedure) IS DISTINCT FROM 'c804d73394408b9f55ff891e2c8a47ab' THEN
+    RAISE EXCEPTION 'FIELD_25_REVERSE: a function this file restores is not the 2.5 body it reverses (changed by a later migration?)';
+  END IF;
   LOCK TABLE public.field_job_corrections IN SHARE MODE;
   IF EXISTS (SELECT 1 FROM public.field_job_corrections WHERE closed_at IS NULL) THEN
     RAISE EXCEPTION 'FIELD_25_REVERSE: a field job correction is open. Finish it before reversing.';

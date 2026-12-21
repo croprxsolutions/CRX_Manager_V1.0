@@ -351,7 +351,7 @@ export async function prove({ H, say, CASES, SQL, HASH, CANDIDATE, REVERSE, spaw
   confirm(L7b, { vehicle: V7, jobs: [J7.job], finished: 100, inputs: [{ product: P7, amount: 15, job: J7.job, line: J7.lines[0] }] });
   pass(J7.job, J7.fields[0], 20, [[L7a, 10], [L7b, 10]]);
   const close7 = rpc(ADMIN, `public.close_field_job('${J7.job}'::uuid,'close7-a')`);
-  const wrongNote = call(REP, `public.save_field_job_label_note('${J7.job}'::uuid,'${P7n}'::uuid,'not the over product','note7-wrong')`, 'note wrong');
+  const wrongNote = rpc(REP, `public.save_field_job_label_note('${J7.job}'::uuid,'${P7n}'::uuid,'not the over product','note7-wrong')`);
   const close7b = rpc(ADMIN, `public.close_field_job('${J7.job}'::uuid,'close7-b')`);
   const note7 = call(REP, `public.save_field_job_label_note('${J7.job}'::uuid,'${P7}'::uuid,'agronomist approved high-pressure section','note7')`, 'note');
   const note7again = call(REP, `public.save_field_job_label_note('${J7.job}'::uuid,'${P7}'::uuid,'agronomist approved high-pressure section','note7')`, 'note retry');
@@ -359,10 +359,10 @@ export async function prove({ H, say, CASES, SQL, HASH, CANDIDATE, REVERSE, spaw
   const flags7 = usage(J7.job).flags.filter((f) => f.code.startsWith('LABEL')).map((f) => `${f.code}:${f.product_id === P7 ? 'P7' : 'P7n'}`).sort().join(',');
   const notes7 = val(`SELECT count(*) FROM public.field_job_label_notes WHERE job_id='${J7.job}';`);
   caseResult(7, 'Label: average 1.0 gal/ac but one tank at 1.5 gal/ac over a 1 gal/ac maximum; a note for another product does not count',
-    'close refused LABEL_NOTE twice, closes after the P7 note (retry adds no row); flags LABEL_RATE_OVER P7, NOT_COMPARABLE P7n',
-    `${close7.split(':')[0].split('|').at(-1)} / ${close7b.split(':')[0].split('|').at(-1)} / note ${note7.label_note_id === note7again.label_note_id ? 'same id' : 'new id'}, ${notes7} notes; ${flags7}`,
-    refused(close7, 'FIELD_JOB_CLOSE_LABEL_NOTE') && refused(close7b, 'FIELD_JOB_CLOSE_LABEL_NOTE') && wrongNote.success
-      && note7.label_note_id === note7again.label_note_id && notes7 === '2'
+    'close refused LABEL_NOTE; a note for a product not over refused NOT_OVER; closes after the P7 note (retry adds no row); flags LABEL_RATE_OVER P7, NOT_COMPARABLE P7n',
+    `${close7.split(':')[0].split('|').at(-1)} / ${wrongNote.split(':')[0].split('|').at(-1)} / ${close7b.split(':')[0].split('|').at(-1)} / note ${note7.label_note_id === note7again.label_note_id ? 'same id' : 'new id'}, ${notes7} notes; ${flags7}`,
+    refused(close7, 'FIELD_JOB_CLOSE_LABEL_NOTE') && refused(close7b, 'FIELD_JOB_CLOSE_LABEL_NOTE') && refused(wrongNote, 'FIELD_LABEL_NOTE_NOT_OVER')
+      && note7.label_note_id === note7again.label_note_id && notes7 === '1'
       && flags7 === 'LABEL_RATE_NOT_COMPARABLE:P7n,LABEL_RATE_OVER:P7');
 
   // ---------------------------------------------------------------------------------------------------------------
@@ -412,11 +412,12 @@ export async function prove({ H, say, CASES, SQL, HASH, CANDIDATE, REVERSE, spaw
       && refused(startAgain, 'FIELD_CORRECTION_ALREADY_OPEN') && !crewSave.startsWith('ok|') && refused(closeIn, 'FIELD_WORK_JOB_CLOSED')
       && refused(endIn, 'FIELD_WORK_JOB_CLOSED') && refused(repTank, 'FIELD_LOAD_LINKED_CORRECTION_ADMIN'));
   caseResult(9, 'Correction (not invoiced): admin adds 2 gal to the tank, rep cuts acres 10 -> 8, decides, finishes',
-    'stock -2 exactly; actual 12; planned 8; DECISION_NEEDED + CORRECTION_OPEN while open; same record id and number, 8 ac, lot kept, original in history',
-    `stock ${inv9} -> ${inv9b}; actual ${actual9}; planned ${planned9}; ${readyIn}; record ${rec9} -> ${rec9b}; lots ${lots9}; history ${hist9}; edit ok ${edit9.success}`,
+    'stock -2 exactly; actual 12; planned 8; DECISION_NEEDED + CORRECTION_OPEN while open; same record id and number, 8 ac; its lot (typed for 10 ac) goes to history and the record is listed quantity_changed',
+    `stock ${inv9} -> ${inv9b}; actual ${actual9}; planned ${planned9}; ${readyIn}; record ${rec9} -> ${rec9b}; lots ${lots9}, review ${fin9.lots_to_review.map((x) => x.reason).join(',')}; history ${hist9}; edit ok ${edit9.success}`,
     Number(inv9) - Number(inv9b) === 2 && Number(actual9) === 12 && Number(planned9) === 8
       && readyIn === 'CORRECTION_OPEN,DECISION_NEEDED' && rec9.split('|').slice(0, 2).join('|') === rec9b.split('|').slice(0, 2).join('|')
-      && rec9b.endsWith('|8') && lots9 === '1' && hist9 === 'updated:1:10');
+      && rec9b.endsWith('|8') && lots9 === '0' && hist9 === 'updated:1:10'
+      && fin9.lots_to_review.length === 1 && fin9.lots_to_review[0].reason === 'quantity_changed');
   caseResult(15, 'Holds, status and completion time unchanged across the whole correction; usage change recorded',
     `${job9} / ${holds9}; usage_changed true, billable 10 -> 8`,
     `${jobState(J9.job)} / ${holds(J9.job)}; usage_changed ${fin9.usage_changed}, ${fin9.billable_before[0]?.billable} -> ${fin9.billable_after[0]?.billable}`,
@@ -437,6 +438,18 @@ export async function prove({ H, say, CASES, SQL, HASH, CANDIDATE, REVERSE, spaw
     `start ${start9r.correction_id === start9.correction_id}, finish ${fin9r.correction_id === start9.correction_id}, corrections ${corr9}, history ${hist9n}, other ${finOther.split(':')[0].split('|').at(-1)}`,
     start9r.correction_id === start9.correction_id && fin9r.correction_id === start9.correction_id && corr9 === '1' && hist9n === '1'
       && refused(finOther, 'FIELD_CORRECTION_NOT_OPEN'));
+
+  const c7 = call(ADMIN, startExpr(J7.job, 'tank B held more'), 'start 7b');
+  call(ADMIN, correctExpr(L7b, [{ product: P7, amount: 25, job: J7.job, line: J7.lines[0] }]), 'tank B to 25');
+  const fin7a = rpc(ADMIN, finishExpr(J7.job, c7.correction_id), { commit: false });
+  const over7a = usage(J7.job).label_over.map((x) => `${Number(x.rate)}:${x.covered}`).join(',');
+  call(REP, `public.save_field_job_label_note('${J7.job}'::uuid,'${P7}'::uuid,'tank B was mixed at 2.5 gal/ac; agronomist reviewed','note7b')`, 'note 7b');
+  const over7b = usage(J7.job).label_over.map((x) => `${Number(x.rate)}:${x.covered}`).join(',');
+  const fin7b = rpc(ADMIN, finishExpr(J7.job, c7.correction_id));
+  caseResult('7b', 'A label note covers the dose it documented: a correction raising that pass to 2.5 gal/ac needs a new note',
+    'Finish refused LABEL_NOTE; 2.5:false then 2.5:true; Finish ok',
+    `${fin7a.split(':')[0].split('|').at(-1)}; ${over7a} -> ${over7b}; finish ${fin7b.slice(0, 2)}`,
+    refused(fin7a, 'FIELD_JOB_CLOSE_LABEL_NOTE') && over7a === '2.5:false' && over7b === '2.5:true' && fin7b.startsWith('ok|'));
 
   // ---------------------------------------------------------------------------------------------------------------
   // 10. Invoiced job: admin only; prices kept; the difference is shown, the invoice untouched.
@@ -465,6 +478,10 @@ export async function prove({ H, say, CASES, SQL, HASH, CANDIDATE, REVERSE, spaw
     [repStart10, repDecide10, repEdit10, repFinish10].every((x) => refused(x, 'FIELD_JOB_INVOICED_ADMIN_ONLY')) && adminEdit10.startsWith('ok|')
       && Number(fin10.billable_before[0].billable) === 10 && Number(fin10.billable_after[0].billable) === 9.6 && fin10.usage_changed
       && u10.corrections[0].usage_changed && snap10 === snap10b && u10.status === 'invoiced' && codes(u10.ready_reasons) === 'ALREADY_INVOICED');
+
+  const outside10 = rpc(ADMIN, decideExpr(J10.job, P10, 'typed', line(usage(J10.job), P10).state, 12, 'recount'), { commit: false });
+  caseResult('12f', 'Invoiced job: even an admin changes what it bills only inside a correction', 'FIELD_CORRECTION_REQUIRED',
+    outside10.split(':')[0].split('|').at(-1), refused(outside10, 'FIELD_CORRECTION_REQUIRED'));
 
   // ---------------------------------------------------------------------------------------------------------------
   // 11. Roles on every new RPC.
@@ -632,7 +649,7 @@ export async function prove({ H, say, CASES, SQL, HASH, CANDIDATE, REVERSE, spaw
   const c20 = call(REP, startExpr(J20.job), 'start 20');
   call(REP, `public.review_field_work_pass('${p20b}'::uuid,'removed','duplicate ticket',(SELECT entry_version FROM public.job_applied_records WHERE id='${p20b}'),'rv20')`, 'remove pass');
   call(ADMIN, correctExpr(L20, [{ product: P20, amount: 10, job: J20.job, line: J20.lines[0] }, { product: P20y, amount: 0, job: J20.job, line: J20.lines[1] }]), 'drop Y');
-  call(REP, finishExpr(J20.job, c20.correction_id, 'finish20-key'), 'finish 20');
+  const fin20 = call(REP, finishExpr(J20.job, c20.correction_id, 'finish20-key'), 'finish 20');
   const gone20 = val(`SELECT count(*) FROM public.application_records WHERE id='${rec20b}';`);
   const orphan20 = val(`SELECT (SELECT count(*) FROM public.application_record_fields WHERE application_record_id='${rec20b}')
     + (SELECT count(*) FROM public.application_record_lots WHERE application_record_id='${rec20b}');`);
@@ -643,9 +660,9 @@ export async function prove({ H, say, CASES, SQL, HASH, CANDIDATE, REVERSE, spaw
   caseResult(20, 'Correction removes a duplicate pass: its record, field row and lot are deleted; the original stays in history',
     'record gone, no orphans, history deleted:1:1', `gone ${gone20 === '0'}, orphans ${orphan20}, history ${hist20}`,
     gone20 === '0' && orphan20 === '0' && hist20.split(',').includes('deleted:1:1'));
-  caseResult(24, 'A product corrected off the tank leaves the record and its lot; the other lot stays',
-    'lots LOT-20X only; history updated:1:2', `lots ${lots20}; history ${hist20}`,
-    lots20 === 'LOT-20X' && hist20.split(',').includes('updated:1:2'));
+  caseResult(24, 'A product corrected off the tank changes the record\'s amounts: both its lots go to history and the record is listed for lot review',
+    'lots none; history updated:1:2; review quantity_changed', `lots ${lots20 || 'none'}; history ${hist20}; review ${fin20.lots_to_review.map((x) => x.reason).join(',')}`,
+    !lots20 && hist20.split(',').includes('updated:1:2') && fin20.lots_to_review.length === 1 && fin20.lots_to_review[0].reason === 'quantity_changed');
 
   // 12c. A Finish key that closed one correction never closes another, even after its receipt expires (Luna r1 #4).
   const c20b = call(REP, startExpr(J20.job, 'second look'), 'start 20b');
@@ -740,12 +757,37 @@ export async function prove({ H, say, CASES, SQL, HASH, CANDIDATE, REVERSE, spaw
   caseResult(30, 'A removed pass restored by a later correction gets its lots back (same tanks) and Lot Trace finds it again',
     'record gone, then LOT-29C back; nothing to review; trace finds it', `gone ${gone30 === '0'}; back ${back30}; review ${fin30b.lots_to_review.length}; trace ${trace30.length}`,
     gone30 === '0' && back30 === 'LOT-29C' && fin30b.lots_to_review.length === 0 && trace30.length === 1);
+  const c29b = call(ADMIN, startExpr(J29.job, 'pass C was 4 acres'), 'start 29b');
+  const edit29b = editPassRaw(ADMIN, J29.job, p29c, J29.fields[1], 4, [[L29b, 4]], { day: '2026-11-21', hour: '10' });
+  const fin29b = call(ADMIN, finishExpr(J29.job, c29b.correction_id), 'finish 29b');
+  const lots29b = val(`SELECT COALESCE(string_agg(lot.lot_number, ','), 'none') FROM public.application_record_lots lot
+    JOIN public.application_records ar ON ar.id=lot.application_record_id WHERE ar.job_applied_record_id='${p29c}';`);
+  caseResult('29b', 'Same tank, acres 5 -> 4: the typed lot quantity no longer matches, so the lot goes to history and the record is listed',
+    'edit ok; lots none; review quantity_changed', `edit ${edit29b.slice(0, 2)}; lots ${lots29b}; review ${fin29b.lots_to_review.map((x) => x.reason).join(',')}`,
+    edit29b.startsWith('ok|') && lots29b === 'none' && fin29b.lots_to_review.length === 1 && fin29b.lots_to_review[0].reason === 'quantity_changed');
   psql(`DELETE FROM public.idempotency_keys WHERE idempotency_key='f29-key';`);
   const late29 = call(ADMIN, finishExpr(J29.job, c29.correction_id, 'f29-key'), 'late finish 29');
   caseResult('12e', 'A Finish retried after its receipt expired and two later corrections returns the records that Finish filed',
     'same application_record_ids and lots_to_review', `same ids ${JSON.stringify(late29.application_record_ids) === JSON.stringify(fin29.application_record_ids)}; same review ${JSON.stringify(late29.lots_to_review) === JSON.stringify(fin29.lots_to_review)}`,
     JSON.stringify(late29.application_record_ids) === JSON.stringify(fin29.application_record_ids)
       && JSON.stringify(late29.lots_to_review) === JSON.stringify(fin29.lots_to_review));
+
+  // 31. One product, ours in gallons and the grower's in pounds, on a closed job's tank: refused (Sol r2).
+  const P31 = mkProduct();
+  const V31 = mkVehicle();
+  const J31 = mkJob({ fields: [10], recipe: [{ product: P31, rate: 1 }, { product: P31, rate: 0.1, cs: true }], vehicle: V31 });
+  const L31 = nid();
+  confirm(L31, { vehicle: V31, jobs: [J31.job], finished: 100, inputs: [
+    { product: P31, amount: 10, job: J31.job, line: J31.lines[0] }, { product: P31, amount: 1, job: J31.job, line: J31.lines[1] }] });
+  pass(J31.job, J31.fields[0], 10, [[L31, 10]]);
+  close(J31.job);
+  const c31 = call(ADMIN, startExpr(J31.job, 'grower product unit'), 'start 31');
+  const mixed31 = rpc(ADMIN, correctExpr(L31, [{ product: P31, amount: 10, job: J31.job, line: J31.lines[0] },
+    { product: P31, amount: 1, unit: 'lb', job: J31.job, line: J31.lines[1] }]), { commit: false });
+  caseResult(31, 'Closed job tank: one product with our gallons and the grower\'s pounds cannot be combined into one line, so the fix is refused',
+    'FIELD_LOAD_CORRECTION_UNIT (sources)', mixed31.split('|').at(-1).slice(0, 90),
+    refused(mixed31, 'FIELD_LOAD_CORRECTION_UNIT') && mixed31.includes('convert to one another'));
+  call(ADMIN, finishExpr(J31.job, c31.correction_id), 'finish 31');
 
   // ---------------------------------------------------------------------------------------------------------------
   // 21. A correction that removes every sprayed acre ends the job unsprayed (status unchanged, nothing to bill).
@@ -853,7 +895,7 @@ export async function prove({ H, say, CASES, SQL, HASH, CANDIDATE, REVERSE, spaw
   const close18 = rpc(ADMIN, `public.close_field_job('${J18.job}'::uuid,'close18-after-reverse')`);
   caseResult(18, 'Reverse: refused while a correction is open; then restores the 2.2 bodies (md5 checked inside), drops the new functions, keeps the rows; 2.2 close works',
     'first refused, functions kept; second ok, 0 functions left, corrections kept, close ok',
-    `first ${rev1.status} ${(rev1.stderr.match(/FIELD_25_REVERSE[^\n]*/) ?? [''])[0].slice(0, 60)}, kept ${stillThere}; second ${rev2.status}, left ${gone}, corrections ${tablesKept}, close ${close18.slice(0, 2)}`,
+    `first ${rev1.status} ${(rev1.stderr.match(/FIELD_25_REVERSE[^\n]*/) ?? [''])[0].slice(0, 60)}, kept ${stillThere}; second ${rev2.status}${rev2.status ? ` ${(rev2.stderr.match(/(ERROR|FIELD_25)[^\n]*/) ?? [''])[0].slice(0, 120)}` : ''}, left ${gone}, corrections ${tablesKept}, close ${close18.slice(0, 2)}`,
     rev1.status !== 0 && rev1.stderr.includes('correction is open') && stillThere === 't' && rev2.status === 0 && gone === '0'
       && Number(tablesKept) > 0 && close18.startsWith('ok|'));
 

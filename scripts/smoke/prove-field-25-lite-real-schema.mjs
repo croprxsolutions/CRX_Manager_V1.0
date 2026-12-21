@@ -16,7 +16,7 @@
  */
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { spawn } from 'node:child_process';
 import path from 'node:path';
 
@@ -31,6 +31,15 @@ const KEEP = Boolean(process.env.FIELD25_CONTAINER);
 const PROOF_DIR = process.env.FIELD25_PROOF_DIR || 'C:\\CRX_wt\\field-db-proof\\2.5-lite';
 const SQL = readFileSync(path.join(ROOT, 'supabase', 'migrations', CANDIDATE), 'utf8').replaceAll('\r\n', '\n');
 const HASH = createHash('sha256').update(SQL, 'utf8').digest('hex');
+// Sol r2 LOW: a reused template is trusted only for the exact earlier migrations it was built from.
+const MIGRATIONS_DIR = path.join(ROOT, 'supabase', 'migrations');
+const BASE_HASH = (() => {
+  const h = createHash('sha256');
+  for (const name of readdirSync(MIGRATIONS_DIR).filter((x) => x.endsWith('.sql') && x < CANDIDATE).sort()) {
+    h.update(name).update('\0').update(readFileSync(path.join(MIGRATIONS_DIR, name), 'utf8').replaceAll('\r\n', '\n')).update('\0');
+  }
+  return h.digest('hex');
+})();
 const OUT = [];
 const CASES = [];
 
@@ -43,7 +52,8 @@ function containerExists() {
 }
 function hasTemplate() {
   return docker(['exec', '-i', NAME, 'psql', '-U', 'supabase_admin', '-d', 'template1', '-X', '-A', '-t'],
-    { input: "SELECT count(*) FROM pg_database WHERE datname='f25_base';", allowFailure: true }).stdout.trim() === '1';
+    { input: "SELECT COALESCE(shobj_description(oid, 'pg_database'), '') FROM pg_database WHERE datname='f25_base';", allowFailure: true })
+    .stdout.trim() === BASE_HASH;
 }
 
 function prepareDatabase() {
@@ -54,12 +64,18 @@ function prepareDatabase() {
     say(`DATABASE_RESET_FROM_TEMPLATE container=${NAME}`);
     return;
   }
+  if (KEEP && containerExists()) {
+    // The kept container's template was built from other earlier migrations (or has no stamp): rebuild it.
+    docker(['rm', '-f', NAME], { allowFailure: true });
+    say(`TEMPLATE_STALE_REBUILD container=${NAME}`);
+  }
   buildContainer({ stopBefore: CANDIDATE });
   seedUsers();
   if (KEEP) {
     // Background workers (cron, net) hold sessions on postgres; end them right before copying.
     adminSql(`SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname='postgres' AND pid<>pg_backend_pid();
-      CREATE DATABASE f25_base TEMPLATE postgres;`);
+      CREATE DATABASE f25_base TEMPLATE postgres;
+      COMMENT ON DATABASE f25_base IS '${BASE_HASH}';`);
     say(`TEMPLATE_CREATED container=${NAME}`);
   }
 }

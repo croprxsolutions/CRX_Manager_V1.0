@@ -1327,6 +1327,15 @@ export function solTargetRef(branch, stagingResolves) {
   return /^(hotfix|release)\//.test(name) ? GUARDED_BASE : STAGING_BASE;
 }
 
+// Warn only (Mason, 2026-12-20): a detached feature checkout falls back to origin/main above, so a
+// staging PR's merge gate treats the proof as missing (#2842, #4111 each lost a full run). Release
+// worktrees are detached on purpose and stay quiet.
+export function detachedSolWarning(branch, stagingResolves, release) {
+  const name = String(branch || "").trim();
+  if (release || !stagingResolves || (name && name !== "HEAD")) return "";
+  return "WARNING: this checkout is not on a named branch, so Sol will review against origin/main. A PR into staging will not accept this proof. Stop and run: git checkout -B <pr-branch> --track origin/<pr-branch>";
+}
+
 function currentSolTarget(root) {
   const branch = runGit(["branch", "--show-current"], { cwd: root });
   const staging = runGit(["rev-parse", "--verify", "--quiet", `${STAGING_BASE}^{commit}`], { cwd: root });
@@ -4002,7 +4011,11 @@ export function run(argv = process.argv.slice(2)) {
   }
 
   const target = currentSolTarget(root);
-  const prompt = buildCodexReviewPrompt({ base: target, release: isReleaseReview(root) });
+  const releaseReview = isReleaseReview(root);
+  const detachedWarning = detachedSolWarning(runGit(["branch", "--show-current"], { cwd: root }),
+    /^[0-9a-f]{40}$/i.test(runGit(["rev-parse", "--verify", "--quiet", `${STAGING_BASE}^{commit}`], { cwd: root })), releaseReview);
+  if (detachedWarning) process.stderr.write(`${detachedWarning}\n`);
+  const prompt = buildCodexReviewPrompt({ base: target, release: releaseReview });
 
   if (options.dryRun) {
     const args = buildCodexExecArgs({ root: "<sanitized-review-workspace>", prompt });

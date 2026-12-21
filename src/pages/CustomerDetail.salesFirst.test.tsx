@@ -34,7 +34,8 @@ vi.mock('../lib/db', async () => {
     sanitizeError: actual.sanitizeError,
   };
 });
-vi.mock('../contexts/AuthContext', () => ({ useAuth: () => ({ profile: { id: 'rep-1', role: 'sales_rep', full_name: 'Rep' } }) }));
+const authProfile = vi.hoisted(() => ({ id: 'rep-1', role: 'sales_rep', full_name: 'Rep', denied_pages: [] as string[] }));
+vi.mock('../contexts/AuthContext', () => ({ useAuth: () => ({ profile: authProfile }) }));
 vi.mock('../components/ui/Toast', () => ({ useToast: () => ({ toast: vi.fn() }) }));
 // Same as the real runner when no price is below cost; records the options so a test can ask "still here?".
 vi.mock('../contexts/BelowCostApprovalContext', () => ({
@@ -210,6 +211,19 @@ describe('CustomerDetail puts sales first', () => {
     expect(isCurrent?.()).toBe(true);
     fireEvent.click(screen.getByRole('button', { name: 'Schedule delivery' }));
     expect(isCurrent?.()).toBe(false);
+  });
+
+  it('hides Repeat last quote and New quote from a rep with Quotes turned off (#4242)', async () => {
+    authProfile.denied_pages = ['quotes'];
+    try {
+      renderAt('/customers/customer-1');
+      await screen.findByDisplayValue('Sales Farm');
+      expect(screen.queryByRole('button', { name: 'Repeat last quote' })).not.toBeInTheDocument();
+      expect(screen.queryByRole('button', { name: 'New quote' })).not.toBeInTheDocument();
+      expect(mockUntypedRpc).not.toHaveBeenCalledWith('duplicate_quote', expect.anything());
+    } finally {
+      authProfile.denied_pages = [];
+    }
   });
 
   it('hides Repeat last quote when the customer has no quotes', async () => {

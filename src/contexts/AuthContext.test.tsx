@@ -72,6 +72,8 @@ vi.mock('../lib/db', () => ({
 import type { MarkerPlacement } from '../lib/fieldMarkerData';
 import { readPendingMarker, reservePendingMarker, syncPendingMarkerSession } from '../lib/fieldMarkerPending';
 import { AuthProvider, useAuth } from './AuthContext';
+const { mockCapture } = vi.hoisted(() => ({ mockCapture: vi.fn() }));
+vi.mock('../lib/sentry', () => ({ Sentry: { captureException: mockCapture } }));
 import ProtectedRoute from '../components/auth/ProtectedRoute';
 
 // ── Helpers ──────────────────────────────────────────────────────────────
@@ -867,6 +869,40 @@ describe('AuthContext', () => {
 
       consoleSpy.mockRestore();
       vi.useRealTimers();
+    });
+
+    it('reports a failed sign-in read or Try again once, and a failed focus-time re-check not at all', async () => {
+      const capture = mockCapture;
+      const session = makeSession();
+      mockGetSession.mockResolvedValue({ data: { session }, error: null });
+      const failing = vi.fn().mockResolvedValue({ data: null, error: { message: 'signal timed out' } });
+      mockFrom.mockReturnValue({ select: () => ({ eq: () => ({ abortSignal: () => ({ maybeSingle: failing }) }) }) });
+      vi.useFakeTimers();
+      const { result } = renderHook(() => useAuth(), { wrapper });
+      await act(async () => { await vi.advanceTimersByTimeAsync(4000); });
+      vi.useRealTimers();
+      expect(failing).toHaveBeenCalledTimes(3);
+      expect(capture).toHaveBeenCalledTimes(1);
+
+      capture.mockClear();
+      mockProfileQuery({ data: makeProfile(), error: null });
+      await act(async () => { await result.current.reloadProfile(); });
+      expect(result.current.profile).not.toBeNull();
+      mockFrom.mockReturnValue({ select: () => ({ eq: () => ({ abortSignal: () => ({ maybeSingle: failing }) }) }) });
+      failing.mockClear();
+      // Same user, tab regains focus: Supabase re-emits SIGNED_IN and the profile is re-checked once.
+      await act(async () => { triggerAuthChange('SIGNED_IN', session); });
+      await waitFor(() => expect(failing).toHaveBeenCalledTimes(1));
+      await act(async () => {});
+      expect(capture).not.toHaveBeenCalled();
+      expect(result.current.profile).not.toBeNull();
+
+      // The user's own Try again still reports a failure, once.
+      vi.useFakeTimers();
+      await act(async () => { const done = result.current.reloadProfile(); await vi.advanceTimersByTimeAsync(4000); await done; });
+      vi.useRealTimers();
+      expect(capture).toHaveBeenCalledTimes(1);
+      capture.mockClear();
     });
   });
 

@@ -5,10 +5,11 @@ import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom';
 // The customer page puts selling first: Quotes and Orders open above the edit form, and the
 // header carries full-label sales actions with "Repeat last quote" beside "New quote".
 
-const { mockFrom, mockRpc, mockUntypedRpc } = vi.hoisted(() => ({
+const { mockFrom, mockRpc, mockUntypedRpc, approvalOptions } = vi.hoisted(() => ({
   mockFrom: vi.fn(),
   mockRpc: vi.fn(),
   mockUntypedRpc: vi.fn(),
+  approvalOptions: [] as Array<{ isCurrent?: () => boolean } | undefined>,
 }));
 
 function query(data: unknown): Record<string, unknown> {
@@ -35,6 +36,15 @@ vi.mock('../lib/db', async () => {
 });
 vi.mock('../contexts/AuthContext', () => ({ useAuth: () => ({ profile: { id: 'rep-1', role: 'sales_rep', full_name: 'Rep' } }) }));
 vi.mock('../components/ui/Toast', () => ({ useToast: () => ({ toast: vi.fn() }) }));
+// Same as the real runner when no price is below cost; records the options so a test can ask "still here?".
+vi.mock('../contexts/BelowCostApprovalContext', () => ({
+  useBelowCostApproval: () => ({
+    runWithBelowCostApproval: (attempt: (reason: string | null, detail: null) => unknown, options?: { isCurrent?: () => boolean }) => {
+      approvalOptions.push(options);
+      return attempt(null, null);
+    },
+  }),
+}));
 vi.mock('../hooks/useUnsavedChanges', () => ({ useUnsavedChanges: () => ({ state: 'unblocked', reset: vi.fn(), proceed: vi.fn() }) }));
 vi.mock('../lib/activityLogger', () => ({ logActivity: vi.fn(async () => true) }));
 vi.mock('../lib/sentry', () => ({ Sentry: { captureException: vi.fn() } }));
@@ -187,6 +197,19 @@ describe('CustomerDetail puts sales first', () => {
     } finally {
       window.history.replaceState({}, '', before);
     }
+  });
+
+  it('tells the below-cost prompt the rep has left, so a late refusal never prompts on the next screen (#4211)', async () => {
+    approvalOptions.length = 0;
+    mockUntypedRpc.mockImplementation(() => new Promise(() => {}));
+    renderAt('/customers/customer-1');
+    await screen.findByDisplayValue('Sales Farm');
+    fireEvent.click(await screen.findByRole('button', { name: 'Repeat last quote' }));
+    await waitFor(() => expect(approvalOptions).toHaveLength(1));
+    const isCurrent = approvalOptions[0]?.isCurrent;
+    expect(isCurrent?.()).toBe(true);
+    fireEvent.click(screen.getByRole('button', { name: 'Schedule delivery' }));
+    expect(isCurrent?.()).toBe(false);
   });
 
   it('hides Repeat last quote when the customer has no quotes', async () => {

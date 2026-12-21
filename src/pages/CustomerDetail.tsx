@@ -1052,6 +1052,7 @@ export default function CustomerDetail() {
     // The address changes at once, even while a lazy page still shows this one, so check it too.
     const visitAtClick = visitRef.current;
     const addressAtClick = window.location.href;
+    const stillHere = () => visitRef.current === visitAtClick && window.location.href === addressAtClick;
     const farmAtClick = customer.farm_name;
     try {
       // Keyed per source quote: the server binds the key to the quote it copies (KI-10 batch 4c).
@@ -1060,11 +1061,11 @@ export default function CustomerDetail() {
         p_source_quote_id: lastQuote.id,
         p_performed_by: profile?.id as string,
         p_idempotency_key: idemKey,
-      }, reason)));
+      }, reason)), { isCurrent: stillHere }); // a late below-cost refusal never prompts on the next screen (#4211)
       if (error) { toast('error', 'Failed to duplicate quote'); return; }
       const result = assertRpcResult<{ quote_id: string }>(data, 'duplicate_quote');
       duplicateQuoteIdem.resetKeyFor(lastQuote.id);
-      if (visitRef.current !== visitAtClick || window.location.href !== addressAtClick) {
+      if (!stillHere()) {
         toast('info', `The repeated quote for ${farmAtClick || 'the previous customer'} was saved as a draft. Open it from Quotes.`);
         return;
       }

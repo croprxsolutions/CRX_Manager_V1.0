@@ -186,6 +186,25 @@ describe('PaymentAllocation duplicate and retry warnings', () => {
     });
   });
 
+  it('keeps protection through a refusal and updates the warning when a retry uses Record Anyway', async () => {
+    tables();
+    mockRpc.mockRejectedValueOnce(new Error('Failed to fetch'))
+      .mockResolvedValueOnce(duplicateRefusal())
+      .mockRejectedValueOnce(new Error('Failed to fetch'));
+    await fillPayment('#1234');
+    fireEvent.click(await screen.findByRole('button', { name: /^Continue/ }));
+    await waitFor(() => expect(mockToast).toHaveBeenCalledWith('error', 'Failed to fetch'));
+    const pending = () => JSON.parse(localStorage.getItem('crx:pending-payment:user-1')!);
+    const first = pending();
+    fireEvent.click(screen.getByRole('button', { name: /Apply Payment/ }));
+    fireEvent.click(await screen.findByRole('button', { name: /^Continue/ }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Record Anyway' }));
+    expect(pending()).toEqual(first);
+    fireEvent.click(await screen.findByRole('button', { name: 'Confirm Record Anyway' }));
+    await waitFor(() => expect(rpcCalls()).toHaveLength(3));
+    expect(pending()).toEqual({ ...first, override: true, paymentDate: rpcCalls()[2][1].p_payment_date });
+  });
+
   it('the database refuses a matching check; Record Anyway resends the same key with the token and the first attempt day (P20)', async () => {
     tables();
     refuseUntilToken();
@@ -823,6 +842,8 @@ describe('Record Payments: payment date and check number', () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
+    mockAuth.id = 'user-1';
+    mockAuth.role = 'admin';
     // 9:30 PM on Nov 24 in Chicago is already Nov 25 in UTC: the payment is still dated the 24th.
     vi.useFakeTimers({ toFake: ['Date'] });
     vi.setSystemTime(new Date('2026-11-25T03:30:00Z'));
@@ -1096,6 +1117,7 @@ describe('Record Payments: payment date and check number', () => {
     mockAuth.role = 'sales_rep';
     mockFrom.mockImplementation(() => buildChain({ data: null, error: { message: 'Denied' } }));
     renderPayments();
+    expect(screen.getByText(/Even one matching receipt/)).toBeVisible();
     expect(await screen.findByText(/Farm unavailable/)).toHaveTextContent('$500.00');
     expect(screen.queryByRole('link', { name: 'Payment History' })).not.toBeInTheDocument();
     expect(screen.queryByRole('combobox', { name: 'Customer' })).not.toBeInTheDocument();
@@ -1113,11 +1135,36 @@ describe('Record Payments: payment date and check number', () => {
     await waitFor(() => expect(mockToast).toHaveBeenCalledWith('error', expect.any(String)));
     vi.setSystemTime(new Date('2026-11-26T03:30:00Z'));
     apply();
-    expect(await screen.findByText(/pending payment changed/)).toBeVisible();
+    expect(await screen.findByText(/Finish checking the earlier payment/)).toBeVisible();
     expect(rpcCalls()).toHaveLength(1);
     view.unmount();
     renderPayments();
     expect(screen.getByText('Check the previous payment')).toBeVisible();
+  });
+
+  it('keeps a pending send protected across navigation until the reply arrives', async () => {
+    let finish!: (value: typeof saved) => void;
+    mockRpc.mockReturnValueOnce(new Promise<typeof saved>(resolve => { finish = resolve; }));
+    const view = await fillPayment('');
+    apply();
+    await waitFor(() => expect(rpcCalls()).toHaveLength(1));
+    view.unmount();
+    renderPayments();
+    fireEvent.click(screen.getByRole('button', { name: /I checked the outcome/ }));
+    expect(await screen.findByText(/Another Payments tab/)).toBeVisible();
+    await act(async () => finish(saved));
+    expect(localStorage.getItem('crx:pending-payment:user-1')).toBeNull();
+  });
+
+  it('cannot send a different amount under an unresolved warning', async () => {
+    mockRpc.mockRejectedValueOnce(new Error('Failed to fetch'));
+    await fillPayment('');
+    apply();
+    await waitFor(() => expect(mockToast).toHaveBeenCalledWith('error', 'Failed to fetch'));
+    fireEvent.change(screen.getByLabelText('Check Amount'), { target: { value: '501' } });
+    apply();
+    expect(await screen.findByText(/Finish checking the earlier payment/)).toBeVisible();
+    expect(rpcCalls()).toHaveLength(1);
   });
 
   it('does not submit from a browser without cross-tab coordination', async () => {

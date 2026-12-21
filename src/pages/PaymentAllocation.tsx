@@ -748,6 +748,7 @@ function PaymentAllocation({ onChecked }: { onChecked: () => void }) {
       paymentDate: override?.paymentDate ?? payment.paymentDate,
       override: !!override,
     }, () => submitAttemptRef.current === attempt);
+    if (started === 'busy') return;
     if (!started) {
       setDuplicateToConfirm(null);
       setSubmitting(false);

@@ -41,7 +41,7 @@ export default function PaymentRecoveryNotice({ payment, canSeeHistory, message,
       {canSeeHistory && farm ? (
         <p>Check <Link to="/payment-history" target="_blank" rel="noopener noreferrer" className="font-semibold underline">Payment History</Link> or ask the office to confirm the outcome.</p>
       ) : <p>Ask the office to confirm the outcome.</p>}
-      <p>A missing entry may still be processing. If several receipts match or you are unsure, wait for the office to verify before continuing.</p>
+      <p>Even one matching receipt could be an earlier payment. A missing entry may still be processing. If unsure, wait for the office to verify.</p>
       {message && <p role="alert">{message}</p>}
       <Button loading={checking} onClick={async () => {
         setChecking(true);

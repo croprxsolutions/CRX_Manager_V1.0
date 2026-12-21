@@ -8,7 +8,7 @@ interface PaymentHint {
 }
 
 export type PendingPayment = PaymentHint & { id: string; started: number };
-const unavailable = 'Cannot protect this payment on this browser. Check site storage and reload before recording a payment.';
+const unavailable = 'Cannot protect this payment on this browser. Check site storage, update your browser and reload. If this continues, contact the office.';
 const busy = 'Another Payments tab is handling this check. Return to it or close it after checking the result, then reload.';
 const changed = 'The pending payment changed. Reload Payments and check with the office before continuing.';
 
@@ -50,7 +50,7 @@ export function usePaymentRecovery(actor: string) {
   }, []);
 
   async function begin(hint: PaymentHint, current: () => boolean) {
-    if (sending.current) return false;
+    if (sending.current) return 'busy';
     sending.current = true;
     let release;
     let started = false;
@@ -60,8 +60,13 @@ export function usePaymentRecovery(actor: string) {
         const age = Date.now() - item.started;
         if (read(key)?.id !== item.id || hint.customerId !== item.customerId || hint.cents !== item.cents
           || age < 0 || age >= 23 * 60 * 60 * 1000) {
-          setMessage(changed);
+          setMessage('Finish checking the earlier payment first. Reload Payments and check with the office.');
           return false;
+        }
+        if (hint.override) {
+          const updated = { ...item, override: true, paymentDate: hint.paymentDate };
+          localStorage.setItem(key, JSON.stringify(updated));
+          owner.current.item = updated;
         }
       } else {
         release = await claim(key);

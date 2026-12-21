@@ -228,10 +228,20 @@ describe('Record Payment: early-pay discount (M5)', () => {
     expect(match()).toBeNull();
     fireEvent.blur(customerBox);
     expect(match()).toBeNull();
+    expect(previous).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Clear' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: /^Fill .* on CS-2026-0037/ })).toBeDisabled();
     fireEvent.click(screen.getByRole('button', { name: /keep Hartley Farms/i }));
+    expect(previous).toBeEnabled();
+    expect(screen.getByRole('button', { name: 'Clear' })).toBeEnabled();
     expect(match()).toBeEnabled();
     expect(previous).toHaveValue('25.00');
     expect(screen.getByLabelText('Allocate to CS-2026-0037')).toHaveValue('');
+    fireEvent.click(screen.getByRole('button', { name: 'Fill CS-2026-0037' }));
+    fireEvent.change(customerBox, { target: { value: 'Other farm' } });
+    expect(screen.getByRole('button', { name: 'Undo the fill on CS-2026-0037' })).toBeDisabled();
+    fireEvent.keyDown(customerBox, { key: 'Escape' });
+    expect(screen.getByRole('button', { name: 'Undo the fill on CS-2026-0037' })).toBeEnabled();
   });
 
   it('names the invoice a check matches with its discount and fills only that one', async () => {

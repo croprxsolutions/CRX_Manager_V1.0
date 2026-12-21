@@ -1068,7 +1068,7 @@ export default function PaymentAllocation() {
                       icon={<RotateCcw className="w-4 h-4" />}
                       onClick={handleClearAllocations}
                       showChevron={false}
-                      disabled={submitting || loadingInvoices || !hasAllocations}
+                      disabled={submitting || customerBeingChanged || loadingInvoices || !hasAllocations}
                     >
                       Clear
                     </Button>
@@ -1153,7 +1153,7 @@ export default function PaymentAllocation() {
                                     type="text"
                                     value={inv.allocated_cents > 0 ? toDollarDisplay(inv.allocated_cents) : ''}
                                     placeholder="0.00"
-                                    disabled={submitting}
+                                    disabled={submitting || customerBeingChanged}
                                     onChange={(e) => {
                                       const cents = parseDollarsToCents(e.target.value);
                                       // null = a third decimal digit. Refuse the keystroke rather than
@@ -1184,7 +1184,7 @@ export default function PaymentAllocation() {
                                       id={lineId}
                                       state={earlyPay}
                                       invoiceNumber={inv.invoice_number}
-                                      disabled={submitting}
+                                      disabled={submitting || customerBeingChanged}
                                       onFill={(cents) => fillEarlyPay(inv.invoice_id, cents)}
                                       onUndo={() => undoEarlyPay(inv.invoice_id)}
                                     />

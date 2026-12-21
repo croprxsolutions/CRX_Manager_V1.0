@@ -8,7 +8,7 @@ import { MemoryRouter, Route, Routes, useNavigate } from 'react-router-dom';
 
 type Row = Record<string, unknown>;
 
-const H = vi.hoisted(() => ({ tables: {} as Record<string, Row[]>, role: 'admin', dup: null as Promise<unknown> | null, dupCalls: 0, toast: vi.fn() }));
+const H = vi.hoisted(() => ({ tables: {} as Record<string, Row[]>, role: 'admin', dup: null as Promise<unknown> | null, dupCalls: 0, toast: vi.fn(), approval: [] as Array<{ isCurrent?: () => boolean } | undefined> }));
 
 // A query that ignores its filters and answers with the table's rows.
 function fixedQuery(rows: unknown): Record<string, unknown> {
@@ -41,7 +41,12 @@ vi.mock('../contexts/AuthContext', () => ({
   useAuth: () => ({ profile: { id: 'user-1', role: H.role, full_name: 'Signed-in user' }, role: H.role, deniedPages: [] }),
 }));
 vi.mock('../contexts/BelowCostApprovalContext', () => ({
-  useBelowCostApproval: () => ({ runWithBelowCostApproval: (run: (reason: string | null) => unknown) => run(null) }),
+  useBelowCostApproval: () => ({
+    runWithBelowCostApproval: (run: (reason: string | null) => unknown, options?: { isCurrent?: () => boolean }) => {
+      H.approval.push(options);
+      return run(null);
+    },
+  }),
 }));
 vi.mock('../components/ui/Toast', () => ({ useToast: () => ({ toast: H.toast }) }));
 vi.mock('../hooks/useIdempotencyKey', () => ({
@@ -263,6 +268,22 @@ describe('Quotes list', () => {
     await new Promise((r) => setTimeout(r, 20));
     expect(H.dupCalls).toBe(1);
     finish({ data: { quote_id: 'q-copy', quote_number: 'Q-COPY' }, error: null });
+    H.dup = null;
+  });
+
+  it('tells the below-cost prompt the rep has left, so a late refusal never prompts on the next screen (#4224)', async () => {
+    H.dup = new Promise(() => {});
+    H.approval.length = 0;
+    H.tables.quotes = [quote(1, 'draft')];
+    at('/quotes');
+    await screen.findByText('Q-TEST-1');
+    fireEvent.click(screen.getByRole('button', { name: 'Actions for Q-TEST-1' }));
+    fireEvent.click(within(screen.getByRole('menu')).getByRole('menuitem', { name: 'Duplicate' }));
+    await waitFor(() => expect(H.approval).toHaveLength(1));
+    const isCurrent = H.approval[0]?.isCurrent;
+    expect(isCurrent?.()).toBe(true);
+    window.dispatchEvent(new PopStateEvent('popstate'));
+    expect(isCurrent?.()).toBe(false);
     H.dup = null;
   });
 

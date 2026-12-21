@@ -183,6 +183,14 @@ describe('Record Payment: early-pay discount (M5)', () => {
     expect(screen.getByLabelText('Allocate to CS-2026-0038')).not.toHaveAttribute('aria-describedby');
   });
 
+  it('shows no early-pay line when the read is missing (before the migration)', async () => {
+    tables([inv('i-37', 'CS-2026-0037', 123700, 2474, '2099-12-11')]);
+    mockRpc.mockImplementation(() => Promise.resolve({ data: null, error: { code: 'PGRST202', message: 'not found' } }));
+    await pickCustomer();
+    expect(await screen.findByLabelText('Allocate to CS-2026-0037')).not.toHaveAttribute('aria-describedby');
+    expect(screen.queryByText(/Early-pay discount/)).not.toBeInTheDocument();
+  });
+
   it('turns Fill off when the check is used up, and warns on a near miss with the discounted amount', async () => {
     tables([inv('i-37', 'CS-2026-0037', 123700, 2474, '2099-12-11')]);
     await pickCustomer();
@@ -241,14 +249,6 @@ describe('Record Payment: early-pay discount (M5)', () => {
     expect(screen.queryByRole('button', { name: /Apply Payment/ })).toBeNull();
     expect(screen.getByLabelText('Allocate to A')).toHaveValue('6000000000.00');
     expect(mockRpc.mock.calls.some(([name]) => name === 'allocate_payment')).toBe(false);
-  });
-
-  it('shows no early-pay line when the read is missing (before the migration)', async () => {
-    tables([inv('i-37', 'CS-2026-0037', 123700, 2474, '2099-12-11')]);
-    mockRpc.mockImplementation(() => Promise.resolve({ data: null, error: { code: 'PGRST202', message: 'not found' } }));
-    await pickCustomer();
-    expect(await screen.findByLabelText('Allocate to CS-2026-0037')).not.toHaveAttribute('aria-describedby');
-    expect(screen.queryByText(/Early-pay discount/)).not.toBeInTheDocument();
   });
 
   it('names the discount taken in the success card, read back from the database', async () => {

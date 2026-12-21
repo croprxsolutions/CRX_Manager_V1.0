@@ -803,7 +803,6 @@ function gatePullRequestMerge({ request, repoDir, nowMs, runGit, runGh, claim = 
   // Staging-first: main takes only the release and hotfixes, merged by Taha or Mason (sol-risk-lib.mjs).
   const notAgents = agentMergeProblem(base, normalize(pullRequest.headRefName));
   if (notAgents) return denied(`CODEX PRODUCTION GATE: this merge is refused: ${notAgents}.`);
-  const allowed = () => ({ blocked: false, advisoryRequest: request });
   if (base === "staging") {
     const backMerge = mainCommitsInPrOnGitHub({ stagingSha: pullRequest.baseRefOid, headSha: pullRequest.headRefOid, repo: request.repo, gh: (args) => runGh(args, repoDir) });
     if (backMerge) return denied(`CODEX PRODUCTION GATE: this merge into staging is refused: ${backMerge}.`);
@@ -889,7 +888,7 @@ function gatePullRequestMerge({ request, repoDir, nowMs, runGit, runGh, claim = 
       repo: request.repo,
       gh: (args) => runGh(args, repoDir),
     });
-    if (!risk.risky) return allowed();
+    if (!risk.risky) return { blocked: false, advisoryRequest: request };
     return denied(`${mainVerdict.reason}\n\nSol is required because ${risk.reason} (docs/reference/sol-required-paths.md; Mason, 2026-10-30).`);
   }
   if (mainVerdict.blocked) return mainVerdict;
@@ -903,7 +902,7 @@ function gatePullRequestMerge({ request, repoDir, nowMs, runGit, runGh, claim = 
   // merge would proceed with failed CI, an objection, or no proof. The caller
   // collects this request and runs every advisory only after EVERY merge in
   // the command has cleared its hard gates, under one shared deadline.
-  return allowed();
+  return { blocked: false, advisoryRequest: request };
 }
 
 // The Codex GitHub App's own review — mirror of pr-merge-guard.mjs.

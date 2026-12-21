@@ -40,6 +40,11 @@ $preflight$;
 -- 1. The mark and its record. No browser role gets a grant on these columns (cost columns are already
 --    column-restricted); admins read them through get_admin_cost_fields('products').
 ALTER TABLE public.products
+  -- Only a product added after this change, that has never had a cost or price above $0, may become a no-cost
+  -- item (Mason, 2026-12-21: "only when created new"). Every existing product is filled false; the default
+  -- then turns true for products added from now on, and the guard turns it false for good at the first cost or
+  -- price above $0. Such a product cannot have older history anywhere, so no table-by-table hunt is needed.
+  ADD COLUMN no_cost_eligible boolean NOT NULL DEFAULT false,
   ADD COLUMN no_cost_item boolean NOT NULL DEFAULT false,
   ADD COLUMN no_cost_item_reason text,
   ADD COLUMN no_cost_item_marked_by uuid REFERENCES public.profiles(id),
@@ -56,12 +61,23 @@ ALTER TABLE public.products
   ADD CONSTRAINT products_no_cost_item_record
     CHECK (NOT no_cost_item OR (no_cost_item_reason IS NOT NULL AND btrim(no_cost_item_reason) <> ''
                                 AND no_cost_item_marked_by IS NOT NULL AND no_cost_item_marked_at IS NOT NULL));
+ALTER TABLE public.products ALTER COLUMN no_cost_eligible SET DEFAULT true;
 
 -- 2. Guard: a product starts unmarked; only mark_product_no_cost_item marks it; the mark and its record never
 --    change afterwards; a marked product's cost and prices never move off $0 (readable errors before the CHECKs).
 CREATE FUNCTION public._guard_product_no_cost_item()
 RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $function$
 BEGIN
+  IF TG_OP = 'UPDATE' AND NEW.no_cost_eligible AND NOT OLD.no_cost_eligible THEN
+    RAISE EXCEPTION 'NO_COST_ITEM_ELIGIBILITY_PERMANENT: % cannot become a no-cost item; add a new product instead', OLD.product_name
+      USING ERRCODE = '42501';
+  END IF;
+  -- The first cost or price above $0 ends eligibility for good.
+  IF COALESCE(NEW.current_cost, 0) <> 0 OR COALESCE(NEW.tier1_price, 0) <> 0 OR COALESCE(NEW.tier2_price, 0) <> 0
+     OR COALESCE(NEW.tier3_price, 0) <> 0 OR COALESCE(NEW.tier1_price_per_acre, 0) <> 0
+     OR COALESCE(NEW.tier2_price_per_acre, 0) <> 0 OR COALESCE(NEW.tier3_price_per_acre, 0) <> 0 THEN
+    NEW.no_cost_eligible := false;
+  END IF;
   IF TG_OP = 'INSERT' THEN
     IF NEW.no_cost_item OR NEW.no_cost_item_reason IS NOT NULL OR NEW.no_cost_item_marked_by IS NOT NULL
        OR NEW.no_cost_item_marked_at IS NOT NULL THEN
@@ -110,7 +126,7 @@ $function$;
 ALTER FUNCTION public._is_no_cost_item(uuid) OWNER TO postgres;
 REVOKE ALL ON FUNCTION public._is_no_cost_item(uuid) FROM PUBLIC, anon, authenticated, service_role, metabase_ro;
 
--- 3b. Every quote, order and invoice line of a marked product, on every insert and update whatever columns it
+-- 3b. Every quote, order, invoice and spray-job chemical line of a marked product, on every insert and update whatever columns it
 --     touches: sold at exactly $0 and recording a $0 cost. The mark is read under FOR KEY SHARE, which waits for
 --     a mark in progress (it holds the product FOR UPDATE) and then reads its result, so no line can race it.
 --     The refusal names only the price rule, never the mark or the cost. Fires last among the BEFORE triggers.
@@ -151,6 +167,12 @@ BEGIN
       RAISE EXCEPTION 'PRICE_FIXED_AT_ZERO:%', NEW.product_id USING ERRCODE = 'P0001';
     END IF;
     NEW.cost_cents := 0;
+  ELSIF TG_TABLE_NAME = 'job_chemicals' THEN
+    -- A spray job's chemical line: no charge, and its catalog cost is $0 (the product's cost is locked at $0).
+    IF COALESCE(NEW.price_per_unit_cents, 0) <> 0 THEN
+      RAISE EXCEPTION 'PRICE_FIXED_AT_ZERO:%', NEW.product_id USING ERRCODE = 'P0001';
+    END IF;
+    IF NEW.cost_per_unit_cents IS NOT NULL THEN NEW.cost_per_unit_cents := 0; END IF;
   END IF;
   RETURN NEW;
 END;
@@ -162,6 +184,8 @@ CREATE TRIGGER zzzz_crx_no_cost_item_line BEFORE INSERT OR UPDATE ON public.quot
 CREATE TRIGGER zzzz_crx_no_cost_item_line BEFORE INSERT OR UPDATE ON public.order_items
   FOR EACH ROW EXECUTE FUNCTION public._enforce_no_cost_item_line();
 CREATE TRIGGER zzzz_crx_no_cost_item_line BEFORE INSERT OR UPDATE ON public.invoice_items
+  FOR EACH ROW EXECUTE FUNCTION public._enforce_no_cost_item_line();
+CREATE TRIGGER zzzz_crx_no_cost_item_line BEFORE INSERT OR UPDATE ON public.job_chemicals
   FOR EACH ROW EXECUTE FUNCTION public._enforce_no_cost_item_line();
 
 -- 4. Mark a product as a no-cost item (admin only, permanent, reason required, idempotent). The record (who, when,
@@ -211,6 +235,10 @@ BEGIN
   IF NOT v_product.no_cost_item THEN
     IF v_product.current_cost IS DISTINCT FROM 0 THEN
       RAISE EXCEPTION 'NO_COST_ITEM_COST_NOT_ZERO: set % to a $0.00 cost first', v_product.product_name
+        USING ERRCODE = 'P0001';
+    END IF;
+    IF NOT v_product.no_cost_eligible THEN
+      RAISE EXCEPTION 'NO_COST_ITEM_NOT_NEW: % existed before no-cost items or has had a cost or price above $0, so it cannot become one. Add a new product for the no-cost version.', v_product.product_name
         USING ERRCODE = 'P0001';
     END IF;
     IF v_product.tier1_price IS DISTINCT FROM 0 OR v_product.tier2_price IS DISTINCT FROM 0
@@ -3117,6 +3145,7 @@ BEGIN
     WHEN 'products' THEN
       SELECT jsonb_object_agg(t.id, jsonb_build_object(
                'current_cost', t.current_cost, 'cost_updated_date', t.cost_updated_date,
+               'no_cost_eligible', t.no_cost_eligible,
                'no_cost_item', t.no_cost_item, 'no_cost_item_reason', t.no_cost_item_reason,
                'no_cost_item_marked_by', t.no_cost_item_marked_by, 'no_cost_item_marked_at', t.no_cost_item_marked_at,
                'tier1_margin', t.tier1_margin, 'tier2_margin', t.tier2_margin, 'tier3_margin', t.tier3_margin,
@@ -3188,7 +3217,16 @@ END;
 $function$
 ;
 
--- 13. Postflight: the internal helpers stay private, and the browser roles cannot read, write or reference any
+-- 13. Postflight: every existing product is ineligible (only products added from now on can be no-cost items).
+DO $eligible$
+BEGIN
+  IF EXISTS (SELECT 1 FROM public.products WHERE no_cost_eligible OR no_cost_item) THEN
+    RAISE EXCEPTION 'NO_COST_ITEM_POSTFLIGHT: an existing product is eligible or marked';
+  END IF;
+END
+$eligible$;
+
+-- 14. Postflight: the internal helpers stay private, and the browser roles cannot read, write or reference any
 --     of the four mark columns directly.
 DO $postflight$
 DECLARE
@@ -3205,7 +3243,7 @@ BEGIN
     RAISE EXCEPTION 'NO_COST_ITEM_POSTFLIGHT: unexpected function privileges';
   END IF;
   FOREACH v_role IN ARRAY ARRAY['anon', 'authenticated'] LOOP
-    FOREACH v_column IN ARRAY ARRAY['no_cost_item', 'no_cost_item_reason', 'no_cost_item_marked_by', 'no_cost_item_marked_at'] LOOP
+    FOREACH v_column IN ARRAY ARRAY['no_cost_eligible', 'no_cost_item', 'no_cost_item_reason', 'no_cost_item_marked_by', 'no_cost_item_marked_at'] LOOP
       FOREACH v_privilege IN ARRAY ARRAY['SELECT', 'INSERT', 'UPDATE', 'REFERENCES'] LOOP
         IF has_column_privilege(v_role, 'public.products', v_column, v_privilege) THEN
           RAISE EXCEPTION 'NO_COST_ITEM_POSTFLIGHT: % has % on products.%', v_role, v_privilege, v_column;

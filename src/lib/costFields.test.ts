@@ -184,7 +184,7 @@ describe('column lists match the schema registry', () => {
   // after the apply, so until then they are expected but not yet registered.
   const noCostPending = !registry._meta.applied_migration_names
     .some((name) => name.replace(/\.sql$/, '').endsWith('_no_cost_item_products'));
-  const PENDING_NO_COST_COLUMNS = ['no_cost_item', 'no_cost_item_reason', 'no_cost_item_marked_by', 'no_cost_item_marked_at'];
+  const PENDING_NO_COST_COLUMNS = ['no_cost_eligible', 'no_cost_item', 'no_cost_item_reason', 'no_cost_item_marked_by', 'no_cost_item_marked_at'];
 
   for (const table of COST_TABLES) {
     it(`${table}: SAFE_COLUMNS + COST_COLUMNS is exactly the table`, () => {

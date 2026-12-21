@@ -209,3 +209,13 @@ Reviewer agents (rls-security, migration-drift, compliance, types) found no BLOC
   price). Proven: a units line stores no per-acre price; a rate line with one is refused.
 - **Verification asked:** marking also refuses a product with a non-zero `product_cost_basis` (or pending
   change row) cost, even with its catalog history gone. Proven.
+
+## Pre-staging apply review round 4 (2026-12-21): stop rule, Mason decided
+
+- **H2, archived invoices** was the third round the eligibility check drew a new HIGH (rounds 1, 2, 4), so the
+  stop rule applied. Mason chose "only when created new": `products.no_cost_eligible` (false for every existing
+  product, default true for new ones, false for good at the first cost or price above $0; the guard refuses
+  turning it back on). Marking refuses `NO_COST_ITEM_NOT_NEW` otherwise. Decision log:
+  `2026-12-21-no-cost-items-only-new-products.md`. Water: Mason turns off today's product and adds a new one.
+- **H1, spray jobs:** `zzzz_crx_no_cost_item_line` also runs on `job_chemicals`: a priced line of a marked product
+  is refused at save and its cost per unit is $0.

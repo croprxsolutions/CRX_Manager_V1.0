@@ -11871,6 +11871,7 @@ export type Database = {
           max_label_rate: number | null
           max_label_rate_unit: string | null
           msrp_cents: number | null
+          no_cost_eligible: boolean
           no_cost_item: boolean
           no_cost_item_marked_at: string | null
           no_cost_item_marked_by: string | null
@@ -11929,6 +11930,7 @@ export type Database = {
           max_label_rate?: number | null
           max_label_rate_unit?: string | null
           msrp_cents?: number | null
+          no_cost_eligible?: boolean
           no_cost_item?: boolean
           no_cost_item_marked_at?: string | null
           no_cost_item_marked_by?: string | null
@@ -11987,6 +11989,7 @@ export type Database = {
           max_label_rate?: number | null
           max_label_rate_unit?: string | null
           msrp_cents?: number | null
+          no_cost_eligible?: boolean
           no_cost_item?: boolean
           no_cost_item_marked_at?: string | null
           no_cost_item_marked_by?: string | null

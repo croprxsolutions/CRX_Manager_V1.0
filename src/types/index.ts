@@ -111,6 +111,8 @@ export interface Product {
   no_cost_item?: boolean;
   no_cost_item_reason?: string | null;
   no_cost_item_marked_by?: string | null;
+  // Admin only: added after no-cost items existed and never had a cost or price above $0.
+  no_cost_eligible?: boolean;
   no_cost_item_marked_at?: string | null;
   /** Supplier MSRP in whole cents per inventory unit. Some projections omit it. */
   msrp_cents?: number | null;

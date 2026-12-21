@@ -34,6 +34,15 @@ export default function NoCostItemPanel({ product, profileId, busy, onMarked }: 
   }
   // Only a product whose saved cost is exactly $0 can be marked; anything else shows nothing.
   if (product.current_cost !== 0) return null;
+  // Only a product added after no-cost items existed, never priced above $0, can become one (Mason, 2026-12-21).
+  if (!product.no_cost_eligible) {
+    return (
+      <div className="mb-4 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-900">
+        This product&apos;s cost is $0, so quotes, orders and invoices refuse it. Only a newly added product can be a
+        no-cost item: turn this one off, then add a new product for the no-cost version.
+      </div>
+    );
+  }
   const pricesAreZero = product.tier1_price === 0 && product.tier2_price === 0 && product.tier3_price === 0
     && !product.tier1_price_per_acre && !product.tier2_price_per_acre && !product.tier3_price_per_acre;
   const label = [product.product_name, product.unit_size].filter(Boolean).join(' ');

@@ -15,7 +15,7 @@ import type { UserRole } from '../types';
 /** The cost, profit and margin columns of each table; only get_admin_cost_fields returns them. */
 export const COST_COLUMNS = {
   products: ['current_cost', 'cost_updated_date', 'tier1_margin', 'tier2_margin', 'tier3_margin', 'tier1_gross_margin', 'tier2_gross_margin', 'tier3_gross_margin',
-    'no_cost_item', 'no_cost_item_reason', 'no_cost_item_marked_by', 'no_cost_item_marked_at'],
+    'no_cost_eligible', 'no_cost_item', 'no_cost_item_reason', 'no_cost_item_marked_by', 'no_cost_item_marked_at'],
   quotes: ['total_cost', 'total_profit', 'total_margin_pct'],
   quote_items: ['current_cost', 'profit', 'net_margin', 'cost_at_quote_cents'],
   orders: ['total_cost', 'total_profit', 'total_margin_pct'],

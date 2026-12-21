@@ -2868,6 +2868,7 @@ DROP FUNCTION public.mark_product_no_cost_item(uuid, text, text);
 DROP TRIGGER zzzz_crx_no_cost_item_line ON public.quote_items;
 DROP TRIGGER zzzz_crx_no_cost_item_line ON public.order_items;
 DROP TRIGGER zzzz_crx_no_cost_item_line ON public.invoice_items;
+DROP TRIGGER zzzz_crx_no_cost_item_line ON public.job_chemicals;
 DROP FUNCTION public._enforce_no_cost_item_line();
 DROP TRIGGER trigger_a0_guard_product_no_cost_item ON public.products;
 DROP FUNCTION public._guard_product_no_cost_item();
@@ -2878,4 +2879,5 @@ ALTER TABLE public.products
   DROP COLUMN no_cost_item_marked_at,
   DROP COLUMN no_cost_item_marked_by,
   DROP COLUMN no_cost_item_reason,
-  DROP COLUMN no_cost_item;
+  DROP COLUMN no_cost_item,
+  DROP COLUMN no_cost_eligible;

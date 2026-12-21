@@ -101,13 +101,14 @@ function pricing(product, cost, price, tag) {
 
 const P = { water: randomUUID(), fert: randomUUID(), zero: randomUUID(), used: randomUUID(), basis: randomUUID() };
 const CUSTOMER = randomUUID();
+function addProduct(k, id) {
+  ok(asOwner(`INSERT INTO public.products (id, product_name, unit_size, product_form, inventory_unit)
+    VALUES ('${id}', '[NC ${RUN}] ${k} ${id.slice(0, 4)}', 'gal', 'liquid', 'Gal');
+    INSERT INTO public.inventory (product_id, location, quantity_available, quantity_prebooked, unit_size)
+    VALUES ('${id}', 'Main Warehouse', 5000, 0, 'Gal');`), `product ${k}`);
+}
 function seedFixtures() {
-  for (const [k, id] of Object.entries(P)) {
-    ok(asOwner(`INSERT INTO public.products (id, product_name, unit_size, product_form, inventory_unit)
-      VALUES ('${id}', '[NC ${RUN}] ${k}', 'gal', 'liquid', 'Gal');
-      INSERT INTO public.inventory (product_id, location, quantity_available, quantity_prebooked, unit_size)
-      VALUES ('${id}', 'Main Warehouse', 5000, 0, 'Gal');`), `product ${k}`);
-  }
+  for (const [k, id] of Object.entries(P)) addProduct(k, id);
   priceProduct(P.water, '0.00', '0.00', `water-${RUN}`);
   priceProduct(P.fert, '6.00', '10.00', `fert-${RUN}`);
   priceProduct(P.zero, '0.00', '0.00', `zero-${RUN}`);
@@ -160,23 +161,33 @@ try {
   assert.equal(apply.status, 0, `candidate apply:\n${apply.stdout}\n${apply.stderr}`);
   step('candidate applied (preflight and postflight passed)');
 
-  // mark
+  // Only products added after the change can become no-cost items: the fixtures above are older, so the ones the
+  // mark cases need are added again now.
   const mark = (uid, product, reason, key) => as(uid, `SELECT public.mark_product_no_cost_item('${product}', ${lit(reason)}, '${key}');`);
+  const OLD_WATER = P.water;
+  refused(mark(ADMIN, OLD_WATER, 'free', `nc-m0-${RUN}`), 'NO_COST_ITEM_NOT_NEW', 'a $0 product that existed before the change');
+  refused(asOwner(`UPDATE public.products SET no_cost_eligible = true WHERE id = '${OLD_WATER}';`), 'NO_COST_ITEM_ELIGIBILITY_PERMANENT', 'make an old product eligible');
+  for (const k of ['water', 'zero', 'used', 'basis']) { P[k] = randomUUID(); addProduct(k, P[k]); }
+  priceProduct(P.water, '0.00', '0.00', `water-new-${RUN}`);
+  priceProduct(P.zero, '0.00', '0.00', `zero-new-${RUN}`);
+  priceProduct(P.used, '4.00', '9.00', `used-new-${RUN}`);
+  assert.equal(scalar(`SELECT string_agg(no_cost_eligible::text, ',' ORDER BY product_name) FROM public.products WHERE id IN ('${P.water}', '${P.used}');`)
+    .split(',').sort().join(','), 'false,true', 'a new $0 product is eligible; a new priced one is not');
+
+  // mark
   refused(mark(REP, P.water, 'free', `nc-m1-${RUN}`), 'NOT_AUTHORIZED', 'rep marks');
   refused(mark(ADMIN, P.fert, 'free', `nc-m2-${RUN}`), 'NO_COST_ITEM_COST_NOT_ZERO', '$6 product');
   refused(mark(ADMIN, P.water, '  ', `nc-m3-${RUN}`), 'NO_COST_ITEM_REASON_REQUIRED', 'no reason');
   ok(saveQuote(REP, 'used', [line(P.used, 9, 10, 0)]), 'history fixture');
   priceProduct(P.used, '0.00', '0.00', `used0-${RUN}`);
-  refused(mark(ADMIN, P.used, 'free', `nc-m4-${RUN}`), 'NO_COST_ITEM_HAS_HISTORY', 'product with history');
+  refused(mark(ADMIN, P.used, 'free', `nc-m4-${RUN}`), 'NO_COST_ITEM_NOT_NEW', 'product once priced and sold');
   priceProduct(P.zero, '0.00', '1.00', `zero1-${RUN}`);
-  refused(mark(ADMIN, P.zero, 'free', `nc-m6-${RUN}`), 'NO_COST_ITEM_PRICE_NOT_ZERO', '$0 cost but $1 tier prices');
+  refused(mark(ADMIN, P.zero, 'free', `nc-m6-${RUN}`), 'NO_COST_ITEM_NOT_NEW', '$0 cost but $1 tier prices');
   priceProduct(P.zero, '0.00', '0.00', `zero0-${RUN}`);
-  refused(mark(ADMIN, P.zero, 'free', `nc-m7-${RUN}`), 'a past cost or price', '$0 now but once priced $1');
-  // A product that once had a real selected cost (cost basis) but whose catalog history row is gone: still refused.
+  refused(mark(ADMIN, P.zero, 'free', `nc-m7-${RUN}`), 'NO_COST_ITEM_NOT_NEW', '$0 now but once priced $1');
   priceProduct(P.basis, '2.50', '3.00', `basis1-${RUN}`);
   priceProduct(P.basis, '0.00', '0.00', `basis0-${RUN}`);
-  ok(asOwner(`SET LOCAL session_replication_role = replica; DELETE FROM public.cost_history WHERE product_id = '${P.basis}';`), 'drop catalog history');
-  refused(mark(ADMIN, P.basis, 'free', `nc-m8-${RUN}`), 'a past selected cost', 'product with a past cost basis');
+  refused(mark(ADMIN, P.basis, 'free', `nc-m8-${RUN}`), 'NO_COST_ITEM_NOT_NEW', 'product that once had a cost');
   const first = ok(mark(ADMIN, P.water, 'Water is free to customers', `nc-m5-${RUN}`), 'admin marks water');
   const again = ok(mark(ADMIN, P.water, 'Water is free to customers', `nc-m5-${RUN}`), 'replay');
   assert.equal(again.trim(), first.trim(), 'the same key replays the same result');
@@ -194,7 +205,7 @@ try {
   refused(asOwner(`UPDATE public.products SET tier1_price_per_acre = 2 WHERE id = '${P.water}';`), 'NO_COST_ITEM_PRICE_LOCKED', 'per-acre price off $0');
   const adminView = ok(as(ADMIN, `SELECT public.get_admin_cost_fields('products', ARRAY['${P.water}']::uuid[]) -> '${P.water}' ->> 'no_cost_item';`), 'admin view');
   assert.match(adminView, /true/);
-  step('mark: admin-only, needs $0 cost and $0 prices, a reason and no history; replays; permanent; cost and prices locked; hidden from the browser');
+  step('mark: only a product added after the change and never priced above $0; admin-only, needs $0 cost and $0 prices, a reason; replays; permanent; cost and prices locked; hidden from the browser');
 
   // quote
   ok(saveQuote(REP, 'q1', [line(P.water, 0, 100, 0), line(P.fert, 10, 10, 1)]), 'rep quotes water at $0');
@@ -254,7 +265,17 @@ try {
     WHERE order_id = '${ORDER}' AND product_id = '${P.water}';`), '0.00|0.00', 'a cost-only write is put back to $0');
   const repRefusal = saveQuote(REP, 'q4', [line(P.water, 0.5, 100, 0)]);
   assert.doesNotMatch(`${repRefusal.stdout}${repRefusal.stderr}`, /NO_COST|no-cost|cost is/i, 'the rep refusal names only the price rule');
-  step('order/invoice: a Water line at $0.50 is refused (order edit, invoice line, total-only edit); a cost-only edit is put back to $0; the rep sees only the price rule');
+  // Spray job: a priced Water chemical line is refused when the job is saved; at $0 it saves with a $0 cost.
+  const JOB = randomUUID();
+  ok(asOwner(`INSERT INTO public.jobs (id, job_number, customer_id, job_date, status, total_acres, created_by)
+    VALUES ('${JOB}', 'NCJ-${RUN}', '${CUSTOMER}', CURRENT_DATE, 'scheduled', 10, '${ADMIN}');`), 'job fixture');
+  const jobLine = (price) => asOwner(`INSERT INTO public.job_chemicals (job_id, product_id, quantity, unit, rate_per_acre, rate_unit,
+      diluent_rate, customer_supplied, cost_per_unit_cents, price_per_unit_cents, sort_order, warehouse)
+    VALUES ('${JOB}', '${P.water}', 10, 'Gal', 1, 'Gal', 15, false, 0, ${price}, 0, '');`);
+  refused(jobLine(50), 'PRICE_FIXED_AT_ZERO', 'job chemical line at $0.50');
+  ok(jobLine(0), 'job chemical line at $0');
+  assert.equal(scalar(`SELECT price_per_unit_cents || '|' || cost_per_unit_cents FROM public.job_chemicals WHERE job_id = '${JOB}';`), '0|0');
+  step('order/invoice/job: a Water line at $0.50 is refused (order edit, invoice line, total-only edit, spray job line); a cost-only edit is put back to $0; the rep sees only the price rule');
 
   // draw
   ok(saveQuote(REP, 'book', [line(P.water, 0, 200, 0), line(P.fert, 10, 20, 1)], { planned: true }), 'booking');

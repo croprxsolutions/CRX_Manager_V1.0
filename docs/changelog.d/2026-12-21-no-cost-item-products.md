@@ -7,13 +7,16 @@
   (a later change that needs Taha's review), a no-cost item is sold at exactly $0.
 - Migration `20270429170000_no_cost_item_products.sql`: `products.no_cost_item` with its reason, actor and time
   (no browser grant; admins read it through `get_admin_cost_fields`); a CHECK and guard trigger keep the mark
-  permanent and the cost at $0; `mark_product_no_cost_item` (admin, reason, idempotent) refuses a product
-  with any sales, purchasing, job, blend or pricing history. The quote cost snapshot, below-cost line guard,
+  permanent and the cost and prices at $0; `mark_product_no_cost_item` (admin, reason, idempotent) marks only
+  a product added after this change that never had a cost or price above $0 (`products.no_cost_eligible`;
+  Mason chose "only when created new"), with a history check as a second line. The quote cost snapshot, below-cost line guard,
   convert, draw-down, duplicate, restore and job-transfer pricing accept exactly $0 for a marked product only;
-  an unmarked $0 or NULL cost is refused as before. Every quote, order and invoice line of a marked product
-  must be priced $0 and records a $0 cost.
-- Product page: admins see "Mark as no-cost item" on a $0-cost product, with a permanent-change confirm and
-  a required reason.
+  an unmarked $0 or NULL cost is refused as before. Every quote, order, invoice and spray-job line of a marked
+  product must be priced $0 (`PRICE_FIXED_AT_ZERO`, which names only the price rule) and records a $0 cost.
+- Product page: admins see "Mark as no-cost item" on a new $0-cost, $0-price product, with a permanent-change
+  confirm and a required reason; an older $0 product says to add a new product instead. A marked product's cost
+  and tier price controls are locked.
+- After the apply: turn off today's "Water - De-Chlorinated", add a new water product at $0, and mark it.
 - Contract: `docs/plans/2026-12-20-zero-cost-products-and-quote-line-release-CONTRACT.md`.
 - Proof: `node scripts/smoke/prove-no-cost-item-real-schema.mjs` (Docker; production baseline plus every
   migration): red before, then mark, quote, copy, version restore, convert (commission profit excludes the

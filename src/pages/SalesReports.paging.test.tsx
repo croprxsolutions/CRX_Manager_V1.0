@@ -203,6 +203,11 @@ describe('Sales Reports grouped Orders card', () => {
     fireEvent.click(screen.getByRole('button', { name: 'PDF' }));
     expect(vi.mocked(exportToCSV).mock.calls[0][0]).toEqual([group('Atrazine', 'p2')]);
     expect(H.pdf.mock.calls[0][0].data).toEqual([group('Atrazine', 'p2')]);
+    // #4196: a search-filtered download says so in the file name, PDF and export line.
+    expect(vi.mocked(exportToCSV).mock.calls[0][2]).toBe('sales_by_product_filtered');
+    expect(H.pdf.mock.calls[0][0].subtitle).toBe('Search filtered by "Atrazine"');
+    expect(H.pdf.mock.calls[0][0].footerNote).toContain('filtered by "Atrazine"');
+    expect(screen.getByText(/Export includes .* · filtered by "Atrazine"/)).toBeInTheDocument();
   });
 
   it.each([

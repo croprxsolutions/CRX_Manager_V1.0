@@ -204,6 +204,28 @@ describe('CustomerDetail puts sales first', () => {
     expect(mockUntypedRpc.mock.calls[1]?.[1]).toEqual(expect.objectContaining({ p_source_quote_id: 'quote-copy' }));
   });
 
+  it.each([
+    ['a plain server refusal saved nothing, so a newer quote is copied', { code: 'P0001', message: 'refused' }, 'quote-b'],
+    ['a cut-off reply may have saved, so the same source is copied again', { code: '', message: 'FetchError: Failed to fetch' }, 'quote-new'],
+  ])('after %s (#4244 review)', async (_label, error, expectedSource) => {
+    mockUntypedRpc.mockResolvedValueOnce({ data: null, error });
+    const first = renderAt('/customers/customer-1');
+    fireEvent.click(await screen.findByRole('button', { name: 'Repeat last quote' }));
+    await waitFor(() => expect(mockUntypedRpc).toHaveBeenCalledTimes(1));
+    first.unmount();
+    // The rep then saves quote B, which is now the newest.
+    const quoteB = { ...quotes[0], id: 'quote-b', quote_number: 'Q-202', status: 'draft', created_at: '2026-12-20T12:05:00Z' };
+    mockFrom.mockImplementation((table: string) => {
+      if (table === 'customers') return query(customer);
+      if (table === 'quotes') return query([quoteB, ...quotes]);
+      return query([]);
+    });
+    renderAt('/customers/customer-1');
+    fireEvent.click(await screen.findByRole('button', { name: 'Repeat last quote' }));
+    await waitFor(() => expect(mockUntypedRpc).toHaveBeenCalledTimes(2));
+    expect(mockUntypedRpc.mock.calls[1]?.[1]).toEqual(expect.objectContaining({ p_source_quote_id: expectedSource }));
+  });
+
   it('hides Repeat last quote when the customer has no quotes', async () => {
     mockFrom.mockImplementation((table: string) => (table === 'customers' ? query(customer) : query([])));
     renderAt('/customers/customer-1');

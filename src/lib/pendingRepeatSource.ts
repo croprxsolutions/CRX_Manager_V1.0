@@ -25,3 +25,9 @@ export function rememberRepeatSource(userId: string, customerId: string, sourceI
 export function clearRepeatSource(userId: string, customerId: string): void {
   try { window.sessionStorage.removeItem(slot(userId, customerId)); } catch { /* nothing stored */ }
 }
+
+// A refusal the database itself sent (a Postgres or PostgREST error code) saved nothing. A lost or
+// cut-off reply carries no code, so the copy may have saved and the marker must stay.
+export function isServerRefusal(error: { code?: unknown } | null | undefined): boolean {
+  return typeof error?.code === 'string' && /^(?:[0-9A-Z]{5}|PGRST\d+)$/.test(error.code);
+}

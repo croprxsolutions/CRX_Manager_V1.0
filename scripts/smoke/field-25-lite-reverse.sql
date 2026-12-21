@@ -22,7 +22,7 @@ BEGIN
      OR (SELECT md5(replace(p.prosrc, chr(13), '')) FROM pg_proc p WHERE p.oid='public.correct_field_load(uuid,uuid,text,jsonb,text)'::regprocedure) IS DISTINCT FROM '37b9f78d99e3eecbfc0617652066e459'
      OR (SELECT md5(replace(p.prosrc, chr(13), '')) FROM pg_proc p WHERE p.oid='public.close_field_job(uuid,text)'::regprocedure) IS DISTINCT FROM 'ba24b06a2bbbfbbea3fccb83f6cd6f24'
      OR (SELECT md5(replace(p.prosrc, chr(13), '')) FROM pg_proc p WHERE p.oid='public.end_field_job_unsprayed(uuid,text,text)'::regprocedure) IS DISTINCT FROM '6f91d19e73f7bfbd7c46ea61da33f0f1'
-     OR (SELECT md5(replace(p.prosrc, chr(13), '')) FROM pg_proc p WHERE p.oid='public._field_work_pass_products(uuid)'::regprocedure) IS DISTINCT FROM 'c804d73394408b9f55ff891e2c8a47ab' THEN
+     OR (SELECT md5(replace(p.prosrc, chr(13), '')) FROM pg_proc p WHERE p.oid='public._field_work_pass_products(uuid)'::regprocedure) IS DISTINCT FROM '1ec2211a32f39028bb59d189cb832395' THEN
     RAISE EXCEPTION 'FIELD_25_REVERSE: a function this file restores is not the 2.5 body it reverses (changed by a later migration?)';
   END IF;
   LOCK TABLE public.field_job_corrections IN SHARE MODE;

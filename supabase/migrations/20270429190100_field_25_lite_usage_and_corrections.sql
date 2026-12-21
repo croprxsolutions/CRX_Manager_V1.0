@@ -597,6 +597,9 @@ AS $function$
            bool_and(COALESCE(source_customer_supplied,false)) AS source_customer_supplied,
            -- Ours and the grower's on one line: customer_supplied is false, so say the line is mixed (drift review M3).
            bool_or(COALESCE(source_customer_supplied,false)) AND NOT bool_and(COALESCE(source_customer_supplied,false)) AS mixed_sources,
+           -- Sol r4 HIGH 1: a mixed line carries each part, so the spray report never reads the grower's share as CRX stock.
+           CASE WHEN count(*)=count(quantity) THEN COALESCE(sum(quantity) FILTER (WHERE NOT COALESCE(source_customer_supplied,false)),0) END AS crx_quantity,
+           CASE WHEN count(*)=count(quantity) THEN COALESCE(sum(quantity) FILTER (WHERE COALESCE(source_customer_supplied,false)),0) END AS customer_quantity,
            -- Any segment with no computable dose leaves the product's dose NULL, so close refuses it (Codex App P2).
            is_rup,epa_registration,product_form,CASE WHEN count(*)=count(quantity) THEN sum(quantity) END AS quantity,
            CASE WHEN count(*)=count(quantity) THEN sum(quantity) END/NULLIF((SELECT applied_acres FROM pass),0) AS input_rate
@@ -614,7 +617,8 @@ AS $function$
     'rate_unit',CASE WHEN converted_rate IS NULL THEN input_unit||'/ac' ELSE rate_unit END,'source_vendor_id',source_vendor_id,
     'source_vendor_name',source_vendor_name,'customer_supplied',source_customer_supplied,
     'epa_registration',epa_registration,'is_rup',is_rup)
-    || CASE WHEN mixed_sources THEN '{"mixed_sources":true}'::jsonb ELSE '{}'::jsonb END
+    || CASE WHEN mixed_sources THEN jsonb_build_object('mixed_sources',true,'crx_quantity',crx_quantity,
+                                                       'customer_quantity',customer_quantity) ELSE '{}'::jsonb END
     ORDER BY product_name,product_id), '[]'::jsonb) FROM labeled
 $function$;
 REVOKE ALL ON FUNCTION public._field_work_pass_products(uuid) FROM PUBLIC, anon, authenticated, service_role;
@@ -948,6 +952,18 @@ BEGIN
     -- 2.5: a sprayed pass whose tank holds no product (every input corrected to zero) is not a chemical record.
     IF jsonb_array_length(v_products)=0 THEN
       RAISE EXCEPTION 'FIELD_JOB_CLOSE_PRODUCTS_EMPTY: A sprayed pass''s tank holds no product. Correct the tank or the pass first.';
+    END IF;
+    -- Sol r4 HIGH 2: each tank a pass sprayed acres from must hold product (fresh or carried in), or another tank's
+    -- product would be filed over acres that only got water.
+    IF EXISTS (SELECT 1 FROM public.job_applied_record_fields f JOIN public.job_applied_record_segments s ON s.record_field_id=f.id
+                 JOIN public.field_loads l ON l.id=s.load_id
+                WHERE f.application_record_id=v_record.id AND s.applied_acres>0
+                  AND NOT EXISTS (SELECT 1 FROM public.field_load_inputs i
+                                   WHERE i.revision_id=public._field_work_effective_revision(s.sprayed_revision_id) AND i.input_amount>0)
+                  AND NOT (l.carried_in_from_load_id IS NOT NULL AND l.carried_in_gallons>0
+                           AND EXISTS (SELECT 1 FROM jsonb_to_recordset(public._field_load_carried_mix(l.carried_in_from_load_id,l.carried_in_gallons))
+                                         AS c(amount numeric) WHERE c.amount>0))) THEN
+      RAISE EXCEPTION 'FIELD_JOB_CLOSE_PRODUCTS_EMPTY: A pass sprayed acres from a tank that holds no product. Correct the tank or the pass first.';
     END IF;
     -- Codex App P2: never file a product with no computable dose (no carrier rate and no recipe rate).
     IF EXISTS(SELECT 1 FROM jsonb_array_elements(v_products) e
@@ -1436,6 +1452,10 @@ BEGIN
                              AND (e->>'rate')::numeric>=round(c.rate,10) AND (e->>'max_rate')::numeric=c.max_rate
                              AND e->>'max_rate_unit' IS NOT DISTINCT FROM c.max_rate_unit))
         ORDER BY c.product_name,c.record_id) FROM public._field_job_label_check(p_job_id) c WHERE c.over),'[]'::jsonb),
+    -- Each pass whose dose could not be compared with its label maximum (Mason, 2026-12-21: shown with the over ones).
+    'label_unchecked',COALESCE((SELECT jsonb_agg(jsonb_build_object('record_id',c.record_id,'product_id',c.product_id,
+        'product_name',c.product_name,'max_rate',c.max_rate,'max_rate_unit',c.max_rate_unit)
+        ORDER BY c.product_name,c.record_id) FROM public._field_job_label_check(p_job_id) c WHERE NOT c.comparable),'[]'::jsonb),
     'corrections',COALESCE((SELECT jsonb_agg(jsonb_build_object('id',c.id,'reason',c.reason,'had_invoice',c.had_invoice,
         'opened_by',c.opened_by,'opened_by_name',(SELECT pr.full_name FROM public.profiles pr WHERE pr.id=c.opened_by),
         'opened_at',c.opened_at,'closed_by',c.closed_by,'closed_at',c.closed_at,

@@ -85,6 +85,20 @@ describe('readSprayedFigures', () => {
     expect(sprayedFields(await readSprayedFigures('batch'), fields)).toMatchObject([{ acres: 80, crop: 'Wheat' }]);
   });
 
+  it('reads a Field 2.5 mixed line as CRX stock and customer-supplied parts, never all CRX', async () => {
+    const pass = filed('a', 80, 5, 0.0625);
+    const [line] = pass.product_data;
+    answer([{ ...pass, product_data: [
+      { ...line, quantity: 10, rate_per_acre: 0.125, customer_supplied: false, mixed_sources: true, crx_quantity: 4, customer_quantity: 6 },
+    ] }]);
+    const figures = await readSprayedFigures('batch');
+    expect(figures?.batch?.passes[0].products).toMatchObject([
+      { source: 'mixed', quantity: 10, split: { crx: 4, customer: 6 } },
+    ]);
+    answer([{ ...pass, product_data: [{ ...line, customer_supplied: false, mixed_sources: true }] }]);
+    await expect(readSprayedFigures('batch')).rejects.toThrow();
+  });
+
   it('preserves each filed source and combines matching products in the cross-job summary', async () => {
     const pass = filed('a', 80, 5, 0.0625);
     const [line] = pass.product_data;

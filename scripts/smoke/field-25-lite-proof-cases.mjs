@@ -357,14 +357,15 @@ export async function prove({ H, say, CASES, SQL, HASH, CANDIDATE, REVERSE, spaw
   const note7again = call(REP, `public.save_field_job_label_note('${J7.job}'::uuid,'${P7}'::uuid,'agronomist approved high-pressure section','note7')`, 'note retry');
   const cov7b = usage(J7.job).label_over.map((x) => String(x.covered)).join(',');
   close(J7.job);
+  const unchecked7 = usage(J7.job).label_unchecked.map((x) => (x.product_id === P7n ? 'P7n' : '?')).join(',');
   const flags7 = usage(J7.job).flags.filter((f) => f.code.startsWith('LABEL')).map((f) => `${f.code}:${f.product_id === P7 ? 'P7' : 'P7n'}`).sort().join(',');
   const notes7 = val(`SELECT count(*) FROM public.field_job_label_notes WHERE job_id='${J7.job}';`);
   caseResult(7, 'Label (warning only): average 1.0 gal/ac but one tank at 1.5 gal/ac over a 1 gal/ac maximum shows; a note is optional',
-    'close without a note would succeed; a note for a product not over refused NOT_OVER; covered false then true after the P7 note (retry adds no row); flags LABEL_RATE_OVER P7, NOT_COMPARABLE P7n',
+    'close without a note would succeed; a note for a product not over refused NOT_OVER; covered false then true after the P7 note (retry adds no row); flags LABEL_RATE_OVER P7, NOT_COMPARABLE P7n; the uncheckable pass listed (P7n)',
     `close ${close7.slice(0, 2)} / ${wrongNote.split(':')[0].split('|').at(-1)} / covered ${cov7a} -> ${cov7b} / note ${note7.label_note_id === note7again.label_note_id ? 'same id' : 'new id'}, ${notes7} notes; ${flags7}`,
     close7.startsWith('ok|') && refused(wrongNote, 'FIELD_LABEL_NOTE_NOT_OVER') && cov7a === 'false' && cov7b === 'true'
       && note7.label_note_id === note7again.label_note_id && notes7 === '1'
-      && flags7 === 'LABEL_RATE_NOT_COMPARABLE:P7n,LABEL_RATE_OVER:P7');
+      && flags7 === 'LABEL_RATE_NOT_COMPARABLE:P7n,LABEL_RATE_OVER:P7' && unchecked7 === 'P7n');
 
   // ---------------------------------------------------------------------------------------------------------------
   // 9 + 15 + 16 + 23 + 11b. Correction on a closed, not invoiced job.
@@ -462,7 +463,13 @@ export async function prove({ H, say, CASES, SQL, HASH, CANDIDATE, REVERSE, spaw
   confirm(L10, { vehicle: V10, jobs: [J10.job], inputs: [{ product: P10, amount: 10, job: J10.job, line: J10.lines[0] }], finished: 200 });
   const pass10 = pass(J10.job, J10.fields[0], 10, [[L10, 10]]);
   close(J10.job);
-  psql(`BEGIN; SET LOCAL session_replication_role=replica; UPDATE public.jobs SET status='invoiced' WHERE id='${J10.job}'; COMMIT;`);
+  const INV10 = nid();
+  psql(`BEGIN; SET LOCAL session_replication_role=replica;
+    INSERT INTO public.invoices(id,invoice_number,customer_id,invoice_type,status,invoice_date,due_date,total_amount_cents,created_by,posted_at)
+      SELECT '${INV10}','F25-INV-10',j.customer_id,'field_application','posted','${DAY}','${DAY}',12500,'${ADMIN}',now() FROM public.jobs j WHERE j.id='${J10.job}';
+    UPDATE public.jobs SET status='invoiced', invoice_id='${INV10}' WHERE id='${J10.job}'; COMMIT;`);
+  const invoice10 = () => val(`SELECT md5(to_jsonb(i)::text) FROM public.invoices i WHERE i.id='${INV10}';`);
+  const inv10a = invoice10();
   const snap10 = val(`SELECT captured_on::text||'|'||COALESCE(unit_price_cents::text,'-') FROM public.field_job_price_snapshots WHERE job_id='${J10.job}' AND product_id='${P10}';`);
   const repStart10 = rpc(REP, startExpr(J10.job));
   const repDecide10 = rpc(REP, decideExpr(J10.job, P10, 'planned', 'x'));
@@ -473,12 +480,14 @@ export async function prove({ H, say, CASES, SQL, HASH, CANDIDATE, REVERSE, spaw
   const fin10 = call(ADMIN, finishExpr(J10.job, start10.correction_id), 'admin finish 10');
   const snap10b = val(`SELECT captured_on::text||'|'||COALESCE(unit_price_cents::text,'-') FROM public.field_job_price_snapshots WHERE job_id='${J10.job}' AND product_id='${P10}';`);
   const u10 = usage(J10.job);
+  const inv10b = invoice10();
   caseResult(10, 'Invoiced job: rep refused, admin corrects; prices keep the invoiced day; usage change shown; status stays invoiced',
-    'rep start/decide/edit/finish INVOICED_ADMIN_ONLY; acres 10 -> 9.6 (actual 10, within 5%): billable 10 -> 9.6 usage_changed; snapshot unchanged; status invoiced; ALREADY_INVOICED',
+    'rep start/decide/edit/finish INVOICED_ADMIN_ONLY; acres 10 -> 9.6 (actual 10, within 5%): billable 10 -> 9.6 usage_changed; snapshot unchanged; status invoiced; ALREADY_INVOICED; the linked invoice row unchanged and still linked',
     `${[repStart10, repDecide10, repEdit10, repFinish10].map((x) => x.split(':')[0].split('|').at(-1)).join('/')}; admin edit ${adminEdit10.slice(0, 2)}; ${fin10.billable_before[0].billable} -> ${fin10.billable_after[0].billable} changed ${fin10.usage_changed} (shown ${u10.corrections[0].usage_changed}); snapshot ${snap10} -> ${snap10b}; ${u10.status}; ${codes(u10.ready_reasons)}`,
     [repStart10, repDecide10, repEdit10, repFinish10].every((x) => refused(x, 'FIELD_JOB_INVOICED_ADMIN_ONLY')) && adminEdit10.startsWith('ok|')
       && Number(fin10.billable_before[0].billable) === 10 && Number(fin10.billable_after[0].billable) === 9.6 && fin10.usage_changed
-      && u10.corrections[0].usage_changed && snap10 === snap10b && u10.status === 'invoiced' && codes(u10.ready_reasons) === 'ALREADY_INVOICED');
+      && u10.corrections[0].usage_changed && snap10 === snap10b && u10.status === 'invoiced' && codes(u10.ready_reasons) === 'ALREADY_INVOICED'
+      && inv10a !== '' && inv10a === inv10b && val(`SELECT invoice_id::text FROM public.jobs WHERE id='${J10.job}';`) === INV10);
 
   const outside10 = rpc(ADMIN, decideExpr(J10.job, P10, 'typed', line(usage(J10.job), P10).state, 12, 'recount'), { commit: false });
   caseResult('12f', 'Invoiced job: even an admin changes what it bills only inside a correction', 'FIELD_CORRECTION_REQUIRED',
@@ -628,10 +637,10 @@ export async function prove({ H, say, CASES, SQL, HASH, CANDIDATE, REVERSE, spaw
   close(J17.job);
   const pd17 = JSON.parse(val(`SELECT product_data::text FROM public.application_records WHERE job_applied_record_id='${pass17}';`));
   caseResult(17, 'One line per product: 5 lb ours + 5 lb grower\'s on 10 ac',
-    'one line, 10 lb, 1 lb/ac, customer_supplied false, mixed_sources true',
-    `${pd17.length} line(s): ${pd17.map((p) => `${p.quantity} ${p.unit}, ${p.rate_per_acre} ${p.rate_unit}, cs ${p.customer_supplied}, mixed ${p.mixed_sources}, src ${p.source_vendor_name}`).join('; ')}`,
+    'one line, 10 lb, 1 lb/ac, customer_supplied false, mixed_sources true, parts CRX 5 + grower 5',
+    `${pd17.length} line(s): ${pd17.map((p) => `${p.quantity} ${p.unit}, ${p.rate_per_acre} ${p.rate_unit}, cs ${p.customer_supplied}, mixed ${p.mixed_sources}, crx ${p.crx_quantity} + grower ${p.customer_quantity}, src ${p.source_vendor_name}`).join('; ')}`,
     pd17.length === 1 && Number(pd17[0].quantity) === 10 && Number(pd17[0].rate_per_acre) === 1 && pd17[0].customer_supplied === false
-      && pd17[0].mixed_sources === true);
+      && pd17[0].mixed_sources === true && Number(pd17[0].crx_quantity) === 5 && Number(pd17[0].customer_quantity) === 5);
 
   // ---------------------------------------------------------------------------------------------------------------
   // 20 + 24. Removing a pass deletes its record (history keeps it); a product taken off the tank loses its lot.
@@ -824,6 +833,23 @@ export async function prove({ H, say, CASES, SQL, HASH, CANDIDATE, REVERSE, spaw
   caseResult('33b', 'A correction that changes only a record\'s notes clears its lot too (any change clears)',
     'edit ok; B none; review record_changed', `edit ${edit33b.slice(0, 2)}; B ${b33b}; review ${fin33b.lots_to_review.map((x) => x.reason).join(',')}`,
     edit33b.startsWith('ok|') && b33b === 'none' && fin33b.lots_to_review.length === 1 && fin33b.lots_to_review[0].reason === 'record_changed');
+
+  // 34. A pass on two tanks, one corrected to water only: Finish refuses (Sol r4 HIGH 2).
+  const P34 = mkProduct();
+  const V34 = mkVehicle();
+  const J34 = mkJob({ fields: [20], recipe: [{ product: P34, rate: 1 }], vehicle: V34 });
+  const L34a = nid(); const L34b = nid();
+  confirm(L34a, { vehicle: V34, jobs: [J34.job], finished: 100, inputs: [{ product: P34, amount: 10, job: J34.job, line: J34.lines[0] }] });
+  confirm(L34b, { vehicle: V34, jobs: [J34.job], finished: 100, inputs: [{ product: P34, amount: 10, job: J34.job, line: J34.lines[0] }] });
+  pass(J34.job, J34.fields[0], 20, [[L34a, 10], [L34b, 10]]);
+  close(J34.job);
+  const c34 = call(ADMIN, startExpr(J34.job, 'tank A was water only'), 'start 34');
+  call(ADMIN, correctExpr(L34a, [{ product: P34, amount: 0, job: J34.job, line: J34.lines[0] }]), 'tank A water only');
+  const fin34 = rpc(ADMIN, finishExpr(J34.job, c34.correction_id), { commit: false });
+  caseResult(34, 'A pass on two tanks, one corrected to water only: Finish refuses rather than file the other tank\'s product over all its acres',
+    'FIELD_JOB_CLOSE_PRODUCTS_EMPTY', fin34.split(':')[0].split('|').at(-1), refused(fin34, 'FIELD_JOB_CLOSE_PRODUCTS_EMPTY'));
+  call(ADMIN, correctExpr(L34a, [{ product: P34, amount: 10, job: J34.job, line: J34.lines[0] }]), 'tank A restored');
+  call(ADMIN, finishExpr(J34.job, c34.correction_id), 'finish 34');
 
   // 32. A pass corrected to zero acres does not account for its field (Sol r3).
   const P32 = mkProduct();

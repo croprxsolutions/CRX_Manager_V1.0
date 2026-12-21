@@ -224,7 +224,8 @@ export interface ApplicatorSheetSafety {
 }
 
 /** The full, format-agnostic sheet payload. All three layouts read this. */
-export type FiledProductSource = 'customer' | 'crx' | 'unrecorded';
+/** 'mixed': one filed line holding CRX stock and the grower's product together (Field 2.5); split gives each part. */
+export type FiledProductSource = 'customer' | 'crx' | 'mixed' | 'unrecorded';
 
 export interface FiledBatchPass {
   recordNumber: string;
@@ -241,6 +242,7 @@ export interface FiledBatchPass {
     rate: number;
     rateUnit: string;
     source: FiledProductSource;
+    split?: { crx: number; customer: number };
     vendor: string | null;
   }>;
 }

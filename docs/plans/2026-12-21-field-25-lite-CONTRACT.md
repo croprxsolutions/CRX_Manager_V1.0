@@ -34,7 +34,7 @@ in the Codex handoff folder. Part 0 overrides Parts A/B of that note. Code read 
   "usage changed" and the admin credits or rebills by hand; stock always comes off the actual tank amounts.
 - Billing contract B3 (round once per job and product) and B6 (first-spray-day price) stay slice 3's job.
 - Kept from Part B: correction mode (status never changes, so holds are never rebuilt), the label-maximum note
-  (the only new close block, SPEC G6), one spray-record line per product (Dec 15–20, legally meaningful).
+  (SPEC G6; a warning, not a close block, Mason 2026-12-21), one spray-record line per product (Dec 15–20, legally meaningful).
 
 ## 1. Outcome and authority
 
@@ -166,7 +166,7 @@ re-files on an invoiced job (Finish neither sets nor clears it; a retired record
     revision, so any tank fix (same amounts from another warehouse included) counts. A record whose pass and tanks did
     not change is left alone (a 2.2 record in its older shape too); a new pass → new record; a record whose pass is
     removed or now 0 acres → history, then deleted (numbers retire as Undo Filing does); a pass a later correction
-    restores is filed with no lots and listed (`restored`). Records are locked before they are copied, in the lot
+    restores is filed with no lots and, when its retired record had lots, listed (`restored`). Records are locked before they are copied, in the lot
     editor's order. Finish stores the record ids it filed and the lot list, so a late retry returns them. A sprayed pass whose tank now holds no product is
     refused (`FIELD_JOB_CLOSE_PRODUCTS_EMPTY`). First-spray prices: missing ones are captured; on a job that is not
     invoiced every price moves to the (possibly corrected) first spray day, as close does; on an invoiced job
@@ -203,13 +203,21 @@ re-files on an invoiced job (Finish neither sets nor clears it; a retired record
   version lot (the live lot editor's version covers lot rows only; fix belongs to that editor); a tank fix inside a
   correction commits stock before Finish re-files, and the spray log shows the old dose until Finish (the job shows the
   open correction and billing is blocked; PR 2 shows it on the job); the live 2.2 carry helper does not cap an oversized
-  carry in the filed dose (pre-existing, own fix).
+  carry in the filed dose (pre-existing, own fix). Sol r4 MEDs, deferred with reasons: the stale lot editor and the
+  tank fix committing before Finish (repeats of the above); while a correction is open after an acreage change, the
+  spray report refuses to print because the job's acres and the filed records differ (correct: the record is in flux;
+  PR 2 shows "correction in progress" instead of the report error); a label note records the rate at save time, which
+  another user may have raised meanwhile (notes are optional and never gate anything since Mason's option B; the
+  hard-gate follow-up binds a note to the rate its author saw).
 
 ### 2.5 Legal record: one line per product
 
 `_field_work_pass_products` sums all sources of a product on a pass into one line (5 lb CRX + 5 lb grower on 10 ac
 = 1 lb/ac). `customer_supplied` is true only when every source was the grower's; `source_vendor_id` is kept when
-there is one source, else NULL; `source_vendor_name` lists the sources; `mixed_sources` is true when ours and the grower's share the line.
+there is one source, else NULL; `source_vendor_name` lists the sources; `mixed_sources` is true when ours and the grower's share the line, and such a line carries `crx_quantity` and
+`customer_quantity` (Sol r4 HIGH 1), which the spray report prints ("CRX stock 5 lb / Customer-supplied 5 lb") so the
+grower's share is never shown as CRX stock. Every tank a pass sprayed acres from must hold product, else close and
+Finish refuse (`FIELD_JOB_CLOSE_PRODUCTS_EMPTY`, Sol r4 HIGH 2).
 Records already filed keep their lines until
 a correction re-files them (the original stays in history). The label-maximum check is per tank segment, so an
 average across tanks cannot hide a high dose.
@@ -228,8 +236,9 @@ average across tanks cannot hide a high dose.
 ### 2.7 Existing rows and rollout
 
 Production has 0 batch jobs, so no live legacy rows. Staging test jobs keep their filed records; the new reader
-covers them read-only. The deployed app keeps calling `close_field_job` with the same signature; it now also refuses
-`FIELD_JOB_CLOSE_LABEL_NOTE`, shown by the existing error text. No switch changes. PR 1 and PR 2 reach production in
+covers them read-only. The deployed app keeps calling `close_field_job` with the same signature; it now also refuses a tank
+that holds no product (`FIELD_JOB_CLOSE_PRODUCTS_EMPTY`), shown by the existing error text; the label maximum never
+blocks it. No switch changes. PR 1 and PR 2 reach production in
 the same release (the screens are how the office decides and corrects).
 
 ## 3. Delivery
@@ -271,7 +280,9 @@ after PR 1 is on staging.
 16. Closed job: tank fix and review need a correction; inside one, `close_field_job`, `end_field_job_unsprayed`,
     crew saves and a second start are refused; a tank fix upstream of a closed job's carryover →
     `FIELD_LOAD_CORRECTION_NEEDED` naming it; an unconvertible unit → `FIELD_LOAD_CORRECTION_UNIT`.
-17. One line per product: 5 lb CRX + 5 lb grower on 10 ac → one line, 1 lb/ac.
+17. One line per product: 5 lb CRX + 5 lb grower on 10 ac → one line, 1 lb/ac, parts CRX 5 + grower 5.
+34. A pass on two tanks, one corrected to water only → Finish refuses (`FIELD_JOB_CLOSE_PRODUCTS_EMPTY`).
+10 (extended). The invoiced job has a real linked invoice; the correction leaves the invoice row and the link unchanged.
 18. Reverse script: refused while a correction is open; then restores the 2.2 bodies; a 2.2 close still works.
 20. A removed pass's record, field row and lot are deleted; the original stays in history.
 21. Zero sprayed acres at Finish → ended unsprayed, records retired, status and holds unchanged.

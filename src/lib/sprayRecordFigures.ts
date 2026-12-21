@@ -32,7 +32,7 @@ interface SprayRecordRow {
 type FiledProduct = Pick<RawSheetProduct, 'product_id' | 'product_name' | 'unit' | 'rate_unit' | 'epa_registration'>
   & { total_quantity: number; rate_per_acre: number };
 
-type FiledSourceLine = { product: FiledProduct; source: FiledProductSource; vendor: string | null };
+type FiledSourceLine = { product: FiledProduct; source: FiledProductSource; split?: { crx: number; customer: number }; vendor: string | null };
 
 interface BatchFigures {
   fields: Map<string, RawSheetField>;
@@ -115,14 +115,20 @@ function jobLevelFigures(record: SprayRecordRow): SprayedFigures {
 
 function filedSourceLine(value: unknown): FiledSourceLine {
   if (!value || typeof value !== 'object') throw incompleteBatch();
-  const { product_id, product_name, quantity, unit, rate_unit, rate_per_acre, epa_registration, customer_supplied, source_vendor_name } = value as Record<string, unknown>;
+  const { product_id, product_name, quantity, unit, rate_unit, rate_per_acre, epa_registration, customer_supplied, source_vendor_name,
+    mixed_sources, crx_quantity, customer_quantity } = value as Record<string, unknown>;
   if (typeof product_id !== 'string' || typeof product_name !== 'string' || typeof unit !== 'string'
     || typeof rate_unit !== 'string' || typeof quantity !== 'number' || !Number.isFinite(quantity)
     || typeof rate_per_acre !== 'number' || !Number.isFinite(rate_per_acre)) throw incompleteBatch();
+  // Field 2.5 files one line per product; a line holding CRX stock and the grower's product carries each part.
+  if (mixed_sources === true && (typeof crx_quantity !== 'number' || !Number.isFinite(crx_quantity)
+    || typeof customer_quantity !== 'number' || !Number.isFinite(customer_quantity))) throw incompleteBatch();
   return {
     product: { product_id, product_name, unit, rate_unit, rate_per_acre, total_quantity: quantity,
       epa_registration: typeof epa_registration === 'string' ? epa_registration : null },
-    source: customer_supplied === true ? 'customer' : customer_supplied === false ? 'crx' : 'unrecorded',
+    source: mixed_sources === true ? 'mixed'
+      : customer_supplied === true ? 'customer' : customer_supplied === false ? 'crx' : 'unrecorded',
+    ...(mixed_sources === true ? { split: { crx: crx_quantity as number, customer: customer_quantity as number } } : {}),
     vendor: typeof source_vendor_name === 'string' ? source_vendor_name.trim() || null : null,
   };
 }
@@ -149,8 +155,9 @@ function gatherBatchFigures(passes: SprayRecordRow[]): SprayedFigures {
     for (const product of combinePassProducts(lines)) addFiledQuantity(products, product);
     filedPasses.push({ recordNumber: pass.record_number, fieldName: field.field_name, acres: field.acres,
       date: pass.application_date, time: pass.application_time, applicatorName: pass.applicator_name,
-      products: lines.map(({ product, source, vendor }) => ({ name: product.product_name, registration: product.epa_registration,
-        quantity: product.total_quantity, unit: product.unit ?? '', rate: product.rate_per_acre, rateUnit: product.rate_unit ?? '', source, vendor })) });
+      products: lines.map(({ product, source, split, vendor }) => ({ name: product.product_name, registration: product.epa_registration,
+        quantity: product.total_quantity, unit: product.unit ?? '', rate: product.rate_per_acre, rateUnit: product.rate_unit ?? '', source,
+        ...(split ? { split } : {}), vendor })) });
   }
   const sprayedAcres = [...fieldAcres.values()].reduce((sum, acres) => sum + acres, 0);
   return { fieldAcres, plannedAcres: null, sprayedAcres,

@@ -9,6 +9,6 @@ label-maximum warning per pass with an optional office note (never blocks close)
 cleared for the office to re-enter; and one spray-record line per product. Stock still moves only
 through the live tank writer. Contract: `docs/plans/2026-12-21-field-25-lite-CONTRACT.md`.
 
-Proof observed: `node scripts/smoke/prove-field-25-lite-real-schema.mjs` passed 49/49 cases on a disposable database
+Proof observed: `node scripts/smoke/prove-field-25-lite-real-schema.mjs` passed 50/50 cases on a disposable database
 built from the production baseline (numbers, decisions, retries, races, roles, corrections, stock round trip, reverse).
 Not verified: any screen (PR 2), staging, or production; no live apply was made.

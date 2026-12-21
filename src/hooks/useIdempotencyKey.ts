@@ -36,14 +36,26 @@ import { generateIdempotencyKey } from '../lib/idempotency';
  *   resetKey(); // confirmed success only
  * }
  */
-// `persist` keeps unresolved keys in this tab's sessionStorage, so a lost reply can still be replayed
-// after the page is left and reopened (#4225). Off by default; storage errors fall back to memory.
+// `persist` keeps an unresolved key in this tab's sessionStorage for PERSIST_WINDOW_MS, so a lost reply
+// can still be replayed after the page is left and reopened (#4225). After the window a click is a new
+// intent and gets a fresh key (Mason, 2026-12-20: 10 minutes). Off by default; blocked storage falls back
+// to the in-memory map.
 const PERSIST_PREFIX = 'crx:idem:v1:';
-function readStored(slot: string): string | null {
-  try { return window.sessionStorage.getItem(PERSIST_PREFIX + slot); } catch { return null; }
+const PERSIST_WINDOW_MS = 10 * 60 * 1000;
+function readStored(slot: string): { available: boolean; key: string | null } {
+  try {
+    const raw = window.sessionStorage.getItem(PERSIST_PREFIX + slot);
+    if (!raw) return { available: true, key: null };
+    const [key, mintedAt] = raw.split('|');
+    if (key && Date.now() - Number(mintedAt) < PERSIST_WINDOW_MS) return { available: true, key };
+    window.sessionStorage.removeItem(PERSIST_PREFIX + slot);
+    return { available: true, key: null };
+  } catch {
+    return { available: false, key: null };
+  }
 }
 function writeStored(slot: string, key: string): void {
-  try { window.sessionStorage.setItem(PERSIST_PREFIX + slot, key); } catch { /* the in-memory copy still covers retries */ }
+  try { window.sessionStorage.setItem(PERSIST_PREFIX + slot, `${key}|${Date.now()}`); } catch { /* the in-memory copy still covers retries */ }
 }
 function removeStored(slot: string): void {
   try { window.sessionStorage.removeItem(PERSIST_PREFIX + slot); } catch { /* nothing stored */ }
@@ -51,13 +63,22 @@ function removeStored(slot: string): void {
 
 export function useIdempotencyKey(operation: string, userId: string, intentScope = '', persist = false) {
   const keysRef = useRef(new Map<string, string>());
-  const keyForSlot = useCallback((slot: string): string => {
-    let key = keysRef.current.get(slot) ?? (persist ? readStored(slot) : null) ?? undefined;
+  const keyForSlot = useCallback((scope: string): string => {
+    if (persist) {
+      // Storage is the source of truth while it works, so an expired key is never revived from memory.
+      const stored = readStored(scope);
+      if (stored.available) {
+        const key = stored.key ?? generateIdempotencyKey(operation, userId);
+        if (!stored.key) writeStored(scope, key);
+        keysRef.current.set(scope, key);
+        return key;
+      }
+    }
+    let key = keysRef.current.get(scope);
     if (!key) {
       key = generateIdempotencyKey(operation, userId);
-      if (persist) writeStored(slot, key);
+      keysRef.current.set(scope, key);
     }
-    keysRef.current.set(slot, key);
     return key;
   }, [operation, persist, userId]);
   const dropSlot = useCallback((slot: string): void => {
@@ -99,7 +120,11 @@ export function useIdempotencyKey(operation: string, userId: string, intentScope
   const hasKeyFor = useCallback(
     (scopeValue: string): boolean => {
       const slot = scopedKey(scopeValue);
-      return keysRef.current.has(slot) || (persist && readStored(slot) !== null);
+      if (persist) {
+        const stored = readStored(slot);
+        if (stored.available) return stored.key !== null;
+      }
+      return keysRef.current.has(slot);
     },
     [persist, scopedKey],
   );

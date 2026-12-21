@@ -206,6 +206,25 @@ describe('useIdempotencyKey persist (#4225)', () => {
     expect(afterSuccess.result.current.getKeyFor('quote-1')).not.toBe(key);
   });
 
+  it('treats a click more than 10 minutes later as a new copy (Mason, 2026-12-20)', () => {
+    window.sessionStorage.clear();
+    const now = vi.spyOn(Date, 'now').mockReturnValue(1_000_000);
+    try {
+      const first = renderHook(() => useIdempotencyKey('duplicate_quote', 'user-1', '', true));
+      const key = first.result.current.getKeyFor('quote-1');
+      now.mockReturnValue(1_000_000 + 9 * 60 * 1000);
+      expect(first.result.current.getKeyFor('quote-1')).toBe(key); // same visit, inside the window
+      first.unmount();
+      const within = renderHook(() => useIdempotencyKey('duplicate_quote', 'user-1', '', true));
+      expect(within.result.current.getKeyFor('quote-1')).toBe(key);
+      now.mockReturnValue(1_000_000 + 11 * 60 * 1000);
+      expect(within.result.current.hasKeyFor('quote-1')).toBe(false);
+      expect(within.result.current.getKeyFor('quote-1')).not.toBe(key); // even on the same open page
+    } finally {
+      now.mockRestore();
+    }
+  });
+
   it('does not store keys unless persist is on', () => {
     window.sessionStorage.clear();
     const { result, unmount } = renderHook(() => useIdempotencyKey('duplicate_quote', 'user-1'));

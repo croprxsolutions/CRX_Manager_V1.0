@@ -1,117 +1,117 @@
-# Behavior contract: $0-cost products + quote save "ambiguous cost" fix
+# Behavior contract: "No cost item" products ($0 cost)
 
-Date: 2026-12-20. Read at `origin/staging` a5794d66e6 and live production (read-only).
-Trigger: Mason could not save a live quote tonight (Q-2026-0019/0020 era): first
-`COST_BASIS_REQUIRED:38fe6c9c…` ("Water - De-Chlorinated", cost $0.00), then
-`QUOTE_ITEM_AMBIGUOUS_COST` on every retry, including after a reload.
-Mason: "enable a $0 cost basis on products, fold that in and do the fix".
+Date: 2026-12-21. Read at `origin/staging` a5794d66e6 and live production (read-only).
+Scope: **Part A only** ($0-cost products). The quote-save `QUOTE_ITEM_AMBIGUOUS_COST` fix (Part B) is a
+separate, later contract (Mason, 2026-12-21: "$0 cost first"); its first draft was returned by the cold
+challenge (160 findings) and is not carried here.
+
+Trigger: Mason could not quote "Water - De-Chlorinated" (product `38fe6c9c…`, cost $0.00):
+`COST_BASIS_REQUIRED`. Mason: "enable a $0 cost basis on products".
 
 ## Facts (with source)
 
-- F1. Live: 804 active products; 7 have NULL cost, 1 has $0.00 (the water product, created
-  2026-12-21 02:34 UTC with a governed cost-basis row at 0). (read-only query)
-- F2. Today "$0 cost" means "no cost entered" everywhere money is judged:
-  - `_snapshot_quote_item_cost` refuses `cost_at_quote_cents <= 0` ("Unknown/non-positive money is
-    never converted into a real zero-cost basis").
-  - `_enforce_below_cost_line` refuses `products.current_cost <= 0` (`COST_BASIS_REQUIRED`) for quote,
-    order and invoice product lines.
-  - `_convert_quote_to_order_owner_impl`, `_draw_down_quote_below_cost_impl_20260810`,
-    `_duplicate_quote_below_cost_impl_20260810`, `_restore_quote_version_owner_impl` each refuse cost <= 0.
-  - Order edit (A1 kept cost) and save_invoice treat a $0 `cost_per_unit` as "missing" and fall back to
-    the cents snapshot, then today's cost (`_enforce_below_cost_line`, Taha 2026-12-01 Q-B, Final Sol HIGH 1).
-  - `calculate_prices_from_margin` skips price derivation when cost <= 0.
-  - Screen: `src/lib/inventoryValue.ts` counts zero-cost stock as "no cost, value unknown";
-    `ProductStockSplit.tsx` the same.
-- F3. `QUOTE_ITEM_AMBIGUOUS_COST` (a) in `_save_quote_below_cost_impl_20260810` fires when a save has
-  2+ id-less lines of product X AND at least one saved line of X that the save did not name. The
-  current QuoteBuilder names every saved line it still shows (`savedLineIdFor`), and drops the id of a
-  line switched to another product (`pickQuoteProduct`). So the unnamed saved line is one the user
-  **deleted or switched away**, and the 2+ id-less lines are **new or switched-in** lines. Reload cannot
-  clear it, because redoing the same edit rebuilds the same payload (live edge logs: four identical
-  20,866-byte payloads at 04:41–04:47 UTC, before and after the reload).
-- F4. The fallback exists for old bundles that send no ids; the earlier caller flag "I send ids" was
-  rejected because a rep could set it, omit ids, and re-stamp unchanged lines at today's (lower) cost.
+- F1. Live: 804 active products; 7 NULL cost, 1 at $0.00 (water). (read-only query, 2026-12-21)
+- F2. Live: **no** quote, order or invoice line has ever stored a $0 cost, and no line of any kind uses
+  the water product (quote_items 0 / NULL cents: 0; order_items $0: 0; invoice product lines $0: 0).
+  So there is no legacy $0 line to interpret.
+- F3. Water's $0 was set the governed way: `product_cost_basis` row `manual_override`, 0 cents, reason
+  "Water is free to customers (Mason)", by an admin through the product page.
+- F4. Browser roles hold no column UPDATE grant on `products`; products are written only through
+  SECURITY DEFINER RPCs (`apply_product_setup` → `_apply_product_setup_update`,
+  `apply_product_pricing_change_set`, `_copy_parent_to_size`, `_insert_parent_size`, label/rate/metadata
+  RPCs). Only `apply_product_pricing_change_set` writes `current_cost`. (live `pg_proc` scan)
+- F5. Today "$0 cost" is refused as "no cost entered" at: `_snapshot_quote_item_cost`,
+  `_enforce_below_cost_line` (`COST_BASIS_REQUIRED` for quote/order/invoice product lines),
+  `_convert_quote_to_order_owner_impl`, `_draw_down_quote_below_cost_impl_20260810`,
+  `_duplicate_quote_below_cost_impl_20260810`, `_restore_quote_version_owner_impl`,
+  `_job_transfer_line_price_20270207` (`JOB_LINE_COST_MISSING`). Valuation treats $0 as unknown:
+  `_product_stock_split_preview`, `src/lib/inventoryValue.ts`, `ProductStockSplit.tsx`.
+  `create_invoice_from_blend_ticket` only warns about $0-priced lines of products with cost > 0, which
+  is already right for a no-cost item.
+- F6. Order/invoice "kept cost" fallbacks (`_enforce_below_cost_line`) treat a $0 dollar cost as missing
+  and fall back to the cents snapshot, then today's cost. For a no-cost item today's cost is always $0,
+  so every fallback lands on $0, the same number that is stored.
+- F7. Commission = % of profit (`compute_commission_amount`); a no-cost line's profit is its full revenue.
+  Commission paths: see "Commission" below (mapped separately).
 
-## Established decisions
+## Mason's decisions
 
-- D1. A1 (Mason 2026-11-25): "An edit never re-costs a line, including the edited line. Only a new
-  product line or a product swap takes today's cost."
-- D2. Cost is admin-only (Mason 2026-10-15). Below cost needs an admin (Mason 2026-11-22).
+- M1 (2026-12-21): an admin marks a product **"No cost item"**; only marked products may carry $0.
+- M2 (2026-12-21): **admins only** may mark it.
+- M3 (2026-12-21): the mark is **permanent**: once marked, cost stays $0 and the mark cannot be removed;
+  a product that later has a real cost is added as a new product.
+- M4 (2026-12-21): **a no-cost item never earns commission**, and it stays **chargeable** (any price ≥ $0),
+  even though that means changing the commission math (Mason chose this over "always free").
+- Established: cost is admin-only (2026-10-15); below cost needs an admin (2026-11-22).
 
 ## Outcome
 
-1. A product an admin deliberately marks as **"no cost item"** can carry a $0.00 cost and be quoted,
-   converted, drawn, duplicated, restored, ordered and invoiced. Its lines record $0 cost; price $0 or
-   more is never "below cost". A NULL cost, or a $0 cost on a product NOT marked, is refused exactly as today.
-   (Pending decision Q1/Q2.)
-2. A quote save that deletes (or switches away) a saved line of product X and adds two or more new lines
-   of X in the same save succeeds: the deleted lines are deleted, the new lines take today's cost (D1).
+A marked product can be quoted, converted, drawn, duplicated, restored, ordered, invoiced (order, job
+transfer / field app, blend ticket) at $0 cost. Its lines store $0 cost; any price ≥ $0 is never below
+cost; its profit never counts toward commission. A NULL cost, or $0 on an unmarked product, is refused
+exactly as today.
 
 ## Design (smallest change)
 
-### Part A: $0-cost products
-- New column `products.zero_cost_ok boolean NOT NULL DEFAULT false`. Only an admin can set it, through
-  the existing governed product pricing path (`apply_product_pricing_change_set`); browser roles get no
-  column UPDATE grant. History: the change is logged with the existing product pricing audit.
-- One helper `_cost_cents_is_real(p_cost_cents bigint, p_product_id uuid) RETURNS boolean`:
-  `cost > 0 OR (cost = 0 AND products.zero_cost_ok)`. Every refusal listed in F2 (SQL) uses it instead
-  of `> 0`. Order/invoice "kept cost" fallbacks: a flagged product's stored $0 is real, not missing.
-- Unflagging a product whose cost is $0 is refused while its cost is $0 (set a cost first).
-- Screen: Products page shows/edits the flag (admin only) beside cost; inventory value counts a flagged
-  $0 product as value $0, not "unknown". QuoteBuilder needs no change for Part A.
-- The water product gets flagged by Mason through the screen after deploy (not by a data migration).
-
-### Part B: release deleted lines explicitly
-- QuoteBuilder sends `released_item_ids`: the saved line ids it held at load/last save that this save
-  no longer names (deleted lines and lines switched to another product).
-- `save_quote` accepts it; each id must be a line of THIS quote (else `QUOTE_ITEM_ID_INVALID`); released
-  ids are marked consumed before the fallback, so they are never inherited by an id-less line. An id both
-  named and released is refused. Old bundles send nothing: behavior unchanged.
-- No new power: releasing a line equals deleting it, which a caller may already do and then re-add the
-  product at today's cost in a second save. Released lines keep every existing delete guard (drawn /
-  ordered line stamps, deferred FK).
+1. Column `products.no_cost_item boolean NOT NULL DEFAULT false`.
+   - `CHECK (NOT no_cost_item OR current_cost = 0)`: a marked product's cost can never move off $0, on
+     any write path (F4), with no per-RPC edits.
+   - BEFORE UPDATE trigger: `OLD.no_cost_item AND NOT NEW.no_cost_item` → `NO_COST_ITEM_PERMANENT`.
+     Marking (false → true) is allowed only inside the new RPC (transaction-local setting, the same
+     pattern as `crx.quote_cost_snapshot_passthrough`); any other write that flips it is refused.
+2. RPC `mark_product_no_cost_item(p_product_id uuid, p_idempotency_key text DEFAULT NULL)`,
+   SECURITY DEFINER, `search_path = public, pg_temp`, EXECUTE to `authenticated` only, refuses non-admin
+   (`INSUFFICIENT_ROLE`), refuses unless `current_cost = 0` exactly (`NO_COST_ITEM_COST_NOT_ZERO`),
+   locks the product row, idempotent (same key → same result; already marked → returns marked), writes
+   `logActivity`-equivalent activity row (actor, product, time).
+3. One SQL helper `_is_no_cost_item(p_product_id uuid) RETURNS boolean` (STABLE, reads the flag).
+   Each F5 refusal accepts **exactly 0** when the product is marked; NULL, negative, non-finite,
+   fractional cents and $0-unmarked keep today's refusals. In `_enforce_below_cost_line` the flag is
+   read in the same `SELECT … FOR SHARE` as `current_cost` (one consistent read).
+4. Valuation: `_product_stock_split_preview`, `inventoryValue.ts`, `ProductStockSplit.tsx` count a marked
+   product at $0 (known), not "no cost". Readers need the flag (add it to the product select).
+5. Products page (admin only): "No cost item" shown on the product; a "Mark as no-cost item" action,
+   offered only when cost is $0.00, with a confirm that says it is permanent. Reps see nothing new.
+6. **Interim price rule (until Part A2 lands):** a marked product's line must have price $0.00 on every
+   quote/order/invoice line (`_enforce_below_cost_line` refuses `NO_COST_ITEM_PRICE_MUST_BE_ZERO`). With
+   price $0 its profit is $0, so it can never earn commission (M4) before the commission change exists.
+   Water is free to customers today (F3), so this blocks nothing real. Part A2 lifts it.
+7. Water gets marked by Mason on the screen **after** the whole change is live (no data migration).
 
 ## State and failure
-- Existing rows: no row changes. All past lines with cost > 0 are unaffected. Order/invoice lines with
-  $0 dollar cost and a cents snapshot keep today's fallback unless the product is flagged.
-- Timing: idempotency key and row-version checks of save_quote unchanged; a stale page still gets the
-  existing stale-save refusal.
-- Rollout: DB PR first (compatible with deployed screen: new param optional, flag default false). Screen
-  PR after the DB is live.
+- Existing rows: none affected (F2). No backfill.
+- Timing: the mark RPC locks the product row; the CHECK makes a concurrent pricing change that sets a
+  non-zero cost on a marked product fail. A quote save that read the product before marking simply sees
+  it unmarked and refuses as today.
+- Undo: none by design (M3). A mistaken mark = keep it inactive and create a new product.
+- Rollout: DB PR first (column default false, helper, relaxed checks only for marked products; deployed
+  screens unaffected since nothing is marked). Screen PR after DB is live. Rollback: forward-only; once a
+  product is marked and used, the relaxed checks must stay (reverting would strand those lines).
 
-## Proof cases (local migrated DB / real screen, never production data)
-1. Flagged $0 product: quote save, convert, draw, duplicate, restore succeed; lines store 0 cents.
-2. Unflagged $0 product and NULL-cost product: every path above still refuses `COST_BASIS_REQUIRED`.
-3. Rep cannot set `zero_cost_ok` (RPC and direct PostgREST UPDATE denied); admin can.
-4. Unflag while cost is $0 → refused.
-5. Order edit of a flagged $0 line keeps $0 and is not judged below cost at price $0.
-6. Invoice from that order line: cost 0, not below cost; Reports/inventory show $0 value, not "unknown".
-7. Save with line X(saved) deleted + 2 new X lines + `released_item_ids=[X]` → succeeds; new lines take
-   today's cost; X line gone. Same payload without `released_item_ids` → still `QUOTE_ITEM_AMBIGUOUS_COST`.
-8. `released_item_ids` with another quote's line id → `QUOTE_ITEM_ID_INVALID`; id both named and released → refused.
-9. Releasing a drawn/ordered line → same refusal as deleting it today.
-10. Real screen: reproduce tonight's edit (delete a saved line, add two lines of that product) → saves.
+## Proof cases (local migrated DB / real screen; never production data)
+1. Marked water at price $0: quote save, sent-quote save, convert, draw, duplicate, restore, order edit,
+   invoice from order, job transfer invoice, blend-ticket invoice all succeed; every line stores 0 cost;
+   no below-cost prompt. Same at price $0.50 → `NO_COST_ITEM_PRICE_MUST_BE_ZERO` on every path.
+2. Unmarked $0 product and NULL-cost product: every path above still refuses exactly as today.
+3. Rep calling `mark_product_no_cost_item` → `INSUFFICIENT_ROLE`; admin with cost $0.01 →
+   `NO_COST_ITEM_COST_NOT_ZERO`; admin with $0 → marked, activity row written; repeat key → same result.
+4. Pricing change setting a marked product's cost to $1.00 → refused (CHECK); un-marking via any RPC → refused.
+5. Direct PostgREST UPDATE of `no_cost_item` by rep and admin → denied (no grant).
+6. Commission: order with a $10 normal line (profit $4) + water at $0 × 100 → commission rows equal the
+   same order without water, on create, edit, post and settle.
+7. Inventory page and stock split show water's stock at $0 value, not counted as "no cost".
+8. Real screen: admin marks water; rep builds and saves a quote with water; converts; invoices.
 
-## Open business decisions
-- Q1. What makes a $0 cost real? (a) Admin marks the product "no cost item" (recommended: a forgotten
-  cost can never quote at 100% margin). (b) Any $0 cost counts (simpler; a product with a cost left at
-  $0 by mistake would quote, order and pay commission at full margin).
-- Q2. Who can mark it: admins only (recommended, matches cost is admin-only) or admins and reps.
+## Part A2 (separate PR, later): commission exclusion
+Mapped 2026-12-21 (read-only): commission is % of one profit number per order (`orders.total_profit`) or
+per job invoice. Exclusion points: `_insert_commissions_for_order`, `_order_commission_base_20270306`,
+`_settle_order_commission_20270306`, `_update_order_items_impl`, `_close_undelivered_order_remainder_20260718`,
+`_insert_commissions_for_job`, `_save_invoice_lineage_unaware_impl_20260827`, via one shared helper; P&L
+reads stored rows and follows. All are Taha's billing lane: per ship.md › Taha's PRs the rule goes to
+Mason and Taha as a decision before code, and the PR needs Taha's Approve. A2 then lifts the interim
+price rule.
 
-## Mason's answers (2026-12-21)
-- Q1: **(a)** an admin marks the product "no cost item"; only marked products may carry $0.
-- Q2: **admins only**.
-
-## Cold challenge (Astra gpt-6.3-astra, high, 2026-12-21): FINDINGS 160 — contract returned for revision
-Main themes, to settle before any code:
-- Split into two independent PRs (Part A $0 cost, Part B quote line identity), each with its own proofs.
-- Part A: a booked $0 line must stay valid after the product flag or cost later changes (store the
-  authorization with the line/decision, do not re-read a mutable flag); stored cost and judged cost must
-  be the same number on every path; order/invoice "0 means missing" fallbacks; inventory value; rollback
-  that keeps honoring already-booked $0 lines. New DECISIONs raised: commission on full-margin revenue,
-  price setting for a $0 product, what happens when a marked product later gets a real cost.
-- Part B: diagnosis not yet proven against the real failing payload (UNVERIFIED); a release list can
-  re-open the rejected "omit ids to re-cost at today's price" hole and remove sent-price protection;
-  drawn/billed and job-locked lines; switch-away-then-back and section deletion. Needs redesign
-  (candidate: committed saved-line baseline with complete identity accounting).
-Full output: session scratchpad `astra/out.txt` (not committed; public repo).
+## Delivery
+- PR A1 (this contract minus A2): one migration + Products/inventory screens. Sol-listed. Touches
+  Taha-lane functions (`_enforce_below_cost_line`, convert, draw, job transfer pricing) → his review
+  before merge.

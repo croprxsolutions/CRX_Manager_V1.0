@@ -3466,6 +3466,18 @@ describe('QuoteBuilder', () => {
       expect(screen.getByRole('button', { name: 'Mark as presented' })).toBeDisabled();
     });
 
+    it('marks a rolled-over draft presented as rolled over, without saving it first (D1, Sol)', async () => {
+      const fixture = makeQuoteFixture('draft', 7);
+      mockFrom.mockImplementation((table: string) => buildChain({ data: table === 'quotes' ? fixture.quote : table === 'quote_sections' ? [fixture.section] : table === 'quote_items' ? [fixture.item] : table === 'customers' ? [{ id: 'customer-1', farm_name: 'Farm', assigned_tier: 1, is_active: true }] : table === 'products' ? [fixture.product] : [], error: null }));
+      mockRpc.mockImplementation((name: string) => Promise.resolve(name === 'quote_is_rollover_draft' ? { data: true, error: null }
+        : name === 'create_quote_version' ? { data: { version_number: 1, row_version: 8 }, error: null } : { data: null, error: null }));
+      renderQuoteBuilder(fixture.quote.id);
+      fireEvent.click(await screen.findByRole('button', { name: 'Preview & send' }));
+      fireEvent.click(await screen.findByRole('button', { name: 'Mark as presented' }));
+      await waitFor(() => expect(mockRpc).toHaveBeenCalledWith('create_quote_version', expect.objectContaining({ p_quote_id: fixture.quote.id, p_expected_row_version: 7 })));
+      expect(mockRpc.mock.calls.some(([name]) => name === 'save_quote')).toBe(false);
+    });
+
     it('hides the PDF totals only for this quote: redraws the preview, locks during an email, resets on another quote', async () => {
       const fixture = makeQuoteFixture('draft', 7);
       mockFrom.mockImplementation((table: string) => buildChain({ data: table === 'quotes' ? fixture.quote : table === 'quote_sections' ? [fixture.section] : table === 'quote_items' ? [fixture.item] : table === 'customers' ? [{ id: 'customer-1', farm_name: 'Farm', email: 'grower@example.com', assigned_tier: 1, is_active: true }] : table === 'products' ? [fixture.product] : [], error: null }));
@@ -4588,7 +4600,8 @@ describe('QuoteBuilder', () => {
     await waitFor(() => expect(mockRpc).toHaveBeenCalledWith('create_quote_version', expect.objectContaining({ p_quote_id: quote.id })));
     shown = other;
     await act(async () => { await router.navigate(`/quotes/${other.id}/edit`); });
-    await screen.findByDisplayValue('Other products');
+    // The pending mark belongs to the quote the rep left: the one now open can be edited.
+    expect(await screen.findByDisplayValue('Other products')).toBeEnabled();
     finishVersion(reply);
     await waitFor(() => expect(mockToast).toHaveBeenCalledWith(level, message));
     expect(mockToast).not.toHaveBeenCalledWith('success', expect.stringContaining('marked as presented'));

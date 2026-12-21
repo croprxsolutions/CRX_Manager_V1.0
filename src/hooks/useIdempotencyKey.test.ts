@@ -235,6 +235,18 @@ describe('useIdempotencyKey persist (#4225)', () => {
     expect(reopened.result.current.getKeyFor('quote-1')).not.toBe(key);
   });
 
+  it('keeps one key when storage can be read but not written (full quota)', () => {
+    window.sessionStorage.clear();
+    const set = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => { throw new Error('quota'); });
+    try {
+      const { result } = renderHook(() => useIdempotencyKey('duplicate_quote', 'user-1', '', true));
+      const key = result.current.getKeyFor('quote-1');
+      expect(result.current.getKeyFor('quote-1')).toBe(key);
+    } finally {
+      set.mockRestore();
+    }
+  });
+
   it('keeps working in memory when storage is blocked', () => {
     const spy = vi.spyOn(Storage.prototype, 'getItem').mockImplementation(() => { throw new Error('blocked'); });
     const set = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => { throw new Error('blocked'); });

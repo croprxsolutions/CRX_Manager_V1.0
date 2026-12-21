@@ -54,8 +54,8 @@ function readStored(slot: string): { available: boolean; key: string | null } {
     return { available: false, key: null };
   }
 }
-function writeStored(slot: string, key: string): void {
-  try { window.sessionStorage.setItem(PERSIST_PREFIX + slot, `${key}|${Date.now()}`); } catch { /* the in-memory copy still covers retries */ }
+function writeStored(slot: string, key: string): boolean {
+  try { window.sessionStorage.setItem(PERSIST_PREFIX + slot, `${key}|${Date.now()}`); return true; } catch { return false; }
 }
 function removeStored(slot: string): void {
   try { window.sessionStorage.removeItem(PERSIST_PREFIX + slot); } catch { /* nothing stored */ }
@@ -67,11 +67,17 @@ export function useIdempotencyKey(operation: string, userId: string, intentScope
     if (persist) {
       // Storage is the source of truth while it works, so an expired key is never revived from memory.
       const stored = readStored(scope);
+      if (stored.key) {
+        keysRef.current.set(scope, stored.key);
+        return stored.key;
+      }
       if (stored.available) {
-        const key = stored.key ?? generateIdempotencyKey(operation, userId);
-        if (!stored.key) writeStored(scope, key);
-        keysRef.current.set(scope, key);
-        return key;
+        // A full or refused store must not mint a new key per retry: then the in-memory key below is kept.
+        const key = generateIdempotencyKey(operation, userId);
+        if (writeStored(scope, key)) {
+          keysRef.current.set(scope, key);
+          return key;
+        }
       }
     }
     let key = keysRef.current.get(scope);

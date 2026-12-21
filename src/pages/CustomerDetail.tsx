@@ -62,6 +62,7 @@ import LogInteractionModal from '../components/customers/LogInteractionModal';
 import CustomerFacts from '../components/customers/CustomerFacts';
 import CustomerFinancingSection from '../components/customers/CustomerFinancingSection';
 import { hasPageAccess } from '../lib/pagePermissions';
+import { clearRepeatSource, pendingRepeatSource, rememberRepeatSource } from '../lib/pendingRepeatSource';
 import CustomerPrepCard from '../components/customers/CustomerPrepCard';
 import CustomerSearchPicker from '../components/customers/CustomerSearchPicker';
 import CustomerDocuments from '../components/customers/CustomerDocuments';
@@ -1048,20 +1049,29 @@ export default function CustomerDetail() {
     || (showCancelledQuotes && (!quotePlannedFilter || lastQuote.is_planned)));
   const repeatLastQuote = async () => {
     if (!repeatVisible) return;
+    const repId = profile?.id ?? '';
+    const customerKey = customer.id ?? '';
+    // An unconfirmed earlier Repeat makes its copy the newest quote; copy that earlier source again (#4212).
+    const sourceId = pendingRepeatSource(repId, customerKey) ?? lastQuote.id;
+    rememberRepeatSource(repId, customerKey, sourceId);
     try {
       // Keyed per source quote: the server binds the key to the quote it copies (KI-10 batch 4c).
-      const idemKey = duplicateQuoteIdem.getKeyFor(lastQuote.id);
+      const idemKey = duplicateQuoteIdem.getKeyFor(sourceId);
       const { data, error } = await runWithBelowCostApproval((reason) => supabaseUntyped.rpc('duplicate_quote', withBelowCostReason('duplicate_quote', {
-        p_source_quote_id: lastQuote.id,
+        p_source_quote_id: sourceId,
         p_performed_by: profile?.id as string,
         p_idempotency_key: idemKey,
       }, reason)));
-      if (error) { toast('error', 'Failed to duplicate quote'); return; }
+      // A refusal created nothing, so the next Repeat starts from the newest quote again.
+      if (error) { clearRepeatSource(repId, customerKey); toast('error', 'Failed to duplicate quote'); return; }
       const result = assertRpcResult<{ quote_id: string }>(data, 'duplicate_quote');
-      duplicateQuoteIdem.resetKeyFor(lastQuote.id);
+      clearRepeatSource(repId, customerKey);
+      duplicateQuoteIdem.resetKeyFor(sourceId);
       navigate(`/quotes/${result.quote_id}`);
     } catch (error: unknown) {
-      if (!isBelowCostApprovalHandledError(error)) toast('error', 'Failed to duplicate quote');
+      // Only a lost reply keeps the source; a cancelled below-cost prompt created nothing.
+      if (isBelowCostApprovalHandledError(error)) clearRepeatSource(repId, customerKey);
+      else toast('error', 'Failed to duplicate quote');
     }
   };
 

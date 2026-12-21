@@ -41,7 +41,7 @@ import { generateIdempotencyKey } from '../lib/idempotency';
 // intent and gets a fresh key (Mason, 2026-12-20: 10 minutes). Off by default; blocked storage falls back
 // to the in-memory map.
 const PERSIST_PREFIX = 'crx:idem:v1:';
-const PERSIST_WINDOW_MS = 10 * 60 * 1000;
+export const PERSIST_WINDOW_MS = 10 * 60 * 1000;
 function readStored(slot: string): { available: boolean; key: string | null } {
   try {
     const raw = window.sessionStorage.getItem(PERSIST_PREFIX + slot);

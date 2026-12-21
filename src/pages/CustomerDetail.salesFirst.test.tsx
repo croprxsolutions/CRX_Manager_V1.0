@@ -80,6 +80,7 @@ function renderAt(path: string) {
 describe('CustomerDetail puts sales first', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    window.sessionStorage.clear();
     mockFrom.mockImplementation((table: string) => {
       if (table === 'customers') return query(customer);
       if (table === 'quotes') return query(quotes);
@@ -153,6 +154,31 @@ describe('CustomerDetail puts sales first', () => {
     fireEvent.click(repeat);
     await waitFor(() => expect(mockUntypedRpc).toHaveBeenCalledWith('duplicate_quote', expect.objectContaining({ p_source_quote_id: 'quote-new' })));
     await waitFor(() => expect(screen.getByRole('status', { name: 'location' })).toHaveTextContent('/quotes/quote-copy'));
+  });
+
+  it('after a lost reply, Repeat on the reopened page copies the same source again, not the new copy (#4212)', async () => {
+    mockUntypedRpc.mockRejectedValueOnce(new Error('network lost'));
+    const first = renderAt('/customers/customer-1');
+    fireEvent.click(await screen.findByRole('button', { name: 'Repeat last quote' }));
+    await waitFor(() => expect(mockUntypedRpc).toHaveBeenCalledTimes(1));
+    const firstCall = mockUntypedRpc.mock.calls[0]?.[1] as { p_source_quote_id: string; p_idempotency_key: string };
+    first.unmount();
+
+    // The lost copy saved, so it is now the newest quote.
+    const copy = { ...quotes[0], id: 'quote-copy', quote_number: 'Q-201', status: 'draft', created_at: '2026-12-20T12:00:00Z' };
+    mockFrom.mockImplementation((table: string) => {
+      if (table === 'customers') return query(customer);
+      if (table === 'quotes') return query([copy, ...quotes]);
+      return query([]);
+    });
+    renderAt('/customers/customer-1');
+    fireEvent.click(await screen.findByRole('button', { name: 'Repeat last quote' }));
+    await waitFor(() => expect(mockUntypedRpc).toHaveBeenCalledTimes(2));
+    expect(mockUntypedRpc.mock.calls[1]?.[1]).toEqual(expect.objectContaining({
+      p_source_quote_id: firstCall.p_source_quote_id,
+      p_idempotency_key: firstCall.p_idempotency_key,
+    }));
+    expect(firstCall.p_source_quote_id).toBe('quote-new');
   });
 
   it('hides Repeat last quote when the customer has no quotes', async () => {

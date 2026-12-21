@@ -18,7 +18,10 @@ BEGIN
   END IF;
   IF NOT EXISTS (SELECT 1 FROM pg_proc p
                   WHERE p.oid = to_regprocedure('public.create_quote_version(uuid,uuid,text,text,bigint)')
-                    AND md5(replace(p.prosrc, chr(13), '')) = '8fbcf91c63dbc4b49a9e11dd9d99e363')
+                    AND md5(replace(p.prosrc, chr(13), '')) = '8fbcf91c63dbc4b49a9e11dd9d99e363'
+                    -- CREATE OR REPLACE resets argument defaults too: pin them (Luna).
+                    AND pg_get_function_arguments(p.oid) =
+                        'p_quote_id uuid, p_performed_by uuid, p_method text DEFAULT ''presented''::text, p_idempotency_key text DEFAULT NULL::text, p_expected_row_version bigint DEFAULT NULL::bigint')
      OR (SELECT count(*) FROM pg_proc WHERE pronamespace = 'public'::regnamespace AND proname = 'create_quote_version') <> 1 THEN
     RAISE EXCEPTION 'QUOTE_SEND_ROLE_AFTER_LOCK_REVERSE: the migration''s body is not in place (not applied, or already rolled back)';
   END IF;

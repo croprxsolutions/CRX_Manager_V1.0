@@ -55,11 +55,14 @@ BEGIN
         OR p.proowner <> 'postgres'::regrole
         OR NOT p.prosecdef
         OR p.proconfig IS DISTINCT FROM ARRAY['search_path=public, pg_temp']::text[]
+        -- CREATE OR REPLACE resets argument defaults too: pin them (Luna).
+        OR pg_get_function_arguments(p.oid) IS DISTINCT FROM
+           'p_quote_id uuid, p_performed_by uuid, p_method text DEFAULT ''presented''::text, p_idempotency_key text DEFAULT NULL::text, p_expected_row_version bigint DEFAULT NULL::bigint'
         OR ARRAY(SELECT DISTINCT CASE WHEN a.grantee = 0 THEN 'PUBLIC' ELSE a.grantee::regrole::text END
                    FROM aclexplode(p.proacl) a WHERE a.privilege_type = 'EXECUTE' ORDER BY 1)
            IS DISTINCT FROM pin.execs
   ) THEN
-    RAISE EXCEPTION 'PREFLIGHT_QUOTE_FUNCTION_DRIFT: create_quote_version differs from its pinned body, owner, mode, search_path or grants';
+    RAISE EXCEPTION 'PREFLIGHT_QUOTE_FUNCTION_DRIFT: create_quote_version differs from its pinned body, owner, mode, search_path, defaults or grants';
   END IF;
 END
 $preflight$;

@@ -65,8 +65,15 @@ import { earlyPayLine, earlyPayMatch, earlyPayMissedText, earlyPayTotal, formatE
 const formatPaymentCents = (cents: number): string =>
   Number.isSafeInteger(cents) ? formatExactCents(BigInt(cents)) : 'Amount out of range';
 
-const toDollarDisplay = (cents: number): string =>
-  Number.isSafeInteger(cents) ? centsToDollarInput(cents) : 'Out of range';
+type InvoiceRow = PaymentAllocationEntry & { oversizedInput?: string };
+
+function allocationDisplay(row: InvoiceRow): string {
+  if (row.allocated_cents <= 0) return '';
+  if (Number.isSafeInteger(row.allocated_cents)) return centsToDollarInput(row.allocated_cents);
+  // Keep the original digits editable. Never feed an error label into the money parser.
+  return row.oversizedInput && parseDollarsToCents(row.oversizedInput) === row.allocated_cents
+    ? row.oversizedInput : '';
+}
 
 const daysBetween = (from: string, to: Date): number => {
   const d = new Date(from);
@@ -134,7 +141,9 @@ interface PaymentToConfirm {
 const STALE_LIST_MESSAGE = "This customer's open invoices changed since you allocated. The amounts were cleared: allocate the check again.";
 
 const prepayMessage = (cents: number): string =>
-  `No invoices allocated. ${formatPaymentCents(cents)} will be added as prepay credit. Continue?`;
+  Number.isSafeInteger(cents)
+    ? `No invoices allocated. ${formatPaymentCents(cents)} will be added as prepay credit. Continue?`
+    : 'No invoices allocated. The check amount is out of range. Cancel and correct it before continuing.';
 
 // A payment received before its invoice existed is usually a wrong date: the statement would show it first.
 const laterInvoiceMessage = (numbers: string[], day: string): string =>
@@ -217,7 +226,7 @@ export default function PaymentAllocation() {
   const [paymentDateRefused, setPaymentDateRefused] = useState<string | null>(null);
 
   // Invoice list + allocations
-  const [invoices, setInvoices] = useState<PaymentAllocationEntry[]>([]);
+  const [invoices, setInvoices] = useState<InvoiceRow[]>([]);
   const [loadingInvoices, setLoadingInvoices] = useState(false);
   // The last invoice load failed: an error shows instead of "no open invoices".
   const [invoicesFailed, setInvoicesFailed] = useState(false);
@@ -348,7 +357,7 @@ export default function PaymentAllocation() {
     const unchanged = prev.length === mapped.length
       && mapped.every((inv, i) => prev[i].invoice_id === inv.invoice_id && prev[i].balance_cents === inv.balance_cents);
     if (keepAllocations && unchanged) {
-      setInvoices(prev.map((inv, i) => ({ ...mapped[i], allocated_cents: inv.allocated_cents })));
+      setInvoices(prev.map((inv, i) => ({ ...mapped[i], allocated_cents: inv.allocated_cents, oversizedInput: inv.oversizedInput })));
     } else {
       if (keepAllocations && prev.some((inv) => inv.allocated_cents > 0)) {
         toast('warning', STALE_LIST_MESSAGE);
@@ -431,10 +440,11 @@ export default function PaymentAllocation() {
   const checkAmountRefused = checkCentsParsed === null;
   const checkCents = checkCentsParsed ?? 0;
 
-  const setAllocationForInvoice = useCallback((invoiceId: string, cents: number) => {
+  const setAllocationForInvoice = useCallback((invoiceId: string, cents: number, input: string) => {
+    const oversizedInput = Number.isSafeInteger(cents) ? undefined : input;
     setInvoices((prev) =>
       prev.map((inv) =>
-        inv.invoice_id === invoiceId ? { ...inv, allocated_cents: cents } : inv,
+        inv.invoice_id === invoiceId ? { ...inv, allocated_cents: cents, oversizedInput } : inv,
       ),
     );
   }, []);
@@ -1156,15 +1166,15 @@ export default function PaymentAllocation() {
                                     aria-label={`Allocate to ${inv.invoice_number}`}
                                     aria-describedby={earlyPay.kind === 'none' ? undefined : lineId}
                                     type="text"
-                                    value={inv.allocated_cents > 0 ? toDollarDisplay(inv.allocated_cents) : ''}
-                                    placeholder="0.00"
+                                    value={allocationDisplay(inv)}
+                                    placeholder={Number.isSafeInteger(inv.allocated_cents) ? '0.00' : 'Out of range'}
                                     disabled={submitting}
                                     onChange={(e) => {
                                       const cents = parseDollarsToCents(e.target.value);
                                       // null = a third decimal digit. Refuse the keystroke rather than
                                       // drop the allocation to 0 (which would bank the money as prepay).
                                       if (cents === null) { toast('error', MONEY_PRECISION_MESSAGE); return; }
-                                      setAllocationForInvoice(inv.invoice_id, cents);
+                                      setAllocationForInvoice(inv.invoice_id, cents, e.target.value);
                                     }}
                                     className={`w-[120px] pl-5 pr-2 py-1.5 text-sm text-right border rounded-lg focus:outline-none focus:ring-2 ${
                                       overAllocated
@@ -1234,7 +1244,7 @@ export default function PaymentAllocation() {
                     <span className="text-secondary">Remaining:</span>{' '}
                     <span
                       className={`font-semibold ${
-                        remaining === 0
+                        !exactBalance ? 'text-secondary' : remaining === 0
                           ? 'text-crx-green'
                           : remaining > 0
                             ? 'text-amber-600'

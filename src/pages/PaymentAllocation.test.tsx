@@ -432,6 +432,24 @@ describe('Record Payments: faster entry', () => {
     expect(mockRpc).not.toHaveBeenCalled();
   });
 
+  it('preserves an oversized allocation for correction and formats the exact boundary', async () => {
+    renderPayments();
+    await chooseByKeyboard();
+    fireEvent.change(screen.getByLabelText('Check Amount'), { target: { value: '50' } });
+    const box = screen.getByLabelText('Allocate to INV-OLD');
+    fireEvent.change(box, { target: { value: '90071992547409.91' } });
+    expect(box).toHaveValue('90071992547409.91');
+    expect(screen.getByText('Allocated:').parentElement).toHaveTextContent('$90,071,992,547,409.91');
+    fireEvent.change(box, { target: { value: '90071992547409.93' } });
+    expect(box).toHaveValue('90071992547409.93');
+    expect(screen.getByText('Allocated:').parentElement).toHaveTextContent('Amount out of range');
+    fireEvent.change(box, { target: { value: '90071992547409.9' } });
+    expect(box).toHaveValue('90071992547409.90');
+    fireEvent.change(box, { target: { value: '25' } });
+    expect(box).toHaveValue('25.00');
+    expect(mockRpc).not.toHaveBeenCalled();
+  });
+
   it('does not show an exact remainder from a check outside the safe cent range', async () => {
     renderPayments();
     await chooseByKeyboard();

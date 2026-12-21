@@ -1,4 +1,4 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import { renderHook, act } from '@testing-library/react';
 import { useIdempotencyKey } from './useIdempotencyKey';
 import { fingerprintIntentPayload } from '../lib/idempotency';
@@ -184,5 +184,48 @@ describe('useIdempotencyKey', () => {
     let newIntentKey: string;
     act(() => { newIntentKey = result.current.getKeyFor(scopeFor(differentBoundary)); });
     expect(newIntentKey!).not.toBe(lostKey!);
+  });
+});
+
+describe('useIdempotencyKey persist (#4225)', () => {
+  it('keeps an unresolved key across unmount and reopen, and clears it on reset', () => {
+    window.sessionStorage.clear();
+    const first = renderHook(() => useIdempotencyKey('duplicate_quote', 'user-1', '', true));
+    const key = first.result.current.getKeyFor('quote-1');
+    first.unmount();
+
+    const reopened = renderHook(() => useIdempotencyKey('duplicate_quote', 'user-1', '', true));
+    expect(reopened.result.current.hasKeyFor('quote-1')).toBe(true);
+    expect(reopened.result.current.getKeyFor('quote-1')).toBe(key);
+    expect(reopened.result.current.getKeyFor('quote-2')).not.toBe(key);
+
+    act(() => reopened.result.current.resetKeyFor('quote-1'));
+    reopened.unmount();
+    const afterSuccess = renderHook(() => useIdempotencyKey('duplicate_quote', 'user-1', '', true));
+    expect(afterSuccess.result.current.hasKeyFor('quote-1')).toBe(false);
+    expect(afterSuccess.result.current.getKeyFor('quote-1')).not.toBe(key);
+  });
+
+  it('does not store keys unless persist is on', () => {
+    window.sessionStorage.clear();
+    const { result, unmount } = renderHook(() => useIdempotencyKey('duplicate_quote', 'user-1'));
+    const key = result.current.getKeyFor('quote-1');
+    expect(window.sessionStorage.length).toBe(0);
+    unmount();
+    const reopened = renderHook(() => useIdempotencyKey('duplicate_quote', 'user-1'));
+    expect(reopened.result.current.getKeyFor('quote-1')).not.toBe(key);
+  });
+
+  it('keeps working in memory when storage is blocked', () => {
+    const spy = vi.spyOn(Storage.prototype, 'getItem').mockImplementation(() => { throw new Error('blocked'); });
+    const set = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => { throw new Error('blocked'); });
+    try {
+      const { result } = renderHook(() => useIdempotencyKey('duplicate_quote', 'user-1', '', true));
+      const key = result.current.getKeyFor('quote-1');
+      expect(result.current.getKeyFor('quote-1')).toBe(key);
+    } finally {
+      spy.mockRestore();
+      set.mockRestore();
+    }
   });
 });

@@ -213,7 +213,7 @@ export default function CustomerDetail() {
   // Cost is admin-only (Mason, 2026-10-15).
   const isAdmin = profile?.role === 'admin';
   const { runWithBelowCostApproval } = useBelowCostApproval();
-  const duplicateQuoteIdem = useIdempotencyKey('duplicate_quote', profile?.id || '');
+  const duplicateQuoteIdem = useIdempotencyKey('duplicate_quote', profile?.id || '', '', true);
   // Scoped by the ROUTE ID because F1 makes this key OUTLIVE an ambiguous reply, and
   // this page does not remount when only `:id` changes (no `<x>/:id` route in
   // src/App.tsx carries a `key` prop). Unscoped, customer B would inherit customer A's

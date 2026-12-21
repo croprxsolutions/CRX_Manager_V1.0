@@ -125,7 +125,7 @@ export default function Quotes() {
   const myId = profile?.role === 'sales_rep' ? profile.id : null;
   const mineOnly = myId !== null && list.mine === '1';
   const { runWithBelowCostApproval } = useBelowCostApproval();
-  const duplicateQuoteIdem = useIdempotencyKey('duplicate_quote', profile?.id || '');
+  const duplicateQuoteIdem = useIdempotencyKey('duplicate_quote', profile?.id || '', '', true);
   // F3 act-from-list: convert a sent/revised quote to an order in place (confirm popup).
   const convertQuoteIdem = useIdempotencyKey('convert_quote_to_order', profile?.id || '');
   const [convertTarget, setConvertTarget] = useState<QuoteRow | null>(null);

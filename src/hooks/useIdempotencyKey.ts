@@ -36,45 +36,56 @@ import { generateIdempotencyKey } from '../lib/idempotency';
  *   resetKey(); // confirmed success only
  * }
  */
-export function useIdempotencyKey(operation: string, userId: string, intentScope = '') {
+// `persist` keeps unresolved keys in this tab's sessionStorage, so a lost reply can still be replayed
+// after the page is left and reopened (#4225). Off by default; storage errors fall back to memory.
+const PERSIST_PREFIX = 'crx:idem:v1:';
+function readStored(slot: string): string | null {
+  try { return window.sessionStorage.getItem(PERSIST_PREFIX + slot); } catch { return null; }
+}
+function writeStored(slot: string, key: string): void {
+  try { window.sessionStorage.setItem(PERSIST_PREFIX + slot, key); } catch { /* the in-memory copy still covers retries */ }
+}
+function removeStored(slot: string): void {
+  try { window.sessionStorage.removeItem(PERSIST_PREFIX + slot); } catch { /* nothing stored */ }
+}
+
+export function useIdempotencyKey(operation: string, userId: string, intentScope = '', persist = false) {
   const keysRef = useRef(new Map<string, string>());
+  const keyForSlot = useCallback((slot: string): string => {
+    let key = keysRef.current.get(slot) ?? (persist ? readStored(slot) : null) ?? undefined;
+    if (!key) {
+      key = generateIdempotencyKey(operation, userId);
+      if (persist) writeStored(slot, key);
+    }
+    keysRef.current.set(slot, key);
+    return key;
+  }, [operation, persist, userId]);
+  const dropSlot = useCallback((slot: string): void => {
+    keysRef.current.delete(slot);
+    if (persist) removeStored(slot);
+  }, [persist]);
   const scopedKey = useCallback(
     (scopeValue: string) => JSON.stringify([operation, userId, scopeValue]),
     [operation, userId],
   );
   const scope = scopedKey(intentScope);
 
-  const getKey = useCallback((): string => {
-    let key = keysRef.current.get(scope);
-    if (!key) {
-      key = generateIdempotencyKey(operation, userId);
-      keysRef.current.set(scope, key);
-    }
-    return key;
-  }, [operation, scope, userId]);
+  const getKey = useCallback((): string => keyForSlot(scope), [keyForSlot, scope]);
 
   // Retire only the current intent. Other unresolved scopes keep their replay
   // keys in case the user returns to them before this component unmounts.
   const resetKey = useCallback((): void => {
-    keysRef.current.delete(scope);
-  }, [scope]);
+    dropSlot(scope);
+  }, [dropSlot, scope]);
 
   // Some intents (for example a free-text cancellation reason) are available
   // only at submit time. Keep the same per-scope map semantics without making
   // the caller wait for a render before it can safely obtain the exact key.
-  const getKeyFor = useCallback((scopeValue: string): string => {
-    const dynamicScope = scopedKey(scopeValue);
-    let key = keysRef.current.get(dynamicScope);
-    if (!key) {
-      key = generateIdempotencyKey(operation, userId);
-      keysRef.current.set(dynamicScope, key);
-    }
-    return key;
-  }, [operation, scopedKey, userId]);
+  const getKeyFor = useCallback((scopeValue: string): string => keyForSlot(scopedKey(scopeValue)), [keyForSlot, scopedKey]);
 
   const resetKeyFor = useCallback((scopeValue: string): void => {
-    keysRef.current.delete(scopedKey(scopeValue));
-  }, [scopedKey]);
+    dropSlot(scopedKey(scopeValue));
+  }, [dropSlot, scopedKey]);
 
   // True when a key was minted for this scope and never retired — i.e. an
   // attempt went out and its outcome was never confirmed.
@@ -86,8 +97,11 @@ export function useIdempotencyKey(operation: string, userId: string, intentScope
   // has to decide whether that is someone else's change (refuse) or its own
   // lost response (replay the retained key and redeem the receipt).
   const hasKeyFor = useCallback(
-    (scopeValue: string): boolean => keysRef.current.has(scopedKey(scopeValue)),
-    [scopedKey],
+    (scopeValue: string): boolean => {
+      const slot = scopedKey(scopeValue);
+      return keysRef.current.has(slot) || (persist && readStored(slot) !== null);
+    },
+    [persist, scopedKey],
   );
 
   return { getKey, resetKey, getKeyFor, resetKeyFor, hasKeyFor };

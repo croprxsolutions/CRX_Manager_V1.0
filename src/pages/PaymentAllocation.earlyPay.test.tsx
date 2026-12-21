@@ -214,6 +214,26 @@ describe('Record Payment: early-pay discount (M5)', () => {
     expect(screen.getByLabelText('Allocate to CS-2026-0040')).not.toHaveAttribute('aria-describedby');
   });
 
+  it('hides the matching Fill during a customer search without changing the split', async () => {
+    tables([inv('i-29', 'CS-2026-0029', 64000, 0, null, '2026-11-10'), inv('i-37', 'CS-2026-0037', 123700, 2474, '2099-12-11')]);
+    await pickCustomer();
+    await screen.findByText(/Early-pay discount/);
+    fireEvent.change(screen.getByLabelText('Check Amount'), { target: { value: '1212.26' } });
+    const previous = screen.getByLabelText('Allocate to CS-2026-0029');
+    fireEvent.change(previous, { target: { value: '25' } });
+    const customerBox = screen.getByRole('combobox', { name: 'Customer' });
+    const match = () => screen.queryByRole('button', { name: 'Fill CS-2026-0037' });
+    expect(match()).toBeEnabled();
+    fireEvent.change(customerBox, { target: { value: 'Other farm' } });
+    expect(match()).toBeNull();
+    fireEvent.blur(customerBox);
+    expect(match()).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: /keep Hartley Farms/i }));
+    expect(match()).toBeEnabled();
+    expect(previous).toHaveValue('25.00');
+    expect(screen.getByLabelText('Allocate to CS-2026-0037')).toHaveValue('');
+  });
+
   it('names the invoice a check matches with its discount and fills only that one', async () => {
     tables([inv('i-29', 'CS-2026-0029', 64000, 0, null, '2026-11-10'), inv('i-37', 'CS-2026-0037', 123700, 2474, '2099-12-11')]);
     await pickCustomer();

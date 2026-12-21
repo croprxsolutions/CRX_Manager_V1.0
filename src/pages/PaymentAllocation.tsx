@@ -528,7 +528,7 @@ export default function PaymentAllocation() {
   }));
   const earlyPayLines = new Map(earlyPayRows.map((r) => [r.id, earlyPayLine({ ...r, unallocatedCents: checkCents - totalAllocated })]));
   const earlyPayDiscountCents = earlyPayTotal(earlyPayRows);
-  const earlyPayCheckMatch = checkCents > 0 ? earlyPayMatch(checkCents, earlyPayRows) : null;
+  const earlyPayCheckMatch = !customerBeingChanged && checkCents > 0 ? earlyPayMatch(checkCents, earlyPayRows) : null;
   // One polite announcement when a discount will be taken or has ended (the rows themselves are not live regions).
   const earlyPayStatus = earlyPayRows.flatMap((r) => {
     const line = earlyPayLines.get(r.id);

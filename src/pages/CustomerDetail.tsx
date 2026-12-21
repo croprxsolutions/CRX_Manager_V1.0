@@ -1052,7 +1052,10 @@ export default function CustomerDetail() {
     const repId = profile?.id ?? '';
     const customerKey = customer.id ?? '';
     // An unconfirmed earlier Repeat makes its copy the newest quote; copy that earlier source again (#4212).
-    const sourceId = pendingRepeatSource(repId, customerKey) ?? lastQuote.id;
+    // Its receipt code is shared with Quotes' Duplicate, so a copy confirmed there retires the marker too.
+    const pending = pendingRepeatSource(repId, customerKey);
+    const sourceId = pending && duplicateQuoteIdem.hasKeyFor(pending) ? pending : lastQuote.id;
+    if (sourceId !== pending) clearRepeatSource(repId, customerKey);
     rememberRepeatSource(repId, customerKey, sourceId);
     try {
       // Keyed per source quote: the server binds the key to the quote it copies (KI-10 batch 4c).
@@ -1062,16 +1065,15 @@ export default function CustomerDetail() {
         p_performed_by: profile?.id as string,
         p_idempotency_key: idemKey,
       }, reason)));
-      // A refusal created nothing, so the next Repeat starts from the newest quote again.
-      if (error) { clearRepeatSource(repId, customerKey); toast('error', 'Failed to duplicate quote'); return; }
+      // Kept on a refusal or a cancelled prompt: the server checks below cost before its replay receipt,
+      // so either can follow a copy that saved. Only a confirmed copy, or 10 minutes, retires it.
+      if (error) { toast('error', 'Failed to duplicate quote'); return; }
       const result = assertRpcResult<{ quote_id: string }>(data, 'duplicate_quote');
       clearRepeatSource(repId, customerKey);
       duplicateQuoteIdem.resetKeyFor(sourceId);
       navigate(`/quotes/${result.quote_id}`);
     } catch (error: unknown) {
-      // Only a lost reply keeps the source; a cancelled below-cost prompt created nothing.
-      if (isBelowCostApprovalHandledError(error)) clearRepeatSource(repId, customerKey);
-      else toast('error', 'Failed to duplicate quote');
+      if (!isBelowCostApprovalHandledError(error)) toast('error', 'Failed to duplicate quote');
     }
   };
 

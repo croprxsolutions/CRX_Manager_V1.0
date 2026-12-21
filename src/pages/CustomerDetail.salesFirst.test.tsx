@@ -181,6 +181,29 @@ describe('CustomerDetail puts sales first', () => {
     expect(firstCall.p_source_quote_id).toBe('quote-new');
   });
 
+  it('ignores the remembered source once that copy was confirmed elsewhere (#4212)', async () => {
+    mockUntypedRpc.mockRejectedValueOnce(new Error('network lost'));
+    const first = renderAt('/customers/customer-1');
+    fireEvent.click(await screen.findByRole('button', { name: 'Repeat last quote' }));
+    await waitFor(() => expect(mockUntypedRpc).toHaveBeenCalledTimes(1));
+    first.unmount();
+    // Quotes' Duplicate confirmed the copy of quote-new, retiring its shared receipt code.
+    for (let i = window.sessionStorage.length - 1; i >= 0; i -= 1) {
+      const k = window.sessionStorage.key(i);
+      if (k?.startsWith('crx:idem:v1:')) window.sessionStorage.removeItem(k);
+    }
+    const copy = { ...quotes[0], id: 'quote-copy', quote_number: 'Q-201', status: 'draft', created_at: '2026-12-20T12:00:00Z' };
+    mockFrom.mockImplementation((table: string) => {
+      if (table === 'customers') return query(customer);
+      if (table === 'quotes') return query([copy, ...quotes]);
+      return query([]);
+    });
+    renderAt('/customers/customer-1');
+    fireEvent.click(await screen.findByRole('button', { name: 'Repeat last quote' }));
+    await waitFor(() => expect(mockUntypedRpc).toHaveBeenCalledTimes(2));
+    expect(mockUntypedRpc.mock.calls[1]?.[1]).toEqual(expect.objectContaining({ p_source_quote_id: 'quote-copy' }));
+  });
+
   it('hides Repeat last quote when the customer has no quotes', async () => {
     mockFrom.mockImplementation((table: string) => (table === 'customers' ? query(customer) : query([])));
     renderAt('/customers/customer-1');

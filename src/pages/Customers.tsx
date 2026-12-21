@@ -25,6 +25,7 @@ import { filteredEmptyProps } from '../components/ui/filteredEmpty';
 import { listSortParam, oneOf, parseListSort, useUrlListState } from '../hooks/useUrlListState';
 import type { Customer } from '../types';
 import { phoneDialHref } from '../lib/phoneDial';
+import { applyTableSearchSort } from '../lib/tableSearchSort';
 
 /** Sentinel for the "no rep assigned" option — a real rep id is never this. */
 const UNASSIGNED_REP = '__unassigned__';
@@ -40,6 +41,7 @@ const STATUS_VALUES: readonly StatusFilter[] = ['active', 'inactive', 'all'];
 const TIER_VALUES = ['', '1', '2', '3'] as const;
 const NEEDS_VALUES: readonly ProfileNeedFilter[] = ['', 'missing-rep', 'missing-phone', 'missing-email', 'missing-crops', 'ready'];
 const SORTABLE_KEYS = ['farm_name', 'contact_name', 'assigned_sales_rep', 'assigned_tier', 'total_acres'];
+const SEARCH_KEYS = ['farm_name', 'contact_name', 'phone', 'email'];
 
 interface CustomerAssignmentResult {
   success: boolean;
@@ -203,11 +205,13 @@ export default function Customers() {
 
   const canBulkAction = profile?.role === 'admin' || profile?.role === 'sales_rep';
 
+  // DataTable applies the text search after the page filters. Bulk actions must see the same matches.
+  const selectable = applyTableSearchSort(filtered, SEARCH_KEYS, search, null, 'asc').filter((c) => c.is_active);
   const { selected, toggleSelect, toggleAll, clearSelection, selectedCount, selectedRows, allSelected } =
     useRowSelection({
-      data: filtered,
+      data: selectable,
+      pruneTo: selectable,
       getId: (c) => c.id,
-      isSelectable: (c) => c.is_active,
     });
   const assignmentIntentScope = `${assignmentRepId}|${selectedRows.map((customer) => customer.id).sort().join(',')}`;
   const assignmentIdem = useIdempotencyKey(
@@ -333,6 +337,7 @@ export default function Customers() {
   };
 
   const handleDeactivate = async () => {
+    if (!selectedRows.length || loadError) return;
     setDeactivating(true);
     try {
       const ids = selectedRows.map((c) => c.id);
@@ -618,7 +623,7 @@ export default function Customers() {
             columns={columns}
             searchable
             searchPlaceholder="Search customers..."
-            searchKeys={['farm_name', 'contact_name', 'phone', 'email']}
+            searchKeys={SEARCH_KEYS}
             searchValue={search}
             onSearchChange={(q) => setList({ q })}
             sortState={sort}
@@ -694,7 +699,7 @@ export default function Customers() {
                   <option value="missing-crops">Missing crops</option>
                   <option value="ready">Core profile ready</option>
                 </select>
-                {canBulkAction && !loadError && filtered.length > 0 && (
+                {canBulkAction && !loadError && selectable.length > 0 && (
                   <button
                     onClick={toggleAll}
                     className="px-3 py-2 text-xs font-medium text-secondary hover:text-nav-dark transition-colors"

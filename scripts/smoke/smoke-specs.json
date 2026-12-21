@@ -81,6 +81,14 @@
       "description": "Requires 20270429040000. Reviewed generics, clear and restore, activity, replay and rep reads. Full comparison fixtures run in Docker.",
       "covers": ["get_brand_vs_generic", "list_cmp_options", "list_cmp_reference_generics", "set_cmp_reference_generic", "set_cmp_copy", "set_cmp_generic_parent"]
     },
+    "save_cmp_label": {
+      "chain": "smoke-cmp2-manual-label.sql",
+      "container_only": true,
+      "container_prover": "prove-cmp2-manual-label-real-schema.mjs",
+      "area": ["pricing", "security", "idempotency"],
+      "description": "Manual label eligibility, saved reference choices, three-tier package pricing, admin and rep, withdrawal, expiry and replay.",
+      "covers": ["list_cmp_label_options", "preview_cmp_label", "save_cmp_label", "list_cmp_options_v2", "list_cmp_reference_generics_v2", "get_brand_vs_generic_v2", "set_cmp_generic_parent_v2", "set_cmp_reference_generic_v2", "set_cmp_copy_v2"]
+    },
     "get_driver_customers": {
       "chain": "smoke-driver-farm-lookup-chain.sql",
       "container_prover": "prove-driver-lookup-completion-recorded-at-real-schema.mjs",

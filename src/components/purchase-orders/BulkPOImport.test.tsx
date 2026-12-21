@@ -440,11 +440,20 @@ describe('BulkPOImport', () => {
     fireEvent.change(quantity, { target: { value: '' } });
     expect(screen.getByRole('button', { name: /import 0 pos/i })).toBeDisabled();
     expect(screen.getByText('Enter a quantity greater than zero or remove this line.')).toBeInTheDocument();
+    // Chromium may retain the unfinished text even though .value already reads blank.
+    const reset = vi.spyOn(quantity, 'value', 'set');
     fireEvent.blur(quantity);
+    expect(reset).toHaveBeenCalledWith('');
+    reset.mockRestore();
     expect(quantity.value).toBe('');
 
     Object.defineProperty(quantity, 'validity', { configurable: true, value: { badInput: false } });
     fireEvent.change(quantity, { target: { value: '0.09' } });
+    const valid = vi.spyOn(quantity, 'value', 'set');
+    fireEvent.blur(quantity);
+    expect(valid).not.toHaveBeenCalled();
+    valid.mockRestore();
+    expect(quantity.value).toBe('0.09');
     expect(screen.queryByText('Enter a quantity greater than zero or remove this line.')).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: /import 1 po/i }));
 

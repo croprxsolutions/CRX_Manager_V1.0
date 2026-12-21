@@ -1098,7 +1098,7 @@ export default function FieldView() {
                         rows={2}
                         className="w-full bg-white border border-gray-300 rounded-lg px-3 py-2 text-base text-nav-dark"
                       />
-                      <p id={`completion-notes-length-${card.job_id}`}className={notesStatus.invalid ? 'text-sm text-red-700' : 'text-sm text-secondary'}>
+                      <p id={`completion-notes-length-${card.job_id}`} className={notesStatus.invalid ? 'text-sm text-red-700' : 'text-sm text-secondary'}>
                         {notesStatus.message}
                       </p>
                     </div>

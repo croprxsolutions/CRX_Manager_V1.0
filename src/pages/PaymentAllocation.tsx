@@ -551,9 +551,7 @@ export default function PaymentAllocation() {
     // A row the Fill cleared is put back only if it is still clear (a later edit to it stays).
     setInvoices((prev) => prev.map((inv) => (!prior.has(inv.invoice_id) ? inv
       : inv.invoice_id === invoiceId || inv.allocated_cents === 0 ? { ...inv, allocated_cents: prior.get(inv.invoice_id) ?? 0 } : inv)));
-    // Undo can land on a line with no button (a part payment): then nothing waits to take the focus (Mason LOW 11).
-    const restored = prior.get(invoiceId) ?? 0;
-    earlyPayFocus.current = restored === 0 ? invoiceId : null;
+    earlyPayFocus.current = invoiceId;
   };
   const focusEarlyPayControl = (invoiceId: string) => (el: HTMLButtonElement | HTMLInputElement | null) => {
     if (el && earlyPayFocus.current === invoiceId) {
@@ -1126,7 +1124,7 @@ export default function PaymentAllocation() {
                           const overAllocated = inv.allocated_cents > inv.balance_cents;
                           const earlyPay = earlyPayLines.get(inv.invoice_id) ?? { kind: 'none' as const };
                           const lineId = `early-pay-${inv.invoice_id}`;
-                          const focusAmount = earlyPay.kind === 'offer' && !earlyPay.canFill;
+                          const focusAmount = earlyPay.kind === 'part' || ('canFill' in earlyPay && !earlyPay.canFill);
                           return (
                             <Fragment key={inv.invoice_id}>
                             <tr className={`${earlyPay.kind === 'none' ? 'border-b border-gray-50' : ''} hover:bg-gray-25`}>

@@ -3,9 +3,8 @@
 // builder (Terra). A clean Sol proof on the same commit stands in for it (Sol-list changes stop
 // Luna after two rounds). Codex's push guard REFUSES a push with neither (Mason, 2026-12-09:
 // "Luna required, hard block"); before that it only warned (2026-12-03). The Opus 5.5 pre-push
-// review was dropped the same day; run-claude-review.mjs still writes its receipt (a clean Opus 5.5 base-main or
-// base-staging run on the commit, whatever its effort). Nothing reads that receipt since the final Opus review
-// pilot was dropped (Mason, 2026-12-20).
+// review was dropped the same day, and run-claude-review.mjs stopped writing its receipt when the final Opus
+// review pilot was dropped (Mason, 2026-12-20), so Opus receipts no longer take room under the cap below.
 // A receipt marks that a review ran on this computer. It is a guard against a forgotten review,
 // not a proof: the Sol gate's own proof file is what the merge gates check.
 import { existsSync, mkdirSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";

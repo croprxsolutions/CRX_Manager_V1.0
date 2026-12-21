@@ -174,14 +174,14 @@ function paymentDateHelper(day: string, today: string, keptFromLastCheck: boolea
 
 /* ─── Component ────────────────────────────────────────────────────────── */
 
-async function recordPayment(
+function paymentArgs(
   payment: PaymentEntry,
   actor: string,
   idemKey: string,
   paymentDate?: string,
   token?: string,
 ) {
-  const { data, error } = await supabase.rpc('allocate_payment', {
+  return {
     p_customer_id: payment.customerId,
     p_total_cents: payment.cents,
     p_allocations: payment.allocations,
@@ -194,13 +194,13 @@ async function recordPayment(
     p_confirm_duplicate_token: token,
     p_performed_by: actor,
     p_idempotency_key: idemKey,
-  });
-  if (error) throw error;
-  const result = assertRpcResult<PaymentAllocationResult>(data, 'allocate_payment');
+  };
+}
+
+function requireConfirmedReceipt(result: PaymentAllocationResult) {
   if (result?.success !== true || !result.allocation_set_id) {
     throw new Error('Payment was not confirmed. Check Payment History or ask the office before entering it again.');
   }
-  return result;
 }
 
 export default function PaymentsPage() {
@@ -761,7 +761,11 @@ function PaymentAllocation({ onChecked }: { onChecked: () => void }) {
       // Keep the original key and any Record Anyway day so a lost reply replays the same receipt.
       const day = override?.paymentDate ?? (payment.dateChosen ? payment.paymentDate : overrideDayByKeyRef.current.get(idemKey));
       saveUnresolvedRef.current = true;
-      const result = await recordPayment(payment, profile.id, idemKey, day, override?.token);
+      const args = paymentArgs(payment, profile.id, idemKey, day, override?.token);
+      const { data, error } = await supabase.rpc('allocate_payment', args);
+      if (error) throw error;
+      const result = assertRpcResult<PaymentAllocationResult>(data, 'allocate_payment');
+      requireConfirmedReceipt(result);
       allocatePaymentIdem.resetKey();
       overrideDayByKeyRef.current.delete(idemKey);
       saveUnresolvedRef.current = false;
@@ -1300,6 +1304,7 @@ function PaymentAllocation({ onChecked }: { onChecked: () => void }) {
                     onClick={handleSubmit}
                     loading={submitting}
                     disabled={
+                      recovery.reloadRequired ||
                       customerBeingChanged ||
                       invoicesNotReady ||
                       paymentDateError !== null ||

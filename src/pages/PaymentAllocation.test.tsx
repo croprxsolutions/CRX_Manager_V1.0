@@ -1142,6 +1142,21 @@ describe('Record Payments: payment date and check number', () => {
     expect(screen.getByText('Check the previous payment')).toBeVisible();
   });
 
+  it('checks for a missing reply even on a tab opened earlier and never clears a newer warning', async () => {
+    const storage = 'crx:pending-payment:user-1';
+    const warning = { customerId: 'cust-1', cents: 50000, paymentDate: '2026-11-24', override: false, id: 'first', started: Date.now() };
+    await fillPayment('');
+    localStorage.setItem(storage, JSON.stringify(warning));
+    apply();
+    const check = await screen.findByRole('button', { name: /I checked the outcome/ });
+    const newer = JSON.stringify({ ...warning, id: 'second' });
+    localStorage.setItem(storage, newer);
+    fireEvent.click(check);
+    expect(await screen.findByText(/pending payment changed/)).toBeVisible();
+    expect(localStorage.getItem(storage)).toBe(newer);
+    expect(rpcCalls()).toHaveLength(0);
+  });
+
   it('keeps a pending send protected across navigation until the reply arrives', async () => {
     let finish!: (value: typeof saved) => void;
     mockRpc.mockReturnValueOnce(new Promise<typeof saved>(resolve => { finish = resolve; }));

@@ -45,10 +45,7 @@ test('reopens a payment after the server saves but confirmation is lost', async 
   await expect(page.getByRole('heading', { name: 'Check the previous payment' })).toBeVisible();
   await expect(page.getByText(/Test Payment Farm.*25\.00/)).toBeVisible();
   await expect(page.getByRole('button', { name: /Apply Payment/ })).toHaveCount(0);
-  await page.bringToFront();
-  await stale.getByRole('button', { name: /Apply Payment/ }).click();
-  await stale.getByRole('button', { name: /^Continue/ }).click();
-  await expect(stale.getByRole('heading', { name: 'Check the previous payment' })).toBeVisible();
+  await expect(stale.getByRole('button', { name: /Apply Payment/ })).toBeDisabled();
   expect(otherSends).toBe(0);
   const history = page.waitForEvent('popup');
   const list = page.context().waitForEvent('response', response => response.url().includes('/rest/v1/allocation_sets?'));
@@ -62,8 +59,10 @@ test('reopens a payment after the server saves but confirmation is lost', async 
   await page.getByRole('button', { name: /I checked the outcome/ }).click();
   await expect(page.getByRole('combobox', { name: 'Customer' })).toHaveValue('');
   expect(keys).toHaveLength(1);
-  await stale.getByRole('button', { name: /I checked the outcome/ }).click();
-  await expect(stale.getByText(/pending payment changed/)).toBeVisible();
+  await expect(stale.getByRole('button', { name: /Apply Payment/ })).toBeDisabled();
+  await stale.reload();
+  await expect(stale.getByRole('combobox', { name: 'Customer' })).toHaveValue('');
+  expect(otherSends).toBe(0);
   await stale.close();
   await page.setViewportSize({ width: 1440, height: 900 });
   const number = String(Date.now());

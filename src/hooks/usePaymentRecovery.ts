@@ -40,6 +40,7 @@ export function usePaymentRecovery(actor: string) {
   const [message, setMessage] = useState('');
   const owner = useRef<{ item: PendingPayment; release: () => void } | null>(null);
   const sending = useRef(false);
+  const [reloadRequired, setReloadRequired] = useState(false);
   const mounted = useRef(true);
   useEffect(() => {
     mounted.current = true;
@@ -49,29 +50,41 @@ export function usePaymentRecovery(actor: string) {
     };
   }, []);
 
+  function prepareRetry(held: { item: PendingPayment }, hint: PaymentHint) {
+    const { item } = held;
+    // Leave an hour of margin before the database may expire a 24-hour receipt.
+    const age = Date.now() - item.started;
+    if (read(key)?.id !== item.id || hint.customerId !== item.customerId || hint.cents !== item.cents
+      || age < 0 || age >= 23 * 60 * 60 * 1000) {
+      setMessage('Finish checking the earlier payment first. Reload Payments and check with the office.');
+      return false;
+    }
+    if (hint.override) {
+      const updated = { ...item, override: true, paymentDate: hint.paymentDate };
+      localStorage.setItem(key, JSON.stringify(updated));
+      held.item = updated;
+    }
+    return true;
+  }
+
   async function begin(hint: PaymentHint, current: () => boolean) {
+    if (reloadRequired) return false;
     if (sending.current) return 'busy';
     sending.current = true;
     let release;
     let started = false;
     try {
       if (owner.current) {
-        const { item } = owner.current;
-        const age = Date.now() - item.started;
-        if (read(key)?.id !== item.id || hint.customerId !== item.customerId || hint.cents !== item.cents
-          || age < 0 || age >= 23 * 60 * 60 * 1000) {
-          setMessage('Finish checking the earlier payment first. Reload Payments and check with the office.');
-          return false;
-        }
-        if (hint.override) {
-          const updated = { ...item, override: true, paymentDate: hint.paymentDate };
-          localStorage.setItem(key, JSON.stringify(updated));
-          owner.current.item = updated;
-        }
+        if (!prepareRetry(owner.current, hint)) return false;
       } else {
         release = await claim(key);
         if (!mounted.current || !current()) return false;
-        if (!release) { setMessage(busy); return false; }
+        if (!release) {
+          // Never send this filled-in copy after the other tab resolves its payment.
+          setReloadRequired(true);
+          setMessage(busy);
+          return false;
+        }
         const existing = read(key);
         if (existing) {
           setPending(existing);
@@ -128,5 +141,5 @@ export function usePaymentRecovery(actor: string) {
     }
   }
 
-  return { pending, message, begin, finish, acknowledge };
+  return { pending, message, reloadRequired, begin, finish, acknowledge };
 }

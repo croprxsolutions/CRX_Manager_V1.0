@@ -115,3 +115,45 @@ price rule.
 - PR A1 (this contract minus A2): one migration + Products/inventory screens. Sol-listed. Touches
   Taha-lane functions (`_enforce_below_cost_line`, convert, draw, job transfer pricing) → his review
   before merge.
+
+## M5 and targeted re-check settlement (2026-12-21)
+- **M5 (Mason, 2026-12-21, "Ship $0-price-only first"):** A1 ships with the interim rule (a no-cost item
+  is sold only at $0, so it can never earn commission); chargeability arrives with A2. This is Mason's
+  deliberate, temporary narrowing of M4, not a contradiction (re-check 1–5, 66 → DECISION, answered).
+- Re-check (Astra gpt-6.3-astra high, FINDINGS 68) settled as follows; the build follows these, which
+  override the earlier sections where they differ:
+  - **Eligibility (6, 18–27, 67, accepted):** `mark_product_no_cost_item` also refuses
+    (`NO_COST_ITEM_HAS_HISTORY`) a product with any quote line, quote version snapshot mention, order line,
+    invoice line, blend-ticket product, job chemical line, PO line, supplier price observation or
+    reservation. Every line of a marked product is therefore written after marking. Water: 0 of each
+    (read-only checks 2026-12-21). This removes every historical-cost case.
+  - **Constraint (7, 9, 10, accepted):** `CHECK (NOT no_cost_item OR current_cost IS NOT DISTINCT FROM 0)`,
+    plus a BEFORE UPDATE trigger that raises a readable `NO_COST_ITEM_COST_LOCKED` (staff create a new product)
+    before the CHECK. The governed pricing path writes the cost-basis row and `current_cost` in one
+    transaction, so a positive basis for a marked product rolls back whole.
+  - **Insert / unmark (8, 13, accepted):** BEFORE INSERT refuses `no_cost_item = true`; BEFORE UPDATE refuses
+    true→false and allows false→true only inside the marking RPC. New sizes and copies start unmarked.
+  - **One enforcement point (28–32, 35, accepted):** at the TOP of `_enforce_below_cost_line`, before every
+    early return, for a product line whose product is marked: price must be exactly $0 and any stored
+    extended/total amount $0 (`NO_COST_ITEM_PRICE_MUST_BE_ZERO`), and every stored cost field is set to 0
+    (quote `cost_at_quote_cents`/`current_cost`, order `cost_per_unit`/`cost_at_time_cents`, invoice
+    `cost_cents`). Covers rush pending lines, invoice descendants, conversion and draw copies, all writers.
+    The quote snapshot trigger runs first and stamps 0 for a marked product.
+  - **Rounding (33, 34, 36):** a marked product's cost is exactly 0 by CHECK and price exactly 0 by the rule,
+    so no fractional or rounding path exists for its lines; fractional checks for other products unchanged.
+  - **Visibility (56, 61, accepted):** the column gets no browser SELECT grant (cost columns are already
+    column-restricted); admins read it through `get_admin_cost_fields('products')`, which gains `no_cost_item`.
+  - **Inventory (57–59, accepted):** valuation needs known-zero vs unknown only for admins; one shared
+    classification in `inventoryValue.ts` used by both the row label and the total; a marked product's
+    value is 0 regardless of any supplied row value. Stock split keeps its current policy (63: technical,
+    moves already allowed; value shown as today).
+  - **Marking RPC (62, 65):** requires a typed reason (stored in the activity row), confirm names product and
+    size and says "permanent: cost stays $0, sold at $0 until charging is enabled, a real cost needs a new
+    product". Idempotent per key; same key for another product refused; concurrent marks serialize on the
+    row lock; already-marked returns success without a second activity row.
+  - **Timing (64):** marking takes the product row lock and the history check in one transaction; a quote
+    or duplicate that read the product unmarked just refuses as today (no wrong money possible either way).
+  - **Commission (46–55):** moot for A1 (profit is always $0 under M5); carried to the A2 contract with
+    Astra's two-table definition (eligible vs actual profit) as its starting point.
+  - **Delivery (65):** one PR, DB + screens; migration applied before the screens deploy; rollback is
+    forward-only once a product is marked (relaxed checks stay).

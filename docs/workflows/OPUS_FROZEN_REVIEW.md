@@ -1,6 +1,6 @@
-# Claude only — final Opus review from a trusted staging checkout
+# Claude only — Opus review from a trusted staging checkout
 
-Use only when directed by `.claude/commands/claude-review.md` Step 2. Preserve its checkout checks, exact model, capture validation and the full final Opus rules in ship.md.
+Use only when directed by `.claude/commands/claude-review.md` Step 2. Preserve its checkout checks, exact model and capture validation. This is an on-request review: the required final Opus review before a merge was dropped (Mason, 2026-12-20).
 
 Use a dedicated worktree in the lander's clone. Verify both worktrees share the same absolute Git common directory and the lander can read the saved output and per-run capture. Before generating either diff check for external diff settings and text converters applicable to the changed paths. Stop if any apply or if uncertain. The second diff must reproduce the wrapper's own invocation. All linked worktrees share the staging reference. If another session advances it during the run, discard the result and rerun on the refreshed staging revision.
 
@@ -42,4 +42,4 @@ if ($LASTEXITCODE -ne 0 -or (git rev-parse FETCH_HEAD) -ne $head) { throw 'The P
 "post-run: clean, pinned at $pinned, PR head unchanged" | Out-File -LiteralPath $saved -Append -Encoding utf8 -ErrorAction Stop
 ```
 
-Return to Step 2 for capture validation and the lander's settlement and recording requirements.
+Return to Step 2 for capture validation.

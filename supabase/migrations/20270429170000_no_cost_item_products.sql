@@ -168,11 +168,14 @@ BEGIN
     END IF;
     NEW.cost_cents := 0;
   ELSIF TG_TABLE_NAME = 'job_chemicals' THEN
-    -- A spray job's chemical line: no charge, and its catalog cost is $0 (the product's cost is locked at $0).
+    -- A spray job's chemical line: no charge and no cost. A cost above $0 is refused rather than changed here,
+    -- because save_job totals the job's cost from what it was sent before its lines are written (review round 5, H1).
     IF COALESCE(NEW.price_per_unit_cents, 0) <> 0 THEN
       RAISE EXCEPTION 'PRICE_FIXED_AT_ZERO:%', NEW.product_id USING ERRCODE = 'P0001';
     END IF;
-    IF NEW.cost_per_unit_cents IS NOT NULL THEN NEW.cost_per_unit_cents := 0; END IF;
+    IF COALESCE(NEW.cost_per_unit_cents, 0) <> 0 OR COALESCE(NEW.catalog_cost_stock_cents, 0) <> 0 THEN
+      RAISE EXCEPTION 'NO_COST_ITEM_COST_LOCKED: a no-cost item has no cost; set its cost on this job to $0.00' USING ERRCODE = 'P0001';
+    END IF;
   END IF;
   RETURN NEW;
 END;
@@ -268,6 +271,9 @@ BEGIN
       WHEN EXISTS (SELECT 1 FROM public.purchase_order_items x WHERE x.product_id = p_product_id) THEN 'purchase orders'
       WHEN EXISTS (SELECT 1 FROM public.receiving_records x WHERE x.product_id = p_product_id) THEN 'receiving'
       WHEN EXISTS (SELECT 1 FROM public.supplier_price_observations x WHERE x.product_id = p_product_id) THEN 'supplier prices'
+      WHEN EXISTS (SELECT 1 FROM public.supplier_price_import_rows x WHERE x.product_id = p_product_id) THEN 'supplier price imports'
+      -- Kept when a draft purchase-order line is removed (pre-staging review round 5, H2).
+      WHEN EXISTS (SELECT 1 FROM public.purchase_order_item_cost_changes x WHERE x.product_id = p_product_id) THEN 'purchase costs'
       WHEN EXISTS (SELECT 1 FROM public.rebate_claims x WHERE x.product_id = p_product_id) THEN 'rebate claims'
       WHEN EXISTS (SELECT 1 FROM public.below_cost_approvals x WHERE x.product_id = p_product_id) THEN 'below-cost approvals'
       WHEN EXISTS (SELECT 1 FROM public.invoice_line_share_snapshots x WHERE x.product_id = p_product_id) THEN 'invoice shares'

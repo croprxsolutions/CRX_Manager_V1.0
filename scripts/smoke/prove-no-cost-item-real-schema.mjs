@@ -188,6 +188,13 @@ try {
   priceProduct(P.basis, '2.50', '3.00', `basis1-${RUN}`);
   priceProduct(P.basis, '0.00', '0.00', `basis0-${RUN}`);
   refused(mark(ADMIN, P.basis, 'free', `nc-m8-${RUN}`), 'NO_COST_ITEM_NOT_NEW', 'product that once had a cost');
+  // A new, never-priced $0 product whose only trace is a kept purchase-cost record is refused.
+  const POCOST = randomUUID(); addProduct('pocost', POCOST); priceProduct(POCOST, '0.00', '0.00', `pocost-${RUN}`);
+  ok(asOwner(`SET LOCAL session_replication_role = replica;
+    INSERT INTO public.purchase_order_item_cost_changes (purchase_order_id, purchase_order_item_id, product_id,
+      old_unit_cost_cents, new_unit_cost_cents, quantity_received_at_change, source, reason, changed_by)
+    VALUES ('${randomUUID()}', '${randomUUID()}', '${POCOST}', NULL, 450, 0, 'entered', 'removed draft line', '${ADMIN}');`), 'kept purchase cost');
+  refused(mark(ADMIN, POCOST, 'free', `nc-m9-${RUN}`), 'purchase costs', 'product with a kept purchase cost');
   const first = ok(mark(ADMIN, P.water, 'Water is free to customers', `nc-m5-${RUN}`), 'admin marks water');
   const again = ok(mark(ADMIN, P.water, 'Water is free to customers', `nc-m5-${RUN}`), 'replay');
   assert.equal(again.trim(), first.trim(), 'the same key replays the same result');
@@ -273,6 +280,9 @@ try {
       diluent_rate, customer_supplied, cost_per_unit_cents, price_per_unit_cents, sort_order, warehouse)
     VALUES ('${JOB}', '${P.water}', 10, 'Gal', 1, 'Gal', 15, false, 0, ${price}, 0, '');`);
   refused(jobLine(50), 'PRICE_FIXED_AT_ZERO', 'job chemical line at $0.50');
+  refused(asOwner(`INSERT INTO public.job_chemicals (job_id, product_id, quantity, unit, rate_per_acre, rate_unit,
+      diluent_rate, customer_supplied, cost_per_unit_cents, price_per_unit_cents, sort_order, warehouse)
+    VALUES ('${JOB}', '${P.water}', 10, 'Gal', 1, 'Gal', 15, false, 40, 0, 0, '');`), 'NO_COST_ITEM_COST_LOCKED', 'job chemical line with a manual cost');
   ok(jobLine(0), 'job chemical line at $0');
   assert.equal(scalar(`SELECT price_per_unit_cents || '|' || cost_per_unit_cents FROM public.job_chemicals WHERE job_id = '${JOB}';`), '0|0');
   step('order/invoice/job: a Water line at $0.50 is refused (order edit, invoice line, total-only edit, spray job line); a cost-only edit is put back to $0; the rep sees only the price rule');

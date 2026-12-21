@@ -219,3 +219,11 @@ Reviewer agents (rls-security, migration-drift, compliance, types) found no BLOC
   `2026-12-21-no-cost-items-only-new-products.md`. Water: Mason turns off today's product and adds a new one.
 - **H1, spray jobs:** `zzzz_crx_no_cost_item_line` also runs on `job_chemicals`: a priced line of a marked product
   is refused at save and its cost per unit is $0.
+
+## Pre-staging apply review round 5 (2026-12-21)
+
+- **H1, spray-job cost:** a marked product's job chemical line with a cost above $0 is refused
+  (`NO_COST_ITEM_COST_LOCKED`) instead of being zeroed after `save_job` totals the job.
+- **H2, removed draft PO line:** the history check also reads `purchase_order_item_cost_changes` and
+  `supplier_price_import_rows`. Proven with a kept purchase-cost record.
+- Mason approved rounds past 5 (decision log `2026-12-21-no-cost-item-review-round-6.md`).

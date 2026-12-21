@@ -459,7 +459,7 @@ export function isCommissionPayoutsOff(error: unknown): boolean {
   return typeof message === 'string' && /^COMMISSION_PAYOUTS_OFF_UNTIL_M16\b/.test(message);
 }
 
-// 20270429170000: no-cost item refusals. A no-cost item is sold at exactly $0; that refusal carries only the
+// 20270429180000: no-cost item refusals. A no-cost item is sold at exactly $0; that refusal carries only the
 // product id (never its cost). The others carry a sentence after the code that names the product and the fix.
 function noCostItemMessage(message: string): string | null {
   if (/^PRICE_FIXED_AT_ZERO(?::|$)/.test(message)) {

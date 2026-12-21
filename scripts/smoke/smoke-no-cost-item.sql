@@ -1,4 +1,4 @@
--- No-cost items (20270429170000): an admin marks a $0-cost product with no history, then it quotes at $0 with a
+-- No-cost items (20270429180000): an admin marks a $0-cost product with no history, then it quotes at $0 with a
 -- $0 cost, a $0.50 price is refused, and the mark is permanent. Only invented rows; the final exception rolls the
 -- whole statement back. Full chain (convert, draw, copy, restore, commission): prove-no-cost-item-real-schema.mjs.
 DO $smoke$

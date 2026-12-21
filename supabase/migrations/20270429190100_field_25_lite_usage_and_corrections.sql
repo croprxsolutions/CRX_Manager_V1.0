@@ -113,6 +113,8 @@ CREATE TABLE public.field_job_corrections (
   CONSTRAINT field_job_corrections_start_key_unique UNIQUE (opened_by, start_key)
 );
 CREATE UNIQUE INDEX field_job_corrections_one_open_idx ON public.field_job_corrections(job_id) WHERE closed_at IS NULL;
+-- A Finish key closes one correction only, for good (Luna r1 #4).
+CREATE UNIQUE INDEX field_job_corrections_finish_key_idx ON public.field_job_corrections(closed_by, finish_key) WHERE finish_key IS NOT NULL;
 CREATE INDEX field_job_corrections_job_idx ON public.field_job_corrections(job_id, opened_at DESC);
 CREATE INDEX field_job_corrections_closed_by_idx ON public.field_job_corrections(closed_by);
 
@@ -388,11 +390,12 @@ AS $function$
            sum(public._field_load_convert_to_stock(d.dose, d.unit, p.max_label_rate_unit, p.product_form::text)) AS rate,
            bool_and(public._field_load_convert_to_stock(d.dose, d.unit, p.max_label_rate_unit, p.product_form::text) IS NOT NULL) AS comparable
       FROM doses d JOIN public.products p ON p.id = d.product_id
-     WHERE p.max_label_rate IS NOT NULL AND p.max_label_rate > 0
+     -- A stored maximum of zero is a maximum too (the label editor accepts it): any positive dose is over (Luna r1 #2).
+     WHERE p.max_label_rate IS NOT NULL AND p.max_label_rate >= 0
      GROUP BY d.record_id, d.segment_id, d.product_id
   )
   SELECT ps.record_id, ps.product_id, p.product_name, max(ps.rate), p.max_label_rate, p.max_label_rate_unit,
-         bool_and(ps.comparable), COALESCE(bool_or(ps.comparable AND round(ps.rate, 4) > p.max_label_rate), false)
+         bool_and(ps.comparable), COALESCE(bool_or(ps.comparable AND round(ps.rate, 10) > p.max_label_rate), false)
     FROM per_segment ps JOIN public.products p ON p.id = ps.product_id
    GROUP BY ps.record_id, ps.product_id, p.product_name, p.max_label_rate, p.max_label_rate_unit
 $function$;
@@ -532,6 +535,8 @@ AS $function$
                 THEN (array_agg(source_vendor_id))[1] END AS source_vendor_id,
            string_agg(DISTINCT source_vendor_name, ', ') AS source_vendor_name,
            bool_and(COALESCE(source_customer_supplied,false)) AS source_customer_supplied,
+           -- Ours and the grower's on one line: customer_supplied is false, so say the line is mixed (drift review M3).
+           bool_or(COALESCE(source_customer_supplied,false)) AND NOT bool_and(COALESCE(source_customer_supplied,false)) AS mixed_sources,
            -- Any segment with no computable dose leaves the product's dose NULL, so close refuses it (Codex App P2).
            is_rup,epa_registration,product_form,CASE WHEN count(*)=count(quantity) THEN sum(quantity) END AS quantity,
            CASE WHEN count(*)=count(quantity) THEN sum(quantity) END/NULLIF((SELECT applied_acres FROM pass),0) AS input_rate
@@ -545,7 +550,7 @@ AS $function$
     'product_id',product_id,'product_name',product_name,'quantity',quantity,'unit',input_unit,
     'rate_per_acre',COALESCE(converted_rate,input_rate),
     'rate_unit',CASE WHEN converted_rate IS NULL THEN input_unit||'/ac' ELSE rate_unit END,'source_vendor_id',source_vendor_id,
-    'source_vendor_name',source_vendor_name,'customer_supplied',source_customer_supplied,
+    'source_vendor_name',source_vendor_name,'customer_supplied',source_customer_supplied,'mixed_sources',mixed_sources,
     'epa_registration',epa_registration,'is_rup',is_rup)
     ORDER BY product_name,product_id), '[]'::jsonb) FROM labeled
 $function$;
@@ -1029,7 +1034,7 @@ CREATE OR REPLACE FUNCTION public.correct_field_load(
 RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path=public,pg_temp
 AS $function$
 DECLARE v_actor uuid:=auth.uid(); v_fp text; v_replay jsonb; v_result jsonb; v_linked boolean; v_blocker text;
-  v_previous uuid; v_closed_link boolean;
+  v_previous uuid; v_closed_link boolean; v_closed_chain boolean;
 BEGIN
   IF v_actor IS NULL THEN RAISE EXCEPTION 'AUTH_REQUIRED'; END IF;
   IF NOT EXISTS(SELECT 1 FROM public.profiles p WHERE p.id=v_actor AND p.is_active
@@ -1097,6 +1102,18 @@ BEGIN
        WHERE lj.load_id=p_load_id AND (j.stock_path<>'batch' OR j.deleted_at IS NOT NULL OR j.status NOT IN ('scheduled','in_progress','completed','invoiced'))) THEN
     RAISE EXCEPTION 'FIELD_LOAD_JOB_NOT_OPEN_BATCH';
   END IF;
+  -- 2.5: a tank on a closed job is the office's to fix (crew never write on a closed job, as 2.2 refused them), and
+  -- only an admin's once a linked job is invoiced, whether or not work is linked to the tank yet.
+  IF EXISTS(SELECT 1 FROM public.field_load_jobs lj JOIN public.jobs j ON j.id=lj.job_id
+       WHERE lj.load_id=p_load_id AND (j.status NOT IN ('scheduled','in_progress') OR j.invoice_id IS NOT NULL))
+     AND NOT public._field_work_is_office(v_actor) THEN
+    RAISE EXCEPTION 'FIELD_WORK_JOB_CLOSED: This job is closed to new work changes.';
+  END IF;
+  IF EXISTS(SELECT 1 FROM public.field_load_jobs lj JOIN public.jobs j ON j.id=lj.job_id
+       WHERE lj.load_id=p_load_id AND (j.status='invoiced' OR j.invoice_id IS NOT NULL))
+     AND NOT EXISTS(SELECT 1 FROM public.profiles p WHERE p.id=v_actor AND p.role='admin' AND p.is_active) THEN
+    RAISE EXCEPTION 'FIELD_JOB_INVOICED_ADMIN_ONLY: This job is invoiced. Only an admin can change it.';
+  END IF;
   -- 2.5: a closed linked job must be in correction, unless it ended unsprayed (no dose filed) and is not invoiced.
   SELECT j.job_number INTO v_blocker FROM public.field_load_jobs lj JOIN public.jobs j ON j.id=lj.job_id
    WHERE lj.load_id=p_load_id AND (j.status NOT IN ('scheduled','in_progress') OR j.invoice_id IS NOT NULL)
@@ -1130,14 +1147,24 @@ BEGIN
   SELECT l.current_revision_id INTO v_previous FROM public.field_loads l WHERE l.id=p_load_id;
   v_closed_link:=EXISTS(SELECT 1 FROM public.field_load_jobs lj JOIN public.jobs j ON j.id=lj.job_id
     WHERE lj.load_id=p_load_id AND j.status IN ('completed','invoiced'));
+  -- Luna r1 #1: a closed job that sprayed this tank's carryover (in correction by now) needs convertible units too.
+  v_closed_chain:=v_closed_link OR EXISTS(SELECT 1 FROM (WITH RECURSIVE down AS (
+        SELECT l.id FROM public.field_loads l WHERE l.carried_in_from_load_id=p_load_id AND l.carried_in_gallons>0
+        UNION SELECT l.id FROM public.field_loads l JOIN down d ON l.carried_in_from_load_id=d.id AND l.carried_in_gallons>0)
+      SELECT r.job_id FROM down JOIN public.job_applied_record_segments s ON s.load_id=down.id AND s.applied_acres>0
+        JOIN public.job_applied_record_fields f ON f.id=s.record_field_id JOIN public.job_applied_records r ON r.id=f.application_record_id
+       WHERE r.review_decision IS DISTINCT FROM 'removed') filed
+    JOIN public.jobs j ON j.id=filed.job_id WHERE j.status IN ('completed','invoiced'));
   v_result:=public._field_load_create_revision(p_load_id,p_expected_revision_id,'correct',p_reason,p_inputs,v_actor);
-  IF v_closed_link THEN
+  IF v_closed_chain THEN
     -- A closed job's tank may not take an input with no stock conversion: the live stock writer would hand back stock
     -- that was sprayed, and Finish could not file it. Raising here rolls the whole correction back, stock included.
     IF EXISTS (SELECT 1 FROM public.field_loads l JOIN public.field_load_inputs i ON i.revision_id=l.current_revision_id
         WHERE l.id=p_load_id AND i.stock_amount IS NULL AND i.input_amount>0 AND NOT COALESCE(i.source_customer_supplied,false)) THEN
       RAISE EXCEPTION 'FIELD_LOAD_CORRECTION_UNIT: Enter each product in a unit that converts to its stock unit.';
     END IF;
+  END IF;
+  IF v_closed_link THEN
     UPDATE public.field_loads SET leftover_recorded_revision_id=current_revision_id
      WHERE id=p_load_id AND leftover_disposition IS NOT NULL AND leftover_recorded_revision_id IS NOT DISTINCT FROM v_previous;
     v_result:=public._field_load_public_json(p_load_id);
@@ -1426,7 +1453,12 @@ BEGIN
   END IF;
   v_job:=public._field_job_office_write(p_job_id,v_actor);
   IF v_job.status NOT IN ('completed','invoiced') THEN RAISE EXCEPTION 'FIELD_CORRECTION_JOB_OPEN: This job is still open; edit it directly.'; END IF;
-  IF v_job.field_ended_unsprayed_at IS NOT NULL THEN RAISE EXCEPTION 'FIELD_CORRECTION_UNSPRAYED: This job ended unsprayed and has no spray record to correct.'; END IF;
+  -- A job ended unsprayed from the field has no spray record to correct. One a correction emptied (end unsprayed cannot
+  -- run on a closed job, so its mark came from a correction) may be corrected again, so a mistaken Finish can be undone.
+  IF v_job.field_ended_unsprayed_at IS NOT NULL
+     AND NOT EXISTS (SELECT 1 FROM public.field_job_corrections c WHERE c.job_id=p_job_id AND c.ended_unsprayed) THEN
+    RAISE EXCEPTION 'FIELD_CORRECTION_UNSPRAYED: This job ended unsprayed and has no spray record to correct.';
+  END IF;
   IF public._field_job_open_correction(p_job_id) IS NOT NULL THEN RAISE EXCEPTION 'FIELD_CORRECTION_ALREADY_OPEN: A correction is already open on this job.'; END IF;
   INSERT INTO public.field_job_corrections(job_id,reason,had_invoice,opened_by,billable_before,start_key,start_fingerprint)
     VALUES(p_job_id,btrim(p_reason),public._field_job_is_invoiced(p_job_id),v_actor,public._field_job_billable(p_job_id),
@@ -1475,6 +1507,10 @@ BEGIN
     ORDER BY j.id FOR NO KEY UPDATE;
   v_replay:=public.check_idempotency_intent(p_idempotency_key,'finish_field_job_correction',v_actor,v_fp);
   IF v_replay IS NOT NULL THEN RETURN v_replay->'result'; END IF;
+  -- Luna r1 #4: a Finish key already used on another correction never closes this one.
+  IF EXISTS (SELECT 1 FROM public.field_job_corrections c WHERE c.closed_by=v_actor AND c.finish_key=p_idempotency_key AND c.id<>p_correction_id) THEN
+    RAISE EXCEPTION 'IDEMPOTENCY_KEY_REUSED: this key already finished a different correction';
+  END IF;
   SELECT * INTO v_correction FROM public.field_job_corrections c WHERE c.id=p_correction_id AND c.job_id=p_job_id FOR UPDATE;
   IF NOT FOUND THEN RAISE EXCEPTION 'FIELD_CORRECTION_NOT_OPEN: This job has no such correction.'; END IF;
   IF v_correction.closed_at IS NOT NULL THEN
@@ -1508,6 +1544,9 @@ BEGIN
       field_ended_unsprayed_reason=v_correction.reason WHERE id=p_job_id;
   ELSE
     PERFORM public._field_job_close_checks(p_job_id);
+    -- Sprayed again after a correction had emptied it: no longer ended unsprayed.
+    UPDATE public.jobs SET field_ended_unsprayed_at=NULL,field_ended_unsprayed_by=NULL,field_ended_unsprayed_reason=NULL
+     WHERE id=p_job_id AND field_ended_unsprayed_at IS NOT NULL;
     -- Prices follow the first spray day until the job is invoiced; after that only missing prices are filled.
     PERFORM public._field_job_capture_close_prices(p_job_id,NOT public._field_job_is_invoiced(p_job_id));
     PERFORM public._field_job_file_records(p_job_id,v_actor,v_correction.id);
@@ -1545,10 +1584,34 @@ BEGIN
        'public.field_job_corrections'::regclass,'public.application_record_history'::regclass) AND NOT c.relrowsecurity) THEN
     RAISE EXCEPTION 'FIELD_25_POSTFLIGHT: row level security is off on a new table';
   END IF;
-  IF has_function_privilege('anon','public.get_field_job_usage(uuid)','EXECUTE')
-     OR has_function_privilege('authenticated','public._field_job_file_records(uuid,uuid,uuid)','EXECUTE')
-     OR has_table_privilege('authenticated','public.field_job_billing_decisions','INSERT') THEN
-    RAISE EXCEPTION 'FIELD_25_POSTFLIGHT: grants are wider than designed';
+  -- Every private helper this file creates or re-emits: no API role may run it.
+  IF EXISTS (SELECT 1 FROM pg_proc p CROSS JOIN unnest(ARRAY['anon','authenticated','service_role']) r(role)
+       WHERE p.pronamespace='public'::regnamespace
+         AND p.proname IN ('_field_25_append_only','_field_job_is_invoiced','_field_job_open_correction','_field_job_tank_used',
+           '_field_job_usage_detail','_field_job_usage_lines','_field_job_billable','_field_job_label_check','_field_job_flags',
+           '_field_job_ready_reasons','_field_work_pass_products','_field_job_lock_tanks','_field_job_close_checks',
+           '_field_job_capture_close_prices','_field_job_file_records','_field_work_assert_access','_field_job_office_write',
+           '_field_job_correction_result')
+         AND has_function_privilege(r.role, p.oid, 'EXECUTE')) THEN
+    RAISE EXCEPTION 'FIELD_25_POSTFLIGHT: a private helper is executable by an API role';
+  END IF;
+  -- The public RPCs: signed-in users only.
+  IF EXISTS (SELECT 1 FROM pg_proc p CROSS JOIN unnest(ARRAY['anon','service_role']) r(role)
+       WHERE p.pronamespace='public'::regnamespace
+         AND p.proname IN ('get_field_job_usage','field_job_billing_ready','decide_field_job_product','confirm_field_job_zero_price',
+           'save_field_job_label_note','start_field_job_correction','finish_field_job_correction','close_field_job',
+           'end_field_job_unsprayed','correct_field_load')
+         AND has_function_privilege(r.role, p.oid, 'EXECUTE')) THEN
+    RAISE EXCEPTION 'FIELD_25_POSTFLIGHT: a field RPC is executable by anon or service_role';
+  END IF;
+  -- The four tables: read only, and only by signed-in users (row security narrows that to the office).
+  IF EXISTS (SELECT 1 FROM unnest(ARRAY['public.field_job_billing_decisions','public.field_job_label_notes',
+         'public.field_job_corrections','public.application_record_history']) t(tbl)
+       CROSS JOIN unnest(ARRAY['anon','authenticated','service_role']) r(role)
+       CROSS JOIN unnest(ARRAY['INSERT','UPDATE','DELETE','TRUNCATE','REFERENCES','TRIGGER']) k(priv)
+       WHERE has_table_privilege(r.role, t.tbl, k.priv))
+     OR has_table_privilege('anon','public.field_job_corrections','SELECT') THEN
+    RAISE EXCEPTION 'FIELD_25_POSTFLIGHT: grants on a new table are wider than designed';
   END IF;
 END
 $postflight$;

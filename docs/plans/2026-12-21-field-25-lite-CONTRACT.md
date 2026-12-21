@@ -133,11 +133,13 @@ carry not yet taken, a shared tank another job has not closed, label rate over (
 **Slice 3 duties (not built here):** when it invoices, lock the job, every job sharing its tanks and those tanks
 (the close order), call the reasons helper under those locks, and invoice the billable list it read then. "Usage
 changed" against an invoice is shown per correction here (`billable_before` vs `billable_after`); comparing
-against the invoice's own quantities is slice 3's.
+against the invoice's own quantities is slice 3's. So is `application_records.invoice_id` on records a correction
+re-files on an invoiced job (Finish neither sets nor clears it; a retired record's link survives only in history).
 
 ### 2.4 Correction mode (closed jobs)
 
-- **Start**: office (admin once invoiced); batch job, status `completed` or `invoiced`, not ended unsprayed, no open
+- **Start**: office (admin once invoiced); batch job, status `completed` or `invoiced`, not ended unsprayed from
+  the field (a job a correction emptied may be corrected again, so a mistaken Finish can be undone), no open
   correction; reason required; stores the billable list as `billable_before`. Status never changes.
 - **Edits while open**: the existing office RPCs (pass save, review keep/remove, note link, close remaining acres)
   pass `_field_work_assert_access`. Crew writes stay refused. `close_field_job` and `end_field_job_unsprayed`
@@ -157,11 +159,22 @@ against the invoice's own quantities is slice 3's.
     → history, then deleted (numbers retire as Undo Filing does). A sprayed pass whose tank now holds no product is
     refused (`FIELD_JOB_CLOSE_PRODUCTS_EMPTY`). First-spray prices: missing ones are captured; on a job that is not
     invoiced every price moves to the (possibly corrected) first spray day, as close does; on an invoiced job
-    captured prices stay.
+    captured prices stay. A job a correction had emptied loses its ended-unsprayed mark.
   - No sprayed acres left: the end-unsprayed checks (no filed blend ticket, no unconverted stock), every filed
     record goes to history and is deleted, and the job is marked ended unsprayed (status unchanged).
   - Stores `billable_after`, `ended_unsprayed` and its retry key; closes the correction. Any failure saves nothing.
     An unchanged Finish changes nothing on the records, so it also serves as "cancel".
+- **Who re-files** (security review M1, settled from Part 0): before an invoice, any office user may Finish a
+  correction, which rewrites or retires that job's filed spray records; after an invoice only an admin may. This is
+  Part 0's rule ("after an invoice only an admin edits"), not a new one. Unlike Undo Filing (admin only, no copy kept),
+  every rewritten or retired record keeps its original in `application_record_history`, with who and which
+  correction.
+- **Crew on a closed job's tank** (security review H1/H2): refused (`FIELD_WORK_JOB_CLOSED`) even for a tank with no
+  work linked, as 2.2 refused them; a non-admin is refused once a linked job is invoiced.
+- **Accepted side effects**: `set_field_job_done` passes the gate inside a correction and may set or clear
+  `field_work_done_at` on the closed job; that field is read only together with `in_progress`, so nothing changes. A
+  correction that adds acres on a tank shared with another closed job makes that job's decision stale (2.2), which its
+  readiness then shows.
 - **"Usage changed"**: a closed correction whose `billable_after` differs from `billable_before` shows that
   difference on the job. The invoice is never touched; the admin credits or rebills by hand.
 - **Not in v1**: changing a recorded leftover on a closed job (it changes only the reference actual; the office can
@@ -171,7 +184,8 @@ against the invoice's own quantities is slice 3's.
 
 `_field_work_pass_products` sums all sources of a product on a pass into one line (5 lb CRX + 5 lb grower on 10 ac
 = 1 lb/ac). `customer_supplied` is true only when every source was the grower's; `source_vendor_id` is kept when
-there is one source, else NULL; `source_vendor_name` lists the sources. Records already filed keep their lines until
+there is one source, else NULL; `source_vendor_name` lists the sources; `mixed_sources` is true when ours and the grower's share the line.
+Records already filed keep their lines until
 a correction re-files them (the original stays in history). The label-maximum check is per tank segment, so an
 average across tanks cannot hide a high dose.
 
@@ -237,14 +251,18 @@ after PR 1 is on staging.
 22. Two offices decide at once on the same state → the second is told it changed.
 23. Not invoiced: a corrected first spray day reprices.
 24. A product corrected off the tank leaves the record and its lot.
+25. Ended unsprayed: the crew member who mixed an unsprayed tank cannot fix it; the office can.
+26. An unsprayed tank on a closed job in correction: crew refused; once invoiced, a rep refused, an admin allowed.
 27. Finish refuses a sprayed pass whose tank holds no product.
+28. Label: a zero maximum, and a dose over the maximum in the fifth decimal, both need a note.
+12c. A Finish key never closes a second correction, even after its receipt expires.
 
 ## Cold challenge (Astra, gpt-6.3-astra high, 2026-12-21)
 
 62 findings. Accepted and built: unconvertible units on a closed job's tank fix, empty product list, unknown
 upstream carry, ended unsprayed, stale-state decisions, zero-price bound to quantity, price rule on every source,
 reprice rule, zero-acre Finish, changed-only re-filing with applicator and lots, per-segment and per-product label
-checks, durable retry keys and Finish by correction id, slice 3 duties, reverse refusal while open. Declined with
+checks, durable retry keys and Finish by correction id, slice 3 duties, reverse refusal while open. Later reviews (security, schema drift, Luna round 1) added: crew never fix a closed job's tank, admin only once invoiced; an emptied job can be corrected again; mixed-source lines marked; convertible units on an upstream tank too; a zero label maximum counts; label rates compared unrounded (10 places); one Finish key per correction. Declined with
 reasons recorded in the session (pre-existing live stock-writer behavior, already enforced, flags rather than
 blocks, or B6/slice 3 scope). No business decision for Mason arose.
 

@@ -1,11 +1,14 @@
 -- Reverse of 20270429190100_field_25_lite_usage_and_corrections.sql (Field Application 2.5 lite).
 -- Re-emits the five 2.2 bodies it replaced (copied unchanged from 20270417120000_field_work_entries.sql), then drops
 -- the functions it added. The four new tables and their rows are KEPT (decisions, label notes, corrections and the
--- spray-record history are audit data); re-applying 2.5 afterwards needs a new migration.
+-- spray-record history are audit data), and so is their append-only trigger function `_field_25_append_only`, which
+-- those tables' triggers need; re-applying 2.5 afterwards needs a new migration.
 -- Refuses while any correction is open: after the reverse, its job would be closed with half-made edits and no
 -- way to finish them.
--- Run as the migration owner (postgres), in one transaction.
+-- Run as the migration owner (postgres). The file is its own transaction, so the open-correction check and the swap
+-- cannot be split.
 
+BEGIN;
 SET LOCAL lock_timeout = '5s';
 
 DO $reverse_preflight$
@@ -580,3 +583,4 @@ BEGIN
   END IF;
 END
 $reverse_postflight$;
+COMMIT;

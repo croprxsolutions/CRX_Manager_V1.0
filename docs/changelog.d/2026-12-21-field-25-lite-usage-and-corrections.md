@@ -8,6 +8,6 @@ mode for closed jobs (admin only once invoiced, the invoice never changed, a "us
 label-maximum note per product required at close; and one spray-record line per product. Stock still moves only
 through the live tank writer. Contract: `docs/plans/2026-12-21-field-25-lite-CONTRACT.md`.
 
-Proof observed: `node scripts/smoke/prove-field-25-lite-real-schema.mjs` passed 30/30 cases on a disposable database
+Proof observed: `node scripts/smoke/prove-field-25-lite-real-schema.mjs` passed 34/34 cases on a disposable database
 built from the production baseline (numbers, decisions, retries, races, roles, corrections, stock round trip, reverse).
 Not verified: any screen (PR 2), staging, or production; no live apply was made.

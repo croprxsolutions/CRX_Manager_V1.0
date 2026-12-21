@@ -290,7 +290,10 @@ AS $function$
      WHERE r.job_id = p_job_id AND r.review_decision IS DISTINCT FROM 'removed' AND f.applied_acres > 0
      GROUP BY f.field_id
   ), recipe AS (
-    SELECT jc.product_id, COALESCE(jc.customer_supplied, false) AS cs, jc.rate_per_acre, jc.rate_unit,
+    -- Sol r5: a dry product's 'oz' rate is a dry ounce (the catalog's 'Dry oz'), never a fluid one.
+    SELECT jc.product_id, COALESCE(jc.customer_supplied, false) AS cs, jc.rate_per_acre,
+           CASE WHEN p.product_form::text = 'dry' AND lower(public.normalize_rate_unit(jc.rate_unit)) = 'oz'
+                     AND lower(jc.rate_unit) !~ '(^|[^a-z])(fl|fluid)' THEN 'Dry oz' ELSE jc.rate_unit END AS rate_unit,
            p.inventory_unit, p.product_form::text AS form
       FROM public.job_chemicals jc JOIN public.products p ON p.id = jc.product_id WHERE jc.job_id = p_job_id
   ), planned AS (
@@ -1346,6 +1349,11 @@ BEGIN
   -- every source, as close checks carried mix (Sol r1).
   IF v_closed_link AND EXISTS (SELECT 1 FROM public.field_loads l JOIN public.field_load_inputs i ON i.revision_id=l.current_revision_id
         WHERE l.id=p_load_id AND i.stock_amount IS NULL AND i.input_amount>0 AND NOT COALESCE(i.source_customer_supplied,false))
+     -- Sol r5: the grower's product draws no stock, but its actual is read in the stock unit, so it must convert too.
+     OR v_closed_link AND EXISTS (SELECT 1 FROM public.field_loads l JOIN public.field_load_inputs i ON i.revision_id=l.current_revision_id
+        JOIN public.products p ON p.id=i.product_id
+        WHERE l.id=p_load_id AND i.input_amount>0 AND COALESCE(i.source_customer_supplied,false)
+          AND public._field_load_convert_to_stock(1,i.input_unit,p.inventory_unit,p.product_form::text) IS NULL)
      OR v_closed_chain AND public._field_work_carried_unconverted(p_load_id) THEN
     RAISE EXCEPTION 'FIELD_LOAD_CORRECTION_UNIT: Enter each product in a unit that converts to its stock unit.';
   END IF;
@@ -1769,6 +1777,8 @@ BEGIN
   v_job:=public._field_job_office_write(p_job_id,v_actor);
   IF v_job.status NOT IN ('completed','invoiced') THEN RAISE EXCEPTION 'FIELD_CORRECTION_JOB_OPEN: This job is not closed.'; END IF;
   PERFORM public._field_job_lock_tanks(p_job_id);
+  -- Sol r5: access is checked again after the lock waits, so a caller whose Jobs access was revoked meanwhile is refused.
+  v_job:=public._field_job_office_write(p_job_id,v_actor);
   SELECT COALESCE(sum(f.applied_acres),0) INTO v_active_total FROM public.job_applied_records r
     JOIN public.job_applied_record_fields f ON f.application_record_id=r.id
    WHERE r.job_id=p_job_id AND r.review_decision IS DISTINCT FROM 'removed';

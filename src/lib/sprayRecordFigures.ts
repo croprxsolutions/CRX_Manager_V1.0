@@ -206,7 +206,21 @@ function filedField({ field_id, acres: value, field }: RecordedField): RawSheetF
     state: field?.state ?? null, crop: null, pest: null, acres, sort_order: 0 };
 }
 
+/**
+ * Field 2.5: while a correction is open, a tank or pass may already be fixed but the filed records are not yet
+ * re-filed, so the office never prints the old dose as current (Sol r4/r5). Crew cannot correct a closed job.
+ */
+async function refuseOpenCorrection(jobId: string): Promise<void> {
+  const { data, error } = await supabase.from('field_job_corrections').select('id')
+    .eq('job_id', jobId).is('closed_at', null).limit(1);
+  if (error) throw error;
+  if ((data ?? []).length > 0) {
+    throw new SprayReportUnavailableError('A correction is open on this job. Finish it before printing the spray record.');
+  }
+}
+
 async function readBatchFigures(jobId: string, passes: SprayRecordRow[], office: boolean): Promise<SprayedFigures> {
+  if (office) await refuseOpenCorrection(jobId);
   const query = office ? supabase.from('jobs').select('applied_acres') : supabase.from('jobs_crew').select('applied_acres');
   const { data: job, error } = await query.eq('id', jobId).maybeSingle();
   if (error) throw error;

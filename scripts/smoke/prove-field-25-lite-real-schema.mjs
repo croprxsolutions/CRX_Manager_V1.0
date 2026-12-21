@@ -40,6 +40,7 @@ const BASE_HASH = (() => {
     ...readdirSync(MIGRATIONS_DIR).filter((x) => x.endsWith('.sql') && x < CANDIDATE).sort().map((x) => path.join(MIGRATIONS_DIR, x)),
     ...readdirSync(path.join(ROOT, 'supabase', 'baselines')).sort().map((x) => path.join(ROOT, 'supabase', 'baselines', x)),
     path.join(ROOT, 'scripts', 'decompress-schema-baseline.mjs'),
+    path.join(ROOT, 'scripts', 'list-post-baseline-migrations.mjs'),
     path.join(ROOT, 'scripts', 'smoke', 'undo-paths', 'harness.mjs'),
   ];
   for (const file of inputs) {

@@ -43,8 +43,8 @@ const FILED_SOURCE_LABELS: Record<FiledProductSource, string> = {
 /** A mixed line names each part, so the grower's share is never read as CRX stock. */
 function filedSourceLabel(product: { source: FiledProductSource; split?: { crx: number; customer: number }; unit: string }): string {
   if (product.source === 'mixed' && product.split) {
-    return `CRX stock ${fmtAppliedAmount(product.split.crx)} ${product.unit}`.trim()
-      + `\nCustomer-supplied ${fmtAppliedAmount(product.split.customer)} ${product.unit}`.trim();
+    return [`CRX stock ${fmtAppliedAmount(product.split.crx)} ${product.unit}`.trim(),
+      `Customer-supplied ${fmtAppliedAmount(product.split.customer)} ${product.unit}`.trim()].join('\n');
   }
   return FILED_SOURCE_LABELS[product.source];
 }

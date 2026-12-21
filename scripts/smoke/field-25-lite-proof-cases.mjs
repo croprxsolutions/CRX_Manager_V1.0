@@ -799,8 +799,8 @@ export async function prove({ H, say, CASES, SQL, HASH, CANDIDATE, REVERSE, spaw
   const mixed31 = rpc(ADMIN, correctExpr(L31, [{ product: P31, amount: 10, job: J31.job, line: J31.lines[0] },
     { product: P31, amount: 1, unit: 'lb', job: J31.job, line: J31.lines[1] }]), { commit: false });
   caseResult(31, 'Closed job tank: one product with our gallons and the grower\'s pounds cannot be combined into one line, so the fix is refused',
-    'FIELD_LOAD_CORRECTION_UNIT (sources)', mixed31.split('|').at(-1).slice(0, 90),
-    refused(mixed31, 'FIELD_LOAD_CORRECTION_UNIT') && mixed31.includes('convert to one another'));
+    'FIELD_LOAD_CORRECTION_UNIT (the grower\'s pounds do not convert to the gallon stock unit, Sol r5)', mixed31.split('|').at(-1).slice(0, 90),
+    refused(mixed31, 'FIELD_LOAD_CORRECTION_UNIT'));
   call(ADMIN, finishExpr(J31.job, c31.correction_id), 'finish 31');
 
   // 33. Any tank fix on a tank a pass drew from clears that record's lot, even with the same amounts (a changed source
@@ -851,6 +851,32 @@ export async function prove({ H, say, CASES, SQL, HASH, CANDIDATE, REVERSE, spaw
   call(ADMIN, correctExpr(L34a, [{ product: P34, amount: 10, job: J34.job, line: J34.lines[0] }]), 'tank A restored');
   call(ADMIN, finishExpr(J34.job, c34.correction_id), 'finish 34');
 
+  // 35. A dry product stocked in pounds with a 16 oz/ac recipe: 10 ac plan 10 lb (Sol r5, 'oz' read as Dry oz).
+  const P35 = mkProduct({ form: 'dry', inv: 'Lb', rateUnit: 'lb' });
+  const V35 = mkVehicle();
+  const J35 = mkJob({ fields: [10], recipe: [{ product: P35, rate: 16, unit: 'oz' }], vehicle: V35 });
+  const L35 = nid();
+  confirm(L35, { vehicle: V35, jobs: [J35.job], finished: 100, inputs: [{ product: P35, amount: 10, unit: 'lb', job: J35.job, line: J35.lines[0] }] });
+  pass(J35.job, J35.fields[0], 10, [[L35, 10]]);
+  close(J35.job);
+  const l35 = line(usage(J35.job), P35);
+  caseResult(35, 'A dry product stocked in pounds with a 16 oz/ac recipe plans 10 lb on 10 acres', 'planned 10, actual 10, not flagged',
+    `planned ${l35.planned}, actual ${l35.actual}, flagged ${l35.flagged}`, Number(l35.planned) === 10 && Number(l35.actual) === 10 && l35.flagged === false);
+
+  // 36. The grower's product on a closed job's tank must still convert to the product's stock unit (Sol r5).
+  const P36 = mkProduct();
+  const V36 = mkVehicle();
+  const J36 = mkJob({ fields: [10], recipe: [{ product: P36, rate: 1, cs: true }], vehicle: V36 });
+  const L36 = nid();
+  confirm(L36, { vehicle: V36, jobs: [J36.job], finished: 100, inputs: [{ product: P36, amount: 10, job: J36.job, line: J36.lines[0] }] });
+  pass(J36.job, J36.fields[0], 10, [[L36, 10]]);
+  close(J36.job);
+  const c36 = call(ADMIN, startExpr(J36.job, 'grower product was weighed'), 'start 36');
+  const bad36 = rpc(ADMIN, correctExpr(L36, [{ product: P36, amount: 10, unit: 'lb', job: J36.job, line: J36.lines[0] }]), { commit: false });
+  caseResult(36, 'A closed job\'s tank fix putting the grower\'s liquid product in pounds is refused', 'FIELD_LOAD_CORRECTION_UNIT',
+    bad36.split(':')[0].split('|').at(-1), refused(bad36, 'FIELD_LOAD_CORRECTION_UNIT'));
+  call(ADMIN, finishExpr(J36.job, c36.correction_id), 'finish 36');
+
   // 32. A pass corrected to zero acres does not account for its field (Sol r3).
   const P32 = mkProduct();
   const V32 = mkVehicle();
@@ -863,9 +889,11 @@ export async function prove({ H, say, CASES, SQL, HASH, CANDIDATE, REVERSE, spaw
   const c32 = call(ADMIN, startExpr(J32.job, 'field B was not sprayed'), 'start 32');
   const zero32 = editPassRaw(ADMIN, J32.job, p32b, J32.fields[1], 0, [[L32, 0]], { hour: '10' });
   const fin32 = zero32.startsWith('ok|') ? rpc(ADMIN, finishExpr(J32.job, c32.correction_id), { commit: false }) : 'not reached';
-  caseResult(32, 'A pass corrected to zero acres does not account for its field: Finish needs sprayed acres or a closure there',
-    'zero-acre edit refused, or Finish refused MISSING_FIELD', `edit ${zero32.split(':')[0].split('|').at(-1).slice(0, 40)}; finish ${fin32.split(':')[0].split('|').at(-1)}`,
-    !zero32.startsWith('ok|') || refused(fin32, 'FIELD_JOB_CLOSE_MISSING_FIELD'));
+  // Sol r5 LOW: the live pass writer never stores a zero-acre segment, so a zero-acre pass cannot reach Finish; the
+  // MISSING_FIELD rule for one is defensive. The case proves the writer's refusal and that Finish was not reached.
+  caseResult(32, 'A pass cannot be corrected to zero acres (the pass writer refuses the zero-acre segment), so it never accounts for its field',
+    'edit refused FIELD_PASS_SEGMENT_INVALID; Finish not reached', `edit ${zero32.split(':')[0].split('|').at(-1).slice(0, 40)}; finish ${fin32}`,
+    refused(zero32, 'FIELD_PASS_SEGMENT_INVALID') && fin32 === 'not reached');
   if (zero32.startsWith('ok|')) {
     editPassRaw(ADMIN, J32.job, p32b, J32.fields[1], 10, [[L32, 10]], { hour: '10' });
   }

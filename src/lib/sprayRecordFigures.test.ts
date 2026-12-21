@@ -7,7 +7,10 @@ import { readSprayedFigures, sprayedFields, sprayedProducts, sprayedQuantity } f
 import { buildApplicatorSheetData, type BuildSheetInput } from './applicatorSheetData';
 import { buildChemicalSummaryReportData } from './chemicalSummaryReportData';
 
-const answer = (rows: unknown[], appliedAcres = 80, endedUnsprayed: string | null = null, status = 'completed') => mockFrom.mockImplementation((table: string) => {
+const answer = (rows: unknown[], appliedAcres = 80, endedUnsprayed: string | null = null, status = 'completed', openCorrection = false) => mockFrom.mockImplementation((table: string) => {
+  if (table === 'field_job_corrections') return {
+    select: () => ({ eq: () => ({ is: () => ({ limit: async () => ({ data: openCorrection ? [{ id: 'c1' }] : [], error: null }) }) }) }),
+  };
   if (table === 'application_records') return {
     select: () => ({ eq: () => ({ eq: () => ({ order: () => ({
       range: async () => ({ data: rows, error: null, count: rows.length }),
@@ -83,6 +86,13 @@ describe('readSprayedFigures', () => {
 
     answer([extra, filed('planned', 50, 25, 0.5)]);
     expect(sprayedFields(await readSprayedFigures('batch'), fields)).toMatchObject([{ acres: 80, crop: 'Wheat' }]);
+  });
+
+  it('refuses an office print while a Field 2.5 correction is open on the job', async () => {
+    answer([filed('a', 80, 5, 0.0625)], 80, null, 'completed', true);
+    await expect(readSprayedFigures('batch')).rejects.toThrow(/correction is open/);
+    answer([filed('a', 80, 5, 0.0625)]);
+    await expect(readSprayedFigures('batch')).resolves.toBeTruthy();
   });
 
   it('reads a Field 2.5 mixed line as CRX stock and customer-supplied parts, never all CRX', async () => {

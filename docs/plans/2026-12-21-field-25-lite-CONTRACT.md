@@ -206,9 +206,15 @@ re-files on an invoiced job (Finish neither sets nor clears it; a retired record
   carry in the filed dose (pre-existing, own fix). Sol r4 MEDs, deferred with reasons: the stale lot editor and the
   tank fix committing before Finish (repeats of the above); while a correction is open after an acreage change, the
   spray report refuses to print because the job's acres and the filed records differ (correct: the record is in flux;
-  PR 2 shows "correction in progress" instead of the report error); a label note records the rate at save time, which
+  the report now says a correction is open); a label note records the rate at save time, which
   another user may have raised meanwhile (notes are optional and never gate anything since Mason's option B; the
-  hard-gate follow-up binds a note to the rate its author saw).
+  hard-gate follow-up binds a note to the rate its author saw). Sol r5 MEDs, deferred with reasons: the stale lot
+  editor and label-note rate (repeats); an unchanged Finish runs the close checks, so a tank mismatch made stale by
+  another job's later acres must be accepted again before Finish (correct: the tank's numbers did change); the Jobs
+  screen's own close precheck does not yet name a water-only tank (the database refuses it with a clear message; PR 2
+  adds it to the precheck); a retry key reused by a different action after its 24-hour receipt expired is refused
+  as reuse (the app makes a new key for every action, so this needs a client bug). Crew cannot read corrections, but
+  crew cannot correct a closed job either, and the crew print path reads only their own filed passes.
 
 ### 2.5 Legal record: one line per product
 
@@ -261,13 +267,19 @@ after PR 1 is on staging.
 5. Substitute: recipe X planned > 0 actual 0 and Y planned 0 actual > 0 → both flagged.
 6. $0: an unpriced billable product → `ZERO_PRICE` until confirmed (reason required, quantity stored); a
    Customer-supplied product → never.
-7. Label: average at the maximum but one tank over → close refused until a note for that product (a note for
-   another product does not count; a retried note adds no row); units not comparable → flag only.
+7. Label (warning only, Mason 2026-12-21): average at the maximum but one tank over → shown as over and uncovered;
+   close is not refused; a note for that product covers it (a note for a product not over is refused; a retried note
+   adds no row); units not comparable → flag, and the pass listed in `label_unchecked`.
 8. C9: per-field actuals add up exactly to the job actual.
 9. Correction (not invoiced): rep starts; admin adds 2 gal to a tank → stock −2, actual +2; rep edits acres →
    planned follows, decision needed, decided; finish → original in history, same id and number; the lot (typed for
    the old acres) goes to history and the record is listed for lot review.
-32. A pass corrected to zero acres does not account for its field: Finish needs sprayed acres or a closure there.
+32. A pass cannot be corrected to zero acres (the live pass writer refuses a zero-acre segment); the MISSING_FIELD rule
+   for one is defensive.
+35. A dry product stocked in pounds with a 16 oz/ac recipe plans 10 lb on 10 ac ('oz' on a dry product is a dry ounce).
+36. A closed job's tank fix putting the grower's liquid product in pounds is refused (`FIELD_LOAD_CORRECTION_UNIT`).
+37. (app) The office spray report refuses to print while a correction is open on the job
+   (`src/lib/sprayRecordFigures.test.ts`), so a fixed tank's old dose is never printed as current (Sol r5 HIGH).
 10. Invoiced: rep start/decide/edit/finish refused, admin allowed; finish → `billable_before` ≠ `billable_after`
     shown; prices keep their day; status stays invoiced.
 11. Roles: applicator, driver, anon, inactive admin and rep with Jobs denied refused on every new RPC; no direct
@@ -292,7 +304,7 @@ after PR 1 is on staging.
 25. Ended unsprayed: the crew member who mixed an unsprayed tank cannot fix it; the office can.
 26. An unsprayed tank on a closed job in correction: crew refused; once invoiced, a rep refused, an admin allowed.
 27. Finish refuses a sprayed pass whose tank holds no product.
-28. Label: a zero maximum, and a dose over the maximum in the fifth decimal, both need a note.
+28. Label: a zero maximum, and a dose over the maximum in the fifth decimal, both show as over (close not refused).
 12c. A Finish key never closes a second correction, even after its receipt expires.
 12d. A decision retried after the job was invoiced returns its saved result; a new rep decision is refused.
 15b. A product renamed during a correction is not a usage change.

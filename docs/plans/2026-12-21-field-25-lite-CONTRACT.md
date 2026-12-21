@@ -132,7 +132,7 @@ Reasons (empty = ready): `ALREADY_INVOICED`, `NOT_CLOSED` (status not `completed
 decision), `ZERO_PRICE` (per billable CRX product with no positive price and no confirmation for today's quantity).
 "Every field sprayed or not sprayed" is already enforced: close and finish refuse a planned field with neither a
 pass nor a full-acre closure. Informational flags never block: tank gallons unaccounted > 5%, tank with no acres,
-carry not yet taken, a shared tank another job has not closed, label rate over (already noted) or not comparable.
+carry not yet taken, a shared tank another job has not closed, label rate over (a note is optional) or not comparable.
 
 **Slice 3 duties (not built here):** when it invoices, lock the job, every job sharing its tanks and those tanks
 (the close order), call the reasons helper under those locks, and invoice the billable list it read then. "Usage

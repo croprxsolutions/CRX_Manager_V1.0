@@ -66,6 +66,7 @@ vi.mock('../hooks/useIdempotencyKey', () => ({
 // decimals (null) and a rounding stand-in would let this page's refusal branches
 // pass whether or not they work (2026-09-03).
 
+import '../test-utils/paymentLocks';
 import PaymentAllocation from './PaymentAllocation';
 
 // A data router, as in the app, so the unsaved-changes guard (useBlocker) runs for real.

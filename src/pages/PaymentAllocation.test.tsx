@@ -9,7 +9,7 @@ import { createMemoryRouter, RouterProvider } from 'react-router';
 vi.mock('react-router-dom', async () => vi.importActual('react-router'));
 
 const { mockFrom, mockRpc, mockToast, mockAuth, idemKeyGeneration } = vi.hoisted(() => ({
-  mockAuth: { role: 'admin', deniedPages: [] as string[] },
+  mockAuth: { id: 'user-1', role: 'admin', deniedPages: [] as string[] },
   idemKeyGeneration: { n: 0 },
   mockFrom: vi.fn(),
   mockRpc: vi.fn().mockImplementation(() => Promise.resolve({ data: null, error: null })),
@@ -43,7 +43,7 @@ vi.mock('../lib/db', () => ({
 }));
 
 vi.mock('../contexts/AuthContext', () => ({
-  useAuth: () => ({ profile: { id: 'user-1', role: mockAuth.role, full_name: 'Test User' }, role: mockAuth.role, deniedPages: mockAuth.deniedPages }),
+  useAuth: () => ({ profile: { id: mockAuth.id, role: mockAuth.role, full_name: 'Test User' }, role: mockAuth.role, deniedPages: mockAuth.deniedPages }),
 }));
 
 vi.mock('../components/ui/Toast', () => ({
@@ -64,6 +64,7 @@ vi.mock('../hooks/useIdempotencyKey', () => ({
 // decimals (null) and a rounding stand-in would let this page's refusal branches
 // pass whether or not they work (2026-09-03).
 
+import '../test-utils/paymentLocks';
 import PaymentAllocation, { autoAllocate } from './PaymentAllocation';
 
 // A data router, as in the app, so the unsaved-changes guard (useBlocker) runs for real.
@@ -136,7 +137,7 @@ describe('PaymentAllocation duplicate and retry warnings', () => {
     data: null,
     error: { code: 'P0001', message: 'DUPLICATE_CHECK_RECEIPT: this customer already has a receipt with the same check number and amount', details },
   });
-  const saved = { data: { total_allocated_cents: 0, prepay_created_cents: 50000, invoices_paid: 0 }, error: null };
+  const saved = { data: { success: true, allocation_set_id: 'saved', total_allocated_cents: 0, prepay_created_cents: 50000, invoices_paid: 0 }, error: null };
   // Refuses the first send; a send carrying the token saves.
   function refuseUntilToken(refusal = duplicateRefusal()) {
     mockRpc.mockImplementation((_name: string, args: Record<string, unknown>) => Promise.resolve(args.p_confirm_duplicate_token ? saved : refusal));
@@ -162,7 +163,7 @@ describe('PaymentAllocation duplicate and retry warnings', () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
-    mockRpc.mockImplementation(() => Promise.resolve({ data: { total_allocated_cents: 0, prepay_created_cents: 50000, invoices_paid: 0 }, error: null }));
+    mockRpc.mockImplementation(() => Promise.resolve({ data: { success: true, allocation_set_id: 'saved', total_allocated_cents: 0, prepay_created_cents: 50000, invoices_paid: 0 }, error: null }));
   });
 
   it('confirms an ACH using the payment day bound by the database, separate from the earlier receipt', async () => {
@@ -726,7 +727,7 @@ describe('Record Payments: faster entry', () => {
 
     beforeEach(() => {
       const held = new Promise<{ data: unknown; error: unknown }>((resolve) => { finishPrepayRead = resolve; });
-      mockRpc.mockImplementation(() => Promise.resolve({ data: { total_allocated_cents: 8000, prepay_created_cents: 0, invoices_paid: 2 }, error: null }));
+      mockRpc.mockImplementation(() => Promise.resolve({ data: { success: true, allocation_set_id: 'saved', total_allocated_cents: 8000, prepay_created_cents: 0, invoices_paid: 2 }, error: null }));
       mockFrom.mockImplementation((table: string) => {
         if (table !== 'customers') {
           return buildChain(table === 'invoices'
@@ -817,7 +818,7 @@ describe('Record Payments: payment date and check number', () => {
     total_amount_cents: 50000, balance_cents: 50000,
   };
   const rpcCalls = () => mockRpc.mock.calls.filter(([name]) => name === 'allocate_payment');
-  const saved = { data: { total_allocated_cents: 50000, prepay_created_cents: 0, invoices_paid: 1 }, error: null };
+  const saved = { data: { success: true, allocation_set_id: 'saved', total_allocated_cents: 50000, prepay_created_cents: 0, invoices_paid: 1 }, error: null };
   let closedPeriods: unknown[] = [];
 
   beforeEach(() => {
@@ -1077,6 +1078,56 @@ describe('Record Payments: payment date and check number', () => {
     apply();
     expect(await screen.findAllByText(/11\/24\/2026 is in a closed month/)).not.toHaveLength(0);
     expect(rpcCalls()).toHaveLength(1);
+  });
+
+  it('keeps an unresolved payment across reopening, only for the same login', async () => {
+    mockRpc.mockRejectedValueOnce(new Error('Failed to fetch'));
+    const view = await fillPayment('');
+    apply();
+    await waitFor(() => expect(mockToast).toHaveBeenCalledWith('error', 'Failed to fetch'));
+    view.unmount();
+    const marker = localStorage.getItem('crx:pending-payment:user-1')!;
+    expect(Object.keys(JSON.parse(marker)).sort()).toEqual(['cents', 'customerId', 'id', 'override', 'paymentDate', 'started']);
+    mockAuth.id = 'user-2';
+    const other = renderPayments();
+    expect(screen.queryByText('Check the previous payment')).not.toBeInTheDocument();
+    other.unmount();
+    mockAuth.id = 'user-1';
+    mockAuth.role = 'sales_rep';
+    mockFrom.mockImplementation(() => buildChain({ data: null, error: { message: 'Denied' } }));
+    renderPayments();
+    expect(await screen.findByText(/Farm unavailable/)).toHaveTextContent('$500.00');
+    expect(screen.queryByRole('link', { name: 'Payment History' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('combobox', { name: 'Customer' })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: /I checked the outcome/ }));
+    expect(await screen.findByRole('combobox', { name: 'Customer' })).toHaveValue('');
+    expect(rpcCalls()).toHaveLength(1);
+    expect(localStorage.getItem('crx:pending-payment:user-1')).toBeNull();
+    mockAuth.role = 'admin';
+  });
+
+  it('stops an expired retry and keeps an unusable receipt for manual checking', async () => {
+    mockRpc.mockResolvedValueOnce({ data: {}, error: null });
+    const view = await fillPayment('');
+    apply();
+    await waitFor(() => expect(mockToast).toHaveBeenCalledWith('error', expect.any(String)));
+    vi.setSystemTime(new Date('2026-11-26T03:30:00Z'));
+    apply();
+    expect(await screen.findByText(/pending payment changed/)).toBeVisible();
+    expect(rpcCalls()).toHaveLength(1);
+    view.unmount();
+    renderPayments();
+    expect(screen.getByText('Check the previous payment')).toBeVisible();
+  });
+
+  it('sends nothing if a recovery warning cannot be stored', async () => {
+    await fillPayment('');
+    const write = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => { throw new Error('Storage full'); });
+    try {
+      apply();
+      expect(await screen.findByText(/Cannot protect this payment/)).toBeVisible();
+      expect(rpcCalls()).toHaveLength(0);
+    } finally { write.mockRestore(); }
   });
 
   it('a connection dropped mid-save is treated as maybe saved: the retry still reaches it', async () => {

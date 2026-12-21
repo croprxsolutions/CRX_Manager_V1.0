@@ -48,6 +48,8 @@ import {
 } from '../lib/paymentDateCheck';
 import { daysSinceBusinessDate, parseLocalDate, todayInBusinessTz } from '../lib/dateUtils';
 import { Sentry } from '../lib/sentry';
+import { usePaymentRecovery } from '../hooks/usePaymentRecovery';
+import PaymentRecoveryNotice from '../components/invoices/PaymentRecoveryNotice';
 import { useIdempotencyKey } from '../hooks/useIdempotencyKey';
 import { isDefinitiveRpcRejection } from '../lib/idempotency';
 import { useUnsavedChanges } from '../hooks/useUnsavedChanges';
@@ -172,7 +174,42 @@ function paymentDateHelper(day: string, today: string, keptFromLastCheck: boolea
 
 /* ─── Component ────────────────────────────────────────────────────────── */
 
-export default function PaymentAllocation() {
+async function recordPayment(
+  payment: PaymentEntry,
+  actor: string,
+  idemKey: string,
+  paymentDate?: string,
+  token?: string,
+) {
+  const { data, error } = await supabase.rpc('allocate_payment', {
+    p_customer_id: payment.customerId,
+    p_total_cents: payment.cents,
+    p_allocations: payment.allocations,
+    p_payment_method: payment.method,
+    p_reference_number: payment.reference || undefined,
+    p_check_number: payment.checkNumber || undefined,
+    p_payment_date: paymentDate,
+    p_notes: payment.notes || undefined,
+    p_expected_open_invoices: payment.openInvoices,
+    p_confirm_duplicate_token: token,
+    p_performed_by: actor,
+    p_idempotency_key: idemKey,
+  });
+  if (error) throw error;
+  const result = assertRpcResult<PaymentAllocationResult>(data, 'allocate_payment');
+  if (result?.success !== true || !result.allocation_set_id) {
+    throw new Error('Payment was not confirmed. Check Payment History or ask the office before entering it again.');
+  }
+  return result;
+}
+
+export default function PaymentsPage() {
+  const { profile } = useAuth();
+  const [session, setSession] = useState(0);
+  return <PaymentAllocation key={`${profile?.id}:${session}`} onChecked={() => setSession(n => n + 1)} />;
+}
+
+function PaymentAllocation({ onChecked }: { onChecked: () => void }) {
   const { profile, role, deniedPages } = useAuth();
   // Pay full balance totals the invoices on screen. Only an admin sees all of a customer's
   // invoices; a sales rep sees only their own, so the total could be short of what the farm owes.
@@ -182,6 +219,7 @@ export default function PaymentAllocation() {
   // True from the first save attempt until one is confirmed: a retry must reach allocate_payment, which
   // replays a save that committed before its reply was lost even if the month has since been closed.
   const saveUnresolvedRef = useRef(false);
+  const recovery = usePaymentRecovery(profile?.id ?? '');
 
   // Customer: the shared customer box (type to search, arrow keys, Enter to choose).
   const [selectedCustomer, setSelectedCustomer] = useState<CustomerOption | null>(null);
@@ -563,7 +601,7 @@ export default function PaymentAllocation() {
   };
 
   // Typed payment details not yet saved: leaving the page (a link, Back, closing the tab) asks first.
-  const hasUnsavedPayment = !lastResult
+  const hasUnsavedPayment = !recovery.pending && !lastResult
     && (checkAmountInput.trim() !== '' || hasAllocations || referenceNumber.trim() !== '' || notes.trim() !== ''
       || paymentDateChanged);
   const leaveBlocker = useUnsavedChanges(hasUnsavedPayment);
@@ -704,34 +742,25 @@ export default function PaymentAllocation() {
     setPaymentToConfirm(null);
     setSubmitting(true);
     const earlierAttemptUnresolved = saveUnresolvedRef.current;
+    const started = await recovery.begin({
+      customerId: payment.customerId,
+      cents: payment.cents,
+      paymentDate: override?.paymentDate ?? payment.paymentDate,
+      override: !!override,
+    }, () => submitAttemptRef.current === attempt);
+    if (!started) {
+      setDuplicateToConfirm(null);
+      setSubmitting(false);
+      return;
+    }
     try {
+      if (!mountedRef.current || submitAttemptRef.current !== attempt) return;
       const idemKey = allocatePaymentIdem.getKey();
       if (override) overrideDayByKeyRef.current.set(idemKey, override.paymentDate);
-      const args = {
-        p_customer_id: payment.customerId,
-        p_total_cents: payment.cents,
-        p_allocations: payment.allocations,
-        p_payment_method: payment.method,
-        p_reference_number: payment.reference || undefined,
-        p_check_number: payment.checkNumber || undefined,
-        // A date the user chose wins; otherwise the day Record Anyway sent under this key (until it is known not saved).
-        p_payment_date: override?.paymentDate ?? (payment.dateChosen ? payment.paymentDate : overrideDayByKeyRef.current.get(idemKey)),
-        p_notes: payment.notes || undefined,
-        p_expected_open_invoices: payment.openInvoices,
-      };
-      // One key for this check until it is confirmed: allocate_payment compares a retry's arguments with the
-      // first attempt's (the payment date and check number included), so an edited retry after a lost reply
-      // is refused instead of saving a second payment. A new key per date would let that edit save twice.
+      // Keep the original key and any Record Anyway day so a lost reply replays the same receipt.
+      const day = override?.paymentDate ?? (payment.dateChosen ? payment.paymentDate : overrideDayByKeyRef.current.get(idemKey));
       saveUnresolvedRef.current = true;
-      const { data, error } = await supabase.rpc('allocate_payment', {
-        ...args,
-        p_confirm_duplicate_token: override?.token,
-        p_performed_by: profile.id,
-        p_idempotency_key: idemKey,
-      });
-
-      if (error) throw error;
-      const result = assertRpcResult<PaymentAllocationResult>(data, 'allocate_payment');
+      const result = await recordPayment(payment, profile.id, idemKey, day, override?.token);
       allocatePaymentIdem.resetKey();
       overrideDayByKeyRef.current.delete(idemKey);
       saveUnresolvedRef.current = false;
@@ -749,8 +778,10 @@ export default function PaymentAllocation() {
       toast('success', parts.join('. '));
     } catch (err: unknown) {
       handleSaveFailure(err, payment, attempt, override, earlierAttemptUnresolved);
+    } finally {
+      recovery.finish(saveUnresolvedRef.current);
+      setSubmitting(false);
     }
-    setSubmitting(false);
   };
 
   // M5: which of the paid invoices took their early-pay discount (the database decides; a failed read only drops
@@ -816,6 +847,14 @@ export default function PaymentAllocation() {
   };
 
   /* ── Render ──────────────────────────────────────────────────────── */
+  if (recovery.pending) {
+    return <PaymentRecoveryNotice
+      payment={recovery.pending}
+      message={recovery.message}
+      canSeeHistory={hasPageAccess(role, deniedPages ?? [], 'payment-history')}
+      onChecked={async () => { if (await recovery.acknowledge()) onChecked(); }}
+    />;
+  }
 
   return (
     <div className="space-y-4">
@@ -1203,6 +1242,7 @@ export default function PaymentAllocation() {
             </Card>
           )}
 
+          {recovery.message && <p role="alert" className="text-sm text-red-600">{recovery.message}</p>}
           {retryRefused && (
             <p role="alert" className="text-sm text-red-600">{PAYMENT_RETRY_REFUSED_MESSAGE}</p>
           )}

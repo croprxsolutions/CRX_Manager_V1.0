@@ -201,6 +201,10 @@ export default function Quotes() {
     // The router's entry key tells a later return to /quotes apart from this visit.
     const entryOf = () => `${window.location.pathname}|${(window.history.state as { key?: string } | null)?.key ?? ''}`;
     const pageAtClick = entryOf();
+    // Back or Forward can return to this very entry, so any history move while the copy runs counts as leaving.
+    let movedInHistory = false;
+    const onHistoryMove = () => { movedInHistory = true; };
+    window.addEventListener('popstate', onHistoryMove);
     try {
       // Keyed per source quote: a retry reuses it, duplicating another quote gets its own.
       const key = duplicateQuoteIdem.getKeyFor(quoteId);
@@ -215,7 +219,7 @@ export default function Quotes() {
       }
       const dupResult = assertRpcResult<{ quote_id: string; quote_number: string }>(result, 'duplicate_quote');
       duplicateQuoteIdem.resetKeyFor(quoteId);
-      if (entryOf() !== pageAtClick) {
+      if (movedInHistory || entryOf() !== pageAtClick) {
         toast('success', `Quote duplicated as ${dupResult.quote_number}. Open it from Quotes.`);
         return;
       }
@@ -224,6 +228,8 @@ export default function Quotes() {
     } catch (err: unknown) {
       if (isBelowCostApprovalHandledError(err)) return;
       toast('error', `Failed to duplicate quote: ${err instanceof Error ? err.message : 'Unknown error'}`);
+    } finally {
+      window.removeEventListener('popstate', onHistoryMove);
     }
   };
 

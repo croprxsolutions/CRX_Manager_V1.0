@@ -4642,6 +4642,80 @@ export interface FieldJobServiceRateSnapshot {
   updated_at: string;
 }
 
+// Field Application 2.5 (lite), 20270429190100. Office read only; every write goes through the RPCs.
+export interface FieldJobBillingDecision {
+  id: string;
+  job_id: string;
+  product_id: string;
+  kind: 'quantity' | 'zero_price';
+  choice: 'planned' | 'actual' | 'typed' | null;
+  quantity: number;
+  unit: string | null;
+  planned_basis: number | null;
+  actual_basis: number | null;
+  reason: string | null;
+  decided_by: string;
+  decided_at: string;
+  idempotency_key: string;
+  request_fingerprint: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface FieldJobLabelNote {
+  id: string;
+  job_id: string;
+  product_id: string;
+  note: string;
+  created_by: string;
+  created_at: string;
+  idempotency_key: string;
+  request_fingerprint: string;
+  updated_at: string;
+}
+
+/** One product's billable quantity in a correction's before/after list. */
+export interface FieldJobBillableLine {
+  product_id: string;
+  product_name: string;
+  unit: string | null;
+  billable: number | null;
+}
+
+export interface FieldJobCorrection {
+  id: string;
+  job_id: string;
+  reason: string;
+  had_invoice: boolean;
+  opened_by: string;
+  opened_at: string;
+  billable_before: FieldJobBillableLine[];
+  closed_by: string | null;
+  closed_at: string | null;
+  billable_after: FieldJobBillableLine[] | null;
+  ended_unsprayed: boolean;
+  start_key: string;
+  start_fingerprint: string;
+  finish_key: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface ApplicationRecordHistory {
+  id: string;
+  application_record_id: string;
+  job_id: string;
+  correction_id: string;
+  action: 'updated' | 'deleted';
+  record: Record<string, unknown>;
+  fields: Record<string, unknown>[];
+  lots: Record<string, unknown>[];
+  archived_by: string;
+  archived_at: string;
+  created_at: string;
+  updated_at: string;
+}
+
 export interface RestrictedUseStatePrompt {
   id: string;
   state: string;

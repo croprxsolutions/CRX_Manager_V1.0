@@ -1,0 +1,253 @@
+# Behavior contract: Field Application 2.5 (lite)
+
+Source of truth: Part 0 of the 2026-12-21 design Mason agreed in a brainstorm ("yes that's right"), kept outside the repo
+in the Codex handoff folder. Part 0 overrides Parts A/B of that note. Code read at `67145e406e` (origin/staging).
+
+## Facts (from the code at that commit)
+
+- Live 2.1/2.2 (production since 2026-12-10, switch `field_batch_stock_enabled` off, 0 batch jobs in production).
+  Loads: `field_loads` / `field_load_revisions` / `field_load_inputs` (`20270413210000`). The tank holds
+  `finished_gallons + carried_in_gallons`; each input keeps `stock_amount` in the product's `inventory_unit`
+  (`_field_load_store_inputs`, line 1003). Stock moves at confirm and correction (`_field_load_write_stock_delta`);
+  a leftover sent to the tote returns no stock.
+- Carried mix: `_field_load_carried_mix` (re-emitted `20270417120000:1860`) is a share of the whole source tank.
+- Close: `close_field_job` (`20270417120000:2132`) validates and writes one `application_records` row per active
+  positive-acre pass, captures first-spray prices into `field_job_price_snapshots`, sets `completed`.
+  `_field_work_load_overdrawn` was re-pointed by `20270419170000` to "a tank mismatch the office has not accepted".
+- Office write gate: `_field_work_assert_access` (`20270417120000:324`) refuses every write on a job that is not
+  `scheduled`/`in_progress` or has `invoice_id`. Office = `_field_work_is_office` (active admin, or active sales rep
+  without `jobs` in `denied_pages`); any such rep may act on any batch job (live rule, kept).
+- Tank correction: `correct_field_load` (`20270417120000:882`) refuses when any linked job is not open or has
+  `invoice_id`, and when a closed job filed a dose from its carryover. Admin-only once work is linked.
+- Batch jobs cannot be invoiced today: `_refuse_batch_invoice_before_billing` blocks `completed -> invoiced` outside
+  the future billing engine (slice 3). So no batch job can have an invoice until slice 3 ships.
+- Dose on the legal record = input amount ÷ (tank gallons ÷ carrier rate) (`_field_work_pass_products`): it depends
+  on the tank's contents and gallons, never on how acres are split between jobs.
+- Holds: `_sync_job_holds` rebuilds holds when a job's status changes; status `completed` stays put here.
+
+## Established decisions
+
+- Part 0 (Mason, 2026-12-21): bill = job rate × acres actually sprayed; tank math is a reference that never writes a
+  bill; shared tanks and carries split automatically by acres; >5% off plan is flagged and the office picks planned,
+  actual or a typed amount; billing waits for every field sprayed/not sprayed, every flag decided, and no $0 product
+  unless confirmed; after an invoice only an admin edits, the invoice is never changed automatically, it shows
+  "usage changed" and the admin credits or rebills by hand; stock always comes off the actual tank amounts.
+- Billing contract B3 (round once per job and product) and B6 (first-spray-day price) stay slice 3's job.
+- Kept from Part B: correction mode (status never changes, so holds are never rebuilt), the label-maximum note
+  (the only new close block, SPEC G6), one spray-record line per product (Dec 15–20, legally meaningful).
+
+## 1. Outcome and authority
+
+**Result.** The office sees, per closed batch job, what each product was planned to use (rate × sprayed acres) and
+what the tanks say it actually used; anything more than 5% off is flagged and needs an office choice; a "ready to
+bill?" check gives slice 3 one billable quantity per job and product. Closed jobs can be corrected.
+
+**Smallest change.** One migration on top of live 2.2. No crew-screen or crew-RPC change, no trigger on a shared
+table, no money stored. New tables, each with a reason the existing path cannot carry it:
+
+| Table | Why |
+|---|---|
+| `field_job_billing_decisions` (append-only) | Part 0 requires each flagged product's choice "with who decided and when", and $0 confirmations. Nothing stores either today. |
+| `field_job_label_notes` (append-only) | The label-maximum note (G6); nothing stores it. |
+| `field_job_corrections` | One open correction per job, who/why, and the before/after billable quantities that show "usage changed". |
+| `application_record_history` (append-only) | A corrected spray record keeps its original beside it (Q5/Q8/Q12). |
+
+Dropped from Part B: `field_load_resolutions`, write-off and mark-complete. Under Part 0 no bill reads tank amounts
+and stock already left at confirm, so a tank with no acres or an unclaimed carry is a **flag**, not a hold. Also
+dropped: the "spray record out of date" flag (corrections below require every affected closed job to be in
+correction, so a record cannot go stale).
+
+**New RPCs** (all `SECURITY DEFINER`, `SET search_path = public, pg_temp`, actor = `auth.uid()`, EXECUTE to
+`authenticated` only):
+
+| RPC | Who | Notes |
+|---|---|---|
+| `get_field_job_usage(job)` | office | Products (planned, actual, flag, decision, billable, price status, `state`), per-field split, tank log, flags, label notes (per product), corrections, readiness. |
+| `field_job_billing_ready(job)` | office | `{ready, reasons[], billable[]}`; slice 3 calls the reasons helper under its own locks (see 2.3). |
+| `decide_field_job_product(job, product, choice, state, quantity, reason, key)` | office; admin once invoiced | Flagged CRX product only; `state` is what the screen showed. |
+| `confirm_field_job_zero_price(job, product, reason, key)` | office; admin once invoiced | Billable CRX product with no positive price only; bound to today's billable quantity. |
+| `save_field_job_label_note(job, product, note, key)` | office; admin once invoiced | Open job any time; closed job only inside a correction. |
+| `start_field_job_correction(job, reason, key)` / `finish_field_job_correction(job, correction, key)` | office; admin once invoiced | Finish names the correction it closes. |
+
+"Invoiced" = `jobs.invoice_id IS NOT NULL OR jobs.status = 'invoiced'`. The screen sends only ids, the choice, the
+state it showed, a typed quantity, a reason, a note and a key; the server derives planned, actual, flags, prices and
+the actor.
+
+**Re-emitted live functions:** `_field_work_assert_access` (office write allowed on a `completed`/`invoiced` job
+with an open correction; admin-only when invoiced; crew still refused), `correct_field_load` (see 2.4),
+`close_field_job` (checks and filing moved into shared helpers used by close and finish; label-note block added;
+explicit refusal unless `scheduled`/`in_progress`), `end_field_job_unsprayed` (explicit refusal unless
+`scheduled`/`in_progress`, so it cannot run inside a correction), `_field_work_pass_products` (one line per product).
+
+## 2. State and failure
+
+### 2.1 The numbers (per job J, product P; CRX stock and Customer-supplied kept apart)
+
+- **Sprayed acres(J)** = sum of `applied_acres` of J's active passes (`review_decision` not `removed`).
+- **Planned(J,P)** = Σ over J's recipe lines (`job_chemicals`) for P and that source: `rate_per_acre` × sprayed
+  acres, converted from `rate_unit` to P's `inventory_unit` (`_field_load_convert_to_stock`). 0 when P has no recipe
+  line; NULL when a line cannot convert.
+- **Used(L,P)** for tank L = (put in + carried in) × (1 − out), where put in = L's current-revision inputs
+  (`stock_amount`), carried in = `_field_load_carried_mix(carried_in_from_load_id, carried_in_gallons)`, out =
+  min(leftover, held) ÷ held when the leftover is `carried` or `to_tote` (else 0; 0 when held = 0). NULL (unknown)
+  when an input on L, or on a tank upstream in its carry chain, has no stock-unit conversion.
+- **Actual(J,P)** = Σ over J's sprayed fields F of Σ over tanks L that F's active segments sprayed: Used(L,P) × F's
+  segment acres on L ÷ all jobs' active segment acres on L. The job value is the sum of its field values, so fields
+  always add up exactly to the job. `numeric` throughout, never rounded here (a third split carries ~20 significant
+  digits; screens round for display, slice 3 rounds once per B3).
+- A tank with Used > 0 and no active acres from any job is **unallocated**: in no job's actual.
+- **Flag(J,P)** (CRX source only) when planned or actual is NULL, or planned = 0 < actual, or
+  |actual − planned| > 5% of planned. Customer-supplied products are shown, never flagged, billable 0.
+- **Billable(J,P)**: Customer-supplied 0; not flagged → planned (live; follows acres); flagged → the latest
+  decision's stored quantity while that decision is **current** (its stored planned and actual equal today's,
+  null-safe, exact), otherwise none (undecided, `DECISION_NEEDED`). This holds on invoiced jobs too: a correction
+  that moves the numbers needs a new decision, and the difference shows as "usage changed".
+- **State(J,P)** = a hash of product, source, planned, actual and the latest decision's id. A decision is refused
+  unless the state the screen showed is today's.
+- **Price status** (for the $0 check only; slice 3 owns pricing): positive when P has at least one price on the job
+  (a CRX recipe line `price_per_unit_cents` or the first-spray `field_job_price_snapshots.unit_price_cents`) and
+  every one of them is > 0, so whichever slice 3 uses, a $0 never passes unnoticed.
+
+### 2.2 Decisions
+
+- `decide_field_job_product`: choice `planned` | `actual` | `typed`, plus the state the screen showed. Refused
+  `FIELD_USAGE_CHANGED` unless that state is today's; planned/actual then store today's exact value (refused
+  `FIELD_USAGE_UNKNOWN` when it is NULL) and take no quantity. `typed`: finite, ≥ 0, at most 4 decimals, reason
+  required. Refused when the job is not closed, or the product is not flagged now or is Customer-supplied. Each row
+  stores choice, quantity, unit, planned and actual at decision time, reason, who, when, its retry key and request
+  fingerprint. Latest row wins. Two offices deciding on the same state: the second is told it changed.
+- `confirm_field_job_zero_price`: refused unless P is CRX, billable > 0 now and has no positive price. Stores the
+  billable quantity it confirmed; a different billable quantity later needs a new confirmation.
+- Both lock the job row. A pass saved on a shared tank by another job after a decision changes this job's actual;
+  the decision then stops being current and readiness asks again (no lock across jobs needed).
+
+### 2.3 Ready to bill (`field_job_billing_ready`)
+
+Reasons (empty = ready): `ALREADY_INVOICED`, `NOT_CLOSED` (status not `completed`/`invoiced`), `ENDED_UNSPRAYED`
+(nothing to bill on this path), `CORRECTION_OPEN`, `DECISION_NEEDED` (per flagged product without a current
+decision), `ZERO_PRICE` (per billable CRX product with no positive price and no confirmation for today's quantity).
+"Every field sprayed or not sprayed" is already enforced: close and finish refuse a planned field with neither a
+pass nor a full-acre closure. Informational flags never block: tank gallons unaccounted > 5%, tank with no acres,
+carry not yet taken, a shared tank another job has not closed, label rate over (already noted) or not comparable.
+
+**Slice 3 duties (not built here):** when it invoices, lock the job, every job sharing its tanks and those tanks
+(the close order), call the reasons helper under those locks, and invoice the billable list it read then. "Usage
+changed" against an invoice is shown per correction here (`billable_before` vs `billable_after`); comparing
+against the invoice's own quantities is slice 3's.
+
+### 2.4 Correction mode (closed jobs)
+
+- **Start**: office (admin once invoiced); batch job, status `completed` or `invoiced`, not ended unsprayed, no open
+  correction; reason required; stores the billable list as `billable_before`. Status never changes.
+- **Edits while open**: the existing office RPCs (pass save, review keep/remove, note link, close remaining acres)
+  pass `_field_work_assert_access`. Crew writes stay refused. `close_field_job` and `end_field_job_unsprayed`
+  refuse. Decisions, zero-price confirmations and label notes may be saved.
+- **Tank fix** (`correct_field_load`, admin once work is linked, as live): allowed when every linked job is open,
+  in correction, or ended unsprayed and not invoiced, and every closed job that filed a dose from its carryover
+  (down the chain) is in correction. Otherwise `FIELD_LOAD_CORRECTION_NEEDED` names the job. When a linked job is
+  closed, an input with no stock-unit conversion is refused (`FIELD_LOAD_CORRECTION_UNIT`), and the recorded leftover
+  moves to the new revision unchanged (the fix is to contents, not the gauge reading). Stock moves through the live
+  writer.
+- **Finish** (names its correction): same locks as close.
+  - Sprayed acres left: the same checks as close (one shared helper, label note per product included), then
+    re-files: a pass with a record is compared with what close would write now; only a changed record is copied
+    (record + fields + lots as JSON) into `application_record_history` and updated in place (same id and record
+    number; the filed applicator name and license stay unless the applicator changed; a lot whose product left the
+    record is removed, it stays in history); a new pass → new record; a record whose pass is removed or now 0 acres
+    → history, then deleted (numbers retire as Undo Filing does). A sprayed pass whose tank now holds no product is
+    refused (`FIELD_JOB_CLOSE_PRODUCTS_EMPTY`). First-spray prices: missing ones are captured; on a job that is not
+    invoiced every price moves to the (possibly corrected) first spray day, as close does; on an invoiced job
+    captured prices stay.
+  - No sprayed acres left: the end-unsprayed checks (no filed blend ticket, no unconverted stock), every filed
+    record goes to history and is deleted, and the job is marked ended unsprayed (status unchanged).
+  - Stores `billable_after`, `ended_unsprayed` and its retry key; closes the correction. Any failure saves nothing.
+    An unchanged Finish changes nothing on the records, so it also serves as "cancel".
+- **"Usage changed"**: a closed correction whose `billable_after` differs from `billable_before` shows that
+  difference on the job. The invoice is never touched; the admin credits or rebills by hand.
+- **Not in v1**: changing a recorded leftover on a closed job (it changes only the reference actual; the office can
+  type the bill amount). Consequence: the actual split stays as first recorded.
+
+### 2.5 Legal record: one line per product
+
+`_field_work_pass_products` sums all sources of a product on a pass into one line (5 lb CRX + 5 lb grower on 10 ac
+= 1 lb/ac). `customer_supplied` is true only when every source was the grower's; `source_vendor_id` is kept when
+there is one source, else NULL; `source_vendor_name` lists the sources. Records already filed keep their lines until
+a correction re-files them (the original stays in history). The label-maximum check is per tank segment, so an
+average across tanks cannot hide a high dose.
+
+### 2.6 Timing and retries
+
+- Every mutating RPC requires `p_idempotency_key`; the same key and body returns the first result; a different body
+  is refused (`check_idempotency_intent`); receipts bound with `_bind_replay_receipt_20261015`.
+- The key and request fingerprint are also kept on the row each RPC writes (decision, note, correction start and
+  finish), so a retry after the shared 24-hour receipt expires returns the first result instead of adding a row,
+  opening a second correction or closing a later one; a different body with that key is refused
+  `IDEMPOTENCY_KEY_REUSED`.
+- Finish and close lock the job, every job sharing its tanks, its tanks and their upstream chain, in id order (the
+  live close order), so a pass save lands wholly before or after. Start, decide, confirm and note lock the job row.
+
+### 2.7 Existing rows and rollout
+
+Production has 0 batch jobs, so no live legacy rows. Staging test jobs keep their filed records; the new reader
+covers them read-only. The deployed app keeps calling `close_field_job` with the same signature; it now also refuses
+`FIELD_JOB_CLOSE_LABEL_NOTE`, shown by the existing error text. No switch changes. PR 1 and PR 2 reach production in
+the same release (the screens are how the office decides and corrects).
+
+## 3. Delivery
+
+PR 1 database: migration, reverse script `scripts/smoke/field-25-lite-reverse.sql` (re-emits the five 2.2 bodies,
+drops the new functions, keeps the tables; refuses while any correction is open), proof runner, changelog record,
+types. PR 2 screens (office review: usage table, flags, choices, label notes, Correct job / Finish, tank log) opens
+after PR 1 is on staging.
+
+## 4. Proof cases (disposable database from the production baseline, invented data, run as the real callers)
+
+1. C1: fields 49/110/69 ac, 32 fl oz/ac, 58 gal in one tank, ran dry → actual 58 (12.4649…/27.9825…/17.5526…),
+   planned 57, 1.75% → not flagged, billable 57, ready.
+2. C2 shared + carry: tank 1 40 gal, jobs 60/90 ac, 150 of 2,400 gal carried; tank 2 35 gal, job 2 only → actual
+   job 1 = 15, job 2 = 22.5 + 37.5 = 60; total 75 = 40 + 35. Shared-tank flag only while job 2 is open.
+3. Over-dump 10%: flagged; `DECISION_NEEDED`; decide `actual` → ready, billable 11. A later pass on the shared tank
+   by another job → actual 5.5, decision stale, billable none, `DECISION_NEEDED` again.
+4. Decision refusals: stale state, typed without reason, quantity on planned, 5 decimals, negative, unflagged
+   product, open job.
+5. Substitute: recipe X planned > 0 actual 0 and Y planned 0 actual > 0 → both flagged.
+6. $0: an unpriced billable product → `ZERO_PRICE` until confirmed (reason required, quantity stored); a
+   Customer-supplied product → never.
+7. Label: average at the maximum but one tank over → close refused until a note for that product (a note for
+   another product does not count; a retried note adds no row); units not comparable → flag only.
+8. C9: per-field actuals add up exactly to the job actual.
+9. Correction (not invoiced): rep starts; admin adds 2 gal to a tank → stock −2, actual +2; rep edits acres →
+   planned follows, decision needed, decided; finish → original in history, same id and number, lot intact.
+10. Invoiced: rep start/decide/edit/finish refused, admin allowed; finish → `billable_before` ≠ `billable_after`
+    shown; prices keep their day; status stays invoiced.
+11. Roles: applicator, driver, anon, inactive admin and rep with Jobs denied refused on every new RPC; no direct
+    table write; a rep may act on another rep's job.
+12. Retries: same key → same result, no second row; same key, different body → refused; the same after the shared
+    receipt expires (decision, start, finish).
+13. Races (two sessions): a pass save against Finish and against close, both orders.
+14. Grams → pounds: confirm 500 g of a lb-inventory product, correct to 0 → inventory back exactly.
+15. Holds, status and completion time unchanged across a whole correction.
+16. Closed job: tank fix and review need a correction; inside one, `close_field_job`, `end_field_job_unsprayed`,
+    crew saves and a second start are refused; a tank fix upstream of a closed job's carryover →
+    `FIELD_LOAD_CORRECTION_NEEDED` naming it; an unconvertible unit → `FIELD_LOAD_CORRECTION_UNIT`.
+17. One line per product: 5 lb CRX + 5 lb grower on 10 ac → one line, 1 lb/ac.
+18. Reverse script: refused while a correction is open; then restores the 2.2 bodies; a 2.2 close still works.
+20. A removed pass's record, field row and lot are deleted; the original stays in history.
+21. Zero sprayed acres at Finish → ended unsprayed, records retired, status and holds unchanged.
+22. Two offices decide at once on the same state → the second is told it changed.
+23. Not invoiced: a corrected first spray day reprices.
+24. A product corrected off the tank leaves the record and its lot.
+27. Finish refuses a sprayed pass whose tank holds no product.
+
+## Cold challenge (Astra, gpt-6.3-astra high, 2026-12-21)
+
+62 findings. Accepted and built: unconvertible units on a closed job's tank fix, empty product list, unknown
+upstream carry, ended unsprayed, stale-state decisions, zero-price bound to quantity, price rule on every source,
+reprice rule, zero-acre Finish, changed-only re-filing with applicator and lots, per-segment and per-product label
+checks, durable retry keys and Finish by correction id, slice 3 duties, reverse refusal while open. Declined with
+reasons recorded in the session (pre-existing live stock-writer behavior, already enforced, flags rather than
+blocks, or B6/slice 3 scope). No business decision for Mason arose.
+
+## Open business decisions
+
+None.

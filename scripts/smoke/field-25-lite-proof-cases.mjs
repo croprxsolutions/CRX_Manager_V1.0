@@ -1,0 +1,735 @@
+/**
+ * Cases for prove-field-25-lite-real-schema.mjs (run through that file, never alone).
+ * Every fixture is invented. Numbers follow docs/plans/2026-12-21-field-25-lite-CONTRACT.md section 4.
+ */
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+
+export async function prove({ H, say, CASES, SQL, HASH, CANDIDATE, REVERSE, spawn }) {
+  const { attempt, applyAsOneMessage, docker, id, NAME, psql, scalar, USERS } = H;
+  const q = (x) => `'${String(x).replaceAll("'", "''")}'`;
+  let seq = 0x5000;
+  const nid = () => id((seq++).toString(16));
+  const MAIN = 'Main Warehouse';
+  const APP = USERS.applicator;
+  const ADMIN = USERS.admin;
+  const REP = USERS.rep;
+  const DAY = '2026-11-20';
+  const at = (day = DAY, hour = '09') => `${day}T${hour}:00:00-06:00`;
+
+  function caseResult(number, name, expected, observed, pass) {
+    CASES.push({ number, name, expected: String(expected), observed: String(observed), pass: Boolean(pass) });
+    say(`CASE ${String(number).padEnd(4)} ${pass ? 'PASS' : 'FAIL'} | ${name} | expected=${expected} | observed=${observed}`);
+  }
+  const asUser = (statement) => `SET LOCAL ROLE authenticated; ${statement} RESET ROLE;`;
+  function rpc(actor, expression, { commit = true } = {}) {
+    return attempt(actor, `${asUser(`SELECT ${expression} INTO r;`)} v:=r::text;`, { commit });
+  }
+  function okJson(raw, label) {
+    assert.ok(raw.startsWith('ok|'), `${label}: ${raw}`);
+    return JSON.parse(raw.slice(3));
+  }
+  const call = (actor, expression, label) => okJson(rpc(actor, expression), label);
+  const refused = (raw, code) => !raw.startsWith('ok|') && raw.includes(code);
+  function attemptAnon(statement) {
+    return docker(['exec', '-i', NAME, 'psql', '-U', 'postgres', '-d', 'postgres', '-X', '-q', '-v', 'ON_ERROR_STOP=1'], {
+      input: `BEGIN; SELECT set_config('request.jwt.claims','{"role":"anon"}',true); SET LOCAL ROLE anon; ${statement}; ROLLBACK;`, allowFailure: true,
+    });
+  }
+  const val = (sql) => scalar(sql);
+
+  // ---------------------------------------------------------------------------------------------------------------
+  // Candidate apply (one message, as the live apply sends it).
+  // ---------------------------------------------------------------------------------------------------------------
+  const applied = applyAsOneMessage(H.ROOT ? `${H.ROOT}/supabase/migrations/${CANDIDATE}` : CANDIDATE, { allowFailure: true });
+  assert.equal(applied.status, 0, `candidate apply failed:\n${applied.stdout}\n${applied.stderr}`);
+  say(`CANDIDATE_APPLY_OK ${CANDIDATE} sha256=${HASH}`);
+  const reapply = applyAsOneMessage(`${H.ROOT}/supabase/migrations/${CANDIDATE}`, { allowFailure: true });
+  caseResult('0a', 'a second apply is refused by the preflight and changes nothing',
+    'FIELD_25_PREFLIGHT already applied', (reapply.stderr.match(/FIELD_25_PREFLIGHT[^\n]*/) ?? ['applied?'])[0],
+    reapply.status !== 0 && reapply.stderr.includes('already applied'));
+
+  // ---------------------------------------------------------------------------------------------------------------
+  // Fixtures.
+  // ---------------------------------------------------------------------------------------------------------------
+  const CUSTOMER = nid();
+  const INACTIVE_ADMIN = nid();
+  const DENIED_REP = nid();
+  const REP2 = nid();
+  psql(`INSERT INTO auth.users(id,email,raw_user_meta_data) VALUES
+      ('${INACTIVE_ADMIN}','f25-inactive@example.invalid','{"full_name":"[F25] Inactive Admin","role":"admin"}'::jsonb),
+      ('${DENIED_REP}','f25-denied@example.invalid','{"full_name":"[F25] Jobs Denied Rep","role":"sales_rep"}'::jsonb),
+      ('${REP2}','f25-rep2@example.invalid','{"full_name":"[F25] Rep Two","role":"sales_rep"}'::jsonb);
+    BEGIN; SET LOCAL session_replication_role=replica;
+      UPDATE public.profiles SET is_active=false WHERE id='${INACTIVE_ADMIN}';
+      UPDATE public.profiles SET denied_pages=ARRAY['jobs'] WHERE id='${DENIED_REP}';
+      INSERT INTO public.customers(id,farm_name,is_active,assigned_tier) VALUES ('${CUSTOMER}','[F25] Proof Farm',true,1);
+    COMMIT;
+    UPDATE public.app_settings SET setting_value='true' WHERE setting_key='field_batch_stock_enabled';`);
+  // The one grower-supplied source vendor (a unique index allows only one).
+  const VENDOR_CS = val(`SELECT id::text FROM public.vendors WHERE is_customer_source LIMIT 1;`);
+  assert.ok(VENDOR_CS, 'the grower-supplied source vendor exists');
+  assert.equal(val(`SELECT setting_value FROM public.app_settings WHERE setting_key='field_batch_stock_enabled';`), 'true');
+
+  function mkProduct({ form = 'liquid', inv = 'Gal', rateUnit = 'gal', price = 12.5, max = null, maxUnit = null } = {}) {
+    const p = nid();
+    psql(`BEGIN; SET LOCAL session_replication_role=replica;
+      INSERT INTO public.products(id,product_name,product_form,unit_size,inventory_unit,rate_unit,current_cost,tier1_price,tier2_price,
+        tier3_price,is_active,is_rup,epa_registration,max_label_rate,max_label_rate_unit)
+      VALUES ('${p}',${q(`[F25] Product ${p.slice(-4)}`)},'${form}','${inv}','${inv}','${rateUnit}',5,${price},${price},${price},true,false,
+        ${q(`EPA-${p.slice(-4)}`)},${max ?? 'NULL'},${maxUnit ? q(maxUnit) : 'NULL'});
+      COMMIT;
+      INSERT INTO public.inventory(product_id,location,quantity_available,quantity_prebooked,quantity_on_order)
+        VALUES ('${p}','${MAIN}',1000,0,0) ON CONFLICT(product_id,location) DO UPDATE SET quantity_available=1000;`);
+    return p;
+  }
+  function mkVehicle() {
+    const v = nid();
+    psql(`INSERT INTO public.vehicles(id,vehicle_name,vehicle_type,status) VALUES ('${v}',${q(`[F25] Rig ${v.slice(-4)}`)},'ground','active');`);
+    return v;
+  }
+  let jobNo = 1;
+  // recipe: [{ product, rate, unit='gal', price=1250, cs=false }]
+  function mkJob({ fields, recipe, carrier = 10, vehicle, createdBy = ADMIN }) {
+    const job = nid();
+    const fieldIds = fields.map(() => nid());
+    const lines = recipe.map(() => nid());
+    psql(`BEGIN; SET LOCAL session_replication_role=replica;
+      INSERT INTO public.fields(id,customer_id,field_name,total_acres,is_active,state) VALUES
+        ${fields.map((a, i) => `('${fieldIds[i]}','${CUSTOMER}',${q(`[F25] Field ${fieldIds[i].slice(-4)}`)},${a},true,'IA')`).join(',')};
+      COMMIT;
+      INSERT INTO public.jobs(id,job_number,customer_id,job_date,status,applicator_id,vehicle_id,total_acres,carrier_rate_gpa,created_by,season)
+        VALUES ('${job}',${q(`F25-${String(jobNo++).padStart(3, '0')}`)},'${CUSTOMER}','${DAY}','scheduled','${APP}','${vehicle}',
+          ${fields.reduce((s, a) => s + a, 0)},${carrier},'${createdBy}',2026);
+      INSERT INTO public.job_fields(job_id,field_id,acres_to_treat,sort_order) VALUES
+        ${fields.map((a, i) => `('${job}','${fieldIds[i]}',${a},${i})`).join(',')};
+      ${recipe.length ? `INSERT INTO public.job_chemicals(id,job_id,product_id,quantity,unit,rate_per_acre,rate_unit,customer_supplied,source_vendor_id,
+          cost_per_unit_cents,price_per_unit_cents,sort_order,warehouse) VALUES
+        ${recipe.map((r, i) => `('${lines[i]}','${job}','${r.product}',1,'${r.unit ?? 'gal'}',${r.rate},'${r.unit ?? 'gal'}',${r.cs ? 'true' : 'false'},
+          ${r.cs ? `'${VENDOR_CS}'` : 'NULL'},500,${r.cs ? 'NULL' : (r.price ?? 1250)},${i},'${MAIN}')`).join(',')};` : ''}`);
+    assert.equal(val(`SELECT stock_path FROM public.jobs WHERE id='${job}';`), 'batch');
+    return { job, fields: fieldIds, lines };
+  }
+  // inputs: [{ product, amount, unit='gal', job, line }]
+  function confirm(load, { vehicle, jobs, inputs, finished, water = 0, leftover = 0, disposition = 'ran_dry', actor = ADMIN }) {
+    const body = inputs.map((x) => ({ product_id: x.product, amount: x.amount, unit: x.unit ?? 'gal', job_id: x.job,
+      ...(x.line ? { job_chemical_id: x.line } : {}) }));
+    return call(actor, `public.confirm_field_load('${load}'::uuid,'${vehicle}'::uuid,'[UNDO] Applicator',${finished},${water},
+      ${leftover === null ? 'NULL' : leftover},${disposition === null ? 'NULL' : q(disposition)},ARRAY[${jobs.map((j) => `'${j}'::uuid`).join(',')}],
+      ${q(JSON.stringify(body))}::jsonb,${q(`confirm-${load}`)})`, `confirm ${load}`);
+  }
+  const revision = (load) => val(`SELECT current_revision_id::text FROM public.field_loads WHERE id='${load}';`);
+  function payload(field, acres, segments, { day = DAY, hour = '09' } = {}) {
+    return { applicator_id: APP, vehicle_id: val(`SELECT vehicle_id::text FROM public.field_loads WHERE id='${segments[0][0]}';`), start_at: at(day, hour), end_at: at(day, hour), field_id: field, extra_field_note: null,
+      applied_acres: acres, notes: null, crew_member_ids: [], acres_left: null, resume_note: null, rup_values: [], start_weather: null, end_weather: null,
+      segments: segments.map(([load, a]) => ({ load_id: load, sprayed_revision_id: revision(load), observed_revision_id: revision(load), applied_acres: a })) };
+  }
+  const saveExpr = (job, body, key, recordId = null) => `public.save_field_work_pass('${job}'::uuid,${q(JSON.stringify(body))}::jsonb,
+    ${recordId ? `'${recordId}'::uuid` : 'NULL'},${recordId ? `(SELECT entry_version FROM public.job_applied_records WHERE id='${recordId}')` : 'NULL'},NULL,${q(key)})`;
+  function pass(job, field, acres, segments, opts = {}) {
+    const body = payload(field, acres, segments, opts);
+    const r = call(opts.actor ?? APP, saveExpr(job, body, `pass-${nid()}`), `pass ${job}`);
+    return r.record_id;
+  }
+  function editPassRaw(actor, job, record, field, acres, segments, opts = {}) {
+    const body = payload(field, acres, segments, opts);
+    return rpc(actor, saveExpr(job, body, `edit-${nid()}`, record));
+  }
+  const close = (job, actor = ADMIN) => call(actor, `public.close_field_job('${job}'::uuid,${q(`close-${job}`)})`, `close ${job}`);
+  const usage = (job, actor = ADMIN) => call(actor, `public.get_field_job_usage('${job}'::uuid)`, `usage ${job}`);
+  const ready = (job, actor = ADMIN) => call(actor, `public.field_job_billing_ready('${job}'::uuid)`, `ready ${job}`);
+  const line = (u, product, cs = false) => u.products.find((p) => p.product_id === product && p.customer_supplied === cs);
+  const codes = (reasons) => reasons.map((r) => r.code).join(',') || '(ready)';
+  const decideExpr = (job, product, choice, state, quantity = null, reason = null, key = `decide-${nid()}`) =>
+    `public.decide_field_job_product('${job}'::uuid,'${product}'::uuid,${q(choice)},${state === null ? 'NULL' : q(state)},
+      ${quantity === null ? 'NULL' : quantity},${reason === null ? 'NULL' : q(reason)},${q(key)})`;
+  const startExpr = (job, reason = 'proof correction', key = `start-${nid()}`) => `public.start_field_job_correction('${job}'::uuid,${q(reason)},${q(key)})`;
+  const finishExpr = (job, correction, key = `finish-${nid()}`) => `public.finish_field_job_correction('${job}'::uuid,'${correction}'::uuid,${q(key)})`;
+  const correctExpr = (load, inputs, key = `correct-${nid()}`) => `public.correct_field_load('${load}'::uuid,'${revision(load)}'::uuid,'proof tank fix',
+    ${q(JSON.stringify(inputs.map((x) => ({ product_id: x.product, amount: x.amount, unit: x.unit ?? 'gal', job_id: x.job, ...(x.line ? { job_chemical_id: x.line } : {}) }))))}::jsonb,${q(key)})`;
+  const near = (a, b, eps = 1e-12) => a !== null && Math.abs(Number(a) - b) < eps;
+  const inv = (product) => val(`SELECT quantity_available::text FROM public.inventory WHERE product_id='${product}' AND location='${MAIN}';`);
+  const holds = (job) => val(`SELECT COALESCE(string_agg(product_id::text||':'||quantity::text, ',' ORDER BY product_id),'none')
+    FROM public.inventory_holds WHERE source_id='${job}' AND hold_type='job';`);
+  const jobState = (job) => val(`SELECT status||'|'||COALESCE(completed_at::text,'-')||'|'||COALESCE(field_ended_unsprayed_at::text,'-') FROM public.jobs WHERE id='${job}';`);
+  const record = (pass) => val(`SELECT id::text||'|'||record_number||'|'||total_acres::text FROM public.application_records WHERE job_applied_record_id='${pass}';`);
+  function addLot(pass, product, lot) {
+    psql(`INSERT INTO public.application_record_lots(application_record_id,product_id,lot_number,quantity_from_lot,unit)
+      SELECT ar.id,'${product}',${q(lot)},1,'gal' FROM public.application_records ar WHERE ar.job_applied_record_id='${pass}';`);
+  }
+
+  // ---------------------------------------------------------------------------------------------------------------
+  // 1 + 8. C1: one tank across three fields; per-field actuals add up exactly to the job.
+  // ---------------------------------------------------------------------------------------------------------------
+  const P1 = mkProduct();
+  const V1 = mkVehicle();
+  const J1 = mkJob({ fields: [49, 110, 69], recipe: [{ product: P1, rate: 32, unit: 'fl oz', price: 4137 }], vehicle: V1 });
+  const L1 = nid();
+  confirm(L1, { vehicle: V1, jobs: [J1.job], inputs: [{ product: P1, amount: 58, job: J1.job, line: J1.lines[0] }], finished: 2400 });
+  pass(J1.job, J1.fields[0], 49, [[L1, 49]]);
+  pass(J1.job, J1.fields[1], 110, [[L1, 110]]);
+  pass(J1.job, J1.fields[2], 69, [[L1, 69]]);
+  close(J1.job);
+  const u1 = usage(J1.job);
+  const l1 = line(u1, P1);
+  const r1 = ready(J1.job);
+  const f1 = u1.fields.filter((f) => f.product_id === P1).map((f) => Number(f.actual).toFixed(4)).sort().join('/');
+  caseResult(1, 'C1: one 58 gal tank over 49/110/69 ac, planned 57 (32 fl oz/ac)',
+    'planned 57, actual 58, not flagged, billable 57, ready; fields 12.4649/17.5526/27.9825',
+    `planned ${l1.planned}, actual ${Number(l1.actual).toFixed(12)}, flagged ${l1.flagged}, billable ${l1.billable}, ${codes(r1.reasons)}; fields ${f1}`,
+    Number(l1.planned) === 57 && near(l1.actual, 58) && !l1.flagged && Number(l1.billable) === 57 && r1.ready
+      && f1 === '12.4649/17.5526/27.9825');
+  const sumExact = val(`SELECT (SELECT sum(actual) FROM public._field_job_usage_detail('${J1.job}'))
+    = (SELECT actual FROM public._field_job_usage_lines('${J1.job}') WHERE product_id='${P1}');`);
+  caseResult(8, 'C9: per-field actuals add up exactly to the job actual', 't', sumExact, sumExact === 't');
+
+  // ---------------------------------------------------------------------------------------------------------------
+  // 2. C2: shared tank split by acres, carried leftover follows to the next tank.
+  // ---------------------------------------------------------------------------------------------------------------
+  const P2 = mkProduct();
+  const V2 = mkVehicle();
+  const J2a = mkJob({ fields: [60], recipe: [{ product: P2, rate: 0.25 }], carrier: 15, vehicle: V2 });
+  const J2b = mkJob({ fields: [90, 140], recipe: [{ product: P2, rate: 0.25 }], carrier: 15, vehicle: V2 });
+  const L2a = nid(); const L2b = nid();
+  confirm(L2a, { vehicle: V2, jobs: [J2a.job, J2b.job], inputs: [{ product: P2, amount: 40, job: J2a.job, line: J2a.lines[0] }],
+    finished: 2400, leftover: 150, disposition: 'carried' });
+  confirm(L2b, { vehicle: V2, jobs: [J2b.job], inputs: [{ product: P2, amount: 35, job: J2b.job, line: J2b.lines[0] }], finished: 2000 });
+  pass(J2a.job, J2a.fields[0], 60, [[L2a, 60]]);
+  pass(J2b.job, J2b.fields[0], 90, [[L2a, 90]]);
+  pass(J2b.job, J2b.fields[1], 140, [[L2b, 140]]);
+  close(J2a.job);
+  const sharedOpen = usage(J2a.job).flags.some((f) => f.code === 'SHARED_TANK_OPEN');
+  close(J2b.job);
+  const a2 = line(usage(J2a.job), P2).actual;
+  const b2 = line(usage(J2b.job), P2).actual;
+  const sharedAfter = usage(J2a.job).flags.some((f) => f.code === 'SHARED_TANK_OPEN');
+  caseResult(2, 'C2: 40 gal tank shared 60/90 ac with 150 of 2,400 gal carried; 35 gal second tank job 2 only',
+    'job 1 = 15, job 2 = 60 (22.5 + 37.5), total 75; shared-tank flag only while job 2 open',
+    `job 1 = ${a2}, job 2 = ${b2}, total ${Number(a2) + Number(b2)}; flag open ${sharedOpen}, after ${sharedAfter}`,
+    Number(a2) === 15 && Number(b2) === 60 && sharedOpen && !sharedAfter);
+
+  // ---------------------------------------------------------------------------------------------------------------
+  // 3 + 4 + 12 + 22. Over-dump decision, stale on a shared tank, refusals, retries and a concurrent decision.
+  // ---------------------------------------------------------------------------------------------------------------
+  const P3 = mkProduct();
+  const V3 = mkVehicle();
+  const J3 = mkJob({ fields: [10], recipe: [{ product: P3, rate: 1 }], vehicle: V3 });
+  const J3b = mkJob({ fields: [10], recipe: [{ product: P3, rate: 1 }], vehicle: V3 });
+  const L3 = nid();
+  confirm(L3, { vehicle: V3, jobs: [J3.job, J3b.job], inputs: [{ product: P3, amount: 11, job: J3.job, line: J3.lines[0] }], finished: 1000 });
+  pass(J3.job, J3.fields[0], 10, [[L3, 10]]);
+  const openDecide = rpc(REP, decideExpr(J3.job, P3, 'actual', 'x'));
+  close(J3.job);
+  let u3 = usage(J3.job); let l3 = line(u3, P3);
+  const before3 = codes(ready(J3.job).reasons);
+  const state3 = l3.state;
+  const d3 = call(REP, decideExpr(J3.job, P3, 'actual', state3), 'decide actual');
+  u3 = usage(J3.job); l3 = line(u3, P3);
+  const after3 = codes(ready(J3.job).reasons);
+  const billableDecided = l3.billable;
+  pass(J3b.job, J3b.fields[0], 10, [[L3, 10]]);
+  u3 = usage(J3.job); l3 = line(u3, P3);
+  const stale3 = codes(ready(J3.job).reasons);
+  caseResult(3, 'Over-dump 10%: decide actual; a later pass on the shared tank by another job makes it stale',
+    'flagged off_plan, DECISION_NEEDED; decided billable 11, ready; after the other job sprays: actual 5.5, decision not current, billable none, DECISION_NEEDED',
+    `flag ${l3.flag_reason}; before ${before3}; decided ${d3.choice} ${d3.quantity} -> billable ${billableDecided}, ${after3}; after: actual ${l3.actual}, current ${l3.decision.current}, billable ${l3.billable}, ${stale3}`,
+    l3.flag_reason === 'off_plan' && before3 === 'DECISION_NEEDED' && Number(billableDecided) === 11 && after3 === '(ready)'
+      && Number(l3.actual) === 5.5 && l3.decision.current === false && l3.billable === null && stale3 === 'DECISION_NEEDED');
+
+  const stateNow = l3.state;
+  const r4 = {
+    stale: rpc(REP, decideExpr(J3.job, P3, 'actual', state3)),
+    typedNoReason: rpc(REP, decideExpr(J3.job, P3, 'typed', stateNow, 7.5)),
+    plannedWithQty: rpc(REP, decideExpr(J3.job, P3, 'planned', stateNow, 10)),
+    fiveDecimals: rpc(REP, decideExpr(J3.job, P3, 'typed', stateNow, 7.12345, 'too precise')),
+    negative: rpc(REP, decideExpr(J3.job, P3, 'typed', stateNow, -1, 'negative')),
+    unflagged: rpc(REP, decideExpr(J1.job, P1, 'planned', line(u1, P1).state)),
+    openJob: openDecide,
+  };
+  const r4ok = refused(r4.stale, 'FIELD_USAGE_CHANGED') && refused(r4.typedNoReason, 'FIELD_USAGE_REASON_REQUIRED')
+    && refused(r4.plannedWithQty, 'FIELD_USAGE_QUANTITY_INVALID') && refused(r4.fiveDecimals, 'FIELD_USAGE_QUANTITY_INVALID')
+    && refused(r4.negative, 'FIELD_USAGE_QUANTITY_INVALID') && refused(r4.unflagged, 'FIELD_USAGE_NOT_FLAGGED')
+    && refused(r4.openJob, 'FIELD_USAGE_JOB_NOT_CLOSED');
+  caseResult(4, 'Decision refusals: stale state, typed without reason, quantity on planned, 5 decimals, negative, unflagged, open job',
+    'CHANGED / REASON_REQUIRED / QUANTITY_INVALID x3 / NOT_FLAGGED / JOB_NOT_CLOSED',
+    Object.entries(r4).map(([k, v]) => `${k}:${v.split(':')[0].split('|').at(-1)}`).join(' '), r4ok);
+
+  // 12. Retries: same key same body -> same row; different body -> refused; after the shared receipt is gone too.
+  const KEY = `decide-retry-${nid()}`;
+  const t1 = call(REP, decideExpr(J3.job, P3, 'typed', stateNow, 7.5, 'agronomist count', KEY), 'typed');
+  const t2 = call(REP, decideExpr(J3.job, P3, 'typed', stateNow, 7.5, 'agronomist count', KEY), 'typed retry');
+  const tDiff = rpc(REP, decideExpr(J3.job, P3, 'typed', stateNow, 8, 'agronomist count', KEY));
+  psql(`DELETE FROM public.idempotency_keys WHERE idempotency_key=${q(KEY)};`);
+  const t3 = call(REP, decideExpr(J3.job, P3, 'typed', stateNow, 7.5, 'agronomist count', KEY), 'typed retry after expiry');
+  const tDiffLate = rpc(REP, decideExpr(J3.job, P3, 'typed', line(usage(J3.job), P3).state, 8, 'agronomist count', KEY));
+  const rows12 = val(`SELECT count(*) FROM public.field_job_billing_decisions WHERE idempotency_key=${q(KEY)};`);
+  const billable12 = line(usage(J3.job), P3).billable;
+  caseResult('12a', 'Decision retries: same key returns the first row, before and after the shared receipt expires; a different body is refused',
+    'one row, same id x3, different body refused (receipt and kept key), billable 7.5',
+    `rows ${rows12}, ids ${new Set([t1.decision_id, t2.decision_id, t3.decision_id]).size} distinct, diff ${tDiff.split(':')[0].split('|').at(-1)} / ${tDiffLate.split(':')[0].split('|').at(-1)}, billable ${billable12}`,
+    rows12 === '1' && t1.decision_id === t2.decision_id && t2.decision_id === t3.decision_id && !tDiff.startsWith('ok|')
+      && refused(tDiffLate, 'IDEMPOTENCY_KEY_REUSED') && Number(billable12) === 7.5);
+
+  // 22. Two offices decide the same product at once on the same shown state: one wins, the other is told it changed.
+  const st22 = line(usage(J3.job), P3).state;
+  const race22 = await raceInOrder(
+    `SELECT ${decideExpr(J3.job, P3, 'planned', st22)} INTO r;`, REP,
+    `SELECT ${decideExpr(J3.job, P3, 'actual', st22)} INTO r;`, ADMIN, 'decide');
+  const n22 = raceNotices(race22.results);
+  caseResult(22, 'Concurrent decisions on the same shown state', 'first ok, second waited then FIELD_USAGE_CHANGED',
+    `${n22[0].slice(0, 40)} / waited ${race22.secondWaitedForLock} / ${n22[1].slice(0, 60)}`,
+    n22[0].startsWith('ok|') && race22.secondWaitedForLock && n22[1].includes('FIELD_USAGE_CHANGED'));
+
+  // ---------------------------------------------------------------------------------------------------------------
+  // 5. Substitute: recipe X not used, Y used instead -> both flagged.
+  // ---------------------------------------------------------------------------------------------------------------
+  const P5x = mkProduct(); const P5y = mkProduct();
+  const V5 = mkVehicle();
+  const J5 = mkJob({ fields: [10], recipe: [{ product: P5x, rate: 1 }], vehicle: V5 });
+  const L5 = nid();
+  confirm(L5, { vehicle: V5, jobs: [J5.job], inputs: [{ product: P5y, amount: 10, job: J5.job }], finished: 100 });
+  pass(J5.job, J5.fields[0], 10, [[L5, 10]]);
+  close(J5.job);
+  const u5 = usage(J5.job);
+  const x5 = line(u5, P5x); const y5 = line(u5, P5y);
+  const r5 = codes(ready(J5.job).reasons);
+  caseResult(5, 'Substitute: recipe X planned 10 actual 0, Y planned 0 actual 10',
+    'X off_plan, Y not_planned, both DECISION_NEEDED',
+    `X ${x5.planned}/${x5.actual} ${x5.flag_reason}; Y ${y5.planned}/${y5.actual} ${y5.flag_reason}; ${r5}`,
+    x5.flag_reason === 'off_plan' && y5.flag_reason === 'not_planned' && r5 === 'DECISION_NEEDED,DECISION_NEEDED');
+
+  // ---------------------------------------------------------------------------------------------------------------
+  // 6. $0 product: blocks billing until confirmed; Customer-supplied never; confirmation bound to the quantity.
+  // ---------------------------------------------------------------------------------------------------------------
+  const P6 = mkProduct(); const P6cs = mkProduct();
+  const V6 = mkVehicle();
+  const J6 = mkJob({ fields: [10], recipe: [{ product: P6, rate: 1, price: 0 }, { product: P6cs, rate: 0.5, cs: true }], vehicle: V6 });
+  const L6 = nid();
+  confirm(L6, { vehicle: V6, jobs: [J6.job], finished: 100, inputs: [
+    { product: P6, amount: 10, job: J6.job, line: J6.lines[0] }, { product: P6cs, amount: 5, job: J6.job, line: J6.lines[1] }] });
+  const pass6 = pass(J6.job, J6.fields[0], 10, [[L6, 10]]);
+  close(J6.job);
+  const before6 = codes(ready(J6.job).reasons);
+  const csLine = line(usage(J6.job), P6cs, true);
+  const noReason6 = rpc(REP, `public.confirm_field_job_zero_price('${J6.job}'::uuid,'${P6}'::uuid,NULL,'z-${nid()}')`);
+  const csConfirm = rpc(REP, `public.confirm_field_job_zero_price('${J6.job}'::uuid,'${P6cs}'::uuid,'grower','z-${nid()}')`);
+  const z6 = call(REP, `public.confirm_field_job_zero_price('${J6.job}'::uuid,'${P6}'::uuid,'promo product','z6-key')`, 'zero');
+  const after6 = codes(ready(J6.job).reasons);
+  caseResult(6, '$0 product blocks billing until the office confirms; a Customer-supplied product never',
+    'ZERO_PRICE; reason required; cs refused; confirmed at 10 -> ready; cs billable 0',
+    `${before6}; ${noReason6.split(':')[0].split('|').at(-1)}; cs ${csConfirm.split(':')[0].split('|').at(-1)}; confirmed ${z6.quantity} -> ${after6}; cs billable ${csLine.billable}, flagged ${csLine.flagged}`,
+    before6 === 'ZERO_PRICE' && refused(noReason6, 'FIELD_USAGE_REASON_REQUIRED') && refused(csConfirm, 'FIELD_USAGE_PRICE_NOT_ZERO')
+      && Number(z6.quantity) === 10 && after6 === '(ready)' && Number(csLine.billable) === 0 && csLine.flagged === false);
+
+  // ---------------------------------------------------------------------------------------------------------------
+  // 7. Label maximum per tank segment; a note per product; units not comparable only flag.
+  // ---------------------------------------------------------------------------------------------------------------
+  const P7 = mkProduct({ max: 1, maxUnit: 'gal' });
+  const P7n = mkProduct({ max: 1, maxUnit: 'lb' });
+  const V7 = mkVehicle();
+  const J7 = mkJob({ fields: [20], recipe: [{ product: P7, rate: 1 }], vehicle: V7 });
+  const L7a = nid(); const L7b = nid();
+  confirm(L7a, { vehicle: V7, jobs: [J7.job], finished: 100, inputs: [
+    { product: P7, amount: 5, job: J7.job, line: J7.lines[0] }, { product: P7n, amount: 1, job: J7.job }] });
+  confirm(L7b, { vehicle: V7, jobs: [J7.job], finished: 100, inputs: [{ product: P7, amount: 15, job: J7.job, line: J7.lines[0] }] });
+  pass(J7.job, J7.fields[0], 20, [[L7a, 10], [L7b, 10]]);
+  const close7 = rpc(ADMIN, `public.close_field_job('${J7.job}'::uuid,'close7-a')`);
+  const wrongNote = call(REP, `public.save_field_job_label_note('${J7.job}'::uuid,'${P7n}'::uuid,'not the over product','note7-wrong')`, 'note wrong');
+  const close7b = rpc(ADMIN, `public.close_field_job('${J7.job}'::uuid,'close7-b')`);
+  const note7 = call(REP, `public.save_field_job_label_note('${J7.job}'::uuid,'${P7}'::uuid,'agronomist approved high-pressure section','note7')`, 'note');
+  const note7again = call(REP, `public.save_field_job_label_note('${J7.job}'::uuid,'${P7}'::uuid,'agronomist approved high-pressure section','note7')`, 'note retry');
+  close(J7.job);
+  const flags7 = usage(J7.job).flags.filter((f) => f.code.startsWith('LABEL')).map((f) => `${f.code}:${f.product_id === P7 ? 'P7' : 'P7n'}`).sort().join(',');
+  const notes7 = val(`SELECT count(*) FROM public.field_job_label_notes WHERE job_id='${J7.job}';`);
+  caseResult(7, 'Label: average 1.0 gal/ac but one tank at 1.5 gal/ac over a 1 gal/ac maximum; a note for another product does not count',
+    'close refused LABEL_NOTE twice, closes after the P7 note (retry adds no row); flags LABEL_RATE_OVER P7, NOT_COMPARABLE P7n',
+    `${close7.split(':')[0].split('|').at(-1)} / ${close7b.split(':')[0].split('|').at(-1)} / note ${note7.label_note_id === note7again.label_note_id ? 'same id' : 'new id'}, ${notes7} notes; ${flags7}`,
+    refused(close7, 'FIELD_JOB_CLOSE_LABEL_NOTE') && refused(close7b, 'FIELD_JOB_CLOSE_LABEL_NOTE') && wrongNote.success
+      && note7.label_note_id === note7again.label_note_id && notes7 === '2'
+      && flags7 === 'LABEL_RATE_NOT_COMPARABLE:P7n,LABEL_RATE_OVER:P7');
+
+  // ---------------------------------------------------------------------------------------------------------------
+  // 9 + 15 + 16 + 23 + 11b. Correction on a closed, not invoiced job.
+  // ---------------------------------------------------------------------------------------------------------------
+  const P9 = mkProduct();
+  const V9 = mkVehicle();
+  // The rep created this job, so the live pass-editor rule lets them edit its passes.
+  const J9 = mkJob({ fields: [10], recipe: [{ product: P9, rate: 1 }], vehicle: V9, createdBy: REP });
+  const L9 = nid();
+  confirm(L9, { vehicle: V9, jobs: [J9.job], inputs: [{ product: P9, amount: 10, job: J9.job, line: J9.lines[0] }], finished: 200 });
+  const pass9 = pass(J9.job, J9.fields[0], 10, [[L9, 10]]);
+  close(J9.job);
+  addLot(pass9, P9, 'LOT-9');
+  const rec9 = record(pass9);
+  const job9 = jobState(J9.job);
+  const holds9 = holds(J9.job);
+  const snap9 = val(`SELECT captured_on::text FROM public.field_job_price_snapshots WHERE job_id='${J9.job}' AND product_id='${P9}';`);
+  const inv9 = inv(P9);
+  const tankBefore = rpc(ADMIN, correctExpr(L9, [{ product: P9, amount: 12, job: J9.job, line: J9.lines[0] }]));
+  const reviewClosed = rpc(REP, `public.review_field_work_pass('${pass9}'::uuid,'removed','no correction',
+    (SELECT entry_version FROM public.job_applied_records WHERE id='${pass9}'),'rv-${nid()}')`);
+  const start9 = call(REP, startExpr(J9.job, 'tank was 12 gal', 'start9-key'), 'start 9');
+  const startAgain = rpc(ADMIN, startExpr(J9.job));
+  const crewSave = editPassRaw(APP, J9.job, pass9, J9.fields[0], 8, [[L9, 8]]);
+  const closeIn = rpc(ADMIN, `public.close_field_job('${J9.job}'::uuid,'close9-in')`);
+  const endIn = rpc(ADMIN, `public.end_field_job_unsprayed('${J9.job}'::uuid,'no','end9-in')`);
+  const repTank = rpc(REP, correctExpr(L9, [{ product: P9, amount: 12, job: J9.job, line: J9.lines[0] }]));
+  call(ADMIN, correctExpr(L9, [{ product: P9, amount: 12, job: J9.job, line: J9.lines[0] }]), 'admin tank fix');
+  const inv9b = inv(P9);
+  const actual9 = line(usage(J9.job), P9).actual;
+  const edit9 = okJson(editPassRaw(REP, J9.job, pass9, J9.fields[0], 8, [[L9, 8]], { day: '2026-11-18' }), 'rep edit');
+  let l9 = line(usage(J9.job), P9);
+  const planned9 = l9.planned;
+  const readyIn = codes(ready(J9.job).reasons);
+  call(REP, decideExpr(J9.job, P9, 'planned', l9.state), 'decide planned in correction');
+  const fin9 = call(REP, finishExpr(J9.job, start9.correction_id, 'finish9-key'), 'finish 9');
+  const rec9b = record(pass9);
+  const hist9 = val(`SELECT action||':'||jsonb_array_length(lots)||':'||(record->>'total_acres') FROM public.application_record_history WHERE correction_id='${start9.correction_id}';`);
+  const lots9 = val(`SELECT count(*) FROM public.application_record_lots lot JOIN public.application_records ar ON ar.id=lot.application_record_id WHERE ar.job_applied_record_id='${pass9}';`);
+  const snap9b = val(`SELECT captured_on::text FROM public.field_job_price_snapshots WHERE job_id='${J9.job}' AND product_id='${P9}';`);
+  l9 = line(usage(J9.job), P9);
+  caseResult(16, 'Closed job outside/inside a correction: tank fix and review need one; inside, close, end unsprayed, crew saves and a second start are refused',
+    'CORRECTION_NEEDED, JOB_CLOSED; then ALREADY_OPEN, crew refused, JOB_CLOSED x2, rep tank fix admin-only',
+    [tankBefore, reviewClosed, startAgain, crewSave, closeIn, endIn, repTank].map((x) => x.split(':')[0].split('|').at(-1)).join(' / '),
+    refused(tankBefore, 'FIELD_LOAD_CORRECTION_NEEDED') && refused(reviewClosed, 'FIELD_WORK_JOB_CLOSED')
+      && refused(startAgain, 'FIELD_CORRECTION_ALREADY_OPEN') && !crewSave.startsWith('ok|') && refused(closeIn, 'FIELD_WORK_JOB_CLOSED')
+      && refused(endIn, 'FIELD_WORK_JOB_CLOSED') && refused(repTank, 'FIELD_LOAD_LINKED_CORRECTION_ADMIN'));
+  caseResult(9, 'Correction (not invoiced): admin adds 2 gal to the tank, rep cuts acres 10 -> 8, decides, finishes',
+    'stock -2 exactly; actual 12; planned 8; DECISION_NEEDED + CORRECTION_OPEN while open; same record id and number, 8 ac, lot kept, original in history',
+    `stock ${inv9} -> ${inv9b}; actual ${actual9}; planned ${planned9}; ${readyIn}; record ${rec9} -> ${rec9b}; lots ${lots9}; history ${hist9}; edit ok ${edit9.success}`,
+    Number(inv9) - Number(inv9b) === 2 && Number(actual9) === 12 && Number(planned9) === 8
+      && readyIn === 'CORRECTION_OPEN,DECISION_NEEDED' && rec9.split('|').slice(0, 2).join('|') === rec9b.split('|').slice(0, 2).join('|')
+      && rec9b.endsWith('|8') && lots9 === '1' && hist9 === 'updated:1:10');
+  caseResult(15, 'Holds, status and completion time unchanged across the whole correction; usage change recorded',
+    `${job9} / ${holds9}; usage_changed true, billable 10 -> 8`,
+    `${jobState(J9.job)} / ${holds(J9.job)}; usage_changed ${fin9.usage_changed}, ${fin9.billable_before[0]?.billable} -> ${fin9.billable_after[0]?.billable}`,
+    jobState(J9.job) === job9 && holds(J9.job) === holds9 && fin9.usage_changed === true
+      && Number(fin9.billable_before[0].billable) === 10 && Number(fin9.billable_after[0].billable) === 8);
+  caseResult(23, 'Not invoiced: a correction moving the first spray day reprices to that day',
+    `${DAY} -> 2026-11-18`, `${snap9} -> ${snap9b}`, snap9 === DAY && snap9b === '2026-11-18');
+
+  // 12b. Start and finish retries after the shared receipts expire.
+  psql(`DELETE FROM public.idempotency_keys WHERE idempotency_key IN ('start9-key','finish9-key');`);
+  const start9r = call(REP, startExpr(J9.job, 'tank was 12 gal', 'start9-key'), 'start retry');
+  const fin9r = call(REP, finishExpr(J9.job, start9.correction_id, 'finish9-key'), 'finish retry');
+  const finOther = rpc(ADMIN, finishExpr(J9.job, start9.correction_id));
+  const corr9 = val(`SELECT count(*) FROM public.field_job_corrections WHERE job_id='${J9.job}';`);
+  const hist9n = val(`SELECT count(*) FROM public.application_record_history WHERE job_id='${J9.job}';`);
+  caseResult('12b', 'Start and Finish retried after their receipts expired return their own correction; nothing new is opened, closed or filed',
+    'same correction id, one correction, one history row; a different Finish key refused NOT_OPEN',
+    `start ${start9r.correction_id === start9.correction_id}, finish ${fin9r.correction_id === start9.correction_id}, corrections ${corr9}, history ${hist9n}, other ${finOther.split(':')[0].split('|').at(-1)}`,
+    start9r.correction_id === start9.correction_id && fin9r.correction_id === start9.correction_id && corr9 === '1' && hist9n === '1'
+      && refused(finOther, 'FIELD_CORRECTION_NOT_OPEN'));
+
+  // ---------------------------------------------------------------------------------------------------------------
+  // 10. Invoiced job: admin only; prices kept; the difference is shown, the invoice untouched.
+  // ---------------------------------------------------------------------------------------------------------------
+  const P10 = mkProduct();
+  const V10 = mkVehicle();
+  const J10 = mkJob({ fields: [10], recipe: [{ product: P10, rate: 1 }], vehicle: V10 });
+  const L10 = nid();
+  confirm(L10, { vehicle: V10, jobs: [J10.job], inputs: [{ product: P10, amount: 10, job: J10.job, line: J10.lines[0] }], finished: 200 });
+  const pass10 = pass(J10.job, J10.fields[0], 10, [[L10, 10]]);
+  close(J10.job);
+  psql(`BEGIN; SET LOCAL session_replication_role=replica; UPDATE public.jobs SET status='invoiced' WHERE id='${J10.job}'; COMMIT;`);
+  const snap10 = val(`SELECT captured_on::text||'|'||COALESCE(unit_price_cents::text,'-') FROM public.field_job_price_snapshots WHERE job_id='${J10.job}' AND product_id='${P10}';`);
+  const repStart10 = rpc(REP, startExpr(J10.job));
+  const repDecide10 = rpc(REP, decideExpr(J10.job, P10, 'planned', 'x'));
+  const start10 = call(ADMIN, startExpr(J10.job, 'acres were 9'), 'admin start 10');
+  const repEdit10 = editPassRaw(REP, J10.job, pass10, J10.fields[0], 9, [[L10, 9]]);
+  const adminEdit10 = editPassRaw(ADMIN, J10.job, pass10, J10.fields[0], 9.6, [[L10, 9.6]], { day: '2026-11-17' });
+  const repFinish10 = rpc(REP, finishExpr(J10.job, start10.correction_id));
+  const fin10 = call(ADMIN, finishExpr(J10.job, start10.correction_id), 'admin finish 10');
+  const snap10b = val(`SELECT captured_on::text||'|'||COALESCE(unit_price_cents::text,'-') FROM public.field_job_price_snapshots WHERE job_id='${J10.job}' AND product_id='${P10}';`);
+  const u10 = usage(J10.job);
+  caseResult(10, 'Invoiced job: rep refused, admin corrects; prices keep the invoiced day; usage change shown; status stays invoiced',
+    'rep start/decide/edit/finish INVOICED_ADMIN_ONLY; acres 10 -> 9.6 (actual 10, within 5%): billable 10 -> 9.6 usage_changed; snapshot unchanged; status invoiced; ALREADY_INVOICED',
+    `${[repStart10, repDecide10, repEdit10, repFinish10].map((x) => x.split(':')[0].split('|').at(-1)).join('/')}; admin edit ${adminEdit10.slice(0, 2)}; ${fin10.billable_before[0].billable} -> ${fin10.billable_after[0].billable} changed ${fin10.usage_changed} (shown ${u10.corrections[0].usage_changed}); snapshot ${snap10} -> ${snap10b}; ${u10.status}; ${codes(u10.ready_reasons)}`,
+    [repStart10, repDecide10, repEdit10, repFinish10].every((x) => refused(x, 'FIELD_JOB_INVOICED_ADMIN_ONLY')) && adminEdit10.startsWith('ok|')
+      && Number(fin10.billable_before[0].billable) === 10 && Number(fin10.billable_after[0].billable) === 9.6 && fin10.usage_changed
+      && u10.corrections[0].usage_changed && snap10 === snap10b && u10.status === 'invoiced' && codes(u10.ready_reasons) === 'ALREADY_INVOICED');
+
+  // ---------------------------------------------------------------------------------------------------------------
+  // 11. Roles on every new RPC.
+  // ---------------------------------------------------------------------------------------------------------------
+  const exprs = {
+    usage: `public.get_field_job_usage('${J1.job}'::uuid)`,
+    ready: `public.field_job_billing_ready('${J1.job}'::uuid)`,
+    decide: decideExpr(J3.job, P3, 'planned', 'x'),
+    zero: `public.confirm_field_job_zero_price('${J6.job}'::uuid,'${P6}'::uuid,'r','z-role')`,
+    note: `public.save_field_job_label_note('${J7.job}'::uuid,'${P7}'::uuid,'n','n-role')`,
+    start: startExpr(J1.job),
+    finish: finishExpr(J9.job, start9.correction_id),
+  };
+  const roleRows = [];
+  let rolesOk = true;
+  for (const [who, uid] of [['applicator', APP], ['jobs-denied rep', DENIED_REP], ['inactive admin', INACTIVE_ADMIN], ['driver', USERS.driver]]) {
+    for (const [name, e] of Object.entries(exprs)) {
+      const raw = rpc(uid, e, { commit: false });
+      if (raw.startsWith('ok|')) { rolesOk = false; roleRows.push(`${who}:${name}:ALLOWED`); }
+    }
+  }
+  for (const [name, e] of Object.entries(exprs)) {
+    const r = attemptAnon(`SELECT ${e}`);
+    if (r.status === 0 || !/permission denied/.test(r.stderr)) { rolesOk = false; roleRows.push(`anon:${name}:${r.status}`); }
+  }
+  const tableWrite = attempt(REP, asUser(`INSERT INTO public.field_job_label_notes(job_id,product_id,note,created_by,idempotency_key,request_fingerprint)
+    VALUES ('${J7.job}','${P7}','direct','${REP}','direct','x');`));
+  const repOther = rpc(REP2, `public.get_field_job_usage('${J1.job}'::uuid)`, { commit: false });
+  caseResult(11, 'Roles: applicator, Jobs-denied rep, inactive admin, driver and anon refused on all 7 RPCs; no direct table write; any rep may act',
+    'all refused; direct insert denied; second rep reads another rep\'s job',
+    `${roleRows.join(',') || 'all refused'}; direct ${tableWrite.split('|')[0]}; rep2 ${repOther.slice(0, 2)}`,
+    rolesOk && !tableWrite.startsWith('ok|') && repOther.startsWith('ok|'));
+
+  // ---------------------------------------------------------------------------------------------------------------
+  // 13. Races: a pass save against Finish and against close, both orders.
+  // ---------------------------------------------------------------------------------------------------------------
+  const P13 = mkProduct();
+  const V13 = mkVehicle();
+  const J13 = mkJob({ fields: [10], recipe: [{ product: P13, rate: 1 }], vehicle: V13 });
+  const L13 = nid();
+  confirm(L13, { vehicle: V13, jobs: [J13.job], inputs: [{ product: P13, amount: 10, job: J13.job, line: J13.lines[0] }], finished: 200 });
+  const pass13 = pass(J13.job, J13.fields[0], 10, [[L13, 10]]);
+  close(J13.job);
+  const editBody = (acres) => { const b = payload(J13.fields[0], acres, [[L13, acres]]); return `SELECT ${saveExpr(J13.job, b, `race-${nid()}`, pass13)} INTO r;`; };
+  let c13 = call(ADMIN, startExpr(J13.job), 'start 13');
+  const raceA = await raceInOrder(`SELECT ${finishExpr(J13.job, c13.correction_id)} INTO r;`, ADMIN, editBody(9), ADMIN, 'finish-first');
+  const nA = raceNotices(raceA.results);
+  const recA = record(pass13);
+  c13 = call(ADMIN, startExpr(J13.job), 'start 13 again');
+  const raceB = await raceInOrder(editBody(7), ADMIN, `SELECT ${finishExpr(J13.job, c13.correction_id)} INTO r;`, ADMIN, 'save-first');
+  const nB = raceNotices(raceB.results);
+  const recB = record(pass13);
+  caseResult('13a', 'Race: Finish holding its locks, then a pass save -> the save waits and is refused; record stays 10 ac',
+    'finish ok, save waited, JOB_CLOSED, 10 ac', `${nA[0].slice(0, 20)} / waited ${raceA.secondWaitedForLock} / ${nA[1].slice(0, 70)} / ${recA.split('|')[2]} ac`,
+    nA[0].startsWith('ok|') && raceA.secondWaitedForLock && nA[1].includes('FIELD_WORK_JOB_CLOSED') && recA.endsWith('|10'));
+  caseResult('13b', 'Race: a pass save holding its locks, then Finish -> Finish waits and files the saved 7 ac',
+    'save ok, finish waited, finish ok, 7 ac', `${nB[0].slice(0, 20)} / waited ${raceB.secondWaitedForLock} / ${nB[1].slice(0, 20)} / ${recB.split('|')[2]} ac`,
+    nB[0].startsWith('ok|') && raceB.secondWaitedForLock && nB[1].startsWith('ok|') && recB.endsWith('|7'));
+
+  const J13c = mkJob({ fields: [10], recipe: [{ product: P13, rate: 1 }], vehicle: V13 });
+  const L13c = nid();
+  confirm(L13c, { vehicle: V13, jobs: [J13c.job], inputs: [{ product: P13, amount: 10, job: J13c.job, line: J13c.lines[0] }], finished: 200 });
+  const pass13c = pass(J13c.job, J13c.fields[0], 10, [[L13c, 10]]);
+  const editC = (acres) => { const b = payload(J13c.fields[0], acres, [[L13c, acres]]); return `SELECT ${saveExpr(J13c.job, b, `race-${nid()}`, pass13c)} INTO r;`; };
+  const raceC = await raceInOrder(editC(6), ADMIN, `SELECT public.close_field_job('${J13c.job}'::uuid,'race-close-c') INTO r;`, ADMIN, 'save-then-close');
+  const nC = raceNotices(raceC.results);
+  const recC = record(pass13c);
+  const J13d = mkJob({ fields: [10], recipe: [{ product: P13, rate: 1 }], vehicle: V13 });
+  const L13d = nid();
+  confirm(L13d, { vehicle: V13, jobs: [J13d.job], inputs: [{ product: P13, amount: 10, job: J13d.job, line: J13d.lines[0] }], finished: 200 });
+  const pass13d = pass(J13d.job, J13d.fields[0], 10, [[L13d, 10]]);
+  const editD = (acres) => { const b = payload(J13d.fields[0], acres, [[L13d, acres]]); return `SELECT ${saveExpr(J13d.job, b, `race-${nid()}`, pass13d)} INTO r;`; };
+  const raceD = await raceInOrder(`SELECT public.close_field_job('${J13d.job}'::uuid,'race-close-d') INTO r;`, ADMIN, editD(6), ADMIN, 'close-then-save');
+  const nD = raceNotices(raceD.results);
+  const recD = record(pass13d);
+  caseResult('13c', 'Race: a pass save holding its locks, then close -> close waits and files the saved 6 ac',
+    'save ok, close waited, close ok, 6 ac', `${nC[0].slice(0, 20)} / waited ${raceC.secondWaitedForLock} / ${nC[1].slice(0, 20)} / ${recC.split('|')[2]} ac`,
+    nC[0].startsWith('ok|') && raceC.secondWaitedForLock && nC[1].startsWith('ok|') && recC.endsWith('|6'));
+  caseResult('13d', 'Race: close holding its locks, then a pass save -> the save waits and is refused; record 10 ac',
+    'close ok, save waited, JOB_CLOSED, 10 ac', `${nD[0].slice(0, 20)} / waited ${raceD.secondWaitedForLock} / ${nD[1].slice(0, 70)} / ${recD.split('|')[2]} ac`,
+    nD[0].startsWith('ok|') && raceD.secondWaitedForLock && nD[1].includes('FIELD_WORK_JOB_CLOSED') && recD.endsWith('|10'));
+
+  // ---------------------------------------------------------------------------------------------------------------
+  // 14. Grams to pounds and back: stock returns exactly.
+  // ---------------------------------------------------------------------------------------------------------------
+  const P14 = mkProduct({ form: 'dry', inv: 'Lb', rateUnit: 'lb' });
+  const V14 = mkVehicle();
+  const J14 = mkJob({ fields: [10], recipe: [{ product: P14, rate: 1, unit: 'lb' }], vehicle: V14 });
+  const L14 = nid();
+  const inv14 = inv(P14);
+  confirm(L14, { vehicle: V14, jobs: [J14.job], inputs: [{ product: P14, amount: 500, unit: 'g', job: J14.job, line: J14.lines[0] }], finished: 100 });
+  const inv14b = inv(P14);
+  call(ADMIN, correctExpr(L14, [{ product: P14, amount: 0, unit: 'g', job: J14.job, line: J14.lines[0] }]), 'grams to zero');
+  const inv14c = inv(P14);
+  caseResult(14, 'Grams to pounds: confirm 500 g of a pound product, correct to 0 g',
+    'stock down 500 g in lb, then back exactly', `${inv14} -> ${inv14b} -> ${inv14c}`,
+    Number(inv14c) === Number(inv14) && Number(inv14) - Number(inv14b) > 1.1 && Number(inv14) - Number(inv14b) < 1.11);
+
+  // ---------------------------------------------------------------------------------------------------------------
+  // 16b + 26. Carry chain: a closed job that sprayed a tank's carryover must be in correction; no unconvertible units.
+  // ---------------------------------------------------------------------------------------------------------------
+  const P16 = mkProduct();
+  const V16 = mkVehicle();
+  const J16x = mkJob({ fields: [10], recipe: [{ product: P16, rate: 1 }], vehicle: V16 });
+  const J16a = mkJob({ fields: [10], recipe: [{ product: P16, rate: 1 }], vehicle: V16 });
+  const L16a = nid(); const L16b = nid();
+  confirm(L16a, { vehicle: V16, jobs: [J16x.job], inputs: [{ product: P16, amount: 10, job: J16x.job, line: J16x.lines[0] }],
+    finished: 100, leftover: 50, disposition: 'carried' });
+  pass(J16x.job, J16x.fields[0], 5, [[L16a, 5]]);
+  confirm(L16b, { vehicle: V16, jobs: [J16a.job], inputs: [{ product: P16, amount: 5, job: J16a.job, line: J16a.lines[0] }], finished: 50 });
+  pass(J16a.job, J16a.fields[0], 10, [[L16b, 10]]);
+  close(J16a.job);
+  const upstream = rpc(ADMIN, correctExpr(L16a, [{ product: P16, amount: 12, job: J16x.job, line: J16x.lines[0] }]));
+  const c16 = call(ADMIN, startExpr(J16a.job), 'start 16');
+  const badUnit = rpc(ADMIN, correctExpr(L16b, [{ product: P16, amount: 5, unit: 'lb', job: J16a.job, line: J16a.lines[0] }]));
+  const upstreamOk = rpc(ADMIN, correctExpr(L16a, [{ product: P16, amount: 12, job: J16x.job, line: J16x.lines[0] }]));
+  const fin16 = rpc(ADMIN, finishExpr(J16a.job, c16.correction_id));
+  caseResult('16b', 'Carry chain: a fix to an upstream tank needs a correction on the closed job that sprayed its carryover; unconvertible units refused',
+    'CORRECTION_NEEDED naming the job; CORRECTION_UNIT; then allowed and Finish ok',
+    `${upstream.split('|').at(-1).slice(0, 90)} / ${badUnit.split(':')[0].split('|').at(-1)} / ${upstreamOk.slice(0, 2)} / ${fin16.slice(0, 2)}`,
+    refused(upstream, 'FIELD_LOAD_CORRECTION_NEEDED') && upstream.includes(val(`SELECT job_number FROM public.jobs WHERE id='${J16a.job}';`))
+      && refused(badUnit, 'FIELD_LOAD_CORRECTION_UNIT') && upstreamOk.startsWith('ok|') && fin16.startsWith('ok|'));
+
+  // ---------------------------------------------------------------------------------------------------------------
+  // 17. One line per product on the legal record.
+  // ---------------------------------------------------------------------------------------------------------------
+  const P17 = mkProduct({ form: 'dry', inv: 'Lb', rateUnit: 'lb' });
+  const V17 = mkVehicle();
+  const J17 = mkJob({ fields: [10], recipe: [{ product: P17, rate: 0.5, unit: 'lb' }, { product: P17, rate: 0.5, unit: 'lb', cs: true }], vehicle: V17 });
+  const L17 = nid();
+  confirm(L17, { vehicle: V17, jobs: [J17.job], finished: 100, inputs: [
+    { product: P17, amount: 5, unit: 'lb', job: J17.job, line: J17.lines[0] }, { product: P17, amount: 5, unit: 'lb', job: J17.job, line: J17.lines[1] }] });
+  const pass17 = pass(J17.job, J17.fields[0], 10, [[L17, 10]]);
+  close(J17.job);
+  const pd17 = JSON.parse(val(`SELECT product_data::text FROM public.application_records WHERE job_applied_record_id='${pass17}';`));
+  caseResult(17, 'One line per product: 5 lb ours + 5 lb grower\'s on 10 ac',
+    'one line, 10 lb, 1 lb/ac, customer_supplied false, sources listed',
+    `${pd17.length} line(s): ${pd17.map((p) => `${p.quantity} ${p.unit}, ${p.rate_per_acre} ${p.rate_unit}, cs ${p.customer_supplied}, src ${p.source_vendor_name}`).join('; ')}`,
+    pd17.length === 1 && Number(pd17[0].quantity) === 10 && Number(pd17[0].rate_per_acre) === 1 && pd17[0].customer_supplied === false);
+
+  // ---------------------------------------------------------------------------------------------------------------
+  // 20 + 24. Removing a pass deletes its record (history keeps it); a product taken off the tank loses its lot.
+  // ---------------------------------------------------------------------------------------------------------------
+  const P20 = mkProduct(); const P20y = mkProduct();
+  const V20 = mkVehicle();
+  const J20 = mkJob({ fields: [10], recipe: [{ product: P20, rate: 1 }, { product: P20y, rate: 0.5 }], vehicle: V20, createdBy: REP });
+  const L20 = nid();
+  confirm(L20, { vehicle: V20, jobs: [J20.job], finished: 200, inputs: [
+    { product: P20, amount: 10, job: J20.job, line: J20.lines[0] }, { product: P20y, amount: 5, job: J20.job, line: J20.lines[1] }] });
+  const p20a = pass(J20.job, J20.fields[0], 6, [[L20, 6]], { day: '2026-11-19' });
+  const p20b = pass(J20.job, J20.fields[0], 4, [[L20, 4]], { day: '2026-11-20' });
+  close(J20.job);
+  addLot(p20a, P20, 'LOT-20X'); addLot(p20a, P20y, 'LOT-20Y'); addLot(p20b, P20, 'LOT-20B');
+  const rec20b = val(`SELECT id::text FROM public.application_records WHERE job_applied_record_id='${p20b}';`);
+  const c20 = call(REP, startExpr(J20.job), 'start 20');
+  call(REP, `public.review_field_work_pass('${p20b}'::uuid,'removed','duplicate ticket',(SELECT entry_version FROM public.job_applied_records WHERE id='${p20b}'),'rv20')`, 'remove pass');
+  call(ADMIN, correctExpr(L20, [{ product: P20, amount: 10, job: J20.job, line: J20.lines[0] }, { product: P20y, amount: 0, job: J20.job, line: J20.lines[1] }]), 'drop Y');
+  call(REP, finishExpr(J20.job, c20.correction_id), 'finish 20');
+  const gone20 = val(`SELECT count(*) FROM public.application_records WHERE id='${rec20b}';`);
+  const orphan20 = val(`SELECT (SELECT count(*) FROM public.application_record_fields WHERE application_record_id='${rec20b}')
+    + (SELECT count(*) FROM public.application_record_lots WHERE application_record_id='${rec20b}');`);
+  const hist20 = val(`SELECT string_agg(action||':'||jsonb_array_length(fields)||':'||jsonb_array_length(lots), ',' ORDER BY action)
+    FROM public.application_record_history WHERE correction_id='${c20.correction_id}';`);
+  const lots20 = val(`SELECT string_agg(lot.lot_number, ',' ORDER BY lot.lot_number) FROM public.application_record_lots lot
+    JOIN public.application_records ar ON ar.id=lot.application_record_id WHERE ar.job_applied_record_id='${p20a}';`);
+  caseResult(20, 'Correction removes a duplicate pass: its record, field row and lot are deleted; the original stays in history',
+    'record gone, no orphans, history deleted:1:1', `gone ${gone20 === '0'}, orphans ${orphan20}, history ${hist20}`,
+    gone20 === '0' && orphan20 === '0' && hist20.split(',').includes('deleted:1:1'));
+  caseResult(24, 'A product corrected off the tank leaves the record and its lot; the other lot stays',
+    'lots LOT-20X only; history updated:1:2', `lots ${lots20}; history ${hist20}`,
+    lots20 === 'LOT-20X' && hist20.split(',').includes('updated:1:2'));
+
+  // ---------------------------------------------------------------------------------------------------------------
+  // 21. A correction that removes every sprayed acre ends the job unsprayed (status unchanged, nothing to bill).
+  // ---------------------------------------------------------------------------------------------------------------
+  const P21 = mkProduct();
+  const V21 = mkVehicle();
+  const J21 = mkJob({ fields: [10], recipe: [{ product: P21, rate: 1 }], vehicle: V21, createdBy: REP });
+  const L21 = nid();
+  confirm(L21, { vehicle: V21, jobs: [J21.job], inputs: [{ product: P21, amount: 10, job: J21.job, line: J21.lines[0] }], finished: 200 });
+  const p21 = pass(J21.job, J21.fields[0], 10, [[L21, 10]]);
+  close(J21.job);
+  const holds21 = holds(J21.job);
+  const c21 = call(REP, startExpr(J21.job, 'rained out; ticket was wrong'), 'start 21');
+  call(REP, `public.review_field_work_pass('${p21}'::uuid,'removed','not sprayed',(SELECT entry_version FROM public.job_applied_records WHERE id='${p21}'),'rv21')`, 'remove 21');
+  const fin21 = call(REP, finishExpr(J21.job, c21.correction_id), 'finish 21');
+  const u21 = usage(J21.job);
+  const recs21 = val(`SELECT count(*) FROM public.application_records WHERE source_type='job' AND source_id='${J21.job}';`);
+  const restart21 = rpc(REP, startExpr(J21.job));
+  caseResult(21, 'Finish with zero sprayed acres: records retired, job marked ended unsprayed, status and holds unchanged',
+    'ended_unsprayed, 0 records, completed, ENDED_UNSPRAYED, holds same, restart refused',
+    `ended ${fin21.ended_unsprayed}, records ${recs21}, ${u21.status}, ${codes(u21.ready_reasons)}, holds ${holds(J21.job) === holds21}, restart ${restart21.split(':')[0].split('|').at(-1)}`,
+    fin21.ended_unsprayed === true && recs21 === '0' && u21.status === 'completed' && codes(u21.ready_reasons) === 'ENDED_UNSPRAYED'
+      && holds(J21.job) === holds21 && refused(restart21, 'FIELD_CORRECTION_UNSPRAYED'));
+
+  // ---------------------------------------------------------------------------------------------------------------
+  // 27 + 18. An emptied tank is refused at Finish; the reverse refuses while a correction is open, then restores 2.2.
+  // ---------------------------------------------------------------------------------------------------------------
+  const P27 = mkProduct();
+  const V27 = mkVehicle();
+  const J27 = mkJob({ fields: [10], recipe: [{ product: P27, rate: 1 }], vehicle: V27 });
+  const L27 = nid();
+  confirm(L27, { vehicle: V27, jobs: [J27.job], inputs: [{ product: P27, amount: 10, job: J27.job, line: J27.lines[0] }], finished: 200 });
+  pass(J27.job, J27.fields[0], 10, [[L27, 10]]);
+  close(J27.job);
+  const c27 = call(ADMIN, startExpr(J27.job), 'start 27');
+  call(ADMIN, correctExpr(L27, [{ product: P27, amount: 0, job: J27.job, line: J27.lines[0] }]), 'empty tank');
+  const empty27 = rpc(ADMIN, finishExpr(J27.job, c27.correction_id));
+  caseResult(27, 'Finish refuses a sprayed pass whose tank now holds no product', 'FIELD_JOB_CLOSE_PRODUCTS_EMPTY',
+    empty27.split(':')[0].split('|').at(-1), refused(empty27, 'FIELD_JOB_CLOSE_PRODUCTS_EMPTY'));
+
+  // A 2.2-style job left open, closed after the reverse with the restored 2.2 close.
+  const P18 = mkProduct();
+  const V18 = mkVehicle();
+  const J18 = mkJob({ fields: [10], recipe: [{ product: P18, rate: 1 }], vehicle: V18 });
+  const L18 = nid();
+  confirm(L18, { vehicle: V18, jobs: [J18.job], inputs: [{ product: P18, amount: 10, job: J18.job, line: J18.lines[0] }], finished: 200 });
+  pass(J18.job, J18.fields[0], 10, [[L18, 10]]);
+  const reverseSql = readFileSync(REVERSE, 'utf8').replaceAll('\r\n', '\n');
+  const runReverse = () => docker(['exec', '-i', NAME, 'psql', '-U', 'postgres', '-d', 'postgres', '-X', '-q', '-1', '-v', 'ON_ERROR_STOP=1'],
+    { input: reverseSql, allowFailure: true });
+  const rev1 = runReverse();
+  const stillThere = val(`SELECT to_regprocedure('public.get_field_job_usage(uuid)') IS NOT NULL;`);
+  call(ADMIN, correctExpr(L27, [{ product: P27, amount: 10, job: J27.job, line: J27.lines[0] }]), 'refill tank');
+  call(ADMIN, finishExpr(J27.job, c27.correction_id), 'finish 27');
+  const rev2 = runReverse();
+  const gone = val(`SELECT count(*) FROM pg_proc WHERE proname IN ('get_field_job_usage','finish_field_job_correction','_field_job_usage_lines');`);
+  const tablesKept = val(`SELECT count(*) FROM public.field_job_corrections;`);
+  const close18 = rpc(ADMIN, `public.close_field_job('${J18.job}'::uuid,'close18-after-reverse')`);
+  caseResult(18, 'Reverse: refused while a correction is open; then restores the 2.2 bodies (md5 checked inside), drops the new functions, keeps the rows; 2.2 close works',
+    'first refused, functions kept; second ok, 0 functions left, corrections kept, close ok',
+    `first ${rev1.status} ${(rev1.stderr.match(/FIELD_25_REVERSE[^\n]*/) ?? [''])[0].slice(0, 60)}, kept ${stillThere}; second ${rev2.status}, left ${gone}, corrections ${tablesKept}, close ${close18.slice(0, 2)}`,
+    rev1.status !== 0 && rev1.stderr.includes('correction is open') && stillThere === 't' && rev2.status === 0 && gone === '0'
+      && Number(tablesKept) > 0 && close18.startsWith('ok|'));
+
+  // ---------------------------------------------------------------------------------------------------------------
+  // Race helpers (two real sessions).
+  // ---------------------------------------------------------------------------------------------------------------
+  function prepareConcurrentSql(uid, statement, name, { beforeMs = 80, holdAfterMs = 0 } = {}) {
+    const before = beforeMs > 0 ? `SELECT pg_sleep(${beforeMs / 1000});` : '';
+    const holdAfter = holdAfterMs > 0 ? `SELECT pg_sleep(${holdAfterMs / 1000});` : '';
+    return `BEGIN;
+      SELECT set_config('request.jwt.claims','{"sub":"${uid}","role":"authenticated"}',true);
+      SELECT set_config('request.jwt.claim.sub','${uid}',true);
+      SELECT set_config('application_name',${q(name)},true);
+      ${before}
+      DO $race$ DECLARE r jsonb; BEGIN SET LOCAL ROLE authenticated;
+        ${statement}
+        RESET ROLE; RAISE NOTICE 'RACE_RESULT|ok|%',COALESCE(r::text,'<null>');
+      EXCEPTION WHEN OTHERS THEN RAISE NOTICE 'RACE_RESULT|error|%',SQLERRM; END $race$;
+      ${holdAfter}
+      COMMIT;`;
+  }
+  function startSql(sql) {
+    const args = ['exec', '-i', NAME, 'psql', '-U', 'postgres', '-d', 'postgres', '-X', '-q', '-A', '-t', '-v', 'ON_ERROR_STOP=1'];
+    const child = spawn('docker', args, { stdio: ['pipe', 'pipe', 'pipe'] });
+    let stdout = ''; let stderr = '';
+    child.stdout.setEncoding('utf8'); child.stderr.setEncoding('utf8');
+    child.stdout.on('data', (x) => { stdout += x; }); child.stderr.on('data', (x) => { stderr += x; });
+    child.stdin.end(sql);
+    return new Promise((resolve, reject) => { child.once('error', reject); child.once('close', (code) => resolve({ code, stdout, stderr })); });
+  }
+  async function waitForDatabaseEvent(applicationName, predicate, timeoutMs = 10000) {
+    const deadline = Date.now() + timeoutMs;
+    do {
+      if (val(`SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE application_name=${q(applicationName)} AND state='active' AND ${predicate});`) === 't') return true;
+      await new Promise((resolve) => setTimeout(resolve, 15));
+    } while (Date.now() < deadline);
+    return false;
+  }
+  async function raceInOrder(firstStatement, firstUid, secondStatement, secondUid, suffix) {
+    const firstName = `f25-${suffix}-first`;
+    const secondName = `f25-${suffix}-second`;
+    const first = startSql(prepareConcurrentSql(firstUid, firstStatement, firstName, { beforeMs: 0, holdAfterMs: 4000 }));
+    const firstHeld = await waitForDatabaseEvent(firstName, "wait_event='PgSleep'");
+    assert.ok(firstHeld, `${suffix}: first call did not reach its hold`);
+    const second = startSql(prepareConcurrentSql(secondUid, secondStatement, secondName, { beforeMs: 50 }));
+    const secondWaitedForLock = await waitForDatabaseEvent(secondName, "wait_event_type='Lock'");
+    const results = await Promise.all([first, second]);
+    return { results, secondWaitedForLock };
+  }
+  function raceNotices(results) {
+    return results.map((r) => r.stderr.match(/RACE_RESULT\|([^\r\n]*)/)?.[1] ?? `exit:${r.code} ${r.stderr.slice(0, 200)}`);
+  }
+}

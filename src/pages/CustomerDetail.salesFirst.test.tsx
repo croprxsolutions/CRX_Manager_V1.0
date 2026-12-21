@@ -155,6 +155,21 @@ describe('CustomerDetail puts sales first', () => {
     await waitFor(() => expect(screen.getByRole('status', { name: 'location' })).toHaveTextContent('/quotes/quote-copy'));
   });
 
+  it('does not pull the rep back when the copy finishes after they left the customer (#4202)', async () => {
+    let finish: (v: unknown) => void = () => {};
+    mockUntypedRpc.mockImplementation(() => new Promise((resolve) => { finish = resolve; }));
+    renderAt('/customers/customer-1');
+    await screen.findByDisplayValue('Sales Farm');
+    fireEvent.click(await screen.findByRole('button', { name: 'Repeat last quote' }));
+    await waitFor(() => expect(mockUntypedRpc).toHaveBeenCalledWith('duplicate_quote', expect.anything()));
+
+    fireEvent.click(screen.getByRole('button', { name: 'Schedule delivery' }));
+    expect(screen.getByRole('status', { name: 'location' })).toHaveTextContent('/deliveries/new?customer_id=customer-1');
+    finish({ data: { quote_id: 'quote-copy' }, error: null });
+    await new Promise((r) => setTimeout(r, 0));
+    expect(screen.getByRole('status', { name: 'location' })).toHaveTextContent('/deliveries/new?customer_id=customer-1');
+  });
+
   it('hides Repeat last quote when the customer has no quotes', async () => {
     mockFrom.mockImplementation((table: string) => (table === 'customers' ? query(customer) : query([])));
     renderAt('/customers/customer-1');

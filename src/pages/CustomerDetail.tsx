@@ -1048,6 +1048,9 @@ export default function CustomerDetail() {
     || (showCancelledQuotes && (!quotePlannedFilter || lastQuote.is_planned)));
   const repeatLastQuote = async () => {
     if (!repeatVisible) return;
+    // The copy can finish after the rep has opened another customer or page; then it must not pull them back.
+    const visitAtClick = visitRef.current;
+    const farmAtClick = customer.farm_name;
     try {
       // Keyed per source quote: the server binds the key to the quote it copies (KI-10 batch 4c).
       const idemKey = duplicateQuoteIdem.getKeyFor(lastQuote.id);
@@ -1059,6 +1062,10 @@ export default function CustomerDetail() {
       if (error) { toast('error', 'Failed to duplicate quote'); return; }
       const result = assertRpcResult<{ quote_id: string }>(data, 'duplicate_quote');
       duplicateQuoteIdem.resetKeyFor(lastQuote.id);
+      if (visitRef.current !== visitAtClick) {
+        toast('info', `The repeated quote for ${farmAtClick || 'the previous customer'} was saved as a draft. Open it from Quotes.`);
+        return;
+      }
       navigate(`/quotes/${result.quote_id}`);
     } catch (error: unknown) {
       if (!isBelowCostApprovalHandledError(error)) toast('error', 'Failed to duplicate quote');

@@ -543,12 +543,14 @@ $function$;
 DROP FUNCTION public.finish_field_job_correction(uuid,uuid,text);
 DROP FUNCTION public.start_field_job_correction(uuid,text,text);
 DROP FUNCTION public.save_field_job_label_note(uuid,uuid,text,text);
-DROP FUNCTION public.confirm_field_job_zero_price(uuid,uuid,text,text);
+DROP FUNCTION public.confirm_field_job_zero_price(uuid,uuid,text,text,text);
 DROP FUNCTION public.decide_field_job_product(uuid,uuid,text,text,numeric,text,text);
 DROP FUNCTION public.field_job_billing_ready(uuid);
 DROP FUNCTION public.get_field_job_usage(uuid);
 DROP FUNCTION public._field_job_correction_result(uuid);
 DROP FUNCTION public._field_job_billable_changed(jsonb,jsonb);
+DROP FUNCTION public._field_job_tanks_by_pass(uuid);
+DROP FUNCTION public._field_job_pass_tanks(uuid);
 DROP FUNCTION public._field_job_office_write(uuid,uuid);
 DROP FUNCTION public._field_job_file_records(uuid,uuid,uuid);
 DROP FUNCTION public._field_job_capture_close_prices(uuid,boolean);
@@ -557,6 +559,7 @@ DROP FUNCTION public._field_job_lock_tanks(uuid);
 DROP FUNCTION public._field_job_ready_reasons(uuid);
 DROP FUNCTION public._field_job_flags(uuid);
 DROP FUNCTION public._field_job_label_check(uuid);
+DROP FUNCTION public._field_job_label_unit(text);
 DROP FUNCTION public._field_job_billable(uuid);
 DROP FUNCTION public._field_job_usage_lines(uuid);
 DROP FUNCTION public._field_job_usage_detail(uuid);
@@ -577,7 +580,8 @@ BEGIN
        AND p.proname IN ('_field_job_is_invoiced','_field_job_open_correction','_field_job_tank_used','_field_job_usage_detail',
              '_field_job_usage_lines','_field_job_billable','_field_job_label_check','_field_job_flags','_field_job_ready_reasons',
              '_field_job_lock_tanks','_field_job_close_checks','_field_job_capture_close_prices','_field_job_file_records',
-             '_field_job_office_write','_field_job_correction_result','_field_job_billable_changed','get_field_job_usage','field_job_billing_ready',
+             '_field_job_office_write','_field_job_correction_result','_field_job_billable_changed','_field_job_label_unit',
+             '_field_job_pass_tanks','_field_job_tanks_by_pass','get_field_job_usage','field_job_billing_ready',
              'decide_field_job_product','confirm_field_job_zero_price','save_field_job_label_note','start_field_job_correction',
              'finish_field_job_correction')) THEN
     RAISE EXCEPTION 'FIELD_25_REVERSE_POSTFLIGHT: a 2.5 function is still present';

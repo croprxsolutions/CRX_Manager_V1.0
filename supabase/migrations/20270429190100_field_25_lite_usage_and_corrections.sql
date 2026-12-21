@@ -105,8 +105,17 @@ CREATE TABLE public.field_job_corrections (
   start_key text NOT NULL CHECK (length(btrim(start_key)) > 0),
   start_fingerprint text NOT NULL,
   finish_key text,
+  -- Each pass's tanks when the correction opened: a filed lot stays on a record only while its pass's tanks stay the
+  -- same (Sol r1 HIGH 1, 2).
+  pass_tanks_before jsonb NOT NULL DEFAULT '{}'::jsonb CHECK (jsonb_typeof(pass_tanks_before) = 'object'),
+  -- Set at Finish: the job's spray records then (a late retry returns these, Sol r1), and the records whose lots the
+  -- office must enter again because their pass's tanks changed.
+  filed_record_ids jsonb CHECK (filed_record_ids IS NULL OR jsonb_typeof(filed_record_ids) = 'array'),
+  lots_to_review jsonb CHECK (lots_to_review IS NULL OR jsonb_typeof(lots_to_review) = 'array'),
   created_at timestamptz NOT NULL DEFAULT now(),
   updated_at timestamptz NOT NULL DEFAULT now(),
+  CONSTRAINT field_job_corrections_results_check CHECK (
+    (closed_at IS NULL) = (filed_record_ids IS NULL) AND (closed_at IS NULL) = (lots_to_review IS NULL)),
   CONSTRAINT field_job_corrections_closed_check CHECK (
     (closed_at IS NULL AND closed_by IS NULL AND billable_after IS NULL AND finish_key IS NULL)
     OR (closed_at IS NOT NULL AND closed_by IS NOT NULL AND billable_after IS NOT NULL AND finish_key IS NOT NULL)),
@@ -128,6 +137,8 @@ CREATE TABLE public.application_record_history (
   record jsonb NOT NULL CHECK (jsonb_typeof(record) = 'object'),
   fields jsonb NOT NULL CHECK (jsonb_typeof(fields) = 'array'),
   lots jsonb NOT NULL CHECK (jsonb_typeof(lots) = 'array'),
+  -- The pass's tanks as filed: a restored pass gets these lots back only if it still sprayed the same tanks.
+  pass_tanks jsonb CHECK (pass_tanks IS NULL OR jsonb_typeof(pass_tanks) = 'array'),
   archived_by uuid NOT NULL REFERENCES public.profiles(id) ON DELETE RESTRICT,
   archived_at timestamptz NOT NULL DEFAULT clock_timestamp(),
   created_at timestamptz NOT NULL DEFAULT now(),
@@ -342,8 +353,9 @@ AS $function$
                            AND NOT COALESCE(jc.customer_supplied, false) AND COALESCE(jc.price_per_unit_cents, 0) <= 0)
           AND NOT EXISTS (SELECT 1 FROM public.field_job_price_snapshots sn WHERE sn.job_id = p_job_id AND sn.product_id = l.product_id
                            AND COALESCE(sn.unit_price_cents, 0) <= 0)),
-         EXISTS (SELECT 1 FROM public.field_job_billing_decisions b WHERE b.job_id = p_job_id AND b.product_id = l.product_id
-                  AND b.kind = 'zero_price' AND b.quantity = l.billable),
+         -- Only the latest zero-price confirmation counts (Sol r1): an older one for the same quantity does not return.
+         COALESCE((SELECT b.quantity FROM public.field_job_billing_decisions b WHERE b.job_id = p_job_id AND b.product_id = l.product_id
+                    AND b.kind = 'zero_price' ORDER BY b.decided_at DESC, b.id DESC LIMIT 1) = l.billable, false),
          md5(concat_ws('|', l.product_id::text, l.cs::text, COALESCE(l.planned::text, '-'), COALESCE(l.actual::text, '-'), COALESCE(l.dec_id::text, '-')))
     FROM billed l JOIN public.products p ON p.id = l.product_id
    ORDER BY p.product_name, l.product_id, l.cs
@@ -373,6 +385,14 @@ AS $function$
 $function$;
 REVOKE ALL ON FUNCTION public._field_job_billable_changed(jsonb,jsonb) FROM PUBLIC, anon, authenticated, service_role;
 
+-- A unit spelled with dots ('fl. oz/acre', 'fl.oz.') read with spaces, so the converter folds it like 'fl oz/acre'.
+CREATE FUNCTION public._field_job_label_unit(p_unit text)
+RETURNS text LANGUAGE sql IMMUTABLE SECURITY DEFINER SET search_path = public, pg_temp
+AS $function$
+  SELECT NULLIF(btrim(regexp_replace(regexp_replace(COALESCE(p_unit, ''), '\.', ' ', 'g'), '\s+', ' ', 'g')), '')
+$function$;
+REVOKE ALL ON FUNCTION public._field_job_label_unit(text) FROM PUBLIC, anon, authenticated, service_role;
+
 -- Each product on each active sprayed pass compared with its label maximum, per tank segment (a pass that sprayed two
 -- tanks is checked on each, so an average across them cannot hide a high dose). The dose is the 2.2 measured rate:
 -- the tank's amount of the product (fresh plus carried in, all sources together) / (tank gallons / carrier rate).
@@ -401,8 +421,11 @@ AS $function$
      WHERE seg.carried_in_from_load_id IS NOT NULL AND seg.carried_in_gallons > 0 AND c.amount > 0
   ), per_segment AS (
     SELECT d.record_id, d.segment_id, d.product_id,
-           sum(public._field_load_convert_to_stock(d.dose, d.unit, p.max_label_rate_unit, p.product_form::text)) AS rate,
-           bool_and(public._field_load_convert_to_stock(d.dose, d.unit, p.max_label_rate_unit, p.product_form::text) IS NOT NULL) AS comparable
+           -- Sol r1: a dotted unit ('fl. oz/acre') would not meet the catalog's 'fl oz' row, so dots are read as spaces.
+           sum(public._field_load_convert_to_stock(d.dose, public._field_job_label_unit(d.unit),
+             public._field_job_label_unit(p.max_label_rate_unit), p.product_form::text)) AS rate,
+           bool_and(public._field_load_convert_to_stock(d.dose, public._field_job_label_unit(d.unit),
+             public._field_job_label_unit(p.max_label_rate_unit), p.product_form::text) IS NOT NULL) AS comparable
       FROM doses d JOIN public.products p ON p.id = d.product_id
      -- A stored maximum of zero is a maximum too (the label editor accepts it): any positive dose is over (Luna r1 #2).
      WHERE p.max_label_rate IS NOT NULL AND p.max_label_rate >= 0
@@ -560,12 +583,15 @@ AS $function$
     SELECT g.*,public._field_load_convert_to_stock(g.input_rate,g.input_unit,g.rate_unit,g.product_form) AS converted_rate
       FROM grouped g
   )
+  -- 'mixed_sources' appears only on a mixed line, so a single-source line keeps the 2.2 shape and an unchanged record
+  -- filed before 2.5 is not rewritten by a Finish (Sol r1).
   SELECT COALESCE(jsonb_agg(jsonb_build_object(
     'product_id',product_id,'product_name',product_name,'quantity',quantity,'unit',input_unit,
     'rate_per_acre',COALESCE(converted_rate,input_rate),
     'rate_unit',CASE WHEN converted_rate IS NULL THEN input_unit||'/ac' ELSE rate_unit END,'source_vendor_id',source_vendor_id,
-    'source_vendor_name',source_vendor_name,'customer_supplied',source_customer_supplied,'mixed_sources',mixed_sources,
+    'source_vendor_name',source_vendor_name,'customer_supplied',source_customer_supplied,
     'epa_registration',epa_registration,'is_rup',is_rup)
+    || CASE WHEN mixed_sources THEN '{"mixed_sources":true}'::jsonb ELSE '{}'::jsonb END
     ORDER BY product_name,product_id), '[]'::jsonb) FROM labeled
 $function$;
 REVOKE ALL ON FUNCTION public._field_work_pass_products(uuid) FROM PUBLIC, anon, authenticated, service_role;
@@ -715,19 +741,21 @@ BEGIN
     CASE t.tier WHEN 1 THEN CASE WHEN pp.tier1_price IS NULL THEN NULL ELSE public._field_work_price_cents(pp.tier1_price) END
                 WHEN 2 THEN CASE WHEN pp.tier2_price IS NULL THEN NULL ELSE public._field_work_price_cents(pp.tier2_price) END
                 ELSE CASE WHEN pp.tier3_price IS NULL THEN NULL ELSE public._field_work_price_cents(pp.tier3_price) END END,
-    (l.confirmed_at AT TIME ZONE 'America/Chicago')::date, 'load_add'
-    FROM public.job_applied_record_fields f
+    -- Sol r1: priced on the first day the product was sprayed on this job, as close prices it, not the day the tank
+    -- was mixed (an invoiced job is never repriced, so the first capture is the price it keeps).
+    COALESCE(r.spray_date,r.application_date), 'load_add'
+    FROM public.job_applied_records r
+    JOIN public.job_applied_record_fields f ON f.application_record_id=r.id
     JOIN public.job_applied_record_segments s ON s.record_field_id=f.id
     JOIN public.field_loads l ON l.id=s.load_id
     CROSS JOIN LATERAL jsonb_to_recordset(public._field_load_carried_mix(l.carried_in_from_load_id,l.carried_in_gallons)) AS c(product_id uuid, amount numeric)
     JOIN public.products p ON p.id=c.product_id
-    CROSS JOIN LATERAL public._field_work_price_on(p.id,(l.confirmed_at AT TIME ZONE 'America/Chicago')::date) pp
+    CROSS JOIN LATERAL public._field_work_price_on(p.id,COALESCE(r.spray_date,r.application_date)) pp
     CROSS JOIN LATERAL (SELECT COALESCE((SELECT cu.assigned_tier FROM public.jobs j JOIN public.customers cu ON cu.id=j.customer_id
                                           WHERE j.id=p_job_id),1) AS tier) t
-    JOIN public.job_applied_records r ON r.id=f.application_record_id
    WHERE r.job_id=p_job_id AND r.review_decision IS DISTINCT FROM 'removed' AND f.applied_acres>0
      AND l.carried_in_from_load_id IS NOT NULL AND l.carried_in_gallons>0 AND c.amount>0
-   ORDER BY p.id,l.confirmed_at
+   ORDER BY p.id,COALESCE(r.spray_date,r.application_date),l.confirmed_at
   ON CONFLICT (job_id, product_id) DO NOTHING;
   IF NOT p_reprice THEN RETURN; END IF;
   -- Mason 2026-12-06 ("One price: first spray day"): every product is priced from price history at the first spray
@@ -767,30 +795,62 @@ END;
 $function$;
 REVOKE ALL ON FUNCTION public._field_job_capture_close_prices(uuid,boolean) FROM PUBLIC, anon, authenticated, service_role;
 
+-- The tanks a pass sprayed (segments with acres), as a sorted array of load ids; and every pass of a job, by pass id.
+CREATE FUNCTION public._field_job_pass_tanks(p_pass_id uuid)
+RETURNS jsonb LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public, pg_temp
+AS $function$
+  SELECT COALESCE(jsonb_agg(t.load_id ORDER BY t.load_id), '[]'::jsonb)
+    FROM (SELECT DISTINCT s.load_id FROM public.job_applied_record_fields f
+            JOIN public.job_applied_record_segments s ON s.record_field_id = f.id
+           WHERE f.application_record_id = p_pass_id AND s.applied_acres > 0) t
+$function$;
+REVOKE ALL ON FUNCTION public._field_job_pass_tanks(uuid) FROM PUBLIC, anon, authenticated, service_role;
+
+CREATE FUNCTION public._field_job_tanks_by_pass(p_job_id uuid)
+RETURNS jsonb LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public, pg_temp
+AS $function$
+  SELECT COALESCE(jsonb_object_agg(r.id, public._field_job_pass_tanks(r.id)), '{}'::jsonb)
+    FROM public.job_applied_records r WHERE r.job_id = p_job_id
+$function$;
+REVOKE ALL ON FUNCTION public._field_job_tanks_by_pass(uuid) FROM PUBLIC, anon, authenticated, service_role;
+
 -- File one legal record per active sprayed pass (2.2 close, 20270417120000:2321-2368). At close no record exists
 -- yet. In a correction (p_correction_id set): a record whose pass is now removed or has no acres is copied to
 -- application_record_history and deleted (its number retires, as Undo Filing does); a pass that already has a record
 -- keeps that record's id and number and, only when something on it changed, is updated in place after its original
 -- (with field row and lots) is copied to history. The filed applicator name and license stay unless the applicator
 -- changed, and a lot whose product is no longer on the record is removed (it stays in history).
+-- Lots (Sol r1 HIGH 1, 2): lots are typed per record, not per tank, so a lot stays on a re-filed record only while its
+-- pass sprayed the same tanks as when the correction opened; otherwise the record's lots go to history and the record
+-- is listed for the office to enter its lots again. A pass restored after a correction removed it gets back the lots of
+-- its last removed record when it sprayed the same tanks, else it is listed too. Records are locked before they are
+-- copied, in the lot editor's order (record, then its lots), so a lot saved meanwhile is neither lost nor missed.
+-- Returns the records listed for lot review: [{application_record_id, pass_id, reason}].
 CREATE FUNCTION public._field_job_file_records(p_job_id uuid, p_actor uuid, p_correction_id uuid)
-RETURNS void LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp
+RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp
 AS $function$
 DECLARE v_job public.jobs%ROWTYPE; v_record record; v_record_number text; v_app_record_id uuid; v_products jsonb;
   v_existing public.application_records%ROWTYPE; v_gone uuid; v_customer uuid; v_name text; v_license text;
+  v_before jsonb:='{}'::jsonb; v_tanks jsonb; v_tanks_changed boolean; v_review jsonb:='[]'::jsonb;
+  v_last public.application_record_history%ROWTYPE;
 BEGIN
   SELECT * INTO v_job FROM public.jobs WHERE id=p_job_id;
   IF p_correction_id IS NOT NULL THEN
+    SELECT c.pass_tanks_before INTO v_before FROM public.field_job_corrections c WHERE c.id=p_correction_id;
+    -- Every filed record of the job, locked in id order before any is read or copied.
+    PERFORM 1 FROM public.application_records ar WHERE ar.source_type='job' AND ar.source_id=p_job_id
+      AND ar.job_applied_record_id IS NOT NULL ORDER BY ar.id FOR UPDATE;
     FOR v_gone IN SELECT ar.id FROM public.application_records ar
         WHERE ar.source_type='job' AND ar.source_id=p_job_id AND ar.job_applied_record_id IS NOT NULL
           AND NOT EXISTS (SELECT 1 FROM public.job_applied_records r JOIN public.job_applied_record_fields f ON f.application_record_id=r.id
                            WHERE r.id=ar.job_applied_record_id AND r.review_decision IS DISTINCT FROM 'removed' AND f.applied_acres>0)
         ORDER BY ar.id
     LOOP
-      INSERT INTO public.application_record_history(application_record_id,job_id,correction_id,action,record,fields,lots,archived_by)
+      INSERT INTO public.application_record_history(application_record_id,job_id,correction_id,action,record,fields,lots,pass_tanks,archived_by)
       SELECT ar.id,p_job_id,p_correction_id,'deleted',to_jsonb(ar),
         COALESCE((SELECT jsonb_agg(to_jsonb(arf) ORDER BY arf.sort_order,arf.id) FROM public.application_record_fields arf WHERE arf.application_record_id=ar.id),'[]'::jsonb),
         COALESCE((SELECT jsonb_agg(to_jsonb(lot) ORDER BY lot.created_at,lot.id) FROM public.application_record_lots lot WHERE lot.application_record_id=ar.id),'[]'::jsonb),
+        COALESCE(v_before->(ar.job_applied_record_id::text),public._field_job_pass_tanks(ar.job_applied_record_id)),
         p_actor
         FROM public.application_records ar WHERE ar.id=v_gone;
       DELETE FROM public.application_records WHERE id=v_gone;
@@ -827,7 +887,9 @@ BEGIN
     END IF;
     -- Sol r10 HIGH 3: a sprayed extra field is filed under its stored payer, as the proof shows it, not the job's customer.
     v_customer:=CASE WHEN v_record.extra_field THEN COALESCE(v_record.extra_added_under_customer_id,v_job.customer_id) ELSE v_job.customer_id END;
-    SELECT * INTO v_existing FROM public.application_records ar WHERE ar.job_applied_record_id=v_record.id;
+    v_tanks:=public._field_job_pass_tanks(v_record.id);
+    v_tanks_changed:=v_before ? v_record.id::text AND (v_before->(v_record.id::text)) IS DISTINCT FROM v_tanks;
+    SELECT * INTO v_existing FROM public.application_records ar WHERE ar.job_applied_record_id=v_record.id FOR UPDATE;
     IF FOUND THEN
       IF p_correction_id IS NULL THEN RAISE EXCEPTION 'FIELD_JOB_CLOSE_ALREADY_FILED: A pass on this job already has a spray record.'; END IF;
       IF v_existing.applicator_id IS NOT DISTINCT FROM v_record.applicator_id THEN
@@ -848,13 +910,15 @@ BEGIN
              v_record.field_acres*v_record.carrier_rate_gpa,v_record.vehicle_id,public._field_work_weather_json(v_record.id),
              v_record.crew_members,v_record.notes,v_job.season,v_record.start_at,v_record.end_at,v_record.rup_values)
          AND EXISTS (SELECT 1 FROM public.application_record_fields arf WHERE arf.application_record_id=v_existing.id
-                      AND arf.field_id=v_record.field_id AND arf.acres=v_record.field_acres) THEN
+                      AND arf.field_id=v_record.field_id AND arf.acres=v_record.field_acres)
+         AND NOT v_tanks_changed THEN
         CONTINUE;
       END IF;
-      INSERT INTO public.application_record_history(application_record_id,job_id,correction_id,action,record,fields,lots,archived_by)
+      INSERT INTO public.application_record_history(application_record_id,job_id,correction_id,action,record,fields,lots,pass_tanks,archived_by)
       SELECT ar.id,p_job_id,p_correction_id,'updated',to_jsonb(ar),
         COALESCE((SELECT jsonb_agg(to_jsonb(arf) ORDER BY arf.sort_order,arf.id) FROM public.application_record_fields arf WHERE arf.application_record_id=ar.id),'[]'::jsonb),
         COALESCE((SELECT jsonb_agg(to_jsonb(lot) ORDER BY lot.created_at,lot.id) FROM public.application_record_lots lot WHERE lot.application_record_id=ar.id),'[]'::jsonb),
+        COALESCE(v_before->(v_record.id::text),v_tanks),
         p_actor
         FROM public.application_records ar WHERE ar.id=v_existing.id;
       UPDATE public.application_records SET customer_id=v_customer,applicator_id=v_record.applicator_id,field_id=v_record.field_id,
@@ -867,8 +931,17 @@ BEGIN
        WHERE id=v_existing.id;
       UPDATE public.application_record_fields SET field_id=v_record.field_id,acres=v_record.field_acres
        WHERE application_record_id=v_existing.id;
-      DELETE FROM public.application_record_lots lot WHERE lot.application_record_id=v_existing.id
-         AND NOT EXISTS (SELECT 1 FROM jsonb_array_elements(v_products) e WHERE (e->>'product_id')::uuid=lot.product_id);
+      IF v_tanks_changed THEN
+        -- Another tank may hold another lot: the recorded lots go (history keeps them) and the office enters them again.
+        IF EXISTS (SELECT 1 FROM public.application_record_lots lot WHERE lot.application_record_id=v_existing.id) THEN
+          v_review:=v_review||jsonb_build_array(jsonb_build_object('application_record_id',v_existing.id,'pass_id',v_record.id,
+            'reason','tanks_changed'));
+        END IF;
+        DELETE FROM public.application_record_lots lot WHERE lot.application_record_id=v_existing.id;
+      ELSE
+        DELETE FROM public.application_record_lots lot WHERE lot.application_record_id=v_existing.id
+           AND NOT EXISTS (SELECT 1 FROM jsonb_array_elements(v_products) e WHERE (e->>'product_id')::uuid=lot.product_id);
+      END IF;
       CONTINUE;
     END IF;
     v_record_number:=public.next_application_record_number();
@@ -891,7 +964,30 @@ BEGIN
     RETURNING id INTO v_app_record_id;
     INSERT INTO public.application_record_fields(application_record_id,field_id,acres,sort_order)
       VALUES(v_app_record_id,v_record.field_id,v_record.field_acres,0);
+    -- A pass a correction removed and a later one restored: its last removed record's lots come back when it sprayed
+    -- the same tanks (products no longer on the record stay in history); otherwise the office enters them again.
+    IF p_correction_id IS NOT NULL THEN
+      SELECT * INTO v_last FROM public.application_record_history h
+       WHERE h.job_id=p_job_id AND h.action='deleted' AND h.record->>'job_applied_record_id'=v_record.id::text
+       ORDER BY h.archived_at DESC, h.id DESC LIMIT 1;
+      IF FOUND AND jsonb_array_length(v_last.lots)>0 THEN
+        IF v_last.pass_tanks IS NOT DISTINCT FROM v_tanks THEN
+          INSERT INTO public.application_record_lots(application_record_id,product_id,lot_number,source_receiving_record_id,
+            quantity_from_lot,unit,notes,created_by)
+          SELECT v_app_record_id,lot.product_id,lot.lot_number,
+                 (SELECT rr.id FROM public.receiving_records rr WHERE rr.id=lot.source_receiving_record_id),
+                 lot.quantity_from_lot,lot.unit,lot.notes,lot.created_by
+            FROM jsonb_to_recordset(v_last.lots) AS lot(product_id uuid, lot_number text, source_receiving_record_id uuid,
+                   quantity_from_lot numeric, unit text, notes text, created_by uuid)
+           WHERE EXISTS (SELECT 1 FROM jsonb_array_elements(v_products) e WHERE (e->>'product_id')::uuid=lot.product_id);
+        ELSE
+          v_review:=v_review||jsonb_build_array(jsonb_build_object('application_record_id',v_app_record_id,'pass_id',v_record.id,
+            'reason','restored_tanks_changed'));
+        END IF;
+      END IF;
+    END IF;
   END LOOP;
+  RETURN v_review;
 END;
 $function$;
 REVOKE ALL ON FUNCTION public._field_job_file_records(uuid,uuid,uuid) FROM PUBLIC, anon, authenticated, service_role;
@@ -1162,7 +1258,7 @@ BEGIN
   v_closed_link:=EXISTS(SELECT 1 FROM public.field_load_jobs lj JOIN public.jobs j ON j.id=lj.job_id
     WHERE lj.load_id=p_load_id AND j.status IN ('completed','invoiced'));
   -- Luna r1 #1: a closed job that sprayed this tank's carryover (in correction by now) needs convertible units too.
-  v_closed_chain:=v_closed_link OR EXISTS(SELECT 1 FROM (WITH RECURSIVE down AS (
+  v_closed_chain:=EXISTS(SELECT 1 FROM (WITH RECURSIVE down AS (
         SELECT l.id FROM public.field_loads l WHERE l.carried_in_from_load_id=p_load_id AND l.carried_in_gallons>0
         UNION SELECT l.id FROM public.field_loads l JOIN down d ON l.carried_in_from_load_id=d.id AND l.carried_in_gallons>0)
       SELECT r.job_id FROM down JOIN public.job_applied_record_segments s ON s.load_id=down.id AND s.applied_acres>0
@@ -1170,15 +1266,18 @@ BEGIN
        WHERE r.review_decision IS DISTINCT FROM 'removed') filed
     JOIN public.jobs j ON j.id=filed.job_id WHERE j.status IN ('completed','invoiced'));
   v_result:=public._field_load_create_revision(p_load_id,p_expected_revision_id,'correct',p_reason,p_inputs,v_actor);
-  IF v_closed_chain THEN
-    -- A closed job's tank may not take an input with no stock conversion: the live stock writer would hand back stock
-    -- that was sprayed, and Finish could not file it. Raising here rolls the whole correction back, stock included.
-    IF EXISTS (SELECT 1 FROM public.field_loads l JOIN public.field_load_inputs i ON i.revision_id=l.current_revision_id
-        WHERE l.id=p_load_id AND i.stock_amount IS NULL AND i.input_amount>0 AND NOT COALESCE(i.source_customer_supplied,false)) THEN
-      RAISE EXCEPTION 'FIELD_LOAD_CORRECTION_UNIT: Enter each product in a unit that converts to its stock unit.';
-    END IF;
+  -- A closed job's tank may not take an input with no stock conversion: the live stock writer would hand back stock
+  -- that was sprayed, and Finish could not file it. Raising here rolls the whole correction back, stock included.
+  -- Its own tank as close checks it (the grower's product draws no stock); a tank whose carryover a closed job sprayed,
+  -- every source, as close checks carried mix (Sol r1).
+  IF v_closed_link AND EXISTS (SELECT 1 FROM public.field_loads l JOIN public.field_load_inputs i ON i.revision_id=l.current_revision_id
+        WHERE l.id=p_load_id AND i.stock_amount IS NULL AND i.input_amount>0 AND NOT COALESCE(i.source_customer_supplied,false))
+     OR v_closed_chain AND public._field_work_carried_unconverted(p_load_id) THEN
+    RAISE EXCEPTION 'FIELD_LOAD_CORRECTION_UNIT: Enter each product in a unit that converts to its stock unit.';
   END IF;
-  IF v_closed_link THEN
+  -- The recorded leftover follows the fix when a closed job used the tank, or when its leftover was already carried into
+  -- another tank (no gauge writer can re-record a carry with a tank behind it; Sol r1).
+  IF v_closed_link OR EXISTS (SELECT 1 FROM public.field_loads d WHERE d.carried_in_from_load_id=p_load_id AND d.carried_in_gallons>0) THEN
     UPDATE public.field_loads SET leftover_recorded_revision_id=current_revision_id
      WHERE id=p_load_id AND leftover_disposition IS NOT NULL AND leftover_recorded_revision_id IS NOT DISTINCT FROM v_previous;
     v_result:=public._field_load_public_json(p_load_id);
@@ -1354,8 +1453,9 @@ END;
 $function$;
 
 -- The office confirms a billable CRX product with no positive price bills at no charge, for today's billable quantity
--- (a different billable quantity needs a new confirmation).
-CREATE FUNCTION public.confirm_field_job_zero_price(p_job_id uuid, p_product_id uuid, p_reason text DEFAULT NULL,
+-- (a different billable quantity needs a new confirmation). p_state is the line's state the office saw, so a quantity
+-- changed meanwhile is refused instead of confirmed unseen (Sol r1).
+CREATE FUNCTION public.confirm_field_job_zero_price(p_job_id uuid, p_product_id uuid, p_state text, p_reason text DEFAULT NULL,
   p_idempotency_key text DEFAULT NULL)
 RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp
 AS $function$
@@ -1364,13 +1464,15 @@ DECLARE v_actor uuid:=auth.uid(); v_job public.jobs%ROWTYPE; v_fp text; v_replay
 BEGIN
   IF v_actor IS NULL THEN RAISE EXCEPTION 'FIELD_WORK_AUTH: Sign in before confirming a price.'; END IF;
   IF p_idempotency_key IS NULL OR btrim(p_idempotency_key)='' THEN RAISE EXCEPTION 'FIELD_WORK_IDEMPOTENCY: A retry key is required.'; END IF;
-  IF p_job_id IS NULL OR p_product_id IS NULL THEN RAISE EXCEPTION 'FIELD_USAGE_INVALID: Job and product are required.'; END IF;
+  IF p_job_id IS NULL OR p_product_id IS NULL OR NULLIF(btrim(p_state),'') IS NULL THEN
+    RAISE EXCEPTION 'FIELD_USAGE_INVALID: Job, product and state are required.';
+  END IF;
   IF NULLIF(btrim(p_reason),'') IS NULL THEN RAISE EXCEPTION 'FIELD_USAGE_REASON_REQUIRED: Enter why this product bills at no charge.'; END IF;
   -- Read gate only before the retry checks: a retry whose job was invoiced meanwhile still gets its saved result (Luna r2).
   IF NOT public._field_work_is_office(v_actor) THEN RAISE EXCEPTION 'FIELD_WORK_OFFICE_ONLY: Only the office can do this.'; END IF;
   v_job:=public._field_work_assert_access(p_job_id,v_actor,false);
   v_fp:=public._replay_fingerprint_20261015(jsonb_build_object('actor_id',v_actor,'job_id',p_job_id,'product_id',p_product_id,
-    'reason',btrim(p_reason)));
+    'state',btrim(p_state),'reason',btrim(p_reason)));
   v_replay:=public.check_idempotency_intent(p_idempotency_key,'confirm_field_job_zero_price',v_actor,v_fp);
   IF v_replay IS NOT NULL THEN RETURN v_replay->'result'; END IF;
   PERFORM 1 FROM public.jobs WHERE id=p_job_id FOR NO KEY UPDATE;
@@ -1391,6 +1493,7 @@ BEGIN
   IF NOT FOUND OR COALESCE(v_line.billable,0)<=0 OR v_line.has_price THEN
     RAISE EXCEPTION 'FIELD_USAGE_PRICE_NOT_ZERO: This product has a price or nothing to bill.';
   END IF;
+  IF v_line.state IS DISTINCT FROM btrim(p_state) THEN RAISE EXCEPTION 'FIELD_USAGE_CHANGED: This product''s amounts changed. Reload the job.'; END IF;
   INSERT INTO public.field_job_billing_decisions(job_id,product_id,kind,quantity,unit,reason,decided_by,idempotency_key,request_fingerprint)
     VALUES(p_job_id,p_product_id,'zero_price',v_line.billable,v_line.unit,btrim(p_reason),v_actor,p_idempotency_key,v_fp)
     RETURNING * INTO v_row;
@@ -1482,9 +1585,10 @@ BEGIN
     RAISE EXCEPTION 'FIELD_CORRECTION_UNSPRAYED: This job ended unsprayed and has no spray record to correct.';
   END IF;
   IF public._field_job_open_correction(p_job_id) IS NOT NULL THEN RAISE EXCEPTION 'FIELD_CORRECTION_ALREADY_OPEN: A correction is already open on this job.'; END IF;
-  INSERT INTO public.field_job_corrections(job_id,reason,had_invoice,opened_by,billable_before,start_key,start_fingerprint)
+  INSERT INTO public.field_job_corrections(job_id,reason,had_invoice,opened_by,billable_before,start_key,start_fingerprint,
+      pass_tanks_before)
     VALUES(p_job_id,btrim(p_reason),public._field_job_is_invoiced(p_job_id),v_actor,public._field_job_billable(p_job_id),
-      p_idempotency_key,v_fp)
+      p_idempotency_key,v_fp,public._field_job_tanks_by_pass(p_job_id))
     RETURNING * INTO v_row;
   v_result:=jsonb_build_object('success',true,'job_id',p_job_id,'correction_id',v_row.id);
   PERFORM public.save_idempotency(p_idempotency_key,'start_field_job_correction',v_result);
@@ -1499,8 +1603,8 @@ AS $function$
   SELECT jsonb_build_object('success',true,'job_id',c.job_id,'correction_id',c.id,
     'usage_changed',public._field_job_billable_changed(c.billable_before,c.billable_after),'ended_unsprayed',c.ended_unsprayed,
     'billable_before',c.billable_before,'billable_after',c.billable_after,
-    'application_record_ids',COALESCE((SELECT jsonb_agg(ar.id ORDER BY ar.application_date,ar.id)
-      FROM public.application_records ar WHERE ar.source_type='job' AND ar.source_id=c.job_id AND ar.job_applied_record_id IS NOT NULL),'[]'::jsonb))
+    -- Stored at Finish, so a retry after a later correction still returns what this Finish filed (Sol r1).
+    'application_record_ids',c.filed_record_ids,'lots_to_review',c.lots_to_review)
     FROM public.field_job_corrections c WHERE c.id=p_correction_id
 $function$;
 REVOKE ALL ON FUNCTION public._field_job_correction_result(uuid) FROM PUBLIC, anon, authenticated, service_role;
@@ -1514,6 +1618,7 @@ RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_tem
 AS $function$
 DECLARE v_actor uuid:=auth.uid(); v_job public.jobs%ROWTYPE; v_fp text; v_replay jsonb; v_result jsonb;
   v_correction public.field_job_corrections%ROWTYPE; v_after jsonb; v_active_total numeric; v_unsprayed boolean;
+  v_lots jsonb;
 BEGIN
   IF v_actor IS NULL THEN RAISE EXCEPTION 'FIELD_WORK_AUTH: Sign in before finishing a correction.'; END IF;
   IF p_idempotency_key IS NULL OR btrim(p_idempotency_key)='' THEN RAISE EXCEPTION 'FIELD_WORK_IDEMPOTENCY: A retry key is required.'; END IF;
@@ -1563,7 +1668,7 @@ BEGIN
         WHERE lj.job_id=p_job_id AND i.stock_amount IS NULL AND i.input_amount>0 AND NOT COALESCE(i.source_customer_supplied,false)) THEN
       RAISE EXCEPTION 'FIELD_JOB_UNSPRAYED_STOCK_UNIT: A load on this job holds a product with no stock-unit conversion, so no stock was taken. Correct that load first.';
     END IF;
-    PERFORM public._field_job_file_records(p_job_id,v_actor,v_correction.id);
+    v_lots:=public._field_job_file_records(p_job_id,v_actor,v_correction.id);
     UPDATE public.jobs SET field_ended_unsprayed_at=now(),field_ended_unsprayed_by=v_actor,
       field_ended_unsprayed_reason=v_correction.reason WHERE id=p_job_id;
   ELSE
@@ -1573,11 +1678,14 @@ BEGIN
      WHERE id=p_job_id AND field_ended_unsprayed_at IS NOT NULL;
     -- Prices follow the first spray day until the job is invoiced; after that only missing prices are filled.
     PERFORM public._field_job_capture_close_prices(p_job_id,NOT public._field_job_is_invoiced(p_job_id));
-    PERFORM public._field_job_file_records(p_job_id,v_actor,v_correction.id);
+    v_lots:=public._field_job_file_records(p_job_id,v_actor,v_correction.id);
   END IF;
   v_after:=public._field_job_billable(p_job_id);
   UPDATE public.field_job_corrections SET closed_by=v_actor,closed_at=clock_timestamp(),billable_after=v_after,
-    ended_unsprayed=v_unsprayed,finish_key=p_idempotency_key WHERE id=v_correction.id;
+    ended_unsprayed=v_unsprayed,finish_key=p_idempotency_key,lots_to_review=v_lots,
+    filed_record_ids=COALESCE((SELECT jsonb_agg(ar.id ORDER BY ar.application_date,ar.id) FROM public.application_records ar
+      WHERE ar.source_type='job' AND ar.source_id=p_job_id AND ar.job_applied_record_id IS NOT NULL),'[]'::jsonb)
+   WHERE id=v_correction.id;
   v_result:=public._field_job_correction_result(v_correction.id);
   PERFORM public.save_idempotency(p_idempotency_key,'finish_field_job_correction',v_result);
   PERFORM public._bind_replay_receipt_20261015(p_idempotency_key,'finish_field_job_correction',v_fp);
@@ -1586,11 +1694,11 @@ END;
 $function$;
 
 REVOKE ALL ON FUNCTION public.get_field_job_usage(uuid), public.field_job_billing_ready(uuid),
-  public.decide_field_job_product(uuid,uuid,text,text,numeric,text,text), public.confirm_field_job_zero_price(uuid,uuid,text,text),
+  public.decide_field_job_product(uuid,uuid,text,text,numeric,text,text), public.confirm_field_job_zero_price(uuid,uuid,text,text,text),
   public.save_field_job_label_note(uuid,uuid,text,text), public.start_field_job_correction(uuid,text,text),
   public.finish_field_job_correction(uuid,uuid,text) FROM PUBLIC, anon, service_role;
 GRANT EXECUTE ON FUNCTION public.get_field_job_usage(uuid), public.field_job_billing_ready(uuid),
-  public.decide_field_job_product(uuid,uuid,text,text,numeric,text,text), public.confirm_field_job_zero_price(uuid,uuid,text,text),
+  public.decide_field_job_product(uuid,uuid,text,text,numeric,text,text), public.confirm_field_job_zero_price(uuid,uuid,text,text,text),
   public.save_field_job_label_note(uuid,uuid,text,text), public.start_field_job_correction(uuid,text,text),
   public.finish_field_job_correction(uuid,uuid,text) TO authenticated;
 REVOKE ALL ON FUNCTION public.close_field_job(uuid,text), public.end_field_job_unsprayed(uuid,text,text) FROM PUBLIC, anon, service_role;
@@ -1615,7 +1723,8 @@ BEGIN
            '_field_job_usage_detail','_field_job_usage_lines','_field_job_billable','_field_job_label_check','_field_job_flags',
            '_field_job_ready_reasons','_field_work_pass_products','_field_job_lock_tanks','_field_job_close_checks',
            '_field_job_capture_close_prices','_field_job_file_records','_field_work_assert_access','_field_job_office_write',
-           '_field_job_correction_result','_field_job_billable_changed')
+           '_field_job_correction_result','_field_job_billable_changed',
+           '_field_job_label_unit','_field_job_pass_tanks','_field_job_tanks_by_pass')
          AND has_function_privilege(r.role, p.oid, 'EXECUTE')) THEN
     RAISE EXCEPTION 'FIELD_25_POSTFLIGHT: a private helper is executable by an API role';
   END IF;

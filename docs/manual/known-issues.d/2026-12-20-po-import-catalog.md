@@ -1,6 +1,8 @@
-## 2026-12-20 — Check automatic product matching while the catalog loads
+## 2026-12-20 — Bulk PO Import catalog matching
 
-**Severity:** LOW. **Area:** Bulk PO Import. **Status:** UNVERIFIED.
-**Owner:** unassigned. **Tracked:** #4168.
+**Severity:** LOW. **Area:** Bulk PO Import. **Status:** RETIRED.
+**Tracked:** #4168 (closed as a duplicate), #3789 (closed as not planned).
 
-BulkPOImport loads the product catalog when the dialog opens. Document processing can start before the list finishes loading. Check whether a slow load leaves a known product unmatched and forces staff to match it manually. This is a source review finding. The quantity tests use a matched product.
+The Purchase Orders page no longer opens the document importer. The suspected race between document processing and catalog loading was never reproduced. If import returns, test a delayed catalog load before enabling it.
+
+The component and its tests remain for regression coverage. This UI change leaves the shared document reader, previous orders and browser retry records intact. Any future cleanup of those records needs a separate data retention decision.

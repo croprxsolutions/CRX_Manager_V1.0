@@ -198,7 +198,9 @@ export default function Quotes() {
   // === GAP FIX #7: Duplicate a quote ===
   const handleDuplicate = async (quoteId: string) => {
     // The copy can finish after the rep has left this page; the address moves at once, so only jump if it has not.
-    const pageAtClick = window.location.pathname;
+    // The router's entry key tells a later return to /quotes apart from this visit.
+    const entryOf = () => `${window.location.pathname}|${(window.history.state as { key?: string } | null)?.key ?? ''}`;
+    const pageAtClick = entryOf();
     try {
       // Keyed per source quote: a retry reuses it, duplicating another quote gets its own.
       const key = duplicateQuoteIdem.getKeyFor(quoteId);
@@ -213,7 +215,7 @@ export default function Quotes() {
       }
       const dupResult = assertRpcResult<{ quote_id: string; quote_number: string }>(result, 'duplicate_quote');
       duplicateQuoteIdem.resetKeyFor(quoteId);
-      if (window.location.pathname !== pageAtClick) {
+      if (entryOf() !== pageAtClick) {
         toast('success', `Quote duplicated as ${dupResult.quote_number}. Open it from Quotes.`);
         return;
       }

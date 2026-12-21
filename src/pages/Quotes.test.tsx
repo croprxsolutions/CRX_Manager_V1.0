@@ -160,6 +160,38 @@ describe('Quotes list', () => {
     }
   });
 
+  it('Duplicate does not jump when the rep left and came back to Quotes before it finished (#4209)', async () => {
+    let finish: (v: unknown) => void = () => {};
+    H.dup = new Promise((resolve) => { finish = resolve; });
+    H.dupCalls = 0;
+    H.toast.mockClear();
+    H.tables.quotes = [quote(1, 'draft')];
+    const before = window.location.href;
+    const beforeState = window.history.state;
+    window.history.replaceState({ key: 'visit-1' }, '', '/quotes');
+    render(
+      <MemoryRouter initialEntries={['/quotes']}>
+        <Routes>
+          <Route path="/quotes" element={<Quotes />} />
+          <Route path="/quotes/:id" element={<p>Quote page</p>} />
+        </Routes>
+      </MemoryRouter>,
+    );
+    await screen.findByText('Q-TEST-1');
+    fireEvent.click(screen.getByRole('button', { name: 'Actions for Q-TEST-1' }));
+    fireEvent.click(within(screen.getByRole('menu')).getByRole('menuitem', { name: 'Duplicate' }));
+    await waitFor(() => expect(H.dupCalls).toBe(1));
+    window.history.pushState({ key: 'visit-2' }, '', '/quotes'); // a later visit to the same address
+    try {
+      finish({ data: { quote_id: 'q-copy', quote_number: 'Q-COPY' }, error: null });
+      await waitFor(() => expect(H.toast).toHaveBeenCalledWith('success', 'Quote duplicated as Q-COPY. Open it from Quotes.'));
+      expect(screen.queryByText('Quote page')).not.toBeInTheDocument();
+    } finally {
+      window.history.replaceState(beforeState, '', before);
+      H.dup = null;
+    }
+  });
+
   it('row menu offers Draw whole booking only for sent (Booked) and revised', async () => {
     H.tables.quotes = [quote(1, 'draft'), quote(2, 'sent'), quote(3, 'revised'), quote(4, 'accepted')];
     at('/quotes');

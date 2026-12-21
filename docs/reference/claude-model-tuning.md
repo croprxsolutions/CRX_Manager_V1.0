@@ -43,7 +43,7 @@ Current Claude models (December 2026): Fable 5.2 (`claude-fable-5-2`), Opus 5.5 
 
 The July 2026 tuning was measured on Opus 5. Applying it to newer models (Opus 5.5, Fable 5.1) remains provisional but binding until a newer CRX harness review replaces it; a Fable or newer Opus session must not treat this guidance as Opus-only or skip it. Background and measurements: `docs/research/2026-07-25-opus5-harness-review.md`. The Codex equivalent of this document is `docs/reference/codex-model-tuning.md`.
 
-Helpers (Mason, 2026-12-20): run delegated helpers on Opus 5.5 at `medium` effort for complex work and on Sonnet for simple work. This covers build and research helpers only: reviews, and any money, security or migration work, keep the efforts in the table above.
+Helpers (Mason, 2026-12-20): run delegated helpers on Opus 5.5 at `medium` effort for complex work and on Sonnet for simple work. This picks the model, and `medium` only for work the table above rates `medium`: any work the table rates `high` or `xhigh` keeps that effort.
 
 ## December 2026 guidance
 

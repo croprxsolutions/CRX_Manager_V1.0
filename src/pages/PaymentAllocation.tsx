@@ -883,7 +883,7 @@ function PaymentAllocation({ onChecked }: { onChecked: () => void }) {
             <CheckCircle className="w-6 h-6 text-crx-green shrink-0 mt-0.5" />
             <div className="flex-1">
               <p className="font-medium text-nav-dark">Payment Applied Successfully</p>
-              {recovery.message && <p role="alert">{recovery.message}</p>
+              {recovery.message && <p role="alert">{recovery.message}</p>}
               <p className="text-sm text-secondary mt-1">
                 {fmt(lastResult.total_allocated_cents)} applied to {lastResult.invoices_paid} invoice(s)
                 {lastResult.prepay_created_cents > 0 && (

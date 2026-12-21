@@ -129,6 +129,19 @@ describe('SalesReports cost columns', () => {
     expect(screen.getByRole('button', { name: 'PDF' })).toBeDisabled();
   });
 
+  it('#4018 excludes search misses from totals and both exports', async () => {
+    H.auth.role = 'sales_rep';
+    H.detailRow = row(null, null, null);
+    render(<MemoryRouter><SalesReports /></MemoryRouter>);
+    await screen.findByText('Prairie View Farms');
+    fireEvent.change(screen.getByPlaceholderText('Search sales...'), { target: { value: 'no match' } });
+    expect(screen.getByText('Total Revenue').parentElement).toHaveTextContent('$0.00');
+    fireEvent.click(screen.getByRole('button', { name: 'CSV' }));
+    fireEvent.click(screen.getByRole('button', { name: 'PDF' }));
+    expect(exportToCSV).not.toHaveBeenCalled();
+    expect(downloadReportPdf).not.toHaveBeenCalled();
+  });
+
   it('#3679: hides masked profit on an open admin page after a server-side demotion', async () => {
     H.auth.role = 'admin';
     H.detailRow = row(12, 8, 40);

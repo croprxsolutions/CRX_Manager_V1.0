@@ -7,6 +7,7 @@ interface CustomerHeaderActionsProps {
   customerId: string;
   /** Admins and sales reps start quotes, orders, deliveries and jobs. */
   canSell: boolean;
+  canQuote: boolean;
   canReactivate: boolean;
   reactivateDisabled: boolean;
   repeatLabel: string | null;
@@ -26,6 +27,7 @@ const tall = 'min-h-11 md:min-h-10';
 export default function CustomerHeaderActions({
   customerId,
   canSell,
+  canQuote,
   canReactivate,
   reactivateDisabled,
   repeatLabel,
@@ -61,9 +63,11 @@ export default function CustomerHeaderActions({
       )}
       {canSell && (
         <>
-          <Button variant="primary" className={tall} icon={<FileText className="h-4 w-4" />} onClick={() => go(`/quotes/new?${forCustomer}`)}>
-            New quote
-          </Button>
+          {canQuote && (
+            <Button variant="primary" className={tall} icon={<FileText className="h-4 w-4" />} onClick={() => go(`/quotes/new?${forCustomer}`)}>
+              New quote
+            </Button>
+          )}
           {repeatLabel && (
             <Button variant="secondary" className={tall} icon={<Copy className="h-4 w-4" />} onClick={onRepeatLastQuote}>
               {repeatLabel}

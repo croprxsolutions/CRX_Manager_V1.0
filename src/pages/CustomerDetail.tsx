@@ -1045,7 +1045,9 @@ export default function CustomerDetail() {
 
   // Keep the original source. Never silently substitute an older quote for a hidden one.
   const lastQuote = quotes[0];
-  const repeatVisible = lastQuote && (lastQuote.status !== 'cancelled'
+  // A rep with Quotes turned off cannot start a quote here either: Repeat made the draft before the redirect (#4242).
+  const canQuote = !!profile && hasPageAccess(profile.role, profile.denied_pages ?? [], 'quotes');
+  const repeatVisible = canQuote && lastQuote && (lastQuote.status !== 'cancelled'
     || (showCancelledQuotes && (!quotePlannedFilter || lastQuote.is_planned)));
   const repeatLastQuote = async () => {
     if (!repeatVisible) return;
@@ -1624,6 +1626,7 @@ export default function CustomerDetail() {
         {!isNew && (
           <CustomerHeaderActions
             canSell={profile?.role === 'admin' || profile?.role === 'sales_rep'}
+            canQuote={canQuote}
             canReactivate={(isAdmin || profile?.role === 'sales_rep') && customer.is_active === false}
             reactivateDisabled={saving}
             repeatLabel={repeatVisible ? (lastQuote.status === 'cancelled'

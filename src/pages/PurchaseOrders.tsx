@@ -3,7 +3,6 @@ import { useNavigate } from 'react-router-dom';
 import { localToday, parseLocalDate, todayInBusinessTz } from '../lib/dateUtils';
 import {
   Plus,
-  Upload,
   FileText,
   Clock,
   PackageCheck,
@@ -35,8 +34,6 @@ import { sanitizeError } from '../lib/errorSanitizer';
 import { Sentry } from '../lib/sentry';
 import { toSentryError } from '../lib/sentryError';
 import { receiptUnitWarning, receivingUnit, sumReceiptQuantities } from '../lib/usableReceiving';
-import { normalizeIdentityText } from '../lib/bulkPOImportRetry';
-import BulkPOImport from '../components/purchase-orders/BulkPOImport';
 import { SkeletonTable, SkeletonCard } from '../components/ui/Skeleton';
 import type { PurchaseOrder } from '../types';
 import { PURCHASE_ORDER_COLUMNS, withAdminCosts } from '../lib/costFields';
@@ -45,9 +42,6 @@ import { applyTableSearchSort } from '../lib/tableSearchSort';
 
 const CANCELLABLE = ['draft', 'submitted'];
 const PO_SEARCH_KEYS = ['po_number', 'vendor', 'vendorReference'];
-
-// Keep the warning across in-app navigation in this tab, without writing invoice references to storage.
-let pendingReview: { userId: string; orders: { vendor: string; reference: string }[] } | null = null;
 
 function importReference({ notes }: PurchaseOrder) {
   if (!notes?.startsWith('Imported from PDF: ')) return '';
@@ -140,9 +134,6 @@ export default function PurchaseOrders() {
   const [costReviewOnly, setCostReviewOnly] = useState(false);
   // False when the flag read failed: the filter is then off and disabled, never an empty queue that hides every PO.
   const [costReviewFlagsLoaded, setCostReviewFlagsLoaded] = useState(true);
-  const [importOpen, setImportOpen] = useState(false);
-  const [review, setReview] = useState(() => pendingReview);
-  const unconfirmed = review && review.userId === profile?.id ? review.orders : [];
   const [cancelModalOpen, setCancelModalOpen] = useState(false);
   const cancelProgress = useSyncExternalStore(subscribeToCancellation,
     () => activeCancellations.get(profile?.id || '') ?? '');
@@ -367,13 +358,7 @@ export default function PurchaseOrders() {
     return { draft, submitted, partial, full };
   }, [pos]);
 
-  const recovering = canManagePO && unconfirmed.length > 0;
   const filtered = pos.filter((p) => {
-    if (recovering) {
-      const vendor = normalizeIdentityText(p.vendor);
-      const reference = normalizeIdentityText(importReference(p));
-      return unconfirmed.some(row => normalizeIdentityText(row.vendor) === vendor && normalizeIdentityText(row.reference) === reference);
-    }
     if (statusFilter && p.status !== statusFilter) return false;
     // Admin-only: a role change mid-session hides the button, so the filter must stop applying too.
     if (isAdmin && costReviewOnly && costReviewFlagsLoaded && !costReviewPoIds.has(p.id)) return false;
@@ -381,7 +366,7 @@ export default function PurchaseOrders() {
   });
 
   const searchablePOs = filtered.map(po => ({ ...po, vendorReference: importReference(po) }));
-  const visiblePOs = applyTableSearchSort(searchablePOs, PO_SEARCH_KEYS, recovering ? '' : poSearch.trim(), null, 'asc');
+  const visiblePOs = applyTableSearchSort(searchablePOs, PO_SEARCH_KEYS, poSearch.trim(), null, 'asc');
   const selectablePOs = visiblePOs.filter(isCancellable);
 
   /* ─── Outstanding items stats & filtering ─── */
@@ -753,19 +738,9 @@ export default function PurchaseOrders() {
             />
           )}
         {canManagePO && activeTab === 'all' && (
-          <div className="flex gap-2">
-            <Button
-              variant="secondary"
-              icon={<Upload className="w-4 h-4" />}
-              showChevron={false}
-              onClick={() => setImportOpen(true)}
-            >
-              Import from PDF
-            </Button>
-            <Button icon={<Plus className="w-4 h-4" />} onClick={() => navigate('/purchase-orders/new')}>
-              New PO
-            </Button>
-          </div>
+          <Button icon={<Plus className="w-4 h-4" />} onClick={() => navigate('/purchase-orders/new')}>
+            New PO
+          </Button>
         )}
         {activeTab === 'outstanding' && (
           <div className="flex gap-2">
@@ -838,7 +813,7 @@ export default function PurchaseOrders() {
           {/* Hide previous counts until the latest read succeeds. */}
           {!cancelling && !loadFailed && !refreshing && (
           <div className="grid grid-cols-2 sm:grid-cols-4 gap-4">
-            <button disabled={recovering} onClick={() => setStatusFilter(statusFilter === 'draft' ? '' : 'draft')} className="text-left">
+            <button onClick={() => setStatusFilter(statusFilter === 'draft' ? '' : 'draft')} className="text-left">
               <Card>
                 <div className="flex items-center gap-3 mb-2">
                   <div className="w-10 h-10 rounded-lg bg-gray-100 flex items-center justify-center">
@@ -849,7 +824,7 @@ export default function PurchaseOrders() {
                 <p className="text-2xl font-semibold font-heading text-gray-500">{counts.draft}</p>
               </Card>
             </button>
-            <button disabled={recovering} onClick={() => setStatusFilter(statusFilter === 'submitted' ? '' : 'submitted')} className="text-left">
+            <button onClick={() => setStatusFilter(statusFilter === 'submitted' ? '' : 'submitted')} className="text-left">
               <Card>
                 <div className="flex items-center gap-3 mb-2">
                   <div className="w-10 h-10 rounded-lg bg-blue-50 flex items-center justify-center">
@@ -860,7 +835,7 @@ export default function PurchaseOrders() {
                 <p className="text-2xl font-semibold font-heading text-blue-600">{counts.submitted}</p>
               </Card>
             </button>
-            <button disabled={recovering} onClick={() => setStatusFilter(statusFilter === 'partially_received' ? '' : 'partially_received')} className="text-left">
+            <button onClick={() => setStatusFilter(statusFilter === 'partially_received' ? '' : 'partially_received')} className="text-left">
               <Card>
                 <div className="flex items-center gap-3 mb-2">
                   <div className="w-10 h-10 rounded-lg bg-amber-50 flex items-center justify-center">
@@ -871,7 +846,7 @@ export default function PurchaseOrders() {
                 <p className="text-2xl font-semibold font-heading text-amber-600">{counts.partial}</p>
               </Card>
             </button>
-            <button disabled={recovering} onClick={() => setStatusFilter(statusFilter === 'fully_received' ? '' : 'fully_received')} className="text-left">
+            <button onClick={() => setStatusFilter(statusFilter === 'fully_received' ? '' : 'fully_received')} className="text-left">
               <Card>
                 <div className="flex items-center gap-3 mb-2">
                   <div className="w-10 h-10 rounded-lg bg-crx-green-light flex items-center justify-center">
@@ -885,40 +860,23 @@ export default function PurchaseOrders() {
           </div>
           )}
 
-          {recovering && (
-            <div role="alert" className="rounded-lg border border-amber-200 bg-amber-50 p-4 text-sm text-amber-900">
-              <p>Unconfirmed imports. Only matching vendors and references are shown. Check each order against the original.
-                These are possible matches from notes. Older or edited notes may be incomplete. Reloading clears this warning. If a match is missing or unclear, ask an admin to check before importing again.</p>
-              <ul>{unconfirmed.map(({ vendor, reference }, index) => (
-                <li key={index} className="break-words">{vendor} · {reference}</li>
-              ))}</ul>
-              <Button variant="secondary" onClick={() => {
-                clearSelection();
-                pendingReview = null;
-                setReview(null);
-                setStatusFilter('');
-                setCostReviewOnly(false);
-                setPoSearch('');
-              }}>Show all orders</Button>
-            </div>
-          )}
           {/* Data Table */}
           <Card padding={false}>
             <div className="p-5">
               <DataTable<PurchaseOrder>
                 data={visiblePOs}
                 columns={columns}
-                searchable={!recovering}
+                searchable
                 searchPlaceholder="Search purchase orders..."
                 searchValue={poSearch}
                 onSearchChange={setPoSearch}
 onRowClick={!cancelling && !refreshing ? (row) => navigate(`/purchase-orders/${row.id}`) : undefined}
-                emptyTitle={recovering || poSearch.trim() ? 'No matching purchase orders' : 'No purchase orders'}
-                emptyDescription={recovering || poSearch.trim()
-                  ? 'Try the vendor or PO number. If an import was unconfirmed, ask an admin to check before importing again.'
+                emptyTitle={poSearch.trim() ? 'No matching purchase orders' : 'No purchase orders'}
+                emptyDescription={poSearch.trim()
+                  ? 'Try the vendor, PO number or vendor reference.'
                   : 'Create a PO to order products from vendors'}
                 emptyAction={
-                  canManagePO && !recovering && !poSearch.trim() ? (
+                  canManagePO && !poSearch.trim() ? (
                     <Button icon={<Plus className="w-4 h-4" />} onClick={() => navigate('/purchase-orders/new')}>
                       New PO
                     </Button>
@@ -927,7 +885,7 @@ onRowClick={!cancelling && !refreshing ? (row) => navigate(`/purchase-orders/${r
                 loading={loading || refreshing}
                 loadError={loadFailed}
                 onRetry={() => { setLoading(true); fetchPOs(); }}
-                filters={!recovering && (
+                filters={
                   <div className="flex gap-2 items-center flex-wrap">
                     <select
                       value={statusFilter}
@@ -973,7 +931,7 @@ onRowClick={!cancelling && !refreshing ? (row) => navigate(`/purchase-orders/${r
                       </button>
                     )}
                   </div>
-                )}
+                }
               />
             </div>
           </Card>
@@ -1087,26 +1045,6 @@ onRowClick={!cancelling && !refreshing ? (row) => navigate(`/purchase-orders/${r
           </Card>
         </>
       )}
-
-      <BulkPOImport
-        open={importOpen}
-        onClose={() => setImportOpen(false)}
-        onSuccess={(orders = []) => {
-          setImportOpen(false);
-          if (orders.length && profile) {
-            const combined = [...unconfirmed, ...orders];
-            pendingReview = { userId: profile.id, orders: combined.filter((item, i) =>
-              combined.findIndex(row => row.vendor === item.vendor && row.reference === item.reference) === i) };
-            setReview(pendingReview);
-            setLoading(true);
-            clearSelection();
-            setStatusFilter('');
-            setCostReviewOnly(false);
-            setPoSearch('');
-          }
-          fetchPOs();
-        }}
-      />
 
       <BulkDeleteConfirmModal
         open={cancelModalOpen && selectedCount > 0}

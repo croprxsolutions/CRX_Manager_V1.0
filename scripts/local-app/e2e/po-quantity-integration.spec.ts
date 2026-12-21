@@ -65,48 +65,14 @@ async function verifyCorrection(page: Page, poId: string, productId: string, pro
   await expect(cells.nth(2)).toHaveText('0');
 }
 
-test('purchase import refuses an unfinished quantity, then saves only the corrected decimal', async ({ page }) => {
-  const { productId, product } = await setup(page);
-  await page.route('**/functions/v1/process-document', route => route.fulfill({ json: {
-    success: true,
-    parsed_data: {
-      vendor_name: 'Invented vendor', invoice_number: productId, invoice_date: '2026-10-01',
-      items: [{ product_name: 'Supplier alias XYZ', quantity: 2, unit_size: 'Gal' }],
-    },
-  } }));
-  await page.goto('/purchase-orders');
-  await page.getByRole('button', { name: 'Import from PDF' }).click();
-  await page.locator('#po-pdf-upload').setInputFiles({
-    name: 'invented.png', mimeType: 'image/png', buffer: await page.screenshot({ clip: { x: 1, y: 1, width: 40, height: 40 } }),
-  });
-  await page.getByRole('button', { name: /Process 1 file/ }).click();
-  // Explicitly match the supplier alias so this quantity test can wait for a slow catalog (#4168).
-  await page.getByRole('button', { name: 'Select Product', exact: true }).click();
-  await page.getByPlaceholder('Search by name, SKU, or vendor...').fill(product);
-  await page.getByRole('button', { name: new RegExp(product) }).click();
-  const box = page.getByRole('spinbutton', { name: /Quantity for Supplier alias XYZ/ });
-  await expect(box).toHaveValue('2');
-  await page.getByLabel('Unit cost for ' + product).fill('10.00');
-  const submit = page.getByRole('button', { name: /^Import \d+ PO/ });
-  await expect(submit).toBeEnabled();
-  await leaveIncomplete(box);
-  await expect(box).toHaveAttribute('aria-invalid', 'true');
-  await expect(page.getByText('Enter a quantity greater than zero or remove this line.')).toBeVisible();
-  await expect(submit).toBeDisabled();
-  // Starting blank, typing "e" can leave the DOM value unchanged and skip React's change event.
-  await leaveIncomplete(box);
-  await box.pressSequentially('0.09');
-  await box.blur();
-  await expect(box).toHaveValue('0.09');
-  await expect(box).toHaveAttribute('aria-invalid', 'false');
-  await expect(submit).toBeEnabled();
-  await verifyCorrection(page, await saveDraft(page, submit), productId, product);
-});
-
 for (const mode of ['new', 'edit']) {
   test(`${mode} PO saves the corrected quantity after leaving an incomplete number`, async ({ page }) => {
     const { productId, product } = await setup(page);
-    await page.goto('/purchase-orders/new');
+    await page.goto('/purchase-orders');
+    const newPO = page.getByRole('button', { name: 'New PO', exact: true }).first();
+    await expect(newPO).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Import from PDF' })).toHaveCount(0);
+    await newPO.click();
     await page.getByLabel('Vendor', { exact: true }).fill('Invented vendor');
     await page.getByRole('button', { name: 'Select Product' }).click();
     await page.getByLabel('Search products').fill(product);

@@ -99,7 +99,7 @@ function pricing(product, cost, price, tag) {
       'tier3_price', '${price}', 'change_reason', 'no-cost prover fixture')), '${ADMIN}', 'nc-preview-${tag}') AS r) x;`);
 }
 
-const P = { water: randomUUID(), fert: randomUUID(), zero: randomUUID(), used: randomUUID() };
+const P = { water: randomUUID(), fert: randomUUID(), zero: randomUUID(), used: randomUUID(), basis: randomUUID() };
 const CUSTOMER = randomUUID();
 function seedFixtures() {
   for (const [k, id] of Object.entries(P)) {
@@ -172,6 +172,11 @@ try {
   refused(mark(ADMIN, P.zero, 'free', `nc-m6-${RUN}`), 'NO_COST_ITEM_PRICE_NOT_ZERO', '$0 cost but $1 tier prices');
   priceProduct(P.zero, '0.00', '0.00', `zero0-${RUN}`);
   refused(mark(ADMIN, P.zero, 'free', `nc-m7-${RUN}`), 'a past cost or price', '$0 now but once priced $1');
+  // A product that once had a real selected cost (cost basis) but whose catalog history row is gone: still refused.
+  priceProduct(P.basis, '2.50', '3.00', `basis1-${RUN}`);
+  priceProduct(P.basis, '0.00', '0.00', `basis0-${RUN}`);
+  ok(asOwner(`SET LOCAL session_replication_role = replica; DELETE FROM public.cost_history WHERE product_id = '${P.basis}';`), 'drop catalog history');
+  refused(mark(ADMIN, P.basis, 'free', `nc-m8-${RUN}`), 'a past selected cost', 'product with a past cost basis');
   const first = ok(mark(ADMIN, P.water, 'Water is free to customers', `nc-m5-${RUN}`), 'admin marks water');
   const again = ok(mark(ADMIN, P.water, 'Water is free to customers', `nc-m5-${RUN}`), 'replay');
   assert.equal(again.trim(), first.trim(), 'the same key replays the same result');
@@ -236,6 +241,14 @@ try {
   // Writes that touch only totals or cost fields (outside the below-cost trigger's column list) are held too.
   refused(asOwner(`UPDATE public.order_items SET total_price = 5 WHERE order_id = '${ORDER}' AND product_id = '${P.water}';`),
     'PRICE_FIXED_AT_ZERO', 'order line total only');
+  // A per-acre price never lands on a Water line: a units line clears it, a rate line is refused.
+  ok(asOwner(`UPDATE public.quote_items SET price_per_acre = 2 WHERE quote_id = '${Q1}' AND product_id = '${P.water}';`), 'units line per-acre');
+  assert.equal(scalar(`SELECT COALESCE(price_per_acre, 0)::text FROM public.quote_items WHERE quote_id = '${Q1}' AND product_id = '${P.water}';`), '0',
+    'a units Water line stores no per-acre price');
+  refused(asOwner(`UPDATE public.quote_items SET calc_mode = 'rate_acres', price_per_acre = 2 WHERE quote_id = '${Q1}' AND product_id = '${P.water}';`),
+    'PRICE_FIXED_AT_ZERO', 'rate line per-acre price');
+  refused(asOwner(`UPDATE public.order_items SET suggested_price = 1 WHERE order_id = '${ORDER}' AND product_id = '${P.water}';`),
+    'PRICE_FIXED_AT_ZERO', 'order line suggested price only');
   ok(asOwner(`UPDATE public.order_items SET cost_per_unit = 3, profit = -30 WHERE order_id = '${ORDER}' AND product_id = '${P.water}';`), 'order line cost only');
   assert.equal(scalar(`SELECT round(cost_per_unit, 2) || '|' || round(profit, 2) FROM public.order_items
     WHERE order_id = '${ORDER}' AND product_id = '${P.water}';`), '0.00|0.00', 'a cost-only write is put back to $0');

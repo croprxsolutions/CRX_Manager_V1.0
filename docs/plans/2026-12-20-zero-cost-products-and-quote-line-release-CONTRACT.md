@@ -201,3 +201,11 @@ Reviewer agents (rls-security, migration-drift, compliance, types) found no BLOC
   other than $0 (a product priced at $0 from the start, like water, stays eligible).
 - **H2, $0 cost inference (repeat of round 1 H3):** Mason accepted it (decision log
   `2026-12-21-no-cost-item-rep-sees-zero-cost.md`); inherent to M5. Only that inference is accepted.
+
+## Pre-staging apply review round 3 (2026-12-21)
+
+- **H1, per-acre price:** the line trigger also holds `quote_items.price_per_acre`, `order_items.suggested_price`
+  and `invoice_items.quoted_price_cents` at $0 (`invoice_items.rate_per_acre` is an application rate, not a
+  price). Proven: a units line stores no per-acre price; a rate line with one is refused.
+- **Verification asked:** marking also refuses a product with a non-zero `product_cost_basis` (or pending
+  change row) cost, even with its catalog history gone. Proven.

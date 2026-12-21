@@ -127,7 +127,7 @@ BEGIN
   IF NOT COALESCE(v_marked, false) THEN RETURN NEW; END IF;
   IF TG_TABLE_NAME = 'quote_items' THEN
     IF COALESCE(NEW.price_per_unit, 0) <> 0 OR COALESCE(NEW.price_override, 0) <> 0
-       OR COALESCE(NEW.total_price, 0) <> 0 THEN
+       OR COALESCE(NEW.price_per_acre, 0) <> 0 OR COALESCE(NEW.total_price, 0) <> 0 THEN
       RAISE EXCEPTION 'PRICE_FIXED_AT_ZERO:%', NEW.product_id USING ERRCODE = 'P0001';
     END IF;
     IF NEW.cost_at_quote_cents IS DISTINCT FROM 0 THEN
@@ -137,7 +137,8 @@ BEGIN
     NEW.profit := 0;
     NEW.net_margin := 0;
   ELSIF TG_TABLE_NAME = 'order_items' THEN
-    IF COALESCE(NEW.price_per_unit, 0) <> 0 OR COALESCE(NEW.total_price, 0) <> 0 THEN
+    IF COALESCE(NEW.price_per_unit, 0) <> 0 OR COALESCE(NEW.total_price, 0) <> 0
+       OR COALESCE(NEW.suggested_price, 0) <> 0 THEN
       RAISE EXCEPTION 'PRICE_FIXED_AT_ZERO:%', NEW.product_id USING ERRCODE = 'P0001';
     END IF;
     NEW.cost_per_unit := 0;
@@ -145,7 +146,8 @@ BEGIN
     NEW.profit := 0;
     NEW.net_margin := 0;
   ELSIF TG_TABLE_NAME = 'invoice_items' THEN
-    IF COALESCE(NEW.unit_price_cents, 0) <> 0 OR COALESCE(NEW.extended_cents, 0) <> 0 THEN
+    IF COALESCE(NEW.unit_price_cents, 0) <> 0 OR COALESCE(NEW.extended_cents, 0) <> 0
+       OR COALESCE(NEW.quoted_price_cents, 0) <> 0 THEN  -- rate_per_acre is an application rate, not a price
       RAISE EXCEPTION 'PRICE_FIXED_AT_ZERO:%', NEW.product_id USING ERRCODE = 'P0001';
     END IF;
     NEW.cost_cents := 0;
@@ -250,6 +252,10 @@ BEGIN
                            OR COALESCE(x.old_tier2_price, 0) <> 0 OR COALESCE(x.new_tier2_price, 0) <> 0
                            OR COALESCE(x.old_tier3_price, 0) <> 0 OR COALESCE(x.new_tier3_price, 0) <> 0))
         THEN 'a past cost or price'
+      WHEN EXISTS (SELECT 1 FROM public.product_cost_basis x
+                    WHERE x.product_id = p_product_id AND COALESCE(x.cost_cents, 0) <> 0) THEN 'a past selected cost'
+      WHEN EXISTS (SELECT 1 FROM public.product_cost_basis_change_rows x
+                    WHERE x.product_id = p_product_id AND COALESCE(x.cost_cents, 0) <> 0) THEN 'a past selected cost'
     END INTO v_history;
     IF v_history IS NOT NULL THEN
       RAISE EXCEPTION 'NO_COST_ITEM_HAS_HISTORY: % already has % recorded, so it cannot become a no-cost item. Add a new product for the no-cost version.',
@@ -388,7 +394,7 @@ BEGIN
      AND public._is_no_cost_item((to_jsonb(NEW) ->> 'product_id')::uuid) THEN
     IF TG_TABLE_NAME = 'quote_items' THEN
       IF COALESCE(NEW.price_per_unit, 0) <> 0 OR COALESCE(NEW.price_override, 0) <> 0
-         OR COALESCE(NEW.total_price, 0) <> 0 THEN
+         OR COALESCE(NEW.price_per_acre, 0) <> 0 OR COALESCE(NEW.total_price, 0) <> 0 THEN
         RAISE EXCEPTION 'PRICE_FIXED_AT_ZERO:%', NEW.product_id USING ERRCODE = 'P0001';
       END IF;
       IF NEW.cost_at_quote_cents IS DISTINCT FROM 0 THEN

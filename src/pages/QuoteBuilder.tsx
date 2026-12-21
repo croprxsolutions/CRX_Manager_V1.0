@@ -70,6 +70,7 @@ import {
 } from '../lib/quoteLifecycleRpc';
 import { runCriticalAction } from '../lib/criticalAction';
 import { Sentry } from '../lib/sentry';
+import { toSentryError } from '../lib/sentryError';
 import { useIdempotencyKey } from '../hooks/useIdempotencyKey';
 import { getIdempotencyBindingRejection, getIdempotencyMismatchResult, isDefinitiveRpcRejection } from '../lib/idempotency';
 import { clearPendingRetry, loadPendingRetry, markPendingRetryForCheck, savePendingRetry, type PendingRetry } from '../lib/pendingRetry';
@@ -4562,7 +4563,10 @@ function QuoteBuilder() {
       // including during the supported pre-migration compatibility window.
       return rowVersionConfirmed;
     } catch (err: unknown) {
-      Sentry.captureException(err instanceof Error ? err : new Error(String(err)), { tags: { source: 'critical_action', action: 'create_quote_version' } });
+      // A named refusal (e.g. a line with no quantity) is shown to the rep; it is not a fault (Sentry 26).
+      if (!isNamedSendRefusal(err)) {
+        Sentry.captureException(toSentryError(err), { tags: { source: 'critical_action', action: 'create_quote_version' } });
+      }
       if (hasRpcCode(err, RpcErrorCodes.QUOTE_STALE_WRITE)
         || hasRpcCode(err, RpcErrorCodes.IDEMPOTENCY_PAYLOAD_CONFLICT)) {
         resetCreateVersionAfterReloadRef.current = true;

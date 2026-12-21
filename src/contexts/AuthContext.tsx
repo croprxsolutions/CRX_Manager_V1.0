@@ -65,8 +65,10 @@ function profilesMatch(left: Profile | null, right: Profile | null): boolean {
   );
 }
 
-/** Reads one profile with retries; returns undefined when every attempt failed. */
-async function readProfile(userId: string, retries: number): Promise<Profile | null | undefined> {
+/** Reads one profile with retries; returns undefined when every attempt failed.
+ *  Reports once, after the last attempt, and only when asked: a failed focus-time
+ *  re-check keeps the profile, so a phone waking on weak signal is not an error (Sentry 23). */
+async function readProfile(userId: string, retries: number, report: boolean): Promise<Profile | null | undefined> {
   for (let attempt = 0; attempt <= retries; attempt++) {
     const { data, error } = await supabase
       .from('profiles')
@@ -76,9 +78,12 @@ async function readProfile(userId: string, retries: number): Promise<Profile | n
       .maybeSingle()
       .then((result) => result, (thrown: unknown) => ({ data: null, error: { message: String(thrown) } }));
     if (!error) return (data as Profile | null) ?? null;
-    Sentry.captureException(new Error(error.message), { extra: { context: `Profile fetch attempt ${attempt + 1} failed` } });
-    // Wait 1s before retry (doubles each attempt)
-    if (attempt < retries) await new Promise((r) => setTimeout(r, 1000 * (attempt + 1)));
+    if (attempt === retries) {
+      if (report) Sentry.captureException(new Error(error.message), { extra: { context: `Profile fetch failed after ${attempt + 1} attempts` } });
+    } else {
+      // Wait 1s before retry (doubles each attempt)
+      await new Promise((r) => setTimeout(r, 1000 * (attempt + 1)));
+    }
   }
   return undefined;
 }
@@ -100,12 +105,12 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const loaderSequenceRef = useRef<number | null>(null);
   const fullReadsRef = useRef(0);
 
-  const fetchProfile = async (userId: string, retries = 2, preserveExisting = false, ownsLoader = false): Promise<boolean> => {
+  const fetchProfile = async (userId: string, retries = 2, preserveExisting = false, ownsLoader = false, report = true): Promise<boolean> => {
     const sequence = ++profileSequenceRef.current;
     if (!preserveExisting) fullReadsRef.current++;
     if (ownsLoader) loaderSequenceRef.current = sequence;
     try {
-      const nextProfile = await readProfile(userId, retries);
+      const nextProfile = await readProfile(userId, retries, report);
       const isCurrentUser = !signedOutLocallyRef.current && activeUserIdRef.current === userId;
       if (nextProfile !== undefined) {
         // Ignore a response that finished after sign-out, a different user took
@@ -175,7 +180,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       if (isSameUser) {
         // Keep deactivation and page-permission changes timely without showing
         // the global loader. On failure, retain the last known profile.
-        if (event === 'SIGNED_IN' && fullReadsRef.current === 0) void fetchProfile(nextUserId, 0, true);
+        if (event === 'SIGNED_IN' && fullReadsRef.current === 0) void fetchProfile(nextUserId, 0, true, false, false);
         return;
       }
 

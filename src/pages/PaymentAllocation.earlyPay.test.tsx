@@ -194,6 +194,9 @@ describe('Record Payment: early-pay discount (M5)', () => {
     expect(screen.queryByRole('button', { name: /^Fill/ })).toBeNull();
     set('Allocate to C', '');
     fireEvent.click(screen.getByRole('button', { name: 'Fill B' }));
+    set('Check Amount', '4000000000.001');
+    expect(screen.queryByRole('button', { name: /Undo the fill/ })).toBeNull();
+    set('Check Amount', '4000000000');
     set('Allocate to C', '10000000000');
     expect(screen.queryByRole('button', { name: /Undo the fill/ })).toBeNull();
     set('Allocate to C', '5000000000');

@@ -543,7 +543,7 @@ export default function PaymentAllocation() {
   const isCheck = paymentMethod === 'check';
 
   // M5: what each invoice's early-pay offer will do with what is allocated now (judged by the payment date).
-  const earlyPayRows = (rangeError ? [] : invoices).map((inv): EarlyPayRowInput & { id: string; number: string } => ({
+  const earlyPayRows = (rangeError || checkAmountRefused ? [] : invoices).map((inv): EarlyPayRowInput & { id: string; number: string } => ({
     id: inv.invoice_id,
     number: inv.invoice_number,
     invoiceType: inv.invoice_type,

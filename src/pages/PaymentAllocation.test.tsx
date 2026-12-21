@@ -1120,6 +1120,14 @@ describe('Record Payments: payment date and check number', () => {
     expect(screen.getByText('Check the previous payment')).toBeVisible();
   });
 
+  it('does not submit from a browser without cross-tab coordination', async () => {
+    await fillPayment('');
+    Reflect.deleteProperty(navigator, 'locks');
+    apply();
+    expect(await screen.findByText(/Cannot protect this payment/)).toBeVisible();
+    expect(rpcCalls()).toHaveLength(0);
+  });
+
   it('sends nothing if a recovery warning cannot be stored', async () => {
     await fillPayment('');
     const write = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => { throw new Error('Storage full'); });

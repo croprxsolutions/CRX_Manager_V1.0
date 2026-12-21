@@ -16,4 +16,3 @@ afterEach(() => {
   Reflect.deleteProperty(navigator, 'locks');
   localStorage.clear();
 });
-

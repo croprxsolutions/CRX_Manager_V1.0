@@ -467,6 +467,7 @@ describe('Record Payments: faster entry', () => {
     expect(first()).toHaveValue('');
     fireEvent.change(screen.getByLabelText('Check Amount'), { target: { value: '80' } });
     fireEvent.change(screen.getByLabelText('Allocate to INV-NEW'), { target: { value: '20' } });
+    fireEvent.change(first(), { target: { value: '10' } });
     fireEvent.change(first(), { target: { value: '90071992547409.93' } });
     expect(first()).toHaveValue('90071992547409.93');
     expect(screen.queryByRole('button', { name: /Apply Payment/ })).toBeNull();
@@ -474,6 +475,15 @@ describe('Record Payments: faster entry', () => {
     expect(screen.getByLabelText('Allocate to INV-NEW')).toHaveValue('20.00');
     expect(screen.getByText('$25.00 will become a prepay credit')).toBeVisible();
     expect(mockRpc).not.toHaveBeenCalled();
+    fireEvent.change(screen.getByLabelText('Check Amount'), { target: { value: '55' } });
+    fireEvent.change(screen.getByLabelText('Check #'), { target: { value: '4251' } });
+    mockRpc.mockResolvedValueOnce({ data: { total_allocated_cents: 5500, prepay_created_cents: 0, invoices_paid: 0 }, error: null });
+    fireEvent.click(screen.getByRole('button', { name: /Apply Payment/ }));
+    await waitFor(() => expect(mockRpc).toHaveBeenCalledWith('allocate_payment', expect.objectContaining({
+      p_total_cents: 5500,
+      p_allocations: [{ invoice_id: 'i1', amount_cents: 3500 }, { invoice_id: 'i2', amount_cents: 2000 }],
+    })));
+    expect(mockRpc.mock.calls.filter(([name]) => name === 'allocate_payment')).toHaveLength(1);
   });
 
   it('rejects an excessive combined split and full balance while allowing a smaller automatic payment', async () => {

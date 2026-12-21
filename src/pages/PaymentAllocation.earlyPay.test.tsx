@@ -183,38 +183,6 @@ describe('Record Payment: early-pay discount (M5)', () => {
     expect(screen.getByLabelText('Allocate to CS-2026-0038')).not.toHaveAttribute('aria-describedby');
   });
 
-  it('prevents early-pay actions on invalid drafts and rejects a split restored over the ceiling', async () => {
-    tables([inv('a', 'A', 600000000000, 0, null), inv('b', 'B', 400000000100, 100, '2099-12-11'), inv('c', 'C', 600000000000, 0, null)]);
-    await pickCustomer();
-    await screen.findByText(/Early-pay discount/);
-    const set = (name: string, value: string) => fireEvent.change(screen.getByLabelText(name), { target: { value } });
-    set('Check Amount', '4000000000');
-    set('Allocate to A', '6000000000');
-    set('Allocate to C', '10000000000');
-    expect(screen.queryByRole('button', { name: /^Fill/ })).toBeNull();
-    set('Allocate to C', '');
-    fireEvent.click(screen.getByRole('button', { name: 'Fill B' }));
-    set('Check Amount', '4000000000.001');
-    expect(screen.queryByRole('button', { name: /Undo the fill/ })).toBeNull();
-    set('Check Amount', '4000000000');
-    set('Allocate to C', '10000000000');
-    expect(screen.queryByRole('button', { name: /Undo the fill/ })).toBeNull();
-    set('Allocate to C', '5000000000');
-    fireEvent.click(screen.getByRole('button', { name: 'Undo the fill on B' }));
-    expect(screen.getByText(/Combined allocations/)).toBeVisible();
-    expect(screen.queryByRole('button', { name: /Apply Payment/ })).toBeNull();
-    expect(screen.getByLabelText('Allocate to A')).toHaveValue('6000000000.00');
-    expect(mockRpc.mock.calls.some(([name]) => name === 'allocate_payment')).toBe(false);
-  });
-
-  it('shows no early-pay line when the read is missing (before the migration)', async () => {
-    tables([inv('i-37', 'CS-2026-0037', 123700, 2474, '2099-12-11')]);
-    mockRpc.mockImplementation(() => Promise.resolve({ data: null, error: { code: 'PGRST202', message: 'not found' } }));
-    await pickCustomer();
-    expect(await screen.findByLabelText('Allocate to CS-2026-0037')).not.toHaveAttribute('aria-describedby');
-    expect(screen.queryByText(/Early-pay discount/)).not.toBeInTheDocument();
-  });
-
   it('turns Fill off when the check is used up, and warns on a near miss with the discounted amount', async () => {
     tables([inv('i-37', 'CS-2026-0037', 123700, 2474, '2099-12-11')]);
     await pickCustomer();
@@ -249,6 +217,38 @@ describe('Record Payment: early-pay discount (M5)', () => {
     expect(screen.getByLabelText('Allocate to CS-2026-0029')).toHaveValue('');
     expect(screen.getByLabelText('Allocate to CS-2026-0037')).toHaveValue('1212.26');
     expect(screen.queryByText(/This check matches/)).not.toBeInTheDocument();
+  });
+
+  it('prevents early-pay actions on invalid drafts and rejects a split restored over the ceiling', async () => {
+    tables([inv('a', 'A', 600000000000, 0, null), inv('b', 'B', 400000000100, 100, '2099-12-11'), inv('c', 'C', 600000000000, 0, null)]);
+    await pickCustomer();
+    await screen.findByText(/Early-pay discount/);
+    const set = (name: string, value: string) => fireEvent.change(screen.getByLabelText(name), { target: { value } });
+    set('Check Amount', '4000000000');
+    set('Allocate to A', '6000000000');
+    set('Allocate to C', '10000000000');
+    expect(screen.queryByRole('button', { name: /^Fill/ })).toBeNull();
+    set('Allocate to C', '');
+    fireEvent.click(screen.getByRole('button', { name: 'Fill B' }));
+    set('Check Amount', '4000000000.001');
+    expect(screen.queryByRole('button', { name: /Undo the fill/ })).toBeNull();
+    set('Check Amount', '4000000000');
+    set('Allocate to C', '10000000000');
+    expect(screen.queryByRole('button', { name: /Undo the fill/ })).toBeNull();
+    set('Allocate to C', '5000000000');
+    fireEvent.click(screen.getByRole('button', { name: 'Undo the fill on B' }));
+    expect(screen.getByText(/Combined allocations/)).toBeVisible();
+    expect(screen.queryByRole('button', { name: /Apply Payment/ })).toBeNull();
+    expect(screen.getByLabelText('Allocate to A')).toHaveValue('6000000000.00');
+    expect(mockRpc.mock.calls.some(([name]) => name === 'allocate_payment')).toBe(false);
+  });
+
+  it('shows no early-pay line when the read is missing (before the migration)', async () => {
+    tables([inv('i-37', 'CS-2026-0037', 123700, 2474, '2099-12-11')]);
+    mockRpc.mockImplementation(() => Promise.resolve({ data: null, error: { code: 'PGRST202', message: 'not found' } }));
+    await pickCustomer();
+    expect(await screen.findByLabelText('Allocate to CS-2026-0037')).not.toHaveAttribute('aria-describedby');
+    expect(screen.queryByText(/Early-pay discount/)).not.toBeInTheDocument();
   });
 
   it('names the discount taken in the success card, read back from the database', async () => {

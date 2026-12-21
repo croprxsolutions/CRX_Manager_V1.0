@@ -1,7 +1,9 @@
 import { expect, test } from '@playwright/test';
+import { IS_SCREEN_WALK } from '../target.mjs';
 
 for (const secondTab of [false, true]) {
   test('payment range and sign-out from ' + (secondTab ? 'another tab' : 'the payment tab'), async ({ page }) => {
+    test.skip(!IS_SCREEN_WALK, 'Requires the walkthrough payment fixtures.');
     test.setTimeout(90_000);
     await page.setViewportSize({ width: 1440, height: 900 });
     let sends = 0;

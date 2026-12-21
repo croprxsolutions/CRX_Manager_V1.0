@@ -40,7 +40,7 @@ Concurrency cases use three sessions: A holds the quote row lock, B calls `creat
 | P8 | Profile change attempted after the send holds the profile lock | Change waits until the send commits; then applies |
 | P9 | Eligible exact retry of P1's key | `duplicate`, no new version |
 | P10 | Retry of a committed send by a caller since deactivated | `INSUFFICIENT_ROLE`, original version kept |
-| P11 | Old body (before this migration) on P4's arrangement | Created (shows the race exists; the test fails for the right reason on the old version) |
+| P11 | Old body (before this migration) | Proven 2026-12-20: P4's arrangement was already refused (the private send step re-checks active role after the wait), but P6's (admin demoted to rep, someone else's quote) was created, and P8's (deactivation committed while the send was open, send then committed) both happened. The new body refuses P6 and makes P8 wait. |
 | P12 | Grants/owner/mode/search_path/defaults before vs after | Identical (anon none; authenticated and service_role EXECUTE) |
 | P13 | Reverse script, then forward again | Reverse restores the old body md5; forward re-applies cleanly |
 

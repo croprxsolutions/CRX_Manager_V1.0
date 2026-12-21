@@ -173,7 +173,7 @@ function completionNotesStatus(notes: string, completing: boolean) {
     disabled: completing || left < 0,
     message: left < 0
       ? `Remove ${-left} more ${left === -1 ? 'character' : 'characters'} to fit the 4,000-character limit.`
-      : `${left} characters left`,
+      : `${left.toLocaleString('en-US')} characters left`,
   };
 }
 
@@ -1092,13 +1092,13 @@ export default function FieldView() {
                       <textarea
                         id={`complete-notes-${card.job_id}`}
                         aria-invalid={notesStatus.invalid}
-                        aria-describedby="completion-notes-length"
+                        aria-describedby={`completion-notes-length-${card.job_id}`}
                         value={completeForm.notes}
                         onChange={(e) => setCompleteForm((p) => ({ ...p, notes: e.target.value }))}
                         rows={2}
                         className="w-full bg-white border border-gray-300 rounded-lg px-3 py-2 text-base text-nav-dark"
                       />
-                      <p id="completion-notes-length" className={notesStatus.invalid ? 'text-sm text-red-700' : 'text-sm text-secondary'}>
+                      <p id={`completion-notes-length-${card.job_id}`}className={notesStatus.invalid ? 'text-sm text-red-700' : 'text-sm text-secondary'}>
                         {notesStatus.message}
                       </p>
                     </div>

@@ -166,10 +166,11 @@ function getPresetDates(preset: string): { start: string; end: string } {
       const s = computeSeason();
       return { start: seasonStartDate(s), end: todayInBusinessTz() };
     }
+    // Inclusive of today, like Sales Reports: Last 30d is today and the 29 days before (#4196).
     case 'last30':
-      return { start: daysBefore(30), end: formatLocalDate(now) };
+      return { start: daysBefore(29), end: formatLocalDate(now) };
     case 'last90':
-      return { start: daysBefore(90), end: formatLocalDate(now) };
+      return { start: daysBefore(89), end: formatLocalDate(now) };
     default:
       return { start: '', end: '' };
   }

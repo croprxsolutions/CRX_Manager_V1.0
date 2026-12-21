@@ -30,11 +30,12 @@ function getPresetDates(preset: string): { start: string; end: string } {
     // One read of today, so a click at midnight cannot mix two dates.
     case 'last30': {
       const today = todayInBusinessTz();
-      return { start: addDaysToDate(today, -30), end: today };
+      // Inclusive of today, like Sales Reports: today and the 29 days before (#4196).
+      return { start: addDaysToDate(today, -29), end: today };
     }
     case 'last90': {
       const today = todayInBusinessTz();
-      return { start: addDaysToDate(today, -90), end: today };
+      return { start: addDaysToDate(today, -89), end: today };
     }
     default:
       return { start: '', end: '' };

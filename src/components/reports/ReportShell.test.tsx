@@ -137,8 +137,8 @@ describe('ReportShell', () => {
       fireEvent.click(screen.getByText('Last 30d'));
       fireEvent.click(screen.getByText('Last 90d'));
       expect(onDateChange.mock.calls).toEqual([
-        ['2026-08-31', '2026-09-30'],
-        ['2026-07-02', '2026-09-30'],
+        ['2026-09-01', '2026-09-30'],
+        ['2026-07-03', '2026-09-30'],
       ]);
     } finally {
       vi.useRealTimers();

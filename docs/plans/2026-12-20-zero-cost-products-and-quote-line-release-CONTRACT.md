@@ -61,7 +61,7 @@ exactly as today.
      pattern as `crx.quote_cost_snapshot_passthrough`); any other write that flips it is refused.
 2. RPC `mark_product_no_cost_item(p_product_id uuid, p_idempotency_key text DEFAULT NULL)`,
    SECURITY DEFINER, `search_path = public, pg_temp`, EXECUTE to `authenticated` only, refuses non-admin
-   (`INSUFFICIENT_ROLE`), refuses unless `current_cost = 0` exactly (`NO_COST_ITEM_COST_NOT_ZERO`),
+   (`NOT_AUTHORIZED`), refuses unless `current_cost = 0` exactly (`NO_COST_ITEM_COST_NOT_ZERO`),
    locks the product row, idempotent (same key → same result; already marked → returns marked), writes
    `logActivity`-equivalent activity row (actor, product, time).
 3. One SQL helper `_is_no_cost_item(p_product_id uuid) RETURNS boolean` (STABLE, reads the flag).
@@ -93,8 +93,8 @@ exactly as today.
    invoice from order, job transfer invoice, blend-ticket invoice all succeed; every line stores 0 cost;
    no below-cost prompt. Same at price $0.50 → `NO_COST_ITEM_PRICE_MUST_BE_ZERO` on every path.
 2. Unmarked $0 product and NULL-cost product: every path above still refuses exactly as today.
-3. Rep calling `mark_product_no_cost_item` → `INSUFFICIENT_ROLE`; admin with cost $0.01 →
-   `NO_COST_ITEM_COST_NOT_ZERO`; admin with $0 → marked, activity row written; repeat key → same result.
+3. Rep calling `mark_product_no_cost_item` → `NOT_AUTHORIZED`; admin with cost $0.01 →
+   `NO_COST_ITEM_COST_NOT_ZERO`; admin with $0 → marked, record (actor, time, reason) on the product row; repeat key → same result.
 4. Pricing change setting a marked product's cost to $1.00 → refused (CHECK); un-marking via any RPC → refused.
 5. Direct PostgREST UPDATE of `no_cost_item` by rep and admin → denied (no grant).
 6. Commission: order with a $10 normal line (profit $4) + water at $0 × 100 → commission rows equal the
@@ -147,10 +147,10 @@ price rule.
     classification in `inventoryValue.ts` used by both the row label and the total; a marked product's
     value is 0 regardless of any supplied row value. Stock split keeps its current policy (63: technical,
     moves already allowed; value shown as today).
-  - **Marking RPC (62, 65):** requires a typed reason (stored in the activity row), confirm names product and
+  - **Marking RPC (62, 65):** requires a typed reason (stored on the product row), confirm names product and
     size and says "permanent: cost stays $0, sold at $0 until charging is enabled, a real cost needs a new
     product". Idempotent per key; same key for another product refused; concurrent marks serialize on the
-    row lock; already-marked returns success without a second activity row.
+    row lock; already-marked returns success without writing again.
   - **Timing (64):** marking takes the product row lock and the history check in one transaction; a quote
     or duplicate that read the product unmarked just refuses as today (no wrong money possible either way).
   - **Commission (46–55):** moot for A1 (profit is always $0 under M5); carried to the A2 contract with
@@ -163,3 +163,22 @@ price rule.
   "no cost, value unknown" on Inventory and Reports instead of "$0". The dollar total is identical either way
   ($0 adds nothing); only the "value unknown" count is one higher. Doing it right needs the flag in the
   Reports inventory RPC (admin-only), which is out of this PR's smallest change. Tracked in known-issues.d.
+
+## Review fixes (2026-12-21, before Luna)
+
+Reviewer agents (rls-security, migration-drift, compliance, types) found no BLOCKER and one HIGH. Settled:
+- **HIGH, prices:** a marked product's tier prices are held at exactly $0 and per-acre prices at $0 or blank
+  (CHECK `products_no_cost_item_price_zero`, guard `NO_COST_ITEM_PRICE_LOCKED`); marking refuses a product
+  whose prices are not $0 (`NO_COST_ITEM_PRICE_NOT_ZERO`). Every new code has a plain-words screen message.
+- **Race:** `_enforce_below_cost_line` re-checks the price after its FOR SHARE product read, so a line saved
+  while the mark commits is still held to $0.
+- **Record:** the mark's actor, time and reason live on the product row (required by CHECK, permanent by the
+  guard). No activity-feed row: sales reps read the feed, and the mark tells a product's exact cost.
+- **Eligibility:** reservations (`inventory_holds`) added to the history check. Stock, cost-history and
+  catalog-pricing tables carry no sale cost and stay outside it; inventory value is its own known issue.
+- **Residual (LOW, accepted):** writers that never lock the product (purchase orders, receiving, supplier
+  prices, job chemicals, blend tickets) can commit beside a mark; admin-only, one product at a time, and none
+  carries a sale price. The below-cost triggers run only on their column lists; no browser role can write the
+  other price or cost columns, and every RPC price update sets `price_per_unit`.
+- **Screen:** the cost button and tier price fields are locked for a marked product; the mark uses the kit
+  ReasonModal with a question title naming the product and size.

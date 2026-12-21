@@ -110,6 +110,7 @@ export interface Product {
   /** Admin only (get_admin_cost_fields): a permanent $0-cost product, sold at $0 (2026-12-21). */
   no_cost_item?: boolean;
   no_cost_item_reason?: string | null;
+  no_cost_item_marked_by?: string | null;
   no_cost_item_marked_at?: string | null;
   /** Supplier MSRP in whole cents per inventory unit. Some projections omit it. */
   msrp_cents?: number | null;

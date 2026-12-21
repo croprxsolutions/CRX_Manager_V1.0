@@ -167,6 +167,9 @@ try {
   ok(saveQuote(REP, 'used', [line(P.used, 9, 10, 0)]), 'history fixture');
   priceProduct(P.used, '0.00', '0.00', `used0-${RUN}`);
   refused(mark(ADMIN, P.used, 'free', `nc-m4-${RUN}`), 'NO_COST_ITEM_HAS_HISTORY', 'product with history');
+  priceProduct(P.zero, '0.00', '1.00', `zero1-${RUN}`);
+  refused(mark(ADMIN, P.zero, 'free', `nc-m6-${RUN}`), 'NO_COST_ITEM_PRICE_NOT_ZERO', '$0 cost but $1 tier prices');
+  priceProduct(P.zero, '0.00', '0.00', `zero0-${RUN}`);
   const first = ok(mark(ADMIN, P.water, 'Water is free to customers', `nc-m5-${RUN}`), 'admin marks water');
   const again = ok(mark(ADMIN, P.water, 'Water is free to customers', `nc-m5-${RUN}`), 'replay');
   assert.equal(again.trim(), first.trim(), 'the same key replays the same result');
@@ -180,9 +183,11 @@ try {
     VALUES ('${randomUUID()}', '[NC ${RUN}] born marked', 'gal', 'liquid', 'Gal', true);`), 'NO_COST_ITEM_RPC_REQUIRED', 'insert marked');
   refused(asOwner(`UPDATE public.products SET no_cost_item = true WHERE id = '${P.zero}';`), 'NO_COST_ITEM_RPC_REQUIRED', 'mark without RPC');
   refused(pricing(P.water, '1.00', '1.00', `water1-${RUN}`), 'NO_COST_ITEM_COST_LOCKED', 'cost off $0');
+  refused(pricing(P.water, '0.00', '1.00', `water2-${RUN}`), 'NO_COST_ITEM_PRICE_LOCKED', 'tier price off $0');
+  refused(asOwner(`UPDATE public.products SET tier1_price_per_acre = 2 WHERE id = '${P.water}';`), 'NO_COST_ITEM_PRICE_LOCKED', 'per-acre price off $0');
   const adminView = ok(as(ADMIN, `SELECT public.get_admin_cost_fields('products', ARRAY['${P.water}']::uuid[]) -> '${P.water}' ->> 'no_cost_item';`), 'admin view');
   assert.match(adminView, /true/);
-  step('mark: admin-only, needs $0 cost, a reason and no history; replays; permanent; cost locked; hidden from the browser');
+  step('mark: admin-only, needs $0 cost and $0 prices, a reason and no history; replays; permanent; cost and prices locked; hidden from the browser');
 
   // quote
   ok(saveQuote(REP, 'q1', [line(P.water, 0, 100, 0), line(P.fert, 10, 10, 1)]), 'rep quotes water at $0');

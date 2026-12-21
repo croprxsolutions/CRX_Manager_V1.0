@@ -2331,7 +2331,8 @@ export default function ProductDetail() {
                         {product.current_cost == null ? 'N/A' : formatExactUSD(product.current_cost)}
                       </output>
                     </div>
-                    {!isNew && (
+                    {/* A no-cost item's cost is locked at $0 by the database (NO_COST_ITEM_COST_LOCKED). */}
+                    {!isNew && !persistedProduct?.no_cost_item && (
                       <Button variant="secondary" size="sm" icon={<DollarSign className="w-3 h-3" />} showChevron={false} onClick={() => setCostModal(true)} aria-label="Update cost" className="mt-5">
                         Update
                       </Button>
@@ -2340,8 +2341,8 @@ export default function ProductDetail() {
                 </div>
                 <div className="space-y-3">
                   <h4 className="text-sm font-medium text-secondary">Tier 1</h4>
-                  <Input id="tier1-price" aria-label="Tier 1 price" label="Price" type="number" value={pricingMoneyInput(product, pricingMoneyDrafts, 'tier1_price')} onChange={(e) => updatePricingMoney('tier1_price', e.target.value)} disabled={isNew || pricingMode !== 'price_driven'} />
-                  <Input id="tier1-net-margin" aria-label="Tier 1 net margin percent" label="Net margin %" type="number" value={pricingMarginDrafts.tier1_margin ?? (product.tier1_margin != null ? (product.tier1_margin * 100).toFixed(1) : '')} onChange={(e) => updatePricingMargin('tier1_margin', e.target.value)} placeholder="e.g., 20 for 20%" disabled={isNew || pricingMode !== 'margin_driven'} />
+                  <Input id="tier1-price" aria-label="Tier 1 price" label="Price" type="number" value={pricingMoneyInput(product, pricingMoneyDrafts, 'tier1_price')} onChange={(e) => updatePricingMoney('tier1_price', e.target.value)} disabled={isNew || pricingMode !== 'price_driven' || Boolean(persistedProduct?.no_cost_item)} />
+                  <Input id="tier1-net-margin" aria-label="Tier 1 net margin percent" label="Net margin %" type="number" value={pricingMarginDrafts.tier1_margin ?? (product.tier1_margin != null ? (product.tier1_margin * 100).toFixed(1) : '')} onChange={(e) => updatePricingMargin('tier1_margin', e.target.value)} placeholder="e.g., 20 for 20%" disabled={isNew || pricingMode !== 'margin_driven' || Boolean(persistedProduct?.no_cost_item)} />
                   {product.tier1_gross_margin != null && (
                     <div className="px-3 py-2 bg-gray-50 rounded-lg border border-gray-100">
                       <span className="text-xs text-gray-500">Markup %: </span>
@@ -2360,8 +2361,8 @@ export default function ProductDetail() {
                 </div>
                 <div className="space-y-3">
                   <h4 className="text-sm font-medium text-secondary">Tier 2</h4>
-                  <Input id="tier2-price" aria-label="Tier 2 price" label="Price" type="number" value={pricingMoneyInput(product, pricingMoneyDrafts, 'tier2_price')} onChange={(e) => updatePricingMoney('tier2_price', e.target.value)} disabled={isNew || pricingMode !== 'price_driven'} />
-                  <Input id="tier2-net-margin" aria-label="Tier 2 net margin percent" label="Net margin %" type="number" value={pricingMarginDrafts.tier2_margin ?? (product.tier2_margin != null ? (product.tier2_margin * 100).toFixed(1) : '')} onChange={(e) => updatePricingMargin('tier2_margin', e.target.value)} placeholder="e.g., 25 for 25%" disabled={isNew || pricingMode !== 'margin_driven'} />
+                  <Input id="tier2-price" aria-label="Tier 2 price" label="Price" type="number" value={pricingMoneyInput(product, pricingMoneyDrafts, 'tier2_price')} onChange={(e) => updatePricingMoney('tier2_price', e.target.value)} disabled={isNew || pricingMode !== 'price_driven' || Boolean(persistedProduct?.no_cost_item)} />
+                  <Input id="tier2-net-margin" aria-label="Tier 2 net margin percent" label="Net margin %" type="number" value={pricingMarginDrafts.tier2_margin ?? (product.tier2_margin != null ? (product.tier2_margin * 100).toFixed(1) : '')} onChange={(e) => updatePricingMargin('tier2_margin', e.target.value)} placeholder="e.g., 25 for 25%" disabled={isNew || pricingMode !== 'margin_driven' || Boolean(persistedProduct?.no_cost_item)} />
                   {product.tier2_gross_margin != null && (
                     <div className="px-3 py-2 bg-gray-50 rounded-lg border border-gray-100">
                       <span className="text-xs text-gray-500">Markup %: </span>
@@ -2383,8 +2384,8 @@ export default function ProductDetail() {
                 <div />
                 <div className="space-y-3">
                   <h4 className="text-sm font-medium text-secondary">Tier 3</h4>
-                  <Input id="tier3-price" aria-label="Tier 3 price" label="Price" type="number" value={pricingMoneyInput(product, pricingMoneyDrafts, 'tier3_price')} onChange={(e) => updatePricingMoney('tier3_price', e.target.value)} disabled={isNew || pricingMode !== 'price_driven'} />
-                  <Input id="tier3-net-margin" aria-label="Tier 3 net margin percent" label="Net margin %" type="number" value={pricingMarginDrafts.tier3_margin ?? (product.tier3_margin != null ? (product.tier3_margin * 100).toFixed(1) : '')} onChange={(e) => updatePricingMargin('tier3_margin', e.target.value)} placeholder="e.g., 30 for 30%" disabled={isNew || pricingMode !== 'margin_driven'} />
+                  <Input id="tier3-price" aria-label="Tier 3 price" label="Price" type="number" value={pricingMoneyInput(product, pricingMoneyDrafts, 'tier3_price')} onChange={(e) => updatePricingMoney('tier3_price', e.target.value)} disabled={isNew || pricingMode !== 'price_driven' || Boolean(persistedProduct?.no_cost_item)} />
+                  <Input id="tier3-net-margin" aria-label="Tier 3 net margin percent" label="Net margin %" type="number" value={pricingMarginDrafts.tier3_margin ?? (product.tier3_margin != null ? (product.tier3_margin * 100).toFixed(1) : '')} onChange={(e) => updatePricingMargin('tier3_margin', e.target.value)} placeholder="e.g., 30 for 30%" disabled={isNew || pricingMode !== 'margin_driven' || Boolean(persistedProduct?.no_cost_item)} />
                   {product.tier3_gross_margin != null && (
                     <div className="px-3 py-2 bg-gray-50 rounded-lg border border-gray-100">
                       <span className="text-xs text-gray-500">Markup %: </span>

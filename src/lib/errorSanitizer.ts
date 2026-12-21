@@ -475,6 +475,14 @@ export function sanitizeError(error: unknown): string {
   if (/^CALLBACK_SOURCE_TASK_LOCKED(?::|$)/.test(message)) {
     return "Nothing was saved. A callback outcome is recorded on this task, so its customer can't change. Make a new task instead.";
   }
+  // 20270429170000: a no-cost item is sold at exactly $0; the server sends only the product id, never its cost.
+  if (/^NO_COST_ITEM_PRICE_MUST_BE_ZERO(?::|$)/.test(message)) {
+    return 'Nothing was saved. A product on this line is always given at $0. Set its price to $0.00, then save again.';
+  }
+  // 20270429170000: the server's sentence after the code names the product and the fix.
+  if (/^NO_COST_ITEM_(?:PERMANENT|COST_LOCKED|PRICE_LOCKED|COST_NOT_ZERO|PRICE_NOT_ZERO|HAS_HISTORY|REASON_REQUIRED|RPC_REQUIRED):/.test(message)) {
+    return `Nothing was saved. ${message.slice(message.indexOf(':') + 1).replace(/[\p{Cc}\p{Cf}]+/gu, ' ').trim()}`;
+  }
   if (/^PRODUCT_INACTIVE(?::|$)/.test(message)) {
     return message.slice('PRODUCT_INACTIVE'.length).replace(/^:\s*/, '').trim()
       || 'This product is turned off. Ask an admin to reactivate it.';

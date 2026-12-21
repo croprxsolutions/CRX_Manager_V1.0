@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import Button from '../ui/Button';
-import Modal from '../ui/Modal';
+import ReasonModal from '../ui/ReasonModal';
 import { useToast } from '../ui/Toast';
 import { useIdempotencyKey } from '../../hooks/useIdempotencyKey';
 import { assertRpcResult, sanitizeError, supabase } from '../../lib/db';
@@ -9,8 +9,9 @@ import type { Product } from '../../types';
 /**
  * Admin only (Mason, 2026-12-21). A product whose cost is exactly $0 (for example water) can be marked a
  * "no-cost item" so it can be quoted, ordered and invoiced at a $0 cost. The mark is permanent: its cost stays
- * $0, and while charging for these items is not yet on, its lines are sold at $0. The database enforces all of
- * this (mark_product_no_cost_item); this panel only explains it and asks for the reason.
+ * $0, and while charging for these items is not yet on, it is sold at $0. The database enforces all of this
+ * (mark_product_no_cost_item, the products guard and CHECKs); this panel only explains it and asks for the reason.
+ * The database also refuses a product that already has history; its message says so in plain words.
  */
 export default function NoCostItemPanel({ product, profileId, busy, onMarked }: {
   product: Product;
@@ -20,31 +21,33 @@ export default function NoCostItemPanel({ product, profileId, busy, onMarked }: 
 }) {
   const { toast } = useToast();
   const [open, setOpen] = useState(false);
-  const [reason, setReason] = useState('');
   const [saving, setSaving] = useState(false);
-  const { getKey, resetKey } = useIdempotencyKey('mark_product_no_cost_item', profileId,
-    JSON.stringify([product.id, reason.trim()]));
+  const { getKeyFor, resetKeyFor } = useIdempotencyKey('mark_product_no_cost_item', profileId);
 
   if (product.no_cost_item) {
     return (
       <div className="mb-4 rounded-lg border border-gray-200 bg-gray-50 px-3 py-2 text-sm text-secondary" role="status">
-        <span className="font-medium text-nav-dark">No-cost item.</span> Its cost stays $0 and it is sold at $0.
+        <span className="font-medium text-nav-dark">No-cost item.</span> Its cost and prices stay $0.
         {product.no_cost_item_reason ? <> Reason: {product.no_cost_item_reason}</> : null}
       </div>
     );
   }
   // Only a product whose saved cost is exactly $0 can be marked; anything else shows nothing.
   if (product.current_cost !== 0) return null;
+  const pricesAreZero = product.tier1_price === 0 && product.tier2_price === 0 && product.tier3_price === 0
+    && !product.tier1_price_per_acre && !product.tier2_price_per_acre && !product.tier3_price_per_acre;
+  const label = [product.product_name, product.unit_size].filter(Boolean).join(' ');
 
-  const mark = async () => {
+  const mark = async (reason: string) => {
+    const scope = JSON.stringify([product.id, reason]);
     setSaving(true);
     try {
       const { data, error } = await supabase.rpc('mark_product_no_cost_item', {
-        p_product_id: product.id, p_reason: reason.trim(), p_idempotency_key: getKey(),
+        p_product_id: product.id, p_reason: reason, p_idempotency_key: getKeyFor(scope),
       });
       if (error) throw error;
       assertRpcResult<{ no_cost_item: boolean }>(data, 'mark_product_no_cost_item');
-      resetKey();
+      resetKeyFor(scope);
       toast('success', `${product.product_name} is now a no-cost item`);
       setOpen(false);
       onMarked();
@@ -57,40 +60,24 @@ export default function NoCostItemPanel({ product, profileId, busy, onMarked }: 
 
   return (
     <div className="mb-4 flex flex-wrap items-center gap-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-900">
-      <span>This product&apos;s cost is $0, so quotes, orders and invoices refuse it until it is marked a no-cost item.</span>
-      <Button size="sm" variant="secondary" disabled={busy} onClick={() => setOpen(true)}>Mark as no-cost item</Button>
-      <Modal
+      <span>
+        This product&apos;s cost is $0, so quotes, orders and invoices refuse it until it is marked a no-cost item.
+        {pricesAreZero ? null : ' To mark it, first set all three tier prices to $0.00 and clear any per-acre prices.'}
+      </span>
+      {pricesAreZero ? (
+        <Button variant="secondary" disabled={busy} onClick={() => setOpen(true)}>Mark as no-cost item</Button>
+      ) : null}
+      <ReasonModal
         open={open}
         onClose={() => { if (!saving) setOpen(false); }}
-        closeDisabled={saving}
-        title="Mark as no-cost item"
-        subtitle={product.product_name}
-        footer={(
-          <div className="flex justify-end gap-2">
-            <Button variant="secondary" disabled={saving} onClick={() => setOpen(false)}>Cancel</Button>
-            <Button disabled={saving || reason.trim() === ''} onClick={() => void mark()}>
-              {saving ? 'Marking…' : 'Mark permanently'}
-            </Button>
-          </div>
-        )}
-      >
-        <div className="space-y-3 text-sm text-secondary">
-          <p>This cannot be undone. Once marked:</p>
-          <ul className="list-disc space-y-1 pl-5">
-            <li>its cost stays $0 for good. If it ever has a real cost, add it as a new product;</li>
-            <li>it is sold at $0 on quotes, orders and invoices, and earns no commission.</li>
-          </ul>
-          <label htmlFor="no-cost-item-reason" className="block font-medium text-nav-dark">Why does it have no cost?</label>
-          <textarea
-            id="no-cost-item-reason"
-            value={reason}
-            maxLength={500}
-            rows={2}
-            onChange={(event) => setReason(event.target.value)}
-            className="w-full rounded-lg border border-gray-200 px-3 py-2 text-sm focus:border-crx-green focus:outline-none focus:ring-2 focus:ring-crx-green/20"
-          />
-        </div>
-      </Modal>
+        onConfirm={(reason) => void mark(reason)}
+        title={`Mark ${label} as a no-cost item?`}
+        message="This cannot be undone. Its cost stays $0 for good (if it ever has a real cost, add it as a new product), and it is sold at $0 on quotes, orders and invoices, so it earns no commission."
+        confirmLabel="Mark permanently"
+        variant="warning"
+        loading={saving}
+        placeholder="Why does it have no cost?"
+      />
     </div>
   );
 }

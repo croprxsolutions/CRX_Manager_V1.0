@@ -46,12 +46,19 @@ ALTER TABLE public.products
   ADD COLUMN no_cost_item_marked_at timestamptz,
   ADD CONSTRAINT products_no_cost_item_cost_zero
     CHECK (NOT no_cost_item OR current_cost IS NOT DISTINCT FROM 0),
+  -- Sold at $0 until commission skips these lines (M5): the stated tier prices are exactly $0 and any per-acre
+  -- price is $0 or blank, so a line priced from the product can never carry a charge.
+  ADD CONSTRAINT products_no_cost_item_price_zero
+    CHECK (NOT no_cost_item OR (tier1_price IS NOT DISTINCT FROM 0 AND tier2_price IS NOT DISTINCT FROM 0
+                                AND tier3_price IS NOT DISTINCT FROM 0
+                                AND COALESCE(tier1_price_per_acre, 0) = 0 AND COALESCE(tier2_price_per_acre, 0) = 0
+                                AND COALESCE(tier3_price_per_acre, 0) = 0)),
   ADD CONSTRAINT products_no_cost_item_record
     CHECK (NOT no_cost_item OR (no_cost_item_reason IS NOT NULL AND btrim(no_cost_item_reason) <> ''
                                 AND no_cost_item_marked_by IS NOT NULL AND no_cost_item_marked_at IS NOT NULL));
 
 -- 2. Guard: a product starts unmarked; only mark_product_no_cost_item marks it; the mark and its record never
---    change afterwards; a marked product's cost never moves off $0 (a readable error before the CHECK).
+--    change afterwards; a marked product's cost and prices never move off $0 (readable errors before the CHECKs).
 CREATE FUNCTION public._guard_product_no_cost_item()
 RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $function$
 BEGIN
@@ -72,6 +79,12 @@ BEGIN
     END IF;
     IF NEW.current_cost IS DISTINCT FROM 0 THEN
       RAISE EXCEPTION 'NO_COST_ITEM_COST_LOCKED: % is a no-cost item, so its cost stays $0. To sell it with a real cost, add it as a new product.', OLD.product_name
+        USING ERRCODE = 'P0001';
+    END IF;
+    IF NEW.tier1_price IS DISTINCT FROM 0 OR NEW.tier2_price IS DISTINCT FROM 0 OR NEW.tier3_price IS DISTINCT FROM 0
+       OR COALESCE(NEW.tier1_price_per_acre, 0) <> 0 OR COALESCE(NEW.tier2_price_per_acre, 0) <> 0
+       OR COALESCE(NEW.tier3_price_per_acre, 0) <> 0 THEN
+      RAISE EXCEPTION 'NO_COST_ITEM_PRICE_LOCKED: % is a no-cost item, so it is sold at $0. To charge for it, add it as a new product.', OLD.product_name
         USING ERRCODE = 'P0001';
     END IF;
   ELSIF NEW.no_cost_item OR NEW.no_cost_item_reason IS NOT NULL OR NEW.no_cost_item_marked_by IS NOT NULL
@@ -97,7 +110,9 @@ $function$;
 ALTER FUNCTION public._is_no_cost_item(uuid) OWNER TO postgres;
 REVOKE ALL ON FUNCTION public._is_no_cost_item(uuid) FROM PUBLIC, anon, authenticated, service_role, metabase_ro;
 
--- 4. Mark a product as a no-cost item (admin only, permanent, reason required, idempotent).
+-- 4. Mark a product as a no-cost item (admin only, permanent, reason required, idempotent). The record (who, when,
+--    why) lives on the product row, where the guard makes it permanent; it is not copied to the activity feed,
+--    because sales reps read the feed and the mark tells a product's exact cost.
 CREATE FUNCTION public.mark_product_no_cost_item(p_product_id uuid, p_reason text,
   p_idempotency_key text DEFAULT NULL)
 RETURNS jsonb LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = public, pg_temp
@@ -135,6 +150,13 @@ BEGIN
       RAISE EXCEPTION 'NO_COST_ITEM_COST_NOT_ZERO: set % to a $0.00 cost first', v_product.product_name
         USING ERRCODE = 'P0001';
     END IF;
+    IF v_product.tier1_price IS DISTINCT FROM 0 OR v_product.tier2_price IS DISTINCT FROM 0
+       OR v_product.tier3_price IS DISTINCT FROM 0
+       OR COALESCE(v_product.tier1_price_per_acre, 0) <> 0 OR COALESCE(v_product.tier2_price_per_acre, 0) <> 0
+       OR COALESCE(v_product.tier3_price_per_acre, 0) <> 0 THEN
+      RAISE EXCEPTION 'NO_COST_ITEM_PRICE_NOT_ZERO: set all three of %''s tier prices to $0.00 first', v_product.product_name
+        USING ERRCODE = 'P0001';
+    END IF;
     -- Any sale, purchase, job, blend or pricing record means the product already has history whose cost
     -- would change meaning; such a product is replaced by a new one instead (contract, eligibility).
     SELECT CASE
@@ -158,6 +180,7 @@ BEGIN
       WHEN EXISTS (SELECT 1 FROM public.rebate_claims x WHERE x.product_id = p_product_id) THEN 'rebate claims'
       WHEN EXISTS (SELECT 1 FROM public.below_cost_approvals x WHERE x.product_id = p_product_id) THEN 'below-cost approvals'
       WHEN EXISTS (SELECT 1 FROM public.invoice_line_share_snapshots x WHERE x.product_id = p_product_id) THEN 'invoice shares'
+      WHEN EXISTS (SELECT 1 FROM public.inventory_holds x WHERE x.product_id = p_product_id) THEN 'reservations'
     END INTO v_history;
     IF v_history IS NOT NULL THEN
       RAISE EXCEPTION 'NO_COST_ITEM_HAS_HISTORY: % already has % recorded, so it cannot become a no-cost item. Add a new product for the no-cost version.',
@@ -288,9 +311,10 @@ BEGIN
   -- 'field_app_grower_share' around its $0 "included in grower share" line only. That line is not a
   -- below-cost sale; it is judged at the refusal below. For every other check this context counts as none.
   -- No-cost items (Mason 2026-12-21, M1-M5): a marked product's line is sold at exactly $0 (until commission
-  -- excludes these lines, so it can never earn commission) and always records a $0 cost, on every write path,
-  -- including the exempt and early-return paths below. Nested per table so NEW's columns are read only on the
-  -- table that has them.
+  -- excludes these lines, so it can never earn commission) and always records a $0 cost, on every write this
+  -- trigger sees (its column list), including the exempt and early-return paths below. The cost read under
+  -- FOR SHARE further down re-checks the price, so a line racing the mark cannot slip through. Nested per table
+  -- so NEW's columns are read only on the table that has them.
   IF (to_jsonb(NEW) ->> 'product_id') IS NOT NULL
      AND public._is_no_cost_item((to_jsonb(NEW) ->> 'product_id')::uuid) THEN
     IF TG_TABLE_NAME = 'quote_items' THEN
@@ -302,6 +326,8 @@ BEGIN
         RAISE EXCEPTION 'COST_BASIS_REQUIRED:%', NEW.product_id;
       END IF;
       NEW.current_cost := 0;
+      NEW.profit := 0;
+      NEW.net_margin := 0;
     ELSIF TG_TABLE_NAME = 'order_items' THEN
       IF COALESCE(NEW.price_per_unit, 0) <> 0 OR COALESCE(NEW.total_price, 0) <> 0 THEN
         RAISE EXCEPTION 'NO_COST_ITEM_PRICE_MUST_BE_ZERO:%', NEW.product_id USING ERRCODE = 'P0001';
@@ -529,6 +555,10 @@ BEGIN
     FOR SHARE;
 
     IF NOT FOUND THEN RAISE EXCEPTION 'PRODUCT_NOT_FOUND'; END IF;
+    -- Re-checked under the lock: a line that raced the mark past the unlocked read above is still held to $0.
+    IF v_no_cost AND v_price_cents <> 0 THEN
+      RAISE EXCEPTION 'NO_COST_ITEM_PRICE_MUST_BE_ZERO:%', v_product_id USING ERRCODE = 'P0001';
+    END IF;
     IF v_kept_cents IS NOT NULL THEN
       -- A1: a kept order line keeps its booked cost; today's catalog cost is neither needed nor used. d8/15: so does an
       -- order-linked draft invoice line saved by save_invoice.
@@ -3083,16 +3113,28 @@ END;
 $function$
 ;
 
--- 13. Postflight: the internal helpers stay private and the browser cannot read or write the mark directly.
+-- 13. Postflight: the internal helpers stay private, and the browser roles cannot read, write or reference any
+--     of the four mark columns directly.
 DO $postflight$
+DECLARE
+  v_role text;
+  v_column text;
+  v_privilege text;
 BEGIN
   IF has_function_privilege('authenticated', 'public._is_no_cost_item(uuid)', 'EXECUTE')
+     OR has_function_privilege('anon', 'public._is_no_cost_item(uuid)', 'EXECUTE')
      OR has_function_privilege('anon', 'public.mark_product_no_cost_item(uuid,text,text)', 'EXECUTE')
-     OR NOT has_function_privilege('authenticated', 'public.mark_product_no_cost_item(uuid,text,text)', 'EXECUTE')
-     OR has_column_privilege('authenticated', 'public.products', 'no_cost_item', 'SELECT')
-     OR has_column_privilege('authenticated', 'public.products', 'no_cost_item', 'UPDATE')
-     OR has_column_privilege('anon', 'public.products', 'no_cost_item', 'SELECT') THEN
-    RAISE EXCEPTION 'NO_COST_ITEM_POSTFLIGHT: unexpected privileges on the no-cost item mark';
+     OR NOT has_function_privilege('authenticated', 'public.mark_product_no_cost_item(uuid,text,text)', 'EXECUTE') THEN
+    RAISE EXCEPTION 'NO_COST_ITEM_POSTFLIGHT: unexpected function privileges';
   END IF;
+  FOREACH v_role IN ARRAY ARRAY['anon', 'authenticated'] LOOP
+    FOREACH v_column IN ARRAY ARRAY['no_cost_item', 'no_cost_item_reason', 'no_cost_item_marked_by', 'no_cost_item_marked_at'] LOOP
+      FOREACH v_privilege IN ARRAY ARRAY['SELECT', 'INSERT', 'UPDATE', 'REFERENCES'] LOOP
+        IF has_column_privilege(v_role, 'public.products', v_column, v_privilege) THEN
+          RAISE EXCEPTION 'NO_COST_ITEM_POSTFLIGHT: % has % on products.%', v_role, v_privilege, v_column;
+        END IF;
+      END LOOP;
+    END LOOP;
+  END LOOP;
 END
 $postflight$;

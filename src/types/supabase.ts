@@ -12035,6 +12035,13 @@ export type Database = {
             referencedColumns: ["name"]
           },
           {
+            foreignKeyName: "products_no_cost_item_marked_by_fkey"
+            columns: ["no_cost_item_marked_by"]
+            isOneToOne: false
+            referencedRelation: "profiles"
+            referencedColumns: ["id"]
+          },
+          {
             foreignKeyName: "products_product_family_id_fkey"
             columns: ["product_family_id"]
             isOneToOne: false
@@ -21726,6 +21733,7 @@ export type Database = {
         }
         Returns: Json
       }
+      mark_overdue_invoices: { Args: never; Returns: Json }
       mark_product_no_cost_item: {
         Args: {
           p_idempotency_key?: string
@@ -21734,7 +21742,6 @@ export type Database = {
         }
         Returns: Json
       }
-      mark_overdue_invoices: { Args: never; Returns: Json }
       match_quick_receive_items: {
         Args: { p_items: Json; p_vendor?: string }
         Returns: Json

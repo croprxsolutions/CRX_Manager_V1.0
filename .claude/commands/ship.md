@@ -98,11 +98,10 @@ If you cannot run it, say so; do not call it done.
 
 | If this changed | Dispatch |
 |---|---|
-| `supabase/migrations/*.sql` | `rls-security-reviewer` + `migration-drift-reviewer` |
-| `src/types/index.ts` or a migration | `typescript-types-drift-reviewer` |
-| `src/` importing `jspdf` or `jspdf-autotable` | `pdf-output-reviewer` |
-| any `src/`, `supabase/functions/` or migration | `compliance-reviewer` |
+| `supabase/migrations/*.sql` | `rls-security-reviewer` + `migration-drift-reviewer` (always) |
 | workflow / lifecycle / page↔RPC logic | `/review-workflow` |
+
+Optional, use when relevant (Mason, 2026-12-20); the builder decides: `typescript-types-drift-reviewer` when `src/types/index.ts` changes or a migration adds or changes columns the app reads; `pdf-output-reviewer` when a PDF's layout, branding or assets change, or the money or internal figures a customer PDF shows; `compliance-reviewer` when the change touches money, permissions, lifecycle code or an Edge Function's access rules (allowed origins, sign-in checks) that no other review in this ship covers.
 
 Wait for every dispatched reviewer to report before Step 4; a reviewer still running counts as not reviewed.
 

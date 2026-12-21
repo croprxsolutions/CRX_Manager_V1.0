@@ -1,9 +1,10 @@
 import { expect, test, type Page } from '@playwright/test';
 
-async function enterCheck(page: Page, number = '') {
+async function enterCheck(page: Page, number = '', note = '') {
   await page.getByRole('combobox', { name: 'Customer' }).fill('Test Payment Farm');
   await page.getByRole('option', { name: /Test Payment Farm/ }).click();
   await page.getByLabel('Check Amount', { exact: true }).fill('25');
+  if (note) await page.getByLabel('Notes').fill(note);
   if (number) await page.getByLabel('Check #', { exact: true }).fill(number);
   await page.getByRole('button', { name: /Apply Payment/ }).click();
   await page.getByRole('button', { name: /^Continue/ }).click();
@@ -35,11 +36,17 @@ test('reopens a payment after the server saves but confirmation is lost', async 
   await expect(stale.getByRole('combobox', { name: 'Customer' })).toBeVisible();
   let otherSends = 0;
   await stale.route('**/rpc/allocate_payment*', route => { otherSends++; return route.abort(); });
-  await enterCheck(page);
+  const note = 'Walkthrough ' + Date.now();
+  await enterCheck(page, '', note);
   await expect(page.getByRole('button', { name: /Apply Payment/ })).toBeEnabled();
-  await enterCheck(stale);
+  await enterCheck(stale, '', note);
   await expect(stale.getByText(/Another Payments tab/)).toBeVisible();
   expect(otherSends).toBe(0);
+  const observer = await page.context().newPage();
+  await observer.goto('/payments');
+  await observer.getByRole('button', { name: /I checked the outcome/ }).click();
+  await expect(observer.getByText(/Another Payments tab/)).toBeVisible();
+  await observer.close();
   await page.setViewportSize({ width: 390, height: 844 });
   await page.reload();
   await expect(page.getByRole('heading', { name: 'Check the previous payment' })).toBeVisible();
@@ -54,7 +61,9 @@ test('reopens a payment after the server saves but confirmation is lost', async 
   await expect(records.getByText(/Test Payment Farm/).first()).toBeVisible();
   await expect(records.getByText('$25.00', { exact: true }).first()).toBeVisible();
   const rows = await (await list).json();
-  expect(rows.filter((row: { id: string }) => row.id === receipts[0])).toHaveLength(1);
+  const matches = rows.filter((row: { notes: string }) => row.notes === note);
+  expect(matches).toHaveLength(1);
+  expect(matches[0].id).toBe(receipts[0]);
   await records.close();
   await page.getByRole('button', { name: /I checked the outcome/ }).click();
   await expect(page.getByRole('combobox', { name: 'Customer' })).toHaveValue('');

@@ -198,7 +198,9 @@ function paymentArgs(
 }
 
 function requireConfirmedReceipt(result: PaymentAllocationResult) {
-  if (result?.success !== true || !result.allocation_set_id) {
+  const count = (n: number) => Number.isSafeInteger(n) && n >= 0;
+  if (result?.success !== true || typeof result.allocation_set_id !== 'string' || !result.allocation_set_id.trim()
+    || !count(result.total_allocated_cents) || !count(result.prepay_created_cents) || !count(result.invoices_paid)) {
     throw new Error('Payment was not confirmed. Check Payment History or ask the office before entering it again.');
   }
 }
@@ -706,6 +708,7 @@ function PaymentAllocation({ onChecked }: { onChecked: () => void }) {
       // Rolled back: the day Record Anyway sent no longer binds the next try.
       overrideDayByKeyRef.current.delete(allocatePaymentIdem.getKey());
     }
+    if (!mountedRef.current) return;
     const dateRefusal = paymentDateRefusal(err, payment.paymentDate);
     if (duplicate) {
       // Nothing was saved. Ask only while this is still the attempt on screen and the page is open.
@@ -766,6 +769,8 @@ function PaymentAllocation({ onChecked }: { onChecked: () => void }) {
       if (error) throw error;
       const result = assertRpcResult<PaymentAllocationResult>(data, 'allocate_payment');
       requireConfirmedReceipt(result);
+      // A late reply cannot stand in for a receipt the clerk actually saw.
+      if (!mountedRef.current) return;
       allocatePaymentIdem.resetKey();
       overrideDayByKeyRef.current.delete(idemKey);
       saveUnresolvedRef.current = false;

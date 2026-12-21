@@ -7,7 +7,8 @@ interface PaymentHint {
   override: boolean;
 }
 
-export type PendingPayment = PaymentHint & { id: string; started: number };
+export type PendingPayment = PaymentHint & { id: string; started: number; earlierDays?: string[] };
+interface HeldPayment { item: PendingPayment; startTick: number; release: () => void }
 const unavailable = 'Cannot protect this payment on this browser. Check site storage, update your browser and reload. If this continues, contact the office.';
 const busy = 'Another Payments tab is handling this check. Return to it or close it after checking the result, then reload.';
 const changed = 'The pending payment changed. Reload Payments and check with the office before continuing.';
@@ -18,6 +19,7 @@ function read(key: string): PendingPayment | null {
   const item = JSON.parse(raw);
   if (!item || typeof item.id !== 'string' || typeof item.customerId !== 'string'
     || !Number.isSafeInteger(item.cents) || item.cents <= 0 || typeof item.paymentDate !== 'string'
+    || (item.earlierDays !== undefined && (!Array.isArray(item.earlierDays) || !item.earlierDays.every((day: unknown) => typeof day === 'string')))
     || !Number.isSafeInteger(item.started) || typeof item.override !== 'boolean') throw new Error(unavailable);
   return item;
 }
@@ -34,11 +36,17 @@ function claim(key: string): Promise<(() => void) | null> {
 
 export function usePaymentRecovery(actor: string) {
   const key = `crx:pending-payment:${actor}`;
+  // One opaque value survives resolution so an older form cannot submit a stale copy.
+  const resolvedKey = key + ':resolved';
+  const [initial] = useState(() => {
+    try { return localStorage.getItem(resolvedKey); } catch { return undefined; }
+  });
+  const lastResolved = useRef(initial);
   const [pending, setPending] = useState(() => {
     try { return read(key); } catch { return null; }
   });
   const [message, setMessage] = useState('');
-  const owner = useRef<{ item: PendingPayment; release: () => void } | null>(null);
+  const owner = useRef<HeldPayment | null>(null);
   const sending = useRef(false);
   const [reloadRequired, setReloadRequired] = useState(false);
   const mounted = useRef(true);
@@ -50,17 +58,21 @@ export function usePaymentRecovery(actor: string) {
     };
   }, []);
 
-  function prepareRetry(held: { item: PendingPayment }, hint: PaymentHint) {
+  function prepareRetry(held: HeldPayment, hint: PaymentHint) {
     const { item } = held;
     // Leave an hour of margin before the database may expire a 24-hour receipt.
     const age = Date.now() - item.started;
+    const elapsed = performance.now() - held.startTick;
     if (read(key)?.id !== item.id || hint.customerId !== item.customerId || hint.cents !== item.cents
-      || age < 0 || age >= 23 * 60 * 60 * 1000) {
+      || age < 0 || elapsed < 0 || Math.max(age, elapsed) >= 23 * 60 * 60 * 1000) {
       setMessage('Finish checking the earlier payment first. Reload Payments and check with the office.');
       return false;
     }
-    if (hint.override) {
-      const updated = { ...item, override: true, paymentDate: hint.paymentDate };
+    if (hint.override || hint.paymentDate !== item.paymentDate) {
+      const updated = { ...item, override: item.override || hint.override, paymentDate: hint.paymentDate };
+      if (hint.paymentDate !== item.paymentDate) {
+        updated.earlierDays = [...new Set([...(item.earlierDays ?? []), item.paymentDate])];
+      }
       localStorage.setItem(key, JSON.stringify(updated));
       held.item = updated;
     }
@@ -90,10 +102,15 @@ export function usePaymentRecovery(actor: string) {
           setPending(existing);
           return false;
         }
+        if (lastResolved.current !== localStorage.getItem(resolvedKey)) {
+          setReloadRequired(true);
+          setMessage(changed);
+          return false;
+        }
         const item = { ...hint, id: crypto.randomUUID(), started: Date.now() };
         localStorage.setItem(key, JSON.stringify(item));
         if (read(key)?.id !== item.id) throw new Error(unavailable);
-        owner.current = { item, release };
+        owner.current = { item, release, startTick: performance.now() };
       }
       started = true;
       setMessage('');
@@ -109,12 +126,18 @@ export function usePaymentRecovery(actor: string) {
     }
   }
 
+  function retire(item: PendingPayment) {
+    localStorage.setItem(resolvedKey, item.id);
+    lastResolved.current = item.id;
+    localStorage.removeItem(key);
+  }
+
   function finish(uncertain: boolean) {
     sending.current = false;
     const held = owner.current;
     if (!held || (uncertain && mounted.current)) return;
     try {
-      if (!uncertain && read(key)?.id === held.item.id) localStorage.removeItem(key);
+      if (!uncertain && read(key)?.id === held.item.id) retire(held.item);
     } catch {
       setMessage(unavailable);
     } finally {
@@ -130,8 +153,8 @@ export function usePaymentRecovery(actor: string) {
       release = await claim(key);
       if (!mounted.current) return false;
       if (!release) { setMessage(busy); return false; }
-      if (read(key)?.id !== pending.id) { setMessage(changed); return false; }
-      localStorage.removeItem(key);
+      if (JSON.stringify(read(key)) !== JSON.stringify(pending)) { setMessage(changed); return false; }
+      retire(pending);
       return true;
     } catch {
       setMessage(unavailable);

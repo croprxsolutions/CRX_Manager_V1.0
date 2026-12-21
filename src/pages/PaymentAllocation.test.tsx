@@ -1129,7 +1129,7 @@ describe('Record Payments: payment date and check number', () => {
   });
 
   it('stops an expired retry and keeps an unusable receipt for manual checking', async () => {
-    mockRpc.mockResolvedValueOnce({ data: {}, error: null });
+    mockRpc.mockResolvedValueOnce({ data: { success: true, allocation_set_id: 'partial' }, error: null });
     const view = await fillPayment('');
     apply();
     await waitFor(() => expect(mockToast).toHaveBeenCalledWith('error', expect.any(String)));
@@ -1168,7 +1168,46 @@ describe('Record Payments: payment date and check number', () => {
     fireEvent.click(screen.getByRole('button', { name: /I checked the outcome/ }));
     expect(await screen.findByText(/Another Payments tab/)).toBeVisible();
     await act(async () => finish(saved));
-    expect(localStorage.getItem('crx:pending-payment:user-1')).toBeNull();
+    expect(localStorage.getItem('crx:pending-payment:user-1')).not.toBeNull();
+    expect(mockToast).not.toHaveBeenCalledWith('success', expect.anything());
+    fireEvent.click(screen.getByRole('button', { name: /I checked the outcome/ }));
+    expect(await screen.findByRole('combobox', { name: 'Customer' })).toHaveValue('');
+  });
+
+  it('rejects an older draft even if another tab has already cleared the warning', async () => {
+    await fillPayment('');
+    localStorage.setItem('crx:pending-payment:user-1:resolved', 'other-checked');
+    apply();
+    expect(await screen.findByText(/pending payment changed/)).toBeVisible();
+    expect(screen.getByRole('button', { name: /Apply Payment/ })).toBeDisabled();
+    expect(rpcCalls()).toHaveLength(0);
+  });
+
+  it('uses elapsed time too when the wall clock no longer shows an expired receipt', async () => {
+    mockRpc.mockRejectedValueOnce(new Error('Failed to fetch'));
+    await fillPayment('');
+    apply();
+    await waitFor(() => expect(mockToast).toHaveBeenCalledWith('error', 'Failed to fetch'));
+    const tick = vi.spyOn(performance, 'now').mockReturnValue(performance.now() + 86400000);
+    try {
+      apply();
+      expect(await screen.findByText(/Finish checking the earlier payment/)).toBeVisible();
+      expect(rpcCalls()).toHaveLength(1);
+    } finally { tick.mockRestore(); }
+  });
+
+  it('shows both dates when an edited retry may also have saved', async () => {
+    mockRpc.mockRejectedValue(new Error('Failed to fetch'));
+    const view = await fillPayment('');
+    apply();
+    await waitFor(() => expect(mockToast).toHaveBeenCalledWith('error', 'Failed to fetch'));
+    stepDate('day', 'ArrowDown');
+    apply();
+    await waitFor(() => expect(rpcCalls()).toHaveLength(2));
+    view.unmount();
+    renderPayments();
+    expect(screen.getByText(/Payment date 2026-11-23/)).toBeVisible();
+    expect(screen.getByText(/Also check the earlier/)).toHaveTextContent('2026-11-24');
   });
 
   it('cannot send a different amount under an unresolved warning', async () => {

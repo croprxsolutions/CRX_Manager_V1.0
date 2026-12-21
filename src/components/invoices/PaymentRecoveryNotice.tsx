@@ -37,6 +37,7 @@ export default function PaymentRecoveryNotice({ payment, canSeeHistory, message,
       <p>Confirmation was lost. The payment may already be saved. Do not enter it again until you know what happened.</p>
       <p className="font-semibold">{farm ?? 'Looking up farm…'}{farm === '' && 'Farm unavailable — contact the office'} · {formatExactCents(BigInt(payment.cents))}</p>
       <p>Payment date {payment.paymentDate}. Sent {new Date(payment.started).toLocaleString()}. Near midnight, check the adjacent day too.</p>
+      {!!payment.earlierDays?.length && <p>Also check the earlier payment dates: {payment.earlierDays.join(', ')}.</p>}
       {payment.override && <p>You chose Record Anyway. Check for an additional receipt beyond the earlier match.</p>}
       {canSeeHistory && farm ? (
         <p>Check <Link to="/payment-history" target="_blank" rel="noopener noreferrer" className="font-semibold underline">Payment History</Link> or ask the office to confirm the outcome.</p>

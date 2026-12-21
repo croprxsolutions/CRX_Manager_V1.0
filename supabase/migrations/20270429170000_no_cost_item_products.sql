@@ -130,6 +130,9 @@ REVOKE ALL ON FUNCTION public._is_no_cost_item(uuid) FROM PUBLIC, anon, authenti
 --     touches: sold at exactly $0 and recording a $0 cost. The mark is read under FOR KEY SHARE, which waits for
 --     a mark in progress (it holds the product FOR UPDATE) and then reads its result, so no line can race it.
 --     The refusal names only the price rule, never the mark or the cost. Fires last among the BEFORE triggers.
+--     Out of scope (Mason, 2026-12-21, docs/manual/decision-log.d/2026-12-21-no-cost-item-blend-tickets-later.md):
+--     blend-ticket order and invoice billing still read a $0 tier price as missing, so a blend ticket with a
+--     no-cost item is refused (BLEND_TICKET_PRICE_MISSING) and nothing is billed; a follow-up teaches them.
 --     Accepted (Mason, 2026-12-21, docs/manual/decision-log.d/2026-12-21-no-cost-item-rep-sees-zero-cost.md): a rep
 --     may infer a no-cost item's $0 cost, since its lines save at $0 without a below-cost refusal; that is inherent
 --     to selling it at $0 (M5). The mark, its record and every other cost stay admin-only.
@@ -264,6 +267,7 @@ BEGIN
       WHEN EXISTS (SELECT 1 FROM public.delivery_items x WHERE x.product_id = p_product_id) THEN 'deliveries'
       WHEN EXISTS (SELECT 1 FROM public.return_items x WHERE x.product_id = p_product_id) THEN 'returns'
       WHEN EXISTS (SELECT 1 FROM public.blend_ticket_products x WHERE x.product_id = p_product_id) THEN 'blend tickets'
+      WHEN EXISTS (SELECT 1 FROM public.blend_recipe_items x WHERE x.product_id = p_product_id) THEN 'blend recipes'
       WHEN EXISTS (SELECT 1 FROM public.job_chemicals x WHERE x.product_id = p_product_id) THEN 'jobs'
       WHEN EXISTS (SELECT 1 FROM public.job_product_draws x WHERE x.product_id = p_product_id) THEN 'job draws'
       WHEN EXISTS (SELECT 1 FROM public.field_app_billing_lines x WHERE x.product_id = p_product_id) THEN 'field application bills'

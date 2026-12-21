@@ -227,3 +227,10 @@ Reviewer agents (rls-security, migration-drift, compliance, types) found no BLOC
 - **H2, removed draft PO line:** the history check also reads `purchase_order_item_cost_changes` and
   `supplier_price_import_rows`. Proven with a kept purchase-cost record.
 - Mason approved rounds past 5 (decision log `2026-12-21-no-cost-item-review-round-6.md`).
+
+## Pre-staging apply review round 6 (2026-12-21)
+
+- **H1, blend recipes:** the history check also reads `blend_recipe_items` (recipes can carry their own price).
+- **H2, blend-ticket billing:** out of scope by Mason's decision (decision log
+  `2026-12-21-no-cost-item-blend-tickets-later.md`; known issue `2026-12-21-no-cost-item-blend-tickets.md`): a
+  blend ticket with a no-cost item is refused safely until a follow-up teaches both blend billing paths.

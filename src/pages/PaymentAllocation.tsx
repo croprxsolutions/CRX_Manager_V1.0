@@ -62,6 +62,23 @@ import { earlyPayLine, earlyPayMatch, earlyPayMissedText, earlyPayTotal, formatE
 
 /* ─── Helpers ──────────────────────────────────────────────────────────── */
 
+// allocate_payment records the amount in a numeric(12,2) audit description.
+const PAYMENT_MAX_CENTS = 999_999_999_999;
+const PAYMENT_LIMIT_MESSAGE = 'Enter $9,999,999,999.99 or less.';
+const exceedsLimit = (cents: number) => !Number.isSafeInteger(cents) || cents > PAYMENT_MAX_CENTS;
+type PaymentRow = PaymentAllocationEntry & { oversizedInput?: string };
+
+function unsupportedPayment(payment: PaymentEntry) {
+  if (exceedsLimit(payment.cents)) return true;
+  let total = 0;
+  for (const { amount_cents } of payment.allocations) {
+    if (exceedsLimit(amount_cents)) return true;
+    total += amount_cents;
+    if (total > PAYMENT_MAX_CENTS) return true;
+  }
+  return false;
+}
+
 const toDollarDisplay = (cents: number): string => (cents / 100).toFixed(2);
 
 const daysBetween = (from: string, to: Date): number => {
@@ -76,7 +93,7 @@ export function autoAllocate(
   checkCents: number,
   invoices: { id: string; balance_cents: number }[],
 ): Map<string, number> {
-  if (!Number.isFinite(checkCents) || checkCents <= 0) return new Map();
+  if (exceedsLimit(checkCents) || checkCents <= 0) return new Map();
   const result = new Map<string, number>();
   let remaining = checkCents;
   for (const inv of invoices) {
@@ -213,7 +230,7 @@ export default function PaymentAllocation() {
   const [paymentDateRefused, setPaymentDateRefused] = useState<string | null>(null);
 
   // Invoice list + allocations
-  const [invoices, setInvoices] = useState<PaymentAllocationEntry[]>([]);
+  const [invoices, setInvoices] = useState<PaymentRow[]>([]);
   const [loadingInvoices, setLoadingInvoices] = useState(false);
   // The last invoice load failed: an error shows instead of "no open invoices".
   const [invoicesFailed, setInvoicesFailed] = useState(false);
@@ -344,9 +361,9 @@ export default function PaymentAllocation() {
     const unchanged = prev.length === mapped.length
       && mapped.every((inv, i) => prev[i].invoice_id === inv.invoice_id && prev[i].balance_cents === inv.balance_cents);
     if (keepAllocations && unchanged) {
-      setInvoices(prev.map((inv, i) => ({ ...mapped[i], allocated_cents: inv.allocated_cents })));
+      setInvoices(prev.map((inv, i) => ({ ...mapped[i], allocated_cents: inv.allocated_cents, oversizedInput: inv.oversizedInput })));
     } else {
-      if (keepAllocations && prev.some((inv) => inv.allocated_cents > 0)) {
+      if (keepAllocations && prev.some((inv) => inv.allocated_cents > 0 || inv.oversizedInput)) {
         toast('warning', STALE_LIST_MESSAGE);
       }
       setInvoices(mapped);
@@ -424,18 +441,29 @@ export default function PaymentAllocation() {
   // kept separate from checkCents so the two submit paths can name the reason
   // instead of reporting "Enter a check amount" for an amount that IS entered.
   const checkCentsParsed = parseDollarsToCents(checkAmountInput);
-  const checkAmountRefused = checkCentsParsed === null;
+  const checkTooLarge = checkCentsParsed !== null && exceedsLimit(checkCentsParsed);
+  const checkAmountRefused = checkCentsParsed === null || checkTooLarge;
   const checkCents = checkCentsParsed ?? 0;
+  const totalAllocated = useMemo(
+    () => invoices.reduce((sum, inv) => sum + inv.allocated_cents, 0),
+    [invoices],
+  );
+  const invalidRow = invoices.some(inv => inv.oversizedInput !== undefined);
+  const invalidSplit = invalidRow || exceedsLimit(totalAllocated);
+  const rangeError = checkTooLarge || invalidSplit;
 
-  const setAllocationForInvoice = useCallback((invoiceId: string, cents: number) => {
+  const setAllocationForInvoice = useCallback((invoiceId: string, cents: number, input: string) => {
     setInvoices((prev) =>
       prev.map((inv) =>
-        inv.invoice_id === invoiceId ? { ...inv, allocated_cents: cents } : inv,
+        inv.invoice_id !== invoiceId ? inv : exceedsLimit(cents)
+          ? { ...inv, oversizedInput: input }
+          : { ...inv, allocated_cents: cents, oversizedInput: undefined },
       ),
     );
   }, []);
 
   const handleAutoAllocate = useCallback(() => {
+    if (rangeError) return;
     if (checkAmountRefused) {
       toast('error', MONEY_PRECISION_MESSAGE);
       return;
@@ -454,12 +482,13 @@ export default function PaymentAllocation() {
         allocated_cents: allocMap.get(inv.invoice_id) || 0,
       })),
     );
-  }, [checkAmountRefused, checkCents, invoices, toast]);
+  }, [checkAmountRefused, checkCents, invoices, rangeError, toast]);
 
   // Pays every open invoice in full, in the order and by the rules Auto-Allocate uses. It only
   // fills the screen: nothing is saved until Apply Payment, which checks everything as before.
   const handlePayFullBalance = useCallback(() => {
     if (!canPayFullBalance) return;
+    if (rangeError) return;
     if (checkAmountRefused) {
       toast('error', MONEY_PRECISION_MESSAGE);
       return;
@@ -476,6 +505,10 @@ export default function PaymentAllocation() {
       0,
     );
     if (fullBalanceCents <= 0) return;
+    if (exceedsLimit(fullBalanceCents)) {
+      toast('error', 'The full balance exceeds $9,999,999,999.99. Use Auto-Allocate for this payment.');
+      return;
+    }
     // A typed check smaller than the balance cannot pay it all; its amount is never changed here.
     if (checkCents < fullBalanceCents) {
       toast('error', `This check is ${fmt(fullBalanceCents - checkCents)} short of the full balance of ${fmt(fullBalanceCents)}. Use Auto-Allocate to apply it oldest first.`);
@@ -488,20 +521,16 @@ export default function PaymentAllocation() {
         allocated_cents: allocMap.get(inv.invoice_id) || 0,
       })),
     );
-  }, [canPayFullBalance, checkAmountRefused, checkCents, invoices, toast]);
+  }, [canPayFullBalance, checkAmountRefused, checkCents, invoices, rangeError, toast]);
 
   const handleClearAllocations = useCallback(() => {
-    setInvoices((prev) => prev.map((inv) => ({ ...inv, allocated_cents: 0 })));
+    setInvoices((prev) => prev.map((inv) => ({ ...inv, allocated_cents: 0, oversizedInput: undefined })));
   }, []);
 
   /* ── Computed values ──────────────────────────────────────────────── */
 
-  const totalAllocated = useMemo(
-    () => invoices.reduce((s, inv) => s + inv.allocated_cents, 0),
-    [invoices],
-  );
   const remaining = checkCents - totalAllocated;
-  const hasAllocations = totalAllocated > 0;
+  const hasAllocations = totalAllocated > 0 || invalidRow;
   const hasValidationError = useMemo(() => {
     return invoices.some((inv) => inv.allocated_cents > inv.balance_cents);
   }, [invoices]);
@@ -514,7 +543,7 @@ export default function PaymentAllocation() {
   const isCheck = paymentMethod === 'check';
 
   // M5: what each invoice's early-pay offer will do with what is allocated now (judged by the payment date).
-  const earlyPayRows = invoices.map((inv): EarlyPayRowInput & { id: string; number: string } => ({
+  const earlyPayRows = (rangeError ? [] : invoices).map((inv): EarlyPayRowInput & { id: string; number: string } => ({
     id: inv.invoice_id,
     number: inv.invoice_number,
     invoiceType: inv.invoice_type,
@@ -579,6 +608,7 @@ export default function PaymentAllocation() {
   // Why Apply Payment cannot go ahead with what is on screen, or null.
   const entryProblem = (): string | null => {
     if (invoicesNotReady) return 'Wait for the open invoices to load before applying the check.';
+    if (rangeError) return PAYMENT_LIMIT_MESSAGE;
     if (checkAmountRefused) return MONEY_PRECISION_MESSAGE;
     if (checkCents <= 0) return 'Enter a check amount';
     if (totalAllocated > checkCents) return 'Allocations exceed check amount';
@@ -696,6 +726,10 @@ export default function PaymentAllocation() {
     override?: { token: string; paymentDate: string },
   ) => {
     if (!profile || submitAttemptRef.current !== attempt) return;
+    if (rangeError || unsupportedPayment(payment)) {
+      toast('error', PAYMENT_LIMIT_MESSAGE);
+      return;
+    }
     // Not ready: the open warning stays, with its frozen request, so the next click sends it again.
     if (invoicesNotReady) {
       toast('error', 'Wait for the open invoices to load before applying the check.');
@@ -951,7 +985,7 @@ export default function PaymentAllocation() {
                     0 and both action buttons stay disabled — the handler toasts can never
                     fire. Say why right under the field instead (CodeRabbit on PR #588). */}
                 {checkAmountRefused && (
-                  <p role="alert" className="mt-1 text-sm text-red-600">{MONEY_PRECISION_MESSAGE}</p>
+                  <p role="alert" className="mt-1 text-sm text-red-600">{checkTooLarge ? PAYMENT_LIMIT_MESSAGE : MONEY_PRECISION_MESSAGE}</p>
                 )}
               </div>
 
@@ -1045,7 +1079,7 @@ export default function PaymentAllocation() {
                       icon={<Zap className="w-4 h-4" />}
                       onClick={handleAutoAllocate}
                       // Locked while the invoices (re)load: a re-pick keeps the old list on screen until the fresh one lands.
-                      disabled={submitting || customerBeingChanged || invoicesNotReady || checkCents <= 0 || invoices.length === 0}
+                      disabled={submitting || rangeError || customerBeingChanged || invoicesNotReady || checkCents <= 0 || invoices.length === 0}
                     >
                       Auto-Allocate
                     </Button>
@@ -1056,7 +1090,7 @@ export default function PaymentAllocation() {
                         icon={<ListChecks className="w-4 h-4" />}
                         onClick={handlePayFullBalance}
                         showChevron={false}
-                        disabled={submitting || customerBeingChanged || invoicesNotReady || invoices.length === 0 || checkAmountRefused || checkCents <= 0}
+                        disabled={submitting || rangeError || customerBeingChanged || invoicesNotReady || invoices.length === 0 || checkAmountRefused || checkCents <= 0}
                         title="Enter the check amount first. Fills every open invoice with its full balance; any extra becomes prepay credit. Nothing is saved until Apply Payment."
                       >
                         Pay full balance
@@ -1075,6 +1109,9 @@ export default function PaymentAllocation() {
                   </div>
                 </div>
 
+                {exceedsLimit(totalAllocated) && (
+                  <p role="alert" className="mb-3 text-sm text-red-600">Combined allocations cannot exceed $9,999,999,999.99.</p>
+                )}
                 {earlyPayCheckMatch && !loadingInvoices && (
                   <div className="mb-3 flex flex-wrap items-center gap-x-3 gap-y-1 text-[13px] leading-5 text-secondary">
                     <span className="flex min-w-0 flex-[1_1_16rem] items-start gap-1.5">
@@ -1151,7 +1188,8 @@ export default function PaymentAllocation() {
                                     aria-label={`Allocate to ${inv.invoice_number}`}
                                     aria-describedby={earlyPay.kind === 'none' ? undefined : lineId}
                                     type="text"
-                                    value={inv.allocated_cents > 0 ? toDollarDisplay(inv.allocated_cents) : ''}
+                                    aria-invalid={!!inv.oversizedInput || overAllocated}
+                                    value={inv.oversizedInput ?? (inv.allocated_cents > 0 ? toDollarDisplay(inv.allocated_cents) : '')}
                                     placeholder="0.00"
                                     disabled={submitting}
                                     onChange={(e) => {
@@ -1159,7 +1197,7 @@ export default function PaymentAllocation() {
                                       // null = a third decimal digit. Refuse the keystroke rather than
                                       // drop the allocation to 0 (which would bank the money as prepay).
                                       if (cents === null) { toast('error', MONEY_PRECISION_MESSAGE); return; }
-                                      setAllocationForInvoice(inv.invoice_id, cents);
+                                      setAllocationForInvoice(inv.invoice_id, cents, e.target.value);
                                     }}
                                     className={`w-[120px] pl-5 pr-2 py-1.5 text-sm text-right border rounded-lg focus:outline-none focus:ring-2 ${
                                       overAllocated
@@ -1170,7 +1208,10 @@ export default function PaymentAllocation() {
                                     }`}
                                   />
                                 </div>
-                                {overAllocated && (
+                                {inv.oversizedInput && (
+                                  <p role="alert" className="text-xs text-red-500 mt-0.5">{PAYMENT_LIMIT_MESSAGE}</p>
+                                )}
+                                {!inv.oversizedInput && overAllocated && (
                                   <p className="text-xs text-red-500 mt-0.5">Exceeds balance</p>
                                 )}
                               </td>
@@ -1208,7 +1249,7 @@ export default function PaymentAllocation() {
           )}
 
           {/* Summary Bar: stays on screen (above the phone's bottom bar) while a long invoice list scrolls. */}
-          {selectedCustomer && checkCents > 0 && (
+          {selectedCustomer && !rangeError && checkCents > 0 && (
             <Card
               role="region"
               aria-label="Payment totals"

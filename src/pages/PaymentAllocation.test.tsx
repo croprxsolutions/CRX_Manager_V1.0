@@ -165,6 +165,19 @@ describe('PaymentAllocation duplicate and retry warnings', () => {
     mockRpc.mockImplementation(() => Promise.resolve({ data: { total_allocated_cents: 0, prepay_created_cents: 50000, invoices_paid: 0 }, error: null }));
   });
 
+  it('refuses Record Anyway if the draft is now out of range', async () => {
+    tables();
+    refuseUntilToken();
+    await fillPayment('1234');
+    fireEvent.click(await screen.findByRole('button', { name: /^Continue/ }));
+    await screen.findByText('Possible Duplicate Payment');
+    fireEvent.change(screen.getByLabelText('Check Amount'), { target: { value: '10000000000' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Record Anyway' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Confirm Record Anyway' }));
+    expect(mockToast).toHaveBeenCalledWith('error', 'Enter $9,999,999,999.99 or less.');
+    expect(rpcCalls()).toHaveLength(1);
+  });
+
   it('confirms an ACH using the payment day bound by the database, separate from the earlier receipt', async () => {
     tables();
     refuseUntilToken(duplicateRefusal(JSON.stringify({
@@ -414,6 +427,98 @@ describe('Record Payments: faster entry', () => {
     expect(amount.compareDocumentPosition(notes) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(amount).not.toHaveAttribute('tabindex');
     expect(notes).not.toHaveAttribute('tabindex');
+  });
+
+  it('blocks an oversized check without replacing the split, then accepts the database limit', async () => {
+    renderPayments();
+    await chooseByKeyboard();
+    const check = screen.getByLabelText('Check Amount');
+    const first = screen.getByLabelText('Allocate to INV-OLD');
+    fireEvent.change(first, { target: { value: '25' } });
+    for (const value of ['10000000000', '90071992547409.93', '9'.repeat(350)]) {
+      fireEvent.change(check, { target: { value } });
+      expect(check).toHaveValue(value);
+      expect(check).toHaveAttribute('aria-invalid', 'true');
+      expect(screen.getByText('Enter $9,999,999,999.99 or less.')).toBeVisible();
+      expect(screen.getByRole('button', { name: /Auto-Allocate/ })).toBeDisabled();
+      expect(screen.getByRole('button', { name: /Pay full balance/ })).toBeDisabled();
+      expect(screen.queryByText(/will become a prepay/)).toBeNull();
+      expect(screen.queryByRole('button', { name: /Apply Payment/ })).toBeNull();
+      expect(first).toHaveValue('25.00');
+    }
+    fireEvent.change(check, { target: { value: '9999999999.99' } });
+    expect(screen.getByRole('button', { name: /Apply Payment/ })).toBeEnabled();
+    expect(first).toHaveValue('25.00');
+    fireEvent.click(screen.getByRole('button', { name: /Auto-Allocate/ }));
+    expect(first).toHaveValue('50.00');
+    expect(screen.getByText('$9,999,999,919.99 will become a prepay credit')).toBeVisible();
+    expect(mockRpc).not.toHaveBeenCalled();
+  });
+
+  it('keeps an oversized invoice editable across unchanged reload and lets Clear discard it', async () => {
+    renderPayments();
+    await chooseByKeyboard();
+    const first = () => screen.getByLabelText('Allocate to INV-OLD');
+    fireEvent.change(first(), { target: { value: '10000000000.00' } });
+    expect(first()).toHaveAttribute('aria-invalid', 'true');
+    await chooseByKeyboard();
+    expect(first()).toHaveValue('10000000000.00');
+    fireEvent.click(screen.getByRole('button', { name: 'Clear' }));
+    expect(first()).toHaveValue('');
+    fireEvent.change(screen.getByLabelText('Check Amount'), { target: { value: '80' } });
+    fireEvent.change(screen.getByLabelText('Allocate to INV-NEW'), { target: { value: '20' } });
+    fireEvent.change(first(), { target: { value: '90071992547409.93' } });
+    expect(first()).toHaveValue('90071992547409.93');
+    expect(screen.queryByRole('button', { name: /Apply Payment/ })).toBeNull();
+    fireEvent.change(first(), { target: { value: '35' } });
+    expect(screen.getByLabelText('Allocate to INV-NEW')).toHaveValue('20.00');
+    expect(screen.getByText('$25.00 will become a prepay credit')).toBeVisible();
+    expect(mockRpc).not.toHaveBeenCalled();
+  });
+
+  it('rejects an excessive combined split and full balance while allowing a smaller automatic payment', async () => {
+    const large = openInvoices.map(row => ({ ...row, balance_cents: 600000000000, total_amount_cents: 600000000000 }));
+    mockFrom.mockImplementation((table: string) => buildChain(
+      table === 'customers' ? { data: [customer], error: null }
+        : table === 'invoices' ? { data: large, error: null, count: large.length } as { data: unknown; error: unknown }
+          : { data: [], error: null },
+    ));
+    renderPayments();
+    await chooseByKeyboard();
+    const first = screen.getByLabelText('Allocate to INV-OLD');
+    const second = screen.getByLabelText('Allocate to INV-NEW');
+    for (const box of [first, second]) fireEvent.change(box, { target: { value: '5000000000' } });
+    expect(screen.getByText(/Combined allocations/)).toBeVisible();
+    fireEvent.change(screen.getByLabelText('Check Amount'), { target: { value: '9999999999.99' } });
+    expect(screen.queryByRole('button', { name: /Apply Payment/ })).toBeNull();
+    fireEvent.change(second, { target: { value: '4999999999.99' } });
+    expect(screen.getByRole('button', { name: /Apply Payment/ })).toBeEnabled();
+    fireEvent.click(screen.getByRole('button', { name: /Pay full balance/ }));
+    expect(first).toHaveValue('5000000000.00');
+    fireEvent.click(screen.getByRole('button', { name: /Auto-Allocate/ }));
+    expect(first).toHaveValue('6000000000.00');
+    expect(second).toHaveValue('3999999999.99');
+    expect(mockRpc).not.toHaveBeenCalled();
+  });
+
+  it('warns on leaving an invalid-only split and clears it with a warning on a changed reload', async () => {
+    const { router } = renderPayments();
+    await chooseByKeyboard();
+    fireEvent.change(screen.getByLabelText('Allocate to INV-OLD'), { target: { value: '10000000000' } });
+    await act(async () => { await router.navigate('/elsewhere'); });
+    fireEvent.click(await screen.findByRole('button', { name: 'Keep editing' }));
+    expect(screen.getByLabelText('Allocate to INV-OLD')).toHaveValue('10000000000');
+    const changed = [openInvoices[0]];
+    mockFrom.mockImplementation((table: string) => buildChain(
+      table === 'customers' ? { data: [customer], error: null }
+        : table === 'invoices' ? { data: changed, error: null, count: 1 } as { data: unknown; error: unknown }
+          : { data: [], error: null },
+    ));
+    await chooseByKeyboard();
+    await waitFor(() => expect(screen.queryByText('INV-NEW')).toBeNull());
+    expect(screen.getByLabelText('Allocate to INV-OLD')).toHaveValue('');
+    expect(mockToast).toHaveBeenCalledWith('warning', expect.stringMatching(/changed/i));
+    expect(mockRpc).not.toHaveBeenCalled();
   });
 
   it('Pay full balance fills every open invoice with its balance from a typed check, saving nothing', async () => {

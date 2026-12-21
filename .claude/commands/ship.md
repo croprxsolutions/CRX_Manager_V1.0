@@ -101,7 +101,7 @@ If you cannot run it, say so; do not call it done.
 | `supabase/migrations/*.sql` | `rls-security-reviewer` + `migration-drift-reviewer` (always) |
 | workflow / lifecycle / page↔RPC logic | `/review-workflow` |
 
-Optional, use when relevant (Mason, 2026-12-20); the builder decides: `typescript-types-drift-reviewer` when a migration adds or changes columns the app reads; `pdf-output-reviewer` when PDF layout, branding or assets change; `compliance-reviewer` when the change touches money, permissions or lifecycle code that no other review in this ship covers.
+Optional, use when relevant (Mason, 2026-12-20); the builder decides: `typescript-types-drift-reviewer` when `src/types/index.ts` changes or a migration adds or changes columns the app reads; `pdf-output-reviewer` when PDF layout, branding or assets change; `compliance-reviewer` when the change touches money, permissions or lifecycle code that no other review in this ship covers.
 
 Wait for every dispatched reviewer to report before Step 4; a reviewer still running counts as not reviewed.
 

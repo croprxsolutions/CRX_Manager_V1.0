@@ -201,6 +201,11 @@ describe('Record Payment: early-pay discount (M5)', () => {
     fireEvent.change(screen.getByLabelText('Allocate to CS-2026-0037'), { target: { value: '1230' } });
     expect(screen.getByText('Leaves $7.00 owing, so no early-pay discount.')).toBeInTheDocument();
     expect(screen.getByText(/\(\$17\.74 of the check goes to prepay\)/)).toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText('Check Amount'), { target: { value: '90071992547409.91' } });
+    expect(screen.getByText(/\$90,071,992,546,197\.65 of the check goes to prepay/)).toBeVisible();
+    fireEvent.change(screen.getByLabelText('Check Amount'), { target: { value: '90071992547409.93' } });
+    expect(screen.queryByText(/of the check goes to prepay/)).toBeNull();
+    fireEvent.change(screen.getByLabelText('Check Amount'), { target: { value: '1230' } });
     fireEvent.change(screen.getByLabelText('Allocate to CS-2026-0037'), { target: { value: '500' } });
     expect(screen.getByText(/Part payment: no discount yet\. It is taken if the rest \(\$712\.26\)/)).toBeInTheDocument();
   });

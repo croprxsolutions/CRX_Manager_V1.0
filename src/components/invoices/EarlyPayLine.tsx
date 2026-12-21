@@ -1,7 +1,7 @@
 import { forwardRef } from 'react';
 import { AlertCircle, Check, Tag } from 'lucide-react';
 import Button from '../ui/Button';
-import { formatCents as fmt } from '../../lib/money';
+import { formatCents as fmt, formatExactCents } from '../../lib/money';
 import { earlyPayBlockedWhy, formatEarlyPayDate, type EarlyPayLineState } from '../../lib/earlyPay';
 
 interface Props {
@@ -89,7 +89,7 @@ const EarlyPayLine = forwardRef<HTMLButtonElement, Props>(function EarlyPayLine(
             <span className="font-semibold text-nav-dark">
               {state.owingCents > 0 ? `Leaves ${fmt(state.owingCents)} owing, so no early-pay discount.` : 'Pays the full price, so no early-pay discount.'}
             </span>{' '}
-            Fill {fmt(state.fillCents)} to take {fmt(state.offerCents)}{showPrepay && state.toPrepayCents > 0 ? ` (${fmt(state.toPrepayCents)} of the check goes to prepay)` : ''}.
+            Fill {fmt(state.fillCents)} to take {fmt(state.offerCents)}{showPrepay && Number.isSafeInteger(state.toPrepayCents) && state.toPrepayCents > 0 ? ` (${formatExactCents(BigInt(state.toPrepayCents))} of the check goes to prepay)` : ''}.
           </span>
         </span>
         <Button ref={ref} variant="secondary" size="sm" showChevron={false} className={btn} disabled={disabled || !state.canFill}

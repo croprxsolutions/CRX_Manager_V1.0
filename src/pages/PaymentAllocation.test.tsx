@@ -432,6 +432,17 @@ describe('Record Payments: faster entry', () => {
     expect(mockRpc).not.toHaveBeenCalled();
   });
 
+  it('does not show an exact remainder from a check outside the safe cent range', async () => {
+    renderPayments();
+    await chooseByKeyboard();
+    fireEvent.change(screen.getByLabelText('Check Amount'), { target: { value: '90071992547409.93' } });
+    fireEvent.change(screen.getByLabelText('Allocate to INV-OLD'), { target: { value: '50' } });
+    expect(screen.getByText('Check Total:').parentElement).toHaveTextContent('Amount out of range');
+    expect(screen.getByText('Remaining:').parentElement).toHaveTextContent('Amount out of range');
+    expect(screen.getByText('Prepay preview unavailable. Amount out of range.')).toBeVisible();
+    expect(mockRpc).not.toHaveBeenCalled();
+  });
+
   it('Pay full balance fills every open invoice with its balance from a typed check, saving nothing', async () => {
     renderPayments();
     await chooseByKeyboard();

@@ -505,6 +505,7 @@ export default function PaymentAllocation() {
     [invoices],
   );
   const remaining = checkCents - totalAllocated;
+  const exactBalance = Number.isSafeInteger(checkCents) && Number.isSafeInteger(totalAllocated);
   const hasAllocations = totalAllocated > 0;
   const hasValidationError = useMemo(() => {
     return invoices.some((inv) => inv.allocated_cents > inv.balance_cents);
@@ -1187,6 +1188,7 @@ export default function PaymentAllocation() {
                                       ref={focusEarlyPayButton(inv.invoice_id)}
                                       id={lineId}
                                       state={earlyPay}
+                                      showPrepay={exactBalance}
                                       invoiceNumber={inv.invoice_number}
                                       disabled={submitting}
                                       onFill={(cents) => fillEarlyPay(inv.invoice_id, cents)}
@@ -1239,9 +1241,9 @@ export default function PaymentAllocation() {
                             : 'text-red-600'
                       }`}
                     >
-                      {formatPaymentCents(Math.abs(remaining))}
-                      {remaining > 0 && ' → Prepay'}
-                      {remaining < 0 && ' over-allocated!'}
+                      {exactBalance ? formatPaymentCents(Math.abs(remaining)) : 'Amount out of range'}
+                      {exactBalance && remaining > 0 && ' → Prepay'}
+                      {exactBalance && remaining < 0 && ' over-allocated!'}
                     </span>
                   </div>
                   {earlyPayDiscountCents > 0 && (
@@ -1255,7 +1257,9 @@ export default function PaymentAllocation() {
                   {remaining > 0 && (
                     <div className="flex items-center gap-1 text-xs text-amber-600 mr-2">
                       <AlertTriangle className="w-3.5 h-3.5" />
-                      <span>{formatPaymentCents(remaining)} will become a prepay credit</span>
+                      <span>{exactBalance
+                        ? formatPaymentCents(remaining) + ' will become a prepay credit'
+                        : 'Prepay preview unavailable. Amount out of range.'}</span>
                     </div>
                   )}
                   <Button

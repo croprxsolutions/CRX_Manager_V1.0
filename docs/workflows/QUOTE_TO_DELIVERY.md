@@ -29,6 +29,9 @@ There is also a **Quick Delivery** shortcut that creates an order + delivery + d
 - `src/pages/QuoteBuilder.tsx` — multi-line quote editor (both `/quotes/new` and `/quotes/:id`)
 
 ### Status transitions
+
+Staff screens label a saved `sent` quote by its strongest section. Any Firm section shows **Booked**, otherwise any Maybe section shows **Maybe**, and all other sent quotes show **Presented**. These labels do not change draws, pricing, stock holds or transitions. Customer view shows **Sent** without the internal confidence. Cancelled quotes remain available through **Show cancelled** on Quotes and in customer history. If the latest quote is cancelled, reveal it to repeat it by number.
+
 Allowed values: `draft`, `sent`, `revised`, `accepted`, `declined`, `expired`, `cancelled`, `closed_by_application`, `closed_short`.
 
 The database trigger `_enforce_quote_status_transition()` is authoritative. Without an explicit admin override, anything not listed raises `Invalid quote status transition`:
@@ -66,7 +69,7 @@ therefore fails earlier and with a clearer error, while the trigger remains auth
 - **expired**: Past the `expires_at` date.
 - **cancelled**: Quote was cancelled before fulfillment. It is terminal and reachable from `draft`, `sent`, and `revised`.
 
-On screen (Mason, 2026-11-24): a `sent` quote is an open booking and every status display reads **Booked** (`quoteStatusLabel`); the stored value stays `sent`. Every way to make an order from a booking is worded **Draw from booking**: the quote's green button opens "Whole booking" (`convert_quote_to_order`) and "Choose amounts…" (`draw_down_quote`, the draw window titled "Draw from booking"); the Quotes list row action is "Draw whole booking"; New Order's open-booking notice offers "Draw from booking Q-…"; a clean draft's one-step "Book and draw all" sends it and draws the whole booking.
+The dashboard counts all three labels together as **sent**. The stored value stays `sent` for order and draw actions. The quote's green button opens "Whole booking" (`convert_quote_to_order`) and "Choose amounts…" (`draw_down_quote`, the draw window titled "Draw from booking"); the Quotes list row action is "Draw whole booking"; New Order's open-booking notice offers "Draw from booking Q-…"; a clean draft's one-step "Book and draw all" sends it and draws the whole booking.
 
 ### Key RPC
 - `save_quote()` — atomic save of header + sections + items in one transaction

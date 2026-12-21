@@ -342,6 +342,26 @@ describe('BlendRecipes unit picker', () => {
     );
     expect(mockToast).not.toHaveBeenCalledWith('error', 'Units are still loading. Try saving again in a moment.');
   });
+
+  it('refuses a third decimal in a quantity, so 0.085 is never saved as the 0.09 the database would keep', async () => {
+    mockRpc.mockResolvedValue({ data: { recipe_id: 'r-1', created: true }, error: null });
+    render(<BlendRecipes />);
+    await openNewRecipeWithOneItem();
+
+    fireEvent.change(screen.getByPlaceholderText(/Corn Pre-Emerge Standard/), { target: { value: 'New Blend' } });
+    fireEvent.change(screen.getByRole('combobox', { name: 'Product 1' }), { target: { value: LIQUID_PRODUCT.id } });
+    fireEvent.change(await screen.findByLabelText(/^Unit for Liquid Product$/), { target: { value: 'Gal' } });
+    const qty = screen.getByPlaceholderText<HTMLInputElement>('Qty');
+    fireEvent.change(qty, { target: { value: '0.08' } });
+    fireEvent.change(qty, { target: { value: '0.085' } });
+    fireEvent.change(qty, { target: { value: '1e-3' } });
+    expect(qty.value).toBe('0.08');
+    fireEvent.click(screen.getByRole('button', { name: 'Create Recipe' }));
+
+    await waitFor(() => expect(mockRpc).toHaveBeenCalledWith('save_blend_recipe', expect.objectContaining({
+      p_items: [expect.objectContaining({ quantity: 0.08 })],
+    })));
+  });
 });
 
 describe('BlendRecipes product list (Goal 4 part 3)', () => {

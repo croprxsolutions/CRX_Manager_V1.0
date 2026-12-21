@@ -1,6 +1,7 @@
 import { useState, useEffect, useRef } from 'react';
 import { Upload, CheckCircle, AlertCircle, ChevronDown, ChevronRight, Trash2, Search, Sparkles } from 'lucide-react';
 import Modal from '../ui/Modal';
+import NumberBox from '../quotes/NumberBox';
 import Button from '../ui/Button';
 import Badge from '../ui/Badge';
 import { useToast } from '../ui/Toast';
@@ -18,6 +19,7 @@ import {
   purchaseOrderLineTotalCents,
   purchaseOrderUnitCostCents,
 } from '../../lib/purchaseOrderMoney';
+import { restoreIncompleteQuantity } from '../../lib/purchaseOrderDraft';
 import { isWholeCentDollarInput, MONEY_PRECISION_MESSAGE, parseDollarsToCents } from '../../lib/parseCents';
 import { PRODUCT_COLUMNS, withAdminCosts } from '../../lib/costFields';
 import { fetchAllRows, pageWithList } from '../../lib/pagedRead';
@@ -486,8 +488,10 @@ export default function BulkPOImport({ open, onClose, onSuccess }: BulkPOImportP
     itemIdx: number,
     field: 'quantity_ordered' | 'unit_cost_text' | 'unit_size' | 'notes',
     value: string | number,
-  ) => {
-    if (importingRef.current) return;
+  ): false | undefined => {
+    // false tells a NumberBox the edit was refused, so it shows the saved number again.
+    const po = parsedPOs?.[poIdx];
+    if (importingRef.current || !po || po.unconfirmed || confirmedSourceIndicesRef.current.has(po.source_index)) return false;
     setParsedPOs((prev) => {
       if (!prev?.[poIdx] || prev[poIdx].unconfirmed || confirmedSourceIndicesRef.current.has(prev[poIdx].source_index)) return prev;
       const copy = [...prev];
@@ -1161,15 +1165,16 @@ export default function BulkPOImport({ open, onClose, onSuccess }: BulkPOImportP
                                           Enter a quantity greater than zero or remove this line.
                                         </p>
                                       )}
-                                      <input
-                                        type="number"
+                                      <NumberBox
+                                        clearOnBadInput
+                                        onBlur={(e) => restoreIncompleteQuantity(e.currentTarget, item.quantity_ordered || '')}
                                         value={item.quantity_ordered || ''}
                                         aria-label={`Quantity for ${item.extracted_name}, PO ${poIdx + 1}, line ${itemIdx + 1}`}
                                         aria-invalid={Boolean(importQuantityError(item))}
                                         aria-describedby={importQuantityError(item)
                                           ? `po-${poIdx}-item-${itemIdx}-quantity-error` : undefined}
-                                        onChange={(e) =>
-                                          updateItemField(poIdx, itemIdx, 'quantity_ordered', parseFloat(e.target.value) || 0)
+                                        onText={(text) =>
+                                          updateItemField(poIdx, itemIdx, 'quantity_ordered', parseFloat(text) || 0)
                                         }
                                         min="0"
                                         className={`w-full px-2 py-1 text-sm border rounded-lg focus:outline-none focus:ring-1 focus:ring-crx-green/30 focus:border-crx-green ${

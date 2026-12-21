@@ -4265,6 +4265,7 @@ export default function FieldApplicationInvoice() {
           copy switches to an explicit "notify a SECOND time" caution. */}
       <Modal
         open={showProofPreview}
+        closeDisabled={sendingPostNotice}
         onClose={() => setShowProofPreview(false)}
         title={postSendCopy.isResend ? 'Re-send "Your Field Was Sprayed" Proof' : '"Your Field Was Sprayed" Proof'}
         size="large"

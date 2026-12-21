@@ -23,8 +23,8 @@ import { preStagingLine } from "./lib/pre-staging-review.mjs";
 import { hasReviewReceipt, receiptDirFor } from "../.claude/hooks/review-receipt-lib.mjs";
 
 const REPO = "croprxsolutions/CRX_Manager_V1.0";
-const THREADS_QUERY = `query($n:Int!,$after:String){repository(owner:"croprxsolutions",name:"CRX_Manager_V1.0"){pullRequest(number:$n){
-reviewThreads(first:100,after:$after){pageInfo{hasNextPage endCursor} nodes{isResolved isOutdated comments(first:1){nodes{author{login} path}}}}}}}`;
+const THREADS_QUERY = `query($n:Int!,$after:String,$limit:Int!){repository(owner:"croprxsolutions",name:"CRX_Manager_V1.0"){pullRequest(number:$n){
+reviewThreads(first:100,after:$after){pageInfo{hasNextPage endCursor} nodes{isResolved isOutdated comments(first:$limit){pageInfo{hasNextPage} nodes{author{login __typename} path url createdAt}}}}}}}`;
 
 // The App leaves either a codex-review-state comment naming the head or a formal review on it.
 export function codexReviewedHead(view) {
@@ -172,6 +172,64 @@ export function badCheckLinks(rollup = [], runs = {}) {
   return links.size ? `  bad check links:${[...links].join("")}` : null;
 }
 
+// gh pr view strips [bot] and can omit actor type. Use GitHub's typed authors for attribution.
+// Never infer a clean review from silence, a request marker or an empty thread list.
+export function geminiLine(n, view, threadsNode, files) {
+  if (view.baseRefName !== "staging") return null;
+  const head = view.headRefOid;
+  const bot = (item) => item?.author?.login === "gemini-code-assist" && item.author.__typename === "Bot";
+  const comments = view.comments || [];
+  const reviews = (view.reviews || []).filter(bot);
+  const current = reviews.filter((r) => r.state === "COMMENTED" && r.commit?.oid === head);
+  const threads = threadsNode?.nodes || [];
+  const incomplete = view.incomplete || threads.some(t => t.comments?.pageInfo?.hasNextPage !== false);
+  const inline = threads.flatMap(t => t.comments?.nodes || []).filter(bot);
+  const open = threads.filter(t => !t.isResolved && !t.isOutdated && t.comments?.nodes?.some(bot));
+  const marker = `/gemini review\n<!-- crx-gemini-request pr=${n} sha=${head} -->`;
+  const request = comments.find((c) => c.author?.login === "github-actions" && c.author.__typename === "Bot"
+    && c.body?.replaceAll("\r\n", "\n").trim() === marker);
+  const messages = comments.filter(bot);
+  const links = [...new Set([...inline, ...current, ...messages, ...reviews, request].map((x) => x?.url).filter(Boolean))];
+  const notes = [];
+  const late = (item) => Date.parse(item.submittedAt ?? item.createdAt) >= Date.parse(view.mergedAt);
+  if (view.mergedAt && [...messages, ...reviews, ...inline].some(late)) notes.push("late feedback - investigate separately");
+  if (open.length) notes.push(`NOT READY: ${open.length} open thread(s) - investigate before merge`);
+  if (messages.length || reviews.length) notes.push("inspect summaries and comments for findings before merge");
+  if (incomplete) notes.push("incomplete - inspect full history");
+  if (!files) notes.push("file list unavailable - check for workflow changes");
+  else if (files.some((f) => [f.filename, f.previous_filename].some((p) => p?.startsWith(".github/workflows/")))) notes.push("review workflow files separately");
+  let status = "unavailable or no workflow request seen - check manual requests separately";
+  if (incomplete) status = "coverage unverified";
+  else if (current.length && view.mergedAt && current.every(late)) status = "late review after merge";
+  else if (current.length) status = "review on current commit - verify outcome";
+  else if (request) status = "requested - response unconfirmed";
+  else if (reviews.some((r) => r.state === "COMMENTED" && r.commit?.oid && r.commit.oid !== head)) status = "outdated review";
+  else if (inline.length || messages.length || reviews.length) status = "feedback without verified current review";
+  else if (view.isDraft || view.state !== "OPEN" || view.headRefName === "main") status = "outside automatic requests";
+  return [`  Gemini advisory (${head.slice(0, 12)}): ${status}`, ...notes, ...links].join(" | ");
+}
+
+// gh pr view omits actor types. A failed advisory lookup cannot fail existing checks.
+export function geminiReport(n, view, threads, files, read) {
+  if (view.baseRefName !== "staging") return null;
+  const data = { ...view, comments: [], reviews: [] };
+  try {
+    const query = `query($n:Int!){repository(owner:"croprxsolutions",name:"CRX_Manager_V1.0"){pullRequest(number:$n){
+      headRefOid mergedAt comments(last:100){pageInfo{hasPreviousPage} nodes{author{login __typename} url body createdAt}}
+      reviews(last:100){pageInfo{hasPreviousPage} nodes{author{login __typename} url state submittedAt commit{oid}}}
+    }}}`;
+    const response = JSON.parse(read(["api", "graphql", "-F", `n=${n}`, "-f", `query=${query}`]));
+    const pr = response.data.repository.pullRequest;
+    if (!Array.isArray(pr.comments.nodes) || !Array.isArray(pr.reviews.nodes)) throw new Error("missing history");
+    data.incomplete = Boolean(response.errors?.length || threads?.incomplete) || pr.headRefOid !== view.headRefOid
+      || pr.comments.pageInfo.hasPreviousPage !== false || pr.reviews.pageInfo.hasPreviousPage !== false;
+    data.comments = pr.comments.nodes;
+    data.reviews = pr.reviews.nodes;
+    data.mergedAt = pr.mergedAt;
+  } catch { data.incomplete = true; }
+  return geminiLine(n, data, threads, files);
+}
+
 export function formatBlock(n, view, threadsNode, sol, teammates, runs = {}) {
   const { total, pending, bad, cancelledPassed } = checkCounts(view.statusCheckRollup, runs);
   const threads = openThreads(threadsNode);
@@ -249,8 +307,9 @@ export function finalOpusLine({ view, files, cleanReceipt }) {
 }
 
 // Printed under the SOL LIST line, only for a PR on the list.
-export function solProofLine(sol, proof) {
+export function solProofLine(sol, proof, view = {}) {
   if (!/^SOL NEEDED: /.test(String(sol))) return null;
+  if (view.headRefName === "release/next" && view.baseRefName === "main") return "  Sol proof: not needed on the release head (Mason, 2026-12-17)";
   if (proof) return `  Sol proof: found (Sol reviewed ${String(proof.head_sha).slice(0, 12)})`;
   return "  Sol proof: NONE on this computer - NOT READY: the merge gate needs a clean Sol review (one made on another computer is not seen here)";
 }
@@ -289,8 +348,10 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
         "title,state,author,headRefOid,headRefName,mergeStateStatus,isDraft,statusCheckRollup,comments,reviews,labels,number,url,baseRefName,baseRefOid,commits,body"]));
       const threads = { nodes: [] };
       for (let after = null, page; !page || page.pageInfo.hasNextPage; after = page.pageInfo.endCursor) {
-        page = JSON.parse(gh(["api", "graphql", "-F", `n=${n}`, "-f", `query=${THREADS_QUERY}`, ...(after ? ["-f", `after=${after}`] : [])]))
-          .data.repository.pullRequest.reviewThreads;
+        const response = JSON.parse(gh(["api", "graphql", "-F", `n=${n}`, "-F", `limit=${view.baseRefName === "staging" ? 20 : 1}`,
+          "-f", `query=${THREADS_QUERY}`, ...(after ? ["-f", `after=${after}`] : [])]));
+        if (response.errors?.length) threads.incomplete = true;
+        page = response.data.repository.pullRequest.reviewThreads;
         threads.nodes.push(...page.nodes);
       }
       // sol-needed exits 1 for SOL NEEDED, so read its output, not its exit code.
@@ -317,7 +378,7 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
       // A feature PR's money migration needs the release's apply reviewers CLEAN first (ship.md Step 5a). A warning, not a gate.
       const preStaging = view.baseRefName === "staging"
         ? (files ? preStagingLine(files, dirs) : "  pre-staging apply review: UNREADABLE (PR file list) - NOT READY: check by hand (ship.md Step 5a)") : null;
-      console.log([formatBlock(n, view, threads, sol, teammates, headRuns(view, gh)), lane, solProofLine(sol, proof), preStaging, opus].filter(Boolean).join("\n") + "\n");
+      console.log([formatBlock(n, view, threads, sol, teammates, headRuns(view, gh)), geminiReport(n, view, threads, files, gh), lane, solProofLine(sol, proof, view), preStaging, opus].filter(Boolean).join("\n") + "\n");
     } catch (error) {
       failed = true;
       console.log(`#${n} UNREADABLE: ${String(error.message).split(/\r?\n/)[0]}\n`);

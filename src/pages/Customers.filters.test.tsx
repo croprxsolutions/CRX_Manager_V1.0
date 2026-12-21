@@ -2,6 +2,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter, Route, Routes, useNavigate } from 'react-router-dom';
 import { buildInMemoryQuery } from '../test-utils/inMemoryQuery';
+import { exportToCSV } from '../lib/csvExport';
+import { downloadReportPdf } from '../lib/reportPdf';
+
+vi.mock('../lib/csvExport', () => ({ exportToCSV: vi.fn(), fmtDateCSV: vi.fn() }));
+vi.mock('../lib/reportPdf', () => ({ downloadReportPdf: vi.fn() }));
 
 const {
   mockFrom,
@@ -66,7 +71,10 @@ vi.mock('../hooks/useIdempotencyKey', () => ({
 vi.mock('../contexts/AuthContext', () => ({ useAuth: () => mockAuth }));
 vi.mock('../components/ui/Toast', () => ({ useToast: () => ({ toast: mockToast }) }));
 vi.mock('../lib/sentry', () => ({ Sentry: { captureException: vi.fn() } }));
-vi.mock('../components/customers/BulkCustomerImport', () => ({ default: () => null }));
+vi.mock('../components/customers/BulkCustomerImport', () => ({
+  default: ({ open, onSuccess }: { open: boolean; onSuccess: () => void }) =>
+    open ? <button onClick={onSuccess}>Finish test import</button> : null,
+}));
 
 import Customers from './Customers';
 
@@ -146,6 +154,86 @@ describe('Customers list filters', () => {
       error: null,
     }));
     mockTables(book);
+  });
+
+  it('exports only the eligible search results to both CSV and PDF', async () => {
+    renderCustomers();
+    await screen.findByText('Active Assigned Farm');
+    fireEvent.change(screen.getByPlaceholderText('Search customers...'), { target: { value: 'Unassigned' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Select All' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Export CSV' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Download PDF' }));
+    const onlyMatch = [expect.objectContaining({ id: 'c-2' })];
+    expect(exportToCSV).toHaveBeenCalledWith(onlyMatch, expect.any(Array), 'customers');
+    expect(downloadReportPdf).toHaveBeenCalledWith(expect.objectContaining({ data: onlyMatch }));
+    await waitFor(() => expect(mockToast).toHaveBeenCalledWith('success', 'Downloaded PDF with 1 customer(s)'));
+  });
+
+  it('assigns only the search match within the selected rep and profile filters', async () => {
+    const rows = [
+      customer({ id: 'a', farm_name: 'Test Plains', assigned_sales_rep: REP_A, phone: null }),
+      customer({ id: 'b', farm_name: 'Test Prairie', assigned_sales_rep: REP_A, phone: null }),
+      customer({ id: 'c', farm_name: 'Test Plains West', assigned_sales_rep: REP_A }),
+      customer({ id: 'd', farm_name: 'Test Plains East', phone: null }),
+    ];
+    mockTables(rows);
+    render(<MemoryRouter initialEntries={[`/customers?rep=${REP_A}&needs=missing-phone&q=test+plains`]}><Customers /></MemoryRouter>);
+    await screen.findByText('Test Plains');
+    expect(screen.getAllByRole('checkbox')).toHaveLength(1);
+    fireEvent.click(screen.getByRole('button', { name: 'Select All' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Assign sales rep' }));
+    fireEvent.change(screen.getByLabelText('Sales representative'), { target: { value: REP_A } });
+    expect(screen.getByText('Assign 1 selected customer to Dana Rep?')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Assign customers' }));
+    await waitFor(() => expect(mockRpc).toHaveBeenCalledWith('assign_customers_sales_rep', expect.objectContaining({
+      p_customer_ids: ['a'],
+    })));
+  });
+
+  it('drops hidden checks when narrowing and clearing search, and deactivates only the remaining selection', async () => {
+    renderCustomers();
+    await screen.findByText('Active Assigned Farm');
+    fireEvent.click(screen.getByRole('button', { name: 'Select All' }));
+    const search = screen.getByPlaceholderText('Search customers...');
+    fireEvent.change(search, { target: { value: 'Unassigned' } });
+    expect(screen.getByText(/1 selected/i)).toBeInTheDocument();
+    fireEvent.change(search, { target: { value: '' } });
+    fireEvent.click(screen.getByRole('button', { name: /Sort by Farm Name/ }));
+    expect(screen.getAllByRole('checkbox', { checked: true })).toHaveLength(1);
+    fireEvent.click(screen.getByRole('button', { name: 'Deactivate' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Deactivate 1 customer' }));
+    await waitFor(() => expect(mockCheckMutationResult).toHaveBeenCalled());
+    const calls = capturedChains.filter(({ table }) => table === 'customers');
+    expect(calls[1].chain.in).toHaveBeenCalledWith('id', ['c-2']);
+  });
+
+  it('offers no bulk selection on empty or inactive results and does not restore hidden checks', async () => {
+    renderCustomers();
+    await screen.findByText('Active Assigned Farm');
+    fireEvent.click(screen.getByRole('button', { name: 'Select All' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Show them' }));
+    expect(screen.getByText(/1 selected/i)).toBeInTheDocument();
+    fireEvent.change(screen.getByPlaceholderText('Search customers...'), { target: { value: 'nothing matches' } });
+    expect(screen.queryByRole('button', { name: /select all/i })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Export CSV' })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Clear filters' }));
+    expect(screen.getAllByRole('checkbox', { checked: false })).toHaveLength(2);
+    fireEvent.change(screen.getByLabelText('Filter by status'), { target: { value: 'inactive' } });
+    expect(screen.getByText('Retired Farm')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /select all/i })).not.toBeInTheDocument();
+  });
+
+  it('drops a checked customer that becomes inactive after an import refresh', async () => {
+    const updated = book.map((c) => ({ ...c, is_active: false }));
+    mockTables(book, null, [{ data: book, error: null }, { data: updated, error: null }]);
+    renderCustomers();
+    await screen.findByText('Active Assigned Farm');
+    fireEvent.change(screen.getByLabelText('Filter by status'), { target: { value: 'all' } });
+    await selectCustomer('Active Assigned Farm');
+    fireEvent.click(screen.getByRole('button', { name: 'Bulk Import' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Finish test import' }));
+    await waitFor(() => expect(screen.queryByRole('checkbox')).not.toBeInTheDocument());
+    expect(screen.queryByRole('button', { name: 'Deactivate' })).not.toBeInTheDocument();
   });
 
   it('defaults to the active book and can switch to inactive and all', async () => {

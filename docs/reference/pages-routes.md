@@ -62,7 +62,7 @@
 | `/fields/:id` | FieldSetup | Field CRUD with two-panel layout and satellite map with polygon drawing |
 | `/recipes` | BlendRecipes | Reusable blend recipe management, create job from recipe |
 | `/cycle-counts` | CycleCounts | Admin-only. Inventory cycle counting with variance tracking |
-| `/returns` | Returns | Returns/RMA workflow (request -> approve -> receive -> credit) |
+| `/returns` | Returns | Returns/RMA workflow (request -> approve -> receive -> credit). Admins and sales reps start and receive returns; the screen offers approve, reject, cancel and issue credit to admins only |
 | `/brand-vs-generic` | BrandVsGeneric | Compare each brand size with a generic build or matching copy. Admins manage shared picks and see profit. Sales reps see selling prices. |
 | `/group-products` | GroupProducts | Admin: group product sizes under one parent (build, hold, reject, approve proposals) |
 | `/crop-programs` | CropPrograms | Seasonal crop program management |

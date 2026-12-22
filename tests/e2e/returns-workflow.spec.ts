@@ -457,7 +457,7 @@ test.describe('Return Processing Workflow', () => {
     expect(pageText).not.toContain('Something went wrong');
 
     // Should see "Issue Credit" button now (status = received)
-    // OR a success toast "Return received and inventory restocked"
+    // OR a success toast "Return received, inventory restocked"
     const creditBtn = modal.locator(
       'button:has-text("Issue Credit"), button:has-text("Credit")'
     ).first();

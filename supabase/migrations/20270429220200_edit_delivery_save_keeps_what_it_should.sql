@@ -16,9 +16,10 @@
 --                                      different current value refuses the whole save (DELIVERY_CHANGED, 22023: a retry cannot help).
 --   Access: an active sales rep whose Deliveries page is off is refused on every edit (PAGE_ACCESS_DENIED, 42501), not only
 --   on unassigning a driver (Mason, 2026-12-21). Admins are never limited by it. Checked again under the delivery lock.
---   The same rule goes on every other way to edit a delivery: batch_reschedule_deliveries, reassign_delivery (office callers)
---   and direct updates of a delivery row (policy deliveries.del_update). delivery_items has no direct write grant (20270126110000).
---   A deleted delivery is refused ('Delivery not found') on every edit, not only on unassigning a driver.
+--   The same rule goes on batch_reschedule_deliveries and reassign_delivery (office callers). Direct updates of a delivery row
+--   are switched off for signed-in users (REVOKE UPDATE), as they already are for delivery_items (20270126110000).
+--   A deleted delivery is refused ('Delivery not found') on every edit, not only on unassigning a driver; a reschedule of
+--   several skips it, as it skips any delivery it cannot move.
 --   Lines: when the line list is re-created, a line keeps its tote number and note when exactly one old and one new line
 --   share order item and product (quantity may change); otherwise they stay empty, never guessed.
 --   The replay fingerprint gains the two new values only when set. A request without them saves as before.
@@ -31,7 +32,7 @@
 -- ROLLBACK (its own reviewed migration): drop the 16-argument wrapper and re-create the 14-argument one from
 --   20270226163000_edit_delivery_expected_driver.sql (body md5 985edb5684b67e1a4b7b03e36d700770), same grants.
 --   Roll back a screen sending the new arguments first. For the page rule: re-create batch_reschedule_deliveries from
---   20261110160000 and reassign_delivery from 20270204120000, and set the policy back to is_admin() OR is_sales_rep().
+--   20261110160000 and reassign_delivery from 20270204120000, and GRANT UPDATE ON public.deliveries TO authenticated.
 --
 -- idempotency-body-check: exempt -- the wrapper checks the key (check_idempotency_intent) and the impl records it;
 --   the wrapper only rewrites the stored result and binds the receipt, as the 20270226163000 wrapper did.
@@ -62,21 +63,13 @@ BEGIN
      IS DISTINCT FROM ARRAY['authenticated', 'owner', 'service_role']::text[] THEN
     RAISE EXCEPTION 'EDIT_DELIVERY_SAVE_KEEPS_PREFLIGHT: edit_delivery grants are not the reviewed ones (authenticated and service_role only)';
   END IF;
-  -- The two sibling functions and the policy are re-emitted from their live text; refuse if any has drifted.
+  -- The two sibling functions are re-emitted from their live text; refuse if any has drifted.
   IF (SELECT count(*) FROM pg_proc WHERE pronamespace = 'public'::regnamespace AND proname IN ('batch_reschedule_deliveries', 'reassign_delivery')) <> 2
      OR (SELECT md5(replace(prosrc, chr(13), '')) FROM pg_proc WHERE oid = to_regprocedure('public.batch_reschedule_deliveries(uuid[],date,uuid,text)'))
         IS DISTINCT FROM 'ff1263bceafae5253c1c4c207f14919d'
      OR (SELECT md5(replace(prosrc, chr(13), '')) FROM pg_proc WHERE oid = to_regprocedure('public.reassign_delivery(uuid,uuid,uuid,text)'))
         IS DISTINCT FROM '7260468bee1923ee15702a3a609bd7c2' THEN
     RAISE EXCEPTION 'EDIT_DELIVERY_SAVE_KEEPS_PREFLIGHT: batch_reschedule_deliveries or reassign_delivery is not the reviewed one';
-  END IF;
-  IF (SELECT string_agg(polname || '|' || polcmd::text || '|' || polpermissive::text || '|' || pg_get_expr(polqual, polrelid) || '|' || COALESCE(pg_get_expr(polwithcheck, polrelid), '-'), ';' ORDER BY polname)
-        FROM pg_policy WHERE polrelid = 'public.deliveries'::regclass AND polcmd IN ('w', '*'))
-     IS DISTINCT FROM 'del_update|w|true|(is_admin() OR is_sales_rep())|(is_admin() OR is_sales_rep())' THEN
-    RAISE EXCEPTION 'EDIT_DELIVERY_SAVE_KEEPS_PREFLIGHT: the deliveries update policy is not the reviewed one';
-  END IF;
-  IF has_any_column_privilege('authenticated', 'public.delivery_items', 'INSERT, UPDATE') OR has_table_privilege('authenticated', 'public.delivery_items', 'DELETE') THEN
-    RAISE EXCEPTION 'EDIT_DELIVERY_SAVE_KEEPS_PREFLIGHT: delivery_items is directly writable, so its policies need the page rule too';
   END IF;
 END;
 $preflight$;
@@ -349,7 +342,7 @@ REVOKE ALL ON FUNCTION public.edit_delivery(uuid, uuid, date, text, text, text, 
 GRANT EXECUTE ON FUNCTION public.edit_delivery(uuid, uuid, date, text, text, text, uuid, text, text, jsonb, uuid, text, boolean, uuid, text[], timestamptz) TO authenticated, service_role;
 
 -- ---------------------------------------------------------------------------------------------------------------------
--- The same rule on the other ways to edit a delivery: reschedule, change driver, and a direct row update. Bodies are the
+-- The same rule on the other ways to edit a delivery: reschedule, change driver, and direct row updates. Bodies are the
 -- live ones (20261110160000 and 20270204120000) with only the lines marked 20270429220200 added. Drivers taking an open
 -- delivery are unchanged: that path already checks their Deliveries page.
 CREATE OR REPLACE FUNCTION public.batch_reschedule_deliveries(
@@ -405,6 +398,13 @@ BEGIN
   END IF;
   IF EXISTS (SELECT 1 FROM public.profiles WHERE id = v_actor AND role = 'sales_rep' AND 'deliveries' = ANY (denied_pages)) THEN
     RAISE EXCEPTION 'PAGE_ACCESS_DENIED: deliveries' USING ERRCODE = '42501';
+  END IF;
+  -- 20270429220200: a deleted delivery is never edited. Lock the named rows in the order given, as the body does, and pass
+  -- on only those that still exist; the body already skips a delivery it cannot find.
+  IF v_replay IS NULL AND p_delivery_ids IS NOT NULL THEN
+    p_delivery_ids := ARRAY(
+      SELECT d.id FROM unnest(p_delivery_ids) WITH ORDINALITY AS u(id, ord) JOIN public.deliveries d ON d.id = u.id
+       WHERE d.deleted_at IS NULL ORDER BY u.ord FOR UPDATE OF d);
   END IF;
   v_result := public._batch_reschedule_deliveries_replay_impl_20261015(p_delivery_ids, p_new_date, p_performed_by, p_idempotency_key);
   IF v_replay IS NULL THEN
@@ -480,6 +480,13 @@ BEGIN
     IF EXISTS (SELECT 1 FROM public.profiles WHERE id = v_actor AND role = 'sales_rep' AND 'deliveries' = ANY (denied_pages)) THEN
       RAISE EXCEPTION 'PAGE_ACCESS_DENIED: deliveries' USING ERRCODE = '42501';
     END IF;
+    -- 20270429220200: a deleted delivery is refused here as on the driver's path, under the delivery lock.
+    IF v_replay IS NULL THEN
+      PERFORM 1 FROM public.deliveries WHERE id = p_delivery_id AND deleted_at IS NULL FOR UPDATE;
+      IF NOT FOUND THEN
+        RAISE EXCEPTION 'Delivery not found';
+      END IF;
+    END IF;
   END IF;
   -- #2018: a bound retry (same key, caller and request) returns its stored result here. The body re-checks
   -- "unassigned" for a driver, so a driver's retry after a lost reply would otherwise be refused, not replayed.
@@ -538,13 +545,19 @@ $function$;
 REVOKE ALL ON FUNCTION public.reassign_delivery(uuid, uuid, uuid, text) FROM PUBLIC, anon;
 GRANT EXECUTE ON FUNCTION public.reassign_delivery(uuid, uuid, uuid, text) TO authenticated, service_role;
 
--- No screen or Edge Function updates this table directly; the functions above do. Creating a delivery is not an edit and
--- keeps its rule (del_insert, issue #3637).
-ALTER POLICY "del_update" ON public.deliveries
-  USING (is_admin() OR (is_sales_rep() AND NOT EXISTS (
-    SELECT 1 FROM public.profiles p WHERE p.id = (SELECT auth.uid()) AND 'deliveries' = ANY (p.denied_pages))))
-  WITH CHECK (is_admin() OR (is_sales_rep() AND NOT EXISTS (
-    SELECT 1 FROM public.profiles p WHERE p.id = (SELECT auth.uid()) AND 'deliveries' = ANY (p.denied_pages))));
+-- Direct updates of a delivery row: no screen, Edge Function or SECURITY INVOKER function makes one, and one would skip every
+-- rule above and the updated_at an open form is checked against. Signed-in users lose the grant, as delivery_items did in
+-- 20270126110000; the functions run as their owner. Creating a delivery is not an edit and keeps its rule (#3637).
+REVOKE UPDATE ON public.deliveries FROM authenticated, anon, PUBLIC;
+DO $column_grants$
+DECLARE
+  v_cols text;
+BEGIN
+  SELECT string_agg(quote_ident(attname), ', ' ORDER BY attnum) INTO v_cols
+    FROM pg_attribute WHERE attrelid = 'public.deliveries'::regclass AND attnum > 0 AND NOT attisdropped;
+  EXECUTE format('REVOKE UPDATE (%s) ON public.deliveries FROM authenticated, anon, PUBLIC', v_cols);
+END;
+$column_grants$;
 
 DO $postflight$
 DECLARE
@@ -568,16 +581,16 @@ BEGIN
   IF (SELECT count(*) FROM pg_proc p
        WHERE p.pronamespace = 'public'::regnamespace AND p.prosecdef
          AND p.proconfig IS NOT DISTINCT FROM ARRAY['search_path=public, pg_temp']::text[]
-         AND ((p.proname = 'batch_reschedule_deliveries' AND md5(replace(p.prosrc, chr(13), '')) = '970ce778c072a6ad8f01e92909cd6a0e')
-           OR (p.proname = 'reassign_delivery' AND md5(replace(p.prosrc, chr(13), '')) = 'b7fd37dbbe38bfdc7dd364a1585c80d2'))
+         AND ((p.proname = 'batch_reschedule_deliveries' AND md5(replace(p.prosrc, chr(13), '')) = '4237896e9901f06dac2b8bc1d7ce9139')
+           OR (p.proname = 'reassign_delivery' AND md5(replace(p.prosrc, chr(13), '')) = '5e36e69963b7af8d2190b40d86ed011e'))
          AND has_function_privilege('authenticated', p.oid, 'EXECUTE')
          AND has_function_privilege('service_role', p.oid, 'EXECUTE')
          AND NOT has_function_privilege('anon', p.oid, 'EXECUTE')) <> 2 THEN
     RAISE EXCEPTION 'EDIT_DELIVERY_SAVE_KEEPS_POSTFLIGHT: batch_reschedule_deliveries or reassign_delivery is not the reviewed one';
   END IF;
-  IF NOT EXISTS (SELECT 1 FROM pg_policy WHERE polrelid = 'public.deliveries'::regclass AND polname = 'del_update'
-         AND pg_get_expr(polqual, polrelid) ~ 'denied_pages' AND pg_get_expr(polwithcheck, polrelid) ~ 'denied_pages') THEN
-    RAISE EXCEPTION 'EDIT_DELIVERY_SAVE_KEEPS_POSTFLIGHT: the deliveries update policy does not check the Deliveries page';
+  IF has_any_column_privilege('authenticated', 'public.deliveries', 'UPDATE') OR has_any_column_privilege('anon', 'public.deliveries', 'UPDATE')
+     OR NOT has_table_privilege('service_role', 'public.deliveries', 'UPDATE') THEN
+    RAISE EXCEPTION 'EDIT_DELIVERY_SAVE_KEEPS_POSTFLIGHT: signed-in users can still update deliveries directly, or service_role cannot';
   END IF;
 END;
 $postflight$;

@@ -37,7 +37,7 @@ Facts:
 
 A tab still running the new screen after a database rollback gets an error and saves nothing.
 
-Rollback: revert the screen, then a reviewed migration that re-creates the 14-argument wrapper from `20270226163000`; the two sibling functions and the policy go back as the migration header says.
+Rollback: revert the screen, then a reviewed migration that re-creates the 14-argument wrapper from `20270226163000`; the two sibling functions and the direct-update grant go back as the migration header says.
 
 ## 4. Proof cases
 
@@ -49,14 +49,14 @@ Database (prover, real migrated schema, signed-in caller):
 5. A save on the current version succeeds; after another save, reschedule, reassign or driver start, the older version is refused and nothing changes; an exact retry replays.
 6. Two sessions at once on one version: one saves, the other is refused.
 7. One signature; `anon` cannot run it; a driver is refused; a rep with the page off is refused, a replay included; a rep with it on and an admin can save.
-8. With the page off, a rep can reschedule, change the driver and update the row before the migration; after it all are refused, repeats included, and no row is written. A reschedule or driver change still waiting when the page is turned off is refused. Admins, reps with the page on, and a driver taking a delivery are unchanged.
+8. With the page off, a rep can reschedule, change the driver and update the row before the migration; after it all are refused, repeats included, and no row is written. Nobody signed in can update a delivery row directly. A deleted delivery cannot be rescheduled or given a driver. A reschedule or driver change still waiting when the page is turned off is refused. Admins, reps with the page on, and a driver taking a delivery are unchanged.
 9. A completed delivery's invoice line carries the kept tote number (the downstream reader in #2921).
 
 Screen (component tests and the running app): a date-only save sends no lines; Edit does not open during a reload; the version sent is the one the form opened with; "Use farm address" and an emptied note reach the server as clears and show empty after a reload; a second tab's older save is refused with a plain message.
 
 ## Business decision
 
-**Settled (Mason, 2026-12-21: "Yes, refuse"):** every edit needs the Deliveries page. A sales rep whose page is off is refused (`PAGE_ACCESS_DENIED`), a repeat of an earlier save included. Admins are never limited. The check repeats under the delivery lock. The rule covers every way to edit a delivery: the Edit form, reschedule, change driver, and a direct update of a `deliveries` row (policy `del_update`; `delivery_items` has no direct write access at all). A driver taking an open delivery keeps their own check. Creating, cancelling, voiding and completing a delivery are not edits and are not changed here (#3637, #3652). `decision-log.d/2026-12-21-delivery-edit-needs-deliveries-page.md`.
+**Settled (Mason, 2026-12-21: "Yes, refuse"):** every edit needs the Deliveries page. A sales rep whose page is off is refused (`PAGE_ACCESS_DENIED`), a repeat of an earlier save included. Admins are never limited. The check repeats under the delivery lock. The rule covers every way to edit a delivery: the Edit form, reschedule and change driver. Direct updates of a `deliveries` row are switched off for every signed-in user (nothing uses them, and one would skip these rules and the version check), as they already are for `delivery_items`. A driver taking an open delivery keeps their own check. Creating, cancelling, voiding and completing a delivery are not edits and are not changed here (#3637, #3652). `decision-log.d/2026-12-21-delivery-edit-needs-deliveries-page.md`.
 
 ## Challenge record
 

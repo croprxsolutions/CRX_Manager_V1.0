@@ -41,7 +41,7 @@ const LEDGER_ONLY = new Set([
 ]);
 const ONE_SHOT = new Set(Object.keys(JSON.parse(readFileSync(path.join(BASELINE, 'one-shot-migrations.json'), 'utf8')).one_shot));
 // A later or parked file that (re)defines anything the candidate or its follow-up creates or relies on.
-const TOUCHED = /(edit_delivery|_edit_delivery_replay_impl_20261015|batch_reschedule_deliveries|reassign_delivery|del_update|\bdelivery_items\s+(TO|FROM)\b)/i;
+const TOUCHED = /(edit_delivery|_edit_delivery_replay_impl_20261015|batch_reschedule_deliveries|reassign_delivery|\b(deliveries|delivery_items)\s+(TO|FROM)\b)/i;
 const LIVE_AUTH_UID_SRC = '\n  select \n  coalesce(\n'
   + "    nullif(current_setting('request.jwt.claim.sub', true), ''),\n"
   + "    (nullif(current_setting('request.jwt.claims', true), '')::jsonb ->> 'sub')\n"
@@ -426,8 +426,16 @@ function afterCases() {
   // 6. A missing delivery still says not found; a completed one is still refused.
   refusedProbe(edit(id('99'), 'k-6a', `, p_expected_updated_at => now()`), /Delivery not found/, ADMIN);
   raw(`UPDATE public.deliveries SET deleted_at = now() WHERE id = '${DEL2}';`);
+  const gone = () => scalar(`SELECT scheduled_date || '|' || coalesce(assigned_driver::text, '-') || '|' || updated_at FROM public.deliveries WHERE id = '${DEL2}';`);
+  const wasGone = gone();
+  const mixed = (key) => `SELECT public.batch_reschedule_deliveries(ARRAY['${DEL2}','${DEL4}']::uuid[], current_date + 3, '${ADMIN}', '${key}')::json ->> 'count';`;
+  assert.equal(committed(mixed('k-6c'), ADMIN), '1');
+  assert.equal(committed(mixed('k-6c'), ADMIN), '1');
+  assert.equal(scalar(`SELECT (scheduled_date = current_date + 3)::text FROM public.deliveries WHERE id = '${DEL4}';`), 'true');
+  refusedProbe(`SELECT public.reassign_delivery('${DEL2}', '${DRV}', '${ADMIN}', 'k-6d');`, /Delivery not found/, ADMIN);
+  assert.equal(gone(), wasGone);
   refusedProbe(edit(DEL2, 'k-6b', ", p_delivery_notes => 'x'"), /Delivery not found/, ADMIN);
-  console.log('[case 6] a missing or deleted delivery reports not found');
+  console.log('[case 6] a missing or deleted delivery reports not found; a reschedule skips it and a driver change refuses it');
   // 7. One signature, anon cannot run it.
   assert.equal(scalar(`SELECT count(*) FROM pg_proc WHERE pronamespace = 'public'::regnamespace AND proname = 'edit_delivery';`), '1');
   assert.equal(scalar(`SELECT has_function_privilege('anon', '${sig}', 'EXECUTE')::text;`), 'false');
@@ -447,28 +455,26 @@ function afterCases() {
   const repeat = siblingEdits(REP, 'k-7r');
   committed(repeat.reschedule, REP);
   committed(repeat.driver, REP);
-  assert.equal(okProbe(siblingEdits(REP, 'k-7s').header, REP), '1');
+  // Nobody signed in updates a delivery row directly, whatever their role or pages.
+  for (const who of [REP, ADMIN, DRV]) refusedProbe(siblingEdits(who, 'k-7s').header, /permission denied for table deliveries/, who);
   setPages("ARRAY['deliveries']");
   const off = siblingEdits(REP, 'k-7t');
   for (const sql of [off.reschedule, off.driver, repeat.reschedule, repeat.driver]) refusedProbe(sql, /PAGE_ACCESS_DENIED: deliveries/, REP);
-  assert.equal(okProbe(off.header, REP), '0');
   for (const sql of [off.removeLine, off.addLine]) refusedProbe(sql, /permission denied for table delivery_items/, REP);
   const admin = siblingEdits(ADMIN, 'k-7u');
   assert.equal(okProbe(admin.reschedule, ADMIN), 'rescheduled');
   assert.equal(okProbe(admin.driver, ADMIN), 'reassigned');
-  assert.equal(okProbe(admin.header, ADMIN), '1');
   const take = (key) => `SELECT public.reassign_delivery('${DEL}', '${DRV}', '${DRV}', '${key}')::json ->> 'status';`;
   refusedProbe(take('k-7v'), /Not authorized to reassign deliveries/, DRV);
   setPages("ARRAY['reports']");
   assert.equal(okProbe(siblingEdits(REP, 'k-7w').reschedule, REP), 'rescheduled');
-  assert.equal(okProbe(siblingEdits(REP, 'k-7w').header, REP), '1');
   setPages("'{}'");
   assert.equal(okProbe(take('k-7x'), DRV), 'reassigned');
   refusedProbe(siblingEdits(DRV, 'k-7y').reschedule, /Not authorized to reschedule deliveries/, DRV);
   for (const f of ['public.batch_reschedule_deliveries(uuid[],date,uuid,text)', 'public.reassign_delivery(uuid,uuid,uuid,text)']) {
     assert.equal(scalar(`SELECT has_function_privilege('anon', '${f}', 'EXECUTE')::text || has_function_privilege('authenticated', '${f}', 'EXECUTE')::text;`), 'falsetrue');
   }
-  console.log('[case 7c] with the page off, a rep cannot reschedule, change the driver or update the row, repeats included; admins, reps with the page and a driver taking a delivery are unchanged');
+  console.log('[case 7c] with the page off, a rep cannot reschedule, or change the driver, repeats included; nobody signed in updates the rows directly; admins, reps with the page and a driver taking a delivery are unchanged');
   console.log('[case 7] one edit_delivery signature; anon cannot execute it, a driver is refused, a sales rep can save');
 }
 

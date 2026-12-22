@@ -61,7 +61,17 @@ const CHAINS = [...new Set(Object.entries(SPECS).filter(([k, v]) => v.chain && [
 // database (one psql session each), and both runs of a chain use the same copy.
 const SHARDS = Array.from({ length: 6 }, (_, i) => `nc_shard_${i}`);
 function admin(sql) {
-  return docker(['exec', '-i', NAME, 'psql', '-U', 'supabase_admin', '-d', 'template1', '-X', '-q', '-A', '-t', '-v', 'ON_ERROR_STOP=1'], { input: sql }).stdout;
+  // Swapping a database can crash pg_net's worker, which restarts the server. A refused connection ran nothing, so
+  // only that is tried again; any other failure stops the proof.
+  for (let i = 0; ; i += 1) {
+    const r = docker(['exec', '-i', NAME, 'psql', '-U', 'supabase_admin', '-d', 'template1', '-X', '-q', '-A', '-t', '-v', 'ON_ERROR_STOP=1'],
+      { input: sql, allowFailure: true });
+    if (r.status === 0) return r.stdout;
+    if (i >= 60 || !/^psql: error: connection to server .*(in recovery mode|starting up|shutting down)/s.test(r.stderr)) {
+      throw new Error(r.stderr || r.stdout);
+    }
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 500);
+  }
 }
 function closeDatabase(db) {
   admin(`ALTER DATABASE ${db} ALLOW_CONNECTIONS false;`);
@@ -103,8 +113,11 @@ function buildDatabase() {
   const kept = process.env.CRX_PROVER_KEEP === '1' && docker(['inspect', NAME], { allowFailure: true }).status === 0
     ? admin(`SELECT shobj_description(oid, 'pg_database') FROM pg_database WHERE datname = '${BASE}';`).trim() : '';
   if (kept === want) {
-    closeDatabase('postgres');
-    admin('DROP DATABASE postgres WITH (FORCE);');
+    // An interrupted run may have left it dropped already.
+    if (admin("SELECT 1 FROM pg_database WHERE datname = 'postgres';").trim()) {
+      closeDatabase('postgres');
+      admin('DROP DATABASE postgres WITH (FORCE);');
+    }
     for (const db of SHARDS) admin(`DROP DATABASE IF EXISTS ${db} WITH (FORCE);`);
     copyDatabase(BASE, ['postgres']);
     // pg_net's worker can crash the server once when its database is swapped; Postgres recovers by itself. Go on only
@@ -251,15 +264,23 @@ try {
 
   // A product-linked table nobody classified stops the migration instead of leaving a gap in eligibility.
   const missed = psql(`BEGIN; CREATE TABLE public.nc_unclassified (id int, product_id uuid REFERENCES public.products(id));
+CREATE TABLE public.product_nc_unclassified (id int, product_id uuid REFERENCES public.products(id));
 \\i /tmp/nc-candidate-${RUN}.sql
 ROLLBACK;`, { allowFailure: true });
   assert.notEqual(missed.status, 0, 'an unclassified product table is refused');
-  assert.match(err(missed), /NO_COST_ITEM_POSTFLIGHT: product records that do not end eligibility: nc_unclassified$/);
+  assert.match(err(missed), /NO_COST_ITEM_POSTFLIGHT: product records that do not end eligibility: nc_unclassified, product_nc_unclassified$/);
   step('postflight: an unclassified product-linked table stops the migration');
 
   // red: the incident, before the candidate.
   refused(saveQuote(REP, 'red', [line(P.water, 0, 100, 0)]), 'COST_BASIS_REQUIRED', 'red: $0-cost quote line before');
   step('red: before the candidate a $0-cost product cannot be quoted (COST_BASIS_REQUIRED)');
+
+  // Run statement by statement (autocommit), both files refuse before they change anything (Taha's review).
+  const untouched = `SELECT count(*) FROM information_schema.columns WHERE table_name = 'products' AND column_name LIKE 'no_cost_%';`;
+  refused(psql(`\\i /tmp/nc-candidate-${RUN}.sql\n`, { allowFailure: true }), 'NO_COST_ITEM_NOT_IN_TRANSACTION', 'autocommit apply');
+  assert.equal(scalar(untouched), '0', 'a refused autocommit apply leaves nothing behind');
+  refused(psql(`\\i /tmp/nc-reverse-${RUN}.sql\n`, { allowFailure: true }), 'NO_COST_ITEM_REVERSE_NOT_IN_TRANSACTION', 'autocommit rollback');
+  step('one transaction: run statement by statement, the migration and the rollback both refuse and change nothing');
 
   const apply = applyAsOneMessage(path.join(ROOT, 'supabase', 'migrations', CANDIDATE), { allowFailure: true });
   assert.equal(apply.status, 0, `candidate apply:\n${apply.stdout}\n${apply.stderr}`);
@@ -282,6 +303,7 @@ ROLLBACK;`, { allowFailure: true });
   refused(mark(REP, P.water, 'free', `nc-m1-${RUN}`), 'NOT_AUTHORIZED', 'rep marks');
   refused(mark(ADMIN, P.fert, 'free', `nc-m2-${RUN}`), 'NO_COST_ITEM_COST_NOT_ZERO', '$6 product');
   refused(mark(ADMIN, P.water, ' \t\n ', `nc-m3-${RUN}`), 'NO_COST_ITEM_REASON_REQUIRED', 'whitespace-only reason');
+  refused(mark(ADMIN, P.water, 'x'.repeat(501), `nc-m3c-${RUN}`), 'NO_COST_ITEM_REASON_TOO_LONG', 'reason over 500 characters');
   refused(mark(ADMIN, P.water, '\u0001\u200b\u0007', `nc-m3b-${RUN}`), 'NO_COST_ITEM_REASON_REQUIRED', 'invisible-only reason');
   ok(saveQuote(REP, 'used', [line(P.used, 9, 10, 0)]), 'history fixture');
   priceProduct(P.used, '0.00', '0.00', `used0-${RUN}`);
@@ -340,6 +362,15 @@ ROLLBACK;`, { allowFailure: true });
     SELECT 'still_eligible=' || count(*) FROM public.products WHERE id IN ('${TOTE}', '${BULK}') AND no_cost_eligible;
     ROLLBACK;`, { user: 'supabase_admin', allowFailure: true }), 'tote fill');
   assert.match(fill, /still_eligible=0/, 'both sides of a tote fill end eligibility');
+  // So does a stock split between two sizes (pre-staging review, 2026-12-22).
+  const split = ok(psql(`BEGIN; ALTER TABLE public.product_stock_splits DISABLE TRIGGER ALL;
+    ALTER TABLE public.product_stock_splits ENABLE TRIGGER zzzz_crx_end_no_cost_eligibility;
+    INSERT INTO public.product_stock_splits (source_product_id, target_product_id, containers, quantity, stock_unit, reason, source_before,
+      source_after, target_before, target_after, out_transaction_id, in_transaction_id, idempotency_key, request_fingerprint, performed_by)
+    VALUES ('${TOTE}', '${BULK}', 1, 250, 'Gal', 'split', 500, 250, 0, 250, gen_random_uuid(), gen_random_uuid(), 'nc-split-${RUN}', 'x', '${ADMIN}');
+    SELECT 'still_eligible=' || count(*) FROM public.products WHERE id IN ('${TOTE}', '${BULK}') AND no_cost_eligible;
+    ROLLBACK;`, { user: 'supabase_admin', allowFailure: true }), 'stock split');
+  assert.match(split, /still_eligible=0/, 'both sides of a stock split end eligibility');
   // A new, never-priced $0 product whose only trace is a kept purchase-cost record is refused.
   const POCOST = randomUUID(); addProduct('pocost', POCOST); priceProduct(POCOST, '0.00', '0.00', `pocost-${RUN}`);
   ok(asOwner(`SET LOCAL session_replication_role = replica;

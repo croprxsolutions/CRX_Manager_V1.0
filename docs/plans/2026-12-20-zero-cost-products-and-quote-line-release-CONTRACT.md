@@ -268,3 +268,14 @@ Reviewer agents (rls-security, migration-drift, compliance, types) found no BLOC
 - **MED, reverse script:** refuted as a failure (the prover runs the script; dropping the column drops the CHECK), but
   the CHECK is now dropped by name.
 - **Screen check:** the quote screen showed the raw `PRICE_FIXED_AT_ZERO:<id>`; it now names the product.
+
+## PR review (2026-12-22, PR #4341)
+
+- **Taha, LOW, one transaction:** the migration and its reverse script now set a 5-second lock timeout and refuse to run
+  statement by statement, so a failure partway cannot leave the database half changed.
+- **Sol's minor notes, fixed in the same round:** a reason over 500 characters is refused instead of cut; the reverse script
+  locks `products` before it checks for marks; ending eligibility moves `updated_at`; the coverage check names every
+  `product_` table; the panel reports success only when the reply confirms this product, and otherwise names it.
+- **Pre-staging review 12, H1:** naming each `product_` table showed that `product_stock_splits` had been skipped; it now ends
+  eligibility for both products, like a tote fill.
+- **Accepted:** two simultaneous first saves of the same new products can deadlock; one needs a retry.

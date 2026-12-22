@@ -2,6 +2,24 @@
 -- Restores the eight functions exactly as they were before the migration and removes the no-cost item objects.
 -- Refuses once any product is marked: those lines carry a valid $0 cost that the old checks would strand, so after
 -- the first mark the change is forward-only (fix forward instead).
+SET LOCAL lock_timeout = '5s';
+
+CREATE TEMP TABLE no_cost_item_reverse_tx ON COMMIT DROP AS SELECT pg_current_xact_id()::text AS transaction_id;
+DO $tx$
+BEGIN
+  -- Under autocommit the ON COMMIT DROP marker is already gone here: refuse before any change.
+  -- Two steps, because one expression naming a missing table fails with a raw error before this message.
+  IF to_regclass('pg_temp.no_cost_item_reverse_tx') IS NULL THEN
+    RAISE EXCEPTION 'NO_COST_ITEM_REVERSE_NOT_IN_TRANSACTION: apply this file as one transaction';
+  ELSIF (SELECT transaction_id FROM pg_temp.no_cost_item_reverse_tx) IS DISTINCT FROM pg_current_xact_id()::text THEN
+    RAISE EXCEPTION 'NO_COST_ITEM_REVERSE_NOT_IN_TRANSACTION: apply this file as one transaction';
+  END IF;
+END
+$tx$;
+
+-- Hold products first, so no mark can commit between this check and the drops.
+LOCK TABLE public.products IN ACCESS EXCLUSIVE MODE;
+
 DO $guard$
 BEGIN
   IF EXISTS (SELECT 1 FROM public.products WHERE no_cost_item) THEN
@@ -2901,6 +2919,7 @@ DROP TRIGGER zzzz_crx_end_no_cost_eligibility ON public.delivery_remainders;
 DROP TRIGGER zzzz_crx_end_no_cost_eligibility ON public.field_load_inputs;
 DROP TRIGGER zzzz_crx_end_no_cost_eligibility ON public.rebate_programs;
 DROP TRIGGER zzzz_crx_end_no_cost_eligibility ON public.tote_fills;
+DROP TRIGGER zzzz_crx_end_no_cost_eligibility ON public.product_stock_splits;
 DROP FUNCTION public._end_no_cost_eligibility();
 DROP TRIGGER trigger_a0_guard_product_no_cost_item ON public.products;
 DROP FUNCTION public._guard_product_no_cost_item();

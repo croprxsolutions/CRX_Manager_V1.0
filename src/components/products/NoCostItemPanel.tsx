@@ -48,20 +48,36 @@ export default function NoCostItemPanel({ product, profileId, busy, onMarked }: 
   const label = [product.product_name, product.unit_size].filter(Boolean).join(' ');
 
   const mark = async (reason: string) => {
+    // Checked here so the typed reason stays on screen; the database refuses it too.
+    if (reason.length > 500) {
+      toast('error', `Keep the reason to 500 characters or fewer (it is ${reason.length} now).`);
+      return;
+    }
     const scope = JSON.stringify([product.id, reason]);
+    // A refusal carries a database error code: nothing was saved. Anything else may have saved.
+    let refused = false;
     setSaving(true);
     try {
       const { data, error } = await supabase.rpc('mark_product_no_cost_item', {
         p_product_id: product.id, p_reason: reason, p_idempotency_key: getKeyFor(scope),
       });
-      if (error) throw error;
-      assertRpcResult<{ no_cost_item: boolean }>(data, 'mark_product_no_cost_item');
+      if (error) {
+        refused = Boolean(error.code);
+        throw error;
+      }
+      const result = assertRpcResult<{ product_id?: string; no_cost_item?: boolean }>(data, 'mark_product_no_cost_item');
+      if (result.product_id !== product.id || result.no_cost_item !== true) {
+        throw new Error('mark_product_no_cost_item returned an unexpected result');
+      }
       resetKeyFor(scope);
       toast('success', `${product.product_name} is now a no-cost item`);
       setOpen(false);
       onMarked();
     } catch (error) {
-      toast('error', sanitizeError(error));
+      // The admin may be on another page by now, so the message names the product.
+      toast('error', refused
+        ? `${label}: ${sanitizeError(error)}`
+        : `Could not confirm whether ${label} was marked as a no-cost item. Reload its product page to check before trying again.`);
     } finally {
       setSaving(false);
     }

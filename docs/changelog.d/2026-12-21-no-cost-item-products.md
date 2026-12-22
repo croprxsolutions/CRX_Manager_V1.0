@@ -27,3 +27,4 @@
   price refused).
 - A purchase-order line of a marked product must cost $0 (`NO_COST_ITEM_COST_LOCKED`); buying it at a real cost needs a
   new product.
+- The migration and its reverse script refuse to run unless they are one transaction (Taha's review of PR #4341).

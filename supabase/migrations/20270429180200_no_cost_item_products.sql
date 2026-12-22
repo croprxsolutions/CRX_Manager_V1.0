@@ -8,6 +8,22 @@
 -- Only a product with no sales, purchasing or pricing history may be marked, so every line of a marked
 -- product is written after the mark and no historical cost changes meaning.
 
+-- APPLY: as ONE transaction; the guard below refuses anything else, so a failure partway leaves nothing behind.
+SET LOCAL lock_timeout = '5s';
+
+CREATE TEMP TABLE no_cost_item_products_tx ON COMMIT DROP AS SELECT pg_current_xact_id()::text AS transaction_id;
+DO $tx$
+BEGIN
+  -- Under autocommit the ON COMMIT DROP marker is already gone here: refuse before any change.
+  -- Two steps, because one expression naming a missing table fails with a raw error before this message.
+  IF to_regclass('pg_temp.no_cost_item_products_tx') IS NULL THEN
+    RAISE EXCEPTION 'NO_COST_ITEM_NOT_IN_TRANSACTION: apply this file as one transaction';
+  ELSIF (SELECT transaction_id FROM pg_temp.no_cost_item_products_tx) IS DISTINCT FROM pg_current_xact_id()::text THEN
+    RAISE EXCEPTION 'NO_COST_ITEM_NOT_IN_TRANSACTION: apply this file as one transaction';
+  END IF;
+END
+$tx$;
+
 -- 0. Preflight: every function re-emitted below must still be exactly the body this change was written
 --    against (md5 of prosrc without carriage returns, read from production 2026-12-21), so no newer change is silently overwritten.
 DO $preflight$
@@ -218,10 +234,13 @@ CREATE FUNCTION public._end_no_cost_eligibility()
 RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $function$
 BEGIN
   IF TG_TABLE_NAME = 'tote_fills' THEN
-    UPDATE public.products SET no_cost_eligible = false
+    UPDATE public.products SET no_cost_eligible = false, updated_at = now()
      WHERE id IN (NEW.tote_product_id, NEW.bulk_product_id) AND no_cost_eligible AND NOT no_cost_item;
+  ELSIF TG_TABLE_NAME = 'product_stock_splits' THEN
+    UPDATE public.products SET no_cost_eligible = false, updated_at = now()
+     WHERE id IN (NEW.source_product_id, NEW.target_product_id) AND no_cost_eligible AND NOT no_cost_item;
   ELSIF NEW.product_id IS NOT NULL THEN
-    UPDATE public.products SET no_cost_eligible = false
+    UPDATE public.products SET no_cost_eligible = false, updated_at = now()
      WHERE id = NEW.product_id AND no_cost_eligible AND NOT no_cost_item;
   END IF;
   RETURN NULL;
@@ -289,6 +308,8 @@ CREATE TRIGGER zzzz_crx_end_no_cost_eligibility AFTER INSERT OR UPDATE OF produc
   FOR EACH ROW EXECUTE FUNCTION public._end_no_cost_eligibility();
 CREATE TRIGGER zzzz_crx_end_no_cost_eligibility AFTER INSERT OR UPDATE OF tote_product_id, bulk_product_id ON public.tote_fills
   FOR EACH ROW EXECUTE FUNCTION public._end_no_cost_eligibility();
+CREATE TRIGGER zzzz_crx_end_no_cost_eligibility AFTER INSERT OR UPDATE OF source_product_id, target_product_id ON public.product_stock_splits
+  FOR EACH ROW EXECUTE FUNCTION public._end_no_cost_eligibility();
 
 -- 4. Mark a product as a no-cost item (admin only, permanent, reason required, idempotent). The record (who, when,
 --    why) lives on the product row, where the guard makes it permanent; it is not copied to the activity feed,
@@ -313,11 +334,15 @@ BEGIN
   IF v_actor IS NULL THEN RAISE EXCEPTION 'AUTH_REQUIRED'; END IF;
   IF NOT public.is_admin() THEN RAISE EXCEPTION 'NOT_AUTHORIZED: admin required' USING ERRCODE = '42501'; END IF;
   IF p_product_id IS NULL THEN RAISE EXCEPTION 'PRODUCT_NOT_FOUND' USING ERRCODE = 'P0002'; END IF;
-  IF v_reason IS NULL OR v_reason !~ '[[:alnum:]]' OR left(v_reason, 500) !~ '[[:alnum:]]' THEN
+  IF v_reason IS NULL OR v_reason !~ '[[:alnum:]]' THEN
     RAISE EXCEPTION 'NO_COST_ITEM_REASON_REQUIRED: say why this product has no cost' USING ERRCODE = '22023';
   END IF;
+  -- Refused, never cut short: the reason is a permanent record.
+  IF length(v_reason) > 500 THEN
+    RAISE EXCEPTION 'NO_COST_ITEM_REASON_TOO_LONG: keep the reason to 500 characters or fewer' USING ERRCODE = '22023';
+  END IF;
   v_fingerprint := public._replay_fingerprint_20261015(jsonb_build_object(
-    'actor_id', v_actor, 'product_id', p_product_id, 'reason', left(v_reason, 500)));
+    'actor_id', v_actor, 'product_id', p_product_id, 'reason', v_reason));
   v_replay := public.check_idempotency_intent(p_idempotency_key, 'mark_product_no_cost_item', v_actor, v_fingerprint);
   IF v_replay IS NOT NULL THEN
     IF jsonb_typeof(v_replay->'result') IS DISTINCT FROM 'object' THEN RAISE EXCEPTION 'IDEMPOTENCY_RESULT_INVALID'; END IF;
@@ -400,7 +425,7 @@ BEGIN
 
     PERFORM set_config('app.no_cost_item_rpc', 'on', true);
     UPDATE public.products
-       SET no_cost_item = true, no_cost_item_reason = left(v_reason, 500),
+       SET no_cost_item = true, no_cost_item_reason = v_reason,
            no_cost_item_marked_by = v_actor, no_cost_item_marked_at = now(), updated_at = now()
      WHERE id = p_product_id;
     PERFORM set_config('app.no_cost_item_rpc', '', true);
@@ -3367,13 +3392,20 @@ BEGIN
   -- whose own table is covered.
   SELECT string_agg(c.relname, ', ' ORDER BY c.relname) INTO v_missed
     FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
-   WHERE n.nspname = 'public' AND c.relkind IN ('r', 'p') AND c.relname NOT LIKE 'product\_%'
+   WHERE n.nspname = 'public' AND c.relkind IN ('r', 'p')
      AND c.relname <> ALL (ARRAY['products', 'inventory', 'label_draft_targets', 'ingredient_map',
        'cmp_reference_generics', 'cmp_copy_overrides', 'integrity_negative_baseline', 'watchdog_flags',
        'cost_history', 'pricing_change_set_rows', 'pricing_change_set_preview_rows', 'pricing_change_set_warnings',
        'pricing_workbook_export_rows',
        'blend_ticket_product_weights', 'delivery_item_brands', 'invoice_dash_rup_keeps',
-       'invoice_line_brand_rup_captures', 'job_loader_worksheet_weights', 'job_product_epa'])
+       'invoice_line_brand_rup_captures', 'job_loader_worksheet_weights', 'job_product_epa',
+       -- The product's own catalog, label, rate and pricing setup. Each is named, so a new product_ table must be classified too.
+       'product_brands', 'product_change_history', 'product_cost_basis', 'product_cost_basis_change_rows',
+       'product_cost_basis_rollout', 'product_info_change_set_rows', 'product_label_drafts',
+       'product_margin_floor_changes', 'product_margin_floors', 'product_parent_copy_passes',
+       'product_parent_cost_reference', 'product_parent_members', 'product_rate_correction_passes', 'product_rate_events',
+       'product_size_net_weight_state', 'product_size_net_weight_values', 'product_supplier_links',
+       'product_weight_events'])
      AND (EXISTS (SELECT 1 FROM pg_constraint k WHERE k.conrelid = c.oid AND k.contype = 'f'
                      AND k.confrelid = 'public.products'::regclass)
           OR EXISTS (SELECT 1 FROM pg_attribute a WHERE a.attrelid = c.oid AND a.attnum > 0 AND NOT a.attisdropped

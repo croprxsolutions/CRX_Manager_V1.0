@@ -269,6 +269,7 @@ export function tahaLaneLine(n, { files, tahaApproved }) {
   return `  TAHA LANE: needs Taha's${guardOnly ? " or Max's (kalin-mv)" : ""} GitHub Approve - NOT READY: ${problem.reason} (gh pr edit ${n} --add-reviewer TahaKhanAbdalli)`;
 }
 
+const NO_CHALLENGE = /\bnot (yet )?(run|done)\b|\bskipped\b|\bpending\b|\btbd\b/i;
 // Plan contracts this PR changes must say how the cold challenge went (plan-contract.md Step 3). A warning, not a
 // gate: it looks for the word, so it cannot tell a real challenge from a mention, and it does not see a contract
 // written inside another plan or a risky change with no contract at all. `readFile` throws when it cannot read.
@@ -279,11 +280,20 @@ export function planChallengeLine(files, readFile) {
   for (const { filename } of files.filter((f) => /^docs\/plans\/[^/]*contract[^/]*\.md$/i.test(f.filename))) {
     let text;
     try { text = String(readFile(filename)); } catch { unread.push(filename); continue; }
-    const recorded = text.split(/\r?\n/).some((line) => /\bchallenged?\b/i.test(line) && !/\bnot (yet )?(run|done|challenged)\b|\bskipped\b/i.test(line));
+    const lines = text.split(/\r?\n/).filter((line) => line.trim());
+    const recorded = lines.some((line, i) => {
+      const word = line.search(/\bchallenge[sd]?\b/i);
+      // Only words at the start of the line or just after it can deny it; later ones on a long line are about something else.
+      if (word < 0 || /\bnot (yet )?challenged\b/i.test(line) || NO_CHALLENGE.test(line.slice(0, 40)) || NO_CHALLENGE.test(line.slice(word, word + 50))) return false;
+      // A bare "## Challenge" heading says nothing itself: the start of the next line must.
+      if (!/^#+\s*(\w+\s+)?challenge(\s+\w+)?\s*:?\s*$/i.test(line)) return true;
+      const next = lines[i + 1] || "#";
+      return !next.startsWith("#") && !NO_CHALLENGE.test(next.slice(0, 40));
+    });
     if (!recorded) missing.push(filename);
   }
   return [
-    missing.length && `  plan challenge: WARNING - no challenge recorded in ${missing.join(", ")} (run it, or write in the contract why none was needed; plan-contract.md Step 3)`,
+    missing.length && `  plan challenge: WARNING - no challenge recorded, or it was skipped, in ${missing.join(", ")} (run it, or check the reason given for skipping; plan-contract.md Step 3)`,
     unread.length && `  plan challenge: could not read ${unread.join(", ")} (deleted, or GitHub did not answer) - check by hand`,
   ].filter(Boolean).join("\n") || null;
 }

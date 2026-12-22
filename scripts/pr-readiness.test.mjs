@@ -304,9 +304,18 @@ code_review:
 {
   const plan = "docs/plans/2026-12-22-example-CONTRACT.md";
   const line = (text, filename = plan) => planChallengeLine([{ filename }], () => text);
-  assert.match(line("# Contract\nScreen only, no migration."), /WARNING - no challenge recorded in docs\/plans\/2026-12-22-example-CONTRACT\.md/);
+  assert.match(line("# Contract\nScreen only, no migration."), /WARNING - no challenge recorded, or it was skipped, in docs\/plans\/2026-12-22-example-CONTRACT\.md/);
   assert.match(line("## Challenge: not run"), /WARNING/);
   assert.match(line("Astra challenge skipped"), /WARNING/);
+  assert.match(line("Cold challenge: skipped (screen-only, no server change)."), /WARNING/);
+  assert.equal(line("The two plan challenges called for native validation and proof of the separate start; browser check pending."), null);
+  // A bare heading is not a record; what follows it is.
+  assert.match(line("## Challenge\n\nNot yet run."), /WARNING/);
+  assert.match(line("## Challenge\n"), /WARNING/);
+  assert.match(line("## Cold challenge\nNot run. No Codex here, so the Astra challenge could not start."), /WARNING/);
+  assert.match(line("## Challenge record\n\n## Risks"), /WARNING/);
+  assert.equal(line("## Challenge record\n\nAstra (high), 2026-12-21: 62 items."), null);
+  assert.equal(line("## Challenge\nNone needed: the behavior is unchanged."), null);
   assert.equal(line("## Cold challenge (Astra, high, 24 findings)"), null);
   assert.equal(line("The behavior is unchanged, so no new challenge was needed."), null);
   assert.equal(line("Challenged once by Astra.\nBrowser test: not run"), null);

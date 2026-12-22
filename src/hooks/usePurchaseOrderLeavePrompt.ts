@@ -1,5 +1,5 @@
 import { useCallback, useLayoutEffect, useRef, useState, type MouseEvent } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { useLocation, useNavigate } from 'react-router-dom';
 import type { LeaveOutcome } from '../components/purchase-orders/NewPurchaseOrderLeaveDialog';
 import { useUnsavedChanges } from './useUnsavedChanges';
 
@@ -9,6 +9,7 @@ import { useUnsavedChanges } from './useUnsavedChanges';
  */
 export function usePurchaseOrderLeavePrompt(shouldWarn: boolean) {
   const navigate = useNavigate();
+  const location = useLocation();
   // Lets the navigate() right after a successful save past the prompt (see useUnsavedChanges).
   const skipPromptRef = useRef(false);
   // Read when a save finishes. Holding a click and the choices below set it at once, so a reply that
@@ -23,7 +24,13 @@ export function usePurchaseOrderLeavePrompt(shouldWarn: boolean) {
     outcomeRef.current = next;
     showOutcome(next);
   }, []);
-  useLayoutEffect(() => { promptRef.current = blocker.state; }, [blocker.state]);
+  // The router asks before every navigation, including ones it cannot hold (a plain "#" link). Asking ends
+  // either held, which changes blocker.state, or done, which gives a new location object (its key can
+  // repeat). Following both means the mark cannot outlive the question, and no other render touches it.
+  useLayoutEffect(() => {
+    promptRef.current = blocker.state;
+    if (blocker.state !== 'blocked') setOutcome(null);
+  }, [blocker.state, location, setOutcome]);
 
   const openOrder = (poId: string) => {
     skipPromptRef.current = true;
@@ -66,6 +73,10 @@ export function usePurchaseOrderLeavePrompt(shouldWarn: boolean) {
     skipPromptRef.current = false;
     setOutcome(null);
   }, [setOutcome]);
+  /** Puts the result back after the form behind an open warning was cleared. */
+  const restoreOutcome = (ended: LeaveOutcome | null) => {
+    if (promptRef.current === 'blocked') setOutcome(ended);
+  };
 
-  return { open: blocker.state === 'blocked', outcome, setOutcome, report, followCheckLink, stay, leave, clear };
+  return { open: blocker.state === 'blocked', outcome, restoreOutcome, report, followCheckLink, stay, leave, clear };
 }

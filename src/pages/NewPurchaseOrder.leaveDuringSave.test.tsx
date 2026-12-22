@@ -2,9 +2,11 @@
  * NewPurchaseOrder.leaveDuringSave.test.tsx: leaving New PO once a save has been sent (#3900).
  * The other page tests mock useUnsavedChanges, so this file uses the real router, guard and dialogs.
  */
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { useEffect, useReducer } from 'react';
+import { flushSync } from 'react-dom';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
-import { Link, Outlet, RouterProvider, createMemoryRouter } from 'react-router';
+import { Link, Outlet, RouterProvider, createBrowserRouter, createMemoryRouter } from 'react-router';
 
 // Same module copy for the page's useNavigate and the guard's useBlocker.
 vi.mock('react-router-dom', async () => vi.importActual('react-router'));
@@ -55,21 +57,36 @@ const LOST: Reply = { data: null, error: new Error('Response lost') };
 
 let calls: Array<{ name: string; args: Record<string, unknown>; reply: (value: Reply) => Promise<void> }>;
 
-async function openForm() {
-  const router = createMemoryRouter([{
-    element: <><Link to="/elsewhere">Elsewhere</Link><Link to="/purchase-orders/new?product=product-2">Reorder second</Link><Outlet /></>,
-    children: [
-      { path: '/purchase-orders/new', element: <NewPurchaseOrder /> },
-      { path: '/purchase-orders/:id', element: <p>Saved order page</p> },
-      { path: '/purchase-orders', element: <p>Order list page</p> },
-      { path: '/elsewhere', element: <p>Elsewhere page</p> },
-    ],
-  }], { initialEntries: ['/purchase-orders/new'] });
-  render(<RouterProvider router={router} />);
+const rerenderPage = () => { window.dispatchEvent(new Event('test:rerender')); };
+/** The page, plus a way to render it again for a reason that has nothing to do with leaving. */
+function Page() {
+  const [, rerender] = useReducer((count: number) => count + 1, 0);
+  useEffect(() => {
+    window.addEventListener('test:rerender', rerender);
+    return () => window.removeEventListener('test:rerender', rerender);
+  }, []);
+  return <NewPurchaseOrder />;
+}
+const routes = () => [{
+  element: <><a href="#main-content">Skip to main content</a><Link to="/elsewhere">Elsewhere</Link><Link to="/purchase-orders/new?product=product-2">Reorder second</Link><Outlet /></>,
+  children: [
+    { path: '/purchase-orders/new', element: <Page /> },
+    { path: '/purchase-orders/:id', element: <p>Saved order page</p> },
+    { path: '/purchase-orders', element: <p>Order list page</p> },
+    { path: '/elsewhere', element: <p>Elsewhere page</p> },
+  ],
+}];
+
+async function fillForm() {
   fireEvent.click(await screen.findByRole('button', { name: 'Select Product' }));
   fireEvent.click(screen.getByRole('button', { name: /Test Herbicide/ }));
   fireEvent.change(screen.getByRole('spinbutton'), { target: { value: '5' } });
   await screen.findByDisplayValue('Test Vendor');
+}
+async function openForm() {
+  const router = createMemoryRouter(routes(), { initialEntries: ['/purchase-orders/new'] });
+  render(<RouterProvider router={router} />);
+  await fillForm();
   return router;
 }
 
@@ -214,6 +231,21 @@ describe('a save that finishes while the warning is open', () => {
     // One act: React draws nothing between the click and the reply.
     await act(async () => {
       screen.getByRole('link', { name: 'Elsewhere' }).click();
+      await save.reply(SAVED);
+    });
+    expect(router.state.location.pathname).toBe('/purchase-orders/new');
+    expect(await prompt()).toHaveTextContent('Purchase order savedPO-TEST-1 was saved as a draft.');
+    choose('Leave page');
+    expect(await screen.findByText('Elsewhere page')).toBeInTheDocument();
+  });
+
+  it('keeps the held click when the page renders for another reason before the warning is drawn', async () => {
+    const router = await openForm();
+    const save = await send('Save as Draft');
+    await act(async () => {
+      screen.getByRole('link', { name: 'Elsewhere' }).click();
+      flushSync(rerenderPage);
+      expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
       await save.reply(SAVED);
     });
     expect(router.state.location.pathname).toBe('/purchase-orders/new');
@@ -539,6 +571,59 @@ describe('another New PO link while a save is pending', () => {
     await waitFor(() => expect(router.state.location.search).toBe('?product=product-2'));
     await waitFor(() => expect(screen.getByPlaceholderText('Enter or select vendor...')).toHaveValue('Second Vendor'));
     fireEvent.change(screen.getByRole('spinbutton'), { target: { value: '3' } });
+    leaveFor('Elsewhere');
+    expect(await prompt()).toHaveTextContent('The changes you made on this page will be lost.');
+  });
+});
+
+// The router asks the guard about a plain "#" link but cannot hold it, so no warning opens.
+describe('the "Skip to main content" link', () => {
+  let router: ReturnType<typeof createBrowserRouter>;
+  afterEach(() => { router.dispose(); window.history.replaceState(null, '', '/'); });
+  async function openInBrowser(how: 'from another page' | 'directly') {
+    window.history.replaceState(null, '', how === 'directly' ? '/purchase-orders/new' : '/elsewhere');
+    router = createBrowserRouter(routes());
+    render(<RouterProvider router={router} />);
+    if (how !== 'directly') await act(async () => { await router.navigate('/purchase-orders/new'); });
+    await fillForm();
+  }
+  const skipLink = () => screen.getByRole('link', { name: 'Skip to main content' });
+
+  it.each([
+    ['from another page', 'Save as Draft', [SAVED]],
+    ['from another page', 'Submit PO', [SAVED, SUBMITTED]],
+    ['directly', 'Save as Draft', [SAVED]],
+    ['directly', 'Submit PO', [SAVED, SUBMITTED]],
+  ] as const)('page opened %s: %s still opens the order afterwards', async (how, action, replies) => {
+    await openInBrowser(how);
+    fireEvent.click(skipLink());
+    await waitFor(() => expect(router.state.location.hash).toBe('#main-content'));
+    expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
+    if (how === 'from another page') {
+      // The link counts as a new entry, so the form starts again, as it did before #3900.
+      await waitFor(() => expect(screen.getByRole('spinbutton')).toHaveValue(null));
+      await fillForm();
+    }
+    await send(action);
+    for (const [index, reply] of replies.entries()) {
+      await waitFor(() => expect(calls).toHaveLength(index + 1));
+      await calls[index].reply(reply);
+    }
+    expect(await screen.findByText('Saved order page')).toBeInTheDocument();
+    expect(router.state.location.pathname).toBe('/purchase-orders/po-1');
+    expect(calls).toHaveLength(replies.length);
+  });
+
+  it('does not keep a result for a later warning when the reply lands just after it', async () => {
+    await openInBrowser('from another page');
+    const save = await send('Save as Draft');
+    await act(async () => {
+      skipLink().click();
+      await vi.waitFor(() => expect(router.state.location.hash).toBe('#main-content'));
+      await save.reply(SAVED);
+    });
+    expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
+    await fillForm();
     leaveFor('Elsewhere');
     expect(await prompt()).toHaveTextContent('The changes you made on this page will be lost.');
   });

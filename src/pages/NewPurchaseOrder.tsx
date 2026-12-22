@@ -518,7 +518,7 @@ function NewPurchaseOrder() {
     if (pendingWrite.current || isAtStartedLocation() || !isCurrentAtPath(startedLocation.pathname)) return;
     resetForNewEntry();
     setSavedOrderNotice(result === undefined ? draftForFailure : savedOrderForNewEntry);
-    leavePrompt.setOutcome(promptOutcome);
+    leavePrompt.restoreOutcome(promptOutcome);
   };
 
   const leaveDialog = (

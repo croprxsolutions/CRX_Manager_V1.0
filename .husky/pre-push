@@ -39,7 +39,7 @@ fi
 CHECK_DIR="$(mktemp -d)" || exit 1
 CONTAINMENT_PID=""
 # On any exit, let running checks finish before their logs are removed. A scan still running after a quick
-# check failed is reported first, so its result is never hidden. The exit code is kept.
+# check failed is reported first, so its result is not hidden (unless interrupted). The exit code is kept.
 clean_up() {
   if [ -n "$CONTAINMENT_PID" ]; then
     echo "Waiting for the private-artifact scan to finish..."

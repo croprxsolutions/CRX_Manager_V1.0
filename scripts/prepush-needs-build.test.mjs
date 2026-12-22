@@ -143,6 +143,7 @@ check() {
   touch "$MARKS/$1.done"
 }
 git() { return 0; }
+tar() { return 1; }
 node() {
   case "$*" in
     *--map) echo "$MAP" ;;

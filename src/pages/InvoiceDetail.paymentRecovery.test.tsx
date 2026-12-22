@@ -317,6 +317,21 @@ describe('InvoiceDetail: Record Payment after a lost confirmation', () => {
     expect(screen.getByLabelText('Amount ($)')).toBeDisabled();
   });
 
+  it('a retry refused after the form was closed still says the first attempt may have saved', async () => {
+    const retry = held();
+    replies(lost, retry.reply);
+    open();
+    await loseFirstPayment();
+    const dialog = screen.getByRole('dialog', { name: 'Record Payment' });
+    send(dialog);
+    await sent(2);
+    fireEvent.click(within(dialog).getByRole('button', { name: /^Cancel/ }));
+    await retry.finish(refused);
+    await errorShown();
+    expect(mockToast).toHaveBeenCalledWith('error', expect.stringContaining('may already be saved'));
+    expect(stored()).toMatchObject({ saved: false });
+  });
+
   it('keeps the key and day of a Record Anyway whose reply was lost, and says so after a reload', async () => {
     replies(duplicate, lost, lost);
     const view = open();

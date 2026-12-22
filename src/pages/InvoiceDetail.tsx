@@ -1972,7 +1972,8 @@ function InvoiceDetail({ routeArea }: InvoiceDetailProps) {
       setPayRetryRefused(true);
       setShowPayModal(true);
     } else {
-      toast('error', refused ? reason : notConfirmed);
+      // With the form closed, a bare refusal would read as if the earlier unanswered attempt had not saved either.
+      toast('error', refused && (formOpen || !uncertain) ? reason : notConfirmed);
     }
     return uncertain;
   };

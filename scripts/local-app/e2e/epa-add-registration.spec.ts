@@ -97,7 +97,7 @@ test('an admin adds a missing EPA registration; a sales rep gets no form and the
       }, { key: apikey, number: other });
       expect(apikey).not.toBe('');
       expect(refused.status, JSON.stringify(refused)).toBeGreaterThanOrEqual(400);
-      expect(refused.body).toContain('ADMIN_REQUIRED');
+      expect(refused.body, JSON.stringify(refused)).toContain('ADMIN_REQUIRED');
       expect(localSql(`SELECT count(*) FROM public.epa_registrations WHERE epa_registration = '${other}';`)).toBe('0');
     } finally {
       await repContext.close();

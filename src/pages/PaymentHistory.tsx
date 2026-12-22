@@ -26,6 +26,7 @@ import {
   exportPaymentHistory, loadFailedMessage, paymentRowNote, readPaymentHistory, receivedShown, receivedTotals, type ReceivedRow,
 } from '../lib/paymentsReceived';
 import { runCriticalAction } from '../lib/criticalAction';
+import { pendingVoids } from '../lib/pendingVoids';
 import { parseLocalDate, todayInBusinessTz } from '../lib/dateUtils';
 import {
   dateRangeCaption,
@@ -158,9 +159,6 @@ function shownExpandedId(expandedId: string | null, shown: ReadonlyArray<{ id: s
   return expandedId && shown.some((p) => p.id === expandedId) ? expandedId : null;
 }
 
-// History can remount mid-void when staff switch A/R tabs. Only share completion, never payment details.
-const pendingVoids = new Map<string, Promise<void>>();
-
 export default function PaymentHistory({ onRefresh }: { onRefresh?: () => void }) {
   const { profile } = useAuth();
   const { toast } = useToast();
@@ -257,17 +255,10 @@ export default function PaymentHistory({ onRefresh }: { onRefresh?: () => void }
     setReading(false);
   }, [operator, toast]);
 
-  const latestRefresh = useRef(onRefresh);
-  useEffect(() => { latestRefresh.current = onRefresh; }, [onRefresh]);
-
   useEffect(() => {
-    let left = false;
     activeOperator.current = operator;
-    // Opened mid-void: the workspace may have read its totals before the void finished.
-    void pendingVoids.get(operator)?.then(() => { if (!left) latestRefresh.current?.(); });
     fetchPayments();
     return () => {
-      left = true;
       activeOperator.current = null;
       fetchSeq.current += 1;
     };

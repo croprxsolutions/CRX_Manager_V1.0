@@ -35,6 +35,7 @@ vi.mock('../lib/sentry', () => ({ Sentry: { captureException: vi.fn() } }));
 
 import PaymentHistory from './PaymentHistory';
 import AccountsReceivable from './AccountsReceivable';
+import { pendingVoids } from '../lib/pendingVoids';
 
 const set = (id: string, method: string, ref: string, day: string, cents: number, extra: Row = {}) => ({
   id, entity_type: 'payment', customer_id: 'c1', total_payment_cents: cents, total_allocated_cents: cents, payment_method: method, check_number: method === 'check' ? ref : null,
@@ -48,6 +49,7 @@ const row = (r: Partial<ReceivedRow>): ReceivedRow => ({
 
 beforeEach(() => {
   vi.clearAllMocks();
+  pendingVoids.clear();
   H.role = 'admin';
   // October: check 1001 ($1,000) paid Oct 5, returned (recorded) Nov 3. November: check 6311 and an ACH, and check
   // 6107 ($1,700) paid Nov 6 and returned Nov 20; a $400 Prepay Credits check entered Nov 4 and returned Nov 24.
@@ -165,32 +167,56 @@ describe('Payment History inside Accounts Receivable', () => {
     expect(historyReads()).toHaveLength(3);
   });
 
-  it.each(['tab', 'workspace'])('refreshes the summary when a void finishes after leaving and reopening the %s', async (what) => {
+  // The void commits before its reply comes back, or the reply is lost on the way.
+  it.each([
+    ['tab', 'success'], ['workspace', 'success'], ['default tab', 'success'], ['Refresh', 'success'],
+    ['workspace', 'lost'], ['default tab', 'lost'], ['Refresh', 'lost'],
+  ])('shows post-void totals after %s mid-void (%s reply)', async (what, outcome) => {
     let voided = false;
-    let finishVoid!: () => void;
-    const reply = new Promise((resolve) => { finishVoid = () => { voided = true; resolve({ data: { success: true }, error: null }); }; });
+    let settle!: () => void;
+    const reply = new Promise((resolve, reject) => {
+      settle = () => { voided = true; if (outcome === 'lost') reject(new Error('Failed to fetch')); else resolve({ data: { success: true }, error: null }); };
+    });
     H.rpc.mockImplementation((name: string) => {
       if (name === 'get_ar_aging') return pagedRpcReply(aging(voided ? 1000 : 100));
       if (name === 'void_payment') return reply;
       return { data: name === 'get_payments_received' ? H.received : null, error: null };
     });
-    const open = () => render(<MemoryRouter initialEntries={['/accounts-receivable?tab=payments']}><AccountsReceivable /></MemoryRouter>);
-    const first = open();
+    const open = (at: string) => render(<MemoryRouter initialEntries={[at]}><AccountsReceivable /></MemoryRouter>);
+    const first = open('/accounts-receivable?tab=payments');
     await screen.findByText('Total Owed');
     await voidCheck();
     fireEvent.keyDown(document, { key: 'Escape' });
-    if (what === 'workspace') {
-      first.unmount();
-      open();
-    } else {
+    if (what === 'tab') {
       fireEvent.click(screen.getByRole('button', { name: 'Transactions' }));
       fireEvent.click(screen.getByRole('button', { name: 'Payment History' }));
+    } else if (what === 'Refresh') {
+      fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
+    } else {
+      first.unmount();
+      open(what === 'workspace' ? '/accounts-receivable?tab=payments' : '/accounts-receivable');
     }
-    await screen.findByText('Total Owed');
-    expect(money('Net Position')).toHaveTextContent('$100.00');
-    await act(async () => { finishVoid(); });
+    await act(async () => { await new Promise((resolve) => { setTimeout(resolve, 20); }); });
+    // Asked for mid-void: say loading rather than show the old amounts. A tab switch alone asks for nothing.
+    if (what !== 'tab') expect(screen.queryByText('Net Position')).not.toBeInTheDocument();
+    await act(async () => { settle(); });
     await waitFor(() => expect(money('Net Position')).toHaveTextContent('$1,000.00'));
     expect(H.rpc.mock.calls.filter(([name]) => name === 'void_payment')).toHaveLength(1);
+  });
+
+  it('rereads both panels when a failed history is retried', async () => {
+    const reload = vi.fn(() => aging(300));
+    await openHistory(reload);
+    const working = H.rpc.getMockImplementation()!;
+    H.rpc.mockImplementation((name: string) => (name === 'get_payments_received' ? { data: null, error: { message: 'Offline' } } : working(name)));
+    fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
+    const retry = await screen.findByRole('button', { name: 'Try again' });
+    await waitFor(() => expect(reload).toHaveBeenCalledTimes(1));
+    H.rpc.mockImplementation(working);
+    fireEvent.click(retry);
+    await screen.findByText('6311');
+    await waitFor(() => expect(reload).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(money('Net Position')).toHaveTextContent('$300.00'));
   });
 });
 

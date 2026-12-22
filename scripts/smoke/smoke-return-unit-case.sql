@@ -11,6 +11,7 @@
 --       refused.
 --   U7  one order line billed under two spellings at one cost: a restocked return of all of it is credited with its cost reversal.
 --   U8  both spelled alike: credited exactly as before.
+--   U9  an old credit naming no line, written under the other spelling, still counts: the rest credits what is left.
 --   U6  the helper: Gal/gal/GAL/gallons/gl match; gal/qt, oz/fl oz, gal/ea, gal/ac vs gal, blank vs ea, NULL vs ea do not.
 -- HOW TO RUN: execute this whole file as ONE statement in a container (the prover does). It ALWAYS ends with an
 -- exception, so every fixture is rolled back: SMOKE_PASS_ROLLBACK when every case passes, SMOKE_FAIL otherwise.
@@ -293,6 +294,25 @@ BEGIN
     v_fails := v_fails || format(' (U8) failed: %s;', SQLERRM);
   END;
 
+  -- U9: an old credit naming no line (written under the order's spelling 'Gal') took one unit of a 3-unit line billed as 'gal';
+  -- the other two units still credit what is left (no more, no less), across the two spellings.
+  BEGIN
+    v_order := pg_temp.a2_order(v_admin, v_product.id, v_product.current_cost, v_customer, 100, 3, 'u9-' || v_suffix, 'Gal');
+    v_inv := pg_temp.a2_deliver(v_admin, v_order, v_customer, 3, 'u9-' || v_suffix, 'gal');
+    PERFORM pg_temp.a2_price(v_order, 150);
+    v_ret := pg_temp.a2_legacy_return(v_admin, v_customer, v_order, 1, 15000, 'unrecorded');
+    v_credit := pg_temp.a2_settle(v_admin, v_ret, 'u9a-' || v_suffix);
+    PERFORM pg_temp.a2_price(v_order, 100);
+    PERFORM pg_temp.a2_post(v_inv, 'u9-' || v_suffix);
+    v_ret2 := pg_temp.a2_return(v_admin, v_customer, v_order, 2, 'u9b-' || v_suffix);
+    v_credit2 := pg_temp.a2_settle(v_admin, v_ret2, 'u9b-' || v_suffix);
+    IF v_credit2 IS DISTINCT FROM 15000 THEN
+      v_fails := v_fails || format(' (U9) after an old $150 credit naming no line, the other two units credited %s cents across two spellings, want 15000;', v_credit2);
+    END IF;
+  EXCEPTION WHEN OTHERS THEN
+    v_fails := v_fails || format(' (U9) failed: %s;', SQLERRM);
+  END;
+
   -- U6: the helper (it exists only once the fix is applied).
   IF to_regprocedure('public._return_unit_same_20261221(text,text)') IS NULL THEN
     v_fails := v_fails || ' (U6) the unit helper does not exist;';
@@ -309,6 +329,6 @@ BEGIN
   END IF;
 
   IF v_fails <> '' THEN RAISE EXCEPTION 'SMOKE_FAIL:%', v_fails; END IF;
-  RAISE EXCEPTION 'SMOKE_PASS_ROLLBACK: return unit spelling, cases U1-U8';
+  RAISE EXCEPTION 'SMOKE_PASS_ROLLBACK: return unit spelling, cases U1-U9';
 END
 $smoke$;

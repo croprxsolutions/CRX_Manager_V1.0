@@ -238,6 +238,14 @@ BEGIN
          > greatest(v_left, 0) THEN
         RAISE EXCEPTION 'RETURN_SOURCE_LINE_CHANGED: an invoice line this return is credited from changed (voided, or credited by another return); cancel this return and create it again';
       END IF;
+      -- (20270429230200) the units too: credits that name no lot use up units, and the stored allocations may not pass
+      -- what is left of the line's units after them (the allocator skips them oldest-lot first)
+      IF coalesce((SELECT sum(s.quantity) FROM public.return_item_sources s WHERE s.return_item_id = v_line.id), 0)
+         > greatest(coalesce((SELECT sum(greatest(u.lot_qty - u.used_qty, 0))
+                                FROM public._return_line_lots_20270315(v_order_id, v_line.order_item_id, v_customer_id) l
+                                CROSS JOIN LATERAL public._return_lot_use_20270315(l.id, p_return_id) u), 0) - v_unlinked_qty, 0) THEN
+        RAISE EXCEPTION 'RETURN_SOURCE_LINE_CHANGED: an invoice line this return is credited from changed (voided, or credited by another return); cancel this return and create it again';
+      END IF;
       CONTINUE;
     END IF;
     FOR v_part IN

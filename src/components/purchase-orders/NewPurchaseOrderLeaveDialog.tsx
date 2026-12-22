@@ -54,8 +54,10 @@ function pendingWording(action: WriteStatus, orderNumber: string | null, isDirty
 }
 
 function uncertainResult(action: WriteStatus, orderNumber: string | null, isDirty: boolean): string {
-  if (!orderNumber) return 'We could not confirm whether this purchase order was saved. It may already be in Purchase Orders.';
-  if (isDirty) return `We could not confirm whether your changes to ${orderNumber} were saved. Check the order in Purchase Orders.`;
+  // The order or its changes are saved before a submission is sent, so here none was.
+  const notSubmitted = action === 'submitted' ? ' No submission was sent.' : '';
+  if (!orderNumber) return `We could not confirm whether this purchase order was saved. It may already be in Purchase Orders.${notSubmitted}`;
+  if (isDirty) return `We could not confirm whether your changes to ${orderNumber} were saved. Check the order in Purchase Orders.${notSubmitted}`;
   return action === 'submitted'
     ? `${orderNumber} was saved, but we could not confirm its submission. It may already be submitted. Check its status in Purchase Orders.`
     : `We could not confirm whether ${orderNumber} was saved again. Check the order in Purchase Orders.`;

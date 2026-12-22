@@ -222,6 +222,20 @@ describe('a save that finishes while the warning is open', () => {
     expect(await screen.findByText('Elsewhere page')).toBeInTheDocument();
   });
 
+  it('opens the saved order when staff choose to stay just as the reply lands', async () => {
+    const router = await openForm();
+    const save = await send('Save as Draft');
+    leaveFor('Elsewhere');
+    const stay = within(await prompt()).getByRole('button', { name: 'Stay on this page' });
+    // One act: the result has arrived but is not drawn when the choice is made.
+    await act(async () => {
+      await save.reply(SAVED);
+      stay.click();
+    });
+    expect(await screen.findByText('Saved order page')).toBeInTheDocument();
+    expect(router.state.location.pathname).toBe('/purchase-orders/po-1');
+  });
+
   it.each(['View order', 'Escape'])('%s opens the saved order', async (how) => {
     const router = await finishWithPromptOpen('Save as Draft', SAVED);
     await screen.findByText(/was saved as a draft/);
@@ -326,6 +340,8 @@ describe('what the warning says for each action and result', () => {
   const RETRY = ' Stay here to retry it with the same details. After you leave, check the list before entering it again.';
   const NEW_UNKNOWN = `We could not confirm whether this purchase order was saved. It may already be in Purchase Orders.${RETRY}`;
   const EDITS_UNKNOWN = `We could not confirm whether your changes to PO-TEST-1 were saved. Check the order in Purchase Orders.${RETRY}`;
+  const NEW_NOT_SUBMITTED = `We could not confirm whether this purchase order was saved. It may already be in Purchase Orders. No submission was sent.${RETRY}`;
+  const EDITS_NOT_SUBMITTED = `We could not confirm whether your changes to PO-TEST-1 were saved. Check the order in Purchase Orders. No submission was sent.${RETRY}`;
   const NEW_REFUSED = 'The save was refused and no order was created. If you leave, what you entered will be lost.';
   const EDITS_REFUSED = 'Your changes to PO-TEST-1 were refused. If you leave, they will be lost.';
   const SUBMIT_PENDING = 'PO-TEST-1 is saved, and its submission has already been sent. Leaving will not cancel it: the order may still be submitted. Check its status in Purchase Orders.';
@@ -358,7 +374,7 @@ describe('what the warning says for each action and result', () => {
 
     ['create and submit, create pending', 'new', 'Submit PO', [], PENDING, 'This purchase order has already been sent. Leaving will not cancel it: it may still be saved and submitted. Look for it in Purchase Orders before entering it again.'],
     ['create and submit, create refused', 'new', 'Submit PO', [REFUSED], 'Leave without saving?', NEW_REFUSED],
-    ['create and submit, create reply lost', 'new', 'Submit PO', [LOST], UNKNOWN, NEW_UNKNOWN],
+    ['create and submit, create reply lost', 'new', 'Submit PO', [LOST], UNKNOWN, NEW_NOT_SUBMITTED],
     ['create and submit, submission pending', 'new', 'Submit PO', [SAVED], PENDING, SUBMIT_PENDING],
     ['create and submit, succeeded', 'new', 'Submit PO', [SAVED, SUBMITTED], 'Purchase order submitted', SUBMIT_DONE],
     ['create and submit, submission refused', 'new', 'Submit PO', [SAVED, REFUSED], 'Submission refused', SUBMIT_REFUSED],
@@ -366,7 +382,7 @@ describe('what the warning says for each action and result', () => {
 
     ['edits and submit, update pending', 'edited', 'Submit PO', [], PENDING, 'Your changes to PO-TEST-1 have already been sent. Leaving will not cancel them: they may still be saved and the order submitted. Check the order in Purchase Orders.'],
     ['edits and submit, update refused', 'edited', 'Submit PO', [REFUSED], 'Leave without saving?', EDITS_REFUSED],
-    ['edits and submit, update reply lost', 'edited', 'Submit PO', [LOST], UNKNOWN, EDITS_UNKNOWN],
+    ['edits and submit, update reply lost', 'edited', 'Submit PO', [LOST], UNKNOWN, EDITS_NOT_SUBMITTED],
     ['edits and submit, submission pending', 'edited', 'Submit PO', [SAVED], PENDING, SUBMIT_PENDING],
     ['edits and submit, succeeded', 'edited', 'Submit PO', [SAVED, SUBMITTED], 'Purchase order submitted', SUBMIT_DONE],
     ['edits and submit, submission refused', 'edited', 'Submit PO', [SAVED, REFUSED], 'Submission refused', SUBMIT_REFUSED],

@@ -16,7 +16,13 @@ export function usePurchaseOrderLeavePrompt(shouldWarn: boolean) {
   const promptRef = useRef<string>('unblocked');
   const markBlocked = useCallback(() => { promptRef.current = 'blocked'; }, []);
   const blocker = useUnsavedChanges(shouldWarn, skipPromptRef, markBlocked);
-  const [outcome, setOutcome] = useState<LeaveOutcome | null>(null);
+  const [outcome, showOutcome] = useState<LeaveOutcome | null>(null);
+  // The same result, readable before it renders: "Stay" clicked in that moment must still open the order.
+  const outcomeRef = useRef<LeaveOutcome | null>(null);
+  const setOutcome = useCallback((next: LeaveOutcome | null) => {
+    outcomeRef.current = next;
+    showOutcome(next);
+  }, []);
   useLayoutEffect(() => { promptRef.current = blocker.state; }, [blocker.state]);
 
   const openOrder = (poId: string) => {
@@ -45,10 +51,11 @@ export function usePurchaseOrderLeavePrompt(shouldWarn: boolean) {
     return null;
   };
   const stay = () => {
+    const ended = outcomeRef.current;
     promptRef.current = 'unblocked';
     setOutcome(null);
     blocker.reset?.();
-    if (outcome?.kind === 'saved' && outcome.openOrder) openOrder(outcome.id);
+    if (ended?.kind === 'saved' && ended.openOrder) openOrder(ended.id);
   };
   const leave = () => {
     promptRef.current = 'proceeding';
@@ -58,7 +65,7 @@ export function usePurchaseOrderLeavePrompt(shouldWarn: boolean) {
   const clear = useCallback(() => {
     skipPromptRef.current = false;
     setOutcome(null);
-  }, []);
+  }, [setOutcome]);
 
   return { open: blocker.state === 'blocked', outcome, setOutcome, report, followCheckLink, stay, leave, clear };
 }

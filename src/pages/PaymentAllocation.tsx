@@ -49,6 +49,7 @@ import {
 import { daysSinceBusinessDate, parseLocalDate, todayInBusinessTz } from '../lib/dateUtils';
 import { Sentry } from '../lib/sentry';
 import { usePaymentRecovery } from '../hooks/usePaymentRecovery';
+import { requireConfirmedReceipt } from '../lib/paymentReceipt';
 import PaymentRecoveryNotice from '../components/invoices/PaymentRecoveryNotice';
 import { useIdempotencyKey } from '../hooks/useIdempotencyKey';
 import { isDefinitiveRpcRejection } from '../lib/idempotency';
@@ -280,18 +281,6 @@ function paymentArgs(
     p_performed_by: actor,
     p_idempotency_key: idemKey,
   };
-}
-
-// The reply must describe the payment that was sent. allocate_payment pays each invoice exactly what was asked and
-// puts the rest in prepay, and a replay returns the first reply to the same request, so an honest reply always matches.
-function requireConfirmedReceipt(result: PaymentAllocationResult, payment: PaymentEntry) {
-  const allocated = payment.allocations.reduce((sum, a) => sum + a.amount_cents, 0);
-  const count = (n: number) => Number.isSafeInteger(n) && n >= 0;
-  if (result?.success !== true || !/^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i.test(result.allocation_set_id)
-    || !count(result.total_allocated_cents) || !count(result.prepay_created_cents) || !count(result.invoices_paid)
-    || result.total_allocated_cents !== allocated || result.prepay_created_cents !== payment.cents - allocated) {
-    throw new Error('Payment was not confirmed. Check Payment History or ask the office before entering it again.');
-  }
 }
 
 export default function PaymentsPage() {
@@ -938,7 +927,7 @@ function PaymentAllocation({ onChecked, focusCustomer }: { onChecked: () => void
       const { data, error } = await supabase.rpc('allocate_payment', args);
       if (error) throw error;
       const result = assertRpcResult<PaymentAllocationResult>(data, 'allocate_payment');
-      requireConfirmedReceipt(result, payment);
+      requireConfirmedReceipt(result, { cents: payment.cents, allocatedCents: payment.allocations.reduce((sum, a) => sum + a.amount_cents, 0) });
       recovery.confirmReceipt();
       if (!mountedRef.current) return;
       allocatePaymentIdem.resetKey();
@@ -1034,6 +1023,7 @@ function PaymentAllocation({ onChecked, focusCustomer }: { onChecked: () => void
   /* ── Render ──────────────────────────────────────────────────────── */
   if (recovery.pending) {
     return <PaymentRecoveryNotice
+      key={recovery.pending.id}
       payment={recovery.pending}
       message={recovery.message}
       canSeeHistory={hasPageAccess(role, deniedPages ?? [], 'payment-history')}

@@ -317,6 +317,7 @@ export default function RecordSearchPicker<T extends { id: string }>({
     if (event.key === 'Tab' && !event.shiftKey && !event.altKey && !event.ctrlKey && !event.metaKey && failureShown && retryRef.current) {
       // The list floats in document.body, so Tab would skip Retry; send focus there.
       event.preventDefault();
+      event.stopPropagation(); // a dialog's focus trap must not act on the box we just left
       retryRef.current.focus();
     } else if (event.key === 'ArrowDown') {
       event.preventDefault();
@@ -339,6 +340,7 @@ export default function RecordSearchPicker<T extends { id: string }>({
   const handleRetryKeyDown = (event: React.KeyboardEvent<HTMLButtonElement>) => {
     if (event.key === 'Tab' && !event.altKey && !event.ctrlKey && !event.metaKey) {
       event.preventDefault();
+      event.stopPropagation(); // we place focus ourselves; a dialog's focus trap would move it again
       const input = inputRef.current;
       if (!input) return;
       if (event.shiftKey) { focusBox(); return; }

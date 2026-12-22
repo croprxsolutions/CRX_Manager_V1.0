@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, createEvent, fireEvent, render, screen } from '@testing-library/react';
 import RecordSearchPicker from './RecordSearchPicker';
+import Modal from './Modal';
 
 vi.mock('../../lib/sentry', () => ({ Sentry: { captureException: vi.fn() } }));
 const toast = vi.fn();
@@ -173,5 +174,36 @@ describe('RecordSearchPicker: Retry from the keyboard', () => {
     const tab = createEvent.keyDown(input, { key: 'Tab' });
     fireEvent(input, tab);
     expect(tab.defaultPrevented).toBe(false);
+  });
+});
+
+describe('RecordSearchPicker: Retry inside a dialog', () => {
+  async function failedInDialog() {
+    replies.push(Promise.resolve({ data: null, error: new Error('down') }));
+    render(
+      <Modal open onClose={() => undefined} title="Pick" footer={<button type="button">Cancel</button>}>
+        <RecordSearchPicker<Row>
+          value="" selectedLabel="" onSelect={() => undefined} search={search}
+          getLabel={(r) => r.name} noun="widgets" sentryContext="test" ariaLabel="Widget"
+        />
+      </Modal>,
+    );
+    const input = typeInto('A');
+    await settle();
+    fireEvent.keyDown(input, { key: 'Tab' });
+    return { input, retry: screen.getByRole('button', { name: 'Retry' }) };
+  }
+
+  it('Tab from Retry lands on the next dialog control instead of being trapped past it', async () => {
+    const { retry } = await failedInDialog();
+    expect(retry).toHaveFocus();
+    fireEvent.keyDown(retry, { key: 'Tab' });
+    expect(screen.getByRole('button', { name: 'Cancel' })).toHaveFocus();
+  });
+
+  it('Shift+Tab from Retry returns to the box even when it is the first dialog control', async () => {
+    const { input, retry } = await failedInDialog();
+    fireEvent.keyDown(retry, { key: 'Tab', shiftKey: true });
+    expect(input).toHaveFocus();
   });
 });

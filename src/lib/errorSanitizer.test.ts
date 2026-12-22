@@ -19,6 +19,13 @@ describe('sanitizeError', () => {
       .toMatch(/^This statement date is in the past/);
   });
 
+  it('explains the sales rep credit ownership refusals in plain words', () => {
+    expect(sanitizeError({ message: 'INVOICE_SCOPE_DENIED: a sales rep applies credits only on invoices under their own name' }))
+      .toBe('You can only change or post invoices under your own name');
+    expect(sanitizeError({ message: 'CREDIT_MEMO_SCOPE_DENIED: a sales rep applies only credit memos under their own name' }))
+      .toBe('You can only apply credit memos under your own name. Ask an admin to apply this one');
+  });
+
   it('explains how to correct mismatched rebate claim links', () => {
     expect(sanitizeError({ message: 'REBATE_CLAIM_ORDER_CUSTOMER_MISMATCH' }))
       .toBe('Choose a customer billed on the selected order');

@@ -2644,7 +2644,7 @@ describe('InvoiceDetail — one main action per status, same actions and people 
 
   it('posted, sales rep: Print…, More with only Unpost…, Apply credit… as the main button; no cost or margin', async () => {
     authRole.value = 'sales_rep';
-    load(posted);
+    load({ ...posted, created_by: 'user-1', salesman_id: null });
     renderInvoiceDetail();
     const apply = await screen.findByRole('button', { name: 'Apply credit…' });
     expect(isPrimary(apply)).toBe(true);
@@ -2654,6 +2654,58 @@ describe('InvoiceDetail — one main action per status, same actions and people 
     expect(menuNames()).toEqual(['Unpost…']);
     expect(screen.queryByText('Cost')).not.toBeInTheDocument();
     expect(screen.queryByText('Margin')).not.toBeInTheDocument();
+  });
+
+  it.each([
+    ['another rep is the salesperson', { created_by: 'someone-else', salesman_id: 'another-rep' }, false],
+    ['the rep created it but another rep is the salesperson', { created_by: 'user-1', salesman_id: 'another-rep' }, false],
+    ['someone else created it and it has no salesperson', { created_by: 'someone-else', salesman_id: null }, false],
+    ['the rep is the salesperson', { created_by: 'someone-else', salesman_id: 'user-1' }, true],
+    ['the rep created it and it has no salesperson', { created_by: 'user-1', salesman_id: null }, true],
+  ])('posted, sales rep, %s: Apply credit… offered only under their own name', async (_label, owners, offered) => {
+    authRole.value = 'sales_rep';
+    load({ ...posted, ...owners });
+    renderInvoiceDetail();
+    await screen.findByRole('button', { name: 'Print…' });
+    const toolbar = names(); // read first: the open menu hides the toolbar
+    const menu = screen.queryByRole('button', { name: 'More actions' });
+    if (menu) fireEvent.click(menu);
+    const all = [...toolbar, ...screen.queryAllByRole('menuitem').map((el) => el.textContent)];
+    expect(all.includes('Apply credit…')).toBe(offered);
+  });
+
+  it('sales rep: the credit list holds only credit memos under their own name', async () => {
+    authRole.value = 'sales_rep';
+    const memos = [
+      { id: 'm-1', invoice_number: 'CM-MINE', balance_cents: -500, salesman_id: 'user-1', created_by: 'an-admin' },
+      { id: 'm-2', invoice_number: 'CM-OTHERS', balance_cents: -700, salesman_id: 'another-rep', created_by: 'user-1' },
+    ];
+    let reads = 0;
+    mockFrom.mockImplementation((table: string) => (table === 'invoices'
+      ? buildChain({ data: ++reads <= 2 ? { ...posted, salesman_id: 'user-1' } : memos, error: null })
+      : buildChain({ data: table === 'invoice_items' ? lines : [], error: null })));
+    renderInvoiceDetail();
+    fireEvent.click(await screen.findByRole('button', { name: 'Apply credit…' }));
+    const dialog = await screen.findByRole('dialog', { name: 'Apply a credit memo?' });
+    expect(within(dialog).getByText(/CM-MINE/)).toBeInTheDocument();
+    expect(within(dialog).queryByText(/CM-OTHERS/)).not.toBeInTheDocument();
+  });
+
+  it('sales rep with no credit memo under their own name is told so', async () => {
+    authRole.value = 'sales_rep';
+    load({ ...posted, salesman_id: 'user-1' });
+    renderInvoiceDetail();
+    fireEvent.click(await screen.findByRole('button', { name: 'Apply credit…' }));
+    await waitFor(() => expect(mockToast).toHaveBeenCalledWith('info',
+      'This customer has no available credit memos under your name. An admin can check for others'));
+  });
+
+  it('posted, admin on a rep\'s invoice: Apply credit… is offered', async () => {
+    load({ ...posted, created_by: 'someone-else', salesman_id: 'another-rep' });
+    renderInvoiceDetail();
+    await screen.findByRole('button', { name: 'Record payment' });
+    openMore();
+    expect(menuNames()).toContain('Apply credit…');
   });
 
   it('field-application draft from a job: Transfer to scheduling… sits in More and opens the same confirm', async () => {

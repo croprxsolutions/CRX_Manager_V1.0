@@ -23,6 +23,7 @@ import {
   type DuplicateOutcome,
 } from '../lib/paymentDuplicate';
 import { requireGroupVersions, requirePostVersion } from '../lib/invoicePostVersion';
+import { isUnderOwnName } from '../lib/myRecords';
 import { useUnsavedChanges } from '../hooks/useUnsavedChanges';
 import UnsavedChangesModal from '../components/ui/UnsavedChangesModal';
 import { assertInvoiceSendable } from '../lib/invoiceSendDisposition';
@@ -1966,7 +1967,7 @@ export default function InvoiceDetail({ routeArea }: { routeArea?: 'field' | 'ch
     if (!invoice?.customer_id) { toast('error', 'This invoice has no customer linked'); return; }
     const { data, error } = await supabase
       .from('invoices')
-      .select('id, invoice_number, balance_cents')
+      .select('id, invoice_number, balance_cents, salesman_id, created_by')
       .eq('customer_id', invoice.customer_id)
       .eq('invoice_type', 'credit_memo')
       .eq('status', 'posted')
@@ -1974,7 +1975,9 @@ export default function InvoiceDetail({ routeArea }: { routeArea?: 'field' | 'ch
       .is('deleted_at', null)
       .order('invoice_date', { ascending: true });
     if (error) { toast('error', sanitizeError(error)); return; }
-    let credits = (data || []) as Array<{ id: string; invoice_number: string; balance_cents: number }>;
+    // A sales rep may use only credit memos under their own name, as the server checks.
+    let credits = (data || [])
+      .filter((memo) => isAdmin || isUnderOwnName(memo, profile?.id)) as Array<{ id: string; invoice_number: string; balance_cents: number }>;
     const unresolved = unresolvedApplyCreditIntent?.targetInvoiceId === id
       ? unresolvedApplyCreditIntent
       : null;
@@ -1993,7 +1996,11 @@ export default function InvoiceDetail({ routeArea }: { routeArea?: 'field' | 'ch
       setShowApplyCreditModal(true);
       return;
     }
-    if (credits.length === 0) { toast('info', 'This customer has no available credit memos to apply'); return; }
+    if (credits.length === 0) {
+      toast('info', isAdmin ? 'This customer has no available credit memos to apply'
+        : 'This customer has no available credit memos under your name. An admin can check for others');
+      return;
+    }
     const first = credits[0];
     setAvailableCredits(credits);
     setSelectedCreditId(first.id);
@@ -2521,6 +2528,8 @@ export default function InvoiceDetail({ routeArea }: { routeArea?: 'field' | 'ch
           applyCredit={!isNew && invoice.invoice_type !== 'credit_memo'
             && (invoice.status === 'posted' || invoice.status === 'overdue')
             && (invoice.balance_cents || 0) > 0 && isAdminOrRep
+            // A sales rep applies credits only on invoices under their own name, as the server checks.
+            && (isAdmin || isUnderOwnName(invoice, profile?.id))
             ? { onClick: () => void openApplyCredit() }
             : undefined}
           // #28/U16b: Unpost — reverse a posting on a field-application or chemical-sale invoice back to the

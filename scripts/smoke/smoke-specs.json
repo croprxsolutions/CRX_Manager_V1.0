@@ -1737,6 +1737,18 @@
         "billing"
       ]
     },
+    "statement_activity": {
+      "chain": "smoke-statement-activity.sql",
+      "container_prover": "prove-statement-activity-real-schema.mjs",
+      "description": "Migration 20270502110000 (T2.1): each statement invoice row carries activity (payments, prepay, credits active at the cutoff, write-offs, early-pay discounts, returned checks), oldest first, and total plus activity equals the balance to the cent on every row; a paid amount no ledger row explains prints as one Payments received row; voided invoices stay off, the Chem Man opening balance stays on, amount due still nets open credits and prepay, and a sales rep is still refused. Built through the app's own RPCs for a fake farm; every fixture rolls back.",
+      "covers": [
+        "get_detailed_statement_data"
+      ],
+      "area": [
+        "billing",
+        "regression"
+      ]
+    },
     "delete_rebate_program": {
       "chain": "smoke-delete-rebate-program.sql",
       "description": "Deleting a rebate program removes it and all of its claims in one transaction; a non-admin, a missing key and an unknown program are refused with nothing deleted; a retry with the same key replays and the key cannot be reused for another program.",

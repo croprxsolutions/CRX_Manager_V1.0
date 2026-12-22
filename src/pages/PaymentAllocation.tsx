@@ -1083,14 +1083,14 @@ export default function PaymentAllocation() {
                       icon={<RotateCcw className="w-4 h-4" />}
                       onClick={handleClearAllocations}
                       showChevron={false}
-                      disabled={submitting || loadingInvoices || !hasAllocations}
+                      disabled={submitting || invoicesNotReady || !hasAllocations}
                     >
                       Clear
                     </Button>
                   </div>
                 </div>
 
-                {earlyPayCheckMatch && !loadingInvoices && (
+                {earlyPayCheckMatch && !invoicesNotReady && (
                   <div className="mb-3 flex flex-wrap items-center gap-x-3 gap-y-1 text-[13px] leading-5 text-secondary">
                     <span className="flex min-w-0 flex-[1_1_16rem] items-start gap-1.5">
                       <Tag aria-hidden="true" className="mt-0.5 h-4 w-4 shrink-0 text-crx-green" />

@@ -1,16 +1,13 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 
-const { mockFrom } = vi.hoisted(() => ({ mockFrom: vi.fn() }));
-vi.mock('./db', () => ({ supabase: { from: mockFrom } }));
+const { mockFrom, mockRpc } = vi.hoisted(() => ({ mockFrom: vi.fn(), mockRpc: vi.fn() }));
+vi.mock('./db', () => ({ supabase: { from: mockFrom }, supabaseUntyped: { rpc: mockRpc }, assertRpcResult: (data: unknown) => data }));
 
 import { readSprayedFigures, sprayedFields, sprayedProducts, sprayedQuantity } from './sprayRecordFigures';
 import { buildApplicatorSheetData, type BuildSheetInput } from './applicatorSheetData';
 import { buildChemicalSummaryReportData } from './chemicalSummaryReportData';
 
-const answer = (rows: unknown[], appliedAcres = 80, endedUnsprayed: string | null = null, status = 'completed', openCorrection = false) => mockFrom.mockImplementation((table: string) => {
-  if (table === 'field_job_corrections') return {
-    select: () => ({ eq: () => ({ is: () => ({ limit: async () => ({ data: openCorrection ? [{ id: 'c1' }] : [], error: null }) }) }) }),
-  };
+const answer = (rows: unknown[], appliedAcres = 80, endedUnsprayed: string | null = null, status = 'completed') => mockFrom.mockImplementation((table: string) => {
   if (table === 'application_records') return {
     select: () => ({ eq: () => ({ eq: () => ({ order: () => ({
       range: async () => ({ data: rows, error: null, count: rows.length }),
@@ -25,7 +22,7 @@ const SPRAYED = {
   application_record_fields: [{ field_id: 'f1', acres: '80.00' }],
 };
 
-beforeEach(() => vi.clearAllMocks());
+beforeEach(() => { vi.clearAllMocks(); mockRpc.mockResolvedValue({ data: [], error: null }); });
 
 describe('readSprayedFigures', () => {
   it('reads the sprayed acres and scales each line as billing does, numbers given as text included', async () => {
@@ -88,11 +85,25 @@ describe('readSprayedFigures', () => {
     expect(sprayedFields(await readSprayedFigures('batch'), fields)).toMatchObject([{ acres: 80, crop: 'Wheat' }]);
   });
 
-  it('refuses an office print while a Field 2.5 correction is open on the job', async () => {
-    answer([filed('a', 80, 5, 0.0625)], 80, null, 'completed', true);
-    await expect(readSprayedFigures('batch')).rejects.toThrow(/correction is open/);
+  it('refuses every print while a Field 2.5 correction is open on the job, or when that cannot be checked', async () => {
     answer([filed('a', 80, 5, 0.0625)]);
     await expect(readSprayedFigures('batch')).resolves.toBeTruthy();
+    mockRpc.mockResolvedValue({ data: ['batch'], error: null });
+    await expect(readSprayedFigures('batch')).rejects.toThrow(/correction is open/);
+    await expect(readSprayedFigures('batch', { office: false, finished: true })).rejects.toThrow(/correction is open/);
+    expect(mockRpc).toHaveBeenCalledWith('field_jobs_in_correction', { p_job_ids: ['batch'] });
+    // A job an earlier correction emptied has no filed record until Finish: not "ended unsprayed" either.
+    answer([], 0, '2026-12-10T12:00:00Z');
+    await expect(readSprayedFigures('batch')).rejects.toThrow(/correction is open/);
+    answer([filed('a', 80, 5, 0.0625)]);
+    mockRpc.mockResolvedValue({ data: null, error: new Error('offline') });
+    await expect(readSprayedFigures('batch')).rejects.toThrow('offline');
+  });
+
+  it('never asks about corrections for an ordinary job', async () => {
+    answer([SPRAYED]);
+    await readSprayedFigures('job-1');
+    expect(mockRpc).not.toHaveBeenCalled();
   });
 
   it('reads a Field 2.5 mixed line as CRX stock and customer-supplied parts, never all CRX', async () => {

@@ -63,6 +63,7 @@ correction, so a record cannot go stale).
 | RPC | Who | Notes |
 |---|---|---|
 | `get_field_job_usage(job)` | office | Products (planned, actual, flag, decision, billable, price status, `state`), per-field split, tank log, flags, label notes (per product), corrections, readiness. |
+| `field_jobs_in_correction(jobs[])` | any active signed-in user | The given jobs that have a correction open (ids only). Every print and export of filed batch records asks it first, crew included, because crew and Jobs-denied reps cannot read the corrections table. |
 | `field_job_billing_ready(job)` | office | `{ready, reasons[], billable[]}`; slice 3 calls the reasons helper under its own locks (see 2.3). |
 | `decide_field_job_product(job, product, choice, state, quantity, reason, key)` | office; admin once invoiced | Flagged CRX product only; `state` is what the screen showed. |
 | `confirm_field_job_zero_price(job, product, state, reason, key)` | office; admin once invoiced | Billable CRX product with no positive price only; bound to today's billable quantity. |
@@ -213,8 +214,8 @@ re-files on an invoiced job (Finish neither sets nor clears it; a retired record
   another job's later acres must be accepted again before Finish (correct: the tank's numbers did change); the Jobs
   screen's own close precheck does not yet name a water-only tank (the database refuses it with a clear message; PR 2
   adds it to the precheck); a retry key reused by a different action after its 24-hour receipt expired is refused
-  as reuse (the app makes a new key for every action, so this needs a client bug). Crew cannot read corrections, but
-  crew cannot correct a closed job either, and the crew print path reads only their own filed passes.
+  as reuse (the app makes a new key for every action, so this needs a client bug). Not deferred
+  any more: crew prints and the logbook export now check for an open correction too (case 37).
 
 ### 2.5 Legal record: one line per product
 
@@ -278,8 +279,10 @@ after PR 1 is on staging.
    for one is defensive.
 35. A dry product stocked in pounds with a 16 oz/ac recipe plans 10 lb on 10 ac ('oz' on a dry product is a dry ounce).
 36. A closed job's tank fix putting the grower's liquid product in pounds is refused (`FIELD_LOAD_CORRECTION_UNIT`).
-37. (app) The office spray report refuses to print while a correction is open on the job
-   (`src/lib/sprayRecordFigures.test.ts`), so a fixed tank's old dose is never printed as current (Sol r5 HIGH).
+37. While a correction is open, crew, a Jobs-denied rep and a rep each learn it from `field_jobs_in_correction` (inactive
+   and signed-out users refused), and after Finish it is clear. In the app, office and crew spray reports and the logbook
+   export refuse until Finish or when the check fails, and an applicator sheet's history shows "Spray record being
+   corrected" instead of the old rates (Sol r5 HIGH; unit tests).
 10. Invoiced: rep start/decide/edit/finish refused, admin allowed; finish → `billable_before` ≠ `billable_after`
     shown; prices keep their day; status stays invoiced.
 11. Roles: applicator, driver, anon, inactive admin and rep with Jobs denied refused on every new RPC; no direct

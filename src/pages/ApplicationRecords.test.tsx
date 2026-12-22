@@ -3,9 +3,9 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { buildInMemoryQuery } from '../test-utils/inMemoryQuery';
 import ApplicationRecords from './ApplicationRecords';
 
-const { from, toast, exportToCSV } = vi.hoisted(() => ({ from: vi.fn(), toast: vi.fn(), exportToCSV: vi.fn() }));
+const { from, rpc, toast, exportToCSV } = vi.hoisted(() => ({ from: vi.fn(), rpc: vi.fn(), toast: vi.fn(), exportToCSV: vi.fn() }));
 
-vi.mock('../lib/db', () => ({ supabase: { from } }));
+vi.mock('../lib/db', () => ({ supabase: { from }, supabaseUntyped: { rpc }, assertRpcResult: (data: unknown) => data }));
 vi.mock('../lib/sentry', () => ({ Sentry: { captureException: vi.fn() } }));
 vi.mock('../lib/csvExport', () => ({ exportToCSV, fmtDateCSV: vi.fn() }));
 vi.mock('../components/ui/Toast', () => ({ useToast: () => ({ toast }) }));
@@ -103,4 +103,23 @@ it('ignores a preceding filter response that arrives after the selected farm loa
   expect(screen.queryByText('Record A')).not.toBeInTheDocument();
   fireEvent.click(exportButton());
   expect(exportToCSV).toHaveBeenCalledWith([expect.objectContaining({ record_number: 'Record B' })], expect.any(Array), 'application_records');
+});
+
+it('does not export a batch record whose job has a correction open, or when that cannot be checked', async () => {
+  const batch = records.map((record) => ({ ...record, source_type: 'job', source_id: `job-${record.id}`, job_applied_record_id: `pass-${record.id}` }));
+  from.mockImplementation((table: string) => buildInMemoryQuery(table === 'customers_crew' ? customers : batch));
+  render(<ApplicationRecords />);
+  await screen.findByText('Record A');
+
+  rpc.mockResolvedValueOnce({ data: ['job-b'], error: null });
+  await act(async () => { fireEvent.click(exportButton()); });
+  expect(rpc).toHaveBeenCalledWith('field_jobs_in_correction', { p_job_ids: ['job-a', 'job-b'] });
+  expect(toast).toHaveBeenLastCalledWith('error', expect.stringContaining('Record B'));
+  rpc.mockResolvedValueOnce({ data: null, error: { message: 'offline' } });
+  await act(async () => { fireEvent.click(exportButton()); });
+  expect(exportToCSV).not.toHaveBeenCalled();
+
+  rpc.mockResolvedValueOnce({ data: [], error: null });
+  await act(async () => { fireEvent.click(exportButton()); });
+  expect(exportToCSV).toHaveBeenCalledOnce();
 });

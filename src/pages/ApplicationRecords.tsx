@@ -12,6 +12,7 @@ import { fetchAllRows, fetchAllRowsForIds, pageWithList } from '../lib/pagedRead
 import { useAuth } from '../contexts/AuthContext';
 import LotsEditorModal from '../components/LotsEditorModal';
 import { exportToCSV, fmtDateCSV } from '../lib/csvExport';
+import { jobsInCorrection } from '../lib/sprayRecordFigures';
 import { Sentry } from '../lib/sentry';
 import { Download } from 'lucide-react';
 import { computeSeason, seasonStartDate, seasonEndDate, getSeasonDates } from '../utils/season';
@@ -190,8 +191,24 @@ export default function ApplicationRecords() {
     }
   };
 
-  const handleExport = () => {
+  const handleExport = async () => {
     if (!canExport) return;
+    // A filed batch record still shows the old dose until its job's open correction is finished.
+    const batchJobIds = records.filter((r) => r.source_type === 'job' && r.job_applied_record_id).map((r) => r.source_id);
+    if (batchJobIds.length > 0) {
+      try {
+        const open = await jobsInCorrection(batchJobIds);
+        if (open.size > 0) {
+          const numbers = records.filter((r) => r.source_id && open.has(r.source_id)).map((r) => r.record_number);
+          toast('error', `Not exported: a correction is still open for ${numbers.slice(0, 5).join(', ')}${numbers.length > 5 ? ` and ${numbers.length - 5} more` : ''}. Finish it, then export again.`);
+          return;
+        }
+      } catch (error) {
+        Sentry.captureException(error, { tags: { source: 'rpc', action: 'field_jobs_in_correction' } });
+        toast('error', 'Not exported: could not check for open corrections. Try again.');
+        return;
+      }
+    }
     exportToCSV(
       records as unknown as Record<string, unknown>[],
       [

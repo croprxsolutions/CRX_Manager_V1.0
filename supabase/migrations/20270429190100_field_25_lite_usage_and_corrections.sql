@@ -141,7 +141,7 @@ CREATE TABLE public.application_record_history (
   record jsonb NOT NULL CHECK (jsonb_typeof(record) = 'object'),
   fields jsonb NOT NULL CHECK (jsonb_typeof(fields) = 'array'),
   lots jsonb NOT NULL CHECK (jsonb_typeof(lots) = 'array'),
-  -- The pass's tanks as filed: a restored pass gets these lots back only if it still sprayed the same tanks.
+  -- What the record was built from when the correction opened: its tanks (with revisions) and the pass's fingerprint.
   pass_tanks jsonb CHECK (pass_tanks IS NULL OR jsonb_typeof(pass_tanks) = 'object'),
   archived_by uuid NOT NULL REFERENCES public.profiles(id) ON DELETE RESTRICT,
   archived_at timestamptz NOT NULL DEFAULT clock_timestamp(),
@@ -1477,6 +1477,21 @@ BEGIN
 END;
 $function$;
 
+-- Which of these jobs have a correction open. Between a tank or pass fix and Finish the filed records still hold the old
+-- dose, so every print and export asks this first. Crew and reps without Jobs access may read filed records but not the
+-- corrections table, so this answers any active signed-in user, with nothing but ids they already sent.
+CREATE FUNCTION public.field_jobs_in_correction(p_job_ids uuid[])
+RETURNS uuid[] LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = public, pg_temp
+AS $function$
+BEGIN
+  IF NOT EXISTS (SELECT 1 FROM public.profiles p WHERE p.id=auth.uid() AND p.is_active) THEN
+    RAISE EXCEPTION 'FIELD_WORK_AUTH: Sign in to check for open corrections.';
+  END IF;
+  RETURN COALESCE((SELECT array_agg(c.job_id ORDER BY c.job_id) FROM public.field_job_corrections c
+                    WHERE c.closed_at IS NULL AND c.job_id=ANY(p_job_ids)),ARRAY[]::uuid[]);
+END;
+$function$;
+
 CREATE FUNCTION public.field_job_billing_ready(p_job_id uuid)
 RETURNS jsonb LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = public, pg_temp
 AS $function$
@@ -1820,11 +1835,11 @@ BEGIN
 END;
 $function$;
 
-REVOKE ALL ON FUNCTION public.get_field_job_usage(uuid), public.field_job_billing_ready(uuid),
+REVOKE ALL ON FUNCTION public.get_field_job_usage(uuid), public.field_job_billing_ready(uuid), public.field_jobs_in_correction(uuid[]),
   public.decide_field_job_product(uuid,uuid,text,text,numeric,text,text), public.confirm_field_job_zero_price(uuid,uuid,text,text,text),
   public.save_field_job_label_note(uuid,uuid,text,text), public.start_field_job_correction(uuid,text,text),
   public.finish_field_job_correction(uuid,uuid,text) FROM PUBLIC, anon, service_role;
-GRANT EXECUTE ON FUNCTION public.get_field_job_usage(uuid), public.field_job_billing_ready(uuid),
+GRANT EXECUTE ON FUNCTION public.get_field_job_usage(uuid), public.field_job_billing_ready(uuid), public.field_jobs_in_correction(uuid[]),
   public.decide_field_job_product(uuid,uuid,text,text,numeric,text,text), public.confirm_field_job_zero_price(uuid,uuid,text,text,text),
   public.save_field_job_label_note(uuid,uuid,text,text), public.start_field_job_correction(uuid,text,text),
   public.finish_field_job_correction(uuid,uuid,text) TO authenticated;
@@ -1835,8 +1850,8 @@ DO $postflight$
 BEGIN
   IF (SELECT count(*) FROM pg_proc p WHERE p.pronamespace='public'::regnamespace
        AND p.proname IN ('_field_work_assert_access','correct_field_load','close_field_job','end_field_job_unsprayed','_field_work_pass_products',
-         'get_field_job_usage','field_job_billing_ready','decide_field_job_product','confirm_field_job_zero_price',
-         'save_field_job_label_note','start_field_job_correction','finish_field_job_correction')) <> 12 THEN
+         'get_field_job_usage','field_job_billing_ready','field_jobs_in_correction','decide_field_job_product','confirm_field_job_zero_price',
+         'save_field_job_label_note','start_field_job_correction','finish_field_job_correction')) <> 13 THEN
     RAISE EXCEPTION 'FIELD_25_POSTFLIGHT: a function is missing or overloaded';
   END IF;
   IF EXISTS (SELECT 1 FROM pg_class c WHERE c.oid IN ('public.field_job_billing_decisions'::regclass,'public.field_job_label_notes'::regclass,
@@ -1858,7 +1873,7 @@ BEGIN
   -- The public RPCs: signed-in users only.
   IF EXISTS (SELECT 1 FROM pg_proc p CROSS JOIN unnest(ARRAY['anon','service_role']) r(role)
        WHERE p.pronamespace='public'::regnamespace
-         AND p.proname IN ('get_field_job_usage','field_job_billing_ready','decide_field_job_product','confirm_field_job_zero_price',
+         AND p.proname IN ('get_field_job_usage','field_job_billing_ready','field_jobs_in_correction','decide_field_job_product','confirm_field_job_zero_price',
            'save_field_job_label_note','start_field_job_correction','finish_field_job_correction','close_field_job',
            'end_field_job_unsprayed','correct_field_load')
          AND has_function_privilege(r.role, p.oid, 'EXECUTE')) THEN

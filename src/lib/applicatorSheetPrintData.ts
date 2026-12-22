@@ -7,7 +7,7 @@ import { assertRpcResult, supabase } from './db';
 import { fmtNum, type ApplicatorSheetBillingSplit, type ApplicatorSheetData, type ApplicatorSheetHazards, type ApplicatorSheetSafety, type PreviousFieldApplications } from './applicatorSheetData';
 import { type ApplicatorPrintOptions, DEFAULT_APPLICATOR_PRINT_OPTIONS, mapImageOptions } from './applicatorPrintOptions';
 import { generateApplicatorSheetPdf } from './applicatorSheetPdf';
-import { readSprayedFigures, sprayedAcres, SprayReportUnavailableError } from './sprayRecordFigures';
+import { jobsInCorrection, readSprayedFigures, sprayedAcres, SprayReportUnavailableError } from './sprayRecordFigures';
 import { fetchJobFieldLocations, fetchJobMapImages } from './jobMapImages';
 import { MARKER_REQUEST_TIMEOUT_MS, readFieldMarkers } from './fieldMarkerData';
 import { fieldObstacleName, fieldObstaclePinIdentity, isFieldObstaclePoint } from './fieldObstacles';
@@ -46,6 +46,8 @@ interface ApplicationRecordFieldJoin {
 
 interface ApplicationRecordHistoryRow extends ApplicationRecordJoin {
   application_record_fields: ApplicationRecordFieldJoin[] | null;
+  job_applied_record_id: string | null;
+  being_corrected?: boolean;
 }
 
 function asRecord(value: unknown): Record<string, unknown> | null {
@@ -91,7 +93,7 @@ export async function fetchPreviousApplications(
     try {
       const { data, error } = await supabase
         .from('application_records')
-        .select('application_date, product_data, applicator_name, source_type, source_id, application_record_fields!inner(field_id)')
+        .select('application_date, product_data, applicator_name, source_type, source_id, job_applied_record_id, application_record_fields!inner(field_id)')
         .eq('application_record_fields.field_id', fieldId)
         .order('application_date', { ascending: false })
         // Bound full product-data snapshots while preserving headroom for
@@ -105,7 +107,10 @@ export async function fetchPreviousApplications(
         .filter((record) => record.source_type !== 'job' || record.source_id !== jobId)
         .sort((first, second) => second.application_date.localeCompare(first.application_date))
         .slice(0, safeLimit);
-      return [fieldId, records];
+      // A job being corrected still holds its old dose, so its entry shows the date without the rates.
+      const correcting = await jobsInCorrection(records.filter((record) => record.job_applied_record_id).map((record) => record.source_id));
+      return [fieldId, records.map((record) => (record.job_applied_record_id && record.source_id && correcting.has(record.source_id)
+        ? { ...record, being_corrected: true } : record))];
     } catch {
       return [fieldId, []];
     }
@@ -117,7 +122,7 @@ export async function fetchPreviousApplications(
     const records = (recordsByField.get(field.field_id) ?? [])
       .map((record) => ({
         date: record.application_date,
-        summary: previousApplicationSummary(record.product_data),
+        summary: record.being_corrected ? 'Spray record being corrected' : previousApplicationSummary(record.product_data),
         applicator: record.applicator_name ?? null,
       }));
     return records.length > 0 ? [{ fieldId: field.field_id, fieldName: field.field_name, records }] : [];

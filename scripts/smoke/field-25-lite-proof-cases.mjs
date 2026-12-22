@@ -827,9 +827,18 @@ export async function prove({ H, say, CASES, SQL, HASH, CANDIDATE, REVERSE, spaw
     fix33.startsWith('ok|') && a33 === 'none' && b33 === 'LOT-33B' && fin33.lots_to_review.length === 1
       && fin33.lots_to_review[0].pass_id === p33a && fin33.lots_to_review[0].reason === 'tanks_changed');
   const c33b = call(ADMIN, startExpr(J33.job, 'pass B note'), 'start 33b');
+  const inCorrection = (uid) => rpc(uid, `to_jsonb(public.field_jobs_in_correction(ARRAY['${J33.job}','${J28.job}']::uuid[]))`, { commit: false });
+  const open37 = [APP, DENIED_REP, REP].map(inCorrection); const inactive37 = inCorrection(INACTIVE_ADMIN);
+  const anon37 = attemptAnon(`SELECT public.field_jobs_in_correction(ARRAY['${J33.job}']::uuid[])`);
   const edit33b = editPassRaw(ADMIN, J33.job, p33b, J33.fields[1], 10, [[L33b, 10]], { hour: '10', notes: 'windbreak skipped' });
   const fin33b = call(ADMIN, finishExpr(J33.job, c33b.correction_id), 'finish 33b');
   const b33b = lots33(p33b);
+  const after37 = inCorrection(APP);
+  caseResult(37, 'Crew and a Jobs-denied rep, who can read filed records, learn that a correction is open, so no print or export shows the old dose',
+    'open: only that job, for applicator, denied rep and rep; inactive and anon refused; after Finish: none',
+    `open ${open37.map((x) => (x.includes(J33.job) && !x.includes(J28.job) ? 'yes' : x.slice(0, 60))).join('/')}; inactive ${inactive37.split(':')[0].split('|').at(-1)}; anon ${anon37.status}; after ${after37}`,
+    open37.every((x) => x.startsWith('ok|') && x.includes(J33.job) && !x.includes(J28.job)) && refused(inactive37, 'FIELD_WORK_AUTH')
+      && anon37.status !== 0 && /permission denied/.test(anon37.stderr) && after37.startsWith('ok|') && !after37.includes(J33.job));
   caseResult('33b', 'A correction that changes only a record\'s notes clears its lot too (any change clears)',
     'edit ok; B none; review record_changed', `edit ${edit33b.slice(0, 2)}; B ${b33b}; review ${fin33b.lots_to_review.map((x) => x.reason).join(',')}`,
     edit33b.startsWith('ok|') && b33b === 'none' && fin33b.lots_to_review.length === 1 && fin33b.lots_to_review[0].reason === 'record_changed');

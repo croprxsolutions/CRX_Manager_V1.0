@@ -39,7 +39,10 @@ export function totalsByUnit(
     .sort((a, b) => a.unit.localeCompare(b.unit));
 }
 
-/** One line per unit for a summary card: ["-3 Gal", "10 Lb"], or ["0"] when there is nothing to add up. */
+/**
+ * One line per unit for a summary card: ["-3 Gal", "10 Lb"], or ["0"] when there is nothing to add up.
+ * Spaces inside a unit do not break, so "Dry oz" stays together when a narrow card wraps.
+ */
 export function unitTotalLines(totals: UnitTotal[]): string[] {
-  return totals.length ? totals.map(({ unit, total }) => `${formatQuantity(total)} ${unit}`) : ['0'];
+  return totals.length ? totals.map(({ unit, total }) => `${formatQuantity(total)} ${unit.replace(/ /g, '\u00a0')}`) : ['0'];
 }

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { formatQuantity, totalsByUnit } from './inventoryQuantity';
+import { formatQuantity, totalsByUnit, unitTotalLines } from './inventoryQuantity';
 
 describe('formatQuantity', () => {
   it.each([
@@ -21,5 +21,12 @@ describe('totalsByUnit', () => {
   it('shows a zero for a unit whose balances cancel out, and nothing when every quantity is zero', () => {
     expect(totalsByUnit([{ unit: 'Gal', quantity: -3 }, { unit: 'Gal', quantity: 3 }])).toEqual([{ unit: 'Gal', total: 0 }]);
     expect(totalsByUnit([{ unit: 'Gal', quantity: 0 }])).toEqual([]);
+  });
+});
+
+describe('unitTotalLines', () => {
+  it('writes one line per unit, keeps a two-word unit together, and reads 0 when empty', () => {
+    expect(unitTotalLines([{ unit: 'Dry oz', total: 0.04 }, { unit: 'Gal', total: -3 }])).toEqual(['0.04 Dry\u00a0oz', '-3 Gal']);
+    expect(unitTotalLines([])).toEqual(['0']);
   });
 });

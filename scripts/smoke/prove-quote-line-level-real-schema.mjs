@@ -1,0 +1,214 @@
+// T1.1 | Firm / Maybe / Just quoting per quote line, changed without a re-send.
+// Real PostgreSQL, synthetic data only: node scripts/smoke/prove-quote-line-level-real-schema.mjs
+// Builds a disposable Docker database from every migration before the candidate, proves the candidate
+// is missing there (red), applies it as one message, then proves each rule (green) and the rollback.
+import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
+import { readFileSync, writeFileSync, unlinkSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+
+process.env.UNDO_PATHS_CONTAINER = `crx-qll-${process.pid}-${Date.now().toString(36)}`;
+const { buildContainer, removeContainer, seedUsers, scalar, psql, claims, USERS, NAME, docker, ROOT, applyAsOneMessage } =
+  await import('./undo-paths/harness.mjs');
+
+const CANDIDATE = '20270502100000_quote_line_level.sql';
+const CANDIDATE_PATH = path.join(ROOT, 'supabase', 'migrations', CANDIDATE);
+const REVERSE = path.join(ROOT, 'scripts', 'smoke', 'quote-line-level-reverse.sql');
+const { admin: ADMIN, rep: REP, driver: DRIVER } = USERS;
+const RUN = Date.now().toString(36);
+const lit = (v) => `'${JSON.stringify(v).replaceAll("'", "''")}'::jsonb`;
+const as = (uid) => `BEGIN; ${claims(uid)} SET LOCAL ROLE authenticated;`;
+let keyN = 0;
+const key = (t) => `qll-${RUN}-${t}-${(keyN += 1)}`;
+
+function applyText(name, text) {
+  const local = path.join(tmpdir(), `qll-${RUN}-${name}`);
+  writeFileSync(local, text);
+  docker(['cp', local, `${NAME}:/tmp/qll-${RUN}-${name}`]);
+  unlinkSync(local);
+  const r = docker(['exec', '-i', NAME, 'psql', '-U', 'postgres', '-d', 'postgres', '-X', '-q', '-v', 'ON_ERROR_STOP=1', '-1',
+    '-f', `/tmp/qll-${RUN}-${name}`], { allowFailure: true });
+  return { status: r.status, output: `${r.stdout}\n${r.stderr}` };
+}
+function rpc(uid, call) {
+  const r = psql(`${as(uid)} SELECT ${call}; COMMIT;`, { allowFailure: true });
+  const out = `${r.stdout}\n${r.stderr}`;
+  const row = r.stdout.split(/\r?\n/).map((l) => l.trim()).filter((l) => l.startsWith('{')).at(-1);
+  return { ok: r.status === 0, out, json: r.status === 0 && row ? JSON.parse(row) : null };
+}
+const must = (res, what) => { assert.ok(res.ok, `${what} failed:\n${res.out}`); return res.json; };
+const refused = (res, code, what) => { assert.equal(res.ok, false, `${what} was not refused`); assert.match(res.out, new RegExp(code), what); };
+
+const products = [];
+function seedProducts() {
+  const rows = [];
+  for (let i = 0; i < 8; i += 1) {
+    const id = randomUUID();
+    products.push(id);
+    rows.push(`('${id}', '[QLL ${RUN}] Product ${i + 1}', 'gal', 3.00, 12.00, 'Gal', 'liquid')`);
+  }
+  psql(`BEGIN; ALTER TABLE public.products DISABLE TRIGGER trigger_y_require_governed_product_pricing;
+    INSERT INTO public.products (id, product_name, unit_size, current_cost, tier1_price, inventory_unit, product_form) VALUES ${rows.join(',')};
+    ALTER TABLE public.products ENABLE TRIGGER trigger_y_require_governed_product_pricing;
+    INSERT INTO public.inventory (product_id, location, quantity_available, quantity_prebooked, unit_size)
+      SELECT unnest(ARRAY['${products.join("','")}']::uuid[]), 'Main Warehouse', 100, 0, 'Gal';
+    COMMIT;`);
+}
+
+/** A sent booking: one section at `conf`, one line of 10 gal per product in `prods`. */
+function book(tag, conf, prods = products, rep = REP) {
+  const farm = randomUUID();
+  psql(`INSERT INTO public.customers (id, farm_name) VALUES ('${farm}', 'ZZ ${tag} Farms (fake)');`);
+  const quote = { quote_number: `QLL-${RUN}-${tag}`, status: 'draft', tier: 1, commission_split: { splits: [] },
+    customer_id: farm, is_planned: false, section_ids_v1: true };
+  const sections = [{ section_name: 'Corn program', sort_order: 0, needed_by_date: '2027-05-01', ...(conf ? { confidence: conf } : {}),
+    items: prods.map((p, i) => ({ product_id: p, sort_order: i, calc_mode: 'units_direct', total_units_needed: 10, unit_size: 'gal' })) }];
+  const q = must(rpc(rep, `public.save_quote(NULL, ${lit(quote)}, ${lit(sections)}, '${rep}', '${key(tag)}')`), `create ${tag}`).quote_id;
+  must(rpc(rep, `public.create_quote_version('${q}', '${rep}', 'presented', '${key('send')}',
+    (SELECT row_version FROM public.quotes WHERE id = '${q}'))`), `send ${tag}`);
+  return q;
+}
+const lineIds = (q) => scalar(`SELECT string_agg(id::text, ',' ORDER BY sort_order) FROM public.quote_items WHERE quote_id = '${q}';`).split(',');
+const rowVersion = (q) => scalar(`SELECT row_version FROM public.quotes WHERE id = '${q}';`);
+const setLevels = (uid, q, levels, k = key('lvl'), rv = rowVersion(q)) =>
+  rpc(uid, `public.set_quote_line_levels('${q}', ${lit(levels)}, '${uid}', '${k}', ${rv})`);
+/** Held products of a booking, as "product number:qty" in product order. */
+const holds = (q) => scalar(`SELECT COALESCE(string_agg(regexp_replace(p.product_name, '^.* ', '') || ':' || trim_scale(h.quantity), ','
+    ORDER BY p.product_name), '') FROM public.inventory_holds h JOIN public.products p ON p.id = h.product_id
+  WHERE h.is_active AND h.hold_type = 'crop_program' AND h.source_id = '${q}';`);
+const prices = (q) => scalar(`SELECT string_agg(trim_scale(price_per_unit)::text, ',' ORDER BY sort_order) FROM public.quote_items WHERE quote_id = '${q}';`);
+const versions = (q) => scalar(`SELECT count(*) FROM public.quote_versions WHERE quote_id = '${q}';`);
+const status = (q) => scalar(`SELECT status FROM public.quotes WHERE id = '${q}';`);
+
+try {
+  buildContainer({ stopBefore: CANDIDATE });
+  seedUsers();
+  seedProducts();
+
+  // ---- RED: before the candidate there is no way to set a line's level on a sent quote.
+  const red = book('red', 'maybe');
+  refused(setLevels(REP, red, []), 'set_quote_line_levels', 'before the candidate');
+  console.log('[qll] red: set_quote_line_levels does not exist before the candidate');
+
+  const applied = applyAsOneMessage(CANDIDATE_PATH, { allowFailure: true });
+  assert.equal(applied.status, 0, `${applied.stdout}\n${applied.stderr}`);
+  const again = applyAsOneMessage(CANDIDATE_PATH, { allowFailure: true });
+  assert.notEqual(again.status, 0, 'a second apply is refused');
+  assert.match(`${again.stdout}${again.stderr}`, /QUOTE_LINE_LEVEL_PREFLIGHT/);
+  console.log('[qll] candidate applied as one message; a second apply refused');
+
+  // ---- 8-line Maybe program; the grower commits to 4.
+  const q = book('program', 'maybe');
+  const ids = lineIds(q);
+  const [v0, p0, rv0] = [versions(q), prices(q), Number(rowVersion(q))];
+  assert.equal(holds(q), '', 'a Maybe section holds nothing');
+  const k1 = key('four');
+  const r1 = must(setLevels(REP, q, ids.slice(0, 4).map((item_id) => ({ item_id, level: 'firm' })), k1), 'set 4 firm');
+  assert.equal(r1.changed, 4);
+  assert.equal(holds(q), '1:10,2:10,3:10,4:10', 'only the 4 Firm lines hold stock');
+  assert.equal(status(q), 'sent', 'still sent: no revise');
+  assert.equal(versions(q), v0, 'no re-send');
+  assert.equal(prices(q), p0, 'prices unchanged');
+  assert.equal(Number(r1.row_version), rv0 + 1, 'row version moves once');
+  assert.equal(scalar(`SELECT count(*) FROM public.quote_section_confidence_changes WHERE quote_id = '${q}' AND source = 'line';`), '4');
+  // Retry with the same key replays: nothing changes twice.
+  const replay = must(setLevels(REP, q, ids.slice(0, 4).map((item_id) => ({ item_id, level: 'firm' })), k1, rv0), 'replay');
+  assert.deepEqual(replay, r1, 'replay returns the first answer');
+  assert.equal(rowVersion(q), String(rv0 + 1));
+  assert.equal(scalar(`SELECT count(*) FROM public.quote_section_confidence_changes WHERE quote_id = '${q}' AND source = 'line';`), '4');
+  console.log('[qll] 4 of 8 set Firm: holds only those 4, still sent, no new version, prices unchanged; retry replays');
+
+  // Firm → Maybe releases its hold; Maybe → Firm takes one.
+  must(setLevels(REP, q, [{ item_id: ids[3], level: 'maybe' }, { item_id: ids[4], level: 'firm' }]), 'move one each way');
+  assert.equal(holds(q), '1:10,2:10,3:10,5:10');
+  // Just quoting on a line inside a Firm section, and "set all" back to the section level.
+  const fq = book('firmsec', 'firm', products.slice(0, 2));
+  const fids = lineIds(fq);
+  must(setLevels(REP, fq, [{ item_id: fids[1], level: 'none' }]), 'just quoting in a firm section');
+  assert.equal(holds(fq), '1:10');
+  must(setLevels(REP, fq, [{ item_id: fids[1], level: null }]), 'back to the section level');
+  assert.equal(holds(fq), '1:10,2:10');
+  console.log('[qll] Firm→Maybe releases, Maybe→Firm holds, Just quoting overrides a Firm section, null = section level');
+
+  // Stale page, bad input, closed booking.
+  refused(setLevels(REP, q, [{ item_id: ids[5], level: 'firm' }], key('stale'), rv0), 'QUOTE_STALE_WRITE', 'stale row version');
+  refused(setLevels(REP, q, [{ item_id: ids[5], level: 'likely' }]), 'CONFIDENCE_INVALID', 'unknown level');
+  refused(setLevels(REP, q, [{ item_id: fids[0], level: 'firm' }]), 'QUOTE_LINE_NOT_ON_QUOTE', 'a line of another quote');
+  const cancelled = book('cancelled', 'maybe', products.slice(0, 1));
+  psql(`UPDATE public.quotes SET status = 'cancelled' WHERE id = '${cancelled}';`);
+  refused(setLevels(REP, cancelled, [{ item_id: lineIds(cancelled)[0], level: 'firm' }]), 'BOOKING_CLOSED', 'cancelled quote');
+
+  // Roles: another rep revises instead; a driver never.
+  const rep2 = randomUUID();
+  psql(`INSERT INTO auth.users (id, email, raw_user_meta_data) VALUES ('${rep2}', 'qll-rep2@example.invalid', '{"full_name":"[QLL] Rep 2","role":"sales_rep"}'::jsonb);`);
+  refused(setLevels(rep2, q, [{ item_id: ids[5], level: 'firm' }]), 'CONFIDENCE_VIA_REVISE', 'another rep');
+  refused(setLevels(DRIVER, q, [{ item_id: ids[5], level: 'firm' }]), 'denied|42501', 'driver');
+  must(setLevels(ADMIN, q, [{ item_id: ids[5], level: 'firm' }]), 'admin');
+  must(setLevels(REP, q, [{ item_id: ids[5], level: 'maybe' }]), 'own rep');
+  console.log('[qll] stale page, bad level, foreign line, cancelled quote refused; other rep → revise; driver refused; admin and own rep allowed');
+
+  // A drawn line cannot change level.
+  must(rpc(REP, `public.draw_down_quote('${q}', '[{"product_id": "${products[0]}", "quantity": 4}]'::jsonb, '${REP}', '${key('draw')}', NULL,
+    (SELECT row_version FROM public.quotes WHERE id = '${q}'))`), 'draw 4 of product 1');
+  refused(setLevels(REP, q, [{ item_id: ids[0], level: 'maybe' }]), 'LINE_ALREADY_DRAWN', 'drawn line');
+  assert.equal(holds(q), '1:6,2:10,3:10,5:10', 'the draw came off the Firm line');
+  console.log('[qll] a drawn line is refused; the draw came off the Firm line');
+
+  // Short stock: warn with the other grower's name, never block.
+  const other = book('other', 'firm', [products[6]]);
+  psql(`UPDATE public.inventory SET quantity_available = 12 WHERE product_id = '${products[6]}';`);
+  const warn = must(setLevels(REP, q, [{ item_id: ids[6], level: 'firm' }]), 'short stock');
+  assert.equal(warn.warnings.length, 1);
+  assert.equal(warn.warnings[0].product_id, products[6]);
+  assert.deepEqual(warn.warnings[0].other_customers, ['ZZ other Farms (fake)']);
+  assert.ok(holds(q).includes('7:10'), 'saved anyway');
+  assert.ok(holds(other).includes('7:10'));
+  console.log('[qll] short stock: saved, warning names the other grower');
+
+  // Purchasing plan counts the line level: product 2 is committed, product 8 is shown.
+  // The class of this booking's demand rows for one product (each product object carries product_id and rows).
+  const cls = (pid) => scalar(`${as(ADMIN)} SELECT COALESCE(string_agg(DISTINCT r->>'class', ','), '') FROM jsonb_path_query(public.get_purchasing_plan(6), '$.**') x,
+      jsonb_array_elements(x->'rows') r
+    WHERE jsonb_typeof(x) = 'object' AND x->>'product_id' = '${pid}' AND jsonb_typeof(x->'rows') = 'array' AND r->>'quote_id' = '${q}'; COMMIT;`);
+  assert.equal(cls(products[1]), 'committed');
+  assert.equal(cls(products[7]), 'shown');
+  console.log('[qll] Purchasing plan: Firm line committed, Maybe line shown');
+
+  // A later save of the revised quote keeps every line's level.
+  const before = scalar(`SELECT string_agg(COALESCE(confidence, '-'), ',' ORDER BY sort_order) FROM public.quote_items WHERE quote_id = '${q}';`);
+  const b = JSON.parse(scalar(`SELECT jsonb_build_object(
+      'quote', jsonb_build_object('quote_number', quote_number, 'status', 'revised', 'tier', tier, 'commission_split', commission_split,
+        'customer_id', customer_id, 'is_planned', is_planned, 'valid_days', valid_days, 'row_version_expected', row_version, 'section_ids_v1', true),
+      'sections', (SELECT jsonb_agg(jsonb_build_object('id', s.id, 'section_name', s.section_name, 'sort_order', s.sort_order,
+          'needed_by_date', s.needed_by_date, 'confidence', s.confidence,
+          'items', (SELECT jsonb_agg(jsonb_build_object('id', i.id, 'product_id', i.product_id, 'sort_order', i.sort_order,
+              'calc_mode', i.calc_mode, 'total_units_needed', i.total_units_needed, 'unit_size', i.unit_size) ORDER BY i.sort_order)
+            FROM public.quote_items i WHERE i.section_id = s.id))) FROM public.quote_sections s WHERE s.quote_id = q.id))
+    FROM public.quotes q WHERE q.id = '${q}';`));
+  must(rpc(REP, `public.save_quote('${q}', ${lit(b.quote)}, ${lit(b.sections)}, '${REP}', '${key('save')}')`), 'revise save');
+  assert.equal(scalar(`SELECT string_agg(COALESCE(confidence, '-'), ',' ORDER BY sort_order) FROM public.quote_items WHERE quote_id = '${q}';`), before);
+  // A line of the same product sent back without its id: save_quote reuses the prior line's id, so it keeps its level.
+  const b2 = JSON.parse(JSON.stringify(b));
+  b2.quote.row_version_expected = Number(rowVersion(q));
+  delete b2.sections[0].items[5].id;
+  must(rpc(REP, `public.save_quote('${q}', ${lit(b2.quote)}, ${lit(b2.sections)}, '${REP}', '${key('save2')}')`), 'save with a re-added line');
+  assert.equal(scalar(`SELECT string_agg(COALESCE(confidence, '-'), ',' ORDER BY sort_order) FROM public.quote_items WHERE quote_id = '${q}';`),
+    before);
+  console.log('[qll] a revise save keeps the line levels, also for a same-product line sent back without its id');
+
+  // ---- ROLLBACK.
+  const reversed = applyText('reverse.sql', readFileSync(REVERSE, 'utf8'));
+  assert.equal(reversed.status, 0, reversed.output);
+  assert.equal(scalar(`SELECT count(*) FROM pg_proc WHERE proname = 'set_quote_line_levels';`), '0');
+  assert.equal(scalar(`SELECT count(*) FROM information_schema.columns WHERE table_name = 'quote_items' AND column_name = 'confidence';`), '0');
+  psql(`SELECT public._sync_planned_holds('${q}', NULL);`);
+  assert.equal(holds(q), '', 'after rollback the Maybe section holds nothing again');
+  const reverseAgain = applyText('reverse-again.sql', readFileSync(REVERSE, 'utf8'));
+  assert.notEqual(reverseAgain.status, 0);
+  assert.match(reverseAgain.output, /QUOTE_LINE_LEVEL_REVERSE/);
+  console.log('[qll] rollback: column and RPC gone, holds follow the section again; a second rollback refused');
+  console.log('QUOTE_LINE_LEVEL_PROOF_PASS');
+} finally {
+  removeContainer();
+}

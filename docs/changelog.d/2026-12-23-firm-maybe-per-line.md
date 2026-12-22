@@ -1,0 +1,8 @@
+## 2026-12-23 — Firm / Maybe / Just quoting per quote line, without a re-send (database; not applied)
+
+- Before: a booking's level was set per section, so committing to 4 of 8 products meant splitting the section or
+  revising the quote.
+- Now each line can be Firm, Maybe or Just quoting on a sent quote, one tap, with no re-send and no price change.
+  Only Firm lines hold stock; moving a line to Maybe releases its hold. A line already ordered from keeps its level.
+  The Purchasing plan and the Firm-first draw order follow the line's level.
+- Migration `20270502100000_quote_line_level`; proof `prove-quote-line-level-real-schema.mjs`.

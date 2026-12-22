@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState, type JSX, type ReactNode } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type JSX, type ReactNode } from 'react';
 import { Check, ChevronDown, ChevronUp, Edit3, Plus, RefreshCw, Save, Trash2 } from 'lucide-react';
 import Button from '../ui/Button';
 import ConfirmModal from '../ui/ConfirmModal';
@@ -121,11 +121,14 @@ export function LoaderWorksheetsPanel({
   const { toast } = useToast();
   const [worksheets, setWorksheets] = useState<JobLoaderWorksheet[]>([]);
   const [loading, setLoading] = useState(true);
+  // A read after a change keeps the rows (and an open editor) on screen; only a first or retried read shows Loading.
+  const [rowsReady, setRowsReady] = useState(false);
   const [readError, setReadError] = useState(false);
   const [editorOpen, setEditorOpen] = useState(false);
   const [draft, setDraft] = useState<WorksheetDraft>(() => makeDraft(null, legacyWorksheet, defaultCarrierRateGpa));
   const [saving, setSaving] = useState(false);
   const [busyId, setBusyId] = useState<string | null>(null);
+  const [markingDone, setMarkingDone] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState<JobLoaderWorksheet | null>(null);
   const [perLoadAcres, setPerLoadAcres] = useState<string[]>([]);
   const [perLoadError, setPerLoadError] = useState('');
@@ -133,7 +136,49 @@ export function LoaderWorksheetsPanel({
   const [weightsVersion, setWeightsVersion] = useState(0);
   const weightsRead = useLoaderJobWeights(jobId, weightsVersion);
 
-  const refresh = useCallback(async () => {
+  // Each of these ends by reading the worksheets again, which can rebuild the load acres, so they lock until the
+  // saved rows show (#3922). Marking a load done rebuilds nothing, so it leaves the boxes alone.
+  const acresLocked = loading || saving || busyId !== null;
+  // One change at a time: a second one would work from rows the first is about to replace.
+  const locked = acresLocked || markingDone;
+
+  // Leaving the job drops reads still running. A change already sent is still reported if it failed.
+  const leftRef = useRef(false);
+  const readSeq = useRef(0);
+  useEffect(() => {
+    leftRef.current = false;
+    return () => {
+      leftRef.current = true;
+      readSeq.current += 1;
+    };
+  }, []);
+
+  const report = (type: 'success' | 'error', message: string) => {
+    if (!leftRef.current) toast(type, message);
+    else if (type === 'error') toast('error', 'A loader worksheet change may not have saved after you left its job. Open that job to check it.');
+  };
+
+  // Locking disables the button in use, which drops keyboard focus. Give it back at the end, to the first of these
+  // still usable, unless the person has moved on.
+  const returnFocusRef = useRef<string[]>([]);
+  useEffect(() => {
+    if (locked) return;
+    const targets = returnFocusRef.current;
+    returnFocusRef.current = [];
+    if (targets.length === 0 || document.activeElement !== document.body) return;
+    for (const target of [...targets, 'add', 'retry']) {
+      const button = document.querySelector<HTMLButtonElement>(`[data-loader-focus="${target}"]:not(:disabled)`);
+      if (button) {
+        button.focus();
+        return;
+      }
+    }
+  }, [locked, editorOpen]);
+
+  // Quiet: a check after a failed change. If it fails too (no connection), the plan stays on screen as it was.
+  const refresh = useCallback(async (quiet = false) => {
+    if (leftRef.current) return;
+    const seq = ++readSeq.current;
     setLoading(true);
     setReadError(false);
     try {
@@ -143,14 +188,18 @@ export function LoaderWorksheetsPanel({
         .eq('job_id', jobId)
         .order('created_at', { ascending: false });
       if (error) throw error;
+      if (seq !== readSeq.current) return;
+      setRowsReady(true);
       setWorksheets((data ?? []).map(worksheetFromRow));
       setWeightsVersion((version) => version + 1);
     } catch (_error) {
-      setWorksheets([]);
+      if (quiet || seq !== readSeq.current) return;
+      // The rows are hidden, not cleared: clearing them would also drop load acres typed but not saved.
+      setRowsReady(false);
       setReadError(true);
       toast('error', 'Saved loader worksheets could not be loaded. The legacy worksheet is hidden so the printed plan is not misleading.');
     } finally {
-      setLoading(false);
+      if (seq === readSeq.current) setLoading(false);
     }
   }, [jobId, toast]);
 
@@ -201,7 +250,6 @@ export function LoaderWorksheetsPanel({
     : '';
   const selectedWorksheetId = selectedWorksheet?.id ?? null;
   const selectedSavedAcres = selectedWorksheet?.per_load_acres?.join('|') ?? '';
-  const selectedManualAcres = selectedWorksheet?.per_load_acres ?? null;
   const selectedWorksheetValid = selectedComputed?.valid ?? false;
   const selectedWeights = selectedWorksheet && selectedComputed?.valid
     ? selectedLoaderWeights(weightsRead, selectedWorksheet, selectedComputed)
@@ -234,12 +282,10 @@ export function LoaderWorksheetsPanel({
       setPerLoadAcres([]);
       return;
     }
-    setPerLoadAcres(
-      selectedManualAcres?.map(String)
-        ?? selectedAutoAcres.split('|'),
-    );
+    // Compared as text, so a read that finds the same acres leaves unsaved typing in the boxes.
+    setPerLoadAcres((selectedSavedAcres || selectedAutoAcres).split('|'));
     setPerLoadError('');
-  }, [selectedAutoAcres, selectedManualAcres, selectedSavedAcres, selectedWorksheetId, selectedWorksheetValid]);
+  }, [selectedAutoAcres, selectedSavedAcres, selectedWorksheetId, selectedWorksheetValid]);
 
   useEffect(() => {
     if (!canEdit) {
@@ -262,6 +308,11 @@ export function LoaderWorksheetsPanel({
   const openEditEditor = (worksheet: JobLoaderWorksheet) => {
     setDraft(makeDraft(worksheet, legacyWorksheet, defaultCarrierRateGpa));
     setEditorOpen(true);
+  };
+
+  const closeEditor = () => {
+    returnFocusRef.current = [draft.id ? `edit-${draft.id}` : 'add'];
+    setEditorOpen(false);
   };
 
   const handleVesselChange = (vesselValue: string) => {
@@ -308,6 +359,7 @@ export function LoaderWorksheetsPanel({
       ? { ...payload, per_load_acres: null }
       : payload;
 
+    returnFocusRef.current = ['save', draft.id ? `edit-${draft.id}` : 'add'];
     setSaving(true);
     try {
       if (draft.id) {
@@ -318,7 +370,7 @@ export function LoaderWorksheetsPanel({
           .eq('job_id', jobId)
           .select('id');
         checkMutationResult(result, 'Update loader worksheet');
-        toast('success', layoutChanged && savedWorksheet?.per_load_acres !== null
+        report('success', layoutChanged && savedWorksheet?.per_load_acres !== null
           ? 'Manual load acres reset — layout changed'
           : 'Loader worksheet updated');
       } else {
@@ -327,12 +379,14 @@ export function LoaderWorksheetsPanel({
           .insert({ ...payload, job_id: jobId, per_load_acres: null, loads_done: [], is_selected: false })
           .select('id');
         checkMutationResult(result, 'Save loader worksheet');
-        toast('success', 'Loader worksheet saved');
+        report('success', 'Loader worksheet saved');
       }
       setEditorOpen(false);
       await refresh();
     } catch (_error) {
-      toast('error', 'Could not save the loader worksheet. You may not have permission.');
+      report('error', 'Could not save the loader worksheet. You may not have permission.');
+      // The reply may be what was lost, so show what is saved now. The editor keeps its text.
+      await refresh();
     } finally {
       setSaving(false);
     }
@@ -341,6 +395,7 @@ export function LoaderWorksheetsPanel({
   const selectWorksheet = async (worksheet: JobLoaderWorksheet) => {
     if (rejectReadOnlyMutation()) return;
     if (worksheet.is_selected) return;
+    returnFocusRef.current = [`select-${worksheet.id}`, `edit-${worksheet.id}`];
     setBusyId(worksheet.id);
     try {
       const hasOtherWorksheet = worksheets.some((item) => item.id !== worksheet.id);
@@ -363,13 +418,13 @@ export function LoaderWorksheetsPanel({
         .select('id');
       checkMutationResult(selectResult, 'Select loader worksheet');
       await refresh();
-      toast('success', 'Loader worksheet selected for printing');
+      report('success', 'Loader worksheet selected for printing');
     } catch (error) {
       await refresh();
       if (isLoaderWorksheetSelectionConflict(error)) {
-        toast('error', 'Selection changed elsewhere — refreshed');
+        report('error', 'Selection changed elsewhere — refreshed');
       } else {
-        toast('error', 'Could not select that loader worksheet. Refreshed to match the saved selection.');
+        report('error', 'Could not select that loader worksheet. Refreshed to match the saved selection.');
       }
     } finally {
       setBusyId(null);
@@ -379,6 +434,7 @@ export function LoaderWorksheetsPanel({
   const deleteWorksheet = async () => {
     if (rejectReadOnlyMutation()) return;
     if (!deleteTarget) return;
+    returnFocusRef.current = [`delete-${deleteTarget.id}`];
     setBusyId(deleteTarget.id);
     try {
       const result = await supabaseUntyped
@@ -388,11 +444,13 @@ export function LoaderWorksheetsPanel({
         .eq('job_id', jobId)
         .select('id');
       checkMutationResult(result, 'Delete loader worksheet');
-      toast('success', 'Loader worksheet deleted');
+      report('success', 'Loader worksheet deleted');
       setDeleteTarget(null);
       await refresh();
     } catch (_error) {
-      toast('error', 'Could not delete that loader worksheet. You may not have permission.');
+      report('error', 'Could not delete that loader worksheet. You may not have permission.');
+      setDeleteTarget(null);
+      await refresh();
     } finally {
       setBusyId(null);
     }
@@ -418,6 +476,7 @@ export function LoaderWorksheetsPanel({
       setPerLoadError(manualWorksheet.invalid_reason);
       return;
     }
+    returnFocusRef.current = ['save-acres'];
     setBusyId(selectedWorksheet.id);
     try {
       const result = await supabaseUntyped
@@ -428,10 +487,11 @@ export function LoaderWorksheetsPanel({
         .select('id');
       checkMutationResult(result, 'Save per-load acres');
       setPerLoadError('');
-      toast('success', 'Per-load acres saved');
+      report('success', 'Per-load acres saved');
       await refresh();
     } catch (_error) {
-      toast('error', 'Could not save per-load acres. You may not have permission.');
+      report('error', 'Could not save per-load acres. You may not have permission.');
+      await refresh(true);
     } finally {
       setBusyId(null);
     }
@@ -440,6 +500,7 @@ export function LoaderWorksheetsPanel({
   const resetPerLoadAcres = async () => {
     if (rejectReadOnlyMutation()) return;
     if (!selectedWorksheet) return;
+    returnFocusRef.current = ['reset-acres', 'save-acres'];
     setBusyId(selectedWorksheet.id);
     try {
       const result = await supabaseUntyped
@@ -450,10 +511,11 @@ export function LoaderWorksheetsPanel({
         .select('id');
       checkMutationResult(result, 'Reset per-load acres');
       setPerLoadError('');
-      toast('success', 'Per-load acres reset to automatic');
+      report('success', 'Per-load acres reset to automatic');
       await refresh();
     } catch (_error) {
-      toast('error', 'Could not reset per-load acres. You may not have permission.');
+      report('error', 'Could not reset per-load acres. You may not have permission.');
+      await refresh(true);
     } finally {
       setBusyId(null);
     }
@@ -467,7 +529,8 @@ export function LoaderWorksheetsPanel({
     setWorksheets((current) => current.map((worksheet) => worksheet.id === selectedWorksheet.id
       ? { ...worksheet, loads_done: next }
       : worksheet));
-    setBusyId(selectedWorksheet.id);
+    returnFocusRef.current = [`done-${loadIndex}`];
+    setMarkingDone(true);
     try {
       const result = await supabaseUntyped
         .from('job_loader_worksheets')
@@ -481,24 +544,29 @@ export function LoaderWorksheetsPanel({
       setWorksheets((current) => current.map((worksheet) => worksheet.id === selectedWorksheet.id
         ? { ...worksheet, loads_done: previous }
         : worksheet));
-      toast('error', 'Could not update the completed load. It was restored.');
+      report('error', 'Could not update the completed load. Check whether it shows as done before trying again.');
+      await refresh(true);
     } finally {
-      setBusyId(null);
+      setMarkingDone(false);
     }
   };
 
-  if (loading) {
+  if (!rowsReady && !readError) {
     return <p className="py-8 text-center text-sm text-secondary">Loading saved loader worksheets…</p>;
   }
 
   if (readError) {
     return (
-      <div className="rounded-lg border border-red-200 bg-red-50 p-4 text-sm text-red-800">
-        <p className="font-medium">Saved worksheets could not be loaded.</p>
-        <p className="mt-1">The legacy worksheet is hidden until this read succeeds, because it might not match the selected print plan.</p>
-        <Button variant="secondary" size="sm" showChevron={false} icon={<RefreshCw className="h-4 w-4" />} onClick={() => void refresh()} className="mt-3">
-          Try again
-        </Button>
+      <div className="space-y-5">
+        <div className="rounded-lg border border-red-200 bg-red-50 p-4 text-sm text-red-800">
+          <p className="font-medium">Saved worksheets could not be loaded.</p>
+          <p className="mt-1">The legacy worksheet is hidden until this read succeeds, because it might not match the selected print plan.</p>
+          <Button data-loader-focus="retry" variant="secondary" size="sm" showChevron={false} icon={<RefreshCw className="h-4 w-4" />} disabled={locked} onClick={() => { returnFocusRef.current = ['retry']; void refresh(); }} className="mt-3">
+            Try again
+          </Button>
+        </div>
+        {/* A save that failed with the connection keeps its text in view. */}
+        {editorOpen && renderEditor()}
       </div>
     );
   }
@@ -509,7 +577,7 @@ export function LoaderWorksheetsPanel({
         {legacyContent}
         {canEdit && (
           <div className="mt-4 border-t border-gray-100 pt-4">
-            <Button variant="secondary" size="sm" showChevron={false} icon={<Save className="h-4 w-4" />} onClick={openNewEditor}>
+            <Button data-loader-focus="add" variant="secondary" size="sm" showChevron={false} icon={<Save className="h-4 w-4" />} disabled={locked} onClick={openNewEditor}>
               Save as worksheet
             </Button>
             <p className="mt-1 text-xs text-secondary">Save this plan to keep it alongside other vehicle or capacity scenarios.</p>
@@ -528,7 +596,7 @@ export function LoaderWorksheetsPanel({
           <p className="text-sm text-secondary">Select one plan for printing, then mark loads done as the job is applied.</p>
         </div>
         {canEdit && (
-          <Button size="sm" showChevron={false} icon={<Plus className="h-4 w-4" />} onClick={openNewEditor}>
+          <Button data-loader-focus="add" size="sm" showChevron={false} icon={<Plus className="h-4 w-4" />} disabled={locked} onClick={openNewEditor}>
             Add new worksheet
           </Button>
         )}
@@ -573,9 +641,9 @@ export function LoaderWorksheetsPanel({
                   {canEdit && (
                     <td className="px-3 py-3">
                       <div className="flex items-center justify-end gap-1">
-                        <Button variant="ghost" size="sm" showChevron={false} disabled={busyId === worksheet.id || worksheet.is_selected} onClick={() => void selectWorksheet(worksheet)}>Select</Button>
-                        <button type="button" aria-label={`Edit loader worksheet ${formatCreatedDate(worksheet.created_at)}`} onClick={() => openEditEditor(worksheet)} className="rounded p-1.5 text-secondary hover:bg-gray-100 hover:text-crx-green"><Edit3 className="h-4 w-4" /></button>
-                        <button type="button" aria-label={`Delete loader worksheet ${formatCreatedDate(worksheet.created_at)}`} onClick={() => setDeleteTarget(worksheet)} className="rounded p-1.5 text-secondary hover:bg-gray-100 hover:text-red-600"><Trash2 className="h-4 w-4" /></button>
+                        <Button data-loader-focus={`select-${worksheet.id}`} variant="ghost" size="sm" showChevron={false} disabled={locked || worksheet.is_selected} onClick={() => void selectWorksheet(worksheet)}>Select</Button>
+                        <button type="button" aria-label={`Edit loader worksheet ${formatCreatedDate(worksheet.created_at)}`} data-loader-focus={`edit-${worksheet.id}`} disabled={locked} onClick={() => openEditEditor(worksheet)} className="rounded p-1.5 text-secondary hover:bg-gray-100 hover:text-crx-green disabled:opacity-50"><Edit3 className="h-4 w-4" /></button>
+                        <button type="button" aria-label={`Delete loader worksheet ${formatCreatedDate(worksheet.created_at)}`} data-loader-focus={`delete-${worksheet.id}`} disabled={locked} onClick={() => setDeleteTarget(worksheet)} className="rounded p-1.5 text-secondary hover:bg-gray-100 hover:text-red-600 disabled:opacity-50"><Trash2 className="h-4 w-4" /></button>
                       </div>
                     </td>
                   )}
@@ -613,7 +681,7 @@ export function LoaderWorksheetsPanel({
               {canEdit && selectedWorksheet.per_load_acres !== null && (
                 <div className="mt-3">
                   <p className="mb-2">This worksheet has saved manual load acres that no longer fit this layout. Reset them to automatic loads, then review the revised plan.</p>
-                  <Button variant="ghost" size="sm" showChevron={false} onClick={() => void resetPerLoadAcres()} disabled={busyId === selectedWorksheet.id}>Reset to auto</Button>
+                  <Button data-loader-focus="reset-acres" variant="ghost" size="sm" showChevron={false} onClick={() => void resetPerLoadAcres()} disabled={locked}>Reset to auto</Button>
                 </div>
               )}
             </div>
@@ -631,12 +699,12 @@ export function LoaderWorksheetsPanel({
                         <tr key={load.load_number} className={`border-t border-gray-100 ${done ? 'bg-gray-50 text-secondary line-through' : ''}`}>
                           <td className="px-3 py-2">Load {load.load_number}{load.is_partial ? ' (remainder)' : ''}</td>
                           <td className="px-3 py-2 text-right">
-                            {canEdit ? <input aria-label={`Load ${load.load_number} acres`} type="number" min="0" step="0.01" value={perLoadAcres[index] ?? ''} onChange={(event) => setPerLoadAcres((current) => current.map((value, currentIndex) => currentIndex === index ? event.target.value : value))} className="w-24 rounded border border-gray-300 px-2 py-1 text-right text-nav-dark" /> : formatNumber(load.volume / selectedComputed.carrier_rate_gpa)}
+                            {canEdit ? <input aria-label={`Load ${load.load_number} acres`} type="number" min="0" step="0.01" disabled={acresLocked} value={perLoadAcres[index] ?? ''} onChange={(event) => setPerLoadAcres((current) => current.map((value, currentIndex) => currentIndex === index ? event.target.value : value))} className="w-24 rounded border border-gray-300 px-2 py-1 text-right text-nav-dark disabled:bg-gray-50 disabled:opacity-50" /> : formatNumber(load.volume / selectedComputed.carrier_rate_gpa)}
                           </td>
                           <td className="px-3 py-2 text-right">{fmtLoaderGallons(load.volume)}</td>
                           <td className="px-3 py-2 text-right">{waterCell(load)}</td>
                           <td className="px-3 py-2">
-                            {canEdit ? <button type="button" disabled={busyId === selectedWorksheet.id} onClick={() => void toggleDone(index)} className="inline-flex items-center gap-1 rounded px-2 py-1 text-xs font-medium text-crx-green hover:bg-crx-green-tint disabled:opacity-50"><Check className="h-3.5 w-3.5" />{done ? 'Done' : 'Mark done'}</button> : (done ? <span className="inline-flex items-center gap-1 text-crx-green"><Check className="h-4 w-4" />Done</span> : <span>&mdash;</span>)}
+                            {canEdit ? <button type="button" data-loader-focus={`done-${index}`} disabled={locked} onClick={() => void toggleDone(index)} className="inline-flex items-center gap-1 rounded px-2 py-1 text-xs font-medium text-crx-green hover:bg-crx-green-tint disabled:opacity-50"><Check className="h-3.5 w-3.5" />{done ? 'Done' : 'Mark done'}</button> : (done ? <span className="inline-flex items-center gap-1 text-crx-green"><Check className="h-4 w-4" />Done</span> : <span>&mdash;</span>)}
                           </td>
                           <td className="px-3 py-2">{weightsShown ? <LoaderLoadWeightsCell result={weightsShown} loadIndexes={[index]} /> : <>&mdash;</>}</td>
                         </tr>
@@ -664,8 +732,8 @@ export function LoaderWorksheetsPanel({
               )}
               {canEdit && displayMode === 'individual' && (
                 <div className="flex flex-wrap items-center gap-3">
-                  <Button size="sm" showChevron={false} icon={<Save className="h-4 w-4" />} loading={busyId === selectedWorksheet.id} onClick={() => void savePerLoadAcres()}>Save load acres</Button>
-                  <Button variant="ghost" size="sm" showChevron={false} onClick={() => void resetPerLoadAcres()} disabled={busyId === selectedWorksheet.id || selectedWorksheet.per_load_acres === null}>Reset to auto</Button>
+                  <Button data-loader-focus="save-acres" size="sm" showChevron={false} icon={<Save className="h-4 w-4" />} loading={busyId === selectedWorksheet.id} disabled={locked} onClick={() => void savePerLoadAcres()}>Save load acres</Button>
+                  <Button data-loader-focus="reset-acres" variant="ghost" size="sm" showChevron={false} onClick={() => void resetPerLoadAcres()} disabled={locked || selectedWorksheet.per_load_acres === null}>Reset to auto</Button>
                   {perLoadError && <p className="text-sm text-red-600">{perLoadError}</p>}
                 </div>
               )}
@@ -692,9 +760,10 @@ export function LoaderWorksheetsPanel({
       <section className="rounded-lg border border-crx-green/30 bg-crx-green-tint/30 p-4">
         <div className="mb-4 flex items-center justify-between gap-3">
           <h3 className="font-semibold text-nav-dark">{draft.id ? 'Edit worksheet' : 'New worksheet'}</h3>
-          <button type="button" onClick={() => setEditorOpen(false)} className="rounded p-1 text-secondary hover:bg-white" aria-label="Close worksheet editor"><ChevronUp className="h-4 w-4" /></button>
+          <button type="button" disabled={saving} onClick={closeEditor} className="rounded p-1 text-secondary hover:bg-white disabled:opacity-50" aria-label="Close worksheet editor"><ChevronUp className="h-4 w-4" /></button>
         </div>
-        <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+        {/* Locked while a save runs, so nothing typed then can be lost when it closes the editor (#3922). */}
+        <fieldset disabled={saving} className="m-0 grid min-w-0 grid-cols-1 gap-4 border-0 p-0 disabled:opacity-60 md:grid-cols-2">
           <label className="block text-sm font-medium text-nav-dark">Vessel being loaded
             <select value={draft.vesselValue} onChange={(event) => handleVesselChange(event.target.value)} className="mt-1 w-full rounded-lg border border-gray-300 bg-white px-3 py-2 text-sm">
               {vesselOptions.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}
@@ -716,14 +785,14 @@ export function LoaderWorksheetsPanel({
           <label className="block text-sm font-medium text-nav-dark md:col-span-2">Loader comment
             <textarea rows={2} value={draft.comment} onChange={(event) => setDraft((current) => ({ ...current, comment: event.target.value }))} className="mt-1 w-full rounded-lg border border-gray-300 bg-white px-3 py-2 text-sm" placeholder="Instructions for the loader (mix order, etc.)..." />
           </label>
-        </div>
+        </fieldset>
         <div className="mt-4 rounded-lg border border-gray-200 bg-white p-3">
           <div className="mb-2 flex items-center gap-2 text-sm font-medium text-nav-dark"><ChevronDown className="h-4 w-4" /> Live load preview</div>
           {draftWorksheet.valid ? <p className="text-sm text-secondary">{draftWorksheet.loads.map((load) => `${formatNumber(load.volume / draftWorksheet.carrier_rate_gpa)} ac${load.is_partial ? ' remainder' : ''}`).join(' · ')}</p> : <p className="text-sm text-amber-700">{draftWorksheet.invalid_reason}</p>}
         </div>
         <div className="mt-4 flex flex-wrap justify-end gap-2">
-          <Button variant="ghost" showChevron={false} onClick={() => setEditorOpen(false)}>Cancel</Button>
-          <Button showChevron={false} icon={<Save className="h-4 w-4" />} loading={saving} onClick={() => void saveWorksheet()}>Save worksheet</Button>
+          <Button variant="ghost" showChevron={false} disabled={saving} onClick={closeEditor}>Cancel</Button>
+          <Button data-loader-focus="save" showChevron={false} icon={<Save className="h-4 w-4" />} loading={saving} disabled={locked} onClick={() => void saveWorksheet()}>Save worksheet</Button>
         </div>
       </section>
     );

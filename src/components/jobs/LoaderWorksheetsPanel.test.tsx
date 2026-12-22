@@ -1,5 +1,5 @@
 import { describe, expect, it, beforeEach, vi } from 'vitest';
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import type { Vehicle } from '../../types';
 
 interface QueryResult {
@@ -8,7 +8,7 @@ interface QueryResult {
 }
 
 const { mockFrom, mockToast, queryResults, builders } = vi.hoisted(() => {
-  const queryResults: QueryResult[] = [];
+  const queryResults: Array<QueryResult | Promise<QueryResult>> = [];
   const builders: Array<Record<string, ReturnType<typeof vi.fn>>> = [];
   const mockFrom = vi.fn(() => {
     const result = queryResults.shift() ?? { data: [], error: null };
@@ -18,7 +18,7 @@ const { mockFrom, mockToast, queryResults, builders } = vi.hoisted(() => {
       builder[method] = vi.fn(self);
     }
     Object.assign(builder, {
-      then: vi.fn((resolve: (value: QueryResult) => unknown) => Promise.resolve(result).then(resolve)),
+      then: vi.fn((resolve: (value: QueryResult) => unknown, reject?: (reason: unknown) => unknown) => Promise.resolve(result).then(resolve, reject)),
     });
     builders.push(builder);
     return builder;
@@ -315,5 +315,180 @@ describe('LoaderWorksheetsPanel', () => {
     expect(screen.queryByRole('button', { name: /Edit loader worksheet/ })).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /Delete loader worksheet/ })).not.toBeInTheDocument();
     expect(mockFrom).toHaveBeenCalledTimes(1);
+  });
+
+  describe('while a change is pending (#3922)', () => {
+    const edited = { ...worksheets[0], is_selected: true, comment: 'First', per_load_acres: [130, 130, 84.67] };
+    const other = { ...worksheets[1], is_selected: false };
+    const ok: QueryResult = { data: [{ id: edited.id }], error: null };
+    const held = () => Promise.withResolvers<QueryResult>();
+    const lost = () => {
+      const reply = Promise.reject<QueryResult>(new Error('Failed to fetch'));
+      reply.catch(() => {});
+      return reply;
+    };
+    const comment = () => screen.getByLabelText('Loader comment');
+    const saveButton = () => screen.getByRole('button', { name: 'Save worksheet' });
+    const openEditor = async () => {
+      await screen.findByText('Saved worksheets');
+      fireEvent.click(screen.getAllByRole('button', { name: /Edit loader worksheet/ })[0]);
+      fireEvent.change(comment(), { target: { value: 'Second' } });
+    };
+
+    it('locks the editor, the load acres and the other worksheets until the saved rows show', async () => {
+      const save = held();
+      const read = held();
+      queryResults.push({ data: [edited, other], error: null }, save.promise, read.promise);
+      renderPanel();
+      await openEditor();
+      fireEvent.click(saveButton());
+
+      const everything = () => [
+        ...screen.getAllByLabelText(/Load \d+ acres/),
+        ...screen.getAllByRole('button', { name: /^(Edit|Delete) loader worksheet|^Select$|Mark done|Save load acres|Reset to auto|Add new worksheet/ }),
+      ];
+      expect(comment()).toBeDisabled();
+      expect(screen.getByRole('button', { name: 'Cancel' })).toBeDisabled();
+      expect(screen.getByRole('button', { name: 'Close worksheet editor' })).toBeDisabled();
+      everything().forEach((control) => expect(control).toBeDisabled());
+
+      await act(async () => save.resolve(ok));
+      expect(screen.queryByLabelText('Loader comment')).not.toBeInTheDocument();
+      everything().forEach((control) => expect(control).toBeDisabled());
+
+      await act(async () => read.resolve({ data: [{ ...edited, comment: 'Second' }, other], error: null }));
+      expect(screen.getAllByLabelText(/Load \d+ acres/)[0]).toBeEnabled();
+      fireEvent.click(screen.getAllByRole('button', { name: /Edit loader worksheet/ })[0]);
+      expect(comment()).toHaveValue('Second');
+    });
+
+    it('locks the load acres while they save, then shows the saved acres', async () => {
+      const save = held();
+      queryResults.push({ data: [edited], error: null }, save.promise, { data: [{ ...edited, per_load_acres: [120, 130, 94.67] }], error: null });
+      renderPanel();
+      const boxes = await loadAcresInputsReadyToEdit();
+      fireEvent.change(boxes[0], { target: { value: '120' } });
+      fireEvent.change(boxes[2], { target: { value: '94.67' } });
+      fireEvent.click(screen.getByRole('button', { name: 'Save load acres' }));
+      screen.getAllByLabelText(/Load \d+ acres/).forEach((box) => expect(box).toBeDisabled());
+
+      await act(async () => save.resolve(ok));
+      await waitFor(() => expect(screen.getByLabelText('Load 1 acres')).toBeEnabled());
+      expect(screen.getByLabelText('Load 1 acres')).toHaveValue(120);
+    });
+
+    it('keeps unsaved load acres when another worksheet is saved', async () => {
+      const read = held();
+      queryResults.push({ data: [other, edited], error: null }, ok, read.promise);
+      renderPanel();
+      const boxes = await loadAcresInputsReadyToEdit();
+      fireEvent.change(boxes[0], { target: { value: '120' } });
+      await openEditor();
+      fireEvent.click(saveButton());
+
+      await waitFor(() => expect(mockFrom).toHaveBeenCalledTimes(3));
+      await act(async () => read.resolve({ data: [other, { ...edited, per_load_acres: [130, 130, 84.67] }], error: null }));
+      expect(screen.getByLabelText('Load 1 acres')).toBeEnabled();
+      expect(screen.getByLabelText('Load 1 acres')).toHaveValue(120);
+    });
+
+    it('leaves the load acres open while a load is marked done', async () => {
+      const save = held();
+      queryResults.push({ data: [edited], error: null }, save.promise);
+      renderPanel();
+      await loadAcresInputsReadyToEdit();
+      fireEvent.click(screen.getAllByRole('button', { name: 'Mark done' })[0]);
+      expect(screen.getByLabelText('Load 1 acres')).toBeEnabled();
+      expect(screen.getByRole('button', { name: 'Save load acres' })).toBeDisabled();
+      await act(async () => save.resolve(ok));
+      expect(screen.getByRole('button', { name: 'Save load acres' })).toBeEnabled();
+    });
+
+    it('keeps the text and unlocks after a lost reply, and reads what was really saved', async () => {
+      queryResults.push({ data: [edited], error: null }, lost(), { data: [{ ...edited, comment: 'Second' }], error: null });
+      renderPanel();
+      await openEditor();
+      fireEvent.click(saveButton());
+
+      await waitFor(() => expect(saveButton()).toBeEnabled());
+      expect(comment()).toBeEnabled();
+      expect(comment()).toHaveValue('Second');
+      fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+      fireEvent.click(screen.getByRole('button', { name: /Edit loader worksheet/ }));
+      expect(comment()).toHaveValue('Second');
+    });
+
+    it('keeps the editor text and unsaved acres through a lost connection', async () => {
+      queryResults.push({ data: [edited], error: null }, lost(), lost(), { data: [edited], error: null });
+      renderPanel();
+      const boxes = await loadAcresInputsReadyToEdit();
+      fireEvent.change(boxes[0], { target: { value: '120' } });
+      await openEditor();
+      fireEvent.click(saveButton());
+
+      expect(await screen.findByText('Saved worksheets could not be loaded.')).toBeInTheDocument();
+      expect(comment()).toHaveValue('Second');
+      await waitFor(() => expect(screen.getByRole('button', { name: 'Try again' })).toBeEnabled());
+      fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+      expect(await screen.findByLabelText('Load 1 acres')).toHaveValue(120);
+      expect(comment()).toHaveValue('Second');
+    });
+
+    it('keeps the plan and typed acres on screen when saving acres loses the connection', async () => {
+      queryResults.push({ data: [edited], error: null }, lost(), lost());
+      renderPanel();
+      const boxes = await loadAcresInputsReadyToEdit();
+      fireEvent.change(boxes[0], { target: { value: '120' } });
+      fireEvent.change(boxes[2], { target: { value: '94.67' } });
+      fireEvent.click(screen.getByRole('button', { name: 'Save load acres' }));
+
+      await waitFor(() => expect(mockFrom).toHaveBeenCalledTimes(3));
+      await waitFor(() => expect(screen.getByLabelText('Load 1 acres')).toBeEnabled());
+      expect(screen.getByLabelText('Load 1 acres')).toHaveValue(120);
+      expect(mockToast).toHaveBeenCalledTimes(1);
+      expect(mockToast).toHaveBeenCalledWith('error', 'Could not save per-load acres. You may not have permission.');
+    });
+
+    it('shows a load as done when only the reply was lost', async () => {
+      queryResults.push({ data: [edited], error: null }, lost(), { data: [{ ...edited, loads_done: [0] }], error: null });
+      renderPanel();
+      await loadAcresInputsReadyToEdit();
+      fireEvent.click(screen.getAllByRole('button', { name: 'Mark done' })[0]);
+      await waitFor(() => expect(mockFrom).toHaveBeenCalledTimes(3));
+      expect(await screen.findByRole('button', { name: 'Done' })).toBeEnabled();
+    });
+
+    it('closes the delete question and shows the real list after a lost reply', async () => {
+      queryResults.push({ data: [edited, other], error: null }, lost(), { data: [edited], error: null });
+      renderPanel();
+      await screen.findByText('Saved worksheets');
+      fireEvent.click(screen.getAllByRole('button', { name: /Delete loader worksheet/ })[1]);
+      fireEvent.click(screen.getByRole('button', { name: 'Delete worksheet' }));
+      await waitFor(() => expect(screen.getAllByRole('button', { name: /Delete loader worksheet/ })).toHaveLength(1));
+      expect(screen.queryByText('Delete loader worksheet?')).not.toBeInTheDocument();
+    });
+
+    it('says nothing about a read or a finished save after leaving, but reports a failed save', async () => {
+      const read = held();
+      queryResults.push(read.promise);
+      const first = renderPanel();
+      first.unmount();
+      await act(async () => read.resolve({ data: null, error: { code: '500' } }));
+      expect(mockToast).not.toHaveBeenCalled();
+
+      for (const [reply, calls] of [[ok, 0], [{ data: null, error: { code: '500' } }, 1]] as const) {
+        const save = held();
+        queryResults.push({ data: [edited], error: null }, save.promise);
+        const view = renderPanel();
+        await openEditor();
+        fireEvent.click(saveButton());
+        view.unmount();
+        mockFrom.mockClear();
+        await act(async () => save.resolve(reply));
+        expect(mockToast).toHaveBeenCalledTimes(calls);
+        expect(mockFrom).not.toHaveBeenCalled();
+      }
+      expect(mockToast).toHaveBeenCalledWith('error', expect.stringContaining('after you left its job'));
+    });
   });
 });

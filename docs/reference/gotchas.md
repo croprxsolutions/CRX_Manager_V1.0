@@ -315,9 +315,9 @@ Two more consequences worth knowing before you carve a column out:
 
 ## A green CodeRabbit check does not mean a review happened (2026-08-17)
 
-Since 2026-10-19 CodeRabbit is advisory (comments only, no approval required to merge; since
-2026-10-21 no automatic reviews, only requested ones), but a CodeRabbit review that arrives before the merge must still be read and every comment
-fixed or refuted. The check row is **not** evidence that a review happened. On PR #411, `gh pr checks` reported:
+CodeRabbit is optional: only a PR labelled `needs-coderabbit` needs its review (`.claude/commands/ship.md`
+Step 8). When a review is expected or has arrived, read it and fix or refute every comment.
+The check row is **not** evidence that a review happened. On PR #411, `gh pr checks` reported:
 
 ```text
 CodeRabbit	pass	0		Review completed
@@ -338,34 +338,9 @@ gh pr view "$PR_NUMBER" --repo "$REPO" --json reviews,comments
 ```
 
 Zero `reviews` plus a `coderabbitai` comment containing "Review failed" or "rate limited" means no
-CodeRabbit review was submitted. Say so rather than treating green as clean. Current rule (Mason,
-2026-10-19, narrowed 2026-10-21): CodeRabbit makes no automatic reviews, reviews only when an
-agent requests one, and only comments; the merge gates and GitHub's `protect-main` ruleset no longer require its approval. If no
-review has arrived by the time checks are green and Sol is clean, merge without it — never post
-`@coderabbitai review` to buy one. Exception: only a PR labelled `needs-coderabbit` (added when Mason
-asks) needs one completed CodeRabbit review, requested once with `@coderabbitai full review`; never
-post `@coderabbitai` commands on an unlabelled PR, money PRs included (`.claude/commands/ship.md`
-Step 8, `docs/reference/coderabbit-native-review.md`). The 2026-10-21 money-or-Mason-named rule is
-superseded (`docs/manual/DECISION_LOG.md`). (From 2026-09-26 to 2026-10-19 the merge gates required
-CodeRabbit's APPROVED verdict on the exact head, the ruleset required one approving review, and
-agents posted `@coderabbitai review` once for a skipped or rate-limited head.) The
-`ready-for-coderabbit` label no longer triggers a review — the rest of this paragraph describes that
-legacy route. On it, `coderabbit-review-requested` deliberately prevents an
-accidental duplicate. Native attempts retain a trusted head/base receipt even after a reset.
-For pending or uncertain delivery, preserve requested/dispatch state and check the actual formal
-review. After late delivery, reapply `ready-for-coderabbit` to reconcile the existing request;
-do not remove and re-add the provider label. A retained same-head attempt cannot be retried as
-unspent merely by clearing labels: a relabel of that head reconciles against its receipt and never
-dispatches again. Since 2026-09-26 a fix goes on the SAME PR — the push records a new candidate
-epoch, and a relabel of the new head earns one follow-up review; a fresh PR is needed only for the
-rare cases the reference names (e.g. a same-head review with no receipt of this epoch). Only the
-workflow's verified cleanup before any provider call permits a same-head retry. Follow
-`docs/reference/coderabbit-native-review.md` for native and bootstrap recovery. Never claim a
-CodeRabbit review from the ordinary check row alone, and never merge over a `CHANGES_REQUESTED`
-verdict. (Legacy, until 2026-10-19: an agent merge needed CodeRabbit's `APPROVED` review with the
-native receipt's head SHA, that review's `commit_id` and the live PR head matching, and the receipt
-and live base SHAs matching the expected base.) The generic Actions-authored marker is dedupe
-evidence, not an independent trust identity.
+CodeRabbit review was submitted. Say so rather than treating green as clean, and never merge over a
+`CHANGES_REQUESTED` verdict. The retired label-triggered route and its recovery steps are in
+`docs/reference/coderabbit-native-review.md`; the rule history is in `docs/manual/DECISION_LOG.md`.
 
 ---
 

@@ -85,6 +85,8 @@ interface OutstandingItem {
 
 // A confirmed batch belongs to this account in this tab, even across page changes.
 const CANCELLATION_WARNING = 'Moving to another page in the app won’t stop the batch. Keep this tab open. Closing or refreshing it can interrupt the batch, and requests already sent may still complete. Check order statuses before retrying.';
+// The server still refuses some cancels (Office contract #3608); say so before staff pick a batch.
+const CANCEL_REFUSAL_NOTE = 'A cancel can still be refused: a purchase order with a vendor bill, received stock, or a closed status stays as it is.';
 const activeCancellations = new Map<string, string>();
 const cancellationKeys = new Map<string, Map<string, string>>();
 const cancellationNotices = new Map<string, string>();
@@ -153,6 +155,8 @@ export default function PurchaseOrders() {
   const wasCancelling = useRef(cancelling);
 
   const canManagePO = role === 'admin' || role === 'sales_rep';
+  // Office may cancel but not create (Mason, 2026-12-13, #3608).
+  const canCancelPO = canManagePO || role === 'office';
   useEffect(() => {
     if (!profile?.id || !cancellationNotice) return;
     const userId = profile.id;
@@ -171,7 +175,7 @@ export default function PurchaseOrders() {
       }
     });
   }, [cancellationNotice, profile?.id, toast]);
-  const canBulkAction = canManagePO && !cancelling && !refreshing;
+  const canBulkAction = canCancelPO && !cancelling && !refreshing;
 
   // A refresh after a receive/cancel/delete is a multi-page read; an older,
   // slower load must not overwrite the newer list, so only the latest may set state.
@@ -774,6 +778,9 @@ export default function PurchaseOrders() {
           <p>{CANCELLATION_WARNING}</p>
         </div>
       )}
+      {activeTab === 'all' && canBulkAction && selectedCount > 0 && (
+        <p className="text-sm text-secondary">{CANCEL_REFUSAL_NOTE}</p>
+      )}
 
       {/* Tab Toggle */}
       <div className="flex border-b border-gray-200">
@@ -1054,6 +1061,7 @@ onRowClick={!cancelling && !refreshing ? (row) => navigate(`/purchase-orders/${r
         actionWord="cancel"
         onConfirm={handleCancel}
       />
+
     </div>
   );
 }

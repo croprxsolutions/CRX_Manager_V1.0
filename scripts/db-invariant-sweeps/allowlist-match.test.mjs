@@ -62,7 +62,8 @@ try {
   //    p_salesman_id signature beside its live one (prune the live one after the apply).
   // 52 after 2026-12-10 (#3324): retire the obsolete sales wrapper exception. Keep all four #3097 field entries.
   // 53 after 2026-12-11 (#3324): individually review the new field-load filing wrapper.
-  equal(actorEntries.length, 53, '53 reviewed actor contract sets');
+  // 55 after 2026-12-13 (#3608): add candidate Office supplier PO submit and cancel actor contracts.
+  equal(actorEntries.length, 55, '55 reviewed actor contract sets');
   for (const name of ['complete_delivery', 'start_and_complete_delivery']) {
     const migrated = actorEntries.filter((entry) => entry.violation_key.startsWith(`${name}(`));
     equal(migrated.map((entry) => entry.suspect_param).sort(), ['p_performed_by', 'p_signed_by'], `${name} keeps one entry per flagged parameter`);
@@ -92,6 +93,35 @@ try {
   for (const entry of poEntries) {
     const catalog = Object.entries(entry.reviewed_contracts).map(([function_key, contract_md5]) => ({ function_key, contract_md5 }));
     equal(subtractAllowlist('actor-forgery', [poRow], poEntries, catalog), [], 'each reviewed purchase-order variant clears its own flag');
+  }
+  for (const signature of [
+    'submit_purchase_order(p_po_id uuid, p_performed_by uuid, p_idempotency_key text)',
+    'cancel_purchase_order(p_po_id uuid, p_reason text, p_performed_by uuid, p_idempotency_key text)',
+  ]) {
+    const variants = actorEntries.filter((entry) => entry.violation_key === signature);
+    equal(variants.length, 2, `${signature}: retain the candidate and one exact pre-Office rollback contract`);
+    const row = { violation_key: signature, suspect_param: 'p_performed_by' };
+    const catalogs = variants.map((entry) => Object.entries(entry.reviewed_contracts).map(([function_key, contract_md5]) => ({ function_key, contract_md5 })));
+    const helperFreeM8Rollback = variants.find((entry) => entry.dated === '2026-09-12');
+    const currentCandidate = variants.find((entry) => entry.dated === '2026-12-14');
+    check(helperFreeM8Rollback && !Object.hasOwn(helperFreeM8Rollback.reviewed_contracts, 'public.is_office()'),
+      `${signature}: exact post-M8 rollback contract has no dependency on the removed is_office helper`);
+    check(currentCandidate.reviewed_contracts[`public.${signature}`] !== helperFreeM8Rollback.reviewed_contracts[`public.${signature}`],
+      `${signature}: candidate and pre-Office rollback wrapper fingerprints differ`);
+    const helperFreeCatalog = Object.entries(helperFreeM8Rollback.reviewed_contracts)
+      .map(([function_key, contract_md5]) => ({ function_key, contract_md5 }));
+    equal(subtractAllowlist('actor-forgery', [row], variants, helperFreeCatalog), [],
+      `${signature}: restored pre-Office body is recognized after M8 removes is_office`);
+    const serialized = helperFreeCatalog.find((item) => item.function_key.startsWith('public._section9_'));
+    equal(subtractAllowlist('actor-forgery', [row], variants,
+      helperFreeCatalog.map((item) => item === serialized ? { ...item, contract_md5: '0'.repeat(32) } : item)).length,
+    1, `${signature}: a changed serialized rollback body stays visible`);
+    for (const catalog of catalogs) {
+      equal(subtractAllowlist('actor-forgery', [row], variants, catalog), [], `${signature}: each exact live/candidate contract is recognized`);
+      const wrapper = `public.${signature}`;
+      equal(subtractAllowlist('actor-forgery', [row], variants, catalog.map((item) => item.function_key === wrapper ? { ...item, contract_md5: '0'.repeat(32) } : item)).length,
+        1, `${signature}: a third wrapper body remains visible`);
+    }
   }
   const convertEntries = actorEntries.filter((entry) => entry.violation_key.startsWith('convert_quote_to_order('));
   equal(convertEntries.length, 2, 'convert_quote_to_order has exactly one current-live and one candidate contract set');

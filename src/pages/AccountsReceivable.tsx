@@ -1,9 +1,9 @@
 import { useEffect, useState } from 'react';
 import { Navigate, useSearchParams } from 'react-router-dom';
 import { supabase, assertRpcResult } from '../lib/db';
-import { agingCents, isPricedAgingRow } from '../lib/arAging';
+import { isPricedAgingRow } from '../lib/arAging';
 import type { ARAgingRow } from '../types';
-import { formatUSD } from '../lib/money';
+import { formatExactCents, MAX_LOSSLESS_WHOLE_CENT_JSON_DOLLARS } from '../lib/money';
 import { todayInBusinessTz } from '../lib/dateUtils';
 import { fetchAllRows, pageWithList } from '../lib/pagedRead';
 import Card from '../components/ui/Card';
@@ -29,6 +29,25 @@ const TABS = [
   { key: 'ledger', label: 'Transactions' },
 ] as const;
 
+// Aging returns decimal dollars. The other two reads already return integer cents.
+function owedCents(value: unknown): bigint {
+  if (typeof value !== 'string' &&
+    (typeof value !== 'number' || Math.abs(value) >= MAX_LOSSLESS_WHOLE_CENT_JSON_DOLLARS)) {
+    throw new Error('Inexact aging amount');
+  }
+  const parts = /^(-?)(\d+)(?:\.(\d{1,2})0*)?$/.exec(String(value));
+  if (!parts) throw new Error('Invalid aging amount');
+  return BigInt(parts[1] + parts[2] + (parts[3] ?? '').padEnd(2, '0'));
+}
+
+function balanceCents(value: number | string | null): bigint {
+  if (value === null) return 0n;
+  if (typeof value === 'string' ? !/^-?\d+$/.test(value) : !Number.isSafeInteger(value)) {
+    throw new Error('Invalid credit balance');
+  }
+  return BigInt(value);
+}
+
 export default function AccountsReceivable() {
   const [searchParams, setSearchParams] = useSearchParams();
   const raw = searchParams.get('tab');
@@ -39,9 +58,9 @@ export default function AccountsReceivable() {
   // prepay credits (prepay_credits.balance_cents) and open credit memos
   // (Option B, 2026-07-11: credit shows separately, never silently netted
   // per-invoice). Read-only summary, zero DB.
-  const [owed, setOwed] = useState<number | null>(null);
-  const [prepay, setPrepay] = useState<number>(0);
-  const [openCredit, setOpenCredit] = useState<number>(0);
+  const [owed, setOwed] = useState<bigint | null>(null);
+  const [prepay, setPrepay] = useState(0n);
+  const [openCredit, setOpenCredit] = useState(0n);
   // Customers get_ar_aging could not rebuild for today (KI-95): left out of Total Owed, and said so.
   const [owedExcluded, setOwedExcluded] = useState(0);
   // The strip's last read failed: it says so instead of silently disappearing.
@@ -69,7 +88,7 @@ export default function AccountsReceivable() {
         if (arErr) throw arErr;
         const arRows = assertRpcResult<ARAgingRow[]>(arData, 'get_ar_aging') || [];
         const pricedRows = arRows.filter(isPricedAgingRow);
-        const owedSum = pricedRows.reduce((s, r) => s + agingCents(r.total_outstanding), 0) / 100;
+        const owedSum = pricedRows.reduce((s, r) => s + owedCents(r.total_outstanding), 0n);
         const excluded = arRows.length - pricedRows.length;
         const { data: prepayRows, error: prepayErr } = await fetchAllRows<{ id: string; balance_cents: number | null }>((from, to) => pageWithList(supabase
           .from('prepay_credits')
@@ -77,7 +96,7 @@ export default function AccountsReceivable() {
           .order('id')
           .range(from, to)));
         if (prepayErr) throw prepayErr;
-        const prepaySum = (prepayRows || []).reduce((s, r) => s + Number(r.balance_cents || 0), 0) / 100;
+        const prepaySum = (prepayRows || []).reduce((s, r) => s + balanceCents(r.balance_cents), 0n);
         // Open credit memos: posted credit_memo invoices whose (negative)
         // balance hasn't been fully applied.
         const { data: creditRows, error: creditErr } = await fetchAllRows<{ id: string; balance_cents: number | null }>((from, to) => pageWithList(supabase
@@ -90,7 +109,7 @@ export default function AccountsReceivable() {
           .order('id')
           .range(from, to)));
         if (creditErr) throw creditErr;
-        const creditSum = (creditRows || []).reduce((s, r) => s + -Number(r.balance_cents ?? 0), 0) / 100;
+        const creditSum = (creditRows || []).reduce((s, r) => s - balanceCents(r.balance_cents), 0n);
         if (!cancelled) {
           setOwed(owedSum);
           setOwedExcluded(excluded);
@@ -139,7 +158,7 @@ export default function AccountsReceivable() {
           <Card>
             <p className="text-[11px] font-medium text-secondary uppercase tracking-wide">Total Owed</p>
             <p className={`text-2xl font-semibold font-heading mt-1 ${owed > 0 ? 'text-red-600' : 'text-crx-green'}`}>
-              {formatUSD(owed)}
+              {formatExactCents(owed)}
             </p>
             <p className="text-xs text-secondary mt-1">outstanding on open invoices</p>
             {owedExcluded > 0 && (
@@ -150,12 +169,12 @@ export default function AccountsReceivable() {
           </Card>
           <Card>
             <p className="text-[11px] font-medium text-secondary uppercase tracking-wide">Unused Prepay</p>
-            <p className="text-2xl font-semibold font-heading mt-1 text-crx-green">{formatUSD(prepay)}</p>
+            <p className="text-2xl font-semibold font-heading mt-1 text-crx-green">{formatExactCents(prepay)}</p>
             <p className="text-xs text-secondary mt-1">customer credits not yet applied</p>
           </Card>
           <Card>
             <p className="text-[11px] font-medium text-secondary uppercase tracking-wide">Credit Memos</p>
-            <p className="text-2xl font-semibold font-heading mt-1 text-amber-600">{formatUSD(openCredit)}</p>
+            <p className="text-2xl font-semibold font-heading mt-1 text-amber-600">{formatExactCents(openCredit)}</p>
             <p className="text-xs text-secondary mt-1">open credit memos not yet applied</p>
           </Card>
           <Card>
@@ -168,7 +187,7 @@ export default function AccountsReceivable() {
             ) : (
               <>
                 <p className={`text-2xl font-semibold font-heading mt-1 ${net > 0 ? 'text-red-600' : 'text-crx-green'}`}>
-                  {formatUSD(net)}
+                  {formatExactCents(net)}
                 </p>
                 <p className="text-xs text-secondary mt-1">true exposure = owed minus unused prepay & credit</p>
               </>

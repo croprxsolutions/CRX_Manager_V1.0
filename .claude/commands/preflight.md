@@ -24,14 +24,19 @@ Include relevant untracked files from status in every scope decision. Preserve u
 
 ## Step 2: Dispatch reviewer subagents (in PARALLEL)
 
-For each category that flipped to true, dispatch the matching subagent. CRITICAL: send ALL applicable Agent tool calls in a single message so they run concurrently — sequential dispatch wastes minutes.
+For each category that flipped to true, dispatch the matching subagent. Send the applicable Agent tool calls in one message so they run at the same time; one after another wastes minutes.
 
 | If this changed... | Dispatch this subagent |
 |--------------------|------------------------|
-| `MIGRATION_CHANGED` | `rls-security-reviewer` AND `migration-drift-reviewer` (both, parallel) |
-| `TYPES_CHANGED` OR `MIGRATION_CHANGED` | `typescript-types-drift-reviewer` |
-| `PDF_CHANGED` | `pdf-output-reviewer` |
-| Any `src/`, `supabase/functions/`, or migration file changed (always) | `compliance-reviewer` (audits the CRX Hard Rules / code-drift conventions — money-as-cents, RLS, `assertRpcResult`, `checkMutationResult` after `.update()`/`.delete()`, no `confirm()`/`alert()`, Sentry-from-lib, no `@ts-ignore`/`any`, lifecycle invariants — which lint/build/test cannot catch). Matches `/ship` Step 3. |
+| `MIGRATION_CHANGED` | `rls-security-reviewer` AND `migration-drift-reviewer` (both, parallel, always) |
+
+Optional, use when relevant (Mason, 2026-12-20; matches `/ship` Step 3); you decide:
+
+| When | Optional subagent |
+|------|-------------------|
+| `TYPES_CHANGED`, or a migration adds or changes columns the app reads | `typescript-types-drift-reviewer` |
+| `PDF_CHANGED` and the layout, branding or assets changed, or the money or internal figures a customer PDF shows | `pdf-output-reviewer` |
+| The change touches money, permissions, lifecycle code or an Edge Function's access rules (allowed origins, sign-in checks) that no other review covers | `compliance-reviewer` (audits the CRX Hard Rules / code-drift conventions — money-as-cents, RLS, `assertRpcResult`, `checkMutationResult` after `.update()`/`.delete()`, no `confirm()`/`alert()`, Sentry-from-lib, no `@ts-ignore`/`any`, lifecycle invariants — which lint/build/test cannot catch) |
 
 For each subagent, pass the list of changed files in scope. Wait for all reports to come back.
 

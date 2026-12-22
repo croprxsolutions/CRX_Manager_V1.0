@@ -385,6 +385,41 @@ describe('PurchaseOrderDetail receiving — post-commit corridor', () => {
     expect(mocks.rpc).not.toHaveBeenCalledWith('receive_po_items_with_excess_notice', expect.anything());
   });
 
+  it('clears an unfinished quantity but refuses to skip its line beside a complete one', async () => {
+    const originalFrom = mocks.from.getMockImplementation()!;
+    const extraLine = { ...poItems[0], id: 'po-item-2', product: { ...poItems[0].product, product_name: 'Other Product' } };
+    mocks.from.mockImplementation((table: string) => table === 'purchase_order_items'
+      ? query([...poItems, extraLine])
+      : originalFrom(table));
+    render(
+      <MemoryRouter initialEntries={['/purchase-orders/po-1']}>
+        <Routes><Route path="/purchase-orders/:id" element={<PurchaseOrderDetail />} /></Routes>
+      </MemoryRouter>
+    );
+    fireEvent.click(await screen.findByRole('button', { name: 'Receive Items' }));
+    const dialog = within(await screen.findByRole('dialog'));
+    fireEvent.change(dialog.getByRole('spinbutton', { name: 'Quantity for Test Product' }), { target: { value: '2' } });
+    const other = dialog.getByRole<HTMLInputElement>('spinbutton', { name: 'Quantity for Other Product' });
+    fireEvent.input(other, { target: { value: '' } });
+    // jsdom cannot type a partial exponent into a number input.
+    const badInput = vi.spyOn(other.validity, 'badInput', 'get').mockReturnValue(true);
+    const reset = vi.spyOn(other, 'value', 'set');
+    fireEvent.blur(other);
+    expect(reset).toHaveBeenCalledWith('');
+    reset.mockRestore();
+    badInput.mockRestore();
+    fireEvent.click(dialog.getByRole('button', { name: 'Review (1 item)' }));
+    expect(mocks.toast).toHaveBeenCalledWith('error', expect.stringMatching(/quantity for other product/i));
+    expect(dialog.queryByRole('button', { name: 'Confirm & Receive' })).toBeNull();
+
+    fireEvent.input(other, { target: { value: '0.5' } });
+    fireEvent.blur(other);
+    fireEvent.click(dialog.getByRole('button', { name: 'Review (2 items)' }));
+    expect(dialog.getByRole('button', { name: 'Confirm & Receive' })).toBeEnabled();
+    expect(dialog.getByText(/^0\.5 /)).toBeInTheDocument();
+    expect(mocks.rpc).not.toHaveBeenCalledWith('receive_po_items_with_excess_notice', expect.anything());
+  });
+
   it('shows and keeps a frozen exception without replaying it', async () => {
     const finalPayload = LOCKED_REQUEST.finalPayload.map((item) => ({ ...item, condition: 'mixed' }));
     mocks.intent.unresolvedIntent = { ...LOCKED_REQUEST, finalPayload, itemsPayload: finalPayload };

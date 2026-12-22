@@ -27,7 +27,7 @@ import {
   purchaseOrderUnitCostCents,
 } from '../lib/purchaseOrderMoney';
 import { buildPurchaseOrderEditItemsPayload } from '../lib/purchaseOrderEditPayload';
-import { restoreIncompleteQuantity } from '../lib/purchaseOrderDraft';
+import { flagUnfinishedQuantity, isUnfinishedQuantity, restoreIncompleteQuantity } from '../lib/purchaseOrderDraft';
 import { notifyDamagedReceiving } from '../lib/notificationTriggers';
 import { logActivity } from '../lib/activityLogger';
 import Breadcrumbs from '../components/ui/Breadcrumbs';
@@ -63,6 +63,14 @@ const COST_CHANGE_SOURCE_LABEL: Record<PurchaseOrderCostChangeSource, string> = 
   set_by_admin: 'Set / corrected by admin',
   confirmed: 'Confirmed by admin',
 };
+
+/** Says what the server saved, from its own counts. */
+function costSavedMessage(changed: number, confirmed: number) {
+  const lines = (count: number) => `${count} line${count === 1 ? '' : 's'}`;
+  if (changed === 0 && confirmed === 0) return 'These unit costs were already saved. Nothing changed.';
+  if (changed === 0) return `Unit cost confirmed for ${lines(confirmed)}`;
+  return `Unit cost saved for ${lines(changed)}${confirmed > 0 ? `, confirmed for ${lines(confirmed)}` : ''}`;
+}
 
 type PickerProduct = ProductOptionPresentationModel & {
   unit_size?: string | null;
@@ -258,6 +266,7 @@ export default function PurchaseOrderDetail() {
   const [editHasCosts, setEditHasCosts] = useState(false);
   const [cancelOpen, setCancelOpen] = useState(false);
   const [closeShortOpen, setCloseShortOpen] = useState(false);
+  const [reverseOpen, setReverseOpen] = useState(false);
   const [closeShortReason, setCloseShortReason] = useState('');
   const [cancelReason, setCancelReason] = useState('');
   const [editForm, setEditForm] = useState({
@@ -314,9 +323,13 @@ export default function PurchaseOrderDetail() {
     setCostHistoryStatus('loading');
     setLoading(true);
     setHistoryLoading(true);
-    // A cancel opened on one PO must never confirm against the next one.
+    // A dialog opened on one PO must never confirm against the next one.
     setCancelOpen(false);
     setCancelReason('');
+    setEditOpen(false);
+    setCostOpen(false);
+    setCloseShortOpen(false);
+    setReverseOpen(false);
     return () => { routeIdRef.current = undefined; };
   }, [id]);
 
@@ -345,7 +358,6 @@ export default function PurchaseOrderDetail() {
   const costHistoryFetchTokenRef = useRef(0);
 
   /* Reverse receiving modal */
-  const [reverseOpen, setReverseOpen] = useState(false);
   const [reverseRecord, setReverseRecord] = useState<ReceivingRecord | null>(null);
   const [reverseReason, setReverseReason] = useState('');
   const [reversing, setReversing] = useState(false);
@@ -1268,10 +1280,10 @@ export default function PurchaseOrderDetail() {
 
   // Search products for swapping unreceived PO line items
   useEffect(() => {
-    if (editProductSearch === null || editProductQuery.length < 2) {
-      setEditProductResults([]);
-      return;
-    }
+    // Results belong to one row and query: drop them, and any answer still on its way, on every change.
+    setEditProductResults([]);
+    if (!editOpen || editProductSearch === null || editProductQuery.length < 2) return;
+    let current = true;
     const timer = setTimeout(async () => {
       const { data, error } = await supabase
         .from('products')
@@ -1279,16 +1291,16 @@ export default function PurchaseOrderDetail() {
         .ilike('product_name', `%${editProductQuery}%`)
         .eq('is_active', true)
         .limit(8);
+      if (!current) return;
       if (error) {
         Sentry.captureException(error, { tags: { source: 'fetch', action: 'search_purchase_order_products' } });
         toast('error', 'Product search failed. Retry before changing this line.');
-        setEditProductResults([]);
         return;
       }
       setEditProductResults((data || []) as unknown as PickerProduct[]);
     }, 250);
-    return () => clearTimeout(timer);
-  }, [editProductQuery, editProductSearch, toast]);
+    return () => { current = false; clearTimeout(timer); };
+  }, [editOpen, editProductQuery, editProductSearch, toast]);
 
   const handleSaveEdit = async () => {
     if (!po || !profile) return;
@@ -1337,8 +1349,9 @@ export default function PurchaseOrderDetail() {
 
       toast('success', 'Purchase order updated');
       setEditOpen(false);
-      fetchPO();
       fetchCostHistory();
+      // The controls stay locked until the saved order shows, so a reopened form never starts from old values.
+      await fetchPO();
     } catch (err: unknown) {
       if (getIdempotencyBindingRejection(err)) {
         if (saveScope) savePOIdem.resetKeyFor(saveScope);
@@ -1356,6 +1369,9 @@ export default function PurchaseOrderDetail() {
     setCostReason('');
     setCostOpen(true);
   };
+
+  const costLineName = (item: PurchaseOrderItem) =>
+    (item.product as unknown as { product_name?: string } | undefined)?.product_name || item.product_name || 'Unknown';
 
   // Exact decimal text to whole cents through the house shape guard: more than two decimals, a sign,
   // exponent text or malformed text is refused, never rounded or read as $0 (Luna round 4).
@@ -1375,9 +1391,7 @@ export default function PurchaseOrderDetail() {
   // to zero: the server requires a reason for those too (Luna).
   const receivedLineIds = new Set(receivingHistory.map((r) => r.po_item_id));
   const costChanges = costItems.flatMap((item) => {
-    const draft = costDrafts[item.id];
-    if (draft === undefined || draft.trim() === '') return [];
-    const cents = parseCostDraft(draft);
+    const cents = parseCostDraft(costDrafts[item.id] ?? '');
     if (cents === null) return [];
     const currentCents = purchaseOrderUnitCostCents(item.unit_cost ?? 0);
     const changed = cents !== currentCents;
@@ -1392,6 +1406,27 @@ export default function PurchaseOrderDetail() {
   // A change to a received line must say why (Mason, 2026-10-20); the server refuses it otherwise.
   const costReasonRequired = costChanges.some((c) => c.changed && c.received);
 
+  // Every line shown is accounted for: an empty or unfinished one stops the whole save, never a silent skip (#4177).
+  const refuseUnfinishedCost = () => {
+    const index = costItems.findIndex((item) => parseCostDraft(costDrafts[item.id] ?? '') === null);
+    if (index < 0) return false;
+    const item = costItems[index];
+    toast('error', `Nothing was saved. Check the unit cost for "${costLineName(item)}" (line ${index + 1}), now ${fmt(item.unit_cost ?? 0)}: `
+      + `enter a dollar amount of zero or more. ${MONEY_PRECISION_MESSAGE}`);
+    document.getElementById(`po-cost-${item.id}`)?.focus();
+    return true;
+  };
+
+  const costRuleProblem = (reason: string) => {
+    // A closed-short PO's costs never go down (Mason, 2026-11-11); the server refuses with PO_CLOSED_COST_CUT.
+    if (po?.status === 'closed' && costChanges.some((c) => c.lowered)) {
+      return 'This purchase order was closed short: a cost can be raised but not lowered. Fix a price mistake on the vendor bill or with a vendor credit.';
+    }
+    if (costReasonRequired && !reason) return 'Say why the cost of a received line is changing';
+    if (reason.length > 500) return 'Keep the reason to 500 characters';
+    return null;
+  };
+
   // Admin-only: set, correct or confirm unit cost, received lines included. Changes only the cost
   // and the purchase order total; never inventory or the product's catalog cost.
   const handleSaveCosts = async () => {
@@ -1400,31 +1435,16 @@ export default function PurchaseOrderDetail() {
       toast('error', 'Reload the purchase order and try again');
       return;
     }
-    const invalid = costItems.some((item) => {
-      const draft = costDrafts[item.id];
-      if (draft === undefined || draft.trim() === '') return false;
-      return parseCostDraft(draft) === null;
-    });
-    if (invalid) {
-      toast('error', `Unit cost cannot be negative or too large. ${MONEY_PRECISION_MESSAGE}`);
-      return;
-    }
+    if (refuseUnfinishedCost()) return;
     if (costChanges.length === 0) {
+      toast('info', 'No unit cost changed. Nothing was saved.');
       setCostOpen(false);
       return;
     }
-    // A closed-short PO's costs never go down (Mason, 2026-11-11); the server refuses with PO_CLOSED_COST_CUT.
-    if (po.status === 'closed' && costChanges.some((c) => c.lowered)) {
-      toast('error', 'This purchase order was closed short: a cost can be raised but not lowered. Fix a price mistake on the vendor bill or with a vendor credit.');
-      return;
-    }
     const reason = costReason.trim();
-    if (costReasonRequired && !reason) {
-      toast('error', 'Say why the cost of a received line is changing');
-      return;
-    }
-    if (reason.length > 500) {
-      toast('error', 'Keep the reason to 500 characters');
+    const problem = costRuleProblem(reason);
+    if (problem) {
+      toast('error', problem);
       return;
     }
     const lines = costChanges.map(({ line }) => line);
@@ -1442,10 +1462,10 @@ export default function PurchaseOrderDetail() {
       assertRpcResult(data, 'set_purchase_order_item_costs');
       setCostsIdem.resetKeyFor(costScope);
       const result = data as { lines_changed?: number; lines_confirmed?: number } | null;
-      toast('success', (result?.lines_changed ?? 0) > 0 ? 'Unit cost saved' : 'Unit cost confirmed');
+      toast('success', costSavedMessage(result?.lines_changed ?? 0, result?.lines_confirmed ?? 0));
       setCostOpen(false);
-      fetchPO();
       fetchCostHistory();
+      await fetchPO();
     } catch (err: unknown) {
       if (getIdempotencyBindingRejection(err)) {
         setCostsIdem.resetKeyFor(costScope);
@@ -1456,7 +1476,7 @@ export default function PurchaseOrderDetail() {
         // A stale screen: reload so reopening the modal shows (and expects) the current costs.
         if (hasRpcCode(err, 'PO_COST_CHANGED_SINCE_LOADED')) {
           setCostOpen(false);
-          fetchPO();
+          await fetchPO();
         }
       }
     }
@@ -1484,7 +1504,8 @@ export default function PurchaseOrderDetail() {
       assertRpcResult(data, 'submit_purchase_order');
       resetSubmitPOKey();
       toast('success', `Purchase order ${po.po_number} submitted`);
-      fetchPO();
+      // Stay locked until the new status shows, so a second click cannot report a false failure (#4206).
+      await fetchPO();
     } catch (err: unknown) {
       if (getIdempotencyBindingRejection(err)) {
         resetSubmitPOKey();
@@ -1494,6 +1515,11 @@ export default function PurchaseOrderDetail() {
       }
     }
     setSaving(false);
+  };
+
+  const closeCancelDialog = () => {
+    setCancelOpen(false);
+    setCancelReason('');
   };
 
   const handleCancel = async () => {
@@ -1523,7 +1549,7 @@ export default function PurchaseOrderDetail() {
       toast('success', 'Purchase order cancelled');
       setCancelOpen(false);
       setCancelReason('');
-      fetchPO();
+      await fetchPO();
     } catch (err: unknown) {
       if (getIdempotencyBindingRejection(err)) {
         cancelPOIdem.resetKeyFor(cancelScope);
@@ -1555,7 +1581,7 @@ export default function PurchaseOrderDetail() {
         : 'Purchase order closed short');
       setCloseShortOpen(false);
       setCloseShortReason('');
-      fetchPO();
+      await fetchPO();
     } catch (err: unknown) {
       if (getIdempotencyBindingRejection(err)) {
         closePOIdem.resetKeyFor(closeScope);
@@ -1613,7 +1639,7 @@ export default function PurchaseOrderDetail() {
 
   const handleReviewReceive = () => {
     const invalid = Array.from(receiveFillRef.current?.querySelectorAll<HTMLInputElement>('input[type="number"]') || [])
-      .find((input) => input.validity.badInput);
+      .find(isUnfinishedQuantity);
     if (invalid) {
       invalid.focus();
       toast('error', `Check ${invalid.getAttribute('aria-label')?.toLowerCase() || 'the quantity'}. Enter zero or a positive number.`);
@@ -1675,7 +1701,7 @@ export default function PurchaseOrderDetail() {
         </h2>
         <div className="flex min-w-0 flex-wrap items-center gap-2">
           {canReceive && (blockedRetry || po.status === 'submitted' || po.status === 'partially_received') && (
-            <Button icon={<PackageCheck className="w-4 h-4" />} onClick={openReceiveModal}>
+            <Button icon={<PackageCheck className="w-4 h-4" />} onClick={openReceiveModal} disabled={savingOther}>
               {blockedRetry ? 'Review Saved Receipt' : 'Receive Items'}
             </Button>
           )}
@@ -1717,19 +1743,19 @@ export default function PurchaseOrderDetail() {
             Create Task
           </Button>
           {canManagePO && po.status === 'partially_received' && (
-            <Button variant="secondary" icon={<PackageX className="w-4 h-4" />} onClick={() => { setCloseShortReason(''); setCloseShortOpen(true); }}>
+            <Button variant="secondary" icon={<PackageX className="w-4 h-4" />} onClick={() => { setCloseShortReason(''); setCloseShortOpen(true); }} disabled={saving}>
               Close Short
             </Button>
           )}
           {canManagePO && po.status !== 'cancelled' && po.status !== 'fully_received' && po.status !== 'closed' && (
             <>
-              <Button variant="secondary" icon={<Pencil className="w-4 h-4" />} onClick={openEditModal}>
+              <Button variant="secondary" icon={<Pencil className="w-4 h-4" />} onClick={openEditModal} disabled={saving}>
                 Edit
               </Button>
             </>
           )}
           {canSubmitOrCancel && (po.status === 'draft' || po.status === 'submitted') && (
-            <Button variant="danger" icon={<Ban className="w-4 h-4" />} onClick={() => setCancelOpen(true)}>
+            <Button variant="danger" icon={<Ban className="w-4 h-4" />} onClick={() => setCancelOpen(true)} disabled={saving}>
               Cancel PO
             </Button>
           )}
@@ -1808,7 +1834,7 @@ export default function PurchaseOrderDetail() {
           <div className="flex items-start justify-between gap-2">
             <CardHeader title="Line" accent="Items" />
             {isAdmin && po.status !== 'cancelled' && items.length > 0 && (
-              <Button variant="secondary" size="sm" onClick={openCostModal}>
+              <Button variant="secondary" size="sm" onClick={openCostModal} disabled={saving}>
                 {items.some((item) => item.cost_needs_review) ? 'Confirm / Correct Cost' : 'Correct Unit Cost'}
               </Button>
             )}
@@ -2003,7 +2029,8 @@ export default function PurchaseOrderDetail() {
                         {isAdmin ? (
                           <button
                             onClick={() => openReverseModal(rec)}
-                            className="text-red-400 hover:text-red-600 transition-colors"
+                            disabled={reversing}
+                            className="text-red-400 hover:text-red-600 transition-colors disabled:opacity-50"
                             title="Reverse this receiving entry"
                           >
                             <RotateCcw className="w-4 h-4" />
@@ -2091,16 +2118,23 @@ export default function PurchaseOrderDetail() {
                             </p>
                           )}
                         </div>
-                        <div className="w-24">
+                        <div className="group w-24">
                           <Input
                             type="number"
+                            className="invalid:border-red-500"
+                            aria-describedby={`receive-quantity-hint-${item.id}`}
                             min="0"
                             step="any"
                             aria-label={`Quantity for ${item.product?.product_name || item.product_name || 'this item'}`}
                             value={ri.qty}
                             onChange={(e) => updateReceiveItem(item.id, 'qty', e.target.value)}
+                            onInput={(e) => e.currentTarget.setCustomValidity('')}
+                            onBlur={(e) => flagUnfinishedQuantity(e.currentTarget, ri.qty)}
                             placeholder="0"
                           />
+                          <span id={`receive-quantity-hint-${item.id}`} className="hidden group-has-[input:invalid:not(:focus)]:block text-xs text-red-700">
+                            Enter a complete quantity, or 0 to skip.
+                          </span>
                         </div>
                       </div>
 
@@ -2284,8 +2318,9 @@ export default function PurchaseOrderDetail() {
       </Modal>
 
       {/* Edit Modal */}
-      <Modal open={editOpen} onClose={() => setEditOpen(false)} title="Edit Purchase" accent="Order">
-        <div className="space-y-4">
+      <Modal open={editOpen} onClose={() => setEditOpen(false)} closeDisabled={saving} title="Edit Purchase" accent="Order">
+        {/* Locked while saving: a later edit would be lost when the earlier save closes the form (#4178). */}
+        <fieldset disabled={saving} className="min-w-0 space-y-4">
           <div>
             <label className="block text-sm font-medium text-nav-dark mb-1">Vendor</label>
             <Input
@@ -2415,7 +2450,9 @@ export default function PurchaseOrderDetail() {
                       type="number"
                       min="0"
                       step="0.01"
+                      aria-label={`Unit cost for ${item.product_name}, line ${idx + 1}`}
                       value={item.unit_cost}
+                      onBlur={(e) => restoreIncompleteQuantity(e.currentTarget, item.unit_cost)}
                       disabled={item.quantity_received > 0}
                       onChange={(e) => {
                         const newItems = [...editItems];
@@ -2439,7 +2476,7 @@ export default function PurchaseOrderDetail() {
               Save Changes
             </Button>
           </div>
-        </div>
+        </fieldset>
       </Modal>
 
       {/* Reverse Receiving Modal (Admin only) */}
@@ -2478,8 +2515,8 @@ export default function PurchaseOrderDetail() {
 
       {/* Unit cost: set, correct or confirm (admins only) */}
       {/* Gated on isAdmin too: a role change mid-session must not leave loaded costs on screen. */}
-      <Modal open={isAdmin && costOpen && costItems[0]?.purchase_order_id === id} onClose={() => setCostOpen(false)} title="Unit" accent="Cost">
-        <div className="space-y-4">
+      <Modal open={isAdmin && costOpen && costItems[0]?.purchase_order_id === id} onClose={() => setCostOpen(false)} closeDisabled={saving} title="Unit" accent="Cost">
+        <fieldset disabled={saving} className="min-w-0 space-y-4">
           <p className="text-sm text-secondary">
             Unit cost per line, received lines included. This changes only the purchase order&apos;s cost and total:
             it never moves inventory and never changes the product&apos;s catalog cost. Lines marked Unconfirmed were
@@ -2491,18 +2528,21 @@ export default function PurchaseOrderDetail() {
               bill or with a vendor credit.
             </p>
           )}
-          {costItems.map((item) => (
+          {costItems.map((item, index) => (
             <div key={item.id} className="grid grid-cols-3 items-center gap-3">
               <span className="col-span-2 text-sm text-nav-dark">
-                {(item.product as unknown as { product_name: string })?.product_name || item.product_name || 'Unknown'}
+                {costLineName(item)}
                 {item.quantity_received > 0 && <span className="ml-2 text-xs text-secondary">(received)</span>}
                 {item.cost_needs_review && <span className="ml-2"><Badge variant="warning">Unconfirmed</Badge></span>}
               </span>
+              {/* Text, as on New PO: a number box reports an unfinished entry as empty. */}
               <Input
-                type="number"
-                min="0"
-                step="0.01"
-                aria-label={`Unit cost for ${(item.product as unknown as { product_name?: string } | undefined)?.product_name || item.product_name || 'line'}`}
+                id={`po-cost-${item.id}`}
+                type="text"
+                inputMode="decimal"
+                aria-label={`Unit cost for ${costLineName(item)}, line ${index + 1}`}
+                aria-invalid={parseCostDraft(costDrafts[item.id] ?? '') === null}
+                error={parseCostDraft(costDrafts[item.id] ?? '') === null ? 'Finish this cost.' : undefined}
                 value={costDrafts[item.id] ?? ''}
                 onChange={(e) => setCostDrafts((prev) => ({ ...prev, [item.id]: e.target.value }))}
               />
@@ -2524,16 +2564,16 @@ export default function PurchaseOrderDetail() {
             <Button variant="secondary" onClick={() => setCostOpen(false)}>
               Close
             </Button>
-            <Button onClick={handleSaveCosts} loading={saving} disabled={costReasonRequired && !costReason.trim()}>
+            <Button onClick={handleSaveCosts} loading={saving}>
               Save Cost
             </Button>
           </div>
-        </div>
+        </fieldset>
       </Modal>
 
       {/* Cancel PO Modal */}
 
-      <Modal open={cancelOpen} onClose={() => setCancelOpen(false)} title="Cancel Purchase" accent="Order">
+      <Modal open={cancelOpen} onClose={closeCancelDialog} closeDisabled={saving} title="Cancel Purchase" accent="Order">
         <div className="space-y-4">
           <p className="text-sm text-secondary">
             Are you sure you want to cancel <span className="font-medium text-nav-dark">{po.po_number}</span>?
@@ -2547,11 +2587,12 @@ export default function PurchaseOrderDetail() {
             <Input
               value={cancelReason}
               onChange={(e) => setCancelReason(e.target.value)}
+              disabled={saving}
               placeholder="e.g. Duplicate order, vendor issue, etc."
             />
           </div>
           <div className="flex justify-end gap-2">
-            <Button variant="secondary" onClick={() => setCancelOpen(false)}>
+            <Button variant="secondary" onClick={closeCancelDialog} disabled={saving}>
               Keep PO
             </Button>
             <Button variant="danger" onClick={handleCancel} loading={saving}>

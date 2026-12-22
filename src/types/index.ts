@@ -2098,6 +2098,15 @@ export interface BlendTicketWeightBasis {
   captured_at: string;
 }
 
+/** Browser-only operations while this login holds the mixer lock. */
+export interface PendingTank {
+  /** Tanks opened since this tab last looked, oldest first. For receipt lookup; only the last may become pending again. */
+  unchecked: () => string[];
+  read: () => string | null;
+  keep: (id: string, expected: string | null) => void;
+  clear: (id: string) => void;
+}
+
 /** A saved loader worksheet's weight for one product; used only while worksheet_weight_is_valid. */
 export interface JobLoaderWorksheetWeight {
   worksheet_id: string;

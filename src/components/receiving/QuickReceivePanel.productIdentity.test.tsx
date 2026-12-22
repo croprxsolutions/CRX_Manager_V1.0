@@ -528,6 +528,34 @@ describe('QuickReceivePanel Product identity', () => {
     expect(mocks.rpc).not.toHaveBeenCalledWith('match_quick_receive_items', expect.anything());
   });
 
+  it.each(['', '3'])('matches only the quantity typed after leaving an unfinished number (started as "%s")', async (start) => {
+    render(<MemoryRouter><QuickReceivePanel /></MemoryRouter>);
+    fireEvent.click(await screen.findByRole('button', { name: 'Add Product' }));
+    fireEvent.click(await screen.findByRole('button', { name: /select product/i }));
+    fireEvent.click(await screen.findByRole('button', { name: /SKU-B.*Family B/i }));
+    const quantity = screen.getByRole<HTMLInputElement>('spinbutton', { name: 'Quantity received' });
+    if (start) fireEvent.input(quantity, { target: { value: start } });
+    fireEvent.input(quantity, { target: { value: '' } });
+    // jsdom cannot type a partial exponent into a number input.
+    const badInput = vi.spyOn(quantity.validity, 'badInput', 'get').mockReturnValue(true);
+    const reset = vi.spyOn(quantity, 'value', 'set');
+    fireEvent.blur(quantity);
+    expect(reset).toHaveBeenCalledWith('');
+    reset.mockRestore();
+    badInput.mockRestore();
+    const review = screen.getByRole('button', { name: 'Review & Match (1 item)' });
+    fireEvent.click(review);
+    expect(mocks.toast).toHaveBeenCalledWith('error', 'Finish the quantity for "Same Name" or remove the line.');
+    expect(mocks.rpc).not.toHaveBeenCalledWith('match_quick_receive_items', expect.anything());
+
+    fireEvent.input(quantity, { target: { value: '0.5' } });
+    fireEvent.blur(quantity);
+    fireEvent.click(review);
+    await waitFor(() => expect(mocks.rpc).toHaveBeenCalledWith('match_quick_receive_items', expect.objectContaining({
+      p_items: [expect.objectContaining({ product_id: 'product-b', quantity: 0.5 })],
+    })));
+  });
+
   it('locks quantity, vendor and product changes while the match is pending', async () => {
     mocks.rpc.mockImplementationOnce(() => new Promise(() => {}));
     render(<MemoryRouter><QuickReceivePanel /></MemoryRouter>);

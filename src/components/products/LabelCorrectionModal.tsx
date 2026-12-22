@@ -69,7 +69,7 @@ function RowCard({ row, draft, form, busy, patch }: {
       </label>
       <div className="text-sm text-secondary">Now: {strengthText(row.strength_value, row.strength_unit, row.strength_basis, row.label_decimal_places)} · from {SOURCE_LABEL[row.source]}
         {row.label_decimal_places == null && ' · printed precision unverified'}
-        {row.label_decimal_places != null && row.label_precision_current === false && ' · Recheck the current label before using these digits for close matches.'}
+        {row.label_decimal_places != null && row.label_precision_current === false && ' · Recheck the current label before using these digits for close matches. If EPA has a newer label, accept it on the registration first.'}
       </div>
       {draft.on && (
         <>
@@ -242,7 +242,7 @@ function LabelCorrectionForm({ parentId, profileId, onClose, onFinished }: Label
         <PendingSavesNotice records={pending} onSettled={(outcome) => { setPendingTick((n) => n + 1); if (outcome !== 'uncertain') setAttempt((n) => n + 1); }} />
         <p className="rounded-lg bg-gray-50 px-3 py-2 text-sm text-secondary">
           Re-enter each strength exactly as printed, including trailing zeros, even if the value is unchanged.
-          For a whole number leave off the decimal point.
+          Keep a printed 2.0 as 2.0. If the label prints 2, enter 2, not "2." with nothing after the point.
           A later EPA lookup shows any difference for review and never changes these rows.
         </p>
         <fieldset disabled={busy} className="grid gap-2 sm:grid-cols-2">

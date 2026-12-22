@@ -3512,7 +3512,7 @@ describe('InvoiceDetail — M5 early-pay discount on the invoice page', () => {
       </MemoryRouter>,
     );
     fireEvent.click(await screen.findByRole('button', { name: 'Record payment' }));
-    fireEvent.change(await screen.findByRole('spinbutton'), { target: { value: '1212.26' } });
+    fireEvent.change(await screen.findByRole('textbox', { name: 'Amount ($)' }), { target: { value: '1212.26' } });
     await screen.findByText(/filled: pays in full/);
     fireEvent.click(within(screen.getByRole('dialog', { name: 'Record Payment' })).getByRole('button', { name: /Record Payment/ }));
     await waitFor(() => expect(mockToast).toHaveBeenCalledWith('success', expect.stringContaining('recorded')));

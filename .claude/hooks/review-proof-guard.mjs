@@ -267,7 +267,7 @@ function freshCopyTarget(dest, appendName) {
   return !dir.replace(/\\/g, "/").split("/").some((s) => /^(?:\.claude|session-state)$/i.test(s));
 }
 if (shellCommandViews(command).some((v) => reviewProofPathMentioned(v)) && !plainProofCopyOut(rawCommand)) {
-  deny("REVIEW PROOF GUARD: direct shell access to Claude/Codex review proof JSON is blocked. Run the real review wrapper instead.");
+  deny("REVIEW PROOF GUARD: direct shell access to Claude/Codex review proof JSON is blocked (even ls). To see whether a PR has a clean review proof, run `npm run -s pr-readiness -- <PR number>`; to make one, run the review wrapper (/codex-review).");
 }
 
 // Claude's Bash cwd persists across calls. Deny entering the wrapper-owned
@@ -1189,7 +1189,7 @@ if (shellTool) {
     redirectTargetsEnforcementSurface(v) ||
     (!plainRead && enforcementSegments(v).some((seg) => namesEnforcementSurface(seg) &&
       (segmentObviouslyWrites(seg) || flagValueNamesEnforcementSurface(seg)))))) {
-    deny("REVIEW PROOF GUARD: shell commands that WRITE to .husky, .github/workflows, .claude/hooks, .codex/hooks, or .coderabbit.yaml are blocked — these decide whether the commit, push, CI, and review gates run at all. Reading them is always allowed. Change one deliberately through Edit/Write.");
+    deny("REVIEW PROOF GUARD: shell commands that WRITE to .husky, .github/workflows, .claude/hooks, .codex/hooks, or .coderabbit.yaml are blocked — these decide whether the commit, push, CI, and review gates run at all. Reading them is always allowed. Change one deliberately through Edit/Write. A command that only names one of these paths (in a jq filter, grep pattern or commit text) but writes a file elsewhere is refused too: save the script with the Write tool into the scratchpad and run it with node, or run the read as its own command with no redirect.");
   }
   // A WRITE after cd into a guard folder (Opus review 2026-12-06). The cd rule above
   // covers rm/mv-class verbs in `.claude` only, so `cd .claude/hooks && cp /tmp/x y.mjs`,

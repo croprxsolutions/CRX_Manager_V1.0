@@ -4210,7 +4210,7 @@ function QuoteBuilder() {
       const next = { ...lineLevels, ...Object.fromEntries(levels.map((entry) => [entry.item_id, entry.level])) };
       setLineLevels(next);
       setSentStatus(quoteDisplayStatus('sent', withLineLevels(sections, next)));
-      applyDirectQuoteMutationRowVersion(previousRowVersion, result.row_version, 'given new line levels');
+      await refreshQuoteRowVersionAfterMutation(id, previousRowVersion, readRowVersion(result.row_version), 'given new line levels');
       void loadActivePlannedHolds(id);
       const warning = lineLevelWarningText(result.warnings ?? []);
       if (warning) toast('warning', warning);
@@ -5693,6 +5693,19 @@ function QuoteBuilder() {
     if (item && !item.id) return 'Save this line first.';
     return undefined;
   };
+  const lineLevelChips = (sec: LocalSection, item: LocalItem, n: number, prod: { product_name: string } | null | undefined) => {
+    if (!showLineLevels || !item.product_id) return null;
+    const productName = prod?.product_name;
+    const reason = lineLevelLockReason(sec, item);
+    return (
+      <LineLevelChips name={`line-level-${item._key}`}
+        label={`Level for line ${n}${productName ? `, ${productName}` : ''}`}
+        value={effectiveLineLevel({ confidence: item.id ? lineLevels[item.id] : null }, { confidence: sec.confidence_loaded })}
+        disabled={!!reason || formLocked || lineLevelBusy !== null}
+        disabledReason={reason}
+        onPick={(pick) => void changeLineLevels(sec, [item], pick)} />
+    );
+  };
 
   const programQuoteId = id ?? editorInstanceId;
   const programQuoteContext = `${location.key}|${programQuoteId}|${quoteId ?? ''}|${quoteLoadCount}`;
@@ -6960,15 +6973,7 @@ function QuoteBuilder() {
             />
           );
           const perAcre = linePerAcre(item);
-          const levelReason = lineLevelLockReason(sec, item);
-          const level = showLineLevels && item.product_id ? (
-            <LineLevelChips name={`line-level-${item._key}`}
-              label={`Level for line ${n}${prod ? `, ${prod.product_name}` : ''}`}
-              value={effectiveLineLevel({ confidence: item.id ? lineLevels[item.id] : null }, { confidence: sec.confidence_loaded })}
-              disabled={!!levelReason || formLocked || lineLevelBusy !== null}
-              disabledReason={levelReason}
-              onPick={(pick) => void changeLineLevels(sec, [item], pick)} />
-          ) : null;
+          const level = lineLevelChips(sec, item, n, prod);
           return { prod, product, rate, acres, quantity, price, perAcre, cost, menu, level };
         };
 

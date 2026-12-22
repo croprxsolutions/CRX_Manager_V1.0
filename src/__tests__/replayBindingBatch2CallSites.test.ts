@@ -20,7 +20,7 @@ const SITES: Record<string, number> = {
   'src/pages/InventoryPage.tsx': 3, // release_inventory_hold, manual_inventory_add, retire_inventory_item
   'src/pages/BlendTicketDetail.tsx': 2, // create_application_record_from_blend_ticket, reverse_application_record (Undo Filing)
   // NewOrder (#2826) keeps its key in the saved-request hook instead: pinned below.
-  'src/pages/QuoteBuilder.tsx': 3, // create_planned_holds, close_quote_as_applied, close_quote_as_short
+  'src/pages/QuoteBuilder.tsx': 4, // create_planned_holds, close_quote_as_applied, close_quote_as_short, set_quote_line_levels
   'src/pages/Deliveries.tsx': 1, // batch_cancel_deliveries
   'src/pages/CycleCounts.tsx': 1, // reverse_completed_cycle_count
 };
@@ -56,6 +56,7 @@ describe('replay-binding batch 2 call sites keep the key on a receipt refusal', 
     ['src/pages/QuoteBuilder.tsx', 'create_planned_holds'],
     ['src/pages/QuoteBuilder.tsx', 'close_quote_as_applied'],
     ['src/pages/QuoteBuilder.tsx', 'close_quote_as_short'],
+    ['src/pages/QuoteBuilder.tsx', 'set_quote_line_levels'],
     ['src/pages/Deliveries.tsx', 'batch_cancel_deliveries'],
     ['src/pages/CycleCounts.tsx', 'reverse_completed_cycle_count'],
   ];

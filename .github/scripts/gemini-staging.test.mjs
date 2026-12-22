@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import {
-  COMMAND, GEMINI_LOGIN, LABEL, LABEL_WORKFLOW_REF, MAIN_WORKFLOW_REF, READ_ATTEMPTS, REPO,
+  COMMAND, GEMINI_LOGIN, LABEL, MAIN_WORKFLOW_REF, READ_ATTEMPTS, REPO,
   contextProblem, ineligible, makeGh, marker, requestBody, requestState, run,
 } from './gemini-staging.mjs';
 
@@ -48,9 +48,10 @@ function fakeGitHub({ prs = {}, commits = { [A]: '2026-12-15T10:00:00Z', [B]: '2
   };
   return { gh: makeGh(runGh, () => {}), posts, comments, calls: () => calls };
 }
-// The environment GitHub Actions sets for a manual run (from main) and for a label run (from staging).
+// The environment GitHub Actions sets for a manual run and for a label run. Both run from main: GitHub runs
+// pull_request_target from the default branch, whatever the PR's base.
 const MAIN = { GITHUB_ACTIONS: 'true', GITHUB_REPOSITORY: REPO, GITHUB_REF: 'refs/heads/main', GITHUB_WORKFLOW_REF: MAIN_WORKFLOW_REF };
-const LABELLED = (n, label = LABEL) => ({ GITHUB_ACTIONS: 'true', GITHUB_REPOSITORY: REPO, GITHUB_REF: 'refs/heads/staging', GITHUB_WORKFLOW_REF: LABEL_WORKFLOW_REF, LABEL_NAME: label, LABEL_PR: String(n) });
+const LABELLED = (n, label = LABEL) => ({ ...MAIN, LABEL_NAME: label, LABEL_PR: String(n) });
 const quiet = () => {};
 
 test('eligibility: only open, ready, same-repo PRs into staging without a hold', () => {
@@ -214,16 +215,15 @@ test('workflow: opt-in only; token is issues write, everything else read', () =>
   assert.ok(!/schedule|workflow_run|GEMINI_STAGING_AUTO|vars\./.test(yml.replace(/^\s*#.*$/gm, '')), 'no automatic trigger or on/off switch left');
   assert.match(request, /github\.event\.label\.name == 'needs-gemini'/);
   assert.match(request, /github\.event_name == 'workflow_dispatch' && github\.ref == 'refs\/heads\/main'/);
-  assert.match(request, /github\.event_name == 'pull_request_target' && github\.ref == 'refs\/heads\/staging'/);
+  assert.match(request, /github\.event_name == 'pull_request_target' && github\.ref == 'refs\/heads\/main' && github\.event\.pull_request\.base\.ref == 'staging'/);
   assert.ok(!/ref: /.test(yml), 'never checks out PR code');
 });
 
-test('context: a label run needs the workflow on staging; a manual run needs main', () => {
-  assert.equal(contextProblem(LABELLED(3), false, 'label'), null);
-  assert.match(contextProblem(MAIN, false, 'label'), /writes need/, 'a main-run context cannot make label requests');
-  assert.match(contextProblem(LABELLED(3), false, 'one'), /writes need/, 'a label-run context cannot make manual requests');
-  assert.match(contextProblem({ ...LABELLED(3), GITHUB_REF: 'refs/pull/3/merge' }, false, 'label'), /writes need/);
-  assert.equal(contextProblem({}, true, 'label'), null, 'local dry run');
+test('context: a label run needs the workflow on main, where GitHub runs pull_request_target', () => {
+  assert.equal(contextProblem(LABELLED(3), false), null);
+  assert.match(contextProblem({ ...LABELLED(3), GITHUB_REF: 'refs/heads/staging', GITHUB_WORKFLOW_REF: MAIN_WORKFLOW_REF.replace(/main$/, 'staging') }, false), /writes need/);
+  assert.match(contextProblem({ ...LABELLED(3), GITHUB_REF: 'refs/pull/3/merge' }, false), /writes need/);
+  assert.equal(contextProblem({}, true), null, 'local dry run');
 });
 
 test('label run: only the needs-gemini label asks, once per head; pushes alone never ask', () => {
@@ -257,12 +257,12 @@ test('label run: drafts, other bases, forks, holds, closed PRs and an already re
   assert.equal(reviewed.posts.length, 0);
 });
 
-test('label run: a missing or odd PR number fails closed; outside staging nothing is read or written', () => {
+test('label run: a missing or odd PR number fails closed; outside main nothing is read or written', () => {
   const f = fakeGitHub({ prs: { 3: ready(3) } });
   for (const bad of ['', 'abc', '0', '-3', '3; echo']) {
     assert.deepEqual(run('label', undefined, { env: { ...LABELLED(3), LABEL_PR: bad }, gh: f.gh, log: quiet }), { posted: 0, failed: 1 }, bad);
   }
-  assert.deepEqual(run('label', undefined, { env: { ...LABELLED(3), GITHUB_REF: 'refs/heads/main' }, gh: f.gh, log: quiet }), { posted: 0, failed: 1 });
+  assert.deepEqual(run('label', undefined, { env: { ...LABELLED(3), GITHUB_REF: 'refs/heads/staging' }, gh: f.gh, log: quiet }), { posted: 0, failed: 1 });
   assert.deepEqual(run('nope', undefined, { env: LABELLED(3), gh: f.gh, log: quiet }), { posted: 0, failed: 1 });
   assert.equal(f.calls(), 0);
 });

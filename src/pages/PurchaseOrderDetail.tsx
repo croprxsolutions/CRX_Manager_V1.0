@@ -26,7 +26,7 @@ import {
   purchaseOrderUnitCostCents,
 } from '../lib/purchaseOrderMoney';
 import { buildPurchaseOrderEditItemsPayload } from '../lib/purchaseOrderEditPayload';
-import { restoreIncompleteQuantity } from '../lib/purchaseOrderDraft';
+import { flagUnfinishedQuantity, isUnfinishedQuantity, restoreIncompleteQuantity } from '../lib/purchaseOrderDraft';
 import { notifyDamagedReceiving } from '../lib/notificationTriggers';
 import { logActivity } from '../lib/activityLogger';
 import Breadcrumbs from '../components/ui/Breadcrumbs';
@@ -1611,7 +1611,7 @@ export default function PurchaseOrderDetail() {
 
   const handleReviewReceive = () => {
     const invalid = Array.from(receiveFillRef.current?.querySelectorAll<HTMLInputElement>('input[type="number"]') || [])
-      .find((input) => input.validity.badInput);
+      .find(isUnfinishedQuantity);
     if (invalid) {
       invalid.focus();
       toast('error', `Check ${invalid.getAttribute('aria-label')?.toLowerCase() || 'the quantity'}. Enter zero or a positive number.`);
@@ -2089,16 +2089,23 @@ export default function PurchaseOrderDetail() {
                             </p>
                           )}
                         </div>
-                        <div className="w-24">
+                        <div className="group w-24">
                           <Input
                             type="number"
+                            className="invalid:border-red-500"
+                            aria-describedby={`receive-quantity-hint-${item.id}`}
                             min="0"
                             step="any"
                             aria-label={`Quantity for ${item.product?.product_name || item.product_name || 'this item'}`}
                             value={ri.qty}
                             onChange={(e) => updateReceiveItem(item.id, 'qty', e.target.value)}
+                            onInput={(e) => e.currentTarget.setCustomValidity('')}
+                            onBlur={(e) => flagUnfinishedQuantity(e.currentTarget, ri.qty)}
                             placeholder="0"
                           />
+                          <span id={`receive-quantity-hint-${item.id}`} className="hidden group-has-[input:invalid:not(:focus)]:block text-xs text-red-700">
+                            Enter a complete quantity, or 0 to skip.
+                          </span>
                         </div>
                       </div>
 

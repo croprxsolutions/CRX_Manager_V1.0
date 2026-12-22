@@ -108,7 +108,7 @@ async function whereToSave(first: FirstSave, jobId: string | null, jobLabel: str
     // Mason, 2026-12-22: a draft without a job is never overwritten; an admin cancels it, then staff start again.
     if (draft.gone) return null;
     throw stop(draft.posted
-      ? `${went} and has been posted since. Do not bill this work again. ${isAdmin ? 'Review that split first.' : 'Ask an admin to review that split first.'}`
+      ? `${went} and has been posted since. Do not bill this work again. Your latest changes may not be on it. ${isAdmin ? 'Review that split first.' : 'Ask an admin to review that split first.'}`
       : `${went}. Do not post it.${draft.untouched ? '' : ' It has been changed since, so check it first.'} ${cancelIt}. Keep this page open: once it is cancelled, press Save here to start a new split with what is on this page.`);
   }
   if (draft.gone) throw stop(`${went}, and has been cancelled or voided since. ${first.jobLabel} can’t go on a split again. Bill it as a regular field invoice. ${START_OTHER}`);
@@ -119,6 +119,9 @@ async function whereToSave(first: FirstSave, jobId: string | null, jobLabel: str
   }
   return first.setId;
 }
+
+/** Null when no save is running; otherwise waiting for its answer, or answered and still reading what to show. */
+export type SaveProgress = null | 'waiting' | 'saved' | 'refused';
 
 /**
  * Saves a split invoice, and finds out what an earlier save did when its reply was lost (#2912).
@@ -140,9 +143,12 @@ export function useSplitSave(userId: string, isAdmin: boolean) {
     if (unanswered.current.length > 0) return new SplitSaveStop(known ? `${NO_ANSWER} ${firstWent(known)}.` : NO_ANSWER, known?.setId);
     return known && new SplitSaveStop(`${firstWent(known)}. What you changed since is not on it. Fix the problem, then press Save again.`, known.setId);
   }, []);
-  /** What to say once the page is left, or null when nothing is open. */
-  const leaveNote = useCallback((saving: boolean): string | null => {
-    if (!saving && !openNote()) return null;
+  /** What to say once the page is left, or null when nothing is open. `saving` is how far a save still running has got. */
+  const leaveNote = useCallback((saving: SaveProgress): string | null => {
+    if (saving !== 'waiting' && !openNote()) {
+      if (saving === 'saved') return 'The split invoice you just left was saved as a draft.';
+      return saving && 'The last Save of the split invoice you just left was refused, so your latest changes to it were not saved.';
+    }
     const names = first.current?.gone ? '' : first.current?.names;
     return names ? `You left a split invoice before your latest changes to it were saved for certain. An earlier Save of it went through (${names}). Look at those invoices before you start it again.` : LEFT_DURING_SAVE;
   }, [openNote]);

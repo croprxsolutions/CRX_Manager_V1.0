@@ -55,7 +55,7 @@ posting do not change. Files: `src/components/field-invoices/useSplitSave.ts` (n
 - **Double click:** one request.
 - **Two people:** no screen lets a second person re-save a split. An edit, post or cancel by another person is found by the check.
 - **Leaving the page during a save, or with one unanswered:** one general note says it may have been saved and to look in Field
-  Invoices first. It stays until closed, gives invoice numbers only when the draft was found, and nothing is said later on another page. A check still running then writes nothing more.
+  Invoices first. If the answer is already in, the note says saved or refused instead. It stays until closed, gives invoice numbers only when the draft was found, and nothing is said later on another page. A check still running then writes nothing more.
 - **`/split-billing/new`, each saved split and each signed-in person get their own page,** so one split's answer or memory cannot reach the next.
 
 ## Accepted limits

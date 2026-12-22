@@ -25,9 +25,9 @@ async function readSplitMembers(setId: string): Promise<MemberWithJob[]> {
 /**
  * After the server refused to save a split again (#4430): which invoices closed it and what to do next. Null when that
  * can't be read, so the caller shows the server's own message. The job is the saved invoices', not whatever the page's job
- * box says now, and not the split record's: a sales rep can't read that record once every invoice is deleted. `onPage` is asked after the reads: false once the user has left the page the message would point at.
+ * box says now, and not the split record's: a sales rep can't read that record once every invoice is deleted.
  */
-export async function closedSplitMessage(setId: string, onPage: () => boolean): Promise<string | null> {
+export async function closedSplitMessage(setId: string): Promise<string | null> {
   let members: MemberWithJob[];
   try {
     members = await readSplitMembers(setId);
@@ -44,7 +44,7 @@ export async function closedSplitMessage(setId: string, onPage: () => boolean): 
     .filter(([, list]) => list.length > 0).map(([word, list]) => `${word}: ${memberNames(list)}.`).join(' ');
   let next = members.some((m) => m.job_id)
     ? 'This job can’t go on a split again; bill it as a regular field invoice.'
-    : `To bill this work, ${onPage() ? 'reload this page and ' : ''}start a new split.`;
+    : 'To bill this work, reload this page and start a new split.';
   // Billing it again while part of it is still billed or waiting to be would charge a customer twice.
   if (posted.length > 0) next = 'Check it on Field Invoices before billing this work again.';
   else if (open.length > 0) next = `First ask an admin to cancel the rest (${memberNames(open)}). ${next}`;

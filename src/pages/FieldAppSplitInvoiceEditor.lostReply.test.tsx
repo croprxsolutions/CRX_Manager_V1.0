@@ -3,7 +3,7 @@ import { createMemoryRouter, MemoryRouter, RouterProvider } from 'react-router-d
 import { beforeEach, expect, it, vi } from 'vitest';
 
 // #2912: what the page does around useSplitSave (its own rules are tested in useSplitSave.test.ts).
-const H = vi.hoisted(() => ({ user: 'user-1', toast: vi.fn(), save: vi.fn(), isSignedInAs: (_id: string) => true }));
+const H = vi.hoisted(() => ({ user: 'user-1', toast: vi.fn(), save: vi.fn(), reads: null as Promise<void> | null, isSignedInAs: (_id: string) => true }));
 vi.mock('../lib/db', async () => {
   const actual = await vi.importActual<typeof import('../lib/db')>('../lib/db');
   const from = (table: string) => {
@@ -14,7 +14,7 @@ vi.mock('../lib/db', async () => {
       invoices_postable: [{ id: 'i1', invoice_number: 'INV-1', customer_id: 'c1', status: 'draft', deleted_at: null, updated_at: 't', invoice_group_id: 'g1' }],
     }[table] ?? [];
     const q: Record<string, unknown> = {
-      then: (ok: (v: unknown) => unknown) => ok({ data: rows, error: null }),
+      then: async (ok: (v: unknown) => unknown) => { if (table === 'invoices_postable') await H.reads; return ok({ data: rows, error: null }); },
       maybeSingle: () => Promise.resolve({ data: { setting_value: 'true' }, error: null }),
     };
     for (const name of ['select', 'eq', 'is', 'not', 'in', 'or', 'order', 'limit', 'ilike', 'range', 'abortSignal']) q[name] = () => q;
@@ -33,7 +33,7 @@ import FieldAppSplitInvoiceEditor from './FieldAppSplitInvoiceEditor';
 const noAnswer = { data: null, error: { message: 'TypeError: Failed to fetch', code: '' } };
 const refused = (message: string) => ({ data: null, error: { message, code: 'P0001' } });
 const receipt = { data: { billing_set_id: 'set-1', invoice_group_id: 'g1' }, error: null };
-const saveButton = () => screen.getByRole('button', { name: /Save Draft/ });
+const saveButton = () => screen.getByRole('button', { name: /save draft/i });
 const describeLine = (text: string) => fireEvent.change(screen.getByLabelText('Description'), { target: { value: text } });
 const pressSave = async () => { fireEvent.click(saveButton()); await waitFor(() => expect(saveButton()).toBeEnabled()); };
 const pick = async (box: string, text: string, option: RegExp) => {
@@ -59,7 +59,7 @@ async function open(job?: string) {
   fireEvent.change(screen.getByLabelText('Amount ($)'), { target: { value: '100.01' } });
   return router;
 }
-beforeEach(() => { H.user = 'user-1'; H.toast.mockReset(); H.save.mockReset(); });
+beforeEach(() => { H.user = 'user-1'; H.toast.mockReset(); H.save.mockReset(); H.reads = null; });
 
 it('shows the note on the page, keeps it after a refusal, and says it once when the page is left for another split', async () => {
   const router = await open();
@@ -85,6 +85,26 @@ it('sends one save for two fast clicks, and says nothing late once the page is l
   expect(H.save).toHaveBeenCalledTimes(1);
   expect(leaveNotes()).toHaveLength(1);
   expect(H.toast).not.toHaveBeenCalledWith('success', 'Draft split invoice saved.');
+});
+
+it.each([
+  ['saved', receipt, /^The split invoice you just left was saved as a draft/],
+  ['refused', refused('SPLIT_DRAFT_CLOSED: closed'), /^The last Save of the split invoice you just left was refused/],
+])('says the save was %s when the page is left after the answer, while it still reads what to show', async (_name, answer, note) => {
+  const router = await open();
+  H.save.mockResolvedValueOnce(receipt);
+  await pressSave();
+  describeLine('Second');
+  H.save.mockResolvedValueOnce(answer);
+  let finish!: () => void;
+  H.reads = new Promise((resolve) => { finish = resolve; });
+  H.toast.mockReset();
+  fireEvent.click(saveButton());
+  await act(async () => { await new Promise((resolve) => setTimeout(resolve, 50)); });
+  expect(H.save).toHaveBeenCalledTimes(2);
+  await act(async () => { await router.navigate('/split-billing/set-9'); });
+  await act(async () => { finish(); await new Promise((resolve) => setTimeout(resolve, 50)); });
+  expect(H.toast.mock.calls).toEqual([['info', expect.stringMatching(note), { sticky: true }]]);
 });
 
 it('goes back to the first job with focus on the heading, and still names the found draft after a refusal', async () => {

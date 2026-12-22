@@ -221,14 +221,10 @@ describe('CancelSplitDraft', () => {
 
 describe('closedSplitMessage', () => {
   const gone = { deleted_at: '2026-12-22' };
-  const ask = (rows: unknown, job = false, onPage = true) => {
+  const ask = (rows: unknown, job = false) => {
     H.rows = { data: Array.isArray(rows) ? rows.map((row) => ({ ...row, job_id: job ? 'job1' : null })) : rows, error: null };
-    return closedSplitMessage('set1', () => onPage);
+    return closedSplitMessage('set1');
   };
-
-  it('does not point at the page once the user has left it', async () => {
-    expect(await ask([draft('a', gone)], false, false)).toMatch(/To bill this work, start a new split\.$/);
-  });
 
   it.each([['every invoice is open', [draft('a'), draft('b', { status: 'unposted' })]], ['none is found', []], ['it cannot be read', null]])('leaves the server message when %s', async (_name, rows) => {
     expect(await ask(rows)).toBeNull();

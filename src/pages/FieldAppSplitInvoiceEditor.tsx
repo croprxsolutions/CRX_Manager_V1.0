@@ -26,7 +26,7 @@ import JobSearchPicker, { type JobSearchResult } from '../components/jobs/JobSea
 import { jobSearchLabel } from '../lib/recordLabels';
 import UnitSelect from '../components/blendtickets/UnitSelect';
 import CancelSplitDraft from '../components/field-invoices/CancelSplitDraft';
-import { SplitSaveStop, useSplitSave } from '../components/field-invoices/useSplitSave';
+import { SplitSaveStop, useSplitSave, type SaveProgress } from '../components/field-invoices/useSplitSave';
 import { useHeadingFocusAfterReload } from '../components/field-invoices/useHeadingFocusAfterReload';
 import { watchSignOut } from '../components/field-invoices/watchSignOut';
 import { closedSplitMessage, memberNames } from '../components/field-invoices/splitMembersRead';
@@ -269,7 +269,7 @@ function FieldAppSplitInvoiceEditor() {
   /** Every invoice still in this set's group, cancelled and deleted ones too (#4430). */
   const [groupMembers, setGroupMembers] = useState<SplitMember[]>([]);
   const [saving, setSaving] = useState(false);
-  const savingRef = useRef(false);
+  const savingRef = useRef<SaveProgress>(null);
   /** Why the last Save did not finish and what to do; stays until the next Save. */
   const [saveStop, setSaveStop] = useState<SplitSaveStop | null>(null);
   useEffect(() => () => {
@@ -744,7 +744,7 @@ function FieldAppSplitInvoiceEditor() {
     const problem = validateForSave();
     if (problem) { toast('error', problem); return; }
     if (!profile?.id || savingRef.current) return;
-    savingRef.current = true;
+    savingRef.current = 'waiting';
     setSaving(true);
     setSaveStop(null);
     // Codex round-8 P1: a re-save may RE-PRICE (server-resolved quote/tier/service prices can move).
@@ -770,6 +770,7 @@ function FieldAppSplitInvoiceEditor() {
       // billingSetId is safe to set now (enables re-save / retry). But do NOT enable Post yet —
       // Codex r5 P1: if the authoritative readback fails, invoiceGroupId/savedSig must stay unset so
       // Post can't act on stale/unseen amounts. loadResults throws on any read error (surfaced below).
+      savingRef.current = 'saved';
       setBillingSetId(res.billing_set_id);
       let readbackComplete = false;
       try {
@@ -788,15 +789,16 @@ function FieldAppSplitInvoiceEditor() {
     } catch (err) {
       if (err instanceof SplitSaveStop) setSaveStop(err);
       else {
+        savingRef.current = 'refused';
         // A refusal says nothing about an earlier save that is still open: keep that note up.
         setSaveStop(openNote());
-        const closed = billingSetId && hasRpcCode(err, RpcErrorCodes.SPLIT_DRAFT_CLOSED) ? await closedSplitMessage(billingSetId, () => shownRef.current) : null;
+        const closed = billingSetId && hasRpcCode(err, RpcErrorCodes.SPLIT_DRAFT_CLOSED) ? await closedSplitMessage(billingSetId) : null;
         if (!shownRef.current) return;
         if (closed) toast('error', closed, { sticky: true });
         else toast('error', splitBackendError(err));
       }
     } finally {
-      savingRef.current = false;
+      savingRef.current = null;
       setSaving(false);
     }
   };

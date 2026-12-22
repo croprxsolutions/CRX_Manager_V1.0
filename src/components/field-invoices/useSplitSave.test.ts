@@ -9,7 +9,7 @@ import { SplitSaveStop, useSplitSave, type SplitSaveArgs } from './useSplitSave'
 
 type Reply = { data: unknown; error: unknown };
 type Sent = SplitSaveArgs & { p_idempotency_key: string };
-interface Draft { line: string; savedAt: string; updatedAt: string; deletedAt: string | null; status?: string; /** More invoices in the split, or fewer than none: an empty read. */ others?: object[]; emptyRead?: boolean }
+interface Draft { line: string; savedAt: string; updatedAt: string; deletedAt: string | null; status?: string; /** More invoices in the split. */ others?: object[]; /** The invoices can't be seen: the read answers with none. */ emptyRead?: boolean }
 let drafts: Map<string, Draft>;
 let receipts: Map<string, { request: string; id: string }>;
 let steps: Array<(run: () => Reply) => Reply>;
@@ -63,7 +63,7 @@ function open(isAdmin = false) {
   const save = (line: string, job: string | null = null, onPage: string | null = null) => result.current.save({
     p_billing_set_id: onPage, p_source_job_id: job, p_invoice: {}, p_fields: [], p_lines: [{ description: line }], p_performed_by: 'user-1', p_application_service_id: null,
   }, job ?? '', () => left).then((r) => r.billing_set_id, (e: Error) => (e instanceof SplitSaveStop ? e.message : `refused: ${e.message}`));
-  return { save, note: () => result.current.openNote()?.message ?? null, leaveNote: () => result.current.leaveNote(false) };
+  return { save, note: () => result.current.openNote()?.message ?? null, leaveNote: () => result.current.leaveNote(null) };
 }
 const lines = () => [...drafts].map(([id, d]) => `${id}:${d.line}`);
 
@@ -140,8 +140,14 @@ it.each([
 it.each([['arrived', lost], ['never arrived', neverArrived]] as const)('with a job, a lost re-save that %s: nothing is written once an admin has cancelled, even with the job cleared', async (_name, resave) => {
   const { save } = await cancelledAfterALostResave(resave, 'J1');
   expect(await save('Second', 'J1', 'set-1')).toMatch(/J1 can’t go on a split again/);
-  expect(await save('Second', null, 'set-1')).toMatch(/J1 can’t go on a split again/);
   expect(lines()).toHaveLength(1);
+});
+
+it.each([['cleared', null], ['another one', 'J2']] as const)('the job of a lost re-save is the one the split was saved with, when the job box is %s before the first press after the cancel', async (_name, job) => {
+  const { save } = await cancelledAfterALostResave(neverArrived, 'J1');
+  expect(await save('Second', job, 'set-1')).toMatch(/J1 can’t go on a split again/);
+  expect(await save('Second', job, 'set-1')).toMatch(/J1 can’t go on a split again/);
+  expect(lines()).toEqual(['set-1:First']);
 });
 
 it('a re-save with nothing unanswered is refused as the server says', async () => {
@@ -178,7 +184,7 @@ it.each([
   ['the same job, one of two invoices deleted', 'J1', { others: [{ status: 'draft', deleted_at: 'now', updated_at: 'now' }] }, /changed since.*use Cancel draft, then bill J1 as a regular field invoice.*can’t go on a split again/],
   ['no job, posted and unposted', null, { status: 'unposted', updatedAt: 'later' }, /It has been changed since/],
   ['the same job, posted and unposted', 'J1', { status: 'unposted', updatedAt: 'later' }, /changed since/],
-  ['no job, posted', null, { status: 'posted', updatedAt: 'later' }, /posted since. Do not bill this work again/],
+  ['no job, posted', null, { status: 'posted', updatedAt: 'later' }, /posted since. Do not bill this work again. Your latest changes may not be on it/],
   ['the same job, posted', 'J1', { status: 'posted', updatedAt: 'later' }, /posted since. Do not bill J1 again/],
   ['no job, read as empty', null, { emptyRead: true }, /invoices not shown/],
 ] as const)('an unchanged retry does not say saved, and nothing is saved over the draft after it: %s', async (_name, job, change, text) => {

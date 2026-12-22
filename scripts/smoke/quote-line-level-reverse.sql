@@ -3,7 +3,7 @@
 -- Refuses unless the three re-emitted bodies are still the ones that file installed (a later fix is never
 -- overwritten). Restores the section-level bodies, drops set_quote_line_levels and quote_items.confidence.
 -- Kept on purpose: the change log's item_id column and its 'line' source (the history of line changes stays).
--- Holds follow the section levels again on each booking's next save, draw or status change.
+-- Holds of every open booking that had a line level are re-synced to the section levels in this transaction.
 
 SET LOCAL lock_timeout = '5s';
 CREATE TEMP TABLE quote_line_level_reverse_tx ON COMMIT DROP AS SELECT pg_current_xact_id()::text AS transaction_id;
@@ -763,6 +763,13 @@ BEGIN
   );
 END;
 $function$;
+
+-- Holds follow the section levels again now, not at each booking's next save: re-sync every open booking that had
+-- a line level (the restored _sync_planned_holds ignores the column), before the column goes.
+SELECT public._sync_planned_holds(q.id, NULL)
+  FROM public.quotes q
+ WHERE q.status IN ('sent', 'revised') AND q.deleted_at IS NULL
+   AND EXISTS (SELECT 1 FROM public.quote_items qi WHERE qi.quote_id = q.id AND qi.confidence IS NOT NULL);
 
 DROP FUNCTION public.set_quote_line_levels(uuid, jsonb, uuid, text, bigint);
 DROP TRIGGER quote_items_line_level_stash ON public.quote_items;

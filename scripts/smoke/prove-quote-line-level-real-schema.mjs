@@ -153,7 +153,29 @@ try {
     (SELECT row_version FROM public.quotes WHERE id = '${q}'))`), 'draw 4 of product 1');
   refused(setLevels(REP, q, [{ item_id: ids[0], level: 'maybe' }]), 'LINE_ALREADY_DRAWN', 'drawn line');
   assert.equal(holds(q), '1:6,2:10,3:10,5:10', 'the draw came off the Firm line');
-  console.log('[qll] a drawn line is refused; the draw came off the Firm line');
+  refused(setLevels(REP, q, [{ item_id: ids[2], level: 'firm' }, { item_id: ids[2], level: 'maybe' }]), 'CONFIDENCE_INVALID', 'a line twice');
+  console.log('[qll] a drawn line is refused; the draw came off the Firm line; a line listed twice is refused');
+
+  // Attack run (MED): making another line of the product Firm must not move the draw off the ordered line.
+  const split = randomUUID();
+  psql(`INSERT INTO public.customers (id, farm_name) VALUES ('${split}', 'ZZ split Farms (fake)');`);
+  const twoSections = [
+    { section_name: 'Early', sort_order: 0, needed_by_date: '2027-04-01', confidence: 'firm',
+      items: [{ product_id: products[3], sort_order: 0, calc_mode: 'units_direct', total_units_needed: 10, unit_size: 'gal' }] },
+    { section_name: 'Late', sort_order: 1, needed_by_date: '2027-06-01', confidence: 'maybe',
+      items: [{ product_id: products[3], sort_order: 0, calc_mode: 'units_direct', total_units_needed: 10, unit_size: 'gal' }] }];
+  const sq = must(rpc(REP, `public.save_quote(NULL, ${lit({ quote_number: `QLL-${RUN}-split`, status: 'draft', tier: 1, commission_split: { splits: [] },
+    customer_id: split, is_planned: false, section_ids_v1: true })}, ${lit(twoSections)}, '${REP}', '${key('split')}')`), 'two-section booking').quote_id;
+  must(rpc(REP, `public.create_quote_version('${sq}', '${REP}', 'presented', '${key('send')}', (SELECT row_version FROM public.quotes WHERE id = '${sq}'))`), 'send split');
+  const [early, late] = scalar(`SELECT string_agg(qi.id::text, ',' ORDER BY qs.sort_order) FROM public.quote_items qi
+    JOIN public.quote_sections qs ON qs.id = qi.section_id WHERE qi.quote_id = '${sq}';`).split(',');
+  must(rpc(REP, `public.draw_down_quote('${sq}', '[{"product_id": "${products[3]}", "quantity": 4}]'::jsonb, '${REP}', '${key('draw')}', NULL,
+    (SELECT row_version FROM public.quotes WHERE id = '${sq}'))`), 'draw 4 from the split booking');
+  assert.equal(scalar(`SELECT quote_item_id FROM public.order_items oi JOIN public.orders o ON o.id = oi.order_id WHERE o.quote_id = '${sq}';`), early);
+  refused(setLevels(REP, sq, [{ item_id: late, level: 'firm' }, { item_id: early, level: 'maybe' }]), 'LINE_ALREADY_DRAWN', 'bypass in one call');
+  must(setLevels(REP, sq, [{ item_id: late, level: 'firm' }]), 'the other line Firm');
+  refused(setLevels(REP, sq, [{ item_id: early, level: 'maybe' }]), 'LINE_ALREADY_DRAWN', 'bypass in two calls');
+  console.log('[qll] the ordered line keeps its level even after another line of the product goes Firm');
 
   // Short stock: warn with the other grower's name, never block.
   const other = book('other', 'firm', [products[6]]);
@@ -202,12 +224,17 @@ try {
   assert.equal(reversed.status, 0, reversed.output);
   assert.equal(scalar(`SELECT count(*) FROM pg_proc WHERE proname = 'set_quote_line_levels';`), '0');
   assert.equal(scalar(`SELECT count(*) FROM information_schema.columns WHERE table_name = 'quote_items' AND column_name = 'confidence';`), '0');
-  psql(`SELECT public._sync_planned_holds('${q}', NULL);`);
-  assert.equal(holds(q), '', 'after rollback the Maybe section holds nothing again');
+  assert.equal(holds(q), '', 'the rollback itself re-syncs: the Maybe section holds nothing again');
+  // Re-apply after a rollback works (the kept log column), and undoes cleanly again.
+  // A real re-apply would come as a new file; here clear the harness's history row so the same file can run again.
+  psql(`DELETE FROM supabase_migrations.schema_migrations WHERE version = '20270502100000';`);
+  const reapplied = applyAsOneMessage(CANDIDATE_PATH, { allowFailure: true });
+  assert.equal(reapplied.status, 0, `${reapplied.stdout}\n${reapplied.stderr}`);
+  assert.equal(applyText('reverse-2.sql', readFileSync(REVERSE, 'utf8')).status, 0, 'second rollback after re-apply');
   const reverseAgain = applyText('reverse-again.sql', readFileSync(REVERSE, 'utf8'));
   assert.notEqual(reverseAgain.status, 0);
   assert.match(reverseAgain.output, /QUOTE_LINE_LEVEL_REVERSE/);
-  console.log('[qll] rollback: column and RPC gone, holds follow the section again; a second rollback refused');
+  console.log('[qll] rollback re-syncs holds; re-apply then rollback again works; a rollback with nothing to undo is refused');
   console.log('QUOTE_LINE_LEVEL_PROOF_PASS');
 } finally {
   removeContainer();

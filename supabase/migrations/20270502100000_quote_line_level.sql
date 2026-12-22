@@ -69,7 +69,8 @@ COMMENT ON COLUMN public.quote_items.confidence IS
 GRANT SELECT (confidence) ON public.quote_items TO authenticated;
 GRANT REFERENCES (confidence) ON public.quote_items TO authenticated;
 
-ALTER TABLE public.quote_section_confidence_changes ADD COLUMN item_id uuid NULL;
+-- IF NOT EXISTS: the rollback keeps this column (and the history in it), so a re-apply after a rollback must not fail.
+ALTER TABLE public.quote_section_confidence_changes ADD COLUMN IF NOT EXISTS item_id uuid NULL;
 COMMENT ON COLUMN public.quote_section_confidence_changes.item_id IS
   'Set on a line''s own level change (source ''line''); NULL for a section change. No foreign key: the log outlives the line.';
 ALTER TABLE public.quote_section_confidence_changes DROP CONSTRAINT quote_section_confidence_changes_source_check,
@@ -894,6 +895,10 @@ BEGIN
   IF p_levels IS NULL OR jsonb_typeof(p_levels) <> 'array' OR jsonb_array_length(p_levels) > 500 THEN
     RAISE EXCEPTION 'CONFIDENCE_INVALID: p_levels must be a list of at most 500 {item_id, level}';
   END IF;
+  -- One entry per line: a line named twice would log twice and could warn for a level it does not end at.
+  IF (SELECT count(DISTINCT e ->> 'item_id') <> count(*) FROM jsonb_array_elements(p_levels) e) THEN
+    RAISE EXCEPTION 'CONFIDENCE_INVALID: a line is listed more than once';
+  END IF;
 
   v_fingerprint := encode(extensions.digest(convert_to(jsonb_build_object(
     'actor_id', v_actor, 'quote_id', p_quote_id, 'levels', p_levels, 'expected_row_version', p_expected_row_version
@@ -943,7 +948,12 @@ BEGIN
     v_from := NULLIF(COALESCE(v_item.confidence, v_section.confidence), 'none');
     v_to := NULLIF(COALESCE(v_level, v_section.confidence), 'none');
     IF v_from IS DISTINCT FROM v_to THEN
-      SELECT r.remaining < r.booked INTO v_drawn FROM _booking_line_remaining(p_quote_id) r WHERE r.item_id = v_item_id;
+      -- Drawn = an open order names this line, or the booking's draws currently come off it. The first holds even
+      -- when another line's change would move the pooled draw split off this one (attack run, MED).
+      SELECT EXISTS (SELECT 1 FROM order_items oi JOIN orders o ON o.id = oi.order_id
+                      WHERE oi.quote_item_id = v_item_id AND o.deleted_at IS NULL AND o.status NOT IN ('cancelled', 'voided'))
+          OR COALESCE((SELECT r.remaining < r.booked FROM _booking_line_remaining(p_quote_id) r WHERE r.item_id = v_item_id), false)
+        INTO v_drawn;
       IF COALESCE(v_drawn, false) THEN
         RAISE EXCEPTION 'LINE_ALREADY_DRAWN: % has already been ordered from this line; its level stays %',
           (SELECT product_name FROM products WHERE id = v_item.product_id),

@@ -4034,7 +4034,7 @@ export interface ApplicationRecord {
   invoice_id: string | null;
   /** Whether the source operation actually deducted inventory (20270413210000). */
   stock_deducted: boolean;
-  /** True from Start to Finish of a correction on the record's job (20270429190100). */
+  /** True from Start to Finish of a correction on the record's job (20270430100000). */
   being_corrected?: boolean;
   /** One-to-one link from the batch work pass closed into this legal record. */
   job_applied_record_id?: string | null;
@@ -4657,7 +4657,7 @@ export interface FieldJobServiceRateSnapshot {
   updated_at: string;
 }
 
-// Field Application 2.5 (lite), 20270429190100. Office read only; every write goes through the RPCs.
+// Field Application 2.5 (lite), 20270430100000. Office read only; every write goes through the RPCs.
 export interface FieldJobBillingDecision {
   id: string;
   job_id: string;
@@ -5087,7 +5087,7 @@ export interface LogbookRow {
   season: number | null;
   source_type: string;
   created_at: string;
-  /** True while the job is being corrected (20270429190100): the row may still hold the old numbers. */
+  /** True while the job is being corrected (20270430100000): the row may still hold the old numbers. */
   being_corrected?: boolean;
 }
 

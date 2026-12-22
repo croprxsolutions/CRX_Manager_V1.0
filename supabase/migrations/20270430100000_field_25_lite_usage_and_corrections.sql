@@ -1,4 +1,4 @@
--- 20270429190100: Field Application 2.5 (lite). Planned-vs-actual usage per closed batch job, office decisions on
+-- 20270430100000: Field Application 2.5 (lite). Planned-vs-actual usage per closed batch job, office decisions on
 -- products more than 5% off plan, a ready-to-bill check, correction mode for closed batch jobs, the label-maximum
 -- note, and one spray-record line per product.
 -- Contract: docs/plans/2026-12-21-field-25-lite-CONTRACT.md (Part 0 of the design Mason agreed on 2026-12-21:

@@ -3053,7 +3053,7 @@ const MIGRATION_ONLY_RPCS_WITH_IDEMPOTENCY = new Set<string>([
   'save_field_work_pass',
   'save_restricted_use_state_prompt',
   'set_field_job_done',
-  // 20270429190100 (Field 2.5 lite, local candidate): keyed office RPCs not in generated live types yet; each also keeps
+  // 20270430100000 (Field 2.5 lite, local candidate): keyed office RPCs not in generated live types yet; each also keeps
   // its key on the row it writes. Prune each entry once the generated types cover its current signature.
   'confirm_field_job_zero_price',
   'decide_field_job_product',
@@ -3108,7 +3108,7 @@ const MUTATOR_INVENTORY_EXEMPT: Record<string, string> = {
     'private load-add price-snapshot trigger called by load confirmation; API-role EXECUTE is revoked',
   _field_work_capture_prices:
     'private price-snapshot helper called within keyed work mutations; API-role EXECUTE is revoked',
-  // 20270429190100 (Field 2.5 lite): close and Finish share these private helpers; API-role EXECUTE is revoked.
+  // 20270430100000 (Field 2.5 lite): close and Finish share these private helpers; API-role EXECUTE is revoked.
   _field_job_capture_close_prices:
     'private first-spray price capture called only inside the keyed close_field_job and finish_field_job_correction; API-role EXECUTE is revoked',
   _field_job_file_records:

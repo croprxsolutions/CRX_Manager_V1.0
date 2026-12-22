@@ -106,6 +106,24 @@ describe('Field Profitability', () => {
     expect(totalCells()[5]).toHaveTextContent(/^\$0\.00$/);
   });
 
+  // Expected dollars are worked out by hand from the exact acres.
+  it.each([
+    { name: '40.10 + 50.20 acres is exactly 90.30 (#3406)', acres: ['40.10', '50.20'], margin: '90300', total: '90.3', perAcre: '$10.00' },
+    { name: 'the same acres at a loss', acres: ['40.10', '50.20'], margin: '-90300', total: '90.3', perAcre: '-$10.00' },
+    { name: 'one cent short of the exact division', acres: ['40.10', '50.20'], margin: '90299', total: '90.3', perAcre: '$9.99' },
+    { name: 'a 100-acre split sent as repeating decimals', acres: ['66.66666666666667', '33.333333333333336'], margin: '100000', total: '100', perAcre: '$10.00' },
+  ])('divides by the exact acreage total: $name', async ({ acres, margin, total, perAcre }) => {
+    await renderReport(acres.map((value, index) => ({
+      ...bravo,
+      field_id: `field-${index}`,
+      total_acres_applied: value,
+      margin_cents: index === 0 ? margin : '0',
+    })));
+
+    expect(totalCells()[1].textContent).toBe(total);
+    expect(totalCells()[5].textContent).toBe(perAcre);
+  });
+
   it('shows negative margin and margin per acre in red in the row and totals', async () => {
     await renderReport([delta]);
 

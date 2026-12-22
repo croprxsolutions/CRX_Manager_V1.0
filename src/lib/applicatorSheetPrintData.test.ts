@@ -1,9 +1,11 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-const { mockFrom, mockRpc } = vi.hoisted(() => ({
+const { mockFrom, mockRpc, mockApplyKeptEpa } = vi.hoisted(() => ({
   mockFrom: vi.fn(),
   mockRpc: vi.fn(),
+  mockApplyKeptEpa: vi.fn(async () => undefined),
 }));
+vi.mock('./jobEpa', () => ({ applyKeptEpa: mockApplyKeptEpa }));
 
 vi.mock('./db', () => ({
   supabase: { from: mockFrom, rpc: mockRpc },
@@ -245,6 +247,23 @@ describe('prepareApplicatorSheetPrintData safety sheet', () => {
       { product_name: 'TEST Same', epa_registration: null, signal_word: 'Danger', rei_hours: 48, phi_days: null },
       { product_name: 'TEST Old', epa_registration: null, signal_word: null, rei_hours: null, phi_days: null },
     ]);
+  });
+
+  it('#2952: a sprayed job prints the EPA number and label values it kept (office and crew reads)', async () => {
+    reply({ data: [{ id: 'p-1', epa_registration: '100-9', signal_word: 'Danger', rei_hours: 48, phi_days: 30 }, { id: 'p-2', epa_registration: null, signal_word: 'Danger', rei_hours: 48, phi_days: null }], error: null });
+    mockApplyKeptEpa.mockImplementationOnce(async (_job: string, labels: Map<string, Record<string, unknown>>) => {
+      Object.assign(labels.get('p-1')!, { epa_registration: '100-1', signal_word: 'Caution', rei_hours: 12, phi_days: 7 });
+    });
+    const result = await prepareApplicatorSheetPrintData('job-1', data, { ...options, includeSafetySheet: true }, false);
+    expect(mockApplyKeptEpa).toHaveBeenCalledWith('job-1', expect.any(Map), false);
+    expect(result.safety?.[0]).toEqual({ product_name: 'TEST Same', epa_registration: '100-1', signal_word: 'Caution', rei_hours: 12, phi_days: 7 });
+    expect(result.safety?.[1]).toEqual({ product_name: 'TEST Same', epa_registration: null, signal_word: 'Danger', rei_hours: 48, phi_days: null });
+  });
+
+  it('#2952: marks safety as not loaded when the kept values cannot be read (never prints the catalog instead)', async () => {
+    reply({ data: [{ id: 'p-1', epa_registration: '100-1', signal_word: 'Caution', rei_hours: 24, phi_days: 7 }, { id: 'p-2', epa_registration: null, signal_word: 'Danger', rei_hours: 48, phi_days: null }], error: null });
+    mockApplyKeptEpa.mockRejectedValueOnce(new Error('boom'));
+    expect((await prepareApplicatorSheetPrintData('job-1', data, { ...options, includeSafetySheet: true })).safety).toBeNull();
   });
 
   it('marks safety as not loaded (null) when the read fails', async () => {

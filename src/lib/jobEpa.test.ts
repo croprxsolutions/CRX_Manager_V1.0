@@ -27,7 +27,7 @@ vi.mock('./db', () => ({
   },
 }));
 
-import { applyKeptEpa, jobEpaText } from './jobEpa';
+import { applyKeptEpa, jobEpaText, overlayKeptLabel, readKeptLabels } from './jobEpa';
 import { buildProofDraft, renderProofHtml, renderProofText, type JobProofData, type ProofProduct } from './proofNotification';
 
 const labels = () =>
@@ -87,6 +87,78 @@ describe('applyKeptEpa', () => {
     db.job = { data: { id: 'job-1' }, error: null };
     db.kept = { data: null, error: { message: 'boom' } };
     await expect(applyKeptEpa('job-1', labels())).rejects.toEqual({ message: 'boom' });
+  });
+
+  it('#2952: kept label values win over a corrected catalog, a kept blank included; no label_source reads the catalog', async () => {
+    db.kept = {
+      data: [
+        { ...KEPT, product_id: 'p-corrected', epa_registration: '100-1', not_recorded: false },
+        { ...KEPT, product_id: 'p-none', epa_registration: null, not_recorded: false, rei_hours: null, signal_word: null },
+        { ...KEPT, product_id: 'p-old', epa_registration: null, not_recorded: true, label_source: null },
+      ],
+      error: null,
+    };
+    const catalog = { rei_hours: 48 as number | null, phi_days: 30 as number | null, signal_word: 'Danger' as string | null };
+    const m = new Map([
+      ['p-corrected', { epa_registration: '100-9' as string | null, ...catalog }],
+      ['p-none', { epa_registration: '200-2' as string | null, ...catalog }],
+      ['p-old', { epa_registration: '300-9' as string | null, ...catalog }],
+      ['p-open', { epa_registration: '400-4' as string | null, ...catalog }],
+    ]);
+    await applyKeptEpa('job-1', m);
+    expect(m.get('p-corrected')).toEqual({ epa_registration: '100-1', rei_hours: 12, phi_days: 7, signal_word: 'Caution' });
+    expect(m.get('p-none')).toEqual({ epa_registration: '—', rei_hours: null, phi_days: 7, signal_word: null });
+    expect(m.get('p-old')).toEqual({ epa_registration: 'Not recorded', ...catalog });
+    expect(m.get('p-open')).toEqual({ epa_registration: '400-4', ...catalog });
+    // Keys the reader never carried are not added.
+    expect('max_label_rate' in (m.get('p-corrected') as object)).toBe(false);
+  });
+});
+
+const KEPT = {
+  label_source: 'captured' as string | null,
+  rei_hours: 12 as number | null,
+  phi_days: 7 as number | null,
+  rei_not_applicable: false,
+  phi_not_applicable: false,
+  signal_word: 'Caution' as string | null,
+  max_label_rate: '2.5' as string | null,
+  max_label_rate_unit: 'pt' as string | null,
+};
+
+describe('readKeptLabels / overlayKeptLabel (#2952)', () => {
+  beforeEach(() => {
+    db.job = { data: { id: 'job-1' }, error: null };
+  });
+
+  it('returns only products whose row kept label values, max rate as a number', async () => {
+    db.kept = {
+      data: [
+        { ...KEPT, product_id: 'p-a', epa_registration: '1-1', not_recorded: false },
+        { ...KEPT, product_id: 'p-b', epa_registration: '2-2', not_recorded: false, label_source: null },
+      ],
+      error: null,
+    };
+    const kept = await readKeptLabels('job-1', ['p-a', 'p-b', 'p-a', 'p-c']);
+    expect(db.keptFilter).toEqual(['p-a', 'p-b', 'p-c']);
+    expect([...kept.keys()]).toEqual(['p-a']);
+    expect(kept.get('p-a')).toMatchObject({ rei_hours: 12, max_label_rate: 2.5, max_label_rate_unit: 'pt' });
+  });
+
+  it('asks nothing for no products, and aborts when the rows cannot be read', async () => {
+    db.keptFilter = ['untouched'];
+    expect((await readKeptLabels('job-1', [])).size).toBe(0);
+    expect(db.keptFilter).toEqual(['untouched']);
+    db.kept = { data: null, error: { message: 'boom' } };
+    await expect(readKeptLabels('job-1', ['p-a'])).rejects.toEqual({ message: 'boom' });
+  });
+
+  it('moves the max rate and its unit as one pair, a kept blank pair included', () => {
+    const kept = { ...KEPT, max_label_rate: null, max_label_rate_unit: null };
+    const onlyRate = overlayKeptLabel({ max_label_rate: 4 as number | null }, kept as never);
+    expect(onlyRate).toEqual({ max_label_rate: null, max_label_rate_unit: null });
+    const untouched = { max_label_rate: 4 as number | null, max_label_rate_unit: 'qt' as string | null };
+    expect(overlayKeptLabel(untouched, undefined)).toEqual({ max_label_rate: 4, max_label_rate_unit: 'qt' });
   });
 });
 

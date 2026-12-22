@@ -1,0 +1,112 @@
+# Issue #2952 part 2, PR B · Past-work readers show the label the job was sprayed under
+
+**Contract, 2026-12-22.** Base: `origin/staging` c3b170b102. Builds on PR A (#4350, merged to staging 3ccf307061):
+`job_product_epa` keeps, per sprayed/finished job and product, `rei_hours`, `phi_days`, `rei_not_applicable`,
+`phi_not_applicable`, `signal_word`, `max_label_rate`, `max_label_rate_unit`, with `label_source` set
+(`captured`, `cutover`, `cutover_epa_differs`) or NULL (no copy). Parent contract:
+`docs/plans/2026-12-22-epa-job-label-snapshot-CONTRACT.md`.
+
+## Established decision
+
+- **Mason, 2026-12-20:** an already-sprayed job keeps the REI/PHI it was sprayed under; only new jobs use a corrected
+  label. Mason, 2026-12-22: "start PR B to switch the screens over".
+
+## Outcome
+
+After a product's label is corrected, every screen, printout, customer proof and watchdog flag about a job that was
+already sprayed or finished shows (or judges by) the values the job kept, not the corrected catalog. Jobs not yet
+sprayed, and every current-work screen, keep reading the catalog exactly as today.
+
+## The one rule (every switched reader)
+
+For a job and product: a `job_product_epa` row with `label_source` set → use its kept value for every label value
+that reader already shows, a kept blank included; the max rate and its unit always as one pair. No row, or
+`label_source` NULL → the catalog, as today. Where a reader already lets the job line's own REI/PHI
+(`job_chemicals.rei_hours/phi_days`) win, that stays: the office typed it for this job; the kept value replaces only
+the catalog fallback beneath it. No reader starts or stops honouring line values in this PR.
+`cutover_epa_differs` and legacy "Not recorded" rows print their kept values plainly: they equal what the job
+printed on the day PR A applied, so nothing a customer already saw changes.
+
+## Readers switched (all in this one PR)
+
+| # | Reader | Change |
+|---|---|---|
+| A | `get_job_proof_data` (customer proof) | Signal word, and REI/PHI under the line value, from the kept row when `label_source` set (`k` is already joined). |
+| B | `refresh_watchdog_flags` rate-over-label (completed/invoiced jobs) | Compare against the kept max pair when the job kept one. |
+| B | `refresh_watchdog_flags` REI-not-cleared (prior completed/invoiced job) | Prior job's kept REI when it kept one. |
+| 1 | `chemicalApplicationReportFetch.ts` (Chemical Application Report, applicator field sheet) | Through `applyKeptEpa`, which now also overlays kept values. |
+| 2 | `JobDetail.tsx` sheet builder | Same helper. |
+| 3 | `JobDetail.tsx` WPS notice | Same helper (signal word, REI, PHI). |
+| 4 | `applicatorSheetPrintData.ts` `sheetSafety` | Given the job id: kept EPA number (KI-195 rule it missed) and kept signal word/REI/PHI. |
+| 6 | `FieldApplicationInvoice.tsx` invoice opened from a job | Kept max pair/REI/PHI for products the job kept; engine-built invoice with no job stays catalog. |
+| 9 | `FieldView.tsx` crew job card REI/PHI | Adds `product_id` to the read; kept REI/PHI for products the job kept. |
+| 10 | `JobLabelCorrectionsNotice` | A product the saved job already kept a label for is not offered the catalog correction ("Update to current label"); others as today. A failed kept read shows the existing "could not check" line. |
+| 11 | `JobDetail.tsx` max-rate badges and block-mode save gate | Kept max pair for products the job kept. |
+
+Shared helper: `src/lib/jobEpa.ts` (`applyKeptEpa`, `readKeptLabels`, `overlayKeptLabel`). Every read checks the
+job is visible before and after (existing KI-195 pattern) and throws on a failed read: a past-work reader never
+falls back to the catalog silently. Crew paths read through the existing `jobs_crew` RLS policy on
+`job_product_epa` (PR A did not change it).
+
+## Not changed (current work, or outside the rule)
+
+New-line prefill, field-invoice line picking, catalog screens, rate review, label review, a standalone field
+invoice, RUP sale capture (stores its own signal word at invoice time), filed batch passes that print "See label"
+(`sprayRecordFigures.ts`), and `application_records.product_data` (no label values stored there).
+
+## Migration (one new file)
+
+`CREATE OR REPLACE` of `get_job_proof_data(uuid, uuid)` and `refresh_watchdog_flags(...)` from their latest bodies
+(20270417120000 line 994; 20260630170000 line 89) with only the label reads changed. Preflight pins both current
+bodies (md5, owner, definer, search_path, grants) so a concurrent re-emit (Field 2.5 does not touch either) cannot
+be overwritten silently; postflight re-checks owner, definer, each function's existing search_path, grants equal to
+before. No table, grant or policy change. Rollback: a migration re-emitting the pinned previous bodies.
+
+## Proof cases (local migrated DB; unit tests for screens)
+
+1. Sprayed job, then product corrected (REI, PHI, signal word, max rate): proof JSON, watchdog flags and every
+   screen helper show the kept values; an unsprayed job on the same product shows the corrected ones.
+2. Job line REI/PHI override still wins on the proof and the report.
+3. Kept blank REI stays blank (does not fall to the catalog).
+4. `label_source` NULL row → catalog values.
+5. Watchdog: a completed job sprayed at 2 pt under a 2 pt max is not flagged after the catalog max drops to 1 pt;
+   an REI window uses the prior job's kept REI.
+6. Proof JSON for a job with no correction is identical before and after the migration.
+7. Kept-row read fails or job becomes invisible → the screen aborts, never prints catalog values.
+
+## Open business decisions
+
+None: Mason's 2026-12-20 rule decides every switched reader; displays keep their current wording.
+
+## Follow-ups
+
+- Watchdog REI flag ignores the prior job line's own REI (pre-existing; unchanged here).
+- WPS notice and safety sheet ignore job line REI/PHI (pre-existing; unchanged here).
+- Field 2.5 `_field_job_label_check` reads the live max for sprayed passes (note in shared session notes).
+- PR C: EPA-change clearing and Label Review refusals.
+
+## Astra challenge settlement (2026-12-22, 229 findings)
+
+- **Changed:** the proof function keeps its own `search_path = public, extensions, pg_temp` (117: the migration pins
+  and re-checks each function's existing setting instead of forcing one); every SQL substitution is a
+  `CASE WHEN label_source IS NOT NULL` choice, never `COALESCE(kept, catalog)`, so a kept blank stays blank (128);
+  the JobDetail max-rate read and the corrections notice re-run when the job id changes, not only the product set
+  (81, 88, 89); the corrections notice no longer offers any catalog change for a product the job kept (90-92);
+  a failed kept read on the safety sheet marks safety "could not be loaded" (69, the sheet's existing failure path).
+- **Refuted with evidence:** `job_product_epa` SELECT is `EXISTS (jobs_crew j WHERE j.id = job_id)`
+  (20270308040000:287), the same view the crew visibility check reads, and the office check reads `jobs`
+  (44, 56); `(job_id, product_id)` is the table's primary key (20261204120000:149), so joins cannot duplicate
+  (59); one row per product and a job's product count is far below the API row cap (50, 60); every overlay target
+  map is built fresh per read (52, 53); masterMix/projected-use reports pass `keptEpa: false` because they plan
+  future work (62, 77); a job whose kept row appears mid-session (spray recorded in another tab) shows the catalog
+  until reload, and at capture time the kept values equal the catalog, so only a correction in that same window
+  differs (82, 110, accepted).
+- **Already settled by Mason or PR A (not reopened):** one snapshot per job and product, taken at KI-195's
+  "sprayed" marker; legacy/cutover rows print what they printed on the day PR A applied (1-27).
+- **Pre-existing, unchanged by this PR, logged as follow-ups on #2952:** readers that ignore job-line REI/PHI
+  (WPS notice, safety sheet, crew card, field invoice, watchdog prior line) (30-35, 103, 109, 143-144); the
+  watchdog's timing, review-removed passes, product-per-field and suggested-rate fallback rules (129-136, 145-164);
+  JobDetail's existing degrade-to-catalog when the by-id label read fails (83-87, 97-99); the proof listing current
+  job lines rather than per-pass products (119-122); applicability flags not shown on printouts (36-38, 123);
+  Field 2.5 `_field_job_label_check` (137).
+- Remaining findings are wording, evidence requests covered by the proof cases above, or restatements of these.

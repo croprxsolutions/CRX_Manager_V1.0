@@ -99,6 +99,7 @@ import { supabase, assertRpcResult, hasRpcCode, RpcErrorCodes, sanitizeError } f
 import { fetchAllRows, fetchAllRowsForIds, pageWithList } from '../lib/pagedRead';
 import { Sentry } from '../lib/sentry';
 import { localToday, parseLocalDate } from '../lib/dateUtils';
+import { overlayKeptLabel, readKeptLabels } from '../lib/jobEpa';
 import {
   formatAppliedOfTotal,
   jobStatusToDispatchBadge,
@@ -646,12 +647,16 @@ export default function FieldView() {
 
       // Chemicals (job_chemicals) — rate/quantity + REI/PHI only, NO pricing on this
       // screen (owner decision, U12). Readable via job_chemicals_select_location_dispatchee.
-      const columns = 'id, quantity, unit, rate_per_acre, rate_unit, sort_order, product:products(product_name, rei_hours, phi_days)';
+      const columns = 'id, product_id, quantity, unit, rate_per_acre, rate_unit, sort_order, product:products(product_name, rei_hours, phi_days)';
       const chemQuery = office ? supabase.from('job_chemicals').select(columns) : supabase.from('job_chemicals_crew').select(columns);
       const chemRes = await chemQuery
         .eq('job_id', card.job_id)
         .order('sort_order', { ascending: true, nullsFirst: false });
       if (chemRes.error) throw chemRes.error;
+      type CardChemical = { id: string; product_id: string | null; quantity: number | null; unit: string | null; rate_per_acre: number | null; rate_unit: string | null; product?: { product_name?: string; rei_hours?: number | null; phi_days?: number | null } };
+      const chemRows = (chemRes.data || []) as CardChemical[];
+      // #2952: a sprayed job shows the REI/PHI it kept, not a later catalog correction.
+      const kept = await readKeptLabels(card.job_id, chemRows.flatMap((jc) => (jc.product_id ? [jc.product_id] : [])), office);
 
       const jobRow = jobRes.data as { customer?: CrewCustomerContactInfo | null } | null;
       const detail: CardDetail = {
@@ -662,16 +667,22 @@ export default function FieldView() {
           crop: jf.crop,
           acres_to_treat: jf.acres_to_treat,
         })),
-        chemicals: ((chemRes.data || []) as Array<{ id: string; quantity: number | null; unit: string | null; rate_per_acre: number | null; rate_unit: string | null; product?: { product_name?: string; rei_hours?: number | null; phi_days?: number | null } }>).map((jc) => ({
-          id: jc.id,
-          product_name: jc.product?.product_name ?? null,
-          quantity: jc.quantity,
-          unit: jc.unit,
-          rate_per_acre: jc.rate_per_acre,
-          rate_unit: jc.rate_unit,
-          rei_hours: jc.product?.rei_hours ?? null,
-          phi_days: jc.product?.phi_days ?? null,
-        })),
+        chemicals: chemRows.map((jc) => {
+          const label = overlayKeptLabel(
+            { rei_hours: jc.product?.rei_hours ?? null, phi_days: jc.product?.phi_days ?? null },
+            jc.product_id ? kept.get(jc.product_id) : undefined,
+          );
+          return {
+            id: jc.id,
+            product_name: jc.product?.product_name ?? null,
+            quantity: jc.quantity,
+            unit: jc.unit,
+            rate_per_acre: jc.rate_per_acre,
+            rate_unit: jc.rate_unit,
+            rei_hours: label.rei_hours ?? null,
+            phi_days: label.phi_days ?? null,
+          };
+        }),
       };
       setDetails((prev) => ({ ...prev, [cacheKey]: detail }));
     } catch (err) {

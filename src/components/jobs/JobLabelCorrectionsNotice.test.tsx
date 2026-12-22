@@ -2,7 +2,8 @@ import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { useState } from 'react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-const mocks = vi.hoisted(() => ({ from: vi.fn(), toast: vi.fn(), captureException: vi.fn() }));
+const mocks = vi.hoisted(() => ({ from: vi.fn(), toast: vi.fn(), captureException: vi.fn(), readKeptLabels: vi.fn() }));
+vi.mock('../../lib/jobEpa', () => ({ readKeptLabels: mocks.readKeptLabels }));
 vi.mock('../../lib/db', () => ({ supabase: { from: mocks.from } }));
 vi.mock('../../lib/sentry', () => ({ Sentry: { captureException: mocks.captureException } }));
 vi.mock('../ui/Toast', () => ({ useToast: () => ({ toast: mocks.toast }) }));
@@ -13,9 +14,9 @@ const row = { product_id: 'product-1', product_name: 'Atrazine 4L', rei_hours: '
 type Row = typeof row;
 
 // Stands in for JobDetail, which holds the dismissal while the Chemicals tab mounts and unmounts.
-function Notice({ mounted = true, ...props }: { rows: Row[]; canEdit: boolean; onApply: (next: Row[]) => void; mounted?: boolean }) {
+function Notice({ mounted = true, jobId = null, ...props }: { rows: Row[]; canEdit: boolean; onApply: (next: Row[]) => void; mounted?: boolean; jobId?: string | null }) {
   const [dismissed, setDismissed] = useState<string | null>(null);
-  return mounted ? <JobLabelCorrectionsNotice {...props} dismissedSignature={dismissed} onDismiss={setDismissed} /> : null;
+  return mounted ? <JobLabelCorrectionsNotice {...props} jobId={jobId} dismissedSignature={dismissed} onDismiss={setDismissed} /> : null;
 }
 
 function returnLabels(rei_hours: number, error: { message: string } | null = null) {
@@ -31,6 +32,40 @@ function returnLabels(rei_hours: number, error: { message: string } | null = nul
 
 describe('JobLabelCorrectionsNotice', () => {
   beforeEach(() => vi.clearAllMocks());
+
+  it('#2952: a product the saved job already kept a label for is not offered the catalog correction', async () => {
+    returnLabels(24);
+    const other = { ...row, product_id: 'product-2', product_name: 'Other' };
+    mocks.from.mockReturnValue((() => {
+      const query = { select: vi.fn(), in: vi.fn() };
+      query.select.mockReturnValue(query);
+      query.in.mockResolvedValue({ data: [{ id: 'product-1', rei_hours: 24, phi_days: 30 }, { id: 'product-2', rei_hours: 48, phi_days: 30 }], error: null });
+      return query;
+    })());
+    mocks.readKeptLabels.mockResolvedValue(new Map([['product-1', { rei_hours: 12 }]]));
+    render(<Notice rows={[row, other]} canEdit onApply={vi.fn()} jobId="job-1" />);
+
+    expect(await screen.findByText('Other — REI: 12 hr → 48 hr')).toBeInTheDocument();
+    expect(screen.queryByText(/Atrazine 4L/)).not.toBeInTheDocument();
+    expect(mocks.readKeptLabels).toHaveBeenCalledWith('job-1', expect.anything());
+    expect(mocks.readKeptLabels.mock.calls[0][1]).toEqual(['product-1', 'product-2']);
+  });
+
+  it('#2952: a failed kept read says the check could not run (never offers the catalog value)', async () => {
+    returnLabels(24);
+    mocks.readKeptLabels.mockRejectedValue(new Error('boom'));
+    render(<Notice rows={[row]} canEdit onApply={vi.fn()} jobId="job-1" />);
+
+    expect(await screen.findByText("Could not check this job's lines against the product label.")).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Update to current label' })).not.toBeInTheDocument();
+  });
+
+  it('a new job (no id) never reads kept labels', async () => {
+    returnLabels(24);
+    render(<Notice rows={[row]} canEdit onApply={vi.fn()} />);
+    expect(await screen.findByText('Atrazine 4L — REI: 12 hr → 24 hr')).toBeInTheDocument();
+    expect(mocks.readKeptLabels).not.toHaveBeenCalled();
+  });
 
   it('shows the old and new REI with an update button', async () => {
     const query = returnLabels(24);

@@ -7,6 +7,7 @@ import { assertRpcResult, supabase } from './db';
 import { fmtNum, type ApplicatorSheetBillingSplit, type ApplicatorSheetData, type ApplicatorSheetHazards, type ApplicatorSheetSafety, type PreviousFieldApplications } from './applicatorSheetData';
 import { type ApplicatorPrintOptions, DEFAULT_APPLICATOR_PRINT_OPTIONS, mapImageOptions } from './applicatorPrintOptions';
 import { generateApplicatorSheetPdf } from './applicatorSheetPdf';
+import { applyKeptEpa } from './jobEpa';
 import { readSprayedFigures, sprayedAcres, SprayReportUnavailableError } from './sprayRecordFigures';
 import { fetchJobFieldLocations, fetchJobMapImages } from './jobMapImages';
 import { MARKER_REQUEST_TIMEOUT_MS, readFieldMarkers } from './fieldMarkerData';
@@ -233,12 +234,17 @@ interface ProductSafetyRow {
 /**
  * Safety for the optional safety sheet: exactly the job order's product lines, in
  * order. Every value (EPA no., signal word, REI, PHI) comes from that line's own
- * product record as it is today (by product id, never by name; Mason 2026-11-24),
- * so one row never mixes sources. A failed read, or a line product the reader cannot
- * see, returns null so the sheet says safety could not be loaded. A line without a
- * product id prints "See label".
+ * product record (by product id, never by name; Mason 2026-11-24), except that a
+ * sprayed or finished job prints what it kept for that product (KI-195 EPA number,
+ * #2952 label values), so one row never mixes sources. A failed read, or a line
+ * product the reader cannot see, returns null so the sheet says safety could not be
+ * loaded. A line without a product id prints "See label".
  */
-async function sheetSafety(products: ApplicatorSheetData['products']): Promise<ApplicatorSheetSafety[] | null> {
+async function sheetSafety(
+  jobId: string,
+  products: ApplicatorSheetData['products'],
+  office: boolean,
+): Promise<ApplicatorSheetSafety[] | null> {
   const ids = [...new Set(products.map((product) => product.product_id).filter((id): id is string => Boolean(id)))];
   const labels = new Map<string, ProductSafetyRow>();
   if (ids.length > 0) {
@@ -250,6 +256,11 @@ async function sheetSafety(products: ApplicatorSheetData['products']): Promise<A
       return null;
     }
     if (ids.some((id) => !labels.has(id))) return null;
+    try {
+      await applyKeptEpa(jobId, labels, office);
+    } catch {
+      return null;
+    }
   }
   return products.map((product) => {
     const label = product.product_id ? labels.get(product.product_id) : undefined;
@@ -369,7 +380,7 @@ export async function prepareApplicatorSheetPrintData(
       ? data.billingSplits ?? fetchApplicatorSheetBillingSplits(jobId, data.total_acres)
       : Promise.resolve([]),
     fetchJobFieldLocations(jobId),
-    options.includeSafetySheet ? sheetSafety(data.products) : Promise.resolve(undefined),
+    options.includeSafetySheet ? sheetSafety(jobId, data.products, office) : Promise.resolve(undefined),
     Promise.all(data.fields.map(({ field_id }) => field_id ? hazardSnapshot.get(field_id) : undefined)),
   ]);
   const fields = data.fields.map((field, index) => {

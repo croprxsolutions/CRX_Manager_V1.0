@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { AlertTriangle } from 'lucide-react';
 import { supabase } from '../../lib/db';
+import { readKeptLabels } from '../../lib/jobEpa';
 import { Sentry } from '../../lib/sentry';
 import {
   applyLabelCorrections,
@@ -12,6 +13,8 @@ import Button from '../ui/Button';
 import { useToast } from '../ui/Toast';
 
 interface Props<T extends LabelCorrectionRow> {
+  // The saved job: products it already kept a label for (sprayed, #2952) are never offered a catalog correction.
+  jobId: string | null;
   rows: T[];
   canEdit: boolean;
   onApply: (next: T[]) => void;
@@ -20,7 +23,7 @@ interface Props<T extends LabelCorrectionRow> {
   onDismiss: (signature: string) => void;
 }
 
-function EditableNotice<T extends LabelCorrectionRow>({ rows, onApply, dismissedSignature, onDismiss }: Omit<Props<T>, 'canEdit'>) {
+function EditableNotice<T extends LabelCorrectionRow>({ jobId, rows, onApply, dismissedSignature, onDismiss }: Omit<Props<T>, 'canEdit'>) {
   const { toast } = useToast();
   const idsKey = [...new Set(rows.map((row) => row.product_id).filter(Boolean))].sort().join(',');
   const [loadedLabels, setLoadedLabels] = useState<{
@@ -44,14 +47,19 @@ function EditableNotice<T extends LabelCorrectionRow>({ rows, onApply, dismissed
         setFailedIdsKey(idsKey);
         return;
       }
+      const values = new Map((data ?? []).map((product) => [product.id, {
+        rei_hours: product.rei_hours,
+        phi_days: product.phi_days,
+      }]));
+      // #2952 (Mason, 2026-12-20): a product this job was already sprayed with keeps the label it was sprayed
+      // under, so a later catalog correction is not offered for it. A failed read throws to the catch below.
+      if (jobId) {
+        const kept = await readKeptLabels(jobId, [...values.keys()]);
+        if (cancelled) return;
+        kept.forEach((_label, productId) => values.delete(productId));
+      }
       setFailedIdsKey(null);
-      setLoadedLabels({
-        idsKey,
-        values: new Map((data ?? []).map((product) => [product.id, {
-          rei_hours: product.rei_hours,
-          phi_days: product.phi_days,
-        }])),
-      });
+      setLoadedLabels({ idsKey, values });
     })().catch((error: unknown) => {
       if (cancelled) return;
       Sentry.captureException(error, { extra: { context: 'job_label_corrections_lookup' } });
@@ -60,7 +68,7 @@ function EditableNotice<T extends LabelCorrectionRow>({ rows, onApply, dismissed
     });
 
     return () => { cancelled = true; };
-  }, [idsKey]);
+  }, [idsKey, jobId]);
 
   const corrections = loadedLabels?.idsKey === idsKey
     ? findLabelCorrections(rows, loadedLabels.values)
@@ -107,6 +115,7 @@ export default function JobLabelCorrectionsNotice<T extends LabelCorrectionRow>(
   if (!props.canEdit) return null;
   return (
     <EditableNotice
+      jobId={props.jobId}
       rows={props.rows}
       onApply={props.onApply}
       dismissedSignature={props.dismissedSignature}

@@ -11,6 +11,7 @@ import Badge, { statusToBadgeVariant } from '../components/ui/Badge';
 import { useToast } from '../components/ui/Toast';
 import { useAuth } from '../contexts/AuthContext';
 import { supabase, sanitizeError, assertRpcResult, hasRpcCode, rpcCodeDetail, RpcErrorCodes } from '../lib/db';
+import { overlayKeptLabel, readKeptLabels } from '../lib/jobEpa';
 import { asProductForm } from '../lib/units';
 import { exactDecimalSum, fieldAppPricedQuantity, fieldAppRoundedPricedQuantity, type ExactDecimal } from '../lib/chemCalculator';
 import { assertInvoiceLifecycleSendable, assertInvoiceSendable } from '../lib/invoiceSendDisposition';
@@ -1531,6 +1532,12 @@ export default function FieldApplicationInvoice() {
           phi_days: p.phi_days,
           inventory_unit: p.inventory_unit,
         });
+      }
+      // #2952: an invoice from a sprayed job judges its lines by the label the job kept, not a later correction.
+      if (srcJobId) {
+        const kept = await readKeptLabels(srcJobId, productIds);
+        if (!isCurrentLoad()) return;
+        labelByProduct.forEach((label, productId) => overlayKeptLabel(label, kept.get(productId)));
       }
     }
     // #3252: typed prices whose product is now sold in another unit, shown converted (told to the user below).

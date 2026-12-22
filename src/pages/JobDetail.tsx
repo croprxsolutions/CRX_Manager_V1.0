@@ -23,7 +23,7 @@ import { useLatestRef } from '../hooks/useLatestRef';
 import { fingerprintIntentPayload, getIdempotencyBindingRejection, getIdempotencyMismatchResult } from '../lib/idempotency';
 import { getLicenseStatus, licenseStatusLabel } from '../lib/licenseStatus';
 import { generateWpsNoticePdf } from '../lib/wpsNoticePdf';
-import { applyKeptEpa } from '../lib/jobEpa';
+import { applyKeptEpa, overlayKeptLabel, readKeptLabels } from '../lib/jobEpa';
 import { readSprayedFigures, reportCrop, sprayedFields, sprayedProducts } from '../lib/sprayRecordFigures';
 import { readBatchReportPayers } from '../lib/batchReportPayers';
 import { generateApplicatorSheetPdf, NO_MAP_PAGES_MESSAGE } from '../lib/applicatorSheetPdf';
@@ -2376,11 +2376,23 @@ export default function JobDetail() {
           product_form: asProductForm(p.product_form),
         });
       }
+      // #2952: a sprayed job judges its lines by the max rate it kept, not a later catalog correction. A failed
+      // read is treated like a failed product read (no by-id labels), as this effect already does.
+      if (!isNew && id) {
+        try {
+          const kept = await readKeptLabels(id, m.keys(), isEditable);
+          if (cancelled) return;
+          m.forEach((label, productId) => overlayKeptLabel(label, kept.get(productId)));
+        } catch {
+          if (cancelled) return;
+          setJobProductLabels(new Map()); setJobLabelsLoadedKey(chemProductIdKey); return;
+        }
+      }
       setJobProductLabels(m);
       setJobLabelsLoadedKey(chemProductIdKey);
     })();
     return () => { cancelled = true; };
-  }, [chemProductIdKey]);
+  }, [chemProductIdKey, id, isNew, isEditable]);
 
   // §5: resolve a line's label max — the by-id fetch (inactive-safe) wins, then allProducts.
   const labelMaxFor = useCallback((productId: string): { max_label_rate: number | null; max_label_rate_unit: string | null } => {
@@ -5610,6 +5622,7 @@ export default function JobDetail() {
         >
           <div className="p-4 sm:p-5">
           <JobLabelCorrectionsNotice
+            jobId={isNew ? null : id ?? null}
             rows={chemRows}
             canEdit={canEdit && !isNew}
             onApply={setChemRows}

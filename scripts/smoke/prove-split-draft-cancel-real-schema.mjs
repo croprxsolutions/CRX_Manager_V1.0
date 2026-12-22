@@ -315,9 +315,9 @@ const cancel = (s, who, key, { versions = seen(s), reason = 'wrong farm', actor 
 const post = (s, who, key, versions = seen(s)) => `SELECT public.post_invoice_group('${s.group}', '${who}', '${versions}'::jsonb, '${key}')::text;`;
 const unpost = (s, who, key) => `SELECT public.unpost_invoice_group('${s.group}', '${who}', '${key}')::text;`;
 const remove = (ids, who, key) => `SELECT public.delete_invoices(ARRAY[${ids.map((x) => `'${x}'`).join(',')}]::uuid[], '${who}', '${key}')::text;`;
-/** The open drafts and their versions, as the page reads them. */
 /** Deleted without the functions, as rows removed before this change are. */
 const gone = (ids) => raw(`UPDATE public.invoices SET deleted_at = now() WHERE id IN (${ids.map((x) => `'${x}'`).join(',')});`);
+/** The open drafts and their versions, as the page reads them. */
 const seen = (s) => scalar(`SELECT coalesce(jsonb_object_agg(id::text, public._invoice_post_version(id)), '{}')::text FROM public.invoices
   WHERE field_app_billing_set_id = '${s.set}' AND invoice_group_id IS NOT NULL AND deleted_at IS NULL AND status IN ('draft', 'unposted');`);
 const state = (s) => scalar(`SELECT string_agg(status || CASE WHEN deleted_at IS NULL THEN '' ELSE '-gone' END, ',' ORDER BY id) FROM public.invoices WHERE field_app_billing_set_id = '${s.set}';`);
@@ -538,6 +538,17 @@ function cancelCases() {
   committed(post(sold, REPA, 'k8'), REPA);
   committed(voidOne(sold.ids[0], 'k9'), ADMIN);
   assert.match(state(sold), /voided/);
+  // Only this transaction's own entry for this invoice and customer counts: an older one, or one for another customer, opens nothing.
+  const entry = (x, customer, at) => `INSERT INTO public.activity_feed (event_type, description, performed_by, related_entity_type, related_entity_id, customer_id, created_at)
+    SELECT 'field_app_split_draft_cancelled', 'proof', '${ADMIN}', 'invoice', i.id, ${customer}, ${at} FROM public.invoices i WHERE i.id = '${x}';`;
+  const other = `(SELECT c.id FROM public.customers c WHERE c.id <> i.customer_id ORDER BY c.id LIMIT 1)`;
+  const drop = (x) => `UPDATE public.invoices SET deleted_at = now() WHERE id = '${x}';`;
+  const asOwner = (sql) => docker([...psqlArgs(), '-A', '-t'], { allowFailure: true, input: `BEGIN; ${sql} ROLLBACK;` });
+  for (const [customer, at, opens] of [['i.customer_id', "transaction_timestamp() - interval '1 second'", false], [other, 'transaction_timestamp()', false], ['i.customer_id', 'transaction_timestamp()', true]]) {
+    const r = asOwner(entry(kept.ids[0], customer, at) + drop(kept.ids[0]));
+    if (opens) assert.equal(r.status, 0, r.stderr); else { assert.notEqual(r.status, 0); assert.match(r.stderr, USE); }
+  }
+  assert.equal(state(kept), 'draft,draft');
   okProbe(cancel(back2, ADMIN, 'k10'), ADMIN);
   console.log('[cancel 4c] deleting or voiding an open invoice of a split any other way is refused with nothing written, and a batch void skips it; other drafts and posted split invoices are deleted and voided as before');
 
@@ -567,7 +578,7 @@ function timelineCases() {
     refusedProbe(CANCELLED_EVENT(who, 'job_assigned'), /row-level security/, who);
   }
   assert.equal(okProbe(`WITH u AS (UPDATE public.activity_feed SET event_type = 'field_app_split_draft_cancelled' RETURNING 1) SELECT count(*) FROM u;`.replace('SELECT count(*) FROM u;', "SELECT 'n' || count(*) FROM u;"), REPA).replace(/^n/, ''), '0');
-  console.log('[timeline] no signed-in user can write the cancellation event, in any spelling that reads the same; ordinary events still work');
+  console.log('[timeline] no signed-in user can write the cancellation event, also with other capitals, spaces or punctuation; ordinary events still work');
 }
 
 async function raceCases() {
@@ -605,6 +616,10 @@ async function raceCases() {
   s = newSplit(); v = seen(s);
   await pair('cancel, then a delete of one invoice that waited: nothing left to delete, each invoice is cancelled once', cancel(s, ADMIN, 'w7'), ADMIN, { sql: remove([s.ids[0]], ADMIN2, 'w7-delete'), key: 'w7-delete' }, ADMIN2, (y) => { assert.equal(y.code, 0, y.out); assert.match(y.out, /\n0\s*$/); });
   assert.equal(audits(s), '2');
+  s = newSplit(); v = seen(s);
+  await pair('cancel, then a void of one invoice that waited: that deleted invoice is marked cancelled as today, and the split stays closed', cancel(s, ADMIN, 'w7b'), ADMIN, { sql: `SELECT public.void_invoice('${s.ids[0]}', 'proof', 'w7b-void')::text;`, key: 'w7b-void' }, ADMIN2, (y) => assert.equal(y.code, 0, y.out));
+  assert.match(state(s), /cancelled-gone/); assert.match(state(s), /draft-gone/);
+  refusedProbe(again(s, 'w7b-save'), CLOSED, REPA);
   s = newSplit(); v = seen(s);
   // An amount changed underneath without the group lock is seen after the wait too.
   const edit = spawnRaw(`UPDATE public.invoice_items SET description = 'changed' WHERE invoice_id = '${s.ids[0]}'; SELECT pg_sleep(4);`);

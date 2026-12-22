@@ -6,13 +6,14 @@ First version (screen only) read at d4b20cc9eb. This version adds the database c
 - An admin cancels every open invoice of one saved, unposted split from `/split-billing/:id`, with a reason and a confirmation. Sales reps can open the page but get no button; office users cannot open it. The server refuses both.
 - Not offered on `/split-billing/new`, on a posted split, or when any member is posted.
 - While an invoice of a split is cancelled, deleted, voided or posted, that split can't be saved again, from any page or any direct call. An unposted one can. No screen or function in the app brings a deleted invoice back.
-- One new migration, no new table, lock, flag or job. Two functions and one policy:
+- One new migration, no new table, lock, flag or job. Two functions the app calls, one policy, and one trigger with its function:
 
 | What | Change |
 |---|---|
 | `cancel_field_app_split_draft(p_billing_set_id, p_expected_versions, p_reason, p_performed_by, p_idempotency_key)` | New. The only thing the button calls. |
 | `save_field_app_split_invoice` (outer function only) | Its re-save check is replaced. The large internal save function is unchanged. |
-| Policy `activity_insert` on `activity_feed` | Event kind `field_app_split_draft_cancelled` is written only by the database, like the job assignment kinds in `20270430110100`, in any spelling that reads the same on the Timeline. |
+| Policy `activity_insert` on `activity_feed` | Event kind `field_app_split_draft_cancelled` is written only by the database, like the job assignment kinds in `20270430110100`, also with other capitals, spaces or punctuation. |
+| Trigger `trg_refuse_split_draft_removal` on `invoices` (function `_refuse_split_draft_removal`, no app role can run it) | New. See "No other way out". |
 
 "Member" below means an invoice with this split's `field_app_billing_set_id` and a non-null `invoice_group_id`, deleted ones included. That is the set the page reads. The group post is not changed here (#4458).
 
@@ -43,6 +44,8 @@ What the delete does is unchanged: `deleted_at` is set and the status stays `dra
 ## No other way out
 A trigger on `invoices` (`trg_refuse_split_draft_removal`) refuses to delete, cancel or void an open invoice of a split unless the same transaction wrote its cancellation entry (`SPLIT_DRAFT_USE_CANCEL`). Only the cancel writes that entry. So no other function can skip the version check or the reason, or take one customer's share out of a split. It does not touch posted invoices, invoices that are not in a split, or a payer dropped by a re-save (that update takes the invoice off the split). No screen loses anything: the invoice lists offer no delete or void for a split draft, and opening one goes to Split Billing.
 
+**A split with one invoice posted and another still open** can only be cleared by voiding the posted one first, then Cancel draft. Group post and unpost take the whole split, so no current function leaves a split like that.
+
 ## Every other way to change a split's invoices
 
 | Path | Effect of this change |
@@ -55,12 +58,12 @@ A trigger on `invoices` (`trg_refuse_split_draft_removal`) refuses to delete, ca
 | `_save_field_app_split_invoice_impl` | No app role can run it. Its only caller is the outer save. |
 | Direct table writes | No app role may insert, update or delete `invoices`. Signed-in users may insert into `activity_feed`, now without this event kind. |
 | `service_role` | Keeps its grant on the save, which needs a signed-in user. Not granted the cancel. |
-| The split billing switch | Turning it off stops saves and closes the page, so the button is gone too. The database still accepts a cancel from an admin. |
+| The split billing switch | Turning it off stops saves and closes the page, so the button is gone too. The database still accepts a cancel from an admin. While it is off, or until this screen is released, no screen can remove a split draft, as before this change. |
 
 ## State, failure and timing
 - **All or none.** A posted invoice is never cancelled, and a split changed since the page read it is left alone.
 - **Two at once.** Cancel, save and group post all take the same group lock. Whoever is second sees the finished result: a save after a cancel is refused, a cancel after a save or post is refused, a second cancel finds nothing left.
-- **A single-invoice write at the same moment** (delete, void) holds its row, not the group lock. The cancel waits for the row and then re-reads it. A delete or void of an open invoice of the split is refused; one that waited behind a cancel finds nothing left.
+- **A single-invoice write at the same moment** (delete, void) holds its row, not the group lock. The cancel waits for the row and then re-reads it. A delete or void of an open invoice of the split is refused. A delete that waited behind a cancel finds nothing left. An admin's void of an invoice that is already deleted still goes through, as it does today for any deleted draft: it marks that invoice cancelled and adds its own audit and Timeline entry. No amount or job changes, and the split stays closed.
 - **Double click:** one request. **Lost reply:** the dialog stays open and says we don't know yet. Pressing again sends the same key and versions: the server returns the first answer, or does the work if it never arrived. The three refusals in step 4 come after the key was checked, so they also settle it: this request cancelled nothing. Any other refusal on a retry leaves "we don't know yet" on screen.
 - **Leaving the page meanwhile:** the message names the split's invoices and points at the Field Invoices list. After a lost reply it stays until dismissed.
 - **After a lost reply, leaving and coming back:** the page shows what is there. The reason is on the Timeline, because it was written with the cancel. Closing the dialog does not repeat the warning: the admin has already seen it twice, and reloading shows the truth.
@@ -116,5 +119,5 @@ Recorded in `docs/manual/decision-log.d/2026-12-22-issue4430-cancel-split-draft.
 - The saved answer of a finished save (same key, same request) is returned before the re-save check: it writes nothing, and this is how a lost reply is answered.
 - The regular invoice functions (`delete_invoices`, `void_invoice`, `post_invoice_group`) are unchanged on purpose; the trigger covers an open invoice of a split. The server can still post a split that lost an invoice before this change (#4458).
 - `src/types/supabase.ts` and the schema registry lack the new function until it is applied; the screen calls it through `supabaseUntyped`, as other waiting migrations do.
-- The `save_field_app_split_invoice` entry in the live-sweep allowlist is re-keyed by the release that applies this, not here.
+- The `save_field_app_split_invoice` entry in the live-sweep allowlist is re-keyed by the release that applies this, not here. The new `cancel_field_app_split_draft` gets its own entry there if the sweep reports it. The same step adds a standing check that the split draft trigger exists and is enabled.
 - Closing the reason dialog is off while its action runs, in all its uses: a closed dialog could not show the answer.

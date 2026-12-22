@@ -63,11 +63,10 @@ correction, so a record cannot go stale).
 | RPC | Who | Notes |
 |---|---|---|
 | `get_field_job_usage(job)` | office | Products (planned, actual, flag, decision, billable, price status, `state`), per-field split, tank log, flags, label notes (per product), corrections, readiness. |
-| `field_jobs_in_correction(jobs[])` | any active signed-in user | The given jobs that have a correction open (ids only). Every print and export of filed batch records asks it first, crew included, because crew and Jobs-denied reps cannot read the corrections table. |
 | `field_job_billing_ready(job)` | office | `{ready, reasons[], billable[]}`; slice 3 calls the reasons helper under its own locks (see 2.3). |
 | `decide_field_job_product(job, product, choice, state, quantity, reason, key)` | office; admin once invoiced | Flagged CRX product only; `state` is what the screen showed. |
 | `confirm_field_job_zero_price(job, product, state, reason, key)` | office; admin once invoiced | Billable CRX product with no positive price only; bound to today's billable quantity. |
-| `save_field_job_label_note(job, product, note, key)` | office; admin once invoiced | Open job any time; closed job only inside a correction. Refused (`FIELD_LABEL_NOTE_NOT_OVER`) unless a pass is over that product's maximum now; the note stores what it covers (each pass then over, its rate and the maximum). |
+| `save_field_job_label_note(job, product, state, note, key)` | office; admin once invoiced | Open job any time; closed job only inside a correction. Refused (`FIELD_LABEL_NOTE_NOT_OVER`) unless a pass is over that product's maximum now, and (`FIELD_USAGE_CHANGED`) when the over-maximum doses are no longer the ones the screen showed (`state` from `label_over`); the note stores what it covers (each pass then over, its rate and the maximum). |
 | `start_field_job_correction(job, reason, key)` / `finish_field_job_correction(job, correction, key)` | office; admin once invoiced | Finish names the correction it closes. |
 
 "Invoiced" = `jobs.invoice_id IS NOT NULL OR jobs.status = 'invoiced'`. The screen sends only ids, the choice, the
@@ -79,6 +78,9 @@ with an open correction; admin-only when invoiced; crew still refused), `correct
 `close_field_job` (checks and filing moved into shared helpers used by close and finish; label maximum a warning only, Mason 2026-12-21;
 explicit refusal unless `scheduled`/`in_progress`), `end_field_job_unsprayed` (explicit refusal unless
 `scheduled`/`in_progress`, so it cannot run inside a correction), `_field_work_pass_products` (one line per product).
+Seven readers of filed records also re-emitted, each pinned to its live body, with the being-corrected mark added:
+`get_logbook_by_field/customer/applicator`, `get_logbook_faa`, `get_lot_application_trace` (also returns cleared lots
+marked `lot_cleared`), `get_field_dashboard`, `get_field_spray_record`.
 
 ## 2. State and failure
 
@@ -176,7 +178,8 @@ re-files on an invoiced job (Finish neither sets nor clears it; a retired record
   - No sprayed acres left: the end-unsprayed checks (no filed blend ticket, no unconverted stock), every filed
     record goes to history and is deleted, and the job is marked ended unsprayed (status unchanged).
   - Stores `billable_after`, `ended_unsprayed` and its retry key; closes the correction. Any failure saves nothing.
-    An unchanged Finish changes nothing on the records, so it also serves as "cancel".
+    An unchanged Finish changes nothing on the records but the being-corrected mark (and so `updated_at`), so it also
+    serves as "cancel". A history copy therefore shows the `updated_at` of the correction's Start.
 - **Who re-files** (security review M1, settled from Part 0): before an invoice, any office user may Finish a
   correction, which rewrites or retires that job's filed spray records; after an invoice only an admin may. This is
   Part 0's rule ("after an invoice only an admin edits"), not a new one. Unlike Undo Filing (admin only, no copy kept),
@@ -208,14 +211,50 @@ re-files on an invoiced job (Finish neither sets nor clears it; a retired record
   tank fix committing before Finish (repeats of the above); while a correction is open after an acreage change, the
   spray report refuses to print because the job's acres and the filed records differ (correct: the record is in flux;
   the report now says a correction is open); a label note records the rate at save time, which
-  another user may have raised meanwhile (notes are optional and never gate anything since Mason's option B; the
-  hard-gate follow-up binds a note to the rate its author saw). Sol r5 MEDs, deferred with reasons: the stale lot
+  another user may have raised meanwhile (fixed after Sol r6: a note names the state its author saw). Sol r5 MEDs, deferred with reasons: the stale lot
   editor and label-note rate (repeats); an unchanged Finish runs the close checks, so a tank mismatch made stale by
   another job's later acres must be accepted again before Finish (correct: the tank's numbers did change); the Jobs
   screen's own close precheck does not yet name a water-only tank (the database refuses it with a clear message; PR 2
   adds it to the precheck); a retry key reused by a different action after its 24-hour receipt expired is refused
-  as reuse (the app makes a new key for every action, so this needs a client bug). Not deferred
-  any more: crew prints and the logbook export now check for an open correction too (case 37).
+  as reuse (the app makes a new key for every action, so this needs a client bug). Sol r6: the
+  separate "is a correction open" check is gone; the mark is on the record (next bullet). Deferred again, with reasons: the
+  stale lot editor (the live lot editor's own version check; own fix); the uncapped 2.2 carry helper (pre-existing).
+- **Being corrected: mark it** (Mason, 2026-12-21). `application_records.being_corrected` is true on every filed record
+  of the job from Start to Finish, set and cleared in those transactions; nobody can write it directly. The row carries
+  it, so whatever reads a record reads its mark in the same query. Lists, the four logbooks, the field dashboard, Lot
+  Trace and Posted Applications show "Being corrected"; their CSV and PDF exports read the records again when pressed and
+  carry the mark. The customer spray report refuses to print until Finish. An applicator sheet's history shows "Spray
+  record being corrected" instead of the old rates. An export made before a correction starts is a snapshot of that
+  moment. Lot Trace always finds a lot a correction cleared, or that went with a removed pass, marked "Cleared by a
+  correction", unless that pass's record carries the same lot again, so a recall search never misses one.
+- **Known limits of the mark** (both migration reviewers, 2026-12-21): a browser tab opened before the app update shows and
+  exports records without the mark until it is reloaded; a rep denied Jobs cannot see corrections, so a job with no filed
+  record would read as not in correction to them, but the only prints that ask are on the Jobs pages they cannot open; the
+  app must follow the database (it reads the new column by name), which on staging means spray prints wait for that
+  migration run; the undo script warns that Lot Trace stops finding cleared lots.
+
+### 2.4a Every reader of filed spray records
+
+From a search of `src/`, `supabase/functions/` and `api/`, plus the database's own function and view list (views: none).
+CI (`beingCorrected.test.ts`) and proof case 39 fail on a reader not covered here.
+
+| Reader | Reads through | While a correction is open |
+|---|---|---|
+| Application Records list, CSV | `application_records` | Badge; CSV reads again, "Correction status" column |
+| Logbooks (customer, field, applicator, FAA), CSV and PDF | `get_logbook_*` | Badge; CSV column; PDF marks the record number; both read again |
+| Field dashboard Applications tab, CSV | `get_field_dashboard` | Badge; CSV reads again, column. The season totals above the list have no mark of their own |
+| Lot Trace (no export) | `get_lot_application_trace` | Badge; cleared lots found and marked |
+| Reports, Posted Applications (no export) | `application_records` | Badge |
+| Customer spray report PDF (Jobs, Job page, bulk) | `readSprayedFigures` | Refuses: "A correction is open on this job…" |
+| Applicator sheet PDF: this job's sprayed figures | `readSprayedFigures` | Refuses |
+| Applicator sheet PDF: earlier applications per field | `application_records` | "Spray record being corrected" in place of the rates |
+| Chemical Summary PDF and CSV (many jobs) | `readSprayedFigures` | That job is left out of the totals; the PDF names it with the reason, the message on screen counts it |
+| Master Mix, Projected Use | `readSprayedFigures` without batch records | Plan figures only; batch records are never read |
+| Crew spray record | `get_field_spray_record` (no screen yet) | Returns the mark |
+| Lots editor | the record picked in the list | The list's badge; lots typed mid-correction are cleared if the record changes |
+| Monthly summary, month close | `get_monthly_summary`, `close_accounting_period` | Count and acres totals only, no record shown; a month closed mid-correction keeps the acres filed then |
+| Blend ticket screens; `process-blend-ticket` edge function; `get_field_job_work`; product identity preview | existence check | Shows no record |
+| Quote and job stock holds, job invoicing | job-level records | Ordinary jobs only; batch jobs cannot be invoiced yet |
 
 ### 2.5 Legal record: one line per product
 
@@ -250,8 +289,8 @@ the same release (the screens are how the office decides and corrects).
 
 ## 3. Delivery
 
-PR 1 database: migration, reverse script `scripts/smoke/field-25-lite-reverse.sql` (re-emits the five 2.2 bodies,
-drops the new functions, keeps the tables; refuses while any correction is open), proof runner, changelog record,
+PR 1 database: migration, reverse script `scripts/smoke/field-25-lite-reverse.sql` (re-emits the five 2.2 bodies
+and the seven readers, drops the new functions, keeps the tables and the `being_corrected` column; refuses while any correction is open), proof runner, changelog record,
 types. PR 2 screens (office review: usage table, flags, choices, label notes, Correct job / Finish, tank log) opens
 after PR 1 is on staging.
 
@@ -279,10 +318,17 @@ after PR 1 is on staging.
    for one is defensive.
 35. A dry product stocked in pounds with a 16 oz/ac recipe plans 10 lb on 10 ac ('oz' on a dry product is a dry ounce).
 36. A closed job's tank fix putting the grower's liquid product in pounds is refused (`FIELD_LOAD_CORRECTION_UNIT`).
-37. While a correction is open, crew, a Jobs-denied rep and a rep each learn it from `field_jobs_in_correction` (inactive
-   and signed-out users refused), and after Finish it is clear. In the app, office and crew spray reports and the logbook
-   export refuse until Finish or when the check fails, and an applicator sheet's history shows "Spray record being
-   corrected" instead of the old rates (Sol r5 HIGH; unit tests).
+37. While a correction is open the record, the four logbooks, the field dashboard, the crew spray record and Lot Trace all
+   return the mark; after Finish none do; an admin cannot clear it by hand. In the app (unit tests): the list, logbook
+   and field dashboard exports read again and carry the mark, a failed read exports nothing, office and crew spray
+   reports refuse, and an applicator sheet's history shows a placeholder instead of the old rates.
+38. A lot a correction cleared is always found by Lot Trace, marked, also after other lots are typed and for a removed
+   pass (case 30); typed again it shows once, live.
+39. No database function a signed-in user can call reads filed spray records, directly or through a private helper,
+   without the mark, except a list with reasons.
+   `src/lib/beingCorrected.test.ts` checks the same for the app's files, in CI.
+40. Retries: a late Start retry (before and after its receipt expires) never marks a finished job again; a late Finish
+   retry or a refused Finish never clears the mark of a newer correction.
 10. Invoiced: rep start/decide/edit/finish refused, admin allowed; finish → `billable_before` ≠ `billable_after`
     shown; prices keep their day; status stays invoiced.
 11. Roles: applicator, driver, anon, inactive admin and rep with Jobs denied refused on every new RPC; no direct
@@ -343,6 +389,10 @@ blocks, or B6/slice 3 scope). No business decision for Mason arose.
    admin after.
 3. **Label maximum: warn, don't block (option B).** Over-maximum passes show with an optional note; a hard gate
    (size and EPA maxima, per acre and per 100 gallons, uncheckable passes needing a note) is a named follow-up.
+4. **A record being corrected: mark it (option A, after Sol round 6).** Lists, logbooks and exports keep working while a
+   correction is open, with those records clearly marked "Being corrected"; the customer spray report still refuses.
+   Typed in the build session ("A: mark it") and picked again on a decision card in the design session ("Export, but
+   mark them").
 
 ## Open business decisions
 

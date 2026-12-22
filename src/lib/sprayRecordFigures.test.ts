@@ -1,20 +1,21 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 
-const { mockFrom, mockRpc } = vi.hoisted(() => ({ mockFrom: vi.fn(), mockRpc: vi.fn() }));
-vi.mock('./db', () => ({ supabase: { from: mockFrom }, supabaseUntyped: { rpc: mockRpc }, assertRpcResult: (data: unknown) => data }));
+const { mockFrom } = vi.hoisted(() => ({ mockFrom: vi.fn() }));
+vi.mock('./db', () => ({ supabase: { from: mockFrom } }));
 
 import { readSprayedFigures, sprayedFields, sprayedProducts, sprayedQuantity } from './sprayRecordFigures';
 import { buildApplicatorSheetData, type BuildSheetInput } from './applicatorSheetData';
 import { buildChemicalSummaryReportData } from './chemicalSummaryReportData';
 
-const answer = (rows: unknown[], appliedAcres = 80, endedUnsprayed: string | null = null, status = 'completed') => mockFrom.mockImplementation((table: string) => {
+const answer = (rows: unknown[], appliedAcres = 80, endedUnsprayed: string | null = null, status = 'completed',
+  corrections: { closed_at: string | null }[] = []) => mockFrom.mockImplementation((table: string) => {
   if (table === 'application_records') return {
     select: () => ({ eq: () => ({ eq: () => ({ order: () => ({
       range: async () => ({ data: rows, error: null, count: rows.length }),
     }) }) }) }),
   };
   return { select: () => ({ eq: () => ({ maybeSingle: async () => ({
-    data: { stock_path: 'batch', status, applied_acres: appliedAcres, field_ended_unsprayed_at: endedUnsprayed }, error: null,
+    data: { stock_path: 'batch', status, applied_acres: appliedAcres, field_ended_unsprayed_at: endedUnsprayed, field_job_corrections: corrections }, error: null,
   }) }) }) };
 });
 const SPRAYED = {
@@ -22,7 +23,7 @@ const SPRAYED = {
   application_record_fields: [{ field_id: 'f1', acres: '80.00' }],
 };
 
-beforeEach(() => { vi.clearAllMocks(); mockRpc.mockResolvedValue({ data: [], error: null }); });
+beforeEach(() => { vi.clearAllMocks(); });
 
 describe('readSprayedFigures', () => {
   it('reads the sprayed acres and scales each line as billing does, numbers given as text included', async () => {
@@ -85,25 +86,20 @@ describe('readSprayedFigures', () => {
     expect(sprayedFields(await readSprayedFigures('batch'), fields)).toMatchObject([{ acres: 80, crop: 'Wheat' }]);
   });
 
-  it('refuses every print while a Field 2.5 correction is open on the job, or when that cannot be checked', async () => {
+  it('refuses every print while a Field 2.5 correction is open on the job', async () => {
     answer([filed('a', 80, 5, 0.0625)]);
     await expect(readSprayedFigures('batch')).resolves.toBeTruthy();
-    mockRpc.mockResolvedValue({ data: ['batch'], error: null });
+    // The mark comes on the records themselves, whichever of them carries it.
+    answer([filed('a', 40, 5, 0.125), { ...filed('b', 40, 5, 0.125), being_corrected: true }]);
     await expect(readSprayedFigures('batch')).rejects.toThrow(/correction is open/);
     await expect(readSprayedFigures('batch', { office: false, finished: true })).rejects.toThrow(/correction is open/);
-    expect(mockRpc).toHaveBeenCalledWith('field_jobs_in_correction', { p_job_ids: ['batch'] });
-    // A job an earlier correction emptied has no filed record until Finish: not "ended unsprayed" either.
-    answer([], 0, '2026-12-10T12:00:00Z');
-    await expect(readSprayedFigures('batch')).rejects.toThrow(/correction is open/);
-    answer([filed('a', 80, 5, 0.0625)]);
-    mockRpc.mockResolvedValue({ data: null, error: new Error('offline') });
-    await expect(readSprayedFigures('batch')).rejects.toThrow('offline');
   });
 
-  it('never asks about corrections for an ordinary job', async () => {
-    answer([SPRAYED]);
-    await readSprayedFigures('job-1');
-    expect(mockRpc).not.toHaveBeenCalled();
+  it('reads a job with no filed record together with its corrections, so an emptied job is not "ended unsprayed" mid-correction', async () => {
+    answer([], 0, '2026-12-10T12:00:00Z', 'completed', [{ closed_at: '2026-12-11T12:00:00Z' }, { closed_at: null }]);
+    await expect(readSprayedFigures('batch')).rejects.toThrow(/correction is open/);
+    answer([], 0, '2026-12-10T12:00:00Z', 'completed', [{ closed_at: '2026-12-11T12:00:00Z' }]);
+    await expect(readSprayedFigures('batch')).resolves.toMatchObject({ sprayedAcres: 0 });
   });
 
   it('reads a Field 2.5 mixed line as CRX stock and customer-supplied parts, never all CRX', async () => {

@@ -3594,6 +3594,7 @@ export interface FieldSeasonSummary {
 export interface FieldApplicationRecord {
   id: string;
   record_number: string;
+  being_corrected?: boolean;
   application_date: string;
   application_time: string | null;
   total_acres: number | null;
@@ -4024,6 +4025,8 @@ export interface ApplicationRecord {
   invoice_id: string | null;
   /** Whether the source operation actually deducted inventory (20270413210000). */
   stock_deducted: boolean;
+  /** True from Start to Finish of a correction on the record's job (20270429190100). */
+  being_corrected?: boolean;
   /** One-to-one link from the batch work pass closed into this legal record. */
   job_applied_record_id?: string | null;
   start_at?: string | null;
@@ -4120,6 +4123,9 @@ export interface LotApplicationTraceRow {
   field_names: string | null;
   invoice_id: string | null;
   source_receiving_record_id: string | null;
+  being_corrected?: boolean;
+  /** A correction cleared this lot from the record (or removed the record); the row comes from the kept history. */
+  lot_cleared?: boolean;
 }
 
 // Phase 2 (2026-04-30): start_job RPC return shape.
@@ -5072,6 +5078,8 @@ export interface LogbookRow {
   season: number | null;
   source_type: string;
   created_at: string;
+  /** True while the job is being corrected (20270429190100): the row may still hold the old numbers. */
+  being_corrected?: boolean;
 }
 
 export interface FAALogbookRow extends LogbookRow {

@@ -4,6 +4,7 @@ import Card from '../components/ui/Card';
 import Badge from '../components/ui/Badge';
 import Button from '../components/ui/Button';
 import DataTable, { type Column } from '../components/ui/DataTable';
+import RecordNumber from '../components/reports/RecordNumber';
 import SplitHeading from '../components/ui/SplitHeading';
 import { useToast } from '../components/ui/Toast';
 import { traceLot } from '../lib/lotRpc';
@@ -108,7 +109,12 @@ export default function LotTrace() {
       key: 'record_number',
       header: 'Record #',
       sortable: true,
-      render: (r) => <span className="font-mono text-xs">{r.record_number}</span>,
+      render: (r) => (
+        <span className="inline-flex flex-wrap items-center gap-1.5">
+          <RecordNumber record={r} className="font-mono text-xs" />
+          {r.lot_cleared && <Badge variant="warning">Cleared by a correction</Badge>}
+        </span>
+      ),
     },
     {
       key: 'source_receiving_record_id',

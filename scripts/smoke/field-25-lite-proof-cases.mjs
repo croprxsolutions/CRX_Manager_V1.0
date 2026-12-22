@@ -351,10 +351,12 @@ export async function prove({ H, say, CASES, SQL, HASH, CANDIDATE, REVERSE, spaw
   confirm(L7b, { vehicle: V7, jobs: [J7.job], finished: 100, inputs: [{ product: P7, amount: 15, job: J7.job, line: J7.lines[0] }] });
   pass(J7.job, J7.fields[0], 20, [[L7a, 10], [L7b, 10]]);
   const close7 = rpc(ADMIN, `public.close_field_job('${J7.job}'::uuid,'close7-a')`, { commit: false });
-  const wrongNote = rpc(REP, `public.save_field_job_label_note('${J7.job}'::uuid,'${P7n}'::uuid,'not the over product','note7-wrong')`);
+  const noteState = (job, product) => usage(job).label_over.find((x) => x.product_id === product)?.state ?? 'none';
+  const state7 = noteState(J7.job, P7);
+  const wrongNote = rpc(REP, `public.save_field_job_label_note('${J7.job}'::uuid,'${P7n}'::uuid,'none','not the over product','note7-wrong')`);
   const cov7a = usage(J7.job).label_over.map((x) => String(x.covered)).join(',');
-  const note7 = call(REP, `public.save_field_job_label_note('${J7.job}'::uuid,'${P7}'::uuid,'agronomist approved high-pressure section','note7')`, 'note');
-  const note7again = call(REP, `public.save_field_job_label_note('${J7.job}'::uuid,'${P7}'::uuid,'agronomist approved high-pressure section','note7')`, 'note retry');
+  const note7 = call(REP, `public.save_field_job_label_note('${J7.job}'::uuid,'${P7}'::uuid,'${state7}','agronomist approved high-pressure section','note7')`, 'note');
+  const note7again = call(REP, `public.save_field_job_label_note('${J7.job}'::uuid,'${P7}'::uuid,'${state7}','agronomist approved high-pressure section','note7')`, 'note retry');
   const cov7b = usage(J7.job).label_over.map((x) => String(x.covered)).join(',');
   close(J7.job);
   const unchecked7 = usage(J7.job).label_unchecked.map((x) => (x.product_id === P7n ? 'P7n' : '?')).join(',');
@@ -445,13 +447,14 @@ export async function prove({ H, say, CASES, SQL, HASH, CANDIDATE, REVERSE, spaw
   call(ADMIN, correctExpr(L7b, [{ product: P7, amount: 25, job: J7.job, line: J7.lines[0] }]), 'tank B to 25');
   const fin7a = rpc(ADMIN, finishExpr(J7.job, c7.correction_id), { commit: false });
   const over7a = usage(J7.job).label_over.map((x) => `${Number(x.rate)}:${x.covered}`).join(',');
-  call(REP, `public.save_field_job_label_note('${J7.job}'::uuid,'${P7}'::uuid,'tank B was mixed at 2.5 gal/ac; agronomist reviewed','note7b')`, 'note 7b');
+  const staleNote = rpc(REP, `public.save_field_job_label_note('${J7.job}'::uuid,'${P7}'::uuid,'${state7}','written for the old rate','note7-stale')`);
+  call(REP, `public.save_field_job_label_note('${J7.job}'::uuid,'${P7}'::uuid,'${noteState(J7.job, P7)}','tank B was mixed at 2.5 gal/ac; agronomist reviewed','note7b')`, 'note 7b');
   const over7b = usage(J7.job).label_over.map((x) => `${Number(x.rate)}:${x.covered}`).join(',');
   const fin7b = rpc(ADMIN, finishExpr(J7.job, c7.correction_id));
   caseResult('7b', 'A label note covers the dose it documented: a correction raising that pass to 2.5 gal/ac shows uncovered until a new note; Finish never waits',
-    'Finish without a note would succeed; 2.5:false then 2.5:true; Finish ok',
+    'Finish without a note would succeed; a note written for the old rate refused USAGE_CHANGED; 2.5:false then 2.5:true; Finish ok',
     `finish-before ${fin7a.slice(0, 2)}; ${over7a} -> ${over7b}; finish ${fin7b.slice(0, 2)}`,
-    fin7a.startsWith('ok|') && over7a === '2.5:false' && over7b === '2.5:true' && fin7b.startsWith('ok|'));
+    fin7a.startsWith('ok|') && refused(staleNote, 'FIELD_USAGE_CHANGED') && over7a === '2.5:false' && over7b === '2.5:true' && fin7b.startsWith('ok|'));
 
   // ---------------------------------------------------------------------------------------------------------------
   // 10. Invoiced job: admin only; prices kept; the difference is shown, the invoice untouched.
@@ -501,7 +504,7 @@ export async function prove({ H, say, CASES, SQL, HASH, CANDIDATE, REVERSE, spaw
     ready: `public.field_job_billing_ready('${J1.job}'::uuid)`,
     decide: decideExpr(J3.job, P3, 'planned', 'x'),
     zero: `public.confirm_field_job_zero_price('${J6.job}'::uuid,'${P6}'::uuid,${q(line(usage(J6.job), P6).state)},'r','z-role')`,
-    note: `public.save_field_job_label_note('${J7.job}'::uuid,'${P7}'::uuid,'n','n-role')`,
+    note: `public.save_field_job_label_note('${J7.job}'::uuid,'${P7}'::uuid,'x','n','n-role')`,
     start: startExpr(J1.job),
     finish: finishExpr(J9.job, start9.correction_id),
   };
@@ -758,6 +761,7 @@ export async function prove({ H, say, CASES, SQL, HASH, CANDIDATE, REVERSE, spaw
   call(ADMIN, `public.review_field_work_pass('${p29c}'::uuid,'removed','duplicate',(SELECT entry_version FROM public.job_applied_records WHERE id='${p29c}'),'rv30')`, 'remove 30');
   call(ADMIN, finishExpr(J29.job, c30.correction_id), 'finish 30');
   const gone30 = val(`SELECT count(*) FROM public.application_records WHERE job_applied_record_id='${p29c}';`);
+  const goneTrace30 = call(ADMIN, `(SELECT COALESCE(jsonb_agg(x.lot_cleared||':'||(x.record_number IS NOT NULL)||':'||(x.field_names IS NOT NULL)||':'||(x.customer_name IS NOT NULL)), '[]'::jsonb) FROM public.get_lot_application_trace('LOT-29C') x)`, 'trace 30 gone').join(',');
   const c30b = call(ADMIN, startExpr(J29.job, 'pass C was real after all'), 'start 30b');
   call(ADMIN, `public.review_field_work_pass('${p29c}'::uuid,'clear',NULL,(SELECT entry_version FROM public.job_applied_records WHERE id='${p29c}'),'rv30b')`, 'restore 30');
   const fin30b = call(ADMIN, finishExpr(J29.job, c30b.correction_id), 'finish 30b');
@@ -768,8 +772,8 @@ export async function prove({ H, say, CASES, SQL, HASH, CANDIDATE, REVERSE, spaw
     JOIN public.application_records ar ON ar.id=lot.application_record_id WHERE ar.job_applied_record_id='${p29c}';`);
   const trace30 = call(ADMIN, `(SELECT COALESCE(jsonb_agg(x.application_record_id), '[]'::jsonb) FROM public.get_lot_application_trace('LOT-29C2') x)`, 'trace 30');
   caseResult(30, 'A removed pass restored by a later correction is listed for lot entry (its old lot stays in history); the re-entered lot traces',
-    'record gone; restored with no lot; review restored; re-entered LOT-29C2 traces', `gone ${gone30 === '0'}; restored ${back30r}; review ${fin30b.lots_to_review.map((x) => x.reason).join(',')}; then ${back30}, trace ${trace30.length}`,
-    gone30 === '0' && back30r === 'none' && fin30b.lots_to_review.length === 1 && fin30b.lots_to_review[0].reason === 'restored'
+    'record gone, its lot still traced from history (true:true:true:true); restored with no lot; review restored; re-entered LOT-29C2 traces', `gone ${gone30 === '0'}, trace ${goneTrace30}; restored ${back30r}; review ${fin30b.lots_to_review.map((x) => x.reason).join(',')}; then ${back30}, trace ${trace30.length}`,
+    gone30 === '0' && goneTrace30 === 'true:true:true:true' && back30r === 'none' && fin30b.lots_to_review.length === 1 && fin30b.lots_to_review[0].reason === 'restored'
       && back30 === 'LOT-29C2' && trace30.length === 1);
   const c29b = call(ADMIN, startExpr(J29.job, 'pass C was 4 acres'), 'start 29b');
   const edit29b = editPassRaw(ADMIN, J29.job, p29c, J29.fields[1], 4, [[L29b, 4]], { day: '2026-11-21', hour: '10' });
@@ -827,18 +831,78 @@ export async function prove({ H, say, CASES, SQL, HASH, CANDIDATE, REVERSE, spaw
     fix33.startsWith('ok|') && a33 === 'none' && b33 === 'LOT-33B' && fin33.lots_to_review.length === 1
       && fin33.lots_to_review[0].pass_id === p33a && fin33.lots_to_review[0].reason === 'tanks_changed');
   const c33b = call(ADMIN, startExpr(J33.job, 'pass B note'), 'start 33b');
-  const inCorrection = (uid) => rpc(uid, `to_jsonb(public.field_jobs_in_correction(ARRAY['${J33.job}','${J28.job}']::uuid[]))`, { commit: false });
-  const open37 = [APP, DENIED_REP, REP].map(inCorrection); const inactive37 = inCorrection(INACTIVE_ADMIN);
-  const anon37 = attemptAnon(`SELECT public.field_jobs_in_correction(ARRAY['${J33.job}']::uuid[])`);
+  // 37. Every reader of the filed records returns the mark, read on the row itself.
+  const readers = {
+    table: (uid) => `(SELECT jsonb_agg(ar.being_corrected ORDER BY ar.id) FROM public.application_records ar WHERE ar.source_id='${J33.job}')`,
+    field: () => `(SELECT jsonb_agg(x.being_corrected) FROM public.get_logbook_by_field('${J33.fields[1]}','2026-01-01','2027-12-31') x)`,
+    customer: () => `(SELECT jsonb_agg(x.being_corrected) FROM public.get_logbook_by_customer((SELECT customer_id FROM public.application_records WHERE job_applied_record_id='${p33b}'),'2026-01-01','2027-12-31') x WHERE x.record_id IN (SELECT id FROM public.application_records WHERE source_id='${J33.job}'))`,
+    applicator: () => `(SELECT jsonb_agg(x.being_corrected) FROM public.get_logbook_by_applicator('${APP}','2026-01-01','2027-12-31') x WHERE x.record_id IN (SELECT id FROM public.application_records WHERE source_id='${J33.job}'))`,
+    faa: () => `(SELECT COALESCE(jsonb_agg(x.being_corrected),'"no air records"'::jsonb) FROM public.get_logbook_faa('2026-01-01','2027-12-31') x WHERE x.record_id IN (SELECT id FROM public.application_records WHERE source_id='${J33.job}'))`,
+    dashboard: () => `(SELECT jsonb_agg(x->'being_corrected') FROM jsonb_array_elements(public.get_field_dashboard('${J33.fields[1]}',(SELECT season FROM public.application_records WHERE job_applied_record_id='${p33b}'))->'application_records') x)`,
+    crew: () => `(SELECT jsonb_agg(x->'being_corrected') FROM jsonb_array_elements(public.get_field_spray_record('${J33.job}','${J33.fields[1]}')) x)`,
+    trace: () => `(SELECT jsonb_agg(x.being_corrected) FROM public.get_lot_application_trace('LOT-33B') x)`,
+  };
+  const marks = () => Object.entries(readers).map(([name, e]) => `${name} ${[...new Set(call(ADMIN, e(), name))].join('') || JSON.stringify(call(ADMIN, e(), name))}`).join(', ');
+  const crewSees = () => rpc(APP, readers.table(), { commit: false });
+  psql(`UPDATE public.vehicles SET vehicle_type='air' WHERE id='${V33}';`);
+  const open37 = marks(); const crew37 = crewSees();
+  const forge37 = attempt(ADMIN, asUser(`UPDATE public.application_records SET being_corrected=false WHERE source_id='${J33.job}';`));
   const edit33b = editPassRaw(ADMIN, J33.job, p33b, J33.fields[1], 10, [[L33b, 10]], { hour: '10', notes: 'windbreak skipped' });
   const fin33b = call(ADMIN, finishExpr(J33.job, c33b.correction_id), 'finish 33b');
   const b33b = lots33(p33b);
-  const after37 = inCorrection(APP);
-  caseResult(37, 'Crew and a Jobs-denied rep, who can read filed records, learn that a correction is open, so no print or export shows the old dose',
-    'open: only that job, for applicator, denied rep and rep; inactive and anon refused; after Finish: none',
-    `open ${open37.map((x) => (x.includes(J33.job) && !x.includes(J28.job) ? 'yes' : x.slice(0, 60))).join('/')}; inactive ${inactive37.split(':')[0].split('|').at(-1)}; anon ${anon37.status}; after ${after37}`,
-    open37.every((x) => x.startsWith('ok|') && x.includes(J33.job) && !x.includes(J28.job)) && refused(inactive37, 'FIELD_WORK_AUTH')
-      && anon37.status !== 0 && /permission denied/.test(anon37.stderr) && after37.startsWith('ok|') && !after37.includes(J33.job));
+  const after37 = marks().replace(/, trace.*/, ''); const crewAfter37 = crewSees();
+  const allMarked = 'table true, field true, customer true, applicator true, faa true, dashboard true, crew true, trace true';
+  caseResult(37, 'While a correction is open, the row, four logbooks, field dashboard, crew spray record and Lot Trace all say so; after Finish none do; an admin cannot clear the mark by hand',
+    `open: ${allMarked}; after: all false; by hand permission denied`, `open: ${open37}; after: ${after37}; crew ${crew37}/${crewAfter37}; by hand ${forge37.slice(0, 70)}`,
+    open37 === allMarked && after37 === allMarked.replaceAll('true', 'false').replace(/, trace.*/, '') && /true/.test(crew37) && !/false/.test(crew37)
+      && !/true/.test(crewAfter37) && refused(forge37, 'permission denied'));
+  // 38. Recall: a cleared lot is always found, marked; entering one product's lot does not hide another's; typing the same
+  // lot again shows it once, as live.
+  const trace38 = (lot) => call(ADMIN, `(SELECT COALESCE(jsonb_agg(x.lot_number||':'||x.lot_cleared||':'||(x.customer_name IS NOT NULL)||':'||(x.field_names IS NOT NULL)),'[]'::jsonb) FROM public.get_lot_application_trace(${q(lot)}) x)`, 'trace 38').join(',') || 'none';
+  const t38 = [trace38('lot-33b')];
+  addLot(p33b, P33, 'LOT-33NEW'); t38.push(trace38('LOT-33B'), trace38('LOT-33NEW'));
+  addLot(p33b, P33, 'LOT-33B'); t38.push(trace38('LOT-33B'));
+  caseResult(38, 'A lot a correction cleared is always found by Lot Trace, marked; another lot typed since does not hide it; typed again it shows once, live',
+    'LOT-33B:true, LOT-33B:true, LOT-33NEW:false, LOT-33B:false (each with customer and field)', t38.join(' | '),
+    t38.join('|') === 'LOT-33B:true:true:true|LOT-33B:true:true:true|LOT-33NEW:false:true:true|LOT-33B:false:true:true');
+  // 39. No signed-in function reads filed records, directly or through a private helper, without returning the mark, unless
+  // it is listed here with a reason. The contract's reader list (section 2.4a) names the same functions.
+  const EXEMPT = { _is_my_application_field: 'yes/no access test', _logbook_vehicle_registrations: 'vehicle numbers only',
+    get_field_job_work: 'asks only whether a blend ticket is filed',
+    close_accounting_period: 'month totals, no record shown', get_monthly_summary: 'month totals, no record shown',
+    correct_product_parent_identity: 'asks only whether a blend ticket is filed', preview_product_parent_identity_correction: 'asks only whether a blend ticket is filed',
+    reserve_job_inventory: 'ordinary jobs only (job-level record)', restore_quote_version: 'ordinary jobs only (job-level record)', save_quote: 'ordinary jobs only (job-level record)',
+    close_field_job: 'writer', complete_job: 'writer, ordinary jobs', create_application_record_from_blend_ticket: 'writer, blend tickets',
+    delete_invoices: 'writer', end_field_job_unsprayed: 'writer', reverse_application_record: 'writer, blend tickets',
+    reverse_blend_ticket_approval: 'writer, blend tickets', save_field_app_split_invoice: 'writer', set_application_record_lots: 'writer',
+    transfer_invoice_to_job: 'writer', transfer_job_to_invoice: 'writer; refuses batch jobs', void_invoice: 'writer', void_invoice_group: 'writer' };
+  const reading = val(`WITH RECURSIVE f AS (SELECT oid, proname::text, prosrc, has_function_privilege('authenticated',oid,'EXECUTE') AS signed_in FROM pg_proc
+      WHERE pronamespace='public'::regnamespace AND prorettype<>'trigger'::regtype),
+    r AS (SELECT oid, proname, signed_in, prosrc ~ 'being_corrected' AS marked FROM f WHERE prosrc ~ 'application_records'
+      UNION SELECT f.oid, f.proname, f.signed_in, f.prosrc ~ 'being_corrected' FROM r JOIN f ON NOT r.signed_in AND f.oid<>r.oid AND f.prosrc ~ ('\\m'||r.proname||'\\s*\\('))
+    SELECT jsonb_build_object('unmarked',COALESCE(jsonb_agg(DISTINCT proname) FILTER (WHERE signed_in AND NOT marked),'[]'),'marked',COALESCE(jsonb_agg(DISTINCT proname) FILTER (WHERE signed_in AND marked),'[]')) FROM r;`);
+  const readingNow = JSON.parse(reading);
+  const unlisted = readingNow.unmarked.filter((x) => !(x in EXEMPT)); const staleExempt = Object.keys(EXEMPT).filter((x) => !readingNow.unmarked.includes(x));
+  caseResult(39, 'Every signed-in database function that reads filed spray records, directly or through a helper, returns the mark or is exempt with a reason',
+    'unlisted none; stale exemptions none', `unlisted ${unlisted.join(',') || 'none'}; stale exemptions ${staleExempt.join(',') || 'none'}; marked ${readingNow.marked.join(',')}`,
+    unlisted.length === 0 && staleExempt.length === 0 && readingNow.marked.length >= 7);
+
+  // 40. The mark under retries: a retried Start never marks a finished job again; a retried Finish never clears a later correction.
+  const mark40 = () => val(`SELECT string_agg(DISTINCT being_corrected::text, ',') FROM public.application_records WHERE source_id='${J33.job}';`);
+  const start40 = startExpr(J33.job, 'retry proof', 'start-40');
+  const c40 = call(ADMIN, start40, 'start 40'); const c40r = call(ADMIN, start40, 'start 40 retry'); const m40 = [mark40()];
+  const finish40 = finishExpr(J33.job, c40.correction_id, 'finish-40');
+  call(ADMIN, finish40, 'finish 40'); m40.push(mark40());
+  call(ADMIN, start40, 'start 40 late retry'); m40.push(mark40());
+  psql(`DELETE FROM public.idempotency_keys WHERE idempotency_key IN ('start-40','finish-40');`);
+  call(ADMIN, start40, 'start 40 retry after the receipt expired'); m40.push(mark40());
+  const c40b = call(ADMIN, startExpr(J33.job, 'second correction'), 'start 40b'); m40.push(mark40());
+  call(ADMIN, finish40, 'finish 40 late retry'); m40.push(mark40());
+  const failed40 = rpc(REP, finishExpr(J33.job, c40.correction_id, 'finish-40-x')); m40.push(mark40());
+  call(ADMIN, finishExpr(J33.job, c40b.correction_id), 'finish 40b'); m40.push(mark40());
+  caseResult(40, 'The mark under retries: on at Start, off at Finish; a late Start retry (before and after its receipt expires) leaves it off; a late Finish retry or a refused Finish leaves a newer correction marked',
+    'true,false,false,false,true,true,true,false; retry same correction; refused Finish', `${m40.join(',')}; same ${c40.correction_id === c40r.correction_id}; ${failed40.slice(0, 40)}`,
+    m40.join(',') === 'true,false,false,false,true,true,true,false' && c40.correction_id === c40r.correction_id && !failed40.startsWith('ok|'));
   caseResult('33b', 'A correction that changes only a record\'s notes clears its lot too (any change clears)',
     'edit ok; B none; review record_changed', `edit ${edit33b.slice(0, 2)}; B ${b33b}; review ${fin33b.lots_to_review.map((x) => x.reason).join(',')}`,
     edit33b.startsWith('ok|') && b33b === 'none' && fin33b.lots_to_review.length === 1 && fin33b.lots_to_review[0].reason === 'record_changed');
@@ -861,7 +925,7 @@ export async function prove({ H, say, CASES, SQL, HASH, CANDIDATE, REVERSE, spaw
   call(ADMIN, finishExpr(J34.job, c34.correction_id), 'finish 34');
 
   // 35. A dry product stocked in pounds with a 16 oz/ac recipe: 10 ac plan 10 lb (Sol r5, 'oz' read as Dry oz).
-  const P35 = mkProduct({ form: 'dry', inv: 'Lb', rateUnit: 'lb' });
+  const P35 = mkProduct({ form: 'dry', inv: 'Lb', rateUnit: 'lb', max: 8, maxUnit: 'oz/ac' });
   const V35 = mkVehicle();
   const J35 = mkJob({ fields: [10], recipe: [{ product: P35, rate: 16, unit: 'oz' }], vehicle: V35 });
   const L35 = nid();
@@ -869,8 +933,9 @@ export async function prove({ H, say, CASES, SQL, HASH, CANDIDATE, REVERSE, spaw
   pass(J35.job, J35.fields[0], 10, [[L35, 10]]);
   close(J35.job);
   const l35 = line(usage(J35.job), P35);
-  caseResult(35, 'A dry product stocked in pounds with a 16 oz/ac recipe plans 10 lb on 10 acres', 'planned 10, actual 10, not flagged',
-    `planned ${l35.planned}, actual ${l35.actual}, flagged ${l35.flagged}`, Number(l35.planned) === 10 && Number(l35.actual) === 10 && l35.flagged === false);
+  const over35 = usage(J35.job).label_over;
+  caseResult(35, 'A dry product stocked in pounds with a 16 oz/ac recipe plans 10 lb on 10 acres, and 1 lb/ac shows as over its 8 oz/ac label maximum', 'planned 10, actual 10, not flagged; over at 16 dry oz',
+    `planned ${l35.planned}, actual ${l35.actual}, flagged ${l35.flagged}; over ${over35.map((x) => x.rate).join(',')}`, over35.length === 1 && Number(over35[0].rate) === 16 && Number(l35.planned) === 10 && Number(l35.actual) === 10 && l35.flagged === false);
 
   // 36. The grower's product on a closed job's tank must still convert to the product's stock unit (Sol r5).
   const P36 = mkProduct();

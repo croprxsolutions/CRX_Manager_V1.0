@@ -8,10 +8,12 @@ import { useEffect, useState, useCallback, useRef } from 'react';
 import Card from '../ui/Card';
 import DataTable, { type Column } from '../ui/DataTable';
 import Badge from '../ui/Badge';
+import RecordNumber from './RecordNumber';
 import ReportShell from './ReportShell';
 import { supabase, assertRpcResult } from '../../lib/db';
 import { useToast } from '../ui/Toast';
 import { exportToCSV, fmtDateCSV } from '../../lib/csvExport';
+import { correctionStatusColumn, markedRecordNumber } from '../../lib/beingCorrected';
 import { fetchAllRows } from '../../lib/pagedRead';
 import { Sentry } from '../../lib/sentry';
 import { downloadReportPdf, type ReportPdfColumn } from '../../lib/reportPdf';
@@ -116,7 +118,8 @@ export default function LogbookReport() {
   // 1,000), sorted on the functions' own order (newest application first) and then
   // the unique record id. Only the newest load may set state, and a failed load
   // shows an error with no rows, never the previous logbook or a partial one.
-  const fetchLogbook = useCallback(async () => {
+  // Returns the rows it put on screen, or null when it failed or a newer load took over.
+  const fetchLogbook = useCallback(async (): Promise<LogbookRow[] | null> => {
     const seq = ++logbookLoadSeq.current;
     setLoad(null);
     // PR-19 follow-up: per-branch literal rpc names so the assertRpcCoverage
@@ -150,16 +153,17 @@ export default function LogbookReport() {
         .range(from, to));
       result = error ? { error } : { rows: assertRpcResult<LogbookRow[]>(rows, 'get_logbook_by_field') };
     }
-    if (seq !== logbookLoadSeq.current) return;
+    if (seq !== logbookLoadSeq.current) return null;
     if ('error' in result) {
       toast('error', `Failed to load logbook: ${result.error.message}`);
       setLoad({ selectionKey, failed: true });
-    } else {
-      setLoad({ selectionKey, rows: result.rows });
+      return null;
     }
+    setLoad({ selectionKey, rows: result.rows });
+    return result.rows;
   }, [tab, entityId, startDate, endDate, selectionKey, toast]);
 
-  const fetchFAA = useCallback(async () => {
+  const fetchFAA = useCallback(async (): Promise<FAALogbookRow[] | null> => {
     const seq = ++logbookLoadSeq.current;
     setLoad(null);
     const { data: rows, error } = await fetchAllRows((from, to) => supabase
@@ -168,32 +172,35 @@ export default function LogbookReport() {
       .order('application_time', { ascending: false, nullsFirst: false })
       .order('record_id')
       .range(from, to));
-    if (seq !== logbookLoadSeq.current) return;
+    if (seq !== logbookLoadSeq.current) return null;
     if (error) {
       toast('error', `Failed to load FAA logbook: ${error.message}`);
       setLoad({ selectionKey, failed: true });
-    } else {
-      setLoad({ selectionKey, rows: assertRpcResult<FAALogbookRow[]>(rows, 'get_logbook_faa') });
+      return null;
     }
+    const faaRows = assertRpcResult<FAALogbookRow[]>(rows, 'get_logbook_faa');
+    setLoad({ selectionKey, rows: faaRows });
+    return faaRows;
   }, [startDate, endDate, selectionKey, toast]);
 
   // The logbook RPCs require both dates. Invalidate the old request even if the
   // new selection is incomplete and does not start another read.
   // A thrown read (not just a returned error) must not leave the table spinning.
-  const reloadLogbook = useCallback(() => {
+  const reloadLogbook = useCallback((): Promise<LogbookRow[] | null> => {
     const seq = logbookLoadSeq.current + 1; // the fetch below takes this number
-    (tab === 'faa' ? fetchFAA() : fetchLogbook()).catch((err: unknown) => {
-      if (seq !== logbookLoadSeq.current) return;
+    return (tab === 'faa' ? fetchFAA() : fetchLogbook()).catch((err: unknown) => {
+      if (seq !== logbookLoadSeq.current) return null;
       // Same as a returned error: a toast and a Sentry report, not only the Try again state (#3022).
       Sentry.captureException(err);
       toast('error', 'Failed to load logbook. Try again.');
       setLoad({ selectionKey, failed: true });
+      return null;
     });
   }, [tab, fetchFAA, fetchLogbook, selectionKey, toast]);
 
   useEffect(() => {
     if (!canLoad) return;
-    reloadLogbook();
+    void reloadLogbook();
     return () => { logbookLoadSeq.current += 1; };
   }, [canLoad, reloadLogbook]);
 
@@ -202,15 +209,19 @@ export default function LogbookReport() {
     setEndDate(e);
   };
 
-  // CSV export
-  const handleCSV = () => {
+  // Both exports read the logbook again first, so the file and the screen show the records as they are now, marks included.
+  // A changed selection takes over the load, and then nothing is exported.
+  const handleCSV = async () => {
     if (!canExport) return;
-    const rows = currentData as unknown as Record<string, unknown>[];
+    const fresh = await reloadLogbook();
+    if (!fresh?.length) return;
+    const rows = fresh as unknown as Record<string, unknown>[];
     const dateColumn = { key: 'application_date', header: `Date (report period ${startDate} to ${endDate})`, format: fmtDateCSV };
     if (tab === 'faa') {
       exportToCSV(rows, [
         dateColumn,
         { key: 'record_number', header: 'Record #' },
+        correctionStatusColumn,
         { key: 'customer_name', header: 'Customer' },
         { key: 'applicator_name', header: 'Pilot' },
         { key: 'faa_certificate', header: 'FAA Certificate' },
@@ -225,6 +236,7 @@ export default function LogbookReport() {
       exportToCSV(rows, [
         dateColumn,
         { key: 'record_number', header: 'Record #' },
+        correctionStatusColumn,
         { key: 'customer_name', header: 'Customer' },
         { key: 'applicator_name', header: 'Applicator' },
         { key: 'field_name', header: 'Field' },
@@ -241,6 +253,8 @@ export default function LogbookReport() {
   // PDF export
   const handlePDF = async () => {
     if (!canExport) return;
+    const fresh = await reloadLogbook();
+    if (!fresh?.length) return;
     const pdfCols: ReportPdfColumn[] = tab === 'faa'
       ? [
           { header: 'Date', key: 'application_date' },
@@ -274,9 +288,9 @@ export default function LogbookReport() {
       subtitle: entityId ? entities.find((e) => e.id === entityId)?.label : undefined,
       dateRange: { start: startDate, end: endDate },
       columns: pdfCols,
-      data: currentData as unknown as Record<string, unknown>[],
+      data: fresh.map((row) => ({ ...row, record_number: markedRecordNumber(row) })),
       orientation: 'landscape',
-      footerNote: `${currentData.length} application records`,
+      footerNote: `${fresh.length} application records`,
     });
     toast('success', 'Logbook PDF generated');
   };
@@ -291,7 +305,7 @@ export default function LogbookReport() {
   // Standard logbook columns
   const logbookCols: Column<LogbookRow>[] = [
     { key: 'application_date', header: 'Date', sortable: true, render: (r) => new Date(r.application_date + 'T00:00:00').toLocaleDateString() },
-    { key: 'record_number', header: 'Record #', sortable: true, render: (r) => <span className="font-medium text-nav-dark">{r.record_number}</span> },
+    { key: 'record_number', header: 'Record #', sortable: true, render: (r) => <RecordNumber record={r} className="font-medium text-nav-dark" /> },
     { key: 'customer_name', header: 'Customer', sortable: true },
     { key: 'applicator_name', header: 'Applicator', sortable: true, render: (r) => r.applicator_name || '-' },
     { key: 'field_name', header: 'Field', sortable: true, render: (r) => r.field_name || '-' },
@@ -319,7 +333,7 @@ export default function LogbookReport() {
   // FAA-specific columns
   const faaCols: Column<FAALogbookRow>[] = [
     { key: 'application_date', header: 'Date', sortable: true, render: (r) => new Date(r.application_date + 'T00:00:00').toLocaleDateString() },
-    { key: 'record_number', header: 'Record #', sortable: true, render: (r) => <span className="font-medium text-nav-dark">{r.record_number}</span> },
+    { key: 'record_number', header: 'Record #', sortable: true, render: (r) => <RecordNumber record={r} className="font-medium text-nav-dark" /> },
     { key: 'customer_name', header: 'Customer', sortable: true },
     { key: 'applicator_name', header: 'Pilot', sortable: true },
     { key: 'faa_certificate', header: 'FAA Cert', render: (r) => r.faa_certificate || '-' },
@@ -409,7 +423,7 @@ export default function LogbookReport() {
                 emptyDescription={canLoad ? undefined : table.prompt}
                 loading={canLoad && currentLoad === null}
                 loadError={!!currentLoad && 'failed' in currentLoad}
-                onRetry={reloadLogbook}
+                onRetry={() => void reloadLogbook()}
               />
           </div>
         </Card>

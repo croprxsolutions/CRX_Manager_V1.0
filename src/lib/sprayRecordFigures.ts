@@ -3,7 +3,7 @@
  * quantity, from the completion record billing and stock already read. The Chemical Application Report, the
  * Chemical Summary and the applicator sheet print these, so after a partial spray they match stock and the invoice.
  */
-import { assertRpcResult, supabase, supabaseUntyped } from './db';
+import { supabase } from './db';
 import { fetchAllRows } from './pagedRead';
 import type { FiledBatchPass, FiledProductSource, RawSheetField, RawSheetProduct } from './applicatorSheetData';
 
@@ -25,6 +25,7 @@ interface SprayRecordRow {
   job_applied_record_id: string | null;
   job_applied_record: { job_applied_record_fields: Array<{ field_id: string | null; extra_field: boolean }> } | null;
   customer_id: string | null;
+  being_corrected?: boolean;
   product_data: unknown;
   application_record_fields: RecordedField[] | null;
 }
@@ -57,30 +58,15 @@ function incompleteBatch(): Error {
   return new SprayReportUnavailableError('The filed batch spray records are incomplete or unavailable. Ask the office to verify the job before printing.');
 }
 
-/**
- * Field 2.5: the batch jobs among these with a correction open. Between a fix and Finish their filed records still hold
- * the old dose, so nothing prints or exports them as current. Read through an RPC because crew and reps without Jobs
- * access cannot see the corrections table, and a hidden row must not read as "no correction". A failed read throws.
- */
-export async function jobsInCorrection(jobIds: Array<string | null | undefined>): Promise<Set<string>> {
-  const ids = [...new Set(jobIds.filter((id): id is string => Boolean(id)))];
-  if (ids.length === 0) return new Set();
-  const { data, error } = await supabaseUntyped.rpc('field_jobs_in_correction', { p_job_ids: ids });
-  if (error) throw error;
-  return new Set(assertRpcResult<string[]>(data, 'field_jobs_in_correction'));
-}
-
-async function refuseOpenCorrection(jobId: string): Promise<void> {
-  if ((await jobsInCorrection([jobId])).size > 0) {
-    throw new SprayReportUnavailableError('A correction is open on this job. Finish it before printing the spray record.');
-  }
+function correctionOpen(): Error {
+  return new SprayReportUnavailableError('A correction is open on this job. Finish it before printing the spray record.');
 }
 
 async function readFiledRecords(jobId: string): Promise<SprayRecordRow[]> {
   const { data, error } = await fetchAllRows((from, to) => supabase
     .from('application_records')
     .select(`id, created_at, record_number, application_date, application_time, applicator_name,
-      sprayed_revision, planned_acres, job_applied_record_id, customer_id, product_data,
+      sprayed_revision, planned_acres, job_applied_record_id, customer_id, product_data, being_corrected,
       job_applied_record:job_applied_records(job_applied_record_fields(field_id, extra_field)),
       application_record_fields(field_id, acres, field:fields(field_name, county, state))`, { count: 'exact' })
     .eq('source_type', 'job')
@@ -107,6 +93,13 @@ export async function readSprayedFigures(jobId: string, options: SprayedReadOpti
   return includeBatch && (office || rows.length === 0) ? readMissingSprayRecord(jobId, office) : null;
 }
 
+interface UnfiledJob {
+  stock_path: string;
+  status: string;
+  field_ended_unsprayed_at: string | null;
+  field_job_corrections: { closed_at: string | null }[] | null;
+}
+
 async function readMissingSprayRecord(jobId: string, office: boolean): Promise<SprayedFigures | null> {
   if (!office) {
     const { data: job, error: jobError } = await supabase.from('jobs_crew').select('status').eq('id', jobId).maybeSingle();
@@ -114,11 +107,14 @@ async function readMissingSprayRecord(jobId: string, office: boolean): Promise<S
     if (!job || job.status === 'completed' || job.status === 'invoiced') throw incompleteBatch();
     return null;
   }
-  const { data: job, error: jobError } = await supabase.from('jobs')
-    .select('stock_path, status, field_ended_unsprayed_at').eq('id', jobId).maybeSingle();
+  // With no filed record there is no row to carry the being-corrected mark, so the job is read with its corrections in
+  // the same query: a Finish in between cannot pass an emptied job off as "ended unsprayed".
+  const { data, error: jobError } = await supabase.from('jobs')
+    .select('stock_path, status, field_ended_unsprayed_at, field_job_corrections(closed_at)').eq('id', jobId).maybeSingle();
   if (jobError) throw jobError;
+  const job = data as unknown as UnfiledJob | null;
   if (job?.stock_path !== 'batch') return null;
-  await refuseOpenCorrection(jobId);
+  if ((job.field_job_corrections ?? []).some((correction) => correction.closed_at == null)) throw correctionOpen();
   if (job.field_ended_unsprayed_at) return gatherBatchFigures([]);
   if (job.status === 'completed' || job.status === 'invoiced') throw incompleteBatch();
   return null;
@@ -227,7 +223,8 @@ function filedField({ field_id, acres: value, field }: RecordedField): RawSheetF
 }
 
 async function readBatchFigures(jobId: string, passes: SprayRecordRow[], office: boolean): Promise<SprayedFigures> {
-  await refuseOpenCorrection(jobId);
+  // The mark comes with the rows, so a Finish between two reads can never pass old numbers off as current.
+  if (passes.some((pass) => pass.being_corrected)) throw correctionOpen();
   const query = office ? supabase.from('jobs').select('applied_acres') : supabase.from('jobs_crew').select('applied_acres');
   const { data: job, error } = await query.eq('id', jobId).maybeSingle();
   if (error) throw error;

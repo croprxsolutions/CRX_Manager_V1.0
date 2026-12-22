@@ -57,6 +57,15 @@ describe('LotTrace', () => {
     expect(screen.getByText('Joe Driver')).toBeInTheDocument();
   });
 
+  it('says when a record is being corrected and when a correction cleared the lot', async () => {
+    mockTraceLot.mockResolvedValue([{ ...ROW, being_corrected: true, lot_cleared: true }]);
+    render(<LotTrace />);
+    fireEvent.change(screen.getByLabelText('Lot number'), { target: { value: 'LOT-9' } });
+    fireEvent.click(screen.getByRole('button', { name: /trace lot/i }));
+    expect(await screen.findByText('Being corrected')).toBeInTheDocument();
+    expect(screen.getByText('Cleared by a correction')).toBeInTheDocument();
+  });
+
   it('counts one application when multiple product rows share its record', async () => {
     const secondProductRow = { ...ROW, product_id: 'p2', product_name: 'Herbicide B' };
     mockTraceLot.mockResolvedValue([ROW, secondProductRow]);

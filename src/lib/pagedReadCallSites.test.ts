@@ -240,6 +240,11 @@ const TABLES_NOT_YET_LIVE: Record<string, string> = {
   money_reversal_lines: 'M9 (migration 20270301180000_m9_refunds_and_returned_checks) creates it; read by src/lib/reconciliation.ts',
 };
 
+// The same for a column a pending migration adds to a live table: 'table.column' and its migration.
+const COLUMNS_NOT_YET_LIVE: Record<string, string> = {
+  'application_records.being_corrected': 'Field 2.5 (migration 20270429190100_field_25_lite_usage_and_corrections) adds it',
+};
+
 // What is checked, per call site (the callback text up to its `.range(`):
 // - the table is a literal `.from('<table>')` or either literal in a simple
 //   role ternary. An RPC or a computed table name must be listed in COLUMN_CHECK_EXEMPT;
@@ -310,7 +315,7 @@ describe('paged list reads only name columns their table has', () => {
       const known = REGISTRY_COLUMNS[site.table] ?? CREW_VIEW_COLUMNS[site.table];
       if (!known) return [`${site.file}:${site.line} table ${site.table} is not in the schema registry`];
       return site.columns
-        .filter((column) => !known.includes(column))
+        .filter((column) => !known.includes(column) && !(`${site.table}.${column}` in COLUMNS_NOT_YET_LIVE))
         .map((column) => `${site.file}:${site.line} ${site.table}.${column}`);
     });
     expect(missing, `paged reads naming a column their table lacks:\n${missing.join('\n')}`).toEqual([]);

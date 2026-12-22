@@ -3,8 +3,8 @@
 -- note, and one spray-record line per product.
 -- Contract: docs/plans/2026-12-21-field-25-lite-CONTRACT.md (Part 0 of the design Mason agreed on 2026-12-21:
 -- bill = job rate x acres actually sprayed; tank math is a reference that never writes a bill by itself).
--- ROLLBACK: scripts/smoke/field-25-lite-reverse.sql re-emits the five 2.2 bodies replaced here and drops the new
--- functions; the four new tables and their rows are kept. Production has no batch jobs and the batch switch is off.
+-- ROLLBACK: scripts/smoke/field-25-lite-reverse.sql re-emits the five 2.2 bodies and the seven spray-record readers
+-- replaced here and drops the new functions; the four new tables, their rows and being_corrected are kept. Production has no batch jobs and the batch switch is off.
 -- actor-binding-check: exempt (no public RPC takes an actor; private helpers that take one are revoked from every API role and their callers pass auth.uid())
 
 SET LOCAL lock_timeout = '5s';
@@ -27,8 +27,19 @@ BEGIN
      OR (SELECT md5(replace(p.prosrc, chr(13), '')) FROM pg_proc p WHERE p.oid='public._field_work_pass_products(uuid)'::regprocedure) IS DISTINCT FROM 'c86a58e7c19cceac5f995f1d46591e09' THEN
     RAISE EXCEPTION 'FIELD_25_PREFLIGHT: a replaced 2.2 function is not the reviewed body';
   END IF;
+  -- The seven readers of filed spray records re-emitted below, which now return the being-corrected mark.
+  IF (SELECT md5(replace(p.prosrc, chr(13), '')) FROM pg_proc p WHERE p.oid='public.get_logbook_by_applicator(uuid,date,date)'::regprocedure) IS DISTINCT FROM '437813dedcab1c72526dd7c5341fe131'
+     OR (SELECT md5(replace(p.prosrc, chr(13), '')) FROM pg_proc p WHERE p.oid='public.get_logbook_by_customer(uuid,date,date)'::regprocedure) IS DISTINCT FROM '388ae0991aaff234820ab0aaf1b0c39b'
+     OR (SELECT md5(replace(p.prosrc, chr(13), '')) FROM pg_proc p WHERE p.oid='public.get_logbook_by_field(uuid,date,date)'::regprocedure) IS DISTINCT FROM '61aa511789de5de1d2f4a9f96dda854e'
+     OR (SELECT md5(replace(p.prosrc, chr(13), '')) FROM pg_proc p WHERE p.oid='public.get_logbook_faa(date,date)'::regprocedure) IS DISTINCT FROM '9302f0a0cc8b2e90d08763d65b2d6ad2'
+     OR (SELECT md5(replace(p.prosrc, chr(13), '')) FROM pg_proc p WHERE p.oid='public.get_lot_application_trace(text)'::regprocedure) IS DISTINCT FROM 'f8a1dbd7b3384a737640bd9bc98932b1'
+     OR (SELECT md5(replace(p.prosrc, chr(13), '')) FROM pg_proc p WHERE p.oid='public.get_field_dashboard(uuid,integer)'::regprocedure) IS DISTINCT FROM 'd23f7db79cea23d77983d3459e802264'
+     OR (SELECT md5(replace(p.prosrc, chr(13), '')) FROM pg_proc p WHERE p.oid='public.get_field_spray_record(uuid,uuid)'::regprocedure) IS DISTINCT FROM '0e6bb06c4946c4d0742a2a200d2f7387' THEN
+    RAISE EXCEPTION 'FIELD_25_PREFLIGHT: a spray record reader is not the reviewed body';
+  END IF;
   IF (SELECT count(*) FROM pg_proc p WHERE p.pronamespace='public'::regnamespace
-       AND p.proname IN ('_field_work_assert_access','correct_field_load','close_field_job','end_field_job_unsprayed','_field_work_pass_products')) <> 5 THEN
+       AND p.proname IN ('_field_work_assert_access','correct_field_load','close_field_job','end_field_job_unsprayed','_field_work_pass_products',
+         'get_logbook_by_applicator','get_logbook_by_customer','get_logbook_by_field','get_logbook_faa','get_lot_application_trace','get_field_dashboard','get_field_spray_record')) <> 12 THEN
     RAISE EXCEPTION 'FIELD_25_PREFLIGHT: overload drift on a replaced function';
   END IF;
 END
@@ -189,6 +200,11 @@ CREATE TRIGGER set_field_job_corrections_updated_at BEFORE UPDATE ON public.fiel
 CREATE TRIGGER set_application_record_history_updated_at BEFORE UPDATE ON public.application_record_history
   FOR EACH ROW EXECUTE FUNCTION public.update_updated_at();
 
+-- The mark on a filed spray record (Mason, 2026-12-21: mark it). True from Start to Finish of a correction, while the
+-- record may still hold the numbers being corrected. It lives on the row, so whoever reads a record reads its mark in
+-- the same query. Lists, logbooks and exports show it; the spray report refuses to print. Only Start and Finish write it.
+ALTER TABLE public.application_records ADD COLUMN being_corrected boolean NOT NULL DEFAULT false;
+
 CREATE FUNCTION public._field_25_append_only()
 RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp
 AS $function$
@@ -276,6 +292,17 @@ AS $function$
 $function$;
 REVOKE ALL ON FUNCTION public._field_job_tank_used(uuid[]) FROM PUBLIC, anon, authenticated, service_role;
 
+-- A rate unit as the converter must read it: dots become spaces ('fl. oz/acre' folds like 'fl oz/acre'), and an 'oz' on a
+-- dry product is the catalog's 'Dry oz', never a fluid one. Recipe rates and label maximums both go through it.
+CREATE FUNCTION public._field_job_label_unit(p_unit text, p_form text)
+RETURNS text LANGUAGE sql IMMUTABLE SECURITY DEFINER SET search_path = public, pg_temp
+AS $function$
+  SELECT CASE WHEN p_form = 'dry' AND lower(public.normalize_rate_unit(u.unit)) = 'oz' AND lower(u.unit) !~ '(^|[^a-z])(fl|fluid)'
+              THEN 'Dry oz' ELSE u.unit END
+    FROM (SELECT NULLIF(btrim(regexp_replace(regexp_replace(COALESCE(p_unit, ''), '\.', ' ', 'g'), '\s+', ' ', 'g')), '') AS unit) u
+$function$;
+REVOKE ALL ON FUNCTION public._field_job_label_unit(text,text) FROM PUBLIC, anon, authenticated, service_role;
+
 -- Per sprayed field and product: planned (recipe rate x the field's active sprayed acres, in the product's inventory
 -- unit) and actual (each tank's use x this field's acres on it / every job's active acres on it). The job totals are
 -- the sums of these rows, so fields always add up exactly to the job.
@@ -290,10 +317,8 @@ AS $function$
      WHERE r.job_id = p_job_id AND r.review_decision IS DISTINCT FROM 'removed' AND f.applied_acres > 0
      GROUP BY f.field_id
   ), recipe AS (
-    -- Sol r5: a dry product's 'oz' rate is a dry ounce (the catalog's 'Dry oz'), never a fluid one.
     SELECT jc.product_id, COALESCE(jc.customer_supplied, false) AS cs, jc.rate_per_acre,
-           CASE WHEN p.product_form::text = 'dry' AND lower(public.normalize_rate_unit(jc.rate_unit)) = 'oz'
-                     AND lower(jc.rate_unit) !~ '(^|[^a-z])(fl|fluid)' THEN 'Dry oz' ELSE jc.rate_unit END AS rate_unit,
+           public._field_job_label_unit(jc.rate_unit, p.product_form::text) AS rate_unit,
            p.inventory_unit, p.product_form::text AS form
       FROM public.job_chemicals jc JOIN public.products p ON p.id = jc.product_id WHERE jc.job_id = p_job_id
   ), planned AS (
@@ -407,14 +432,6 @@ AS $function$
 $function$;
 REVOKE ALL ON FUNCTION public._field_job_billable_changed(jsonb,jsonb) FROM PUBLIC, anon, authenticated, service_role;
 
--- A unit spelled with dots ('fl. oz/acre', 'fl.oz.') read with spaces, so the converter folds it like 'fl oz/acre'.
-CREATE FUNCTION public._field_job_label_unit(p_unit text)
-RETURNS text LANGUAGE sql IMMUTABLE SECURITY DEFINER SET search_path = public, pg_temp
-AS $function$
-  SELECT NULLIF(btrim(regexp_replace(regexp_replace(COALESCE(p_unit, ''), '\.', ' ', 'g'), '\s+', ' ', 'g')), '')
-$function$;
-REVOKE ALL ON FUNCTION public._field_job_label_unit(text) FROM PUBLIC, anon, authenticated, service_role;
-
 -- Each product on each active sprayed pass compared with its label maximum, per tank segment (a pass that sprayed two
 -- tanks is checked on each, so an average across them cannot hide a high dose). The dose is the 2.2 measured rate:
 -- the tank's amount of the product (fresh plus carried in, all sources together) / (tank gallons / carrier rate).
@@ -445,16 +462,16 @@ AS $function$
   ), per_segment AS (
     SELECT d.record_id, d.segment_id, d.product_id,
            -- Sol r1: a dotted unit ('fl. oz/acre') would not meet the catalog's 'fl oz' row, so dots are read as spaces.
-           sum(public._field_load_convert_to_stock(d.dose, public._field_job_label_unit(d.unit),
-             public._field_job_label_unit(p.max_label_rate_unit), p.product_form::text)) AS rate,
-           bool_and(public._field_load_convert_to_stock(d.dose, public._field_job_label_unit(d.unit),
-             public._field_job_label_unit(p.max_label_rate_unit), p.product_form::text) IS NOT NULL) AS comparable
+           sum(public._field_load_convert_to_stock(d.dose, public._field_job_label_unit(d.unit, p.product_form::text),
+             public._field_job_label_unit(p.max_label_rate_unit, p.product_form::text), p.product_form::text)) AS rate,
+           bool_and(public._field_load_convert_to_stock(d.dose, public._field_job_label_unit(d.unit, p.product_form::text),
+             public._field_job_label_unit(p.max_label_rate_unit, p.product_form::text), p.product_form::text) IS NOT NULL) AS comparable
       FROM doses d JOIN public.products p ON p.id = d.product_id
      -- A stored maximum of zero is a maximum too (the label editor accepts it): any positive dose is over (Luna r1 #2).
      WHERE p.max_label_rate IS NOT NULL AND p.max_label_rate >= 0
      GROUP BY d.record_id, d.segment_id, d.product_id
   )
-  SELECT ps.record_id, ps.product_id, p.product_name, max(ps.rate), p.max_label_rate, p.max_label_rate_unit,
+  SELECT ps.record_id, ps.product_id, p.product_name, max(ps.rate) FILTER (WHERE ps.comparable), p.max_label_rate, p.max_label_rate_unit,
          bool_and(ps.comparable), COALESCE(bool_or(ps.comparable AND round(ps.rate, 10) > p.max_label_rate), false)
     FROM per_segment ps JOIN public.products p ON p.id = ps.product_id
    GROUP BY ps.record_id, ps.product_id, p.product_name, p.max_label_rate, p.max_label_rate_unit
@@ -923,7 +940,7 @@ BEGIN
         ORDER BY ar.id
     LOOP
       INSERT INTO public.application_record_history(application_record_id,job_id,correction_id,action,record,fields,lots,pass_tanks,archived_by)
-      SELECT ar.id,p_job_id,p_correction_id,'deleted',to_jsonb(ar),
+      SELECT ar.id,p_job_id,p_correction_id,'deleted',to_jsonb(ar)-'being_corrected',
         COALESCE((SELECT jsonb_agg(to_jsonb(arf) ORDER BY arf.sort_order,arf.id) FROM public.application_record_fields arf WHERE arf.application_record_id=ar.id),'[]'::jsonb),
         COALESCE((SELECT jsonb_agg(to_jsonb(lot) ORDER BY lot.created_at,lot.id) FROM public.application_record_lots lot WHERE lot.application_record_id=ar.id),'[]'::jsonb),
         COALESCE(v_before->(ar.job_applied_record_id::text),public._field_job_pass_tanks(ar.job_applied_record_id)),
@@ -1007,7 +1024,7 @@ BEGIN
         CONTINUE;
       END IF;
       INSERT INTO public.application_record_history(application_record_id,job_id,correction_id,action,record,fields,lots,pass_tanks,archived_by)
-      SELECT ar.id,p_job_id,p_correction_id,'updated',to_jsonb(ar),
+      SELECT ar.id,p_job_id,p_correction_id,'updated',to_jsonb(ar)-'being_corrected',
         COALESCE((SELECT jsonb_agg(to_jsonb(arf) ORDER BY arf.sort_order,arf.id) FROM public.application_record_fields arf WHERE arf.application_record_id=ar.id),'[]'::jsonb),
         COALESCE((SELECT jsonb_agg(to_jsonb(lot) ORDER BY lot.created_at,lot.id) FROM public.application_record_lots lot WHERE lot.application_record_id=ar.id),'[]'::jsonb),
         COALESCE(v_before->(v_record.id::text),v_tanks),
@@ -1058,7 +1075,7 @@ BEGIN
     -- A pass a correction removed and a later one restored is a changed record: its old lots stay in history and the
     -- record is listed for the office to enter them again (Mason, 2026-12-21).
     IF p_correction_id IS NOT NULL AND EXISTS (SELECT 1 FROM public.application_record_history h
-         WHERE h.job_id=p_job_id AND h.action='deleted' AND h.record->>'job_applied_record_id'=v_record.id::text
+         WHERE h.job_id=p_job_id AND h.record->>'job_applied_record_id'=v_record.id::text
            AND jsonb_array_length(h.lots)>0) THEN
       v_review:=v_review||jsonb_build_array(jsonb_build_object('application_record_id',v_app_record_id,'pass_id',v_record.id,
         'reason','restored'));
@@ -1455,6 +1472,7 @@ BEGIN
     -- Each pass over a product's label maximum, and whether a note covers it (a warning; neither close nor Finish waits).
     'label_over',COALESCE((SELECT jsonb_agg(jsonb_build_object('record_id',c.record_id,'product_id',c.product_id,
         'product_name',c.product_name,'rate',c.rate,'max_rate',c.max_rate,'max_rate_unit',c.max_rate_unit,
+        'state',md5(public._field_job_label_covers(p_job_id,c.product_id)::text),
         'covered',EXISTS (SELECT 1 FROM public.field_job_label_notes n CROSS JOIN LATERAL jsonb_array_elements(n.covers) e
                            WHERE n.job_id=p_job_id AND n.product_id=c.product_id AND e->>'record_id'=c.record_id::text
                              AND (e->>'rate')::numeric>=round(c.rate,10) AND (e->>'max_rate')::numeric=c.max_rate
@@ -1474,21 +1492,6 @@ BEGIN
     'ready_reasons',public._field_job_ready_reasons(p_job_id)
   ) INTO v_result;
   RETURN v_result;
-END;
-$function$;
-
--- Which of these jobs have a correction open. Between a tank or pass fix and Finish the filed records still hold the old
--- dose, so every print and export asks this first. Crew and reps without Jobs access may read filed records but not the
--- corrections table, so this answers any active signed-in user, with nothing but ids they already sent.
-CREATE FUNCTION public.field_jobs_in_correction(p_job_ids uuid[])
-RETURNS uuid[] LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = public, pg_temp
-AS $function$
-BEGIN
-  IF NOT EXISTS (SELECT 1 FROM public.profiles p WHERE p.id=auth.uid() AND p.is_active) THEN
-    RAISE EXCEPTION 'FIELD_WORK_AUTH: Sign in to check for open corrections.';
-  END IF;
-  RETURN COALESCE((SELECT array_agg(c.job_id ORDER BY c.job_id) FROM public.field_job_corrections c
-                    WHERE c.closed_at IS NULL AND c.job_id=ANY(p_job_ids)),ARRAY[]::uuid[]);
 END;
 $function$;
 
@@ -1639,9 +1642,20 @@ BEGIN
 END;
 $function$;
 
--- The label-maximum note for one product (close and Finish need one for each product a pass sprayed above its label
--- maximum). Open jobs any time; closed jobs only inside a correction (Finish re-checks the rule).
-CREATE FUNCTION public.save_field_job_label_note(p_job_id uuid, p_product_id uuid, p_note text, p_idempotency_key text DEFAULT NULL)
+-- What a label note for one product covers now: each pass over its maximum, its rate and that maximum. NULL when none.
+CREATE FUNCTION public._field_job_label_covers(p_job_id uuid, p_product_id uuid)
+RETURNS jsonb LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public, pg_temp
+AS $function$
+  SELECT jsonb_agg(jsonb_build_object('record_id',c.record_id,'rate',round(c.rate,10),'max_rate',c.max_rate,
+      'max_rate_unit',c.max_rate_unit) ORDER BY c.record_id)
+    FROM public._field_job_label_check(p_job_id) c WHERE c.product_id=p_product_id AND c.over
+$function$;
+REVOKE ALL ON FUNCTION public._field_job_label_covers(uuid,uuid) FROM PUBLIC, anon, authenticated, service_role;
+
+-- An optional note on a product a pass sprayed above its label maximum (a warning; close and Finish never wait for one).
+-- Open jobs any time; closed jobs only inside a correction. The screen sends back the state it showed (label_over), so a
+-- note never records a dose its author did not see.
+CREATE FUNCTION public.save_field_job_label_note(p_job_id uuid, p_product_id uuid, p_state text, p_note text, p_idempotency_key text DEFAULT NULL)
 RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp
 AS $function$
 DECLARE v_actor uuid:=auth.uid(); v_job public.jobs%ROWTYPE; v_fp text; v_replay jsonb; v_result jsonb;
@@ -1657,7 +1671,7 @@ BEGIN
   IF NOT public._field_work_is_office(v_actor) THEN RAISE EXCEPTION 'FIELD_WORK_OFFICE_ONLY: Only the office can do this.'; END IF;
   v_job:=public._field_work_assert_access(p_job_id,v_actor,false);
   v_fp:=public._replay_fingerprint_20261015(jsonb_build_object('actor_id',v_actor,'job_id',p_job_id,'product_id',p_product_id,
-    'note',btrim(p_note)));
+    'state',btrim(p_state),'note',btrim(p_note)));
   v_replay:=public.check_idempotency_intent(p_idempotency_key,'save_field_job_label_note',v_actor,v_fp);
   IF v_replay IS NOT NULL THEN RETURN v_replay->'result'; END IF;
   PERFORM 1 FROM public.jobs WHERE id=p_job_id FOR NO KEY UPDATE;
@@ -1674,11 +1688,12 @@ BEGIN
   IF v_job.status NOT IN ('scheduled','in_progress') AND public._field_job_open_correction(p_job_id) IS NULL THEN
     RAISE EXCEPTION 'FIELD_WORK_JOB_CLOSED: Start a correction to add a label note to a closed job.';
   END IF;
-  SELECT jsonb_agg(jsonb_build_object('record_id',c.record_id,'rate',round(c.rate,10),'max_rate',c.max_rate,
-      'max_rate_unit',c.max_rate_unit) ORDER BY c.record_id) INTO v_covers
-    FROM public._field_job_label_check(p_job_id) c WHERE c.product_id=p_product_id AND c.over;
+  v_covers:=public._field_job_label_covers(p_job_id,p_product_id);
   IF v_covers IS NULL THEN
     RAISE EXCEPTION 'FIELD_LABEL_NOTE_NOT_OVER: No pass on this job is over this product''s label maximum.';
+  END IF;
+  IF md5(v_covers::text) IS DISTINCT FROM btrim(p_state) THEN
+    RAISE EXCEPTION 'FIELD_USAGE_CHANGED: The rate over the label maximum changed since you opened this job. Review it and save the note again.';
   END IF;
   INSERT INTO public.field_job_label_notes(job_id,product_id,note,covers,created_by,idempotency_key,request_fingerprint)
     VALUES(p_job_id,p_product_id,btrim(p_note),v_covers,v_actor,p_idempotency_key,v_fp) RETURNING * INTO v_row;
@@ -1730,6 +1745,8 @@ BEGIN
     VALUES(p_job_id,btrim(p_reason),public._field_job_is_invoiced(p_job_id),v_actor,public._field_job_billable(p_job_id),
       p_idempotency_key,v_fp,public._field_job_tanks_by_pass(p_job_id))
     RETURNING * INTO v_row;
+  UPDATE public.application_records SET being_corrected=true
+   WHERE source_type='job' AND source_id=p_job_id AND job_applied_record_id IS NOT NULL;
   v_result:=jsonb_build_object('success',true,'job_id',p_job_id,'correction_id',v_row.id);
   PERFORM public.save_idempotency(p_idempotency_key,'start_field_job_correction',v_result);
   PERFORM public._bind_replay_receipt_20261015(p_idempotency_key,'start_field_job_correction',v_fp);
@@ -1822,6 +1839,8 @@ BEGIN
     PERFORM public._field_job_capture_close_prices(p_job_id,NOT public._field_job_is_invoiced(p_job_id));
     v_lots:=public._field_job_file_records(p_job_id,v_actor,v_correction.id);
   END IF;
+  UPDATE public.application_records SET being_corrected=false
+   WHERE source_type='job' AND source_id=p_job_id AND being_corrected;
   v_after:=public._field_job_billable(p_job_id);
   UPDATE public.field_job_corrections SET closed_by=v_actor,closed_at=clock_timestamp(),billable_after=v_after,
     ended_unsprayed=v_unsprayed,finish_key=p_idempotency_key,lots_to_review=v_lots,
@@ -1835,13 +1854,414 @@ BEGIN
 END;
 $function$;
 
-REVOKE ALL ON FUNCTION public.get_field_job_usage(uuid), public.field_job_billing_ready(uuid), public.field_jobs_in_correction(uuid[]),
+-- ---------------------------------------------------------------------------------------------------------------
+-- Every signed-in reader of filed spray records returns the being-corrected mark. Bodies are the live ones with that
+-- one addition; Lot Trace also finds lots a correction cleared. The five that return a table
+-- must be dropped to add a column; callers that ignore it are unaffected.
+-- ---------------------------------------------------------------------------------------------------------------
+DROP FUNCTION public.get_logbook_by_applicator(uuid,date,date);
+CREATE OR REPLACE FUNCTION public.get_logbook_by_applicator(p_applicator_id uuid, p_start_date date, p_end_date date)
+ RETURNS TABLE(record_id uuid, record_number text, application_date date, application_time time without time zone, customer_name text, applicator_name text, field_name text, field_legal_description text, total_acres numeric, total_volume numeric, total_volume_unit text, vehicle_name text, vehicle_type text, vehicle_registration text, weather_conditions jsonb, product_data jsonb, invoice_number text, season integer, source_type text, created_at timestamp with time zone, being_corrected boolean)
+ LANGUAGE plpgsql
+ STABLE
+ SET search_path TO 'public', 'pg_temp'
+AS $function$
+#variable_conflict use_column
+BEGIN
+  -- KI-119 (Mason, 2026-11-19): admins, and sales reps without Reports hidden, only.
+  PERFORM public._require_page_access('reports');
+  RETURN QUERY
+  SELECT
+    ar.id, ar.record_number, ar.application_date, ar.application_time,
+    c.farm_name, COALESCE(ar.applicator_name, p.full_name), f.field_name, f.legal_description, -- D1: prefer the completion-time snapshot (N2-7 #106b); profiles is the legacy fallback.
+    ar.total_acres, ar.total_volume, ar.total_volume_unit,
+    v.vehicle_name, v.vehicle_type, registration.registration,
+    ar.weather_conditions, ar.product_data, inv.invoice_number,
+    ar.season, ar.source_type, ar.created_at, ar.being_corrected
+  FROM public.application_records ar
+  LEFT JOIN public.customers c ON c.id = ar.customer_id
+  LEFT JOIN public.profiles p ON p.id = ar.applicator_id
+  LEFT JOIN public.fields f ON f.id = ar.field_id
+  LEFT JOIN public.vehicles v ON v.id = ar.vehicle_id
+  LEFT JOIN public._logbook_vehicle_registrations() registration ON registration.vehicle_id = v.id
+  LEFT JOIN public.invoices inv ON inv.id = ar.invoice_id
+  WHERE ar.applicator_id = p_applicator_id
+    AND ar.application_date >= p_start_date
+    AND ar.application_date <= p_end_date
+  ORDER BY ar.application_date DESC, ar.application_time DESC NULLS LAST;
+END;
+$function$;
+
+DROP FUNCTION public.get_logbook_by_customer(uuid,date,date);
+CREATE OR REPLACE FUNCTION public.get_logbook_by_customer(p_customer_id uuid, p_start_date date, p_end_date date)
+ RETURNS TABLE(record_id uuid, record_number text, application_date date, application_time time without time zone, customer_name text, applicator_name text, field_name text, field_legal_description text, total_acres numeric, total_volume numeric, total_volume_unit text, vehicle_name text, vehicle_type text, vehicle_registration text, weather_conditions jsonb, product_data jsonb, invoice_number text, season integer, source_type text, created_at timestamp with time zone, being_corrected boolean)
+ LANGUAGE plpgsql
+ STABLE
+ SET search_path TO 'public', 'pg_temp'
+AS $function$
+#variable_conflict use_column
+BEGIN
+  -- KI-119 (Mason, 2026-11-19): admins, and sales reps without Reports hidden, only.
+  PERFORM public._require_page_access('reports');
+  RETURN QUERY
+  SELECT
+    ar.id, ar.record_number, ar.application_date, ar.application_time,
+    c.farm_name, COALESCE(ar.applicator_name, p.full_name), f.field_name, f.legal_description, -- D1: prefer the completion-time snapshot (N2-7 #106b); profiles is the legacy fallback.
+    ar.total_acres, ar.total_volume, ar.total_volume_unit,
+    v.vehicle_name, v.vehicle_type, registration.registration,
+    ar.weather_conditions, ar.product_data, inv.invoice_number,
+    ar.season, ar.source_type, ar.created_at, ar.being_corrected
+  FROM public.application_records ar
+  LEFT JOIN public.customers c ON c.id = ar.customer_id
+  LEFT JOIN public.profiles p ON p.id = ar.applicator_id
+  LEFT JOIN public.fields f ON f.id = ar.field_id
+  LEFT JOIN public.vehicles v ON v.id = ar.vehicle_id
+  LEFT JOIN public._logbook_vehicle_registrations() registration ON registration.vehicle_id = v.id
+  LEFT JOIN public.invoices inv ON inv.id = ar.invoice_id
+  WHERE ar.customer_id = p_customer_id
+    AND ar.application_date >= p_start_date
+    AND ar.application_date <= p_end_date
+  ORDER BY ar.application_date DESC, ar.application_time DESC NULLS LAST;
+END;
+$function$;
+
+DROP FUNCTION public.get_logbook_by_field(uuid,date,date);
+CREATE OR REPLACE FUNCTION public.get_logbook_by_field(p_field_id uuid, p_start_date date, p_end_date date)
+ RETURNS TABLE(record_id uuid, record_number text, application_date date, application_time time without time zone, customer_name text, applicator_name text, field_name text, field_legal_description text, total_acres numeric, total_volume numeric, total_volume_unit text, vehicle_name text, vehicle_type text, vehicle_registration text, weather_conditions jsonb, product_data jsonb, invoice_number text, season integer, source_type text, created_at timestamp with time zone, being_corrected boolean)
+ LANGUAGE plpgsql
+ STABLE
+ SET search_path TO 'public', 'pg_temp'
+AS $function$
+#variable_conflict use_column
+BEGIN
+  -- KI-119 (Mason, 2026-11-19): admins, and sales reps without Reports hidden, only.
+  PERFORM public._require_page_access('reports');
+  RETURN QUERY
+  SELECT
+    ar.id, ar.record_number, ar.application_date, ar.application_time,
+    c.farm_name, COALESCE(ar.applicator_name, p.full_name), f.field_name, f.legal_description, -- D1: prefer the completion-time snapshot (N2-7 #106b); profiles is the legacy fallback.
+    ar.total_acres, ar.total_volume, ar.total_volume_unit,
+    v.vehicle_name, v.vehicle_type, registration.registration,
+    ar.weather_conditions, ar.product_data, inv.invoice_number,
+    ar.season, ar.source_type, ar.created_at, ar.being_corrected
+  FROM public.application_records ar
+  LEFT JOIN public.customers c ON c.id = ar.customer_id
+  LEFT JOIN public.profiles p ON p.id = ar.applicator_id
+  LEFT JOIN public.fields f ON f.id = ar.field_id
+  LEFT JOIN public.vehicles v ON v.id = ar.vehicle_id
+  LEFT JOIN public._logbook_vehicle_registrations() registration ON registration.vehicle_id = v.id
+  LEFT JOIN public.invoices inv ON inv.id = ar.invoice_id
+  WHERE ar.field_id = p_field_id
+    AND ar.application_date >= p_start_date
+    AND ar.application_date <= p_end_date
+  ORDER BY ar.application_date DESC, ar.application_time DESC NULLS LAST;
+END;
+$function$;
+
+DROP FUNCTION public.get_logbook_faa(date,date);
+CREATE OR REPLACE FUNCTION public.get_logbook_faa(p_start_date date, p_end_date date)
+ RETURNS TABLE(record_id uuid, record_number text, application_date date, application_time time without time zone, customer_name text, applicator_name text, applicator_license text, faa_certificate text, field_name text, field_legal_description text, field_county text, field_state text, total_acres numeric, total_volume numeric, total_volume_unit text, vehicle_name text, vehicle_registration text, vehicle_category text, weather_conditions jsonb, product_data jsonb, invoice_number text, season integer, created_at timestamp with time zone, being_corrected boolean)
+ LANGUAGE plpgsql
+ STABLE
+ SET search_path TO 'public', 'pg_temp'
+AS $function$
+#variable_conflict use_column
+BEGIN
+  -- KI-119 (Mason, 2026-11-19): admins, and sales reps without Reports hidden, only.
+  PERFORM public._require_page_access('reports');
+  RETURN QUERY
+  SELECT
+    ar.id, ar.record_number, ar.application_date, ar.application_time,
+    c.farm_name, COALESCE(ar.applicator_name, p.full_name), COALESCE(ar.applicator_license_number, p.applicator_license_number), p.faa_certificate_number, -- D1: prefer the completion-time snapshot (N2-7 #106b); profiles is the legacy fallback.
+    f.field_name, f.legal_description, f.county, f.state,
+    ar.total_acres, ar.total_volume, ar.total_volume_unit,
+    v.vehicle_name, registration.registration, v.category,
+    ar.weather_conditions, ar.product_data, inv.invoice_number,
+    ar.season, ar.created_at, ar.being_corrected
+  FROM public.application_records ar
+  INNER JOIN public.vehicles v ON v.id = ar.vehicle_id AND v.vehicle_type = 'air'
+  LEFT JOIN public._logbook_vehicle_registrations() registration ON registration.vehicle_id = v.id
+  LEFT JOIN public.customers c ON c.id = ar.customer_id
+  LEFT JOIN public.profiles p ON p.id = ar.applicator_id
+  LEFT JOIN public.fields f ON f.id = ar.field_id
+  LEFT JOIN public.invoices inv ON inv.id = ar.invoice_id
+  WHERE ar.application_date >= p_start_date
+    AND ar.application_date <= p_end_date
+  ORDER BY ar.application_date DESC, ar.application_time DESC NULLS LAST;
+END;
+$function$;
+
+DROP FUNCTION public.get_lot_application_trace(text);
+CREATE OR REPLACE FUNCTION public.get_lot_application_trace(p_lot_number text)
+ RETURNS TABLE(application_record_id uuid, record_number text, product_id uuid, product_name text, lot_number text, quantity_from_lot numeric, unit text, application_date date, customer_id uuid, customer_name text, applicator_id uuid, applicator_name text, field_names text, invoice_id uuid, source_receiving_record_id uuid, being_corrected boolean, lot_cleared boolean)
+ LANGUAGE plpgsql
+ STABLE SECURITY DEFINER
+ SET search_path TO 'public', 'pg_temp'
+AS $function$
+BEGIN
+  IF auth.uid() IS NULL THEN RAISE EXCEPTION 'AUTH_REQUIRED'; END IF;
+  IF NOT (is_admin() OR is_sales_rep()) THEN
+    RAISE EXCEPTION 'INSUFFICIENT_ROLE: admin or sales role required';
+  END IF;
+
+  RETURN QUERY
+  SELECT
+    ar.id,
+    ar.record_number,
+    arl.product_id,
+    p.product_name,
+    arl.lot_number,
+    arl.quantity_from_lot,
+    arl.unit,
+    ar.application_date,
+    ar.customer_id,
+    c.farm_name AS customer_name,
+    ar.applicator_id,
+    COALESCE(ar.applicator_name, pr.full_name) AS applicator_name, -- D1: prefer the completion-time snapshot (N2-7 #106b); profiles is the legacy fallback.
+    -- prefer the per-field acres rows; fall back to the legacy single application_records.field_id
+    -- so single-field / legacy records (and blend records with no blend_ticket_fields) still answer
+    -- "which field received this lot" (Codex P2).
+    COALESCE(
+      (SELECT string_agg(f.field_name, ', ' ORDER BY arf.sort_order)
+         FROM application_record_fields arf
+         JOIN fields f ON f.id = arf.field_id
+        WHERE arf.application_record_id = ar.id),
+      (SELECT f2.field_name FROM fields f2 WHERE f2.id = ar.field_id)
+    ) AS field_names,
+    -- Invoiced status — report "invoiced" ONLY when an ACTIVE invoice still exists.
+    --   * Job-sourced records stamp application_records.invoice_id (transfer_job_to_invoice),
+    --     but void_invoice flips invoices.status WITHOUT clearing ar.invoice_id — so returning
+    --     ar.invoice_id raw would show Invoiced=Yes for a voided/cancelled/soft-deleted invoice
+    --     on a recall trace. Filter it through invoices with the active predicate (Codex P2).
+    --   * Blend-sourced records never stamp ar.invoice_id (create_invoice_from_blend_ticket
+    --     links via invoices.blend_ticket_id), so fall back to the most recent ACTIVE blend
+    --     invoice so a billed blend ticket isn't misreported as not-invoiced (Codex P2).
+    COALESCE(
+      (SELECT i.id FROM invoices i
+         WHERE i.id = ar.invoice_id
+           AND i.status NOT IN ('voided', 'cancelled')
+           AND i.deleted_at IS NULL),
+      CASE WHEN ar.source_type = 'blend_ticket' THEN (
+        SELECT i.id FROM invoices i
+        WHERE i.blend_ticket_id = ar.source_id
+          AND i.status NOT IN ('voided', 'cancelled')
+          AND i.deleted_at IS NULL
+        ORDER BY i.created_at DESC
+        LIMIT 1
+      ) END
+    ) AS invoice_id,
+    arl.source_receiving_record_id,
+    COALESCE(ar.being_corrected, false),
+    arl.lot_cleared
+  FROM (
+    SELECT l.application_record_id, l.product_id, l.lot_number, l.quantity_from_lot, l.unit, l.source_receiving_record_id,
+           false AS lot_cleared, NULL::jsonb AS old_record
+      FROM application_record_lots l
+    UNION ALL
+    -- Field 2.5: a lot a correction cleared from a pass's record, or that went with a removed pass. A recall search always
+    -- finds it, marked, unless that pass's record carries the same lot of the product again.
+    (SELECT DISTINCT ON (h.record->>'job_applied_record_id', x.product_id)
+           h.application_record_id, x.product_id, x.lot_number, x.quantity_from_lot, x.unit,
+           (SELECT rr.id FROM receiving_records rr WHERE rr.id = x.source_receiving_record_id), true, h.record
+      FROM application_record_history h
+      CROSS JOIN LATERAL jsonb_to_recordset(h.lots) AS x(product_id uuid, lot_number text, quantity_from_lot numeric,
+                                                         unit text, source_receiving_record_id uuid)
+     WHERE lower(btrim(x.lot_number)) = lower(btrim(p_lot_number))
+       AND NOT EXISTS (SELECT 1 FROM application_record_lots l2 JOIN application_records r2 ON r2.id = l2.application_record_id
+                        WHERE r2.job_applied_record_id = (h.record->>'job_applied_record_id')::uuid
+                          AND l2.product_id = x.product_id AND lower(btrim(l2.lot_number)) = lower(btrim(x.lot_number)))
+     ORDER BY h.record->>'job_applied_record_id', x.product_id, h.archived_at DESC, h.id DESC)
+  ) arl
+  -- The record as filed now; for a pass a correction removed, the copy kept in history.
+  CROSS JOIN LATERAL (
+    SELECT r.* FROM application_records r
+     WHERE r.id = arl.application_record_id
+        OR (arl.old_record IS NOT NULL AND r.job_applied_record_id = (arl.old_record->>'job_applied_record_id')::uuid)
+    UNION ALL
+    SELECT (jsonb_populate_record(NULL::application_records, arl.old_record)).*
+     WHERE arl.old_record IS NOT NULL AND NOT EXISTS (SELECT 1 FROM application_records r3
+       WHERE r3.id = arl.application_record_id OR r3.job_applied_record_id = (arl.old_record->>'job_applied_record_id')::uuid)
+  ) ar
+  LEFT JOIN products p ON p.id = arl.product_id
+  LEFT JOIN customers c ON c.id = ar.customer_id
+  LEFT JOIN profiles pr ON pr.id = ar.applicator_id
+  WHERE lower(btrim(arl.lot_number)) = lower(btrim(p_lot_number))
+  ORDER BY ar.application_date DESC, ar.record_number, p.product_name;
+END;
+$function$;
+
+CREATE OR REPLACE FUNCTION public.get_field_dashboard(p_field_id uuid, p_season integer DEFAULT NULL::integer)
+ RETURNS jsonb
+ LANGUAGE plpgsql
+ STABLE SECURITY DEFINER
+ SET search_path TO 'public', 'extensions', 'pg_temp'
+AS $function$
+DECLARE
+  v_season integer;
+  v_field jsonb;
+  v_summary jsonb;
+  v_records jsonb;
+  v_activity jsonb;
+BEGIN
+  -- Office staff only (active admin or sales rep); every other account is refused (row 11.4).
+  PERFORM public.require_admin_or_sales_rep();
+  v_season := COALESCE(p_season, current_season());
+
+  SELECT jsonb_build_object(
+    'id', f.id,
+    'customer_id', f.customer_id,
+    'field_name', f.field_name,
+    'legal_description', f.legal_description,
+    'county', f.county,
+    'state', f.state,
+    'total_acres', f.total_acres,
+    'crop_type', f.crop_type,
+    'soil_type', f.soil_type,
+    'irrigation', f.irrigation,
+    'fsa_farm_number', f.fsa_farm_number,
+    'fsa_tract_number', f.fsa_tract_number,
+    'fsa_field_number', f.fsa_field_number,
+    'notes', f.notes,
+    'is_active', f.is_active,
+    'centroid_geojson', ST_AsGeoJSON(f.centroid)::text,
+    'boundary_geojson', ST_AsGeoJSON(f.boundary)::text,
+    'created_at', f.created_at,
+    'updated_at', f.updated_at,
+    'customer_name', c.farm_name,
+    'billing_defaults', COALESCE((
+      SELECT jsonb_agg(jsonb_build_object(
+        'id', bd.id,
+        'customer_id', bd.customer_id,
+        'split_pct', bd.split_pct,
+        'is_primary', bd.is_primary,
+        'notes', bd.notes,
+        'price_override_cents', bd.price_override_cents,
+        'pricing_note', bd.pricing_note,
+        'customer_name', bc.farm_name
+      ) ORDER BY bd.is_primary DESC, bc.farm_name)
+      FROM field_billing_defaults bd
+      JOIN customers bc ON bc.id = bd.customer_id
+      WHERE bd.field_id = f.id
+    ), '[]'::jsonb)
+  ) INTO v_field
+  FROM fields f
+  LEFT JOIN customers c ON c.id = f.customer_id
+  WHERE f.id = p_field_id;
+
+  IF v_field IS NULL THEN
+    RAISE EXCEPTION 'Field not found: %', p_field_id;
+  END IF;
+
+  SELECT jsonb_build_object(
+    'total_applications', count(*)::integer,
+    'total_acres_treated', COALESCE(sum(ar.total_acres), 0),
+    'distinct_products', COALESCE((
+      SELECT count(DISTINCT elem->>'product_name')::integer
+      FROM application_records ar2,
+           jsonb_array_elements(ar2.product_data) elem
+      WHERE ar2.field_id = p_field_id AND ar2.season = v_season
+    ), 0),
+    'season', v_season
+  ) INTO v_summary
+  FROM application_records ar
+  WHERE ar.field_id = p_field_id AND ar.season = v_season;
+
+  SELECT COALESCE(jsonb_agg(jsonb_build_object(
+    'id', ar.id,
+    'record_number', ar.record_number,
+    'application_date', ar.application_date,
+    'application_time', ar.application_time,
+    'total_acres', ar.total_acres,
+    'total_volume', ar.total_volume,
+    'total_volume_unit', ar.total_volume_unit,
+    'product_data', ar.product_data,
+    'weather_conditions', ar.weather_conditions,
+    'notes', ar.notes,
+    'source_type', ar.source_type,
+    'source_id', ar.source_id,
+    'applicator_name', COALESCE(ar.applicator_name, p.full_name, 'Unknown'), -- D1: prefer the completion-time snapshot (N2-7 #106b); profiles is the legacy fallback.
+    'vehicle_name', v.vehicle_name,
+    'being_corrected', ar.being_corrected
+  ) ORDER BY ar.application_date DESC, ar.application_time DESC), '[]'::jsonb)
+  INTO v_records
+  FROM application_records ar
+  LEFT JOIN profiles p ON p.id = ar.applicator_id
+  LEFT JOIN vehicles v ON v.id = ar.vehicle_id
+  WHERE ar.field_id = p_field_id AND ar.season = v_season;
+
+  SELECT COALESCE(jsonb_agg(jsonb_build_object(
+    'id', af.id,
+    'event_type', af.event_type,
+    'description', af.description,
+    'performed_by_name', COALESCE(p.full_name, 'System'),
+    'created_at', af.created_at
+  ) ORDER BY af.created_at DESC), '[]'::jsonb)
+  INTO v_activity
+  FROM (
+    SELECT * FROM activity_feed
+    WHERE related_entity_type = 'field' AND related_entity_id = p_field_id
+      AND NOT public._activity_row_hidden_from_caller(event_type, related_entity_type)
+    ORDER BY created_at DESC
+    LIMIT 10
+  ) af
+  LEFT JOIN profiles p ON p.id = af.performed_by;
+
+  RETURN jsonb_build_object(
+    'field', v_field,
+    'season_summary', v_summary,
+    'application_records', v_records,
+    'recent_activity', v_activity
+  );
+END;
+$function$;
+
+CREATE OR REPLACE FUNCTION public.get_field_spray_record(p_job_id uuid, p_field_id uuid)
+ RETURNS jsonb
+ LANGUAGE plpgsql
+ STABLE SECURITY DEFINER
+ SET search_path TO 'public', 'pg_temp'
+AS $function$
+DECLARE v_actor uuid:=auth.uid(); v_job public.jobs%ROWTYPE; v_result jsonb;
+BEGIN
+  IF v_actor IS NULL THEN RAISE EXCEPTION 'FIELD_WORK_AUTH: Sign in to view spray records.'; END IF;
+  v_job:=public._field_work_assert_access(p_job_id,v_actor,false);
+  IF v_job.status IN ('completed','invoiced') THEN
+    SELECT COALESCE(jsonb_agg(jsonb_build_object('application_record_id',ar.id,'record_number',ar.record_number,
+      'field_id',ar.field_id,'application_date',ar.application_date,'applicator_id',ar.applicator_id,'vehicle_id',ar.vehicle_id,
+      'start_at',ar.start_at,'end_at',ar.end_at,'total_acres',ar.total_acres,'total_volume',ar.total_volume,
+      'total_volume_unit',ar.total_volume_unit,'product_data',ar.product_data,
+      'weather_conditions',ar.weather_conditions,'crew_members',ar.crew_members,'rup_values',ar.rup_values,
+      'being_corrected',ar.being_corrected)
+      ORDER BY ar.application_date,ar.id),'[]'::jsonb) INTO v_result FROM public.application_records ar
+      WHERE ar.source_type='job' AND ar.source_id=p_job_id AND ar.field_id=p_field_id;
+  ELSE
+    SELECT COALESCE(jsonb_agg(jsonb_build_object('record_id',r.id,'field_id',f.field_id,
+      'application_date',COALESCE(r.spray_date,r.application_date),'start_at',r.start_at,'end_at',r.end_at,
+      'applicator_id',r.applicator_id,'vehicle_id',r.vehicle_id,'acres',f.applied_acres,'total_acres',f.applied_acres,
+      'total_volume',f.applied_acres*r.carrier_rate_gpa,'total_volume_unit',CASE WHEN r.carrier_rate_gpa IS NOT NULL THEN 'gal' END,
+      'product_data',public._field_work_pass_products(r.id),
+      'weather_conditions',public._field_work_weather_json(r.id),
+      'crew_members',COALESCE((SELECT jsonb_agg(jsonb_build_object('member_id',c.member_id,'member_name',c.member_name_snapshot,
+        'crew_id',c.crew_id_snapshot,'crew_name',c.crew_name_snapshot) ORDER BY c.member_name_snapshot,c.member_id)
+        FROM public.job_applied_record_crew c WHERE c.application_record_id=r.id),'[]'::jsonb),
+      'rup_values',f.rup_values) ORDER BY r.start_at,r.id),'[]'::jsonb)
+      INTO v_result FROM public.job_applied_records r JOIN public.job_applied_record_fields f ON f.application_record_id=r.id
+      WHERE r.job_id=p_job_id AND f.field_id=p_field_id AND r.review_decision IS DISTINCT FROM 'removed' AND f.applied_acres>0;
+  END IF;
+  RETURN v_result;
+END;
+$function$;
+
+REVOKE ALL ON FUNCTION public.get_logbook_by_applicator(uuid,date,date), public.get_logbook_by_customer(uuid,date,date), public.get_logbook_by_field(uuid,date,date), public.get_logbook_faa(date,date), public.get_lot_application_trace(text) FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.get_logbook_by_applicator(uuid,date,date), public.get_logbook_by_customer(uuid,date,date), public.get_logbook_by_field(uuid,date,date), public.get_logbook_faa(date,date), public.get_lot_application_trace(text) TO authenticated, service_role;
+
+REVOKE ALL ON FUNCTION public.get_field_job_usage(uuid), public.field_job_billing_ready(uuid),
   public.decide_field_job_product(uuid,uuid,text,text,numeric,text,text), public.confirm_field_job_zero_price(uuid,uuid,text,text,text),
-  public.save_field_job_label_note(uuid,uuid,text,text), public.start_field_job_correction(uuid,text,text),
+  public.save_field_job_label_note(uuid,uuid,text,text,text), public.start_field_job_correction(uuid,text,text),
   public.finish_field_job_correction(uuid,uuid,text) FROM PUBLIC, anon, service_role;
-GRANT EXECUTE ON FUNCTION public.get_field_job_usage(uuid), public.field_job_billing_ready(uuid), public.field_jobs_in_correction(uuid[]),
+GRANT EXECUTE ON FUNCTION public.get_field_job_usage(uuid), public.field_job_billing_ready(uuid),
   public.decide_field_job_product(uuid,uuid,text,text,numeric,text,text), public.confirm_field_job_zero_price(uuid,uuid,text,text,text),
-  public.save_field_job_label_note(uuid,uuid,text,text), public.start_field_job_correction(uuid,text,text),
+  public.save_field_job_label_note(uuid,uuid,text,text,text), public.start_field_job_correction(uuid,text,text),
   public.finish_field_job_correction(uuid,uuid,text) TO authenticated;
 REVOKE ALL ON FUNCTION public.close_field_job(uuid,text), public.end_field_job_unsprayed(uuid,text,text) FROM PUBLIC, anon, service_role;
 GRANT EXECUTE ON FUNCTION public.close_field_job(uuid,text), public.end_field_job_unsprayed(uuid,text,text) TO authenticated;
@@ -1850,8 +2270,8 @@ DO $postflight$
 BEGIN
   IF (SELECT count(*) FROM pg_proc p WHERE p.pronamespace='public'::regnamespace
        AND p.proname IN ('_field_work_assert_access','correct_field_load','close_field_job','end_field_job_unsprayed','_field_work_pass_products',
-         'get_field_job_usage','field_job_billing_ready','field_jobs_in_correction','decide_field_job_product','confirm_field_job_zero_price',
-         'save_field_job_label_note','start_field_job_correction','finish_field_job_correction')) <> 13 THEN
+         'get_field_job_usage','field_job_billing_ready','decide_field_job_product','confirm_field_job_zero_price',
+         'save_field_job_label_note','start_field_job_correction','finish_field_job_correction')) <> 12 THEN
     RAISE EXCEPTION 'FIELD_25_POSTFLIGHT: a function is missing or overloaded';
   END IF;
   IF EXISTS (SELECT 1 FROM pg_class c WHERE c.oid IN ('public.field_job_billing_decisions'::regclass,'public.field_job_label_notes'::regclass,
@@ -1866,18 +2286,26 @@ BEGIN
            '_field_job_ready_reasons','_field_work_pass_products','_field_job_lock_tanks','_field_job_close_checks',
            '_field_job_capture_close_prices','_field_job_file_records','_field_work_assert_access','_field_job_office_write',
            '_field_job_correction_result','_field_job_billable_changed',
-           '_field_job_label_unit','_field_job_pass_tanks','_field_job_tanks_by_pass')
+           '_field_job_label_unit','_field_job_label_covers','_field_job_pass_tanks','_field_job_tanks_by_pass')
          AND has_function_privilege(r.role, p.oid, 'EXECUTE')) THEN
     RAISE EXCEPTION 'FIELD_25_POSTFLIGHT: a private helper is executable by an API role';
   END IF;
   -- The public RPCs: signed-in users only.
   IF EXISTS (SELECT 1 FROM pg_proc p CROSS JOIN unnest(ARRAY['anon','service_role']) r(role)
        WHERE p.pronamespace='public'::regnamespace
-         AND p.proname IN ('get_field_job_usage','field_job_billing_ready','field_jobs_in_correction','decide_field_job_product','confirm_field_job_zero_price',
+         AND p.proname IN ('get_field_job_usage','field_job_billing_ready','decide_field_job_product','confirm_field_job_zero_price',
            'save_field_job_label_note','start_field_job_correction','finish_field_job_correction','close_field_job',
            'end_field_job_unsprayed','correct_field_load')
          AND has_function_privilege(r.role, p.oid, 'EXECUTE')) THEN
     RAISE EXCEPTION 'FIELD_25_POSTFLIGHT: a field RPC is executable by anon or service_role';
+  END IF;
+  -- The readers: signed-in users and the server role as before, never anon; and nobody signed in can write the mark directly.
+  IF EXISTS (SELECT 1 FROM unnest(ARRAY['public.get_logbook_by_applicator(uuid,date,date)','public.get_logbook_by_customer(uuid,date,date)','public.get_logbook_by_field(uuid,date,date)','public.get_logbook_faa(date,date)','public.get_lot_application_trace(text)','public.get_field_dashboard(uuid,integer)','public.get_field_spray_record(uuid,uuid)']) f(sig)
+       WHERE has_function_privilege('anon', f.sig::regprocedure, 'EXECUTE') OR NOT has_function_privilege('authenticated', f.sig::regprocedure, 'EXECUTE'))
+     OR has_table_privilege('authenticated','public.application_records','UPDATE') OR has_table_privilege('anon','public.application_records','SELECT')
+     OR has_any_column_privilege('authenticated','public.application_records','UPDATE')
+     OR has_any_column_privilege('authenticated','public.application_records','INSERT') THEN
+    RAISE EXCEPTION 'FIELD_25_POSTFLIGHT: a spray record reader or the mark has the wrong grants';
   END IF;
   -- The four tables: read only, and only by signed-in users (row security narrows that to the office).
   IF EXISTS (SELECT 1 FROM unnest(ARRAY['public.field_job_billing_decisions','public.field_job_label_notes',

@@ -20,6 +20,8 @@ import SectionJumpBar from '../components/ui/SectionJumpBar';
 import Badge from '../components/ui/Badge';
 import Button from '../components/ui/Button';
 import DataTable, { type Column } from '../components/ui/DataTable';
+import RecordNumber from '../components/reports/RecordNumber';
+import { correctionStatusColumn } from '../lib/beingCorrected';
 import Modal from '../components/ui/Modal';
 import Input from '../components/ui/Input';
 import { LoadFailedState } from '../components/ui/EmptyState';
@@ -133,11 +135,30 @@ function FieldDashboard({ id }: { id: string }) {
     return computeBounds(geoStrings as string[]);
   }, [data, children]);
 
-  const handleExportCSV = useCallback(() => {
-    if (!data) return;
-    const rows = data.application_records.map((r) => ({
+  const [exporting, setExporting] = useState(false);
+  // Read the field again first, so the file and the screen show the records as they are now, marks included.
+  const handleExportCSV = useCallback(async () => {
+    const seq = ++loadSeqRef.current;
+    setExporting(true);
+    let fresh: FieldDashboardResponse;
+    try {
+      const { data: result, error } = await supabase.rpc('get_field_dashboard', { p_field_id: id });
+      if (seq !== loadSeqRef.current) return;
+      if (error) throw error;
+      fresh = assertRpcResult<FieldDashboardResponse>(result, 'get_field_dashboard');
+    } catch (err) {
+      if (seq !== loadSeqRef.current) return;
+      Sentry.captureException(err);
+      toast('error', 'Not exported: the field\'s records could not be read. Try again.');
+      return;
+    } finally {
+      setExporting(false);
+    }
+    setData(fresh);
+    const rows = fresh.application_records.map((r) => ({
       Date: fmtDateCSV(r.application_date),
       'Record #': r.record_number,
+      being_corrected: r.being_corrected,
       Products: (r.product_data || []).map((p) => p.product_name || '').join(', '),
       'Acres Treated': r.total_acres ?? '',
       Applicator: r.applicator_name,
@@ -148,14 +169,15 @@ function FieldDashboard({ id }: { id: string }) {
     exportToCSV(rows as unknown as Record<string, unknown>[], [
       { key: 'Date', header: 'Date' },
       { key: 'Record #', header: 'Record #' },
+      correctionStatusColumn,
       { key: 'Products', header: 'Products' },
       { key: 'Acres Treated', header: 'Acres Treated' },
       { key: 'Applicator', header: 'Applicator' },
       { key: 'Vehicle', header: 'Vehicle' },
       { key: 'Source', header: 'Source' },
       { key: 'Notes', header: 'Notes' },
-    ], `field-${data.field.field_name}-applications`);
-  }, [data]);
+    ], `field-${fresh.field.field_name}-applications`);
+  }, [id, toast]);
 
   if (loading) {
     return (
@@ -260,7 +282,7 @@ function FieldDashboard({ id }: { id: string }) {
         icon={<Droplets className="w-5 h-5" />}
         title="Applications"
         action={(
-          <Button variant="secondary" size="sm" icon={<Download className="w-4 h-4" />} onClick={handleExportCSV} disabled={application_records.length === 0}>
+          <Button variant="secondary" size="sm" icon={<Download className="w-4 h-4" />} onClick={handleExportCSV} disabled={exporting || application_records.length === 0}>
             Export CSV
           </Button>
         )}
@@ -374,7 +396,7 @@ function ApplicationsTab({ records }: { records: FieldApplicationRecord[] }) {
         key: 'record_number',
         header: 'Record #',
         render: (row: FieldApplicationRecord) => (
-          <span className="font-mono text-xs">{row.record_number}</span>
+          <RecordNumber record={row} className="font-mono text-xs" />
         ),
       },
       {

@@ -41,3 +41,19 @@ export function clearRepeatSource(userId: string, customerId: string): void {
 export function isServerRefusal(error: { code?: unknown } | null | undefined): boolean {
   return typeof error?.code === 'string' && /^(?:[0-9A-Z]{5}|PGRST\d+)$/.test(error.code);
 }
+
+/**
+ * Which quote a Repeat copies. An unconfirmed earlier Repeat is copied again so the server replays its copy
+ * (#4212); its receipt code is shared with Quotes' Duplicate, so a copy confirmed there retires it. When the
+ * newest quote has changed since, the page cannot tell the lost copy from the rep's own new quote: `ask`.
+ * `fresh` means no earlier try is pending, so a plain refusal or a cancelled prompt saved nothing.
+ */
+export function pickRepeatSource(userId: string, customerId: string, newestId: string, copyNewest: boolean,
+  hasKey: (sourceId: string) => boolean): { ask: true } | { ask: false; sourceId: string; fresh: boolean } {
+  const marked = pendingRepeatSource(userId, customerId);
+  const pending = !copyNewest && marked && hasKey(marked) ? marked : null;
+  if (pending && pendingRepeatNewest(userId, customerId) !== newestId) return { ask: true };
+  if (!pending) clearRepeatSource(userId, customerId);
+  rememberRepeatSource(userId, customerId, pending ?? newestId, newestId);
+  return { ask: false, sourceId: pending ?? newestId, fresh: !pending };
+}

@@ -13,8 +13,9 @@
  * therefore never quietly wrong. For a finished batch, a payer verification gap is
  * shown beside the job and does not remove its filed quantities from the total.
  *
- * Only finished jobs (completed or invoiced) are summed. Any other job's quantities are
- * still the plan, so it is EXCLUDED with a reason and never reaches "Total Applied" or the
+ * Only finished jobs (completed or invoiced) are summed: a job's application is filed when it
+ * completes. Until then its saved quantities are the full plan, even when some acres are
+ * already sprayed, so it is EXCLUDED with a reason and never reaches "Total Applied" or the
  * Printed stamp (#3501). Planned quantities have their own Projected Use Report (#13).
  *
  * Job numbers and statuses are read once up front (a single jobs query over the selected
@@ -42,11 +43,16 @@ interface ScopeRow {
   id: string;
   job_number: string | null;
   status: string | null;
+  applied_acres: number | string | null;
 }
 
-function notAppliedReason(status: string | null): string {
+function notFiledReason({ status, applied_acres }: ScopeRow): string {
   if (status === 'cancelled') return 'Cancelled job, not counted as applied';
-  return `Not finished (status: ${status?.replace('_', ' ') ?? 'unknown'}), so its quantities are planned, not applied. Use the Projected Use Report for planned quantities`;
+  // Acres sprayed so far reach applied_acres before the job is filed, so a started job is not "planned".
+  if (status !== 'scheduled' || Number(applied_acres) > 0) {
+    return 'Not finished, no filed application yet. Complete the job to count it here';
+  }
+  return 'Scheduled, not applied yet. Use the Projected Use Report for planned quantities';
 }
 
 /**
@@ -54,7 +60,7 @@ function notAppliedReason(status: string | null): string {
  * jobs AND the excluded jobs (with reasons). Order of `jobs` follows `jobIds`.
  *
  * A job is EXCLUDED (not silently dropped) when:
- *   • it is not completed or invoiced (its quantities are planned, not applied), or
+ *   • it is not completed or invoiced (no filed application yet), or
  *   • its fetch throws (RLS/compliance abort, network, label/customer unresolved), or
  *   • it returns null (job no longer exists), or
  *   • it has no chemicals to total (nothing to contribute — surfaced so the count is honest).
@@ -65,7 +71,7 @@ export async function fetchChemicalSummaryData(jobIds: string[]): Promise<Chemic
 
   const scopeById = new Map<string, ScopeRow>();
   try {
-    const { data, error } = await supabase.from('jobs').select('id, job_number, status').in('id', uniqueIds);
+    const { data, error } = await supabase.from('jobs').select('id, job_number, status, applied_acres').in('id', uniqueIds);
     if (error) throw error;
     (data as ScopeRow[] | null)?.forEach((j) => scopeById.set(j.id, j));
   } catch (err) {
@@ -84,7 +90,7 @@ export async function fetchChemicalSummaryData(jobIds: string[]): Promise<Chemic
     }
     const jobNumber = scope.job_number;
     if (!scope.status || !APPLIED_STATUSES.has(scope.status)) {
-      excluded.push({ job_id: jobId, job_number: jobNumber, reason: notAppliedReason(scope.status) });
+      excluded.push({ job_id: jobId, job_number: jobNumber, reason: notFiledReason(scope) });
       continue;
     }
     try {

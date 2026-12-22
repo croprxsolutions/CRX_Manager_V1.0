@@ -20,7 +20,7 @@ const report = (id: string) => buildApplicatorSheetData({
 beforeEach(() => {
   vi.clearAllMocks();
   mockIn.mockImplementation(async (_column: string, ids: string[]) => ({
-    data: ids.filter((id) => id in QUANTITY).map((id) => ({ id, job_number: `JOB-${id}`, status: id })), error: null,
+    data: ids.filter((id) => id in QUANTITY).map((id) => ({ id, job_number: `JOB-${id}`, status: id, applied_acres: 0 })), error: null,
   }));
   mockFetchReport.mockImplementation(async (id: string) => report(id));
 });
@@ -33,7 +33,7 @@ describe('fetchChemicalSummaryData', () => {
     // The caller stamps included_jobs Printed, so the plan is never stamped.
     expect(summary.included_jobs.map((job) => job.job_id)).toEqual(['completed']);
     expect(summary.excluded_jobs).toEqual([
-      { job_id: 'scheduled', job_number: 'JOB-scheduled', reason: expect.stringMatching(/status: scheduled.*Projected Use Report/) },
+      { job_id: 'scheduled', job_number: 'JOB-scheduled', reason: expect.stringMatching(/^Scheduled, not applied yet\..*Projected Use Report/) },
     ]);
   });
 
@@ -41,11 +41,18 @@ describe('fetchChemicalSummaryData', () => {
     const { jobs, excluded } = await fetchChemicalSummaryData([...Object.keys(QUANTITY), 'gone']);
     expect(jobs.map((job) => job.job_id)).toEqual(['completed', 'invoiced']);
     expect(excluded.map((job) => [job.job_id, job.reason])).toEqual([
-      ['scheduled', expect.stringContaining('planned, not applied')],
-      ['in_progress', expect.stringContaining('status: in progress')],
+      ['scheduled', expect.stringMatching(/^Scheduled, not applied yet/)],
+      ['in_progress', expect.stringMatching(/^Not finished, no filed application yet/)],
       ['cancelled', 'Cancelled job, not counted as applied'],
       ['gone', 'Job no longer exists'],
     ]);
+  });
+
+  it.each(['in_progress', 'scheduled'])('does not call a partly sprayed %s job planned', async (status) => {
+    mockIn.mockResolvedValue({ data: [{ id: 'part', job_number: 'JOB-part', status, applied_acres: '15.00' }], error: null });
+    const { jobs, excluded } = await fetchChemicalSummaryData(['part']);
+    expect(jobs).toEqual([]);
+    expect(excluded[0].reason).toBe('Not finished, no filed application yet. Complete the job to count it here');
   });
 
   it('sums nothing when the job statuses cannot be read', async () => {

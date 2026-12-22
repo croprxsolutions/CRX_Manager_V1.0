@@ -291,6 +291,11 @@ export default function Jobs() {
   const [unstampedReports, setUnstampedReports] = useState<UnstampedReport[]>([]);
   const clearUnstampedReport = (jobId: string) =>
     setUnstampedReports((prev) => prev.filter((r) => r.jobId !== jobId));
+  // Any later print that stamps the job also settles its missing update.
+  const markPrinted = async (jobId: string) => {
+    await stampJobPrinted(jobId);
+    clearUnstampedReport(jobId);
+  };
   const rowPrintsInFlight = useRef(new Set<string>());
   const [pendingRowPrints, setPendingRowPrints] = useState<ReadonlySet<string>>(() => new Set());
   // Per-row expander state, keyed "<jobId>:<field>" (customers | locations).
@@ -1125,7 +1130,7 @@ export default function Jobs() {
       // stamp must not undo the already-downloaded PDF. Refresh so the list's
       // Last Printed By column reflects the print.
       try {
-        await Promise.all(ids.map((jobId) => stampJobPrinted(jobId)));
+        await Promise.all(ids.map((jobId) => markPrinted(jobId)));
         fetchJobs();
       } catch { /* non-blocking — the PDF already generated */ }
       toast('success', `Generated loader worksheets for ${data.length} job(s)`);
@@ -1163,7 +1168,7 @@ export default function Jobs() {
       }
       await generateLoaderWorksheetPdf(data[0]);
       try {
-        await stampJobPrinted(jobId);
+        await markPrinted(jobId);
         fetchJobs();
       } catch { /* non-blocking — the PDF already generated */ }
       toast('success', 'Loader worksheet generated');
@@ -1197,8 +1202,7 @@ export default function Jobs() {
       await generateChemicalApplicationReportPdf(data);
       let stamped = true;
       try {
-        await stampJobPrinted(jobId);
-        clearUnstampedReport(jobId);
+        await markPrinted(jobId);
         fetchJobs();
       } catch (err) {
         stamped = false;
@@ -1237,7 +1241,7 @@ export default function Jobs() {
         showBanner: options.showBanner,
       });
       try {
-        await stampJobPrinted(jobId);
+        await markPrinted(jobId);
         fetchJobs();
       } catch { /* non-blocking — the PDF already generated */ }
       if (profile) logActivity({ event: 'applicator_sheet_printed', description: `Original Applicator Report generated for job ${data.job_number}`, performedBy: profile.id, entityType: 'job', entityId: jobId });
@@ -1305,7 +1309,7 @@ export default function Jobs() {
         return;
       }
       try {
-        await Promise.all(printedIds.map((jobId) => stampJobPrinted(jobId)));
+        await Promise.all(printedIds.map((jobId) => markPrinted(jobId)));
         fetchJobs();
       } catch { /* non-blocking — the PDFs already generated */ }
       toast('success', `Generated ${printedIds.length} ${SHEET_FORMAT_LABELS[format]} sheet(s)`);
@@ -1369,7 +1373,7 @@ export default function Jobs() {
       // failed stamp must not undo the already-downloaded report.
       const includedIds = summary.included_jobs.map((j) => j.job_id);
       try {
-        await Promise.all(includedIds.map((jobId) => stampJobPrinted(jobId)));
+        await Promise.all(includedIds.map((jobId) => markPrinted(jobId)));
         fetchJobs();
       } catch { /* non-blocking — the report already generated */ }
       // includedIds is non-empty here (fetched.length > 0 was guarded above), so the

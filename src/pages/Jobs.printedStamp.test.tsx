@@ -17,6 +17,8 @@ vi.mock('../lib/chemicalApplicationReportFetch', () => ({
   fetchChemicalApplicationReportData: vi.fn(async () => ({ job_number: 'JOB-001', products: [{}], fields: [{}] })),
   fetchApplicatorSheetData: vi.fn(),
 }));
+vi.mock('../lib/loaderWorksheetFetch', () => ({ fetchLoaderWorksheetData: vi.fn(async () => [{}]) }));
+vi.mock('../lib/loaderWorksheetPdf', () => ({ generateLoaderWorksheetPdf: vi.fn(), generateLoaderWorksheetBatchPdf: vi.fn() }));
 vi.mock('../lib/db', () => {
   const job = {
     id: 'job-1', job_number: 'JOB-001', status: 'completed', job_date: '2026-07-11', total_acres: 40, remaining_acres: 0,
@@ -73,6 +75,15 @@ describe('Chemical Application Report whose Printed update fails', () => {
     expect(stamp).toHaveBeenCalledTimes(3);
     expect(stamp).toHaveBeenLastCalledWith('job-1');
     expect(generate).toHaveBeenCalledTimes(1);
+  });
+
+  it('clears the notice when a later print marks the job Printed', async () => {
+    stamp.mockRejectedValueOnce(new Error('offline')).mockResolvedValue(undefined);
+    await printReport();
+    await screen.findByRole('button', RETRY);
+    fireEvent.click(screen.getAllByRole('button', { name: 'Print loader worksheet for job JOB-001' })[0]);
+    await waitFor(() => expect(screen.queryByRole('button', RETRY)).not.toBeInTheDocument());
+    expect(stamp).toHaveBeenCalledTimes(2);
   });
 
   it('shows only the success message when the update works', async () => {

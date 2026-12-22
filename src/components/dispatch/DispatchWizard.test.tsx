@@ -243,6 +243,26 @@ it('names every expired applicator and lets the dispatcher continue with a new k
   expect(rpc.mock.calls[1][1].p_idempotency_key).not.toBe(rpc.mock.calls[0][1].p_idempotency_key);
 });
 
+it('shows the retried dispatch its own warning, not the last one seen', async () => {
+  const expired = (name: string) => ({ error: { code: 'P0001', message: `LICENSE_EXPIRED: ${name} (expired 2026-01-31)` } });
+  rpc.mockReset().mockResolvedValueOnce(expired('Sam Example')).mockRejectedValueOnce(new TypeError('lost reply'))
+    .mockResolvedValueOnce(expired('Pat Example'));
+  const view = render(wizard(true));
+  finish(['North']);
+  fireEvent.click(await screen.findByRole('button', { name: 'Dispatch Anyway' }));
+  await waitFor(() => expect(toast).toHaveBeenCalledWith('error', expect.stringContaining('could not be confirmed')));
+  view.rerender(wizard(false));
+  view.rerender(wizard(true));
+  finish(['South']);
+  expect(await screen.findByText(/Pat Example/)).toBeInTheDocument();
+  view.rerender(wizard(false));
+  view.rerender(wizard(true));
+  finish(['North']);
+  expect(await screen.findByText(/Sam Example/)).toBeInTheDocument();
+  expect(screen.queryByText(/Pat Example/)).not.toBeInTheDocument();
+  expect(rpc).toHaveBeenCalledTimes(3);
+});
+
 it('says the earlier attempt may be saved when the page was turned off before the retry', async () => {
   rpc.mockReset().mockRejectedValueOnce(new TypeError('lost reply'))
     .mockResolvedValue({ error: { code: '42501', message: 'PAGE_ACCESS_DENIED: dispatch' } });

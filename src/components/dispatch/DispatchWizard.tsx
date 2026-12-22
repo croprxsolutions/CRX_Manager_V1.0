@@ -104,7 +104,7 @@ export default function DispatchWizard({
   const closedRequest = useRef<symbol | null>(null);
   const attempts = useRef(new Map<string, {
     actor: string; payload: DispatchAssignmentPayload[]; assignments: AssignmentMap;
-    sentAt: number; started: number; override: boolean; request: symbol;
+    sentAt: number; started: number; override: boolean; warned: string | null; request: symbol;
   }>());
   const [retire, setRetire] = useState<string | null>(null);
   const [restore, setRestore] = useState<string | null>(null);
@@ -251,6 +251,7 @@ export default function DispatchWizard({
         return;
       }
       if (attempt.override && !licenseOverride) {
+        setExpiredList(attempt.warned);
         setLicenseOverridePrompt(true);
         return;
       }
@@ -258,7 +259,7 @@ export default function DispatchWizard({
     const prior = attempts.current.get(scope);
     const request = Symbol();
     if (prior) prior.request = request;
-    else attempts.current.set(scope, { actor: performedBy, payload, assignments, sentAt: Date.now(), started: performance.now(), override: licenseOverride, request });
+    else attempts.current.set(scope, { actor: performedBy, payload, assignments, sentAt: Date.now(), started: performance.now(), override: licenseOverride, warned: licenseOverride ? expiredList : null, request });
     return { payload, scope, request, retry: !!prior };
   }
 

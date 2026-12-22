@@ -1268,7 +1268,7 @@ export async function prove({ H, say, CASES, SQL, HASH, CANDIDATE, REVERSE, spaw
     Number(before53.billable) === 11 && after53.billable === null && Number(after53.actual) === 22 && remove53.startsWith('ok|') && audit53 === 'removed:not sprayed'
       && invoice53() === inv53 && refused(repDecide53, 'FIELD_JOB_INVOICED_ADMIN_ONLY'));
 
-  // 54. Access taken away while a save waits on a lock: each correction write checks again once it has the lock.
+  // 54. Access taken away during a correction: every write holds the caller's staff record from its access check until it is saved.
   const P54 = mkProduct();
   const V54 = mkVehicle();
   const J54 = mkJob({ fields: [10], recipe: [{ product: P54, rate: 1 }], vehicle: V54 });
@@ -1293,39 +1293,60 @@ export async function prove({ H, say, CASES, SQL, HASH, CANDIDATE, REVERSE, spaw
   const state54 = () => val(`SELECT md5(string_agg(to_jsonb(r)::text,',' ORDER BY r.id))||(SELECT md5(string_agg(l.current_revision_id::text,',' ORDER BY l.id)) FROM public.field_loads l WHERE l.id IN ('${L54}','${L54b}'))
     ||(SELECT count(*) FROM public.job_applied_record_reviews v WHERE v.application_record_id IN ('${p54}','${p54b}'))||(SELECT sum(i.quantity_available) FROM public.inventory i WHERE i.product_id='${P54}')
     FROM public.job_applied_records r WHERE r.job_id IN ('${J54.job}','${J54b.job}');`);
-  async function downgradedWhileWaiting(lockSql, statement, suffix) {
-    const holder = startSql(`BEGIN; SELECT set_config('application_name','f25-${suffix}-holder',true); ${lockSql}; SELECT pg_sleep(4); COMMIT;`);
-    assert.ok(await waitForDatabaseEvent(`f25-${suffix}-holder`, "wait_event='PgSleep'"), `${suffix}: the lock is held`);
-    const waiting = startSql(prepareConcurrentSql(ADMIN, `SELECT ${statement} INTO r;`, `f25-${suffix}`, { beforeMs: 0 }));
-    const waited = await waitForDatabaseEvent(`f25-${suffix}`, "wait_event_type='Lock'", 3000);
-    setRole54('sales_rep');
+  async function revokedFirst(role, statement, suffix) {
+    // The access change has started and is not yet saved when the call checks access: the call waits, then sees it.
+    const change = startSql(`BEGIN; SELECT set_config('application_name','f25-${suffix}-role',true); SET LOCAL session_replication_role=replica;
+      UPDATE public.profiles SET role='${role}' WHERE id='${ADMIN}'; SELECT pg_sleep(2.5); COMMIT;`);
+    assert.ok(await waitForDatabaseEvent(`f25-${suffix}-role`, "wait_event='PgSleep'"), `${suffix}: the access change is under way`);
+    const call54 = startSql(prepareConcurrentSql(ADMIN, `SELECT ${statement} INTO r;`, `f25-${suffix}`, { beforeMs: 0 }));
+    const waited = await waitForDatabaseEvent(`f25-${suffix}`, "wait_event_type='Lock'", 2000);
     try {
-      const results = await Promise.all([holder, waiting]);
+      const results = await Promise.all([change, call54]);
       return `${waited ? '' : 'NO WAIT '}${raceNotices(results)[1]}`;
     } finally { setRole54('admin'); }
   }
-  const tank54 = (load) => `SELECT 1 FROM public.field_loads WHERE id='${load}' FOR UPDATE`;
-  const field54 = (field) => `SELECT 1 FROM public.fields WHERE id='${field}' FOR UPDATE`;
-  const stock54 = 'SELECT pg_advisory_xact_lock(73492009)'; // the stock writers' own lock (_lock_inventory_stock_keys)
+  async function revokedDuring(lockSql, statement, suffix) {
+    // The call has checked access and waits on someone else's save: the access change waits until the call is saved.
+    const holder = startSql(`BEGIN; SELECT set_config('application_name','f25-${suffix}-holder',true); ${lockSql}; SELECT pg_sleep(4); COMMIT;`);
+    assert.ok(await waitForDatabaseEvent(`f25-${suffix}-holder`, "wait_event='PgSleep'"), `${suffix}: the lock is held`);
+    const call54 = startSql(prepareConcurrentSql(ADMIN, `SELECT ${statement} INTO r;`, `f25-${suffix}`, { beforeMs: 0 }));
+    const callWaited = await waitForDatabaseEvent(`f25-${suffix}`, "wait_event_type='Lock'", 3000);
+    const change = startSql(`BEGIN; SELECT set_config('application_name','f25-${suffix}-role',true); SET LOCAL session_replication_role=replica;
+      UPDATE public.profiles SET role='sales_rep' WHERE id='${ADMIN}'; COMMIT;`);
+    const changeWaited = await waitForDatabaseEvent(`f25-${suffix}-role`, "wait_event_type='Lock'", 2000);
+    try {
+      const results = await Promise.all([holder, call54, change]);
+      const after = val(`SELECT role FROM public.profiles WHERE id='${ADMIN}';`);
+      return `${callWaited ? '' : 'CALL NO WAIT '}${changeWaited ? '' : 'CHANGE NO WAIT '}${raceNotices(results)[1].slice(0, 2)}/${after}`;
+    } finally { setRole54('admin'); }
+  }
   const ver54 = (id) => `(SELECT entry_version FROM public.job_applied_records WHERE id='${id}')`;
+  const lotRec54 = val(`SELECT id FROM public.application_records WHERE source_type='job' AND source_id='${J52.job}' LIMIT 1;`);
   const before54 = state54();
   const got54 = [
-    await downgradedWhileWaiting(tank54(L54), saveExpr(J54.job, payload(J54.fields[0], 9, [[L54, 9]]), 'dg-edit', p54), 'dg-edit'),
-    await downgradedWhileWaiting(tank54(L54), saveExpr(J54.job, payload(J54.fields[0], 1, [[L54, 1]], { hour: '14' }), 'dg-new'), 'dg-new'),
-    await downgradedWhileWaiting(field54(J54b.fields[0]), saveExpr(J54b.job, payload(J54b.fields[0], 9, [[L54b, 9]]), 'dg-other', p54b), 'dg-other'),
-    await downgradedWhileWaiting(tank54(L54b), `public.review_field_work_pass('${p54b}'::uuid,'removed','not sprayed',${ver54(p54b)},'dg-remove')`, 'dg-remove'),
-    await downgradedWhileWaiting(stock54, correctExpr(L54b, [{ product: P54, amount: 12, job: J54b.job, line: J54b.lines[0] }]), 'dg-tank'),
+    await revokedFirst('sales_rep', saveExpr(J54.job, payload(J54.fields[0], 9, [[L54, 9]]), 'dg-edit', p54), 'dg-edit'),
+    await revokedFirst('sales_rep', saveExpr(J54.job, payload(J54.fields[0], 1, [[L54, 1]], { hour: '14' }), 'dg-new'), 'dg-new'),
+    await revokedFirst('sales_rep', finishExpr(J54.job, c54.correction_id), 'dg-finish'),
+    await revokedFirst('sales_rep', saveExpr(J54b.job, payload(J54b.fields[0], 9, [[L54b, 9]]), 'dg-other', p54b), 'dg-other'),
+    await revokedFirst('sales_rep', `public.review_field_work_pass('${p54b}'::uuid,'removed','not sprayed',${ver54(p54b)},'dg-remove')`, 'dg-remove'),
+    await revokedFirst('sales_rep', correctExpr(L54b, [{ product: P54, amount: 12, job: J54b.job, line: J54b.lines[0] }]), 'dg-tank'),
+    await revokedFirst('applicator', startExpr(J52.job, 'again'), 'dg-start'),
+    await revokedFirst('applicator', `public.set_application_record_lots('${lotRec54}'::uuid,'[]'::jsonb,NULL,'{}'::jsonb,'dg-lots')`, 'dg-lots'),
   ];
   const same54 = state54() === before54;
-  // The same writes by the admin, still an admin, go through and Finish keeps the originals.
-  const good54 = [editPassRaw(ADMIN, J54.job, p54, J54.fields[0], 9, [[L54, 9]]), rpc(ADMIN, finishExpr(J54.job, c54.correction_id)),
-    editPassRaw(ADMIN, J54b.job, p54b, J54b.fields[0], 9, [[L54b, 9]]), rpc(ADMIN, finishExpr(J54b.job, c54b.correction_id))];
+  const during54 = [
+    await revokedDuring(`SELECT 1 FROM public.field_loads WHERE id='${L54b}' FOR UPDATE`, saveExpr(J54b.job, payload(J54b.fields[0], 9, [[L54b, 9]]), 'dd-edit', p54b), 'dd-edit'),
+    // Finish waits on a filed spray record someone has open in the lot editor.
+    await revokedDuring(`SELECT 1 FROM public.application_records WHERE source_type='job' AND source_id='${J54b.job}' FOR UPDATE`, finishExpr(J54b.job, c54b.correction_id), 'dd-finish'),
+  ];
+  const good54 = [editPassRaw(ADMIN, J54.job, p54, J54.fields[0], 9, [[L54, 9]]), rpc(ADMIN, finishExpr(J54.job, c54.correction_id))];
   const kept54 = val(`SELECT count(*) FROM public.application_record_history WHERE job_id IN ('${J54.job}','${J54b.job}');`);
-  const want54 = ['FIELD_JOB_INVOICED_ADMIN_ONLY', 'FIELD_JOB_INVOICED_ADMIN_ONLY', 'FIELD_PASS_EDITOR', 'FIELD_WORK_REMOVE_ROLE', 'FIELD_LOAD_LINKED_CORRECTION_ADMIN'];
-  caseResult(54, 'An admin changed to a rep while a correction\'s save waits on a lock: the pass edit, new pass, another person\'s pass, the removal and the tank fix are all refused with nothing changed; the same work by an admin files and keeps the originals',
-    `${want54.join(', ')}; unchanged; 4 ok, 2 originals kept`,
-    `${got54.map((x) => x.replace(/^error\|/, '').split(':')[0]).join(', ')}; ${same54 ? 'unchanged' : 'CHANGED'}; ${good54.filter((x) => x.startsWith('ok|')).length} ok, ${kept54} originals kept`,
-    got54.every((x, i) => x.startsWith(`error|${want54[i]}`)) && same54 && good54.every((x) => x.startsWith('ok|')) && kept54 === '2');
+  const want54 = ['FIELD_JOB_INVOICED_ADMIN_ONLY', 'FIELD_JOB_INVOICED_ADMIN_ONLY', 'FIELD_JOB_INVOICED_ADMIN_ONLY', 'FIELD_PASS_EDITOR', 'FIELD_WORK_REMOVE_ROLE',
+    'FIELD_LOAD_LINKED_CORRECTION_ADMIN', 'FIELD_WORK_OFFICE_ONLY', 'INSUFFICIENT_ROLE'];
+  caseResult(54, 'Access taken away during a correction: a change already under way is seen by the pass edit, new pass, Finish, another person\'s pass, the removal, the tank fix, Start and the lot save (all refused, nothing changed); once a save or Finish has checked access, the change waits until it is saved',
+    `${want54.join(', ')}; unchanged; during ok/sales_rep twice; 2 ok, 2 originals kept`,
+    `${got54.map((x) => x.replace(/^error\|/, '').split(':')[0].slice(0, 60)).join(', ')}; ${same54 ? 'unchanged' : 'CHANGED'}; during ${during54.join(' ')}; ${good54.filter((x) => x.startsWith('ok|')).length} ok, ${kept54} originals kept`,
+    got54.every((x, i) => x.startsWith(`error|${want54[i]}`)) && same54 && during54.every((x) => x === 'ok/sales_rep') && good54.every((x) => x.startsWith('ok|')) && kept54 === '2');
 
   // 51. A finished correction is final and none can be deleted, even by the database owner.
   const owner51 = (sql) => docker(['exec', '-i', NAME, 'psql', '-U', 'postgres', '-d', 'postgres', '-X', '-q', '-v', 'ON_ERROR_STOP=1'], { input: `BEGIN; ${sql}; ROLLBACK;`, allowFailure: true });

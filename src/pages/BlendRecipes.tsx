@@ -112,7 +112,12 @@ export default function BlendRecipes() {
   // Set from the moment a save is sent until it is confirmed: a save whose reply was lost may still have gone through.
   const saveUnconfirmedRef = useRef(false);
 
+  // Each list read takes a new number; only the newest may change the screen, so an older read that lands
+  // late never puts pre-save rows back (#3139).
+  const recipesReadSeq = useRef(0);
+
   const fetchRecipes = useCallback(async () => {
+    const seq = ++recipesReadSeq.current;
     setLoading(true);
     try {
       // PR-07 follow-up: dropped creator FK embed; resolved via profile_public_view.
@@ -143,15 +148,17 @@ export default function BlendRecipes() {
         item_count: r.items?.[0]?.count || 0,
         creator_name: r.created_by ? creatorMap[r.created_by] || 'Unknown' : 'Unknown',
       })) as RecipeRow[];
+      if (seq !== recipesReadSeq.current) return;
       setRecipes(rows);
       setRecipesFailed(false);
     } catch (err: unknown) {
+      if (seq !== recipesReadSeq.current) return;
       Sentry.captureException(err);
       toast('error', 'Failed to load recipes');
       // Never leave the old rows up: after a save they would open the editor with pre-save details (#3139).
       setRecipesFailed(true);
     } finally {
-      setLoading(false);
+      if (seq === recipesReadSeq.current) setLoading(false);
     }
   }, [toast]);
 

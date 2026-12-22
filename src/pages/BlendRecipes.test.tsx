@@ -637,6 +637,44 @@ describe('BlendRecipes editor while a recipe loads or saves (#2918, Sol r1)', ()
     expect(nameBox()).toHaveValue('Renamed');
   });
 
+  it.each([
+    ['arrives', { data: [recipeA, recipeB], error: null }],
+    ['fails', { data: null, error: { message: 'timeout' } }],
+  ])('ignores an older list read that %s after a newer one started (#3139)', async (_how, olderReply) => {
+    const answer = await saveRenamedA();
+    const working = mockFrom.getMockImplementation()!;
+    const listReplies: Array<(reply: unknown) => void> = [];
+    mockFrom.mockImplementation((table: string) => {
+      if (table !== 'blend_recipes') return working(table);
+      const chain: Record<string, unknown> = {};
+      for (const name of ['select', 'is']) chain[name] = () => chain;
+      chain.order = () => new Promise((resolve) => { listReplies.push(resolve); });
+      return chain;
+    });
+    // Two list reads overlap: one from closing after a failed save, one from the New Recipe saved meanwhile.
+    await answer({ data: null, error: new TypeError('Failed to fetch') });
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    fireEvent.click(screen.getByRole('button', { name: /New Recipe/ }));
+    fireEvent.change(nameBox(), { target: { value: 'Second' } });
+    fireEvent.click(screen.getByRole('button', { name: /Add Product/ }));
+    fireEvent.change(screen.getByRole('combobox', { name: 'Product 1' }), { target: { value: LIQUID_PRODUCT.id } });
+    fireEvent.change(await screen.findByLabelText(/^Unit for Liquid Product$/), { target: { value: 'Gal' } });
+    mockRpc.mockResolvedValue({ data: { recipe_id: 'recipe-c', created: true }, error: null });
+    fireEvent.click(screen.getByRole('button', { name: 'Create Recipe' }));
+    await waitFor(() => expect(listReplies).toHaveLength(2));
+    mockToast.mockClear();
+    mockSentryCaptureException.mockClear();
+
+    await act(async () => { listReplies[0](olderReply); });
+    expect(screen.queryByText('Recipe A')).toBeNull();
+    expect(screen.queryByRole('button', { name: /try again/i })).toBeNull();
+    expect(mockToast).not.toHaveBeenCalled();
+    expect(mockSentryCaptureException).not.toHaveBeenCalled();
+
+    await act(async () => { listReplies[1]({ data: [{ ...recipeA, name: 'Renamed' }], error: null }); });
+    expect(await screen.findByText('Renamed')).toBeInTheDocument();
+  });
+
   it('offers Try again when the list read is rejected, instead of loading forever (#3139)', async () => {
     const working = mockFrom.getMockImplementation()!;
     mockFrom.mockImplementation((table: string) => {

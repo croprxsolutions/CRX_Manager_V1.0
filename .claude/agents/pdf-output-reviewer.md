@@ -27,7 +27,6 @@ The CRX palette is defined in `src/lib/pdfTheme.ts` (`CRX_GREEN`, `CHARCOAL`, `G
 
 Flag:
 - A hard-coded `setFillColor` / `setTextColor` / `setDrawColor` triplet that does NOT match one of the `pdfTheme.ts` constants AND is not imported from `pdfTheme.ts`. Severity = **MED** — flag it as "inline RGB literal instead of the `pdfTheme` constant".
-- Hard-coded RGB triplets that don't match the primary green `26, 122, 80` (`#1A7A50`). Severity = **MED**.
 - Logo references via `addImage` where the path/data-URI isn't verifiable. Severity = **HIGH** — broken image renders as a blank box.
 
 ### CHECK 2 — Page sizing and margins

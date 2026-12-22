@@ -16,3 +16,9 @@ Sol passed the change and listed these. Reported from the code, not reproduced:
 - **Reverse script (MED):** it would overwrite a later version of a function it restores. Pin the bodies before replacing them.
 - **LOW:** the screen counts some characters (emoji) twice toward the 500 limit; the rollback proof does not check that
   `no_cost_eligible` is gone.
+
+From CodeRabbit on 2026-12-22, for the same follow-up (LOW, none reachable by staff except the last):
+
+- `no-cost-item-reverse.sql` relies on `psql -1 -v ON_ERROR_STOP=1`; add `\set ON_ERROR_STOP on` so a refusal always stops the file.
+- The same script does not check that the eight functions are still this migration's before restoring the old ones.
+- The reason box counts an emoji as two characters, so a reason of 251 to 500 characters made mostly of emoji is refused on screen though the database would take it.

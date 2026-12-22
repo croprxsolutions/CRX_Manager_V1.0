@@ -180,7 +180,7 @@ describe('column lists match the schema registry', () => {
   ) as { columns: Record<string, string[]>; _meta: { applied_migration_names: string[] } };
   const jobCostPending = !registry._meta.applied_migration_names
     .some((name) => name.replace(/\.sql$/, '').endsWith('_job_catalog_cost_basis'));
-  // 20270429180200_no_cost_item_products adds these admin-only product columns; the registry is regenerated from live
+  // 20270501100000_no_cost_item_products adds these admin-only product columns; the registry is regenerated from live
   // after the apply, so until then they are expected but not yet registered.
   const noCostPending = !registry._meta.applied_migration_names
     .some((name) => name.replace(/\.sql$/, '').endsWith('_no_cost_item_products'));

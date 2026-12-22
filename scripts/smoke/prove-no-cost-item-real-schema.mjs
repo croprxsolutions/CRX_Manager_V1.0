@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Real-schema proof for 20270429180200_no_cost_item_products (contract:
+ * Real-schema proof for 20270501100000_no_cost_item_products (contract:
  * docs/plans/2026-12-20-zero-cost-products-and-quote-line-release-CONTRACT.md, Mason 2026-12-21 M1-M5).
  * Builds the production baseline plus every migration before the candidate (Docker, no network), runs the red case,
  * applies the candidate, then runs every case signed in through PostgREST's role (authenticated).
@@ -30,7 +30,7 @@ import { readdirSync, readFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { spawn } from 'node:child_process';
 
-const CANDIDATE = '20270429180200_no_cost_item_products.sql';
+const CANDIDATE = '20270501100000_no_cost_item_products.sql';
 const { admin: ADMIN, rep: REP } = USERS;
 const RUN = Date.now().toString(36);
 const lit = (v) => (v === null ? 'NULL' : `'${String(v).replaceAll("'", "''")}'`);

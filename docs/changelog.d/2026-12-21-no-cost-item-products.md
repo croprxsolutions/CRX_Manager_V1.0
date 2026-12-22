@@ -5,7 +5,7 @@
 - Mason's decisions (2026-12-21): an admin marks a product a **no-cost item**; admins only; the mark is
   permanent and the cost stays $0; a no-cost item never earns commission. Until commission skips these lines
   (a later change that needs Taha's review), a no-cost item is sold at exactly $0.
-- Migration `20270429180200_no_cost_item_products.sql`: `products.no_cost_item` with its reason, actor and time
+- Migration `20270501100000_no_cost_item_products.sql`: `products.no_cost_item` with its reason, actor and time
   (no browser grant; admins read it through `get_admin_cost_fields`); a CHECK and guard trigger keep the mark
   permanent and the cost and prices at $0; `mark_product_no_cost_item` (admin, reason, idempotent) marks only
   a product added after this change that never had a cost or price above $0 (`products.no_cost_eligible`;

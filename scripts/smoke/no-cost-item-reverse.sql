@@ -1,4 +1,4 @@
--- Rollback for 20270429180200_no_cost_item_products (run as ONE transaction).
+-- Rollback for 20270501100000_no_cost_item_products (run as ONE transaction).
 -- Restores the eight functions exactly as they were before the migration and removes the no-cost item objects.
 -- Refuses once any product is marked: those lines carry a valid $0 cost that the old checks would strand, so after
 -- the first mark the change is forward-only (fix forward instead).

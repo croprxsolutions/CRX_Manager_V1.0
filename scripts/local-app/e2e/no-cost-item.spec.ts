@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { expect, test, type Page } from '@playwright/test';
 import { localSql } from './local-db';
 
-// No-cost items (20270429180200), walked with invented data exactly as the office will do it: add a new product, price
+// No-cost items (20270501100000), walked with invented data exactly as the office will do it: add a new product, price
 // it at $0 through the reviewed change, mark it, then quote it at $0. An older $0 product only says to add a new one.
 const run = Date.now();
 const customerId = randomUUID();

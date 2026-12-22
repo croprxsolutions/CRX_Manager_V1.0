@@ -28,7 +28,7 @@ export default function SavedTanksModal({ tanks, draftOpen, onClose, onChecked }
       <div className="space-y-6">
         <p>
           {draftOpen
-            ? 'No new amounts were saved. Close this to see your entries. Tap Confirm load to see the saved load again. For a separate tank, go back to jobs.'
+            ? 'No new amounts were saved. Close this to see your entries. Tap Confirm load to see this message again. For a separate tank, go back to jobs.'
             : 'No new tank was started. Check these loads before mixing a separate tank.'}
         </p>
         {tanks.map(({ id, load }) => (load ? (

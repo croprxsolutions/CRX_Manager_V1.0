@@ -44,7 +44,7 @@ A tab may return to Jobs before another finishes saving, or sit idle while other
 - **What counts as seen.** The operator leaving the receipt with Back to jobs or tapping "I checked these loads", not the reply arriving. Closing the dialog any other way shows the tanks again. A tab reloaded or discarded first shows it again. Leaving by the menu also shows it once more. A billed or out-of-scope tank uses the same dialog and button.
 - **Falling behind.** If the tab's place is no longer in the log (20 or more later tanks, or erased storage), stop. Staff check the saved loads, close that tab and open a new one.
 
-Log IDs are for receipt lookup only and never authorize a save. The shared pending ID keeps its key and format.
+Log IDs are for receipt lookup only, with one exception: when the shared pending ID was erased and the server has no receipt for the last logged tank, that same ID becomes the pending tank again. The shared pending ID keeps its key and format.
 
 Not covered: another browser or device, erasing browser data while a save is unanswered and its tab is closed, and an older build still open in another tab.
 

@@ -43,7 +43,8 @@ function startingPoint(slotKey: string, logKey: string, shownKey: string): strin
 /**
  * One pending tank per login, shared by tabs, plus a short shared log of the tank IDs opened. Each tab keeps its own
  * place in that log and must show every later tank before it opens a new one. It compares the log at each action, so
- * it never depends on having received a storage event. Log IDs are for receipt lookup only and never authorize a save.
+ * it never depends on having received a storage event. Log IDs are for receipt lookup only, except that the last one
+ * becomes the pending tank again when the shared ID was erased and the server has no receipt for it.
  */
 export function useUnsettledLoadId(profileId: string | undefined) {
   const active = useRef(false);

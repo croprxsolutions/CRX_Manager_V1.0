@@ -16,19 +16,16 @@ export const BEFORE_SIGN_OUT_EVENT = 'crx:before-sign-out';
  *   stale "dirty" check, which showed a false "Unsaved Changes" prompt after a save
  *   (FieldApplicationInvoice, 2026-10-09). The ref is read at navigation time, so it
  *   is never stale. Without it, behaviour is exactly `useBlocker(isDirty)`.
- * @param onBlock - Optional, with skipNextBlockRef. Runs the moment a navigation is held, before the
- *   blocked state renders, so a reply that lands in between can tell a choice is waiting (New PO, #3900).
  * @returns blocker object from useBlocker (state, proceed, reset)
  */
-export function useUnsavedChanges(isDirty: boolean, skipNextBlockRef?: MutableRefObject<boolean>, onBlock?: () => void) {
+export function useUnsavedChanges(isDirty: boolean, skipNextBlockRef?: MutableRefObject<boolean>) {
   const shouldBlock = useCallback<BlockerFunction>(() => {
     if (skipNextBlockRef?.current) {
       skipNextBlockRef.current = false;
       return false;
     }
-    if (isDirty) onBlock?.();
     return isDirty;
-  }, [isDirty, skipNextBlockRef, onBlock]);
+  }, [isDirty, skipNextBlockRef]);
   const blocker = useBlocker(skipNextBlockRef ? shouldBlock : isDirty);
 
   // Handle browser tab close / refresh

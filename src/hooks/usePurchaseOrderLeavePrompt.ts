@@ -1,5 +1,5 @@
 import { useCallback, useLayoutEffect, useRef, useState, type MouseEvent } from 'react';
-import { useLocation, useNavigate } from 'react-router-dom';
+import { useNavigate } from 'react-router-dom';
 import type { LeaveOutcome } from '../components/purchase-orders/NewPurchaseOrderLeaveDialog';
 import { useUnsavedChanges } from './useUnsavedChanges';
 
@@ -9,14 +9,12 @@ import { useUnsavedChanges } from './useUnsavedChanges';
  */
 export function usePurchaseOrderLeavePrompt(shouldWarn: boolean) {
   const navigate = useNavigate();
-  const location = useLocation();
   // Lets the navigate() right after a successful save past the prompt (see useUnsavedChanges).
   const skipPromptRef = useRef(false);
-  // Read when a save finishes. Holding a click and the choices below set it at once, so a reply that
-  // lands before the next render sees them.
-  const promptRef = useRef<string>('unblocked');
-  const markBlocked = useCallback(() => { promptRef.current = 'blocked'; }, []);
-  const blocker = useUnsavedChanges(shouldWarn, skipPromptRef, markBlocked);
+  const blocker = useUnsavedChanges(shouldWarn, skipPromptRef);
+  // Read when a save finishes. The choices below set it too, so a reply before the next render sees them.
+  // A save that finishes after a click but before the warning renders opens the order, as it always has.
+  const promptRef = useRef<string>(blocker.state);
   const [outcome, showOutcome] = useState<LeaveOutcome | null>(null);
   // The same result, readable before it renders: "Stay" clicked in that moment must still open the order.
   const outcomeRef = useRef<LeaveOutcome | null>(null);
@@ -24,13 +22,7 @@ export function usePurchaseOrderLeavePrompt(shouldWarn: boolean) {
     outcomeRef.current = next;
     showOutcome(next);
   }, []);
-  // The router asks before every navigation, including ones it cannot hold (a plain "#" link). Asking ends
-  // either held, which changes blocker.state, or done, which gives a new location object (its key can
-  // repeat). Following both means the mark cannot outlive the question, and no other render touches it.
-  useLayoutEffect(() => {
-    promptRef.current = blocker.state;
-    if (blocker.state !== 'blocked') setOutcome(null);
-  }, [blocker.state, location, setOutcome]);
+  useLayoutEffect(() => { promptRef.current = blocker.state; }, [blocker.state]);
 
   const openOrder = (poId: string) => {
     skipPromptRef.current = true;

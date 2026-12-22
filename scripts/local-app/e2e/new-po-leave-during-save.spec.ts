@@ -8,6 +8,16 @@ import { IS_SCREEN_WALK } from '../target.mjs';
 const SAVE = '**/rpc/save_purchase_order';
 const SUBMIT = '**/rpc/submit_purchase_order';
 
+async function fillForm(page: Page, tag: string) {
+  await page.getByRole('button', { name: 'Select Product' }).click();
+  await page.getByPlaceholder('Search by name, SKU, or vendor...').fill(`Leave ${tag}`);
+  await page.getByRole('button', { name: new RegExp(`Leave ${tag}`) }).last().click();
+  await page.getByPlaceholder('Enter or select vendor...').fill(`Vendor ${tag}`);
+  await page.getByRole('spinbutton').first().fill('4');
+  const cost = page.getByLabel(/unit cost/i).first();
+  if (await cost.count()) await cost.fill('12.50');
+}
+
 async function openForm(page: Page) {
   test.skip(!IS_SCREEN_WALK, 'Requires the isolated walkthrough.');
   test.setTimeout(120_000);
@@ -23,14 +33,9 @@ async function openForm(page: Page) {
   await page.goto('/purchase-orders');
   await page.getByRole('button', { name: /new po|new purchase order/i }).first().click();
   await expect(page).toHaveURL(/\/purchase-orders\/new/);
-  await page.getByRole('button', { name: 'Select Product' }).click();
-  await page.getByPlaceholder('Search by name, SKU, or vendor...').fill(`Leave ${tag}`);
-  await page.getByRole('button', { name: new RegExp(`Leave ${tag}`) }).last().click();
-  await page.getByPlaceholder('Enter or select vendor...').fill(`Vendor ${tag}`);
-  await page.getByRole('spinbutton').first().fill('4');
-  const cost = page.getByLabel(/unit cost/i).first();
-  if (await cost.count()) await cost.fill('12.50');
+  await fillForm(page, tag);
   return {
+    refill: () => fillForm(page, tag),
     vendor: `Vendor ${tag}`,
     orders: () => localSql(`SELECT count(*) || '|' || coalesce(string_agg(status || ' ' || total_cost_cents, ','), '')
       FROM public.purchase_orders WHERE vendor = 'Vendor ${tag}';`),
@@ -184,3 +189,30 @@ test('signing out while a save is pending says it may still finish, and it does'
   await expect.poll(orders).toBe('1|draft 5000');
   await expect(page).toHaveURL(/login/);
 });
+
+// The router asks the leave guard about this plain "#" link but cannot hold it. A second press repeats the
+// same address, which only a real browser shows.
+for (const presses of [1, 2]) {
+  for (const action of ['Save as Draft', 'Submit PO'] as const) {
+    test(`"Skip to main content" pressed ${presses}x: ${action} still opens the order`, async ({ page }) => {
+      const { refill, orders } = await openForm(page);
+      const skip = async () => {
+        await page.getByRole('link', { name: 'Skip to main content' }).focus();
+        await page.keyboard.press('Enter');
+        await expect(page).toHaveURL(/\/purchase-orders\/new#main-content$/);
+      };
+      await skip();
+      // The first press counts as a new entry, so the form starts again (as before #3900).
+      await expect(page.getByRole('spinbutton').first()).toHaveValue('');
+      await refill();
+      if (presses === 2) {
+        await skip();
+        await expect(page.getByRole('spinbutton').first()).toHaveValue('4');
+      }
+      await page.getByRole('button', { name: action }).click();
+      await expect(page).toHaveURL(/\/purchase-orders\/[0-9a-f-]{36}$/);
+      await expect(dialog(page)).toHaveCount(0);
+      expect(orders()).toBe(action === 'Submit PO' ? '1|submitted 5000' : '1|draft 5000');
+    });
+  }
+}

@@ -68,7 +68,6 @@ interface DispatchWizardProps {
   applicators: WizardApplicator[];
   crews: WizardCrew[];
   performedBy: string;
-  /** Admins may override an expired-license dispatch (mirrors assign flow). */
   /** Called after a successful commit so the board can refetch. */
   /** Called with the assignments just dispatched. */
   onDispatched: (sent: DispatchAssignmentPayload[]) => void;

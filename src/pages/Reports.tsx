@@ -27,7 +27,7 @@ import YearEndSummaryDialog from '../components/reports/YearEndSummaryDialog';
 import { computeSeason, seasonStartDate, seasonEndDate, getSeasonDates } from '../utils/season';
 import { downloadYearEndSummaryPdf, downloadBatchYearEndSummaries, yearEndScopeRefusal } from '../lib/yearEndSummaryPdf';
 import type { YearEndSummaryOptions } from '../lib/yearEndSummaryPdf';
-import { localToday, formatLocalDate, parseLocalDate, todayInBusinessTz } from '../lib/dateUtils';
+import { localToday, addDaysToDate, parseLocalDate, todayInBusinessTz } from '../lib/dateUtils';
 import { Sentry } from '../lib/sentry';
 import { getRecognizedInvoiceCustomerIds } from '../lib/recognizedInvoiceCustomers';
 import { fetchAllRows, fetchAllRowsForIds, pageWithList } from '../lib/pagedRead';
@@ -139,23 +139,8 @@ function getPresetDates(preset: string): { start: string; end: string } {
   // to one in Chicago, where it is already tomorrow. On September 30 that
   // disagreement moves the SEASON, not just the end date: local Sep 30 / Chicago
   // Oct 1 would open "This Season" on the season that just closed.
-  //
-  // parseLocalDate() rebuilds the Chicago Y-M-D at LOCAL midnight, so the season
-  // helpers (which read getMonth/getFullYear) and formatLocalDate() all round-trip
-  // that same business day.
+  // Count both endpoints from one Chicago date, even across midnight or a clock change.
   const businessToday = todayInBusinessTz();
-  const now = parseLocalDate(businessToday);
-  // Day arithmetic goes through setDate rather than subtracting milliseconds:
-  // across a local DST spring-forward, `now - 30 * 86400000` lands at 23:00 on
-  // the previous day and formatLocalDate() then reports a date one day early.
-  const daysBefore = (days: number): string => {
-    // Clone the single captured business-day anchor. Sampling Chicago "today"
-    // again could straddle midnight and combine tomorrow's start with today's
-    // end, silently shortening the requested range by one day.
-    const d = new Date(now);
-    d.setDate(d.getDate() - days);
-    return formatLocalDate(d);
-  };
   switch (preset) {
     case 'this_season':
       return getSeasonDates();
@@ -168,9 +153,9 @@ function getPresetDates(preset: string): { start: string; end: string } {
       return { start: seasonStartDate(s), end: todayInBusinessTz() };
     }
     case 'last30':
-      return { start: daysBefore(30), end: formatLocalDate(now) };
+      return { start: addDaysToDate(businessToday, -29), end: businessToday };
     case 'last90':
-      return { start: daysBefore(90), end: formatLocalDate(now) };
+      return { start: addDaysToDate(businessToday, -89), end: businessToday };
     default:
       return { start: '', end: '' };
   }

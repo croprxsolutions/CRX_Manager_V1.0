@@ -349,6 +349,7 @@ export default function PaymentAllocation() {
       if (keepAllocations && prev.some((inv) => inv.allocated_cents > 0)) {
         toast('warning', STALE_LIST_MESSAGE);
       }
+      earlyPayPrior.current.clear();
       setInvoices(mapped);
     }
     setLoadingInvoices(false);
@@ -398,6 +399,7 @@ export default function PaymentAllocation() {
     setCustomerBoxText(null);
     prepayReadSeq.current += 1;
     setPrepayBalanceCents(null);
+    earlyPayPrior.current.clear();
     setInvoices([]);
     setCheckAmountInput('');
     setReferenceNumber('');
@@ -428,6 +430,9 @@ export default function PaymentAllocation() {
   const checkCents = checkCentsParsed ?? 0;
 
   const setAllocationForInvoice = useCallback((invoiceId: string, cents: number) => {
+    // A manual edit supersedes this row's Fill and any amount a different Fill cleared here.
+    earlyPayPrior.current.delete(invoiceId);
+    for (const prior of earlyPayPrior.current.values()) prior.delete(invoiceId);
     setInvoices((prev) =>
       prev.map((inv) =>
         inv.invoice_id === invoiceId ? { ...inv, allocated_cents: cents } : inv,
@@ -448,6 +453,7 @@ export default function PaymentAllocation() {
       checkCents,
       invoices.map((inv) => ({ id: inv.invoice_id, balance_cents: inv.balance_cents })),
     );
+    earlyPayPrior.current.clear();
     setInvoices((prev) =>
       prev.map((inv) => ({
         ...inv,
@@ -482,6 +488,7 @@ export default function PaymentAllocation() {
       return;
     }
     const allocMap = autoAllocate(fullBalanceCents, owed);
+    earlyPayPrior.current.clear();
     setInvoices((prev) =>
       prev.map((inv) => ({
         ...inv,
@@ -491,6 +498,7 @@ export default function PaymentAllocation() {
   }, [canPayFullBalance, checkAmountRefused, checkCents, invoices, toast]);
 
   const handleClearAllocations = useCallback(() => {
+    earlyPayPrior.current.clear();
     setInvoices((prev) => prev.map((inv) => ({ ...inv, allocated_cents: 0 })));
   }, []);
 
@@ -1068,14 +1076,14 @@ export default function PaymentAllocation() {
                       icon={<RotateCcw className="w-4 h-4" />}
                       onClick={handleClearAllocations}
                       showChevron={false}
-                      disabled={submitting || loadingInvoices || !hasAllocations}
+                      disabled={submitting || invoicesNotReady || !hasAllocations}
                     >
                       Clear
                     </Button>
                   </div>
                 </div>
 
-                {earlyPayCheckMatch && !loadingInvoices && (
+                {earlyPayCheckMatch && !invoicesNotReady && (
                   <div className="mb-3 flex flex-wrap items-center gap-x-3 gap-y-1 text-[13px] leading-5 text-secondary">
                     <span className="flex min-w-0 flex-[1_1_16rem] items-start gap-1.5">
                       <Tag aria-hidden="true" className="mt-0.5 h-4 w-4 shrink-0 text-crx-green" />

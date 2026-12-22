@@ -161,7 +161,7 @@ function OperatorMixer({ profileId }: { profileId?: string }) {
           onLeftover={(disposition, gallons) => void leftover(view.load, disposition, gallons)}
         />
       )}
-      <SavedTanksModal tanks={savedTanks} draftOpen={view.kind === 'mix'} onClose={closeSavedTanks} />
+      <SavedTanksModal tanks={savedTanks} draftOpen={view.kind === 'mix'} onClose={() => closeSavedTanks(false)} onChecked={() => closeSavedTanks(true)} />
       <MixerJobLoadsModal value={jobLoads} busy={saving} onClose={() => setJobLoads(null)} onOpen={(id) => void openLoad(id)} />
     </div>
   );
@@ -229,8 +229,8 @@ function useTankActions(profileId: string | undefined, mixer: ReturnType<typeof 
     setView({ kind: 'list' });
   }
 
-  function closeSavedTanks() {
-    savedTanks.forEach(({ id }) => acknowledge(id));
+  function closeSavedTanks(checked: boolean) {
+    if (checked) savedTanks.forEach(({ id }) => acknowledge(id));
     setSavedTanks([]);
   }
 
@@ -254,10 +254,14 @@ function useTankActions(profileId: string | undefined, mixer: ReturnType<typeof 
     const unsettledLoadId = tank.read();
     // Everything this login opened since this tab last looked, oldest first, before a new ID can exist.
     const saved: SavedTank[] = [];
-    for (const id of tank.unchecked()) {
+    const unchecked = tank.unchecked();
+    // An erased shared ID must not strand its tank: with nothing pending, the last tank opened is still the one to
+    // finish. The same ID and retry key keep a late save from counting twice.
+    const pendingId = unsettledLoadId ?? unchecked.at(-1);
+    for (const id of unchecked) {
       const found = await findSaved(tank, id);
       if (found) saved.push(found);
-      else if (id !== unsettledLoadId) {
+      else if (id !== pendingId) {
         toast('error', `Cannot verify ${tankCode(id)}. Check the saved loads with the office, then close this tab and open the mixer in a new one.`);
         return;
       }
@@ -278,10 +282,10 @@ function useTankActions(profileId: string | undefined, mixer: ReturnType<typeof 
       toast('error', `${noPlan.join(', ')} ${noPlan.length === 1 ? 'has' : 'have'} no products planned yet. Ask the office to add them to the job before its first load.`);
       return;
     }
-    const note = (unsettledLoadId ? 'If you already tapped Confirm, check saved loads first and retry only that same tank. If you backed out before confirming, continue here. ' : '')
+    const note = (pendingId ? 'If you already tapped Confirm, check saved loads first and retry only that same tank. If you backed out before confirming, continue here. ' : '')
       + 'Enter what really went in the tank. The plan for the acres left is shown under each product.'
       + (changedPlan.length > 0 ? ` The office changed the plan for ${changedPlan.join(', ')} since the last tank, so this tank starts from the current plan: pick again any product you swapped last time, and check each warehouse.` : '');
-    const tankId = unsettledLoadId ?? crypto.randomUUID();
+    const tankId = pendingId ?? crypto.randomUUID();
     tank.keep(tankId, unsettledLoadId);
     setView({ kind: 'mix', loadId: tankId, jobs: picked, rows, recipe, note });
   }
@@ -301,16 +305,12 @@ function useTankActions(profileId: string | undefined, mixer: ReturnType<typeof 
   }
 
   function showSaved(saved: SavedTank[]) {
-    const [{ id, load }] = saved;
-    if (saved.length === 1 && !load) {
-      toast('info', 'This tank was already saved but cannot be opened here. Check with the office before mixing a separate tank.');
-      acknowledge(id);
-    } else if (saved.length === 1 && load && view.kind !== 'mix') {
-      setSelected(new Set());
+    const [{ load }] = saved;
+    if (view.kind !== 'mix') setSelected(new Set());
+    if (saved.length === 1 && load && view.kind !== 'mix') {
       toast('info', 'This tank was already recorded. Check the amounts before starting another.');
       setView({ kind: 'load', load });
     } else {
-      if (view.kind !== 'mix') setSelected(new Set());
       setSavedTanks(saved);
     }
     void refresh();
@@ -358,7 +358,8 @@ function useTankActions(profileId: string | undefined, mixer: ReturnType<typeof 
       throw error;
     }
     tank.clear(id);
-    toast('success', 'Load confirmed. CRX stock was taken from the confirmed amounts.');
+    // The server answers a replay exactly like a first save, so never imply this tap took stock again.
+    toast('success', `${tankCode(id)} is recorded. Stock was taken once for this tank.`);
     setSelected(new Set());
     setView({ kind: 'load', load });
     void refresh();

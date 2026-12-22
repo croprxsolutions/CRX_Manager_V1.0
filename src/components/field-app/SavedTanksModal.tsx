@@ -1,3 +1,4 @@
+import Button from '../ui/Button';
 import Modal from '../ui/Modal';
 import { LEFTOVER_LABELS, currentInputs } from './mixerLoadDraft';
 import type { FieldLoad } from './mixerTabletApi';
@@ -6,14 +7,28 @@ import { tankCode } from './tankCode';
 /** A tank already recorded; load is null when it was saved but this login can no longer open it. */
 export interface SavedTank { id: string; load: FieldLoad | null }
 
-/** Tanks saved elsewhere under this login, shown before another may start. draftOpen: typed entries are still behind it. */
-export default function SavedTanksModal({ tanks, draftOpen, onClose }: { tanks: SavedTank[]; draftOpen: boolean; onClose: () => void }) {
+interface SavedTanksModalProps {
+  tanks: SavedTank[];
+  /** Typed entries are still behind the dialog. */
+  draftOpen: boolean;
+  /** Closed without checking (X, Escape, backdrop): the tanks are shown again. */
+  onClose: () => void;
+  onChecked: () => void;
+}
+
+/** Tanks saved elsewhere under this login, shown before another may start. */
+export default function SavedTanksModal({ tanks, draftOpen, onClose, onChecked }: SavedTanksModalProps) {
   return (
-    <Modal open={tanks.length > 0} onClose={onClose} title={tanks.length > 1 ? 'These tanks were already recorded' : 'This tank was already recorded'}>
+    <Modal
+      open={tanks.length > 0}
+      onClose={onClose}
+      title={tanks.length > 1 ? 'These tanks were already recorded' : 'This tank was already recorded'}
+      footer={<Button size="lg" onClick={onChecked}>{tanks.length > 1 ? 'I checked these loads' : 'I checked this load'}</Button>}
+    >
       <div className="space-y-6">
         <p>
           {draftOpen
-            ? 'No new amounts were saved. Compare this load with your entries before going back to jobs for a separate tank.'
+            ? 'No new amounts were saved. Close this to see your entries. Tap Confirm load to see the saved load again. For a separate tank, go back to jobs.'
             : 'No new tank was started. Check these loads before mixing a separate tank.'}
         </p>
         {tanks.map(({ id, load }) => (load ? (

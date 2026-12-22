@@ -13,6 +13,7 @@ import { useCustomerParam } from '../hooks/useCustomerParam';
 import { useToast } from '../components/ui/Toast';
 import { supabase, assertRpcResult } from '../lib/db';
 import { fetchAllRows, PAGE_SIZE, pageWithList } from '../lib/pagedRead';
+import { requiredDateRangePrompt } from '../lib/paymentDateRange';
 import { isLedgerContinuous, isSameTransaction } from '../lib/transactionLedger';
 import { exportToCSV, fmtDateCSV } from '../lib/csvExport';
 import { downloadReportPdf, type ReportPdfColumn } from '../lib/reportPdf';
@@ -102,7 +103,8 @@ export default function CustomerTransactionReview() {
     setLoading(false);
   }, [customerId, startDate, endDate, toast]);
 
-  const ready = Boolean(customerId && startDate && endDate);
+  const prompt = requiredDateRangePrompt(startDate, endDate, customerId ? undefined : 'Select a customer and date range');
+  const ready = !prompt;
   useEffect(() => {
     if (ready) fetchData();
     // A cleared customer or date: a read still running for the old choice must not land.
@@ -209,6 +211,7 @@ export default function CustomerTransactionReview() {
 
       <ReportShell
         onDateChange={handleDateChange}
+        showAllTime={false}
         onExportCSV={data.length > 0 ? handleCSV : undefined}
         onExportPDF={data.length > 0 ? handlePDF : undefined}
         extraControls={
@@ -251,10 +254,9 @@ export default function CustomerTransactionReview() {
             <DataTable
               data={data as unknown as Record<string, unknown>[]}
               columns={columns as unknown as Column<Record<string, unknown>>[]}
-              emptyTitle="No transactions"
-              emptyDescription={!customerId ? 'Select a customer and date range' : undefined}
+              emptyTitle={prompt ?? 'No transactions'}
               // A read left running for a cleared customer never finishes its loading state.
-              loading={ready && loading}
+              loading={ready && !current}
               loadError={failed}
               onRetry={ready ? () => { void fetchData(); } : undefined}
             />

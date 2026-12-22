@@ -112,6 +112,8 @@ export default function SearchableSelect({
     }
 
     if (event.key === 'Escape') {
+      // An open list takes this Escape; a dialog around the box (it listens on document) closes on the next one.
+      if (isOpen) event.nativeEvent.stopPropagation();
       setIsOpen(false);
     }
   };

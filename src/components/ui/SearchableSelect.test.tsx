@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { fireEvent, render, screen } from '@testing-library/react';
 import SearchableSelect from './SearchableSelect';
+import Modal from './Modal';
 
 const options = [
   { value: 'north', label: 'North Farm', sublabel: '1001' },
@@ -113,5 +114,22 @@ describe('SearchableSelect', () => {
 
     expect(input).toHaveValue('North Farm');
     expect(onChange).not.toHaveBeenCalled();
+  });
+
+  it('inside a dialog, the first Escape closes the list and the second closes the dialog', () => {
+    const onClose = vi.fn();
+    render(
+      <Modal open onClose={onClose} title="Pick">
+        <SearchableSelect options={options} value="" onChange={vi.fn()} label="Customer" />
+      </Modal>,
+    );
+    const input = screen.getByRole('combobox', { name: 'Customer' });
+    fireEvent.click(input);
+    expect(screen.getByRole('listbox')).toBeInTheDocument();
+    fireEvent.keyDown(input, { key: 'Escape' });
+    expect(screen.queryByRole('listbox')).not.toBeInTheDocument();
+    expect(onClose).not.toHaveBeenCalled();
+    fireEvent.keyDown(input, { key: 'Escape' });
+    expect(onClose).toHaveBeenCalledTimes(1);
   });
 });

@@ -27,6 +27,7 @@ import { parseLocalDate } from '../lib/dateUtils';
 import { computeSeason } from '../utils/season';
 import { formatExactCents, formatUSD as fmt } from '../lib/money';
 import { isWholeCentDollarInput, MONEY_PRECISION_MESSAGE, parseDollarsToCents } from '../lib/parseCents';
+import { parseRebateAmount, savedProgramMatches } from '../lib/rebateProgramSave';
 import type { RebateProgram, RebateClaim, RebateClaimStatus } from '../types';
 import { ProductOptionDetails, productOptionLabel, type ProductOptionPresentationModel } from '../components/products/ProductOptionPresentation';
 import { toSentryError } from '../lib/sentryError';
@@ -204,6 +205,29 @@ function Rebates() {
   });
 
   const [saving, setSaving] = useState(false);
+  // A save may finish after its form was cancelled and another opened. Each form open or close
+  // moves its counter on; a reply for an older form still refreshes the list but must not close
+  // or reset the newer one. `savesInFlight` keeps the Save buttons busy until the last reply.
+  const programFormSession = useRef(0);
+  const claimFormSession = useRef(0);
+  const savesInFlight = useRef(0);
+  const trackSaving = (busy: boolean) => {
+    savesInFlight.current = Math.max(0, savesInFlight.current + (busy ? 1 : -1));
+    setSaving(savesInFlight.current > 0);
+  };
+  // One id per Add Program form: a retry after a lost reply re-sends the same id, so it cannot
+  // create a second program. Null while an existing program is being edited.
+  const newProgramId = useRef<string | null>(null);
+  // A status change already running for a claim; a second click on it is ignored.
+  const claimTransitionsRunning = useRef<Set<string>>(new Set());
+  const closeProgramModal = () => {
+    programFormSession.current += 1;
+    setPModalOpen(false);
+  };
+  const closeClaimModal = () => {
+    claimFormSession.current += 1;
+    setCModalOpen(false);
+  };
 
   // Confirm modal states
   const [deleteProgramConfirmOpen, setDeleteProgramConfirmOpen] = useState(false);
@@ -306,6 +330,8 @@ function Rebates() {
 
   // ===== Program CRUD =====
   const openAddProgram = () => {
+    programFormSession.current += 1;
+    newProgramId.current = crypto.randomUUID();
     setPEditId(null);
     setPForm({
       program_name: '',
@@ -326,6 +352,8 @@ function Rebates() {
 
   const openEditProgram = (p: ProgramRow) => {
     if (!isAdmin) return;
+    programFormSession.current += 1;
+    newProgramId.current = null;
     setPEditId(p.id);
     setPForm({
       program_name: p.program_name,
@@ -350,13 +378,19 @@ function Rebates() {
       toast('error', 'Fill in required fields');
       return;
     }
+    const rebateAmount = parseRebateAmount(pForm.rebate_amount);
+    if (!rebateAmount.ok) {
+      toast('error', rebateAmount.message);
+      return;
+    }
+    const formSession = programFormSession.current;
     const payload = {
       program_name: pForm.program_name,
       manufacturer: pForm.manufacturer,
       season: pForm.season,
       product_id: pForm.product_id || null,
       rebate_type: pForm.rebate_type,
-      rebate_amount: Number(pForm.rebate_amount) || 0,
+      rebate_amount: rebateAmount.dollars,
       rebate_pct: pForm.rebate_pct ? Number(pForm.rebate_pct) : null,
       min_volume: pForm.min_volume ? Number(pForm.min_volume) : null,
       max_volume: pForm.max_volume ? Number(pForm.max_volume) : null,
@@ -371,17 +405,29 @@ function Rebates() {
           const result = await supabase.from('rebate_programs').update(payload).eq('id', pEditId).select();
           checkMutationResult(result, 'Update rebate program');
         } else {
-          const result = await supabase.from('rebate_programs').insert(payload).select();
+          const newId = newProgramId.current;
+          if (!newId) throw new Error('Close this form and open a new program form to try again.');
+          const result = await supabase.from('rebate_programs').insert({ id: newId, ...payload }).select();
+          if ((result.error as { code?: string } | null)?.code === '23505') {
+            // This form already saved the program and only the reply was lost. Report it saved
+            // only if the stored row is exactly what this form holds; never create a second one.
+            const { data: saved, error: readError } = await supabase
+              .from('rebate_programs').select('*').eq('id', newId).maybeSingle();
+            if (readError) throw readError;
+            if (savedProgramMatches(saved, payload)) return;
+            fetchPrograms();
+            throw new Error('An earlier attempt already created this program with different details. Check the list before creating it again.');
+          }
           checkMutationResult(result, 'Create rebate program');
           if (profile) logActivity({ event: 'rebate_program_created', description: `Rebate program "${pForm.program_name}" created`, performedBy: profile.id });
         }
       },
       toast,
-      setLoading: setSaving,
+      setLoading: trackSaving,
       successMessage: pEditId ? 'Rebate program updated' : 'Rebate program created',
       sentryTag: pEditId ? 'update_rebate_program' : 'create_rebate_program',
       onSuccess: () => {
-        setPModalOpen(false);
+        if (formSession === programFormSession.current) closeProgramModal();
         fetchPrograms();
       },
     });
@@ -395,6 +441,7 @@ function Rebates() {
     // both calls share the same page-scoped key and the server replays
     // A's cached result without inserting claim B.
     createClaimKey.resetKey();
+    claimFormSession.current += 1;
     setCForm({
       program_id: '',
       order_id: '',
@@ -423,6 +470,7 @@ function Rebates() {
       toast('error', `Claim amount must be more than $0.00. ${MONEY_PRECISION_MESSAGE}`);
       return;
     }
+    const formSession = claimFormSession.current;
 
     await runCriticalAction<{ claim_id: string; claim_number: string }>({
       action: async () => {
@@ -449,7 +497,7 @@ function Rebates() {
             fetchClaims();
             const earlier = getIdempotencyMismatchResult(error, 'create_rebate_claim');
             if (typeof earlier?.claim_number === 'string') {
-              setCModalOpen(false);
+              if (formSession === claimFormSession.current) closeClaimModal();
               throw new Error(`Claim ${earlier.claim_number} was already created by an earlier attempt. Open it to make changes.`);
             }
           }
@@ -460,11 +508,14 @@ function Rebates() {
         return result;
       },
       toast,
-      setLoading: setSaving,
+      setLoading: trackSaving,
       sentryTag: 'create_rebate_claim',
       onSuccess: (result) => {
-        createClaimKey.resetKey();
-        setCModalOpen(false);
+        // A reply for a form that was cancelled and replaced leaves the newer form (and its key) alone.
+        if (formSession === claimFormSession.current) {
+          createClaimKey.resetKey();
+          closeClaimModal();
+        }
         fetchClaims();
         toast('success', `Claim ${result?.claim_number ?? ''} created`);
       },
@@ -473,6 +524,10 @@ function Rebates() {
 
   const updateClaimStatus = async (claimId: string, newStatus: RebateClaimStatus) => {
     if (!isAdmin) return;
+    // A double-click would run this twice; the second run replays the first one's saved result
+    // and wrote the same Activity entry again.
+    if (claimTransitionsRunning.current.has(claimId)) return;
+    claimTransitionsRunning.current.add(claimId);
     const scope = `${claimId}:${newStatus}`;
     let idempotencyKey = transitionKeysRef.current.get(scope);
     if (!idempotencyKey) {
@@ -512,7 +567,7 @@ function Rebates() {
         transitionKeysRef.current.delete(scope);
         fetchClaims();
       },
-    });
+    }).finally(() => claimTransitionsRunning.current.delete(claimId));
   };
 
   // ===== Delete Program =====
@@ -828,7 +883,7 @@ function Rebates() {
       </Card>
 
       {/* ========== PROGRAM MODAL ========== */}
-      <Modal open={isAdmin && pModalOpen} onClose={() => setPModalOpen(false)} title={pEditId ? 'Edit Rebate Program' : 'New Rebate Program'} size="large">
+      <Modal open={isAdmin && pModalOpen} onClose={closeProgramModal} title={pEditId ? 'Edit Rebate Program' : 'New Rebate Program'} size="large">
         <div className="space-y-4">
           <div className="grid grid-cols-2 gap-4">
             <Input
@@ -932,7 +987,7 @@ function Rebates() {
           />
 
           <div className="flex justify-end gap-3 pt-2">
-            <Button variant="ghost" onClick={() => setPModalOpen(false)}>
+            <Button variant="ghost" onClick={closeProgramModal}>
               Cancel
             </Button>
             <Button onClick={handleSaveProgram} loading={saving}>
@@ -963,7 +1018,7 @@ function Rebates() {
       />
 
       {/* ========== CLAIM MODAL ========== */}
-      <Modal open={cModalOpen} onClose={() => setCModalOpen(false)} title="New Rebate Claim">
+      <Modal open={cModalOpen} onClose={closeClaimModal} title="New Rebate Claim">
         <div className="space-y-4">
           <div>
             <label className="text-sm font-medium text-nav-dark">Rebate Program *</label>
@@ -1059,7 +1114,7 @@ function Rebates() {
           />
 
           <div className="flex justify-end gap-3 pt-2">
-            <Button variant="ghost" onClick={() => setCModalOpen(false)}>
+            <Button variant="ghost" onClick={closeClaimModal}>
               Cancel
             </Button>
             <Button onClick={handleSaveClaim} loading={saving}>

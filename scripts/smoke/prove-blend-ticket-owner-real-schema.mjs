@@ -227,7 +227,7 @@ const FUNCTIONS = `p.pronamespace = 'public'::regnamespace`;
 /** Every public function, policy and trigger except the named attribute `without`. */
 const catalog = (withBodies) => scalar(`SELECT md5((SELECT string_agg(concat_ws('|', p.oid::regprocedure, p.proowner::regrole, p.prosecdef, p.provolatile::text, p.proconfig::text, pg_get_function_arguments(p.oid), pg_get_function_result(p.oid), p.proacl::text
     ${withBodies ? ", md5(replace(p.prosrc, chr(13), ''))" : ''}), chr(10) ORDER BY p.oid::regprocedure::text) FROM pg_proc p WHERE ${FUNCTIONS}
-      ${withBodies ? '' : "AND p.proname NOT IN ('can_change_blend_ticket', '_require_blend_tickets_page', '_require_own_blend_tickets', '_guard_blend_ticket_uploader')"})
+      ${withBodies ? '' : "AND p.proname NOT IN ('can_change_blend_ticket', '_require_blend_tickets_page', '_require_own_blend_tickets', '_guard_blend_ticket_uploader', '_guard_blend_ticket_line_owner')"})
   ${withBodies ? `|| (SELECT string_agg(concat_ws('|', tablename, policyname, permissive, roles::text, cmd, qual, with_check), chr(10) ORDER BY tablename, policyname) FROM pg_policies WHERE schemaname = 'public')
   || (SELECT string_agg(pg_get_triggerdef(oid), chr(10) ORDER BY tgrelid::regclass::text, tgname) FROM pg_trigger WHERE NOT tgisinternal)` : ''});`);
 
@@ -332,7 +332,7 @@ try {
   for (const [name, text] of Object.entries(probe(refusedList()))) {
     const action = Object.keys(ACTIONS).find((a) => name.includes(`: ${a}`) && (name.endsWith(`: ${a}`) || name.includes(`: ${a},`)));
     if (ACTIONS[action].rpc) check(name, text, `${name.startsWith('P3') ? PAGE : DENIED} , nothing changed true`);
-    else check(name, text, action.startsWith('add') ? /^42501 new row violates row-level security policy.*nothing changed true$/ : 'allowed 0 rows, nothing changed true');
+    else check(name, text, action.startsWith('add') ? `${name.startsWith('P3') ? PAGE : DENIED} , nothing changed true` : 'allowed 0 rows, nothing changed true');
   }
 
   console.log('\n[the rest of the contract]');
@@ -364,7 +364,7 @@ try {
     if (name.startsWith('P3')) return PAGE;
     if (name.startsWith('P4')) return name.includes('pick a quoted price') ? /^P0001 SALESMAN_SCOPE_DENIED: .*nothing more written true$/ : 'allowed, same answer true, nothing more written true';
     if (name.startsWith('role today')) return 'allowed';
-    if (name.startsWith('P7 move my')) return '42501, nothing changed true';
+    if (name.startsWith('P7 move my')) return 'P0001, nothing changed true';
     if (name.startsWith('P7 move a')) return 'allowed 0 rows, nothing changed true';
     return {
       'P7 a foreign ticket keeps its salesperson': 'allowed 0 rows',
@@ -382,14 +382,21 @@ try {
   for (const [name, text] of Object.entries(rest)) check(name, text, expectRest(name));
 
   console.log('\n[wait] real connections');
-  for (const action of ['approve', 'reject', 'save', 'save fields', 'pick a quoted price', 'billing status', 'file (stock at completion)', 'file (batch stock)', 'delete']) {
+  for (const action of ['approve', 'reject', 'save', 'save fields', 'pick a quoted price', 'billing status', 'file (stock at completion)', 'file (batch stock)', 'delete',
+    'change a product line directly', 'remove a product line directly', 'add a product line directly', 'change a field row directly', 'remove a field row directly', 'add a field row directly']) {
     const t = ticket('mine', ACTIONS[action].state);
     await proveChangeDuringWait(`P6 ${action}: the ticket goes to another rep during the wait`, `UPDATE public.blend_tickets SET salesman_id = '${REPB}' WHERE id = '${t}';`,
       `UPDATE public.blend_tickets SET salesman_id = NULL, updated_at = '2027-05-03T12:00:00Z' WHERE id = '${t}';`, REP, action, 'mine',
-      ACTIONS[action].rpc ? DENIED.slice(6) : 'ALLOWED 0 rows');
+      action === 'delete' ? 'ALLOWED 0 rows' : DENIED.slice(6));
   }
   await proveChangeDuringWait('P6 approve: the page is turned off during the wait', `UPDATE public.profiles SET denied_pages = ARRAY['blend-tickets'] WHERE id = '${REP}';`,
     `UPDATE public.profiles SET denied_pages = '{}' WHERE id = '${REP}';`, REP, 'approve', 'mine', PAGE.slice(6));
+  await proveChangeDuringWait('P6 change a product line directly: the page is turned off during the wait', `UPDATE public.profiles SET denied_pages = ARRAY['blend-tickets'] WHERE id = '${REP}';`,
+    `UPDATE public.profiles SET denied_pages = '{}' WHERE id = '${REP}';`, REP, 'change a product line directly', 'mine', PAGE.slice(6));
+  for (const action of ['change a product line directly', 'change a field row directly']) {
+    await proveChangeDuringWait(`P6 ${action}: an admin still can after the ticket changes hands`, `UPDATE public.blend_tickets SET salesman_id = '${REPB}' WHERE id = '${ticket('mine', 'fresh')}';`,
+      `UPDATE public.blend_tickets SET salesman_id = NULL, updated_at = '2027-05-03T12:00:00Z' WHERE id = '${ticket('mine', 'fresh')}';`, ADMIN, action, 'mine', 'ALLOWED 1 rows');
+  }
   await proveOppositeOrder();
 
   console.log('\n[reverse]');

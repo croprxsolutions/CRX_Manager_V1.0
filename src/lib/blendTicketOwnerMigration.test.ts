@@ -58,10 +58,15 @@ describe('blend ticket owner migration', () => {
   it('gives app users the rule and none of the private steps', () => {
     expect(migration).toContain('GRANT EXECUTE ON FUNCTION public.can_change_blend_ticket(uuid, uuid) TO authenticated, service_role;');
     expect(migration.match(/^GRANT /gm)).toHaveLength(1);
-    for (const fn of ['_require_blend_tickets_page()', '_require_own_blend_tickets(uuid[])', '_guard_blend_ticket_uploader()']) {
+    for (const fn of ['_require_blend_tickets_page()', '_require_own_blend_tickets(uuid[])', '_guard_blend_ticket_uploader()', '_guard_blend_ticket_line_owner()']) {
       expect(migration).toContain(`REVOKE ALL ON FUNCTION public.${fn} FROM PUBLIC, anon, authenticated, service_role;`);
     }
   });
+});
+
+it.each(['blend_ticket_products', 'blend_ticket_fields'])('asks the rule again under the lock for a direct change to %s', table => {
+  expect(migration).toContain(`CREATE TRIGGER ${table}_guard_owner\n  BEFORE INSERT OR UPDATE OR DELETE ON public.${table}\n  FOR EACH ROW WHEN (current_user = 'authenticated')`);
+  expect(reverse).toContain(`DROP TRIGGER ${table}_guard_owner ON public.${table};`);
 });
 
 describe('canChangeBlendTicket', () => {

@@ -3,7 +3,7 @@ import { expect, test, type Page } from '@playwright/test';
 import { IS_SCREEN_WALK } from '../target.mjs';
 import { localSql } from './local-db';
 
-/** Blend tickets are changed by their own rep or an admin (20270501150000). Invented data only. */
+/** Blend tickets are changed by their own rep or an admin (20270501160000). Invented data only. */
 test('a sales rep changes only their own and shared blend tickets, and an admin any', async ({ page, browser, baseURL }) => {
   test.skip(!IS_SCREEN_WALK, 'Requires the checkout-owned walkthrough lane.');
   test.setTimeout(180_000);

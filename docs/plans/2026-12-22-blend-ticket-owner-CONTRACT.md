@@ -32,7 +32,7 @@ The rule reads `uploaded_by`, `salesman_id`, and the profiles table. It never tr
 | File application record | `create_application_record_from_blend_ticket` | page, then owner, on both paths; the Jobs page rule for batch jobs stays |
 | Pick a quoted price | `set_blend_ticket_product_quote_price` | page, then owner |
 | Billing status | `update_blend_ticket_billing_status` (no screen calls it) | page, then owner |
-| Delete, and any direct table change | row security on `blend_tickets`, `blend_ticket_products`, `blend_ticket_fields` | the same rule |
+| Delete, and any direct table change | row security on `blend_tickets`, `blend_ticket_products`, `blend_ticket_fields`; a trigger on the last two asks again once the ticket is locked | the same rule |
 
 Only admins can change `uploaded_by` once a ticket exists. A salesperson can already only go from blank to the rep doing it.
 
@@ -68,7 +68,7 @@ A batch approve or reject that includes any ticket the rep may not change is ref
 
 One PR. The screens only hide actions, using columns they already load, so either half works without the other: the old screens on the new database show the refusal, and the new screens on the old database hide actions that would have worked. Migration first at release, as usual.
 
-Undo: `scripts/smoke/blend-ticket-owner-reverse.sql` puts back the seven earlier bodies and the earlier policies and drops the added helpers and trigger. No row is touched either way.
+Undo: `scripts/smoke/blend-ticket-owner-reverse.sql` puts back the seven earlier bodies and the earlier policies and drops the added helpers and triggers. No row is touched either way.
 
 ## Proof cases
 
@@ -95,7 +95,7 @@ One challenge, 57 findings. Each is corrected here, answered with evidence, or d
 - **Decided by Mason:** role read today or at entry time (decision 3).
 - **Corrected above:** the "nobody on record" case is removed because the column is never empty; a switched-off admin still counts as an admin; the price picker tells the rep up front.
 - **Separate read policies:** products and fields had one policy for reading and writing, so narrowing it alone would have hidden lines. Reading now has its own policy, unchanged in who it covers. Both directions of moving a line between tickets are proved.
-- **Stated limits:** delete is the existing soft delete; no hard delete or direct insert is opened. A whole batch is refused when it holds any foreign ticket, whatever its state. The decision point is the check made while the ticket is locked; a page or role change after that applies to the next request. Direct table changes have no such lock on the owner check, so an ownership change at the same moment applies to the next one.
+- **Stated limits:** delete is the existing soft delete; no hard delete or direct insert is opened. A whole batch is refused when it holds any foreign ticket, whatever its state. The decision point is the check made while the ticket is locked; a page or role change after that applies to the next request. A direct change to a product or field row locks its ticket and is checked again there, so an ownership or page change that lands during the wait counts.
 - **Billing is the one exception.** `create_invoice_from_blend_ticket` keeps its own salesperson rule.
 - **Undo restores the earlier rules**, so the owner check stops applying if the reverse file is used.
 - **Left as they are:** earlier retry-key behavior, including that the same tickets in another order count as another request.

@@ -1,5 +1,5 @@
 -- ============================================================================
--- 20270501150000_blend_ticket_owner
+-- 20270501160000_blend_ticket_owner
 -- A blend ticket is changed by its own sales rep or an admin (Mason, 2026-12-22; #3419).
 -- ============================================================================
 -- Contract: docs/plans/2026-12-22-blend-ticket-owner-CONTRACT.md.
@@ -17,7 +17,9 @@
 --     create_application_record_from_blend_ticket, set_blend_ticket_product_quote_price,
 --     update_blend_ticket_billing_status.
 --   Row security: direct changes to tickets, their products and their fields follow the same rule; reading is unchanged.
---   One trigger: a signed-in person who is not an admin cannot change who entered a ticket.
+--   blend_tickets_guard_uploader: a signed-in person who is not an admin cannot change who entered a ticket.
+--   blend_ticket_products_guard_owner, blend_ticket_fields_guard_owner: a direct change to a product or field row locks
+--   its ticket and then asks the rule again, so an ownership change that landed during a wait counts.
 --
 -- NOT CHANGED: signatures, defaults, owners, SECURITY DEFINER, search_path, EXECUTE grants, retry-key rules, stock,
 --   prices, invoices, and who can read. Billing a ticket and creating a ticket are untouched. No row changes.
@@ -702,6 +704,33 @@ CREATE TRIGGER blend_tickets_guard_uploader
   FOR EACH ROW WHEN (OLD.uploaded_by IS DISTINCT FROM NEW.uploaded_by)
   EXECUTE FUNCTION public._guard_blend_ticket_uploader();
 
+-- Row security reads the ticket as it was when the statement began. A direct change can then wait on the ticket's lock,
+-- so ask again once the lock is held. Only direct changes: the functions above run as their owner and already asked.
+CREATE FUNCTION public._guard_blend_ticket_line_owner()
+RETURNS trigger
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public, pg_temp
+AS $function$
+BEGIN
+  PERFORM public._require_own_blend_tickets(CASE TG_OP
+    WHEN 'INSERT' THEN ARRAY[NEW.blend_ticket_id]
+    WHEN 'DELETE' THEN ARRAY[OLD.blend_ticket_id]
+    ELSE ARRAY[OLD.blend_ticket_id, NEW.blend_ticket_id]
+  END);
+  RETURN CASE WHEN TG_OP = 'DELETE' THEN OLD ELSE NEW END;
+END;
+$function$;
+REVOKE ALL ON FUNCTION public._guard_blend_ticket_line_owner() FROM PUBLIC, anon, authenticated, service_role;
+CREATE TRIGGER blend_ticket_products_guard_owner
+  BEFORE INSERT OR UPDATE OR DELETE ON public.blend_ticket_products
+  FOR EACH ROW WHEN (current_user = 'authenticated')
+  EXECUTE FUNCTION public._guard_blend_ticket_line_owner();
+CREATE TRIGGER blend_ticket_fields_guard_owner
+  BEFORE INSERT OR UPDATE OR DELETE ON public.blend_ticket_fields
+  FOR EACH ROW WHEN (current_user = 'authenticated')
+  EXECUTE FUNCTION public._guard_blend_ticket_line_owner();
+
 DO $postflight$
 DECLARE
   v_bad text;
@@ -749,15 +778,17 @@ DECLARE
   v_fn regprocedure;
 BEGIN
   IF (SELECT count(*) FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace
-        AND p.proname IN ('can_change_blend_ticket', '_require_blend_tickets_page', '_require_own_blend_tickets', '_guard_blend_ticket_uploader')
+        AND p.proname IN ('can_change_blend_ticket', '_require_blend_tickets_page', '_require_own_blend_tickets', '_guard_blend_ticket_uploader',
+                          '_guard_blend_ticket_line_owner')
         AND p.prosecdef
-        AND p.proowner = (SELECT o.proowner FROM pg_proc o WHERE o.oid = 'public.save_blend_ticket(uuid,jsonb,jsonb,uuid,text)'::regprocedure)) <> 4 THEN
+        AND p.proowner = (SELECT o.proowner FROM pg_proc o WHERE o.oid = 'public.save_blend_ticket(uuid,jsonb,jsonb,uuid,text)'::regprocedure)) <> 5 THEN
     RAISE EXCEPTION 'BLEND_TICKET_OWNER_POSTFLIGHT: the added functions differ in owner, security or number';
   END IF;
   FOREACH v_fn IN ARRAY ARRAY[
     'public._require_blend_tickets_page()'::regprocedure,
     'public._require_own_blend_tickets(uuid[])'::regprocedure,
-    'public._guard_blend_ticket_uploader()'::regprocedure
+    'public._guard_blend_ticket_uploader()'::regprocedure,
+    'public._guard_blend_ticket_line_owner()'::regprocedure
   ] LOOP
     IF has_function_privilege('anon', v_fn, 'EXECUTE') OR has_function_privilege('authenticated', v_fn, 'EXECUTE')
        OR has_function_privilege('service_role', v_fn, 'EXECUTE') THEN
@@ -768,9 +799,11 @@ BEGIN
      OR NOT has_function_privilege('authenticated', 'public.can_change_blend_ticket(uuid,uuid)', 'EXECUTE') THEN
     RAISE EXCEPTION 'BLEND_TICKET_OWNER_POSTFLIGHT: can_change_blend_ticket grants differ';
   END IF;
-  IF NOT EXISTS (SELECT 1 FROM pg_trigger t WHERE t.tgrelid = 'public.blend_tickets'::regclass
-                    AND t.tgname = 'blend_tickets_guard_uploader' AND t.tgenabled = 'O') THEN
-    RAISE EXCEPTION 'BLEND_TICKET_OWNER_POSTFLIGHT: the uploader trigger is missing or off';
+  IF (SELECT count(*) FROM pg_trigger t WHERE t.tgenabled = 'O' AND (t.tgrelid, t.tgname::text) IN (
+        ('public.blend_tickets'::regclass, 'blend_tickets_guard_uploader'),
+        ('public.blend_ticket_products'::regclass, 'blend_ticket_products_guard_owner'),
+        ('public.blend_ticket_fields'::regclass, 'blend_ticket_fields_guard_owner'))) <> 3 THEN
+    RAISE EXCEPTION 'BLEND_TICKET_OWNER_POSTFLIGHT: an owner trigger is missing or off';
   END IF;
 END;
 $added$;

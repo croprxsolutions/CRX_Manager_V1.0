@@ -962,16 +962,49 @@ export async function prove({ H, say, CASES, SQL, HASH, CANDIDATE, REVERSE, spaw
   close(J32.job);
   const c32 = call(ADMIN, startExpr(J32.job, 'field B was not sprayed'), 'start 32');
   const zero32 = editPassRaw(ADMIN, J32.job, p32b, J32.fields[1], 0, [[L32, 0]], { hour: '10' });
-  const fin32 = zero32.startsWith('ok|') ? rpc(ADMIN, finishExpr(J32.job, c32.correction_id), { commit: false }) : 'not reached';
-  // Sol r5 LOW: the live pass writer never stores a zero-acre segment, so a zero-acre pass cannot reach Finish; the
-  // MISSING_FIELD rule for one is defensive. The case proves the writer's refusal and that Finish was not reached.
-  caseResult(32, 'A pass cannot be corrected to zero acres (the pass writer refuses the zero-acre segment), so it never accounts for its field',
-    'edit refused FIELD_PASS_SEGMENT_INVALID; Finish not reached', `edit ${zero32.split(':')[0].split('|').at(-1).slice(0, 40)}; finish ${fin32}`,
-    refused(zero32, 'FIELD_PASS_SEGMENT_INVALID') && fin32 === 'not reached');
-  if (zero32.startsWith('ok|')) {
-    editPassRaw(ADMIN, J32.job, p32b, J32.fields[1], 10, [[L32, 10]], { hour: '10' });
-  }
-  call(ADMIN, finishExpr(J32.job, c32.correction_id), 'finish 32');
+  // The pass writer refuses a zero-acre tank line, but saves zero acres with no tank line; Finish refuses that one.
+  const emptyPass = (actor, job, record, field, load, applicator = APP) => rpc(actor, saveExpr(job,
+    { ...payload(field, 0, [[load, 0]], { hour: '10' }), applicator_id: applicator, segments: [] }, `edit-${nid()}`, record));
+  const empty32 = emptyPass(ADMIN, J32.job, p32b, J32.fields[1], L32);
+  const fin32 = rpc(ADMIN, finishExpr(J32.job, c32.correction_id), { commit: false });
+  const back32 = editPassRaw(ADMIN, J32.job, p32b, J32.fields[1], 10, [[L32, 10]], { hour: '10' });
+  const done32 = rpc(ADMIN, finishExpr(J32.job, c32.correction_id));
+  caseResult(32, 'A filed pass edited to zero acres: a zero-acre tank line is refused; without a tank line it saves but Finish refuses, even for an admin; with its acres back Finish works',
+    'edit FIELD_PASS_SEGMENT_INVALID; empty edit ok, Finish FIELD_CORRECTION_ZERO_ACRES; acres back ok, Finish ok',
+    `edit ${zero32.split(':')[0].split('|').at(-1).slice(0, 40)}; empty edit ${empty32.slice(0, 2)}, finish ${fin32.split(':')[0].split('|').at(-1).slice(0, 60)}; back ${back32.slice(0, 2)}, finish ${done32.slice(0, 2)}`,
+    refused(zero32, 'FIELD_PASS_SEGMENT_INVALID') && empty32.startsWith('ok|') && refused(fin32, 'FIELD_CORRECTION_ZERO_ACRES')
+      && back32.startsWith('ok|') && done32.startsWith('ok|'));
+
+  // 46. The pass's named applicator, now in the office, neither created the job nor entered the pass: they can edit it, but not
+  // take its spray record out. On a one-field job, so the refusal also holds on the ended-unsprayed path.
+  const OTHER_APP = nid();
+  psql(`INSERT INTO auth.users(id,email,raw_user_meta_data) VALUES
+    ('${OTHER_APP}','f25-app2@example.invalid','{"full_name":"[F25] Applicator Two","role":"applicator"}'::jsonb);`);
+  const P46 = mkProduct();
+  const V46 = mkVehicle();
+  const J46 = mkJob({ fields: [10], recipe: [{ product: P46, rate: 1 }], vehicle: V46 });
+  const L46 = nid();
+  confirm(L46, { vehicle: V46, jobs: [J46.job], finished: 200, inputs: [{ product: P46, amount: 10, job: J46.job, line: J46.lines[0] }] });
+  const p46 = pass(J46.job, J46.fields[0], 10, [[L46, 10]], { actor: REP });
+  close(J46.job);
+  const setRole46 = (role) => psql(`BEGIN; SET LOCAL session_replication_role=replica; UPDATE public.profiles SET role='${role}' WHERE id='${APP}'; COMMIT;`);
+  const records46 = () => val(`SELECT count(*) FROM public.application_records WHERE job_applied_record_id='${p46}';`);
+  const remove46 = (who, key) => rpc(who, `public.review_field_work_pass('${p46}'::uuid,'removed','not sprayed',(SELECT entry_version FROM public.job_applied_records WHERE id='${p46}'),${q(key)})`);
+  setRole46('sales_rep');
+  const c46 = call(APP, startExpr(J46.job, 'not sprayed'), 'start 46');
+  const empty46 = emptyPass(APP, J46.job, p46, J46.fields[0], L46, OTHER_APP);
+  const fin46 = rpc(APP, finishExpr(J46.job, c46.correction_id));
+  const kept46 = records46();
+  const own46 = remove46(APP, 'rv46a');
+  setRole46('applicator');
+  const admin46 = remove46(ADMIN, 'rv46b');
+  const done46 = call(ADMIN, finishExpr(J46.job, c46.correction_id), 'finish 46');
+  const audit46 = val(`SELECT string_agg(decision||':'||reason, ',') FROM public.job_applied_record_reviews WHERE application_record_id='${p46}';`);
+  caseResult(46, 'The named applicator, now in the office, cannot take out a filed spray record by editing it to zero acres; an admin removes it with a reason',
+    'edit ok, Finish FIELD_CORRECTION_ZERO_ACRES, record kept; own Remove FIELD_WORK_REMOVE_ROLE; admin ok, ended unsprayed, 0 records, removed:not sprayed',
+    `edit ${empty46.slice(0, 2)}, finish ${fin46.split(':')[0].split('|').at(-1).slice(0, 60)}, records ${kept46}; own ${own46.split(':')[0].split('|').at(-1).slice(0, 60)}; admin ${admin46.slice(0, 2)}, ended ${done46.ended_unsprayed}, records ${records46()}, ${audit46}`,
+    empty46.startsWith('ok|') && refused(fin46, 'FIELD_CORRECTION_ZERO_ACRES') && kept46 === '1' && refused(own46, 'FIELD_WORK_REMOVE_ROLE')
+      && admin46.startsWith('ok|') && done46.ended_unsprayed === true && records46() === '0' && audit46 === 'removed:not sprayed');
 
   // ---------------------------------------------------------------------------------------------------------------
   // 21. A correction that removes every sprayed acre ends the job unsprayed (status unchanged, nothing to bill).
@@ -1097,6 +1130,13 @@ export async function prove({ H, say, CASES, SQL, HASH, CANDIDATE, REVERSE, spaw
   caseResult(42, 'Lot Trace obeys its page switch: a rep denied Lot Trace is refused; a rep without that switch gets the rows; the Jobs switch alone does not block a recall search',
     'PAGE_ACCESS_DENIED: lot-trace; ok 2; ok 2', `${denied42.slice(0, 60)}; ${allowed42}; ${jobsDenied42}`,
     refused(denied42, 'PAGE_ACCESS_DENIED: lot-trace') && allowed42 === 'ok|2' && jobsDenied42 === 'ok|2');
+  // 47. The archived records hold lot numbers beside fields and customers: nobody signed in reads the table directly (cases 38
+  // and 41 show Lot Trace still finds them).
+  const history47 = [ADMIN, REP, DENIED_REP, APP].map((who) => rpc(who, `(SELECT to_jsonb(count(*)) FROM public.application_record_history)`, { commit: false }));
+  const archived47 = Number(val(`SELECT count(*) FROM public.application_record_history WHERE jsonb_array_length(lots)>0;`));
+  caseResult(47, 'The spray record history cannot be read directly by an admin, a rep, a rep denied Jobs or an applicator',
+    'permission denied 4 times, with archived lots present', `${history47.map((x) => x.replace(/^error\|/, '').slice(0, 60)).join('; ')}; archived ${archived47 > 0}`,
+    history47.every((x) => refused(x, 'permission denied for table application_record_history')) && archived47 > 0);
   // 44. A 2.2 record filed with no products (its tank held none) does not keep a correction from finishing; a changed pass on
   // such a tank is still refused (case 27).
   const P44 = mkProduct();

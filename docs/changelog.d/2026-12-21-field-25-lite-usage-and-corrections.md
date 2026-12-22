@@ -9,11 +9,12 @@ label-maximum warning per pass with an optional office note (never blocks close)
 cleared for the office to re-enter (Lot Trace always finds them, marked); and one spray-record line per product. While a
 correction is open, its spray records are marked "Being corrected" in the Application Records list, logbooks, field
 dashboard, Lot Trace, Posted Applications and their exports, the customer spray report refuses to print, and lots wait until
-the correction is finished. Two access rules change: Lot Trace searches (all of them, not only batch jobs) are refused for a
+the correction is finished. Taking a filed spray record out needs Remove with a reason; an edit to zero acres is refused at
+Finish. Two access rules change: Lot Trace searches (all of them, not only batch jobs) are refused for a
 rep whose Lot Trace page is switched off, and on a completed job a removed pass can be restored only by an admin, the job's
 creator or whoever entered it. Stock still moves only
 through the live tank writer. Contract: `docs/plans/2026-12-21-field-25-lite-CONTRACT.md`.
 
-Proof observed: `node scripts/smoke/prove-field-25-lite-real-schema.mjs` passed 61/61 cases on a disposable database
+Proof (pending for this version): `node scripts/smoke/prove-field-25-lite-real-schema.mjs`, 63 cases on a disposable database
 built from the production baseline (numbers, decisions, retries, races, roles, corrections, stock round trip, reverse).
 Not verified: any screen (PR 2), staging, or production; no live apply was made.

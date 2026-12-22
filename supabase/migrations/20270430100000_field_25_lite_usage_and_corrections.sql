@@ -48,7 +48,7 @@ END
 $preflight$;
 
 -- ---------------------------------------------------------------------------------------------------------------
--- Tables. Office read only; every write goes through the RPCs below.
+-- Tables. Office read only (the spray record history: no direct reading at all); every write goes through the RPCs below.
 -- ---------------------------------------------------------------------------------------------------------------
 
 -- Office choices per job and CRX product (append-only; the latest row of a kind wins). kind 'quantity': the billed
@@ -183,15 +183,15 @@ CREATE POLICY field_job_corrections_office_select ON public.field_job_correction
   FOR SELECT TO authenticated USING (EXISTS (
     SELECT 1 FROM public.profiles p WHERE p.id = (SELECT auth.uid()) AND p.is_active
       AND (p.role = 'admin' OR (p.role = 'sales_rep' AND NOT coalesce('jobs' = ANY (p.denied_pages), false)))));
-CREATE POLICY application_record_history_office_select ON public.application_record_history
+-- The history holds lot numbers beside fields and customers, so no API role may select from it: people reach it through Lot
+-- Trace, which obeys its page switch. The admin policy is what would apply if a later change ever granted SELECT.
+CREATE POLICY application_record_history_admin_select ON public.application_record_history
   FOR SELECT TO authenticated USING (EXISTS (
-    SELECT 1 FROM public.profiles p WHERE p.id = (SELECT auth.uid()) AND p.is_active
-      AND (p.role = 'admin' OR (p.role = 'sales_rep' AND NOT coalesce('jobs' = ANY (p.denied_pages), false)))));
+    SELECT 1 FROM public.profiles p WHERE p.id = (SELECT auth.uid()) AND p.is_active AND p.role = 'admin'));
 
 REVOKE ALL ON TABLE public.field_job_billing_decisions, public.field_job_label_notes, public.field_job_corrections,
   public.application_record_history FROM PUBLIC, anon, authenticated, service_role;
-GRANT SELECT ON TABLE public.field_job_billing_decisions, public.field_job_label_notes, public.field_job_corrections,
-  public.application_record_history TO authenticated;
+GRANT SELECT ON TABLE public.field_job_billing_decisions, public.field_job_label_notes, public.field_job_corrections TO authenticated;
 
 CREATE TRIGGER set_field_job_billing_decisions_updated_at BEFORE UPDATE ON public.field_job_billing_decisions
   FOR EACH ROW EXECUTE FUNCTION public.update_updated_at();
@@ -911,7 +911,7 @@ $function$;
 REVOKE ALL ON FUNCTION public._field_job_tanks_by_pass(uuid) FROM PUBLIC, anon, authenticated, service_role;
 
 -- File one legal record per active sprayed pass (2.2 close, 20270417120000:2321-2368). At close no record exists
--- yet. In a correction (p_correction_id set): a record whose pass is now removed or has no acres is copied to
+-- yet. In a correction (p_correction_id set): a record whose pass is now removed (Finish refuses one edited to no acres) is copied to
 -- application_record_history and deleted (its number retires, as Undo Filing does); a pass that already has a record
 -- keeps that record's id and number and, only when something on it changed, is updated in place after its original
 -- (with field row and lots) is copied to history. The filed applicator name and license stay unless the applicator
@@ -1974,6 +1974,13 @@ BEGIN
   PERFORM public._field_job_lock_tanks(p_job_id);
   -- Sol r5: access is checked again after the lock waits, so a caller whose Jobs access was revoked meanwhile is refused.
   v_job:=public._field_job_office_write(p_job_id,v_actor);
+  -- Mason, 2026-12-22: a filed pass leaves the spray records only by Remove, which asks for a reason and checks who may do it.
+  -- An edit to no acres would retire the record without either.
+  IF EXISTS (SELECT 1 FROM public.application_records ar JOIN public.job_applied_records r ON r.id=ar.job_applied_record_id
+       WHERE ar.source_type='job' AND ar.source_id=p_job_id AND r.review_decision IS DISTINCT FROM 'removed'
+         AND NOT EXISTS (SELECT 1 FROM public.job_applied_record_fields f WHERE f.application_record_id=r.id AND f.applied_acres>0)) THEN
+    RAISE EXCEPTION 'FIELD_CORRECTION_ZERO_ACRES: A pass that was already filed now has no acres. Remove the pass and give a reason, or put its acres back.';
+  END IF;
   SELECT COALESCE(sum(f.applied_acres),0) INTO v_active_total FROM public.job_applied_records r
     JOIN public.job_applied_record_fields f ON f.application_record_id=r.id
    WHERE r.job_id=p_job_id AND r.review_decision IS DISTINCT FROM 'removed';
@@ -2489,13 +2496,15 @@ BEGIN
      OR has_any_column_privilege('authenticated','public.application_records','INSERT') THEN
     RAISE EXCEPTION 'FIELD_25_POSTFLIGHT: a spray record reader or the mark has the wrong grants';
   END IF;
-  -- The four tables: read only, and only by signed-in users (row security narrows that to the office).
+  -- The four tables: read only, and only by signed-in users (row security narrows that to the office); the history by nobody.
   IF EXISTS (SELECT 1 FROM unnest(ARRAY['public.field_job_billing_decisions','public.field_job_label_notes',
          'public.field_job_corrections','public.application_record_history']) t(tbl)
        CROSS JOIN unnest(ARRAY['anon','authenticated','service_role']) r(role)
        CROSS JOIN unnest(ARRAY['INSERT','UPDATE','DELETE','TRUNCATE','REFERENCES','TRIGGER']) k(priv)
        WHERE has_table_privilege(r.role, t.tbl, k.priv))
-     OR has_table_privilege('anon','public.field_job_corrections','SELECT') THEN
+     OR has_table_privilege('anon','public.field_job_corrections','SELECT')
+     OR EXISTS (SELECT 1 FROM unnest(ARRAY['anon','authenticated','service_role']) r(role)
+          WHERE has_any_column_privilege(r.role,'public.application_record_history','SELECT')) THEN
     RAISE EXCEPTION 'FIELD_25_POSTFLIGHT: grants on a new table are wider than designed';
   END IF;
 END

@@ -50,7 +50,7 @@ table, no money stored. New tables, each with a reason the existing path cannot 
 | `field_job_billing_decisions` (append-only) | Part 0 requires each flagged product's choice "with who decided and when", and $0 confirmations. Nothing stores either today. |
 | `field_job_label_notes` (append-only) | The label-maximum note (G6); nothing stores it. |
 | `field_job_corrections` | One open correction per job, who/why, and the before/after billable quantities that show "usage changed". |
-| `application_record_history` (append-only) | A corrected spray record keeps its original beside it (Q5/Q8/Q12). |
+| `application_record_history` (append-only) | A corrected spray record keeps its original beside it (Q5/Q8/Q12). No direct reading by anyone signed in: it holds lot numbers beside fields and customers, which only Lot Trace shows. |
 
 Dropped from Part B: `field_load_resolutions`, write-off and mark-complete. Under Part 0 no bill reads tank amounts
 and stock already left at confirm, so a tank with no acres or an unclaimed carry is a **flag**, not a hold. Also
@@ -170,7 +170,8 @@ re-files on an invoiced job (Finish neither sets nor clears it; a retired record
     at Start (`pass_tanks_before`): the pass's fingerprint and every tank it drew from, up the carry chain, with its
     revision, so any tank fix (same amounts from another warehouse included) counts. A record whose pass and tanks did
     not change is left alone (a 2.2 record in its older shape too); a new pass → new record; a record whose pass is
-    removed or now 0 acres → history, then deleted (numbers retire as Undo Filing does); a pass a later correction
+    removed → history, then deleted (numbers retire as Undo Filing does); a filed pass edited to 0 acres is refused
+    (`FIELD_CORRECTION_ZERO_ACRES`: use Remove, which asks for a reason and checks who may do it, or put the acres back); a pass a later correction
     restores is filed with no lots and, when its retired record had lots, listed (`restored`). Records are locked before they are copied, in the lot
     editor's order. Finish stores the record ids it filed and the lot list, so a late retry returns them. A sprayed pass whose tank now holds no product is
     refused (`FIELD_JOB_CLOSE_PRODUCTS_EMPTY`). First-spray prices: missing ones are captured; on a job that is not
@@ -238,6 +239,12 @@ re-files on an invoiced job (Finish neither sets nor clears it; a retired record
   whoever entered the pass, by Restore or by Keep, as for Remove. An open job keeps the 2.2 rule (any office user).
   Entering a new pass in a correction stays open to any office user (decision 2): it is filed under their own name, and the
   rule only stops a removal being quietly undone.
+- **Taking a filed spray record out: every way in** (checked 2026-12-22 against live functions, grants and triggers).
+  Remove, then Finish: a reason, and only an admin, the job's creator or whoever entered the pass. An edit to zero acres, then
+  Finish: refused at Finish, the one step that retires a correction's records, whichever screen or call saved the edit. Undo
+  Filing: admin only, unchanged. Direct table writes: none on spray records; on a batch job's passes a trigger refuses them, and
+  a filed pass cannot be deleted. A retry of a Finish that already worked returns its saved result; access is checked again
+  after the lock waits. An edit that leaves some acres stays with the people who may edit the pass, with the original in history.
 - **Sol r7 lesser findings.** Fixed: an unchanged filed pass is left alone before Finish's record checks, so an old record
   with no products cannot strand a correction. Deferred, named in the PR: the stale lot editor (also when a pass moved
   tank); an edit prepared in one correction and saved in the next one (the pass version still has to match); a tank fix's
@@ -333,8 +340,11 @@ after PR 1 is on staging.
 9. Correction (not invoiced): rep starts; admin adds 2 gal to a tank → stock −2, actual +2; rep edits acres →
    planned follows, decision needed, decided; finish → original in history, same id and number; the lot (typed for
    the old acres) goes to history and the record is listed for lot review.
-32. A pass cannot be corrected to zero acres (the live pass writer refuses a zero-acre segment); the MISSING_FIELD rule
-   for one is defensive.
+32. A filed pass edited to zero acres: the live pass writer refuses a zero-acre tank line; with no tank line it saves, and
+   Finish refuses it for everyone until the pass is removed or its acres are back.
+46. The pass's named applicator, now in the office, cannot take a filed record out that way or by Remove; an admin removes it
+    with a reason.
+47. Nobody signed in can read `application_record_history` directly.
 35. A dry product stocked in pounds with a 16 oz/ac recipe plans 10 lb on 10 ac ('oz' on a dry product is a dry ounce).
 36. A closed job's tank fix putting the grower's liquid product in pounds is refused (`FIELD_LOAD_CORRECTION_UNIT`).
 37. While a correction is open the record, the four logbooks, the field dashboard, the crew spray record and Lot Trace all
@@ -427,6 +437,10 @@ blocks, or B6/slice 3 scope). No business decision for Mason arose.
    agreed fixes: a cleared lot traces to the record as it was filed with that lot; Lot Trace obeys its page switch; on a completed
    job a removed pass can be restored only by the people who may remove it. Same limits as round 7: one round, stop on
    another BLOCKER or HIGH, no live apply, deploy or stock switch.
+
+7. **After the pre-staging migration review: fix both, then the same round 8** (build session, 2026-12-22, "Yes, fix both").
+   The review, run before round 8, found two HIGH problems. The agreed fixes: nobody reads the spray record history directly;
+   Finish refuses a filed pass edited to zero acres and sends the office to Remove. Round 8 was unspent and keeps its limits.
 
 ## Open business decisions
 

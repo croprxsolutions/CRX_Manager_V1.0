@@ -580,7 +580,7 @@ export default function PaymentAllocation() {
     const restored = prior.get(invoiceId) ?? 0;
     earlyPayFocus.current = restored === 0 ? invoiceId : null;
   };
-  const focusEarlyPayButton = (invoiceId: string) => (el: HTMLButtonElement | null) => {
+  const focusEarlyPayControl = (invoiceId: string) => (el: HTMLButtonElement | HTMLInputElement | null) => {
     if (el && earlyPayFocus.current === invoiceId) {
       earlyPayFocus.current = null;
       el.focus();
@@ -1152,6 +1152,7 @@ export default function PaymentAllocation() {
                           const overAllocated = inv.allocated_cents > inv.balance_cents;
                           const earlyPay = earlyPayLines.get(inv.invoice_id) ?? { kind: 'none' as const };
                           const lineId = `early-pay-${inv.invoice_id}`;
+                          const focusAmount = earlyPay.kind === 'offer' && !earlyPay.canFill;
                           return (
                             <Fragment key={inv.invoice_id}>
                             <tr className={`${earlyPay.kind === 'none' ? 'border-b border-gray-50' : ''} hover:bg-gray-25`}>
@@ -1174,6 +1175,7 @@ export default function PaymentAllocation() {
                                 <div className="relative inline-block">
                                   <span className="absolute left-2 top-1/2 -translate-y-1/2 text-gray-400 text-xs">$</span>
                                   <input
+                                    ref={focusAmount ? focusEarlyPayControl(inv.invoice_id) : undefined}
                                     aria-label={`Allocate to ${inv.invoice_number}`}
                                     aria-describedby={earlyPay.kind === 'none' ? undefined : lineId}
                                     type="text"
@@ -1223,7 +1225,7 @@ export default function PaymentAllocation() {
                                 <td colSpan={7} className="px-3 pb-3 pt-0">
                                   <div className="sticky left-3 w-[calc(100cqw-24px)]">
                                     <EarlyPayLine
-                                      ref={focusEarlyPayButton(inv.invoice_id)}
+                                      ref={focusAmount ? undefined : focusEarlyPayControl(inv.invoice_id)}
                                       id={lineId}
                                       state={earlyPay}
                                       invoiceNumber={inv.invoice_number}

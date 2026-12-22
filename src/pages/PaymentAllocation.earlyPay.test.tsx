@@ -237,6 +237,7 @@ describe('Record Payment: early-pay discount (M5)', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Undo the fill on CS-2026-0037' }));
     expect(screen.getByLabelText('Allocate to CS-2026-0037')).toHaveValue('');
     expect(screen.getByLabelText('Allocate to CS-2026-0041')).toHaveValue('839.08');
+    expect(screen.getByRole('button', { name: /^Fill \$1,212\.26 on CS-2026-0037/ })).toHaveFocus();
   });
 
   it('never offers a discount the database has ruled out or already took (Sol r1)', async () => {
@@ -279,6 +280,20 @@ describe('Record Payment: early-pay discount (M5)', () => {
     expect(screen.getAllByText(/Early-pay discount/)).toHaveLength(1);
     expect(screen.getByLabelText('Allocate to CS-2026-0029')).toHaveAttribute('aria-describedby', 'early-pay-i-29');
     expect(screen.getByLabelText('Allocate to CS-2026-0040')).not.toHaveAttribute('aria-describedby');
+  });
+
+  it('returns focus to the same allocation when Undo leaves too little for Fill', async () => {
+    tables([inv('i-29', 'CS-2026-0029', 64000, 0, null), inv('i-37', 'CS-2026-0037', 123700, 2474, '2099-12-11')]);
+    await pickCustomer();
+    await screen.findByText(/Early-pay discount/);
+    fireEvent.change(screen.getByLabelText('Check Amount'), { target: { value: '1212.26' } });
+    const first = screen.getByLabelText('Allocate to CS-2026-0029');
+    fireEvent.change(first, { target: { value: '25' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Fill CS-2026-0037' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Undo the fill on CS-2026-0037' }));
+    expect(first).toHaveValue('25.00');
+    expect(screen.getByRole('button', { name: /^Fill \$1,212\.26 on CS-2026-0037/ })).toBeDisabled();
+    expect(screen.getByLabelText('Allocate to CS-2026-0037')).toHaveFocus();
   });
 
   it('names the invoice a check matches with its discount and fills only that one', async () => {

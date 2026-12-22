@@ -448,6 +448,44 @@ ROLLBACK;`, { allowFailure: true });
     VALUES ('${JOB}', '${P.water}', 10, 'Gal', 1, 'Gal', 15, false, 40, 0, 0, '');`), 'NO_COST_ITEM_COST_LOCKED', 'job chemical line with a manual cost');
   ok(jobLine(0), 'job chemical line at $0');
   assert.equal(scalar(`SELECT price_per_unit_cents || '|' || cost_per_unit_cents FROM public.job_chemicals WHERE job_id = '${JOB}';`), '0|0');
+  // The real billing paths, each rolled back: an order and a completed spray job holding Water and the $10 product.
+  const billed = (what, sql) => {
+    const out = ok(psql(`BEGIN; ${claims(ADMIN)} ${sql} ROLLBACK;`, { allowFailure: true }), what);
+    return /billed=(\S+)/.exec(out)?.[1];
+  };
+  const LINES = `SELECT 'billed=' || string_agg(CASE i.product_id WHEN '${P.water}' THEN 'water' WHEN '${P.fert}' THEN 'fert' ELSE 'fee' END
+      || ':' || round(i.quantity) || ':' || i.unit_price_cents || ':' || i.extended_cents || ':' || i.cost_cents, ',' ORDER BY i.product_id IS NULL, i.unit_price_cents)
+      || '|' || max(v.total_amount_cents) FROM public.invoice_items i JOIN public.invoices v ON v.id = i.invoice_id`;
+  const DELIVERY = randomUUID();
+  const orderBill = billed('invoice from a delivered order with Water',
+    `-- Only delivered goods can be billed: a finished delivery of the whole order, billed the way the office bills it.
+    SET LOCAL session_replication_role = replica;
+    INSERT INTO public.deliveries (id, delivery_number, order_id, customer_id, status, created_by)
+      VALUES ('${DELIVERY}', 'NCD-${RUN}', '${ORDER}', '${CUSTOMER}', 'completed', '${ADMIN}');
+    INSERT INTO public.delivery_items (delivery_id, order_item_id, product_id, quantity, quantity_delivered, unit_size)
+      SELECT '${DELIVERY}', id, product_id, total_units_needed, total_units_needed, unit_size FROM public.order_items WHERE order_id = '${ORDER}';
+    SET LOCAL session_replication_role = origin;
+    SELECT public.create_invoice_for_unbilled_delivery('${DELIVERY}', '${ADMIN}', 'nc-bill-order-${RUN}'); ${LINES} WHERE v.order_id = '${ORDER}';`);
+  const jobBill = billed('invoice from a spray job with Water', `
+    UPDATE public.app_settings SET setting_value = 'false' WHERE setting_key = 'field_batch_stock_enabled';
+    CREATE TEMP TABLE nc AS SELECT gen_random_uuid() AS job, gen_random_uuid() AS svc, public.save_field(NULL,
+      jsonb_build_object('customer_id', '${CUSTOMER}', 'field_name', 'NC field ${RUN}', 'crop_type', 'corn'),
+      jsonb_build_array(jsonb_build_object('customer_id', '${CUSTOMER}', 'split_pct', 100, 'is_primary', true)), '${ADMIN}', 'nc-field-${RUN}') AS field;
+    INSERT INTO public.application_services (id, name, default_rate_per_acre_cents, cost_per_acre_cents, is_active, created_by)
+      SELECT svc, 'NC service ${RUN}', 1300, 500, true, '${ADMIN}' FROM nc;
+    INSERT INTO public.jobs (id, job_number, customer_id, status, job_date, season, application_service_id, created_by)
+      SELECT job, 'NCB-${RUN}', '${CUSTOMER}', 'scheduled', CURRENT_DATE - 3, 2026, svc, '${ADMIN}' FROM nc;
+    INSERT INTO public.job_fields (job_id, field_id, acres_to_treat, sort_order) SELECT job, field, 10, 1 FROM nc;
+    INSERT INTO public.job_chemicals (job_id, product_id, quantity, unit, cost_per_unit_cents, price_per_unit_cents, sort_order)
+      SELECT job, '${P.water}'::uuid, 100, 'Gal', 0, 0, 1 FROM nc UNION ALL SELECT job, '${P.fert}'::uuid, 4, 'Gal', 600, 1000, 2 FROM nc;
+    UPDATE public.jobs SET status = 'in_progress' WHERE id = (SELECT job FROM nc);
+    UPDATE public.jobs SET status = 'completed' WHERE id = (SELECT job FROM nc);
+    SELECT public.transfer_job_to_invoice((SELECT job FROM nc), '${ADMIN}', 'nc-bill-job-${RUN}');
+    ${LINES} WHERE v.job_id = (SELECT job FROM nc);`);
+  console.log(`[no-cost] order bill ${orderBill}; job bill ${jobBill}`);
+  assert.match(orderBill, /^water:100:0:0:0,fert:10:1000:10000:600\|10000$/, 'the order bills Water at $0');
+  assert.match(jobBill, /^water:100:0:0:0,fert:4:1000:4000:600,fee:\d+:\d+:13000:\d+\|17000$/, 'the spray job bills Water at $0 beside its chemical and application fee');
+  step('billing: a delivered order and a completed spray job holding Water each become an invoice with Water at $0 and everything else billed in full');
   step('order/invoice/job: a Water line at $0.50 is refused (order edit, invoice line, total-only edit, spray job line); a cost-only edit is put back to $0; the rep sees only the price rule');
 
   // draw

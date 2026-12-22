@@ -316,6 +316,8 @@ const post = (s, who, key, versions = seen(s)) => `SELECT public.post_invoice_gr
 const unpost = (s, who, key) => `SELECT public.unpost_invoice_group('${s.group}', '${who}', '${key}')::text;`;
 const remove = (ids, who, key) => `SELECT public.delete_invoices(ARRAY[${ids.map((x) => `'${x}'`).join(',')}]::uuid[], '${who}', '${key}')::text;`;
 /** The open drafts and their versions, as the page reads them. */
+/** Deleted without the functions, as rows removed before this change are. */
+const gone = (ids) => raw(`UPDATE public.invoices SET deleted_at = now() WHERE id IN (${ids.map((x) => `'${x}'`).join(',')});`);
 const seen = (s) => scalar(`SELECT coalesce(jsonb_object_agg(id::text, public._invoice_post_version(id)), '{}')::text FROM public.invoices
   WHERE field_app_billing_set_id = '${s.set}' AND invoice_group_id IS NOT NULL AND deleted_at IS NULL AND status IN ('draft', 'unposted');`);
 const state = (s) => scalar(`SELECT string_agg(status || CASE WHEN deleted_at IS NULL THEN '' ELSE '-gone' END, ',' ORDER BY id) FROM public.invoices WHERE field_app_billing_set_id = '${s.set}';`);
@@ -442,7 +444,7 @@ function cancelCases() {
   committed(again(edited, 'edit1'), REPA);
   refusedProbe(cancel(edited, ADMIN, 's5', { versions: saw }), CHANGED, ADMIN);
   const part = newSplit({ field: F3 }), sawPart = seen(part);
-  committed(remove([part.ids[0]], ADMIN, 'part1'), ADMIN);
+  gone([part.ids[0]]); // as one removed before this change
   refusedProbe(cancel(part, ADMIN, 's6', { versions: sawPart }), CHANGED, ADMIN);
   const voided = newSplit(), sawVoided = seen(voided);
   raw(`UPDATE public.invoices SET status = 'voided', posted_at = now() WHERE id = '${voided.ids[0]}';`);
@@ -510,6 +512,35 @@ function cancelCases() {
   okProbe(cancel(month, ADMIN, 'v7'), ADMIN);
   console.log('[cancel 4b] a voided invoice or a posted one without a group closes the split; no invoice of a split goes back to scheduling; a closed month refuses the cancel');
 
+  // No other way takes an open invoice out of a split; every other invoice is deleted and voided as before.
+  const USE = /SPLIT_DRAFT_USE_CANCEL/;
+  const voidOne = (x, key) => `SELECT public.void_invoice('${x}', 'proof', '${key}')::text;`;
+  const kept = newSplit(), keptJob = newSplit({ job: true }), back2 = newSplit(), plain = newSplit(), plain2 = newSplit(), sold = newSplit();
+  committed(post(back2, REPA, 'k1'), REPA);
+  committed(unpost(back2, ADMIN, 'k2'), ADMIN);
+  assert.match(state(back2), /^unposted,unposted$/);
+  for (const x of [plain, plain2]) raw(`UPDATE public.invoices SET field_app_billing_set_id = NULL, invoice_group_id = NULL WHERE id IN (${x.ids.map((i) => `'${i}'`).join(',')});`);
+  const before = all();
+  for (const x of [kept, keptJob, back2]) {
+    refusedProbe(remove(x.ids, ADMIN, 'k3'), USE, ADMIN);
+    refusedProbe(remove([x.ids[0]], ADMIN, 'k3'), USE, ADMIN);
+    refusedProbe(voidOne(x.ids[0], 'k3'), USE, ADMIN);
+    refusedProbe(`UPDATE public.invoices SET deleted_at = now() WHERE id = '${x.ids[0]}';`, /permission denied/, ADMIN);
+  }
+  refusedProbe(remove([plain.ids[0], kept.ids[0]], ADMIN, 'k4'), USE, ADMIN);
+  assert.equal(all(), before);
+  const many = docker([...psqlArgs(), '-A', '-t'], { allowFailure: true, input: `BEGIN; SELECT set_config('request.jwt.claims', '{"sub":"${ADMIN}","role":"authenticated"}', true); SET LOCAL ROLE authenticated; SELECT public.batch_void_invoices(ARRAY['${kept.ids[0]}']::uuid[], 'proof', '${ADMIN}', 'k5')::text; COMMIT;` });
+  assert.match(many.stdout, /\n0\n$/, 'a batch void takes posted invoices only and counts none');
+  assert.equal(state(kept), 'draft,draft');
+  clearLimits();
+  assert.equal(okProbe(remove(plain.ids, ADMIN, 'k6'), ADMIN), '2');
+  okProbe(voidOne(plain2.ids[0], 'k7'), ADMIN);
+  committed(post(sold, REPA, 'k8'), REPA);
+  committed(voidOne(sold.ids[0], 'k9'), ADMIN);
+  assert.match(state(sold), /voided/);
+  okProbe(cancel(back2, ADMIN, 'k10'), ADMIN);
+  console.log('[cancel 4c] deleting or voiding an open invoice of a split any other way is refused with nothing written, and a batch void skips it; other drafts and posted split invoices are deleted and voided as before');
+
   // One invoice that cannot be deleted: nothing at all is cancelled.
   const batched = newSplit({ job: true });
   raw(`INSERT INTO public.commission_payments (id, payment_number, recipient_id, total_amount) VALUES ('${id('e1')}', 'PROVER-1', '${REPA}', 12.34);
@@ -572,7 +603,8 @@ async function raceCases() {
   await pair('the same request twice at once: one cancel, the same answer', cancel(s, ADMIN, 'w6-same'), ADMIN, { sql: cancel(s, ADMIN, 'w6-same', { versions: v }), key: 'w6-same' }, ADMIN, (y) => { assert.equal(y.code, 0, y.out); assert.match(y.out, /"cancelled_count": 2/); });
   assert.equal(audits(s), '2');
   s = newSplit(); v = seen(s);
-  await pair('one invoice deleted from the list, then a cancel that waited: refused', remove([s.ids[0]], ADMIN2, 'w7'), ADMIN2, { sql: cancel(s, ADMIN, 'w7-cancel', { versions: v }), key: 'w7-cancel' }, ADMIN, lost(CHANGED));
+  await pair('cancel, then a delete of one invoice that waited: nothing left to delete, each invoice is cancelled once', cancel(s, ADMIN, 'w7'), ADMIN, { sql: remove([s.ids[0]], ADMIN2, 'w7-delete'), key: 'w7-delete' }, ADMIN2, (y) => { assert.equal(y.code, 0, y.out); assert.match(y.out, /\n0\s*$/); });
+  assert.equal(audits(s), '2');
   s = newSplit(); v = seen(s);
   // An amount changed underneath without the group lock is seen after the wait too.
   const edit = spawnRaw(`UPDATE public.invoice_items SET description = 'changed' WHERE invoice_id = '${s.ids[0]}'; SELECT pg_sleep(4);`);
@@ -609,7 +641,8 @@ function spawnRaw(sql) {
 }
 
 const shape = () => scalar(`SELECT (SELECT string_agg(p.oid::regprocedure::text || md5(p.prosrc) || p.prosecdef::text || p.proconfig::text || p.proacl::text || coalesce(obj_description(p.oid, 'pg_proc'), ''), ' ' ORDER BY p.oid::regprocedure::text) FROM pg_proc p
-  WHERE p.pronamespace = 'public'::regnamespace AND p.proname IN ('save_field_app_split_invoice', 'cancel_field_app_split_draft', 'delete_invoices'))
+  WHERE p.pronamespace = 'public'::regnamespace AND p.proname IN ('save_field_app_split_invoice', 'cancel_field_app_split_draft', '_refuse_split_draft_removal', 'delete_invoices'))
+  || (SELECT string_agg(pg_get_triggerdef(oid), ' ' ORDER BY tgname) FROM pg_trigger WHERE tgrelid = 'public.invoices'::regclass AND NOT tgisinternal)
   || (SELECT string_agg(polname || polcmd::text || pg_get_expr(polwithcheck, polrelid), ' ' ORDER BY polname) FROM pg_policy WHERE polrelid = 'public.activity_feed'::regclass AND polwithcheck IS NOT NULL);`);
 
 async function main() {

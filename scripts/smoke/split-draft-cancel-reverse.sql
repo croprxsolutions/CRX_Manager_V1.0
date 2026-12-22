@@ -1,6 +1,6 @@
 -- Reverse of 20270501110000_split_draft_cancel_and_resave_guard. Run as ONE transaction (psql -1), after the screen is rolled back.
 -- Puts back the 20260720233000 save function byte for byte and the 20270430110100 activity_insert policy, and removes
--- cancel_field_app_split_draft. Cancelled invoices and their Timeline entries stay as they are. Changes no rows.
+-- cancel_field_app_split_draft and the split draft trigger on invoices. Cancelled invoices and their Timeline entries stay as they are. Changes no rows.
 SET LOCAL lock_timeout = '5s';
 
 CREATE TEMP TABLE split_draft_cancel_reverse_tx ON COMMIT DROP AS
@@ -21,15 +21,18 @@ $tx$;
 DO $pre$
 BEGIN
   IF (SELECT count(*) FROM pg_proc p
-       WHERE p.pronamespace = 'public'::regnamespace AND p.proname IN ('save_field_app_split_invoice', 'cancel_field_app_split_draft')) <> 2
+       WHERE p.pronamespace = 'public'::regnamespace AND p.proname IN ('save_field_app_split_invoice', 'cancel_field_app_split_draft', '_refuse_split_draft_removal')) <> 3
      OR (SELECT count(*) FROM (VALUES
            ('public.save_field_app_split_invoice(uuid,uuid,jsonb,jsonb,jsonb,uuid,uuid,text)', '4a36aa971f6bda51eb08dd178a5255ba', ARRAY['authenticated', 'postgres', 'service_role']),
-           ('public.cancel_field_app_split_draft(uuid,jsonb,text,uuid,text)', '50b092d9616dabaa901e917276cbb361', ARRAY['authenticated', 'postgres'])) f(signature, body_md5, grantees)
+           ('public.cancel_field_app_split_draft(uuid,jsonb,text,uuid,text)', 'ac77166aad679910800b443c786934aa', ARRAY['authenticated', 'postgres']),
+           ('public._refuse_split_draft_removal()', '5f69ba04e0c75ee496192a381ed354bc', ARRAY['postgres'])) f(signature, body_md5, grantees)
          JOIN pg_proc p ON p.oid = to_regprocedure(f.signature)
         WHERE md5(replace(p.prosrc, chr(13), '')) = f.body_md5 AND p.proowner = 'postgres'::regrole AND p.prosecdef
           AND p.proconfig = ARRAY['search_path=public, pg_temp']::text[]
           AND ARRAY(SELECT DISTINCT CASE WHEN a.grantee = 0 THEN 'PUBLIC' ELSE a.grantee::regrole::text END
-                      FROM aclexplode(p.proacl) a WHERE a.privilege_type = 'EXECUTE' ORDER BY 1) = f.grantees) <> 2 THEN
+                      FROM aclexplode(p.proacl) a WHERE a.privilege_type = 'EXECUTE' ORDER BY 1) = f.grantees) <> 3
+     OR NOT EXISTS (SELECT 1 FROM pg_trigger WHERE tgrelid = 'public.invoices'::regclass AND tgname = 'trg_refuse_split_draft_removal'
+                      AND tgfoid = to_regprocedure('public._refuse_split_draft_removal()')) THEN
     RAISE EXCEPTION 'SPLIT_DRAFT_CANCEL_REVERSE: the new functions are not in place (not applied, changed since, or already reversed)';
   END IF;
   IF NOT EXISTS (SELECT 1 FROM pg_policy
@@ -41,6 +44,8 @@ BEGIN
 END
 $pre$;
 
+DROP TRIGGER trg_refuse_split_draft_removal ON public.invoices;
+DROP FUNCTION public._refuse_split_draft_removal();
 DROP FUNCTION public.cancel_field_app_split_draft(uuid, jsonb, text, uuid, text);
 
 CREATE OR REPLACE FUNCTION public.save_field_app_split_invoice(
@@ -162,7 +167,8 @@ BEGIN
   IF (SELECT md5(replace(prosrc, chr(13), '')) FROM pg_proc
        WHERE oid = to_regprocedure('public.save_field_app_split_invoice(uuid,uuid,jsonb,jsonb,jsonb,uuid,uuid,text)'))
        IS DISTINCT FROM '82003fe2895aa1d7c7810559f4fb771a'
-     OR to_regproc('public.cancel_field_app_split_draft') IS NOT NULL
+     OR to_regproc('public.cancel_field_app_split_draft') IS NOT NULL OR to_regproc('public._refuse_split_draft_removal') IS NOT NULL
+     OR EXISTS (SELECT 1 FROM pg_trigger WHERE tgrelid = 'public.invoices'::regclass AND tgname = 'trg_refuse_split_draft_removal')
      OR NOT EXISTS (SELECT 1 FROM pg_policy
         WHERE polrelid = 'public.activity_feed'::regclass AND polname = 'activity_insert' AND polcmd = 'a'
           AND polroles = ARRAY['authenticated'::regrole]::oid[] AND polqual IS NULL

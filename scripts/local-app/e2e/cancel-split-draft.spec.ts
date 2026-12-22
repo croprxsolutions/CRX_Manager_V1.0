@@ -38,6 +38,13 @@ const rpc = (page: Page, name: string, args: Record<string, unknown>) => page.ev
   return { data: data as unknown, error: error?.message ?? null };
 }, [name, args] as const);
 
+/** The server refuses to delete one invoice of a split, so one is removed underneath, as before that rule. */
+async function removeOne(page: Page, s: Split) {
+  const direct = await rpc(page, 'delete_invoices', { p_invoice_ids: [s.ids[0]], p_performed_by: s.actor, p_idempotency_key: randomUUID() });
+  expect(direct.error).toMatch(/SPLIT_DRAFT_USE_CANCEL/);
+  localSql(`BEGIN; SET LOCAL session_replication_role = replica; UPDATE public.invoices SET deleted_at = now() WHERE id = '${s.ids[0]}'; COMMIT;`);
+}
+
 interface Split { set: string; group: string; ids: string[]; field: string; actor: string; job: string | null; payers: string[] }
 
 /** A completed job on this field, with a commission recipient. */
@@ -278,12 +285,12 @@ test('a request that never arrived, then one invoice removed and the other edite
   await expect(dialog(page).getByText(/don.t know yet/)).toBeVisible();
   const other = await context.newPage();
   await other.goto('/');
-  expect((await rpc(other, 'delete_invoices', { p_invoice_ids: [s.ids[0]], p_performed_by: s.actor, p_idempotency_key: randomUUID() })).data).toBe(1);
+  await removeOne(other, s);
   localSql(`UPDATE public.invoices SET header_notes = 'edited elsewhere' WHERE id = '${s.ids[1]}';`);
   await submit(page).click();
   await expect(page.getByText(/Some invoices in this split were cancelled, deleted or voided, so it can.t be posted/)).toBeVisible();
   expect(localSql(`SELECT deleted_at IS NULL FROM invoices WHERE id = '${s.ids[1]}';`)).toMatch(/^t(rue)?$/);
-  expect(books(s)).toMatchObject({ audits: '1', reasons: '' });
+  expect(books(s)).toMatchObject({ audits: '0', reasons: '' });
 });
 
 test('a lost reply that lands after leaving the page names the split and where to look', async ({ page }) => {
@@ -375,7 +382,7 @@ test('changed or cancelled in another window: nothing more is cancelled', async 
 test('a split with one invoice already removed cannot be posted, and Cancel draft takes the rest', async ({ page }) => {
   await signIn(page);
   const s = await makeSplit(page, 3);
-  expect((await rpc(page, 'delete_invoices', { p_invoice_ids: [s.ids[0]], p_performed_by: s.actor, p_idempotency_key: randomUUID() })).data).toBe(1);
+  await removeOne(page, s);
   await page.goto(`/split-billing/${s.set}`);
   await expect(page.getByText(/Some invoices in this split were cancelled, deleted or voided, so it can.t be posted/)).toBeVisible();
   await expect(postButton(page)).toBeDisabled();
@@ -383,7 +390,7 @@ test('a split with one invoice already removed cannot be posted, and Cancel draf
   await submit(page).click();
   await expect(page.getByText(/^Split draft cancelled \(/)).toBeVisible();
   await expectCancelled(page);
-  expect(books(s)).toMatchObject({ invoices: all(3, 'draft:true'), audits: '3', reasons: 'The rest x2' });
+  expect(books(s)).toMatchObject({ invoices: all(3, 'draft:true'), audits: '2', reasons: 'The rest x2' });
 });
 
 function seedPerson(role: 'sales_rep' | 'office') {

@@ -3,7 +3,6 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const H = vi.hoisted(() => ({
   rows: { data: [] as unknown, error: null as unknown },
-  set: { data: { source_job_id: null } as unknown, error: null as unknown },
   rpc: vi.fn(),
   toast: vi.fn(),
   auth: null as null | ((event: string, session: { user: { id: string } } | null) => void),
@@ -12,7 +11,7 @@ const H = vi.hoisted(() => ({
 
 vi.mock('../../lib/db', async () => {
   const actual = await vi.importActual<typeof import('../../lib/db')>('../../lib/db');
-  const query: Record<string, unknown> = { then: (resolve: (v: unknown) => unknown) => resolve(H.rows), maybeSingle: () => Promise.resolve(H.set) };
+  const query: Record<string, unknown> = { then: (resolve: (v: unknown) => unknown) => resolve(H.rows) };
   for (const name of ['select', 'eq', 'not', 'order']) query[name] = () => query;
   return { ...actual, supabaseUntyped: { from: () => query, rpc: H.rpc },
     supabase: { auth: { onAuthStateChange: (cb: typeof H.auth) => { H.auth = cb; return { data: { subscription: { unsubscribe: H.unsubscribe } } }; } } } };
@@ -223,16 +222,9 @@ describe('CancelSplitDraft', () => {
 describe('closedSplitMessage', () => {
   const gone = { deleted_at: '2026-12-22' };
   const ask = (rows: unknown, job = false, onPage = true) => {
-    H.rows = { data: rows, error: null };
-    H.set = { data: { source_job_id: job ? 'job1' : null }, error: null };
+    H.rows = { data: Array.isArray(rows) ? rows.map((row) => ({ ...row, job_id: job ? 'job1' : null })) : rows, error: null };
     return closedSplitMessage('set1', () => onPage);
   };
-
-  it('leaves the server message when the saved split itself cannot be read', async () => {
-    H.rows = { data: [draft('a', gone)], error: null };
-    H.set = { data: null, error: null };
-    expect(await closedSplitMessage('set1', () => true)).toBeNull();
-  });
 
   it('does not point at the page once the user has left it', async () => {
     expect(await ask([draft('a', gone)], false, false)).toMatch(/To bill this work, start a new split\.$/);

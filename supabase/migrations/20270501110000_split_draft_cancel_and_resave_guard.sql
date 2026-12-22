@@ -9,8 +9,12 @@
 --   2. save_field_app_split_invoice: a split can be saved again only while every invoice in it is an open draft
 --      (SPLIT_DRAFT_CLOSED), and the ownership check covers its deleted invoices too (SPLIT_SET_NOT_OWNED).
 --   3. activity_insert: the event kind field_app_split_draft_cancelled is written only by the database, in any spelling that reads the same.
+--   4. invoices: a trigger refuses to delete, cancel or void an open split draft unless that same transaction wrote its
+--      cancellation entry (SPLIT_DRAFT_USE_CANCEL). Only cancel_field_app_split_draft writes one, so no other path skips the
+--      version check or the reason. A re-save that drops a payer takes that invoice off the split and is not affected.
 --
 -- NOT CHANGED: _save_field_app_split_invoice_impl, delete_invoices, post_invoice_group and every void function; every row.
+--   Those functions still handle every other invoice, and still void a posted invoice of a split.
 --
 -- HOW: save_field_app_split_invoice is the 20260720233000 body with only its re-save block replaced. That block let a split
 --   with a voided or cancelled invoice be saved again, because it was then the only way to bill the rest. Now an admin cancels
@@ -46,7 +50,7 @@ DECLARE
   v_oid oid;
   v_path CONSTANT text[] := ARRAY['search_path=public, pg_temp'];
 BEGIN
-  IF to_regproc('public.cancel_field_app_split_draft') IS NOT NULL THEN
+  IF to_regproc('public.cancel_field_app_split_draft') IS NOT NULL OR to_regproc('public._refuse_split_draft_removal') IS NOT NULL THEN
     RAISE EXCEPTION 'SPLIT_DRAFT_CANCEL_PREFLIGHT: already applied';
   END IF;
   -- The function replaced here, and the ones the new rules rely on.
@@ -306,20 +310,21 @@ BEGIN
     RAISE EXCEPTION 'INVOICE_CHANGED_SINCE_LOADED: this split changed after this screen loaded it. Nothing was cancelled.';
   END IF;
 
+  -- Written first: trg_refuse_split_draft_removal lets a split draft go only when this entry exists. All of it commits or none.
+  INSERT INTO public.activity_feed (event_type, description, performed_by, related_entity_type, related_entity_id, customer_id, created_at)
+  SELECT 'field_app_split_draft_cancelled',
+         'Split draft ' || COALESCE(NULLIF(btrim(i.invoice_number), ''), 'with no number') || ' cancelled. Reason: ' || v_reason,
+         v_actor, 'invoice', i.id, i.customer_id, transaction_timestamp()
+    FROM public.invoices i
+   WHERE i.id = ANY (v_ids)
+   ORDER BY i.id;
+
   -- Its own statement: the check below has to see what the delete did.
   v_deleted := public.delete_invoices(v_ids, v_actor, NULL::text);
   IF v_deleted IS DISTINCT FROM cardinality(v_ids)
      OR EXISTS (SELECT 1 FROM public.invoices WHERE id = ANY (v_ids) AND deleted_at IS NULL) THEN
     RAISE EXCEPTION 'SPLIT_CANCEL_INCOMPLETE: not every invoice could be cancelled. Nothing was cancelled.';
   END IF;
-
-  INSERT INTO public.activity_feed (event_type, description, performed_by, related_entity_type, related_entity_id, customer_id)
-  SELECT 'field_app_split_draft_cancelled',
-         'Split draft ' || COALESCE(NULLIF(btrim(i.invoice_number), ''), 'with no number') || ' cancelled. Reason: ' || v_reason,
-         v_actor, 'invoice', i.id, i.customer_id
-    FROM public.invoices i
-   WHERE i.id = ANY (v_ids)
-   ORDER BY i.id;
 
   v_result := jsonb_build_object(
     'billing_set_id', p_billing_set_id,
@@ -337,6 +342,37 @@ GRANT EXECUTE ON FUNCTION public.cancel_field_app_split_draft(uuid, jsonb, text,
 COMMENT ON FUNCTION public.cancel_field_app_split_draft(uuid, jsonb, text, uuid, text) IS
   'Admin only. Cancels every open invoice of one saved split draft or none, bound to the invoice versions the admin saw, and records the reason on each customer''s Timeline in the same transaction.';
 
+CREATE FUNCTION public._refuse_split_draft_removal()
+RETURNS trigger
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public, pg_temp
+AS $guard$
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1 FROM public.activity_feed a
+     WHERE a.event_type = 'field_app_split_draft_cancelled' AND a.related_entity_type = 'invoice'
+       AND a.related_entity_id = OLD.id AND a.customer_id = OLD.customer_id AND a.created_at = transaction_timestamp()
+  ) THEN
+    RAISE EXCEPTION 'SPLIT_DRAFT_USE_CANCEL: invoice % is part of a split draft. An admin cancels the whole split with Cancel draft on Split Billing. Nothing was changed.',
+      COALESCE(NULLIF(btrim(OLD.invoice_number), ''), 'with no number');
+  END IF;
+  RETURN NEW;
+END;
+$guard$;
+REVOKE ALL ON FUNCTION public._refuse_split_draft_removal() FROM PUBLIC, anon, authenticated, service_role;
+COMMENT ON FUNCTION public._refuse_split_draft_removal() IS
+  'Trigger function: an open invoice of a split draft is deleted, cancelled or voided only by cancel_field_app_split_draft.';
+
+CREATE TRIGGER trg_refuse_split_draft_removal
+  BEFORE UPDATE ON public.invoices
+  FOR EACH ROW
+  WHEN (OLD.field_app_billing_set_id IS NOT NULL AND OLD.invoice_group_id IS NOT NULL
+        AND OLD.deleted_at IS NULL AND OLD.status IN ('draft', 'unposted')
+        AND NEW.field_app_billing_set_id IS NOT NULL
+        AND (NEW.deleted_at IS NOT NULL OR NEW.status IN ('cancelled', 'voided')))
+  EXECUTE FUNCTION public._refuse_split_draft_removal();
+
 ALTER POLICY activity_insert ON public.activity_feed
   WITH CHECK (performed_by = (SELECT auth.uid()) AND event_type NOT LIKE 'auth\_password\_reset%'
               AND event_type <> 'duplicate_check_recorded_anyway'
@@ -352,7 +388,8 @@ DECLARE
 BEGIN
   FOR v_fn IN SELECT * FROM (VALUES
       ('public.save_field_app_split_invoice(uuid,uuid,jsonb,jsonb,jsonb,uuid,uuid,text)', '4a36aa971f6bda51eb08dd178a5255ba', ARRAY['authenticated', 'owner', 'service_role']),
-      ('public.cancel_field_app_split_draft(uuid,jsonb,text,uuid,text)', '50b092d9616dabaa901e917276cbb361', ARRAY['authenticated', 'owner'])) f(signature, body_md5, grantees)
+      ('public.cancel_field_app_split_draft(uuid,jsonb,text,uuid,text)', 'ac77166aad679910800b443c786934aa', ARRAY['authenticated', 'owner']),
+      ('public._refuse_split_draft_removal()', '5f69ba04e0c75ee496192a381ed354bc', ARRAY['owner'])) f(signature, body_md5, grantees)
   LOOP
     IF NOT EXISTS (SELECT 1 FROM pg_proc p
          WHERE p.oid = to_regprocedure(v_fn.signature) AND p.proowner = 'postgres'::regrole AND p.prosecdef
@@ -365,6 +402,11 @@ BEGIN
       RAISE EXCEPTION 'SPLIT_DRAFT_CANCEL_POSTFLIGHT: % is not as reviewed', v_fn.signature;
     END IF;
   END LOOP;
+  IF NOT EXISTS (SELECT 1 FROM pg_trigger t
+        WHERE t.tgrelid = 'public.invoices'::regclass AND t.tgname = 'trg_refuse_split_draft_removal' AND t.tgenabled = 'O'
+          AND t.tgfoid = to_regprocedure('public._refuse_split_draft_removal()') AND t.tgtype = 19) THEN
+    RAISE EXCEPTION 'SPLIT_DRAFT_CANCEL_POSTFLIGHT: the split draft trigger is not on invoices';
+  END IF;
   IF NOT EXISTS (SELECT 1 FROM pg_policy
         WHERE polrelid = 'public.activity_feed'::regclass AND polname = 'activity_insert' AND polcmd = 'a'
           AND polroles = ARRAY['authenticated'::regrole]::oid[] AND polqual IS NULL

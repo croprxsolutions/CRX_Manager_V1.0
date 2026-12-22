@@ -371,6 +371,7 @@ export default function Jobs() {
 
   // Field-app parity #6: ground crews drive the Ground Crew filter + manager.
   const crewsLoadRef = useRef(0);
+  const crewsShownRef = useRef(0);
   const fetchCrews = useCallback(async () => {
     const loadId = ++crewsLoadRef.current;
     const { data, error } = await supabase
@@ -378,11 +379,12 @@ export default function Jobs() {
       .select('*')
       .eq('is_active', true)
       .order('name');
-    if (loadId !== crewsLoadRef.current) return; // a newer load owns the list
     if (error) {
       Sentry.captureException(error, { tags: { source: 'fetch', action: 'load_ground_crews' } });
       return;
     }
+    if (loadId < crewsShownRef.current) return; // a newer load already filled the list
+    crewsShownRef.current = loadId;
     setCrews((data || []) as GroundCrew[]);
   }, []);
 

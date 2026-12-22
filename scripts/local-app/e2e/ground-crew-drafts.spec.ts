@@ -70,10 +70,13 @@ test('crew drafts survive a slow save and a lost reply never adds a member twice
     const add = page.getByRole('button', { name: 'Add', exact: true });
     await expect(add).toBeEnabled({ timeout: 20_000 });
     await expect(memberBox).toHaveValue(member);
+    await expect(page.getByText(/This list could not be refreshed/)).toBeVisible();
+    await page.screenshot({ path: test.info().outputPath('member-list-stale.png') });
     await page.unroute(blockList);
     await add.click();
     await expect(page.getByText(new RegExp(`${member} was already added to ${renamed}`))).toBeVisible();
     await expect(page.getByText(member, { exact: true })).toHaveCount(1);
+    await expect(page.getByText(/This list could not be refreshed/)).toHaveCount(0);
     await expect(memberBox).toHaveValue('');
     expect(copies()).toBe('1');
     await page.screenshot({ path: test.info().outputPath('member-settled.png') });

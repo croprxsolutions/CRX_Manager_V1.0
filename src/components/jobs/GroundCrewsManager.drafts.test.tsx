@@ -224,6 +224,29 @@ describe('member add with a lost reply', () => {
     expect(table.rows).toHaveLength(1);
   });
 
+  it('says the list is out of date when the check after a lost reply fails, until a load succeeds', async () => {
+    const table = membersTable();
+    table.lose = true;
+    show();
+    await openMembers(0);
+    const box = screen.getByLabelText('New member name');
+    h.load.mockResolvedValueOnce(LOST);
+    type(box, 'Al');
+    await enter(box);
+    expect(screen.getByRole('alert')).toHaveTextContent(/could not be refreshed.*Close and reopen Members before adding them again/);
+    await enter(box); // the same name is still safe to send again
+    expect(table.rows).toHaveLength(1);
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    h.load.mockResolvedValueOnce(LOST);
+    type(box, 'Bea');
+    await enter(box);
+    expect(screen.getByRole('alert')).toBeInTheDocument();
+    await openMembers(0);
+    await openMembers(0); // close and reopen, as the message says
+    expect(screen.getByText('Bea')).toBeInTheDocument();
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+  });
+
   it('protects each unconfirmed name separately', async () => {
     const table = membersTable();
     table.lose = true;

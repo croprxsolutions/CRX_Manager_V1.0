@@ -9,7 +9,7 @@ const H = vi.hoisted(() => ({
   saved: null as null | ((reply: unknown) => void),
   crews: [] as Array<Record<string, unknown>>,
   jobs: [] as Array<Record<string, unknown>>,
-  holdCrews: null as null | Array<() => void>,
+  holdCrews: null as null | Array<(error?: { message: string }) => void>,
 }));
 
 vi.mock('../lib/db', async () => ({
@@ -21,7 +21,7 @@ vi.mock('../lib/db', async () => ({
       const query = buildInMemoryQuery(rows);
       const held = table === 'ground_crews' ? H.holdCrews : null;
       if (held) {
-        query.then = (resolve: (reply: unknown) => void) => { held.push(() => resolve({ data: rows, error: null })); };
+        query.then = (resolve: (reply: unknown) => void) => { held.push((error) => resolve(error ? { data: null, error } : { data: rows, error: null })); };
       }
       return Object.assign(query, {
         insert: () => ({ select: () => new Promise((resolve) => { H.saved = resolve; }) }),
@@ -73,11 +73,15 @@ it('refreshes with the filters applied since, when a crew save finishes after a 
   expect(screen.queryAllByText('JOB-1')).toHaveLength(0);
 });
 
-it('keeps the newest crew list when an older load finishes last', async () => {
+it.each([
+  ['an older load finishes last', [1, 0], null, 'East Crew'],
+  ['the newer load fails first', [1, 0], 1, 'South Crew'],
+  ['the newer load fails last', [0, 1], 1, 'South Crew'],
+])('keeps the newest crew list that loaded when %s', async (_label, order, failing, shown) => {
   render(<MemoryRouter initialEntries={['/jobs']}><Jobs /></MemoryRouter>);
   fireEvent.click(await screen.findByRole('button', { name: 'Crews' }));
   const box = await screen.findByLabelText('New crew name');
-  const held: Array<() => void> = [];
+  const held: NonNullable<typeof H.holdCrews> = [];
   H.holdCrews = held;
   for (const name of ['South Crew', 'East Crew']) {
     fireEvent.change(box, { target: { value: name } });
@@ -86,9 +90,10 @@ it('keeps the newest crew list when an older load finishes last', async () => {
     await act(async () => H.saved!({ data: [{ id: name }], error: null }));
   }
   expect(held).toHaveLength(2);
-  await act(async () => held[1]());
-  await act(async () => held[0]());
-  expect(screen.getByLabelText('Crew name for East Crew')).toBeInTheDocument();
+  for (const load of order) {
+    await act(async () => held[load](load === failing ? { message: 'offline' } : undefined));
+  }
+  expect(screen.getByLabelText(`Crew name for ${shown}`)).toBeInTheDocument();
 });
 
 it('keeps the next crew name and an unsaved rename while the jobs list refreshes', async () => {

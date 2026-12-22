@@ -47,7 +47,7 @@ export default function GroundCrewsManager({ open, onClose, crews, onChanged }: 
   // Members of the currently-expanded crew.
   const [expandedCrewId, setExpandedCrewId] = useState<string | null>(null);
   // Tagged with the crew they belong to, so another crew's list is never shown or edited (#3718).
-  const [memberList, setMemberList] = useState<{ crewId: string; rows: GroundCrewMember[] | null } | null>(null);
+  const [memberList, setMemberList] = useState<{ crewId: string; rows: GroundCrewMember[] | null; stale?: boolean } | null>(null);
   const [newMemberName, setNewMemberName] = useState('');
   const memberEdit = useRef(0);
   const [memberBusy, setMemberBusy] = useState(false);
@@ -74,7 +74,7 @@ export default function GroundCrewsManager({ open, onClose, crews, onChanged }: 
     if (openCrewRef.current !== crewId || latestLoad.current !== seq) return;
     if (error) {
       Sentry.captureException(error, { extra: { context: 'GroundCrewsManager.loadMembers' } });
-      setMemberList((shown) => (keepListOnError && shown?.crewId === crewId ? shown : { crewId, rows: null }));
+      setMemberList((shown) => (keepListOnError && shown?.crewId === crewId ? { ...shown, stale: true } : { crewId, rows: null }));
       return;
     }
     const rows = (data || []) as GroundCrewMember[];
@@ -316,6 +316,11 @@ export default function GroundCrewsManager({ open, onClose, crews, onChanged }: 
                                 </button>
                               </div>
                             ))
+                          )}
+                          {members && memberList?.stale && (
+                            <p role="alert" className="text-xs text-red-600 text-center py-2">
+                              This list could not be refreshed and may be missing someone just added. Close and reopen Members before adding them again.
+                            </p>
                           )}
                           <div className="flex items-center gap-2 pt-1">
                             <input

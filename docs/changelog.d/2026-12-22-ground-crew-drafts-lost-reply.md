@@ -9,11 +9,12 @@ If the reply to adding a member is lost, the screen says it could not confirm th
 members. Until a list or a reply shows whether the first try was saved, trying again on the same page reuses its row
 id, so the database refuses a second copy and the screen says the member was already added. Once the
 list shows the first one, the same name can be added as a second person. A refused retry gives the reason.
+If the members cannot be reloaded either, the window says the list may be out of date and to reopen Members first.
 
 A failed add names the member and crew, even after switching crews. After someone signs out, the next
 person in the same tab sees no messages from the previous person's crew saves, and those saves start no
 jobs reload. If a new search is run before a crew save finishes, the reload uses the new filters. An older
-crew list load can no longer replace a newer one. No migration.
+crew list load can no longer replace a newer one that loaded. No migration.
 
 Not covered: the protection lasts only while the Jobs page keeps its state; reloading the page or running
 a search forgets it. After a rename, the old name can show until the crew list reloads. The Tags and

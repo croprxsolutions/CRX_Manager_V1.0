@@ -51,6 +51,38 @@ function errorMentionsConstraint(error: unknown, constraint: string): boolean {
   return [candidate.message, candidate.details].some((value) => typeof value === 'string' && value.includes(constraint));
 }
 
+// A database refusal always carries an error code; a dropped connection or lost reply does not.
+function mayBeLostReply(error: unknown): boolean {
+  if (error && typeof error === 'object' && 'code' in error) {
+    const { code } = error as { code?: unknown };
+    return typeof code !== 'string' || code === '';
+  }
+  return true;
+}
+
+const PRIMARY_RECHECK_TIMEOUT_MS = 8000;
+
+// After a promotion error that may be a lost reply, ask the database what really happened.
+// A hung or failed re-read is "unknown"; its late answer is dropped.
+async function readPrimaryState(customerId: string, contactId: string): Promise<'primary' | 'not_primary' | 'unknown'> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    const read = Promise.resolve(contactsTable().select('*').eq('id', contactId).eq('customer_id', customerId).maybeSingle())
+      .then(({ data, error }): 'primary' | 'not_primary' | 'unknown' => {
+        if (error) return 'unknown';
+        const row = data as CustomerContact | null;
+        if (!row) return 'unknown';
+        return row.customer_id === customerId && row.is_primary && row.is_active ? 'primary' : 'not_primary';
+      });
+    const timeout = new Promise<'unknown'>((resolve) => { timer = setTimeout(() => resolve('unknown'), PRIMARY_RECHECK_TIMEOUT_MS); });
+    return await Promise.race([read, timeout]);
+  } catch {
+    return 'unknown';
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
 function matchesContactDetails(contact: CustomerContact, details: ContactSaveDetails): boolean {
   return Object.entries(details).every(([key, value]) => contact[key as keyof CustomerContact] === value)
     && contact.is_active;
@@ -269,6 +301,7 @@ export default function CustomerContacts({ customerId, performedBy }: CustomerCo
     setSaving(true);
     let contactId = editing?.id;
     let promoting = false;
+    let promotionUnconfirmed = false;
     const adding = !editing || savedNewContactDraft !== null;
     try {
       // Promotion (making a not-already-primary contact primary) must go through
@@ -330,9 +363,20 @@ export default function CustomerContacts({ customerId, performedBy }: CustomerCo
       }
       if (needsPromotion && contactId) {
         promoting = true;
-        const { data, error } = await supabase.rpc('set_primary_customer_contact', { p_customer_id: customerId, p_contact_id: contactId });
-        if (error) throw error;
-        assertRpcResult<{ success: boolean; contact_id: string }>(data, 'set_primary_customer_contact');
+        try {
+          const { data, error } = await supabase.rpc('set_primary_customer_contact', { p_customer_id: customerId, p_contact_id: contactId });
+          if (error) throw error;
+          assertRpcResult<{ success: boolean; contact_id: string }>(data, 'set_primary_customer_contact');
+        } catch (promotionError: unknown) {
+          // The database may have committed before the reply was lost. A refusal (it has an error code) is never second-guessed.
+          if (!mayBeLostReply(promotionError)) throw promotionError;
+          const state = await readPrimaryState(customerId, contactId);
+          if (state !== 'primary') {
+            promotionUnconfirmed = state === 'unknown';
+            throw promotionError;
+          }
+          // Already primary: the details were written before this step, so the save is done.
+        }
         promoting = false;
       }
       if (!adding) {
@@ -351,10 +395,13 @@ export default function CustomerContacts({ customerId, performedBy }: CustomerCo
         || errorMentionsConstraint(error, primaryContactConstraints[1]);
       const reason = isPrimaryConflict ? 'Only one active primary contact is allowed.' : sanitizeError(error);
       // Only the promotion step failed, so the contact row is saved but not primary: say so, or a Cancel looks like nothing was saved.
+      const endedReason = /[.!?]$/.test(reason) ? reason : `${reason}.`;
       toast('error', promoting
-        ? `Contact saved, but making them primary failed: ${/[.!?]$/.test(reason) ? reason : `${reason}.`} Press Save to try again, or Cancel to keep them as a regular contact.`
+        ? (promotionUnconfirmed
+          ? `Contact saved, but we could not confirm they were made primary: ${endedReason} Check the contact list, then press Save to try again, or Cancel to keep them as a regular contact.`
+          : `Contact saved, but making them primary failed: ${endedReason} Press Save to try again, or Cancel to keep them as a regular contact.`)
         : reason);
-      if (adding) void loadContacts();
+      if (adding || promotionUnconfirmed) void loadContacts();
     } finally {
       setSaving(false);
       saveInFlight.current = false;

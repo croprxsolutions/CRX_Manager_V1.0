@@ -58,6 +58,7 @@ import { formatCents as fmt } from '../lib/money';
 import type { PaymentAllocationEntry, PaymentAllocationResult, InvoiceType } from '../types';
 import { toSentryError } from '../lib/sentryError';
 import EarlyPayLine from '../components/invoices/EarlyPayLine';
+import { readPaymentDiscounts } from '../lib/paymentDiscountReceipt';
 import { earlyPayLine, earlyPayMatch, earlyPayMissedText, earlyPayTotal, formatEarlyPayDate, type EarlyPayRowInput } from '../lib/earlyPay';
 
 /* ─── Helpers ──────────────────────────────────────────────────────────── */
@@ -255,6 +256,7 @@ export default function PaymentAllocation() {
   const earlyPayPrior = useRef(new Map<string, Map<string, number>>());
   // Only the newest saved check's discount read may set the success card.
   const discountReadSeq = useRef(0);
+  const [discountStatus, setDiscountStatus] = useState<'checking' | 'incomplete' | null>(null);
 
   // A refused edited retry: stays on screen until the next attempt, a toast is too short for it.
   const [retryRefused, setRetryRefused] = useState(false);
@@ -778,28 +780,29 @@ export default function PaymentAllocation() {
     setSubmitting(false);
   };
 
-  // M5: which of the paid invoices took their early-pay discount (the database decides; a failed read only drops
-  // the phrase from the success card).
-  // Only the invoices this check was filled to take a discount on (Sol r1: not a discount an earlier check earned).
+  // Confirm only the invoices this check was filled to pay with a discount.
   const readDiscountsTaken = async (invoiceIds: string[], filled: Map<string, number>) => {
     const seq = ++discountReadSeq.current;
     setDiscountsTaken([]);
     setDiscountsMissed([]);
-    const offered = invoices.filter((inv) => invoiceIds.includes(inv.invoice_id) && filled.has(inv.invoice_id)).slice(0, 500);
-    if (offered.length === 0) return;
-    const { data, error } = await supabase.rpc('get_invoice_early_pay', { p_invoice_ids: offered.map((inv) => inv.invoice_id) });
-    if (error || !mountedRef.current || seq !== discountReadSeq.current) return;
-    let rows: Array<{ invoice_id: string; offer_cents: number; taken_cents: number; blocked: string | null; discount_date: string | null }>;
-    try { rows = assertRpcResult(data, 'get_invoice_early_pay'); } catch { return; }
-    if (!Array.isArray(rows)) return;
-    const numberOf = (id: string) => offered.find((inv) => inv.invoice_id === id)?.invoice_number ?? '';
+    const paid = new Set(invoiceIds);
+    const numbers = new Map(invoices
+      .filter(inv => paid.has(inv.invoice_id) && filled.has(inv.invoice_id))
+      .map(inv => [inv.invoice_id, inv.invoice_number]));
+    setDiscountStatus(numbers.size ? 'checking' : null);
+    if (!numbers.size) return;
+    const current = () => mountedRef.current && seq === discountReadSeq.current;
+    const rows = await readPaymentDiscounts([...numbers.keys()], current);
+    if (!rows || !current()) return;
+    setDiscountStatus(rows.length === numbers.size ? null : 'incomplete');
+    const numberOf = (id: string) => numbers.get(id) ?? '';
     setDiscountsMissed(rows.flatMap((d) => {
       const text = earlyPayMissedText(d, filled.get(d.invoice_id) ?? 0);
       return text ? [{ number: numberOf(d.invoice_id), text }] : [];
     }));
     setDiscountsTaken(rows
       .filter((d) => d.taken_cents > 0)
-      .map((d) => ({ number: offered.find((inv) => inv.invoice_id === d.invoice_id)?.invoice_number ?? '', cents: d.taken_cents })));
+      .map((d) => ({ number: numberOf(d.invoice_id), cents: d.taken_cents })));
   };
 
   /* ── Post-success actions ──────────────────────────────────────────── */
@@ -816,6 +819,7 @@ export default function PaymentAllocation() {
   // A saved check's date stays for the next check, so a stack received on one day is entered in a row.
   // An unsaved check's date is dropped like its amount.
   const startNextCheck = () => {
+    discountReadSeq.current++;
     setCheckAmountInput('');
     setReferenceNumber('');
     setNotes('');
@@ -865,6 +869,12 @@ export default function PaymentAllocation() {
                   <span key={d.number} className="font-semibold text-emerald-800"> &middot; early-pay discount {fmt(d.cents)} taken on {d.number}</span>
                 ))}
               </p>
+              {discountStatus && (
+                <p role="status" className="text-sm font-medium mt-1">
+                  {discountStatus === 'checking' ? 'Checking early-pay discounts…'
+                    : 'Payment saved. Some early-pay discounts could not be verified. Check the invoices before following up. Do not enter this payment again.'}
+                </p>
+              )}
               {discountsMissed.map((d) => (
                 <p key={d.number} role="status" className="text-sm font-medium text-amber-800 mt-1">{d.number}: {d.text}</p>
               ))}

@@ -1,6 +1,6 @@
 -- Team Board comment mention alerts: skip deactivated teammates and deleted tasks, and never block the save (KI 2026-12-04).
 -- STATUS: NOT APPLIED
--- Record: docs/reference/migrations.d/20270430020300_team_comment_mention_alert_edges.md
+-- Record: docs/reference/migrations.d/20270430110000_team_comment_mention_alert_edges.md
 --
 -- WHAT: notify_mentioned_users_in_comment() (last defined in 20270417055000) sent an alert to every profile it
 --   found, deactivated or not, and also for a comment on a task that was deleted after the page opened.

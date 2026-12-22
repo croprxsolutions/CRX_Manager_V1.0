@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Real-schema proof for 20270430020300_team_comment_mention_alert_edges.sql (Team Board comment mention alerts:
+ * Real-schema proof for 20270430110000_team_comment_mention_alert_edges.sql (Team Board comment mention alerts:
  * a deactivated teammate was still alerted, a deleted task still sent alerts, and an alert failure could fail the save).
  *
  * Builds the production baseline plus every post-baseline migration before the candidate in a network-disabled
@@ -22,7 +22,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { buildContainer, removeContainer, seedUsers, docker, psql, scalar, USERS, ROOT, NAME, id, claims } from './undo-paths/harness.mjs';
 
-const CANDIDATE = '20270430020300_team_comment_mention_alert_edges.sql';
+const CANDIDATE = '20270430110000_team_comment_mention_alert_edges.sql';
 const MIGRATION = readFileSync(path.join(ROOT, 'supabase', 'migrations', CANDIDATE), 'utf8').replaceAll('\r\n', '\n');
 const NOTE = id('c1');
 const DELETED_NOTE = id('c2');

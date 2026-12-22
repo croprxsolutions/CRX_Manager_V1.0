@@ -3218,6 +3218,7 @@ const MUTATOR_INVENTORY_EXEMPT: Record<string, string> = {
   _active_ingredient_event: 'internal DM-1 helper (20261209100000): appends one ingredient event inside the calling keyed writer; every API-role EXECUTE is revoked',
   _apply_parent_chemistry: 'internal DM-1 helper (20261209100000): the one chemistry row writer, called only by the keyed writers after their own replay check (and by the coming DM-4 EPA writer); every API-role EXECUTE is revoked',
   _edit_active_ingredient: 'internal DM-1 helper (20261209100000): called only by save_active_ingredient after its replay check, and by the preview inside a rolled-back subtransaction; every API-role EXECUTE is revoked',
+  _guard_rep_cancel_20270501: 'internal check (20270501090000): locks the named deliveries and their orders and refuses or returns; it writes no row; called only by the keyed cancel_delivery and batch_cancel_deliveries; every API-role EXECUTE is revoked',
   _lock_parent_chemistry: 'internal DM-1 helper (20261209100000): creates the per-parent version row ON CONFLICT DO NOTHING and locks it inside the calling keyed writer; every API-role EXECUTE is revoked',
   _resolve_active_ingredient: 'internal DM-1 helper (20261209100000): finds or creates one ingredient by CAS or name inside the calling keyed writer; every API-role EXECUTE is revoked',
   preview_active_ingredient_change:

@@ -94,7 +94,7 @@ vi.mock('../lib/criticalAction', () => {
     // Mirrors the real helper's outcome reporting: success toast, handled errors silent,
     // anything else an error toast.
     runCriticalAction: async ({ action, setLoading, toast, successMessage, onSuccess }: {
-      action: () => Promise<void>;
+      action: () => Promise<unknown>;
       setLoading?: (v: boolean) => void;
       toast?: (type: string, message: string) => void;
       successMessage?: string;
@@ -102,12 +102,14 @@ vi.mock('../lib/criticalAction', () => {
     }) => {
       setLoading?.(true);
       try {
-        await action();
+        const result = await action();
         if (successMessage) toast?.('success', successMessage);
         onSuccess?.();
+        return result;
       } catch (err) {
-        if (err instanceof CriticalActionHandledError || (err instanceof Error && err.name === 'BelowCostApprovalHandledError')) return;
+        if (err instanceof CriticalActionHandledError || (err instanceof Error && err.name === 'BelowCostApprovalHandledError')) return undefined;
         toast?.('error', (err as Error)?.message || 'Error');
+        return undefined;
       } finally { setLoading?.(false); }
     },
   };
@@ -116,6 +118,7 @@ vi.mock('../lib/blendMathValidator', () => ({ validateBlendMath: () => [] }));
 vi.mock('../lib/dateUtils', () => ({ localToday: () => '2026-04-29' }));
 
 import { BlendTicketDetail } from './BlendTicketDetail';
+import { logActivity } from '../lib/activityLogger';
 import { BelowCostApprovalProvider } from '../contexts/BelowCostApprovalContext';
 
 function renderTicket(id = 'tk-1') {
@@ -1823,6 +1826,190 @@ describe('BlendTicketDetail — stale load guard', () => {
     if (scenario === 'late success') {
       expect(mockToast).toHaveBeenCalledWith('success', expect.stringContaining('TK-A'));
     }
+  });
+
+  /** Answers one RPC only when the test releases it; everything else answers at once. */
+  function holdRpc(held: string) {
+    const reply = Promise.withResolvers<{ data: unknown; error: unknown }>();
+    mockRpc.mockImplementation((name: string) => name === held
+      ? reply.promise
+      : Promise.resolve({ data: name === 'save_blend_ticket' ? { success: true } : null, error: null }));
+    return reply;
+  }
+  function serveTicket(overrides: Partial<Omit<typeof baseTicket, 'review_status'>> & { review_status?: string } = {}) {
+    mockFrom.mockImplementation((table: string) => {
+      if (table === 'blend_tickets') return buildChain({ data: { ...baseTicket, ...overrides }, error: null });
+      if (table === 'blend_ticket_products') return buildChain({ data: [baseProduct], error: null });
+      if (table === 'unit_conversions') return buildChain({ data: unitConversions, error: null });
+      return buildChain({ data: [], error: null });
+    });
+  }
+  async function confirmAction(name: string) {
+    fireEvent.click(await screen.findByRole('button', { name }));
+    fireEvent.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name }));
+  }
+
+  it('takes no edits while an invoice is being created or a quoted price saved, then unlocks (#3492)', async () => {
+    const lineId = baseProduct.id;
+    const quoteItemId = '22222222-2222-4222-8222-222222222222';
+    serveTicket();
+    const invoice = holdRpc('create_invoice_from_blend_ticket');
+    renderTicket();
+    await confirmAction('Create Invoice');
+    const notes = screen.getByPlaceholderText('Add notes...');
+    await waitFor(() => expect(notes).toBeDisabled());
+    expect(screen.getByRole('button', { name: 'Add Product' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Save Changes' })).toBeDisabled();
+    // Staff can still walk away from a slow reply.
+    expect(within(screen.getByRole('navigation', { name: 'Breadcrumb' })).getByRole('button', { name: 'Blend Tickets' })).toBeEnabled();
+    expect(screen.getByRole('button', { name: 'Cancel' })).toBeEnabled();
+
+    await act(async () => {
+      invoice.resolve({ data: null, error: {
+        message: 'BLEND_TICKET_QUOTE_PRICE_CHOICE_REQUIRED: pick the price to bill',
+        details: JSON.stringify({ products: [{
+          blend_ticket_product_id: lineId, product_id: 'prod-1', product_name: 'Invented Line',
+          options: [{ quote_item_id: quoteItemId, price_cents: 700 }, { quote_item_id: '33333333-3333-4333-8333-333333333333', price_cents: 750 }],
+        }] }),
+      } });
+    });
+    const picker = await screen.findByRole('dialog', { name: 'Pick the quoted price' });
+    await waitFor(() => expect(picker).toContainElement(document.activeElement as HTMLElement));
+    // The editor behind the picker stays closed too: saving the pick reloads the ticket.
+    expect(notes).toBeDisabled();
+    const price = holdRpc('set_blend_ticket_product_quote_price');
+    fireEvent.click(within(picker).getByLabelText(/\$7\.00 per unit/));
+    fireEvent.click(within(picker).getByRole('button', { name: 'Save price' }));
+    await waitFor(() => expect(notes).toBeDisabled());
+
+    await act(async () => { price.resolve({ data: { success: true, unit_price_cents: 700 }, error: null }); });
+    await waitFor(() => expect(notes).toBeEnabled());
+    expect(screen.getByRole('button', { name: 'Create Invoice' })).toHaveFocus();
+    await waitForEditTracking();
+    fireEvent.change(notes, { target: { value: 'Typed after pricing' } });
+    expect(notes).toHaveValue('Typed after pricing');
+    expect(screen.getByRole('button', { name: 'Create Invoice' })).toBeDisabled();
+  });
+
+  it('unlocks the ticket when the invoice is refused, and keeps it locked once invoiced (#3492)', async () => {
+    serveTicket();
+    const refused = holdRpc('create_invoice_from_blend_ticket');
+    renderTicket();
+    await confirmAction('Create Invoice');
+    const notes = screen.getByPlaceholderText('Add notes...');
+    await act(async () => { refused.resolve({ data: null, error: { message: 'Invented refusal' } }); });
+    await waitFor(() => expect(notes).toBeEnabled());
+    expect(screen.getByRole('button', { name: 'Create Invoice' })).toHaveFocus();
+
+    const accepted = holdRpc('create_invoice_from_blend_ticket');
+    await confirmAction('Create Invoice');
+    await act(async () => { accepted.resolve({ data: { invoice_ids: ['invoice-1'] }, error: null }); });
+    expect(mockNavigate).toHaveBeenCalledWith('/invoices/invoice-1');
+    expect(notes).toBeDisabled();
+  });
+
+  it.each([
+    ['Approve', 'batch_approve_blend_tickets', { approved_count: 1 }, 'blend_ticket_approved'],
+    ['Reject', 'batch_reject_blend_tickets', { rejected_count: 1 }, 'blend_ticket_rejected'],
+  ] as const)('a repeated %s during a slow reply is sent and logged once (#3491)', async (action, rpc, data, event) => {
+    serveTicket({ review_status: 'unreviewed' });
+    const reply = holdRpc(rpc);
+    renderTicket();
+    await confirmAction(action);
+    const approve = screen.getByRole('button', { name: 'Approve' });
+    const reject = screen.getByRole('button', { name: 'Reject' });
+    expect(screen.getByRole('button', { name: 'Cancel' })).toBeEnabled();
+    // Try the same confirmation again before the first one answers.
+    fireEvent.click(screen.getByRole('button', { name: action }));
+    const again = screen.queryByRole('alertdialog');
+    if (again) fireEvent.click(within(again).getByRole('button', { name: action }));
+    await act(async () => { reply.resolve({ data, error: null }); });
+
+    expect(mockRpc.mock.calls.filter(([name]) => name === rpc)).toHaveLength(1);
+    expect(vi.mocked(logActivity).mock.calls.map(([entry]) => entry.event)).toEqual([event]);
+    expect(mockNavigate).toHaveBeenCalledTimes(1);
+    // Still closed while the list page loads.
+    expect(approve).toBeDisabled();
+    expect(reject).toBeDisabled();
+  });
+
+  it.each(['Approve', 'Reject'] as const)('a failed %s can be tried again (#3491)', async (action) => {
+    serveTicket({ review_status: 'unreviewed' });
+    const reply = holdRpc(action === 'Approve' ? 'batch_approve_blend_tickets' : 'batch_reject_blend_tickets');
+    renderTicket();
+    await confirmAction(action);
+    await act(async () => { reply.resolve({ data: null, error: { message: 'Invented failure' } }); });
+    await waitFor(() => expect(screen.getByRole('button', { name: action })).toBeEnabled());
+    expect(screen.getByRole('button', { name: action })).toHaveFocus();
+    expect(logActivity).not.toHaveBeenCalled();
+    expect(mockNavigate).not.toHaveBeenCalled();
+  });
+
+  it('Save Changes is ready again without waiting for the duplicate check, which still warns (#3463)', async () => {
+    serveTicket();
+    const duplicates = holdRpc('check_duplicate_blend_ticket');
+    renderTicket();
+    await screen.findByRole('combobox', { name: 'Customer' });
+    const save = screen.getByRole('button', { name: 'Save Changes' });
+    await waitFor(() => expect(save).toBeEnabled());
+    fireEvent.click(save);
+    await waitFor(() => expect(mockRpc.mock.calls.filter(([name]) => name === 'check_duplicate_blend_ticket')).toHaveLength(2));
+    await waitFor(() => expect(save).toBeEnabled());
+    expect(save).toHaveTextContent('Save Changes');
+
+    await act(async () => { duplicates.resolve({ data: [{ id: 'tk-9', ticket_number: 'BT-2001' }], error: null }); });
+    expect(screen.getByRole('button', { name: 'View BT-2001' })).toBeInTheDocument();
+  });
+
+  it('a confirmation left open cannot be confirmed while Undo Filing refreshes the ticket', async () => {
+    serveTicket();
+    const serve = mockFrom.getMockImplementation()!;
+    const reread = Promise.withResolvers<unknown>();
+    let undone = false;
+    mockFrom.mockImplementation((table: string) => {
+      if (table === 'application_records') return buildChain({ data: [{ id: 'record-1' }], error: null });
+      const chain = serve(table);
+      if (table === 'blend_tickets' && undone) chain.then = reread.promise.then.bind(reread.promise);
+      return chain;
+    });
+    const undo = holdRpc('reverse_application_record');
+    renderTicket();
+    await confirmAction('Undo Filing');
+    fireEvent.click(screen.getByRole('button', { name: 'Create App Record' }));
+    const confirm = within(await screen.findByRole('alertdialog')).getByRole('button', { name: 'Create Record' });
+    expect(confirm).toBeEnabled();
+    undone = true;
+    await act(async () => { undo.resolve({ data: { status: 'reversed' }, error: null }); });
+    await waitFor(() => expect(confirm).toBeDisabled());
+  });
+
+  it('a late image warning from the previous ticket stays off the ticket now open (#3463)', async () => {
+    const signing = Promise.withResolvers<{ data: null; error: { message: string } }>();
+    mockCreateSignedUrl.mockReturnValueOnce(signing.promise);
+    mockFrom.mockImplementation((table: string) => {
+      const chain = buildChain({ data: table === 'unit_conversions' ? unitConversions : [], error: null });
+      if (table !== 'blend_tickets' && table !== 'blend_ticket_images') return chain;
+      let id = '';
+      chain.eq = (_column: string, value: string) => { id = value; return chain; };
+      chain.then = (resolve: (value: unknown) => unknown) => Promise.resolve({
+        data: table === 'blend_tickets'
+          ? { ...baseTicket, id, ticket_number: id.toUpperCase() }
+          : id === 'tk-a' ? [{ id: 'image-a', storage_path: 'a.jpg', upload_order: 1 }] : [],
+        error: null,
+      }).then(resolve);
+      return chain;
+    });
+    render(
+      <MemoryRouter initialEntries={['/blend-tickets/tk-a']}>
+        <Link to="/blend-tickets/tk-b">Open ticket B</Link>
+        <Routes><Route path="/blend-tickets/:id" element={<BlendTicketDetail />} /></Routes>
+      </MemoryRouter>,
+    );
+    await waitFor(() => expect(mockCreateSignedUrl).toHaveBeenCalledTimes(1));
+    fireEvent.click(screen.getByRole('link', { name: 'Open ticket B' }));
+    expect(await screen.findByRole('heading', { name: 'TK-B' })).toBeInTheDocument();
+    await act(async () => { signing.resolve({ data: null, error: { message: 'Invented signing failure' } }); });
+    expect(mockToast).not.toHaveBeenCalledWith('warning', expect.anything());
   });
 
   it('a slower load of the previous ticket never replaces the ticket the route now shows', async () => {

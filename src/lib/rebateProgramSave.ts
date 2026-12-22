@@ -43,11 +43,15 @@ const EXACT_FIELDS = [
   'program_name', 'manufacturer', 'season', 'product_id', 'rebate_type', 'start_date', 'end_date', 'notes',
 ] as const;
 
-/** Two decimals, as the numeric(x,2) columns store them. */
-function toStoredNumber(value: unknown): number | null {
-  if (value === null || value === undefined) return null;
-  const parsed = Number(value);
-  return Number.isFinite(parsed) ? Math.round(parsed * 100) / 100 : null;
+/** The stored value is the sent one rounded to two decimals (PostgreSQL rounds half away from zero), so it lies within half a cent of it. */
+function sameStoredNumber(stored: unknown, sent: unknown): boolean {
+  if (stored === null || stored === undefined || sent === null || sent === undefined) {
+    return (stored ?? null) === (sent ?? null);
+  }
+  const storedNumber = Number(stored);
+  const sentNumber = Number(sent);
+  return Number.isFinite(storedNumber) && Number.isFinite(sentNumber)
+    && Math.abs(storedNumber - sentNumber) <= 0.005 + 1e-9;
 }
 
 /**
@@ -59,6 +63,6 @@ export function savedProgramMatches(saved: unknown, sent: RebateProgramFields): 
   if (!saved || typeof saved !== 'object') return false;
   const row = saved as Record<string, unknown>;
   const exactOk = EXACT_FIELDS.every((key) => (row[key] ?? null) === sent[key]);
-  const numbersOk = NUMERIC_FIELDS.every((key) => toStoredNumber(row[key]) === toStoredNumber(sent[key]));
+  const numbersOk = NUMERIC_FIELDS.every((key) => sameStoredNumber(row[key], sent[key]));
   return exactOk && numbersOk;
 }

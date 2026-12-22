@@ -17,7 +17,7 @@ import { getIdempotencyMismatchResult, isMissingIntentBindingColumn, legacyInten
 import { localToday } from '../../lib/dateUtils';
 import { Sentry } from '../../lib/sentry';
 import { PRODUCT_COLUMNS } from '../../lib/costFields';
-import { formatCents as fmtCurrency } from '../../lib/money';
+import { centsTimesQuantity, formatCents as fmtCurrency } from '../../lib/money';
 import { fetchOpenBookings, type OpenBooking } from '../../lib/openBookings';
 import { validateInventoryPositionShape } from '../../lib/inventoryPositionValidator';
 import { inventoryPositionByProduct } from '../../lib/inventoryPositionLookup';
@@ -359,7 +359,7 @@ export default function QuickDeliveryModal({
       )
     : products;
 
-  const totalCents = items.reduce((sum, i) => sum + Math.round(i.price_cents * i.quantity), 0);
+  const totalCents = items.reduce((sum, i) => sum + centsTimesQuantity(i.price_cents, i.quantity), 0);
   const showPricing = role === 'admin' || role === 'sales_rep' || role === 'office';
 
   const resetForm = () => {
@@ -640,7 +640,7 @@ export default function QuickDeliveryModal({
                         )}
                         {showPricing && (
                           <td className="px-3 py-2 text-right font-mono font-medium">
-                            {fmtCurrency(Math.round(item.price_cents * item.quantity))}
+                            {fmtCurrency(centsTimesQuantity(item.price_cents, item.quantity))}
                           </td>
                         )}
                         <td className="px-3 py-2">

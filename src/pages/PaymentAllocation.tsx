@@ -64,11 +64,13 @@ import { earlyPayLine, earlyPayMatch, earlyPayMissedText, earlyPayTotal, formatE
 
 const toDollarDisplay = (cents: number): string => (cents / 100).toFixed(2);
 
-const daysBetween = (from: string, to: Date): number => {
-  const d = new Date(from);
-  if (isNaN(d.getTime())) return 0;
-  return Math.max(0, Math.floor((to.getTime() - d.getTime()) / (1000 * 60 * 60 * 24)));
-};
+// Compare two calendar dates, so a 23- or 25-hour Chicago day still counts as one.
+function invoiceAge(invoiceDate: string, businessToday: string): number {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(invoiceDate)) return 0;
+  const start = Date.parse(invoiceDate);
+  if (!Number.isFinite(start) || new Date(start).toISOString().slice(0, 10) !== invoiceDate) return 0;
+  return Math.max(0, (Date.parse(businessToday) - start) / 86_400_000);
+}
 
 // Check the original sign before the shared positive-only parser can discard it.
 function readCheckAmount(input: string) {
@@ -291,7 +293,6 @@ export default function PaymentAllocation() {
     setLoadingInvoices(true);
     // The previous customer's invoices must never stay on screen to be paid against.
     if (!keepAllocations) setInvoices([]);
-    const today = new Date();
     // Every open invoice, page by page: a check could only be applied to the
     // customer's first 200 before (2026-10-20 Goal 4 part 2).
     const { data, error } = await fetchAllRows((from, to) => pageWithList(supabase
@@ -326,7 +327,6 @@ export default function PaymentAllocation() {
       invoice_type: inv.invoice_type as InvoiceType,
       total_amount_cents: inv.total_amount_cents,
       balance_cents: inv.balance_cents,
-      days_aged: daysBetween(inv.invoice_date, today),
       allocated_cents: 0,
       discount_earned_cents: inv.discount_earned_cents ?? 0,
       discount_date: inv.discount_date,
@@ -1138,6 +1138,7 @@ export default function PaymentAllocation() {
                       </thead>
                       <tbody>
                         {invoices.map((inv) => {
+                          const age = invoiceAge(inv.invoice_date, businessToday);
                           const overAllocated = inv.allocated_cents > inv.balance_cents;
                           const earlyPay = earlyPayLines.get(inv.invoice_id) ?? { kind: 'none' as const };
                           const lineId = `early-pay-${inv.invoice_id}`;
@@ -1153,8 +1154,8 @@ export default function PaymentAllocation() {
                                 {inv.due_date ? new Date(inv.due_date + 'T00:00:00').toLocaleDateString() : '—'}
                               </td>
                               <td className="py-2.5 px-3">
-                                <Badge variant={inv.days_aged > 90 ? 'danger' : inv.days_aged > 30 ? 'warning' : 'default'}>
-                                  {inv.days_aged}d
+                                <Badge variant={age > 90 ? 'danger' : age > 30 ? 'warning' : 'default'}>
+                                  {age}d
                                 </Badge>
                               </td>
                               <td className="py-2.5 px-3 text-right text-secondary">{fmt(inv.total_amount_cents)}</td>

@@ -120,6 +120,36 @@ describe('Record Payment: early-pay discount (M5)', () => {
   });
   afterEach(() => cleanup());
 
+  it.each([
+    ['2026-03-09T05:00:00Z', '2026-02-06', '2025-12-08'],
+    ['2026-11-02T06:00:00Z', '2026-10-02', '2026-08-03'],
+  ])('ages every invoice on the Chicago date at %s without resetting the draft', async (midnight, day30, day90) => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      vi.setSystemTime(Date.parse(midnight) - 1);
+      tables([
+        inv('a', 'INV-30', 20000, 0, null, day30),
+        inv('b', 'INV-90', 30000, 0, null, day90),
+        inv('c', 'INV-FUTURE', 10000, 0, null, '2099-01-01'),
+      ]);
+      await pickCustomer();
+      expect(await screen.findByText('30d')).toBeInTheDocument();
+      expect(screen.getByText('90d')).toBeInTheDocument();
+      const check = screen.getByLabelText('Check Amount');
+      fireEvent.change(check, { target: { value: '25' } });
+      const allocation = screen.getByLabelText('Allocate to INV-30');
+      fireEvent.change(allocation, { target: { value: '12' } });
+      vi.setSystemTime(Date.parse(midnight));
+      fireEvent.change(check, { target: { value: '26' } });
+      expect(screen.getByText('31d')).toBeInTheDocument();
+      expect(screen.getByText('91d')).toBeInTheDocument();
+      expect(screen.getByText('0d')).toBeInTheDocument();
+      expect(screen.getByLabelText('Allocate to INV-30')).toHaveValue('12.00');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('offers the discount, fills the discounted amount, shows it in the totals and moves focus to Undo', async () => {
     tables([inv('i-37', 'CS-2026-0037', 123700, 2474, '2099-12-11')]);
     await pickCustomer();

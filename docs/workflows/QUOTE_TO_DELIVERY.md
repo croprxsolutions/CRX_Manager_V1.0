@@ -250,7 +250,7 @@ You **CANNOT** skip from scheduled directly to completed. The in_progress step i
 
 Skips the entire quote flow. One atomic operation:
 
-1. User opens Quick Delivery modal (from Deliveries page or driver dashboard)
+1. An admin, sales rep or office user opens the Quick Delivery modal from the Deliveries page
 2. Search/select customer
 3. Add products with quantities
 4. Optionally assign driver, set date, add notes

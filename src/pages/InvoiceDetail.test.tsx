@@ -185,6 +185,7 @@ vi.mock('../components/invoices/InvoicePrintDialog', () => ({
   ) : null),
 }));
 
+import '../test-utils/paymentLocks';
 import InvoiceDetail from './InvoiceDetail';
 import { BelowCostApprovalProvider } from '../contexts/BelowCostApprovalContext';
 import { downloadInvoicePdfPages, loadBillSplitPayers, loadInvoicePdfDataById, readablePayerPages } from '../lib/invoicePdf';
@@ -268,7 +269,7 @@ describe('InvoiceDetail', () => {
     await screen.findByRole('dialog', { name: 'Apply a credit memo?' });
     expect(screen.getByLabelText('Credit Memo')).toBeDisabled();
     expect(screen.getByLabelText('Amount to apply ($)')).toBeDisabled();
-    expect(screen.getByLabelText('Amount to apply ($)')).toHaveValue(50);
+    expect(screen.getByLabelText('Amount to apply ($)')).toHaveValue('50.00');
     expect(screen.getByText(/previous response was not confirmed/i)).toBeInTheDocument();
     fireEvent.click(screen.getAllByRole('button', { name: 'Apply Credit' }).slice(-1)[0]);
 
@@ -306,6 +307,26 @@ describe('InvoiceDetail', () => {
     const calls = mockRpc.mock.calls.filter(([name]) => name === 'apply_credit_memo_to_invoice');
     expect(calls[1][1].p_idempotency_key).not.toBe(calls[0][1].p_idempotency_key);
     expect(calls[1][1].p_amount_cents).toBe(2000);
+  });
+
+  it('refuses a negative Apply Credit amount, then applies the exact corrected cents once (#4055)', async () => {
+    setupPostedInvoiceWithCredit();
+    mockRpc.mockImplementation(() => Promise.resolve({ data: { application_id: 'application-3' }, error: null }));
+    renderInvoiceDetail('inv-credit-target');
+    await screen.findAllByText('INV-CREDIT-TARGET');
+    openApplyCreditFromMore();
+    const dialog = await screen.findByRole('dialog', { name: 'Apply a credit memo?' });
+    const applyCalls = () => mockRpc.mock.calls.filter(([name]) => name === 'apply_credit_memo_to_invoice');
+    fireEvent.change(screen.getByLabelText('Amount to apply ($)'), { target: { value: '-25' } });
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Apply Credit' }));
+    expect(mockToast).toHaveBeenCalledWith('error', 'Enter a positive amount, such as $125.00.');
+    expect(applyCalls()).toHaveLength(0);
+    expect(screen.getByLabelText('Amount to apply ($)')).toBeEnabled();
+
+    fireEvent.change(screen.getByLabelText('Amount to apply ($)'), { target: { value: '0.01' } });
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Apply Credit' }));
+    await waitFor(() => expect(applyCalls()).toHaveLength(1));
+    expect(applyCalls()[0][1].p_amount_cents).toBe(1);
   });
 
   it('blocks Escape, backdrop, X, and Cancel while Apply Credit is submitting', async () => {
@@ -819,7 +840,7 @@ describe('InvoiceDetail — Record Payment duplicate and retry warnings', () => 
     mockRpc.mockImplementation((name: string, args: Record<string, unknown>) => Promise.resolve(
       name === 'allocate_payment' && !args.p_confirm_duplicate_token ? refusal : { data: paid, error: null }));
   }
-  const paid = { allocation_set_id: 's1', total_allocated_cents: 50000, prepay_created_cents: 0, invoices_paid: 1 };
+  const paid = { success: true, allocation_set_id: '4b0d7369-cfd7-4d91-84cf-7fa419162e21', total_allocated_cents: 50000, prepay_created_cents: 0, invoices_paid: 1 };
   const payCalls = () => mockRpc.mock.calls.filter(([name]) => name === 'allocate_payment');
 
   function tables(allocationSets: { data: unknown; error: unknown }) {
@@ -842,6 +863,24 @@ describe('InvoiceDetail — Record Payment duplicate and retry warnings', () => 
     intentKeys.clear();
     nextIntentKey.value = 0;
     mockRpc.mockImplementation(() => Promise.resolve({ data: paid, error: null }));
+  });
+
+  it.each(['-100', '−100', '(100)'])('refuses %s as a payment, then records the corrected amount once (#3874)', async (bad) => {
+    tables({ data: [], error: null });
+    renderInvoiceDetail('inv-pay');
+    fireEvent.click(await screen.findByRole('button', { name: 'Record payment' }));
+    const dialog = await screen.findByRole('dialog', { name: 'Record Payment' });
+    const amount = within(dialog).getByLabelText('Amount ($)');
+    fireEvent.change(amount, { target: { value: bad } });
+    fireEvent.click(within(dialog).getByRole('button', { name: /Record Payment/ }));
+    expect(mockToast).toHaveBeenCalledWith('error', 'Enter a positive amount, such as $125.00.');
+    expect(payCalls()).toHaveLength(0);
+    expect(amount).toHaveValue(bad);
+
+    fireEvent.change(amount, { target: { value: '100.01' } });
+    fireEvent.click(within(dialog).getByRole('button', { name: /Record Payment/ }));
+    await waitFor(() => expect(payCalls()).toHaveLength(1));
+    expect(payCalls()[0][1].p_total_cents).toBe(10001);
   });
 
   it('confirms an ACH using the payment day bound by the database, separate from the earlier receipt', async () => {
@@ -1089,7 +1128,7 @@ describe('InvoiceDetail — Record Payment duplicate and retry warnings', () => 
       const save = await moveDuringSave();
       expect(screen.getByRole('button', { name: 'Record payment' })).toBeDisabled();
       await act(async () => { save.finish({ data: paid, error: null }); await save.heldSave; });
-      await waitFor(() => expect(mockToast).toHaveBeenCalledWith('success', 'Payment of $500.00 recorded'));
+      await waitFor(() => expect(mockToast).toHaveBeenCalledWith('success', 'Payment of $500.00 recorded on invoice INV-PAY'));
       await waitFor(() => expect(screen.getByRole('button', { name: 'Record payment' })).toBeEnabled());
       expect(screen.getAllByText('INV-B').length).toBeGreaterThan(0);
     });
@@ -1097,7 +1136,7 @@ describe('InvoiceDetail — Record Payment duplicate and retry warnings', () => 
     it('a refusal that lands after the move is a message, not a form on the next invoice', async () => {
       const save = await moveDuringSave();
       await act(async () => { save.finish(refused); await save.heldSave; });
-      await waitFor(() => expect(mockToast).toHaveBeenCalledWith('error', expect.stringContaining('may have saved')));
+      await waitFor(() => expect(mockToast).toHaveBeenCalledWith('error', 'The $500.00 payment on invoice INV-PAY was not confirmed. It may already be saved.', { sticky: true }));
       expect(screen.queryByRole('dialog', { name: 'Record Payment' })).not.toBeInTheDocument();
     });
   });
@@ -3493,14 +3532,14 @@ describe('InvoiceDetail — M5 early-pay discount on the invoice page', () => {
     earlyPayRead({ data: [offer], error: null });
     renderInvoiceDetail();
     fireEvent.click(await screen.findByRole('button', { name: 'Record payment' }));
-    const amount = await screen.findByRole('spinbutton');
+    const amount = await screen.findByLabelText('Amount ($)');
     fireEvent.change(amount, { target: { value: '1212.26' } });
     expect(await screen.findByText(/filled: pays in full with the early-pay discount/)).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /^Undo the fill/ })).not.toBeInTheDocument();
     fireEvent.change(amount, { target: { value: '1230' } });
     fireEvent.click(screen.getByRole('button', { name: /^Fill \$1,212\.26/ }));
     fireEvent.click(screen.getByRole('button', { name: /^Undo the fill/ }));
-    expect(amount).toHaveValue(1230);
+    expect(amount).toHaveValue('1230');
   });
 
   it.each(['next invoice', 'left screen', 'different clerk', 'signed out'])('keeps delayed discount warnings tied to the original invoice (%s)', async destination => {
@@ -3513,7 +3552,7 @@ describe('InvoiceDetail — M5 early-pay discount on the invoice page', () => {
     mockRpc.mockImplementation(async (name: string) => {
       if (name === 'allocate_payment') {
         waiting = true;
-        return { data: { success: true, total_allocated_cents: 121226, prepay_created_cents: 0 }, error: null };
+        return { data: { success: true, allocation_set_id: '4b0d7369-cfd7-4d91-84cf-7fa419162e21', total_allocated_cents: 121226, prepay_created_cents: 0, invoices_paid: 1 }, error: null };
       }
       if (name !== 'get_invoice_early_pay') return { data: null, error: null };
       if (waiting) { waiting = false; return delayed; }
@@ -3526,7 +3565,7 @@ describe('InvoiceDetail — M5 early-pay discount on the invoice page', () => {
       </MemoryRouter>,
     );
     fireEvent.click(await screen.findByRole('button', { name: 'Record payment' }));
-    fireEvent.change(await screen.findByRole('spinbutton'), { target: { value: '1212.26' } });
+    fireEvent.change(await screen.findByRole('textbox', { name: 'Amount ($)' }), { target: { value: '1212.26' } });
     await screen.findByText(/filled: pays in full/);
     fireEvent.click(within(screen.getByRole('dialog', { name: 'Record Payment' })).getByRole('button', { name: /Record Payment/ }));
     await waitFor(() => expect(mockToast).toHaveBeenCalledWith('success', expect.stringContaining('recorded')));
@@ -3556,11 +3595,11 @@ describe('InvoiceDetail — M5 early-pay discount on the invoice page', () => {
     mockRpc.mockImplementation((name: string) => Promise.resolve(name === 'get_invoice_early_pay'
       ? { data: [mockRpc.mock.calls.some(([n]) => n === 'allocate_payment') ? { ...offer, offer_cents: 0, discount_date: null } : offer], error: null }
       : name === 'allocate_payment'
-        ? { data: { success: true, allocation_set_id: 's1', total_allocated_cents: 121226, prepay_created_cents: 0, invoices_paid: 0 }, error: null }
+        ? { data: { success: true, allocation_set_id: '4b0d7369-cfd7-4d91-84cf-7fa419162e21', total_allocated_cents: 121226, prepay_created_cents: 1774, invoices_paid: 0 }, error: null }
         : { data: null, error: null }));
     renderInvoiceDetail();
     fireEvent.click(await screen.findByRole('button', { name: 'Record payment' }));
-    const amount = await screen.findByRole('spinbutton');
+    const amount = await screen.findByLabelText('Amount ($)');
     fireEvent.change(amount, { target: { value: '1230' } });
     fireEvent.click(screen.getByRole('button', { name: /^Fill \$1,212\.26/ }));
     fireEvent.click(within(screen.getByRole('dialog', { name: 'Record Payment' })).getByRole('button', { name: /Record Payment/ }));
@@ -3573,14 +3612,14 @@ describe('InvoiceDetail — M5 early-pay discount on the invoice page', () => {
     mockRpc.mockImplementation((name: string) => Promise.resolve(name === 'get_invoice_early_pay'
       ? { data: [{ ...offer, taken_cents: mockRpc.mock.calls.some(([n]) => n === 'allocate_payment') ? 2474 : 0 }], error: null }
       : name === 'allocate_payment'
-        ? { data: { success: true, allocation_set_id: 's1', total_allocated_cents: 121226, prepay_created_cents: 1774, invoices_paid: 1 }, error: null }
+        ? { data: { success: true, allocation_set_id: '4b0d7369-cfd7-4d91-84cf-7fa419162e21', total_allocated_cents: 121226, prepay_created_cents: 1774, invoices_paid: 1 }, error: null }
         : { data: null, error: null }));
     renderInvoiceDetail();
     fireEvent.click(await screen.findByRole('button', { name: 'Record payment' }));
-    const amount = await screen.findByRole('spinbutton');
+    const amount = await screen.findByLabelText('Amount ($)');
     fireEvent.change(amount, { target: { value: '1230' } });
     fireEvent.click(screen.getByRole('button', { name: /^Fill \$1,212\.26/ }));
-    expect(amount).toHaveValue(1230);
+    expect(amount).toHaveValue('1230');
     expect(screen.getByText('$17.74 of this payment goes to prepay.')).toBeInTheDocument();
     fireEvent.click(within(screen.getByRole('dialog', { name: 'Record Payment' })).getByRole('button', { name: /Record Payment/ }));
     await waitFor(() => expect(mockRpc).toHaveBeenCalledWith('allocate_payment', expect.objectContaining({

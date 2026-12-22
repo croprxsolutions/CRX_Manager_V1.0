@@ -18,6 +18,8 @@
 -- NOT CHANGED: save_quote (it re-inserts kept lines under their ids; two triggers carry a line's own level across
 --   that, 1b; a line re-added under a new id starts at its section's level), quote PDF and grower view, prices, versions, draws, job draws (they keep
 --   counting their job's section level). Rollover (3b) now carries a line's own level forward too.
+--   Restoring an older version rebuilds every line under a new id, so its lines start at their section's level
+--   (version snapshots never held line levels); duplicate starts blank as before.
 -- ROLLBACK: scripts/smoke/quote-line-level-reverse.sql (refuses unless these bodies are still in place).
 -- Proof: scripts/smoke/prove-quote-line-level-real-schema.mjs.
 -- ============================================================================

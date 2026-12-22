@@ -21,7 +21,7 @@ Source: 445 app `fix`/`hotfix` commits on `origin/staging` (excluding db/ci/docs
 
 All three: before/after proof on the real pre-fix files, whole-`src/` run read hit by hit, time added to lint ≈ 0.1 s (ESLint TIMING: 47 ms + 39 ms + <10 ms).
 
-1. `stale-reply-guard` — proof: SalesReports at `6d6c23ad96^` fails, fixed version passes. Whole `src/`: 1 hit (FixDeliveryModal, left with an inline reason: money screen). Low yield on today's code, because most screens already guard; it stops new ones.
+1. `stale-reply-guard` — proof: SalesReports at `6d6c23ad96^` fails, fixed version passes. Whole `src/`: 1 hit (FixDeliveryModal, grandfathered in the rule's own list: money screen). Low yield on today's code, because most screens already guard; it stops new ones.
 2. `busy-flag-reset-in-finally` — proof: Compliance at `a9459e72f9^` fails, fixed passes. Whole `src/`: 14 raw hits after skipping screens that number their requests; 2 fixed (Team Board activity log, Ground Crews add-member), 12 grandfathered by file. Not caught: Logbook-style cases where the loader is a separate callback (the rule analyses one function).
 3. `no-blank-to-number-input` — proof: NewOrder and Returns at `ff9af348aa^` fail, fixed pass. Whole `src/`: 16 hits in 11 files, all real instances, grandfathered (money screens, known issue filed).
 

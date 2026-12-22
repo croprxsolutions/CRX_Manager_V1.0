@@ -720,4 +720,34 @@ describe('BlendRecipes editor while a recipe loads or saves (#2918, Sol r1)', ()
     expect(nameBox()).toHaveValue('Recipe A');
     expect(mockToast).not.toHaveBeenCalledWith('error', expect.anything());
   });
+
+  it('gives focus back to Save when a save fails, so the keyboard stays in the editor (#3139)', async () => {
+    const answer = await saveRenamedA();
+    // Every control is locked, so Tab parks the focus on the dialog itself.
+    fireEvent.keyDown(document, { key: 'Tab' });
+    expect(screen.getByRole('button', { name: 'Save Changes' })).not.toHaveFocus();
+    await answer({ data: null, error: new Error('Network lost') });
+    expect(screen.getByRole('button', { name: 'Save Changes' })).toHaveFocus();
+  });
+
+  it('shows no recipe error after the user has left the page (#3139)', async () => {
+    const working = mockFrom.getMockImplementation()!;
+    let failList: (reason: unknown) => void = () => {};
+    const page = render(<BlendRecipes />);
+    fireEvent.click(await screen.findByText('Recipe B'));
+    await waitFor(() => expect(rejectRead[recipeB.id]).toBeDefined());
+    page.unmount();
+    await act(async () => { rejectRead[recipeB.id](new TypeError('Failed to fetch')); });
+
+    mockFrom.mockImplementation((table: string) => {
+      if (table !== 'blend_recipes') return working(table);
+      const chain: Record<string, unknown> = {};
+      for (const name of ['select', 'is']) chain[name] = () => chain;
+      chain.order = () => new Promise((_resolve, reject) => { failList = reject; });
+      return chain;
+    });
+    render(<BlendRecipes />).unmount();
+    await act(async () => { failList(new TypeError('Failed to fetch')); });
+    expect(mockToast).not.toHaveBeenCalled();
+  });
 });

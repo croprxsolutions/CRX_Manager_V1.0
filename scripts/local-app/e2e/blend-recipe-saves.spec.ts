@@ -68,7 +68,9 @@ test('The recipe editor locks while saving, keeps the typing after a failure, an
   await expect(dialog).toBeVisible();
   await page.screenshot({ path: test.info().outputPath('saving.png') });
 
+  await page.keyboard.press('Tab');
   await request.fail();
+  await expect(save).toBeFocused();
   await expect(name).toBeEnabled();
   await expect(name).toHaveValue(`Renamed ${tag}`);
   await expect(rate).toHaveValue('3');

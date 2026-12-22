@@ -116,7 +116,28 @@ export default function BlendRecipes() {
   // late never puts pre-save rows back (#3139).
   const recipesReadSeq = useRef(0);
 
+  // Leaving the page drops every read still running, so its error never shows on the next screen (#3139).
+  const leftPageRef = useRef(false);
+  useEffect(() => {
+    leftPageRef.current = false;
+    return () => {
+      leftPageRef.current = true;
+      recipesReadSeq.current += 1;
+      editorOpenSeq.current += 1;
+    };
+  }, []);
+
+  // The save lock disables the focused button, which would leave the keyboard outside the editor. When a
+  // save ends with the editor still open (it failed), put the focus back on Save (#3139).
+  const saveButtonRef = useRef<HTMLButtonElement>(null);
+  const wasSavingRef = useRef(false);
+  useEffect(() => {
+    if (wasSavingRef.current && !saving) saveButtonRef.current?.focus();
+    wasSavingRef.current = saving;
+  }, [saving]);
+
   const fetchRecipes = useCallback(async () => {
+    if (leftPageRef.current) return;
     const seq = ++recipesReadSeq.current;
     setLoading(true);
     try {
@@ -854,7 +875,7 @@ export default function BlendRecipes() {
 
         <div className="mt-4 flex justify-end gap-2 pt-2 border-t">
           <Button variant="secondary" onClick={closeEditor} disabled={saving}>Cancel</Button>
-          <Button onClick={handleSave} loading={saving} disabled={productsFailed || productsLoading || itemsLoading}>
+          <Button ref={saveButtonRef} onClick={handleSave} loading={saving} disabled={productsFailed || productsLoading || itemsLoading}>
             {editId ? 'Save Changes' : 'Create Recipe'}
           </Button>
         </div>

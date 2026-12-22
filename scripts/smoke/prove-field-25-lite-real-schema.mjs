@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /**
  * Disposable real-schema proof for Field Application 2.5 (lite):
- * supabase/migrations/20270430100000_field_25_lite_usage_and_corrections.sql.
+ * supabase/migrations/20270501130000_field_25_lite_usage_and_corrections.sql.
  * Contract: docs/plans/2026-12-21-field-25-lite-CONTRACT.md (section 4 lists the cases).
  *
  * Builds the production baseline plus every post-baseline migration before the candidate in a container with no
@@ -24,7 +24,7 @@ if (process.env.FIELD25_CONTAINER) process.env.UNDO_PATHS_CONTAINER = process.en
 const H = await import('./undo-paths/harness.mjs');
 const { attempt, applyAsOneMessage, buildContainer, docker, id, NAME, psql, removeContainer, ROOT, scalar, seedUsers, USERS } = H;
 
-const CANDIDATE = '20270430100000_field_25_lite_usage_and_corrections.sql';
+const CANDIDATE = '20270501130000_field_25_lite_usage_and_corrections.sql';
 const REVERSE = path.join(ROOT, 'scripts', 'smoke', 'field-25-lite-reverse.sql');
 const KEEP = Boolean(process.env.FIELD25_CONTAINER);
 // Outside the repository, like the 2.2 proof (C:\CRX_wt\field-db-proof\2.2).

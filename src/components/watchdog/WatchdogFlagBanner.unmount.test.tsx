@@ -148,6 +148,21 @@ describe('WatchdogFlagBanner — a dismissal that does not go to plan (#2717)', 
     expect(logActivity.mock.calls[0][0].description).toContain('"looks_fine"');
   });
 
+  it('never guesses the saved choice when the server details cannot be read', async () => {
+    dismiss
+      .mockImplementationOnce(() => Promise.reject(new TypeError('Failed to fetch')))
+      .mockImplementationOnce(() => refusal('IDEMPOTENCY_INTENT_MISMATCH', 'not json'));
+    render(ui('job-1'));
+    await openChoices();
+    press('Looks fine');
+    await screen.findByRole('alert');
+    press('Needs fix');
+    expect(await screen.findByText(/^An earlier choice was already saved for this flag\./)).toBeInTheDocument();
+    await waitFor(() => expect(screen.queryByText('Check acres')).not.toBeInTheDocument());
+    expect(logActivity.mock.calls.map(([entry]) => entry.description))
+      .toEqual(['Watchdog flag dismissed (choice not confirmed): Check acres']);
+  });
+
   it('shows the replacement when a recheck re-created the flag', async () => {
     reads.mockImplementationOnce(() => reply([flagRow('flag-1', 'Check acres')]))
       .mockImplementationOnce(() => reply([flagRow('flag-2', 'Check acres again')]));

@@ -224,10 +224,13 @@ function FlagItem({ flag, profileId, onDismissed, onReplaced }: FlagItemProps) {
   const handleDismiss = useCallback(async (resolution: WatchdogResolution) => {
     if (!profileId || dismissing) return;
     // Runs even if this row is gone: the dismissal is saved, whoever is still looking.
-    const finish = async (saved: WatchdogResolution) => {
+    // `saved` is null when the server proved a dismissal was saved but not which choice it was.
+    const finish = async (saved: WatchdogResolution | null) => {
       await logActivity({
         event:       'watchdog_flag_dismissed',
-        description: `Watchdog flag dismissed as "${saved}": ${flag.message}`,
+        description: saved
+          ? `Watchdog flag dismissed as "${saved}": ${flag.message}`
+          : `Watchdog flag dismissed (choice not confirmed): ${flag.message}`,
         performedBy: profileId,
         entityType:  'watchdog_flag',
         entityId:    flag.id,
@@ -256,10 +259,12 @@ function FlagItem({ flag, profileId, onDismissed, onReplaced }: FlagItemProps) {
       if (getIdempotencyBindingRejection(err) === 'intent') {
         // An earlier try was saved but its reply was lost, then the other choice was pressed.
         const first = getIdempotencyMismatchResult(err, 'dismiss_watchdog_flag')?.resolution;
-        const saved: WatchdogResolution = first === 'looks_fine' || first === 'needs_fix'
-          ? first
-          : resolution === 'looks_fine' ? 'needs_fix' : 'looks_fine';
-        if (mounted.current) toast('warning', `Your first choice, "${RESOLUTION_LABELS[saved]}", was already saved for this flag.`);
+        const saved = first === 'looks_fine' || first === 'needs_fix' ? first : null;
+        if (mounted.current) {
+          toast('warning', saved
+            ? `Your first choice, "${RESOLUTION_LABELS[saved]}", was already saved for this flag.`
+            : 'An earlier choice was already saved for this flag. Check it on Watchdog Flags with Show dismissed on.');
+        }
         await finish(saved);
         return;
       }

@@ -198,6 +198,8 @@ export default function Returns() {
 
   const isAdmin = role === 'admin';
   const canBulkAction = role === 'admin' || role === 'sales_rep';
+  // Sales reps receive approved returns too (Mason, 2026-12-22); every other step here stays with admins.
+  const canReceive = isAdmin || role === 'sales_rep';
   const [deleteModalOpen, setDeleteModalOpen] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [exporting, setExporting] = useState(false);
@@ -1312,7 +1314,7 @@ export default function Returns() {
 
             {/* Workflow Actions: only over lines that loaded, so no one approves, receives
                 or credits a return while looking at an empty list and a $0 total. */}
-            {isAdmin && !loadingDetail && !detailFailed && (
+            {(isAdmin || (canReceive && activeReturn.status === 'approved')) && !loadingDetail && !detailFailed && (
               <div className="flex flex-col gap-3 pt-2 border-t sm:flex-row sm:justify-between">
                 <div className="flex flex-wrap gap-2">
                   {activeReturn.status === 'requested' && (
@@ -1320,7 +1322,7 @@ export default function Returns() {
                       Reject
                     </Button>
                   )}
-                  {(activeReturn.status === 'requested' || activeReturn.status === 'approved' || activeReturn.status === 'received') && (
+                  {isAdmin && (activeReturn.status === 'requested' || activeReturn.status === 'approved' || activeReturn.status === 'received') && (
                     <Button variant="danger" onClick={() => setCancelModalOpen(true)} icon={<Ban className="w-4 h-4" />}>
                       Cancel
                     </Button>

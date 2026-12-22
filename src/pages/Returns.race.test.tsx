@@ -1,13 +1,14 @@
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-const { mockFrom, mockRpc, mockToast, mockSentryCaptureException, intentKeys, nextIntentKey, returnLookups } = vi.hoisted(() => ({
+const { mockFrom, mockRpc, mockToast, mockSentryCaptureException, intentKeys, nextIntentKey, returnLookups, auth } = vi.hoisted(() => ({
   mockFrom: vi.fn(),
   mockRpc: vi.fn(),
   mockToast: vi.fn(),
   mockSentryCaptureException: vi.fn(),
   intentKeys: new Map<string, string>(),
   nextIntentKey: { value: 0 },
+  auth: { role: 'admin' },
   // The Returns screen's read-only lookups (20261021155000), answered apart from mockRpc so each
   // test's mutation mock stays about mutations.
   returnLookups: {
@@ -69,7 +70,7 @@ vi.mock('../lib/db', async () => ({
   )).sanitizeError,
 }));
 vi.mock('../contexts/AuthContext', () => ({
-  useAuth: () => ({ profile: { id: 'actor-1' }, role: 'admin' }),
+  useAuth: () => ({ profile: { id: 'actor-1' }, role: auth.role }),
 }));
 vi.mock('../components/ui/Toast', () => ({ useToast: () => ({ toast: mockToast }) }));
 vi.mock('../hooks/useIdempotencyKey', () => ({
@@ -125,6 +126,7 @@ describe('Returns loading and retry behavior', () => {
     vi.clearAllMocks();
     intentKeys.clear();
     nextIntentKey.value = 0;
+    auth.role = 'admin';
     mockRpc.mockResolvedValue({ data: null, error: null });
     returnLookups.allowances = [];
     returnLookups.splitOrders = [];
@@ -463,5 +465,38 @@ describe('Returns loading and retry behavior', () => {
     const calls = mockRpc.mock.calls.filter(([name]) => name === 'approve_return');
     expect(calls[0][1]).toEqual(expect.objectContaining({ p_return_id: 'return-a-uuid' }));
     expect(calls[1][1].p_idempotency_key).toBe(calls[0][1].p_idempotency_key);
+  });
+
+  // Who may receive (Mason, 2026-12-22, #4359): admins and sales reps. The other steps stay with admins.
+  const STEPS = ['Reject', 'Cancel', 'Approve', 'Receive & Restock', 'Issue Credit'];
+  async function openReturn(role: string, status: string) {
+    auth.role = role;
+    const row = { id: 'return-r', return_number: 'RMA-R', customer: { farm_name: 'Farm R' }, order: { order_number: 'ORD-R' }, requested_by: null, items: [], status, reason: 'defective', total_credit_cents: 100, requested_at: '2026-07-25T00:00:00Z' };
+    mockFrom.mockImplementation((table: string) => buildChain({ data: table === 'returns' ? [row] : [], error: null }));
+    render(<MemoryRouter><Returns /></MemoryRouter>);
+    fireEvent.click(await screen.findByRole('button', { name: /RMA-R/ }));
+    const dialog = await screen.findByRole('dialog', { name: 'Return: RMA-R' });
+    await waitFor(() => expect(dialog.querySelector('.animate-spin')).toBeNull());
+    return { dialog, steps: STEPS.filter((name) => within(dialog).queryByRole('button', { name })) };
+  }
+
+  it.each([
+    ['sales_rep', 'approved', ['Receive & Restock']],
+    ['sales_rep', 'requested', []],
+    ['sales_rep', 'received', []],
+    ['driver', 'approved', []],
+    ['office', 'approved', []],
+    ['admin', 'requested', ['Reject', 'Cancel', 'Approve']],
+    ['admin', 'approved', ['Cancel', 'Receive & Restock']],
+    ['admin', 'received', ['Cancel', 'Issue Credit']],
+  ])('offers %s the right steps on a %s return', async (role, status, expected) => {
+    expect((await openReturn(role, status)).steps).toEqual(expected);
+  });
+
+  it('a sales rep receives an approved return as themselves', async () => {
+    const { dialog } = await openReturn('sales_rep', 'approved');
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Receive & Restock' }));
+    await waitFor(() => expect(mockToast).toHaveBeenCalledWith('success', 'Return received and inventory restocked'));
+    expect(mockRpc).toHaveBeenCalledWith('receive_return', { p_return_id: 'return-r', p_received_by: 'actor-1', p_idempotency_key: expect.any(String) });
   });
 });

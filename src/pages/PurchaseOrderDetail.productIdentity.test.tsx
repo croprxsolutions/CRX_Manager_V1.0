@@ -209,6 +209,9 @@ describe('PurchaseOrderDetail Product identity edit', () => {
     const siblingBResult = await within(dialog).findByRole('button', { name: /SKU-B.*Family B/i });
     expect(within(dialog).getByRole('button', { name: /SKU-A.*Family A/i })).toBeInTheDocument();
     fireEvent.click(siblingBResult);
+    const cost = within(dialog).getAllByRole('spinbutton', { name: /^Unit cost for/ }).find((input) => !input.hasAttribute('disabled'))!;
+    expect(cost).toHaveValue(null);
+    fireEvent.change(cost, { target: { value: '18.50' } });
     fireEvent.click(within(dialog).getByRole('button', { name: /save changes/i }));
 
     await waitFor(() => expect(mocks.rpc).toHaveBeenCalledWith(
@@ -224,6 +227,7 @@ describe('PurchaseOrderDetail Product identity edit', () => {
             id: 'editable-line',
             product_id: 'product-b',
             quantity_received: 0,
+            unit_cost_cents: 1850,
           }),
         ]),
       }),

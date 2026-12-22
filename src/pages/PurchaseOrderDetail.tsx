@@ -1307,8 +1307,10 @@ export default function PurchaseOrderDetail() {
     const includeCost = isAdmin && editHasCosts;
     // An admin's typed cost must be exact whole cents: blank or more than two decimals is refused,
     // never sent as $0 or rounded. A received line's cost is not editable here (it is locked).
-    if (includeCost && editItems.some((item) => item.quantity_received === 0 && !isWholeCentDollarInput(item.unit_cost.trim()))) {
-      toast('error', `Enter a unit cost for every line. ${MONEY_PRECISION_MESSAGE}`);
+    const unpriced = includeCost
+      ? editItems.findIndex((item) => item.quantity_received === 0 && !isWholeCentDollarInput(item.unit_cost.trim())) : -1;
+    if (unpriced >= 0) {
+      toast('error', `Enter a unit cost for "${editItems[unpriced].product_name}" (line ${unpriced + 1}). Type 0 if it is free. ${MONEY_PRECISION_MESSAGE}`);
       return;
     }
     setSaving(true);
@@ -2391,6 +2393,8 @@ export default function PurchaseOrderDetail() {
                                   const newItems = [...editItems];
                                   newItems[idx] = {
                                     ...newItems[idx],
+                                    // The old product's cost never carries over (Mason, 2026-12-22); saving refuses a blank cost.
+                                    unit_cost: p.id === newItems[idx].product_id ? newItems[idx].unit_cost : '',
                                     product_id: p.id,
                                     product_name: p.product_name || 'Unnamed product',
                                     unit_size: p.inventory_unit || p.unit_size || '',

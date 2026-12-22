@@ -14,6 +14,8 @@
 --   ids) and all record the higher of today's catalog cost and the highest cost the removed lines recorded.
 --   Still refused under the same code: a save without the marker (an old screen; there a reload is the fix), a line
 --   sent with an id that is not its line, and a removed line that is on an order (new message names the product).
+--   A product id is also compared in one spelling throughout, so an unusual spelling of the same id (never sent by the
+--   screen) cannot skip the recorded cost, on any save.
 --   Every other line of the body is unchanged (md5 pinned below).
 --
 -- NOT CHANGED: save_quote itself (including the rule that another rep changes only prices), grants, owner, settings,
@@ -369,6 +371,11 @@ BEGIN
     LOOP
       FOR v_item IN SELECT * FROM jsonb_array_elements(v_section->'items')
       LOOP
+        -- REPLACED LINES: product ids are compared as text below but stored as uuids, so one spelling is used:
+        -- another spelling of the same id must not hide the cost this quote already recorded for it.
+        IF (v_item->>'product_id') IS NOT NULL THEN
+          v_item := jsonb_set(v_item, '{product_id}', to_jsonb((v_item->>'product_id')::uuid::text));
+        END IF;
         v_payload_item_id := NULLIF(v_item->>'id', '');
         IF v_payload_item_id IS NOT NULL
            AND v_prior_item_costs ? v_payload_item_id
@@ -600,6 +607,10 @@ BEGIN
 
     FOR v_item IN SELECT * FROM jsonb_array_elements(v_section->'items')
     LOOP
+      -- REPLACED LINES: the same single spelling of the product id as in the reservation pass.
+      IF (v_item->>'product_id') IS NOT NULL THEN
+        v_item := jsonb_set(v_item, '{product_id}', to_jsonb((v_item->>'product_id')::uuid::text));
+      END IF;
       -- SNAPSHOT<<< resolve this payload row's identity BEFORE the INSERT.
       -- (a) consume-once (P1-B): any id repeated within one save is rejected
       --     here, so the caller sees a clear domain error instead of the
@@ -1143,7 +1154,7 @@ BEGIN
      OR NOT EXISTS (
        SELECT 1 FROM pg_proc p
         WHERE p.oid = to_regprocedure('public._save_quote_below_cost_impl_20260810(uuid,jsonb,jsonb,uuid,text)')
-          AND md5(replace(p.prosrc, chr(13), '')) = 'c1081cdd3dcd6dce4d44700d49e62f35'
+          AND md5(replace(p.prosrc, chr(13), '')) = '5272d0b571804f67ae0f878c133d71b5'
           AND p.proowner = 'postgres'::regrole AND p.prosecdef AND p.provolatile = 'v'
           AND p.prorettype = 'jsonb'::regtype
           AND p.proconfig IS NOT DISTINCT FROM ARRAY['search_path=public, pg_temp']::text[]

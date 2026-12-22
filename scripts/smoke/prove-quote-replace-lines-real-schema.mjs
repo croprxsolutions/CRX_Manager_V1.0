@@ -6,7 +6,7 @@
  * the signed-in caller, before the candidate, after it, and after the rollback text and a re-apply.
  *   before  removing a saved line and adding two of the same product is refused, as is one line for two removed lines
  *           recorded at different costs (the 2026-12-20 incident).
- *   after   cases 1-9, 11 and 12; 10: every registered smoke chain covering save_quote that passed before passes after.
+ *   after   cases 1-9, 11, 12 and 14; 10: every registered smoke chain covering save_quote that passed before passes after.
  * Run: node scripts/smoke/prove-quote-replace-lines-real-schema.mjs   (needs Docker). Prints QUOTE_REPLACE_LINES_PROOF_PASS.
  *   CRX_PROVER_KEEP=1 keeps the container; CRX_PROVER_REUSE=1 with UNDO_PATHS_CONTAINER=crx-qrl-... reuses it.
  *   QRL_ALSO_APPLY=<migration file> applies one more migration after the candidate (case 13, no-cost items).
@@ -158,6 +158,17 @@ function green() {
     refusedUnchanged(gone.q, tryIt(gone.q, () => save(gone.q, sections)), /^COST_BASIS_REQUIRED/, '2: a product with no catalog cost cannot be saved, replaced or not');
   }
   step('1, 2, 9: the incident saves; new lines record the higher cost; retry and next save keep ids and costs');
+
+  // 14: another spelling of the same product id cannot skip the recorded cost, replaced or on its own.
+  for (const spell of [(x) => x.toUpperCase(), (x) => `{${x.replaceAll('-', '')}}`]) {
+    const odd = incident(`spelling-${(n += 1)}`);
+    must(save(odd.q, odd.next.map((x) => ({ ...x, items: x.items.map((i, k) => (k ? { ...i, product_id: spell(odd.p) } : i)) }))), '14: replaced');
+    assert.equal(lines(odd.q), '60@1000/12.00/120.00,40@1000/12.00/80.00', '14: two new lines, one oddly spelled');
+    const one = incident(`spelling-${(n += 1)}`);
+    must(save(one.q, [sec('North', [L(spell(one.p), 100)], { id: one.secs['s-North'] })]), '14: one line');
+    assert.equal(lines(one.q), '100@1000/12.00/200.00', '14: one line keeps the recorded cost');
+  }
+  step('14: another spelling of the same product id cannot skip the recorded cost');
 
   // 3: several removed lines at different costs.
   const b = mixed('mixed', 5);

@@ -39,7 +39,7 @@ Everything else keeps today's outcome:
 - an unnamed line that carried an id which is not that product's line on this quote: refused, same text.
 - a candidate already drawn to an order (any `order_items` row naming it): refused under the same code with a message
   that names the product and says to keep that line and change it. (Removing it would fail at commit on the foreign key.)
-- 0 candidates, or 1 unnamed line with same-cost candidates: byte-for-byte as today.
+- 0 candidates, or 1 unnamed line with same-cost candidates: as today.
 
 The marker is not a security control: a caller who sets it and leaves ids out can only raise a recorded cost or leave
 it equal, never lower it. Who may save, row lock, `row_version_expected`, idempotency key and fingerprint are unchanged.
@@ -84,6 +84,9 @@ Quote save is Taha's lane: waits for his Approve. Live apply only on Mason's exp
 12. Another rep replacing lines on this rep's sent quote -> `QUOTE_PRICE_ONLY_FOR_OTHER_REPS`, nothing changed.
 13. With #4341's migration also applied: the same cases pass, and a no-cost item's lines can be replaced at $0.
 
+14. The same product id in another spelling (capitals, braces) -> the recorded cost still applies, for two new lines
+    and for one. Before this change the single-line case took today's cost (database review, 2026-12-22).
+
 ## Decisions
 
 - M1 (Mason, 2026-12-22): replacement lines record **the higher of the removed line's cost and today's cost** (example
@@ -92,7 +95,7 @@ Quote save is Taha's lane: waits for his Approve. Live apply only on Mason's exp
 ## Cold challenge (gpt-6.3-astra high, 2026-12-22, 41 findings) and how each was settled
 
 - Corrected in the build: "no id" means missing, null or blank (2); a product's lines qualify or are refused as a group
-  (3); replacement lines skip the old inheritance step entirely (4); the cost is worked out once per product per save
+  (3); product ids are compared in one spelling (5); replacement lines skip the old inheritance step entirely (4); the cost is worked out once per product per save
   and reused (13, 14: only a product with no cost above zero anywhere reaches the stamping trigger).
 - Clarified: the unusable-id refusal applies only where today's code already refuses (6). The guarantee is a floor on
   each replacement line's **unit cost**, not a promise about total profit: a kept line can still be enlarged, two
@@ -108,4 +111,4 @@ Quote save is Taha's lane: waits for his Approve. Live apply only on Mason's exp
   (35) `section_id` is NOT NULL and 0 live lines sit outside their quote's sections.
   (17) costs are shown to admins only, and the screen re-reads them by the returned ids after a save.
 - Proof cases added or narrowed: 5, 6, 7, 9, 10, 12, 13 below.
-- Not changed here (same today, any save): 5, 7, 16, 21, 22, 26, 28, 29.
+- Not changed here (same today, any save): 7, 16, 21, 22, 26, 28, 29.

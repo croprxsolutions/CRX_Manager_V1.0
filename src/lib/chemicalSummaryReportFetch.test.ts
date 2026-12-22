@@ -1,7 +1,25 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-const { mockIn, mockFetchReport } = vi.hoisted(() => ({ mockIn: vi.fn(), mockFetchReport: vi.fn() }));
-vi.mock('./db', () => ({ supabase: { from: () => ({ select: () => ({ in: mockIn }) }) } }));
+const { mockRead, mockFetchReport, server } = vi.hoisted(() => ({
+  mockRead: vi.fn(), mockFetchReport: vi.fn(), server: { maxIds: 200, rowCap: 1000 },
+}));
+// Like the real server: a too-long id list is refused and a page is cut at the row cap.
+vi.mock('./db', () => ({
+  supabase: { from: () => ({ select: () => ({ in: (_column: string, ids: string[]) => {
+    let from = 0;
+    let size = Infinity;
+    const query = {
+      order: () => query,
+      range: (first: number, last: number) => { from = first; size = last - first + 1; return query; },
+      then: (resolve: (result: unknown) => unknown, reject: (reason: unknown) => unknown) => Promise.resolve().then(() => {
+        if (ids.length > server.maxIds) return { data: null, error: { message: 'URI too long' }, count: null };
+        const { data, error } = mockRead(ids);
+        return { data: data?.slice(from, from + Math.min(size, server.rowCap)) ?? null, error, count: data?.length ?? null };
+      }).then(resolve, reject),
+    };
+    return query;
+  } }) }) },
+}));
 vi.mock('./chemicalApplicationReportFetch', () => ({ fetchChemicalApplicationReportData: mockFetchReport }));
 
 import { fetchChemicalSummaryData } from './chemicalSummaryReportFetch';
@@ -19,7 +37,8 @@ const report = (id: string) => buildApplicatorSheetData({
 
 beforeEach(() => {
   vi.clearAllMocks();
-  mockIn.mockImplementation(async (_column: string, ids: string[]) => ({
+  Object.assign(server, { maxIds: 200, rowCap: 1000 });
+  mockRead.mockImplementation((ids: string[]) => ({
     data: ids.filter((id) => id in QUANTITY).map((id) => ({ id, job_number: `JOB-${id}`, status: id, applied_acres: 0 })), error: null,
   }));
   mockFetchReport.mockImplementation(async (id: string) => report(id));
@@ -53,17 +72,49 @@ describe('fetchChemicalSummaryData', () => {
   });
 
   it.each(['in_progress', 'scheduled'])('does not call a partly sprayed %s job planned', async (status) => {
-    mockIn.mockResolvedValue({ data: [{ id: 'part', job_number: 'JOB-part', status, applied_acres: '15.00' }], error: null });
+    mockRead.mockReturnValue({ data: [{ id: 'part', job_number: 'JOB-part', status, applied_acres: '15.00' }], error: null });
     const { jobs, excluded } = await fetchChemicalSummaryData(['part']);
     expect(jobs).toEqual([]);
     expect(excluded[0].reason).toBe('Not finished, no filed application yet. Complete the job to count it here');
   });
 
   it('sums nothing when the job statuses cannot be read', async () => {
-    mockIn.mockResolvedValue({ data: null, error: new Error('offline') });
+    mockRead.mockReturnValue({ data: null, error: new Error('offline') });
     const { jobs, excluded } = await fetchChemicalSummaryData(['completed']);
     expect(jobs).toEqual([]);
     expect(excluded).toHaveLength(1);
     expect(mockFetchReport).not.toHaveBeenCalled();
+  });
+
+  describe('with 1,250 finished jobs selected', () => {
+    const ids = Array.from({ length: 1250 }, (_, i) => `job-${String(i).padStart(4, '0')}`);
+    const finished = (selected: string[]) => ({
+      data: selected.map((id) => ({ id, job_number: id, status: 'completed', applied_acres: 40 })), error: null,
+    });
+    beforeEach(() => {
+      mockRead.mockImplementation(finished);
+      mockFetchReport.mockImplementation(async () => report('completed'));
+    });
+
+    it.each([
+      ['the server refuses a long id list', { maxIds: 200, rowCap: 1000 }],
+      ['the server cuts a long answer short', { maxIds: Infinity, rowCap: 1000 }],
+      ['one chunk of ids needs more than one page', { maxIds: 200, rowCap: 120 }],
+    ])('totals every job when %s', async (_name, limits) => {
+      Object.assign(server, limits);
+      const { jobs, excluded } = await fetchChemicalSummaryData(ids);
+      expect(excluded).toEqual([]);
+      expect(jobs.map((job) => job.job_id)).toEqual(ids);
+    });
+
+    it('sums nothing when a later part of the statuses cannot be read', async () => {
+      mockRead.mockImplementation((selected: string[]) => (
+        selected.includes(ids[1249]) ? { data: null, error: new Error('offline') } : finished(selected)));
+      const { jobs, excluded } = await fetchChemicalSummaryData(ids);
+      expect(jobs).toEqual([]);
+      expect(excluded).toHaveLength(1250);
+      expect(excluded.some((job) => job.reason === 'Job no longer exists')).toBe(false);
+      expect(mockFetchReport).not.toHaveBeenCalled();
+    });
   });
 });

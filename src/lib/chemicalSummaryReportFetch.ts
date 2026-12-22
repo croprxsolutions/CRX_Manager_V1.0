@@ -18,9 +18,9 @@
  * already sprayed, so it is EXCLUDED with a reason and never reaches "Total Applied" or the
  * Printed stamp (#3501). Planned quantities have their own Projected Use Report (#13).
  *
- * Job numbers and statuses are read once up front (a single jobs query over the selected
- * ids). An excluded job then still shows a readable label, and if the statuses cannot be
- * read nothing is summed.
+ * Job numbers and statuses are read up front, in chunks and page by page so a large
+ * selection is read in full. An excluded job then still shows a readable label, and if any
+ * part of the statuses cannot be read nothing is summed.
  *
  * N+1 is acceptable here (one fetch per user-selected job — a bounded set); we do NOT
  * over-engineer a batch query. We just never undercount.
@@ -28,6 +28,7 @@
 import { supabase } from './db';
 import { fetchChemicalApplicationReportData } from './chemicalApplicationReportFetch';
 import { sanitizeError } from './errorSanitizer';
+import { fetchAllRowsForIds, pageWithList } from './pagedRead';
 import type { ChemicalSummaryJobInput, ChemicalSummaryExcludedJob } from './chemicalSummaryReportData';
 
 /** The fetch result: the jobs to sum + the jobs that must be shown as excluded. */
@@ -71,9 +72,14 @@ export async function fetchChemicalSummaryData(jobIds: string[]): Promise<Chemic
 
   const scopeById = new Map<string, ScopeRow>();
   try {
-    const { data, error } = await supabase.from('jobs').select('id, job_number, status, applied_acres').in('id', uniqueIds);
+    const { data, error } = await fetchAllRowsForIds(uniqueIds, (idChunk, from, to) => pageWithList<ScopeRow>(supabase
+      .from('jobs')
+      .select('id, job_number, status, applied_acres', { count: 'exact' })
+      .in('id', idChunk)
+      .order('id')
+      .range(from, to)));
     if (error) throw error;
-    (data as ScopeRow[] | null)?.forEach((j) => scopeById.set(j.id, j));
+    data?.forEach((j) => scopeById.set(j.id, j));
   } catch (err) {
     const reason = sanitizeError(err);
     return { jobs: [], excluded: uniqueIds.map((id) => ({ job_id: id, job_number: null, reason })) };

@@ -101,6 +101,22 @@ describe('Chemical Application Report whose Printed update fails', () => {
     expect(screen.queryByRole('button', RETRY)).not.toBeInTheDocument();
   });
 
+  it('shows no new notice when a retry stamped the job before a second failure arrived', async () => {
+    let fail: (reason: Error) => void = () => {};
+    stamp.mockRejectedValueOnce(new Error('offline'))
+      .mockImplementationOnce(() => new Promise((_resolve, reject) => { fail = reject; }))
+      .mockResolvedValue(undefined);
+    await printReport();
+    const retry = await screen.findByRole('button', RETRY);
+    fireEvent.click(screen.getAllByRole('button', { name: 'Print chemical application report for job JOB-001' })[0]);
+    await waitFor(() => expect(stamp).toHaveBeenCalledTimes(2));
+    fireEvent.click(retry);
+    await waitFor(() => expect(toast).toHaveBeenCalledWith('success', 'Job JOB-001 marked Printed'));
+    fail(new Error('timeout'));
+    await waitFor(() => expect(toast).toHaveBeenCalledWith('success', 'Chemical application report generated'));
+    expect(screen.queryByRole('button', RETRY)).not.toBeInTheDocument();
+  });
+
   it('shows only the success message when the update works', async () => {
     stamp.mockResolvedValue(undefined);
     await printReport();

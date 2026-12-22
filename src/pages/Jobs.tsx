@@ -1968,7 +1968,7 @@ export default function Jobs() {
 
       <PrintedStampRetryNotice
         reports={unstampedReports}
-        onStamped={(jobId) => { clearUnstampedReport(jobId); fetchJobs(); }}
+        markPrinted={async (jobId, idempotencyKey) => { await markPrinted(jobId, idempotencyKey); fetchJobs(); }}
         onDismiss={clearUnstampedReport}
       />
 

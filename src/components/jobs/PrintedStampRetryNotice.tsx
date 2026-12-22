@@ -3,7 +3,6 @@ import { AlertTriangle } from 'lucide-react';
 import Button from '../ui/Button';
 import { useToast } from '../ui/Toast';
 import { sanitizeError } from '../../lib/errorSanitizer';
-import { stampJobPrinted } from '../../lib/printStamp';
 
 /** A job whose report downloaded but whose Printed update failed. */
 export interface UnstampedReport {
@@ -15,22 +14,21 @@ export interface UnstampedReport {
 
 interface Props {
   reports: UnstampedReport[];
-  /** The job is now marked Printed. */
-  onStamped: (jobId: string) => void;
+  /** Marks the job Printed and removes its report from `reports`; rejects if the update fails. */
+  markPrinted: (jobId: string, idempotencyKey: string) => Promise<void>;
   onDismiss: (jobId: string) => void;
 }
 
 /** Retries only the missing Printed update (#3483); the report is not generated again. */
-export default function PrintedStampRetryNotice({ reports, onStamped, onDismiss }: Props) {
+export default function PrintedStampRetryNotice({ reports, markPrinted, onDismiss }: Props) {
   const { toast } = useToast();
   const [pending, setPending] = useState<ReadonlySet<string>>(() => new Set());
 
   const retry = async ({ jobId, jobNumber, idempotencyKey }: UnstampedReport) => {
     setPending((prev) => new Set(prev).add(jobId));
     try {
-      await stampJobPrinted(jobId, idempotencyKey);
+      await markPrinted(jobId, idempotencyKey);
       toast('success', `Job ${jobNumber} marked Printed`);
-      onStamped(jobId);
     } catch (err) {
       toast('error', `Job ${jobNumber} is still not marked Printed. ${sanitizeError(err)}`);
     } finally {

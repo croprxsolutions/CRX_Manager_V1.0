@@ -26,6 +26,7 @@ import JobSearchPicker, { type JobSearchResult } from '../components/jobs/JobSea
 import { jobSearchLabel } from '../lib/recordLabels';
 import UnitSelect from '../components/blendtickets/UnitSelect';
 import CancelSplitDraft from '../components/field-invoices/CancelSplitDraft';
+import { useHeadingFocusAfterReload } from '../components/field-invoices/useHeadingFocusAfterReload';
 import { splitDraftState, type SplitMember } from '../components/field-invoices/splitDraftMembers';
 import { blockedUnitSaveMessage, rateUnitOptionsForProduct, type UnitLoadState } from '../lib/units';
 import type { ProductSearchResult, UnitConversion } from '../types';
@@ -839,7 +840,6 @@ export default function FieldAppSplitInvoiceEditor() {
       // This editor stays mounted between saved sets: drop the previous set's review card and
       // posting state, so none of it shows under this set's address.
       setResultInvoices([]);
-      setGroupMembers([]);
       setResultShares([]);
       setPosted(false);
       setInvoiceGroupId(null);
@@ -887,6 +887,8 @@ export default function FieldAppSplitInvoiceEditor() {
     })();
     return () => { cancelled = true; };
   }, [flagEnabled, routeSetId, reopenAttempt, loadResults, navigate, toast]);
+
+  const [headingRef, focusHeadingAfterReload] = useHeadingFocusAfterReload(reopenLoading);
 
   // ── Render ─────────────────────────────────────────────────────────────────
   if (flagReadFailed) {
@@ -946,6 +948,7 @@ export default function FieldAppSplitInvoiceEditor() {
 
   const draftState = splitDraftState(groupMembers);
   const splitCancelled = isReopen && !reopenBusy && draftState.allCancelled;
+  const splitVoided = isReopen && !reopenBusy && draftState.voidedThenDeleted;
 
   const resultsByCustomer = resultInvoices.map((inv) => ({
     invoice: inv,
@@ -961,8 +964,8 @@ export default function FieldAppSplitInvoiceEditor() {
             <ArrowLeft className="w-5 h-5" />
           </button>
           <div>
-            <h1 className="text-xl font-semibold font-heading text-nav-dark">
-              {!isReopen ? 'Split Billing — New' : splitCancelled ? 'Split Billing — Cancelled' : posted ? 'Split Billing — Posted' : 'Split Billing — Saved Draft'}
+            <h1 ref={headingRef} tabIndex={-1} className="text-xl font-semibold font-heading text-nav-dark focus:outline-none">
+              {!isReopen ? 'Split Billing — New' : splitCancelled ? 'Split Billing — Cancelled' : splitVoided ? 'Split Billing — Voided' : posted ? 'Split Billing — Posted' : 'Split Billing — Saved Draft'}
             </h1>
             <p className="text-xs text-secondary">Per-line split of a field application across multiple customers.</p>
           </div>
@@ -981,10 +984,10 @@ export default function FieldAppSplitInvoiceEditor() {
               drafts={draftState.cancellable}
               hasSourceJob={!!sourceJobId}
               disabled={!invoiceGroupId || posting || postChecking}
-              onReload={() => setReopenAttempt((n) => n + 1)}
+              onReload={() => { focusHeadingAfterReload(); setReopenAttempt((n) => n + 1); }}
             />
           )}
-          {!splitCancelled && <Button
+          {!splitCancelled && !splitVoided && <Button
             variant="primary"
             icon={<Send className="w-4 h-4" />}
             showChevron={false}
@@ -1014,6 +1017,8 @@ export default function FieldAppSplitInvoiceEditor() {
         <div className="rounded-lg bg-blue-50 border border-blue-200 px-3 py-2 text-sm text-blue-800">
           {splitCancelled
             ? `This split was cancelled, so there is nothing to post. Cancelled: ${groupMembers.map((m) => m.invoice_number || 'draft with no number').join(', ')}. To bill this work, start a new invoice.`
+            : splitVoided
+            ? 'This split was posted and later voided, and its invoices were deleted, so there is nothing to post.'
             : draftState.partlyCancelled
             ? 'Some invoices in this split were cancelled, so it can’t be posted. An admin can cancel the rest with Cancel draft.'
             : posted

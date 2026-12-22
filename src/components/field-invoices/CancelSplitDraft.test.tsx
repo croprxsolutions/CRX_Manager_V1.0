@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const H = vi.hoisted(() => ({
@@ -21,24 +21,41 @@ vi.mock('../ui/Toast', () => ({ useToast: () => ({ toast: H.toast }) }));
 import CancelSplitDraft from './CancelSplitDraft';
 import { splitDraftState } from './splitDraftMembers';
 
-const draft = (id: string, extra: object = {}) => ({ id, invoice_number: `INV-${id}`, status: 'draft', deleted_at: null, invoice_post_version: `v-${id}`, ...extra });
+const draft = (id: string, extra: object = {}) => ({ id, customer_id: `cust-${id}`, invoice_number: `INV-${id}`, status: 'draft', deleted_at: null, invoice_post_version: `v-${id}`, ...extra });
 const drafts = [draft('b'), draft('a')];
 const reload = vi.fn();
 
-async function submit() {
-  render(<CancelSplitDraft setId="set1" actorId="admin1" drafts={drafts} hasSourceJob={false} disabled={false} onReload={reload} />);
+const show = (hasSourceJob = false) => render(
+  <CancelSplitDraft setId="set1" actorId="admin1" drafts={drafts} hasSourceJob={hasSourceJob} disabled={false} onReload={reload} />,
+);
+const dialog = () => within(screen.getByRole('dialog'));
+const confirmButton = () => dialog().getByRole('button', { name: 'Cancel draft' });
+function openWithReason() {
   fireEvent.click(screen.getByRole('button', { name: 'Cancel draft' }));
-  fireEvent.change(within(screen.getByRole('dialog')).getByLabelText(/Reason/), { target: { value: ' Wrong field ' } });
+  fireEvent.change(dialog().getByLabelText(/Reason/), { target: { value: ' Wrong field ' } });
+}
+async function submit() {
+  const view = show();
+  openWithReason();
   await again();
+  return view;
 }
 async function again() {
-  const button = within(screen.getByRole('dialog')).getByRole('button', { name: 'Cancel draft' });
+  const button = confirmButton();
   await waitFor(() => expect(button).toBeEnabled());
   H.toast.mockClear();
   fireEvent.click(button);
   await waitFor(() => expect(H.toast).toHaveBeenCalled());
 }
 const said = () => H.toast.mock.calls.at(-1)!;
+const LOST = { data: null, error: { message: 'TypeError: Failed to fetch', code: '' } };
+const REFUSED = { data: null, error: { code: 'P0001', message: 'RATE_LIMITED: too many deletes, wait a minute' } };
+/** A server answer the test gives when it chooses to. */
+function hold() {
+  let answer!: (v: unknown) => void;
+  H.rpc.mockReturnValueOnce(new Promise((resolve) => { answer = resolve; }));
+  return (v: unknown) => act(async () => { answer(v); });
+}
 
 describe('CancelSplitDraft', () => {
   beforeEach(() => {
@@ -48,12 +65,15 @@ describe('CancelSplitDraft', () => {
     H.log.mockResolvedValue(true);
   });
 
-  it('sends every draft in one call, records the reason, and reloads', async () => {
+  it('sends every draft in one call, records the reason for each customer, and reloads', async () => {
     await submit();
     expect(H.rpc).toHaveBeenCalledTimes(1);
     expect(H.rpc).toHaveBeenCalledWith('delete_invoices', { p_invoice_ids: ['a', 'b'], p_performed_by: 'admin1', p_idempotency_key: expect.any(String) });
-    expect(H.log).toHaveBeenCalledWith(expect.objectContaining({ description: expect.stringContaining('Reason: Wrong field'), entityId: 'a' }));
-    expect(said()).toEqual(['success', 'Split draft cancelled (2 invoices).']);
+    // One entry per customer, naming only that customer's invoice.
+    expect(H.log.mock.calls.map(([entry]) => entry)).toEqual(['b', 'a'].map((id) => expect.objectContaining({
+      customerId: `cust-${id}`, entityId: id, description: `Split draft INV-${id} cancelled. Reason: Wrong field`,
+    })));
+    expect(said()).toEqual(['success', 'Split draft cancelled (INV-b, INV-a).']);
     expect(reload).toHaveBeenCalledTimes(1);
   });
 
@@ -76,20 +96,20 @@ describe('CancelSplitDraft', () => {
     H.rows = rows;
     await submit();
     expect(H.rpc).not.toHaveBeenCalled();
-    expect(said()[1]).toMatch(/could not be checked, so nothing was cancelled/);
+    expect(said()[1]).toMatch(/INV-b, INV-a was not cancelled. The split could not be checked. Try again/);
   });
 
   it('says a refusal cancelled nothing, without the server code', async () => {
     H.rpc.mockResolvedValue({ data: null, error: { code: 'P0001', message: 'JOB_HAS_BATCHED_COMMISSIONS: invoice INV-a has pending commissions in an active payout batch' } });
     await submit();
-    expect(said()).toEqual(['error', 'Nothing was cancelled. invoice INV-a has pending commissions in an active payout batch']);
+    expect(said()).toEqual(['error', 'Split INV-b, INV-a was not cancelled. invoice INV-a has pending commissions in an active payout batch']);
     expect(H.log).not.toHaveBeenCalled();
   });
 
   it('a retry after a lost reply uses the same key even though the drafts are gone', async () => {
-    H.rpc.mockResolvedValueOnce({ data: null, error: { message: 'TypeError: Failed to fetch', code: '' } });
+    H.rpc.mockResolvedValueOnce(LOST);
     await submit();
-    expect(said()[1]).toMatch(/may have gone through/);
+    expect(said()[1]).toMatch(/don’t know yet if INV-b, INV-a were cancelled/);
     H.rows = { data: drafts.map((d) => ({ ...d, deleted_at: '2026-12-22' })), error: null };
     await again();
     expect(said()[0]).toBe('success');
@@ -97,30 +117,118 @@ describe('CancelSplitDraft', () => {
   });
 
   it.each([
-    [0, true, /^Nothing was cancelled/],
-    [1, true, /^Only 1 of 2 invoices could be cancelled/],
-    [2, false, /your reason could not be saved/],
-  ])('server count %i with reason saved %s is not reported as a clean success', async (count, logged, message) => {
+    ['the check cannot be read', () => { H.rows = { data: null, error: { message: 'down' } }; }, /could not be checked/],
+    ['the server refuses the retry', () => { H.rpc.mockResolvedValueOnce(REFUSED); }, /too many deletes/],
+    ['another reply is lost', () => { H.rpc.mockResolvedValueOnce(LOST); }, /No answer came back/],
+    ['it was posted since', () => { H.rows = { data: [draft('a', { status: 'posted' }), draft('b')], error: null }; }, /was posted/],
+    ['it changed since', () => { H.rows = { data: [draft('a')], error: null }; }, /changed after you opened it/],
+  ])('after a lost reply, never says nothing was cancelled when %s', async (_name, arrange, message) => {
+    H.rpc.mockResolvedValueOnce(LOST);
+    await submit();
+    arrange();
+    await again();
+    expect(said()[1]).toMatch(message);
+    expect(said()[1]).not.toMatch(/nothing was cancelled|not cancelled/i);
+  });
+
+  it('keeps the lost-reply warning in the dialog, even after going back, until the server answers', async () => {
+    H.rpc.mockResolvedValueOnce(LOST);
+    await submit();
+    const warning = /don’t know yet if INV-b, INV-a were cancelled.*Press Cancel draft again.*Or reload this page/;
+    expect(dialog().getByText(warning)).toBeInTheDocument();
+    H.rpc.mockResolvedValueOnce(REFUSED);
+    await again();
+    expect(dialog().getByText(warning)).toBeInTheDocument();
+    fireEvent.click(dialog().getByRole('button', { name: 'Go back' }));
+    openWithReason();
+    expect(dialog().getByText(warning)).toBeInTheDocument();
+    await again();
+    expect(said()[0]).toBe('success');
+    openWithReason();
+    expect(dialog().queryByText(warning)).not.toBeInTheDocument();
+  });
+
+  it.each([
+    ['a lost reply', LOST, /INV-b, INV-a were cancelled.*Look on Field Invoices/, { sticky: true }],
+    ['a refusal', REFUSED, /^Split INV-b, INV-a was not cancelled/, undefined],
+    ['success', { data: 2, error: null }, /^Split draft cancelled \(INV-b, INV-a\)/, undefined],
+    ['a partial cancel', { data: 1, error: null }, /\(INV-b, INV-a\) could be cancelled/, undefined],
+  ])('after leaving the page, %s names the split and points at nothing on screen', async (_name, reply, message, options) => {
+    const answer = hold();
+    const view = show();
+    openWithReason();
+    fireEvent.click(confirmButton());
+    await waitFor(() => expect(H.rpc).toHaveBeenCalled());
+    view.unmount();
+    await answer(reply);
+    expect(said()[1]).toMatch(message);
+    expect(said()[1]).not.toMatch(/press|try again|below|this page/i);
+    expect(said()[2]).toEqual(options);
+    expect(reload).not.toHaveBeenCalled();
+  });
+
+  it('a double click sends one request, and the dialog cannot be closed while it is out', async () => {
+    const answer = hold();
+    show();
+    openWithReason();
+    const button = confirmButton();
+    act(() => { button.click(); button.click(); });
+    await waitFor(() => expect(H.rpc).toHaveBeenCalled());
+    fireEvent.keyDown(document, { key: 'Escape' });
+    fireEvent.click(dialog().getByRole('button', { name: 'Close' }));
+    expect(screen.getByRole('dialog')).toBeInTheDocument();
+    await answer({ data: 2, error: null });
+    expect(H.rpc).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+  });
+
+  it('a new attempt after an answer uses a new key', async () => {
+    H.rpc.mockResolvedValueOnce({ data: 0, error: null });
+    await submit();
+    openWithReason();
+    await again();
+    const [first, second] = H.rpc.mock.calls.map(([, args]) => args.p_idempotency_key);
+    expect(second).not.toBe(first);
+  });
+
+  it.each([[true, 1], [false, 0]])('with a source job %s, the job warning is shown %i times', (hasJob, times) => {
+    show(hasJob);
+    openWithReason();
+    expect(dialog().queryAllByText(/can never go on a split again/)).toHaveLength(times);
+  });
+
+  it('names only the invoice whose reason was not saved', async () => {
+    H.log.mockResolvedValueOnce(true).mockResolvedValueOnce(false);
+    await submit();
+    expect(said()).toEqual(['error', 'Split draft cancelled (INV-b, INV-a), but your reason could not be saved for INV-a.']);
+  });
+
+  it.each([
+    [0, /^Nothing was cancelled here/],
+    [1, /^Only 1 of 2 invoices \(INV-b, INV-a\) could be cancelled, and your reason was not saved/],
+  ])('server count %i is not reported as a success and puts no reason on a customer', async (count, message) => {
     H.rpc.mockResolvedValue({ data: count, error: null });
-    H.log.mockResolvedValue(logged);
     await submit();
     expect(said()).toEqual(['error', expect.stringMatching(message)]);
+    expect(H.log).not.toHaveBeenCalled();
   });
 });
 
 describe('splitDraftState', () => {
   const gone = draft('x', { deleted_at: '2026-12-22' });
   it.each([
-    ['all drafts', drafts, 2, false, false],
-    ['one posted', [draft('a'), draft('b', { status: 'posted' })], 0, false, false],
-    ['posted and unposted again', [draft('a', { status: 'unposted' })], 1, false, false],
-    ['some removed', [draft('a'), gone], 1, false, true],
-    ['one voided from its own page', [draft('a'), draft('b', { status: 'cancelled' })], 1, false, true],
-    ['all removed', [gone, draft('b', { status: 'cancelled' })], 0, true, false],
-    ['a posted split later voided', [draft('a', { status: 'voided' })], 0, false, false],
-    ['no invoices', [], 0, false, false],
-  ])('%s', (_name, members, cancellable, allCancelled, partlyCancelled) => {
+    ['all drafts', drafts, 2, false, false, false],
+    ['one posted', [draft('a'), draft('b', { status: 'posted' })], 0, false, false, false],
+    ['posted and unposted again', [draft('a', { status: 'unposted' })], 1, false, false, false],
+    ['some removed', [draft('a'), gone], 1, false, true, false],
+    ['one voided from its own page', [draft('a'), draft('b', { status: 'cancelled' })], 1, false, true, false],
+    ['all removed', [gone, draft('b', { status: 'cancelled' })], 0, true, false, false],
+    ['one voided after posting', [draft('a'), draft('b', { status: 'voided' })], 1, false, true, false],
+    ['posted, voided, then deleted', [draft('a', { status: 'voided', deleted_at: '2026-12-22' }), gone], 0, false, false, true],
+    ['a posted split later voided', [draft('a', { status: 'voided' })], 0, false, false, false],
+    ['no invoices', [], 0, false, false, false],
+  ])('%s', (_name, members, cancellable, allCancelled, partlyCancelled, voidedThenDeleted) => {
     const state = splitDraftState(members);
-    expect({ ...state, cancellable: state.cancellable.length }).toEqual({ cancellable, allCancelled, partlyCancelled });
+    expect({ ...state, cancellable: state.cancellable.length }).toEqual({ cancellable, allCancelled, partlyCancelled, voidedThenDeleted });
   });
 });

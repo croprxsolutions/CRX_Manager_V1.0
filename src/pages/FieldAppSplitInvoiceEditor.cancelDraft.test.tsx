@@ -1,24 +1,26 @@
-import { render, screen, waitFor } from '@testing-library/react';
-import { MemoryRouter, Route, Routes } from 'react-router-dom';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { Link, MemoryRouter, Route, Routes } from 'react-router-dom';
 import { beforeEach, expect, it, vi } from 'vitest';
 
-const H = vi.hoisted(() => ({ role: 'admin', tables: {} as Record<string, unknown[]> }));
+const H = vi.hoisted(() => ({ role: 'admin', tables: {} as Record<string, unknown[] | null>, rpc: vi.fn(), toast: vi.fn() }));
 
 vi.mock('../lib/db', async () => {
   const actual = await vi.importActual<typeof import('../lib/db')>('../lib/db');
   const from = (table: string) => {
-    const rows = H.tables[table] ?? [];
+    const rows = table in H.tables ? H.tables[table] : [];
     const q: Record<string, unknown> = {
       then: (resolve: (v: unknown) => unknown) => resolve({ data: rows, error: null }),
-      maybeSingle: () => Promise.resolve({ data: rows[0] ?? null, error: null }),
+      maybeSingle: () => Promise.resolve({ data: rows?.[0] ?? null, error: null }),
     };
     for (const name of ['select', 'eq', 'is', 'not', 'in', 'or', 'order', 'limit']) q[name] = () => q;
     return q;
   };
-  return { ...actual, supabase: { from, rpc: vi.fn() }, supabaseUntyped: { from, rpc: vi.fn() } };
+  return { ...actual, supabase: { from, rpc: H.rpc }, supabaseUntyped: { from, rpc: H.rpc } };
 });
 vi.mock('../lib/sentry', () => ({ Sentry: { captureException: vi.fn() } }));
-vi.mock('../components/ui/Toast', () => ({ useToast: () => ({ toast: vi.fn() }) }));
+vi.mock('../components/ui/Toast', () => ({ useToast: () => ({ toast: H.toast }) }));
+vi.mock('../lib/activityLogger', () => ({ logActivity: () => Promise.resolve(true) }));
+vi.mock('../lib/splitGroupPostChecks', () => ({ checkSplitGroupBeforePost: () => Promise.resolve({ ok: true, warning: '' }) }));
 vi.mock('../contexts/AuthContext', () => ({ useAuth: () => ({ profile: { id: 'user-1', role: H.role } }) }));
 
 import FieldAppSplitInvoiceEditor from './FieldAppSplitInvoiceEditor';
@@ -29,7 +31,11 @@ const open = (invoices: unknown[]) => {
   H.tables.invoices_postable = invoices;
   render(
     <MemoryRouter initialEntries={['/split-billing/set1']}>
-      <Routes><Route path="/split-billing/:id" element={<FieldAppSplitInvoiceEditor />} /></Routes>
+      <Link to="/split-billing/new">New split</Link>
+      <Routes>
+        <Route path="/split-billing/new" element={<FieldAppSplitInvoiceEditor />} />
+        <Route path="/split-billing/:id" element={<FieldAppSplitInvoiceEditor />} />
+      </Routes>
     </MemoryRouter>,
   );
 };
@@ -38,6 +44,7 @@ const post = () => screen.queryByRole('button', { name: /^Post/ });
 
 beforeEach(() => {
   H.role = 'admin';
+  H.rpc.mockReset();
   H.tables = {
     app_settings: [{ setting_value: 'true' }],
     field_app_billing_sets: [{ id: 'set1', invoice_group_id: 'g1', source_job_id: null }],
@@ -73,4 +80,50 @@ it('a split with one invoice removed cannot be posted but can be cancelled', asy
   await waitFor(() => expect(cancelButton()).toBeEnabled());
   expect(post()).toBeDisabled();
   expect(screen.queryByText('INV-3002')).not.toBeInTheDocument();
+});
+
+it('a posted, voided and then deleted split does not read as cancelled, and offers no Post', async () => {
+  open([{ ...removed, status: 'voided' }]);
+  expect(await screen.findByText('Split Billing — Voided')).toBeInTheDocument();
+  expect(screen.queryByText(/was cancelled/)).not.toBeInTheDocument();
+  expect(post()).not.toBeInTheDocument();
+  expect(cancelButton()).not.toBeInTheDocument();
+});
+
+it('Cancel draft is off while the split is posting, and gone once posted even if the page cannot refresh', async () => {
+  let answer!: (v: unknown) => void;
+  H.rpc.mockReturnValue(new Promise((resolve) => { answer = resolve; }));
+  open([child]);
+  await waitFor(() => expect(post()).toBeEnabled());
+  fireEvent.click(post()!);
+  fireEvent.click(await within(await screen.findByRole('alertdialog')).findByRole('button', { name: 'Post' }));
+  await waitFor(() => expect(H.rpc).toHaveBeenCalledWith('post_invoice_group', expect.anything()));
+  expect(cancelButton()).toBeDisabled();
+  H.tables.invoices_postable = null;
+  await act(async () => { answer({ data: { success: true }, error: null }); });
+  expect(await screen.findByText('Split Billing — Posted')).toBeInTheDocument();
+  expect(cancelButton()).not.toBeInTheDocument();
+});
+
+it('a new split opened from a saved draft has no Cancel draft', async () => {
+  open([child]);
+  await waitFor(() => expect(cancelButton()).toBeEnabled());
+  fireEvent.click(screen.getByText('New split'));
+  expect(await screen.findByText('Split Billing — New')).toBeInTheDocument();
+  expect(cancelButton()).not.toBeInTheDocument();
+});
+
+it('moves keyboard focus to the heading after a cancel', async () => {
+  open([child]);
+  await waitFor(() => expect(cancelButton()).toBeEnabled());
+  cancelButton()!.focus();
+  fireEvent.click(cancelButton()!);
+  const dialog = within(screen.getByRole('dialog'));
+  fireEvent.change(dialog.getByLabelText(/Reason/), { target: { value: 'Wrong field' } });
+  H.rpc.mockImplementation(() => {
+    H.tables.invoices_postable = [{ ...child, deleted_at: '2026-12-22' }];
+    return Promise.resolve({ data: 1, error: null });
+  });
+  fireEvent.click(dialog.getByRole('button', { name: 'Cancel draft' }));
+  await waitFor(() => expect(screen.getByRole('heading', { name: 'Split Billing — Cancelled' })).toHaveFocus());
 });

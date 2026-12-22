@@ -104,7 +104,10 @@ const books = (s: Split) => {
     job: s.job ? one(`SELECT status || ':' || (invoice_id IS NOT NULL) FROM jobs WHERE id = '${s.job}';`) : '',
     commissions: s.job ? one(`SELECT string_agg(status || ':' || commission_amount::numeric(12,2), ',' ORDER BY id) FROM commissions WHERE job_id = '${s.job}';`) : '',
     audits: one(`SELECT count(*) FROM financial_audit_log WHERE operation_type = 'invoice_deleted' AND entity_id IN (${list(s.ids)});`),
-    reasons: one(`SELECT string_agg(split_part(description, 'Reason: ', 2), '|') FROM activity_feed WHERE event_type = 'field_app_split_draft_cancelled' AND related_entity_id IN (${list(s.ids)});`),
+    // Counts only entries kept on the invoice's own customer and naming that invoice.
+    reasons: one(`SELECT string_agg(reason || ' x' || n, '|') FROM (SELECT split_part(a.description, 'Reason: ', 2) AS reason, count(*) AS n
+      FROM activity_feed a JOIN invoices i ON i.id = a.related_entity_id AND i.customer_id = a.customer_id AND position(i.invoice_number IN a.description) > 0
+      WHERE a.event_type = 'field_app_split_draft_cancelled' AND i.id IN (${list(s.ids)}) GROUP BY 1) t;`),
     customers: one(`SELECT md5(string_agg(to_jsonb(c)::text, '' ORDER BY id)) FROM customers c WHERE id IN (${list(s.payers)});`),
     owed: one(`SELECT coalesce(sum(balance_cents), 0) FROM invoices WHERE customer_id IN (${list(s.payers)}) AND status IN ('posted', 'overdue') AND deleted_at IS NULL;`),
   };
@@ -159,13 +162,24 @@ test('a three-payer split with no job: every invoice is cancelled once on a doub
   let calls = 0;
   await page.route(CANCEL, async (route) => { calls += 1; await route.continue(); });
   await submit(page).dblclick();
-  await expect(page.getByText('Split draft cancelled (3 invoices).')).toBeVisible();
+  await expect(page.getByText(/^Split draft cancelled \(/)).toBeVisible();
   await expectCancelled(page);
+  await expect(page.getByRole('heading', { name: 'Split Billing — Cancelled' })).toBeFocused();
   await shot(page, 'desktop-3-cancelled');
   expect(calls).toBe(1);
-  expect(books(s)).toEqual({ ...before, invoices: all(3, 'draft:true'), audits: '3', reasons: 'Wrong field' });
+  expect(books(s)).toEqual({ ...before, invoices: all(3, 'draft:true'), audits: '3', reasons: 'Wrong field x3' });
   await page.reload();
   await expectCancelled(page);
+
+  // Each customer's own page shows the reason with that customer's invoice, and no other customer's.
+  for (const [i, payer] of s.payers.entries()) {
+    const own = localSql(`SELECT invoice_number FROM invoices WHERE customer_id = '${payer}';`);
+    await page.goto(`/customers/${payer}`);
+    await page.getByRole('button', { name: /^Timeline/, expanded: false }).click();
+    const entries = page.getByText(/^Split draft .* cancelled\. Reason: /);
+    await expect(entries).toHaveText([`Split draft ${own} cancelled. Reason: Wrong field`]);
+    if (i === 0) { await entries.scrollIntoViewIfNeeded(); await shot(page, 'desktop-6-customer-timeline'); }
+  }
 });
 
 test('a split with a job: the job and its commissions are released, and it can be billed again only as a regular invoice', async ({ page }) => {
@@ -180,7 +194,7 @@ test('a split with a job: the job and its commissions are released, and it can b
   await submit(page).click();
   await expectCancelled(page);
   expect(books(s)).toEqual({
-    ...before, invoices: all(2, 'draft:true'), audits: '2', reasons: 'Job billed too early', job: 'completed:false', commissions: all(2, 'cancelled:0.00'),
+    ...before, invoices: all(2, 'draft:true'), audits: '2', reasons: 'Job billed too early x2', job: 'completed:false', commissions: all(2, 'cancelled:0.00'),
   });
   // What the dialog promises about the job, from the server itself.
   const again = await rpc(page, 'save_field_app_split_invoice', saveArgs(s.field, s.actor, s.job, randomUUID()));
@@ -220,14 +234,24 @@ test('a lost reply says it may have gone through, and pressing again finishes wi
   });
   await fillReason(page, 'Lost reply');
   await submit(page).click();
-  await expect(page.getByText(/may have gone through/)).toBeVisible();
+  const warning = dialog(page).getByText(/don.t know yet if .* were cancelled.*Press Cancel draft again/);
+  await expect(warning).toBeVisible();
+  await shot(page, 'desktop-7-lost-reply');
   await expect(dialog(page).getByLabel('Reason')).toHaveValue('Lost reply');
   expect(books(s)).toMatchObject({ invoices: all(2, 'draft:true'), audits: '2', reasons: '' });
+  // A second press whose check cannot be read still must not say that nothing was cancelled, and the warning outlives the toast.
+  await page.route('**/rest/v1/invoices_postable*', (route) => route.fulfill({ status: 400, json: { message: 'invented read failure' } }));
   await submit(page).click();
-  await expect(page.getByText('Split draft cancelled (2 invoices).')).toBeVisible();
+  await expect(page.getByRole('alert').filter({ hasText: /could not be checked.*don.t know yet/ })).toBeVisible();
+  await expect(page.getByText(/(nothing was|not) cancelled/i)).toHaveCount(0);
+  await expect(page.getByRole('alert')).toHaveCount(0, { timeout: 15_000 });
+  await expect(warning).toBeVisible();
+  await page.unroute('**/rest/v1/invoices_postable*');
+  await submit(page).click();
+  await expect(page.getByText(/^Split draft cancelled \(/)).toBeVisible();
   await expectCancelled(page);
   expect(keys).toEqual([keys[0], keys[0]]);
-  expect(books(s)).toMatchObject({ audits: '2', reasons: 'Lost reply' });
+  expect(books(s)).toMatchObject({ audits: '2', reasons: 'Lost reply x2' });
 });
 
 test('a request that never arrived is finished by pressing again', async ({ page }) => {
@@ -237,11 +261,32 @@ test('a request that never arrived is finished by pressing again', async ({ page
   await page.route(CANCEL, (route) => route.abort('connectionrefused'), { times: 1 });
   await fillReason(page, 'Never arrived');
   await submit(page).click();
-  await expect(page.getByText(/may have gone through/)).toBeVisible();
+  await expect(dialog(page).getByText(/don.t know yet/)).toBeVisible();
   expect(books(s).invoices).toBe(all(2, 'draft:false'));
   await submit(page).click();
   await expectCancelled(page);
-  expect(books(s)).toMatchObject({ invoices: all(2, 'draft:true'), audits: '2', reasons: 'Never arrived' });
+  expect(books(s)).toMatchObject({ invoices: all(2, 'draft:true'), audits: '2', reasons: 'Never arrived x2' });
+});
+
+test('a lost reply that lands after leaving the page names the split and where to look', async ({ page }) => {
+  await signIn(page);
+  const s = await makeSplit(page, 2);
+  await page.goto('/field-invoices');
+  await openSplit(page, s);
+  let drop!: () => void;
+  const left = new Promise<void>((resolve) => { drop = resolve; });
+  await page.route(CANCEL, async (route) => { await route.fetch(); await left; await route.abort('connectionreset'); });
+  await fillReason(page, 'Left early');
+  const sent = page.waitForRequest(CANCEL);
+  await submit(page).click();
+  await sent;
+  await page.evaluate(() => { window.history.pushState({}, '', '/field-invoices'); window.dispatchEvent(new PopStateEvent('popstate')); });
+  await expect(dialog(page)).toHaveCount(0);
+  drop();
+  const numbers = localSql(`SELECT string_agg(invoice_number, '|') FROM invoices WHERE field_app_billing_set_id = '${s.set}';`).split('|');
+  const note = page.getByRole('alert').filter({ hasText: 'Look on Field Invoices' });
+  for (const number of numbers) await expect(note).toContainText(number);
+  await expect(note).not.toContainText(/Press|this page/);
 });
 
 test('posted in another window while the dialog is open: nothing is cancelled and the page shows Posted', async ({ page, context }) => {
@@ -254,7 +299,7 @@ test('posted in another window while the dialog is open: nothing is cancelled an
   await postElsewhere(other, s);
   const posted = books(s);
   await submit(page).click();
-  await expect(page.getByText(/was posted after you opened it, so nothing was cancelled/)).toBeVisible();
+  await expect(page.getByText(/was posted after you opened it. Nothing was cancelled/)).toBeVisible();
   await expect(page.getByRole('heading', { name: 'Split Billing — Posted' })).toBeVisible();
   await expect(openButton(page)).toHaveCount(0);
   expect(books(s)).toEqual(posted);
@@ -271,7 +316,7 @@ test('posted in the last moment, after the page checked: the server still leaves
   let posted: ReturnType<typeof books> | null = null;
   await page.route(CANCEL, async (route) => { await postElsewhere(other, s); posted = books(s); await route.continue(); });
   await submit(page).click();
-  await expect(page.getByText(/Nothing was cancelled. These invoices were posted or removed/)).toBeVisible({ timeout: 30_000 });
+  await expect(page.getByText(/Nothing was cancelled here.*posted or removed/)).toBeVisible({ timeout: 30_000 });
   await expect(page.getByRole('heading', { name: 'Split Billing — Posted' })).toBeVisible();
   expect(posted).toMatchObject({ invoices: all(2, 'posted:false') });
   expect(books(s)).toEqual(posted);
@@ -284,7 +329,7 @@ test('changed or cancelled in another window: nothing more is cancelled', async 
   await fillReason(page, 'Stale');
   localSql(`UPDATE public.invoices SET header_notes = 'edited elsewhere' WHERE id = '${s.ids[0]}';`);
   await submit(page).click();
-  await expect(page.getByText(/changed after you opened it, so nothing was cancelled/)).toBeVisible();
+  await expect(page.getByText(/changed after you opened it. Nothing was cancelled/)).toBeVisible();
   expect(books(s)).toMatchObject({ invoices: all(2, 'draft:false'), audits: '0', reasons: '' });
 
   await expect(postButton(page)).toBeEnabled();
@@ -295,9 +340,9 @@ test('changed or cancelled in another window: nothing more is cancelled', async 
   await submit(other).click();
   await expectCancelled(other);
   await submit(page).click();
-  await expect(page.getByText('This split was already cancelled.')).toBeVisible();
+  await expect(page.getByText(/^Split .* was already cancelled/)).toBeVisible();
   await expectCancelled(page);
-  expect(books(s)).toMatchObject({ audits: '2', reasons: 'Theirs' });
+  expect(books(s)).toMatchObject({ audits: '2', reasons: 'Theirs x2' });
 });
 
 test('a split with one invoice already removed cannot be posted, and Cancel draft takes the rest', async ({ page }) => {
@@ -309,9 +354,9 @@ test('a split with one invoice already removed cannot be posted, and Cancel draf
   await expect(postButton(page)).toBeDisabled();
   await fillReason(page, 'The rest');
   await submit(page).click();
-  await expect(page.getByText('Split draft cancelled (2 invoices).')).toBeVisible();
+  await expect(page.getByText(/^Split draft cancelled \(/)).toBeVisible();
   await expectCancelled(page);
-  expect(books(s)).toMatchObject({ invoices: all(3, 'draft:true'), audits: '3', reasons: 'The rest' });
+  expect(books(s)).toMatchObject({ invoices: all(3, 'draft:true'), audits: '3', reasons: 'The rest x2' });
 });
 
 function seedPerson(role: 'sales_rep' | 'office') {

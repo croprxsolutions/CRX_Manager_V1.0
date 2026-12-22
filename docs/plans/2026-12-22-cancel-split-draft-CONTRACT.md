@@ -5,7 +5,7 @@ Read at commit d4b20cc9eb (origin/staging). Screen only, no migration.
 ## Outcome and authority
 - An admin cancels every invoice of one saved, unposted split from `/split-billing/:id`, with a reason and a confirmation. Sales reps can open the page but get no button; office users cannot open it. The server refuses both.
 - Not offered on `/split-billing/new`, on a posted split, or when any member is posted.
-- Files: `CancelSplitDraft.tsx` and `splitDraftMembers.ts` (new), small edits in `FieldAppSplitInvoiceEditor.tsx`, tests, docs.
+- Files: `CancelSplitDraft.tsx`, `splitDraftMembers.ts` and `useHeadingFocusAfterReload.ts` (new), small edits in `FieldAppSplitInvoiceEditor.tsx`, tests, docs.
 
 ## Which server function
 
@@ -22,15 +22,18 @@ Each row was run on a local database (rolled back) as well as read in the code.
 - Invoices: `deleted_at` is set and the status stays `draft`, so they leave every list, including the Cancelled filter.
 - Billing set and lines: unchanged, kept as history.
 - Job: back to `completed`, unlinked. Pending commissions: cancelled at $0. It refuses if one is in an active payout batch.
-- Audit: one `invoice_deleted` row per invoice (who, when, amount). It has no reason field, so the page records the reason in the activity feed.
+- Audit: one `invoice_deleted` row per invoice (who, when, amount). It has no reason field, so the page writes the reason to the activity feed: one entry per invoice, under that invoice's customer, naming no other customer's invoice. It shows on the Customer page's Timeline.
 
 ## State, failure and timing
 - **Rule:** this button never cancels a posted invoice. The page reads the split again just before the call; the server skips posted invoices whatever the page thinks.
 - **Half done:** not possible from this button's one transaction. A split can still be half removed another way. The page then says so, blocks Post, and Cancel draft takes the rest.
 - **Posted, edited or cancelled in another window:** nothing is sent; the page says why and reloads.
 - **Double click:** one request.
-- **Lost reply:** the dialog stays open and says it may have gone through. Pressing again sends the same key: the server returns the first answer, or does the work if it never arrived.
-- **Reason not saved:** the page says the split was cancelled but the reason was not kept.
+- **Lost reply:** the dialog stays open and keeps saying we don't know yet, until the server gives an answer. Until then no message says that nothing was cancelled, including when a later check or retry fails. Pressing again sends the same key: the server returns the first answer, or does the work if it never arrived.
+- **Leaving the page meanwhile:** the message names the split's invoices and points at the Field Invoices list, never at a button that is gone. After a lost reply it stays until dismissed.
+- **Reason not saved:** the page says the split was cancelled and names each invoice whose reason was not kept.
+- **Only some cancelled** (one was posted or removed in the last moment): the answer does not say which, so no reason is written for any customer, and the page says so.
+- **Posted, voided, then deleted:** the page says Voided, not Cancelled.
 - **Undo:** none on screen. To bill the work, start a new invoice.
 
 ## The source job
@@ -44,6 +47,11 @@ After the cancel the job is `completed`. It can be billed as a regular field inv
 - If the page is closed after a lost reply, the cancel stands but the reason is not recorded.
 - A New split page still open elsewhere can re-save and create the invoices again (existing server behavior).
 
-## Open business decisions
-1. **Drafts with a job.** Keep the button with the warning (built, recommended: the job can still be billed as a regular invoice), or hide it on drafts with a job until a database change lets the job go on a split again.
-2. **Cancelled drafts leave the invoice lists.** Recommended: accept, as Delete on a single field invoice does. Showing them as "Cancelled" with the reason on the invoice needs a database change.
+- The dialog's X looks active while the cancel is running, though it does nothing: the shared reason dialog has no setting for it.
+- A split that was posted, emailed and then unposted can be cancelled with no warning about the email. Deleting a single field invoice gives none either.
+
+## Decided (Mason, 2026-12-22)
+1. **Drafts with a job keep the button, with the warning** that the job can't go on a split again. It can still be billed as a regular invoice.
+2. **Cancelled drafts leave the invoice lists**, as Delete on a single field invoice does.
+
+Recorded in `docs/manual/decision-log.d/2026-12-22-issue4430-cancel-split-draft.md`.

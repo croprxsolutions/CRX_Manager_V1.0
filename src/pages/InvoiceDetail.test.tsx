@@ -2643,7 +2643,7 @@ describe('InvoiceDetail — one main action per status, same actions and people 
 
   it('posted, sales rep: Print…, More with only Unpost…, Apply credit… as the main button; no cost or margin', async () => {
     authRole.value = 'sales_rep';
-    load({ ...posted, created_by: 'user-1' });
+    load({ ...posted, created_by: 'user-1', salesman_id: null });
     renderInvoiceDetail();
     const apply = await screen.findByRole('button', { name: 'Apply credit…' });
     expect(isPrimary(apply)).toBe(true);

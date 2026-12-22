@@ -393,6 +393,9 @@ blocks, or B6/slice 3 scope). No business decision for Mason arose.
    correction is open, with those records clearly marked "Being corrected"; the customer spray report still refuses.
    Typed in the build session ("A: mark it") and picked again on a decision card in the design session ("Export, but
    mark them").
+5. **Sol round 7: approved** (decision card in the build session, "Yes, run round 7"). One round on the "Being
+   corrected" version, after the proof and checks pass. Another BLOCKER or HIGH stops the work and goes to Mason; an
+   eighth round needs a new yes. It covers no live apply, deploy or stock switch.
 
 ## Open business decisions
 

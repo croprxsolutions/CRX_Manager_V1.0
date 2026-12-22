@@ -322,6 +322,11 @@ export default function TeamBoard() {
     } else {
       setGlobalActivities([]);
     }
+    } catch (err) {
+      // A thrown read: say so and drop the old rows, which belong to a different filter.
+      Sentry.captureException(err, { tags: { source: 'fetch', action: 'load_activity_log' } });
+      toast('error', 'Failed to load activity log. Please try again.');
+      setGlobalActivities([]);
     } finally {
       setActivityLoading(false);
     }

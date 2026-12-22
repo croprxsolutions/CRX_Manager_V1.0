@@ -63,7 +63,9 @@ module.exports = {
         if (node.type === 'AwaitExpression') awaits.push({ node, fn: here });
         if (isSetter(node)) setters.push({ node, fn: here });
         if (node.type === 'ReturnStatement' && here === root && node.argument &&
-          (node.argument.type === 'ArrowFunctionExpression' || node.argument.type === 'FunctionExpression')) {
+          (node.argument.type === 'ArrowFunctionExpression' || node.argument.type === 'FunctionExpression') &&
+          // a cleanup that only removes a listener does not drop a late reply
+          GUARD_WORDS.test(sourceCode.getText(node.argument))) {
           returnsFunction.value = true;
         }
         for (const key of Object.keys(node)) {

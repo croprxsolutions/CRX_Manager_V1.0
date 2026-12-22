@@ -480,6 +480,15 @@ ruleTester.run('stale-reply-guard', staleReplyGuardRule, {
     `useEffect(() => { void load(); }, [id]);`,
   ],
   invalid: [
+    // a cleanup that only removes a listener is not a stale-reply guard
+    {
+      code: `useEffect(() => {
+        window.addEventListener('x', h);
+        (async () => { const r = await read(id); setRows(r); })();
+        return () => { window.removeEventListener('x', h); };
+      }, [id]);`,
+      errors: [{ messageId: 'unguarded' }],
+    },
     // SalesReports before 6d6c23ad96: a reply for the previous customer sets the group
     {
       code: `useEffect(() => {
@@ -507,6 +516,11 @@ ruleTester.run('busy-flag-reset-in-finally', busyFlagRule, {
     // Compliance before a9459e72f9: a thrown read leaves the tab spinning
     {
       code: `async function fetchData() { setLoading(true); await fetchLicenses(); setLoading(false); }`,
+      errors: [{ messageId: 'noFinally' }],
+    },
+    // a catch that returns early skips the reset
+    {
+      code: `async function f() { setSaving(true); try { await save(); } catch (e) { return; } setSaving(false); }`,
       errors: [{ messageId: 'noFinally' }],
     },
     // a catch that re-throws does not cover the reset

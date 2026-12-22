@@ -73,7 +73,8 @@ module.exports = {
       let found = false;
       (function walk(node) {
         if (found || !node || typeof node.type !== 'string') return;
-        if (node.type === 'ThrowStatement') { found = true; return; }
+        // a catch that returns early skips the reset after the try just like a re-throw
+        if (node.type === 'ThrowStatement' || node.type === 'ReturnStatement') { found = true; return; }
         for (const key of Object.keys(node)) {
           if (key === 'parent') continue;
           const c = node[key];

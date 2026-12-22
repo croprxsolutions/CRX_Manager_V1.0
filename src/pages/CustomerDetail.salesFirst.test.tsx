@@ -167,22 +167,24 @@ describe('CustomerDetail puts sales first', () => {
     await waitFor(() => expect(screen.getByRole('status', { name: 'location' })).toHaveTextContent('/quotes/quote-copy'));
   });
 
-  it('after a lost reply, Repeat on the reopened page copies the same source again, not the new copy (#4212)', async () => {
+  const reopenWith = (newest: Record<string, unknown> | null) => {
+    mockFrom.mockImplementation((table: string) => {
+      if (table === 'customers') return query(customer);
+      if (table === 'quotes') return query(newest ? [newest, ...quotes] : quotes);
+      return query([]);
+    });
+    renderAt('/customers/customer-1');
+  };
+  const copyQuote = { ...quotes[0], id: 'quote-copy', quote_number: 'Q-201', status: 'draft', created_at: '2026-12-20T12:00:00Z' };
+
+  it('after a lost reply with no newer quote, Repeat replays the same source and key (#4212)', async () => {
     mockUntypedRpc.mockRejectedValueOnce(new Error('network lost'));
     const first = renderAt('/customers/customer-1');
     fireEvent.click(await screen.findByRole('button', { name: 'Repeat last quote' }));
     await waitFor(() => expect(mockUntypedRpc).toHaveBeenCalledTimes(1));
     const firstCall = mockUntypedRpc.mock.calls[0]?.[1] as { p_source_quote_id: string; p_idempotency_key: string };
     first.unmount();
-
-    // The lost copy saved, so it is now the newest quote.
-    const copy = { ...quotes[0], id: 'quote-copy', quote_number: 'Q-201', status: 'draft', created_at: '2026-12-20T12:00:00Z' };
-    mockFrom.mockImplementation((table: string) => {
-      if (table === 'customers') return query(customer);
-      if (table === 'quotes') return query([copy, ...quotes]);
-      return query([]);
-    });
-    renderAt('/customers/customer-1');
+    reopenWith(null);
     fireEvent.click(await screen.findByRole('button', { name: 'Repeat last quote' }));
     await waitFor(() => expect(mockUntypedRpc).toHaveBeenCalledTimes(2));
     expect(mockUntypedRpc.mock.calls[1]?.[1]).toEqual(expect.objectContaining({
@@ -190,6 +192,35 @@ describe('CustomerDetail puts sales first', () => {
       p_idempotency_key: firstCall.p_idempotency_key,
     }));
     expect(firstCall.p_source_quote_id).toBe('quote-new');
+  });
+
+  it('after a lost reply and a newer quote, asks the rep; Open goes to the newest quote without copying (#4212, #4244 review)', async () => {
+    mockUntypedRpc.mockRejectedValueOnce(new Error('network lost'));
+    const first = renderAt('/customers/customer-1');
+    fireEvent.click(await screen.findByRole('button', { name: 'Repeat last quote' }));
+    await waitFor(() => expect(mockUntypedRpc).toHaveBeenCalledTimes(1));
+    first.unmount();
+    reopenWith(copyQuote); // the lost copy, or a quote the rep made since: the page cannot tell
+    fireEvent.click(await screen.findByRole('button', { name: 'Repeat last quote' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Open Q-201' }));
+    await waitFor(() => expect(screen.getByRole('status', { name: 'location' })).toHaveTextContent('/quotes/quote-copy'));
+    expect(mockUntypedRpc).toHaveBeenCalledTimes(1);
+  });
+
+  it('after a lost reply and a newer quote, Copy copies the newest quote with a fresh key (#4244 review)', async () => {
+    mockUntypedRpc.mockRejectedValueOnce(new Error('network lost'));
+    const first = renderAt('/customers/customer-1');
+    fireEvent.click(await screen.findByRole('button', { name: 'Repeat last quote' }));
+    await waitFor(() => expect(mockUntypedRpc).toHaveBeenCalledTimes(1));
+    const firstCall = mockUntypedRpc.mock.calls[0]?.[1] as { p_idempotency_key: string };
+    first.unmount();
+    reopenWith(copyQuote);
+    fireEvent.click(await screen.findByRole('button', { name: 'Repeat last quote' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Copy Q-201' }));
+    await waitFor(() => expect(mockUntypedRpc).toHaveBeenCalledTimes(2));
+    const second = mockUntypedRpc.mock.calls[1]?.[1] as { p_source_quote_id: string; p_idempotency_key: string };
+    expect(second.p_source_quote_id).toBe('quote-copy');
+    expect(second.p_idempotency_key).not.toBe(firstCall.p_idempotency_key);
   });
 
   it('ignores the remembered source once that copy was confirmed elsewhere (#4212)', async () => {
@@ -203,38 +234,35 @@ describe('CustomerDetail puts sales first', () => {
       const k = window.sessionStorage.key(i);
       if (k?.startsWith('crx:idem:v1:')) window.sessionStorage.removeItem(k);
     }
-    const copy = { ...quotes[0], id: 'quote-copy', quote_number: 'Q-201', status: 'draft', created_at: '2026-12-20T12:00:00Z' };
-    mockFrom.mockImplementation((table: string) => {
-      if (table === 'customers') return query(customer);
-      if (table === 'quotes') return query([copy, ...quotes]);
-      return query([]);
-    });
-    renderAt('/customers/customer-1');
+    reopenWith(copyQuote);
     fireEvent.click(await screen.findByRole('button', { name: 'Repeat last quote' }));
     await waitFor(() => expect(mockUntypedRpc).toHaveBeenCalledTimes(2));
     expect(mockUntypedRpc.mock.calls[1]?.[1]).toEqual(expect.objectContaining({ p_source_quote_id: 'quote-copy' }));
+    expect(screen.queryByRole('button', { name: 'Open Q-201' })).not.toBeInTheDocument();
   });
 
-  it.each([
-    ['a plain server refusal saved nothing, so a newer quote is copied', { code: 'P0001', message: 'refused' }, 'quote-b'],
-    ['a cut-off reply may have saved, so the same source is copied again', { code: '', message: 'FetchError: Failed to fetch' }, 'quote-new'],
-  ])('after %s (#4244 review)', async (_label, error, expectedSource) => {
-    mockUntypedRpc.mockResolvedValueOnce({ data: null, error });
+  it('after a plain server refusal saved nothing, a newer quote is copied without asking (#4244 review)', async () => {
+    mockUntypedRpc.mockResolvedValueOnce({ data: null, error: { code: 'P0001', message: 'refused' } });
     const first = renderAt('/customers/customer-1');
     fireEvent.click(await screen.findByRole('button', { name: 'Repeat last quote' }));
     await waitFor(() => expect(mockUntypedRpc).toHaveBeenCalledTimes(1));
     first.unmount();
-    // The rep then saves quote B, which is now the newest.
-    const quoteB = { ...quotes[0], id: 'quote-b', quote_number: 'Q-202', status: 'draft', created_at: '2026-12-20T12:05:00Z' };
-    mockFrom.mockImplementation((table: string) => {
-      if (table === 'customers') return query(customer);
-      if (table === 'quotes') return query([quoteB, ...quotes]);
-      return query([]);
-    });
-    renderAt('/customers/customer-1');
+    reopenWith({ ...quotes[0], id: 'quote-b', quote_number: 'Q-202', status: 'draft', created_at: '2026-12-20T12:05:00Z' });
     fireEvent.click(await screen.findByRole('button', { name: 'Repeat last quote' }));
     await waitFor(() => expect(mockUntypedRpc).toHaveBeenCalledTimes(2));
-    expect(mockUntypedRpc.mock.calls[1]?.[1]).toEqual(expect.objectContaining({ p_source_quote_id: expectedSource }));
+    expect(mockUntypedRpc.mock.calls[1]?.[1]).toEqual(expect.objectContaining({ p_source_quote_id: 'quote-b' }));
+  });
+
+  it('after a cut-off reply (no error code) and a newer quote, asks the rep instead of copying (#4244 review)', async () => {
+    mockUntypedRpc.mockResolvedValueOnce({ data: null, error: { code: '', message: 'FetchError: Failed to fetch' } });
+    const first = renderAt('/customers/customer-1');
+    fireEvent.click(await screen.findByRole('button', { name: 'Repeat last quote' }));
+    await waitFor(() => expect(mockUntypedRpc).toHaveBeenCalledTimes(1));
+    first.unmount();
+    reopenWith({ ...quotes[0], id: 'quote-b', quote_number: 'Q-202', status: 'draft', created_at: '2026-12-20T12:05:00Z' });
+    fireEvent.click(await screen.findByRole('button', { name: 'Repeat last quote' }));
+    expect(await screen.findByRole('button', { name: 'Copy Q-202' })).toBeInTheDocument();
+    expect(mockUntypedRpc).toHaveBeenCalledTimes(1);
   });
 
   it('does not pull the rep back when the copy finishes after they left the customer (#4202)', async () => {

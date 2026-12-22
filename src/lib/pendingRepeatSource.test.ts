@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { clearRepeatSource, pendingRepeatSource, rememberRepeatSource } from './pendingRepeatSource';
+import { clearRepeatSource, pendingRepeatNewest, pendingRepeatSource, rememberRepeatSource } from './pendingRepeatSource';
 
 describe('pendingRepeatSource (#4212)', () => {
   afterEach(() => { window.sessionStorage.clear(); vi.restoreAllMocks(); });
@@ -13,6 +13,12 @@ describe('pendingRepeatSource (#4212)', () => {
     expect(pendingRepeatSource('rep-1', 'cust-2')).toBeNull();
     now.mockReturnValue(1_000_000 + 11 * 60 * 1000);
     expect(pendingRepeatSource('rep-1', 'cust-1')).toBeNull();
+  });
+
+  it('remembers the newest quote when the Repeat started', () => {
+    rememberRepeatSource('rep-1', 'cust-1', 'quote-old', 'quote-old');
+    rememberRepeatSource('rep-1', 'cust-1', 'quote-old', 'quote-copy');
+    expect(pendingRepeatNewest('rep-1', 'cust-1')).toBe('quote-old');
   });
 
   it('is cleared once the copy is confirmed', () => {

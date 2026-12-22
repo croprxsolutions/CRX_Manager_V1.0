@@ -62,11 +62,12 @@ import LogInteractionModal from '../components/customers/LogInteractionModal';
 import CustomerFacts from '../components/customers/CustomerFacts';
 import CustomerFinancingSection from '../components/customers/CustomerFinancingSection';
 import { hasPageAccess } from '../lib/pagePermissions';
-import { clearRepeatSource, isServerRefusal, pendingRepeatSource, rememberRepeatSource } from '../lib/pendingRepeatSource';
+import { clearRepeatSource, isServerRefusal, pendingRepeatNewest, pendingRepeatSource, rememberRepeatSource } from '../lib/pendingRepeatSource';
 import CustomerPrepCard from '../components/customers/CustomerPrepCard';
 import CustomerSearchPicker from '../components/customers/CustomerSearchPicker';
 import CustomerDocuments from '../components/customers/CustomerDocuments';
 import ConfirmModal from '../components/ui/ConfirmModal';
+import Modal, { ALERT_BUTTON } from '../components/ui/Modal';
 import { findLikelyDuplicateCustomers, type CustomerDuplicateMatch } from '../lib/customerDuplicates';
 import { downloadYearEndSummaryPdf, yearEndScopeRefusal } from '../lib/yearEndSummaryPdf';
 import { ORDER_COLUMNS, QUOTE_COLUMNS, withAdminCosts } from '../lib/costFields';
@@ -1049,19 +1050,24 @@ export default function CustomerDetail() {
   const canQuote = !!profile && hasPageAccess(profile.role, profile.denied_pages ?? [], 'quotes');
   const repeatVisible = canQuote && lastQuote && (lastQuote.status !== 'cancelled'
     || (showCancelledQuotes && (!quotePlannedFilter || lastQuote.is_planned)));
-  const repeatLastQuote = async () => {
+  // An unconfirmed earlier Repeat whose newest quote has changed since: the rep picks Open or Copy (Mason, 2026-12-21).
+  const [repeatChoiceOpen, setRepeatChoiceOpen] = useState(false);
+  const repeatLastQuote = async (copyNewest = false) => {
     if (!repeatVisible) return;
     const repId = profile?.id ?? '';
     const customerKey = customer.id ?? '';
-    // An unconfirmed earlier Repeat makes its copy the newest quote; copy that earlier source again (#4212).
+    // An unconfirmed earlier Repeat is copied again so the server replays its copy, not a second draft (#4212).
     // Its receipt code is shared with Quotes' Duplicate, so a copy confirmed there retires the marker too.
-    const pending = pendingRepeatSource(repId, customerKey);
-    const sourceId = pending && duplicateQuoteIdem.hasKeyFor(pending) ? pending : lastQuote.id;
+    const marked = pendingRepeatSource(repId, customerKey);
+    const pending = !copyNewest && marked && duplicateQuoteIdem.hasKeyFor(marked) ? marked : null;
+    // A newer quote since then is either that lost copy or a quote the rep made: the page cannot tell, so ask.
+    if (pending && pendingRepeatNewest(repId, customerKey) !== lastQuote.id) { setRepeatChoiceOpen(true); return; }
+    const sourceId = pending ?? lastQuote.id;
     // A fresh try that the server plainly refused (or whose below-cost prompt was cancelled) saved nothing,
     // so its marker goes; otherwise a quote made afterwards would lose its Repeat to the older source.
     const fresh = sourceId !== pending;
     if (fresh) clearRepeatSource(repId, customerKey);
-    rememberRepeatSource(repId, customerKey, sourceId);
+    rememberRepeatSource(repId, customerKey, sourceId, lastQuote.id);
     // The copy can finish after the rep has opened another customer or page; then it must not pull them back.
     // The address changes at once, even while a lazy page still shows this one, so check it too.
     const visitAtClick = visitRef.current;
@@ -1611,6 +1617,30 @@ export default function CustomerDetail() {
         variant="info"
         loading={reactivating}
       />
+      <Modal
+        open={repeatChoiceOpen && !!repeatVisible}
+        onClose={() => setRepeatChoiceOpen(false)}
+        title="Your last Repeat didn't confirm"
+        size="alert"
+        footer={repeatVisible ? (
+          <>
+            <Button variant="secondary" className={ALERT_BUTTON} onClick={() => {
+              setRepeatChoiceOpen(false);
+              clearRepeatSource(profile?.id ?? '', customer.id ?? '');
+              navigate(`/quotes/${lastQuote.id}`);
+            }}>
+              Open {lastQuote.quote_number}
+            </Button>
+            <Button className={ALERT_BUTTON} onClick={() => { setRepeatChoiceOpen(false); void repeatLastQuote(true); }}>
+              Copy {lastQuote.quote_number}
+            </Button>
+          </>
+        ) : null}
+      >
+        {repeatVisible
+          ? `The last Repeat for this customer got no reply, so it may already have made a draft. ${lastQuote.quote_number} is now the newest quote. Open it to check, or make a copy of it.`
+          : null}
+      </Modal>
       <RecordVersionConflictDialog
         open={staleSaveOpen}
         entityLabel="customer"

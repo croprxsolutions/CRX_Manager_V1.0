@@ -6,20 +6,30 @@ import { PERSIST_WINDOW_MS } from '../hooks/useIdempotencyKey';
 const PREFIX = 'crx:repeat-source:v1:';
 const slot = (userId: string, customerId: string) => `${PREFIX}${userId}:${customerId}`;
 
-export function pendingRepeatSource(userId: string, customerId: string): string | null {
+function readMarker(userId: string, customerId: string): { sourceId: string; newestId: string } | null {
   try {
     const raw = window.sessionStorage.getItem(slot(userId, customerId));
     if (!raw) return null;
-    const [sourceId, startedAt] = raw.split('|');
-    if (sourceId && Date.now() - Number(startedAt) < PERSIST_WINDOW_MS) return sourceId;
+    const [sourceId, startedAt, newestId = ''] = raw.split('|');
+    if (sourceId && Date.now() - Number(startedAt) < PERSIST_WINDOW_MS) return { sourceId, newestId };
     window.sessionStorage.removeItem(slot(userId, customerId));
   } catch { /* storage blocked: the newest quote is the source, as before */ }
   return null;
 }
 
-export function rememberRepeatSource(userId: string, customerId: string, sourceId: string): void {
+export function pendingRepeatSource(userId: string, customerId: string): string | null {
+  return readMarker(userId, customerId)?.sourceId ?? null;
+}
+
+// The customer's newest quote when that Repeat started. A different newest quote now may be the lost copy
+// or a quote the rep made since; the page cannot tell, so it asks the rep (Mason, 2026-12-21).
+export function pendingRepeatNewest(userId: string, customerId: string): string | null {
+  return readMarker(userId, customerId)?.newestId ?? null;
+}
+
+export function rememberRepeatSource(userId: string, customerId: string, sourceId: string, newestId = ''): void {
   if (pendingRepeatSource(userId, customerId)) return;
-  try { window.sessionStorage.setItem(slot(userId, customerId), `${sourceId}|${Date.now()}`); } catch { /* as above */ }
+  try { window.sessionStorage.setItem(slot(userId, customerId), `${sourceId}|${Date.now()}|${newestId}`); } catch { /* as above */ }
 }
 
 export function clearRepeatSource(userId: string, customerId: string): void {

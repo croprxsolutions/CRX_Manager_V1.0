@@ -1071,7 +1071,7 @@ export default function Compliance() {
                 ))}
               </select>
               <p className="mt-1 text-xs text-gray-500">
-                Staff-held licenses gate job assignment: an applicator whose licenses have ALL expired cannot be assigned to a job (admin can override).
+                Assigning a job to an applicator whose licenses have ALL expired shows a warning first. Staff who can make the assignment may continue, and it is recorded.
               </p>
             </div>
           )}

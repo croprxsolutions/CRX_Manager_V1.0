@@ -26,7 +26,7 @@ export async function stillAssigned(payload: DispatchAssignmentPayload[]) {
 }
 
 // Only a refusal after the receipt lookup rules out a prior save on retry.
-// The function checks identity, role and override authority before consulting the receipt.
+// The function checks identity, role and page access before consulting the receipt.
 export function rejectedBeforeSave(error: unknown, retry: boolean) {
   if (!isDefinitiveRpcRejection(error)) return false;
   if (!retry) return true;
@@ -35,6 +35,19 @@ export function rejectedBeforeSave(error: unknown, retry: boolean) {
     && !hasRpcCode(error, RpcErrorCodes.INSUFFICIENT_ROLE)
     && !hasRpcCode(error, RpcErrorCodes.OVERRIDE_REQUIRES_ADMIN);
 }
+
+// The warning names every expired applicator as "Name (expired 2026-01-31); ...". An older database sends an id instead.
+export function expiredLicenseList(error: unknown) {
+  const text = error && typeof error === 'object' && 'message' in error ? String(error.message) : '';
+  const list = text.replace(/^LICENSE_EXPIRED:\s*/, '');
+  return /\(expired \d{4}-\d{2}-\d{2}\)$/.test(list) ? list : null;
+}
+
+/** The rep's Dispatch Board page was turned off, maybe while this screen was open (#3544). */
+export function dispatchAccessRemoved(error: unknown) {
+  return !!error && typeof error === 'object' && 'message' in error && /^PAGE_ACCESS_DENIED\b/.test(String(error.message));
+}
+export const DISPATCH_ACCESS_MESSAGE = 'You do not have access to the Dispatch Board. Ask an administrator if you need access.';
 
 export function replayMessage(current: false | null) {
   return current === null

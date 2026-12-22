@@ -29,7 +29,7 @@ import ConfirmModal from '../ui/ConfirmModal';
 import { Sentry } from '../../lib/sentry';
 import { useToast } from '../ui/Toast';
 import { useIdempotencyKey } from '../../hooks/useIdempotencyKey';
-import { dispatchExpired, rejectedBeforeSave, replayMessage, stillAssigned } from './dispatchRetry';
+import { DISPATCH_ACCESS_MESSAGE, dispatchAccessRemoved, dispatchExpired, expiredLicenseList, rejectedBeforeSave, replayMessage, stillAssigned } from './dispatchRetry';
 import {
   DISPATCH_STEPS,
   toggleLocation,
@@ -69,7 +69,6 @@ interface DispatchWizardProps {
   crews: WizardCrew[];
   performedBy: string;
   /** Admins may override an expired-license dispatch (mirrors assign flow). */
-  isAdmin: boolean;
   /** Called after a successful commit so the board can refetch. */
   /** Called with the assignments just dispatched. */
   onDispatched: (sent: DispatchAssignmentPayload[]) => void;
@@ -97,7 +96,6 @@ export default function DispatchWizard({
   applicators,
   crews,
   performedBy,
-  isAdmin,
   onDispatched,
   initialSelectedIds,
 }: DispatchWizardProps) {
@@ -119,8 +117,9 @@ export default function DispatchWizard({
   const [submitting, setSubmitting] = useState(false);
   // The assignee currently chosen in the Step 2 picker (applied per-location or to all).
   const [activeAssignee, setActiveAssignee] = useState<DispatchAssignee | null>(null);
-  // Set when the commit hit LICENSE_EXPIRED and the admin can choose to override.
+  // Set when the commit hit LICENSE_EXPIRED: a warning the dispatcher may continue past (#3541).
   const [licenseOverridePrompt, setLicenseOverridePrompt] = useState(false);
+  const [expiredList, setExpiredList] = useState<string | null>(null);
   // U13: confirm-before-steal — set when Finish is clicked and >=1 selected
   // location would be reassigned away from a DIFFERENT existing assignee.
   const [stealConfirmOpen, setStealConfirmOpen] = useState(false);
@@ -244,7 +243,7 @@ export default function DispatchWizard({
         toast('error', 'Clear the board filters to see the earlier dispatch before retrying.');
         return;
       }
-      if (dispatchExpired(attempt.sentAt, attempt.started) || !attempt.payload.every(available) || (attempt.override && !isAdmin)) {
+      if (dispatchExpired(attempt.sentAt, attempt.started) || !attempt.payload.every(available)) {
         setRetire(prior);
         return;
       }
@@ -285,7 +284,7 @@ export default function DispatchWizard({
   }
 
   function reportSave(sent: DispatchAssignmentPayload[], count: number, override: boolean, current: boolean | null) {
-    if (current) toast('success', `Dispatched ${count} location${count === 1 ? '' : 's'}${override ? ' (license override)' : ''}`);
+    if (current) toast('success', `Dispatched ${count} location${count === 1 ? '' : 's'}${override ? ' (expired license warning confirmed)' : ''}`);
     else toast('info', replayMessage(current));
     // Only advance Job Detail by our own confirmed write, never by someone else's assignment.
     onDispatched(current === false ? [] : sent);
@@ -298,9 +297,14 @@ export default function DispatchWizard({
     if (expired || rejected) attempts.current.delete(scope);
     if (closedRequest.current === request) onDispatched([]);
     else if (pending.current !== request) return;
-    if (expired && isAdmin && pending.current === request) return setLicenseOverridePrompt(true);
+    if (expired && pending.current === request) {
+      setExpiredList(expiredLicenseList(err));
+      setLicenseOverridePrompt(true);
+      return;
+    }
     if (!expired) Sentry.captureException(err, { tags: { source: 'action', action: 'dispatch_job_locations' } });
-    toast('error', expired ? "Dispatch failed because an applicator's license expired. An admin can override if needed."
+    toast('error', expired ? "Dispatch was not saved because an applicator's license has expired. Dispatch again to continue past the warning."
+      : rejected && dispatchAccessRemoved(err) ? DISPATCH_ACCESS_MESSAGE
       : rejected ? 'Dispatch failed. Check that the job is still open and the selected crew or applicator is active before trying again.'
       : 'Dispatch could not be confirmed. Retry the same assignments or check the dispatched list.');
   }
@@ -631,7 +635,7 @@ export default function DispatchWizard({
         variant="warning"
       />
 
-      {/* License-expired override (admin only) — mirrors the whole-job assign flow. */}
+      {/* Expired-license warning: anyone who can dispatch may continue; history records it (#3541). */}
       <ConfirmModal
         open={licenseOverridePrompt}
         onClose={() => setLicenseOverridePrompt(false)}
@@ -640,7 +644,7 @@ export default function DispatchWizard({
           handleFinish(true);
         }}
         title="Applicator License Expired"
-        message="An applicator in this dispatch has an expired license. Dispatch anyway? The override is recorded."
+        message={`${expiredList ? `Expired license: ${expiredList}.` : 'An applicator in this dispatch has an expired license.'} Dispatch anyway? This is recorded in the job history.`}
         confirmLabel="Dispatch Anyway"
         variant="warning"
       />

@@ -23,7 +23,7 @@ BEGIN
   IF (SELECT count(*) FROM pg_proc p
        WHERE p.pronamespace = 'public'::regnamespace AND p.proname IN ('save_field_app_split_invoice', 'cancel_field_app_split_draft')) <> 2
      OR (SELECT count(*) FROM (VALUES
-           ('public.save_field_app_split_invoice(uuid,uuid,jsonb,jsonb,jsonb,uuid,uuid,text)', 'dc3de8acdbc197bd3fde1dc2a26258ad', ARRAY['authenticated', 'postgres', 'service_role']),
+           ('public.save_field_app_split_invoice(uuid,uuid,jsonb,jsonb,jsonb,uuid,uuid,text)', '4a36aa971f6bda51eb08dd178a5255ba', ARRAY['authenticated', 'postgres', 'service_role']),
            ('public.cancel_field_app_split_draft(uuid,jsonb,text,uuid,text)', '50b092d9616dabaa901e917276cbb361', ARRAY['authenticated', 'postgres'])) f(signature, body_md5, grantees)
          JOIN pg_proc p ON p.oid = to_regprocedure(f.signature)
         WHERE md5(replace(p.prosrc, chr(13), '')) = f.body_md5 AND p.proowner = 'postgres'::regrole AND p.prosecdef
@@ -34,7 +34,8 @@ BEGIN
   END IF;
   IF NOT EXISTS (SELECT 1 FROM pg_policy
         WHERE polrelid = 'public.activity_feed'::regclass AND polname = 'activity_insert' AND polcmd = 'a'
-          AND pg_get_expr(polwithcheck, polrelid) = '((performed_by = ( SELECT auth.uid() AS uid)) AND (event_type !~~ ''auth\_password\_reset%''::text) AND (event_type <> ''duplicate_check_recorded_anyway''::text) AND (NOT _activity_is_billing(event_type, related_entity_type)) AND (event_type !~~ ''po\_%''::text) AND (event_type <> ALL (ARRAY[''job_assigned''::text, ''job_location_dispatched''::text, ''job_location_undispatched''::text, ''field_app_split_draft_cancelled''::text])))') THEN
+          AND polroles = ARRAY['authenticated'::regrole]::oid[] AND polqual IS NULL
+          AND pg_get_expr(polwithcheck, polrelid) = '((performed_by = ( SELECT auth.uid() AS uid)) AND (event_type !~~ ''auth\_password\_reset%''::text) AND (event_type <> ''duplicate_check_recorded_anyway''::text) AND (NOT _activity_is_billing(event_type, related_entity_type)) AND (event_type !~~ ''po\_%''::text) AND (event_type <> ALL (ARRAY[''job_assigned''::text, ''job_location_dispatched''::text, ''job_location_undispatched''::text])) AND (regexp_replace(lower(event_type), ''[^a-z]''::text, ''''::text, ''g''::text) <> ''fieldappsplitdraftcancelled''::text))') THEN
     RAISE EXCEPTION 'SPLIT_DRAFT_CANCEL_REVERSE: activity_insert was changed since; reverse that change first';
   END IF;
 END
@@ -164,6 +165,7 @@ BEGIN
      OR to_regproc('public.cancel_field_app_split_draft') IS NOT NULL
      OR NOT EXISTS (SELECT 1 FROM pg_policy
         WHERE polrelid = 'public.activity_feed'::regclass AND polname = 'activity_insert' AND polcmd = 'a'
+          AND polroles = ARRAY['authenticated'::regrole]::oid[] AND polqual IS NULL
           AND pg_get_expr(polwithcheck, polrelid) = '((performed_by = ( SELECT auth.uid() AS uid)) AND (event_type !~~ ''auth\_password\_reset%''::text) AND (event_type <> ''duplicate_check_recorded_anyway''::text) AND (NOT _activity_is_billing(event_type, related_entity_type)) AND (event_type !~~ ''po\_%''::text) AND (event_type <> ALL (ARRAY[''job_assigned''::text, ''job_location_dispatched''::text, ''job_location_undispatched''::text])))') THEN
     RAISE EXCEPTION 'SPLIT_DRAFT_CANCEL_REVERSE: the earlier function or policy was not restored exactly';
   END IF;

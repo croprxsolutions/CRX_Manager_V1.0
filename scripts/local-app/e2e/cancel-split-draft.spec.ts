@@ -281,7 +281,7 @@ test('a request that never arrived, then one invoice removed and the other edite
   expect((await rpc(other, 'delete_invoices', { p_invoice_ids: [s.ids[0]], p_performed_by: s.actor, p_idempotency_key: randomUUID() })).data).toBe(1);
   localSql(`UPDATE public.invoices SET header_notes = 'edited elsewhere' WHERE id = '${s.ids[1]}';`);
   await submit(page).click();
-  await expect(page.getByText(/Some invoices in this split were cancelled, so it can.t be posted/)).toBeVisible();
+  await expect(page.getByText(/Some invoices in this split were cancelled, deleted or voided, so it can.t be posted/)).toBeVisible();
   expect(localSql(`SELECT deleted_at IS NULL FROM invoices WHERE id = '${s.ids[1]}';`)).toMatch(/^t(rue)?$/);
   expect(books(s)).toMatchObject({ audits: '1', reasons: '' });
 });
@@ -377,7 +377,7 @@ test('a split with one invoice already removed cannot be posted, and Cancel draf
   const s = await makeSplit(page, 3);
   expect((await rpc(page, 'delete_invoices', { p_invoice_ids: [s.ids[0]], p_performed_by: s.actor, p_idempotency_key: randomUUID() })).data).toBe(1);
   await page.goto(`/split-billing/${s.set}`);
-  await expect(page.getByText(/Some invoices in this split were cancelled, so it can.t be posted/)).toBeVisible();
+  await expect(page.getByText(/Some invoices in this split were cancelled, deleted or voided, so it can.t be posted/)).toBeVisible();
   await expect(postButton(page)).toBeDisabled();
   await fillReason(page, 'The rest');
   await submit(page).click();

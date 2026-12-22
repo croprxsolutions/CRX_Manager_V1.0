@@ -4,12 +4,13 @@ import Button from '../ui/Button';
 import ReasonModal from '../ui/ReasonModal';
 import { useToast } from '../ui/Toast';
 import { useIdempotencyKey } from '../../hooks/useIdempotencyKey';
-import { assertRpcResult, hasRpcCode, RpcErrorCodes, sanitizeError, supabase, supabaseUntyped } from '../../lib/db';
+import { assertRpcResult, hasRpcCode, RpcErrorCodes, sanitizeError, supabaseUntyped } from '../../lib/db';
 import { isDefinitiveRpcRejection } from '../../lib/idempotency';
 import { Sentry } from '../../lib/sentry';
 import { toSentryError } from '../../lib/sentryError';
 import type { SplitMember } from './splitDraftMembers';
 import { memberNames } from './splitMembersRead';
+import { watchSignOut } from './watchSignOut';
 
 interface CancelSplitDraftProps {
   setId: string;
@@ -51,8 +52,8 @@ export default function CancelSplitDraft({ setId, actorId, drafts, hasSourceJob,
   /** False once the user has left this split, when a message can no longer point at this page or its button. */
   const shownRef = useRef(true);
   /** The admin who pressed the button has signed out: these messages name invoices, so none is shown after that. */
-  const signedOutRef = useRef(false);
-  const toast: typeof showToast = (...args) => { if (!signedOutRef.current) showToast(...args); };
+  const signedOutRef = useRef<() => boolean>(() => false);
+  const toast: typeof showToast = (...args) => { if (!signedOutRef.current()) showToast(...args); };
   useEffect(() => {
     shownRef.current = true;
     return () => { shownRef.current = false; };
@@ -88,9 +89,8 @@ export default function CancelSplitDraft({ setId, actorId, drafts, hasSourceJob,
       resetKey();
       setUnanswered(false);
       // A repeat of a request that went through returns the first answer, with the reason typed then.
-      finish('success', `Split draft cancelled (${names}).${saved === reason ? '' : ` The reason saved is the first one you entered: “${saved}”`}`);
+      finish('success', `Split draft cancelled (${names}).${saved === reason ? '' : ` The reason saved is the first one you entered: “${saved}”.`}`);
     } catch (err) {
-      Sentry.captureException(toSentryError(err), { tags: { action: 'cancel_split_draft' } });
       const found = REFUSED.find(([code]) => hasRpcCode(err, code));
       if (found) {
         // The server looked at the split after checking for an earlier answer, so this also settles a lost reply.
@@ -99,7 +99,8 @@ export default function CancelSplitDraft({ setId, actorId, drafts, hasSourceJob,
         finish('error', `Split ${names} ${found[1]}`, found[2]);
         return;
       }
-      const why = isDefinitiveRpcRejection(err) ? sanitizeError(err).replace(/^[A-Z_]+:\s*/, '').replace(/[^.!?]$/, '$&.') : '';
+      Sentry.captureException(toSentryError(err), { tags: { action: 'cancel_split_draft' } });
+      const why = isDefinitiveRpcRejection(err) ? sanitizeError(err).replace(/^[A-Z_]+:\s*/, '').replace(/[^.!?]$/, '$&.').replace(/^[a-z]/, (c) => c.toUpperCase()) : '';
       if (why && !unanswered) {
         toast('error', `Split ${names} was not cancelled. ${why}${shownRef.current ? '' : LOOK}`);
         return;
@@ -116,14 +117,12 @@ export default function CancelSplitDraft({ setId, actorId, drafts, hasSourceJob,
     if (busyRef.current) return;
     busyRef.current = true;
     setBusy(true);
-    signedOutRef.current = false;
-    const { data: { subscription } } = supabase.auth.onAuthStateChange((event, session) => {
-      if (event !== 'INITIAL_SESSION' && session?.user.id !== actorId) signedOutRef.current = true;
-    });
+    const watch = watchSignOut(actorId);
+    signedOutRef.current = watch.signedOut;
     try {
       await cancelDrafts(reason);
     } finally {
-      subscription.unsubscribe();
+      watch.stop();
       busyRef.current = false;
       setBusy(false);
     }

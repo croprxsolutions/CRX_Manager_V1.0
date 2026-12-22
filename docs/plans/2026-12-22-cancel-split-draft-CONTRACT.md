@@ -12,16 +12,16 @@ First version (screen only) read at d4b20cc9eb. This version adds the database c
 |---|---|
 | `cancel_field_app_split_draft(p_billing_set_id, p_expected_versions, p_reason, p_performed_by, p_idempotency_key)` | New. The only thing the button calls. |
 | `save_field_app_split_invoice` (outer function only) | Its re-save check is replaced. The large internal save function is unchanged. |
-| Policy `activity_insert` on `activity_feed` | Event kind `field_app_split_draft_cancelled` is written only by the database, like the job assignment kinds in `20270430110100`. |
+| Policy `activity_insert` on `activity_feed` | Event kind `field_app_split_draft_cancelled` is written only by the database, like the job assignment kinds in `20270430110100`, in any spelling that reads the same on the Timeline. |
 
-"Member" below means an invoice with this split's `field_app_billing_set_id` and a non-null `invoice_group_id`, deleted ones included. That is the set the page reads. The group post acts on the ones that are not deleted, so it can post the rest of a partly removed split: older problem, #4458, not changed here.
+"Member" below means an invoice with this split's `field_app_billing_set_id` and a non-null `invoice_group_id`, deleted ones included. That is the set the page reads. The group post is not changed here (#4458).
 
 ## The save rule
 Checked after the replay check and the split's group lock, with every member locked:
-1. **Ownership.** Someone who is not an admin must own every member, deleted ones included (`SPLIT_SET_NOT_OWNED`). Today the check skips deleted invoices. It runs before rule 2, so another rep learns nothing about the split's state.
-2. **State.** There must be at least one member, and every member must be undeleted and `draft` or `unposted`. Otherwise `SPLIT_DRAFT_CLOSED`, and nothing is saved. An invoice of the split without a group id that is posted and not deleted closes it too.
+1. **Ownership.** Someone who is not an admin must own every member, deleted ones included (`SPLIT_SET_NOT_OWNED`). It runs before rule 2, so another rep learns nothing about the split's state.
+2. **State.** There must be at least one member, and every member must be undeleted and `draft` or `unposted`. Otherwise `SPLIT_DRAFT_CLOSED`, and nothing is saved. A posted, undeleted invoice of the split without a group id closes it too.
 
-**What the old rule protected.** Today a split with a voided or cancelled member may be re-saved on purpose: such an invoice stays attached, and blocking would have left the rest of the split uneditable and that customer's share unbilled. That reason no longer holds, because the split can now be cleared: an admin cancels what is left, then the work is billed on a new split (no job) or as a regular field invoice (with a job). No screen offers the old path except a New page left open, and that page already refuses it. Rebuilding also makes new invoices for the ones an admin cancelled, which is what this change must stop. This is not a new business choice.
+**What the earlier rule protected.** It allowed a re-save after a member was voided or cancelled, because blocking would have left the rest of the split uneditable and that customer's share unbilled. That reason no longer holds, because the split can now be cleared: an admin cancels what is left, then the work is billed on a new split (no job) or as a regular field invoice (with a job). No screen offers the old path except a New page left open, and that page already refuses it. This is not a new business choice.
 
 **Ordinary re-saves keep working.** A payer dropped in a re-save is detached from the split (both ids set to null), and invoices replaced by an earlier rebuild have a null `invoice_group_id`, so neither is a member and neither blocks. Unposted splits can still be saved. A repeat of a finished save (same key, same request) still returns its first answer and writes nothing, whatever happened since.
 
@@ -38,7 +38,7 @@ One transaction:
 6. Write one Timeline entry per invoice, under that invoice's customer, naming only that invoice, with the reason.
 7. Return the split, the invoice ids and the recorded reason.
 
-What the delete does is unchanged: `deleted_at` is set and the status stays `draft` or `unposted`; the billing set and lines stay; the job goes back to `completed`; pending commissions are cancelled at $0; it refuses when one is in an active payout batch or has an active credit applied; commissions already paid stay, and admins get today's review notice; one `invoice_deleted` audit row per invoice; five calls a minute per person.
+What the delete does is unchanged: `deleted_at` is set and the status stays `draft` or `unposted`; the billing set and lines stay; the job goes back to `completed`; pending commissions are cancelled at $0; it refuses when one is in an active payout batch or has an active credit applied; commissions already paid stay, and admins get today's review notice; one `invoice_deleted` audit row per invoice; five calls a minute per person. It also refuses when an invoice's date is in a closed month, so the cancel does too, and nothing changes.
 
 ## Every other way to change a split's invoices
 
@@ -48,10 +48,11 @@ What the delete does is unchanged: `deleted_at` is set and the status stays `dra
 | `void_invoice`, `batch_void_invoices`, `void_invoice_group` | Unchanged. After a member is voided or cancelled, the split can't be saved again. |
 | `post_invoice_group`, unpost | Unchanged. An unposted split can be saved or cancelled. |
 | `save_invoice` | Unchanged; the split line guard already refuses it. |
+| `transfer_invoice_to_job` (return to scheduling) | Unchanged. It refuses while another invoice of the split is live, and the split line guard refuses the last one. |
 | `_save_field_app_split_invoice_impl` | No app role can run it. Its only caller is the outer save. |
 | Direct table writes | No app role may insert, update or delete `invoices`. Signed-in users may insert into `activity_feed`, now without this event kind. |
 | `service_role` | Keeps its grant on the save, which needs a signed-in user. Not granted the cancel. |
-| The split billing switch | Turning it off stops saves. An admin can still cancel a saved draft. |
+| The split billing switch | Turning it off stops saves and closes the page, so the button is gone too. The database still accepts a cancel from an admin. |
 
 ## State, failure and timing
 - **All or none.** A posted invoice is never cancelled, and a split changed since the page read it is left alone.
@@ -86,7 +87,7 @@ Rollback: `scripts/smoke/split-draft-cancel-reverse.sql` puts back the save func
 - When a member was edited, added, posted, removed or voided after the page read it, then the cancel is refused.
 - When the same key is sent again, with the same or another reason, then the first answer comes back and nothing is written twice.
 - When a cancelled split is re-saved by its rep, by another rep or by an admin, then it is refused; the other rep gets the ownership refusal.
-- When a split with a voided, cancelled, deleted or posted member is re-saved, then it is refused. **First shown to succeed on the old function** (except posted).
+- When a split with a voided, cancelled, deleted or posted member is re-saved, then it is refused.
 - When an ordinary re-save changes an amount, drops a payer or follows an unpost, then it works, and the split can be posted.
 - When cancel meets save, post or a second cancel, in both orders, then exactly one wins.
 - When a rep or an admin inserts the Timeline event directly, then it is refused; an ordinary event still works.
@@ -95,7 +96,7 @@ Rollback: `scripts/smoke/split-draft-cancel-reverse.sql` puts back the save func
 `scripts/local-app/e2e/cancel-split-draft.spec.ts`, through the real page: two and three payers, with and without a job, both roles, double click, lost reply, a request that never arrived, posted or changed while the dialog is open, a half-removed split, phone width, a re-save from a page left open, a late Post answer after moving to another split.
 
 ## Accepted limits
-- One reason is written on every customer's Timeline. With two or more customers the dialog asks the admin to leave out anything private about another one.
+- One reason is written on every customer's Timeline, where sales reps and office users can read it. With two or more customers the dialog asks the admin to leave out anything private about another one.
 - The five-a-minute limit is shared with other invoice deletes by the same person.
 - A split that was posted, emailed and then unposted can be cancelled with no warning about the email. Deleting a single field invoice gives none either.
 - Deleting one member from the Field Invoices list still leaves the rest of the split behind.
@@ -106,3 +107,11 @@ Rollback: `scripts/smoke/split-draft-cancel-reverse.sql` puts back the save func
 3. **Only admins cancel**, and the server rules above go in the database.
 
 Recorded in `docs/manual/decision-log.d/2026-12-22-issue4430-cancel-split-draft.md`.
+
+## Settled for Luna
+- The reason has no length limit in the database: only an active admin can send one, like every other reason in the app.
+- The saved answer of a finished save (same key, same request) is returned before the re-save check: it writes nothing, and this is how a lost reply is answered.
+- The regular invoice functions (`delete_invoices`, `void_invoice`, `post_invoice_group`) are unchanged on purpose; removing one invoice from the list still leaves the rest of the split (#4458).
+- `src/types/supabase.ts` and the schema registry lack the new function until it is applied; the screen calls it through `supabaseUntyped`, as other waiting migrations do.
+- The `save_field_app_split_invoice` entry in the live-sweep allowlist is re-keyed by the release that applies this, not here.
+- Closing the reason dialog is off while its action runs, in all its uses: a closed dialog could not show the answer.

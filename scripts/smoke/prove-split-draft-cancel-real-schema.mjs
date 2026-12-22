@@ -482,6 +482,34 @@ function cancelCases() {
   refusedProbe(save({ job: s.job, key: 'c4' }), /SPLIT_JOB_ALREADY_BILLED/, REPA);
   console.log('[cancel 4] a repeat returns the first answer and reason and writes nothing; the cancelled split cannot be saved again by its rep, another rep or an admin');
 
+  // A real void of one invoice, a posted invoice that lost its group, the other way to a job, and a closed month.
+  const gv = newSplit();
+  committed(post(gv, REPA, 'v1'), REPA);
+  committed(`SELECT coalesce(public.void_invoice('${gv.ids[0]}', 'proof', 'v2')::text, 'ok');`, ADMIN);
+  assert.match(state(gv), /voided/);
+  for (const [who, owner, want] of [[REPA, REPA, CLOSED], [REPB, REPB, NOT_OWNED]]) refusedProbe(again(gv, 'v3', { who, owner }), want, who);
+  const loose = newSplit();
+  raw(`UPDATE public.invoices SET status = 'posted', posted_at = now(), invoice_group_id = NULL WHERE id = '${loose.ids[0]}';`);
+  refusedProbe(again(loose, 'v4'), CLOSED, REPA);
+  refusedProbe(cancel(loose, ADMIN, 'v5'), /SPLIT_CANCEL_POSTED/, ADMIN);
+  const month = newSplit();
+  // Returning a split from a job to scheduling would cancel an invoice without the split: refused, down to the last one.
+  const back = (x, who, key) => `SELECT public.transfer_invoice_to_job('${x}', '${who}', '${key}')::text;`;
+  const jobSplit = newSplit({ job: true });
+  const BACK = /JOB_BILLED_AS_GROUP|no longer points at this invoice|SPLIT_ITEM_LOCKED/;
+  for (const x of jobSplit.ids) refusedProbe(back(x, REPA, 'v6'), BACK, REPA);
+  const pointed = scalar(`SELECT invoice_id FROM public.jobs WHERE id = '${jobSplit.job}';`);
+  assert.ok(jobSplit.ids.includes(pointed));
+  raw(`UPDATE public.invoices SET deleted_at = now() WHERE field_app_billing_set_id = '${jobSplit.set}' AND id <> '${pointed}';`);
+  for (const who of [REPA, ADMIN]) refusedProbe(back(pointed, who, 'v6b'), /SPLIT_ITEM_LOCKED/, who);
+  raw(`INSERT INTO public.accounting_periods (id, period_start, period_end, status) VALUES ('${id('ea')}', date_trunc('month', ${TODAY})::date, (date_trunc('month', ${TODAY}) + interval '1 month - 1 day')::date, 'closed');`);
+  const shut = all();
+  refusedProbe(cancel(month, ADMIN, 'v7'), /closed accounting period/, ADMIN);
+  assert.equal(all(), shut);
+  raw(`DELETE FROM public.accounting_periods WHERE id = '${id('ea')}';`);
+  okProbe(cancel(month, ADMIN, 'v7'), ADMIN);
+  console.log('[cancel 4b] a voided invoice or a posted one without a group closes the split; no invoice of a split goes back to scheduling; a closed month refuses the cancel');
+
   // One invoice that cannot be deleted: nothing at all is cancelled.
   const batched = newSplit({ job: true });
   raw(`INSERT INTO public.commission_payments (id, payment_number, recipient_id, total_amount) VALUES ('${id('e1')}', 'PROVER-1', '${REPA}', 12.34);
@@ -503,12 +531,12 @@ function cancelCases() {
 
 function timelineCases() {
   for (const who of [REPA, OFFICE, ADMIN]) {
-    refusedProbe(CANCELLED_EVENT(who), /row-level security/, who);
+    for (const kind of ['field_app_split_draft_cancelled', 'field app split draft cancelled', 'Field_App_Split_Draft_Cancelled ', 'field-app-split-draft-cancelled']) refusedProbe(CANCELLED_EVENT(who, kind), /row-level security/, who);
     assert.equal(okProbe(CANCELLED_EVENT(who, 'customer_note'), who), 'written');
     refusedProbe(CANCELLED_EVENT(who, 'job_assigned'), /row-level security/, who);
   }
   assert.equal(okProbe(`WITH u AS (UPDATE public.activity_feed SET event_type = 'field_app_split_draft_cancelled' RETURNING 1) SELECT count(*) FROM u;`.replace('SELECT count(*) FROM u;', "SELECT 'n' || count(*) FROM u;"), REPA).replace(/^n/, ''), '0');
-  console.log('[timeline] no signed-in user can write the cancellation event; ordinary events still work');
+  console.log('[timeline] no signed-in user can write the cancellation event, in any spelling that reads the same; ordinary events still work');
 }
 
 async function raceCases() {
@@ -601,16 +629,21 @@ async function main() {
     assert.equal(shape(), beforeShape);
   };
   const bodyOf = (signature) => docker([...psqlArgs(), '-A', '-t'], { input: `SELECT pg_get_functiondef('public.${signature}'::regprocedure);` }).stdout.trim() + ';';
-  for (const signature of ['save_field_app_split_invoice(uuid,uuid,jsonb,jsonb,jsonb,uuid,uuid,text)', 'delete_invoices(uuid[],uuid,text)']) {
+  for (const signature of ['save_field_app_split_invoice(uuid,uuid,jsonb,jsonb,jsonb,uuid,uuid,text)', 'delete_invoices(uuid[],uuid,text)', '_invoice_post_version(uuid)', 'require_admin()']) {
     const was = bodyOf(signature);
-    refused(was.replace(/\bBEGIN\b/, 'BEGIN\n  -- altered'), was, /is not the reviewed function/);
+    refused(was.replace('$function$', () => '$function$\n-- altered'), was, /is not the reviewed function/);
   }
   refused('GRANT UPDATE ON public.invoices TO authenticated;', 'REVOKE UPDATE ON public.invoices FROM authenticated;', /can write invoices directly/);
+  const policy = scalar("SELECT pg_get_expr(polwithcheck, polrelid) FROM pg_policy WHERE polrelid = 'public.activity_feed'::regclass AND polname = 'activity_insert';");
+  refused('ALTER POLICY activity_insert ON public.activity_feed WITH CHECK (performed_by = (SELECT auth.uid()));', `ALTER POLICY activity_insert ON public.activity_feed WITH CHECK (${policy});`, /activity_insert is not the/);
+  const single = docker([...psqlArgs(), '-f', '/tmp/candidate.sql'], { allowFailure: true });
+  assert.match(`${single.stdout}${single.stderr}`, /NOT_IN_TRANSACTION/);
+  assert.equal(shape(), beforeShape);
   assert.match(apply('reverse.sql').output, /not in place/);
   const r = apply('candidate.sql');
   assert.equal(r.status, 0, r.output);
   assert.match(apply('candidate.sql').output, /already applied/);
-  console.log('[prover] candidate applied once; a second apply, a changed function and an early reverse are refused');
+  console.log('[prover] candidate applied once; a second apply, a changed function or policy, running it statement by statement and an early reverse are refused');
 
   saveCases(old);
   cancelCases();

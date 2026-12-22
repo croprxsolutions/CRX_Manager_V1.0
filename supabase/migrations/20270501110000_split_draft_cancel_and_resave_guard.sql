@@ -8,7 +8,7 @@
 --      invoices and versions the admin saw, and it writes the reason on each customer's Timeline in the same transaction.
 --   2. save_field_app_split_invoice: a split can be saved again only while every invoice in it is an open draft
 --      (SPLIT_DRAFT_CLOSED), and the ownership check covers its deleted invoices too (SPLIT_SET_NOT_OWNED).
---   3. activity_insert: the event kind field_app_split_draft_cancelled is written only by the database.
+--   3. activity_insert: the event kind field_app_split_draft_cancelled is written only by the database, in any spelling that reads the same.
 --
 -- NOT CHANGED: _save_field_app_split_invoice_impl, delete_invoices, post_invoice_group and every void function; every row.
 --
@@ -24,28 +24,48 @@
 
 SET LOCAL lock_timeout = '5s';
 
+CREATE TEMP TABLE split_draft_cancel_tx ON COMMIT DROP AS
+SELECT pg_current_xact_id()::text AS transaction_id;
+
+DO $tx$
+BEGIN
+  -- Statement by statement (autocommit) the marker is already gone here: refuse before any change.
+  IF to_regclass('pg_temp.split_draft_cancel_tx') IS NULL THEN
+    RAISE EXCEPTION 'SPLIT_DRAFT_CANCEL_NOT_IN_TRANSACTION: apply this file as one transaction';
+  END IF;
+  -- Keep this a second IF: joined with OR it fails on the missing table instead.
+  IF (SELECT transaction_id FROM pg_temp.split_draft_cancel_tx) IS DISTINCT FROM pg_current_xact_id()::text THEN
+    RAISE EXCEPTION 'SPLIT_DRAFT_CANCEL_NOT_IN_TRANSACTION: apply this file as one transaction';
+  END IF;
+END
+$tx$;
+
 DO $preflight$
 DECLARE
   v_fn record;
   v_oid oid;
+  v_path CONSTANT text[] := ARRAY['search_path=public, pg_temp'];
 BEGIN
   IF to_regproc('public.cancel_field_app_split_draft') IS NOT NULL THEN
     RAISE EXCEPTION 'SPLIT_DRAFT_CANCEL_PREFLIGHT: already applied';
   END IF;
   -- The function replaced here, and the ones the new rules rely on.
   FOR v_fn IN SELECT * FROM (VALUES
-      ('public.save_field_app_split_invoice(uuid,uuid,jsonb,jsonb,jsonb,uuid,uuid,text)', '82003fe2895aa1d7c7810559f4fb771a', ARRAY['authenticated', 'owner', 'service_role']),
-      ('public._save_field_app_split_invoice_impl(uuid,uuid,jsonb,jsonb,jsonb,uuid,uuid,text,text)', '64acc9fc21ce7d251c34cefde4ac3ff9', ARRAY['owner']),
-      ('public.delete_invoices(uuid[],uuid,text)', '769179e96bd9feee265577f66a317625', ARRAY['authenticated', 'owner', 'service_role']),
-      ('public._delete_invoices_split_provenance_impl_20260719(uuid[],uuid,text)', '1ecacaa50f866e09cf504e1cdec93a46', ARRAY['owner']),
-      ('public._claim_bound_lifecycle_idempotency(text,text,text,text,jsonb)', '0d6fe6c0c9ea71f11ce8cc233665eba2', ARRAY['owner']),
-      ('public._bind_completed_lifecycle_idempotency(text,text,text,text,jsonb,jsonb)', '5c72187a25c2a5b7c807edda36bac2cd', ARRAY['owner'])) f(signature, body_md5, grantees)
+      ('public.save_field_app_split_invoice(uuid,uuid,jsonb,jsonb,jsonb,uuid,uuid,text)', '82003fe2895aa1d7c7810559f4fb771a', v_path, ARRAY['authenticated', 'owner', 'service_role']),
+      ('public._save_field_app_split_invoice_impl(uuid,uuid,jsonb,jsonb,jsonb,uuid,uuid,text,text)', '64acc9fc21ce7d251c34cefde4ac3ff9', v_path, ARRAY['owner']),
+      ('public.delete_invoices(uuid[],uuid,text)', '769179e96bd9feee265577f66a317625', v_path, ARRAY['authenticated', 'owner', 'service_role']),
+      ('public._delete_invoices_split_provenance_impl_20260719(uuid[],uuid,text)', '1ecacaa50f866e09cf504e1cdec93a46', v_path, ARRAY['owner']),
+      ('public._claim_bound_lifecycle_idempotency(text,text,text,text,jsonb)', '0d6fe6c0c9ea71f11ce8cc233665eba2', v_path, ARRAY['owner']),
+      ('public._bind_completed_lifecycle_idempotency(text,text,text,text,jsonb,jsonb)', '5c72187a25c2a5b7c807edda36bac2cd', v_path, ARRAY['owner']),
+      ('public._invoice_post_version(uuid)', 'd351f2e930ff7196550c12bfca01dfbe', v_path || 'TimeZone=UTC'::text, ARRAY['owner', 'service_role']),
+      ('public._lock_invoice_post_inputs(uuid[])', 'c319e7a8162f4a78b453c7632da5dab2', v_path, ARRAY['owner', 'service_role']),
+      ('public.require_admin()', '83dbda095d67a37031d5cd093a605a78', v_path, ARRAY['authenticated', 'owner', 'service_role'])) f(signature, body_md5, config, grantees)
   LOOP
     v_oid := to_regprocedure(v_fn.signature);
     IF v_oid IS NULL OR (SELECT count(*) FROM pg_proc WHERE pronamespace = 'public'::regnamespace AND proname = split_part(split_part(v_fn.signature, '(', 1), '.', 2)) <> 1
        OR (SELECT md5(replace(prosrc, chr(13), '')) FROM pg_proc WHERE oid = v_oid) IS DISTINCT FROM v_fn.body_md5
        OR NOT (SELECT prosecdef FROM pg_proc WHERE oid = v_oid)
-       OR (SELECT proconfig FROM pg_proc WHERE oid = v_oid) IS DISTINCT FROM ARRAY['search_path=public, pg_temp']::text[]
+       OR (SELECT proconfig FROM pg_proc WHERE oid = v_oid) IS DISTINCT FROM v_fn.config
        OR (SELECT array_agg(g.who ORDER BY g.who) FROM (
              SELECT DISTINCT CASE WHEN a.grantee = p.proowner THEN 'owner' WHEN a.grantee = 0 THEN 'PUBLIC' ELSE a.grantee::regrole::text END AS who
                FROM pg_proc p, aclexplode(COALESCE(p.proacl, acldefault('f', p.proowner))) a
@@ -53,10 +73,6 @@ BEGIN
       RAISE EXCEPTION 'SPLIT_DRAFT_CANCEL_PREFLIGHT: % is not the reviewed function (missing, changed, or different grants)', v_fn.signature;
     END IF;
   END LOOP;
-  IF to_regprocedure('public._invoice_post_version(uuid)') IS NULL OR to_regprocedure('public._lock_invoice_post_inputs(uuid[])') IS NULL
-     OR to_regprocedure('public.require_admin()') IS NULL THEN
-    RAISE EXCEPTION 'SPLIT_DRAFT_CANCEL_PREFLIGHT: an invoice version or admin check function is missing';
-  END IF;
   IF has_any_column_privilege('authenticated', 'public.invoices', 'INSERT, UPDATE') OR has_table_privilege('authenticated', 'public.invoices', 'DELETE') THEN
     RAISE EXCEPTION 'SPLIT_DRAFT_CANCEL_PREFLIGHT: signed-in users can write invoices directly, which would go around these rules';
   END IF;
@@ -134,7 +150,7 @@ BEGIN
     END IF;
   END IF;
 
-  -- Re-save (20270501110000): serialize on the set's immutable group id, lock every invoice the set ever had, then allow it
+  -- Re-save (20270501110000): serialize on the set's immutable group id, lock every invoice still linked to it, then allow it
   -- only while each one still in the split is an open draft. An invoice is still in the split while it carries the group id,
   -- deleted or not: a payer dropped by a re-save, or one replaced by an earlier rebuild, no longer does.
   IF p_billing_set_id IS NOT NULL THEN
@@ -326,15 +342,16 @@ ALTER POLICY activity_insert ON public.activity_feed
               AND event_type <> 'duplicate_check_recorded_anyway'
               AND NOT public._activity_is_billing(event_type, related_entity_type)
               AND event_type NOT LIKE 'po\_%'
-              AND event_type NOT IN ('job_assigned', 'job_location_dispatched', 'job_location_undispatched',
-                                     'field_app_split_draft_cancelled'));
+              AND event_type NOT IN ('job_assigned', 'job_location_dispatched', 'job_location_undispatched')
+              -- The Timeline turns underscores into spaces, so a different spelling would read the same.
+              AND regexp_replace(lower(event_type), '[^a-z]', '', 'g') <> 'fieldappsplitdraftcancelled');
 
 DO $postflight$
 DECLARE
   v_fn record;
 BEGIN
   FOR v_fn IN SELECT * FROM (VALUES
-      ('public.save_field_app_split_invoice(uuid,uuid,jsonb,jsonb,jsonb,uuid,uuid,text)', 'dc3de8acdbc197bd3fde1dc2a26258ad', ARRAY['authenticated', 'owner', 'service_role']),
+      ('public.save_field_app_split_invoice(uuid,uuid,jsonb,jsonb,jsonb,uuid,uuid,text)', '4a36aa971f6bda51eb08dd178a5255ba', ARRAY['authenticated', 'owner', 'service_role']),
       ('public.cancel_field_app_split_draft(uuid,jsonb,text,uuid,text)', '50b092d9616dabaa901e917276cbb361', ARRAY['authenticated', 'owner'])) f(signature, body_md5, grantees)
   LOOP
     IF NOT EXISTS (SELECT 1 FROM pg_proc p
@@ -351,7 +368,7 @@ BEGIN
   IF NOT EXISTS (SELECT 1 FROM pg_policy
         WHERE polrelid = 'public.activity_feed'::regclass AND polname = 'activity_insert' AND polcmd = 'a'
           AND polroles = ARRAY['authenticated'::regrole]::oid[] AND polqual IS NULL
-          AND pg_get_expr(polwithcheck, polrelid) = '((performed_by = ( SELECT auth.uid() AS uid)) AND (event_type !~~ ''auth\_password\_reset%''::text) AND (event_type <> ''duplicate_check_recorded_anyway''::text) AND (NOT _activity_is_billing(event_type, related_entity_type)) AND (event_type !~~ ''po\_%''::text) AND (event_type <> ALL (ARRAY[''job_assigned''::text, ''job_location_dispatched''::text, ''job_location_undispatched''::text, ''field_app_split_draft_cancelled''::text])))')
+          AND pg_get_expr(polwithcheck, polrelid) = '((performed_by = ( SELECT auth.uid() AS uid)) AND (event_type !~~ ''auth\_password\_reset%''::text) AND (event_type <> ''duplicate_check_recorded_anyway''::text) AND (NOT _activity_is_billing(event_type, related_entity_type)) AND (event_type !~~ ''po\_%''::text) AND (event_type <> ALL (ARRAY[''job_assigned''::text, ''job_location_dispatched''::text, ''job_location_undispatched''::text])) AND (regexp_replace(lower(event_type), ''[^a-z]''::text, ''''::text, ''g''::text) <> ''fieldappsplitdraftcancelled''::text))')
      OR (SELECT count(*) FROM pg_policy WHERE polrelid = 'public.activity_feed'::regclass AND polcmd IN ('a', '*')) <> 1 THEN
     RAISE EXCEPTION 'SPLIT_DRAFT_CANCEL_POSTFLIGHT: activity_insert does not reserve the split cancellation event';
   END IF;

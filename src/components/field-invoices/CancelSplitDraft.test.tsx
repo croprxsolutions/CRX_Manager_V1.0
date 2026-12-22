@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const H = vi.hoisted(() => ({
   rows: { data: [] as unknown, error: null as unknown },
+  set: { data: { source_job_id: null } as unknown, error: null as unknown },
   rpc: vi.fn(),
   toast: vi.fn(),
   auth: null as null | ((event: string, session: { user: { id: string } } | null) => void),
@@ -11,8 +12,8 @@ const H = vi.hoisted(() => ({
 
 vi.mock('../../lib/db', async () => {
   const actual = await vi.importActual<typeof import('../../lib/db')>('../../lib/db');
-  const query: Record<string, unknown> = { then: (resolve: (v: unknown) => unknown) => resolve(H.rows) };
-  for (const name of ['select', 'eq', 'not']) query[name] = () => query;
+  const query: Record<string, unknown> = { then: (resolve: (v: unknown) => unknown) => resolve(H.rows), maybeSingle: () => Promise.resolve(H.set) };
+  for (const name of ['select', 'eq', 'not', 'order']) query[name] = () => query;
   return { ...actual, supabaseUntyped: { from: () => query, rpc: H.rpc },
     supabase: { auth: { onAuthStateChange: (cb: typeof H.auth) => { H.auth = cb; return { data: { subscription: { unsubscribe: H.unsubscribe } } }; } } } };
 });
@@ -54,7 +55,7 @@ const said = () => H.toast.mock.calls.at(-1)!;
 const DONE = { data: { billing_set_id: 'set1', invoice_ids: ['a', 'b'], cancelled_count: 2, reason: 'Wrong field' }, error: null };
 const says = (code: string) => ({ data: null, error: { code: 'P0001', message: `${code}: the server's own words. Nothing was cancelled.` } });
 const LOST = { data: null, error: { message: 'TypeError: Failed to fetch', code: '' } };
-const REFUSED = { data: null, error: { code: 'P0001', message: 'RATE_LIMITED: too many deletes, wait a minute' } };
+const REFUSED = { data: null, error: { code: 'P0001', message: 'Rate limit exceeded. Please wait before retrying.' } };
 /** A server answer the test gives when it chooses to. */
 function hold() {
   let answer!: (v: unknown) => void;
@@ -106,7 +107,7 @@ describe('CancelSplitDraft', () => {
   it('says a refusal cancelled nothing, without the server code', async () => {
     H.rpc.mockResolvedValue({ data: null, error: { code: 'P0001', message: 'JOB_HAS_BATCHED_COMMISSIONS: invoice INV-a has pending commissions in an active payout batch' } });
     await submit();
-    expect(said()).toEqual(['error', 'Split INV-b, INV-a was not cancelled. invoice INV-a has pending commissions in an active payout batch.']);
+    expect(said()).toEqual(['error', 'Split INV-b, INV-a was not cancelled. Invoice INV-a has pending commissions in an active payout batch.']);
     expect(reload).not.toHaveBeenCalled();
   });
 
@@ -116,12 +117,12 @@ describe('CancelSplitDraft', () => {
     expect(said()[1]).toMatch(/don’t know yet if INV-b, INV-a were cancelled/);
     fireEvent.change(dialog().getByLabelText(/Reason/), { target: { value: 'Another reason' } });
     await again();
-    expect(said()).toEqual(['success', 'Split draft cancelled (INV-b, INV-a). The reason saved is the first one you entered: “Wrong field”']);
+    expect(said()).toEqual(['success', 'Split draft cancelled (INV-b, INV-a). The reason saved is the first one you entered: “Wrong field”.']);
     expect(H.rpc.mock.calls[1][1]).toEqual({ ...H.rpc.mock.calls[0][1], p_reason: 'Another reason' });
   });
 
   it.each([
-    ['the server refuses the retry', REFUSED, /too many deletes/],
+    ['the server refuses the retry', REFUSED, /^Too many requests\. Please wait/],
     ['another reply is lost', LOST, /No answer came back/],
   ])('after a lost reply, never says nothing was cancelled when %s', async (_name, reply, message) => {
     H.rpc.mockResolvedValueOnce(LOST).mockResolvedValueOnce(reply);
@@ -191,7 +192,7 @@ describe('CancelSplitDraft', () => {
     view.unmount();
     await answer(reply);
     expect(said()[1]).toMatch(message);
-    expect(said()[1]).not.toMatch(/press|try again|below|this page/i);
+    expect(said()[1].replace('wait a moment and try again', '')).not.toMatch(/press|try again|below|this page/i);
     expect(said()[2]).toEqual(options);
     expect(reload).not.toHaveBeenCalled();
   });
@@ -221,7 +222,21 @@ describe('CancelSplitDraft', () => {
 
 describe('closedSplitMessage', () => {
   const gone = { deleted_at: '2026-12-22' };
-  const ask = (rows: unknown, job = false) => { H.rows = { data: rows, error: null }; return closedSplitMessage('set1', job); };
+  const ask = (rows: unknown, job = false, onPage = true) => {
+    H.rows = { data: rows, error: null };
+    H.set = { data: { source_job_id: job ? 'job1' : null }, error: null };
+    return closedSplitMessage('set1', () => onPage);
+  };
+
+  it('leaves the server message when the saved split itself cannot be read', async () => {
+    H.rows = { data: [draft('a', gone)], error: null };
+    H.set = { data: null, error: null };
+    expect(await closedSplitMessage('set1', () => true)).toBeNull();
+  });
+
+  it('does not point at the page once the user has left it', async () => {
+    expect(await ask([draft('a', gone)], false, false)).toMatch(/To bill this work, start a new split\.$/);
+  });
 
   it.each([['every invoice is open', [draft('a'), draft('b', { status: 'unposted' })]], ['none is found', []], ['it cannot be read', null]])('leaves the server message when %s', async (_name, rows) => {
     expect(await ask(rows)).toBeNull();
@@ -250,7 +265,8 @@ describe('splitDraftState', () => {
     ['one voided from its own page', [draft('a'), draft('b', { status: 'cancelled' })], 1, false, true, false],
     ['all removed', [gone, draft('b', { status: 'cancelled' })], 0, true, false, false],
     ['one voided after posting', [draft('a'), draft('b', { status: 'voided' })], 1, false, true, false],
-    ['posted, voided, then deleted', [draft('a', { status: 'voided', deleted_at: '2026-12-22' }), gone], 0, false, false, true],
+    ['posted, voided, then deleted', [draft('a', { status: 'voided', deleted_at: '2026-12-22' })], 0, false, false, true],
+    ['one voided and deleted, the rest unposted and cancelled', [draft('a', { status: 'voided', deleted_at: '2026-12-22' }), gone], 0, true, false, false],
     ['a posted split later voided', [draft('a', { status: 'voided' })], 0, false, false, false],
     ['no invoices', [], 0, false, false, false],
   ])('%s', (_name, members, cancellable, allCancelled, partlyCancelled, voidedThenDeleted) => {

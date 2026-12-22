@@ -64,6 +64,8 @@ describe('LotTrace', () => {
     fireEvent.click(screen.getByRole('button', { name: /trace lot/i }));
     expect(await screen.findByText('Being corrected')).toBeInTheDocument();
     expect(screen.getByText('Cleared by a correction')).toBeInTheDocument();
+    // Near the front of the table, so a phone shows the mark without a sideways scroll.
+    expect(screen.getAllByRole('columnheader').map((h) => h.textContent)[1]).toContain('Record #');
   });
 
   it('counts one application when multiple product rows share its record', async () => {

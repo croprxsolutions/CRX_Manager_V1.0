@@ -76,6 +76,18 @@ export default function LotTrace() {
       sortable: true,
       render: (r) => <span className="font-mono text-xs font-medium text-nav-dark">{r.lot_number}</span>,
     },
+    // Second, so its mark shows on a phone without scrolling the table sideways.
+    {
+      key: 'record_number',
+      header: 'Record #',
+      sortable: true,
+      render: (r) => (
+        <span className="inline-flex flex-wrap items-center gap-1.5">
+          <RecordNumber record={r} className="font-mono text-xs" />
+          {r.lot_cleared && <Badge variant="warning">Cleared by a correction</Badge>}
+        </span>
+      ),
+    },
     {
       key: 'product_name',
       header: 'Product',
@@ -104,17 +116,6 @@ export default function LotTrace() {
       header: 'Applicator',
       sortable: true,
       render: (r) => r.applicator_name || '—',
-    },
-    {
-      key: 'record_number',
-      header: 'Record #',
-      sortable: true,
-      render: (r) => (
-        <span className="inline-flex flex-wrap items-center gap-1.5">
-          <RecordNumber record={r} className="font-mono text-xs" />
-          {r.lot_cleared && <Badge variant="warning">Cleared by a correction</Badge>}
-        </span>
-      ),
     },
     {
       key: 'source_receiving_record_id',

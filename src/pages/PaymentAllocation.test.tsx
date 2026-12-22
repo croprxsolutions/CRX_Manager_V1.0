@@ -480,6 +480,60 @@ describe('Record Payments: faster entry', () => {
     expect(screen.getByText('$20.00 will become a prepay credit')).toBeInTheDocument();
   });
 
+  it('keeps a typed leading point, formats on blur and selects the amount on return', async () => {
+    renderPayments();
+    await chooseByKeyboard();
+    fireEvent.change(screen.getByLabelText('Check Amount'), { target: { value: '30' } });
+    const row = screen.getByLabelText<HTMLInputElement>('Allocate to INV-OLD');
+    row.focus();
+    const enter = (value: string) => fireEvent.input(row, { target: { value }, inputType: 'insertText' });
+    enter('.');
+    expect(row).toHaveValue('0.');
+    enter('0.5');
+    expect(screen.getByText('Allocated:').parentElement!).toHaveTextContent('$0.50');
+    act(() => row.blur());
+    expect(row).toHaveValue('0.50');
+    row.focus();
+    expect([row.selectionStart, row.selectionEnd]).toEqual([0, 4]);
+    enter('2');
+    enter('2-');
+    expect(row).toHaveValue('2.00');
+    enter('2.005');
+    expect(row).toHaveValue('2.00');
+    enter('25.');
+    fireEvent.click(screen.getByRole('button', { name: 'Clear' }));
+    expect(row).toHaveValue('');
+    enter('0.');
+    fireEvent.click(screen.getByRole('button', { name: 'Clear customer' }));
+    await chooseByKeyboard();
+    expect(screen.getByLabelText('Allocate to INV-OLD')).toHaveValue('');
+  });
+
+  it('keeps digits and a decimal during entry, then sends the displayed cents', async () => {
+    renderPayments();
+    await chooseByKeyboard();
+    fireEvent.change(screen.getByLabelText('Check Amount'), { target: { value: '25.01' } });
+    const row = screen.getByLabelText<HTMLInputElement>('Allocate to INV-OLD');
+    row.focus();
+    const type = (key: string) => fireEvent.input(row, { target: { value: row.value + key }, inputType: 'insertText' });
+    type('2');
+    expect(row).toHaveValue('2');
+    expect(screen.getByText('Allocated:').parentElement!).toHaveTextContent('$2.00');
+    type('5');
+    type('.');
+    type('0');
+    expect(row).toHaveValue('25.0');
+    type('1');
+    type('9');
+    expect(row).toHaveValue('25.01');
+    expect(screen.getByText('Allocated:').parentElement!).toHaveTextContent('$25.01');
+    fireEvent.click(screen.getByRole('button', { name: /Apply Payment/ }));
+    await waitFor(() => expect(mockRpc).toHaveBeenCalledWith('allocate_payment', expect.objectContaining({
+      p_total_cents: 2501,
+      p_allocations: [{ invoice_id: 'i1', amount_cents: 2501 }],
+    })));
+  });
+
   it('Pay full balance refuses a typed check smaller than the balance and changes nothing', async () => {
     renderPayments();
     await chooseByKeyboard();

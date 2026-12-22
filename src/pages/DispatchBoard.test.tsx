@@ -172,7 +172,7 @@ describe('DispatchBoard (dark field/tablet view)', () => {
 
   it('adds no count line when every matching job is shown', async () => {
     renderDispatchBoard();
-    expect(await screen.findByText('FJOB-002')).toBeInTheDocument();
+    expect(await screen.findByRole('button', { name: 'FJOB-002' })).toBeInTheDocument();
     expect(screen.queryByText(/matching jobs/)).not.toBeInTheDocument();
   });
 
@@ -190,7 +190,7 @@ describe('DispatchBoard (dark field/tablet view)', () => {
 
   it('renders a job row with job number, applied-of-total acres, and a status badge', async () => {
     renderDispatchBoard();
-    expect(await screen.findByText('FJOB-002')).toBeInTheDocument();
+    expect(await screen.findByRole('button', { name: 'FJOB-002' })).toBeInTheDocument();
     // applied-of-total acres (55 applied of 40 total — a real over-applied job)
     expect(screen.getByText('55 of 40 ac')).toBeInTheDocument();
     expect(screen.getByText('40 of 100 ac')).toBeInTheDocument();
@@ -234,6 +234,7 @@ describe('DispatchBoard (dark field/tablet view)', () => {
     renderDispatchBoard();
 
     const mobileCard = await screen.findByRole('button', { name: 'Open job FJOB-002' });
+    expect(mobileCard).toHaveTextContent('FJOB-002');
     expect(mobileCard).toHaveClass('min-h-[44px]');
     expect(mobileCard.parentElement).toHaveClass('md:hidden');
 
@@ -243,7 +244,7 @@ describe('DispatchBoard (dark field/tablet view)', () => {
 
   it('keeps its text readable on the dark board: no dim slate-500 or slate-600 text', async () => {
     renderDispatchBoard();
-    expect(await screen.findByText('FJOB-002')).toBeInTheDocument();
+    expect(await screen.findByRole('button', { name: 'FJOB-002' })).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Open dispatch filters' }));
     // slate-500 on the board's slate-950/900 is under the 4.5:1 text minimum; slate-400 passes.
     const dimText = Array.from(document.querySelectorAll('.text-slate-500, .text-slate-600'))

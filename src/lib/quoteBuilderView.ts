@@ -2,6 +2,15 @@ import type { QuoteStatus } from '../types';
 import type { UnsentQuoteChange } from './quotePriceLock';
 import { formatUSD } from './money';
 
+/** Blank and zero deliberately skip a product. Never let invalid text become a skipped line. */
+export function drawQuantity(text: string): number | null {
+  const value = text.trim();
+  if (!value) return 0;
+  if (!/^(?:\d+(?:\.\d{0,2})?|\.\d{1,2})$/.test(value)) return null;
+  const quantity = Number(value);
+  return quantity <= Number.MAX_SAFE_INTEGER / 100 ? quantity : null;
+}
+
 /** The green button for the quote builder header (spec: "Actions by state"). */
 export function primaryAction(s: {
   isNew: boolean;

@@ -33,7 +33,8 @@ vi.mock('../lib/db', async () => {
     sanitizeError: actual.sanitizeError,
   };
 });
-vi.mock('../contexts/AuthContext', () => ({ useAuth: () => ({ profile: { id: 'rep-1', role: 'sales_rep', full_name: 'Rep' } }) }));
+const authProfile = vi.hoisted(() => ({ id: 'rep-1', role: 'sales_rep', full_name: 'Rep', denied_pages: [] as string[] }));
+vi.mock('../contexts/AuthContext', () => ({ useAuth: () => ({ profile: authProfile }) }));
 vi.mock('../components/ui/Toast', () => ({ useToast: () => ({ toast: vi.fn() }) }));
 vi.mock('../hooks/useUnsavedChanges', () => ({ useUnsavedChanges: () => ({ state: 'unblocked', reset: vi.fn(), proceed: vi.fn() }) }));
 vi.mock('../lib/activityLogger', () => ({ logActivity: vi.fn(async () => true) }));
@@ -153,6 +154,19 @@ describe('CustomerDetail puts sales first', () => {
     fireEvent.click(repeat);
     await waitFor(() => expect(mockUntypedRpc).toHaveBeenCalledWith('duplicate_quote', expect.objectContaining({ p_source_quote_id: 'quote-new' })));
     await waitFor(() => expect(screen.getByRole('status', { name: 'location' })).toHaveTextContent('/quotes/quote-copy'));
+  });
+
+  it('hides Repeat last quote and New quote from a rep with Quotes turned off (#4242)', async () => {
+    authProfile.denied_pages = ['quotes'];
+    try {
+      renderAt('/customers/customer-1');
+      await screen.findByDisplayValue('Sales Farm');
+      expect(screen.queryByRole('button', { name: 'Repeat last quote' })).not.toBeInTheDocument();
+      expect(screen.queryByRole('button', { name: 'New quote' })).not.toBeInTheDocument();
+      expect(mockUntypedRpc).not.toHaveBeenCalledWith('duplicate_quote', expect.anything());
+    } finally {
+      authProfile.denied_pages = [];
+    }
   });
 
   it('hides Repeat last quote when the customer has no quotes', async () => {

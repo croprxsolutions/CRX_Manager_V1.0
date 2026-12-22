@@ -37,10 +37,10 @@ function seed(actor: string) {
     localSql(readFileSync(new URL('../../smoke/fixtures/cmp2-brand-vs-generic.sql', import.meta.url), 'utf8'));
   }
   // The shared fixture supplies products only. Start with one automatic copy and three reviewed picks.
-  // Printed digits count only against the label on file, so these two registrations need one. The rest have none.
+  // Printed digits count only against the label on file. Two registrations need this one, and 90000-1004 must have none.
   localSql(`BEGIN;
-    UPDATE public.epa_registrations SET label_url = '${labelUrl}'
-      WHERE epa_registration IN ('90000-1001', '90000-1002') AND label_url IS NULL;
+    UPDATE public.epa_registrations SET label_url = CASE WHEN epa_registration <> '90000-1004' THEN '${labelUrl}' END
+      WHERE epa_registration IN ('90000-1001', '90000-1002', '90000-1004');
     INSERT INTO public.cmp_generic_parents(parent_id, enabled, set_by) VALUES
       ${[102, 104, 105, 106, 107, 111, 113].map(n => `('${id(n)}', true, '${actor}')`).join(',')}
       ON CONFLICT (parent_id) DO NOTHING;
@@ -971,7 +971,8 @@ async function verifyAdditionalExamples(page: Page) {
 
 test('CMP-2 compares each size, saves an admin copy, and keeps sales rep what-ifs private', async ({ page, context, browser, baseURL }) => {
   test.skip(!IS_SCREEN_WALK, 'Requires the checkout-owned walkthrough lane.');
-  test.setTimeout(480_000);
+  // The whole run only: a busy computer took over eight minutes. Every wait inside keeps its own limit.
+  test.setTimeout(1_200_000);
   const loginEmail = process.env.LOCAL_TEST_EMAIL!.replaceAll("'", "''");
   const actor = localSql(`SELECT id FROM public.profiles WHERE email = '${loginEmail}' AND role = 'admin' AND is_active;`);
   expect(actor).toMatch(/^[0-9a-f-]{36}$/);

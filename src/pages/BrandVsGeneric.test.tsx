@@ -9,6 +9,7 @@ vi.mock('../contexts/AuthContext', () => ({ useAuth: H.auth }));
 vi.mock('../lib/sentry', () => ({ Sentry: { captureException: H.capture } }));
 vi.mock('../components/ui/Toast', () => ({ useToast: () => ({ toast: H.toast }) }));
 import BrandVsGeneric from './BrandVsGeneric';
+import { reportCmpFailure } from '../lib/cmpFailureReport';
 import type { CmpComparison } from '../types';
 
 const admin = { reloadProfile: async () => true, profile: { id: 'user', is_active: true }, role: 'admin', deniedPages: [],
@@ -1008,6 +1009,11 @@ it('makes the same person wait for an earlier save after signing back in, then r
   await waitFor(() => expect(screen.getByRole('button', { name: 'Reference generics' })).toBeEnabled());
   expect(H.rpc.mock.calls.slice(before).map(([op]) => op)).toContain('list_cmp_options');
   expect(screen.queryByText(/Saving shared choice/)).toBeNull();
+});
+
+it.each(['42501', 'PGRST301', 'PGRST302', 'PGRST303'])('does not report a login refused with %s', code => {
+  reportCmpFailure('list_cmp_options', { code });
+  expect(H.capture).not.toHaveBeenCalled();
 });
 
 it('reports a failed read without the server message, and stays quiet about a refused login', async () => {

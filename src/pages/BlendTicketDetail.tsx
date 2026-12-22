@@ -1,7 +1,7 @@
 import { toSentryError } from '../lib/sentryError';
 import { useState, useEffect, useLayoutEffect, useRef , useCallback, useMemo } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
-import { Save, Check, X, Plus, Trash2, Image as ImageIcon, AlertCircle, ClipboardCheck, RefreshCw, MapPin, FileText, Undo2 } from 'lucide-react';
+import { Save, Check, X, Plus, Trash2, Image as ImageIcon, AlertCircle, ClipboardCheck, MapPin, FileText, Undo2 } from 'lucide-react';
 import { sanitizeError, supabase, assertRpcResult, hasRpcCode, RpcErrorCodes } from '../lib/db';
 import { CriticalActionHandledError, runCriticalAction } from '../lib/criticalAction';
 import { blendQuotePriceSaveErrorMessage, blendTicketInvoiceRefusalMessage, blendTicketMissingPriceMessage, getBlendQuotePriceChoices, type BlendQuotePriceChoice } from '../lib/blendTicketPricing';
@@ -165,8 +165,6 @@ function BlendTicketDetail({ id }: { id: string | undefined }) {
   const [rejectConfirmOpen, setRejectConfirmOpen] = useState(false);
   const [removeProductConfirmOpen, setRemoveProductConfirmOpen] = useState(false);
   const [removeProductIndex, setRemoveProductIndex] = useState<number | null>(null);
-  const [reprocessConfirmOpen, setReprocessConfirmOpen] = useState(false);
-  const [reprocessing, setReprocessing] = useState(false);
   const [duplicateWarning, setDuplicateWarning] = useState<{ message: string; dupeId: string; dupeNumber: string } | null>(null);
   const [createInvoiceConfirmOpen, setCreateInvoiceConfirmOpen] = useState(false);
   const [creatingInvoice, setCreatingInvoice] = useState(false);
@@ -242,12 +240,6 @@ function BlendTicketDetail({ id }: { id: string | undefined }) {
             : products.length === 0
               ? 'Add at least one product before creating an invoice.'
               : null;
-
-  const canReprocessOcr = ticket?.source === 'ocr'
-    && ticket.review_status === 'unreviewed'
-    && ticket.order_link_status === 'unlinked'
-    && ticket.payment_status === 'unbilled'
-    && !hasUnsavedChanges;
 
   const applyAppServices = useCallback((result: Awaited<ReturnType<typeof readActiveApplicationServices>>) => {
     if (result.error) {
@@ -602,7 +594,7 @@ function BlendTicketDetail({ id }: { id: string | undefined }) {
       toast('error', 'Save the Application Fields section before saving ticket details.');
       return;
     }
-    if (reprocessing || ticket.status === 'processing') {
+    if (ticket.status === 'processing') {
       toast('error', 'Wait for OCR processing to finish before saving ticket details.');
       return;
     }
@@ -857,50 +849,6 @@ function BlendTicketDetail({ id }: { id: string | undefined }) {
     }
     setTicketFields(previous => previous.filter((_, fieldIndex) => fieldIndex !== index));
     setFieldsDirty(true);
-  }
-
-  async function handleReprocessOCR() {
-    if (!ticket || !profile) return;
-    setReprocessConfirmOpen(false);
-    if (!canReprocessOcr) {
-      toast('error', 'OCR can only be reprocessed while the ticket is unreviewed, unlinked, and unbilled.');
-      return;
-    }
-    setReprocessing(true);
-    try {
-      const { data: imgs, error: imageLookupError } = await supabase.from('blend_ticket_images').select('id').eq('blend_ticket_id', ticket.id).order('upload_order').limit(1);
-      if (imageLookupError) throw imageLookupError;
-      if (!imgs?.length) { toast('error', 'No image found'); setReprocessing(false); return; }
-      const resp = await supabase.functions.invoke('process-blend-ticket', { body: { blend_ticket_id: ticket.id, reprocess: true } });
-      if (resp.error) {
-        // The function answers 410 once scanned-ticket OCR is turned off (#2563).
-        if ((resp.error as { context?: { status?: number } }).context?.status === 410) {
-          toast('error', 'Scanned-ticket OCR is turned off. Fix the fields on this ticket directly; do not create a second ticket for the same application.');
-          setReprocessing(false);
-          return;
-        }
-        throw resp.error;
-      }
-      const edgeResult = resp.data as { success?: boolean; status?: string; error?: string } | null;
-      if (edgeResult?.status === 'already_processing') {
-        toast('info', 'OCR is already processing this ticket.');
-        await loadTicketData();
-        setReprocessing(false);
-        return;
-      }
-      if (!edgeResult?.success) {
-        throw new Error(edgeResult?.error || 'OCR re-processing did not complete');
-      }
-      toast('success', 'OCR re-processing complete');
-      await logActivity({ event: 'blend_ticket_reprocessed', description: `Re-processed OCR for ${ticket.ticket_number}`, performedBy: profile.id, entityType: 'blend_ticket', entityId: ticket.id });
-      // loadTicketData suspends dirty tracking itself and restores the prior mode if the
-      // reload fails; clearing it here first would leave later edits untracked after a failure.
-      await loadTicketData();
-    } catch (err: unknown) {
-      Sentry.captureException(toSentryError(err), { extra: { context: 'reprocess_ocr' } });
-      toast('error', sanitizeError(err));
-    }
-    setReprocessing(false);
   }
 
   function updateProduct(index: number, field: keyof BlendTicketProduct, value: BlendTicketProduct[keyof BlendTicketProduct]) {
@@ -2050,18 +1998,7 @@ function BlendTicketDetail({ id }: { id: string | undefined }) {
 
       <div className="flex flex-wrap justify-end gap-3">
         <BlendTicketPrintButton ticketId={ticket.id} pageRead={weightPageRead}
-          disabled={hasUnsavedChanges || saving || savingFields || savingQuotePrices || reprocessing} />
-        {ticket.source === 'ocr' && (
-          <Button
-            variant="secondary"
-            onClick={() => setReprocessConfirmOpen(true)}
-            loading={reprocessing}
-            disabled={!canReprocessOcr}
-          >
-            <RefreshCw className="h-4 w-4" />
-            Re-process OCR
-          </Button>
-        )}
+          disabled={hasUnsavedChanges || saving || savingFields || savingQuotePrices} />
         <Button variant="secondary" onClick={() => navigate('/blend-tickets')}>
           Cancel
         </Button>
@@ -2097,7 +2034,7 @@ function BlendTicketDetail({ id }: { id: string | undefined }) {
         )}
         <Button
           onClick={handleSave}
-          disabled={saveHydrationRequired || saving || fieldsDirty || reprocessing || ticket.status === 'processing' || contentLocked || catalogLoadFailed || customerRowMissing}
+          disabled={saveHydrationRequired || saving || fieldsDirty || ticket.status === 'processing' || contentLocked || catalogLoadFailed || customerRowMissing}
         >
           <Save className="h-4 w-4" />
           {saving ? 'Saving...' : 'Save Changes'}
@@ -2162,16 +2099,6 @@ function BlendTicketDetail({ id }: { id: string | undefined }) {
         message="Remove this product from the ticket?"
         confirmLabel="Remove"
         variant="danger"
-      />
-
-      <ConfirmModal
-        open={reprocessConfirmOpen}
-        onClose={() => setReprocessConfirmOpen(false)}
-        onConfirm={handleReprocessOCR}
-        title="Re-process OCR"
-        message="This will re-run OCR on the stored images, preserve existing manual values, and refresh unmatched OCR products. Continue?"
-        confirmLabel="Re-process"
-        variant="warning"
       />
     </fieldset>
     </div>

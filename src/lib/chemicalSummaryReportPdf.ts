@@ -84,7 +84,7 @@ function drawSummary(
   doc.setTextColor(...CHARCOAL);
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(11);
-  doc.text('Total chemical usage across the selected jobs', margin, y);
+  doc.text('Total applied chemical usage across the included jobs', margin, y);
   y += 16;
   doc.setFont('helvetica', 'normal');
   doc.setFontSize(9.5);
@@ -182,7 +182,7 @@ function drawSummary(
     doc.setFontSize(8);
     doc.setTextColor(...GRAY);
     const note = doc.splitTextToSize(
-      'These jobs could NOT be added to the totals above. The grand total covers only the included jobs — '
+      'These jobs are NOT in the totals above. The grand total covers only the included jobs — '
       + 'review the excluded jobs and re-run the report if their chemicals must be counted.',
       pageW - margin * 2,
     );

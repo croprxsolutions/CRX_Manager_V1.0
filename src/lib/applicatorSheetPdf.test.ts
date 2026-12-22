@@ -5,7 +5,7 @@ const companyInfo = vi.hoisted(() => ({
   load: vi.fn(async () => ({ name: 'Prairie Ag Co', phone: '555-0100', email: '', address: '12 Main St Annapolis, IL 62413' })),
 }));
 vi.mock('./companyInfoForPdf', () => ({ loadCompanyInfoForPdf: companyInfo.load }));
-import type { ApplicatorSheetData } from './applicatorSheetData';
+import { buildApplicatorSheetData, DEFAULT_CUSTOM_CONFIG, type ApplicatorSheetData, type RawSheetProduct } from './applicatorSheetData';
 
 let pageCount = 1;
 
@@ -291,6 +291,73 @@ describe('generateApplicatorSheetPdf EPA column (KI-195)', () => {
       expect(chem!.body.map((r) => r[1])).toEqual(['100-1', '—', 'Not recorded', '—']);
       expect(chem!.body.every((r) => r.length === chem!.head[0].length)).toBe(true);
     }
+  });
+});
+
+describe('generateApplicatorSheetPdf totals on the Original sheet (#3450)', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    pageCount = 1;
+    mockDoc.lastAutoTable = { finalY: 300 };
+  });
+
+  const line = (product_name: string, over: Partial<RawSheetProduct> = {}): RawSheetProduct => ({
+    product_name, rate_per_acre: 32, rate_unit: 'oz', unit: 'GAL', total_quantity: 30, product_form: 'liquid',
+    rei_hours: 12, phi_days: 30, epa_registration: null, ...over,
+  });
+  async function mixTable(format: 'original' | 'enhanced' | 'custom', products: RawSheetProduct[], filed = false, custom: Parameters<typeof generateApplicatorSheetPdf>[2] = null) {
+    const autoTable = (await import('jspdf-autotable')).default as unknown as ReturnType<typeof vi.fn>;
+    autoTable.mockClear();
+    await generateApplicatorSheetPdf(buildApplicatorSheetData({
+      job_number: 'JOB-TEST-1', customers: [{ customer_name: 'Example Farm', account_number: null }],
+      scheduled_date: '2027-04-10', scheduled_time: null, applicator_name: null, vehicle_name: null, loader_comment: null,
+      fields: [{ field_id: 'f1', field_name: 'Invented Field', county: null, state: null, acres: 120, crop: null, pest: null, sort_order: 0 }],
+      products, ...(filed ? { filedPasses: [] } : {}),
+    }), format, custom);
+    const table = autoTable.mock.calls
+      .map((c) => c[1] as { head: string[][]; body: string[][]; rowPageBreak?: string; columnStyles?: unknown })
+      .find((o) => o.head[0].includes('Rate / Acre'))!;
+    const column = table.head[0].findIndex((heading) => heading === 'Job Total' || heading === 'Total Applied');
+    return { table, totals: column < 0 ? null : table.body.map((row) => row[column]) };
+  }
+
+  it('prints the saved total in its own unit, exactly as the Enhanced sheet does', async () => {
+    const products = [
+      line('Gallons'),
+      line('Pounds', { rate_per_acre: 1.5, rate_unit: 'lb/ac', unit: 'LB', total_quantity: 180, product_form: 'dry' }),
+      line('Fraction', { unit: 'PT', total_quantity: 12345.67891 }),
+    ];
+    const original = await mixTable('original', products);
+    expect(original.table.head[0]).toEqual(['Product', 'EPA Reg. No.', 'Rate / Acre', 'Job Total']);
+    expect(original.totals).toEqual(['30 GAL', '180 LB', '12,345.6789 PT']);
+    const enhanced = await mixTable('enhanced', products);
+    expect(enhanced.totals).toEqual(original.totals);
+    for (const { table } of [enhanced, await mixTable('custom', products), await mixTable('original', products, true)]) {
+      expect(table.head[0][3]).toBe('Total Applied');
+    }
+  });
+
+  it('says "Not available" instead of working out, guessing or zeroing a total', async () => {
+    const { totals } = await mixTable('original', [
+      line('No total', { total_quantity: null }), line('Zero', { total_quantity: 0 }),
+      line('No unit', { unit: '' }), line('No rate', { rate_per_acre: null, rate_unit: null, total_quantity: 5 }), line('Good'),
+    ]);
+    expect(totals).toEqual(['Not available', 'Not available', 'Not available', '5 GAL', '30 GAL']);
+  });
+
+  it('keeps a total and its unit on one page, and leaves the other formats and filed batches as they were', async () => {
+    expect((await mixTable('original', [line('A')])).table.rowPageBreak).toBe('avoid');
+    for (const { table } of [await mixTable('enhanced', [line('A')]), await mixTable('original', [line('A')], true)]) {
+      expect(table.rowPageBreak).toBeUndefined();
+      expect(table.columnStyles).toBeUndefined();
+    }
+    expect((await mixTable('original', [line('None', { total_quantity: 0 }), line('Exact', { total_quantity: 80.123456 })], true)).totals)
+      .toEqual(['0 GAL', '80.1235 GAL']);
+  });
+
+  it('still lets a Custom layout hide the total', async () => {
+    const hidden = { ...DEFAULT_CUSTOM_CONFIG, columns: { ...DEFAULT_CUSTOM_CONFIG.columns, total_applied: false } };
+    expect((await mixTable('custom', [line('A')], false, hidden)).totals).toBeNull();
   });
 });
 

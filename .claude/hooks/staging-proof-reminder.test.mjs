@@ -1,6 +1,13 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { dueNote, isPrMerge, mergedPrNumber, stagingProofState } from "./staging-proof-reminder.mjs";
+
+const hook = fileURLToPath(new URL("./staging-proof-reminder.mjs", import.meta.url));
 
 test("reads the PR number a merge names", () => {
   assert.equal(mergedPrNumber("gh pr merge 3370 --squash --delete-branch --match-head-commit abc"), 3370);
@@ -27,6 +34,25 @@ test("only a merged staging PR without proof is due", () => {
   assert.equal(stagingProofState(pr({ labels: [{ name: "verified-on-staging" }], comments: [{ ...proof, authorAssociation: "NONE" }] })), "missing");
   assert.equal(stagingProofState(pr({ labels: [{ name: "verified-on-staging" }], comments: [{ ...proof, author: { login: "app/crx-release-bot" } }] })), "missing");
   assert.equal(stagingProofState(pr({ labels: [{ name: "held-off" }], body: "Held off: #123" })), "held");
+});
+
+test("turn-end blocks once per PR per session, then stays quiet", () => {
+  const dir = mkdtempSync(path.join(tmpdir(), "proof-once-"));
+  try {
+    spawnSync("git", ["init", "-q", dir], { windowsHide: true });
+    const state = path.join(dir, ".claude", "session-state");
+    mkdirSync(state, { recursive: true });
+    // No GitHub remote here, so the lookup fails and #999 stays due, as it would while another session works on it.
+    writeFileSync(path.join(state, "staging-proof-pending-s1.json"), "[999]");
+    const stop = () => spawnSync(process.execPath, [hook], {
+      input: JSON.stringify({ hook_event_name: "Stop", session_id: "s1", cwd: dir, stop_hook_active: false }),
+      encoding: "utf8", windowsHide: true, timeout: 30_000,
+    }).stdout;
+    assert.match(stop(), /"decision":"block".*#999/);
+    assert.equal(stop(), "");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test("the note names every PR and both ways to finish", () => {

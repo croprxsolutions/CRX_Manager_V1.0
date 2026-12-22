@@ -180,7 +180,8 @@ This keeps running and automatically re-tests when you save a file. Great during
 - **Offline support:** IndexedDB queue operations, sync logic
 - **Utilities:** Unit conversions, idempotency keys, image compression
 - **UI components:** SignatureCanvas, ActivityFeed, CommentsSection
-- **Bulk and worksheet import:** BulkCustomerImport, BulkOrderImport, BulkProductImport, BulkPOImport, BulkQuoteImport, BulkTicketUpload, ManualTicketCreate, and the governed product-pricing `.xlsx` round trip
+- **Bulk and worksheet import:** BulkCustomerImport, BulkOrderImport, BulkProductImport, BulkQuoteImport, BulkTicketUpload, ManualTicketCreate, and the governed product-pricing `.xlsx` round trip
+- **Retired PO import (#3789)** — BulkPOImport still has component tests. The Purchase Orders browser tests check that Import from PDF is absent and that New PO and Edit PO save and reopen manual drafts.
 
 ### What Runs Automatically
 

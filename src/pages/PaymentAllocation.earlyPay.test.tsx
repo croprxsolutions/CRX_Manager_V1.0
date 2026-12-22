@@ -4,7 +4,7 @@
  * hint, the discount in the totals bar and in the success card (read back from get_invoice_early_pay).
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 // One router package for the page and the test, as useUnsavedChanges' useBlocker comes from
 // 'react-router' (the same setup as QuoteBuilder.saveNavigation.test.tsx).
 import { createMemoryRouter, RouterProvider } from 'react-router';
@@ -66,6 +66,7 @@ vi.mock('../hooks/useIdempotencyKey', () => ({
 // decimals (null) and a rounding stand-in would let this page's refusal branches
 // pass whether or not they work (2026-09-03).
 
+import '../test-utils/paymentLocks';
 import PaymentAllocation from './PaymentAllocation';
 
 // A data router, as in the app, so the unsaved-changes guard (useBlocker) runs for real.
@@ -120,6 +121,36 @@ describe('Record Payment: early-pay discount (M5)', () => {
   });
   afterEach(() => cleanup());
 
+  it.each([
+    ['2026-03-09T05:00:00Z', '2026-02-06', '2025-12-08'],
+    ['2026-11-02T06:00:00Z', '2026-10-02', '2026-08-03'],
+  ])('ages every invoice on the Chicago date at %s without resetting the draft', async (midnight, day30, day90) => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      vi.setSystemTime(Date.parse(midnight) - 1);
+      tables([
+        inv('a', 'INV-30', 20000, 0, null, day30),
+        inv('b', 'INV-90', 30000, 0, null, day90),
+        inv('c', 'INV-FUTURE', 10000, 0, null, '2099-01-01'),
+      ]);
+      await pickCustomer();
+      expect(await screen.findByText('30d')).toBeInTheDocument();
+      expect(screen.getByText('90d')).toBeInTheDocument();
+      const check = screen.getByLabelText('Check Amount');
+      fireEvent.change(check, { target: { value: '25' } });
+      const allocation = screen.getByLabelText('Allocate to INV-30');
+      fireEvent.change(allocation, { target: { value: '12' } });
+      vi.setSystemTime(Date.parse(midnight));
+      fireEvent.change(check, { target: { value: '26' } });
+      expect(screen.getByText('31d')).toBeInTheDocument();
+      expect(screen.getByText('91d')).toBeInTheDocument();
+      expect(screen.getByText('0d')).toBeInTheDocument();
+      expect(screen.getByLabelText('Allocate to INV-30')).toHaveValue('12.00');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('offers the discount, fills the discounted amount, shows it in the totals and moves focus to Undo', async () => {
     tables([inv('i-37', 'CS-2026-0037', 123700, 2474, '2099-12-11')]);
     await pickCustomer();
@@ -138,6 +169,21 @@ describe('Record Payment: early-pay discount (M5)', () => {
     expect(screen.getByLabelText('Allocate to CS-2026-0037')).toHaveValue('');
   });
 
+  it('focuses the restored partial payment after the matching check is undone', async () => {
+    tables([inv('i-37', 'CS-2026-0037', 123700, 2474, '2099-12-11')]);
+    await pickCustomer();
+    await screen.findByText(/Early-pay discount/);
+    fireEvent.change(screen.getByLabelText('Check Amount'), { target: { value: '1212.26' } });
+    const amount = screen.getByLabelText('Allocate to CS-2026-0037');
+    fireEvent.change(amount, { target: { value: '25' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Fill CS-2026-0037' }));
+    const undo = screen.getByRole('button', { name: 'Undo the fill on CS-2026-0037' });
+    expect(undo).toHaveFocus();
+    fireEvent.click(undo);
+    expect(amount).toHaveValue('25.00');
+    expect(amount).toHaveFocus();
+  });
+
   it('Undo puts back what Fill replaced', async () => {
     tables([inv('i-37', 'CS-2026-0037', 123700, 2474, '2099-12-11')]);
     await pickCustomer();
@@ -147,6 +193,43 @@ describe('Record Payment: early-pay discount (M5)', () => {
     fireEvent.click(screen.getByRole('button', { name: /^Fill \$1,212\.26/ }));
     fireEvent.click(screen.getByRole('button', { name: 'Undo the fill on CS-2026-0037' }));
     expect(screen.getByLabelText('Allocate to CS-2026-0037')).toHaveValue('1230.00');
+  });
+
+  it('keeps match Fill and Clear unavailable during a failed invoice refresh and retry', async () => {
+    const rows = [inv('a', 'A', 30000, 0, null), inv('b', 'B', 30000, 600, '2099-12-11')];
+    tables(rows);
+    await pickCustomer();
+    await screen.findByText(/Early-pay discount/);
+    fireEvent.change(screen.getByLabelText('Check Amount'), { target: { value: '294' } });
+    fireEvent.change(screen.getByLabelText('Allocate to A'), { target: { value: '25' } });
+    expect(screen.getByRole('button', { name: 'Fill B' })).toBeEnabled();
+    expect(screen.getByRole('button', { name: 'Clear' })).toBeEnabled();
+
+    mockFrom.mockImplementation((table: string) => buildChain(table === 'customers'
+      ? { data: [customer], error: null } : { data: null, error: { message: 'network' } }));
+    fireEvent.change(screen.getByRole('combobox', { name: 'Customer' }), { target: { value: 'Hart' } });
+    fireEvent.click(await screen.findByRole('option', { name: /Hartley Farms/ }));
+    const retry = await screen.findByRole('button', { name: /Try again/ });
+    const expectLocked = () => {
+      expect(screen.queryByLabelText('Allocate to A')).not.toBeInTheDocument();
+      expect(screen.queryByText(/This check matches/)).not.toBeInTheDocument();
+      expect(screen.queryByRole('button', { name: 'Fill B' })).not.toBeInTheDocument();
+      expect(screen.getByRole('button', { name: 'Clear' })).toBeDisabled();
+      expect(screen.getByRole('button', { name: /Apply Payment/ })).toBeDisabled();
+      expect(screen.getByText('Allocated:').parentElement!).toHaveTextContent('$25.00');
+    };
+    expectLocked();
+    tables(rows);
+    fireEvent.click(retry);
+    expectLocked();
+
+    expect(await screen.findByLabelText('Allocate to A')).toHaveValue('25.00');
+    expect(screen.getByLabelText('Allocate to B')).toHaveValue('');
+    expect(screen.getByRole('button', { name: 'Clear' })).toBeEnabled();
+    fireEvent.click(screen.getByRole('button', { name: 'Fill B' }));
+    expect(screen.getByLabelText('Allocate to A')).toHaveValue('');
+    expect(screen.getByLabelText('Allocate to B')).toHaveValue('294.00');
+    expect(mockRpc).not.toHaveBeenCalledWith('allocate_payment', expect.anything());
   });
 
   it('uses the offer and date from the database read, not the list (Sol H4)', async () => {
@@ -170,6 +253,7 @@ describe('Record Payment: early-pay discount (M5)', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Undo the fill on CS-2026-0037' }));
     expect(screen.getByLabelText('Allocate to CS-2026-0037')).toHaveValue('');
     expect(screen.getByLabelText('Allocate to CS-2026-0041')).toHaveValue('839.08');
+    expect(screen.getByRole('button', { name: /^Fill \$1,212\.26 on CS-2026-0037/ })).toHaveFocus();
   });
 
   it('never offers a discount the database has ruled out or already took (Sol r1)', async () => {
@@ -181,6 +265,14 @@ describe('Record Payment: early-pay discount (M5)', () => {
     expect(await screen.findByText(/No early-pay discount: an earlier payment on this invoice was dated after Dec 11, 2099\./)).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /^Fill/ })).not.toBeInTheDocument();
     expect(screen.getByLabelText('Allocate to CS-2026-0038')).not.toHaveAttribute('aria-describedby');
+  });
+
+  it('shows exact payoff cents in the payment hint at the safe boundary', async () => {
+    tables([inv('i-37', 'CS-2026-0037', Number.MAX_SAFE_INTEGER, 500, '2099-12-11')]);
+    await pickCustomer();
+    const fill = await screen.findByRole('button', { name: /^Fill .* on CS-2026-0037/ });
+    expect(fill).toHaveTextContent('Fill $90,071,992,547,404.91');
+    expect(fill).toHaveAccessibleName('Fill $90,071,992,547,404.91 on CS-2026-0037 to take the $5.00 discount');
   });
 
   it('shows no early-pay line when the read is missing (before the migration)', async () => {
@@ -201,6 +293,11 @@ describe('Record Payment: early-pay discount (M5)', () => {
     fireEvent.change(screen.getByLabelText('Allocate to CS-2026-0037'), { target: { value: '1230' } });
     expect(screen.getByText('Leaves $7.00 owing, so no early-pay discount.')).toBeInTheDocument();
     expect(screen.getByText(/\(\$17\.74 of the check goes to prepay\)/)).toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText('Check Amount'), { target: { value: '9999999999.99' } });
+    expect(screen.getByText(/\$9,999,998,787\.73 of the check goes to prepay/)).toBeVisible();
+    fireEvent.change(screen.getByLabelText('Check Amount'), { target: { value: '90071992547409.93' } });
+    expect(screen.queryByText(/of the check goes to prepay/)).toBeNull();
+    fireEvent.change(screen.getByLabelText('Check Amount'), { target: { value: '1230' } });
     fireEvent.change(screen.getByLabelText('Allocate to CS-2026-0037'), { target: { value: '500' } });
     expect(screen.getByText(/Part payment: no discount yet\. It is taken if the rest \(\$712\.26\)/)).toBeInTheDocument();
   });
@@ -212,6 +309,50 @@ describe('Record Payment: early-pay discount (M5)', () => {
     expect(screen.getAllByText(/Early-pay discount/)).toHaveLength(1);
     expect(screen.getByLabelText('Allocate to CS-2026-0029')).toHaveAttribute('aria-describedby', 'early-pay-i-29');
     expect(screen.getByLabelText('Allocate to CS-2026-0040')).not.toHaveAttribute('aria-describedby');
+  });
+
+  it('returns focus to the same allocation when Undo leaves too little for Fill', async () => {
+    tables([inv('i-29', 'CS-2026-0029', 64000, 0, null), inv('i-37', 'CS-2026-0037', 123700, 2474, '2099-12-11')]);
+    await pickCustomer();
+    await screen.findByText(/Early-pay discount/);
+    fireEvent.change(screen.getByLabelText('Check Amount'), { target: { value: '1212.26' } });
+    const first = screen.getByLabelText('Allocate to CS-2026-0029');
+    fireEvent.change(first, { target: { value: '25' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Fill CS-2026-0037' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Undo the fill on CS-2026-0037' }));
+    expect(first).toHaveValue('25.00');
+    expect(screen.getByRole('button', { name: /^Fill \$1,212\.26 on CS-2026-0037/ })).toBeDisabled();
+    expect(screen.getByLabelText('Allocate to CS-2026-0037')).toHaveFocus();
+  });
+
+  it('hides the matching Fill during a customer search without changing the split', async () => {
+    tables([inv('i-29', 'CS-2026-0029', 64000, 0, null, '2026-11-10'), inv('i-37', 'CS-2026-0037', 123700, 2474, '2099-12-11')]);
+    await pickCustomer();
+    await screen.findByText(/Early-pay discount/);
+    fireEvent.change(screen.getByLabelText('Check Amount'), { target: { value: '1212.26' } });
+    const previous = screen.getByLabelText('Allocate to CS-2026-0029');
+    fireEvent.change(previous, { target: { value: '25' } });
+    const customerBox = screen.getByRole('combobox', { name: 'Customer' });
+    const match = () => screen.queryByRole('button', { name: 'Fill CS-2026-0037' });
+    expect(match()).toBeEnabled();
+    fireEvent.change(customerBox, { target: { value: 'Other farm' } });
+    expect(match()).toBeNull();
+    fireEvent.blur(customerBox);
+    expect(match()).toBeNull();
+    expect(previous).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Clear' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: /^Fill .* on CS-2026-0037/ })).toBeDisabled();
+    fireEvent.click(screen.getByRole('button', { name: /keep Hartley Farms/i }));
+    expect(previous).toBeEnabled();
+    expect(screen.getByRole('button', { name: 'Clear' })).toBeEnabled();
+    expect(match()).toBeEnabled();
+    expect(previous).toHaveValue('25.00');
+    expect(screen.getByLabelText('Allocate to CS-2026-0037')).toHaveValue('');
+    fireEvent.click(screen.getByRole('button', { name: 'Fill CS-2026-0037' }));
+    fireEvent.change(customerBox, { target: { value: 'Other farm' } });
+    expect(screen.getByRole('button', { name: 'Undo the fill on CS-2026-0037' })).toBeDisabled();
+    fireEvent.keyDown(customerBox, { key: 'Escape' });
+    expect(screen.getByRole('button', { name: 'Undo the fill on CS-2026-0037' })).toBeEnabled();
   });
 
   it('names the invoice a check matches with its discount and fills only that one', async () => {
@@ -366,7 +507,7 @@ describe('Record Payment: early-pay discount (M5)', () => {
         } else {
           mockRpc.mockResolvedValueOnce(action === 'Stale list'
             ? { data: null, error: { message: 'STALE_INVOICE_LIST: list changed' } }
-            : { data: { success: true, allocation_set_id: 'saved', total_allocated_cents: 29400, prepay_created_cents: 0, invoices_paid: 1 }, error: null });
+            : { data: { success: true, allocation_set_id: '4b0d7369-cfd7-4d91-84cf-7fa419162e21', total_allocated_cents: 29400, prepay_created_cents: 0, invoices_paid: 1 }, error: null });
           click(/Apply Payment/);
           if (action === 'Stale list') await waitFor(() => expect(mockToast).toHaveBeenCalledWith('warning', expect.stringContaining('open invoices changed')));
           else fireEvent.click(await screen.findByRole('button', { name: new RegExp(action) }));
@@ -378,10 +519,130 @@ describe('Record Payment: early-pay discount (M5)', () => {
     );
   });
 
+  it.each(['stay', 'New Customer', 'Next Check'])('keeps a failed discount read on its saved receipt (%s)', async action => {
+    tables([inv('i-37', 'CS-2026-0037', 123700, 2474, '2099-12-11')]);
+    let fail!: (error: Error) => void;
+    const pending = new Promise((_, reject) => { fail = reject; });
+    let saved = false;
+    mockRpc.mockImplementation(async (name: string) => {
+      if (name === 'allocate_payment') {
+        saved = true;
+        return { data: { success: true, allocation_set_id: '601bc6b1-90c3-4526-919c-de9001b81059', total_allocated_cents: 121226, prepay_created_cents: 0, invoices_paid: 1 }, error: null };
+      }
+      if (name !== 'get_invoice_early_pay') return { data: null, error: null };
+      if (saved && mockRpc.mock.calls.filter(([n]) => n === name).length === 2) return pending;
+      return { data: [{ invoice_id: 'i-37', offer_cents: 2474, discount_date: '2099-12-11', taken_cents: 0, blocked: null }], error: null };
+    });
+    await pickCustomer();
+    await screen.findByText(/Early-pay discount/);
+    fireEvent.change(screen.getByLabelText('Check Amount'), { target: { value: '1212.26' } });
+    fireEvent.change(screen.getByLabelText('Check #'), { target: { value: '4473' } });
+    fireEvent.click(screen.getByRole('button', { name: /^Fill \$1,212\.26/ }));
+    fireEvent.click(screen.getByRole('button', { name: /Apply Payment/ }));
+    expect(await screen.findByText(/Checking early-pay discounts/)).toBeVisible();
+    if (action !== 'stay') fireEvent.click(screen.getByRole('button', { name: new RegExp(action) }));
+    await act(async () => fail(new Error('Disconnected')));
+    if (action === 'stay') {
+      expect(screen.getByText('Payment Applied Successfully')).toBeVisible();
+      expect(screen.getByText(/Payment saved\. Some early-pay discounts/)).toBeVisible();
+    } else expect(screen.queryByText(/Some early-pay discounts/)).toBeNull();
+    expect(mockRpc.mock.calls.filter(([n]) => n === 'allocate_payment')).toHaveLength(1);
+  });
+
+  it('prevents early-pay actions on invalid drafts and rejects a split restored over the ceiling', async () => {
+    tables([inv('a', 'A', 600000000000, 0, null), inv('b', 'B', 400000000100, 100, '2099-12-11'), inv('c', 'C', 600000000000, 0, null)]);
+    await pickCustomer();
+    await screen.findByText(/Early-pay discount/);
+    const set = (name: string, value: string) => fireEvent.change(screen.getByLabelText(name), { target: { value } });
+    set('Check Amount', '4000000000');
+    set('Allocate to A', '6000000000');
+    set('Allocate to C', '10000000000');
+    expect(screen.queryByRole('button', { name: /^Fill/ })).toBeNull();
+    set('Allocate to C', '');
+    fireEvent.click(screen.getByRole('button', { name: 'Fill B' }));
+    set('Check Amount', '4000000000.001');
+    expect(screen.queryByRole('button', { name: /Undo the fill/ })).toBeNull();
+    set('Check Amount', '4000000000');
+    set('Allocate to C', '10000000000');
+    expect(screen.queryByRole('button', { name: /Undo the fill/ })).toBeNull();
+    set('Allocate to C', '5000000000');
+    fireEvent.click(screen.getByRole('button', { name: 'Undo the fill on B' }));
+    expect(screen.getByText(/Combined allocations/)).toBeVisible();
+    expect(screen.queryByRole('button', { name: /Apply Payment/ })).toBeNull();
+    expect(screen.getByLabelText('Allocate to A')).toHaveValue('6000000000.00');
+    expect(mockRpc.mock.calls.some(([name]) => name === 'allocate_payment')).toBe(false);
+  });
+
+  it('keeps focus on the invoice when Undo restores a split over the ceiling, and never moves it later', async () => {
+    tables([inv('a', 'A', 600000000000, 0, null), inv('b', 'B', 400000000100, 100, '2099-12-11'), inv('c', 'C', 600000000000, 0, null)]);
+    await pickCustomer();
+    await screen.findByText(/Early-pay discount/);
+    const set = (name: string, value: string) => fireEvent.change(screen.getByLabelText(name), { target: { value } });
+    set('Check Amount', '4000000000');
+    set('Allocate to A', '6000000000');
+    fireEvent.click(screen.getByRole('button', { name: 'Fill B' }));
+    set('Allocate to C', '5000000000');
+    fireEvent.click(screen.getByRole('button', { name: 'Undo the fill on B' }));
+    expect(screen.getByText(/Combined allocations/)).toBeVisible();
+    expect(screen.getByLabelText('Allocate to B')).toHaveFocus();
+    // The clerk moves on to correct another invoice: the discount line coming back must not take the focus.
+    const other = screen.getByLabelText('Allocate to C');
+    act(() => other.focus());
+    fireEvent.change(other, { target: { value: '' } });
+    expect(screen.queryByText(/Combined allocations/)).toBeNull();
+    expect(screen.getByText(/Early-pay discount/)).toBeVisible();
+    expect(other).toHaveFocus();
+  });
+
+  it('forgets a split the match replaced once an over-limit amount is typed on that invoice', async () => {
+    tables([inv('b', 'B', 30000, 600, '2099-12-11'), inv('a', 'A', 30000, 0, null)]);
+    await pickCustomer();
+    await screen.findByText(/Early-pay discount/);
+    const set = (name: string, value: string) => fireEvent.change(screen.getByLabelText(name), { target: { value } });
+    set('Check Amount', '294');
+    set('Allocate to A', '25');
+    fireEvent.click(screen.getByRole('button', { name: 'Fill B' }));
+    set('Allocate to A', '10000000000');
+    expect(screen.queryByRole('button', { name: /Undo the fill/ })).toBeNull();
+    set('Allocate to A', '');
+    fireEvent.click(screen.getByRole('button', { name: 'Undo the fill on B' }));
+    expect(screen.getByLabelText('Allocate to A')).toHaveValue('');
+    expect(screen.getByLabelText('Allocate to B')).toHaveValue('');
+  });
+
+  it('keeps Clear and the match Fill off after a failed refresh, through a customer search and Keep', async () => {
+    const rows = [inv('b', 'B', 30000, 600, '2099-12-11'), inv('a', 'A', 30000, 0, null)];
+    tables(rows);
+    await pickCustomer();
+    await screen.findByText(/Early-pay discount/);
+    fireEvent.change(screen.getByLabelText('Check Amount'), { target: { value: '294' } });
+    fireEvent.change(screen.getByLabelText('Allocate to A'), { target: { value: '25' } });
+    const box = screen.getByRole('combobox', { name: 'Customer' });
+    const expectOff = () => {
+      expect(screen.getByRole('button', { name: 'Clear' })).toBeDisabled();
+      expect(screen.queryByRole('button', { name: 'Fill B' })).toBeNull();
+    };
+    mockFrom.mockImplementation((table: string) => buildChain(table === 'customers'
+      ? { data: [customer], error: null } : { data: null, error: { message: 'network' } }));
+    fireEvent.change(box, { target: { value: 'Hart' } });
+    fireEvent.click(await screen.findByRole('option', { name: /Hartley Farms/ }));
+    const retry = await screen.findByRole('button', { name: /Try again/ });
+    expectOff();
+    fireEvent.change(box, { target: { value: 'Other farm' } });
+    expectOff();
+    fireEvent.click(screen.getByRole('button', { name: /keep Hartley Farms/i }));
+    expectOff();
+    tables(rows);
+    fireEvent.click(retry);
+    expect(await screen.findByRole('button', { name: 'Fill B' })).toBeEnabled();
+    expect(screen.getByRole('button', { name: 'Clear' })).toBeEnabled();
+    expect(screen.getByLabelText('Allocate to A')).toHaveValue('25.00');
+  });
+
   it('names the discount taken in the success card, read back from the database', async () => {
     tables([inv('i-37', 'CS-2026-0037', 123700, 2474, '2099-12-11')]);
     mockRpc.mockImplementation((name: string) => Promise.resolve(name === 'allocate_payment'
-      ? { data: { success: true, allocation_set_id: 'set-1', total_allocated_cents: 121226, prepay_created_cents: 0, invoices_paid: 1 }, error: null }
+      ? { data: { success: true, allocation_set_id: '4b0d7369-cfd7-4d91-84cf-7fa419162e21', total_allocated_cents: 121226, prepay_created_cents: 0, invoices_paid: 1 }, error: null }
       : name === 'get_invoice_early_pay' ? { data: [{ invoice_id: 'i-37', offer_cents: 2474, discount_date: '2099-12-11', taken_cents: mockRpc.mock.calls.some(([n]) => n === 'allocate_payment') ? 2474 : 0, blocked: null }], error: null }
         : { data: null, error: null }));
     await pickCustomer();
@@ -397,7 +658,7 @@ describe('Record Payment: early-pay discount (M5)', () => {
   it('says the offer was withdrawn and what is still owed when the save took no discount (S4, Taha 8 Dec)', async () => {
     tables([inv('i-37', 'CS-2026-0037', 123700, 2474, '2099-12-11')]);
     mockRpc.mockImplementation((name: string) => Promise.resolve(name === 'allocate_payment'
-      ? { data: { success: true, allocation_set_id: 'set-1', total_allocated_cents: 121226, prepay_created_cents: 0, invoices_paid: 0 }, error: null }
+      ? { data: { success: true, allocation_set_id: '4b0d7369-cfd7-4d91-84cf-7fa419162e21', total_allocated_cents: 121226, prepay_created_cents: 0, invoices_paid: 0 }, error: null }
       : name === 'get_invoice_early_pay' ? { data: [{ invoice_id: 'i-37', offer_cents: mockRpc.mock.calls.some(([n]) => n === 'allocate_payment') ? 0 : 2474, discount_date: '2099-12-11', taken_cents: 0, blocked: null }], error: null }
         : { data: null, error: null }));
     await pickCustomer();

@@ -509,7 +509,6 @@ export default function GettingStarted() {
             <p>In <strong>Receiving → Quick Receive</strong>, search for products and enter usable quantities. Click <strong>Review &amp; Match</strong> and check how much goes to each open PO before confirming. Receive separate lots of the same product one at a time.</p>
           </GuideStep>
           <Tip>The <strong>Receiving Log</strong> keeps a full audit trail of everything received. You can reverse a receiving record if there was an error.</Tip>
-          <Tip>Use <strong>&quot;Import from PDF&quot;</strong> on the PO list page to auto-extract items from supplier invoices via OCR.</Tip>
         </GuideSection>
       )}
 
@@ -641,10 +640,6 @@ export default function GettingStarted() {
             <li className="flex gap-2">
               <ArrowDown className="w-4 h-4 text-crx-green shrink-0 mt-1" />
               <span><strong>Inline editing:</strong> On the Products and Inventory pages, click any editable cell to change values directly in the table — no need to open a detail page.</span>
-            </li>
-            <li className="flex gap-2">
-              <ArrowDown className="w-4 h-4 text-crx-green shrink-0 mt-1" />
-              <span><strong>PDF imports:</strong> On the Supplier POs page, use &quot;Import from PDF&quot; to upload supplier invoices. OCR extracts product names, quantities, and costs automatically.</span>
             </li>
             <li className="flex gap-2">
               <ArrowDown className="w-4 h-4 text-crx-green shrink-0 mt-1" />

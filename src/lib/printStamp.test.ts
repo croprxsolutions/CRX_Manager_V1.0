@@ -24,6 +24,13 @@ describe('stampJobPrinted', () => {
     expect(mockRpc).toHaveBeenCalledWith('stamp_job_printed', { p_job_id: 'job-1' });
   });
 
+  it('sends the key when a retry must replay the first attempt', async () => {
+    mockRpc.mockResolvedValue({ data: { success: true, job_id: 'job-1' }, error: null });
+
+    await stampJobPrinted('job-1', 'key-1');
+    expect(mockRpc).toHaveBeenCalledWith('stamp_job_printed', { p_job_id: 'job-1', p_idempotency_key: 'key-1' });
+  });
+
   it('throws the RPC payload error when the RPC reports failure', async () => {
     mockRpc.mockResolvedValue({ data: { success: false, error: 'Job not found or not visible' }, error: null });
 

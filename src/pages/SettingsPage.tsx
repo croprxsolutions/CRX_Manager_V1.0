@@ -2,7 +2,7 @@ import { toSentryError } from '../lib/sentryError';
 import { billingM4Enabled } from '../lib/billingFeatures';
 import { useEffect, useState, useRef, type ReactNode } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { Save, UserPlus, Pencil, Shield, Users, KeyRound, Receipt, Sprout, Building2, Minus, Plus } from 'lucide-react';
+import { AlertTriangle, RefreshCw, Save, UserPlus, Pencil, Shield, Users, KeyRound, Receipt, Sprout, Building2, Minus, Plus } from 'lucide-react';
 import Card from '../components/ui/Card';
 import Button from '../components/ui/Button';
 import Input from '../components/ui/Input';
@@ -386,6 +386,30 @@ function UserPermissionsPanel({
 
 // --- Settings Page ---
 
+/** The failed user list. Try again stays focusable while a reload runs, so a keyboard user keeps their place (#3792). */
+function UsersLoadFailed({ retrying, onRetry }: { retrying: boolean; onRetry: () => void }) {
+  return (
+    <div role="alert">
+      <EmptyState
+        icon={<AlertTriangle className="w-6 h-6 text-amber-600" strokeWidth={1.75} />}
+        title="Users could not be loaded"
+        description="This does not mean the records are gone. Check your connection and try again."
+        action={
+          <Button
+            variant="secondary"
+            icon={<RefreshCw className={`w-4 h-4 ${retrying ? 'motion-safe:animate-spin' : ''}`} />}
+            aria-disabled={retrying}
+            className={retrying ? 'cursor-not-allowed opacity-50' : ''}
+            onClick={retrying ? undefined : onRetry}
+          >
+            {retrying ? 'Trying again…' : 'Try again'}
+          </Button>
+        }
+      />
+    </div>
+  );
+}
+
 export default function SettingsPage() {
   const { role, profile } = useAuth();
   const navigate = useNavigate();
@@ -428,7 +452,11 @@ export default function SettingsPage() {
   const [newRole, setNewRole] = useState<UserRole>('sales_rep');
   const [newPassword, setNewPassword] = useState('');
   const [newPhone, setNewPhone] = useState('');
-  const [creatingUser, setCreatingUser] = useState(false);
+  // Who is being created right now, or null.
+  const [creatingUserName, setCreatingUserName] = useState<string | null>(null);
+  // Goes up whenever the Add User form is edited or cleared, so a finished save only clears the draft it sent (#3793).
+  const newUserDraftRef = useRef(0);
+  const submittedUserDraftRef = useRef(0);
 
   // Edit user state
   const [editModalOpen, setEditModalOpen] = useState(false);
@@ -445,11 +473,16 @@ export default function SettingsPage() {
   const [passwordTarget, setPasswordTarget] = useState<Profile | null>(null);
   const [adminSetPassword, setAdminSetPassword] = useState('');
   const [adminConfirmPassword, setAdminConfirmPassword] = useState('');
-  const [settingPassword, setSettingPassword] = useState(false);
+  // Whose password is being saved right now, or null.
+  const [settingPasswordName, setSettingPasswordName] = useState<string | null>(null);
+  // Goes up whenever the Set Password form is opened or edited, so a finished save only closes the draft it sent (#3795).
+  const passwordDraftRef = useRef(0);
   const [pageLoading, setPageLoading] = useState(true);
   const [usersLoadError, setUsersLoadError] = useState(false);
   // Only the newest users read may change the list or its error state (Try again can overlap a slower read).
   const usersLoadSeqRef = useRef(0);
+  const [usersLoading, setUsersLoading] = useState(false);
+  const usersBodyRef = useRef<HTMLDivElement>(null);
   // The settings read failed: the forms would show blank defaults, and saving them would overwrite the
   // real values, so they are replaced by the failed state and every save is refused (To-Do 10.5).
   const [settingsLoadError, setSettingsLoadError] = useState(false);
@@ -535,24 +568,29 @@ export default function SettingsPage() {
   const fetchUsers = async () => {
     const seq = ++usersLoadSeqRef.current;
     setUsers(null);
+    setUsersLoading(true);
     // Codex P2 (PR #59, 2026-05-16): exclude entity_recipient service profiles
     // (CMCTW LLC, Crop Rx Solutions) from the user-management table — they
     // can't log in and showing them in the Edit/Set-Password UI risks an
     // admin accidentally setting a real password and defeating the
     // "can never log in" guarantee from migration 20260516090000.
-    const { data, error } = await supabase
+    const loaded = await supabase
       .from('profiles')
       .select('*')
       .neq('role', 'entity_recipient')
-      .order('full_name');
+      .order('full_name')
+      .then(({ data, error }) => (error || !Array.isArray(data) ? null : (data as Profile[])), () => null);
     if (seq !== usersLoadSeqRef.current) return;
-    if (error) {
+    setUsersLoading(false);
+    if (!loaded) {
       toast('error', 'Failed to load users');
       setUsersLoadError(true);
       return;
     }
+    // The list replaces the Try again button: keep keyboard focus in this section.
+    if (usersBodyRef.current?.contains(document.activeElement)) usersBodyRef.current.focus();
     setUsersLoadError(false);
-    setUsers((data || []) as Profile[]);
+    setUsers(loaded);
   };
 
   useEffect(() => {
@@ -787,6 +825,7 @@ export default function SettingsPage() {
   };
 
   const resetNewUserDraft = () => {
+    newUserDraftRef.current += 1;
     setNewEmail('');
     setNewName('');
     setNewPassword('');
@@ -794,10 +833,10 @@ export default function SettingsPage() {
     setNewPhone('');
   };
 
-  // Dismissing an unsent draft starts the next Add User fresh; a draft mid-request is kept so a failed create can be retried.
+  // Dismissing an unsent draft starts the next Add User fresh; the draft being saved is kept so a failed create can be retried.
   const dismissAddUser = () => {
     setUserModalOpen(false);
-    if (!creatingUser) resetNewUserDraft();
+    if (creatingUserName === null || newUserDraftRef.current !== submittedUserDraftRef.current) resetNewUserDraft();
   };
 
   const handleCreateUser = async () => {
@@ -806,15 +845,20 @@ export default function SettingsPage() {
       toast('error', 'Password must be at least 6 characters');
       return;
     }
-    setCreatingUser(true);
+    const draft = newUserDraftRef.current;
+    submittedUserDraftRef.current = draft;
+    // True from the moment the request leaves until its reply is understood: the login may exist by then.
+    let outcomeUnknown = false;
+    setCreatingUserName(newName);
     try {
       const session = (await supabase.auth.getSession()).data.session;
       if (!session) {
         toast('error', 'You are not logged in. Please sign in again.');
-        setCreatingUser(false);
+        setCreatingUserName(null);
         return;
       }
 
+      outcomeUnknown = true;
       const response = await fetch(
         `${import.meta.env.VITE_SUPABASE_URL}/functions/v1/create-user`,
         {
@@ -836,6 +880,7 @@ export default function SettingsPage() {
 
       const data = await response.json();
       const newUserId: string | null = response.ok && !data?.error ? data.user.id : null;
+      outcomeUnknown = false;
       if (!newUserId) {
         let message = data?.error || `Request failed (${response.status})`;
         if (/already (been )?registered|already exists/i.test(String(data?.error ?? ''))) {
@@ -852,7 +897,7 @@ export default function SettingsPage() {
             message = `${newEmail} already has a blocked, not-yet-activated login (${pending.full_name}). If you just created it, open it in the list, set the name and role, mark it active, and set its password; if you did not, leave it blocked.`;
           }
         }
-        toast('error', message);
+        toast('error', `${newName} was not added: ${message}`);
         if (message !== data?.error) fetchUsers();
       } else {
         // handle_new_user (migration 20261022023000) creates every new login as an inactive,
@@ -889,23 +934,30 @@ export default function SettingsPage() {
             ? activationError
             : `The login ${newEmail} was created but could not be confirmed active (${activationError}). Check it in the list; if it is not active, open it, set the name and role, and mark it active.`);
           if (profile) logActivity({ event: 'user_created', description: `User ${newEmail} created but not activated`, performedBy: profile.id });
-          setUserModalOpen(false);
+          if (newUserDraftRef.current === draft) setUserModalOpen(false);
           fetchUsers();
-          setCreatingUser(false);
+          setCreatingUserName(null);
           return;
         }
         newUserRoleIdem.resetKeyFor(newUserId);
-        toast('success', 'User created successfully');
+        toast('success', `User ${newName} created`);
         if (profile) logActivity({ event: 'user_created', description: `User ${newName} (${newRole}) created`, performedBy: profile.id });
-        setUserModalOpen(false);
-        resetNewUserDraft();
+        if (newUserDraftRef.current === draft) {
+          setUserModalOpen(false);
+          resetNewUserDraft();
+        }
         fetchUsers();
       }
     } catch (err) {
       Sentry.captureException(toSentryError(err), { extra: { context: 'create_user' } });
-      toast('error', err instanceof Error ? err.message : 'Failed to create user');
+      if (outcomeUnknown) {
+        toast('error', `No clear reply for ${newName}: the login ${newEmail} may or may not have been created. Check the user list before trying again.`);
+        fetchUsers();
+      } else {
+        toast('error', `${newName} was not added: ${err instanceof Error ? err.message : 'something went wrong'}`);
+      }
     }
-    setCreatingUser(false);
+    setCreatingUserName(null);
   };
 
   const openEditModal = (user: Profile) => {
@@ -1018,6 +1070,7 @@ export default function SettingsPage() {
   };
 
   const openPasswordModal = (user: Profile) => {
+    passwordDraftRef.current += 1;
     setPasswordTarget(user);
     setAdminSetPassword('');
     setAdminConfirmPassword('');
@@ -1034,15 +1087,19 @@ export default function SettingsPage() {
       toast('error', 'Passwords do not match');
       return;
     }
-    setSettingPassword(true);
+    const draft = passwordDraftRef.current;
+    // True from the moment the request leaves until its reply is read: the password may have changed by then.
+    let outcomeUnknown = false;
+    setSettingPasswordName(passwordTarget.full_name);
     try {
       const session = (await supabase.auth.getSession()).data.session;
       if (!session) {
         toast('error', 'You are not logged in. Please sign in again.');
-        setSettingPassword(false);
+        setSettingPasswordName(null);
         return;
       }
 
+      outcomeUnknown = true;
       const response = await fetch(
         `${import.meta.env.VITE_SUPABASE_URL}/functions/v1/create-user`,
         {
@@ -1061,21 +1118,26 @@ export default function SettingsPage() {
       );
 
       const data = await response.json();
+      outcomeUnknown = false;
       if (!response.ok || data?.error) {
-        toast('error', data?.error || `Request failed (${response.status})`);
+        toast('error', `Password for ${passwordTarget.full_name}: ${data?.error || `Request failed (${response.status})`}`);
       } else {
         toast('success', `Password updated for ${passwordTarget.full_name}`);
         if (profile) logActivity({ event: 'user_password_reset', description: `Admin reset password for ${passwordTarget.full_name}`, performedBy: profile.id });
-        setPasswordModalOpen(false);
-        setPasswordTarget(null);
-        setAdminSetPassword('');
-        setAdminConfirmPassword('');
+        if (passwordDraftRef.current === draft) {
+          setPasswordModalOpen(false);
+          setPasswordTarget(null);
+          setAdminSetPassword('');
+          setAdminConfirmPassword('');
+        }
       }
     } catch (err) {
       Sentry.captureException(toSentryError(err), { extra: { context: 'admin_reset_password' } });
-      toast('error', err instanceof Error ? err.message : 'Failed to set password');
+      toast('error', outcomeUnknown
+        ? `No clear reply for ${passwordTarget.full_name}: the password may or may not have changed. Set it again to be sure.`
+        : `Password for ${passwordTarget.full_name} was not changed: ${err instanceof Error ? err.message : 'something went wrong'}`);
     }
-    setSettingPassword(false);
+    setSettingPasswordName(null);
   };
 
   if (role !== 'admin') return null;
@@ -1135,8 +1197,9 @@ export default function SettingsPage() {
       )}
 
       <SectionCard id="settings-users" icon={<Users className="w-5 h-5" />} title="Users" action={addUserButton}>
+        <div ref={usersBodyRef} tabIndex={-1} role="group" aria-label="User list" className="focus:outline-none">
         {usersLoadError ? (
-          <LoadFailedState title="Users could not be loaded" onRetry={() => void fetchUsers()} />
+          <UsersLoadFailed retrying={usersLoading} onRetry={() => void fetchUsers()} />
         ) : users === null ? (
           <p role="status" className="text-sm text-secondary">Refreshing users…</p>
         ) : users.length === 0 ? (
@@ -1218,6 +1281,7 @@ export default function SettingsPage() {
             </div>
           </>
         )}
+        </div>
       </SectionCard>
 
       {settingsLoadError ? (
@@ -1630,7 +1694,7 @@ export default function SettingsPage() {
       )}
 
       <Modal open={userModalOpen} onClose={dismissAddUser} title="Add" accent="User">
-        <div className="space-y-4">
+        <div className="space-y-4" onChange={() => { newUserDraftRef.current += 1; }}>
           <Input label="Full Name" value={newName} onChange={(e) => setNewName(e.target.value)} autoComplete="off" />
           {/* The browser must not fill in the signed-in admin's own saved login here. */}
           <Input label="Email" type="email" value={newEmail} onChange={(e) => setNewEmail(e.target.value)} autoComplete="off" />
@@ -1651,9 +1715,10 @@ export default function SettingsPage() {
             </select>
           </div>
           <Input label="Phone" type="tel" value={newPhone} onChange={(e) => setNewPhone(e.target.value)} autoComplete="off" />
+          {creatingUserName !== null && <p role="status" className="text-sm text-secondary">Creating {creatingUserName}…</p>}
           <div className="flex justify-end gap-2 pt-2">
             <Button variant="secondary" onClick={dismissAddUser}>Cancel</Button>
-            <Button onClick={handleCreateUser} loading={creatingUser}>Create User</Button>
+            <Button onClick={handleCreateUser} loading={creatingUserName !== null}>Create User</Button>
           </div>
         </div>
       </Modal>
@@ -1735,7 +1800,7 @@ export default function SettingsPage() {
       />
 
       <Modal open={passwordModalOpen} onClose={() => setPasswordModalOpen(false)} title="Set" accent="Password">
-        <div className="space-y-4">
+        <div className="space-y-4" onChange={() => { passwordDraftRef.current += 1; }}>
           {passwordTarget && (
             <p className="text-sm text-secondary">
               Setting a new password for <strong>{passwordTarget.full_name}</strong> ({passwordTarget.email})
@@ -1758,9 +1823,10 @@ export default function SettingsPage() {
             placeholder="Re-enter the password"
             autoComplete="new-password"
           />
+          {settingPasswordName !== null && <p role="status" className="text-sm text-secondary">Saving the password for {settingPasswordName}…</p>}
           <div className="flex justify-end gap-2 pt-2">
             <Button variant="secondary" onClick={() => setPasswordModalOpen(false)}>Cancel</Button>
-            <Button onClick={handleSetPassword} loading={settingPassword}>Update Password</Button>
+            <Button onClick={handleSetPassword} loading={settingPasswordName !== null}>Update Password</Button>
           </div>
         </div>
       </Modal>

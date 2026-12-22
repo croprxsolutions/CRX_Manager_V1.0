@@ -82,8 +82,6 @@ DECLARE
   v_remaining  bigint;
   v_app_id     uuid;
   v_existing   jsonb;
-  v_memo_found   boolean;
-  v_target_found boolean;
 BEGIN
   -- ---- gates (auth / actor / role) ----
   v_actor := auth.uid();
@@ -136,22 +134,20 @@ BEGIN
   END IF;
 
   SELECT * INTO v_memo   FROM invoices WHERE id = p_credit_memo_id;
-  v_memo_found := FOUND;
+  IF NOT FOUND THEN RAISE EXCEPTION 'CREDIT_MEMO_NOT_FOUND'; END IF;
   SELECT * INTO v_target FROM invoices WHERE id = p_target_invoice_id;
-  v_target_found := FOUND;
+  IF NOT FOUND THEN RAISE EXCEPTION 'TARGET_INVOICE_NOT_FOUND'; END IF;
 
   -- Decided on the locked rows and before any saved result is returned, so a retry is checked like a first
   -- call: both records must be under a sales rep's own name (they are its salesperson, or it has none and they
   -- created it), the rule post_invoice and save_invoice use. Admins are not limited.
   IF v_actor_role = 'sales_rep' THEN
-    IF v_target_found
-       AND NOT (v_target.salesman_id IS NOT DISTINCT FROM v_actor
-             OR (v_target.salesman_id IS NULL AND v_target.created_by IS NOT DISTINCT FROM v_actor)) THEN
+    IF NOT (v_target.salesman_id IS NOT DISTINCT FROM v_actor
+         OR (v_target.salesman_id IS NULL AND v_target.created_by IS NOT DISTINCT FROM v_actor)) THEN
       RAISE EXCEPTION 'INVOICE_SCOPE_DENIED: a sales rep applies credits only on invoices under their own name';
     END IF;
-    IF v_memo_found
-       AND NOT (v_memo.salesman_id IS NOT DISTINCT FROM v_actor
-             OR (v_memo.salesman_id IS NULL AND v_memo.created_by IS NOT DISTINCT FROM v_actor)) THEN
+    IF NOT (v_memo.salesman_id IS NOT DISTINCT FROM v_actor
+         OR (v_memo.salesman_id IS NULL AND v_memo.created_by IS NOT DISTINCT FROM v_actor)) THEN
       RAISE EXCEPTION 'CREDIT_MEMO_SCOPE_DENIED: a sales rep applies only credit memos under their own name';
     END IF;
   END IF;
@@ -172,9 +168,6 @@ BEGIN
       RETURN (v_existing->>'application_id')::uuid;
     END IF;
   END IF;
-
-  IF NOT v_memo_found THEN RAISE EXCEPTION 'CREDIT_MEMO_NOT_FOUND'; END IF;
-  IF NOT v_target_found THEN RAISE EXCEPTION 'TARGET_INVOICE_NOT_FOUND'; END IF;
 
   -- ---- eligibility (re-checked after locking) ----
   IF v_memo.deleted_at IS NOT NULL OR v_target.deleted_at IS NOT NULL THEN
@@ -277,7 +270,7 @@ BEGIN
      OR EXISTS (
        SELECT 1 FROM pg_proc p
         WHERE p.oid = to_regprocedure('public.apply_credit_memo_to_invoice(uuid,uuid,bigint,uuid,text)')
-          AND (md5(replace(p.prosrc, chr(13), '')) IS DISTINCT FROM 'c4d30f7da6ecc4ddf0bbed4232e5ab9c'
+          AND (md5(replace(p.prosrc, chr(13), '')) IS DISTINCT FROM '5841767027915134517b9406a5a92089'
             OR p.proowner <> 'postgres'::regrole
             OR NOT p.prosecdef
             OR p.proconfig IS DISTINCT FROM ARRAY['search_path=public, pg_temp']::text[]

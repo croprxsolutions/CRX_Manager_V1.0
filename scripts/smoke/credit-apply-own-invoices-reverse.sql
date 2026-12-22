@@ -25,7 +25,7 @@ BEGIN
      OR EXISTS (
        SELECT 1 FROM pg_proc p
         WHERE p.oid = to_regprocedure('public.apply_credit_memo_to_invoice(uuid,uuid,bigint,uuid,text)')
-          AND (md5(replace(p.prosrc, chr(13), '')) IS DISTINCT FROM 'c4d30f7da6ecc4ddf0bbed4232e5ab9c'
+          AND (md5(replace(p.prosrc, chr(13), '')) IS DISTINCT FROM '5841767027915134517b9406a5a92089'
             OR p.proowner <> 'postgres'::regrole
             OR NOT p.prosecdef
             OR p.proconfig IS DISTINCT FROM ARRAY['search_path=public, pg_temp']::text[]

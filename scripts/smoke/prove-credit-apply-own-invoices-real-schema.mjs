@@ -184,6 +184,15 @@ function proveRule() {
   check('P9 an admin\'s retry after the same move returns the first result', attempt(ADMIN,
     `${first} ${move} ${asUser(`t := ${apply(MEMO.own, INV.own, 2500, 'co-retry')}::text;`)} v := (t = u::text) || ' | ' || ${ledger(INV.own)};`),
   'ok|true | 1,2500');
+  check('P9 a retry after only the credit memo went to another rep', attempt(REP_A,
+    `${first} UPDATE public.invoices SET salesman_id = '${REP_B}' WHERE id = '${MEMO.own}';
+     ${refuse(`PERFORM ${apply(MEMO.own, INV.own, 2500, 'co-retry')};`)} v := split_part(t, ':', 1) || ' | ' || ${ledger(INV.own)};`),
+  'ok|CREDIT_MEMO_SCOPE_DENIED | 1,2500');
+  check('P9 a retry by someone who was an admin and is now a sales rep', attempt(ADMIN_2,
+    `${asUser(`u := ${apply(MEMO.other, INV.other, 2500, 'co-retry')};`)} ${signIn(ADMIN)}
+     UPDATE public.profiles SET role = 'sales_rep' WHERE id = '${ADMIN_2}'; ${signIn(ADMIN_2)}
+     ${refuse(`PERFORM ${apply(MEMO.other, INV.other, 2500, 'co-retry')};`)} v := split_part(t, ':', 1) || ' | ' || ${ledger(INV.other)};`),
+  'ok|INVOICE_SCOPE_DENIED | 1,2500');
   check('P9 another rep sending the same request', attempt(REP_A,
     `${first} ${signIn(REP_B)} ${refuse(`PERFORM ${apply(MEMO.own, INV.own, 2500, 'co-retry')};`)} v := split_part(t, ':', 1);`), 'ok|INVOICE_SCOPE_DENIED');
 }

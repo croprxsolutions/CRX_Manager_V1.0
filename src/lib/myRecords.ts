@@ -16,7 +16,7 @@ export function isMyRecord(
  * The server's rule for a rep changing an invoice (INVOICE_SCOPE_DENIED); the screen only mirrors it.
  */
 export function isUnderOwnName(
-  invoice: { salesman_id?: string | null; created_by?: string | null },
+  invoice: { salesman_id: string | null; created_by: string | null },
   userId: string | null | undefined,
 ): boolean {
   if (!userId) return false;

@@ -13,7 +13,7 @@ Date: 2026-12-21. Read against `origin/staging` at `7c3efa7501` and the live def
 ## State and failure
 
 - **When it is decided:** after both invoices are locked. The caller's profile row is then locked too and the role read again, so an owner or role change that lands during the wait counts. Lock order: retry key, both invoices by id, profile (the same tail as `create_quote_version`). The profile lock stays `FOR SHARE`, because `void_payment` and others take it before the invoices.
-- **Retry:** the same key with the same credit, invoice and amount returns the first result and writes once, provided the caller still passes the role and own-name checks. If the invoice has since gone to another rep, the first rep is refused; the credit already applied stays, and an admin's retry returns the first result. A key reused with other values is refused. A retry now waits for the invoice locks like a first call.
+- **Retry:** the same key with the same credit, invoice and amount returns the first result and writes once while the saved key exists (24 hours, as today), provided the caller still passes the role and own-name checks. Whoever owns both records now is who counts, not who sent it first: if either has since gone to another rep, the first rep is refused; the credit already applied stays, and an admin's retry returns the first result. A key reused with other values is refused. A retry now waits for the invoice locks like a first call.
 - **Existing rows:** none rewritten. Applications already recorded stay.
 - **Scope:** applying a credit memo. Prepay credits and other credit actions keep today's rules.
 - **Not changed:** amount limits, same-customer rule, period check, ledger and audit rows, grants, owner, `search_path`.
@@ -34,10 +34,10 @@ Database cases run on a full-chain local replay as the signed-in `authenticated`
 - P6 Office, driver, applicator and a deactivated rep are refused.
 - P7 The existing limits still refuse: over the credit, over the balance, another customer, credit onto credit, unknown records.
 - P8 When a request is retried, then the first result returns and nothing is written twice, also after the credit paid the invoice off.
-- P9 When the key is reused with another amount, by another rep, or after the invoice went to another rep, then it is refused; an admin's retry still returns the first result.
+- P9 When the key is reused with another amount, by a rep who does not own both records, after the invoice or only the credit memo went to another rep, or by an admin who is now a sales rep, then it is refused; an admin's retry still returns the first result.
 - P10 When the invoice or the credit memo goes to another rep while the rep's credit waits, then it is refused.
 - P11 When an admin becomes a sales rep while their credit waits, then the sales rep rule applies; a rep deactivated during the wait is refused.
-- P12 When the same request is sent twice at once, then both get one result and one ledger row exists; also when the saved key expires during a retry's wait.
+- P12 When the same request is sent twice at once, then both get one result and one ledger row exists; also when the saved key is removed as expired during a retry's wait (the proof removes the row).
 - Catalog: attributes and grants are unchanged, the file refuses to run outside one transaction, the reverse restores the previous body, and the candidate applies again.
 - Screen (`InvoiceDetail.test.tsx`): Apply credit is offered or not for each owner combination, the credit list is filtered, and the empty list is explained.
 
@@ -49,4 +49,4 @@ Database cases run on a full-chain local replay as the signed-in `authenticated`
 
 ## Open business decisions
 
-None block the build. The credit-memo half is read from the 2026-10-13 rule, not from Mason's own words on 2026-12-21, so it is named to him with the PR. Its one practical effect: when an order's rep and an invoice's rep differ, the return's credit memo carries the order's rep, so an admin applies it. The screen already works that way, because the invoice's rep cannot see that credit memo.
+None block the build. The credit-memo half is read from the 2026-10-13 rule, not from Mason's own words on 2026-12-21, so it is named to him with the PR. Its one practical effect: when an order's rep and an invoice's rep differ, the return's credit memo carries the order's rep, so an admin applies it. The invoice's rep already does not see that credit memo unless they typed it themselves.

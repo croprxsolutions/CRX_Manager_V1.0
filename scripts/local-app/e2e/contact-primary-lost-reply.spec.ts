@@ -69,8 +69,8 @@ test('a promotion that commits but loses its reply is shown as saved (add, then 
   if (!(await add.isVisible())) await page.getByRole('button', { name: /^Contacts/ }).first().click();
   await expect(page.getByText(editName, { exact: true })).toBeVisible();
   // The innermost row that holds this contact's name and an Edit button.
-  const row = page.locator('div.p-4').filter({ has: page.getByText(editName, { exact: true }) }).filter({ has: page.getByRole('button', { name: 'Edit' }) }).last();
-  await row.getByRole('button', { name: 'Edit' }).click();
+  const row = page.locator('div.p-4').filter({ has: page.getByText(editName, { exact: true }) }).filter({ has: page.getByRole('button', { name: 'Edit', exact: true }) }).last();
+  await row.getByRole('button', { name: 'Edit', exact: true }).click();
   const editForm = page.getByRole('dialog').filter({ hasText: 'Save Contact' });
   await editForm.getByLabel('Role').fill('Manager (invented)');
   await editForm.getByRole('checkbox', { name: 'Primary contact' }).check();

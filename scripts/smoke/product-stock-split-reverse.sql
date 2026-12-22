@@ -1,4 +1,5 @@
--- Reverse of 20270416060000_product_stock_split.sql. Run last, in the same transaction as
+-- Reverse of 20270416060000_product_stock_split.sql. FIRST run product-stock-split-lock-order-reverse.sql (20270430000200: the
+-- feed trigger function it re-emits reads product_stock_splits, so dropping the table before it would break large stock changes). Run last, in the same transaction as
 -- product-stock-split-followups-reverse.sql and product-stock-split-products-page-reverse.sql (in that order).
 -- Drops the Split stock functions and record table ONLY while no split has been recorded. Once a split exists,
 -- undo it by splitting back (the record and both ledger rows stay); never delete product_stock_splits rows.

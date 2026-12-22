@@ -3196,6 +3196,8 @@ const MUTATOR_INVENTORY_EXEMPT: Record<string, string> = {
   _epa_registration_insert: 'internal REG-1 helper (20261231200000): called only by the keyed registration writers after their own replay check; every API-role EXECUTE is revoked',
   _epa_registration_update: 'internal REG-1 helper (20261231200000): called only by the keyed registration writers after their own replay check; every API-role EXECUTE is revoked',
   // 20270109100400 (#1868 sales tax not revenue, local candidate): private helper and trigger function. Prune once applied.
+  trg_inventory_significant_change:
+    'AFTER UPDATE row trigger on inventory (re-emitted by 20270430000200) that writes the large-change feed line inside the stock writer\'s own transaction; its API-role EXECUTE is revoked and PostgreSQL refuses direct calls of a trigger function.',
   trg_freeze_credit_sales_tax_20270109: '#1868 trigger function (20270109100400): deferred constraint trigger and immediate clear trigger on invoices for credit memos, both call _freeze_credit_sales_tax_20270109; never an RPC, every API-role EXECUTE is revoked',
   // 20270410150000 (#2679 count once, local candidate): trigger function, never an RPC. Prune once applied.
   // REI/PHI not applicable (local candidate 20270303130000): re-issued trigger function, never an RPC. Prune once applied.

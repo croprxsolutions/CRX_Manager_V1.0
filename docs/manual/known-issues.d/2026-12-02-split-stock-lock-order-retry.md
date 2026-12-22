@@ -1,20 +1,18 @@
-## 2026-12-02 — Split stock can collide with a count finishing or a return cancel, and one must retry
+## 2026-12-02 — Split stock can still collide with a count created and finished at the same moment, or an order listing both sizes, and one must retry
 
-**Severity:** MED. **Area:** Inventory, Split stock (#2835). **Status:** OPEN (deferred).
-**Owner:** unassigned. **Tracked:** #2835 (Sol round 4 MED; RLS review L2).
+**Severity:** LOW. **Area:** Inventory, Split stock (#2835). **Status:** OPEN (narrowed 2026-12-21; the rest of the original entry is fixed by `20270430000200_split_stock_lock_order_and_single_feed_line.sql`).
+**Owner:** unassigned. **Tracked:** #2835, #2998.
 
-Split stock locks the two products' Main Warehouse stock rows in product order. Finishing a
-stock count locks the same rows in stock-row order, and cancelling a received return that
-holds both sizes may lock them in another order. If an admin does one of those at the very
-moment someone confirms a split between the same two products, PostgreSQL stops one of the
-two with a "deadlock detected" error. Nothing is saved by the stopped action and no stock is
-wrong; the person retries. A split would have been refused anyway while that count was open.
+Fixed from the split side: a split now takes the PO/stock lock (73492009) that PO receiving, field loads, job completion and the shared
+stock-row locker already take, so those no longer deadlock with it or fail with a duplicate-row error; and it refuses
+`STOCK_SPLIT_COUNT_OPEN` before locking stock rows, so a count being finished no longer deadlocks with it. Return cancel, tote fill and
+delivery completion already lock stock rows in product-id order, the split's order.
 
-Two more paths can clash the same way (Taha's #2835 review, LOW 2): receiving a PO locks stock
-rows in PO-line order, so a PO that lists the target size before the source size, received
-during a split, can deadlock, or fail with a duplicate-row error if the split just created the
-target's first stock row; and the shared stock-row locker used by field loads and job completion
-(#2769) locks existing rows first and creates missing ones after, while a split creates the
-target row first. Either way one side errors and the person retries; nothing is half-saved.
-Follow-up: lock the stock rows in one shared order in all these paths (or have the split lock
-existing rows first, then create and lock the new target row). Tracked on #2998.
+Still open (cannot be fixed from the split side, which was the scope):
+- Stock-count completion locks rows in stock-row-id order (the split uses product-id order). A count created and started completing between the split's early check and its row locks
+  (the split's lock waits are capped at 5 s, then it answers "another stock change is in progress, try again") could still meet it; the check under the locks refuses it, but PostgreSQL may stop one side first.
+- Order lines, quick deliveries and receiving a return lock stock rows in line order and do not take the PO/stock lock. An order or
+  return listing both sizes, saved at the very moment of a split between them, can deadlock.
+- Deleting a stock row only TRIES the PO/stock lock, so while a split runs it is refused with the "a purchase order is being saved" message; retry.
+Either way one side is stopped with "deadlock detected", nothing is saved by it, and the person retries. Follow-up: have those paths
+lock in product-id order (supplier order, dispatch and counting code, owned elsewhere).

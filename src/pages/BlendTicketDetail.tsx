@@ -199,7 +199,8 @@ function BlendTicketDetail({ id }: { id: string | undefined }) {
   const quotePriceIdem = useIdempotencyKey('set_blend_ticket_product_quote_price', profile?.id || '');
   // Each of these ends by reloading or leaving the ticket, so an edit made meanwhile would be lost.
   const actionInFlight = saving || savingFields || creatingInvoice || savingQuotePrices || reviewing;
-  const editorLocked = actionInFlight || refreshing || ticketLoadFailed;
+  // The price picker counts too: saving its pick reloads the ticket.
+  const editorLocked = actionInFlight || refreshing || ticketLoadFailed || quotePriceChoices !== null;
   // Leaving stays possible while a review or invoice waits on the server; its late reply is handled.
   const leaveLocked = saving || savingFields || refreshing || ticketLoadFailed;
   // The lock disables the button that opened the confirmation, so the dialog cannot hand focus back to it.
@@ -209,10 +210,10 @@ function BlendTicketDetail({ id }: { id: string | undefined }) {
   const invoiceButtonRef = useRef<HTMLButtonElement>(null);
   const returnFocusRef = useRef<HTMLButtonElement | null>(null);
   useEffect(() => {
-    if (editorLocked || quotePriceChoices) return;
+    if (editorLocked) return;
     if (document.activeElement === document.body) returnFocusRef.current?.focus();
     returnFocusRef.current = null;
-  }, [editorLocked, quotePriceChoices]);
+  }, [editorLocked]);
 
   const [formData, setFormData] = useState({
     customer_id: '',
@@ -1982,14 +1983,6 @@ function BlendTicketDetail({ id }: { id: string | undefined }) {
         variant="info"
       />
 
-      {/* Pick the quoted price (Goal 3 pricing) */}
-      <QuotePriceChoiceModal
-        choices={quotePriceChoices}
-        saving={savingQuotePrices}
-        onClose={() => setQuotePriceChoices(null)}
-        onConfirm={handleSaveQuotePrices}
-      />
-
       {/* Two tiers, deliberately. A "couldn't check this" note is the COMMON case
           on a real ticket, and rendering it in the same alarmed amber as a genuine
           mismatch is how a banner gets trained into wallpaper. Only a comparison
@@ -2084,6 +2077,16 @@ function BlendTicketDetail({ id }: { id: string | undefined }) {
         </fieldset>
       </div>
 
+      {/* Pick the quoted price (Goal 3 pricing) */}
+      <QuotePriceChoiceModal
+        choices={quotePriceChoices}
+        saving={savingQuotePrices}
+        onClose={() => setQuotePriceChoices(null)}
+        onConfirm={handleSaveQuotePrices}
+      />
+
+      {/* Confirmations lock with the editor, so one left open cannot be confirmed during a refresh. */}
+      <fieldset disabled={editorLocked} className="contents">
       <UnsavedChangesModal
         open={blocker.state === 'blocked'}
         onStay={() => blocker.reset?.()}
@@ -2143,6 +2146,7 @@ function BlendTicketDetail({ id }: { id: string | undefined }) {
         confirmLabel="Remove"
         variant="danger"
       />
+      </fieldset>
     </div>
   );
 }

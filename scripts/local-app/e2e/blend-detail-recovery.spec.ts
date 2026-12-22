@@ -280,11 +280,11 @@ test('a Blend Ticket takes no edits until invoice pricing has finished (#3492)',
   test.skip(!IS_SCREEN_WALK, 'Requires the checkout-owned walkthrough lane.');
   test.setTimeout(90_000);
   const fixture = seedTickets();
-  localSql(`UPDATE public.blend_tickets SET review_status = 'approved' WHERE id = '${fixture.first}';`);
-  const line = localSql(`SELECT id FROM public.blend_ticket_products WHERE blend_ticket_id = '${fixture.first}';`);
   const releaseInvoice = Promise.withResolvers<void>();
   const releasePrice = Promise.withResolvers<void>();
   try {
+    localSql(`UPDATE public.blend_tickets SET review_status = 'approved' WHERE id = '${fixture.first}';`);
+    const line = localSql(`SELECT id FROM public.blend_ticket_products WHERE blend_ticket_id = '${fixture.first}';`);
     // The database's own "pick a price" answer, so no quote has to be authored for this timing check.
     await page.route('**/rest/v1/rpc/create_invoice_from_blend_ticket', async (route) => {
       if (route.request().method() !== 'POST') return route.continue();
@@ -314,6 +314,7 @@ test('a Blend Ticket takes no edits until invoice pricing has finished (#3492)',
 
     releaseInvoice.resolve();
     const picker = page.getByRole('dialog', { name: 'Pick the quoted price' });
+    await expect(notes).toBeDisabled();
     await picker.getByLabel(/\$7\.00 per unit/).check();
     await picker.getByRole('button', { name: 'Save price' }).click();
     await expect(notes).toBeDisabled();

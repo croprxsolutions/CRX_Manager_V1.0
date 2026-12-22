@@ -1875,6 +1875,8 @@ describe('BlendTicketDetail — stale load guard', () => {
     });
     const picker = await screen.findByRole('dialog', { name: 'Pick the quoted price' });
     await waitFor(() => expect(picker).toContainElement(document.activeElement as HTMLElement));
+    // The editor behind the picker stays closed too: saving the pick reloads the ticket.
+    expect(notes).toBeDisabled();
     const price = holdRpc('set_blend_ticket_product_quote_price');
     fireEvent.click(within(picker).getByLabelText(/\$7\.00 per unit/));
     fireEvent.click(within(picker).getByRole('button', { name: 'Save price' }));
@@ -1957,6 +1959,28 @@ describe('BlendTicketDetail — stale load guard', () => {
 
     await act(async () => { duplicates.resolve({ data: [{ id: 'tk-9', ticket_number: 'BT-2001' }], error: null }); });
     expect(screen.getByRole('button', { name: 'View BT-2001' })).toBeInTheDocument();
+  });
+
+  it('a confirmation left open cannot be confirmed while Undo Filing refreshes the ticket', async () => {
+    serveTicket();
+    const serve = mockFrom.getMockImplementation()!;
+    const reread = Promise.withResolvers<unknown>();
+    let undone = false;
+    mockFrom.mockImplementation((table: string) => {
+      if (table === 'application_records') return buildChain({ data: [{ id: 'record-1' }], error: null });
+      const chain = serve(table);
+      if (table === 'blend_tickets' && undone) chain.then = reread.promise.then.bind(reread.promise);
+      return chain;
+    });
+    const undo = holdRpc('reverse_application_record');
+    renderTicket();
+    await confirmAction('Undo Filing');
+    fireEvent.click(screen.getByRole('button', { name: 'Create App Record' }));
+    const confirm = within(await screen.findByRole('alertdialog')).getByRole('button', { name: 'Create Record' });
+    expect(confirm).toBeEnabled();
+    undone = true;
+    await act(async () => { undo.resolve({ data: { status: 'reversed' }, error: null }); });
+    await waitFor(() => expect(confirm).toBeDisabled());
   });
 
   it('a late image warning from the previous ticket stays off the ticket now open (#3463)', async () => {

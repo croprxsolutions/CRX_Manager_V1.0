@@ -388,6 +388,8 @@ function afterCases() {
   assert.equal(okProbe(bulk([B1, ADONE, id('99')], REPB, 'x2'), REPB), '1');
   assert.equal(okProbe(bulk([ADONE], REPB, 'x3'), REPB), '0');
   for (const who of [REPB, ADMIN]) {
+    assert.equal(okProbe(bulk([id('99')], who, 'x9'), who), '0');
+    refusedProbe(cancel(id('99'), who, 'x10'), /Delivery not found/, who);
     refusedProbe(bulk([B1, AGONE], who, 'x4'), /Delivery not found/, who);
     refusedProbe(`SELECT public.batch_cancel_deliveries('{}'::uuid[], 'proof', '${who}', 'x5');`, /No delivery IDs provided/, who);
   }
@@ -454,6 +456,23 @@ async function raceCases() {
   for (const sql of [cancel(A3, REPA, 'busy1'), bulk([A3], REPA, 'busy2'), edit(A3, REPA, 'busy3'), drive(A3, REPA, 'busy4')]) refusedProbe(sql, /DELIVERY_ORDER_BUSY_RETRY/, REPA);
   await open;
   console.log('[case 5] a request that was waiting when the order went to another rep is refused; an open rep change answers busy');
+
+  // A delivery created between the check and the cancel is not cancelled. The body's rate-limit call is slowed to hold the gap open.
+  const late = id('ad');
+  const limit = docker([...psqlArgs(), '-A', '-t'], { input: `SELECT pg_get_functiondef('public.check_rate_limit(uuid,text,integer,integer)'::regprocedure);` }).stdout.trim() + ';';
+  const slowed = limit.replace(/\bBEGIN\b/, 'BEGIN\n  PERFORM pg_sleep(6);');
+  assert.notEqual(slowed, limit);
+  psql(slowed);
+  const gap = session(`${bulk([B1, late], REPB, 'gap')} ROLLBACK;`, REPB);
+  await pause(2500);
+  raw(`INSERT INTO public.deliveries (id, delivery_number, order_id, customer_id, created_by, status, is_quick_delivery, scheduled_date)
+    SELECT '${late}', 'REP-LATE', order_id, customer_id, created_by, 'scheduled', false, scheduled_date FROM public.deliveries WHERE id = '${A3}';`);
+  const g = await gap;
+  psql(limit);
+  assert.equal(g.code, 0, g.out);
+  assert.match(g.out, /^1$/m, 'only the delivery that was checked is cancelled');
+  raw(`DELETE FROM public.deliveries WHERE id = '${late}';`);
+  console.log('[case 5b] a delivery created on another rep\'s order between the check and the cancel is left alone');
 
   // 8. A caller turned off while a cancel waits for its key.
   for (const [key, sql] of [['k8a', cancel(A3, REPA, 'k8a')], ['k8b', bulk([A3], REPA, 'k8b')]]) {

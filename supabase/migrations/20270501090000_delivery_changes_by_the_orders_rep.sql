@@ -102,14 +102,21 @@ LANGUAGE plpgsql
 SECURITY DEFINER
 SET search_path = public, pg_temp
 AS $function$
+DECLARE
+  v_order_id uuid;
 BEGIN
   IF NOT EXISTS (SELECT 1 FROM public.profiles WHERE id = p_actor AND role = 'sales_rep') THEN
     RETURN;
   END IF;
-  -- The order's rep is held until this save ends. The caller holds the delivery, so this never waits: while the order is
+  -- The caller already holds the delivery. One that did not exist then is held here, or refused, so none is changed unchecked.
+  SELECT order_id INTO v_order_id FROM public.deliveries WHERE id = p_delivery_id FOR UPDATE;
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'Delivery not found' USING ERRCODE = 'P0002';
+  END IF;
+  -- The order's rep is held until this save ends. The delivery is held, so this never waits: while the order is
   -- being changed the answer is the one a cancel gives. Shared, so edits of two deliveries on one order do not collide.
   BEGIN
-    PERFORM 1 FROM public.orders WHERE id = (SELECT order_id FROM public.deliveries WHERE id = p_delivery_id) FOR SHARE NOWAIT;
+    PERFORM 1 FROM public.orders WHERE id = v_order_id FOR SHARE NOWAIT;
   EXCEPTION WHEN lock_not_available THEN
     RAISE EXCEPTION 'DELIVERY_ORDER_BUSY_RETRY';
   END;
@@ -122,22 +129,24 @@ REVOKE ALL ON FUNCTION public._guard_rep_edit_20270501(uuid, uuid) FROM PUBLIC, 
 
 -- Locks what a cancel is about to change, one delivery or many, and refuses a sales rep's before anything is cancelled. Internal, as above.
 CREATE FUNCTION public._guard_rep_cancel_20270501(p_delivery_ids uuid[], p_actor uuid)
-RETURNS void
+RETURNS uuid[]
 LANGUAGE plpgsql
 SECURITY DEFINER
 SET search_path = public, pg_temp
 AS $function$
 DECLARE
+  v_ids uuid[];
   v_others text;
 BEGIN
   -- The locks the cancel body takes, in its order: deliveries by id, then the order of each one it can cancel, without
   -- waiting. Every named delivery is locked, so none can become cancellable, or change order, after the check.
   -- Taken for an admin too, so two bulk cancels that overlap queue up instead of deadlocking.
-  PERFORM 1 FROM public.deliveries WHERE id = ANY (p_delivery_ids) ORDER BY id FOR UPDATE;
+  SELECT array_agg(l.id) INTO v_ids
+    FROM (SELECT id FROM public.deliveries WHERE id = ANY (p_delivery_ids) ORDER BY id FOR UPDATE) l;
   BEGIN
     PERFORM 1 FROM public.orders o
      WHERE o.id IN (SELECT d.order_id FROM public.deliveries d
-                     WHERE d.id = ANY (p_delivery_ids) AND d.deleted_at IS NULL AND d.status IN ('scheduled', 'in_progress'))
+                     WHERE d.id = ANY (v_ids) AND d.deleted_at IS NULL AND d.status IN ('scheduled', 'in_progress'))
      ORDER BY o.id FOR UPDATE NOWAIT;
   EXCEPTION WHEN lock_not_available THEN
     RAISE EXCEPTION 'DELIVERY_ORDER_BUSY_RETRY';
@@ -145,11 +154,14 @@ BEGIN
   SELECT string_agg(COALESCE(NULLIF(btrim(d.delivery_number), ''), d.id::text), ', ' ORDER BY d.delivery_number, d.id)
     INTO v_others
     FROM public.deliveries d
-   WHERE d.id = ANY (p_delivery_ids) AND d.deleted_at IS NULL AND d.status IN ('scheduled', 'in_progress')
+   WHERE d.id = ANY (v_ids) AND d.deleted_at IS NULL AND d.status IN ('scheduled', 'in_progress')
      AND public._delivery_of_other_rep_20270501(d.id, p_actor);
   IF v_others IS NOT NULL THEN
     RAISE EXCEPTION 'DELIVERY_OTHER_REP: nothing was cancelled; on another sales rep''s order: %', v_others USING ERRCODE = '42501';
   END IF;
+  -- Only the deliveries locked and checked here go on to be cancelled: one created a moment later is not among them. When
+  -- none exists the answer is one NULL, which matches no delivery, so the cancel answers as it does for missing ones.
+  RETURN COALESCE(v_ids, CASE WHEN cardinality(p_delivery_ids) > 0 THEN ARRAY[NULL::uuid] ELSE p_delivery_ids END);
 END;
 $function$;
 REVOKE ALL ON FUNCTION public._guard_rep_cancel_20270501(uuid[], uuid) FROM PUBLIC, anon, authenticated, service_role;
@@ -598,11 +610,11 @@ BEGIN
     RAISE EXCEPTION 'Not authorized to cancel deliveries';
   END IF;
   -- A sales rep cancels only deliveries on their own order, or on one that names no rep. Checked for the whole request
-  -- before anything is cancelled. An exact repeat of a finished request writes nothing and gets its saved answer here.
+  -- before anything is cancelled, and only what was checked is cancelled. An exact repeat of a finished request writes nothing and gets its saved answer here.
   IF v_replay IS NOT NULL THEN
     RETURN v_replay -> 'result';
   END IF;
-  PERFORM public._guard_rep_cancel_20270501(ARRAY[p_delivery_id], v_actor);
+  p_delivery_id := (public._guard_rep_cancel_20270501(ARRAY[p_delivery_id], v_actor))[1];
   v_result := public._cancel_delivery_replay_impl_20261015(p_delivery_id, p_cancel_reason, p_performed_by, p_idempotency_key);
   IF v_replay IS NULL THEN
     PERFORM public._bind_replay_receipt_20261015(p_idempotency_key, 'cancel_delivery', v_fingerprint);
@@ -655,11 +667,11 @@ BEGIN
     RAISE EXCEPTION 'Not authorized';
   END IF;
   -- A sales rep cancels only deliveries on their own order, or on one that names no rep. Checked for the whole request
-  -- before anything is cancelled. An exact repeat of a finished request writes nothing and gets its saved answer here.
+  -- before anything is cancelled, and only what was checked is cancelled. An exact repeat of a finished request writes nothing and gets its saved answer here.
   IF v_replay IS NOT NULL THEN
     RETURN (v_replay -> 'result' ->> 'count')::integer;
   END IF;
-  PERFORM public._guard_rep_cancel_20270501(p_delivery_ids, v_actor);
+  p_delivery_ids := public._guard_rep_cancel_20270501(p_delivery_ids, v_actor);
   v_result := public._batch_cancel_deliveries_replay_impl_20261015(p_delivery_ids, p_cancel_reason, p_performed_by, p_idempotency_key);
   IF v_replay IS NULL THEN
     PERFORM public._bind_replay_receipt_20261015(p_idempotency_key, 'batch_cancel_deliveries', v_fingerprint);
@@ -680,8 +692,8 @@ BEGIN
   FOR v_fn IN SELECT * FROM (VALUES
       ('public.edit_delivery(uuid,uuid,date,text,text,text,uuid,text,text,jsonb,uuid,text,boolean,uuid,text[],timestamptz)', '89964a237666d2f3972195e842fd578b'),
       ('public.reassign_delivery(uuid,uuid,uuid,text)', '771fda9e6546d9c5efcc89d295ff4c6b'),
-      ('public.cancel_delivery(uuid,text,uuid,text)', '426f6fe9ddcfe2140757d659cc571805'),
-      ('public.batch_cancel_deliveries(uuid[],text,uuid,text)', '655efdbedf60aac2bf7b82995936e883')) f(signature, body_md5)
+      ('public.cancel_delivery(uuid,text,uuid,text)', '0edc5d47981dff1a84a076f51abfaa78'),
+      ('public.batch_cancel_deliveries(uuid[],text,uuid,text)', '2f162cb8a0c9ae314b512f3692178e87')) f(signature, body_md5)
   LOOP
     v_oid := to_regprocedure(v_fn.signature);
     IF v_oid IS NULL OR (SELECT count(*) FROM pg_proc WHERE pronamespace = 'public'::regnamespace AND proname = split_part(split_part(v_fn.signature, '(', 1), '.', 2)) <> 1
@@ -698,8 +710,8 @@ BEGIN
   IF (SELECT count(*) FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace AND p.prosecdef
          AND p.proconfig IS NOT DISTINCT FROM ARRAY['search_path=public, pg_temp']::text[]
          AND ((p.proname = '_delivery_of_other_rep_20270501' AND md5(replace(p.prosrc, chr(13), '')) = '784caceaff2e846f6ed951b2aeb0ebeb')
-           OR (p.proname = '_guard_rep_edit_20270501' AND md5(replace(p.prosrc, chr(13), '')) = 'b1030ae3b4da408a46290c67b7daff28')
-           OR (p.proname = '_guard_rep_cancel_20270501' AND md5(replace(p.prosrc, chr(13), '')) = '567542ab6197f80305627f9daca1b8fe'))
+           OR (p.proname = '_guard_rep_edit_20270501' AND md5(replace(p.prosrc, chr(13), '')) = '48ab60e79a5e1344a403be9b7032f49d')
+           OR (p.proname = '_guard_rep_cancel_20270501' AND md5(replace(p.prosrc, chr(13), '')) = 'a732ccabdaf03ab963000e333cbef6fa'))
          AND p.proowner = (SELECT proowner FROM pg_proc WHERE oid = to_regprocedure('public.cancel_delivery(uuid,text,uuid,text)'))
          AND NOT EXISTS (SELECT 1 FROM aclexplode(COALESCE(p.proacl, acldefault('f', p.proowner))) a WHERE a.grantee <> p.proowner)) <> 3 THEN
     RAISE EXCEPTION 'DELIVERY_ORDERS_REP_POSTFLIGHT: an internal helper is not the reviewed one, or others can run it';

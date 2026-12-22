@@ -33,7 +33,7 @@ import type { ProductForm } from '../types';
 import { resolveBilledCustomers } from './billedCustomersResolver';
 import { readBatchReportPayers } from './batchReportPayers';
 import { applyKeptEpa, EPA_NOT_RECORDED } from './jobEpa';
-import { readSprayedFigures, sprayedFields, sprayedProducts } from './sprayRecordFigures';
+import { readSprayedFigures, reportCrop, sprayedFields, sprayedProducts } from './sprayRecordFigures';
 import {
   buildApplicatorSheetData,
   requireApplicatorSheetPayers,
@@ -213,7 +213,7 @@ export async function fetchChemicalApplicationReportData(
       county: f.field?.county ?? null,
       state: f.field?.state ?? null,
       acres: f.acres_to_treat || 0,
-      crop: f.crop || (sprayed?.batch ? null : f.field?.crop_type ?? null),
+      crop: reportCrop(f.crop, f.field?.crop_type, sprayed, finished),
       pest: f.pests || null,
       sort_order: f.sort_order ?? 0,
     }));

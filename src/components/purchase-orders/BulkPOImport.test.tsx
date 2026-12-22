@@ -858,7 +858,8 @@ describe('BulkPOImport', () => {
       'error',
       expect.stringMatching(/1 purchase order failed/i),
     ));
-    await waitFor(() => expect(screen.getAllByText('Previously imported')).toHaveLength(1));
+    // This dialog can take over a second to redraw on a busy CI runner (#4271).
+    await waitFor(() => expect(screen.getAllByText('Previously imported')).toHaveLength(1), { timeout: 5000 });
     expect(screen.queryByText('Save confirmed')).not.toBeInTheDocument();
     expect(screen.getByDisplayValue('INV-301.pdf')).toBeDisabled();
     expect(screen.getByDisplayValue('INV-302.pdf')).toBeEnabled();
@@ -879,7 +880,7 @@ describe('BulkPOImport', () => {
     expect(calls).toHaveLength(3);
     expect((calls[2][1] as { p_po_payload: { bulk_import_vendor_reference: string } })
       .p_po_payload.bulk_import_vendor_reference).toBe('INV-302.pdf');
-  });
+  }, 15_000);
 
   it('ignores a late recognition result after selecting different files', async () => {
     let finish!: (result: unknown) => void;

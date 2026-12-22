@@ -61,7 +61,7 @@ Sentry (error alerts) · email sending · EPA label lookup · AI document readin
 | `customer-document-files` | Customer document upload and download |
 | `epa-lookup` | Looks up EPA pesticide label data |
 | `process-document` | AI reading of supported uploaded paperwork |
-| `process-blend-ticket` | Legacy scan worker. The #2563 item 1 candidate disables it pending Mason's live release approval. |
+| `process-blend-ticket` | Legacy scan worker, turned off live (#2563 item 1). |
 
 ## How the business flows through the code
 

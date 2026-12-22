@@ -240,7 +240,7 @@ describe('PurchaseOrderDetail Product identity edit', () => {
     );
     fireEvent.click(await screen.findByRole('button', { name: 'Correct Unit Cost' }));
     const dialog = screen.getByRole('dialog', { name: /unit\s*cost/i });
-    const [receivedCost, editableCost] = within(dialog).getAllByRole('spinbutton');
+    const [receivedCost, editableCost] = within(dialog).getAllByRole('textbox', { name: /unit cost for/i });
     fireEvent.change(receivedCost, { target: { value: '102.15' } });
     fireEvent.change(editableCost, { target: { value: '24.80' } });
     const reason = 'Vendor invoice correction';

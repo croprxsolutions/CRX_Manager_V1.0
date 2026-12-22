@@ -9,6 +9,7 @@ import MixerInputRows from './MixerInputRows';
 import MixerLeftoverFields from './MixerLeftoverFields';
 import MixerRecipe from './MixerRecipe';
 import { draftProblems, leftoverGallons, leftoverProblem, toRequest, type DraftInput } from './mixerLoadDraft';
+import { tankCode } from './tankCode';
 import type { Choice, ConfirmLoadRequest, LeftoverDisposition, MixableJob, RecipeLine } from './mixerTabletApi';
 
 interface MixerLoadFormProps {
@@ -82,7 +83,7 @@ export default function MixerLoadForm(props: MixerLoadFormProps) {
       <SectionCard id="mixer-load" icon={<Beaker className="h-5 w-5" />} title="Confirm load">
         <div className="space-y-4 p-4">
           <p className="text-base text-nav-dark">
-            For {jobs.map((j) => `${j.job_number} (${j.field_names.join(', ') || 'no fields'})`).join('; ')}
+            {tankCode(props.loadId)} for {jobs.map((j) => `${j.job_number} (${j.field_names.join(', ') || 'no fields'})`).join('; ')}
           </p>
           {mixesDiffer && (
             <p role="status" className="rounded-lg border border-amber-300 bg-amber-50 p-3 text-sm text-amber-800">

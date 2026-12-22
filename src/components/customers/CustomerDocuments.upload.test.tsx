@@ -504,6 +504,16 @@ it.each(['unchecked', 'missing'])('does not let an older %s answer replace a new
   expect(mocks.toast).not.toHaveBeenCalledWith(expect.stringMatching(/warning|error/), expect.any(String));
 });
 
+it('does not let an older available answer clear a newer missing file', async () => {
+  const { answer } = await startSlowCheck();
+  mocks.download.mockRejectedValueOnce(new Error('The document file could not be found.'));
+  fireEvent.click(screen.getByLabelText('Download test.pdf'));
+  await settle();
+  await answer('available');
+  expect(screen.getByText(/its file is missing. Remove this record/)).toBeVisible();
+  expect(mocks.toast).not.toHaveBeenCalledWith('success', expect.any(String));
+});
+
 it.each(['missing', 'unchecked', 'available'])('names no file in a pop-up when the check says %s', async (result) => {
   await prepare();
   savesRow();

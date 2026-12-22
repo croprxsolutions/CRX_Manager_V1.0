@@ -70,9 +70,9 @@ export type FileProblems = ReadonlyMap<string, 'missing' | 'unchecked'>;
 const fileProblems = new Map<string, FileProblems>();
 const NO_PROBLEMS: FileProblems = new Map();
 const problemListeners = new Set<() => void>();
-// How often each document's file has been found, so an older check cannot overrule a newer success.
-const timesFound = new Map<string, number>();
-const foundKey = (userId: string, customerId: string, documentId: string) => `${keyFor(userId, customerId)}:${documentId}`;
+// Each document's latest clear answer, so a check that started before it cannot overrule it.
+const clearAnswers = new Map<string, { result: 'available' | 'missing' }>();
+const answerKey = (userId: string, customerId: string, documentId: string) => `${keyFor(userId, customerId)}:${documentId}`;
 
 /** Saved documents, by id, whose stored file was missing or could not be checked for this person and customer. */
 export const fileProblemsFor = (userId: string, customerId: string): FileProblems => (
@@ -88,21 +88,20 @@ export function onFileProblemsChange(listener: () => void): () => void {
 /** Records whether one document's file was found for this person and customer. */
 export function recordFileCheck(userId: string, customerId: string, documentId: string, result: FileCheck): void {
   const next = new Map(fileProblemsFor(userId, customerId));
-  if (result === 'available') {
-    const key = foundKey(userId, customerId, documentId);
-    timesFound.set(key, (timesFound.get(key) ?? 0) + 1);
-    next.delete(documentId);
-  } else next.set(documentId, result);
+  if (result === 'available') next.delete(documentId);
+  else next.set(documentId, result);
+  if (result !== 'unchecked') clearAnswers.set(answerKey(userId, customerId, documentId), { result });
   fileProblems.set(keyFor(userId, customerId), next);
   problemListeners.forEach((listener) => listener());
 }
 
-/** Checks a saved document's file and records the answer, even if its page has closed. A file found meanwhile counts as found. */
+/** Checks a saved document's file and records the answer, even if its page has closed. A clear answer from a download meanwhile wins. */
 export async function checkSavedFile(userId: string, customerId: string, documentId: string): Promise<FileCheck> {
-  const key = foundKey(userId, customerId, documentId);
-  const before = timesFound.get(key);
+  const key = answerKey(userId, customerId, documentId);
+  const before = clearAnswers.get(key);
   const answer = await checkCustomerDocumentFile(documentId, userId);
-  const result = timesFound.get(key) === before ? answer : 'available';
+  const newer = clearAnswers.get(key);
+  const result = newer && newer !== before ? newer.result : answer;
   recordFileCheck(userId, customerId, documentId, result);
   return result;
 }

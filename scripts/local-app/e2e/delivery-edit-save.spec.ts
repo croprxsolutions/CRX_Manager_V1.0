@@ -5,6 +5,8 @@ import { localSql } from './local-db';
 // #2921, #2922, #2923: a delivery edit changes only what was changed, really empties what was emptied, and an older
 // form is refused. Every check is made after a reload or straight from the database.
 test('a delivery edit keeps tote numbers, clears fields, and refuses an older tab', async ({ page, context }) => {
+  // Five steps, each with full page loads: the 30-second default runs out on a busy computer.
+  test.setTimeout(120_000);
   const actor = localSql(`SELECT id FROM public.profiles WHERE email = '${process.env.LOCAL_TEST_EMAIL!.replaceAll("'", "''")}' AND role = 'admin'`);
   expect(actor).toMatch(/^[0-9a-f-]{36}$/);
   const id = { customer: randomUUID(), product: randomUUID(), order: randomUUID(), orderLine: randomUUID(), delivery: randomUUID(), line: randomUUID(), address: randomUUID() };

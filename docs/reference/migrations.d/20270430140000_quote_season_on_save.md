@@ -1,4 +1,4 @@
-**LOCAL CANDIDATE — NOT APPLIED.** #2819: `20270430140000_quote_season_on_save.sql` (SQL sha256: `baedf09d03354ffb16c53dd6b624b91b04a5031a81779c81bd61e1dd6fe9a94e`). Assigns a creation season on save, duplicate and template INSERTs; existing seasons and rollover target seasons stay unchanged.
+**LOCAL CANDIDATE — NOT APPLIED.** #2819: `20270430140000_quote_season_on_save.sql` (SQL sha256: `2a9cfc72378be9304e06c4f76d44a8b315310f2de1d4f8b08eaa707fd25e3b93`). Assigns a creation season on save, duplicate and template INSERTs; existing seasons and rollover target seasons stay unchanged.
 
 STATUS: NOT APPLIED. Main restamps at merge time. No commit, push or live apply authorized in this task.
 

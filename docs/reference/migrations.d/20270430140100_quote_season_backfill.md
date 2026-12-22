@@ -1,4 +1,4 @@
-**LOCAL CANDIDATE — NOT APPLIED.** #2819: `20270430140100_quote_season_backfill.sql` (SQL sha256: `acb514c1bb91b5348b82a1ed6fbf737958e9ce03a0ea699e5a42932e40e079cd`). Separately approved NULL-season backfill using the quote creation business date, with private ID backup and guarded reversal.
+**LOCAL CANDIDATE — NOT APPLIED.** #2819: `20270430140100_quote_season_backfill.sql` (SQL sha256: `890286a30f34a178f50111d921e8bb32c2b9269c8bf4974bf2508bccfd01241a`). Separately approved NULL-season backfill using the quote creation business date, with private ID backup and guarded reversal.
 
 STATUS: NOT APPLIED. Main restamps at merge time. No commit, push or live apply authorized in this task.
 

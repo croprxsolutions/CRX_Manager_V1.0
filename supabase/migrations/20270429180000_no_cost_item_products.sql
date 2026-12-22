@@ -59,7 +59,7 @@ ALTER TABLE public.products
                                 AND COALESCE(tier1_price_per_acre, 0) = 0 AND COALESCE(tier2_price_per_acre, 0) = 0
                                 AND COALESCE(tier3_price_per_acre, 0) = 0)),
   ADD CONSTRAINT products_no_cost_item_record
-    CHECK (NOT no_cost_item OR (no_cost_item_reason IS NOT NULL AND btrim(no_cost_item_reason) <> ''
+    CHECK (NOT no_cost_item OR (no_cost_item_reason IS NOT NULL AND no_cost_item_reason ~ '[^[:space:]]'
                                 AND no_cost_item_marked_by IS NOT NULL AND no_cost_item_marked_at IS NOT NULL));
 ALTER TABLE public.products ALTER COLUMN no_cost_eligible SET DEFAULT true;
 
@@ -194,6 +194,73 @@ CREATE TRIGGER zzzz_crx_no_cost_item_line BEFORE INSERT OR UPDATE ON public.invo
 CREATE TRIGGER zzzz_crx_no_cost_item_line BEFORE INSERT OR UPDATE ON public.job_chemicals
   FOR EACH ROW EXECUTE FUNCTION public._enforce_no_cost_item_line();
 
+-- 3c. Eligibility ends for good the first time any sale, purchase, stock, job, blend, rebate, pricing-evidence or
+--     approval record points at an unmarked product, even if that record is later moved or deleted (pre-staging
+--     review round 7, H1). Product setup itself (inventory row, supplier links, label drafts, pricing at $0) is not
+--     a transaction and leaves a new product eligible.
+CREATE FUNCTION public._end_no_cost_eligibility()
+RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $function$
+BEGIN
+  IF NEW.product_id IS NOT NULL THEN
+    UPDATE public.products SET no_cost_eligible = false
+     WHERE id = NEW.product_id AND no_cost_eligible AND NOT no_cost_item;
+  END IF;
+  RETURN NULL;
+END;
+$function$;
+ALTER FUNCTION public._end_no_cost_eligibility() OWNER TO postgres;
+REVOKE ALL ON FUNCTION public._end_no_cost_eligibility() FROM PUBLIC, anon, authenticated, service_role, metabase_ro;
+CREATE TRIGGER zzzz_crx_end_no_cost_eligibility AFTER INSERT OR UPDATE OF product_id ON public.quote_items
+  FOR EACH ROW EXECUTE FUNCTION public._end_no_cost_eligibility();
+CREATE TRIGGER zzzz_crx_end_no_cost_eligibility AFTER INSERT OR UPDATE OF product_id ON public.order_items
+  FOR EACH ROW EXECUTE FUNCTION public._end_no_cost_eligibility();
+CREATE TRIGGER zzzz_crx_end_no_cost_eligibility AFTER INSERT OR UPDATE OF product_id ON public.invoice_items
+  FOR EACH ROW EXECUTE FUNCTION public._end_no_cost_eligibility();
+CREATE TRIGGER zzzz_crx_end_no_cost_eligibility AFTER INSERT OR UPDATE OF product_id ON public.delivery_items
+  FOR EACH ROW EXECUTE FUNCTION public._end_no_cost_eligibility();
+CREATE TRIGGER zzzz_crx_end_no_cost_eligibility AFTER INSERT OR UPDATE OF product_id ON public.return_items
+  FOR EACH ROW EXECUTE FUNCTION public._end_no_cost_eligibility();
+CREATE TRIGGER zzzz_crx_end_no_cost_eligibility AFTER INSERT OR UPDATE OF product_id ON public.purchase_order_items
+  FOR EACH ROW EXECUTE FUNCTION public._end_no_cost_eligibility();
+CREATE TRIGGER zzzz_crx_end_no_cost_eligibility AFTER INSERT OR UPDATE OF product_id ON public.receiving_records
+  FOR EACH ROW EXECUTE FUNCTION public._end_no_cost_eligibility();
+CREATE TRIGGER zzzz_crx_end_no_cost_eligibility AFTER INSERT OR UPDATE OF product_id ON public.blend_ticket_products
+  FOR EACH ROW EXECUTE FUNCTION public._end_no_cost_eligibility();
+CREATE TRIGGER zzzz_crx_end_no_cost_eligibility AFTER INSERT OR UPDATE OF product_id ON public.blend_recipe_items
+  FOR EACH ROW EXECUTE FUNCTION public._end_no_cost_eligibility();
+CREATE TRIGGER zzzz_crx_end_no_cost_eligibility AFTER INSERT OR UPDATE OF product_id ON public.job_chemicals
+  FOR EACH ROW EXECUTE FUNCTION public._end_no_cost_eligibility();
+CREATE TRIGGER zzzz_crx_end_no_cost_eligibility AFTER INSERT OR UPDATE OF product_id ON public.job_product_draws
+  FOR EACH ROW EXECUTE FUNCTION public._end_no_cost_eligibility();
+CREATE TRIGGER zzzz_crx_end_no_cost_eligibility AFTER INSERT OR UPDATE OF product_id ON public.quote_product_draws
+  FOR EACH ROW EXECUTE FUNCTION public._end_no_cost_eligibility();
+CREATE TRIGGER zzzz_crx_end_no_cost_eligibility AFTER INSERT OR UPDATE OF product_id ON public.inventory_holds
+  FOR EACH ROW EXECUTE FUNCTION public._end_no_cost_eligibility();
+CREATE TRIGGER zzzz_crx_end_no_cost_eligibility AFTER INSERT OR UPDATE OF product_id ON public.inventory_transactions
+  FOR EACH ROW EXECUTE FUNCTION public._end_no_cost_eligibility();
+CREATE TRIGGER zzzz_crx_end_no_cost_eligibility AFTER INSERT OR UPDATE OF product_id ON public.rebate_claims
+  FOR EACH ROW EXECUTE FUNCTION public._end_no_cost_eligibility();
+CREATE TRIGGER zzzz_crx_end_no_cost_eligibility AFTER INSERT OR UPDATE OF product_id ON public.rup_sales_records
+  FOR EACH ROW EXECUTE FUNCTION public._end_no_cost_eligibility();
+CREATE TRIGGER zzzz_crx_end_no_cost_eligibility AFTER INSERT OR UPDATE OF product_id ON public.application_record_lots
+  FOR EACH ROW EXECUTE FUNCTION public._end_no_cost_eligibility();
+CREATE TRIGGER zzzz_crx_end_no_cost_eligibility AFTER INSERT OR UPDATE OF product_id ON public.field_app_billing_lines
+  FOR EACH ROW EXECUTE FUNCTION public._end_no_cost_eligibility();
+CREATE TRIGGER zzzz_crx_end_no_cost_eligibility AFTER INSERT OR UPDATE OF product_id ON public.supplier_price_observations
+  FOR EACH ROW EXECUTE FUNCTION public._end_no_cost_eligibility();
+CREATE TRIGGER zzzz_crx_end_no_cost_eligibility AFTER INSERT OR UPDATE OF product_id ON public.supplier_price_import_rows
+  FOR EACH ROW EXECUTE FUNCTION public._end_no_cost_eligibility();
+CREATE TRIGGER zzzz_crx_end_no_cost_eligibility AFTER INSERT OR UPDATE OF product_id ON public.purchase_order_item_cost_changes
+  FOR EACH ROW EXECUTE FUNCTION public._end_no_cost_eligibility();
+CREATE TRIGGER zzzz_crx_end_no_cost_eligibility AFTER INSERT OR UPDATE OF product_id ON public.field_job_price_snapshots
+  FOR EACH ROW EXECUTE FUNCTION public._end_no_cost_eligibility();
+CREATE TRIGGER zzzz_crx_end_no_cost_eligibility AFTER INSERT OR UPDATE OF product_id ON public.below_cost_approvals
+  FOR EACH ROW EXECUTE FUNCTION public._end_no_cost_eligibility();
+CREATE TRIGGER zzzz_crx_end_no_cost_eligibility AFTER INSERT OR UPDATE OF product_id ON public.invoice_line_share_snapshots
+  FOR EACH ROW EXECUTE FUNCTION public._end_no_cost_eligibility();
+CREATE TRIGGER zzzz_crx_end_no_cost_eligibility AFTER INSERT OR UPDATE OF product_id ON public.quote_price_changes
+  FOR EACH ROW EXECUTE FUNCTION public._end_no_cost_eligibility();
+
 -- 4. Mark a product as a no-cost item (admin only, permanent, reason required, idempotent). The record (who, when,
 --    why) lives on the product row, where the guard makes it permanent; it is not copied to the activity feed,
 --    because sales reps read the feed and the mark tells a product's exact cost.
@@ -203,7 +270,8 @@ RETURNS jsonb LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = publi
 AS $function$
 DECLARE
   v_actor uuid := auth.uid();
-  v_reason text := NULLIF(btrim(p_reason), '');
+  -- Any whitespace (tabs and line breaks too) is trimmed, so a reason must hold a visible character.
+  v_reason text := NULLIF(regexp_replace(COALESCE(p_reason, ''), '^[[:space:]]+|[[:space:]]+$', '', 'g'), '');
   v_product public.products%ROWTYPE;
   v_fingerprint text;
   v_replay jsonb;
@@ -3248,6 +3316,8 @@ BEGIN
      OR has_function_privilege('anon', 'public._is_no_cost_item(uuid)', 'EXECUTE')
      OR has_function_privilege('authenticated', 'public._enforce_no_cost_item_line()', 'EXECUTE')
      OR has_function_privilege('anon', 'public._enforce_no_cost_item_line()', 'EXECUTE')
+     OR has_function_privilege('authenticated', 'public._end_no_cost_eligibility()', 'EXECUTE')
+     OR has_function_privilege('anon', 'public._end_no_cost_eligibility()', 'EXECUTE')
      OR has_function_privilege('anon', 'public.mark_product_no_cost_item(uuid,text,text)', 'EXECUTE')
      OR NOT has_function_privilege('authenticated', 'public.mark_product_no_cost_item(uuid,text,text)', 'EXECUTE') THEN
     RAISE EXCEPTION 'NO_COST_ITEM_POSTFLIGHT: unexpected function privileges';

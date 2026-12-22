@@ -177,7 +177,7 @@ try {
   // mark
   refused(mark(REP, P.water, 'free', `nc-m1-${RUN}`), 'NOT_AUTHORIZED', 'rep marks');
   refused(mark(ADMIN, P.fert, 'free', `nc-m2-${RUN}`), 'NO_COST_ITEM_COST_NOT_ZERO', '$6 product');
-  refused(mark(ADMIN, P.water, '  ', `nc-m3-${RUN}`), 'NO_COST_ITEM_REASON_REQUIRED', 'no reason');
+  refused(mark(ADMIN, P.water, ' \t\n ', `nc-m3-${RUN}`), 'NO_COST_ITEM_REASON_REQUIRED', 'whitespace-only reason');
   ok(saveQuote(REP, 'used', [line(P.used, 9, 10, 0)]), 'history fixture');
   priceProduct(P.used, '0.00', '0.00', `used0-${RUN}`);
   refused(mark(ADMIN, P.used, 'free', `nc-m4-${RUN}`), 'NO_COST_ITEM_NOT_NEW', 'product once priced and sold');
@@ -188,6 +188,17 @@ try {
   priceProduct(P.basis, '2.50', '3.00', `basis1-${RUN}`);
   priceProduct(P.basis, '0.00', '0.00', `basis0-${RUN}`);
   refused(mark(ADMIN, P.basis, 'free', `nc-m8-${RUN}`), 'NO_COST_ITEM_NOT_NEW', 'product that once had a cost');
+  // A new $0 product that was on a spray job line, since deleted, is no longer eligible.
+  const GONE = randomUUID(); addProduct('gone', GONE); priceProduct(GONE, '0.00', '0.00', `gone-${RUN}`);
+  const GJOB = randomUUID();
+  ok(asOwner(`INSERT INTO public.jobs (id, job_number, customer_id, job_date, status, total_acres, created_by)
+    VALUES ('${GJOB}', 'NCG-${RUN}', '${CUSTOMER}', CURRENT_DATE, 'scheduled', 10, '${ADMIN}');
+    INSERT INTO public.job_chemicals (job_id, product_id, quantity, unit, rate_per_acre, rate_unit, diluent_rate,
+      customer_supplied, cost_per_unit_cents, price_per_unit_cents, sort_order, warehouse)
+    VALUES ('${GJOB}', '${GONE}', 10, 'Gal', 1, 'Gal', 15, false, 0, 0, 0, '');
+    DELETE FROM public.job_chemicals WHERE job_id = '${GJOB}';`), 'transient job line');
+  assert.equal(scalar(`SELECT no_cost_eligible::text FROM public.products WHERE id = '${GONE}';`), 'false', 'a deleted job line still ends eligibility');
+  refused(mark(ADMIN, GONE, 'free', `nc-m10-${RUN}`), 'NO_COST_ITEM_NOT_NEW', 'product once on a since-deleted job line');
   // A new, never-priced $0 product whose only trace is a kept purchase-cost record is refused.
   const POCOST = randomUUID(); addProduct('pocost', POCOST); priceProduct(POCOST, '0.00', '0.00', `pocost-${RUN}`);
   ok(asOwner(`SET LOCAL session_replication_role = replica;

@@ -234,3 +234,12 @@ Reviewer agents (rls-security, migration-drift, compliance, types) found no BLOC
 - **H2, blend-ticket billing:** out of scope by Mason's decision (decision log
   `2026-12-21-no-cost-item-blend-tickets-later.md`; known issue `2026-12-21-no-cost-item-blend-tickets.md`): a
   blend ticket with a no-cost item is refused safely until a follow-up teaches both blend billing paths.
+
+## Pre-staging apply review round 7 (2026-12-21)
+
+- **H1, history that vanishes (moved or deleted draft lines):** eligibility now ends at the source.
+  `zzzz_crx_end_no_cost_eligibility` (AFTER INSERT or product change) on 25 sale, purchase, stock, job, blend,
+  rebate, pricing-evidence and approval tables turns `no_cost_eligible` off for good the first time any record
+  points at an unmarked product. Product setup (inventory row, supplier links, label drafts, pricing at $0) does
+  not. Proven with a spray-job line added then deleted.
+- **H2, whitespace reason:** the RPC trims every kind of whitespace and the CHECK needs a visible character.

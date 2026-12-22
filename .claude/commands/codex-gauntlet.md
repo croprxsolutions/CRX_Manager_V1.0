@@ -115,6 +115,7 @@ sets which review a change gets and how many Luna rounds. A Sol-list change gets
 `/codex-review` **Step 3A** (`gpt-6-luna` at xhigh, advisory, mints nothing), then **Step 3B**, the Sol
 proof (`write-codex-push-proof.mjs`), rerun after each fix until clean. Other code gets the
 final review `ship.md` Step 6 names, normally Terra; code Terra helped build gets another reviewer.
+Codex also needs the pre-push review in `ship.md` › Codex delivery policy; Terra does not count for it.
 Settle known findings before running Step 3B: the proof binds to the HEAD it reviewed.
 
 **Do not invoke `codex review <scope>` directly — it self-recurses in this repo.** It loads this

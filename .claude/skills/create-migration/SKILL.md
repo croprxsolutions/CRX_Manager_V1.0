@@ -27,8 +27,9 @@ If the user already described the change before invoking this skill, skip the qu
 npm run next-migration-stamp -- --live <live high-water>
 ```
 
-   A hotfix (`hotfix/<name>` from `main`) adds `--hotfix`, so its stamp sorts below the migrations
-   waiting on staging (`.claude/commands/ship.md` › Staging).
+   For a hotfix (`hotfix/<name>` from `main`) run
+   `npm run next-migration-stamp -- --hotfix --live <live high-water>` instead (`--hotfix` goes first),
+   so its stamp sorts below the migrations waiting on staging (`.claude/commands/ship.md` › Staging).
 
    Create the file right away so the pre-commit stamp check sees it. Do not use `date` for the stamp. If the helper prints `NO STAMP` (for example `gh` is missing),
    say so and do not guess one.

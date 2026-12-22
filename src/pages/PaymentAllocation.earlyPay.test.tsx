@@ -66,6 +66,7 @@ vi.mock('../hooks/useIdempotencyKey', () => ({
 // decimals (null) and a rounding stand-in would let this page's refusal branches
 // pass whether or not they work (2026-09-03).
 
+import '../test-utils/paymentLocks';
 import PaymentAllocation from './PaymentAllocation';
 
 // A data router, as in the app, so the unsaved-changes guard (useBlocker) runs for real.
@@ -575,7 +576,7 @@ describe('Record Payment: early-pay discount (M5)', () => {
   it('names the discount taken in the success card, read back from the database', async () => {
     tables([inv('i-37', 'CS-2026-0037', 123700, 2474, '2099-12-11')]);
     mockRpc.mockImplementation((name: string) => Promise.resolve(name === 'allocate_payment'
-      ? { data: { success: true, allocation_set_id: 'set-1', total_allocated_cents: 121226, prepay_created_cents: 0, invoices_paid: 1 }, error: null }
+      ? { data: { success: true, allocation_set_id: '4b0d7369-cfd7-4d91-84cf-7fa419162e21', total_allocated_cents: 121226, prepay_created_cents: 0, invoices_paid: 1 }, error: null }
       : name === 'get_invoice_early_pay' ? { data: [{ invoice_id: 'i-37', offer_cents: 2474, discount_date: '2099-12-11', taken_cents: mockRpc.mock.calls.some(([n]) => n === 'allocate_payment') ? 2474 : 0, blocked: null }], error: null }
         : { data: null, error: null }));
     await pickCustomer();
@@ -591,7 +592,7 @@ describe('Record Payment: early-pay discount (M5)', () => {
   it('says the offer was withdrawn and what is still owed when the save took no discount (S4, Taha 8 Dec)', async () => {
     tables([inv('i-37', 'CS-2026-0037', 123700, 2474, '2099-12-11')]);
     mockRpc.mockImplementation((name: string) => Promise.resolve(name === 'allocate_payment'
-      ? { data: { success: true, allocation_set_id: 'set-1', total_allocated_cents: 121226, prepay_created_cents: 0, invoices_paid: 0 }, error: null }
+      ? { data: { success: true, allocation_set_id: '4b0d7369-cfd7-4d91-84cf-7fa419162e21', total_allocated_cents: 121226, prepay_created_cents: 0, invoices_paid: 0 }, error: null }
       : name === 'get_invoice_early_pay' ? { data: [{ invoice_id: 'i-37', offer_cents: mockRpc.mock.calls.some(([n]) => n === 'allocate_payment') ? 0 : 2474, discount_date: '2099-12-11', taken_cents: 0, blocked: null }], error: null }
         : { data: null, error: null }));
     await pickCustomer();

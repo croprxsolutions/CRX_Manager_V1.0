@@ -22,6 +22,8 @@ test.beforeAll(() => {
       confirmation_token, recovery_token, email_change_token_new, email_change, created_at, updated_at)
       SELECT '${repId}', instance_id, 'bulk-rep-${run}@fixture.example.test', encrypted_password, aud, role, now(), '', '', '', '', now(), now()
       FROM auth.users WHERE email = '${process.env.LOCAL_TEST_EMAIL!}';
+    -- Triggers back on: the assignment box reads the name list they fill.
+    SET LOCAL session_replication_role = origin;
     INSERT INTO public.profiles (id, email, full_name, role, is_active)
       VALUES ('${repId}', 'bulk-rep-${run}@fixture.example.test', '${repName}', 'sales_rep', true);
     COMMIT;`);

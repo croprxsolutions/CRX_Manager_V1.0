@@ -3,7 +3,7 @@
 // Run: node scripts/pr-readiness.test.mjs
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { badCheckLinks, checkCounts, codexReviewedHead, formatBlock, geminiReport, headRuns, mainCiLine, openThreads, ownerHoldLine, rerunLine, solListLine, tahaApprovalLine, teammateLines } from "./pr-readiness.mjs";
+import { badCheckLinks, checkCounts, codexReviewedHead, formatBlock, geminiReport, headRuns, mainCiLine, openThreads, ownerHoldLine, planChallengeLine, rerunLine, solListLine, tahaApprovalLine, teammateLines } from "./pr-readiness.mjs";
 
 const HEAD = "282ae54fa945a6a5f9a7030c7f643cf784ec69a8";
 const OLD = "ad4718cbd6d8d8833aeb486a55ade591ab8b8169";
@@ -299,5 +299,20 @@ code_review:
     data: { repository: { pullRequest: partial } } })), /coverage unverified/);
   assert.match(report({ change: { comments: { ...page([]), pageInfo: { hasPreviousPage: true } } } }), /inspect full history/);
   assert.match(geminiReport(7, view, {}, [], () => { throw new Error("offline"); }), /coverage unverified/);
+}
+// A changed plan contract with no recorded cold challenge gets a warning (2026-12-22).
+{
+  const plan = "docs/plans/2026-12-22-example-CONTRACT.md";
+  const line = (text, filename = plan) => planChallengeLine([{ filename }], () => text);
+  assert.match(line("# Contract\nScreen only, no migration."), /WARNING - no challenge recorded in docs\/plans\/2026-12-22-example-CONTRACT\.md/);
+  assert.match(line("## Challenge: not run"), /WARNING/);
+  assert.match(line("Astra challenge skipped"), /WARNING/);
+  assert.equal(line("## Cold challenge (Astra, high, 24 findings)"), null);
+  assert.equal(line("The behavior is unchanged, so no new challenge was needed."), null);
+  assert.equal(line("Challenged once by Astra.\nBrowser test: not run"), null);
+  assert.equal(line("no mention", "docs/plans/2026-12-22-example.md"), null);
+  assert.equal(line("no mention", "src/lib/contract.ts"), null);
+  assert.match(planChallengeLine([{ filename: plan }], () => { throw new Error("404"); }), /could not read/);
+  assert.match(planChallengeLine(null, () => ""), /UNREADABLE/);
 }
 console.log("pr-readiness.test: all assertions passed");

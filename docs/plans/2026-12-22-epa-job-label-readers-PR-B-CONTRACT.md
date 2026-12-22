@@ -152,3 +152,14 @@ None: Mason's 2026-12-20 rule decides every switched reader; displays keep their
   the same page; re-picking a product on a job-linked invoice; a packet with an unloaded safety section counting as
   printed; two differently named migrations replacing the same function at the same moment; screen tests that
   drive the kept maximum through each save gate.
+
+## Sol round 3 settlement (head 92f8d2bced)
+
+- **Fixed:** the round-2 click-time check is removed (it raced with Save). Instead JobDetail counts each reload of
+  the saved job (after a save, spray or finish) and both the corrections notice and the max-rate read re-run on it;
+  the notice keys its data by product set and job load, so nothing from an earlier load is offered while the new
+  read runs and a product the job has just kept a label for is never offered. The safety-sheet source line says
+  "where it kept them".
+- **Deferred (follow-ups on #2952):** a spray recorded from another device is not seen until the page reloads; a
+  transient kept-label read failure keeps Save blocked until the job reloads; re-picking a product on a job-linked
+  invoice; the migration checks grants by rule rather than comparing the full grant list (LOW).

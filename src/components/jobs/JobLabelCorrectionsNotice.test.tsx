@@ -14,7 +14,7 @@ const row = { product_id: 'product-1', product_name: 'Atrazine 4L', rei_hours: '
 type Row = typeof row;
 
 // Stands in for JobDetail, which holds the dismissal while the Chemicals tab mounts and unmounts.
-function Notice({ mounted = true, jobId = null, ...props }: { rows: Row[]; canEdit: boolean; onApply: (next: Row[]) => void; mounted?: boolean; jobId?: string | null }) {
+function Notice({ mounted = true, jobId = null, ...props }: { rows: Row[]; canEdit: boolean; onApply: (next: Row[]) => void; mounted?: boolean; jobId?: string | null; refreshKey?: number }) {
   const [dismissed, setDismissed] = useState<string | null>(null);
   return mounted ? <JobLabelCorrectionsNotice {...props} jobId={jobId} dismissedSignature={dismissed} onDismiss={setDismissed} /> : null;
 }
@@ -60,40 +60,18 @@ describe('JobLabelCorrectionsNotice', () => {
     expect(screen.queryByRole('button', { name: 'Update to current label' })).not.toBeInTheDocument();
   });
 
-  it('#2952 Sol r1: a spray recorded after the notice loaded stops the catalog value at click time', async () => {
+  it('#2952 Sol r1/r3: after the saved job reloads (e.g. its first spray), a product it now kept is no longer offered', async () => {
     returnLabels(24);
     mocks.readKeptLabels.mockResolvedValueOnce(new Map()).mockResolvedValueOnce(new Map([['product-1', { rei_hours: 12 }]]));
     const onApply = vi.fn();
-    render(<Notice rows={[row]} canEdit onApply={onApply} jobId="job-1" />);
+    const { rerender } = render(<Notice rows={[row]} canEdit onApply={onApply} jobId="job-1" refreshKey={1} />);
+    expect(await screen.findByText('Atrazine 4L — REI: 12 hr → 24 hr')).toBeInTheDocument();
 
-    fireEvent.click(await screen.findByRole('button', { name: 'Update to current label' }));
-    await waitFor(() => expect(mocks.toast).toHaveBeenCalledWith('info', 'This job was already sprayed with these products, so it keeps the label it was sprayed under.'));
-    expect(onApply).not.toHaveBeenCalled();
-  });
-
-  it('#2952 Sol r1: a failed click-time check changes nothing', async () => {
-    returnLabels(24);
-    mocks.readKeptLabels.mockResolvedValueOnce(new Map()).mockRejectedValueOnce(new Error('boom'));
-    const onApply = vi.fn();
-    render(<Notice rows={[row]} canEdit onApply={onApply} jobId="job-1" />);
-
-    fireEvent.click(await screen.findByRole('button', { name: 'Update to current label' }));
-    await waitFor(() => expect(mocks.toast).toHaveBeenCalledWith('error', "Could not check this job's saved label values. Nothing was changed."));
-    expect(onApply).not.toHaveBeenCalled();
-  });
-
-  it('#2952 Sol r2: lines edited while the click-time check runs are never overwritten', async () => {
-    returnLabels(24);
-    let release!: (v: Map<string, unknown>) => void;
-    mocks.readKeptLabels.mockResolvedValueOnce(new Map()).mockReturnValueOnce(new Promise((resolve) => { release = resolve; }));
-    const onApply = vi.fn();
-    const { rerender } = render(<Notice rows={[row]} canEdit onApply={onApply} jobId="job-1" />);
-
-    fireEvent.click(await screen.findByRole('button', { name: 'Update to current label' }));
-    expect(screen.getByRole('button', { name: 'Keep job values' })).toBeDisabled();
-    rerender(<Notice rows={[{ ...row, quantity: '9' }]} canEdit onApply={onApply} jobId="job-1" />);
-    release(new Map());
-    await waitFor(() => expect(mocks.toast).toHaveBeenCalledWith('info', 'The job lines changed while the label check ran. Nothing was changed; review and try again.'));
+    rerender(<Notice rows={[row]} canEdit onApply={onApply} jobId="job-1" refreshKey={2} />);
+    // Nothing from the old load is offered while the new read runs, and nothing once it says the job kept the label.
+    expect(screen.queryByRole('button', { name: 'Update to current label' })).not.toBeInTheDocument();
+    await waitFor(() => expect(mocks.readKeptLabels).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(screen.queryByText(/Atrazine 4L/)).not.toBeInTheDocument());
     expect(onApply).not.toHaveBeenCalled();
   });
 

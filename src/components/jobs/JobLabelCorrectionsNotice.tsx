@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useState } from 'react';
 import { AlertTriangle } from 'lucide-react';
 import { supabase } from '../../lib/db';
 import { readKeptLabels } from '../../lib/jobEpa';
@@ -15,6 +15,9 @@ import { useToast } from '../ui/Toast';
 interface Props<T extends LabelCorrectionRow> {
   // The saved job: products it already kept a label for (sprayed, #2952) are never offered a catalog correction.
   jobId: string | null;
+  // Changes every time the page reloads the saved job (after a save, a spray or a finish), so a product the job
+  // has just been sprayed with stops being offered without waiting for a page reload.
+  refreshKey?: number;
   rows: T[];
   canEdit: boolean;
   onApply: (next: T[]) => void;
@@ -23,18 +26,16 @@ interface Props<T extends LabelCorrectionRow> {
   onDismiss: (signature: string) => void;
 }
 
-function EditableNotice<T extends LabelCorrectionRow>({ jobId, rows, onApply, dismissedSignature, onDismiss }: Omit<Props<T>, 'canEdit'>) {
+function EditableNotice<T extends LabelCorrectionRow>({ jobId, refreshKey = 0, rows, onApply, dismissedSignature, onDismiss }: Omit<Props<T>, 'canEdit'>) {
   const { toast } = useToast();
-  const idsKey = [...new Set(rows.map((row) => row.product_id).filter(Boolean))].sort().join(',');
+  const productKey = [...new Set(rows.map((row) => row.product_id).filter(Boolean))].sort().join(',');
+  // A read belongs to one product set AND one load of the saved job: after a reload nothing old is offered.
+  const idsKey = productKey ? `${productKey}#${refreshKey}` : '';
   const [loadedLabels, setLoadedLabels] = useState<{
     idsKey: string;
     values: Map<string, ProductLabelValues>;
   } | null>(null);
   const [failedIdsKey, setFailedIdsKey] = useState<string | null>(null);
-  // The lines as they are now: a click-time check that returns after the lines changed applies nothing.
-  const rowsRef = useRef(rows);
-  useEffect(() => { rowsRef.current = rows; }, [rows]);
-  const [checking, setChecking] = useState(false);
 
   useEffect(() => {
     if (!idsKey) return;
@@ -43,7 +44,7 @@ function EditableNotice<T extends LabelCorrectionRow>({ jobId, rows, onApply, di
     void (async () => {
       const { data, error } = await supabase.from('products')
         .select('id, rei_hours, phi_days')
-        .in('id', idsKey.split(','));
+        .in('id', productKey.split(','));
       if (cancelled) return;
       if (error) {
         Sentry.captureException(error, { extra: { context: 'job_label_corrections_lookup' } });
@@ -72,7 +73,7 @@ function EditableNotice<T extends LabelCorrectionRow>({ jobId, rows, onApply, di
     });
 
     return () => { cancelled = true; };
-  }, [idsKey, jobId]);
+  }, [idsKey, productKey, jobId]);
 
   const corrections = loadedLabels?.idsKey === idsKey
     ? findLabelCorrections(rows, loadedLabels.values)
@@ -99,42 +100,13 @@ function EditableNotice<T extends LabelCorrectionRow>({ jobId, rows, onApply, di
           </ul>
           <p className="text-xs">Only this open job's lines change, and only after you save. Invoices and restricted-use sale records are never changed.</p>
           <div className="flex flex-wrap gap-2">
-            <Button type="button" size="sm" disabled={checking} onClick={() => {
-              const clickedRows = rows;
-              void (async () => {
-                // #2952 (Sol r1): the job may have been sprayed since this notice loaded (same page). Re-read what
-                // it kept right now and never apply a catalog value to a product it was sprayed with.
-                let apply = corrections;
-                if (jobId) {
-                  setChecking(true);
-                  try {
-                    const kept = await readKeptLabels(jobId, corrections.map(({ rowIndex }) => clickedRows[rowIndex]?.product_id).filter(Boolean));
-                    apply = corrections.filter(({ rowIndex }) => !kept.has(clickedRows[rowIndex]?.product_id));
-                  } catch (error) {
-                    Sentry.captureException(error, { extra: { context: 'job_label_corrections_apply' } });
-                    toast('error', "Could not check this job's saved label values. Nothing was changed.");
-                    return;
-                  } finally {
-                    setChecking(false);
-                  }
-                  // Never apply over edits made while the check ran (Sol r2): the user clicks again on the new lines.
-                  if (rowsRef.current !== clickedRows) {
-                    toast('info', 'The job lines changed while the label check ran. Nothing was changed; review and try again.');
-                    return;
-                  }
-                }
-                if (apply.length === 0) {
-                  toast('info', 'This job was already sprayed with these products, so it keeps the label it was sprayed under.');
-                  onDismiss(signature);
-                  return;
-                }
-                onApply(applyLabelCorrections(clickedRows, apply));
-                toast('success', 'Label values updated — save the job to keep them.');
-              })();
+            <Button type="button" size="sm" onClick={() => {
+              onApply(applyLabelCorrections(rows, corrections));
+              toast('success', 'Label values updated — save the job to keep them.');
             }}>
               Update to current label
             </Button>
-            <Button type="button" variant="secondary" size="sm" disabled={checking} onClick={() => onDismiss(signature)}>
+            <Button type="button" variant="secondary" size="sm" onClick={() => onDismiss(signature)}>
               Keep job values
             </Button>
           </div>
@@ -149,6 +121,7 @@ export default function JobLabelCorrectionsNotice<T extends LabelCorrectionRow>(
   return (
     <EditableNotice
       jobId={props.jobId}
+      refreshKey={props.refreshKey}
       rows={props.rows}
       onApply={props.onApply}
       dismissedSignature={props.dismissedSignature}

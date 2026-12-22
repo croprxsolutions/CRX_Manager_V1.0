@@ -2219,6 +2219,9 @@ export default function JobDetail() {
   const [guardrailModeLoaded, setGuardrailModeLoaded] = useState(false);
   // The product-id set whose by-id label fetch has settled; see jobLabelsLoaded below.
   const [jobLabelsLoadedKey, setJobLabelsLoadedKey] = useState<string | null>(null);
+  // #2952: bumps every time the saved job is (re)loaded, so label reads re-run after a save, spray or finish and a
+  // product the job has just kept a label for is judged by that kept label.
+  const [jobLoadSeq, setJobLoadSeq] = useState(0);
   const [jobEarliestHarvestDate, setJobEarliestHarvestDate] = useState<string | null>(null);
   const [showOverrideModal, setShowOverrideModal] = useState(false);
   const [overrideReason, setOverrideReason] = useState('');
@@ -2405,7 +2408,7 @@ export default function JobDetail() {
       setJobLabelsLoadedKey(chemProductIdKey);
     })();
     return () => { cancelled = true; };
-  }, [chemProductIdKey, id, isNew, isEditable, toast]);
+  }, [chemProductIdKey, id, isNew, isEditable, toast, jobLoadSeq]);
 
   // §5: resolve a line's label max — the by-id fetch (inactive-safe) wins, then allProducts.
   const labelMaxFor = useCallback((productId: string): { max_label_rate: number | null; max_label_rate_unit: string | null } => {
@@ -3020,6 +3023,7 @@ export default function JobDetail() {
     // calculator produces are accepted here; anything else is treated as unknown.
     savedChemRowsRef.current = jobChemicalEditorRows(j.job_chemicals, sourceReadCoversRows ? sourceRead.sourcesByChemicalId : {});
     setChemRows(structuredClone(savedChemRowsRef.current));
+    setJobLoadSeq((n) => n + 1);
 
     const aiData = Array.isArray(j.applied_info) ? j.applied_info[0] : j.applied_info;
     if (aiData) {
@@ -5636,6 +5640,7 @@ export default function JobDetail() {
           <div className="p-4 sm:p-5">
           <JobLabelCorrectionsNotice
             jobId={isNew ? null : id ?? null}
+            refreshKey={jobLoadSeq}
             rows={chemRows}
             canEdit={canEdit && !isNew}
             onApply={setChemRows}

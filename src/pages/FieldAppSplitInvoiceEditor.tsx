@@ -185,13 +185,13 @@ export function splitBackendError(err: unknown): string {
 const LEFT_DURING_SAVE = 'You left a split invoice before its Save was answered, so it may have been saved. Look in Field Invoices before you start it again.';
 
 /** Each split, a new one, and each signed-in person gets their own page, so a late answer for one never lands on another (#2912). */
-export default function FieldAppSplitInvoiceEditor() {
+export default function FieldAppSplitInvoicePage() {
   const { id } = useParams<{ id: string }>();
   const { profile } = useAuth();
-  return <SplitInvoiceEditor key={`${profile?.id}/${id ?? 'new'}`} />;
+  return <FieldAppSplitInvoiceEditor key={`${profile?.id}/${id ?? 'new'}`} />;
 }
 
-function SplitInvoiceEditor() {
+function FieldAppSplitInvoiceEditor() {
   const navigate = useNavigate();
   // #H (Codex round-2): a set id in the URL reopens a previously-SAVED draft (save-now / post-later).
   // v1 reopen is READ-ONLY — it loads the saved server-computed split for review and Post; it does

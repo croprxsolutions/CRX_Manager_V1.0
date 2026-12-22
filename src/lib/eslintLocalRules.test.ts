@@ -511,6 +511,8 @@ ruleTester.run('busy-flag-reset-in-finally', busyFlagRule, {
     `async function f() { const seq = ++s.current; setLoading(true); await load(); if (seq !== s.current) return; setLoading(false); }`,
     // an await AFTER a finished try/finally: the flag is already off
     `async function f() { setLoading(true); try { await load(); } finally { setLoading(false); } await logVisit(); }`,
+    // a callback's return inside the catch does not leave the catch
+    `async function f() { setSaving(true); try { await save(); } catch (e) { toast(errs.map((x) => { return x.message; })); } setSaving(false); }`,
     // no await at all
     `function f() { setLoading(true); setLoading(false); }`,
   ],
@@ -518,6 +520,11 @@ ruleTester.run('busy-flag-reset-in-finally', busyFlagRule, {
     // Compliance before a9459e72f9: a thrown read leaves the tab spinning
     {
       code: `async function fetchData() { setLoading(true); await fetchLicenses(); setLoading(false); }`,
+      errors: [{ messageId: 'noFinally' }],
+    },
+    // a reset inside an if-branch may not have run before the later await
+    {
+      code: `async function f() { setLoading(true); if (cached) { try { use(); } finally { setLoading(false); } } await load(); setLoading(false); }`,
       errors: [{ messageId: 'noFinally' }],
     },
     // a catch that returns early skips the reset

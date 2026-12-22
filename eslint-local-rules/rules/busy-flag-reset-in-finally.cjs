@@ -75,6 +75,8 @@ module.exports = {
         if (found || !node || typeof node.type !== 'string') return;
         // a catch that returns early skips the reset after the try just like a re-throw
         if (node.type === 'ThrowStatement' || node.type === 'ReturnStatement') { found = true; return; }
+        // a callback's own return/throw does not leave the catch
+        if (node !== root && (node.type === 'ArrowFunctionExpression' || node.type === 'FunctionExpression' || node.type === 'FunctionDeclaration')) return;
         for (const key of Object.keys(node)) {
           if (key === 'parent') continue;
           const c = node[key];
@@ -95,19 +97,11 @@ module.exports = {
             // a catch that handles the error (no re-throw) lets the code after the try run, and that code resets the flag
             (p.handler && (callsWithFalse(p.handler, name) || !hasThrow(p.handler))))) return true;
       }
-      // the flag is already off once an earlier try/finally that resets it has finished
-      let finishedBefore = false;
-      (function walk(n) {
-        if (finishedBefore || !n || typeof n.type !== 'string') return;
-        if (n.type === 'TryStatement' && n.finalizer && n.range[1] < node.range[0] && n.range[0] > flagPos &&
-          callsWithFalse(n.finalizer, name)) { finishedBefore = true; return; }
-        for (const key of Object.keys(n)) {
-          if (key === 'parent') continue;
-          const c = n[key];
-          if (Array.isArray(c)) c.forEach(walk);
-          else if (c && typeof c.type === 'string') walk(c);
-        }
-      })(fn.body);
+      // the flag is already off once an earlier top-level try/finally of this function that resets it has
+      // finished (not one inside an if-branch or a nested function, which may not have run)
+      const statements = fn.body && fn.body.type === 'BlockStatement' ? fn.body.body : [];
+      const finishedBefore = statements.some((st) => st.type === 'TryStatement' && st.finalizer &&
+        st.range[1] < node.range[0] && st.range[0] > flagPos && callsWithFalse(st.finalizer, name));
       return finishedBefore;
     };
 

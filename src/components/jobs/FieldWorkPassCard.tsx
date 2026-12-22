@@ -19,7 +19,9 @@ function heldText(number: number, overlong: number[]): string {
   const others = overlong.filter((n) => n !== number);
   const named = `${others.length > 1 ? 'Passes' : 'Pass'} ${others.join(' and ')}`;
   if (!overlong.includes(number)) {
-    return `${named} cannot be filed: a tank has ${OVERLONG}. Settle that first, then keep or remove this pass.`;
+    // Two over-long passes cannot be settled here, so never send anyone to settle them.
+    if (others.length > 1) return `${named} cannot be filed: a tank has ${OVERLONG}. Leave all these passes and ${REPORT_IT}.`;
+    return `${named} cannot be filed: a tank has ${OVERLONG}. If ${named.toLowerCase()} is the repeat, remove it, then keep this pass. If ${named.toLowerCase()} is real spraying, leave both and ${REPORT_IT}.`;
   }
   // Removing one of several leaves the job just as unable to close, and their mixes cannot be compared.
   return `This pass cannot be filed: a tank has ${OVERLONG}. ${named} ${others.length > 1 ? 'have' : 'has'} the same problem, so removing one will not let the job close. Leave them and ${REPORT_IT}.`;
@@ -44,8 +46,8 @@ export function PassActions({ pass, number, label, busy, canRemove, comparison, 
     return (
       <div className="mt-2 space-y-2">
         <p className="text-sm text-nav-dark">
-          This pass cannot be filed: a tank has {OVERLONG}. Remove it only if it repeats another pass, because its acres stop counting.
-          {' '}If it is real spraying, leave it and {REPORT_IT}.
+          This pass cannot be filed: a tank has {OVERLONG}. Remove it only if it is the repeat, because its acres stop counting.
+          {' '}If it is real spraying, do not remove it, even when another pass is the repeat: leave them and {REPORT_IT}.
           {!canRemove && ' Only an admin, the job\'s creator or whoever entered this pass can remove it.'}
         </p>
         {canRemove && <Button size="sm" variant="ghost" disabled={busy} aria-label={`Remove pass ${label}`} onClick={onRemove}>Remove</Button>}

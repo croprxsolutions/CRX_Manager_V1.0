@@ -337,7 +337,7 @@ describe('FieldWorkReview', () => {
     } else {
       expect(await screen.findByText(/more than 100 earlier tanks, this pass/)).toBeVisible();
       expect(screen.getAllByRole('button', { name: /^(Keep|Remove) pass North/ }).map((b) => b.getAttribute('aria-label'))).toEqual([expect.stringMatching(/^Remove pass North.*, pass 1$/)]);
-      expect(screen.getAllByText(/^Pass 1 cannot be filed.*Settle that first, then keep or remove this pass\.$/)).toHaveLength(2);
+      expect(screen.getAllByText(/^Pass 1 cannot be filed.*If pass 1 is the repeat, remove it, then keep this pass\. If pass 1 is real spraying, leave both and report it/)).toHaveLength(2);
       expect(screen.queryByText(/Matches pass/)).not.toBeInTheDocument();
     }
   });
@@ -363,7 +363,7 @@ describe('FieldWorkReview', () => {
     show();
     // A long chain is read in short requests: one long address fails at the gateway and loses every tank.
     await waitFor(() => expect(inputReads).toEqual([50, 50, 3]));
-    expect(await screen.findByText(/^This pass cannot be filed.*Remove it only if it repeats another pass.*If it is real spraying, leave it/)).toBeVisible();
+    expect(await screen.findByText(/^This pass cannot be filed.*Remove it only if it is the repeat.*If it is real spraying, do not remove it, even when another pass is the repeat: leave them and report it/)).toBeVisible();
     expect(screen.getByText('Differs from the other pass on this field and day in: gallons per acre, tanks.')).toBeVisible();
     expect(decisions()).toEqual([expect.stringMatching(/^Remove pass .*, pass 1$/)]);
     fireEvent.click(screen.getByRole('button', { name: /^Remove pass/ }));
@@ -371,6 +371,17 @@ describe('FieldWorkReview', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Remove pass' }));
     await waitFor(() => expect(rpc).toHaveBeenCalledWith('review_field_work_pass', expect.objectContaining({ p_record_id: 'R1', p_decision: 'removed', p_reason: 'Logged twice', p_expected_version: 3 })));
     expect(await screen.findByRole('button', { name: /^Restore pass .*, pass 1$/ })).toBeVisible();
+  });
+
+  it('a readable pass beside two over-long ones is told the same next step as they are', async () => {
+    overlongTank();
+    tables.job_applied_records.push({ id: 'R3', carrier_rate_gpa: 5 });
+    rpc.mockResolvedValueOnce({ data: work({ passes: [from('R1', 'L1'), from('R2', 'OK'), from('R3', 'L1')] }), error: null });
+    show();
+    expect(await screen.findByText(/^Passes 1 and 3 cannot be filed.*Leave all these passes and report it/)).toBeVisible();
+    expect(screen.getAllByText(/^This pass cannot be filed.*Leave them and report it/)).toHaveLength(2);
+    expect(screen.queryByText(/Settle that first|remove it, then keep/)).not.toBeInTheDocument();
+    expect(decisions()).toEqual([]);
   });
 
   it('someone who may not remove the over-long pass is told who can', async () => {

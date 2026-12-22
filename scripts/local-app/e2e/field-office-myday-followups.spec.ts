@@ -175,7 +175,7 @@ test('field review removes the one look-alike past the tank-history limit (#3858
     await expect(over.getByText(/^This pass cannot be filed/)).toBeVisible();
     await expect(panel.getByText(/A sprayed tank has more than 100 carried-in tanks/)).toBeVisible();
     await expect(panel.getByRole('button', { name: /^(Keep|Remove) pass Followup Field/ })).toHaveCount(1);
-    await expect(good.getByText(/cannot be filed.*Settle that first/)).toBeVisible();
+    await expect(good.getByText(/cannot be filed.*is the repeat, remove it/)).toBeVisible();
     await panel.screenshot({ path: test.info().outputPath('overlong-before.png') });
 
     await over.getByRole('button', { name: /^Remove pass/ }).click();

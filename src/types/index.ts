@@ -858,6 +858,8 @@ export interface Quote {
   pdf_template_id: string | null;
   pdf_columns_override: Record<string, unknown> | null;
   customer?: Customer;
+  /** Included by lists and quick search to label a sent quote. */
+  quote_sections?: Pick<QuoteSection, 'confidence'>[];
 }
 
 export interface QuoteSection {
@@ -5283,7 +5285,6 @@ export interface PaymentAllocationEntry {
   invoice_type: InvoiceType;
   total_amount_cents: number;
   balance_cents: number;
-  days_aged: number;
   allocated_cents: number; // user-editable
   /** M5: the early-pay offer printed on the invoice (invoices.discount_earned_cents) and its date. */
   discount_earned_cents?: number;

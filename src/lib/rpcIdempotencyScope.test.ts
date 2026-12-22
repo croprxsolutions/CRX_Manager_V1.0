@@ -234,6 +234,10 @@ const OTHER_OPERATION_REFERENCES: Record<string, string[]> = {
   // Read-only: a queued Field Mode completion looks up the caller's own bound complete_job receipt
   // (same key, actor, fingerprint) to record a lost-reply copy as done (#3008). It never writes that namespace.
   stage_offline_action: ['complete_job'],
+  // Read-only, same shape: before reporting a pending receipt's snapshot outcome, offline processing checks
+  // whether the caller's own complete_job receipt under the same key already succeeded (20270429140000). Its
+  // complete_delivery / complete_job literals are the receipt's operation, not an idempotency namespace of its own.
+  process_offline_action: ['complete_job', 'complete_delivery'],
   // Direct EXECUTE is revoked (live 2026-09-05: proacl `postgres=X/postgres`;
   // anon and authenticated both false, while the public create_quick_delivery
   // wrapper carries authenticated + service_role). Migration 20260803010917
@@ -396,6 +400,9 @@ const OTHER_OPERATION_REFERENCES: Record<string, string[]> = {
   // public literal their wrapper binds. 20270103180000 (KI-142) re-emits them only to refuse a closed PO and to bill one;
   // changing the literal would orphan existing receipts.
   _section9_cancel_purchase_order_serialized: ['cancel_purchase_order'],
+  // The serialized submit body was also split from its public wrapper; it must use the wrapper's
+  // operation to replay the same request key across the serialization boundary.
+  _section9_submit_purchase_order_serialized: ['submit_purchase_order'],
   _section9_create_vendor_bill_intent_impl_20260826: ['create_vendor_bill'],
   // Section 9 (20260826221000 onward) moved the public AP bodies into these impls behind their public wrappers, so
   // each kept the public literal its wrapper binds. 20270228160000 (#1912)

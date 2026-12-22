@@ -2830,6 +2830,33 @@ const MIGRATIONS_AWAITING_TYPE_REGENERATION = new Set<string>([
   '20270419210200',
   '20270420150000',
   '20270420150100',
+  // v0.5.0 (in the live registry refreshed 2026-12-20): src/types/supabase.ts not yet regenerated from production.
+  '20270427160300',
+  '20270427160400',
+  '20270427160600',
+  '20270427170000',
+  '20270428100000',
+  '20270428130000',
+  '20270428140000',
+  '20270428150000',
+  '20270428170000',
+  '20270428230900',
+  '20270429001200',
+  '20270429011900',
+  '20270429020000',
+  '20270429040000',
+  '20270429050000',
+  '20270429060000',
+  '20270429070000',
+  '20270429090000',
+  '20270429100000',
+  '20270429100100',
+  '20270429100200',
+  '20270429100300',
+  '20270429110000',
+  '20270429120000',
+  '20270429130000',
+  '20270429140000',
 ]);
 
 /**
@@ -3001,6 +3028,10 @@ const MIGRATION_ONLY_RPCS_WITH_IDEMPOTENCY = new Set<string>([
   'correct_parent_chemistry_from_label', // 20270423120000 (CMP2-10). Prune once generated types cover this RPC.
   // CMP-2 (20270429040000). Retire these once the generated signatures include the keys.
   '_cmp_choice',
+  'save_cmp_label',
+  'set_cmp_copy_v2',
+  'set_cmp_generic_parent_v2',
+  'set_cmp_reference_generic_v2',
   'set_cmp_copy',
   'set_cmp_generic_parent',
   'set_cmp_reference_generic',
@@ -3053,8 +3084,13 @@ const MIGRATION_ONLY_RPCS_WITH_IDEMPOTENCY = new Set<string>([
  * as soon as the inventory no longer needs them.
  */
 const MUTATOR_INVENTORY_EXEMPT: Record<string, string> = {
+  _activity_feed_from_billing_record:
+    'AFTER row trigger (20270429140000) on write_offs, returns, financial_audit_log and prepay_applications; writes the billing feed entry inside the keyed money RPC. All API-role EXECUTE is revoked.',
   _apply_label_correction:
     'Private CMP2-10 writer replaced by CMP-2. Only the keyed label correction and its rolled-back preview call it. All API-role EXECUTE grants are revoked.',
+  // B7, re-emitted by 20270427160400: trigger function, never an RPC.
+  _rollover_send_guard_20270417:
+    'BEFORE UPDATE OF status row trigger on quotes, first Send of a rolled-over booking only: after its checks pass it stamps quote_rollover_sources.send_checked_at once (later Sends return early), inside the Send RPC\'s own keyed transaction, so a replay writes nothing; API-role EXECUTE revoked and Postgres refuses direct calls of a trigger function.',
   _cmp_registration_changed:
     'AFTER UPDATE trigger on parent and size registration changes. Only changes the verification time on existing memberships. Direct calls are impossible and API-role EXECUTE is revoked.',
   // 20270417120000 field-work helpers: private capture/status triggers execute only within protected work RPCs;
@@ -3277,6 +3313,10 @@ const MUTATOR_INVENTORY_EXEMPT: Record<string, string> = {
   save_idempotency: 'idempotency infrastructure helper that stores the parent operation result',
   set_primary_customer_contact: 'convergent primary-contact promotion; replays settle to the same single-primary state; SECURITY INVOKER under customer RLS',
   settle_applied_record_acres: 'trigger-only derived-acre recomputation; direct client EXECUTE is revoked',
+  _field_acres_advance_jobs:
+    'AFTER UPDATE OF total_acres/override_acres/measured_acres trigger on fields (20270429140000 round 29) that only touches the open jobs on that field so their version advances; Postgres refuses direct calls of a trigger function and every API-role EXECUTE is revoked; a repeat touch is convergent',
+  _job_applied_info_advances_job:
+    'AFTER INSERT/UPDATE trigger on job_applied_info (20270429140000 round 24) that only touches its job so the job version advances; Postgres refuses direct calls of a trigger function and every API-role EXECUTE is revoked; a repeat touch is convergent. Prune once the candidate is in the generated snapshot.',
   notify_mentioned_users_in_comment:
     'AFTER INSERT/UPDATE OF mentions trigger on team_note_comments (20270417055000); Postgres refuses direct calls of a trigger function and every API-role EXECUTE is revoked; an insert retry hits the primary key and an update notifies only ids not already in OLD.mentions. Prune once the candidate is in the generated snapshot.',
   // trg_recalc_order_totals was listed here only for the pre-apply window: the

@@ -4,6 +4,7 @@ import Card from '../components/ui/Card';
 import Button from '../components/ui/Button';
 import Badge from '../components/ui/Badge';
 import Input from '../components/ui/Input';
+import NumberBox from '../components/quotes/NumberBox';
 import Modal from '../components/ui/Modal';
 import ConfirmModal from '../components/ui/ConfirmModal';
 import DataTable, { type Column } from '../components/ui/DataTable';
@@ -764,11 +765,13 @@ export default function BlendRecipes() {
                       <option key={p.id} value={p.id}>{p.product_name}</option>
                     ))}
                   </select>
-                  <input
-                    type="number"
+                  <NumberBox
+                    key={item.product_id ?? ''}
                     step="0.01"
                     value={item.quantity || ''}
-                    onChange={(e) => updateItem(idx, 'quantity', parseFloat(e.target.value) || 0)}
+                    // blend_recipe_items.quantity keeps 2 decimals and would silently round 0.085 to 0.09:
+                    // refuse a third decimal (or an exponent) so what is shown is what is saved.
+                    onText={(text) => (/[eE]|\.\d{3}/.test(text) ? false : updateItem(idx, 'quantity', parseFloat(text) || 0))}
                     placeholder="Qty"
                     className="w-20 px-2 py-1.5 text-sm border border-gray-200 rounded focus:outline-none focus:ring-1 focus:ring-crx-green"
                   />

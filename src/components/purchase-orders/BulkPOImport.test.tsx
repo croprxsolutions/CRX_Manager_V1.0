@@ -412,6 +412,56 @@ describe('BulkPOImport', () => {
     })));
   });
 
+  it('a half-typed quantity ("0.09e") blanks the line and blocks its PO until a real quantity is typed', async () => {
+    mocks.processDocumentWithOCR.mockResolvedValue({
+      success: true,
+      raw_text: 'parsed',
+      document_type: 'purchase_order',
+      parsed_data: {
+        vendor_name: 'Vendor A',
+        invoice_number: 'HALF-TYPED-QTY',
+        invoice_date: '2026-07-16',
+        items: [{ product_name: product.product_name, quantity: 0.09, unit_cost_text: '10', extended_total_text: '0.90', hasTotal: true, unit_size: 'GAL' }],
+      },
+      confidence: 1,
+      processing_time_ms: 1,
+    });
+
+    render(<BulkPOImport {...defaultProps} />);
+    fireEvent.change(document.querySelector('#po-pdf-upload')!, {
+      target: { files: [new File(['one'], 'HALF-TYPED-QTY.pdf', { type: 'application/pdf' })] },
+    });
+    fireEvent.click(await screen.findByRole('button', { name: /process 1 file/i }));
+    const quantity = await screen.findByRole<HTMLInputElement>('spinbutton', { name: /^Quantity for .*, PO 1, line 1$/ });
+    // Ready to import before the edit, so the block below comes from the half-typed quantity alone.
+    expect(screen.getByRole('button', { name: /import 1 po/i })).toBeEnabled();
+    // The browser reports "2e" as badInput with an empty value; jsdom cannot, so say so.
+    Object.defineProperty(quantity, 'validity', { configurable: true, value: { badInput: true } });
+    fireEvent.change(quantity, { target: { value: '' } });
+    expect(screen.getByRole('button', { name: /import 0 pos/i })).toBeDisabled();
+    expect(screen.getByText('Enter a quantity greater than zero or remove this line.')).toBeInTheDocument();
+    // Chromium may retain the unfinished text even though .value already reads blank.
+    const reset = vi.spyOn(quantity, 'value', 'set');
+    fireEvent.blur(quantity);
+    expect(reset).toHaveBeenCalledWith('');
+    reset.mockRestore();
+    expect(quantity.value).toBe('');
+
+    Object.defineProperty(quantity, 'validity', { configurable: true, value: { badInput: false } });
+    fireEvent.change(quantity, { target: { value: '0.09' } });
+    const valid = vi.spyOn(quantity, 'value', 'set');
+    fireEvent.blur(quantity);
+    expect(valid).not.toHaveBeenCalled();
+    valid.mockRestore();
+    expect(quantity.value).toBe('0.09');
+    expect(screen.queryByText('Enter a quantity greater than zero or remove this line.')).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: /import 1 po/i }));
+
+    await waitFor(() => expect(mocks.rpc).toHaveBeenCalledWith('save_purchase_order', expect.objectContaining({
+      p_items: [expect.objectContaining({ quantity_ordered: 0.09 })],
+    })));
+  });
+
   it('rejects negative and non-finite quantities without preventing another complete PO from saving', async () => {
     mocks.processDocumentWithOCR.mockImplementation(async (file: File) => ({
       success: true,

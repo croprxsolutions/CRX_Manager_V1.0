@@ -2,6 +2,7 @@ import { fireEvent, render, screen, waitFor, within } from '@testing-library/rea
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import PurchaseOrderDetail from './PurchaseOrderDetail';
+import { PURCHASE_ORDERS_CHANGED } from '../hooks/usePurchaseOrderFeedback';
 import { fingerprintIntentPayload } from '../lib/idempotency';
 
 const mocks = vi.hoisted(() => ({
@@ -160,6 +161,30 @@ describe('PurchaseOrderDetail Product identity edit', () => {
     });
   });
 
+  it('clears unfinished text on blur and refuses to save the empty edited quantity', async () => {
+    render(
+      <MemoryRouter initialEntries={['/purchase-orders/po-1']}>
+        <Routes>
+          <Route path="/purchase-orders/:id" element={<PurchaseOrderDetail />} />
+        </Routes>
+      </MemoryRouter>,
+    );
+    fireEvent.click(await screen.findByRole('button', { name: /^edit$/i }));
+    const dialog = within(screen.getByRole('dialog', { name: /edit purchase.*order/i }));
+    expect(dialog.getByLabelText('Quantity for Same Name, line 1')).toBeDisabled();
+    const quantity = dialog.getByLabelText('Quantity for Same Name, line 2') as HTMLInputElement;
+    fireEvent.change(quantity, { target: { value: '' } });
+    const badInput = vi.spyOn(quantity.validity, 'badInput', 'get').mockReturnValue(true);
+    const reset = vi.spyOn(quantity, 'value', 'set');
+    fireEvent.blur(quantity);
+    expect(reset).toHaveBeenCalledWith('');
+    reset.mockRestore();
+    badInput.mockRestore();
+    fireEvent.click(dialog.getByRole('button', { name: /save changes/i }));
+    expect(mocks.toast).toHaveBeenCalledWith('error', 'Enter a quantity for every purchase order line.');
+    expect(mocks.rpc).not.toHaveBeenCalledWith('save_purchase_order', expect.anything());
+  });
+
   it('locks the received line and saves original UUID A plus selected sibling UUID B', async () => {
     render(
       <MemoryRouter initialEntries={['/purchase-orders/po-1']}>
@@ -231,5 +256,41 @@ describe('PurchaseOrderDetail Product identity edit', () => {
       p_items: lines, p_reason: reason,
     })));
     expect(mocks.resetKey).toHaveBeenCalledWith(`set-po-costs:po-1:${fingerprintIntentPayload([lines, reason])}`);
+  });
+});
+
+describe('PurchaseOrderDetail cancellation after navigation', () => {
+  it.each([true, false])('refreshes the list only after confirmed success (%s)', async (success) => {
+    vi.clearAllMocks();
+    mocks.from.mockImplementation((table: string) => query(table === 'purchase_orders' ? po : []));
+    let finish!: () => void;
+    const pending = new Promise<void>((resolve) => { finish = resolve; });
+    mocks.rpc.mockImplementation(async (name: string) => {
+      if (name !== 'cancel_purchase_order') return { data: [], error: null };
+      await pending;
+      return success
+        ? { data: { po_id: po.id, status: 'cancelled' }, error: null }
+        : { data: null, error: new Error('Cancellation refused') };
+    });
+    const { unmount } = render(
+      <MemoryRouter initialEntries={['/purchase-orders/po-1']}>
+        <Routes>
+          <Route path="/purchase-orders/:id" element={<PurchaseOrderDetail />} />
+        </Routes>
+      </MemoryRouter>,
+    );
+    fireEvent.click(await screen.findByRole('button', { name: 'Cancel PO' }));
+    fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Cancel PO' }));
+    await waitFor(() => expect(mocks.rpc).toHaveBeenCalledWith('cancel_purchase_order', expect.anything()));
+    unmount();
+    const changed = vi.fn();
+    window.addEventListener(PURCHASE_ORDERS_CHANGED, changed);
+    try {
+      finish();
+      await waitFor(() => expect(mocks.toast).toHaveBeenCalledWith(success ? 'success' : 'error', expect.any(String)));
+      expect(changed).toHaveBeenCalledTimes(success ? 1 : 0);
+    } finally {
+      window.removeEventListener(PURCHASE_ORDERS_CHANGED, changed);
+    }
   });
 });

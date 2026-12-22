@@ -12,6 +12,7 @@ import { useAuth } from '../contexts/AuthContext';
 import { supabase, sanitizeError, assertRpcResult, hasRpcCode, RpcErrorCodes } from '../lib/db';
 import { runCriticalAction } from '../lib/criticalAction';
 import { useIdempotencyKey } from '../hooks/useIdempotencyKey';
+import { PURCHASE_ORDERS_CHANGED } from '../hooks/usePurchaseOrderFeedback';
 import { useActiveWarehouses, warehouseOptions } from '../hooks/useActiveWarehouses';
 import { fingerprintIntentPayload, getIdempotencyBindingRejection } from '../lib/idempotency';
 import {
@@ -26,6 +27,7 @@ import {
   purchaseOrderUnitCostCents,
 } from '../lib/purchaseOrderMoney';
 import { buildPurchaseOrderEditItemsPayload } from '../lib/purchaseOrderEditPayload';
+import { restoreIncompleteQuantity } from '../lib/purchaseOrderDraft';
 import { notifyDamagedReceiving } from '../lib/notificationTriggers';
 import { logActivity } from '../lib/activityLogger';
 import Breadcrumbs from '../components/ui/Breadcrumbs';
@@ -150,6 +152,12 @@ export default function PurchaseOrderDetail() {
   const { id } = useParams<{ id: string }>();
   const navigate = useNavigate();
   const { role, profile } = useAuth();
+  const isAdmin = role === 'admin';
+  const canManagePO = role === 'admin' || role === 'sales_rep';
+  const canReceive = canManagePO;
+  // Office: submit and cancel only, and no receipt records (Mason, 2026-12-13, #3608).
+  const isOffice = role === 'office';
+  const canSubmitOrCancel = canManagePO || isOffice;
   const { toast } = useToast();
   const receiveIntent = useUncertainMutationIntent<ReceivePoIntent>({
     operation: 'receive_po_items',
@@ -223,14 +231,15 @@ export default function PurchaseOrderDetail() {
   useEffect(() => {
     const recovered = receiveIntent.unresolvedIntent;
     // Review reads the frozen payload directly. Never copy it into a fresh draft.
-    if (!recovered || receiving) return;
+    // Only roles that may receive reopen a saved receipt (Office never receives, #3608).
+    if (!recovered || receiving || !canReceive) return;
     setStorageLocation(recovered.storageLocation);
     setAllowOverReceive(recovered.allowOverReceive);
     setOverReceiveReason(recovered.finalPayload.find((item) => item.over_receive_reason)?.over_receive_reason || '');
     setReceiveStep('recovered');
     receiveFormGenRef.current += 1;
     setReceiveOpen(true);
-  }, [receiveIntent.unresolvedIntent, receiving]);
+  }, [receiveIntent.unresolvedIntent, receiving, canReceive]);
 
   /* Admin unit-cost entry, correction and confirmation (Option B, Mason 2026-10-20: reps order and receive without cost) */
   const [costOpen, setCostOpen] = useState(false);
@@ -305,6 +314,9 @@ export default function PurchaseOrderDetail() {
     setCostHistoryStatus('loading');
     setLoading(true);
     setHistoryLoading(true);
+    // A cancel opened on one PO must never confirm against the next one.
+    setCancelOpen(false);
+    setCancelReason('');
     return () => { routeIdRef.current = undefined; };
   }, [id]);
 
@@ -338,9 +350,6 @@ export default function PurchaseOrderDetail() {
   const [reverseReason, setReverseReason] = useState('');
   const [reversing, setReversing] = useState(false);
 
-  const isAdmin = role === 'admin';
-  const canManagePO = role === 'admin' || role === 'sales_rep';
-  const canReceive = canManagePO;
 
   const fetchPO = useCallback(async () => {
     // Refuse a call minted by a stale render closure before it can TAKE THE
@@ -440,7 +449,7 @@ export default function PurchaseOrderDetail() {
     // the await -- and by then it has already put the history card on its
     // skeleton with no later fetch coming to take it off. Unlike `fetchPO`,
     // which never raises `loading` itself, this one must screen at the door.
-    if (routeIdRef.current !== id) return;
+    if (isOffice || routeIdRef.current !== id) return;
 
     const token = ++historyFetchTokenRef.current;
     const startedForId = id;
@@ -489,7 +498,7 @@ export default function PurchaseOrderDetail() {
       setHistoryFailed(false);
     }
     setHistoryLoading(false);
-  }, [id, toast]);
+  }, [id, isOffice, toast]);
 
   // Every change to this purchase order's line costs: who, when, from what, to what, and why.
   const fetchCostHistory = useCallback(async () => {
@@ -1508,6 +1517,7 @@ export default function PurchaseOrderDetail() {
 
       if (error) throw error;
       assertRpcResult(data, 'cancel_purchase_order');
+      window.dispatchEvent(new Event(PURCHASE_ORDERS_CHANGED));
       cancelPOIdem.resetKeyFor(cancelScope);
 
       toast('success', 'Purchase order cancelled');
@@ -1656,7 +1666,12 @@ export default function PurchaseOrderDetail() {
       <div className="flex flex-wrap items-center justify-between gap-3">
         <h2 className="text-xl font-semibold font-heading text-nav-dark">
           {po.po_number}
-          <HelpTip text="Use Receive Items to record usable goods, including quantities and lot numbers. See Receiving History for past receipts." className="ml-1" />
+          <HelpTip
+            text={isOffice
+              ? 'Office can submit a draft or cancel an order here. Receiving, edits and costs stay with admins and sales reps.'
+              : 'Use Receive Items to record usable goods, including quantities and lot numbers. See Receiving History for past receipts.'}
+            className="ml-1"
+          />
         </h2>
         <div className="flex min-w-0 flex-wrap items-center gap-2">
           {canReceive && (blockedRetry || po.status === 'submitted' || po.status === 'partially_received') && (
@@ -1664,7 +1679,7 @@ export default function PurchaseOrderDetail() {
               {blockedRetry ? 'Review Saved Receipt' : 'Receive Items'}
             </Button>
           )}
-          {canManagePO && po.status === 'draft' && (
+          {canSubmitOrCancel && po.status === 'draft' && (
             <Button icon={<Send className="w-4 h-4" />} onClick={handleSubmitPO} loading={saving}>
               Submit PO
             </Button>
@@ -1711,12 +1726,12 @@ export default function PurchaseOrderDetail() {
               <Button variant="secondary" icon={<Pencil className="w-4 h-4" />} onClick={openEditModal}>
                 Edit
               </Button>
-              {canManagePO && (po.status === 'draft' || po.status === 'submitted') && (
-                <Button variant="danger" icon={<Ban className="w-4 h-4" />} onClick={() => setCancelOpen(true)}>
-                  Cancel PO
-                </Button>
-              )}
             </>
+          )}
+          {canSubmitOrCancel && (po.status === 'draft' || po.status === 'submitted') && (
+            <Button variant="danger" icon={<Ban className="w-4 h-4" />} onClick={() => setCancelOpen(true)}>
+              Cancel PO
+            </Button>
           )}
         </div>
       </div>
@@ -1923,7 +1938,11 @@ export default function PurchaseOrderDetail() {
       <Card padding={false}>
         <div className="p-5">
           <CardHeader title="Receiving" accent="History" />
-          {historyLoading ? (
+          {isOffice ? (
+            <p className="text-sm text-secondary py-4">
+              Receipt records are not shown to Office. The received quantities on the lines above are as of when this page loaded; refresh to see newer receipts.
+            </p>
+          ) : historyLoading ? (
             <div className="h-20 bg-gray-50 rounded-lg animate-pulse" />
           ) : historyFailed ? (
             <LoadFailedState title="The receiving history could not be loaded" onRetry={fetchReceivingHistory} />
@@ -2011,7 +2030,8 @@ export default function PurchaseOrderDetail() {
 
       {/* Enhanced Receive Modal */}
       <Modal
-        open={receiveOpen}
+        // Gated on canReceive too: a role change mid-session must not leave the receive form usable.
+        open={canReceive && receiveOpen}
         onClose={() => {
           if (canCloseReceive) setReceiveOpen(false);
         }}
@@ -2377,7 +2397,9 @@ export default function PurchaseOrderDetail() {
                       type="number"
                       min="0"
                       step="0.01"
+                      aria-label={`Quantity for ${item.product_name}, line ${idx + 1}`}
                       value={item.quantity_ordered}
+                      onBlur={(e) => restoreIncompleteQuantity(e.currentTarget, item.quantity_ordered)}
                       disabled={item.quantity_received > 0}
                       onChange={(e) => {
                         const newItems = [...editItems];
@@ -2516,6 +2538,9 @@ export default function PurchaseOrderDetail() {
           <p className="text-sm text-secondary">
             Are you sure you want to cancel <span className="font-medium text-nav-dark">{po.po_number}</span>?
             The PO will remain visible but marked as cancelled.
+          </p>
+          <p className="text-sm text-secondary">
+            A cancel can still be refused: a purchase order with a vendor bill, received stock, or a closed status stays as it is.
           </p>
           <div>
             <label className="block text-sm font-medium text-nav-dark mb-1">Reason (optional)</label>

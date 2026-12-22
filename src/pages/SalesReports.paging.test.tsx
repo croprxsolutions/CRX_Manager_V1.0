@@ -38,8 +38,7 @@ const H = vi.hoisted(() => ({
 
 const SERVER_ROW_CAP = 1000;
 
-function serverRead(source: string, all: Row[]): Record<string, unknown> {
-  let countRequested = false;
+function serverRead(source: string, all: Row[], countRequested = false): Record<string, unknown> {
   let range: [number, number] | null = null;
   const b: Record<string, unknown> = {};
   const self = () => b;
@@ -95,7 +94,12 @@ vi.mock('../lib/reportPdf', async (importOriginal) => ({
 }));
 // Drawing 1,500 real table rows is slow; the table only reports the rows it was given.
 vi.mock('../components/ui/DataTable', () => ({
-  default: ({ data }: { data: unknown[] }) => <p data-testid="table-rows">{data.length}</p>,
+  default: ({ data, onSearchChange }: { data: unknown[]; onSearchChange: (value: string) => void }) => (
+    <>
+      <input aria-label="Table search" onChange={e => onSearchChange(e.target.value)} />
+      <p data-testid="table-rows">{data.length}</p>
+    </>
+  ),
 }));
 
 import SalesReports from './SalesReports';
@@ -191,6 +195,14 @@ describe('Sales Reports grouped Orders card', () => {
     await waitFor(() => expect(screen.getByTestId('table-rows')).toHaveTextContent('2'));
     expect(card('Orders')).toHaveTextContent(/^Orders1$/);
     expect(card('Total Revenue')).toHaveTextContent('$20');
+
+    fireEvent.change(screen.getByLabelText('Table search'), { target: { value: 'Atrazine' } });
+    expect(card('Orders')).toHaveTextContent('Unavailable for filtered groups');
+    expect(card('Total Revenue')).toHaveTextContent('$10');
+    fireEvent.click(screen.getByRole('button', { name: 'CSV' }));
+    fireEvent.click(screen.getByRole('button', { name: 'PDF' }));
+    expect(vi.mocked(exportToCSV).mock.calls[0][0]).toEqual([group('Atrazine', 'p2')]);
+    expect(H.pdf.mock.calls[0][0].data).toEqual([group('Atrazine', 'p2')]);
   });
 
   it.each([
@@ -422,14 +434,80 @@ describe('Sales Reports screen fixes', () => {
     expect(dateColumn.format('2026-10-01')).toBe(new Date(2026, 9, 1).toLocaleDateString());
   });
 
+  it.each([
+    ['2026-12-15T18:00:00Z', '2026-12-15', '2026-11-16', '2026-09-17'],
+    ['2026-03-15T05:15:00Z', '2026-03-15', '2026-02-14', '2025-12-16'],
+    ['2026-11-14T05:15:00Z', '2026-11-13', '2026-10-15', '2026-08-16'],
+  ])('#4024 uses inclusive Chicago dates at %s', async (now, today, start30, start90) => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      vi.setSystemTime(new Date(now));
+      render(<MemoryRouter><SalesReports /></MemoryRouter>);
+      for (const [label, start] of [['Last 30d', start30], ['Last 90d', start90]]) {
+        fireEvent.click(screen.getByRole('button', { name: label }));
+        await waitFor(() => expect(screen.getByRole('button', { name: 'CSV' })).toBeEnabled());
+        expect(screen.getByLabelText('Start Date')).toHaveValue(start);
+        expect(screen.getByLabelText('End Date')).toHaveValue(today);
+      }
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('#4018 requires a choice before exporting customer history and labels linked farms', async () => {
+    H.tables.profile_public_view = [{ id: 'r', full_name: 'Rep' }];
+    H.replies.get_customer_farm_group = [{ id: 'c1', farm_name: 'Farm 0001' }, { id: 'c2', farm_name: 'East' }];
+    const payers = ['Farm 0001', 'East', 'Farm 0003'].map((customer_name, i) => ({
+      ...line(i), customer_name, customer_id: `c${i + 1}`,
+    }));
+    H.replies.get_sales_detail_report = ({ p_customer_ids }: { p_customer_ids?: string[] }) => {
+      const rows = payers.filter(payer => !p_customer_ids || p_customer_ids.includes(payer.customer_id));
+      return serverRead('get_sales_detail_report', rows, true);
+    };
+    render(<MemoryRouter><SalesReports /></MemoryRouter>);
+    await screen.findByRole('option', { name: 'Rep' });
+    fireEvent.change(screen.getByLabelText('Sales Rep'), { target: { value: 'r' } });
+    fireEvent.click(screen.getByRole('button', { name: /Customer View/ }));
+    expect(screen.queryByTestId('table-rows')).not.toBeInTheDocument();
+    expect(screen.queryByText('Total Revenue')).not.toBeInTheDocument();
+    const csv = screen.getByRole('button', { name: 'CSV' });
+    expect(csv).toBeDisabled();
+    fireEvent.change(screen.getByLabelText('Customer'), { target: { value: 'Farm 0001' } });
+    fireEvent.click(await screen.findByRole('button', { name: 'Farm 0001' }));
+    expect(screen.getByText(/includes all sales reps/)).toBeVisible();
+    await waitFor(() => expect(csv).toBeEnabled());
+    expect(H.replyArgs.at(-1)).toEqual({ p_customer_ids: ['c1'] });
+    fireEvent.click(await screen.findByLabelText(/Include 1 linked farm/));
+    await waitFor(() => expect(csv).toBeEnabled());
+    expect(H.replyArgs.at(-1)).toEqual({ p_customer_ids: ['c1', 'c2'] });
+    fireEvent.click(screen.getByRole('button', { name: 'PDF' }));
+    await waitFor(() => expect(H.pdf).toHaveBeenCalledWith(expect.objectContaining({ subtitle: expect.stringMatching(/Farm 0001.*linked/) })));
+    expect(H.pdf.mock.calls[0][0].data).toEqual([payers[0], payers[1]]);
+    fireEvent.change(screen.getByLabelText('Customer'), { target: { value: 'Farm 0003' } });
+    expect(csv).toBeDisabled();
+    fireEvent.click(await screen.findByRole('button', { name: 'Farm 0003' }));
+    await waitFor(() => expect(csv).toBeEnabled());
+    expect(H.replyArgs.at(-1)).toEqual({ p_customer_ids: ['c1', 'c3'] });
+    fireEvent.click(csv);
+    expect(vi.mocked(exportToCSV).mock.calls[0][0]).toEqual([payers[0], payers[2]]);
+    expect(screen.getByText(/2 selected customers/)).toBeVisible();
+    expect(screen.queryByText('East')).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: /Customer View/ }));
+    expect(screen.getByLabelText('Sales Rep')).toHaveValue('r');
+  });
+
   it('#3522: Customer View on a rep-tab link shows Sales Detail, never the rep groups', async () => {
+    H.replies.get_customer_farm_group = [];
     H.replies.get_sales_report_with_total = { order_total: 1, groups: [{ ...group(10), group_key: 'Rep Name', group_id: 'r1' }] };
     render(<MemoryRouter initialEntries={['/?tab=by_sales_rep']}><SalesReports /></MemoryRouter>);
     await waitFor(() => expect(screen.getByTestId('table-rows')).toHaveTextContent('1'));
 
     fireEvent.click(screen.getByRole('button', { name: /Customer View/ }));
+    expect(screen.queryByTestId('table-rows')).not.toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText('Customer'), { target: { value: 'Farm 0001' } });
+    fireEvent.click(await screen.findByRole('button', { name: 'Farm 0001' }));
     await waitFor(() => expect(screen.getByTestId('table-rows')).toHaveTextContent(String(TOTAL)));
     expect(screen.queryByRole('button', { name: 'By Sales Rep' })).not.toBeInTheDocument();
-    expect(H.replyArgs).toHaveLength(1);
+    expect(H.replyArgs).toHaveLength(2);
   });
 });

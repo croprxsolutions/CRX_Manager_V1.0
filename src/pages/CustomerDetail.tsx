@@ -1617,7 +1617,7 @@ export default function CustomerDetail() {
           <>
             <Button variant="secondary" className={ALERT_BUTTON} onClick={() => {
               setRepeatChoiceOpen(false);
-              clearRepeatSource(profile?.id ?? '', customer.id ?? '');
+              // The record stays: leaving can still be cancelled (unsaved edits), and a retry must ask again.
               navigate(`/quotes/${lastQuote.id}`);
             }}>
               Open {lastQuote.quote_number}

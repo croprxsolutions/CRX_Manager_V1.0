@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom';
 
 // The customer page puts selling first: Quotes and Orders open above the edit form, and the
@@ -204,6 +204,22 @@ describe('CustomerDetail puts sales first', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'Repeat last quote' }));
     fireEvent.click(await screen.findByRole('button', { name: 'Open Q-201' }));
     await waitFor(() => expect(screen.getByRole('status', { name: 'location' })).toHaveTextContent('/quotes/quote-copy'));
+    expect(mockUntypedRpc).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps asking after Open, since leaving can still be cancelled (#4244 Sol review)', async () => {
+    mockUntypedRpc.mockRejectedValueOnce(new Error('network lost'));
+    const first = renderAt('/customers/customer-1');
+    fireEvent.click(await screen.findByRole('button', { name: 'Repeat last quote' }));
+    await waitFor(() => expect(mockUntypedRpc).toHaveBeenCalledTimes(1));
+    first.unmount();
+    reopenWith(copyQuote);
+    fireEvent.click(await screen.findByRole('button', { name: 'Repeat last quote' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Open Q-201' }));
+    cleanup();
+    reopenWith(copyQuote); // e.g. the rep chose Keep editing and stayed, then pressed Repeat again
+    fireEvent.click(await screen.findByRole('button', { name: 'Repeat last quote' }));
+    expect(await screen.findByRole('button', { name: 'Copy Q-201' })).toBeInTheDocument();
     expect(mockUntypedRpc).toHaveBeenCalledTimes(1);
   });
 

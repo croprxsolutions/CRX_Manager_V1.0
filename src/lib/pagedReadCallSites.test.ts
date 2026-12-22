@@ -31,6 +31,7 @@ type CallSite = { file: string; line: number; callback: string };
 // reconciliation's reads, so a short read is a false result.
 const SHARED_FILES = [
   'lib/applicationServiceBilling.ts',
+  'lib/chemicalSummaryReportFetch.ts',
   'lib/customerDuplicates.ts',
   'lib/customerStatement.ts',
   'lib/deliveryBrandPaper.ts',

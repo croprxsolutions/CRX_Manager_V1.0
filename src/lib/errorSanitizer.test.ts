@@ -19,6 +19,13 @@ describe('sanitizeError', () => {
       .toMatch(/^This statement date is in the past/);
   });
 
+  it('explains the sales rep credit ownership refusals in plain words', () => {
+    expect(sanitizeError({ message: 'INVOICE_SCOPE_DENIED: a sales rep applies credits only on invoices under their own name' }))
+      .toBe('You can only change or post invoices under your own name');
+    expect(sanitizeError({ message: 'CREDIT_MEMO_SCOPE_DENIED: a sales rep applies only credit memos under their own name' }))
+      .toBe('You can only apply credit memos under your own name. Ask an admin to apply this one');
+  });
+
   it('explains how to correct mismatched rebate claim links', () => {
     expect(sanitizeError({ message: 'REBATE_CLAIM_ORDER_CUSTOMER_MISMATCH' }))
       .toBe('Choose a customer billed on the selected order');
@@ -73,8 +80,14 @@ describe('sanitizeError', () => {
   it('explains a refused delivery Unassigned in plain words', () => {
     expect(sanitizeError({ message: 'DRIVER_CHANGED: the driver was changed since the form opened; reload and try again' }))
       .toMatch(/^Nothing was saved\. The driver was changed since you opened this form/);
+    expect(sanitizeError({ message: 'DELIVERY_CHANGED: the delivery was changed since the form opened; reload and try again' }))
+      .toMatch(/^Your latest changes were not saved\. This delivery changed after you opened this form/);
     expect(sanitizeError({ message: 'DRIVER_CLEAR_STARTED: a started delivery cannot be unassigned; assign another driver instead' }))
       .toMatch(/^Nothing was saved\. This delivery has started, so it cannot be unassigned/);
+    expect(sanitizeError({ message: 'Cannot edit a completed delivery' }))
+      .toMatch(/^Nothing was saved\. This delivery was completed, cancelled or voided/);
+    expect(sanitizeError({ message: 'Cannot edit a voided delivery' }))
+      .toMatch(/^Nothing was saved\. This delivery was completed, cancelled or voided/);
     expect(sanitizeError({ message: 'Cannot edit delivery items once delivery is in progress' }))
       .toMatch(/^Nothing was saved\. This delivery has started, so its items cannot be edited/);
   });
@@ -995,5 +1008,9 @@ describe('M9 refund and returned-check refusals', () => {
   it('keeps the first-send check refusal, without control characters (KI-193)', () => {
     expect(sanitizeError({ message: 'QUOTE_FIRST_SEND_NOT_READY: "Atra\u202Ezine\n4L" in "Pre-plant" has a rate but no acres. Nothing was sent.' }))
       .toBe('"Atrazine 4L" in "Pre-plant" has a rate but no acres. Nothing was sent.');
+  });
+  it('keeps the passed-expiry send refusal', () => {
+    expect(sanitizeError({ message: 'QUOTE_EXPIRY_IN_PAST: quote Q-2027-0042 expires on 2026-12-01, which has passed; pick a later date or season end' }))
+      .toBe('Quote Q-2027-0042 expires on 2026-12-01, which has passed; pick a later date or season end');
   });
 });

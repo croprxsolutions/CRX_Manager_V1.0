@@ -20,6 +20,7 @@ import { chunkIds } from '../lib/dispatchDisplay';
 import { logActivity } from '../lib/activityLogger';
 import { editJobs, editJobsErrorMessage, editJobsLimitMessage, summarizeEditJobs } from '../lib/editJobs';
 import { useRowSelection, createCheckboxColumn } from '../hooks/useRowSelection';
+import { useLatestRef } from '../hooks/useLatestRef';
 import { exportToCSV, fmtCSV, fmtDateCSV } from '../lib/csvExport';
 import { downloadReportPdf, type ReportPdfColumn } from '../lib/reportPdf';
 import { buildJobListPrintData, computeJobListTotals } from '../lib/jobListPrint';
@@ -369,7 +370,10 @@ export default function Jobs() {
   }, [toast, office]);
 
   // Field-app parity #6: ground crews drive the Ground Crew filter + manager.
+  const crewsLoadRef = useRef(0);
+  const crewsShownRef = useRef(0);
   const fetchCrews = useCallback(async () => {
+    const loadId = ++crewsLoadRef.current;
     const { data, error } = await supabase
       .from('ground_crews')
       .select('*')
@@ -379,6 +383,8 @@ export default function Jobs() {
       Sentry.captureException(error, { tags: { source: 'fetch', action: 'load_ground_crews' } });
       return;
     }
+    if (loadId < crewsShownRef.current) return; // a newer load already filled the list
+    crewsShownRef.current = loadId;
     setCrews((data || []) as GroundCrew[]);
   }, []);
 
@@ -461,10 +467,11 @@ export default function Jobs() {
   // Only the newest load may write the list: a filter change or an action's refresh
   // can start a load while an older one (now several paged reads long) is in flight.
   const jobsLoadRef = useRef(0);
-  const fetchJobs = useCallback(async () => {
+  // quiet: refresh behind an open window. The full-page loader would close it and erase its drafts (#3859).
+  const fetchJobs = useCallback(async ({ quiet = false } = {}) => {
     const loadId = ++jobsLoadRef.current;
     const superseded = () => loadId !== jobsLoadRef.current;
-    setLoading(true);
+    if (!quiet) setLoading(true);
     // PR-07 follow-up: dropped applicator FK embed; resolve via profile_public_view.
     // Field-app parity #6: county/state pulled on the joined field so the
     // client-side County/State filters can read them.
@@ -834,6 +841,8 @@ export default function Jobs() {
     setLoadError(false);
     setLoading(false);
   }, [applied, office, toast]);
+  // A crew save can finish after a new search: its refresh must use the filters applied by then (#3859).
+  const latestFetchJobs = useLatestRef(fetchJobs);
 
   useEffect(() => {
     fetchReferenceLists();
@@ -2322,7 +2331,7 @@ export default function Jobs() {
         open={manageCrewsOpen}
         onClose={() => setManageCrewsOpen(false)}
         crews={crews}
-        onChanged={() => { fetchCrews(); fetchJobs(); }}
+        onChanged={() => { fetchCrews(); void latestFetchJobs.current({ quiet: true }); }}
       />
 
       {/* Field-app parity #3: job batches manager + bulk assign-to-batch. */}

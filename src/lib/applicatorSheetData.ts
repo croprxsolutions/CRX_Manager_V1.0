@@ -157,6 +157,13 @@ export interface ApplicatorSheetProduct {
    * the per-acre `rate_unit` (mirrors the in-page preview + loader worksheet).
    */
   total_unit: string | null;
+  /**
+   * True only when total_applied is the job's own saved total (scaled to sprayed acres once finished),
+   * in its own saved unit, on a job with acres. The Original sheet prints "Not available" otherwise (#3450):
+   * a rate in oz times acres is not a total in GAL, and a saved 0 usually means none was entered. The rate
+   * itself may be blank: an unpriced line, such as customer-supplied product, can be saved with only a total.
+   */
+  total_is_saved?: boolean;
   /** "12.5 gal" / "40 lb" gallon-or-pound equivalent of total_applied; null if not convertible. */
   total_gl_lb: string | null;
   /**
@@ -333,6 +340,10 @@ export function fmtAppliedAmount(n: number): string {
   return n > 0 && n < 0.00005 ? String(n) : fmtNum(n);
 }
 
+function isPositive(n: number | null): boolean {
+  return n != null && Number.isFinite(n) && n > 0;
+}
+
 /**
  * Assemble the shared sheet data from raw rows. Fields are sorted by sort_order
  * (route order) and numbered as stops; per-product totals are derived (rate ×
@@ -375,13 +386,16 @@ export function buildApplicatorSheetData(input: BuildSheetInput): ApplicatorShee
     // back to rate_unit, preserving the pre-fix output (e.g. 240 pt -> 30 gal) for those
     // rows rather than printing a dash. When unit IS set, unit always wins (the fix).
     const totalUnit = (p.unit != null && p.unit !== '') ? p.unit : p.rate_unit;
+    const roundedTotal = total == null || input.filedPasses ? total : Math.round(total * 10000) / 10000;
     const conv = total != null && !input.filedPasses ? toGallonOrLbEquivalent(total, totalUnit, p.product_form) : null;
     return {
       product_name: p.product_name,
       rate_per_acre: p.rate_per_acre,
       rate_unit: p.rate_unit,
-      total_applied: total == null || input.filedPasses ? total : Math.round(total * 10000) / 10000,
+      total_applied: roundedTotal,
       total_unit: totalUnit,
+      total_is_saved: isPositive(p.total_quantity) && isPositive(roundedTotal) && Boolean(p.unit?.trim())
+        && totalAcres > 0,
       total_gl_lb: conv ? `${fmtNum(conv.value)} ${conv.unit}` : null,
       product_form: p.product_form,
       product_id: p.product_id ?? null,

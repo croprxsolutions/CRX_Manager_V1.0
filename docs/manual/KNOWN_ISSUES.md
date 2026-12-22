@@ -1271,7 +1271,8 @@ own-name checks (`INVOICE_SCOPE_DENIED`) to the full set of invoice actions any 
 invoice id: `unpost_invoice`, `unpost_invoice_group`, `transfer_invoice_to_job`, `consolidate_draft_invoices`,
 `update_field_app_applied_info`, `update_field_app_invoice_billing`, `save_field_app_invoice` (existing invoice) and
 the `invoice_shares_insert` policy (checked live 2026-10-13: no ownership test); screens must also hide Edit/Post
-on other reps' invoices, and payments and prepay/credit application stay open to reps. Any rep can
+on other reps' invoices, and payments and prepay application stay open to reps (applying a credit memo follows the own-name rule since
+Mason's 2026-12-21 decision, `decision-log.d/2026-12-21-reps-apply-credits-own-invoices.md`). Any rep can
 still change a commission split on a job, quote or order (only the customer default is protected). Any rep can
 also roll over any rep's quote.
 The [2026-11-10 sweeps](sweeps/bug-sweeps-2026-11-10.md) (sweep 3 #9) re-confirmed the bill-split share gap above as LOW (blocked once an invoice is posted);

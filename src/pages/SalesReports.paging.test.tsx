@@ -203,6 +203,28 @@ describe('Sales Reports grouped Orders card', () => {
     fireEvent.click(screen.getByRole('button', { name: 'PDF' }));
     expect(vi.mocked(exportToCSV).mock.calls[0][0]).toEqual([group('Atrazine', 'p2')]);
     expect(H.pdf.mock.calls[0][0].data).toEqual([group('Atrazine', 'p2')]);
+    // #4196: a search-filtered download says so in the file name, PDF and export line.
+    expect(vi.mocked(exportToCSV).mock.calls[0][2]).toBe('sales_by_product_filtered');
+    expect(H.pdf.mock.calls[0][0].subtitle).toBe('Search filtered by "Atrazine"');
+    expect(H.pdf.mock.calls[0][0].footerNote).toContain('filtered by "Atrazine"');
+    expect(screen.getByText(/Export includes .* · filtered by "Atrazine"/)).toBeInTheDocument();
+  });
+
+  it('#4196: spaces alone filter nothing, and spaces around a search do not change its rows or label', async () => {
+    H.replies.get_sales_report_with_total = { order_total: 1, groups: [group('Roundup PowerMax', 'p1'), group('Atrazine', 'p2')] };
+    render(<MemoryRouter initialEntries={['/?tab=by_product']}><SalesReports /></MemoryRouter>);
+    await waitFor(() => expect(screen.getByTestId('table-rows')).toHaveTextContent('2'));
+
+    fireEvent.change(screen.getByLabelText('Table search'), { target: { value: ' ' } });
+    expect(card('Total Revenue')).toHaveTextContent('$20');
+    fireEvent.click(screen.getByRole('button', { name: 'CSV' }));
+    expect(vi.mocked(exportToCSV).mock.calls[0][0]).toHaveLength(2);
+    expect(vi.mocked(exportToCSV).mock.calls[0][2]).toBe('sales_by_product');
+
+    fireEvent.change(screen.getByLabelText('Table search'), { target: { value: ' Atrazine ' } });
+    fireEvent.click(screen.getByRole('button', { name: 'CSV' }));
+    expect(vi.mocked(exportToCSV).mock.calls[1][0]).toEqual([group('Atrazine', 'p2')]);
+    expect(vi.mocked(exportToCSV).mock.calls[1][2]).toBe('sales_by_product_filtered');
   });
 
   it.each([

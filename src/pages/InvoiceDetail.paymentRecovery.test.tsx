@@ -257,7 +257,7 @@ describe('InvoiceDetail: Record Payment after a lost confirmation', () => {
     const reopened = await form();
     const amount = within(reopened).getByLabelText('Amount ($)');
     expect(amount).toBeDisabled();
-    expect(amount).toHaveValue(100);
+    expect(amount).toHaveValue('100');
     expect(within(reopened).getByLabelText('Reference # (optional)')).toBeDisabled();
     send(reopened);
     await sent(2);
@@ -405,7 +405,7 @@ describe('InvoiceDetail: Record Payment after a lost confirmation', () => {
     await waitFor(() => expect(mockToast).toHaveBeenCalledWith('info', expect.stringContaining('another tab')));
     expect(screen.queryByRole('dialog')).toBeNull();
     const fresh = await form();
-    expect(within(fresh).getByLabelText('Amount ($)')).toHaveValue(400);
+    expect(within(fresh).getByLabelText('Amount ($)')).toHaveValue('400.00');
   });
 
   it('a payment lost while moving to another invoice shows there once the wait ends', async () => {

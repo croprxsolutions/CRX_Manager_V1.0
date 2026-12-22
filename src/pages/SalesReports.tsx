@@ -333,10 +333,12 @@ export default function SalesReports() {
     setSearch('');
     setSort(NO_SORT);
   }, [tab, customerView]);
-  const detailData = useMemo(() => applyTableSearchSort(detailRows, DETAIL_SEARCH, search, sort.key, sort.dir),
-    [detailRows, search, sort]);
-  const summaryData = useMemo(() => applyTableSearchSort(summaryRows, SUMMARY_SEARCH, search, sort.key, sort.dir),
-    [summaryRows, search, sort]);
+  // Spaces alone are not a search: the rows and the download label must agree (#4196).
+  const tableSearch = search.trim();
+  const detailData = useMemo(() => applyTableSearchSort(detailRows, DETAIL_SEARCH, tableSearch, sort.key, sort.dir),
+    [detailRows, tableSearch, sort]);
+  const summaryData = useMemo(() => applyTableSearchSort(summaryRows, SUMMARY_SEARCH, tableSearch, sort.key, sort.dir),
+    [summaryRows, tableSearch, sort]);
 
   // ── Summary totals ──
   // Every row is whole-cent dollars: add them as integer cents, never as floating dollars (#3486).
@@ -368,6 +370,8 @@ export default function SalesReports() {
   const canExport = reportCurrent && !customerSearch.trim();
   const rows = tab === 'detail' ? detailData : summaryData;
   const rowCount = `${rows.length} ${tab === 'detail' ? 'line item' : 'group'}${rows.length === 1 ? '' : 's'}`;
+  // Downloads hold only rows matching the table search, so every export says so (#4196).
+  const filterNote = tableSearch ? `filtered by "${tableSearch}"` : '';
 
   // ── Preset helper ──
   const applyPreset = (preset: string) => {
@@ -439,7 +443,7 @@ export default function SalesReports() {
         { key: 'invoice_number', header: 'Invoice #' },
       ];
       exportToCSV(detailData as unknown as Record<string, unknown>[], cols,
-        customerView ? 'purchase_history' : 'sales_detail');
+        (customerView ? 'purchase_history' : 'sales_detail') + (filterNote ? '_filtered' : ''));
     } else {
       const cols = [
         { key: 'group_key', header: tab === 'by_product' ? 'Product' : tab === 'by_customer' ? 'Customer' : tab === 'by_month' ? 'Month' : tab === 'by_sales_rep' ? 'Sales Rep' : 'Group' },
@@ -454,7 +458,7 @@ export default function SalesReports() {
         { key: 'line_count', header: 'Line Items' },
       ];
       exportToCSV(summaryData as unknown as Record<string, unknown>[], cols,
-        customerView ? 'purchase_summary' : `sales_by_${tab.replace('by_', '')}`);
+        (customerView ? 'purchase_summary' : `sales_by_${tab.replace('by_', '')}`) + (filterNote ? '_filtered' : ''));
     }
     toast('success', 'CSV exported');
   };
@@ -470,7 +474,7 @@ export default function SalesReports() {
       return;
     }
     const pdfTitle = customerView ? 'Purchase History' : 'Sales Report';
-    const subtitle = selectedCustomerIds.length ? scope : undefined;
+    const subtitle = [selectedCustomerIds.length ? scope : '', filterNote ? `Search ${filterNote}` : ''].filter(Boolean).join(' · ') || undefined;
 
     let columns: ReportPdfColumn[];
     if (tab === 'detail') {
@@ -508,7 +512,7 @@ export default function SalesReports() {
         dateRange: startDate || endDate ? { start: startDate, end: endDate } : undefined,
         columns,
         data: rows as unknown as Record<string, unknown>[],
-        footerNote: `${rowCount}  •  ${formatExactCents(totals.revenueCents)} total`,
+        footerNote: `${rowCount}  •  ${formatExactCents(totals.revenueCents)} total${filterNote ? `  •  ${filterNote}` : ''}`,
       });
     } catch (e) {
       Sentry.captureException(e);
@@ -598,7 +602,7 @@ export default function SalesReports() {
       {customerSearch.trim() ? (
         <p role="status">Select a customer from the list or clear the customer search to export.</p>
       ) : reportCurrent && (
-        <p className="text-sm text-secondary">Export includes {scope} · {rowCount} · {formatExactCents(totals.revenueCents)} total</p>
+        <p className="text-sm text-secondary">Export includes {scope} · {rowCount} · {formatExactCents(totals.revenueCents)} total{filterNote && ` · ${filterNote}`}</p>
       )}
 
       {/* ── Customer View banner ── */}

@@ -149,6 +149,7 @@ A list read stops at 1,000 rows (the PostgREST cap), so never fill a picker from
   - Records not to offer go in `excludeIds`, which filters in the database.
   - Keep the old list's active rule: `activeOnly={false}` where inactive customers were offered.
   - When a field picker's `customerId` changes, clear a chosen field that belongs to another customer.
+  - Escape closes an open search list first; a dialog around it closes on the next Escape (Mason, 2026-12-22).
 - **The page uses the whole list** (tier pricing, a catalog modal with local search, names on printed
   sheets): read it completely with `fetchAllRows` (`src/lib/pagedRead.ts`). On failure, clear the list,
   show an error, and disable the actions that depend on it.

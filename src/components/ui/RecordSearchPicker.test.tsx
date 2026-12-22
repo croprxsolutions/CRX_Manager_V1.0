@@ -207,3 +207,72 @@ describe('RecordSearchPicker: Retry inside a dialog', () => {
     expect(input).toHaveFocus();
   });
 });
+
+describe('RecordSearchPicker: Escape inside a dialog', () => {
+  const onClose = vi.fn();
+  const onWrapperKey = vi.fn();
+  beforeEach(() => { onClose.mockClear(); onWrapperKey.mockClear(); });
+
+  function inDialog(props: { value?: string; selectedLabel?: string; browseOnFocus?: boolean } = {}) {
+    render(
+      <Modal open onClose={onClose} title="Pick">
+        <div onKeyDown={(e) => onWrapperKey(e.key)}>
+          <RecordSearchPicker<Row>
+            value="" selectedLabel="" onSelect={() => undefined} search={search}
+            getLabel={(r) => r.name} noun="widgets" sentryContext="test" ariaLabel="Widget" {...props}
+          />
+        </div>
+      </Modal>,
+    );
+    return screen.getByRole('combobox', { name: 'Widget' });
+  }
+
+  it('the first Escape closes the results, the second closes the dialog', async () => {
+    replies.push(Promise.resolve({ data: [{ id: '1', name: 'Alpha' }], error: null }));
+    inDialog();
+    const input = typeInto('A');
+    await settle();
+    expect(screen.getByRole('option', { name: 'Alpha' })).toBeInTheDocument();
+    fireEvent.keyDown(input, { key: 'Escape' });
+    expect(screen.queryByRole('option')).not.toBeInTheDocument();
+    expect(onClose).not.toHaveBeenCalled();
+    // A page's own handler around the box (Payments) still hears it.
+    expect(onWrapperKey).toHaveBeenCalledWith('Escape');
+    fireEvent.keyDown(input, { key: 'Escape' });
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it('closes the "Type to search" hint first', () => {
+    const input = inDialog({ value: '9', selectedLabel: 'Saved' });
+    fireEvent.focus(input);
+    fireEvent.change(input, { target: { value: '' } });
+    expect(screen.getByText('Type to search')).toBeInTheDocument();
+    fireEvent.keyDown(input, { key: 'Escape' });
+    expect(screen.queryByText('Type to search')).not.toBeInTheDocument();
+    expect(onClose).not.toHaveBeenCalled();
+    fireEvent.keyDown(input, { key: 'Escape' });
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it('Escape on Retry closes only the list, then the dialog', async () => {
+    replies.push(Promise.resolve({ data: null, error: new Error('down') }));
+    inDialog();
+    const input = typeInto('A');
+    await settle();
+    fireEvent.keyDown(input, { key: 'Tab' });
+    fireEvent.keyDown(screen.getByRole('button', { name: 'Retry' }), { key: 'Escape' });
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    expect(input).toHaveFocus();
+    expect(onClose).not.toHaveBeenCalled();
+    fireEvent.keyDown(input, { key: 'Escape' });
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it('closes the dialog at once when no list is showing', () => {
+    const input = inDialog({ value: '9', selectedLabel: 'Saved' });
+    fireEvent.focus(input);
+    expect(screen.queryByText('Type to search')).not.toBeInTheDocument();
+    fireEvent.keyDown(input, { key: 'Escape' });
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+});

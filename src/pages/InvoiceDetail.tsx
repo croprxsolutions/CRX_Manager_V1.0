@@ -23,6 +23,7 @@ import {
   type DuplicateOutcome,
 } from '../lib/paymentDuplicate';
 import { requireGroupVersions, requirePostVersion } from '../lib/invoicePostVersion';
+import { isUnderOwnName } from '../lib/myRecords';
 import { useUnsavedChanges } from '../hooks/useUnsavedChanges';
 import UnsavedChangesModal from '../components/ui/UnsavedChangesModal';
 import { assertInvoiceSendable } from '../lib/invoiceSendDisposition';
@@ -34,7 +35,7 @@ import PaymentRecoveryNotice from '../components/invoices/PaymentRecoveryNotice'
 import { hasPageAccess } from '../lib/pagePermissions';
 import { useSaveShortcut } from '../hooks/useSaveShortcut';
 import { generateIdempotencyKey, getIdempotencyBindingRejection, getIdempotencyMismatchResult, isDefinitiveRpcRejection, isMissingIntentBindingColumn, legacyIntentChanged } from '../lib/idempotency';
-import { MONEY_PRECISION_MESSAGE, parseDollarsToCents } from '../lib/parseCents';
+import { parseDollarsToCents, readDollarEntry } from '../lib/parseCents';
 import PriceInput from '../components/invoices/PriceInput';
 import { linePriceProblem } from '../lib/priceProblem';
 import VendorSelect from '../components/orders/VendorSelect';
@@ -430,7 +431,7 @@ function InvoiceDetail({ routeArea }: InvoiceDetailProps) {
     amountCents: number;
   } | null>(null);
   const payLocked = payingInvoice || unconfirmedPayment !== null;
-  const applyCreditAmountCents = parseDollarsToCents(applyCreditAmount);
+  const applyCreditAmountCents = readDollarEntry(applyCreditAmount).cents;
   const applyCreditIntentScope = JSON.stringify([
     selectedCreditId,
     id || '',
@@ -1850,9 +1851,9 @@ function InvoiceDetail({ routeArea }: InvoiceDetailProps) {
       await recordPayment(unconfirmedPayment, ++payAttemptRef.current);
       return;
     }
-    const amountCents = parseDollarsToCents(payAmount);
+    const { cents: amountCents, problem } = readDollarEntry(payAmount);
     if (amountCents === null) {
-      toast('error', MONEY_PRECISION_MESSAGE);
+      toast('error', problem);
       return;
     }
     if (amountCents <= 0) {
@@ -2083,7 +2084,7 @@ function InvoiceDetail({ routeArea }: InvoiceDetailProps) {
     if (!invoice?.customer_id) { toast('error', 'This invoice has no customer linked'); return; }
     const { data, error } = await supabase
       .from('invoices')
-      .select('id, invoice_number, balance_cents')
+      .select('id, invoice_number, balance_cents, salesman_id, created_by')
       .eq('customer_id', invoice.customer_id)
       .eq('invoice_type', 'credit_memo')
       .eq('status', 'posted')
@@ -2091,7 +2092,9 @@ function InvoiceDetail({ routeArea }: InvoiceDetailProps) {
       .is('deleted_at', null)
       .order('invoice_date', { ascending: true });
     if (error) { toast('error', sanitizeError(error)); return; }
-    let credits = (data || []) as Array<{ id: string; invoice_number: string; balance_cents: number }>;
+    // A sales rep may use only credit memos under their own name, as the server checks.
+    let credits = (data || [])
+      .filter((memo) => isAdmin || isUnderOwnName(memo, profile?.id)) as Array<{ id: string; invoice_number: string; balance_cents: number }>;
     const unresolved = unresolvedApplyCreditIntent?.targetInvoiceId === id
       ? unresolvedApplyCreditIntent
       : null;
@@ -2110,7 +2113,11 @@ function InvoiceDetail({ routeArea }: InvoiceDetailProps) {
       setShowApplyCreditModal(true);
       return;
     }
-    if (credits.length === 0) { toast('info', 'This customer has no available credit memos to apply'); return; }
+    if (credits.length === 0) {
+      toast('info', isAdmin ? 'This customer has no available credit memos to apply'
+        : 'This customer has no available credit memos under your name. An admin can check for others');
+      return;
+    }
     const first = credits[0];
     setAvailableCredits(credits);
     setSelectedCreditId(first.id);
@@ -2120,8 +2127,8 @@ function InvoiceDetail({ routeArea }: InvoiceDetailProps) {
   };
 
   const handleApplyCredit = async () => {
-    const amountCents = parseDollarsToCents(applyCreditAmount);
-    if (amountCents === null) { toast('error', MONEY_PRECISION_MESSAGE); return; }
+    const { cents: amountCents, problem } = readDollarEntry(applyCreditAmount);
+    if (amountCents === null) { toast('error', problem); return; }
     if (amountCents <= 0) { toast('error', 'Enter a valid amount to apply'); return; }
     if (!selectedCreditId) { toast('error', 'Select a credit memo to apply'); return; }
     if (!profile) { toast('error', 'Cannot apply credit — profile not loaded. Please refresh.'); return; }
@@ -2643,6 +2650,8 @@ function InvoiceDetail({ routeArea }: InvoiceDetailProps) {
           applyCredit={!isNew && invoice.invoice_type !== 'credit_memo'
             && (invoice.status === 'posted' || invoice.status === 'overdue')
             && (invoice.balance_cents || 0) > 0 && isAdminOrRep
+            // A sales rep applies credits only on invoices under their own name, as the server checks.
+            && (isAdmin || isUnderOwnName(invoice, profile?.id))
             ? { onClick: () => void openApplyCredit() }
             : undefined}
           // #28/U16b: Unpost — reverse a posting on a field-application or chemical-sale invoice back to the
@@ -3459,16 +3468,15 @@ function InvoiceDetail({ routeArea }: InvoiceDetailProps) {
         <div className="space-y-4">
           <Input
             label="Amount ($)"
-            type="number"
+            type="text"
+            inputMode="decimal"
             value={payAmount}
             disabled={payLocked}
             onChange={(e) => { setPayAmount(e.target.value); setEarlyPayPriorAmount(null); setPayAllocationCents(null); }}
-            min={0}
-            step={0.01}
           />
           {/* M5: the early-pay offer, judged by today (this form records today's payments). */}
           {earlyPay && !unconfirmedPayment && invoice.invoice_type && (() => {
-            const typed = parseDollarsToCents(payAmount);
+            const typed = readDollarEntry(payAmount).cents;
             const allocated = payAllocationCents ?? Math.min(typed ?? 0, invoice.balance_cents || 0);
             const line = earlyPayLine({
               invoiceType: invoice.invoice_type, balanceCents: invoice.balance_cents || 0, offerCents: earlyPay.takenCents > 0 ? 0 : earlyPay.offerCents,
@@ -3553,11 +3561,10 @@ function InvoiceDetail({ routeArea }: InvoiceDetailProps) {
           </div>
           <Input
             label="Amount to apply ($)"
-            type="number"
+            type="text"
+            inputMode="decimal"
             value={applyCreditAmount}
             onChange={(e) => setApplyCreditAmount(e.target.value)}
-            min={0}
-            step={0.01}
             disabled={applyingCredit || Boolean(unresolvedApplyCreditIntent)}
           />
           {unresolvedApplyCreditIntent && (

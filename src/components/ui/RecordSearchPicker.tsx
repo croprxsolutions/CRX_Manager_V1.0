@@ -331,6 +331,9 @@ export default function RecordSearchPicker<T extends { id: string }>({
       event.preventDefault();
       select(options[highlightedIndex]);
     } else if (event.key === 'Escape') {
+      // An open list takes this Escape; a dialog around the box (it listens on document) closes on the next one.
+      // Only the native event stops, so a page's own onKeyDown around the box still hears it.
+      if (listShown) event.nativeEvent.stopPropagation();
       editedRef.current = false;
       setQuery(selectedLabel);
       setIsOpen(false);
@@ -349,6 +352,7 @@ export default function RecordSearchPicker<T extends { id: string }>({
       if (next) next.focus();
       else focusBox();
     } else if (event.key === 'Escape') {
+      event.nativeEvent.stopPropagation(); // as in the box: this Escape closes the list, not a dialog around it
       editedRef.current = false;
       focusBox();
       setQuery(selectedLabel);

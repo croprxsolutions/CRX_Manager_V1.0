@@ -195,6 +195,31 @@ describe('Correct Unit Cost', () => {
     fireEvent.click(dialog.getByRole('button', { name: 'Save Cost' }));
     expect(calls[1].args).toEqual(calls[0].args);
   });
+
+  it('closes and reloads after someone else changed the cost first, so the next save starts from their cost (#2683)', async () => {
+    const calls = holdRpc('set_purchase_order_item_costs');
+    await openPage();
+    const dialog = await openCosts();
+    type(dialog.getByLabelText('Unit cost for Alpha, line 1'), '12');
+    fireEvent.click(dialog.getByRole('button', { name: 'Save Cost' }));
+
+    lines[0] = line('a', 'Alpha', 15);
+    await calls[0].answer({ data: null, error: { code: 'P0001', message: 'PO_COST_CHANGED_SINCE_LOADED: stale line' } });
+    expect(mocks.toast).toHaveBeenCalledWith('error', expect.stringContaining('Nothing was saved'));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Correct Unit Cost' })).toBeEnabled());
+
+    const reopened = await openCosts();
+    const alpha = reopened.getByLabelText('Unit cost for Alpha, line 1');
+    expect(alpha).toHaveValue('15');
+    type(alpha, '12');
+    fireEvent.click(reopened.getByRole('button', { name: 'Save Cost' }));
+    expect(calls[1].args.p_items).toEqual([
+      { id: 'a', unit_cost_cents: 1200, expected_unit_cost_cents: 1500, expected_product_id: 'product-a' },
+    ]);
+    await calls[1].answer({ data: { lines_changed: 1, lines_confirmed: 0 }, error: null });
+    expect(mocks.toast).toHaveBeenLastCalledWith('success', 'Unit cost saved for 1 line');
+  });
 });
 
 describe('Edit PO', () => {

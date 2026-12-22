@@ -269,7 +269,7 @@ describe('InvoiceDetail', () => {
     await screen.findByRole('dialog', { name: 'Apply a credit memo?' });
     expect(screen.getByLabelText('Credit Memo')).toBeDisabled();
     expect(screen.getByLabelText('Amount to apply ($)')).toBeDisabled();
-    expect(screen.getByLabelText('Amount to apply ($)')).toHaveValue(50);
+    expect(screen.getByLabelText('Amount to apply ($)')).toHaveValue('50.00');
     expect(screen.getByText(/previous response was not confirmed/i)).toBeInTheDocument();
     fireEvent.click(screen.getAllByRole('button', { name: 'Apply Credit' }).slice(-1)[0]);
 
@@ -307,6 +307,26 @@ describe('InvoiceDetail', () => {
     const calls = mockRpc.mock.calls.filter(([name]) => name === 'apply_credit_memo_to_invoice');
     expect(calls[1][1].p_idempotency_key).not.toBe(calls[0][1].p_idempotency_key);
     expect(calls[1][1].p_amount_cents).toBe(2000);
+  });
+
+  it('refuses a negative Apply Credit amount, then applies the exact corrected cents once (#4055)', async () => {
+    setupPostedInvoiceWithCredit();
+    mockRpc.mockImplementation(() => Promise.resolve({ data: { application_id: 'application-3' }, error: null }));
+    renderInvoiceDetail('inv-credit-target');
+    await screen.findAllByText('INV-CREDIT-TARGET');
+    openApplyCreditFromMore();
+    const dialog = await screen.findByRole('dialog', { name: 'Apply a credit memo?' });
+    const applyCalls = () => mockRpc.mock.calls.filter(([name]) => name === 'apply_credit_memo_to_invoice');
+    fireEvent.change(screen.getByLabelText('Amount to apply ($)'), { target: { value: '-25' } });
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Apply Credit' }));
+    expect(mockToast).toHaveBeenCalledWith('error', 'Enter a positive amount, such as $125.00.');
+    expect(applyCalls()).toHaveLength(0);
+    expect(screen.getByLabelText('Amount to apply ($)')).toBeEnabled();
+
+    fireEvent.change(screen.getByLabelText('Amount to apply ($)'), { target: { value: '0.01' } });
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Apply Credit' }));
+    await waitFor(() => expect(applyCalls()).toHaveLength(1));
+    expect(applyCalls()[0][1].p_amount_cents).toBe(1);
   });
 
   it('blocks Escape, backdrop, X, and Cancel while Apply Credit is submitting', async () => {
@@ -843,6 +863,24 @@ describe('InvoiceDetail — Record Payment duplicate and retry warnings', () => 
     intentKeys.clear();
     nextIntentKey.value = 0;
     mockRpc.mockImplementation(() => Promise.resolve({ data: paid, error: null }));
+  });
+
+  it.each(['-100', '−100', '(100)'])('refuses %s as a payment, then records the corrected amount once (#3874)', async (bad) => {
+    tables({ data: [], error: null });
+    renderInvoiceDetail('inv-pay');
+    fireEvent.click(await screen.findByRole('button', { name: 'Record payment' }));
+    const dialog = await screen.findByRole('dialog', { name: 'Record Payment' });
+    const amount = within(dialog).getByLabelText('Amount ($)');
+    fireEvent.change(amount, { target: { value: bad } });
+    fireEvent.click(within(dialog).getByRole('button', { name: /Record Payment/ }));
+    expect(mockToast).toHaveBeenCalledWith('error', 'Enter a positive amount, such as $125.00.');
+    expect(payCalls()).toHaveLength(0);
+    expect(amount).toHaveValue(bad);
+
+    fireEvent.change(amount, { target: { value: '100.01' } });
+    fireEvent.click(within(dialog).getByRole('button', { name: /Record Payment/ }));
+    await waitFor(() => expect(payCalls()).toHaveLength(1));
+    expect(payCalls()[0][1].p_total_cents).toBe(10001);
   });
 
   it('confirms an ACH using the payment day bound by the database, separate from the earlier receipt', async () => {
@@ -2645,7 +2683,7 @@ describe('InvoiceDetail — one main action per status, same actions and people 
 
   it('posted, sales rep: Print…, More with only Unpost…, Apply credit… as the main button; no cost or margin', async () => {
     authRole.value = 'sales_rep';
-    load(posted);
+    load({ ...posted, created_by: 'user-1', salesman_id: null });
     renderInvoiceDetail();
     const apply = await screen.findByRole('button', { name: 'Apply credit…' });
     expect(isPrimary(apply)).toBe(true);
@@ -2655,6 +2693,58 @@ describe('InvoiceDetail — one main action per status, same actions and people 
     expect(menuNames()).toEqual(['Unpost…']);
     expect(screen.queryByText('Cost')).not.toBeInTheDocument();
     expect(screen.queryByText('Margin')).not.toBeInTheDocument();
+  });
+
+  it.each([
+    ['another rep is the salesperson', { created_by: 'someone-else', salesman_id: 'another-rep' }, false],
+    ['the rep created it but another rep is the salesperson', { created_by: 'user-1', salesman_id: 'another-rep' }, false],
+    ['someone else created it and it has no salesperson', { created_by: 'someone-else', salesman_id: null }, false],
+    ['the rep is the salesperson', { created_by: 'someone-else', salesman_id: 'user-1' }, true],
+    ['the rep created it and it has no salesperson', { created_by: 'user-1', salesman_id: null }, true],
+  ])('posted, sales rep, %s: Apply credit… offered only under their own name', async (_label, owners, offered) => {
+    authRole.value = 'sales_rep';
+    load({ ...posted, ...owners });
+    renderInvoiceDetail();
+    await screen.findByRole('button', { name: 'Print…' });
+    const toolbar = names(); // read first: the open menu hides the toolbar
+    const menu = screen.queryByRole('button', { name: 'More actions' });
+    if (menu) fireEvent.click(menu);
+    const all = [...toolbar, ...screen.queryAllByRole('menuitem').map((el) => el.textContent)];
+    expect(all.includes('Apply credit…')).toBe(offered);
+  });
+
+  it('sales rep: the credit list holds only credit memos under their own name', async () => {
+    authRole.value = 'sales_rep';
+    const memos = [
+      { id: 'm-1', invoice_number: 'CM-MINE', balance_cents: -500, salesman_id: 'user-1', created_by: 'an-admin' },
+      { id: 'm-2', invoice_number: 'CM-OTHERS', balance_cents: -700, salesman_id: 'another-rep', created_by: 'user-1' },
+    ];
+    let reads = 0;
+    mockFrom.mockImplementation((table: string) => (table === 'invoices'
+      ? buildChain({ data: ++reads <= 2 ? { ...posted, salesman_id: 'user-1' } : memos, error: null })
+      : buildChain({ data: table === 'invoice_items' ? lines : [], error: null })));
+    renderInvoiceDetail();
+    fireEvent.click(await screen.findByRole('button', { name: 'Apply credit…' }));
+    const dialog = await screen.findByRole('dialog', { name: 'Apply a credit memo?' });
+    expect(within(dialog).getByText(/CM-MINE/)).toBeInTheDocument();
+    expect(within(dialog).queryByText(/CM-OTHERS/)).not.toBeInTheDocument();
+  });
+
+  it('sales rep with no credit memo under their own name is told so', async () => {
+    authRole.value = 'sales_rep';
+    load({ ...posted, salesman_id: 'user-1' });
+    renderInvoiceDetail();
+    fireEvent.click(await screen.findByRole('button', { name: 'Apply credit…' }));
+    await waitFor(() => expect(mockToast).toHaveBeenCalledWith('info',
+      'This customer has no available credit memos under your name. An admin can check for others'));
+  });
+
+  it('posted, admin on a rep\'s invoice: Apply credit… is offered', async () => {
+    load({ ...posted, created_by: 'someone-else', salesman_id: 'another-rep' });
+    renderInvoiceDetail();
+    await screen.findByRole('button', { name: 'Record payment' });
+    openMore();
+    expect(menuNames()).toContain('Apply credit…');
   });
 
   it('field-application draft from a job: Transfer to scheduling… sits in More and opens the same confirm', async () => {
@@ -3442,14 +3532,14 @@ describe('InvoiceDetail — M5 early-pay discount on the invoice page', () => {
     earlyPayRead({ data: [offer], error: null });
     renderInvoiceDetail();
     fireEvent.click(await screen.findByRole('button', { name: 'Record payment' }));
-    const amount = await screen.findByRole('spinbutton');
+    const amount = await screen.findByLabelText('Amount ($)');
     fireEvent.change(amount, { target: { value: '1212.26' } });
     expect(await screen.findByText(/filled: pays in full with the early-pay discount/)).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /^Undo the fill/ })).not.toBeInTheDocument();
     fireEvent.change(amount, { target: { value: '1230' } });
     fireEvent.click(screen.getByRole('button', { name: /^Fill \$1,212\.26/ }));
     fireEvent.click(screen.getByRole('button', { name: /^Undo the fill/ }));
-    expect(amount).toHaveValue(1230);
+    expect(amount).toHaveValue('1230');
   });
 
   it.each(['next invoice', 'left screen', 'different clerk', 'signed out'])('keeps delayed discount warnings tied to the original invoice (%s)', async destination => {
@@ -3475,7 +3565,7 @@ describe('InvoiceDetail — M5 early-pay discount on the invoice page', () => {
       </MemoryRouter>,
     );
     fireEvent.click(await screen.findByRole('button', { name: 'Record payment' }));
-    fireEvent.change(await screen.findByRole('spinbutton'), { target: { value: '1212.26' } });
+    fireEvent.change(await screen.findByRole('textbox', { name: 'Amount ($)' }), { target: { value: '1212.26' } });
     await screen.findByText(/filled: pays in full/);
     fireEvent.click(within(screen.getByRole('dialog', { name: 'Record Payment' })).getByRole('button', { name: /Record Payment/ }));
     await waitFor(() => expect(mockToast).toHaveBeenCalledWith('success', expect.stringContaining('recorded')));
@@ -3509,7 +3599,7 @@ describe('InvoiceDetail — M5 early-pay discount on the invoice page', () => {
         : { data: null, error: null }));
     renderInvoiceDetail();
     fireEvent.click(await screen.findByRole('button', { name: 'Record payment' }));
-    const amount = await screen.findByRole('spinbutton');
+    const amount = await screen.findByLabelText('Amount ($)');
     fireEvent.change(amount, { target: { value: '1230' } });
     fireEvent.click(screen.getByRole('button', { name: /^Fill \$1,212\.26/ }));
     fireEvent.click(within(screen.getByRole('dialog', { name: 'Record Payment' })).getByRole('button', { name: /Record Payment/ }));
@@ -3526,10 +3616,10 @@ describe('InvoiceDetail — M5 early-pay discount on the invoice page', () => {
         : { data: null, error: null }));
     renderInvoiceDetail();
     fireEvent.click(await screen.findByRole('button', { name: 'Record payment' }));
-    const amount = await screen.findByRole('spinbutton');
+    const amount = await screen.findByLabelText('Amount ($)');
     fireEvent.change(amount, { target: { value: '1230' } });
     fireEvent.click(screen.getByRole('button', { name: /^Fill \$1,212\.26/ }));
-    expect(amount).toHaveValue(1230);
+    expect(amount).toHaveValue('1230');
     expect(screen.getByText('$17.74 of this payment goes to prepay.')).toBeInTheDocument();
     fireEvent.click(within(screen.getByRole('dialog', { name: 'Record Payment' })).getByRole('button', { name: /Record Payment/ }));
     await waitFor(() => expect(mockRpc).toHaveBeenCalledWith('allocate_payment', expect.objectContaining({

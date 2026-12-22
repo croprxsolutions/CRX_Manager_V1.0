@@ -482,6 +482,8 @@ blocks, or B6/slice 3 scope). No business decision for Mason arose.
    from its access check until it is saved (the pattern deliveries, purchase orders and quotes use), so an access change
    already under way is seen, and a later one waits. It covers every batch-job write that uses the shared access rule,
    the office actions, the tank fix and the lot save, whatever they wait on afterwards.
+   Known and left: switching someone to applicator locks the open jobs already assigned to them, so if that person is saving
+   work on such a job at the same moment, the database can refuse one of the two; nothing is half saved and a retry works.
 8. **Label maximum: the limit saved with the job** (decision card in the design session, 2026-12-22, "Fix it and keep going").
    The second pre-staging review found the warning read the product's current maximum. It now uses the maximum the job kept
    when it was sprayed (20270430090000), a kept "no maximum" included, and the product's own only when the job kept none: a

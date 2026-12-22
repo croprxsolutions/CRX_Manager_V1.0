@@ -4719,9 +4719,10 @@ export interface FieldJobCorrection {
   start_key: string;
   start_fingerprint: string;
   finish_key: string | null;
-  /** Each pass's tanks (load ids) when the correction opened, keyed by pass id. */
   /** Per pass: the tanks it drew from (with revision) and a fingerprint of the pass, when the correction opened. */
   pass_tanks_before: Record<string, FieldJobPassState>;
+  /** The products already priced on the job when the correction opened. */
+  priced_products_before: string[];
   /** Set at Finish: the job's spray record ids then. */
   filed_record_ids: string[] | null;
   /** Set at Finish: records whose lots the office must enter again. */

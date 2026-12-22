@@ -1967,6 +1967,38 @@ function InvoiceDetail({ routeArea }: InvoiceDetailProps) {
     return uncertain;
   };
 
+  // Leaves a warning on this browser before anything is sent, and holds it until the outcome is known. Not started: nothing
+  // was sent, and the form says why, even if it was closed meanwhile.
+  const startPayment = async (payment: PaymentEntry, paymentDate: string, override: boolean, onScreen: () => boolean) => {
+    paySendingRef.current = true;
+    setPayingInvoice(true);
+    const { customerId, amountCents: cents, invoiceId } = payment;
+    if (await recovery.begin({ customerId, cents, paymentDate, override, invoiceId }, onScreen) === true) return true;
+    paySendingRef.current = false;
+    setDuplicatePayment(null);
+    setPayingInvoice(false);
+    if (onScreen()) setShowPayModal(true);
+    else void tellAfterLeaving(`The ${paymentName(payment)} was not sent.`);
+    return false;
+  };
+
+  // Shows a confirmed payment and settles its warning. `moved`: the clerk is on another invoice now, so say which was paid.
+  const showPaymentRecorded = ({ amountCents, invoiceNumber }: PaymentEntry, receipt: PaymentReceipt, moved: boolean) => {
+    recovery.continueReceipt();
+    if (!moved) setUnconfirmedPayment(null);
+    const payMsgParts = [`Payment of ${fmt(amountCents)} recorded${moved && invoiceNumber ? ` on invoice ${invoiceNumber}` : ''}`];
+    if (receipt.prepay_created_cents > 0) {
+      payMsgParts.push(`${fmt(receipt.prepay_created_cents)} added as prepay credit`);
+    }
+    toast('success', payMsgParts.join('. '));
+    setDuplicatePayment(null);
+    setShowPayModal(false);
+    setPayAmount('');
+    setPayRef('');
+    setPayNotes('');
+    fetchInvoice(id!);
+  };
+
   // `override` is Record Anyway: the same attempt (same retry key and details) with the database's token and the
   // first attempt's day.
   const recordPayment = async (
@@ -1978,28 +2010,15 @@ function InvoiceDetail({ routeArea }: InvoiceDetailProps) {
     const onScreen = () => payMountedRef.current && payAttemptRef.current === attempt;
     if (paySendingRef.current) return;
     if (!onScreen()) { setPayingInvoice(false); return; }
-    paySendingRef.current = true;
     const keyScope = `${invoiceId}:${screenTokenRef.current}`;
     const idemKey = payIdem.getKeyFor(keyScope);
     const sentDay = override?.paymentDate ?? overrideDayByKeyRef.current.get(idemKey);
     const firstDay = sentDay ?? todayInBusinessTz();
     const earlierUnconfirmed = unconfirmedPayment !== null;
-    const notSent = `The ${paymentName(payment)} was not sent.`;
-    setPayingInvoice(true);
-    // Leaves a warning on this browser before anything is sent, and holds it until the outcome is known.
-    const started = await recovery.begin({ customerId, cents: amountCents, paymentDate: firstDay, override: !!override, invoiceId }, onScreen);
-    if (started !== true) {
-      paySendingRef.current = false;
-      setDuplicatePayment(null);
-      setPayingInvoice(false);
-      // The form says why, even if it was closed meanwhile.
-      if (onScreen()) setShowPayModal(true);
-      else void tellAfterLeaving(notSent);
-      return;
-    }
+    if (!await startPayment(payment, firstDay, !!override, onScreen)) return;
     let uncertain = earlierUnconfirmed;
     try {
-      if (!onScreen()) { void tellAfterLeaving(notSent); return; }
+      if (!onScreen()) { void tellAfterLeaving(`The ${paymentName(payment)} was not sent.`); return; }
       if (override) overrideDayByKeyRef.current.set(idemKey, override.paymentDate);
       uncertain = true;
       const { data, error } = await supabase.rpc('allocate_payment', {
@@ -2023,22 +2042,7 @@ function InvoiceDetail({ routeArea }: InvoiceDetailProps) {
       overrideDayByKeyRef.current.delete(idemKey);
       if (filledOffer > 0) void warnIfDiscountMissed(invoiceId, filledOffer);
       // Nobody saw it confirmed: the next payment form says it is already saved.
-      if (!payMountedRef.current) return;
-      recovery.continueReceipt();
-      // After a move to another invoice, say which one was paid.
-      const moved = payAttemptRef.current !== attempt;
-      if (!moved) setUnconfirmedPayment(null);
-      const payMsgParts = [`Payment of ${fmt(amountCents)} recorded${moved && payment.invoiceNumber ? ` on invoice ${payment.invoiceNumber}` : ''}`];
-      if (allocResult.prepay_created_cents > 0) {
-        payMsgParts.push(`${fmt(allocResult.prepay_created_cents)} added as prepay credit`);
-      }
-      toast('success', payMsgParts.join('. '));
-      setDuplicatePayment(null);
-      setShowPayModal(false);
-      setPayAmount('');
-      setPayRef('');
-      setPayNotes('');
-      fetchInvoice(id!);
+      if (payMountedRef.current) showPaymentRecorded(payment, allocResult, !onScreen());
     } catch (err: unknown) {
       uncertain = handlePaymentFailure(err, attempt, payment, { idemKey, firstDay, earlierUnconfirmed });
     } finally {

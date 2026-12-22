@@ -15,6 +15,8 @@ const unavailable = 'Cannot protect this payment on this browser. Check site sto
 const busy = 'Another tab is handling this check. Return to it or close it after checking the result, then reload this page.';
 const damaged = 'The earlier-payment warning saved on this browser cannot be read. That payment may already be saved. Contact the office before entering any payment here.';
 const changed = 'The pending payment changed. Reload this page and check with the office before continuing.';
+const settledElsewhere = 'A payment was handled in another tab after this page opened. It may or may not have been saved. Reload this page to open a fresh form.';
+const emptyVersion = '00000000-0000-0000-0000-000000000000';
 
 const isDay = (day: unknown) => typeof day === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(day)
   && Number.isFinite(Date.parse(day)) && new Date(day).toISOString().slice(0, 10) === day;
@@ -44,23 +46,55 @@ function claim(key: string): Promise<(() => void) | null> {
   });
 }
 
+/** What a page finds when it opens. An unreadable version is undefined, and then nothing can be sent. */
+function openWarning(key: string, resolvedKey: string) {
+  const tick = performance.now();
+  let version: string | undefined;
+  try { version = localStorage.getItem(resolvedKey) ?? emptyVersion; } catch { /* begin() refuses to send. */ }
+  try {
+    return { item: read(key), message: '', tick, version };
+  } catch (err) {
+    return { item: null, message: storageProblem(err), tick, version };
+  }
+}
+
+/** Under the lock: write the warning for a new payment, unless one is already waiting or this form is out of date. */
+function reserve(key: string, resolvedKey: string, seenVersion: string | undefined, hint: PaymentHint) {
+  const existing = read(key);
+  if (existing) return { existing };
+  const version = localStorage.getItem(resolvedKey);
+  if (seenVersion === undefined) throw new Error(unavailable);
+  if (seenVersion !== (version ?? emptyVersion)) return { stale: true };
+  // Reserve the resolution slot before sending so it can be overwritten even at quota.
+  if (version === null) localStorage.setItem(resolvedKey, emptyVersion);
+  const startedAt = Date.now();
+  const item: PendingPayment = { ...hint, id: crypto.randomUUID(), started: startedAt, sentAt: startedAt, saved: false };
+  localStorage.setItem(key, JSON.stringify(item));
+  if (read(key)?.id !== item.id) throw new Error(unavailable);
+  return { item };
+}
+
+/** The warning for one more send of the held payment, or null if this is not that payment or its receipt may be gone. */
+function retried({ item, startTick }: HeldPayment, hint: PaymentHint, stored: PendingPayment | null): PendingPayment | null {
+  // Leave an hour of margin before the database may expire a 24-hour receipt.
+  const age = Date.now() - item.started;
+  const elapsed = performance.now() - startTick;
+  if (item.saved || stored?.id !== item.id || hint.customerId !== item.customerId || hint.cents !== item.cents
+    || hint.invoiceId !== item.invoiceId || age < 0 || elapsed < 0 || Math.max(age, elapsed) >= 23 * 60 * 60 * 1000) return null;
+  const updated = { ...item, sentAt: Date.now(), override: item.override || hint.override, paymentDate: hint.paymentDate };
+  if (hint.paymentDate !== item.paymentDate) {
+    updated.earlierDays = [...new Set([...(item.earlierDays ?? []), item.paymentDate])];
+  }
+  return updated;
+}
+
 /** onResolved: the payment the notice warns about was settled by its own reply, so a blank form may open. */
 export function usePaymentRecovery(actor: string, onResolved: () => void) {
   const key = `crx:pending-payment:${actor}`;
   // One opaque value survives resolution so an older form cannot submit a stale copy.
   const resolvedKey = key + ':resolved';
-  const emptyVersion = '00000000-0000-0000-0000-000000000000';
-  const [initial] = useState(() => {
-    try { return localStorage.getItem(resolvedKey) ?? emptyVersion; } catch { return undefined; }
-  });
-  const lastResolved = useRef(initial);
-  const [opened] = useState(() => {
-    try {
-      return { item: read(key), message: '', tick: performance.now() };
-    } catch (err) {
-      return { item: null, message: storageProblem(err), tick: performance.now() };
-    }
-  });
+  const [opened] = useState(() => openWarning(key, resolvedKey));
+  const lastResolved = useRef(opened.version);
   const [pending, setPending] = useState(opened.item);
   const [message, setMessage] = useState(opened.message);
   // When this page first saw the pending payment: it was sent before then, whatever the wall clock says now.
@@ -146,22 +180,21 @@ export function usePaymentRecovery(actor: string, onResolved: () => void) {
   }, [release]);
 
   function prepareRetry(held: HeldPayment, hint: PaymentHint) {
-    const { item } = held;
-    // Leave an hour of margin before the database may expire a 24-hour receipt.
-    const age = Date.now() - item.started;
-    const elapsed = performance.now() - held.startTick;
-    if (item.saved || read(key)?.id !== item.id || hint.customerId !== item.customerId || hint.cents !== item.cents || hint.invoiceId !== item.invoiceId
-      || age < 0 || elapsed < 0 || Math.max(age, elapsed) >= 23 * 60 * 60 * 1000) {
+    const updated = retried(held, hint, read(key));
+    if (!updated) {
       setMessage('Finish checking the earlier payment first. Reload this page and check with the office.');
       return false;
-    }
-    const updated = { ...item, sentAt: Date.now(), override: item.override || hint.override, paymentDate: hint.paymentDate };
-    if (hint.paymentDate !== item.paymentDate) {
-      updated.earlierDays = [...new Set([...(item.earlierDays ?? []), item.paymentDate])];
     }
     localStorage.setItem(key, JSON.stringify(updated));
     held.item = updated;
     return true;
+  }
+
+  // Never send this filled-in copy after another tab resolves its payment.
+  function refuseForm(why: string) {
+    setReloadRequired(true);
+    setMessage(why);
+    return false;
   }
 
   async function begin(hint: PaymentHint, current: () => boolean) {
@@ -176,31 +209,14 @@ export function usePaymentRecovery(actor: string, onResolved: () => void) {
       } else {
         unlock = await claim(key);
         if (!mounted.current || !current()) return false;
-        if (!unlock) {
-          // Never send this filled-in copy after the other tab resolves its payment.
-          setReloadRequired(true);
-          setMessage(busy);
-          return false;
-        }
-        const existing = read(key);
+        if (!unlock) return refuseForm(busy);
+        const { existing, item } = reserve(key, resolvedKey, lastResolved.current, hint);
         if (existing) {
           seenTick.current = performance.now();
           setPending(existing);
           return false;
         }
-        const version = localStorage.getItem(resolvedKey);
-        if (lastResolved.current === undefined) throw new Error(unavailable);
-        if (lastResolved.current !== (version ?? emptyVersion)) {
-          setReloadRequired(true);
-          setMessage('A payment was handled in another tab after this page opened. It may or may not have been saved. Reload this page to open a fresh form.');
-          return false;
-        }
-        // Reserve the resolution slot before sending so it can be overwritten even at quota.
-        if (version === null) localStorage.setItem(resolvedKey, emptyVersion);
-        const startedAt = Date.now();
-        const item = { ...hint, id: crypto.randomUUID(), started: startedAt, sentAt: startedAt, saved: false };
-        localStorage.setItem(key, JSON.stringify(item));
-        if (read(key)?.id !== item.id) throw new Error(unavailable);
+        if (!item) return refuseForm(settledElsewhere);
         owner.current = { item, release: unlock, startTick: performance.now() };
       }
       started = true;

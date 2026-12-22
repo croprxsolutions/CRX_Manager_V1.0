@@ -1,4 +1,4 @@
--- Rollback for 20270429200200_staffing_changes_advance_job_version. Run as ONE transaction (psql -1).
+-- Rollback for 20270430110200_staffing_changes_advance_job_version. Run as ONE transaction (psql -1).
 -- Removes the crew-delete trigger and its function and restores the 20261215100000 activation body exactly (md5
 -- checked at the end), so staffing changes stop refreshing open completion forms. Changes no rows.
 SET LOCAL lock_timeout = '5s';

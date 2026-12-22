@@ -8,7 +8,7 @@ Sol reviewed once (one HIGH, fixed as case A5). The behavior is unchanged, so it
 One database PR with two migrations, screens in their own PR after the database is live:
 
 1. `20270429200100_dispatch_page_access_and_license_warning.sql` (parts A and C, which replace the same functions)
-2. `20270429200200_staffing_changes_advance_job_version.sql` (part B, independent)
+2. `20270430110200_staffing_changes_advance_job_version.sql` (part B, independent)
 
 ## Established decisions
 

@@ -1,5 +1,5 @@
 import type { ReactNode } from 'react';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import type { Column } from '../components/ui/DataTable';
@@ -11,6 +11,7 @@ const {
   mockToast,
   mockCheckMutationResult,
   mockDownloadReportPdf,
+  mockAuth,
   selectedTicket,
 } = vi.hoisted(() => ({
   mockFrom: vi.fn(),
@@ -18,6 +19,7 @@ const {
   mockDownloadReportPdf: vi.fn(),
   mockToast: vi.fn(),
   mockCheckMutationResult: vi.fn(),
+  mockAuth: { role: 'admin', profile: { id: 'admin-1' } },
   selectedTicket: {
     id: 'ticket-1',
     ticket_number: 'BT-DELETE-1',
@@ -83,7 +85,7 @@ vi.mock('../lib/db', () => ({
 }));
 
 vi.mock('../contexts/AuthContext', () => ({
-  useAuth: () => ({ role: 'admin', profile: { id: 'admin-1' } }),
+  useAuth: () => mockAuth,
 }));
 
 vi.mock('../components/ui/Toast', () => ({
@@ -257,6 +259,46 @@ function expectReadPastServerCap(calls: unknown[][]) {
   expect(from).toBeLessThanOrEqual(SERVER_ROW_CAP);
   expect(to).toBeGreaterThanOrEqual(1499);
 }
+
+describe("BlendTickets with another rep's tickets selected (#3419)", () => {
+  const rows = [
+    { ...selectedTicket, id: 'mine', ticket_number: 'BT-MINE', review_status: 'unreviewed', uploaded_by: 'rep-b' },
+    { ...selectedTicket, id: 'shared', ticket_number: 'BT-SHARED', review_status: 'unreviewed', uploaded_by: 'boss' },
+    { ...selectedTicket, id: 'theirs', ticket_number: 'BT-THEIRS', review_status: 'unreviewed', uploaded_by: 'rep-a' },
+  ];
+  function loadAs(role: string) {
+    Object.assign(mockAuth, { role, profile: { id: 'rep-b' } });
+    const tickets = ticketTable(rows, buildChain({ data: [], error: null }));
+    mockFrom.mockImplementation((table: string) => {
+      if (table === 'blend_tickets') return tickets;
+      if (table === 'profile_public_view') return buildChain({ data: [
+        { id: 'rep-a', full_name: 'A', role: 'sales_rep' }, { id: 'rep-b', full_name: 'B', role: 'sales_rep' }, { id: 'boss', full_name: 'C', role: 'admin' },
+      ], error: null });
+      return buildChain({ data: [], error: null });
+    });
+    renderPage();
+  }
+  beforeEach(() => vi.clearAllMocks());
+  afterEach(() => { Object.assign(mockAuth, { role: 'admin', profile: { id: 'admin-1' } }); });
+
+  it('counts only the tickets the rep may change, blocks Delete and says why', async () => {
+    loadAs('sales_rep');
+    await selectAllTickets();
+    expect(screen.getByRole('button', { name: /Approve.*2/ })).toBeEnabled();
+    expect(screen.getByRole('button', { name: 'Delete Tickets' })).toBeDisabled();
+    expect(screen.getByText(/1 selected ticket belongs to another\s+sales rep/)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Select ticket BT-THEIRS' }));
+    expect(screen.getByRole('button', { name: 'Delete Tickets' })).toBeEnabled();
+    expect(screen.queryByText(/belongs to another/)).not.toBeInTheDocument();
+  });
+
+  it('leaves an admin unrestricted', async () => {
+    loadAs('admin');
+    await selectAllTickets();
+    expect(screen.getByRole('button', { name: /Approve.*3/ })).toBeEnabled();
+    expect(screen.getByRole('button', { name: 'Delete Tickets' })).toBeEnabled();
+  });
+});
 
 describe('BlendTickets list reads every row', () => {
   beforeEach(() => {

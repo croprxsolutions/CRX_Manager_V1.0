@@ -23,6 +23,7 @@ import { useRowSelection, createCheckboxColumn } from '../hooks/useRowSelection'
 import { exportToCSV, fmtDateCSV } from '../lib/csvExport';
 import { downloadReportPdf, type ReportPdfColumn } from '../lib/reportPdf';
 import { sanitizeError } from '../lib/errorSanitizer';
+import { canChangeBlendTicket } from '../lib/myRecords';
 import { Sentry } from '../lib/sentry';
 import { useToast } from '../components/ui/Toast';
 import { parseLocalDate } from '../lib/dateUtils';
@@ -124,18 +125,18 @@ export function BlendTickets() {
         ...ticketRows.map((t) => t.reviewed_by),
         ...ticketRows.map((t) => t.salesman_id),
       ].filter(Boolean) as string[])];
-      const profMap: Record<string, { id: string; full_name: string }> = {};
+      const profMap: Record<string, { id: string; full_name: string; role: string | null }> = {};
       let profileLookupFailed = false;
       if (profIds.length > 0) {
         try {
           const { data: profRows, error } = await fetchAllRowsForIds(profIds, (idChunk, from, to) => supabase
             .from('profile_public_view')
-            .select('id, full_name', { count: 'exact' })
+            .select('id, full_name, role', { count: 'exact' })
             .in('id', idChunk)
             .order('id')
             .range(from, to));
           if (error) throw error;
-          ((profRows || []) as { id: string; full_name: string }[]).forEach((p) => {
+          ((profRows || []) as { id: string; full_name: string; role: string | null }[]).forEach((p) => {
             profMap[p.id] = p;
           });
         } catch (error) {
@@ -281,6 +282,11 @@ export function BlendTickets() {
       setDeleteModalOpen(false);
       return;
     }
+    if (othersSelected.length > 0) {
+      toast('error', 'Some of the selected blend tickets belong to another sales rep. Only they or an admin can delete them.');
+      setDeleteModalOpen(false);
+      return;
+    }
     setDeleting(true);
     try {
       const ids = selectedRows.map((t) => t.id);
@@ -333,9 +339,10 @@ export function BlendTickets() {
     }
   };
 
-  // Only tickets that are completed + unreviewed are eligible for batch approve
+  const othersSelected = selectedRows.filter((t) => !canChangeBlendTicket(t, t.uploader?.role, { id: profile?.id, role }));
+  // Only the user's own tickets that are completed + unreviewed are eligible for batch approve
   const approvableIds = selectedRows
-    .filter((t) => t.status === 'completed' && t.review_status === 'unreviewed')
+    .filter((t) => !othersSelected.includes(t) && t.status === 'completed' && t.review_status === 'unreviewed')
     .map((t) => t.id);
   const hasLifecycleLockedDelete = selectedRows.some((ticket) =>
     ticket.order_link_status === 'linked' ||
@@ -447,7 +454,7 @@ export function BlendTickets() {
       icon: <Trash2 className="w-4 h-4" />,
       onClick: () => setDeleteModalOpen(true),
       variant: 'danger' as const,
-      disabled: hasLifecycleLockedDelete,
+      disabled: hasLifecycleLockedDelete || othersSelected.length > 0,
     },
   ];
 
@@ -639,6 +646,13 @@ export function BlendTickets() {
           </>
         )}
       />
+
+      {canBulkAction && othersSelected.length > 0 && (
+        <p role="status" className="text-sm text-secondary">
+          {othersSelected.length === 1 ? '1 selected ticket belongs' : `${othersSelected.length} selected tickets belong`} to another
+          sales rep. Only they or an admin can approve, reject or delete {othersSelected.length === 1 ? 'it' : 'them'}.
+        </p>
+      )}
 
       {showManualCreate && (
         <ManualTicketCreate

@@ -12,11 +12,11 @@
  * actual create-invoice → navigate flow with real data.
  */
 
-import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { Link, MemoryRouter, Route, RouterProvider, Routes, createMemoryRouter } from 'react-router-dom';
 
-const { mockFrom, mockRpc, mockToast, mockNavigate, mockStorageFrom, mockCreateSignedUrl, mockInvoke, mockResetKey, mockResetKeyFor } = vi.hoisted(() => ({
+const { mockFrom, mockRpc, mockToast, mockNavigate, mockStorageFrom, mockCreateSignedUrl, mockInvoke, mockResetKey, mockResetKeyFor, mockAuth } = vi.hoisted(() => ({
   mockResetKey: vi.fn(),
   mockResetKeyFor: vi.fn(),
   mockFrom: vi.fn(),
@@ -26,6 +26,7 @@ const { mockFrom, mockRpc, mockToast, mockNavigate, mockStorageFrom, mockCreateS
   mockCreateSignedUrl: vi.fn(),
   mockStorageFrom: vi.fn(),
   mockInvoke: vi.fn(),
+  mockAuth: { profile: { id: 'user-1', role: 'admin', full_name: 'Test Admin' } },
 }));
 
 function buildChain(result: { data: unknown; error: unknown }): Record<string, unknown> {
@@ -59,7 +60,7 @@ vi.mock('../lib/db', async () => {
 });
 
 vi.mock('../contexts/AuthContext', () => ({
-  useAuth: () => ({ profile: { id: 'user-1', role: 'admin', full_name: 'Test Admin' }, role: 'admin' }),
+  useAuth: () => ({ profile: mockAuth.profile, role: mockAuth.profile.role }),
 }));
 
 vi.mock('../components/ui/Toast', () => ({
@@ -1725,6 +1726,71 @@ describe('BlendTicketDetail — Phase 1 contract', () => {
     // remain available instead of disabling the entire page.
     expect(screen.getByRole('button', { name: 'Create App Record' })).toBeEnabled();
     expect(mockRpc.mock.calls.some(([name]) => name === 'save_blend_ticket')).toBe(false);
+  });
+});
+
+describe("BlendTicketDetail — another rep's ticket (#3419)", () => {
+  const admin = mockAuth.profile;
+  const people = [
+    { id: 'rep-a', full_name: 'Avery Rep', role: 'sales_rep' },
+    { id: 'user-1', full_name: 'Blake Rep', role: 'sales_rep' },
+    { id: 'boss', full_name: 'Casey Admin', role: 'admin' },
+  ];
+  const note = 'This blend ticket belongs to Avery Rep. You can look at it, but only they or an admin can change it.';
+  function open(ticket: Record<string, unknown>, role = 'sales_rep', profiles: unknown[] | null = people) {
+    mockAuth.profile = { id: 'user-1', role, full_name: 'Blake Rep' };
+    mockFrom.mockImplementation((table: string) => {
+      if (table === 'blend_tickets') return buildChain({ data: { ...baseTicket, review_status: 'unreviewed', salesman_id: null, ...ticket }, error: null });
+      if (table === 'profile_public_view') return buildChain({ data: profiles, error: null });
+      if (table === 'blend_ticket_products') return buildChain({ data: [baseProduct], error: null });
+      if (table === 'unit_conversions') return buildChain({ data: unitConversions, error: null });
+      return buildChain({ data: [], error: null });
+    });
+    renderTicket();
+  }
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mockRpc.mockResolvedValue({ data: null, error: null });
+    mockStorageFrom.mockReturnValue({ createSignedUrl: mockCreateSignedUrl });
+  });
+  afterEach(() => { mockAuth.profile = admin; });
+
+  it.each([
+    ['entered by another rep', { uploaded_by: 'rep-a' }],
+    ['naming another rep, entered by me', { uploaded_by: 'user-1', salesman_id: 'rep-a' }],
+  ])('is view-only and says whose it is: %s', async (_name, ticket) => {
+    open(ticket);
+    expect(await screen.findByText(note)).toBeInTheDocument();
+    for (const name of ['Approve', 'Reject', 'Save Changes']) expect(screen.getByRole('button', { name })).toBeDisabled();
+    expect(screen.getByRole('group', { name: 'Ticket details editor' })).toBeDisabled();
+    expect(screen.getByRole('group', { name: 'Ticket products editor' })).toBeDisabled();
+  });
+
+  it('cannot be filed', async () => {
+    open({ uploaded_by: 'rep-a', review_status: 'approved' });
+    expect(await screen.findByText(note)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Create App Record' })).toBeDisabled();
+  });
+
+  it.each([
+    ['my own', { uploaded_by: 'user-1' }, 'sales_rep'],
+    ['one that names me', { uploaded_by: 'rep-a', salesman_id: 'user-1' }, 'sales_rep'],
+    ['one an admin entered', { uploaded_by: 'boss' }, 'sales_rep'],
+    ["another rep's, for an admin", { uploaded_by: 'rep-a' }, 'admin'],
+  ])('stays editable: %s', async (_name, ticket, role) => {
+    open(ticket, role);
+    expect(await screen.findByRole('button', { name: 'Approve' })).toBeEnabled();
+    expect(screen.getByRole('button', { name: 'Save Changes' })).toBeEnabled();
+    expect(screen.queryByText(/This blend ticket belongs to/)).not.toBeInTheDocument();
+  });
+
+  it('leaves the decision to the database when the person who entered it cannot be loaded, but not when it names someone else', async () => {
+    open({ uploaded_by: 'rep-a' }, 'sales_rep', null);
+    expect(await screen.findByRole('button', { name: 'Approve' })).toBeEnabled();
+    cleanup();
+    open({ uploaded_by: 'user-1', salesman_id: 'rep-a' }, 'sales_rep', null);
+    expect(await screen.findByText(/belongs to another sales rep\. You can look at it/)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Approve' })).toBeDisabled();
   });
 });
 

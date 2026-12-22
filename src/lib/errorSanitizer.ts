@@ -160,6 +160,8 @@ const CONSTRAINT_PATTERNS: Array<[RegExp, string]> = [
    'Nothing was saved. Finance-charge grace days cannot be negative, and the rate must be zero or a positive number'],
   [/^QUOTE_TIER_PLANNED_VIA_SAVE_QUOTE\b/i,
    "A booking's tier and planned flag change only by saving the quote"],
+  [/^SALESMAN_SCOPE_DENIED: this blend ticket belongs to another sales\b/i,
+   'This blend ticket belongs to another sales rep. Only they or an admin can change it'],
   [/^SALESMAN_SCOPE_DENIED\b/i,
    "Sales reps work under their own name: choose yourself as the salesman, or ask an admin to handle another salesman's work"],
   [/^INVOICE_SCOPE_DENIED\b/i,

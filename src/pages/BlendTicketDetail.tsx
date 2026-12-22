@@ -34,6 +34,7 @@ import { withBelowCostReason } from '../lib/belowCostApproval';
 import type { BlendTicket, BlendTicketProduct, BlendTicketImage, Product, Field, UnitConversion } from '../types';
 import JobSearchPicker from '../components/jobs/JobSearchPicker';
 import { jobSearchLabel } from '../lib/recordLabels';
+import { canChangeBlendTicket } from '../lib/myRecords';
 import { batchAppRecordLoadWarning } from '../lib/jobSourcedFrom';
 import { ProductOptionDetails, productOptionLabel, type ProductOptionPresentationModel } from '../components/products/ProductOptionPresentation';
 import UnitSelect from '../components/blendtickets/UnitSelect';
@@ -241,6 +242,10 @@ function BlendTicketDetail({ id }: { id: string | undefined }) {
     products: null,
   });
 
+  // Another sales rep's ticket is view-only. The database decides; this only says so before the click.
+  const viewOnlyReason = ticket && !canChangeBlendTicket(ticket, ticket.uploader?.role, { id: profile?.id, role: profile?.role })
+    ? `This blend ticket belongs to ${(ticket.salesman_id ? ticket.salesman : ticket.uploader)?.full_name || 'another sales rep'}. You can look at it, but only they or an admin can change it.`
+    : null;
   const contentLocked = Boolean(ticket && (
     ticket.order_link_status === 'linked'
     || ticket.payment_status !== 'unbilled'
@@ -257,7 +262,7 @@ function BlendTicketDetail({ id }: { id: string | undefined }) {
     || hasActiveInvoice
     || hasApplicationRecord
   ));
-  const fieldControlsDisabled = fieldsLocked || saveHydrationRequired || fieldsLoadFailed;
+  const fieldControlsDisabled = Boolean(viewOnlyReason) || fieldsLocked || saveHydrationRequired || fieldsLoadFailed;
   // The saved customer's row did not come back with the ticket (deleted or hidden),
   // so its name is unknown. Nothing is saved or billed against it until a customer is chosen.
   const customerRowMissing = Boolean(
@@ -382,14 +387,14 @@ function BlendTicketDetail({ id }: { id: string | undefined }) {
       // profile_public_view (safe columns only). UI uses .full_name.
       const tdata = ticketResult.data as { uploaded_by?: string | null; reviewed_by?: string | null; salesman_id?: string | null };
       const profIds = [tdata?.uploaded_by, tdata?.reviewed_by, tdata?.salesman_id].filter(Boolean) as string[];
-      const profMap: Record<string, { id: string; full_name: string }> = {};
+      const profMap: Record<string, { id: string; full_name: string; role: string | null }> = {};
       if (profIds.length > 0) {
         const { data: profRows } = await supabase
           .from('profile_public_view')
-          .select('id, full_name')
+          .select('id, full_name, role')
           .in('id', profIds);
         ensureCurrent();
-        ((profRows || []) as { id: string; full_name: string }[]).forEach((p: { id: string; full_name: string }) => {
+        ((profRows || []) as { id: string; full_name: string; role: string | null }[]).forEach((p) => {
           profMap[p.id] = p;
         });
       }
@@ -622,6 +627,10 @@ function BlendTicketDetail({ id }: { id: string | undefined }) {
       toast('error', 'Wait for OCR processing to finish before saving ticket details.');
       return;
     }
+    if (viewOnlyReason) {
+      toast('error', viewOnlyReason);
+      return;
+    }
     if (contentLocked) {
       toast('error', 'Ticket details are locked after billing.');
       return;
@@ -798,6 +807,10 @@ function BlendTicketDetail({ id }: { id: string | undefined }) {
 
   async function handleSaveFields() {
     if (!ticket || !profile || !fieldsDirty) return;
+    if (viewOnlyReason) {
+      toast('error', viewOnlyReason);
+      return;
+    }
     if (fieldsLocked) {
       toast('error', 'Application fields are locked after invoicing or application record creation.');
       return;
@@ -838,6 +851,10 @@ function BlendTicketDetail({ id }: { id: string | undefined }) {
 
   function addTicketField() {
     if (!ticket) return;
+    if (viewOnlyReason) {
+      toast('error', viewOnlyReason);
+      return;
+    }
     if (fieldsLocked) {
       toast('error', 'Application fields are locked after invoicing or application record creation.');
       return;
@@ -858,6 +875,10 @@ function BlendTicketDetail({ id }: { id: string | undefined }) {
   }
 
   function updateTicketField(index: number, updates: Partial<(typeof ticketFields)[number]>) {
+    if (viewOnlyReason) {
+      toast('error', viewOnlyReason);
+      return;
+    }
     if (fieldsLocked) {
       toast('error', 'Application fields are locked after invoicing or application record creation.');
       return;
@@ -873,6 +894,10 @@ function BlendTicketDetail({ id }: { id: string | undefined }) {
   }
 
   function removeTicketField(index: number) {
+    if (viewOnlyReason) {
+      toast('error', viewOnlyReason);
+      return;
+    }
     if (fieldsLocked) {
       toast('error', 'Application fields are locked after invoicing or application record creation.');
       return;
@@ -886,6 +911,10 @@ function BlendTicketDetail({ id }: { id: string | undefined }) {
   }
 
   function updateProduct(index: number, field: keyof BlendTicketProduct, value: BlendTicketProduct[keyof BlendTicketProduct]) {
+    if (viewOnlyReason) {
+      toast('error', viewOnlyReason);
+      return;
+    }
     if (contentLocked) {
       toast('error', 'Ticket details are locked after billing or application record creation.');
       return;
@@ -905,6 +934,10 @@ function BlendTicketDetail({ id }: { id: string | undefined }) {
     if (!ticket) return;
     if (catalogLoadFailed) {
       toast('error', 'The Product catalog could not be loaded. Reload this ticket before adding products.');
+      return;
+    }
+    if (viewOnlyReason) {
+      toast('error', viewOnlyReason);
       return;
     }
     if (contentLocked) {
@@ -936,6 +969,10 @@ function BlendTicketDetail({ id }: { id: string | undefined }) {
   }
 
   function removeProduct(index: number) {
+    if (viewOnlyReason) {
+      toast('error', viewOnlyReason);
+      return;
+    }
     if (contentLocked) {
       toast('error', 'Ticket details are locked after billing or application record creation.');
       return;
@@ -993,6 +1030,8 @@ function BlendTicketDetail({ id }: { id: string | undefined }) {
           // Goal 3 pricing: nothing was invoiced; staff pick the quoted price, then bill again.
           const choices = getBlendQuotePriceChoices(error);
           if (choices) {
+            // Picking a price changes the ticket, so another rep's ticket stops here with the reason.
+            if (viewOnlyReason) throw new Error(viewOnlyReason);
             if (isCurrent()) setQuotePriceChoices(choices);
             else toastForTicket(ticket)('info', 'Open the ticket to choose a quoted price before creating the invoice.');
             throw new CriticalActionHandledError('quote price choice required');
@@ -1262,6 +1301,10 @@ function BlendTicketDetail({ id }: { id: string | undefined }) {
       aria-busy={actionInFlight || refreshing}
     >
 
+      {viewOnlyReason && (
+        <p role="status" className="rounded-lg border border-gray-200 bg-gray-50 px-4 py-3 text-sm text-gray-700">{viewOnlyReason}</p>
+      )}
+
       {duplicateWarning && (
         <div className="flex items-center justify-between gap-2 bg-yellow-50 border border-yellow-200 text-yellow-800 rounded-lg px-4 py-3 text-sm">
           <div className="flex items-center gap-2">
@@ -1380,7 +1423,7 @@ function BlendTicketDetail({ id }: { id: string | undefined }) {
         </Card>
 
         <fieldset
-          disabled={contentLocked}
+          disabled={Boolean(viewOnlyReason) || contentLocked}
           className="m-0 min-w-0 border-0 p-0"
           aria-label="Ticket details editor"
         >
@@ -1645,7 +1688,7 @@ function BlendTicketDetail({ id }: { id: string | undefined }) {
       </div>
 
       <fieldset
-        disabled={contentLocked || catalogLoadFailed}
+        disabled={Boolean(viewOnlyReason) || contentLocked || catalogLoadFailed}
         className="m-0 min-w-0 border-0 p-0"
         aria-label="Ticket products editor"
       >
@@ -1725,7 +1768,7 @@ function BlendTicketDetail({ id }: { id: string | undefined }) {
                   inventoryUnit={inventoryUnit}
                   value={product.unit || ''}
                   onChange={(value) => updateProduct(index, 'unit', value)}
-                  disabled={contentLocked}
+                  disabled={Boolean(viewOnlyReason) || contentLocked}
                   ariaLabel={`Quantity unit for ${product.product_name || 'product'}`}
                 />
               </div>
@@ -1752,7 +1795,7 @@ function BlendTicketDetail({ id }: { id: string | undefined }) {
                   inventoryUnit={inventoryUnit}
                   value={product.rate_per_acre_unit || ''}
                   onChange={(value) => updateProduct(index, 'rate_per_acre_unit', value)}
-                  disabled={contentLocked}
+                  disabled={Boolean(viewOnlyReason) || contentLocked}
                   ariaLabel={`Rate unit per acre for ${product.product_name || 'product'}`}
                 />
               </div>
@@ -2039,11 +2082,11 @@ function BlendTicketDetail({ id }: { id: string | undefined }) {
         <fieldset disabled={editorLocked} className="contents">
         {ticket.status === 'completed' && ticket.review_status === 'unreviewed' && (
           <>
-            <Button variant="secondary" ref={rejectButtonRef} onClick={() => setRejectConfirmOpen(true)} disabled={hasUnsavedChanges} className="text-red-600 hover:text-red-700">
+            <Button variant="secondary" ref={rejectButtonRef} onClick={() => setRejectConfirmOpen(true)} disabled={hasUnsavedChanges || Boolean(viewOnlyReason)} className="text-red-600 hover:text-red-700">
               <X className="h-4 w-4" />
               Reject
             </Button>
-            <Button variant="secondary" ref={approveButtonRef} onClick={() => setApproveConfirmOpen(true)} disabled={hasUnsavedChanges} className="text-green-600 hover:text-green-700">
+            <Button variant="secondary" ref={approveButtonRef} onClick={() => setApproveConfirmOpen(true)} disabled={hasUnsavedChanges || Boolean(viewOnlyReason)} className="text-green-600 hover:text-green-700">
               <Check className="h-4 w-4" />
               Approve
             </Button>
@@ -2051,7 +2094,7 @@ function BlendTicketDetail({ id }: { id: string | undefined }) {
         )}
         {ticket.review_status === 'approved' && (
           <span className="inline-flex items-center gap-1">
-            <Button variant="secondary" onClick={handleCreateApplicationRecord} loading={creatingAppRecord} disabled={hasUnsavedChanges}>
+            <Button variant="secondary" onClick={handleCreateApplicationRecord} loading={creatingAppRecord} disabled={hasUnsavedChanges || Boolean(viewOnlyReason)}>
               <ClipboardCheck className="h-4 w-4" />
               Create App Record
             </Button>
@@ -2069,7 +2112,7 @@ function BlendTicketDetail({ id }: { id: string | undefined }) {
         )}
         <Button
           onClick={handleSave}
-          disabled={saveHydrationRequired || saving || fieldsDirty || ticket.status === 'processing' || contentLocked || catalogLoadFailed || customerRowMissing}
+          disabled={Boolean(viewOnlyReason) || saveHydrationRequired || saving || fieldsDirty || ticket.status === 'processing' || contentLocked || catalogLoadFailed || customerRowMissing}
         >
           <Save className="h-4 w-4" />
           {saving ? 'Saving...' : 'Save Changes'}

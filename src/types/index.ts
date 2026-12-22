@@ -2843,7 +2843,7 @@ export interface BlendTicket {
   manually_corrected_fields: string[];
   created_at: string;
   updated_at: string;
-  uploader?: Pick<Profile, 'id' | 'full_name'> | null;
+  uploader?: (Pick<Profile, 'id' | 'full_name'> & { role?: string | null }) | null;
   reviewer?: Pick<Profile, 'id' | 'full_name'> | null;
   customer?: Pick<Customer, 'id' | 'farm_name'> | null;
   field?: Pick<Field, 'id' | 'field_name'> | null;

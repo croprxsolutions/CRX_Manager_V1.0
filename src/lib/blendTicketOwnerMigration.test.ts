@@ -1,0 +1,82 @@
+import { readdirSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { describe, expect, it } from 'vitest';
+import { canChangeBlendTicket } from './myRecords';
+
+const lf = (path: string) => readFileSync(path, 'utf8').replaceAll('\r\n', '\n');
+const migrations = 'supabase/migrations';
+const name = readdirSync(migrations).find(file => file.endsWith('_blend_ticket_owner.sql'));
+if (!name) throw new Error('Blend ticket owner migration is missing');
+const migration = lf(join(migrations, name));
+const reverse = lf('scripts/smoke/blend-ticket-owner-reverse.sql');
+const receipts = lf(join(migrations, '20261114200000_bind_records_replay_receipts_batch4d.sql'));
+const PRIOR: Record<string, string> = {
+  batch_approve_blend_tickets: receipts,
+  batch_reject_blend_tickets: receipts,
+  save_blend_ticket: receipts,
+  save_blend_ticket_fields: receipts,
+  create_application_record_from_blend_ticket: lf(join(migrations, '20270413210000_field_loads_and_stock.sql')),
+  set_blend_ticket_product_quote_price: lf(join(migrations, '20261020210000_blend_ticket_pricing_guards.sql')),
+  update_blend_ticket_billing_status: lf(join(migrations, '20261102180000_bind_money_replay_receipts_batch4a.sql')),
+};
+
+/** One function's whole CREATE statement, by line, with CREATE and CREATE OR REPLACE read as the same. */
+function definition(sql: string, fn: string): string[] {
+  const start = sql.search(new RegExp(`CREATE (OR REPLACE )?FUNCTION public\\.${fn}\\(`));
+  const end = sql.indexOf('$function$;', sql.indexOf('AS $function$', start) + 13);
+  if (start < 0 || end < 0) throw new Error(`${fn} is missing`);
+  return sql.slice(start, end).replace(/^CREATE FUNCTION/, 'CREATE OR REPLACE FUNCTION').split('\n');
+}
+
+describe('blend ticket owner migration', () => {
+  // Text checks only; scripts/smoke/prove-blend-ticket-owner-real-schema.mjs runs the cases on the real schema.
+  it.each(Object.keys(PRIOR))('%s: adds the page and owner steps, drops only its own salesperson check; the reverse file restores it exactly', fn => {
+    const before = definition(PRIOR[fn], fn);
+    const after = definition(migration, fn);
+    expect(definition(reverse, fn)).toEqual(before);
+
+    const left = [...before];
+    const added: string[] = [];
+    for (const line of after) {
+      const at = left.indexOf(line);
+      if (at < 0) added.push(line.trim()); else left.splice(at, 1);
+    }
+    const code = added.filter(line => line && !line.startsWith('--'));
+    expect(code.filter(line => line.includes('_require_blend_tickets_page()'))).toHaveLength(1);
+    expect(code.filter(line => line.includes('_require_own_blend_tickets('))).toHaveLength(1);
+    expect(code.filter(line => !line.includes('PERFORM public._require_'))).toEqual(
+      code.some(line => line.startsWith('IF')) ? ['IF v_replay IS NULL THEN', 'END IF;'] : [],
+    );
+    const dropped = left.filter(line => line.trim() && !line.trim().startsWith('--')).join('\n');
+    if (dropped) expect(dropped).toMatch(/SALESMAN_SCOPE_DENIED/);
+    expect(Boolean(dropped)).toBe(['create_application_record_from_blend_ticket', 'set_blend_ticket_product_quote_price'].includes(fn));
+
+    const text = after.join('\n');
+    expect(text.indexOf('_require_blend_tickets_page()')).toBeLessThan(text.indexOf('check_idempotency'));
+  });
+
+  it('gives app users the rule and none of the private steps', () => {
+    expect(migration).toContain('GRANT EXECUTE ON FUNCTION public.can_change_blend_ticket(uuid, uuid) TO authenticated, service_role;');
+    expect(migration.match(/^GRANT /gm)).toHaveLength(1);
+    for (const fn of ['_require_blend_tickets_page()', '_require_own_blend_tickets(uuid[])', '_guard_blend_ticket_uploader()']) {
+      expect(migration).toContain(`REVOKE ALL ON FUNCTION public.${fn} FROM PUBLIC, anon, authenticated, service_role;`);
+    }
+  });
+});
+
+describe('canChangeBlendTicket', () => {
+  const rep = { id: 'rep', role: 'sales_rep' };
+  it.each([
+    ['an admin, any ticket', { uploaded_by: 'other', salesman_id: 'other' }, 'sales_rep', { id: 'a', role: 'admin' }, true],
+    ['their own', { uploaded_by: 'rep', salesman_id: null }, 'sales_rep', rep, true],
+    ['one that names them', { uploaded_by: 'other', salesman_id: 'rep' }, 'sales_rep', rep, true],
+    ['entered by them, naming another', { uploaded_by: 'rep', salesman_id: 'other' }, 'sales_rep', rep, false],
+    ['entered by an admin', { uploaded_by: 'boss', salesman_id: null }, 'admin', rep, true],
+    ['entered by an admin, naming another', { uploaded_by: 'boss', salesman_id: 'other' }, 'admin', rep, false],
+    ['entered by another rep', { uploaded_by: 'other', salesman_id: null }, 'sales_rep', rep, false],
+    ['entered by a former rep, now a driver', { uploaded_by: 'other', salesman_id: null }, 'driver', rep, false],
+    ['entered by someone whose role did not load', { uploaded_by: 'other', salesman_id: null }, undefined, rep, true],
+  ])('%s', (_name, ticket, enteredByRole, user, expected) => {
+    expect(canChangeBlendTicket(ticket, enteredByRole, user)).toBe(expected);
+  });
+});

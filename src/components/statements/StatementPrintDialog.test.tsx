@@ -80,6 +80,23 @@ describe('StatementPrintDialog', () => {
     expect(defaultProps.onClose).toHaveBeenCalledTimes(1);
   });
 
+  it('reopening after Cancel starts again from the default date and layout', () => {
+    const { rerender } = render(<StatementPrintDialog {...defaultProps} />);
+    const day = screen.getAllByRole('spinbutton').find((s) => s.getAttribute('data-type') === 'day')!;
+    fireEvent.keyDown(day, { key: 'ArrowUp' });
+    fireEvent.click(screen.getByRole('radio', { name: /Full/ }));
+    fireEvent.click(screen.getByRole('checkbox', { name: /Grower shares/ }));
+    expect(segments()).toEqual(['1', '16', '2026']);
+    fireEvent.click(screen.getByRole('button', { name: /^cancel$/i }));
+
+    rerender(<StatementPrintDialog {...defaultProps} open={false} />);
+    rerender(<StatementPrintDialog {...defaultProps} open />);
+    expect(segments()).toEqual(['1', '15', '2026']);
+    expect(screen.getByRole('radio', { name: /Condensed/ })).toBeChecked();
+    fireEvent.click(screen.getByRole('button', { name: /download pdf/i }));
+    expect(defaultProps.onGenerate).toHaveBeenCalledWith({ mode: 'summary', show_shares: true, as_of_date: '2026-01-15' });
+  });
+
   it('disables the download button while loading', () => {
     render(<StatementPrintDialog {...defaultProps} loading={true} />);
     expect(screen.getByRole('button', { name: /download pdf/i })).toBeDisabled();

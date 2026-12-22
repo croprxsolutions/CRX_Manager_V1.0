@@ -21,6 +21,7 @@ DECLARE
   v_set_d uuid;
   v_set_m uuid;
   v_past_customer uuid; v_p1 uuid; v_pcm uuid;
+  v_r_customer uuid; v_r uuid; v_set_r uuid;
   r jsonb;
   v_stmt jsonb;
   v_txn jsonb;
@@ -286,6 +287,41 @@ BEGIN
      OR (v_txn ->> 'balance_cents')::bigint <> 500
      OR (v_txn ->> 'total_amount_cents')::bigint - 1500 <> (v_txn ->> 'balance_cents')::bigint THEN
     RAISE EXCEPTION 'SMOKE_FAIL: past-dated P1 activity % balance %', v_got, v_txn ->> 'balance_cents';
+  END IF;
+
+  -- R (its own customer): one $500.00 check pays $300.00 on R directly; its $200.00 over becomes prepay, applied to the
+  -- SAME invoice R; then the check is returned. The return has a cash line and a prepay line on R, and the statement
+  -- shows ONE returned-check row for both ($500.00), so the check is not listed twice; the invariant still holds.
+  INSERT INTO public.customers (farm_name, account_number, is_active)
+  VALUES ('ZZ Test Farms (fake) returned ' || v_suffix, 'ZZ-FAKE-R-' || v_suffix, true)
+  RETURNING id INTO v_r_customer;
+  INSERT INTO public.invoices (invoice_number, customer_id, invoice_type, status, invoice_date, due_date, total_amount_cents, created_by)
+  VALUES ('ZZ-R-' || v_suffix, v_r_customer, 'chemical_sale', 'draft', v_today - 5, v_today + 25, 50000, v_admin)
+  RETURNING id INTO v_r;
+  UPDATE public.invoices SET status = 'posted', posted_at = now() WHERE id = v_r;
+  r := public.allocate_payment(p_customer_id => v_r_customer, p_total_cents => 50000, p_payment_method => 'check',
+         p_reference_number => NULL, p_check_number => 'ZZ7700' || v_suffix, p_payment_date => v_today, p_notes => NULL,
+         p_allocations => jsonb_build_array(jsonb_build_object('invoice_id', v_r, 'amount_cents', 30000)),
+         p_performed_by => v_admin, p_idempotency_key => 'zz-act-r-' || v_suffix);
+  SELECT a.id INTO v_set_r FROM public.allocation_sets a
+   WHERE a.entity_type = 'payment' AND a.customer_id = v_r_customer AND a.check_number = 'ZZ7700' || v_suffix;
+  SELECT pc.id INTO v_credit FROM public.prepay_credits pc WHERE pc.allocation_set_id = v_set_r AND pc.source_type = 'overpayment';
+  PERFORM public.apply_prepay_to_invoice(v_credit, v_r, 20000, v_admin, 'zz-act-pr-' || v_suffix);
+  PERFORM public.record_returned_check(v_set_r, v_today, 'Bounced (fake)', v_admin, 'zz-act-ret3-' || v_suffix, NULL);
+  IF (SELECT count(DISTINCT line_kind) FROM public.money_reversal_lines WHERE invoice_id = v_r) <> 2 THEN
+    RAISE EXCEPTION 'SMOKE_SETUP: R''s return should have a cash line and a prepay line';
+  END IF;
+  v_stmt := public.get_detailed_statement_data(v_r_customer, v_today, 'summary');
+  SELECT t INTO v_txn FROM jsonb_array_elements(v_stmt -> 'transactions') t WHERE t ->> 'invoice_number' = 'ZZ-R-' || v_suffix;
+  SELECT string_agg(x ->> 'kind' || ' ' || (x ->> 'amount_cents') || ' ' || (x ->> 'description'), '; ')
+    INTO v_got FROM jsonb_array_elements(v_txn -> 'activity') x;
+  IF v_got IS DISTINCT FROM 'payment -30000 Payment received: Check #ZZ7700' || v_suffix
+                            || '; prepay -20000 Prepayment applied; returned_check 50000 Returned check #ZZ7700' || v_suffix
+     OR (v_txn ->> 'balance_cents')::bigint <> 50000
+     OR (v_txn ->> 'total_amount_cents')::bigint
+        + (SELECT sum((x ->> 'amount_cents')::bigint) FROM jsonb_array_elements(v_txn -> 'activity') x)
+        <> (v_txn ->> 'balance_cents')::bigint THEN
+    RAISE EXCEPTION 'SMOKE_FAIL: R activity % balance %', v_got, v_txn ->> 'balance_cents';
   END IF;
 
   -- Reps are refused every customer's statement, another rep's included, as before.

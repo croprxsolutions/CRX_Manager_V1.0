@@ -328,13 +328,19 @@ function invoiceRow(tx: DetailedStatementTransaction): RowInput {
   ];
 }
 
+/** "Payment received: ACH · ACH-397": the row's reference, unless its description already says it ("Check #2214"). */
+function withReference(a: DetailedStatementActivity): string {
+  const ref = a.reference?.trim();
+  return ref && !a.description.includes(ref) ? `${a.description} \u00b7 ${ref}` : a.description;
+}
+
 /** The invoice's activity rows (summary rows have no date) and its Net Due. */
 function closingRows(tx: DetailedStatementTransaction): RowInput[] {
   const rowStyle = { fillColor: ACTIVITY_BG, lineWidth: { top: 0.75 }, lineColor: RULE_LIGHT };
   const activity: RowInput[] = tx.activity.map((a) => [
     { content: KIND_LABEL[a.kind] ?? a.kind, styles: rowStyle },
     { content: a.is_summary || !a.date ? '' : fmtDate(a.date), styles: rowStyle },
-    { content: a.description, colSpan: 2, styles: rowStyle },
+    { content: withReference(a), colSpan: 2, styles: rowStyle },
     { content: exactMoney(a.amount_cents), styles: rowStyle },
   ]);
   const netStyle = { fontStyle: 'bold' as const, halign: 'right' as const, lineWidth: { top: 1.1, bottom: 2.25 }, lineColor: RULE_DARK };

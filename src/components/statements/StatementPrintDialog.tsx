@@ -31,6 +31,16 @@ export default function StatementPrintDialog({
   const [mode, setMode] = useState<'summary' | 'detailed'>('summary');
   const [showShares, setShowShares] = useState(true);
   const [asOfDate, setAsOfDate] = useState(defaultDate || localToday());
+  // Every opening starts from the defaults, so a date changed and then cancelled never prints next time.
+  const [wasOpen, setWasOpen] = useState(open);
+  if (open !== wasOpen) {
+    setWasOpen(open);
+    if (open) {
+      setMode('summary');
+      setShowShares(true);
+      setAsOfDate(defaultDate || localToday());
+    }
+  }
 
   const handleGenerate = () => {
     onGenerate({

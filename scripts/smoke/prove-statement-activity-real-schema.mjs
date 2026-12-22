@@ -12,7 +12,8 @@
  *   G a paid amount no ledger row fully explains -> the cash row plus one undated "Earlier payments (not itemised)" row;
  *   N a write-off row its invoice never counted -> that row plus one "Balance adjustment"; H an early-pay discount; a
  *   past-dated statement (1900) lists a credit applied before the cutoff and reversed after it; the voided invoice
- *   absent; the Chem Man opening balance present; $500.00 prepay netted in amount_due_cents; the invariant to the cent
+ *   absent; R (own customer) one check paying it in cash and through its own overpayment prepay, then returned -> ONE
+ *   returned_check row of $500.00; the Chem Man opening balance present; $500.00 prepay netted in amount_due_cents; the invariant to the cent
  *   on EVERY row; a sales rep refused (as today: statements are admin and Office only).
  * Shares: the payload probe adds two grower shares on A with the SAME farm name, one for this customer and one for a
  *   second customer; after the apply each share carries its own `customer_id` (the PDF tags "this account" by id).
@@ -92,7 +93,7 @@ try {
 
   const after = outcome(SMOKE);
   assert.equal(after, 'SMOKE_PASS_ROLLBACK', `smoke-statement-activity after the apply: ${after}`);
-  console.log('PASS smoke-statement-activity: A+B one check, C, D, L+M returned prepay, F, G and N summary rows, H, past-dated credit; invariant on every row; void absent; opening balance; amount due; rep refused');
+  console.log('PASS smoke-statement-activity: A+B one check, C, D, L+M returned prepay, F, G and N summary rows, H, past-dated credit, R one returned-check row for a check that paid R in cash and prepay; invariant on every row; void absent; opening balance; amount due; rep refused');
 
   const { p: now, shares, ids } = payload();
   assert.deepEqual(shares.map((s) => s.customer_id), [ids.self, ids.twin], 'each share carries its own customer_id');

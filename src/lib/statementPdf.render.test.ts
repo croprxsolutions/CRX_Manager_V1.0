@@ -188,6 +188,22 @@ describe('condensed statement (canvas StmtCondP1/P2)', () => {
     const { pageText } = await render(data);
     expect(pageText(1)).toContain('-$10.00 Payment Earlier payments (not itemised) -$20.00 Net Due (INV-S): $70.00');
   });
+
+  it('prints a payment reference the description does not already carry, once', async () => {
+    const data = {
+      ...small,
+      transactions: [invoice('INV-R', '2026-08-01', 2, 10_000, {
+        activity: [pay('2026-08-02', '2214', -1_000), {
+          kind: 'payment', date: '2026-08-03', reference: 'ACH-397', description: 'Payment received: ACH', amount_cents: -2_000, is_summary: false,
+        }],
+      })],
+      outstanding_balance_cents: 7_000, open_credit_cents: 0, net_account_position_cents: 7_000, amount_due_cents: 7_000,
+    };
+    const { allText } = await render(data);
+    expect(allText).toContain('Payment received: ACH \u00b7 ACH-397 -$20.00');
+    expect(allText).toContain('Payment received: Check #2214 -$10.00');
+    expect(allText).not.toContain('Check #2214 \u00b7 2214');
+  });
 });
 
 describe('full statement (canvas StmtFullP1/P2)', () => {

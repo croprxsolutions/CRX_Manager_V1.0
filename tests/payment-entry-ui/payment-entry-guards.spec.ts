@@ -2,7 +2,7 @@ import { expect, test, type Page } from '@playwright/test';
 
 // The real app in a real browser. The fake allocate_payment below keeps what each call saved and refuses as the
 // database does: a reused retry key first, then a receipt with the same number and amount (Record Anyway sends back
-// the refusal's token).
+// the refusal's token), then an out-of-date list of open invoices.
 const API = 'http://127.0.0.1:54331';
 const ACTOR_ID = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
 const CUSTOMER_ID = '22222222-2222-4222-8222-222222222222';
@@ -40,7 +40,7 @@ const EARLIER: Saved = { id: '99999999-9999-4999-8999-999999999999', customer_id
 const chicagoToday = () => new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Chicago' }).format(new Date());
 const sameNumber = (value: string | null | undefined) => (value ?? '').replace(/[^\p{L}\p{N}]/gu, '').toLowerCase();
 
-function fakeAllocatePayment(payments: Saved[]) {
+function fakeAllocatePayment(payments: Saved[], owed: typeof invoice) {
   const receipts = new Map<string, { asked: string; reply: unknown }>();
   const warnings = new Map<string, string>();
   const refuse = (message: string, details?: string) => ({ status: 400, body: { code: 'P0001', message, details: details ?? null, hint: null } });
@@ -74,9 +74,17 @@ function fakeAllocatePayment(payments: Saved[]) {
       }));
     }
 
+    const nowOpen = owed.balance_cents > 0 ? [{ invoice_id: owed.id, balance_cents: owed.balance_cents }] : [];
+    if (openInvoices && JSON.stringify(openInvoices) !== JSON.stringify(nowOpen)) {
+      return refuse('STALE_INVOICE_LIST: this customer\'s open invoices changed after the payment was allocated; nothing was saved');
+    }
+
     const id = crypto.randomUUID();
     const allocated = sent.p_allocations.reduce((sum, a) => sum + a.amount_cents, 0);
     payments.push({ id, customer_id: sent.p_customer_id, total_payment_cents: sent.p_total_cents, payment_method: sent.p_payment_method, reference_number: sent.p_reference_number ?? null, check_number: sent.p_check_number ?? null, payment_date: day });
+    owed.paid_amount_cents += allocated;
+    owed.balance_cents -= allocated;
+    if (owed.balance_cents === 0) owed.status = 'paid';
     const reply = { success: true, allocation_set_id: id, total_allocated_cents: allocated, prepay_created_cents: sent.p_total_cents - allocated, invoices_paid: sent.p_allocations.length };
     receipts.set(key, { asked, reply });
     return { status: 200, body: reply };
@@ -86,6 +94,7 @@ function fakeAllocatePayment(payments: Saved[]) {
 async function isolate(page: Page) {
   let releaseSave = () => {};
   const saveReleased = new Promise<void>((release) => { releaseSave = release; });
+  const owed = { ...invoice };
   const state = {
     payments: [] as Saved[],
     calls: [] as PaymentRequest[],
@@ -94,7 +103,7 @@ async function isolate(page: Page) {
     releaseSave,
     pageErrors: [] as string[],
   };
-  const allocatePayment = fakeAllocatePayment(state.payments);
+  const allocatePayment = fakeAllocatePayment(state.payments, owed);
   page.on('pageerror', (error) => state.pageErrors.push(error.message));
   await page.routeWebSocket(`${API.replace('http', 'ws')}/realtime/v1/websocket**`, (socket) => socket.onMessage(() => undefined));
   await page.route(`${API}/**`, async (route) => {
@@ -106,7 +115,7 @@ async function isolate(page: Page) {
     if (url.pathname === '/auth/v1/token') return json(session());
     if (url.pathname === '/rest/v1/profiles') return json(profile);
     if (url.pathname === '/rest/v1/customers') return json(wantsOne ? customer : [customer]);
-    if (['invoices', 'invoices_postable'].includes(url.pathname.slice('/rest/v1/'.length))) return json(wantsOne ? invoice : [invoice]);
+    if (['invoices', 'invoices_postable'].includes(url.pathname.slice('/rest/v1/'.length))) return json(wantsOne ? owed : owed.balance_cents > 0 ? [owed] : []);
     if (url.pathname.endsWith('/rpc/allocate_payment')) {
       const sent = request.postDataJSON() as PaymentRequest;
       state.calls.push(sent);
@@ -312,6 +321,8 @@ test('Invoice page: a lost reply locks the form, and reloading says to check Pay
   const state = await isolate(page);
   await signIn(page);
   const { open, dialog, reference, record } = await openInvoice(page);
+  // Part of the balance, so the invoice is still open after the reload.
+  await dialog.getByLabel('Amount ($)').fill('400.00');
   await reference.fill('1234');
   state.loseNextResponse = true;
   await record.click();
@@ -322,7 +333,7 @@ test('Invoice page: a lost reply locks the form, and reloading says to check Pay
   await page.reload();
   await open.click();
   const notice = page.getByRole('dialog', { name: 'Check the previous payment' });
-  await expect(notice).toContainText(/Proof Farm #A-1 · \$1,000\.00 · invoice INV-PROOF/);
+  await expect(notice).toContainText(/Proof Farm #A-1 · \$400\.00 · invoice INV-PROOF/);
   await expect(notice.getByRole('link', { name: 'Payment History' })).toBeVisible();
   await expect(record).toBeHidden();
   await page.screenshot({ path: `${SHOTS}/lost-reply-invoice.png` });

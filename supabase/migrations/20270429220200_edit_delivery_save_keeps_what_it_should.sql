@@ -13,9 +13,10 @@
 --                                      refused (CLEAR_FIELDS_INVALID); clearing a field the same request sets is refused
 --                                      (CLEAR_FIELDS_CONFLICT).
 --   p_expected_updated_at timestamptz  the delivery's updated_at when the form opened. Under the delivery row lock, a
---                                      different current value refuses the whole save (DELIVERY_CHANGED, 40001).
+--                                      different current value refuses the whole save (DELIVERY_CHANGED, 22023: a retry cannot help).
 --   Access: an active sales rep whose Deliveries page is off is refused on every edit (PAGE_ACCESS_DENIED, 42501), not only
---   on unassigning a driver (Mason, 2026-12-21). Admins are never limited by it.
+--   on unassigning a driver (Mason, 2026-12-21). Admins are never limited by it. Checked again under the delivery lock.
+--   A deleted delivery is refused ('Delivery not found') on every edit, not only on unassigning a driver.
 --   Lines: when the line list is re-created, a line keeps its tote number and note when exactly one old and one new line
 --   share order item and product (quantity may change); otherwise they stay empty, never guessed.
 --   The replay fingerprint gains the two new values only when set. A request without them saves as before.
@@ -31,7 +32,7 @@
 -- idempotency-body-check: exempt -- the wrapper checks the key (check_idempotency_intent) and the impl records it;
 --   the wrapper only rewrites the stored result and binds the receipt, as the 20270226163000 wrapper did.
 --
--- ORDERING: after 20270226163000. Not re-runnable (preflight refuses). Postflight pins the new body md5 c0349f39202c8c84ea25735c3529f575.
+-- ORDERING: after 20270226163000. Not re-runnable (preflight refuses). Postflight pins the new body md5 4b6e982cbeb4c102b9d9169eeb106c2f.
 
 SET LOCAL lock_timeout = '5s';
 
@@ -47,7 +48,7 @@ BEGIN
     RAISE EXCEPTION 'EDIT_DELIVERY_SAVE_KEEPS_PREFLIGHT: edit_delivery or its body is not the reviewed one (missing, drifted or already replaced)';
   END IF;
   -- The new signature re-grants the reviewed access; refuse if live access drifted rather than silently reset it:
-  -- EXECUTE for exactly the owner, authenticated and service_role (live, read-only, 2026-11-23).
+  -- EXECUTE for exactly the owner, authenticated and service_role (checked again by this preflight at apply time).
   IF (SELECT array_agg(g.who ORDER BY g.who) FROM (
           SELECT DISTINCT CASE WHEN a.grantee = p.proowner THEN 'owner' WHEN a.grantee = 0 THEN 'PUBLIC'
                                ELSE a.grantee::regrole::text END AS who
@@ -154,7 +155,7 @@ BEGIN
     || CASE WHEN p_clear_driver IS TRUE
             THEN jsonb_build_object('clear_driver', true, 'expected_driver', p_expected_driver) ELSE '{}'::jsonb END
     -- 20270429220200: added only when set, so every request without them keeps its earlier fingerprint.
-    || CASE WHEN COALESCE(cardinality(p_clear_fields), 0) > 0 THEN jsonb_build_object('clear_fields', to_jsonb(p_clear_fields)) ELSE '{}'::jsonb END
+    || CASE WHEN COALESCE(cardinality(p_clear_fields), 0) > 0 THEN jsonb_build_object('clear_fields', (SELECT jsonb_agg(DISTINCT f ORDER BY f) FROM unnest(p_clear_fields) f)) ELSE '{}'::jsonb END
     || CASE WHEN p_expected_updated_at IS NOT NULL
             THEN jsonb_build_object('expected_updated_at', to_char(p_expected_updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US'))
             ELSE '{}'::jsonb END);
@@ -166,12 +167,25 @@ BEGIN
   -- (the pick key cascades), so no save can slip between the copy and the delete.
   IF v_replay IS NULL THEN
     PERFORM 1 FROM public.deliveries WHERE id = p_delivery_id FOR UPDATE;
+    -- 20270429220200: this save may have waited for the lock, so the caller is read again, FOR SHARE, as Unassigned does:
+    -- an access change made while it waited is seen, and a later one waits for this save.
+    SELECT pr.role, pr.denied_pages INTO v_role, v_denied
+      FROM public.profiles pr WHERE pr.id = v_actor AND pr.is_active = true FOR SHARE;
+    IF v_role IS DISTINCT FROM 'admin' AND v_role IS DISTINCT FROM 'sales_rep' THEN
+      RAISE EXCEPTION 'INSUFFICIENT_ROLE';
+    END IF;
+    IF v_role = 'sales_rep' AND 'deliveries' = ANY (COALESCE(v_denied, '{}'::text[])) THEN
+      RAISE EXCEPTION 'PAGE_ACCESS_DENIED: deliveries' USING ERRCODE = '42501';
+    END IF;
+    IF EXISTS (SELECT 1 FROM public.deliveries WHERE id = p_delivery_id AND deleted_at IS NOT NULL) THEN
+      RAISE EXCEPTION 'Delivery not found' USING ERRCODE = 'P0002';
+    END IF;
     -- 20270429220200: a form opened before another save (or a driver's start) must not put back what that save changed.
     -- Read under the lock just taken; a missing delivery still reports 'Delivery not found' from the body.
     IF p_expected_updated_at IS NOT NULL AND EXISTS (
          SELECT 1 FROM public.deliveries WHERE id = p_delivery_id AND updated_at IS DISTINCT FROM p_expected_updated_at) THEN
       RAISE EXCEPTION 'DELIVERY_CHANGED: the delivery was changed since the form opened; reload and try again'
-        USING ERRCODE = '40001';
+        USING ERRCODE = '22023';
     END IF;
     v_before := public._delivery_brand_rows(p_delivery_id);
     SELECT COALESCE(jsonb_agg(jsonb_build_object('id', di.id, 'order_item_id', di.order_item_id,
@@ -320,7 +334,7 @@ DECLARE
 BEGIN
   IF v_oid IS NULL
      OR (SELECT count(*) FROM pg_proc WHERE pronamespace = 'public'::regnamespace AND proname = 'edit_delivery') <> 1
-     OR (SELECT md5(replace(prosrc, chr(13), '')) FROM pg_proc WHERE oid = v_oid) IS DISTINCT FROM 'c0349f39202c8c84ea25735c3529f575'
+     OR (SELECT md5(replace(prosrc, chr(13), '')) FROM pg_proc WHERE oid = v_oid) IS DISTINCT FROM '4b6e982cbeb4c102b9d9169eeb106c2f'
      OR NOT (SELECT prosecdef FROM pg_proc WHERE oid = v_oid)
      OR (SELECT proconfig FROM pg_proc WHERE oid = v_oid) IS DISTINCT FROM ARRAY['search_path=public, pg_temp']::text[] THEN
     RAISE EXCEPTION 'EDIT_DELIVERY_SAVE_KEEPS_POSTFLIGHT: edit_delivery is not one reviewed SECURITY DEFINER signature';

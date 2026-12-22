@@ -12,7 +12,7 @@
  * Prints EDIT_DELIVERY_SAVE_KEEPS_PROOF_PASS on success. CRX_PROVER_KEEP_CONTAINER=1 keeps the container.
  */
 import assert from 'node:assert/strict';
-import { readFileSync, unlinkSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { spawn, spawnSync } from 'node:child_process';
 import path from 'node:path';
@@ -76,13 +76,6 @@ function ready() {
     wait(500);
   }
   throw new Error('disposable PostgreSQL did not become ready');
-}
-function ledger(stem) {
-  psql(`INSERT INTO supabase_migrations.schema_migrations (version, name, statements)
-    SELECT '${stem.slice(0, 14)}', '${stem}', ARRAY[]::text[]
-     WHERE NOT EXISTS (SELECT 1 FROM supabase_migrations.schema_migrations WHERE name = '${stem}')
-    ON CONFLICT (version) DO NOTHING;`);
-  assert.equal(scalar(`SELECT count(*) FROM supabase_migrations.schema_migrations WHERE name = '${stem}';`), '1', `${stem} is not in the ledger`);
 }
 function restoreLiveCrLfCloseRemainder() {
   const source = lf(path.join(MIGRATIONS, '20260721014858_20260721010000_govern_invoice_order_money_lifecycle.sql'));
@@ -168,6 +161,31 @@ function installLiveAuthUid() {
   psql(`CREATE OR REPLACE FUNCTION auth.uid() RETURNS uuid LANGUAGE sql STABLE AS $live_uid$${LIVE_AUTH_UID_SRC}$live_uid$;`, { user: 'supabase_admin' });
   assert.equal(scalar("SELECT md5(prosrc) FROM pg_proc WHERE oid = 'auth.uid()'::regprocedure;"), LIVE_AUTH_UID_MD5, "auth.uid() is not live's body");
 }
+// The replay queue runs inside the container in one docker call: each file still gets its own psql process and
+// transaction, and its ledger row after it, exactly as apply() and ledger() do one by one.
+const HOOKED = new Set([
+  '20260817120000_carry_allocated_line_cents_through_lifecycle.sql',
+  '20261016140000_bind_stock_replay_receipts_batch2.sql',
+  FORMS_SEED_EACH,
+  '20261117130000_tote_fill_from_bulk.sql',
+  '20261229110000_product_rates_draft.sql',
+  '20261102220000_receive_po_items_active_warehouse_only.sql',
+  '20270106110000_invoice_brands_rup.sql',
+]);
+const PSQL_IN = `psql -U postgres -d ${DB} -X -q -v ON_ERROR_STOP=1`;
+let queue = [];
+const queued = new Set();
+function queueLedger(stem) {
+  if (queued.has(stem)) return;
+  queued.add(stem);
+  queue.push(`${PSQL_IN} -c "INSERT INTO supabase_migrations.schema_migrations (version, name, statements) SELECT '${stem.slice(0, 14)}', '${stem}', ARRAY[]::text[] WHERE NOT EXISTS (SELECT 1 FROM supabase_migrations.schema_migrations WHERE name = '${stem}') ON CONFLICT (version) DO NOTHING" || { echo "LEDGER FAILED ${stem}"; exit 1; }`);
+}
+function flushQueue() {
+  if (queue.length === 0) return;
+  const r = docker(['exec', '-i', NAME, 'sh', '-s'], { input: `${queue.join('\n')}\n`, allowFailure: true });
+  queue = [];
+  if (r.status !== 0) throw new Error(`source replay failed:\n${`${r.stdout}\n${r.stderr}`.slice(-6000)}`);
+}
 function buildContainer() {
   docker(['run', '-d', '--name', NAME, '--network', 'none', '--tmpfs', '/var/lib/postgresql/data:rw,noexec,nosuid,size=1024m', '-e', 'POSTGRES_PASSWORD=postgres', IMAGE]);
   ready();
@@ -191,13 +209,20 @@ function buildContainer() {
   for (const name of ['20260727174805_acl_lockdown.sql', '20260727174805_platform_overlay.sql', '20260727174805_cron_jobs.sql', '20260727174805_migration_history.sql']) psql(`\\i /tmp/${name}`, { user: name.includes('overlay') ? 'supabase_admin' : 'postgres' });
   const files = plan();
   let replayed = 0;
+  const stage = mkdtempSync(path.join(tmpdir(), `${NAME}-`));
+  try {
+    for (const [i, file] of files.entries()) writeFileSync(path.join(stage, `m-${i}.sql`), lf(file), 'utf8');
+    docker(['cp', stage, `${NAME}:/tmp/replay`]);
+  } finally { rmSync(stage, { recursive: true, force: true }); }
   for (const [i, file] of files.entries()) {
     const base = path.basename(file);
     if (PARKED.has(base)) continue;
-    for (const only of LEDGER_ONLY) if (only < base) ledger(path.basename(only, '.sql'));
+    for (const only of LEDGER_ONLY) if (only < base) queueLedger(path.basename(only, '.sql'));
     if (LEDGER_ONLY.has(base)) continue;
     // Other one-shot data migrations rewrite live rows this database does not have: ledger only, as live has them.
-    if (ONE_SHOT.has(base.slice(0, -4))) { ledger(base.slice(0, -4)); continue; }
+    if (ONE_SHOT.has(base.slice(0, -4))) { queueLedger(base.slice(0, -4)); continue; }
+    // These files need live's state set up first, so everything before them must have run.
+    if (HOOKED.has(base)) flushQueue();
     if (base === '20260817120000_carry_allocated_line_cents_through_lifecycle.sql') restoreLiveCrLfCloseRemainder();
     // Batch 2's preflight pins live's auth.uid() body, which live had when batch 2 was applied.
     if (base === '20261016140000_bind_stock_replay_receipts_batch2.sql') installLiveAuthUid();
@@ -222,11 +247,13 @@ function buildContainer() {
       raw(`INSERT INTO public.epa_registration_seed_run (seeded_by, rup_default, fingerprint)
         SELECT '00000000-0000-4000-8000-000000000000', 'unknown', 'units-proof' WHERE NOT EXISTS (SELECT 1 FROM public.epa_registration_seed_run);`);
     }
-    const name = `m-${i}.sql`; stageText(name, lf(file)); const r = apply(name);
-    if (r.status !== 0) throw new Error(`source replay failed at ${base}:\n${r.output}`);
-    ledger(path.basename(file, '.sql'));
+    queue.push(`${PSQL_IN} -1 -f /tmp/replay/m-${i}.sql || { echo "FAILED AT ${base}"; exit 1; }`);
+    queueLedger(path.basename(file, '.sql'));
     replayed += 1;
   }
+  flushQueue();
+  const missing = scalar(`SELECT count(*) FROM unnest(ARRAY['${[...queued].join("','")}']) q WHERE NOT EXISTS (SELECT 1 FROM supabase_migrations.schema_migrations WHERE name = q);`);
+  assert.equal(missing, '0', 'every replayed migration must be in the ledger');
   installLiveAuthUid();
   console.log(`[prover] replayed ${replayed} post-baseline migrations before the candidate (skipped: ${[...PARKED].join(', ')}; ledger only: ${[...LEDGER_ONLY].join(', ')})`);
 }
@@ -350,6 +377,11 @@ function afterCases() {
   refusedProbe(edit(DEL, 'k-4a', ", p_clear_fields => ARRAY['driver']"), /CLEAR_FIELDS_INVALID/, ADMIN);
   refusedProbe(edit(DEL, 'k-4b', `, p_clear_fields => ARRAY['address'], p_delivery_address_id => '${ADDR}'`), /CLEAR_FIELDS_CONFLICT/, ADMIN);
   refusedProbe(edit(DEL, 'k-4c', ", p_clear_fields => ARRAY['notes'], p_delivery_notes => 'x'"), /CLEAR_FIELDS_CONFLICT/, ADMIN);
+  refusedProbe(edit(DEL, 'k-4d', ', p_clear_fields => ARRAY[NULL]::text[]'), /CLEAR_FIELDS_INVALID/, ADMIN);
+  refusedProbe(edit(DEL, 'k-4e', ", p_clear_fields => ARRAY['time'], p_scheduled_time => '09:00'"), /CLEAR_FIELDS_CONFLICT/, ADMIN);
+  refusedProbe(edit(DEL, 'k-4f', ", p_clear_fields => ARRAY['window'], p_delivery_window_end => '09:00'"), /CLEAR_FIELDS_CONFLICT/, ADMIN);
+  // The same clears named in another order are the same request, so a retry replays.
+  assert.equal(okProbe(`${edit(DEL, 'k-4g', ", p_clear_fields => ARRAY['address','notes']")} ${edit(DEL, 'k-4g', ", p_clear_fields => ARRAY['notes','address','notes']").replace(')::text;', ")::json ->> 'status';")}`, ADMIN), 'updated');
   console.log('[case 4] an unknown field, or clearing a field the same save sets, is refused');
   // 5. Stale form: same updated_at saves; an older one is refused whole and nothing changes; a replay of a good save is not re-checked.
   assert.equal(okProbe(`SELECT ${upd(DEL)} AS u \\gset
@@ -375,7 +407,9 @@ function afterCases() {
   console.log('[case 5b] a reschedule or a new driver since the form opened refuses the save');
   // 6. A missing delivery still says not found; a completed one is still refused.
   refusedProbe(edit(id('99'), 'k-6a', `, p_expected_updated_at => now()`), /Delivery not found/, ADMIN);
-  console.log('[case 6] a missing delivery still reports not found');
+  raw(`UPDATE public.deliveries SET deleted_at = now() WHERE id = '${DEL2}';`);
+  refusedProbe(edit(DEL2, 'k-6b', ", p_delivery_notes => 'x'"), /Delivery not found/, ADMIN);
+  console.log('[case 6] a missing or deleted delivery reports not found');
   // 7. One signature, anon cannot run it.
   assert.equal(scalar(`SELECT count(*) FROM pg_proc WHERE pronamespace = 'public'::regnamespace AND proname = 'edit_delivery';`), '1');
   assert.equal(scalar(`SELECT has_function_privilege('anon', '${sig}', 'EXECUTE')::text;`), 'false');
@@ -389,7 +423,7 @@ function afterCases() {
   refusedProbe(repEdit, /PAGE_ACCESS_DENIED: deliveries/, REP);
   refusedProbe(repEdit.replace('k-7c', 'k-7d'), /PAGE_ACCESS_DENIED: deliveries/, REP);
   okProbe(edit(DEL, 'k-7e', ", p_priority => 'high'"), ADMIN);
-  raw(`UPDATE public.profiles SET denied_pages = NULL WHERE id IN ('${REP}', '${ADMIN}');`);
+  raw(`UPDATE public.profiles SET denied_pages = '{}' WHERE id IN ('${REP}', '${ADMIN}');`);
   console.log('[case 7b] a sales rep whose Deliveries page is off is refused, a repeat of an earlier save included; an admin is not');
   console.log('[case 7] one edit_delivery signature; anon cannot execute it, a driver is refused, a sales rep can save');
 }
@@ -410,12 +444,30 @@ async function raceCase() {
   console.log('[race] two saves of one version at once: the first is kept, the second is refused and leaves nothing behind');
 }
 
+// A save that waited for the delivery is refused when the caller's Deliveries page was turned off meanwhile.
+async function accessRaceCase() {
+  const waiting = `SELECT public.edit_delivery(p_delivery_id => '${DEL4}', p_delivery_notes => 'late', p_idempotency_key => 'k-a1');`;
+  const holder = session(`${edit(DEL4, 'k-a0', ", p_delivery_notes => 'held'")} SELECT pg_sleep(5);`, ADMIN);
+  const late = session(waiting, REP, 1500);
+  await new Promise((r) => setTimeout(r, 3000));
+  raw(`UPDATE public.profiles SET denied_pages = ARRAY['deliveries'] WHERE id = '${REP}';`);
+  assert.equal((await holder).code, 0);
+  const l = await late;
+  assert.notEqual(l.code, 0, l.out);
+  assert.match(l.out, /PAGE_ACCESS_DENIED: deliveries/);
+  assert.equal(scalar(`SELECT delivery_notes FROM public.deliveries WHERE id = '${DEL4}';`), 'held');
+  console.log('[access race] a save that was waiting when the page was turned off is refused');
+}
+
 // The reader in #2921: completing an edited delivery puts the kept tote number on the invoice line.
 function invoiceCase() {
   const items = `[{"order_item_id":"${OI3}","product_id":"${PROD3}","quantity":4,"unit_size":"Gal"}]`;
   committed(edit(DEL3, 'k-8a', `, p_items => '${items}'::jsonb`), ADMIN);
   const seen = scalar(`SELECT updated_at FROM public.deliveries WHERE id = '${DEL3}';`);
   committed(`SELECT public.confirm_delivery(p_delivery_id => '${DEL3}', p_performed_by => '${ADMIN}', p_idempotency_key => 'k-8b');`, ADMIN);
+  // A started delivery's stop can still be corrected; its load stays as it was.
+  assert.equal(okProbe(`${edit(DEL3, 'k-8f', ", p_delivery_notes => 'gate'")} ${edit(DEL3, 'k-8g', ", p_clear_fields => ARRAY['notes']")}
+    SELECT coalesce(delivery_notes, 'null') || '|' || ${totes(DEL3)} FROM public.deliveries WHERE id = '${DEL3}';`, ADMIN), 'null|T-303/use the back gate');
   refusedProbe(edit(DEL3, 'k-8c', `, p_priority => 'high', p_expected_updated_at => '${seen}'`), /DELIVERY_CHANGED/, ADMIN);
   committed(`SELECT public.complete_delivery(p_delivery_id => '${DEL3}', p_signed_by => 'No proof — recorded by office', p_performed_by => '${ADMIN}',
     p_idempotency_key => 'k-8d', p_evidence => 'no_proof', p_evidence_ref => '[PROVER] customer was away, office confirmed',
@@ -438,6 +490,7 @@ async function main() {
   assert.match(again.output, /EDIT_DELIVERY_SAVE_KEEPS_PREFLIGHT/);
   afterCases();
   await raceCase();
+  await accessRaceCase();
   invoiceCase();
   console.log('EDIT_DELIVERY_SAVE_KEEPS_PROOF_PASS');
 }

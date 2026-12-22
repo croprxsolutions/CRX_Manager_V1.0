@@ -8,12 +8,12 @@ A dispatcher who edits a delivery changes only what they changed. Tote numbers a
 
 - **Smallest change:** two optional arguments on the existing `edit_delivery` RPC, plus the Delivery screen sending them. No new table, lock, queue or flag: the RPC already locks the delivery row, and `updated_at` already marks every change.
 - **Who may act:** an active admin, or an active sales rep with the Deliveries page on, checked by the server on every edit (see Business decision).
-- **Server-derived:** actor, tote numbers and line notes (copied from the saved lines under the row lock, never sent by the screen). The screen's `updated_at` is only compared.
+- **Server-derived:** actor, tote numbers and line notes (copied from the saved lines under the row lock, never sent by the screen). The screen's `updated_at` is only compared. A deleted delivery is refused on every edit.
 - **Files:** migration `20270429220200`, its record and prover, `src/types/supabase.ts`, then `src/pages/DeliveryDetail.tsx`, `src/lib/errorSanitizer.ts` and tests.
 
 Facts:
 - Live `edit_delivery` body md5 `985edb5684b67e1a4b7b03e36d700770`, inner body `942011a2bf15b83269e74830fa057377`: what the migration pins.
-- All 11 live functions that update `deliveries` for a user action set `updated_at = now()` (edit, reschedule, reassign, confirm, complete, cancel, void, restore, order cancel and close). `edit_delivery`'s own driver clear runs after its body has set it.
+- The live functions that update an open `deliveries` row for a user action set `updated_at = now()` (edit, reschedule, reassign, confirm, cancel, void, restore, order cancel and close). `edit_delivery`'s own driver clear runs after its body has set it. Completing a delivery does not set it; a form open on a delivery completed since is refused by status instead ("Cannot edit a completed delivery"), and the screen treats that refusal as out of date too.
 - One delivery is live. No live line has a tote number or note, and no delivery has a one-ended window. No data is repaired.
 
 ## 2. State and failure
@@ -55,7 +55,7 @@ Screen (component tests and the running app): a date-only save sends no lines; E
 
 ## Business decision
 
-**Settled (Mason, 2026-12-21: "Yes, refuse"):** every edit needs the Deliveries page. A sales rep whose page is off is refused (`PAGE_ACCESS_DENIED`), a repeat of an earlier save included. Admins are never limited. `decision-log.d/2026-12-21-delivery-edit-needs-deliveries-page.md`.
+**Settled (Mason, 2026-12-21: "Yes, refuse"):** every edit needs the Deliveries page. A sales rep whose page is off is refused (`PAGE_ACCESS_DENIED`), a repeat of an earlier save included. Admins are never limited. The check repeats under the delivery lock. This change covers the Edit form's save; the other delivery actions get the same rule in their own change. `decision-log.d/2026-12-21-delivery-edit-needs-deliveries-page.md`.
 
 ## Challenge record
 

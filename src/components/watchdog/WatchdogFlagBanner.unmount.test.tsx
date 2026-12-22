@@ -25,6 +25,7 @@
  * fails with the identical ReferenceError from dispatchSetState; against the guarded one
  * the setState never runs, so there is nothing to throw.
  */
+import { createRoot } from 'react-dom/client';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { render, act, fireEvent, screen, waitFor } from '@testing-library/react';
 import { ToastProvider } from '../ui/Toast';
@@ -242,6 +243,43 @@ describe('WatchdogFlagBanner — a dismissal that does not go to plan (#2717)', 
     await waitFor(() => expect(screen.queryByText('Other job')).not.toBeInTheDocument());
     await act(async () => { await new Promise((r) => setTimeout(r, 0)); });
     expect(screen.queryAllByText('Check acres')).toHaveLength(outcome === 'saved' ? 0 : 1);
+  });
+
+  it('a replaced reply landing before the old row is gone does not load the old job over the new one', async () => {
+    // No act() here: it would clear the old row before the reply could arrive.
+    const env = globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean };
+    const before = env.IS_REACT_ACT_ENVIRONMENT;
+    env.IS_REACT_ACT_ENVIRONMENT = false;
+    const host = document.body.appendChild(document.createElement('div'));
+    const root = createRoot(host);
+    try {
+      let settle!: () => void;
+      dismiss.mockImplementationOnce(() => new Promise((resolve) => {
+        settle = () => resolve({ data: null, error: { code: 'P0001', message: 'WATCHDOG_FLAG_NOT_FOUND: gone' } });
+      }));
+      reads.mockImplementation((args) => {
+        if (args.p_job_id === 'job-2') settle();
+        return reply([args.p_job_id === 'job-1' ? flagRow('flag-1', 'Check acres') : flagRow('flag-9', 'Other job')]);
+      });
+      const button = (name: string) => [...host.querySelectorAll('button')].find((b) => b.textContent?.trim() === name);
+      root.render(ui('job-1'));
+      await vi.waitFor(() => expect(button('Dismiss')).toBeTruthy());
+      button('Dismiss')!.click();
+      await vi.waitFor(() => expect(button('Looks fine')).toBeTruthy());
+      button('Looks fine')!.click();
+      expect(dismiss).toHaveBeenCalledTimes(1);
+      root.render(ui('job-2'));
+      await vi.waitFor(() => expect(host.textContent).toContain('Other job'));
+      await new Promise((r) => setTimeout(r, 50));
+      expect(reads.mock.calls.map(([args]) => args.p_job_id)).toEqual(['job-1', 'job-2']);
+      expect(host.textContent).toContain('Other job');
+      expect(host.textContent).not.toContain('Check acres');
+      expect(host.textContent).not.toContain('not dismissed');
+    } finally {
+      root.unmount();
+      host.remove();
+      env.IS_REACT_ACT_ENVIRONMENT = before;
+    }
   });
 });
 

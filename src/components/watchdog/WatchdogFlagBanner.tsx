@@ -165,7 +165,12 @@ export default function WatchdogFlagBanner({
     await fetchFlags(seq);
   }, [canViewWatchdog, autoRefresh, jobId, fetchFlags]);
 
-  useEffect(() => { void refreshAndFetch(); }, [refreshAndFetch]);
+  // The read for the record now on screen. A late reply can still hold the previous record's read.
+  const currentRead = useRef(fetchFlags);
+  useEffect(() => {
+    currentRead.current = fetchFlags;
+    void refreshAndFetch();
+  }, [fetchFlags, refreshAndFetch]);
 
   // The save is proven, so drop the flag here. A re-read could fail and leave it dismissable twice, or
   // finish after a switch to another record and show this record's flags there.
@@ -174,8 +179,13 @@ export default function WatchdogFlagBanner({
     if (mounted.current) setFlags(prev => prev.filter(f => f.id !== flagId));
   }, []);
 
-  // Re-read (no re-sweep needed) under a fresh token.
-  const refetch = useCallback(() => { void fetchFlags(++loadSeq.current); }, [fetchFlags]);
+  // Re-read (no re-sweep needed) under a fresh token. False when staff have moved to another record, whose
+  // own load must not be replaced by this one.
+  const refetch = useCallback(() => {
+    if (currentRead.current !== fetchFlags) return false;
+    void fetchFlags(++loadSeq.current);
+    return true;
+  }, [fetchFlags]);
 
   if (!canViewWatchdog) return null;
   if (loading) return null;
@@ -203,8 +213,8 @@ interface FlagItemProps {
   flag:       WatchdogFlag;
   profileId:  string | null;
   onDismissed: (flagId: string) => void;
-  /** The flag no longer exists: a recheck replaces undismissed flags with new ones. */
-  onReplaced: () => void;
+  /** The flag no longer exists: a recheck replaces undismissed flags with new ones. False if this record is no longer shown. */
+  onReplaced: () => boolean;
 }
 
 function FlagItem({ flag, profileId, onDismissed, onReplaced }: FlagItemProps) {
@@ -277,8 +287,9 @@ function FlagItem({ flag, profileId, onDismissed, onReplaced }: FlagItemProps) {
       }
       if (!mounted.current) return;
       if (String((err as { message?: unknown } | null)?.message ?? '').startsWith('WATCHDOG_FLAG_NOT_FOUND')) {
-        toast('warning', 'This flag was rechecked since you opened it, so it was not dismissed. Review the current flags.');
-        onReplaced();
+        if (onReplaced()) {
+          toast('warning', 'This flag was rechecked since you opened it, so it was not dismissed. Review the current flags.');
+        }
         return;
       }
       if (!isDefinitiveRpcRejection(err)) mayBeSaved.current = true;

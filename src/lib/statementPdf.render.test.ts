@@ -227,7 +227,7 @@ describe('full statement (canvas StmtFullP1/P2)', () => {
       'Product EPA Reg Rate / Acre Total Applied Total Applied GL/LB Unit Price Total Cost',
       'Glyphosate 54 (2.5 gal) 100-1001 32.00 OZ 13,200.00 OZ 103.125 GL 17.66/GL $1,821.19',
       'Hagie chemical application', '412.50 AC', '8.00/AC', '$3,300.00',
-      'This account: 50.00% = $3,691.36 (the Amount above)', 'Price per acre: 8.95', 'Whole job (all growers) $7,382.72',
+      'This account: 50.00% = $3,691.36 (the Amount above)', 'Price per acre: 17.90', 'Whole job (all growers) $7,382.72',
       'Grower Share Acres Total',
       'ZZ Test Farms (fake) (this account) 50.00% 206.25 $3,691.36',
       'ZZ Grain LLC (fake) 30.00% 123.75 $2,214.82',
@@ -243,6 +243,51 @@ describe('full statement (canvas StmtFullP1/P2)', () => {
     const { allText } = await render(full);
     expect(allText).toContain('Chemical EPA Reg Quantity Cost Total ZZ Herbicide (fake) 2.5 gal 100-1003 4.00 jug $218.10 $872.40');
     expect(allText).toContain('Net Due (CS-2026-0195): $872.40');
+  });
+
+  it('the price per acre on a split is the whole job over its acres, not this account\'s share', async () => {
+    const { allText } = await render(full);
+    expect(allText).toContain('Price per acre: 17.90'); // $7,382.72 / 412.50 acres
+    expect(allText).not.toContain('Price per acre: 8.95');
+  });
+
+  it('"This account" prints the matched share\'s amount, and claims "the Amount above" only when it is the invoice total', async () => {
+    // One invoice for the whole job: its total is the job, this account's share is half of it.
+    const wholeJob = { ...full.transactions[0], total_amount_cents: 738_272, balance_cents: 438_272, net_due_cents: 438_272 };
+    const { allText } = await render({ ...full, transactions: [wholeJob], outstanding_balance_cents: 438_272, net_account_position_cents: 438_272, prepay_available_cents: 0, amount_due_cents: 438_272 });
+    expect(allText).toContain('This account: 50.00% = $3,691.36');
+    expect(allText).not.toContain('(the Amount above)');
+    expect(allText).not.toContain('This account: 50.00% = $7,382.72');
+  });
+
+  it('no share matching this account: no "This account" line', async () => {
+    const { allText } = await render({ ...full, customer: { ...full.customer, farm_name: 'ZZ Someone Else (fake)' } });
+    expect(allText).not.toContain('This account:');
+    expect(allText).not.toContain('(this account)');
+    expect(allText).toContain('Whole job (all growers) $7,382.72');
+  });
+
+  it('an invoice whose product table runs over a page says so on both pages and repeats its row', async () => {
+    const products = Array.from({ length: 45 }, (_, i) => item(`ZZ Product ${i + 1} (fake)`, i === 0 ? 738_272 - 44 * 100 : 100));
+    const long = { ...full.transactions[0], items: products };
+    const { doc, pageText, seen } = await render({
+      ...full, transactions: [long], outstanding_balance_cents: 69_136, net_account_position_cents: 69_136, prepay_available_cents: 0, amount_due_cents: 69_136,
+    });
+    const pageH = doc.internal.pageSize.getHeight();
+    expect(doc.getNumberOfPages()).toBeGreaterThan(1);
+    expect(pageText(1)).toContain('CS-2026-0104 continues on page 2');
+    expect(pageText(2)).toContain('CS-2026-0104 (continued) 06/03/2026 Soybeans');
+    expect(pageText(2)).toContain('Net Due (CS-2026-0104): $691.36');
+    // The repeated row sits above every table cell on page 2, and no row is cut by the page edge.
+    const continued = seen.find((e) => e.page === 2 && e.text === '(continued)')!;
+    const page2Cells = cellLog.cells.filter((c) => c.page === 2);
+    expect(Math.min(...page2Cells.map((c) => c.top))).toBeGreaterThan(continued.y);
+    const rowPages = new Map<string, Set<number>>();
+    for (const c of cellLog.cells) {
+      rowPages.set(`${c.table}:${c.row}`, (rowPages.get(`${c.table}:${c.row}`) ?? new Set()).add(c.page));
+      expect(c.bottom).toBeLessThanOrEqual(pageH - 30);
+    }
+    for (const [key, set] of rowPages) expect(set.size, key).toBe(1);
   });
 
   it('every invoice in the full view has its Net Due', async () => {

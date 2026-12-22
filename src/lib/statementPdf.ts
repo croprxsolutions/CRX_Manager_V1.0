@@ -84,6 +84,8 @@ type Ctx = {
   pageH: number;
   /** Pages whose column header is already drawn. */
   headed: Set<number>;
+  /** A Full-layout invoice being drawn, and the last page it reached (so a page break can say it continues). */
+  continuing: { tx: DetailedStatementTransaction; page: number } | null;
 };
 
 const pageNo = (doc: JsPDFWithAutoTable) => doc.getCurrentPageInfo().pageNumber;
@@ -135,6 +137,7 @@ export async function generateStatementPdf(
     pageW: doc.internal.pageSize.getWidth(),
     pageH: doc.internal.pageSize.getHeight(),
     headed: new Set(),
+    continuing: null,
   };
   const drawLogo = await loadLogoDrawer(doc);
 
@@ -281,8 +284,10 @@ function drawTable(ctx: Ctx, y: number, opts: UserOptions): number {
     theme: 'plain',
     margin: { left: M, right: M, top: CONT_TOP, bottom: BOTTOM },
     rowPageBreak: 'avoid',
-    willDrawPage: () => {
-      if (!ctx.headed.has(pageNo(doc))) drawGridHead(ctx, GRID_TOP_CONT);
+    willDrawPage: (d) => {
+      const page = pageNo(doc);
+      if (!ctx.headed.has(page)) drawGridHead(ctx, GRID_TOP_CONT);
+      if (ctx.continuing && page > ctx.continuing.page && d.cursor) d.cursor.y = drawContinued(ctx, page, d.cursor.y);
     },
     // A column header lines up with its figures.
     didParseCell: (d) => {
@@ -381,10 +386,50 @@ function drawFullInvoice(ctx: Ctx, tx: DetailedStatementTransaction, startY: num
   // Keep the invoice row with the first lines of its product table.
   let y = startY + 90 > ctx.pageH - BOTTOM ? newPage(ctx) : startY;
   y = drawInvoiceBlock(ctx, [invoiceRow(tx)], y);
+  // From here a page break notes "continues on page n" and repeats the invoice row (drawTable's willDrawPage).
+  ctx.continuing = { tx, page: pageNo(ctx.doc) };
   if (tx.items?.length) y = drawItems(ctx, tx, y + 4);
   y = drawJobLine(ctx, tx, y);
   if (ctx.showShares && tx.shares?.length > 1) y = drawShares(ctx, tx, y);
-  return drawInvoiceBlock(ctx, closingRows(tx), y + 2);
+  y = drawInvoiceBlock(ctx, closingRows(tx), y + 2);
+  ctx.continuing = null;
+  return y;
+}
+
+/** At a page break inside a Full invoice: "<invoice> continues on page n" at the foot of the page left, then the
+ *  invoice row again, marked "(continued)", at the top of the new page. Returns where the table carries on. */
+function drawContinued(ctx: Ctx, page: number, top: number): number {
+  const { doc, pageW, pageH } = ctx;
+  const tx = ctx.continuing!.tx;
+  ctx.continuing!.page = page;
+  doc.setPage(page - 1);
+  doc.setTextColor(...MUTED);
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(7);
+  doc.text(`${tx.invoice_number} continues on page ${page}`, M, pageH - BOTTOM + 11);
+  doc.setPage(page);
+
+  const h = 24;
+  doc.setFillColor(...INVOICE_BG);
+  doc.rect(M, top, pageW - M * 2, h, 'F');
+  doc.setTextColor(...INK);
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(8.25);
+  doc.text(tx.invoice_number, M + PAD.left, top + 10);
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(6.5);
+  doc.text('(continued)', M + PAD.left, top + 19);
+  doc.setFontSize(8.25);
+  doc.text(fmtDate(tx.invoice_date), M + COL_W[0] + PAD.left, top + 10);
+  const descX = M + COL_W[0] + COL_W[1] + PAD.left;
+  const descW = pageW - M * 2 - COL_W[0] - COL_W[1] - COL_W[3] - COL_W[4] - PAD.left - PAD.right;
+  doc.setFontSize(7.9);
+  doc.text(oneLine(doc, buildShortDescription(tx), descW), descX, top + 10);
+  doc.setFontSize(8.25);
+  doc.text(String(tx.days_aged), pageW - M - COL_W[4] - COL_W[3] / 2, top + 10, { align: 'center' });
+  doc.setFont('helvetica', 'bold');
+  doc.text(exactMoney(tx.total_amount_cents), pageW - M - PAD.right, top + 10, { align: 'right' });
+  return top + h + 2;
 }
 
 function newPage(ctx: Ctx): number {
@@ -461,16 +506,16 @@ const isThisAccount = (ctx: Ctx, s: InvoiceShare) =>
 /** "This account: 50.00% = $3,691.36 (the Amount above)" · "Price per acre" · "Whole job (all growers)" or "Total". */
 function drawJobLine(ctx: Ctx, tx: DetailedStatementTransaction, y: number): number {
   const split = (tx.shares?.length ?? 0) > 1;
+  const wholeJobCents = split ? tx.shares.reduce((sum, s) => sum + s.amount_cents, 0) : tx.total_amount_cents;
   const mine = split ? tx.shares.find((s) => isThisAccount(ctx, s)) : undefined;
-  const amount = exactMoney(tx.total_amount_cents);
-  const left = !split ? '' : mine
-    ? `This account: ${fmtNum(mine.split_percentage)}% = ${amount} (the Amount above)`
-    : `This account: ${amount} (the Amount above)`;
-  const middle = tx.invoice_type === 'field_application' && tx.price_per_acre && tx.price_per_acre > 0
-    ? `Price per acre: ${fmtNum(tx.price_per_acre)}` : '';
-  const right = split
-    ? `Whole job (all growers) ${exactMoney(tx.shares.reduce((sum, s) => sum + s.amount_cents, 0))}`
-    : `Total ${amount}`;
+  // "The Amount above" only when this account's share is the invoice's own total (one invoice per grower).
+  const left = mine
+    ? `This account: ${fmtNum(mine.split_percentage)}% = ${exactMoney(mine.amount_cents)}${mine.amount_cents === tx.total_amount_cents ? ' (the Amount above)' : ''}`
+    : '';
+  // A split prints the whole job's price per acre (canvas: $7,382.72 / 412.50 = 17.90), for display only.
+  const perAcre = split ? (tx.total_acres && tx.total_acres > 0 ? wholeJobCents / 100 / tx.total_acres : null) : tx.price_per_acre;
+  const middle = tx.invoice_type === 'field_application' && perAcre && perAcre > 0 ? `Price per acre: ${fmtNum(perAcre)}` : '';
+  const right = split ? `Whole job (all growers) ${exactMoney(wholeJobCents)}` : `Total ${exactMoney(tx.total_amount_cents)}`;
   return drawTable(ctx, y, {
     margin: ITEM_TABLE.margin,
     body: [[left, middle, right]],

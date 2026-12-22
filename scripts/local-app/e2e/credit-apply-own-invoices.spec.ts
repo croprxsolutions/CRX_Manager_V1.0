@@ -87,7 +87,8 @@ test('a sales rep applies credits only on their own invoices, and an admin on an
     const adminPage = await adminContext.newPage();
     await signIn(adminPage, process.env.LOCAL_TEST_EMAIL!);
     await open(adminPage, typed, 'TYPED');
-    await applyButton(adminPage).click();
+    await adminPage.getByRole('button', { name: 'More actions' }).click();
+    await adminPage.getByRole('menuitem', { name: /apply credit/i }).click();
     await adminPage.getByRole('dialog').getByRole('button', { name: 'Apply Credit' }).click();
     await expect(adminPage.getByText('Applied $100.00 credit to this invoice').first()).toBeVisible();
     expect(applied(typed)).toBe('10000');

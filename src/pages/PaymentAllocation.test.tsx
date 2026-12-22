@@ -122,6 +122,10 @@ describe('PaymentAllocation page', () => {
     expect(screen.getByRole('button', { name: /Auto-Allocate/ })).toBeDisabled();
     expect(mockToast).not.toHaveBeenCalled();
 
+    fireEvent.change(amount, { target: { value: '90071992547410.123' } });
+    expect(screen.getByText('Enter an amount with no more than two decimal places.')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Auto-Allocate/ })).toBeDisabled();
+
     fireEvent.change(amount, { target: { value: '12.34' } });
     expect(screen.queryByText('Enter an amount with no more than two decimal places.')).not.toBeInTheDocument();
     expect(amount).toHaveAttribute('aria-invalid', 'false');
@@ -414,6 +418,42 @@ describe('Record Payments: faster entry', () => {
     expect(amount.compareDocumentPosition(notes) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(amount).not.toHaveAttribute('tabindex');
     expect(notes).not.toHaveAttribute('tabindex');
+  });
+
+  it('refuses signed or malformed checks without changing an existing draft allocation', async () => {
+    renderPayments();
+    await chooseByKeyboard();
+    const amount = screen.getByLabelText('Check Amount');
+    const auto = screen.getByRole('button', { name: /Auto-Allocate/ });
+    const full = screen.getByRole('button', { name: /Pay full balance/ });
+    const allocated = screen.getByLabelText('Allocate to INV-OLD');
+    fireEvent.change(amount, { target: { value: '12' } });
+    fireEvent.click(auto);
+    expect(allocated).toHaveValue('12.00');
+
+    for (const value of [
+      '-500', '−500', '－500', '–500', '+500', '500-', '-0', '(500)', '$ -500', '-$1,234.56',
+      '-1.999', '1,2,3', '1e2', '$10 $20', '90071992547409.93',
+    ]) {
+      fireEvent.change(amount, { target: { value } });
+      expect(amount).toHaveValue(value);
+      expect(amount).toHaveAttribute('aria-invalid', 'true');
+      expect(screen.getByText('Enter a positive check amount, such as $125.00.')).toBeInTheDocument();
+      expect(auto).toBeDisabled();
+      expect(full).toBeDisabled();
+      expect(screen.queryByRole('button', { name: /Apply Payment/ })).not.toBeInTheDocument();
+      expect(allocated).toHaveValue('12.00');
+    }
+    expect(mockRpc.mock.calls.filter(([name]) => name === 'allocate_payment')).toHaveLength(0);
+
+    fireEvent.change(amount, { target: { value: ' $ 1,234.56 ' } });
+    expect(amount).toHaveAttribute('aria-invalid', 'false');
+    expect(screen.getByRole('region', { name: 'Payment totals' })).toHaveTextContent('Check Total: $1,234.56');
+    expect(screen.getByRole('button', { name: /Apply Payment/ })).toBeEnabled();
+    expect(full).toBeEnabled();
+    fireEvent.change(amount, { target: { value: '.01' } });
+    fireEvent.click(auto);
+    expect(allocated).toHaveValue('0.01');
   });
 
   it('Pay full balance fills every open invoice with its balance from a typed check, saving nothing', async () => {

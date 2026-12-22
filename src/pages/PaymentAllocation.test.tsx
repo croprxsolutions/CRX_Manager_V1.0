@@ -1768,13 +1768,13 @@ describe('Record Payments: payment date and check number', () => {
     view.unmount();
     const observer = renderPayments();
     fireEvent.click(screen.getByRole('button', { name: /I checked the outcome/ }));
-    expect(await screen.findByText(/Another tab/)).toBeVisible();
+    expect(await screen.findByText(/another tab/)).toBeVisible();
     await act(async () => finish(saved));
     expect(localStorage.getItem('crx:pending-payment:user-1')).not.toBeNull();
     expect(mockToast).not.toHaveBeenCalledWith('success', expect.anything());
     // The open notice follows the reply by itself; no reload is needed.
     expect(screen.getByText('Payment already saved')).toBeVisible();
-    expect(screen.queryByText(/Another tab/)).toBeNull();
+    expect(screen.queryByText(/another tab/)).toBeNull();
     observer.unmount();
     renderPayments();
     expect(screen.getByText('Payment already saved')).toBeVisible();

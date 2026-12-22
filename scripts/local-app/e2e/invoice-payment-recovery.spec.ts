@@ -103,7 +103,7 @@ test('an invoice payment whose confirmation is lost is checked before another is
   await openInvoice(other, B, 'TEST-PAY-2');
   await record(other);
   await notice(other).getByRole('button', { name: /I checked the outcome/ }).click();
-  await expect(notice(other).getByText(/Another tab is handling/)).toBeVisible();
+  await expect(notice(other).getByText(/another tab is handling/)).toBeVisible();
   await page.bringToFront();
   await record(page);
   await expect(form(page).getByLabel('Amount ($)')).toHaveValue('10');

@@ -58,3 +58,9 @@ Astra (gpt-6.3-astra, high) challenged this contract once on 2026-12-21: 52 poin
 - Any reply that lands after the clerk moved to another invoice names the paid invoice and stays until dismissed, whether refused or unknown.
 - A confirmed payment is settled first and shown afterwards, so trouble showing it can never make it look unconfirmed or free the form to send a new one.
 - An unusable reply says in plain words that the payment was not confirmed.
+
+## Review corrections (Opus on bfa7f39da5, after merging staging, 2026-12-22)
+
+- The locked form says how the payment splits between the invoice and prepay, and stops offering a resend once a resend is refused.
+- The message for a payment still being sent no longer assumes another tab.
+- The early-pay warning names the invoice saved with the payment.

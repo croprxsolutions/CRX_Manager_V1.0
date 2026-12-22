@@ -12,7 +12,7 @@ interface PaymentHint {
 export type PendingPayment = PaymentHint & { id: string; started: number; sentAt: number; saved: boolean; earlierDays?: string[] };
 interface HeldPayment { item: PendingPayment; startTick: number; release: () => void }
 const unavailable = 'Cannot protect this payment on this browser. Check site storage, update your browser and reload. If this continues, contact the office.';
-const busy = 'Another tab is handling this check. Return to it or close it after checking the result, then reload this page.';
+const busy = 'An earlier payment is still being sent, or another tab is handling it. Wait for it to finish, or check it in the other tab and close that tab, then reload this page.';
 const damaged = 'The earlier-payment warning saved on this browser cannot be read. That payment may already be saved. Contact the office before entering any payment here.';
 const changed = 'The pending payment changed. Reload this page and check with the office before continuing.';
 const settledElsewhere = 'A payment was handled in another tab after this page opened. It may or may not have been saved. Reload this page to open a fresh form.';

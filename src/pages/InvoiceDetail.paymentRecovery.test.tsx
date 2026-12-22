@@ -306,6 +306,38 @@ describe('InvoiceDetail: Record Payment after a lost confirmation', () => {
     expect(payCalls()[1].p_idempotency_key).toBe(payCalls()[0].p_idempotency_key);
   });
 
+  it('resends an amount typed with a dollar sign and commas as the same whole cents', async () => {
+    replies(lost, receipt(50000, 50000));
+    open();
+    await loseFirstPayment('$1,000.00');
+    expect(stored()).toMatchObject({ cents: 100000, saved: false });
+    send(screen.getByRole('dialog', { name: 'Record Payment' }));
+    await sent(2);
+    expect(payCalls()[0].p_total_cents).toBe(100000);
+    expect(payCalls()[1]).toEqual(payCalls()[0]);
+    await waitFor(() => expect(stored()).toBeNull());
+  });
+
+  it('after a refusal, a malformed correction sends nothing and leaves no warning; a valid one then goes through', async () => {
+    replies(refused, receipt(10000));
+    open();
+    const dialog = await form();
+    send(dialog);
+    await errorShown();
+    const amount = within(dialog).getByLabelText('Amount ($)');
+    await waitFor(() => expect(amount).toBeEnabled());
+    mockToast.mockClear();
+    fireEvent.change(amount, { target: { value: '-100' } });
+    send(dialog);
+    await errorShown();
+    expect(payCalls()).toHaveLength(1);
+    expect(stored()).toBeNull();
+    fireEvent.change(amount, { target: { value: '100' } });
+    send(dialog);
+    await sent(2);
+    expect(payCalls()[1].p_total_cents).toBe(10000);
+  });
+
   it('a refused retry does not clear an earlier attempt that may have saved', async () => {
     replies(lost, refused);
     open();
@@ -385,7 +417,7 @@ describe('InvoiceDetail: Record Payment after a lost confirmation', () => {
     send(first);
     await sent(1);
     send(second);
-    expect(await within(second).findByText(/Another tab is handling/)).toBeVisible();
+    expect(await within(second).findByText(/another tab is handling/)).toBeVisible();
     expect(payCalls()).toHaveLength(1);
     await wait.finish(receipt());
   });
@@ -556,6 +588,7 @@ describe('InvoiceDetail: Record Payment after a lost confirmation', () => {
       const dialog = screen.getByRole('dialog', { name: 'Record Payment' });
       send(dialog);
       expect(await within(dialog).findByText(/Finish checking the earlier payment first/)).toBeVisible();
+      expect(within(dialog).queryByText(/Click Record Payment/)).toBeNull();
       expect(payCalls()).toHaveLength(1);
       expect(stored()).toMatchObject({ saved: false });
     } finally { vi.useRealTimers(); }
@@ -573,6 +606,7 @@ describe('InvoiceDetail: Record Payment after a lost confirmation', () => {
     fireEvent.click(await within(dialog).findByRole('button', { name: /^Fill \$490\.00/ }));
     send(dialog);
     await errorShown();
+    expect(await within(dialog).findByText(/\(\$490\.00 to this invoice, \$60\.00 to prepay\)/)).toBeVisible();
     fireEvent.click(within(dialog).getByRole('button', { name: /^Cancel/ }));
     send(await form());
     await sent(2);

@@ -1905,7 +1905,7 @@ function InvoiceDetail({ routeArea }: InvoiceDetailProps) {
 
   // S4 (Taha 2026-12-08, warn): a payment filled to take the discount saves even if the offer was withdrawn or can no
   // longer be earned before the save; say what is still owed. A failed read only skips the warning.
-  const warnIfDiscountMissed = async (invoiceId: string, owedCents: number) => {
+  const warnIfDiscountMissed = async ({ invoiceId, filledOffer: owedCents, invoiceNumber: number }: PaymentEntry) => {
     const { data, error } = await supabase.rpc('get_invoice_early_pay', { p_invoice_ids: [invoiceId] });
     if (error) return;
     let rows: Array<{ offer_cents: number; taken_cents: number; blocked: string | null; discount_date: string | null }>;
@@ -1913,8 +1913,6 @@ function InvoiceDetail({ routeArea }: InvoiceDetailProps) {
     const text = Array.isArray(rows) && rows[0] ? earlyPayMissedText(rows[0], owedCents) : null;
     // The shared toast survives navigation.
     if (!text || !await stillThisClerk()) return;
-    // This render belongs to the payment, even if the clerk has since opened another invoice.
-    const number = invoice?.id === invoiceId ? invoice.invoice_number?.trim() : null;
     // Sticky notes are the ones the app removes on sign-out, so this never reaches the sign-in screen.
     toast('warning', number
       ? `Invoice ${number}: ${text}`
@@ -1981,7 +1979,7 @@ function InvoiceDetail({ routeArea }: InvoiceDetailProps) {
 
   // Runs after the save is settled, outside its try: trouble showing it must never look like a failed payment.
   const afterPaymentConfirmed = (payment: PaymentEntry, receipt: PaymentReceipt, moved: boolean) => {
-    if (payment.filledOffer > 0) void warnIfDiscountMissed(payment.invoiceId, payment.filledOffer);
+    if (payment.filledOffer > 0) void warnIfDiscountMissed(payment);
     if (!payMountedRef.current) return;
     try {
       showPaymentRecorded(payment, receipt, moved);
@@ -3518,9 +3516,10 @@ function InvoiceDetail({ routeArea }: InvoiceDetailProps) {
           {payRetryRefused && (
             <p role="alert" className="text-sm text-red-600">{PAYMENT_RETRY_REFUSED_MESSAGE}</p>
           )}
-          {unconfirmedPayment && !payRetryRefused && !payingInvoice && (
+          {unconfirmedPayment && !payRetryRefused && !payingInvoice && !recovery.message && (
             <p role="alert" className="text-sm text-red-600">
-              This {fmt(unconfirmedPayment.amountCents)} payment was not confirmed and may already be saved. Click Record Payment to
+              This {fmt(unconfirmedPayment.amountCents)} payment{unconfirmedPayment.amountCents > unconfirmedPayment.allocationCents
+                && ` (${fmt(unconfirmedPayment.allocationCents)} to this invoice, ${fmt(unconfirmedPayment.amountCents - unconfirmedPayment.allocationCents)} to prepay)`} was not confirmed and may already be saved. Click Record Payment to
               send this same payment again: it is not saved twice. To check it yourself or change it, reload this page first.
             </p>
           )}

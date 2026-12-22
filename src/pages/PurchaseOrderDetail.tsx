@@ -2027,7 +2027,8 @@ export default function PurchaseOrderDetail() {
                         {isAdmin ? (
                           <button
                             onClick={() => openReverseModal(rec)}
-                            className="text-red-400 hover:text-red-600 transition-colors"
+                            disabled={reversing}
+                            className="text-red-400 hover:text-red-600 transition-colors disabled:opacity-50"
                             title="Reverse this receiving entry"
                           >
                             <RotateCcw className="w-4 h-4" />
@@ -2532,7 +2533,7 @@ export default function PurchaseOrderDetail() {
                 inputMode="decimal"
                 aria-label={`Unit cost for ${costLineName(item)}, line ${index + 1}`}
                 aria-invalid={parseCostDraft(costDrafts[item.id] ?? '') === null}
-                className={parseCostDraft(costDrafts[item.id] ?? '') === null ? 'border-red-500' : ''}
+                error={parseCostDraft(costDrafts[item.id] ?? '') === null ? 'Finish this cost.' : undefined}
                 value={costDrafts[item.id] ?? ''}
                 onChange={(e) => setCostDrafts((prev) => ({ ...prev, [item.id]: e.target.value }))}
               />

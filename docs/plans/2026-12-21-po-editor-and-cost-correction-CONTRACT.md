@@ -27,12 +27,13 @@ server derives the actor and checks everything it checks today. No new object, p
 
 1. **Correct Unit Cost.** Every line in the dialog needs a plain dollar amount with at most two decimals. An empty, unfinished,
    negative or over-precise box on any line stops the whole save before any request, names the line and its product, shows its
-   saved cost, focuses the box and leaves all typing in place. The box keeps the exact text typed (a text box with a decimal
+   saved cost, focuses the box and leaves all typing in place. The box itself stays marked until it is finished. The box keeps the exact text typed (a text box with a decimal
    keyboard, as New PO already uses). Zero stays valid. Lines left as they were are not sent, except an Unconfirmed line, which is
    confirmed as before. The box is named before a missing reason is. If no cost differs, the screen says nothing was saved.
    Close discards; reopening starts from the saved costs.
 2. **Message.** Counts come from the server's answer: "Unit cost saved for 2 lines", with "1 line confirmed" added when that also
-   happened, or "Unit cost confirmed for 1 line". If another admin had already saved the same values, it says nothing changed.
+   happened, or "Unit cost confirmed for 1 line". If another admin had already
+   confirmed the same costs, it says nothing changed. A cost someone else changed is refused as stale (KI-197), even to the same value.
    After a retry the counts describe the first attempt, and the page shows the current costs.
 3. **While a save is pending** (Edit PO, Correct Unit Cost, Cancel PO): fields and Close are locked, as Close Short already
    does, and the page buttons that open an editor or change the order are locked too. On success the dialog closes and the
@@ -42,7 +43,8 @@ server derives the actor and checks everything it checks today. No new object, p
    reloads the order (KI-197).
 4. **Leaving the page** or moving to another order while a save is pending: the late answer never closes or changes the
    other order's dialogs, and that order's change buttons wait for it. The database outcome is unchanged. Moving to another order
-   closes every dialog that would act on the order (edit, cost, cancel, close short, reverse).
+   closes every dialog that would act on the order (edit, cost, cancel, close short, reverse). No new reversal can be opened while
+   one is pending.
 5. **Edit PO unit cost.** Leaving an unfinished number clears it, as ordered quantity already does, so the corrected amount
    stands alone. Blank is still refused at save. Received lines stay locked.
 6. **Product search.** Only the answer for the open row and current text may show. Changing row or text, choosing, or closing

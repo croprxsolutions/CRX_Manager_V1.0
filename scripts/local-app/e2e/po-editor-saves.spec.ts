@@ -6,13 +6,15 @@ import { IS_SCREEN_WALK } from '../target.mjs';
 // Invented orders only: each test makes its own products and order in the isolated walkthrough database.
 async function seedOrder(page: Page) {
   test.skip(!IS_SCREEN_WALK, 'Requires the isolated walkthrough.');
+  test.setTimeout(120_000);
   const [po, alpha, bravo] = Array.from({ length: 3 }, randomUUID);
   const tag = po.slice(0, 8);
+  const admin = localSql(`SELECT id FROM public.profiles WHERE email = '${process.env.LOCAL_TEST_EMAIL!.replaceAll("'", "''")}';`);
   localSql(`BEGIN;
     INSERT INTO public.products (id, product_name, category, product_form, inventory_unit, unit_size, is_active) VALUES
       ('${alpha}', 'Alpha ${tag}', 'Herbicide', 'liquid', 'Gal', 'Gal', true),
       ('${bravo}', 'Bravo ${tag}', 'Herbicide', 'liquid', 'Gal', 'Gal', true);
-    INSERT INTO public.purchase_orders (id, po_number, vendor, status, total_cost) VALUES ('${po}', 'LOCAL-${tag}', 'Invented Vendor', 'draft', 60);
+    INSERT INTO public.purchase_orders (id, po_number, vendor, status, total_cost, created_by) VALUES ('${po}', 'LOCAL-${tag}', 'Invented Vendor', 'draft', 60, '${admin}');
     INSERT INTO public.purchase_order_items (purchase_order_id, product_id, quantity_ordered, quantity_received, unit_cost, unit_size) VALUES
       ('${po}', '${alpha}', 2, 0, 10, 'Gal'), ('${po}', '${bravo}', 2, 0, 20, 'Gal');
     COMMIT;`);
@@ -62,6 +64,7 @@ test('Correct Unit Cost saves every line or none, and says how many', async ({ p
   await dialog.getByRole('button', { name: 'Save Cost' }).click();
   await expect(page.getByText(new RegExp(`Nothing was saved. Check the unit cost for "Bravo ${tag}"`)).first()).toBeVisible();
   await expect(bravo).toBeFocused();
+  await expect(dialog.getByText('Finish this cost.')).toHaveCount(1);
   await expect(alpha).toHaveValue('11.25');
   await expect(bravo).toHaveValue('2e');
   await page.screenshot({ path: test.info().outputPath('cost-refused.png') });

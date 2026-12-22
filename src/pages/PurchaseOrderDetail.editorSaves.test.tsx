@@ -18,6 +18,7 @@ let orders: Record<string, Record<string, unknown>>;
 let lines: Array<ReturnType<typeof line>>;
 /** Held order reads: while set, a purchase_orders read waits for it. */
 let orderRead: Promise<void> | null;
+let receipts: unknown[];
 let productAnswers: Array<{ query: string; answer: (rows: unknown[], error?: Error) => void }>;
 
 function deferred() {
@@ -40,6 +41,7 @@ function query(table: string) {
         query: search, answer: (rows, error) => resolve({ data: rows, error: error ?? null }),
       }));
     }
+    if (table === 'receiving_records') return { data: id === 'po-1' || id === 'po-2' ? receipts : [], error: null };
     return { data: [], error: null, count: 0 };
   };
   const builder: Record<string, unknown> = {};
@@ -99,6 +101,7 @@ beforeEach(() => {
   orders = { 'po-1': { ...order, id: 'po-1', po_number: 'PO-1' }, 'po-2': { ...order, id: 'po-2', po_number: 'PO-2' } };
   lines = [line('a', 'Alpha', 10), line('b', 'Bravo', 20), line('c', 'Charlie', 5, { purchase_order_id: 'po-2' })];
   orderRead = null;
+  receipts = [];
   productAnswers = [];
   mocks.from.mockImplementation(query);
   mocks.rpc.mockResolvedValue({ data: [], error: null });
@@ -119,6 +122,7 @@ describe('Correct Unit Cost', () => {
     expect(mocks.toast).toHaveBeenCalledWith('error', expect.stringMatching(/Nothing was saved.*"Bravo" \(line 2\), now \$20\.00/));
     expect(bravo).toHaveFocus();
     expect(bravo).toHaveAttribute('aria-invalid', 'true');
+    expect(dialog.getAllByText('Finish this cost.')).toHaveLength(1);
     expect([alpha, bravo].map((box) => (box as HTMLInputElement).value)).toEqual(['11.25', unfinished]);
 
     type(bravo, '0');
@@ -299,6 +303,25 @@ describe('Edit PO product search', () => {
     fireEvent.click(dialog.getAllByRole('button', { name: 'Cancel' }).at(-1)!);
     await reply(forBravo, [], new Error('Late failure'));
     expect(mocks.toast).not.toHaveBeenCalledWith('error', expect.anything());
+  });
+});
+
+describe('Reverse receiving', () => {
+  it('waits for a pending reversal before another can be opened on the next order', async () => {
+    receipts = [{ id: 'receipt', po_item_id: 'a', product: { product_name: 'Alpha' }, quantity_received: 1,
+      condition: 'good', received_at: '2026-12-01T12:00:00Z', storage_location: 'Main Warehouse' }];
+    const calls = holdRpc('reverse_receiving_record');
+    const router = await openPage();
+    fireEvent.click(await screen.findByTitle('Reverse this receiving entry'));
+    const dialog = within(screen.getByRole('dialog', { name: /reverse receiving/i }));
+    type(dialog.getByPlaceholderText(/^e\.g\. Wrong product/), 'Entered twice');
+    fireEvent.click(dialog.getByRole('button', { name: 'Reverse Record' }));
+    await act(async () => { await router.navigate('/purchase-orders/po-2'); });
+    const reverse = await screen.findByTitle('Reverse this receiving entry');
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(reverse).toBeDisabled();
+    await calls[0].answer({ data: { record_id: 'receipt' }, error: null });
+    await waitFor(() => expect(reverse).toBeEnabled());
   });
 });
 

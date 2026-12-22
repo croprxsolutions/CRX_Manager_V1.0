@@ -456,6 +456,51 @@ describe('Record Payments: faster entry', () => {
     expect(allocated).toHaveValue('0.01');
   });
 
+  it.each([
+    ['90071992547409.91', '$90,071,992,547,409.91', '$90,071,992,547,359.91'],
+    ['105.01', '$105.01', '$55.01'],
+  ])('keeps the exact cents of %s in totals and the prepay preview', async (typed, total, balance) => {
+    renderPayments();
+    await chooseByKeyboard();
+    fireEvent.change(screen.getByLabelText('Check Amount'), { target: { value: typed } });
+    expect(screen.getByText('Check Total:').parentElement).toHaveTextContent(total);
+    expect(screen.getByText('Remaining:').parentElement).toHaveTextContent(total);
+    expect(screen.getByText(total + ' will become a prepay credit')).toBeVisible();
+    fireEvent.change(screen.getByLabelText('Allocate to INV-OLD'), { target: { value: '50' } });
+    expect(screen.getByText('Remaining:').parentElement).toHaveTextContent(balance);
+    expect(screen.getByText(balance + ' will become a prepay credit')).toBeVisible();
+    expect(mockRpc).not.toHaveBeenCalled();
+  });
+
+  it('preserves an oversized allocation for correction and formats the exact boundary', async () => {
+    renderPayments();
+    await chooseByKeyboard();
+    fireEvent.change(screen.getByLabelText('Check Amount'), { target: { value: '50' } });
+    const box = screen.getByLabelText('Allocate to INV-OLD');
+    fireEvent.change(box, { target: { value: '90071992547409.91' } });
+    expect(box).toHaveValue('90071992547409.91');
+    expect(screen.getByText('Allocated:').parentElement).toHaveTextContent('$90,071,992,547,409.91');
+    fireEvent.change(box, { target: { value: '90071992547409.93' } });
+    expect(box).toHaveValue('90071992547409.93');
+    expect(screen.getByText('Allocated:').parentElement).toHaveTextContent('Amount out of range');
+    fireEvent.change(box, { target: { value: '90071992547409.9' } });
+    expect(box).toHaveValue('90071992547409.90');
+    fireEvent.change(box, { target: { value: '25' } });
+    expect(box).toHaveValue('25.00');
+    expect(mockRpc).not.toHaveBeenCalled();
+  });
+
+  it('does not show an exact remainder from a check outside the safe cent range', async () => {
+    renderPayments();
+    await chooseByKeyboard();
+    fireEvent.change(screen.getByLabelText('Check Amount'), { target: { value: '90071992547409.93' } });
+    fireEvent.change(screen.getByLabelText('Allocate to INV-OLD'), { target: { value: '50' } });
+    expect(screen.getByText('Check Total:').parentElement).toHaveTextContent('Amount out of range');
+    expect(screen.getByText('Remaining:').parentElement).toHaveTextContent('Amount out of range');
+    expect(screen.getByText('Prepay preview unavailable. Amount out of range.')).toBeVisible();
+    expect(mockRpc).not.toHaveBeenCalled();
+  });
+
   it('Pay full balance fills every open invoice with its balance from a typed check, saving nothing', async () => {
     renderPayments();
     await chooseByKeyboard();

@@ -54,7 +54,7 @@ import { useUnsavedChanges } from '../hooks/useUnsavedChanges';
 import { hasPageAccess } from '../lib/pagePermissions';
 import { fetchAllRows, pageWithList } from '../lib/pagedRead';
 import { isWholeCentDollarInput, MONEY_PRECISION_MESSAGE, parseDollarsToCents } from '../lib/parseCents';
-import { formatCents as fmt } from '../lib/money';
+import { centsToDollarInput, formatExactCents } from '../lib/money';
 import type { PaymentAllocationEntry, PaymentAllocationResult, InvoiceType } from '../types';
 import { toSentryError } from '../lib/sentryError';
 import EarlyPayLine from '../components/invoices/EarlyPayLine';
@@ -63,11 +63,18 @@ import { earlyPayLine, earlyPayMatch, earlyPayMissedText, earlyPayTotal, formatE
 
 /* ─── Helpers ──────────────────────────────────────────────────────────── */
 
-const toDollarDisplay = (cents: number): string => {
-  if (!cents) return '';
-  const digits = String(cents).padStart(3, '0');
-  return `${digits.slice(0, -2)}.${digits.slice(-2)}`;
-};
+const formatPaymentCents = (cents: number): string =>
+  Number.isSafeInteger(cents) ? formatExactCents(BigInt(cents)) : 'Amount out of range';
+
+type InvoiceRow = PaymentAllocationEntry & { oversizedInput?: string };
+
+function allocationDisplay(row: InvoiceRow): string {
+  if (row.allocated_cents <= 0) return '';
+  if (Number.isSafeInteger(row.allocated_cents)) return centsToDollarInput(row.allocated_cents);
+  // Keep the original digits editable. Never feed an error label into the money parser.
+  return row.oversizedInput && parseDollarsToCents(row.oversizedInput) === row.allocated_cents
+    ? row.oversizedInput : '';
+}
 
 // Compare two calendar dates, so a 23- or 25-hour Chicago day still counts as one.
 function invoiceAge(invoiceDate: string, businessToday: string): number {
@@ -151,7 +158,9 @@ interface PaymentToConfirm {
 const STALE_LIST_MESSAGE = "This customer's open invoices changed since you allocated. The amounts were cleared: allocate the check again.";
 
 const prepayMessage = (cents: number): string =>
-  `No invoices allocated. ${fmt(cents)} will be added as prepay credit. Continue?`;
+  Number.isSafeInteger(cents)
+    ? `No invoices allocated. ${formatPaymentCents(cents)} will be added as prepay credit. Continue?`
+    : 'No invoices allocated. The check amount is out of range. Cancel and correct it before continuing.';
 
 // A payment received before its invoice existed is usually a wrong date: the statement would show it first.
 const laterInvoiceMessage = (numbers: string[], day: string): string =>
@@ -234,7 +243,7 @@ export default function PaymentAllocation() {
   const [paymentDateRefused, setPaymentDateRefused] = useState<string | null>(null);
 
   // Invoice list + allocations
-  const [invoices, setInvoices] = useState<PaymentAllocationEntry[]>([]);
+  const [invoices, setInvoices] = useState<InvoiceRow[]>([]);
   const [lineEdit, setLineEdit] = useState<{ id: string; cents: number; text: string } | null>(null);
   const [loadingInvoices, setLoadingInvoices] = useState(false);
   // The last invoice load failed: an error shows instead of "no open invoices".
@@ -366,7 +375,7 @@ export default function PaymentAllocation() {
     const unchanged = prev.length === mapped.length
       && mapped.every((inv, i) => prev[i].invoice_id === inv.invoice_id && prev[i].balance_cents === inv.balance_cents);
     if (keepAllocations && unchanged) {
-      setInvoices(prev.map((inv, i) => ({ ...mapped[i], allocated_cents: inv.allocated_cents })));
+      setInvoices(prev.map((inv, i) => ({ ...mapped[i], allocated_cents: inv.allocated_cents, oversizedInput: inv.oversizedInput })));
     } else {
       if (keepAllocations && prev.some((inv) => inv.allocated_cents > 0)) {
         toast('warning', STALE_LIST_MESSAGE);
@@ -447,13 +456,14 @@ export default function PaymentAllocation() {
 
   const { cents: checkCents, problem: checkAmountProblem } = readCheckAmount(checkAmountInput);
 
-  const setAllocationForInvoice = useCallback((invoiceId: string, cents: number) => {
+  const setAllocationForInvoice = useCallback((invoiceId: string, cents: number, input: string) => {
     // A manual edit supersedes this row's Fill and any amount a different Fill cleared here.
     earlyPayPrior.current.delete(invoiceId);
     for (const prior of earlyPayPrior.current.values()) prior.delete(invoiceId);
+    const oversizedInput = Number.isSafeInteger(cents) ? undefined : input;
     setInvoices((prev) =>
       prev.map((inv) =>
-        inv.invoice_id === invoiceId ? { ...inv, allocated_cents: cents } : inv,
+        inv.invoice_id === invoiceId ? { ...inv, allocated_cents: cents, oversizedInput } : inv,
       ),
     );
   }, []);
@@ -502,7 +512,7 @@ export default function PaymentAllocation() {
     if (fullBalanceCents <= 0) return;
     // A typed check smaller than the balance cannot pay it all; its amount is never changed here.
     if (checkCents < fullBalanceCents) {
-      toast('error', `This check is ${fmt(fullBalanceCents - checkCents)} short of the full balance of ${fmt(fullBalanceCents)}. Use Auto-Allocate to apply it oldest first.`);
+      toast('error', `This check is ${formatPaymentCents(fullBalanceCents - checkCents)} short of the full balance of ${formatPaymentCents(fullBalanceCents)}. Use Auto-Allocate to apply it oldest first.`);
       return;
     }
     const allocMap = autoAllocate(fullBalanceCents, owed);
@@ -528,6 +538,7 @@ export default function PaymentAllocation() {
     [invoices],
   );
   const remaining = checkCents - totalAllocated;
+  const exactBalance = Number.isSafeInteger(checkCents) && Number.isSafeInteger(totalAllocated);
   const hasAllocations = totalAllocated > 0;
   const hasValidationError = useMemo(() => {
     return invoices.some((inv) => inv.allocated_cents > inv.balance_cents);
@@ -559,7 +570,7 @@ export default function PaymentAllocation() {
   // One polite announcement when a discount will be taken or has ended (the rows themselves are not live regions).
   const earlyPayStatus = earlyPayRows.flatMap((r) => {
     const line = earlyPayLines.get(r.id);
-    if (line?.kind === 'filled') return [`${r.number}: early-pay discount ${fmt(line.offerCents)} will be taken.`];
+    if (line?.kind === 'filled') return [`${r.number}: early-pay discount ${formatPaymentCents(line.offerCents)} will be taken.`];
     if (line?.kind === 'ended') return [`${r.number}: early-pay discount ended (payment date ${formatEarlyPayDate(line.paymentDate)}).`];
     return [];
   }).join(' ');
@@ -769,9 +780,9 @@ export default function PaymentAllocation() {
         return line?.kind === 'filled' ? [[r.id, line.offerCents] as const] : [];
       })));
 
-      const parts = [`Applied ${fmt(result.total_allocated_cents)} to ${result.invoices_paid} invoice(s)`];
+      const parts = [`Applied ${formatPaymentCents(result.total_allocated_cents)} to ${result.invoices_paid} invoice(s)`];
       if (result.prepay_created_cents > 0) {
-        parts.push(`${fmt(result.prepay_created_cents)} added as prepay credit`);
+        parts.push(`${formatPaymentCents(result.prepay_created_cents)} added as prepay credit`);
       }
       toast('success', parts.join('. '));
     } catch (err: unknown) {
@@ -861,12 +872,12 @@ export default function PaymentAllocation() {
             <div className="flex-1">
               <p className="font-medium text-nav-dark">Payment Applied Successfully</p>
               <p className="text-sm text-secondary mt-1">
-                {fmt(lastResult.total_allocated_cents)} applied to {lastResult.invoices_paid} invoice(s)
+                {formatPaymentCents(lastResult.total_allocated_cents)} applied to {lastResult.invoices_paid} invoice(s)
                 {lastResult.prepay_created_cents > 0 && (
-                  <> &middot; {fmt(lastResult.prepay_created_cents)} added as prepay credit</>
+                  <> &middot; {formatPaymentCents(lastResult.prepay_created_cents)} added as prepay credit</>
                 )}
                 {discountsTaken.map((d) => (
-                  <span key={d.number} className="font-semibold text-emerald-800"> &middot; early-pay discount {fmt(d.cents)} taken on {d.number}</span>
+                  <span key={d.number} className="font-semibold text-emerald-800"> &middot; early-pay discount {formatPaymentCents(d.cents)} taken on {d.number}</span>
                 ))}
               </p>
               {discountStatus && (
@@ -947,7 +958,7 @@ export default function PaymentAllocation() {
                 )}
                 {selectedCustomer && prepayBalanceCents !== null && prepayBalanceCents > 0 && (
                   <p className="mt-1 text-xs text-secondary">
-                    Prepay on account: <span className="font-medium text-crx-green">{fmt(prepayBalanceCents)}</span>
+                    Prepay on account: <span className="font-medium text-crx-green">{formatPaymentCents(prepayBalanceCents)}</span>
                     {canApplyPrepay && (
                       <>
                         {' · '}
@@ -1067,7 +1078,7 @@ export default function PaymentAllocation() {
                     Open Invoices for {selectedCustomer.farm_name}
                     {invoices.length > 0 && (
                       <span className="ml-2 text-secondary font-normal">
-                        ({invoices.length} invoice{invoices.length !== 1 ? 's' : ''}, {fmt(invoices.reduce((s, i) => s + i.balance_cents, 0))} outstanding)
+                        ({invoices.length} invoice{invoices.length !== 1 ? 's' : ''}, {formatPaymentCents(invoices.reduce((s, i) => s + i.balance_cents, 0))} outstanding)
                       </span>
                     )}
                   </h2>
@@ -1177,8 +1188,8 @@ export default function PaymentAllocation() {
                                   {age}d
                                 </Badge>
                               </td>
-                              <td className="py-2.5 px-3 text-right text-secondary">{fmt(inv.total_amount_cents)}</td>
-                              <td className="py-2.5 px-3 text-right font-medium text-red-600">{fmt(inv.balance_cents)}</td>
+                              <td className="py-2.5 px-3 text-right text-secondary">{formatPaymentCents(inv.total_amount_cents)}</td>
+                              <td className="py-2.5 px-3 text-right font-medium text-red-600">{formatPaymentCents(inv.balance_cents)}</td>
                               <td className="py-2.5 px-3 text-right">
                                 <div className="relative inline-block">
                                   <span className="absolute left-2 top-1/2 -translate-y-1/2 text-gray-400 text-xs">$</span>
@@ -1189,10 +1200,10 @@ export default function PaymentAllocation() {
                                     type="text"
                                     inputMode="decimal"
                                     value={lineEdit?.id === inv.invoice_id && lineEdit.cents === inv.allocated_cents
-                                      ? lineEdit.text : toDollarDisplay(inv.allocated_cents)}
+                                      ? lineEdit.text : allocationDisplay(inv)}
                                     onFocus={(e) => e.currentTarget.select()}
                                     onBlur={() => setLineEdit(null)}
-                                    placeholder="0.00"
+                                    placeholder={Number.isSafeInteger(inv.allocated_cents) ? '0.00' : 'Out of range'}
                                     disabled={submitting || customerBeingChanged}
                                     onChange={(e) => {
                                       // Reject the whole edit before the parser can drop a sign or clear an allocation.
@@ -1207,10 +1218,9 @@ export default function PaymentAllocation() {
                                       }
                                       const cents = parseDollarsToCents(amount);
                                       if (cents === null) { toast('error', MONEY_PRECISION_MESSAGE); return; }
-                                      if (!Number.isSafeInteger(cents)) { toast('error', invalid); return; }
-                                      setAllocationForInvoice(inv.invoice_id, cents);
+                                      setAllocationForInvoice(inv.invoice_id, cents, amount);
                                       // Keep the decimal point and trailing zeros only during keyboard entry.
-                                      if (e.currentTarget === document.activeElement) {
+                                      if (Number.isSafeInteger(cents) && e.currentTarget === document.activeElement) {
                                         setLineEdit({ id: inv.invoice_id, cents, text: amount.replace(/,/g, '') });
                                       }
                                     }}
@@ -1236,6 +1246,7 @@ export default function PaymentAllocation() {
                                       ref={focusAmount ? undefined : focusEarlyPayControl(inv.invoice_id)}
                                       id={lineId}
                                       state={earlyPay}
+                                      showPrepay={exactBalance}
                                       invoiceNumber={inv.invoice_number}
                                       disabled={submitting || customerBeingChanged}
                                       onFill={(cents) => fillEarlyPay(inv.invoice_id, cents)}
@@ -1271,32 +1282,32 @@ export default function PaymentAllocation() {
                 <div className="flex flex-wrap gap-x-6 gap-y-1 text-sm">
                   <div>
                     <span className="text-secondary">Check Total:</span>{' '}
-                    <span className="font-semibold text-nav-dark">{fmt(checkCents)}</span>
+                    <span className="font-semibold text-nav-dark">{formatPaymentCents(checkCents)}</span>
                   </div>
                   <div>
                     <span className="text-secondary">Allocated:</span>{' '}
-                    <span className="font-semibold text-nav-dark">{fmt(totalAllocated)}</span>
+                    <span className="font-semibold text-nav-dark">{formatPaymentCents(totalAllocated)}</span>
                   </div>
                   <div>
                     <span className="text-secondary">Remaining:</span>{' '}
                     <span
                       className={`font-semibold ${
-                        remaining === 0
+                        !exactBalance ? 'text-secondary' : remaining === 0
                           ? 'text-crx-green'
                           : remaining > 0
                             ? 'text-amber-600'
                             : 'text-red-600'
                       }`}
                     >
-                      {fmt(Math.abs(remaining))}
-                      {remaining > 0 && ' → Prepay'}
-                      {remaining < 0 && ' over-allocated!'}
+                      {exactBalance ? formatPaymentCents(Math.abs(remaining)) : 'Amount out of range'}
+                      {exactBalance && remaining > 0 && ' → Prepay'}
+                      {exactBalance && remaining < 0 && ' over-allocated!'}
                     </span>
                   </div>
                   {earlyPayDiscountCents > 0 && (
                     <div className="text-emerald-800">
                       <span className="hidden sm:inline">Early-pay discount</span><span className="sm:hidden">Discount</span>:{' '}
-                      <span className="font-semibold">{fmt(earlyPayDiscountCents)}</span>
+                      <span className="font-semibold">{formatPaymentCents(earlyPayDiscountCents)}</span>
                     </div>
                   )}
                 </div>
@@ -1304,7 +1315,9 @@ export default function PaymentAllocation() {
                   {remaining > 0 && (
                     <div className="flex items-center gap-1 text-xs text-amber-600 mr-2">
                       <AlertTriangle className="w-3.5 h-3.5" />
-                      <span>{fmt(remaining)} will become a prepay credit</span>
+                      <span>{exactBalance
+                        ? formatPaymentCents(remaining) + ' will become a prepay credit'
+                        : 'Prepay preview unavailable. Amount out of range.'}</span>
                     </div>
                   )}
                   <Button

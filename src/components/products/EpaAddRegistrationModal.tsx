@@ -3,6 +3,7 @@ import Modal from '../ui/Modal';
 import Button from '../ui/Button';
 import { Sentry } from '../../lib/sentry';
 import { useIdempotencyKey } from '../../hooks/useIdempotencyKey';
+import { isDefinitiveRpcRejection } from '../../lib/idempotency';
 import { refusalCode } from '../../lib/productChemistry';
 import { addEpaRegistration, type NewRegistrationRup } from '../../lib/epaProposals';
 
@@ -44,12 +45,13 @@ export default function EpaAddRegistrationModal({ epaNumber, profileId, onClose,
   const [message, setMessage] = useState<string | null>(null);
   const trimmedLink = link.trim();
   const trimmedReason = reason.trim();
-  // One key per exact request: a retry after a lost reply replays it, a changed answer starts a new one.
-  const { getKey, resetKey } = useIdempotencyKey('set_epa_registration', profileId, JSON.stringify([epaNumber, answer, trimmedLink, trimmedReason]));
+  // One key per exact request, kept for 10 minutes even if the form is closed: a retry after a lost reply replays it,
+  // a changed answer starts a new one.
+  const { getKey, resetKey } = useIdempotencyKey('set_epa_registration', profileId, JSON.stringify([epaNumber, answer, trimmedLink, trimmedReason]), true);
 
   const problem = trimmedReason === '' ? 'Say why you are adding this registration.'
     : trimmedReason.length > 1000 ? 'Keep the reason to 1,000 characters.'
-      : trimmedLink !== '' && !/^https:\/\/\S+$/.test(trimmedLink) ? 'The label link must start with https:// and have no spaces.'
+      : trimmedLink !== '' && (!/^https:\/\/\S+$/.test(trimmedLink) || trimmedLink.length > 2000) ? 'The label link must start with https://, have no spaces and be at most 2,000 characters.'
         : null;
 
   const save = async () => {
@@ -62,6 +64,7 @@ export default function EpaAddRegistrationModal({ epaNumber, profileId, onClose,
       resetKey();
       onAdded(Array.isArray(saved.posted_sales_to_record) ? saved.posted_sales_to_record.length : 0);
     } catch (error) {
+      if (isDefinitiveRpcRejection(error)) resetKey();
       if (!refusalCode(error)) Sentry.captureException(error, { extra: { context: 'set_epa_registration (add)' } });
       setMessage(addRegistrationMessage(error));
     } finally {

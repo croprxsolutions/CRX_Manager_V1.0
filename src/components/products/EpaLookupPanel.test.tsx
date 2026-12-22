@@ -101,7 +101,7 @@ describe('EpaLookupPanel', () => {
     await fillForm();
     fireEvent.change(screen.getByLabelText(/Label link/), { target: { value: 'http://x.example/label.pdf' } });
     save();
-    expect(await screen.findByText('The label link must start with https:// and have no spaces.')).toBeInTheDocument();
+    expect(await screen.findByText('The label link must start with https://, have no spaces and be at most 2,000 characters.')).toBeInTheDocument();
     expect(mocks.add).not.toHaveBeenCalled();
     fireEvent.change(screen.getByLabelText(/Label link/), { target: { value: '' } });
     mocks.add.mockRejectedValueOnce({ code: 'P0001', message: 'EPA_REGISTRATION_STALE: EPA registration 100-1 already exists' });

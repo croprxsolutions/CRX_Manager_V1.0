@@ -66,11 +66,11 @@ function lookupFailureMessage(error: unknown, lookupId: string | null): string {
 }
 
 /** The row's refusal text, its Add registration button for a missing registration, and the note after adding one. */
-function RowMessages({ error, note, addDisabled, onAdd }: { error?: LookupError; note?: string; addDisabled: boolean; onAdd: () => void }) {
+function RowMessages({ error, note, canAdd, addDisabled, onAdd }: { error?: LookupError; canAdd: boolean; note?: string; addDisabled: boolean; onAdd: () => void }) {
   return (
     <>
       {error && <p role="alert" className="mt-1 text-sm text-red-600">{error.message}</p>}
-      {error?.missing && <Button size="sm" className="mt-1" disabled={addDisabled} onClick={onAdd}>Add registration</Button>}
+      {canAdd && error?.missing && <Button size="sm" className="mt-1" disabled={addDisabled} onClick={onAdd}>Add registration</Button>}
       {note && <p role="status" className="mt-1 text-sm text-secondary">{note}</p>}
     </>
   );
@@ -348,7 +348,7 @@ export default function EpaLookupPanel({ parentId, profileId, reloadKey, epaRefu
                 </div>
               </div>
               {pending && !canContinue && <p className="text-sm text-secondary">Another admin started this lookup. Check again within 30 minutes.</p>}
-              <RowMessages error={recordedOutcome ? undefined : error} note={addedNote[epaNumber]} addDisabled={lookupsBlocked} onAdd={() => setAdding(epaNumber)} />
+              <RowMessages canAdd={linked} error={recordedOutcome ? undefined : error} note={addedNote[epaNumber]} addDisabled={lookupsBlocked} onAdd={() => setAdding(epaNumber)} />
               <KeptDifferences summary={summary} />
             </li>
           );

@@ -5,9 +5,9 @@ Date: 2026-12-22. Migration `20270430160000_quick_delivery_roles`, built on the 
 ## Outcome and authority
 
 - **Rule (Mason, 2026-12-22):** quick deliveries are created by admins, sales reps and office staff, not drivers. Applicators, other profiles, deactivated users and callers with no sign-in are refused. The server and the Deliveries screen (`canQuickDeliver` in `src/pages/Deliveries.tsx`) hold the same list.
-- **Smallest change:** re-emit two functions with that one role list and a refusal message that names it:
-  - `create_quick_delivery(uuid, jsonb, uuid, date, text, uuid, text, boolean)`, the one the app calls;
-  - `_create_quick_delivery_intent_impl_20260802(...)`, the private step behind it.
+- **Smallest change:** re-emit two functions with that one role list:
+  - `create_quick_delivery(uuid, jsonb, uuid, date, text, uuid, text, boolean)`, the one the app calls (its refusal stays the plain code `INSUFFICIENT_ROLE`);
+  - `_create_quick_delivery_intent_impl_20260802(...)`, the private step behind it, whose refusal message names the roles on the list.
 - **The server decides the actor and role** from the sign-in and the active profile. The screen sends a customer, product lines, an optional driver, a date and a note. A driver may be *assigned* to a quick delivery.
 - No table, column, policy, grant, flag or screen change.
 

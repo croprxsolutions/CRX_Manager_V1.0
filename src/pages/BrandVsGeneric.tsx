@@ -11,6 +11,7 @@ import SplitHeading from '../components/ui/SplitHeading';
 import { useToast } from '../components/ui/Toast';
 import { useAuth } from '../contexts/AuthContext';
 import { assertRpcResult, supabase, supabaseUntyped } from '../lib/db';
+import { reportCmpFailure } from '../lib/cmpFailureReport';
 import {
   cmpEditors, cmpNamedLabel, cmpStaleSwapIdentities, parseCmpRate, selectCmpRows,
 } from '../lib/brandVsGeneric';
@@ -21,7 +22,8 @@ interface Scenario { rates: CmpRateEdit[]; swaps: (CmpSwap & { parentId: string 
 const empty: Scenario = { rates: [], swaps: [] };
 const optionsOf = (values: string[]) => values.map(value => ({ value, label: value }));
 
-// Reserve the login before dispatch. Closing a panel or renewing a token cannot
+// Reserve the person, not one login, before dispatch. Signing back in must wait for the
+// earlier save to settle, then read what it stored. Closing a panel or renewing a token cannot
 // release another save's reservation; its own settlement is the only release.
 const outstanding = new Map<string, Set<Promise<void>>>();
 const listeners = new Set<() => void>();
@@ -70,7 +72,7 @@ function useRevision() {
     });
     return () => { cancelled = true; };
   }, [attempt, reloadProfile]);
-  const scope = JSON.stringify([profile?.id, session?.user.last_sign_in_at]);
+  const scope = profile?.id ?? '';
   const refresh = JSON.stringify([attempt, revision, role, session?.expires_at, profile?.updated_at]);
   const checking = verified.attempt !== attempt;
   const denied = !checking && !verified.ok;
@@ -96,8 +98,10 @@ function usePicker(refresh: string | null, scope: string, permission: Promise<bo
         const options = assertRpcResult<CmpOptions>(data, 'list_cmp_options');
         if (!Array.isArray(options.brands)) throw new Error('Invalid picker result');
         if (!cancelled) setLoad({ refresh: revision, options: { ...options } });
-      } catch {
-        if (!cancelled) setLoad({ refresh: revision, options: null });
+      } catch (error) {
+        if (cancelled) return;
+        reportCmpFailure('list_cmp_options', error);
+        setLoad({ refresh: revision, options: null });
       }
     }
     void fetchOptions(refresh);
@@ -216,8 +220,10 @@ function useComparison(admin: boolean, options: CmpOptions | null | undefined, s
         }
         setEditors({ request: current, data: cmpEditors(comparison) });
         setSnapshot({ request: current, data: comparison });
-      } catch {
-        if (!cancelled) setFailure({ request: current, roleChanged: false });
+      } catch (error) {
+        if (cancelled) return;
+        reportCmpFailure('get_brand_vs_generic', error);
+        setFailure({ request: current, roleChanged: false });
       }
     }
     const timer = window.setTimeout(() => void compare(request), readDrafts().rates.length ? 250 : 0);
@@ -272,6 +278,7 @@ function ResultsSummary({ scenario, reset, pending, data, ranked, labelFor }: {
       {data.unknown_parent_ids.map(id => <p role="alert" key={id}>Unavailable brand · {labelFor(id)}</p>)}
       {data.duplicate_parent_ids.map(id => <p role="alert" key={id}>Duplicate brand · {labelFor(id)}</p>)}
       <p role="status" className="text-sm text-secondary">{ranked.rows.length} shown · {ranked.filtered} matching · {ranked.total} total package sizes</p>
+      {ranked.unranked > 0 && <p className="text-sm text-secondary">{ranked.unranked} of these cannot be ranked by this sort and are listed last.</p>}
       {ranked.filtered === 0 && <p>No package sizes match this selection and its filters.</p>}
     </>}
   </>;
@@ -442,7 +449,7 @@ function Comparison({ admin }: { admin: boolean }) {
         </div>
       </div>
       {panel}
-      {saving && <p role="status">Saving shared choice…</p>}
+      {saving && <p role="status">Saving shared choice… If this does not finish, reload the app and check the saved choice before changing it again.</p>}
       {loading && <p role="status">Loading comparison choices…</p>}
       {unavailable && (
         <div role="alert" className="space-y-2 rounded-xl border border-red-200 bg-white p-4">

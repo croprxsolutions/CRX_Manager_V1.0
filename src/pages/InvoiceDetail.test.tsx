@@ -69,9 +69,10 @@ vi.mock('../lib/costFields', async (importOriginal) => ({
   withAdminNestedCosts: async (_table: string, rows: readonly unknown[]) => [...rows],
 }));
 
+const warningSession = vi.hoisted(() => vi.fn(async () => ({ data: { session: { user: { id: 'user-1' } } } })));
 vi.mock('../lib/db', () => ({
   // The version-bearing reads use the invoices_postable view (20261022090000): same rows as invoices here.
-  supabase: { from: (table: string) => mockFrom(table === 'invoices_postable' ? 'invoices' : table), rpc: mockRpc },
+  supabase: { from: (table: string) => mockFrom(table === 'invoices_postable' ? 'invoices' : table), rpc: mockRpc, auth: { getSession: warningSession } },
   supabaseUntyped: {
     from: (table: string) => mockFrom(table),
     rpc: (name: string, args: unknown) => (name === 'customer_credit_exposure' ? mockCreditExposure() : mockRpc(name, args)),
@@ -3450,6 +3451,52 @@ describe('InvoiceDetail — M5 early-pay discount on the invoice page', () => {
     expect(amount).toHaveValue(1230);
   });
 
+  it.each(['next invoice', 'left screen', 'different clerk'])('keeps delayed discount warnings tied to the original invoice (%s)', async destination => {
+    load(posted);
+    let finish!: () => void;
+    const delayed = new Promise(resolve => {
+      finish = () => resolve({ data: [{ ...offer, offer_cents: 0, discount_date: null }], error: null });
+    });
+    let waiting = false;
+    mockRpc.mockImplementation(async (name: string) => {
+      if (name === 'allocate_payment') {
+        waiting = true;
+        return { data: { success: true, total_allocated_cents: 121226, prepay_created_cents: 0 }, error: null };
+      }
+      if (name !== 'get_invoice_early_pay') return { data: null, error: null };
+      if (waiting) { waiting = false; return delayed; }
+      return { data: [offer], error: null };
+    });
+    const view = render(
+      <MemoryRouter initialEntries={['/invoices/inv-123']}>
+        <Link to="/invoices/inv-b">Invoice B</Link>
+        <Routes><Route path="/invoices/:id" element={<InvoiceDetail />} /></Routes>
+      </MemoryRouter>,
+    );
+    fireEvent.click(await screen.findByRole('button', { name: 'Record payment' }));
+    fireEvent.change(await screen.findByRole('spinbutton'), { target: { value: '1212.26' } });
+    await screen.findByText(/filled: pays in full/);
+    fireEvent.click(within(screen.getByRole('dialog', { name: 'Record Payment' })).getByRole('button', { name: /Record Payment/ }));
+    await waitFor(() => expect(mockToast).toHaveBeenCalledWith('success', expect.stringContaining('recorded')));
+    if (destination === 'next invoice') {
+      load({ ...posted, id: 'inv-b', invoice_number: 'CS-0099' });
+      fireEvent.click(screen.getByText('Invoice B'));
+      await screen.findAllByText(/CS-0099/);
+    } else {
+      view.unmount();
+      if (destination === 'different clerk') {
+        warningSession.mockResolvedValueOnce({ data: { session: { user: { id: 'user-2' } } } });
+      }
+    }
+    await act(async () => finish());
+    if (destination === 'different clerk') {
+      expect(mockToast).not.toHaveBeenCalledWith('warning', expect.stringContaining('still owed'));
+    } else {
+      expect(mockToast).toHaveBeenCalledWith('warning', 'Invoice CS-0037: Offer withdrawn; $24.74 still owed');
+    }
+    expect(mockRpc.mock.calls.filter(([name]) => name === 'allocate_payment')).toHaveLength(1);
+  });
+
   it('warns what is still owed when a filled payment took no discount because the offer was withdrawn (S4, Taha 8 Dec)', async () => {
     load(posted);
     mockRpc.mockImplementation((name: string) => Promise.resolve(name === 'get_invoice_early_pay'
@@ -3463,7 +3510,7 @@ describe('InvoiceDetail — M5 early-pay discount on the invoice page', () => {
     fireEvent.change(amount, { target: { value: '1230' } });
     fireEvent.click(screen.getByRole('button', { name: /^Fill \$1,212\.26/ }));
     fireEvent.click(within(screen.getByRole('dialog', { name: 'Record Payment' })).getByRole('button', { name: /Record Payment/ }));
-    await waitFor(() => expect(mockToast).toHaveBeenCalledWith('warning', 'Offer withdrawn; $24.74 still owed'));
+    await waitFor(() => expect(mockToast).toHaveBeenCalledWith('warning', 'Invoice CS-0037: Offer withdrawn; $24.74 still owed'));
   });
 
   it('Fill keeps the check amount and sends the rest to prepay (final Sol F1)', async () => {

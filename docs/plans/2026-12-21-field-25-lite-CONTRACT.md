@@ -345,6 +345,8 @@ after PR 1 is on staging.
 46. The pass's named applicator, now in the office, cannot take a filed record out that way or by Remove; an admin removes it
     with a reason.
 47. Nobody signed in can read `application_record_history` directly.
+48. A product's label maximum raised, lowered or first set after spraying changes neither a sprayed job's warning nor its
+    note; a tank product not on the recipe follows the product.
 35. A dry product stocked in pounds with a 16 oz/ac recipe plans 10 lb on 10 ac ('oz' on a dry product is a dry ounce).
 36. A closed job's tank fix putting the grower's liquid product in pounds is refused (`FIELD_LOAD_CORRECTION_UNIT`).
 37. While a correction is open the record, the four logbooks, the field dashboard, the crew spray record and Lot Trace all
@@ -441,6 +443,12 @@ blocks, or B6/slice 3 scope). No business decision for Mason arose.
 7. **After the pre-staging migration review: fix both, then the same round 8** (build session, 2026-12-22, "Yes, fix both").
    The review, run before round 8, found two HIGH problems. The agreed fixes: nobody reads the spray record history directly;
    Finish refuses a filed pass edited to zero acres and sends the office to Remove. Round 8 was unspent and keeps its limits.
+
+8. **Label maximum: the limit saved with the job** (decision card in the design session, 2026-12-22, "Fix it and keep going").
+   The second pre-staging review found the warning read the product's current maximum. It now uses the maximum the job kept
+   when it was sprayed (20270430090000), a kept "no maximum" included, and the product's own only when the job kept none: a
+   tank product that is not on the job's recipe, or a job with no kept label. Same answer: small, clear fixes from this
+   database review go in without asking each time; a business choice, a returning problem or a BLOCKER or HIGH in round 8 stops.
 
 ## Open business decisions
 

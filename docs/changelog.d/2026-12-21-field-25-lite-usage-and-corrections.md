@@ -5,7 +5,7 @@ job the office now gets, from the database: what each product was planned to use
 tanks say it used (shared tanks and carried leftovers split by acres; reference only, never a bill); a flag on any
 product more than 5% off plan with a choice of planned, actual or a typed amount; a ready-to-bill check; correction
 mode for closed jobs (admin only once invoiced, the invoice never changed, a "usage changed" difference shown); a
-label-maximum warning per pass with an optional office note (never blocks close); lots of a corrected spray record
+label-maximum warning per pass (against the limit saved when the job was sprayed) with an optional office note (never blocks close); lots of a corrected spray record
 cleared for the office to re-enter (Lot Trace always finds them, marked); and one spray-record line per product. While a
 correction is open, its spray records are marked "Being corrected" in the Application Records list, logbooks, field
 dashboard, Lot Trace, Posted Applications and their exports, the customer spray report refuses to print, and lots wait until
@@ -15,6 +15,6 @@ rep whose Lot Trace page is switched off, and on a completed job a removed pass 
 creator or whoever entered it. Stock still moves only
 through the live tank writer. Contract: `docs/plans/2026-12-21-field-25-lite-CONTRACT.md`.
 
-Proof (pending for this version): `node scripts/smoke/prove-field-25-lite-real-schema.mjs`, 63 cases on a disposable database
+Proof (pending for this version): `node scripts/smoke/prove-field-25-lite-real-schema.mjs`, 64 cases on a disposable database
 built from the production baseline (numbers, decisions, retries, races, roles, corrections, stock round trip, reverse).
 Not verified: any screen (PR 2), staging, or production; no live apply was made.

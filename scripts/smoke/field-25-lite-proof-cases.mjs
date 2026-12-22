@@ -369,6 +369,33 @@ export async function prove({ H, say, CASES, SQL, HASH, CANDIDATE, REVERSE, spaw
       && note7.label_note_id === note7again.label_note_id && notes7 === '1'
       && flags7 === 'LABEL_RATE_NOT_COMPARABLE:P7n,LABEL_RATE_OVER:P7' && unchecked7 === 'P7n');
 
+  // 48. The label maximum is the one the job kept when it was sprayed; a product not on the recipe (nothing kept) uses its own.
+  const P48 = mkProduct({ max: 1, maxUnit: 'gal' }); // over when sprayed; the catalog maximum is raised later
+  const P48low = mkProduct({ max: 5, maxUnit: 'gal' }); // fine when sprayed; the catalog maximum is lowered later
+  const P48none = mkProduct(); // no maximum when sprayed; the catalog gains one later
+  const P48sub = mkProduct({ max: 1, maxUnit: 'gal' }); // mixed in without being on the recipe
+  const V48 = mkVehicle();
+  const J48 = mkJob({ fields: [10], recipe: [P48, P48low, P48none].map((product) => ({ product, rate: 1.5 })), vehicle: V48 });
+  const L48 = nid();
+  confirm(L48, { vehicle: V48, jobs: [J48.job], finished: 100, inputs: [...[P48, P48low, P48none].map((product, i) => ({ product, amount: 15, job: J48.job, line: J48.lines[i] })),
+    { product: P48sub, amount: 15, job: J48.job }] });
+  pass(J48.job, J48.fields[0], 10, [[L48, 10]]);
+  close(J48.job);
+  call(REP, `public.save_field_job_label_note('${J48.job}'::uuid,'${P48}'::uuid,'${noteState(J48.job, P48)}','reviewed','note48')`, 'note 48');
+  const names48 = { [P48]: 'raised', [P48low]: 'lowered', [P48none]: 'gained', [P48sub]: 'off-recipe' };
+  const over48 = () => usage(J48.job).label_over.map((x) => `${names48[x.product_id]}:max ${Number(x.max_rate)} ${x.max_rate_unit}:${x.covered}`).sort().join(',') || 'none';
+  const before48 = over48();
+  psql(`BEGIN; SET LOCAL session_replication_role=replica;
+    UPDATE public.products SET max_label_rate=5,max_label_rate_unit='qt' WHERE id='${P48}';
+    UPDATE public.products SET max_label_rate=1,max_label_rate_unit='gal' WHERE id IN ('${P48low}','${P48none}');
+    UPDATE public.products SET max_label_rate=5 WHERE id='${P48sub}'; COMMIT;`);
+  const after48 = over48();
+  const cover48 = val(`SELECT (covers->0->>'max_rate')::numeric::float8||' '||(covers->0->>'max_rate_unit') FROM public.field_job_label_notes WHERE job_id='${J48.job}';`);
+  caseResult(48, 'Label maximum: product edits after spraying (raised, lowered, newly set) never change a sprayed job\'s warning or its note; a tank product not on the recipe uses its own current maximum',
+    'before: off-recipe over, raised over and covered; after: raised still over 1 gal and covered, lowered and gained not over, off-recipe follows the product; note holds 1 gal',
+    `before ${before48}; after ${after48}; note ${cover48}`,
+    before48 === 'off-recipe:max 1 gal:false,raised:max 1 gal:true' && after48 === 'raised:max 1 gal:true' && cover48 === '1 gal');
+
   // ---------------------------------------------------------------------------------------------------------------
   // 9 + 15 + 16 + 23 + 11b. Correction on a closed, not invoiced job.
   // ---------------------------------------------------------------------------------------------------------------

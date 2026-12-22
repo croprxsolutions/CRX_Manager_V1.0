@@ -15,6 +15,10 @@ BEGIN
      OR to_regprocedure('public._field_work_tank_state(uuid)') IS NULL THEN
     RAISE EXCEPTION 'FIELD_25_PREFLIGHT: apply 20270419170000 (tank flag) first';
   END IF;
+  IF (SELECT count(*) FROM pg_attribute WHERE attrelid=to_regclass('public.job_product_epa') AND NOT attisdropped
+       AND attname IN ('max_label_rate','max_label_rate_unit','label_source')) <> 3 THEN
+    RAISE EXCEPTION 'FIELD_25_PREFLIGHT: apply 20270430090000 (label values kept on a sprayed job) first';
+  END IF;
   IF to_regclass('public.field_job_billing_decisions') IS NOT NULL
      OR to_regprocedure('public.get_field_job_usage(uuid)') IS NOT NULL THEN
     RAISE EXCEPTION 'FIELD_25_PREFLIGHT: this migration was already applied';
@@ -440,6 +444,9 @@ REVOKE ALL ON FUNCTION public._field_job_billable_changed(jsonb,jsonb) FROM PUBL
 -- comparable = false when a unit cannot be converted to the label unit; over = above the maximum. Both are warnings
 -- only (Mason, 2026-12-21). It reads the size's own maximum only; EPA-registry maxima and per-100-gallon limits are
 -- the hard-gate follow-up. rate is the highest segment rate, in the label maximum's unit.
+-- The maximum is the one the job kept when it was sprayed (job_product_epa, 20270430090000), rate and unit as one pair, a
+-- kept "no maximum" included, so a later product edit never changes a sprayed job's warning or its note. The product's own
+-- maximum is read only when the job kept none: a tank product that is not on the job's recipe, or label_source NULL.
 CREATE FUNCTION public._field_job_label_check(p_job_id uuid)
 RETURNS TABLE(record_id uuid, product_id uuid, product_name text, rate numeric, max_rate numeric,
   max_rate_unit text, comparable boolean, over boolean)
@@ -461,21 +468,27 @@ AS $function$
       FROM seg CROSS JOIN LATERAL jsonb_to_recordset(public._field_load_carried_mix(seg.carried_in_from_load_id, seg.carried_in_gallons))
         AS c(product_id uuid, amount numeric, unit text)
      WHERE seg.carried_in_from_load_id IS NOT NULL AND seg.carried_in_gallons > 0 AND c.amount > 0
+  ), limits AS (
+    SELECT p.id AS product_id, p.product_name, p.product_form::text AS product_form,
+           CASE WHEN k.label_source IS NOT NULL THEN k.max_label_rate ELSE p.max_label_rate END AS max_label_rate,
+           CASE WHEN k.label_source IS NOT NULL THEN k.max_label_rate_unit ELSE p.max_label_rate_unit END AS max_label_rate_unit
+      FROM public.products p LEFT JOIN public.job_product_epa k ON k.job_id = p_job_id AND k.product_id = p.id
+     WHERE p.id IN (SELECT doses.product_id FROM doses)
   ), per_segment AS (
     SELECT d.record_id, d.segment_id, d.product_id,
            -- Sol r1: a dotted unit ('fl. oz/acre') would not meet the catalog's 'fl oz' row, so dots are read as spaces.
-           sum(public._field_load_convert_to_stock(d.dose, public._field_job_label_unit(d.unit, p.product_form::text),
-             public._field_job_label_unit(p.max_label_rate_unit, p.product_form::text), p.product_form::text)) AS rate,
-           bool_and(public._field_load_convert_to_stock(d.dose, public._field_job_label_unit(d.unit, p.product_form::text),
-             public._field_job_label_unit(p.max_label_rate_unit, p.product_form::text), p.product_form::text) IS NOT NULL) AS comparable
-      FROM doses d JOIN public.products p ON p.id = d.product_id
+           sum(public._field_load_convert_to_stock(d.dose, public._field_job_label_unit(d.unit, p.product_form),
+             public._field_job_label_unit(p.max_label_rate_unit, p.product_form), p.product_form)) AS rate,
+           bool_and(public._field_load_convert_to_stock(d.dose, public._field_job_label_unit(d.unit, p.product_form),
+             public._field_job_label_unit(p.max_label_rate_unit, p.product_form), p.product_form) IS NOT NULL) AS comparable
+      FROM doses d JOIN limits p ON p.product_id = d.product_id
      -- A stored maximum of zero is a maximum too (the label editor accepts it): any positive dose is over (Luna r1 #2).
      WHERE p.max_label_rate IS NOT NULL AND p.max_label_rate >= 0
      GROUP BY d.record_id, d.segment_id, d.product_id
   )
   SELECT ps.record_id, ps.product_id, p.product_name, max(ps.rate) FILTER (WHERE ps.comparable), p.max_label_rate, p.max_label_rate_unit,
          bool_and(ps.comparable), COALESCE(bool_or(ps.comparable AND round(ps.rate, 10) > p.max_label_rate), false)
-    FROM per_segment ps JOIN public.products p ON p.id = ps.product_id
+    FROM per_segment ps JOIN limits p ON p.product_id = ps.product_id
    GROUP BY ps.record_id, ps.product_id, p.product_name, p.max_label_rate, p.max_label_rate_unit
 $function$;
 REVOKE ALL ON FUNCTION public._field_job_label_check(uuid) FROM PUBLIC, anon, authenticated, service_role;

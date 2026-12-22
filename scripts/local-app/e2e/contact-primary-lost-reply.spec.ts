@@ -66,6 +66,7 @@ test('a promotion that commits but loses its reply is shown as saved (add, then 
   // Edit another contact, change a detail and promote it; the first contact stops being primary.
   localSql(`INSERT INTO public.customer_contacts (customer_id, name, is_primary) VALUES ('${customerId}', '${editName}', false);`);
   await page.reload();
+  if (!(await add.isVisible())) await page.getByRole('button', { name: /^Contacts/ }).first().click();
   const row = page.locator('div.p-4').filter({ hasText: editName }).first();
   await row.getByRole('button', { name: 'Edit' }).click();
   const editForm = page.getByRole('dialog').filter({ hasText: 'Save Contact' });

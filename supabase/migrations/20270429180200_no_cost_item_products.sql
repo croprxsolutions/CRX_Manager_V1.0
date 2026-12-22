@@ -230,15 +230,24 @@ CREATE TRIGGER zzzz_crx_no_cost_item_line BEFORE INSERT OR UPDATE ON public.purc
 --     postflight refuses the migration if a product-linked table is neither covered here nor listed there as product
 --     setup, so none can be missed. Product setup itself (inventory row, supplier links, label drafts, pricing at $0) is not
 --     a transaction and leaves a new product eligible.
+--     A tote fill or stock split that moves stock between a no-cost item and any other product is refused: the stock
+--     would lose (or gain) its inventory value (Sol, 2026-12-22). Checked after the update, which waits for a mark in
+--     progress, so neither can slip past the other. The message does not name the mark: Office may split stock.
 CREATE FUNCTION public._end_no_cost_eligibility()
 RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $function$
 BEGIN
   IF TG_TABLE_NAME = 'tote_fills' THEN
     UPDATE public.products SET no_cost_eligible = false, updated_at = now()
      WHERE id IN (NEW.tote_product_id, NEW.bulk_product_id) AND no_cost_eligible AND NOT no_cost_item;
+    IF (SELECT count(*) FROM public.products WHERE id IN (NEW.tote_product_id, NEW.bulk_product_id) AND no_cost_item) = 1 THEN
+      RAISE EXCEPTION 'TOTE_FILL_NOT_ALLOWED: stock cannot be moved between these two products. Ask an admin.' USING ERRCODE = 'P0001';
+    END IF;
   ELSIF TG_TABLE_NAME = 'product_stock_splits' THEN
     UPDATE public.products SET no_cost_eligible = false, updated_at = now()
      WHERE id IN (NEW.source_product_id, NEW.target_product_id) AND no_cost_eligible AND NOT no_cost_item;
+    IF (SELECT count(*) FROM public.products WHERE id IN (NEW.source_product_id, NEW.target_product_id) AND no_cost_item) = 1 THEN
+      RAISE EXCEPTION 'STOCK_SPLIT_NOT_ALLOWED: stock cannot be moved between these two products. Ask an admin.' USING ERRCODE = 'P0001';
+    END IF;
   ELSIF NEW.product_id IS NOT NULL THEN
     UPDATE public.products SET no_cost_eligible = false, updated_at = now()
      WHERE id = NEW.product_id AND no_cost_eligible AND NOT no_cost_item;

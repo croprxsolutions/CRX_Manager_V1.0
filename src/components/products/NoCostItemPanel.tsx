@@ -49,8 +49,10 @@ export default function NoCostItemPanel({ product, profileId, busy, onMarked }: 
 
   const mark = async (reason: string) => {
     // Checked here so the typed reason stays on screen; the database refuses it too.
-    if (reason.length > 500) {
-      toast('error', `Keep the reason to 500 characters or fewer (it is ${reason.length} now).`);
+    // Counted as the database counts: an emoji is one character.
+    const length = Array.from(reason).length;
+    if (length > 500) {
+      toast('error', `Keep the reason to 500 characters or fewer (it is ${length} now).`);
       return;
     }
     const scope = JSON.stringify([product.id, reason]);

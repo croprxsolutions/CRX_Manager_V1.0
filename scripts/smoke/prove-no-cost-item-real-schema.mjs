@@ -260,6 +260,12 @@ try {
   assert.equal(bodiesAfter, original, 'the rollback restores every replaced function exactly and drops the new ones');
   assert.equal(columnsAfter, '0', 'the rollback drops the no-cost item columns');
   step('rollback: installed then reversed, every replaced function is back byte-for-byte and the new objects are gone');
+  const drifted = psql(`BEGIN;\n\\i /tmp/nc-candidate-${RUN}.sql
+    DO $d$ BEGIN EXECUTE replace(pg_get_functiondef('public._snapshot_quote_item_cost()'::regprocedure), 'BEGIN', 'BEGIN -- later change'); END $d$;
+\\i /tmp/nc-reverse-${RUN}.sql\nROLLBACK;`, { allowFailure: true });
+  assert.notEqual(drifted.status, 0, 'the rollback refuses over a later version of a function');
+  assert.match(err(drifted), /NO_COST_ITEM_REVERSE_CHANGED: _snapshot_quote_item_cost/);
+  step('rollback: refused when a later change replaced one of the functions');
   step(`regression: ${CHAINS.filter((n) => before[n] === 'pass').length} of ${CHAINS.length} covering chains pass without the candidate; every one still passes with it (same database)`);
 
   // A product-linked table nobody classified stops the migration instead of leaving a gap in eligibility.
@@ -380,6 +386,22 @@ ROLLBACK;`, { allowFailure: true });
   refused(mark(ADMIN, POCOST, 'free', `nc-m9-${RUN}`), 'purchase costs', 'product with a kept purchase cost');
   const first = ok(mark(ADMIN, P.water, 'Water is free to customers', `nc-m5-${RUN}`), 'admin marks water');
   const again = ok(mark(ADMIN, P.water, 'Water is free to customers', `nc-m5-${RUN}`), 'replay');
+  // Stock never moves between a no-cost item and another product, in either direction (Sol, 2026-12-22).
+  const move = (table, a, b) => psql(`BEGIN; ALTER TABLE public.${table} DISABLE TRIGGER ALL;
+    ALTER TABLE public.${table} ENABLE TRIGGER zzzz_crx_end_no_cost_eligibility;
+    ${table === 'tote_fills' ? `INSERT INTO public.tote_fills (tote_product_id, bulk_product_id, totes, gallons, bulk_unit, bulk_quantity, bulk_before,
+      bulk_after, tote_before, tote_after, bulk_ledger_rows, tote_ledger_rows, out_transaction_id, in_transaction_id, performed_by)
+    VALUES ('${a}', '${b}', 1, 250, 'Gal', 250, 5000, 4750, 0, 1, 1, 1, gen_random_uuid(), gen_random_uuid(), '${ADMIN}');`
+    : `INSERT INTO public.product_stock_splits (source_product_id, target_product_id, containers, quantity, stock_unit, reason, source_before,
+      source_after, target_before, target_after, out_transaction_id, in_transaction_id, idempotency_key, request_fingerprint, performed_by)
+    VALUES ('${a}', '${b}', 1, 250, 'Gal', 'split', 500, 250, 0, 250, gen_random_uuid(), gen_random_uuid(), 'nc-move-${RUN}', 'x', '${ADMIN}');`}
+    ROLLBACK;`, { user: 'supabase_admin', allowFailure: true });
+  for (const [a, b] of [[P.water, P.used], [P.used, P.water]]) {
+    refused(move('product_stock_splits', a, b), 'STOCK_SPLIT_NOT_ALLOWED', 'split between a no-cost item and a paid product');
+    refused(move('tote_fills', a, b), 'TOTE_FILL_NOT_ALLOWED', 'tote fill between a no-cost item and a paid product');
+  }
+  ok(move('product_stock_splits', TOTE, BULK), 'a split between two unmarked products still works');
+  step('stock moves: a split or tote fill between a no-cost item and another product is refused, both ways');
   assert.equal(again.trim(), first.trim(), 'the same key replays the same result');
   assert.equal(scalar(`SELECT no_cost_item || '|' || no_cost_item_reason || '|' || (no_cost_item_marked_by = '${ADMIN}') FROM public.products WHERE id = '${P.water}';`),
     'true|Water is free to customers|true');

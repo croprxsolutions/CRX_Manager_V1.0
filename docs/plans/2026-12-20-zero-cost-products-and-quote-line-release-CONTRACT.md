@@ -279,3 +279,11 @@ Reviewer agents (rls-security, migration-drift, compliance, types) found no BLOC
 - **Pre-staging review 12, H1:** naming each `product_` table showed that `product_stock_splits` had been skipped; it now ends
   eligibility for both products, like a tote fill.
 - **Accepted:** two simultaneous first saves of the same new products can deadlock; one needs a retry.
+
+## Sol round 3 (2026-12-22)
+
+- **HIGH, stock moved into a no-cost item:** Office could split paid stock into a marked product, so its inventory value
+  disappeared and it could be sold at $0. A stock split or tote fill between a marked product and any other product is now
+  refused, both ways (`STOCK_SPLIT_NOT_ALLOWED`, `TOTE_FILL_NOT_ALLOWED`). The message does not name the mark.
+- Also: the rollback script stops on any refusal and refuses over a later version of a function it restores; the reason
+  box counts characters as the database does.

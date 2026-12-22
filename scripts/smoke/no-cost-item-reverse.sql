@@ -2,6 +2,8 @@
 -- Restores the eight functions exactly as they were before the migration and removes the no-cost item objects.
 -- Refuses once any product is marked: those lines carry a valid $0 cost that the old checks would strand, so after
 -- the first mark the change is forward-only (fix forward instead).
+-- A refusal stops the file, whatever psql was told on the command line.
+\set ON_ERROR_STOP on
 SET LOCAL lock_timeout = '5s';
 
 CREATE TEMP TABLE no_cost_item_reverse_tx ON COMMIT DROP AS SELECT pg_current_xact_id()::text AS transaction_id;
@@ -27,6 +29,32 @@ BEGIN
   END IF;
 END
 $guard$;
+
+-- Each function must still be the one the migration installed, so no later change is overwritten.
+DO $pins$
+DECLARE
+  v_expected jsonb := jsonb_build_object(
+    '_snapshot_quote_item_cost', '7902401c2727a5264b50b51b49153da6',
+    '_enforce_below_cost_line', 'edb02d3d924a28a6e3cb3753220919ab',
+    '_convert_quote_to_order_owner_impl', 'a0630758801128216f3445b8612abe95',
+    '_draw_down_quote_below_cost_impl_20260810', '637cbf1a3cd46ad3251dbf5289eaeca7',
+    '_duplicate_quote_below_cost_impl_20260810', '882f656d6021e3431ede2d85c3269bab',
+    '_restore_quote_version_owner_impl', 'ed192dfe0554c0e0dbd04fdd55854f76',
+    '_job_transfer_line_price_20270207', '760278c0a55f64ae5a20111eb63007d6',
+    'get_admin_cost_fields', '87fe95fffa202663bc0ce8aede65131c');
+  v_name text;
+  v_count int;
+  v_md5 text;
+BEGIN
+  FOR v_name IN SELECT jsonb_object_keys(v_expected) LOOP
+    SELECT count(*), max(md5(replace(p.prosrc, chr(13), ''))) INTO v_count, v_md5
+      FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace AND p.proname = v_name;
+    IF v_count <> 1 OR v_md5 IS DISTINCT FROM v_expected ->> v_name THEN
+      RAISE EXCEPTION 'NO_COST_ITEM_REVERSE_CHANGED: % is not the version this migration installed; fix forward', v_name;
+    END IF;
+  END LOOP;
+END
+$pins$;
 
 CREATE OR REPLACE FUNCTION public._snapshot_quote_item_cost()
 RETURNS trigger

@@ -60,4 +60,10 @@ describe('marking a no-cost item', () => {
     expect(mockRpc).not.toHaveBeenCalled();
     expect(screen.getByPlaceholderText('Why does it have no cost?')).toHaveValue('x'.repeat(501));
   });
+
+  it('counts an emoji as one character, as the database does', async () => {
+    mockRpc.mockResolvedValue({ data: { product_id: 'p1', no_cost_item: true }, error: null });
+    submit(`a${'😀'.repeat(250)}`);
+    await waitFor(() => expect(mockRpc).toHaveBeenCalled());
+  });
 });

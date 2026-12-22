@@ -159,8 +159,9 @@ export interface ApplicatorSheetProduct {
   total_unit: string | null;
   /**
    * True only when total_applied is the job's own saved total (scaled to sprayed acres once finished),
-   * in its own saved unit, with a rate and acres behind it. The Original sheet prints "Not available" otherwise (#3450): a rate in oz
-   * times acres is not a total in GAL, and a saved 0 on a line with a rate means none was entered.
+   * in its own saved unit, on a job with acres. The Original sheet prints "Not available" otherwise (#3450):
+   * a rate in oz times acres is not a total in GAL, and a saved 0 usually means none was entered. The rate
+   * itself may be blank: an unpriced line, such as customer-supplied product, can be saved with only a total.
    */
   total_is_saved?: boolean;
   /** "12.5 gal" / "40 lb" gallon-or-pound equivalent of total_applied; null if not convertible. */
@@ -394,7 +395,7 @@ export function buildApplicatorSheetData(input: BuildSheetInput): ApplicatorShee
       total_applied: roundedTotal,
       total_unit: totalUnit,
       total_is_saved: isPositive(p.total_quantity) && isPositive(roundedTotal) && Boolean(p.unit?.trim())
-        && isPositive(p.rate_per_acre) && totalAcres > 0,
+        && totalAcres > 0,
       total_gl_lb: conv ? `${fmtNum(conv.value)} ${conv.unit}` : null,
       product_form: p.product_form,
       product_id: p.product_id ?? null,

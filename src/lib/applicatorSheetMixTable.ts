@@ -15,7 +15,8 @@ export function mixTable(
   // Only a Custom layout can hide the total; the Original sheet always carries it (#3450).
   const showApplied = Boolean(data.filedPasses) || !theme.enhanced || theme.columns.total_applied;
   const savedTotalsOnly = !theme.enhanced && !data.filedPasses;
-  if (showApplied) head.push('Total Applied');
+  // On the Original sheet the crew reads this before spraying: it is the whole job's amount, not one tank's.
+  if (showApplied) head.push(savedTotalsOnly ? 'Job Total' : 'Total Applied');
   if (theme.enhanced && theme.columns.gl_lb) head.push('gal/lb Equiv.');
   if (theme.enhanced && theme.columns.rei) head.push('REI');
   if (theme.enhanced && theme.columns.phi) head.push('PHI');
@@ -24,7 +25,7 @@ export function mixTable(
     const rate = p.rate_per_acre != null ? formatRatePerAcre(p.rate_per_acre, p.rate_unit) : '—';
     const row: string[] = [p.product_name, p.epa_registration?.trim() || '—', rate];
     if (showApplied) {
-      // Label the Total Applied magnitude with its OWN measure unit (total_unit),
+      // Label the total with its OWN measure unit (total_unit),
       // not the per-acre rate_unit — matches the in-page preview / loader worksheet.
       const applied = p.total_applied != null ? `${fmtAppliedAmount(p.total_applied)} ${p.total_unit || ''}`.trim() : '—';
       // The crew loads from the Original sheet, so it never prints a worked-out or zero total.

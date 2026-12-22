@@ -317,7 +317,7 @@ describe('generateApplicatorSheetPdf totals on the Original sheet (#3450)', () =
     const table = autoTable.mock.calls
       .map((c) => c[1] as { head: string[][]; body: string[][]; rowPageBreak?: string; columnStyles?: unknown })
       .find((o) => o.head[0].includes('Rate / Acre'))!;
-    const column = table.head[0].indexOf('Total Applied');
+    const column = table.head[0].findIndex((heading) => heading === 'Job Total' || heading === 'Total Applied');
     return { table, totals: column < 0 ? null : table.body.map((row) => row[column]) };
   }
 
@@ -328,17 +328,21 @@ describe('generateApplicatorSheetPdf totals on the Original sheet (#3450)', () =
       line('Fraction', { unit: 'PT', total_quantity: 12345.67891 }),
     ];
     const original = await mixTable('original', products);
-    expect(original.table.head[0]).toEqual(['Product', 'EPA Reg. No.', 'Rate / Acre', 'Total Applied']);
+    expect(original.table.head[0]).toEqual(['Product', 'EPA Reg. No.', 'Rate / Acre', 'Job Total']);
     expect(original.totals).toEqual(['30 GAL', '180 LB', '12,345.6789 PT']);
-    expect((await mixTable('enhanced', products)).totals).toEqual(original.totals);
+    const enhanced = await mixTable('enhanced', products);
+    expect(enhanced.totals).toEqual(original.totals);
+    for (const { table } of [enhanced, await mixTable('custom', products), await mixTable('original', products, true)]) {
+      expect(table.head[0][3]).toBe('Total Applied');
+    }
   });
 
   it('says "Not available" instead of working out, guessing or zeroing a total', async () => {
     const { totals } = await mixTable('original', [
       line('No total', { total_quantity: null }), line('Zero', { total_quantity: 0 }),
-      line('No unit', { unit: '' }), line('No rate', { rate_per_acre: null }), line('Good'),
+      line('No unit', { unit: '' }), line('No rate', { rate_per_acre: null, rate_unit: null, total_quantity: 5 }), line('Good'),
     ]);
-    expect(totals).toEqual(['Not available', 'Not available', 'Not available', 'Not available', '30 GAL']);
+    expect(totals).toEqual(['Not available', 'Not available', 'Not available', '5 GAL', '30 GAL']);
   });
 
   it('keeps a total and its unit on one page, and leaves the other formats and filed batches as they were', async () => {

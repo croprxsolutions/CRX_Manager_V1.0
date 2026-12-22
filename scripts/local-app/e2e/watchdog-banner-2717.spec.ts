@@ -4,7 +4,7 @@ import { localSql } from './local-db';
 
 // #2717 proof: the inline Watchdog banner on each screen that shows it, and Reconcile during a recheck. Invented data only.
 const [customer, field, job, invoice, fieldInvoice, stock] = Array.from({ length: 6 }, () => randomUUID());
-const [invoiceFlag, fieldFlag, replacementFlag] = Array.from({ length: 3 }, () => randomUUID());
+const [invoiceFlag, secondFlag, fieldFlag, replacementFlag] = Array.from({ length: 4 }, () => randomUUID());
 const tag = job.slice(0, 6);
 const dismissRpc = '**/rest/v1/rpc/dismiss_watchdog_flag';
 const invoiceFlagSql = (id: string, invoiceId: string, message: string) => `INSERT INTO public.watchdog_flags
@@ -28,6 +28,7 @@ test.beforeAll(() => {
     INSERT INTO public.inventory (id, product_id, location, quantity_available)
       SELECT '${stock}', id, 'Invented Dock ${tag}', -5 FROM public.products WHERE inventory_unit IS NOT NULL ORDER BY created_at LIMIT 1;
     ${invoiceFlagSql(invoiceFlag, invoice, `Invented invoice flag ${tag}`)}
+    ${invoiceFlagSql(secondFlag, invoice, `Invented second flag ${tag}`)}
     ${invoiceFlagSql(fieldFlag, fieldInvoice, `Invented field flag ${tag}`)}
     COMMIT;`);
 });
@@ -72,6 +73,24 @@ test('job: a saved dismissal with a lost reply settles on the first choice', asy
   await page.reload();
   await expect(page.getByText(`WD-${tag}`).first()).toBeVisible({ timeout: 20_000 });
   await expect(flag).toBeHidden();
+});
+
+test('invoice: choices close during a hung save, and a late save says so', async ({ page }) => {
+  await page.goto(`/invoices/${invoice}`);
+  const flag = page.getByText(`Invented second flag ${tag}`);
+  await expect(flag).toBeVisible({ timeout: 20_000 });
+  const item = page.locator('div.bg-amber-50').filter({ has: flag });
+  let release!: () => void;
+  const held = new Promise<void>((done) => { release = done; });
+  await page.route(dismissRpc, async (route) => { await held; await route.continue(); }, { times: 1 });
+  await item.getByRole('button', { name: 'Dismiss' }).click();
+  await item.getByRole('button', { name: 'Looks fine' }).click();
+  await item.getByRole('button', { name: 'Cancel' }).click();
+  await expect(item.getByText('Your choice is still being saved…')).toBeVisible();
+  release();
+  await expect(page.getByText('The flag you closed was dismissed. Closing the choices did not undo it.')).toBeVisible();
+  await expect(flag).toBeHidden();
+  expect(saved(`f.id = '${secondFlag}'`)).toBe('1:looks_fine');
 });
 
 test('invoice: a dismissal that never reached the server is retried once', async ({ page }) => {
@@ -132,10 +151,15 @@ test('cleanup: the server refuses a changed balance, and Reconcile waits for a r
   await expect(reconcile).toHaveAttribute('aria-disabled', 'true');
   await expect(page.getByText(/Stock changed since you opened this/)).toBeHidden(); // that message covers the button
   await reconcile.click({ force: true });
-  await expect(page.getByText('The list is being rechecked. Reconcile again when it finishes.')).toBeVisible();
+  await expect(page.getByText('The stock is being rechecked. When it finishes, check the new balance before you reconcile.')).toBeVisible();
   await page.screenshot({ path: test.info().outputPath('cleanup-recheck.png') });
   expect([sent, onHand()]).toEqual([1, '-3']);
+  // The read never answers: after 10 seconds staff can press again, and the held read is let go later.
+  await expect(page.getByText(/The recheck is taking a long time/)).toBeVisible({ timeout: 15_000 });
+  await expect(page.getByRole('button', { name: 'Refresh again' })).toBeEnabled();
+  await page.screenshot({ path: test.info().outputPath('cleanup-hung.png') });
   release();
+  await expect(page.getByRole('button', { name: 'Refresh', exact: true })).toBeVisible();
   await expect(reconcile).not.toHaveAttribute('aria-disabled');
   await reconcile.click();
   await expect(row).toHaveCount(0);

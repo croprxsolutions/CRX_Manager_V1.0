@@ -140,6 +140,10 @@ function describeAlert(a: IntegrityAlertRow): { title: string; detail: string } 
   }
 }
 
+// How long a recheck may hold Reconcile and Refresh. A read can hang for good, and the server refuses a changed
+// balance anyway, so a slow recheck lets staff through instead of locking the screen until a reload.
+const STOCK_RECHECK_PAUSE_MS = 10_000;
+
 export default function IntegrityCleanupPanel() {
   const { profile } = useAuth();
   const { toast } = useToast();
@@ -151,6 +155,8 @@ export default function IntegrityCleanupPanel() {
 
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
+  // True only while the stock rows are being reread, and never for longer than STOCK_RECHECK_PAUSE_MS.
+  const [stockRechecking, setStockRechecking] = useState(false);
   const [negatives, setNegatives] = useState<NegativeInvRow[]>([]);
   const [overReceived, setOverReceived] = useState<OverReceivedRow[]>([]);
   const [unbilled, setUnbilled] = useState<UnbilledDeliveryRow[]>([]);
@@ -179,6 +185,7 @@ export default function IntegrityCleanupPanel() {
     const seq = ++fetchSeq.current;
     const isStale = () => seq !== fetchSeq.current;
     setRefreshing(true);
+    setStockRechecking(true);
     setInvoiceCoverageFailed(false);
     try {
       // F3 fix: Promise.allSettled instead of Promise.all so a single query
@@ -299,6 +306,7 @@ export default function IntegrityCleanupPanel() {
         if (negRes.error) Sentry.captureException(negRes.error);
         setNegatives([]);
       }
+      setStockRechecking(false); // the stock rows are current; the billing reads below can take much longer
 
       if (overRes.data) {
         const rows = overRes.data as unknown as Array<{
@@ -475,6 +483,7 @@ export default function IntegrityCleanupPanel() {
       if (!isStale()) {
         setLoading(false);
         setRefreshing(false);
+        setStockRechecking(false);
       }
     }
   }, [toast]);
@@ -482,6 +491,15 @@ export default function IntegrityCleanupPanel() {
   useEffect(() => {
     fetchAll();
   }, [fetchAll]);
+
+  useEffect(() => {
+    if (!stockRechecking || loading) return;
+    const timer = setTimeout(() => {
+      setStockRechecking(false);
+      toast('info', 'The recheck is taking a long time, so the balances shown may be old. You can reconcile or refresh again.');
+    }, STOCK_RECHECK_PAUSE_MS);
+    return () => clearTimeout(timer);
+  }, [stockRechecking, loading, toast]);
 
   const handleReconcile = async (row: NegativeInvRow) => {
     if (!profile) return;
@@ -581,8 +599,8 @@ export default function IntegrityCleanupPanel() {
   };
 
   const requestReconcile = (row: NegativeInvRow) => {
-    if (refreshing) {
-      toast('info', 'The list is being rechecked. Reconcile again when it finishes.');
+    if (stockRechecking) {
+      toast('info', 'The stock is being rechecked. When it finishes, check the new balance before you reconcile.');
       return;
     }
     void handleReconcile(row);
@@ -705,11 +723,11 @@ export default function IntegrityCleanupPanel() {
         <button
           type="button"
           onClick={fetchAll}
-          disabled={refreshing}
+          disabled={stockRechecking}
           className="inline-flex items-center gap-2 rounded-lg border border-gray-300 bg-white px-4 py-2 text-sm font-medium text-gray-700 hover:bg-gray-50 disabled:opacity-50"
         >
           <RefreshCw className={`w-4 h-4 ${refreshing ? 'animate-spin' : ''}`} />
-          {refreshing ? 'Refreshing…' : 'Refresh'}
+          {!refreshing ? 'Refresh' : stockRechecking ? 'Refreshing…' : 'Refresh again'}
         </button>
       </div>
 
@@ -845,7 +863,7 @@ export default function IntegrityCleanupPanel() {
                         <Button
                           onClick={() => requestReconcile(row)}
                           loading={input.busy}
-                          aria-disabled={refreshing || undefined}
+                          aria-disabled={stockRechecking || undefined}
                           className="aria-disabled:opacity-50 aria-disabled:cursor-not-allowed"
                         >
                           Reconcile

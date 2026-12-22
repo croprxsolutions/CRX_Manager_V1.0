@@ -132,6 +132,47 @@ describe('WatchdogFlagBanner — a dismissal that does not go to plan (#2717)', 
     expect(await screen.findByRole('alert')).toHaveTextContent('The flag was not dismissed. Try again.');
   });
 
+  it('keeps saying it could not confirm when a later try is refused after a lost reply', async () => {
+    dismiss
+      .mockImplementationOnce(() => Promise.reject(new TypeError('Failed to fetch')))
+      .mockImplementationOnce(() => refusal('JWT expired'))
+      .mockImplementationOnce(() => refusal('canceling statement due to statement timeout'));
+    render(ui('job-1'));
+    await openChoices();
+    for (let tries = 1; tries <= 3; tries += 1) {
+      press('Looks fine');
+      await waitFor(() => expect(dismiss).toHaveBeenCalledTimes(tries));
+      expect(await screen.findByRole('alert')).toHaveTextContent('Could not confirm the flag was dismissed. Try again.');
+    }
+    press('Looks fine');
+    await waitFor(() => expect(screen.queryByText('Check acres')).not.toBeInTheDocument());
+  });
+
+  it.each(['saved', 'lost'])('closes the choices during a hung save, sends no second one, and is honest when it is %s', async (outcome) => {
+    let settle!: () => void;
+    dismiss.mockImplementationOnce(() => new Promise((resolve, reject) => {
+      settle = () => outcome === 'saved' ? resolve({ data: {}, error: null }) : reject(new TypeError('Failed to fetch'));
+    }));
+    render(ui('job-1'));
+    await openChoices();
+    press('Looks fine');
+    press('Cancel');
+    expect(screen.queryByRole('button', { name: 'Looks fine' })).not.toBeInTheDocument();
+    expect(screen.getByText('Your choice is still being saved…')).toBeInTheDocument();
+    await openChoices();
+    press('Needs fix');
+    expect(dismiss).toHaveBeenCalledTimes(1);
+    press('Cancel');
+    await act(async () => { settle(); });
+    if (outcome === 'saved') {
+      expect(await screen.findByText('The flag you closed was dismissed. Closing the choices did not undo it.')).toBeInTheDocument();
+      expect(screen.queryByText('Check acres')).not.toBeInTheDocument();
+    } else {
+      expect(await screen.findByRole('alert')).toHaveTextContent('Could not confirm the flag was dismissed. Try again.');
+      expect(screen.getByRole('button', { name: 'Dismiss' })).toBeInTheDocument();
+    }
+  });
+
   it('settles on the first choice when the other one is pressed after a lost reply', async () => {
     dismiss
       .mockImplementationOnce(() => Promise.reject(new TypeError('Failed to fetch')))

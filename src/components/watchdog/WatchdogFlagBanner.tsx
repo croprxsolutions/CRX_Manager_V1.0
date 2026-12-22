@@ -212,6 +212,9 @@ function FlagItem({ flag, profileId, onDismissed, onReplaced }: FlagItemProps) {
   const [pending, setPending]     = useState(false);
   const [dismissing, setDismissing] = useState(false);
   const [dismissError, setDismissError] = useState<string | null>(null);
+  // An earlier try may have been saved without a reply. A later refusal says nothing about that one.
+  const mayBeSaved = useRef(false);
+  const closedWhileSaving = useRef(false);
   const dismissIdem = useIdempotencyKey('dismiss_watchdog_flag', profileId ?? 'anon');
   // Same defect as the banner above, one component down: a dismiss awaits an RPC and then
   // logActivity, and navigating away mid-dismiss unmounts this row while both are in flight.
@@ -236,8 +239,12 @@ function FlagItem({ flag, profileId, onDismissed, onReplaced }: FlagItemProps) {
         entityId:    flag.id,
       });
       dismissIdem.resetKey();
+      if (closedWhileSaving.current && mounted.current) {
+        toast('info', 'The flag you closed was dismissed. Closing the choices did not undo it.');
+      }
       onDismissed(flag.id);
     };
+    closedWhileSaving.current = false;
     setDismissing(true);
     setDismissError(null);
     try {
@@ -274,7 +281,8 @@ function FlagItem({ flag, profileId, onDismissed, onReplaced }: FlagItemProps) {
         onReplaced();
         return;
       }
-      setDismissError(isDefinitiveRpcRejection(err)
+      if (!isDefinitiveRpcRejection(err)) mayBeSaved.current = true;
+      setDismissError(!mayBeSaved.current
         ? 'The flag was not dismissed. Try again.'
         : 'Could not confirm the flag was dismissed. Try again.');
     } finally {
@@ -292,6 +300,7 @@ function FlagItem({ flag, profileId, onDismissed, onReplaced }: FlagItemProps) {
           </span>
         </div>
         <p className="text-sm text-amber-900 mt-0.5">{flag.message}</p>
+        {dismissing && !pending && <p role="status" className="text-sm text-amber-800 mt-1">Your choice is still being saved…</p>}
         {dismissError && <p role="alert" className="text-sm text-red-700 mt-1">{dismissError}</p>}
       </div>
 
@@ -317,9 +326,8 @@ function FlagItem({ flag, profileId, onDismissed, onReplaced }: FlagItemProps) {
             Needs fix
           </button>
           <button
-            onClick={() => setPending(false)}
-            disabled={dismissing}
-            className="text-amber-500 hover:text-amber-700 disabled:opacity-50 transition-colors"
+            onClick={() => { closedWhileSaving.current = dismissing; setPending(false); }}
+            className="text-amber-500 hover:text-amber-700 transition-colors"
             aria-label="Cancel"
           >
             <X className="w-3 h-3" />

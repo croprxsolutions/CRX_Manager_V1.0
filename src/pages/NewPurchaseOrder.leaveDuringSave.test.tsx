@@ -590,7 +590,7 @@ describe('the "Skip to main content" link', () => {
   async function openInBrowser(how: 'from another page' | 'directly') {
     window.history.replaceState(null, '', how === 'directly' ? '/purchase-orders/new' : '/elsewhere');
     router = createBrowserRouter([{ element: <AppLayout />, children: routes() }]);
-    render(<RouterProvider router={router} />);
+    render(<><a href="#section">Plain section link</a><RouterProvider router={router} /></>);
     if (how !== 'directly') await act(async () => { await router.navigate('/purchase-orders/new'); });
     await fillForm();
   }
@@ -646,5 +646,21 @@ describe('the "Skip to main content" link', () => {
     expectEntriesKept();
     await save.reply(SAVED);
     expect(await screen.findByText('Saved order page')).toBeInTheDocument();
+  });
+
+  // Staff can still add a "#" by hand, and the router cannot hold that move, so no warning opens.
+  it('a "#" added to the address while a save is pending keeps no result for a later warning', async () => {
+    await openInBrowser('from another page');
+    const save = await send('Save as Draft');
+    await act(async () => {
+      screen.getByRole('link', { name: 'Plain section link' }).click();
+      await vi.waitFor(() => expect(router.state.location.hash).toBe('#section'));
+      await save.reply(SAVED);
+    });
+    expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
+    expect(router.state.location.pathname).toBe('/purchase-orders/new');
+    await fillForm();
+    leaveFor('Elsewhere');
+    expect(await prompt()).toHaveTextContent('The changes you made on this page will be lost.');
   });
 });

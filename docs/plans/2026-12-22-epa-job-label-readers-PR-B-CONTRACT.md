@@ -39,8 +39,8 @@ printed on the day PR A applied, so nothing a customer already saw changes.
 | 4 | `applicatorSheetPrintData.ts` `sheetSafety` | Given the job id: kept EPA number (KI-195 rule it missed) and kept signal word/REI/PHI. |
 | 6 | `FieldApplicationInvoice.tsx` invoice opened from a job | Kept max pair/REI/PHI for products the job kept; engine-built invoice with no job stays catalog. |
 | 9 | `FieldView.tsx` crew job card REI/PHI | Adds `product_id` to the read; kept REI/PHI for products the job kept. |
-| 10 | `JobLabelCorrectionsNotice` | A product the saved job already kept a label for is not offered the catalog correction ("Update to current label"); others as today. A failed kept read shows the existing "could not check" line. |
-| 11 | `JobDetail.tsx` max-rate badges and block-mode save gate | Kept max pair for products the job kept. |
+| 10 | `JobLabelCorrectionsNotice` | Shows only on scheduled jobs (Mason, 2026-12-22); a product the saved job already kept a label for is not offered the catalog correction. A failed kept read shows the existing "could not check" line. |
+| 11 | `JobDetail.tsx` max-rate badges and block-mode save gate | The stricter of the kept max and today's catalog max (a sprayed job may still have work to do; never looser than before). |
 
 Shared helper: `src/lib/jobEpa.ts` (`applyKeptEpa`, `readKeptLabels`, `overlayKeptLabel`). Every read checks the
 job is visible before and after (existing KI-195 pattern) and throws on a failed read: a past-work reader never
@@ -163,3 +163,15 @@ None: Mason's 2026-12-20 rule decides every switched reader; displays keep their
 - **Deferred (follow-ups on #2952):** a spray recorded from another device is not seen until the page reloads; a
   transient kept-label read failure keeps Save blocked until the job reloads; re-picking a product on a job-linked
   invoice; the migration checks grants by rule rather than comparing the full grant list (LOW).
+
+## Sol round 4 settlement (head fbb0939240) and Mason's decision
+
+- **Mason, 2026-12-22 (stop rule: the corrections notice drew a HIGH in rounds 1-3):** the "Update to current
+  label" offer shows only on scheduled jobs. Recorded in `docs/manual/decision-log.d/`.
+- **Fixed (HIGH):** the JobDetail max-rate check on a sprayed job used only the kept max, so remaining work could
+  pass a stricter corrected max. It now uses the stricter of the two (same unit: the lower; different units: the
+  catalog's, as before; catalog blank: the kept one). Never looser than before this PR.
+- **Deferred (follow-ups on #2952), as before:** safety sheet keeps a cutover_epa_differs product on the catalog
+  (one source per row) while the proof shows its kept values; invoice product re-pick and Unpost reload window;
+  JobDetail badges and loaded flag during a same-product reload; a packet with an unloaded safety section counting
+  as printed; the proof script does not drive screen gates (screens are unit-tested).

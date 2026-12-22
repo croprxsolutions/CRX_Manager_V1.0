@@ -23,7 +23,7 @@ import { useLatestRef } from '../hooks/useLatestRef';
 import { fingerprintIntentPayload, getIdempotencyBindingRejection, getIdempotencyMismatchResult } from '../lib/idempotency';
 import { getLicenseStatus, licenseStatusLabel } from '../lib/licenseStatus';
 import { generateWpsNoticePdf } from '../lib/wpsNoticePdf';
-import { applyKeptEpa, overlayKeptLabel, readKeptLabels } from '../lib/jobEpa';
+import { applyKeptEpa, readKeptLabels } from '../lib/jobEpa';
 import { readSprayedFigures, reportCrop, sprayedFields, sprayedProducts } from '../lib/sprayRecordFigures';
 import { readBatchReportPayers } from '../lib/batchReportPayers';
 import { generateApplicatorSheetPdf, NO_MAP_PAGES_MESSAGE } from '../lib/applicatorSheetPdf';
@@ -2389,14 +2389,30 @@ export default function JobDetail() {
           product_form: asProductForm(p.product_form),
         });
       }
-      // #2952: a sprayed job judges its lines by the max rate it kept, not a later catalog correction. A failed
-      // read FAILS CLOSED: the labels never count as loaded, so Save stays blocked (it must not judge a sprayed
-      // job by the catalog without the block-mode override the kept max would require).
+      // #2952 (Sol r4): a sprayed job may still have work to do, so its rate check uses the STRICTER of the max it
+      // kept and today's catalog max (same unit: the lower one; different units: the catalog's, as before). The
+      // check is never looser than before; printouts still show the kept label. A failed kept read FAILS CLOSED
+      // (labels never count as loaded, so Save stays blocked).
       if (!isNew && id) {
         try {
           const kept = await readKeptLabels(id, m.keys(), isEditable);
           if (cancelled) return;
-          m.forEach((label, productId) => overlayKeptLabel(label, kept.get(productId)));
+          m.forEach((label, productId) => {
+            const k = kept.get(productId);
+            if (!k || k.max_label_rate == null) return;
+            if (label.max_label_rate == null) {
+              // The catalog has no max now; the kept one is the only (and stricter) check.
+              label.max_label_rate = k.max_label_rate;
+              label.max_label_rate_unit = k.max_label_rate_unit;
+              return;
+            }
+            const sameUnit = normalizeRateUnit(k.max_label_rate_unit) != null
+              && normalizeRateUnit(k.max_label_rate_unit) === normalizeRateUnit(label.max_label_rate_unit);
+            if (sameUnit && k.max_label_rate < label.max_label_rate) {
+              label.max_label_rate = k.max_label_rate;
+              label.max_label_rate_unit = k.max_label_rate_unit;
+            }
+          });
         } catch (err) {
           if (cancelled) return;
           Sentry.captureException(err, { tags: { source: 'fetch', action: 'job_kept_label_read' } });
@@ -5642,7 +5658,8 @@ export default function JobDetail() {
             jobId={isNew ? null : id ?? null}
             refreshKey={jobLoadSeq}
             rows={chemRows}
-            canEdit={canEdit && !isNew}
+            // Mason 2026-12-22: the "Update to current label" offer shows only on scheduled jobs; an in-progress job may already be sprayed.
+            canEdit={canEdit && !isNew && status === 'scheduled'}
             onApply={setChemRows}
             dismissedSignature={labelDismissal}
             onDismiss={setLabelDismissal}

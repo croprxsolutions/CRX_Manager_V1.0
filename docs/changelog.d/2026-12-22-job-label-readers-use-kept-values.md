@@ -10,8 +10,9 @@ catalog as before.
   as before.
 - Screens: Chemical Application Report and field sheet, the JobDetail sheet and WPS notice, the optional safety
   sheet (which now also prints the EPA number the job kept, KI-195), the crew card in Field Crew View, a field
-  invoice opened from a job, the JobDetail max-rate badges and save check, and the "lines differ from the current
-  label" notice (no longer offered for a product the job was already sprayed with). Shared helper:
+  invoice opened from a job, and the JobDetail max-rate badges and save check (on a sprayed job, the stricter of the
+  kept max and today's catalog max). The "lines differ from the current label" notice now shows only on scheduled
+  jobs (Mason, 2026-12-22). Shared helper:
   `src/lib/jobEpa.ts` (`applyKeptEpa`, `readKeptLabels`, `overlayKeptLabel`).
 - Not yet: watchdog flags on old jobs still judge by the live catalog; that moves in its own follow-up (the
   function needs an idempotency key when re-emitted).

@@ -5078,6 +5078,52 @@ describe('QuoteBuilder', () => {
     expect(dirtyStates[dirtyStates.length - 1]).toBe(false);
   });
 
+  // The same after an auto-save: a swapped line can be recorded above today's cost (20270430140000).
+  it.each([false, true])('shows recorded costs after an auto-save, unless the form changed meanwhile (changed: %s)', async (changed) => {
+    const { quote, product, section, item } = makeQuoteFixture('draft', 7);
+    mockFrom.mockImplementation((table: string) => buildChain({
+      data: table === 'quotes' ? quote : table === 'quote_sections' ? [section] : table === 'quote_items' ? [item]
+        : table === 'customers' ? [{ id: 'customer-1', farm_name: 'Farm', assigned_tier: 1, is_active: true }]
+          : table === 'products' ? [product] : [],
+      error: null,
+    }));
+    let answerCosts!: () => void;
+    let costReads = 0;
+    mockRpc.mockImplementation((name: string, args?: unknown) => {
+      if (name === 'save_quote') {
+        const line = (args as { p_sections: Array<{ items: Array<{ client_key: string; price_per_unit: number }> }> }).p_sections[0].items[0];
+        return Promise.resolve({ data: { quote_id: quote.id, row_version: 8, item_ids: { [line.client_key]: 'item-1' },
+          item_prices: { [line.client_key]: line.price_per_unit } }, error: null });
+      }
+      if (name === 'get_admin_cost_fields' && (args as { p_table: string }).p_table === 'quote_items') {
+        const reply = { data: { 'item-1': { current_cost: 7, profit: 6, net_margin: 30, cost_at_quote_cents: 700 } }, error: null };
+        costReads += 1;
+        return new Promise((resolve) => { answerCosts = () => resolve(reply); });
+      }
+      if (name === 'get_admin_cost_fields') return Promise.resolve({ data: { 'product-1': { current_cost: 6 } }, error: null });
+      return Promise.resolve({ data: null, error: null });
+    });
+    const timers = vi.spyOn(window, 'setInterval');
+    renderQuoteBuilder(quote.id);
+    await screen.findByText('$6.00');
+    await waitFor(() => expect(dirtyStates[dirtyStates.length - 1]).toBe(false));
+    await makeAnEdit();
+    const tick = timers.mock.calls.find(([, ms]) => ms === 30_000)?.[0] as () => void;
+    await act(async () => { tick(); });
+    await waitFor(() => expect(costReads).toBe(1));
+    expect(dirtyStates[dirtyStates.length - 1]).toBe(false);
+    if (changed) await makeAnEdit('Typed after the auto-save');
+    await act(async () => { answerCosts(); });
+    if (changed) {
+      expect(screen.queryByText('$7.00')).not.toBeInTheDocument();
+      expect(dirtyStates[dirtyStates.length - 1]).toBe(true);
+    } else {
+      expect(await screen.findByText('$7.00')).toBeInTheDocument();
+      expect(dirtyStates[dirtyStates.length - 1]).toBe(false);
+    }
+    timers.mockRestore();
+  });
+
   describe('sent-price lock (To-Do 1.2)', () => {
     // A revised quote whose V1 was sent at 10.00; the catalog tier 1 price is 12.00 today.
     function configureLockedQuote(quoteTier = 1, todayTier1Price = 12) {

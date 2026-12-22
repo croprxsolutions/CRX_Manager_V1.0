@@ -59,7 +59,9 @@ it equal, never lower it. Who may save, row lock, `row_version_expected`, idempo
 
 ## Delivery
 
-One database PR to `staging`: migration, reverse script, proof, docs. No screen PR. Compatible with the deployed app.
+One PR to `staging`: migration, reverse script, proof, docs, and one small display fix that does not depend on the
+database change: after an auto-save the quote page re-reads the recorded costs for an admin, as it already does after
+Save (Sol round 2, 2026-12-22). Compatible with the deployed app.
 Quote save is Taha's lane: waits for his Approve. Live apply only on Mason's explicit yes.
 
 ## Proof cases (local migrated database, signed in as a rep; never production data)
@@ -112,6 +114,6 @@ Quote save is Taha's lane: waits for his Approve. Live apply only on Mason's exp
   (20) `anon` and `authenticated` hold no write grant on `quote_items` (live). (25) `_assert_quote_prices_as_sent`
   accepts only line ids that were sent. (30) convert and draw-down lock the quote row first, as the save does.
   (35) `section_id` is NOT NULL and 0 live lines sit outside their quote's sections.
-  (17) costs are shown to admins only, and the screen re-reads them by the returned ids after a save.
+  (17) costs are shown to admins only, and the screen re-reads them by the returned ids after a save (an auto-save did not; fixed here).
 - Proof cases added or narrowed: 5, 6, 7, 9, 10, 12, 13 below.
 - Not changed here (same today, any save): 7, 16, 21, 22, 26, 28, 29.

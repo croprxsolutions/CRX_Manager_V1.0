@@ -1293,31 +1293,33 @@ export async function prove({ H, say, CASES, SQL, HASH, CANDIDATE, REVERSE, spaw
   const state54 = () => val(`SELECT md5(string_agg(to_jsonb(r)::text,',' ORDER BY r.id))||(SELECT md5(string_agg(l.current_revision_id::text,',' ORDER BY l.id)) FROM public.field_loads l WHERE l.id IN ('${L54}','${L54b}'))
     ||(SELECT count(*) FROM public.job_applied_record_reviews v WHERE v.application_record_id IN ('${p54}','${p54b}'))||(SELECT sum(i.quantity_available) FROM public.inventory i WHERE i.product_id='${P54}')
     FROM public.job_applied_records r WHERE r.job_id IN ('${J54.job}','${J54b.job}');`);
+  // Holds the transaction until the named session waits on a lock (at most 30 seconds), so a slow computer cannot miss it.
+  const holdUntilWaiting = (name) => `DO $hold$ BEGIN FOR i IN 1..300 LOOP PERFORM pg_stat_clear_snapshot();
+      IF EXISTS (SELECT 1 FROM pg_stat_activity WHERE application_name='${name}' AND state='active' AND wait_event_type='Lock') THEN RAISE NOTICE 'SEEN_WAITING'; EXIT; END IF;
+      PERFORM pg_sleep(0.1); END LOOP; END $hold$;`;
+  const holding = (name) => waitForDatabaseEvent(name, "query LIKE 'DO $hold$%'", 30000);
   async function revokedFirst(role, statement, suffix) {
     // The access change has started and is not yet saved when the call checks access: the call waits, then sees it.
     const change = startSql(`BEGIN; SELECT set_config('application_name','f25-${suffix}-role',true); SET LOCAL session_replication_role=replica;
-      UPDATE public.profiles SET role='${role}' WHERE id='${ADMIN}'; SELECT pg_sleep(2.5); COMMIT;`);
-    assert.ok(await waitForDatabaseEvent(`f25-${suffix}-role`, "wait_event='PgSleep'"), `${suffix}: the access change is under way`);
-    const call54 = startSql(prepareConcurrentSql(ADMIN, `SELECT ${statement} INTO r;`, `f25-${suffix}`, { beforeMs: 0 }));
-    const waited = await waitForDatabaseEvent(`f25-${suffix}`, "wait_event_type='Lock'", 2000);
+      UPDATE public.profiles SET role='${role}' WHERE id='${ADMIN}'; ${holdUntilWaiting(`f25-${suffix}`)} COMMIT;`);
     try {
-      const results = await Promise.all([change, call54]);
-      return `${waited ? '' : 'NO WAIT '}${raceNotices(results)[1]}`;
-    } finally { setRole54('admin'); }
+      assert.ok(await holding(`f25-${suffix}-role`), `${suffix}: the access change is under way`);
+      const results = await Promise.all([change, startSql(prepareConcurrentSql(ADMIN, `SELECT ${statement} INTO r;`, `f25-${suffix}`, { beforeMs: 0 }))]);
+      return `${results[0].stderr.includes('SEEN_WAITING') ? '' : 'NO WAIT '}${raceNotices(results)[1]}`;
+    } finally { await change; setRole54('admin'); }
   }
   async function revokedDuring(lockSql, statement, suffix) {
     // The call has checked access and waits on someone else's save: the access change waits until the call is saved.
-    const holder = startSql(`BEGIN; SELECT set_config('application_name','f25-${suffix}-holder',true); ${lockSql}; SELECT pg_sleep(4); COMMIT;`);
-    assert.ok(await waitForDatabaseEvent(`f25-${suffix}-holder`, "wait_event='PgSleep'"), `${suffix}: the lock is held`);
+    const holder = startSql(`BEGIN; SELECT set_config('application_name','f25-${suffix}-holder',true); ${lockSql}; ${holdUntilWaiting(`f25-${suffix}-role`)} COMMIT;`);
+    assert.ok(await holding(`f25-${suffix}-holder`), `${suffix}: the lock is held`);
     const call54 = startSql(prepareConcurrentSql(ADMIN, `SELECT ${statement} INTO r;`, `f25-${suffix}`, { beforeMs: 0 }));
-    const callWaited = await waitForDatabaseEvent(`f25-${suffix}`, "wait_event_type='Lock'", 3000);
+    const callWaited = await waitForDatabaseEvent(`f25-${suffix}`, "wait_event_type='Lock'", 15000);
     const change = startSql(`BEGIN; SELECT set_config('application_name','f25-${suffix}-role',true); SET LOCAL session_replication_role=replica;
       UPDATE public.profiles SET role='sales_rep' WHERE id='${ADMIN}'; COMMIT;`);
-    const changeWaited = await waitForDatabaseEvent(`f25-${suffix}-role`, "wait_event_type='Lock'", 2000);
     try {
       const results = await Promise.all([holder, call54, change]);
       const after = val(`SELECT role FROM public.profiles WHERE id='${ADMIN}';`);
-      return `${callWaited ? '' : 'CALL NO WAIT '}${changeWaited ? '' : 'CHANGE NO WAIT '}${raceNotices(results)[1].slice(0, 2)}/${after}`;
+      return `${callWaited ? '' : 'CALL NO WAIT '}${results[0].stderr.includes('SEEN_WAITING') ? '' : 'CHANGE NO WAIT '}${raceNotices(results)[1].slice(0, 2)}/${after}`;
     } finally { setRole54('admin'); }
   }
   const ver54 = (id) => `(SELECT entry_version FROM public.job_applied_records WHERE id='${id}')`;

@@ -26,6 +26,7 @@ import JobSearchPicker, { type JobSearchResult } from '../components/jobs/JobSea
 import { jobSearchLabel } from '../lib/recordLabels';
 import UnitSelect from '../components/blendtickets/UnitSelect';
 import CancelSplitDraft from '../components/field-invoices/CancelSplitDraft';
+import { SplitSaveStop, useSplitSave } from '../components/field-invoices/useSplitSave';
 import { useHeadingFocusAfterReload } from '../components/field-invoices/useHeadingFocusAfterReload';
 import { splitDraftState, type SplitMember } from '../components/field-invoices/splitDraftMembers';
 import { blockedUnitSaveMessage, rateUnitOptionsForProduct, type UnitLoadState } from '../lib/units';
@@ -181,7 +182,16 @@ export function splitBackendError(err: unknown): string {
   return sanitizeError(err);
 }
 
+const LEFT_DURING_SAVE = 'You left a split invoice before its Save was answered, so it may have been saved. Look in Field Invoices before you start it again.';
+
+/** Each split, a new one, and each signed-in person gets their own page, so a late answer for one never lands on another (#2912). */
 export default function FieldAppSplitInvoiceEditor() {
+  const { id } = useParams<{ id: string }>();
+  const { profile } = useAuth();
+  return <SplitInvoiceEditor key={`${profile?.id}/${id ?? 'new'}`} />;
+}
+
+function SplitInvoiceEditor() {
   const navigate = useNavigate();
   // #H (Codex round-2): a set id in the URL reopens a previously-SAVED draft (save-now / post-later).
   // v1 reopen is READ-ONLY — it loads the saved server-computed split for review and Post; it does
@@ -192,7 +202,7 @@ export default function FieldAppSplitInvoiceEditor() {
   const { profile } = useAuth();
   const { toast } = useToast();
 
-  const saveIdem = useIdempotencyKey('save_field_app_split_invoice', profile?.id || '');
+  const { save: saveSplit, hasUnanswered } = useSplitSave(profile?.id || '');
   const postIdem = useIdempotencyKey('post_invoice_group', profile?.id || '');
   // Each child invoice's group and invoice_post_version, as the last result readback read them.
   const postVersionsRef = useRef<Array<{ id: string; invoice_group_id: string | null; invoice_post_version: string | null }>>([]);
@@ -251,6 +261,17 @@ export default function FieldAppSplitInvoiceEditor() {
   /** Every invoice still in this set's group, cancelled and deleted ones too (#4430). */
   const [groupMembers, setGroupMembers] = useState<SplitMember[]>([]);
   const [saving, setSaving] = useState(false);
+  const savingRef = useRef(false);
+  /** Why the last Save did not finish and what to do; stays until the next Save. */
+  const [saveStop, setSaveStop] = useState<SplitSaveStop | null>(null);
+  const leftRef = useRef(false);
+  useEffect(() => {
+    leftRef.current = false;
+    return () => {
+      leftRef.current = true;
+      if (savingRef.current || hasUnanswered()) toast('info', LEFT_DURING_SAVE, { sticky: true });
+    };
+  }, [toast, hasUnanswered]);
   const [posting, setPosting] = useState(false);
   const [showPostConfirm, setShowPostConfirm] = useState(false);
   const [postChecking, setPostChecking] = useState(false);
@@ -713,8 +734,10 @@ export default function FieldAppSplitInvoiceEditor() {
   const handleSave = async () => {
     const problem = validateForSave();
     if (problem) { toast('error', problem); return; }
-    if (!profile?.id) return;
+    if (!profile?.id || savingRef.current) return;
+    savingRef.current = true;
     setSaving(true);
+    setSaveStop(null);
     // Codex round-8 P1: a re-save may RE-PRICE (server-resolved quote/tier/service prices can move).
     // Revoke any prior posting authorization NOW so Post is disabled during the RPC + readback and
     // STAYS disabled if the readback fails — it is restored only after loadResults succeeds below.
@@ -722,7 +745,7 @@ export default function FieldAppSplitInvoiceEditor() {
     setSavedSig(null);
     try {
       const validFields = fields.filter((f) => (parseFloat(f.applied_acres) || 0) > 0);
-      const { data, error } = await supabaseUntyped.rpc('save_field_app_split_invoice', {
+      const res = await saveSplit({
         p_billing_set_id: billingSetId,
         p_source_job_id: sourceJobId || null,
         p_invoice: {
@@ -734,36 +757,33 @@ export default function FieldAppSplitInvoiceEditor() {
         p_lines: buildLinesPayload(),
         p_performed_by: profile.id,
         p_application_service_id: null,
-        p_idempotency_key: saveIdem.getKey(),
-      });
-      if (error) throw error;
-      const res = assertRpcResult<{ billing_set_id: string; invoice_group_id: string; invoice_ids: string[]; line_vector_hashes: string[] }>(
-        data, 'save_field_app_split_invoice',
-      );
+      }, sourceJobLabel, () => leftRef.current);
       // billingSetId is safe to set now (enables re-save / retry). But do NOT enable Post yet —
       // Codex r5 P1: if the authoritative readback fails, invoiceGroupId/savedSig must stay unset so
       // Post can't act on stale/unseen amounts. loadResults throws on any read error (surfaced below).
       setBillingSetId(res.billing_set_id);
-      // Codex round-6 P2: the mutation COMMITTED — rotate the idempotency key NOW, before the
-      // readback. A readback failure must not strand the committed key (a Save retry would then resend
-      // it with a new payload hash → IDEMPOTENCY_PAYLOAD_CONFLICT, unrecoverable without a reload).
-      saveIdem.resetKey();
       let readbackComplete = false;
       try {
         readbackComplete = await loadResults(res.billing_set_id);
       } catch {
         // Save succeeded but the authoritative readback failed: keep Post DISABLED (invoiceGroupId
         // stays unset per r5) and tell the operator to reload before posting.
-        toast('info', 'Saved. Reload to refresh the summary before posting.');
+        if (!leftRef.current) toast('info', 'Saved. Reload to refresh the summary before posting.');
       }
       if (readbackComplete) {
         setInvoiceGroupId(res.invoice_group_id);
         setSavedSig(currentSig); // snapshot what was just persisted → Post is enabled until the next edit (#5)
       }
-      toast('success', 'Draft split invoice saved.');
+      if (!leftRef.current) toast('success', 'Draft split invoice saved.');
     } catch (err) {
-      toast('error', splitBackendError(err));
+      if (err instanceof SplitSaveStop) setSaveStop(err);
+      else {
+        // A refusal says nothing about an earlier save that is still unanswered: keep that note up.
+        if (hasUnanswered()) setSaveStop(saveStop);
+        if (!leftRef.current) toast('error', splitBackendError(err));
+      }
     } finally {
+      savingRef.current = false;
       setSaving(false);
     }
   };
@@ -824,10 +844,9 @@ export default function FieldAppSplitInvoiceEditor() {
     }
   };
 
-  // Codex round-10 P1: this editor stays MOUNTED when navigating between saved split drafts
-  // (/split-billing/:id → :id), so a stale post-idempotency key would make post_invoice_group return a
-  // PRIOR group's cached success (it keys on operation+key, not p_invoice_group_id) while the current
-  // group stays unposted. Scope the key to the group — reset it whenever invoiceGroupId changes.
+  // Codex round-10 P1: one page can save a second split (after the first was cancelled), and a stale
+  // post-idempotency key would make post_invoice_group return a PRIOR group's cached success (it keys on
+  // operation+key, not p_invoice_group_id) while the current group stays unposted. Scope the key to the group — reset it whenever invoiceGroupId changes.
   useEffect(() => { resetPostIdemKey(); }, [invoiceGroupId, resetPostIdemKey]);
 
   // ── #H reopen: hydrate a previously-saved set (read-only) for review + Post ──
@@ -837,8 +856,7 @@ export default function FieldAppSplitInvoiceEditor() {
     (async () => {
       setReopenLoading(true);
       setReopenFailedId(null);
-      // This editor stays mounted between saved sets: drop the previous set's review card and
-      // posting state, so none of it shows under this set's address.
+      // Try again and the reload after a cancel read this set again: drop what was shown before.
       setResultInvoices([]);
       setResultShares([]);
       setPosted(false);
@@ -941,9 +959,7 @@ export default function FieldAppSplitInvoiceEditor() {
     );
   }
 
-  // A reopened set is still loading, or this mounted editor still holds the previous saved set's
-  // results (it is not remounted between /split-billing/:id addresses, and those are cleared only
-  // once the reopen effect runs): show neither its review card nor its Post.
+  // A reopened set is still loading: show neither its review card nor its Post.
   const reopenBusy = isReopen && (reopenLoading || billingSetId !== routeSetId);
 
   const draftState = splitDraftState(groupMembers);
@@ -1001,7 +1017,31 @@ export default function FieldAppSplitInvoiceEditor() {
         </div>
       </div>
 
-      {dirtyAfterSave && (
+      {saveStop && (
+        <div role="alert" className="rounded-lg bg-red-50 border border-red-200 px-3 py-2 text-sm text-red-800">
+          <p>{saveStop.message}</p>
+          {saveStop.setId && (
+            <a href={`/split-billing/${saveStop.setId}`} target="_blank" rel="noopener noreferrer" className="mt-2 mr-4 inline-block font-medium underline">
+              Open that split in a new tab
+            </a>
+          )}
+          {saveStop.backToJob && (
+            <button
+              type="button"
+              className="mt-2 font-medium underline"
+              onClick={() => {
+                setSourceJobId(saveStop.backToJob!.id);
+                setSourceJobLabel(saveStop.backToJob!.label);
+                setSaveStop(null);
+              }}
+            >
+              Go back to {saveStop.backToJob.label}
+            </button>
+          )}
+        </div>
+      )}
+
+      {dirtyAfterSave && !saveStop && (
         <div className="rounded-lg bg-amber-50 border border-amber-200 px-3 py-2 text-sm text-amber-800">
           You have unsaved changes. Re-save the draft before posting so the posted amounts match what&rsquo;s on screen.
         </div>

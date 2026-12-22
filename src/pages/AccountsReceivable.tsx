@@ -50,6 +50,14 @@ function balanceCents(value: number | string | null): bigint {
   return BigInt(value);
 }
 
+function SummaryLoading({ waitingForVoid }: { waitingForVoid: boolean }) {
+  return (
+    <p className="text-sm text-secondary">
+      {waitingForVoid ? 'Waiting for the void to finish before loading the money summary…' : 'Loading the money summary…'}
+    </p>
+  );
+}
+
 export default function AccountsReceivable() {
   const operator = useAuth().profile?.id || '';
   const [searchParams, setSearchParams] = useSearchParams();
@@ -166,7 +174,7 @@ export default function AccountsReceivable() {
       />
 
       {owed === null && !summaryFailed && (
-        <p className="text-sm text-secondary">{waitingForVoid ? 'Waiting for the void to finish before loading the money summary…' : 'Loading the money summary…'}</p>
+        <SummaryLoading waitingForVoid={waitingForVoid} />
       )}
 
       {summaryFailed && (

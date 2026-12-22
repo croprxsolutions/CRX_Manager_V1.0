@@ -99,7 +99,7 @@ BEGIN
     SELECT 1 FROM pg_catalog.pg_proc p
      WHERE p.oid = 'public.notify_mentioned_users_in_comment()'::regprocedure
        AND p.prosecdef AND p.proconfig = ARRAY['search_path=public, pg_temp']
-       AND md5(p.prosrc) = 'eff2c7158dae3dad2f9a15c536b043d3'
+       AND md5(p.prosrc) = '9eeec6fb855db2d03bdb7232ef198686'
   ) OR EXISTS (
     SELECT 1 FROM unnest(ARRAY['anon', 'authenticated', 'service_role']) AS r(role_name)
      WHERE has_function_privilege(r.role_name, 'public.notify_mentioned_users_in_comment()', 'EXECUTE')

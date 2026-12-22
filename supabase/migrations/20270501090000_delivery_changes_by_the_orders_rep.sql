@@ -9,16 +9,18 @@
 --   The rep is orders.salesman_id, read by the server; the request only names the delivery.
 --   The two cancel functions also read the caller again after waiting for the request key, as the other two already do, and
 --   take their delivery and order locks up front (for admins too; same order, same DELIVERY_ORDER_BUSY_RETRY answer).
+--   For a sales rep, an edit or driver change holds the order's rep still until it is saved (busy answer as for a cancel).
 --   An exact repeat of a finished edit or cancel returns its saved answer straight away, as reassign_delivery already does.
 --
 -- NOT CHANGED: batch_reschedule_deliveries (any rep may move the date), starting, completing, voiding and follow-ups; what an
 --   edit or a cancel does; every *_replay_impl_* body; every signature, grant, table, row and policy.
 --
 -- HOW: the four bodies are the current ones (edit_delivery and reassign_delivery from 20270429220200, cancel_delivery from
---   20261019235000, batch_cancel_deliveries from 20261016140000) with only the lines marked 20270501090000 added.
+--   20261019235000, batch_cancel_deliveries from 20261016140000) with only the blocks that open with a 20270501090000 comment added.
 --
--- ROLLBACK (its own reviewed migration): re-create the four functions from the files just named, then drop
---   _delivery_of_other_rep_20270501 and _guard_rep_cancel_20270501. No data to restore.
+-- ROLLBACK (its own reviewed migration): re-create the four functions from the files just named (as CREATE OR
+--   REPLACE), then drop _guard_rep_edit_20270501, _guard_rep_cancel_20270501 and
+--   _delivery_of_other_rep_20270501. It must refuse if a body is not the one this file installed. No data to restore.
 --
 -- idempotency-body-check: exempt -- each wrapper checks the key (check_idempotency_intent) and its impl records it, unchanged.
 --
@@ -49,16 +51,28 @@ BEGIN
       RAISE EXCEPTION 'DELIVERY_ORDERS_REP_PREFLIGHT: % is not the reviewed function (missing, changed, or different grants)', v_fn.signature;
     END IF;
   END LOOP;
-  IF to_regproc('public._delivery_of_other_rep_20270501') IS NOT NULL OR to_regproc('public._guard_rep_cancel_20270501') IS NOT NULL THEN
+  IF to_regproc('public._delivery_of_other_rep_20270501') IS NOT NULL OR to_regproc('public._guard_rep_cancel_20270501') IS NOT NULL
+     OR to_regproc('public._guard_rep_edit_20270501') IS NOT NULL THEN
     RAISE EXCEPTION 'DELIVERY_ORDERS_REP_PREFLIGHT: already applied';
+  END IF;
+  -- The cancel bodies the new check relies on: they take the same locks, and refuse a deleted delivery.
+  IF (SELECT count(*) FROM pg_proc WHERE oid IN (to_regprocedure('public._cancel_delivery_replay_impl_20261015(uuid,text,uuid,text)'),
+                                                 to_regprocedure('public._batch_cancel_deliveries_replay_impl_20261015(uuid[],text,uuid,text)'))
+         AND md5(replace(prosrc, chr(13), '')) IN ('837db9eafbea4f5e10ecf5f194afe79a', 'b9882f660eb73d40a432f3aef1279e51')) <> 2 THEN
+    RAISE EXCEPTION 'DELIVERY_ORDERS_REP_PREFLIGHT: an internal cancel function is not the reviewed one';
   END IF;
   -- 20270429220200 also closed direct updates of a delivery row, which would go around this rule.
   IF has_any_column_privilege('authenticated', 'public.deliveries', 'UPDATE') THEN
     RAISE EXCEPTION 'DELIVERY_ORDERS_REP_PREFLIGHT: signed-in users can still update deliveries directly; apply 20270429220200 first';
   END IF;
+  IF has_any_column_privilege('authenticated', 'public.delivery_items', 'INSERT, UPDATE') OR has_table_privilege('authenticated', 'public.delivery_items', 'DELETE') THEN
+    RAISE EXCEPTION 'DELIVERY_ORDERS_REP_PREFLIGHT: signed-in users can write delivery lines directly';
+  END IF;
   -- The order's rep must be a field a sales rep cannot rewrite on a named order.
-  IF NOT EXISTS (SELECT 1 FROM pg_trigger WHERE tgrelid = 'public.orders'::regclass AND tgname = 'orders_guard_rep_salesman_20261015' AND tgenabled = 'O') THEN
-    RAISE EXCEPTION 'DELIVERY_ORDERS_REP_PREFLIGHT: the guard on orders.salesman_id is missing';
+  IF NOT EXISTS (SELECT 1 FROM pg_trigger t JOIN pg_proc f ON f.oid = t.tgfoid
+                  WHERE t.tgrelid = 'public.orders'::regclass AND t.tgname = 'orders_guard_rep_salesman_20261015' AND t.tgenabled = 'O'
+                    AND md5(replace(f.prosrc, chr(13), '')) = 'e78ccf6658ff1b01309a89c0eaa8d77c') THEN
+    RAISE EXCEPTION 'DELIVERY_ORDERS_REP_PREFLIGHT: the guard on orders.salesman_id is missing or changed';
   END IF;
 END;
 $preflight$;
@@ -81,24 +95,58 @@ AS $function$
 $function$;
 REVOKE ALL ON FUNCTION public._delivery_of_other_rep_20270501(uuid, uuid) FROM PUBLIC, anon, authenticated, service_role;
 
--- Locks what a cancel is about to change, one delivery or many, and refuses a sales rep's before anything is cancelled. Internal, as above.
-CREATE FUNCTION public._guard_rep_cancel_20270501(p_delivery_ids uuid[], p_actor uuid)
+-- For an edit or a driver change: holds the order's rep still, then refuses a sales rep's change to another rep's delivery. Internal, as above.
+CREATE FUNCTION public._guard_rep_edit_20270501(p_delivery_id uuid, p_actor uuid)
 RETURNS void
 LANGUAGE plpgsql
 SECURITY DEFINER
 SET search_path = public, pg_temp
 AS $function$
 DECLARE
+  v_order_id uuid;
+BEGIN
+  IF NOT EXISTS (SELECT 1 FROM public.profiles WHERE id = p_actor AND role = 'sales_rep') THEN
+    RETURN;
+  END IF;
+  -- The caller already holds the delivery. One that did not exist then is held here, or refused, so none is changed unchecked.
+  SELECT order_id INTO v_order_id FROM public.deliveries WHERE id = p_delivery_id FOR UPDATE;
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'Delivery not found' USING ERRCODE = 'P0002';
+  END IF;
+  -- The order's rep is held until this save ends. The delivery is held, so this never waits: while the order is
+  -- being changed the answer is the one a cancel gives. Shared, so edits of two deliveries on one order do not collide.
+  BEGIN
+    PERFORM 1 FROM public.orders WHERE id = v_order_id FOR SHARE NOWAIT;
+  EXCEPTION WHEN lock_not_available THEN
+    RAISE EXCEPTION 'DELIVERY_ORDER_BUSY_RETRY';
+  END;
+  IF public._delivery_of_other_rep_20270501(p_delivery_id, p_actor) THEN
+    RAISE EXCEPTION 'DELIVERY_OTHER_REP: this delivery is on another sales rep''s order' USING ERRCODE = '42501';
+  END IF;
+END;
+$function$;
+REVOKE ALL ON FUNCTION public._guard_rep_edit_20270501(uuid, uuid) FROM PUBLIC, anon, authenticated, service_role;
+
+-- Locks what a cancel is about to change, one delivery or many, and refuses a sales rep's before anything is cancelled. Internal, as above.
+CREATE FUNCTION public._guard_rep_cancel_20270501(p_delivery_ids uuid[], p_actor uuid)
+RETURNS uuid[]
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public, pg_temp
+AS $function$
+DECLARE
+  v_ids uuid[];
   v_others text;
 BEGIN
   -- The locks the cancel body takes, in its order: deliveries by id, then the order of each one it can cancel, without
   -- waiting. Every named delivery is locked, so none can become cancellable, or change order, after the check.
   -- Taken for an admin too, so two bulk cancels that overlap queue up instead of deadlocking.
-  PERFORM 1 FROM public.deliveries WHERE id = ANY (p_delivery_ids) ORDER BY id FOR UPDATE;
+  SELECT array_agg(l.id) INTO v_ids
+    FROM (SELECT id FROM public.deliveries WHERE id = ANY (p_delivery_ids) ORDER BY id FOR UPDATE) l;
   BEGIN
     PERFORM 1 FROM public.orders o
      WHERE o.id IN (SELECT d.order_id FROM public.deliveries d
-                     WHERE d.id = ANY (p_delivery_ids) AND d.deleted_at IS NULL AND d.status IN ('scheduled', 'in_progress'))
+                     WHERE d.id = ANY (v_ids) AND d.deleted_at IS NULL AND d.status IN ('scheduled', 'in_progress'))
      ORDER BY o.id FOR UPDATE NOWAIT;
   EXCEPTION WHEN lock_not_available THEN
     RAISE EXCEPTION 'DELIVERY_ORDER_BUSY_RETRY';
@@ -106,11 +154,14 @@ BEGIN
   SELECT string_agg(COALESCE(NULLIF(btrim(d.delivery_number), ''), d.id::text), ', ' ORDER BY d.delivery_number, d.id)
     INTO v_others
     FROM public.deliveries d
-   WHERE d.id = ANY (p_delivery_ids) AND d.deleted_at IS NULL AND d.status IN ('scheduled', 'in_progress')
+   WHERE d.id = ANY (v_ids) AND d.deleted_at IS NULL AND d.status IN ('scheduled', 'in_progress')
      AND public._delivery_of_other_rep_20270501(d.id, p_actor);
   IF v_others IS NOT NULL THEN
     RAISE EXCEPTION 'DELIVERY_OTHER_REP: nothing was cancelled; on another sales rep''s order: %', v_others USING ERRCODE = '42501';
   END IF;
+  -- Only the deliveries locked and checked here go on to be cancelled: one created a moment later is not among them. When
+  -- none exists the answer is one NULL, which matches no delivery, so the cancel answers as it does for missing ones.
+  RETURN COALESCE(v_ids, CASE WHEN cardinality(p_delivery_ids) > 0 THEN ARRAY[NULL::uuid] ELSE p_delivery_ids END);
 END;
 $function$;
 REVOKE ALL ON FUNCTION public._guard_rep_cancel_20270501(uuid[], uuid) FROM PUBLIC, anon, authenticated, service_role;
@@ -238,11 +289,9 @@ BEGIN
     IF EXISTS (SELECT 1 FROM public.deliveries WHERE id = p_delivery_id AND deleted_at IS NOT NULL) THEN
       RAISE EXCEPTION 'Delivery not found' USING ERRCODE = 'P0002';
     END IF;
-    -- 20270501090000 (Mason, 2026-12-22): a sales rep edits only deliveries on their own order, or on one that names no rep. Read
-    -- in a new statement, after the delivery lock and with the caller's profile row held.
-    IF public._delivery_of_other_rep_20270501(p_delivery_id, v_actor) THEN
-      RAISE EXCEPTION 'DELIVERY_OTHER_REP: this delivery is on another sales rep''s order' USING ERRCODE = '42501';
-    END IF;
+    -- 20270501090000 (Mason, 2026-12-22): a sales rep edits only deliveries on their own order, or on one that names no rep. Checked
+    -- after the delivery lock, with the caller's profile row held; the order's rep cannot change until this save ends.
+    PERFORM public._guard_rep_edit_20270501(p_delivery_id, v_actor);
     -- 20270429220200: a form opened before another save (or a driver's start) must not put back what that save changed.
     -- Read under the lock just taken; a missing delivery still reports 'Delivery not found' from the body.
     IF p_expected_updated_at IS NOT NULL AND EXISTS (
@@ -460,9 +509,7 @@ BEGIN
         RAISE EXCEPTION 'Delivery not found';
       END IF;
       -- 20270501090000 (Mason, 2026-12-22): a sales rep changes the driver only on their own order, or on one that names no rep.
-      IF public._delivery_of_other_rep_20270501(p_delivery_id, v_actor) THEN
-        RAISE EXCEPTION 'DELIVERY_OTHER_REP: this delivery is on another sales rep''s order' USING ERRCODE = '42501';
-      END IF;
+      PERFORM public._guard_rep_edit_20270501(p_delivery_id, v_actor);
     END IF;
   END IF;
   -- #2018: a bound retry (same key, caller and request) returns its stored result here. The body re-checks
@@ -563,11 +610,11 @@ BEGIN
     RAISE EXCEPTION 'Not authorized to cancel deliveries';
   END IF;
   -- A sales rep cancels only deliveries on their own order, or on one that names no rep. Checked for the whole request
-  -- before anything is cancelled. An exact repeat of a finished request writes nothing and gets its saved answer here.
+  -- before anything is cancelled, and only what was checked is cancelled. An exact repeat of a finished request writes nothing and gets its saved answer here.
   IF v_replay IS NOT NULL THEN
     RETURN v_replay -> 'result';
   END IF;
-  PERFORM public._guard_rep_cancel_20270501(ARRAY[p_delivery_id], v_actor);
+  p_delivery_id := (public._guard_rep_cancel_20270501(ARRAY[p_delivery_id], v_actor))[1];
   v_result := public._cancel_delivery_replay_impl_20261015(p_delivery_id, p_cancel_reason, p_performed_by, p_idempotency_key);
   IF v_replay IS NULL THEN
     PERFORM public._bind_replay_receipt_20261015(p_idempotency_key, 'cancel_delivery', v_fingerprint);
@@ -620,11 +667,11 @@ BEGIN
     RAISE EXCEPTION 'Not authorized';
   END IF;
   -- A sales rep cancels only deliveries on their own order, or on one that names no rep. Checked for the whole request
-  -- before anything is cancelled. An exact repeat of a finished request writes nothing and gets its saved answer here.
+  -- before anything is cancelled, and only what was checked is cancelled. An exact repeat of a finished request writes nothing and gets its saved answer here.
   IF v_replay IS NOT NULL THEN
     RETURN (v_replay -> 'result' ->> 'count')::integer;
   END IF;
-  PERFORM public._guard_rep_cancel_20270501(p_delivery_ids, v_actor);
+  p_delivery_ids := public._guard_rep_cancel_20270501(p_delivery_ids, v_actor);
   v_result := public._batch_cancel_deliveries_replay_impl_20261015(p_delivery_ids, p_cancel_reason, p_performed_by, p_idempotency_key);
   IF v_replay IS NULL THEN
     PERFORM public._bind_replay_receipt_20261015(p_idempotency_key, 'batch_cancel_deliveries', v_fingerprint);
@@ -643,10 +690,10 @@ DECLARE
   v_oid oid;
 BEGIN
   FOR v_fn IN SELECT * FROM (VALUES
-      ('public.edit_delivery(uuid,uuid,date,text,text,text,uuid,text,text,jsonb,uuid,text,boolean,uuid,text[],timestamptz)', '68435667fae3f73161ab4985807f8da1'),
-      ('public.reassign_delivery(uuid,uuid,uuid,text)', '28702296d3c5ad4dc1cf23b6d6be89ba'),
-      ('public.cancel_delivery(uuid,text,uuid,text)', '426f6fe9ddcfe2140757d659cc571805'),
-      ('public.batch_cancel_deliveries(uuid[],text,uuid,text)', '655efdbedf60aac2bf7b82995936e883')) f(signature, body_md5)
+      ('public.edit_delivery(uuid,uuid,date,text,text,text,uuid,text,text,jsonb,uuid,text,boolean,uuid,text[],timestamptz)', '89964a237666d2f3972195e842fd578b'),
+      ('public.reassign_delivery(uuid,uuid,uuid,text)', '771fda9e6546d9c5efcc89d295ff4c6b'),
+      ('public.cancel_delivery(uuid,text,uuid,text)', '0edc5d47981dff1a84a076f51abfaa78'),
+      ('public.batch_cancel_deliveries(uuid[],text,uuid,text)', '2f162cb8a0c9ae314b512f3692178e87')) f(signature, body_md5)
   LOOP
     v_oid := to_regprocedure(v_fn.signature);
     IF v_oid IS NULL OR (SELECT count(*) FROM pg_proc WHERE pronamespace = 'public'::regnamespace AND proname = split_part(split_part(v_fn.signature, '(', 1), '.', 2)) <> 1
@@ -663,8 +710,10 @@ BEGIN
   IF (SELECT count(*) FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace AND p.prosecdef
          AND p.proconfig IS NOT DISTINCT FROM ARRAY['search_path=public, pg_temp']::text[]
          AND ((p.proname = '_delivery_of_other_rep_20270501' AND md5(replace(p.prosrc, chr(13), '')) = '784caceaff2e846f6ed951b2aeb0ebeb')
-           OR (p.proname = '_guard_rep_cancel_20270501' AND md5(replace(p.prosrc, chr(13), '')) = '567542ab6197f80305627f9daca1b8fe'))
-         AND NOT EXISTS (SELECT 1 FROM aclexplode(COALESCE(p.proacl, acldefault('f', p.proowner))) a WHERE a.grantee <> p.proowner)) <> 2 THEN
+           OR (p.proname = '_guard_rep_edit_20270501' AND md5(replace(p.prosrc, chr(13), '')) = '48ab60e79a5e1344a403be9b7032f49d')
+           OR (p.proname = '_guard_rep_cancel_20270501' AND md5(replace(p.prosrc, chr(13), '')) = 'a732ccabdaf03ab963000e333cbef6fa'))
+         AND p.proowner = (SELECT proowner FROM pg_proc WHERE oid = to_regprocedure('public.cancel_delivery(uuid,text,uuid,text)'))
+         AND NOT EXISTS (SELECT 1 FROM aclexplode(COALESCE(p.proacl, acldefault('f', p.proowner))) a WHERE a.grantee <> p.proowner)) <> 3 THEN
     RAISE EXCEPTION 'DELIVERY_ORDERS_REP_POSTFLIGHT: an internal helper is not the reviewed one, or others can run it';
   END IF;
 END;

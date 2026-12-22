@@ -17,7 +17,7 @@ Read at `b4152ceef8` (staging). Live facts read 2026-12-22, read-only.
 - "The order's rep" is `orders.salesman_id`, read by the server from the delivery's order. The screen sends only the delivery id. Every delivery has an order (`deliveries.order_id` is NOT NULL with a foreign key), so "no rep" always means the order's rep is blank, for whatever reason. A sales rep cannot take over a named order: only an admin can change a named rep (`set_order_salesman`; row policy `orders_update`; trigger `guard_rep_salesman_20261015`).
 - A named rep who is inactive or no longer a sales rep is still "someone else": an admin acts.
 - The Deliveries page rule (2026-12-21) stays and is checked first for edit, reschedule and change driver. A rep whose Deliveries page is off can therefore not reschedule either. This change adds no page rule to cancel (#3652 stays open).
-- **Smallest change:** two internal helpers (is this another rep's order; and, for cancel, lock then check the whole request), called by the four public functions below. The `_..._replay_impl_` bodies do not change. No new table, column, flag or job.
+- **Smallest change:** three internal helpers (is this another rep's order; for edit and driver change, hold the order's rep then check; for cancel, lock then check the whole request), called by the four public functions below. The `_..._replay_impl_` bodies do not change. No new table, column, flag or job.
 
 **Functions that change:** `edit_delivery`, `reassign_delivery` (office path only), `cancel_delivery`, `batch_cancel_deliveries`. All are `SECURITY DEFINER`, so the check is in the body, not in row security.
 
@@ -35,17 +35,20 @@ Read at `b4152ceef8` (staging). Live facts read 2026-12-22, read-only.
 | New deliveries, quick delivery | no | creates a delivery; not part of the decision (#3637) |
 | Follow-up deliveries | no | Mason, 2026-12-22: any rep may still schedule one, whoever the rep is |
 | `update_order_items` | no | edits the order, not the delivery plan; its own authority is unchanged |
+| Editing the customer's saved address (`save_customer`) | no | customer record, not the delivery: any rep works with any customer (Mason, 2026-10-13). A scheduled delivery shows the customer's current address, so such an edit shows on it |
 | Direct row writes | closed | `delivery_items`: the app role has no write grant. `deliveries` updates are switched off by `20270429220200` |
 
 ## State and failure
 
 - **Refusal:** `DELIVERY_OTHER_REP` (42501), raised before any business write. Nothing in the request is saved.
 - **What cancelling does is unchanged**, including its effects on stock, draft invoices and, for a quick delivery, its order. This change only decides who may start it.
-- **Edit and change driver:** the rep is read in a new statement after the delivery lock, so a wait on that lock is followed by a fresh read. A rep change that commits later counts as happening after the save; the save uses nothing else from the order that the change could alter.
+- **Edit and change driver:** the rep is read in a new statement after the delivery lock, so a wait on that lock is followed by a fresh read. For a sales rep the order row is then share-locked without waiting and held until the save ends, so the rep cannot change in between; while the order is being changed the answer is `DELIVERY_ORDER_BUSY_RETRY`. (Added after two reviews: the first version let a later rep change count as happening after the save.) Admins take no order lock here.
 - **Cancel:** the wrapper first takes the two locks the body already takes, in the same order and with the same `DELIVERY_ORDER_BUSY_RETRY` answer (delivery, then order without waiting), and reads the rep under them. The rep cannot change between the check and the cancel. Admins take the same locks, so two overlapping bulk cancels queue instead of deadlocking; only the check is for reps.
+- **Only what was checked is changed.** Every delivery is locked before its order's rep is checked. One that did not exist then is refused (edit) or left out (cancel), even if it appears a moment later. Answers for missing deliveries are as before.
 - **Bulk cancel:** all named deliveries are locked in id order (the body's order), then their orders without waiting, then checked together, before anything is cancelled. If any scheduled or in-progress, not deleted delivery is on another rep's order, the whole request is refused and the message lists those deliveries (number, or id when blank). Completed, cancelled, voided and missing ones do not trigger it. What the body does with each named delivery is unchanged, including refusing the request over a deleted one that is still scheduled or in progress. A busy order is answered first and says to try again, with no list.
 - **Caller re-read.** The two cancel functions re-read the caller, `FOR SHARE`, after waiting for the request key, as edit and change driver already do, so a role change made meanwhile is seen. The order is that of change driver: caller, then delivery.
 - **Retry.** An exact repeat of a finished office request returns its stored result even if the order's rep changed since: it writes nothing. The answer comes straight from the saved receipt, so it no longer counts against the bulk-cancel rate limit. Role (and, where it applies, page) checks still come first. A driver's repeat keeps its own existing rule.
+- **A delivery a rep made on another rep's order** follows the order, not its maker: after making it, that rep can only move its date.
 - **Existing rows:** no data changes. Live today: one order and one scheduled delivery, with no rep named, so every rep keeps access to it.
 - **Older app during rollout:** it still offers the buttons; the server refuses. The database half is safe to ship first.
 - **Undo:** a reviewed migration restoring these four bodies as they stood just before this change (edit and change driver from `20270429220200`, not older ones) and dropping the helpers. It refuses if a body is not the one this change installed. Changes staff made meanwhile stay. A newer screen works with either database, but undoing the database removes the rule at once: the screen hides buttons and does not enforce it.
@@ -64,7 +67,7 @@ Database cases run in a disposable local database as real signed-in callers:
 2. Rep B reschedules Rep A's delivery: only the date and its edit stamps change, and an older open Edit form is then refused as out of date.
 3. Rep A on their own order, any rep on an order with no rep, and an admin on any order: all four succeed as before.
 4. Bulk cancel of one own and one other-rep delivery cancels neither; own plus an already completed other-rep delivery cancels the own one.
-5. (Real concurrent sessions.) The order's rep is changed from A to B while A's edit, driver change, cancel or bulk cancel waits: A is refused. While a rep change is open, A's cancel gets the busy answer.
+5. (Real concurrent sessions.) The order's rep is changed from A to B while A's edit, driver change, cancel or bulk cancel waits: A is refused. While a rep change is open, A's edit, driver change and cancel get the busy answer; while A's edit or driver change is saving, a rep change waits.
 6. A finished edit, driver change, cancel and bulk cancel repeated exactly after the order's rep changed: stored result, no second write.
 7. A driver takes an open delivery, and a rep starts and completes a delivery on another rep's order: unchanged.
 8. A caller made inactive while a cancel waits on its key is refused; an admin made a sales rep meanwhile is held to the rule. An admin's and a rep's overlapping bulk cancels both finish. A repeat at the rate limit gets its saved answer.

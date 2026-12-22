@@ -388,6 +388,8 @@ function afterCases() {
   assert.equal(okProbe(bulk([B1, ADONE, id('99')], REPB, 'x2'), REPB), '1');
   assert.equal(okProbe(bulk([ADONE], REPB, 'x3'), REPB), '0');
   for (const who of [REPB, ADMIN]) {
+    assert.equal(okProbe(bulk([id('99')], who, 'x9'), who), '0');
+    refusedProbe(cancel(id('99'), who, 'x10'), /Delivery not found/, who);
     refusedProbe(bulk([B1, AGONE], who, 'x4'), /Delivery not found/, who);
     refusedProbe(`SELECT public.batch_cancel_deliveries('{}'::uuid[], 'proof', '${who}', 'x5');`, /No delivery IDs provided/, who);
   }
@@ -411,6 +413,7 @@ function afterCases() {
 
   // 9/10. Helpers are internal; a rep cannot put their own name on a named order.
   refusedProbe(`SELECT public._delivery_of_other_rep_20270501('${A1}', '${REPA}');`, /permission denied/, REPB);
+  refusedProbe(`SELECT public._guard_rep_edit_20270501('${A1}', '${REPA}');`, /permission denied/, REPB);
   refusedProbe(`SELECT public._guard_rep_cancel_20270501(ARRAY['${A1}']::uuid[], '${REPA}');`, /permission denied/, REPB);
   assert.equal(okProbe(`WITH u AS (UPDATE public.orders SET salesman_id = '${REPB}' WHERE id = '${OA}' RETURNING 1) SELECT count(*) FROM u;`, REPB), '0');
   refusedProbe(`SELECT public.set_order_salesman(p_order_id => '${OA}', p_salesman_id => '${REPB}', p_expected_row_version => 1, p_idempotency_key => 'g1');`, /ORDER_REP_ADMIN_ONLY/, REPB);
@@ -434,12 +437,42 @@ async function raceCases() {
     raw(setRep(OA, REPA));
   }
   assert.equal(scalar(`SELECT status || '|' || coalesce(assigned_driver::text, '-') FROM public.deliveries WHERE id = '${A3}';`), 'scheduled|-');
-  // A rep change still open: the cancel answers busy, and does not wait or go ahead.
+  // The other way round: once a rep's save has passed the check, a rep change waits for it instead of slipping in between.
+  for (const [kind, sql] of [['edit', edit(A3, REPA, 's-edit')], ['driver', drive(A3, REPA, 's-driver')]]) {
+    const saving = session(`${sql} SELECT pg_sleep(4); ROLLBACK;`, REPA);
+    await pause(1500);
+    const blocked = docker(psqlArgs(), { input: `SET lock_timeout = '500ms'; UPDATE public.orders SET salesman_id = '${REPB}' WHERE id = '${OA}';`, allowFailure: true });
+    assert.notEqual(blocked.status, 0, `${kind} holds the order's rep`);
+    assert.match(`${blocked.stdout}${blocked.stderr}`, /lock timeout/);
+    // Another delivery on the same order can still be edited meanwhile.
+    okProbe(edit(A1, REPA, `s2-${kind}`), REPA);
+    const s = await saving;
+    assert.equal(s.code, 0, s.out);
+  }
+  assert.equal(scalar(`SELECT salesman_id FROM public.orders WHERE id = '${OA}';`), REPA);
+  // A rep change still open: an edit, a driver change and a cancel answer busy, and do not wait or go ahead.
   const open = spawnRaw(`UPDATE public.orders SET salesman_id = '${REPB}' WHERE id = '${OA}'; SELECT pg_sleep(4);`);
   await pause(1500);
-  for (const sql of [cancel(A3, REPA, 'busy1'), bulk([A3], REPA, 'busy2')]) refusedProbe(sql, /DELIVERY_ORDER_BUSY_RETRY/, REPA);
+  for (const sql of [cancel(A3, REPA, 'busy1'), bulk([A3], REPA, 'busy2'), edit(A3, REPA, 'busy3'), drive(A3, REPA, 'busy4')]) refusedProbe(sql, /DELIVERY_ORDER_BUSY_RETRY/, REPA);
   await open;
   console.log('[case 5] a request that was waiting when the order went to another rep is refused; an open rep change answers busy');
+
+  // A delivery created between the check and the cancel is not cancelled. The body's rate-limit call is slowed to hold the gap open.
+  const late = id('ad');
+  const limit = docker([...psqlArgs(), '-A', '-t'], { input: `SELECT pg_get_functiondef('public.check_rate_limit(uuid,text,integer,integer)'::regprocedure);` }).stdout.trim() + ';';
+  const slowed = limit.replace(/\bBEGIN\b/, 'BEGIN\n  PERFORM pg_sleep(6);');
+  assert.notEqual(slowed, limit);
+  psql(slowed);
+  const gap = session(`${bulk([B1, late], REPB, 'gap')} ROLLBACK;`, REPB);
+  await pause(2500);
+  raw(`INSERT INTO public.deliveries (id, delivery_number, order_id, customer_id, created_by, status, is_quick_delivery, scheduled_date)
+    SELECT '${late}', 'REP-LATE', order_id, customer_id, created_by, 'scheduled', false, scheduled_date FROM public.deliveries WHERE id = '${A3}';`);
+  const g = await gap;
+  psql(limit);
+  assert.equal(g.code, 0, g.out);
+  assert.match(g.out, /^1$/m, 'only the delivery that was checked is cancelled');
+  raw(`DELETE FROM public.deliveries WHERE id = '${late}';`);
+  console.log('[case 5b] a delivery created on another rep\'s order between the check and the cancel is left alone');
 
   // 8. A caller turned off while a cancel waits for its key.
   for (const [key, sql] of [['k8a', cancel(A3, REPA, 'k8a')], ['k8b', bulk([A3], REPA, 'k8b')]]) {
@@ -513,7 +546,7 @@ function undoCase() {
   };
   psql([take('20270429220200_edit_delivery_save_keeps_what_it_should.sql', 'edit_delivery'), take('20270429220200_edit_delivery_save_keeps_what_it_should.sql', 'reassign_delivery'),
     take('20261019235000_bind_delivery_order_void_replay_receipts_batch3b.sql', 'cancel_delivery'), take('20261016140000_bind_stock_replay_receipts_batch2.sql', 'batch_cancel_deliveries'),
-    'DROP FUNCTION public._guard_rep_cancel_20270501(uuid[], uuid);', 'DROP FUNCTION public._delivery_of_other_rep_20270501(uuid, uuid);'].join('\n'));
+    'DROP FUNCTION public._guard_rep_edit_20270501(uuid, uuid);', 'DROP FUNCTION public._guard_rep_cancel_20270501(uuid[], uuid);', 'DROP FUNCTION public._delivery_of_other_rep_20270501(uuid, uuid);'].join('\n'));
   assert.equal(shape(), beforeShape);
   assert.equal(okProbe(edit(A3, REPB, 'u1'), REPB), 'updated');
   console.log('[case 11] the undo restores the four earlier functions exactly, grants included');
@@ -528,12 +561,27 @@ async function main() {
   beforeCases();
   beforeShape = shape();
   stageText('candidate.sql', lf(CANDIDATE));
-  // Refused while a signed-in user could still update a delivery row directly.
-  psql('GRANT UPDATE ON public.deliveries TO authenticated;');
-  const open = apply('candidate.sql');
-  assert.notEqual(open.status, 0);
-  assert.match(open.output, /can still update deliveries directly/);
-  psql('REVOKE UPDATE ON public.deliveries FROM authenticated;');
+  // Refused, changing nothing, when something the rule relies on is not as reviewed.
+  const refused = (breakIt, mend, why) => {
+    psql(breakIt);
+    const open = apply('candidate.sql');
+    assert.notEqual(open.status, 0);
+    assert.match(open.output, why);
+    psql(mend);
+    assert.equal(shape(), beforeShape);
+  };
+  const bodyOf = (signature) => docker([...psqlArgs(), '-A', '-t'], { input: `SELECT pg_get_functiondef('public.${signature}'::regprocedure);` }).stdout.trim() + ';';
+  const altered = (signature, why) => {
+    const was = bodyOf(signature);
+    const changed = was.replace(/\bBEGIN\b/, 'BEGIN\n  -- altered');
+    assert.notEqual(changed, was);
+    refused(changed, was, why);
+  };
+  refused('GRANT UPDATE ON public.deliveries TO authenticated;', 'REVOKE UPDATE ON public.deliveries FROM authenticated;', /can still update deliveries directly/);
+  refused('GRANT INSERT ON public.delivery_items TO authenticated;', 'REVOKE INSERT ON public.delivery_items FROM authenticated;', /can write delivery lines directly/);
+  altered('cancel_delivery(uuid,text,uuid,text)', /cancel_delivery\(uuid,text,uuid,text\) is not the reviewed function/);
+  altered('_cancel_delivery_replay_impl_20261015(uuid,text,uuid,text)', /an internal cancel function is not the reviewed one/);
+  altered('guard_rep_salesman_20261015()', /the guard on orders\.salesman_id is missing or changed/);
   const r = apply('candidate.sql');
   assert.equal(r.status, 0, r.output);
   const again = apply('candidate.sql');

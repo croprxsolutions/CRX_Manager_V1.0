@@ -46,7 +46,10 @@ function session(sql, startAfterMs = 0) {
     let out = '';
     p.stdout.on('data', (d) => { out += d; });
     p.stderr.on('data', (d) => { out += d; });
-    p.on('close', () => { if (process.env.PROOF_DEBUG) console.log(`  [session ended after ${Date.now() - t0}ms] ${out.replace(/\s+/g, ' ').slice(0, 200)}`); const m = /RESULT\|([^\n]*)/.exec(out); resolve(m ? m[1].trim() : `NO_RESULT ${out.slice(0, 400)}`); });
+    p.on('close', () => { if (process.env.PROOF_DEBUG) console.log(`  [session ended after ${Date.now() - t0}ms] ${out.replace(/\s+/g, ' ').slice(0, 200)}`); const m = /RESULT\|([^\n]*)/.exec(out);
+      // The notice prints before COMMIT, so an error after it means nothing was saved: never report that as a success.
+      if (m && m[1].startsWith('ok') && /^ERROR:/m.test(out)) { resolve(`COMMIT_FAILED ${out.replace(/\s+/g, ' ').slice(0, 300)}`); return; }
+      resolve(m ? m[1].trim() : `NO_RESULT ${out.slice(0, 400)}`); });
     p.stdin.end(sql);
   }, startAfterMs));
 }
@@ -339,6 +342,10 @@ try {
   // ===== the earlier Split stock chains still pass on the new bodies =====
   // The older chains assert that no split exists and offer every same-brand size as a target: clear this proof's own splits and
   // transfers (throwaway database, so the append-only guards are switched off for the delete) and give its products another brand.
+  // A reused container may hold someone else's splits or transfers; stop rather than clear them.
+  assert.equal(scalar(`SELECT (SELECT count(*) FROM public.product_stock_splits s WHERE NOT EXISTS (SELECT 1 FROM public.products p WHERE p.id = s.source_product_id AND p.sku LIKE 'LP-%'))
+    + (SELECT count(*) FROM public.inventory_transactions t WHERE t.transaction_type = 'transferred' AND NOT EXISTS (SELECT 1 FROM public.products p WHERE p.id = t.product_id AND p.sku LIKE 'LP-%'));`), '0',
+    'this container holds splits or transfers this proof did not make; run it on a fresh container');
   psql("SET session_replication_role = replica; DELETE FROM public.product_stock_splits; DELETE FROM public.inventory_transactions WHERE transaction_type = 'transferred'; DELETE FROM public.activity_feed WHERE event_type = 'stock_split';");
   psql(`BEGIN; ${claims(ADMIN)} UPDATE public.product_parent_brands SET brand_name = 'Lockproof', epa_registration = '777-7' WHERE parent_id IN (SELECT m.parent_id FROM public.product_parent_members m JOIN public.products p ON p.id = m.product_id WHERE p.product_name LIKE 'Lock Proof%'); COMMIT;`);
   for (const file of ['./smoke-product-stock-split.sql', './smoke-product-stock-split-activity-feed.sql', './smoke-product-stock-split-followups.sql']) {

@@ -35,6 +35,7 @@ const SHARED_FILES = [
   'lib/customerDuplicates.ts',
   'lib/customerStatement.ts',
   'lib/deliveryBrandPaper.ts',
+  'lib/deliveryLineRemaining.ts',
   'lib/epaBatchFill.ts',
   'lib/epaRegistrationSeed.ts',
   'lib/fieldsGeojsonCache.ts',

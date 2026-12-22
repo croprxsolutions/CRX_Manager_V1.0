@@ -2,16 +2,20 @@
 -- credits, write-offs and returned checks that took it from its total to its balance (Chem Man style).
 -- Re-emits get_detailed_statement_data from its newest definition (20270427150000_statement_amount_due_after_prepay.sql)
 -- adding only: an `activity` array on each element of `transactions`:
---   [{ kind: payment|prepay|credit|write_off|discount|returned_check, date, reference, description, amount_cents }]
---   oldest first (date, then payment, prepay, credit, write-off, returned check, then row id and kind), dated on or before the
---   statement date; reductions negative, a returned check positive; total_amount_cents + sum(amount_cents) =
+--   [{ kind: payment|prepay|credit|write_off|discount|returned_check, date, reference, description, amount_cents,
+--      is_summary }]
+--   dated rows oldest first (date, then the ledger row's created_at, then payment, prepay, credit, write-off, returned
+--   check, then row id), all on or before the statement date, then the summary rows; reductions negative, a returned
+--   check positive; total_amount_cents + sum(amount_cents) =
 --   balance_cents on every row. Sources are the rows behind each generated-balance lever: paid_amount_cents = active
 --   payment allocations (allocation_sets 'payment' + invoice_line_allocations) less returned-check cash lines;
 --   prepay_applied_cents = prepay_applications less returned-check prepay lines; write_off_cents = unreversed
 --   write_offs (kind write_off / early_pay_discount); credits = credit_memo_applications active at the cutoff (the
---   function's own cutoff rule). A lever whose rows do not equal its column exactly prints as one row for that lever
---   ("Payments received", "Prepayment applied", "Write-offs and discounts", "Credits applied") on the statement date,
---   so the statement never refuses because of it. Every other key, refusal, gate and figure is unchanged.
+--   function's own cutoff rule). Every traced row is listed; when a lever's rows do not explain its column exactly (a
+--   hand-edited or Chem Man-imported amount; a legacy payments row has no invoice), ONE undated row with is_summary
+--   true carries the remainder: "Earlier payments (not itemised)", "Earlier prepayment applied", "Earlier write-offs
+--   and discounts", "Earlier credits applied", or "Balance adjustment" when the remainder adds to the balance. So the
+--   sum always holds and the statement never refuses because of it. Every other key, refusal, gate and figure is unchanged.
 -- Owner, SECURITY DEFINER, STABLE, search_path and grants are unchanged (CREATE OR REPLACE keeps grants).
 -- Read-only: nothing is posted, applied or moved. DB first: screens read `activity` only after this is applied.
 -- Rollback: roll forward with a corrected function; never drop it while updated screens are live.
@@ -217,9 +221,9 @@ BEGIN
     WHERE fc.invoice_id = v_inv.id;
 
     -- T2.1: the rows that took this invoice from its total to its statement balance, one lever at a time (cash paid,
-    -- prepay applied, write-offs, credits active at the cutoff). A lever whose ledger rows do not add up to its column
-    -- exactly (a hand-edited or Chem Man-imported amount; a legacy payments row has no invoice) prints as ONE row for
-    -- that lever on the statement date instead, so total_amount_cents + sum(activity) = balance_cents always holds.
+    -- prepay applied, write-offs, credits active at the cutoff). Each traced row is listed; whatever a lever's rows do
+    -- not explain (a hand-edited or Chem Man-imported amount; a legacy payments row has no invoice) is ONE undated
+    -- summary row, so total_amount_cents + sum(activity) = balance_cents always holds.
     WITH raw AS (
       SELECT 'paid' AS lever, 'payment' AS kind, a.payment_date AS d,
         COALESCE(NULLIF(btrim(a.check_number), ''), NULLIF(btrim(a.reference_number), '')) AS ref,
@@ -227,19 +231,20 @@ BEGIN
           WHEN NULLIF(btrim(a.check_number), '') IS NOT NULL THEN 'Check #' || btrim(a.check_number)
           WHEN a.payment_method = 'ach' THEN 'ACH'
           ELSE initcap(replace(COALESCE(a.payment_method, 'other'), '_', ' ')) END AS descr,
-        -sum(l.amount_cents)::bigint AS cents, 1 AS rnk, a.id AS sort_id
+        -sum(l.amount_cents)::bigint AS cents, 1 AS rnk, a.created_at AS ca, a.id AS sort_id
       FROM invoice_line_allocations l
       JOIN allocation_sets a ON a.id = l.allocation_set_id
       WHERE l.invoice_id = v_inv.id AND a.is_active AND a.entity_type = 'payment'
       GROUP BY a.id
       UNION ALL
       SELECT 'prepay', 'prepay', (pa.applied_at AT TIME ZONE 'America/Chicago')::date, NULL, 'Prepayment applied',
-        -pa.applied_amount_cents, 2, pa.id
+        -pa.applied_amount_cents, 2, pa.applied_at, pa.id
       FROM prepay_applications pa
       WHERE pa.invoice_id = v_inv.id
       UNION ALL
       SELECT 'credit', 'credit', (cma.applied_at AT TIME ZONE 'America/Chicago')::date, cm.invoice_number,
-        'Credit memo ' || COALESCE(cm.invoice_number, '') || ' applied', -cma.amount_cents, 3, cma.id
+        'Credit memo' || COALESCE(' ' || NULLIF(btrim(cm.invoice_number), ''), '') || ' applied', -cma.amount_cents, 3,
+        cma.applied_at, cma.id
       FROM credit_memo_applications cma
       JOIN invoices cm ON cm.id = cma.credit_memo_id
       WHERE cma.target_invoice_id = v_inv.id
@@ -249,42 +254,44 @@ BEGIN
       SELECT 'write_off', CASE WHEN wo.kind = 'early_pay_discount' THEN 'discount' ELSE 'write_off' END,
         (wo.created_at AT TIME ZONE 'America/Chicago')::date, NULL,
         CASE WHEN wo.kind = 'early_pay_discount' THEN 'Early-pay discount' ELSE 'Write-off' END,
-        -wo.amount_cents, 4, wo.id
+        -wo.amount_cents, 4, wo.created_at, wo.id
       FROM write_offs wo
       WHERE wo.invoice_id = v_inv.id AND wo.reversed_at IS NULL
       UNION ALL
       -- A returned check puts back what it paid, in cash (paid lever) and through its prepay (prepay lever).
       SELECT CASE WHEN r.line_kind = 'invoice_payment' THEN 'paid' ELSE 'prepay' END, 'returned_check', mr.entry_date,
         NULLIF(btrim(mr.reference), ''), 'Returned check' || COALESCE(' #' || NULLIF(btrim(mr.reference), ''), ''),
-        sum(r.amount_cents)::bigint, 5, mr.id
+        sum(r.amount_cents)::bigint, 5, mr.created_at, mr.id
       FROM money_reversal_lines r
       JOIN money_reversals mr ON mr.id = r.reversal_id
       WHERE r.invoice_id = v_inv.id AND mr.kind = 'returned_check' AND r.line_kind IN ('invoice_payment', 'prepay_application')
       GROUP BY r.line_kind, mr.id
-    ), levers AS (
-      SELECT x.lever, x.kind, x.descr, x.cents,
-        COALESCE((SELECT -sum(raw.cents) FROM raw WHERE raw.lever = x.lever AND raw.d <= p_as_of_date), 0) = x.cents AS itemized
-      FROM (VALUES
-        ('paid', 'payment', 'Payments received', v_inv.paid_amount_cents::bigint),
-        ('prepay', 'prepay', 'Prepayment applied', v_inv.prepay_applied_cents::bigint),
-        ('write_off', 'write_off', 'Write-offs and discounts', v_inv.write_off_cents::bigint),
-        ('credit', 'credit', 'Credits applied',
-          (v_inv.balance_cents + v_inv.credit_applied_cents - v_inv.statement_balance_cents)::bigint)
-      ) AS x(lever, kind, descr, cents)
     ), act AS (
-      -- A returned check's cash and prepay parts are one row.
-      SELECT raw.kind, raw.d, raw.ref, raw.descr, sum(raw.cents)::bigint AS cents, raw.rnk, raw.sort_id
-      FROM raw JOIN levers lv ON lv.lever = raw.lever AND lv.itemized
+      -- Every traced row on or before the cutoff (a returned check's cash and prepay parts are one row).
+      SELECT raw.kind, raw.d, raw.ref, raw.descr, sum(raw.cents)::bigint AS cents, false AS is_summary, raw.rnk, raw.ca, raw.sort_id
+      FROM raw
       WHERE raw.d <= p_as_of_date
-      GROUP BY raw.kind, raw.d, raw.ref, raw.descr, raw.rnk, raw.sort_id
+      GROUP BY raw.kind, raw.d, raw.ref, raw.descr, raw.rnk, raw.ca, raw.sort_id
       UNION ALL
-      SELECT lv.kind, p_as_of_date, NULL, lv.descr, -lv.cents, 9, NULL
-      FROM levers lv
-      WHERE NOT lv.itemized AND lv.cents <> 0
+      -- Then one undated remainder row per lever whose column the traced rows do not fully explain.
+      SELECT x.kind, NULL, NULL, CASE WHEN x.rem > 0 THEN 'Balance adjustment' ELSE x.descr END, x.rem, true, x.rnk, NULL, NULL
+      FROM (
+        SELECT lv.kind, lv.descr, lv.rnk,
+          -lv.cents - COALESCE((SELECT sum(raw.cents) FROM raw WHERE raw.lever = lv.lever AND raw.d <= p_as_of_date), 0) AS rem
+        FROM (VALUES
+          ('paid', 'payment', 'Earlier payments (not itemised)', v_inv.paid_amount_cents::bigint, 6),
+          ('prepay', 'prepay', 'Earlier prepayment applied', v_inv.prepay_applied_cents::bigint, 7),
+          ('write_off', 'write_off', 'Earlier write-offs and discounts', v_inv.write_off_cents::bigint, 8),
+          ('credit', 'credit', 'Earlier credits applied',
+            (v_inv.balance_cents + v_inv.credit_applied_cents - v_inv.statement_balance_cents)::bigint, 9)
+        ) AS lv(lever, kind, descr, cents, rnk)
+      ) x
+      WHERE x.rem <> 0
     )
     SELECT COALESCE(jsonb_agg(jsonb_build_object(
-        'kind', act.kind, 'date', act.d, 'reference', act.ref, 'description', act.descr, 'amount_cents', act.cents
-      ) ORDER BY act.d, act.rnk, act.sort_id, act.kind), '[]'::jsonb)
+        'kind', act.kind, 'date', act.d, 'reference', act.ref, 'description', act.descr, 'amount_cents', act.cents,
+        'is_summary', act.is_summary
+      ) ORDER BY act.d, act.ca, act.rnk, act.sort_id), '[]'::jsonb)
     INTO v_activity
     FROM act;
 

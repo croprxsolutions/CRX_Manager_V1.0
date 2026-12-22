@@ -1740,7 +1740,7 @@
     "statement_activity": {
       "chain": "smoke-statement-activity.sql",
       "container_prover": "prove-statement-activity-real-schema.mjs",
-      "description": "Migration 20270502110000 (T2.1): each statement invoice row carries activity (payments, prepay, credits active at the cutoff, write-offs, early-pay discounts, returned checks), oldest first, and total plus activity equals the balance to the cent on every row; a paid amount no ledger row explains prints as one Payments received row; voided invoices stay off, the Chem Man opening balance stays on, amount due still nets open credits and prepay, and a sales rep is still refused. Built through the app's own RPCs for a fake farm; every fixture rolls back.",
+      "description": "Migration 20270502110000 (T2.1): each statement invoice row carries activity (payments, prepay, credits active at the cutoff, write-offs, early-pay discounts, returned checks), oldest first, and total plus activity equals the balance to the cent on every row; every traced row is listed and what a lever's rows do not explain (a hand-edited paid amount, an uncounted write-off) is one undated summary row; one check paying two invoices lists each share on its own invoice; a returned check puts back prepay it had funded; a past-dated statement lists a credit reversed after its cutoff; voided invoices stay off, the Chem Man opening balance stays on, amount due still nets open credits and prepay, and a sales rep is still refused. Built through the app's own RPCs for a fake farm; every fixture rolls back.",
       "covers": [
         "get_detailed_statement_data"
       ],

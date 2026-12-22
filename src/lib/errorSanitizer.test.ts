@@ -1009,4 +1009,8 @@ describe('M9 refund and returned-check refusals', () => {
     expect(sanitizeError({ message: 'QUOTE_FIRST_SEND_NOT_READY: "Atra\u202Ezine\n4L" in "Pre-plant" has a rate but no acres. Nothing was sent.' }))
       .toBe('"Atrazine 4L" in "Pre-plant" has a rate but no acres. Nothing was sent.');
   });
+  it('keeps the passed-expiry send refusal', () => {
+    expect(sanitizeError({ message: 'QUOTE_EXPIRY_IN_PAST: quote Q-2027-0042 expires on 2026-12-01, which has passed; pick a later date or season end' }))
+      .toBe('Quote Q-2027-0042 expires on 2026-12-01, which has passed; pick a later date or season end');
+  });
 });

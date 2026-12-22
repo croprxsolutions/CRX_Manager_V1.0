@@ -141,6 +141,32 @@ describe('CancelSplitDraft', () => {
     expect(said()[1]).toMatch(/^Only 1 of 2 invoices .* and your reason was not saved/);
   });
 
+  it('after a lost reply, one gone and the other edited: nothing more is sent', async () => {
+    H.rpc.mockResolvedValueOnce(LOST);
+    await submit();
+    H.rows = { data: [draft('a', { deleted_at: '2026-12-22' }), draft('b', { invoice_post_version: 'v2' })], error: null };
+    await again();
+    expect(H.rpc).toHaveBeenCalledTimes(1);
+    expect(said()[1]).toMatch(/changed after you opened it. No answer came back, so we don’t know yet/);
+  });
+
+  it.each([
+    ['posted', [draft('a', { status: 'posted' }), draft('b')]],
+    ['changed', [draft('a', { invoice_post_version: 'v2' }), draft('b')]],
+  ])('pressing again and leaving before the check finds it %s keeps the note until dismissed', async (_name, rows) => {
+    H.rpc.mockResolvedValueOnce(LOST);
+    const view = await submit();
+    H.rows = { data: rows, error: null };
+    await waitFor(() => expect(confirmButton()).toBeEnabled());
+    H.toast.mockClear();
+    fireEvent.click(confirmButton());
+    view.unmount();
+    await waitFor(() => expect(H.toast).toHaveBeenCalled());
+    expect(H.rpc).toHaveBeenCalledTimes(1);
+    expect(said()).toEqual(['error', expect.stringMatching(/don’t know yet if INV-b, INV-a were cancelled.*Look on Field Invoices/), { sticky: true }]);
+    expect(said()[1]).not.toMatch(/press|cancel again|below|this page/i);
+  });
+
   it('keeps the lost-reply warning in the dialog, even after going back, until the server answers', async () => {
     H.rpc.mockResolvedValueOnce(LOST);
     await submit();

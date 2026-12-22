@@ -268,6 +268,24 @@ test('a request that never arrived is finished by pressing again', async ({ page
   expect(books(s)).toMatchObject({ invoices: all(2, 'draft:true'), audits: '2', reasons: 'Never arrived x2' });
 });
 
+test('a request that never arrived, then one invoice removed and the other edited elsewhere: the edited draft is kept', async ({ page, context }) => {
+  await signIn(page);
+  const s = await makeSplit(page, 2);
+  await openSplit(page, s);
+  await page.route(CANCEL, (route) => route.abort('connectionrefused'), { times: 1 });
+  await fillReason(page, 'Old view');
+  await submit(page).click();
+  await expect(dialog(page).getByText(/don.t know yet/)).toBeVisible();
+  const other = await context.newPage();
+  await other.goto('/');
+  expect((await rpc(other, 'delete_invoices', { p_invoice_ids: [s.ids[0]], p_performed_by: s.actor, p_idempotency_key: randomUUID() })).data).toBe(1);
+  localSql(`UPDATE public.invoices SET header_notes = 'edited elsewhere' WHERE id = '${s.ids[1]}';`);
+  await submit(page).click();
+  await expect(page.getByText(/Some invoices in this split were cancelled, so it can.t be posted/)).toBeVisible();
+  expect(localSql(`SELECT deleted_at IS NULL FROM invoices WHERE id = '${s.ids[1]}';`)).toMatch(/^t(rue)?$/);
+  expect(books(s)).toMatchObject({ audits: '1', reasons: '' });
+});
+
 test('a lost reply that lands after leaving the page names the split and where to look', async ({ page }) => {
   await signIn(page);
   const s = await makeSplit(page, 2);

@@ -53,6 +53,9 @@ export default function CancelSplitDraft({ setId, actorId, drafts, hasSourceJob,
   const unknown = `No answer came back, so we don’t know yet if ${names} ${one ? 'was' : 'were'} cancelled.`;
   const nothing = unanswered ? unknown : 'Nothing was cancelled.';
 
+  /** For someone who has left this split: the dialog is gone, so the note stays until dismissed. */
+  const leaveNote = (message: string) => toast('error', `${message} Look on Field Invoices: cancelled drafts are no longer listed there.`, { sticky: true });
+
   /** Ends this attempt. `next` is advice that only makes sense while this split is still on screen. */
   const finish = (type: 'success' | 'error', message: string, next = '') => {
     toast(type, shownRef.current ? message + next : message);
@@ -71,8 +74,9 @@ export default function CancelSplitDraft({ setId, actorId, drafts, hasSourceJob,
     if (error) throw error;
     if (!Array.isArray(data)) throw new Error('The split invoice read returned no list');
     const live = (data as SplitMember[]).filter((m) => !isRemovedMember(m));
-    // Some of these are gone after a lost reply, so the first request may have done it: the same key gets its answer.
-    if (unanswered && !drafts.every((d) => live.some((m) => m.id === d.id))) return null;
+    // After a lost reply with none of these still a draft, the first request may have done it: the same key gets its
+    // answer. One still open means it did not, as that call takes every open draft at once, so the check goes on.
+    if (unanswered && !drafts.some((d) => live.some((m) => m.id === d.id && isOpenDraft(m)))) return null;
     if (live.some((m) => !isOpenDraft(m))) return [`Split ${names} was posted after you opened it. ${nothing}`];
     if (live.length === 0) return [`Split ${names} was already cancelled.`];
     const shown = new Map(drafts.map((d) => [d.id, d.invoice_post_version]));
@@ -85,7 +89,11 @@ export default function CancelSplitDraft({ setId, actorId, drafts, hasSourceJob,
     let sent = false;
     try {
       const change = await findChange();
-      if (change) { finish('error', ...change); return; }
+      if (change) {
+        if (unanswered && !shownRef.current) leaveNote(change[0]);
+        else finish('error', ...change);
+        return;
+      }
       sent = true;
       const { data, error } = await supabaseUntyped.rpc('delete_invoices', {
         p_invoice_ids: ids,
@@ -124,9 +132,10 @@ export default function CancelSplitDraft({ setId, actorId, drafts, hasSourceJob,
         return;
       }
       setUnanswered(true);
-      // The dialog keeps the full warning. Once the user has left, this note is all there is, so it stays until dismissed.
-      if (shownRef.current) toast('error', `${why} ${unknown}`.trim());
-      else toast('error', `${why} ${unknown} Look on Field Invoices: cancelled drafts are no longer listed there.`.trim(), { sticky: true });
+      // While this split is on screen the dialog keeps the full warning, so a passing note is enough.
+      const message = `${why} ${unknown}`.trim();
+      if (shownRef.current) toast('error', message);
+      else leaveNote(message);
     }
   };
 

@@ -168,6 +168,21 @@ describe('Record Payment: early-pay discount (M5)', () => {
     expect(screen.getByLabelText('Allocate to CS-2026-0037')).toHaveValue('');
   });
 
+  it('focuses the restored partial payment after the matching check is undone', async () => {
+    tables([inv('i-37', 'CS-2026-0037', 123700, 2474, '2099-12-11')]);
+    await pickCustomer();
+    await screen.findByText(/Early-pay discount/);
+    fireEvent.change(screen.getByLabelText('Check Amount'), { target: { value: '1212.26' } });
+    const amount = screen.getByLabelText('Allocate to CS-2026-0037');
+    fireEvent.change(amount, { target: { value: '25' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Fill CS-2026-0037' }));
+    const undo = screen.getByRole('button', { name: 'Undo the fill on CS-2026-0037' });
+    expect(undo).toHaveFocus();
+    fireEvent.click(undo);
+    expect(amount).toHaveValue('25.00');
+    expect(amount).toHaveFocus();
+  });
+
   it('Undo puts back what Fill replaced', async () => {
     tables([inv('i-37', 'CS-2026-0037', 123700, 2474, '2099-12-11')]);
     await pickCustomer();

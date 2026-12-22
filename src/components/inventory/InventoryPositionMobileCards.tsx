@@ -1,5 +1,6 @@
 import { ArrowDownToLine, FileText, PaintBucket, Pencil, Trash2 } from 'lucide-react';
 import Badge from '../ui/Badge';
+import { formatQuantity } from '../../lib/inventoryQuantity';
 import { TOTE_FILL_LOCATION } from '../../lib/toteFill';
 
 export type MobileInventoryPosition = {
@@ -28,9 +29,6 @@ type Props = {
   fillableToteIds?: Set<string>;
   onFillTote?: (row: MobileInventoryPosition) => void;
 };
-
-const formatQuantity = (value: number) =>
-  new Intl.NumberFormat('en-US', { maximumFractionDigits: 1 }).format(value);
 
 export default function InventoryPositionMobileCards({
   rows,

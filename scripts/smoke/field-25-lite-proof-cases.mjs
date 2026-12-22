@@ -1217,6 +1217,26 @@ export async function prove({ H, say, CASES, SQL, HASH, CANDIDATE, REVERSE, spaw
     `edit ${split55.slice(0, 2)}; ${before55} -> ${filed55()}; review ${fin55.lots_to_review.map((x) => x.reason).join(',')}; history ${kept55}`,
     split55.startsWith('ok|') && before55.endsWith('|1') && filed55() === before55.replace(/1$/, '0') && fin55.lots_to_review.length === 1 && kept55 === 'updated:LOT-55');
 
+  // 56. Acres moved between two fields: the job's product total is the same, but each field may have its own payer.
+  const P56 = mkProduct();
+  const V56 = mkVehicle();
+  const J56 = mkJob({ fields: [10, 10], recipe: [{ product: P56, rate: 1 }], vehicle: V56 });
+  const L56 = nid();
+  confirm(L56, { vehicle: V56, jobs: [J56.job], finished: 400, inputs: [{ product: P56, amount: 20, job: J56.job, line: J56.lines[0] }] });
+  const p56a = pass(J56.job, J56.fields[0], 10, [[L56, 10]], { hour: '08' });
+  const p56b = pass(J56.job, J56.fields[1], 9.6, [[L56, 9.6]], { hour: '10' });
+  close(J56.job);
+  const c56 = call(ADMIN, startExpr(J56.job, 'acres typed on the wrong field'), 'start 56');
+  const edits56 = [editPassRaw(ADMIN, J56.job, p56a, J56.fields[0], 9.6, [[L56, 9.6]], { hour: '08' }), editPassRaw(ADMIN, J56.job, p56b, J56.fields[1], 10, [[L56, 10]], { hour: '10' })];
+  const fin56 = call(ADMIN, finishExpr(J56.job, c56.correction_id), 'finish 56');
+  const c56b = call(ADMIN, startExpr(J56.job, 'opened by mistake'), 'start 56b');
+  const fin56b = call(ADMIN, finishExpr(J56.job, c56b.correction_id), 'finish 56b');
+  caseResult(56, 'Acres moved between two fields of a job, same total: a usage change; a correction that changes nothing is not',
+    'edits ok; billable 19.6 -> 19.6; usage_changed true, then false',
+    `edits ${edits56.map((x) => x.slice(0, 2)).join('/')}; billable ${fin56.billable_before[0].billable} -> ${fin56.billable_after[0].billable}; usage_changed ${fin56.usage_changed}, then ${fin56b.usage_changed}`,
+    edits56.every((x) => x.startsWith('ok|')) && Number(fin56.billable_before[0].billable) === 19.6 && Number(fin56.billable_after[0].billable) === 19.6
+      && fin56.usage_changed === true && fin56b.usage_changed === false);
+
   // 50. A product first priced during a correction uses the tier the job was priced at, not the customer's tier today.
   const P50 = mkProduct();
   const P50add = mkProduct();

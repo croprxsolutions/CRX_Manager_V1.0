@@ -463,21 +463,27 @@ CREATE FUNCTION public._field_job_billable(p_job_id uuid)
 RETURNS jsonb LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public, pg_temp
 AS $function$
   SELECT COALESCE(jsonb_agg(jsonb_build_object('product_id', u.product_id, 'product_name', u.product_name,
-    'unit', u.unit, 'billable', u.billable) ORDER BY u.product_name, u.product_id), '[]'::jsonb)
+    'unit', u.unit, 'billable', u.billable,
+    -- Acres per field and its payer: the same total can move between fields that different customers pay for.
+    'field_acres', (SELECT COALESCE(jsonb_agg(to_jsonb(a) ORDER BY a.field_id, a.extra_payer_id), '[]'::jsonb)
+       FROM (SELECT f.field_id, CASE WHEN f.extra_field THEN f.extra_added_under_customer_id END AS extra_payer_id, sum(f.applied_acres) AS acres
+               FROM public.job_applied_records r JOIN public.job_applied_record_fields f ON f.application_record_id = r.id
+              WHERE r.job_id = p_job_id AND r.review_decision IS DISTINCT FROM 'removed' AND f.applied_acres > 0
+              GROUP BY 1, 2) a)) ORDER BY u.product_name, u.product_id), '[]'::jsonb)
     FROM public._field_job_usage_lines(p_job_id) u WHERE NOT u.customer_supplied
 $function$;
 REVOKE ALL ON FUNCTION public._field_job_billable(uuid) FROM PUBLIC, anon, authenticated, service_role;
 
--- Did a correction change what bills? Compares product and quantity only, so a product renamed meanwhile is no change
--- (Luna r2).
+-- Did a correction change what bills? Compares product, quantity and the acres on each field, so a product renamed
+-- meanwhile is no change (Luna r2) and acres moved between fields are one.
 CREATE FUNCTION public._field_job_billable_changed(p_before jsonb, p_after jsonb)
 RETURNS boolean LANGUAGE sql IMMUTABLE SECURITY DEFINER SET search_path = public, pg_temp
 AS $function$
   SELECT p_after IS NOT NULL AND (
-    SELECT COALESCE(jsonb_agg(jsonb_build_object('product_id',e->'product_id','billable',e->'billable') ORDER BY e->>'product_id'),'[]'::jsonb)
+    SELECT COALESCE(jsonb_agg(jsonb_build_object('product_id',e->'product_id','billable',e->'billable','field_acres',e->'field_acres') ORDER BY e->>'product_id'),'[]'::jsonb)
       FROM jsonb_array_elements(COALESCE(p_before,'[]'::jsonb)) e)
     IS DISTINCT FROM (
-    SELECT COALESCE(jsonb_agg(jsonb_build_object('product_id',e->'product_id','billable',e->'billable') ORDER BY e->>'product_id'),'[]'::jsonb)
+    SELECT COALESCE(jsonb_agg(jsonb_build_object('product_id',e->'product_id','billable',e->'billable','field_acres',e->'field_acres') ORDER BY e->>'product_id'),'[]'::jsonb)
       FROM jsonb_array_elements(p_after) e)
 $function$;
 REVOKE ALL ON FUNCTION public._field_job_billable_changed(jsonb,jsonb) FROM PUBLIC, anon, authenticated, service_role;

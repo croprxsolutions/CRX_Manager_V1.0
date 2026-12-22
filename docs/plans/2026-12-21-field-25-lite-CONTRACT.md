@@ -49,7 +49,7 @@ table, no money stored. New tables, each with a reason the existing path cannot 
 |---|---|
 | `field_job_billing_decisions` (append-only) | Part 0 requires each flagged product's choice "with who decided and when", and $0 confirmations. Nothing stores either today. |
 | `field_job_label_notes` (append-only) | The label-maximum note (G6); nothing stores it. |
-| `field_job_corrections` | One open correction per job, who/why, and the before/after billable quantities that show "usage changed". |
+| `field_job_corrections` | One open correction per job, who/why, and the before/after billable quantities and acres per field that show "usage changed". |
 | `application_record_history` (append-only) | A corrected spray record keeps its original beside it (Q5/Q8/Q12). No direct reading by anyone signed in: it holds lot numbers beside fields and customers, which only Lot Trace shows. |
 
 Dropped from Part B: `field_load_resolutions`, write-off and mark-complete. Under Part 0 no bill reads tank amounts
@@ -288,6 +288,12 @@ re-files on an invoiced job (Finish neither sets nor clears it; a retired record
   says how many rows a correction cleared instead of guessing fields. Deferred, named in the PR: a pass draft from one correction
   saved into a later one, a reworded restricted-use question on an old answer (with (d)), the lot editor opening on a marked
   record (its save is refused). Older, own issue: Posted Applications "Export CSV" reports success with no file.
+- **Every "looks unchanged" check, read again after Sol r9** for the same trap (same total, different split). Fixed: "usage changed"
+  compared job totals only, so acres moved between fields, which can have different payers, showed no difference. Checked and
+  kept: an untouched pass (a fingerprint of the pass, its fields, tank acres and crew, plus every tank's revision up the carry
+  chain); the mark (set by Start, cleared by Finish, no comparison); an office decision (it is about the job's product
+  total, and both totals are its basis); the label note (rate and maximum per pass, from each tank separately); the filed
+  applicator name and EPA answers (kept on purpose); a gauge reading kept through a tank fix (it is a measurement).
 - **Known limits of the mark** (both migration reviewers, 2026-12-21): a browser tab opened before the app update shows and
   exports records without the mark until it is reloaded; a rep denied Jobs cannot see corrections, so a job with no filed
   record would read as not in correction to them, but the only prints that ask are on the Jobs pages they cannot open; the
@@ -407,6 +413,7 @@ after PR 1 is on staging.
 53. After a job is invoiced, another job sharing its tank removes a pass: saved, the invoice row unchanged, the decision no longer
     current, a rep still refused on the invoiced job.
 55. Acres moved between the same two tanks: the record reads the same, and its lot still goes to history and is listed.
+56. Acres moved between two fields with the same job total: "usage changed"; a correction that changes nothing is not.
 54. Access taken away during a correction: a change already under way is seen by the pass edit, a new pass, Finish, another
     person's pass, a removal, a tank fix, Start and the lot save (all refused, nothing changed); once a save or Finish has
     checked access, the change waits until it is saved.

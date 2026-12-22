@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { MixableJob, RecipeLine } from '../components/field-app/mixerTabletApi';
 
@@ -6,6 +6,7 @@ const api = vi.hoisted(() => ({
   loadMixableJobs: vi.fn(), loadRecipe: vi.fn(), loadFieldLoad: vi.fn(), confirmLoad: vi.fn(),
 }));
 const toast = vi.hoisted(() => vi.fn());
+const auth = vi.hoisted(() => ({ profile: { id: 'u1' } }));
 vi.mock('../components/field-app/mixerTabletApi', async (importOriginal) => ({
   ...(await importOriginal<object>()),
   loadMixableJobs: api.loadMixableJobs,
@@ -18,7 +19,7 @@ vi.mock('../components/field-app/mixerTabletApi', async (importOriginal) => ({
   loadMixerNames: async () => ['Sam'],
 }));
 vi.mock('../components/ui/Toast', () => ({ useToast: () => ({ toast }) }));
-vi.mock('../contexts/AuthContext', () => ({ useAuth: () => ({ profile: { id: 'u1' } }) }));
+vi.mock('../contexts/AuthContext', () => ({ useAuth: () => auth }));
 vi.mock('../lib/db', () => ({ supabase: {}, supabaseUntyped: {}, assertRpcResult: <T,>(data: T) => data }));
 
 import MixerTablet from './MixerTablet';
@@ -152,6 +153,19 @@ describe('MixerTablet start of a tank', () => {
     expect(api.loadRecipe).not.toHaveBeenCalled();
   });
 
+  it('refuses to confirm when the pending tank changed and no saved load exists (#4278)', async () => {
+    const button = await openTank();
+    const id = localStorage.getItem(storageKey);
+    localStorage.setItem(storageKey, second);
+    api.loadFieldLoad.mockRejectedValue(new Error('FIELD_LOAD_NOT_FOUND'));
+    fireEvent.click(button);
+    await waitFor(() => expect(toast).toHaveBeenCalledWith('error', expect.stringMatching(/pending tank changed/i)));
+    expect(api.loadFieldLoad).toHaveBeenCalledWith(id);
+    expect(api.confirmLoad).not.toHaveBeenCalled();
+    expect(localStorage.getItem(storageKey)).toBe(second);
+    expect(screen.getByLabelText(/Gallons mixed now/)).toHaveValue('60');
+  });
+
   it('recovers the saved receipt after a conflicting retry without replacing typed amounts', async () => {
     const button = await openTank();
     const id = localStorage.getItem(storageKey);
@@ -201,10 +215,13 @@ describe('MixerTablet start of a tank', () => {
     expect(await screen.findByText(/Mark the tank/)).toBeVisible();
     expect(api.loadFieldLoad).toHaveBeenCalledWith(id);
     expect(localStorage.getItem(storageKey)).toBeNull();
-    expect(sessionStorage.getItem(storageKey)).toBeNull();
     expect(api.confirmLoad).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole('button', { name: 'Back to jobs' }));
     expect(screen.getByLabelText('Mix for J-1')).not.toBeChecked();
+    fireEvent.click(screen.getByLabelText('Mix for J-1'));
+    fireEvent.click(screen.getByRole('button', { name: /mix a load/i }));
+    await screen.findByLabelText(/Gallons mixed now/);
+    expect(localStorage.getItem(storageKey)).not.toBe(id);
   });
 
   it.each(['FIELD_LOAD_ALREADY_INVOICED', 'FIELD_LOAD_NOT_IN_APPLICATOR_SCOPE'])(
@@ -216,8 +233,9 @@ describe('MixerTablet start of a tank', () => {
       await pickAndMix(['j-1']);
       await waitFor(() => expect(toast).toHaveBeenCalledWith('info', expect.stringMatching(/already saved/)));
       expect(localStorage.getItem(storageKey)).toBeNull();
-      expect(sessionStorage.getItem(storageKey)).toBeNull();
       expect(api.loadRecipe).not.toHaveBeenCalled();
+      fireEvent.click(screen.getByRole('button', { name: /mix a load/i }));
+      await waitFor(() => expect(api.loadRecipe).toHaveBeenCalled());
     },
   );
 
@@ -255,5 +273,301 @@ describe('MixerTablet start of a tank', () => {
     await waitFor(() => expect(toast).toHaveBeenCalledWith('error', expect.any(String)));
     // The closed answer wins, so the list is refreshed (a third read of the list after the mount and the start read).
     await waitFor(() => expect(api.loadMixableJobs.mock.calls.length).toBeGreaterThanOrEqual(3));
+  });
+});
+
+describe('MixerTablet across tabs of one login', () => {
+  const slotKey = 'crx-mixer-unsettled-load:u1';
+  const server = new Map<string, object>();
+  const session = new Map<string, Record<string, string>>();
+  let current = '';
+
+  /** jsdom has one sessionStorage, so swap its contents to give each simulated tab its own. */
+  function switchTo(name: string) {
+    session.set(current, { ...sessionStorage });
+    sessionStorage.clear();
+    Object.entries(session.get(name) ?? {}).forEach(([key, value]) => sessionStorage.setItem(key, value));
+    current = name;
+  }
+
+  async function openTab(name: string) {
+    switchTo(name);
+    const page = render(<MixerTablet />);
+    const ui = within(page.container);
+    await ui.findByLabelText('Mix for J-1');
+    const go = <T,>(act: () => T) => { switchTo(name); return act(); };
+    const start = () => go(() => {
+      const box = ui.getByLabelText<HTMLInputElement>('Mix for J-1');
+      if (!box.checked) fireEvent.click(box);
+      fireEvent.click(ui.getByRole('button', { name: /mix a load/i }));
+    });
+    const press = (label: string) => go(() => fireEvent.click(ui.getByRole('button', { name: label })));
+    const formOpen = () => ui.findByLabelText(/Gallons mixed now/);
+    const confirm = async () => {
+      fireEvent.change(await formOpen(), { target: { value: '60' } });
+      fireEvent.change(ui.getByLabelText('Water gallons'), { target: { value: '20' } });
+      fireEvent.change(ui.getByLabelText('Tank amount'), { target: { value: '40' } });
+      const id = localStorage.getItem(slotKey)!;
+      press('Confirm load');
+      return id;
+    };
+    /** Start, confirm and return to the list, as an ordinary operator would. */
+    const mixTank = async () => {
+      start();
+      const id = await confirm();
+      await ui.findByText(/Mark the tank/);
+      press('Back to jobs');
+      return id;
+    };
+    const receipt = async (id: string) => { await waitFor(() => expect(page.container).toHaveTextContent(code(id))); };
+    return { ...page, ui, go, start, press, formOpen, confirm, mixTank, receipt };
+  }
+
+  const code = (id: string) => `Tank ${id.replace(/-/g, '').slice(0, 6).toUpperCase()}`;
+  const lookups = () => api.loadFieldLoad.mock.calls.map(([id]) => id as string);
+
+  beforeEach(() => {
+    Object.defineProperty(navigator, 'locks', { configurable: true, value: {
+      request: (_key: string, _options: unknown, run: (lock: object) => Promise<void>) => run({}),
+    } });
+    localStorage.clear();
+    sessionStorage.clear();
+    session.clear();
+    server.clear();
+    current = '';
+    auth.profile = { id: 'u1' };
+    toast.mockReset();
+    Object.values(api).forEach((fn) => fn.mockReset());
+    api.loadMixableJobs.mockResolvedValue([{ ...job('j-1', 40), rig_id: 'r1' }]);
+    api.loadRecipe.mockResolvedValue([line('j-1')]);
+    api.confirmLoad.mockImplementation(async ({ loadId }: { loadId: string }) => {
+      server.set(loadId, { load_id: loadId, jobs: [], revisions: [], review_flags: [], carried_in_mix: [] });
+      return server.get(loadId);
+    });
+    api.loadFieldLoad.mockImplementation(async (id: string) => {
+      if (!server.has(id)) throw new Error('FIELD_LOAD_NOT_FOUND');
+      return server.get(id);
+    });
+  });
+  afterEach(() => { Reflect.deleteProperty(navigator, 'locks'); vi.restoreAllMocks(); });
+
+  it('an ordinary tab goes from one tank to the next with no lookups or prompts', async () => {
+    const a = await openTab('a');
+    const ids = [await a.mixTank(), await a.mixTank(), await a.mixTank()];
+    expect(new Set(ids).size).toBe(3);
+    expect(api.loadFieldLoad).not.toHaveBeenCalled();
+    expect(screen.queryByRole('dialog')).toBeNull();
+  });
+
+  it.each([true, false])('an idle tab shows every tank saved elsewhere before a new one (storage events delivered: %s)', async (events) => {
+    const a = await openTab('a');
+    a.start();
+    await a.formOpen();
+    const b = await openTab('b'); // remembers the first tank
+    const w = await a.confirm();
+    await a.receipt(w);
+    a.press('Back to jobs');
+    const x = await a.mixTank();
+    if (events) {
+      b.go(() => {
+        window.dispatchEvent(new StorageEvent('storage', { key: slotKey, oldValue: w, newValue: null }));
+        window.dispatchEvent(new StorageEvent('storage', { key: slotKey, oldValue: x, newValue: null }));
+      });
+    }
+    b.start();
+    const dialog = await screen.findByRole('dialog');
+    expect(dialog).toHaveTextContent(code(w));
+    expect(dialog).toHaveTextContent(code(x));
+    expect(localStorage.getItem(slotKey)).toBeNull();
+    b.go(() => fireEvent.keyDown(document, { key: 'Escape' }));
+    b.start();
+    await b.formOpen();
+    expect([w, x]).not.toContain(localStorage.getItem(slotKey));
+  });
+
+  it('shows a tank saved after an earlier receipt was already on screen', async () => {
+    const a = await openTab('a');
+    const b = await openTab('b');
+    const w = await a.mixTank();
+    b.start();
+    await b.receipt(w);
+    const x = await a.mixTank();
+    b.press('Back to jobs');
+    b.start();
+    await b.receipt(x);
+    b.press('Back to jobs');
+    b.start();
+    await b.formOpen();
+  });
+
+  /** The page is gone (reload, discard) but the tab keeps its sessionStorage. */
+  async function reload(tab: Awaited<ReturnType<typeof openTab>>, name: string) {
+    tab.go(tab.unmount);
+    return openTab(name);
+  }
+
+  it('learns of another tab\'s pending tank from a real storage event or without one (#4278)', async () => {
+    const b = await openTab('b');
+    const a = await openTab('a');
+    a.start();
+    await a.formOpen();
+    const w = localStorage.getItem(slotKey)!;
+    b.go(() => window.dispatchEvent(new StorageEvent('storage', { key: slotKey, oldValue: null, newValue: w })));
+    await a.confirm();
+    await a.receipt(w);
+    b.start();
+    await b.receipt(w);
+    expect(lookups()).toEqual([w]);
+  });
+
+  it('stops without a form when an earlier tank cannot be found and another is pending (#4278)', async () => {
+    const b = await openTab('b');
+    const a = await openTab('a');
+    a.start();
+    await a.formOpen();
+    const w = localStorage.getItem(slotKey)!;
+    const other = '22222222-2222-4222-8222-222222222222';
+    localStorage.setItem(slotKey, other);
+    b.start();
+    await waitFor(() => expect(toast).toHaveBeenCalledWith('error', expect.stringContaining(`Cannot verify ${code(w)}`)));
+    expect(b.ui.queryByLabelText(/Gallons mixed now/)).toBeNull();
+    expect(localStorage.getItem(slotKey)).toBe(other);
+  });
+
+  it('a tab opened in between shows only what was still pending or came later', async () => {
+    const a = await openTab('a');
+    const old = await a.mixTank();
+    a.start();
+    await a.formOpen();
+    const c = await openTab('c');
+    const w = await a.confirm();
+    await a.receipt(w);
+    c.start();
+    await c.receipt(w);
+    expect(lookups()).not.toContain(old);
+  });
+
+  it('keeps unseen tanks across a reload of the idle tab', async () => {
+    const a = await openTab('a');
+    const b = await openTab('b');
+    const x = await a.mixTank();
+    const again = await reload(b, 'b');
+    again.start();
+    await again.receipt(x);
+  });
+
+  it('shows a receipt again if the tab reloads before the operator leaves it', async () => {
+    const a = await openTab('a');
+    a.start();
+    const x = await a.confirm();
+    await a.receipt(x);
+    const again = await reload(a, 'a');
+    again.start();
+    await again.receipt(x);
+    again.press('Back to jobs');
+    again.start();
+    await again.formOpen();
+  });
+
+  it('a new tab shows the last receipt if its own tab closed before the operator left it', async () => {
+    const a = await openTab('a');
+    a.start();
+    const x = await a.confirm();
+    await a.receipt(x);
+    a.go(a.unmount);
+    const fresh = await openTab('fresh');
+    fresh.start();
+    await fresh.receipt(x);
+    fresh.press('Back to jobs');
+    fresh.start();
+    await fresh.formOpen();
+  });
+
+  it('backing out reuses the same tank; a tank settled meanwhile is shown', async () => {
+    const a = await openTab('a');
+    a.start();
+    await a.formOpen();
+    const id = localStorage.getItem(slotKey)!;
+    a.press('Back to jobs');
+    a.start();
+    await a.formOpen();
+    expect(localStorage.getItem(slotKey)).toBe(id);
+    a.press('Back to jobs');
+    const b = await openTab('b');
+    b.start();
+    await b.confirm();
+    await b.receipt(id);
+    a.start();
+    await a.receipt(id);
+  });
+
+  it('a reply that lands after the mixer was left is shown on return', async () => {
+    const a = await openTab('a');
+    let reply = () => {};
+    const save = api.confirmLoad.getMockImplementation()!;
+    api.confirmLoad.mockImplementation((request) => new Promise((resolve) => { reply = () => resolve(save(request)); }));
+    a.start();
+    const x = await a.confirm();
+    await waitFor(() => expect(api.confirmLoad).toHaveBeenCalled());
+    const again = await reload(a, 'a');
+    reply();
+    await waitFor(() => expect(toast).toHaveBeenCalledWith('success', expect.any(String)));
+    again.start();
+    await again.receipt(x);
+  });
+
+  it('stops a tab that fell too far behind, and a new tab can carry on', async () => {
+    const b = await openTab('b');
+    const a = await openTab('a');
+    for (let i = 0; i < 20; i += 1) await a.mixTank();
+    b.start();
+    await waitFor(() => expect(toast).toHaveBeenCalledWith('error', expect.stringMatching(/lost track/)));
+    expect(localStorage.getItem(slotKey)).toBeNull();
+    const c = await openTab('c');
+    c.start();
+    await c.formOpen();
+  }, 60_000);
+
+  it('stops when shared storage was erased, even once another tab has started a new log', async () => {
+    const b = await openTab('b');
+    const a = await openTab('a');
+    await a.mixTank();
+    localStorage.clear();
+    const c = await openTab('c');
+    await c.mixTank();
+    for (const tab of [a, b]) {
+      toast.mockReset();
+      tab.start();
+      await waitFor(() => expect(toast).toHaveBeenCalledWith('error', expect.stringMatching(/lost track/)));
+      expect(localStorage.getItem(slotKey)).toBeNull();
+    }
+  });
+
+  it('opens no form when the tab cannot save its own place', async () => {
+    const a = await openTab('a');
+    const write = Storage.prototype.setItem;
+    vi.spyOn(Storage.prototype, 'setItem').mockImplementation(function (this: Storage, key: string, value: string) {
+      if (this === sessionStorage && key.startsWith(slotKey)) throw new Error('quota');
+      write.call(this, key, value);
+    });
+    // Not a.start(): that swaps tabs, which would write sessionStorage itself.
+    fireEvent.click(a.ui.getByLabelText('Mix for J-1'));
+    fireEvent.click(a.ui.getByRole('button', { name: /mix a load/i }));
+    await waitFor(() => expect(toast).toHaveBeenCalledWith('error', expect.stringMatching(/storage enabled/)));
+    expect(a.ui.queryByLabelText(/Gallons mixed now/)).toBeNull();
+  });
+
+  it('keeps two logins apart', async () => {
+    const a = await openTab('a');
+    auth.profile = { id: 'u2' };
+    const other = await openTab('other');
+    other.start();
+    await other.formOpen();
+    const theirs = localStorage.getItem('crx-mixer-unsettled-load:u2');
+    auth.profile = { id: 'u1' };
+    a.start();
+    await a.formOpen();
+    expect(lookups()).toEqual([]);
+    expect(localStorage.getItem(slotKey)).not.toBe(theirs);
   });
 });

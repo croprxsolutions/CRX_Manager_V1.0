@@ -34,6 +34,18 @@ Supported targets in vite.config.ts are Chrome and Edge 107, Firefox 104 and Saf
 
 ## Receipt recovery during navigation
 
-A tab may return to Jobs before another finishes saving. Clearing the shared pending ID alone then hid the receipt in the second tab. A per-login sessionStorage copy of an observed ID survives Back and reload within that tab. This copy authorizes only a receipt lookup. Check it before opening a fresh tank and leave any different shared ID untouched. A missing receipt with a changed shared ID stops mixing for reconciliation. Never resubmit from a tab copy.
+A tab may return to Jobs before another finishes saving, or sit idle while other tabs settle several tanks. Clearing the shared pending ID alone hid those receipts. Remembering only the first ID a tab saw also failed: the tab showed that older receipt, then opened a fresh tank without knowing a later one was saved.
 
-Simulated two-tab Chrome reproduced a new form after Back on 11e75352f. The regression test now requires the saved load to open instead. Compare tank code, saved products, gallons and leftover disposition with the draft. A busy message covers both a competing tab and a request continuing after leaving the page.
+**Rule:** before a tab may open a new ID, it must show every tank this login opened in this browser since the tab last looked.
+
+- **Shared log.** `crx-mixer-unsettled-load:<login>:log` in localStorage lists the last 20 tank IDs, oldest first. An ID is written there, and read back, before its form opens. A log starts with one random entry that is never a tank, so an erased log is not mistaken for an empty one.
+- **Each tab's place.** `...:seen` in sessionStorage is the last log entry this tab's operator has seen. It survives Back and reload. A new tab starts at the end of the log, or just before the last tank if that is pending or no operator has left its receipt yet (`...:shown` in localStorage). Earlier entries were already shown, because a tab must show them before it opens the next tank.
+- **At each start.** Inside the lock, look up every later entry plus the shared pending ID. Show the saved ones together. Only the shared pending ID may be reused when the server has no receipt. Any other missing receipt stops for reconciliation. This compares storage directly and does not need storage events, so throttled, restored and reloaded tabs follow the same path.
+- **What counts as seen.** The operator leaving the receipt with Back to jobs or closing the dialog, not the reply arriving. A tab reloaded or discarded first shows it again. Leaving by the menu also shows it once more. A billed or out-of-scope tank shown alone counts once its message appears.
+- **Falling behind.** If the tab's place is no longer in the log (20 or more later tanks, or erased storage), stop. Staff check the saved loads, close that tab and open a new one.
+
+Log IDs are for receipt lookup only and never authorize a save. The shared pending ID keeps its key and format.
+
+Not covered: another browser or device, erasing browser data while a save is unanswered and its tab is closed, and an older build still open in another tab.
+
+Simulated two-tab Chrome reproduced a new form after Back on 11e75352f. The regression test now requires the saved load to open instead. MixerTablet.test.tsx simulates two tabs with separate sessionStorage to cover the later-tank sequence, with and without storage events. Compare tank code, saved products, gallons and leftover disposition with the draft. A busy message covers both a competing tab and a request continuing after leaving the page.

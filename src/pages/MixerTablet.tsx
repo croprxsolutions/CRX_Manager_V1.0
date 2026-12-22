@@ -9,12 +9,12 @@ import { useIdempotencyKey } from '../hooks/useIdempotencyKey';
 import MixerJobList from '../components/field-app/MixerJobList';
 import MixerLoadForm from '../components/field-app/MixerLoadForm';
 import MixerLoadView from '../components/field-app/MixerLoadView';
-import { tankCode } from '../components/field-app/tankCode';
-import { LEFTOVER_LABELS, currentInputs, needsPlan, planFingerprint, proposeRows, type DraftInput } from '../components/field-app/mixerLoadDraft';
+import SavedTanksModal, { type SavedTank } from '../components/field-app/SavedTanksModal';
+import { needsPlan, planFingerprint, proposeRows, type DraftInput } from '../components/field-app/mixerLoadDraft';
 import MixerJobLoadsModal from '../components/field-app/MixerJobLoadsModal';
-import Modal from '../components/ui/Modal';
 import type { PendingTank } from '../types';
 import { tankConfirmKey, useUnsettledLoadId } from '../components/field-app/useUnsettledLoadId';
+import { tankCode } from '../components/field-app/tankCode';
 import { useMixerJobs } from '../components/field-app/useMixerJobs';
 import {
   confirmLoad, correctLoad, loadFieldLoad, loadJobLoads, loadMixableJobs, loadRecipe,
@@ -45,7 +45,7 @@ function OperatorMixer({ profileId }: { profileId?: string }) {
   const leftoverKeys = useIdempotencyKey('record_field_load_leftover', actor);
   const mixer = useMixerJobs();
   const { jobs, choices, loading, loadFailed, selected, setSelected, refresh } = mixer;
-  const { view, setView, saving, setSaving, startMix, confirm, savedTank, setSavedTank } = useTankActions(profileId, mixer);
+  const { view, setView, saving, setSaving, startMix, confirm, savedTanks, closeSavedTanks, leaveLoad } = useTankActions(profileId, mixer);
   const [jobLoads, setJobLoads] = useState<{ job: MixableJob; loads: JobLoadSummary[] } | null>(null);
 
   function toggle(jobId: string) {
@@ -156,25 +156,12 @@ function OperatorMixer({ profileId }: { profileId?: string }) {
           products={choices.products}
           warehouses={choices.warehouses}
           saving={saving}
-          onBack={() => setView({ kind: 'list' })}
+          onBack={() => leaveLoad(view.load.load_id)}
           onCorrect={(reason, inputs) => void correct(view.load, reason, inputs)}
           onLeftover={(disposition, gallons) => void leftover(view.load, disposition, gallons)}
         />
       )}
-      <Modal open={!!savedTank} onClose={() => setSavedTank(null)} title="This tank was already recorded">
-        {savedTank && (
-          <div className="space-y-3">
-            <p>No new amounts were saved. Compare this load with your entries before going back to jobs for a separate tank.</p>
-            <p>Tank {tankCode(savedTank.load_id)} · Leftover: {savedTank.leftover_disposition ? LEFTOVER_LABELS[savedTank.leftover_disposition] : 'not recorded'}{savedTank.leftover_gallons != null && ` · ${savedTank.leftover_gallons} gal`}</p>
-            <p>{savedTank.jobs.map((job) => job.job_number).join(', ')} · {savedTank.vehicle_name} · {savedTank.finished_gallons} gal finished · {savedTank.water_gallons} gal water</p>
-            <ul>
-              {currentInputs(savedTank).map((row, index) => (
-                <li key={index}>{row.product_name} · {row.amount} {row.unit}{row.warehouse && ` · ${row.warehouse}`}</li>
-              ))}
-            </ul>
-          </div>
-        )}
-      </Modal>
+      <SavedTanksModal tanks={savedTanks} draftOpen={view.kind === 'mix'} onClose={closeSavedTanks} />
       <MixerJobLoadsModal value={jobLoads} busy={saving} onClose={() => setJobLoads(null)} onOpen={(id) => void openLoad(id)} />
     </div>
   );
@@ -233,8 +220,19 @@ function useTankActions(profileId: string | undefined, mixer: ReturnType<typeof 
   const { jobs, choices, selected, setSelected, refresh } = mixer;
   const [view, setView] = useState<View>({ kind: 'list' });
   const [saving, setSaving] = useState(false);
-  const withTank = useUnsettledLoadId(profileId);
-  const [savedTank, setSavedTank] = useState<FieldLoad | null>(null);
+  const { withTank, acknowledge } = useUnsettledLoadId(profileId);
+  const [savedTanks, setSavedTanks] = useState<SavedTank[]>([]);
+
+  // A receipt counts as seen when the operator leaves it, not when it arrives: a sleeping tablet may drop the tab first.
+  function leaveLoad(loadId: string) {
+    acknowledge(loadId);
+    setView({ kind: 'list' });
+  }
+
+  function closeSavedTanks() {
+    savedTanks.forEach(({ id }) => acknowledge(id));
+    setSavedTanks([]);
+  }
 
   async function startMix() {
     if (saving) return;
@@ -254,14 +252,20 @@ function useTankActions(profileId: string | undefined, mixer: ReturnType<typeof 
   async function prepareTank(tank: PendingTank, ticked: MixableJob[]) {
     if (!choices) return;
     const unsettledLoadId = tank.read();
-    const previous = tank.previous();
-    if (previous && previous !== unsettledLoadId) {
-      if (await showIfSaved(tank, previous) === 'free') {
-        toast('error', 'Cannot verify the earlier tank. Check saved loads with the office before mixing again.');
+    // Everything this login opened since this tab last looked, oldest first, before a new ID can exist.
+    const saved: SavedTank[] = [];
+    for (const id of tank.unchecked()) {
+      const found = await findSaved(tank, id);
+      if (found) saved.push(found);
+      else if (id !== unsettledLoadId) {
+        toast('error', `Cannot verify ${tankCode(id)}. Check the saved loads with the office, then close this tab and open the mixer in a new one.`);
+        return;
       }
+    }
+    if (saved.length > 0) {
+      showSaved(saved);
       return;
     }
-    if (unsettledLoadId && await showIfSaved(tank, unsettledLoadId) !== 'free') return;
     const picked = await readTicked(ticked);
     if (!picked) {
       toast('error', 'A ticked job is no longer open to mix. The list was refreshed; tick the jobs again.');
@@ -282,29 +286,41 @@ function useTankActions(profileId: string | undefined, mixer: ReturnType<typeof 
     setView({ kind: 'mix', loadId: tankId, jobs: picked, rows, recipe, note });
   }
 
-  /** 'shown': saved and now on screen; 'free': not visible yet, reuse the same retry ID; 'retired': saved but not openable. Throws when unknown. */
-  async function showIfSaved(tank: PendingTank, loadId: string): Promise<'shown' | 'free' | 'retired'> {
+  /** The saved tank, or null when the server has none (reuse the same retry ID). Throws when unknown. */
+  async function findSaved(tank: PendingTank, id: string): Promise<SavedTank | null> {
+    let load: FieldLoad | null = null;
     try {
-      const load = await loadFieldLoad(loadId);
-      tank.clear(loadId);
-      if (view.kind === 'mix') setSavedTank(load);
-      else {
-        setSelected(new Set());
-        toast('info', 'This tank was already recorded. Check the amounts before starting another.');
-        setView({ kind: 'load', load });
-      }
-      void refresh();
-      return 'shown';
+      load = await loadFieldLoad(id);
     } catch (error) {
       const message = ((error as { message?: string } | null)?.message ?? '').trim();
-      if (message.startsWith('FIELD_LOAD_NOT_FOUND')) return 'free';
-      if (message.startsWith('FIELD_LOAD_ALREADY_INVOICED') || message.startsWith('FIELD_LOAD_NOT_IN_APPLICATOR_SCOPE')) {
-        tank.clear(loadId);
-        toast('info', 'This tank was already saved but cannot be opened here. Check with the office before mixing a separate tank.');
-        return 'retired';
-      }
-      throw error;
+      if (message.startsWith('FIELD_LOAD_NOT_FOUND')) return null;
+      if (!message.startsWith('FIELD_LOAD_ALREADY_INVOICED') && !message.startsWith('FIELD_LOAD_NOT_IN_APPLICATOR_SCOPE')) throw error;
     }
+    tank.clear(id);
+    return { id, load };
+  }
+
+  function showSaved(saved: SavedTank[]) {
+    const [{ id, load }] = saved;
+    if (saved.length === 1 && !load) {
+      toast('info', 'This tank was already saved but cannot be opened here. Check with the office before mixing a separate tank.');
+      acknowledge(id);
+    } else if (saved.length === 1 && load && view.kind !== 'mix') {
+      setSelected(new Set());
+      toast('info', 'This tank was already recorded. Check the amounts before starting another.');
+      setView({ kind: 'load', load });
+    } else {
+      if (view.kind !== 'mix') setSelected(new Set());
+      setSavedTanks(saved);
+    }
+    void refresh();
+  }
+
+  /** Shows this tank if it was already saved. */
+  async function showIfSaved(tank: PendingTank, id: string): Promise<boolean> {
+    const saved = await findSaved(tank, id);
+    if (saved) showSaved([saved]);
+    return !!saved;
   }
 
   async function confirm(request: ConfirmLoadRequest) {
@@ -323,7 +339,7 @@ function useTankActions(profileId: string | undefined, mixer: ReturnType<typeof 
     const planChanged = await planChangedWhileOpen();
     const stale = tank.read() !== id;
     if (stale || planChanged) {
-      if (await showIfSaved(tank, id) !== 'free') return;
+      if (await showIfSaved(tank, id)) return;
       if (planChanged) void refresh();
       toast('error', stale
         ? 'The pending tank changed. Check saved loads with the office before starting again.'
@@ -338,7 +354,7 @@ function useTankActions(profileId: string | undefined, mixer: ReturnType<typeof 
       // Another tab may have saved different amounts and lost its reply.
       const message = (error as { message?: string } | null)?.message ?? '';
       if (/^(IDEMPOTENCY_(INTENT|ARGUMENT)_MISMATCH|FIELD_LOAD_ID_REQUEST_MISMATCH)/.test(message)
-        && await showIfSaved(tank, id) !== 'free') return;
+        && await showIfSaved(tank, id)) return;
       throw error;
     }
     tank.clear(id);
@@ -358,5 +374,5 @@ function useTankActions(profileId: string | undefined, mixer: ReturnType<typeof 
     return now == null || planFingerprint(now) !== planFingerprint(view.recipe);
   }
 
-  return { view, setView, saving, setSaving, startMix, confirm, savedTank, setSavedTank };
+  return { view, setView, saving, setSaving, startMix, confirm, savedTanks, closeSavedTanks, leaveLoad };
 }

@@ -2100,7 +2100,8 @@ export interface BlendTicketWeightBasis {
 
 /** Browser-only operations while this login holds the mixer lock. */
 export interface PendingTank {
-  previous: () => string | null;
+  /** Tanks opened since this tab last looked, oldest first; receipt lookup only. */
+  unchecked: () => string[];
   read: () => string | null;
   keep: (id: string, expected: string | null) => void;
   clear: (id: string) => void;

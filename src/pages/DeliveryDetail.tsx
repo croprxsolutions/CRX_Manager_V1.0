@@ -905,11 +905,11 @@ export default function DeliveryDetail() {
       return;
     }
 
-    const opened = editOpened?.delivery;
-    if (!editOpened || !opened?.updated_at) {
+    if (!editOpened?.delivery.updated_at) {
       toast('error', 'Nothing was saved. Close this form and click Edit again.');
       return;
     }
+    const opened = editOpened.delivery;
     const activeEditItems = editItems.filter((i) => i.quantity > 0);
     const itemsPayload = editItemsPayload(opened.status === 'scheduled', editOpened.items, activeEditItems);
     const problem = editSaveProblem(opened, itemsPayload ? activeEditItems : null, { windowStart: editWindowStart, windowEnd: editWindowEnd });

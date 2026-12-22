@@ -205,7 +205,7 @@ export default function InvoiceDetail({ routeArea }: { routeArea?: 'field' | 'ch
   const { id } = useParams<{ id: string }>();
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
-  const { profile } = useAuth();
+  const { profile, isSignedInAs } = useAuth();
   const { toast } = useToast();
   const { runWithBelowCostApproval } = useBelowCostApproval();
   const isAdmin = profile?.role === 'admin';
@@ -1856,7 +1856,18 @@ export default function InvoiceDetail({ routeArea }: { routeArea?: 'field' | 'ch
     let rows: Array<{ offer_cents: number; taken_cents: number; blocked: string | null; discount_date: string | null }>;
     try { rows = assertRpcResult(data, 'get_invoice_early_pay'); } catch { return; }
     const text = Array.isArray(rows) && rows[0] ? earlyPayMissedText(rows[0], owedCents) : null;
-    if (text) toast('warning', text);
+    if (!text || !profile?.id) return;
+    // The shared toast survives navigation. Only show it to the clerk who recorded the payment.
+    try {
+      const { data: { session }, error: sessionError } = await supabase.auth.getSession();
+      if (sessionError || session?.user.id !== profile.id || !isSignedInAs(profile.id)) return;
+    } catch { return; }
+    // This render belongs to the payment, even if the clerk has since opened another invoice.
+    const number = invoice?.id === invoiceId ? invoice.invoice_number?.trim() : null;
+    // Sticky notes are the ones the app removes on sign-out, so this never reaches the sign-in screen.
+    toast('warning', number
+      ? `Invoice ${number}: ${text}`
+      : 'The early-pay discount was not taken. Check the original payment invoice for its balance.', { sticky: true });
   };
 
   // Closing the form mid-save: the save still finishes, but a duplicate warning for it is no longer shown.

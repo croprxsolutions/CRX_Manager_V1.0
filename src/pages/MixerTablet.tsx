@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react';
+import { useState } from 'react';
 import PageHeader from '../components/ui/PageHeader';
 import PinnedAction from '../components/ui/PinnedAction';
 import { LoadFailedState } from '../components/ui/EmptyState';
@@ -9,9 +9,12 @@ import { useIdempotencyKey } from '../hooks/useIdempotencyKey';
 import MixerJobList from '../components/field-app/MixerJobList';
 import MixerLoadForm from '../components/field-app/MixerLoadForm';
 import MixerLoadView from '../components/field-app/MixerLoadView';
+import SavedTanksModal, { type SavedTank } from '../components/field-app/SavedTanksModal';
 import { needsPlan, planFingerprint, proposeRows, type DraftInput } from '../components/field-app/mixerLoadDraft';
 import MixerJobLoadsModal from '../components/field-app/MixerJobLoadsModal';
+import type { PendingTank } from '../types';
 import { tankConfirmKey, useUnsettledLoadId } from '../components/field-app/useUnsettledLoadId';
+import { tankCode } from '../components/field-app/tankCode';
 import { useMixerJobs } from '../components/field-app/useMixerJobs';
 import {
   confirmLoad, correctLoad, loadFieldLoad, loadJobLoads, loadMixableJobs, loadRecipe,
@@ -32,81 +35,23 @@ type View =
  */
 export default function MixerTablet() {
   const { profile } = useAuth();
+  return <OperatorMixer key={profile?.id} profileId={profile?.id} />;
+}
+
+function OperatorMixer({ profileId }: { profileId?: string }) {
   const { toast } = useToast();
-  const actor = profile?.id ?? 'signed-out';
+  const actor = profileId ?? 'signed-out';
   const correctKeys = useIdempotencyKey('correct_field_load', actor);
   const leftoverKeys = useIdempotencyKey('record_field_load_leftover', actor);
-  const { jobs, choices, loading, loadFailed, selected, setSelected, refresh } = useMixerJobs();
-  const [view, setView] = useState<View>({ kind: 'list' });
-  const [saving, setSaving] = useState(false);
+  const mixer = useMixerJobs();
+  const { jobs, choices, loading, loadFailed, selected, setSelected, refresh } = mixer;
+  const { view, setView, saving, setSaving, startMix, confirm, savedTanks, closeSavedTanks, leaveLoad } = useTankActions(profileId, mixer);
   const [jobLoads, setJobLoads] = useState<{ job: MixableJob; loads: JobLoadSummary[] } | null>(null);
-  const [unsettledLoadId, setUnsettledLoadId] = useUnsettledLoadId(profile?.id);
-  // Tanks whose confirm was already sent: a retry on a changed plan first asks whether that tank was saved (Luna MED, HIGH).
-  const sentTanks = useRef(new Set<string>());
 
   function toggle(jobId: string) {
     setSelected((current) => (current.has(jobId)
       ? new Set([...current].filter((id) => id !== jobId))
       : new Set([...current, jobId])));
-  }
-
-  async function startMix() {
-    if (!choices || saving) return;
-    const ticked = jobs.filter((job) => selected.has(job.job_id));
-    if (ticked.length === 0) return;
-    setSaving(true);
-    try {
-      const picked = await readTicked(ticked);
-      if (!picked) {
-        toast('error', 'A ticked job is no longer open to mix. The list was refreshed; tick the jobs again.');
-        void refresh();
-        return;
-      }
-      const earlier = unsettledLoadId ? await showIfSaved(unsettledLoadId) : 'free';
-      if (earlier === 'shown') return;
-      const { rows, noPlan, changedPlan, recipe } = await proposeTank(picked, choices.warehouses);
-      // A first load needs the plan (Luna r3 MED); every mixer can now read it, so an empty plan is the office's to fill.
-      if (noPlan.length > 0) {
-        toast('error', `${noPlan.join(', ')} ${noPlan.length === 1 ? 'has' : 'have'} no products planned yet. Ask the office to add them to the job before its first load.`);
-        return;
-      }
-      const note = 'Enter what really went in the tank. The plan for the acres left is shown under each product.'
-        + (changedPlan.length > 0 ? ` The office changed the plan for ${changedPlan.join(', ')} since the last tank, so this tank starts from the current plan: pick again any product you swapped last time, and check each warehouse.` : '');
-      // The tank's id is kept on the tablet from now until the database confirms it (mt-b).
-      // A saved tank that can no longer be opened is retired, so this tank gets a fresh id (Codex App P2).
-      const tankId = earlier === 'free' && unsettledLoadId ? unsettledLoadId : crypto.randomUUID();
-      setUnsettledLoadId(tankId);
-      setView({ kind: 'mix', loadId: tankId, jobs: picked, rows, recipe, note });
-    } catch (error) {
-      toast('error', mixerErrorMessage(error, 'Could not load the job plans. Try again.'));
-      // A ticked job the office closed drops off the list, so the other jobs can be mixed (Sol r1 MED).
-      if (isJobNotMixable(error)) void refresh();
-    } finally {
-      setSaving(false);
-    }
-  }
-
-  /** 'shown': saved and now on screen; 'free': never saved, so its id may be reused; 'retired': saved but not openable. Throws when unknown. */
-  async function showIfSaved(loadId: string): Promise<'shown' | 'free' | 'retired'> {
-    try {
-      const load = await loadFieldLoad(loadId);
-      setUnsettledLoadId(null);
-      toast('info', 'Your earlier load was saved. Here it is; nothing was taken twice.');
-      setView({ kind: 'load', load });
-      void refresh();
-      return 'shown';
-    } catch (error) {
-      const message = ((error as { message?: string } | null)?.message ?? '').trim();
-      if (message.startsWith('FIELD_LOAD_NOT_FOUND')) return 'free';
-      // Another field-load refusal means the tank exists but this login can no longer open it (for example, billed):
-      // it was saved, so start a fresh tank instead of blocking every later one (Sol r2 MED).
-      if (message.startsWith('FIELD_LOAD_') || message.startsWith('FIELD_JOB_')) {
-        setUnsettledLoadId(null);
-        toast('info', 'Your earlier tank was saved, but it can no longer be opened here. Ask the office to check it.');
-        return 'retired';
-      }
-      throw error;
-    }
   }
 
   async function openLoad(loadId: string) {
@@ -131,40 +76,6 @@ export default function MixerTablet() {
     } finally {
       setSaving(false);
     }
-  }
-
-  async function confirm(request: ConfirmLoadRequest) {
-    setSaving(true);
-    try {
-      if (await planChangedWhileOpen()) {
-        // A retry may follow a lost reply: if the tank was saved, show it instead of saying nothing was saved.
-        if (sentTanks.current.has(request.loadId) && await showIfSaved(request.loadId) !== 'free') return;
-        toast('error', 'The office changed the plan for this job while this tank was open, or it could not be checked. Go back to jobs and start this tank again: it will show the current plan. Nothing was saved.');
-        void refresh(); // the restart also gets the job's current acres (Sol r5 MED)
-        return;
-      }
-      sentTanks.current.add(request.loadId);
-      const load = await confirmLoad(request, tankConfirmKey(request.loadId));
-      setUnsettledLoadId(null);
-      toast('success', 'Load confirmed. CRX stock was taken from the confirmed amounts.');
-      setSelected(new Set());
-      setView({ kind: 'load', load });
-      void refresh();
-    } catch (error) {
-      toast('error', mixerErrorMessage(error, 'The load may not have been confirmed. Tap Confirm load again; it will not be saved twice.'));
-    } finally {
-      setSaving(false);
-    }
-  }
-
-  // The plan is read again at Confirm. A form opened on a read plan is refused if that read fails or differs (Luna HIGH);
-  // one opened on an unreadable plan is refused once the plan can be read, so the tank starts from it (Sol r5 MED), and
-  // otherwise left to the database's own checks.
-  async function planChangedWhileOpen(): Promise<boolean> {
-    if (view.kind !== 'mix') return false;
-    const now = await loadRecipe(view.jobs.map((job) => job.job_id)).catch(() => null);
-    if (!view.recipe) return now != null;
-    return now == null || planFingerprint(now) !== planFingerprint(view.recipe);
   }
 
   async function afterLoadChange(loadId: string, fallback: FieldLoad | null, message: string) {
@@ -245,11 +156,12 @@ export default function MixerTablet() {
           products={choices.products}
           warehouses={choices.warehouses}
           saving={saving}
-          onBack={() => setView({ kind: 'list' })}
+          onBack={() => leaveLoad(view.load.load_id)}
           onCorrect={(reason, inputs) => void correct(view.load, reason, inputs)}
           onLeftover={(disposition, gallons) => void leftover(view.load, disposition, gallons)}
         />
       )}
+      <SavedTanksModal tanks={savedTanks} draftOpen={view.kind === 'mix'} onClose={() => closeSavedTanks(false)} onChecked={() => closeSavedTanks(true)} />
       <MixerJobLoadsModal value={jobLoads} busy={saving} onClose={() => setJobLoads(null)} onOpen={(id) => void openLoad(id)} />
     </div>
   );
@@ -301,4 +213,167 @@ function mixLabel(count: number): string {
 
 function isLoad(value: unknown): value is FieldLoad {
   return typeof value === 'object' && value != null && 'load_id' in value && 'revisions' in value;
+}
+
+function useTankActions(profileId: string | undefined, mixer: ReturnType<typeof useMixerJobs>) {
+  const { toast } = useToast();
+  const { jobs, choices, selected, setSelected, refresh } = mixer;
+  const [view, setView] = useState<View>({ kind: 'list' });
+  const [saving, setSaving] = useState(false);
+  const { withTank, acknowledge } = useUnsettledLoadId(profileId);
+  const [savedTanks, setSavedTanks] = useState<SavedTank[]>([]);
+
+  // A receipt counts as seen when the operator leaves it, not when it arrives: a sleeping tablet may drop the tab first.
+  function leaveLoad(loadId: string) {
+    acknowledge(loadId);
+    setView({ kind: 'list' });
+  }
+
+  function closeSavedTanks(checked: boolean) {
+    if (checked) savedTanks.forEach(({ id }) => acknowledge(id));
+    setSavedTanks([]);
+  }
+
+  async function startMix() {
+    if (saving) return;
+    const ticked = jobs.filter((job) => selected.has(job.job_id));
+    if (ticked.length === 0) return;
+    setSaving(true);
+    try {
+      await withTank((tank) => prepareTank(tank, ticked));
+    } catch (error) {
+      toast('error', mixerErrorMessage(error, 'Could not load the job plans. Try again.'));
+      if (isJobNotMixable(error)) void refresh();
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function prepareTank(tank: PendingTank, ticked: MixableJob[]) {
+    if (!choices) return;
+    const unsettledLoadId = tank.read();
+    // Everything this login opened since this tab last looked, oldest first, before a new ID can exist.
+    const saved: SavedTank[] = [];
+    const unchecked = tank.unchecked();
+    // An erased shared ID must not strand its tank: with nothing pending, the last tank opened is still the one to
+    // finish. The same ID and retry key keep a late save from counting twice.
+    const pendingId = unsettledLoadId ?? unchecked.at(-1);
+    for (const id of unchecked) {
+      const found = await findSaved(tank, id);
+      if (found) saved.push(found);
+      else if (id !== pendingId) {
+        toast('error', `Cannot verify ${tankCode(id)}. Check the saved loads with the office, then close this tab and open the mixer in a new one.`);
+        return;
+      }
+    }
+    if (saved.length > 0) {
+      showSaved(saved);
+      return;
+    }
+    const picked = await readTicked(ticked);
+    if (!picked) {
+      toast('error', 'A ticked job is no longer open to mix. The list was refreshed; tick the jobs again.');
+      void refresh();
+      return;
+    }
+    const { rows, noPlan, changedPlan, recipe } = await proposeTank(picked, choices.warehouses);
+    // A first load needs the plan (Luna r3 MED); every mixer can now read it, so an empty plan is the office's to fill.
+    if (noPlan.length > 0) {
+      toast('error', `${noPlan.join(', ')} ${noPlan.length === 1 ? 'has' : 'have'} no products planned yet. Ask the office to add them to the job before its first load.`);
+      return;
+    }
+    const note = (pendingId ? 'If you already tapped Confirm, check saved loads first and retry only that same tank. If you backed out before confirming, continue here. ' : '')
+      + 'Enter what really went in the tank. The plan for the acres left is shown under each product.'
+      + (changedPlan.length > 0 ? ` The office changed the plan for ${changedPlan.join(', ')} since the last tank, so this tank starts from the current plan: pick again any product you swapped last time, and check each warehouse.` : '');
+    const tankId = pendingId ?? crypto.randomUUID();
+    tank.keep(tankId, unsettledLoadId);
+    setView({ kind: 'mix', loadId: tankId, jobs: picked, rows, recipe, note });
+  }
+
+  /** The saved tank, or null when the server has none (reuse the same retry ID). Throws when unknown. */
+  async function findSaved(tank: PendingTank, id: string): Promise<SavedTank | null> {
+    let load: FieldLoad | null = null;
+    try {
+      load = await loadFieldLoad(id);
+    } catch (error) {
+      const message = ((error as { message?: string } | null)?.message ?? '').trim();
+      if (message.startsWith('FIELD_LOAD_NOT_FOUND')) return null;
+      if (!message.startsWith('FIELD_LOAD_ALREADY_INVOICED') && !message.startsWith('FIELD_LOAD_NOT_IN_APPLICATOR_SCOPE')) throw error;
+    }
+    tank.clear(id);
+    return { id, load };
+  }
+
+  function showSaved(saved: SavedTank[]) {
+    const [{ load }] = saved;
+    if (view.kind !== 'mix') setSelected(new Set());
+    if (saved.length === 1 && load && view.kind !== 'mix') {
+      toast('info', 'This tank was already recorded. Check the amounts before starting another.');
+      setView({ kind: 'load', load });
+    } else {
+      setSavedTanks(saved);
+    }
+    void refresh();
+  }
+
+  /** Shows this tank if it was already saved. */
+  async function showIfSaved(tank: PendingTank, id: string): Promise<boolean> {
+    const saved = await findSaved(tank, id);
+    if (saved) showSaved([saved]);
+    return !!saved;
+  }
+
+  async function confirm(request: ConfirmLoadRequest) {
+    setSaving(true);
+    try {
+      await withTank((tank) => submitTank(tank, request));
+    } catch (error) {
+      toast('error', mixerErrorMessage(error, 'The load may not have been confirmed. Tap Confirm load again; it will not be saved twice.'));
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function submitTank(tank: PendingTank, request: ConfirmLoadRequest) {
+    const id = request.loadId;
+    const planChanged = await planChangedWhileOpen();
+    const stale = tank.read() !== id;
+    if (stale || planChanged) {
+      if (await showIfSaved(tank, id)) return;
+      if (planChanged) void refresh();
+      toast('error', stale
+        ? 'The pending tank changed. Check saved loads with the office before starting again.'
+        : 'The job plan changed or could not be checked. Go back to jobs and check this tank before starting again.');
+      return;
+    }
+    tank.keep(id, id);
+    let load: FieldLoad;
+    try {
+      load = await confirmLoad(request, tankConfirmKey(id));
+    } catch (error) {
+      // Another tab may have saved different amounts and lost its reply.
+      const message = (error as { message?: string } | null)?.message ?? '';
+      if (/^(IDEMPOTENCY_(INTENT|ARGUMENT)_MISMATCH|FIELD_LOAD_ID_REQUEST_MISMATCH)/.test(message)
+        && await showIfSaved(tank, id)) return;
+      throw error;
+    }
+    tank.clear(id);
+    // The server answers a replay exactly like a first save, so never imply this tap took stock again.
+    toast('success', `${tankCode(id)} is recorded. Stock was taken once for this tank.`);
+    setSelected(new Set());
+    setView({ kind: 'load', load });
+    void refresh();
+  }
+
+  // The plan is read again at Confirm. A form opened on a read plan is refused if that read fails or differs (Luna HIGH);
+  // one opened on an unreadable plan is refused once the plan can be read, so the tank starts from it (Sol r5 MED), and
+  // otherwise left to the database's own checks.
+  async function planChangedWhileOpen(): Promise<boolean> {
+    if (view.kind !== 'mix') return false;
+    const now = await loadRecipe(view.jobs.map((job) => job.job_id)).catch(() => null);
+    if (!view.recipe) return now != null;
+    return now == null || planFingerprint(now) !== planFingerprint(view.recipe);
+  }
+
+  return { view, setView, saving, setSaving, startMix, confirm, savedTanks, closeSavedTanks, leaveLoad };
 }

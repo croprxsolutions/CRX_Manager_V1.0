@@ -24,7 +24,7 @@ import { fingerprintIntentPayload, getIdempotencyBindingRejection, getIdempotenc
 import { getLicenseStatus, licenseStatusLabel } from '../lib/licenseStatus';
 import { generateWpsNoticePdf } from '../lib/wpsNoticePdf';
 import { applyKeptEpa } from '../lib/jobEpa';
-import { readSprayedFigures, sprayedFields, sprayedProducts } from '../lib/sprayRecordFigures';
+import { readSprayedFigures, reportCrop, sprayedFields, sprayedProducts } from '../lib/sprayRecordFigures';
 import { readBatchReportPayers } from '../lib/batchReportPayers';
 import { generateApplicatorSheetPdf, NO_MAP_PAGES_MESSAGE } from '../lib/applicatorSheetPdf';
 import { describeApplicatorPrintFailure, prepareApplicatorSheetPrintData, printApplicatorMapPages } from '../lib/applicatorSheetPrintData';
@@ -1682,7 +1682,7 @@ export default function JobDetail() {
             county: fld?.county || null,
             state: fld?.state || null,
             acres: parseFloat(f.acres_to_treat) || 0,
-            crop: f.crop || (sprayed?.batch ? null : fld?.crop_type ?? null),
+            crop: reportCrop(f.crop, fld?.crop_type, sprayed, finished),
             pest: f.pests || null,
             sort_order: f.sort_order,
           };

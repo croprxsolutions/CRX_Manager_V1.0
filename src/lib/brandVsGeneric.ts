@@ -57,6 +57,12 @@ export function formatCmpMoney(ratio: CmpRatio | null | undefined): string {
   return cents === 0n && BigInt(ratio.numerator) < 0n ? '-' + result : result;
 }
 
+/** A real difference below half a cent rounds to $0.00. Say so instead of showing a saving of nothing. */
+export function formatCmpDifference(ratio: CmpRatio | null | undefined): string {
+  if (ratio && BigInt(ratio.numerator) !== 0n && roundedInteger(ratio, 0) === 0n) return 'less than $0.01';
+  return formatCmpMoney(ratio);
+}
+
 export function formatCmpQuantity(ratio: CmpRatio | null | undefined, digits = 2): string {
   if (!ratio) return 'Unavailable';
   const rounded = roundedInteger(ratio, digits);
@@ -85,11 +91,11 @@ export function cmpPriceVerdict(
   if (difference > 0n) {
     const percentage = program?.savings_percent;
     const details = percentage ? ' (' + formatCmpPercent(percentage) + ' off the brand price)' : '';
-    return { status: 'saving', text: programLabel[option] + ' saves ' + formatCmpMoney(savings) + '/acre' + details };
+    return { status: 'saving', text: programLabel[option] + ' saves ' + formatCmpDifference(savings) + '/acre' + details };
   }
   const excess = { numerator: (-difference).toString(), denominator: savings.denominator };
   const verdict = option === 'build' ? 'Not a saving to build' : 'Generic copy offers no saving';
-  return { status: 'no-saving', text: verdict + ' (' + formatCmpMoney(excess) + '/acre)' };
+  return { status: 'no-saving', text: verdict + ' (' + formatCmpDifference(excess) + '/acre)' };
 }
 
 export function cmpProfitVerdict(row: CmpRow): string | null {
@@ -162,8 +168,11 @@ function completeness(difference?: CmpRatio | null) {
   return difference ? tie : null;
 }
 
+// A row whose label evidence cannot support a comparison never ranks, even on the brand's own price.
+const UNRANKED = /(^| · )(No chemistry entered|Ingredient list not confirmed|EPA registration cancelled|Ingredient weight exceeds approved density)/;
+
 function sortValue(row: CmpRow, sort: CmpSort, option: 'build' | 'copy'): CmpRatio | null | undefined {
-  if (row.problems.some(reason => /^(No chemistry entered|Ingredient list not confirmed)/.test(reason))) return null;
+  if (row.problems.some(reason => UNRANKED.test(reason))) return null;
   if (sort === 'name') return null;
   const generic = row[option];
   if (sort === 'brand_price') return row.brand.price_per_acre;
@@ -205,15 +214,13 @@ export function selectCmpRows(rows: CmpRow[], {
     && (!needle || [row.product_name, row.parent_name, ...row.chemicals.map((chemical) => chemical.name)]
       .some((name) => name.toLowerCase().includes(needle))),
   );
+  const ranking = new Map(filtered.map(row =>
+    [row, invalidParentIds?.has(row.parent_id) ? null : sortValue(row, sort, option) ?? null]));
   const ascending = ['brand_price', 'brand_cost', 'benchmark_price', 'benchmark_cost'].includes(sort);
   filtered.sort((left, right) => {
     const order = sort === 'name'
-      ? left.product_name.localeCompare(right.product_name)
-      : compareRatios(
-        invalidParentIds?.has(left.parent_id) ? null : sortValue(left, sort, option),
-        invalidParentIds?.has(right.parent_id) ? null : sortValue(right, sort, option),
-        ascending,
-      );
+      ? left.parent_name.localeCompare(right.parent_name) || left.product_name.localeCompare(right.product_name)
+      : compareRatios(ranking.get(left), ranking.get(right), ascending);
     return order || left.product_id.localeCompare(right.product_id);
   });
   const pageCount = Math.max(1, Math.ceil(filtered.length / pageSize));
@@ -222,6 +229,7 @@ export function selectCmpRows(rows: CmpRow[], {
     rows: filtered.slice((current - 1) * pageSize, current * pageSize),
     total: rows.length,
     filtered: filtered.length,
+    unranked: sort === 'name' ? 0 : filtered.filter(row => !ranking.get(row)).length,
     page: current,
     pageCount,
   };

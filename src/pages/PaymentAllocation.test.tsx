@@ -8,8 +8,9 @@ import { act, fireEvent, render, screen, waitFor, within } from '@testing-librar
 import { createMemoryRouter, RouterProvider } from 'react-router';
 vi.mock('react-router-dom', async () => vi.importActual('react-router'));
 
-const { mockFrom, mockRpc, mockToast, mockAuth, idemKeyGeneration } = vi.hoisted(() => ({
-  mockAuth: { role: 'admin', deniedPages: [] as string[] },
+const { mockFrom, mockRpc, mockToast, mockAuth, mockSession, idemKeyGeneration } = vi.hoisted(() => ({
+  mockSession: vi.fn((): Promise<unknown> => Promise.resolve({ data: { session: { user: { id: 'user-1' } } }, error: null })),
+  mockAuth: { id: 'user-1', role: 'admin', deniedPages: [] as string[], signedOut: false },
   idemKeyGeneration: { n: 0 },
   mockFrom: vi.fn(),
   mockRpc: vi.fn().mockImplementation(() => Promise.resolve({ data: null, error: null })),
@@ -33,7 +34,7 @@ function buildChain(result: { data: unknown; error: unknown }): Record<string, u
 }
 
 vi.mock('../lib/db', () => ({
-  supabase: { from: mockFrom, rpc: mockRpc },
+  supabase: { from: mockFrom, rpc: mockRpc, auth: { getSession: mockSession } },
   checkMutationResult: vi.fn(),
   assertRpcResult: vi.fn((d) => d),
   sanitizeError: vi.fn((e: unknown) => (e as Error)?.message || 'Error'),
@@ -43,7 +44,7 @@ vi.mock('../lib/db', () => ({
 }));
 
 vi.mock('../contexts/AuthContext', () => ({
-  useAuth: () => ({ profile: { id: 'user-1', role: mockAuth.role, full_name: 'Test User' }, role: mockAuth.role, deniedPages: mockAuth.deniedPages }),
+  useAuth: () => ({ profile: { id: mockAuth.id, role: mockAuth.role, full_name: 'Test User' }, role: mockAuth.role, deniedPages: mockAuth.deniedPages, isSignedInAs: (id: string) => !mockAuth.signedOut && id === mockAuth.id }),
 }));
 
 vi.mock('../components/ui/Toast', () => ({
@@ -64,6 +65,7 @@ vi.mock('../hooks/useIdempotencyKey', () => ({
 // decimals (null) and a rounding stand-in would let this page's refusal branches
 // pass whether or not they work (2026-09-03).
 
+import '../test-utils/paymentLocks';
 import PaymentAllocation, { autoAllocate } from './PaymentAllocation';
 
 // A data router, as in the app, so the unsaved-changes guard (useBlocker) runs for real.
@@ -140,7 +142,7 @@ describe('PaymentAllocation duplicate and retry warnings', () => {
     data: null,
     error: { code: 'P0001', message: 'DUPLICATE_CHECK_RECEIPT: this customer already has a receipt with the same check number and amount', details },
   });
-  const saved = { data: { total_allocated_cents: 0, prepay_created_cents: 50000, invoices_paid: 0 }, error: null };
+  const saved = { data: { success: true, allocation_set_id: '4b0d7369-cfd7-4d91-84cf-7fa419162e21', total_allocated_cents: 0, prepay_created_cents: 50000, invoices_paid: 0 }, error: null };
   // Refuses the first send; a send carrying the token saves.
   function refuseUntilToken(refusal = duplicateRefusal()) {
     mockRpc.mockImplementation((_name: string, args: Record<string, unknown>) => Promise.resolve(args.p_confirm_duplicate_token ? saved : refusal));
@@ -166,7 +168,22 @@ describe('PaymentAllocation duplicate and retry warnings', () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
-    mockRpc.mockImplementation(() => Promise.resolve({ data: { total_allocated_cents: 0, prepay_created_cents: 50000, invoices_paid: 0 }, error: null }));
+    mockRpc.mockImplementation(() => Promise.resolve({ data: { success: true, allocation_set_id: '4b0d7369-cfd7-4d91-84cf-7fa419162e21', total_allocated_cents: 0, prepay_created_cents: 50000, invoices_paid: 0 }, error: null }));
+  });
+
+  it('refuses Record Anyway if the draft is now out of range', async () => {
+    tables();
+    refuseUntilToken();
+    await fillPayment('1234');
+    fireEvent.click(await screen.findByRole('button', { name: /^Continue/ }));
+    await screen.findByText('Possible Duplicate Payment');
+    fireEvent.change(screen.getByLabelText('Check Amount'), { target: { value: '10000000000' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Record Anyway' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Confirm Record Anyway' }));
+    expect(mockToast).toHaveBeenCalledWith('error', 'Enter $9,999,999,999.99 or less.');
+    expect(rpcCalls()).toHaveLength(1);
+    // Nothing was sent, so reopening Payments must not warn about a lost payment.
+    expect(localStorage.getItem('crx:pending-payment:user-1')).toBeNull();
   });
 
   it('confirms an ACH using the payment day bound by the database, separate from the earlier receipt', async () => {
@@ -187,6 +204,25 @@ describe('PaymentAllocation duplicate and retry warnings', () => {
       ...rpcCalls()[0][1], p_payment_method: 'ach', p_reference_number: '1234',
       p_confirm_duplicate_token: 'ach-token', p_payment_date: '2026-10-06',
     });
+  });
+
+  it('keeps protection through a refusal and updates the warning when a retry uses Record Anyway', async () => {
+    tables();
+    mockRpc.mockRejectedValueOnce(new Error('Failed to fetch'))
+      .mockResolvedValueOnce(duplicateRefusal())
+      .mockRejectedValueOnce(new Error('Failed to fetch'));
+    await fillPayment('#1234');
+    fireEvent.click(await screen.findByRole('button', { name: /^Continue/ }));
+    await waitFor(() => expect(mockToast).toHaveBeenCalledWith('error', 'Failed to fetch'));
+    const pending = () => JSON.parse(localStorage.getItem('crx:pending-payment:user-1')!);
+    const first = pending();
+    fireEvent.click(screen.getByRole('button', { name: /Apply Payment/ }));
+    fireEvent.click(await screen.findByRole('button', { name: /^Continue/ }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Record Anyway' }));
+    expect(pending()).toEqual({ ...first, sentAt: expect.any(Number) });
+    fireEvent.click(await screen.findByRole('button', { name: 'Confirm Record Anyway' }));
+    await waitFor(() => expect(rpcCalls()).toHaveLength(3));
+    expect(pending()).toMatchObject({ id: first.id, started: first.started, override: true, paymentDate: rpcCalls()[2][1].p_payment_date });
   });
 
   it('the database refuses a matching check; Record Anyway resends the same key with the token and the first attempt day (P20)', async () => {
@@ -433,7 +469,7 @@ describe('Record Payments: faster entry', () => {
 
     for (const value of [
       '-500', '−500', '－500', '–500', '+500', '500-', '-0', '(500)', '$ -500', '-$1,234.56',
-      '-1.999', '1,2,3', '1e2', '$10 $20', '90071992547409.93',
+      '-1.999', '1,2,3', '1e2', '$10 $20',
     ]) {
       fireEvent.change(amount, { target: { value } });
       expect(amount).toHaveValue(value);
@@ -444,6 +480,15 @@ describe('Record Payments: faster entry', () => {
       expect(screen.queryByRole('button', { name: /Apply Payment/ })).not.toBeInTheDocument();
       expect(allocated).toHaveValue('12.00');
     }
+    // Beyond exact cents is refused the same way; since #4269 the reason named is the payment limit.
+    fireEvent.change(amount, { target: { value: '90071992547409.93' } });
+    expect(amount).toHaveValue('90071992547409.93');
+    expect(amount).toHaveAttribute('aria-invalid', 'true');
+    expect(screen.getByText('Enter $9,999,999,999.99 or less.')).toBeInTheDocument();
+    expect(auto).toBeDisabled();
+    expect(full).toBeDisabled();
+    expect(screen.queryByRole('button', { name: /Apply Payment/ })).not.toBeInTheDocument();
+    expect(allocated).toHaveValue('12.00');
     expect(mockRpc.mock.calls.filter(([name]) => name === 'allocate_payment')).toHaveLength(0);
 
     fireEvent.change(amount, { target: { value: ' $ 1,234.56 ' } });
@@ -454,6 +499,153 @@ describe('Record Payments: faster entry', () => {
     fireEvent.change(amount, { target: { value: '.01' } });
     fireEvent.click(auto);
     expect(allocated).toHaveValue('0.01');
+  });
+
+  it.each([
+    ['9999999999.99', '$9,999,999,999.99', '$9,999,999,949.99'],
+    ['105.01', '$105.01', '$55.01'],
+  ])('keeps the exact cents of %s in totals and the prepay preview', async (typed, total, balance) => {
+    renderPayments();
+    await chooseByKeyboard();
+    fireEvent.change(screen.getByLabelText('Check Amount'), { target: { value: typed } });
+    expect(screen.getByText('Check Total:').parentElement).toHaveTextContent(total);
+    expect(screen.getByText('Remaining:').parentElement).toHaveTextContent(total);
+    expect(screen.getByText(total + ' will become a prepay credit')).toBeVisible();
+    fireEvent.change(screen.getByLabelText('Allocate to INV-OLD'), { target: { value: '50' } });
+    expect(screen.getByText('Remaining:').parentElement).toHaveTextContent(balance);
+    expect(screen.getByText(balance + ' will become a prepay credit')).toBeVisible();
+    expect(mockRpc).not.toHaveBeenCalled();
+  });
+
+  it('preserves an oversized allocation for correction and formats the exact boundary', async () => {
+    renderPayments();
+    await chooseByKeyboard();
+    fireEvent.change(screen.getByLabelText('Check Amount'), { target: { value: '50' } });
+    const box = screen.getByLabelText('Allocate to INV-OLD');
+    fireEvent.change(box, { target: { value: '90071992547409.91' } });
+    expect(box).toHaveValue('90071992547409.91');
+    expect(screen.queryByText('Allocated:')).toBeNull();
+    fireEvent.change(box, { target: { value: '90071992547409.93' } });
+    expect(box).toHaveValue('90071992547409.93');
+    expect(box).toHaveAttribute('aria-invalid', 'true');
+    fireEvent.change(box, { target: { value: '90071992547409.9' } });
+    expect(box).toHaveValue('90071992547409.9');
+    fireEvent.change(box, { target: { value: '25' } });
+    expect(box).toHaveValue('25.00');
+    expect(mockRpc).not.toHaveBeenCalled();
+  });
+
+  it('does not show an exact remainder from a check outside the safe cent range', async () => {
+    renderPayments();
+    await chooseByKeyboard();
+    fireEvent.change(screen.getByLabelText('Check Amount'), { target: { value: '90071992547409.93' } });
+    fireEvent.change(screen.getByLabelText('Allocate to INV-OLD'), { target: { value: '50' } });
+    expect(screen.queryByText('Check Total:')).toBeNull();
+    expect(screen.queryByText('Remaining:')).toBeNull();
+    expect(screen.queryByText(/will become a prepay/)).toBeNull();
+    expect(mockRpc).not.toHaveBeenCalled();
+  });
+
+  it('blocks an oversized check without replacing the split, then accepts the database limit', async () => {
+    renderPayments();
+    await chooseByKeyboard();
+    const check = screen.getByLabelText('Check Amount');
+    const first = screen.getByLabelText('Allocate to INV-OLD');
+    fireEvent.change(first, { target: { value: '25' } });
+    for (const value of ['10000000000', '90071992547409.93', '9'.repeat(350)]) {
+      fireEvent.change(check, { target: { value } });
+      expect(check).toHaveValue(value);
+      expect(check).toHaveAttribute('aria-invalid', 'true');
+      expect(screen.getByText('Enter $9,999,999,999.99 or less.')).toBeVisible();
+      expect(screen.getByRole('button', { name: /Auto-Allocate/ })).toBeDisabled();
+      expect(screen.getByRole('button', { name: /Pay full balance/ })).toBeDisabled();
+      expect(screen.queryByText(/will become a prepay/)).toBeNull();
+      expect(screen.queryByRole('button', { name: /Apply Payment/ })).toBeNull();
+      expect(first).toHaveValue('25.00');
+    }
+    fireEvent.change(check, { target: { value: '9999999999.99' } });
+    expect(screen.getByRole('button', { name: /Apply Payment/ })).toBeEnabled();
+    expect(first).toHaveValue('25.00');
+    fireEvent.click(screen.getByRole('button', { name: /Auto-Allocate/ }));
+    expect(first).toHaveValue('50.00');
+    expect(screen.getByText('$9,999,999,919.99 will become a prepay credit')).toBeVisible();
+    expect(mockRpc).not.toHaveBeenCalled();
+  });
+
+  it('keeps an oversized invoice editable across unchanged reload and lets Clear discard it', async () => {
+    renderPayments();
+    await chooseByKeyboard();
+    const first = () => screen.getByLabelText('Allocate to INV-OLD');
+    fireEvent.change(first(), { target: { value: '10000000000.00' } });
+    expect(first()).toHaveAttribute('aria-invalid', 'true');
+    await chooseByKeyboard();
+    expect(first()).toHaveValue('10000000000.00');
+    fireEvent.click(screen.getByRole('button', { name: 'Clear' }));
+    expect(first()).toHaveValue('');
+    fireEvent.change(screen.getByLabelText('Check Amount'), { target: { value: '80' } });
+    fireEvent.change(screen.getByLabelText('Allocate to INV-NEW'), { target: { value: '20' } });
+    fireEvent.change(first(), { target: { value: '10' } });
+    fireEvent.change(first(), { target: { value: '90071992547409.93' } });
+    expect(first()).toHaveValue('90071992547409.93');
+    expect(screen.queryByRole('button', { name: /Apply Payment/ })).toBeNull();
+    fireEvent.change(first(), { target: { value: '35' } });
+    expect(screen.getByLabelText('Allocate to INV-NEW')).toHaveValue('20.00');
+    expect(screen.getByText('$25.00 will become a prepay credit')).toBeVisible();
+    expect(mockRpc).not.toHaveBeenCalled();
+    fireEvent.change(screen.getByLabelText('Check Amount'), { target: { value: '55' } });
+    fireEvent.change(screen.getByLabelText('Check #'), { target: { value: '4251' } });
+    mockRpc.mockResolvedValueOnce({ data: { success: true, allocation_set_id: '4b0d7369-cfd7-4d91-84cf-7fa419162e21', total_allocated_cents: 5500, prepay_created_cents: 0, invoices_paid: 0 }, error: null });
+    fireEvent.click(screen.getByRole('button', { name: /Apply Payment/ }));
+    await waitFor(() => expect(mockRpc).toHaveBeenCalledWith('allocate_payment', expect.objectContaining({
+      p_total_cents: 5500,
+      p_allocations: [{ invoice_id: 'i1', amount_cents: 3500 }, { invoice_id: 'i2', amount_cents: 2000 }],
+    })));
+    expect(mockRpc.mock.calls.filter(([name]) => name === 'allocate_payment')).toHaveLength(1);
+  });
+
+  it('rejects an excessive combined split and full balance while allowing a smaller automatic payment', async () => {
+    const large = openInvoices.map(row => ({ ...row, balance_cents: 600000000000, total_amount_cents: 600000000000 }));
+    mockFrom.mockImplementation((table: string) => buildChain(
+      table === 'customers' ? { data: [customer], error: null }
+        : table === 'invoices' ? { data: large, error: null, count: large.length } as { data: unknown; error: unknown }
+          : { data: [], error: null },
+    ));
+    renderPayments();
+    await chooseByKeyboard();
+    const first = screen.getByLabelText('Allocate to INV-OLD');
+    const second = screen.getByLabelText('Allocate to INV-NEW');
+    for (const box of [first, second]) fireEvent.change(box, { target: { value: '5000000000' } });
+    expect(screen.getByText(/Combined allocations/)).toBeVisible();
+    fireEvent.change(screen.getByLabelText('Check Amount'), { target: { value: '9999999999.99' } });
+    expect(screen.queryByRole('button', { name: /Apply Payment/ })).toBeNull();
+    fireEvent.change(second, { target: { value: '4999999999.99' } });
+    expect(screen.getByRole('button', { name: /Apply Payment/ })).toBeEnabled();
+    fireEvent.click(screen.getByRole('button', { name: /Pay full balance/ }));
+    expect(first).toHaveValue('5000000000.00');
+    fireEvent.click(screen.getByRole('button', { name: /Auto-Allocate/ }));
+    expect(first).toHaveValue('6000000000.00');
+    expect(second).toHaveValue('3999999999.99');
+    expect(mockRpc).not.toHaveBeenCalled();
+  });
+
+  it('warns on leaving an invalid-only split and clears it with a warning on a changed reload', async () => {
+    const { router } = renderPayments();
+    await chooseByKeyboard();
+    fireEvent.change(screen.getByLabelText('Allocate to INV-OLD'), { target: { value: '10000000000' } });
+    await act(async () => { await router.navigate('/elsewhere'); });
+    fireEvent.click(await screen.findByRole('button', { name: 'Keep editing' }));
+    expect(screen.getByLabelText('Allocate to INV-OLD')).toHaveValue('10000000000');
+    const changed = [openInvoices[0]];
+    mockFrom.mockImplementation((table: string) => buildChain(
+      table === 'customers' ? { data: [customer], error: null }
+        : table === 'invoices' ? { data: changed, error: null, count: 1 } as { data: unknown; error: unknown }
+          : { data: [], error: null },
+    ));
+    await chooseByKeyboard();
+    await waitFor(() => expect(screen.queryByText('INV-NEW')).toBeNull());
+    expect(screen.getByLabelText('Allocate to INV-OLD')).toHaveValue('');
+    expect(mockToast).toHaveBeenCalledWith('warning', expect.stringMatching(/changed/i));
+    expect(mockRpc).not.toHaveBeenCalled();
   });
 
   it('Pay full balance fills every open invoice with its balance from a typed check, saving nothing', async () => {
@@ -480,6 +672,141 @@ describe('Record Payments: faster entry', () => {
     expect(screen.getByText('$20.00 will become a prepay credit')).toBeInTheDocument();
   });
 
+  it('keeps a typed leading point, formats on blur and selects the amount on return', async () => {
+    renderPayments();
+    await chooseByKeyboard();
+    fireEvent.change(screen.getByLabelText('Check Amount'), { target: { value: '30' } });
+    const row = screen.getByLabelText<HTMLInputElement>('Allocate to INV-OLD');
+    row.focus();
+    const enter = (value: string) => fireEvent.input(row, { target: { value }, inputType: 'insertText' });
+    enter('.');
+    expect(row).toHaveValue('0.');
+    enter('0.5');
+    expect(screen.getByText('Allocated:').parentElement!).toHaveTextContent('$0.50');
+    act(() => row.blur());
+    expect(row).toHaveValue('0.50');
+    row.focus();
+    expect([row.selectionStart, row.selectionEnd]).toEqual([0, 4]);
+    enter('2');
+    enter('2-');
+    expect(row).toHaveValue('2.00');
+    enter('2.005');
+    expect(row).toHaveValue('2.00');
+    enter('25.');
+    fireEvent.click(screen.getByRole('button', { name: 'Clear' }));
+    expect(row).toHaveValue('');
+    enter('0.');
+    fireEvent.click(screen.getByRole('button', { name: 'Clear customer' }));
+    await chooseByKeyboard();
+    expect(screen.getByLabelText('Allocate to INV-OLD')).toHaveValue('');
+  });
+
+  it('keeps the typed digits through the limit and back while the invoice box has focus', async () => {
+    renderPayments();
+    await chooseByKeyboard();
+    fireEvent.change(screen.getByLabelText('Check Amount'), { target: { value: '30' } });
+    const row = screen.getByLabelText<HTMLInputElement>('Allocate to INV-OLD');
+    row.focus();
+    const enter = (value: string) => fireEvent.input(row, { target: { value }, inputType: 'insertText' });
+    enter('9999999999');
+    expect(row).toHaveValue('9999999999');
+    enter('99999999999');
+    expect(row).toHaveValue('99999999999');
+    expect(row).toHaveAttribute('aria-invalid', 'true');
+    // A refused keystroke leaves the over-limit digits, not the last accepted amount.
+    enter('99999999999-');
+    expect(row).toHaveValue('99999999999');
+    act(() => row.blur());
+    expect(row).toHaveValue('99999999999');
+    act(() => row.focus());
+    enter('25');
+    expect(row).toHaveValue('25');
+    expect(screen.getByText('Allocated:').parentElement!).toHaveTextContent('$25.00');
+    act(() => row.blur());
+    expect(row).toHaveValue('25.00');
+  });
+
+  it('holds a comma amount as it is typed and allocates it only once the group is complete', async () => {
+    renderPayments();
+    await chooseByKeyboard();
+    fireEvent.change(screen.getByLabelText('Check Amount'), { target: { value: '2000' } });
+    const row = screen.getByLabelText<HTMLInputElement>('Allocate to INV-OLD');
+    row.focus();
+    const press = (value: string, inputType = 'insertText') => fireEvent.input(row, { target: { value }, inputType });
+    const applyButton = () => screen.queryByRole('button', { name: /Apply Payment/ });
+    press('1');
+    expect(applyButton()).toBeEnabled();
+    for (const partial of ['1,', '1,5', '1,50']) {
+      press(partial);
+      expect(row).toHaveValue(partial);
+      expect(row).toHaveAccessibleDescription('Finish the amount, such as 1,500.00.');
+      expect(applyButton()).toBeNull();
+      expect(screen.queryByText('Allocated:')).toBeNull();
+      expect(screen.getByRole('button', { name: /Auto-Allocate/ })).toBeDisabled();
+    }
+    press('1,500');
+    expect(row).toHaveValue('1,500');
+    expect(screen.getByText('Allocated:').parentElement!).toHaveTextContent('$1,500.00');
+    for (const value of ['1,500.', '1,500.2', '1,500.25']) press(value);
+    expect(row).toHaveValue('1,500.25');
+    act(() => row.blur());
+    expect(row).toHaveValue('1500.25');
+    // Deleting back into a group is unfinished again, and stays so after leaving the box.
+    act(() => row.focus());
+    press('1,500');
+    press('1,50', 'deleteContentBackward');
+    act(() => row.blur());
+    expect(row).toHaveValue('1,50');
+    expect(applyButton()).toBeNull();
+    // A sign is still refused and leaves the held text, with nothing to send.
+    press('1,50-');
+    expect(mockToast).toHaveBeenLastCalledWith('error', expect.stringContaining('Allocation unchanged'));
+    expect(row).toHaveValue('1,50');
+    fireEvent.click(screen.getByRole('button', { name: 'Clear' }));
+    expect(row).toHaveValue('');
+    // A pasted partial group is a malformed amount, not typing in progress.
+    press('1,50', 'insertFromPaste');
+    expect(row).toHaveValue('');
+    expect(mockRpc).not.toHaveBeenCalled();
+  });
+
+  it('describes an over-limit or over-balance invoice box by its own error', async () => {
+    renderPayments();
+    await chooseByKeyboard();
+    const row = screen.getByLabelText('Allocate to INV-OLD');
+    fireEvent.change(row, { target: { value: '10000000000' } });
+    expect(row).toHaveAccessibleDescription('Enter $9,999,999,999.99 or less.');
+    fireEvent.change(row, { target: { value: '51' } });
+    expect(row).toHaveAccessibleDescription('Exceeds balance');
+    fireEvent.change(row, { target: { value: '50' } });
+    expect(row).toHaveAccessibleDescription('');
+  });
+
+  it('keeps digits and a decimal during entry, then sends the displayed cents', async () => {
+    renderPayments();
+    await chooseByKeyboard();
+    fireEvent.change(screen.getByLabelText('Check Amount'), { target: { value: '25.01' } });
+    const row = screen.getByLabelText<HTMLInputElement>('Allocate to INV-OLD');
+    row.focus();
+    const type = (key: string) => fireEvent.input(row, { target: { value: row.value + key }, inputType: 'insertText' });
+    type('2');
+    expect(row).toHaveValue('2');
+    expect(screen.getByText('Allocated:').parentElement!).toHaveTextContent('$2.00');
+    type('5');
+    type('.');
+    type('0');
+    expect(row).toHaveValue('25.0');
+    type('1');
+    type('9');
+    expect(row).toHaveValue('25.01');
+    expect(screen.getByText('Allocated:').parentElement!).toHaveTextContent('$25.01');
+    fireEvent.click(screen.getByRole('button', { name: /Apply Payment/ }));
+    await waitFor(() => expect(mockRpc).toHaveBeenCalledWith('allocate_payment', expect.objectContaining({
+      p_total_cents: 2501,
+      p_allocations: [{ invoice_id: 'i1', amount_cents: 2501 }],
+    })));
+  });
+
   it('Pay full balance refuses a typed check smaller than the balance and changes nothing', async () => {
     renderPayments();
     await chooseByKeyboard();
@@ -502,19 +829,26 @@ describe('Record Payments: faster entry', () => {
     for (const prior of ['', '12.00']) {
       enter(prior);
       for (const value of ['-25', '(25.00)', '−25', '+25', '$ -25', '25.00-', '2-5', '25.00.', '1e5',
-        '.', '$', '$ ', ' ', '25,50', '90071992547409.93']) {
+        '.', '$', '$ ', ' ', '25,50']) {
         mockToast.mockClear();
         enter(value);
         expect(row).toHaveValue(prior);
         expect(mockToast).toHaveBeenCalledWith('error', expect.stringContaining('Allocation unchanged'));
       }
+      // Beyond exact cents: since #4269 the digits stay to be corrected and nothing can be sent meanwhile.
+      enter('90071992547409.93');
+      expect(row).toHaveValue('90071992547409.93');
+      expect(row).toHaveAttribute('aria-invalid', 'true');
+      expect(screen.queryByRole('button', { name: /Apply Payment/ })).not.toBeInTheDocument();
+      enter(prior);
+      expect(row).toHaveValue(prior);
     }
     enter('1.005');
     expect(mockToast).toHaveBeenLastCalledWith('error', 'Enter an amount with no more than two decimal places.');
     expect(row).toHaveValue('12.00');
     expect(other).toHaveValue('10.00');
     expect(screen.getByText('Allocated:').parentElement!).toHaveTextContent('$22.00');
-    mockRpc.mockResolvedValueOnce({ data: { total_allocated_cents: 2200, prepay_created_cents: 800, invoices_paid: 0 }, error: null });
+    mockRpc.mockResolvedValueOnce({ data: { success: true, allocation_set_id: '4b0d7369-cfd7-4d91-84cf-7fa419162e21', total_allocated_cents: 2200, prepay_created_cents: 800, invoices_paid: 0 }, error: null });
     fireEvent.click(screen.getByRole('button', { name: /Apply Payment/ }));
     await waitFor(() => expect(mockRpc).toHaveBeenCalledWith('allocate_payment', expect.objectContaining({
       p_total_cents: 3000,
@@ -807,7 +1141,7 @@ describe('Record Payments: faster entry', () => {
 
     beforeEach(() => {
       const held = new Promise<{ data: unknown; error: unknown }>((resolve) => { finishPrepayRead = resolve; });
-      mockRpc.mockImplementation(() => Promise.resolve({ data: { total_allocated_cents: 8000, prepay_created_cents: 0, invoices_paid: 2 }, error: null }));
+      mockRpc.mockImplementation(() => Promise.resolve({ data: { success: true, allocation_set_id: '4b0d7369-cfd7-4d91-84cf-7fa419162e21', total_allocated_cents: 8000, prepay_created_cents: 0, invoices_paid: 2 }, error: null }));
       mockFrom.mockImplementation((table: string) => {
         if (table !== 'customers') {
           return buildChain(table === 'invoices'
@@ -942,11 +1276,14 @@ describe('Record Payments: payment date and check number', () => {
     total_amount_cents: 50000, balance_cents: 50000,
   };
   const rpcCalls = () => mockRpc.mock.calls.filter(([name]) => name === 'allocate_payment');
-  const saved = { data: { total_allocated_cents: 50000, prepay_created_cents: 0, invoices_paid: 1 }, error: null };
+  const saved = { data: { success: true, allocation_set_id: '4b0d7369-cfd7-4d91-84cf-7fa419162e21', total_allocated_cents: 50000, prepay_created_cents: 0, invoices_paid: 1 }, error: null };
   let closedPeriods: unknown[] = [];
 
   beforeEach(() => {
     vi.clearAllMocks();
+    mockAuth.id = 'user-1';
+    mockAuth.role = 'admin';
+    mockAuth.signedOut = false;
     // 9:30 PM on Nov 24 in Chicago is already Nov 25 in UTC: the payment is still dated the 24th.
     vi.useFakeTimers({ toFake: ['Date'] });
     vi.setSystemTime(new Date('2026-11-25T03:30:00Z'));
@@ -1202,6 +1539,343 @@ describe('Record Payments: payment date and check number', () => {
     apply();
     expect(await screen.findAllByText(/11\/24\/2026 is in a closed month/)).not.toHaveLength(0);
     expect(rpcCalls()).toHaveLength(1);
+  });
+
+  it.each([
+    ['same clerk', () => mockSession.mockResolvedValueOnce({ data: { session: { user: { id: 'user-1' } } }, error: null }), true],
+    ['different clerk', () => mockSession.mockResolvedValueOnce({ data: { session: { user: { id: 'user-2' } } }, error: null }), false],
+    ['session unreadable', () => mockSession.mockRejectedValueOnce(new Error('offline')), false],
+    ['signed out while the stored session could not be cleared', () => { mockAuth.signedOut = true; }, false],
+  ])('says a payment refused after leaving was not saved, to the clerk who sent it (%s)', async (_who, signIn, told) => {
+    let finish!: (value: unknown) => void;
+    mockRpc.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+    const view = await fillPayment('');
+    apply();
+    await waitFor(() => expect(rpcCalls()).toHaveLength(1));
+    view.unmount();
+    signIn();
+    await act(async () => finish({ data: null, error: { code: 'P0001', message: 'Invoice balance changed' } }));
+    expect(mockSession).toHaveBeenCalledTimes(1);
+    if (told) expect(mockToast).toHaveBeenCalledWith('error', 'The $500.00 payment for Big Farm you applied before leaving Payments was refused. It was not saved.', { sticky: true });
+    else expect(mockToast).not.toHaveBeenCalled();
+    expect(localStorage.getItem('crx:pending-payment:user-1')).toBeNull();
+  });
+
+  it('keeps the warning, and never says not saved, when the reply is lost after leaving', async () => {
+    let fail!: (error: Error) => void;
+    mockRpc.mockReturnValueOnce(new Promise((_, reject) => { fail = reject; }));
+    const view = await fillPayment('');
+    apply();
+    await waitFor(() => expect(rpcCalls()).toHaveLength(1));
+    view.unmount();
+    await act(async () => fail(new Error('Failed to fetch')));
+    expect(mockToast).not.toHaveBeenCalled();
+    expect(localStorage.getItem('crx:pending-payment:user-1')).not.toBeNull();
+  });
+
+  it('says a payment with a lost reply may already be saved until the same payment is confirmed', async () => {
+    mockRpc.mockRejectedValueOnce(new Error('Failed to fetch'));
+    await fillPayment('');
+    apply();
+    expect(await screen.findByText(/\$500\.00 payment may already be saved\. Click Apply Payment again without changing anything/)).toBeVisible();
+    mockRpc.mockResolvedValueOnce(saved);
+    apply();
+    expect(await screen.findByText('Payment Applied Successfully')).toBeVisible();
+    expect(screen.queryByText(/may already be saved/)).toBeNull();
+    expect(rpcCalls()).toHaveLength(2);
+  });
+
+  it('asks to allocate the same check again when the uncertain payment lost its split to a changed list', async () => {
+    mockRpc.mockRejectedValueOnce(new Error('Failed to fetch'));
+    await fillPayment('');
+    apply();
+    expect(await screen.findByText(/without changing anything/)).toBeVisible();
+    mockRpc.mockResolvedValueOnce({ data: null, error: { code: 'P0001', message: 'STALE_INVOICE_LIST: list changed' } });
+    apply();
+    const cleared = /\$500\.00 payment may already be saved\. Its invoice amounts were cleared\. Allocate the same \$500\.00 check again, then click Apply Payment/;
+    expect(await screen.findByText(cleared)).toBeVisible();
+    expect(screen.queryByText(/without changing anything/)).toBeNull();
+    await waitFor(() => expect(screen.getByRole('button', { name: /Auto-Allocate/ })).toBeEnabled());
+    fireEvent.click(screen.getByRole('button', { name: /Auto-Allocate/ }));
+    expect(screen.queryByText(cleared)).toBeNull();
+    expect(screen.getByText(/without changing anything/)).toBeVisible();
+    expect(rpcCalls()).toHaveLength(2);
+  });
+
+  it('names the original farm once another is chosen, and still retries the same payment from there', async () => {
+    const small = { ...customer, id: 'cust-2', farm_name: 'Small Farm', account_number: 'A-2' };
+    mockFrom.mockImplementation((table: string) => buildChain(
+      table === 'customers' ? { data: [customer, small], error: null }
+        : table === 'invoices' ? { data: [openInvoice], error: null, count: 1 } as { data: unknown; error: unknown }
+          : { data: [], error: null },
+    ));
+    const pick = async (farm: string) => {
+      const box = screen.getByRole('combobox', { name: 'Customer' });
+      fireEvent.change(box, { target: { value: farm } });
+      fireEvent.click(await screen.findByRole('option', { name: new RegExp(farm) }));
+      await waitFor(() => expect(box).toHaveValue(farm));
+      await screen.findByText('INV-1');
+    };
+    mockRpc.mockRejectedValueOnce(new Error('Failed to fetch'));
+    await fillPayment('');
+    apply();
+    expect(await screen.findByText(/without changing anything/)).toBeVisible();
+    await pick('Small Farm');
+    const original = /\$500\.00 payment for Big Farm may already be saved\. Check with the office before entering any other payment, or choose Big Farm, enter that same check exactly as before/;
+    expect(screen.getByText(original)).toBeVisible();
+    expect(screen.queryByText(/without changing anything/)).toBeNull();
+    await pick('Big Farm');
+    expect(screen.getByText(original)).toBeVisible();
+    fireEvent.change(screen.getByLabelText('Check Amount'), { target: { value: '500.00' } });
+    fireEvent.click(screen.getByRole('button', { name: /Auto-Allocate/ }));
+    apply();
+    expect(await screen.findByText('Payment Applied Successfully')).toBeVisible();
+    expect(screen.queryByText(/may already be saved/)).toBeNull();
+    expect(rpcCalls()).toHaveLength(2);
+    expect(rpcCalls()[1][1]).toEqual(rpcCalls()[0][1]);
+  });
+
+  it('does not suggest a definitely refused payment was saved', async () => {
+    mockRpc.mockResolvedValueOnce({ data: null, error: { code: 'P0001', message: 'Invoice balance changed' } });
+    await fillPayment('');
+    apply();
+    await waitFor(() => expect(mockToast).toHaveBeenCalledWith('error', 'Invoice balance changed'));
+    expect(screen.queryByText(/may already be saved/)).toBeNull();
+  });
+
+  it.each([['back', -3600000], ['forward', 3600000]])('needs 15 seconds on this page when the clock is moved %s, and moves focus with the screen', async (_way, shift) => {
+    const sentAt = Date.now();
+    localStorage.setItem('crx:pending-payment:user-1', JSON.stringify({
+      customerId: 'cust-1', cents: 50000, paymentDate: '2026-11-24', override: false, id: 'first', saved: false, sentAt, started: sentAt,
+    }));
+    const opened = 1_000_000; // whole, so 15 seconds later is exactly 15 seconds
+    const tick = vi.spyOn(performance, 'now').mockReturnValue(opened);
+    try {
+      renderPayments();
+      expect(screen.getByRole('heading', { name: 'Check the previous payment' })).toHaveFocus();
+      vi.setSystemTime(new Date(sentAt + shift));
+      const check = () => screen.getByRole('button', { name: /I checked the outcome/ });
+      tick.mockReturnValue(opened + 14999);
+      fireEvent.click(check());
+      expect(await screen.findByText(/Wait 15 seconds/)).toBeVisible();
+      await waitFor(() => expect(check()).toBeEnabled());
+      expect(localStorage.getItem('crx:pending-payment:user-1')).not.toBeNull();
+      tick.mockReturnValue(opened + 15000);
+      fireEvent.click(check());
+      expect(await screen.findByRole('combobox', { name: 'Customer' })).toHaveFocus();
+      expect(localStorage.getItem('crx:pending-payment:user-1')).toBeNull();
+    } finally { tick.mockRestore(); }
+  });
+
+  const dated = (days: object) => JSON.stringify({
+    id: 'first', customerId: 'cust-1', cents: 50000, paymentDate: '2026-11-24', override: false, saved: false, sentAt: 1, started: 1, ...days,
+  });
+  it.each([
+    '{broken', '{"id":"first"}', dated({ paymentDate: 'soon' }), dated({ paymentDate: '2026-02-30' }), dated({ earlierDays: ['2026-13-01'] }),
+  ])('shows a damaged warning when the page opens and sends nothing (%s)', async (marker) => {
+    localStorage.setItem('crx:pending-payment:user-1', marker);
+    await fillPayment('');
+    expect(screen.getByText(/warning saved on this browser cannot be read.*may already be saved.*Contact the office/)).toBeVisible();
+    apply();
+    await waitFor(() => expect(screen.getByRole('button', { name: /Apply Payment/ })).toBeEnabled());
+    expect(screen.getByText(/warning saved on this browser cannot be read/)).toBeVisible();
+    expect(rpcCalls()).toHaveLength(0);
+    expect(localStorage.getItem('crx:pending-payment:user-1')).toBe(marker);
+  });
+
+  it('keeps an unresolved payment across reopening, only for the same login', async () => {
+    mockRpc.mockRejectedValueOnce(new Error('Failed to fetch'));
+    const view = await fillPayment('');
+    apply();
+    await waitFor(() => expect(mockToast).toHaveBeenCalledWith('error', 'Failed to fetch'));
+    view.unmount();
+    const marker = localStorage.getItem('crx:pending-payment:user-1')!;
+    expect(Object.keys(JSON.parse(marker)).sort()).toEqual(['cents', 'customerId', 'id', 'override', 'paymentDate', 'saved', 'sentAt', 'started']);
+    mockAuth.id = 'user-2';
+    const other = renderPayments();
+    expect(screen.queryByText('Check the previous payment')).not.toBeInTheDocument();
+    other.unmount();
+    mockAuth.id = 'user-1';
+    mockAuth.role = 'sales_rep';
+    mockFrom.mockImplementation(() => buildChain({ data: null, error: { message: 'Denied' } }));
+    renderPayments();
+    expect(screen.getByText(/Even one matching receipt/)).toBeVisible();
+    expect(await screen.findByText(/Farm unavailable/)).toHaveTextContent('$500.00');
+    expect(screen.queryByRole('link', { name: 'Payment History' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('combobox', { name: 'Customer' })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: /I checked the outcome/ }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('Wait 15 seconds');
+    const tick = vi.spyOn(performance, 'now').mockReturnValue(performance.now() + 16000);
+    try {
+      fireEvent.click(screen.getByRole('button', { name: /I checked the outcome/ }));
+      expect(await screen.findByRole('combobox', { name: 'Customer' })).toHaveValue('');
+    } finally { tick.mockRestore(); }
+    expect(rpcCalls()).toHaveLength(1);
+    expect(localStorage.getItem('crx:pending-payment:user-1')).toBeNull();
+    mockAuth.role = 'admin';
+  });
+
+  it.each([
+    { ...saved.data, allocation_set_id: 'invalid' },
+    { ...saved.data, total_allocated_cents: 0 },
+    // Adds up to the check, but puts part of it in prepay instead of on the invoice.
+    { ...saved.data, total_allocated_cents: 30000, prepay_created_cents: 20000 },
+  ])('keeps the warning for a mismatched receipt', async data => {
+    mockRpc.mockResolvedValueOnce({ data, error: null });
+    const view = await fillPayment('');
+    apply();
+    await waitFor(() => expect(mockToast).toHaveBeenCalledWith('error', expect.any(String)));
+    view.unmount();
+    renderPayments();
+    expect(screen.getByText('Check the previous payment')).toBeVisible();
+  });
+
+  it('stops an expired retry and keeps an unusable receipt for manual checking', async () => {
+    mockRpc.mockResolvedValueOnce({ data: { success: true, allocation_set_id: 'partial' }, error: null });
+    const view = await fillPayment('');
+    apply();
+    await waitFor(() => expect(mockToast).toHaveBeenCalledWith('error', expect.any(String)));
+    vi.setSystemTime(new Date('2026-11-26T03:30:00Z'));
+    apply();
+    expect(await screen.findByText(/Finish checking the earlier payment/)).toBeVisible();
+    expect(rpcCalls()).toHaveLength(1);
+    view.unmount();
+    renderPayments();
+    expect(screen.getByText('Check the previous payment')).toBeVisible();
+  });
+
+  it('checks for a missing reply even on a tab opened earlier and never clears a newer warning', async () => {
+    const storage = 'crx:pending-payment:user-1';
+    const warning = { customerId: 'cust-1', cents: 50000, paymentDate: '2026-11-24', override: false, id: 'first', saved: false, sentAt: Date.now(), started: Date.now() };
+    await fillPayment('');
+    localStorage.setItem(storage, JSON.stringify(warning));
+    apply();
+    const check = await screen.findByRole('button', { name: /I checked the outcome/ });
+    const newer = JSON.stringify({ ...warning, id: 'second' });
+    localStorage.setItem(storage, newer);
+    fireEvent.click(check);
+    expect(await screen.findByText(/pending payment changed/)).toBeVisible();
+    expect(localStorage.getItem(storage)).toBe(newer);
+    expect(rpcCalls()).toHaveLength(0);
+  });
+
+  it('keeps a pending send protected across navigation until the reply arrives', async () => {
+    let finish!: (value: typeof saved) => void;
+    mockRpc.mockReturnValueOnce(new Promise<typeof saved>(resolve => { finish = resolve; }));
+    const view = await fillPayment('');
+    apply();
+    await waitFor(() => expect(rpcCalls()).toHaveLength(1));
+    view.unmount();
+    const observer = renderPayments();
+    fireEvent.click(screen.getByRole('button', { name: /I checked the outcome/ }));
+    expect(await screen.findByText(/Another Payments tab/)).toBeVisible();
+    await act(async () => finish(saved));
+    expect(localStorage.getItem('crx:pending-payment:user-1')).not.toBeNull();
+    expect(mockToast).not.toHaveBeenCalledWith('success', expect.anything());
+    // The open notice follows the reply by itself; no reload is needed.
+    expect(screen.getByText('Payment already saved')).toBeVisible();
+    expect(screen.queryByText(/Another Payments tab/)).toBeNull();
+    observer.unmount();
+    renderPayments();
+    expect(screen.getByText('Payment already saved')).toBeVisible();
+    fireEvent.click(screen.getByRole('button', { name: 'Continue' }));
+    expect(await screen.findByRole('combobox', { name: 'Customer' })).toHaveValue('');
+  });
+
+  it('opens a blank payment when a late refusal settles the payment the notice warns about', async () => {
+    let finish!: (value: unknown) => void;
+    mockRpc.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+    const view = await fillPayment('');
+    apply();
+    await waitFor(() => expect(rpcCalls()).toHaveLength(1));
+    view.unmount();
+    renderPayments();
+    expect(screen.getByText('Check the previous payment')).toBeVisible();
+    await act(async () => finish({ data: null, error: { code: 'P0001', message: 'Invoice balance changed' } }));
+    expect(await screen.findByRole('combobox', { name: 'Customer' })).toHaveValue('');
+    expect(screen.queryByText('Check the previous payment')).toBeNull();
+    expect(mockToast).toHaveBeenCalledWith('error', expect.stringContaining('was refused. It was not saved.'), { sticky: true });
+  });
+
+  it('lets Continue follow a warning that another tab saved or settled', async () => {
+    const storage = 'crx:pending-payment:user-1';
+    const warning = { customerId: 'cust-1', cents: 50000, paymentDate: '2026-11-24', override: false, id: 'first', saved: false, sentAt: Date.now(), started: Date.now() };
+    localStorage.setItem(storage, JSON.stringify(warning));
+    renderPayments();
+    localStorage.setItem(storage, JSON.stringify({ ...warning, saved: true }));
+    fireEvent.click(screen.getByRole('button', { name: /I checked the outcome/ }));
+    expect(await screen.findByText('Payment already saved')).toBeVisible();
+    expect(localStorage.getItem(storage)).not.toBeNull();
+    localStorage.setItem(storage + ':resolved', 'first');
+    localStorage.removeItem(storage);
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Continue' })).toBeEnabled());
+    fireEvent.click(screen.getByRole('button', { name: 'Continue' }));
+    expect(await screen.findByRole('combobox', { name: 'Customer' })).toHaveValue('');
+  });
+
+  it('rejects an older draft even if another tab has already cleared the warning', async () => {
+    await fillPayment('');
+    localStorage.setItem('crx:pending-payment:user-1:resolved', 'other-checked');
+    apply();
+    expect(await screen.findByText(/handled in another Payments tab.*may or may not have been saved/)).toBeVisible();
+    expect(screen.getByRole('button', { name: /Apply Payment/ })).toBeDisabled();
+    expect(rpcCalls()).toHaveLength(0);
+  });
+
+  it('uses elapsed time too when the wall clock no longer shows an expired receipt', async () => {
+    mockRpc.mockRejectedValueOnce(new Error('Failed to fetch'));
+    await fillPayment('');
+    apply();
+    await waitFor(() => expect(mockToast).toHaveBeenCalledWith('error', 'Failed to fetch'));
+    const tick = vi.spyOn(performance, 'now').mockReturnValue(performance.now() + 86400000);
+    try {
+      apply();
+      expect(await screen.findByText(/Finish checking the earlier payment/)).toBeVisible();
+      expect(rpcCalls()).toHaveLength(1);
+    } finally { tick.mockRestore(); }
+  });
+
+  it('shows both dates when an edited retry may also have saved', async () => {
+    mockRpc.mockRejectedValue(new Error('Failed to fetch'));
+    const view = await fillPayment('');
+    apply();
+    await waitFor(() => expect(mockToast).toHaveBeenCalledWith('error', 'Failed to fetch'));
+    stepDate('day', 'ArrowDown');
+    apply();
+    await waitFor(() => expect(rpcCalls()).toHaveLength(2));
+    view.unmount();
+    renderPayments();
+    expect(screen.getByText(/Payment date 11\/23\/2026/)).toBeVisible();
+    expect(screen.getByText(/Also check the earlier/)).toHaveTextContent('11/24/2026');
+  });
+
+  it('cannot send a different amount under an unresolved warning', async () => {
+    mockRpc.mockRejectedValueOnce(new Error('Failed to fetch'));
+    await fillPayment('');
+    apply();
+    await waitFor(() => expect(mockToast).toHaveBeenCalledWith('error', 'Failed to fetch'));
+    fireEvent.change(screen.getByLabelText('Check Amount'), { target: { value: '501' } });
+    apply();
+    expect(await screen.findByText(/Finish checking the earlier payment/)).toBeVisible();
+    expect(rpcCalls()).toHaveLength(1);
+  });
+
+  it('does not submit from a browser without cross-tab coordination', async () => {
+    await fillPayment('');
+    Reflect.deleteProperty(navigator, 'locks');
+    apply();
+    expect(await screen.findByText(/Cannot protect this payment/)).toBeVisible();
+    expect(rpcCalls()).toHaveLength(0);
+  });
+
+  it('sends nothing if a recovery warning cannot be stored', async () => {
+    await fillPayment('');
+    const write = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => { throw new Error('Storage full'); });
+    try {
+      apply();
+      expect(await screen.findByText(/Cannot protect this payment/)).toBeVisible();
+      expect(rpcCalls()).toHaveLength(0);
+    } finally { write.mockRestore(); }
   });
 
   it('a connection dropped mid-save is treated as maybe saved: the retry still reaches it', async () => {

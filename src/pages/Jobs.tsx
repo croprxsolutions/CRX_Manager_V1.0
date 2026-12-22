@@ -39,6 +39,7 @@ import { buildProjectedUseReportData, projectedUseCsvRows } from '../lib/project
 import { generateProjectedUseReportPdf } from '../lib/projectedUseReportPdf';
 import { fetchMasterMixSummaryData } from '../lib/masterMixSummaryFetch';
 import { stampJobPrinted } from '../lib/printStamp';
+import { generateIdempotencyKey } from '../lib/idempotency';
 import { buildMasterMixSummaryData } from '../lib/masterMixSummaryData';
 import { generateMasterMixSummaryPdf } from '../lib/masterMixSummaryPdf';
 import { sanitizeError } from '../lib/errorSanitizer';
@@ -52,6 +53,7 @@ import JobTagsBulkModal from '../components/jobs/JobTagsBulkModal';
 import GroundCrewsManager from '../components/jobs/GroundCrewsManager';
 import JobBatchesManager from '../components/jobs/JobBatchesManager';
 import JobBatchAssignModal from '../components/jobs/JobBatchAssignModal';
+import PrintedStampRetryNotice, { type UnstampedReport } from '../components/jobs/PrintedStampRetryNotice';
 import PrintOptionsDialog, { type ApplicatorPrintSelection } from '../components/jobs/PrintOptionsDialog';
 import JobMassEditModal from '../components/jobs/JobMassEditModal';
 import ListSettingsModal from '../components/jobs/ListSettingsModal';
@@ -286,6 +288,17 @@ export default function Jobs() {
   // Original applicator-sheet print state for the selection action.
   const [sheetExporting, setSheetExporting] = useState(false);
   const [printOptionsOpen, setPrintOptionsOpen] = useState(false);
+  // Chemical Application Reports that downloaded without their Printed update (#3483).
+  const [unstampedReports, setUnstampedReports] = useState<UnstampedReport[]>([]);
+  const clearUnstampedReport = (jobId: string) =>
+    setUnstampedReports((prev) => prev.filter((r) => r.jobId !== jobId));
+  // Any later print that stamps the job also settles its missing update.
+  const stampsSaved = useRef(new Map<string, number>());
+  const markPrinted = async (jobId: string, idempotencyKey?: string) => {
+    await stampJobPrinted(jobId, idempotencyKey);
+    stampsSaved.current.set(jobId, (stampsSaved.current.get(jobId) ?? 0) + 1);
+    clearUnstampedReport(jobId);
+  };
   const rowPrintsInFlight = useRef(new Set<string>());
   const [pendingRowPrints, setPendingRowPrints] = useState<ReadonlySet<string>>(() => new Set());
   // Per-row expander state, keyed "<jobId>:<field>" (customers | locations).
@@ -1120,7 +1133,7 @@ export default function Jobs() {
       // stamp must not undo the already-downloaded PDF. Refresh so the list's
       // Last Printed By column reflects the print.
       try {
-        await Promise.all(ids.map((jobId) => stampJobPrinted(jobId)));
+        await Promise.all(ids.map((jobId) => markPrinted(jobId)));
         fetchJobs();
       } catch { /* non-blocking — the PDF already generated */ }
       toast('success', `Generated loader worksheets for ${data.length} job(s)`);
@@ -1158,7 +1171,7 @@ export default function Jobs() {
       }
       await generateLoaderWorksheetPdf(data[0]);
       try {
-        await stampJobPrinted(jobId);
+        await markPrinted(jobId);
         fetchJobs();
       } catch { /* non-blocking — the PDF already generated */ }
       toast('success', 'Loader worksheet generated');
@@ -1172,7 +1185,8 @@ export default function Jobs() {
   // its list row (no bulk selection needed — works for any viewer). Re-fetches the
   // job's full mix/fields/product-label data via the SHARED applicator-sheet gatherer
   // (so the figures match the Applicator Sheet), generates the chemical-centric PDF,
-  // then best-effort stamps the print audit and refreshes the row.
+  // then stamps the print audit and refreshes the row. A failed stamp keeps the
+  // download but is reported with a retry (#3483).
   const handleRowChemicalReport = (jobId: string) => runRowPrint(`chemical-report:${jobId}`, async () => {
     try {
       const data = await fetchChemicalApplicationReportData(jobId, { office });
@@ -1189,14 +1203,25 @@ export default function Jobs() {
         return;
       }
       await generateChemicalApplicationReportPdf(data);
+      let stamped = true;
+      const idempotencyKey = generateIdempotencyKey('stamp_job_printed', profile?.id ?? 'unknown');
+      const savedBefore = stampsSaved.current.get(jobId);
       try {
-        await stampJobPrinted(jobId);
+        await markPrinted(jobId, idempotencyKey);
         fetchJobs();
-      } catch { /* non-blocking — the PDF already generated */ }
+      } catch (err) {
+        // Another print may have stamped the job while this attempt was failing.
+        stamped = stampsSaved.current.get(jobId) !== savedBefore;
+        Sentry.captureException(toSentryError(err), { extra: { context: 'jobs_row_chemical_report_stamp' } });
+        if (!stamped) {
+          setUnstampedReports((prev) => [...prev.filter((r) => r.jobId !== jobId), { jobId, jobNumber: data.job_number, idempotencyKey }]);
+        }
+      }
       // Audit the compliance-document print in the activity feed (mirrors the
       // JobDetail single-job path) so a row-action print isn't invisible (Codex P2).
       if (profile) logActivity({ event: 'chemical_application_report_printed', description: `Chemical Application Report generated for job ${data.job_number}`, performedBy: profile.id, entityType: 'job', entityId: jobId });
-      toast('success', 'Chemical application report generated');
+      if (stamped) toast('success', 'Chemical application report generated');
+      else toast('warning', `Report downloaded, but job ${data.job_number} could not be marked Printed. Use Mark as Printed at the top of the page.`);
     } catch (err) {
       Sentry.captureException(toSentryError(err), { extra: { context: 'jobs_row_chemical_report' } });
       toast('error', sanitizeError(err));
@@ -1224,7 +1249,7 @@ export default function Jobs() {
         showBanner: options.showBanner,
       });
       try {
-        await stampJobPrinted(jobId);
+        await markPrinted(jobId);
         fetchJobs();
       } catch { /* non-blocking — the PDF already generated */ }
       if (profile) logActivity({ event: 'applicator_sheet_printed', description: `Original Applicator Report generated for job ${data.job_number}`, performedBy: profile.id, entityType: 'job', entityId: jobId });
@@ -1292,7 +1317,7 @@ export default function Jobs() {
         return;
       }
       try {
-        await Promise.all(printedIds.map((jobId) => stampJobPrinted(jobId)));
+        await Promise.all(printedIds.map((jobId) => markPrinted(jobId)));
         fetchJobs();
       } catch { /* non-blocking — the PDFs already generated */ }
       toast('success', `Generated ${printedIds.length} ${SHEET_FORMAT_LABELS[format]} sheet(s)`);
@@ -1308,11 +1333,11 @@ export default function Jobs() {
   };
 
   // Field-app parity #12: Chemical Summary Report over the checkbox-SELECTED jobs.
-  // Sums each chemical/product's total applied quantity across all selected jobs
+  // Sums each chemical/product's total applied quantity across the FINISHED selected jobs
   // (keyed by product + unit), re-derives the gal/lb-equivalent from the SUMMED
   // quantity, and renders a print-ready PDF + a CSV. NEVER silently undercounts: a
-  // job that can't be fully fetched/resolved is surfaced as EXCLUDED on the report
-  // and in a toast, so the grand total is never quietly wrong.
+  // planned job (#3501) or one that can't be fully fetched/resolved is surfaced as
+  // EXCLUDED on the report and in a toast, so the grand total is never quietly wrong.
   const handleChemicalSummaryReport = async () => {
     // Criterion 5: no selection → prompt to select jobs, never an empty/erroring report.
     if (selectedRows.length === 0) {
@@ -1327,7 +1352,7 @@ export default function Jobs() {
       // official-looking empty PDF. Tell the user why (mirrors the per-job guards).
       if (fetched.length === 0) {
         toast('error', excluded.length > 0
-          ? 'None of the selected jobs could be summarized (no chemicals or could not be resolved).'
+          ? `None of the selected jobs could be summarized: ${[...new Set(excluded.map((j) => j.reason))].join('; ')}`
           : 'No chemical data for the selected jobs.');
         setSummaryExporting(false);
         return;
@@ -1343,20 +1368,20 @@ export default function Jobs() {
       const hasRows = summary.rows.length > 0;
       if (hasRows) {
         exportToCSV(chemicalSummaryCsvRows(summary), [
-          { key: 'product_name', header: 'Product' },
-          { key: 'unit', header: 'Unit' },
+          { key: 'product_name', header: 'Product / Marker' },
+          { key: 'unit', header: 'Unit / Job #' },
           { key: 'total_quantity', header: 'Total Applied' },
-          { key: 'gl_lb_equiv', header: 'gal/lb Equivalent' },
+          { key: 'gl_lb_equiv', header: 'gal/lb Equivalent / Reason' },
           { key: 'job_count', header: 'Jobs' },
         ], 'chemical-summary');
       }
 
-      // Stamp the print audit for the INCLUDED jobs only (the ones actually summed),
-      // matching the #10/#11 bulk print paths. Best-effort: a failed stamp must not
-      // undo the already-downloaded report.
+      // Stamp the print audit for the INCLUDED jobs only (the ones actually summed, so
+      // never a planned job), matching the #10/#11 bulk print paths. Best-effort: a
+      // failed stamp must not undo the already-downloaded report.
       const includedIds = summary.included_jobs.map((j) => j.job_id);
       try {
-        await Promise.all(includedIds.map((jobId) => stampJobPrinted(jobId)));
+        await Promise.all(includedIds.map((jobId) => markPrinted(jobId)));
         fetchJobs();
       } catch { /* non-blocking — the report already generated */ }
       // includedIds is non-empty here (fetched.length > 0 was guarded above), so the
@@ -1940,6 +1965,12 @@ export default function Jobs() {
           </Button>
         </div>
       </div>
+
+      <PrintedStampRetryNotice
+        reports={unstampedReports}
+        markPrinted={async (jobId, idempotencyKey) => { await markPrinted(jobId, idempotencyKey); fetchJobs(); }}
+        onDismiss={clearUnstampedReport}
+      />
 
       {/* Field-app parity #6: full filter set, AND-combined. Primary filters on
           the first row; secondary filters behind a MORE expander. An explicit

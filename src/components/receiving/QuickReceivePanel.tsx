@@ -45,6 +45,7 @@ import { fetchAllRows, pageWithList } from '../../lib/pagedRead';
 import ClearExpiredIntentButton from '../ClearExpiredIntentButton';
 import { toSentryError } from '../../lib/sentryError';
 import { wholeItemMessage } from '../../lib/units';
+import { flagUnfinishedQuantity, isUnfinishedQuantity } from '../../lib/purchaseOrderDraft';
 import { blockedRetryMessage, receiptUnitWarning, receivingUnit, checkShortBalances, CHANGED_RECEIPT_HELP, ENDED_RECEIPT_HELP, isUsableReceivingCondition, USABLE_RECEIVING_CONDITIONS, USABLE_RECEIVING_HELP } from '../../lib/usableReceiving';
 
 type PickerProduct = Product & ProductOptionPresentationModel;
@@ -89,11 +90,14 @@ function validateReceiveRows(
   const sourceItems: QuickReceiveItem[] = [];
   const seenProducts = new Set<string>();
   for (const [index, item] of items.entries()) {
-    const badInput = inputs?.[index]?.validity.badInput;
-    if (!isStartedLine(item) && !badInput) continue;
+    const unfinished = isUnfinishedQuantity(inputs?.[index]);
+    if (!isStartedLine(item) && !unfinished) continue;
     if (!item.product_id) return { error: `Choose a product for line ${index + 1}.` };
     const quantity = item.quantity ?? 0;
-    if (badInput || !Number.isFinite(quantity) || quantity <= 0) {
+    if (unfinished) {
+      return { error: `Finish the quantity for "${item.product_name}" or remove the line.` };
+    }
+    if (!Number.isFinite(quantity) || quantity <= 0) {
       return { error: `Enter a quantity greater than zero for "${item.product_name}".` };
     }
     if (seenProducts.has(item.product_id)) {
@@ -864,11 +868,17 @@ export default function QuickReceivePanel() {
                           aria-label="Quantity received"
                           value={item.quantity ?? ''}
                           onChange={(e) => updateItem(item.key, 'quantity', e.target.value === '' ? null : Number(e.target.value))}
+                          onInput={(e) => e.currentTarget.setCustomValidity('')}
+                          onBlur={(e) => flagUnfinishedQuantity(e.currentTarget, item.quantity ?? '')}
+                          aria-describedby={`quantity-hint-${item.key}`}
                           min="0"
                           step="any"
                           placeholder="Qty"
-                          className="min-h-11 w-full px-3 py-2.5 text-base md:text-sm text-center font-medium border border-gray-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-crx-green/20 focus:border-crx-green"
+                          className="peer invalid:border-red-500 min-h-11 w-full px-3 py-2.5 text-base md:text-sm text-center font-medium border border-gray-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-crx-green/20 focus:border-crx-green"
                         />
+                        <span id={`quantity-hint-${item.key}`} className="hidden peer-invalid:block peer-focus:hidden text-xs text-red-700">
+                          Enter a complete quantity above zero.
+                        </span>
                       </div>
 
                       {/* Expand/collapse details */}

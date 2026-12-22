@@ -243,3 +243,14 @@ Reviewer agents (rls-security, migration-drift, compliance, types) found no BLOC
   points at an unmarked product. Product setup (inventory row, supplier links, label drafts, pricing at $0) does
   not. Proven with a spray-job line added then deleted.
 - **H2, whitespace reason:** the RPC trims every kind of whitespace and the CHECK needs a visible character.
+
+## Pre-staging apply review round 8 (2026-12-21)
+
+- **H1, Split Billing:** out of scope by Mason's decision (decision log
+  `2026-12-21-no-cost-item-split-billing-later.md`; known issue `2026-12-21-no-cost-item-split-billing.md`). It and
+  any other billing path that refuses a no-cost item safely join the blend-ticket follow-up; a path that would bill,
+  charge or pay on one wrongly still blocks this release.
+- **H2, stock counts:** `cycle_count_items` now ends eligibility, proven with a finished count that found no
+  difference. A sweep of every product-linked table added `delivery_remainders`, `field_load_inputs`,
+  `rebate_programs` and `tote_fills` (both product columns). The postflight now refuses the migration if any table
+  pointing at a product neither ends eligibility nor is named as product setup, a pricing record or line detail.

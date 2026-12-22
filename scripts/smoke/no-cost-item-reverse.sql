@@ -1,4 +1,4 @@
--- Rollback for 20270429180000_no_cost_item_products (run as ONE transaction).
+-- Rollback for 20270429180200_no_cost_item_products (run as ONE transaction).
 -- Restores the eight functions exactly as they were before the migration and removes the no-cost item objects.
 -- Refuses once any product is marked: those lines carry a valid $0 cost that the old checks would strand, so after
 -- the first mark the change is forward-only (fix forward instead).
@@ -2895,6 +2895,11 @@ DROP TRIGGER zzzz_crx_end_no_cost_eligibility ON public.field_job_price_snapshot
 DROP TRIGGER zzzz_crx_end_no_cost_eligibility ON public.below_cost_approvals;
 DROP TRIGGER zzzz_crx_end_no_cost_eligibility ON public.invoice_line_share_snapshots;
 DROP TRIGGER zzzz_crx_end_no_cost_eligibility ON public.quote_price_changes;
+DROP TRIGGER zzzz_crx_end_no_cost_eligibility ON public.cycle_count_items;
+DROP TRIGGER zzzz_crx_end_no_cost_eligibility ON public.delivery_remainders;
+DROP TRIGGER zzzz_crx_end_no_cost_eligibility ON public.field_load_inputs;
+DROP TRIGGER zzzz_crx_end_no_cost_eligibility ON public.rebate_programs;
+DROP TRIGGER zzzz_crx_end_no_cost_eligibility ON public.tote_fills;
 DROP FUNCTION public._end_no_cost_eligibility();
 DROP TRIGGER trigger_a0_guard_product_no_cost_item ON public.products;
 DROP FUNCTION public._guard_product_no_cost_item();

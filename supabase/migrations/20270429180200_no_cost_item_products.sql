@@ -133,6 +133,8 @@ REVOKE ALL ON FUNCTION public._is_no_cost_item(uuid) FROM PUBLIC, anon, authenti
 --     Out of scope (Mason, 2026-12-21, docs/manual/decision-log.d/2026-12-21-no-cost-item-blend-tickets-later.md):
 --     blend-ticket order and invoice billing still read a $0 tier price as missing, so a blend ticket with a
 --     no-cost item is refused (BLEND_TICKET_PRICE_MISSING) and nothing is billed; a follow-up teaches them.
+--     The same follow-up covers Split Billing and any other billing path that refuses a no-cost item without
+--     billing it (docs/manual/decision-log.d/2026-12-21-no-cost-item-split-billing-later.md).
 --     Accepted (Mason, 2026-12-21, docs/manual/decision-log.d/2026-12-21-no-cost-item-rep-sees-zero-cost.md): a rep
 --     may infer a no-cost item's $0 cost, since its lines save at $0 without a below-cost refusal; that is inherent
 --     to selling it at $0 (M5). The mark, its record and every other cost stay admin-only.
@@ -196,12 +198,17 @@ CREATE TRIGGER zzzz_crx_no_cost_item_line BEFORE INSERT OR UPDATE ON public.job_
 
 -- 3c. Eligibility ends for good the first time any sale, purchase, stock, job, blend, rebate, pricing-evidence or
 --     approval record points at an unmarked product, even if that record is later moved or deleted (pre-staging
---     review round 7, H1). Product setup itself (inventory row, supplier links, label drafts, pricing at $0) is not
+--     review round 7, H1). A stock count is a stock record even when it finds no difference (round 8, H2). The
+--     postflight refuses the migration if a product-linked table is neither covered here nor listed there as product
+--     setup, so none can be missed. Product setup itself (inventory row, supplier links, label drafts, pricing at $0) is not
 --     a transaction and leaves a new product eligible.
 CREATE FUNCTION public._end_no_cost_eligibility()
 RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $function$
 BEGIN
-  IF NEW.product_id IS NOT NULL THEN
+  IF TG_TABLE_NAME = 'tote_fills' THEN
+    UPDATE public.products SET no_cost_eligible = false
+     WHERE id IN (NEW.tote_product_id, NEW.bulk_product_id) AND no_cost_eligible AND NOT no_cost_item;
+  ELSIF NEW.product_id IS NOT NULL THEN
     UPDATE public.products SET no_cost_eligible = false
      WHERE id = NEW.product_id AND no_cost_eligible AND NOT no_cost_item;
   END IF;
@@ -259,6 +266,16 @@ CREATE TRIGGER zzzz_crx_end_no_cost_eligibility AFTER INSERT OR UPDATE OF produc
 CREATE TRIGGER zzzz_crx_end_no_cost_eligibility AFTER INSERT OR UPDATE OF product_id ON public.invoice_line_share_snapshots
   FOR EACH ROW EXECUTE FUNCTION public._end_no_cost_eligibility();
 CREATE TRIGGER zzzz_crx_end_no_cost_eligibility AFTER INSERT OR UPDATE OF product_id ON public.quote_price_changes
+  FOR EACH ROW EXECUTE FUNCTION public._end_no_cost_eligibility();
+CREATE TRIGGER zzzz_crx_end_no_cost_eligibility AFTER INSERT OR UPDATE OF product_id ON public.cycle_count_items
+  FOR EACH ROW EXECUTE FUNCTION public._end_no_cost_eligibility();
+CREATE TRIGGER zzzz_crx_end_no_cost_eligibility AFTER INSERT OR UPDATE OF product_id ON public.delivery_remainders
+  FOR EACH ROW EXECUTE FUNCTION public._end_no_cost_eligibility();
+CREATE TRIGGER zzzz_crx_end_no_cost_eligibility AFTER INSERT OR UPDATE OF product_id ON public.field_load_inputs
+  FOR EACH ROW EXECUTE FUNCTION public._end_no_cost_eligibility();
+CREATE TRIGGER zzzz_crx_end_no_cost_eligibility AFTER INSERT OR UPDATE OF product_id ON public.rebate_programs
+  FOR EACH ROW EXECUTE FUNCTION public._end_no_cost_eligibility();
+CREATE TRIGGER zzzz_crx_end_no_cost_eligibility AFTER INSERT OR UPDATE OF tote_product_id, bulk_product_id ON public.tote_fills
   FOR EACH ROW EXECUTE FUNCTION public._end_no_cost_eligibility();
 
 -- 4. Mark a product as a no-cost item (admin only, permanent, reason required, idempotent). The record (who, when,
@@ -3311,6 +3328,7 @@ DECLARE
   v_role text;
   v_column text;
   v_privilege text;
+  v_missed text;
 BEGIN
   IF has_function_privilege('authenticated', 'public._is_no_cost_item(uuid)', 'EXECUTE')
      OR has_function_privilege('anon', 'public._is_no_cost_item(uuid)', 'EXECUTE')
@@ -3331,5 +3349,29 @@ BEGIN
       END LOOP;
     END LOOP;
   END LOOP;
+  -- Every table that points at a product either ends eligibility or is named here as product setup, the pricing
+  -- tools' own record (a non-zero cost or price ends eligibility on the product itself), or the detail of a line
+  -- whose own table is covered.
+  SELECT string_agg(c.relname, ', ' ORDER BY c.relname) INTO v_missed
+    FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+   WHERE n.nspname = 'public' AND c.relkind IN ('r', 'p') AND c.relname NOT LIKE 'product\_%'
+     AND c.relname <> ALL (ARRAY['products', 'inventory', 'label_draft_targets', 'ingredient_map',
+       'cmp_reference_generics', 'cmp_copy_overrides', 'integrity_negative_baseline', 'watchdog_flags',
+       'cost_history', 'pricing_change_set_rows', 'pricing_change_set_preview_rows', 'pricing_change_set_warnings',
+       'pricing_workbook_export_rows',
+       'blend_ticket_product_weights', 'delivery_item_brands', 'invoice_dash_rup_keeps',
+       'invoice_line_brand_rup_captures', 'job_loader_worksheet_weights', 'job_product_epa'])
+     AND (EXISTS (SELECT 1 FROM pg_constraint k WHERE k.conrelid = c.oid AND k.contype = 'f'
+                     AND k.confrelid = 'public.products'::regclass)
+          OR EXISTS (SELECT 1 FROM pg_attribute a WHERE a.attrelid = c.oid AND a.attnum > 0 AND NOT a.attisdropped
+                        AND (a.attname = 'product_id' OR a.attname LIKE '%\_product\_id')
+                        -- A column that links to another table (a blend ticket's own product line) names no product.
+                        AND NOT EXISTS (SELECT 1 FROM pg_constraint k WHERE k.conrelid = c.oid AND k.contype = 'f'
+                                           AND a.attnum = ANY (k.conkey) AND k.confrelid <> 'public.products'::regclass)))
+     AND NOT EXISTS (SELECT 1 FROM pg_trigger t WHERE t.tgrelid = c.oid
+                        AND t.tgname = 'zzzz_crx_end_no_cost_eligibility' AND t.tgenabled IN ('O', 'A'));
+  IF v_missed IS NOT NULL THEN
+    RAISE EXCEPTION 'NO_COST_ITEM_POSTFLIGHT: product records that do not end eligibility: %', v_missed;
+  END IF;
 END
 $postflight$;

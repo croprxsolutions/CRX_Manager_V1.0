@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Real-schema proof for 20270429180000_no_cost_item_products (contract:
+ * Real-schema proof for 20270429180200_no_cost_item_products (contract:
  * docs/plans/2026-12-20-zero-cost-products-and-quote-line-release-CONTRACT.md, Mason 2026-12-21 M1-M5).
  * Builds the production baseline plus every migration before the candidate (Docker, no network), runs the red case,
  * applies the candidate, then runs every case signed in through PostgREST's role (authenticated).
@@ -26,9 +26,11 @@ import path from 'node:path';
 process.env.UNDO_PATHS_CONTAINER ||= `crx-nocost-${process.pid}-${Date.now().toString(36)}`;
 const { buildContainer, removeContainer, seedUsers, scalar, psql, claims, USERS, ROOT, applyAsOneMessage, docker, NAME } =
   await import('./undo-paths/harness.mjs');
-import { readFileSync } from 'node:fs';
+import { readdirSync, readFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { spawn } from 'node:child_process';
 
-const CANDIDATE = '20270429180000_no_cost_item_products.sql';
+const CANDIDATE = '20270429180200_no_cost_item_products.sql';
 const { admin: ADMIN, rep: REP } = USERS;
 const RUN = Date.now().toString(36);
 const lit = (v) => (v === null ? 'NULL' : `'${String(v).replaceAll("'", "''")}'`);
@@ -41,7 +43,8 @@ function refused(r, code, what) {
   assert.notEqual(r.status, 0, `${what}: expected ${code}, but it succeeded`);
   assert.match(err(r), new RegExp(code), `${what}: expected ${code}, got: ${err(r)}`);
 }
-const step = (s) => console.log(`[no-cost] ${s}`);
+const T0 = Date.now();
+const step = (s) => console.log(`[no-cost] ${Math.round((Date.now() - T0) / 1000)}s ${s}`);
 
 // Every registered smoke chain covering a function this candidate re-emits or reaches: a chain that passed before the
 // candidate must pass after it (each runs in its own rolled-back transaction).
@@ -52,14 +55,89 @@ const SPECS = JSON.parse(readFileSync(path.join(ROOT, 'scripts', 'smoke', 'smoke
 const CHAINS = [...new Set(Object.entries(SPECS).filter(([k, v]) => v.chain && [k, ...(v.covers ?? [])].some((c) => COVERS.has(c)))
   .map(([, v]) => v.chain))];
 // `withCandidate`: the candidate is installed inside the chain's own rolled-back transaction, so each chain runs
-// without and with the candidate on the same seeded database.
-function chain(name, withCandidate) {
-  const file = `/tmp/nc-chain-${RUN}.sql`;
-  docker(['cp', path.join(ROOT, 'scripts', 'smoke', name), `${NAME}:${file}`]);
-  if (withCandidate) docker(['cp', path.join(ROOT, 'supabase', 'migrations', CANDIDATE), `${NAME}:/tmp/nc-candidate-${RUN}.sql`]);
+// without and with the candidate on the same seeded database. The chains are shared out over SHARDS copies of that
+// database (one psql session each), and both runs of a chain use the same copy.
+const SHARDS = Array.from({ length: 4 }, (_, i) => `nc_shard_${i}`);
+function admin(sql) {
+  return docker(['exec', '-i', NAME, 'psql', '-U', 'supabase_admin', '-d', 'template1', '-X', '-q', '-A', '-t', '-v', 'ON_ERROR_STOP=1'], { input: sql }).stdout;
+}
+function closeDatabase(db) {
+  admin(`ALTER DATABASE ${db} ALLOW_CONNECTIONS false;`);
+  admin(`SELECT pg_terminate_backend(pid, 5000) FROM pg_stat_activity WHERE datname = '${db}';`);
+}
+function copyDatabase(source, targets) {
+  // A template may have no other session (pg_cron keeps one open), so new connections are refused while it is copied.
+  // Per-database settings are not part of a copy and are replayed onto each one.
+  const owner = admin(`SELECT pg_get_userbyid(datdba) FROM pg_database WHERE datname = '${source}';`).trim();
+  closeDatabase(source);
+  try {
+    for (const db of targets) admin(`CREATE DATABASE ${db} TEMPLATE ${source} OWNER ${owner} STRATEGY FILE_COPY;`);
+  } finally { admin(`ALTER DATABASE ${source} ALLOW_CONNECTIONS true;`); }
+  for (const db of targets) {
+    admin(`SELECT format('ALTER %s SET %I = %s;', CASE WHEN s.setrole = 0 THEN 'DATABASE ${db}'
+        ELSE format('ROLE %I IN DATABASE ${db}', pg_get_userbyid(s.setrole)) END, split_part(c, '=', 1),
+        CASE WHEN split_part(c, '=', 1) = 'search_path' THEN substr(c, strpos(c, '=') + 1) ELSE quote_literal(substr(c, strpos(c, '=') + 1)) END)
+      FROM pg_db_role_setting s JOIN pg_database d ON d.oid = s.setdatabase, unnest(s.setconfig) c WHERE d.datname = '${source}' \\gexec
+`);
+  }
+}
+// Replaying the schema takes minutes and the checks take seconds. With CRX_PROVER_KEEP=1 and a fixed
+// UNDO_PATHS_CONTAINER the replayed database, before any fixture, is kept as nc_base and the next run starts from a
+// copy of it, but only while every migration before the candidate, the baseline and the harness are unchanged.
+const BASE = 'nc_base';
+function baseFingerprint() {
+  const hash = createHash('sha256');
+  const add = (file) => hash.update(path.basename(file)).update(readFileSync(file, 'utf8').replaceAll('\r\n', '\n'));
+  const migrations = path.join(ROOT, 'supabase', 'migrations');
+  for (const f of readdirSync(migrations).filter((n) => n.endsWith('.sql') && n < CANDIDATE).sort()) add(path.join(migrations, f));
+  const baselines = path.join(ROOT, 'supabase', 'baselines');
+  for (const f of readdirSync(baselines, { withFileTypes: true }).filter((d) => d.isFile()).map((d) => d.name).sort()) add(path.join(baselines, f));
+  add(path.join(ROOT, 'scripts', 'smoke', 'undo-paths', 'harness.mjs'));
+  add(path.join(ROOT, 'scripts', 'list-post-baseline-migrations.mjs'));
+  return hash.digest('hex');
+}
+function buildDatabase() {
+  const want = baseFingerprint();
+  const kept = process.env.CRX_PROVER_KEEP === '1' && docker(['inspect', NAME], { allowFailure: true }).status === 0
+    ? admin(`SELECT shobj_description(oid, 'pg_database') FROM pg_database WHERE datname = '${BASE}';`).trim() : '';
+  if (kept === want) {
+    closeDatabase('postgres');
+    admin('DROP DATABASE postgres WITH (FORCE);');
+    for (const db of SHARDS) admin(`DROP DATABASE IF EXISTS ${db} WITH (FORCE);`);
+    copyDatabase(BASE, ['postgres']);
+    // pg_net's worker can crash the server once when its database is swapped; Postgres recovers by itself. Go on only
+    // when both background workers have stayed up on the new database for three seconds.
+    let steady = 0;
+    for (let i = 0; i < 120 && steady < 6; i += 1) {
+      const up = docker(['exec', NAME, 'psql', '-U', 'supabase_admin', '-d', 'template1', '-X', '-A', '-t', '-c',
+        "SELECT count(DISTINCT backend_type) FROM pg_stat_activity WHERE datname = 'postgres' AND backend_type ~ '^pg_(cron|net)'"], { allowFailure: true });
+      steady = up.status === 0 && up.stdout.trim() === '2' ? steady + 1 : 0;
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 500);
+    }
+    assert.equal(steady, 6, 'the restored database did not settle');
+    step('started from the kept replayed database (same migrations, baseline and harness)');
+    return;
+  }
+  assert.equal(kept, '', `the kept database in ${NAME} was built from other files: remove that container and run again`);
+  buildContainer({ stopBefore: CANDIDATE });
+  if (process.env.CRX_PROVER_KEEP === '1') {
+    copyDatabase('postgres', [BASE]);
+    admin(`COMMENT ON DATABASE ${BASE} IS '${want}';`);
+  }
+}
+function session(db, input) {
+  return new Promise((resolve, reject) => {
+    const child = spawn('docker', ['exec', '-i', NAME, 'psql', '-U', 'postgres', '-d', db, '-X', '-q', '-v', 'ON_ERROR_STOP=1']);
+    const r = { stdout: '', stderr: '' };
+    child.stdout.setEncoding('utf8').on('data', (d) => { r.stdout += d; });
+    child.stderr.setEncoding('utf8').on('data', (d) => { r.stderr += d; });
+    child.on('error', reject); child.on('close', () => resolve(r));
+    child.stdin.end(input);
+  });
+}
+async function chain(db, name, withCandidate) {
   const install = withCandidate ? `\\i /tmp/nc-candidate-${RUN}.sql\n` : '';
-  const r = docker(['exec', '-i', NAME, 'psql', '-U', 'postgres', '-d', 'postgres', '-X', '-q', '-v', 'ON_ERROR_STOP=1'],
-    { input: `BEGIN;\n${install}\\i ${file}\nROLLBACK;\n`, allowFailure: true });
+  const r = await session(db, `BEGIN;\n${install}\\i /tmp/nc-chains-${RUN}/${path.basename(name)}\nROLLBACK;\n`);
   const out = `${r.stdout}\n${r.stderr}`;
   const errors = [...out.matchAll(/ERROR:\s+([^\n]*)/g)].map((m) => m[1]);
   const pass = /SMOKE_PASS_ROLLBACK/.test(out) && errors.every((e) => e.startsWith('SMOKE_PASS_ROLLBACK'));
@@ -74,7 +152,7 @@ const BODIES = `SELECT string_agg(p.proname || '=' || md5(replace(p.prosrc, chr(
   '_enforce_below_cost_line', '_convert_quote_to_order_owner_impl', '_draw_down_quote_below_cost_impl_20260810',
   '_duplicate_quote_below_cost_impl_20260810', '_restore_quote_version_owner_impl', '_job_transfer_line_price_20270207',
   'get_admin_cost_fields', 'mark_product_no_cost_item', '_is_no_cost_item', '_guard_product_no_cost_item',
-  '_enforce_no_cost_item_line')`;
+  '_enforce_no_cost_item_line', '_end_no_cost_eligibility')`;
 function reverseRun(installFirst) {
   docker(['cp', REVERSE, `${NAME}:/tmp/nc-reverse-${RUN}.sql`]);
   docker(['cp', path.join(ROOT, 'supabase', 'migrations', CANDIDATE), `${NAME}:/tmp/nc-candidate-${RUN}.sql`]);
@@ -82,7 +160,23 @@ function reverseRun(installFirst) {
   return docker(['exec', '-i', NAME, 'psql', '-U', 'postgres', '-d', 'postgres', '-X', '-q', '-A', '-t', '-v', 'ON_ERROR_STOP=1'],
     { input: `BEGIN;\n${install}\\i /tmp/nc-reverse-${RUN}.sql\n${BODIES};\nSELECT count(*) FROM information_schema.columns WHERE table_name = 'products' AND column_name LIKE 'no_cost_item%';\nROLLBACK;\n`, allowFailure: true });
 }
-const runChains = (phase) => Object.fromEntries(CHAINS.map((n) => { const r = chain(n, phase === 'AFTER'); console.log(`[no-cost] ${phase} chain ${n}: ${r}`); return [n, r]; }));
+async function runChains() {
+  docker(['exec', NAME, 'mkdir', '-p', `/tmp/nc-chains-${RUN}`]);
+  for (const n of CHAINS) docker(['cp', path.join(ROOT, 'scripts', 'smoke', n), `${NAME}:/tmp/nc-chains-${RUN}/${path.basename(n)}`]);
+  docker(['cp', path.join(ROOT, 'supabase', 'migrations', CANDIDATE), `${NAME}:/tmp/nc-candidate-${RUN}.sql`]);
+  copyDatabase('postgres', SHARDS);
+  step(`copied the seeded database ${SHARDS.length} times`);
+  const before = {}; const after = {}; const queue = [...CHAINS];
+  await Promise.all(SHARDS.map(async (db) => {
+    for (let n = queue.shift(); n; n = queue.shift()) {
+      before[n] = await chain(db, n, false);
+      after[n] = await chain(db, n, true);
+      step(`chain ${n}: BEFORE ${before[n]} | AFTER ${after[n]}`);
+    }
+  }));
+  for (const db of SHARDS) admin(`DROP DATABASE ${db} WITH (FORCE);`);
+  return { before, after };
+}
 
 function priceProduct(product, cost, price, tag) {
   ok(asOwner(`SELECT public.apply_product_pricing_change_set((r->>'change_set_id')::uuid, r->>'request_fingerprint', '${ADMIN}', 'nc-apply-${tag}')
@@ -136,11 +230,11 @@ const waterLine = (quote) => scalar(`SELECT cost_at_quote_cents || '|' || round(
   FROM public.quote_items WHERE quote_id = '${quote}' AND product_id = '${P.water}';`);
 
 try {
-  buildContainer({ stopBefore: CANDIDATE });
+  buildDatabase();
   seedUsers();
   seedFixtures();
-  const before = runChains('BEFORE');
-  const after = runChains('AFTER');
+  step('schema replayed and fixtures seeded');
+  const { before, after } = await runChains();
   const broken = CHAINS.filter((n) => before[n] === 'pass' && after[n] !== 'pass');
   assert.deepEqual(broken, [], `chains that passed before and fail after: ${broken.map((n) => `${n}: ${after[n]}`).join('; ')}`);
   assert.equal(after['smoke-no-cost-item.sql'], 'pass', 'the no-cost item smoke chain passes with the candidate');
@@ -152,6 +246,14 @@ try {
   assert.equal(columnsAfter, '0', 'the rollback drops the no-cost item columns');
   step('rollback: installed then reversed, every replaced function is back byte-for-byte and the new objects are gone');
   step(`regression: ${CHAINS.filter((n) => before[n] === 'pass').length} of ${CHAINS.length} covering chains pass without the candidate; every one still passes with it (same database)`);
+
+  // A product-linked table nobody classified stops the migration instead of leaving a gap in eligibility.
+  const missed = psql(`BEGIN; CREATE TABLE public.nc_unclassified (id int, product_id uuid REFERENCES public.products(id));
+\\i /tmp/nc-candidate-${RUN}.sql
+ROLLBACK;`, { allowFailure: true });
+  assert.notEqual(missed.status, 0, 'an unclassified product table is refused');
+  assert.match(err(missed), /NO_COST_ITEM_POSTFLIGHT: product records that do not end eligibility: nc_unclassified$/);
+  step('postflight: an unclassified product-linked table stops the migration');
 
   // red: the incident, before the candidate.
   refused(saveQuote(REP, 'red', [line(P.water, 0, 100, 0)]), 'COST_BASIS_REQUIRED', 'red: $0-cost quote line before');
@@ -199,6 +301,35 @@ try {
     DELETE FROM public.job_chemicals WHERE job_id = '${GJOB}';`), 'transient job line');
   assert.equal(scalar(`SELECT no_cost_eligible::text FROM public.products WHERE id = '${GONE}';`), 'false', 'a deleted job line still ends eligibility');
   refused(mark(ADMIN, GONE, 'free', `nc-m10-${RUN}`), 'NO_COST_ITEM_NOT_NEW', 'product once on a since-deleted job line');
+  // A new $0 product whose only trace is a finished stock count that found no difference.
+  const COUNTED = randomUUID(); const SPOT = `NC count ${RUN}`;
+  ok(asOwner(`INSERT INTO public.products (id, product_name, unit_size, product_form, inventory_unit)
+    VALUES ('${COUNTED}', '[NC ${RUN}] counted', 'gal', 'liquid', 'Gal');
+    INSERT INTO public.inventory (product_id, location, quantity_available, quantity_prebooked, unit_size)
+    VALUES ('${COUNTED}', '${SPOT}', 0, 0, 'Gal');`), 'counted product');
+  priceProduct(COUNTED, '0.00', '0.00', `counted-${RUN}`);
+  assert.equal(scalar(`SELECT no_cost_eligible::text FROM public.products WHERE id = '${COUNTED}';`), 'true', 'eligible before the count');
+  ok(as(ADMIN, `SELECT public.create_cycle_count('${SPOT}', NULL, '${ADMIN}', 'nc-count-${RUN}');`), 'start a stock count');
+  const COUNT = scalar(`SELECT cycle_count_id FROM public.cycle_count_items WHERE product_id = '${COUNTED}';`);
+  ok(as(ADMIN, `SELECT public.update_cycle_count_item(p_item_id => (SELECT id FROM public.cycle_count_items WHERE cycle_count_id = '${COUNT}'),
+    p_counted_qty => 0, p_performed_by => '${ADMIN}', p_idempotency_key => 'nc-count-item-${RUN}');`), 'count it with no difference');
+  ok(as(ADMIN, `SELECT public.complete_cycle_count(p_cycle_count_id => '${COUNT}', p_completed_by => '${ADMIN}', p_idempotency_key => 'nc-count-done-${RUN}',
+    p_expected_item_revision => (SELECT item_revision FROM public.cycle_counts WHERE id = '${COUNT}'));`), 'finish the count');
+  assert.equal(scalar(`SELECT c.status || '|' || (SELECT count(*) FROM public.inventory_transactions t WHERE t.product_id = '${COUNTED}')
+    FROM public.cycle_counts c WHERE c.id = '${COUNT}';`), 'completed|0', 'the finished count wrote no stock movement');
+  refused(mark(ADMIN, COUNTED, 'free', `nc-m11-${RUN}`), 'NO_COST_ITEM_NOT_NEW', 'product on a finished stock count');
+  // A tote fill names its products in two other columns; each one ends eligibility.
+  const TOTE = randomUUID(); const BULK = randomUUID();
+  for (const [k, id] of [['tote', TOTE], ['bulk', BULK]]) { addProduct(k, id); priceProduct(id, '0.00', '0.00', `${k}-${RUN}`); }
+  // Its own trigger alone (every other trigger and the foreign keys are off inside this rolled-back transaction).
+  const fill = ok(psql(`BEGIN; ALTER TABLE public.tote_fills DISABLE TRIGGER ALL;
+    ALTER TABLE public.tote_fills ENABLE TRIGGER zzzz_crx_end_no_cost_eligibility;
+    INSERT INTO public.tote_fills (tote_product_id, bulk_product_id, totes, gallons, bulk_unit, bulk_quantity, bulk_before,
+      bulk_after, tote_before, tote_after, bulk_ledger_rows, tote_ledger_rows, out_transaction_id, in_transaction_id, performed_by)
+    VALUES ('${TOTE}', '${BULK}', 1, 250, 'Gal', 250, 5000, 4750, 0, 1, 1, 1, gen_random_uuid(), gen_random_uuid(), '${ADMIN}');
+    SELECT 'still_eligible=' || count(*) FROM public.products WHERE id IN ('${TOTE}', '${BULK}') AND no_cost_eligible;
+    ROLLBACK;`, { user: 'supabase_admin', allowFailure: true }), 'tote fill');
+  assert.match(fill, /still_eligible=0/, 'both sides of a tote fill end eligibility');
   // A new, never-priced $0 product whose only trace is a kept purchase-cost record is refused.
   const POCOST = randomUUID(); addProduct('pocost', POCOST); priceProduct(POCOST, '0.00', '0.00', `pocost-${RUN}`);
   ok(asOwner(`SET LOCAL session_replication_role = replica;

@@ -106,10 +106,12 @@ function mockTables(
   count: number | null = null,
   customerResults: QueryResult[] = [{ data: customers, error: null, count }],
   profileResults: QueryResult[] = [{ data: profileRows, error: null }],
+  invoiceResults: QueryResult[] = [{ data: [], error: null }],
 ) {
   const queues: Record<string, QueryResult[]> = {
     customers: [...customerResults],
     profile_public_view: [...profileResults],
+    invoices: [...invoiceResults],
   };
   mockFrom.mockImplementation((table: string) => {
     const queue = queues[table] ?? [{ data: [], error: null }];
@@ -205,6 +207,87 @@ describe('Customers list filters', () => {
     await waitFor(() => expect(mockCheckMutationResult).toHaveBeenCalled());
     const calls = capturedChains.filter(({ table }) => table === 'customers');
     expect(calls[1].chain.in).toHaveBeenCalledWith('id', ['c-2']);
+  });
+
+  // #4090: an unanswered open-invoice check is not the same as "no open invoices".
+  describe('the open-invoice check before deactivating', () => {
+    const okBook: QueryResult[] = [{ data: book, error: null }];
+    const customerUpdates = () => capturedChains
+      .filter(({ table, chain }) => table === 'customers' && vi.mocked(chain.update as () => void).mock.calls.length > 0);
+    const confirmDeactivate = async () => {
+      renderCustomers();
+      await selectCustomer('Active Assigned Farm');
+      fireEvent.click(screen.getByRole('button', { name: 'Deactivate' }));
+      fireEvent.click(screen.getByRole('button', { name: 'Deactivate 1 customer' }));
+    };
+
+    it.each([
+      ['an error', { data: null, error: { message: 'invoice read failed' } }],
+      ['no list', { data: null, error: null }],
+    ])('stops when the check comes back with %s, and the same question retries it', async (_label, failure) => {
+      mockTables(book, null, okBook, undefined, [failure, { data: [], error: null }]);
+      await confirmDeactivate();
+      await waitFor(() => expect(mockToast).toHaveBeenCalledWith('error', expect.stringMatching(/could not check for open invoices.*nothing was deactivated/i)));
+      expect(customerUpdates()).toHaveLength(0);
+      expect(screen.getByText('1 selected')).toBeInTheDocument();
+
+      const retry = screen.getByRole('button', { name: 'Deactivate 1 customer' });
+      await waitFor(() => expect(retry).toBeEnabled());
+      fireEvent.click(retry);
+      await waitFor(() => expect(mockToast).toHaveBeenCalledWith('success', 'Deactivated 1 customer(s)'));
+      expect(customerUpdates()).toHaveLength(1);
+      expect(customerUpdates()[0].chain.in).toHaveBeenCalledWith('id', ['c-1']);
+    });
+
+    it('refuses when a selected customer has an open invoice', async () => {
+      mockTables(book, null, okBook, undefined, [{ data: [{ id: 'inv-1', customer_id: 'c-1' }], error: null }]);
+      await confirmDeactivate();
+      await waitFor(() => expect(mockToast).toHaveBeenCalledWith('error', expect.stringMatching(/have open invoices/i)));
+      expect(customerUpdates()).toHaveLength(0);
+    });
+
+    it('deactivates when the check answers that there are none', async () => {
+      await confirmDeactivate();
+      await waitFor(() => expect(mockToast).toHaveBeenCalledWith('success', 'Deactivated 1 customer(s)'));
+      expect(customerUpdates()).toHaveLength(1);
+    });
+  });
+
+  // #4089: rows the app has just called out of date must not be selectable until a fresh read succeeds.
+  it.each([
+    ['a refused assignment', { data: null, error: { message: 'ASSIGNMENT_CUSTOMER_SET_CHANGED: 0 of 1 active customers matched' } }],
+    ['a saved assignment', undefined],
+  ])('keeps bulk actions off after %s whose refresh failed, until a reload succeeds', async (_label, rpcResult) => {
+    const failed: QueryResult = { data: null, error: { message: 'refresh failed' } };
+    mockTables(book, null, [{ data: book, error: null }, failed, failed, { data: book, error: null }]);
+    if (rpcResult) mockRpc.mockResolvedValue(rpcResult);
+    renderCustomers();
+    await selectCustomer('Active Unassigned Farm');
+    fireEvent.click(screen.getByRole('button', { name: 'Assign sales rep' }));
+    fireEvent.change(screen.getByLabelText('Sales representative'), { target: { value: REP_A } });
+    fireEvent.click(screen.getByRole('button', { name: 'Assign customers' }));
+
+    const noBulk = () => {
+      expect(screen.queryByRole('checkbox')).not.toBeInTheDocument();
+      for (const name of ['Select All', 'Deactivate', 'Assign sales rep', 'Export CSV', 'Download PDF']) {
+        expect(screen.queryByRole('button', { name })).not.toBeInTheDocument();
+      }
+    };
+    const reload = await screen.findByRole('button', { name: 'Reload customers' });
+    expect(screen.getByText('Active Unassigned Farm')).toBeInTheDocument();
+    noBulk();
+
+    // A reload that fails too still leaves them off.
+    fireEvent.click(reload);
+    const tryAgain = await screen.findByRole('button', { name: 'Try again' });
+    noBulk();
+
+    fireEvent.click(tryAgain);
+    fireEvent.click(await screen.findByRole('button', { name: 'Select All' }));
+    expect(screen.getByRole('button', { name: 'Deactivate' })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Reload customers' })).not.toBeInTheDocument();
+    // Reloading the list never sends the assignment again.
+    expect(mockRpc).toHaveBeenCalledTimes(1);
   });
 
   it('offers no bulk selection on empty or inactive results and does not restore hidden checks', async () => {

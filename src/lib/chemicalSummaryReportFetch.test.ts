@@ -86,6 +86,16 @@ describe('fetchChemicalSummaryData', () => {
     expect(mockFetchReport).not.toHaveBeenCalled();
   });
 
+  it.each([
+    ['reopened', { data: [{ id: 'completed', job_number: 'JOB-completed', status: 'scheduled', applied_acres: 0 }], error: null }, /^Status changed while/],
+    ['unreadable', { data: null, error: new Error('offline') }, /./],
+  ])('leaves out a job whose status is %s after its quantities load', async (_name, second, reason) => {
+    mockFetchReport.mockImplementation(async (id: string) => { mockRead.mockReturnValue(second); return report(id); });
+    const { jobs, excluded } = await fetchChemicalSummaryData(['completed']);
+    expect(jobs).toEqual([]);
+    expect(excluded).toEqual([{ job_id: 'completed', job_number: 'JOB-completed', reason: expect.stringMatching(reason) }]);
+  });
+
   describe('with 1,250 finished jobs selected', () => {
     const ids = Array.from({ length: 1250 }, (_, i) => `job-${String(i).padStart(4, '0')}`);
     const finished = (selected: string[]) => ({

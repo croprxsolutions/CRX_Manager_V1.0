@@ -20,7 +20,8 @@
  *
  * Job numbers and statuses are read up front, in chunks and page by page so a large
  * selection is read in full. An excluded job then still shows a readable label, and if any
- * part of the statuses cannot be read nothing is summed.
+ * part of the statuses cannot be read nothing is summed. Statuses are read again after the
+ * jobs, because a job reopened while a large selection loads is a plan again.
  *
  * N+1 is acceptable here (one fetch per user-selected job — a bounded set); we do NOT
  * over-engineer a batch query. We just never undercount.
@@ -39,6 +40,7 @@ export interface ChemicalSummaryFetchResult {
 
 /** Statuses whose quantities are a filed application rather than a plan. */
 const APPLIED_STATUSES = new Set(['completed', 'invoiced']);
+const isApplied = (scope: ScopeRow | undefined) => !!scope?.status && APPLIED_STATUSES.has(scope.status);
 
 interface ScopeRow {
   id: string;
@@ -56,6 +58,18 @@ function notFiledReason({ status, applied_acres }: ScopeRow): string {
   return 'Scheduled, not applied yet. Use the Projected Use Report for planned quantities';
 }
 
+/** Every selected job's number and status, by job id. Throws rather than return a partial list. */
+async function readScopes(jobIds: string[]): Promise<Map<string, ScopeRow>> {
+  const { data, error } = await fetchAllRowsForIds(jobIds, (idChunk, from, to) => pageWithList<ScopeRow>(supabase
+    .from('jobs')
+    .select('id, job_number, status, applied_acres', { count: 'exact' })
+    .in('id', idChunk)
+    .order('id')
+    .range(from, to)));
+  if (error) throw error;
+  return new Map((data ?? []).map((row) => [row.id, row]));
+}
+
 /**
  * Fetch every selected job for the chemical summary. Returns the successfully-fetched
  * jobs AND the excluded jobs (with reasons). Order of `jobs` follows `jobIds`.
@@ -70,16 +84,9 @@ export async function fetchChemicalSummaryData(jobIds: string[]): Promise<Chemic
   const uniqueIds = [...new Set(jobIds)];
   if (uniqueIds.length === 0) return { jobs: [], excluded: [] };
 
-  const scopeById = new Map<string, ScopeRow>();
+  let scopeById: Map<string, ScopeRow>;
   try {
-    const { data, error } = await fetchAllRowsForIds(uniqueIds, (idChunk, from, to) => pageWithList<ScopeRow>(supabase
-      .from('jobs')
-      .select('id, job_number, status, applied_acres', { count: 'exact' })
-      .in('id', idChunk)
-      .order('id')
-      .range(from, to)));
-    if (error) throw error;
-    data?.forEach((j) => scopeById.set(j.id, j));
+    scopeById = await readScopes(uniqueIds);
   } catch (err) {
     const reason = sanitizeError(err);
     return { jobs: [], excluded: uniqueIds.map((id) => ({ job_id: id, job_number: null, reason })) };
@@ -95,7 +102,7 @@ export async function fetchChemicalSummaryData(jobIds: string[]): Promise<Chemic
       continue;
     }
     const jobNumber = scope.job_number;
-    if (!scope.status || !APPLIED_STATUSES.has(scope.status)) {
+    if (!isApplied(scope)) {
       excluded.push({ job_id: jobId, job_number: jobNumber, reason: notFiledReason(scope) });
       continue;
     }
@@ -118,5 +125,17 @@ export async function fetchChemicalSummaryData(jobIds: string[]): Promise<Chemic
     }
   }
 
-  return { jobs, excluded };
+  const exclude = (job: ChemicalSummaryJobInput, reason: string) =>
+    excluded.push({ job_id: job.job_id, job_number: scopeById.get(job.job_id)?.job_number ?? null, reason });
+  try {
+    const latest = await readScopes(jobs.map((job) => job.job_id));
+    const stillApplied = jobs.filter((job) => isApplied(latest.get(job.job_id)));
+    jobs.filter((job) => !isApplied(latest.get(job.job_id)))
+      .forEach((job) => exclude(job, 'Status changed while the report was loading. Run the report again'));
+    return { jobs: stillApplied, excluded };
+  } catch (err) {
+    const reason = sanitizeError(err);
+    jobs.forEach((job) => exclude(job, reason));
+    return { jobs: [], excluded };
+  }
 }

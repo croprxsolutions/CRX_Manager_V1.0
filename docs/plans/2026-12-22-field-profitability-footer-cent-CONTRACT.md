@@ -45,4 +45,8 @@ Astra (`gpt-6.3-astra`, high) returned 35 findings on 2026-12-22. None needs a b
 - **Server attribution, legacy shares, permissions, paging and season switching:** unchanged by this fix. "Total acres" means the acres the report returns.
 - **Proof gaps:** settled by the proof cases above.
 
+## Settled for Luna
+
+- MED, `exactDecimalSum` passes every row to `Math.max`, which throws at roughly 125,000 rows: refuted as unreachable here. The report has one row per invoiced field, customer and season, is read 1,000 rows at a time, and the page draws a table row for each, so the browser would stall long before that. A change belongs in the shared helper, which job acreage and product stock also use, not in this fix.
+
 Roll back by reverting the commit.

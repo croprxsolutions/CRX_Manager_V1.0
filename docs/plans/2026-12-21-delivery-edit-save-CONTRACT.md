@@ -6,7 +6,7 @@ Read at `origin/staging` `0f9546ec40`; live checked read-only 2026-12-21. Contin
 
 A dispatcher who edits a delivery changes only what they changed. Tote numbers and line notes survive, an emptied field is really emptied, and a form opened before another change cannot put the old load back.
 
-- **Smallest change:** two optional arguments on the existing `edit_delivery` RPC, plus the Delivery screen sending them. No new table, lock, queue or flag: the RPC already locks the delivery row, and `updated_at` already marks every change.
+- **Smallest change:** two optional arguments on the existing `edit_delivery` RPC, plus the Delivery screen sending them, and one page check on the other ways to edit a delivery. No new table, queue or flag: the RPC already locks the delivery row, and `updated_at` already marks every change.
 - **Who may act:** an active admin, or an active sales rep with the Deliveries page on, checked by the server on every edit (see Business decision).
 - **Server-derived:** actor, tote numbers and line notes (copied from the saved lines under the row lock, never sent by the screen). The screen's `updated_at` is only compared. A deleted delivery is refused on every edit.
 - **Files:** migration `20270429220200`, its record and prover, `src/types/supabase.ts`, then `src/pages/DeliveryDetail.tsx`, `src/lib/errorSanitizer.ts` and tests.
@@ -37,7 +37,7 @@ Facts:
 
 A tab still running the new screen after a database rollback gets an error and saves nothing.
 
-Rollback: revert the screen, then a reviewed migration that re-creates the 14-argument wrapper from `20270226163000`.
+Rollback: revert the screen, then a reviewed migration that re-creates the 14-argument wrapper from `20270226163000`; the two sibling functions and the direct-update grant go back as the migration header says.
 
 ## 4. Proof cases
 
@@ -49,13 +49,14 @@ Database (prover, real migrated schema, signed-in caller):
 5. A save on the current version succeeds; after another save, reschedule, reassign or driver start, the older version is refused and nothing changes; an exact retry replays.
 6. Two sessions at once on one version: one saves, the other is refused.
 7. One signature; `anon` cannot run it; a driver is refused; a rep with the page off is refused, a replay included; a rep with it on and an admin can save.
-8. A completed delivery's invoice line carries the kept tote number (the downstream reader in #2921).
+8. With the page off, a rep can reschedule, change the driver and update the row before the migration; after it all are refused, repeats included, and no row is written. Nobody signed in can update a delivery row directly. A deleted delivery cannot be rescheduled or given a driver. A reschedule or driver change still waiting when the page is turned off is refused. Admins, reps with the page on, and a driver taking a delivery are unchanged.
+9. A completed delivery's invoice line carries the kept tote number (the downstream reader in #2921).
 
 Screen (component tests and the running app): a date-only save sends no lines; Edit does not open during a reload; the version sent is the one the form opened with; "Use farm address" and an emptied note reach the server as clears and show empty after a reload; a second tab's older save is refused with a plain message.
 
 ## Business decision
 
-**Settled (Mason, 2026-12-21: "Yes, refuse"):** every edit needs the Deliveries page. A sales rep whose page is off is refused (`PAGE_ACCESS_DENIED`), a repeat of an earlier save included. Admins are never limited. The check repeats under the delivery lock. This change covers the Edit form's save; the other delivery actions get the same rule in their own change. `decision-log.d/2026-12-21-delivery-edit-needs-deliveries-page.md`.
+**Settled (Mason, 2026-12-21: "Yes, refuse"):** every edit needs the Deliveries page. A sales rep whose page is off is refused (`PAGE_ACCESS_DENIED`), a repeat of an earlier save included. Admins are never limited. The check repeats after every wait, for a repeat of a finished save too. The rule covers every way to edit a delivery: the Edit form, reschedule and change driver. Direct updates of a `deliveries` row are switched off for every signed-in user (nothing uses them, and one would skip these rules and the version check), as they already are for `delivery_items`. A driver taking an open delivery keeps their own check. Creating, cancelling, voiding and completing a delivery are not edits and are not changed here (#3637, #3652). `decision-log.d/2026-12-21-delivery-edit-needs-deliveries-page.md`.
 
 ## Challenge record
 

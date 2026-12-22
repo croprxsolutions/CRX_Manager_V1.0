@@ -42,8 +42,8 @@ in the Codex handoff folder. Part 0 overrides Parts A/B of that note. Code read 
 what the tanks say it actually used; anything more than 5% off is flagged and needs an office choice; a "ready to
 bill?" check gives slice 3 one billable quantity per job and product. Closed jobs can be corrected.
 
-**Smallest change.** One migration on top of live 2.2. No crew-screen or crew-RPC change, no trigger on a shared
-table, no money stored. New tables, each with a reason the existing path cannot carry it:
+**Smallest change.** One migration on top of live 2.2. No crew-screen or crew-RPC change, no money stored, one
+trigger on a shared table (`job_applied_records`; it acts only while the job has an open correction). New tables, each with a reason the existing path cannot carry it:
 
 | Table | Why |
 |---|---|
@@ -374,6 +374,8 @@ after PR 1 is on staging.
 52. A tank fix that began before Start and waited for it: the product it adds is priced at the job's own tier.
 53. After a job is invoiced, another job sharing its tank removes a pass: saved, the invoice row unchanged, the decision no longer
     current, a rep still refused on the invoiced job.
+54. An admin changed to a rep while a correction's save waits on a lock: the pass edit, a new pass, another person's pass, a
+    removal and a tank fix are all refused with nothing changed; an admin's same work goes through and keeps the originals.
 48. A product's label maximum raised, lowered or first set after spraying changes neither a sprayed job's warning nor its
     note; a tank product not on the recipe follows the product.
 35. A dry product stocked in pounds with a 16 oz/ac recipe plans 10 lb on 10 ac ('oz' on a dry product is a dry ounce).
@@ -475,6 +477,9 @@ blocks, or B6/slice 3 scope). No business decision for Mason arose.
 
    Third pre-staging review (2026-12-22), also fixed: Start records which products were already priced, so a save waiting while
    a correction starts is priced as part of it.
+   Fourth pre-staging review (2026-12-22), also fixed: while a correction is open, every write to a pass checks the caller's
+   access at the write itself, after every lock wait (saving a pass and linking a field, by the trigger above); removing or
+   restoring a pass checks who may do it after its last wait; a tank fix on a closed job checks again after the stock wait.
 8. **Label maximum: the limit saved with the job** (decision card in the design session, 2026-12-22, "Fix it and keep going").
    The second pre-staging review found the warning read the product's current maximum. It now uses the maximum the job kept
    when it was sprayed (20270430090000), a kept "no maximum" included, and the product's own only when the job kept none: a

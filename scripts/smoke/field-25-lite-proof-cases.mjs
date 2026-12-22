@@ -1268,6 +1268,65 @@ export async function prove({ H, say, CASES, SQL, HASH, CANDIDATE, REVERSE, spaw
     Number(before53.billable) === 11 && after53.billable === null && Number(after53.actual) === 22 && remove53.startsWith('ok|') && audit53 === 'removed:not sprayed'
       && invoice53() === inv53 && refused(repDecide53, 'FIELD_JOB_INVOICED_ADMIN_ONLY'));
 
+  // 54. Access taken away while a save waits on a lock: each correction write checks again once it has the lock.
+  const P54 = mkProduct();
+  const V54 = mkVehicle();
+  const J54 = mkJob({ fields: [10], recipe: [{ product: P54, rate: 1 }], vehicle: V54 });
+  const L54 = nid();
+  confirm(L54, { vehicle: V54, jobs: [J54.job], finished: 200, inputs: [{ product: P54, amount: 10, job: J54.job, line: J54.lines[0] }] });
+  const p54 = pass(J54.job, J54.fields[0], 10, [[L54, 10]]);
+  close(J54.job);
+  const INV54 = nid();
+  psql(`BEGIN; SET LOCAL session_replication_role=replica;
+    INSERT INTO public.invoices(id,invoice_number,customer_id,invoice_type,status,invoice_date,due_date,total_amount_cents,created_by,posted_at)
+      SELECT '${INV54}','F25-INV-54',j.customer_id,'field_application','posted','${DAY}','${DAY}',12500,'${ADMIN}',now() FROM public.jobs j WHERE j.id='${J54.job}';
+    UPDATE public.jobs SET status='invoiced', invoice_id='${INV54}' WHERE id='${J54.job}'; COMMIT;`);
+  const c54 = call(ADMIN, startExpr(J54.job, 'acres were 9'), 'start 54');
+  // Not invoiced, and neither the job nor the pass is the admin's own.
+  const J54b = mkJob({ fields: [10], recipe: [{ product: P54, rate: 1 }], vehicle: V54, createdBy: REP2 });
+  const L54b = nid();
+  confirm(L54b, { vehicle: V54, jobs: [J54b.job], finished: 200, inputs: [{ product: P54, amount: 10, job: J54b.job, line: J54b.lines[0] }] });
+  const p54b = pass(J54b.job, J54b.fields[0], 10, [[L54b, 10]]);
+  close(J54b.job);
+  const c54b = call(ADMIN, startExpr(J54b.job, 'acres were 9'), 'start 54b');
+  const setRole54 = (role) => psql(`BEGIN; SET LOCAL session_replication_role=replica; UPDATE public.profiles SET role='${role}' WHERE id='${ADMIN}'; COMMIT;`);
+  const state54 = () => val(`SELECT md5(string_agg(to_jsonb(r)::text,',' ORDER BY r.id))||(SELECT md5(string_agg(l.current_revision_id::text,',' ORDER BY l.id)) FROM public.field_loads l WHERE l.id IN ('${L54}','${L54b}'))
+    ||(SELECT count(*) FROM public.job_applied_record_reviews v WHERE v.application_record_id IN ('${p54}','${p54b}'))||(SELECT sum(i.quantity_available) FROM public.inventory i WHERE i.product_id='${P54}')
+    FROM public.job_applied_records r WHERE r.job_id IN ('${J54.job}','${J54b.job}');`);
+  async function downgradedWhileWaiting(lockSql, statement, suffix) {
+    const holder = startSql(`BEGIN; SELECT set_config('application_name','f25-${suffix}-holder',true); ${lockSql}; SELECT pg_sleep(4); COMMIT;`);
+    assert.ok(await waitForDatabaseEvent(`f25-${suffix}-holder`, "wait_event='PgSleep'"), `${suffix}: the lock is held`);
+    const waiting = startSql(prepareConcurrentSql(ADMIN, `SELECT ${statement} INTO r;`, `f25-${suffix}`, { beforeMs: 0 }));
+    const waited = await waitForDatabaseEvent(`f25-${suffix}`, "wait_event_type='Lock'", 3000);
+    setRole54('sales_rep');
+    try {
+      const results = await Promise.all([holder, waiting]);
+      return `${waited ? '' : 'NO WAIT '}${raceNotices(results)[1]}`;
+    } finally { setRole54('admin'); }
+  }
+  const tank54 = (load) => `SELECT 1 FROM public.field_loads WHERE id='${load}' FOR UPDATE`;
+  const field54 = (field) => `SELECT 1 FROM public.fields WHERE id='${field}' FOR UPDATE`;
+  const stock54 = 'SELECT pg_advisory_xact_lock(73492009)'; // the stock writers' own lock (_lock_inventory_stock_keys)
+  const ver54 = (id) => `(SELECT entry_version FROM public.job_applied_records WHERE id='${id}')`;
+  const before54 = state54();
+  const got54 = [
+    await downgradedWhileWaiting(tank54(L54), saveExpr(J54.job, payload(J54.fields[0], 9, [[L54, 9]]), 'dg-edit', p54), 'dg-edit'),
+    await downgradedWhileWaiting(tank54(L54), saveExpr(J54.job, payload(J54.fields[0], 1, [[L54, 1]], { hour: '14' }), 'dg-new'), 'dg-new'),
+    await downgradedWhileWaiting(field54(J54b.fields[0]), saveExpr(J54b.job, payload(J54b.fields[0], 9, [[L54b, 9]]), 'dg-other', p54b), 'dg-other'),
+    await downgradedWhileWaiting(tank54(L54b), `public.review_field_work_pass('${p54b}'::uuid,'removed','not sprayed',${ver54(p54b)},'dg-remove')`, 'dg-remove'),
+    await downgradedWhileWaiting(stock54, correctExpr(L54b, [{ product: P54, amount: 12, job: J54b.job, line: J54b.lines[0] }]), 'dg-tank'),
+  ];
+  const same54 = state54() === before54;
+  // The same writes by the admin, still an admin, go through and Finish keeps the originals.
+  const good54 = [editPassRaw(ADMIN, J54.job, p54, J54.fields[0], 9, [[L54, 9]]), rpc(ADMIN, finishExpr(J54.job, c54.correction_id)),
+    editPassRaw(ADMIN, J54b.job, p54b, J54b.fields[0], 9, [[L54b, 9]]), rpc(ADMIN, finishExpr(J54b.job, c54b.correction_id))];
+  const kept54 = val(`SELECT count(*) FROM public.application_record_history WHERE job_id IN ('${J54.job}','${J54b.job}');`);
+  const want54 = ['FIELD_JOB_INVOICED_ADMIN_ONLY', 'FIELD_JOB_INVOICED_ADMIN_ONLY', 'FIELD_PASS_EDITOR', 'FIELD_WORK_REMOVE_ROLE', 'FIELD_LOAD_LINKED_CORRECTION_ADMIN'];
+  caseResult(54, 'An admin changed to a rep while a correction\'s save waits on a lock: the pass edit, new pass, another person\'s pass, the removal and the tank fix are all refused with nothing changed; the same work by an admin files and keeps the originals',
+    `${want54.join(', ')}; unchanged; 4 ok, 2 originals kept`,
+    `${got54.map((x) => x.replace(/^error\|/, '').split(':')[0]).join(', ')}; ${same54 ? 'unchanged' : 'CHANGED'}; ${good54.filter((x) => x.startsWith('ok|')).length} ok, ${kept54} originals kept`,
+    got54.every((x, i) => x.startsWith(`error|${want54[i]}`)) && same54 && good54.every((x) => x.startsWith('ok|')) && kept54 === '2');
+
   // 51. A finished correction is final and none can be deleted, even by the database owner.
   const owner51 = (sql) => docker(['exec', '-i', NAME, 'psql', '-U', 'postgres', '-d', 'postgres', '-X', '-q', '-v', 'ON_ERROR_STOP=1'], { input: `BEGIN; ${sql}; ROLLBACK;`, allowFailure: true });
   const final51 = [`UPDATE public.field_job_corrections SET reason='changed' WHERE id='${c50.correction_id}'`, `DELETE FROM public.field_job_corrections WHERE id='${c50.correction_id}'`].map((sql) => owner51(sql).stderr.includes('FIELD_25_CORRECTION_FINAL'));

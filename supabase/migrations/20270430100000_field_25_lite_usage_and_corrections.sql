@@ -1389,6 +1389,31 @@ BEGIN
 END;
 $function$;
 
+-- While a correction is open, every write to one of the job's passes checks the caller again at the write itself, after
+-- whatever locks the call waited on. The live pass save and field link check access before their last waits; this covers
+-- both without re-emitting them. Jobs with no open correction are untouched. The second rule repeats the pass save's own
+-- (who may edit a pass someone else entered) when the pass itself changed, not only its review.
+CREATE FUNCTION public._field_25_correction_writer()
+RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp
+AS $function$
+DECLARE v_actor uuid:=auth.uid(); v_job public.jobs%ROWTYPE;
+  v_review text[]:=ARRAY['review_decision','review_by','review_at','review_reason','entry_version','updated_at'];
+BEGIN
+  IF public._field_job_open_correction(NEW.job_id) IS NULL THEN RETURN NEW; END IF;
+  v_job:=public._field_work_assert_access(NEW.job_id,v_actor,true);
+  IF TG_OP='UPDATE' AND (to_jsonb(NEW)-v_review) IS DISTINCT FROM (to_jsonb(OLD)-v_review)
+     AND OLD.created_by IS DISTINCT FROM v_actor AND OLD.applicator_id IS DISTINCT FROM v_actor
+     AND v_job.created_by IS DISTINCT FROM v_actor
+     AND NOT EXISTS(SELECT 1 FROM public.profiles p WHERE p.id=v_actor AND p.is_active AND p.role='admin') THEN
+    RAISE EXCEPTION 'FIELD_PASS_EDITOR: Only an admin, the job''s creator, whoever entered this pass or its named applicator can edit it.';
+  END IF;
+  RETURN NEW;
+END;
+$function$;
+REVOKE ALL ON FUNCTION public._field_25_correction_writer() FROM PUBLIC, anon, authenticated, service_role;
+CREATE TRIGGER field_25_correction_writer BEFORE INSERT OR UPDATE ON public.job_applied_records
+  FOR EACH ROW EXECUTE FUNCTION public._field_25_correction_writer();
+
 -- Live body (20270418020000:459) plus the restore rule for a closed job (Sol r7 HIGH 3).
 CREATE OR REPLACE FUNCTION public.review_field_work_pass(
   p_record_id uuid,p_decision text,p_reason text,p_expected_version integer,p_idempotency_key text DEFAULT NULL)
@@ -1431,6 +1456,13 @@ BEGIN
       RAISE EXCEPTION 'FIELD_PASS_CHANGED: Acres on this field were just closed. Reload the job and review again.';
     END IF;
   END IF;
+  -- Astra r1 #3: lock the pass's tanks, as a downstream close does, so a restore and that close serialize.
+  PERFORM l.id FROM public.field_loads l WHERE l.id IN (SELECT s.load_id FROM public.job_applied_record_fields f
+      JOIN public.job_applied_record_segments s ON s.record_field_id=f.id WHERE f.application_record_id=p_record_id)
+    ORDER BY l.id FOR UPDATE;
+  -- 2.5: access is checked again after the last lock wait, before the rule on who may remove or restore.
+  v_job:=public._field_work_assert_access(v_job_id,v_actor,true);
+  IF NOT public._field_work_is_office(v_actor) THEN RAISE EXCEPTION 'FIELD_WORK_REVIEW_ROLE: Only the office can review work passes.'; END IF;
   -- Sol r7 (Mason "fix it"): removing recorded spraying is limited to an admin, the job's creator or whoever entered the pass.
   -- 2.5: on a closed job (a correction is open, or the write gate above refused) putting a removed pass back, by clear or by
   -- keep, files its acres again, so it follows the same rule.
@@ -1449,13 +1481,6 @@ BEGIN
       AND NOT EXISTS(SELECT 1 FROM public.job_fields jf WHERE jf.job_id=v_job_id AND jf.field_id=f.field_id)) THEN
     RAISE EXCEPTION 'FIELD_PLAN_FIELD_HAS_WORK: Put this field back on the job before restoring the pass.';
   END IF;
-  -- Astra r1 #3: lock the pass's tanks, as a downstream close does, so a restore and that close serialize.
-  PERFORM l.id FROM public.field_loads l WHERE l.id IN (SELECT s.load_id FROM public.job_applied_record_fields f
-      JOIN public.job_applied_record_segments s ON s.record_field_id=f.id WHERE f.application_record_id=p_record_id)
-    ORDER BY l.id FOR UPDATE;
-  -- 2.5: access is checked again after the tank-lock wait.
-  v_job:=public._field_work_assert_access(v_job_id,v_actor,true);
-  IF NOT public._field_work_is_office(v_actor) THEN RAISE EXCEPTION 'FIELD_WORK_REVIEW_ROLE: Only the office can review work passes.'; END IF;
   PERFORM set_config('crx.field_work_entry',v_job_id::text,true);
   UPDATE public.job_applied_records SET review_decision=CASE WHEN p_decision='clear' THEN NULL ELSE p_decision END,
     review_by=CASE WHEN p_decision='clear' THEN NULL ELSE v_actor END,
@@ -1611,6 +1636,20 @@ BEGIN
        WHERE r.review_decision IS DISTINCT FROM 'removed') filed
     JOIN public.jobs j ON j.id=filed.job_id WHERE j.status IN ('completed','invoiced'));
   v_result:=public._field_load_create_revision(p_load_id,p_expected_revision_id,'correct',p_reason,p_inputs,v_actor);
+  -- 2.5: that waited on stock locks, so the closed-job rules above are checked again; a refusal undoes the stock too.
+  IF v_closed_link OR v_closed_chain THEN
+    IF v_linked AND NOT EXISTS(SELECT 1 FROM public.profiles p WHERE p.id=v_actor AND p.role='admin' AND p.is_active) THEN
+      RAISE EXCEPTION 'FIELD_LOAD_LINKED_CORRECTION_ADMIN: Once a load has work linked, only an admin can correct it.';
+    END IF;
+    IF v_closed_link AND NOT public._field_work_is_office(v_actor) THEN
+      RAISE EXCEPTION 'FIELD_WORK_JOB_CLOSED: This job is closed to new work changes.';
+    END IF;
+    IF EXISTS(SELECT 1 FROM public.field_load_jobs lj JOIN public.jobs j ON j.id=lj.job_id
+         WHERE lj.load_id=p_load_id AND (j.status='invoiced' OR j.invoice_id IS NOT NULL))
+       AND NOT EXISTS(SELECT 1 FROM public.profiles p WHERE p.id=v_actor AND p.role='admin' AND p.is_active) THEN
+      RAISE EXCEPTION 'FIELD_JOB_INVOICED_ADMIN_ONLY: This job is invoiced. Only an admin can change it.';
+    END IF;
+  END IF;
   -- A closed job's tank may not take an input with no stock conversion: the live stock writer would hand back stock
   -- that was sprayed, and Finish could not file it. Raising here rolls the whole correction back, stock included.
   -- Its own tank as close checks it (the grower's product draws no stock); a tank whose carryover a closed job sprayed,
@@ -2550,10 +2589,15 @@ BEGIN
        'public.field_job_corrections'::regclass,'public.application_record_history'::regclass) AND NOT c.relrowsecurity) THEN
     RAISE EXCEPTION 'FIELD_25_POSTFLIGHT: row level security is off on a new table';
   END IF;
+  IF (SELECT count(*) FROM pg_trigger t WHERE NOT t.tgisinternal AND t.tgenabled='O'
+       AND ((t.tgrelid='public.job_applied_records'::regclass AND t.tgname='field_25_correction_writer')
+         OR (t.tgrelid='public.field_job_corrections'::regclass AND t.tgname='field_job_corrections_final'))) <> 2 THEN
+    RAISE EXCEPTION 'FIELD_25_POSTFLIGHT: a correction guard is missing or switched off';
+  END IF;
   -- Every private helper this file creates or re-emits: no API role may run it.
   IF EXISTS (SELECT 1 FROM pg_proc p CROSS JOIN unnest(ARRAY['anon','authenticated','service_role']) r(role)
        WHERE p.pronamespace='public'::regnamespace
-         AND p.proname IN ('_field_25_append_only','_field_25_correction_final','_field_job_is_invoiced','_field_job_open_correction','_field_job_tank_used',
+         AND p.proname IN ('_field_25_append_only','_field_25_correction_final','_field_25_correction_writer','_field_job_is_invoiced','_field_job_open_correction','_field_job_tank_used',
            '_field_job_usage_detail','_field_job_usage_lines','_field_job_billable','_field_job_label_check','_field_job_flags',
            '_field_job_ready_reasons','_field_work_pass_products','_field_job_lock_tanks','_field_job_close_checks',
            '_field_job_capture_close_prices','_field_job_file_records','_field_work_assert_access','_field_job_office_write',

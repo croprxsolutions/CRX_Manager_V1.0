@@ -292,8 +292,8 @@ describe('Record Payment: early-pay discount (M5)', () => {
     fireEvent.change(screen.getByLabelText('Allocate to CS-2026-0037'), { target: { value: '1230' } });
     expect(screen.getByText('Leaves $7.00 owing, so no early-pay discount.')).toBeInTheDocument();
     expect(screen.getByText(/\(\$17\.74 of the check goes to prepay\)/)).toBeInTheDocument();
-    fireEvent.change(screen.getByLabelText('Check Amount'), { target: { value: '90071992547409.91' } });
-    expect(screen.getByText(/\$90,071,992,546,197\.65 of the check goes to prepay/)).toBeVisible();
+    fireEvent.change(screen.getByLabelText('Check Amount'), { target: { value: '9999999999.99' } });
+    expect(screen.getByText(/\$9,999,998,787\.73 of the check goes to prepay/)).toBeVisible();
     fireEvent.change(screen.getByLabelText('Check Amount'), { target: { value: '90071992547409.93' } });
     expect(screen.queryByText(/of the check goes to prepay/)).toBeNull();
     fireEvent.change(screen.getByLabelText('Check Amount'), { target: { value: '1230' } });
@@ -546,6 +546,30 @@ describe('Record Payment: early-pay discount (M5)', () => {
       expect(screen.getByText(/Payment saved\. Some early-pay discounts/)).toBeVisible();
     } else expect(screen.queryByText(/Some early-pay discounts/)).toBeNull();
     expect(mockRpc.mock.calls.filter(([n]) => n === 'allocate_payment')).toHaveLength(1);
+  });
+
+  it('prevents early-pay actions on invalid drafts and rejects a split restored over the ceiling', async () => {
+    tables([inv('a', 'A', 600000000000, 0, null), inv('b', 'B', 400000000100, 100, '2099-12-11'), inv('c', 'C', 600000000000, 0, null)]);
+    await pickCustomer();
+    await screen.findByText(/Early-pay discount/);
+    const set = (name: string, value: string) => fireEvent.change(screen.getByLabelText(name), { target: { value } });
+    set('Check Amount', '4000000000');
+    set('Allocate to A', '6000000000');
+    set('Allocate to C', '10000000000');
+    expect(screen.queryByRole('button', { name: /^Fill/ })).toBeNull();
+    set('Allocate to C', '');
+    fireEvent.click(screen.getByRole('button', { name: 'Fill B' }));
+    set('Check Amount', '4000000000.001');
+    expect(screen.queryByRole('button', { name: /Undo the fill/ })).toBeNull();
+    set('Check Amount', '4000000000');
+    set('Allocate to C', '10000000000');
+    expect(screen.queryByRole('button', { name: /Undo the fill/ })).toBeNull();
+    set('Allocate to C', '5000000000');
+    fireEvent.click(screen.getByRole('button', { name: 'Undo the fill on B' }));
+    expect(screen.getByText(/Combined allocations/)).toBeVisible();
+    expect(screen.queryByRole('button', { name: /Apply Payment/ })).toBeNull();
+    expect(screen.getByLabelText('Allocate to A')).toHaveValue('6000000000.00');
+    expect(mockRpc.mock.calls.some(([name]) => name === 'allocate_payment')).toBe(false);
   });
 
   it('names the discount taken in the success card, read back from the database', async () => {

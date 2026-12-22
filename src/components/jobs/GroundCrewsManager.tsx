@@ -6,6 +6,7 @@ import ConfirmModal from '../ui/ConfirmModal';
 import { useToast } from '../ui/Toast';
 import { supabase, checkMutationResult } from '../../lib/db';
 import { sanitizeError } from '../../lib/errorSanitizer';
+import { isDefinitiveRpcRejection } from '../../lib/idempotency';
 import { Sentry } from '../../lib/sentry';
 import { useAuth } from '../../contexts/AuthContext';
 import type { GroundCrew, GroundCrewMember } from '../../types';
@@ -28,12 +29,17 @@ interface GroundCrewsManagerProps {
  * no RPC (mirrors JobTagsManager).
  */
 export default function GroundCrewsManager({ open, onClose, crews, onChanged }: GroundCrewsManagerProps) {
-  const { toast } = useToast();
-  const { profile } = useAuth();
+  const { toast: showToast } = useToast();
+  const { profile, isSignedInAs } = useAuth();
+  // A reply can land after this person signed out here: the next person must not see it (#3859).
+  const toast: typeof showToast = (...message) => {
+    if (!profile || isSignedInAs(profile.id)) showToast(...message);
+  };
   const [newName, setNewName] = useState('');
+  const newNameEdit = useRef(0);
   const [creating, setCreating] = useState(false);
   const [edits, setEdits] = useState<Record<string, string>>({});
-  const [savingId, setSavingId] = useState<string | null>(null);
+  const [savingIds, setSavingIds] = useState<string[]>([]);
   const [deleteTarget, setDeleteTarget] = useState<GroundCrew | null>(null);
   const [deleting, setDeleting] = useState(false);
 
@@ -44,6 +50,9 @@ export default function GroundCrewsManager({ open, onClose, crews, onChanged }: 
   const [newMemberName, setNewMemberName] = useState('');
   const memberEdit = useRef(0);
   const [memberBusy, setMemberBusy] = useState(false);
+  // Row ids of adds with no confirmed reply. The same crew and name reuses its id, so the
+  // primary key refuses a second copy if the first add was saved (#3859).
+  const unconfirmedAdds = useRef(new Map<string, string>());
 
   const editFor = (crew: GroundCrew) => edits[crew.id] ?? crew.name;
 
@@ -52,7 +61,7 @@ export default function GroundCrewsManager({ open, onClose, crews, onChanged }: 
   const openCrewRef = useRef<string | null>(null);
   const loadSeq = useRef(0);
   const latestLoad = useRef(0);
-  const loadMembers = useCallback(async (crewId: string) => {
+  const loadMembers = useCallback(async (crewId: string, keepListOnError = false): Promise<GroundCrewMember[] | undefined> => {
     if (openCrewRef.current !== crewId) return;
     const seq = ++loadSeq.current;
     latestLoad.current = seq;
@@ -64,10 +73,12 @@ export default function GroundCrewsManager({ open, onClose, crews, onChanged }: 
     if (openCrewRef.current !== crewId || latestLoad.current !== seq) return;
     if (error) {
       Sentry.captureException(error, { extra: { context: 'GroundCrewsManager.loadMembers' } });
-      setMemberList({ crewId, rows: null });
+      setMemberList((shown) => (keepListOnError && shown?.crewId === crewId ? shown : { crewId, rows: null }));
       return;
     }
-    setMemberList({ crewId, rows: (data || []) as GroundCrewMember[] });
+    const rows = (data || []) as GroundCrewMember[];
+    setMemberList({ crewId, rows });
+    return rows;
   }, []);
 
   useEffect(() => {
@@ -82,7 +93,8 @@ export default function GroundCrewsManager({ open, onClose, crews, onChanged }: 
 
   const createCrew = async () => {
     const name = newName.trim();
-    if (!name) return;
+    const edit = newNameEdit.current;
+    if (!name || creating) return; // Enter must not bypass the disabled Add Crew button
     setCreating(true);
     try {
       const result = await supabase
@@ -91,7 +103,7 @@ export default function GroundCrewsManager({ open, onClose, crews, onChanged }: 
         .select();
       checkMutationResult(result, 'Create ground crew');
       toast('success', `Crew "${name}" created`);
-      setNewName('');
+      if (edit === newNameEdit.current) setNewName('');
       onChanged();
     } catch (err) {
       const code = (err as { code?: string })?.code;
@@ -105,13 +117,14 @@ export default function GroundCrewsManager({ open, onClose, crews, onChanged }: 
   };
 
   const saveCrew = async (crew: GroundCrew) => {
-    const name = editFor(crew).trim();
+    const draft = editFor(crew);
+    const name = draft.trim();
     if (!name) {
       toast('error', 'Crew name cannot be empty');
       return;
     }
     if (name === crew.name) return;
-    setSavingId(crew.id);
+    setSavingIds((prev) => [...prev, crew.id]);
     try {
       const result = await supabase
         .from('ground_crews')
@@ -121,6 +134,7 @@ export default function GroundCrewsManager({ open, onClose, crews, onChanged }: 
       checkMutationResult(result, 'Update ground crew');
       toast('success', 'Crew updated');
       setEdits((prev) => {
+        if (prev[crew.id] !== draft) return prev; // typed while this saved
         const copy = { ...prev };
         delete copy[crew.id];
         return copy;
@@ -134,7 +148,7 @@ export default function GroundCrewsManager({ open, onClose, crews, onChanged }: 
         toast('error', sanitizeError(err));
       }
     }
-    setSavingId(null);
+    setSavingIds((prev) => prev.filter((id) => id !== crew.id));
   };
 
   const confirmDelete = async () => {
@@ -162,18 +176,37 @@ export default function GroundCrewsManager({ open, onClose, crews, onChanged }: 
     const name = newMemberName.trim();
     const edit = memberEdit.current;
     if (!name || !expandedCrewId || memberBusy || !Array.isArray(members)) return; // Enter must not bypass the disabled Add button
+    const crewId = expandedCrewId;
+    const crewName = crews.find((crew) => crew.id === crewId)?.name ?? 'the crew';
+    const addKey = `${crewId}\n${name}`;
+    const earlierId = unconfirmedAdds.current.get(addKey);
+    const id = earlierId ?? crypto.randomUUID();
+    unconfirmedAdds.current.set(addKey, id);
+    const clearSavedName = () => { if (edit === memberEdit.current) setNewMemberName(''); };
     setMemberBusy(true);
     try {
       const result = await supabase
         .from('ground_crew_members')
-        .insert({ crew_id: expandedCrewId, name })
+        .insert({ id, crew_id: crewId, name })
         .select();
-      checkMutationResult(result, 'Add crew member');
-      if (edit === memberEdit.current) setNewMemberName('');
-      loadMembers(expandedCrewId);
+      // 23505 on our own id means the earlier attempt already saved this member.
+      const savedEarlier = result.error?.code === '23505';
+      if (!savedEarlier) checkMutationResult(result, 'Add crew member');
+      unconfirmedAdds.current.delete(addKey);
+      clearSavedName();
+      if (savedEarlier) toast('info', `${name} was already added to ${crewName} by your earlier try. Not added again.`);
+      loadMembers(crewId);
     } catch (err) {
       Sentry.captureException(toSentryError(err), { extra: { context: 'GroundCrewsManager.addMember' } });
-      toast('error', sanitizeError(err));
+      // A refused retry says nothing about the earlier try, which may have been saved.
+      if (!earlierId && isDefinitiveRpcRejection(err)) {
+        unconfirmedAdds.current.delete(addKey);
+        toast('error', `${name} was not added to ${crewName}. ${sanitizeError(err)}`);
+      } else {
+        toast('error', `Could not confirm that ${name} was added to ${crewName}. Check the member list before trying again.`);
+        const rows = await loadMembers(crewId, true);
+        if (rows?.some((member) => member.id === id)) clearSavedName();
+      }
     }
     setMemberBusy(false);
   };
@@ -236,7 +269,7 @@ export default function GroundCrewsManager({ open, onClose, crews, onChanged }: 
                           icon={<Save className="w-4 h-4" />}
                           onClick={() => saveCrew(crew)}
                           disabled={!dirty || !name.trim()}
-                          loading={savingId === crew.id}
+                          loading={savingIds.includes(crew.id)}
                           showChevron={false}
                         >
                           Save
@@ -314,7 +347,7 @@ export default function GroundCrewsManager({ open, onClose, crews, onChanged }: 
               <input
                 type="text"
                 value={newName}
-                onChange={(ev) => setNewName(ev.target.value)}
+                onChange={(ev) => { newNameEdit.current++; setNewName(ev.target.value); }}
                 onKeyDown={(ev) => ev.key === 'Enter' && createCrew()}
                 placeholder="Crew name (e.g. Ground Crew A)"
                 aria-label="New crew name"

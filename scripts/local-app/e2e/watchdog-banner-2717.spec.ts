@@ -35,6 +35,8 @@ test.beforeAll(() => {
 
 test.afterAll(() => {
   localSql(`BEGIN; SET LOCAL session_replication_role = replica;
+    DELETE FROM public.activity_feed WHERE related_entity_type = 'watchdog_flag' AND related_entity_id IN (SELECT id
+      FROM public.watchdog_flags WHERE job_id = '${job}' OR invoice_id IN ('${invoice}', '${fieldInvoice}'));
     DELETE FROM public.watchdog_flag_dismissals WHERE flag_id IN (SELECT id FROM public.watchdog_flags
       WHERE job_id = '${job}' OR invoice_id IN ('${invoice}', '${fieldInvoice}'));
     DELETE FROM public.watchdog_flags WHERE job_id = '${job}' OR invoice_id IN ('${invoice}', '${fieldInvoice}');
@@ -97,12 +99,13 @@ test('invoice: a dismissal that never reached the server is retried once', async
   await page.goto(`/invoices/${invoice}`);
   const flag = page.getByText(`Invented invoice flag ${tag}`);
   await expect(flag).toBeVisible({ timeout: 20_000 });
-  await choose(page, 'Dismiss');
+  const item = page.locator('div.bg-amber-50').filter({ has: flag });
+  await item.getByRole('button', { name: 'Dismiss' }).click();
   await page.route(dismissRpc, (route) => route.abort(), { times: 1 });
-  await page.getByRole('button', { name: 'Needs fix' }).focus();
+  await item.getByRole('button', { name: 'Needs fix' }).focus();
   await page.keyboard.press('Enter');
   await expect(page.getByText('Could not confirm the flag was dismissed. Try again.')).toBeVisible();
-  await expect(page.getByRole('button', { name: 'Needs fix' })).toBeFocused();
+  await expect(item.getByRole('button', { name: 'Needs fix' })).toBeFocused();
   expect(saved(`f.id = '${invoiceFlag}'`)).toBe('0:');
   await page.keyboard.press('Enter');
   await expect(flag).toBeHidden();

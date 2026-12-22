@@ -96,6 +96,7 @@ without touching `jobs`. Live: 0 dispatch rows disagree with their location's jo
 - C3. Valid and untracked licenses pass without confirming, and no warning is recorded even when the flag is sent.
 - C4. After a confirmed assignment the setting is off, and a rep's confirmation does not change a billed job.
 - C5. A null confirmation on the older routes counts as no.
+- C6. When the job is deleted, then the whole-job assignment is refused with nothing changed, confirmed or not.
 
 ## Recovery
 
@@ -107,7 +108,7 @@ restore the previous bodies byte for byte (R1, proven by applying, reversing and
 #3703 crew delete erases past dispatch rows; #3704 later activation can refill such a location; #3705 profile deletion;
 #3706 crew membership or crew deactivation does not refresh forms; #3707 crew deletion and the Dispatch Board page;
 #3708 very old phone builds. New from this rebuild's reviews: Mass Edit (`edit_jobs`) still refuses an expired license
-for everyone with no way to continue; `assign_job_applicator` does not apply Mass Edit's billed and deleted checks.
+for everyone with no way to continue; `assign_job_applicator` does not apply Mass Edit's billed check.
 
 ## Open business decisions
 

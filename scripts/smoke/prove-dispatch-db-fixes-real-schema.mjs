@@ -2,7 +2,7 @@
 /**
  * Proves 20270429200100_dispatch_page_access_and_license_warning and
  * 20270429200200_staffing_changes_advance_job_version on a disposable real-schema PostgreSQL (never production).
- * Covers cases A1-A6, B1-B4, C1-C5 and R1 of docs/plans/2026-12-21-dispatch-db-fixes-CONTRACT.md.
+ * Covers cases A1-A6, B1-B4, C1-C6 and R1 of docs/plans/2026-12-21-dispatch-db-fixes-CONTRACT.md.
  * Run: node scripts/smoke/prove-dispatch-db-fixes-real-schema.mjs (needs Docker)
  * UNDO_PATHS_CONTAINER=<name> UNDO_PATHS_REUSE=1 reuses an already built, not yet migrated container and keeps it.
  * Prints DISPATCH_DB_FIXES_PROOF_PASS at the end.
@@ -208,6 +208,12 @@ function licenseCases() {
   assert.equal(ok('C2 retry', 'rep', assigned), saved);
   assert.equal(everything(), after);
   console.log('[C2] whole-job assignment: refused, then confirmed by a rep and recorded once');
+
+  force(`UPDATE public.jobs SET deleted_at = now() WHERE id = '${jobId(6)}';`);
+  for (const flag of [false, true]) refused('C6', 'rep', assign(jobId(6), 'expired2', `c6-${flag}`, flag), /JOB_NOT_FOUND/);
+  refused('C6 admin', 'admin', assign(jobId(6), 'valid', 'c6-a'), /JOB_NOT_FOUND/);
+  force(`UPDATE public.jobs SET deleted_at = NULL WHERE id = '${jobId(6)}';`);
+  console.log('[C6] a deleted job cannot be staffed, with or without a confirmation');
 
   ok('C3 valid', 'rep', wizard([person(loc(7, 1), 'valid')], 'c3-1'));
   ok('C3 untracked', 'rep', wizard([person(loc(7, 2), 'untracked')], 'c3-2', true));

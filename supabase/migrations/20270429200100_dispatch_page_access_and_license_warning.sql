@@ -643,7 +643,8 @@ BEGIN
 
   -- Locked so the note compares against the same applicator the update replaces.
   SELECT * INTO v_job FROM jobs WHERE id = p_job_id FOR UPDATE;
-  IF NOT FOUND THEN RAISE EXCEPTION 'JOB_NOT_FOUND'; END IF;
+  -- A deleted job answers like a missing one, as the dispatch routes and Mass Edit already do.
+  IF NOT FOUND OR v_job.deleted_at IS NOT NULL THEN RAISE EXCEPTION 'JOB_NOT_FOUND'; END IF;
 
   -- Same rule as _enforce_applicator_license: record whether this assignment continued past a warning.
   IF COALESCE(p_license_override, false) AND p_applicator_id IS NOT NULL

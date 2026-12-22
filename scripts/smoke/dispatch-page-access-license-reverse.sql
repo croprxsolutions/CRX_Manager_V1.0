@@ -16,7 +16,7 @@ BEGIN
         ('public.undispatch_job_locations(uuid[],uuid,text)', '28e7b3596f3a6cabd30b721e55b0aaf7'),
         ('public._dispatch_job_locations_replay_impl_20261015(jsonb,uuid,text,boolean)', '223189c7ef64fe37c899f7a03b39c8dd'),
         ('public.assign_job_applicator(uuid,uuid,boolean,uuid,text)', '3897bdf2b0c1601e6d7ecc98b390b605'),
-        ('public._assign_job_applicator_replay_impl_20261015(uuid,uuid,boolean,uuid,text)', '07788934f1370409cc7d8d7ae3206cd0'),
+        ('public._assign_job_applicator_replay_impl_20261015(uuid,uuid,boolean,uuid,text)', '7abf8df9548286f2f5d936a9aae8190d'),
         ('public._enforce_applicator_license()', 'f2fe0507a412f8839c9a8f867e5f0fbd')
       ) AS e(signature, body_md5)
       LEFT JOIN pg_catalog.pg_proc p ON p.oid = to_regprocedure(e.signature)

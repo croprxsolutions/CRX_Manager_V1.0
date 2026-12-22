@@ -3,7 +3,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 const { mockFrom, mockRpc, mockApplyKeptEpa } = vi.hoisted(() => ({
   mockFrom: vi.fn(),
   mockRpc: vi.fn(),
-  mockApplyKeptEpa: vi.fn(async () => undefined),
+  mockApplyKeptEpa: vi.fn(async (..._args: unknown[]): Promise<void> => undefined),
 }));
 vi.mock('./jobEpa', () => ({ applyKeptEpa: mockApplyKeptEpa }));
 
@@ -251,7 +251,8 @@ describe('prepareApplicatorSheetPrintData safety sheet', () => {
 
   it('#2952: a sprayed job prints the EPA number and label values it kept (office and crew reads)', async () => {
     reply({ data: [{ id: 'p-1', epa_registration: '100-9', signal_word: 'Danger', rei_hours: 48, phi_days: 30 }, { id: 'p-2', epa_registration: null, signal_word: 'Danger', rei_hours: 48, phi_days: null }], error: null });
-    mockApplyKeptEpa.mockImplementationOnce(async (_job: string, labels: Map<string, Record<string, unknown>>) => {
+    mockApplyKeptEpa.mockImplementationOnce(async (...args: unknown[]) => {
+      const labels = args[1] as Map<string, Record<string, unknown>>;
       Object.assign(labels.get('p-1')!, { epa_registration: '100-1', signal_word: 'Caution', rei_hours: 12, phi_days: 7 });
     });
     const result = await prepareApplicatorSheetPrintData('job-1', data, { ...options, includeSafetySheet: true }, false);

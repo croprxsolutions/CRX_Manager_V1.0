@@ -2377,22 +2377,25 @@ export default function JobDetail() {
         });
       }
       // #2952: a sprayed job judges its lines by the max rate it kept, not a later catalog correction. A failed
-      // read is treated like a failed product read (no by-id labels), as this effect already does.
+      // read FAILS CLOSED: the labels never count as loaded, so Save stays blocked (it must not judge a sprayed
+      // job by the catalog without the block-mode override the kept max would require).
       if (!isNew && id) {
         try {
           const kept = await readKeptLabels(id, m.keys(), isEditable);
           if (cancelled) return;
           m.forEach((label, productId) => overlayKeptLabel(label, kept.get(productId)));
-        } catch {
+        } catch (err) {
           if (cancelled) return;
-          setJobProductLabels(new Map()); setJobLabelsLoadedKey(chemProductIdKey); return;
+          Sentry.captureException(err, { tags: { source: 'fetch', action: 'job_kept_label_read' } });
+          toast('error', 'Could not load the label values this job kept. Reload the page before saving.');
+          return;
         }
       }
       setJobProductLabels(m);
       setJobLabelsLoadedKey(chemProductIdKey);
     })();
     return () => { cancelled = true; };
-  }, [chemProductIdKey, id, isNew, isEditable]);
+  }, [chemProductIdKey, id, isNew, isEditable, toast]);
 
   // §5: resolve a line's label max — the by-id fetch (inactive-safe) wins, then allProducts.
   const labelMaxFor = useCallback((productId: string): { max_label_rate: number | null; max_label_rate_unit: string | null } => {

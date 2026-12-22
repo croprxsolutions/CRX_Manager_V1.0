@@ -1,10 +1,10 @@
 #!/usr/bin/env node
 /**
  * Local proof for #2952 part 2 PR B (20270430170000_job_label_readers_use_kept_values): the customer proof
- * (get_job_proof_data) and the watchdog (refresh_watchdog_flags) judge a sprayed or finished job by the label values
- * it kept (PR A), not by a later catalog correction. Builds the checked-in baseline plus every migration before the
+ * (get_job_proof_data) shows a sprayed or finished job's REI, PHI and signal word from the label values it kept
+ * (PR A), not from a later catalog correction. (The watchdog moves in its own follow-up.) Builds the checked-in baseline plus every migration before the
  * candidate (shared undo-paths harness, local Docker, no network), shows each case failing BEFORE the candidate and
- * passing AFTER it (docs/plans/2026-12-22-epa-job-label-readers-PR-B-CONTRACT.md, proof cases 1-6).
+ * passing AFTER it (docs/plans/2026-12-22-epa-job-label-readers-PR-B-CONTRACT.md, proof cases 1-4 and 6).
  *
  * Run: node scripts/smoke/prove-job-label-readers-local.mjs   (needs Docker; KEEP_CONTAINER=1 keeps the database)
  * Prints JOB_LABEL_READERS_PROOF_PASS on success.
@@ -41,11 +41,6 @@ const proofRaw = (job) => {
 const pick = (x) => [x.rei_hours, x.phi_days, x.signal_word];
 // A label correction as the catalog lands it (replica: only the product row changes).
 const correct = (product, sets) => psql(`SET session_replication_role = replica; UPDATE public.products SET ${sets} WHERE id = '${product}';`);
-const refresh = () => {
-  const r = run(as(USERS.admin, `SELECT public.refresh_watchdog_flags();`));
-  assert.equal(r.status, 0, `the watchdog refresh runs: ${out(r)}`);
-};
-const flags = (type, job) => Number(scalar(`SELECT count(*) FROM public.watchdog_flags WHERE flag_type = '${type}' AND job_id = '${job}';`));
 
 try {
   buildContainer({ stopBefore: CANDIDATE });
@@ -100,10 +95,6 @@ try {
   assert.equal(scalar(`SELECT label_source FROM public.job_product_epa WHERE job_id = '${J_SPRAYED}' AND product_id = '${P_A}';`), 'captured');
   assert.equal(scalar(`SELECT coalesce(label_source, 'NULL') FROM public.job_product_epa WHERE job_id = '${J_SPRAYED}' AND product_id = '${P_NULLSRC}';`), 'NULL');
 
-  // The REI window: prior job sprayed 08:00, the current job entered 02:00 next day (18 h). Prior REI 24 → flagged.
-  refresh();
-  assert.equal(flags('rei_not_cleared', J_CUR), 1, 'fixture: an 18 h re-entry under a 24 h REI is flagged');
-  assert.equal(flags('rate_over_label', J_RATE), 0, 'fixture: 2 pt under a 2 pt max is not flagged');
   const untouched = proofRaw(J_OPEN);
 
   // The catalog is corrected after the sprays.
@@ -117,10 +108,7 @@ try {
   let p = proof(J_SPRAYED);
   assert.deepEqual(pick(p['[PROVER] Herb A']), [48, 30, 'Danger'], 'BEFORE: the sprayed job\'s proof follows the corrected catalog');
   assert.equal(p['[PROVER] No REI'].rei_hours, 24, 'BEFORE: a kept blank REI is filled by the correction');
-  refresh();
-  assert.equal(flags('rate_over_label', J_RATE), 1, 'BEFORE: an old job is flagged over a max lowered after it was sprayed');
-  assert.equal(flags('rei_not_cleared', J_CUR), 0, 'BEFORE: the REI flag clears because the prior product\'s REI was lowered');
-  console.log('[label-readers] BEFORE: proof and watchdog follow a correction made after the spray');
+  console.log('[label-readers] BEFORE: the proof follows a correction made after the spray');
 
   // ── Apply the candidate as one message (the live apply path) ──
   const applied = applyAsOneMessage(path.join(ROOT, 'supabase', 'migrations', CANDIDATE), { allowFailure: true });
@@ -147,14 +135,12 @@ try {
   correct(P_A, `rei_hours = 48, phi_days = 30, signal_word = 'Danger'`);
   console.log('[label-readers] AFTER: the proof shows kept values; lines win; blanks stay; unkept rows and open jobs read the catalog');
 
-  // ── Case 5: watchdog ──
-  refresh();
-  assert.equal(flags('rate_over_label', J_RATE), 0, 'AFTER: the old job is judged by the max it kept, not the lowered one');
-  assert.equal(flags('rei_not_cleared', J_CUR), 1, 'AFTER: the REI window uses the prior job\'s kept REI');
-  console.log('[label-readers] AFTER: watchdog judges old jobs by their kept max rate and REI');
+  // The watchdog is unchanged by this file (its own follow-up): an old job is still judged by the live catalog.
+  assert.equal(scalar(`SELECT md5(replace(prosrc, E'\\r', '')) FROM pg_proc WHERE oid = 'public.refresh_watchdog_flags(uuid,numeric,numeric)'::regprocedure;`),
+    '8b3bea70f6ab641efa40bc4ddce8a0ff', 'the watchdog function is untouched');
 
-  // ── Access: grants and definer unchanged; anon still cannot call either function ──
-  for (const fn of ['public.get_job_proof_data(uuid,uuid)', 'public.refresh_watchdog_flags(uuid,numeric,numeric)']) {
+  // ── Access: grants and definer unchanged; anon still cannot call it ──
+  for (const fn of ['public.get_job_proof_data(uuid,uuid)']) {
     assert.equal(scalar(`SELECT has_function_privilege('anon', '${fn}', 'EXECUTE');`), 'f', `anon cannot execute ${fn}`);
     assert.equal(scalar(`SELECT has_function_privilege('authenticated', '${fn}', 'EXECUTE');`), 't', `signed-in users keep ${fn}`);
   }

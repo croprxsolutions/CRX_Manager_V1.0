@@ -13,9 +13,10 @@
 
 ## Outcome
 
-After a product's label is corrected, every screen, printout, customer proof and watchdog flag about a job that was
-already sprayed or finished shows (or judges by) the values the job kept, not the corrected catalog. Jobs not yet
-sprayed, and every current-work screen, keep reading the catalog exactly as today.
+After a product's label is corrected, every screen, printout and customer proof about a job that was already
+sprayed or finished shows (or checks against) the values the job kept, not the corrected catalog. Jobs not yet
+sprayed, and every current-work screen, keep reading the catalog exactly as today. Watchdog flags follow in their
+own PR (see "Watchdog moved out").
 
 ## The one rule (every switched reader)
 
@@ -27,13 +28,11 @@ the catalog fallback beneath it. No reader starts or stops honouring line values
 `cutover_epa_differs` and legacy "Not recorded" rows print their kept values plainly: they equal what the job
 printed on the day PR A applied, so nothing a customer already saw changes.
 
-## Readers switched (all in this one PR)
+## Readers switched in this PR
 
 | # | Reader | Change |
 |---|---|---|
 | A | `get_job_proof_data` (customer proof) | Signal word, and REI/PHI under the line value, from the kept row when `label_source` set (`k` is already joined). |
-| B | `refresh_watchdog_flags` rate-over-label (completed/invoiced jobs) | Compare against the kept max pair when the job kept one. |
-| B | `refresh_watchdog_flags` REI-not-cleared (prior completed/invoiced job) | Prior job's kept REI when it kept one. |
 | 1 | `chemicalApplicationReportFetch.ts` (Chemical Application Report, applicator field sheet) | Through `applyKeptEpa`, which now also overlays kept values. |
 | 2 | `JobDetail.tsx` sheet builder | Same helper. |
 | 3 | `JobDetail.tsx` WPS notice | Same helper (signal word, REI, PHI). |
@@ -56,21 +55,28 @@ invoice, RUP sale capture (stores its own signal word at invoice time), filed ba
 
 ## Migration (one new file)
 
-`CREATE OR REPLACE` of `get_job_proof_data(uuid, uuid)` and `refresh_watchdog_flags(...)` from their latest bodies
-(20270417120000 line 994; 20260630170000 line 89) with only the label reads changed. Preflight pins both current
-bodies (md5, owner, definer, search_path, grants) so a concurrent re-emit (Field 2.5 does not touch either) cannot
-be overwritten silently; postflight re-checks owner, definer, each function's existing search_path, grants equal to
-before. No table, grant or policy change. Rollback: a migration re-emitting the pinned previous bodies.
+`CREATE OR REPLACE` of `get_job_proof_data(uuid, uuid)` from its latest body (20270417120000 line 994) with only
+the label reads changed. Preflight pins the current body (md5, owner, definer, search_path) so a concurrent re-emit
+cannot be overwritten silently; postflight re-checks owner, definer, its existing search_path, grants equal to
+before and the new body's md5. No table, grant or policy change. Rollback: a migration re-emitting the pinned
+previous body.
+
+## Watchdog moved out (2026-12-22, pre-staging apply review)
+
+The first draft also re-emitted `refresh_watchdog_flags` (rate-over-label max pair; prior job's REI). The trusted
+pre-staging RLS reviewer refused it: a re-emitted callable mutating RPC must take `p_idempotency_key`, which
+changes its signature and its three callers (WatchdogFlagBanner, WatchdogExceptions, OfficeCockpit) and needs its
+own replay design for a convergent rebuild. That is its own PR, tracked on #2952. Until then the watchdog judges old
+jobs by the live catalog, as it does today; the customer proof and every screen use the kept values.
 
 ## Proof cases (local migrated DB; unit tests for screens)
 
-1. Sprayed job, then product corrected (REI, PHI, signal word, max rate): proof JSON, watchdog flags and every
-   screen helper show the kept values; an unsprayed job on the same product shows the corrected ones.
+1. Sprayed job, then product corrected (REI, PHI, signal word, max rate): proof JSON and every screen helper show
+   the kept values; an unsprayed job on the same product shows the corrected ones.
 2. Job line REI/PHI override still wins on the proof and the report.
 3. Kept blank REI stays blank (does not fall to the catalog).
 4. `label_source` NULL row → catalog values.
-5. Watchdog: a completed job sprayed at 2 pt under a 2 pt max is not flagged after the catalog max drops to 1 pt;
-   an REI window uses the prior job's kept REI.
+5. (Moved out with the watchdog.) This file leaves `refresh_watchdog_flags` byte-identical.
 6. Proof JSON for a job with no correction is identical before and after the migration.
 7. Kept-row read fails or job becomes invisible → the screen aborts, never prints catalog values.
 
@@ -79,6 +85,8 @@ before. No table, grant or policy change. Rollback: a migration re-emitting the 
 None: Mason's 2026-12-20 rule decides every switched reader; displays keep their current wording.
 
 ## Follow-ups
+
+- Watchdog reads the kept max pair and prior REI, with an idempotency key added (its own PR; see above).
 
 - Watchdog REI flag ignores the prior job line's own REI (pre-existing; unchanged here).
 - WPS notice and safety sheet ignore job line REI/PHI (pre-existing; unchanged here).

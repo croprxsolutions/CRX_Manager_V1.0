@@ -55,8 +55,8 @@ Sizes with another registration are unaffected. The sales rep result gains no co
 - **Existing behavior, kept:** 5, 8, 18, 21, 22, 23, 24, 25, 27, 28, 29, 30, 31, 32, 33, 34, 38, 49, 50, 51, 54, 62, 64. The page already withholds on any evidence problem, and these change neither which price is shown nor what is saved. 5: a size whose own number differs from its family's already gets no match or build; its own price follows its own number. 8: distributor numbers stay separate, as everywhere else. 30: a refused build keeps its named rows without any amount. 49 and 50: a save that crosses a cancellation is kept but shows invalid on the next read.
 - **Resolved by a smaller design:** 13 (a dated answer without a link still needs a fresh check of the digits), 26 (the dependency format is unchanged), 60, 61 (no index: the proof times the helper with 5,000 lookups on file), 69 (same migration, own proof case).
 - **Screens (39):** both result shapes are unchanged, and the deployed page is checked in the local walkthrough.
-- **For Mason:** 6 is below. 3: a registry status an admin sets back to `unknown` is treated as not cancelled, as the rest of the app does.
+- **Decided by Mason:** 6, below. 3: a registry status an admin sets back to `unknown` is treated as not cancelled, as the rest of the app does.
 
-## Open business decisions
+## Business decision
 
-1. The app deliberately lets staff sell cancelled products ("Selling is not blocked"). Should the comparison show the brand's own price for one, with a warning, instead of hiding it? Built as hidden, following #4068. Recommendation: keep hidden, because the comparison's per-acre rate comes from a label that is no longer current. Selling, quoting and Product Master are untouched either way.
+1. The comparison hides a cancelled brand's own price, with the reason shown (Mason, 2026-12-21). The per-acre rate comes from a label that is no longer current. Staff can still sell and quote cancelled products; Product Master is untouched.

@@ -124,6 +124,8 @@ export function LoaderWorksheetsPanel({
   // A read after a change keeps the rows (and an open editor) on screen; only a first or retried read shows Loading.
   const [rowsReady, setRowsReady] = useState(false);
   const [readError, setReadError] = useState(false);
+  // Set when the check after a failed change failed too: the rows on screen may be older than what is saved.
+  const [maybeStale, setMaybeStale] = useState(false);
   const [editorOpen, setEditorOpen] = useState(false);
   const [draft, setDraft] = useState<WorksheetDraft>(() => makeDraft(null, legacyWorksheet, defaultCarrierRateGpa));
   const [saving, setSaving] = useState(false);
@@ -137,8 +139,8 @@ export function LoaderWorksheetsPanel({
   const weightsRead = useLoaderJobWeights(jobId, weightsVersion);
 
   // Each of these ends by reading the worksheets again, which can rebuild the load acres, so they lock until the
-  // saved rows show (#3922). Marking a load done rebuilds nothing, so it leaves the boxes alone.
-  const acresLocked = loading || saving || busyId !== null;
+  // saved rows show (#3922). Marking a load done rebuilds nothing, so it and its check leave the boxes alone.
+  const acresLocked = saving || busyId !== null || (loading && !markingDone);
   // One change at a time: a second one would work from rows the first is about to replace.
   const locked = acresLocked || markingDone;
 
@@ -175,7 +177,7 @@ export function LoaderWorksheetsPanel({
     }
   }, [locked, editorOpen]);
 
-  // Quiet: a check after a failed change. If it fails too (no connection), the plan stays on screen as it was.
+  // Quiet: a check after a failed change. If it fails too (no connection), the plan stays, marked as possibly out of date.
   const refresh = useCallback(async (quiet = false) => {
     if (leftRef.current) return;
     const seq = ++readSeq.current;
@@ -190,10 +192,15 @@ export function LoaderWorksheetsPanel({
       if (error) throw error;
       if (seq !== readSeq.current) return;
       setRowsReady(true);
+      setMaybeStale(false);
       setWorksheets((data ?? []).map(worksheetFromRow));
       setWeightsVersion((version) => version + 1);
     } catch (_error) {
-      if (quiet || seq !== readSeq.current) return;
+      if (seq !== readSeq.current) return;
+      if (quiet) {
+        setMaybeStale(true);
+        return;
+      }
       // The rows are hidden, not cleared: clearing them would also drop load acres typed but not saved.
       setRowsReady(false);
       setReadError(true);
@@ -250,6 +257,8 @@ export function LoaderWorksheetsPanel({
     : '';
   const selectedWorksheetId = selectedWorksheet?.id ?? null;
   const selectedSavedAcres = selectedWorksheet?.per_load_acres?.join('|') ?? '';
+  // The boxes are empty for a moment before the effect below fills them.
+  const acresUnsaved = perLoadAcres.length > 0 && perLoadAcres.join('|') !== (selectedSavedAcres || selectedAutoAcres);
   const selectedWorksheetValid = selectedComputed?.valid ?? false;
   const selectedWeights = selectedWorksheet && selectedComputed?.valid
     ? selectedLoaderWeights(weightsRead, selectedWorksheet, selectedComputed)
@@ -386,7 +395,7 @@ export function LoaderWorksheetsPanel({
     } catch (_error) {
       report('error', 'Could not save the loader worksheet. You may not have permission.');
       // The reply may be what was lost, so show what is saved now. The editor keeps its text.
-      await refresh();
+      await refresh(true);
     } finally {
       setSaving(false);
     }
@@ -450,7 +459,7 @@ export function LoaderWorksheetsPanel({
     } catch (_error) {
       report('error', 'Could not delete that loader worksheet. You may not have permission.');
       setDeleteTarget(null);
-      await refresh();
+      await refresh(true);
     } finally {
       setBusyId(null);
     }
@@ -565,15 +574,25 @@ export function LoaderWorksheetsPanel({
             Try again
           </Button>
         </div>
-        {/* A save that failed with the connection keeps its text in view. */}
+        {/* An editor left open during another change keeps its text in view. */}
         {editorOpen && renderEditor()}
       </div>
     );
   }
 
+  const staleNotice = maybeStale && (
+    <div className="mb-4 rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-800" role="status">
+      <p>The last change may or may not have saved, and the worksheets shown may be out of date. Check them before you change or load from them.</p>
+      <Button data-loader-focus="check" variant="secondary" size="sm" showChevron={false} icon={<RefreshCw className="h-4 w-4" />} disabled={locked} onClick={() => { returnFocusRef.current = ['check']; void refresh(true); }} className="mt-2">
+        Check again
+      </Button>
+    </div>
+  );
+
   if (worksheets.length === 0) {
     return (
       <>
+        {staleNotice}
         {legacyContent}
         {canEdit && (
           <div className="mt-4 border-t border-gray-100 pt-4">
@@ -590,6 +609,7 @@ export function LoaderWorksheetsPanel({
 
   return (
     <div className="space-y-5">
+      {staleNotice}
       <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
         <div>
           <h3 className="font-semibold text-nav-dark">Saved worksheets</h3>
@@ -734,6 +754,7 @@ export function LoaderWorksheetsPanel({
                 <div className="flex flex-wrap items-center gap-3">
                   <Button data-loader-focus="save-acres" size="sm" showChevron={false} icon={<Save className="h-4 w-4" />} loading={busyId === selectedWorksheet.id} disabled={locked} onClick={() => void savePerLoadAcres()}>Save load acres</Button>
                   <Button data-loader-focus="reset-acres" variant="ghost" size="sm" showChevron={false} onClick={() => void resetPerLoadAcres()} disabled={locked || selectedWorksheet.per_load_acres === null}>Reset to auto</Button>
+                  {acresUnsaved && !acresLocked && <p className="text-xs text-amber-700">Load acres not saved yet</p>}
                   {perLoadError && <p className="text-sm text-red-600">{perLoadError}</p>}
                 </div>
               )}

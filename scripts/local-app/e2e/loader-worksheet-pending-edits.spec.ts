@@ -103,22 +103,42 @@ test('loader worksheet saves lock the editor and the load acres until the saved 
   await edit.click();
   await expect(comment).toHaveValue('Third note');
 
-  // No connection at all: the text and unsaved acres are still there after Try again.
+  // No connection at all: the plan, the text and unsaved acres stay, marked as possibly out of date, until Check again.
   await load1.fill('7');
   await comment.fill('Fourth note');
   await page.route(TABLE, (route) => route.abort());
   await saveSheet.click();
-  const retry = page.getByRole('button', { name: 'Try again' });
+  const retry = page.getByRole('button', { name: 'Check again' });
   // The database client retries a read for several seconds before it gives up.
   await expect(retry).toBeEnabled({ timeout: 20_000 });
+  await expect(page.getByText(/worksheets shown may be out of date/)).toBeVisible();
+  await expect(page.getByText('Selected worksheet loads')).toBeVisible();
+  await expect(page.getByText('Load acres not saved yet')).toBeVisible();
+  await expect(load1).toHaveValue('7');
   await expect(comment).toHaveValue('Fourth note');
   await page.unroute(TABLE);
   await retry.click();
+  await expect(retry).toHaveCount(0);
   await expect(load1).toHaveValue('7');
   await expect(comment).toHaveValue('Fourth note');
   await saveSheet.click();
   await expect(edit).toBeEnabled();
   expect(saved('comment')).toBe('Fourth note');
+
+  // Marking a load done fails while someone types acres: the box stays open and keeps the keyboard.
+  const done = await hold(page, 'PATCH');
+  await page.getByRole('button', { name: 'Mark done' }).first().click();
+  await expect.poll(() => done.held.length).toBe(1);
+  await load1.click();
+  await load1.fill('');
+  await load1.pressSequentially('8');
+  await Promise.all(done.held.splice(0).map((route) => route.abort()));
+  await expect(page.getByText(/Could not update the completed load/).first()).toBeVisible();
+  await load1.pressSequentially('.5');
+  await expect(saveAcres).toBeEnabled();
+  await expect(load1).toBeFocused();
+  await expect(load1).toHaveValue('8.5');
+  await done.release();
   await page.reload();
   await expect(load1).toHaveValue('6');
 });

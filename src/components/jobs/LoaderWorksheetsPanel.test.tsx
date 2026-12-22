@@ -390,6 +390,7 @@ describe('LoaderWorksheetsPanel', () => {
       await act(async () => read.resolve({ data: [other, { ...edited, per_load_acres: [130, 130, 84.67] }], error: null }));
       expect(screen.getByLabelText('Load 1 acres')).toBeEnabled();
       expect(screen.getByLabelText('Load 1 acres')).toHaveValue(120);
+      expect(screen.getByText('Load acres not saved yet')).toBeInTheDocument();
     });
 
     it('leaves the load acres open while a load is marked done', async () => {
@@ -418,7 +419,7 @@ describe('LoaderWorksheetsPanel', () => {
       expect(comment()).toHaveValue('Second');
     });
 
-    it('keeps the editor text and unsaved acres through a lost connection', async () => {
+    it('keeps the plan, the editor text and unsaved acres through a lost connection, and says they may be old', async () => {
       queryResults.push({ data: [edited], error: null }, lost(), lost(), { data: [edited], error: null });
       renderPanel();
       const boxes = await loadAcresInputsReadyToEdit();
@@ -426,12 +427,48 @@ describe('LoaderWorksheetsPanel', () => {
       await openEditor();
       fireEvent.click(saveButton());
 
-      expect(await screen.findByText('Saved worksheets could not be loaded.')).toBeInTheDocument();
+      await waitFor(() => expect(screen.getByRole('button', { name: 'Check again' })).toBeEnabled());
+      expect(screen.getByText(/worksheets shown may be out of date/)).toBeInTheDocument();
+      expect(screen.queryByText('Saved worksheets could not be loaded.')).not.toBeInTheDocument();
+      expect(mockToast).toHaveBeenCalledTimes(1);
+      expect(screen.getByLabelText('Load 1 acres')).toHaveValue(120);
       expect(comment()).toHaveValue('Second');
-      await waitFor(() => expect(screen.getByRole('button', { name: 'Try again' })).toBeEnabled());
-      fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
-      expect(await screen.findByLabelText('Load 1 acres')).toHaveValue(120);
+
+      fireEvent.click(screen.getByRole('button', { name: 'Check again' }));
+      await waitFor(() => expect(screen.queryByText(/may be out of date/)).not.toBeInTheDocument());
+      expect(screen.getByLabelText('Load 1 acres')).toHaveValue(120);
       expect(comment()).toHaveValue('Second');
+    });
+
+    it('keeps the plan on screen when a delete loses the connection, and says it may be old', async () => {
+      queryResults.push({ data: [edited, other], error: null }, lost(), lost());
+      renderPanel();
+      await loadAcresInputsReadyToEdit();
+      fireEvent.click(screen.getAllByRole('button', { name: /Delete loader worksheet/ })[1]);
+      fireEvent.click(screen.getByRole('button', { name: 'Delete worksheet' }));
+
+      expect(await screen.findByText(/worksheets shown may be out of date/)).toBeInTheDocument();
+      expect(screen.getByText('Selected worksheet loads')).toBeInTheDocument();
+      expect(mockToast).toHaveBeenCalledTimes(1);
+    });
+
+    it('leaves someone typing acres alone when marking a load done fails', async () => {
+      const save = held();
+      const read = held();
+      queryResults.push({ data: [edited], error: null }, save.promise, read.promise);
+      renderPanel();
+      const [box] = await loadAcresInputsReadyToEdit();
+      fireEvent.click(screen.getAllByRole('button', { name: 'Mark done' })[0]);
+      box.focus();
+      fireEvent.change(box, { target: { value: '120' } });
+      await act(async () => save.resolve({ data: null, error: { code: '500' } }));
+      expect(mockFrom).toHaveBeenCalledTimes(3);
+      expect(box).toBeEnabled();
+
+      await act(async () => read.resolve({ data: [{ ...edited }], error: null }));
+      expect(screen.getAllByRole('button', { name: 'Mark done' })[0]).toBeEnabled();
+      expect(box).toHaveFocus();
+      expect(box).toHaveValue(120);
     });
 
     it('keeps the plan and typed acres on screen when saving acres loses the connection', async () => {

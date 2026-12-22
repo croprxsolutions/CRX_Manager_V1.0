@@ -1083,9 +1083,12 @@ describe('JobDetail cross-record binding', () => {
         sort_order: 0,
       }],
     });
+    // The by-id label read returns the job's product (a saved job's label read fails closed when short, #2952).
     mockFrom.mockImplementation((table: string) => (table === 'jobs'
       ? buildChain({ data: jobWithChemical, error: null })
-      : buildChain({ data: [], error: null })));
+      : table === 'products'
+        ? buildChain({ data: [{ id: 'product-1', max_label_rate: null, max_label_rate_unit: null, product_form: 'liquid' }], error: null })
+        : buildChain({ data: [], error: null })));
 
     mountAt('/jobs/job-a');
     await screen.findByRole('heading', { name: 'J-AAAA-1001' });

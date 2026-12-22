@@ -256,7 +256,7 @@ describe('prepareApplicatorSheetPrintData safety sheet', () => {
       Object.assign(labels.get('p-1')!, { epa_registration: '100-1', signal_word: 'Caution', rei_hours: 12, phi_days: 7 });
     });
     const result = await prepareApplicatorSheetPrintData('job-1', data, { ...options, includeSafetySheet: true }, false);
-    expect(mockApplyKeptEpa).toHaveBeenCalledWith('job-1', expect.any(Map), false);
+    expect(mockApplyKeptEpa).toHaveBeenCalledWith('job-1', expect.any(Map), false, { oneSourcePerRow: true });
     expect(result.safety?.[0]).toEqual({ product_name: 'TEST Same', epa_registration: '100-1', signal_word: 'Caution', rei_hours: 12, phi_days: 7 });
     expect(result.safety?.[1]).toEqual({ product_name: 'TEST Same', epa_registration: null, signal_word: 'Danger', rei_hours: 48, phi_days: null });
   });

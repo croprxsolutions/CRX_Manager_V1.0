@@ -96,8 +96,28 @@ function EditableNotice<T extends LabelCorrectionRow>({ jobId, rows, onApply, di
           <p className="text-xs">Only this open job's lines change, and only after you save. Invoices and restricted-use sale records are never changed.</p>
           <div className="flex flex-wrap gap-2">
             <Button type="button" size="sm" onClick={() => {
-              onApply(applyLabelCorrections(rows, corrections));
-              toast('success', 'Label values updated — save the job to keep them.');
+              void (async () => {
+                // #2952 (Sol r1): the job may have been sprayed since this notice loaded (same page). Re-read what
+                // it kept right now and never apply a catalog value to a product it was sprayed with.
+                let apply = corrections;
+                if (jobId) {
+                  try {
+                    const kept = await readKeptLabels(jobId, corrections.map(({ rowIndex }) => rows[rowIndex]?.product_id).filter(Boolean));
+                    apply = corrections.filter(({ rowIndex }) => !kept.has(rows[rowIndex]?.product_id));
+                  } catch (error) {
+                    Sentry.captureException(error, { extra: { context: 'job_label_corrections_apply' } });
+                    toast('error', "Could not check this job's saved label values. Nothing was changed.");
+                    return;
+                  }
+                }
+                if (apply.length === 0) {
+                  toast('info', 'This job was already sprayed with these products, so it keeps the label it was sprayed under.');
+                  onDismiss(signature);
+                  return;
+                }
+                onApply(applyLabelCorrections(rows, apply));
+                toast('success', 'Label values updated — save the job to keep them.');
+              })();
             }}>
               Update to current label
             </Button>

@@ -60,6 +60,28 @@ describe('JobLabelCorrectionsNotice', () => {
     expect(screen.queryByRole('button', { name: 'Update to current label' })).not.toBeInTheDocument();
   });
 
+  it('#2952 Sol r1: a spray recorded after the notice loaded stops the catalog value at click time', async () => {
+    returnLabels(24);
+    mocks.readKeptLabels.mockResolvedValueOnce(new Map()).mockResolvedValueOnce(new Map([['product-1', { rei_hours: 12 }]]));
+    const onApply = vi.fn();
+    render(<Notice rows={[row]} canEdit onApply={onApply} jobId="job-1" />);
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Update to current label' }));
+    await waitFor(() => expect(mocks.toast).toHaveBeenCalledWith('info', 'This job was already sprayed with these products, so it keeps the label it was sprayed under.'));
+    expect(onApply).not.toHaveBeenCalled();
+  });
+
+  it('#2952 Sol r1: a failed click-time check changes nothing', async () => {
+    returnLabels(24);
+    mocks.readKeptLabels.mockResolvedValueOnce(new Map()).mockRejectedValueOnce(new Error('boom'));
+    const onApply = vi.fn();
+    render(<Notice rows={[row]} canEdit onApply={onApply} jobId="job-1" />);
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Update to current label' }));
+    await waitFor(() => expect(mocks.toast).toHaveBeenCalledWith('error', "Could not check this job's saved label values. Nothing was changed."));
+    expect(onApply).not.toHaveBeenCalled();
+  });
+
   it('a new job (no id) never reads kept labels', async () => {
     returnLabels(24);
     render(<Notice rows={[row]} canEdit onApply={vi.fn()} />);

@@ -118,3 +118,23 @@ None: Mason's 2026-12-20 rule decides every switched reader; displays keep their
   job lines rather than per-pass products (119-122); applicability flags not shown on printouts (36-38, 123);
   Field 2.5 `_field_job_label_check` (137).
 - Remaining findings are wording, evidence requests covered by the proof cases above, or restatements of these.
+
+## Sol round 1 settlement (head c6f794dc7e)
+
+- **Fixed:** the safety sheet keeps a `cutover_epa_differs` product wholly on the catalog (never the old EPA number
+  beside the replacement label's values; `applyKeptEpa(..., { oneSourcePerRow: true })`); the corrections notice
+  re-reads the kept labels when "Update to current label" is clicked, so a spray recorded on the open page stops
+  the catalog value; a saved job's by-id label read that fails or comes back short now fails closed (Save blocked)
+  instead of falling back to the cached catalog max; the safety sheet's source line says a sprayed job shows the
+  label it was sprayed under.
+- **Deferred (follow-ups on #2952):** JobDetail's max-rate map and the crew card do not refresh when the first
+  spray is recorded on the same open page (only a catalog correction in that same window differs; reload
+  corrects it); re-picking the same product on a job-linked invoice line takes the catalog max until reload; the
+  invoice reload after Unpost can replace a fast edit (pre-existing window, slightly longer); an applicator packet
+  whose safety section could not be loaded still counts as printed (pre-existing behaviour for any safety read
+  failure); migration preflight/replace is not locked against a second, differently named migration replacing the
+  same function at the same moment (applies run one at a time from the release flow).
+- **Refuted:** the local proof covers the database reader; the screens' max-rate use is covered by unit tests of
+  the shared helper and each caller.
+- Pre-existing (Sol and Luna): job-line overrides ignored by WPS, safety sheet, crew card, invoice and watchdog;
+  the proof lists current job lines (a line removed after the spray drops out). Follow-ups on #2952.

@@ -2367,6 +2367,14 @@ export default function JobDetail() {
         .select('id, max_label_rate, max_label_rate_unit, product_form')
         .in('id', ids);
       if (cancelled) return;
+      // #2952 (Sol r1): a saved job may be sprayed, and its kept max must be read for every product; a failed or
+      // short product read there FAILS CLOSED (Save stays blocked) instead of falling back to the cached catalog.
+      const savedJob = !isNew && !!id;
+      if (savedJob && (error || !Array.isArray(data) || data.length < ids.length)) {
+        Sentry.captureException(error ?? new Error('job label read left out a product'), { tags: { source: 'fetch', action: 'job_label_read' } });
+        toast('error', 'Could not load the label values for this job. Reload the page before saving.');
+        return;
+      }
       if (error) { setJobProductLabels(new Map()); setJobLabelsLoadedKey(chemProductIdKey); return; }
       const m = new Map<string, { max_label_rate: number | null; max_label_rate_unit: string | null; product_form: ProductForm | null }>();
       for (const p of (data as unknown as Array<{ id: string; max_label_rate: number | null; max_label_rate_unit: string | null; product_form: string | null }> | null) ?? []) {

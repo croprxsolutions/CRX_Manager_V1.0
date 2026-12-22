@@ -126,11 +126,16 @@ export async function applyKeptEpa<T extends { epa_registration: string | null }
   jobId: string,
   labels: Map<string, T>,
   office = true,
+  { oneSourcePerRow = false }: { oneSourcePerRow?: boolean } = {},
 ): Promise<void> {
   if (labels.size === 0) return;
   const kept = await readKeptRows(jobId, [...labels.keys()], office);
   labels.forEach((label, productId) => {
     const row = kept.get(productId);
+    // A row kept at PR A's cutover after the product's EPA number had changed holds the replacement label's values
+    // beside the old number. A reader that promises one source per row (the safety sheet) keeps that product wholly
+    // on the catalog, as it printed before; the others print the kept number and values, as the contract says.
+    if (oneSourcePerRow && row?.label_source === 'cutover_epa_differs') return;
     label.epa_registration = jobEpaText(row, label.epa_registration);
     overlayKeptLabel(label, keptLabelOf(row));
   });

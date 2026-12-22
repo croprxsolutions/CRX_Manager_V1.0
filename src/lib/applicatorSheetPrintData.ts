@@ -257,7 +257,7 @@ async function sheetSafety(
     }
     if (ids.some((id) => !labels.has(id))) return null;
     try {
-      await applyKeptEpa(jobId, labels, office);
+      await applyKeptEpa(jobId, labels, office, { oneSourcePerRow: true });
     } catch {
       return null;
     }

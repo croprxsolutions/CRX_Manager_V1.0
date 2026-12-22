@@ -18,7 +18,7 @@ BEGIN
         ('public._booking_line_remaining(uuid)', '18716d26073d003bc57b112f31736033'),
         ('public._sync_planned_holds(uuid,uuid)', 'ff34aa519c7c3dc5f5769079c9d8bf1b'),
         ('public.get_purchasing_plan(integer)', '7ffbeb47402428b7d320ef744a867fbc'),
-        ('public._rollover_quote_to_season_replay_impl_20261015(uuid,integer,uuid,text)', '1c29e7de0a5c78d42c73d0f933b9b75a')) AS pin(sig, body_md5)
+        ('public._rollover_quote_to_season_replay_impl_20261015(uuid,integer,uuid,text)', '65aeddf64d1294f60495f2c77f91e99b')) AS pin(sig, body_md5)
       LEFT JOIN pg_proc p ON p.oid = to_regprocedure(pin.sig)
      WHERE p.oid IS NULL OR md5(replace(p.prosrc, chr(13), '')) IS DISTINCT FROM pin.body_md5
   ) OR to_regprocedure('public.set_quote_line_levels(uuid,jsonb,uuid,text,bigint)') IS NULL THEN

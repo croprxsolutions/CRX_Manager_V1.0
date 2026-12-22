@@ -5698,6 +5698,8 @@ function QuoteBuilder() {
     if (otherRepsQuote && !isBookingRep) return 'Another rep\'s booking: revise it to change levels.';
     if ((sec.confidence ?? null) !== (sec.confidence_loaded ?? null)) return 'Save the section\'s level first.';
     if (item && !item.id) return 'Save this line first.';
+    // Set all would skip a new line, which then takes the section's level on save.
+    if (!item && sec.items.some((it) => it.product_id && !it.id)) return 'Save the new lines first.';
     return undefined;
   };
   const lineLevelChips = (sec: LocalSection, item: LocalItem, n: number, prod: { product_name: string } | null | undefined) => {
@@ -7238,10 +7240,12 @@ function QuoteBuilder() {
                   </div>
                 )}
                 {/* Holds have one row per quote item; this per-section view aggregates the quote's matching rows for each product. */}
-                {/* Only Firm sections hold stock, so only they show the booking's holds. */}
-                {!customerView && quoteId && sec.confidence_loaded === 'firm' && activePlannedHolds.length > 0 && (
+                {/* Only Firm lines hold stock, so only a section's saved Firm lines show the booking's holds. */}
+                {!customerView && quoteId && activePlannedHolds.length > 0 && (
                   <div className="sm:pt-7 flex flex-col items-start gap-0.5 text-xs text-secondary">
-                    {Array.from(new Set(sec.items.map((item) => item.product_id).filter(Boolean))).map((productId) => {
+                    {Array.from(new Set(sec.items
+                      .filter((item) => item.id && effectiveLineLevel({ confidence: lineLevels[item.id] }, { confidence: sec.confidence_loaded }) === 'firm')
+                      .map((item) => item.product_id).filter(Boolean))).map((productId) => {
                       const holds = activePlannedHolds.filter((candidate) => candidate.product_id === productId);
                       if (holds.length === 0) return null;
                       const heldQuantity = holds.reduce((sum, hold) => sum + hold.quantity, 0);

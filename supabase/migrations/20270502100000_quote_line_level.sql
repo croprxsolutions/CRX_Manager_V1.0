@@ -871,6 +871,7 @@ DECLARE
   v_new_quote_number text;
   v_section RECORD;
   v_new_section_id uuid;
+  v_new_item_id uuid;
   v_item RECORD;
   v_tier_price numeric;
   v_current_cost numeric;
@@ -1164,7 +1165,8 @@ BEGIN
           v_item.calc_mode, v_item.price_unit, v_new_tun,
           -- T1.1: rollover keeps the level, a line's own level too.
           CASE WHEN v_carry THEN v_item.confidence END
-        );
+        
+        ) RETURNING id INTO v_new_item_id;
       ELSE
         INSERT INTO quote_items (
           quote_id, section_id, product_id, sort_order, notes,
@@ -1178,7 +1180,15 @@ BEGIN
           -- units_direct line (quantity typed, no rate) came over empty and a Firm section held nothing.
           v_item.calc_mode, v_item.price_unit, v_item.total_units_needed,
           CASE WHEN v_carry THEN v_item.confidence END
-        );
+        
+        ) RETURNING id INTO v_new_item_id;
+      END IF;
+      -- T1.1: a carried line level gets its own history row, as the section's does.
+      -- The log records effective levels (Just quoting = NULL), like set_quote_line_levels.
+      IF v_carry AND v_item.confidence IS NOT NULL THEN
+        INSERT INTO quote_section_confidence_changes (quote_id, section_id, section_name, from_level, to_level, changed_by, source, item_id)
+        VALUES (v_new_quote_id, v_new_section_id, COALESCE(v_section.section_name, 'Section'), NULL,
+          NULLIF(v_item.confidence, 'none'), v_actor, 'rollover', v_new_item_id);
       END IF;
       v_line_pos := v_line_pos + 1;
     END LOOP;
@@ -1256,6 +1266,7 @@ DECLARE
   v_drawn boolean;
   v_changed integer := 0;
   v_firm_items uuid[] := '{}';
+  v_seen uuid[] := '{}';
   v_warnings jsonb;
   v_result jsonb;
 BEGIN
@@ -1318,6 +1329,11 @@ BEGIN
     EXCEPTION WHEN invalid_text_representation THEN
       RAISE EXCEPTION 'CONFIDENCE_INVALID: item_id is not a line id';
     END;
+    -- The same line written two ways (letter case, braces) is still one line.
+    IF v_item_id = ANY (v_seen) THEN
+      RAISE EXCEPTION 'CONFIDENCE_INVALID: a line is listed more than once';
+    END IF;
+    v_seen := v_seen || v_item_id;
     v_level := v_entry ->> 'level';
     SELECT * INTO v_item FROM quote_items WHERE id = v_item_id AND quote_id = p_quote_id FOR UPDATE;
     IF NOT FOUND THEN
@@ -1395,7 +1411,7 @@ BEGIN
         ('public._booking_line_remaining(uuid)', '18716d26073d003bc57b112f31736033'),
         ('public._sync_planned_holds(uuid,uuid)', 'ff34aa519c7c3dc5f5769079c9d8bf1b'),
         ('public.get_purchasing_plan(integer)', '7ffbeb47402428b7d320ef744a867fbc'),
-        ('public._rollover_quote_to_season_replay_impl_20261015(uuid,integer,uuid,text)', '1c29e7de0a5c78d42c73d0f933b9b75a')) AS pin(sig, body_md5)
+        ('public._rollover_quote_to_season_replay_impl_20261015(uuid,integer,uuid,text)', '65aeddf64d1294f60495f2c77f91e99b')) AS pin(sig, body_md5)
       LEFT JOIN pg_proc p ON p.oid = to_regprocedure(pin.sig)
      WHERE p.oid IS NULL OR md5(replace(p.prosrc, chr(13), '')) IS DISTINCT FROM pin.body_md5
   ) OR EXISTS (SELECT 1 FROM pg_temp.quote_line_level_acl a JOIN pg_proc p ON p.oid = a.oid WHERE p.proacl::text IS DISTINCT FROM a.acl)

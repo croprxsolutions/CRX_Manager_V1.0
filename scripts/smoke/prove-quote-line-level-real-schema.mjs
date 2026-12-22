@@ -154,6 +154,8 @@ try {
   refused(setLevels(REP, q, [{ item_id: ids[0], level: 'maybe' }]), 'LINE_ALREADY_DRAWN', 'drawn line');
   assert.equal(holds(q), '1:6,2:10,3:10,5:10', 'the draw came off the Firm line');
   refused(setLevels(REP, q, [{ item_id: ids[2], level: 'firm' }, { item_id: ids[2], level: 'maybe' }]), 'CONFIDENCE_INVALID', 'a line twice');
+  refused(setLevels(REP, q, [{ item_id: ids[2], level: 'firm' }, { item_id: ids[2].toUpperCase(), level: 'maybe' }]), 'CONFIDENCE_INVALID',
+    'a line twice in two letter cases');
   console.log('[qll] a drawn line is refused; the draw came off the Firm line; a line listed twice is refused');
 
   // Attack run (MED): making another line of the product Firm must not move the draw off the ordered line.
@@ -242,6 +244,8 @@ try {
   const rolled = must(rpc(REP, `public.rollover_quote_to_season('${roll}', 2028, '${REP}', '${key('roll')}')`), 'rollover').quote_id;
   assert.equal(scalar(`SELECT string_agg(COALESCE(confidence, '-'), ',' ORDER BY sort_order) FROM public.quote_items WHERE quote_id = '${rolled}';`),
     'firm,none,-', 'rolled-over lines keep their own levels');
+  assert.equal(scalar(`SELECT count(*) FROM public.quote_section_confidence_changes WHERE quote_id = '${rolled}' AND source = 'rollover' AND item_id IS NOT NULL;`),
+    '2', 'each carried line level has its own history row');
   console.log('[qll] rollover keeps each line\'s own level');
 
   // ---- ROLLBACK.

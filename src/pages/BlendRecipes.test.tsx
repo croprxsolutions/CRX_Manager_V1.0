@@ -391,9 +391,10 @@ describe('BlendRecipes editor open order (#2918)', () => {
     const recipeA = { ...BLANK_UNIT_RECIPE, id: 'recipe-a', name: 'Recipe A' };
     const recipeB = { ...BLANK_UNIT_RECIPE, id: 'recipe-b', name: 'Recipe B' };
     const itemFor = (recipeId: string, product: typeof LIQUID_PRODUCT) => ({
-      id: `item-${recipeId}`, product_id: product.id, quantity: 1, unit: 'Ea', rate_per_acre: 1,
+      id: `item-${recipeId}`, product_id: product.id, quantity: 1, unit: 'Ea', rate_per_acre: product === DRY_PRODUCT ? 7 : 1,
       price_per_unit_cents: null, sort_order: 0, notes: null, product: { product_name: product.product_name },
     });
+    mockRpc.mockResolvedValue({ data: { recipe_id: recipeB.id, created: false }, error: null });
     // Hold each recipe's ingredient read until the test releases it.
     const release: Record<string, () => void> = {};
     mockTables({ recipes: [recipeA, recipeB] });
@@ -425,6 +426,13 @@ describe('BlendRecipes editor open order (#2918)', () => {
     expect(screen.queryByLabelText(/^Unit for Liquid Product$/)).toBeNull();
     expect(screen.getByLabelText(/^Unit for Dry Product$/)).toBeInTheDocument();
     expect(screen.getByPlaceholderText(/Corn Pre-Emerge Standard/)).toHaveValue('Recipe B');
+
+    // The save must carry Recipe B's own id, product and rate.
+    fireEvent.click(screen.getByRole('button', { name: 'Save Changes' }));
+    await waitFor(() => expect(mockRpc).toHaveBeenCalledWith('save_blend_recipe', expect.objectContaining({
+      p_recipe_id: recipeB.id, p_name: 'Recipe B',
+      p_items: [expect.objectContaining({ product_id: DRY_PRODUCT.id, rate_per_acre: 7 })],
+    })));
   });
 
   it('does not reopen the editor when a recipe\'s ingredients arrive after Cancel', async () => {
@@ -462,10 +470,12 @@ describe('BlendRecipes editor while a recipe loads or saves (#2918, Sol r1)', ()
     price_per_unit_cents: null, sort_order: 0, notes: null, product: { product_name: LIQUID_PRODUCT.product_name },
   };
   let release: Record<string, (reply?: { data: unknown; error: unknown }) => void>;
+  let rejectRead: Record<string, (reason: unknown) => void>;
 
   beforeEach(() => {
     vi.clearAllMocks();
     release = {};
+    rejectRead = {};
     mockTables({ recipes: [recipeA, recipeB] });
     const baseFrom = mockFrom.getMockImplementation()!;
     // Recipe A's ingredients arrive at once; Recipe B's wait until the test releases them.
@@ -477,7 +487,10 @@ describe('BlendRecipes editor while a recipe loads or saves (#2918, Sol r1)', ()
       chain.eq = (_col: string, value: string) => { recipeId = value; return chain; };
       chain.order = () => (recipeId === recipeA.id
         ? Promise.resolve({ data: [itemA], error: null })
-        : new Promise((resolve) => { release[recipeId] = (reply) => resolve(reply ?? { data: [], error: null }); }));
+        : new Promise((resolve, reject) => {
+          release[recipeId] = (reply) => resolve(reply ?? { data: [], error: null });
+          rejectRead[recipeId] = reject;
+        }));
       return chain;
     });
   });
@@ -524,6 +537,9 @@ describe('BlendRecipes editor while a recipe loads or saves (#2918, Sol r1)', ()
     expect(screen.getByRole('button', { name: 'Cancel' })).toBeDisabled();
     expect(screen.getByRole('button', { name: /Add Product/ })).toBeDisabled();
     fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Close' }));
+    fireEvent.click(document.querySelector('[role="dialog"] > [aria-hidden="true"]')!);
+    fireEvent.keyDown(document, { key: 'Escape' });
     expect(screen.getByPlaceholderText(/Corn Pre-Emerge Standard/)).toHaveValue('Recipe A');
 
     await act(async () => { finishSave({ data: { recipe_id: recipeA.id, created: false }, error: null }); });
@@ -538,5 +554,132 @@ describe('BlendRecipes editor while a recipe loads or saves (#2918, Sol r1)', ()
     fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
     await act(async () => { release[recipeB.id](); });
     expect(screen.queryByRole('button', { name: 'Cancel' })).toBeNull();
+  });
+
+  const nameBox = () => screen.getByPlaceholderText(/Corn Pre-Emerge Standard/);
+  const itemFields = () => [
+    screen.getByRole('combobox', { name: 'Product 1' }), screen.getByLabelText(/^Unit for Liquid Product$/),
+    screen.getByPlaceholderText('Qty'), screen.getByPlaceholderText('Rate/ac'), screen.getByPlaceholderText('$/unit'),
+  ];
+  /** Opens Recipe A, renames it and clicks Save; the test answers the save by hand. */
+  async function saveRenamedA() {
+    let finish: (reply: unknown) => void = () => {};
+    mockRpc.mockImplementation(() => new Promise((resolve) => { finish = resolve; }));
+    render(<BlendRecipes />);
+    fireEvent.click(await screen.findByText('Recipe A'));
+    await screen.findByLabelText(/^Unit for Liquid Product$/);
+    fireEvent.change(nameBox(), { target: { value: 'Renamed' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save Changes' }));
+    await waitFor(() => expect(mockRpc).toHaveBeenCalledTimes(1));
+    return (reply: unknown) => act(async () => { finish(reply); });
+  }
+
+  it('locks every field while a save runs, and a failed save unlocks them with the typing kept (#3139)', async () => {
+    const answer = await saveRenamedA();
+    const fields = [nameBox(), screen.getByPlaceholderText('Optional description...'), ...itemFields()];
+    fields.forEach((field) => expect(field).toBeDisabled());
+
+    await answer({ data: null, error: new Error('Network lost') });
+    fields.forEach((field) => expect(field).toBeEnabled());
+    expect(nameBox()).toHaveValue('Renamed');
+  });
+
+  it('opens no other recipe while a save runs (#3139)', async () => {
+    const answer = await saveRenamedA();
+    const reads = () => mockFrom.mock.calls.filter(([table]) => table === 'blend_recipe_items').length;
+    const before = reads();
+    fireEvent.click(screen.getByText('Recipe A'));
+    fireEvent.click(screen.getByText('Recipe B'));
+    fireEvent.click(screen.getByRole('button', { name: /New Recipe/ }));
+    expect(reads()).toBe(before);
+    expect(nameBox()).toHaveValue('Renamed');
+    expect(mockToast).toHaveBeenCalledWith('info', 'A recipe is still saving. Open another one when it finishes.');
+
+    await answer({ data: { recipe_id: recipeA.id, created: false }, error: null });
+    expect(screen.queryByRole('button', { name: 'Save Changes' })).toBeNull();
+  });
+
+  it('offers no pre-save rows to reopen when the list cannot be read again after a save (#3139)', async () => {
+    const answer = await saveRenamedA();
+    const working = mockFrom.getMockImplementation()!;
+    mockFrom.mockImplementation((table: string) => (table === 'blend_recipes'
+      ? buildChain({ data: null, error: { message: 'timeout' } }) : working(table)));
+    await answer({ data: { recipe_id: recipeA.id, created: false }, error: null });
+    const retry = await screen.findByRole('button', { name: /try again/i });
+    expect(screen.queryByText('Recipe A')).toBeNull();
+
+    mockFrom.mockImplementation(working);
+    fireEvent.click(retry);
+    expect(await screen.findByText('Recipe A')).toBeInTheDocument();
+  });
+
+  it('reads the list again after a save whose reply was lost, before the recipe can be reopened (#3139)', async () => {
+    const answer = await saveRenamedA();
+    // The save went through, but its reply never arrived.
+    const working = mockFrom.getMockImplementation()!;
+    let listReply: () => void = () => {};
+    mockFrom.mockImplementation((table: string) => {
+      if (table !== 'blend_recipes') return working(table);
+      const chain: Record<string, unknown> = {};
+      for (const name of ['select', 'is']) chain[name] = () => chain;
+      chain.order = () => new Promise((resolve) => {
+        listReply = () => resolve({ data: [{ ...recipeA, name: 'Renamed' }, recipeB], error: null });
+      });
+      return chain;
+    });
+    await answer({ data: null, error: new TypeError('Failed to fetch') });
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    expect(screen.queryByText('Recipe A')).toBeNull();
+
+    await act(async () => { listReply(); });
+    fireEvent.click(await screen.findByText('Renamed'));
+    await screen.findByLabelText(/^Unit for Liquid Product$/);
+    expect(nameBox()).toHaveValue('Renamed');
+  });
+
+  it('offers Try again when the list read is rejected, instead of loading forever (#3139)', async () => {
+    const working = mockFrom.getMockImplementation()!;
+    mockFrom.mockImplementation((table: string) => {
+      if (table !== 'blend_recipes') return working(table);
+      const chain: Record<string, unknown> = {};
+      for (const name of ['select', 'is']) chain[name] = () => chain;
+      chain.order = () => Promise.reject(new TypeError('Failed to fetch'));
+      return chain;
+    });
+    render(<BlendRecipes />);
+    expect(await screen.findByRole('button', { name: /try again/i })).toBeInTheDocument();
+    expect(mockToast).toHaveBeenCalledWith('error', 'Failed to load recipes');
+    expect(mockSentryCaptureException).toHaveBeenCalledWith(expect.any(TypeError));
+  });
+
+  it('says the products are loading and locks the details until they arrive (#3139)', async () => {
+    await openAThenB();
+    expect(screen.getByRole('status')).toHaveTextContent('Loading this recipe’s products');
+    expect(screen.queryByText('No products added yet')).toBeNull();
+    expect(nameBox()).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Cancel' })).toBeEnabled();
+
+    await act(async () => { release[recipeB.id](); });
+    expect(screen.queryByRole('status')).toBeNull();
+    expect(screen.getByText('No products added yet')).toBeInTheDocument();
+    expect(nameBox()).toBeEnabled();
+  });
+
+  it('closes the editor with a message when the ingredient read is rejected (#3139)', async () => {
+    await openAThenB();
+    await act(async () => { rejectRead[recipeB.id](new TypeError('Failed to fetch')); });
+    expect(mockToast).toHaveBeenCalledWith('error', 'Failed to load recipe items: Failed to fetch');
+    expect(mockSentryCaptureException).toHaveBeenCalledWith(expect.any(TypeError),
+      { tags: { source: 'fetch', action: 'load_recipe_items' } });
+    expect(screen.queryByRole('button', { name: 'Save Changes' })).toBeNull();
+  });
+
+  it('ignores a rejected read for a recipe that is no longer open (#3139)', async () => {
+    await openAThenB();
+    fireEvent.click(screen.getByText('Recipe A'));
+    await screen.findByLabelText(/^Unit for Liquid Product$/);
+    await act(async () => { rejectRead[recipeB.id](new TypeError('Failed to fetch')); });
+    expect(nameBox()).toHaveValue('Recipe A');
+    expect(mockToast).not.toHaveBeenCalledWith('error', expect.anything());
   });
 });

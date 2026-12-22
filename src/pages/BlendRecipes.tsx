@@ -18,6 +18,7 @@ import { useIdempotencyKey } from '../hooks/useIdempotencyKey';
 import { useUnresolvedIntent, UNRESOLVED_INTENT_MESSAGE } from '../hooks/useUnresolvedIntent';
 import { fingerprintIntentPayload } from '../lib/idempotency';
 import { Sentry } from '../lib/sentry';
+import { sanitizeError } from '../lib/errorSanitizer';
 import { PRODUCT_COLUMNS } from '../lib/costFields';
 import { fetchAllRows } from '../lib/pagedRead';
 import UnitSelect from '../components/blendtickets/UnitSelect';
@@ -82,6 +83,7 @@ export default function BlendRecipes() {
   const [unitConversions, setUnitConversions] = useState<UnitConversion[]>([]);
   const [unitLoad, setUnitLoad] = useState<UnitLoadState>('pending');
   const [loading, setLoading] = useState(true);
+  const [recipesFailed, setRecipesFailed] = useState(false);
   const [typeFilter, setTypeFilter] = useState('');
   const [cropFilter, setCropFilter] = useState('');
 
@@ -103,48 +105,54 @@ export default function BlendRecipes() {
   // Each editor open (or close) takes a new number; a recipe's ingredients that arrive after the
   // user opened another recipe, or closed the editor, are dropped (#2918).
   const editorOpenSeq = useRef(0);
-  // While a saved recipe's ingredients load, the editor shows none and Save and Add Product wait,
-  // so nothing typed or shown can belong to the previously opened recipe (#2918).
+  // While a saved recipe's ingredients load, the editor shows none and the whole form waits, so nothing
+  // typed or shown can belong to the previously opened recipe (#2918) or be lost if the read fails (#3139).
   const [itemsLoading, setItemsLoading] = useState(false);
   const savingRef = useRef(false);
+  // Set from the moment a save is sent until it is confirmed: a save whose reply was lost may still have gone through.
+  const saveUnconfirmedRef = useRef(false);
 
   const fetchRecipes = useCallback(async () => {
     setLoading(true);
-    // PR-07 follow-up: dropped creator FK embed; resolved via profile_public_view.
-    const { data, error } = await supabase
-      .from('blend_recipes')
-      .select('*, items:blend_recipe_items(count)')
-      .is('deleted_at', null)
-      .order('name');
+    try {
+      // PR-07 follow-up: dropped creator FK embed; resolved via profile_public_view.
+      const { data, error } = await supabase
+        .from('blend_recipes')
+        .select('*, items:blend_recipe_items(count)')
+        .is('deleted_at', null)
+        .order('name');
 
-    if (error) {
-      Sentry.captureException(error);
+      if (error) throw error;
+
+      const creatorIds = [...new Set(
+        ((data || []) as Array<{ created_by?: string | null }>)
+          .map((r) => r.created_by)
+          .filter(Boolean) as string[]
+      )];
+      const creatorMap: Record<string, string> = {};
+      if (creatorIds.length > 0) {
+        const { data: creators } = await supabase
+          .from('profile_public_view')
+          .select('id, full_name')
+          .in('id', creatorIds);
+        ((creators || []) as { id: string; full_name: string }[]).forEach((c: { id: string; full_name: string }) => { creatorMap[c.id] = c.full_name; });
+      }
+
+      const rows: RecipeRow[] = ((data || []) as Array<RecipeDbRow & { created_by?: string | null }>).map((r) => ({
+        ...r,
+        item_count: r.items?.[0]?.count || 0,
+        creator_name: r.created_by ? creatorMap[r.created_by] || 'Unknown' : 'Unknown',
+      })) as RecipeRow[];
+      setRecipes(rows);
+      setRecipesFailed(false);
+    } catch (err: unknown) {
+      Sentry.captureException(err);
       toast('error', 'Failed to load recipes');
+      // Never leave the old rows up: after a save they would open the editor with pre-save details (#3139).
+      setRecipesFailed(true);
+    } finally {
       setLoading(false);
-      return;
     }
-
-    const creatorIds = [...new Set(
-      ((data || []) as Array<{ created_by?: string | null }>)
-        .map((r) => r.created_by)
-        .filter(Boolean) as string[]
-    )];
-    const creatorMap: Record<string, string> = {};
-    if (creatorIds.length > 0) {
-      const { data: creators } = await supabase
-        .from('profile_public_view')
-        .select('id, full_name')
-        .in('id', creatorIds);
-      ((creators || []) as { id: string; full_name: string }[]).forEach((c: { id: string; full_name: string }) => { creatorMap[c.id] = c.full_name; });
-    }
-
-    const rows: RecipeRow[] = ((data || []) as Array<RecipeDbRow & { created_by?: string | null }>).map((r) => ({
-      ...r,
-      item_count: r.items?.[0]?.count || 0,
-      creator_name: r.created_by ? creatorMap[r.created_by] || 'Unknown' : 'Unknown',
-    })) as RecipeRow[];
-    setRecipes(rows);
-    setLoading(false);
   }, [toast]);
 
   // Every active product, page by page: the item pickers list it and Save checks
@@ -207,9 +215,19 @@ export default function BlendRecipes() {
     editorOpenSeq.current += 1;
     setItemsLoading(false);
     setShowEditor(false);
+    // Read the list again before a recipe can be reopened, or it could show, and save back, the old details (#3139).
+    if (saveUnconfirmedRef.current) {
+      saveUnconfirmedRef.current = false;
+      fetchRecipes();
+    }
   };
 
   const openEditor = async (recipe?: RecipeRow) => {
+    // A recipe opened during its own save would show its pre-save ingredients (#3139).
+    if (savingRef.current) {
+      toast('info', 'A recipe is still saving. Open another one when it finishes.');
+      return;
+    }
     // Codex P2 fix (PR #59, 2026-05-16): reset saveRecipeIdem on every editor
     // open. The page-scoped key was shared across all recipes; if save A
     // succeeded but the response was lost, opening the editor for recipe B
@@ -229,40 +247,43 @@ export default function BlendRecipes() {
         crop_type: recipe.crop_type || '',
         timing: recipe.timing || '',
       });
-      // Load items
-      const { data, error: itemsErr } = await supabase
-        .from('blend_recipe_items')
-        .select('*, product:products(product_name)')
-        .eq('recipe_id', recipe.id)
-        .order('sort_order');
-      // Another recipe was opened, or the editor closed, while these ingredients loaded.
-      if (seq !== editorOpenSeq.current) return;
-      if (itemsErr) {
-        toast('error', 'Failed to load recipe items: ' + itemsErr.message);
+      try {
+        const { data, error } = await supabase
+          .from('blend_recipe_items')
+          .select('*, product:products(product_name)')
+          .eq('recipe_id', recipe.id)
+          .order('sort_order');
+        if (error) throw error;
+        // Another recipe was opened, or the editor closed, while these ingredients loaded.
+        if (seq !== editorOpenSeq.current) return;
+        setEditItems(
+          ((data || []) as RecipeItemDbRow[]).map((item) => ({
+            id: item.id,
+            product_id: item.product_id,
+            product_name: item.product?.product_name || item.product_name || '',
+            quantity: item.quantity,
+            unit: item.unit,
+            rate_per_acre: item.rate_per_acre,
+            price_input: item.price_per_unit_cents ? (item.price_per_unit_cents / 100).toString() : '',
+            sort_order: item.sort_order,
+            notes: item.notes || '',
+          }))
+        );
+        setItemsLoading(false);
+      } catch (err: unknown) {
+        Sentry.captureException(err, { tags: { source: 'fetch', action: 'load_recipe_items' } });
+        // An error reply and a rejected read end the same way; a late failure belongs to no open editor.
+        if (seq !== editorOpenSeq.current) return;
+        toast('error', 'Failed to load recipe items: ' + sanitizeError(err));
         closeEditor();
-        return;
       }
-      setItemsLoading(false);
-      setEditItems(
-        ((data || []) as RecipeItemDbRow[]).map((item) => ({
-          id: item.id,
-          product_id: item.product_id,
-          product_name: item.product?.product_name || item.product_name || '',
-          quantity: item.quantity,
-          unit: item.unit,
-          rate_per_acre: item.rate_per_acre,
-          price_input: item.price_per_unit_cents ? (item.price_per_unit_cents / 100).toString() : '',
-          sort_order: item.sort_order,
-          notes: item.notes || '',
-        }))
-      );
     } else {
       setEditId(null);
       setItemsLoading(false);
       setForm({ name: '', description: '', recipe_type: 'generic', crop_type: '', timing: '' });
       setEditItems([]);
+      setShowEditor(true);
     }
-    setShowEditor(true);
   };
 
   const handleSave = async () => {
@@ -356,6 +377,7 @@ export default function BlendRecipes() {
         // path replaces all items in the same statement, so a failed insert
         // can't wipe the recipe's items (the DELETE rolls back too).
         const saveKey = saveRecipeIdem.getKey();
+        saveUnconfirmedRef.current = true;
         const { data, error } = await supabase.rpc('save_blend_recipe', {
           p_recipe_id: editId as string,
           p_name: form.name.trim(),
@@ -386,6 +408,7 @@ export default function BlendRecipes() {
         // Close only the editor this save came from, never one opened since (Sol r1 on #2918).
         // onSuccess runs before the loading flag clears, so release the save lock first.
         savingRef.current = false;
+        saveUnconfirmedRef.current = false;
         if (saveSeq === editorOpenSeq.current) closeEditor();
         fetchRecipes();
       },
@@ -629,6 +652,8 @@ export default function BlendRecipes() {
               </Button>
             }
             loading={loading}
+            loadError={recipesFailed}
+            onRetry={fetchRecipes}
             filters={
               <div className="flex gap-2 items-center">
                 <select
@@ -659,8 +684,9 @@ export default function BlendRecipes() {
       </Card>
 
       {/* Recipe Editor Modal */}
-      <Modal open={showEditor} onClose={closeEditor} title={editId ? 'Edit Recipe' : 'New Recipe'} size="large">
-        <div className="space-y-4">
+      <Modal open={showEditor} onClose={closeEditor} closeDisabled={saving} title={editId ? 'Edit Recipe' : 'New Recipe'} size="large">
+        {/* Locked while a save runs or the ingredients load, so nothing typed then can be lost (#3139). */}
+        <fieldset disabled={saving || itemsLoading} className="m-0 min-w-0 border-0 p-0 space-y-4">
           <div>
             <label className="block text-sm font-medium text-gray-700 mb-1">Recipe Name *</label>
             <Input
@@ -677,7 +703,7 @@ export default function BlendRecipes() {
               value={form.description}
               onChange={(e) => setForm({ ...form, description: e.target.value })}
               rows={2}
-              className="w-full px-3 py-2 border border-gray-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-crx-green/20 focus:border-crx-green text-sm"
+              className="w-full px-3 py-2 border border-gray-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-crx-green/20 focus:border-crx-green text-sm disabled:opacity-50 disabled:bg-gray-50"
               placeholder="Optional description..."
             />
           </div>
@@ -688,7 +714,7 @@ export default function BlendRecipes() {
               <select
                 value={form.recipe_type}
                 onChange={(e) => setForm({ ...form, recipe_type: e.target.value as RecipeType })}
-                className="w-full px-3 py-2 text-sm border border-gray-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-crx-green/20 focus:border-crx-green"
+                className="w-full px-3 py-2 text-sm border border-gray-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-crx-green/20 focus:border-crx-green disabled:opacity-50 disabled:bg-gray-50"
               >
                 <option value="generic">Generic</option>
                 <option value="crop_specific">Crop Specific</option>
@@ -701,7 +727,7 @@ export default function BlendRecipes() {
                   <select
                     value={form.crop_type}
                     onChange={(e) => setForm({ ...form, crop_type: e.target.value })}
-                    className="w-full px-3 py-2 text-sm border border-gray-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-crx-green/20 focus:border-crx-green"
+                    className="w-full px-3 py-2 text-sm border border-gray-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-crx-green/20 focus:border-crx-green disabled:opacity-50 disabled:bg-gray-50"
                   >
                     <option value="">Select Crop</option>
                     {CROP_OPTIONS.map((c) => (
@@ -714,7 +740,7 @@ export default function BlendRecipes() {
                   <select
                     value={form.timing}
                     onChange={(e) => setForm({ ...form, timing: e.target.value })}
-                    className="w-full px-3 py-2 text-sm border border-gray-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-crx-green/20 focus:border-crx-green"
+                    className="w-full px-3 py-2 text-sm border border-gray-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-crx-green/20 focus:border-crx-green disabled:opacity-50 disabled:bg-gray-50"
                   >
                     <option value="">Select Timing</option>
                     {TIMING_OPTIONS.map((t) => (
@@ -730,7 +756,7 @@ export default function BlendRecipes() {
           <div>
             <div className="flex items-center justify-between mb-2">
               <label className="text-sm font-medium text-gray-700">Products</label>
-              <Button size="sm" variant="secondary" onClick={addItem} disabled={productsFailed || productsLoading || itemsLoading || saving}>
+              <Button size="sm" variant="secondary" onClick={addItem} disabled={productsFailed || productsLoading}>
                 <Plus className="w-3 h-3" /> Add Product
               </Button>
             </div>
@@ -758,7 +784,7 @@ export default function BlendRecipes() {
                       }
                     }}
                     aria-label={`Product ${idx + 1}`}
-                    className="flex-1 px-2 py-1.5 text-sm border border-gray-200 rounded focus:outline-none focus:ring-1 focus:ring-crx-green"
+                    className="flex-1 px-2 py-1.5 text-sm border border-gray-200 rounded focus:outline-none focus:ring-1 focus:ring-crx-green disabled:opacity-50 disabled:bg-gray-50"
                   >
                     <option value="">Select Product</option>
                     {products.map((p) => (
@@ -773,7 +799,7 @@ export default function BlendRecipes() {
                     // refuse a third decimal (or an exponent) so what is shown is what is saved.
                     onText={(text) => (/[eE]|\.\d{3}/.test(text) ? false : updateItem(idx, 'quantity', parseFloat(text) || 0))}
                     placeholder="Qty"
-                    className="w-20 px-2 py-1.5 text-sm border border-gray-200 rounded focus:outline-none focus:ring-1 focus:ring-crx-green"
+                    className="w-20 px-2 py-1.5 text-sm border border-gray-200 rounded focus:outline-none focus:ring-1 focus:ring-crx-green disabled:opacity-50 disabled:bg-gray-50"
                   />
                   <div className="w-28 shrink-0">
                     <UnitSelect
@@ -784,7 +810,6 @@ export default function BlendRecipes() {
                       inventoryUnit={products.find((p) => p.id === item.product_id)?.inventory_unit}
                       value={item.unit}
                       onChange={(value) => updateItem(idx, 'unit', value)}
-                      disabled={saving}
                       ariaLabel={`Unit for ${item.product_name || `product ${idx + 1}`}`}
                     />
                   </div>
@@ -794,7 +819,7 @@ export default function BlendRecipes() {
                     value={item.rate_per_acre ?? ''}
                     onChange={(e) => updateItem(idx, 'rate_per_acre', e.target.value ? parseFloat(e.target.value) : null)}
                     placeholder="Rate/ac"
-                    className="w-24 px-2 py-1.5 text-sm border border-gray-200 rounded focus:outline-none focus:ring-1 focus:ring-crx-green"
+                    className="w-24 px-2 py-1.5 text-sm border border-gray-200 rounded focus:outline-none focus:ring-1 focus:ring-crx-green disabled:opacity-50 disabled:bg-gray-50"
                   />
                   <input
                     type="text"
@@ -803,25 +828,28 @@ export default function BlendRecipes() {
                     onChange={(e) => updateItem(idx, 'price_input', e.target.value)}
                     placeholder="$/unit"
                     title="Price per unit (optional) — seeds the job's chemical price when this recipe is loaded"
-                    className="w-24 px-2 py-1.5 text-sm border border-gray-200 rounded focus:outline-none focus:ring-1 focus:ring-crx-green"
+                    className="w-24 px-2 py-1.5 text-sm border border-gray-200 rounded focus:outline-none focus:ring-1 focus:ring-crx-green disabled:opacity-50 disabled:bg-gray-50"
                   />
-                  <button onClick={() => removeItem(idx)} className="text-red-400 hover:text-red-600 p-1">
+                  <button onClick={() => removeItem(idx)} className="text-red-400 hover:text-red-600 p-1 disabled:opacity-50">
                     <Trash2 className="w-4 h-4" />
                   </button>
                 </div>
               ))}
-              {editItems.length === 0 && (
+              {itemsLoading && (
+                <p role="status" className="text-sm text-gray-500 text-center py-4">Loading this recipe’s products…</p>
+              )}
+              {editItems.length === 0 && !itemsLoading && (
                 <p className="text-sm text-gray-400 text-center py-4">No products added yet</p>
               )}
             </div>
           </div>
+        </fieldset>
 
-          <div className="flex justify-end gap-2 pt-2 border-t">
-            <Button variant="secondary" onClick={closeEditor} disabled={saving}>Cancel</Button>
-            <Button onClick={handleSave} loading={saving} disabled={productsFailed || productsLoading || itemsLoading}>
-              {editId ? 'Save Changes' : 'Create Recipe'}
-            </Button>
-          </div>
+        <div className="mt-4 flex justify-end gap-2 pt-2 border-t">
+          <Button variant="secondary" onClick={closeEditor} disabled={saving}>Cancel</Button>
+          <Button onClick={handleSave} loading={saving} disabled={productsFailed || productsLoading || itemsLoading}>
+            {editId ? 'Save Changes' : 'Create Recipe'}
+          </Button>
         </div>
       </Modal>
 

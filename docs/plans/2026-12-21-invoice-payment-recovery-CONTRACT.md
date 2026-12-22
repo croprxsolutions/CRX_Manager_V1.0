@@ -51,3 +51,10 @@ Astra (gpt-6.3-astra, high) challenged this contract once on 2026-12-21: 52 poin
 - **Already decided for #4207 or unchanged today (6):** 7, 15, 25, 39, 43, 44.
 - **Separate, existing (1):** a posted invoice with a zero balance would send a whole payment to prepay (30).
 - **Declined (2):** dropping the retry in place (51) would remove a safe path staff have today; moving the form to its own component (52) is a larger change to a shared screen than this needs.
+
+## Review corrections (Opus on 63ad7d2bef, 2026-12-22)
+
+- A posted credit memo or zero-balance invoice takes none of a payment: the invoice part is never below zero, so the receipt (all prepay) matches. Whether Record payment should show there at all is a separate business choice.
+- Any reply that lands after the clerk moved to another invoice names the paid invoice and stays until dismissed, whether refused or unknown.
+- A confirmed payment is settled first and shown afterwards, so trouble showing it can never make it look unconfirmed or free the form to send a new one.
+- An unusable reply says in plain words that the payment was not confirmed.

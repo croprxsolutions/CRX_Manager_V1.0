@@ -8,7 +8,9 @@ export interface PaymentReceipt {
 
 const count = (n: number) => Number.isSafeInteger(n) && n >= 0;
 
-/** Accept allocate_payment's answer only when it is a receipt for exactly what was sent. Anything else is unconfirmed. */
+// The reply must describe the payment that was sent. allocate_payment pays each invoice exactly what was asked and
+// puts the rest in prepay, and a replay returns the first reply to the same request, so an honest reply always matches.
+// Anything else is unconfirmed.
 export function requireConfirmedReceipt(result: PaymentReceipt, sent: { cents: number; allocatedCents: number }) {
   if (result?.success !== true || typeof result.allocation_set_id !== 'string'
     || !/^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i.test(result.allocation_set_id)

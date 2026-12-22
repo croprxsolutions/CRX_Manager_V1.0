@@ -1098,7 +1098,7 @@ describe('InvoiceDetail — Record Payment duplicate and retry warnings', () => 
     it('a refusal that lands after the move is a message, not a form on the next invoice', async () => {
       const save = await moveDuringSave();
       await act(async () => { save.finish(refused); await save.heldSave; });
-      await waitFor(() => expect(mockToast).toHaveBeenCalledWith('error', expect.stringContaining('may have saved')));
+      await waitFor(() => expect(mockToast).toHaveBeenCalledWith('error', 'The $500.00 payment on invoice INV-PAY was not confirmed. It may already be saved.', { sticky: true }));
       expect(screen.queryByRole('dialog', { name: 'Record Payment' })).not.toBeInTheDocument();
     });
   });

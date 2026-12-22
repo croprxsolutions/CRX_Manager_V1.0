@@ -283,8 +283,6 @@ function paymentArgs(
   };
 }
 
-// The reply must describe the payment that was sent. allocate_payment pays each invoice exactly what was asked and
-// puts the rest in prepay, and a replay returns the first reply to the same request, so an honest reply always matches.
 export default function PaymentsPage() {
   const { profile } = useAuth();
   const [session, setSession] = useState(0);

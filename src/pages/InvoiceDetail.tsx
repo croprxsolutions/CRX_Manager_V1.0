@@ -1866,8 +1866,9 @@ function InvoiceDetail({ routeArea }: InvoiceDetailProps) {
     // Overpay -> prepay credit (parity with the Payments/allocation screen): cap this
     // invoice's allocation at its own balance and let allocate_payment bank any excess as
     // a prepay credit, instead of rejecting the whole payment for exceeding the balance.
-    const allocationCents = Math.min(payAllocationCents !== null && payAllocationCents <= amountCents ? payAllocationCents : amountCents,
-      invoice.balance_cents || 0);
+    // A credit memo's balance is below zero: it takes none of the payment.
+    const allocationCents = Math.max(0, Math.min(payAllocationCents !== null && payAllocationCents <= amountCents ? payAllocationCents : amountCents,
+      invoice.balance_cents || 0));
     const payment: PaymentEntry = {
       invoiceId: id,
       customerId: invoice.customer_id,
@@ -1940,31 +1941,51 @@ function InvoiceDetail({ routeArea }: InvoiceDetailProps) {
     // sent no longer binds the next try. The mismatch refusal says an earlier attempt may have saved, so it keeps it.
     // A refusal of a retry says nothing about an earlier attempt that was never answered.
     const retryRefused = hasRpcCode(err, RpcErrorCodes.IDEMPOTENCY_ARGUMENT_MISMATCH);
-    const uncertain = earlierUnconfirmed || retryRefused || !isDefinitiveRpcRejection(err);
+    const refused = !retryRefused && isDefinitiveRpcRejection(err);
+    const uncertain = earlierUnconfirmed || !refused;
+    const notConfirmed = `The ${paymentName(entry)} was not confirmed. It may already be saved.`;
     if (!uncertain) overrideDayByKeyRef.current.delete(idemKey);
     if (!payMountedRef.current) {
       if (!uncertain) void tellAfterLeaving(`The ${paymentName(entry)} you recorded before leaving the page was refused. It was not saved.`);
       return uncertain;
     }
-    const current = payAttemptRef.current === attempt;
-    if (current) setUnconfirmedPayment(uncertain ? entry : null);
-    if (duplicate && uncertain && !(current && payClosedRef.current !== attempt)) {
-      toast('error', `The ${paymentName(entry)} was not confirmed. It may already be saved.`);
+    const reason = rpcAuthErrorMessage(err) ?? sanitizeError(err);
+    if (payAttemptRef.current !== attempt) {
+      // The clerk has moved on, so the message says which payment it means and stays until dismissed.
+      toast('error', uncertain ? notConfirmed
+        : `The ${paymentName(entry)} was refused${duplicate ? ' as a possible duplicate. It was not saved.' : `. It was not saved. ${reason}`}`, { sticky: true });
+      return uncertain;
+    }
+    setUnconfirmedPayment(uncertain ? entry : null);
+    const formOpen = payClosedRef.current !== attempt;
+    if (duplicate && uncertain && !formOpen) {
+      toast('error', notConfirmed);
     } else if (duplicate) {
       showDuplicateRefusal(
         duplicate,
-        current && payClosedRef.current !== attempt,
+        formOpen,
         (outcome) => setDuplicatePayment({ outcome, payment: entry, paymentDate: outcome.refusal?.effectivePaymentDate ?? firstDay }),
         toast,
       );
-    } else if (retryRefused && current) {
+    } else if (retryRefused) {
       // The form can be closed during the save, and this refusal has to be seen.
       setPayRetryRefused(true);
       setShowPayModal(true);
     } else {
-      toast('error', rpcAuthErrorMessage(err) ?? sanitizeError(err));
+      toast('error', refused ? reason : notConfirmed);
     }
     return uncertain;
+  };
+
+  // Runs after the save is settled, outside its try: trouble showing it must never look like a failed payment.
+  const afterPaymentConfirmed = (payment: PaymentEntry, receipt: PaymentReceipt, moved: boolean) => {
+    if (payment.filledOffer > 0) void warnIfDiscountMissed(payment.invoiceId, payment.filledOffer);
+    if (!payMountedRef.current) return;
+    try {
+      showPaymentRecorded(payment, receipt, moved);
+    } catch (err: unknown) {
+      Sentry.captureException(toSentryError(err), { extra: { context: 'show_recorded_payment' } });
+    }
   };
 
   // Leaves a warning on this browser before anything is sent, and holds it until the outcome is known. Not started: nothing
@@ -1982,21 +2003,19 @@ function InvoiceDetail({ routeArea }: InvoiceDetailProps) {
     return false;
   };
 
-  // Shows a confirmed payment and settles its warning. `moved`: the clerk is on another invoice now, so say which was paid.
+  // `moved`: the clerk is on another invoice now, so say which was paid.
   const showPaymentRecorded = ({ amountCents, invoiceNumber }: PaymentEntry, receipt: PaymentReceipt, moved: boolean) => {
-    recovery.continueReceipt();
-    if (!moved) setUnconfirmedPayment(null);
-    const payMsgParts = [`Payment of ${fmt(amountCents)} recorded${moved && invoiceNumber ? ` on invoice ${invoiceNumber}` : ''}`];
-    if (receipt.prepay_created_cents > 0) {
-      payMsgParts.push(`${fmt(receipt.prepay_created_cents)} added as prepay credit`);
-    }
-    toast('success', payMsgParts.join('. '));
     setDuplicatePayment(null);
     setShowPayModal(false);
     setPayAmount('');
     setPayRef('');
     setPayNotes('');
     fetchInvoice(id!);
+    const payMsgParts = [`Payment of ${fmt(amountCents)} recorded${moved && invoiceNumber ? ` on invoice ${invoiceNumber}` : ''}`];
+    if (receipt.prepay_created_cents > 0) {
+      payMsgParts.push(`${fmt(receipt.prepay_created_cents)} added as prepay credit`);
+    }
+    toast('success', payMsgParts.join('. '));
   };
 
   // `override` is Record Anyway: the same attempt (same retry key and details) with the database's token and the
@@ -2006,7 +2025,7 @@ function InvoiceDetail({ routeArea }: InvoiceDetailProps) {
     attempt: number,
     override?: { token: string; paymentDate: string },
   ) => {
-    const { invoiceId, customerId, amountCents, allocationCents, method, reference, notes, filledOffer } = payment;
+    const { invoiceId, customerId, amountCents, allocationCents, method, reference, notes } = payment;
     const onScreen = () => payMountedRef.current && payAttemptRef.current === attempt;
     if (paySendingRef.current) return;
     if (!onScreen()) { setPayingInvoice(false); return; }
@@ -2017,6 +2036,7 @@ function InvoiceDetail({ routeArea }: InvoiceDetailProps) {
     const earlierUnconfirmed = unconfirmedPayment !== null;
     if (!await startPayment(payment, firstDay, !!override, onScreen)) return;
     let uncertain = earlierUnconfirmed;
+    let confirmed: PaymentReceipt | null = null;
     try {
       if (!onScreen()) { void tellAfterLeaving(`The ${paymentName(payment)} was not sent.`); return; }
       if (override) overrideDayByKeyRef.current.set(idemKey, override.paymentDate);
@@ -2036,13 +2056,15 @@ function InvoiceDetail({ routeArea }: InvoiceDetailProps) {
       if (error) throw error;
       const allocResult = assertRpcResult<PaymentReceipt>(data, 'allocate_payment');
       requireConfirmedReceipt(allocResult, { cents: amountCents, allocatedCents: allocationCents });
+      // Settled together, so the form can never stay locked to a payment whose key is gone.
+      confirmed = allocResult;
       uncertain = false;
       recovery.confirmReceipt();
       payIdem.resetKeyFor(keyScope);
       overrideDayByKeyRef.current.delete(idemKey);
-      if (filledOffer > 0) void warnIfDiscountMissed(invoiceId, filledOffer);
-      // Nobody saw it confirmed: the next payment form says it is already saved.
-      if (payMountedRef.current) showPaymentRecorded(payment, allocResult, !onScreen());
+      if (onScreen()) setUnconfirmedPayment(null);
+      // Left the page, so nobody saw it confirmed: the next payment form says it is already saved.
+      if (payMountedRef.current) recovery.continueReceipt();
     } catch (err: unknown) {
       uncertain = handlePaymentFailure(err, attempt, payment, { idemKey, firstDay, earlierUnconfirmed });
     } finally {
@@ -2050,6 +2072,7 @@ function InvoiceDetail({ routeArea }: InvoiceDetailProps) {
       paySendingRef.current = false;
       setPayingInvoice(false);
     }
+    if (confirmed) afterPaymentConfirmed(payment, confirmed, !onScreen());
   };
 
   // Apply a credit memo to THIS open invoice. Loads the customer's available (posted, negative-

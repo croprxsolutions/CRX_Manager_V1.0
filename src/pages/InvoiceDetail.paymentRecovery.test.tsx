@@ -79,6 +79,7 @@ const duplicate = {
 const invoiceA = {
   id: 'inv-a', invoice_number: 'INV-A', invoice_type: 'chemical_sale', status: 'posted', customer_id: 'cust-1',
   invoice_date: '2026-09-13', payment_terms: 'Net 30', due_date: null, total_amount_cents: 50000, balance_cents: 50000,
+  discount_earned_cents: 0, discount_date: '2099-01-01',
   created_at: '2026-09-13T00:00:00Z',
 };
 // The same farm and the same balance: only the invoice differs.
@@ -493,6 +494,122 @@ describe('InvoiceDetail: Record Payment after a lost confirmation', () => {
     expect(await within(dialog).findByText(/Cannot protect this payment/)).toBeVisible();
     expect(payCalls()).toHaveLength(0);
     await waitFor(() => expect(within(dialog).getByRole('button', { name: /Record Payment/ })).toBeEnabled());
+  });
+
+  it.each([['credit memo', -20000], ['zero balance', 0]])('confirms a payment on a %s, which all goes to prepay', async (_name, balance) => {
+    invoices = [{ ...invoiceA, balance_cents: balance, invoice_type: balance < 0 ? 'credit_memo' : 'chemical_sale' }];
+    replies(receipt(0, 10000));
+    open();
+    const dialog = await form();
+    fireEvent.change(within(dialog).getByLabelText('Amount ($)'), { target: { value: '100' } });
+    send(dialog);
+    await waitFor(() => expect(mockToast).toHaveBeenCalledWith('success', 'Payment of $100.00 recorded. $100.00 added as prepay credit'));
+    expect(payCalls()[0].p_allocations).toEqual([]);
+    expect(stored()).toBeNull();
+    expect(screen.queryByRole('dialog')).toBeNull();
+  });
+
+  it.each([
+    ['lost', lost, /^The \$500\.00 payment on invoice INV-A was not confirmed\. It may already be saved/],
+    ['refused', refused, /^The \$500\.00 payment on invoice INV-A was refused\. It was not saved\./],
+    ['a duplicate', duplicate, /^The \$500\.00 payment on invoice INV-A was refused as a possible duplicate\. It was not saved/],
+  ])('names the invoice when a reply lands after moving to another one (%s)', async (_name, reply, text) => {
+    const wait = held();
+    mockRpc.mockImplementation((name: string) => (name === 'allocate_payment' ? wait.reply : Promise.resolve({ data: null, error: null })));
+    open();
+    send(await form());
+    await sent(1);
+    await go('Go B', 'INV-B');
+    await wait.finish(reply);
+    await waitFor(() => expect(mockToast).toHaveBeenCalledWith('error', expect.stringMatching(text), { sticky: true }));
+  });
+
+  it('says a payment was not confirmed in plain words when the reply is empty', async () => {
+    replies({ data: null, error: null });
+    open();
+    send(await form());
+    await errorShown();
+    expect(mockToast).toHaveBeenCalledWith('error', 'The $500.00 payment on invoice INV-A was not confirmed. It may already be saved.');
+  });
+
+  it('refuses a retry after 23 hours, before the database can forget the first attempt', async () => {
+    replies(lost);
+    open();
+    await loseFirstPayment();
+    vi.useFakeTimers({ toFake: ['Date'], now: Date.now() + 23 * 60 * 60 * 1000 });
+    try {
+      const dialog = screen.getByRole('dialog', { name: 'Record Payment' });
+      send(dialog);
+      expect(await within(dialog).findByText(/Finish checking the earlier payment first/)).toBeVisible();
+      expect(payCalls()).toHaveLength(1);
+      expect(stored()).toMatchObject({ saved: false });
+    } finally { vi.useRealTimers(); }
+  });
+
+  it('retries a payment filled for the early-pay discount with the same split', async () => {
+    const offer = { invoice_id: 'inv-a', offer_cents: 1000, discount_date: '2099-01-01', base_cents: 50000, rate_pct: 2, taken_cents: 0, paid_on: null, taken_on: null, blocked: null };
+    invoices = [{ ...invoiceA, discount_earned_cents: 1000 }];
+    const answers: unknown[] = [lost, receipt(49000, 6000)];
+    mockRpc.mockImplementation((name: string) => Promise.resolve(
+      name === 'allocate_payment' ? answers.shift() : { data: name === 'get_invoice_early_pay' ? [offer] : null, error: null }));
+    open();
+    const dialog = await form();
+    fireEvent.change(within(dialog).getByLabelText('Amount ($)'), { target: { value: '550' } });
+    fireEvent.click(await within(dialog).findByRole('button', { name: /^Fill \$490\.00/ }));
+    send(dialog);
+    await errorShown();
+    fireEvent.click(within(dialog).getByRole('button', { name: /^Cancel/ }));
+    send(await form());
+    await sent(2);
+    expect(payCalls()[0].p_allocations).toEqual([{ invoice_id: 'inv-a', amount_cents: 49000 }]);
+    expect(payCalls()[1]).toEqual(payCalls()[0]);
+    await waitFor(() => expect(mockToast).toHaveBeenCalledWith('success', 'Payment of $550.00 recorded. $60.00 added as prepay credit'));
+  });
+
+  it('keeps a saved payment from being entered again when its warning cannot be removed', async () => {
+    const view = open();
+    const dialog = await form();
+    const remove = vi.spyOn(Storage.prototype, 'removeItem').mockImplementation(() => { throw new Error('blocked'); });
+    send(dialog);
+    await successShown();
+    remove.mockRestore();
+    expect(stored()).toMatchObject({ saved: true });
+    const again = await form();
+    send(again);
+    expect(await within(again).findByText(/Finish checking the earlier payment first/)).toBeVisible();
+    expect(payCalls()).toHaveLength(1);
+    view.unmount();
+    open();
+    await clickRecord();
+    expect(await screen.findByRole('dialog', { name: 'Payment already saved' })).toBeVisible();
+  });
+
+  it('does not send Record Anyway after another tab settled a payment', async () => {
+    replies(duplicate);
+    open();
+    send(await form());
+    fireEvent.click(await screen.findByRole('button', { name: /Record Anyway/ }));
+    localStorage.setItem(`${STORE}:resolved`, 'settled-elsewhere');
+    fireEvent.click(await screen.findByRole('button', { name: /Confirm Record Anyway/ }));
+    const dialog = await screen.findByRole('dialog', { name: 'Record Payment' });
+    expect(await within(dialog).findByText(/handled in another tab/)).toBeVisible();
+    expect(screen.queryByText('Possible Duplicate Payment')).toBeNull();
+    expect(payCalls()).toHaveLength(1);
+  });
+
+  it('never treats a confirmed payment as unconfirmed, even if showing it fails', async () => {
+    replies(lost, receipt());
+    open();
+    await loseFirstPayment();
+    mockToast.mockImplementation((type: string) => { if (type === 'success') throw new Error('toast failed'); });
+    try {
+      send(screen.getByRole('dialog', { name: 'Record Payment' }));
+      await sent(2);
+      await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+      expect(stored()).toBeNull();
+      expect(mockToast).not.toHaveBeenCalledWith('error', expect.anything());
+      expect(within(await form()).getByLabelText('Amount ($)')).toBeEnabled();
+    } finally { mockToast.mockReset(); }
   });
 
   it('the office can check too, and another login on this computer sees nothing of it', async () => {

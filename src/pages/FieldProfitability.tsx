@@ -6,6 +6,7 @@ import SplitHeading from '../components/ui/SplitHeading';
 import { useToast } from '../components/ui/Toast';
 import { assertRpcResult, supabase } from '../lib/db';
 import { exportToCSV } from '../lib/csvExport';
+import { acresFromMillionths, marginPerAcreCents, totalAcreMillionths } from '../lib/fieldProfitabilityTotals';
 import { fetchAllRows } from '../lib/pagedRead';
 import { formatCents } from '../lib/money';
 import { computeSeason } from '../utils/season';
@@ -130,21 +131,18 @@ export default function FieldProfitability() {
   const totals = useMemo(
     () => rows.reduce(
       (sum, row) => ({
-        acres: sum.acres + row.total_acres_applied,
         revenueCents: sum.revenueCents + row.revenue_cents,
         costCents: sum.costCents + row.cost_cents,
         marginCents: sum.marginCents + row.margin_cents,
         assignedMarginCents: sum.assignedMarginCents + (row.field_id === null ? 0 : row.margin_cents),
       }),
-      { acres: 0, revenueCents: 0, costCents: 0, marginCents: 0, assignedMarginCents: 0 },
+      { revenueCents: 0, costCents: 0, marginCents: 0, assignedMarginCents: 0 },
     ),
     [rows],
   );
 
-  const totalMarginPerAcreCents = totals.acres > 0
-    // || 0 turns -0 (a sub-cent loss truncated toward zero) into 0 so it shows $0.00, not -$0.00.
-    ? Math.trunc(totals.assignedMarginCents / totals.acres) || 0
-    : 0;
+  const totalAcres = useMemo(() => totalAcreMillionths(rows.map((row) => row.total_acres_applied)), [rows]);
+  const totalMarginPerAcreCents = marginPerAcreCents(totals.assignedMarginCents, totalAcres);
 
   function changeSort(key: SortKey) {
     setSort((current) => ({
@@ -263,7 +261,7 @@ export default function FieldProfitability() {
               <tfoot className="border-t-2 border-gray-200 bg-gray-50 font-semibold text-nav-dark">
                 <tr>
                   <td colSpan={3} className="px-4 py-3">Totals</td>
-                  <td className="px-4 py-3 text-right tabular-nums">{totals.acres.toLocaleString(undefined, { maximumFractionDigits: 2 })}</td>
+                  <td className="px-4 py-3 text-right tabular-nums">{acresFromMillionths(totalAcres).toLocaleString(undefined, { maximumFractionDigits: 2 })}</td>
                   <td className="px-4 py-3 text-right tabular-nums">{formatCents(totals.revenueCents)}</td>
                   <td className="px-4 py-3 text-right tabular-nums">{formatCents(totals.costCents)}</td>
                   <td className={`px-4 py-3 text-right tabular-nums ${totals.marginCents < 0 ? 'text-red-600' : 'text-crx-green'}`}>{formatCents(totals.marginCents)}</td>

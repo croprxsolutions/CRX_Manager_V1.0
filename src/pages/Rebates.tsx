@@ -27,7 +27,7 @@ import { parseLocalDate } from '../lib/dateUtils';
 import { computeSeason } from '../utils/season';
 import { formatExactCents, formatUSD as fmt } from '../lib/money';
 import { isWholeCentDollarInput, MONEY_PRECISION_MESSAGE, parseDollarsToCents } from '../lib/parseCents';
-import { parseRebateAmount, savedProgramMatches } from '../lib/rebateProgramSave';
+import { parseOptionalTwoDecimals, parseRebateAmount, savedProgramMatches } from '../lib/rebateProgramSave';
 import type { RebateProgram, RebateClaim, RebateClaimStatus } from '../types';
 import { ProductOptionDetails, productOptionLabel, type ProductOptionPresentationModel } from '../components/products/ProductOptionPresentation';
 import { toSentryError } from '../lib/sentryError';
@@ -383,6 +383,15 @@ function Rebates() {
       toast('error', rebateAmount.message);
       return;
     }
+    const rebatePct = parseOptionalTwoDecimals(pForm.rebate_pct, 'Rebate %', 4);
+    const minVolume = parseOptionalTwoDecimals(pForm.min_volume, 'Min Volume', 8);
+    const maxVolume = parseOptionalTwoDecimals(pForm.max_volume, 'Max Volume', 8);
+    for (const field of [rebatePct, minVolume, maxVolume]) {
+      if (!field.ok) {
+        toast('error', field.message);
+        return;
+      }
+    }
     const formSession = programFormSession.current;
     const payload = {
       program_name: pForm.program_name,
@@ -391,9 +400,9 @@ function Rebates() {
       product_id: pForm.product_id || null,
       rebate_type: pForm.rebate_type,
       rebate_amount: rebateAmount.dollars,
-      rebate_pct: pForm.rebate_pct ? Number(pForm.rebate_pct) : null,
-      min_volume: pForm.min_volume ? Number(pForm.min_volume) : null,
-      max_volume: pForm.max_volume ? Number(pForm.max_volume) : null,
+      rebate_pct: rebatePct.ok ? rebatePct.value : null,
+      min_volume: minVolume.ok ? minVolume.value : null,
+      max_volume: maxVolume.ok ? maxVolume.value : null,
       start_date: pForm.start_date,
       end_date: pForm.end_date,
       notes: pForm.notes || null,

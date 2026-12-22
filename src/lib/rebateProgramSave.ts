@@ -23,6 +23,23 @@ export function parseRebateAmount(input: string): RebateAmountResult {
   return { ok: true, dollars: cents / 100 };
 }
 
+export type OptionalDecimalResult = { ok: true; value: number | null } | { ok: false; message: string };
+
+/**
+ * A typed Rebate %, Min Volume or Max Volume: blank is "not set", otherwise a plain non-negative
+ * number with at most two decimals that fits the column (`maxWhole` whole-number digits). More
+ * decimals are refused, never rounded, so the stored value is always exactly what was typed.
+ */
+export function parseOptionalTwoDecimals(input: string, label: string, maxWhole: number): OptionalDecimalResult {
+  const value = input.trim();
+  if (!value) return { ok: true, value: null };
+  const pattern = new RegExp(`^(?:\\d{1,${maxWhole}}(?:\\.\\d{1,2})?|\\.\\d{1,2})$`);
+  if (!pattern.test(value)) {
+    return { ok: false, message: `${label} must be a number of at least 0 with no more than two decimal places.` };
+  }
+  return { ok: true, value: Number(value) };
+}
+
 export interface RebateProgramFields {
   program_name: string;
   manufacturer: string;
@@ -43,7 +60,7 @@ const EXACT_FIELDS = [
   'program_name', 'manufacturer', 'season', 'product_id', 'rebate_type', 'start_date', 'end_date', 'notes',
 ] as const;
 
-/** The stored value is the sent one rounded to two decimals (PostgreSQL rounds half away from zero), so it lies within half a cent of it. */
+/** Typed values are validated to two decimals, so the stored number must equal the sent one. */
 function sameStoredNumber(stored: unknown, sent: unknown): boolean {
   if (stored === null || stored === undefined || sent === null || sent === undefined) {
     return (stored ?? null) === (sent ?? null);
@@ -51,7 +68,7 @@ function sameStoredNumber(stored: unknown, sent: unknown): boolean {
   const storedNumber = Number(stored);
   const sentNumber = Number(sent);
   return Number.isFinite(storedNumber) && Number.isFinite(sentNumber)
-    && Math.abs(storedNumber - sentNumber) <= 0.005 + 1e-9;
+    && Math.abs(storedNumber - sentNumber) < 0.0005;
 }
 
 /**

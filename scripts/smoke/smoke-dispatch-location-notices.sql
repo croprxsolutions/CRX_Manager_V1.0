@@ -78,13 +78,23 @@ BEGIN
   EXCEPTION WHEN SQLSTATE '22023' THEN
     IF SQLERRM <> 'INVALID_LICENSE_OVERRIDE' THEN RAISE; END IF;
   END;
+  RESET ROLE;
+  -- #3544 (20270429200100): a rep whose Page Access hides the Dispatch Board is refused before any write.
+  SET LOCAL session_replication_role = replica;
+  UPDATE public.profiles SET denied_pages = ARRAY['dispatch'] WHERE id = rep;
+  SET LOCAL session_replication_role = origin;
+  SET LOCAL ROLE authenticated;
   BEGIN
-    PERFORM public.dispatch_location_with_notices('wizard', wizard_payload,
-      p_license_override => true, p_idempotency_key => gen_random_uuid()::text);
-    RAISE EXCEPTION 'Sales rep was allowed to override a license';
-  EXCEPTION WHEN raise_exception THEN
-    IF SQLERRM <> 'OVERRIDE_REQUIRES_ADMIN' THEN RAISE; END IF;
+    PERFORM public.dispatch_location_with_notices('wizard', wizard_payload, p_idempotency_key => gen_random_uuid()::text);
+    RAISE EXCEPTION 'A rep without the Dispatch Board dispatched';
+  EXCEPTION WHEN insufficient_privilege THEN
+    IF SQLERRM <> 'PAGE_ACCESS_DENIED: dispatch' THEN RAISE; END IF;
   END;
+  RESET ROLE;
+  SET LOCAL session_replication_role = replica;
+  UPDATE public.profiles SET denied_pages = ARRAY[]::text[] WHERE id = rep;
+  SET LOCAL session_replication_role = origin;
+  SET LOCAL ROLE authenticated;
   first_result := public.dispatch_location_with_notices('wizard', wizard_payload, p_idempotency_key => wizard_key);
   IF first_result IS DISTINCT FROM public.dispatch_location_with_notices('wizard', wizard_payload, p_idempotency_key => wizard_key)
   THEN RAISE EXCEPTION 'Wizard replay changed its result'; END IF;

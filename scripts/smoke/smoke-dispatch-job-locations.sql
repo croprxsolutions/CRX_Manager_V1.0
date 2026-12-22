@@ -272,7 +272,7 @@ BEGIN
     IF SQLERRM LIKE 'FAIL %' THEN RAISE; END IF;
     IF SQLERRM NOT LIKE 'LICENSE_EXPIRED%' THEN RAISE EXCEPTION 'FAIL 11: wrong error %', SQLERRM; END IF;
   END;
-  -- admin override succeeds AND is recorded durably (Codex re-review P2)
+  -- continuing past the warning succeeds AND is recorded (#3541, needs 20270429200100)
   v_res := dispatch_job_locations(
     jsonb_build_array(jsonb_build_object('job_field_id', v_jf_b, 'applicator_id', v_app2, 'crew_id', NULL)),
     v_admin, '[SMOKE] disp-L265-' || v_sfx, true);
@@ -280,7 +280,7 @@ BEGIN
   IF (v_res->>'license_overrides')::int <> 1 THEN RAISE EXCEPTION 'FAIL 11: override count should be 1 got %', v_res; END IF;
   PERFORM 1 FROM activity_feed
    WHERE event_type = 'job_location_dispatched' AND related_entity_id = v_job
-     AND description LIKE '%EXPIRED license%override%' AND performed_by = v_admin;
+     AND description LIKE '%EXPIRED license%after a license warning%' AND performed_by = v_admin;
   IF NOT FOUND THEN RAISE EXCEPTION 'FAIL 11: license override not recorded in activity_feed'; END IF;
 
   -- ============================================ 12) CREW-MEMBER RLS READ (Codex re-review P2)

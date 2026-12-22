@@ -95,6 +95,9 @@ function RowMenu({ row, onConvert, onDuplicate }: { row: QuoteRow; onConvert: (r
   );
 }
 
+// A Duplicate that finishes after the rep left tells any Quotes list on screen to reload, so the copy shows.
+const QUOTES_CHANGED_EVENT = 'crx:quotes-changed';
+
 export default function Quotes() {
   const navigate = useNavigate();
   const [quotes, setQuotes] = useState<QuoteRow[]>([]);
@@ -196,7 +199,20 @@ export default function Quotes() {
   };
 
   // === GAP FIX #7: Duplicate a quote ===
+  const duplicatingRef = useRef<Record<string, boolean>>({});
   const handleDuplicate = async (quoteId: string) => {
+    // A second click while this quote's copy is still being made would send a parallel request.
+    if (duplicatingRef.current[quoteId]) return;
+    duplicatingRef.current[quoteId] = true;
+    // The copy can finish after the rep has left this page; the address moves at once, so only jump if it has not.
+    // The router's entry key tells a later return to /quotes apart from this visit.
+    const entryOf = () => `${window.location.pathname}|${(window.history.state as { key?: string } | null)?.key ?? ''}`;
+    const pageAtClick = entryOf();
+    // Back or Forward can return to this very entry, so any history move while the copy runs counts as leaving.
+    let movedInHistory = false;
+    const onHistoryMove = () => { movedInHistory = true; };
+    window.addEventListener('popstate', onHistoryMove);
+    const stillHere = () => !movedInHistory && entryOf() === pageAtClick;
     try {
       // Keyed per source quote: a retry reuses it, duplicating another quote gets its own.
       const key = duplicateQuoteIdem.getKeyFor(quoteId);
@@ -204,18 +220,26 @@ export default function Quotes() {
         p_source_quote_id: quoteId,
         p_performed_by: profile!.id,
         p_idempotency_key: key,
-      }, reason)));
+      }, reason)), { isCurrent: stillHere }); // a late below-cost refusal never prompts on the next screen (#4224)
       if (error) {
         toast('error', `Failed to duplicate quote: ${error.message}`);
         return;
       }
       const dupResult = assertRpcResult<{ quote_id: string; quote_number: string }>(result, 'duplicate_quote');
       duplicateQuoteIdem.resetKeyFor(quoteId);
+      if (!stillHere()) {
+        toast('success', `Quote duplicated as ${dupResult.quote_number}. Open it from Quotes.`);
+        window.dispatchEvent(new Event(QUOTES_CHANGED_EVENT));
+        return;
+      }
       toast('success', `Quote duplicated as ${dupResult.quote_number}`);
       navigate(`/quotes/${dupResult.quote_id}`);
     } catch (err: unknown) {
       if (isBelowCostApprovalHandledError(err)) return;
       toast('error', `Failed to duplicate quote: ${err instanceof Error ? err.message : 'Unknown error'}`);
+    } finally {
+      window.removeEventListener('popstate', onHistoryMove);
+      duplicatingRef.current[quoteId] = false;
     }
   };
 
@@ -440,6 +464,12 @@ export default function Quotes() {
 
   useEffect(() => {
     fetchQuotes();
+  }, [fetchQuotes]);
+
+  useEffect(() => {
+    const reload = () => { void fetchQuotes(); };
+    window.addEventListener(QUOTES_CHANGED_EVENT, reload);
+    return () => window.removeEventListener(QUOTES_CHANGED_EVENT, reload);
   }, [fetchQuotes]);
 
   const matching = quotes.filter((q) => {

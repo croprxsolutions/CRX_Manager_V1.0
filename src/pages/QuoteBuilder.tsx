@@ -70,6 +70,7 @@ import {
 } from '../lib/quoteLifecycleRpc';
 import { runCriticalAction } from '../lib/criticalAction';
 import { Sentry } from '../lib/sentry';
+import { toSentryError } from '../lib/sentryError';
 import { useIdempotencyKey } from '../hooks/useIdempotencyKey';
 import { getIdempotencyBindingRejection, getIdempotencyMismatchResult, isDefinitiveRpcRejection } from '../lib/idempotency';
 import { clearPendingRetry, loadPendingRetry, markPendingRetryForCheck, savePendingRetry, type PendingRetry } from '../lib/pendingRetry';
@@ -119,7 +120,7 @@ import Switch from '../components/ui/Switch';
 import TransactionThread from '../components/ui/TransactionThread';
 import ActionMenu, { type ActionMenuItem } from '../components/ui/ActionMenu';
 import { useIsBelowXl, useIsPhone } from '../hooks/useIsPhone';
-import { lineNeedsRemoveConfirm, primaryAction, removeSectionMessage, sectionDrawnBlockReason, sectionNeedsRemoveConfirm, todaysPricesMessage } from '../lib/quoteBuilderView';
+import { drawQuantity, lineNeedsRemoveConfirm, primaryAction, removeSectionMessage, sectionDrawnBlockReason, sectionNeedsRemoveConfirm, todaysPricesMessage } from '../lib/quoteBuilderView';
 import { formatChargedOn } from '../lib/lastChargedPrices';
 import { quoteBadgeVariant, quoteDisplayStatus, quoteStatusLabel } from '../lib/quoteStatusLabel';
 import CommissionSplitEditor from '../components/ui/CommissionSplitEditor';
@@ -703,6 +704,7 @@ function QuoteBuilder() {
   // quantities into an order; the quote stays open with the remaining balance.
   const [showDrawModal, setShowDrawModal] = useState(false);
   const [drawRows, setDrawRows] = useState<DrawRow[]>([]);
+  const invalidDraw = drawRows.some(row => drawQuantity(row.qty) === null);
   const [drawLoading, setDrawLoading] = useState(false);
   const [drawing, setDrawing] = useState(false);
   // S14: a draw whose reply never came, kept in this tab across a reload (see pendingRetry).
@@ -4601,7 +4603,7 @@ function QuoteBuilder() {
     } catch (err: unknown) {
       // A named refusal (e.g. a line with no quantity) is shown to the rep; it is not a fault (Sentry 26).
       if (!isNamedSendRefusal(err)) {
-        Sentry.captureException(err instanceof Error ? err : new Error(String(err)), { tags: { source: 'critical_action', action: 'create_quote_version' } });
+        Sentry.captureException(toSentryError(err), { tags: { source: 'critical_action', action: 'create_quote_version' } });
       }
       // The failure is about the quote the rep left: never open recovery on the one now shown.
       if (!presentStillShown()) {
@@ -5015,8 +5017,9 @@ function QuoteBuilder() {
     if (resume) {
       drawPayload = resume.request;
     } else {
+      if (invalidDraw) return;
       const draws = drawRows
-        .map((r) => ({ ...r, quantity: parseFloat(r.qty) || 0 }))
+        .map((r) => ({ ...r, quantity: Number(r.qty) }))
         .filter((d) => d.quantity > 0);
       if (draws.length === 0) {
         toast('warning', 'Enter a quantity for at least one product');
@@ -5025,13 +5028,6 @@ function QuoteBuilder() {
       const closed = draws.find((d) => d.remaining <= 0);
       if (closed) {
         toast('error', `${closed.product_name}: nothing left on this booking`);
-        return;
-      }
-      // S02: bookings are saved to 0.01, so a finer draw (333.333) would leave a remainder nothing can draw.
-      // Read from the typed text, not the float: 333.33 * 100 is not exactly 33333.
-      const tooFine = draws.find((d) => !/^\d*(\.\d{0,2})?$/.test(d.qty.trim()));
-      if (tooFine) {
-        toast('error', `${tooFine.product_name}: use at most 2 decimal places (for example 333.33), the same as the booking.`);
         return;
       }
       // The price choice is sent only for a quantity over what is left, so every other draw
@@ -7958,7 +7954,7 @@ function QuoteBuilder() {
             </Button>
             <Button
               onClick={() => handleDrawDown()}
-              disabled={drawing || drawLoading || !drawRows.some((r) => (parseFloat(r.qty) || 0) > 0)}
+              disabled={drawing || drawLoading || invalidDraw || !drawRows.some((r) => Number(r.qty) > 0)}
               className="min-h-11 w-full sm:w-auto"
             >
               {drawing ? 'Creating…' : 'Create order'}

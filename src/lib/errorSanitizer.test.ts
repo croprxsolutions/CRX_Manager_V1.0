@@ -633,7 +633,9 @@ describe('sanitizeError', () => {
     expect(sanitizeError('RETURN_CREDIT_PARENT_IMMUTABLE')).toContain('Void or unapply');
     expect(sanitizeError('RETURN_CREDIT_LINE_TOTAL_MISMATCH')).toContain('no changes were saved');
     expect(sanitizeError('RETURN_CREDIT_CUTOVER_IN_PROGRESS')).toContain('briefly paused');
-    expect(sanitizeError('ORDER_INVOICE_TERMINAL')).toContain('already final');
+    expect(sanitizeError('ORDER_INVOICE_TERMINAL')).toContain('cancelled, voided or deleted');
+    expect(sanitizeError('ORDER_INVOICE_TERMINAL')).not.toContain('already final');
+    expect(sanitizeError('DELIVERY_CANCEL_INVOICE_HAS_APPLIED_MONEY: invoice X has a payment')).toContain('Reverse that first');
     expect(sanitizeError(
       'ORDER_HAS_FIELD_SPLIT: this order is split across fields; bill it per field owner through create_split_invoices_from_order'
     )).toBe("Nothing was billed. This order's lines are split across fields, so it is billed by field. Refresh the page, then choose Create Invoice again");

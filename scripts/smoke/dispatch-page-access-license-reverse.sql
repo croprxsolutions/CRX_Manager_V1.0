@@ -1,4 +1,4 @@
--- Rollback for 20270429200100_dispatch_page_access_and_license_warning. Run as ONE transaction (psql -1).
+-- Rollback for 20270430110100_dispatch_page_access_and_license_warning. Run as ONE transaction (psql -1).
 -- Restores the eight previous bodies (md5 checked at the end) and the previous activity_insert policy: Page Access no longer locks dispatch writes,
 -- and an expired applicator license is an admin-only override again. Assignments and history made meanwhile stay as
 -- they are. Changes no rows.

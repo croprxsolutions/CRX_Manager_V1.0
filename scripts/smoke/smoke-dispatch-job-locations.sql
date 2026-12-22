@@ -272,7 +272,7 @@ BEGIN
     IF SQLERRM LIKE 'FAIL %' THEN RAISE; END IF;
     IF SQLERRM NOT LIKE 'LICENSE_EXPIRED%' THEN RAISE EXCEPTION 'FAIL 11: wrong error %', SQLERRM; END IF;
   END;
-  -- continuing past the warning succeeds AND is recorded (#3541, needs 20270429200100)
+  -- continuing past the warning succeeds AND is recorded (#3541, needs 20270430110100)
   v_res := dispatch_job_locations(
     jsonb_build_array(jsonb_build_object('job_field_id', v_jf_b, 'applicator_id', v_app2, 'crew_id', NULL)),
     v_admin, '[SMOKE] disp-L265-' || v_sfx, true);

@@ -79,7 +79,7 @@ BEGIN
     IF SQLERRM <> 'INVALID_LICENSE_OVERRIDE' THEN RAISE; END IF;
   END;
   RESET ROLE;
-  -- #3544 (20270429200100): a rep whose Page Access hides the Dispatch Board is refused before any write.
+  -- #3544 (20270430110100): a rep whose Page Access hides the Dispatch Board is refused before any write.
   SET LOCAL session_replication_role = replica;
   UPDATE public.profiles SET denied_pages = ARRAY['dispatch'] WHERE id = rep;
   SET LOCAL session_replication_role = origin;

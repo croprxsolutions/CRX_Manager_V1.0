@@ -449,3 +449,90 @@ ruleTester.run('require-supabase-error-capture', requireSupabaseErrorCaptureRule
     },
   ],
 });
+
+// -------------------------------------------------------------------------
+// Repeat-bug checks (2026-12-22 review of the ~445 fix commits since 2026-11-20)
+// -------------------------------------------------------------------------
+const staleReplyGuardRule = require('../../eslint-local-rules/rules/stale-reply-guard.cjs');
+const busyFlagRule = require('../../eslint-local-rules/rules/busy-flag-reset-in-finally.cjs');
+const blankToNumberRule = require('../../eslint-local-rules/rules/no-blank-to-number-input.cjs');
+
+ruleTester.run('stale-reply-guard', staleReplyGuardRule, {
+  valid: [
+    // the SalesReports fix (6d6c23ad96): cancelled flag + cleanup
+    `useEffect(() => {
+      let cancelled = false;
+      (async () => {
+        const { data } = await supabase.rpc('get_customer_farm_group', { p_customer_id: cid });
+        if (cancelled) return;
+        setFarmGroupMembers(data);
+      })();
+      return () => { cancelled = true; };
+    }, [cid]);`,
+    // request-number guard without a cleanup
+    `useEffect(() => {
+      const seq = ++loadSeq.current;
+      (async () => { const r = await read(id); if (seq !== loadSeq.current) return; setRows(r); })();
+    }, [id]);`,
+    // empty dependency list: runs once, no reply can go stale
+    `useEffect(() => { (async () => { const r = await read(); setRows(r); })(); }, []);`,
+    // only calls a loader defined elsewhere: not analysed
+    `useEffect(() => { void load(); }, [id]);`,
+  ],
+  invalid: [
+    // SalesReports before 6d6c23ad96: a reply for the previous customer sets the group
+    {
+      code: `useEffect(() => {
+        (async () => {
+          const { data } = await supabase.rpc('get_customer_farm_group', { p_customer_id: cid });
+          setFarmGroupMembers(data);
+        })();
+      }, [cid]);`,
+      errors: [{ messageId: 'unguarded' }],
+    },
+  ],
+});
+
+ruleTester.run('busy-flag-reset-in-finally', busyFlagRule, {
+  valid: [
+    `async function f() { setLoading(true); try { await load(); } finally { setLoading(false); } }`,
+    // a catch that handles the error lets the reset after the try run
+    `async function f() { setSaving(true); try { await save(); } catch (e) { toast(e); } setSaving(false); }`,
+    // newer request owns the flag on purpose
+    `async function f() { const seq = ++s.current; setLoading(true); await load(); if (seq !== s.current) return; setLoading(false); }`,
+    // no await at all
+    `function f() { setLoading(true); setLoading(false); }`,
+  ],
+  invalid: [
+    // Compliance before a9459e72f9: a thrown read leaves the tab spinning
+    {
+      code: `async function fetchData() { setLoading(true); await fetchLicenses(); setLoading(false); }`,
+      errors: [{ messageId: 'noFinally' }],
+    },
+    // a catch that re-throws does not cover the reset
+    {
+      code: `async function f() { setSaving(true); try { await save(); } catch (e) { throw e; } setSaving(false); }`,
+      errors: [{ messageId: 'noFinally' }],
+    },
+  ],
+});
+
+const jsxRuleTester = new RuleTester({
+  languageOptions: { ecmaVersion: 2022, sourceType: 'module', parserOptions: { ecmaFeatures: { jsx: true } } },
+});
+
+jsxRuleTester.run('no-blank-to-number-input', blankToNumberRule, {
+  valid: [
+    // blank box sent as blank
+    `const a = <input type="number" onChange={(e) => setX(e.target.value ? parseFloat(e.target.value) : null)} />;`,
+    // handler deals with the empty string
+    `const a = <Input type="number" onChange={(e) => { const t = e.target.value; setX(t === '' ? null : Number(t)); }} />;`,
+    // a <select> cannot be emptied
+    `const a = <select onChange={(e) => setSeason(Number(e.target.value))} />;`,
+  ],
+  invalid: [
+    // NewOrder / Returns before ff9af348aa
+    { code: `const a = <input type="number" onChange={(e) => setQty(parseFloat(e.target.value))} />;`, errors: [{ messageId: 'direct' }] },
+    { code: `const a = <Input type="number" onChange={(e) => update(i, 'quantity', Number(e.target.value) || 0)} />;`, errors: [{ messageId: 'direct' }] },
+  ],
+});

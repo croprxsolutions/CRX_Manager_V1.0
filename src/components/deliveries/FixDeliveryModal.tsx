@@ -104,6 +104,7 @@ export default function FixDeliveryModal({ open, onClose, deliveryId, deliveryNu
 
   // A kept key and a delivery that is no longer completed may mean our fix ran and its reply was lost,
   // or that someone else undid it. Replaying the same request returns the receipt only if ours ran.
+  // eslint-disable-next-line local-rules/stale-reply-guard -- the replay answers for the kept key and plan, which only change by closing the modal; the key is reset on every outcome (money screen: left as is, 2026-12-22)
   useEffect(() => {
     if (!plan || !submittedScope || !fixIdem.hasKeyFor(submittedScope)) return;
     if (!plan.refusals.some((r) => r.code === 'NOT_COMPLETED')) return;

@@ -249,6 +249,8 @@ export default function TeamBoard() {
 
   const fetchGlobalActivity = useCallback(async () => {
     setActivityLoading(true);
+    // A thrown read must not leave the log spinning, so the flag is reset in finally.
+    try {
     let query = supabase
       .from('note_activity_log')
       .select('*')
@@ -278,7 +280,6 @@ export default function TeamBoard() {
     if (error) {
       Sentry.captureException(error, { tags: { source: 'fetch', action: 'load_activity_log' } });
       toast('error', 'Failed to load activity log. Please try again.');
-      setActivityLoading(false);
       return;
     }
 
@@ -321,7 +322,9 @@ export default function TeamBoard() {
     } else {
       setGlobalActivities([]);
     }
-    setActivityLoading(false);
+    } finally {
+      setActivityLoading(false);
+    }
   }, [activityDateFrom, activityDateTo, activityUser, activityAction, toast]);
 
   const openNoteDetail = useCallback(async (noteId: string) => {

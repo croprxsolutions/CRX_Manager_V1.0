@@ -216,8 +216,9 @@ export default function GroundCrewsManager({ open, onClose, crews, onChanged }: 
           : `Could not confirm that ${name} was added to ${crewName}. Check the member list before trying again.`);
         await loadMembers(crewId, true);
       }
+    } finally {
+      setMemberBusy(false);
     }
-    setMemberBusy(false);
   };
 
   const removeMember = async (member: GroundCrewMember) => {

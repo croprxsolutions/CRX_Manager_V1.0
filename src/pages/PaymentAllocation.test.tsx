@@ -122,6 +122,10 @@ describe('PaymentAllocation page', () => {
     expect(screen.getByRole('button', { name: /Auto-Allocate/ })).toBeDisabled();
     expect(mockToast).not.toHaveBeenCalled();
 
+    fireEvent.change(amount, { target: { value: '90071992547410.123' } });
+    expect(screen.getByText('Enter an amount with no more than two decimal places.')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Auto-Allocate/ })).toBeDisabled();
+
     fireEvent.change(amount, { target: { value: '12.34' } });
     expect(screen.queryByText('Enter an amount with no more than two decimal places.')).not.toBeInTheDocument();
     expect(amount).toHaveAttribute('aria-invalid', 'false');
@@ -416,6 +420,42 @@ describe('Record Payments: faster entry', () => {
     expect(notes).not.toHaveAttribute('tabindex');
   });
 
+  it('refuses signed or malformed checks without changing an existing draft allocation', async () => {
+    renderPayments();
+    await chooseByKeyboard();
+    const amount = screen.getByLabelText('Check Amount');
+    const auto = screen.getByRole('button', { name: /Auto-Allocate/ });
+    const full = screen.getByRole('button', { name: /Pay full balance/ });
+    const allocated = screen.getByLabelText('Allocate to INV-OLD');
+    fireEvent.change(amount, { target: { value: '12' } });
+    fireEvent.click(auto);
+    expect(allocated).toHaveValue('12.00');
+
+    for (const value of [
+      '-500', '−500', '－500', '–500', '+500', '500-', '-0', '(500)', '$ -500', '-$1,234.56',
+      '-1.999', '1,2,3', '1e2', '$10 $20', '90071992547409.93',
+    ]) {
+      fireEvent.change(amount, { target: { value } });
+      expect(amount).toHaveValue(value);
+      expect(amount).toHaveAttribute('aria-invalid', 'true');
+      expect(screen.getByText('Enter a positive check amount, such as $125.00.')).toBeInTheDocument();
+      expect(auto).toBeDisabled();
+      expect(full).toBeDisabled();
+      expect(screen.queryByRole('button', { name: /Apply Payment/ })).not.toBeInTheDocument();
+      expect(allocated).toHaveValue('12.00');
+    }
+    expect(mockRpc.mock.calls.filter(([name]) => name === 'allocate_payment')).toHaveLength(0);
+
+    fireEvent.change(amount, { target: { value: ' $ 1,234.56 ' } });
+    expect(amount).toHaveAttribute('aria-invalid', 'false');
+    expect(screen.getByRole('region', { name: 'Payment totals' })).toHaveTextContent('Check Total: $1,234.56');
+    expect(screen.getByRole('button', { name: /Apply Payment/ })).toBeEnabled();
+    expect(full).toBeEnabled();
+    fireEvent.change(amount, { target: { value: '.01' } });
+    fireEvent.click(auto);
+    expect(allocated).toHaveValue('0.01');
+  });
+
   it('Pay full balance fills every open invoice with its balance from a typed check, saving nothing', async () => {
     renderPayments();
     await chooseByKeyboard();
@@ -449,6 +489,47 @@ describe('Record Payments: faster entry', () => {
     expect(mockToast).toHaveBeenCalledWith('error', expect.stringContaining('$20.00 short of the full balance of $80.00'));
     expect(screen.getByLabelText('Check Amount')).toHaveValue('60.00');
     expect(screen.getByText('Allocated:').parentElement!).toHaveTextContent('$0.00');
+  });
+
+  it('keeps signed and malformed invoice entries out of the allocation and the payment request', async () => {
+    renderPayments();
+    await chooseByKeyboard();
+    fireEvent.change(screen.getByLabelText('Check Amount'), { target: { value: '30' } });
+    const row = screen.getByLabelText('Allocate to INV-OLD');
+    const other = screen.getByLabelText('Allocate to INV-NEW');
+    const enter = (value: string) => fireEvent.change(row, { target: { value } });
+    fireEvent.change(other, { target: { value: '10' } });
+    for (const prior of ['', '12.00']) {
+      enter(prior);
+      for (const value of ['-25', '(25.00)', '−25', '+25', '$ -25', '25.00-', '2-5', '25.00.', '1e5',
+        '.', '$', '$ ', ' ', '25,50', '90071992547409.93']) {
+        mockToast.mockClear();
+        enter(value);
+        expect(row).toHaveValue(prior);
+        expect(mockToast).toHaveBeenCalledWith('error', expect.stringContaining('Allocation unchanged'));
+      }
+    }
+    enter('1.005');
+    expect(mockToast).toHaveBeenLastCalledWith('error', 'Enter an amount with no more than two decimal places.');
+    expect(row).toHaveValue('12.00');
+    expect(other).toHaveValue('10.00');
+    expect(screen.getByText('Allocated:').parentElement!).toHaveTextContent('$22.00');
+    mockRpc.mockResolvedValueOnce({ data: { total_allocated_cents: 2200, prepay_created_cents: 800, invoices_paid: 0 }, error: null });
+    fireEvent.click(screen.getByRole('button', { name: /Apply Payment/ }));
+    await waitFor(() => expect(mockRpc).toHaveBeenCalledWith('allocate_payment', expect.objectContaining({
+      p_total_cents: 3000,
+      p_allocations: [{ invoice_id: 'i1', amount_cents: 1200 }, { invoice_id: 'i2', amount_cents: 1000 }],
+    })));
+  });
+
+  it('still accepts formatted positive invoice entries, one cent, zero and clearing', async () => {
+    renderPayments();
+    await chooseByKeyboard();
+    const row = screen.getByLabelText('Allocate to INV-OLD');
+    for (const [value, shown] of [[' $ 1,234.56 ', '1234.56'], ['0', ''], ['.01', '0.01'], ['', '']]) {
+      fireEvent.change(row, { target: { value } });
+      expect(row).toHaveValue(shown);
+    }
   });
 
   it('keeps the totals bar pinned on screen while the invoice list scrolls', async () => {
@@ -799,6 +880,50 @@ describe('Record Payments: faster entry', () => {
       expect(screen.getByText('$9.00')).toBeInTheDocument();
       expect(screen.queryByText('$77.77')).not.toBeInTheDocument();
     });
+  });
+
+  it('drops a late invoice error after leaving Payments', async () => {
+    const { router } = renderPayments();
+    let fail!: () => void;
+    const pending = new Promise((resolve) => {
+      fail = () => resolve({ data: null, error: { message: 'Offline' } });
+    });
+    const lookup = buildChain({ data: null, error: null });
+    lookup.then = pending.then.bind(pending);
+    mockFrom.mockImplementation((table: string) => table === 'invoices' ? lookup
+      : buildChain({ data: table === 'customers' ? [customer] : [], error: null }));
+
+    fireEvent.change(screen.getByRole('combobox', { name: 'Customer' }), { target: { value: 'Big' } });
+    fireEvent.click(await screen.findByRole('option', { name: /Big Farm/ }));
+    expect(mockFrom).toHaveBeenCalledWith('invoices');
+    await act(async () => { await router.navigate('/elsewhere'); });
+    expect(await screen.findByText('Somewhere else')).toBeInTheDocument();
+    await act(async () => { fail(); });
+    expect(mockToast).not.toHaveBeenCalledWith('error', 'Failed to load invoices');
+  });
+
+  it('drops a late changed-balance warning after discarding a payment during the offer read', async () => {
+    const { router } = renderPayments();
+    await chooseByKeyboard();
+    fireEvent.change(screen.getByLabelText('Check Amount'), { target: { value: '80.00' } });
+    fireEvent.click(screen.getByRole('button', { name: /Pay full balance/ }));
+    const changed = { ...openInvoices[0], balance_cents: 4000, discount_earned_cents: 100 };
+    mockFrom.mockImplementation((table: string) => buildChain({
+      data: table === 'customers' ? [customer] : table === 'invoices' ? [changed] : [], error: null,
+    }));
+    let release!: () => void;
+    mockRpc.mockReturnValueOnce(new Promise((resolve) => {
+      release = () => resolve({ data: [], error: null });
+    }));
+
+    fireEvent.change(screen.getByRole('combobox', { name: 'Customer' }), { target: { value: 'Big' } });
+    fireEvent.click(await screen.findByRole('option', { name: /Big Farm/ }));
+    await waitFor(() => expect(mockRpc).toHaveBeenCalledWith('get_invoice_early_pay', { p_invoice_ids: ['i1'] }));
+    await act(async () => { await router.navigate('/elsewhere'); });
+    fireEvent.click(await screen.findByRole('button', { name: 'Discard changes' }));
+    expect(await screen.findByText('Somewhere else')).toBeInTheDocument();
+    await act(async () => { release(); });
+    expect(mockToast).not.toHaveBeenCalledWith('warning', expect.stringMatching(/open invoices changed since you allocated/));
   });
 
   it('leaves without asking when nothing is typed', async () => {

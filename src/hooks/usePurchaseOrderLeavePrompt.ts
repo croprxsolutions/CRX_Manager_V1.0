@@ -11,10 +11,12 @@ export function usePurchaseOrderLeavePrompt(shouldWarn: boolean) {
   const navigate = useNavigate();
   // Lets the navigate() right after a successful save past the prompt (see useUnsavedChanges).
   const skipPromptRef = useRef(false);
-  const blocker = useUnsavedChanges(shouldWarn, skipPromptRef);
+  // Read when a save finishes. Holding a click and the choices below set it at once, so a reply that
+  // lands before the next render sees them.
+  const promptRef = useRef<string>('unblocked');
+  const markBlocked = useCallback(() => { promptRef.current = 'blocked'; }, []);
+  const blocker = useUnsavedChanges(shouldWarn, skipPromptRef, markBlocked);
   const [outcome, setOutcome] = useState<LeaveOutcome | null>(null);
-  // Read when a save finishes. The choices below set it too, so a reply before the next render sees them.
-  const promptRef = useRef<string>(blocker.state);
   useLayoutEffect(() => { promptRef.current = blocker.state; }, [blocker.state]);
 
   const openOrder = (poId: string) => {

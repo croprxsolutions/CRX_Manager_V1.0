@@ -521,6 +521,20 @@ function NewPurchaseOrder() {
     leavePrompt.setOutcome(promptOutcome);
   };
 
+  const leaveDialog = (
+    <NewPurchaseOrderLeaveDialog
+      open={leavePrompt.open}
+      write={saving ? 'pending' : writeUncertain ? 'uncertain' : 'none'}
+      action={writeAction}
+      canRetry={!retryBlocked}
+      orderNumber={savedPoNumber}
+      isDirty={isDirty}
+      outcome={leavePrompt.outcome}
+      onStay={leavePrompt.stay}
+      onLeave={leavePrompt.leave}
+    />
+  );
+
   if (productsLoading) {
     return (
       <div className="space-y-4">
@@ -528,6 +542,7 @@ function NewPurchaseOrder() {
         <Skeleton className="h-48 w-full rounded-xl" />
         <Skeleton className="h-64 w-full rounded-xl" />
         <Skeleton className="h-10 w-48 ml-auto" />
+        {leaveDialog}
       </div>
     );
   }
@@ -668,17 +683,7 @@ function NewPurchaseOrder() {
         />
       )}
 
-      <NewPurchaseOrderLeaveDialog
-        open={leavePrompt.open}
-        write={saving ? 'pending' : writeUncertain ? 'uncertain' : 'none'}
-        action={writeAction}
-        canRetry={!retryBlocked}
-        orderNumber={savedPoNumber}
-        isDirty={isDirty}
-        outcome={leavePrompt.outcome}
-        onStay={leavePrompt.stay}
-        onLeave={leavePrompt.leave}
-      />
+      {leaveDialog}
     </div>
   );
 }

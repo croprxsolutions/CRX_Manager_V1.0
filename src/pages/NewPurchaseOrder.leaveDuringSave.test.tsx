@@ -9,10 +9,11 @@ import { Link, Outlet, RouterProvider, createMemoryRouter } from 'react-router';
 // Same module copy for the page's useNavigate and the guard's useBlocker.
 vi.mock('react-router-dom', async () => vi.importActual('react-router'));
 
-const { mockRpc, mockToast, mockAuth } = vi.hoisted(() => ({
+const { mockRpc, mockToast, mockAuth, mockCatalog } = vi.hoisted(() => ({
   mockRpc: vi.fn(),
   mockToast: vi.fn(),
   mockAuth: { profile: null as { id: string; role: string; full_name: string } | null },
+  mockCatalog: { reply: null as Promise<unknown> | null },
 }));
 const products = [
   { id: 'product-1', product_name: 'Test Herbicide', sku: 'TEST-1', vendor: 'Test Vendor', unit_size: 'Gallon' },
@@ -28,7 +29,7 @@ vi.mock('../lib/db', () => ({
     from: () => {
       const chain: Record<string, unknown> = {};
       for (const method of ['select', 'eq', 'order', 'range']) chain[method] = () => chain;
-      const result = Promise.resolve({ data: products, error: null, count: products.length });
+      const result = mockCatalog.reply ?? Promise.resolve({ data: products, error: null, count: products.length });
       chain.then = result.then.bind(result);
       return chain;
     },
@@ -91,6 +92,7 @@ function tabCloseWarns() {
 beforeEach(() => {
   vi.clearAllMocks();
   calls = [];
+  mockCatalog.reply = null;
   mockAuth.profile = { id: 'user-1', role: 'sales_rep', full_name: 'Sales User' };
   mockRpc.mockImplementation((name: string, args: Record<string, unknown>) => new Promise((resolve) => {
     calls.push({ name, args, reply: async (value) => { await act(async () => { resolve(value); }); } });
@@ -206,6 +208,20 @@ describe('a save that finishes while the warning is open', () => {
     expect(calls).toHaveLength(replies.length);
   });
 
+  it('waits for the choice when the reply lands before the warning is drawn', async () => {
+    const router = await openForm();
+    const save = await send('Save as Draft');
+    // One act: React draws nothing between the click and the reply.
+    await act(async () => {
+      screen.getByRole('link', { name: 'Elsewhere' }).click();
+      await save.reply(SAVED);
+    });
+    expect(router.state.location.pathname).toBe('/purchase-orders/new');
+    expect(await prompt()).toHaveTextContent('Purchase order savedPO-TEST-1 was saved as a draft.');
+    choose('Leave page');
+    expect(await screen.findByText('Elsewhere page')).toBeInTheDocument();
+  });
+
   it.each(['View order', 'Escape'])('%s opens the saved order', async (how) => {
     const router = await finishWithPromptOpen('Save as Draft', SAVED);
     await screen.findByText(/was saved as a draft/);
@@ -270,6 +286,26 @@ describe('a save that finishes while the warning is open', () => {
     choose('Leave page');
     expect(await screen.findByText('Elsewhere page')).toBeInTheDocument();
     expect(router.state.location.pathname).toBe('/elsewhere');
+  });
+
+  it('still shows the warning while the product list is loading again', async () => {
+    const router = await openForm();
+    await (await send('Submit PO')).reply(SAVED);
+    await waitFor(() => expect(calls).toHaveLength(2));
+    await calls[1].reply(LOST);
+    // A role change reloads the product list. That load fails, and Retry is still waiting.
+    mockCatalog.reply = Promise.resolve({ data: null, error: new Error('Offline'), count: null });
+    mockAuth.profile = { id: 'user-1', role: 'admin', full_name: 'Admin User' };
+    await act(async () => { await router.navigate('/purchase-orders/new?again=1', { replace: true }); });
+    choose('Stay on this page');
+    await screen.findByText(/Products could not be loaded/);
+    mockCatalog.reply = new Promise(() => {});
+    click('Retry');
+    expect(screen.queryByRole('spinbutton')).not.toBeInTheDocument();
+    leaveFor('Elsewhere');
+    expect(await prompt()).toHaveTextContent('PO-TEST-1 was saved, but we could not confirm its submission.');
+    choose('Leave page');
+    expect(await screen.findByText('Elsewhere page')).toBeInTheDocument();
   });
 
   it('does not offer a retry that the page no longer allows', async () => {

@@ -39,6 +39,7 @@ import { buildProjectedUseReportData, projectedUseCsvRows } from '../lib/project
 import { generateProjectedUseReportPdf } from '../lib/projectedUseReportPdf';
 import { fetchMasterMixSummaryData } from '../lib/masterMixSummaryFetch';
 import { stampJobPrinted } from '../lib/printStamp';
+import { generateIdempotencyKey } from '../lib/idempotency';
 import { buildMasterMixSummaryData } from '../lib/masterMixSummaryData';
 import { generateMasterMixSummaryPdf } from '../lib/masterMixSummaryPdf';
 import { sanitizeError } from '../lib/errorSanitizer';
@@ -292,8 +293,10 @@ export default function Jobs() {
   const clearUnstampedReport = (jobId: string) =>
     setUnstampedReports((prev) => prev.filter((r) => r.jobId !== jobId));
   // Any later print that stamps the job also settles its missing update.
-  const markPrinted = async (jobId: string) => {
-    await stampJobPrinted(jobId);
+  const stampsSaved = useRef(new Map<string, number>());
+  const markPrinted = async (jobId: string, idempotencyKey?: string) => {
+    await stampJobPrinted(jobId, idempotencyKey);
+    stampsSaved.current.set(jobId, (stampsSaved.current.get(jobId) ?? 0) + 1);
     clearUnstampedReport(jobId);
   };
   const rowPrintsInFlight = useRef(new Set<string>());
@@ -1201,13 +1204,18 @@ export default function Jobs() {
       }
       await generateChemicalApplicationReportPdf(data);
       let stamped = true;
+      const idempotencyKey = generateIdempotencyKey('stamp_job_printed', profile?.id ?? 'unknown');
+      const savedBefore = stampsSaved.current.get(jobId);
       try {
-        await markPrinted(jobId);
+        await markPrinted(jobId, idempotencyKey);
         fetchJobs();
       } catch (err) {
-        stamped = false;
+        // Another print may have stamped the job while this attempt was failing.
+        stamped = stampsSaved.current.get(jobId) !== savedBefore;
         Sentry.captureException(toSentryError(err), { extra: { context: 'jobs_row_chemical_report_stamp' } });
-        setUnstampedReports((prev) => [...prev.filter((r) => r.jobId !== jobId), { jobId, jobNumber: data.job_number }]);
+        if (!stamped) {
+          setUnstampedReports((prev) => [...prev.filter((r) => r.jobId !== jobId), { jobId, jobNumber: data.job_number, idempotencyKey }]);
+        }
       }
       // Audit the compliance-document print in the activity feed (mirrors the
       // JobDetail single-job path) so a row-action print isn't invisible (Codex P2).
@@ -1360,10 +1368,10 @@ export default function Jobs() {
       const hasRows = summary.rows.length > 0;
       if (hasRows) {
         exportToCSV(chemicalSummaryCsvRows(summary), [
-          { key: 'product_name', header: 'Product' },
-          { key: 'unit', header: 'Unit' },
+          { key: 'product_name', header: 'Product / Marker' },
+          { key: 'unit', header: 'Unit / Job #' },
           { key: 'total_quantity', header: 'Total Applied' },
-          { key: 'gl_lb_equiv', header: 'gal/lb Equivalent' },
+          { key: 'gl_lb_equiv', header: 'gal/lb Equivalent / Reason' },
           { key: 'job_count', header: 'Jobs' },
         ], 'chemical-summary');
       }

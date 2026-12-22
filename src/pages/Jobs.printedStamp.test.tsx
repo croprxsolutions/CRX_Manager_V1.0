@@ -73,7 +73,10 @@ describe('Chemical Application Report whose Printed update fails', () => {
     fireEvent.click(screen.getByRole('button', RETRY));
     await waitFor(() => expect(screen.queryByRole('button', RETRY)).not.toBeInTheDocument());
     expect(stamp).toHaveBeenCalledTimes(3);
-    expect(stamp).toHaveBeenLastCalledWith('job-1');
+    // Every attempt reuses the first key, so a lost reply cannot overwrite a later print.
+    const key = stamp.mock.calls[0][1];
+    expect(key).toEqual(expect.any(String));
+    expect(stamp.mock.calls).toEqual([['job-1', key], ['job-1', key], ['job-1', key]]);
     expect(generate).toHaveBeenCalledTimes(1);
   });
 
@@ -84,6 +87,18 @@ describe('Chemical Application Report whose Printed update fails', () => {
     fireEvent.click(screen.getAllByRole('button', { name: 'Print loader worksheet for job JOB-001' })[0]);
     await waitFor(() => expect(screen.queryByRole('button', RETRY)).not.toBeInTheDocument());
     expect(stamp).toHaveBeenCalledTimes(2);
+  });
+
+  it('shows no notice when another print stamped the job before the failure arrived', async () => {
+    let fail: (reason: Error) => void = () => {};
+    stamp.mockImplementationOnce(() => new Promise((_resolve, reject) => { fail = reject; })).mockResolvedValue(undefined);
+    await printReport();
+    await waitFor(() => expect(stamp).toHaveBeenCalledTimes(1));
+    fireEvent.click(screen.getAllByRole('button', { name: 'Print loader worksheet for job JOB-001' })[0]);
+    await waitFor(() => expect(toast).toHaveBeenCalledWith('success', 'Loader worksheet generated'));
+    fail(new Error('timeout'));
+    await waitFor(() => expect(toast).toHaveBeenCalledWith('success', 'Chemical application report generated'));
+    expect(screen.queryByRole('button', RETRY)).not.toBeInTheDocument();
   });
 
   it('shows only the success message when the update works', async () => {

@@ -29,7 +29,11 @@ describe('fetchChemicalSummaryData', () => {
   it('totals 64 gal, not 264, for a finished job selected with a 200 gal plan', async () => {
     const { jobs, excluded } = await fetchChemicalSummaryData(['scheduled', 'completed']);
     const summary = buildChemicalSummaryReportData(jobs, excluded);
-    expect(chemicalSummaryCsvRows(summary).map((row) => row.total_quantity)).toEqual(['64']);
+    expect(chemicalSummaryCsvRows(summary).map((row) => [row.unit, row.total_quantity, row.gl_lb_equiv])).toEqual([
+      ['gal', '64', '64 gal'],
+      ['', '', ''],
+      ['JOB-scheduled', '', expect.stringMatching(/^Scheduled, not applied yet/)],
+    ]);
     // The caller stamps included_jobs Printed, so the plan is never stamped.
     expect(summary.included_jobs.map((job) => job.job_id)).toEqual(['completed']);
     expect(summary.excluded_jobs).toEqual([

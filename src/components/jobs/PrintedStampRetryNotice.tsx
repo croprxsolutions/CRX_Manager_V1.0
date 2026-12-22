@@ -9,6 +9,8 @@ import { stampJobPrinted } from '../../lib/printStamp';
 export interface UnstampedReport {
   jobId: string;
   jobNumber: string;
+  /** The failed attempt's key, reused so a retry cannot stamp twice. */
+  idempotencyKey: string;
 }
 
 interface Props {
@@ -23,10 +25,10 @@ export default function PrintedStampRetryNotice({ reports, onStamped, onDismiss 
   const { toast } = useToast();
   const [pending, setPending] = useState<ReadonlySet<string>>(() => new Set());
 
-  const retry = async ({ jobId, jobNumber }: UnstampedReport) => {
+  const retry = async ({ jobId, jobNumber, idempotencyKey }: UnstampedReport) => {
     setPending((prev) => new Set(prev).add(jobId));
     try {
-      await stampJobPrinted(jobId);
+      await stampJobPrinted(jobId, idempotencyKey);
       toast('success', `Job ${jobNumber} marked Printed`);
       onStamped(jobId);
     } catch (err) {

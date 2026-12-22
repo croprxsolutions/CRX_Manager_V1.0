@@ -139,6 +139,7 @@ describe('Rebates program and claim forms', () => {
     expect(typeof sent.id).toBe('string');
     await waitFor(() => expect(mocks.toast).toHaveBeenCalledWith('success', 'Rebate program created'));
     expect(screen.queryByRole('dialog', { name: /new rebate program/i })).toBeNull();
+    expect(mocks.logActivity).toHaveBeenCalledTimes(1);
   });
 
   it('does not call a different stored row "saved"', async () => {

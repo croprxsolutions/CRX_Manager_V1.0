@@ -408,17 +408,21 @@ function Rebates() {
           const newId = newProgramId.current;
           if (!newId) throw new Error('Close this form and open a new program form to try again.');
           const result = await supabase.from('rebate_programs').insert({ id: newId, ...payload }).select();
-          if ((result.error as { code?: string } | null)?.code === '23505') {
+          const idTaken = (result.error as { code?: string } | null)?.code === '23505';
+          if (idTaken) {
             // This form already saved the program and only the reply was lost. Report it saved
             // only if the stored row is exactly what this form holds; never create a second one.
             const { data: saved, error: readError } = await supabase
               .from('rebate_programs').select('*').eq('id', newId).maybeSingle();
             if (readError) throw readError;
-            if (savedProgramMatches(saved, payload)) return;
-            fetchPrograms();
-            throw new Error('An earlier attempt already created this program with different details. Check the list before creating it again.');
+            if (!savedProgramMatches(saved, payload)) {
+              fetchPrograms();
+              throw new Error('An earlier attempt already created this program with different details. Check the list before creating it again.');
+            }
+          } else {
+            checkMutationResult(result, 'Create rebate program');
           }
-          checkMutationResult(result, 'Create rebate program');
+          // After a lost reply the earlier attempt never logged, so the retry logs the creation once.
           if (profile) logActivity({ event: 'rebate_program_created', description: `Rebate program "${pForm.program_name}" created`, performedBy: profile.id });
         }
       },

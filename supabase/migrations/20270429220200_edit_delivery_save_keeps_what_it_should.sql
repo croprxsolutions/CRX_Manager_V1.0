@@ -16,6 +16,8 @@
 --                                      different current value refuses the whole save (DELIVERY_CHANGED, 22023: a retry cannot help).
 --   Access: an active sales rep whose Deliveries page is off is refused on every edit (PAGE_ACCESS_DENIED, 42501), not only
 --   on unassigning a driver (Mason, 2026-12-21). Admins are never limited by it. Checked again under the delivery lock.
+--   The same rule goes on every other way to edit a delivery: batch_reschedule_deliveries, reassign_delivery (office callers)
+--   and direct updates of a delivery row (policy deliveries.del_update). delivery_items has no direct write grant (20270126110000).
 --   A deleted delivery is refused ('Delivery not found') on every edit, not only on unassigning a driver.
 --   Lines: when the line list is re-created, a line keeps its tote number and note when exactly one old and one new line
 --   share order item and product (quantity may change); otherwise they stay empty, never guessed.
@@ -23,11 +25,13 @@
 --   A new argument list means a new signature: the 14-argument wrapper is dropped and the 16-argument one created in the
 --   same transaction, with the same grants (authenticated and service_role).
 --
--- NOT CHANGED: _edit_delivery_replay_impl_20261015 (pinned), every other function, table, row, policy and grant.
+-- NOT CHANGED: _edit_delivery_replay_impl_20261015 (pinned), and every function, table, row, policy and grant not named
+--   above. Creating, cancelling, voiding and completing a delivery keep their rules (issues #3637, #3652).
 --
 -- ROLLBACK (its own reviewed migration): drop the 16-argument wrapper and re-create the 14-argument one from
 --   20270226163000_edit_delivery_expected_driver.sql (body md5 985edb5684b67e1a4b7b03e36d700770), same grants.
---   Roll back a screen sending the new arguments first.
+--   Roll back a screen sending the new arguments first. For the page rule: re-create batch_reschedule_deliveries from
+--   20261110160000 and reassign_delivery from 20270204120000, and set the policy back to is_admin() OR is_sales_rep().
 --
 -- idempotency-body-check: exempt -- the wrapper checks the key (check_idempotency_intent) and the impl records it;
 --   the wrapper only rewrites the stored result and binds the receipt, as the 20270226163000 wrapper did.
@@ -57,6 +61,22 @@ BEGIN
              AND a.privilege_type = 'EXECUTE') g)
      IS DISTINCT FROM ARRAY['authenticated', 'owner', 'service_role']::text[] THEN
     RAISE EXCEPTION 'EDIT_DELIVERY_SAVE_KEEPS_PREFLIGHT: edit_delivery grants are not the reviewed ones (authenticated and service_role only)';
+  END IF;
+  -- The two sibling functions and the policy are re-emitted from their live text; refuse if any has drifted.
+  IF (SELECT count(*) FROM pg_proc WHERE pronamespace = 'public'::regnamespace AND proname IN ('batch_reschedule_deliveries', 'reassign_delivery')) <> 2
+     OR (SELECT md5(replace(prosrc, chr(13), '')) FROM pg_proc WHERE oid = to_regprocedure('public.batch_reschedule_deliveries(uuid[],date,uuid,text)'))
+        IS DISTINCT FROM 'ff1263bceafae5253c1c4c207f14919d'
+     OR (SELECT md5(replace(prosrc, chr(13), '')) FROM pg_proc WHERE oid = to_regprocedure('public.reassign_delivery(uuid,uuid,uuid,text)'))
+        IS DISTINCT FROM '7260468bee1923ee15702a3a609bd7c2' THEN
+    RAISE EXCEPTION 'EDIT_DELIVERY_SAVE_KEEPS_PREFLIGHT: batch_reschedule_deliveries or reassign_delivery is not the reviewed one';
+  END IF;
+  IF (SELECT string_agg(polname || '|' || polcmd::text || '|' || polpermissive::text || '|' || pg_get_expr(polqual, polrelid) || '|' || COALESCE(pg_get_expr(polwithcheck, polrelid), '-'), ';' ORDER BY polname)
+        FROM pg_policy WHERE polrelid = 'public.deliveries'::regclass AND polcmd IN ('w', '*'))
+     IS DISTINCT FROM 'del_update|w|true|(is_admin() OR is_sales_rep())|(is_admin() OR is_sales_rep())' THEN
+    RAISE EXCEPTION 'EDIT_DELIVERY_SAVE_KEEPS_PREFLIGHT: the deliveries update policy is not the reviewed one';
+  END IF;
+  IF has_any_column_privilege('authenticated', 'public.delivery_items', 'INSERT, UPDATE') OR has_table_privilege('authenticated', 'public.delivery_items', 'DELETE') THEN
+    RAISE EXCEPTION 'EDIT_DELIVERY_SAVE_KEEPS_PREFLIGHT: delivery_items is directly writable, so its policies need the page rule too';
   END IF;
 END;
 $preflight$;
@@ -328,6 +348,204 @@ $function$;
 REVOKE ALL ON FUNCTION public.edit_delivery(uuid, uuid, date, text, text, text, uuid, text, text, jsonb, uuid, text, boolean, uuid, text[], timestamptz) FROM PUBLIC, anon;
 GRANT EXECUTE ON FUNCTION public.edit_delivery(uuid, uuid, date, text, text, text, uuid, text, text, jsonb, uuid, text, boolean, uuid, text[], timestamptz) TO authenticated, service_role;
 
+-- ---------------------------------------------------------------------------------------------------------------------
+-- The same rule on the other ways to edit a delivery: reschedule, change driver, and a direct row update. Bodies are the
+-- live ones (20261110160000 and 20270204120000) with only the lines marked 20270429220200 added. Drivers taking an open
+-- delivery are unchanged: that path already checks their Deliveries page.
+CREATE OR REPLACE FUNCTION public.batch_reschedule_deliveries(
+  p_delivery_ids uuid[],
+  p_new_date date,
+  p_performed_by uuid DEFAULT NULL::uuid,
+  p_idempotency_key text DEFAULT NULL::text
+)
+RETURNS jsonb
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public, pg_temp
+AS $function$
+DECLARE
+  v_actor uuid := auth.uid();
+  v_fingerprint text;
+  v_replay jsonb;
+  v_result jsonb;
+BEGIN
+  IF p_idempotency_key IS NULL THEN
+    RAISE EXCEPTION 'IDEMPOTENCY_KEY_REQUIRED: batch_reschedule_deliveries requires p_idempotency_key' USING ERRCODE = '22023';
+  END IF;
+  -- The body's first steps, in its order and with its messages.
+  IF v_actor IS NULL THEN RAISE EXCEPTION 'AUTH_REQUIRED'; END IF;
+  IF p_performed_by IS NOT NULL AND p_performed_by IS DISTINCT FROM v_actor THEN
+    RAISE EXCEPTION 'ACTOR_MISMATCH';
+  END IF;
+  IF NOT EXISTS (
+    SELECT 1 FROM public.profiles
+    WHERE id = v_actor AND is_active = true AND role IN ('admin', 'sales_rep')
+  ) THEN
+    RAISE EXCEPTION 'Not authorized to reschedule deliveries';
+  END IF;
+  -- 20270429220200 (Mason, 2026-12-21): moving a delivery is an edit, so a sales rep needs the Deliveries page.
+  IF EXISTS (SELECT 1 FROM public.profiles WHERE id = v_actor AND role = 'sales_rep' AND 'deliveries' = ANY (denied_pages)) THEN
+    RAISE EXCEPTION 'PAGE_ACCESS_DENIED: deliveries' USING ERRCODE = '42501';
+  END IF;
+  -- The set of deliveries, sorted and without repeats: a screen that re-lists them in another order
+  -- is the same request.
+  v_fingerprint := public._replay_fingerprint_20261015(jsonb_build_object(
+    'actor_id', v_actor,
+    'delivery_ids', (SELECT jsonb_agg(d ORDER BY d) FROM (SELECT DISTINCT unnest(p_delivery_ids) AS d) s),
+    'new_date', p_new_date));
+  v_replay := public.check_idempotency_intent(p_idempotency_key, 'batch_reschedule_deliveries', v_actor, v_fingerprint);
+  IF v_replay IS NOT NULL AND jsonb_typeof(v_replay -> 'result') IS DISTINCT FROM 'object' THEN
+    RAISE EXCEPTION 'IDEMPOTENCY_RESULT_INVALID';
+  END IF;
+  -- 20270429220200: the key lock above may have waited. Read the caller again and hold their profile row until commit, so
+  -- an access change made meanwhile is seen and a later one waits (as reassign_delivery does).
+  PERFORM 1 FROM public.profiles WHERE id = v_actor AND is_active = true AND role IN ('admin', 'sales_rep') FOR SHARE;
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'Not authorized to reschedule deliveries';
+  END IF;
+  IF EXISTS (SELECT 1 FROM public.profiles WHERE id = v_actor AND role = 'sales_rep' AND 'deliveries' = ANY (denied_pages)) THEN
+    RAISE EXCEPTION 'PAGE_ACCESS_DENIED: deliveries' USING ERRCODE = '42501';
+  END IF;
+  v_result := public._batch_reschedule_deliveries_replay_impl_20261015(p_delivery_ids, p_new_date, p_performed_by, p_idempotency_key);
+  IF v_replay IS NULL THEN
+    PERFORM public._bind_replay_receipt_20261015(p_idempotency_key, 'batch_reschedule_deliveries', v_fingerprint);
+  END IF;
+  RETURN v_result;
+END;
+$function$;
+
+-- caller-analysis: batch_reschedule_deliveries :: only caller is src/pages/Deliveries.tsx (signed-in staff, authenticated); grants restated as they are live
+REVOKE ALL ON FUNCTION public.batch_reschedule_deliveries(uuid[], date, uuid, text) FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.batch_reschedule_deliveries(uuid[], date, uuid, text) TO authenticated, service_role;
+
+CREATE OR REPLACE FUNCTION public.reassign_delivery(
+  p_delivery_id uuid,
+  p_new_driver uuid,
+  p_performed_by uuid DEFAULT NULL::uuid,
+  p_idempotency_key text DEFAULT NULL::text
+)
+RETURNS jsonb
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public, pg_temp
+AS $function$
+DECLARE
+  v_actor uuid := auth.uid();
+  v_is_office boolean;
+  v_owner uuid;
+  v_fingerprint text;
+  v_replay jsonb;
+  v_result jsonb;
+BEGIN
+  IF p_idempotency_key IS NULL THEN
+    RAISE EXCEPTION 'IDEMPOTENCY_KEY_REQUIRED: reassign_delivery requires p_idempotency_key' USING ERRCODE = '22023';
+  END IF;
+  -- The body's first steps, in its order and with its messages.
+  IF v_actor IS NULL THEN
+    RAISE EXCEPTION 'AUTH_REQUIRED';
+  END IF;
+  IF p_performed_by IS NOT NULL AND p_performed_by IS DISTINCT FROM v_actor THEN
+    RAISE EXCEPTION 'ACTOR_MISMATCH';
+  END IF;
+  v_is_office := EXISTS (
+    SELECT 1 FROM public.profiles WHERE id = v_actor AND is_active = true
+      AND role IN ('admin', 'sales_rep')
+  );
+  -- #2018: a driver (active, not denied the Deliveries page) may assign a delivery only to themself.
+  IF NOT v_is_office AND (NOT EXISTS (
+       SELECT 1 FROM public.profiles WHERE id = v_actor AND is_active = true AND role = 'driver'
+         AND NOT COALESCE('deliveries' = ANY (denied_pages), false)
+     ) OR p_new_driver IS DISTINCT FROM v_actor) THEN
+    RAISE EXCEPTION 'Not authorized to reassign deliveries';
+  END IF;
+  -- 20270429220200 (Mason, 2026-12-21): changing the driver is an edit, so a sales rep needs the Deliveries page too.
+  IF EXISTS (SELECT 1 FROM public.profiles WHERE id = v_actor AND role = 'sales_rep' AND 'deliveries' = ANY (denied_pages)) THEN
+    RAISE EXCEPTION 'PAGE_ACCESS_DENIED: deliveries' USING ERRCODE = '42501';
+  END IF;
+  v_fingerprint := public._replay_fingerprint_20261015(jsonb_build_object(
+    'actor_id', v_actor, 'delivery_id', p_delivery_id, 'new_driver', p_new_driver));
+  v_replay := public.check_idempotency_intent(p_idempotency_key, 'reassign_delivery', v_actor, v_fingerprint);
+  IF v_replay IS NOT NULL AND jsonb_typeof(v_replay -> 'result') IS DISTINCT FROM 'object' THEN
+    RAISE EXCEPTION 'IDEMPOTENCY_RESULT_INVALID';
+  END IF;
+  -- #2018: the key lock above may have waited. An office caller must still be an active admin or sales rep now, and
+  -- their profile row is held until commit, so a role change or deactivation made meanwhile is honored.
+  IF v_is_office THEN
+    PERFORM 1 FROM public.profiles WHERE id = v_actor AND is_active = true AND role IN ('admin', 'sales_rep')
+      FOR SHARE;
+    IF NOT FOUND THEN
+      RAISE EXCEPTION 'Not authorized to reassign deliveries';
+    END IF;
+    -- 20270429220200: and, for a sales rep, still have the Deliveries page.
+    IF EXISTS (SELECT 1 FROM public.profiles WHERE id = v_actor AND role = 'sales_rep' AND 'deliveries' = ANY (denied_pages)) THEN
+      RAISE EXCEPTION 'PAGE_ACCESS_DENIED: deliveries' USING ERRCODE = '42501';
+    END IF;
+  END IF;
+  -- #2018: a bound retry (same key, caller and request) returns its stored result here. The body re-checks
+  -- "unassigned" for a driver, so a driver's retry after a lost reply would otherwise be refused, not replayed.
+  -- A driver's replay is returned only while the delivery is still theirs, so the screen never says "assigned to
+  -- you" for one dispatch has since moved; otherwise the current state wins.
+  IF v_replay IS NOT NULL THEN
+    -- Delivery row first, then the driver's profile: the same order as the fresh take, so a dispatch change that
+    -- holds this delivery and then edits the driver cannot deadlock with a retry.
+    IF NOT v_is_office THEN
+      -- FOR SHARE waits for an open dispatch change to this delivery, then re-reads it.
+      PERFORM 1 FROM public.deliveries WHERE id = p_delivery_id AND deleted_at IS NULL AND assigned_driver = v_actor
+        AND status IN ('scheduled', 'in_progress')
+        FOR SHARE;
+      IF NOT FOUND THEN
+        RAISE EXCEPTION 'This delivery was already taken or changed. Refresh the list.';
+      END IF;
+      -- The waits above may have let an access change in: re-check the driver's access and hold it until commit.
+      PERFORM 1 FROM public.profiles WHERE id = v_actor AND is_active = true AND role = 'driver'
+        AND NOT COALESCE('deliveries' = ANY (denied_pages), false)
+        FOR SHARE;
+      IF NOT FOUND THEN
+        RAISE EXCEPTION 'Not authorized to reassign deliveries';
+      END IF;
+    END IF;
+    RETURN v_replay -> 'result';
+  END IF;
+  IF NOT v_is_office THEN
+    -- #2018: lock the row before checking it (after the key lock, as the body does for admin and sales rep), so of
+    -- two drivers taking one delivery at once the second waits, re-reads it as taken, and is refused.
+    SELECT assigned_driver INTO v_owner FROM public.deliveries
+     WHERE id = p_delivery_id AND deleted_at IS NULL AND status = 'scheduled'
+       AND (assigned_driver IS NULL OR assigned_driver = v_actor)
+     FOR UPDATE;
+    IF NOT FOUND THEN
+      RAISE EXCEPTION 'This delivery was already taken or changed. Refresh the list.';
+    END IF;
+    -- The lock above may have waited: re-check the driver's access now, and hold their profile row until commit so
+    -- an admin's deactivation or Deliveries denial cannot slip in before this take commits.
+    PERFORM 1 FROM public.profiles WHERE id = v_actor AND is_active = true AND role = 'driver'
+      AND NOT COALESCE('deliveries' = ANY (denied_pages), false)
+      FOR SHARE;
+    IF NOT FOUND THEN
+      RAISE EXCEPTION 'Not authorized to reassign deliveries';
+    END IF;
+    IF v_owner = v_actor THEN
+      RAISE EXCEPTION 'This delivery is already assigned to you. Refresh the list.';
+    END IF;
+  END IF;
+  v_result := public._reassign_delivery_replay_impl_20261015(p_delivery_id, p_new_driver, p_performed_by, p_idempotency_key);
+  PERFORM public._bind_replay_receipt_20261015(p_idempotency_key, 'reassign_delivery', v_fingerprint);
+  RETURN v_result;
+END;
+$function$;
+
+-- caller-analysis: reassign_delivery :: callers are src/pages/Deliveries.tsx and src/pages/DeliveryDetail.tsx (signed-in staff and drivers, authenticated); grants restated as they are live
+REVOKE ALL ON FUNCTION public.reassign_delivery(uuid, uuid, uuid, text) FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.reassign_delivery(uuid, uuid, uuid, text) TO authenticated, service_role;
+
+-- No screen or Edge Function updates this table directly; the functions above do. Creating a delivery is not an edit and
+-- keeps its rule (del_insert, issue #3637).
+ALTER POLICY "del_update" ON public.deliveries
+  USING (is_admin() OR (is_sales_rep() AND NOT EXISTS (
+    SELECT 1 FROM public.profiles p WHERE p.id = (SELECT auth.uid()) AND 'deliveries' = ANY (p.denied_pages))))
+  WITH CHECK (is_admin() OR (is_sales_rep() AND NOT EXISTS (
+    SELECT 1 FROM public.profiles p WHERE p.id = (SELECT auth.uid()) AND 'deliveries' = ANY (p.denied_pages))));
+
 DO $postflight$
 DECLARE
   v_oid oid := to_regprocedure('public.edit_delivery(uuid,uuid,date,text,text,text,uuid,text,text,jsonb,uuid,text,boolean,uuid,text[],timestamptz)');
@@ -346,6 +564,20 @@ BEGIN
            WHERE p.oid = v_oid AND a.privilege_type = 'EXECUTE') g)
      IS DISTINCT FROM ARRAY['authenticated', 'owner', 'service_role']::text[] THEN
     RAISE EXCEPTION 'EDIT_DELIVERY_SAVE_KEEPS_POSTFLIGHT: edit_delivery grants are not authenticated and service_role only';
+  END IF;
+  IF (SELECT count(*) FROM pg_proc p
+       WHERE p.pronamespace = 'public'::regnamespace AND p.prosecdef
+         AND p.proconfig IS NOT DISTINCT FROM ARRAY['search_path=public, pg_temp']::text[]
+         AND ((p.proname = 'batch_reschedule_deliveries' AND md5(replace(p.prosrc, chr(13), '')) = '970ce778c072a6ad8f01e92909cd6a0e')
+           OR (p.proname = 'reassign_delivery' AND md5(replace(p.prosrc, chr(13), '')) = 'b7fd37dbbe38bfdc7dd364a1585c80d2'))
+         AND has_function_privilege('authenticated', p.oid, 'EXECUTE')
+         AND has_function_privilege('service_role', p.oid, 'EXECUTE')
+         AND NOT has_function_privilege('anon', p.oid, 'EXECUTE')) <> 2 THEN
+    RAISE EXCEPTION 'EDIT_DELIVERY_SAVE_KEEPS_POSTFLIGHT: batch_reschedule_deliveries or reassign_delivery is not the reviewed one';
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_policy WHERE polrelid = 'public.deliveries'::regclass AND polname = 'del_update'
+         AND pg_get_expr(polqual, polrelid) ~ 'denied_pages' AND pg_get_expr(polwithcheck, polrelid) ~ 'denied_pages') THEN
+    RAISE EXCEPTION 'EDIT_DELIVERY_SAVE_KEEPS_POSTFLIGHT: the deliveries update policy does not check the Deliveries page';
   END IF;
 END;
 $postflight$;

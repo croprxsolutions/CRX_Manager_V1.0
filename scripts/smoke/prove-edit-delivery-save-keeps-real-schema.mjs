@@ -41,7 +41,7 @@ const LEDGER_ONLY = new Set([
 ]);
 const ONE_SHOT = new Set(Object.keys(JSON.parse(readFileSync(path.join(BASELINE, 'one-shot-migrations.json'), 'utf8')).one_shot));
 // A later or parked file that (re)defines anything the candidate or its follow-up creates or relies on.
-const TOUCHED = /(edit_delivery|_edit_delivery_replay_impl_20261015)/i;
+const TOUCHED = /(edit_delivery|_edit_delivery_replay_impl_20261015|batch_reschedule_deliveries|reassign_delivery|del_update|\bdelivery_items\s+(TO|FROM)\b)/i;
 const LIVE_AUTH_UID_SRC = '\n  select \n  coalesce(\n'
   + "    nullif(current_setting('request.jwt.claim.sub', true), ''),\n"
   + "    (nullif(current_setting('request.jwt.claims', true), '')::jsonb ->> 'sub')\n"
@@ -345,7 +345,25 @@ function seed() {
   console.log('[prover] seeded one admin, an order with two lines and a scheduled delivery with a tote number, a line note, an address, time, window and notes');
 }
 
+// Every way to edit a delivery besides edit_delivery, as one signed-in caller (7c).
+const siblingEdits = (who, key) => ({
+  reschedule: `SELECT public.batch_reschedule_deliveries(ARRAY['${DEL4}']::uuid[], current_date + 2, '${who}', '${key}-m')::json ->> 'status';`,
+  driver: `SELECT public.reassign_delivery('${DEL4}', '${ADMIN}', '${who}', '${key}-d')::json ->> 'status';`,
+  header: `WITH u AS (UPDATE public.deliveries SET delivery_notes = 'direct' WHERE id = '${DEL4}' RETURNING 1) SELECT count(*) FROM u;`,
+  removeLine: `WITH u AS (DELETE FROM public.delivery_items WHERE delivery_id = '${DEL4}' RETURNING 1) SELECT count(*) FROM u;`,
+  addLine: `INSERT INTO public.delivery_items (delivery_id, order_item_id, product_id, quantity) VALUES ('${DEL}', '${OI2}', '${PROD2}', 1);`,
+});
+const setPages = (pages) => raw(`UPDATE public.profiles SET denied_pages = ${pages} WHERE id IN ('${REP}', '${ADMIN}', '${DRV}');`);
+
 function beforeCases() {
+  // The gap: with the page off, a sales rep can still move a delivery, change its driver and write its row.
+  setPages("ARRAY['deliveries']");
+  const open = siblingEdits(REP, 'k-b3');
+  assert.equal(okProbe(open.reschedule, REP), 'rescheduled');
+  assert.equal(okProbe(open.driver, REP), 'reassigned');
+  assert.equal(okProbe(open.header, REP), '1');
+  setPages("'{}'");
+  console.log('[before] a sales rep whose Deliveries page is off can still reschedule, change the driver and write the row');
   // The bug: only the date changes, the lines are re-sent, and the tote number and note are gone.
   assert.equal(okProbe(`${edit(DEL, 'k-b1', ITEMS(10, 3))} SELECT ${totes(DEL)};`, ADMIN), '-/-,-/-', 'before the fix, a save erases tote numbers and notes (the bug)');
   refusedProbe(edit(DEL, 'k-b2', ", p_clear_fields => ARRAY['address']"), /function public\.edit_delivery\(.*\) does not exist/, ADMIN);
@@ -425,6 +443,32 @@ function afterCases() {
   okProbe(edit(DEL, 'k-7e', ", p_priority => 'high'"), ADMIN);
   raw(`UPDATE public.profiles SET denied_pages = '{}' WHERE id IN ('${REP}', '${ADMIN}');`);
   console.log('[case 7b] a sales rep whose Deliveries page is off is refused, a repeat of an earlier save included; an admin is not');
+  // 7c. The other ways to edit a delivery follow the same rule; admins, reps with the page, and a driver's own take do not change.
+  const repeat = siblingEdits(REP, 'k-7r');
+  committed(repeat.reschedule, REP);
+  committed(repeat.driver, REP);
+  assert.equal(okProbe(siblingEdits(REP, 'k-7s').header, REP), '1');
+  setPages("ARRAY['deliveries']");
+  const off = siblingEdits(REP, 'k-7t');
+  for (const sql of [off.reschedule, off.driver, repeat.reschedule, repeat.driver]) refusedProbe(sql, /PAGE_ACCESS_DENIED: deliveries/, REP);
+  assert.equal(okProbe(off.header, REP), '0');
+  for (const sql of [off.removeLine, off.addLine]) refusedProbe(sql, /permission denied for table delivery_items/, REP);
+  const admin = siblingEdits(ADMIN, 'k-7u');
+  assert.equal(okProbe(admin.reschedule, ADMIN), 'rescheduled');
+  assert.equal(okProbe(admin.driver, ADMIN), 'reassigned');
+  assert.equal(okProbe(admin.header, ADMIN), '1');
+  const take = (key) => `SELECT public.reassign_delivery('${DEL}', '${DRV}', '${DRV}', '${key}')::json ->> 'status';`;
+  refusedProbe(take('k-7v'), /Not authorized to reassign deliveries/, DRV);
+  setPages("ARRAY['reports']");
+  assert.equal(okProbe(siblingEdits(REP, 'k-7w').reschedule, REP), 'rescheduled');
+  assert.equal(okProbe(siblingEdits(REP, 'k-7w').header, REP), '1');
+  setPages("'{}'");
+  assert.equal(okProbe(take('k-7x'), DRV), 'reassigned');
+  refusedProbe(siblingEdits(DRV, 'k-7y').reschedule, /Not authorized to reschedule deliveries/, DRV);
+  for (const f of ['public.batch_reschedule_deliveries(uuid[],date,uuid,text)', 'public.reassign_delivery(uuid,uuid,uuid,text)']) {
+    assert.equal(scalar(`SELECT has_function_privilege('anon', '${f}', 'EXECUTE')::text || has_function_privilege('authenticated', '${f}', 'EXECUTE')::text;`), 'falsetrue');
+  }
+  console.log('[case 7c] with the page off, a rep cannot reschedule, change the driver or update the row, repeats included; admins, reps with the page and a driver taking a delivery are unchanged');
   console.log('[case 7] one edit_delivery signature; anon cannot execute it, a driver is refused, a sales rep can save');
 }
 
@@ -457,6 +501,23 @@ async function accessRaceCase() {
   assert.match(l.out, /PAGE_ACCESS_DENIED: deliveries/);
   assert.equal(scalar(`SELECT delivery_notes FROM public.deliveries WHERE id = '${DEL4}';`), 'held');
   console.log('[access race] a save that was waiting when the page was turned off is refused');
+  // Reschedule and change driver wait on the request key: another session holds the same key and then fails, so the
+  // waiting call goes on as a new request after the page was turned off.
+  const before = scalar(`SELECT scheduled_date || '|' || coalesce(assigned_driver::text, '-') FROM public.deliveries WHERE id = '${DEL4}';`);
+  for (const kind of ['reschedule', 'driver']) {
+    setPages("'{}'");
+    const hold = session(`${siblingEdits(ADMIN, 'k-a2')[kind]} SELECT pg_sleep(5); SELECT 1 / 0;`, ADMIN);
+    const waits = session(siblingEdits(REP, 'k-a2')[kind], REP, 1500);
+    await new Promise((r) => setTimeout(r, 3000));
+    assert.equal(scalar(`SELECT count(*) FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND query ~ 'k-a2';`), '1', `the late ${kind} is waiting`);
+    raw(`UPDATE public.profiles SET denied_pages = ARRAY['deliveries'] WHERE id = '${REP}';`); // only the rep: the holder has the admin's row
+    assert.match((await hold).out, /division by zero/);
+    const w = await waits;
+    assert.notEqual(w.code, 0, w.out);
+    assert.match(w.out, /PAGE_ACCESS_DENIED: deliveries/);
+  }
+  assert.equal(scalar(`SELECT scheduled_date || '|' || coalesce(assigned_driver::text, '-') FROM public.deliveries WHERE id = '${DEL4}';`), before);
+  console.log('[access race] a reschedule or a driver change that was waiting when the page was turned off is refused too');
 }
 
 // The reader in #2921: completing an edited delivery puts the kept tote number on the invoice line.

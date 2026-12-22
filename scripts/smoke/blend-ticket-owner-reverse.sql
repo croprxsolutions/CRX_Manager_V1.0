@@ -1,8 +1,8 @@
--- Reverse of 20270501140000_blend_ticket_owner. Run as ONE transaction (psql -1 with ON_ERROR_STOP).
+-- Reverse of 20270501150000_blend_ticket_owner. Run as ONE transaction (psql -1 with ON_ERROR_STOP).
 -- Puts back the seven earlier function bodies and the earlier row security rules exactly (pins checked before and
 -- after), and removes the rule function, its private steps and the trigger. Touches no row.
 -- The migration ledger row (supabase_migrations.schema_migrations) stays. Deal with that row separately, as its own
--- approved step, before applying 20270501140000 again: a migration the ledger already lists is not run a second time.
+-- approved step, before applying 20270501150000 again: a migration the ledger already lists is not run a second time.
 -- idempotency-body-check: exempt -- each function keeps its own key check, receipt lookup and receipt binding.
 
 SET LOCAL lock_timeout = '5s';

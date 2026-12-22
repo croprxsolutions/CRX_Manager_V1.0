@@ -1,5 +1,5 @@
 -- ============================================================================
--- 20270501140000_blend_ticket_owner
+-- 20270501150000_blend_ticket_owner
 -- A blend ticket is changed by its own sales rep or an admin (Mason, 2026-12-22; #3419).
 -- ============================================================================
 -- Contract: docs/plans/2026-12-22-blend-ticket-owner-CONTRACT.md.
@@ -11,12 +11,13 @@
 -- WHAT:
 --   can_change_blend_ticket: the rule, in one place.
 --   _require_blend_tickets_page, _require_own_blend_tickets: private steps that refuse in plain codes.
---   Seven functions call them; every other line is the earlier body (pinned below):
+--   Seven functions call them; every other line is the earlier body (pinned below), except that filing and price pick
+--   drop the narrower salesperson check this one replaces:
 --     batch_approve_blend_tickets, batch_reject_blend_tickets, save_blend_ticket, save_blend_ticket_fields,
 --     create_application_record_from_blend_ticket, set_blend_ticket_product_quote_price,
 --     update_blend_ticket_billing_status.
 --   Row security: direct changes to tickets, their products and their fields follow the same rule; reading is unchanged.
---   One trigger: only an admin can change who entered a ticket.
+--   One trigger: a signed-in person who is not an admin cannot change who entered a ticket.
 --
 -- NOT CHANGED: signatures, defaults, owners, SECURITY DEFINER, search_path, EXECUTE grants, retry-key rules, stock,
 --   prices, invoices, and who can read. Billing a ticket and creating a ticket are untouched. No row changes.
@@ -658,8 +659,11 @@ BEGIN
 END;
 $function$;
 
--- Direct table changes follow the same rule. Reading stays as it was: the two "all" rules also covered reading, so
--- each gets a read rule of its own first.
+-- Direct table changes follow the same rule. Tickets first, then their lines, as the app locks them.
+ALTER POLICY blend_tickets_office_update ON public.blend_tickets
+  USING (public.can_change_blend_ticket(uploaded_by, salesman_id))
+  WITH CHECK (public.can_change_blend_ticket(uploaded_by, salesman_id));
+-- Reading stays as it was: the two "all" rules also covered reading, so each gets a read rule of its own first.
 CREATE POLICY blend_ticket_products_office_select ON public.blend_ticket_products
   FOR SELECT TO authenticated
   USING (public.is_admin() OR public.is_sales_rep());
@@ -667,9 +671,6 @@ CREATE POLICY blend_ticket_fields_office_select ON public.blend_ticket_fields
   FOR SELECT TO authenticated
   USING (public.is_admin() OR public.is_sales_rep());
 
-ALTER POLICY blend_tickets_office_update ON public.blend_tickets
-  USING (public.can_change_blend_ticket(uploaded_by, salesman_id))
-  WITH CHECK (public.can_change_blend_ticket(uploaded_by, salesman_id));
 ALTER POLICY blend_ticket_products_office_all ON public.blend_ticket_products
   USING (EXISTS (SELECT 1 FROM public.blend_tickets bt WHERE bt.id = blend_ticket_products.blend_ticket_id
                     AND public.can_change_blend_ticket(bt.uploaded_by, bt.salesman_id)))
@@ -741,3 +742,35 @@ BEGIN
   END IF;
 END;
 $postflight$;
+
+-- The added objects: owned like the functions that call them, who may run them, and that the trigger is on.
+DO $added$
+DECLARE
+  v_fn regprocedure;
+BEGIN
+  IF (SELECT count(*) FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace
+        AND p.proname IN ('can_change_blend_ticket', '_require_blend_tickets_page', '_require_own_blend_tickets', '_guard_blend_ticket_uploader')
+        AND p.prosecdef
+        AND p.proowner = (SELECT o.proowner FROM pg_proc o WHERE o.oid = 'public.save_blend_ticket(uuid,jsonb,jsonb,uuid,text)'::regprocedure)) <> 4 THEN
+    RAISE EXCEPTION 'BLEND_TICKET_OWNER_POSTFLIGHT: the added functions differ in owner, security or number';
+  END IF;
+  FOREACH v_fn IN ARRAY ARRAY[
+    'public._require_blend_tickets_page()'::regprocedure,
+    'public._require_own_blend_tickets(uuid[])'::regprocedure,
+    'public._guard_blend_ticket_uploader()'::regprocedure
+  ] LOOP
+    IF has_function_privilege('anon', v_fn, 'EXECUTE') OR has_function_privilege('authenticated', v_fn, 'EXECUTE')
+       OR has_function_privilege('service_role', v_fn, 'EXECUTE') THEN
+      RAISE EXCEPTION 'BLEND_TICKET_OWNER_POSTFLIGHT: % must stay private', v_fn;
+    END IF;
+  END LOOP;
+  IF has_function_privilege('anon', 'public.can_change_blend_ticket(uuid,uuid)', 'EXECUTE')
+     OR NOT has_function_privilege('authenticated', 'public.can_change_blend_ticket(uuid,uuid)', 'EXECUTE') THEN
+    RAISE EXCEPTION 'BLEND_TICKET_OWNER_POSTFLIGHT: can_change_blend_ticket grants differ';
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_trigger t WHERE t.tgrelid = 'public.blend_tickets'::regclass
+                    AND t.tgname = 'blend_tickets_guard_uploader' AND t.tgenabled = 'O') THEN
+    RAISE EXCEPTION 'BLEND_TICKET_OWNER_POSTFLIGHT: the uploader trigger is missing or off';
+  END IF;
+END;
+$added$;

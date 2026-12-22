@@ -48,7 +48,7 @@ describe('blend ticket owner migration', () => {
       code.some(line => line.startsWith('IF')) ? ['IF v_replay IS NULL THEN', 'END IF;'] : [],
     );
     const dropped = left.filter(line => line.trim() && !line.trim().startsWith('--')).join('\n');
-    if (dropped) expect(dropped).toMatch(/SALESMAN_SCOPE_DENIED/);
+    if (dropped) expect(dropped.split('\n').map(line => line.trim())).toMatchSnapshot();
     expect(Boolean(dropped)).toBe(['create_application_record_from_blend_ticket', 'set_blend_ticket_product_quote_price'].includes(fn));
 
     const text = after.join('\n');

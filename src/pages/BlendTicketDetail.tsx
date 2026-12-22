@@ -389,11 +389,13 @@ function BlendTicketDetail({ id }: { id: string | undefined }) {
       const profIds = [tdata?.uploaded_by, tdata?.reviewed_by, tdata?.salesman_id].filter(Boolean) as string[];
       const profMap: Record<string, { id: string; full_name: string; role: string | null }> = {};
       if (profIds.length > 0) {
-        const { data: profRows } = await supabase
+        const { data: profRows, error: profError } = await supabase
           .from('profile_public_view')
           .select('id, full_name, role')
           .in('id', profIds);
         ensureCurrent();
+        // The names and the view-only note go missing; the database still decides who may change the ticket.
+        if (profError) Sentry.captureException(profError, { tags: { source: 'fetch', action: 'load_blend_ticket_people' } });
         ((profRows || []) as { id: string; full_name: string; role: string | null }[]).forEach((p) => {
           profMap[p.id] = p;
         });
@@ -1031,7 +1033,10 @@ function BlendTicketDetail({ id }: { id: string | undefined }) {
           const choices = getBlendQuotePriceChoices(error);
           if (choices) {
             // Picking a price changes the ticket, so another rep's ticket stops here with the reason.
-            if (viewOnlyReason) throw new Error(viewOnlyReason);
+            if (viewOnlyReason) {
+              toastForTicket(ticket)('error', 'Nothing was invoiced. A quoted price must be picked first, and only the sales rep this ticket belongs to or an admin can pick it.');
+              throw new CriticalActionHandledError('quote price choice belongs to another rep');
+            }
             if (isCurrent()) setQuotePriceChoices(choices);
             else toastForTicket(ticket)('info', 'Open the ticket to choose a quoted price before creating the invoice.');
             throw new CriticalActionHandledError('quote price choice required');
@@ -1302,7 +1307,7 @@ function BlendTicketDetail({ id }: { id: string | undefined }) {
     >
 
       {viewOnlyReason && (
-        <p role="status" className="rounded-lg border border-gray-200 bg-gray-50 px-4 py-3 text-sm text-gray-700">{viewOnlyReason}</p>
+        <p id="view-only-reason" className="rounded-lg border border-gray-200 bg-gray-50 px-4 py-3 text-sm text-gray-700">{viewOnlyReason}</p>
       )}
 
       {duplicateWarning && (
@@ -1974,7 +1979,7 @@ function BlendTicketDetail({ id }: { id: string | undefined }) {
           </div>
         ) : (
           <p className="text-gray-500 text-center py-4 text-sm">
-            No fields assigned. {ticket.review_status === 'unreviewed' ? 'Click "Add Field" to assign application fields.' : ''}
+            No fields assigned. {ticket.review_status === 'unreviewed' && !viewOnlyReason ? 'Click "Add Field" to assign application fields.' : ''}
           </p>
         )}
       </Card>
@@ -2082,11 +2087,11 @@ function BlendTicketDetail({ id }: { id: string | undefined }) {
         <fieldset disabled={editorLocked} className="contents">
         {ticket.status === 'completed' && ticket.review_status === 'unreviewed' && (
           <>
-            <Button variant="secondary" ref={rejectButtonRef} onClick={() => setRejectConfirmOpen(true)} disabled={hasUnsavedChanges || Boolean(viewOnlyReason)} className="text-red-600 hover:text-red-700">
+            <Button variant="secondary" ref={rejectButtonRef} onClick={() => setRejectConfirmOpen(true)} disabled={hasUnsavedChanges || Boolean(viewOnlyReason)} aria-describedby={viewOnlyReason ? 'view-only-reason' : undefined} className="text-red-600 hover:text-red-700">
               <X className="h-4 w-4" />
               Reject
             </Button>
-            <Button variant="secondary" ref={approveButtonRef} onClick={() => setApproveConfirmOpen(true)} disabled={hasUnsavedChanges || Boolean(viewOnlyReason)} className="text-green-600 hover:text-green-700">
+            <Button variant="secondary" ref={approveButtonRef} onClick={() => setApproveConfirmOpen(true)} disabled={hasUnsavedChanges || Boolean(viewOnlyReason)} aria-describedby={viewOnlyReason ? 'view-only-reason' : undefined} className="text-green-600 hover:text-green-700">
               <Check className="h-4 w-4" />
               Approve
             </Button>
@@ -2094,7 +2099,7 @@ function BlendTicketDetail({ id }: { id: string | undefined }) {
         )}
         {ticket.review_status === 'approved' && (
           <span className="inline-flex items-center gap-1">
-            <Button variant="secondary" onClick={handleCreateApplicationRecord} loading={creatingAppRecord} disabled={hasUnsavedChanges || Boolean(viewOnlyReason)}>
+            <Button variant="secondary" onClick={handleCreateApplicationRecord} loading={creatingAppRecord} disabled={hasUnsavedChanges || Boolean(viewOnlyReason)} aria-describedby={viewOnlyReason ? 'view-only-reason' : undefined}>
               <ClipboardCheck className="h-4 w-4" />
               Create App Record
             </Button>
@@ -2112,6 +2117,7 @@ function BlendTicketDetail({ id }: { id: string | undefined }) {
         )}
         <Button
           onClick={handleSave}
+          aria-describedby={viewOnlyReason ? 'view-only-reason' : undefined}
           disabled={Boolean(viewOnlyReason) || saveHydrationRequired || saving || fieldsDirty || ticket.status === 'processing' || contentLocked || catalogLoadFailed || customerRowMissing}
         >
           <Save className="h-4 w-4" />

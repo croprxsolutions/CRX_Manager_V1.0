@@ -1764,6 +1764,23 @@ describe("BlendTicketDetail — another rep's ticket (#3419)", () => {
     for (const name of ['Approve', 'Reject', 'Save Changes']) expect(screen.getByRole('button', { name })).toBeDisabled();
     expect(screen.getByRole('group', { name: 'Ticket details editor' })).toBeDisabled();
     expect(screen.getByRole('group', { name: 'Ticket products editor' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Add Field' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Approve' })).toHaveAccessibleDescription(note);
+  });
+
+  it('billing that needs a quoted price says who can pick it instead of offering the picker', async () => {
+    open({ uploaded_by: 'rep-a', review_status: 'approved' });
+    expect(await screen.findByText(note)).toBeInTheDocument();
+    mockRpc.mockImplementation((name: string) => Promise.resolve(name === 'create_invoice_from_blend_ticket'
+      ? { data: null, error: { message: 'BLEND_TICKET_QUOTE_PRICE_CHOICE_REQUIRED: pick the price to bill', details: JSON.stringify({ products: [
+        { blend_ticket_product_id: baseProduct.id, product_name: 'Atrazine 4L', options: [{ quote_item_id: '33333333-3333-4333-8333-333333333333', price_cents: 700 }, { quote_item_id: '44444444-4444-4444-8444-444444444444', price_cents: 750 }] },
+      ] }) } }
+      : { data: null, error: null }));
+    fireEvent.click(screen.getByRole('button', { name: 'Create Invoice' }));
+    fireEvent.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: /create invoice/i }));
+    await waitFor(() => expect(mockToast).toHaveBeenCalledWith('error', expect.stringMatching(/^Nothing was invoiced\. A quoted price must be picked first/)));
+    expect(screen.queryByRole('dialog', { name: 'Pick the quoted price' })).not.toBeInTheDocument();
+    expect(mockRpc).not.toHaveBeenCalledWith('set_blend_ticket_product_quote_price', expect.anything());
   });
 
   it('cannot be filed', async () => {

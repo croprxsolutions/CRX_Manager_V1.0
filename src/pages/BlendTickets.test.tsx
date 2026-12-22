@@ -1,6 +1,6 @@
 import type { ReactNode } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import type { Column } from '../components/ui/DataTable';
 import type { BlendTicket } from '../types';
@@ -134,6 +134,7 @@ vi.mock('../lib/errorSanitizer', () => ({
 vi.mock('../lib/sentry', () => ({ Sentry: { captureException: vi.fn() } }));
 
 import { BlendTickets } from './BlendTickets';
+import { supabase } from '../lib/db';
 
 function renderPage() {
   return render(<MemoryRouter><BlendTickets /></MemoryRouter>);
@@ -266,14 +267,14 @@ describe("BlendTickets with another rep's tickets selected (#3419)", () => {
     { ...selectedTicket, id: 'shared', ticket_number: 'BT-SHARED', review_status: 'unreviewed', uploaded_by: 'boss' },
     { ...selectedTicket, id: 'theirs', ticket_number: 'BT-THEIRS', review_status: 'unreviewed', uploaded_by: 'rep-a' },
   ];
-  function loadAs(role: string) {
+  function loadAs(role: string, profileError: Error | null = null, salesman: string | null = null) {
     Object.assign(mockAuth, { role, profile: { id: 'rep-b' } });
-    const tickets = ticketTable(rows, buildChain({ data: [], error: null }));
+    const tickets = ticketTable(rows.map(r => r.id === 'mine' ? { ...r, salesman_id: salesman } : r), buildChain({ data: [], count: 0, error: null }));
     mockFrom.mockImplementation((table: string) => {
       if (table === 'blend_tickets') return tickets;
-      if (table === 'profile_public_view') return buildChain({ data: [
+      if (table === 'profile_public_view') return buildChain({ data: profileError ? null : [
         { id: 'rep-a', full_name: 'A', role: 'sales_rep' }, { id: 'rep-b', full_name: 'B', role: 'sales_rep' }, { id: 'boss', full_name: 'C', role: 'admin' },
-      ], error: null });
+      ], error: profileError });
       return buildChain({ data: [], error: null });
     });
     renderPage();
@@ -286,10 +287,37 @@ describe("BlendTickets with another rep's tickets selected (#3419)", () => {
     await selectAllTickets();
     expect(screen.getByRole('button', { name: /Approve.*2/ })).toBeEnabled();
     expect(screen.getByRole('button', { name: 'Delete Tickets' })).toBeDisabled();
-    expect(screen.getByText(/1 selected ticket belongs to another\s+sales rep/)).toBeInTheDocument();
+    expect(screen.getByRole('status', { name: 'Selection limits' })).toHaveTextContent('1 selected ticket belongs to another sales rep.');
+    fireEvent.click(screen.getByRole('button', { name: /Approve.*2/ }));
+    const rpc = supabase.rpc as unknown as ReturnType<typeof vi.fn>;
+    rpc.mockResolvedValue({ data: { approved_count: 2 }, error: null });
+    fireEvent.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: /approve/i }));
+    await waitFor(() => expect(rpc).toHaveBeenCalledWith('batch_approve_blend_tickets', expect.objectContaining({ p_ticket_ids: ['mine', 'shared'] })));
+  });
+
+  it('allows Delete again once the other ticket is unselected', async () => {
+    loadAs('sales_rep');
+    await selectAllTickets();
     fireEvent.click(screen.getByRole('checkbox', { name: 'Select ticket BT-THEIRS' }));
     expect(screen.getByRole('button', { name: 'Delete Tickets' })).toBeEnabled();
     expect(screen.queryByText(/belongs to another/)).not.toBeInTheDocument();
+  });
+
+  it('does not count a ticket the rep entered that names someone else', async () => {
+    loadAs('sales_rep', null, 'rep-a');
+    await selectAllTickets();
+    expect(screen.getByRole('button', { name: /Approve.*1/ })).toBeEnabled();
+    expect(screen.getByRole('status', { name: 'Selection limits' })).toHaveTextContent('2 selected tickets belong to another sales rep.');
+  });
+
+  it('leaves the buttons on when names could not be loaded, and explains a delete the database refused', async () => {
+    loadAs('sales_rep', new Error('Profile lookup failed'));
+    await selectAllTickets();
+    fireEvent.click(screen.getByRole('button', { name: 'Delete Tickets' }));
+    mockCheckMutationResult.mockImplementationOnce(() => { throw new Error('No rows affected'); });
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm bulk delete' }));
+    await waitFor(() => expect(mockToast).toHaveBeenCalledWith('error',
+      'Deleted 0 of 3; 3 could not be deleted. A ticket that belongs to another sales rep can only be deleted by them or an admin'));
   });
 
   it('leaves an admin unrestricted', async () => {
@@ -419,7 +447,7 @@ describe('BlendTickets office list', () => {
     loadTickets([selectedTicket, { ...selectedTicket, id: 'b', ticket_number: 'OTHER' }]);
     renderPage();
     const search = await screen.findByRole('searchbox', { name: 'Search tickets' });
-    const announcement = screen.getByRole('status');
+    const announcement = screen.getByRole('status', { name: '' });
     await waitFor(() => expect(announcement).toHaveTextContent('Showing 2 of 2 tickets'));
 
     vi.useFakeTimers();

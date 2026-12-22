@@ -317,7 +317,10 @@ export function BlendTickets() {
         checkMutationResult(result, 'Delete blend tickets');
       } catch (error) {
         if (result.error || deleted !== 0 || !partialMessage) throw error;
-        toast('error', partialMessage);
+        // Row security hides a ticket the rep may not change instead of naming a reason, so give the likely one.
+        toast('error', role === 'admin' ? partialMessage
+          : `${partialMessage}. A ticket that belongs to another sales rep can only be deleted by them or an admin`);
+        loadData();
         return;
       }
       if (deleted !== ids.length && partialMessage) {
@@ -647,12 +650,11 @@ export function BlendTickets() {
         )}
       />
 
-      {canBulkAction && othersSelected.length > 0 && (
-        <p role="status" className="text-sm text-secondary">
-          {othersSelected.length === 1 ? '1 selected ticket belongs' : `${othersSelected.length} selected tickets belong`} to another
-          sales rep. Only they or an admin can approve, reject or delete {othersSelected.length === 1 ? 'it' : 'them'}.
-        </p>
-      )}
+      <p role="status" aria-label="Selection limits" className={canBulkAction && othersSelected.length > 0 ? 'text-sm text-secondary' : 'sr-only'}>
+        {canBulkAction && othersSelected.length > 0
+          ? `${othersSelected.length === 1 ? '1 selected ticket belongs' : `${othersSelected.length} selected tickets belong`} to another sales rep. Only they or an admin can approve, reject or delete ${othersSelected.length === 1 ? 'it' : 'them'}.`
+          : ''}
+      </p>
 
       {showManualCreate && (
         <ManualTicketCreate

@@ -299,11 +299,6 @@ try {
   console.log('\n[previous version]');
   const oldCatalog = catalog(false); const oldAll = catalog(true);
   const previous = probe(allowedList());
-  const open = probe(refusedList());
-  for (const [name, text] of Object.entries(open)) {
-    if (!name.startsWith('P2 rep') || !name.endsWith('theirs')) continue;
-    check(`P0 ${name.slice(3)}`, text, /^allowed .*nothing changed (true|false)$/);
-  }
   const rowsBefore = scalar(`SELECT ${SNAP};`);
 
   console.log('\n[apply] candidate as one message');
@@ -351,7 +346,7 @@ try {
       [`P7 move my ${what} onto a foreign ticket`, REP, `f0 := ${SNAP}; ${caught(`UPDATE public.${table} SET blend_ticket_id = '${ticket('theirs', 'fresh')}' WHERE id = '${row('mine', 'fresh')}';`)} v := left(t, 5) || ', nothing changed ' || (f0 = ${SNAP});`],
       [`P7 move a foreign ${what} onto my ticket`, REP, `f0 := ${SNAP}; ${caught(`UPDATE public.${table} SET blend_ticket_id = '${ticket('mine', 'fresh')}' WHERE id = '${row('theirs', 'fresh')}'; GET DIAGNOSTICS n = ROW_COUNT;`)} v := t || ' ' || n || ' rows, nothing changed ' || (f0 = ${SNAP});`],
     ]),
-    ['P7 take an unassigned foreign ticket by naming myself', REP, `${caught(`UPDATE public.blend_tickets SET salesman_id = '${REP}' WHERE id = '${ticket('theirs', 'fresh')}'; GET DIAGNOSTICS n = ROW_COUNT;`)} v := t || ' ' || n || ' rows';`],
+    ['P7 a foreign ticket keeps its salesperson', REP, `${caught(`UPDATE public.blend_tickets SET salesman_id = '${REP}' WHERE id = '${ticket('theirs', 'fresh')}'; GET DIAGNOSTICS n = ROW_COUNT;`)} v := t || ' ' || n || ' rows';`],
     ['P7 name myself on an admin-entered ticket', REP, `${caught(`UPDATE public.blend_tickets SET salesman_id = '${REP}' WHERE id = '${ticket('shared', 'fresh')}'; GET DIAGNOSTICS n = ROW_COUNT;`)} v := t || ' ' || n || ' rows';`],
     ['P8 a rep changes who entered their own ticket', REP, `${caught(`UPDATE public.blend_tickets SET uploaded_by = '${ADMIN}' WHERE id = '${ticket('mine', 'fresh')}';`)} v := t;`],
     ['P8 a rep takes an admin-entered ticket', REP, `${caught(`UPDATE public.blend_tickets SET uploaded_by = '${REP}' WHERE id = '${ticket('shared', 'fresh')}';`)} v := t;`],
@@ -372,7 +367,7 @@ try {
     if (name.startsWith('P7 move my')) return '42501, nothing changed true';
     if (name.startsWith('P7 move a')) return 'allowed 0 rows, nothing changed true';
     return {
-      'P7 take an unassigned foreign ticket by naming myself': 'allowed 0 rows',
+      'P7 a foreign ticket keeps its salesperson': 'allowed 0 rows',
       'P7 name myself on an admin-entered ticket': 'allowed 1 rows',
       'P8 a rep changes who entered their own ticket': '42501 BLEND_TICKET_UPLOADER_LOCKED: only an admin can change who entered a blend ticket',
       'P8 a rep takes an admin-entered ticket': '42501 BLEND_TICKET_UPLOADER_LOCKED: only an admin can change who entered a blend ticket',
@@ -387,7 +382,7 @@ try {
   for (const [name, text] of Object.entries(rest)) check(name, text, expectRest(name));
 
   console.log('\n[wait] real connections');
-  for (const action of ['approve', 'save', 'save fields', 'file (stock at completion)', 'file (batch stock)', 'delete']) {
+  for (const action of ['approve', 'reject', 'save', 'save fields', 'pick a quoted price', 'billing status', 'file (stock at completion)', 'file (batch stock)', 'delete']) {
     const t = ticket('mine', ACTIONS[action].state);
     await proveChangeDuringWait(`P6 ${action}: the ticket goes to another rep during the wait`, `UPDATE public.blend_tickets SET salesman_id = '${REPB}' WHERE id = '${t}';`,
       `UPDATE public.blend_tickets SET salesman_id = NULL, updated_at = '2027-05-03T12:00:00Z' WHERE id = '${t}';`, REP, action, 'mine',

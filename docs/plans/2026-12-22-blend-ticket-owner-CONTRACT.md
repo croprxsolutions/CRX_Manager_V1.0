@@ -36,7 +36,7 @@ The rule reads `uploaded_by`, `salesman_id`, and the profiles table. It never tr
 
 Only admins can change `uploaded_by` once a ticket exists. A salesperson can already only go from blank to the rep doing it.
 
-Not changed: creating a ticket, reading tickets, billing a ticket (`create_invoice_from_blend_ticket`), undo approval, undo filing, ticket reading by OCR. No existing row changes. Invoice voids and other server steps that update a ticket's payment status keep working whoever's ticket it is, because they run as the database owner and never pass through row security.
+Not changed: creating a ticket, reading tickets, billing a ticket (`create_invoice_from_blend_ticket`), undo approval, undo filing, ticket reading by OCR (turned off live), and the rules on stored ticket image files, which no screen changes after a ticket is created. No existing row changes. Invoice voids and other server steps that update a ticket's payment status keep working whoever's ticket it is, because they run as the database owner and never pass through row security.
 
 ## Order of checks and retries
 
@@ -51,9 +51,9 @@ A batch approve or reject that includes any ticket the rep may not change is ref
 
 ## Messages
 
-- Not the owner: `SALESMAN_SCOPE_DENIED: this blend ticket belongs to another sales rep`. The app shows "This blend ticket belongs to another sales rep. Only they or an admin can change it". The code is the one the batch path and price pick already use, so the app deployed today handles it.
+- Not the owner: `SALESMAN_SCOPE_DENIED: this blend ticket belongs to another sales rep`. The app shows "This blend ticket belongs to another sales rep, so nothing was changed. Only they or an admin can change it". The code is the one the batch path and price pick already use, so the app deployed today shows its general wording for it until the new screens are live.
 - Page off: `PAGE_ACCESS_DENIED: blend-tickets`, which the app already words.
-- A direct delete of a ticket the rep may not change affects no row; the list screen already reports "Deleted 0 of 1".
+- A direct delete of a ticket the rep may not change affects no row; the list screen reports how many were deleted and, for a rep, who can delete the rest.
 
 ## Screens
 
@@ -62,7 +62,7 @@ A batch approve or reject that includes any ticket the rep may not change is ref
 - List: Approve, Reject and Delete are offered only for selected tickets the rep may change. If the selection includes others, Delete is disabled and a line says why; Approve and Reject count only the rep's own.
 - Detail: when billing finds two matching quoted prices, a rep who may not change the ticket is told so instead of being offered the price picker.
 - Detail: another rep's ticket opens view-only with a plain note naming the owner. Save, Save Fields, Approve, Reject and Create App Record are disabled. The invoice card is not changed.
-- If the owner's name or role cannot be loaded, the screen does not guess: it leaves the buttons on and the database decides.
+- If the role of the person who entered a ticket cannot be loaded, the screen does not guess: it leaves the buttons on and the database decides. A ticket that names another salesperson is view-only either way.
 
 ## Delivery and undo
 
@@ -74,7 +74,6 @@ Undo: `scripts/smoke/blend-ticket-owner-reverse.sql` puts back the seven earlier
 
 Real database built from the baseline plus every migration, each call as the signed-in `authenticated` role.
 
-- P0. The same calls run on the version before this change, to record the behavior being changed (#3419).
 - P1. When the owner, an admin, or any rep on an admin-entered ticket runs each action, then it succeeds and writes the same rows as before the change.
 - P2. When another rep runs each action, on a ticket entered by a rep and on one naming a salesperson, then it is refused, and every table is unchanged, stock included, on both filing paths.
 - P3. When the rep's Blend Tickets page is off, then every action on their own ticket is refused, including a repeat of a finished request. An admin with the page listed as off is not affected.
@@ -83,7 +82,7 @@ Real database built from the baseline plus every migration, each call as the sig
 - P6. When the salesperson changes, or the page is turned off, while a request waits for the ticket, then the request is refused.
 - P7. When a rep changes a foreign ticket, its products or its fields directly, or moves a line onto a foreign ticket, then no row changes or it is refused; on their own ticket it works. Reading is unchanged for every role.
 - P8. When a rep tries to change who entered a ticket, then it is refused. An admin can.
-- P9. When a rep voids an invoice whose ticket another rep entered, then the ticket still goes back to unbilled.
+- P9. When an invoice is voided, then its ticket still goes back to unbilled, whoever entered it. Only an admin can void, and the ticket step runs as the database owner.
 - P10. Driver, applicator, office and a switched-off rep are refused as before. Signed-out callers cannot run the functions.
 - P11. Reverse, then apply again: bodies, grants and policies match exactly both ways.
 - P12. Two overlapping batch approvals in opposite order do not deadlock.
@@ -96,7 +95,7 @@ One challenge, 57 findings. Each is corrected here, answered with evidence, or d
 - **Decided by Mason:** role read today or at entry time (decision 3).
 - **Corrected above:** the "nobody on record" case is removed because the column is never empty; a switched-off admin still counts as an admin; the price picker tells the rep up front.
 - **Separate read policies:** products and fields had one policy for reading and writing, so narrowing it alone would have hidden lines. Reading now has its own policy, unchanged in who it covers. Both directions of moving a line between tickets are proved.
-- **Stated limits:** delete is the existing soft delete; no hard delete or direct insert is opened. A whole batch is refused when it holds any foreign ticket, whatever its state. The decision point is the check made while the ticket is locked; a page or role change after that applies to the next request. A direct table change checks the owner when it runs but does not wait for a profile change the way the functions do.
+- **Stated limits:** delete is the existing soft delete; no hard delete or direct insert is opened. A whole batch is refused when it holds any foreign ticket, whatever its state. The decision point is the check made while the ticket is locked; a page or role change after that applies to the next request. Direct table changes have no such lock on the owner check, so an ownership change at the same moment applies to the next one.
 - **Billing is the one exception.** `create_invoice_from_blend_ticket` keeps its own salesperson rule.
 - **Undo restores the earlier rules**, so the owner check stops applying if the reverse file is used.
 - **Left as they are:** earlier retry-key behavior, including that the same tickets in another order count as another request.

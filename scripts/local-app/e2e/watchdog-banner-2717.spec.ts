@@ -130,6 +130,7 @@ test('cleanup: the server refuses a changed balance, and Reconcile waits for a r
   await page.route('**/rest/v1/inventory?*', async (route) => { await held; await route.continue(); });
   await page.getByRole('button', { name: 'Refresh' }).click();
   await expect(reconcile).toHaveAttribute('aria-disabled', 'true');
+  await expect(page.getByText(/Stock changed since you opened this/)).toBeHidden(); // that message covers the button
   await reconcile.click({ force: true });
   await expect(page.getByText('The list is being rechecked. Reconcile again when it finishes.')).toBeVisible();
   await page.screenshot({ path: test.info().outputPath('cleanup-recheck.png') });

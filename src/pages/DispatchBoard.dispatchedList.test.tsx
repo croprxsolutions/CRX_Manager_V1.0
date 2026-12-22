@@ -170,6 +170,22 @@ describe('Dispatched List', () => {
     await waitFor(() => expect(stableToast.toast).toHaveBeenLastCalledWith('error', expect.stringMatching(/do not have access.*earlier removal may have been saved/)));
   });
 
+  it('never says a removal may be saved when every try was refused for page access (#3544)', async () => {
+    h.listHandler.fn = () => Promise.resolve({ data: [h.row('1', 'North 80', 'app-bob', 'Bob Applicator')], error: null });
+    h.dispatchHandler.fn = () => Promise.resolve({ data: null, error: { code: '42501', message: 'PAGE_ACCESS_DENIED: dispatch' } });
+    renderList();
+    fireEvent.click(await screen.findByRole('button', { name: /Undispatch/ }));
+    const confirm = () => screen.getAllByRole('button', { name: 'Undispatch' }).at(-1)!;
+    fireEvent.click(confirm());
+    await waitFor(() => expect(stableToast.toast).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(confirm()).toBeEnabled());
+    fireEvent.click(confirm());
+    await waitFor(() => expect(stableToast.toast).toHaveBeenCalledTimes(2));
+    expect(stableToast.toast).toHaveBeenLastCalledWith('error', expect.stringContaining('do not have access to the Dispatch Board'));
+    expect(stableToast.toast).not.toHaveBeenCalledWith('error', expect.stringContaining('may have been saved'));
+    expect(h.dispatchCalls[1].p_idempotency_key).not.toBe(h.dispatchCalls[0].p_idempotency_key);
+  });
+
   it('after a reload, a lost-reply reassign the list already shows is reported saved, not re-sent (#3543)', async () => {
     let committed = false;
     h.listHandler.fn = () => Promise.resolve({

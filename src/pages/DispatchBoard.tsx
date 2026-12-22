@@ -1567,6 +1567,8 @@ function DispatchedList({ applicators, crews, performedBy, canDispatch, onChange
       onChanged(); // the job-row 'Assigned To' label drops this assignee (criterion #4)
     } catch (err) {
       activeScopeRef.current = null; // RPC rejected (network) — no longer in flight; key kept for retry
+      // A first try that was definitely refused saved nothing, so the next click is a new removal, not a retry.
+      if (!retry && isDefinitiveRpcRejection(err)) undispatchKeysRef.current.delete(row.job_field_id);
       Sentry.captureException(err, { tags: { source: 'action', action: 'undispatch_job_locations' } });
       toast('error', !dispatchAccessRemoved(err) ? 'Failed to undispatch. Please try again.'
         : retry ? `${DISPATCH_ACCESS_MESSAGE} The earlier removal may have been saved, so have them check the dispatched list.`

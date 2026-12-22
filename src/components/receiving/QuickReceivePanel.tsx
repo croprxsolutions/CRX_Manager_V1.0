@@ -248,6 +248,8 @@ export default function QuickReceivePanel() {
     }
     setOverrides(selected);
     setUnmatchedActions({});
+    // A match still waiting belongs to the form this receipt replaces.
+    setMatching(false);
     setStep('review');
   }, [receiveIntent.unresolvedIntent, saving]);
 
@@ -373,6 +375,9 @@ export default function QuickReceivePanel() {
       return;
     }
     setProductSearchOpen(null);
+    // Leaving or a recovered receipt closes this form; a reply that lands after that is ignored.
+    const form = fieldsRef.current;
+    const isAbandoned = () => fieldsRef.current !== form;
     setMatching(true);
     try {
       const payload = sourceItems.map((i) => ({
@@ -386,6 +391,7 @@ export default function QuickReceivePanel() {
       });
       if (error) throw error;
       const results = assertRpcResult<QuickReceiveMatchResult[]>(data, 'match_quick_receive_items');
+      if (isAbandoned()) return;
       if (receiveIntent.getUnresolvedIntent()) {
         toast('warning', 'A saved receipt needs review. Check receiving history before matching another shipment.');
         return;
@@ -396,9 +402,9 @@ export default function QuickReceivePanel() {
       setStep('review');
     } catch (err: unknown) {
       Sentry.captureException(toSentryError(err), { extra: { context: 'match_quick_receive_items' } });
-      toast('error', sanitizeError(err));
+      if (!isAbandoned()) toast('error', sanitizeError(err));
     } finally {
-      setMatching(false);
+      if (!isAbandoned()) setMatching(false);
     }
   };
 

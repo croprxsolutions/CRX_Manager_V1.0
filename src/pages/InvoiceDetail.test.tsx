@@ -185,6 +185,7 @@ vi.mock('../components/invoices/InvoicePrintDialog', () => ({
   ) : null),
 }));
 
+import '../test-utils/paymentLocks';
 import InvoiceDetail from './InvoiceDetail';
 import { BelowCostApprovalProvider } from '../contexts/BelowCostApprovalContext';
 import { downloadInvoicePdfPages, loadBillSplitPayers, loadInvoicePdfDataById, readablePayerPages } from '../lib/invoicePdf';
@@ -819,7 +820,7 @@ describe('InvoiceDetail — Record Payment duplicate and retry warnings', () => 
     mockRpc.mockImplementation((name: string, args: Record<string, unknown>) => Promise.resolve(
       name === 'allocate_payment' && !args.p_confirm_duplicate_token ? refusal : { data: paid, error: null }));
   }
-  const paid = { allocation_set_id: 's1', total_allocated_cents: 50000, prepay_created_cents: 0, invoices_paid: 1 };
+  const paid = { success: true, allocation_set_id: '4b0d7369-cfd7-4d91-84cf-7fa419162e21', total_allocated_cents: 50000, prepay_created_cents: 0, invoices_paid: 1 };
   const payCalls = () => mockRpc.mock.calls.filter(([name]) => name === 'allocate_payment');
 
   function tables(allocationSets: { data: unknown; error: unknown }) {
@@ -1089,7 +1090,7 @@ describe('InvoiceDetail — Record Payment duplicate and retry warnings', () => 
       const save = await moveDuringSave();
       expect(screen.getByRole('button', { name: 'Record payment' })).toBeDisabled();
       await act(async () => { save.finish({ data: paid, error: null }); await save.heldSave; });
-      await waitFor(() => expect(mockToast).toHaveBeenCalledWith('success', 'Payment of $500.00 recorded'));
+      await waitFor(() => expect(mockToast).toHaveBeenCalledWith('success', 'Payment of $500.00 recorded on invoice INV-PAY'));
       await waitFor(() => expect(screen.getByRole('button', { name: 'Record payment' })).toBeEnabled());
       expect(screen.getAllByText('INV-B').length).toBeGreaterThan(0);
     });
@@ -3461,7 +3462,7 @@ describe('InvoiceDetail — M5 early-pay discount on the invoice page', () => {
     mockRpc.mockImplementation(async (name: string) => {
       if (name === 'allocate_payment') {
         waiting = true;
-        return { data: { success: true, total_allocated_cents: 121226, prepay_created_cents: 0 }, error: null };
+        return { data: { success: true, allocation_set_id: '4b0d7369-cfd7-4d91-84cf-7fa419162e21', total_allocated_cents: 121226, prepay_created_cents: 0, invoices_paid: 1 }, error: null };
       }
       if (name !== 'get_invoice_early_pay') return { data: null, error: null };
       if (waiting) { waiting = false; return delayed; }
@@ -3504,7 +3505,7 @@ describe('InvoiceDetail — M5 early-pay discount on the invoice page', () => {
     mockRpc.mockImplementation((name: string) => Promise.resolve(name === 'get_invoice_early_pay'
       ? { data: [mockRpc.mock.calls.some(([n]) => n === 'allocate_payment') ? { ...offer, offer_cents: 0, discount_date: null } : offer], error: null }
       : name === 'allocate_payment'
-        ? { data: { success: true, allocation_set_id: 's1', total_allocated_cents: 121226, prepay_created_cents: 0, invoices_paid: 0 }, error: null }
+        ? { data: { success: true, allocation_set_id: '4b0d7369-cfd7-4d91-84cf-7fa419162e21', total_allocated_cents: 121226, prepay_created_cents: 1774, invoices_paid: 0 }, error: null }
         : { data: null, error: null }));
     renderInvoiceDetail();
     fireEvent.click(await screen.findByRole('button', { name: 'Record payment' }));
@@ -3521,7 +3522,7 @@ describe('InvoiceDetail — M5 early-pay discount on the invoice page', () => {
     mockRpc.mockImplementation((name: string) => Promise.resolve(name === 'get_invoice_early_pay'
       ? { data: [{ ...offer, taken_cents: mockRpc.mock.calls.some(([n]) => n === 'allocate_payment') ? 2474 : 0 }], error: null }
       : name === 'allocate_payment'
-        ? { data: { success: true, allocation_set_id: 's1', total_allocated_cents: 121226, prepay_created_cents: 1774, invoices_paid: 1 }, error: null }
+        ? { data: { success: true, allocation_set_id: '4b0d7369-cfd7-4d91-84cf-7fa419162e21', total_allocated_cents: 121226, prepay_created_cents: 1774, invoices_paid: 1 }, error: null }
         : { data: null, error: null }));
     renderInvoiceDetail();
     fireEvent.click(await screen.findByRole('button', { name: 'Record payment' }));

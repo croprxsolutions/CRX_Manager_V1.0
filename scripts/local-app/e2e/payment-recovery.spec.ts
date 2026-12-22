@@ -1,4 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
+import { IS_SCREEN_WALK } from '../target.mjs';
 
 async function enterCheck(page: Page, number = '', note = '') {
   await page.getByRole('combobox', { name: 'Customer' }).fill('Test Payment Farm');
@@ -11,7 +12,8 @@ async function enterCheck(page: Page, number = '', note = '') {
 }
 
 test('reopens a payment after the server saves but confirmation is lost', async ({ page }) => {
-  test.setTimeout(120_000);
+  test.skip(!IS_SCREEN_WALK, 'Requires the walkthrough payment fixtures.');
+  test.setTimeout(150_000);
   await page.goto('/login');
   await page.fill('#email', process.env.LOCAL_TEST_EMAIL!);
   await page.fill('#password', process.env.LOCAL_TEST_PASSWORD!);
@@ -74,7 +76,8 @@ test('reopens a payment after the server saves but confirmation is lost', async 
   expect(matches).toHaveLength(1);
   expect(matches[0].id).toBe(receipts[0]);
   await records.close();
-  await page.clock.setFixedTime(new Date(Date.now() + 60000 * keys.length));
+  // The wait is timed on the page itself, so moving the clock would not satisfy it.
+  await page.waitForTimeout(15_500);
   await page.getByRole('button', { name: /I checked the outcome/ }).click();
   await expect(page.getByRole('combobox', { name: 'Customer' })).toHaveValue('');
   expect(keys).toHaveLength(1);
@@ -106,7 +109,8 @@ test('reopens a payment after the server saves but confirmation is lost', async 
   await expect(page.getByRole('button', { name: /Apply Payment/ })).toBeEnabled();
   await page.reload();
   await expect(page.getByText(/You chose Record Anyway/)).toBeVisible();
-  await page.clock.setFixedTime(new Date(Date.now() + 60000 * keys.length));
+  // The wait is timed on the page itself, so moving the clock would not satisfy it.
+  await page.waitForTimeout(15_500);
   await page.getByRole('button', { name: /I checked the outcome/ }).click();
   await expect(page.getByRole('combobox', { name: 'Customer' })).toBeVisible();
   expect(keys).toHaveLength(5);

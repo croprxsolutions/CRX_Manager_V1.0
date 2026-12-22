@@ -11,18 +11,22 @@ export type PendingPayment = PaymentHint & { id: string; started: number; sentAt
 interface HeldPayment { item: PendingPayment; startTick: number; release: () => void }
 const unavailable = 'Cannot protect this payment on this browser. Check site storage, update your browser and reload. If this continues, contact the office.';
 const busy = 'Another Payments tab is handling this check. Return to it or close it after checking the result, then reload.';
+const damaged = 'The earlier-payment warning saved on this browser cannot be read. That payment may already be saved. Contact the office before entering any payment here.';
 const changed = 'The pending payment changed. Reload Payments and check with the office before continuing.';
 
 function read(key: string): PendingPayment | null {
   const raw = localStorage.getItem(key);
   if (raw === null) return null;
-  const item = JSON.parse(raw);
+  let item;
+  try { item = JSON.parse(raw); } catch { throw new Error(damaged); }
   if (!item || typeof item.id !== 'string' || typeof item.customerId !== 'string'
     || !Number.isSafeInteger(item.cents) || item.cents <= 0 || typeof item.paymentDate !== 'string'
     || (item.earlierDays !== undefined && (!Array.isArray(item.earlierDays) || !item.earlierDays.every((day: unknown) => typeof day === 'string')))
-    || typeof item.saved !== 'boolean' || !Number.isSafeInteger(item.sentAt) || !Number.isSafeInteger(item.started) || typeof item.override !== 'boolean') throw new Error(unavailable);
+    || typeof item.saved !== 'boolean' || !Number.isSafeInteger(item.sentAt) || !Number.isSafeInteger(item.started) || typeof item.override !== 'boolean') throw new Error(damaged);
   return item;
 }
+
+const storageProblem = (err: unknown) => (err instanceof Error && err.message === damaged ? damaged : unavailable);
 
 // Keep the lock across an uncertain reply so only this mounted form can retry its original key.
 function claim(key: string): Promise<(() => void) | null> {
@@ -43,10 +47,17 @@ export function usePaymentRecovery(actor: string) {
     try { return localStorage.getItem(resolvedKey) ?? emptyVersion; } catch { return undefined; }
   });
   const lastResolved = useRef(initial);
-  const [pending, setPending] = useState(() => {
-    try { return read(key); } catch { return null; }
+  const [opened] = useState(() => {
+    try {
+      return { item: read(key), message: '', tick: performance.now() };
+    } catch (err) {
+      return { item: null, message: storageProblem(err), tick: performance.now() };
+    }
   });
-  const [message, setMessage] = useState('');
+  const [pending, setPending] = useState(opened.item);
+  const [message, setMessage] = useState(opened.message);
+  // When this page first saw the pending payment: it was sent before then, whatever the wall clock says now.
+  const seenTick = useRef(opened.tick);
   const owner = useRef<HeldPayment | null>(null);
   const sending = useRef(false);
   const [reloadRequired, setReloadRequired] = useState(false);
@@ -98,6 +109,7 @@ export function usePaymentRecovery(actor: string) {
         }
         const existing = read(key);
         if (existing) {
+          seenTick.current = performance.now();
           setPending(existing);
           return false;
         }
@@ -105,7 +117,7 @@ export function usePaymentRecovery(actor: string) {
         if (lastResolved.current === undefined) throw new Error(unavailable);
         if (lastResolved.current !== (version ?? emptyVersion)) {
           setReloadRequired(true);
-          setMessage('Another tab finished handling a payment. Reload Payments to open a fresh form.');
+          setMessage('A payment was handled in another Payments tab after this page opened. It may or may not have been saved. Reload Payments to open a fresh form.');
           return false;
         }
         // Reserve the resolution slot before sending so it can be overwritten even at quota.
@@ -119,8 +131,8 @@ export function usePaymentRecovery(actor: string) {
       started = true;
       setMessage('');
       return true;
-    } catch {
-      setMessage(unavailable);
+    } catch (err) {
+      setMessage(storageProblem(err));
       return false;
     } finally {
       if (!started) {
@@ -186,7 +198,9 @@ export function usePaymentRecovery(actor: string) {
       if (!mounted.current) return false;
       if (!release) { setMessage(busy); return false; }
       if (JSON.stringify(read(key)) !== JSON.stringify(pending)) { setMessage(changed); return false; }
-      if (!pending.saved && Date.now() - pending.sentAt < 15_000) {
+      // Timed on this page, not by the wall clock: a clock change can neither shorten the wait nor leave it stuck.
+      // The send came before this page saw it, so the real wait is at least this long.
+      if (!pending.saved && performance.now() - seenTick.current < 15_000) {
         setMessage('The payment may still be processing. Wait 15 seconds, then check again before continuing.');
         return false;
       }

@@ -12,6 +12,10 @@ While an invoice input is focused, show the valid dollar text as entered (strip 
 
 Use #4059 rules. Reject signs, invalid grouping, unsupported magnitudes and fractions below one cent, retaining the last valid visible amount with feedback. Accept a valid dollar paste, grouped thousands, .01, 0. and a trailing point. On focus select the full formatted amount for replacement. Do not change the value or move a pointer-selected caret by reformatting on focus. Test Tab back to 2.00 then 5 gives 5, and typing 25 replaces it with 25. Reset to formatted cents after refusal to prevent appending to a rejected edit. The one extension to #4059 is a typed decimal point (insertText) as the beginning of 0.xx. Pasting a lone point remains invalid. Type digits without grouping, as the check requires a complete comma group. Only intentional zero or deletion clears a line. A lone currency symbol is invalid.
 
+### Comma groups while typing (2026-12-21, combined Payments review)
+
+This replaces "strip grouping" and "Type digits without grouping" above. Typed key by key, "1," used to be refused and could leave $1.00 allocated. Now a partly typed comma group ("1,", "1,5", "1,50") stays on the row exactly as typed, with "Finish the amount, such as 1,500.00." While any row is unfinished its text is never read as cents, totals are hidden, and Auto-Allocate, Pay full balance, Fill and Apply Payment are unavailable, including after leaving the box. A complete group ("1,500", "1,500.25") is accepted, as in Check Amount. Commas show as typed until the box loses focus. This applies to typing and deleting only. A pasted partial group, signs, wrong grouping and other malformed text are still refused under #4059. An amount above the payment limit is held the same way, with the limit message (#4251).
+
 ## Authority and proof
 
 Keep the same allocated cents, positive-row filter and persisted payment reference. The server still verifies the caller, customer, invoice balances, total, prepay and retry intent in allocate_payment. Repeated attempts and corrections use existing rules. No new query, automatic financial action or migration.

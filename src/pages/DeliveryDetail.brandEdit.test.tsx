@@ -430,7 +430,7 @@ describe('DeliveryDetail edit: Unassigned from a stale form (Sol r3 HIGH 1)', ()
     expect(editCalls()[1][1]).not.toHaveProperty('p_clear_driver');
   });
 
-  it('locks the driver list while the save is in flight, so it cannot show a pick the save ignores', async () => {
+  it('locks the whole form while the save is in flight, so nothing typed then is lost', async () => {
     tables.data.profile_public_view = [{ id: 'user-1', full_name: 'Dana Driver', role: 'driver', is_active: true }];
     mockRpc.mockImplementation((name: string) => (name === 'edit_delivery'
       ? new Promise(() => {})
@@ -443,6 +443,7 @@ describe('DeliveryDetail edit: Unassigned from a stale form (Sol r3 HIGH 1)', ()
     fireEvent.click(await screen.findByRole('button', { name: /Save Changes/ }));
     await waitFor(() => expect(editCalls()).toHaveLength(1));
     expect(select.disabled).toBe(true);
+    expect(screen.getByLabelText('Scheduled Date')).toBeDisabled();
   });
 });
 

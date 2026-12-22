@@ -906,7 +906,7 @@ export default function DeliveryDetail() {
     }
 
     const opened = editOpened?.delivery;
-    if (!opened?.updated_at) {
+    if (!editOpened || !opened?.updated_at) {
       toast('error', 'Nothing was saved. Close this form and click Edit again.');
       return;
     }
@@ -2487,7 +2487,7 @@ export default function DeliveryDetail() {
 
         {/* Delivery info — edit mode */}
         {editing && (
-          <div className="mt-6 space-y-4">
+          <fieldset disabled={savingEdit} className="mt-6 space-y-4 min-w-0">
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
               <div>
                 <label className="block text-sm font-medium text-secondary mb-1">Assigned Driver</label>
@@ -2710,7 +2710,7 @@ export default function DeliveryDetail() {
               }} disabled={savingEdit}>Cancel</Button>
               <Button onClick={saveEdit} loading={savingEdit}>Save Changes</Button>
             </div>
-          </div>
+          </fieldset>
         )}
       </Card>
 

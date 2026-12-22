@@ -17,8 +17,8 @@ const { mockTraceLot, mockToast } = vi.hoisted(() => ({
   mockToast: vi.fn(),
 }));
 
-vi.mock('../lib/lotRpc', async (load) => ({ ...await load<typeof import('../lib/lotRpc')>(), traceLot: mockTraceLot }));
-vi.mock('../lib/db', () => ({ supabase: {}, assertRpcResult: (data: unknown) => data, sanitizeError: (e: unknown) => (e instanceof Error ? e.message : String(e)) }));
+vi.mock('../lib/lotRpc', () => ({ traceLot: mockTraceLot }));
+vi.mock('../lib/db', () => ({ sanitizeError: (e: unknown) => (e instanceof Error ? e.message : String(e)) }));
 vi.mock('../lib/sentry', () => ({ Sentry: { captureException: vi.fn() } }));
 vi.mock('../components/ui/Toast', () => ({ useToast: () => ({ toast: mockToast }) }));
 
@@ -68,7 +68,7 @@ describe('LotTrace', () => {
     expect(screen.getAllByRole('columnheader').map((h) => h.textContent)[1]).toContain('Record #');
   });
 
-  it('counts one application when multiple product rows share its record', async () => {
+  it('counts one spray record when multiple product rows share its record', async () => {
     const secondProductRow = { ...ROW, product_id: 'p2', product_name: 'Herbicide B' };
     mockTraceLot.mockResolvedValue([ROW, secondProductRow]);
     render(<LotTrace />);
@@ -79,26 +79,18 @@ describe('LotTrace', () => {
     const summary = await screen.findByText(
       (_text, element) => element?.tagName.toLowerCase() === 'p' && element.textContent?.includes('used lot') === true,
     );
-    expect(summary).toHaveTextContent('1 application used lot LOT-9.');
+    expect(summary).toHaveTextContent('1 spray record used lot LOT-9.');
     expect(screen.getByRole('row', { name: /Herbicide A/ })).toBeInTheDocument();
     expect(screen.getByRole('row', { name: /Herbicide B/ })).toBeInTheDocument();
   });
 
-  it('counts both fields when a correction moved the pass that used the lot', async () => {
+  it('points at the old field when a correction moved the pass that used the lot', async () => {
     mockTraceLot.mockResolvedValue([ROW, { ...ROW, field_names: 'South 80', lot_cleared: true }]);
     render(<LotTrace />);
     fireEvent.change(screen.getByLabelText('Lot number'), { target: { value: 'LOT-9' } });
     fireEvent.click(screen.getByRole('button', { name: /trace lot/i }));
     expect(await screen.findByText('South 80')).toBeInTheDocument();
-    expect(screen.getByText(/2 applications used lot/)).toBeInTheDocument();
-  });
-
-  it('counts both fields when the pass moved between two fields with the same name', async () => {
-    mockTraceLot.mockResolvedValue([ROW, { ...ROW, lot_cleared: true }]);
-    render(<LotTrace />);
-    fireEvent.change(screen.getByLabelText('Lot number'), { target: { value: 'LOT-9' } });
-    fireEvent.click(screen.getByRole('button', { name: /trace lot/i }));
-    expect(await screen.findByText(/2 applications used lot/)).toBeInTheDocument();
+    expect(screen.getByText(/1 spray record used lot/)).toHaveTextContent('A correction cleared the lot from 1 row below. Check those fields too.');
   });
 
   it('counts different application records separately', async () => {
@@ -117,7 +109,7 @@ describe('LotTrace', () => {
     const summary = await screen.findByText(
       (_text, element) => element?.tagName.toLowerCase() === 'p' && element.textContent?.includes('used lot') === true,
     );
-    expect(summary).toHaveTextContent('2 applications used lot LOT-9.');
+    expect(summary).toHaveTextContent('2 spray records used lot LOT-9.');
   });
 
   it('shows an empty state when no application used the lot', async () => {

@@ -1192,9 +1192,30 @@ export async function prove({ H, say, CASES, SQL, HASH, CANDIDATE, REVERSE, spaw
   correct49('restored', () => review49('clear', 'rv49b'));
   after49.push(`${filed49() === first49}`);
   psql(`BEGIN; SET LOCAL session_replication_role=replica; UPDATE public.profiles SET full_name=${q(appName49)} WHERE id='${APP}'; COMMIT;`);
-  caseResult(49, 'A correction keeps the filed EPA numbers, restricted-use flags and applicator name after the catalog and staff list changed: saved again unchanged (the lot stays too), notes fixed, and removed then restored',
-    'true/1; true/0/typo fixed; true', `${same49.slice(0, 2)} ${note49.slice(0, 2)}: ${after49.join('; ')} (filed ${first49})`,
-    same49.startsWith('ok|') && note49.startsWith('ok|') && after49.join('; ') === 'true/1; true/0/typo fixed; true' && first49.includes('/false') && !first49.includes('CHANGED'));
+  caseResult(49, 'A correction keeps the filed EPA numbers, restricted-use flags and applicator name after the catalog and staff list changed: saved again unchanged (the lot is cleared all the same), notes fixed, and removed then restored',
+    'true/0; true/0/typo fixed; true', `${same49.slice(0, 2)} ${note49.slice(0, 2)}: ${after49.join('; ')} (filed ${first49})`,
+    same49.startsWith('ok|') && note49.startsWith('ok|') && after49.join('; ') === 'true/0; true/0/typo fixed; true' && first49.includes('/false') && !first49.includes('CHANGED'));
+
+  // 55. Acres moved between the same two tanks (Sol r9): the record reads the same, but the lot amounts no longer fit.
+  const P55 = mkProduct();
+  const V55 = mkVehicle();
+  const J55 = mkJob({ fields: [10], recipe: [{ product: P55, rate: 1 }], vehicle: V55 });
+  const [L55a, L55b] = [nid(), nid()];
+  for (const load of [L55a, L55b]) confirm(load, { vehicle: V55, jobs: [J55.job], finished: 200, inputs: [{ product: P55, amount: 20, job: J55.job, line: J55.lines[0] }] });
+  const p55 = pass(J55.job, J55.fields[0], 10, [[L55a, 5], [L55b, 5]]);
+  close(J55.job);
+  addLot(p55, P55, 'LOT-55');
+  const filed55 = () => val(`SELECT ar.total_acres||'|'||(ar.product_data->0->>'quantity')||'|'||(SELECT count(*) FROM public.application_record_lots l WHERE l.application_record_id=ar.id)
+    FROM public.application_records ar WHERE ar.job_applied_record_id='${p55}';`);
+  const before55 = filed55();
+  const c55 = call(ADMIN, startExpr(J55.job, 'tank split was 8 and 2'), 'start 55');
+  const split55 = editPassRaw(ADMIN, J55.job, p55, J55.fields[0], 10, [[L55a, 8], [L55b, 2]]);
+  const fin55 = call(ADMIN, finishExpr(J55.job, c55.correction_id), 'finish 55');
+  const kept55 = val(`SELECT h.action||':'||(h.lots->0->>'lot_number') FROM public.application_record_history h WHERE h.record->>'job_applied_record_id'='${p55}';`);
+  caseResult(55, 'Acres moved between the same two tanks (5 and 5 to 8 and 2): same acres and amount on the record, so the typed lot goes to history and the record is listed',
+    'edit ok; same acres and amount; lots 1 -> 0; review 1; history updated:LOT-55',
+    `edit ${split55.slice(0, 2)}; ${before55} -> ${filed55()}; review ${fin55.lots_to_review.map((x) => x.reason).join(',')}; history ${kept55}`,
+    split55.startsWith('ok|') && before55.endsWith('|1') && filed55() === before55.replace(/1$/, '0') && fin55.lots_to_review.length === 1 && kept55 === 'updated:LOT-55');
 
   // 50. A product first priced during a correction uses the tier the job was priced at, not the customer's tier today.
   const P50 = mkProduct();

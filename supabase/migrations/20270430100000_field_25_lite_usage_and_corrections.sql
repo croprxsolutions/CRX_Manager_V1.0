@@ -1092,20 +1092,8 @@ BEGIN
     END IF;
     IF v_existing.id IS NOT NULL THEN
       IF p_correction_id IS NULL THEN RAISE EXCEPTION 'FIELD_JOB_CLOSE_ALREADY_FILED: A pass on this job already has a spray record.'; END IF;
-      -- Nothing on the record changes: leave it, its lots and its history alone.
-      IF ROW(v_existing.customer_id,v_existing.applicator_id,v_existing.field_id,v_existing.application_date,v_existing.application_time,
-             v_existing.product_data,v_existing.total_acres,v_existing.total_volume,v_existing.vehicle_id,v_existing.weather_conditions,
-             v_existing.crew_members,v_existing.notes,v_existing.season,v_existing.start_at,v_existing.end_at,v_existing.rup_values)
-         IS NOT DISTINCT FROM
-         ROW(v_customer,v_record.applicator_id,v_record.field_id,COALESCE(v_record.spray_date,v_record.application_date),
-             (v_record.start_at AT TIME ZONE 'America/Chicago')::time,v_products,v_record.field_acres,
-             v_record.field_acres*v_record.carrier_rate_gpa,v_record.vehicle_id,public._field_work_weather_json(v_record.id),
-             v_record.crew_members,v_record.notes,v_job.season,v_record.start_at,v_record.end_at,v_record.rup_values)
-         AND EXISTS (SELECT 1 FROM public.application_record_fields arf WHERE arf.application_record_id=v_existing.id
-                      AND arf.field_id=v_record.field_id AND arf.acres=v_record.field_acres)
-         AND NOT v_tanks_changed THEN
-        CONTINUE;
-      END IF;
+      -- The pass was saved again or its tank changed (untouched passes were left alone above): file it again. No check of
+      -- whether the change matters: the record can read the same while its tanks' acres, and so its lot amounts, differ (Sol r9).
       INSERT INTO public.application_record_history(application_record_id,job_id,correction_id,action,record,fields,lots,pass_tanks,archived_by)
       SELECT ar.id,p_job_id,p_correction_id,'updated',to_jsonb(ar)-'being_corrected',
         COALESCE((SELECT jsonb_agg(to_jsonb(arf)||jsonb_build_object('field_name',(SELECT fld.field_name FROM public.fields fld WHERE fld.id=arf.field_id)) ORDER BY arf.sort_order,arf.id) FROM public.application_record_fields arf WHERE arf.application_record_id=ar.id),'[]'::jsonb),
@@ -1123,7 +1111,7 @@ BEGIN
        WHERE id=v_existing.id;
       UPDATE public.application_record_fields SET field_id=v_record.field_id,acres=v_record.field_acres
        WHERE application_record_id=v_existing.id;
-      -- Lots (Mason, 2026-12-21: clear and re-enter): a correction that changes the record clears its typed lots
+      -- Lots (Mason, 2026-12-21 and 2026-12-22: clear and re-enter): a correction that touches the pass clears its typed lots
       -- (history keeps them, copied above) and lists the record for the office to enter them again.
       IF EXISTS (SELECT 1 FROM public.application_record_lots lot WHERE lot.application_record_id=v_existing.id) THEN
         v_review:=v_review||jsonb_build_array(jsonb_build_object('application_record_id',v_existing.id,'pass_id',v_record.id,

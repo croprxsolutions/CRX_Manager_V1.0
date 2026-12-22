@@ -7,7 +7,7 @@ import DataTable, { type Column } from '../components/ui/DataTable';
 import RecordNumber from '../components/reports/RecordNumber';
 import SplitHeading from '../components/ui/SplitHeading';
 import { useToast } from '../components/ui/Toast';
-import { countTracedApplications, traceLot } from '../lib/lotRpc';
+import { traceLot } from '../lib/lotRpc';
 import { sanitizeError } from '../lib/db';
 import { Sentry } from '../lib/sentry';
 import { parseLocalDate } from '../lib/dateUtils';
@@ -35,7 +35,8 @@ export default function LotTrace() {
   // a slow lookup for lot A that resolves AFTER a newer lookup for lot B would write A's rows
   // (or error) under lot B's label, a false trace on a recall/compliance screen.
   const reqIdRef = useRef(0);
-  const applicationCount = countTracedApplications(rows);
+  const recordCount = new Set(rows.map((row) => row.application_record_id)).size;
+  const clearedCount = rows.filter((row) => row.lot_cleared).length;
 
   const handleSearch = async (e: FormEvent) => {
     e.preventDefault();
@@ -178,8 +179,9 @@ export default function LotTrace() {
           <div className="p-5">
             {rows.length > 0 && (
               <p className="mb-3 text-sm text-secondary">
-                {applicationCount} application{applicationCount !== 1 ? 's' : ''} used lot{' '}
+                {recordCount} spray record{recordCount !== 1 ? 's' : ''} used lot{' '}
                 <span className="font-mono text-nav-dark">{searchedLot}</span>.
+                {clearedCount > 0 && ` A correction cleared the lot from ${clearedCount} row${clearedCount !== 1 ? 's' : ''} below. Check those fields too.`}
               </p>
             )}
             <DataTable

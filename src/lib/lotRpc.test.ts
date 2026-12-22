@@ -4,7 +4,6 @@
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { pagedRpcReply } from '../test-utils/inMemoryQuery';
-import type { LotApplicationTraceRow } from '../types';
 
 const { mockRpc, mockEq, mockSelect, mockFrom } = vi.hoisted(() => {
   const eq = vi.fn();
@@ -30,7 +29,6 @@ import {
   fetchRecentLots,
   saveRecordLots,
   traceLot,
-  countTracedApplications,
   type SaveRecordLotsArgs,
 } from './lotRpc';
 
@@ -125,6 +123,15 @@ describe('lotRpc shim — traceLot', () => {
     expect(result).toEqual(rows);
   });
 
+  it('sorts only on columns the search had before 2.5, so undoing that change cannot break it', async () => {
+    const reply = pagedRpcReply({ data: [], error: null });
+    mockRpc.mockReturnValue(reply);
+    await traceLot('L1');
+    const sorted = (reply.order as ReturnType<typeof vi.fn>).mock.calls.map(([column]) => column);
+    expect(sorted.length).toBeGreaterThan(5);
+    expect(sorted.filter((column) => ['lot_cleared', 'being_corrected'].includes(column))).toEqual([]);
+  });
+
   it('returns every row when a lot has more than one request can carry', async () => {
     const rows = Array.from({ length: 1205 }, (_, i) => ({ application_record_id: `r${i}`, lot_number: 'L1' }));
     mockRpc.mockImplementation(() => pagedRpcReply({ data: rows, error: null }));
@@ -135,20 +142,4 @@ describe('lotRpc shim — traceLot', () => {
     mockRpc.mockReturnValue(pagedRpcReply({ data: null, error: new Error('relation does not exist') }));
     await expect(traceLot('L1')).rejects.toThrow('relation does not exist');
   });
-});
-
-describe('countTracedApplications', () => {
-  const row = (over: Partial<LotApplicationTraceRow>) => ({
-    application_record_id: 'r1', product_id: 'p1', customer_id: 'c1', field_names: 'North 40', lot_cleared: false, ...over,
-  }) as LotApplicationTraceRow;
-  it.each<[string, number, Partial<LotApplicationTraceRow>[]]>([
-    ['nothing found', 0, []],
-    ['one record, two products', 1, [{}, { product_id: 'p2' }]],
-    ['the same lot received twice on one record', 1, [{ source_receiving_record_id: 'a' }, { source_receiving_record_id: 'b' }]],
-    ['moved to a field with another name', 2, [{}, { field_names: 'South 80', lot_cleared: true }]],
-    ['moved between two fields with the same name', 2, [{}, { lot_cleared: true }]],
-    ['moved twice among three fields with the same name', 3, [{}, { lot_cleared: true }, { lot_cleared: true }]],
-    ['two products moved together', 2, [{}, { product_id: 'p2' }, { lot_cleared: true }, { product_id: 'p2', lot_cleared: true }]],
-    ['two records', 2, [{}, { application_record_id: 'r2' }]],
-  ])('%s: %i', (_name, count, rows) => expect(countTracedApplications(rows.map(row))).toBe(count));
 });

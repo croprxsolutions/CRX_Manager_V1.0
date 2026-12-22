@@ -164,13 +164,13 @@ re-files on an invoiced job (Finish neither sets nor clears it; a retired record
   writer.
 - **Finish** (names its correction): same locks as close.
   - Sprayed acres left: the same checks as close (one shared helper; the label maximum is a warning, not a check), then
-    re-files: a pass with a record is compared with what close would write now; only a changed record is copied
+    re-files: a pass with a record that was saved again (or reviewed), or whose tank changed, is copied
     (record + fields + lots as JSON) into `application_record_history` and updated in place (same id and record
     number; the filed applicator name and license stay unless the applicator changed, and each product's filed EPA number and
     restricted-use flag stay, for a restored pass from its last archived record; a product new to the record is filed as today; a lot whose product left the
-    record is removed, it stays in history); **lots: clear and re-enter** (Mason, 2026-12-21): a record the correction
-    changes loses its typed lots (history keeps them) and is listed in `lots_to_review` (`tanks_changed`,
-    `quantity_changed` or `record_changed`) for the office to enter them again. "Changed" is read from a snapshot taken
+    record is removed, it stays in history); **lots: clear and re-enter** (Mason, 2026-12-21; always, 2026-12-22): a record whose pass the correction
+    touches loses its typed lots, even when it was saved again with nothing different, and (history keeps them) it is listed in `lots_to_review` (`tanks_changed`,
+    `quantity_changed` or `record_changed`) for the office to enter them again. "Touched" is read from a snapshot taken
     at Start (`pass_tanks_before`): the pass's fingerprint and every tank it drew from, up the carry chain, with its
     revision, so any tank fix (same amounts from another warehouse included) counts. A record whose pass and tanks did
     not change is left alone (a 2.2 record in its older shape too); a new pass → new record; a record whose pass is
@@ -282,6 +282,12 @@ re-files on an invoiced job (Finish neither sets nor clears it; a retired record
   with the same name apart. Deferred, named in the PR: (d) and (e) above; Lot Trace stops finding cleared lots after the undo
   script, which warns with their count. Older, own issues: the lot editor's page rule, and its boxes staying open to typing while
   a save runs.
+- **Sol r9** (2026-12-22, 1 HIGH). Moving acres between the same two tanks left the record's own figures equal, so its old lot
+  amounts stayed. Fixed by removing the "did it change?" check (Mason, 2026-12-22): a touched pass always clears its lots. The
+  lot search no longer needs a 2.5 column to sort, so it survives the undo script, and its summary counts spray records and
+  says how many rows a correction cleared instead of guessing fields. Deferred, named in the PR: a pass draft from one correction
+  saved into a later one, a reworded restricted-use question on an old answer (with (d)), the lot editor opening on a marked
+  record (its save is refused). Older, own issue: Posted Applications "Export CSV" reports success with no file.
 - **Known limits of the mark** (both migration reviewers, 2026-12-21): a browser tab opened before the app update shows and
   exports records without the mark until it is reloaded; a rep denied Jobs cannot see corrections, so a job with no filed
   record would read as not in correction to them, but the only prints that ask are on the Jobs pages they cannot open; the
@@ -394,12 +400,13 @@ after PR 1 is on staging.
     with a reason.
 47. Nobody signed in can read `application_record_history` directly.
 49. The catalog's EPA number and restricted-use flag and the applicator's name change after filing: a correction keeps the
-    filed ones (pass saved again unchanged, which also keeps its lot; notes fixed; removed then restored).
+    filed ones (pass saved again unchanged, which still clears its lot; notes fixed; removed then restored).
 50. A product added to a tank by a correction after the customer changed tier is priced at the job's own tier.
 51. A finished correction cannot be changed or deleted, even by the database owner.
 52. A tank fix that began before Start and waited for it: the product it adds is priced at the job's own tier.
 53. After a job is invoiced, another job sharing its tank removes a pass: saved, the invoice row unchanged, the decision no longer
     current, a rep still refused on the invoiced job.
+55. Acres moved between the same two tanks: the record reads the same, and its lot still goes to history and is listed.
 54. Access taken away during a correction: a change already under way is seen by the pass edit, a new pass, Finish, another
     person's pass, a removal, a tank fix, Start and the lot save (all refused, nothing changed); once a save or Finish has
     checked access, the change waits until it is saved.

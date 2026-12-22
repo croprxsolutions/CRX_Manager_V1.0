@@ -132,9 +132,9 @@ try {
 
   // Alerts never block the save.
   failAlerts();
-  post(id('g1'), NOTE, DRIVER);
-  edit(id('g1'), DRIVER, APPLICATOR);
-  assert.equal(scalar(`SELECT mentions = ${mentions(DRIVER, APPLICATOR)} FROM public.team_note_comments WHERE id = '${id('g1')}'`), 't');
+  post(id('a1'), NOTE, DRIVER);
+  edit(id('a1'), DRIVER, APPLICATOR);
+  assert.equal(scalar(`SELECT mentions = ${mentions(DRIVER, APPLICATOR)} FROM public.team_note_comments WHERE id = '${id('a1')}'`), 't');
   restoreAlerts();
   console.log('[after] when writing the alerts fails, the comment and its edit still save');
 

@@ -116,6 +116,17 @@ describe('SearchableSelect', () => {
     expect(onChange).not.toHaveBeenCalled();
   });
 
+  it.each(['South', ''])('Escape puts the chosen name back after typing "%s", and leaving the box keeps the choice', (typed) => {
+    const onChange = vi.fn();
+    render(<SearchableSelect options={options} value="north" onChange={onChange} label="Customer" />);
+    const input = screen.getByRole('combobox', { name: 'Customer' });
+    fireEvent.change(input, { target: { value: typed } });
+    fireEvent.keyDown(input, { key: 'Escape' });
+    expect(input).toHaveValue('North Farm');
+    fireEvent.blur(input);
+    expect(onChange).not.toHaveBeenCalled();
+  });
+
   it('inside a dialog, the first Escape closes the list and the second closes the dialog', () => {
     const onClose = vi.fn();
     render(

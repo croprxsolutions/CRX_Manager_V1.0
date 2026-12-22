@@ -90,9 +90,12 @@ async function isolate(page: Page) {
 async function signIn(page: Page) {
   await page.goto('/');
   await page.getByLabel('Email').fill('payment-entry@example.invalid');
-  await page.getByLabel('Password').fill('isolated-proof-password');
+  await page.getByLabel('Password', { exact: true }).fill('isolated-proof-password');
   await page.getByRole('button', { name: 'Sign In' }).click();
   await expect(page).not.toHaveURL(/login/);
+  // The release notes open over the first page; close them whenever they get in the way.
+  const news = page.getByRole('button', { name: 'Got it' });
+  await page.addLocatorHandler(news, () => news.click());
 }
 
 async function enterOnPayments(page: Page, amount: string, reference: string) {

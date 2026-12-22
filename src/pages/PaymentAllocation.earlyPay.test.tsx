@@ -257,6 +257,157 @@ describe('Record Payment: early-pay discount (M5)', () => {
     expect(screen.queryByText(/This check matches/)).not.toBeInTheDocument();
   });
 
+  describe('Undo after a split changes (#4052)', () => {
+    const rows = [inv('b', 'B', 30000, 600, '2099-12-11', '2020-01-01'), inv('a', 'A', 30000, 0, null, '2020-01-02')];
+    const edit = (label: string, value: string) => fireEvent.change(screen.getByLabelText(label), { target: { value } });
+    const click = (name: string | RegExp) => fireEvent.click(screen.getByRole('button', { name }));
+    const undo = () => click('Undo the fill on B');
+    const expectEmpty = () => {
+      expect(screen.getByLabelText('Allocate to A')).toHaveValue('');
+      expect(screen.getByLabelText('Allocate to B')).toHaveValue('');
+    };
+    async function match() {
+      tables(rows);
+      await pickCustomer();
+      await screen.findByText(/Early-pay discount/);
+      edit('Check Amount', '294');
+      edit('Allocate to A', '25');
+      expect(screen.getByRole('button', { name: /^Fill \$294.00 on B/ })).toBeDisabled();
+      click('Fill B');
+      expect(screen.getByLabelText('Allocate to A')).toHaveValue('');
+      expect(screen.getByLabelText('Allocate to B')).toHaveValue('294.00');
+    }
+    async function choose() {
+      fireEvent.change(screen.getByRole('combobox', { name: 'Customer' }), { target: { value: 'Hart' } });
+      fireEvent.click(await screen.findByRole('option', { name: /Hartley Farms/ }));
+    }
+    function manualUndo() {
+      edit('Check Amount', '294');
+      edit('Allocate to B', '294');
+      undo();
+      expectEmpty();
+    }
+
+    it('never brings back a discarded split after Clear and a manual discount entry', async () => {
+      await match();
+      click('Clear');
+      expectEmpty();
+      manualUndo();
+      expect(screen.getByText('Allocated:').parentElement!).toHaveTextContent('$0.00');
+      expect(mockRpc).not.toHaveBeenCalledWith('allocate_payment', expect.anything());
+    });
+
+    it('keeps an immediate Undo through a refused full payment, but retires it on Auto-Allocate', async () => {
+      await match();
+      click(/Pay full balance/);
+      undo();
+      expect(screen.getByLabelText('Allocate to A')).toHaveValue('25.00');
+      click('Fill B');
+      click(/Auto-Allocate/);
+      undo();
+      expectEmpty();
+    });
+
+    it('retires the match when its own row is retyped, even for the same cents', async () => {
+      await match();
+      edit('Allocate to B', '294');
+      undo();
+      expectEmpty();
+    });
+
+    it('keeps the match when the edit is refused for excess precision', async () => {
+      await match();
+      edit('Allocate to B', '294.005');
+      undo();
+      expect(screen.getByLabelText('Allocate to A')).toHaveValue('25.00');
+      expect(screen.getByLabelText('Allocate to B')).toHaveValue('');
+    });
+
+    it('keeps a newer manual clear on a row the match had replaced', async () => {
+      await match();
+      edit('Allocate to A', '5');
+      edit('Allocate to A', '');
+      undo();
+      expectEmpty();
+    });
+
+    it('restores the filled row without undoing a later edit on another invoice', async () => {
+      tables(rows);
+      await pickCustomer();
+      await screen.findByText(/Early-pay discount/);
+      edit('Check Amount', '600');
+      edit('Allocate to B', '299');
+      click(/^Fill \$294.00 on B/);
+      edit('Allocate to A', '25');
+      edit('Check Amount', '500');
+      edit('Method', 'ach');
+      edit('Reference #', 'test-ref');
+      edit('Notes', 'Test transfer');
+      const date = screen.getByRole('group', { name: 'Payment date' });
+      const year = within(date).getAllByRole('spinbutton').find((part) => part.getAttribute('data-type') === 'year')!;
+      fireEvent.keyDown(year, { key: 'ArrowDown' });
+      undo();
+      expect(screen.getByLabelText('Allocate to B')).toHaveValue('299.00');
+      expect(screen.getByLabelText('Allocate to A')).toHaveValue('25.00');
+    });
+
+    it('forgets a row Fill after paying in full and clearing the split', async () => {
+      tables(rows);
+      await pickCustomer();
+      await screen.findByText(/Early-pay discount/);
+      edit('Check Amount', '600');
+      edit('Allocate to B', '299');
+      click(/^Fill \$294.00 on B/);
+      click(/Pay full balance/);
+      expect(screen.getByLabelText('Allocate to B')).toHaveValue('300.00');
+      click('Clear');
+      manualUndo();
+    });
+
+    it('keeps Undo when Retry retains the split and drops it when the list changes', async () => {
+      await match();
+      mockFrom.mockImplementation((table: string) => buildChain(table === 'customers'
+        ? { data: [customer], error: null } : { data: null, error: { message: 'network' } }));
+      await choose();
+      const retry = await screen.findByRole('button', { name: /Try again/ });
+      tables(rows);
+      fireEvent.click(retry);
+      fireEvent.click(await screen.findByRole('button', { name: 'Undo the fill on B' }));
+      expect(screen.getByLabelText('Allocate to A')).toHaveValue('25.00');
+      click('Fill B');
+      tables([rows[0], { ...rows[1], balance_cents: 27000 }]);
+      await choose();
+      await waitFor(() => expectEmpty());
+      manualUndo();
+    });
+
+    it.each(['Clear customer', 'Switch customer', 'Next Check', 'New Customer', 'Stale list'])(
+      'starts without prior Undo after %s', async (action) => {
+        await match();
+        if (action === 'Clear customer') {
+          click('Clear customer');
+        } else if (action === 'Switch customer') {
+          mockFrom.mockImplementation((table: string) => buildChain(table === 'customers'
+            ? { data: [{ ...customer, id: 'other', farm_name: 'Other Farm' }], error: null }
+            : { data: [], error: null }));
+          fireEvent.change(screen.getByRole('combobox', { name: 'Customer' }), { target: { value: 'Other' } });
+          fireEvent.click(await screen.findByRole('option', { name: /Other Farm/ }));
+          tables(rows);
+        } else {
+          mockRpc.mockResolvedValueOnce(action === 'Stale list'
+            ? { data: null, error: { message: 'STALE_INVOICE_LIST: list changed' } }
+            : { data: { success: true, allocation_set_id: 'saved', total_allocated_cents: 29400, prepay_created_cents: 0, invoices_paid: 1 }, error: null });
+          click(/Apply Payment/);
+          if (action === 'Stale list') await waitFor(() => expect(mockToast).toHaveBeenCalledWith('warning', expect.stringContaining('open invoices changed')));
+          else fireEvent.click(await screen.findByRole('button', { name: new RegExp(action) }));
+        }
+        if (action !== 'Next Check' && action !== 'Stale list') await choose();
+        await waitFor(() => expectEmpty());
+        manualUndo();
+      },
+    );
+  });
+
   it('names the discount taken in the success card, read back from the database', async () => {
     tables([inv('i-37', 'CS-2026-0037', 123700, 2474, '2099-12-11')]);
     mockRpc.mockImplementation((name: string) => Promise.resolve(name === 'allocate_payment'

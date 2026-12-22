@@ -18,6 +18,8 @@ interface AuthContextValue {
   signOut: () => Promise<void>;
   /** Re-reads the profile; resolves false when the read failed and the screen is unchanged. */
   reloadProfile: () => Promise<boolean>;
+  /** Current even when called from a screen that has closed: false from the moment that user signs out here. */
+  isSignedInAs: (userId: string) => boolean;
 }
 
 const AuthContext = createContext<AuthContextValue>({
@@ -29,6 +31,7 @@ const AuthContext = createContext<AuthContextValue>({
   signIn: async () => ({ error: null }),
   signOut: async () => {},
   reloadProfile: async () => false,
+  isSignedInAs: () => false,
 });
 
 async function signOutFromSupabase() {
@@ -251,6 +254,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     return fetchProfile(userId, 2, true);
   }, []);
 
+  const isSignedInAs = useCallback((userId: string) =>
+    !signedOutLocallyRef.current && activeUserIdRef.current === userId, []);
+
   // Memoize the context value so child components only re-render when
   // actual auth data changes — not on every AuthProvider render.
   const value = useMemo<AuthContextValue>(
@@ -263,8 +269,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       signIn,
       signOut,
       reloadProfile,
+      isSignedInAs,
     }),
-    [session, profile, loading, signIn, signOut, reloadProfile],
+    [session, profile, loading, signIn, signOut, reloadProfile, isSignedInAs],
   );
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;

@@ -678,6 +678,10 @@ describe('AuthContext', () => {
       await act(async () => {});
       await act(async () => {});
       await act(async () => {});
+      // Held by a screen that has since closed: it must still see the sign-out.
+      const { isSignedInAs } = result.current;
+      expect(isSignedInAs(session.user.id)).toBe(true);
+      expect(isSignedInAs('someone-else')).toBe(false);
 
       await act(async () => {
         await result.current.signOut();
@@ -686,6 +690,7 @@ describe('AuthContext', () => {
       // State should be cleared even though signOut threw
       expect(result.current.session).toBeNull();
       expect(result.current.profile).toBeNull();
+      expect(isSignedInAs(session.user.id)).toBe(false);
     });
 
     it('keeps a pending marker across an offline startup and the same session refreshing', async () => {

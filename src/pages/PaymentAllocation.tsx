@@ -200,11 +200,15 @@ interface PaymentToConfirm {
 const STALE_LIST_MESSAGE = "This customer's open invoices changed since you allocated. The amounts were cleared: allocate the check again.";
 
 /** A payment whose reply was lost or unusable, so it may be saved. */
-interface UncertainPayment { cents: number; hadAllocations: boolean }
+interface UncertainPayment { cents: number; hadAllocations: boolean; farm: string; draftCleared: boolean }
 
 // Once its split is cleared, "Apply again" as it stands would send the whole check to prepay.
-function uncertainMessage({ cents, hadAllocations }: UncertainPayment, hasAllocations: boolean): string {
+function uncertainMessage({ cents, hadAllocations, farm, draftCleared }: UncertainPayment, hasAllocations: boolean): string {
   const amount = formatPaymentCents(cents);
+  if (draftCleared) {
+    return `The ${amount} payment for ${farm} may already be saved. Check with the office before entering any other payment, `
+      + `or choose ${farm}, enter that same check exactly as before and click Apply Payment.`;
+  }
   return `The ${amount} payment may already be saved. ${hadAllocations && !hasAllocations
     ? `Its invoice amounts were cleared. Allocate the same ${amount} check again, then click Apply Payment,`
     : 'Click Apply Payment again without changing anything,'} or check with the office before entering it again.`;
@@ -278,11 +282,14 @@ function paymentArgs(
   };
 }
 
-function requireConfirmedReceipt(result: PaymentAllocationResult, total: number) {
+// The reply must describe the payment that was sent. allocate_payment pays each invoice exactly what was asked and
+// puts the rest in prepay, and a replay returns the first reply to the same request, so an honest reply always matches.
+function requireConfirmedReceipt(result: PaymentAllocationResult, payment: PaymentEntry) {
+  const allocated = payment.allocations.reduce((sum, a) => sum + a.amount_cents, 0);
   const count = (n: number) => Number.isSafeInteger(n) && n >= 0;
   if (result?.success !== true || !/^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i.test(result.allocation_set_id)
     || !count(result.total_allocated_cents) || !count(result.prepay_created_cents) || !count(result.invoices_paid)
-    || result.total_allocated_cents !== total - result.prepay_created_cents) {
+    || result.total_allocated_cents !== allocated || result.prepay_created_cents !== payment.cents - allocated) {
     throw new Error('Payment was not confirmed. Check Payment History or ask the office before entering it again.');
   }
 }
@@ -294,7 +301,7 @@ export default function PaymentsPage() {
 }
 
 function PaymentAllocation({ onChecked, focusCustomer }: { onChecked: () => void; focusCustomer: boolean }) {
-  const { profile, role, deniedPages } = useAuth();
+  const { profile, role, deniedPages, isSignedInAs } = useAuth();
   // Pay full balance totals the invoices on screen. Only an admin sees all of a customer's
   // invoices; a sales rep sees only their own, so the total could be short of what the farm owes.
   const canPayFullBalance = role === 'admin';
@@ -303,7 +310,7 @@ function PaymentAllocation({ onChecked, focusCustomer }: { onChecked: () => void
   // True from the first save attempt until one is confirmed: a retry must reach allocate_payment, which
   // replays a save that committed before its reply was lost even if the month has since been closed.
   const saveUnresolvedRef = useRef(false);
-  const recovery = usePaymentRecovery(profile?.id ?? '');
+  const recovery = usePaymentRecovery(profile?.id ?? '', onChecked);
 
   // Customer: the shared customer box (type to search, arrow keys, Enter to choose).
   const [selectedCustomer, setSelectedCustomer] = useState<CustomerOption | null>(null);
@@ -507,6 +514,7 @@ function PaymentAllocation({ onChecked, focusCustomer }: { onChecked: () => void
     submitAttemptRef.current += 1;
     setPaymentToConfirm(null);
     setDuplicateToConfirm(null);
+    setUncertainPayment(earlier => earlier && { ...earlier, draftCleared: true });
     selectedCustomerIdRef.current = c.id;
     setSelectedCustomer(c);
     prepayReadSeq.current += 1;
@@ -524,6 +532,7 @@ function PaymentAllocation({ onChecked, focusCustomer }: { onChecked: () => void
     submitAttemptRef.current += 1;
     setPaymentToConfirm(null);
     setDuplicateToConfirm(null);
+    setUncertainPayment(earlier => earlier && { ...earlier, draftCleared: true });
     selectedCustomerIdRef.current = null;
     setSelectedCustomer(null);
     setCustomerBoxText(null);
@@ -826,7 +835,7 @@ function PaymentAllocation({ onChecked, focusCustomer }: { onChecked: () => void
   const tellRefusedAfterLeaving = async (cents: number) => {
     try {
       const { data: { session }, error } = await supabase.auth.getSession();
-      if (error || !profile || session?.user.id !== profile.id) return;
+      if (error || !profile || session?.user.id !== profile.id || !isSignedInAs(profile.id)) return;
     } catch { return; }
     // This render belongs to the payment, so its customer is the one the payment was for.
     const farm = selectedCustomer ? ` for ${selectedCustomer.farm_name}` : '';
@@ -861,7 +870,9 @@ function PaymentAllocation({ onChecked, focusCustomer }: { onChecked: () => void
       if (!uncertain) void tellRefusedAfterLeaving(payment.cents);
       return;
     }
-    setUncertainPayment(uncertain ? { cents: payment.cents, hadAllocations: payment.allocations.length > 0 } : null);
+    setUncertainPayment(uncertain ? {
+      cents: payment.cents, hadAllocations: payment.allocations.length > 0, farm: selectedCustomer?.farm_name ?? 'the earlier farm', draftCleared: false,
+    } : null);
     const dateRefusal = paymentDateRefusal(err, payment.paymentDate);
     if (duplicate) {
       // Nothing was saved. Ask only while this is still the attempt on screen and the page is open.
@@ -927,7 +938,7 @@ function PaymentAllocation({ onChecked, focusCustomer }: { onChecked: () => void
       const { data, error } = await supabase.rpc('allocate_payment', args);
       if (error) throw error;
       const result = assertRpcResult<PaymentAllocationResult>(data, 'allocate_payment');
-      requireConfirmedReceipt(result, payment.cents);
+      requireConfirmedReceipt(result, payment);
       recovery.confirmReceipt();
       if (!mountedRef.current) return;
       allocatePaymentIdem.resetKey();

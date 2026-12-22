@@ -93,9 +93,9 @@ vi.mock('../lib/db', () => ({
 vi.mock('../lib/sentry', () => ({ Sentry: { captureException: mockCaptureException } }));
 
 // Admin unless a test says otherwise (the action parity tests also run as a sales rep).
-const { authRole } = vi.hoisted(() => ({ authRole: { value: 'admin' } }));
+const { authRole, signedInAs } = vi.hoisted(() => ({ authRole: { value: 'admin' }, signedInAs: vi.fn((id: string) => id === 'user-1') }));
 vi.mock('../contexts/AuthContext', () => ({
-  useAuth: () => ({ profile: { id: 'user-1', role: authRole.value, full_name: 'Test Admin' }, role: authRole.value }),
+  useAuth: () => ({ profile: { id: 'user-1', role: authRole.value, full_name: 'Test Admin' }, role: authRole.value, isSignedInAs: signedInAs }),
 }));
 
 vi.mock('../components/ui/Toast', () => ({
@@ -3451,7 +3451,7 @@ describe('InvoiceDetail — M5 early-pay discount on the invoice page', () => {
     expect(amount).toHaveValue(1230);
   });
 
-  it.each(['next invoice', 'left screen', 'different clerk'])('keeps delayed discount warnings tied to the original invoice (%s)', async destination => {
+  it.each(['next invoice', 'left screen', 'different clerk', 'signed out'])('keeps delayed discount warnings tied to the original invoice (%s)', async destination => {
     load(posted);
     let finish!: () => void;
     const delayed = new Promise(resolve => {
@@ -3487,12 +3487,14 @@ describe('InvoiceDetail — M5 early-pay discount on the invoice page', () => {
       if (destination === 'different clerk') {
         warningSession.mockResolvedValueOnce({ data: { session: { user: { id: 'user-2' } } } });
       }
+      // The app signed out, but the stored session could not be cleared.
+      if (destination === 'signed out') signedInAs.mockReturnValueOnce(false);
     }
     await act(async () => finish());
-    if (destination === 'different clerk') {
-      expect(mockToast).not.toHaveBeenCalledWith('warning', expect.stringContaining('still owed'));
+    if (destination === 'different clerk' || destination === 'signed out') {
+      expect(mockToast.mock.calls.filter(([type]) => type === 'warning')).toEqual([]);
     } else {
-      expect(mockToast).toHaveBeenCalledWith('warning', 'Invoice CS-0037: Offer withdrawn; $24.74 still owed');
+      expect(mockToast).toHaveBeenCalledWith('warning', 'Invoice CS-0037: Offer withdrawn; $24.74 still owed', { sticky: true });
     }
     expect(mockRpc.mock.calls.filter(([name]) => name === 'allocate_payment')).toHaveLength(1);
   });
@@ -3510,7 +3512,8 @@ describe('InvoiceDetail — M5 early-pay discount on the invoice page', () => {
     fireEvent.change(amount, { target: { value: '1230' } });
     fireEvent.click(screen.getByRole('button', { name: /^Fill \$1,212\.26/ }));
     fireEvent.click(within(screen.getByRole('dialog', { name: 'Record Payment' })).getByRole('button', { name: /Record Payment/ }));
-    await waitFor(() => expect(mockToast).toHaveBeenCalledWith('warning', 'Invoice CS-0037: Offer withdrawn; $24.74 still owed'));
+    // Sticky, because only sticky notes are removed when the clerk signs out (Toast.test.tsx).
+    await waitFor(() => expect(mockToast).toHaveBeenCalledWith('warning', 'Invoice CS-0037: Offer withdrawn; $24.74 still owed', { sticky: true }));
   });
 
   it('Fill keeps the check amount and sends the rest to prepay (final Sol F1)', async () => {

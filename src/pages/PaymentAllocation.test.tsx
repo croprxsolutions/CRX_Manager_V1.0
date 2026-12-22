@@ -10,7 +10,7 @@ vi.mock('react-router-dom', async () => vi.importActual('react-router'));
 
 const { mockFrom, mockRpc, mockToast, mockAuth, mockSession, idemKeyGeneration } = vi.hoisted(() => ({
   mockSession: vi.fn((): Promise<unknown> => Promise.resolve({ data: { session: { user: { id: 'user-1' } } }, error: null })),
-  mockAuth: { id: 'user-1', role: 'admin', deniedPages: [] as string[] },
+  mockAuth: { id: 'user-1', role: 'admin', deniedPages: [] as string[], signedOut: false },
   idemKeyGeneration: { n: 0 },
   mockFrom: vi.fn(),
   mockRpc: vi.fn().mockImplementation(() => Promise.resolve({ data: null, error: null })),
@@ -44,7 +44,7 @@ vi.mock('../lib/db', () => ({
 }));
 
 vi.mock('../contexts/AuthContext', () => ({
-  useAuth: () => ({ profile: { id: mockAuth.id, role: mockAuth.role, full_name: 'Test User' }, role: mockAuth.role, deniedPages: mockAuth.deniedPages }),
+  useAuth: () => ({ profile: { id: mockAuth.id, role: mockAuth.role, full_name: 'Test User' }, role: mockAuth.role, deniedPages: mockAuth.deniedPages, isSignedInAs: (id: string) => !mockAuth.signedOut && id === mockAuth.id }),
 }));
 
 vi.mock('../components/ui/Toast', () => ({
@@ -1283,6 +1283,7 @@ describe('Record Payments: payment date and check number', () => {
     vi.clearAllMocks();
     mockAuth.id = 'user-1';
     mockAuth.role = 'admin';
+    mockAuth.signedOut = false;
     // 9:30 PM on Nov 24 in Chicago is already Nov 25 in UTC: the payment is still dated the 24th.
     vi.useFakeTimers({ toFake: ['Date'] });
     vi.setSystemTime(new Date('2026-11-25T03:30:00Z'));
@@ -1544,6 +1545,7 @@ describe('Record Payments: payment date and check number', () => {
     ['same clerk', () => mockSession.mockResolvedValueOnce({ data: { session: { user: { id: 'user-1' } } }, error: null }), true],
     ['different clerk', () => mockSession.mockResolvedValueOnce({ data: { session: { user: { id: 'user-2' } } }, error: null }), false],
     ['session unreadable', () => mockSession.mockRejectedValueOnce(new Error('offline')), false],
+    ['signed out while the stored session could not be cleared', () => { mockAuth.signedOut = true; }, false],
   ])('says a payment refused after leaving was not saved, to the clerk who sent it (%s)', async (_who, signIn, told) => {
     let finish!: (value: unknown) => void;
     mockRpc.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
@@ -1600,6 +1602,39 @@ describe('Record Payments: payment date and check number', () => {
     expect(rpcCalls()).toHaveLength(2);
   });
 
+  it('names the original farm once another is chosen, and still retries the same payment from there', async () => {
+    const small = { ...customer, id: 'cust-2', farm_name: 'Small Farm', account_number: 'A-2' };
+    mockFrom.mockImplementation((table: string) => buildChain(
+      table === 'customers' ? { data: [customer, small], error: null }
+        : table === 'invoices' ? { data: [openInvoice], error: null, count: 1 } as { data: unknown; error: unknown }
+          : { data: [], error: null },
+    ));
+    const pick = async (farm: string) => {
+      const box = screen.getByRole('combobox', { name: 'Customer' });
+      fireEvent.change(box, { target: { value: farm } });
+      fireEvent.click(await screen.findByRole('option', { name: new RegExp(farm) }));
+      await waitFor(() => expect(box).toHaveValue(farm));
+      await screen.findByText('INV-1');
+    };
+    mockRpc.mockRejectedValueOnce(new Error('Failed to fetch'));
+    await fillPayment('');
+    apply();
+    expect(await screen.findByText(/without changing anything/)).toBeVisible();
+    await pick('Small Farm');
+    const original = /\$500\.00 payment for Big Farm may already be saved\. Check with the office before entering any other payment, or choose Big Farm, enter that same check exactly as before/;
+    expect(screen.getByText(original)).toBeVisible();
+    expect(screen.queryByText(/without changing anything/)).toBeNull();
+    await pick('Big Farm');
+    expect(screen.getByText(original)).toBeVisible();
+    fireEvent.change(screen.getByLabelText('Check Amount'), { target: { value: '500.00' } });
+    fireEvent.click(screen.getByRole('button', { name: /Auto-Allocate/ }));
+    apply();
+    expect(await screen.findByText('Payment Applied Successfully')).toBeVisible();
+    expect(screen.queryByText(/may already be saved/)).toBeNull();
+    expect(rpcCalls()).toHaveLength(2);
+    expect(rpcCalls()[1][1]).toEqual(rpcCalls()[0][1]);
+  });
+
   it('does not suggest a definitely refused payment was saved', async () => {
     mockRpc.mockResolvedValueOnce({ data: null, error: { code: 'P0001', message: 'Invoice balance changed' } });
     await fillPayment('');
@@ -1632,7 +1667,12 @@ describe('Record Payments: payment date and check number', () => {
     } finally { tick.mockRestore(); }
   });
 
-  it.each(['{broken', '{"id":"first"}'])('shows a damaged warning when the page opens and sends nothing (%s)', async (marker) => {
+  const dated = (days: object) => JSON.stringify({
+    id: 'first', customerId: 'cust-1', cents: 50000, paymentDate: '2026-11-24', override: false, saved: false, sentAt: 1, started: 1, ...days,
+  });
+  it.each([
+    '{broken', '{"id":"first"}', dated({ paymentDate: 'soon' }), dated({ paymentDate: '2026-02-30' }), dated({ earlierDays: ['2026-13-01'] }),
+  ])('shows a damaged warning when the page opens and sends nothing (%s)', async (marker) => {
     localStorage.setItem('crx:pending-payment:user-1', marker);
     await fillPayment('');
     expect(screen.getByText(/warning saved on this browser cannot be read.*may already be saved.*Contact the office/)).toBeVisible();
@@ -1678,6 +1718,8 @@ describe('Record Payments: payment date and check number', () => {
   it.each([
     { ...saved.data, allocation_set_id: 'invalid' },
     { ...saved.data, total_allocated_cents: 0 },
+    // Adds up to the check, but puts part of it in prepay instead of on the invoice.
+    { ...saved.data, total_allocated_cents: 30000, prepay_created_cents: 20000 },
   ])('keeps the warning for a mismatched receipt', async data => {
     mockRpc.mockResolvedValueOnce({ data, error: null });
     const view = await fillPayment('');
@@ -1730,11 +1772,43 @@ describe('Record Payments: payment date and check number', () => {
     await act(async () => finish(saved));
     expect(localStorage.getItem('crx:pending-payment:user-1')).not.toBeNull();
     expect(mockToast).not.toHaveBeenCalledWith('success', expect.anything());
-    fireEvent.click(screen.getByRole('button', { name: /I checked the outcome/ }));
-    expect(await screen.findByText(/pending payment changed/)).toBeVisible();
+    // The open notice follows the reply by itself; no reload is needed.
+    expect(screen.getByText('Payment already saved')).toBeVisible();
+    expect(screen.queryByText(/Another Payments tab/)).toBeNull();
     observer.unmount();
     renderPayments();
     expect(screen.getByText('Payment already saved')).toBeVisible();
+    fireEvent.click(screen.getByRole('button', { name: 'Continue' }));
+    expect(await screen.findByRole('combobox', { name: 'Customer' })).toHaveValue('');
+  });
+
+  it('opens a blank payment when a late refusal settles the payment the notice warns about', async () => {
+    let finish!: (value: unknown) => void;
+    mockRpc.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+    const view = await fillPayment('');
+    apply();
+    await waitFor(() => expect(rpcCalls()).toHaveLength(1));
+    view.unmount();
+    renderPayments();
+    expect(screen.getByText('Check the previous payment')).toBeVisible();
+    await act(async () => finish({ data: null, error: { code: 'P0001', message: 'Invoice balance changed' } }));
+    expect(await screen.findByRole('combobox', { name: 'Customer' })).toHaveValue('');
+    expect(screen.queryByText('Check the previous payment')).toBeNull();
+    expect(mockToast).toHaveBeenCalledWith('error', expect.stringContaining('was refused. It was not saved.'), { sticky: true });
+  });
+
+  it('lets Continue follow a warning that another tab saved or settled', async () => {
+    const storage = 'crx:pending-payment:user-1';
+    const warning = { customerId: 'cust-1', cents: 50000, paymentDate: '2026-11-24', override: false, id: 'first', saved: false, sentAt: Date.now(), started: Date.now() };
+    localStorage.setItem(storage, JSON.stringify(warning));
+    renderPayments();
+    localStorage.setItem(storage, JSON.stringify({ ...warning, saved: true }));
+    fireEvent.click(screen.getByRole('button', { name: /I checked the outcome/ }));
+    expect(await screen.findByText('Payment already saved')).toBeVisible();
+    expect(localStorage.getItem(storage)).not.toBeNull();
+    localStorage.setItem(storage + ':resolved', 'first');
+    localStorage.removeItem(storage);
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Continue' })).toBeEnabled());
     fireEvent.click(screen.getByRole('button', { name: 'Continue' }));
     expect(await screen.findByRole('combobox', { name: 'Customer' })).toHaveValue('');
   });

@@ -47,6 +47,11 @@ test('reopens a payment after the server saves but confirmation is lost', async 
   await expect(stale.getByRole('combobox', { name: 'Customer' })).toBeVisible();
   let otherSends = 0;
   await stale.route('**/rpc/allocate_payment*', route => { otherSends++; return route.abort(); });
+  // Also open before the payment, but it first tries to send only after the payment is resolved and no lock is held.
+  const late = await page.context().newPage();
+  await late.route('**/rpc/allocate_payment*', route => { otherSends++; return route.abort(); });
+  await late.goto('/payments');
+  await expect(late.getByRole('combobox', { name: 'Customer' })).toBeVisible();
   const note = 'Walkthrough ' + Date.now();
   await enterCheck(page, '', note);
   await expect(page.getByRole('button', { name: /Apply Payment/ })).toBeEnabled();
@@ -81,6 +86,11 @@ test('reopens a payment after the server saves but confirmation is lost', async 
   await page.getByRole('button', { name: /I checked the outcome/ }).click();
   await expect(page.getByRole('combobox', { name: 'Customer' })).toHaveValue('');
   expect(keys).toHaveLength(1);
+  await enterCheck(late, '', note);
+  await expect(late.getByText(/handled in another Payments tab/)).toBeVisible();
+  await expect(late.getByRole('button', { name: /Apply Payment/ })).toBeDisabled();
+  expect(otherSends).toBe(0);
+  await late.close();
   await expect(stale.getByRole('button', { name: /Apply Payment/ })).toBeDisabled();
   await stale.reload();
   await expect(stale.getByRole('combobox', { name: 'Customer' })).toHaveValue('');

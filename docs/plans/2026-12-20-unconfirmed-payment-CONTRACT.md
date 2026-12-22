@@ -37,4 +37,9 @@ A reply received after leaving the payment screen cannot be considered seen. Kee
 - A definite refusal still changes the shared version, so other open forms must reload. The message says a payment was handled in another tab and may or may not have been saved. Keeping the version change is the stricter choice.
 - The 15-second wait is timed on the page from when it first saw the payment, not by the wall clock. This replaces timing from the most recent attempt. The send came earlier, so the real wait is at least 15 seconds, and a clock change can neither shorten it nor leave it stuck. Reopening the page starts the wait again.
 - A damaged warning is reported when Payments opens. It is never cleared automatically and nothing can be sent. There is no in-app way to clear it, so the office decides.
+- A warning whose payment date or earlier dates are not real calendar dates counts as damaged.
+- The open notice follows its own payment. In the tab that sent it, a late confirmation changes the notice to "already saved" and a late refusal opens a blank payment beside the "was refused" message. When another tab settled it, Continue picks up the new state without a reload. A different payment's warning still stops with "pending payment changed".
+- A receipt is accepted only when its invoice total and prepay both match the payment that was sent. Anything else is treated as unconfirmed and keeps the warning and the retry key.
+- If the clerk clears the customer or chooses another farm after a lost reply, the inline notice names the original farm and how to retry it there.
+- The late refusal message also requires that the app itself still has that clerk signed in, not only the stored session.
 - Focus moves to the notice heading when it appears and to the Customer box after Continue.

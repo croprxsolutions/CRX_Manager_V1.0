@@ -10,6 +10,7 @@
  * Prints JOB_LABEL_READERS_PROOF_PASS on success.
  */
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import path from 'node:path';
 
 process.env.UNDO_PATHS_CONTAINER ||= `crx-screen-labelreaders-${process.pid}-${Date.now().toString(36)}`;
@@ -113,9 +114,11 @@ try {
   // ── Apply the candidate as one message (the live apply path) ──
   const applied = applyAsOneMessage(path.join(ROOT, 'supabase', 'migrations', CANDIDATE), { allowFailure: true });
   assert.equal(applied.status, 0, `the candidate applies: ${out(applied)}`);
-  const again = applyAsOneMessage(path.join(ROOT, 'supabase', 'migrations', CANDIDATE), { allowFailure: true });
-  assert.notEqual(again.status, 0, 'a second apply stops at the preflight');
-  assert.match(out(again), /JOB_LABEL_READERS_PREFLIGHT/);
+  // A re-run of the same SQL over the new body (e.g. after a statement-by-statement apply) is harmless. Run the
+  // file's SQL directly: the harness's ledger row for the first apply would refuse a second ledger insert.
+  const sql = readFileSync(path.join(ROOT, 'supabase', 'migrations', CANDIDATE), 'utf8').replaceAll('\r\n', '\n');
+  const again = run(`BEGIN;\n${sql}\nCOMMIT;`);
+  assert.equal(again.status, 0, `a re-run over the new body is harmless (same body, same grants): ${out(again)}`);
 
   // ── Case 1: kept values on the proof; an unsprayed job reads the corrected catalog ──
   p = proof(J_SPRAYED);

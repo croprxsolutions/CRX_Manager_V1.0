@@ -2362,6 +2362,8 @@ export default function JobDetail() {
     const ids = chemProductIdKey ? chemProductIdKey.split(',') : [];
     if (ids.length === 0) { setJobProductLabels(new Map()); setJobLabelsLoadedKey(chemProductIdKey); return; }
     (async () => {
+      // A new read starts: an earlier success for the same product set no longer counts as loaded (Sol r2).
+      setJobLabelsLoadedKey(null);
       const { data, error } = await supabase
         .from('products')
         .select('id, max_label_rate, max_label_rate_unit, product_form')

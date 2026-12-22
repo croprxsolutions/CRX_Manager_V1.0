@@ -29,9 +29,9 @@ BEGIN
     RAISE EXCEPTION 'JOB_LABEL_READERS_PREFLIGHT: PR A (20270430090000_job_keeps_label_values) is not applied';
   END IF;
   -- The function must still be exactly the body this file was written from (a concurrent re-emit must not be
-  -- overwritten silently).
+  -- overwritten silently), or already this file's new body (a re-run after a statement-by-statement apply).
   IF (SELECT md5(replace(p.prosrc, E'\r', '')) FROM pg_proc p WHERE p.oid = 'public.get_job_proof_data(uuid,uuid)'::regprocedure)
-       IS DISTINCT FROM 'f06e31439f4fec3689153befa510e6f2'
+       NOT IN ('f06e31439f4fec3689153befa510e6f2', 'b88455f598ae92f75c7b5a8b6cd56afe')
      OR (SELECT pg_get_userbyid(p.proowner) FROM pg_proc p WHERE p.oid = 'public.get_job_proof_data(uuid,uuid)'::regprocedure)
        IS DISTINCT FROM 'postgres'
      OR NOT (SELECT p.prosecdef FROM pg_proc p WHERE p.oid = 'public.get_job_proof_data(uuid,uuid)'::regprocedure)
@@ -41,11 +41,6 @@ BEGIN
   END IF;
 END
 $preflight$;
-
--- Grants before, compared by the postflight. Apply as one transaction (the live apply path sends one message);
--- run statement by statement, the postflight fails on this dropped table after the function was already replaced.
-CREATE TEMP TABLE job_label_readers_acl ON COMMIT DROP AS
-  SELECT p.proacl::text AS acl FROM pg_proc p WHERE p.oid = 'public.get_job_proof_data(uuid,uuid)'::regprocedure;
 
 
 -- ── 1. Customer proof ─────────────────────────────────────────────────────────
@@ -186,8 +181,12 @@ BEGIN
      OR NOT (SELECT p.prosecdef FROM pg_proc p WHERE p.oid = 'public.get_job_proof_data(uuid,uuid)'::regprocedure)
      OR (SELECT p.proconfig FROM pg_proc p WHERE p.oid = 'public.get_job_proof_data(uuid,uuid)'::regprocedure)
        IS DISTINCT FROM ARRAY['search_path=public, extensions, pg_temp']
-     OR (SELECT p.proacl::text FROM pg_proc p WHERE p.oid = 'public.get_job_proof_data(uuid,uuid)'::regprocedure)
-       IS DISTINCT FROM (SELECT a.acl FROM job_label_readers_acl a)
+     -- Grants as re-stated above (20270417120000's): signed-in users and the service role call it; anon and PUBLIC do not.
+     OR NOT has_function_privilege('authenticated', 'public.get_job_proof_data(uuid,uuid)', 'EXECUTE')
+     OR NOT has_function_privilege('service_role', 'public.get_job_proof_data(uuid,uuid)', 'EXECUTE')
+     OR has_function_privilege('anon', 'public.get_job_proof_data(uuid,uuid)', 'EXECUTE')
+     OR EXISTS (SELECT 1 FROM pg_proc p, aclexplode(p.proacl) a
+                 WHERE p.oid = 'public.get_job_proof_data(uuid,uuid)'::regprocedure AND a.grantee = 0)
      OR (SELECT md5(replace(p.prosrc, E'\r', '')) FROM pg_proc p WHERE p.oid = 'public.get_job_proof_data(uuid,uuid)'::regprocedure)
        IS DISTINCT FROM 'b88455f598ae92f75c7b5a8b6cd56afe' THEN
     RAISE EXCEPTION 'JOB_LABEL_READERS_POSTFLIGHT: get_job_proof_data lost its owner, definer, search_path or grants, or is not the new pinned body';

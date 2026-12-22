@@ -136,6 +136,7 @@ describe('applyKeptEpa oneSourcePerRow (#2952 Sol r1)', () => {
       data: [
         { ...KEPT, product_id: 'p-moved', epa_registration: '500-1', not_recorded: false, label_source: 'cutover_epa_differs' },
         { ...KEPT, product_id: 'p-kept', epa_registration: '100-1', not_recorded: false },
+        { ...KEPT, product_id: 'p-nocopy', epa_registration: '600-1', not_recorded: false, label_source: null },
       ],
       error: null,
     };
@@ -143,10 +144,12 @@ describe('applyKeptEpa oneSourcePerRow (#2952 Sol r1)', () => {
     const make = () => new Map([
       ['p-moved', { epa_registration: '500-9' as string | null, ...catalog }],
       ['p-kept', { epa_registration: '100-9' as string | null, ...catalog }],
+      ['p-nocopy', { epa_registration: '600-9' as string | null, ...catalog }],
     ]);
     const sheet = make();
     await applyKeptEpa('job-1', sheet, true, { oneSourcePerRow: true });
     expect(sheet.get('p-moved')).toEqual({ epa_registration: '500-9', ...catalog });
+    expect(sheet.get('p-nocopy')).toEqual({ epa_registration: '600-9', ...catalog });
     expect(sheet.get('p-kept')).toEqual({ epa_registration: '100-1', rei_hours: 12, phi_days: 7, signal_word: 'Caution' });
     const report = make();
     await applyKeptEpa('job-1', report);

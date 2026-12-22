@@ -82,6 +82,21 @@ describe('JobLabelCorrectionsNotice', () => {
     expect(onApply).not.toHaveBeenCalled();
   });
 
+  it('#2952 Sol r2: lines edited while the click-time check runs are never overwritten', async () => {
+    returnLabels(24);
+    let release!: (v: Map<string, unknown>) => void;
+    mocks.readKeptLabels.mockResolvedValueOnce(new Map()).mockReturnValueOnce(new Promise((resolve) => { release = resolve; }));
+    const onApply = vi.fn();
+    const { rerender } = render(<Notice rows={[row]} canEdit onApply={onApply} jobId="job-1" />);
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Update to current label' }));
+    expect(screen.getByRole('button', { name: 'Keep job values' })).toBeDisabled();
+    rerender(<Notice rows={[{ ...row, quantity: '9' }]} canEdit onApply={onApply} jobId="job-1" />);
+    release(new Map());
+    await waitFor(() => expect(mocks.toast).toHaveBeenCalledWith('info', 'The job lines changed while the label check ran. Nothing was changed; review and try again.'));
+    expect(onApply).not.toHaveBeenCalled();
+  });
+
   it('a new job (no id) never reads kept labels', async () => {
     returnLabels(24);
     render(<Notice rows={[row]} canEdit onApply={vi.fn()} />);

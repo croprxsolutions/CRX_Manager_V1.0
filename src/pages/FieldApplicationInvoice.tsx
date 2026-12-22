@@ -11,7 +11,7 @@ import Badge, { statusToBadgeVariant } from '../components/ui/Badge';
 import { useToast } from '../components/ui/Toast';
 import { useAuth } from '../contexts/AuthContext';
 import { supabase, sanitizeError, assertRpcResult, hasRpcCode, rpcCodeDetail, RpcErrorCodes } from '../lib/db';
-import { overlayKeptLabel, readKeptLabels } from '../lib/jobEpa';
+import { overlayKeptLabel, readKeptLabels, type KeptLabel } from '../lib/jobEpa';
 import { asProductForm } from '../lib/units';
 import { exactDecimalSum, fieldAppPricedQuantity, fieldAppRoundedPricedQuantity, type ExactDecimal } from '../lib/chemCalculator';
 import { assertInvoiceLifecycleSendable, assertInvoiceSendable } from '../lib/invoiceSendDisposition';
@@ -1514,10 +1514,15 @@ export default function FieldApplicationInvoice() {
     );
     const labelByProduct = new Map<string, { max_label_rate: number | null; max_label_rate_unit: string | null; rei_hours: number | null; phi_days: number | null; inventory_unit: string | null }>();
     if (productIds.length > 0) {
-      const { data: prodRows, error: prodError } = await supabase
-        .from('products')
-        .select('id, max_label_rate, max_label_rate_unit, rei_hours, phi_days, inventory_unit')
-        .in('id', productIds);
+      // #2952: an invoice from a sprayed job judges its lines by the label the job kept, not a later correction.
+      // Read alongside the product labels (never after them), so the load takes no longer than before (Sol r2).
+      const [{ data: prodRows, error: prodError }, kept] = await Promise.all([
+        supabase
+          .from('products')
+          .select('id, max_label_rate, max_label_rate_unit, rei_hours, phi_days, inventory_unit')
+          .in('id', productIds),
+        srcJobId ? readKeptLabels(srcJobId, productIds) : Promise.resolve(new Map<string, KeptLabel>()),
+      ]);
       if (!isCurrentLoad()) return;
       if (prodError) throw prodError;
       if (!Array.isArray(prodRows)) throw new Error('The product label read returned no list');
@@ -1533,12 +1538,7 @@ export default function FieldApplicationInvoice() {
           inventory_unit: p.inventory_unit,
         });
       }
-      // #2952: an invoice from a sprayed job judges its lines by the label the job kept, not a later correction.
-      if (srcJobId) {
-        const kept = await readKeptLabels(srcJobId, productIds);
-        if (!isCurrentLoad()) return;
-        labelByProduct.forEach((label, productId) => overlayKeptLabel(label, kept.get(productId)));
-      }
+      labelByProduct.forEach((label, productId) => overlayKeptLabel(label, kept.get(productId)));
     }
     // #3252: typed prices whose product is now sold in another unit, shown converted (told to the user below).
     const convertedPrices: string[] = [];

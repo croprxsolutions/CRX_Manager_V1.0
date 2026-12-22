@@ -571,7 +571,7 @@ function appendSafetySheet(doc: JsPDFWithAutoTable, autoTable: typeof import('js
   const printed = new Date().toLocaleDateString();
   // Name the source only when the records were actually read.
   // #2952: a sprayed job prints the label values it kept, so say so (the date is when it was printed).
-  const source = data.safety === null ? '' : ` · From product records on ${printed}; a sprayed job shows the label it was sprayed under`;
+  const source = data.safety === null ? '' : ` · From product records on ${printed}; a sprayed job shows the label values it kept`;
   const intro = doc.splitTextToSize(`${heading}${source} · Always read and follow the product label.`, width) as string[];
   doc.text(intro, margin, margin + 26);
   const startY = margin + 30 + intro.length * 11;

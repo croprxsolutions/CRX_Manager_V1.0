@@ -138,3 +138,17 @@ None: Mason's 2026-12-20 rule decides every switched reader; displays keep their
   the shared helper and each caller.
 - Pre-existing (Sol and Luna): job-line overrides ignored by WPS, safety sheet, crew card, invoice and watchdog;
   the proof lists current job lines (a line removed after the spray drops out). Follow-ups on #2952.
+
+## Sol round 2 settlement (head 5b2cd4fc97)
+
+- **Fixed:** the corrections notice's click-time check never applies over lines edited while it ran (it compares
+  the lines it clicked with the current ones, and both buttons are disabled during the check); the field invoice
+  reads the kept labels alongside the product labels, so the load takes no longer than before; JobDetail clears
+  "labels loaded" whenever a new label read starts, so an earlier success cannot pass Save after a later failure;
+  the safety sheet also keeps a product with a kept row but no label copy wholly on the catalog, and its source line
+  says "a sprayed job shows the label values it kept"; the migration no longer uses a temp table, accepts its own
+  new body on a re-run (a statement-by-statement apply can be re-run safely) and checks grants by rule.
+- **Deferred (follow-ups on #2952), as in round 1:** open screens not refreshed when the first spray is recorded on
+  the same page; re-picking a product on a job-linked invoice; a packet with an unloaded safety section counting as
+  printed; two differently named migrations replacing the same function at the same moment; screen tests that
+  drive the kept maximum through each save gate.

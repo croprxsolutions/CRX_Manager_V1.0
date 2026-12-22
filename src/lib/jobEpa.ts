@@ -133,9 +133,10 @@ export async function applyKeptEpa<T extends { epa_registration: string | null }
   labels.forEach((label, productId) => {
     const row = kept.get(productId);
     // A row kept at PR A's cutover after the product's EPA number had changed holds the replacement label's values
-    // beside the old number. A reader that promises one source per row (the safety sheet) keeps that product wholly
-    // on the catalog, as it printed before; the others print the kept number and values, as the contract says.
-    if (oneSourcePerRow && row?.label_source === 'cutover_epa_differs') return;
+    // beside the old number, and a row kept with no label copy (capture rolled back) has a number but no values. A
+    // reader that promises one source per row (the safety sheet) keeps such a product wholly on the catalog, as it
+    // printed before; the others print the kept number and values, as the contract says.
+    if (oneSourcePerRow && row && (row.label_source === 'cutover_epa_differs' || row.label_source == null)) return;
     label.epa_registration = jobEpaText(row, label.epa_registration);
     overlayKeptLabel(label, keptLabelOf(row));
   });

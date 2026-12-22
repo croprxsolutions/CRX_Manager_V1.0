@@ -6,7 +6,7 @@
  * Sprint 16: Unified Payment Allocation
  * AR Single Source of Truth: This is now the sole payment entry point.
  */
-import { Fragment, type ChangeEvent, useEffect,useLayoutEffect, useState, useMemo, useCallback, useRef } from 'react';
+import { Fragment, type ChangeEvent, useEffect, useLayoutEffect, useState, useMemo, useCallback, useRef } from 'react';
 import { Link } from 'react-router-dom';
 import {
   DollarSign,
@@ -199,6 +199,17 @@ interface PaymentToConfirm {
 
 const STALE_LIST_MESSAGE = "This customer's open invoices changed since you allocated. The amounts were cleared: allocate the check again.";
 
+/** A payment whose reply was lost or unusable, so it may be saved. */
+interface UncertainPayment { cents: number; hadAllocations: boolean }
+
+// Once its split is cleared, "Apply again" as it stands would send the whole check to prepay.
+function uncertainMessage({ cents, hadAllocations }: UncertainPayment, hasAllocations: boolean): string {
+  const amount = formatPaymentCents(cents);
+  return `The ${amount} payment may already be saved. ${hadAllocations && !hasAllocations
+    ? `Its invoice amounts were cleared. Allocate the same ${amount} check again, then click Apply Payment,`
+    : 'Click Apply Payment again without changing anything,'} or check with the office before entering it again.`;
+}
+
 const prepayMessage = (cents: number): string =>
   Number.isSafeInteger(cents)
     ? `No invoices allocated. ${formatPaymentCents(cents)} will be added as prepay credit. Continue?`
@@ -350,8 +361,8 @@ function PaymentAllocation({ onChecked, focusCustomer }: { onChecked: () => void
 
   // A refused edited retry: stays on screen until the next attempt, a toast is too short for it.
   const [retryRefused, setRetryRefused] = useState(false);
-  // The amount of a payment whose reply was lost or unusable: it may be saved, so the notice stays until that is settled.
-  const [uncertainCents, setUncertainCents] = useState<number | null>(null);
+  // The notice about it stays until that payment is settled.
+  const [uncertainPayment, setUncertainPayment] = useState<UncertainPayment | null>(null);
 
   // A payment waiting on the user's answer. Each holds what was validated, so the answer saves exactly that.
   const [paymentToConfirm, setPaymentToConfirm] = useState<PaymentToConfirm | null>(null);
@@ -810,13 +821,16 @@ function PaymentAllocation({ onChecked, focusCustomer }: { onChecked: () => void
   };
 
   // The clerk left before the refusal came back and may believe the payment was recorded. The toast outlives this page,
-  // so it is shown only while the clerk who sent the payment is still the one signed in.
+  // so it is shown only while the clerk who sent the payment is still the one signed in. Nothing else records the
+  // refusal, so it stays until dismissed.
   const tellRefusedAfterLeaving = async (cents: number) => {
     try {
       const { data: { session }, error } = await supabase.auth.getSession();
       if (error || !profile || session?.user.id !== profile.id) return;
     } catch { return; }
-    toast('error', `The ${formatPaymentCents(cents)} payment you applied before leaving Payments was refused. It was not saved.`);
+    // This render belongs to the payment, so its customer is the one the payment was for.
+    const farm = selectedCustomer ? ` for ${selectedCustomer.farm_name}` : '';
+    toast('error', `The ${formatPaymentCents(cents)} payment${farm} you applied before leaving Payments was refused. It was not saved.`, { sticky: true });
   };
 
   // Everything a refused or failed Apply Payment does: the warning, the retry-key bookkeeping, the message.
@@ -847,7 +861,7 @@ function PaymentAllocation({ onChecked, focusCustomer }: { onChecked: () => void
       if (!uncertain) void tellRefusedAfterLeaving(payment.cents);
       return;
     }
-    setUncertainCents(uncertain ? payment.cents : null);
+    setUncertainPayment(uncertain ? { cents: payment.cents, hadAllocations: payment.allocations.length > 0 } : null);
     const dateRefusal = paymentDateRefusal(err, payment.paymentDate);
     if (duplicate) {
       // Nothing was saved. Ask only while this is still the attempt on screen and the page is open.
@@ -919,7 +933,7 @@ function PaymentAllocation({ onChecked, focusCustomer }: { onChecked: () => void
       allocatePaymentIdem.resetKey();
       overrideDayByKeyRef.current.delete(idemKey);
       saveUnresolvedRef.current = false;
-      setUncertainCents(null);
+      setUncertainPayment(null);
       setDuplicateToConfirm(null);
       setLastResult(result);
       void readDiscountsTaken(payment.allocations.map((a) => a.invoice_id), new Map(earlyPayRows.flatMap((r) => {
@@ -1408,10 +1422,8 @@ function PaymentAllocation({ onChecked, focusCustomer }: { onChecked: () => void
           )}
 
           {recovery.message && <p role="alert" className="text-sm text-red-600">{recovery.message}</p>}
-          {uncertainCents !== null && !retryRefused && !submitting && (
-            <p role="alert" className="text-sm text-red-600">
-              The {formatPaymentCents(uncertainCents)} payment may already be saved. Click Apply Payment again without changing anything, or check with the office before entering it again.
-            </p>
+          {uncertainPayment && !retryRefused && !submitting && (
+            <p role="alert" className="text-sm text-red-600">{uncertainMessage(uncertainPayment, hasAllocations)}</p>
           )}
           {retryRefused && (
             <p role="alert" className="text-sm text-red-600">{PAYMENT_RETRY_REFUSED_MESSAGE}</p>

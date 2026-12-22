@@ -1554,8 +1554,8 @@ describe('Record Payments: payment date and check number', () => {
     signIn();
     await act(async () => finish({ data: null, error: { code: 'P0001', message: 'Invoice balance changed' } }));
     expect(mockSession).toHaveBeenCalledTimes(1);
-    if (told) expect(mockToast).toHaveBeenCalledWith('error', 'The $500.00 payment you applied before leaving Payments was refused. It was not saved.');
-    else expect(mockToast).not.toHaveBeenCalledWith('error', expect.anything());
+    if (told) expect(mockToast).toHaveBeenCalledWith('error', 'The $500.00 payment for Big Farm you applied before leaving Payments was refused. It was not saved.', { sticky: true });
+    else expect(mockToast).not.toHaveBeenCalled();
     expect(localStorage.getItem('crx:pending-payment:user-1')).toBeNull();
   });
 
@@ -1567,7 +1567,7 @@ describe('Record Payments: payment date and check number', () => {
     await waitFor(() => expect(rpcCalls()).toHaveLength(1));
     view.unmount();
     await act(async () => fail(new Error('Failed to fetch')));
-    expect(mockToast).not.toHaveBeenCalledWith('error', expect.anything());
+    expect(mockToast).not.toHaveBeenCalled();
     expect(localStorage.getItem('crx:pending-payment:user-1')).not.toBeNull();
   });
 
@@ -1580,6 +1580,23 @@ describe('Record Payments: payment date and check number', () => {
     apply();
     expect(await screen.findByText('Payment Applied Successfully')).toBeVisible();
     expect(screen.queryByText(/may already be saved/)).toBeNull();
+    expect(rpcCalls()).toHaveLength(2);
+  });
+
+  it('asks to allocate the same check again when the uncertain payment lost its split to a changed list', async () => {
+    mockRpc.mockRejectedValueOnce(new Error('Failed to fetch'));
+    await fillPayment('');
+    apply();
+    expect(await screen.findByText(/without changing anything/)).toBeVisible();
+    mockRpc.mockResolvedValueOnce({ data: null, error: { code: 'P0001', message: 'STALE_INVOICE_LIST: list changed' } });
+    apply();
+    const cleared = /\$500\.00 payment may already be saved\. Its invoice amounts were cleared\. Allocate the same \$500\.00 check again, then click Apply Payment/;
+    expect(await screen.findByText(cleared)).toBeVisible();
+    expect(screen.queryByText(/without changing anything/)).toBeNull();
+    await waitFor(() => expect(screen.getByRole('button', { name: /Auto-Allocate/ })).toBeEnabled());
+    fireEvent.click(screen.getByRole('button', { name: /Auto-Allocate/ }));
+    expect(screen.queryByText(cleared)).toBeNull();
+    expect(screen.getByText(/without changing anything/)).toBeVisible();
     expect(rpcCalls()).toHaveLength(2);
   });
 

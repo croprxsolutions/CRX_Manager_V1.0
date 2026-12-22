@@ -29,16 +29,23 @@ async function pickCustomer(page: Page) {
   await customerBox(page).fill(FARM);
   await page.getByRole('option', { name: FARM }).first().click();
   await expect(customerBox(page)).toHaveValue(FARM);
+  await expect(page).toHaveURL(/[?&]customer=[0-9a-f-]{36}/i);
 }
 
-/** Picks the customer and the 2026 dates, and returns the report read's reply. */
+/** Picks the customer and the 2026 dates, checks the page asked for exactly those, and returns the reply. */
 async function loadReport(page: Page) {
   await pickCustomer(page);
   const read = page.waitForResponse((response) =>
     response.url().includes('/rpc/get_customer_transaction_review') && response.request().method() === 'POST');
   await page.getByLabel('Report start date').fill('2026-01-01');
   await page.getByLabel('Report end date').fill('2026-12-31');
-  return read;
+  const response = await read;
+  expect(response.request().postDataJSON()).toEqual({
+    p_customer_id: new URL(page.url()).searchParams.get('customer'),
+    p_start_date: '2026-01-01',
+    p_end_date: '2026-12-31',
+  });
+  return response;
 }
 
 async function loadLedger(page: Page) {
@@ -74,7 +81,7 @@ test.describe('Customer Transactions Deep (CTD1–CTD11)', () => {
 
   test('CTD3: Typing in the search box finds and picks a customer', async ({ page }) => {
     await pickCustomer(page);
-    await expect(page).toHaveURL(/[?&]customer=[0-9a-f-]{36}/i);
+    await expect(page.getByRole('listbox')).toHaveCount(0);
   });
 
   test('CTD4: Selecting customer + date range loads transactions', async ({ page }) => {

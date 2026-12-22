@@ -52,14 +52,14 @@ ALTER TABLE public.products
   ADD CONSTRAINT products_no_cost_item_cost_zero
     CHECK (NOT no_cost_item OR current_cost IS NOT DISTINCT FROM 0),
   -- Sold at $0 until commission skips these lines (M5): the stated tier prices are exactly $0 and any per-acre
-  -- price is $0 or blank, so a line priced from the product can never carry a charge.
+  -- price or MSRP is $0 or blank, so a line priced from the product can never carry a charge.
   ADD CONSTRAINT products_no_cost_item_price_zero
     CHECK (NOT no_cost_item OR (tier1_price IS NOT DISTINCT FROM 0 AND tier2_price IS NOT DISTINCT FROM 0
                                 AND tier3_price IS NOT DISTINCT FROM 0
                                 AND COALESCE(tier1_price_per_acre, 0) = 0 AND COALESCE(tier2_price_per_acre, 0) = 0
-                                AND COALESCE(tier3_price_per_acre, 0) = 0)),
+                                AND COALESCE(tier3_price_per_acre, 0) = 0 AND COALESCE(msrp_cents, 0) = 0)),
   ADD CONSTRAINT products_no_cost_item_record
-    CHECK (NOT no_cost_item OR (no_cost_item_reason IS NOT NULL AND no_cost_item_reason ~ '[^[:space:]]'
+    CHECK (NOT no_cost_item OR (no_cost_item_reason IS NOT NULL AND no_cost_item_reason ~ '[[:alnum:]]'
                                 AND no_cost_item_marked_by IS NOT NULL AND no_cost_item_marked_at IS NOT NULL));
 ALTER TABLE public.products ALTER COLUMN no_cost_eligible SET DEFAULT true;
 
@@ -72,10 +72,12 @@ BEGIN
     RAISE EXCEPTION 'NO_COST_ITEM_ELIGIBILITY_PERMANENT: % cannot become a no-cost item; add a new product instead', OLD.product_name
       USING ERRCODE = '42501';
   END IF;
-  -- The first cost or price above $0 ends eligibility for good.
+  -- The first cost, price or MSRP above $0 ends eligibility for good, even if it is cleared later. These are all the
+  -- cost and price columns products has.
   IF COALESCE(NEW.current_cost, 0) <> 0 OR COALESCE(NEW.tier1_price, 0) <> 0 OR COALESCE(NEW.tier2_price, 0) <> 0
      OR COALESCE(NEW.tier3_price, 0) <> 0 OR COALESCE(NEW.tier1_price_per_acre, 0) <> 0
-     OR COALESCE(NEW.tier2_price_per_acre, 0) <> 0 OR COALESCE(NEW.tier3_price_per_acre, 0) <> 0 THEN
+     OR COALESCE(NEW.tier2_price_per_acre, 0) <> 0 OR COALESCE(NEW.tier3_price_per_acre, 0) <> 0
+     OR COALESCE(NEW.msrp_cents, 0) <> 0 THEN
     NEW.no_cost_eligible := false;
   END IF;
   IF TG_OP = 'INSERT' THEN
@@ -99,7 +101,7 @@ BEGIN
     END IF;
     IF NEW.tier1_price IS DISTINCT FROM 0 OR NEW.tier2_price IS DISTINCT FROM 0 OR NEW.tier3_price IS DISTINCT FROM 0
        OR COALESCE(NEW.tier1_price_per_acre, 0) <> 0 OR COALESCE(NEW.tier2_price_per_acre, 0) <> 0
-       OR COALESCE(NEW.tier3_price_per_acre, 0) <> 0 THEN
+       OR COALESCE(NEW.tier3_price_per_acre, 0) <> 0 OR COALESCE(NEW.msrp_cents, 0) <> 0 THEN
       RAISE EXCEPTION 'NO_COST_ITEM_PRICE_LOCKED: % is a no-cost item, so it is sold at $0. To charge for it, add it as a new product.', OLD.product_name
         USING ERRCODE = 'P0001';
     END IF;
@@ -287,7 +289,8 @@ RETURNS jsonb LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = publi
 AS $function$
 DECLARE
   v_actor uuid := auth.uid();
-  -- Any whitespace (tabs and line breaks too) is trimmed, so a reason must hold a visible character.
+  -- Any whitespace (tabs and line breaks too) is trimmed, and the reason must hold a letter or digit, so an
+  -- invisible or punctuation-only one is refused (review rounds 7 and 9).
   v_reason text := NULLIF(regexp_replace(COALESCE(p_reason, ''), '^[[:space:]]+|[[:space:]]+$', '', 'g'), '');
   v_product public.products%ROWTYPE;
   v_fingerprint text;
@@ -300,7 +303,7 @@ BEGIN
   IF v_actor IS NULL THEN RAISE EXCEPTION 'AUTH_REQUIRED'; END IF;
   IF NOT public.is_admin() THEN RAISE EXCEPTION 'NOT_AUTHORIZED: admin required' USING ERRCODE = '42501'; END IF;
   IF p_product_id IS NULL THEN RAISE EXCEPTION 'PRODUCT_NOT_FOUND' USING ERRCODE = 'P0002'; END IF;
-  IF v_reason IS NULL THEN
+  IF v_reason IS NULL OR v_reason !~ '[[:alnum:]]' OR left(v_reason, 500) !~ '[[:alnum:]]' THEN
     RAISE EXCEPTION 'NO_COST_ITEM_REASON_REQUIRED: say why this product has no cost' USING ERRCODE = '22023';
   END IF;
   v_fingerprint := public._replay_fingerprint_20261015(jsonb_build_object(

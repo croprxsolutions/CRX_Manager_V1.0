@@ -280,6 +280,7 @@ ROLLBACK;`, { allowFailure: true });
   refused(mark(REP, P.water, 'free', `nc-m1-${RUN}`), 'NOT_AUTHORIZED', 'rep marks');
   refused(mark(ADMIN, P.fert, 'free', `nc-m2-${RUN}`), 'NO_COST_ITEM_COST_NOT_ZERO', '$6 product');
   refused(mark(ADMIN, P.water, ' \t\n ', `nc-m3-${RUN}`), 'NO_COST_ITEM_REASON_REQUIRED', 'whitespace-only reason');
+  refused(mark(ADMIN, P.water, '\u0001\u200b\u0007', `nc-m3b-${RUN}`), 'NO_COST_ITEM_REASON_REQUIRED', 'invisible-only reason');
   ok(saveQuote(REP, 'used', [line(P.used, 9, 10, 0)]), 'history fixture');
   priceProduct(P.used, '0.00', '0.00', `used0-${RUN}`);
   refused(mark(ADMIN, P.used, 'free', `nc-m4-${RUN}`), 'NO_COST_ITEM_NOT_NEW', 'product once priced and sold');
@@ -301,6 +302,13 @@ ROLLBACK;`, { allowFailure: true });
     DELETE FROM public.job_chemicals WHERE job_id = '${GJOB}';`), 'transient job line');
   assert.equal(scalar(`SELECT no_cost_eligible::text FROM public.products WHERE id = '${GONE}';`), 'false', 'a deleted job line still ends eligibility');
   refused(mark(ADMIN, GONE, 'free', `nc-m10-${RUN}`), 'NO_COST_ITEM_NOT_NEW', 'product once on a since-deleted job line');
+  // A new $0 product that once carried an MSRP, since cleared.
+  const LISTED = randomUUID(); addProduct('listed', LISTED); priceProduct(LISTED, '0.00', '0.00', `listed-${RUN}`);
+  const msrp = (id, cents) => asOwner(`UPDATE public.products SET msrp_cents = ${cents} WHERE id = '${id}';`);
+  ok(msrp(LISTED, 0), '$0 MSRP');
+  assert.equal(scalar(`SELECT no_cost_eligible::text FROM public.products WHERE id = '${LISTED}';`), 'true', 'a $0 MSRP keeps a product eligible');
+  ok(msrp(LISTED, 1250), '$12.50 MSRP'); ok(msrp(LISTED, 'NULL'), 'cleared MSRP');
+  refused(mark(ADMIN, LISTED, 'free', `nc-m12-${RUN}`), 'NO_COST_ITEM_NOT_NEW', 'product that once had an MSRP');
   // A new $0 product whose only trace is a finished stock count that found no difference.
   const COUNTED = randomUUID(); const SPOT = `NC count ${RUN}`;
   ok(asOwner(`INSERT INTO public.products (id, product_name, unit_size, product_form, inventory_unit)
@@ -351,6 +359,7 @@ ROLLBACK;`, { allowFailure: true });
   refused(asOwner(`UPDATE public.products SET no_cost_item = true WHERE id = '${P.zero}';`), 'NO_COST_ITEM_RPC_REQUIRED', 'mark without RPC');
   refused(pricing(P.water, '1.00', '1.00', `water1-${RUN}`), 'NO_COST_ITEM_COST_LOCKED', 'cost off $0');
   refused(pricing(P.water, '0.00', '1.00', `water2-${RUN}`), 'NO_COST_ITEM_PRICE_LOCKED', 'tier price off $0');
+  refused(msrp(P.water, 100), 'NO_COST_ITEM_PRICE_LOCKED', 'MSRP on a marked product');
   refused(asOwner(`UPDATE public.products SET tier1_price_per_acre = 2 WHERE id = '${P.water}';`), 'NO_COST_ITEM_PRICE_LOCKED', 'per-acre price off $0');
   const adminView = ok(as(ADMIN, `SELECT public.get_admin_cost_fields('products', ARRAY['${P.water}']::uuid[]) -> '${P.water}' ->> 'no_cost_item';`), 'admin view');
   assert.match(adminView, /true/);

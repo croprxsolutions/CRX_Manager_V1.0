@@ -11,6 +11,8 @@ describe('sanitizeError', () => {
   it('passes the server sentence for other no-cost item refusals, dropping control characters', () => {
     expect(sanitizeError('NO_COST_ITEM_HAS_HISTORY: Water already has quote lines recorded, so it cannot become a no-cost item.\u202E'))
       .toBe('Nothing was saved. Water already has quote lines recorded, so it cannot become a no-cost item.');
+    expect(sanitizeError('NO_COST_ITEM_NOT_NEW: Water existed before no-cost items. Add a new product for the no-cost version.'))
+      .toBe('Nothing was saved. Water existed before no-cost items. Add a new product for the no-cost version.');
   });
 
   it('tells the admin to reload after a stale purchase order cost correction', () => {

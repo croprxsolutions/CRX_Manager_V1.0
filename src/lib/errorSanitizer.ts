@@ -465,7 +465,7 @@ function noCostItemMessage(message: string): string | null {
   if (/^PRICE_FIXED_AT_ZERO(?::|$)/.test(message)) {
     return 'Nothing was saved. A product on this line is always given at $0. Set its price to $0.00, then save again.';
   }
-  if (/^NO_COST_ITEM_(?:PERMANENT|COST_LOCKED|PRICE_LOCKED|COST_NOT_ZERO|PRICE_NOT_ZERO|HAS_HISTORY|REASON_REQUIRED|RPC_REQUIRED):/.test(message)) {
+  if (/^NO_COST_ITEM_(?:PERMANENT|COST_LOCKED|PRICE_LOCKED|COST_NOT_ZERO|PRICE_NOT_ZERO|NOT_NEW|HAS_HISTORY|REASON_REQUIRED|RPC_REQUIRED):/.test(message)) {
     return `Nothing was saved. ${message.slice(message.indexOf(':') + 1).replace(/[\p{Cc}\p{Cf}]+/gu, ' ').trim()}`;
   }
   return null;

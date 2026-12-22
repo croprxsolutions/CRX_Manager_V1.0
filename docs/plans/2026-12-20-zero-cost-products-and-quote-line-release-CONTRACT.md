@@ -254,3 +254,9 @@ Reviewer agents (rls-security, migration-drift, compliance, types) found no BLOC
   difference. A sweep of every product-linked table added `delivery_remainders`, `field_load_inputs`,
   `rebate_programs` and `tote_fills` (both product columns). The postflight now refuses the migration if any table
   pointing at a product neither ends eligibility nor is named as product setup, a pricing record or line detail.
+
+## Pre-staging apply review round 9 (2026-12-21)
+
+- **H1, invisible reason:** the RPC and the CHECK need a letter or digit in the reason.
+- **H2, MSRP:** `msrp_cents` was the one price column on `products` the guard did not read. Any MSRP above $0 now ends
+  eligibility for good, and a marked product's MSRP stays blank or $0 (field locked on the product page).

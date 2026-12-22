@@ -31,10 +31,11 @@ interface GroundCrewsManagerProps {
 export default function GroundCrewsManager({ open, onClose, crews, onChanged }: GroundCrewsManagerProps) {
   const { toast: showToast } = useToast();
   const { profile, isSignedInAs } = useAuth();
-  // A reply can land after this person signed out here: the next person must not see it (#3859).
-  const toast: typeof showToast = (...message) => {
-    if (!profile || isSignedInAs(profile.id)) showToast(...message);
-  };
+  // A reply can land after this person signed out here: the next person must not see its
+  // message, or an error from the reload it starts (#3859).
+  const stillSignedIn = () => !profile || isSignedInAs(profile.id);
+  const toast: typeof showToast = (...message) => { if (stillSignedIn()) showToast(...message); };
+  const notifyChanged = () => { if (stillSignedIn()) onChanged(); };
   const [newName, setNewName] = useState('');
   const newNameEdit = useRef(0);
   const [creating, setCreating] = useState(false);
@@ -50,9 +51,9 @@ export default function GroundCrewsManager({ open, onClose, crews, onChanged }: 
   const [newMemberName, setNewMemberName] = useState('');
   const memberEdit = useRef(0);
   const [memberBusy, setMemberBusy] = useState(false);
-  // Row ids of adds with no confirmed reply. The same crew and name reuses its id, so the
+  // Adds not yet known to be saved or refused. The same crew and name reuses its row id, so the
   // primary key refuses a second copy if the first add was saved (#3859).
-  const unconfirmedAdds = useRef(new Map<string, string>());
+  const unconfirmedAdds = useRef(new Map<string, { id: string; edit: number }>());
 
   const editFor = (crew: GroundCrew) => edits[crew.id] ?? crew.name;
 
@@ -61,7 +62,7 @@ export default function GroundCrewsManager({ open, onClose, crews, onChanged }: 
   const openCrewRef = useRef<string | null>(null);
   const loadSeq = useRef(0);
   const latestLoad = useRef(0);
-  const loadMembers = useCallback(async (crewId: string, keepListOnError = false): Promise<GroundCrewMember[] | undefined> => {
+  const loadMembers = useCallback(async (crewId: string, keepListOnError = false) => {
     if (openCrewRef.current !== crewId) return;
     const seq = ++loadSeq.current;
     latestLoad.current = seq;
@@ -78,7 +79,13 @@ export default function GroundCrewsManager({ open, onClose, crews, onChanged }: 
     }
     const rows = (data || []) as GroundCrewMember[];
     setMemberList({ crewId, rows });
-    return rows;
+    // A listed row proves its add was saved: clear that name unless it was edited since, and let
+    // the same name be added again as a second person.
+    unconfirmedAdds.current.forEach(({ id, edit }, addKey) => {
+      if (!rows.some((member) => member.id === id)) return;
+      unconfirmedAdds.current.delete(addKey);
+      if (edit === memberEdit.current) setNewMemberName('');
+    });
   }, []);
 
   useEffect(() => {
@@ -104,7 +111,7 @@ export default function GroundCrewsManager({ open, onClose, crews, onChanged }: 
       checkMutationResult(result, 'Create ground crew');
       toast('success', `Crew "${name}" created`);
       if (edit === newNameEdit.current) setNewName('');
-      onChanged();
+      notifyChanged();
     } catch (err) {
       const code = (err as { code?: string })?.code;
       if (code === '23505') toast('error', 'A crew with that name already exists');
@@ -139,7 +146,7 @@ export default function GroundCrewsManager({ open, onClose, crews, onChanged }: 
         delete copy[crew.id];
         return copy;
       });
-      onChanged();
+      notifyChanged();
     } catch (err) {
       const code = (err as { code?: string })?.code;
       if (code === '23505') toast('error', 'A crew with that name already exists');
@@ -164,7 +171,7 @@ export default function GroundCrewsManager({ open, onClose, crews, onChanged }: 
       toast('success', `Crew "${deleteTarget.name}" deleted`);
       if (expandedCrewId === deleteTarget.id) setExpandedCrewId(null);
       setDeleteTarget(null);
-      onChanged();
+      notifyChanged();
     } catch (err) {
       Sentry.captureException(toSentryError(err), { extra: { context: 'GroundCrewsManager.confirmDelete' } });
       toast('error', sanitizeError(err));
@@ -179,10 +186,9 @@ export default function GroundCrewsManager({ open, onClose, crews, onChanged }: 
     const crewId = expandedCrewId;
     const crewName = crews.find((crew) => crew.id === crewId)?.name ?? 'the crew';
     const addKey = `${crewId}\n${name}`;
-    const earlierId = unconfirmedAdds.current.get(addKey);
+    const earlierId = unconfirmedAdds.current.get(addKey)?.id;
     const id = earlierId ?? crypto.randomUUID();
-    unconfirmedAdds.current.set(addKey, id);
-    const clearSavedName = () => { if (edit === memberEdit.current) setNewMemberName(''); };
+    unconfirmedAdds.current.set(addKey, { id, edit });
     setMemberBusy(true);
     try {
       const result = await supabase
@@ -193,19 +199,22 @@ export default function GroundCrewsManager({ open, onClose, crews, onChanged }: 
       const savedEarlier = result.error?.code === '23505';
       if (!savedEarlier) checkMutationResult(result, 'Add crew member');
       unconfirmedAdds.current.delete(addKey);
-      clearSavedName();
+      if (edit === memberEdit.current) setNewMemberName('');
       if (savedEarlier) toast('info', `${name} was already added to ${crewName} by your earlier try. Not added again.`);
       loadMembers(crewId);
     } catch (err) {
       Sentry.captureException(toSentryError(err), { extra: { context: 'GroundCrewsManager.addMember' } });
-      // A refused retry says nothing about the earlier try, which may have been saved.
-      if (!earlierId && isDefinitiveRpcRejection(err)) {
+      const refused = isDefinitiveRpcRejection(err);
+      const reason = (err as { code?: string })?.code === '23503' ? 'This crew was deleted.' : sanitizeError(err).replace(/\.?$/, '.');
+      if (refused && !earlierId) {
         unconfirmedAdds.current.delete(addKey);
-        toast('error', `${name} was not added to ${crewName}. ${sanitizeError(err)}`);
+        toast('error', `${name} was not added to ${crewName}. ${reason}`);
       } else {
-        toast('error', `Could not confirm that ${name} was added to ${crewName}. Check the member list before trying again.`);
-        const rows = await loadMembers(crewId, true);
-        if (rows?.some((member) => member.id === id)) clearSavedName();
+        // A refused retry says nothing about the earlier try, which may have been saved.
+        toast('error', refused
+          ? `This try to add ${name} to ${crewName} was refused: ${reason} Your earlier try may have been saved. Check the member list.`
+          : `Could not confirm that ${name} was added to ${crewName}. Check the member list before trying again.`);
+        await loadMembers(crewId, true);
       }
     }
     setMemberBusy(false);

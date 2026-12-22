@@ -20,6 +20,7 @@ import { chunkIds } from '../lib/dispatchDisplay';
 import { logActivity } from '../lib/activityLogger';
 import { editJobs, editJobsErrorMessage, editJobsLimitMessage, summarizeEditJobs } from '../lib/editJobs';
 import { useRowSelection, createCheckboxColumn } from '../hooks/useRowSelection';
+import { useLatestRef } from '../hooks/useLatestRef';
 import { exportToCSV, fmtCSV, fmtDateCSV } from '../lib/csvExport';
 import { downloadReportPdf, type ReportPdfColumn } from '../lib/reportPdf';
 import { buildJobListPrintData, computeJobListTotals } from '../lib/jobListPrint';
@@ -369,12 +370,15 @@ export default function Jobs() {
   }, [toast, office]);
 
   // Field-app parity #6: ground crews drive the Ground Crew filter + manager.
+  const crewsLoadRef = useRef(0);
   const fetchCrews = useCallback(async () => {
+    const loadId = ++crewsLoadRef.current;
     const { data, error } = await supabase
       .from('ground_crews')
       .select('*')
       .eq('is_active', true)
       .order('name');
+    if (loadId !== crewsLoadRef.current) return; // a newer load owns the list
     if (error) {
       Sentry.captureException(error, { tags: { source: 'fetch', action: 'load_ground_crews' } });
       return;
@@ -835,6 +839,8 @@ export default function Jobs() {
     setLoadError(false);
     setLoading(false);
   }, [applied, office, toast]);
+  // A crew save can finish after a new search: its refresh must use the filters applied by then (#3859).
+  const latestFetchJobs = useLatestRef(fetchJobs);
 
   useEffect(() => {
     fetchReferenceLists();
@@ -2323,7 +2329,7 @@ export default function Jobs() {
         open={manageCrewsOpen}
         onClose={() => setManageCrewsOpen(false)}
         crews={crews}
-        onChanged={() => { fetchCrews(); fetchJobs({ quiet: true }); }}
+        onChanged={() => { fetchCrews(); void latestFetchJobs.current({ quiet: true }); }}
       />
 
       {/* Field-app parity #3: job batches manager + bulk assign-to-batch. */}

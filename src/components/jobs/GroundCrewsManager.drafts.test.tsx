@@ -12,6 +12,7 @@ const h = vi.hoisted(() => ({
   signedInAs: vi.fn(),
   write: vi.fn(),
   load: vi.fn(),
+  changed: vi.fn(),
 }));
 
 vi.mock('../../contexts/AuthContext', () => ({
@@ -25,6 +26,7 @@ vi.mock('../../lib/db', async (original) => ({
     from: (table: string) => ({
       insert: (values: unknown) => ({ select: () => h.write(table, values) }),
       update: (values: unknown) => ({ eq: (_col: string, id: string) => ({ select: () => h.write(table, values, id) }) }),
+      delete: () => ({ eq: (_col: string, id: string) => ({ select: () => h.write(table, null, id) }) }),
       select: () => ({ eq: (_col: string, crewId: string) => ({ order: () => h.load(crewId) }) }),
     }),
   },
@@ -60,7 +62,7 @@ function membersTable() {
   return table;
 }
 
-const show = () => render(<GroundCrewsManager open onClose={vi.fn()} crews={crews} onChanged={vi.fn()} />);
+const show = () => render(<GroundCrewsManager open onClose={vi.fn()} crews={crews} onChanged={h.changed} />);
 const type = (box: HTMLElement, value: string) => fireEvent.change(box, { target: { value } });
 const enter = (box: HTMLElement) => act(async () => { fireEvent.keyDown(box, { key: 'Enter' }); });
 const openMembers = (index: number) => act(async () => { fireEvent.click(screen.getAllByRole('button', { name: /Members/ })[index]); });
@@ -68,6 +70,7 @@ const saveButtons = () => screen.getAllByRole('button', { name: 'Save' });
 
 beforeEach(() => {
   h.toast.mockReset();
+  h.changed.mockReset();
   h.write.mockReset();
   h.signedInAs.mockReset().mockReturnValue(true);
   h.load.mockReset().mockResolvedValue({ data: [], error: null });
@@ -216,7 +219,7 @@ describe('member add with a lost reply', () => {
     h.write.mockResolvedValueOnce({ data: null, error: { code: '42501', message: 'permission denied' } });
     h.load.mockResolvedValueOnce(LOST);
     await enter(box);
-    expect(h.toast).toHaveBeenLastCalledWith('error', expect.stringMatching(/Could not confirm/));
+    expect(h.toast).not.toHaveBeenCalledWith('error', expect.stringMatching(/was not added/));
     await enter(box); // still the first try's id
     expect(table.rows).toHaveLength(1);
   });
@@ -228,10 +231,67 @@ describe('member add with a lost reply', () => {
     await openMembers(0);
     const box = screen.getByLabelText('New member name');
     for (const name of ['Al', 'Bea', 'Al']) {
+      h.load.mockResolvedValueOnce(LOST); // no list ever proves an add was saved
       type(box, name);
       await enter(box);
     }
     expect(table.rows.map((r) => r.name)).toEqual(['Al', 'Bea']);
+  });
+
+  it('adds a second person with the same name on the first try once the list shows the first', async () => {
+    const table = membersTable();
+    table.lose = true;
+    show();
+    await openMembers(0);
+    const box = screen.getByLabelText('New member name');
+    type(box, 'Al');
+    await enter(box);
+    expect(box).toHaveValue('');
+    table.lose = false;
+    type(box, 'Al');
+    await enter(box);
+    expect(table.rows).toHaveLength(2);
+    expect(h.toast).toHaveBeenCalledOnce(); // only the first "could not confirm"
+  });
+
+  it('counts a later list as proof too, and clears the name it proves saved', async () => {
+    const table = membersTable();
+    show();
+    await openMembers(0);
+    const box = screen.getByLabelText('New member name');
+    type(box, 'Bea');
+    await enter(box);
+    table.lose = true;
+    h.load.mockResolvedValueOnce(LOST);
+    type(box, 'Al');
+    await enter(box);
+    expect(box).toHaveValue('Al');
+    h.write.mockResolvedValueOnce({ data: [{ id: 'gone' }], error: null });
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Remove Bea' })); });
+    expect(screen.getByText('Al')).toBeInTheDocument();
+    expect(box).toHaveValue('');
+    table.lose = false;
+    type(box, 'Al');
+    await enter(box);
+    expect(table.rows.filter((r) => r.name === 'Al')).toHaveLength(2);
+  });
+
+  it.each([
+    ['permission', { code: '42501', message: 'permission denied for table ground_crew_members' }, /refused: You do not have permission to perform this action\. Your earlier try may have been saved/],
+    ['a deleted crew', { code: '23503', message: 'insert or update on table "ground_crew_members" violates foreign key constraint "ground_crew_members_crew_id_fkey"' }, /refused: This crew was deleted\. Your earlier try may have been saved/],
+  ])('gives the reason when a retry is refused for %s', async (_label, error, message) => {
+    const table = membersTable();
+    table.lose = true;
+    show();
+    await openMembers(0);
+    const box = screen.getByLabelText('New member name');
+    h.load.mockResolvedValueOnce(LOST);
+    type(box, 'Al');
+    await enter(box);
+    h.write.mockResolvedValueOnce({ data: null, error });
+    h.load.mockResolvedValueOnce(LOST);
+    await enter(box);
+    expect(h.toast).toHaveBeenLastCalledWith('error', expect.stringMatching(message));
   });
 });
 
@@ -267,6 +327,19 @@ describe('late replies', () => {
     for (const send of release) await send(reply);
     expect(release).toHaveLength(3);
     expect(h.toast).not.toHaveBeenCalled();
+    expect(h.changed).not.toHaveBeenCalled(); // its reload could show the next person an error
+  });
+
+  it('starts no reload for the next staff member when the previous one\'s crew delete finishes', async () => {
+    const release = holdReplies();
+    const view = show();
+    fireEvent.click(screen.getAllByRole('button', { name: 'Delete' })[0]);
+    fireEvent.click(screen.getByRole('button', { name: 'Delete crew' }));
+    view.unmount();
+    h.signedInAs.mockReturnValue(false);
+    await release[0]({ data: [{ id: 'crew-a' }], error: null });
+    expect(h.toast).not.toHaveBeenCalled();
+    expect(h.changed).not.toHaveBeenCalled();
   });
 
   it('still tells the same staff member how the save ended after they leave the page', async () => {

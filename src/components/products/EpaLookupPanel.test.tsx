@@ -1,16 +1,19 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { configure, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-const mocks = vi.hoisted(() => ({ fetchState: vi.fn(), start: vi.fn(), record: vi.fn(), toast: vi.fn(), recorded: vi.fn() }));
+const mocks = vi.hoisted(() => ({ fetchState: vi.fn(), start: vi.fn(), record: vi.fn(), toast: vi.fn(), recorded: vi.fn(), add: vi.fn() }));
 vi.mock('../ui/Toast', () => ({ useToast: () => ({ toast: mocks.toast }) }));
 vi.mock('../../lib/epaLookupClient', () => ({ runRecordedEpaLookup: mocks.record }));
 vi.mock('../../lib/epaProposals', async () => {
   const actual = await vi.importActual<typeof import('../../lib/epaProposals')>('../../lib/epaProposals');
-  return { ...actual, fetchParentEpaState: mocks.fetchState, startEpaLookup: mocks.start };
+  return { ...actual, fetchParentEpaState: mocks.fetchState, startEpaLookup: mocks.start, addEpaRegistration: mocks.add };
 });
 
 import EpaLookupPanel from './EpaLookupPanel';
+
+// The modal form and several reloads make a slow machine miss the 1 second default.
+configure({ asyncUtilTimeout: 5000 });
 
 const empty = { numbers: ['100-1', '100-1-200'], lookups: [], proposals: [], failures: [] };
 const panel = (epaRefusal: string | null = 'CHEMISTRY_FROM_EPA_ONLY: x') => render(
@@ -54,9 +57,83 @@ describe('EpaLookupPanel', () => {
     const failure = await screen.findByRole('alert');
     expect(failure.closest('li')).toHaveTextContent('EPA 100-1');
     expect(failure.closest('li')).not.toHaveTextContent('EPA 100-1-200');
-    expect(failure).toHaveTextContent('This EPA registration has not been added. Add it on the registration screen, then try again.');
+    expect(failure).toHaveTextContent('This EPA registration has not been added. Use Add registration, then try the lookup again.');
     expect(failure).not.toHaveTextContent(/EPA_REGISTRATION_MISSING|server detail/);
     expect(mocks.record).not.toHaveBeenCalled();
+  });
+
+  const missing = async () => {
+    mocks.start.mockRejectedValueOnce({ code: 'P0001', message: 'EPA_REGISTRATION_MISSING: server detail' });
+    panel();
+    fireEvent.click((await screen.findAllByRole('button', { name: 'Run lookup' }))[0]);
+    const button = await screen.findByRole('button', { name: 'Add registration' });
+    await waitFor(() => expect(button).not.toBeDisabled());
+    return button;
+  };
+  const fillForm = async () => {
+    fireEvent.change(await screen.findByLabelText(/Why are you adding it/), { target: { value: 'New product label' } });
+  };
+  const save = () => fireEvent.click(screen.getAllByRole('button', { name: 'Add registration' }).at(-1) as HTMLElement);
+
+  it('offers Add registration only for a missing number, and saves a new row', async () => {
+    mocks.add.mockResolvedValueOnce({ epa_registration: '100-1', registration_version: 1, event_type: 'created', posted_sales_to_record: [] });
+    fireEvent.click(await missing());
+    await fillForm();
+    save();
+    await waitFor(() => expect(mocks.add).toHaveBeenCalledWith('100-1', 'unknown', null, 'New product label', expect.any(String)));
+    expect(await screen.findByText('Registration added. You can run the lookup now.')).toBeInTheDocument();
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    await waitFor(() => expect(mocks.toast).toHaveBeenCalledWith('success', 'EPA registration 100-1 added.'));
+  });
+
+  it('does not offer Add registration for other lookup failures', async () => {
+    mocks.start.mockRejectedValueOnce({ code: 'P0001', message: 'EPA_NUMBER_INVALID: x' });
+    panel();
+    fireEvent.click((await screen.findAllByRole('button', { name: 'Run lookup' }))[0]);
+    await screen.findByRole('alert');
+    expect(screen.queryByRole('button', { name: 'Add registration' })).toBeNull();
+  });
+
+  it('refuses a blank reason or a non-https link before sending, and words database refusals plainly', async () => {
+    fireEvent.click(await missing());
+    save();
+    expect(await screen.findByText('Say why you are adding this registration.')).toBeInTheDocument();
+    await fillForm();
+    fireEvent.change(screen.getByLabelText(/Label link/), { target: { value: 'http://x.example/label.pdf' } });
+    save();
+    expect(await screen.findByText('The label link must start with https:// and have no spaces.')).toBeInTheDocument();
+    expect(mocks.add).not.toHaveBeenCalled();
+    fireEvent.change(screen.getByLabelText(/Label link/), { target: { value: '' } });
+    mocks.add.mockRejectedValueOnce({ code: 'P0001', message: 'EPA_REGISTRATION_STALE: EPA registration 100-1 already exists' });
+    save();
+    expect(await screen.findByText(/already added/)).toBeInTheDocument();
+    expect(screen.queryByText(/EPA_REGISTRATION_STALE/)).toBeNull();
+  });
+
+  it('keeps one key for a retry of the same request and a new key when the answer changes', async () => {
+    fireEvent.click(await missing());
+    await fillForm();
+    mocks.add.mockRejectedValue(new TypeError('Failed to fetch'));
+    save();
+    await waitFor(() => expect(mocks.add).toHaveBeenCalledTimes(1));
+    await screen.findByText('The registration could not be saved. Try again.');
+    save();
+    await waitFor(() => expect(mocks.add).toHaveBeenCalledTimes(2));
+    expect(mocks.add.mock.calls[1][4]).toBe(mocks.add.mock.calls[0][4]);
+    fireEvent.click(screen.getByLabelText('Yes, restricted use'));
+    save();
+    await waitFor(() => expect(mocks.add).toHaveBeenCalledTimes(3));
+    expect(mocks.add.mock.calls[2][1]).toBe('yes');
+    expect(mocks.add.mock.calls[2][4]).not.toBe(mocks.add.mock.calls[0][4]);
+  });
+
+  it('says how many posted invoice lines still need restricted-use records after a Yes', async () => {
+    mocks.add.mockResolvedValueOnce({ epa_registration: '100-1', registration_version: 1, event_type: 'created', posted_sales_to_record: [{}, {}] });
+    fireEvent.click(await missing());
+    await fillForm();
+    fireEvent.click(screen.getByLabelText('Yes, restricted use'));
+    save();
+    expect(await screen.findByText('Registration added. 2 posted invoice lines under this number still need restricted-use records.')).toBeInTheDocument();
   });
 
   it('retries a start whose reply was lost with the same key', async () => {

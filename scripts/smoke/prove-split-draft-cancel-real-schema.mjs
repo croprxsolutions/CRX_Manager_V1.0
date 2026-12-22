@@ -541,10 +541,10 @@ function cancelCases() {
   // Only this transaction's own entry for this invoice and customer counts: an older one, or one for another customer, opens nothing.
   const entry = (x, customer, at) => `INSERT INTO public.activity_feed (event_type, description, performed_by, related_entity_type, related_entity_id, customer_id, created_at)
     SELECT 'field_app_split_draft_cancelled', 'proof', '${ADMIN}', 'invoice', i.id, ${customer}, ${at} FROM public.invoices i WHERE i.id = '${x}';`;
-  const other = `(SELECT c.id FROM public.customers c WHERE c.id <> i.customer_id ORDER BY c.id LIMIT 1)`;
+  const anotherCustomer = `(SELECT c.id FROM public.customers c WHERE c.id <> i.customer_id ORDER BY c.id LIMIT 1)`;
   const drop = (x) => `UPDATE public.invoices SET deleted_at = now() WHERE id = '${x}';`;
   const asOwner = (sql) => docker([...psqlArgs(), '-A', '-t'], { allowFailure: true, input: `BEGIN; ${sql} ROLLBACK;` });
-  for (const [customer, at, opens] of [['i.customer_id', "transaction_timestamp() - interval '1 second'", false], [other, 'transaction_timestamp()', false], ['i.customer_id', 'transaction_timestamp()', true]]) {
+  for (const [customer, at, opens] of [['i.customer_id', "transaction_timestamp() - interval '1 second'", false], [anotherCustomer, 'transaction_timestamp()', false], ['i.customer_id', 'transaction_timestamp()', true]]) {
     const r = asOwner(entry(kept.ids[0], customer, at) + drop(kept.ids[0]));
     if (opens) assert.equal(r.status, 0, r.stderr); else { assert.notEqual(r.status, 0); assert.match(r.stderr, USE); }
   }

@@ -260,7 +260,9 @@ re-files on an invoiced job (Finish neither sets nor clears it; a retired record
   change to a live 2.2 or older function, named in the PR:
   (a) the job save's completed-job lock covers a batch job's recipe rate, price, customer and season too; (b) the pass editor
   stores who edited a pass; (c) it accepts the pass's own applicator after that person changed role; (d) it accepts
-  restricted-use answers already stored on the pass.
+  restricted-use answers already stored on the pass, and a correction cannot drop one from the current record only because its
+  question was retired (Sol r8; the original stays in the archive); (e) the lot editor notices that the spray record itself
+  changed, so a screen left open during a correction cannot save an old lot onto the corrected record (Sol r8).
   Known and left: the Lot Trace switch applies to the search and the archived lots (the older read rules for lots are their own
   item); a retry returns the caller's own saved result before access is checked again; Finish
   is not tied to what the screen showed (close is not either); an edit to very few acres is an edit, with the original kept;
@@ -275,6 +277,11 @@ re-files on an invoiced job (Finish neither sets nor clears it; a retired record
   finishes can mix rows from before and after (an export is a snapshot; run it again); PR 2: the review screen should hide Restore and Keep from
   someone the database will refuse. The CI guard checks that a reader
   names the mark, not how it uses it (proof cases 37 and 39 check the database side).
+- **Sol r8** (2026-12-22, 1 HIGH). Fixed: the field dashboard's phone list shows the mark; the automatic check covers every
+  layout of a screen; a lot search is read page by page, so a long result is never cut short, and its count keeps two fields
+  with the same name apart. Deferred, named in the PR: (d) and (e) above; Lot Trace stops finding cleared lots after the undo
+  script, which warns with their count. Older, own issues: the lot editor's page rule, and its boxes staying open to typing while
+  a save runs.
 - **Known limits of the mark** (both migration reviewers, 2026-12-21): a browser tab opened before the app update shows and
   exports records without the mark until it is reloaded; a rep denied Jobs cannot see corrections, so a job with no filed
   record would read as not in correction to them, but the only prints that ask are on the Jobs pages they cannot open; the
@@ -292,7 +299,7 @@ CI (`beingCorrected.test.ts`) and proof case 39 fail on a reader not covered her
 | Logbooks (customer, field, applicator, FAA), CSV and PDF | `get_logbook_*` | Badge; CSV column; PDF marks the record number; both read again |
 | Field dashboard Applications tab, CSV | `get_field_dashboard` | Badge; CSV reads again, column. The season totals above the list have no mark of their own |
 | Lot Trace (no export) | `get_lot_application_trace` | Badge; cleared lots found and marked |
-| Reports, Posted Applications (no export) | `application_records` | Badge |
+| Reports, Posted Applications (its "Export CSV" button does nothing; older, own issue) | `application_records` | Badge |
 | Customer spray report PDF (Jobs, Job page, bulk) | `readSprayedFigures` | Refuses: "A correction is open on this job…" |
 | Applicator sheet PDF: this job's sprayed figures | `readSprayedFigures` | Refuses |
 | Applicator sheet PDF: earlier applications per field | `application_records` | "Spray record being corrected" in place of the rates |
@@ -303,6 +310,25 @@ CI (`beingCorrected.test.ts`) and proof case 39 fail on a reader not covered her
 | Monthly summary, month close | `get_monthly_summary`, `close_accounting_period` | Count and acres totals only, no record shown; a month closed mid-correction keeps the acres filed then |
 | Blend ticket screens; `process-blend-ticket` edge function; `get_field_job_work`; product identity preview | existence check | Shows no record |
 | Quote and job stock holds, job invoicing | job-level records | Ordinary jobs only; batch jobs cannot be invoiced yet |
+
+**Seen in a browser (2026-12-22)**, on the private local copy with invented jobs, a correction open, at phone (375 px) and
+computer (1280 px) width; `scripts/local-app/e2e/field-being-corrected.spec.ts` repeats it. A job with no correction never had
+the mark.
+
+| Reader | What was seen |
+|---|---|
+| Application Records | Badge under the record number at both widths; CSV says "Being corrected" |
+| Four logbooks | Badge at both widths; CSV column filled; each PDF prints "(being corrected)" after the record number |
+| Field dashboard, applications | Phone list and computer table each show the badge; CSV column filled |
+| Lot Trace | Badge at both widths, and "Cleared by a correction" on a lot a correction cleared. On a phone the record number was seventh and off-screen, so it now comes second |
+| Reports, Posted Applications | Badge at both widths |
+| Customer spray report (Jobs list, Job page) | No file: "A correction is open on this job. Finish it before printing the spray record." |
+| Applicator sheet, this job (bulk print) | No file; the same reason with the job number |
+| Applicator sheet, another job on the field | Earlier application reads "Spray record being corrected", no rates |
+| Chemical Summary | Totals leave the job out; PDF and CSV name it with the reason; the message on screen counts it |
+| After Finish | Badge gone from Application Records and the field dashboard's phone list |
+
+Not opened: Master Mix and Projected Use (they never read filed records), the crew record (no screen yet), monthly totals.
 
 ### 2.5 Legal record: one line per product
 

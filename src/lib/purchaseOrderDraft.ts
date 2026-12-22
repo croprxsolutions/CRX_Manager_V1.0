@@ -19,6 +19,16 @@ export function restoreIncompleteQuantity(input: HTMLInputElement, quantity: str
   if (input.validity.badInput) input.value = String(quantity);
 }
 
+/** Clears unfinished text on leaving, but keeps the box marked so the line is not skipped as blank. */
+export function flagUnfinishedQuantity(input: HTMLInputElement, quantity: string | number) {
+  if (input.validity.badInput) input.setCustomValidity('Finish the quantity.');
+  restoreIncompleteQuantity(input, quantity);
+}
+
+export function isUnfinishedQuantity(input: HTMLInputElement | undefined) {
+  return !!input && (input.validity.badInput || input.validity.customError);
+}
+
 export function validatePurchaseOrderItems(
   items: POItemDraft[],
   products: Product[],

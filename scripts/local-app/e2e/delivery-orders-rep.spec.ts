@@ -37,10 +37,11 @@ async function openStop(page: Page, stop: Stop) {
 async function expectChangeButtons(page: Page, count: 0 | 1) {
   for (const name of ['Edit', 'Take Delivery', 'Cancel']) await expect(button(page, name)).toHaveCount(count);
 }
+const pick = (page: Page, stop: Stop) => page.getByRole('checkbox', { name: `Select ${numberOf(stop)}` });
 async function openList(page: Page) {
   await page.goto('/deliveries');
   await page.getByLabel('Search deliveries').fill(`SYN-REP-${run}`);
-  await expect(page.getByLabel(`Select ${numberOf('other')}`)).toBeVisible();
+  await expect(pick(page, 'other')).toBeVisible();
 }
 
 test.describe.serial('Deliveries follow the order\'s sales rep', () => {
@@ -129,15 +130,15 @@ test.describe.serial('Deliveries follow the order\'s sales rep', () => {
     const later = localSql(`SELECT (CURRENT_DATE + 3)::text`);
     await signInRep(page);
     await openList(page);
-    await page.getByLabel(`Select ${numberOf('other')}`).check();
+    await pick(page, 'other').check();
     await button(page, 'Reschedule 1').click();
     await page.locator('input[type="date"]').last().fill(later);
     await button(page, 'Reschedule').click();
     await expect.poll(() => saved('other', 'scheduled_date')).toBe(later);
 
     await openList(page);
-    await page.getByLabel(`Select ${numberOf('own')}`).check();
-    await page.getByLabel(`Select ${numberOf('other')}`).check();
+    await pick(page, 'own').check();
+    await pick(page, 'other').check();
     await button(page, 'Cancel 2 Selected').click();
     const dialog = page.getByRole('dialog');
     await dialog.getByRole('textbox').fill('customer asked');

@@ -30,7 +30,8 @@ BEGIN
 END
 $guard$;
 
--- Each function must still be the one the migration installed, so no later change is overwritten.
+-- Each function must still be the one the migration installed, so no later change is overwritten: its body,
+-- and the settings the restore below would put back (definer rights, search_path, volatility).
 DO $pins$
 DECLARE
   v_expected jsonb := jsonb_build_object(
@@ -45,11 +46,15 @@ DECLARE
   v_name text;
   v_count int;
   v_md5 text;
+  v_settings_ok boolean;
 BEGIN
   FOR v_name IN SELECT jsonb_object_keys(v_expected) LOOP
-    SELECT count(*), max(md5(replace(p.prosrc, chr(13), ''))) INTO v_count, v_md5
+    SELECT count(*), max(md5(replace(p.prosrc, chr(13), ''))),
+           bool_and(p.prosecdef = (v_name <> '_job_transfer_line_price_20270207') AND p.proconfig IS NOT DISTINCT FROM ARRAY['search_path=public, pg_temp']
+                    AND p.provolatile = CASE WHEN v_name = 'get_admin_cost_fields' THEN 's' ELSE 'v' END)
+      INTO v_count, v_md5, v_settings_ok
       FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace AND p.proname = v_name;
-    IF v_count <> 1 OR v_md5 IS DISTINCT FROM v_expected ->> v_name THEN
+    IF v_count <> 1 OR v_md5 IS DISTINCT FROM v_expected ->> v_name OR v_settings_ok IS NOT TRUE THEN
       RAISE EXCEPTION 'NO_COST_ITEM_REVERSE_CHANGED: % is not the version this migration installed; fix forward', v_name;
     END IF;
   END LOOP;

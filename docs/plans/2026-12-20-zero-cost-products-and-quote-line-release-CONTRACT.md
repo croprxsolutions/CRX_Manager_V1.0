@@ -233,7 +233,8 @@ Reviewer agents (rls-security, migration-drift, compliance, types) found no BLOC
 - **H1, blend recipes:** the history check also reads `blend_recipe_items` (recipes can carry their own price).
 - **H2, blend-ticket billing:** out of scope by Mason's decision (decision log
   `2026-12-21-no-cost-item-blend-tickets-later.md`; known issue `2026-12-21-no-cost-item-blend-tickets.md`): a
-  blend ticket with a no-cost item is refused safely until a follow-up teaches both blend billing paths.
+  blend ticket with a no-cost item is refused safely until a follow-up teaches blend invoice billing (orders from blend tickets are
+  already disabled for every product).
 
 ## Pre-staging apply review round 7 (2026-12-21)
 

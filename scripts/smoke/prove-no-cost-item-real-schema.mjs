@@ -265,7 +265,12 @@ try {
 \\i /tmp/nc-reverse-${RUN}.sql\nROLLBACK;`, { allowFailure: true });
   assert.notEqual(drifted.status, 0, 'the rollback refuses over a later version of a function');
   assert.match(err(drifted), /NO_COST_ITEM_REVERSE_CHANGED: _snapshot_quote_item_cost/);
-  step('rollback: refused when a later change replaced one of the functions');
+  const resettled = psql(`BEGIN;\n\\i /tmp/nc-candidate-${RUN}.sql
+    ALTER FUNCTION public._snapshot_quote_item_cost() SET search_path = public;
+\\i /tmp/nc-reverse-${RUN}.sql\nROLLBACK;`, { allowFailure: true });
+  assert.notEqual(resettled.status, 0, 'the rollback refuses over a later settings change');
+  assert.match(err(resettled), /NO_COST_ITEM_REVERSE_CHANGED: _snapshot_quote_item_cost/);
+  step('rollback: refused when a later change replaced one of the functions or its settings');
   step(`regression: ${CHAINS.filter((n) => before[n] === 'pass').length} of ${CHAINS.length} covering chains pass without the candidate; every one still passes with it (same database)`);
 
   // A product-linked table nobody classified stops the migration instead of leaving a gap in eligibility.
@@ -556,6 +561,18 @@ ROLLBACK;`, { allowFailure: true });
   assert.notEqual(late.status, 0, 'the rollback must refuse once a product is marked');
   assert.match(`${late.stdout}${late.stderr}`, /NO_COST_ITEM_ROLLBACK_REFUSED/);
   step('rollback: refused once a product is marked (forward-only from the first mark)');
+  // psql with no options carries on after an error, so the file itself has to stop (CodeRabbit).
+  const state = () => scalar(`SELECT (${BODIES}) || '#' || (SELECT string_agg(p.id || ':' || p.no_cost_item_reason, ',' ORDER BY p.id)
+    FROM public.products p WHERE p.no_cost_item) || '#' || (SELECT count(*) FROM pg_trigger WHERE tgname LIKE 'zzzz_crx_%no_cost%');`);
+  const kept = state();
+  assert.match(kept, /Water is free to customers/);
+  for (const [flags, code] of [[[], 'NO_COST_ITEM_REVERSE_NOT_IN_TRANSACTION'], [['-1'], 'NO_COST_ITEM_ROLLBACK_REFUSED']]) {
+    const plain = docker(['exec', NAME, 'psql', '-U', 'postgres', '-d', 'postgres', '-X', ...flags, '-f', `/tmp/nc-reverse-${RUN}.sql`], { allowFailure: true });
+    assert.notEqual(plain.status, 0, `default psql ${flags.join(' ')} stops`);
+    assert.deepEqual(plain.stderr.match(/ERROR: .*?(?=:)/g)?.map((e) => e.replace('ERROR:  ', '')), [code], 'one refusal, and nothing after it ran');
+    assert.equal(state(), kept, 'a refused rollback leaves every function, trigger and mark in place');
+  }
+  step('rollback: with default psql settings a refusal still stops the file; functions, triggers and marks are unchanged');
 
   console.log('NO_COST_ITEM_PROOF_PASS');
 } finally {

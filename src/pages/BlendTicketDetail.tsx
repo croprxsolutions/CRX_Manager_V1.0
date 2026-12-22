@@ -199,6 +199,20 @@ function BlendTicketDetail({ id }: { id: string | undefined }) {
   const quotePriceIdem = useIdempotencyKey('set_blend_ticket_product_quote_price', profile?.id || '');
   // Each of these ends by reloading or leaving the ticket, so an edit made meanwhile would be lost.
   const actionInFlight = saving || savingFields || creatingInvoice || savingQuotePrices || reviewing;
+  const editorLocked = actionInFlight || refreshing || ticketLoadFailed;
+  // Leaving stays possible while a review or invoice waits on the server; its late reply is handled.
+  const leaveLocked = saving || savingFields || refreshing || ticketLoadFailed;
+  // The lock disables the button that opened the confirmation, so the dialog cannot hand focus back to it.
+  // Give it back once the ticket unlocks, unless the person has moved on.
+  const approveButtonRef = useRef<HTMLButtonElement>(null);
+  const rejectButtonRef = useRef<HTMLButtonElement>(null);
+  const invoiceButtonRef = useRef<HTMLButtonElement>(null);
+  const returnFocusRef = useRef<HTMLButtonElement | null>(null);
+  useEffect(() => {
+    if (editorLocked || quotePriceChoices) return;
+    if (document.activeElement === document.body) returnFocusRef.current?.focus();
+    returnFocusRef.current = null;
+  }, [editorLocked, quotePriceChoices]);
 
   const [formData, setFormData] = useState({
     customer_id: '',
@@ -709,6 +723,7 @@ function BlendTicketDetail({ id }: { id: string | undefined }) {
       return;
     }
 
+    returnFocusRef.current = approveButtonRef.current;
     setReviewInFlight(true);
     const reviewed = await runCriticalAction({
       action: async () => {
@@ -748,6 +763,7 @@ function BlendTicketDetail({ id }: { id: string | undefined }) {
       return;
     }
 
+    returnFocusRef.current = rejectButtonRef.current;
     setReviewInFlight(true);
     const reviewed = await runCriticalAction({
       action: async () => {
@@ -940,6 +956,7 @@ function BlendTicketDetail({ id }: { id: string | undefined }) {
     }
 
     let invoiced = false;
+    returnFocusRef.current = invoiceButtonRef.current;
     await runCriticalAction({
       action: async () => {
         const key = invoiceIdem.getKey();
@@ -1232,15 +1249,14 @@ function BlendTicketDetail({ id }: { id: string | undefined }) {
           </Button>
         </Card>
       )}
-    {/* Leaving stays possible while a review or invoice waits on the server; its late reply is handled. */}
-    <fieldset disabled={saving || savingFields || refreshing || ticketLoadFailed} className="m-0 min-w-0 border-0 p-0">
+    <fieldset disabled={leaveLocked} className="m-0 min-w-0 border-0 p-0">
       <Breadcrumbs items={[
         { label: 'Blend Tickets', href: '/blend-tickets' },
         { label: ticket.ticket_number },
       ]} />
     </fieldset>
     <fieldset
-      disabled={actionInFlight || refreshing || ticketLoadFailed}
+      disabled={editorLocked}
       className="m-0 min-w-0 space-y-6 border-0 p-0"
       aria-busy={actionInFlight || refreshing}
     >
@@ -1941,6 +1957,7 @@ function BlendTicketDetail({ id }: { id: string | undefined }) {
             </div>
             <Button
               size="sm"
+              ref={invoiceButtonRef}
               onClick={() => setCreateInvoiceConfirmOpen(true)}
               loading={creatingInvoice}
           disabled={Boolean(invoiceActionBlockReason)}
@@ -2019,19 +2036,21 @@ function BlendTicketDetail({ id }: { id: string | undefined }) {
         </div>
       )}
 
+    </fieldset>
       <div className="flex flex-wrap justify-end gap-3">
         <BlendTicketPrintButton ticketId={ticket.id} pageRead={weightPageRead}
-          disabled={hasUnsavedChanges || saving || savingFields || savingQuotePrices} />
-        <Button variant="secondary" onClick={() => navigate('/blend-tickets')}>
+          disabled={hasUnsavedChanges || editorLocked} />
+        <Button variant="secondary" onClick={() => navigate('/blend-tickets')} disabled={leaveLocked}>
           Cancel
         </Button>
+        <fieldset disabled={editorLocked} className="contents">
         {ticket.status === 'completed' && ticket.review_status === 'unreviewed' && (
           <>
-            <Button variant="secondary" onClick={() => setRejectConfirmOpen(true)} disabled={hasUnsavedChanges} className="text-red-600 hover:text-red-700">
+            <Button variant="secondary" ref={rejectButtonRef} onClick={() => setRejectConfirmOpen(true)} disabled={hasUnsavedChanges} className="text-red-600 hover:text-red-700">
               <X className="h-4 w-4" />
               Reject
             </Button>
-            <Button variant="secondary" onClick={() => setApproveConfirmOpen(true)} disabled={hasUnsavedChanges} className="text-green-600 hover:text-green-700">
+            <Button variant="secondary" ref={approveButtonRef} onClick={() => setApproveConfirmOpen(true)} disabled={hasUnsavedChanges} className="text-green-600 hover:text-green-700">
               <Check className="h-4 w-4" />
               Approve
             </Button>
@@ -2062,6 +2081,7 @@ function BlendTicketDetail({ id }: { id: string | undefined }) {
           <Save className="h-4 w-4" />
           {saving ? 'Saving...' : 'Save Changes'}
         </Button>
+        </fieldset>
       </div>
 
       <UnsavedChangesModal
@@ -2123,7 +2143,6 @@ function BlendTicketDetail({ id }: { id: string | undefined }) {
         confirmLabel="Remove"
         variant="danger"
       />
-    </fieldset>
     </div>
   );
 }

@@ -1862,6 +1862,7 @@ describe('BlendTicketDetail — stale load guard', () => {
     expect(screen.getByRole('button', { name: 'Save Changes' })).toBeDisabled();
     // Staff can still walk away from a slow reply.
     expect(within(screen.getByRole('navigation', { name: 'Breadcrumb' })).getByRole('button', { name: 'Blend Tickets' })).toBeEnabled();
+    expect(screen.getByRole('button', { name: 'Cancel' })).toBeEnabled();
 
     await act(async () => {
       invoice.resolve({ data: null, error: {
@@ -1873,6 +1874,7 @@ describe('BlendTicketDetail — stale load guard', () => {
       } });
     });
     const picker = await screen.findByRole('dialog', { name: 'Pick the quoted price' });
+    await waitFor(() => expect(picker).toContainElement(document.activeElement as HTMLElement));
     const price = holdRpc('set_blend_ticket_product_quote_price');
     fireEvent.click(within(picker).getByLabelText(/\$7\.00 per unit/));
     fireEvent.click(within(picker).getByRole('button', { name: 'Save price' }));
@@ -1880,6 +1882,7 @@ describe('BlendTicketDetail — stale load guard', () => {
 
     await act(async () => { price.resolve({ data: { success: true, unit_price_cents: 700 }, error: null }); });
     await waitFor(() => expect(notes).toBeEnabled());
+    expect(screen.getByRole('button', { name: 'Create Invoice' })).toHaveFocus();
     await waitForEditTracking();
     fireEvent.change(notes, { target: { value: 'Typed after pricing' } });
     expect(notes).toHaveValue('Typed after pricing');
@@ -1894,6 +1897,7 @@ describe('BlendTicketDetail — stale load guard', () => {
     const notes = screen.getByPlaceholderText('Add notes...');
     await act(async () => { refused.resolve({ data: null, error: { message: 'Invented refusal' } }); });
     await waitFor(() => expect(notes).toBeEnabled());
+    expect(screen.getByRole('button', { name: 'Create Invoice' })).toHaveFocus();
 
     const accepted = holdRpc('create_invoice_from_blend_ticket');
     await confirmAction('Create Invoice');
@@ -1912,6 +1916,7 @@ describe('BlendTicketDetail — stale load guard', () => {
     await confirmAction(action);
     const approve = screen.getByRole('button', { name: 'Approve' });
     const reject = screen.getByRole('button', { name: 'Reject' });
+    expect(screen.getByRole('button', { name: 'Cancel' })).toBeEnabled();
     // Try the same confirmation again before the first one answers.
     fireEvent.click(screen.getByRole('button', { name: action }));
     const again = screen.queryByRole('alertdialog');
@@ -1933,6 +1938,7 @@ describe('BlendTicketDetail — stale load guard', () => {
     await confirmAction(action);
     await act(async () => { reply.resolve({ data: null, error: { message: 'Invented failure' } }); });
     await waitFor(() => expect(screen.getByRole('button', { name: action })).toBeEnabled());
+    expect(screen.getByRole('button', { name: action })).toHaveFocus();
     expect(logActivity).not.toHaveBeenCalled();
     expect(mockNavigate).not.toHaveBeenCalled();
   });
@@ -1951,6 +1957,35 @@ describe('BlendTicketDetail — stale load guard', () => {
 
     await act(async () => { duplicates.resolve({ data: [{ id: 'tk-9', ticket_number: 'BT-2001' }], error: null }); });
     expect(screen.getByRole('button', { name: 'View BT-2001' })).toBeInTheDocument();
+  });
+
+  it('a late image warning from the previous ticket stays off the ticket now open (#3463)', async () => {
+    const signing = Promise.withResolvers<{ data: null; error: { message: string } }>();
+    mockCreateSignedUrl.mockReturnValueOnce(signing.promise);
+    mockFrom.mockImplementation((table: string) => {
+      const chain = buildChain({ data: table === 'unit_conversions' ? unitConversions : [], error: null });
+      if (table !== 'blend_tickets' && table !== 'blend_ticket_images') return chain;
+      let id = '';
+      chain.eq = (_column: string, value: string) => { id = value; return chain; };
+      chain.then = (resolve: (value: unknown) => unknown) => Promise.resolve({
+        data: table === 'blend_tickets'
+          ? { ...baseTicket, id, ticket_number: id.toUpperCase() }
+          : id === 'tk-a' ? [{ id: 'image-a', storage_path: 'a.jpg', upload_order: 1 }] : [],
+        error: null,
+      }).then(resolve);
+      return chain;
+    });
+    render(
+      <MemoryRouter initialEntries={['/blend-tickets/tk-a']}>
+        <Link to="/blend-tickets/tk-b">Open ticket B</Link>
+        <Routes><Route path="/blend-tickets/:id" element={<BlendTicketDetail />} /></Routes>
+      </MemoryRouter>,
+    );
+    await waitFor(() => expect(mockCreateSignedUrl).toHaveBeenCalledTimes(1));
+    fireEvent.click(screen.getByRole('link', { name: 'Open ticket B' }));
+    expect(await screen.findByRole('heading', { name: 'TK-B' })).toBeInTheDocument();
+    await act(async () => { signing.resolve({ data: null, error: { message: 'Invented signing failure' } }); });
+    expect(mockToast).not.toHaveBeenCalledWith('warning', expect.anything());
   });
 
   it('a slower load of the previous ticket never replaces the ticket the route now shows', async () => {

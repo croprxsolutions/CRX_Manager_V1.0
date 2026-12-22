@@ -258,6 +258,7 @@ for (const { action, rpc, event } of [
       await reachedServer.promise;
       await expect(page.getByRole('button', { name: 'Approve', exact: true })).toBeDisabled();
       await expect(page.getByRole('button', { name: 'Reject', exact: true })).toBeDisabled();
+      await expect(page.getByRole('button', { name: 'Cancel', exact: true })).toBeEnabled();
       await page.getByRole('button', { name: action, exact: true }).click({ force: true });
       await expect(page.getByRole('alertdialog')).toHaveCount(0);
       await page.screenshot({ path: test.info().outputPath(`${action}-waiting.png`) });
@@ -319,6 +320,7 @@ test('a Blend Ticket takes no edits until invoice pricing has finished (#3492)',
     releasePrice.resolve();
     await expect(picker).toHaveCount(0);
     await expect(notes).toBeEnabled();
+    await expect(page.getByRole('button', { name: 'Create Invoice', exact: true })).toBeFocused();
     await notes.fill('Typed after pricing finished');
     await page.getByRole('button', { name: 'Save Changes', exact: true }).click();
     await expect.poll(() => localSql(`SELECT notes FROM public.blend_tickets WHERE id = '${fixture.first}';`)).toBe('Typed after pricing finished');

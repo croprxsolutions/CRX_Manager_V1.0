@@ -107,6 +107,12 @@ Rollback: `scripts/smoke/split-draft-cancel-reverse.sql` puts back the save func
 - The five-a-minute limit is shared with other invoice deletes by the same person.
 - A split that was posted, emailed and then unposted can be cancelled with no warning about the email. Deleting a single field invoice gives none either.
 
+## Cold challenge (Astra, gpt-6.3-astra, 2026-12-22, before the migration was written)
+It read this contract, the screen-only code and the current functions, and returned 44 items. Settled above, by subject:
+- **Corrected:** what counts as a member and what closes a split (2-7), one transaction instead of the page's own steps (9, 18, 44), the job, paid commissions and closed months (11, 13, 14), the key, retries and expiry (23-26), access removed during a wait (29), the shared reason (39), old splits with a removed invoice (40), what the rollback gives up (41), the proof list (43).
+- **Kept as it was:** a repeat of a finished save still gets its first answer, even after a cancel (27); the shared delete limit (17).
+- **Older problems, not changed here:** a partial split can still be posted by a direct call (1, #4458). The page blocks it.
+
 ## Decided (Mason, 2026-12-22)
 1. **Drafts with a job keep the button, with the warning** that the job can't go on a split again. It can still be billed as a regular invoice.
 2. **Cancelled drafts leave the invoice lists**, as Delete on a single field invoice does.

@@ -14,5 +14,7 @@ Still open (cannot be fixed from the split side, which was the scope):
 - Order lines, quick deliveries and receiving a return lock stock rows in line order and do not take the PO/stock lock. An order or
   return listing both sizes, saved at the very moment of a split between them, can deadlock.
 - Deleting a stock row only TRIES the PO/stock lock, so while a split runs it is refused with the "a purchase order is being saved" message; retry.
+- The same idempotency key sent to a split and to a PO save at once can deadlock (the split takes its key lock before the PO/stock lock, as
+  `receive_po_items` does; PO saves take them the other way round); only a client bug reuses a key across operations.
 Either way one side is stopped with "deadlock detected", nothing is saved by it, and the person retries. Follow-up: have those paths
 lock in product-id order (supplier order, dispatch and counting code, owned elsewhere).

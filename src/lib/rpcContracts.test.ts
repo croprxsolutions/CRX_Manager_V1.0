@@ -3084,6 +3084,11 @@ const MIGRATION_ONLY_RPCS_WITH_IDEMPOTENCY = new Set<string>([
  * as soon as the inventory no longer needs them.
  */
 const MUTATOR_INVENTORY_EXEMPT: Record<string, string> = {
+  // 20270430130000 re-emits these two (only the invoice-line unit comparisons change); both stay private.
+  _return_price_from_invoice_lines_20270315:
+    'private A2 pricing helper called only inside the keyed create, receive and credit return RPCs; every API-role EXECUTE is revoked (stated again in 20270430130000)',
+  _return_store_lot_allocation_20270315:
+    'private A2 lot-allocation writer called only inside the keyed create and receive return RPCs; every API-role EXECUTE is revoked (stated again in 20270430130000)',
   _activity_feed_from_billing_record:
     'AFTER row trigger (20270429140000) on write_offs, returns, financial_audit_log and prepay_applications; writes the billing feed entry inside the keyed money RPC. All API-role EXECUTE is revoked.',
   _apply_label_correction:
@@ -3195,6 +3200,8 @@ const MUTATOR_INVENTORY_EXEMPT: Record<string, string> = {
   _epa_registration_event: 'internal REG-1 helper (20261231200000): called only by the keyed registration writers after their own replay check; every API-role EXECUTE is revoked',
   _epa_registration_insert: 'internal REG-1 helper (20261231200000): called only by the keyed registration writers after their own replay check; every API-role EXECUTE is revoked',
   _epa_registration_update: 'internal REG-1 helper (20261231200000): called only by the keyed registration writers after their own replay check; every API-role EXECUTE is revoked',
+  trg_inventory_significant_change:
+    'AFTER UPDATE row trigger on inventory (re-emitted by 20270430120000) that writes the large-change feed line inside the stock writer\'s own transaction; its API-role EXECUTE is revoked and PostgreSQL refuses direct calls of a trigger function.',
   // 20270109100400 (#1868 sales tax not revenue, local candidate): private helper and trigger function. Prune once applied.
   trg_freeze_credit_sales_tax_20270109: '#1868 trigger function (20270109100400): deferred constraint trigger and immediate clear trigger on invoices for credit memos, both call _freeze_credit_sales_tax_20270109; never an RPC, every API-role EXECUTE is revoked',
   // 20270410150000 (#2679 count once, local candidate): trigger function, never an RPC. Prune once applied.

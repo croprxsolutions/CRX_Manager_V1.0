@@ -3772,7 +3772,7 @@ function QuoteBuilder() {
         toast('warning', `The quote was saved, but ${repricedCount} priced at today's catalog price, which changed since this page loaded. Reload the quote to see the saved prices before sending it.`);
         return null;
       }
-      // Not after an auto-save: the form stayed open, so it could reprice over a tier changed meanwhile.
+      // An auto-save does this itself, only while the form still matches what it sent (runAutoSave).
       if (isAdmin && !auto && savedLineIdsRef.current.size > 0) {
         await refreshSavedLineCosts(editingSessionChanged);
       }
@@ -5682,6 +5682,11 @@ function QuoteBuilder() {
         autoSaveSentRef.current = editSnapshot;
         setIsDirty(false);
         setAutoSaveNote({ kind: 'saved', at: new Date() });
+        // A new line can be recorded above today's cost (20270430140000), so an admin sees the recorded costs here
+        // too, as after Save. Dropped if the form changed meanwhile (a new tier, say): the next save shows them.
+        if (isAdmin && savedLineIdsRef.current.size > 0) {
+          void refreshSavedLineCosts(() => !sameSession() || !matchesAutoSaved(editSnapshot, autoSaveLatestEditRef.current));
+        }
       } else if (saved) {
         // Typed while it ran: saved up to the request, the rest waits for the next one.
         cleanSnapshotRef.current = EDITED_DURING_AUTO_SAVE;

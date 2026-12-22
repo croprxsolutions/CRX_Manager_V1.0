@@ -827,7 +827,11 @@ describe('BulkPOImport', () => {
 
     // The session badge is driven by render state published after the import, not by
     // re-reading the mutable marker ref (React 19 follow-up, 2026-10-14).
-    await waitFor(() => expect(screen.getAllByText('Save confirmed')).toHaveLength(1));
+    // Wait for the whole batch: the badge shows while the second save is still out, and that
+    // leftover save then used up the next test's first reply (#4271).
+    await waitFor(() => expect(mocks.toast).toHaveBeenCalledWith('error', expect.stringMatching(/1 purchase order failed/i)));
+    expect(saveCalls).toBe(2);
+    expect(screen.getAllByText('Save confirmed')).toHaveLength(1);
   });
 
   it('retains duplicate skips and distinguishes a prior PO from a new PO after retry', async () => {
@@ -858,8 +862,7 @@ describe('BulkPOImport', () => {
       'error',
       expect.stringMatching(/1 purchase order failed/i),
     ));
-    // This dialog can take over a second to redraw on a busy CI runner (#4271).
-    await waitFor(() => expect(screen.getAllByText('Previously imported')).toHaveLength(1), { timeout: 5000 });
+    await waitFor(() => expect(screen.getAllByText('Previously imported')).toHaveLength(1));
     expect(screen.queryByText('Save confirmed')).not.toBeInTheDocument();
     expect(screen.getByDisplayValue('INV-301.pdf')).toBeDisabled();
     expect(screen.getByDisplayValue('INV-302.pdf')).toBeEnabled();

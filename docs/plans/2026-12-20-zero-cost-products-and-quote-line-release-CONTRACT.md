@@ -260,3 +260,11 @@ Reviewer agents (rls-security, migration-drift, compliance, types) found no BLOC
 - **H1, invisible reason:** the RPC and the CHECK need a letter or digit in the reason.
 - **H2, MSRP:** `msrp_cents` was the one price column on `products` the guard did not read. Any MSRP above $0 now ends
   eligibility for good, and a marked product's MSRP stays blank or $0 (field locked on the product page).
+
+## Luna round 2 (2026-12-21, head 948f59d10d)
+
+- **MED, purchase orders:** a marked product could be bought at a real cost that its locked $0 cost never shows. The
+  line guard now also covers `purchase_order_items`: any cost above $0 is refused (M3: a real cost is a new product).
+- **MED, reverse script:** refuted as a failure (the prover runs the script; dropping the column drops the CHECK), but
+  the CHECK is now dropped by name.
+- **Screen check:** the quote screen showed the raw `PRICE_FIXED_AT_ZERO:<id>`; it now names the product.

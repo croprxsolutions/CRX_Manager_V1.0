@@ -132,6 +132,7 @@ REVOKE ALL ON FUNCTION public._is_no_cost_item(uuid) FROM PUBLIC, anon, authenti
 --     touches: sold at exactly $0 and recording a $0 cost. The mark is read under FOR KEY SHARE, which waits for
 --     a mark in progress (it holds the product FOR UPDATE) and then reads its result, so no line can race it.
 --     The refusal names only the price rule, never the mark or the cost. Fires last among the BEFORE triggers.
+--     A purchase-order line of a marked product is held to a $0 cost the same way.
 --     Out of scope (Mason, 2026-12-21, docs/manual/decision-log.d/2026-12-21-no-cost-item-blend-tickets-later.md):
 --     blend-ticket order and invoice billing still read a $0 tier price as missing, so a blend ticket with a
 --     no-cost item is refused (BLEND_TICKET_PRICE_MISSING) and nothing is billed; a follow-up teaches them.
@@ -183,6 +184,13 @@ BEGIN
     IF COALESCE(NEW.cost_per_unit_cents, 0) <> 0 OR COALESCE(NEW.catalog_cost_stock_cents, 0) <> 0 THEN
       RAISE EXCEPTION 'NO_COST_ITEM_COST_LOCKED: a no-cost item has no cost; set its cost on this job to $0.00' USING ERRCODE = 'P0001';
     END IF;
+  ELSIF TG_TABLE_NAME = 'purchase_order_items' THEN
+    -- Bought at a real cost, it is no longer a no-cost item: that is a new product (M3). Otherwise the purchase would
+    -- record money its locked $0 cost, and every margin built on it, never shows. unit_cost_cents is generated from
+    -- unit_cost. Staff who cannot enter costs never send one, so this names nothing they could not see.
+    IF COALESCE(NEW.unit_cost, 0) <> 0 THEN
+      RAISE EXCEPTION 'NO_COST_ITEM_COST_LOCKED: a no-cost item is always bought at $0.00. To buy it at a real cost, add a new product and order that one.' USING ERRCODE = 'P0001';
+    END IF;
   END IF;
   RETURN NEW;
 END;
@@ -196,6 +204,8 @@ CREATE TRIGGER zzzz_crx_no_cost_item_line BEFORE INSERT OR UPDATE ON public.orde
 CREATE TRIGGER zzzz_crx_no_cost_item_line BEFORE INSERT OR UPDATE ON public.invoice_items
   FOR EACH ROW EXECUTE FUNCTION public._enforce_no_cost_item_line();
 CREATE TRIGGER zzzz_crx_no_cost_item_line BEFORE INSERT OR UPDATE ON public.job_chemicals
+  FOR EACH ROW EXECUTE FUNCTION public._enforce_no_cost_item_line();
+CREATE TRIGGER zzzz_crx_no_cost_item_line BEFORE INSERT OR UPDATE ON public.purchase_order_items
   FOR EACH ROW EXECUTE FUNCTION public._enforce_no_cost_item_line();
 
 -- 3c. Eligibility ends for good the first time any sale, purchase, stock, job, blend, rebate, pricing-evidence or

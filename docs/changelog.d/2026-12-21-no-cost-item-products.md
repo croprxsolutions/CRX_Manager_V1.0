@@ -25,3 +25,5 @@
   what to do instead of showing the raw code and id (the 2026-12-20 incident showed `COST_BASIS_REQUIRED:<id>`).
 - Screen proof: `node scripts/local-app/walkthrough.mjs test no-cost-item.spec.ts` (add, price at $0, mark, quote, reload,
   price refused).
+- A purchase-order line of a marked product must cost $0 (`NO_COST_ITEM_COST_LOCKED`); buying it at a real cost needs a
+  new product.

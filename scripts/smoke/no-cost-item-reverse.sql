@@ -2869,6 +2869,7 @@ DROP TRIGGER zzzz_crx_no_cost_item_line ON public.quote_items;
 DROP TRIGGER zzzz_crx_no_cost_item_line ON public.order_items;
 DROP TRIGGER zzzz_crx_no_cost_item_line ON public.invoice_items;
 DROP TRIGGER zzzz_crx_no_cost_item_line ON public.job_chemicals;
+DROP TRIGGER zzzz_crx_no_cost_item_line ON public.purchase_order_items;
 DROP FUNCTION public._enforce_no_cost_item_line();
 DROP TRIGGER zzzz_crx_end_no_cost_eligibility ON public.quote_items;
 DROP TRIGGER zzzz_crx_end_no_cost_eligibility ON public.order_items;
@@ -2907,6 +2908,7 @@ DROP FUNCTION public._is_no_cost_item(uuid);
 ALTER TABLE public.products
   DROP CONSTRAINT products_no_cost_item_record,
   DROP CONSTRAINT products_no_cost_item_cost_zero,
+  DROP CONSTRAINT products_no_cost_item_price_zero,
   DROP COLUMN no_cost_item_marked_at,
   DROP COLUMN no_cost_item_marked_by,
   DROP COLUMN no_cost_item_reason,

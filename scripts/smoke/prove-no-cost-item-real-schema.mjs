@@ -50,14 +50,16 @@ const step = (s) => console.log(`[no-cost] ${Math.round((Date.now() - T0) / 1000
 // candidate must pass after it (each runs in its own rolled-back transaction).
 const COVERS = new Set(['save_quote', 'convert_quote_to_order', 'draw_down_quote', 'duplicate_quote', 'restore_quote_version',
   '_enforce_below_cost_line', 'transfer_job_to_invoice', 'get_admin_cost_fields', 'create_invoice_from_blend_ticket',
-  'update_order_items', 'save_invoice', 'price_order']);
+  'update_order_items', 'save_invoice', 'price_order', 'save_purchase_order', 'create_purchase_order', 'update_purchase_order',
+  'receive_purchase_order', 'receive_po_items', 'cancel_purchase_order', 'receive_po_items_with_excess_notice',
+  'receiving_damage_receipts', 'po_cost_expected_cost', 'section9_po_ap_high_remediation']);
 const SPECS = JSON.parse(readFileSync(path.join(ROOT, 'scripts', 'smoke', 'smoke-specs.json'), 'utf8')).specs;
 const CHAINS = [...new Set(Object.entries(SPECS).filter(([k, v]) => v.chain && [k, ...(v.covers ?? [])].some((c) => COVERS.has(c)))
   .map(([, v]) => v.chain))];
 // `withCandidate`: the candidate is installed inside the chain's own rolled-back transaction, so each chain runs
 // without and with the candidate on the same seeded database. The chains are shared out over SHARDS copies of that
 // database (one psql session each), and both runs of a chain use the same copy.
-const SHARDS = Array.from({ length: 4 }, (_, i) => `nc_shard_${i}`);
+const SHARDS = Array.from({ length: 6 }, (_, i) => `nc_shard_${i}`);
 function admin(sql) {
   return docker(['exec', '-i', NAME, 'psql', '-U', 'supabase_admin', '-d', 'template1', '-X', '-q', '-A', '-t', '-v', 'ON_ERROR_STOP=1'], { input: sql }).stdout;
 }
@@ -360,6 +362,16 @@ ROLLBACK;`, { allowFailure: true });
   refused(pricing(P.water, '1.00', '1.00', `water1-${RUN}`), 'NO_COST_ITEM_COST_LOCKED', 'cost off $0');
   refused(pricing(P.water, '0.00', '1.00', `water2-${RUN}`), 'NO_COST_ITEM_PRICE_LOCKED', 'tier price off $0');
   refused(msrp(P.water, 100), 'NO_COST_ITEM_PRICE_LOCKED', 'MSRP on a marked product');
+  // Purchase orders: a marked product can be ordered at $0 only, on a new line or a later cost edit.
+  const PO = randomUUID(); const POLINE = randomUUID();
+  const poLine = (id, cost) => asOwner(`INSERT INTO public.purchase_order_items (id, purchase_order_id, product_id, quantity_ordered, unit_cost, unit_size)
+    VALUES ('${id}', '${PO}', '${P.water}', 100, ${cost}, 'Gal');`);
+  ok(asOwner(`INSERT INTO public.purchase_orders (id, po_number, vendor, status, created_by)
+    VALUES ('${PO}', 'PNC-${RUN}', '[NC ${RUN}] Vendor', 'draft', '${ADMIN}');`), 'purchase order');
+  refused(poLine(randomUUID(), 5), 'NO_COST_ITEM_COST_LOCKED', 'purchase order line at $5');
+  ok(poLine(POLINE, 0), 'purchase order line at $0');
+  refused(asOwner(`UPDATE public.purchase_order_items SET unit_cost = 5 WHERE id = '${POLINE}';`), 'NO_COST_ITEM_COST_LOCKED', 'purchase order cost edit to $5');
+  step('purchase order: a no-cost item is ordered at $0 only; $5 is refused on a new line and on an edit');
   refused(asOwner(`UPDATE public.products SET tier1_price_per_acre = 2 WHERE id = '${P.water}';`), 'NO_COST_ITEM_PRICE_LOCKED', 'per-acre price off $0');
   const adminView = ok(as(ADMIN, `SELECT public.get_admin_cost_fields('products', ARRAY['${P.water}']::uuid[]) -> '${P.water}' ->> 'no_cost_item';`), 'admin view');
   assert.match(adminView, /true/);

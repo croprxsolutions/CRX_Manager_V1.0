@@ -3,7 +3,7 @@
 -- note, and one spray-record line per product.
 -- Contract: docs/plans/2026-12-21-field-25-lite-CONTRACT.md (Part 0 of the design Mason agreed on 2026-12-21:
 -- bill = job rate x acres actually sprayed; tank math is a reference that never writes a bill by itself).
--- ROLLBACK: scripts/smoke/field-25-lite-reverse.sql re-emits the five 2.2 bodies and the seven spray-record readers
+-- ROLLBACK: scripts/smoke/field-25-lite-reverse.sql re-emits the seven write-side bodies and the seven spray-record readers
 -- replaced here and drops the new functions; the four new tables, their rows and being_corrected are kept. Production has no batch jobs and the batch switch is off.
 -- actor-binding-check: exempt (no public RPC takes an actor; private helpers that take one are revoked from every API role and their callers pass auth.uid())
 
@@ -19,12 +19,14 @@ BEGIN
      OR to_regprocedure('public.get_field_job_usage(uuid)') IS NOT NULL THEN
     RAISE EXCEPTION 'FIELD_25_PREFLIGHT: this migration was already applied';
   END IF;
-  -- The five live bodies replaced below must be the reviewed 2.2 bodies.
+  -- The seven live bodies replaced below must be the reviewed ones.
   IF (SELECT md5(replace(p.prosrc, chr(13), '')) FROM pg_proc p WHERE p.oid='public._field_work_assert_access(uuid,uuid,boolean)'::regprocedure) IS DISTINCT FROM '137f826b207e8ab3991a8a1a8ddeb3ad'
      OR (SELECT md5(replace(p.prosrc, chr(13), '')) FROM pg_proc p WHERE p.oid='public.correct_field_load(uuid,uuid,text,jsonb,text)'::regprocedure) IS DISTINCT FROM '26c13fd8d302e8cf470a107cef1024d1'
      OR (SELECT md5(replace(p.prosrc, chr(13), '')) FROM pg_proc p WHERE p.oid='public.close_field_job(uuid,text)'::regprocedure) IS DISTINCT FROM '39c86744b542627ba0a86c94ce824ffd'
      OR (SELECT md5(replace(p.prosrc, chr(13), '')) FROM pg_proc p WHERE p.oid='public.end_field_job_unsprayed(uuid,text,text)'::regprocedure) IS DISTINCT FROM '8dfa7c049e6788d0d76814cd0db7cf3a'
-     OR (SELECT md5(replace(p.prosrc, chr(13), '')) FROM pg_proc p WHERE p.oid='public._field_work_pass_products(uuid)'::regprocedure) IS DISTINCT FROM 'c86a58e7c19cceac5f995f1d46591e09' THEN
+     OR (SELECT md5(replace(p.prosrc, chr(13), '')) FROM pg_proc p WHERE p.oid='public._field_work_pass_products(uuid)'::regprocedure) IS DISTINCT FROM 'c86a58e7c19cceac5f995f1d46591e09'
+     OR (SELECT md5(replace(p.prosrc, chr(13), '')) FROM pg_proc p WHERE p.oid='public.review_field_work_pass(uuid,text,text,integer,text)'::regprocedure) IS DISTINCT FROM '4b4e2483bac30dcdc70348d72aa4c3c3'
+     OR (SELECT md5(replace(p.prosrc, chr(13), '')) FROM pg_proc p WHERE p.oid='public.set_application_record_lots(uuid,jsonb,uuid,jsonb,text)'::regprocedure) IS DISTINCT FROM 'a240d451300f4a971cf06cf485bf0929' THEN
     RAISE EXCEPTION 'FIELD_25_PREFLIGHT: a replaced 2.2 function is not the reviewed body';
   END IF;
   -- The seven readers of filed spray records re-emitted below, which now return the being-corrected mark.
@@ -38,8 +40,8 @@ BEGIN
     RAISE EXCEPTION 'FIELD_25_PREFLIGHT: a spray record reader is not the reviewed body';
   END IF;
   IF (SELECT count(*) FROM pg_proc p WHERE p.pronamespace='public'::regnamespace
-       AND p.proname IN ('_field_work_assert_access','correct_field_load','close_field_job','end_field_job_unsprayed','_field_work_pass_products',
-         'get_logbook_by_applicator','get_logbook_by_customer','get_logbook_by_field','get_logbook_faa','get_lot_application_trace','get_field_dashboard','get_field_spray_record')) <> 12 THEN
+       AND p.proname IN ('_field_work_assert_access','correct_field_load','close_field_job','end_field_job_unsprayed','_field_work_pass_products','review_field_work_pass','set_application_record_lots',
+         'get_logbook_by_applicator','get_logbook_by_customer','get_logbook_by_field','get_logbook_faa','get_lot_application_trace','get_field_dashboard','get_field_spray_record')) <> 14 THEN
     RAISE EXCEPTION 'FIELD_25_PREFLIGHT: overload drift on a replaced function';
   END IF;
 END
@@ -941,7 +943,7 @@ BEGIN
     LOOP
       INSERT INTO public.application_record_history(application_record_id,job_id,correction_id,action,record,fields,lots,pass_tanks,archived_by)
       SELECT ar.id,p_job_id,p_correction_id,'deleted',to_jsonb(ar)-'being_corrected',
-        COALESCE((SELECT jsonb_agg(to_jsonb(arf) ORDER BY arf.sort_order,arf.id) FROM public.application_record_fields arf WHERE arf.application_record_id=ar.id),'[]'::jsonb),
+        COALESCE((SELECT jsonb_agg(to_jsonb(arf)||jsonb_build_object('field_name',(SELECT fld.field_name FROM public.fields fld WHERE fld.id=arf.field_id)) ORDER BY arf.sort_order,arf.id) FROM public.application_record_fields arf WHERE arf.application_record_id=ar.id),'[]'::jsonb),
         COALESCE((SELECT jsonb_agg(to_jsonb(lot) ORDER BY lot.created_at,lot.id) FROM public.application_record_lots lot WHERE lot.application_record_id=ar.id),'[]'::jsonb),
         COALESCE(v_before->(ar.job_applied_record_id::text),public._field_job_pass_tanks(ar.job_applied_record_id)),
         p_actor
@@ -960,6 +962,14 @@ BEGIN
      WHERE r.job_id=p_job_id AND r.review_decision IS DISTINCT FROM 'removed' AND f.applied_acres>0
      ORDER BY r.start_at,r.id
   LOOP
+    v_tanks:=public._field_job_pass_tanks(v_record.id);
+    v_tanks_changed:=v_before ? v_record.id::text AND (v_before->(v_record.id::text)->'tanks') IS DISTINCT FROM (v_tanks->'tanks');
+    v_pass_changed:=v_tanks_changed OR NOT (v_before ? v_record.id::text)
+      OR (v_before->(v_record.id::text)->'pass') IS DISTINCT FROM (v_tanks->'pass');
+    -- A filed pass that neither it nor any tank it drew from changed: leave its record, lots and history alone, before the
+    -- checks below, so a 2.2 record filed in an older shape can never keep a correction from finishing (Sol r7).
+    IF p_correction_id IS NOT NULL AND NOT v_pass_changed
+       AND EXISTS (SELECT 1 FROM public.application_records ar WHERE ar.job_applied_record_id=v_record.id) THEN CONTINUE; END IF;
     -- Astra r2 #7: build the product list once, so the checked list is the filed list.
     v_products:=public._field_work_pass_products(v_record.id);
     -- Astra r4 #4: a product-specific restricted-use answer must name a product this pass actually sprayed.
@@ -992,10 +1002,6 @@ BEGIN
     END IF;
     -- Sol r10 HIGH 3: a sprayed extra field is filed under its stored payer, as the proof shows it, not the job's customer.
     v_customer:=CASE WHEN v_record.extra_field THEN COALESCE(v_record.extra_added_under_customer_id,v_job.customer_id) ELSE v_job.customer_id END;
-    v_tanks:=public._field_job_pass_tanks(v_record.id);
-    v_tanks_changed:=v_before ? v_record.id::text AND (v_before->(v_record.id::text)->'tanks') IS DISTINCT FROM (v_tanks->'tanks');
-    v_pass_changed:=v_tanks_changed OR NOT (v_before ? v_record.id::text)
-      OR (v_before->(v_record.id::text)->'pass') IS DISTINCT FROM (v_tanks->'pass');
     SELECT * INTO v_existing FROM public.application_records ar WHERE ar.job_applied_record_id=v_record.id FOR UPDATE;
     IF FOUND THEN
       IF p_correction_id IS NULL THEN RAISE EXCEPTION 'FIELD_JOB_CLOSE_ALREADY_FILED: A pass on this job already has a spray record.'; END IF;
@@ -1007,9 +1013,7 @@ BEGIN
             AND al.is_active=true ORDER BY al.expiry_date DESC NULLS LAST LIMIT 1),
           (SELECT pr.applicator_license_number FROM public.profiles pr WHERE pr.id=v_record.applicator_id));
       END IF;
-      -- Neither the pass nor any tank it drew from changed (a 2.2 record filed in its older shape stays as it is), or
-      -- nothing on the record changes: leave it, its lots and its history alone.
-      IF NOT v_pass_changed THEN CONTINUE; END IF;
+      -- Nothing on the record changes: leave it, its lots and its history alone.
       IF ROW(v_existing.customer_id,v_existing.applicator_id,v_existing.field_id,v_existing.application_date,v_existing.application_time,
              v_existing.product_data,v_existing.total_acres,v_existing.total_volume,v_existing.vehicle_id,v_existing.weather_conditions,
              v_existing.crew_members,v_existing.notes,v_existing.season,v_existing.start_at,v_existing.end_at,v_existing.rup_values)
@@ -1025,7 +1029,7 @@ BEGIN
       END IF;
       INSERT INTO public.application_record_history(application_record_id,job_id,correction_id,action,record,fields,lots,pass_tanks,archived_by)
       SELECT ar.id,p_job_id,p_correction_id,'updated',to_jsonb(ar)-'being_corrected',
-        COALESCE((SELECT jsonb_agg(to_jsonb(arf) ORDER BY arf.sort_order,arf.id) FROM public.application_record_fields arf WHERE arf.application_record_id=ar.id),'[]'::jsonb),
+        COALESCE((SELECT jsonb_agg(to_jsonb(arf)||jsonb_build_object('field_name',(SELECT fld.field_name FROM public.fields fld WHERE fld.id=arf.field_id)) ORDER BY arf.sort_order,arf.id) FROM public.application_record_fields arf WHERE arf.application_record_id=ar.id),'[]'::jsonb),
         COALESCE((SELECT jsonb_agg(to_jsonb(lot) ORDER BY lot.created_at,lot.id) FROM public.application_record_lots lot WHERE lot.application_record_id=ar.id),'[]'::jsonb),
         COALESCE(v_before->(v_record.id::text),v_tanks),
         p_actor
@@ -1228,6 +1232,165 @@ BEGIN
 END;
 $function$;
 REVOKE ALL ON FUNCTION public._field_work_assert_access(uuid,uuid,boolean) FROM PUBLIC, anon, authenticated, service_role;
+
+-- Live body (20270417025000:37) plus one refusal while the record is being corrected.
+CREATE OR REPLACE FUNCTION public.set_application_record_lots(
+  p_application_record_id uuid,
+  p_lots jsonb,
+  p_performed_by uuid,
+  p_expected_lots jsonb,
+  p_idempotency_key text DEFAULT NULL
+)
+RETURNS jsonb
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public, pg_temp
+AS $function$
+DECLARE
+  v_actor uuid := auth.uid();
+  v_fingerprint text;
+  v_replay jsonb;
+  v_current_lots jsonb;
+  v_result jsonb;
+BEGIN
+  IF p_idempotency_key IS NULL THEN
+    RAISE EXCEPTION 'IDEMPOTENCY_KEY_REQUIRED: set_application_record_lots requires p_idempotency_key' USING ERRCODE = '22023';
+  END IF;
+  IF v_actor IS NULL THEN RAISE EXCEPTION 'AUTH_REQUIRED'; END IF;
+  IF p_performed_by IS NOT NULL AND p_performed_by IS DISTINCT FROM v_actor THEN
+    RAISE EXCEPTION 'ACTOR_MISMATCH';
+  END IF;
+  IF NOT (is_admin() OR is_sales_rep()) THEN
+    RAISE EXCEPTION 'INSUFFICIENT_ROLE: admin or sales role required to set application record lots';
+  END IF;
+
+  PERFORM 1 FROM public.application_records
+   WHERE id = p_application_record_id FOR UPDATE;
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'APPLICATION_RECORD_NOT_FOUND: %', p_application_record_id;
+  END IF;
+
+  v_fingerprint := public._replay_fingerprint_20261015(jsonb_build_object(
+    'actor_id', v_actor, 'p_application_record_id', p_application_record_id,
+    'p_lots', p_lots, 'p_expected_lots', p_expected_lots));
+  v_replay := public.check_idempotency_intent(p_idempotency_key, 'set_application_record_lots', v_actor, v_fingerprint);
+  IF v_replay IS NOT NULL THEN
+    RETURN v_replay->'result';
+  END IF;
+
+  -- 2.5: lots wait while the record is being corrected (checked under the record lock Start and Finish take). Finish copies the
+  -- lots to history as the ones this record was filed with, so a lot typed mid-correction would go there under the wrong field.
+  IF EXISTS (SELECT 1 FROM public.application_records WHERE id = p_application_record_id AND being_corrected) THEN
+    RAISE EXCEPTION 'APPLICATION_RECORD_BEING_CORRECTED: This spray record is being corrected. Finish the correction, then enter its lots.';
+  END IF;
+
+  -- Receipt reversal can clear the link without taking the application record lock.
+  SELECT COALESCE(jsonb_object_agg(lot.id, lot.source_receiving_record_id), '{}'::jsonb)
+    INTO v_current_lots
+    FROM (
+      SELECT id, source_receiving_record_id
+        FROM public.application_record_lots
+       WHERE application_record_id = p_application_record_id
+       FOR UPDATE
+    ) AS lot;
+  IF p_expected_lots IS DISTINCT FROM v_current_lots THEN
+    RAISE EXCEPTION 'APPLICATION_RECORD_LOTS_STALE';
+  END IF;
+
+  v_result := public._set_application_record_lots_replay_impl_20261015(
+    p_application_record_id, p_lots, p_performed_by, p_idempotency_key);
+  PERFORM public._bind_replay_receipt_20261015(p_idempotency_key, 'set_application_record_lots', v_fingerprint);
+  RETURN v_result;
+END;
+$function$;
+
+-- Live body (20270418020000:459) plus the restore rule for a closed job (Sol r7 HIGH 3).
+CREATE OR REPLACE FUNCTION public.review_field_work_pass(
+  p_record_id uuid,p_decision text,p_reason text,p_expected_version integer,p_idempotency_key text DEFAULT NULL)
+RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp
+AS $function$
+DECLARE v_actor uuid:=auth.uid(); v_job_id uuid; v_fp text; v_replay jsonb; v_result jsonb; v_job public.jobs%ROWTYPE; v_version integer; v_restore boolean;
+BEGIN
+  IF v_actor IS NULL THEN RAISE EXCEPTION 'FIELD_WORK_AUTH: Sign in before reviewing work.'; END IF;
+  IF NOT public._field_work_is_office(v_actor) THEN RAISE EXCEPTION 'FIELD_WORK_REVIEW_ROLE: Only the office can review work passes.'; END IF;
+  IF p_idempotency_key IS NULL OR btrim(p_idempotency_key)='' THEN RAISE EXCEPTION 'FIELD_WORK_IDEMPOTENCY: A retry key is required.'; END IF;
+  IF COALESCE(p_decision,'') NOT IN ('removed','kept','clear') OR (p_decision='removed' AND NULLIF(btrim(p_reason),'') IS NULL) THEN
+    RAISE EXCEPTION 'FIELD_WORK_REVIEW_INVALID: Removed passes need a reason.';
+  END IF;
+  SELECT job_id INTO v_job_id FROM public.job_applied_records WHERE id=p_record_id;
+  IF v_job_id IS NULL THEN RAISE EXCEPTION 'FIELD_PASS_NOT_FOUND: This work pass is unavailable.'; END IF;
+  v_job:=public._field_work_assert_access(v_job_id,v_actor,false);
+  v_fp:=public._replay_fingerprint_20261015(jsonb_build_object('actor_id',v_actor,'record_id',p_record_id,
+    'decision',p_decision,'reason',p_reason,'expected_version',p_expected_version));
+  v_replay:=public.check_idempotency_intent(p_idempotency_key,'review_field_work_pass',v_actor,v_fp);
+  IF v_replay IS NOT NULL THEN RETURN v_replay->'result'; END IF;
+  PERFORM 1 FROM public.jobs WHERE id=v_job_id FOR NO KEY UPDATE;
+  v_job:=public._field_work_assert_access(v_job_id,v_actor,false);
+  v_replay:=public.check_idempotency_intent(p_idempotency_key,'review_field_work_pass',v_actor,v_fp);
+  IF v_replay IS NOT NULL THEN RETURN v_replay->'result'; END IF;
+  v_replay:=public._field_work_receipt(p_idempotency_key,'review_field_work_pass',v_fp);
+  IF v_replay IS NOT NULL THEN RETURN v_replay; END IF;
+  v_job:=public._field_work_assert_access(v_job_id,v_actor,true);
+  -- Luna r19 HIGH: the office role is re-checked after the lock wait.
+  IF NOT public._field_work_is_office(v_actor) THEN RAISE EXCEPTION 'FIELD_WORK_REVIEW_ROLE: Only the office can review work passes.'; END IF;
+  PERFORM 1 FROM public.job_applied_records WHERE id=p_record_id AND job_id=v_job_id FOR UPDATE;
+  IF NOT FOUND THEN RAISE EXCEPTION 'FIELD_PASS_NOT_FOUND: This work pass is unavailable.'; END IF;
+  SELECT entry_version INTO v_version FROM public.job_applied_records WHERE id=p_record_id;
+  IF v_version IS DISTINCT FROM p_expected_version THEN RAISE EXCEPTION 'FIELD_PASS_CHANGED: This pass changed. Reload it before reviewing.'; END IF;
+  IF p_decision IN ('kept','clear') THEN
+    -- 20270418020000: this transaction's updated_at will be its start time, so a closure that committed on this field after
+    -- that start (while this waited on the job lock) would sort after the change and look like it settled this report.
+    -- Refuse once; the retry starts after the closure and sorts after it.
+    IF EXISTS(SELECT 1 FROM public.field_job_acre_closures c WHERE c.job_id=v_job_id
+        AND c.field_id IN (SELECT f.field_id FROM public.job_applied_record_fields f WHERE f.application_record_id=p_record_id) AND c.closed_at>=now()) THEN
+      RAISE EXCEPTION 'FIELD_PASS_CHANGED: Acres on this field were just closed. Reload the job and review again.';
+    END IF;
+  END IF;
+  -- Sol r7 (Mason "fix it"): removing recorded spraying is limited to an admin, the job's creator or whoever entered the pass.
+  -- 2.5: on a closed job (a correction is open, or the write gate above refused) putting a removed pass back, by clear or by
+  -- keep, files its acres again, so it follows the same rule.
+  v_restore:=p_decision<>'removed' AND v_job.status IN ('completed','invoiced')
+    AND EXISTS(SELECT 1 FROM public.job_applied_records r WHERE r.id=p_record_id AND r.review_decision='removed');
+  IF (p_decision='removed' OR v_restore) AND v_actor IS DISTINCT FROM v_job.created_by
+      AND NOT EXISTS(SELECT 1 FROM public.profiles p WHERE p.id=v_actor AND p.is_active AND p.role='admin')
+      AND NOT EXISTS(SELECT 1 FROM public.job_applied_records r WHERE r.id=p_record_id AND r.created_by=v_actor) THEN
+    IF v_restore THEN
+      RAISE EXCEPTION 'FIELD_WORK_RESTORE_ROLE: Only an admin, the job''s creator or whoever entered this pass can restore it on a completed job.';
+    END IF;
+    RAISE EXCEPTION 'FIELD_WORK_REMOVE_ROLE: Only an admin, the job''s creator or whoever entered this pass can remove it.';
+  END IF;
+  IF p_decision IN ('kept','clear') AND EXISTS(SELECT 1 FROM public.job_applied_record_fields f WHERE f.application_record_id=p_record_id
+      AND f.field_id IS NOT NULL AND NOT f.extra_field
+      AND NOT EXISTS(SELECT 1 FROM public.job_fields jf WHERE jf.job_id=v_job_id AND jf.field_id=f.field_id)) THEN
+    RAISE EXCEPTION 'FIELD_PLAN_FIELD_HAS_WORK: Put this field back on the job before restoring the pass.';
+  END IF;
+  -- Astra r1 #3: lock the pass's tanks, as a downstream close does, so a restore and that close serialize.
+  PERFORM l.id FROM public.field_loads l WHERE l.id IN (SELECT s.load_id FROM public.job_applied_record_fields f
+      JOIN public.job_applied_record_segments s ON s.record_field_id=f.id WHERE f.application_record_id=p_record_id)
+    ORDER BY l.id FOR UPDATE;
+  PERFORM set_config('crx.field_work_entry',v_job_id::text,true);
+  UPDATE public.job_applied_records SET review_decision=CASE WHEN p_decision='clear' THEN NULL ELSE p_decision END,
+    review_by=CASE WHEN p_decision='clear' THEN NULL ELSE v_actor END,
+    review_at=CASE WHEN p_decision='clear' THEN NULL ELSE now() END,
+    review_reason=CASE WHEN p_decision='clear' THEN NULL ELSE NULLIF(btrim(p_reason),'') END,
+    entry_version=entry_version+1 WHERE id=p_record_id;
+  INSERT INTO public.job_applied_record_reviews(application_record_id,decision,reason,review_by)
+    VALUES(p_record_id,p_decision,NULLIF(btrim(p_reason),''),v_actor);
+  IF p_decision<>'removed' AND public._field_work_filed_tank_overdrawn(ARRAY(SELECT s.load_id FROM public.job_applied_record_fields f
+      JOIN public.job_applied_record_segments s ON s.record_field_id=f.id WHERE f.application_record_id=p_record_id)) THEN
+    RAISE EXCEPTION 'FIELD_LOAD_FILED_TANK_OVERDRAWN: A closed job already used this tank. Restoring this pass would spray more from it than it held, or it has no carrier rate.';
+  END IF;
+  PERFORM public.recompute_job_applied_acres(v_job_id);
+  v_result:=jsonb_build_object('success',true,'job_id',v_job_id,'record_id',p_record_id,
+    'entry_version',(SELECT entry_version FROM public.job_applied_records WHERE id=p_record_id),
+    'applied_acres',(SELECT applied_acres FROM public.jobs WHERE id=v_job_id));
+  PERFORM public.save_idempotency(p_idempotency_key,'review_field_work_pass',v_result);
+  INSERT INTO public.field_work_pass_receipts(actor_id,idempotency_key,operation,fingerprint,result)
+    VALUES (v_actor,p_idempotency_key,'review_field_work_pass',v_fp,v_result);
+  PERFORM public._bind_replay_receipt_20261015(p_idempotency_key,'review_field_work_pass',v_fp);
+  RETURN v_result;
+END;
+$function$;
 
 -- 2.2 body (20270417120000:882) with correction mode: a linked job that is closed passes when it has an open correction
 -- (or ended unsprayed and is not invoiced: it filed nothing from this tank), and every closed job that filed a dose from
@@ -1856,7 +2019,7 @@ $function$;
 
 -- ---------------------------------------------------------------------------------------------------------------
 -- Every signed-in reader of filed spray records returns the being-corrected mark. Bodies are the live ones with that
--- one addition; Lot Trace also finds lots a correction cleared. The five that return a table
+-- one addition; Lot Trace also obeys its page switch and finds lots a correction cleared, from the archived record. The five that return a table
 -- must be dropped to add a column; callers that ignore it are unaffected.
 -- ---------------------------------------------------------------------------------------------------------------
 DROP FUNCTION public.get_logbook_by_applicator(uuid,date,date);
@@ -2003,6 +2166,10 @@ BEGIN
   IF NOT (is_admin() OR is_sales_rep()) THEN
     RAISE EXCEPTION 'INSUFFICIENT_ROLE: admin or sales role required';
   END IF;
+  -- 2.5 (Mason, 2026-12-21): the search obeys the Lot Trace page switch, for live and archived records alike.
+  IF NOT is_admin() AND EXISTS (SELECT 1 FROM profiles me WHERE me.id = auth.uid() AND 'lot-trace' = ANY (COALESCE(me.denied_pages, ARRAY[]::text[]))) THEN
+    RAISE EXCEPTION 'PAGE_ACCESS_DENIED: lot-trace' USING ERRCODE = '42501';
+  END IF;
 
   RETURN QUERY
   SELECT
@@ -2021,11 +2188,14 @@ BEGIN
     -- prefer the per-field acres rows; fall back to the legacy single application_records.field_id
     -- so single-field / legacy records (and blend records with no blend_ticket_fields) still answer
     -- "which field received this lot" (Codex P2).
+    -- A cleared lot shows the field its record was filed with then, from the archived copy.
     COALESCE(
+      CASE WHEN arl.lot_cleared THEN (SELECT string_agg(COALESCE(f3.field_name, o.field_name), ', ' ORDER BY o.sort_order)
+         FROM jsonb_to_recordset(arl.old_fields) AS o(field_id uuid, field_name text, sort_order integer) LEFT JOIN fields f3 ON f3.id = o.field_id) END,
       (SELECT string_agg(f.field_name, ', ' ORDER BY arf.sort_order)
          FROM application_record_fields arf
          JOIN fields f ON f.id = arf.field_id
-        WHERE arf.application_record_id = ar.id),
+        WHERE NOT arl.lot_cleared AND arf.application_record_id = ar.id),
       (SELECT f2.field_name FROM fields f2 WHERE f2.id = ar.field_id)
     ) AS field_names,
     -- Invoiced status — report "invoiced" ONLY when an ACTIVE invoice still exists.
@@ -2038,7 +2208,7 @@ BEGIN
     --     invoice so a billed blend ticket isn't misreported as not-invoiced (Codex P2).
     COALESCE(
       (SELECT i.id FROM invoices i
-         WHERE i.id = ar.invoice_id
+         WHERE i.id = CASE WHEN cur.id IS NULL THEN ar.invoice_id ELSE cur.invoice_id END
            AND i.status NOT IN ('voided', 'cancelled')
            AND i.deleted_at IS NULL),
       CASE WHEN ar.source_type = 'blend_ticket' THEN (
@@ -2051,37 +2221,43 @@ BEGIN
       ) END
     ) AS invoice_id,
     arl.source_receiving_record_id,
-    COALESCE(ar.being_corrected, false),
+    COALESCE(CASE WHEN arl.lot_cleared THEN cur.being_corrected ELSE ar.being_corrected END, false),
     arl.lot_cleared
   FROM (
     SELECT l.application_record_id, l.product_id, l.lot_number, l.quantity_from_lot, l.unit, l.source_receiving_record_id,
-           false AS lot_cleared, NULL::jsonb AS old_record
+           false AS lot_cleared, NULL::jsonb AS old_record, NULL::jsonb AS old_fields
       FROM application_record_lots l
     UNION ALL
-    -- Field 2.5: a lot a correction cleared from a pass's record, or that went with a removed pass. A recall search always
-    -- finds it, marked, unless that pass's record carries the same lot of the product again.
-    (SELECT DISTINCT ON (h.record->>'job_applied_record_id', x.product_id)
+    -- Field 2.5: a lot a correction cleared from a pass's record, or that went with a removed pass. A recall search finds
+    -- every field and customer the lot was ever filed with (the latest copy of each), marked, unless that pass's record
+    -- carries the same lot of the product again for the same field and customer.
+    (SELECT DISTINCT ON (h.record->>'job_applied_record_id', x.product_id, h.record->>'field_id', h.record->>'customer_id')
            h.application_record_id, x.product_id, x.lot_number, x.quantity_from_lot, x.unit,
-           (SELECT rr.id FROM receiving_records rr WHERE rr.id = x.source_receiving_record_id), true, h.record
+           (SELECT rr.id FROM receiving_records rr WHERE rr.id = x.source_receiving_record_id), true, h.record, h.fields
       FROM application_record_history h
       CROSS JOIN LATERAL jsonb_to_recordset(h.lots) AS x(product_id uuid, lot_number text, quantity_from_lot numeric,
                                                          unit text, source_receiving_record_id uuid)
      WHERE lower(btrim(x.lot_number)) = lower(btrim(p_lot_number))
        AND NOT EXISTS (SELECT 1 FROM application_record_lots l2 JOIN application_records r2 ON r2.id = l2.application_record_id
                         WHERE r2.job_applied_record_id = (h.record->>'job_applied_record_id')::uuid
+                          AND r2.field_id IS NOT DISTINCT FROM (h.record->>'field_id')::uuid
+                          AND r2.customer_id IS NOT DISTINCT FROM (h.record->>'customer_id')::uuid
                           AND l2.product_id = x.product_id AND lower(btrim(l2.lot_number)) = lower(btrim(x.lot_number)))
-     ORDER BY h.record->>'job_applied_record_id', x.product_id, h.archived_at DESC, h.id DESC)
+     ORDER BY h.record->>'job_applied_record_id', x.product_id, h.record->>'field_id', h.record->>'customer_id',
+              h.archived_at DESC, h.id DESC)
   ) arl
-  -- The record as filed now; for a pass a correction removed, the copy kept in history.
+  -- A live lot shows its record; a cleared lot shows the record as it was filed with that lot, never the corrected one
+  -- (Sol r7 HIGH 1).
   CROSS JOIN LATERAL (
-    SELECT r.* FROM application_records r
-     WHERE r.id = arl.application_record_id
-        OR (arl.old_record IS NOT NULL AND r.job_applied_record_id = (arl.old_record->>'job_applied_record_id')::uuid)
+    SELECT r.* FROM application_records r WHERE NOT arl.lot_cleared AND r.id = arl.application_record_id
     UNION ALL
-    SELECT (jsonb_populate_record(NULL::application_records, arl.old_record)).*
-     WHERE arl.old_record IS NOT NULL AND NOT EXISTS (SELECT 1 FROM application_records r3
-       WHERE r3.id = arl.application_record_id OR r3.job_applied_record_id = (arl.old_record->>'job_applied_record_id')::uuid)
+    SELECT (jsonb_populate_record(NULL::application_records, arl.old_record)).* WHERE arl.lot_cleared
   ) ar
+  -- For a cleared lot, the pass's record now: only its correction mark and its invoice are read from it.
+  LEFT JOIN LATERAL (
+    SELECT r.id, r.being_corrected, r.invoice_id FROM application_records r
+     WHERE arl.lot_cleared AND r.job_applied_record_id = (arl.old_record->>'job_applied_record_id')::uuid LIMIT 1
+  ) cur ON true
   LEFT JOIN products p ON p.id = arl.product_id
   LEFT JOIN customers c ON c.id = ar.customer_id
   LEFT JOIN profiles pr ON pr.id = ar.applicator_id
@@ -2271,7 +2447,7 @@ BEGIN
   IF (SELECT count(*) FROM pg_proc p WHERE p.pronamespace='public'::regnamespace
        AND p.proname IN ('_field_work_assert_access','correct_field_load','close_field_job','end_field_job_unsprayed','_field_work_pass_products',
          'get_field_job_usage','field_job_billing_ready','decide_field_job_product','confirm_field_job_zero_price',
-         'save_field_job_label_note','start_field_job_correction','finish_field_job_correction')) <> 12 THEN
+         'save_field_job_label_note','start_field_job_correction','finish_field_job_correction','review_field_work_pass','set_application_record_lots')) <> 14 THEN
     RAISE EXCEPTION 'FIELD_25_POSTFLIGHT: a function is missing or overloaded';
   END IF;
   IF EXISTS (SELECT 1 FROM pg_class c WHERE c.oid IN ('public.field_job_billing_decisions'::regclass,'public.field_job_label_notes'::regclass,
@@ -2295,9 +2471,15 @@ BEGIN
        WHERE p.pronamespace='public'::regnamespace
          AND p.proname IN ('get_field_job_usage','field_job_billing_ready','decide_field_job_product','confirm_field_job_zero_price',
            'save_field_job_label_note','start_field_job_correction','finish_field_job_correction','close_field_job',
-           'end_field_job_unsprayed','correct_field_load')
+           'end_field_job_unsprayed','correct_field_load','review_field_work_pass')
          AND has_function_privilege(r.role, p.oid, 'EXECUTE')) THEN
     RAISE EXCEPTION 'FIELD_25_POSTFLIGHT: a field RPC is executable by anon or service_role';
+  END IF;
+  IF NOT has_function_privilege('authenticated','public.review_field_work_pass(uuid,text,text,integer,text)','EXECUTE')
+     OR NOT has_function_privilege('authenticated','public.set_application_record_lots(uuid,jsonb,uuid,jsonb,text)','EXECUTE')
+     OR NOT has_function_privilege('service_role','public.set_application_record_lots(uuid,jsonb,uuid,jsonb,text)','EXECUTE')
+     OR has_function_privilege('anon','public.set_application_record_lots(uuid,jsonb,uuid,jsonb,text)','EXECUTE') THEN
+    RAISE EXCEPTION 'FIELD_25_POSTFLIGHT: the pass review or lot writer lost or gained a grant';
   END IF;
   -- The readers: signed-in users and the server role as before, never anon; and nobody signed in can write the mark directly.
   IF EXISTS (SELECT 1 FROM unnest(ARRAY['public.get_logbook_by_applicator(uuid,date,date)','public.get_logbook_by_customer(uuid,date,date)','public.get_logbook_by_field(uuid,date,date)','public.get_logbook_faa(date,date)','public.get_lot_application_trace(text)','public.get_field_dashboard(uuid,integer)','public.get_field_spray_record(uuid,uuid)']) f(sig)

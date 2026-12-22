@@ -77,10 +77,12 @@ the actor.
 with an open correction; admin-only when invoiced; crew still refused), `correct_field_load` (see 2.4),
 `close_field_job` (checks and filing moved into shared helpers used by close and finish; label maximum a warning only, Mason 2026-12-21;
 explicit refusal unless `scheduled`/`in_progress`), `end_field_job_unsprayed` (explicit refusal unless
-`scheduled`/`in_progress`, so it cannot run inside a correction), `_field_work_pass_products` (one line per product).
+`scheduled`/`in_progress`, so it cannot run inside a correction), `_field_work_pass_products` (one line per product),
+`review_field_work_pass` (restore rule on a closed job, 2.4), `set_application_record_lots` (refuses while the record is being
+corrected, 2.4).
 Seven readers of filed records also re-emitted, each pinned to its live body, with the being-corrected mark added:
 `get_logbook_by_field/customer/applicator`, `get_logbook_faa`, `get_lot_application_trace` (also returns cleared lots
-marked `lot_cleared`), `get_field_dashboard`, `get_field_spray_record`.
+marked `lot_cleared`, and obeys its page switch), `get_field_dashboard`, `get_field_spray_record`.
 
 ## 2. State and failure
 
@@ -226,7 +228,24 @@ re-files on an invoiced job (Finish neither sets nor clears it; a retired record
   carry the mark. The customer spray report refuses to print until Finish. An applicator sheet's history shows "Spray
   record being corrected" instead of the old rates. An export made before a correction starts is a snapshot of that
   moment. Lot Trace always finds a lot a correction cleared, or that went with a removed pass, marked "Cleared by a
-  correction", unless that pass's record carries the same lot again, so a recall search never misses one.
+  correction". That row shows the record as it was filed with the lot (its field, customer, day, applicator and number),
+  never the corrected one, once (the latest copy) per field and customer the lot was ever filed with; it is left out only when the pass's
+  record carries the same lot again for the same field and customer. The mark and the invoice come from the pass's
+  record now (from the archived copy when the pass has none). Lots cannot be saved while a record is being corrected
+  (`APPLICATION_RECORD_BEING_CORRECTED`), so the archived lots are the ones it was filed with. The search obeys the Lot Trace page switch for every row, live or archived; a user who has Lot Trace but not
+  Jobs still gets archived rows, because a recall must be complete.
+- **Restoring a removed pass on a completed job** (Mason, 2026-12-21, after Sol r7): only an admin, the job's creator or
+  whoever entered the pass, by Restore or by Keep, as for Remove. An open job keeps the 2.2 rule (any office user).
+  Entering a new pass in a correction stays open to any office user (decision 2): it is filed under their own name, and the
+  rule only stops a removal being quietly undone.
+- **Sol r7 lesser findings.** Fixed: an unchanged filed pass is left alone before Finish's record checks, so an old record
+  with no products cannot strand a correction. Deferred, named in the PR: the stale lot editor (also when a pass moved
+  tank); an edit prepared in one correction and saved in the next one (the pass version still has to match); a tank fix's
+  stock credit standing while Finish is refused (the correction stays open and marked until fixed); a Record Book already
+  on screen on another device shows the mark after its next load; a many-page CSV taken while a correction starts or
+  finishes can mix rows from before and after (an export is a snapshot; run it again); PR 2: the review screen should hide Restore and Keep from
+  someone the database will refuse. The CI guard checks that a reader
+  names the mark, not how it uses it (proof cases 37 and 39 check the database side).
 - **Known limits of the mark** (both migration reviewers, 2026-12-21): a browser tab opened before the app update shows and
   exports records without the mark until it is reloaded; a rep denied Jobs cannot see corrections, so a job with no filed
   record would read as not in correction to them, but the only prints that ask are on the Jobs pages they cannot open; the
@@ -251,7 +270,7 @@ CI (`beingCorrected.test.ts`) and proof case 39 fail on a reader not covered her
 | Chemical Summary PDF and CSV (many jobs) | `readSprayedFigures` | That job is left out of the totals; the PDF names it with the reason, the message on screen counts it |
 | Master Mix, Projected Use | `readSprayedFigures` without batch records | Plan figures only; batch records are never read |
 | Crew spray record | `get_field_spray_record` (no screen yet) | Returns the mark |
-| Lots editor | the record picked in the list | The list's badge; lots typed mid-correction are cleared if the record changes |
+| Lots editor | the record picked in the list | The list's badge; a save is refused until Finish |
 | Monthly summary, month close | `get_monthly_summary`, `close_accounting_period` | Count and acres totals only, no record shown; a month closed mid-correction keeps the acres filed then |
 | Blend ticket screens; `process-blend-ticket` edge function; `get_field_job_work`; product identity preview | existence check | Shows no record |
 | Quote and job stock holds, job invoicing | job-level records | Ordinary jobs only; batch jobs cannot be invoiced yet |
@@ -289,7 +308,7 @@ the same release (the screens are how the office decides and corrects).
 
 ## 3. Delivery
 
-PR 1 database: migration, reverse script `scripts/smoke/field-25-lite-reverse.sql` (re-emits the five 2.2 bodies
+PR 1 database: migration, reverse script `scripts/smoke/field-25-lite-reverse.sql` (re-emits the seven write-side bodies
 and the seven readers, drops the new functions, keeps the tables and the `being_corrected` column; refuses while any correction is open), proof runner, changelog record,
 types. PR 2 screens (office review: usage table, flags, choices, label notes, Correct job / Finish, tank log) opens
 after PR 1 is on staging.
@@ -322,6 +341,13 @@ after PR 1 is on staging.
    return the mark; after Finish none do; an admin cannot clear it by hand. In the app (unit tests): the list, logbook
    and field dashboard exports read again and carry the mark, a failed read exports nothing, office and crew spray
    reports refuse, and an applicator sheet's history shows a placeholder instead of the old rates.
+41. A pass moved to another field: its cleared lot traces to the field and day it was filed with, still after the lot is
+    typed again; the mark shows on both rows.
+42. A rep denied Lot Trace is refused; one with it gets every row; the Jobs switch alone does not block it.
+43. On a closed job in correction, another rep cannot put a removed pass back (Restore or Keep); an admin can; an open job
+    keeps the 2.2 rule.
+45. Lots cannot be saved while the record is being corrected; after Finish they can.
+44. An unchanged Finish on a record with no products finishes and leaves the record as it was.
 38. A lot a correction cleared is always found by Lot Trace, marked, also after other lots are typed and for a removed
    pass (case 30); typed again it shows once, live.
 39. No database function a signed-in user can call reads filed spray records, directly or through a private helper,
@@ -344,7 +370,7 @@ after PR 1 is on staging.
 17. One line per product: 5 lb CRX + 5 lb grower on 10 ac → one line, 1 lb/ac, parts CRX 5 + grower 5.
 34. A pass on two tanks, one corrected to water only → Finish refuses (`FIELD_JOB_CLOSE_PRODUCTS_EMPTY`).
 10 (extended). The invoiced job has a real linked invoice; the correction leaves the invoice row and the link unchanged.
-18. Reverse script: refused while a correction is open; then restores the 2.2 bodies; a 2.2 close still works.
+18. Reverse script: refused while a correction is open; then restores the seven bodies; a 2.2 close still works.
 20. A removed pass's record, field row and lot are deleted; the original stays in history.
 21. Zero sprayed acres at Finish → ended unsprayed, records retired, status and holds unchanged.
 22. Two offices decide at once on the same state → the second is told it changed.
@@ -396,6 +422,11 @@ blocks, or B6/slice 3 scope). No business decision for Mason arose.
 5. **Sol round 7: approved** (decision card in the build session, "Yes, run round 7"). One round on the "Being
    corrected" version, after the proof and checks pass. Another BLOCKER or HIGH stops the work and goes to Mason; an
    eighth round needs a new yes. It covers no live apply, deploy or stock switch.
+
+6. **After Sol round 7: fix and run round 8** (build session, "Yes, fix and rerun"). Round 7 found three HIGH problems. The
+   agreed fixes: a cleared lot traces to the record as it was filed with that lot; Lot Trace obeys its page switch; on a completed
+   job a removed pass can be restored only by the people who may remove it. Same limits as round 7: one round, stop on
+   another BLOCKER or HIGH, no live apply, deploy or stock switch.
 
 ## Open business decisions
 

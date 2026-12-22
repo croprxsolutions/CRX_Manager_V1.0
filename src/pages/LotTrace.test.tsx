@@ -82,6 +82,15 @@ describe('LotTrace', () => {
     expect(screen.getByRole('row', { name: /Herbicide B/ })).toBeInTheDocument();
   });
 
+  it('counts both fields when a correction moved the pass that used the lot', async () => {
+    mockTraceLot.mockResolvedValue([ROW, { ...ROW, field_names: 'South 80', lot_cleared: true }]);
+    render(<LotTrace />);
+    fireEvent.change(screen.getByLabelText('Lot number'), { target: { value: 'LOT-9' } });
+    fireEvent.click(screen.getByRole('button', { name: /trace lot/i }));
+    expect(await screen.findByText('South 80')).toBeInTheDocument();
+    expect(screen.getByText(/2 applications used lot/)).toBeInTheDocument();
+  });
+
   it('counts different application records separately', async () => {
     const secondApplicationRow = {
       ...ROW,

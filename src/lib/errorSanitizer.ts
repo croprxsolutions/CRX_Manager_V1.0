@@ -15,6 +15,7 @@ const CONSTRAINT_PATTERNS: Array<[RegExp, string]> = [
   // _require_page_access raises 'PAGE_ACCESS_DENIED: <page>' (one or more page keys).
   [/^PAGE_ACCESS_DENIED(?::\s*[a-z, -]+)?$/, 'You do not have access to this page. Ask an administrator if you need access'],
   [/^PRODUCT_WEIGHT_REVIEW_NOT_OPEN\b/, 'Nothing was saved. Weight review changed. Check the current Weight card before trying again'],
+  [/^APPLICATION_RECORD_BEING_CORRECTED\b/, 'Nothing was saved. This spray record is being corrected. Finish the correction, then enter its lots'],
   // M9 (20270301180000): a Prepayment Manager check's amount is locked; a check with an application is not deleted.
   [/^PREPAY_CHECK_AMOUNT_LOCKED\b/, "Nothing was saved. A prepayment check's amount cannot be edited. To correct a mistyped check, delete the whole check and enter it again"],
   [/^PREPAY_EDIT_DUPLICATE_RECEIPT\b/, 'Nothing was saved. Another receipt already has this check number and amount'],

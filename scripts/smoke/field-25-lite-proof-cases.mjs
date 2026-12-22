@@ -874,7 +874,7 @@ export async function prove({ H, say, CASES, SQL, HASH, CANDIDATE, REVERSE, spaw
     reserve_job_inventory: 'ordinary jobs only (job-level record)', restore_quote_version: 'ordinary jobs only (job-level record)', save_quote: 'ordinary jobs only (job-level record)',
     close_field_job: 'writer', complete_job: 'writer, ordinary jobs', create_application_record_from_blend_ticket: 'writer, blend tickets',
     delete_invoices: 'writer', end_field_job_unsprayed: 'writer', reverse_application_record: 'writer, blend tickets',
-    reverse_blend_ticket_approval: 'writer, blend tickets', save_field_app_split_invoice: 'writer', set_application_record_lots: 'writer',
+    reverse_blend_ticket_approval: 'writer, blend tickets', save_field_app_split_invoice: 'writer',
     transfer_invoice_to_job: 'writer', transfer_job_to_invoice: 'writer; refuses batch jobs', void_invoice: 'writer', void_invoice_group: 'writer' };
   const reading = val(`WITH RECURSIVE f AS (SELECT oid, proname::text, prosrc, has_function_privilege('authenticated',oid,'EXECUTE') AS signed_in FROM pg_proc
       WHERE pronamespace='public'::regnamespace AND prorettype<>'trigger'::regtype),
@@ -1042,6 +1042,78 @@ export async function prove({ H, say, CASES, SQL, HASH, CANDIDATE, REVERSE, spaw
     'crew FIELD_WORK_JOB_CLOSED; rep FIELD_JOB_INVOICED_ADMIN_ONLY; admin ok',
     `crew ${crewInCorrection.split(':')[0].split('|').at(-1)}; rep ${repInvoiced.split(':')[0].split('|').at(-1)}; admin ${adminInvoiced.slice(0, 2)}`,
     refused(crewInCorrection, 'FIELD_WORK_JOB_CLOSED') && refused(repInvoiced, 'FIELD_JOB_INVOICED_ADMIN_ONLY') && adminInvoiced.startsWith('ok|'));
+
+  // ---------------------------------------------------------------------------------------------------------------
+  // 41-43. Sol r7: a cleared lot shows the field it was filed with; Lot Trace obeys its page switch; only the people who may
+  // remove a pass may put it back on a closed job.
+  // ---------------------------------------------------------------------------------------------------------------
+  const P41 = mkProduct();
+  const V41 = mkVehicle();
+  const J41 = mkJob({ fields: [10, 10], recipe: [{ product: P41, rate: 1 }], vehicle: V41 });
+  const L41 = nid();
+  confirm(L41, { vehicle: V41, jobs: [J41.job], finished: 300, inputs: [{ product: P41, amount: 30, job: J41.job, line: J41.lines[0] }] });
+  const p41a = pass(J41.job, J41.fields[0], 5, [[L41, 5]], { hour: '08' });
+  pass(J41.job, J41.fields[0], 5, [[L41, 5]], { day: '2026-11-21' });
+  const p41c = pass(J41.job, J41.fields[1], 10, [[L41, 10]], { day: '2026-11-22' });
+  // An open job keeps the 2.2 rule: any office user may restore a removed pass.
+  const reviewExpr = (id, decision, key) => `public.review_field_work_pass('${id}'::uuid,${q(decision)},${decision === 'removed' ? "'wrong ticket'" : 'NULL'},(SELECT entry_version FROM public.job_applied_records WHERE id='${id}'),${q(key)})`;
+  call(ADMIN, reviewExpr(p41c, 'removed', 'rv43a'), 'remove 43 open');
+  const openRestore43 = rpc(REP2, reviewExpr(p41c, 'clear', 'rv43b'));
+  close(J41.job);
+  addLot(p41a, P41, 'LOT-41');
+  const names41 = J41.fields.map((f) => val(`SELECT field_name FROM public.fields WHERE id='${f}';`));
+  const trace41 = () => call(ADMIN, `(SELECT COALESCE(jsonb_agg((CASE x.field_names WHEN ${q(names41[0])} THEN 'A' WHEN ${q(names41[1])} THEN 'B' ELSE '?' END)||':'||x.lot_cleared||':'||x.being_corrected||':'||x.application_date ORDER BY x.lot_cleared DESC),'[]'::jsonb)
+    FROM public.get_lot_application_trace('LOT-41') x)`, 'trace 41').join(',') || 'none';
+  const c41 = call(ADMIN, startExpr(J41.job, 'that pass was on field B'), 'start 41');
+  const lotSave45 = (key) => rpc(ADMIN, `(SELECT public.set_application_record_lots(ar.id,${q(JSON.stringify([{ product_id: P41, lot_number: 'LOT-45', quantity_from_lot: 1, unit: 'gal' }]))}::jsonb,NULL,
+    (SELECT COALESCE(jsonb_object_agg(l.id,l.source_receiving_record_id),'{}'::jsonb) FROM public.application_record_lots l WHERE l.application_record_id=ar.id),${q(key)})
+    FROM public.application_records ar WHERE ar.job_applied_record_id='${p41c}')`);
+  const lotOpen45 = lotSave45('lots45a');
+  const move41 = editPassRaw(ADMIN, J41.job, p41a, J41.fields[1], 5, [[L41, 5]], { day: '2026-11-19' });
+  call(ADMIN, finishExpr(J41.job, c41.correction_id), 'finish 41');
+  const lotDone45 = lotSave45('lots45b');
+  caseResult(45, 'Lots cannot be typed while a record is being corrected (they would be archived as the lots it was filed with); after Finish they save',
+    'APPLICATION_RECORD_BEING_CORRECTED; then ok', `${lotOpen45.slice(0, 60)}; ${lotDone45.slice(0, 2)}`,
+    refused(lotOpen45, 'APPLICATION_RECORD_BEING_CORRECTED') && lotDone45.startsWith('ok|'));
+  const t41 = [trace41()];
+  addLot(p41a, P41, 'LOT-41'); t41.push(trace41());
+  const c41b = call(ADMIN, startExpr(J41.job, 'pass C check'), 'start 41b'); t41.push(trace41());
+  caseResult(41, 'A pass moved from field A to field B: its cleared lot traces to field A and the day it was filed, still after the lot is typed again on B; the mark shows on both',
+    'A cleared; then A cleared + B live; then both marked', `moved ${move41.slice(0, 2)}; ${t41.join(' | ')}`,
+    move41.startsWith('ok|') && t41.join('|') === 'A:true:false:2026-11-20|A:true:false:2026-11-20,B:false:false:2026-11-19|A:true:true:2026-11-20,B:false:true:2026-11-19');
+  call(ADMIN, reviewExpr(p41c, 'removed', 'rv43c'), 'remove 43');
+  const other43 = ['clear', 'kept'].map((d) => rpc(REP2, reviewExpr(p41c, d, `rv43-${d}`), { commit: false }));
+  const admin43 = rpc(ADMIN, reviewExpr(p41c, 'clear', 'rv43d'));
+  call(ADMIN, finishExpr(J41.job, c41b.correction_id), 'finish 41b');
+  caseResult(43, 'Closed job in correction: a rep who neither created the job nor entered the pass cannot put a removed pass back, by Restore or Keep; an admin can (job creator: case 21); an open job keeps the 2.2 rule',
+    'open job: other rep ok; closed: FIELD_WORK_RESTORE_ROLE twice; admin ok', `open ${openRestore43.slice(0, 2)}; ${other43.map((x) => x.split(':')[0].split('|').at(-1)).join(', ')}; admin ${admin43.slice(0, 2)}`,
+    openRestore43.startsWith('ok|') && other43.every((x) => refused(x, 'FIELD_WORK_RESTORE_ROLE')) && admin43.startsWith('ok|'));
+  const lotRows = (who) => rpc(who, `(SELECT to_jsonb(count(*)) FROM public.get_lot_application_trace('LOT-41') x)`, { commit: false });
+  const jobsDenied42 = lotRows(DENIED_REP);
+  psql(`BEGIN; SET LOCAL session_replication_role=replica; UPDATE public.profiles SET denied_pages=ARRAY['lot-trace'] WHERE id='${REP2}'; COMMIT;`);
+  const denied42 = lotRows(REP2);
+  psql(`BEGIN; SET LOCAL session_replication_role=replica; UPDATE public.profiles SET denied_pages=ARRAY[]::text[] WHERE id='${REP2}'; COMMIT;`);
+  const allowed42 = lotRows(REP2);
+  caseResult(42, 'Lot Trace obeys its page switch: a rep denied Lot Trace is refused; a rep without that switch gets the rows; the Jobs switch alone does not block a recall search',
+    'PAGE_ACCESS_DENIED: lot-trace; ok 2; ok 2', `${denied42.slice(0, 60)}; ${allowed42}; ${jobsDenied42}`,
+    refused(denied42, 'PAGE_ACCESS_DENIED: lot-trace') && allowed42 === 'ok|2' && jobsDenied42 === 'ok|2');
+  // 44. A 2.2 record filed with no products (its tank held none) does not keep a correction from finishing; a changed pass on
+  // such a tank is still refused (case 27).
+  const P44 = mkProduct();
+  const V44 = mkVehicle();
+  const J44 = mkJob({ fields: [10], recipe: [{ product: P44, rate: 1 }], vehicle: V44 });
+  const L44 = nid();
+  confirm(L44, { vehicle: V44, jobs: [J44.job], inputs: [{ product: P44, amount: 10, job: J44.job, line: J44.lines[0] }], finished: 100 });
+  const p44 = pass(J44.job, J44.fields[0], 10, [[L44, 10]]);
+  close(J44.job);
+  psql(`BEGIN; SET LOCAL session_replication_role=replica;
+    UPDATE public.field_load_inputs SET input_amount=0,stock_amount=0 WHERE revision_id=(SELECT current_revision_id FROM public.field_loads WHERE id='${L44}');
+    UPDATE public.application_records SET product_data='[]'::jsonb WHERE job_applied_record_id='${p44}'; COMMIT;`);
+  const c44 = call(ADMIN, startExpr(J44.job, 'opened by mistake'), 'start 44');
+  const fin44 = rpc(ADMIN, finishExpr(J44.job, c44.correction_id));
+  const rec44 = val(`SELECT ar.product_data::text||'|'||ar.being_corrected||'|'||(SELECT count(*) FROM public.application_record_history h WHERE h.job_id='${J44.job}') FROM public.application_records ar WHERE ar.job_applied_record_id='${p44}';`);
+  caseResult(44, 'An unchanged Finish on a record filed in 2.2 with no products finishes, and leaves the record as it was',
+    'finish ok; []|false|0', `finish ${fin44.slice(0, 90)}; ${rec44}`, fin44.startsWith('ok|') && rec44 === '[]|false|0');
 
   // ---------------------------------------------------------------------------------------------------------------
   // 27 + 18. An emptied tank is refused at Finish; the reverse refuses while a correction is open, then restores 2.2.

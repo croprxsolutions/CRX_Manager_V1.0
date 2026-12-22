@@ -1,12 +1,14 @@
 -- Reverse of 20270429190100_field_25_lite_usage_and_corrections.sql (Field Application 2.5 lite).
--- Re-emits the five 2.2 bodies it replaced (copied unchanged from 20270417120000_field_work_entries.sql) and the seven
+-- Re-emits the seven write-side bodies it replaced (copied unchanged from 20270417120000_field_work_entries.sql,
+-- review_field_work_pass from 20270418020000_field_pass_closure_race.sql and set_application_record_lots from
+-- 20270417025000_reject_stale_application_record_lots.sql) and the seven
 -- spray-record readers it re-emitted (copied from the live ones), then drops
 -- the functions it added. The four new tables and their rows are KEPT (decisions, label notes, corrections and the
 -- spray-record history are audit data), and so is their append-only trigger function `_field_25_append_only`, which
 -- those tables' triggers need; re-applying 2.5 afterwards needs a new migration. application_records.being_corrected is KEPT
 -- too (all false once no correction is open), so an app version that reads it keeps working after the reverse. The old
 -- Lot Trace comes back with the old readers: lots a correction cleared are then only in application_record_history, and
--- this file warns with their count. Run this before vehicle-logbook-registration-reverse.sql, which pins the old logbooks.
+-- this file warns with their count. It also stops checking the Lot Trace page switch in the database, as before 2.5. Run this before vehicle-logbook-registration-reverse.sql, which pins the old logbooks.
 -- Refuses while any correction is open: after the reverse, its job would be closed with half-made edits and no
 -- way to finish them.
 -- Run as the migration owner (postgres). The file is its own transaction, so the open-correction check and the swap
@@ -26,14 +28,16 @@ BEGIN
      OR (SELECT md5(replace(p.prosrc, chr(13), '')) FROM pg_proc p WHERE p.oid='public.correct_field_load(uuid,uuid,text,jsonb,text)'::regprocedure) IS DISTINCT FROM 'f3b3f11cfaa09ac77a6a3e9ae51ecd74'
      OR (SELECT md5(replace(p.prosrc, chr(13), '')) FROM pg_proc p WHERE p.oid='public.close_field_job(uuid,text)'::regprocedure) IS DISTINCT FROM 'ba24b06a2bbbfbbea3fccb83f6cd6f24'
      OR (SELECT md5(replace(p.prosrc, chr(13), '')) FROM pg_proc p WHERE p.oid='public.end_field_job_unsprayed(uuid,text,text)'::regprocedure) IS DISTINCT FROM '6f91d19e73f7bfbd7c46ea61da33f0f1'
-     OR (SELECT md5(replace(p.prosrc, chr(13), '')) FROM pg_proc p WHERE p.oid='public._field_work_pass_products(uuid)'::regprocedure) IS DISTINCT FROM '1ec2211a32f39028bb59d189cb832395' THEN
+     OR (SELECT md5(replace(p.prosrc, chr(13), '')) FROM pg_proc p WHERE p.oid='public._field_work_pass_products(uuid)'::regprocedure) IS DISTINCT FROM '1ec2211a32f39028bb59d189cb832395'
+     OR (SELECT md5(replace(p.prosrc, chr(13), '')) FROM pg_proc p WHERE p.oid='public.review_field_work_pass(uuid,text,text,integer,text)'::regprocedure) IS DISTINCT FROM '3cc6b922574b4b5fd3c73e75d98abaaf'
+     OR (SELECT md5(replace(p.prosrc, chr(13), '')) FROM pg_proc p WHERE p.oid='public.set_application_record_lots(uuid,jsonb,uuid,jsonb,text)'::regprocedure) IS DISTINCT FROM '46a608d6f7039b314c5c048b3e507683' THEN
     RAISE EXCEPTION 'FIELD_25_REVERSE: a function this file restores is not the 2.5 body it reverses (changed by a later migration?)';
   END IF;
   IF (SELECT md5(replace(p.prosrc, chr(13), '')) FROM pg_proc p WHERE p.oid='public.get_logbook_by_applicator(uuid,date,date)'::regprocedure) IS DISTINCT FROM '13e0e462dd85d507b5c6de2cdca927dd'
      OR (SELECT md5(replace(p.prosrc, chr(13), '')) FROM pg_proc p WHERE p.oid='public.get_logbook_by_customer(uuid,date,date)'::regprocedure) IS DISTINCT FROM '92a1adad6538d6009d72e08a23e5ac3c'
      OR (SELECT md5(replace(p.prosrc, chr(13), '')) FROM pg_proc p WHERE p.oid='public.get_logbook_by_field(uuid,date,date)'::regprocedure) IS DISTINCT FROM '1bcb25f9dd1594ef47f3ea708a900613'
      OR (SELECT md5(replace(p.prosrc, chr(13), '')) FROM pg_proc p WHERE p.oid='public.get_logbook_faa(date,date)'::regprocedure) IS DISTINCT FROM '4b9212597603be34e3d5d3951d62a19f'
-     OR (SELECT md5(replace(p.prosrc, chr(13), '')) FROM pg_proc p WHERE p.oid='public.get_lot_application_trace(text)'::regprocedure) IS DISTINCT FROM '8b59179065409eee35bbb8796f148db4'
+     OR (SELECT md5(replace(p.prosrc, chr(13), '')) FROM pg_proc p WHERE p.oid='public.get_lot_application_trace(text)'::regprocedure) IS DISTINCT FROM '9c110744ba2d95bed08f118c91339223'
      OR (SELECT md5(replace(p.prosrc, chr(13), '')) FROM pg_proc p WHERE p.oid='public.get_field_dashboard(uuid,integer)'::regprocedure) IS DISTINCT FROM 'c032b6392f2a90d64ac97cd06b4ba8fa'
      OR (SELECT md5(replace(p.prosrc, chr(13), '')) FROM pg_proc p WHERE p.oid='public.get_field_spray_record(uuid,uuid)'::regprocedure) IS DISTINCT FROM 'f8afa5811b3bf35c1a47dde4adf2e36b' THEN
     RAISE EXCEPTION 'FIELD_25_REVERSE: a spray record reader is not the 2.5 body it reverses (changed by a later migration?)';
@@ -566,6 +570,150 @@ BEGIN
 END;
 $function$;
 
+CREATE OR REPLACE FUNCTION public.review_field_work_pass(
+  p_record_id uuid,p_decision text,p_reason text,p_expected_version integer,p_idempotency_key text DEFAULT NULL)
+RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp
+AS $function$
+DECLARE v_actor uuid:=auth.uid(); v_job_id uuid; v_fp text; v_replay jsonb; v_result jsonb; v_job public.jobs%ROWTYPE; v_version integer;
+BEGIN
+  IF v_actor IS NULL THEN RAISE EXCEPTION 'FIELD_WORK_AUTH: Sign in before reviewing work.'; END IF;
+  IF NOT public._field_work_is_office(v_actor) THEN RAISE EXCEPTION 'FIELD_WORK_REVIEW_ROLE: Only the office can review work passes.'; END IF;
+  IF p_idempotency_key IS NULL OR btrim(p_idempotency_key)='' THEN RAISE EXCEPTION 'FIELD_WORK_IDEMPOTENCY: A retry key is required.'; END IF;
+  IF COALESCE(p_decision,'') NOT IN ('removed','kept','clear') OR (p_decision='removed' AND NULLIF(btrim(p_reason),'') IS NULL) THEN
+    RAISE EXCEPTION 'FIELD_WORK_REVIEW_INVALID: Removed passes need a reason.';
+  END IF;
+  SELECT job_id INTO v_job_id FROM public.job_applied_records WHERE id=p_record_id;
+  IF v_job_id IS NULL THEN RAISE EXCEPTION 'FIELD_PASS_NOT_FOUND: This work pass is unavailable.'; END IF;
+  v_job:=public._field_work_assert_access(v_job_id,v_actor,false);
+  v_fp:=public._replay_fingerprint_20261015(jsonb_build_object('actor_id',v_actor,'record_id',p_record_id,
+    'decision',p_decision,'reason',p_reason,'expected_version',p_expected_version));
+  v_replay:=public.check_idempotency_intent(p_idempotency_key,'review_field_work_pass',v_actor,v_fp);
+  IF v_replay IS NOT NULL THEN RETURN v_replay->'result'; END IF;
+  PERFORM 1 FROM public.jobs WHERE id=v_job_id FOR NO KEY UPDATE;
+  v_job:=public._field_work_assert_access(v_job_id,v_actor,false);
+  v_replay:=public.check_idempotency_intent(p_idempotency_key,'review_field_work_pass',v_actor,v_fp);
+  IF v_replay IS NOT NULL THEN RETURN v_replay->'result'; END IF;
+  v_replay:=public._field_work_receipt(p_idempotency_key,'review_field_work_pass',v_fp);
+  IF v_replay IS NOT NULL THEN RETURN v_replay; END IF;
+  v_job:=public._field_work_assert_access(v_job_id,v_actor,true);
+  -- Luna r19 HIGH: the office role is re-checked after the lock wait.
+  IF NOT public._field_work_is_office(v_actor) THEN RAISE EXCEPTION 'FIELD_WORK_REVIEW_ROLE: Only the office can review work passes.'; END IF;
+  PERFORM 1 FROM public.job_applied_records WHERE id=p_record_id AND job_id=v_job_id FOR UPDATE;
+  IF NOT FOUND THEN RAISE EXCEPTION 'FIELD_PASS_NOT_FOUND: This work pass is unavailable.'; END IF;
+  SELECT entry_version INTO v_version FROM public.job_applied_records WHERE id=p_record_id;
+  IF v_version IS DISTINCT FROM p_expected_version THEN RAISE EXCEPTION 'FIELD_PASS_CHANGED: This pass changed. Reload it before reviewing.'; END IF;
+  IF p_decision IN ('kept','clear') THEN
+    -- 20270418020000: this transaction's updated_at will be its start time, so a closure that committed on this field after
+    -- that start (while this waited on the job lock) would sort after the change and look like it settled this report.
+    -- Refuse once; the retry starts after the closure and sorts after it.
+    IF EXISTS(SELECT 1 FROM public.field_job_acre_closures c WHERE c.job_id=v_job_id
+        AND c.field_id IN (SELECT f.field_id FROM public.job_applied_record_fields f WHERE f.application_record_id=p_record_id) AND c.closed_at>=now()) THEN
+      RAISE EXCEPTION 'FIELD_PASS_CHANGED: Acres on this field were just closed. Reload the job and review again.';
+    END IF;
+  END IF;
+  -- Sol r7 (Mason "fix it"): removing recorded spraying is limited to an admin, the job's creator or whoever entered the pass.
+  IF p_decision='removed' AND v_actor IS DISTINCT FROM v_job.created_by
+      AND NOT EXISTS(SELECT 1 FROM public.profiles p WHERE p.id=v_actor AND p.is_active AND p.role='admin')
+      AND NOT EXISTS(SELECT 1 FROM public.job_applied_records r WHERE r.id=p_record_id AND r.created_by=v_actor) THEN
+    RAISE EXCEPTION 'FIELD_WORK_REMOVE_ROLE: Only an admin, the job''s creator or whoever entered this pass can remove it.';
+  END IF;
+  IF p_decision IN ('kept','clear') AND EXISTS(SELECT 1 FROM public.job_applied_record_fields f WHERE f.application_record_id=p_record_id
+      AND f.field_id IS NOT NULL AND NOT f.extra_field
+      AND NOT EXISTS(SELECT 1 FROM public.job_fields jf WHERE jf.job_id=v_job_id AND jf.field_id=f.field_id)) THEN
+    RAISE EXCEPTION 'FIELD_PLAN_FIELD_HAS_WORK: Put this field back on the job before restoring the pass.';
+  END IF;
+  -- Astra r1 #3: lock the pass's tanks, as a downstream close does, so a restore and that close serialize.
+  PERFORM l.id FROM public.field_loads l WHERE l.id IN (SELECT s.load_id FROM public.job_applied_record_fields f
+      JOIN public.job_applied_record_segments s ON s.record_field_id=f.id WHERE f.application_record_id=p_record_id)
+    ORDER BY l.id FOR UPDATE;
+  PERFORM set_config('crx.field_work_entry',v_job_id::text,true);
+  UPDATE public.job_applied_records SET review_decision=CASE WHEN p_decision='clear' THEN NULL ELSE p_decision END,
+    review_by=CASE WHEN p_decision='clear' THEN NULL ELSE v_actor END,
+    review_at=CASE WHEN p_decision='clear' THEN NULL ELSE now() END,
+    review_reason=CASE WHEN p_decision='clear' THEN NULL ELSE NULLIF(btrim(p_reason),'') END,
+    entry_version=entry_version+1 WHERE id=p_record_id;
+  INSERT INTO public.job_applied_record_reviews(application_record_id,decision,reason,review_by)
+    VALUES(p_record_id,p_decision,NULLIF(btrim(p_reason),''),v_actor);
+  IF p_decision<>'removed' AND public._field_work_filed_tank_overdrawn(ARRAY(SELECT s.load_id FROM public.job_applied_record_fields f
+      JOIN public.job_applied_record_segments s ON s.record_field_id=f.id WHERE f.application_record_id=p_record_id)) THEN
+    RAISE EXCEPTION 'FIELD_LOAD_FILED_TANK_OVERDRAWN: A closed job already used this tank. Restoring this pass would spray more from it than it held, or it has no carrier rate.';
+  END IF;
+  PERFORM public.recompute_job_applied_acres(v_job_id);
+  v_result:=jsonb_build_object('success',true,'job_id',v_job_id,'record_id',p_record_id,
+    'entry_version',(SELECT entry_version FROM public.job_applied_records WHERE id=p_record_id),
+    'applied_acres',(SELECT applied_acres FROM public.jobs WHERE id=v_job_id));
+  PERFORM public.save_idempotency(p_idempotency_key,'review_field_work_pass',v_result);
+  INSERT INTO public.field_work_pass_receipts(actor_id,idempotency_key,operation,fingerprint,result)
+    VALUES (v_actor,p_idempotency_key,'review_field_work_pass',v_fp,v_result);
+  PERFORM public._bind_replay_receipt_20261015(p_idempotency_key,'review_field_work_pass',v_fp);
+  RETURN v_result;
+END;
+$function$;
+
+CREATE OR REPLACE FUNCTION public.set_application_record_lots(
+  p_application_record_id uuid,
+  p_lots jsonb,
+  p_performed_by uuid,
+  p_expected_lots jsonb,
+  p_idempotency_key text DEFAULT NULL
+)
+RETURNS jsonb
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public, pg_temp
+AS $function$
+DECLARE
+  v_actor uuid := auth.uid();
+  v_fingerprint text;
+  v_replay jsonb;
+  v_current_lots jsonb;
+  v_result jsonb;
+BEGIN
+  IF p_idempotency_key IS NULL THEN
+    RAISE EXCEPTION 'IDEMPOTENCY_KEY_REQUIRED: set_application_record_lots requires p_idempotency_key' USING ERRCODE = '22023';
+  END IF;
+  IF v_actor IS NULL THEN RAISE EXCEPTION 'AUTH_REQUIRED'; END IF;
+  IF p_performed_by IS NOT NULL AND p_performed_by IS DISTINCT FROM v_actor THEN
+    RAISE EXCEPTION 'ACTOR_MISMATCH';
+  END IF;
+  IF NOT (is_admin() OR is_sales_rep()) THEN
+    RAISE EXCEPTION 'INSUFFICIENT_ROLE: admin or sales role required to set application record lots';
+  END IF;
+
+  PERFORM 1 FROM public.application_records
+   WHERE id = p_application_record_id FOR UPDATE;
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'APPLICATION_RECORD_NOT_FOUND: %', p_application_record_id;
+  END IF;
+
+  v_fingerprint := public._replay_fingerprint_20261015(jsonb_build_object(
+    'actor_id', v_actor, 'p_application_record_id', p_application_record_id,
+    'p_lots', p_lots, 'p_expected_lots', p_expected_lots));
+  v_replay := public.check_idempotency_intent(p_idempotency_key, 'set_application_record_lots', v_actor, v_fingerprint);
+  IF v_replay IS NOT NULL THEN
+    RETURN v_replay->'result';
+  END IF;
+
+  -- Receipt reversal can clear the link without taking the application record lock.
+  SELECT COALESCE(jsonb_object_agg(lot.id, lot.source_receiving_record_id), '{}'::jsonb)
+    INTO v_current_lots
+    FROM (
+      SELECT id, source_receiving_record_id
+        FROM public.application_record_lots
+       WHERE application_record_id = p_application_record_id
+       FOR UPDATE
+    ) AS lot;
+  IF p_expected_lots IS DISTINCT FROM v_current_lots THEN
+    RAISE EXCEPTION 'APPLICATION_RECORD_LOTS_STALE';
+  END IF;
+
+  v_result := public._set_application_record_lots_replay_impl_20261015(
+    p_application_record_id, p_lots, p_performed_by, p_idempotency_key);
+  PERFORM public._bind_replay_receipt_20261015(p_idempotency_key, 'set_application_record_lots', v_fingerprint);
+  RETURN v_result;
+END;
+$function$;
+
 DROP FUNCTION public.get_logbook_by_applicator(uuid,date,date);
 CREATE OR REPLACE FUNCTION public.get_logbook_by_applicator(p_applicator_id uuid, p_start_date date, p_end_date date)
  RETURNS TABLE(record_id uuid, record_number text, application_date date, application_time time without time zone, customer_name text, applicator_name text, field_name text, field_legal_description text, total_acres numeric, total_volume numeric, total_volume_unit text, vehicle_name text, vehicle_type text, vehicle_registration text, weather_conditions jsonb, product_data jsonb, invoice_number text, season integer, source_type text, created_at timestamp with time zone)
@@ -965,7 +1113,9 @@ BEGIN
      OR (SELECT md5(replace(p.prosrc, chr(13), '')) FROM pg_proc p WHERE p.oid='public.correct_field_load(uuid,uuid,text,jsonb,text)'::regprocedure) IS DISTINCT FROM '26c13fd8d302e8cf470a107cef1024d1'
      OR (SELECT md5(replace(p.prosrc, chr(13), '')) FROM pg_proc p WHERE p.oid='public.close_field_job(uuid,text)'::regprocedure) IS DISTINCT FROM '39c86744b542627ba0a86c94ce824ffd'
      OR (SELECT md5(replace(p.prosrc, chr(13), '')) FROM pg_proc p WHERE p.oid='public.end_field_job_unsprayed(uuid,text,text)'::regprocedure) IS DISTINCT FROM '8dfa7c049e6788d0d76814cd0db7cf3a'
-     OR (SELECT md5(replace(p.prosrc, chr(13), '')) FROM pg_proc p WHERE p.oid='public._field_work_pass_products(uuid)'::regprocedure) IS DISTINCT FROM 'c86a58e7c19cceac5f995f1d46591e09' THEN
+     OR (SELECT md5(replace(p.prosrc, chr(13), '')) FROM pg_proc p WHERE p.oid='public._field_work_pass_products(uuid)'::regprocedure) IS DISTINCT FROM 'c86a58e7c19cceac5f995f1d46591e09'
+     OR (SELECT md5(replace(p.prosrc, chr(13), '')) FROM pg_proc p WHERE p.oid='public.review_field_work_pass(uuid,text,text,integer,text)'::regprocedure) IS DISTINCT FROM '4b4e2483bac30dcdc70348d72aa4c3c3'
+     OR (SELECT md5(replace(p.prosrc, chr(13), '')) FROM pg_proc p WHERE p.oid='public.set_application_record_lots(uuid,jsonb,uuid,jsonb,text)'::regprocedure) IS DISTINCT FROM 'a240d451300f4a971cf06cf485bf0929' THEN
     RAISE EXCEPTION 'FIELD_25_REVERSE_POSTFLIGHT: a restored 2.2 body does not match the reviewed one';
   END IF;
   IF (SELECT md5(replace(p.prosrc, chr(13), '')) FROM pg_proc p WHERE p.oid='public.get_logbook_by_applicator(uuid,date,date)'::regprocedure) IS DISTINCT FROM '437813dedcab1c72526dd7c5341fe131'

@@ -35,7 +35,8 @@ export default function LotTrace() {
   // a slow lookup for lot A that resolves AFTER a newer lookup for lot B would write A's rows
   // (or error) under lot B's label, a false trace on a recall/compliance screen.
   const reqIdRef = useRef(0);
-  const applicationCount = new Set(rows.map((row) => row.application_record_id)).size;
+  // A pass a correction moved shares one record id across its old and new field; a recall must count both.
+  const applicationCount = new Set(rows.map((row) => `${row.application_record_id}|${row.field_names ?? ''}|${row.customer_id ?? ''}`)).size;
 
   const handleSearch = async (e: FormEvent) => {
     e.preventDefault();

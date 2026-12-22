@@ -37,8 +37,20 @@ fi
 # (2026-12-22 retro). Each writes its own log, and its exit code is read with `wait`, so a check that
 # fails, crashes or never started blocks the push.
 CHECK_DIR="$(mktemp -d)" || exit 1
-# On any exit, let running checks finish before their logs are removed. The exit code is kept.
-trap 'wait; rm -rf "$CHECK_DIR"' EXIT
+CONTAINMENT_PID=""
+# On any exit, let running checks finish before their logs are removed. A scan still running after a quick
+# check failed is reported first, so its result is never hidden. The exit code is kept.
+clean_up() {
+  if [ -n "$CONTAINMENT_PID" ]; then
+    echo "Waiting for the private-artifact scan to finish..."
+    finish_containment || :
+  fi
+  wait
+  rm -rf "$CHECK_DIR"
+}
+trap clean_up EXIT
+# dash skips the EXIT trap when a signal ends it, so turn the signal into a normal failing exit.
+trap 'exit 1' HUP INT TERM
 
 containment_check() {
   # Read the real pre-push ref updates from stdin and inspect every outgoing
@@ -61,12 +73,17 @@ finish_check() {
   return "$CHECK_RESULT"
 }
 
+finish_containment() {
+  SCAN_PID="$CONTAINMENT_PID"
+  CONTAINMENT_PID=""
+  finish_check "$SCAN_PID" containment
+}
+
 echo "Checking Phase 3C private-artifact containment (in the background)..."
 containment_check "${1:-}" "${2:-}" > "$CHECK_DIR/containment.log" 2>&1 &
 CONTAINMENT_PID=$!
 # Without a remote the scan refuses at once, so stop here before the slow checks start.
 if [ -z "${1:-}" ]; then
-  finish_check "$CONTAINMENT_PID" containment
   exit 1
 fi
 
@@ -177,7 +194,7 @@ fi
 
 # Type check, code health and build read only app files; CI builds every PR regardless.
 if [ "$(printf '%s\n' "$PUSH_REFS" | node scripts/prepush-needs-build.mjs)" = "skip" ]; then
-  finish_check "$CONTAINMENT_PID" containment || exit 1
+  finish_containment || exit 1
   echo ""
   echo "✅ Phase 3C containment passed; no app files changed, so type check, code health and build are left to CI — pushing to GitHub."
   exit 0
@@ -200,7 +217,10 @@ done
 list_check() {
   if [ "$LIST_MATCHES" = "no" ]; then
     echo "⚠️  Whole-app list tests skipped: this folder differs from the pushed commit (uncommitted edits or another branch). CI runs them."
-  elif echo "Whole-app list tests:" && ! npx vitest run \
+    return 0
+  fi
+  echo "Whole-app list tests:"
+  if ! npx vitest run \
       src/__tests__/browserTableMaintenanceGrants.test.ts src/__tests__/idempotency-reset-order.test.ts \
       src/__tests__/paymentAllocationWriteLock.test.ts src/__tests__/postgrestEmbedsNamed.test.ts \
       src/__tests__/replayBindingBatch2CallSites.test.ts src/__tests__/replayBindingBatch3aCallSites.test.ts \
@@ -234,7 +254,7 @@ code_health_check() {
 }
 
 echo ""
-echo "Running whole-app list tests, type check and code health side by side..."
+echo "Running whole-app list tests, type check and code health side by side; results print as they are collected..."
 list_check > "$CHECK_DIR/list.log" 2>&1 &
 LIST_PID=$!
 typecheck_check > "$CHECK_DIR/typecheck.log" 2>&1 &
@@ -244,8 +264,8 @@ CODE_HEALTH_PID=$!
 
 # Every check is waited for, so one push reports every failure.
 FAILED=no
-if finish_check "$CONTAINMENT_PID" containment; then
-  # The build waits for the scan, which reads dist/ and must not see files change under it.
+if finish_containment; then
+  # The build is short and writes files, so it waits until the scan has finished reading this folder.
   echo ""
   echo "Running build check..."
   if ! npm run build 2>&1; then

@@ -77,6 +77,14 @@ describe('BatchCancelModal', () => {
     expect(confirmBtn).toBeDisabled();
   });
 
+  it('stays open while the cancel is being saved', () => {
+    render(<BatchCancelModal {...defaultProps} loading={true} />);
+    expect(screen.getByRole('button', { name: /keep/i })).toBeDisabled();
+    fireEvent.click(screen.getByRole('button', { name: /close/i }));
+    fireEvent.keyDown(document, { key: 'Escape' });
+    expect(defaultProps.onClose).not.toHaveBeenCalled();
+  });
+
   it('keeps the typed reason after confirm, so a refused cancel does not lose it', () => {
     render(<BatchCancelModal {...defaultProps} />);
     const textarea = screen.getByRole('textbox') as HTMLTextAreaElement;

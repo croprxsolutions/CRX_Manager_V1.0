@@ -311,6 +311,36 @@ describe('Record Payment: early-pay discount (M5)', () => {
     expect(screen.getByLabelText('Allocate to CS-2026-0037')).toHaveFocus();
   });
 
+  it('hides the matching Fill during a customer search without changing the split', async () => {
+    tables([inv('i-29', 'CS-2026-0029', 64000, 0, null, '2026-11-10'), inv('i-37', 'CS-2026-0037', 123700, 2474, '2099-12-11')]);
+    await pickCustomer();
+    await screen.findByText(/Early-pay discount/);
+    fireEvent.change(screen.getByLabelText('Check Amount'), { target: { value: '1212.26' } });
+    const previous = screen.getByLabelText('Allocate to CS-2026-0029');
+    fireEvent.change(previous, { target: { value: '25' } });
+    const customerBox = screen.getByRole('combobox', { name: 'Customer' });
+    const match = () => screen.queryByRole('button', { name: 'Fill CS-2026-0037' });
+    expect(match()).toBeEnabled();
+    fireEvent.change(customerBox, { target: { value: 'Other farm' } });
+    expect(match()).toBeNull();
+    fireEvent.blur(customerBox);
+    expect(match()).toBeNull();
+    expect(previous).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Clear' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: /^Fill .* on CS-2026-0037/ })).toBeDisabled();
+    fireEvent.click(screen.getByRole('button', { name: /keep Hartley Farms/i }));
+    expect(previous).toBeEnabled();
+    expect(screen.getByRole('button', { name: 'Clear' })).toBeEnabled();
+    expect(match()).toBeEnabled();
+    expect(previous).toHaveValue('25.00');
+    expect(screen.getByLabelText('Allocate to CS-2026-0037')).toHaveValue('');
+    fireEvent.click(screen.getByRole('button', { name: 'Fill CS-2026-0037' }));
+    fireEvent.change(customerBox, { target: { value: 'Other farm' } });
+    expect(screen.getByRole('button', { name: 'Undo the fill on CS-2026-0037' })).toBeDisabled();
+    fireEvent.keyDown(customerBox, { key: 'Escape' });
+    expect(screen.getByRole('button', { name: 'Undo the fill on CS-2026-0037' })).toBeEnabled();
+  });
+
   it('names the invoice a check matches with its discount and fills only that one', async () => {
     tables([inv('i-29', 'CS-2026-0029', 64000, 0, null, '2026-11-10'), inv('i-37', 'CS-2026-0037', 123700, 2474, '2099-12-11')]);
     await pickCustomer();

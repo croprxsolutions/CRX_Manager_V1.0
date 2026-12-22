@@ -553,7 +553,7 @@ export default function PaymentAllocation() {
   }));
   const earlyPayLines = new Map(earlyPayRows.map((r) => [r.id, earlyPayLine({ ...r, unallocatedCents: checkCents - totalAllocated })]));
   const earlyPayDiscountCents = earlyPayTotal(earlyPayRows);
-  const earlyPayCheckMatch = checkCents > 0 ? earlyPayMatch(checkCents, earlyPayRows) : null;
+  const earlyPayCheckMatch = !customerBeingChanged && checkCents > 0 ? earlyPayMatch(checkCents, earlyPayRows) : null;
   // One polite announcement when a discount will be taken or has ended (the rows themselves are not live regions).
   const earlyPayStatus = earlyPayRows.flatMap((r) => {
     const line = earlyPayLines.get(r.id);
@@ -1091,7 +1091,7 @@ export default function PaymentAllocation() {
                       icon={<RotateCcw className="w-4 h-4" />}
                       onClick={handleClearAllocations}
                       showChevron={false}
-                      disabled={submitting || invoicesNotReady || !hasAllocations}
+                      disabled={submitting || customerBeingChanged || invoicesNotReady || !hasAllocations}
                     >
                       Clear
                     </Button>
@@ -1183,7 +1183,7 @@ export default function PaymentAllocation() {
                                     onFocus={(e) => e.currentTarget.select()}
                                     onBlur={() => setLineEdit(null)}
                                     placeholder="0.00"
-                                    disabled={submitting}
+                                    disabled={submitting || customerBeingChanged}
                                     onChange={(e) => {
                                       // Reject the whole edit before the parser can drop a sign or clear an allocation.
                                       setLineEdit(null);
@@ -1227,7 +1227,7 @@ export default function PaymentAllocation() {
                                       id={lineId}
                                       state={earlyPay}
                                       invoiceNumber={inv.invoice_number}
-                                      disabled={submitting}
+                                      disabled={submitting || customerBeingChanged}
                                       onFill={(cents) => fillEarlyPay(inv.invoice_id, cents)}
                                       onUndo={() => undoEarlyPay(inv.invoice_id)}
                                     />

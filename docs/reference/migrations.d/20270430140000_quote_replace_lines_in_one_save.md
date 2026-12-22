@@ -1,0 +1,7 @@
+**LOCAL CANDIDATE — NOT APPLIED.** Removing saved lines of a product and adding new ones of it saves in one go (Mason, 2026-12-22): `20270430140000_quote_replace_lines_in_one_save.sql` (SQL sha256: `453ab588612cc89636fb1b079a0b7b013adb6b7fac5e859947a1edefe8f76e20`). Re-emits only `_save_quote_below_cost_impl_20260810` (`save_quote`'s body, from `20270426170000`).
+
+- **Why:** the save was refused `QUOTE_ITEM_AMBIGUOUS_COST` and told staff to reload, which cannot help because a new line has no id. Contract: `docs/plans/2026-12-22-quote-replace-lines-save-CONTRACT.md`.
+- **What:** with `section_ids_v1` (the current screen), when every competing line was sent with no id and no removed line is on an order, the lines are saved as new lines and all record the higher of today's cost and the highest cost the removed lines recorded. An old screen, a line sent with an id that is not its line, and a removed line on an order are still refused under the same code (the last with a message naming the product).
+- **Unchanged:** `save_quote` itself, grants, owner, settings, tables, rows, prices, and the sent-quote, drawn-quantity and job rules.
+- **Pins:** preflight `3986fb51…`, postflight `c1081cdd…` (md5 of prosrc without CR), with owner, mode, search_path and EXECUTE grants; refuses autocommit and a second apply.
+- **Proof:** `scripts/smoke/prove-quote-replace-lines-real-schema.mjs` (Docker, never live), red first, prints `QUOTE_REPLACE_LINES_PROOF_PASS`. **Rollback:** `scripts/smoke/quote-replace-lines-reverse.sql` restores the prior body; it changes no rows.

@@ -45,7 +45,9 @@ $preflight$;
 
 -- 2. The helpers -----------------------------------------------------------------------------------------------------
 -- _return_unit_key_20261221: one canonical text per unit spelling (the app's existing remap), so a unit can be compared
--- and grouped. A rate unit (a "/" or "per acre") and a unit the remap cannot read keep their own text.
+-- and grouped. A label the remap does not know compares by its lower-cased, trimmed text (so 'Ea' and 'ea' are one unit,
+-- exactly the capital-letter and spacing spellings the known issue is about); two different labels never share a key.
+-- A rate unit (a "/" or "per acre") and a blank unit keep their own text.
 -- _return_unit_same_20261221: two unit texts are the same unit when their keys are equal. Never NULL. No table is read
 -- and no quantity is converted. Only the return functions below call them (they run as the owner), so nobody else is
 -- granted them.
@@ -72,6 +74,10 @@ AS $function$
 $function$;
 REVOKE ALL ON FUNCTION public._return_unit_key_20261221(text) FROM PUBLIC, anon, authenticated, service_role;
 REVOKE ALL ON FUNCTION public._return_unit_same_20261221(text, text) FROM PUBLIC, anon, authenticated, service_role;
+
+-- Note on the legacy branch of _return_check_parts_20270315 (credits that name no invoice line, written before A2): it
+-- is unchanged in logic. The unit helper only lets such a credit written under another spelling of the line's unit be
+-- counted at all (before, it was invisible to the check); every per-lot quantity and cents limit still applies.
 
 -- 3. The return path -------------------------------------------------------------------------------------------------
 -- _return_line_lots_20270315: 1 unit comparison now use the helper; nothing else changes.

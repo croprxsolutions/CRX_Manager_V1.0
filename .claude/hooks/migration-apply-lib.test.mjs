@@ -1876,7 +1876,10 @@ denies(evaluate(fixture({ codexProof: null }), { landingGate: () => ({ ok: false
     const now = Date.now();
     ok(readyToMergeProblem({ comments: [t()], head: HEAD_SHA, now }) === null, "Taha's fresh go-ahead for this head");
     ok(readyToMergeProblem({ comments: [t({ author: { login: "masonwells1" } })], head: HEAD_SHA, now }), "the shared account doesn't count");
-    const max = { author: { login: "kalin-mv" } };
+    const max = { author: { login: "kalin-mv" }, authorAssociation: "COLLABORATOR" };
+    for (const authorAssociation of ["NONE", "CONTRIBUTOR", undefined]) {
+      ok(readyToMergeProblem({ comments: [t({ ...max, authorAssociation })], head: HEAD_SHA, now }), `a kalin-mv account that is not on the repo (${authorAssociation}) doesn't count`);
+    }
     ok(readyToMergeProblem({ comments: [t(max)], head: HEAD_SHA, now }) === null, "Max's fresh go-ahead counts (Mason, 2026-12-21)");
     ok(readyToMergeProblem({ comments: [t({ ...max, createdAt: new Date(now - 31 * 60_000).toISOString() })], head: HEAD_SHA, now }), "Max's old one doesn't");
     ok(readyToMergeProblem({ comments: [t({ author: { login: "arseniy-od" } })], head: HEAD_SHA, now }), "nor another teammate's");
@@ -1888,7 +1891,7 @@ denies(evaluate(fixture({ codexProof: null }), { landingGate: () => ({ ok: false
   }
   refused(gate({ pr: { comments: [] } }), "Taha hasn't given the go-ahead", "an apply without Taha's go-ahead is refused");
   {
-    const maxGo = { author: { login: "kalin-mv" }, body: `Ready to merge: ${HEAD_SHA.slice(0, 12)}`, createdAt: new Date().toISOString() };
+    const maxGo = { author: { login: "kalin-mv" }, authorAssociation: "COLLABORATOR", body: `Ready to merge: ${HEAD_SHA.slice(0, 12)}`, createdAt: new Date().toISOString() };
     ok(gate({ pr: { comments: [maxGo] } }).ok === true, "Max's go-ahead lets an apply through");
     refused(gate({ pr: { comments: [maxGo], createdAt: new Date(Date.now() - 30 * 60_000).toISOString() } }), "4-hour review hold", "but never lifts Taha's hold");
   }

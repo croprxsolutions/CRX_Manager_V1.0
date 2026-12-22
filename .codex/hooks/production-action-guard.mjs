@@ -810,7 +810,7 @@ function gatePullRequestMerge({ request, repoDir, nowMs, runGit, runGh, claim = 
     if (frozen) return denied(`CODEX PRODUCTION GATE: this merge into staging is refused: ${frozen}.`);
     const destructive = stagingDestructiveProblem({ repo: request.repo, gh: (args) => runGh(args, repoDir), number: pullRequest.number ?? (/^\d+$/.test(String(request.selector ?? "")) ? Number(request.selector) : undefined), headSha: pullRequest.headRefOid, baseSha: pullRequest.baseRefOid });
     if (destructive) return denied(`CODEX PRODUCTION GATE: this merge into staging is refused: ${destructive}.`);
-    // Taha's lanes (taha-lane-lib.mjs, Mason 2026-11-22): Taha's Approve, or Mason's `taha override #<PR> <code>`; guard files take only his Approve on this head.
+    // Taha's lanes (taha-lane-lib.mjs, Mason 2026-11-22): Taha's Approve, or Mason's `taha override #<PR> <code>`; guard files take only his or Max's Approve on this head.
     const lanePr = Number(pullRequest.number ?? (/^\d+$/.test(String(request.selector ?? "")) ? request.selector : NaN));
     const lane = tahaLaneGate({
       prefix: "CODEX PRODUCTION GATE",

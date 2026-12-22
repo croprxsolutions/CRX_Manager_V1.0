@@ -12,6 +12,8 @@
 // other thing they said (Sol, 2026-10-30). The gate cannot judge an answer, only
 // require one that says which comment it is answering.
 
+import { MAX_LOGIN, TAHA_LOGIN } from "./taha-lane-lib.mjs";
+
 export const SHARED_OWNER_LOGIN = "masonwells1";
 
 const COMMENT_FIELDS = "author { __typename login } url body";
@@ -37,7 +39,7 @@ function humanComment(node) {
   if (node?.author?.__typename !== "User") return null;
   const login = String(node.author.login ?? "").trim().toLowerCase();
   const body = String(node.body ?? "");
-  if (["tahakhanabdalli", "kalin-mv"].includes(login) && READY_TO_MERGE_LINE.test(body)) return null;
+  if ([TAHA_LOGIN, MAX_LOGIN].includes(login) && READY_TO_MERGE_LINE.test(body)) return null;
   return login && body.trim() ? { login, body, url: String(node.url ?? "") } : null;
 }
 

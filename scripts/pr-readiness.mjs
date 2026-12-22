@@ -9,7 +9,7 @@
 import { execFileSync, spawnSync } from "node:child_process";
 import { readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
-import { isGuardFile, isTahaGateWiring, prFilesOnGitHub, tahaApprovedOnGitHub, tahaLaneGate, tahaLaneProblem } from "../.claude/hooks/taha-lane-lib.mjs";
+import { isGuardFile, isGuardOnlyPr, isTahaGateWiring, prFilesOnGitHub, tahaApprovedOnGitHub, tahaLaneGate, tahaLaneProblem } from "../.claude/hooks/taha-lane-lib.mjs";
 import { firstAcceptedProof, headContainsBaseOnGitHub, mergeBaseOnGitHub, proofSearchDirs, proofValidForMerge } from "../.claude/hooks/codex-push-lib.mjs";
 import { ownerAcceptedForPr, trackedNamesIn, usesCarriedSkip } from "../.claude/hooks/sol-accept-lib.mjs";
 import { solRiskOnGitHub } from "../.claude/hooks/sol-risk-lib.mjs";
@@ -253,8 +253,10 @@ export function formatBlock(n, view, threadsNode, sol, teammates, runs = {}) {
 export function tahaLaneLine(n, { files, tahaApproved }) {
   let approved = false;
   const refusal = tahaLaneGate({ prefix: "pr-readiness", pullRequest: Number(n), headSha: "", files, dirs: [], tahaApproved, notice: () => { approved = true; } });
-  if (!refusal) return approved ? "  TAHA LANE: Taha APPROVED this head" : "  TAHA LANE: no";
   const problem = tahaLaneProblem({ files });
+  // Max may approve a guard-only PR (Mason, 2026-12-21), as in the gate.
+  const guardOnly = isGuardOnlyPr(files, problem?.files);
+  if (!refusal) return approved ? `  TAHA LANE: Taha${guardOnly ? " or Max" : ""} APPROVED this head` : "  TAHA LANE: no";
   // Where the gate ignores his Approve, asking him for one does not help.
   const unreadable = !Array.isArray(files) || files.some((e) => e && "sql" in e && e.sql === null) || !problem?.files.length;
   const guard = !problem?.files.length || problem.files.some(isGuardFile);
@@ -264,7 +266,7 @@ export function tahaLaneLine(n, { files, tahaApproved }) {
   if (unreadable) {
     return `  TAHA LANE: needs Mason's \`taha override\` code (Taha's Approve is not enough here) - NOT READY: ${problem.reason}`;
   }
-  return `  TAHA LANE: needs Taha's GitHub Approve - NOT READY: ${problem.reason} (gh pr edit ${n} --add-reviewer TahaKhanAbdalli)`;
+  return `  TAHA LANE: needs Taha's${guardOnly ? " or Max's (kalin-mv)" : ""} GitHub Approve - NOT READY: ${problem.reason} (gh pr edit ${n} --add-reviewer TahaKhanAbdalli)`;
 }
 
 // Sol proof: the merge gate's own search and acceptance rules (pr-merge-guard.mjs, "require the fresh, bound Sol

@@ -4,7 +4,7 @@
 // GitHub Approve is on the exact head being merged (Mason, 2026-11-24). No end
 // date: Mason kept the block past Dec 15 (2026-11-24).
 // GUARD FILES (Mason to Taha, 2026-12-08): a PR touching hooks, guards, hook settings,
-// .husky or workflows needs Taha's Approve on the exact head (no carry-over), and Mason's
+// .husky or workflows needs Taha's Approve (or Max's, Mason 2026-12-21) on the exact head (no carry-over), and Mason's
 // code never unlocks it. The block's own wiring (BLOCK_FILES_RE) is never merged by an
 // agent: Taha or Mason merges it by hand.
 // Field billing (field invoices, spray jobs, blend tickets) stays Mason's.
@@ -80,6 +80,12 @@ export const isTahaGateWiring = (name) => BLOCK_FILES_RE.test(String(name ?? "")
 // Guard files (Mason, 2026-12-08): #3196, #3200, #3228 and #3262 merged without Taha's Approve.
 const GUARD_FILES_RE = /^(?:\.claude\/hooks|\.codex\/hooks|\.husky|\.github)\/|^(?:\.claude\/settings\.json|\.codex\/hooks\.json)$/i;
 export const isGuardFile = (name) => GUARD_FILES_RE.test(String(name ?? "").replace(/\\/g, "/")) || isTahaGateWiring(name);
+
+// A PR Max may approve: its lane files are all guard files and it changes no app, database or SQL file at all, because
+// the SQL scan above can miss a write built at run time (Luna on the second-approver PR, MED 1).
+const APP_OR_DATA_RE = /^(?:src|supabase)\/|\.sql$/i;
+export const isGuardOnlyPr = (files, laneFiles) => Array.isArray(files) && Array.isArray(laneFiles) && laneFiles.length > 0 && laneFiles.every(isGuardFile)
+  && !files.some((e) => [e?.filename, e?.previous_filename].some((n) => typeof n === "string" && APP_OR_DATA_RE.test(n.replace(/\\/g, "/"))));
 
 // Mason, 2026-11-26 (#2451): a change to one of Taha's screens that only edits words people read (strings, JSX text,
 // comments) is not his work. True only when the changed lines, with those stripped, are the same code before and after.
@@ -486,7 +492,7 @@ export const TAHA_LOGIN = "tahakhanabdalli";
 // His GitHub account number: a login can be renamed and re-registered by someone else; this cannot.
 export const TAHA_ID = "50602678";
 // Mason, 2026-12-21: Max (kalin-mv) is the second approver beside Taha, so guard files and live applies keep a human
-// approver after Taha leaves. He counts for a PR whose lane files are all guard files, never for Taha's own areas.
+// approver after Taha leaves. He counts for a guard-only PR (isGuardOnlyPr), never for Taha's own areas.
 export const MAX_LOGIN = "kalin-mv";
 export const MAX_ID = "4414294";
 
@@ -513,11 +519,14 @@ export function tahaApprovedCommit(rows, baseChangedAt = "", id = TAHA_ID) {
   return verdict.commit.toLowerCase();
 }
 
-/** Max's standing Approve of exactly `headSha`, for a guard-only PR. Taha's standing Request changes, on any commit, still blocks it. */
+/**
+ * Max's standing Approve of exactly `headSha`, for a guard-only PR. Taha's own latest verdict comes first: his Request
+ * changes blocks it, and so does a review of his that a person dismissed (`rows` list push-dismissed Approves as APPROVED).
+ */
 export function maxApprovedHead(rows, headSha, baseChangedAt = "") {
   const taha = (rows || []).filter((r) => String(r?.id || "") === TAHA_ID
     && ["APPROVED", "CHANGES_REQUESTED", "DISMISSED"].includes(r?.state)).at(-1);
-  return usableHead(headSha) && taha?.state !== "CHANGES_REQUESTED"
+  return usableHead(headSha) && (!taha || taha.state === "APPROVED")
     && tahaApprovedCommit(rows, baseChangedAt, MAX_ID) === headSha.toLowerCase();
 }
 
@@ -646,7 +655,8 @@ export function pushDismissedApprovals(events) {
     && usableHead(e.commit) && /^\d+$/.test(String(e.review ?? ""))).map((e) => String(e.review)));
 }
 
-// `guardOnly`: every lane file is a guard file, so Max's Approve of this exact head counts too (never carried over).
+// `guardOnly` (isGuardOnlyPr): no app, database or lane file but guard files, so Max's Approve of this exact head counts too (never
+// carried over), unless Taha wrote the PR: agents never merge his. An unreadable author refuses.
 export function tahaApprovedOnGitHub({ repo, gh, pullRequest, headSha, exactHead = false, guardOnly = false }) {
   const repoPath = ghApiRepoPath(repo);
   if (!repoPath || !usablePr(pullRequest) || !usableHead(headSha)) return false;
@@ -662,7 +672,10 @@ export function tahaApprovedOnGitHub({ repo, gh, pullRequest, headSha, exactHead
       '.[] | [(.user.id // "" | tostring), .state, (.commit_id // ""), (.submitted_at // ""), (.id // "" | tostring)] | @tsv'])).split(/\r?\n/).filter(Boolean)
       .map((line) => { const [id, state, commit, at, review] = line.split("\t");
         return { id, state: state === "DISMISSED" && pushDismissed.has(review) ? "APPROVED" : state, commit, at }; });
-    if (guardOnly && maxApprovedHead(rows, headSha, baseChangedAt)) return true;
+    if (guardOnly && maxApprovedHead(rows, headSha, baseChangedAt)) {
+      const author = String(gh(["api", `${repoPath}/pulls/${pullRequest}`, "--jq", ".user.id"])).trim();
+      if (/^\d+$/.test(author) && author !== TAHA_ID) return true;
+    }
     const approved = tahaApprovedCommit(rows, baseChangedAt);
     if (!approved) return false;
     return approved === headSha.toLowerCase() || (!exactHead && sameOwnChange({ repoPath, gh, pullRequest, from: approved, to: headSha }));
@@ -819,7 +832,7 @@ export function tellTahaOnGitHub({ repo, gh, pullRequest, body }) {
 /**
  * The merge gates' single call: null when the merge may go on, otherwise the
  * refusal text. `tahaApproved({ exactHead })` true (Taha's Approve stands for this head) lets it through;
- * `exactHead` is set for guard files, `guardOnly` when every lane file is one (Max's Approve then counts too). With no guard file, Mason's override for this PR (any head,
+ * `exactHead` is set for guard files, `guardOnly` when isGuardOnlyPr (Max's Approve then counts too). With no guard file, Mason's override for this PR (any head,
  * 24 hours) also lets it through, after `tellTaha(body)` posts the PR comment (once per override).
  */
 export function tahaLaneGate({ prefix, pullRequest, headSha, files, dirs, now = Date.now(), tellTaha = () => false, tahaApproved = () => false, notice = () => {} }) {
@@ -832,7 +845,7 @@ export function tahaLaneGate({ prefix, pullRequest, headSha, files, dirs, now = 
   // An unreadable or cut-short list can't show it holds no guard file, so it counts as one.
   const guard = !problem.files.length || problem.files.some(isGuardFile);
   const wiring = problem.files.some(isTahaGateWiring);
-  const guardOnly = problem.files.length > 0 && problem.files.every(isGuardFile);
+  const guardOnly = isGuardOnlyPr(files, problem.files);
   if (problem.files.length && !unreadableSql && !wiring && tahaApproved({ exactHead: guard, guardOnly })) {
     notice(`${prefix}: TAHA LANE: Taha${guardOnly ? " or Max" : ""} approved #${pullRequest} at ${String(headSha).slice(0, 12)}; it may go on to the next gate.\n`);
     return null;

@@ -84,14 +84,17 @@ export function tahaHoldProblem(pr, now = Date.now()) {
 // to merge right after, so live never runs the old app on the new database for long. His go-ahead is a PR comment
 // from his own account (Mason's is the one his agents share), naming the PR's current head, at most 30 minutes old.
 // Mason, 2026-12-21: Max's same comment counts too, so applies keep working after Taha leaves. The 4-hour hold and the
-// taha-unavailable label stay Taha's alone.
+// taha-unavailable label stay Taha's alone. Max comments only when Taha or Mason is there to merge right after.
 export const READY_WINDOW_MS = 30 * 60_000;
 export function readyToMergeProblem({ comments, head, now = Date.now() }) {
   if (!Array.isArray(comments)) return "GitHub did not list the PR's comments, so Taha's go-ahead cannot be checked (fail closed).";
   const fresh = comments.some((c) => {
     const m = READY_TO_MERGE_LINE.exec(String(c?.body ?? ""));
     const at = Date.parse(String(c?.createdAt ?? ""));
-    return m && [TAHA_LOGIN, MAX_LOGIN].includes(String(c?.author?.login ?? "").trim().toLowerCase()) &&
+    const login = String(c?.author?.login ?? "").trim().toLowerCase();
+    // Max's comment also needs GitHub's word that its author works on this repo: a re-registered login would not.
+    const approver = login === TAHA_LOGIN || (login === MAX_LOGIN && ["COLLABORATOR", "MEMBER", "OWNER"].includes(c?.authorAssociation));
+    return m && approver &&
       String(head).toLowerCase().startsWith(m[1].toLowerCase()) && Number.isFinite(at) && now - at <= READY_WINDOW_MS && at - now <= 60_000;
   });
   return fresh ? null

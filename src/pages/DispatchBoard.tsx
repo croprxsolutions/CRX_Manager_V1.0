@@ -1538,6 +1538,8 @@ function DispatchedList({ applicators, crews, performedBy, canDispatch, onChange
       toast('error', `Finish or dismiss the unfinished reassignment of ${row.field_name || 'this location'} first.`);
       return;
     }
+    // A kept key means an earlier removal of this row was never confirmed.
+    const retry = undispatchKeysRef.current.has(row.job_field_id);
     setBusyId(row.job_field_id);
     // In flight → a concurrent fetchRows() preserves only THIS key (Codex #37 final-8/9).
     activeScopeRef.current = { kind: 'undispatch', scope: row.job_field_id };
@@ -1566,7 +1568,9 @@ function DispatchedList({ applicators, crews, performedBy, canDispatch, onChange
     } catch (err) {
       activeScopeRef.current = null; // RPC rejected (network) — no longer in flight; key kept for retry
       Sentry.captureException(err, { tags: { source: 'action', action: 'undispatch_job_locations' } });
-      toast('error', dispatchAccessRemoved(err) ? DISPATCH_ACCESS_MESSAGE : 'Failed to undispatch. Please try again.');
+      toast('error', !dispatchAccessRemoved(err) ? 'Failed to undispatch. Please try again.'
+        : retry ? `${DISPATCH_ACCESS_MESSAGE} The earlier removal may have been saved, so have them check the dispatched list.`
+        : DISPATCH_ACCESS_MESSAGE);
     }
     setBusyId(null);
   }

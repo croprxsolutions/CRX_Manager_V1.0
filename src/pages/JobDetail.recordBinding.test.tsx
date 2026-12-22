@@ -773,15 +773,21 @@ describe('JobDetail cross-record binding', () => {
 
   it('lets a sales rep continue past the expired-license warning (#3541)', async () => {
     mockProfile.value = { ...mockProfile.value, role: 'sales_rep' };
-    mockFrom.mockImplementation((table: string) => (table === 'jobs'
-      ? buildChain({ data: JOB_A, error: null }) : buildChain({ data: [], error: null })));
+    mockFrom.mockImplementation((table: string) => (table === 'jobs' ? buildChain({ data: JOB_A, error: null })
+      : buildChain({ data: table === 'profile_public_view' ? [{ id: 'app-1', full_name: 'Pat Example', role: 'applicator', is_active: true }] : [], error: null })));
     mockRpc.mockImplementation((fn: string) => Promise.resolve(fn === 'save_job'
       ? { data: null, error: LICENSE_EXPIRED_ERROR } : { data: null, error: null }));
     mountAt('/jobs/job-a');
     await screen.findByRole('heading', { name: 'J-AAAA-1001' });
+    await screen.findAllByRole('option', { name: 'Pat Example (applicator)' });
+    fireEvent.change(screen.getByRole('option', { name: 'Select applicator...' }).closest('select')!, { target: { value: 'app-1' } });
     await act(async () => { fireEvent.click(screen.getByRole('button', { name: /Save Changes/ })); });
     await screen.findByText('Applicator License Expired');
-    expect(screen.getByRole('button', { name: /Assign Anyway/ })).toBeEnabled();
+    mockRpc.mockImplementation((fn: string) => Promise.resolve(fn === 'save_job'
+      ? { data: { job_id: 'job-a' }, error: null } : { data: null, error: null }));
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: /Assign Anyway/ })); });
+    await waitFor(() => expect(mockRpc).toHaveBeenCalledWith('assign_job_applicator',
+      expect.objectContaining({ p_job_id: 'job-a', p_applicator_id: 'app-1', p_license_override: true })));
   });
 
   it.each([[[], true], [['dispatch'], false], [['reports'], true]])(

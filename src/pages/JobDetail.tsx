@@ -4907,7 +4907,8 @@ export default function JobDetail() {
     // Locked while a new job saves: an edit typed then would be neither saved nor warned about.
     && !(isNew && saving);
   // #3804: locked while Start saves and reloads the job: that reload would wipe an edit typed meanwhile.
-  const canEdit = canEditUnlessStarting && !starting;
+  // #4401: the same while Save runs: its reload would silently drop anything typed meanwhile.
+  const canEdit = canEditUnlessStarting && !starting && !saving;
   // U12: the assigned applicator (job-level applicator_id match — mirrors the
   // existing AppliedRecordsManager canEdit gate a few hundred lines down) can
   // see Start/Complete on THEIR OWN job even though isEditable is office-only.
@@ -5085,7 +5086,7 @@ export default function JobDetail() {
               Create Task
             </Button>
           )}
-          {(canEdit || (isNew && saving)) && (
+          {(canEdit || (saving && (isNew || canEditUnlessStarting))) && (
             <Button icon={<Save className="w-4 h-4" />} onClick={handleSave} loading={saving} disabled={carrierDefaultBlocksSave}>
               {isNew ? `Save Job ${jobNumber || ''}`.trim() : 'Save Changes'}
             </Button>

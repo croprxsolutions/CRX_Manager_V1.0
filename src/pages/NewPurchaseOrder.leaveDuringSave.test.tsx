@@ -283,6 +283,111 @@ describe('a save that finishes while the warning is open', () => {
   });
 });
 
+/** Every action and result, with the exact words. "edited" and "saved" start from a draft that already exists. */
+describe('what the warning says for each action and result', () => {
+  const PENDING = 'Leave while this is being sent?';
+  const UNKNOWN = 'Leave before this is confirmed?';
+  const RETRY = ' Stay here to retry it with the same details. After you leave, check the list before entering it again.';
+  const NEW_UNKNOWN = `We could not confirm whether this purchase order was saved. It may already be in Purchase Orders.${RETRY}`;
+  const EDITS_UNKNOWN = `We could not confirm whether your changes to PO-TEST-1 were saved. Check the order in Purchase Orders.${RETRY}`;
+  const NEW_REFUSED = 'The save was refused and no order was created. If you leave, what you entered will be lost.';
+  const EDITS_REFUSED = 'Your changes to PO-TEST-1 were refused. If you leave, they will be lost.';
+  const SUBMIT_PENDING = 'PO-TEST-1 is saved, and its submission has already been sent. Leaving will not cancel it: the order may still be submitted. Check its status in Purchase Orders.';
+  const SUBMIT_UNKNOWN = `PO-TEST-1 was saved, but we could not confirm its submission. It may already be submitted. Check its status in Purchase Orders.${RETRY}`;
+  const SUBMIT_REFUSED = 'PO-TEST-1 was saved, but submitting it was refused. Check its status in Purchase Orders.';
+  const DRAFT_DONE = 'PO-TEST-1 was saved as a draft. You can find it in Purchase Orders.';
+  const SUBMIT_DONE = 'PO-TEST-1 was submitted. You can find it in Purchase Orders.';
+
+  type Start = 'new' | 'saved' | 'edited';
+  const rows: Array<[string, Start, 'Save as Draft' | 'Save Draft' | 'Submit PO', Reply[], string, string]> = [
+    ['first draft, pending', 'new', 'Save as Draft', [], PENDING, 'This purchase order has already been sent. Leaving will not cancel it: it may still be saved. Look for it in Purchase Orders before entering it again.'],
+    ['first draft, succeeded', 'new', 'Save as Draft', [SAVED], 'Purchase order saved', DRAFT_DONE],
+    ['first draft, refused', 'new', 'Save as Draft', [REFUSED], 'Leave without saving?', NEW_REFUSED],
+    ['first draft, reply lost', 'new', 'Save as Draft', [LOST], UNKNOWN, NEW_UNKNOWN],
+
+    ['draft with edits, pending', 'edited', 'Save Draft', [], PENDING, 'Your changes to PO-TEST-1 have already been sent. Leaving will not cancel them: they may still be saved. Check the order in Purchase Orders.'],
+    ['draft with edits, succeeded', 'edited', 'Save Draft', [SAVED], 'Purchase order saved', DRAFT_DONE],
+    ['draft with edits, refused', 'edited', 'Save Draft', [REFUSED], 'Leave without saving?', EDITS_REFUSED],
+    ['draft with edits, reply lost', 'edited', 'Save Draft', [LOST], UNKNOWN, EDITS_UNKNOWN],
+
+    ['draft without edits, pending', 'saved', 'Save Draft', [], PENDING, 'PO-TEST-1 has already been sent to be saved again. Leaving will not cancel it. Check the order in Purchase Orders.'],
+    ['draft without edits, succeeded', 'saved', 'Save Draft', [SAVED], 'Purchase order saved', DRAFT_DONE],
+    ['draft without edits, refused', 'saved', 'Save Draft', [REFUSED], 'Save refused', 'Saving PO-TEST-1 again was refused. Check the order in Purchase Orders.'],
+    ['draft without edits, reply lost', 'saved', 'Save Draft', [LOST], UNKNOWN, `We could not confirm whether PO-TEST-1 was saved again. Check the order in Purchase Orders.${RETRY}`],
+
+    ['submit, pending', 'saved', 'Submit PO', [], PENDING, SUBMIT_PENDING],
+    ['submit, succeeded', 'saved', 'Submit PO', [SUBMITTED], 'Purchase order submitted', SUBMIT_DONE],
+    ['submit, refused', 'saved', 'Submit PO', [REFUSED], 'Submission refused', SUBMIT_REFUSED],
+    ['submit, reply lost', 'saved', 'Submit PO', [LOST], UNKNOWN, SUBMIT_UNKNOWN],
+
+    ['create and submit, create pending', 'new', 'Submit PO', [], PENDING, 'This purchase order has already been sent. Leaving will not cancel it: it may still be saved and submitted. Look for it in Purchase Orders before entering it again.'],
+    ['create and submit, create refused', 'new', 'Submit PO', [REFUSED], 'Leave without saving?', NEW_REFUSED],
+    ['create and submit, create reply lost', 'new', 'Submit PO', [LOST], UNKNOWN, NEW_UNKNOWN],
+    ['create and submit, submission pending', 'new', 'Submit PO', [SAVED], PENDING, SUBMIT_PENDING],
+    ['create and submit, succeeded', 'new', 'Submit PO', [SAVED, SUBMITTED], 'Purchase order submitted', SUBMIT_DONE],
+    ['create and submit, submission refused', 'new', 'Submit PO', [SAVED, REFUSED], 'Submission refused', SUBMIT_REFUSED],
+    ['create and submit, submission reply lost', 'new', 'Submit PO', [SAVED, LOST], UNKNOWN, SUBMIT_UNKNOWN],
+
+    ['edits and submit, update pending', 'edited', 'Submit PO', [], PENDING, 'Your changes to PO-TEST-1 have already been sent. Leaving will not cancel them: they may still be saved and the order submitted. Check the order in Purchase Orders.'],
+    ['edits and submit, update refused', 'edited', 'Submit PO', [REFUSED], 'Leave without saving?', EDITS_REFUSED],
+    ['edits and submit, update reply lost', 'edited', 'Submit PO', [LOST], UNKNOWN, EDITS_UNKNOWN],
+    ['edits and submit, submission pending', 'edited', 'Submit PO', [SAVED], PENDING, SUBMIT_PENDING],
+    ['edits and submit, succeeded', 'edited', 'Submit PO', [SAVED, SUBMITTED], 'Purchase order submitted', SUBMIT_DONE],
+    ['edits and submit, submission refused', 'edited', 'Submit PO', [SAVED, REFUSED], 'Submission refused', SUBMIT_REFUSED],
+    ['edits and submit, submission reply lost', 'edited', 'Submit PO', [SAVED, LOST], UNKNOWN, SUBMIT_UNKNOWN],
+  ];
+
+  /** Opens the form in the given state. A saved draft stays on the form when its first submission is refused. */
+  async function openAt(start: Start) {
+    await openForm();
+    if (start === 'new') return;
+    await (await send('Submit PO')).reply(SAVED);
+    await waitFor(() => expect(calls).toHaveLength(2));
+    await calls[1].reply(REFUSED);
+    if (start === 'edited') fireEvent.change(screen.getByRole('spinbutton'), { target: { value: '7' } });
+  }
+  async function answer(first: number, replies: Reply[]) {
+    for (const [index, reply] of replies.entries()) {
+      await waitFor(() => expect(calls).toHaveLength(first + index + 1));
+      await calls[first + index].reply(reply);
+    }
+  }
+  async function expectWords(title: string, message: string) {
+    const dialog = await prompt();
+    await waitFor(() => expect(screen.getByRole('alertdialog')).toHaveAccessibleName(title));
+    expect(screen.getByRole('alertdialog')).toHaveAccessibleDescription(message);
+    return dialog;
+  }
+
+  it.each(rows)('%s', async (_name, start, action, replies, title, message) => {
+    await openAt(start);
+    const first = calls.length;
+    await send(action);
+    leaveFor('Elsewhere');
+    await answer(first, replies);
+    await expectWords(title, message);
+  });
+
+  // The refused form was replaced by the next reorder, so there is nothing left on screen to lose.
+  it.each([
+    ['first draft', 'new', 'Save as Draft', 'Save refused', 'The save was refused and no order was created.'],
+    ['draft with edits', 'edited', 'Save Draft', 'Save refused', 'Your changes to PO-TEST-1 were refused. Check the order in Purchase Orders.'],
+    ['draft without edits', 'saved', 'Save Draft', 'Save refused', 'Saving PO-TEST-1 again was refused. Check the order in Purchase Orders.'],
+    ['submit', 'saved', 'Submit PO', 'Submission refused', SUBMIT_REFUSED],
+  ] as const)('%s, refused after another reorder was opened', async (_name, start, action, title, message) => {
+    await openAt(start);
+    const first = calls.length;
+    await send(action);
+    leaveFor('Reorder second');
+    await prompt();
+    choose('Leave page');
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument());
+    leaveFor('Elsewhere');
+    await answer(first, [REFUSED]);
+    await expectWords(title, message);
+  });
+});
+
 describe('another New PO link while a save is pending', () => {
   it('keeps the second reorder on screen when the first save finishes under a later warning', async () => {
     const router = await openForm();

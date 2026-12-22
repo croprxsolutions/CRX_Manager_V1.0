@@ -10,7 +10,7 @@ type WriteStatus = 'draft' | 'submitted';
 export type LeaveOutcome =
   // openOrder: staying opens the saved order, as a finished save normally does.
   | { kind: 'saved'; id: string; number: string; status: WriteStatus; openOrder: boolean }
-  | { kind: 'refused'; step: 'draft' | 'submit'; number: string | null; entriesKept: boolean };
+  | { kind: 'refused'; step: 'draft' | 'submit'; number: string | null; hadEdits: boolean; entriesKept: boolean };
 
 interface NewPurchaseOrderLeaveDialogProps {
   open: boolean;
@@ -52,13 +52,15 @@ function pendingWording(action: WriteStatus, orderNumber: string | null, isDirty
   };
 }
 
-function uncertainWording(orderNumber: string | null, isDirty: boolean, canRetry: boolean): Wording {
-  let result = 'We could not confirm whether this purchase order was saved. It may already be in Purchase Orders.';
-  if (orderNumber) {
-    result = isDirty
-      ? `We could not confirm whether your changes to ${orderNumber} were saved. Check the order in Purchase Orders.`
-      : `${orderNumber} was saved, but we could not confirm its submission. It may already be submitted. Check its status in Purchase Orders.`;
-  }
+function uncertainResult(action: WriteStatus, orderNumber: string | null, isDirty: boolean): string {
+  if (!orderNumber) return 'We could not confirm whether this purchase order was saved. It may already be in Purchase Orders.';
+  if (isDirty) return `We could not confirm whether your changes to ${orderNumber} were saved. Check the order in Purchase Orders.`;
+  return action === 'submitted'
+    ? `${orderNumber} was saved, but we could not confirm its submission. It may already be submitted. Check its status in Purchase Orders.`
+    : `We could not confirm whether ${orderNumber} was saved again. Check the order in Purchase Orders.`;
+}
+
+function uncertainWording(result: string, canRetry: boolean): Wording {
   const next = canRetry
     ? 'Stay here to retry it with the same details. After you leave, check the list before entering it again.'
     : 'Ask an admin to check it before entering it again.';
@@ -80,19 +82,19 @@ function outcomeWording(outcome: LeaveOutcome): Wording {
       message: `${outcome.number} was saved, but submitting it was refused. Check its status in Purchase Orders.`,
     };
   }
-  return {
-    title: 'Save refused',
-    message: outcome.number
-      ? `Your changes to ${outcome.number} were refused. Check the order in Purchase Orders.`
-      : 'The save was refused and no order was created.',
-  };
+  const title = 'Save refused';
+  if (!outcome.number) return { title, message: 'The save was refused and no order was created.' };
+  const refused = outcome.hadEdits ? `Your changes to ${outcome.number} were refused.` : `Saving ${outcome.number} again was refused.`;
+  return { title, message: `${refused} Check the order in Purchase Orders.` };
 }
 
 function sentWording(props: NewPurchaseOrderLeaveDialogProps): Wording | null {
   const { write, action, orderNumber, isDirty, canRetry, outcome } = props;
   if (write === 'pending') return pendingWording(action, orderNumber, isDirty);
-  if (write === 'uncertain') return uncertainWording(orderNumber, isDirty, canRetry);
-  if (!outcome || (outcome.kind === 'refused' && outcome.step === 'draft' && outcome.entriesKept)) return null;
+  if (write === 'uncertain') return uncertainWording(uncertainResult(action, orderNumber, isDirty), canRetry);
+  if (!outcome) return null;
+  // Refused entries still on the form are ordinary unsaved edits again.
+  if (outcome.kind === 'refused' && outcome.step === 'draft' && outcome.hadEdits && outcome.entriesKept) return null;
   return outcomeWording(outcome);
 }
 

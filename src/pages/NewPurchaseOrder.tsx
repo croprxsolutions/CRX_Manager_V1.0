@@ -357,7 +357,8 @@ function NewPurchaseOrder() {
       if (refused) {
         uncertainWriteLocation.current = null;
         promptOutcome = leavePrompt.report({
-          kind: 'refused', step: submitAttempted ? 'submit' : 'draft', number: confirmedDraft, entriesKept: isAtStartedLocation(),
+          kind: 'refused', step: submitAttempted ? 'submit' : 'draft', number: confirmedDraft,
+          hadEdits: isDirty, entriesKept: isAtStartedLocation(),
         });
       }
       // A refused retry cannot establish whether the original write committed.

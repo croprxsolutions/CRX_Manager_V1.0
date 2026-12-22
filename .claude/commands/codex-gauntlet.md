@@ -144,9 +144,9 @@ grep -cE '^CODEX_PROOF_VERDICT:[[:space:]]*CLEAN[[:space:]]*$' .claude/session-s
 1": a clean run legitimately reports `2`, because the capture holds both a structured section and
 the raw transcript. Anything with `0` is `UNVERIFIED`/`BLOCKED` per Step 2, never clean.
 
-Adversarial review runs on `gpt-6-luna` at xhigh by default (Mason's standing review-tier
-decision, 2026-09-20), within the round limits in `ship.md`. The re-review in Step 5 (sub-item 2) must
-use the same Codex scope and the same Luna/xhigh settings.
+Adversarial rounds on a Sol-list change run on `gpt-6-luna` at xhigh (Mason's standing review-tier
+decision, 2026-09-20), within the round limits in `ship.md`; other code uses the reviewer named above.
+The re-review in Step 5 (sub-item 2) must use the same Codex scope, model and effort as the round it follows.
 
 The **hard gate** is unchanged: a separate ephemeral `gpt-6.2-sol` high-effort session
 (`node scripts/write-codex-push-proof.mjs`) for a change touching

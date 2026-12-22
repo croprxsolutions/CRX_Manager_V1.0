@@ -1,0 +1,3 @@
+## 2026-12-22 - An admin can add a missing EPA registration from the product's EPA lookup
+
+When an EPA lookup says a product's EPA number has no registration record, the lookup row now offers **Add registration** (admins only). The form asks for the restricted-use answer (Not sure yet unless told otherwise, never guessed), an optional https label link and a required reason, then saves through the existing `set_epa_registration` database function, so no migration. After saving, the lookup can be run for that number (#3436). If the answer is Yes, the screen says how many posted invoice lines under that number still need restricted-use records; nothing is recorded automatically. Tests: `src/components/products/EpaLookupPanel.test.tsx`.

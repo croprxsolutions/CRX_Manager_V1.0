@@ -1,6 +1,7 @@
-import { useState } from 'react';
+import { useId, useState } from 'react';
 import Modal from '../ui/Modal';
 import Button from '../ui/Button';
+import DatePicker from '../ui/DatePicker';
 import { FileText } from 'lucide-react';
 import { localToday } from '../../lib/dateUtils';
 import type { StatementOptions } from '../../types';
@@ -13,6 +14,12 @@ interface StatementPrintDialogProps {
   defaultDate?: string;
 }
 
+// The two Chem Man layouts (T2.1 canvas StmtDlg). The stored modes keep their names: summary = Condensed, detailed = Full.
+const LAYOUTS = [
+  ['summary', 'Condensed', 'One block per open invoice: growers, payments and Net Due'],
+  ['detailed', 'Full', 'Adds each invoice\u2019s products, price per acre and grower shares'],
+] as const;
+
 export default function StatementPrintDialog({
   open,
   onClose,
@@ -20,11 +27,10 @@ export default function StatementPrintDialog({
   loading = false,
   defaultDate,
 }: StatementPrintDialogProps) {
-  const today = defaultDate || localToday();
-
+  const layoutName = `statement-layout-${useId()}`;
   const [mode, setMode] = useState<'summary' | 'detailed'>('summary');
   const [showShares, setShowShares] = useState(true);
-  const [asOfDate, setAsOfDate] = useState(today);
+  const [asOfDate, setAsOfDate] = useState(defaultDate || localToday());
 
   const handleGenerate = () => {
     onGenerate({
@@ -35,83 +41,71 @@ export default function StatementPrintDialog({
   };
 
   return (
-    <Modal open={open} onClose={onClose} title="Generate Statement">
-      <div className="space-y-5">
-        <p className="text-sm text-secondary">
-          Choose statement format and options.
-        </p>
-
-        {/* Mode selector */}
-        <div>
-          <label className="text-sm font-medium text-nav-dark block mb-2">Statement Type</label>
-          <div className="grid grid-cols-2 gap-3">
-            <button
-              onClick={() => setMode('summary')}
-              className={`p-3 rounded-lg border-2 text-left transition-colors ${
-                mode === 'summary'
-                  ? 'border-crx-green bg-crx-green/5'
-                  : 'border-gray-200 hover:border-gray-300'
-              }`}
-            >
-              <div className="text-sm font-semibold text-nav-dark">Summary</div>
-              <div className="text-xs text-secondary mt-1">
-                One line per invoice with transaction #, date, description, and amount
-              </div>
-            </button>
-            <button
-              onClick={() => setMode('detailed')}
-              className={`p-3 rounded-lg border-2 text-left transition-colors ${
-                mode === 'detailed'
-                  ? 'border-crx-green bg-crx-green/5'
-                  : 'border-gray-200 hover:border-gray-300'
-              }`}
-            >
-              <div className="text-sm font-semibold text-nav-dark">Detailed</div>
-              <div className="text-xs text-secondary mt-1">
-                Full product tables, EPA info, rates, and shares embedded per invoice
-              </div>
-            </button>
+    <Modal open={open} onClose={onClose} title="Statement">
+      <div className="space-y-4">
+        <fieldset disabled={loading}>
+          <legend className="text-xs font-semibold uppercase tracking-wide text-secondary mb-1.5">Layout</legend>
+          <div role="radiogroup" aria-label="Layout" className="grid gap-2 sm:grid-cols-2">
+            {LAYOUTS.map(([value, label, hint]) => (
+              <label
+                key={value}
+                className="flex min-h-11 md:min-h-0 cursor-pointer items-start gap-3 rounded-lg border border-gray-200 p-3 transition hover:bg-gray-50 has-[:checked]:border-crx-green has-[:checked]:bg-crx-green-tint has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-crx-green"
+              >
+                <input
+                  type="radio"
+                  name={layoutName}
+                  value={value}
+                  checked={mode === value}
+                  onChange={() => setMode(value)}
+                  className="mt-0.5 h-4 w-4 border-gray-300 text-crx-green focus:ring-crx-green"
+                />
+                <span>
+                  <span className="block text-sm font-semibold text-nav-dark">{label}</span>
+                  <span className="block text-xs text-secondary">{hint}</span>
+                </span>
+              </label>
+            ))}
           </div>
-        </div>
+        </fieldset>
 
-        {/* Date picker */}
-        <div>
-          <label className="text-sm font-medium text-nav-dark block mb-1">Statement As-of Date</label>
-          <input
-            type="date"
+        <fieldset disabled={loading} className="max-w-60">
+          <legend className="text-xs font-semibold uppercase tracking-wide text-secondary mb-1.5">As of</legend>
+          <DatePicker
+            aria-label="Statement date"
             value={asOfDate}
-            onChange={(e) => setAsOfDate(e.target.value)}
-            className="w-full px-3 py-2 text-sm border border-gray-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-crx-green/20 focus:border-crx-green"
+            onChange={(value) => setAsOfDate(value ?? '')}
+            helper="Open invoices, payments and credits up to the end of this day."
           />
-          <p className="text-xs text-secondary mt-1">
-            Only invoices on or before this date will be included
-          </p>
-        </div>
+        </fieldset>
 
-        {/* Show shares toggle */}
-        <label className="flex items-center gap-3 cursor-pointer">
-          <input
-            type="checkbox"
-            checked={showShares}
-            onChange={(e) => setShowShares(e.target.checked)}
-            className="w-4 h-4 rounded border-gray-300 text-crx-green focus:ring-crx-green"
-          />
-          <div>
-            <div className="text-sm font-medium text-nav-dark">Show grower shares</div>
-            <div className="text-xs text-secondary">
-              Display split percentages per grower on invoices with multiple parties
-            </div>
-          </div>
-        </label>
+        {mode === 'detailed' && (
+          <fieldset disabled={loading}>
+            <legend className="text-xs font-semibold uppercase tracking-wide text-secondary mb-1.5">Full layout only</legend>
+            <label className="flex min-h-11 md:min-h-0 items-start gap-3 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={showShares}
+                onChange={(e) => setShowShares(e.target.checked)}
+                className="mt-0.5 w-4 h-4 rounded border-gray-300 text-crx-green focus:ring-crx-green"
+              />
+              <div>
+                <div className="text-sm font-medium text-nav-dark">Grower shares</div>
+                <div className="text-xs text-secondary">Each grower&rsquo;s share, acres and total under the invoice</div>
+              </div>
+            </label>
+          </fieldset>
+        )}
 
-        <div className="flex justify-end gap-3 pt-2">
-          <Button variant="ghost" onClick={onClose}>Cancel</Button>
+        <div className="flex flex-col-reverse gap-2 pt-2 md:flex-row md:justify-end md:gap-3">
+          <Button variant="ghost" className="min-h-11 md:min-h-0" onClick={onClose} disabled={loading}>Cancel</Button>
           <Button
+            className="min-h-11 md:min-h-0"
             icon={<FileText className="w-4 h-4" />}
             onClick={handleGenerate}
             loading={loading}
+            disabled={!asOfDate}
           >
-            Generate {mode === 'detailed' ? 'Detailed' : 'Summary'} Statement
+            Download PDF
           </Button>
         </div>
       </div>

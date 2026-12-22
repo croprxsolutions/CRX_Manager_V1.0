@@ -17,7 +17,7 @@ const statement = {
     zip: null,
     payment_terms: 'Net 30',
   },
-  transactions: [{ invoice_number: 'INV-1' }],
+  transactions: [{ invoice_number: 'INV-1', total_amount_cents: 10_000, balance_cents: 10_000, activity: [] }],
   aging: {
     current_cents: 10_000,
     days_30_cents: 0,
@@ -32,7 +32,7 @@ const statement = {
   amount_due_cents: 7_500,
   as_of_date: '2026-08-03',
   mode: 'summary',
-} as DetailedStatementData;
+} as unknown as DetailedStatementData;
 
 describe('statement email account position', () => {
   it('keeps gross invoices separate from unapplied credits', () => {

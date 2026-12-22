@@ -3348,7 +3348,22 @@ export interface DetailedStatementTransaction {
   shares: InvoiceShare[];
   finance_charge_cents: number;
   net_due_cents: number;
+  /** T2.1: what took the invoice from its total to its balance; total_amount_cents + sum(amount_cents) = balance_cents. */
+  activity: DetailedStatementActivity[];
   price_per_acre: number | null;
+}
+
+/** One payment, prepay, credit, write-off, discount or returned check row under a statement invoice (T2.1). */
+export interface DetailedStatementActivity {
+  kind: 'payment' | 'prepay' | 'credit' | 'write_off' | 'discount' | 'returned_check';
+  /** 'YYYY-MM-DD'; null on a summary row. */
+  date: string | null;
+  reference: string | null;
+  description: string;
+  /** Reductions negative, a returned check positive. */
+  amount_cents: number;
+  /** An undated remainder row ("Earlier payments (not itemised)", "Balance adjustment"), printed last with no date. */
+  is_summary: boolean;
 }
 
 export interface DetailedStatementItem {

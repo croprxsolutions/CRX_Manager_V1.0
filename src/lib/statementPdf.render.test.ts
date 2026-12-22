@@ -1,11 +1,11 @@
 import { describe, expect, it, vi } from 'vitest';
-import type { DetailedStatementData } from '../types';
+import type { DetailedStatementActivity, DetailedStatementData, DetailedStatementItem, DetailedStatementTransaction, InvoiceShare } from '../types';
 import { DEFAULT_COMPANY_INFO } from './companyInfo';
 import { generateStatementPdf } from './statementPdf';
 
-type Seen = { text: string; x: number; y: number; w: number; size: number };
-const textLog = vi.hoisted(() => ({ on: false, seen: [] as Array<{ text: string; x: number; y: number; w: number; size: number; lines?: string[] }> }));
-// Same renderer, but every text() call is recorded with its position and measured width.
+type Seen = { text: string; x: number; y: number; w: number; size: number; page: number; lines?: string[] };
+const textLog = vi.hoisted(() => ({ seen: [] as Array<{ text: string; x: number; y: number; w: number; size: number; page: number; lines?: string[] }> }));
+// Same renderer, but every text() call is recorded with its page, left edge and measured width.
 vi.mock('jspdf', async (importOriginal) => {
   const actual = await importOriginal<typeof import('jspdf')>();
   class Recording extends actual.jsPDF {
@@ -13,10 +13,14 @@ vi.mock('jspdf', async (importOriginal) => {
       super(...args);
       const original = this.text.bind(this) as (...a: unknown[]) => unknown;
       this.text = ((text: string | string[], x: number, y: number, ...rest: unknown[]) => {
-        if (textLog.on) {
-          const first = Array.isArray(text) ? String(text[0]) : String(text);
-          textLog.seen.push({ text: first, x: Number(x), y: Number(y), w: this.getTextWidth(first), size: this.getFontSize(), lines: Array.isArray(text) ? text.map(String) : undefined });
-        }
+        const first = Array.isArray(text) ? String(text[0]) : String(text);
+        const w = this.getTextWidth(first);
+        const align = (rest[0] as { align?: string } | undefined)?.align;
+        const left = align === 'right' ? Number(x) - w : align === 'center' ? Number(x) - w / 2 : Number(x);
+        textLog.seen.push({
+          text: first, x: left, y: Number(y), w, size: this.getFontSize(), page: this.getCurrentPageInfo().pageNumber,
+          lines: Array.isArray(text) ? text.map(String) : undefined,
+        });
         return original(text, x, y, ...rest);
       }) as typeof this.text;
     }
@@ -24,530 +28,411 @@ vi.mock('jspdf', async (importOriginal) => {
   return { ...actual, jsPDF: Recording, default: Recording };
 });
 
+// Same autoTable, but every drawn body cell is recorded with its page and box, to prove no row is cut by a page edge.
+const cellLog = vi.hoisted(() => ({ cells: [] as Array<{ table: number; row: number; page: number; top: number; bottom: number }>, tables: 0 }));
+vi.mock('jspdf-autotable', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('jspdf-autotable')>();
+  const wrapped = (doc: Parameters<typeof actual.default>[0], options: Parameters<typeof actual.default>[1]) => {
+    const table = ++cellLog.tables;
+    return actual.default(doc, {
+      ...options,
+      didDrawCell: (d) => {
+        if (d.section === 'body') {
+          cellLog.cells.push({ table, row: d.row.index, page: d.doc.getCurrentPageInfo().pageNumber, top: d.cell.y, bottom: d.cell.y + d.cell.height });
+        }
+        return options.didDrawCell?.(d);
+      },
+    });
+  };
+  return { ...actual, default: wrapped, autoTable: wrapped };
+});
+
 const companyInfo = vi.hoisted(() => ({ load: vi.fn() }));
 vi.mock('./companyInfoForPdf', () => ({ loadCompanyInfoForPdf: companyInfo.load }));
 companyInfo.load.mockResolvedValue(DEFAULT_COMPANY_INFO);
 
-const renderedStatement: DetailedStatementData = {
+// ── Fake data (the canvas example, renamed) ────────────────────────────────
+
+const pay = (date: string, check: string, cents: number): DetailedStatementActivity => ({
+  kind: 'payment', date, reference: check, description: `Payment received: Check #${check}`, amount_cents: cents, is_summary: false,
+});
+
+const GROWERS = ['ZZ Test Farms (fake)', 'ZZ Grain LLC (fake)', 'ZZ Dunn (fake)'];
+
+function invoice(n: string, date: string, days: number, total: number, extra: Partial<DetailedStatementTransaction> = {}): DetailedStatementTransaction {
+  const activity = extra.activity ?? [];
+  const balance = total + activity.reduce((s, a) => s + a.amount_cents, 0);
+  return {
+    invoice_number: n, invoice_date: date, due_date: null, invoice_type: 'field_application', status: 'posted', days_aged: days,
+    description: '', crop_type: 'Wheat', field_names: ['Smith West'], total_acres: 180, grower_names: [GROWERS[0]],
+    total_amount_cents: total, paid_amount_cents: 0, prepay_applied_cents: 0, balance_cents: balance, items: [], shares: [],
+    finance_charge_cents: 0, net_due_cents: balance, activity, price_per_acre: null,
+    ...extra,
+  };
+}
+
+const canvasInvoices: DetailedStatementTransaction[] = [
+  invoice('CS-2026-0104', '2026-06-03', 195, 369_136, {
+    crop_type: 'Soybeans', total_acres: 412.5, field_names: ['Home 160', 'Creek 40', 'Smith East', 'River Bottom'], grower_names: GROWERS,
+    activity: [pay('2026-07-15', '2214', -300_000)],
+  }),
+  invoice('CS-2026-0117', '2026-06-11', 187, 987_693, {
+    crop_type: 'Corn', total_acres: 1180, grower_names: GROWERS,
+    activity: [pay('2026-08-02', '2290', -500_000), {
+      kind: 'credit', date: '2026-09-10', reference: 'CM-2026-0021', description: 'Credit memo CM-2026-0021 applied', amount_cents: -31_218, is_summary: false,
+    }],
+  }),
+  invoice('CS-2026-0133', '2026-07-08', 160, 194_975),
+  invoice('CS-2026-0162', '2026-08-19', 118, 73_409),
+  invoice('CS-2026-0175', '2026-09-03', 103, 38_816, { activity: [pay('2026-10-01', '2341', -20_000)] }),
+  invoice('CS-2026-0188', '2026-09-29', 77, 140_625),
+  invoice('CS-2026-0195', '2026-10-09', 67, 87_240, { invoice_type: 'chemical_sale', description: 'Chemical Sale: delivered to Home 160', crop_type: null, grower_names: null }),
+  invoice('CS-2026-0201', '2026-10-22', 54, 261_555),
+  invoice('CS-2026-0212', '2026-11-12', 33, 168_840),
+  invoice('CS-2026-0219', '2026-11-24', 21, 112_930),
+  invoice('CS-2026-0224', '2026-12-01', 14, 41_280),
+  invoice('CS-2026-0230', '2026-12-08', 7, 52_980, { invoice_type: 'chemical_sale', description: 'Chemical Sale: picked up', crop_type: null, grower_names: null }),
+];
+
+const canvasStatement: DetailedStatementData = {
   customer: {
-    id: 'customer-render',
-    farm_name: 'Rendered Example Farms',
-    contact_name: null,
-    account_number: 'RENDER-1',
-    email: null,
-    phone: null,
-    billing_address: '1 Test Lane',
-    city: 'Olney',
-    state: 'IL',
-    zip: '62450',
-    payment_terms: 'Net 30',
+    id: 'customer-render', farm_name: 'ZZ Test Farms (fake)', contact_name: 'Pat Tester', account_number: 'C-2207',
+    email: null, phone: null, billing_address: '2210 N 600th Rd', city: 'Newton', state: 'IL', zip: '62448', payment_terms: 'Net 30',
   },
-  transactions: [
-    {
-      invoice_number: 'INV-RENDER-1',
-      invoice_date: '2026-08-01',
-      due_date: '2026-08-31',
-      invoice_type: 'chemical_sale',
-      status: 'posted',
-      days_aged: 2,
-      description: 'Chemical Sale',
-      crop_type: null,
-      field_names: null,
-      total_acres: null,
-      grower_names: null,
-      total_amount_cents: 10_000,
-      paid_amount_cents: 0,
-      prepay_applied_cents: 0,
-      balance_cents: 10_000,
-      items: [],
-      shares: [],
-      finance_charge_cents: 0,
-      net_due_cents: 10_000,
-      price_per_acre: null,
-    },
-  ],
-  aging: {
-    current_cents: 10_000,
-    days_30_cents: 0,
-    days_60_cents: 0,
-    days_90_cents: 0,
-    over_120_cents: 0,
-  },
+  transactions: canvasInvoices,
+  aging: { current_cents: 207_190, days_30_cents: 430_395, days_60_cents: 227_865, days_90_cents: 500_000, over_120_cents: 312_811 },
+  outstanding_balance_cents: 1_678_261,
+  open_credit_cents: 0,
+  net_account_position_cents: 1_678_261,
+  prepay_available_cents: 50_000,
+  amount_due_cents: 1_628_261,
+  as_of_date: '2026-12-15',
+  mode: 'summary',
+};
+
+/** One small one-invoice statement for the edge cases. */
+const small: DetailedStatementData = {
+  ...canvasStatement,
+  transactions: [invoice('INV-RENDER-1', '2026-08-01', 2, 10_000, { invoice_type: 'chemical_sale', description: 'Chemical Sale', grower_names: null })],
+  aging: { current_cents: 10_000, days_30_cents: 0, days_60_cents: 0, days_90_cents: 0, over_120_cents: 0 },
   outstanding_balance_cents: 10_000,
   open_credit_cents: 2_500,
   net_account_position_cents: 7_500,
   prepay_available_cents: 0,
   amount_due_cents: 7_500,
-  as_of_date: '2026-08-03',
-  mode: 'summary',
 };
 
-describe('statement PDF real renderer', () => {
-  it('fails closed when the live RPC has not deployed balance disclosure fields', async () => {
-    const legacyPayload = {
-      ...renderedStatement,
-      open_credit_cents: undefined,
-      net_account_position_cents: undefined,
-    } as unknown as DetailedStatementData;
+async function render(data: DetailedStatementData) {
+  textLog.seen.length = 0;
+  cellLog.cells.length = 0;
+  const doc = await generateStatementPdf(data);
+  const seen = (textLog.seen as Seen[]).filter((e) => (e.lines ?? [e.text]).join(' ').trim() !== '');
+  const pageText = (page: number) => seen.filter((e) => e.page === page).map((e) => (e.lines ?? [e.text]).join(' ')).join(' ');
+  const allText = seen.map((e) => (e.lines ?? [e.text]).join(' ')).join(' ');
+  return { doc, seen, pageText, allText, pages: doc.getNumberOfPages() };
+}
 
-    await expect(generateStatementPdf(legacyPayload)).rejects.toThrow(
-      'Statement generation is temporarily unavailable because the database balance disclosure is not ready.',
-    );
+// ── Tests ──────────────────────────────────────────────────────────────────
+
+describe('condensed statement (canvas StmtCondP1/P2)', () => {
+  it('page 1: title, account block, balance after prepayment, no top aging bar', async () => {
+    const { pageText, allText } = await render(canvasStatement);
+    const p1 = pageText(1);
+    for (const t of ['Statement of Account', 'Acct Nbr', 'C-2207', 'Terms', 'Net 30', 'Balance $16,282.61', 'After -$500.00 available prepayment']) {
+      expect(p1).toContain(t);
+    }
+    expect(p1).toContain('PAT TESTER');
+    expect(p1).toContain('ZZ TEST FARMS (FAKE)');
+    expect(p1).toContain('NEWTON, IL 62448');
+    // The five-box aging bar is gone (Taha: 4-bucket aging on the stub, top bar off).
+    expect(allText).not.toContain('Current');
+    expect(allText).not.toContain('120+ days');
   });
 
-  it('renders a non-empty PDF with separate gross, credit, and net labels', async () => {
-    const doc = await generateStatementPdf(renderedStatement);
-    const pdfBytes = doc.output('arraybuffer');
-    const pageCommands = doc.internal.pages.flat().join('\n');
-
-    expect(pdfBytes.byteLength).toBeGreaterThan(2_000);
-    expect(doc.getNumberOfPages()).toBeGreaterThanOrEqual(1);
-    expect(doc.getNumberOfPages()).toBe(1);
-    expect(pageCommands).toContain('GROSS OPEN INVOICES');
-    expect(pageCommands).toContain('Unapplied Credits:');
-    expect(pageCommands).toContain('Net Account Position:');
-    expect(pageCommands).toContain('PLEASE MAIL WITH PAYMENT TO:');
-    expect(pageCommands).toContain('Amount Paid  $');
-    expect(pageCommands).toContain('9100 E 2000th Ave');
-    expect(pageCommands).not.toContain('CONTACT CROP RX BEFORE PAYMENT:');
-    expect(pageCommands).toContain('CUT HERE');
-    expect(pageCommands).toContain('Page 1');
-    expect(pageCommands).not.toContain('Page 2');
+  it('prints each invoice, then its activity rows, then its Net Due', async () => {
+    const { pageText } = await render(canvasStatement);
+    const p1 = pageText(1);
+    expect(p1).toContain('CS-2026-0104 06/03/2026 Soybeans \u2013 412.50 \u2013 Home 160, Creek 40, Smith East, River Bottom');
+    expect(p1).toContain('Growers: ZZ Test Farms (fake) \u00b7 ZZ Grain LLC (fake) \u00b7 ZZ Dunn (fake) 195 $3,691.36');
+    expect(p1).toContain('$3,691.36 Payment 07/15/2026 Payment received: Check #2214 -$3,000.00 Net Due (CS-2026-0104): $691.36');
+    expect(p1).toContain('Payment 08/02/2026 Payment received: Check #2290 -$5,000.00 Credit 09/10/2026 Credit memo CM-2026-0021 applied -$312.18 Net Due (CS-2026-0117): $4,564.75');
+    expect(p1).toContain('Grower: ZZ Test Farms (fake)');
+    expect(p1).toContain('Chemical Sale: delivered to Home 160');
   });
 
-  it('labels the aging buckets with the AR Aging page\'s day ranges (KI-18 batch 3 ranges)', async () => {
-    const doc = await generateStatementPdf(renderedStatement);
-    const pageCommands = doc.internal.pages.flat().join('\n');
-
-    expect(pageCommands.split('120+ days').length - 1).toBe(2);
-    expect(pageCommands).not.toContain('Over 120');
-    expect(pageCommands).not.toContain('(30 Days)');
-    // jsPDF writes the en dash as its WinAnsi byte (0x96); on paper it reads "30–59 days".
-    for (const label of ['(30\u009659 days)', '(60\u009689 days)', '(90\u0096119 days)', '(Current)']) {
-      expect(pageCommands).toContain(label);
+  it('last page: totals box, 4-bucket aging stub and remittance', async () => {
+    const { pageText, pages } = await render(canvasStatement);
+    const last = pageText(pages);
+    for (const t of [
+      'Open invoices (12) $16,782.61', 'Unapplied credit memos $0.00', 'Available prepayment -$500.00', 'Balance $16,282.61',
+      'Detach and return this part with your payment', 'PLEASE MAIL WITH PAYMENT TO', '9100 E 2000th Ave',
+      'Write account C-2207 on your check.', 'AGING (OPEN INVOICES)',
+      '0\u201329 days 30\u201359 days 60\u201389 days 90+ days Total open $2,071.90 $4,303.95 $2,278.65 $8,128.11 $16,782.61',
+      'Amount Paid', 'Acct Name ZZ Test Farms (fake)', 'Acct Nbr C-2207', 'Statement Date 12/15/2026',
+      'Total open $16,782.61 \u00b7 Less available prepayment -$500.00', 'Balance $16,282.61',
+    ]) {
+      expect(last).toContain(t);
     }
   });
 
-  it('prints the Settings address in the letterhead only; the remit-to block keeps its own address', async () => {
-    companyInfo.load.mockResolvedValueOnce({
-      name: 'Test Ag Co', phone: '555-0199', email: '', address: '4400 Example Rd, Settingstown, IL 62999',
-    });
-    const doc = await generateStatementPdf(renderedStatement);
-    const pageCommands = doc.internal.pages.flat().join('\n');
-
-    expect(pageCommands).toContain('TEST AG CO');
-    expect(pageCommands).toContain('4400 Example Rd');
-    expect(pageCommands).toContain('PLEASE MAIL WITH PAYMENT TO:');
-    expect(pageCommands).toContain('9100 E 2000th Ave');
-    expect(pageCommands).not.toContain('CROP RX SOLUTIONS');
-  });
-
-  it('renders every wrapped account-name line without covering remittance totals', async () => {
-    const longFarmName =
-      'Extremely Long Agricultural Partnership Name With Multiple Generations And No Account Number';
-    const longNameStatement = {
-      ...renderedStatement,
-      customer: {
-        ...renderedStatement.customer,
-        farm_name: longFarmName,
-        account_number: null,
-      },
+  it('a summary activity row prints with a blank date and its description as given', async () => {
+    const data = {
+      ...small,
+      transactions: [invoice('INV-S', '2026-08-01', 2, 10_000, {
+        activity: [pay('2026-08-02', '77', -1_000), {
+          kind: 'payment', date: null, reference: null, description: 'Earlier payments (not itemised)', amount_cents: -2_000, is_summary: true,
+        }],
+      })],
+      outstanding_balance_cents: 7_000, open_credit_cents: 0, net_account_position_cents: 7_000, amount_due_cents: 7_000,
     };
-
-    const doc = await generateStatementPdf(longNameStatement);
-    doc.setFontSize(8);
-    doc.setFont('helvetica', 'bold');
-    const expectedNameLines = doc.splitTextToSize(longFarmName, 190) as string[];
-    const pages = doc.internal.pages as unknown as string[][];
-    const finalPageCommands = pages[pages.length - 1]?.join('\n') || '';
-
-    expect(expectedNameLines.length).toBeGreaterThan(1);
-    for (const line of expectedNameLines) expect(finalPageCommands).toContain(line);
-    expect(finalPageCommands).toContain('Gross open:');
-    expect(finalPageCommands).toContain('Credits:');
-    expect(finalPageCommands).toContain('Net account position:');
-    expect(finalPageCommands).toContain('Amount Paid  $');
-  });
-
-  it('moves the complete account-position block to a new page near the footer boundary', async () => {
-    const crowdedStatement = {
-      ...renderedStatement,
-      transactions: Array.from({ length: 21 }, (_, index) => ({
-        ...renderedStatement.transactions[0],
-        invoice_number: `INV-RENDER-${index + 1}`,
-      })),
-    };
-
-    const doc = await generateStatementPdf(crowdedStatement);
-    const pages = doc.internal.pages as unknown as string[][];
-    const firstPageCommands = pages[1].join('\n');
-    const secondPageCommands = pages[2].join('\n');
-
-    expect(doc.getNumberOfPages()).toBe(2);
-    expect(firstPageCommands).not.toContain('Net Account Position:');
-    expect(secondPageCommands).toContain('Gross Open Invoices:');
-    expect(secondPageCommands).toContain('Unapplied Credits:');
-    expect(secondPageCommands).toContain('Net Account Position:');
-    expect(secondPageCommands).toContain('Page 2');
-  });
-
-  it('moves detailed account-position totals off a crowded transaction page', async () => {
-    const crowdedDetailedStatement: DetailedStatementData = {
-      ...renderedStatement,
-      mode: 'detailed',
-      transactions: [{
-        ...renderedStatement.transactions[0],
-        invoice_type: 'chemical_sale',
-        items: Array.from({ length: 26 }, (_, index) => ({
-          product_name: `Chemical ${index + 1}`,
-          epa_registration: null,
-          rate_per_acre: null,
-          rate_unit: null,
-          total_applied: null,
-          total_applied_unit: null,
-          total_applied_gl_lb: null,
-          gl_lb_unit: null,
-          unit_price_cents: 1_000,
-          total_cost_cents: 1_000,
-          is_application_fee: false,
-          quantity: 1,
-          unit_size: 'gal',
-          product_form: 'liquid',
-        })),
-      }],
-    };
-
-    const doc = await generateStatementPdf(crowdedDetailedStatement);
-    const pages = doc.internal.pages as unknown as string[][];
-    const penultimatePageCommands = pages[pages.length - 2].join('\n');
-    const finalPageCommands = pages[pages.length - 1].join('\n');
-
-    expect(doc.getNumberOfPages()).toBe(2);
-    expect(penultimatePageCommands).not.toContain('Net Account Position:');
-    expect(finalPageCommands).toContain('Gross Open Invoices:');
-    expect(finalPageCommands).toContain('Unapplied Credits:');
-    expect(finalPageCommands).toContain('Net Account Position:');
-    expect(finalPageCommands).toContain('Page 2');
-  });
-
-  it('keeps Finance Charges and Net Due above the footer when a product table ends near the page bottom', async () => {
-    const statement: DetailedStatementData = {
-      ...renderedStatement,
-      mode: 'detailed',
-      transactions: [{
-        ...renderedStatement.transactions[0],
-        // 29 lines end the product table about 42pt above the page bottom.
-        items: Array.from({ length: 29 }, (_, index) => ({
-          product_name: `Chemical ${index + 1}`,
-          epa_registration: null,
-          rate_per_acre: null,
-          rate_unit: null,
-          total_applied: null,
-          total_applied_unit: null,
-          total_applied_gl_lb: null,
-          gl_lb_unit: null,
-          unit_price_cents: 1_000,
-          total_cost_cents: 1_000,
-          is_application_fee: false,
-          quantity: 1,
-          unit_size: 'gal',
-          product_form: 'liquid',
-        })),
-        finance_charge_cents: 500,
-        net_due_cents: 10_500,
-      }],
-    };
-
-    const doc = await generateStatementPdf(statement);
-    const pages = doc.internal.pages as unknown as string[][];
-    // jsPDF text position is "x y Td" with y measured up from the page bottom (pt).
-    const baselineAboveBottom = (label: string) => {
-      for (let page = 1; page < pages.length; page++) {
-        const match = pages[page].join('\n').match(new RegExp(`(-?[\\d.]+) Td\\n\\(${label}`));
-        if (match) return { page, y: Number(match[1]) };
-      }
-      throw new Error(`${label} not drawn`);
-    };
-    const finance = baselineAboveBottom('Finance Charges');
-    const netDue = baselineAboveBottom('Net Due');
-
-    // The footer rule sits 26pt and its text 20pt above the bottom; 32pt is the safe edge.
-    expect(netDue.y).toBeGreaterThanOrEqual(32);
-    expect(finance.y).toBeGreaterThanOrEqual(32);
-    expect(netDue.page).toBe(finance.page);
-    expect(finance.page).toBe(2); // the scenario must force the page break
-    // The page that was left keeps its footer (drawn by the product table).
-    expect(pages[1].join('\n')).toMatch(/Statement generated .*? Page 1\)/);
-  });
-
-  it('replaces remittance instructions when credits cover the gross invoices', async () => {
-    const creditCoveredStatement = {
-      ...renderedStatement,
-      open_credit_cents: 12_500,
-      net_account_position_cents: -2_500,
-      amount_due_cents: -2_500,
-    };
-
-    const doc = await generateStatementPdf(creditCoveredStatement);
-    const pageCommands = doc.internal.pages.flat().join('\n');
-
-    expect(pageCommands).not.toContain('PLEASE MAIL WITH PAYMENT TO:');
-    expect(pageCommands).not.toContain('Amount Paid  $');
-    expect(pageCommands).toContain('CONTACT CROP RX BEFORE PAYMENT:');
-    expect(pageCommands).toContain('Credits cover open invoices.');
-    expect(pageCommands).toContain('Call before sending payment.');
-    expect(pageCommands).toContain('Phone: 618-843-0413');
-    expect(pageCommands).toContain('Website: www.croprxsolutions.com');
-    expect(pageCommands).not.toContain('9100 E 2000th Ave');
-  });
-
-  it('suppresses remittance instructions when credits exactly cover gross invoices', async () => {
-    const zeroBalanceStatement = {
-      ...renderedStatement,
-      open_credit_cents: 10_000,
-      net_account_position_cents: 0,
-      amount_due_cents: 0,
-    };
-
-    const doc = await generateStatementPdf(zeroBalanceStatement);
-    const pageCommands = doc.internal.pages.flat().join('\n');
-
-    expect(pageCommands).not.toContain('PLEASE MAIL WITH PAYMENT TO:');
-    expect(pageCommands).not.toContain('Amount Paid  $');
-    expect(pageCommands).not.toContain('9100 E 2000th Ave');
-    expect(pageCommands).toContain('CONTACT CROP RX BEFORE PAYMENT:');
-    expect(pageCommands).toContain('Phone: 618-843-0413');
-    expect(pageCommands).toContain('Website: www.croprxsolutions.com');
-  });
-
-  describe('available prepayment (#3629, real renderer)', () => {
-    // $100.01 owed, no memos, $25.02 prepay -> $74.99 due
-    const prepayStatement = {
-      ...renderedStatement,
-      outstanding_balance_cents: 100_01,
-      open_credit_cents: 0,
-      net_account_position_cents: 100_01,
-      prepay_available_cents: 25_02,
-      amount_due_cents: 74_99,
-      transactions: [{ ...renderedStatement.transactions[0], total_amount_cents: 100_01, balance_cents: 100_01, net_due_cents: 100_01 }],
-    } as unknown as DetailedStatementData;
-
-    it.each(['summary', 'detailed'] as const)('%s: prints $25.02 prepayment and $74.99 due in header, totals and stub on one page', async (mode) => {
-      const doc = await generateStatementPdf({ ...prepayStatement, mode });
-      const pageCommands = doc.internal.pages.flat().join('\n');
-
-      expect(doc.getNumberOfPages()).toBe(1);
-      expect(pageCommands).toContain('Available prepayment: $25.02');
-      expect(pageCommands).toContain('Net account position: $74.99');
-      expect(pageCommands).toContain('Available Prepayment:');
-      expect(pageCommands).toContain('Available prepayment:');
-      expect(pageCommands).toContain('($74.99)');
-      expect(pageCommands).toContain('($25.02)');
-      expect(pageCommands).toContain('PLEASE MAIL WITH PAYMENT TO:');
-      expect(pageCommands).not.toContain('Net account position: $100.01');
-    });
-
-    it('prepayment covering the invoices switches the stub to call-before-paying wording', async () => {
-      const covered = {
-        ...prepayStatement,
-        prepay_available_cents: 100_01,
-        amount_due_cents: 0,
-      } as unknown as DetailedStatementData;
-      const doc = await generateStatementPdf(covered);
-      const pageCommands = doc.internal.pages.flat().join('\n');
-
-      expect(pageCommands).not.toContain('PLEASE MAIL WITH PAYMENT TO:');
-      expect(pageCommands).not.toContain('Amount Paid  $');
-      expect(pageCommands).toContain('CONTACT CROP RX BEFORE PAYMENT:');
-      expect(pageCommands).toContain('Credits and prepayment cover open invoices.');
-    });
-
-    it('memo and prepayment together: $100.00 - $25.00 - $10.00 = $65.00 due', async () => {
-      const both = {
-        ...renderedStatement,
-        open_credit_cents: 25_00,
-        net_account_position_cents: 75_00,
-        prepay_available_cents: 10_00,
-        amount_due_cents: 65_00,
-      } as unknown as DetailedStatementData;
-      const doc = await generateStatementPdf(both);
-      const pageCommands = doc.internal.pages.flat().join('\n');
-
-      expect(pageCommands).toContain('Net account position: $65.00');
-      expect(pageCommands).toContain('Available prepayment: $10.00');
-      expect(pageCommands).toContain('Unapplied credits: $25.00');
-    });
-
-    it('no prepayment: the statement prints no prepayment wording', async () => {
-      const none = {
-        ...renderedStatement,
-        prepay_available_cents: 0,
-        amount_due_cents: 75_00,
-      } as unknown as DetailedStatementData;
-      const doc = await generateStatementPdf(none);
-      const pageCommands = doc.internal.pages.flat().join('\n');
-
-      expect(pageCommands).not.toMatch(/prepay/i);
-      expect(pageCommands).toContain('Net account position: $75.00');
-    });
-
-    it('prints a prepayment above 2^46 dollars from exact cents', async () => {
-      const huge = {
-        ...prepayStatement,
-        outstanding_balance_cents: 7036874417766401,
-        net_account_position_cents: 7036874417766401,
-        prepay_available_cents: 7036874417766401,
-        open_credit_cents: 0,
-        amount_due_cents: 0,
-      } as unknown as DetailedStatementData;
-      const pageCommands = (await generateStatementPdf(huge)).internal.pages.flat().join('\n');
-      expect(pageCommands).toContain('$70,368,744,177,664.01');
-    });
-
-    it('keeps every line of a long billing address and grows the box instead of cutting it', async () => {
-      const lines = ['Line one of a long street address', 'Second address line for suite', 'Third address line', 'Fourth address line', 'Fifth address line'];
-      const doc = await generateStatementPdf({
-        ...prepayStatement,
-        customer: { ...prepayStatement.customer, billing_address: lines.join(' ') },
-      } as unknown as DetailedStatementData);
-      const text = doc.internal.pages.flat().join('\n');
-      // Every word of the address is printed somewhere on the page.
-      for (const word of ['Fifth', 'Fourth', 'suite']) expect(text).toContain(word);
-    });
-
-    it('a very large prepayment still fits on the page (one page, nothing dropped)', async () => {
-      const big = {
-        ...prepayStatement,
-        outstanding_balance_cents: 1_234_567_89,
-        net_account_position_cents: 1_234_567_89,
-        prepay_available_cents: 999_999_99,
-        amount_due_cents: 234_567_90,
-      } as unknown as DetailedStatementData;
-      const doc = await generateStatementPdf(big);
-      const pageCommands = doc.internal.pages.flat().join('\n');
-
-      expect(doc.getNumberOfPages()).toBe(1);
-      expect(pageCommands).toContain('Available prepayment: $999,999.99');
-      expect(pageCommands).toContain('Net account position: $234,567.90');
-    });
-  });
-
-  it('draws exactly one footer on every page', async () => {
-    const chemicalItem = {
-      product_name: 'Chemical',
-      epa_registration: null,
-      rate_per_acre: null,
-      rate_unit: null,
-      total_applied: null,
-      total_applied_unit: null,
-      total_applied_gl_lb: null,
-      gl_lb_unit: null,
-      unit_price_cents: 1_000,
-      total_cost_cents: 1_000,
-      is_application_fee: false,
-      quantity: 1,
-      unit_size: 'gal',
-      product_form: 'liquid',
-    };
-    const manyInvoices = (count: number, items: typeof chemicalItem[]) =>
-      Array.from({ length: count }, (_, index) => ({
-        ...renderedStatement.transactions[0],
-        invoice_number: `INV-FOOTER-${index + 1}`,
-        items,
-      }));
-    const cases: Array<[string, DetailedStatementData, number]> = [
-      ['summary, one page', renderedStatement, 1],
-      ['summary, no transactions', { ...renderedStatement, transactions: [] }, 1],
-      ['summary, stub pushed to new page', { ...renderedStatement, transactions: manyInvoices(16, []) }, 2],
-      ['summary, account position pushed to new page', { ...renderedStatement, transactions: manyInvoices(21, []) }, 2],
-      ['summary, multi-page', { ...renderedStatement, transactions: manyInvoices(60, []) }, 3],
-      ['detailed, one page', { ...renderedStatement, mode: 'detailed' }, 1],
-      ['detailed, no transactions', { ...renderedStatement, mode: 'detailed', transactions: [] }, 1],
-      [
-        'detailed, multi-page',
-        { ...renderedStatement, mode: 'detailed', transactions: manyInvoices(12, Array(8).fill(chemicalItem)) },
-        3,
-      ],
-    ];
-
-    for (const [label, statement, minPages] of cases) {
-      const doc = await generateStatementPdf(statement);
-      const pageCount = doc.getNumberOfPages();
-      expect(pageCount, label).toBeGreaterThanOrEqual(minPages);
-      const pages = doc.internal.pages as unknown as string[][];
-      for (let page = 1; page <= pageCount; page++) {
-        const footers = pages[page].join('\n').match(/Statement generated .*? Page \d+/g) ?? [];
-        expect(footers, `${label} page ${page}`).toEqual([expect.stringMatching(new RegExp(`Page ${page}$`))]);
-      }
-    }
-  });
-
-  // Layout proof from real text positions: long money values and a 3-line farm name must not overprint.
-  describe.each(['summary', 'detailed'] as const)('long figures and a long farm name (%s)', (mode) => {
-    it('keeps labels clear of figures, the stub inside the page, and the name left of the right column', async () => {
-      const seen = textLog.seen;
-      seen.length = 0;
-      textLog.on = true;
-      try {
-        const big = 123_456_789;
-        const doc = await generateStatementPdf({
-          ...renderedStatement,
-          mode,
-          customer: {
-            ...renderedStatement.customer,
-            farm_name: 'Extremely Long Agricultural Partnership Name With Multiple Generations And Several Family Branches Operating Together LLC',
-            contact_name: 'Pat Contact',
-          },
-          outstanding_balance_cents: big,
-          open_credit_cents: big,
-          prepay_available_cents: big,
-          net_account_position_cents: 0, // gross - credit memos
-          amount_due_cents: -big,
-        });
-        const pageH = doc.internal.pageSize.getHeight();
-        const last = (t: string) => [...seen].reverse().find((e) => e.text === t)!;
-        const rowFigure = (l: Seen) => seen.filter((e) => e.y === l.y && e.x > l.x && e.text.includes('$')).sort((a, b) => a.x - b.x)[0];
-        const labels = ['Gross open:', 'Credits:', 'Available prepayment:', 'Net account position:'].map(last);
-        for (const l of labels) {
-          expect(l, 'label printed').toBeDefined();
-          const f = rowFigure(l);
-          expect(f, `${l.text} has a figure`).toBeDefined();
-          expect(l.x + l.w).toBeLessThan(f.x);
-        }
-        const second = last('Available prepayment:');
-        const payLine = last('Credits and prepayment cover open invoices.');
-        expect(second.y + 3).toBeLessThan(payLine.y - 8);
-        expect(payLine.y + 12).toBeLessThan(pageH - 26);
-        // Header: the wrapped name sits left of the right-hand account column (right edge starts near x=392).
-        const nameLine = seen.find((e) => e.text.startsWith('EXTREMELY LONG'))!;
-        expect(nameLine.x + nameLine.w).toBeLessThan(392);
-      } finally {
-        textLog.on = false;
-      }
-    });
-  });
-
-  it('marks a farm name cut after three header lines with "..." and keeps it left of the right column', async () => {
-    const seen = textLog.seen;
-    seen.length = 0;
-    textLog.on = true;
-    try {
-      const words = 'Agricultural Partnership Generations Family Branches Operating Together Holdings';
-      await generateStatementPdf({
-        ...renderedStatement,
-        customer: { ...renderedStatement.customer, farm_name: `${words} ${words} ${words} ${words} END` },
-      });
-      const header = seen.find((e) => e.lines && e.text.startsWith('AGRICULTURAL'))!;
-      const doc = new (await import('jspdf')).jsPDF({ unit: 'pt', format: 'letter' });
-      doc.setFont('helvetica', 'bold');
-      doc.setFontSize(header.size);
-      expect(header.lines).toHaveLength(3);
-      expect(header.lines![2].endsWith('...')).toBe(true);
-      expect(header.lines!.join(' ')).not.toContain('END');
-      for (const line of header.lines!) expect(header.x + doc.getTextWidth(line)).toBeLessThan(392);
-    } finally {
-      textLog.on = false;
-    }
+    const { pageText } = await render(data);
+    expect(pageText(1)).toContain('-$10.00 Payment Earlier payments (not itemised) -$20.00 Net Due (INV-S): $70.00');
   });
 });
 
+describe('full statement (canvas StmtFullP1/P2)', () => {
+  const item = (name: string, cents: number, extra: Partial<DetailedStatementItem> = {}): DetailedStatementItem => ({
+    product_name: name, epa_registration: '100-1001', rate_per_acre: 32, rate_unit: 'OZ', total_applied: 13_200, total_applied_unit: 'OZ',
+    total_applied_gl_lb: 103.125, gl_lb_unit: 'GL', unit_price_cents: 1_766, total_cost_cents: cents, is_application_fee: false,
+    quantity: 103.125, unit_size: 'GL', product_form: 'liquid', ...extra,
+  });
+  const share = (name: string, pct: number, acres: number, cents: number): InvoiceShare => ({
+    id: name, invoice_id: 'i', customer_id: name, customer_name: name, split_percentage: pct, acres, amount_cents: cents,
+    is_primary: false, sort_order: 0, price_per_acre_cents: null, pricing_note: null, created_at: '',
+  });
+  const full: DetailedStatementData = {
+    ...canvasStatement,
+    mode: 'detailed',
+    transactions: [
+      {
+        ...canvasInvoices[0],
+        price_per_acre: 8.95,
+        items: [item('Glyphosate 54 (2.5 gal)', 182_119), item('Hagie chemical application', 330_000, {
+          epa_registration: null, rate_per_acre: null, total_applied: null, total_applied_gl_lb: null, is_application_fee: true,
+          quantity: 412.5, unit_price_cents: 800,
+        })],
+        shares: [share('ZZ Test Farms (fake)', 50, 206.25, 369_136), share('ZZ Grain LLC (fake)', 30, 123.75, 221_482), share('ZZ Dunn (fake)', 20, 82.5, 147_654)],
+      },
+      {
+        ...canvasInvoices[6],
+        items: [item('ZZ Herbicide (fake) 2.5 gal', 87_240, { epa_registration: '100-1003', quantity: 4, unit_size: 'jug', unit_price_cents: 21_810 })],
+      },
+      ...canvasInvoices.slice(1, 6), ...canvasInvoices.slice(7),
+    ],
+  };
+
+  it('a split job prints the products, the job total, every share and the Net Due', async () => {
+    const { allText } = await render(full);
+    for (const t of [
+      'Product EPA Reg Rate / Acre Total Applied Total Applied GL/LB Unit Price Total Cost',
+      'Glyphosate 54 (2.5 gal) 100-1001 32.00 OZ 13,200.00 OZ 103.125 GL 17.66/GL $1,821.19',
+      'Hagie chemical application', '412.50 AC', '8.00/AC', '$3,300.00',
+      'This account: 50.00% = $3,691.36 (the Amount above)', 'Price per acre: 8.95', 'Whole job (all growers) $7,382.72',
+      'Grower Share Acres Total',
+      'ZZ Test Farms (fake) (this account) 50.00% 206.25 $3,691.36',
+      'ZZ Grain LLC (fake) 30.00% 123.75 $2,214.82',
+      'ZZ Dunn (fake) 20.00% 82.50 $1,476.54',
+      'Total $7,382.72',
+      'Payment received: Check #2214 -$3,000.00 Net Due (CS-2026-0104): $691.36',
+    ]) {
+      expect(allText).toContain(t);
+    }
+  });
+
+  it('a chemical sale prints its product table and a Net Due', async () => {
+    const { allText } = await render(full);
+    expect(allText).toContain('Chemical EPA Reg Quantity Cost Total ZZ Herbicide (fake) 2.5 gal 100-1003 4.00 jug $218.10 $872.40');
+    expect(allText).toContain('Net Due (CS-2026-0195): $872.40');
+  });
+
+  it('every invoice in the full view has its Net Due', async () => {
+    const { allText } = await render(full);
+    for (const tx of full.transactions) expect(allText).toContain(`Net Due (${tx.invoice_number}):`);
+  });
+});
+
+describe('200 invoices and a 3-line farm name', () => {
+  const farm = 'ZZ Test Farms (fake) Agricultural Partnership With Several Generations And Family Branches Operating Together';
+  const many = Array.from({ length: 200 }, (_, i) => invoice(`CS-2026-${String(i + 1).padStart(4, '0')}`, '2026-06-03', 30, 10_000, {
+    grower_names: [farm], activity: i % 3 === 0 ? [pay('2026-07-01', String(1000 + i), -4_000)] : [],
+  }));
+  const gross = many.reduce((s, t) => s + t.balance_cents, 0);
+  const big: DetailedStatementData = {
+    ...canvasStatement,
+    customer: { ...canvasStatement.customer, farm_name: farm },
+    transactions: many,
+    aging: { current_cents: 0, days_30_cents: gross, days_60_cents: 0, days_90_cents: 0, over_120_cents: 0 },
+    outstanding_balance_cents: gross, open_credit_cents: 0, net_account_position_cents: gross, prepay_available_cents: 0, amount_due_cents: gross,
+  };
+
+  it.each(['summary', 'detailed'] as const)('%s: numbered pages, a page header after page 1, the stub on the last page only, no row cut', async (mode) => {
+    const { doc, pageText, pages, seen } = await render({ ...big, mode });
+    const pageH = doc.internal.pageSize.getHeight();
+    expect(pages).toBeGreaterThan(1);
+    expect(pageText(1)).toContain(`1 of ${pages}`);
+    for (let p = 2; p <= pages; p++) {
+      expect(pageText(p)).toContain('Crop RX Solutions \u2013 for ZZ Test Farms (fake)');
+      expect(pageText(p)).toContain(`${p} of ${pages}`);
+    }
+    for (const t of ['Detach and return this part with your payment', 'Amount Paid', 'AGING (OPEN INVOICES)', 'Open invoices (200)']) {
+      expect(seen.filter((e) => e.text.includes(t)).map((e) => e.page), t).toEqual([pages]);
+    }
+    // Every row's cells sit on one page, inside the top and bottom margins.
+    const rowPages = new Map<string, Set<number>>();
+    for (const c of cellLog.cells) {
+      const key = `${c.table}:${c.row}`;
+      rowPages.set(key, (rowPages.get(key) ?? new Set()).add(c.page));
+      expect(c.bottom).toBeLessThanOrEqual(pageH - 30);
+      expect(c.top).toBeGreaterThanOrEqual(20);
+    }
+    for (const [key, set] of rowPages) expect(set.size, key).toBe(1);
+    for (const tx of many) expect(pageText(pages) + seen.map((e) => e.text).join(' ')).toContain(`Net Due (${tx.invoice_number}):`);
+  });
+
+  it('every text stays inside the page margins on every page', async () => {
+    const { doc, seen } = await render(big);
+    const pageW = doc.internal.pageSize.getWidth();
+    const pageH = doc.internal.pageSize.getHeight();
+    for (const e of seen) {
+      expect(e.x, e.text).toBeGreaterThanOrEqual(29);
+      expect(e.x + e.w, e.text).toBeLessThanOrEqual(pageW - 29);
+      expect(e.y, e.text).toBeLessThanOrEqual(pageH - 20);
+    }
+  });
+
+  it('cuts the farm name after three address lines with "..."', async () => {
+    const words = 'Agricultural Partnership Generations Family Branches Operating Together Holdings';
+    const { seen } = await render({ ...small, customer: { ...small.customer, contact_name: null, farm_name: `${words} ${words} ${words} ${words} END` } });
+    const block = seen.find((e) => e.lines && e.text.startsWith('AGRICULTURAL'))!;
+    expect(block.lines!.slice(0, 3).join(' ')).not.toContain('END');
+    expect(block.lines![2].endsWith('...')).toBe(true);
+  });
+});
+
+describe('balance edge cases (real renderer)', () => {
+  it('fails closed when the live RPC has not deployed balance disclosure fields', async () => {
+    const legacy = { ...small, open_credit_cents: undefined, net_account_position_cents: undefined } as unknown as DetailedStatementData;
+    await expect(generateStatementPdf(legacy)).rejects.toThrow('balance disclosure is not ready');
+  });
+
+  it('fails closed when an invoice has no activity rows (database not yet updated)', async () => {
+    const legacy = { ...small, transactions: [{ ...small.transactions[0], activity: undefined }] } as unknown as DetailedStatementData;
+    await expect(generateStatementPdf(legacy)).rejects.toThrow('balance disclosure is not ready');
+  });
+
+  it('nets unapplied credit memos in the header, totals and stub', async () => {
+    const { allText, pages } = await render(small);
+    expect(pages).toBe(1);
+    expect(allText).toContain('Balance $75.00');
+    expect(allText).toContain('After -$25.00 unapplied credit memos');
+    expect(allText).toContain('Unapplied credit memos -$25.00');
+    expect(allText).toContain('Total open $100.00 \u00b7 Less credit memos -$25.00');
+    expect(allText).not.toMatch(/prepay/i);
+  });
+
+  it('memo and prepayment together: $100.00 - $25.00 - $10.00 = $65.00', async () => {
+    const { allText } = await render({ ...small, prepay_available_cents: 1_000, amount_due_cents: 6_500 });
+    expect(allText).toContain('After -$25.00 unapplied credit memos and -$10.00 available prepayment');
+    expect(allText).toContain('Available prepayment -$10.00');
+    expect(allText).toContain('Less credit memos -$25.00 \u00b7 Less available prepayment -$10.00');
+    expect(allText).toContain('Balance $65.00');
+  });
+
+  it.each([
+    ['credits cover the invoices', { open_credit_cents: 12_500, net_account_position_cents: -2_500, amount_due_cents: -2_500 }, 'Credits cover open invoices.'],
+    ['credits exactly cover the invoices', { open_credit_cents: 10_000, net_account_position_cents: 0, amount_due_cents: 0 }, 'Credits cover open invoices.'],
+    ['prepayment covers the invoices', { open_credit_cents: 0, net_account_position_cents: 10_000, prepay_available_cents: 10_000, amount_due_cents: 0 }, 'Credits and prepayment cover open invoices.'],
+  ])('%s: no remit-to address or Amount Paid line, call before paying', async (_label, figures, line) => {
+    const { allText } = await render({ ...small, ...figures });
+    expect(allText).not.toContain('PLEASE MAIL WITH PAYMENT TO');
+    expect(allText).not.toContain('Amount Paid');
+    expect(allText).not.toContain('9100 E 2000th Ave');
+    expect(allText).toContain('CONTACT CROP RX BEFORE PAYMENT');
+    expect(allText).toContain(line);
+    expect(allText).toContain('Call before sending payment.');
+    expect(allText).toContain('Phone: 618-843-0413');
+    expect(allText).toContain('Website: www.croprxsolutions.com');
+  });
+
+  it('prints a prepayment above 2^46 dollars from exact cents', async () => {
+    const huge = {
+      ...small,
+      transactions: [{ ...small.transactions[0], total_amount_cents: 7036874417766401, balance_cents: 7036874417766401, net_due_cents: 7036874417766401 }],
+      outstanding_balance_cents: 7036874417766401, net_account_position_cents: 7036874417766401, prepay_available_cents: 7036874417766401,
+      open_credit_cents: 0, amount_due_cents: 0,
+    } as unknown as DetailedStatementData;
+    const { allText } = await render(huge);
+    expect(allText).toContain('-$70,368,744,177,664.01');
+  });
+
+  it('long figures stay inside the page on page 1 and in the stub', async () => {
+    const big = 123_456_789_012;
+    const { doc, seen } = await render({
+      ...small,
+      transactions: [{ ...small.transactions[0], total_amount_cents: big, balance_cents: big, net_due_cents: big }],
+      aging: { ...small.aging, current_cents: big },
+      outstanding_balance_cents: big, open_credit_cents: 0, net_account_position_cents: big, prepay_available_cents: 1, amount_due_cents: big - 1,
+    });
+    const pageW = doc.internal.pageSize.getWidth();
+    for (const e of seen) expect(e.x + e.w, e.text).toBeLessThanOrEqual(pageW - 29);
+    // The header Balance label never overprints its figure.
+    const label = seen.find((e) => e.text === 'Balance')!;
+    const figure = seen.find((e) => e.y === label.y && e.text.startsWith('$'))!;
+    expect(label.x + label.w).toBeLessThan(figure.x);
+  });
+
+  it('keeps every line of a long billing address', async () => {
+    const lines = ['Line one of a long street address', 'Second address line for suite', 'Third address line', 'Fourth address line', 'Fifth address line'];
+    const { allText } = await render({ ...small, customer: { ...small.customer, billing_address: lines.join(' ') } });
+    for (const word of ['FIFTH', 'FOURTH', 'SUITE']) expect(allText).toContain(word);
+  });
+
+  it('prints the Settings name, address and phone in the letterhead; the remit-to block keeps its own address', async () => {
+    companyInfo.load.mockResolvedValueOnce({ name: 'Test Ag Co', phone: '555-0199', email: '', address: '4400 Example Rd, Settingstown, IL 62999' });
+    const { pageText } = await render(small);
+    const p1 = pageText(1);
+    expect(p1).toContain('Test Ag Co');
+    expect(p1).toContain('4400 Example Rd');
+    expect(p1).toContain('555-0199');
+    expect(p1).toContain('9100 E 2000th Ave');
+    expect(p1).not.toContain('West York');
+  });
+
+  it('a statement with no invoices still renders one page with its totals', async () => {
+    const { pages, allText } = await render({ ...small, transactions: [], outstanding_balance_cents: 0, open_credit_cents: 0, net_account_position_cents: 0, amount_due_cents: 0 });
+    expect(pages).toBe(1);
+    expect(allText).toContain('Open invoices (0) $0.00');
+  });
+});
+
+// Sample PDFs for a human look: STATEMENT_SAMPLES_DIR=<folder> npx vitest run src/lib/statementPdf.render.test.ts
+describe.runIf(process.env.STATEMENT_SAMPLES_DIR)('sample PDFs', () => {
+  it('writes condensed, full and 200-invoice samples', async () => {
+    const { writeFileSync } = await import('node:fs');
+    const fullSample = { ...canvasStatement, mode: 'detailed' as const, transactions: canvasStatement.transactions.map((t) => ({
+      ...t,
+      price_per_acre: t.total_acres ? Math.round(t.total_amount_cents / t.total_acres) / 100 : null,
+      items: [{
+        product_name: t.invoice_type === 'chemical_sale' ? 'ZZ Herbicide (fake) 2.5 gal' : 'ZZ Glyphosate (fake) 2.5 gal', epa_registration: '100-1001',
+        rate_per_acre: 32, rate_unit: 'OZ', total_applied: 13_200, total_applied_unit: 'OZ', total_applied_gl_lb: 103.125, gl_lb_unit: 'GL',
+        unit_price_cents: 1_766, total_cost_cents: t.total_amount_cents, is_application_fee: false, quantity: 4, unit_size: 'GL', product_form: 'liquid',
+      }],
+      shares: t.grower_names && t.grower_names.length > 1 ? t.grower_names.map((n, i) => ({
+        id: n, invoice_id: 'i', customer_id: n, customer_name: n, split_percentage: [50, 30, 20][i], acres: 100, amount_cents: i === 0 ? t.total_amount_cents : 100_000,
+        is_primary: i === 0, sort_order: i, price_per_acre_cents: null, pricing_note: null, created_at: '',
+      })) : [],
+    })) };
+    const farm = 'ZZ Test Farms (fake) Agricultural Partnership With Several Generations And Family Branches Operating Together';
+    const many = Array.from({ length: 200 }, (_, i) => invoice(`CS-2026-${String(i + 1).padStart(4, '0')}`, '2026-06-03', 30, 10_000, {
+      grower_names: [farm], activity: i % 3 === 0 ? [pay('2026-07-01', String(1000 + i), -4_000)] : [],
+    }));
+    const gross = many.reduce((s, t) => s + t.balance_cents, 0);
+    const big = { ...canvasStatement, customer: { ...canvasStatement.customer, farm_name: farm }, transactions: many,
+      aging: { current_cents: 0, days_30_cents: gross, days_60_cents: 0, days_90_cents: 0, over_120_cents: 0 },
+      outstanding_balance_cents: gross, net_account_position_cents: gross, prepay_available_cents: 0, amount_due_cents: gross };
+    for (const [name, data] of [['condensed', canvasStatement], ['full', fullSample], ['200-invoices', big]] as const) {
+      const doc = await generateStatementPdf(data);
+      writeFileSync(`${process.env.STATEMENT_SAMPLES_DIR}/statement-${name}.pdf`, Buffer.from(doc.output('arraybuffer')));
+    }
+  });
+});

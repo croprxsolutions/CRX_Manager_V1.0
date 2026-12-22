@@ -6,6 +6,14 @@ const NOT_READY =
 const isCents = (value: unknown): value is number =>
   typeof value === 'number' && Number.isSafeInteger(value);
 
+/** T2.1: an invoice's activity rows take its total to its balance exactly; anything else is not printed. */
+const activityAddsUp = (tx: DetailedStatementData['transactions'][number]) =>
+  isCents(tx.total_amount_cents) &&
+  isCents(tx.balance_cents) &&
+  Array.isArray(tx.activity) &&
+  tx.activity.every((row) => isCents(row?.amount_cents)) &&
+  tx.total_amount_cents + tx.activity.reduce((sum, row) => sum + row.amount_cents, 0) === tx.balance_cents;
+
 /** What the screen asked for; a payload for anything else is refused (never printed). */
 export type StatementRequest = { customerId: string; asOfDate: string; mode: 'summary' | 'detailed' };
 
@@ -14,7 +22,7 @@ export type StatementRequest = { customerId: string; asOfDate: string; mode: 'su
  * rejects legacy or inconsistent RPC payloads before a customer-facing document can be generated.
  * `netAccountPositionCents` carries the payload's `amount_due_cents` (after credit memos and available prepayment);
  * the payload's own `net_account_position_cents` (credit memos only) must still equal gross - credits.
- * A missing figure is never treated as zero.
+ * A missing figure is never treated as zero, and every invoice's activity rows must take its total to its balance.
  */
 export function getStatementAccountPosition(data: DetailedStatementData, request?: StatementRequest) {
   const gross = data.outstanding_balance_cents;
@@ -31,6 +39,7 @@ export function getStatementAccountPosition(data: DetailedStatementData, request
     prepay < 0 ||
     gross - credits - prepay !== due ||
     data.net_account_position_cents !== gross - credits ||
+    !(data.transactions ?? []).every(activityAddsUp) ||
     (request &&
       (data.customer?.id !== request.customerId ||
         data.as_of_date !== request.asOfDate ||
@@ -44,6 +53,18 @@ export function getStatementAccountPosition(data: DetailedStatementData, request
     openCreditCents: credits,
     availablePrepayCents: prepay,
     netAccountPositionCents: due,
+  };
+}
+
+/** The stub's four aging buckets from the payload's five: 90-119 and 120+ print together as 90+. */
+export function statementAging4(aging: DetailedStatementData['aging']) {
+  const d90_plus = aging.days_90_cents + aging.over_120_cents;
+  return {
+    d0_29: aging.current_cents,
+    d30_59: aging.days_30_cents,
+    d60_89: aging.days_60_cents,
+    d90_plus,
+    total: aging.current_cents + aging.days_30_cents + aging.days_60_cents + d90_plus,
   };
 }
 

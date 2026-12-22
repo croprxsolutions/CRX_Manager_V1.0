@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { getStatementAccountPosition, reminderCoveredByCredit } from './statementBalance';
+import { getStatementAccountPosition, reminderCoveredByCredit, statementAging4 } from './statementBalance';
 import type { DetailedStatementData } from '../types';
 
 /**
@@ -182,6 +182,43 @@ describe('getStatementAccountPosition with available prepayment (#3629)', () => 
       amount_due_cents: 100_01, // prepayment not netted
     } as unknown as DetailedStatementData;
     expect(() => getStatementAccountPosition(broken)).toThrow(/balance disclosure is not ready/);
+  });
+});
+
+/** T2.1: every invoice's printed rows must take its total to its balance, or the statement is not printed. */
+describe('getStatementAccountPosition activity rows (T2.1)', () => {
+  const tx = (total: number, balance: number, amounts: unknown[] | undefined) => ({
+    invoice_number: 'INV-1',
+    total_amount_cents: total,
+    balance_cents: balance,
+    activity: amounts?.map((amount_cents) => ({
+      kind: 'payment', date: '2026-07-15', reference: null, description: 'Payment received: Check #1', amount_cents, is_summary: false,
+    })),
+  });
+  const payload = (...transactions: unknown[]) => ({ ...base, transactions }) as unknown as DetailedStatementData;
+
+  it('accepts invoices whose total plus activity equals the balance', () => {
+    expect(() => getStatementAccountPosition(payload(tx(369_136, 69_136, [-300_000]), tx(500, 500, [])))).not.toThrow();
+  });
+
+  it('accepts a positive (returned check) row', () => {
+    expect(() => getStatementAccountPosition(payload(tx(10_000, 10_000, [-10_000, 10_000])))).not.toThrow();
+  });
+
+  it.each([
+    ['one cent short', tx(369_136, 69_136, [-299_999])],
+    ['activity missing (database not yet updated)', tx(10_000, 10_000, undefined)],
+    ['an amount that is not whole cents', tx(10_000, 9_999.5, [-0.5])],
+  ])('throws the not-ready message when an invoice does not add up: %s', (_label, bad) => {
+    expect(() => getStatementAccountPosition(payload(tx(500, 500, []), bad))).toThrow(/balance disclosure is not ready/);
+  });
+});
+
+describe('statementAging4 (the stub\'s four buckets)', () => {
+  it('folds 90-119 and 120+ into 90+ and totals the five buckets', () => {
+    expect(statementAging4({
+      current_cents: 207190, days_30_cents: 430395, days_60_cents: 227865, days_90_cents: 500000, over_120_cents: 312811,
+    })).toEqual({ d0_29: 207190, d30_59: 430395, d60_89: 227865, d90_plus: 812811, total: 1678261 });
   });
 });
 

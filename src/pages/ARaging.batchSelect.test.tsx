@@ -81,7 +81,7 @@ vi.mock('../lib/db', async () => {
           if (H.statementError[id]) return reply([], { message: H.statementError[id] });
           return reply({
             customer: { id, farm_name: `Farm ${id}`, email: `${id}@example.com` },
-            transactions: [{ id: `t-${id}` }],
+            transactions: [{ id: `t-${id}`, total_amount_cents: 100, balance_cents: 100, activity: [] }],
             as_of_date: String(args.p_as_of_date), mode: String(args.p_mode),
             outstanding_balance_cents: 100, open_credit_cents: 0, prepay_available_cents: 0,
             amount_due_cents: 100, net_account_position_cents: 100,
@@ -225,7 +225,7 @@ describe('AR Aging batch statements: Select All with a search', () => {
 
     H.rpcCalls = [];
     fireEvent.click(screen.getByRole('button', { name: /Batch Print \(2\)/ }));
-    fireEvent.click(await screen.findByRole('button', { name: /Generate .* Statement/ }));
+    fireEvent.click(await screen.findByRole('button', { name: /Download PDF/ }));
     await waitFor(() => expect(statementCalls()).toHaveLength(2));
     expect(statementCalls().sort()).toEqual(['c1', 'c2']);
   });
@@ -476,7 +476,7 @@ describe('AR Aging statement emails with prepayment (#3629)', () => {
     await emailAll();
     H.statementOverride.c2 = { transactions: [], customer: { id: 'someone-else', farm_name: 'X', email: 'x@example.com' } };
     fireEvent.click(screen.getByRole('button', { name: /Batch Print \(2\)/ }));
-    fireEvent.click(await screen.findByRole('button', { name: /Generate .* Statement/ }));
+    fireEvent.click(await screen.findByRole('button', { name: /Download PDF/ }));
     await waitFor(() => expect(H.toast).toHaveBeenCalledWith('error', expect.any(String)));
     expect(downloadBatchStatements).not.toHaveBeenCalled();
   });

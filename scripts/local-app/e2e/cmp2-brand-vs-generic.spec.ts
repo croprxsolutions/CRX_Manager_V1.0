@@ -29,12 +29,18 @@ const state = () => localSql(`
     (SELECT jsonb_agg(r ORDER BY r.id) FROM public.product_rates r WHERE parent_id = '${id(101)}')
   );`);
 
+// The label on file for the two families whose printed digits the walkthrough verifies.
+const labelUrl = 'https://example.invalid/cmp2-proof-label.pdf';
+
 function seed(actor: string) {
   if (localSql(`SELECT count(*) FROM public.product_parents WHERE id = '${id(101)}';`) === '0') {
     localSql(readFileSync(new URL('../../smoke/fixtures/cmp2-brand-vs-generic.sql', import.meta.url), 'utf8'));
   }
   // The shared fixture supplies products only. Start with one automatic copy and three reviewed picks.
+  // Printed digits count only against the label on file, so these two registrations need one. The rest have none.
   localSql(`BEGIN;
+    UPDATE public.epa_registrations SET label_url = '${labelUrl}'
+      WHERE epa_registration IN ('90000-1001', '90000-1002') AND label_url IS NULL;
     INSERT INTO public.cmp_generic_parents(parent_id, enabled, set_by) VALUES
       ${[102, 104, 105, 106, 107, 111, 113].map(n => `('${id(n)}', true, '${actor}')`).join(',')}
       ON CONFLICT (parent_id) DO NOTHING;
@@ -878,16 +884,32 @@ async function verifyCopyManagement(page: Page) {
   await expect(row(page)).toContainText(/Copy one 1 gal.*automatic/);
 }
 
-async function correctPrintedStrength(page: Page, product: number, printed: string) {
+async function previewPrintedStrength(page: Page, product: number, printed: string, link = labelUrl) {
   await page.goto('/products/' + id(product));
   await button(page, 'Correct from label').click();
   const dialog = page.getByRole('dialog');
   await dialog.getByRole('checkbox', { name: /CMP2 Proof Glyphosate/i }).check();
   await dialog.getByLabel('Strength on the label').fill(printed);
-  await dialog.locator('#label-url').fill('https://example.invalid/cmp2-proof-label.pdf');
+  await dialog.locator('#label-url').fill(link);
   await dialog.locator('#label-fix-reason').fill('Invented comparison precision walkthrough');
   await dialog.getByRole('button', { name: 'Preview', exact: true }).click();
-  const preview = dialog.locator('section[aria-live="polite"]');
+  return { dialog, preview: dialog.locator('section[aria-live="polite"]') };
+}
+
+async function verifyUnprovenPrecision(page: Page) {
+  // No label on file for this registration: the digits show, but never as verified.
+  const missing = await previewPrintedStrength(page, 331, '4.10');
+  await expect(missing.preview).toContainText('4.10 lb/gal');
+  await expect(missing.preview).toContainText('Printed precision requires a current label recheck');
+  await expect(missing.preview).not.toContainText('Printed precision verified');
+  // Another document is refused outright.
+  const other = await previewPrintedStrength(page, 301, '2.10', 'https://example.invalid/another-label.pdf');
+  await expect(other.preview).toContainText('This correction would be refused');
+  await expect(other.dialog.getByRole('button', { name: 'Save correction' })).toBeDisabled();
+}
+
+async function correctPrintedStrength(page: Page, product: number, printed: string) {
+  const { dialog, preview } = await previewPrintedStrength(page, product, printed);
   await expect(preview).toContainText(printed + ' lb/gal');
   await expect(preview).toContainText('Printed precision verified');
   const response = page.waitForResponse(res => res.url().includes('/rpc/correct_parent_chemistry_from_label')
@@ -900,6 +922,7 @@ async function correctPrintedStrength(page: Page, product: number, printed: stri
 }
 
 async function verifyLabelPrecision(page: Page) {
+  await verifyUnprovenPrecision(page);
   const before = snapshotCatalog();
   try {
     await correctPrintedStrength(page, 311, '2.14');

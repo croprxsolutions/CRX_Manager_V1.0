@@ -1,11 +1,12 @@
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { beforeEach, expect, it, vi } from 'vitest';
 
-const H = vi.hoisted(() => ({ rpc: vi.fn(), auth: vi.fn(), toast: vi.fn(), session: vi.fn() }));
+const H = vi.hoisted(() => ({ rpc: vi.fn(), auth: vi.fn(), toast: vi.fn(), session: vi.fn(), capture: vi.fn() }));
 vi.mock('../lib/db', async (original) => ({
   ...(await original<typeof import('../lib/db')>()), supabaseUntyped: { rpc: H.rpc }, supabase: { auth: { onAuthStateChange: H.session } },
 }));
 vi.mock('../contexts/AuthContext', () => ({ useAuth: H.auth }));
+vi.mock('../lib/sentry', () => ({ Sentry: { captureException: H.capture } }));
 vi.mock('../components/ui/Toast', () => ({ useToast: () => ({ toast: H.toast }) }));
 import BrandVsGeneric from './BrandVsGeneric';
 import type { CmpComparison } from '../types';
@@ -990,4 +991,44 @@ it.each(['refused', 'uncertain'])('holds management open across a renewal so a %
   expect(toggle).toHaveAttribute('aria-expanded', 'true');
   if (outcome === 'refused') expect(H.toast).toHaveBeenCalledWith('error', expect.stringContaining('Another change'));
   else expect(await screen.findByText(/save could not be confirmed/)).toBeVisible();
+});
+
+it('makes the same person wait for an earlier save after signing back in, then reads the stored choice', async () => {
+  const view = await load();
+  await reviewReference();
+  const write = Promise.withResolvers<unknown>();
+  H.rpc.mockReturnValueOnce(write.promise);
+  click('Save for everyone');
+  H.auth.mockReturnValue({ ...admin, session: { user: { id: 'user', last_sign_in_at: 'b' }, expires_at: 2 } });
+  view.rerender(<BrandVsGeneric />);
+  await screen.findByText(/Saving shared choice/);
+  const before = H.rpc.mock.calls.length;
+  expect(screen.getByRole('button', { name: 'Reference generics' })).toBeDisabled();
+  await act(async () => write.resolve({ data: { success: true } }));
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Reference generics' })).toBeEnabled());
+  expect(H.rpc.mock.calls.slice(before).map(([op]) => op)).toContain('list_cmp_options');
+  expect(screen.queryByText(/Saving shared choice/)).toBeNull();
+});
+
+it('reports a failed read without the server message, and stays quiet about a refused login', async () => {
+  await load();
+  H.rpc.mockResolvedValueOnce({ data: null, error: { code: '57014', message: 'timeout near Secret Product $12.34' } });
+  choose('Selling tier', '2');
+  await screen.findByText(/Comparison unavailable/);
+  expect(H.capture).toHaveBeenCalledExactlyOnceWith(new Error('Brand vs Generic read failed'),
+    { tags: { cmp_read: 'get_brand_vs_generic', cmp_code: '57014' } });
+  H.rpc.mockResolvedValueOnce({ data: null, error: { code: '42501', message: 'CMP_ACCESS_DENIED' } });
+  click('Try again');
+  await waitFor(() => expect(H.rpc.mock.calls.at(-1)?.[0]).toBe('list_cmp_options'));
+  expect(H.capture).toHaveBeenCalledOnce();
+});
+
+it('says how many rows the chosen sort cannot rank', async () => {
+  const blocked = comparison();
+  blocked.data.rows[0].problems = ['Ingredient weight exceeds approved density'];
+  H.rpc.mockImplementation(async name => name === 'list_cmp_options' ? picker : blocked);
+  await load();
+  expect(screen.queryByText(/cannot be ranked/)).toBeNull();
+  choose('Sort by', 'brand_price');
+  expect(await screen.findByText('1 of these cannot be ranked by this sort and are listed last.')).toBeInTheDocument();
 });

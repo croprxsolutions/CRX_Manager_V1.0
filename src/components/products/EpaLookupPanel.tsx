@@ -12,12 +12,15 @@ import {
   type NumberSummary, type ParentEpaState,
 } from '../../lib/epaProposals';
 import EpaProposalModal from './EpaProposalModal';
+import EpaAddRegistrationModal from './EpaAddRegistrationModal';
 
 interface LookupError {
   message: string;
   lookupId: string | null;
   previousId?: string;
   refusal: boolean;
+  /** The number has no registration record yet: an admin can add it. */
+  missing?: boolean;
 }
 
 function newestLookup(state: ParentEpaState, number: string) {
@@ -47,7 +50,7 @@ function hasAnswer(state: ParentEpaState, number: string, error: LookupError) {
 function lookupFailureMessage(error: unknown, lookupId: string | null): string {
   switch (refusalCode(error)) {
     case 'EPA_REGISTRATION_MISSING':
-      return 'This EPA registration has not been added. Add it on the registration screen, then try again.';
+      return 'This EPA registration has not been added. Use Add registration, then try the lookup again.';
     case 'EPA_REGISTRATION_NOT_SEEDED':
       return 'EPA registrations have not been set up yet. Ask an admin to set them up, then try again.';
     case 'EPA_NUMBER_INVALID':
@@ -60,6 +63,22 @@ function lookupFailureMessage(error: unknown, lookupId: string | null): string {
         ? 'The EPA lookup failed. Try again.'
         : 'The EPA lookup result could not be confirmed. Check the status before trying again.';
   }
+}
+
+/** The row's refusal text, its Add registration button for a missing registration, and the note after adding one. */
+function RowMessages({ error, note, canAdd, addDisabled, onAdd }: { error?: LookupError; canAdd: boolean; note?: string; addDisabled: boolean; onAdd: () => void }) {
+  return (
+    <>
+      {error && <p role="alert" className="mt-1 text-sm text-red-600">{error.message}</p>}
+      {canAdd && error?.missing && <Button size="sm" className="mt-1" disabled={addDisabled} onClick={onAdd}>Add registration</Button>}
+      {note && <p role="status" className="mt-1 text-sm text-secondary">{note}</p>}
+    </>
+  );
+}
+
+function addedText(postedSales: number) {
+  if (postedSales === 0) return 'Registration added. You can run the lookup now.';
+  return `Registration added. ${postedSales} posted invoice line${postedSales === 1 ? '' : 's'} under this number still need restricted-use records.`;
 }
 
 function actionLabel(summary: NumberSummary, busy: boolean) {
@@ -104,6 +123,25 @@ function KeptDifferences({ summary }: { summary: NumberSummary }) {
   );
 }
 
+/** The Add registration form for a missing number, and the note left on its row once it is saved. */
+function useAddRegistration(profileId: string, mounted: { current: boolean }, clearError: (number: string) => void, reload: () => void) {
+  const { toast } = useToast();
+  const [adding, setAdding] = useState<string | null>(null);
+  const [addedNote, setAddedNote] = useState<Partial<Record<string, string>>>({});
+  const addModal = adding && (
+    <EpaAddRegistrationModal epaNumber={adding} profileId={profileId} onClose={() => setAdding(null)}
+      onAdded={(postedSales) => {
+        if (!mounted.current) return;
+        setAdding(null);
+        clearError(adding);
+        setAddedNote((notes) => ({ ...notes, [adding]: addedText(postedSales) }));
+        toast('success', `EPA registration ${adding} added.`);
+        reload();
+      }} />
+  );
+  return { addModal, addedNote, setAdding };
+}
+
 /**
  * DM-4: look up each EPA number on a parent (its own, each size's and each brand's, one by one), and review what EPA
  * proposes. Admin only. The rows are always re-read from the database after a reply; the reply itself is not trusted.
@@ -140,6 +178,7 @@ export default function EpaLookupPanel({ parentId, profileId, reloadKey, epaRefu
   // Ticks and unconfirmed-save keys per proposal version, kept across closing and reopening the review.
   const [drafts] = useState(() => new Map<string, EpaProposalDraft>());
   const reload = useCallback(() => setAttempt((n) => n + 1), []);
+  const { addModal, addedNote, setAdding } = useAddRegistration(profileId, mounted, (number) => setLookupErrors((errors) => ({ ...errors, [number]: undefined })), reload);
   const loadKey = `${parentId}|${reloadKey}|${attempt}`;
 
   useEffect(() => {
@@ -214,7 +253,7 @@ export default function EpaLookupPanel({ parentId, profileId, reloadKey, epaRefu
         setLookupErrors((errors) => {
           const prior = errors[epaNumber];
           if (prior?.refusal && !refusal && !hasAnswer(loaded.state, epaNumber, prior)) return errors;
-          return { ...errors, [epaNumber]: { message: lookupFailureMessage(error, lookupId), lookupId, previousId, refusal } };
+          return { ...errors, [epaNumber]: { message: lookupFailureMessage(error, lookupId), lookupId, previousId, refusal, missing: refusalCode(error) === 'EPA_REGISTRATION_MISSING' } };
         });
       }
     } finally {
@@ -309,14 +348,13 @@ export default function EpaLookupPanel({ parentId, profileId, reloadKey, epaRefu
                 </div>
               </div>
               {pending && !canContinue && <p className="text-sm text-secondary">Another admin started this lookup. Check again within 30 minutes.</p>}
-              {error && !recordedOutcome && (
-                <p role="alert" className="mt-1 text-sm text-red-600">{error.message}</p>
-              )}
+              <RowMessages canAdd={linked} error={recordedOutcome ? undefined : error} note={addedNote[epaNumber]} addDisabled={lookupsBlocked} onAdd={() => setAdding(epaNumber)} />
               <KeptDifferences summary={summary} />
             </li>
           );
         })}
       </ul>
+      {addModal}
       {reviewed && (
         <EpaProposalModal key={`${reviewed.id}:${reviewed.proposal_version}`} proposal={reviewed} draft={draftFor(reviewed)} profileId={profileId}
           onClose={() => setReviewing(null)}

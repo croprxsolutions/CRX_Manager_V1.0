@@ -74,7 +74,7 @@ for (const outcome of [
     // The customer was turned off by someone else after this list loaded, so the server refuses the set.
     if (outcome.name === 'refused') localSql(`UPDATE public.customers SET is_active = false WHERE id = '${outcome.target.id}'`);
     await button(page, 'Assign sales rep').click();
-    await page.getByLabel('Sales representative').selectOption({ label: repName });
+    await page.getByLabel('Sales representative', { exact: true }).selectOption({ label: repName });
     let outage = true;
     await page.route('**/rest/v1/customers?*', (route) =>
       outage && route.request().method() === 'GET' ? route.fulfill({ status: 500, json: { message: 'invented outage' } }) : route.fallback());

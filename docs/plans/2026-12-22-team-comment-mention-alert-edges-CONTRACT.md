@@ -31,3 +31,4 @@ When someone can comment only because a linked record names them, should they be
 - A skipped alert (write failure) leaves only a server warning and is not resent; the comment keeps its mentions.
 - Someone tagged while the task was deleted or while deactivated is not alerted on restore or reactivation (remove and re-tag).
 - The poster's own active status is not checked (pre-existing; posting needs only a signed-in user): logged in the entry.
+- A task deleted at the very same moment a comment is saved can still let one alert out (the deleted check is an unlocked read). Locking the task row on every comment would slow the board for a harmless stray alert.

@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import type { DetailedStatementActivity, DetailedStatementData, DetailedStatementItem, DetailedStatementTransaction, InvoiceShare } from '../types';
+import type { DetailedStatementActivity, DetailedStatementData, DetailedStatementItem, DetailedStatementTransaction, DetailedStatementShare } from '../types';
 import { DEFAULT_COMPANY_INFO } from './companyInfo';
 import { generateStatementPdf } from './statementPdf';
 
@@ -196,9 +196,9 @@ describe('full statement (canvas StmtFullP1/P2)', () => {
     total_applied_gl_lb: 103.125, gl_lb_unit: 'GL', unit_price_cents: 1_766, total_cost_cents: cents, is_application_fee: false,
     quantity: 103.125, unit_size: 'GL', product_form: 'liquid', ...extra,
   });
-  const share = (name: string, pct: number, acres: number, cents: number): InvoiceShare => ({
-    id: name, invoice_id: 'i', customer_id: name, customer_name: name, split_percentage: pct, acres, amount_cents: cents,
-    is_primary: false, sort_order: 0, price_per_acre_cents: null, pricing_note: null, created_at: '',
+  const share = (name: string, pct: number, acres: number, cents: number, customerId: string | null = `id-${name}`): DetailedStatementShare => ({
+    customer_id: customerId, customer_name: name, split_percentage: pct, acres, amount_cents: cents,
+    is_primary: false, price_per_acre_cents: null, pricing_note: null,
   });
   const full: DetailedStatementData = {
     ...canvasStatement,
@@ -211,7 +211,7 @@ describe('full statement (canvas StmtFullP1/P2)', () => {
           epa_registration: null, rate_per_acre: null, total_applied: null, total_applied_gl_lb: null, is_application_fee: true,
           quantity: 412.5, unit_price_cents: 800,
         })],
-        shares: [share('ZZ Test Farms (fake)', 50, 206.25, 369_136), share('ZZ Grain LLC (fake)', 30, 123.75, 221_482), share('ZZ Dunn (fake)', 20, 82.5, 147_654)],
+        shares: [share('ZZ Test Farms (fake)', 50, 206.25, 369_136, 'customer-render'), share('ZZ Grain LLC (fake)', 30, 123.75, 221_482), share('ZZ Dunn (fake)', 20, 82.5, 147_654)],
       },
       {
         ...canvasInvoices[6],
@@ -261,10 +261,30 @@ describe('full statement (canvas StmtFullP1/P2)', () => {
   });
 
   it('no share matching this account: no "This account" line', async () => {
-    const { allText } = await render({ ...full, customer: { ...full.customer, farm_name: 'ZZ Someone Else (fake)' } });
+    const { allText } = await render({ ...full, customer: { ...full.customer, id: 'customer-someone-else' } });
     expect(allText).not.toContain('This account:');
     expect(allText).not.toContain('(this account)');
     expect(allText).toContain('Whole job (all growers) $7,382.72');
+  });
+
+  it('"this account" is matched by customer id, not by farm name', async () => {
+    // Two growers with this account's farm name: only the share carrying this customer's id is tagged; a share with
+    // no customer id never matches, even with the same name.
+    const tx = full.transactions[0];
+    const sameName = [
+      share('ZZ Test Farms (fake)', 40, 165, 295_309, 'customer-other-same-name'),
+      share('ZZ Test Farms (fake)', 35, 144.37, 258_395, 'customer-render'),
+      share('ZZ Test Farms (fake)', 25, 103.13, 184_568, null),
+    ];
+    const { allText } = await render({ ...full, transactions: [{ ...tx, shares: sameName }] });
+    expect(allText).toContain('This account: 35.00% = $2,583.95');
+    expect(allText.match(/\(this account\)/g)).toHaveLength(1);
+    expect(allText).toContain('ZZ Test Farms (fake) (this account) 35.00% 144.37 $2,583.95');
+    expect(allText).not.toContain('This account: 40.00%');
+
+    const { allText: none } = await render({ ...full, transactions: [{ ...tx, shares: sameName.map((s) => ({ ...s, customer_id: null })) }] });
+    expect(none).not.toContain('This account:');
+    expect(none).not.toContain('(this account)');
   });
 
   it('an invoice whose product table runs over a page says so on both pages and repeats its row', async () => {
@@ -463,8 +483,8 @@ describe.runIf(process.env.STATEMENT_SAMPLES_DIR)('sample PDFs', () => {
         unit_price_cents: 1_766, total_cost_cents: t.total_amount_cents, is_application_fee: false, quantity: 4, unit_size: 'GL', product_form: 'liquid',
       }],
       shares: t.grower_names && t.grower_names.length > 1 ? t.grower_names.map((n, i) => ({
-        id: n, invoice_id: 'i', customer_id: n, customer_name: n, split_percentage: [50, 30, 20][i], acres: 100, amount_cents: i === 0 ? t.total_amount_cents : 100_000,
-        is_primary: i === 0, sort_order: i, price_per_acre_cents: null, pricing_note: null, created_at: '',
+        customer_id: i === 0 ? canvasStatement.customer.id : `id-${n}`, customer_name: n, split_percentage: [50, 30, 20][i], acres: 100, amount_cents: i === 0 ? t.total_amount_cents : 100_000,
+        is_primary: i === 0, price_per_acre_cents: null, pricing_note: null,
       })) : [],
     })) };
     const farm = 'ZZ Test Farms (fake) Agricultural Partnership With Several Generations And Family Branches Operating Together';

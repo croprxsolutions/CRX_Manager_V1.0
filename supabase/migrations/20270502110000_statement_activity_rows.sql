@@ -1,7 +1,8 @@
 -- T2.1 (December close, Track 2): customer statements show, under each open invoice, the payments, prepayment,
 -- credits, write-offs and returned checks that took it from its total to its balance (Chem Man style).
 -- Re-emits get_detailed_statement_data from its newest definition (20270427150000_statement_amount_due_after_prepay.sql)
--- adding only: an `activity` array on each element of `transactions`:
+-- adding only: `customer_id` on each element of `shares` (the PDF tags "this account" by id; farm names are not
+-- unique), and an `activity` array on each element of `transactions`:
 --   [{ kind: payment|prepay|credit|write_off|discount|returned_check, date, reference, description, amount_cents,
 --      is_summary }]
 --   dated rows oldest first (date, then the ledger row's created_at, then payment, prepay, credit, write-off, returned
@@ -16,7 +17,8 @@
 --   true carries the remainder: "Earlier payments (not itemised)", "Earlier prepayment applied", "Earlier write-offs
 --   and discounts", "Earlier credits applied", or "Balance adjustment" when the remainder adds to the balance. So the
 --   sum always holds and the statement never refuses because of it. Every other key, refusal, gate and figure is unchanged.
--- Owner, SECURITY DEFINER, STABLE, search_path and grants are unchanged (CREATE OR REPLACE keeps grants).
+-- Owner, SECURITY DEFINER, STABLE, search_path and grants are unchanged (CREATE OR REPLACE keeps grants; the
+-- REVOKE from PUBLIC and anon after it is a no-op that states the intent).
 -- Read-only: nothing is posted, applied or moved. DB first: screens read `activity` only after this is applied.
 -- Rollback: roll forward with a corrected function; never drop it while updated screens are live.
 
@@ -161,6 +163,7 @@ BEGIN
     SELECT COALESCE(
       jsonb_agg(
         jsonb_build_object(
+          'customer_id', s.customer_id,
           'customer_name', s.customer_name,
           'split_percentage', s.split_percentage,
           'acres', s.acres,
@@ -242,7 +245,7 @@ BEGIN
       FROM prepay_applications pa
       WHERE pa.invoice_id = v_inv.id
       UNION ALL
-      SELECT 'credit', 'credit', (cma.applied_at AT TIME ZONE 'America/Chicago')::date, cm.invoice_number,
+      SELECT 'credit', 'credit', (cma.applied_at AT TIME ZONE 'America/Chicago')::date, NULLIF(btrim(cm.invoice_number), ''),
         'Credit memo' || COALESCE(' ' || NULLIF(btrim(cm.invoice_number), ''), '') || ' applied', -cma.amount_cents, 3,
         cma.applied_at, cma.id
       FROM credit_memo_applications cma
@@ -434,6 +437,9 @@ BEGIN
 END;
 $function$;
 
+-- A no-op today (neither PUBLIC nor anon holds EXECUTE), stated so a re-emitted SECURITY DEFINER function always says so.
+REVOKE ALL ON FUNCTION public.get_detailed_statement_data(uuid, date, text) FROM PUBLIC, anon;
+
 -- Postflight: the re-emit kept owner, SECURITY DEFINER, STABLE, search_path and grants; the activity key is present.
 DO $postflight$
 DECLARE
@@ -451,8 +457,8 @@ BEGIN
      OR EXISTS (SELECT 1 FROM aclexplode(v_p.proacl) a WHERE a.grantee = 0) THEN
     RAISE EXCEPTION 'STATEMENT_ACTIVITY_POSTFLIGHT: grants changed (need authenticated and service_role, no anon or PUBLIC)';
   END IF;
-  IF v_p.prosrc NOT LIKE '%''activity''%' OR v_p.prosrc NOT LIKE '%prepay_available_cents%' OR v_p.prosrc NOT LIKE '%amount_due_cents%' THEN
-    RAISE EXCEPTION 'STATEMENT_ACTIVITY_POSTFLIGHT: the activity key (or an earlier payload key) is missing';
+  IF v_p.prosrc NOT LIKE '%''activity''%' OR v_p.prosrc NOT LIKE '%''customer_id'', s.customer_id%' OR v_p.prosrc NOT LIKE '%prepay_available_cents%' OR v_p.prosrc NOT LIKE '%amount_due_cents%' THEN
+    RAISE EXCEPTION 'STATEMENT_ACTIVITY_POSTFLIGHT: the activity or share customer_id key (or an earlier payload key) is missing';
   END IF;
 END
 $postflight$;

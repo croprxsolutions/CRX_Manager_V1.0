@@ -46,7 +46,9 @@ describe('statement email account position', () => {
     const html = buildStatementEmailContent(statement, '2026-08-03');
     expect(html).toContain('Gross Open Invoices');
     expect(html).toContain('Unapplied Credits');
-    expect(html).toContain('Net Account Position');
+    expect(html).toContain('>Balance</td>');
+    expect(html).toContain('leaving a balance of');
+    expect(html).not.toContain('Net Account Position');
     expect(html).toContain('$100.00');
     expect(html).toContain('$25.00');
     expect(html).toContain('$75.00');

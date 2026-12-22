@@ -14,7 +14,10 @@
  *   past-dated statement (1900) lists a credit applied before the cutoff and reversed after it; the voided invoice
  *   absent; the Chem Man opening balance present; $500.00 prepay netted in amount_due_cents; the invariant to the cent
  *   on EVERY row; a sales rep refused (as today: statements are admin and Office only).
- * Unchanged: the whole payload for the same fixtures, before and after the apply, is identical apart from `activity`.
+ * Shares: the payload probe adds two grower shares on A with the SAME farm name, one for this customer and one for a
+ *   second customer; after the apply each share carries its own `customer_id` (the PDF tags "this account" by id).
+ * Unchanged: the whole payload for the same fixtures, before and after the apply, is identical apart from `activity`
+ *   and each share's `customer_id` (both excluded explicitly below).
  * Also runs smoke-detailed-statement-balance-disclosure.sql and smoke-statement-opening-balance.sql after the apply.
  *
  * Run: node scripts/smoke/prove-statement-activity-real-schema.mjs   (needs Docker)
@@ -41,13 +44,28 @@ const chain = (name) => outcome(readFileSync(path.join(ROOT, 'scripts/smoke', na
 // The same fixtures (fixed suffix), stopped before the asserts, returning the whole detailed payload.
 function payload() {
   const sql = SMOKE.replace("substr(md5(random()::text), 1, 8)", "'fixed000'")
-    .replace('-- PROVER_PAYLOAD_POINT', "RAISE EXCEPTION 'PAYLOAD:%', public.get_detailed_statement_data(v_customer, v_today, 'detailed');");
-  const m = /ERROR:\s+PAYLOAD:([^\n]*)/.exec(run(sql).stderr);
-  assert.ok(m, 'payload probe printed no payload');
+    // Shares go on A while it is still a draft (a posted invoice's shares are locked); the twin's id rides a setting.
+    .replace("  UPDATE public.invoices SET status = 'posted', posted_at = now() WHERE customer_id = v_customer;", `DECLARE v_twin uuid; BEGIN
+  INSERT INTO public.customers (farm_name, account_number, is_active)
+  VALUES ('ZZ Test Farms (fake) fixed000', 'ZZ-FAKE-TWIN-fixed000', true) RETURNING id INTO v_twin;
+  INSERT INTO public.invoice_shares (invoice_id, customer_id, customer_name, split_percentage, acres, amount_cents, is_primary, sort_order)
+  SELECT i.id, x.cust, 'ZZ Test Farms (fake) fixed000', 50, 206.25, 184568, x.prim, x.ord
+    FROM public.invoices i, (VALUES (v_customer, true, 0), (v_twin, false, 1)) AS x(cust, prim, ord)
+   WHERE i.invoice_number = 'ZZ-A-' || v_suffix;
+  PERFORM set_config('prover.twin', v_twin::text, true);
+  END;
+  UPDATE public.invoices SET status = 'posted', posted_at = now() WHERE customer_id = v_customer;`)
+    .replace('-- PROVER_PAYLOAD_POINT', "RAISE EXCEPTION 'PAYLOAD:% TWIN:%', public.get_detailed_statement_data(v_customer, v_today, 'detailed'), current_setting('prover.twin');");
+  const { stderr } = run(sql);
+  const m = /ERROR:\s+PAYLOAD:(.*) TWIN:([0-9a-f-]{36})$/m.exec(stderr);
+  assert.ok(m, `payload probe printed no payload: ${stderr.slice(0, 600)}`);
   // The customer id and the opening balance's sequence number differ run to run (a sequence is not rolled back).
   const p = JSON.parse(m[1].replace(/INV-\d{4}-\d+/g, 'INV-N'));
+  const shares = p.transactions.find((t) => t.invoice_number.startsWith('ZZ-A-')).shares;
+  assert.equal(shares.length, 2, 'the probe adds two shares on A');
+  const ids = { self: p.customer.id, twin: m[2] };
   delete p.customer.id;
-  return p;
+  return { p, shares, ids };
 }
 
 let exitCode = 0;
@@ -60,7 +78,8 @@ try {
   const before = outcome(SMOKE);
   assert.match(before, /^SMOKE_FAIL: activity does not explain the balance/, `before the apply the smoke must fail on activity, got: ${before}`);
   console.log(`BEFORE: smoke-statement-activity fails as expected (${before.slice(0, 80)}...)`);
-  const old = payload();
+  const { p: old, shares: oldShares } = payload();
+  assert.ok(oldShares.every((s) => !('customer_id' in s)), 'old shares carry no customer_id');
   assert.ok(old.transactions.length >= 8 && old.transactions.every((t) => !('activity' in t)), 'old payload shape');
 
   const first = applyAsOneMessage(path.join(ROOT, 'supabase/migrations', FILE), { allowFailure: true });
@@ -75,13 +94,17 @@ try {
   assert.equal(after, 'SMOKE_PASS_ROLLBACK', `smoke-statement-activity after the apply: ${after}`);
   console.log('PASS smoke-statement-activity: A+B one check, C, D, L+M returned prepay, F, G and N summary rows, H, past-dated credit; invariant on every row; void absent; opening balance; amount due; rep refused');
 
-  const now = payload();
+  const { p: now, shares, ids } = payload();
+  assert.deepEqual(shares.map((s) => s.customer_id), [ids.self, ids.twin], 'each share carries its own customer_id');
+  assert.equal(shares[0].customer_name, shares[1].customer_name, 'the two shares share one farm name');
+  console.log('PASS shares carry customer_id: two same-name growers on A, each with its own id');
   for (const t of now.transactions) {
+    for (const s of t.shares) delete s.customer_id;
     assert.ok(Array.isArray(t.activity), `${t.invoice_number} has no activity array`);
     assert.equal(t.total_amount_cents + t.activity.reduce((s, a) => s + a.amount_cents, 0), t.balance_cents, `${t.invoice_number} invariant`);
     delete t.activity;
   }
-  assert.deepEqual(now, old, 'every key other than activity must be unchanged');
+  assert.deepEqual(now, old, 'every key other than activity and shares[].customer_id must be unchanged');
   console.log(`PASS every other key unchanged (${old.transactions.length} rows, detailed mode)`);
 
   for (const name of ['smoke-detailed-statement-balance-disclosure.sql', 'smoke-statement-opening-balance.sql']) {

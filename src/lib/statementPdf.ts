@@ -14,7 +14,7 @@ import type {
   DetailedStatementActivity,
   DetailedStatementData,
   DetailedStatementTransaction,
-  InvoiceShare,
+  DetailedStatementShare,
   StatementOptions,
 } from '../types';
 import type { JsPDFWithAutoTable } from './pdfTheme';
@@ -500,8 +500,8 @@ function drawItems(ctx: Ctx, tx: DetailedStatementTransaction, y: number): numbe
   });
 }
 
-const isThisAccount = (ctx: Ctx, s: InvoiceShare) =>
-  s.customer_name?.trim().toLowerCase() === ctx.data.customer.farm_name.trim().toLowerCase();
+// By id only: two growers can share a farm name. A share with no customer_id is never this account.
+const isThisAccount = (ctx: Ctx, s: DetailedStatementShare) => s.customer_id != null && s.customer_id === ctx.data.customer.id;
 
 /** "This account: 50.00% = $3,691.36 (the Amount above)" · "Price per acre" · "Whole job (all growers)" or "Total". */
 function drawJobLine(ctx: Ctx, tx: DetailedStatementTransaction, y: number): number {

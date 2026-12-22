@@ -4,28 +4,53 @@ import type { ReactNode } from 'react';
 import Badge from '../ui/Badge';
 import Button from '../ui/Button';
 import { BUSINESS_TIMEZONE } from '../../lib/dateUtils';
-import { acres, clock, day, passRecordFacts, rateText, type FieldWorkPass } from './fieldWorkReviewModel';
+import { acres, clock, day, passRecordFacts, rateText, type FieldWorkPass, type LookAlikes } from './fieldWorkReviewModel';
 import type { TankInfo } from './fieldWorkDetails';
 
 const tankLine = (tank: TankInfo | undefined) => (tank
   ? `Tank mixed ${new Date(tank.confirmedAt).toLocaleString('en-US', { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit', timeZone: BUSINESS_TIMEZONE })} by ${tank.mixedBy}, ${tank.gallons.toLocaleString('en-US')} gal: ${tank.contents}`
   : 'Tank details could not load');
 
-export function PassActions({ pass, label, busy, canRemove, tanksKnown, historyTooLong, fieldKnown, onReview, onRemove, onLink }: {
-  pass: FieldWorkPass; label: string; busy: boolean; canRemove: boolean; tanksKnown: boolean; historyTooLong: boolean; fieldKnown: boolean;
+const OVERLONG = 'more than 100 earlier tanks behind it';
+const REPORT_IT = 'report it to whoever looks after this app';
+
+/** Why a look-alike pass waits while a pass in its group cannot be filed, and what to do about it. */
+function heldText(number: number, overlong: number[]): string {
+  const others = overlong.filter((n) => n !== number);
+  const named = `${others.length > 1 ? 'Passes' : 'Pass'} ${others.join(' and ')}`;
+  if (!overlong.includes(number)) {
+    return `${named} cannot be filed: a tank has ${OVERLONG}. Settle that first, then keep or remove this pass.`;
+  }
+  // Removing one of several leaves the job just as unable to close, and their mixes cannot be compared.
+  return `This pass cannot be filed: a tank has ${OVERLONG}. ${named} ${others.length > 1 ? 'have' : 'has'} the same problem, so removing one will not let the job close. Leave them and ${REPORT_IT}.`;
+}
+
+export function PassActions({ pass, number, label, busy, canRemove, comparison, fieldKnown, onReview, onRemove, onLink }: {
+  pass: FieldWorkPass; number: number; label: string; busy: boolean; canRemove: boolean; comparison: LookAlikes | null; fieldKnown: boolean;
   onReview: (decision: 'kept' | 'clear', done: string) => void; onRemove: () => void; onLink: () => void;
 }) {
   const removed = pass.review_decision === 'removed';
-  if (historyTooLong) {
-    return <p className="mt-2 text-sm text-nav-dark">A tank history exceeds the filing limit. Resolve it before keeping or removing these passes.</p>;
-  }
   // Choosing between look-alike passes needs their tanks and rates on screen; without them, hold the choice.
-  if (pass.duplicate && !tanksKnown) {
+  if (comparison?.state === 'missing') {
     return <p className="mt-2 text-sm text-nav-dark">Tank details, gallons per acre or crew could not load. Refresh before keeping or removing this pass.</p>;
   }
   // A pass on a field that shares its name with another cannot be acted on until the two can be told apart.
   if (!fieldKnown) {
     return <p className="mt-2 text-sm text-nav-dark">This field has the same name as another. Refresh to tell them apart before changing this pass.</p>;
+  }
+  if (comparison?.state === 'held') return <p className="mt-2 text-sm text-nav-dark">{heldText(number, comparison.overlong)}</p>;
+  // Close refuses this pass while it counts, so Keep would settle nothing; Remove is its only useful decision.
+  if (comparison?.state === 'removeOnly') {
+    return (
+      <div className="mt-2 space-y-2">
+        <p className="text-sm text-nav-dark">
+          This pass cannot be filed: a tank has {OVERLONG}. Remove it only if it repeats another pass, because its acres stop counting.
+          {' '}If it is real spraying, leave it and {REPORT_IT}.
+          {!canRemove && ' Only an admin, the job\'s creator or whoever entered this pass can remove it.'}
+        </p>
+        {canRemove && <Button size="sm" variant="ghost" disabled={busy} aria-label={`Remove pass ${label}`} onClick={onRemove}>Remove</Button>}
+      </div>
+    );
   }
   return (
     <div className="mt-2 flex flex-wrap gap-2">
@@ -49,14 +74,14 @@ export function PassActions({ pass, label, busy, canRemove, tanksKnown, historyT
 }
 
 
-function PassRecordLines({ record, differences }: { record: ReturnType<typeof passRecordFacts>; differences: string[] | null }) {
+function PassRecordLines({ record, differences }: { record: ReturnType<typeof passRecordFacts>; differences: string[] }) {
   return (
     <>
       {/* Close copies these into the legal record, so look-alike passes must show them to be told apart (#3446). */}
       <p className="mt-1 text-secondary">Weather: {record.weather}</p>
       <p className="text-secondary">Crew: {record.crew}</p>
       <p className="text-secondary">Restricted-use answers: {record.answers}</p>
-      {differences?.map((line) => <p key={line} className="mt-1 font-medium text-nav-dark">{line}</p>)}
+      {differences.map((line) => <p key={line} className="mt-1 font-medium text-nav-dark">{line}</p>)}
     </>
   );
 }
@@ -64,7 +89,7 @@ function PassRecordLines({ record, differences }: { record: ReturnType<typeof pa
 export function PassCard({ pass, where, number, who, rig, tanks, rate, record, differences, actions }: {
   number: number;
   pass: FieldWorkPass; where: string; who: string; rig: string | null; tanks: Map<string, TankInfo> | null; rate: number | null | undefined;
-  record: ReturnType<typeof passRecordFacts>; differences: string[] | null; actions: ReactNode;
+  record: ReturnType<typeof passRecordFacts>; differences: string[]; actions: ReactNode;
 }) {
   const removed = pass.review_decision === 'removed';
   const times = [clock(pass.start_at), clock(pass.end_at)].filter(Boolean).join('–');

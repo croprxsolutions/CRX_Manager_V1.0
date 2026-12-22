@@ -4,6 +4,7 @@
 import { supabaseUntyped } from '../../lib/db';
 import { fetchAllRowsForIds } from '../../lib/pagedRead';
 import { Sentry } from '../../lib/sentry';
+import { toSentryError } from '../../lib/sentryError';
 import type { FieldJobWork } from './fieldWorkReviewModel';
 
 export interface TankInfo {
@@ -226,6 +227,10 @@ async function readTanks(ids: string[]): Promise<Map<string, TankInfo>> {
   return tanks;
 }
 
+/** A failed read holds the office's decisions, so report it: the reason only, no job, pass or person. */
+const reportFailedRead = (action: string, error: unknown) =>
+  Sentry.captureException(toSentryError(error), { tags: { source: 'fieldWorkDetails', action } });
+
 export async function readFieldWorkDetails(jobId: string, work: FieldJobWork): Promise<FieldWorkDetails> {
   const links = await supabaseUntyped.from('field_load_jobs').select('load_id').eq('job_id', jobId);
   if (links.error) throw links.error;
@@ -236,13 +241,19 @@ export async function readFieldWorkDetails(jobId: string, work: FieldJobWork): P
   const fieldTags = await readFieldTags([...work.fields.map((f) => f.field_id), ...work.passes.map((p) => p.field.field_id ?? '')])
     .catch(() => new Map<string, string>());
   const recordIds = work.passes.map((p) => p.record_id);
-  const rates = await readPassRates(recordIds).catch(() => new Map<string, number | null>());
+  const rates = await readPassRates(recordIds).catch((error) => {
+    reportFailedRead('readPassRates', error);
+    return new Map<string, number | null>();
+  });
   // These two only add words to the cards: a failed read must not throw away the tanks and rates read above (Sol r1).
-  const crew = await readPassCrew(recordIds).catch(() => null);
+  const crew = await readPassCrew(recordIds).catch((error) => {
+    reportFailedRead('readPassCrew', error);
+    return null;
+  });
   const productNames = await readProductNames(work.passes.flatMap((p) => (p.field.rup_values ?? []).map((a) => a.product_id ?? ''))).catch(() => new Map<string, string>());
   // End unsprayed needs the confirmed job link, independent of the tank contents.
   const tanks = await readTanks(ids).catch((error) => {
-    Sentry.captureException(error, { tags: { source: 'fieldWorkDetails', action: 'readTanks' } });
+    reportFailedRead('readTanks', error);
     return new Map<string, TankInfo>();
   });
   return { tanks, jobHasLoad: jobLoads.length > 0, fieldTags, rates, crew, productNames };

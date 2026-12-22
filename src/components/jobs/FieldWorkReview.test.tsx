@@ -15,12 +15,14 @@ const defaultTables = (): Record<string, unknown[]> => ({
 });
 let tables = defaultTables();
 let tableError: { message: string } | null = null;
+// Only these tables fail to read.
+let failing: Record<string, { message: string }> = {};
 vi.mock('../../lib/db', () => ({
   supabaseUntyped: {
     rpc: (...args: unknown[]) => rpc(...args),
     from: (table: string) => {
       if (table === 'jobs') return { select: () => ({ eq: () => ({ maybeSingle: async () => creator() }) }) };
-      const result = () => Promise.resolve({ data: tables[table] ?? [], error: tableError });
+      const result = () => Promise.resolve({ data: tables[table] ?? [], error: failing[table] ?? tableError });
       if (table === 'field_loads') return { select: () => ({ in: (_: string, ids: string[]) => Promise.resolve({
         data: tables.field_loads.filter((row) => ids.includes((row as { id: string }).id)), error: tableError,
       }) }) };
@@ -38,6 +40,9 @@ vi.mock('../../lib/db', () => ({
   sanitizeError: () => 'Something went wrong.',
 }));
 vi.mock('../ui/Toast', () => ({ useToast: () => ({ toast }) }));
+
+const captureException = vi.hoisted(() => vi.fn());
+vi.mock('../../lib/sentry', () => ({ Sentry: { captureException } }));
 
 import FieldWorkReview from './FieldWorkReview';
 import { fieldWorkErrorMessage, suggestedClosureAcres, type FieldJobWork, type FieldWorkPass } from './fieldWorkReviewModel';
@@ -92,7 +97,7 @@ describe('fieldWorkReviewModel', () => {
 
 describe('FieldWorkReview', () => {
   beforeEach(() => {
-    rpc.mockReset(); toast.mockReset(); onJobClosed.mockReset(); tables = defaultTables(); tableError = null;
+    rpc.mockReset(); toast.mockReset(); onJobClosed.mockReset(); tables = defaultTables(); tableError = null; failing = {}; captureException.mockReset();
     creator.mockReset(); creator.mockImplementation(() => ({ data: { created_by: 'someone-else', customer_id: 'C1' }, error: null }));
   });
 
@@ -328,23 +333,96 @@ describe('FieldWorkReview', () => {
       expect(await screen.findByText(/Matches pass 3/)).toBeVisible();
       expect(screen.getAllByRole('button', { name: /^(Keep|Remove) pass North/ })).toHaveLength(6);
     } else {
-      expect(await screen.findByText(/more than 100 earlier tanks/)).toBeVisible();
-      expect(screen.queryAllByRole('button', { name: /^(Keep|Remove) pass North/ })).toHaveLength(0);
+      expect(await screen.findByText(/more than 100 earlier tanks, this pass/)).toBeVisible();
+      expect(screen.getAllByRole('button', { name: /^(Keep|Remove) pass North/ }).map((b) => b.getAttribute('aria-label'))).toEqual([expect.stringMatching(/^Remove pass North.*, pass 1$/)]);
+      expect(screen.getAllByText(/^Pass 1 cannot be filed.*Settle that first, then keep or remove this pass\.$/)).toHaveLength(2);
       expect(screen.queryByText(/Matches pass/)).not.toBeInTheDocument();
     }
   });
 
-  it('holds removal even for an overlong history if a peer is unreadable', async () => {
-    tables.field_loads = Array.from({ length: 101 }, (_, index) => ({
+  /** Tank L1 has 101 earlier tanks (past the limit); OK is an ordinary tank. */
+  const overlongTank = () => {
+    tables.field_loads = Array.from({ length: 102 }, (_, index) => ({
       id: 'L' + (index + 1), current_revision_id: 'V' + (index + 1),
       finished_gallons: 100, mixed_by_name: 'Pat', confirmed_at: '2026-12-01T14:00:00Z',
-      carried_in_from_load_id: 'L' + (index + 2), carried_in_gallons: 10,
+      carried_in_from_load_id: index < 101 ? 'L' + (index + 2) : null, carried_in_gallons: index < 101 ? 10 : 0,
     }));
-    const peer = pass({ record_id: 'R2', duplicate: true, segments: [{ ...pass().segments[0], load_id: 'missing' }] });
-    rpc.mockResolvedValueOnce({ data: work({ passes: [pass({ duplicate: true }), peer] }), error: null });
+    tables.field_loads.push({ id: 'OK', current_revision_id: 'VOK', finished_gallons: 100, mixed_by_name: 'Pat', confirmed_at: '2026-12-01T14:00:00Z' });
+  };
+  const from = (record_id: string, load_id: string, over: Partial<FieldWorkPass> = {}) =>
+    pass({ record_id, duplicate: true, segments: [{ ...pass().segments[0], load_id }], ...over });
+  const decisions = () => screen.queryAllByRole('button', { name: /^(Keep|Remove) pass/ }).map((b) => b.getAttribute('aria-label'));
+
+  it('offers Remove, with a reason, on the only pass past the filing limit (#3858)', async () => {
+    overlongTank();
+    rpc.mockResolvedValueOnce({ data: work({ passes: [from('R1', 'L1'), from('R2', 'OK')] }), error: null })
+      .mockResolvedValueOnce({ data: { success: true }, error: null })
+      .mockResolvedValueOnce({ data: work({ passes: [from('R1', 'L1', { duplicate: false, review_decision: 'removed' }), from('R2', 'OK', { duplicate: false })] }), error: null });
     show();
-    expect(await screen.findByText(/more than 100 earlier tanks/)).toBeVisible();
-    expect(screen.queryByRole('button', { name: /^(Keep|Remove) pass/ })).not.toBeInTheDocument();
+    expect(await screen.findByText(/^This pass cannot be filed.*Remove it only if it repeats another pass.*If it is real spraying, leave it/)).toBeVisible();
+    expect(screen.getByText('Differs from the other pass on this field and day in: gallons per acre, tanks.')).toBeVisible();
+    expect(decisions()).toEqual([expect.stringMatching(/^Remove pass .*, pass 1$/)]);
+    fireEvent.click(screen.getByRole('button', { name: /^Remove pass/ }));
+    fireEvent.change(await screen.findByRole('textbox'), { target: { value: 'Logged twice' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Remove pass' }));
+    await waitFor(() => expect(rpc).toHaveBeenCalledWith('review_field_work_pass', expect.objectContaining({ p_record_id: 'R1', p_decision: 'removed', p_reason: 'Logged twice', p_expected_version: 3 })));
+    expect(await screen.findByRole('button', { name: /^Restore pass .*, pass 1$/ })).toBeVisible();
+  });
+
+  it('someone who may not remove the over-long pass is told who can', async () => {
+    overlongTank();
+    rpc.mockResolvedValueOnce({ data: work({ passes: [from('R1', 'L1'), from('R2', 'OK')] }), error: null });
+    show({ isAdmin: false });
+    expect(await screen.findByText(/Only an admin, the job's creator or whoever entered this pass can remove it\.$/)).toBeVisible();
+    expect(decisions()).toEqual([]);
+  });
+
+  it('two passes past the filing limit both wait, with a next step', async () => {
+    overlongTank();
+    rpc.mockResolvedValueOnce({ data: work({ passes: [from('R1', 'L1'), from('R2', 'L1')] }), error: null });
+    show();
+    expect(await screen.findByText(/^This pass cannot be filed.*Pass 2 has the same problem.*Leave them and report it/)).toBeVisible();
+    expect(screen.getByText(/^This pass cannot be filed.*Pass 1 has the same problem/)).toBeVisible();
+    expect(decisions()).toEqual([]);
+  });
+
+  it.each(['tank', 'rate'])('waits on every pass, over-long or not, while another pass has no readable %s', async (gap) => {
+    overlongTank();
+    if (gap === 'tank') tables.job_applied_records.push({ id: 'R3', carrier_rate_gpa: 5 });
+    rpc.mockResolvedValueOnce({ data: work({ passes: [from('R1', 'L1'), from('R2', 'OK'), from('R3', gap === 'tank' ? 'missing' : 'OK')] }), error: null });
+    show();
+    expect(await screen.findAllByText(/could not load\. Refresh before keeping or removing this pass/)).toHaveLength(3);
+    expect(decisions()).toEqual([]);
+  });
+
+  it('an over-long pass on a field that cannot be told apart still waits', async () => {
+    overlongTank();
+    tables.fields = [];
+    const fields = ['F1', 'F2'].map((field_id) => ({ ...work().fields[0], field_id }));
+    rpc.mockResolvedValueOnce({ data: work({ fields, passes: [from('R1', 'L1'), from('R2', 'OK')] }), error: null });
+    show();
+    expect(await screen.findAllByText(/same name as another\. Refresh to tell them apart before changing this pass/)).toHaveLength(2);
+    expect(decisions()).toEqual([]);
+  });
+
+  it('a removed pass names each live match by number, once (#3858)', async () => {
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => {});
+    tables.job_applied_records = ['R1', 'R2', 'R3'].map((id) => ({ id, carrier_rate_gpa: 10 }));
+    rpc.mockResolvedValueOnce({ data: work({ passes: [from('R1', 'L1', { review_decision: 'removed' }), from('R2', 'L1'), from('R3', 'L1')] }), error: null });
+    show();
+    const card = (await screen.findByText('Removed')).closest('li')!;
+    expect(within(card).getAllByText(/^Matches/).map((line) => line.textContent))
+      .toEqual(['Matches pass 2 in every detail shown.', 'Matches pass 3 in every detail shown.']);
+    expect(errors.mock.calls.filter(([text]) => String(text).includes('same key'))).toEqual([]);
+    errors.mockRestore();
+  });
+
+  it.each([['job_applied_records', 'readPassRates'], ['job_applied_record_crew', 'readPassCrew']])('reports a failed %s read, without its figures (#3858)', async (table, action) => {
+    failing = { [table]: { message: 'read failed for 12345' } };
+    rpc.mockResolvedValueOnce({ data: work({ passes: [pass({ duplicate: true })] }), error: null });
+    show();
+    expect(await screen.findByText(/could not load\. Refresh before keeping or removing this pass/)).toBeVisible();
+    expect(captureException.mock.calls).toEqual([[new Error('read failed for #'), { tags: { source: 'fieldWorkDetails', action } }]]);
   });
 
   it('identifies the matching pair among three look-alikes (#3728)', async () => {

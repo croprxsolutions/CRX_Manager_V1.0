@@ -7,6 +7,13 @@
 
 export type SortDir = 'asc' | 'desc';
 
+// Full-width letters, digits and signs (pasted from some supplier documents) match their plain forms.
+// One character maps to one character, so nothing that matched before stops matching.
+const searchText = (value: unknown) => String(value)
+  .replace(/[\uFF01-\uFF5E]/g, (char) => String.fromCharCode(char.charCodeAt(0) - 0xFEE0))
+  .replace(/\u3000/g, ' ')
+  .toLowerCase();
+
 export function applyTableSearchSort<T extends object>(
   data: T[],
   searchKeys: string[],
@@ -17,11 +24,11 @@ export function applyTableSearchSort<T extends object>(
   const get = (row: T, key: string): unknown => (row as Record<string, unknown>)[key];
   let result = data;
   if (search && searchKeys.length > 0) {
-    const lower = search.toLowerCase();
+    const lower = searchText(search);
     result = result.filter((row) =>
       searchKeys.some((key) => {
         const val = get(row, key);
-        return val != null && String(val).toLowerCase().includes(lower);
+        return val != null && searchText(val).includes(lower);
       })
     );
   }

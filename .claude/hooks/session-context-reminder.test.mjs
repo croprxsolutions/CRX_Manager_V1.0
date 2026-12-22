@@ -35,7 +35,8 @@ const startup = run("startup");
 assert.match(startup, /do not re-read AGENTS\.md or CLAUDE\.md/);
 assert.doesNotMatch(startup, /Silently read AGENTS\.md/);
 assert.match(startup, /Load only the workflow and reference documents/);
-assert.match(startup, /Mason cannot read code or safely review a diff/);
+// AGENTS.md is already in context and carries the owner profile and the CodeRabbit rule: say each once.
+assert.doesNotMatch(startup, /Mason cannot read code/);
 assert.match(startup, /Post a short plan, then continue routine implementation without waiting for approval or repeated pauses/);
 assert.doesNotMatch(startup, /get his approval after a short plan/);
 assert.match(startup, /Every hard-gated live action listed in AGENTS\.md/);
@@ -45,7 +46,7 @@ assert.match(startup, /Landing follows AGENTS\.md and \.claude\/commands\/ship\.
 assert.match(startup, /Claude and Codex both land guarded staging merges, and Codex never touches production/);
 assert.match(startup, /and Codex never touches production\. Mason's explicit holds apply to both roles/);
 assert.doesNotMatch(startup, /need no ask/);
-assert.match(startup, /CodeRabbit is advisory/);
+assert.doesNotMatch(startup, /CodeRabbit/);
 // The documentation-only exception (Mason, 2026-10-07) travels with it.
 assert.match(startup, /A change touching no file on docs\/reference\/sol-required-paths\.md needs no Sol proof/);
 assert.doesNotMatch(startup, /armed hands-free migration path waives/);
@@ -62,7 +63,7 @@ assert.match(compact, /POST-COMPACT RULE RE-ANCHOR/);
 assert.match(compact, /money = exact whole cents/);
 assert.match(compact, /parseDollarsToCents\(\) REFUSES more than two decimals/);
 assert.match(compact, /never coerce null to 0 on a saved or authoritative path/);
-assert.match(compact, /Mason cannot read code or safely review a diff/);
+assert.doesNotMatch(compact, /Mason cannot read code/);
 
 assert.equal(runRaw("{"), "");
 

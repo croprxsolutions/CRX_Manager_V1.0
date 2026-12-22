@@ -242,6 +242,87 @@ describe('Payment History counts payments the way Month-End does (X3/X7)', () =>
     expect((await screen.findByText('6311')).closest('tr')).toHaveTextContent('$900.00$900.00');
   });
 
+  async function startVoid() {
+    fireEvent.click((await menu('More actions for check 6311'))[1]);
+    const reason = await screen.findByPlaceholderText('Why is this payment being voided?');
+    fireEvent.change(reason, { target: { value: 'Wrong payment' } });
+    let finish!: (success: boolean) => void;
+    H.rpc.mockReturnValueOnce(new Promise((resolve) => {
+      finish = (success) => resolve({ data: { success }, error: null });
+    }));
+    fireEvent.click(screen.getByRole('button', { name: 'Void Payment' }));
+    return { finish, reason };
+  }
+
+  it.each(['open', 'dismissed', 'remounted'])('refreshes once after a pending void succeeds (%s)', async (view) => {
+    const first = render(<MemoryRouter><PaymentHistory /></MemoryRouter>);
+    const { finish } = await startVoid();
+    try {
+      if (view !== 'open') {
+        fireEvent.keyDown(document, { key: 'Escape' });
+        expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+        expect(screen.getByRole('button', { name: 'Refresh' })).toHaveFocus();
+      }
+      expect(screen.queryByRole('button', { name: 'More actions for ach REF-7781' })).not.toBeInTheDocument();
+      expect(screen.getByRole('button', { name: 'Export CSV' })).toBeDisabled();
+      if (view === 'remounted') {
+        first.unmount();
+        render(<MemoryRouter><PaymentHistory /></MemoryRouter>);
+        fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
+        expect(await screen.findByText(/Waiting for the void/)).toBeInTheDocument();
+        expect(screen.queryByText('6311')).not.toBeInTheDocument();
+      }
+      H.tables.allocation_sets[1].is_active = false;
+      H.received = H.received.filter((r) => (r as ReceivedRow).payment_id !== 's-6311');
+    } finally {
+      finish(true);
+    }
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+    if (view === 'open') expect(screen.getByRole('button', { name: 'Refresh' })).toHaveFocus();
+    expect((await screen.findByText('6311')).closest('tr')).toHaveTextContent('Voided');
+    expect(screen.queryByRole('button', { name: 'More actions for check 6311' })).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'More actions for ach REF-7781' })).toBeEnabled();
+    expect(H.rpc.mock.calls.filter(([name]) => name === 'void_payment')).toHaveLength(1);
+    // Initial list plus one read from the current screen.
+    expect(H.rpc.mock.calls.filter(([name]) => name === 'get_payments_received')).toHaveLength(2);
+  });
+
+  it.each(['dismissed', 'remounted'])('restores payment actions after a refused void (%s)', async (view) => {
+    const first = render(<MemoryRouter><PaymentHistory /></MemoryRouter>);
+    const { finish } = await startVoid();
+    try {
+      fireEvent.click(screen.getByRole('button', { name: 'Close dialog' }));
+      if (view === 'remounted') {
+        first.unmount();
+        render(<MemoryRouter><PaymentHistory /></MemoryRouter>);
+      }
+      expect(await screen.findByText(/Waiting for the void/)).toBeVisible();
+    } finally {
+      finish(false);
+    }
+    expect(await screen.findByRole('button', { name: 'More actions for check 6311' })).toBeEnabled();
+    expect(screen.queryByText(/Waiting for the void/)).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Export CSV' })).toBeEnabled();
+    expect(H.rpc.mock.calls.filter(([name]) => name === 'void_payment')).toHaveLength(1);
+  });
+
+  it('keeps a pending void reason read-only and allows correction or cancel after refusal', async () => {
+    render(<MemoryRouter><PaymentHistory /></MemoryRouter>);
+    const { finish, reason } = await startVoid();
+    try {
+      expect(reason).toHaveAttribute('readonly');
+      expect(screen.getByRole('button', { name: 'Void Payment' })).toBeDisabled();
+      expect(screen.getByText(/Closing does not cancel/)).toBeVisible();
+    } finally {
+      finish(false);
+    }
+    await waitFor(() => expect(reason).not.toHaveAttribute('readonly'));
+    expect(reason).toHaveValue('Wrong payment');
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'More actions for check 6311' })).toBeEnabled();
+  });
+
   it('a failed list read fails the page rather than showing totals without returned checks', async () => {
     H.rpc.mockResolvedValue({ data: null, error: { message: 'boom' } });
     render(<MemoryRouter><PaymentHistory /></MemoryRouter>);

@@ -5,7 +5,7 @@ import IntegrityCleanupPanel from '../components/integrity/IntegrityCleanupPanel
 const { rpc, toast, stock } = vi.hoisted(() => ({
   rpc: vi.fn(async (): Promise<{ data: unknown; error: unknown }> => ({ data: { success: true }, error: null })),
   toast: vi.fn(),
-  stock: { moved: 0 },
+  stock: { moved: 0, hold: null as Promise<void> | null },
 }));
 
 vi.mock('../lib/db', () => {
@@ -32,7 +32,7 @@ vi.mock('../lib/db', () => {
         }
         return builder;
       },
-      range: () => Promise.resolve({ data, count: data.length, error: null }),
+      range: async () => { await stock.hold; return { data, count: data.length, error: null }; },
       then: (resolve: (result: unknown) => void) => Promise.resolve({ data, error: null }).then(resolve),
     };
     return builder;
@@ -90,5 +90,34 @@ describe('Inventory Cleanup reconciliation (#2957)', () => {
     await waitFor(() => expect(toast).toHaveBeenCalledWith('error', message));
     const reloaded = within(await screen.findByRole('row', { name: /Each product/ }));
     await waitFor(() => expect(reloaded.getByRole('cell', { name: '-6' })).toBeTruthy());
+  });
+
+  it('sends nothing while the list is being rechecked, then works again (#2717)', async () => {
+    rpc.mockClear();
+    toast.mockClear();
+    stock.moved = 0;
+    render(<IntegrityCleanupPanel />);
+    const each = within(await screen.findByRole('row', { name: /Each product/ }));
+    fireEvent.change(each.getByRole('textbox'), { target: { value: 'Physical count' } });
+    fireEvent.change(each.getByRole('spinbutton'), { target: { value: '0' } });
+
+    let release!: () => void;
+    stock.hold = new Promise((resolve) => { release = resolve; });
+    stock.moved = 4;
+    const button = each.getByRole('button', { name: 'Reconcile' });
+    button.focus();
+    fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
+    expect(button).toHaveAttribute('aria-disabled', 'true');
+    expect(button).toHaveFocus();
+    fireEvent.click(button);
+    expect(rpc).not.toHaveBeenCalled();
+    expect(toast).toHaveBeenCalledWith('info', 'The list is being rechecked. Reconcile again when it finishes.');
+
+    release();
+    stock.hold = null;
+    await waitFor(() => expect(button).not.toHaveAttribute('aria-disabled'));
+    fireEvent.click(button);
+    await waitFor(() => expect(rpc).toHaveBeenCalledWith('reconcile_negative_inventory',
+      expect.objectContaining({ p_expected_quantity: -6, p_reason: 'Physical count' })));
   });
 });

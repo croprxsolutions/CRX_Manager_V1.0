@@ -580,6 +580,14 @@ export default function IntegrityCleanupPanel() {
     }
   };
 
+  const requestReconcile = (row: NegativeInvRow) => {
+    if (refreshing) {
+      toast('info', 'The list is being rechecked. Reconcile again when it finishes.');
+      return;
+    }
+    void handleReconcile(row);
+  };
+
   const handleVerifyManufactured = async (rowId: string) => {
     if (!profile) return;
     setVerifyBusy((prev) => ({ ...prev, [rowId]: true }));
@@ -833,7 +841,13 @@ export default function IntegrityCleanupPanel() {
                         />
                       </td>
                       <td className="px-3 py-2">
-                        <Button onClick={() => handleReconcile(row)} loading={input.busy}>
+                        {/* aria-disabled, not disabled: a recheck must not take keyboard focus off the button. */}
+                        <Button
+                          onClick={() => requestReconcile(row)}
+                          loading={input.busy}
+                          aria-disabled={refreshing || undefined}
+                          className="aria-disabled:opacity-50 aria-disabled:cursor-not-allowed"
+                        >
                           Reconcile
                         </Button>
                       </td>

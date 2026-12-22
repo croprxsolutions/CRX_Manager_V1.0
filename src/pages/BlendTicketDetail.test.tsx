@@ -277,6 +277,7 @@ describe('BlendTicketDetail — Phase 1 contract', () => {
         data: { ...baseTicket, source: 'ocr', review_status: 'unreviewed', ocr_confidence_score: 88, raw_ocr_text: 'scanned words' },
         error: null,
       });
+      if (table === 'blend_ticket_images') return buildChain({ data: [{ id: 'image-1', image_path: 'p/1.jpg', upload_order: 1 }], error: null });
       if (table === 'unit_conversions') return buildChain({ data: unitConversions, error: null });
       return buildChain({ data: [], error: null });
     });

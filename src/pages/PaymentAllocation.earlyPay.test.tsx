@@ -266,6 +266,14 @@ describe('Record Payment: early-pay discount (M5)', () => {
     expect(screen.getByLabelText('Allocate to CS-2026-0038')).not.toHaveAttribute('aria-describedby');
   });
 
+  it('shows exact payoff cents in the payment hint at the safe boundary', async () => {
+    tables([inv('i-37', 'CS-2026-0037', Number.MAX_SAFE_INTEGER, 500, '2099-12-11')]);
+    await pickCustomer();
+    const fill = await screen.findByRole('button', { name: /^Fill .* on CS-2026-0037/ });
+    expect(fill).toHaveTextContent('Fill $90,071,992,547,404.91');
+    expect(fill).toHaveAccessibleName('Fill $90,071,992,547,404.91 on CS-2026-0037 to take the $5.00 discount');
+  });
+
   it('shows no early-pay line when the read is missing (before the migration)', async () => {
     tables([inv('i-37', 'CS-2026-0037', 123700, 2474, '2099-12-11')]);
     mockRpc.mockImplementation(() => Promise.resolve({ data: null, error: { code: 'PGRST202', message: 'not found' } }));

@@ -3425,6 +3425,16 @@ describe('InvoiceDetail — M5 early-pay discount on the invoice page', () => {
     expect(screen.getAllByRole('button', { name: /Reverse/ })).toHaveLength(1);
   });
 
+  it('shows exact payoff cents in the invoice payment hint at the safe boundary', async () => {
+    load({ ...posted, total_amount_cents: Number.MAX_SAFE_INTEGER, balance_cents: Number.MAX_SAFE_INTEGER, discount_earned_cents: 500 });
+    earlyPayRead({ data: [{ ...offer, offer_cents: 500 }], error: null });
+    renderInvoiceDetail();
+    fireEvent.click(await screen.findByRole('button', { name: 'Record payment' }));
+    const fill = await screen.findByRole('button', { name: /^Fill .* on CS-0037/ });
+    expect(fill).toHaveTextContent('Fill $90,071,992,547,404.91');
+    expect(fill).toHaveAccessibleName('Fill $90,071,992,547,404.91 on CS-0037 to take the $5.00 discount');
+  });
+
   it('the payment form offers Undo only right after a Fill (Sol MED 18)', async () => {
     load(posted);
     earlyPayRead({ data: [offer], error: null });

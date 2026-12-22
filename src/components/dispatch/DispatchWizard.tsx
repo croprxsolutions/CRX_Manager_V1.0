@@ -303,7 +303,8 @@ export default function DispatchWizard({
     }
     if (!expired) Sentry.captureException(err, { tags: { source: 'action', action: 'dispatch_job_locations' } });
     toast('error', expired ? "Dispatch was not saved because an applicator's license has expired. Dispatch again to continue past the warning."
-      : rejected && dispatchAccessRemoved(err) ? DISPATCH_ACCESS_MESSAGE
+      : dispatchAccessRemoved(err) ? (rejected ? DISPATCH_ACCESS_MESSAGE
+        : `${DISPATCH_ACCESS_MESSAGE} The earlier attempt may have been saved, so have them check the dispatched list.`)
       : rejected ? 'Dispatch failed. Check that the job is still open and the selected crew or applicator is active before trying again.'
       : 'Dispatch could not be confirmed. Retry the same assignments or check the dispatched list.');
   }

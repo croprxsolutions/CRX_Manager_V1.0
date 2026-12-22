@@ -243,6 +243,22 @@ it('names every expired applicator and lets the dispatcher continue with a new k
   expect(rpc.mock.calls[1][1].p_idempotency_key).not.toBe(rpc.mock.calls[0][1].p_idempotency_key);
 });
 
+it('says the earlier attempt may be saved when the page was turned off before the retry', async () => {
+  rpc.mockReset().mockRejectedValueOnce(new TypeError('lost reply'))
+    .mockResolvedValue({ error: { code: '42501', message: 'PAGE_ACCESS_DENIED: dispatch' } });
+  render(wizard(true));
+  finish(['North']);
+  const retry = screen.getByRole('button', { name: 'Finish Dispatching' });
+  await waitFor(() => expect(retry).toBeEnabled());
+  fireEvent.click(retry);
+  await waitFor(() => expect(toast).toHaveBeenLastCalledWith('error', expect.stringMatching(/do not have access to the Dispatch Board.*earlier attempt may have been saved/)));
+  // The attempt is kept, so once access is back the same key finishes it.
+  await waitFor(() => expect(retry).toBeEnabled());
+  fireEvent.click(retry);
+  await waitFor(() => expect(rpc).toHaveBeenCalledTimes(3));
+  expect(rpc.mock.calls[2][1].p_idempotency_key).toBe(rpc.mock.calls[0][1].p_idempotency_key);
+});
+
 it('says so when the Dispatch Board page was turned off meanwhile (#3544)', async () => {
   rpc.mockReset().mockResolvedValueOnce({ error: { code: '42501', message: 'PAGE_ACCESS_DENIED: dispatch' } });
   render(wizard(true));

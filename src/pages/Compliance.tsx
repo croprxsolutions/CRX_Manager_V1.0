@@ -1071,7 +1071,7 @@ export default function Compliance() {
                 ))}
               </select>
               <p className="mt-1 text-xs text-gray-500">
-                Assigning a job to an applicator whose licenses have ALL expired shows a warning first. Staff who can make the assignment may continue, and it is recorded.
+                Assigning a job to an applicator whose licenses have ALL expired shows a warning first. Staff who can make the assignment may continue, and it is recorded. Mass Edit on jobs still refuses it, so assign those jobs one at a time.
               </p>
             </div>
           )}

@@ -76,16 +76,20 @@ test('an admin adds a missing EPA registration; a sales rep gets no form and the
     try {
       await rep.routeWebSocket(/\/realtime\/v1\/websocket/, () => {});
       let apikey = '';
-      rep.on('request', (request) => { apikey ||= request.headers().apikey ?? ''; });
+      let api = '';
+      rep.on('request', (request) => {
+        const at = request.url().indexOf('/rest/v1/');
+        if (!apikey && at > 0 && request.headers().apikey) { apikey = request.headers().apikey; api = request.url().slice(0, at); }
+      });
       await signIn(rep, process.env.LOCAL_REP_EMAIL!, process.env.LOCAL_REP_PASSWORD!);
       await rep.goto(`/products/${product}`);
       await expect(rep.getByTestId('epa-lookup-panel')).toHaveCount(0);
       await rep.screenshot({ path: test.info().outputPath('epa-rep-no-panel.png') });
       const other = `${randomInt(900_000, 1_000_000)}-${randomInt(10000, 90000)}`;
-      const refused = await rep.evaluate(async ({ key, number: n }) => {
+      const refused = await rep.evaluate(async ({ key, base, number: n }) => {
         const tokenKey = Object.keys(localStorage).find((k) => /auth-token/.test(k));
         const token = JSON.parse(localStorage.getItem(tokenKey!)!).access_token as string;
-        const response = await fetch('/rest/v1/rpc/set_epa_registration', {
+        const response = await fetch(`${base}/rest/v1/rpc/set_epa_registration`, {
           method: 'POST',
           headers: { 'content-type': 'application/json', apikey: key, authorization: `Bearer ${token}` },
           body: JSON.stringify({
@@ -94,7 +98,7 @@ test('an admin adds a missing EPA registration; a sales rep gets no form and the
           }),
         });
         return { status: response.status, body: await response.text() };
-      }, { key: apikey, number: other });
+      }, { key: apikey, base: api, number: other });
       expect(apikey).not.toBe('');
       expect(refused.status, JSON.stringify(refused)).toBeGreaterThanOrEqual(400);
       expect(refused.body, JSON.stringify(refused)).toContain('ADMIN_REQUIRED');

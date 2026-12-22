@@ -1406,7 +1406,7 @@ export function evaluateProductionAction({
   // only the reading checks: review-proof files and the review state directory.
   if (literalReadOnlySearch(command)) {
     if (reviewProofPathMentioned(command)) {
-      return denied("CODEX PRODUCTION GATE: direct shell access to review proof files is blocked (even ls). To see whether a PR has a clean review proof, run `npm run -s pr-readiness -- <PR number>`; to make one, run the review wrapper.");
+      return denied("CODEX PRODUCTION GATE: direct shell access to review proof files is blocked (even ls). To see where a PR stands on review, run `npm run -s pr-readiness -- <PR number>` and read its Sol line (it does not check everything the merge gate does); to make one, run the review wrapper.");
     }
     if (reviewStateDirectoryMentioned(actionRepoDir)) {
       return denied("CODEX PRODUCTION GATE: the wrapper-owned review state directory cannot be used as an interactive shell working directory.");
@@ -1456,7 +1456,7 @@ export function evaluateProductionAction({
   }
 
   if (reviewProofPathMentioned(command)) {
-    return denied("CODEX PRODUCTION GATE: direct shell access to review proof files is blocked (even ls). To see whether a PR has a clean review proof, run `npm run -s pr-readiness -- <PR number>`; to make one, run the review wrapper.");
+    return denied("CODEX PRODUCTION GATE: direct shell access to review proof files is blocked (even ls). To see where a PR stands on review, run `npm run -s pr-readiness -- <PR number>` and read its Sol line (it does not check everything the merge gate does); to make one, run the review wrapper.");
   }
   const changesDirectory = CHANGES_DIRECTORY_RE.test(command);
   if ((changesDirectory && reviewStateDirectoryMentioned(command)) || reviewStateDirectoryMentioned(actionRepoDir)) {

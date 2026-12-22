@@ -267,7 +267,7 @@ function freshCopyTarget(dest, appendName) {
   return !dir.replace(/\\/g, "/").split("/").some((s) => /^(?:\.claude|session-state)$/i.test(s));
 }
 if (shellCommandViews(command).some((v) => reviewProofPathMentioned(v)) && !plainProofCopyOut(rawCommand)) {
-  deny("REVIEW PROOF GUARD: direct shell access to Claude/Codex review proof JSON is blocked (even ls). To see whether a PR has a clean review proof, run `npm run -s pr-readiness -- <PR number>`; to make one, run the review wrapper (/codex-review).");
+  deny("REVIEW PROOF GUARD: direct shell access to Claude/Codex review proof JSON is blocked (even ls). To see where a PR stands on review, run `npm run -s pr-readiness -- <PR number>` and read its Sol line (it does not check everything the merge gate does); to make one, run the review wrapper (/codex-review).");
 }
 
 // Claude's Bash cwd persists across calls. Deny entering the wrapper-owned

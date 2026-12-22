@@ -420,7 +420,8 @@ describe('FieldWorkReview', () => {
     expect(decisions()).toEqual([]);
   });
 
-  it('a removed pass names each live match by number, once (#3858)', async () => {
+  // Safeguard only: get_field_job_work never flags a removed pass as a duplicate today, so staff do not see these lines.
+  it('a removed pass, if the reader ever flags one, names each live match by number, once (#3858)', async () => {
     const errors = vi.spyOn(console, 'error').mockImplementation(() => {});
     tables.job_applied_records = ['R1', 'R2', 'R3'].map((id) => ({ id, carrier_rate_gpa: 10 }));
     rpc.mockResolvedValueOnce({ data: work({ passes: [from('R1', 'L1', { review_decision: 'removed' }), from('R2', 'L1'), from('R3', 'L1')] }), error: null });

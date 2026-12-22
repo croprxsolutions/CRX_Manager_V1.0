@@ -55,11 +55,7 @@ Never assume column names from memory — always verify.
 
 ## Step 3: Generate the Migration
 
-Get timestamp and create the file:
-
-```bash
-date -u +"%Y%m%d%H%M%S"
-```
+Get the version stamp the way `create-migration` Step 2 item 1 describes (the `next-migration-stamp` helper), then create the file. Do not use `date`: applied stamps already run ahead of today, so the apply gate refuses a stamp made from today's date.
 
 File: `supabase/migrations/<timestamp>_create_<function_name>.sql`
 

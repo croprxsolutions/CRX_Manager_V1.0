@@ -316,4 +316,32 @@ describe('QuickDeliveryModal', () => {
     expect(row).toHaveTextContent('Gal');
     expect(row).not.toHaveTextContent('—');
   });
+
+  // #2929: the preview rounds like the server's safe_cents_qty (exact product, half cent up), per line then summed.
+  it.each([
+    // tier price, quantity, saved amount
+    [5.5, '1.13', '$6.22'], // exact 621.5 cents; floating point gives 621.4999…
+    [25.75, '1.14', '$29.36'], // exact 2935.5
+    [1234.5, '2.01', '$2,481.35'], // exact 248134.5
+    [10, '2.5', '$25.00'],
+    [5.5, '1.1299', '$6.21'], // just under the half cent
+    [1234.5, '100000.13', '$123,450,160.49'], // exact …160.485
+  ])('previews %s x %s as the saved %s', async (price, qty, saved) => {
+    mockLimit.mockResolvedValueOnce({
+      data: [{ id: 'customer-1', farm_name: 'North Farm', account_number: null, assigned_tier: 1 }],
+      error: null,
+    });
+    productReply.rows = [{ ...product(1), tier1_price: price }];
+    await renderModal({ ...defaultProps, initialCustomerId: 'customer-1' });
+    fireEvent.click(screen.getByRole('button', { name: /add product/i }));
+    fireEvent.click(await screen.findByText('Product 0001'));
+    fireEvent.change(await screen.findByDisplayValue('1'), { target: { value: qty } });
+
+    const row = screen.getByDisplayValue(qty).closest('tr')!;
+    expect(row.children[4]).toHaveTextContent(saved);
+    expect(screen.getByText('Total:').closest('tr')!.children[1]).toHaveTextContent(saved);
+
+    fireEvent.click(screen.getByRole('button', { name: /create quick delivery/i }));
+    expect(await screen.findByText(/Create delivery for North Farm/)).toHaveTextContent(`totaling ${saved}`);
+  });
 });

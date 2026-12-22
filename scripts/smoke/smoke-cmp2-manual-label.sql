@@ -305,6 +305,35 @@ BEGIN
     RAISE EXCEPTION 'Rep saved';
   EXCEPTION WHEN insufficient_privilege THEN NULL; END;
   BEGIN
+    PERFORM public.list_cmp_label_options();
+    RAISE EXCEPTION 'Rep listed label reviews';
+  EXCEPTION WHEN insufficient_privilege THEN NULL; END;
+  BEGIN
+    PERFORM public.preview_cmp_label(p,0,request);
+    RAISE EXCEPTION 'Rep previewed';
+  EXCEPTION WHEN insufficient_privilege THEN NULL; END;
+  -- Office staff may use neither the reviews nor the comparison itself.
+  BEGIN
+    RESET ROLE;
+    PERFORM set_config('request.jwt.claim.sub',(SELECT id::text FROM public.profiles WHERE role='admin' AND is_active ORDER BY id LIMIT 1),true);
+    PERFORM set_config('request.jwt.claims',json_build_object('sub',current_setting('request.jwt.claim.sub'),'role','authenticated')::text,true);
+    UPDATE public.profiles SET role='office' WHERE id=actor;
+    PERFORM set_config('request.jwt.claim.sub',actor::text,true);
+    PERFORM set_config('request.jwt.claims',json_build_object('sub',actor,'role','authenticated')::text,true);
+    SET LOCAL ROLE authenticated;
+    FOREACH k IN ARRAY ARRAY[
+      'SELECT public.list_cmp_label_options()', 'SELECT public.preview_cmp_label($1,0,$2)',
+      'SELECT public.save_cmp_label($1,0,$2,''x'',''office-save'')', 'SELECT public.list_cmp_options_v2()',
+      'SELECT public.list_cmp_reference_generics_v2()', 'SELECT public.get_brand_vs_generic_v2(ARRAY[$1],NULL,1)'
+    ] LOOP
+      BEGIN
+        EXECUTE k USING p,request;
+        RAISE EXCEPTION 'Office allowed: %',k;
+      EXCEPTION WHEN insufficient_privilege THEN NULL; END;
+    END LOOP;
+    RAISE SQLSTATE 'P9001';
+  EXCEPTION WHEN SQLSTATE 'P9001' THEN NULL; END;
+  BEGIN
     PERFORM actor_id FROM public.cmp_label_events LIMIT 1;
     RAISE EXCEPTION 'Rep read private reviews';
   EXCEPTION WHEN insufficient_privilege THEN NULL; END;

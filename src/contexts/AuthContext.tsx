@@ -18,6 +18,8 @@ interface AuthContextValue {
   signOut: () => Promise<void>;
   /** Re-reads the profile; resolves false when the read failed and the screen is unchanged. */
   reloadProfile: () => Promise<boolean>;
+  /** Current even when called from a screen that has closed: false from the moment that user signs out here. */
+  isSignedInAs: (userId: string) => boolean;
 }
 
 const AuthContext = createContext<AuthContextValue>({
@@ -29,6 +31,7 @@ const AuthContext = createContext<AuthContextValue>({
   signIn: async () => ({ error: null }),
   signOut: async () => {},
   reloadProfile: async () => false,
+  isSignedInAs: () => false,
 });
 
 async function signOutFromSupabase() {
@@ -88,6 +91,12 @@ async function readProfile(userId: string, retries: number, report: boolean): Pr
   return undefined;
 }
 
+/** How often an open, visible, online tab quietly re-reads its own profile so a changed
+ *  Page Access list or a deactivation takes effect without a click. Three minutes keeps the
+ *  stale window short while costing one single-row read per open visible tab (about 20 an
+ *  hour); hidden tabs and offline phones skip the tick and catch up on focus. */
+const PROFILE_RECHECK_MS = 3 * 60 * 1000;
+
 // eslint-disable-next-line react-refresh/only-export-components
 export function useAuth() {
   return useContext(AuthContext);
@@ -104,10 +113,12 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const lastAppliedSequenceRef = useRef(0);
   const loaderSequenceRef = useRef<number | null>(null);
   const fullReadsRef = useRef(0);
+  const silentReadsRef = useRef(0);
 
   const fetchProfile = async (userId: string, retries = 2, preserveExisting = false, ownsLoader = false, report = true): Promise<boolean> => {
     const sequence = ++profileSequenceRef.current;
     if (!preserveExisting) fullReadsRef.current++;
+    else silentReadsRef.current++;
     if (ownsLoader) loaderSequenceRef.current = sequence;
     try {
       const nextProfile = await readProfile(userId, retries, report);
@@ -132,6 +143,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       return false;
     } finally {
       if (!preserveExisting) fullReadsRef.current--;
+      else silentReadsRef.current--;
       if (sequence === loaderSequenceRef.current) {
         loaderSequenceRef.current = null;
         setLoading(false);
@@ -205,6 +217,21 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     };
   }, []);
 
+  // Timed quiet re-check while signed in. Reuses the silent same-user read: no loader, no
+  // retries (the next tick is the retry), no Sentry report, and a failure keeps the profile.
+  const sessionUserId = session?.user.id ?? null;
+  useEffect(() => {
+    if (!sessionUserId) return;
+    const timer = setInterval(() => {
+      if (document.visibilityState !== 'visible' || navigator.onLine === false) return;
+      if (signedOutLocallyRef.current || activeUserIdRef.current !== sessionUserId) return;
+      // Never overlap a read that is already running (sign-in, focus re-check, Try again).
+      if (fullReadsRef.current > 0 || silentReadsRef.current > 0) return;
+      void fetchProfile(sessionUserId, 0, true, false, false);
+    }, PROFILE_RECHECK_MS);
+    return () => clearInterval(timer);
+  }, [sessionUserId]);
+
   const signIn = useCallback(async (email: string, password: string) => {
     if (signOutInFlightRef.current) {
       return { error: 'Sign-out is still finishing. Please try again.' };
@@ -251,6 +278,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     return fetchProfile(userId, 2, true);
   }, []);
 
+  const isSignedInAs = useCallback((userId: string) =>
+    !signedOutLocallyRef.current && activeUserIdRef.current === userId, []);
+
   // Memoize the context value so child components only re-render when
   // actual auth data changes — not on every AuthProvider render.
   const value = useMemo<AuthContextValue>(
@@ -263,8 +293,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       signIn,
       signOut,
       reloadProfile,
+      isSignedInAs,
     }),
-    [session, profile, loading, signIn, signOut, reloadProfile],
+    [session, profile, loading, signIn, signOut, reloadProfile, isSignedInAs],
   );
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;

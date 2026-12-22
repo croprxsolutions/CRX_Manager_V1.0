@@ -231,13 +231,13 @@ describe('BlendTicketDetail — Phase 1 contract', () => {
 
   it('keeps the complete displayed ticket when a later field read fails on refresh', async () => {
     let refreshing = false;
-    mockInvoke.mockImplementation(async () => {
+    mockRpc.mockImplementation(async () => {
       refreshing = true;
       return { data: { success: true }, error: null };
     });
     mockFrom.mockImplementation((table: string) => {
       if (table === 'blend_tickets') return buildChain({
-        data: { ...baseTicket, source: 'ocr', review_status: 'unreviewed', notes: refreshing ? 'Server refresh' : 'Prior note' },
+        data: { ...baseTicket, review_status: 'unreviewed', notes: refreshing ? 'Server refresh' : 'Prior note' },
         error: null,
       });
       if (table === 'blend_ticket_images') return buildChain({ data: [{ id: 'image-1' }], error: null });
@@ -253,8 +253,7 @@ describe('BlendTicketDetail — Phase 1 contract', () => {
     expect(screen.getByDisplayValue('21')).toBeInTheDocument();
     const approve = screen.getByRole('button', { name: 'Approve' });
     expect(approve).toBeEnabled();
-    fireEvent.click(screen.getByRole('button', { name: /Re-process OCR/ }));
-    fireEvent.click(await screen.findByRole('button', { name: 'Re-process' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Save Changes' }));
     await waitFor(() => expect(mockToast).toHaveBeenCalledWith('error', 'Failed to load blend ticket. Please try again.'));
 
     expect(screen.getByDisplayValue('17')).toBeInTheDocument();
@@ -270,6 +269,23 @@ describe('BlendTicketDetail — Phase 1 contract', () => {
     await waitFor(() => expect(approve).toBeEnabled());
     fireEvent.change(notes, { target: { value: 'Edited after retry' } });
     expect(approve).toBeDisabled();
+  });
+
+  it('no longer offers Re-process OCR on a scanned ticket, but keeps its raw text and confidence', async () => {
+    mockFrom.mockImplementation((table: string) => {
+      if (table === 'blend_tickets') return buildChain({
+        data: { ...baseTicket, source: 'ocr', review_status: 'unreviewed', ocr_confidence_score: 88, raw_ocr_text: 'scanned words' },
+        error: null,
+      });
+      if (table === 'blend_ticket_images') return buildChain({ data: [{ id: 'image-1', image_path: 'p/1.jpg', upload_order: 1 }], error: null });
+      if (table === 'unit_conversions') return buildChain({ data: unitConversions, error: null });
+      return buildChain({ data: [], error: null });
+    });
+    renderTicket();
+    expect(await screen.findByRole('button', { name: 'Approve' })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /Re-process/ })).not.toBeInTheDocument();
+    expect(screen.getByText('88%')).toBeInTheDocument();
+    expect(screen.getByText('Raw OCR Text')).toBeInTheDocument();
   });
 
   it('renders without crashing and loads the ticket on mount', async () => {
@@ -1706,65 +1722,6 @@ describe('BlendTicketDetail — Phase 1 contract', () => {
     // remain available instead of disabling the entire page.
     expect(screen.getByRole('button', { name: 'Create App Record' })).toBeEnabled();
     expect(mockRpc.mock.calls.some(([name]) => name === 'save_blend_ticket')).toBe(false);
-  });
-
-  it('keeps tracking edits when the reload after an OCR re-process fails', async () => {
-    const ocrTicket = { ...baseTicket, source: 'ocr', review_status: 'unreviewed' };
-    let ticketReads = 0;
-    let imageReads = 0;
-    mockFrom.mockImplementation((table: string) => {
-      if (table === 'blend_tickets') {
-        ticketReads += 1;
-        return buildChain(ticketReads === 2
-          ? { data: null, error: { message: 'reload failed' } }
-          : { data: ocrTicket, error: null });
-      }
-      if (table === 'blend_ticket_images') {
-        imageReads += 1;
-        return buildChain({ data: imageReads === 1 ? [] : [{ id: 'img-1' }], error: null });
-      }
-      if (table === 'unit_conversions') return buildChain({ data: unitConversions, error: null });
-      return buildChain({ data: [], error: null });
-    });
-    mockInvoke.mockResolvedValue({ data: { success: true }, error: null });
-
-    renderTicket();
-    const approve = await screen.findByRole('button', { name: 'Approve' });
-    await waitFor(() => expect(approve).toBeEnabled());
-    await waitForEditTracking();
-
-    fireEvent.click(screen.getByRole('button', { name: /Re-process OCR/ }));
-    fireEvent.click(await screen.findByRole('button', { name: 'Re-process' }));
-    await waitFor(() => expect(mockToast).toHaveBeenCalledWith('error', 'Failed to load blend ticket. Please try again.'));
-    expect(mockInvoke).toHaveBeenCalledWith('process-blend-ticket', expect.anything());
-    await waitForEditTracking();
-
-    // A required read has to recover before the ticket can be edited again.
-    expect(screen.getByPlaceholderText('Add notes...')).toBeDisabled();
-    fireEvent.click(screen.getByRole('button', { name: 'Retry ticket refresh' }));
-    await waitFor(() => expect(screen.getByRole('button', { name: 'Approve' })).toBeEnabled());
-    fireEvent.change(screen.getByPlaceholderText('Add notes...'), { target: { value: 'edited after a successful retry' } });
-    await waitFor(() => expect(screen.getByRole('button', { name: 'Approve' })).toBeDisabled());
-  });
-
-  it('says scanned-ticket OCR is turned off when re-process is refused with 410', async () => {
-    const ocrTicket = { ...baseTicket, source: 'ocr', review_status: 'unreviewed' };
-    mockFrom.mockImplementation((table: string) => {
-      if (table === 'blend_tickets') return buildChain({ data: ocrTicket, error: null });
-      if (table === 'blend_ticket_images') return buildChain({ data: [{ id: 'img-1' }], error: null });
-      if (table === 'unit_conversions') return buildChain({ data: unitConversions, error: null });
-      return buildChain({ data: [], error: null });
-    });
-    mockInvoke.mockResolvedValue({ data: null, error: { message: 'non-2xx', context: { status: 410 } } });
-
-    renderTicket();
-    const approve = await screen.findByRole('button', { name: 'Approve' });
-    await waitFor(() => expect(approve).toBeEnabled());
-    await waitForEditTracking();
-
-    fireEvent.click(screen.getByRole('button', { name: /Re-process OCR/ }));
-    fireEvent.click(await screen.findByRole('button', { name: 'Re-process' }));
-    await waitFor(() => expect(mockToast).toHaveBeenCalledWith('error', 'Scanned-ticket OCR is turned off. Fix the fields on this ticket directly; do not create a second ticket for the same application.'));
   });
 });
 

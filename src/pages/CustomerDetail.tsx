@@ -62,10 +62,12 @@ import LogInteractionModal from '../components/customers/LogInteractionModal';
 import CustomerFacts from '../components/customers/CustomerFacts';
 import CustomerFinancingSection from '../components/customers/CustomerFinancingSection';
 import { hasPageAccess } from '../lib/pagePermissions';
+import { clearRepeatSource, isServerRefusal, pickRepeatSource } from '../lib/pendingRepeatSource';
 import CustomerPrepCard from '../components/customers/CustomerPrepCard';
 import CustomerSearchPicker from '../components/customers/CustomerSearchPicker';
 import CustomerDocuments from '../components/customers/CustomerDocuments';
 import ConfirmModal from '../components/ui/ConfirmModal';
+import Modal, { ALERT_BUTTON } from '../components/ui/Modal';
 import { findLikelyDuplicateCustomers, type CustomerDuplicateMatch } from '../lib/customerDuplicates';
 import { downloadYearEndSummaryPdf, yearEndScopeRefusal } from '../lib/yearEndSummaryPdf';
 import { ORDER_COLUMNS, QUOTE_COLUMNS, withAdminCosts } from '../lib/costFields';
@@ -213,7 +215,7 @@ export default function CustomerDetail() {
   // Cost is admin-only (Mason, 2026-10-15).
   const isAdmin = profile?.role === 'admin';
   const { runWithBelowCostApproval } = useBelowCostApproval();
-  const duplicateQuoteIdem = useIdempotencyKey('duplicate_quote', profile?.id || '');
+  const duplicateQuoteIdem = useIdempotencyKey('duplicate_quote', profile?.id || '', '', true);
   // Scoped by the ROUTE ID because F1 makes this key OUTLIVE an ambiguous reply, and
   // this page does not remount when only `:id` changes (no `<x>/:id` route in
   // src/App.tsx carries a `key` prop). Unscoped, customer B would inherit customer A's
@@ -1048,8 +1050,15 @@ export default function CustomerDetail() {
   const canQuote = !!profile && hasPageAccess(profile.role, profile.denied_pages ?? [], 'quotes');
   const repeatVisible = canQuote && lastQuote && (lastQuote.status !== 'cancelled'
     || (showCancelledQuotes && (!quotePlannedFilter || lastQuote.is_planned)));
-  const repeatLastQuote = async () => {
+  // An unconfirmed earlier Repeat whose newest quote has changed since: the rep picks Open or Copy (Mason, 2026-12-21).
+  const [repeatChoiceOpen, setRepeatChoiceOpen] = useState(false);
+  const repeatLastQuote = async (copyNewest = false) => {
     if (!repeatVisible) return;
+    const repId = profile?.id ?? '';
+    const customerKey = customer.id ?? '';
+    const pick = pickRepeatSource(repId, customerKey, lastQuote.id, copyNewest, duplicateQuoteIdem.hasKeyFor);
+    if (pick.ask) { setRepeatChoiceOpen(true); return; }
+    const { sourceId, fresh } = pick;
     // The copy can finish after the rep has opened another customer or page; then it must not pull them back.
     // The address changes at once, even while a lazy page still shows this one, so check it too.
     const visitAtClick = visitRef.current;
@@ -1058,15 +1067,22 @@ export default function CustomerDetail() {
     const farmAtClick = customer.farm_name;
     try {
       // Keyed per source quote: the server binds the key to the quote it copies (KI-10 batch 4c).
-      const idemKey = duplicateQuoteIdem.getKeyFor(lastQuote.id);
+      const idemKey = duplicateQuoteIdem.getKeyFor(sourceId);
       const { data, error } = await runWithBelowCostApproval((reason) => supabaseUntyped.rpc('duplicate_quote', withBelowCostReason('duplicate_quote', {
-        p_source_quote_id: lastQuote.id,
+        p_source_quote_id: sourceId,
         p_performed_by: profile?.id as string,
         p_idempotency_key: idemKey,
       }, reason)), { isCurrent: stillHere }); // a late below-cost refusal never prompts on the next screen (#4211)
-      if (error) { toast('error', 'Failed to duplicate quote'); return; }
+      // After an unconfirmed earlier try the marker is kept on a refusal or a cancelled prompt: the server
+      // checks below cost before its replay receipt, so either can follow a copy that saved.
+      if (error) {
+        if (fresh && isServerRefusal(error)) clearRepeatSource(repId, customerKey);
+        toast('error', 'Failed to duplicate quote');
+        return;
+      }
       const result = assertRpcResult<{ quote_id: string }>(data, 'duplicate_quote');
-      duplicateQuoteIdem.resetKeyFor(lastQuote.id);
+      clearRepeatSource(repId, customerKey);
+      duplicateQuoteIdem.resetKeyFor(sourceId);
       if (!stillHere()) {
         toast('info', `The repeated quote for ${farmAtClick || 'the previous customer'} was saved as a draft. Open it from Quotes.`);
         return;
@@ -1074,6 +1090,7 @@ export default function CustomerDetail() {
       navigate(`/quotes/${result.quote_id}`);
     } catch (error: unknown) {
       if (!isBelowCostApprovalHandledError(error)) toast('error', 'Failed to duplicate quote');
+      else if (fresh) clearRepeatSource(repId, customerKey);
     }
   };
 
@@ -1591,6 +1608,30 @@ export default function CustomerDetail() {
         variant="info"
         loading={reactivating}
       />
+      <Modal
+        open={repeatChoiceOpen && !!repeatVisible}
+        onClose={() => setRepeatChoiceOpen(false)}
+        title="Your last Repeat didn't confirm"
+        size="alert"
+        footer={repeatVisible ? (
+          <>
+            <Button variant="secondary" className={ALERT_BUTTON} onClick={() => {
+              setRepeatChoiceOpen(false);
+              // The record stays: leaving can still be cancelled (unsaved edits), and a retry must ask again.
+              navigate(`/quotes/${lastQuote.id}`);
+            }}>
+              Open {lastQuote.quote_number}
+            </Button>
+            <Button className={ALERT_BUTTON} onClick={() => { setRepeatChoiceOpen(false); void repeatLastQuote(true); }}>
+              Copy {lastQuote.quote_number}
+            </Button>
+          </>
+        ) : null}
+      >
+        {repeatVisible
+          ? `The last Repeat for this customer got no reply, so it may already have made a draft. ${lastQuote.quote_number} is now the newest quote. Open it to check, or make a copy of it.`
+          : null}
+      </Modal>
       <RecordVersionConflictDialog
         open={staleSaveOpen}
         entityLabel="customer"

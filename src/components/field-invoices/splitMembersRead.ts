@@ -8,7 +8,7 @@ export const memberNames = (members: Array<{ invoice_number?: string | null }>) 
   members.map((m) => m.invoice_number || 'a draft with no number').join(', ');
 
 /** Every invoice still in this split's group right now, cancelled and deleted ones too. Throws when it cannot be read. */
-export async function readSplitMembers(setId: string): Promise<SplitMember[]> {
+async function readSplitMembers(setId: string): Promise<SplitMember[]> {
   const { data, error } = await supabaseUntyped
     .from(INVOICES_POSTABLE)
     .select('id, customer_id, invoice_number, status, deleted_at, invoice_post_version:invoice_postable_version')
@@ -20,19 +20,17 @@ export async function readSplitMembers(setId: string): Promise<SplitMember[]> {
 }
 
 /**
- * Why a saved split must not be saved again, or null when every invoice in it is still an open draft (#4430). A re-save
- * makes new invoices for any that were removed, so an admin's cancel would come undone.
+ * After the server refused to save a split again (#4430): which invoices closed it and what to do next. Null when that
+ * can't be read, so the caller shows the server's own message.
  */
-export async function splitResaveProblem(setId: string, hasSourceJob: boolean, shown: Array<{ invoice_number?: string | null }>): Promise<string | null> {
-  const which = shown.length > 0 ? ` (${memberNames(shown)})` : '';
+export async function closedSplitMessage(setId: string, hasSourceJob: boolean): Promise<string | null> {
   let members: SplitMember[];
   try {
     members = await readSplitMembers(setId);
   } catch (err) {
-    Sentry.captureException(toSentryError(err), { tags: { action: 'check_split_before_resave' } });
-    return `Nothing was saved, because the saved split${which} could not be checked. Try again.`;
+    Sentry.captureException(toSentryError(err), { tags: { action: 'read_closed_split' } });
+    return null;
   }
-  if (members.length === 0) return `Nothing was saved, because the invoices in this split${which} could not be found. Ask an admin to check it.`;
   const open = members.filter(isOpenDraft);
   if (open.length === members.length) return null;
   const voided = members.filter((m) => m.status === 'voided');

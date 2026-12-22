@@ -39,6 +39,8 @@ function recordingChain(table: string, result: { data: unknown; error: unknown }
 }
 
 vi.mock('../lib/db', async () => ({
+  RpcErrorCodes: (await vi.importActual<typeof import('../lib/db')>('../lib/db')).RpcErrorCodes,
+  hasRpcCode: () => false,
   supabase: { from: mockFrom, rpc: vi.fn() },
   supabaseUntyped: { from: vi.fn(), rpc: vi.fn() },
   assertRpcResult: vi.fn((value) => value),

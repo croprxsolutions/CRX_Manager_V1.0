@@ -4,7 +4,7 @@ import { localSql } from './local-db';
 
 // #4430: Cancel draft on a saved, unposted split invoice, through the real page and the real local database functions.
 // Invented farms, fields and jobs stay in the throwaway local database.
-const CANCEL = '**/rest/v1/rpc/delete_invoices*';
+const CANCEL = '**/rest/v1/rpc/cancel_field_app_split_draft*';
 const FLAG = 'per_line_split_billing_enabled';
 let flagBefore = '';
 test.describe.configure({ timeout: 90_000 });
@@ -228,7 +228,8 @@ test('a lost reply says it may have gone through, and pressing again finishes wi
   const keys: string[] = [];
   await page.route(CANCEL, async (route: Route) => {
     keys.push((route.request().postDataJSON() as { p_idempotency_key: string }).p_idempotency_key);
-    if (keys.length > 1) { await route.continue(); return; }
+    if (keys.length === 2) { await route.fulfill({ status: 400, json: { code: 'P0001', message: 'Invented wait' } }); return; }
+    if (keys.length > 2) { await route.continue(); return; }
     expect((await route.fetch()).status()).toBe(200);
     await route.abort('connectionreset');
   });
@@ -238,19 +239,18 @@ test('a lost reply says it may have gone through, and pressing again finishes wi
   await expect(warning).toBeVisible();
   await shot(page, 'desktop-7-lost-reply');
   await expect(dialog(page).getByLabel('Reason')).toHaveValue('Lost reply');
-  expect(books(s)).toMatchObject({ invoices: all(2, 'draft:true'), audits: '2', reasons: '' });
-  // A second press whose check cannot be read still must not say that nothing was cancelled, and the warning outlives the toast.
-  await page.route('**/rest/v1/invoices_postable*', (route) => route.fulfill({ status: 400, json: { message: 'invented read failure' } }));
+  expect(books(s)).toMatchObject({ invoices: all(2, 'draft:true'), audits: '2', reasons: 'Lost reply x2' });
+  // A second press the server turns away for another reason must not say that nothing was cancelled, and the warning outlives the toast.
   await submit(page).click();
-  await expect(page.getByRole('alert').filter({ hasText: /could not be checked.*don.t know yet/ })).toBeVisible();
+  await expect(page.getByRole('alert').filter({ hasText: /Invented wait.*don.t know yet/ })).toBeVisible();
   await expect(page.getByText(/(nothing was|not) cancelled/i)).toHaveCount(0);
   await expect(page.getByRole('alert')).toHaveCount(0, { timeout: 15_000 });
   await expect(warning).toBeVisible();
-  await page.unroute('**/rest/v1/invoices_postable*');
+  await dialog(page).getByLabel('Reason').fill('Another reason');
   await submit(page).click();
-  await expect(page.getByText(/^Split draft cancelled \(/)).toBeVisible();
+  await expect(page.getByText(/^Split draft cancelled \(.*first one you entered: .Lost reply/)).toBeVisible();
   await expectCancelled(page);
-  expect(keys).toEqual([keys[0], keys[0]]);
+  expect(keys).toEqual([keys[0], keys[0], keys[0]]);
   expect(books(s)).toMatchObject({ audits: '2', reasons: 'Lost reply x2' });
 });
 
@@ -324,20 +324,29 @@ test('posted in another window while the dialog is open: nothing is cancelled an
   expect(posted).toMatchObject({ invoices: all(2, 'posted:false'), owed: '10001' });
 });
 
-test('posted in the last moment, after the page checked: the server still leaves it alone', async ({ page, context }) => {
+test('a Post answered after moving to another split leaves that split alone', async ({ page }) => {
   await signIn(page);
-  const s = await makeSplit(page, 2);
-  await openSplit(page, s);
-  await fillReason(page, 'Last moment');
-  const other = await context.newPage();
-  await other.goto('/');
-  let posted: ReturnType<typeof books> | null = null;
-  await page.route(CANCEL, async (route) => { await postElsewhere(other, s); posted = books(s); await route.continue(); });
-  await submit(page).click();
-  await expect(page.getByText(/This request cancelled nothing.*posted or removed/)).toBeVisible({ timeout: 30_000 });
-  await expect(page.getByRole('heading', { name: 'Split Billing — Posted' })).toBeVisible();
-  expect(posted).toMatchObject({ invoices: all(2, 'posted:false') });
-  expect(books(s)).toEqual(posted);
+  const first = await makeSplit(page, 2);
+  const second = await makeSplit(page, 2);
+  await openSplit(page, first);
+  let release!: () => void;
+  const moved = new Promise<void>((resolve) => { release = resolve; });
+  const POST = '**/rest/v1/rpc/post_invoice_group*';
+  await page.route(POST, async (route) => { const response = await route.fetch(); await moved; await route.fulfill({ response }); });
+  await postButton(page).click();
+  const sent = page.waitForRequest(POST);
+  await page.getByRole('alertdialog').getByRole('button', { name: 'Post', exact: true }).click();
+  await sent;
+  await page.evaluate((set) => { window.history.pushState({}, '', `/split-billing/${set}`); window.dispatchEvent(new PopStateEvent('popstate')); }, second.set);
+  const number = localSql(`SELECT min(invoice_number) FROM invoices WHERE field_app_billing_set_id = '${second.set}';`);
+  await expect(page.getByText(number).first()).toBeVisible();
+  release();
+  await expect(page.getByText(/^Invoice group posted \(/)).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Split Billing — Saved Draft' })).toBeVisible();
+  await expect(page.getByText(number).first()).toBeVisible();
+  await expect(postButton(page)).toBeEnabled();
+  expect(books(first).invoices).toBe(all(2, 'posted:false'));
+  expect(books(second).invoices).toBe(all(2, 'draft:false'));
 });
 
 test('changed or cancelled in another window: nothing more is cancelled', async ({ page, context }) => {
@@ -358,7 +367,7 @@ test('changed or cancelled in another window: nothing more is cancelled', async 
   await submit(other).click();
   await expectCancelled(other);
   await submit(page).click();
-  await expect(page.getByText(/^Split .* was already cancelled/)).toBeVisible();
+  await expect(page.getByText(/^Split .* has no open draft left/)).toBeVisible();
   await expectCancelled(page);
   expect(books(s)).toMatchObject({ audits: '2', reasons: 'Theirs x2' });
 });
@@ -453,24 +462,27 @@ for (const withJob of [false, true]) {
     await expect(rep.getByLabel('Amount ($)')).toHaveValue('300.03');
     await expect(postButton(rep)).toBeDisabled();
     await shot(rep, `desktop-8-resave-refused${withJob ? '-job' : ''}`);
-    expect(saves).toBe(0);
+    expect(saves).toBe(1);
     expect(books(s)).toEqual(cancelled);
     await context.close();
   });
 }
 
-test('a re-save whose check cannot be read sends nothing, and works once it can', async ({ page }) => {
+test('a refused re-save whose details cannot be read shows the server message and keeps what was typed', async ({ page, context }) => {
   await signIn(page);
   const s = await repSavesSplit(page, page, localSql(`SELECT id FROM auth.users WHERE email = '${process.env.LOCAL_TEST_EMAIL!.replaceAll("'", "''")}';`), false);
+  const other = await context.newPage();
+  await openSplit(other, s);
+  await fillReason(other, 'Elsewhere');
+  await submit(other).click();
+  await expectCancelled(other);
+  const cancelled = books(s);
   await page.route('**/rest/v1/invoices_postable*', (route) => route.fulfill({ status: 400, json: { message: 'invented read failure' } }));
   await page.getByLabel('Amount ($)').fill('200.02');
   await resave(page).click();
-  await expect(page.getByText(/Nothing was saved, because the saved split \(.*\) could not be checked/)).toBeVisible();
-  expect(books(s).cents).toBe('10001');
-  await page.unroute('**/rest/v1/invoices_postable*');
-  await resave(page).click();
-  await expect(postButton(page)).toBeEnabled();
-  expect(books(s)).toMatchObject({ invoices: all(2, 'draft:false'), cents: '20002' });
+  await expect(page.getByText(/Nothing was saved\. An invoice in this split was cancelled, deleted, voided or posted/)).toBeVisible();
+  await expect(page.getByLabel('Amount ($)')).toHaveValue('200.02');
+  expect(books(s)).toEqual(cancelled);
 });
 
 test('a new split started from the menu after a cancel is a new one, not the cancelled one', async ({ page }) => {
@@ -503,8 +515,11 @@ test('a sales rep can open the split but gets no button, an office user cannot o
       await expect(theirs).not.toHaveURL(/split-billing/);
     }
     await expect(openButton(theirs)).toHaveCount(0);
-    const refused = await rpc(theirs, 'delete_invoices', { p_invoice_ids: s.ids, p_performed_by: person.id, p_idempotency_key: randomUUID() });
-    expect(refused.error).not.toBeNull();
+    const versions = Object.fromEntries(s.ids.map((id) => [id, localSql(`SELECT public._invoice_post_version('${id}');`)]));
+    const refused = await rpc(theirs, 'cancel_field_app_split_draft', {
+      p_billing_set_id: s.set, p_expected_versions: versions, p_reason: 'Not mine', p_performed_by: person.id, p_idempotency_key: randomUUID(),
+    });
+    expect(refused.error).toMatch(/admin/i);
     await context.close();
   }
   expect(books(s)).toMatchObject({ invoices: all(2, 'draft:false'), audits: '0' });

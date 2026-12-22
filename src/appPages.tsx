@@ -236,8 +236,7 @@ export const APP_PAGES = [
     // (#H save-now/post-later: read-only review + Post).
     key: 'split-billing', label: 'Split Billing', category: 'Spray Fields', roles: ['admin', 'sales_rep'],
     routes: [
-      // The key gives New its own page state; without it, New opened from a saved split would save over that split.
-      { path: 'split-billing/new', element: <FieldAppSplitInvoiceEditor key="new" /> },
+      { path: 'split-billing/new', element: <FieldAppSplitInvoiceEditor /> },
       { path: 'split-billing/:id', element: <FieldAppSplitInvoiceEditor /> },
     ],
   },

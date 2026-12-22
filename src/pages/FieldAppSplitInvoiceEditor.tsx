@@ -27,7 +27,7 @@ import { jobSearchLabel } from '../lib/recordLabels';
 import UnitSelect from '../components/blendtickets/UnitSelect';
 import CancelSplitDraft from '../components/field-invoices/CancelSplitDraft';
 import { useHeadingFocusAfterReload } from '../components/field-invoices/useHeadingFocusAfterReload';
-import { splitResaveProblem } from '../components/field-invoices/splitMembersRead';
+import { closedSplitMessage, memberNames } from '../components/field-invoices/splitMembersRead';
 import { splitDraftState, type SplitMember } from '../components/field-invoices/splitDraftMembers';
 import { blockedUnitSaveMessage, rateUnitOptionsForProduct, type UnitLoadState } from '../lib/units';
 import type { ProductSearchResult, UnitConversion } from '../types';
@@ -182,7 +182,13 @@ export function splitBackendError(err: unknown): string {
   return sanitizeError(err);
 }
 
-export default function FieldAppSplitInvoiceEditor() {
+/** Each saved split, and New, gets its own page state, so nothing typed, read or answered late for one shows on another. */
+export default function SplitInvoiceEditorPage() {
+  const { id } = useParams<{ id: string }>();
+  return <FieldAppSplitInvoiceEditor key={id ?? 'new'} />;
+}
+
+function FieldAppSplitInvoiceEditor() {
   const navigate = useNavigate();
   // #H (Codex round-2): a set id in the URL reopens a previously-SAVED draft (save-now / post-later).
   // v1 reopen is READ-ONLY — it loads the saved server-computed split for review and Post; it does
@@ -236,6 +242,9 @@ export default function FieldAppSplitInvoiceEditor() {
   // Resolved default split + customer names
   const [members, setMembers] = useState<Member[]>([]);
   const [customerNames, setCustomerNames] = useState<Record<string, string>>({});
+  // Read by loadResults without depending on it, so names arriving (or missing) never start the split's read again.
+  const customerNamesRef = useRef(customerNames);
+  useEffect(() => { customerNamesRef.current = customerNames; }, [customerNames]);
   const [resolving, setResolving] = useState(false);
 
   // Lines
@@ -248,7 +257,11 @@ export default function FieldAppSplitInvoiceEditor() {
   // slow load for set A could resolve AFTER a newer load for set B and overwrite B's result card with
   // A's amounts while the URL/billingSetId are B's — the operator would then review A but Post B. Each
   // loadResults stamps this ref; a stale in-flight load sees the ref changed and bails before setState.
-  const activeLoadSetIdRef = useRef<string | null>(null);
+  // It counts loads, so an older load of the SAME set can't overwrite a newer one either.
+  const activeLoadRef = useRef(0);
+  /** False once the user has left this split: a late Post answer then has to name it. */
+  const shownRef = useRef(true);
+  useEffect(() => { shownRef.current = true; return () => { shownRef.current = false; }; }, []);
   /** Every invoice still in this set's group, cancelled and deleted ones too (#4430). */
   const [groupMembers, setGroupMembers] = useState<SplitMember[]>([]);
   const [saving, setSaving] = useState(false);
@@ -618,8 +631,8 @@ export default function FieldAppSplitInvoiceEditor() {
   const loadResults = useCallback(async (setId: string): Promise<boolean> => {
     // Fable-adversarial HIGH: mark this as the latest load; a slower earlier load bails at each
     // `stale()` checkpoint below instead of overwriting a newer set's result card.
-    activeLoadSetIdRef.current = setId;
-    const stale = () => activeLoadSetIdRef.current !== setId;
+    const load = ++activeLoadRef.current;
+    const stale = () => activeLoadRef.current !== load;
     // Post stays unauthorized while this readback runs: the versions are kept local and published
     // only once the invoices, items and shares they cover have all been read and shown.
     postVersionsRef.current = [];
@@ -663,7 +676,7 @@ export default function FieldAppSplitInvoiceEditor() {
       && invoices.every((i) => i.status !== 'draft' && i.status !== 'unposted'));
 
     // Names for any customers we do not yet have.
-    const missing = invoices.map((i) => i.customer_id).filter((id) => !customerNames[id]);
+    const missing = invoices.map((i) => i.customer_id).filter((id) => !customerNamesRef.current[id]);
     if (missing.length > 0) {
       const { data: custs } = await supabase.from('customers').select('id, farm_name').in('id', missing);
       const map: Record<string, string> = {};
@@ -710,7 +723,7 @@ export default function FieldAppSplitInvoiceEditor() {
     setResultShares(shares);
     postVersionsRef.current = loadedVersions;
     return true;
-  }, [customerNames]);
+  }, []);
 
   const handleSave = async () => {
     const problem = validateForSave();
@@ -723,8 +736,6 @@ export default function FieldAppSplitInvoiceEditor() {
     setInvoiceGroupId(null);
     setSavedSig(null);
     try {
-      const resaveProblem = billingSetId && await splitResaveProblem(billingSetId, !!sourceJobId, resultInvoices);
-      if (resaveProblem) { toast('error', resaveProblem, { sticky: true }); return; }
       const validFields = fields.filter((f) => (parseFloat(f.applied_acres) || 0) > 0);
       const { data, error } = await supabaseUntyped.rpc('save_field_app_split_invoice', {
         p_billing_set_id: billingSetId,
@@ -766,7 +777,9 @@ export default function FieldAppSplitInvoiceEditor() {
       }
       toast('success', 'Draft split invoice saved.');
     } catch (err) {
-      toast('error', splitBackendError(err));
+      const closed = billingSetId && hasRpcCode(err, RpcErrorCodes.SPLIT_DRAFT_CLOSED) && await closedSplitMessage(billingSetId, !!sourceJobId);
+      if (closed) toast('error', closed, { sticky: true });
+      else toast('error', splitBackendError(err));
     } finally {
       setSaving(false);
     }
@@ -805,7 +818,7 @@ export default function FieldAppSplitInvoiceEditor() {
       // best-effort refresh — a failing readback must NOT leave the UI showing "unposted" (a retry
       // would then hit already-posted invoices with a fresh key and fail).
       setPosted(true);
-      toast('success', 'Invoice group posted.');
+      toast('success', `Invoice group posted (${memberNames(resultInvoices)}).`);
       if (billingSetId) {
         try {
           await loadResults(billingSetId);
@@ -814,7 +827,7 @@ export default function FieldAppSplitInvoiceEditor() {
         }
       }
     } catch (err) {
-      toast('error', splitBackendError(err));
+      toast('error', `${shownRef.current ? '' : `Split ${memberNames(resultInvoices)}: `}${splitBackendError(err)}`);
       // A refusal because the group changed: re-read the results and versions, so the next Post is
       // bound to what is then on screen. Best-effort; the toast above already reported the refusal.
       // If that re-read does not finish, the versions are cleared so Post refuses ("reload")

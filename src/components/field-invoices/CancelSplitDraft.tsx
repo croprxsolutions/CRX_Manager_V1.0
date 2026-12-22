@@ -4,13 +4,12 @@ import Button from '../ui/Button';
 import ReasonModal from '../ui/ReasonModal';
 import { useToast } from '../ui/Toast';
 import { useIdempotencyKey } from '../../hooks/useIdempotencyKey';
-import { logActivity } from '../../lib/activityLogger';
-import { assertRpcResult, sanitizeError, supabase, supabaseUntyped } from '../../lib/db';
+import { assertRpcResult, hasRpcCode, RpcErrorCodes, sanitizeError, supabase, supabaseUntyped } from '../../lib/db';
 import { isDefinitiveRpcRejection } from '../../lib/idempotency';
 import { Sentry } from '../../lib/sentry';
 import { toSentryError } from '../../lib/sentryError';
-import { isOpenDraft, isRemovedMember, type SplitMember } from './splitDraftMembers';
-import { memberNames, readSplitMembers } from './splitMembersRead';
+import type { SplitMember } from './splitDraftMembers';
+import { memberNames } from './splitMembersRead';
 
 interface CancelSplitDraftProps {
   setId: string;
@@ -26,19 +25,24 @@ interface CancelSplitDraftProps {
 }
 
 const LOOK = ' Look on Field Invoices: cancelled drafts are no longer listed there.';
-const invoiceCount = (n: number) => `${n} invoice${n === 1 ? '' : 's'}`;
+/** The server's answers about the split itself: what it found, then what to do while the split is still on screen. */
+const REFUSED = [
+  [RpcErrorCodes.SPLIT_CANCEL_POSTED, 'was posted after you opened it. Nothing was cancelled.', ''],
+  [RpcErrorCodes.SPLIT_CANCEL_NOTHING_LEFT, 'has no open draft left: it was already cancelled, deleted or voided.', ''],
+  [RpcErrorCodes.INVOICE_CHANGED_SINCE_LOADED, 'changed after you opened it. Nothing was cancelled.', ' Check it, then cancel again.'],
+] as const;
 
 /**
  * Admin only: cancels every open draft of one saved split invoice (#4430).
  *
- * It calls delete_invoices, not void_invoice: that function takes every draft in one transaction and leaves a posted
- * invoice alone, so one posted a moment earlier in another window can never be voided from here.
+ * The server does all of it in one step or none: it checks the split is still exactly what this page shows, removes the
+ * drafts, and puts the reason on each customer's Timeline, naming only that customer's invoice.
  */
 export default function CancelSplitDraft({ setId, actorId, drafts, hasSourceJob, disabled, onReload, onBusyChange }: CancelSplitDraftProps) {
   const { toast: showToast } = useToast();
-  const ids = drafts.map((d) => d.id).sort();
-  // One key for this exact list of invoices, kept until the server answers, so a retry gets the first answer back.
-  const { getKey, resetKey } = useIdempotencyKey('delete_invoices', actorId, `${setId}:${ids.join(',')}`);
+  const versions = Object.fromEntries(drafts.map((d) => [d.id, d.invoice_post_version ?? null]));
+  // One key for these invoices as shown, kept until the server answers, so a retry gets the first answer back.
+  const { getKey, resetKey } = useIdempotencyKey('cancel_field_app_split_draft', actorId, `${setId}:${JSON.stringify(versions)}`);
   const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState(false);
   const busyRef = useRef(false);
@@ -58,13 +62,9 @@ export default function CancelSplitDraft({ setId, actorId, drafts, hasSourceJob,
     return () => onBusyChange(false);
   }, [busy, onBusyChange]);
 
-  const one = ids.length === 1;
+  const one = drafts.length === 1;
   const names = memberNames(drafts);
   const unknown = `No answer came back, so we don’t know yet if ${names} ${one ? 'was' : 'were'} cancelled.`;
-  const nothing = unanswered ? unknown : 'Nothing was cancelled.';
-
-  /** For someone who has left this split: the dialog is gone, so the note stays until dismissed. */
-  const leaveNote = (message: string) => toast('error', message + LOOK, { sticky: true });
 
   /** Ends this attempt. `next` is advice that only makes sense while this split is still on screen. */
   const finish = (type: 'success' | 'error', message: string, next = '') => {
@@ -74,76 +74,41 @@ export default function CancelSplitDraft({ setId, actorId, drafts, hasSourceJob,
     onReload();
   };
 
-  /** What stops the cancel (and what to do next), or null when the drafts are still exactly what this page shows. */
-  const findChange = async (): Promise<[string, string?] | null> => {
-    const members = await readSplitMembers(setId);
-    const live = members.filter((m) => !isRemovedMember(m));
-    // After a lost reply with every one of these deleted, the first request may have done it: the same key gets its
-    // answer. In any other state a repeat could delete something new, even a voided invoice, so the check goes on.
-    if (unanswered && drafts.every((d) => members.some((m) => m.id === d.id && m.deleted_at))) return null;
-    if (live.some((m) => !isOpenDraft(m))) return [`Split ${names} was posted after you opened it. ${nothing}`];
-    if (members.some((m) => m.status === 'voided' && ids.includes(m.id))) return [`Split ${names} was posted and voided after you opened it. ${nothing}`];
-    if (live.length === 0) return [`Split ${names} was already cancelled.`];
-    const shown = new Map(drafts.map((d) => [d.id, d.invoice_post_version]));
-    const same = live.length === shown.size
-      && live.every((m) => Boolean(m.invoice_post_version) && shown.get(m.id) === m.invoice_post_version);
-    return same ? null : [`Split ${names} changed after you opened it. ${nothing}`, ' Check it, then cancel again.'];
-  };
-
   const cancelDrafts = async (reason: string) => {
-    let sent = false;
     try {
-      const change = await findChange();
-      if (change) {
-        if (unanswered && !shownRef.current) leaveNote(change[0]);
-        else finish('error', ...change);
-        return;
-      }
-      sent = true;
-      const { data, error } = await supabaseUntyped.rpc('delete_invoices', {
-        p_invoice_ids: ids,
+      const { data, error } = await supabaseUntyped.rpc('cancel_field_app_split_draft', {
+        p_billing_set_id: setId,
+        p_expected_versions: versions,
+        p_reason: reason,
         p_performed_by: actorId,
         p_idempotency_key: getKey(),
       });
       if (error) throw error;
-      const count = assertRpcResult<number>(data, 'delete_invoices');
+      const saved = assertRpcResult<{ reason: string }>(data, 'cancel_field_app_split_draft').reason;
       resetKey();
       setUnanswered(false);
-      if (count < 1) { finish('error', `This request cancelled nothing: ${names} had already been cancelled, posted or removed.`); return; }
-      if (count !== ids.length) {
-        // The answer does not say which ones, so no customer gets an entry that may be wrong.
-        finish('error', `Only ${count} of ${invoiceCount(ids.length)} (${names}) could be cancelled, and your reason was not saved.`, ' Check the rest below.');
-        return;
-      }
-      // The server's own record has who, when and how much. The reason goes on each customer's Timeline, naming only
-      // that customer's invoice.
-      const saved = await Promise.all(drafts.map((d) => logActivity({
-        event: 'field_app_split_draft_cancelled',
-        description: `Split draft ${d.invoice_number || 'with no number'} cancelled. Reason: ${reason}`,
-        performedBy: actorId,
-        entityType: 'invoice',
-        entityId: d.id,
-        customerId: d.customer_id,
-      })));
-      const unsaved = drafts.filter((_, i) => !saved[i]).map((d) => d.invoice_number || 'a draft with no number');
-      // A payer added in the last moment was not in the request. If this read fails, the page's own reload shows it.
-      const left = (await readSplitMembers(setId).catch(() => [])).filter((m) => !isRemovedMember(m) && !ids.includes(m.id));
-      if (left.length > 0) finish('error', `${names} cancelled, but this split still has ${memberNames(left)}.`, ' Check it below.');
-      else if (unsaved.length > 0) finish('error', `Split draft cancelled (${names}), but your reason could not be saved for ${unsaved.join(', ')}.`);
-      else finish('success', `Split draft cancelled (${names}).`);
+      // A repeat of a request that went through returns the first answer, with the reason typed then.
+      finish('success', `Split draft cancelled (${names}).${saved === reason ? '' : ` The reason saved is the first one you entered: “${saved}”`}`);
     } catch (err) {
       Sentry.captureException(toSentryError(err), { tags: { action: 'cancel_split_draft' } });
-      const refusal = sent && isDefinitiveRpcRejection(err) ? sanitizeError(err).replace(/^[A-Z_]+:\s*/, '').replace(/[^.!?]$/, '$&.') : '';
-      const why = refusal || (sent ? '' : 'The split could not be checked.');
+      const found = REFUSED.find(([code]) => hasRpcCode(err, code));
+      if (found) {
+        // The server looked at the split after checking for an earlier answer, so this also settles a lost reply.
+        resetKey();
+        setUnanswered(false);
+        finish('error', `Split ${names} ${found[1]}`, found[2]);
+        return;
+      }
+      const why = isDefinitiveRpcRejection(err) ? sanitizeError(err).replace(/^[A-Z_]+:\s*/, '').replace(/[^.!?]$/, '$&.') : '';
       if (why && !unanswered) {
-        toast('error', `Split ${names} was not cancelled. ${why}${!sent && shownRef.current ? ' Try again.' : ''}`);
+        toast('error', `Split ${names} was not cancelled. ${why}${shownRef.current ? '' : LOOK}`);
         return;
       }
       setUnanswered(true);
       // While this split is on screen the dialog keeps the full warning, so a passing note is enough.
       const message = `${why} ${unknown}`.trim();
       if (shownRef.current) toast('error', message);
-      else leaveNote(message);
+      else toast('error', message + LOOK, { sticky: true });
     }
   };
 
@@ -164,7 +129,7 @@ export default function CancelSplitDraft({ setId, actorId, drafts, hasSourceJob,
     }
   };
 
-  const scope = one ? 'the invoice' : ids.length === 2 ? 'both invoices' : `all ${ids.length} invoices`;
+  const scope = one ? 'the invoice' : drafts.length === 2 ? 'both invoices' : `all ${drafts.length} invoices`;
 
   return (
     <>
@@ -184,7 +149,7 @@ export default function CancelSplitDraft({ setId, actorId, drafts, hasSourceJob,
         title="Cancel this split draft?"
         message={unanswered
           ? `${unknown} Press Cancel draft again to finish; nothing is cancelled twice. Or reload this page: its heading says Cancelled if it went through.`
-          : `This cancels ${scope} in this split and takes ${one ? 'it' : 'them'} off the invoice lists. It cannot be undone. Your reason will show on ${one ? 'the' : 'each'} customer’s Timeline.${
+          : `This cancels ${scope} in this split and takes ${one ? 'it' : 'them'} off the invoice lists. It cannot be undone. Your reason will show on ${one ? 'the' : 'each'} customer’s Timeline${one ? '' : ', so leave out anything private about another customer'}.${
             hasSourceJob ? ' The job goes back to completed. You can bill it as a regular field invoice, but it can never go on a split again.' : ''}`}
         confirmLabel="Cancel draft"
         variant="danger"

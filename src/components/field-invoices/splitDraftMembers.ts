@@ -11,7 +11,7 @@ export interface SplitMember {
 const REMOVED = new Set(['cancelled', 'voided']);
 
 /** Deleted, cancelled or voided: it will never be posted with this split. */
-export const isRemovedMember = (m: SplitMember): boolean => Boolean(m.deleted_at) || REMOVED.has(m.status ?? '');
+const isRemovedMember = (m: SplitMember): boolean => Boolean(m.deleted_at) || REMOVED.has(m.status ?? '');
 
 export const isOpenDraft = (m: SplitMember): boolean => !isRemovedMember(m) && (m.status === 'draft' || m.status === 'unposted');
 

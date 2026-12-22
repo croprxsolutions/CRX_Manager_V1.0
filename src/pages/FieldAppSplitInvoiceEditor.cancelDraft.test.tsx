@@ -19,7 +19,6 @@ vi.mock('../lib/db', async () => {
 });
 vi.mock('../lib/sentry', () => ({ Sentry: { captureException: vi.fn() } }));
 vi.mock('../components/ui/Toast', () => ({ useToast: () => ({ toast: H.toast }) }));
-vi.mock('../lib/activityLogger', () => ({ logActivity: () => Promise.resolve(true) }));
 vi.mock('../lib/splitGroupPostChecks', () => ({ checkSplitGroupBeforePost: () => Promise.resolve({ ok: true, warning: '' }) }));
 vi.mock('../contexts/AuthContext', () => ({ useAuth: () => ({ profile: { id: 'user-1', role: H.role } }) }));
 
@@ -32,6 +31,7 @@ const open = (invoices: unknown[]) => {
   render(
     <MemoryRouter initialEntries={['/split-billing/set1']}>
       <Link to="/split-billing/new">New split</Link>
+      <Link to="/split-billing/set2">Other split</Link>
       <Routes>
         <Route path="/split-billing/new" element={<FieldAppSplitInvoiceEditor />} />
         <Route path="/split-billing/:id" element={<FieldAppSplitInvoiceEditor />} />
@@ -137,8 +137,40 @@ it('moves keyboard focus to the heading after a cancel', async () => {
   fireEvent.change(dialog.getByLabelText(/Reason/), { target: { value: 'Wrong field' } });
   H.rpc.mockImplementation(() => {
     H.tables.invoices_postable = [{ ...child, deleted_at: '2026-12-22' }];
-    return Promise.resolve({ data: 1, error: null });
+    return Promise.resolve({ data: { reason: 'Wrong field' }, error: null });
   });
   fireEvent.click(dialog.getByRole('button', { name: 'Cancel draft' }));
   await waitFor(() => expect(screen.getByRole('heading', { name: 'Split Billing — Cancelled' })).toHaveFocus());
+});
+
+it.each([
+  ['a success', { data: { success: true }, error: null }, ['success', 'Invoice group posted (INV-3001).']],
+  ['a refusal', { data: null, error: { code: 'P0001', message: 'INVOICE_CHANGED_SINCE_LOADED: reload it' } }, ['error', expect.stringMatching(/^Split INV-3001: /)]],
+])('a Post answered after moving to another split leaves that one alone: %s', async (_name, reply, toast) => {
+  let answer!: (v: unknown) => void;
+  H.rpc.mockReturnValue(new Promise((resolve) => { answer = resolve; }));
+  open([child]);
+  await waitFor(() => expect(post()).toBeEnabled());
+  fireEvent.click(post()!);
+  fireEvent.click(await within(await screen.findByRole('alertdialog')).findByRole('button', { name: 'Post' }));
+  await waitFor(() => expect(H.rpc).toHaveBeenCalled());
+  H.tables.field_app_billing_sets = [{ id: 'set2', invoice_group_id: 'g2', source_job_id: null }];
+  H.tables.invoices_postable = [{ ...child, id: 'si9', invoice_number: 'INV-3009', invoice_group_id: 'g2' }];
+  fireEvent.click(screen.getByText('Other split'));
+  expect(await screen.findByText('INV-3009')).toBeInTheDocument();
+  await waitFor(() => expect(post()).toBeEnabled());
+  await act(async () => { answer(reply); });
+  await waitFor(() => expect(H.toast).toHaveBeenCalledWith(...toast));
+  expect(screen.getByText('Split Billing — Saved Draft')).toBeInTheDocument();
+  expect(screen.getByText('INV-3009')).toBeInTheDocument();
+  expect(post()).toBeEnabled();
+});
+
+it('a customer whose name cannot be read does not reload the split over and over', async () => {
+  H.tables.customers = [];
+  open([child]);
+  await waitFor(() => expect(post()).toBeEnabled());
+  await act(async () => { await new Promise((resolve) => { setTimeout(resolve, 50); }); });
+  expect(post()).toBeEnabled();
+  expect(screen.getByText('INV-3001')).toBeInTheDocument();
 });

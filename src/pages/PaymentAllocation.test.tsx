@@ -1596,7 +1596,7 @@ describe('Record Payments: payment date and check number', () => {
     localStorage.setItem('crx:pending-payment:user-1', JSON.stringify({
       customerId: 'cust-1', cents: 50000, paymentDate: '2026-11-24', override: false, id: 'first', saved: false, sentAt, started: sentAt,
     }));
-    const opened = performance.now();
+    const opened = 1_000_000; // whole, so 15 seconds later is exactly 15 seconds
     const tick = vi.spyOn(performance, 'now').mockReturnValue(opened);
     try {
       renderPayments();

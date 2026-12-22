@@ -41,6 +41,33 @@ npm run next-migration-stamp -- --live <live high-water>
 3. Write the SQL with these conventions (match existing migrations):
    - Always include a comment header explaining the purpose
    - Use `public` schema explicitly
+   - Start the SQL, before any other statement, with this header: the file then runs as one
+     transaction or not at all, and gives up after 5 seconds instead of queueing behind a long lock.
+     It relies on a runner that stops at the first error, as the CRX apply scripts do; by hand use
+     `psql -1 -v ON_ERROR_STOP=1`, because plain `psql -f` prints the refusal and carries on.
+     Rename both `my_change` names to this migration. Write it now: adding it after review voids the
+     review. Exception: a file that cannot run inside a transaction (`CREATE INDEX CONCURRENTLY`).
+
+     ```sql
+     SET LOCAL lock_timeout = '5s';
+
+     CREATE TEMP TABLE my_change_tx ON COMMIT DROP AS
+     SELECT pg_current_xact_id()::text AS transaction_id;
+
+     DO $tx$
+     BEGIN
+       -- Statement by statement (autocommit) the marker is already gone here: refuse before any change.
+       IF to_regclass('pg_temp.my_change_tx') IS NULL THEN
+         RAISE EXCEPTION 'MY_CHANGE_NOT_IN_TRANSACTION: apply this file as one transaction';
+       END IF;
+       -- Keep this a second IF: joined with OR it fails on the missing table instead.
+       IF (SELECT transaction_id FROM pg_temp.my_change_tx) IS DISTINCT FROM pg_current_xact_id()::text THEN
+         RAISE EXCEPTION 'MY_CHANGE_NOT_IN_TRANSACTION: apply this file as one transaction';
+       END IF;
+     END
+     $tx$;
+     ```
+
    - Use `IF NOT EXISTS` / `IF EXISTS` to make a migration safely re-runnable — but **not
      reflexively**. A blanket guard silently swallows schema drift: if an object already exists
      in a shape you did not expect, `IF NOT EXISTS` leaves the wrong object in place and records

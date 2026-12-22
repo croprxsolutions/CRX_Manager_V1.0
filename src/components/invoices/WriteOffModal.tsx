@@ -13,7 +13,7 @@ import { sanitizeError, supabase, assertRpcResult } from '../../lib/db';
 import { Sentry } from '../../lib/sentry';
 import { useIdempotencyKey } from '../../hooks/useIdempotencyKey';
 import { getIdempotencyBindingRejection } from '../../lib/idempotency';
-import { MONEY_PRECISION_MESSAGE, parseDollarsToCents } from '../../lib/parseCents';
+import { readDollarEntry } from '../../lib/parseCents';
 import { logActivity } from '../../lib/activityLogger';
 import { formatCents as fmt } from '../../lib/money';
 import { toSentryError } from '../../lib/sentryError';
@@ -48,9 +48,9 @@ export default function WriteOffModal({
       toast('error', 'Cannot apply write-off — profile not loaded. Please refresh.');
       return;
     }
-    const amountCents = parseDollarsToCents(amount);
+    const { cents: amountCents, problem } = readDollarEntry(amount);
     if (amountCents === null) {
-      toast('error', MONEY_PRECISION_MESSAGE);
+      toast('error', problem);
       return;
     }
     if (amountCents <= 0) {
@@ -110,11 +110,10 @@ export default function WriteOffModal({
         </div>
         <Input
           label="Write-Off Amount ($)"
-          type="number"
+          type="text"
+          inputMode="decimal"
           value={amount}
           onChange={(e) => setAmount(e.target.value)}
-          min={0}
-          step={0.01}
           placeholder={`Up to ${(balanceCents / 100).toFixed(2)}`}
         />
         <div>

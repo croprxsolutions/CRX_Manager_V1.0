@@ -157,6 +157,9 @@ assert.equal(tahaLaneLine(7, { files: [{ filename: "docs/a.md" }], tahaApproved:
 assert.match(tahaLaneLine(7, { files: [migration], tahaApproved: no }), /^  TAHA LANE: needs Taha's GitHub Approve - NOT READY: it changes Taha's areas \(supabase\/migrations\/20270413190000_x\.sql\).*--add-reviewer TahaKhanAbdalli/);
 assert.match(tahaLaneLine(7, { files: [{ filename: "src/pages/Quotes.tsx" }], tahaApproved: no }), /NOT READY/);
 assert.equal(tahaLaneLine(7, { files: [migration], tahaApproved: yes }), "  TAHA LANE: Taha APPROVED this head");
+const guardOnlyFiles = [{ filename: ".claude/hooks/pr-claim-lib.mjs" }];
+assert.equal(tahaLaneLine(7, { files: guardOnlyFiles, tahaApproved: yes }), "  TAHA LANE: Taha or Max APPROVED this head");
+assert.match(tahaLaneLine(7, { files: guardOnlyFiles, tahaApproved: no }), /needs Taha's or Max's \(kalin-mv\) GitHub Approve - NOT READY/);
 // Unreadable SQL: his Approve is not enough; the line names Mason's override code, not a review request (Terra r1 MED).
 // Unreadable files or the block's own files: no override either, a hand merge (Mason, 2026-12-08).
 for (const [files, expected] of [

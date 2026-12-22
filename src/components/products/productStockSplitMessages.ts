@@ -15,6 +15,7 @@ const MESSAGES: Record<string, string> = {
   STOCK_SPLIT_NOT_ALLOWED: 'Stock cannot be moved between these two products. Ask an admin.',
   STOCK_SPLIT_NO_STOCK: 'This product has no stock at Main Warehouse.',
   STOCK_SPLIT_COUNT_OPEN: 'A stock count that includes one of these products is open. Finish or cancel the count first.',
+  STOCK_SPLIT_BUSY: 'Another stock change is in progress. Wait a moment, then confirm again.',
   STOCK_SPLIT_HISTORY_MISMATCH: 'Stock history does not match on-hand for one of these products, so it cannot be split. Ask an admin to check the stock history.',
   STOCK_SPLIT_PREVIEW_REQUIRED: 'Preview the split, then confirm it.',
   STOCK_SPLIT_PREVIEW_CHANGED: 'Stock, bookings, brands or products changed since your preview. Check the new numbers below, then confirm again.',

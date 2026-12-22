@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { buildInMemoryQuery } from '../test-utils/inMemoryQuery';
@@ -10,6 +10,7 @@ const mocks = vi.hoisted(() => ({
   rpc: vi.fn(),
   from: vi.fn(),
   deniedPages: [] as string[],
+  signedInId: 'sales-user' as string | null,
   rows: [] as Record<string, unknown>[],
 }));
 
@@ -22,7 +23,11 @@ vi.mock('react-router-dom', async (importOriginal) => {
 });
 vi.mock('../components/ui/Toast', () => ({ useToast: () => ({ toast: mocks.toast }) }));
 vi.mock('../contexts/AuthContext', () => ({
-  useAuth: () => ({ profile: { id: 'sales-user', role: 'sales_rep' }, deniedPages: mocks.deniedPages }),
+  useAuth: () => ({
+    profile: { id: 'sales-user', role: 'sales_rep' },
+    deniedPages: mocks.deniedPages,
+    isSignedInAs: (id: string) => mocks.signedInId === id,
+  }),
 }));
 vi.mock('../lib/db', () => ({
   supabase: { from: mocks.from, rpc: mocks.rpc },
@@ -57,6 +62,7 @@ describe('Delivery Remainders list', () => {
     mocks.navigate.mockReset();
     mocks.rpc.mockReset();
     mocks.deniedPages = [];
+    mocks.signedInId = 'sales-user';
     mocks.rows = [remainder()];
     window.history.replaceState(null, '', '/delivery-remainders');
     mocks.from.mockImplementation(() => buildInMemoryQuery(mocks.rows));
@@ -130,5 +136,44 @@ describe('Delivery Remainders list', () => {
     resolveRpc({ data: { delivery_id: 'followup-1', delivery_number: 'DEL-802', item_count: 1 }, error: null });
     await waitFor(() => expect(mocks.toast).toHaveBeenCalledWith('success', expect.stringContaining('DEL-802')));
     expect(mocks.navigate).not.toHaveBeenCalled();
+  });
+
+  describe.each([
+    ['success', { data: { delivery_id: 'followup-1', delivery_number: 'DEL-802', item_count: 1 }, error: null }, 'DEL-802'],
+    ['error', { data: null, error: new Error('Follow-up refused') }, 'Follow-up refused'],
+  ] as const)('a late follow-up %s', (type, reply, message) => {
+    async function leaveBeforeReply(signedInId: string | null) {
+      let resolveRpc!: (value: unknown) => void;
+      mocks.rpc.mockReturnValue(new Promise((resolve) => { resolveRpc = resolve; }));
+      const page = renderPage();
+      fireEvent.click(await screen.findByRole('button', { name: 'Follow-up' }));
+      page.unmount();
+      mocks.signedInId = signedInId;
+      await act(async () => { resolveRpc(reply); });
+    }
+
+    it.each([['another person signed in', 'other-user'], ['nobody signed in', null]])('stays silent with %s', async (_case, signedInId) => {
+      await leaveBeforeReply(signedInId);
+      expect(mocks.toast).not.toHaveBeenCalled();
+      expect(mocks.navigate).not.toHaveBeenCalled();
+    });
+
+    it('still reaches the person who started it', async () => {
+      await leaveBeforeReply('sales-user');
+      expect(mocks.toast).toHaveBeenCalledTimes(1);
+      expect(mocks.toast).toHaveBeenCalledWith(type, expect.stringContaining(message));
+    });
+  });
+
+  it.each([
+    { denied: 'customers', plain: 'Test Farm', link: 'ORD-129', path: '/orders/order-1' },
+    { denied: 'orders', plain: 'ORD-129', link: 'Test Farm', path: '/customers/customer-1' },
+  ])('shows plain text instead of a link when $denied is turned off', async ({ denied, plain, link, path }) => {
+    mocks.deniedPages = [denied];
+    renderPage();
+    fireEvent.click(await screen.findByRole('button', { name: link }));
+    expect(mocks.navigate).toHaveBeenCalledWith(path);
+    expect(within(screen.getByRole('table')).getByText(plain)).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: plain })).not.toBeInTheDocument();
   });
 });

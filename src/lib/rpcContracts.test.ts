@@ -3086,6 +3086,11 @@ const MIGRATION_ONLY_RPCS_WITH_IDEMPOTENCY = new Set<string>([
 const MUTATOR_INVENTORY_EXEMPT: Record<string, string> = {
   _end_no_cost_eligibility:
     'AFTER row trigger on sale, purchase, stock, job, blend, rebate and pricing-evidence tables; only turns products.no_cost_eligible off, inside the writing RPC\'s own transaction, so a replay writes nothing. RETURNS trigger; all API-role EXECUTE is revoked.',
+  // 20270430130000 re-emits these two (only the invoice-line unit comparisons change); both stay private.
+  _return_price_from_invoice_lines_20270315:
+    'private A2 pricing helper called only inside the keyed create, receive and credit return RPCs; every API-role EXECUTE is revoked (stated again in 20270430130000)',
+  _return_store_lot_allocation_20270315:
+    'private A2 lot-allocation writer called only inside the keyed create and receive return RPCs; every API-role EXECUTE is revoked (stated again in 20270430130000)',
   _activity_feed_from_billing_record:
     'AFTER row trigger (20270429140000) on write_offs, returns, financial_audit_log and prepay_applications; writes the billing feed entry inside the keyed money RPC. All API-role EXECUTE is revoked.',
   _apply_label_correction:
@@ -3197,6 +3202,8 @@ const MUTATOR_INVENTORY_EXEMPT: Record<string, string> = {
   _epa_registration_event: 'internal REG-1 helper (20261231200000): called only by the keyed registration writers after their own replay check; every API-role EXECUTE is revoked',
   _epa_registration_insert: 'internal REG-1 helper (20261231200000): called only by the keyed registration writers after their own replay check; every API-role EXECUTE is revoked',
   _epa_registration_update: 'internal REG-1 helper (20261231200000): called only by the keyed registration writers after their own replay check; every API-role EXECUTE is revoked',
+  trg_inventory_significant_change:
+    'AFTER UPDATE row trigger on inventory (re-emitted by 20270430120000) that writes the large-change feed line inside the stock writer\'s own transaction; its API-role EXECUTE is revoked and PostgreSQL refuses direct calls of a trigger function.',
   // 20270109100400 (#1868 sales tax not revenue, local candidate): private helper and trigger function. Prune once applied.
   trg_freeze_credit_sales_tax_20270109: '#1868 trigger function (20270109100400): deferred constraint trigger and immediate clear trigger on invoices for credit memos, both call _freeze_credit_sales_tax_20270109; never an RPC, every API-role EXECUTE is revoked',
   // 20270410150000 (#2679 count once, local candidate): trigger function, never an RPC. Prune once applied.
@@ -3315,6 +3322,10 @@ const MUTATOR_INVENTORY_EXEMPT: Record<string, string> = {
   save_idempotency: 'idempotency infrastructure helper that stores the parent operation result',
   set_primary_customer_contact: 'convergent primary-contact promotion; replays settle to the same single-primary state; SECURITY INVOKER under customer RLS',
   settle_applied_record_acres: 'trigger-only derived-acre recomputation; direct client EXECUTE is revoked',
+  _advance_jobs_on_crew_delete:
+    'BEFORE DELETE row trigger on ground_crews (#3540, 20270430110200) that only advances updated_at on open jobs still holding a dispatched row for the crew; the deleter owns the write; Postgres refuses direct calls of a trigger function and every API-role EXECUTE is revoked. Prune once the candidate is in the generated snapshot.',
+  _sync_job_location_dispatch_on_applicator_qualify:
+    'KI-28 row trigger on profiles, re-emitted by #3540 (20270430110200): adds missing dispatch rows for a newly active applicator and advances only those jobs; ON CONFLICT DO NOTHING is replay-safe; Postgres refuses direct calls of a trigger function and every API-role EXECUTE is revoked',
   _field_acres_advance_jobs:
     'AFTER UPDATE OF total_acres/override_acres/measured_acres trigger on fields (20270429140000 round 29) that only touches the open jobs on that field so their version advances; Postgres refuses direct calls of a trigger function and every API-role EXECUTE is revoked; a repeat touch is convergent',
   _job_applied_info_advances_job:

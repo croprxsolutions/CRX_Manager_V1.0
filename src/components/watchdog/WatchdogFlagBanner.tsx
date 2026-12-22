@@ -11,6 +11,7 @@ import { useEffect, useState, useCallback, useRef } from 'react';
 import { AlertTriangle, CheckCircle, X } from 'lucide-react';
 import { supabaseUntyped, assertRpcResult } from '../../lib/db';
 import { logActivity } from '../../lib/activityLogger';
+import { getIdempotencyBindingRejection, getIdempotencyMismatchResult, isDefinitiveRpcRejection } from '../../lib/idempotency';
 import { useAuth } from '../../contexts/AuthContext';
 import { useIdempotencyKey } from '../../hooks/useIdempotencyKey';
 import { Sentry } from '../../lib/sentry';
@@ -28,6 +29,11 @@ const FLAG_LABELS: Record<WatchdogFlagType, string> = {
   rate_over_label:   'Over-Label Rate',
   double_bill:       'Possible Double-Bill',
   rei_not_cleared:   'REI Not Cleared',
+};
+
+const RESOLUTION_LABELS: Record<WatchdogResolution, string> = {
+  looks_fine: 'Looks fine',
+  needs_fix:  'Needs fix',
 };
 
 interface Props {
@@ -70,6 +76,8 @@ export default function WatchdogFlagBanner({
     mounted.current = true;
     return () => { mounted.current = false; };
   }, []);
+  // Flags this screen knows are dismissed. A read that started before the save may still list one.
+  const dismissedIds = useRef(new Set<string>());
 
   // The watchdog RPCs are admin/sales_rep-only. /jobs/:id is also reachable by
   // applicators — without this gate every applicator opening a job would trip
@@ -116,7 +124,7 @@ export default function WatchdogFlagBanner({
       // Ignore a stale response: a newer load (different record / re-run) has started,
       // or the component is gone and there is nothing left to write to.
       if (!mounted.current || seq !== loadSeq.current) return;
-      setFlags([...byId.values()]);
+      setFlags([...byId.values()].filter(f => !dismissedIds.current.has(f.id)));
     } catch (err) {
       Sentry.captureException(err, { tags: { component: 'WatchdogFlagBanner' } });
     } finally {
@@ -157,10 +165,27 @@ export default function WatchdogFlagBanner({
     await fetchFlags(seq);
   }, [canViewWatchdog, autoRefresh, jobId, fetchFlags]);
 
-  useEffect(() => { void refreshAndFetch(); }, [refreshAndFetch]);
+  // The read for the record now on screen. A late reply can still hold the previous record's read.
+  const currentRead = useRef(fetchFlags);
+  useEffect(() => {
+    currentRead.current = fetchFlags;
+    void refreshAndFetch();
+  }, [fetchFlags, refreshAndFetch]);
 
-  // After a dismissal, re-read (no re-sweep needed) under a fresh token.
-  const refetch = useCallback(() => { void fetchFlags(++loadSeq.current); }, [fetchFlags]);
+  // The save is proven, so drop the flag here. A re-read could fail and leave it dismissable twice, or
+  // finish after a switch to another record and show this record's flags there.
+  const handleDismissed = useCallback((flagId: string) => {
+    dismissedIds.current.add(flagId);
+    if (mounted.current) setFlags(prev => prev.filter(f => f.id !== flagId));
+  }, []);
+
+  // Re-read (no re-sweep needed) under a fresh token. False when staff have moved to another record, whose
+  // own load must not be replaced by this one.
+  const refetch = useCallback(() => {
+    if (currentRead.current !== fetchFlags) return false;
+    void fetchFlags(++loadSeq.current);
+    return true;
+  }, [fetchFlags]);
 
   if (!canViewWatchdog) return null;
   if (loading) return null;
@@ -174,7 +199,8 @@ export default function WatchdogFlagBanner({
           key={flag.id}
           flag={flag}
           profileId={profile?.id ?? null}
-          onDismissed={refetch}
+          onDismissed={handleDismissed}
+          onReplaced={refetch}
         />
       ))}
     </div>
@@ -186,13 +212,19 @@ export default function WatchdogFlagBanner({
 interface FlagItemProps {
   flag:       WatchdogFlag;
   profileId:  string | null;
-  onDismissed: () => void;
+  onDismissed: (flagId: string) => void;
+  /** The flag no longer exists: a recheck replaces undismissed flags with new ones. False if this record is no longer shown. */
+  onReplaced: () => boolean;
 }
 
-function FlagItem({ flag, profileId, onDismissed }: FlagItemProps) {
+function FlagItem({ flag, profileId, onDismissed, onReplaced }: FlagItemProps) {
   const { toast } = useToast();
   const [pending, setPending]     = useState(false);
   const [dismissing, setDismissing] = useState(false);
+  const [dismissError, setDismissError] = useState<string | null>(null);
+  // An earlier try may have been saved without a reply. A later refusal says nothing about that one.
+  const mayBeSaved = useRef(false);
+  const closedWhileSaving = useRef(false);
   const dismissIdem = useIdempotencyKey('dismiss_watchdog_flag', profileId ?? 'anon');
   // Same defect as the banner above, one component down: a dismiss awaits an RPC and then
   // logActivity, and navigating away mid-dismiss unmounts this row while both are in flight.
@@ -203,43 +235,71 @@ function FlagItem({ flag, profileId, onDismissed }: FlagItemProps) {
   }, []);
 
   const handleDismiss = useCallback(async (resolution: WatchdogResolution) => {
-    if (!profileId) return;
+    if (!profileId || dismissing) return;
+    // Runs even if this row is gone: the dismissal is saved, whoever is still looking.
+    // `saved` is null when the server proved a dismissal was saved but not which choice it was.
+    const finish = async (saved: WatchdogResolution | null) => {
+      await logActivity({
+        event:       'watchdog_flag_dismissed',
+        description: saved
+          ? `Watchdog flag dismissed as "${saved}": ${flag.message}`
+          : `Watchdog flag dismissed (choice not confirmed): ${flag.message}`,
+        performedBy: profileId,
+        entityType:  'watchdog_flag',
+        entityId:    flag.id,
+      });
+      dismissIdem.resetKey();
+      if (closedWhileSaving.current && mounted.current) {
+        toast('info', 'The flag you closed was dismissed. Closing the choices did not undo it.');
+      }
+      onDismissed(flag.id);
+    };
+    closedWhileSaving.current = false;
     setDismissing(true);
+    setDismissError(null);
     try {
       const { data, error } = await supabaseUntyped.rpc('dismiss_watchdog_flag', {
         p_flag_id:           flag.id,
         p_resolution:        resolution,
         p_note:              null,
         p_performed_by:      profileId,
+        // Both choices share the key, so a changed choice after a lost reply cannot save twice.
         p_idempotency_key:   dismissIdem.getKey(),
       });
       if (error) throw error;
       assertRpcResult<DismissWatchdogFlagResult>(data, 'dismiss_watchdog_flag');
-
-      await logActivity({
-        event:       'watchdog_flag_dismissed',
-        description: `Watchdog flag dismissed as "${resolution}": ${flag.message}`,
-        performedBy: profileId,
-        entityType:  'watchdog_flag',
-        entityId:    flag.id,
-      });
-
-      // resetKey() and onDismissed() stay UNGATED on purpose. The dismiss already committed
-      // server-side, so retiring the idempotency key is a fact about the RPC, not about this
-      // row still being on screen; and onDismissed() drives the parent's refetch, which is
-      // itself mount-guarded above. Only the two state writes need the guard.
-      dismissIdem.resetKey();
-      if (mounted.current) setPending(false);
-      onDismissed();
+      await finish(resolution);
     } catch (err) {
       Sentry.captureException(err, {
         tags: { component: 'WatchdogFlagBanner', action: 'dismiss' },
       });
-      if (mounted.current) toast('error', 'Could not confirm the flag was dismissed. Try again.');
+      if (getIdempotencyBindingRejection(err) === 'intent') {
+        // An earlier try was saved but its reply was lost, then the other choice was pressed.
+        const first = getIdempotencyMismatchResult(err, 'dismiss_watchdog_flag')?.resolution;
+        const saved = first === 'looks_fine' || first === 'needs_fix' ? first : null;
+        if (mounted.current) {
+          toast('warning', saved
+            ? `Your first choice, "${RESOLUTION_LABELS[saved]}", was already saved for this flag.`
+            : 'An earlier choice was already saved for this flag. Check it on Watchdog Flags with Show dismissed on.');
+        }
+        await finish(saved);
+        return;
+      }
+      if (!mounted.current) return;
+      if (String((err as { message?: unknown } | null)?.message ?? '').startsWith('WATCHDOG_FLAG_NOT_FOUND')) {
+        if (onReplaced()) {
+          toast('warning', 'This flag was rechecked since you opened it, so it was not dismissed. Review the current flags.');
+        }
+        return;
+      }
+      if (!isDefinitiveRpcRejection(err)) mayBeSaved.current = true;
+      setDismissError(!mayBeSaved.current
+        ? 'The flag was not dismissed. Try again.'
+        : 'Could not confirm the flag was dismissed. Try again.');
     } finally {
       if (mounted.current) setDismissing(false);
     }
-  }, [flag, profileId, dismissIdem, onDismissed, toast]);
+  }, [flag, profileId, dismissing, dismissIdem, onDismissed, onReplaced, toast]);
 
   return (
     <div className="flex items-start gap-3 bg-amber-50 border border-amber-200 rounded-lg px-4 py-3">
@@ -251,30 +311,33 @@ function FlagItem({ flag, profileId, onDismissed }: FlagItemProps) {
           </span>
         </div>
         <p className="text-sm text-amber-900 mt-0.5">{flag.message}</p>
+        {dismissing && !pending && <p role="status" className="text-sm text-amber-800 mt-1">Your choice is still being saved…</p>}
+        {dismissError && <p role="alert" className="text-sm text-red-700 mt-1">{dismissError}</p>}
       </div>
 
       {/* Dismiss controls */}
       {pending ? (
         <div className="flex items-center gap-2 shrink-0">
           <span className="text-xs text-amber-700">Mark as:</span>
+          {/* aria-disabled, not disabled: a failed try must leave keyboard focus on the button to press again. */}
           <button
             onClick={() => void handleDismiss('looks_fine')}
-            disabled={dismissing}
-            className="inline-flex items-center gap-1 text-xs px-2 py-1 rounded bg-green-100 text-green-800 hover:bg-green-200 disabled:opacity-50 transition-colors"
+            aria-disabled={dismissing}
+            className="inline-flex items-center gap-1 text-xs px-2 py-1 rounded bg-green-100 text-green-800 hover:bg-green-200 aria-disabled:opacity-50 transition-colors"
           >
             <CheckCircle className="w-3 h-3" />
             Looks fine
           </button>
           <button
             onClick={() => void handleDismiss('needs_fix')}
-            disabled={dismissing}
-            className="inline-flex items-center gap-1 text-xs px-2 py-1 rounded bg-red-100 text-red-800 hover:bg-red-200 disabled:opacity-50 transition-colors"
+            aria-disabled={dismissing}
+            className="inline-flex items-center gap-1 text-xs px-2 py-1 rounded bg-red-100 text-red-800 hover:bg-red-200 aria-disabled:opacity-50 transition-colors"
           >
             <AlertTriangle className="w-3 h-3" />
             Needs fix
           </button>
           <button
-            onClick={() => setPending(false)}
+            onClick={() => { closedWhileSaving.current = dismissing; setPending(false); }}
             className="text-amber-500 hover:text-amber-700 transition-colors"
             aria-label="Cancel"
           >

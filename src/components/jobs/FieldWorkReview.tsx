@@ -15,7 +15,7 @@ import Select from '../ui/Select';
 import { useToast } from '../ui/Toast';
 import { assertRpcResult, supabaseUntyped } from '../../lib/db';
 import { PassActions, PassCard } from './FieldWorkPassCard';
-import { acres, clock, day, fieldWorkErrorMessage, lookAlikeDifferences, passRecordFacts, suggestedClosureAcres, passWhere, type Names, type FieldJobWork, type FieldWorkField, type FieldWorkPass } from './fieldWorkReviewModel';
+import { acres, clock, day, fieldWorkErrorMessage, compareLookAlikes, passRecordFacts, suggestedClosureAcres, passWhere, type Names, type FieldJobWork, type FieldWorkField, type FieldWorkPass, type PassReading } from './fieldWorkReviewModel';
 import { generateIdempotencyKey } from '../../lib/idempotency';
 import { distinctLabels, readFieldTags, readFieldWorkDetails, type FieldWorkDetails } from './fieldWorkDetails';
 
@@ -226,30 +226,27 @@ function PassList({ passes, details, names, untold, open, busy, canRemove, who, 
     'restricted-use answers': record(pass).answers,
     'note': pass.notes ?? '',
   });
-  const reviewStatus = (pass: FieldWorkPass) => {
+  const readStatus = (pass: FieldWorkPass): PassReading['status'] => {
     if (!details?.crew || !details.rates.has(pass.record_id)) return 'missing';
     const mixes = pass.segments.map((s) => details.tanks.get(s.load_id)?.mix ?? 'missing');
     if (mixes.includes('missing')) return 'missing';
     return mixes.includes('tooLong') ? 'tooLong' : 'complete';
   };
-  const facts = (pass: FieldWorkPass) => {
-    const status = reviewStatus(pass);
-    return status === 'complete' ? passFacts(pass) : status;
-  };
+  const read = (pass: FieldWorkPass): PassReading => ({ status: readStatus(pass), facts: passFacts(pass) });
   return (
     <div className="space-y-2">
       <h4 className="font-medium text-nav-dark">Passes ({passes.length})</h4>
       {passes.length === 0 && <p className="text-sm text-secondary">No passes logged yet.</p>}
       <ul className="space-y-2">
         {passes.map((pass, index) => {
-          const comparison = pass.duplicate ? lookAlikeDifferences(pass, passes, facts) : null;
+          const comparison = pass.duplicate ? compareLookAlikes(pass, passes, read) : null;
           return (
             <PassCard key={pass.record_id} pass={pass} where={passWhere(pass, names)} number={index + 1} who={who(pass)} rig={rig(pass)}
               tanks={details?.tanks ?? null} rate={details?.rates.get(pass.record_id)}
-              record={record(pass)} differences={Array.isArray(comparison) ? comparison : null}
+              record={record(pass)} differences={comparison?.lines ?? []}
               actions={open && (
                 <PassActions pass={pass} label={`${passWhere(pass, names)}, ${day(pass.spray_date)}${pass.start_at ? ` ${clock(pass.start_at)}` : ''}, pass ${index + 1}`} busy={busy}
-                  canRemove={canRemove(pass)} tanksKnown={Array.isArray(comparison)} historyTooLong={comparison === 'tooLong'}
+                  number={index + 1} canRemove={canRemove(pass)} comparison={comparison}
                   fieldKnown={!pass.field.field_id || !untold(pass.field.field_id)}
                   onReview={(decision, message) => onReview(pass, decision, message)}
                   onRemove={() => onPending({ kind: 'remove', pass })}

@@ -7702,23 +7702,50 @@ export type Database = {
         Row: {
           epa_registration: string | null
           job_id: string
+          label_recorded_at: string | null
+          label_source: string | null
+          max_label_rate: number | null
+          max_label_rate_unit: string | null
           not_recorded: boolean
+          phi_days: number | null
+          phi_not_applicable: boolean
           product_id: string
           recorded_at: string
+          rei_hours: number | null
+          rei_not_applicable: boolean
+          signal_word: string | null
         }
         Insert: {
           epa_registration?: string | null
           job_id: string
+          label_recorded_at?: string | null
+          label_source?: string | null
+          max_label_rate?: number | null
+          max_label_rate_unit?: string | null
           not_recorded?: boolean
+          phi_days?: number | null
+          phi_not_applicable?: boolean
           product_id: string
           recorded_at?: string
+          rei_hours?: number | null
+          rei_not_applicable?: boolean
+          signal_word?: string | null
         }
         Update: {
           epa_registration?: string | null
           job_id?: string
+          label_recorded_at?: string | null
+          label_source?: string | null
+          max_label_rate?: number | null
+          max_label_rate_unit?: string | null
           not_recorded?: boolean
+          phi_days?: number | null
+          phi_not_applicable?: boolean
           product_id?: string
           recorded_at?: string
+          rei_hours?: number | null
+          rei_not_applicable?: boolean
+          signal_word?: string | null
         }
         Relationships: []
       }
@@ -20367,7 +20394,9 @@ export type Database = {
         Args: {
           p_assigned_driver?: string
           p_clear_driver?: boolean
+          p_clear_fields?: string[]
           p_expected_driver?: string
+          p_expected_updated_at?: string
           p_delivery_address_id?: string
           p_delivery_id: string
           p_delivery_notes?: string

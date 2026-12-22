@@ -35,6 +35,16 @@ async function chooseProduct(page: Page) {
   await page.getByRole('dialog', { name: 'Select Product' }).getByRole('button', { name: new RegExp(product.name) }).click();
 }
 
+/** Adds the first product row. "Add one" only says so while products are still loading, and goes once the row is there. */
+async function addFirstLine(page: Page) {
+  const row = page.getByRole('button', { name: 'Select product', exact: true });
+  await expect(async () => {
+    if (await row.count() === 0) await page.getByRole('button', { name: 'Add one' }).click({ timeout: 1000 });
+    await expect(row).toBeVisible({ timeout: 1000 });
+  }).toPass();
+  await expect(row).toHaveCount(1);
+}
+
 const shot = async (page: Page, name: string) =>
   test.info().attach(name, { body: await page.screenshot(), contentType: 'image/png' });
 
@@ -49,11 +59,7 @@ for (const viewport of [{ name: 'desktop', width: 1280, height: 800 }, { name: '
     const problems = page.getByRole('region', { name: 'Problems to fix before saving' });
 
     // No customer yet: it is listed with the rest, not on its own.
-    // "Add one" does nothing but say so while products are still loading.
-    await expect(async () => {
-      await page.getByRole('button', { name: 'Add one' }).click({ timeout: 1000 });
-      await expect(page.getByRole('button', { name: 'Select product', exact: true })).toBeVisible({ timeout: 5000 });
-    }).toPass();
+    await addFirstLine(page);
     await chooseProduct(page);
     await page.getByLabel('Actual rate').fill('');
     await page.getByLabel('Acres', { exact: true }).fill('40');
@@ -101,10 +107,16 @@ for (const viewport of [{ name: 'desktop', width: 1280, height: 800 }, { name: '
     await expect(acresQuestion).toHaveCount(0);
     expect(saveRequests).toBe(0);
 
-    // Save quote inside the preview pop-up: the pop-up closes so the list and the box are in sight.
+    // Save quote inside the preview pop-up: it stays open and lists why there (#4121); tapping the problem
+    // closes it and goes to the box.
     await page.getByRole('button', { name: /Preview/ }).first().click();
     const preview = page.getByRole('dialog', { name: 'Preview and send' });
     await preview.getByRole('button', { name: 'Save quote', exact: true }).click();
+    const previewProblems = preview.getByRole('alert', { name: 'Problems to fix before saving' });
+    await expect(previewProblems.getByRole('listitem')).toHaveText([`"${product.name}" in "Section 1" has acres but no rate. Both are required.`]);
+    expect(saveRequests).toBe(0);
+    await shot(page, `${viewport.name}-refused-in-preview`);
+    await previewProblems.getByRole('listitem').getByRole('button').click();
     await expect(preview).toHaveCount(0);
     await expect(section1.getByLabel('Actual rate').first()).toBeFocused();
     await shot(page, `${viewport.name}-from-preview`);
@@ -131,10 +143,7 @@ test('Save refuses a sub-cent price and lists both negatives on a line', async (
   await page.goto('/quotes/new');
   await page.getByRole('combobox', { name: 'Customer', exact: true }).fill(farm);
   await page.getByRole('option', { name: new RegExp(`^${farm}`) }).click();
-  await expect(async () => {
-    await page.getByRole('button', { name: 'Add one' }).click({ timeout: 1000 });
-    await expect(page.getByRole('button', { name: 'Select product', exact: true })).toBeVisible({ timeout: 1000 });
-  }).toPass();
+  await addFirstLine(page);
   await chooseProduct(page);
   await page.getByLabel('Price per unit').fill('10.005');
   await page.getByLabel('Actual rate').fill('-2');

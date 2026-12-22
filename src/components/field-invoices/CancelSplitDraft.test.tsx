@@ -6,13 +6,16 @@ const H = vi.hoisted(() => ({
   rpc: vi.fn(),
   toast: vi.fn(),
   log: vi.fn(),
+  auth: null as null | ((event: string, session: { user: { id: string } } | null) => void),
+  unsubscribe: vi.fn(),
 }));
 
 vi.mock('../../lib/db', async () => {
   const actual = await vi.importActual<typeof import('../../lib/db')>('../../lib/db');
   const query: Record<string, unknown> = { then: (resolve: (v: unknown) => unknown) => resolve(H.rows) };
   for (const name of ['select', 'eq', 'not']) query[name] = () => query;
-  return { ...actual, supabaseUntyped: { from: () => query, rpc: H.rpc } };
+  return { ...actual, supabaseUntyped: { from: () => query, rpc: H.rpc },
+    supabase: { auth: { onAuthStateChange: (cb: typeof H.auth) => { H.auth = cb; return { data: { subscription: { unsubscribe: H.unsubscribe } } }; } } } };
 });
 vi.mock('../../lib/activityLogger', () => ({ logActivity: H.log }));
 vi.mock('../../lib/sentry', () => ({ Sentry: { captureException: vi.fn() } }));
@@ -20,13 +23,15 @@ vi.mock('../ui/Toast', () => ({ useToast: () => ({ toast: H.toast }) }));
 
 import CancelSplitDraft from './CancelSplitDraft';
 import { splitDraftState } from './splitDraftMembers';
+import { splitResaveProblem } from './splitMembersRead';
 
 const draft = (id: string, extra: object = {}) => ({ id, customer_id: `cust-${id}`, invoice_number: `INV-${id}`, status: 'draft', deleted_at: null, invoice_post_version: `v-${id}`, ...extra });
 const drafts = [draft('b'), draft('a')];
 const reload = vi.fn();
+const busyChange = vi.fn();
 
 const show = (hasSourceJob = false) => render(
-  <CancelSplitDraft setId="set1" actorId="admin1" drafts={drafts} hasSourceJob={hasSourceJob} disabled={false} onReload={reload} />,
+  <CancelSplitDraft setId="set1" actorId="admin1" drafts={drafts} hasSourceJob={hasSourceJob} disabled={false} onReload={reload} onBusyChange={busyChange} />,
 );
 const dialog = () => within(screen.getByRole('dialog'));
 const confirmButton = () => dialog().getByRole('button', { name: 'Cancel draft' });
@@ -132,13 +137,56 @@ describe('CancelSplitDraft', () => {
     expect(said()[1]).not.toMatch(/nothing was cancelled|not cancelled/i);
   });
 
-  it('after a lost reply that cancelled only one because the other was posted, the retry gets that answer', async () => {
-    H.rpc.mockResolvedValueOnce(LOST).mockResolvedValueOnce({ data: 1, error: null });
+  it.each([
+    ['one voided, one posted', { status: 'voided' }, { status: 'posted' }, /was posted after you opened it/],
+    ['one deleted, one posted', { deleted_at: '2026-12-22' }, { status: 'posted' }, /was posted after you opened it/],
+    ['both voided', { status: 'voided' }, { status: 'voided' }, /was posted and voided after you opened it/],
+    ['one deleted, one voided', { deleted_at: '2026-12-22' }, { status: 'voided' }, /was posted and voided after you opened it/],
+  ])('after a lost reply, sends nothing more when the invoices are now %s', async (_name, a, b, message) => {
+    H.rpc.mockResolvedValueOnce(LOST);
     await submit();
-    H.rows = { data: [draft('a', { status: 'posted' }), draft('b', { deleted_at: '2026-12-22' })], error: null };
+    H.rows = { data: [draft('a', a), draft('b', b)], error: null };
     await again();
-    expect(H.rpc.mock.calls[1]).toEqual(H.rpc.mock.calls[0]);
-    expect(said()[1]).toMatch(/^Only 1 of 2 invoices .* and your reason was not saved/);
+    expect(H.rpc).toHaveBeenCalledTimes(1);
+    expect(said()[1]).toMatch(message);
+    expect(said()[1]).toMatch(/don’t know yet/);
+  });
+
+  it('a payer added in the last moment is named instead of a plain success', async () => {
+    H.rpc.mockImplementationOnce(() => {
+      H.rows = { data: [...drafts.map((d) => ({ ...d, deleted_at: '2026-12-22' })), draft('c')], error: null };
+      return Promise.resolve({ data: 2, error: null });
+    });
+    await submit();
+    expect(said()).toEqual(['error', 'INV-b, INV-a cancelled, but this split still has INV-c. Check it below.']);
+  });
+
+  it.each([
+    ['signed out', 'SIGNED_OUT', null, 0],
+    ['someone else signed in', 'SIGNED_IN', { user: { id: 'other' } }, 0],
+    ['the same admin refreshed', 'TOKEN_REFRESHED', { user: { id: 'admin1' } }, 1],
+    ['the first notice came without a session', 'INITIAL_SESSION', null, 1],
+  ])('a late answer after %s shows the right number of notices', async (_name, event, session, notices) => {
+    const answer = hold();
+    show();
+    openWithReason();
+    fireEvent.click(confirmButton());
+    await waitFor(() => expect(H.rpc).toHaveBeenCalled());
+    act(() => H.auth!(event, session));
+    await answer(LOST);
+    await waitFor(() => expect(H.unsubscribe).toHaveBeenCalled());
+    expect(H.toast).toHaveBeenCalledTimes(notices);
+  });
+
+  it('tells the page while a cancel is running, and when it leaves the screen', async () => {
+    const answer = hold();
+    const view = show();
+    openWithReason();
+    fireEvent.click(confirmButton());
+    await waitFor(() => expect(busyChange).toHaveBeenLastCalledWith(true));
+    view.unmount();
+    expect(busyChange).toHaveBeenLastCalledWith(false);
+    await answer({ data: 2, error: null });
   });
 
   it('after a lost reply, one gone and the other edited: nothing more is sent', async () => {
@@ -187,7 +235,7 @@ describe('CancelSplitDraft', () => {
   it.each([
     ['a lost reply', LOST, /INV-b, INV-a were cancelled.*Look on Field Invoices/, { sticky: true }],
     ['a refusal', REFUSED, /^Split INV-b, INV-a was not cancelled/, undefined],
-    ['success', { data: 2, error: null }, /^Split draft cancelled \(INV-b, INV-a\)/, undefined],
+    ['success', { data: 2, error: null }, /^Split draft cancelled \(INV-b, INV-a\).*Look on Field Invoices/, undefined],
     ['a partial cancel', { data: 1, error: null }, /\(INV-b, INV-a\) could be cancelled/, undefined],
   ])('after leaving the page, %s names the split and points at nothing on screen', async (_name, reply, message, options) => {
     const answer = hold();
@@ -240,13 +288,36 @@ describe('CancelSplitDraft', () => {
   });
 
   it.each([
-    [0, /^Nothing was cancelled here/],
+    [0, /^This request cancelled nothing: INV-b, INV-a had already been/],
     [1, /^Only 1 of 2 invoices \(INV-b, INV-a\) could be cancelled, and your reason was not saved/],
   ])('server count %i is not reported as a success and puts no reason on a customer', async (count, message) => {
     H.rpc.mockResolvedValue({ data: count, error: null });
     await submit();
     expect(said()).toEqual(['error', expect.stringMatching(message)]);
     expect(H.log).not.toHaveBeenCalled();
+  });
+});
+
+describe('splitResaveProblem', () => {
+  const gone = { deleted_at: '2026-12-22' };
+  const ask = (rows: unknown, job = false) => { H.rows = { data: rows, error: null }; return splitResaveProblem('set1', job, drafts); };
+
+  it('lets a split of open drafts be saved again', async () => {
+    expect(await ask([draft('a'), draft('b', { status: 'unposted' })])).toBeNull();
+  });
+
+  it.each([
+    ['all deleted', [draft('a', gone), draft('b', gone)], false, /Cancelled: INV-a, INV-b\. To bill this work, reload this page and start a new split\.$/],
+    ['all deleted, with a job', [draft('a', gone), draft('b', gone)], true, /Cancelled: INV-a, INV-b\. This job can’t go on a split again; bill it as a regular field invoice\.$/],
+    ['one cancelled', [draft('a', { status: 'cancelled' }), draft('b')], false, /Cancelled: INV-a\. First ask an admin to cancel the rest \(INV-b\)\. To bill/],
+    ['voided', [draft('a', { status: 'voided' }), draft('b', { status: 'voided', ...gone })], false, /Voided: INV-a, INV-b\. To bill/],
+    ['posted', [draft('a', { status: 'posted' }), draft('b', { status: 'paid' })], true, /Posted: INV-a, INV-b\. Check it on Field Invoices before billing this work again\.$/],
+    ['not found', [], false, /\(INV-b, INV-a\) could not be found\. Ask an admin/],
+    ['no list', null, false, /\(INV-b, INV-a\) could not be checked\. Try again/],
+  ])('refuses when %s', async (_name, rows, job, message) => {
+    const problem = await ask(rows, job);
+    expect(problem).toMatch(/^Nothing was saved, because/);
+    expect(problem).toMatch(message);
   });
 });
 

@@ -15,7 +15,7 @@ vi.mock('../lib/db', async () => {
     for (const name of ['select', 'eq', 'is', 'not', 'in', 'or', 'order', 'limit']) q[name] = () => q;
     return q;
   };
-  return { ...actual, supabase: { from, rpc: H.rpc }, supabaseUntyped: { from, rpc: H.rpc } };
+  return { ...actual, supabase: { from, rpc: H.rpc, auth: { onAuthStateChange: () => ({ data: { subscription: { unsubscribe: () => {} } } }) } }, supabaseUntyped: { from, rpc: H.rpc } };
 });
 vi.mock('../lib/sentry', () => ({ Sentry: { captureException: vi.fn() } }));
 vi.mock('../components/ui/Toast', () => ({ useToast: () => ({ toast: H.toast }) }));
@@ -103,6 +103,21 @@ it('Cancel draft is off while the split is posting, and gone once posted even if
   await act(async () => { answer({ data: { success: true }, error: null }); });
   expect(await screen.findByText('Split Billing — Posted')).toBeInTheDocument();
   expect(cancelButton()).not.toBeInTheDocument();
+});
+
+it('Post is off while a cancel is running', async () => {
+  let answer!: (v: unknown) => void;
+  H.rpc.mockReturnValue(new Promise((resolve) => { answer = resolve; }));
+  open([child]);
+  await waitFor(() => expect(post()).toBeEnabled());
+  fireEvent.click(cancelButton()!);
+  const dialog = within(screen.getByRole('dialog'));
+  fireEvent.change(dialog.getByLabelText(/Reason/), { target: { value: 'Wrong field' } });
+  fireEvent.click(dialog.getByRole('button', { name: 'Cancel draft' }));
+  await waitFor(() => expect(H.rpc).toHaveBeenCalled());
+  expect(screen.getByRole('button', { name: 'Post', hidden: true })).toBeDisabled();
+  await act(async () => { answer({ data: null, error: { code: 'P0001', message: 'RATE_LIMITED: wait' } }); });
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Post', hidden: true })).toBeEnabled());
 });
 
 it('a new split opened from a saved draft has no Cancel draft', async () => {

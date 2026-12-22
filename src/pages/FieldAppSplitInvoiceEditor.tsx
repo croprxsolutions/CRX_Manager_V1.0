@@ -27,6 +27,7 @@ import { jobSearchLabel } from '../lib/recordLabels';
 import UnitSelect from '../components/blendtickets/UnitSelect';
 import CancelSplitDraft from '../components/field-invoices/CancelSplitDraft';
 import { useHeadingFocusAfterReload } from '../components/field-invoices/useHeadingFocusAfterReload';
+import { splitResaveProblem } from '../components/field-invoices/splitMembersRead';
 import { splitDraftState, type SplitMember } from '../components/field-invoices/splitDraftMembers';
 import { blockedUnitSaveMessage, rateUnitOptionsForProduct, type UnitLoadState } from '../lib/units';
 import type { ProductSearchResult, UnitConversion } from '../types';
@@ -252,6 +253,7 @@ export default function FieldAppSplitInvoiceEditor() {
   const [groupMembers, setGroupMembers] = useState<SplitMember[]>([]);
   const [saving, setSaving] = useState(false);
   const [posting, setPosting] = useState(false);
+  const [cancelling, setCancelling] = useState(false);
   const [showPostConfirm, setShowPostConfirm] = useState(false);
   const [postChecking, setPostChecking] = useState(false);
   // Codex round-8 P2: the credit-limit + RUP-license advisories the normal invoice post shows.
@@ -721,6 +723,8 @@ export default function FieldAppSplitInvoiceEditor() {
     setInvoiceGroupId(null);
     setSavedSig(null);
     try {
+      const resaveProblem = billingSetId && await splitResaveProblem(billingSetId, !!sourceJobId, resultInvoices);
+      if (resaveProblem) { toast('error', resaveProblem, { sticky: true }); return; }
       const validFields = fields.filter((f) => (parseFloat(f.applied_acres) || 0) > 0);
       const { data, error } = await supabaseUntyped.rpc('save_field_app_split_invoice', {
         p_billing_set_id: billingSetId,
@@ -984,6 +988,7 @@ export default function FieldAppSplitInvoiceEditor() {
               drafts={draftState.cancellable}
               hasSourceJob={!!sourceJobId}
               disabled={!invoiceGroupId || posting || postChecking}
+              onBusyChange={setCancelling}
               onReload={() => { focusHeadingAfterReload(); setReopenAttempt((n) => n + 1); }}
             />
           )}
@@ -991,7 +996,7 @@ export default function FieldAppSplitInvoiceEditor() {
             variant="primary"
             icon={<Send className="w-4 h-4" />}
             showChevron={false}
-            disabled={!invoiceGroupId || reopenBusy || draftState.partlyCancelled || posted || dirtyAfterSave || saving || posting || postChecking}
+            disabled={!invoiceGroupId || reopenBusy || draftState.partlyCancelled || posted || dirtyAfterSave || saving || posting || postChecking || cancelling}
             loading={posting || postChecking}
             onClick={openPostConfirm}
             title={dirtyAfterSave ? 'You have unsaved changes — re-save the draft before posting.' : undefined}

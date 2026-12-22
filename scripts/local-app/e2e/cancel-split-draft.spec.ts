@@ -334,7 +334,7 @@ test('posted in the last moment, after the page checked: the server still leaves
   let posted: ReturnType<typeof books> | null = null;
   await page.route(CANCEL, async (route) => { await postElsewhere(other, s); posted = books(s); await route.continue(); });
   await submit(page).click();
-  await expect(page.getByText(/Nothing was cancelled here.*posted or removed/)).toBeVisible({ timeout: 30_000 });
+  await expect(page.getByText(/This request cancelled nothing.*posted or removed/)).toBeVisible({ timeout: 30_000 });
   await expect(page.getByRole('heading', { name: 'Split Billing — Posted' })).toBeVisible();
   expect(posted).toMatchObject({ invoices: all(2, 'posted:false') });
   expect(books(s)).toEqual(posted);
@@ -389,6 +389,102 @@ function seedPerson(role: 'sales_rep' | 'office') {
   expect(localSql(`SELECT role FROM public.profiles WHERE id = '${id}' AND is_active;`)).toBe(role);
   return { id, email };
 }
+
+/** A rep types a one-fee split into the real New page and saves it. */
+async function repSavesSplit(admin: Page, rep: Page, repId: string, withJob: boolean): Promise<Split> {
+  const base = await makeSplit(admin, 2);
+  const job = withJob ? seedJob(base.field, repId) : null;
+  const fieldName = localSql(`SELECT field_name FROM fields WHERE id = '${base.field}';`);
+  const pick = async (box: string, text: string) => {
+    await rep.getByRole('combobox', { name: box }).fill(text);
+    await rep.getByRole('option', { name: new RegExp(text) }).click();
+  };
+  await rep.goto('/split-billing/new');
+  if (job) await pick('Source job', `INVENTED-${job.slice(0, 8)}`);
+  await pick('Add a field', fieldName.replace(/ \(invented\)$/, ''));
+  await rep.getByRole('button', { name: 'Add', exact: true }).click();
+  await rep.getByLabel('Applied acres').fill('100');
+  await rep.getByRole('button', { name: 'Resolve default split' }).click();
+  await expect(rep.getByText('Resolve the default split first')).toHaveCount(0);
+  await rep.getByRole('button', { name: 'Flat fee' }).click();
+  await rep.getByLabel('Description', { exact: true }).fill('Invented fee');
+  await rep.getByLabel('Amount ($)').fill('100.01');
+  const reply = rep.waitForResponse(SAVE);
+  await rep.getByRole('button', { name: 'Save Draft' }).click();
+  const saved = await (await reply).json() as { billing_set_id: string; invoice_group_id: string; invoice_ids: string[] };
+  expect(saved).toMatchObject({ billing_set_id: expect.any(String) });
+  await expect(postButton(rep)).toBeEnabled();
+  return { ...base, set: saved.billing_set_id, group: saved.invoice_group_id, ids: saved.invoice_ids, actor: repId, job };
+}
+const SAVE = '**/rest/v1/rpc/save_field_app_split_invoice*';
+const resave = (page: Page) => page.getByRole('button', { name: 'Re-save Draft' });
+
+for (const withJob of [false, true]) {
+  test(`a rep's page left open cannot bring back a split an admin cancelled (${withJob ? 'with' : 'no'} job)`, async ({ page, browser }) => {
+    await signIn(page);
+    const person = seedPerson('sales_rep');
+    const context = await browser.newContext({ baseURL: new URL(page.url()).origin });
+    const rep = await context.newPage();
+    await signIn(rep, person.email);
+    const s = await repSavesSplit(page, rep, person.id, withJob);
+
+    // An ordinary re-save still works, on the same invoices.
+    await rep.getByLabel('Amount ($)').fill('200.02');
+    await expect(postButton(rep)).toBeDisabled();
+    await resave(rep).click();
+    await expect(postButton(rep)).toBeEnabled();
+    expect(books(s)).toMatchObject({ invoices: all(2, 'draft:false'), cents: '20002' });
+    expect(localSql(`SELECT count(*) FROM invoices WHERE id IN (${list(s.ids)}) AND deleted_at IS NULL;`)).toBe('2');
+
+    await openSplit(page, s);
+    await fillReason(page, 'Do not bill');
+    await submit(page).click();
+    await expectCancelled(page);
+    const cancelled = books(s);
+    expect(cancelled.invoices).toBe(all(2, 'draft:true'));
+
+    let saves = 0;
+    await rep.route(SAVE, async (route) => { saves += 1; await route.continue(); });
+    await rep.getByLabel('Amount ($)').fill('300.03');
+    await resave(rep).click();
+    const note = rep.getByRole('alert').filter({ hasText: 'Nothing was saved' });
+    await expect(note).toContainText(withJob ? 'bill it as a regular field invoice' : 'start a new split');
+    for (const number of localSql(`SELECT string_agg(invoice_number, '|') FROM invoices WHERE id IN (${list(s.ids)});`).split('|')) await expect(note).toContainText(number);
+    await expect(rep.getByLabel('Amount ($)')).toHaveValue('300.03');
+    await expect(postButton(rep)).toBeDisabled();
+    await shot(rep, `desktop-8-resave-refused${withJob ? '-job' : ''}`);
+    expect(saves).toBe(0);
+    expect(books(s)).toEqual(cancelled);
+    await context.close();
+  });
+}
+
+test('a re-save whose check cannot be read sends nothing, and works once it can', async ({ page }) => {
+  await signIn(page);
+  const s = await repSavesSplit(page, page, localSql(`SELECT id FROM auth.users WHERE email = '${process.env.LOCAL_TEST_EMAIL!.replaceAll("'", "''")}';`), false);
+  await page.route('**/rest/v1/invoices_postable*', (route) => route.fulfill({ status: 400, json: { message: 'invented read failure' } }));
+  await page.getByLabel('Amount ($)').fill('200.02');
+  await resave(page).click();
+  await expect(page.getByText(/Nothing was saved, because the saved split \(.*\) could not be checked/)).toBeVisible();
+  expect(books(s).cents).toBe('10001');
+  await page.unroute('**/rest/v1/invoices_postable*');
+  await resave(page).click();
+  await expect(postButton(page)).toBeEnabled();
+  expect(books(s)).toMatchObject({ invoices: all(2, 'draft:false'), cents: '20002' });
+});
+
+test('a new split started from the menu after a cancel is a new one, not the cancelled one', async ({ page }) => {
+  await signIn(page);
+  const s = await makeSplit(page, 2);
+  await openSplit(page, s);
+  await fillReason(page, 'Start over');
+  await submit(page).click();
+  await expectCancelled(page);
+  await page.evaluate(() => { window.history.pushState({}, '', '/split-billing/new'); window.dispatchEvent(new PopStateEvent('popstate')); });
+  await expect(page.getByRole('heading', { name: 'Split Billing — New' })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Save Draft', exact: true })).toBeVisible();
+  await expect(resave(page)).toHaveCount(0);
+});
 
 test('a sales rep can open the split but gets no button, an office user cannot open it, and the server refuses both', async ({ page, browser }) => {
   await signIn(page);

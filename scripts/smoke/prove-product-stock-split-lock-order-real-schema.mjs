@@ -257,6 +257,10 @@ try {
   log('BEFORE: all four collisions reproduced; stock equals history everywhere');
 
   // ===== apply the migration =====
+  // Statement by statement (autocommit) the file refuses before it changes anything; its own preflight then accepts the bodies below.
+  const loose = psql(migrationSql, { allowFailure: true });
+  assert.notEqual(loose.status, 0, 'the file must refuse to run outside one transaction');
+  assert.match(loose.stderr, /SPLIT_STOCK_LOCK_ORDER_NOT_IN_TRANSACTION/);
   psql('BEGIN;\n' + migrationSql + '\nCOMMIT;');
   assert.notEqual(scalar(`SELECT md5(prosrc) FROM pg_proc WHERE proname = 'split_product_stock';`), md5);
 

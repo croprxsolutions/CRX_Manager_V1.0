@@ -38,6 +38,23 @@
 -- No table, column or policy changes. ROLLBACK: scripts/smoke/product-stock-split-lock-order-reverse.sql restores both
 -- bodies exactly (the preflight above accepts them again).
 
+SET LOCAL lock_timeout = '5s';
+
+CREATE TEMP TABLE split_stock_lock_order_tx ON COMMIT DROP AS
+SELECT pg_current_xact_id()::text AS transaction_id;
+
+DO $tx$
+BEGIN
+  -- Under autocommit the ON COMMIT DROP marker is already gone here: refuse before any change.
+  IF to_regclass('pg_temp.split_stock_lock_order_tx') IS NULL THEN
+    RAISE EXCEPTION 'SPLIT_STOCK_LOCK_ORDER_NOT_IN_TRANSACTION: apply this file as one transaction';
+  END IF;
+  IF (SELECT transaction_id FROM pg_temp.split_stock_lock_order_tx) IS DISTINCT FROM pg_current_xact_id()::text THEN
+    RAISE EXCEPTION 'SPLIT_STOCK_LOCK_ORDER_NOT_IN_TRANSACTION: apply this file as one transaction';
+  END IF;
+END
+$tx$;
+
 DO $preflight$
 BEGIN
   IF (SELECT md5(replace(prosrc, chr(13), '')) FROM pg_proc WHERE oid = 'public.split_product_stock(uuid, uuid, integer, text, text, jsonb, text)'::regprocedure)

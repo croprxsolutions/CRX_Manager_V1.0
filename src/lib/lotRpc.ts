@@ -8,6 +8,7 @@
 // assertRpcResult contract (eslint require-assert-rpc-result + the assertRpcCoverage test).
 
 import { supabase, assertRpcResult } from './db';
+import { fetchAllRows, pageWithList } from './pagedRead';
 import type { Json } from '../types/supabase';
 import type {
   ApplicationRecordLot,
@@ -60,9 +61,41 @@ export async function saveRecordLots(args: SaveRecordLotsArgs): Promise<SetAppli
   return assertRpcResult<SetApplicationRecordLotsResult>(data, 'set_application_record_lots');
 }
 
-/** Recall / compliance trace: every application that used a lot (case-insensitive match). */
+/**
+ * Recall / compliance trace: every application that used a lot (case-insensitive match). Read page by page: one request
+ * is silently cut off at the server's row cap, and a recall must never miss an application. The rows have no id, so they
+ * are sorted by everything that tells two of them apart.
+ */
 export async function traceLot(lotNumber: string): Promise<LotApplicationTraceRow[]> {
-  const { data, error } = await supabase.rpc('get_lot_application_trace', { p_lot_number: lotNumber });
+  const { data, error } = await fetchAllRows<LotApplicationTraceRow>((from, to) => pageWithList(supabase
+    .rpc('get_lot_application_trace', { p_lot_number: lotNumber }, { count: 'exact' })
+    .order('application_date', { ascending: false }).order('record_number').order('product_name')
+    .order('application_record_id').order('product_id').order('lot_cleared').order('customer_id').order('field_names')
+    .order('lot_number').order('source_receiving_record_id').order('quantity_from_lot').order('unit')
+    .range(from, to)));
   if (error) throw error;
   return assertRpcResult<LotApplicationTraceRow[]>(data, 'get_lot_application_trace');
+}
+
+/**
+ * How many applications a trace found. One record is one application, however many of its products carry the lot, except
+ * that a pass a correction moved shares one record across its old and new fields, and a recall counts each. The database
+ * returns a cleared row only for a field and customer the record no longer has the lot on, so each cleared row of a
+ * product is another field even when two fields have the same name.
+ */
+export function countTracedApplications(rows: LotApplicationTraceRow[]): number {
+  const records = new Map<string, { places: Set<string>; live: Set<string>; cleared: Map<string, number> }>();
+  for (const row of rows) {
+    const record = records.get(row.application_record_id) ?? { places: new Set(), live: new Set(), cleared: new Map() };
+    records.set(row.application_record_id, record);
+    record.places.add(JSON.stringify([row.field_names, row.customer_id]));
+    if (row.lot_cleared) record.cleared.set(row.product_id, (record.cleared.get(row.product_id) ?? 0) + 1);
+    else record.live.add(row.product_id);
+  }
+  let total = 0;
+  for (const { places, live, cleared } of records.values()) {
+    const perProduct = [...cleared].map(([product, count]) => count + (live.has(product) ? 1 : 0));
+    total += Math.max(places.size, ...perProduct);
+  }
+  return total;
 }

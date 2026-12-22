@@ -158,7 +158,10 @@ describe('Field Dashboard crop history save', () => {
     await waitFor(() => expect(mockExport).toHaveBeenCalledWith(
       [expect.objectContaining({ 'Record #': 'AR-1', being_corrected: true })],
       expect.arrayContaining([expect.objectContaining({ header: 'Correction status' })]), 'field-North Field-applications'));
-    expect(await screen.findByText('Being corrected')).toBeInTheDocument();
+    // Both layouts are in the page (CSS shows one): the phone list and the table each carry the mark.
+    expect(await screen.findAllByText('Being corrected')).toHaveLength(2);
+    const phoneRow = screen.getAllByText('Being corrected').map((mark) => mark.closest('li')).find((row) => row !== null);
+    expect(phoneRow).toHaveTextContent(/AR-1\s*Being corrected.*Sam/);
   });
 
   it('refuses a duplicate season in Add mode when every available season has an entry', async () => {

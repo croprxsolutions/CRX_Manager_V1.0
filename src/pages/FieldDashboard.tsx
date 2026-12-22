@@ -485,9 +485,11 @@ function ApplicationsTab({ records }: { records: FieldApplicationRecord[] }) {
               <p className="text-sm text-nav-dark">
                 {(r.product_data || []).map((p) => [p.product_name || 'Unknown', p.rate && p.rate_unit ? `${p.rate} ${p.rate_unit}` : ''].filter(Boolean).join(' ')).join(', ') || '—'}
               </p>
-              <p className="text-xs text-secondary">
-                {[r.record_number, r.applicator_name, r.vehicle_name, weather, r.source_type === 'job' ? 'Job' : 'Blend Ticket'].filter(Boolean).join(' · ')}
-              </p>
+              <div className="text-xs text-secondary">
+                <RecordNumber record={r} className="" />
+                {' · '}
+                {[r.applicator_name, r.vehicle_name, weather, r.source_type === 'job' ? 'Job' : 'Blend Ticket'].filter(Boolean).join(' · ')}
+              </div>
             </li>
           );
         })}

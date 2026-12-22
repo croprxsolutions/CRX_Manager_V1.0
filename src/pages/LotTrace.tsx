@@ -7,7 +7,7 @@ import DataTable, { type Column } from '../components/ui/DataTable';
 import RecordNumber from '../components/reports/RecordNumber';
 import SplitHeading from '../components/ui/SplitHeading';
 import { useToast } from '../components/ui/Toast';
-import { traceLot } from '../lib/lotRpc';
+import { countTracedApplications, traceLot } from '../lib/lotRpc';
 import { sanitizeError } from '../lib/db';
 import { Sentry } from '../lib/sentry';
 import { parseLocalDate } from '../lib/dateUtils';
@@ -35,8 +35,7 @@ export default function LotTrace() {
   // a slow lookup for lot A that resolves AFTER a newer lookup for lot B would write A's rows
   // (or error) under lot B's label, a false trace on a recall/compliance screen.
   const reqIdRef = useRef(0);
-  // A pass a correction moved shares one record id across its old and new field; a recall must count both.
-  const applicationCount = new Set(rows.map((row) => `${row.application_record_id}|${row.field_names ?? ''}|${row.customer_id ?? ''}`)).size;
+  const applicationCount = countTracedApplications(rows);
 
   const handleSearch = async (e: FormEvent) => {
     e.preventDefault();

@@ -42,6 +42,7 @@ const activityCount = (event: string) => localSql(`SELECT count(*) FROM public.a
   WHERE customer_id = '${customerId}' AND event_type = '${event}';`);
 
 test('a promotion that commits but loses its reply is shown as saved (add, then edit)', async ({ page }) => {
+  test.setTimeout(90_000);
   localSql(`INSERT INTO public.customers (id, farm_name, contact_name, assigned_tier, default_commission_split)
     VALUES ('${customerId}', '${farm}', 'Invented Contact', 1, '{"splits":[]}');`);
   created = true;

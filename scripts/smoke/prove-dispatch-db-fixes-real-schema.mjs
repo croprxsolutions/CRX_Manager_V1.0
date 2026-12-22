@@ -2,7 +2,7 @@
 /**
  * Proves 20270429200100_dispatch_page_access_and_license_warning and
  * 20270429200200_staffing_changes_advance_job_version on a disposable real-schema PostgreSQL (never production).
- * Covers cases A1-A6, B1-B4, C1-C6 and R1 of docs/plans/2026-12-21-dispatch-db-fixes-CONTRACT.md.
+ * Covers cases A1-A6, B1-B5, C1-C7 and R1 of docs/plans/2026-12-21-dispatch-db-fixes-CONTRACT.md.
  * Run: node scripts/smoke/prove-dispatch-db-fixes-real-schema.mjs (needs Docker)
  * UNDO_PATHS_CONTAINER=<name> UNDO_PATHS_REUSE=1 reuses an already built, not yet migrated container and keeps it.
  * Prints DISPATCH_DB_FIXES_PROOF_PASS at the end.
@@ -33,7 +33,7 @@ const P = {
   valid: uid(11), untracked: uid(12), expired1: uid(13), expired2: uid(14), sleeper: uid(15),
 };
 const FARM = uid(20);
-const CREW = { a: uid(31), b: uid(32), c: uid(33), d: uid(34) };
+const CREW = { a: uid(31), b: uid(32), c: uid(33), d: uid(34), e: uid(35) };
 const jobId = (n) => uid(100 + n);
 const loc = (n, k) => uid(1000 + n * 10 + k);
 const JOBS = 16;
@@ -223,6 +223,15 @@ function licenseCases() {
   assert.ok(historyCount(jobId(7)) >= 4);
   console.log('[C3] valid, untracked and crew assignments pass and record no warning');
 
+  // A license edit that lands between the start of the call and the check: a trigger that runs first stands in for it.
+  const edited = attempt(P.rep, `EXECUTE $q$CREATE FUNCTION public._ddf_edit_license() RETURNS trigger LANGUAGE plpgsql AS $b$ BEGIN
+      UPDATE public.applicator_licenses SET expiry_date = CURRENT_DATE - 3 WHERE profile_id = NEW.applicator_id; RETURN NEW; END $b$ $q$;
+    EXECUTE $q$CREATE TRIGGER a_ddf_edit_license BEFORE UPDATE OF applicator_id ON public.jobs FOR EACH ROW EXECUTE FUNCTION public._ddf_edit_license()$q$;
+    ${asUser(`PERFORM ${assign(jobId(8), 'valid', 'c7', true)};`)}
+    SELECT string_agg(description, ';') INTO v FROM public.activity_feed WHERE related_entity_id = '${jobId(8)}';`);
+  assert.match(edited, /^ok\|Job assigned to .* with an EXPIRED license \(\d{4}-\d\d-\d\d\) after a license warning$/, `C7: ${edited}`);
+  console.log('[C7] a license edit during the call: history matches the license the check saw');
+
   const leak = attempt(P.rep, `${asUser(`PERFORM ${assign(jobId(8), 'expired1', 'c4', true)};`)}
     v := COALESCE(current_setting('app.license_warning_confirmed', true), 'unset') || ':' || COALESCE(current_setting('app.admin_override', true), 'unset');
     BEGIN UPDATE public.jobs SET applicator_id = '${P.expired2}' WHERE id = '${jobId(8)}'; v := v || ':leaked';
@@ -367,6 +376,16 @@ async function concurrencyCases() {
   assert.equal(holder(loc(16, 1)), `dispatched:${P.valid}`);
   assert.equal(historyCount(jobId(16)), history);
   assert.equal(scalar(`SELECT count(*) FROM public.idempotency_keys WHERE idempotency_key = '${key('b3-3')}';`), '0');
+  // A cancelled row re-dispatched to its own crew on the older route: the delete waits, then advances the job again.
+  ok('B5 setup', 'rep', wizard([crew(loc(16, 2), 'e')], 'b5-setup', false, 'reassign'));
+  ok('B5 setup', 'rep', removal(loc(16, 2), 'b5-off'));
+  [x, y] = await race('b5', `SELECT ${oldDispatch([crew(loc(16, 2), 'e')], 'b5-on')}; SELECT 'v=' || updated_at FROM public.jobs WHERE id = '${jobId(16)}'`, deleteCrew('e'));
+  assert.equal(x.status, 0, x.stderr);
+  assert.equal(y.status, 0, y.stderr);
+  const dispatched = x.stdout.match(/v=(.*)/)[1].trim();
+  assert.equal(holder(loc(16, 2)), 'none');
+  assert.notEqual(version(jobId(16)), dispatched, 'B5: a form opened after the dispatch is stale once the crew is gone');
+  console.log('[B5] crew delete during a re-dispatch to that crew: the delete waits and the job version advances again');
   console.log('[B3] crew delete against reassign, both orders, and against a dispatch to that crew: every change is whole');
 }
 

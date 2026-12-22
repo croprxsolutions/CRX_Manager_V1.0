@@ -10,8 +10,8 @@
 -- caller-analysis: _sync_job_location_dispatch_on_applicator_qualify :: trigger-only; same rows inserted, jobs now locked in id order and bumped only when a row was added.
 -- caller-analysis: _advance_jobs_on_crew_delete :: new trigger-only function; no RPC caller.
 -- CONCURRENCY: the crew-delete trigger runs while the DELETE holds the crew row, then locks the affected jobs in
--- id order; a dispatch or job save that already holds one of those jobs and then locks the same crew can deadlock
--- with it. PostgreSQL then aborts one whole transaction (nothing half-written) and the user retries. Same class as
+-- id order. Every dispatch route also locks its crews before jobs (20270429200100), so the two take turns. A job save
+-- holds the job and then takes the crew it names, so it can still deadlock with a delete of that crew. PostgreSQL then aborts one whole transaction (nothing half-written) and the user retries. Same class as
 -- the existing activation vs. assignment case (20261215100000 header).
 -- ROLLBACK: scripts/smoke/staffing-changes-job-version-reverse.sql, shipped as a reviewed forward migration: drops the
 -- crew-delete trigger and its function and restores the activation body from 20261215100000. Changes no rows.

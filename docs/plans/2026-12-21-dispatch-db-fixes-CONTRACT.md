@@ -61,8 +61,8 @@ without touching `jobs`. Live: 0 dispatch rows disagree with their location's jo
   and finished jobs do not advance from this rule.
 - Activating an applicator advances only the open jobs that gained a dispatch row.
 - The advance changes only `updated_at`. No other trigger on `jobs` acts on it (live trigger list, 2026-12-21).
-- Concurrency: a crew delete holds the crew then locks jobs; a dispatch or job save locks jobs then the crew. On the same crew and
-  job PostgreSQL may abort one whole transaction; nothing is half-written and the user retries. Accepted.
+- Concurrency: a crew delete holds the crew then locks jobs, and every dispatch route takes its crews before jobs, so they
+  take turns. A job save locks the job then its crew; against a delete of that same crew PostgreSQL may abort one whole transaction; nothing is half-written and the user retries. Accepted.
 
 **Proof:**
 - B1. When a crew holding a dispatched row on job A is deleted, then A advances, unrelated B does not, and a completion
@@ -70,6 +70,8 @@ without touching `jobs`. Live: 0 dispatch rows disagree with their location's jo
 - B2. When activation adds rows on job C only, then C advances and the person's other open job does not.
 - B3. When a crew delete and a reassign of the same job run together, in both orders, then each either commits or
   aborts whole, and the job's version still ends newer than the old form.
+- B5. When a crew delete overlaps a re-dispatch to that crew on the older route, whose earlier row was cancelled, then
+  the delete waits, and the job's version ends newer than the one the dispatch produced.
 - B4. The advance leaves applicator, status, stock and other dispatch rows unchanged.
 
 ## C. #3541 expired license is a warning
@@ -82,6 +84,7 @@ without touching `jobs`. Live: 0 dispatch rows disagree with their location's jo
 - With confirmation, any active admin or rep allowed on that page proceeds. Each expired location's history row says
   "with an EXPIRED license (date) after a license warning"; the whole-job assignment says the same.
 - `assign_job_applicator` sets a transaction-local `app.license_warning_confirmed` around its own update only.
+  The license trigger decides once and reports the expiry it let through, which is what history records.
   `app.admin_override` is not used, because it also unlocks other guards: a rep's confirmation must not unlock a billed job.
 - Retry: the confirmation is part of the request fingerprint, so "continue" uses a new key, and an exact retry returns
   the saved result without a second row or notice.
@@ -96,6 +99,7 @@ without touching `jobs`. Live: 0 dispatch rows disagree with their location's jo
 - C3. Valid and untracked licenses pass without confirming, and no warning is recorded even when the flag is sent.
 - C4. After a confirmed assignment the setting is off, and a rep's confirmation does not change a billed job.
 - C5. A null confirmation on the older routes counts as no.
+- C7. When the license changes during a confirmed whole-job assignment, then history matches the license the check saw.
 - C6. When the job is deleted, then the whole-job assignment is refused with nothing changed, confirmed or not.
 
 ## Recovery

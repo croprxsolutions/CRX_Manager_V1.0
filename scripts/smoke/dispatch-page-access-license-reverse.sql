@@ -11,13 +11,13 @@ BEGIN
     SELECT 1
       FROM (VALUES
         ('public._require_page_access(text)', '84c58eb0c7d42b4f6e211e4d94b77811'),
-        ('public.dispatch_location_with_notices(text,jsonb,uuid[],boolean,text)', '5c111d0dfff1d08cd4e4667678fa867c'),
+        ('public.dispatch_location_with_notices(text,jsonb,uuid[],boolean,text)', 'f4b0b683cdc54bf076006f9366a35d60'),
         ('public.dispatch_job_locations(jsonb,uuid,text,boolean)', 'a9791bb17394356e454d205eb2dd591d'),
         ('public.undispatch_job_locations(uuid[],uuid,text)', '28e7b3596f3a6cabd30b721e55b0aaf7'),
-        ('public._dispatch_job_locations_replay_impl_20261015(jsonb,uuid,text,boolean)', '223189c7ef64fe37c899f7a03b39c8dd'),
+        ('public._dispatch_job_locations_replay_impl_20261015(jsonb,uuid,text,boolean)', '686abddf9521f05b5ff7c0180d25cc96'),
         ('public.assign_job_applicator(uuid,uuid,boolean,uuid,text)', '3897bdf2b0c1601e6d7ecc98b390b605'),
-        ('public._assign_job_applicator_replay_impl_20261015(uuid,uuid,boolean,uuid,text)', '7abf8df9548286f2f5d936a9aae8190d'),
-        ('public._enforce_applicator_license()', 'f2fe0507a412f8839c9a8f867e5f0fbd')
+        ('public._assign_job_applicator_replay_impl_20261015(uuid,uuid,boolean,uuid,text)', 'ea25d572f9e0ff69ec3ba70c195f4468'),
+        ('public._enforce_applicator_license()', '6eab9ae73a83aaf8222b18e0ac299a8e')
       ) AS e(signature, body_md5)
       LEFT JOIN pg_catalog.pg_proc p ON p.oid = to_regprocedure(e.signature)
      WHERE md5(replace(p.prosrc, chr(13), '')) IS DISTINCT FROM e.body_md5

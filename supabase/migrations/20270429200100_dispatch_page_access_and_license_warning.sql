@@ -15,10 +15,10 @@
 -- caller-analysis: dispatch_location_with_notices :: same signature, grants, receipts; page check before the receipt lookup; drops the admin-only license check.
 -- caller-analysis: dispatch_job_locations :: same signature, grants, receipts; page check before the receipt lookup; drops the admin-only license check.
 -- caller-analysis: undispatch_job_locations :: same signature, grants, receipts; page check before the receipt lookup.
--- caller-analysis: _dispatch_job_locations_replay_impl_20261015 :: internal; one warning names every expired applicator; history wording.
+-- caller-analysis: _dispatch_job_locations_replay_impl_20261015 :: internal; holds the chosen crews before any job; one warning names every expired applicator; history wording.
 -- caller-analysis: assign_job_applicator :: same signature, grants, receipts; Job Schedule page check before the receipt lookup; drops the admin-only license check.
 -- caller-analysis: _assign_job_applicator_replay_impl_20261015 :: internal; confirmation setting scoped to its own update; history wording.
--- caller-analysis: _enforce_applicator_license :: trigger; also accepts app.license_warning_confirmed.
+-- caller-analysis: _enforce_applicator_license :: trigger; same check, then lets a confirmed warning through and reports its expiry in app.license_warning_expiry.
 -- ROLLBACK: scripts/smoke/dispatch-page-access-license-reverse.sql, shipped as a reviewed forward migration. It
 -- restores the eight previous bodies and changes no rows: assignments made after a warning stay as they are.
 SET LOCAL lock_timeout = '5s';
@@ -151,6 +151,12 @@ BEGIN
   END IF;
   SELECT array_agg(DISTINCT jf.job_id) INTO v_jobs
   FROM public.job_fields jf WHERE jf.id = ANY(v_fields);
+  -- Crews before jobs, the order a crew delete takes them (20270429200200).
+  PERFORM id FROM public.ground_crews WHERE id = ANY(v_crews) AND is_active ORDER BY id FOR SHARE;
+  GET DIAGNOSTICS v_active_count = ROW_COUNT;
+  IF v_active_count <> COALESCE(cardinality(v_crews), 0) THEN
+    RAISE EXCEPTION 'INVALID_CREW: selected crew is no longer active';
+  END IF;
   PERFORM id FROM public.jobs WHERE id = ANY(v_jobs) ORDER BY id FOR UPDATE;
   PERFORM id FROM public.job_fields WHERE id = ANY(v_fields) ORDER BY id FOR SHARE;
   IF EXISTS (
@@ -163,11 +169,6 @@ BEGIN
   GET DIAGNOSTICS v_active_count = ROW_COUNT;
   IF v_active_count <> COALESCE(cardinality(v_recipients), 0) THEN
     RAISE EXCEPTION 'INVALID_APPLICATOR: selected applicator is no longer active';
-  END IF;
-  PERFORM id FROM public.ground_crews WHERE id = ANY(v_crews) AND is_active ORDER BY id FOR SHARE;
-  GET DIAGNOSTICS v_active_count = ROW_COUNT;
-  IF v_active_count <> COALESCE(cardinality(v_crews), 0) THEN
-    RAISE EXCEPTION 'INVALID_CREW: selected crew is no longer active';
   END IF;
 
   -- Prevent recipient deletion before locking the assignment rows it can cascade through.
@@ -410,6 +411,12 @@ BEGIN
     END IF;
   END IF;
 
+  -- Hold the chosen crews to commit, before any job, so a crew delete waits for this dispatch and then sees its
+  -- rows (#3540), or this dispatch waits and is refused below as INVALID_CREW.
+  PERFORM 1 FROM ground_crews
+   WHERE id IN (SELECT nullif(e->>'crew_id', '')::uuid FROM jsonb_array_elements(p_assignments) e)
+   ORDER BY id FOR SHARE;
+
   FOR v_assignment IN SELECT * FROM jsonb_array_elements(p_assignments)
   LOOP
     v_job_field  := nullif(v_assignment->>'job_field_id', '')::uuid;
@@ -620,9 +627,7 @@ DECLARE
   v_job jobs%ROWTYPE;
   v_applicator_name text;
   v_result jsonb;
-  v_has_licenses boolean;
-  v_latest_expiry date;
-  v_warned boolean := false;
+  v_warned_expiry text;
 BEGIN
   v_actor := auth.uid();
   IF v_actor IS NULL THEN RAISE EXCEPTION 'AUTH_REQUIRED'; END IF;
@@ -646,23 +651,19 @@ BEGIN
   -- A deleted job answers like a missing one, as the dispatch routes and Mass Edit already do.
   IF NOT FOUND OR v_job.deleted_at IS NOT NULL THEN RAISE EXCEPTION 'JOB_NOT_FOUND'; END IF;
 
-  -- Same rule as _enforce_applicator_license: record whether this assignment continued past a warning.
-  IF COALESCE(p_license_override, false) AND p_applicator_id IS NOT NULL
-     AND p_applicator_id IS DISTINCT FROM v_job.applicator_id THEN
-    SELECT count(*) > 0, max(expiry_date) INTO v_has_licenses, v_latest_expiry
-      FROM applicator_licenses WHERE profile_id = p_applicator_id AND is_active = true;
-    v_warned := v_has_licenses AND v_latest_expiry < (now() AT TIME ZONE 'America/Chicago')::date;
-  END IF;
-
-  -- Scoped to this one update and reset right after, so it never covers another statement.
+  -- Scoped to this one update and reset right after, so it never covers another statement. The license trigger
+  -- decides once and hands back the expiry it let through, so history always matches the check that was made.
   IF COALESCE(p_license_override, false) THEN
+    PERFORM set_config('app.license_warning_expiry', '', true);
     PERFORM set_config('app.license_warning_confirmed', 'true', true);
   END IF;
 
   UPDATE jobs SET applicator_id = p_applicator_id WHERE id = p_job_id;
 
   IF COALESCE(p_license_override, false) THEN
+    v_warned_expiry := nullif(current_setting('app.license_warning_expiry', true), '');
     PERFORM set_config('app.license_warning_confirmed', 'false', true);
+    PERFORM set_config('app.license_warning_expiry', '', true);
   END IF;
 
   IF p_applicator_id IS NOT NULL THEN
@@ -674,8 +675,8 @@ BEGIN
     'job_assigned',
     CASE WHEN p_applicator_id IS NULL THEN 'Job unassigned'
          ELSE 'Job assigned to ' || coalesce(v_applicator_name, 'unknown')
-              || CASE WHEN v_warned
-                      THEN ' with an EXPIRED license (' || v_latest_expiry || ') after a license warning'
+              || CASE WHEN v_warned_expiry IS NOT NULL
+                      THEN ' with an EXPIRED license (' || v_warned_expiry || ') after a license warning'
                       ELSE '' END
     END,
     v_actor,
@@ -714,8 +715,7 @@ BEGIN
   IF TG_OP = 'UPDATE' AND NEW.applicator_id IS NOT DISTINCT FROM OLD.applicator_id THEN
     RETURN NEW;
   END IF;
-  -- #3541: a dispatcher who confirmed the expired-license warning (set only by assign_job_applicator).
-  IF _is_admin_override() OR current_setting('app.license_warning_confirmed', true) = 'true' THEN
+  IF _is_admin_override() THEN
     RETURN NEW;
   END IF;
 
@@ -730,6 +730,12 @@ BEGIN
   END IF;
 
   IF v_latest_expiry < (now() AT TIME ZONE 'America/Chicago')::date THEN
+    -- #3541: a dispatcher who confirmed the warning (set only by assign_job_applicator) continues, and the
+    -- expiry goes back to that function for the history note.
+    IF current_setting('app.license_warning_confirmed', true) = 'true' THEN
+      PERFORM set_config('app.license_warning_expiry', v_latest_expiry::text, true);
+      RETURN NEW;
+    END IF;
     RAISE EXCEPTION 'LICENSE_EXPIRED: applicator license expired %', v_latest_expiry;
   END IF;
 

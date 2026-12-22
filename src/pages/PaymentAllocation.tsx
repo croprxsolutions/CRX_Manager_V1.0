@@ -1163,10 +1163,17 @@ export default function PaymentAllocation() {
                                     placeholder="0.00"
                                     disabled={submitting}
                                     onChange={(e) => {
-                                      const cents = parseDollarsToCents(e.target.value);
-                                      // null = a third decimal digit. Refuse the keystroke rather than
-                                      // drop the allocation to 0 (which would bank the money as prepay).
+                                      // Reject the whole edit before the parser can drop a sign or clear an allocation.
+                                      const input = e.target.value;
+                                      const amount = input.trim().replace(/^\$\s*/, '');
+                                      const invalid = 'Allocation unchanged. Enter an amount such as 25.00 without a sign, or clear the field.';
+                                      if (input !== '' && !/^(?:(?:\d+|\d{1,3}(?:,\d{3})+)(?:\.\d*)?|\.\d+)$/.test(amount)) {
+                                        toast('error', invalid);
+                                        return;
+                                      }
+                                      const cents = parseDollarsToCents(amount);
                                       if (cents === null) { toast('error', MONEY_PRECISION_MESSAGE); return; }
+                                      if (!Number.isSafeInteger(cents)) { toast('error', invalid); return; }
                                       setAllocationForInvoice(inv.invoice_id, cents);
                                     }}
                                     className={`w-[120px] pl-5 pr-2 py-1.5 text-sm text-right border rounded-lg focus:outline-none focus:ring-2 ${

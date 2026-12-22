@@ -1,4 +1,4 @@
--- REVERSE of 20270429230200_return_unit_case.sql (proof and recovery only; not a migration).
+-- REVERSE of 20270430130000_return_unit_case.sql (proof and recovery only; not a migration).
 -- Re-emits the 14 functions exactly as they were before it, then removes the two unit helpers and its ledger row.
 -- Run inside one transaction. Refuses if a helper is still referenced elsewhere (the drops are not CASCADE).
 BEGIN;
@@ -2423,5 +2423,5 @@ END;
 $function$;
 DROP FUNCTION public._return_unit_same_20261221(text, text);
 DROP FUNCTION public._return_unit_key_20261221(text);
-DELETE FROM supabase_migrations.schema_migrations WHERE name = '20270429230200_return_unit_case';
+DELETE FROM supabase_migrations.schema_migrations WHERE name = '20270430130000_return_unit_case';
 COMMIT;

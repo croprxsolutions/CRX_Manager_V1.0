@@ -1,5 +1,5 @@
 /**
- * Contract for 20270429230200_return_unit_case. The behavior is proven on the real schema by
+ * Contract for 20270430130000_return_unit_case. The behavior is proven on the real schema by
  * scripts/smoke/prove-return-unit-case-real-schema.mjs; this pins the shape the proof relies on: every exact unit
  * comparison between an invoice line and the order line (or the return line copied from it) in the return and credit
  * path goes through one helper, and nothing else about those functions is re-written.
@@ -7,7 +7,7 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 
-const MIGRATION = readFileSync('supabase/migrations/20270429230200_return_unit_case.sql', 'utf8');
+const MIGRATION = readFileSync('supabase/migrations/20270430130000_return_unit_case.sql', 'utf8');
 const HELPER = 'public._return_unit_same_20261221';
 
 const FUNCTIONS: Record<string, number> = {
@@ -34,7 +34,7 @@ function body(name: string): string {
   return MIGRATION.slice(open, MIGRATION.indexOf('$function$;', open + 13));
 }
 
-describe('20270429230200 the same unit spelled differently is one unit in the return path', () => {
+describe('20270430130000 the same unit spelled differently is one unit in the return path', () => {
   it('re-emits exactly the 14 return-path functions, each pinned by its live body in the preflight', () => {
     expect(MIGRATION.match(/CREATE OR REPLACE FUNCTION/g)).toHaveLength(Object.keys(FUNCTIONS).length);
     for (const name of Object.keys(FUNCTIONS)) expect(MIGRATION).toContain(`('${name}', '`);

@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Real-schema proof for 20270429230200_return_unit_case.sql: the same unit spelled differently on an order line and on
+ * Real-schema proof for 20270430130000_return_unit_case.sql: the same unit spelled differently on an order line and on
  * its posted invoice line (Gal / gal) is one unit in the return path; a different unit is still refused.
  *
  * Builds the checked-in production baseline in a network-disabled PostgreSQL container, replays every migration before
@@ -20,7 +20,7 @@ import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { NAME, ROOT, applyAsOneMessage, buildContainer, docker, psql, removeContainer, scalar, seedUsers } from './undo-paths/harness.mjs';
 
-const CANDIDATE = '20270429230200_return_unit_case.sql';
+const CANDIDATE = '20270430130000_return_unit_case.sql';
 const SMOKE = path.join(ROOT, 'scripts', 'smoke');
 const NEW_CHAIN = 'smoke-return-unit-case.sql';
 // The older return chains (A2, tax change, cancel, bill-rest) no longer run to completion on current staging even before this
@@ -90,7 +90,7 @@ async function main() {
   // ... and applies as one message, as the live apply sends it.
   const applied = applyAsOneMessage(path.join(ROOT, 'supabase', 'migrations', CANDIDATE), { allowFailure: true });
   assert.equal(applied.status, 0, `the candidate did not apply:\n${applied.stderr}`);
-  assert.equal(scalar("SELECT count(*) FROM supabase_migrations.schema_migrations WHERE name = '20270429230200_return_unit_case';"), '1');
+  assert.equal(scalar("SELECT count(*) FROM supabase_migrations.schema_migrations WHERE name = '20270430130000_return_unit_case';"), '1');
 
   // 3. AFTER
   const after = chain(NEW_CHAIN);
@@ -108,7 +108,7 @@ async function main() {
   const reversed = psql(lf(path.join(SMOKE, 'return-unit-case-reverse.sql')), { allowFailure: true });
   assert.equal(reversed.status, 0, `the reverse script failed:\n${reversed.stderr}`);
   assert.equal(scalar("SELECT count(*) FROM pg_proc WHERE proname LIKE '_return_unit_%_20261221';"), '0');
-  assert.equal(scalar("SELECT count(*) FROM supabase_migrations.schema_migrations WHERE name = '20270429230200_return_unit_case';"), '0');
+  assert.equal(scalar("SELECT count(*) FROM supabase_migrations.schema_migrations WHERE name = '20270430130000_return_unit_case';"), '0');
   const reverted = chain(NEW_CHAIN);
   assert.ok(!reverted.pass && /\(U1\)/.test(reverted.fail), `after the reverse the old behavior must return: ${reverted.fail}`);
   console.log('REVERSE: old behavior restored');

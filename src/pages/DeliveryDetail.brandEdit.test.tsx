@@ -217,11 +217,11 @@ describe('DeliveryDetail edit: only what changed is sent (#2921, #2922, #2923)',
     await waitFor(() => expect(mockToast).toHaveBeenCalledWith('success', 'Delivery updated'));
   });
 
-  it('a changed quantity sends the line list', async () => {
+  it.each([5, 2.0000005])('a quantity changed to %s sends the line list', async (quantity) => {
     tables.data.order_items = [{ id: 'oi-1', order_id: 'ord-1', product_id: 'prod-1', quantity_remaining: 10 }];
     await openForm();
-    fireEvent.change(screen.getByRole('spinbutton'), { target: { value: '5' } });
-    expect((await save()).p_items).toEqual([{ order_item_id: 'oi-1', product_id: 'prod-1', quantity: 5, unit_size: null }]);
+    fireEvent.change(screen.getByRole('spinbutton'), { target: { value: String(quantity) } });
+    expect((await save()).p_items).toEqual([{ order_item_id: 'oi-1', product_id: 'prod-1', quantity, unit_size: null }]);
     await waitFor(() => expect(mockToast).toHaveBeenCalledWith('success', 'Delivery and items updated'));
   });
 

@@ -3357,8 +3357,8 @@ function clearFieldsArg(
 function editItemsPayload(isScheduled: boolean, opened: { order_item_id: string; quantity: number }[], active: EditLine[]) {
   if (!isScheduled) return null;
   const before = new Map(opened.map((i) => [i.order_item_id, Number(i.quantity)]));
-  // Within a millionth: stepping 0.1 up and back down is not a change.
-  const same = (i: EditLine) => Math.abs((before.get(i.order_item_id) ?? NaN) - Number(i.quantity)) < 1e-6;
+  // Within a billionth: stepping 0.1 up and back down is not a change.
+  const same = (i: EditLine) => Math.abs((before.get(i.order_item_id) ?? NaN) - Number(i.quantity)) < 1e-9;
   if (active.length === opened.length && active.every(same)) return null;
   return active.map((i) => ({ order_item_id: i.order_item_id, product_id: i.product_id, quantity: i.quantity, unit_size: i.unit_size || null }));
 }

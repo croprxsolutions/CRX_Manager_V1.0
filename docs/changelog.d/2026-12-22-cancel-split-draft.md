@@ -1,0 +1,5 @@
+## 2026-12-22 - Cancel draft on a saved split invoice
+
+An admin who opens a saved, unposted split invoice on Split Billing now has a Cancel draft button (#4430). It asks for a reason, then cancels every invoice in that split together. Nobody else sees it, and it is not offered on a posted split. The page then says the split was cancelled and offers nothing to post. The invoices leave the invoice lists (kept in the database as deleted drafts), and the reason goes to the activity feed. If the split came from a job, the job goes back to completed and can be billed as a regular field invoice, but not on a split again; the confirmation says so.
+
+If the split was posted, changed or cancelled in another window, nothing is cancelled and the page shows what is there now. A split with some invoices already removed can no longer be posted from this page. Screen only: it uses the existing `delete_invoices` function. Tests: `src/components/field-invoices/CancelSplitDraft.test.tsx`, `src/pages/FieldAppSplitInvoiceEditor.cancelDraft.test.tsx`, `scripts/local-app/e2e/cancel-split-draft.spec.ts`. Contract: `docs/plans/2026-12-22-cancel-split-draft-CONTRACT.md`.

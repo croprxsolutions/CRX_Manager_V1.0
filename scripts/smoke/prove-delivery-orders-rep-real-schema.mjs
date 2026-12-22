@@ -411,6 +411,7 @@ function afterCases() {
 
   // 9/10. Helpers are internal; a rep cannot put their own name on a named order.
   refusedProbe(`SELECT public._delivery_of_other_rep_20270501('${A1}', '${REPA}');`, /permission denied/, REPB);
+  refusedProbe(`SELECT public._guard_rep_edit_20270501('${A1}', '${REPA}');`, /permission denied/, REPB);
   refusedProbe(`SELECT public._guard_rep_cancel_20270501(ARRAY['${A1}']::uuid[], '${REPA}');`, /permission denied/, REPB);
   assert.equal(okProbe(`WITH u AS (UPDATE public.orders SET salesman_id = '${REPB}' WHERE id = '${OA}' RETURNING 1) SELECT count(*) FROM u;`, REPB), '0');
   refusedProbe(`SELECT public.set_order_salesman(p_order_id => '${OA}', p_salesman_id => '${REPB}', p_expected_row_version => 1, p_idempotency_key => 'g1');`, /ORDER_REP_ADMIN_ONLY/, REPB);
@@ -434,10 +435,23 @@ async function raceCases() {
     raw(setRep(OA, REPA));
   }
   assert.equal(scalar(`SELECT status || '|' || coalesce(assigned_driver::text, '-') FROM public.deliveries WHERE id = '${A3}';`), 'scheduled|-');
-  // A rep change still open: the cancel answers busy, and does not wait or go ahead.
+  // The other way round: once a rep's save has passed the check, a rep change waits for it instead of slipping in between.
+  for (const [kind, sql] of [['edit', edit(A3, REPA, 's-edit')], ['driver', drive(A3, REPA, 's-driver')]]) {
+    const saving = session(`${sql} SELECT pg_sleep(4); ROLLBACK;`, REPA);
+    await pause(1500);
+    const blocked = docker(psqlArgs(), { input: `SET lock_timeout = '500ms'; UPDATE public.orders SET salesman_id = '${REPB}' WHERE id = '${OA}';`, allowFailure: true });
+    assert.notEqual(blocked.status, 0, `${kind} holds the order's rep`);
+    assert.match(`${blocked.stdout}${blocked.stderr}`, /lock timeout/);
+    // Another delivery on the same order can still be edited meanwhile.
+    okProbe(edit(A1, REPA, `s2-${kind}`), REPA);
+    const s = await saving;
+    assert.equal(s.code, 0, s.out);
+  }
+  assert.equal(scalar(`SELECT salesman_id FROM public.orders WHERE id = '${OA}';`), REPA);
+  // A rep change still open: an edit, a driver change and a cancel answer busy, and do not wait or go ahead.
   const open = spawnRaw(`UPDATE public.orders SET salesman_id = '${REPB}' WHERE id = '${OA}'; SELECT pg_sleep(4);`);
   await pause(1500);
-  for (const sql of [cancel(A3, REPA, 'busy1'), bulk([A3], REPA, 'busy2')]) refusedProbe(sql, /DELIVERY_ORDER_BUSY_RETRY/, REPA);
+  for (const sql of [cancel(A3, REPA, 'busy1'), bulk([A3], REPA, 'busy2'), edit(A3, REPA, 'busy3'), drive(A3, REPA, 'busy4')]) refusedProbe(sql, /DELIVERY_ORDER_BUSY_RETRY/, REPA);
   await open;
   console.log('[case 5] a request that was waiting when the order went to another rep is refused; an open rep change answers busy');
 
@@ -513,7 +527,7 @@ function undoCase() {
   };
   psql([take('20270429220200_edit_delivery_save_keeps_what_it_should.sql', 'edit_delivery'), take('20270429220200_edit_delivery_save_keeps_what_it_should.sql', 'reassign_delivery'),
     take('20261019235000_bind_delivery_order_void_replay_receipts_batch3b.sql', 'cancel_delivery'), take('20261016140000_bind_stock_replay_receipts_batch2.sql', 'batch_cancel_deliveries'),
-    'DROP FUNCTION public._guard_rep_cancel_20270501(uuid[], uuid);', 'DROP FUNCTION public._delivery_of_other_rep_20270501(uuid, uuid);'].join('\n'));
+    'DROP FUNCTION public._guard_rep_edit_20270501(uuid, uuid);', 'DROP FUNCTION public._guard_rep_cancel_20270501(uuid[], uuid);', 'DROP FUNCTION public._delivery_of_other_rep_20270501(uuid, uuid);'].join('\n'));
   assert.equal(shape(), beforeShape);
   assert.equal(okProbe(edit(A3, REPB, 'u1'), REPB), 'updated');
   console.log('[case 11] the undo restores the four earlier functions exactly, grants included');

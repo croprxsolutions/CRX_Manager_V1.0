@@ -139,7 +139,7 @@ functions, a standalone field invoice with no job, RUP sales capture (stores its
 
 ## Rollback
 
-A reviewed migration that drops the trigger and its function; keep the columns. While rolled back, new rows get
+A reviewed migration that drops the capture trigger `trg_job_product_epa_keep_label` and its function; keep the columns and the final-values guard `trg_job_product_epa_label_final` (it only protects history). While rolled back, new rows get
 `label_source` NULL (readers: no snapshot, product values, today's behaviour). Roll-forward is its own migration
 (this file's preflight refuses existing columns): re-create the trigger, then fill rows with `label_source` NULL from
 the product as `cutover` / `cutover_epa_differs`. After PR B or C ship, rolling back PR A is not supported alone; B's

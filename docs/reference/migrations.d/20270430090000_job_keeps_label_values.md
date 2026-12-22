@@ -6,4 +6,4 @@ Pre-apply read-only checks (release day; expected results in brackets): coverage
 
 After apply: refresh `.claude/schema-registry.json` (`regen-schema-registry`) for the new columns.
 
-Reverse: a reviewed migration dropping both triggers and their functions; keep the columns. Roll forward is its own migration (re-create the functions and triggers, fill rows whose `label_source` is NULL as section 3 does). A restore that re-inserts kept rows must disable `trg_job_product_epa_keep_label`. Proof: `node scripts/smoke/prove-job-keeps-label-values-local.mjs`.
+Reverse: a reviewed migration dropping the capture trigger `trg_job_product_epa_keep_label` and its function; keep the columns and the final-values guard `trg_job_product_epa_label_final` (it only protects history). Roll forward is its own migration (re-create the functions and triggers, fill rows whose `label_source` is NULL as section 3 does). A restore that re-inserts kept rows must disable `trg_job_product_epa_keep_label`. Proof: `node scripts/smoke/prove-job-keeps-label-values-local.mjs`.

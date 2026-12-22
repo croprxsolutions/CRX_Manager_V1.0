@@ -17,6 +17,6 @@ rep whose Lot Trace page is switched off, and on a completed job a removed pass 
 creator or whoever entered it. Stock still moves only
 through the live tank writer. Contract: `docs/plans/2026-12-21-field-25-lite-CONTRACT.md`.
 
-Proof (pending for this version): `node scripts/smoke/prove-field-25-lite-real-schema.mjs`, 70 cases on a disposable database
+Proof (2026-12-22, 70 of 70): `node scripts/smoke/prove-field-25-lite-real-schema.mjs`, 70 cases on a disposable database
 built from the production baseline (numbers, decisions, retries, races, roles, corrections, stock round trip, reverse).
 Not verified: any screen (PR 2), staging, or production; no live apply was made.

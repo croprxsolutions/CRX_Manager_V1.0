@@ -1126,7 +1126,8 @@ export async function prove({ H, say, CASES, SQL, HASH, CANDIDATE, REVERSE, spaw
     FROM public.get_lot_application_trace('LOT-41') x)`, 'trace 41').join(',') || 'none';
   const c41 = call(ADMIN, startExpr(J41.job, 'that pass was on field B'), 'start 41');
   const lotSave45 = (key) => rpc(ADMIN, `(SELECT public.set_application_record_lots(ar.id,${q(JSON.stringify([{ product_id: P41, lot_number: 'LOT-45', quantity_from_lot: 1, unit: 'gal' }]))}::jsonb,NULL,
-    (SELECT COALESCE(jsonb_object_agg(l.id,l.source_receiving_record_id),'{}'::jsonb) FROM public.application_record_lots l WHERE l.application_record_id=ar.id),${q(key)})
+    (SELECT COALESCE(jsonb_object_agg(l.id,l.source_receiving_record_id),'{}'::jsonb) FROM public.application_record_lots l WHERE l.application_record_id=ar.id),${q(key)},
+    (public.get_application_record_lot_state(ar.id)->>'version'))
     FROM public.application_records ar WHERE ar.job_applied_record_id='${p41c}')`);
   const lotOpen45 = lotSave45('lots45a');
   const move41 = editPassRaw(ADMIN, J41.job, p41a, J41.fields[1], 5, [[L41, 5]], { day: '2026-11-19' });
@@ -1236,6 +1237,96 @@ export async function prove({ H, say, CASES, SQL, HASH, CANDIDATE, REVERSE, spaw
     `edits ${edits56.map((x) => x.slice(0, 2)).join('/')}; billable ${fin56.billable_before[0].billable} -> ${fin56.billable_after[0].billable}; usage_changed ${fin56.usage_changed}, then ${fin56b.usage_changed}`,
     edits56.every((x) => x.startsWith('ok|')) && Number(fin56.billable_before[0].billable) === 19.6 && Number(fin56.billable_after[0].billable) === 19.6
       && fin56.usage_changed === true && fin56b.usage_changed === false);
+
+  // 57. Sol r10 HIGH: a lot editor opened before a correction added a product cannot save over the lot entered since. The
+  // editor builds its boxes from the record it read; Save replaces every lot, so the database must see that the record moved.
+  const P57 = mkProduct();
+  const P57add = mkProduct();
+  const V57 = mkVehicle();
+  const J57 = mkJob({ fields: [10], recipe: [{ product: P57, rate: 1 }], vehicle: V57 });
+  const L57 = nid();
+  confirm(L57, { vehicle: V57, jobs: [J57.job], finished: 200, inputs: [{ product: P57, amount: 10, job: J57.job, line: J57.lines[0] }] });
+  const p57 = pass(J57.job, J57.fields[0], 10, [[L57, 10]]);
+  close(J57.job);
+  const rec57 = val(`SELECT id::text FROM public.application_records WHERE job_applied_record_id='${p57}';`);
+  const lotState = (rec, actor = ADMIN) => call(actor, `public.get_application_record_lot_state('${rec}'::uuid)`, `lot state ${rec}`);
+  // The old editor reads the current lot ids when it saves, so only the record's own version can warn it.
+  const lotSaveWith = (rec, lots, version, key, actor = ADMIN) => rpc(actor, `public.set_application_record_lots('${rec}'::uuid,${q(JSON.stringify(lots))}::jsonb,NULL,
+    (SELECT COALESCE(jsonb_object_agg(l.id,l.source_receiving_record_id),'{}'::jsonb) FROM public.application_record_lots l WHERE l.application_record_id='${rec}'),${q(key)},
+    ${version === null ? 'NULL' : q(version)})`);
+  const lotCount57 = () => val(`SELECT count(*) FROM public.application_record_lots WHERE application_record_id='${rec57}';`);
+  const open57 = lotState(rec57);
+  const c57 = call(ADMIN, startExpr(J57.job, 'a product was left off the tank'), 'start 57');
+  const mid57 = lotState(rec57);
+  const midSave57 = lotSaveWith(rec57, [], mid57.version, 'lot57-mid');
+  call(ADMIN, correctExpr(L57, [{ product: P57, amount: 10, job: J57.job, line: J57.lines[0] }, { product: P57add, amount: 5, job: J57.job }]), 'tank 57');
+  call(ADMIN, finishExpr(J57.job, c57.correction_id), 'finish 57');
+  const fresh57 = lotState(rec57);
+  const added57 = lotSaveWith(rec57, [{ product_id: P57add, lot_number: 'LOT-57B', quantity_from_lot: 1, unit: 'gal' }], fresh57.version, 'lot57-b');
+  const old57 = lotSaveWith(rec57, [], open57.version, 'lot57-old');
+  const none57 = lotSaveWith(rec57, [{ product_id: P57add, lot_number: 'LOT-57B', quantity_from_lot: 1, unit: 'gal' }], null, 'lot57-none');
+  const again57 = lotState(rec57);
+  const edit57 = lotSaveWith(rec57, [{ product_id: P57add, lot_number: 'LOT-57B-FIXED', quantity_from_lot: 1, unit: 'gal' }], again57.version, 'lot57-edit');
+  caseResult(57, 'A lot editor opened before a correction added a product: its saved version is refused and the lot entered since survives; no version is refused too; the editor read shows the mark and the new product',
+    'mark false -> true -> false; product added; fresh save ok; old version STALE; no version STALE; lot kept; same version on a second read; next fresh save ok',
+    `mark ${open57.being_corrected} -> ${mid57.being_corrected} -> ${fresh57.being_corrected}; products ${open57.product_data.length} -> ${fresh57.product_data.length}; ${added57.slice(0, 2)}; ${old57.slice(0, 80)}; ${none57.slice(0, 80)}; lots ${lotCount57()}; ${again57.version === fresh57.version}; ${edit57.slice(0, 2)}`,
+    open57.being_corrected === false && mid57.being_corrected === true && fresh57.being_corrected === false
+      && open57.product_data.length === 1 && fresh57.product_data.some((x) => x.product_id === P57add)
+      && refused(midSave57, 'APPLICATION_RECORD_BEING_CORRECTED')
+      && open57.version !== fresh57.version && added57.startsWith('ok|') && refused(old57, 'APPLICATION_RECORD_LOTS_STALE')
+      && refused(none57, 'APPLICATION_RECORD_LOTS_STALE') && lotCount57() === '1' && again57.version === fresh57.version
+      && again57.lots.length === 1 && again57.lots[0].lot_number === 'LOT-57B' && edit57.startsWith('ok|'));
+
+  // 58. The editor read follows the same people as the save, and a record that does not exist is refused.
+  const readApplicator58 = rpc(APP, `public.get_application_record_lot_state('${rec57}'::uuid)`, { commit: false });
+  const readRep58 = rpc(REP, `public.get_application_record_lot_state('${rec57}'::uuid)`, { commit: false });
+  const readMissing58 = rpc(ADMIN, `public.get_application_record_lot_state('${nid()}'::uuid)`, { commit: false });
+  const readAnon58 = attemptAnon(`SELECT public.get_application_record_lot_state('${rec57}'::uuid)`);
+  caseResult(58, 'The lot editor read is for admin and sales only, and a missing record is refused',
+    'applicator INSUFFICIENT_ROLE; rep ok; missing NOT_FOUND; anon refused',
+    `${readApplicator58.slice(0, 60)}; ${readRep58.slice(0, 2)}; ${readMissing58.slice(0, 60)}; anon ${readAnon58.status}`,
+    refused(readApplicator58, 'INSUFFICIENT_ROLE') && readRep58.startsWith('ok|') && refused(readMissing58, 'APPLICATION_RECORD_NOT_FOUND') && readAnon58.status !== 0);
+
+  // 59. "Usage changed" also sees acres moved between fields on a job that has only grower-supplied products (no billable row).
+  const P59 = mkProduct();
+  const V59 = mkVehicle();
+  const J59 = mkJob({ fields: [10, 10], recipe: [{ product: P59, rate: 1, cs: true }], vehicle: V59 });
+  const L59 = nid();
+  confirm(L59, { vehicle: V59, jobs: [J59.job], finished: 400, inputs: [{ product: P59, amount: 20, job: J59.job, line: J59.lines[0] }] });
+  const p59a = pass(J59.job, J59.fields[0], 10, [[L59, 10]], { hour: '08' });
+  const p59b = pass(J59.job, J59.fields[1], 9.6, [[L59, 9.6]], { hour: '10' });
+  close(J59.job);
+  const c59 = call(ADMIN, startExpr(J59.job, 'acres typed on the wrong field'), 'start 59');
+  const edits59 = [editPassRaw(ADMIN, J59.job, p59a, J59.fields[0], 9.6, [[L59, 9.6]], { hour: '08' }), editPassRaw(ADMIN, J59.job, p59b, J59.fields[1], 10, [[L59, 10]], { hour: '10' })];
+  const fin59 = call(ADMIN, finishExpr(J59.job, c59.correction_id), 'finish 59');
+  const c59b = call(ADMIN, startExpr(J59.job, 'opened by mistake'), 'start 59b');
+  const fin59b = call(ADMIN, finishExpr(J59.job, c59b.correction_id), 'finish 59b');
+  const shown59 = call(ADMIN, `public.get_field_job_usage('${J59.job}'::uuid)`, 'usage 59').corrections.map((c) => c.usage_changed).join(',');
+  caseResult(59, 'Acres moved between two fields of a job with only grower-supplied products: a usage change, though nothing bills by product; an empty correction is not',
+    'edits ok; no billable rows; usage_changed true, then false; the job screen read agrees (newest first: false,true)',
+    `edits ${edits59.map((x) => x.slice(0, 2)).join('/')}; billable rows ${fin59.billable_before.length}/${fin59.billable_after.length}; usage_changed ${fin59.usage_changed}, then ${fin59b.usage_changed}; job read ${shown59}`,
+    edits59.every((x) => x.startsWith('ok|')) && fin59.billable_before.length === 0 && fin59.billable_after.length === 0
+      && fin59.usage_changed === true && fin59b.usage_changed === false && shown59 === 'false,true');
+
+  // 60. A second correction that changes nothing on a job a correction already emptied keeps the first one's date, person and reason.
+  const P60 = mkProduct();
+  const V60 = mkVehicle();
+  const J60 = mkJob({ fields: [10], recipe: [{ product: P60, rate: 1 }], vehicle: V60, createdBy: REP });
+  const L60 = nid();
+  confirm(L60, { vehicle: V60, jobs: [J60.job], inputs: [{ product: P60, amount: 10, job: J60.job, line: J60.lines[0] }], finished: 200 });
+  const p60 = pass(J60.job, J60.fields[0], 10, [[L60, 10]]);
+  close(J60.job);
+  const c60 = call(REP, startExpr(J60.job, 'rained out; ticket was wrong'), 'start 60');
+  call(REP, `public.review_field_work_pass('${p60}'::uuid,'removed','not sprayed',(SELECT entry_version FROM public.job_applied_records WHERE id='${p60}'),'rv60')`, 'remove 60');
+  call(REP, finishExpr(J60.job, c60.correction_id), 'finish 60');
+  const mark60 = () => val(`SELECT field_ended_unsprayed_at::text||'|'||field_ended_unsprayed_by::text||'|'||field_ended_unsprayed_reason FROM public.jobs WHERE id='${J60.job}';`);
+  const first60 = mark60();
+  const c60b = call(ADMIN, startExpr(J60.job, 'looked again, nothing to change'), 'start 60b');
+  const fin60b = call(ADMIN, finishExpr(J60.job, c60b.correction_id), 'finish 60b');
+  const second60 = mark60();
+  caseResult(60, 'A second correction that changes nothing on a job already ended unsprayed leaves its date, person and reason as they were',
+    'still ended unsprayed; mark unchanged (first correction\'s reason)', `ended ${fin60b.ended_unsprayed}; ${first60 === second60 ? 'unchanged' : `${first60} -> ${second60}`}`,
+    fin60b.ended_unsprayed === true && first60 === second60 && second60.endsWith('|rained out; ticket was wrong'));
 
   // 50. A product first priced during a correction uses the tier the job was priced at, not the customer's tier today.
   const P50 = mkProduct();
@@ -1374,7 +1465,7 @@ export async function prove({ H, say, CASES, SQL, HASH, CANDIDATE, REVERSE, spaw
     await revokedFirst('sales_rep', `public.review_field_work_pass('${p54b}'::uuid,'removed','not sprayed',${ver54(p54b)},'dg-remove')`, 'dg-remove'),
     await revokedFirst('sales_rep', correctExpr(L54b, [{ product: P54, amount: 12, job: J54b.job, line: J54b.lines[0] }]), 'dg-tank'),
     await revokedFirst('applicator', startExpr(J52.job, 'again'), 'dg-start'),
-    await revokedFirst('applicator', `public.set_application_record_lots('${lotRec54}'::uuid,'[]'::jsonb,NULL,'{}'::jsonb,'dg-lots')`, 'dg-lots'),
+    await revokedFirst('applicator', `public.set_application_record_lots('${lotRec54}'::uuid,'[]'::jsonb,NULL,'{}'::jsonb,'dg-lots','no-version')`, 'dg-lots'),
   ];
   const same54 = state54() === before54;
   const during54 = [

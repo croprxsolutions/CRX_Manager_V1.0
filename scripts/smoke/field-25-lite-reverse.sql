@@ -30,7 +30,7 @@ BEGIN
      OR (SELECT md5(replace(p.prosrc, chr(13), '')) FROM pg_proc p WHERE p.oid='public.end_field_job_unsprayed(uuid,text,text)'::regprocedure) IS DISTINCT FROM 'd90d0fd9a0f1bee8a4dd71d25ce4f6a5'
      OR (SELECT md5(replace(p.prosrc, chr(13), '')) FROM pg_proc p WHERE p.oid='public._field_work_pass_products(uuid)'::regprocedure) IS DISTINCT FROM '1ec2211a32f39028bb59d189cb832395'
      OR (SELECT md5(replace(p.prosrc, chr(13), '')) FROM pg_proc p WHERE p.oid='public.review_field_work_pass(uuid,text,text,integer,text)'::regprocedure) IS DISTINCT FROM '45fbdf9594d9e4516a4d61b86e4a68eb'
-     OR (SELECT md5(replace(p.prosrc, chr(13), '')) FROM pg_proc p WHERE p.oid='public.set_application_record_lots(uuid,jsonb,uuid,jsonb,text)'::regprocedure) IS DISTINCT FROM 'fa66bfc9167ea851fe1d0b3a5057c027' THEN
+     OR (SELECT md5(replace(p.prosrc, chr(13), '')) FROM pg_proc p WHERE p.oid='public.set_application_record_lots(uuid,jsonb,uuid,jsonb,text,text)'::regprocedure) IS DISTINCT FROM '6bc0dd39cebcbd8711d72ea1d6fc3c10' THEN
     RAISE EXCEPTION 'FIELD_25_REVERSE: a function this file restores is not the 2.5 body it reverses (changed by a later migration?)';
   END IF;
   IF (SELECT md5(replace(p.prosrc, chr(13), '')) FROM pg_proc p WHERE p.oid='public.get_logbook_by_applicator(uuid,date,date)'::regprocedure) IS DISTINCT FROM '13e0e462dd85d507b5c6de2cdca927dd'
@@ -650,7 +650,11 @@ BEGIN
 END;
 $function$;
 
-CREATE OR REPLACE FUNCTION public.set_application_record_lots(
+-- 2.5 made the lot save take the record's version (a sixth argument) and added the editor's read; the old five-argument form returns.
+DROP FUNCTION public.set_application_record_lots(uuid,jsonb,uuid,jsonb,text,text);
+DROP FUNCTION public.get_application_record_lot_state(uuid);
+DROP FUNCTION public._application_record_lots_version(uuid);
+CREATE FUNCTION public.set_application_record_lots(
   p_application_record_id uuid,
   p_lots jsonb,
   p_performed_by uuid,
@@ -713,6 +717,8 @@ BEGIN
   RETURN v_result;
 END;
 $function$;
+REVOKE ALL ON FUNCTION public.set_application_record_lots(uuid, jsonb, uuid, jsonb, text) FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.set_application_record_lots(uuid, jsonb, uuid, jsonb, text) TO authenticated, service_role;
 
 DROP FUNCTION public.get_logbook_by_applicator(uuid,date,date);
 CREATE OR REPLACE FUNCTION public.get_logbook_by_applicator(p_applicator_id uuid, p_start_date date, p_end_date date)
@@ -1088,7 +1094,8 @@ DROP FUNCTION public.decide_field_job_product(uuid,uuid,text,text,numeric,text,t
 DROP FUNCTION public.field_job_billing_ready(uuid);
 DROP FUNCTION public.get_field_job_usage(uuid);
 DROP FUNCTION public._field_job_correction_result(uuid);
-DROP FUNCTION public._field_job_billable_changed(jsonb,jsonb);
+DROP FUNCTION public._field_job_billable_changed(jsonb,jsonb,jsonb,jsonb);
+DROP FUNCTION public._field_job_field_acres(uuid);
 DROP FUNCTION public._field_job_tanks_by_pass(uuid);
 DROP FUNCTION public._field_job_pass_tanks(uuid);
 DROP FUNCTION public._field_job_office_write(uuid,uuid);
@@ -1135,7 +1142,7 @@ BEGIN
        AND p.proname IN ('_field_job_is_invoiced','_field_job_open_correction','_field_job_tank_used','_field_job_usage_detail',
              '_field_job_usage_lines','_field_job_billable','_field_job_label_check','_field_job_flags','_field_job_ready_reasons',
              '_field_job_lock_tanks','_field_job_close_checks','_field_job_capture_close_prices','_field_job_file_records',
-             '_field_job_office_write','_field_job_correction_result','_field_job_billable_changed','_field_job_label_unit',
+             '_field_job_office_write','_field_job_correction_result','_field_job_billable_changed','_field_job_field_acres','_application_record_lots_version','get_application_record_lot_state','_field_job_label_unit',
              '_field_job_pass_tanks','_field_job_tanks_by_pass','get_field_job_usage','field_job_billing_ready','_field_job_label_covers',
              'decide_field_job_product','confirm_field_job_zero_price','save_field_job_label_note','start_field_job_correction',
              'finish_field_job_correction')) THEN

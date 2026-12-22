@@ -5,12 +5,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { pagedRpcReply } from '../test-utils/inMemoryQuery';
 
-const { mockRpc, mockEq, mockSelect, mockFrom } = vi.hoisted(() => {
-  const eq = vi.fn();
-  const select = vi.fn(() => ({ eq }));
-  const from = vi.fn(() => ({ select }));
-  return { mockRpc: vi.fn(), mockEq: eq, mockSelect: select, mockFrom: from };
-});
+const { mockRpc, mockFrom } = vi.hoisted(() => ({ mockRpc: vi.fn(), mockFrom: vi.fn() }));
 
 // Mock ./db's supabase only; replicate the real (trivial) assertRpcResult so the
 // shim's "throw when no data" guard is genuinely exercised rather than stubbed away.
@@ -25,7 +20,7 @@ vi.mock('./db', () => ({
 }));
 
 import {
-  fetchRecordLots,
+  fetchRecordLotState,
   fetchRecentLots,
   saveRecordLots,
   traceLot,
@@ -34,31 +29,23 @@ import {
 
 beforeEach(() => vi.clearAllMocks());
 
-describe('lotRpc shim — fetchRecordLots', () => {
-  it('builds the exact from/select/eq chain and returns the rows', async () => {
-    const rows = [
-      { id: 'lot-1', product_id: 'p1', lot_number: 'L1', source_receiving_record_id: null, quantity_from_lot: null, unit: null },
-    ];
-    mockEq.mockResolvedValue({ data: rows, error: null });
+describe('lotRpc shim — fetchRecordLotState', () => {
+  it('calls the editor read with the record id and returns the record, its mark, its lots and its version', async () => {
+    const state = { record_id: 'rec-1', record_number: 'AR-1', being_corrected: false, version: 'v1', product_data: [], lots: [] };
+    mockRpc.mockResolvedValue({ data: state, error: null });
 
-    const result = await fetchRecordLots('rec-1');
-
-    expect(mockFrom).toHaveBeenCalledWith('application_record_lots');
-    expect(mockSelect).toHaveBeenCalledWith(
-      'id, product_id, lot_number, source_receiving_record_id, quantity_from_lot, unit'
-    );
-    expect(mockEq).toHaveBeenCalledWith('application_record_id', 'rec-1');
-    expect(result).toEqual(rows);
-  });
-
-  it('returns [] when the read yields null data', async () => {
-    mockEq.mockResolvedValue({ data: null, error: null });
-    expect(await fetchRecordLots('rec-1')).toEqual([]);
+    expect(await fetchRecordLotState('rec-1')).toEqual(state);
+    expect(mockRpc).toHaveBeenCalledWith('get_application_record_lot_state', { p_application_record_id: 'rec-1' });
   });
 
   it('throws when the read returns an error', async () => {
-    mockEq.mockResolvedValue({ data: null, error: new Error('rls denied') });
-    await expect(fetchRecordLots('rec-1')).rejects.toThrow('rls denied');
+    mockRpc.mockResolvedValue({ data: null, error: new Error('rls denied') });
+    await expect(fetchRecordLotState('rec-1')).rejects.toThrow('rls denied');
+  });
+
+  it('throws via assertRpcResult when the record comes back empty', async () => {
+    mockRpc.mockResolvedValue({ data: null, error: null });
+    await expect(fetchRecordLotState('rec-1')).rejects.toThrow(/get_application_record_lot_state returned no data/);
   });
 });
 
@@ -94,6 +81,7 @@ describe('lotRpc shim — saveRecordLots', () => {
     p_lots: [{ product_id: 'p1', lot_number: 'L1' }],
     p_performed_by: 'user-1',
     p_expected_lots: { 'lot-1': null },
+    p_expected_record_version: 'ver-1',
     p_idempotency_key: 'idem-1',
   };
 

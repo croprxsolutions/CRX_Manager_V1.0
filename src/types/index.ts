@@ -4104,6 +4104,17 @@ export interface SetApplicationRecordLotsResult {
   count: number;
 }
 
+// get_application_record_lot_state return shape: what the lot editor opens on, read in one snapshot.
+// `version` must be sent back with the save; the database refuses the save if the record changed since.
+export interface ApplicationRecordLotState {
+  record_id: string;
+  record_number: string;
+  being_corrected: boolean;
+  product_data: ApplicationProduct[];
+  version: string;
+  lots: Pick<ApplicationRecordLot, 'id' | 'product_id' | 'lot_number' | 'source_receiving_record_id' | 'quantity_from_lot' | 'unit'>[];
+}
+
 // get_recent_lots_for_product return row — the application-time suggestion dropdown.
 // receiving_record_id lets the editor save source_receiving_record_id so the receipt link
 // (and the RPC's provenance validation) is preserved when a suggested lot is chosen.

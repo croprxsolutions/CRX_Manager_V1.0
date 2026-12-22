@@ -73,7 +73,8 @@ function makeJob(actor: string, tag: string, vehicleType: 'air' | 'ground'): Job
 }
 
 const addLot = (actor: string, j: Job, lot: string) => asUser(actor, `SELECT public.set_application_record_lots('${j.recordId}'::uuid,
-  '[{"product_id":"${j.product}","lot_number":"${lot}","quantity_from_lot":1,"unit":"gal"}]'::jsonb,'${actor}'::uuid,'{}'::jsonb,'lot-${j.job}') \\g /dev/null`);
+  '[{"product_id":"${j.product}","lot_number":"${lot}","quantity_from_lot":1,"unit":"gal"}]'::jsonb,'${actor}'::uuid,'{}'::jsonb,'lot-${j.job}',
+  (public.get_application_record_lot_state('${j.recordId}'::uuid)->>'version')) \\g /dev/null`);
 const startCorrection = (actor: string, j: Job, reason: string) => asUser(actor, `SELECT public.start_field_job_correction('${j.job}'::uuid,'${reason}','start-${randomUUID()}') \\g /dev/null`);
 const openCorrection = (j: Job) => localSql(`SELECT id FROM public.field_job_corrections WHERE job_id='${j.job}' AND closed_at IS NULL;`);
 const finishCorrection = (actor: string, j: Job) => asUser(actor, `SELECT public.finish_field_job_correction('${j.job}'::uuid,'${openCorrection(j)}'::uuid,'finish-${randomUUID()}') \\g /dev/null`);

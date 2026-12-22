@@ -79,7 +79,9 @@ with an open correction; admin-only when invoiced; crew still refused), `correct
 explicit refusal unless `scheduled`/`in_progress`), `end_field_job_unsprayed` (explicit refusal unless
 `scheduled`/`in_progress`, so it cannot run inside a correction), `_field_work_pass_products` (one line per product),
 `review_field_work_pass` (restore rule on a closed job, 2.4), `set_application_record_lots` (refuses while the record is being
-corrected, 2.4).
+corrected, 2.4; takes the record's version as a sixth argument and refuses a save when the record changed since the editor
+read it, or when no version is sent: the five-argument form is dropped, Sol r10). New with it: `get_application_record_lot_state(uuid)`
+(admin or sales: the record's products and mark, its lots and its version, in one snapshot) and a private version helper.
 Seven readers of filed records also re-emitted, each pinned to its live body, with the being-corrected mark added:
 `get_logbook_by_field/customer/applicator`, `get_logbook_faa`, `get_lot_application_trace` (also returns cleared lots
 marked `lot_cleared`, and obeys its page switch), `get_field_dashboard`, `get_field_spray_record`.
@@ -261,8 +263,9 @@ re-files on an invoiced job (Finish neither sets nor clears it; a retired record
   (a) the job save's completed-job lock covers a batch job's recipe rate, price, customer and season too; (b) the pass editor
   stores who edited a pass; (c) it accepts the pass's own applicator after that person changed role; (d) it accepts
   restricted-use answers already stored on the pass, and a correction cannot drop one from the current record only because its
-  question was retired (Sol r8; the original stays in the archive); (e) the lot editor notices that the spray record itself
-  changed, so a screen left open during a correction cannot save an old lot onto the corrected record (Sol r8).
+  question was retired (Sol r8; the original stays in the archive). (e), the lot editor noticing that the spray record itself
+  changed, is DONE in this change (Sol r10): the editor reads the record again when it opens and sends its version, and the
+  database refuses a save when the record changed since.
   Known and left: the Lot Trace switch applies to the search and the archived lots (the older read rules for lots are their own
   item); a retry returns the caller's own saved result before access is checked again; Finish
   is not tied to what the screen showed (close is not either); an edit to very few acres is an edit, with the original kept;
@@ -288,8 +291,22 @@ re-files on an invoiced job (Finish neither sets nor clears it; a retired record
   says how many rows a correction cleared instead of guessing fields. Deferred, named in the PR: a pass draft from one correction
   saved into a later one, a reworded restricted-use question on an old answer (with (d)), the lot editor opening on a marked
   record (its save is refused). Older, own issue: Posted Applications "Export CSV" reports success with no file.
+- **Sol r10** (2026-12-22, 1 HIGH). The lot editor built its boxes from the products on the list row it was opened from, but Save
+  replaces every lot, so a lot for a product a correction had added since was deleted without being shown. Fixed with one rule
+  for the whole "stale lot editor" family: the editor reads the record when it opens (products, the "being corrected" mark,
+  lots, a version) and sends the version; the database refuses a save when the record changed since, or when none is sent.
+  The version covers the mark, products, field, customer, acres, volume, day and how many times a correction re-filed the
+  record. A lot for a product the record no longer lists still gets a box, so Save cannot delete a lot unseen. Also fixed:
+  "usage changed" compared acres inside the product rows, so a job with only grower-supplied products missed acres or payer
+  moves (the acres per field and payer now have their own columns on the correction); a second correction that changed nothing on
+  an ended-unsprayed job overwrote its date, person and reason (marked once now); the lot boxes lock while a save runs.
+  Deferred, named in the PR: a restricted-use answer for a retired question (with (d)); Lot Trace cannot tell two
+  same-named fields of one customer apart; the undo script hides lots a correction cleared (it warns with their count); a
+  spray report started just before a correction began can still print the dose from before it (an export is a snapshot);
+  `RecordNumber` takes the mark as optional on purpose, so the app survives the undo script. Older, own issues: the lot
+  writer's access check, the carry not capped, the Posted Applications export that makes no file.
 - **Every "looks unchanged" check, read again after Sol r9** for the same trap (same total, different split). Fixed: "usage changed"
-  compared job totals only, so acres moved between fields, which can have different payers, showed no difference. Checked and
+  compared job totals only, so acres moved between fields, which can have different payers, showed no difference (and after Sol r10 the acres no longer sit inside the product rows, which a grower-supplied-only job does not have). Checked and
   kept: an untouched pass (a fingerprint of the pass, its fields, tank acres and crew, plus every tank's revision up the carry
   chain); the mark (set by Start, cleared by Finish, no comparison); an office decision (it is about the job's product
   total, and both totals are its basis); the label note (rate and maximum per pass, from each tank separately); the filed
@@ -318,7 +335,7 @@ CI (`beingCorrected.test.ts`) and proof case 39 fail on a reader not covered her
 | Chemical Summary PDF and CSV (many jobs) | `readSprayedFigures` | That job is left out of the totals; the PDF names it with the reason, the message on screen counts it |
 | Master Mix, Projected Use | `readSprayedFigures` without batch records | Plan figures only; batch records are never read |
 | Crew spray record | `get_field_spray_record` (no screen yet) | Returns the mark |
-| Lots editor | the record picked in the list | The list's badge; a save is refused until Finish |
+| Lots editor | `get_application_record_lot_state`, read again when it opens | Says "being corrected" before anyone types and cannot save until Finish; builds its boxes from the record as it is now, not from the list row; a save for a record that changed since is refused |
 | Monthly summary, month close | `get_monthly_summary`, `close_accounting_period` | Count and acres totals only, no record shown; a month closed mid-correction keeps the acres filed then |
 | Blend ticket screens; `process-blend-ticket` edge function; `get_field_job_work`; product identity preview | existence check | Shows no record |
 | Quote and job stock holds, job invoicing | job-level records | Ordinary jobs only; batch jobs cannot be invoiced yet |
@@ -431,6 +448,11 @@ after PR 1 is on staging.
 43. On a closed job in correction, another rep cannot put a removed pass back (Restore or Keep); an admin can; an open job
     keeps the 2.2 rule.
 45. Lots cannot be saved while the record is being corrected; after Finish they can.
+57. A lot editor opened before a correction added a product cannot save: its version is refused, the lot entered since
+    survives, a save with no version is refused, and the editor read shows the mark and the new product.
+58. The editor read is for admin and sales only; a missing record is refused.
+59. "Usage changed" also sees acres moved between fields on a job with only grower-supplied products (no billable row).
+60. A second correction that changes nothing on a job already ended unsprayed keeps its date, person and reason.
 44. An unchanged Finish on a record with no products finishes and leaves the record as it was.
 38. A lot a correction cleared is always found by Lot Trace, marked, also after other lots are typed and for a removed
    pass (case 30); typed again it shows once, live.

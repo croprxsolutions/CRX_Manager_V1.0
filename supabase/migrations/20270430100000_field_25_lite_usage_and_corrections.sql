@@ -127,6 +127,10 @@ CREATE TABLE public.field_job_corrections (
   closed_by uuid REFERENCES public.profiles(id) ON DELETE RESTRICT,
   closed_at timestamptz,
   billable_after jsonb CHECK (billable_after IS NULL OR jsonb_typeof(billable_after) = 'array'),
+  -- The sprayed acres on each field and its payer, when it opened and closed. Kept apart from the product rows, so a job
+  -- with only grower-supplied products (no billable rows) still shows acres moved between fields.
+  field_acres_before jsonb NOT NULL DEFAULT '[]'::jsonb CHECK (jsonb_typeof(field_acres_before) = 'array'),
+  field_acres_after jsonb CHECK (field_acres_after IS NULL OR jsonb_typeof(field_acres_after) = 'array'),
   ended_unsprayed boolean NOT NULL DEFAULT false,
   -- Retry keys kept for good: an old Start or Finish retried after the shared receipt expires returns its own result
   -- and can never open or close a different correction.
@@ -148,8 +152,8 @@ CREATE TABLE public.field_job_corrections (
   CONSTRAINT field_job_corrections_results_check CHECK (
     (closed_at IS NULL) = (filed_record_ids IS NULL) AND (closed_at IS NULL) = (lots_to_review IS NULL)),
   CONSTRAINT field_job_corrections_closed_check CHECK (
-    (closed_at IS NULL AND closed_by IS NULL AND billable_after IS NULL AND finish_key IS NULL)
-    OR (closed_at IS NOT NULL AND closed_by IS NOT NULL AND billable_after IS NOT NULL AND finish_key IS NOT NULL)),
+    (closed_at IS NULL AND closed_by IS NULL AND billable_after IS NULL AND field_acres_after IS NULL AND finish_key IS NULL)
+    OR (closed_at IS NOT NULL AND closed_by IS NOT NULL AND billable_after IS NOT NULL AND field_acres_after IS NOT NULL AND finish_key IS NOT NULL)),
   CONSTRAINT field_job_corrections_start_key_unique UNIQUE (opened_by, start_key)
 );
 CREATE UNIQUE INDEX field_job_corrections_one_open_idx ON public.field_job_corrections(job_id) WHERE closed_at IS NULL;
@@ -463,30 +467,38 @@ CREATE FUNCTION public._field_job_billable(p_job_id uuid)
 RETURNS jsonb LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public, pg_temp
 AS $function$
   SELECT COALESCE(jsonb_agg(jsonb_build_object('product_id', u.product_id, 'product_name', u.product_name,
-    'unit', u.unit, 'billable', u.billable,
-    -- Acres per field and its payer: the same total can move between fields that different customers pay for.
-    'field_acres', (SELECT COALESCE(jsonb_agg(to_jsonb(a) ORDER BY a.field_id, a.extra_payer_id), '[]'::jsonb)
-       FROM (SELECT f.field_id, CASE WHEN f.extra_field THEN f.extra_added_under_customer_id END AS extra_payer_id, sum(f.applied_acres) AS acres
-               FROM public.job_applied_records r JOIN public.job_applied_record_fields f ON f.application_record_id = r.id
-              WHERE r.job_id = p_job_id AND r.review_decision IS DISTINCT FROM 'removed' AND f.applied_acres > 0
-              GROUP BY 1, 2) a)) ORDER BY u.product_name, u.product_id), '[]'::jsonb)
+    'unit', u.unit, 'billable', u.billable) ORDER BY u.product_name, u.product_id), '[]'::jsonb)
     FROM public._field_job_usage_lines(p_job_id) u WHERE NOT u.customer_supplied
 $function$;
 REVOKE ALL ON FUNCTION public._field_job_billable(uuid) FROM PUBLIC, anon, authenticated, service_role;
 
--- Did a correction change what bills? Compares product, quantity and the acres on each field, so a product renamed
--- meanwhile is no change (Luna r2) and acres moved between fields are one.
-CREATE FUNCTION public._field_job_billable_changed(p_before jsonb, p_after jsonb)
+-- The sprayed acres on each field and its payer: the same total can move between fields that different customers pay for.
+-- Read for every job, whatever its products are: a job with only grower-supplied products has no billable rows at all.
+CREATE FUNCTION public._field_job_field_acres(p_job_id uuid)
+RETURNS jsonb LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public, pg_temp
+AS $function$
+  SELECT COALESCE(jsonb_agg(to_jsonb(a) ORDER BY a.field_id, a.extra_payer_id), '[]'::jsonb)
+    FROM (SELECT f.field_id, CASE WHEN f.extra_field THEN f.extra_added_under_customer_id END AS extra_payer_id, sum(f.applied_acres) AS acres
+            FROM public.job_applied_records r JOIN public.job_applied_record_fields f ON f.application_record_id = r.id
+           WHERE r.job_id = p_job_id AND r.review_decision IS DISTINCT FROM 'removed' AND f.applied_acres > 0
+           GROUP BY 1, 2) a
+$function$;
+REVOKE ALL ON FUNCTION public._field_job_field_acres(uuid) FROM PUBLIC, anon, authenticated, service_role;
+
+-- Did a correction change what bills? Compares product and quantity, and the acres on each field, so a product renamed
+-- meanwhile is no change (Luna r2) and acres moved between fields are one, also on a job with no billable product.
+CREATE FUNCTION public._field_job_billable_changed(p_before jsonb, p_after jsonb, p_acres_before jsonb, p_acres_after jsonb)
 RETURNS boolean LANGUAGE sql IMMUTABLE SECURITY DEFINER SET search_path = public, pg_temp
 AS $function$
-  SELECT p_after IS NOT NULL AND (
-    SELECT COALESCE(jsonb_agg(jsonb_build_object('product_id',e->'product_id','billable',e->'billable','field_acres',e->'field_acres') ORDER BY e->>'product_id'),'[]'::jsonb)
-      FROM jsonb_array_elements(COALESCE(p_before,'[]'::jsonb)) e)
-    IS DISTINCT FROM (
-    SELECT COALESCE(jsonb_agg(jsonb_build_object('product_id',e->'product_id','billable',e->'billable','field_acres',e->'field_acres') ORDER BY e->>'product_id'),'[]'::jsonb)
-      FROM jsonb_array_elements(p_after) e)
+  SELECT p_after IS NOT NULL AND p_acres_after IS NOT NULL AND (
+    (SELECT COALESCE(jsonb_agg(jsonb_build_object('product_id',e->'product_id','billable',e->'billable') ORDER BY e->>'product_id'),'[]'::jsonb)
+       FROM jsonb_array_elements(COALESCE(p_before,'[]'::jsonb)) e)
+    IS DISTINCT FROM
+    (SELECT COALESCE(jsonb_agg(jsonb_build_object('product_id',e->'product_id','billable',e->'billable') ORDER BY e->>'product_id'),'[]'::jsonb)
+       FROM jsonb_array_elements(p_after) e)
+    OR COALESCE(p_acres_before,'[]'::jsonb) IS DISTINCT FROM p_acres_after)
 $function$;
-REVOKE ALL ON FUNCTION public._field_job_billable_changed(jsonb,jsonb) FROM PUBLIC, anon, authenticated, service_role;
+REVOKE ALL ON FUNCTION public._field_job_billable_changed(jsonb,jsonb,jsonb,jsonb) FROM PUBLIC, anon, authenticated, service_role;
 
 -- Each product on each active sprayed pass compared with its label maximum, per tank segment (a pass that sprayed two
 -- tanks is checked on each, so an average across them cannot hide a high dose). The dose is the 2.2 measured rate:
@@ -1312,13 +1324,56 @@ END;
 $function$;
 REVOKE ALL ON FUNCTION public._field_work_assert_access(uuid,uuid,boolean) FROM PUBLIC, anon, authenticated, service_role;
 
--- Live body (20270417025000:37) plus one refusal while the record is being corrected.
-CREATE OR REPLACE FUNCTION public.set_application_record_lots(
+-- The record's own version, for the lot editor (Sol r10 HIGH): what the editor was shown of the spray record, as one
+-- fingerprint. It covers the mark, the products, the field, the acres, the volume and the day, and how many times a
+-- correction has re-filed or removed this record, so a correction that finishes while an editor is open always changes it.
+-- The lot rows have their own version (the expected-lots map); this one is the record they hang on.
+CREATE FUNCTION public._application_record_lots_version(p_record_id uuid)
+RETURNS text LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public, pg_temp
+AS $function$
+  SELECT md5(jsonb_build_object('being_corrected', ar.being_corrected, 'product_data', ar.product_data, 'field_id', ar.field_id,
+      'customer_id', ar.customer_id, 'total_acres', ar.total_acres, 'total_volume', ar.total_volume,
+      'application_date', ar.application_date, 'application_time', ar.application_time, 'sprayed_revision', ar.sprayed_revision,
+      'refiled', (SELECT count(*) FROM public.application_record_history h WHERE h.application_record_id = ar.id))::text)
+    FROM public.application_records ar WHERE ar.id = p_record_id
+$function$;
+REVOKE ALL ON FUNCTION public._application_record_lots_version(uuid) FROM PUBLIC, anon, authenticated, service_role;
+
+-- What the lot editor opens on, read in one snapshot: the record as filed now (its mark, its products), its lots, and the
+-- version the save must send back. Same people as the save: admin or sales.
+CREATE FUNCTION public.get_application_record_lot_state(p_application_record_id uuid)
+RETURNS jsonb LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = public, pg_temp
+AS $function$
+DECLARE v_result jsonb;
+BEGIN
+  IF auth.uid() IS NULL THEN RAISE EXCEPTION 'AUTH_REQUIRED'; END IF;
+  IF NOT (is_admin() OR is_sales_rep()) THEN
+    RAISE EXCEPTION 'INSUFFICIENT_ROLE: admin or sales role required to set application record lots';
+  END IF;
+  SELECT jsonb_build_object('record_id', ar.id, 'record_number', ar.record_number, 'being_corrected', ar.being_corrected,
+      'product_data', ar.product_data, 'version', public._application_record_lots_version(ar.id),
+      'lots', COALESCE((SELECT jsonb_agg(jsonb_build_object('id', l.id, 'product_id', l.product_id, 'lot_number', l.lot_number,
+          'source_receiving_record_id', l.source_receiving_record_id, 'quantity_from_lot', l.quantity_from_lot, 'unit', l.unit)
+          ORDER BY l.created_at, l.id) FROM public.application_record_lots l WHERE l.application_record_id = ar.id), '[]'::jsonb))
+    INTO v_result FROM public.application_records ar WHERE ar.id = p_application_record_id;
+  IF v_result IS NULL THEN RAISE EXCEPTION 'APPLICATION_RECORD_NOT_FOUND: %', p_application_record_id; END IF;
+  RETURN v_result;
+END;
+$function$;
+REVOKE ALL ON FUNCTION public.get_application_record_lot_state(uuid) FROM PUBLIC, anon, service_role;
+GRANT EXECUTE ON FUNCTION public.get_application_record_lot_state(uuid) TO authenticated;
+
+-- Live body (20270417025000:37) plus two refusals: while the record is being corrected, and when it changed since the editor
+-- read it (the editor builds its boxes from the record it read, and Save replaces every lot, so a lot for a product the
+-- editor never showed would otherwise be deleted). The version is required: a caller that sends none is refused.
+DROP FUNCTION public.set_application_record_lots(uuid, jsonb, uuid, jsonb, text);
+CREATE FUNCTION public.set_application_record_lots(
   p_application_record_id uuid,
   p_lots jsonb,
   p_performed_by uuid,
   p_expected_lots jsonb,
-  p_idempotency_key text DEFAULT NULL
+  p_idempotency_key text DEFAULT NULL,
+  p_expected_record_version text DEFAULT NULL
 )
 RETURNS jsonb
 LANGUAGE plpgsql
@@ -1356,7 +1411,7 @@ BEGIN
 
   v_fingerprint := public._replay_fingerprint_20261015(jsonb_build_object(
     'actor_id', v_actor, 'p_application_record_id', p_application_record_id,
-    'p_lots', p_lots, 'p_expected_lots', p_expected_lots));
+    'p_lots', p_lots, 'p_expected_lots', p_expected_lots, 'p_expected_record_version', p_expected_record_version));
   v_replay := public.check_idempotency_intent(p_idempotency_key, 'set_application_record_lots', v_actor, v_fingerprint);
   IF v_replay IS NOT NULL THEN
     RETURN v_replay->'result';
@@ -1366,6 +1421,12 @@ BEGIN
   -- lots to history as the ones this record was filed with, so a lot typed mid-correction would go there under the wrong field.
   IF EXISTS (SELECT 1 FROM public.application_records WHERE id = p_application_record_id AND being_corrected) THEN
     RAISE EXCEPTION 'APPLICATION_RECORD_BEING_CORRECTED: This spray record is being corrected. Finish the correction, then enter its lots.';
+  END IF;
+
+  -- 2.5: the record changed since the editor read it (a correction re-filed it, moved its field or acres, added or dropped a
+  -- product), or the caller sent no version. Read under the record lock, so a Finish that was running has committed.
+  IF p_expected_record_version IS DISTINCT FROM public._application_record_lots_version(p_application_record_id) THEN
+    RAISE EXCEPTION 'APPLICATION_RECORD_LOTS_STALE';
   END IF;
 
   -- Receipt reversal can clear the link without taking the application record lock.
@@ -1387,6 +1448,9 @@ BEGIN
   RETURN v_result;
 END;
 $function$;
+-- caller-analysis: set_application_record_lots :: the one caller, the lot editor (lotRpc.saveRecordLots), is changed in this branch to send the new version; authenticated and service_role keep EXECUTE below, anon never had it; the old five-argument form is dropped above so no caller can skip the check
+REVOKE ALL ON FUNCTION public.set_application_record_lots(uuid, jsonb, uuid, jsonb, text, text) FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.set_application_record_lots(uuid, jsonb, uuid, jsonb, text, text) TO authenticated, service_role;
 
 -- Live body (20270418020000:459) plus the restore rule for a closed job (Sol r7 HIGH 3).
 CREATE OR REPLACE FUNCTION public.review_field_work_pass(
@@ -1740,7 +1804,7 @@ BEGIN
         'opened_by',c.opened_by,'opened_by_name',(SELECT pr.full_name FROM public.profiles pr WHERE pr.id=c.opened_by),
         'opened_at',c.opened_at,'closed_by',c.closed_by,'closed_at',c.closed_at,
         'billable_before',c.billable_before,'billable_after',c.billable_after,
-        'usage_changed',c.closed_at IS NOT NULL AND public._field_job_billable_changed(c.billable_before,c.billable_after))
+        'usage_changed',c.closed_at IS NOT NULL AND public._field_job_billable_changed(c.billable_before,c.billable_after,c.field_acres_before,c.field_acres_after))
         ORDER BY c.opened_at DESC,c.id DESC) FROM public.field_job_corrections c WHERE c.job_id=p_job_id),'[]'::jsonb),
     'open_correction_id',public._field_job_open_correction(p_job_id),
     'ready_reasons',public._field_job_ready_reasons(p_job_id)
@@ -1994,10 +2058,10 @@ BEGIN
     RAISE EXCEPTION 'FIELD_CORRECTION_UNSPRAYED: This job ended unsprayed and has no spray record to correct.';
   END IF;
   IF public._field_job_open_correction(p_job_id) IS NOT NULL THEN RAISE EXCEPTION 'FIELD_CORRECTION_ALREADY_OPEN: A correction is already open on this job.'; END IF;
-  INSERT INTO public.field_job_corrections(job_id,reason,had_invoice,opened_by,billable_before,start_key,start_fingerprint,
+  INSERT INTO public.field_job_corrections(job_id,reason,had_invoice,opened_by,billable_before,field_acres_before,start_key,start_fingerprint,
       pass_tanks_before,priced_products_before)
     VALUES(p_job_id,btrim(p_reason),public._field_job_is_invoiced(p_job_id),v_actor,public._field_job_billable(p_job_id),
-      p_idempotency_key,v_fp,public._field_job_tanks_by_pass(p_job_id),
+      public._field_job_field_acres(p_job_id),p_idempotency_key,v_fp,public._field_job_tanks_by_pass(p_job_id),
       ARRAY(SELECT sn.product_id FROM public.field_job_price_snapshots sn WHERE sn.job_id=p_job_id ORDER BY sn.product_id))
     RETURNING * INTO v_row;
   UPDATE public.application_records SET being_corrected=true
@@ -2013,7 +2077,7 @@ CREATE FUNCTION public._field_job_correction_result(p_correction_id uuid)
 RETURNS jsonb LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public, pg_temp
 AS $function$
   SELECT jsonb_build_object('success',true,'job_id',c.job_id,'correction_id',c.id,
-    'usage_changed',public._field_job_billable_changed(c.billable_before,c.billable_after),'ended_unsprayed',c.ended_unsprayed,
+    'usage_changed',public._field_job_billable_changed(c.billable_before,c.billable_after,c.field_acres_before,c.field_acres_after),'ended_unsprayed',c.ended_unsprayed,
     'billable_before',c.billable_before,'billable_after',c.billable_after,
     -- Stored at Finish, so a retry after a later correction still returns what this Finish filed (Sol r1).
     'application_record_ids',c.filed_record_ids,'lots_to_review',c.lots_to_review)
@@ -2090,8 +2154,9 @@ BEGIN
       RAISE EXCEPTION 'FIELD_JOB_UNSPRAYED_STOCK_UNIT: A load on this job holds a product with no stock-unit conversion, so no stock was taken. Correct that load first.';
     END IF;
     v_lots:=public._field_job_file_records(p_job_id,v_actor,v_correction.id);
+    -- Marked once: a job already ended unsprayed keeps its own date, person and reason when a later correction changes nothing.
     UPDATE public.jobs SET field_ended_unsprayed_at=now(),field_ended_unsprayed_by=v_actor,
-      field_ended_unsprayed_reason=v_correction.reason WHERE id=p_job_id;
+      field_ended_unsprayed_reason=v_correction.reason WHERE id=p_job_id AND field_ended_unsprayed_at IS NULL;
   ELSE
     PERFORM public._field_job_close_checks(p_job_id);
     -- Sprayed again after a correction had emptied it: no longer ended unsprayed.
@@ -2105,7 +2170,7 @@ BEGIN
    WHERE source_type='job' AND source_id=p_job_id AND being_corrected;
   v_after:=public._field_job_billable(p_job_id);
   UPDATE public.field_job_corrections SET closed_by=v_actor,closed_at=clock_timestamp(),billable_after=v_after,
-    ended_unsprayed=v_unsprayed,finish_key=p_idempotency_key,lots_to_review=v_lots,
+    field_acres_after=public._field_job_field_acres(p_job_id),ended_unsprayed=v_unsprayed,finish_key=p_idempotency_key,lots_to_review=v_lots,
     filed_record_ids=COALESCE((SELECT jsonb_agg(ar.id ORDER BY ar.application_date,ar.id) FROM public.application_records ar
       WHERE ar.source_type='job' AND ar.source_id=p_job_id AND ar.job_applied_record_id IS NOT NULL),'[]'::jsonb)
    WHERE id=v_correction.id;
@@ -2527,6 +2592,11 @@ BEGIN
 END;
 $function$;
 
+-- caller-analysis: get_logbook_by_applicator :: re-emitted reader; LogbookReport calls it signed in, and authenticated plus service_role are granted again below; only anon loses it (it never had a use for it)
+-- caller-analysis: get_logbook_by_customer :: same as above
+-- caller-analysis: get_logbook_by_field :: same as above
+-- caller-analysis: get_logbook_faa :: same as above
+-- caller-analysis: get_lot_application_trace :: re-emitted reader; lotRpc.traceLot calls it signed in, and authenticated plus service_role are granted again below
 REVOKE ALL ON FUNCTION public.get_logbook_by_applicator(uuid,date,date), public.get_logbook_by_customer(uuid,date,date), public.get_logbook_by_field(uuid,date,date), public.get_logbook_faa(date,date), public.get_lot_application_trace(text) FROM PUBLIC, anon;
 GRANT EXECUTE ON FUNCTION public.get_logbook_by_applicator(uuid,date,date), public.get_logbook_by_customer(uuid,date,date), public.get_logbook_by_field(uuid,date,date), public.get_logbook_faa(date,date), public.get_lot_application_trace(text) TO authenticated, service_role;
 
@@ -2564,7 +2634,7 @@ BEGIN
            '_field_job_usage_detail','_field_job_usage_lines','_field_job_billable','_field_job_label_check','_field_job_flags',
            '_field_job_ready_reasons','_field_work_pass_products','_field_job_lock_tanks','_field_job_close_checks',
            '_field_job_capture_close_prices','_field_job_file_records','_field_work_assert_access','_field_job_office_write',
-           '_field_job_correction_result','_field_job_billable_changed',
+           '_field_job_correction_result','_field_job_billable_changed','_field_job_field_acres','_application_record_lots_version',
            '_field_job_label_unit','_field_job_label_covers','_field_job_pass_tanks','_field_job_tanks_by_pass')
          AND has_function_privilege(r.role, p.oid, 'EXECUTE')) THEN
     RAISE EXCEPTION 'FIELD_25_POSTFLIGHT: a private helper is executable by an API role';
@@ -2586,9 +2656,13 @@ BEGIN
     RAISE EXCEPTION 'FIELD_25_POSTFLIGHT: a signed-in user cannot run a field RPC';
   END IF;
   IF NOT has_function_privilege('authenticated','public.review_field_work_pass(uuid,text,text,integer,text)','EXECUTE')
-     OR NOT has_function_privilege('authenticated','public.set_application_record_lots(uuid,jsonb,uuid,jsonb,text)','EXECUTE')
-     OR NOT has_function_privilege('service_role','public.set_application_record_lots(uuid,jsonb,uuid,jsonb,text)','EXECUTE')
-     OR has_function_privilege('anon','public.set_application_record_lots(uuid,jsonb,uuid,jsonb,text)','EXECUTE') THEN
+     OR NOT has_function_privilege('authenticated','public.set_application_record_lots(uuid,jsonb,uuid,jsonb,text,text)','EXECUTE')
+     OR NOT has_function_privilege('service_role','public.set_application_record_lots(uuid,jsonb,uuid,jsonb,text,text)','EXECUTE')
+     OR has_function_privilege('anon','public.set_application_record_lots(uuid,jsonb,uuid,jsonb,text,text)','EXECUTE')
+     OR to_regprocedure('public.set_application_record_lots(uuid,jsonb,uuid,jsonb,text)') IS NOT NULL
+     OR NOT has_function_privilege('authenticated','public.get_application_record_lot_state(uuid)','EXECUTE')
+     OR has_function_privilege('anon','public.get_application_record_lot_state(uuid)','EXECUTE')
+     OR has_function_privilege('service_role','public.get_application_record_lot_state(uuid)','EXECUTE') THEN
     RAISE EXCEPTION 'FIELD_25_POSTFLIGHT: the pass review or lot writer lost or gained a grant';
   END IF;
   -- The readers: signed-in users and the server role as before, never anon; and nobody signed in can write the mark directly.

@@ -112,6 +112,10 @@ export default function SearchableSelect({
     }
 
     if (event.key === 'Escape') {
+      // An open list takes this Escape; a dialog around the box (it listens on document) closes on the next one.
+      if (isOpen) event.nativeEvent.stopPropagation();
+      // Typed text that was never picked goes, so the box always names the option in effect.
+      setQuery(selectedOption?.label || '');
       setIsOpen(false);
     }
   };

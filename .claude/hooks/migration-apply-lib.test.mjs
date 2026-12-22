@@ -1876,6 +1876,10 @@ denies(evaluate(fixture({ codexProof: null }), { landingGate: () => ({ ok: false
     const now = Date.now();
     ok(readyToMergeProblem({ comments: [t()], head: HEAD_SHA, now }) === null, "Taha's fresh go-ahead for this head");
     ok(readyToMergeProblem({ comments: [t({ author: { login: "masonwells1" } })], head: HEAD_SHA, now }), "the shared account doesn't count");
+    const max = { author: { login: "kalin-mv" } };
+    ok(readyToMergeProblem({ comments: [t(max)], head: HEAD_SHA, now }) === null, "Max's fresh go-ahead counts (Mason, 2026-12-21)");
+    ok(readyToMergeProblem({ comments: [t({ ...max, createdAt: new Date(now - 31 * 60_000).toISOString() })], head: HEAD_SHA, now }), "Max's old one doesn't");
+    ok(readyToMergeProblem({ comments: [t({ author: { login: "arseniy-od" } })], head: HEAD_SHA, now }), "nor another teammate's");
     ok(readyToMergeProblem({ comments: [t({ createdAt: new Date(now - 31 * 60_000).toISOString() })], head: HEAD_SHA, now }), "older than 30 minutes doesn't count");
     ok(readyToMergeProblem({ comments: [t({ body: "Ready to merge: 123456789abc" })], head: HEAD_SHA, now }), "another head doesn't count");
     ok(readyToMergeProblem({ comments: [t({ body: `Ready to merge: ${HEAD_SHA.slice(0, 7)}` })], head: HEAD_SHA, now }), "seven characters are too few to name a head (Sol)");
@@ -1883,6 +1887,11 @@ denies(evaluate(fixture({ codexProof: null }), { landingGate: () => ({ ok: false
     ok(readyToMergeProblem({ comments: undefined, head: HEAD_SHA, now }), "no comment list fails closed");
   }
   refused(gate({ pr: { comments: [] } }), "Taha hasn't given the go-ahead", "an apply without Taha's go-ahead is refused");
+  {
+    const maxGo = { author: { login: "kalin-mv" }, body: `Ready to merge: ${HEAD_SHA.slice(0, 12)}`, createdAt: new Date().toISOString() };
+    ok(gate({ pr: { comments: [maxGo] } }).ok === true, "Max's go-ahead lets an apply through");
+    refused(gate({ pr: { comments: [maxGo], createdAt: new Date(Date.now() - 30 * 60_000).toISOString() } }), "4-hour review hold", "but never lifts Taha's hold");
+  }
   refused(gate({ pr: { headRefName: "release/next", comments: [] } }), "Taha hasn't given the go-ahead", "the release too");
   // Mason's Decision A (2026-11-12): his agents apply a release's migrations from the release PR itself.
   ok(gate({ pr: { headRefName: "release/next" } }).ok === true, "the release PR's migration applies live before its merge");

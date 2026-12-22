@@ -815,7 +815,7 @@ function gatePullRequestMerge({ request, repoDir, nowMs, runGit, runGh, claim = 
     const lane = tahaLaneGate({
       prefix: "CODEX PRODUCTION GATE",
       pullRequest: lanePr,
-      tahaApproved: ({ exactHead }) => tahaApprovedOnGitHub({ repo: request.repo, gh: (args) => runGh(args, repoDir), pullRequest: lanePr, headSha: pullRequest.headRefOid, exactHead }),
+      tahaApproved: ({ exactHead, guardOnly }) => tahaApprovedOnGitHub({ repo: request.repo, gh: (args) => runGh(args, repoDir), pullRequest: lanePr, headSha: pullRequest.headRefOid, exactHead, guardOnly }),
       headSha: pullRequest.headRefOid,
       tellTaha: (body) => tellTahaOnGitHub({ repo: request.repo, gh: (args) => runGh(args, repoDir), pullRequest: lanePr, body }),
       files: prFilesOnGitHub({ repo: request.repo, gh: (args) => runGh(args, repoDir), number: lanePr, headSha: pullRequest.headRefOid }),

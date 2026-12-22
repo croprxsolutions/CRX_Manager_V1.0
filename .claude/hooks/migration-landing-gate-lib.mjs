@@ -45,7 +45,7 @@ import {
 import { findCodeRabbitSkip, skipPullRequestFor, skipStateDirs } from "./coderabbit-skip-lib.mjs";
 import { ownerAcceptedForPr, usesCarriedSkip } from "./sol-accept-lib.mjs";
 import { readTeammateComments, teammateCommentsDenial, READY_TO_MERGE_LINE } from "./teammate-comments-lib.mjs";
-import { findTahaUnavailableOverride, issueTahaLaneCode, markTahaTold, TAHA_ID } from "./taha-lane-lib.mjs";
+import { findTahaUnavailableOverride, issueTahaLaneCode, markTahaTold, MAX_LOGIN, TAHA_ID } from "./taha-lane-lib.mjs";
 
 const PROTECTED_BRANCH_RE = /^(?:main|master|production)$/i;
 // A live apply accepts the same 24-hour exact-head Sol proof as the merge gates
@@ -83,17 +83,19 @@ export function tahaHoldProblem(pr, now = Date.now()) {
 // #1838 (Taha's choice, 13 Nov 2026): an agent applies a release or hotfix migration live only while Taha is there
 // to merge right after, so live never runs the old app on the new database for long. His go-ahead is a PR comment
 // from his own account (Mason's is the one his agents share), naming the PR's current head, at most 30 minutes old.
+// Mason, 2026-12-21: Max's same comment counts too, so applies keep working after Taha leaves. The 4-hour hold and the
+// taha-unavailable label stay Taha's alone.
 export const READY_WINDOW_MS = 30 * 60_000;
 export function readyToMergeProblem({ comments, head, now = Date.now() }) {
   if (!Array.isArray(comments)) return "GitHub did not list the PR's comments, so Taha's go-ahead cannot be checked (fail closed).";
   const fresh = comments.some((c) => {
     const m = READY_TO_MERGE_LINE.exec(String(c?.body ?? ""));
     const at = Date.parse(String(c?.createdAt ?? ""));
-    return m && String(c?.author?.login ?? "").trim().toLowerCase() === TAHA_LOGIN &&
+    return m && [TAHA_LOGIN, MAX_LOGIN].includes(String(c?.author?.login ?? "").trim().toLowerCase()) &&
       String(head).toLowerCase().startsWith(m[1].toLowerCase()) && Number.isFinite(at) && now - at <= READY_WINDOW_MS && at - now <= 60_000;
   });
   return fresh ? null
-    : `Taha hasn't given the go-ahead for this head: he comments \`Ready to merge: ${String(head).slice(0, 12)}\` on the PR when he's there to merge right after, and an agent applies within 30 minutes of it (ship.md › Staging). Ask him, then retry.`;
+    : `Taha hasn't given the go-ahead for this head: he (or Max, kalin-mv) comments \`Ready to merge: ${String(head).slice(0, 12)}\` on the PR when he's there to merge right after, and an agent applies within 30 minutes of it (ship.md › Staging). Ask him, then retry.`;
 }
 
 // Taha, 2026-11-26 (Mason agreed on Slack): his own `taha-unavailable` label on the PR stands in for his go-ahead and

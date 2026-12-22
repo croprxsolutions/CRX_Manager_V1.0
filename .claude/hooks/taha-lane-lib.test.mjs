@@ -9,7 +9,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { tempDir } from "../../scripts/lib/test-temp-dir.mjs";
 import {
-  findTahaLaneOverride, findTahaUnavailableOverride, isTahaGateWiring, isTahaLanePath, isTahaLaneSql, isTextOnlyPatch, prFilesOnGitHub, issueTahaLaneCode, markTahaTold, recordTahaLaneOverride,
+  findTahaLaneOverride, findTahaUnavailableOverride, isTahaGateWiring, isTahaLanePath, isTahaLaneSql, isTextOnlyPatch, prFilesOnGitHub, issueTahaLaneCode, markTahaTold, maxApprovedHead, recordTahaLaneOverride,
   pushDismissedApprovals, tahaApprovedHead, tahaApprovedOnGitHub, tahaInvoiceWritersIn, tahaLaneGate, tahaLaneProblem, tahaOverrideAttempt, tahaOverrideCommand, tellTahaOnGitHub,
 } from "./taha-lane-lib.mjs";
 
@@ -473,7 +473,7 @@ eq(tahaLaneGate({ prefix: "T", pullRequest: 2300, headSha: A, files: f("src/page
   eq(tahaLaneGate({ prefix: "T", pullRequest: 2242, headSha: B, files: lane, dirs, now: NOW + 3600e3, tellTaha: () => true }), null, "an ordinary lane PR still carries the override over pushes");
   // Both merge gates must pass exactHead on to the GitHub read.
   for (const gateFile of ["./pr-merge-guard.mjs", "../../.codex/hooks/production-action-guard.mjs"]) {
-    ok(/tahaApproved: \(\{ exactHead \}\) => tahaApprovedOnGitHub\(\{[^\n]*exactHead/.test(readFileSync(new URL(gateFile, import.meta.url), "utf8")), `${gateFile} passes exactHead`);
+    ok(/tahaApproved: \(\{ exactHead, guardOnly \}\) => tahaApprovedOnGitHub\(\{[^\n]*exactHead, guardOnly \}/.test(readFileSync(new URL(gateFile, import.meta.url), "utf8")), `${gateFile} passes exactHead and guardOnly`);
   }
 }
 // Taha's Approve on the exact head (Mason, 2026-11-24).
@@ -503,6 +503,26 @@ ok(tahaApprovedOnGitHub({ repo: "o/r", gh: revGh(approvedTsv), pullRequest: 5, h
 ok(!tahaApprovedOnGitHub({ repo: "o/r", gh: revGh(approvedTsv, "base_ref_changed\t2026-11-20T00:00:00Z\t\t\t\t\nautomatic_base_change_succeeded\t2026-11-24T16:00:00Z\t\t\t\t\n"), pullRequest: 5, headSha: A }), "read from GitHub: retargeted after the Approve");
 ok(!tahaApprovedOnGitHub({ repo: "o/r", gh: revGh(approvedTsv, null), pullRequest: 5, headSha: A }), "an unreadable base history refuses");
 ok(!tahaApprovedOnGitHub({ repo: "o/r", gh: () => { throw new Error("502"); }, pullRequest: 5, headSha: A }), "a failed read refuses");
+// Max as second approver (Mason, 2026-12-21): guard-only PRs, exact head, never over Taha's Request changes.
+{
+  const max = (state, commit, at) => rv(state, commit, "4414294", at);
+  ok(maxApprovedHead([max("APPROVED", A)], A), "Max approved this head");
+  ok(!maxApprovedHead([max("APPROVED", B)], A), "Max's Approve of an older head does not count");
+  ok(!maxApprovedHead([rv("APPROVED", A, "999")], A), "nobody else's does");
+  ok(!maxApprovedHead([rv("CHANGES_REQUESTED", B), max("APPROVED", A)], A), "Taha's standing Request changes blocks it");
+  ok(!maxApprovedHead([max("APPROVED", A), max("CHANGES_REQUESTED", A)], A), "so does Max's own");
+  ok(!maxApprovedHead([max("APPROVED", A)], A, "2026-11-24T16:00:00Z"), "a retarget after his Approve refuses");
+  ok(!tahaApprovedHead([max("APPROVED", A)], A), "Max's Approve is never read as Taha's");
+  const maxTsv = `4414294\tAPPROVED\t${A}\t2026-11-24T15:00:00Z\t9\n`;
+  const read = (over) => tahaApprovedOnGitHub({ repo: "o/r", gh: revGh(maxTsv), pullRequest: 5, headSha: A, exactHead: true, ...over });
+  ok(read({ guardOnly: true }), "read from GitHub: Max approves a guard-only PR");
+  ok(!read({}), "read from GitHub: not without guardOnly");
+  ok(!tahaApprovedOnGitHub({ repo: "o/r", gh: revGh(maxTsv), pullRequest: 5, headSha: B, guardOnly: true }), "Max's Approve is never carried to a later head");
+  const asked = (...names) => { let got; tahaLaneGate({ prefix: "T", pullRequest: 7, headSha: A, files: names.map((filename) => ({ filename })), dirs: [], tahaApproved: (o) => { got = o; return false; } }); return got; };
+  eq(asked(".claude/hooks/pr-claim-lib.mjs")?.guardOnly, true, "a guard-only PR asks with guardOnly");
+  eq(asked(".claude/hooks/pr-claim-lib.mjs", "src/pages/QuoteBuilder.tsx")?.guardOnly, false, "a PR that also touches Taha's area does not");
+  eq(asked("src/pages/QuoteBuilder.tsx")?.guardOnly, false, "nor does one in Taha's area alone");
+}
 // Carry-over (Mason, 2026-11-25): his Approve of A still counts at B when the PR's own change is the same.
 const C = "c".repeat(40), D = "d".repeat(40), E = "e".repeat(40);
 const M1 = "1".repeat(40), M2 = "2".repeat(40);

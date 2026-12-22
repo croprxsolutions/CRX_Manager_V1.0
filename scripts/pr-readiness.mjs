@@ -356,7 +356,7 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
       const files = view.baseRefName === "staging" ? prFilesOnGitHub({ repo: REPO, gh, number: Number(n), headSha: view.headRefOid }) : null;
       const lane = view.baseRefName === "staging" ? tahaLaneLine(n, {
         files,
-        tahaApproved: ({ exactHead }) => tahaApprovedOnGitHub({ repo: REPO, gh, pullRequest: Number(n), headSha: view.headRefOid, exactHead }),
+        tahaApproved: ({ exactHead, guardOnly }) => tahaApprovedOnGitHub({ repo: REPO, gh, pullRequest: Number(n), headSha: view.headRefOid, exactHead, guardOnly }),
       }) : null;
       const root = fileURLToPath(new URL("..", import.meta.url));
       const dirs = proofSearchDirs(root, () => execFileSync("git", ["worktree", "list", "--porcelain"], { cwd: root, encoding: "utf8" }));

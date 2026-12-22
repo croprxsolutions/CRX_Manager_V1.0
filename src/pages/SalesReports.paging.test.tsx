@@ -210,6 +210,23 @@ describe('Sales Reports grouped Orders card', () => {
     expect(screen.getByText(/Export includes .* · filtered by "Atrazine"/)).toBeInTheDocument();
   });
 
+  it('#4196: spaces alone filter nothing, and spaces around a search do not change its rows or label', async () => {
+    H.replies.get_sales_report_with_total = { order_total: 1, groups: [group('Roundup PowerMax', 'p1'), group('Atrazine', 'p2')] };
+    render(<MemoryRouter initialEntries={['/?tab=by_product']}><SalesReports /></MemoryRouter>);
+    await waitFor(() => expect(screen.getByTestId('table-rows')).toHaveTextContent('2'));
+
+    fireEvent.change(screen.getByLabelText('Table search'), { target: { value: ' ' } });
+    expect(card('Total Revenue')).toHaveTextContent('$20');
+    fireEvent.click(screen.getByRole('button', { name: 'CSV' }));
+    expect(vi.mocked(exportToCSV).mock.calls[0][0]).toHaveLength(2);
+    expect(vi.mocked(exportToCSV).mock.calls[0][2]).toBe('sales_by_product');
+
+    fireEvent.change(screen.getByLabelText('Table search'), { target: { value: ' Atrazine ' } });
+    fireEvent.click(screen.getByRole('button', { name: 'CSV' }));
+    expect(vi.mocked(exportToCSV).mock.calls[1][0]).toEqual([group('Atrazine', 'p2')]);
+    expect(vi.mocked(exportToCSV).mock.calls[1][2]).toBe('sales_by_product_filtered');
+  });
+
   it.each([
     ['by_product', 'product', 'Roundup', 'p1'], ['by_customer', 'customer', 'Big Farm', 'c1'],
     ['by_month', 'month', '2026-10', null], ['by_sales_rep', 'sales_rep', 'Rep', 'r1'],

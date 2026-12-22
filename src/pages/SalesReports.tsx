@@ -333,10 +333,12 @@ export default function SalesReports() {
     setSearch('');
     setSort(NO_SORT);
   }, [tab, customerView]);
-  const detailData = useMemo(() => applyTableSearchSort(detailRows, DETAIL_SEARCH, search, sort.key, sort.dir),
-    [detailRows, search, sort]);
-  const summaryData = useMemo(() => applyTableSearchSort(summaryRows, SUMMARY_SEARCH, search, sort.key, sort.dir),
-    [summaryRows, search, sort]);
+  // Spaces alone are not a search: the rows and the download label must agree (#4196).
+  const tableSearch = search.trim();
+  const detailData = useMemo(() => applyTableSearchSort(detailRows, DETAIL_SEARCH, tableSearch, sort.key, sort.dir),
+    [detailRows, tableSearch, sort]);
+  const summaryData = useMemo(() => applyTableSearchSort(summaryRows, SUMMARY_SEARCH, tableSearch, sort.key, sort.dir),
+    [summaryRows, tableSearch, sort]);
 
   // ── Summary totals ──
   // Every row is whole-cent dollars: add them as integer cents, never as floating dollars (#3486).
@@ -369,7 +371,7 @@ export default function SalesReports() {
   const rows = tab === 'detail' ? detailData : summaryData;
   const rowCount = `${rows.length} ${tab === 'detail' ? 'line item' : 'group'}${rows.length === 1 ? '' : 's'}`;
   // Downloads hold only rows matching the table search, so every export says so (#4196).
-  const filterNote = search.trim() ? `filtered by "${search.trim()}"` : '';
+  const filterNote = tableSearch ? `filtered by "${tableSearch}"` : '';
 
   // ── Preset helper ──
   const applyPreset = (preset: string) => {

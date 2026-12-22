@@ -71,10 +71,14 @@ const FILE_CHECK_TIMEOUT_MS = 30_000;
 export async function checkCustomerDocumentFile(documentId: string, userId: string): Promise<'available' | 'missing' | 'unchecked'> {
   const stop = new AbortController();
   const timer = window.setTimeout(() => stop.abort(), FILE_CHECK_TIMEOUT_MS);
+  // The screen waits for this answer, so the limit covers the sign-in lookup too, not only the request.
+  const timedOut = new Promise<never>((_resolve, reject) => {
+    stop.signal.addEventListener('abort', () => reject(new Error('Document file check timed out')));
+  });
   try {
-    const { data: { session } } = await supabase.auth.getSession();
+    const { data: { session } } = await Promise.race([supabase.auth.getSession(), timedOut]);
     if (session?.user.id !== userId) return 'unchecked';
-    const response = await fetch(`${import.meta.env.VITE_SUPABASE_URL}/functions/v1/${FILES_FUNCTION}`, {
+    const request = fetch(`${import.meta.env.VITE_SUPABASE_URL}/functions/v1/${FILES_FUNCTION}`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -84,6 +88,7 @@ export async function checkCustomerDocumentFile(documentId: string, userId: stri
       body: JSON.stringify({ action: 'download', document_id: documentId }),
       signal: stop.signal,
     });
+    const response = await Promise.race([request, timedOut]);
     if (response.ok) return 'available';
     const body = await response.json() as { error?: unknown } | null;
     if (response.status === 404 && body?.error === FILE_NOT_FOUND) return 'missing';

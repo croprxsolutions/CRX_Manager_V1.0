@@ -4,7 +4,7 @@ import { useAuth } from '../../contexts/AuthContext';
 import { assertRpcResult, checkMutationResult, hasRpcCode, RpcErrorCodes, supabase } from '../../lib/db';
 import { logActivity } from '../../lib/activityLogger';
 import { checkCustomerDocumentFile, downloadCustomerDocumentFile, FILE_NOT_FOUND, uploadCustomerDocumentFile } from '../../lib/customerDocumentFiles';
-import { CHANGED_FILE, deliverUploadNotice, fileProblemsFor, LATE_FAILURE, listenForUploadNotices, noticeToast, recordFileCheck, RETRY_STOPPED, UPLOAD_STOPPED, type UploadNotice } from '../../lib/customerDocumentNotices';
+import { CHANGED_FILE, deliverUploadNotice, fileCheckToast, fileProblemsFor, LATE_FAILURE, listenForUploadNotices, noticeToast, recordFileCheck, RETRY_STOPPED, UPLOAD_STOPPED, type UploadNotice } from '../../lib/customerDocumentNotices';
 import { findUpload, possibleDuplicate, saveUpload, UploadRefused, type DocumentType, type UploadAttempt } from '../../lib/customerDocumentUploads';
 import { isDefinitiveRpcRejection } from '../../lib/idempotency';
 import { useIdempotencyKey } from '../../hooks/useIdempotencyKey';
@@ -339,6 +339,9 @@ export default function CustomerDocuments({ customerId, userId, open = true }: C
   };
 
   const handleFileChecked = (id: string, result: 'available' | 'missing' | 'unchecked') => {
+    // The page may have closed during the check: its answer belongs to no other customer or user.
+    if (!active.current) return;
+    toast(...fileCheckToast(result));
     setFileProblem(id, result);
     // An unclear answer can mean the document was removed elsewhere; drop stale rows.
     if (result === 'unchecked' && visible.current) void currentList.current();
@@ -348,6 +351,7 @@ export default function CustomerDocuments({ customerId, userId, open = true }: C
     setDownloadingId(document.id);
     try {
       await downloadCustomerDocumentFile(document.id, document.filename, document.mime_type);
+      setFileProblem(document.id, 'available');
     } catch (error: unknown) {
       Sentry.captureException(toSentryError(error), {
         extra: { context: 'CustomerDocuments.download', documentId: document.id },

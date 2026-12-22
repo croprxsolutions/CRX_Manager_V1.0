@@ -149,6 +149,15 @@ describe('customerDocumentFiles', () => {
       await expect(result).resolves.toBe('unchecked');
     });
 
+    it('gives up after 30 seconds when the sign-in lookup never answers', async () => {
+      mocks.getSession.mockReturnValue(new Promise(() => {}));
+      const settled = vi.fn();
+      void checkCustomerDocumentFile('doc-1', 'rep').then(settled);
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(settled).toHaveBeenCalledWith('unchecked');
+      expect(fetchMock).not.toHaveBeenCalled();
+    });
+
     it("never checks with another person's sign-in", async () => {
       mocks.getSession.mockResolvedValue({ data: { session: { access_token: 'jwt', user: { id: 'someone-else' } } } });
       await expect(checkCustomerDocumentFile('doc-1', 'rep')).resolves.toBe('unchecked');

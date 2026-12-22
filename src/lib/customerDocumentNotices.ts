@@ -22,6 +22,14 @@ export function noticeToast({ outcome, filename }: UploadNotice): ['success' | '
   }
 }
 
+export function fileCheckToast(result: 'available' | 'missing' | 'unchecked'): ['success' | 'warning' | 'error', string] {
+  switch (result) {
+    case 'available': return ['success', 'The document file is available'];
+    case 'missing': return ['error', 'The document file is still missing'];
+    case 'unchecked': return ['warning', 'Could not check the document file. Try again.'];
+  }
+}
+
 type Listener = (notice: UploadNotice) => void;
 
 // In memory for this tab only: a reload also ends any upload still running.

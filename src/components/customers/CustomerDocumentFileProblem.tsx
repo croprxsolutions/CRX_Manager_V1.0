@@ -2,7 +2,6 @@ import { useState } from 'react';
 import { AlertTriangle } from 'lucide-react';
 import { checkCustomerDocumentFile } from '../../lib/customerDocumentFiles';
 import Button from '../ui/Button';
-import { useToast } from '../ui/Toast';
 
 interface CustomerDocumentFileProblemProps {
   documentId: string;
@@ -14,16 +13,12 @@ interface CustomerDocumentFileProblemProps {
 
 /** A saved record whose stored file is missing or could not be checked: what to do, and a way to look again. */
 export default function CustomerDocumentFileProblem({ documentId, filename, userId, missing, onChecked }: CustomerDocumentFileProblemProps) {
-  const { toast } = useToast();
   const [checking, setChecking] = useState(false);
 
   const check = async () => {
     setChecking(true);
     const result = await checkCustomerDocumentFile(documentId, userId);
     setChecking(false);
-    if (result === 'available') toast('success', 'The document file is available');
-    else if (result === 'missing') toast('error', 'The document file is still missing');
-    else toast('warning', 'Could not check the document file. Try again.');
     onChecked(result);
   };
 

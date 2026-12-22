@@ -426,3 +426,37 @@ it('keeps a late missing-file warning when the page remounts the form while load
   view.rerender(form(true));
   expect(await screen.findByText(/its file is missing. Remove this record/)).toBeVisible();
 });
+
+it.each(['missing', 'unchecked'])('clears a %s warning once the file downloads', async (result) => {
+  await prepare();
+  savesRow();
+  mocks.check.mockResolvedValueOnce(result);
+  submit();
+  await screen.findByRole('button', { name: 'Check file for test.pdf' });
+  mocks.download.mockResolvedValueOnce(undefined);
+  fireEvent.click(screen.getByLabelText('Download test.pdf'));
+  await waitFor(() => expect(screen.queryByRole('button', { name: 'Check file for test.pdf' })).toBeNull());
+  expect(screen.getByLabelText('Download test.pdf')).toBeVisible();
+});
+
+it.each([
+  ['another customer', 'other-farm', 'rep'],
+  ['another user', 'farm', 'someone-else'],
+])('drops a file check that ends after the page moved to %s', async (_label, customerId, userId) => {
+  const view = await prepare();
+  savesRow();
+  mocks.check.mockResolvedValueOnce('missing');
+  submit();
+  const button = await screen.findByRole('button', { name: 'Check file for test.pdf' });
+  let answer!: (value: string) => void;
+  mocks.check.mockReturnValueOnce(new Promise((resolve) => { answer = resolve; }));
+  fireEvent.click(button);
+  view.rerender(form(true, customerId, userId));
+  await settle();
+  mocks.toast.mockClear();
+  mocks.read.mockClear();
+  await act(async () => answer('unchecked'));
+  await settle();
+  expect(mocks.toast).not.toHaveBeenCalled();
+  expect(mocks.read).not.toHaveBeenCalled();
+});

@@ -247,7 +247,7 @@ describe('CustomerContacts promotion whose reply is lost', () => {
     mocks.recoveryReadError = { code: '', message: 'TypeError: Failed to fetch', details: '', hint: '' };
     await openAddContact({ primary: true });
     saveContact();
-    await waitFor(() => expect(mocks.toast).toHaveBeenCalledWith('error', expect.stringContaining('we could not confirm they were made primary: Response lost.')));
+    await waitFor(() => expect(mocks.toast).toHaveBeenCalledWith('error', expect.stringContaining('we could not confirm whether they were made primary: Response lost.')));
     expect(mocks.toast).not.toHaveBeenCalledWith('error', expect.stringContaining('making them primary failed'));
     expect(mocks.toast).not.toHaveBeenCalledWith('success', expect.anything());
     expect(screen.getByRole('dialog', { name: /^Edit\s*Contact$/ })).toBeInTheDocument();

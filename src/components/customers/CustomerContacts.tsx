@@ -108,7 +108,7 @@ async function promoteContact(customerId: string, contactId: string): Promise<vo
 function promotionFailureMessage(reason: string, unconfirmed: boolean): string {
   const ended = /[.!?]$/.test(reason) ? reason : `${reason}.`;
   return unconfirmed
-    ? `Contact saved, but we could not confirm they were made primary: ${ended} Check the contact list, then press Save to try again, or Cancel to keep them as a regular contact.`
+    ? `Contact saved, but we could not confirm whether they were made primary: ${ended} Press Save to try again, or Cancel and check the contact list for the result.`
     : `Contact saved, but making them primary failed: ${ended} Press Save to try again, or Cancel to keep them as a regular contact.`;
 }
 

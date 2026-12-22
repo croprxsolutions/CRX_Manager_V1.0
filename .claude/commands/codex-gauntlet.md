@@ -113,8 +113,9 @@ Use `/codex-review` with the selected scope. If the direct Codex CLI fails to re
 **Order matters: the Sol proof comes last.** `.claude/commands/ship.md` (The review ladder and Step 6)
 sets which review a change gets and how many Luna rounds. A Sol-list change gets at most two rounds of
 `/codex-review` **Step 3A** (`gpt-6-luna` at xhigh, advisory, mints nothing), then **Step 3B**, the Sol
-proof (`write-codex-push-proof.mjs`), rerun after each fix until clean. Other code gets one Terra final
-review. Settle known findings before running Step 3B: the proof binds to the HEAD it reviewed.
+proof (`write-codex-push-proof.mjs`), rerun after each fix until clean. Other code gets the
+final review `ship.md` Step 6 names, normally Terra; code Terra helped build gets another reviewer.
+Settle known findings before running Step 3B: the proof binds to the HEAD it reviewed.
 
 **Do not invoke `codex review <scope>` directly — it self-recurses in this repo.** It loads this
 file and `AGENTS.md` as context, follows their "run a Codex review" instruction into a *nested*
@@ -178,7 +179,7 @@ Fix confirmed BLOCKER/HIGH findings through the normal safe development workflow
 After fixes:
 
 1. run the narrowest useful checks;
-2. re-run the same Codex review scope;
+2. re-run the same Codex review scope, within the round limits in `ship.md` Step 6: on a Sol-list change, fix what the second Luna round finds and go to Sol instead of a third;
 3. repeat until verdict is `SHIP` or `SHIP-WITH-FOLLOWUPS`.
 
 ### Step 6: Learning Capture

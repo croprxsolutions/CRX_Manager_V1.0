@@ -26,6 +26,7 @@ interface CancelSplitDraftProps {
 }
 
 const LOOK = ' Look on Field Invoices: cancelled drafts are no longer listed there.';
+const TIMEOUT_MS = 30_000;
 /** The server's answers about the split itself: what it found, then what to do while the split is still on screen. */
 const REFUSED = [
   [RpcErrorCodes.SPLIT_CANCEL_POSTED, 'was posted after you opened it. Nothing was cancelled.', ''],
@@ -83,7 +84,7 @@ export default function CancelSplitDraft({ setId, actorId, drafts, hasSourceJob,
         p_reason: reason,
         p_performed_by: actorId,
         p_idempotency_key: getKey(),
-      });
+      }).abortSignal(AbortSignal.timeout(TIMEOUT_MS)); // a stalled connection becomes "we don't know yet", which can be pressed again
       if (error) throw error;
       const saved = assertRpcResult<{ reason: string }>(data, 'cancel_field_app_split_draft').reason;
       resetKey();

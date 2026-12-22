@@ -52,6 +52,7 @@ posting do not change. Files: `src/components/field-invoices/useSplitSave.ts` (n
 - **The receipt or the first draft cannot be read:** nothing is written, the page says so, and Save tries again.
 - **The second save's reply is lost too:** the same rules apply again.
 - **A receipt older than 20 hours is never asked for,** by either the clock or the page's own timer. The page points to Field Invoices.
+- **Cancel draft** (#4430) also stops waiting after 30 seconds and says it isn't known yet; pressing again sends the same request.
 - **Double click:** one request.
 - **Two people:** no screen lets a second person re-save a split. An edit, post or cancel by another person is found by the check.
 - **Leaving the page during a save, or with one unanswered:** one general note says it may have been saved and to look in Field

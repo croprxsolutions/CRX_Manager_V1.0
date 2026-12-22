@@ -15,7 +15,8 @@ vi.mock('../lib/db', async () => {
     for (const name of ['select', 'eq', 'is', 'not', 'in', 'or', 'order', 'limit']) q[name] = () => q;
     return q;
   };
-  return { ...actual, supabase: { from, rpc: H.rpc, auth: { onAuthStateChange: (cb: (event: string, session: null) => void) => { H.signOut = () => cb('SIGNED_OUT', null); return { data: { subscription: { unsubscribe: () => {} } } }; } } }, supabaseUntyped: { from, rpc: H.rpc } };
+  const rpc = (...args: unknown[]) => { const reply = Promise.resolve(H.rpc(...args)); return Object.assign(reply, { abortSignal: () => reply }); };
+  return { ...actual, supabase: { from, rpc, auth: { onAuthStateChange: (cb: (event: string, session: null) => void) => { H.signOut = () => cb('SIGNED_OUT', null); return { data: { subscription: { unsubscribe: () => {} } } }; } } }, supabaseUntyped: { from, rpc } };
 });
 vi.mock('../lib/sentry', () => ({ Sentry: { captureException: vi.fn() } }));
 vi.mock('../components/ui/Toast', () => ({ useToast: () => ({ toast: H.toast }) }));

@@ -13,7 +13,7 @@ vi.mock('../../lib/db', async () => {
   const actual = await vi.importActual<typeof import('../../lib/db')>('../../lib/db');
   const query: Record<string, unknown> = { then: (resolve: (v: unknown) => unknown) => resolve(H.rows) };
   for (const name of ['select', 'eq', 'not', 'order']) query[name] = () => query;
-  return { ...actual, supabaseUntyped: { from: () => query, rpc: H.rpc },
+  return { ...actual, supabaseUntyped: { from: () => query, rpc: (...args: unknown[]) => ({ abortSignal: (signal: AbortSignal) => H.rpc(...args, signal) }) },
     supabase: { auth: { onAuthStateChange: (cb: typeof H.auth) => { H.auth = cb; return { data: { subscription: { unsubscribe: H.unsubscribe } } }; } } } };
 });
 vi.mock('../../lib/sentry', () => ({ Sentry: { captureException: vi.fn() } }));
@@ -71,7 +71,7 @@ describe('CancelSplitDraft', () => {
 
   it('sends the split, the versions shown and the reason in one call, then reloads', async () => {
     await submit();
-    expect(H.rpc.mock.calls).toEqual([['cancel_field_app_split_draft', {
+    expect(H.rpc.mock.calls.map((call) => call.slice(0, 2))).toEqual([['cancel_field_app_split_draft', {
       p_billing_set_id: 'set1', p_expected_versions: { a: 'v-a', b: 'v-b' }, p_reason: 'Wrong field', p_performed_by: 'admin1', p_idempotency_key: expect.any(String),
     }]]);
     expect(said()).toEqual(['success', 'Split draft cancelled (INV-b, INV-a).']);
@@ -118,6 +118,25 @@ describe('CancelSplitDraft', () => {
     await again();
     expect(said()).toEqual(['success', 'Split draft cancelled (INV-b, INV-a). The reason saved is the first one you entered: “Wrong field”.']);
     expect(H.rpc.mock.calls[1][1]).toEqual({ ...H.rpc.mock.calls[0][1], p_reason: 'Another reason' });
+  });
+
+  it('stops waiting for a stalled connection, says so, and the next press is the same request', async () => {
+    const clock = new AbortController();
+    const timeout = vi.spyOn(AbortSignal, 'timeout').mockReturnValue(clock.signal);
+    H.rpc.mockImplementationOnce((_name, _args, signal: AbortSignal) => new Promise((resolve) => {
+      signal.addEventListener('abort', () => resolve({ data: null, error: { message: 'TimeoutError: signal timed out', code: '' } }));
+    }));
+    show();
+    openWithReason();
+    fireEvent.click(confirmButton());
+    await waitFor(() => expect(H.rpc).toHaveBeenCalled());
+    expect(timeout).toHaveBeenCalledWith(30_000);
+    await act(async () => { clock.abort(); });
+    timeout.mockRestore();
+    expect(said()[1]).toMatch(/don’t know yet if INV-b, INV-a were cancelled/);
+    await again();
+    expect(said()[0]).toBe('success');
+    expect(H.rpc.mock.calls[1][1]).toEqual(H.rpc.mock.calls[0][1]);
   });
 
   it.each([

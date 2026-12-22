@@ -2,7 +2,7 @@
 // Pre-push skips the app type check and build only when no app file changed, and builds on any doubt.
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { allDeletes, edgeSourceTests, needsAppBuild, needsFreshnessCheck, needsMapCheck, needsPinCheck, needsRegistryCheck } from './prepush-needs-build.mjs';
 import { tempDir } from './lib/test-temp-dir.mjs';
@@ -122,5 +122,72 @@ try {
 const prePushHook = readFileSync('.husky/pre-push', 'utf8');
 assert.doesNotMatch(prePushHook, /\[\s*!?\s*-[defs]\s+["']?node_modules/,
   'pre-push must check packages through node, not a [ -d node_modules/... ] test');
+
+// The slow checks run side by side (2026-12-22 retro). Drive the real hook with every check stubbed: they
+// must overlap, the build must wait for the scan that reads dist/, and each one alone must block the push.
+const shell = process.platform === 'win32' ? 'C:\\Program Files\\Git\\bin\\bash.exe' : 'bash';
+if (existsSync(shell) || process.platform !== 'win32') {
+  // Each stub marks its start, waits up to 20 seconds for the other three, then passes or fails.
+  const stubs = `
+check() {
+  touch "$MARKS/$1.start"
+  tries=0
+  while [ "$(ls "$MARKS" | grep -c start)" -lt "$OVERLAP" ]; do
+    tries=$((tries + 1)); [ "$tries" -gt 200 ] && { echo "$1 ran alone"; return 1; }
+    sleep 0.1
+  done
+  [ "$1" = "$FAIL" ] && return 42
+  touch "$MARKS/$1.done"
+}
+git() { return 0; }
+node() {
+  case "$*" in
+    *private-artifacts.mjs*) check containment ;;
+    "scripts/prepush-needs-build.mjs") [ "$APP" = no ] && echo skip; return 0 ;;
+    *) return 0 ;;
+  esac
+}
+npx() { check list; }
+npm() {
+  case "$2" in
+    build) touch "$MARKS/build"; [ -f "$MARKS/containment.done" ] || { echo "build ran before the scan passed"; return 1; }; [ "$FAIL" != build ] ;;
+    check:code-health) check code-health ;;
+    *) check "$2" ;;
+  esac
+}
+. .husky/pre-push`;
+  const runHook = ({ fail = 'none', app = 'yes', overlap = '4' } = {}) => {
+    const marks = tempDir('crx-prepush-marks-');
+    const logs = tempDir('crx-prepush-logs-');
+    try {
+      const run = spawnSync(shell, ['-c', stubs, '.husky/pre-push', 'origin', 'https://example.invalid/r.git'], {
+        encoding: 'utf8', input: 'refs/heads/x abc refs/heads/x def\n',
+        env: { ...process.env, MARKS: marks.replaceAll('\\', '/'), TMPDIR: logs.replaceAll('\\', '/'), FAIL: fail, APP: app, OVERLAP: overlap },
+      });
+      return { status: run.status, out: `${run.stdout}${run.stderr}`, marks: readdirSync(marks), leftovers: readdirSync(logs) };
+    } finally {
+      rmSync(marks, { recursive: true, force: true });
+      rmSync(logs, { recursive: true, force: true });
+    }
+  };
+  const good = runHook();
+  assert.equal(good.status, 0, `all checks passing must allow the push, and they must overlap: ${good.out}`);
+  assert(good.marks.includes('build'), 'an app push must build');
+  assert.deepEqual(good.leftovers, [], 'the hook must remove its log folder');
+  const messages = {
+    containment: 'PRIVATE ARTIFACT CONTAINMENT FAILED', list: 'WHOLE-APP LIST TESTS FAILED', typecheck: 'TYPE CHECK FAILED',
+    'code-health': 'CODE-HEALTH CHECK FAILED', build: 'BUILD FAILED',
+  };
+  for (const [fail, message] of Object.entries(messages)) {
+    const bad = runHook({ fail });
+    assert.equal(bad.status, 1, `a failing ${fail} check must block the push: ${bad.out}`);
+    assert(bad.out.includes(message), `a failing ${fail} check must say so: ${bad.out}`);
+    assert.deepEqual(bad.leftovers, [], `the hook must remove its log folder after a failing ${fail} check`);
+  }
+  assert(!runHook({ fail: 'containment' }).marks.includes('build'), 'a failed scan must stop the build');
+  // A push with no app files runs only the scan, and the scan must still block it.
+  assert.equal(runHook({ app: 'no', overlap: '1' }).status, 0, 'a clean docs push must pass');
+  assert.equal(runHook({ app: 'no', overlap: '1', fail: 'containment' }).status, 1, 'a failed scan must block a docs push');
+}
 
 console.log('PASS - pre-push skips the build and the map check only when none of their inputs changed.');

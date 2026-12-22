@@ -94,6 +94,33 @@ export function isWholeCentDollarInput(
   return Number.isSafeInteger(parseDollarsToCentsSigned(value));
 }
 
+/** Shown when a typed amount carries a sign or is not a plain dollar amount. */
+export const POSITIVE_AMOUNT_MESSAGE = 'Enter a positive amount, such as $125.00.';
+
+export type DollarEntry = { cents: number; problem: null } | { cents: null; problem: string };
+
+/**
+ * Read an amount staff typed into a money box that only takes positive dollars.
+ *
+ * parseDollarsToCents drops a minus sign, so "-100" reached money RPCs as $100 (#3874, #4055, #4048).
+ * This reads the text as typed and REFUSES any sign, parentheses, exponent or other text instead of
+ * guessing. Blank and zero are 0 with no problem: the caller decides whether 0 is allowed.
+ * One leading "$" and correctly grouped thousands commas are accepted.
+ *
+ * Use it on a text box (inputMode="decimal"), not type="number": a number box drops characters it does
+ * not know when they are pasted, so "(100)" or a typographic minus would arrive here as a plain 100.
+ */
+export function readDollarEntry(input: string): DollarEntry {
+  const text = input.trim();
+  if (!text) return { cents: 0, problem: null };
+  const bare = text.replace(/^\$\s*/, '');
+  if (bare.includes(',') && !/^\d{1,3}(,\d{3})+(\.\d*)?$/.test(bare)) return { cents: null, problem: POSITIVE_AMOUNT_MESSAGE };
+  const plain = bare.replace(/,/g, '');
+  if (/^\d*\.\d{3,}$/.test(plain)) return { cents: null, problem: MONEY_PRECISION_MESSAGE };
+  const cents = isWholeCentDollarInput(plain) ? parseDollarsToCents(plain) : null;
+  return cents === null ? { cents: null, problem: POSITIVE_AMOUNT_MESSAGE } : { cents, problem: null };
+}
+
 /**
  * Parse a dollar string into cents (integer), preserving leading minus signs
  * so negative inputs like "-50" parse to -5000.

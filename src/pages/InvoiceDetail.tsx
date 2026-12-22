@@ -31,7 +31,7 @@ import { INVOICE_BILL_TO_COLUMNS, invoiceEmailKey, type InvoiceBillTo } from '..
 import { useIdempotencyKey } from '../hooks/useIdempotencyKey';
 import { useSaveShortcut } from '../hooks/useSaveShortcut';
 import { generateIdempotencyKey, getIdempotencyBindingRejection, getIdempotencyMismatchResult, isDefinitiveRpcRejection, isMissingIntentBindingColumn, legacyIntentChanged } from '../lib/idempotency';
-import { MONEY_PRECISION_MESSAGE, parseDollarsToCents } from '../lib/parseCents';
+import { parseDollarsToCents, readDollarEntry } from '../lib/parseCents';
 import PriceInput from '../components/invoices/PriceInput';
 import { linePriceProblem } from '../lib/priceProblem';
 import VendorSelect from '../components/orders/VendorSelect';
@@ -405,7 +405,7 @@ export default function InvoiceDetail({ routeArea }: { routeArea?: 'field' | 'ch
     targetInvoiceId: string;
     amountCents: number;
   } | null>(null);
-  const applyCreditAmountCents = parseDollarsToCents(applyCreditAmount);
+  const applyCreditAmountCents = readDollarEntry(applyCreditAmount).cents;
   const applyCreditIntentScope = JSON.stringify([
     selectedCreditId,
     id || '',
@@ -1817,9 +1817,9 @@ export default function InvoiceDetail({ routeArea }: { routeArea?: 'field' | 'ch
   // amount validation prevents it from firing in this flow): excess
   // payment becomes a prepay credit instead of erroring.
   const handlePayment = async () => {
-    const amountCents = parseDollarsToCents(payAmount);
+    const { cents: amountCents, problem } = readDollarEntry(payAmount);
     if (amountCents === null) {
-      toast('error', MONEY_PRECISION_MESSAGE);
+      toast('error', problem);
       return;
     }
     if (amountCents <= 0) {
@@ -2010,8 +2010,8 @@ export default function InvoiceDetail({ routeArea }: { routeArea?: 'field' | 'ch
   };
 
   const handleApplyCredit = async () => {
-    const amountCents = parseDollarsToCents(applyCreditAmount);
-    if (amountCents === null) { toast('error', MONEY_PRECISION_MESSAGE); return; }
+    const { cents: amountCents, problem } = readDollarEntry(applyCreditAmount);
+    if (amountCents === null) { toast('error', problem); return; }
     if (amountCents <= 0) { toast('error', 'Enter a valid amount to apply'); return; }
     if (!selectedCreditId) { toast('error', 'Select a credit memo to apply'); return; }
     if (!profile) { toast('error', 'Cannot apply credit — profile not loaded. Please refresh.'); return; }
@@ -3332,16 +3332,15 @@ export default function InvoiceDetail({ routeArea }: { routeArea?: 'field' | 'ch
         <div className="space-y-4">
           <Input
             label="Amount ($)"
-            type="number"
+            type="text"
+            inputMode="decimal"
             value={payAmount}
             disabled={payingInvoice}
             onChange={(e) => { setPayAmount(e.target.value); setEarlyPayPriorAmount(null); setPayAllocationCents(null); }}
-            min={0}
-            step={0.01}
           />
           {/* M5: the early-pay offer, judged by today (this form records today's payments). */}
           {earlyPay && invoice.invoice_type && (() => {
-            const typed = parseDollarsToCents(payAmount);
+            const typed = readDollarEntry(payAmount).cents;
             const allocated = payAllocationCents ?? Math.min(typed ?? 0, invoice.balance_cents || 0);
             const line = earlyPayLine({
               invoiceType: invoice.invoice_type, balanceCents: invoice.balance_cents || 0, offerCents: earlyPay.takenCents > 0 ? 0 : earlyPay.offerCents,
@@ -3418,11 +3417,10 @@ export default function InvoiceDetail({ routeArea }: { routeArea?: 'field' | 'ch
           </div>
           <Input
             label="Amount to apply ($)"
-            type="number"
+            type="text"
+            inputMode="decimal"
             value={applyCreditAmount}
             onChange={(e) => setApplyCreditAmount(e.target.value)}
-            min={0}
-            step={0.01}
             disabled={applyingCredit || Boolean(unresolvedApplyCreditIntent)}
           />
           {unresolvedApplyCreditIntent && (

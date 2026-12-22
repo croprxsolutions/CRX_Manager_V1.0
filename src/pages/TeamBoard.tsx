@@ -247,7 +247,10 @@ export default function TeamBoard() {
     fetchNotes();
   });
 
+  const activityRequest = useRef(0);
   const fetchGlobalActivity = useCallback(async () => {
+    // Each read takes a number; only the newest read may set the rows, the error or the spinner.
+    const seq = ++activityRequest.current;
     setActivityLoading(true);
     // A thrown read must not leave the log spinning, so the flag is reset in finally.
     try {
@@ -276,6 +279,7 @@ export default function TeamBoard() {
     }
 
     const { data, error } = await query;
+    if (seq !== activityRequest.current) return;
 
     if (error) {
       Sentry.captureException(error, { tags: { source: 'fetch', action: 'load_activity_log' } });
@@ -318,17 +322,19 @@ export default function TeamBoard() {
         user: userMap[a.user_id],
       }));
 
+      if (seq !== activityRequest.current) return;
       setGlobalActivities(enriched);
     } else {
       setGlobalActivities([]);
     }
     } catch (err) {
+      if (seq !== activityRequest.current) return;
       // A thrown read: say so and drop the old rows, which belong to a different filter.
       Sentry.captureException(err, { tags: { source: 'fetch', action: 'load_activity_log' } });
       toast('error', 'Failed to load activity log. Please try again.');
       setGlobalActivities([]);
     } finally {
-      setActivityLoading(false);
+      if (seq === activityRequest.current) setActivityLoading(false);
     }
   }, [activityDateFrom, activityDateTo, activityUser, activityAction, toast]);
 

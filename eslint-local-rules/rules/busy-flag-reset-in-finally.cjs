@@ -86,7 +86,7 @@ module.exports = {
     };
 
     // Is `node` inside a try block (not its finally/catch) whose finalizer or handler resets `name`?
-    const covered = (node, name, fn) => {
+    const covered = (node, name, fn, flagPos) => {
       for (let p = node.parent, child = node; p && p !== fn; child = p, p = p.parent) {
         // work inside the catch is covered when the finally resets the flag
         if (p.type === 'TryStatement' && child === p.handler && p.finalizer && callsWithFalse(p.finalizer, name)) return true;
@@ -95,7 +95,20 @@ module.exports = {
             // a catch that handles the error (no re-throw) lets the code after the try run, and that code resets the flag
             (p.handler && (callsWithFalse(p.handler, name) || !hasThrow(p.handler))))) return true;
       }
-      return false;
+      // the flag is already off once an earlier try/finally that resets it has finished
+      let finishedBefore = false;
+      (function walk(n) {
+        if (finishedBefore || !n || typeof n.type !== 'string') return;
+        if (n.type === 'TryStatement' && n.finalizer && n.range[1] < node.range[0] && n.range[0] > flagPos &&
+          callsWithFalse(n.finalizer, name)) { finishedBefore = true; return; }
+        for (const key of Object.keys(n)) {
+          if (key === 'parent') continue;
+          const c = n[key];
+          if (Array.isArray(c)) c.forEach(walk);
+          else if (c && typeof c.type === 'string') walk(c);
+        }
+      })(fn.body);
+      return finishedBefore;
     };
 
     return {
@@ -115,7 +128,7 @@ module.exports = {
         (function walk(n) {
           if (bad || !n || typeof n.type !== 'string') return;
           if (n !== fn && isFn(n)) return; // other functions have their own flow
-          if (n.type === 'AwaitExpression' && n.range[0] > node.range[1] && !covered(n, name, fn)) { bad = true; return; }
+          if (n.type === 'AwaitExpression' && n.range[0] > node.range[1] && !covered(n, name, fn, node.range[1])) { bad = true; return; }
           for (const key of Object.keys(n)) {
             if (key === 'parent') continue;
             const c = n[key];

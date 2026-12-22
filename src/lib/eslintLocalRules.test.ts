@@ -509,6 +509,8 @@ ruleTester.run('busy-flag-reset-in-finally', busyFlagRule, {
     `async function f() { setSaving(true); try { await save(); } catch (e) { toast(e); } setSaving(false); }`,
     // newer request owns the flag on purpose
     `async function f() { const seq = ++s.current; setLoading(true); await load(); if (seq !== s.current) return; setLoading(false); }`,
+    // an await AFTER a finished try/finally: the flag is already off
+    `async function f() { setLoading(true); try { await load(); } finally { setLoading(false); } await logVisit(); }`,
     // no await at all
     `function f() { setLoading(true); setLoading(false); }`,
   ],

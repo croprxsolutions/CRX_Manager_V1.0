@@ -102,7 +102,7 @@ describe('CancelSplitDraft', () => {
   it('says a refusal cancelled nothing, without the server code', async () => {
     H.rpc.mockResolvedValue({ data: null, error: { code: 'P0001', message: 'JOB_HAS_BATCHED_COMMISSIONS: invoice INV-a has pending commissions in an active payout batch' } });
     await submit();
-    expect(said()).toEqual(['error', 'Split INV-b, INV-a was not cancelled. invoice INV-a has pending commissions in an active payout batch']);
+    expect(said()).toEqual(['error', 'Split INV-b, INV-a was not cancelled. invoice INV-a has pending commissions in an active payout batch.']);
     expect(H.log).not.toHaveBeenCalled();
   });
 
@@ -121,14 +121,24 @@ describe('CancelSplitDraft', () => {
     ['the server refuses the retry', () => { H.rpc.mockResolvedValueOnce(REFUSED); }, /too many deletes/],
     ['another reply is lost', () => { H.rpc.mockResolvedValueOnce(LOST); }, /No answer came back/],
     ['it was posted since', () => { H.rows = { data: [draft('a', { status: 'posted' }), draft('b')], error: null }; }, /was posted/],
-    ['it changed since', () => { H.rows = { data: [draft('a')], error: null }; }, /changed after you opened it/],
+    ['it changed since', () => { H.rows = { data: [draft('a', { invoice_post_version: 'v2' }), draft('b')], error: null }; }, /changed after you opened it/],
   ])('after a lost reply, never says nothing was cancelled when %s', async (_name, arrange, message) => {
     H.rpc.mockResolvedValueOnce(LOST);
     await submit();
     arrange();
     await again();
     expect(said()[1]).toMatch(message);
+    expect(said()[1]).toMatch(/don’t know yet if INV-b, INV-a were cancelled/);
     expect(said()[1]).not.toMatch(/nothing was cancelled|not cancelled/i);
+  });
+
+  it('after a lost reply that cancelled only one because the other was posted, the retry gets that answer', async () => {
+    H.rpc.mockResolvedValueOnce(LOST).mockResolvedValueOnce({ data: 1, error: null });
+    await submit();
+    H.rows = { data: [draft('a', { status: 'posted' }), draft('b', { deleted_at: '2026-12-22' })], error: null };
+    await again();
+    expect(H.rpc.mock.calls[1]).toEqual(H.rpc.mock.calls[0]);
+    expect(said()[1]).toMatch(/^Only 1 of 2 invoices .* and your reason was not saved/);
   });
 
   it('keeps the lost-reply warning in the dialog, even after going back, until the server answers', async () => {

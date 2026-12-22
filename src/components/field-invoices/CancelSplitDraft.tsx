@@ -51,7 +51,7 @@ export default function CancelSplitDraft({ setId, actorId, drafts, hasSourceJob,
   const one = ids.length === 1;
   const names = drafts.map((d) => d.invoice_number || 'a draft with no number').join(', ');
   const unknown = `No answer came back, so we don’t know yet if ${names} ${one ? 'was' : 'were'} cancelled.`;
-  const nothing = unanswered ? '' : ' Nothing was cancelled.';
+  const nothing = unanswered ? unknown : 'Nothing was cancelled.';
 
   /** Ends this attempt. `next` is advice that only makes sense while this split is still on screen. */
   const finish = (type: 'success' | 'error', message: string, next = '') => {
@@ -71,12 +71,14 @@ export default function CancelSplitDraft({ setId, actorId, drafts, hasSourceJob,
     if (error) throw error;
     if (!Array.isArray(data)) throw new Error('The split invoice read returned no list');
     const live = (data as SplitMember[]).filter((m) => !isRemovedMember(m));
-    if (live.some((m) => !isOpenDraft(m))) return [`Split ${names} was posted after you opened it.${nothing}`];
-    if (live.length === 0) return unanswered ? null : [`Split ${names} was already cancelled.`];
+    // Some of these are gone after a lost reply, so the first request may have done it: the same key gets its answer.
+    if (unanswered && !drafts.every((d) => live.some((m) => m.id === d.id))) return null;
+    if (live.some((m) => !isOpenDraft(m))) return [`Split ${names} was posted after you opened it. ${nothing}`];
+    if (live.length === 0) return [`Split ${names} was already cancelled.`];
     const shown = new Map(drafts.map((d) => [d.id, d.invoice_post_version]));
     const same = live.length === shown.size
       && live.every((m) => Boolean(m.invoice_post_version) && shown.get(m.id) === m.invoice_post_version);
-    return same ? null : [`Split ${names} changed after you opened it.${nothing}`, ' Check it, then cancel again.'];
+    return same ? null : [`Split ${names} changed after you opened it. ${nothing}`, ' Check it, then cancel again.'];
   };
 
   const cancelDrafts = async (reason: string) => {
@@ -115,7 +117,7 @@ export default function CancelSplitDraft({ setId, actorId, drafts, hasSourceJob,
       else finish('success', `Split draft cancelled (${names}).`);
     } catch (err) {
       Sentry.captureException(toSentryError(err), { tags: { action: 'cancel_split_draft' } });
-      const refusal = sent && isDefinitiveRpcRejection(err) ? sanitizeError(err).replace(/^[A-Z_]+:\s*/, '') : '';
+      const refusal = sent && isDefinitiveRpcRejection(err) ? sanitizeError(err).replace(/^[A-Z_]+:\s*/, '').replace(/[^.!?]$/, '$&.') : '';
       const why = refusal || (sent ? '' : 'The split could not be checked.');
       if (why && !unanswered) {
         toast('error', `Split ${names} was not cancelled. ${why}${!sent && shownRef.current ? ' Try again.' : ''}`);

@@ -24,7 +24,7 @@ Include relevant untracked files from status in every scope decision. Preserve u
 
 ## Step 2: Dispatch reviewer subagents (in PARALLEL)
 
-For each category that flipped to true, dispatch the matching subagent. CRITICAL: send ALL applicable Agent tool calls in a single message so they run concurrently — sequential dispatch wastes minutes.
+For each category that flipped to true, dispatch the matching subagent. Send the applicable Agent tool calls in one message so they run at the same time; one after another wastes minutes.
 
 | If this changed... | Dispatch this subagent |
 |--------------------|------------------------|

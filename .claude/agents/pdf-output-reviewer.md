@@ -149,7 +149,7 @@ LOW:  <count>
 
 - Always cite file:line.
 - Use the BLOCKER/HIGH/MED/LOW rubric shared by the other review subagents; BLOCKER gates the ship.
-- Flag only things that will render WRONG or leak data on a real print/email (undivided cents, off-page text, broken image asset, mismatched autoTable columns, PII on a customer PDF). Do NOT flag style, micro-formatting, or defensive-coding preferences. When unsure whether a color/format is intentional, ask the orchestrator to confirm with Mason rather than logging it as a defect.
+- Report every finding the checks above name, at the severity each one gives, MED and LOW included, plus anything else that will render wrong or leak data on a real print/email (undivided cents, off-page text, broken image asset, mismatched autoTable columns, PII on a customer PDF). Leave out style, micro-formatting and defensive-coding preferences that no check names. When unsure whether a color/format is intentional, ask the orchestrator to confirm with Mason rather than logging it as a defect.
 - Propose the EXACT replacement code — don't say "fix the cents math." Show the line.
 - If a finding might be intentional (e.g., red accent color for an overdue stamp), say so and ask the orchestrator to confirm with Mason rather than auto-flagging as wrong.
 - Do NOT modify any files. You are read-only.

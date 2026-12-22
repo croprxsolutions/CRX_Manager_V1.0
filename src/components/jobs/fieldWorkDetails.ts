@@ -29,6 +29,8 @@ export interface FieldWorkDetails {
 const unique = (values: string[]) => [...new Set(values)];
 /** The API returns at most this many rows per read (Supabase default max-rows). */
 const TANK_INPUT_READ_CAP = 1000;
+/** Tanks per input read: about 100 ids in one address made the gateway answer 502, losing every tank (#3858). */
+const INPUT_READ_BATCH = 50;
 const amount = (value: number) => Number(value).toLocaleString('en-US', { maximumFractionDigits: 3 });
 
 interface FieldTagRow {
@@ -214,12 +216,15 @@ async function readTanks(ids: string[]): Promise<Map<string, TankInfo>> {
   }
   const revisions = unique([...loads.values()].map((l) => l.current_revision_id ?? '').filter(Boolean));
   // Earlier tanks can take a single read past the row cap. Compare only complete, counted pages.
-  const inputs = await fetchAllRowsForIds<InputRow, string>(revisions, (chunk, from, to) =>
-    supabaseUntyped.from('field_load_inputs')
-      .select('id, load_id, revision_id, product_name, input_amount, input_unit, is_carried_in, stock_amount, stock_unit', { count: 'exact' })
-      .in('revision_id', chunk).order('id').range(from, to));
-  if (inputs.error) throw inputs.error;
-  const inputRows = (inputs.data ?? []) as InputRow[];
+  const inputRows: InputRow[] = [];
+  for (let at = 0; at < revisions.length; at += INPUT_READ_BATCH) {
+    const inputs = await fetchAllRowsForIds<InputRow, string>(revisions.slice(at, at + INPUT_READ_BATCH), (chunk, from, to) =>
+      supabaseUntyped.from('field_load_inputs')
+        .select('id, load_id, revision_id, product_name, input_amount, input_unit, is_carried_in, stock_amount, stock_unit', { count: 'exact' })
+        .in('revision_id', chunk).order('id').range(from, to));
+    if (inputs.error) throw inputs.error;
+    for (const row of inputs.data ?? []) inputRows.push(row);
+  }
   for (const id of ids) {
     const load = loads.get(id);
     if (load) tanks.set(load.id, tankInfo(load, loads, inputRows));

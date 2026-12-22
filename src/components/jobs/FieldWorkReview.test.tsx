@@ -15,6 +15,8 @@ const defaultTables = (): Record<string, unknown[]> => ({
 });
 let tables = defaultTables();
 let tableError: { message: string } | null = null;
+// How many tanks each input read asked for.
+let inputReads: number[] = [];
 // Only these tables fail to read.
 let failing: Record<string, { message: string }> = {};
 vi.mock('../../lib/db', () => ({
@@ -31,7 +33,7 @@ vi.mock('../../lib/db', () => ({
         const range = (from: number, to: number) => Promise.resolve({
           data: rows.slice(from, to + 1), count: rows.length, error: tableError,
         });
-        return { select: () => ({ in: () => ({ order: () => ({ range }) }) }) };
+        return { select: () => ({ in: (_: string, ids: string[]) => { inputReads.push(ids.length); return { order: () => ({ range }) }; } }) };
       }
       return { select: () => ({ eq: result, in: result }) };
     },
@@ -97,7 +99,7 @@ describe('fieldWorkReviewModel', () => {
 
 describe('FieldWorkReview', () => {
   beforeEach(() => {
-    rpc.mockReset(); toast.mockReset(); onJobClosed.mockReset(); tables = defaultTables(); tableError = null; failing = {}; captureException.mockReset();
+    rpc.mockReset(); toast.mockReset(); onJobClosed.mockReset(); tables = defaultTables(); tableError = null; failing = {}; inputReads = []; captureException.mockReset();
     creator.mockReset(); creator.mockImplementation(() => ({ data: { created_by: 'someone-else', customer_id: 'C1' }, error: null }));
   });
 
@@ -359,6 +361,8 @@ describe('FieldWorkReview', () => {
       .mockResolvedValueOnce({ data: { success: true }, error: null })
       .mockResolvedValueOnce({ data: work({ passes: [from('R1', 'L1', { duplicate: false, review_decision: 'removed' }), from('R2', 'OK', { duplicate: false })] }), error: null });
     show();
+    // A long chain is read in short requests: one long address fails at the gateway and loses every tank.
+    await waitFor(() => expect(inputReads).toEqual([50, 50, 3]));
     expect(await screen.findByText(/^This pass cannot be filed.*Remove it only if it repeats another pass.*If it is real spraying, leave it/)).toBeVisible();
     expect(screen.getByText('Differs from the other pass on this field and day in: gallons per acre, tanks.')).toBeVisible();
     expect(decisions()).toEqual([expect.stringMatching(/^Remove pass .*, pass 1$/)]);

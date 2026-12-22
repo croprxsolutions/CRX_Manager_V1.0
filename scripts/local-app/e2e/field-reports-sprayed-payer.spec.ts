@@ -2,6 +2,7 @@
  * Taha's 2026-12-09 audit, both fixes on the local test copy (invented data, office admin):
  *  1. (#3242) a job planned at 100 ac / 200 Gal, finished through the real complete_job with 80 ac sprayed, prints
  *     80 ac / 160 Gal on the Chemical Application Report, the Chemical Summary and the applicator sheet.
+ *     The field's current crop never stands in for a crop the finished job did not save (#3482).
  *  2. (#3150) the season acres report credits the field's payer (grower B), not the job's customer (grower A).
  */
 import { randomUUID } from 'node:crypto';
@@ -45,7 +46,7 @@ test.beforeAll(() => {
   expect(admin).toMatch(/^[0-9a-f-]{36}$/);
   localSql(`BEGIN;
     INSERT INTO public.customers (id, farm_name) VALUES ('${ids.growerA}', 'Invented Job Farm ${run}'), ('${ids.growerB}', '${growerB}');
-    INSERT INTO public.fields (id, customer_id, field_name, total_acres) VALUES ('${ids.field}', '${ids.growerB}', 'Payer Field ${run}', 100);
+    INSERT INTO public.fields (id, customer_id, field_name, total_acres, crop_type) VALUES ('${ids.field}', '${ids.growerB}', 'Payer Field ${run}', 100, 'Soybeans');
     INSERT INTO public.field_billing_defaults (field_id, customer_id, split_pct, is_primary) VALUES ('${ids.field}', '${ids.growerB}', 100, true);
     INSERT INTO public.jobs (id, job_number, customer_id, job_date, season, status, total_acres)
       VALUES ('${ids.job}', '${jobNumber}', '${ids.growerA}', CURRENT_DATE, public.compute_season(CURRENT_DATE), 'in_progress', 100);
@@ -111,6 +112,21 @@ test('partial spray prints the sprayed figures; season acres credit the payer', 
   // This sheet format prints the rate, not a total; its acres and the billing split must follow the spray.
   expect(sheet).toMatch(/Total acres: 80\b/);
   expect(sheet).toMatch(new RegExp(`Billing Splits Customer Acres % of Job Phone ${growerB} 80 100%`));
+
+  // The job page builds the same report from its own state.
+  const detailReport = async (name: string) => {
+    await page.goto(`/jobs/${ids.job}`);
+    await expect(page.getByRole('heading', { name: jobNumber, exact: true })).toBeVisible();
+    const text = await save(() => page.getByRole('button', { name: 'Chem Report', exact: true }).click(), name);
+    test.info().annotations.push({ type: name, description: text.slice(0, 1500) });
+    return text;
+  };
+  // The job saved no crop, and the field is in soybeans today.
+  for (const printed of [report, sheet, await detailReport('detail-no-saved-crop.pdf')]) expect(printed).not.toContain('Soybeans');
+  localSql(`UPDATE public.job_fields SET crop = 'Corn' WHERE job_id = '${ids.job}';`);
+  const savedCrop = await detailReport('detail-saved-crop.pdf');
+  expect(savedCrop).toContain('Corn');
+  expect(savedCrop).not.toContain('Soybeans');
 
   // Season acres report as the signed-in admin (authenticated role, the admin's id), as the app's call runs.
   const seasonRows = JSON.parse(localSql(`BEGIN;

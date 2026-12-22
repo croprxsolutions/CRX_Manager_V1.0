@@ -20,11 +20,11 @@ const cases: [string, string][][] = [
   [['5.50', '1.13'], ['25.75', '1.14'], ['3.33', '1.333333']], // rounded per line, then added
 ];
 
-const cents = (text: string | null) => Number((text ?? '').replace(/[^0-9]/g, ''));
+const cents = (text: string | null) => Number((text ?? '').replace(/[^0-9-]/g, ''));
 
 test('Quick Delivery previews the exact amount the database saves', async ({ page, baseURL }) => {
   test.setTimeout(180_000);
-  expect(IS_SCREEN_WALK, 'Run only in a checkout-owned screen-walk lane').toBe(true);
+  test.skip(!IS_SCREEN_WALK, 'Runs only in a checkout-owned screen-walk lane');
   expect(baseURL).toBe(APP_URL);
   const customer = randomUUID();
   const suffix = customer.slice(0, 8);
@@ -66,7 +66,7 @@ test('Quick Delivery previews the exact amount the database saves', async ({ pag
       const total = cents(await page.getByRole('row').filter({ hasText: 'Total:' }).getByRole('cell').nth(1).textContent());
       await page.getByRole('button', { name: /create quick delivery/i }).click();
       const confirmation = page.getByText(/Create delivery for/);
-      const confirmed = cents((await confirmation.textContent())!.match(/totaling (\$[\d,.]+\d)/)![1]);
+      const confirmed = cents((await confirmation.textContent())!.match(/totaling (-?\$[\d,.]+\d)/)![1]);
       const reply = page.waitForResponse((r) => r.url().startsWith(API_URL) && r.url().endsWith('/rpc/create_quick_delivery'));
       await page.getByRole('button', { name: 'Create', exact: true }).click();
       const response = await reply;
@@ -82,7 +82,6 @@ test('Quick Delivery previews the exact amount the database saves', async ({ pag
       expect.soft([total, confirmed], `totals for ${JSON.stringify(lines)}`).toEqual([saved.invoice, saved.order]);
     }
   } finally {
-    writeFileSync(test.info().outputPath('preview-vs-saved.txt'), table.map((r) => JSON.stringify(r)).join('\n'));
     const orders = `SELECT id FROM public.orders WHERE customer_id='${customer}'`;
     const deliveries = `SELECT id FROM public.deliveries WHERE customer_id='${customer}'`;
     const invoices = `SELECT id FROM public.invoices WHERE customer_id='${customer}'`;
@@ -104,5 +103,6 @@ test('Quick Delivery previews the exact amount the database saves', async ({ pag
       DELETE FROM public.customers WHERE id='${customer}';
       DELETE FROM public.products WHERE id IN (${productIds});
       COMMIT;`);
+    writeFileSync(test.info().outputPath('preview-vs-saved.txt'), table.map((r) => JSON.stringify(r)).join('\n'));
   }
 });

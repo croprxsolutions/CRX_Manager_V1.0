@@ -87,6 +87,8 @@ without touching `jobs`. Live: 0 dispatch rows disagree with their location's jo
   The license trigger decides once and reports the expiry it let through, which is what history records.
 - Assignment history lines are written only by the database functions; signed-in users cannot add them directly.
 - The license rows are held from the check to commit on every assignment route.
+- The warning reflects the licenses on file when the check runs (Mason, 2026-12-21, relayed by the coordinating
+  session: "Yes, that's fine"). A license entered at the same instant counts as entered afterwards; no more locking for it.
   `app.admin_override` is not used, because it also unlocks other guards: a rep's confirmation must not unlock a billed job.
 - Retry: the confirmation is part of the request fingerprint, so "continue" uses a new key, and an exact retry returns
   the saved result without a second row or notice.
@@ -106,6 +108,11 @@ without touching `jobs`. Live: 0 dispatch rows disagree with their location's jo
   one that comes second sees the edited license and warns.
 - C7. When the license changes during a confirmed whole-job assignment, then history matches the license the check saw.
 - C6. When the job is deleted, then the whole-job assignment is refused with nothing changed, confirmed or not.
+
+## Settled for Luna
+
+- A license inserted between the check and the save gives no warning or history note: accepted by Mason, 2026-12-21. It
+  equals entering the license just after the assignment, which has always been allowed.
 
 ## Recovery
 

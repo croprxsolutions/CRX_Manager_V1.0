@@ -8,6 +8,8 @@
 -- warning; the dispatch routes now name every expired applicator in the request (the whole-job route gives the date).
 -- With confirmation (p_license_override) the assignment proceeds and history records the expired license. Untracked licenses stay allowed; the expiry rule is
 -- unchanged. The whole-job applicator follows the Job Schedule page, as save_job already does.
+-- Decided rule (Mason, 2026-12-21): the warning reflects the licenses on file when the check runs. A license ENTERED at
+-- the same instant as an assignment counts as entered after it, with no warning; no further locking for that case.
 -- app.admin_override is NOT widened (it also unlocks other guards); assign_job_applicator uses a new
 -- transaction-local app.license_warning_confirmed around its own job update only.
 -- Contract: docs/plans/2026-12-21-dispatch-db-fixes-CONTRACT.md parts A and C.

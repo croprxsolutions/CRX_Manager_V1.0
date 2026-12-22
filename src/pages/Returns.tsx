@@ -754,9 +754,9 @@ export default function Returns() {
         const { restocked_count } = assertRpcResult<{ restocked_count: number }>(data, 'receive_return');
 
         receiveIdem.resetKey();
+        // receive_return writes the activity line itself; a second one here doubled every receipt (#4404).
         // A return whose lines are all "do not restock" is received without adding stock.
         const stock = restocked_count > 0 ? 'inventory restocked' : 'nothing restocked';
-        await logActivity({ event: 'return_received', description: `Return ${activeReturn.return_number} received, ${stock}`, performedBy: profile.id, entityType: 'return', entityId: activeReturn.id });
         toast('success', `Return received, ${stock}`);
       },
       toast,

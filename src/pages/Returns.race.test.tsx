@@ -120,6 +120,7 @@ vi.mock('../lib/criticalAction', () => ({
 
 import { MemoryRouter } from 'react-router-dom';
 import Returns from './Returns';
+import { logActivity } from '../lib/activityLogger';
 
 describe('Returns loading and retry behavior', () => {
   beforeEach(() => {
@@ -506,6 +507,7 @@ describe('Returns loading and retry behavior', () => {
     await act(async () => { reply({ data: { success: true, status: 'received', restocked_count: 1 }, error: null }); });
     await waitFor(() => expect(mockToast).toHaveBeenCalledWith('success', 'Return received, inventory restocked'));
     expect(mockToast).toHaveBeenCalledTimes(1);
+    expect(logActivity).not.toHaveBeenCalled(); // the database logs the receipt (#4404)
     expect(mockRpc.mock.calls.filter(([name]) => name === 'receive_return')).toEqual([
       ['receive_return', { p_return_id: 'return-r', p_received_by: 'actor-1', p_idempotency_key: expect.any(String) }],
     ]);

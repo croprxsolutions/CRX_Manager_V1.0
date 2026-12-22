@@ -426,6 +426,29 @@ describe('what the warning says for each action and result', () => {
     await expectWords(title, message);
   });
 
+  // The refusal arrives after the click but before the warning is drawn, so the warning has no result to show.
+  const NOTHING_UNSAVED = 'There are no unsaved changes on this page. Check PO-TEST-1 in Purchase Orders for its current status.';
+  it.each([
+    ['create and submit', 'new', 'Submit PO', [SAVED], 'Leave this page?', NOTHING_UNSAVED],
+    ['submit a saved draft', 'saved', 'Submit PO', [], 'Leave this page?', NOTHING_UNSAVED],
+    ['draft without edits', 'saved', 'Save Draft', [], 'Leave this page?', NOTHING_UNSAVED],
+    ['first draft', 'new', 'Save as Draft', [], 'Leave without saving?', 'The changes you made on this page will be lost.'],
+    ['draft with edits', 'edited', 'Save Draft', [], 'Leave without saving?', 'The changes you made on this page will be lost.'],
+  ] as const)('%s, refused just before the warning is drawn', async (_name, start, action, earlier, title, message) => {
+    await openAt(start);
+    const first = calls.length;
+    await send(action);
+    await answer(first, [...earlier]);
+    await waitFor(() => expect(calls).toHaveLength(first + earlier.length + 1));
+    await act(async () => {
+      screen.getByRole('link', { name: 'Elsewhere' }).click();
+      await calls[first + earlier.length].reply(REFUSED);
+    });
+    await expectWords(title, message);
+    choose(title === 'Leave this page?' ? 'Leave page' : 'Discard changes');
+    expect(await screen.findByText('Elsewhere page')).toBeInTheDocument();
+  });
+
   // The refused form was replaced by the next reorder, so there is nothing left on screen to lose.
   it.each([
     ['first draft', 'new', 'Save as Draft', 'Save refused', 'The save was refused and no order was created.'],

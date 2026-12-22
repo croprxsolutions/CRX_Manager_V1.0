@@ -88,11 +88,17 @@ function outcomeWording(outcome: LeaveOutcome): Wording {
   return { title, message: `Your changes to ${outcome.number} were refused. Check the order in Purchase Orders.` };
 }
 
+/** A save ended between the click and this warning, so how it ended is not known here. */
+function nothingUnsavedWording(orderNumber: string | null): Wording {
+  const check = orderNumber ? ` Check ${orderNumber} in Purchase Orders for its current status.` : '';
+  return { title: 'Leave this page?', message: `There are no unsaved changes on this page.${check}` };
+}
+
 function sentWording(props: NewPurchaseOrderLeaveDialogProps): Wording | null {
   const { write, action, orderNumber, isDirty, canRetry, outcome } = props;
   if (write === 'pending') return pendingWording(action, orderNumber, isDirty);
   if (write === 'uncertain') return uncertainWording(uncertainResult(action, orderNumber, isDirty), canRetry);
-  if (!outcome) return null;
+  if (!outcome) return isDirty ? null : nothingUnsavedWording(orderNumber);
   // Refused entries still on the form are ordinary unsaved edits again.
   if (outcome.kind === 'refused' && outcome.step === 'draft' && outcome.hadEdits && outcome.entriesKept) return null;
   return outcomeWording(outcome);

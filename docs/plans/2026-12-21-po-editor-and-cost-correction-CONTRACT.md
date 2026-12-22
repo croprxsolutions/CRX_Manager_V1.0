@@ -47,6 +47,10 @@ server derives the actor and checks everything it checks today. No new object, p
    one is pending.
 5. **Edit PO unit cost.** Leaving an unfinished number clears it, as ordered quantity already does, so the corrected amount
    stands alone. Blank is still refused at save. Received lines stay locked.
+   **Switched product (Mason, 2026-12-22).** Choosing a different product on an unreceived line clears an admin's cost box, so a
+   new cost must be typed before the order saves. The refusal names the line. Choosing the same product keeps the cost; switching
+   away and back does not restore it. Quantity and other lines stay. New PO already uses the chosen product's own cost, and the
+   database already sets the catalog cost when a sales rep switches a product.
 6. **Product search.** Only the answer for the open row and current text may show. Changing row or text, choosing, or closing
    drops the earlier answer and its error message.
 7. **Cancel PO reason** clears when the dialog closes without cancelling.
@@ -71,6 +75,8 @@ server writer and the same per-line request as today.
 - When an order save is pending and staff open another order, then the late answer leaves that order's editor open.
 - When an older product search answers last, or fails last, then only the newer row's results show and no error appears.
 - When `2e` is left in an Edit PO cost and `15` is typed, then $15.00 is saved.
+- When an admin switches a line's product, then its cost is blank, saving is refused by line name and nothing is sent; after a new
+  cost is typed, one save stores the new product and cost, the other lines and the matching total.
 - When Cancel PO is closed with a typed reason and reopened, then the reason is empty.
 - When Submit succeeds and the order read is slow, then Submit, Edit and Cancel stay locked until Submitted shows.
 

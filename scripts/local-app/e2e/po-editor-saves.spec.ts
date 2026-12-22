@@ -93,7 +93,7 @@ test('Edit PO locks while saving, reopens from the saved order, and keeps a corr
   await leaveUnfinished(cost);
   await expect(cost).toHaveValue('');
   await dialog.getByRole('button', { name: 'Save Changes' }).click();
-  await expect(page.getByText(/Enter a unit cost for every line/).first()).toBeVisible();
+  await expect(page.getByText(/Enter a unit cost for "/).first()).toBeVisible();
   expect(save.held).toHaveLength(0);
   await cost.pressSequentially('15');
   await notes.fill('First note');
@@ -115,6 +115,31 @@ test('Edit PO locks while saving, reopens from the saved order, and keeps a corr
   await expect(cost).toHaveValue('15');
   expect(costs()).toEqual(['1000', '1500']);
   expect(order()).toBe('draft|5000|First note');
+});
+
+test('Edit PO clears the cost when a line switches product', async ({ page }) => {
+  const { po, tag, order } = await seedOrder(page);
+  localSql(`INSERT INTO public.products (id, product_name, category, product_form, inventory_unit, unit_size, is_active)
+    VALUES ('${randomUUID()}', 'Delta ${tag}', 'Herbicide', 'liquid', 'Gal', 'Gal', true);`);
+  let saves = 0;
+  page.on('request', (request) => { if (request.url().endsWith('/rpc/save_purchase_order')) saves++; });
+  await page.getByRole('button', { name: 'Edit', exact: true }).click();
+  const dialog = page.getByRole('dialog');
+  await dialog.getByRole('button', { name: `Alpha ${tag}` }).click();
+  await dialog.getByPlaceholder('Search products...').fill(`Delta ${tag}`);
+  await dialog.getByRole('button', { name: new RegExp(`Delta ${tag}`) }).click();
+  const cost = dialog.getByLabel(`Unit cost for Delta ${tag}, line 1`);
+  await expect(cost).toHaveValue('');
+  await dialog.getByRole('button', { name: 'Save Changes' }).click();
+  await expect(page.getByText(`Enter a unit cost for "Delta ${tag}" (line 1).`).first()).toBeVisible();
+  expect(saves).toBe(0);
+  await cost.fill('7.25');
+  await dialog.getByRole('button', { name: 'Save Changes' }).click();
+  await expect(dialog).toHaveCount(0);
+  expect(saves).toBe(1);
+  expect(localSql(`SELECT string_agg(split_part(p.product_name, ' ', 1) || ' ' || i.unit_cost_cents, ', ' ORDER BY p.product_name)
+    FROM public.purchase_order_items i JOIN public.products p ON p.id = i.product_id WHERE i.purchase_order_id = '${po}';`)).toBe('Bravo 2000, Delta 725');
+  expect(order()).toMatch(/^draft\|5450/);
 });
 
 test('Edit PO product search shows only the latest answer', async ({ page }) => {

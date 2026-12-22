@@ -61,7 +61,7 @@ import type { PaymentAllocationEntry, PaymentAllocationResult, InvoiceType } fro
 import { toSentryError } from '../lib/sentryError';
 import EarlyPayLine from '../components/invoices/EarlyPayLine';
 import { readPaymentDiscounts } from '../lib/paymentDiscountReceipt';
-import { earlyPayLine, earlyPayMatch, earlyPayMissedText, earlyPayTotal, formatEarlyPayDate, type EarlyPayRowInput } from '../lib/earlyPay';
+import { earlyPayLine, earlyPayMatch, earlyPayMissedText, earlyPayTotal, formatEarlyPayDate, type EarlyPayLineState, type EarlyPayRowInput } from '../lib/earlyPay';
 
 /* ─── Helpers ──────────────────────────────────────────────────────────── */
 
@@ -87,9 +87,23 @@ const formatPaymentCents = (cents: number): string =>
 // oversizedInput: the raw text of an amount over the limit, kept on the row to correct. Its cents are never allocated.
 type PaymentRow = PaymentAllocationEntry & { oversizedInput?: string };
 
-function allocationDisplay(row: PaymentRow): string {
+/** The text of the invoice box being typed in, and the cents it stands for. */
+interface LineEdit { id: string; cents: number; text: string }
+
+function allocationDisplay(row: PaymentRow, edit: LineEdit | null): string {
+  if (edit?.id === row.invoice_id && edit.cents === row.allocated_cents) return edit.text;
   return row.oversizedInput ?? (row.allocated_cents > 0 ? centsToDollarInput(row.allocated_cents) : '');
 }
+
+function allocationColors(row: PaymentRow): string {
+  if (row.allocated_cents > row.balance_cents) return 'border-red-300 focus:ring-red-200 bg-red-50';
+  return row.allocated_cents > 0
+    ? 'border-crx-green focus:ring-crx-green/20 bg-crx-green-light/30'
+    : 'border-gray-200 focus:ring-crx-green/20';
+}
+
+// Undo, or a Fill the check covers. Without one, the invoice's amount box takes the focus after Undo.
+const hasUsableButton = (line: EarlyPayLineState) => line.kind === 'filled' || ('canFill' in line && line.canFill);
 
 // Compare two calendar dates, so a 23- or 25-hour Chicago day still counts as one.
 function invoiceAge(invoiceDate: string, businessToday: string): number {
@@ -301,7 +315,7 @@ function PaymentAllocation({ onChecked }: { onChecked: () => void }) {
 
   // Invoice list + allocations
   const [invoices, setInvoices] = useState<PaymentRow[]>([]);
-  const [lineEdit, setLineEdit] = useState<{ id: string; cents: number; text: string } | null>(null);
+  const [lineEdit, setLineEdit] = useState<LineEdit | null>(null);
   const [loadingInvoices, setLoadingInvoices] = useState(false);
   // The last invoice load failed: an error shows instead of "no open invoices".
   const [invoicesFailed, setInvoicesFailed] = useState(false);
@@ -1258,7 +1272,7 @@ function PaymentAllocation({ onChecked }: { onChecked: () => void }) {
                           const overAllocated = inv.allocated_cents > inv.balance_cents;
                           const earlyPay = earlyPayLines.get(inv.invoice_id) ?? { kind: 'none' as const };
                           const lineId = `early-pay-${inv.invoice_id}`;
-                          const focusAmount = earlyPay.kind !== 'filled' && !('canFill' in earlyPay && earlyPay.canFill);
+                          const focusAmount = !hasUsableButton(earlyPay);
                           return (
                             <Fragment key={inv.invoice_id}>
                             <tr className={`${earlyPay.kind === 'none' ? 'border-b border-gray-50' : ''} hover:bg-gray-25`}>
@@ -1287,8 +1301,7 @@ function PaymentAllocation({ onChecked }: { onChecked: () => void }) {
                                     type="text"
                                     inputMode="decimal"
                                     aria-invalid={!!inv.oversizedInput || overAllocated}
-                                    value={lineEdit?.id === inv.invoice_id && lineEdit.cents === inv.allocated_cents
-                                      ? lineEdit.text : allocationDisplay(inv)}
+                                    value={allocationDisplay(inv, lineEdit)}
                                     onFocus={(e) => e.currentTarget.select()}
                                     onBlur={() => setLineEdit(null)}
                                     placeholder={Number.isSafeInteger(inv.allocated_cents) ? '0.00' : 'Out of range'}
@@ -1313,13 +1326,7 @@ function PaymentAllocation({ onChecked }: { onChecked: () => void }) {
                                         setLineEdit({ id: inv.invoice_id, cents, text: amount.replace(/,/g, '') });
                                       }
                                     }}
-                                    className={`w-[120px] pl-5 pr-2 py-1.5 text-sm text-right border rounded-lg focus:outline-none focus:ring-2 ${
-                                      overAllocated
-                                        ? 'border-red-300 focus:ring-red-200 bg-red-50'
-                                        : inv.allocated_cents > 0
-                                          ? 'border-crx-green focus:ring-crx-green/20 bg-crx-green-light/30'
-                                          : 'border-gray-200 focus:ring-crx-green/20'
-                                    }`}
+                                    className={`w-[120px] pl-5 pr-2 py-1.5 text-sm text-right border rounded-lg focus:outline-none focus:ring-2 ${allocationColors(inv)}`}
                                   />
                                 </div>
                                 {inv.oversizedInput && (

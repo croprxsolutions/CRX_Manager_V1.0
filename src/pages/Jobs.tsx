@@ -461,10 +461,11 @@ export default function Jobs() {
   // Only the newest load may write the list: a filter change or an action's refresh
   // can start a load while an older one (now several paged reads long) is in flight.
   const jobsLoadRef = useRef(0);
-  const fetchJobs = useCallback(async () => {
+  // quiet: refresh behind an open window. The full-page loader would close it and erase its drafts (#3859).
+  const fetchJobs = useCallback(async ({ quiet = false } = {}) => {
     const loadId = ++jobsLoadRef.current;
     const superseded = () => loadId !== jobsLoadRef.current;
-    setLoading(true);
+    if (!quiet) setLoading(true);
     // PR-07 follow-up: dropped applicator FK embed; resolve via profile_public_view.
     // Field-app parity #6: county/state pulled on the joined field so the
     // client-side County/State filters can read them.
@@ -2322,7 +2323,7 @@ export default function Jobs() {
         open={manageCrewsOpen}
         onClose={() => setManageCrewsOpen(false)}
         crews={crews}
-        onChanged={() => { fetchCrews(); fetchJobs(); }}
+        onChanged={() => { fetchCrews(); fetchJobs({ quiet: true }); }}
       />
 
       {/* Field-app parity #3: job batches manager + bulk assign-to-batch. */}

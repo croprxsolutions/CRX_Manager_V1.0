@@ -232,3 +232,128 @@ test('a late invoice approval refusal stays off the newer Blend Ticket', async (
     fixture.cleanup();
   }
 });
+
+for (const { action, rpc, event } of [
+  { action: 'Approve', rpc: 'batch_approve_blend_tickets', event: 'blend_ticket_approved' },
+  { action: 'Reject', rpc: 'batch_reject_blend_tickets', event: 'blend_ticket_rejected' },
+]) {
+  test(`${action} during a slow reply is sent and logged once (#3491)`, async ({ page }) => {
+    test.skip(!IS_SCREEN_WALK, 'Requires the checkout-owned walkthrough lane.');
+    test.setTimeout(90_000);
+    const fixture = seedTickets();
+    const reachedServer = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    let requests = 0;
+    try {
+      await page.route(`**/rest/v1/rpc/${rpc}`, async (route) => {
+        if (route.request().method() === 'POST') requests += 1;
+        const response = await route.fetch();
+        reachedServer.resolve();
+        await release.promise;
+        await route.fulfill({ response });
+      });
+      await openTicket(page, fixture.first, fixture.numberA);
+      await page.getByRole('button', { name: action, exact: true }).click();
+      await page.getByRole('alertdialog').getByRole('button', { name: action, exact: true }).click();
+      await reachedServer.promise;
+      await expect(page.getByRole('button', { name: 'Approve', exact: true })).toBeDisabled();
+      await expect(page.getByRole('button', { name: 'Reject', exact: true })).toBeDisabled();
+      await page.getByRole('button', { name: action, exact: true }).click({ force: true });
+      await expect(page.getByRole('alertdialog')).toHaveCount(0);
+      await page.screenshot({ path: test.info().outputPath(`${action}-waiting.png`) });
+      release.resolve();
+      await expect(page).toHaveURL(/\/blend-tickets$/);
+      const logged = () => localSql(`SELECT count(*) FROM public.activity_feed
+        WHERE related_entity_id = '${fixture.first}' AND event_type = '${event}';`);
+      await expect.poll(logged).toBe('1');
+      expect(requests).toBe(1);
+    } finally {
+      release.resolve();
+      await page.unrouteAll({ behavior: 'wait' });
+      fixture.cleanup();
+    }
+  });
+}
+
+test('a Blend Ticket takes no edits until invoice pricing has finished (#3492)', async ({ page }) => {
+  test.skip(!IS_SCREEN_WALK, 'Requires the checkout-owned walkthrough lane.');
+  test.setTimeout(90_000);
+  const fixture = seedTickets();
+  localSql(`UPDATE public.blend_tickets SET review_status = 'approved' WHERE id = '${fixture.first}';`);
+  const line = localSql(`SELECT id FROM public.blend_ticket_products WHERE blend_ticket_id = '${fixture.first}';`);
+  const releaseInvoice = Promise.withResolvers<void>();
+  const releasePrice = Promise.withResolvers<void>();
+  try {
+    // The database's own "pick a price" answer, so no quote has to be authored for this timing check.
+    await page.route('**/rest/v1/rpc/create_invoice_from_blend_ticket', async (route) => {
+      if (route.request().method() !== 'POST') return route.continue();
+      await releaseInvoice.promise;
+      await route.fulfill({
+        status: 400, headers: { 'access-control-allow-origin': '*' },
+        json: {
+          code: 'P0001', message: 'BLEND_TICKET_QUOTE_PRICE_CHOICE_REQUIRED: pick the price to bill',
+          details: JSON.stringify({ products: [{
+            blend_ticket_product_id: line, product_id: randomUUID(), product_name: 'Invented quoted line',
+            options: [{ quote_item_id: randomUUID(), price_cents: 700 }, { quote_item_id: randomUUID(), price_cents: 750 }],
+          }] }),
+        },
+      });
+    });
+    await page.route('**/rest/v1/rpc/set_blend_ticket_product_quote_price', async (route) => {
+      if (route.request().method() !== 'POST') return route.continue();
+      await releasePrice.promise;
+      await route.fulfill({ headers: { 'access-control-allow-origin': '*' }, json: { success: true, unit_price_cents: 700 } });
+    });
+    await openTicket(page, fixture.first, fixture.numberA);
+    const notes = page.getByPlaceholder('Add notes...');
+    await page.getByRole('button', { name: 'Create Invoice', exact: true }).click();
+    await page.getByRole('alertdialog').getByRole('button', { name: 'Create Invoice', exact: true }).click();
+    await expect(notes).toBeDisabled();
+    await page.screenshot({ path: test.info().outputPath('locked-while-invoicing.png') });
+
+    releaseInvoice.resolve();
+    const picker = page.getByRole('dialog', { name: 'Pick the quoted price' });
+    await picker.getByLabel(/\$7\.00 per unit/).check();
+    await picker.getByRole('button', { name: 'Save price' }).click();
+    await expect(notes).toBeDisabled();
+    releasePrice.resolve();
+    await expect(picker).toHaveCount(0);
+    await expect(notes).toBeEnabled();
+    await notes.fill('Typed after pricing finished');
+    await page.getByRole('button', { name: 'Save Changes', exact: true }).click();
+    await expect.poll(() => localSql(`SELECT notes FROM public.blend_tickets WHERE id = '${fixture.first}';`)).toBe('Typed after pricing finished');
+    await expect(notes).toBeEnabled();
+    await expect(notes).toHaveValue('Typed after pricing finished');
+  } finally {
+    releaseInvoice.resolve();
+    releasePrice.resolve();
+    await page.unrouteAll({ behavior: 'wait' });
+    fixture.cleanup();
+  }
+});
+
+test('Save Changes is ready again while the duplicate check is still running (#3463)', async ({ page }) => {
+  test.skip(!IS_SCREEN_WALK, 'Requires the checkout-owned walkthrough lane.');
+  test.setTimeout(90_000);
+  const fixture = seedTickets();
+  const release = Promise.withResolvers<void>();
+  let checks = 0;
+  try {
+    await page.route('**/rest/v1/rpc/check_duplicate_blend_ticket', async (route) => {
+      if (route.request().method() === 'POST') checks += 1;
+      await release.promise;
+      await route.continue();
+    });
+    await openTicket(page, fixture.first, fixture.numberA);
+    await page.getByPlaceholder('Add notes...').fill('Saved while the duplicate check waits');
+    const checksBeforeSave = checks;
+    await page.getByRole('button', { name: 'Save Changes', exact: true }).click();
+    await expect.poll(() => checks).toBeGreaterThan(checksBeforeSave);
+    await expect(page.getByRole('button', { name: 'Save Changes', exact: true })).toBeEnabled();
+    await expect(page.getByPlaceholder('Add notes...')).toHaveValue('Saved while the duplicate check waits');
+  } finally {
+    release.resolve();
+    await page.unrouteAll({ behavior: 'wait' });
+    fixture.cleanup();
+  }
+});

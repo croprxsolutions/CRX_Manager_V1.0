@@ -463,6 +463,14 @@ export function isCommissionPayoutsOff(error: unknown): boolean {
   return typeof message === 'string' && /^COMMISSION_PAYOUTS_OFF_UNTIL_M16\b/.test(message);
 }
 
+// 20270501090000 (Mason, 2026-12-22): a sales rep changes deliveries on their own orders. A refused cancel names the deliveries.
+function otherRepsDeliveryMessage(message: string): string {
+  const named = /^DELIVERY_OTHER_REP: nothing was cancelled; on another sales rep's order: (.+)$/.exec(message)?.[1];
+  return named
+    ? `Nothing was cancelled. On another sales rep's order: ${named}. That rep or an admin can cancel it`
+    : "Nothing was saved. This delivery is on another sales rep's order. That rep or an admin can change it; you can still move its date from the Deliveries list";
+}
+
 export function sanitizeError(error: unknown): string {
   if (!error) return 'An unexpected error occurred';
 
@@ -485,13 +493,7 @@ export function sanitizeError(error: unknown): string {
   }
   // #3211: the database refuses a label maximum unit the rate check cannot read; its text names the unit and the fix.
   if (/^PRODUCT_LABEL_MAX_UNIT_UNREADABLE:/.test(message)) return `Nothing was saved. ${message.slice(message.indexOf(':') + 1).replace(/[\p{Cc}\p{Cf}]+/gu, ' ').trim()}`;
-  // 20270501090000 (Mason, 2026-12-22): a sales rep changes deliveries on their own orders. A cancel names the deliveries.
-  if (/^DELIVERY_OTHER_REP\b/.test(message)) {
-    const named = /^DELIVERY_OTHER_REP: nothing was cancelled; on another sales rep's order: (.+)$/.exec(message)?.[1];
-    return named
-      ? `Nothing was cancelled. On another sales rep's order: ${named}. That rep or an admin can cancel it`
-      : "Nothing was saved. This delivery is on another sales rep's order. That rep or an admin can change it; you can still move its date from the Deliveries list";
-  }
+  if (/^DELIVERY_OTHER_REP\b/.test(message)) return otherRepsDeliveryMessage(message);
   if (/^BRAND_(?:DOCUMENT_)?CHANGED:/.test(message)) return 'This brand or link changed. Review it and try again.';
   if (/^BRAND_DOCUMENT_(?:URL_INVALID|URL_BLOCKED|REASON_REQUIRED|GROUP_CONFLICT|MOVE_CONFLICT|IDENTITY_CHANGED):/.test(message)) {
     return message.slice(message.indexOf(':') + 1).replace(/\p{Cc}+/gu, ' ').trim();

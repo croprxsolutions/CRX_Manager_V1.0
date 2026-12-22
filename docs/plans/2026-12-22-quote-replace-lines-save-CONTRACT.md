@@ -49,7 +49,7 @@ it equal, never lower it. Who may save, row lock, `row_version_expected`, idempo
 - **Same as two saves.** Apart from cost, the result must equal F5's two-save result: same sent-price rules (a new line
   on a sent quote takes today's price; the quote must be sent again before Accept), drawn-quantity guard, live-job
   section lock (`SECTION_HAS_JOB_LOCKED`), holds, below-cost approval (judged on today's cost, as for every quote line).
-- Cost reading: one read of `products.current_cost` per replaced product; the value read is the value stored. A product with
+- Cost reading: one read of `products.current_cost` per replaced product, under a share lock on it; the value read is the value stored. A product with
   no catalog cost is refused `COST_BASIS_REQUIRED` by the existing below-cost check, as an untouched line of it is
   today. With no cost above zero anywhere the line goes to the stamping trigger. Works before and after #4341.
 - Existing rows: none change. The reply's `item_ids` map gives the screen the new ids, so the next save names them.
@@ -86,6 +86,9 @@ Quote save is Taha's lane: waits for his Approve. Live apply only on Mason's exp
 
 14. The same product id in another spelling (capitals, braces) -> the recorded cost still applies, for two new lines
     and for one. Before this change the single-line case took today's cost (database review, 2026-12-22).
+
+15. An admin's cost rise that is committing while the save runs -> the save waits for it and the new cost counts
+    (database review, 2026-12-22; the line insert already took this lock on the product, only later).
 
 ## Decisions
 

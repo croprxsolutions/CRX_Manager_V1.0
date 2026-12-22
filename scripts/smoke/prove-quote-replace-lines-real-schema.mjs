@@ -6,13 +6,14 @@
  * the signed-in caller, before the candidate, after it, and after the rollback text and a re-apply.
  *   before  removing a saved line and adding two of the same product is refused, as is one line for two removed lines
  *           recorded at different costs (the 2026-12-20 incident).
- *   after   cases 1-9, 11, 12 and 14; 10: every registered smoke chain covering save_quote that passed before passes after.
+ *   after   cases 1-9, 11, 12, 14 and 15; 10: every registered smoke chain covering save_quote that passed before passes after.
  * Run: node scripts/smoke/prove-quote-replace-lines-real-schema.mjs   (needs Docker). Prints QUOTE_REPLACE_LINES_PROOF_PASS.
  *   CRX_PROVER_KEEP=1 keeps the container; CRX_PROVER_REUSE=1 with UNDO_PATHS_CONTAINER=crx-qrl-... reuses it.
  *   QRL_ALSO_APPLY=<migration file> applies one more migration after the candidate (case 13, no-cost items).
  */
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
+import { spawn } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 
@@ -136,7 +137,7 @@ function red(when) {
   refusedUnchanged(b.q, tryIt(b.q, () => save(b.q, [sec('A', [L(b.p, 30)], { id: b.sid })])), AMBIG, `${when}: one new line for two at different costs`);
 }
 
-function green() {
+async function green() {
   // 1, 2, 9, 11: the incident saves; costs never go below what was recorded; the receipt and the next save hold.
   const a = incident('incident');
   const k = key('incident');
@@ -169,6 +170,21 @@ function green() {
     assert.equal(lines(one.q), '100@1000/12.00/200.00', '14: one line keeps the recorded cost');
   }
   step('14: another spelling of the same product id cannot skip the recorded cost');
+
+  // 15: a cost rise being saved at the same moment is waited for and counted.
+  const race = incident('race', 10, 8);
+  const other = spawn('docker', ['exec', '-i', NAME, 'psql', '-U', 'postgres', '-d', 'postgres', '-X', '-q', '-v', 'ON_ERROR_STOP=1']);
+  const done = new Promise((resolve) => { other.on('close', resolve); });
+  other.stdin.end(`BEGIN; SET LOCAL application_name = 'qrl-race'; SET LOCAL session_replication_role = replica;
+    UPDATE public.products SET current_cost = 11 WHERE id = '${race.p}'; SELECT pg_sleep(6); COMMIT;`);
+  for (let i = 0; scalar(`SELECT count(*) FROM pg_stat_activity WHERE application_name = 'qrl-race' AND wait_event = 'PgSleep';`) !== '1'; i += 1) {
+    assert.ok(i < 40, '15: the other session never held the product row');
+    await new Promise((resolve) => { setTimeout(resolve, 100); }); // lets the other session start
+  }
+  must(save(race.q, race.next), '15: save during a cost change');
+  assert.equal(await done, 0, '15: the cost change committed');
+  assert.equal(lines(race.q), '60@1100/12.00/60.00,40@1100/12.00/40.00', '15: the new cost counts');
+  step('15: a cost rise saved at the same moment is waited for and counted');
 
   // 3: several removed lines at different costs.
   const b = mixed('mixed', 5);
@@ -320,7 +336,7 @@ try {
   const NEW = body();
   assert.match(apply(FILE).out, /QUOTE_REPLACE_LINES_PREFLIGHT/, 'a second apply is refused');
   step(`applied (${NEW}); refused outside one transaction and when already applied`);
-  green();
+  await green();
 
   const after = chains();
   const broken = CHAINS.filter((c) => before[c] === 'pass' && after[c] !== 'pass');
@@ -347,7 +363,7 @@ try {
       assert.equal(extra.status, 0, extra.out);
     } else step('13: the extra migration was already applied, so every case above ran with it applied first');
     suffix = ' again';
-    green();
+    await green();
     const water = product('water', 0, 0);
     must(rpc(ADMIN, `public.mark_product_no_cost_item('${water}', 'Proof water', '${key('mark')}')`), '13: mark');
     const w = create([sec('N', [L(water, 100)])]);

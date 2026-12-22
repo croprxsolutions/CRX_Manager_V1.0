@@ -703,6 +703,9 @@ BEGIN
                   (SELECT product_name FROM products WHERE id = (v_item->>'product_id')::uuid)
                   USING ERRCODE = 'P0001';
               END IF;
+              -- Hold the product row (the insert takes this same lock on it next), so a cost change that is being
+              -- saved right now is waited for and counted.
+              PERFORM 1 FROM products WHERE id = (v_item->>'product_id')::uuid FOR SHARE;
               v_replacement_costs := v_replacement_costs || jsonb_build_object(v_item->>'product_id', (
                 SELECT GREATEST(
                          MAX((val->>'c')::bigint),
@@ -1154,7 +1157,7 @@ BEGIN
      OR NOT EXISTS (
        SELECT 1 FROM pg_proc p
         WHERE p.oid = to_regprocedure('public._save_quote_below_cost_impl_20260810(uuid,jsonb,jsonb,uuid,text)')
-          AND md5(replace(p.prosrc, chr(13), '')) = '5272d0b571804f67ae0f878c133d71b5'
+          AND md5(replace(p.prosrc, chr(13), '')) = '33f0efd6ae82b13e5b87469f4765ac56'
           AND p.proowner = 'postgres'::regrole AND p.prosecdef AND p.provolatile = 'v'
           AND p.prorettype = 'jsonb'::regtype
           AND p.proconfig IS NOT DISTINCT FROM ARRAY['search_path=public, pg_temp']::text[]

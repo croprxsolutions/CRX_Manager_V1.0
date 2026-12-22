@@ -17,7 +17,7 @@ BEGIN
      OR NOT EXISTS (
        SELECT 1 FROM pg_proc p
         WHERE p.oid = to_regprocedure('public._save_quote_below_cost_impl_20260810(uuid,jsonb,jsonb,uuid,text)')
-          AND md5(replace(p.prosrc, chr(13), '')) = '5272d0b571804f67ae0f878c133d71b5'
+          AND md5(replace(p.prosrc, chr(13), '')) = '33f0efd6ae82b13e5b87469f4765ac56'
           AND p.proowner = 'postgres'::regrole AND p.prosecdef AND p.provolatile = 'v'
           AND p.prorettype = 'jsonb'::regtype
           AND p.proconfig IS NOT DISTINCT FROM ARRAY['search_path=public, pg_temp']::text[]

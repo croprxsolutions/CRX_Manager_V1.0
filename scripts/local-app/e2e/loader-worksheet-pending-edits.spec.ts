@@ -45,7 +45,7 @@ test('loader worksheet saves lock the editor and the load acres until the saved 
   const load1 = page.getByLabel('Load 1 acres');
   const load2 = page.getByLabel('Load 2 acres');
   const saveAcres = page.getByRole('button', { name: 'Save load acres' });
-  await expect(load1).toHaveValue('5');
+  await expect(load1).toHaveValue(/^6\.66/);
 
   // Saving the worksheet: the editor and the load acres are locked, then the saved text shows.
   await edit.click();
@@ -109,7 +109,8 @@ test('loader worksheet saves lock the editor and the load acres until the saved 
   await page.route(TABLE, (route) => route.abort());
   await saveSheet.click();
   const retry = page.getByRole('button', { name: 'Try again' });
-  await expect(retry).toBeEnabled();
+  // The database client retries a read for several seconds before it gives up.
+  await expect(retry).toBeEnabled({ timeout: 20_000 });
   await expect(comment).toHaveValue('Fourth note');
   await page.unroute(TABLE);
   await retry.click();

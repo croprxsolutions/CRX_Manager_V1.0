@@ -28,7 +28,7 @@ import { PRODUCT_COLUMNS, withAdminCosts } from '../lib/costFields';
 import { costForVendor, fetchPreferredVendorCost } from '../lib/poVendorSuggestion';
 import { fetchAllRows, pageWithList } from '../lib/pagedRead';
 import { purchaseOrderDraftIdentity, reviewPurchaseOrderCosts, validatePurchaseOrderItems } from '../lib/purchaseOrderDraft';
-import { browserEntry, earlierDraft, isDefinitiveNewWriteRejection, verifySubmission } from '../lib/purchaseOrderWriteResult';
+import { browserEntry, earlierDraft, isDefinitiveNewWriteRejection, savedOrderNoticeText, verifySubmission, withRefusal, type SavedOrderNotice } from '../lib/purchaseOrderWriteResult';
 
 let keyCounter = 0;
 const nextKey = () => `poi_${++keyCounter}`;
@@ -78,11 +78,7 @@ function NewPurchaseOrder() {
   const [retryRefused, setRetryRefused] = useState(false);
   const [writeUncertain, setWriteUncertain] = useState(false);
   const [uncertainAction, setUncertainAction] = useState<'draft' | 'submitted' | null>(null);
-  const [savedOrderNotice, setSavedOrderNotice] = useState<{
-    id: string;
-    number: string;
-    status: 'draft' | 'submitted' | 'unchanged';
-  } | null>(null);
+  const [savedOrderNotice, setSavedOrderNotice] = useState<SavedOrderNotice | null>(null);
   const roleChanged = (saving || writeUncertain) && profile?.role !== writeRole;
   const retryBlocked = roleChanged || retryRefused;
   const fieldsRef = useRef<HTMLFieldSetElement>(null);
@@ -356,6 +352,7 @@ function NewPurchaseOrder() {
       setUncertainAction(refused ? null : submitStatus);
       if (refused) {
         uncertainWriteLocation.current = null;
+        draftForFailure = withRefusal(draftForFailure, submitAttempted, isDirty);
         promptOutcome = leavePrompt.report({
           kind: 'refused', step: submitAttempted ? 'submit' : 'draft', number: confirmedDraft,
           hadEdits: isDirty, entriesKept: isAtStartedLocation(),
@@ -554,7 +551,7 @@ function NewPurchaseOrder() {
             : 'Retry the same action with the original details before starting another purchase order.'}
           {retryBlocked && (
             <a className="ml-2 underline" href={savedPoId ? `/purchase-orders/${savedPoId}` : '/purchase-orders'}
-              onClick={(event) => { event.preventDefault(); navigate(event.currentTarget.pathname); }}>
+              onClick={(event) => leavePrompt.followCheckLink(event, isDirty)}>
               {savedPoId ? 'Check order status' : 'Check order list'}
             </a>
           )}
@@ -563,9 +560,7 @@ function NewPurchaseOrder() {
       {savedOrderNotice && (
         <div role="status" className="flex items-center justify-between gap-3 rounded-lg border border-blue-200 bg-blue-50 px-4 py-3 text-sm text-blue-950">
           <span>
-            {savedOrderNotice.status === 'unchanged'
-              ? `Changes to ${savedOrderNotice.number} were refused. Check the existing draft.`
-              : `${savedOrderNotice.number} was ${savedOrderNotice.status === 'submitted' ? 'submitted' : 'saved as a draft'} while you opened another reorder.`}
+            {savedOrderNoticeText(savedOrderNotice)}
             {' '}<a
               className="font-medium underline"
               href={`/purchase-orders/${savedOrderNotice.id}`}

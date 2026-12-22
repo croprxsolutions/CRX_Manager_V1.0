@@ -1,5 +1,6 @@
 import { createPortal } from 'react-dom';
 import { PencilLine } from 'lucide-react';
+import { resaveRefusedMessage, submitRefusedMessage } from '../../lib/purchaseOrderWriteResult';
 import Button from '../ui/Button';
 import Modal, { ALERT_BUTTON } from '../ui/Modal';
 import UnsavedChangesModal from '../ui/UnsavedChangesModal';
@@ -77,15 +78,12 @@ function outcomeWording(outcome: LeaveOutcome): Wording {
     };
   }
   if (outcome.step === 'submit') {
-    return {
-      title: 'Submission refused',
-      message: `${outcome.number} was saved, but submitting it was refused. Check its status in Purchase Orders.`,
-    };
+    return { title: 'Submission refused', message: submitRefusedMessage(outcome.number) };
   }
   const title = 'Save refused';
   if (!outcome.number) return { title, message: 'The save was refused and no order was created.' };
-  const refused = outcome.hadEdits ? `Your changes to ${outcome.number} were refused.` : `Saving ${outcome.number} again was refused.`;
-  return { title, message: `${refused} Check the order in Purchase Orders.` };
+  if (!outcome.hadEdits) return { title, message: resaveRefusedMessage(outcome.number) };
+  return { title, message: `Your changes to ${outcome.number} were refused. Check the order in Purchase Orders.` };
 }
 
 function sentWording(props: NewPurchaseOrderLeaveDialogProps): Wording | null {

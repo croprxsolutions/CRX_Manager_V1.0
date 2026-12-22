@@ -388,6 +388,76 @@ describe('what the warning says for each action and result', () => {
   });
 });
 
+describe('the "Check order status" link after a refused retry', () => {
+  async function refuseRetry() {
+    const router = await openForm();
+    await (await send('Submit PO')).reply(SAVED);
+    await waitFor(() => expect(calls).toHaveLength(2));
+    await calls[1].reply(LOST);
+    await (await send('Submit PO')).reply(REFUSED);
+    return { router, link: await screen.findByRole('link', { name: 'Check order status' }) };
+  }
+
+  it('opens the order without asking first', async () => {
+    const { router, link } = await refuseRetry();
+    fireEvent.click(link);
+    expect(await screen.findByText('Saved order page')).toBeInTheDocument();
+    expect(router.state.location.pathname).toBe('/purchase-orders/po-1');
+  });
+
+  it.each([
+    ['opened in a new tab', (link: HTMLElement) => fireEvent.click(link, { ctrlKey: true })],
+    ['pressed but not clicked', (link: HTMLElement) => fireEvent.mouseDown(link)],
+  ] as const)('%s: this page stays, and the next navigation still asks', async (_name, use) => {
+    const { router, link } = await refuseRetry();
+    // True means the browser keeps its own action, such as opening the tab. Stop jsdom from trying it.
+    const kept = vi.fn();
+    const stop = (event: Event) => { kept(event.defaultPrevented); event.preventDefault(); };
+    window.addEventListener('click', stop);
+    use(link);
+    window.removeEventListener('click', stop);
+    expect(kept.mock.calls.flat()).not.toContain(true);
+    expect(router.state.location.pathname).toBe('/purchase-orders/new');
+    leaveFor('Elsewhere');
+    expect(await prompt()).toHaveTextContent('we could not confirm its submission');
+    expect(router.state.location.pathname).toBe('/purchase-orders/new');
+  });
+
+  it('still asks when changes to the draft are on the form', async () => {
+    const router = await openForm();
+    await (await send('Submit PO')).reply(SAVED);
+    await waitFor(() => expect(calls).toHaveLength(2));
+    await calls[1].reply(REFUSED);
+    fireEvent.change(screen.getByRole('spinbutton'), { target: { value: '7' } });
+    await (await send('Save Draft')).reply(LOST);
+    await (await send('Save Draft')).reply(REFUSED);
+    fireEvent.click(await screen.findByRole('link', { name: 'Check order status' }));
+    expect(await prompt()).toHaveTextContent('We could not confirm whether your changes to PO-TEST-1 were saved.');
+    expect(router.state.location.pathname).toBe('/purchase-orders/new');
+  });
+});
+
+describe('the notice when an earlier draft is refused after another reorder was opened', () => {
+  it.each([
+    ['submission', 'Submit PO', false, 'PO-TEST-1 was saved, but submitting it was refused. Check its status in Purchase Orders.'],
+    ['save without edits', 'Save Draft', false, 'Saving PO-TEST-1 again was refused. Check the order in Purchase Orders.'],
+    ['save with edits', 'Save Draft', true, 'Changes to PO-TEST-1 were refused. Check the existing draft.'],
+  ] as const)('%s', async (_name, action, edited, words) => {
+    const router = await openForm();
+    await (await send('Submit PO')).reply(SAVED);
+    await waitFor(() => expect(calls).toHaveLength(2));
+    await calls[1].reply(REFUSED);
+    if (edited) fireEvent.change(screen.getByRole('spinbutton'), { target: { value: '7' } });
+    const write = await send(action);
+    leaveFor('Reorder second');
+    await prompt();
+    choose('Leave page');
+    await waitFor(() => expect(router.state.location.search).toBe('?product=product-2'));
+    await write.reply(REFUSED);
+    expect(await screen.findByRole('status')).toHaveTextContent(`${words} View this order`);
+  });
+});
+
 describe('another New PO link while a save is pending', () => {
   it('keeps the second reorder on screen when the first save finishes under a later warning', async () => {
     const router = await openForm();

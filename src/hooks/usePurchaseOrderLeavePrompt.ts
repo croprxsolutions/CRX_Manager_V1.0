@@ -1,4 +1,4 @@
-import { useCallback, useLayoutEffect, useRef, useState } from 'react';
+import { useCallback, useLayoutEffect, useRef, useState, type MouseEvent } from 'react';
 import { useNavigate } from 'react-router-dom';
 import type { LeaveOutcome } from '../components/purchase-orders/NewPurchaseOrderLeaveDialog';
 import { useUnsavedChanges } from './useUnsavedChanges';
@@ -20,6 +20,17 @@ export function usePurchaseOrderLeavePrompt(shouldWarn: boolean) {
   const openOrder = (poId: string) => {
     skipPromptRef.current = true;
     navigate(`/purchase-orders/${poId}`, { replace: true });
+  };
+  /**
+   * The banner's "Check order" link goes where the warning would send staff, so it asks only about unsaved
+   * edits. The skip covers this one navigation, even if it never starts.
+   */
+  const followCheckLink = (event: MouseEvent<HTMLAnchorElement>, hasEdits: boolean) => {
+    if (event.ctrlKey || event.metaKey || event.shiftKey) return; // the browser opens it elsewhere
+    event.preventDefault();
+    skipPromptRef.current = !hasEdits;
+    navigate(event.currentTarget.pathname);
+    skipPromptRef.current = false;
   };
   /** Shows how a save ended if the warning is open. Returns what it now shows. */
   const report = (next: LeaveOutcome): LeaveOutcome | null => {
@@ -47,5 +58,5 @@ export function usePurchaseOrderLeavePrompt(shouldWarn: boolean) {
     setOutcome(null);
   }, []);
 
-  return { open: blocker.state === 'blocked', outcome, setOutcome, report, stay, leave, clear };
+  return { open: blocker.state === 'blocked', outcome, setOutcome, report, followCheckLink, stay, leave, clear };
 }

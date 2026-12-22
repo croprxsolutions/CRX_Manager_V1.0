@@ -134,6 +134,9 @@
 > `migration-review-*` / `codex-review-mig-*` scan, so the apply gate never reads it. `pr-readiness` prints its state;
 > the merge gates do not check it yet.
 >
+> **Plan challenge (2026-12-22):** `pr-readiness` also warns when a staging PR changes a `docs/plans/*contract*.md` file
+> that records no cold challenge (`plan-contract.md` Step 3). A warning only; no hook or gate reads it.
+>
 > **Superseded runs (2026-12-14, v0.5.0).** A migration already on staging whose own live-apply review fails cannot be
 > edited or removed (CI refuses both), so a newer fix-forward repairs it. `node scripts/write-apply-proofs.mjs
 > --superseded-batch <first> <last> --original <name> [...]` reviews every migration file stamped from `<first>` to

@@ -6,7 +6,7 @@
 --       the credit line names the invoice line.
 --   U3  over-credit limits hold: a pick of more than the line billed is refused; after crediting 4 of 5 a return of 2
 --       is refused or priced no higher than the 1 unit left, and total credits never pass what was billed.
---   U4  delivered and billed as ' GAL' against an order line 'Gal': matches the same way.
+--   U4  billed as ' GAL' against an order line 'Gal': matches the same way.
 --   U5  a different unit (order line 'Gal', invoice line 'qt'): no billed line is listed and a pick of that line is
 --       refused.
 --   U7  one order line billed under two spellings at one cost: a restocked return of all of it is credited with its cost reversal.
@@ -222,7 +222,7 @@ BEGIN
     v_fails := v_fails || format(' (U1) setup failed: %s;', SQLERRM);
   END;
 
-  -- U4: 'GALLONS ' on the order line, 'gal' billed.
+  -- U4: order line 'Gal', invoice line billed as ' GAL'.
   BEGIN
     v_order := pg_temp.a2_order(v_admin, v_product.id, v_product.current_cost, v_customer, 46.80, 5, 'u4-' || v_suffix, 'Gal');
     v_inv := pg_temp.a2_deliver(v_admin, v_order, v_customer, 5, 'u4-' || v_suffix, ' GAL');
@@ -236,7 +236,7 @@ BEGIN
     v_fails := v_fails || format(' (U4) failed: %s;', SQLERRM);
   END;
 
-  -- U5: order line 'qt', invoice line 'gal': a different unit, never matched.
+  -- U5: order line 'Gal', invoice line 'qt': a different unit, never matched.
   BEGIN
     v_order := pg_temp.a2_order(v_admin, v_product.id, v_product.current_cost, v_customer, 46.80, 5, 'u5-' || v_suffix, 'Gal');
     v_inv := pg_temp.a2_deliver(v_admin, v_order, v_customer, 5, 'u5-' || v_suffix, 'gal');
@@ -245,12 +245,12 @@ BEGIN
     v_line_a := pg_temp.a2_line(v_inv);
     EXECUTE 'SELECT count(*)::text FROM get_return_line_sources($1, $2) WHERE NOT on_draft' INTO v_txt USING v_order, v_customer;
     IF v_txt IS DISTINCT FROM '0' THEN
-      v_fails := v_fails || format(' (U5) %s billed lines are listed for a qt order line billed in gal, want 0;', v_txt);
+      v_fails := v_fails || format(' (U5) %s billed lines are listed for a Gal order line billed in qt, want 0;', v_txt);
     END IF;
     BEGIN
       PERFORM pg_temp.a2_return(v_admin, v_customer, v_order, 2, 'u5-' || v_suffix,
         jsonb_build_object('source_invoice_item_id', v_line_a));
-      v_fails := v_fails || ' (U5) a pick of a gal line for a qt order line was accepted;';
+      v_fails := v_fails || ' (U5) a pick of a qt line for a Gal order line was accepted;';
     EXCEPTION WHEN OTHERS THEN NULL;
     END;
   EXCEPTION WHEN OTHERS THEN
@@ -271,9 +271,9 @@ BEGIN
     IF v_credit IS DISTINCT FROM 46800 THEN
       v_fails := v_fails || format(' (U7) a restocked return of 10 across two spellings credited %s cents, want 46800;', v_credit);
     END IF;
-    IF (SELECT coalesce(sum(ii.return_credit_cogs_cents), 0) FROM returns r JOIN invoice_items ii ON ii.invoice_id = r.credit_invoice_id
-         WHERE r.id = v_ret AND ii.quantity < 0) = 0 THEN
-      v_fails := v_fails || ' (U7) the credit lines carry no cost reversal, so the cost ceiling was not exercised;';
+    IF (SELECT abs(coalesce(sum(ii.return_credit_cogs_cents), 0)) FROM returns r JOIN invoice_items ii ON ii.invoice_id = r.credit_invoice_id
+         WHERE r.id = v_ret AND ii.quantity < 0) IS DISTINCT FROM 24000 THEN
+      v_fails := v_fails || ' (U7) the credit lines reverse the wrong cost (want 10 x $24.00), so the cost ceiling was not exercised;';
     END IF;
   EXCEPTION WHEN OTHERS THEN
     v_fails := v_fails || format(' (U7) the restocked return across two spellings failed: %s;', SQLERRM);
@@ -302,7 +302,7 @@ BEGIN
         FROM (VALUES ('Gal', 'gal', true), (' GAL ', 'gal', true), ('gallons', 'Gal', true), ('gl', 'gal', true),
                      ('Qt', 'quart', true), ('LBS', 'lb', true), ('ea', 'ea', true), ('gal/ac', 'gal/ac', true),
                      ('gal', 'qt', false), ('oz', 'fl oz', false), ('gal', 'ea', false), ('gal/ac', 'gal', false),
-                     ('', 'ea', false), ('gal', NULL, false), (NULL, 'ea', false), ('', '', true), ('', 'gal', false), ('gal per acre', 'gal', false), ('GAL', ' gal ', true)) AS t(a, b, want)
+                     ('', 'ea', false), ('gal', NULL, false), (NULL, 'ea', false), ('', '', true), ('', 'gal', false), ('gal per acre', 'gal', false), ('gal per acre' || chr(8203), 'gal', false), ('gal' || chr(160) || 'per acre', 'gal', false), ('GAL', ' gal ', true)) AS t(a, b, want)
        WHERE public._return_unit_same_20261221(a, b) IS DISTINCT FROM want
     $q$ INTO v_txt;
     IF v_txt IS NOT NULL THEN v_fails := v_fails || format(' (U6) the helper is wrong for: %s;', v_txt); END IF;

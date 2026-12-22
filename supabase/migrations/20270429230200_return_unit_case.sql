@@ -57,7 +57,7 @@ CREATE FUNCTION public._return_unit_key_20261221(p_unit text)
 AS $function$
   SELECT CASE
            WHEN p_unit IS NULL THEN NULL
-           WHEN position('/' IN p_unit) > 0 OR lower(btrim(p_unit)) ~ '\sper\s+acre$'
+           WHEN position('/' IN p_unit) > 0 OR lower(btrim(public.unit_fold_invisible(p_unit))) ~ '\sper\s+acre$'
                 OR public._job_cost_unit_key(p_unit) IS NULL THEN p_unit
            ELSE public._job_cost_unit_key(p_unit)
          END;
@@ -2540,13 +2540,19 @@ BEGIN
      OR public._return_unit_same_20261221('gal', '') IS DISTINCT FROM false
      OR public._return_unit_same_20261221('', 'gal') IS DISTINCT FROM false
      OR public._return_unit_same_20261221('gal', NULL) IS DISTINCT FROM false
-     OR public._return_unit_same_20261221('gal per acre', 'gal') IS DISTINCT FROM false THEN
+     OR public._return_unit_same_20261221('gal per acre', 'gal') IS DISTINCT FROM false
+     OR public._return_unit_same_20261221('gal per acre' || chr(8203), 'gal') IS DISTINCT FROM false
+     OR public._return_unit_same_20261221('gal' || chr(160) || 'per acre', 'gal') IS DISTINCT FROM false THEN
     RAISE EXCEPTION 'POSTFLIGHT: the unit helper does not behave';
   END IF;
-  IF has_function_privilege('authenticated', 'public._return_unit_same_20261221(text,text)', 'EXECUTE')
-     OR has_function_privilege('anon', 'public._return_unit_same_20261221(text,text)', 'EXECUTE')
-     OR has_function_privilege('authenticated', 'public._return_unit_key_20261221(text)', 'EXECUTE') THEN
+  IF EXISTS (SELECT 1 FROM unnest(ARRAY['anon', 'authenticated', 'service_role']) AS r(role),
+                  unnest(ARRAY['public._return_unit_same_20261221(text,text)', 'public._return_unit_key_20261221(text)']) AS f(fn)
+              WHERE has_function_privilege(r.role, f.fn, 'EXECUTE')) THEN
     RAISE EXCEPTION 'POSTFLIGHT: the unit helpers must not be callable by the app roles';
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_proc WHERE pronamespace = 'public'::regnamespace AND proname = '_issue_return_credit_impl'
+                    AND prosrc LIKE '%_return_unit_key_20261221%') THEN
+    RAISE EXCEPTION 'POSTFLIGHT: the recognized-cost ceiling does not group by the canonical unit';
   END IF;
 END
 $postflight$;

@@ -46,7 +46,7 @@ test('a sales rep changes only their own and shared blend tickets, and an admin 
   };
   const approve = async (target: Page) => {
     await target.getByRole('button', { name: 'Approve', exact: true }).click();
-    await target.getByRole('dialog').getByRole('button', { name: 'Approve', exact: true }).click();
+    await target.getByRole('alertdialog').getByRole('button', { name: 'Approve', exact: true }).click();
   };
 
   const adminContext = await browser.newContext({ baseURL });

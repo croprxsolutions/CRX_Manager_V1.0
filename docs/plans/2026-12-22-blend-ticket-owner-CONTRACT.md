@@ -61,7 +61,7 @@ A batch approve or reject that includes any ticket the rep may not change is ref
 
 - List: Approve, Reject and Delete are offered only for selected tickets the rep may change. If the selection includes others, Delete is disabled and a line says why; Approve and Reject count only the rep's own.
 - Detail: when billing finds two matching quoted prices, a rep who may not change the ticket is told so instead of being offered the price picker.
-- Detail: another rep's ticket opens view-only with a plain note naming the owner. Save, Save Fields, Approve, Reject and Create App Record are disabled. The invoice card is not changed.
+- Detail: another rep's ticket opens view-only with a plain note naming the owner ("another sales rep" if the name cannot be loaded). Save, Save Fields, Approve, Reject and Create App Record are disabled. The invoice card is not changed.
 - If the role of the person who entered a ticket cannot be loaded, the screen does not guess: it leaves the buttons on and the database decides. A ticket that names another salesperson is view-only either way.
 
 ## Delivery and undo

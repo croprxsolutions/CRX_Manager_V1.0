@@ -311,15 +311,15 @@ export function BlendTickets() {
         .in('id', ids)
         .select();
       const deleted = result.count ?? result.data?.length;
+      // Row security hides a ticket the rep may not change instead of naming a reason, so give the likely one.
       const partialMessage = deleted === undefined ? null :
-        `Deleted ${deleted} of ${ids.length}; ${ids.length - deleted} could not be deleted`;
+        `Deleted ${deleted} of ${ids.length}; ${ids.length - deleted} could not be deleted${
+          role === 'admin' ? '' : '. A ticket that belongs to another sales rep can only be deleted by them or an admin'}`;
       try {
         checkMutationResult(result, 'Delete blend tickets');
       } catch (error) {
         if (result.error || deleted !== 0 || !partialMessage) throw error;
-        // Row security hides a ticket the rep may not change instead of naming a reason, so give the likely one.
-        toast('error', role === 'admin' ? partialMessage
-          : `${partialMessage}. A ticket that belongs to another sales rep can only be deleted by them or an admin`);
+        toast('error', partialMessage);
         loadData();
         return;
       }

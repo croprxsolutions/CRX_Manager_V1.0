@@ -267,9 +267,10 @@ describe("BlendTickets with another rep's tickets selected (#3419)", () => {
     { ...selectedTicket, id: 'shared', ticket_number: 'BT-SHARED', review_status: 'unreviewed', uploaded_by: 'boss' },
     { ...selectedTicket, id: 'theirs', ticket_number: 'BT-THEIRS', review_status: 'unreviewed', uploaded_by: 'rep-a' },
   ];
-  function loadAs(role: string, profileError: Error | null = null, salesman: string | null = null) {
+  function loadAs(role: string, profileError: Error | null = null, salesman: string | null = null,
+    deletion: { data: unknown[]; count: number; error: null } = { data: [], count: 0, error: null }) {
     Object.assign(mockAuth, { role, profile: { id: 'rep-b' } });
-    const tickets = ticketTable(rows.map(r => r.id === 'mine' ? { ...r, salesman_id: salesman } : r), buildChain({ data: [], count: 0, error: null }));
+    const tickets = ticketTable(rows.map(r => r.id === 'mine' ? { ...r, salesman_id: salesman } : r), buildChain(deletion));
     mockFrom.mockImplementation((table: string) => {
       if (table === 'blend_tickets') return tickets;
       if (table === 'profile_public_view') return buildChain({ data: profileError ? null : [
@@ -318,6 +319,15 @@ describe("BlendTickets with another rep's tickets selected (#3419)", () => {
     fireEvent.click(screen.getByRole('button', { name: 'Confirm bulk delete' }));
     await waitFor(() => expect(mockToast).toHaveBeenCalledWith('error',
       'Deleted 0 of 3; 3 could not be deleted. A ticket that belongs to another sales rep can only be deleted by them or an admin'));
+  });
+
+  it('explains the rest when only some of the tickets were deleted', async () => {
+    loadAs('sales_rep', new Error('Profile lookup failed'), null, { data: [{ id: 'mine' }], count: 1, error: null });
+    await selectAllTickets();
+    fireEvent.click(screen.getByRole('button', { name: 'Delete Tickets' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm bulk delete' }));
+    await waitFor(() => expect(mockToast).toHaveBeenCalledWith('warning',
+      'Deleted 1 of 3; 2 could not be deleted. A ticket that belongs to another sales rep can only be deleted by them or an admin'));
   });
 
   it('leaves an admin unrestricted', async () => {

@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Proof for the blend_ticket_owner migration (contract cases P0-P12,
+ * Proof for the blend_ticket_owner migration (contract cases P1-P12; P13 is the screens,
  * docs/plans/2026-12-22-blend-ticket-owner-CONTRACT.md).
  *
  * Builds a disposable database (checked-in baseline + every migration before the candidate), records what each person

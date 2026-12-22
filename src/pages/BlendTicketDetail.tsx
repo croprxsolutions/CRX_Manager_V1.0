@@ -243,8 +243,11 @@ function BlendTicketDetail({ id }: { id: string | undefined }) {
   });
 
   // Another sales rep's ticket is view-only. The database decides; this only says so before the click.
+  const ticketOwner = ticket?.salesman_id ? ticket.salesman : ticket?.uploader;
+  // A known role other than sales rep means the owner cannot change it any more either.
+  const whoCanChange = ticketOwner?.role && ticketOwner.role !== 'sales_rep' ? 'an admin' : 'they or an admin';
   const viewOnlyReason = ticket && !canChangeBlendTicket(ticket, ticket.uploader?.role, { id: profile?.id, role: profile?.role })
-    ? `This blend ticket belongs to ${(ticket.salesman_id ? ticket.salesman : ticket.uploader)?.full_name || 'another sales rep'}. You can look at it, but only they or an admin can change it.`
+    ? `This blend ticket belongs to ${ticketOwner?.full_name || 'another sales rep'}. You can look at it, but only ${whoCanChange} can change it.`
     : null;
   const contentLocked = Boolean(ticket && (
     ticket.order_link_status === 'linked'

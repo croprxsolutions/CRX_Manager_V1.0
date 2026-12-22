@@ -2848,7 +2848,7 @@ export interface BlendTicket {
   customer?: Pick<Customer, 'id' | 'farm_name'> | null;
   field?: Pick<Field, 'id' | 'field_name'> | null;
   job?: Job;
-  salesman?: Pick<Profile, 'id' | 'full_name'> | null;
+  salesman?: (Pick<Profile, 'id' | 'full_name'> & { role?: string | null }) | null;
   applicator?: Profile;
   vehicle?: Vehicle;
   application_service?: ApplicationService;

@@ -36,7 +36,7 @@ vi.mock('../lib/db', async () => {
   return {
     ...actual,
     supabase: {
-      from: () => reply(),
+      from: (table: string) => reply(H.functions[table]),
       rpc: (name: string, args: unknown) => {
         H.rpcCalls.push([name, args]);
         return reply(H.functions[name]);
@@ -78,6 +78,40 @@ afterEach(() => {
 });
 
 describe('Accounts Receivable in the evening, Central time', () => {
+  it.each([
+    [100.09, '$100.09', '-$0.01'],
+    [100.10, '$100.10', '$0.00'],
+    ['100.11', '$100.11', '$0.01'],
+  ] as const)('subtracts credits in cents when the amount owed is %s', async (owed, displayed, expected) => {
+    H.functions.get_ar_aging = [{ customer_id: 'c1', total_outstanding: owed }];
+    H.functions.prepay_credits = [{ id: 'p1', balance_cents: 10000 }];
+    H.functions.invoices = [{ id: 'i1', balance_cents: '-10' }];
+    render(<MemoryRouter initialEntries={['/?tab=payments']}><AccountsReceivable /></MemoryRouter>);
+    const net = await screen.findByText('Net Position');
+    expect(net.nextElementSibling?.textContent).toBe(expected);
+    expect(screen.getByText('Total Owed').nextElementSibling?.textContent).toBe(displayed);
+    expect(screen.getByText('Unused Prepay').nextElementSibling?.textContent).toBe('$100.00');
+    expect(screen.getByText('Credit Memos').nextElementSibling?.textContent).toBe('$0.10');
+  });
+
+  it('withholds the net if a customer is excluded', async () => {
+    H.functions.get_ar_aging = [{ customer_id: 'c1', total_outstanding: null, unavailable_reason: 'unavailable' }];
+    render(<MemoryRouter initialEntries={['/?tab=payments']}><AccountsReceivable /></MemoryRouter>);
+    expect((await screen.findByText('Net Position')).nextElementSibling).toHaveTextContent('Not available');
+  });
+
+  it.each([
+    ['get_ar_aging', { total_outstanding: 100.001 }],
+    ['get_ar_aging', { total_outstanding: 'invalid' }],
+    ['prepay_credits', { balance_cents: Number.MAX_SAFE_INTEGER + 1 }],
+    ['invoices', { balance_cents: -1.5 }],
+  ])('shows the failed summary for invalid money from %s', async (source, row) => {
+    H.functions[source] = [row];
+    render(<MemoryRouter initialEntries={['/?tab=payments']}><AccountsReceivable /></MemoryRouter>);
+    expect(await screen.findByText('The money summary could not be loaded')).toBeInTheDocument();
+    expect(screen.queryByText('Net Position')).not.toBeInTheDocument();
+  });
+
   it("the summary strip asks for Chicago's date, not tomorrow's", async () => {
     // On another tab only the strip asks for the aging.
     render(<MemoryRouter initialEntries={['/?tab=payments']}><AccountsReceivable /></MemoryRouter>);

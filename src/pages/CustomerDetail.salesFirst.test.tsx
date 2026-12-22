@@ -5,10 +5,11 @@ import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom';
 // The customer page puts selling first: Quotes and Orders open above the edit form, and the
 // header carries full-label sales actions with "Repeat last quote" beside "New quote".
 
-const { mockFrom, mockRpc, mockUntypedRpc } = vi.hoisted(() => ({
+const { mockFrom, mockRpc, mockUntypedRpc, approvalOptions } = vi.hoisted(() => ({
   mockFrom: vi.fn(),
   mockRpc: vi.fn(),
   mockUntypedRpc: vi.fn(),
+  approvalOptions: [] as Array<{ isCurrent?: () => boolean } | undefined>,
 }));
 
 function query(data: unknown): Record<string, unknown> {
@@ -36,6 +37,15 @@ vi.mock('../lib/db', async () => {
 const authProfile = vi.hoisted(() => ({ id: 'rep-1', role: 'sales_rep', full_name: 'Rep', denied_pages: [] as string[] }));
 vi.mock('../contexts/AuthContext', () => ({ useAuth: () => ({ profile: authProfile }) }));
 vi.mock('../components/ui/Toast', () => ({ useToast: () => ({ toast: vi.fn() }) }));
+// Same as the real runner when no price is below cost; records the options so a test can ask "still here?".
+vi.mock('../contexts/BelowCostApprovalContext', () => ({
+  useBelowCostApproval: () => ({
+    runWithBelowCostApproval: (attempt: (reason: string | null, detail: null) => unknown, options?: { isCurrent?: () => boolean }) => {
+      approvalOptions.push(options);
+      return attempt(null, null);
+    },
+  }),
+}));
 vi.mock('../hooks/useUnsavedChanges', () => ({ useUnsavedChanges: () => ({ state: 'unblocked', reset: vi.fn(), proceed: vi.fn() }) }));
 vi.mock('../lib/activityLogger', () => ({ logActivity: vi.fn(async () => true) }));
 vi.mock('../lib/sentry', () => ({ Sentry: { captureException: vi.fn() } }));
@@ -154,6 +164,53 @@ describe('CustomerDetail puts sales first', () => {
     fireEvent.click(repeat);
     await waitFor(() => expect(mockUntypedRpc).toHaveBeenCalledWith('duplicate_quote', expect.objectContaining({ p_source_quote_id: 'quote-new' })));
     await waitFor(() => expect(screen.getByRole('status', { name: 'location' })).toHaveTextContent('/quotes/quote-copy'));
+  });
+
+  it('does not pull the rep back when the copy finishes after they left the customer (#4202)', async () => {
+    let finish: (v: unknown) => void = () => {};
+    mockUntypedRpc.mockImplementation(() => new Promise((resolve) => { finish = resolve; }));
+    renderAt('/customers/customer-1');
+    await screen.findByDisplayValue('Sales Farm');
+    fireEvent.click(await screen.findByRole('button', { name: 'Repeat last quote' }));
+    await waitFor(() => expect(mockUntypedRpc).toHaveBeenCalledWith('duplicate_quote', expect.anything()));
+
+    fireEvent.click(screen.getByRole('button', { name: 'Schedule delivery' }));
+    expect(screen.getByRole('status', { name: 'location' })).toHaveTextContent('/deliveries/new?customer_id=customer-1');
+    finish({ data: { quote_id: 'quote-copy' }, error: null });
+    await new Promise((r) => setTimeout(r, 0));
+    expect(screen.getByRole('status', { name: 'location' })).toHaveTextContent('/deliveries/new?customer_id=customer-1');
+  });
+
+  it('does not jump when the address already changed but the next page is still loading (#4202)', async () => {
+    let finish: (v: unknown) => void = () => {};
+    mockUntypedRpc.mockImplementation(() => new Promise((resolve) => { finish = resolve; }));
+    renderAt('/customers/customer-1');
+    await screen.findByDisplayValue('Sales Farm');
+    fireEvent.click(await screen.findByRole('button', { name: 'Repeat last quote' }));
+    await waitFor(() => expect(mockUntypedRpc).toHaveBeenCalledWith('duplicate_quote', expect.anything()));
+
+    const before = window.location.href;
+    window.history.pushState({}, '', '/deliveries/new'); // the browser address moves before the lazy page shows
+    try {
+      finish({ data: { quote_id: 'quote-copy' }, error: null });
+      await new Promise((r) => setTimeout(r, 0));
+      expect(screen.getByRole('status', { name: 'location' })).toHaveTextContent('/customers/customer-1');
+    } finally {
+      window.history.replaceState({}, '', before);
+    }
+  });
+
+  it('tells the below-cost prompt the rep has left, so a late refusal never prompts on the next screen (#4211)', async () => {
+    approvalOptions.length = 0;
+    mockUntypedRpc.mockImplementation(() => new Promise(() => {}));
+    renderAt('/customers/customer-1');
+    await screen.findByDisplayValue('Sales Farm');
+    fireEvent.click(await screen.findByRole('button', { name: 'Repeat last quote' }));
+    await waitFor(() => expect(approvalOptions).toHaveLength(1));
+    const isCurrent = approvalOptions[0]?.isCurrent;
+    expect(isCurrent?.()).toBe(true);
+    fireEvent.click(screen.getByRole('button', { name: 'Schedule delivery' }));
+    expect(isCurrent?.()).toBe(false);
   });
 
   it('hides Repeat last quote and New quote from a rep with Quotes turned off (#4242)', async () => {

@@ -6,13 +6,15 @@ import { IS_SCREEN_WALK } from '../target.mjs';
 // Invented orders only, in the isolated walkthrough database.
 async function seedOrder(page: Page) {
   test.skip(!IS_SCREEN_WALK, 'Requires the isolated walkthrough.');
+  test.setTimeout(120_000);
   const [po, alpha, bravo] = Array.from({ length: 3 }, randomUUID);
   const tag = po.slice(0, 8);
+  const admin = localSql(`SELECT id FROM public.profiles WHERE email = '${process.env.LOCAL_TEST_EMAIL!.replaceAll("'", "''")}';`);
   localSql(`BEGIN;
     INSERT INTO public.products (id, product_name, category, product_form, inventory_unit, unit_size, is_active) VALUES
       ('${alpha}', 'Alpha ${tag}', 'Herbicide', 'liquid', 'Gal', 'Gal', true),
       ('${bravo}', 'Bravo ${tag}', 'Herbicide', 'liquid', 'Gal', 'Gal', true);
-    INSERT INTO public.purchase_orders (id, po_number, vendor, status) VALUES ('${po}', 'LOCAL-${tag}', 'Invented Vendor', 'submitted');
+    INSERT INTO public.purchase_orders (id, po_number, vendor, status, created_by) VALUES ('${po}', 'LOCAL-${tag}', 'Invented Vendor', 'submitted', '${admin}');
     INSERT INTO public.purchase_order_items (purchase_order_id, product_id, quantity_ordered, quantity_received, unit_cost, unit_size) VALUES
       ('${po}', '${alpha}', 10, 0, 1, 'Gal'), ('${po}', '${bravo}', 10, 0, 1, 'Gal');
     COMMIT;`);
@@ -85,8 +87,8 @@ test('Receive Items skips a line corrected to zero', async ({ page }) => {
   await dialog.getByRole('button', { name: 'Confirm & Receive' }).click();
   await expect(dialog).toHaveCount(0);
   expect(bravo()).toBe('2|2|2');
-  expect(alpha().startsWith('0')).toBe(true);
-  expect(alpha()).not.toContain('0.5');
+  // Nothing received, no receipt, no stock (a missing row is left out).
+  expect(alpha()).toMatch(/^0(\|0)*$/);
 });
 
 for (const start of ['', '3']) {

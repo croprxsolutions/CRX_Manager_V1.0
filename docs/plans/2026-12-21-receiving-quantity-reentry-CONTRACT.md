@@ -17,7 +17,8 @@ Issues #4180 and #4181. Applies the settled ordered-quantity rule
 ## Behavior contract
 
 1. Leaving an unfinished quantity clears the unfinished text, so the next number typed stands alone. A complete number is untouched.
-2. The cleared box stays marked unfinished, with a visible hint, until staff type in it again. While any box is marked, Review
+2. The cleared box stays marked unfinished, with a red outline, until staff type in it again. The hint shows
+   while the box is not being edited, as on New PO. While any box is marked, Review
    (Receive Items) and matching (Quick Receive) are refused and the message names the product or line. Nothing is sent.
 3. Any typing clears the mark, and a second unfinished entry marks it again. After that each form keeps its own rule for zero and
    empty: Receive Items skips a line with no receipt details, Quick Receive asks for a quantity above zero or removal. Removing one

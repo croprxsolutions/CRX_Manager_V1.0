@@ -35,6 +35,7 @@ Read at `b4152ceef8` (staging). Live facts read 2026-12-22, read-only.
 | New deliveries, quick delivery | no | creates a delivery; not part of the decision (#3637) |
 | Follow-up deliveries | no | Mason, 2026-12-22: any rep may still schedule one, whoever the rep is |
 | `update_order_items` | no | edits the order, not the delivery plan; its own authority is unchanged |
+| Editing the customer's saved address (`save_customer`) | no | customer record, not the delivery: any rep works with any customer (Mason, 2026-10-13). A scheduled delivery shows the customer's current address, so such an edit shows on it |
 | Direct row writes | closed | `delivery_items`: the app role has no write grant. `deliveries` updates are switched off by `20270429220200` |
 
 ## State and failure
@@ -46,6 +47,7 @@ Read at `b4152ceef8` (staging). Live facts read 2026-12-22, read-only.
 - **Bulk cancel:** all named deliveries are locked in id order (the body's order), then their orders without waiting, then checked together, before anything is cancelled. If any scheduled or in-progress, not deleted delivery is on another rep's order, the whole request is refused and the message lists those deliveries (number, or id when blank). Completed, cancelled, voided and missing ones do not trigger it. What the body does with each named delivery is unchanged, including refusing the request over a deleted one that is still scheduled or in progress. A busy order is answered first and says to try again, with no list.
 - **Caller re-read.** The two cancel functions re-read the caller, `FOR SHARE`, after waiting for the request key, as edit and change driver already do, so a role change made meanwhile is seen. The order is that of change driver: caller, then delivery.
 - **Retry.** An exact repeat of a finished office request returns its stored result even if the order's rep changed since: it writes nothing. The answer comes straight from the saved receipt, so it no longer counts against the bulk-cancel rate limit. Role (and, where it applies, page) checks still come first. A driver's repeat keeps its own existing rule.
+- **A delivery a rep made on another rep's order** follows the order, not its maker: after making it, that rep can only move its date.
 - **Existing rows:** no data changes. Live today: one order and one scheduled delivery, with no rep named, so every rep keeps access to it.
 - **Older app during rollout:** it still offers the buttons; the server refuses. The database half is safe to ship first.
 - **Undo:** a reviewed migration restoring these four bodies as they stood just before this change (edit and change driver from `20270429220200`, not older ones) and dropping the helpers. It refuses if a body is not the one this change installed. Changes staff made meanwhile stay. A newer screen works with either database, but undoing the database removes the rule at once: the screen hides buttons and does not enforce it.

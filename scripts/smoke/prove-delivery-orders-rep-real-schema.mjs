@@ -528,12 +528,27 @@ async function main() {
   beforeCases();
   beforeShape = shape();
   stageText('candidate.sql', lf(CANDIDATE));
-  // Refused while a signed-in user could still update a delivery row directly.
-  psql('GRANT UPDATE ON public.deliveries TO authenticated;');
-  const open = apply('candidate.sql');
-  assert.notEqual(open.status, 0);
-  assert.match(open.output, /can still update deliveries directly/);
-  psql('REVOKE UPDATE ON public.deliveries FROM authenticated;');
+  // Refused, changing nothing, when something the rule relies on is not as reviewed.
+  const refused = (breakIt, mend, why) => {
+    psql(breakIt);
+    const open = apply('candidate.sql');
+    assert.notEqual(open.status, 0);
+    assert.match(open.output, why);
+    psql(mend);
+    assert.equal(shape(), beforeShape);
+  };
+  const bodyOf = (signature) => docker([...psqlArgs(), '-A', '-t'], { input: `SELECT pg_get_functiondef('public.${signature}'::regprocedure);` }).stdout.trim() + ';';
+  const altered = (signature, why) => {
+    const was = bodyOf(signature);
+    const changed = was.replace(/\bBEGIN\b/, 'BEGIN\n  -- altered');
+    assert.notEqual(changed, was);
+    refused(changed, was, why);
+  };
+  refused('GRANT UPDATE ON public.deliveries TO authenticated;', 'REVOKE UPDATE ON public.deliveries FROM authenticated;', /can still update deliveries directly/);
+  refused('GRANT INSERT ON public.delivery_items TO authenticated;', 'REVOKE INSERT ON public.delivery_items FROM authenticated;', /can write delivery lines directly/);
+  altered('cancel_delivery(uuid,text,uuid,text)', /cancel_delivery\(uuid,text,uuid,text\) is not the reviewed function/);
+  altered('_cancel_delivery_replay_impl_20261015(uuid,text,uuid,text)', /an internal cancel function is not the reviewed one/);
+  altered('guard_rep_salesman_20261015()', /the guard on orders\.salesman_id is missing or changed/);
   const r = apply('candidate.sql');
   assert.equal(r.status, 0, r.output);
   const again = apply('candidate.sql');

@@ -219,6 +219,31 @@ try {
     before);
   console.log('[qll] a revise save keeps the line levels, also for a same-product line sent back without its id');
 
+  // Luna r1: the warning counts the booking's whole Firm need of the product, not only the line just moved.
+  const dupFarm = randomUUID();
+  psql(`INSERT INTO public.customers (id, farm_name) VALUES ('${dupFarm}', 'ZZ dup Farms (fake)');
+    UPDATE public.inventory SET quantity_available = 15 WHERE product_id = '${products[5]}';`);
+  const dupSections = ['firm', 'maybe'].map((c, i) => ({ section_name: `Pass ${i}`, sort_order: i, needed_by_date: `2027-0${4 + i}-01`, confidence: c,
+    items: [{ product_id: products[5], sort_order: 0, calc_mode: 'units_direct', total_units_needed: 10, unit_size: 'gal' }] }));
+  const dq = must(rpc(REP, `public.save_quote(NULL, ${lit({ quote_number: `QLL-${RUN}-dup`, status: 'draft', tier: 1, commission_split: { splits: [] },
+    customer_id: dupFarm, is_planned: false, section_ids_v1: true })}, ${lit(dupSections)}, '${REP}', '${key('dup')}')`), 'dup booking').quote_id;
+  must(rpc(REP, `public.create_quote_version('${dq}', '${REP}', 'presented', '${key('send')}', (SELECT row_version FROM public.quotes WHERE id = '${dq}'))`), 'send dup');
+  const dupLate = scalar(`SELECT qi.id FROM public.quote_items qi JOIN public.quote_sections qs ON qs.id = qi.section_id
+    WHERE qi.quote_id = '${dq}' AND qs.sort_order = 1;`);
+  const dupRes = must(setLevels(REP, dq, [{ item_id: dupLate, level: 'firm' }]), 'second line of the product Firm');
+  assert.equal(dupRes.warnings.length, 1, JSON.stringify(dupRes));
+  assert.equal(Number(dupRes.warnings[0].short_by), 5, '20 Firm against 15 on hand');
+  console.log('[qll] short-stock warning counts every Firm line of the product on the booking');
+
+  // Rollover keeps the level (Mason rule 9), a line's own level too.
+  const roll = book('roll', 'maybe', products.slice(0, 3));
+  const rids = lineIds(roll);
+  must(setLevels(REP, roll, [{ item_id: rids[0], level: 'firm' }, { item_id: rids[1], level: 'none' }]), 'roll levels');
+  const rolled = must(rpc(REP, `public.rollover_quote_to_season('${roll}', 2028, '${REP}', '${key('roll')}')`), 'rollover').quote_id;
+  assert.equal(scalar(`SELECT string_agg(COALESCE(confidence, '-'), ',' ORDER BY sort_order) FROM public.quote_items WHERE quote_id = '${rolled}';`),
+    'firm,none,-', 'rolled-over lines keep their own levels');
+  console.log('[qll] rollover keeps each line\'s own level');
+
   // ---- ROLLBACK.
   const reversed = applyText('reverse.sql', readFileSync(REVERSE, 'utf8'));
   assert.equal(reversed.status, 0, reversed.output);

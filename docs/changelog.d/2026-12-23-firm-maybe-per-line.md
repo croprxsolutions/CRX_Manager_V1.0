@@ -4,5 +4,5 @@
   revising the quote.
 - Now each line can be Firm, Maybe or Just quoting on a sent quote, one tap, with no re-send and no price change.
   Only Firm lines hold stock; moving a line to Maybe releases its hold. A line already ordered from keeps its level.
-  The Purchasing plan and the Firm-first draw order follow the line's level.
+  The Purchasing plan, the Firm-first draw order and Roll over follow the line's level.
 - Migration `20270502100000_quote_line_level`; proof `prove-quote-line-level-real-schema.mjs`.

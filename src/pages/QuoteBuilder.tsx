@@ -4184,6 +4184,10 @@ function QuoteBuilder() {
     const levels = lineLevelRequest(items, sec.confidence_loaded, pick)
       .filter((entry) => (lineLevels[entry.item_id] ?? null) !== entry.level);
     if (levels.length === 0) return;
+    if (levels.length > 500) {
+      toast('warning', 'Set at most 500 lines at a time.');
+      return;
+    }
     const previousRowVersion = quoteRowVersionRef.current;
     if (previousRowVersion === null || quoteVersionRecoveryRequiredRef.current) {
       toast('warning', 'Reload this quote before changing a line\'s level.');
@@ -4207,6 +4211,8 @@ function QuoteBuilder() {
       }
       const result = assertRpcResult<{ row_version: unknown; changed: number; warnings?: LineLevelWarning[] }>(data, 'set_quote_line_levels');
       lineLevelIdem.resetKeyFor(keyScope);
+      // A late answer for a quote no longer on screen must not touch this one's levels or badge.
+      if (routeQuoteIdRef.current !== id) return;
       const next = { ...lineLevels, ...Object.fromEntries(levels.map((entry) => [entry.item_id, entry.level])) };
       setLineLevels(next);
       setSentStatus(quoteDisplayStatus('sent', withLineLevels(sections, next)));
@@ -5688,7 +5694,8 @@ function QuoteBuilder() {
   // T1.1: a line's own level changes on a saved draft, sent or revised booking without a re-send.
   const showLineLevels = !customerView && !!id && isEditing && ['draft', 'sent', 'revised'].includes(currentStatus);
   const lineLevelLockReason = (sec: LocalSection, item: LocalItem | null): string | undefined => {
-    if (otherRepsQuote) return 'Another rep\'s booking: revise it to change levels.';
+    // The server allows the booking's creator or its saved rep (salesman_id); the page's otherRepsQuote knows only the creator.
+    if (otherRepsQuote && !isBookingRep) return 'Another rep\'s booking: revise it to change levels.';
     if ((sec.confidence ?? null) !== (sec.confidence_loaded ?? null)) return 'Save the section\'s level first.';
     if (item && !item.id) return 'Save this line first.';
     return undefined;

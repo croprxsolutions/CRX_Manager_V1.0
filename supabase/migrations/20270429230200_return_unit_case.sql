@@ -9,6 +9,24 @@
 -- Only the unit comparisons change in the 14 functions below; each body is otherwise re-emitted as it is live now
 -- (the preflight pins each live body). No table, column or existing grant changes.
 
+-- 0. One transaction, and no long wait behind a call already running ---------------------------------------------------
+SET LOCAL lock_timeout = '5s';
+
+CREATE TEMP TABLE return_unit_case_tx ON COMMIT DROP AS
+SELECT pg_current_xact_id()::text AS transaction_id;
+
+DO $tx$
+BEGIN
+  -- Under autocommit the ON COMMIT DROP marker is already gone here: refuse before any change.
+  IF to_regclass('pg_temp.return_unit_case_tx') IS NULL THEN
+    RAISE EXCEPTION 'RETURN_UNIT_CASE_NOT_IN_TRANSACTION: apply this file as one transaction';
+  END IF;
+  IF (SELECT transaction_id FROM pg_temp.return_unit_case_tx) IS DISTINCT FROM pg_current_xact_id()::text THEN
+    RAISE EXCEPTION 'RETURN_UNIT_CASE_NOT_IN_TRANSACTION: apply this file as one transaction';
+  END IF;
+END
+$tx$;
+
 -- 1. Preflight: each function is still the body this file was written against ---------------------------------------
 DO $preflight$
 DECLARE

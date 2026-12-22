@@ -83,7 +83,11 @@ async function main() {
   const covering = Object.fromEntries(COVERING.map((f) => [f, chain(f)]));
   for (const [f, r] of Object.entries(covering)) console.log(`BEFORE covering ${f}: ${r.pass ? 'pass' : `FAIL ${r.fail}`}`);
 
-  // 2. APPLY (one message, as the live apply sends it)
+  // 2. APPLY. Statement by statement (autocommit) the file refuses before it changes anything ...
+  const loose = psql(lf(path.join(ROOT, 'supabase', 'migrations', CANDIDATE)), { allowFailure: true });
+  assert.notEqual(loose.status, 0, 'the file must refuse to run outside one transaction');
+  assert.match(loose.stderr, /RETURN_UNIT_CASE_NOT_IN_TRANSACTION/);
+  // ... and applies as one message, as the live apply sends it.
   const applied = applyAsOneMessage(path.join(ROOT, 'supabase', 'migrations', CANDIDATE), { allowFailure: true });
   assert.equal(applied.status, 0, `the candidate did not apply:\n${applied.stderr}`);
   assert.equal(scalar("SELECT count(*) FROM supabase_migrations.schema_migrations WHERE name = '20270429230200_return_unit_case';"), '1');

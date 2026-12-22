@@ -27,7 +27,7 @@ vi.mock('./db', () => ({
   },
 }));
 
-import { applyKeptEpa, jobEpaText, overlayKeptLabel, readKeptLabels } from './jobEpa';
+import { applyKeptEpa, jobEpaText, overlayKeptLabel, readKeptLabels, stricterMax } from './jobEpa';
 import { buildProofDraft, renderProofHtml, renderProofText, type JobProofData, type ProofProduct } from './proofNotification';
 
 const labels = () =>
@@ -243,5 +243,27 @@ describe('proof email EPA line (KI-195)', () => {
     const draft = buildProofDraft(data([product('Kept', { epa_registration: '100-9' })]));
     expect(draft.products[0].epa).toBeNull();
     expect(renderProofHtml({ customerName: 'Farm', draft })).not.toContain('EPA Reg. No.');
+  });
+});
+
+describe('stricterMax (#2952 Sol r4/r5)', () => {
+  const pair = (max_label_rate: number | null, max_label_rate_unit: string | null) => ({ max_label_rate, max_label_rate_unit });
+
+  it('same unit: the lower max wins, so remaining work cannot pass a stricter corrected max', () => {
+    expect(stricterMax(pair(1, 'pt'), pair(2, 'pt'))).toEqual(pair(1, 'pt'));
+    expect(stricterMax(pair(2, 'pt'), pair(1, 'pt'))).toEqual(pair(1, 'pt'));
+  });
+
+  it('a kept zero, blank or invalid max never replaces a usable catalog max', () => {
+    expect(stricterMax(pair(2, 'pt'), pair(0, 'pt'))).toEqual(pair(2, 'pt'));
+    expect(stricterMax(pair(2, 'pt'), pair(null, null))).toEqual(pair(2, 'pt'));
+    expect(stricterMax(pair(2, 'pt'), pair(Number.NaN, 'pt'))).toEqual(pair(2, 'pt'));
+    expect(stricterMax(pair(2, 'pt'), undefined)).toEqual(pair(2, 'pt'));
+  });
+
+  it('a usable kept max applies when the catalog has none usable; different units keep the catalog pair', () => {
+    expect(stricterMax(pair(null, null), pair(2, 'pt'))).toEqual(pair(2, 'pt'));
+    expect(stricterMax(pair(0, 'pt'), pair(2, 'pt'))).toEqual(pair(2, 'pt'));
+    expect(stricterMax(pair(3, 'qt'), pair(1, 'pt'))).toEqual(pair(3, 'qt'));
   });
 });

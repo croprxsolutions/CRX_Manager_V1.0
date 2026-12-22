@@ -8,6 +8,7 @@
  * catalog, as before.
  */
 import { supabase } from './db';
+import { normalizeRateUnit } from './labelGuardrails';
 
 export const EPA_NOT_RECORDED = 'Not recorded';
 // Mason 2026-11-24: a product kept with no number (most adjuvants/fertilizers) prints a dash, as before the spray.
@@ -60,6 +61,27 @@ export function overlayKeptLabel<T extends LabelValues>(label: T, kept: KeptLabe
     target.max_label_rate_unit = kept.max_label_rate_unit;
   }
   return label;
+}
+
+type MaxPair = { max_label_rate: number | null; max_label_rate_unit: string | null };
+
+const usableMax = (pair: MaxPair | undefined): pair is { max_label_rate: number; max_label_rate_unit: string | null } =>
+  typeof pair?.max_label_rate === 'number' && Number.isFinite(pair.max_label_rate) && pair.max_label_rate > 0;
+
+/**
+ * #2952 (Sol r4/r5): the max-rate pair a check on a possibly sprayed job should use: the STRICTER of the kept max and
+ * today's catalog max. A blank, zero or unusable max never wins (the rate comparison treats it as "no max"); with
+ * both usable and the same unit, the lower wins; with different units, the catalog's (the check before #2952).
+ * The result is never looser than the catalog alone.
+ */
+export function stricterMax(catalog: MaxPair, kept: MaxPair | undefined): MaxPair {
+  if (!usableMax(kept)) return catalog;
+  if (!usableMax(catalog)) return { max_label_rate: kept.max_label_rate, max_label_rate_unit: kept.max_label_rate_unit };
+  const unit = normalizeRateUnit(kept.max_label_rate_unit);
+  if (unit == null || unit !== normalizeRateUnit(catalog.max_label_rate_unit)) return catalog;
+  return kept.max_label_rate < catalog.max_label_rate
+    ? { max_label_rate: kept.max_label_rate, max_label_rate_unit: kept.max_label_rate_unit }
+    : catalog;
 }
 
 async function assertJobVisible(jobId: string, office: boolean): Promise<void> {

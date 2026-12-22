@@ -23,7 +23,7 @@ import { useLatestRef } from '../hooks/useLatestRef';
 import { fingerprintIntentPayload, getIdempotencyBindingRejection, getIdempotencyMismatchResult } from '../lib/idempotency';
 import { getLicenseStatus, licenseStatusLabel } from '../lib/licenseStatus';
 import { generateWpsNoticePdf } from '../lib/wpsNoticePdf';
-import { applyKeptEpa, readKeptLabels } from '../lib/jobEpa';
+import { applyKeptEpa, readKeptLabels, stricterMax } from '../lib/jobEpa';
 import { readSprayedFigures, reportCrop, sprayedFields, sprayedProducts } from '../lib/sprayRecordFigures';
 import { readBatchReportPayers } from '../lib/batchReportPayers';
 import { generateApplicatorSheetPdf, NO_MAP_PAGES_MESSAGE } from '../lib/applicatorSheetPdf';
@@ -2359,11 +2359,13 @@ export default function JobDetail() {
   // Loaded only for the CURRENT id set. A boolean flag stayed true from the empty set
   // for the render in which the job's lines arrived, before this effect could clear it,
   // so a Save in that window passed the fail-closed gate with no label data.
-  const jobLabelsLoaded = jobLabelsLoadedKey === chemProductIdKey;
+  // Loaded for the CURRENT product set AND the current load of the saved job (#2952 Sol r5).
+  const jobLabelsReadKey = `${chemProductIdKey}#${jobLoadSeq}`;
+  const jobLabelsLoaded = jobLabelsLoadedKey === jobLabelsReadKey;
   useEffect(() => {
     let cancelled = false;
     const ids = chemProductIdKey ? chemProductIdKey.split(',') : [];
-    if (ids.length === 0) { setJobProductLabels(new Map()); setJobLabelsLoadedKey(chemProductIdKey); return; }
+    if (ids.length === 0) { setJobProductLabels(new Map()); setJobLabelsLoadedKey(jobLabelsReadKey); return; }
     (async () => {
       // A new read starts: an earlier success for the same product set no longer counts as loaded (Sol r2).
       setJobLabelsLoadedKey(null);
@@ -2380,7 +2382,7 @@ export default function JobDetail() {
         toast('error', 'Could not load the label values for this job. Reload the page before saving.');
         return;
       }
-      if (error) { setJobProductLabels(new Map()); setJobLabelsLoadedKey(chemProductIdKey); return; }
+      if (error) { setJobProductLabels(new Map()); setJobLabelsLoadedKey(jobLabelsReadKey); return; }
       const m = new Map<string, { max_label_rate: number | null; max_label_rate_unit: string | null; product_form: ProductForm | null }>();
       for (const p of (data as unknown as Array<{ id: string; max_label_rate: number | null; max_label_rate_unit: string | null; product_form: string | null }> | null) ?? []) {
         m.set(p.id, {
@@ -2398,20 +2400,9 @@ export default function JobDetail() {
           const kept = await readKeptLabels(id, m.keys(), isEditable);
           if (cancelled) return;
           m.forEach((label, productId) => {
-            const k = kept.get(productId);
-            if (!k || k.max_label_rate == null) return;
-            if (label.max_label_rate == null) {
-              // The catalog has no max now; the kept one is the only (and stricter) check.
-              label.max_label_rate = k.max_label_rate;
-              label.max_label_rate_unit = k.max_label_rate_unit;
-              return;
-            }
-            const sameUnit = normalizeRateUnit(k.max_label_rate_unit) != null
-              && normalizeRateUnit(k.max_label_rate_unit) === normalizeRateUnit(label.max_label_rate_unit);
-            if (sameUnit && k.max_label_rate < label.max_label_rate) {
-              label.max_label_rate = k.max_label_rate;
-              label.max_label_rate_unit = k.max_label_rate_unit;
-            }
+            const strict = stricterMax(label, kept.get(productId));
+            label.max_label_rate = strict.max_label_rate;
+            label.max_label_rate_unit = strict.max_label_rate_unit;
           });
         } catch (err) {
           if (cancelled) return;
@@ -2421,10 +2412,10 @@ export default function JobDetail() {
         }
       }
       setJobProductLabels(m);
-      setJobLabelsLoadedKey(chemProductIdKey);
+      setJobLabelsLoadedKey(jobLabelsReadKey);
     })();
     return () => { cancelled = true; };
-  }, [chemProductIdKey, id, isNew, isEditable, toast, jobLoadSeq]);
+  }, [chemProductIdKey, jobLabelsReadKey, id, isNew, isEditable, toast]);
 
   // §5: resolve a line's label max — the by-id fetch (inactive-safe) wins, then allProducts.
   const labelMaxFor = useCallback((productId: string): { max_label_rate: number | null; max_label_rate_unit: string | null } => {

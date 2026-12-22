@@ -175,3 +175,14 @@ None: Mason's 2026-12-20 rule decides every switched reader; displays keep their
   (one source per row) while the proof shows its kept values; invoice product re-pick and Unpost reload window;
   JobDetail badges and loaded flag during a same-product reload; a packet with an unloaded safety section counting
   as printed; the proof script does not drive screen gates (screens are unit-tested).
+
+## Sol round 5 settlement (head 03c1babef7)
+
+- **Fixed (HIGH):** a kept zero or blank max no longer replaces a usable catalog max. The rule lives in one tested
+  helper, `stricterMax` in `src/lib/jobEpa.ts`: an unusable max never wins; the lower of two usable maxes in the same
+  unit wins; otherwise the catalog's. It is never looser than the catalog alone.
+- **Fixed (MED):** JobDetail's "labels loaded" flag is keyed by product set AND job load, so a reload with the same
+  products cannot pass Save on the earlier read.
+- **Deferred (follow-ups on #2952):** invoice Unpost reload window and same-product re-pick; a packet with an
+  unloaded safety section counting as printed (pre-existing); the proof script does not drive screen gates (they
+  are unit-tested, `stricterMax` included).

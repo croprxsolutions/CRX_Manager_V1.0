@@ -1,6 +1,6 @@
 ## 2026-12-02 — Split stock can still collide with a count created and finished at the same moment, or an order listing both sizes, and one must retry
 
-**Severity:** LOW. **Area:** Inventory, Split stock (#2835). **Status:** OPEN (narrowed 2026-12-21; the rest of the original entry is fixed by `20270430000200_split_stock_lock_order_and_single_feed_line.sql`).
+**Severity:** LOW. **Area:** Inventory, Split stock (#2835). **Status:** OPEN (narrowed 2026-12-21; the rest of the original entry is fixed by `20270430120000_split_stock_lock_order_and_single_feed_line.sql`).
 **Owner:** unassigned. **Tracked:** #2835, #2998.
 
 Fixed from the split side: a split now takes the PO/stock lock (73492009) that PO receiving, field loads, job completion and the shared

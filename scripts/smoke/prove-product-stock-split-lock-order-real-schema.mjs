@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Real-schema proof for 20270430000200_split_stock_lock_order_and_single_feed_line.sql.
+ * Real-schema proof for 20270430120000_split_stock_lock_order_and_single_feed_line.sql.
  * Builds the baseline plus every earlier migration in a network-disabled container (scripts/smoke/undo-paths/harness.mjs),
  * then runs four collisions between two REAL concurrent database sessions, first on the old function (a collision must
  * happen) and again after the migration (it must not), checking balances against the stock history each time:
@@ -22,7 +22,7 @@ import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { NAME, ROOT, USERS, buildContainer, claims, psql, removeContainer, scalar, seedUsers } from './undo-paths/harness.mjs';
 
-const MIGRATION = '20270430000200_split_stock_lock_order_and_single_feed_line.sql';
+const MIGRATION = '20270430120000_split_stock_lock_order_and_single_feed_line.sql';
 const ADMIN = USERS.admin;
 const read = (file) => readFileSync(new URL(file, import.meta.url), 'utf8').replace(/\r\n/g, '\n');
 const migrationSql = read('../../supabase/migrations/' + MIGRATION);

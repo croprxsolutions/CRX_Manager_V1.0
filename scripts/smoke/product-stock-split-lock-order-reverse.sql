@@ -1,4 +1,4 @@
--- Reverse of 20270430000200_split_stock_lock_order_and_single_feed_line.sql. Run as one transaction.
+-- Reverse of 20270430120000_split_stock_lock_order_and_single_feed_line.sql. Run as one transaction.
 -- Puts back split_product_stock as 20270416060000_product_stock_split.sql defined it (no advisory lock 73492009, no early
 -- count check, stock updates before the ledger rows and the split record) and trg_inventory_significant_change as it was
 -- live before (no split skip). The trigger function's EXECUTE stays revoked from everyone on purpose (a trigger needs none). No data changes; splits and feed lines already written stay.

@@ -126,6 +126,7 @@ import { quoteBadgeVariant, quoteDisplayStatus, quoteStatusLabel } from '../lib/
 import CommissionSplitEditor from '../components/ui/CommissionSplitEditor';
 import QuoteSplitNote, { type SplitNote } from '../components/quotes/QuoteSplitNote';
 import { customerSplit, sameSplit } from '../lib/commissionSplitSource';
+import { quoteCostRefusalMessage } from '../lib/quoteCostRefusal';
 import { customerRepDefault, NO_REP, preparedByName, quoteRepErrorMessage, repOptions, useStaffDirectory } from '../lib/quoteSalesRep';
 import { useStaleQuoteCheck } from '../hooks/useGuardrails';
 import GuardrailBanner from '../components/ui/GuardrailBanner';
@@ -3562,7 +3563,7 @@ function QuoteBuilder() {
           say('error', 'This is another rep\'s booking, so you can change its prices only. Undo your other changes and save again, or ask the booking\'s rep or an admin to make them.');
           return null;
         }
-        const repMessage = quoteRepErrorMessage(error);
+        const repMessage = quoteRepErrorMessage(error) ?? quoteCostRefusalMessage(error, products);
         if (repMessage) {
           say('error', repMessage);
           return null;

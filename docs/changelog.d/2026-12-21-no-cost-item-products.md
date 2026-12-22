@@ -21,3 +21,7 @@
 - Proof: `node scripts/smoke/prove-no-cost-item-real-schema.mjs` (Docker; production baseline plus every
   migration): red before, then mark, quote, copy, version restore, convert (commission profit excludes the
   no-cost line), order and invoice price refusal, draw-down, and every covering smoke chain before and after.
+- Quote screen: a save refused over a product's cost, or over a price on a no-cost item, now names the product and says
+  what to do instead of showing the raw code and id (the 2026-12-20 incident showed `COST_BASIS_REQUIRED:<id>`).
+- Screen proof: `node scripts/local-app/walkthrough.mjs test no-cost-item.spec.ts` (add, price at $0, mark, quote, reload,
+  price refused).

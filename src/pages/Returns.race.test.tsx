@@ -495,8 +495,27 @@ describe('Returns loading and retry behavior', () => {
 
   it('a sales rep receives an approved return as themselves', async () => {
     const { dialog } = await openReturn('sales_rep', 'approved');
+    let reply!: (value: unknown) => void;
+    mockRpc.mockImplementation(() => new Promise((done) => { reply = done; }));
+    const button = within(dialog).getByRole('button', { name: 'Receive & Restock' });
+    fireEvent.click(button);
+    fireEvent.click(button); // an impatient second click
+    // The window cannot be closed for another return while the save is out.
+    fireEvent.keyDown(document, { key: 'Escape' });
+    expect(dialog).toBeInTheDocument();
+    await act(async () => { reply({ data: { success: true, status: 'received', restocked_count: 1 }, error: null }); });
+    await waitFor(() => expect(mockToast).toHaveBeenCalledWith('success', 'Return received, inventory restocked'));
+    expect(mockToast).toHaveBeenCalledTimes(1);
+    expect(mockRpc.mock.calls.filter(([name]) => name === 'receive_return')).toEqual([
+      ['receive_return', { p_return_id: 'return-r', p_received_by: 'actor-1', p_idempotency_key: expect.any(String) }],
+    ]);
+    await waitFor(() => expect(dialog).not.toBeInTheDocument());
+  });
+
+  it('says nothing was restocked when no line was', async () => {
+    const { dialog } = await openReturn('sales_rep', 'approved');
+    mockRpc.mockResolvedValue({ data: { success: true, status: 'received', restocked_count: 0 }, error: null });
     fireEvent.click(within(dialog).getByRole('button', { name: 'Receive & Restock' }));
-    await waitFor(() => expect(mockToast).toHaveBeenCalledWith('success', 'Return received and inventory restocked'));
-    expect(mockRpc).toHaveBeenCalledWith('receive_return', { p_return_id: 'return-r', p_received_by: 'actor-1', p_idempotency_key: expect.any(String) });
+    await waitFor(() => expect(mockToast).toHaveBeenCalledWith('success', 'Return received, nothing restocked'));
   });
 });

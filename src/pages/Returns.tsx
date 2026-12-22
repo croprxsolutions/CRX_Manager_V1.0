@@ -200,6 +200,7 @@ export default function Returns() {
   const canBulkAction = role === 'admin' || role === 'sales_rep';
   // Sales reps receive approved returns too (Mason, 2026-12-22); every other step here stays with admins.
   const canReceive = isAdmin || role === 'sales_rep';
+  const [receiving, setReceiving] = useState(false);
   const [deleteModalOpen, setDeleteModalOpen] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [exporting, setExporting] = useState(false);
@@ -750,13 +751,16 @@ export default function Returns() {
           p_idempotency_key: receiveKey,
         });
         if (error) throw mapReturnPolicyRpcError(error);
-        assertRpcResult(data, 'receive_return');
+        const { restocked_count } = assertRpcResult<{ restocked_count: number }>(data, 'receive_return');
 
         receiveIdem.resetKey();
-        await logActivity({ event: 'return_received', description: `Return ${activeReturn.return_number} received, inventory restocked`, performedBy: profile.id, entityType: 'return', entityId: activeReturn.id });
+        // A return whose lines are all "do not restock" is received without adding stock.
+        const stock = restocked_count > 0 ? 'inventory restocked' : 'nothing restocked';
+        await logActivity({ event: 'return_received', description: `Return ${activeReturn.return_number} received, ${stock}`, performedBy: profile.id, entityType: 'return', entityId: activeReturn.id });
+        toast('success', `Return received, ${stock}`);
       },
       toast,
-      successMessage: 'Return received and inventory restocked',
+      setLoading: setReceiving,
       sentryTag: 'receive_return',
       onSuccess: () => {
         setShowDetail(false);
@@ -1261,7 +1265,8 @@ export default function Returns() {
         open={showDetail}
         onClose={closeDetail}
         // Escape belongs to the Approve/Reject confirmation while it is open on top.
-        closeDisabled={!!confirmAction}
+        // While a receive saves, the window stays: its result closes this return, not another one opened meanwhile.
+        closeDisabled={!!confirmAction || receiving}
         title={activeReturn ? `Return: ${activeReturn.return_number}` : 'Return Detail'}
         size="large"
       >
@@ -1323,7 +1328,7 @@ export default function Returns() {
                     </Button>
                   )}
                   {isAdmin && (activeReturn.status === 'requested' || activeReturn.status === 'approved' || activeReturn.status === 'received') && (
-                    <Button variant="danger" onClick={() => setCancelModalOpen(true)} icon={<Ban className="w-4 h-4" />}>
+                    <Button variant="danger" onClick={() => setCancelModalOpen(true)} disabled={receiving} icon={<Ban className="w-4 h-4" />}>
                       Cancel
                     </Button>
                   )}
@@ -1335,7 +1340,7 @@ export default function Returns() {
                     </Button>
                   )}
                   {activeReturn.status === 'approved' && (
-                    <Button onClick={handleReceive} icon={<ArrowDownToLine className="w-4 h-4" />}>
+                    <Button onClick={handleReceive} loading={receiving} icon={<ArrowDownToLine className="w-4 h-4" />}>
                       Receive &amp; Restock
                     </Button>
                   )}

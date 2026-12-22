@@ -79,8 +79,9 @@ export function run() {
       || '|driver=' || t2;`));
 
   // Who may receive (Mason, 2026-12-22, #4359): admins and sales reps. A rep's receive restocks once too.
-  const byRep = show('receive as rep', attempt(REP, `${asUser(rcv(REP, 'undo-rcv-rep'))} f1 := ${fp()}; r3 := r;
-    ${asUser(rcv(REP, 'undo-rcv-rep'))} v := f1 || '|replay_same=' || (r = r3) || '|replay_unchanged=' || (f1 = ${fp()});`));
+  const trail = `(SELECT received_by::text || '/' || (SELECT count(*) FROM public.activity_feed WHERE related_entity_id = ${RET.receive} AND event_type = 'return_received') FROM public.returns WHERE id = ${RET.receive})`;
+  const byRep = show('receive as rep', attempt(REP, `${asUser(rcv(REP, 'undo-rcv-rep'))} f1 := ${fp()} || '|by=' || ${trail}; r3 := r;
+    ${asUser(rcv(REP, 'undo-rcv-rep'))} v := f1 || '|replay_same=' || (r = r3) || '|replay_unchanged=' || (f1 = ${fp()} || '|by=' || ${trail});`));
   const roles = scalar(`SELECT string_agg(m[1], ',' ORDER BY m[1]) FROM pg_constraint c, regexp_matches(pg_get_constraintdef(c.oid), '''([a-z_]+)''', 'g') m WHERE c.conname = 'profiles_role_check';`);
   assert.equal(roles, 'admin,applicator,driver,entity_recipient,office,sales_rep', 'a new role needs a receive case here');
   for (const [role, uid] of Object.entries({ driver: DRIVER, applicator: USERS.applicator, ...EXTRA })) {
@@ -105,7 +106,7 @@ export function run() {
   // Receiving puts the 3 returned units back exactly once and moves no money.
   assert.equal(rc, 'ok|inv=chemical_sale:posted:10000 moves=delivered:10,returned:3.00,returned:4.00 retC=received:0 retR=received:0 stock=37.00/0'
     + '|replay_same=true|replay_unchanged=true|again=RETURN_NOT_APPROVED:received|again_unchanged=true|driver=INSUFFICIENT_ROLE|driver_unchanged=true');
-  assert.equal(byRep, 'ok|inv=chemical_sale:posted:10000 moves=delivered:10,returned:3.00,returned:4.00 retC=received:0 retR=received:0 stock=37.00/0|replay_same=true|replay_unchanged=true');
+  assert.equal(byRep, `ok|inv=chemical_sale:posted:10000 moves=delivered:10,returned:3.00,returned:4.00 retC=received:0 retR=received:0 stock=37.00/0|by=${REP}/1|replay_same=true|replay_unchanged=true`);
   // Crediting 4 units at $10.00 posts one $40.00 credit memo and moves no stock.
   assert.equal(cr, 'ok|inv=chemical_sale:posted:10000,credit_memo:posted:-4000 moves=delivered:10,returned:4.00 retC=credited:4000 retR=approved:0 stock=34.00/0'
     + '|replay_same=true|replay_unchanged=true|again=RETURN_NOT_CREDITABLE|again_unchanged=true|rep=ADMIN_REQUIRED|rep_unchanged=true');

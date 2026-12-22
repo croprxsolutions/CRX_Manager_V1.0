@@ -1,25 +1,21 @@
 import { useState } from 'react';
 import { AlertTriangle } from 'lucide-react';
-import { checkCustomerDocumentFile } from '../../lib/customerDocumentFiles';
 import Button from '../ui/Button';
 
 interface CustomerDocumentFileProblemProps {
-  documentId: string;
   filename: string;
-  userId: string;
   missing: boolean;
-  onChecked: (result: 'available' | 'missing' | 'unchecked') => void;
+  onCheck: () => Promise<void>;
 }
 
 /** A saved record whose stored file is missing or could not be checked: what to do, and a way to look again. */
-export default function CustomerDocumentFileProblem({ documentId, filename, userId, missing, onChecked }: CustomerDocumentFileProblemProps) {
+export default function CustomerDocumentFileProblem({ filename, missing, onCheck }: CustomerDocumentFileProblemProps) {
   const [checking, setChecking] = useState(false);
 
   const check = async () => {
     setChecking(true);
-    const result = await checkCustomerDocumentFile(documentId, userId);
+    await onCheck();
     setChecking(false);
-    onChecked(result);
   };
 
   return (

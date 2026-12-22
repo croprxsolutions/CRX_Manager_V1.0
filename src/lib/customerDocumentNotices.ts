@@ -1,9 +1,12 @@
+import { checkCustomerDocumentFile } from './customerDocumentFiles';
+
 type UploadOutcome = 'saved' | 'missing' | 'unchecked' | 'stopped' | 'unconfirmed';
+
+type FileCheck = 'available' | 'missing' | 'unchecked';
 
 /** How one upload ended, for the person who sent it, in the customer record they sent it from. */
 export interface UploadNotice {
   outcome: UploadOutcome;
-  filename: string;
   documentId?: string;
 }
 
@@ -12,17 +15,18 @@ export const RETRY_STOPPED = 'Document retry stopped when the customer page clos
 export const LATE_FAILURE = 'A document upload did not finish after its customer page closed. Check that customer\'s Documents before uploading again.';
 export const CHANGED_FILE = 'The file was changed during the check, so nothing was uploaded. Check the selected file and upload again.';
 
-export function noticeToast({ outcome, filename }: UploadNotice): ['success' | 'warning' | 'error', string] {
+// Pop-ups name no file: one can outlast a change of user. The page's own rows show the names.
+export function noticeToast(outcome: UploadOutcome): ['success' | 'warning' | 'error', string] {
   switch (outcome) {
-    case 'saved': return ['success', `Document uploaded: ${filename}`];
-    case 'missing': return ['error', `${filename} was recorded, but its file is missing. See Documents to fix it.`];
-    case 'unchecked': return ['warning', `${filename} was saved, but its file could not be checked. See Documents to check it again.`];
-    case 'stopped': return ['warning', `${filename} was not saved because the page closed during the upload. Upload it again.`];
-    case 'unconfirmed': return ['warning', `Could not confirm that ${filename} was saved. Check Documents before uploading it again.`];
+    case 'saved': return ['success', 'Your earlier document upload was saved.'];
+    case 'missing': return ['error', 'The document was recorded, but its file is missing. See Documents to fix it.'];
+    case 'unchecked': return ['warning', 'The document was saved, but its file could not be checked. See Documents to check it again.'];
+    case 'stopped': return ['warning', 'A document was not saved because the page closed during the upload. Upload it again.'];
+    case 'unconfirmed': return ['warning', 'Could not confirm that a document was saved. Check Documents before uploading it again.'];
   }
 }
 
-export function fileCheckToast(result: 'available' | 'missing' | 'unchecked'): ['success' | 'warning' | 'error', string] {
+export function fileCheckToast(result: FileCheck): ['success' | 'warning' | 'error', string] {
   switch (result) {
     case 'available': return ['success', 'The document file is available'];
     case 'missing': return ['error', 'The document file is still missing'];
@@ -64,17 +68,41 @@ export type FileProblems = ReadonlyMap<string, 'missing' | 'unchecked'>;
 
 // Kept here, not in the form: the customer page remounts the form while it loads.
 const fileProblems = new Map<string, FileProblems>();
+const NO_PROBLEMS: FileProblems = new Map();
+const problemListeners = new Set<() => void>();
+// How often each document's file has been found, so an older check cannot overrule a newer success.
+const timesFound = new Map<string, number>();
+const foundKey = (userId: string, customerId: string, documentId: string) => `${keyFor(userId, customerId)}:${documentId}`;
 
 /** Saved documents, by id, whose stored file was missing or could not be checked for this person and customer. */
 export const fileProblemsFor = (userId: string, customerId: string): FileProblems => (
-  fileProblems.get(keyFor(userId, customerId)) ?? new Map()
+  fileProblems.get(keyFor(userId, customerId)) ?? NO_PROBLEMS
 );
 
-/** Records one document's latest file check and returns the updated list. */
-export function recordFileCheck(userId: string, customerId: string, documentId: string, result: UploadOutcome | 'available'): FileProblems {
+/** Tells an open form when any file problem is recorded or cleared, so it always shows the latest. */
+export function onFileProblemsChange(listener: () => void): () => void {
+  problemListeners.add(listener);
+  return () => { problemListeners.delete(listener); };
+}
+
+/** Records whether one document's file was found for this person and customer. */
+export function recordFileCheck(userId: string, customerId: string, documentId: string, result: FileCheck): void {
   const next = new Map(fileProblemsFor(userId, customerId));
-  if (result === 'missing' || result === 'unchecked') next.set(documentId, result);
-  else next.delete(documentId);
+  if (result === 'available') {
+    const key = foundKey(userId, customerId, documentId);
+    timesFound.set(key, (timesFound.get(key) ?? 0) + 1);
+    next.delete(documentId);
+  } else next.set(documentId, result);
   fileProblems.set(keyFor(userId, customerId), next);
-  return next;
+  problemListeners.forEach((listener) => listener());
+}
+
+/** Checks a saved document's file and records the answer, even if its page has closed. A file found meanwhile counts as found. */
+export async function checkSavedFile(userId: string, customerId: string, documentId: string): Promise<FileCheck> {
+  const key = foundKey(userId, customerId, documentId);
+  const before = timesFound.get(key);
+  const answer = await checkCustomerDocumentFile(documentId, userId);
+  const result = timesFound.get(key) === before ? answer : 'available';
+  recordFileCheck(userId, customerId, documentId, result);
+  return result;
 }

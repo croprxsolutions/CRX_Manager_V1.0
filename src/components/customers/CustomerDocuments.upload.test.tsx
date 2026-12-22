@@ -292,7 +292,7 @@ it('keeps the record and the draft and explains the fix when the stored file is 
   mocks.check.mockResolvedValueOnce('missing');
   submit();
   expect(await screen.findByText(/its file is missing. Remove this record, then upload the file again/)).toBeVisible();
-  expect(mocks.toast).toHaveBeenCalledWith('error', expect.stringMatching(/test.pdf.*file is missing/));
+  expect(mocks.toast).toHaveBeenCalledWith('error', expect.stringMatching(/^The document was recorded, but its file is missing/));
   expect(mocks.toast).not.toHaveBeenCalledWith('success', expect.any(String));
   expect(screen.getByText(/Selected: test.pdf/)).toBeVisible();
   expect(mocks.log).toHaveBeenCalledTimes(1);
@@ -331,7 +331,7 @@ it('shows a late confirmation only to the same person back in the same customer,
   expect(mocks.toast).not.toHaveBeenCalled();
   view.rerender(form(true));
   await settle();
-  expect(mocks.toast.mock.calls).toEqual([['success', 'Document uploaded: test.pdf']]);
+  expect(mocks.toast.mock.calls).toEqual([['success', 'Your earlier document upload was saved.']]);
   view.rerender(form(true, 'other-farm'));
   view.rerender(form(true));
   await settle();
@@ -348,7 +348,7 @@ it('confirms at once and refreshes the list when the person is already back', as
   mocks.read.mockReturnValue({ data: [{ id: 'saved', filename: 'test.pdf', document_type: 'other', deleted_at: null }], error: null });
   await finish();
   expect(await screen.findByLabelText('Download test.pdf')).toBeVisible();
-  expect(mocks.toast.mock.calls).toEqual([['success', 'Document uploaded: test.pdf']]);
+  expect(mocks.toast.mock.calls).toEqual([['success', 'Your earlier document upload was saved.']]);
 });
 
 it('names no file elsewhere when a late save fails, and tells the next user nothing', async () => {
@@ -359,7 +359,7 @@ it('names no file elsewhere when a late save fails, and tells the next user noth
   expect(JSON.stringify(mocks.toast.mock.calls)).not.toContain('test.pdf');
   first.view.rerender(form(true));
   await settle();
-  expect(mocks.toast).toHaveBeenLastCalledWith('warning', expect.stringMatching(/Could not confirm that test.pdf was saved/));
+  expect(mocks.toast).toHaveBeenLastCalledWith('warning', expect.stringMatching(/Could not confirm that a document was saved/));
   first.view.unmount();
 
   mocks.toast.mockClear();
@@ -459,4 +459,56 @@ it.each([
   await settle();
   expect(mocks.toast).not.toHaveBeenCalled();
   expect(mocks.read).not.toHaveBeenCalled();
+});
+
+/** Saves test.pdf, whose first file check says it is missing, then starts a second check that has not answered. */
+async function startSlowCheck() {
+  const view = await prepare();
+  savesRow();
+  mocks.check.mockResolvedValueOnce('missing');
+  submit();
+  const button = await screen.findByRole('button', { name: 'Check file for test.pdf' });
+  let answer!: (value: string) => void;
+  mocks.check.mockReturnValueOnce(new Promise((resolve) => { answer = resolve; }));
+  fireEvent.click(button);
+  return { view, answer: (value: string) => act(async () => answer(value)) };
+}
+
+it('keeps the answer of a file check that ends after the page closed for when the person returns', async () => {
+  const { view, answer } = await startSlowCheck();
+  view.rerender(form(true, 'other-farm'));
+  await answer('available');
+  view.rerender(form(true));
+  expect(await screen.findByLabelText('Download test.pdf')).toBeVisible();
+  expect(screen.queryByText(/its file is missing/)).toBeNull();
+});
+
+it('shows the answer of a file check that ends once the person is already back', async () => {
+  const { view, answer } = await startSlowCheck();
+  view.rerender(form(true, 'other-farm'));
+  view.rerender(form(true));
+  expect(await screen.findByText(/its file is missing/)).toBeVisible();
+  await answer('available');
+  expect(screen.queryByText(/its file is missing/)).toBeNull();
+});
+
+it.each(['unchecked', 'missing'])('does not let an older %s answer replace a newer download', async (result) => {
+  const { answer } = await startSlowCheck();
+  mocks.download.mockResolvedValueOnce(undefined);
+  fireEvent.click(screen.getByLabelText('Download test.pdf'));
+  await waitFor(() => expect(screen.queryByRole('button', { name: 'Check file for test.pdf' })).toBeNull());
+  mocks.toast.mockClear();
+  await answer(result);
+  await settle();
+  expect(screen.queryByRole('button', { name: 'Check file for test.pdf' })).toBeNull();
+  expect(mocks.toast).not.toHaveBeenCalledWith(expect.stringMatching(/warning|error/), expect.any(String));
+});
+
+it.each(['missing', 'unchecked', 'available'])('names no file in a pop-up when the check says %s', async (result) => {
+  await prepare();
+  savesRow();
+  mocks.check.mockResolvedValueOnce(result);
+  submit();
+  await waitFor(() => expect(mocks.toast).toHaveBeenCalled());
+  expect(JSON.stringify(mocks.toast.mock.calls)).not.toContain('test.pdf');
 });

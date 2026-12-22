@@ -77,12 +77,12 @@ describe('BatchCancelModal', () => {
     expect(confirmBtn).toBeDisabled();
   });
 
-  it('resets reason after confirm', () => {
+  it('keeps the typed reason after confirm, so a refused cancel does not lose it', () => {
     render(<BatchCancelModal {...defaultProps} />);
     const textarea = screen.getByRole('textbox') as HTMLTextAreaElement;
     fireEvent.change(textarea, { target: { value: 'Test reason' } });
     const confirmBtn = screen.getByRole('button', { name: /cancel.*deliver/i });
     fireEvent.click(confirmBtn);
-    expect(textarea.value).toBe('');
+    expect(textarea.value).toBe('Test reason');
   });
 });

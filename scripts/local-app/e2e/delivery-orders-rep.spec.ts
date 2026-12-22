@@ -144,6 +144,7 @@ test.describe.serial('Deliveries follow the order\'s sales rep', () => {
     await dialog.getByRole('textbox').fill('customer asked');
     await dialog.getByRole('button', { name: /^Cancel (2 )?Deliver/i }).click();
     await expect(page.getByText(`Nothing was cancelled. On another sales rep's order: ${numberOf('other')}.`)).toBeVisible();
+    await expect(dialog.getByRole('textbox')).toHaveValue('customer asked');
     await page.screenshot({ path: test.info().outputPath('bulk-cancel-refused.png') });
     expect(saved('own', 'status')).toBe('scheduled');
     expect(saved('other', 'status')).toBe('scheduled');

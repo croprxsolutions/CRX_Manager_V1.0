@@ -26,7 +26,6 @@ export default function BatchCancelModal({
 
   const handleConfirm = () => {
     onConfirm(reason.trim() || 'Batch cancelled');
-    setReason('');
   };
 
   return (

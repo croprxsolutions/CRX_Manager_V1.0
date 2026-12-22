@@ -86,7 +86,7 @@ describe('WriteOffModal', () => {
     render(<WriteOffModal {...defaultProps} />);
     expect(screen.getByText('Write-Off Amount ($)')).toBeInTheDocument();
     expect(screen.getByText('Reason *')).toBeInTheDocument();
-    expect(screen.getByRole('textbox')).toBeInTheDocument();
+    expect(screen.getByPlaceholderText(/Uncollectible/)).toBeInTheDocument();
   });
 
   it('shows error toast for zero amount', async () => {
@@ -100,20 +100,37 @@ describe('WriteOffModal', () => {
   // "12.345" silently became a $12.34 write-off.
   it('refuses an amount with more than two decimals and calls no RPC', async () => {
     render(<WriteOffModal {...defaultProps} />);
-    const inputs = screen.getAllByRole('spinbutton');
-    fireEvent.change(inputs[0], { target: { value: '12.345' } });
-    fireEvent.change(screen.getByRole('textbox'), { target: { value: 'Test reason' } });
+    const amountBox = screen.getByLabelText('Write-Off Amount ($)');
+    fireEvent.change(amountBox, { target: { value: '12.345' } });
+    fireEvent.change(screen.getByPlaceholderText(/Uncollectible/), { target: { value: 'Test reason' } });
     fireEvent.click(screen.getByRole('button', { name: /apply write-off/i }));
     expect(mockToast).toHaveBeenCalledWith('error', 'Enter an amount with no more than two decimal places.');
     expect(mockRpc).not.toHaveBeenCalled();
   });
 
+  // #4048: the minus sign was dropped before the "above zero" check, so -25 wrote off $25.
+  it.each(['-25', '−25', '(25)', '1e2'])('refuses %s, writes nothing off, and keeps the text to correct', async (bad) => {
+    render(<WriteOffModal {...defaultProps} />);
+    const amountBox = screen.getByLabelText('Write-Off Amount ($)');
+    fireEvent.change(amountBox, { target: { value: bad } });
+    fireEvent.change(screen.getByPlaceholderText(/Uncollectible/), { target: { value: 'Test reason' } });
+    fireEvent.click(screen.getByRole('button', { name: /apply write-off/i }));
+    expect(mockToast).toHaveBeenCalledWith('error', 'Enter a positive amount, such as $125.00.');
+    expect(mockRpc).not.toHaveBeenCalled();
+    expect(amountBox).toHaveValue(bad);
+
+    fireEvent.change(amountBox, { target: { value: '250.00' } });
+    fireEvent.click(screen.getByRole('button', { name: /apply write-off/i }));
+    await waitFor(() => expect(mockRpc).toHaveBeenCalledTimes(1));
+    expect(mockRpc.mock.calls[0][1]).toMatchObject({ p_amount_cents: 25000 });
+  });
+
   it('shows error toast for amount exceeding balance', async () => {
     render(<WriteOffModal {...defaultProps} />);
     // Find the number input (within Input component, it renders with label)
-    const inputs = screen.getAllByRole('spinbutton');
-    fireEvent.change(inputs[0], { target: { value: '300' } });
-    const textarea = screen.getByRole('textbox');
+    const amountBox = screen.getByLabelText('Write-Off Amount ($)');
+    fireEvent.change(amountBox, { target: { value: '300' } });
+    const textarea = screen.getByPlaceholderText(/Uncollectible/);
     fireEvent.change(textarea, { target: { value: 'Test reason' } });
     fireEvent.click(screen.getByRole('button', { name: /apply write-off/i }));
     expect(mockToast).toHaveBeenCalledWith('error', expect.stringContaining('cannot exceed'));
@@ -121,17 +138,17 @@ describe('WriteOffModal', () => {
 
   it('shows error toast for empty reason', async () => {
     render(<WriteOffModal {...defaultProps} />);
-    const inputs = screen.getAllByRole('spinbutton');
-    fireEvent.change(inputs[0], { target: { value: '100' } });
+    const amountBox = screen.getByLabelText('Write-Off Amount ($)');
+    fireEvent.change(amountBox, { target: { value: '100' } });
     fireEvent.click(screen.getByRole('button', { name: /apply write-off/i }));
     expect(mockToast).toHaveBeenCalledWith('error', 'Reason is required for write-offs');
   });
 
   it('calls RPC with correct params on valid submit', async () => {
     render(<WriteOffModal {...defaultProps} />);
-    const inputs = screen.getAllByRole('spinbutton');
-    fireEvent.change(inputs[0], { target: { value: '100' } });
-    const textarea = screen.getByRole('textbox');
+    const amountBox = screen.getByLabelText('Write-Off Amount ($)');
+    fireEvent.change(amountBox, { target: { value: '100' } });
+    const textarea = screen.getByPlaceholderText(/Uncollectible/);
     fireEvent.change(textarea, { target: { value: 'Bad debt' } });
     fireEvent.click(screen.getByRole('button', { name: /apply write-off/i }));
 
@@ -148,9 +165,9 @@ describe('WriteOffModal', () => {
 
   it('calls onClose and onSuccess after successful write-off', async () => {
     render(<WriteOffModal {...defaultProps} />);
-    const inputs = screen.getAllByRole('spinbutton');
-    fireEvent.change(inputs[0], { target: { value: '50' } });
-    const textarea = screen.getByRole('textbox');
+    const amountBox = screen.getByLabelText('Write-Off Amount ($)');
+    fireEvent.change(amountBox, { target: { value: '50' } });
+    const textarea = screen.getByPlaceholderText(/Uncollectible/);
     fireEvent.change(textarea, { target: { value: 'Small balance' } });
     fireEvent.click(screen.getByRole('button', { name: /apply write-off/i }));
 
@@ -176,9 +193,9 @@ describe('WriteOffModal', () => {
       error: { message: refusal, details: null, hint: null, code: 'P0001' },
     });
     render(<WriteOffModal {...defaultProps} />);
-    const inputs = screen.getAllByRole('spinbutton');
-    fireEvent.change(inputs[0], { target: { value: '50' } });
-    const textarea = screen.getByRole('textbox');
+    const amountBox = screen.getByLabelText('Write-Off Amount ($)');
+    fireEvent.change(amountBox, { target: { value: '50' } });
+    const textarea = screen.getByPlaceholderText(/Uncollectible/);
     fireEvent.change(textarea, { target: { value: 'Reason' } });
     fireEvent.click(screen.getByRole('button', { name: /apply write-off/i }));
 
@@ -201,8 +218,8 @@ describe('WriteOffModal', () => {
       },
     });
     render(<WriteOffModal {...defaultProps} />);
-    fireEvent.change(screen.getAllByRole('spinbutton')[0], { target: { value: '50' } });
-    fireEvent.change(screen.getByRole('textbox'), { target: { value: 'Reason' } });
+    fireEvent.change(screen.getByLabelText('Write-Off Amount ($)'), { target: { value: '50' } });
+    fireEvent.change(screen.getByPlaceholderText(/Uncollectible/), { target: { value: 'Reason' } });
     fireEvent.click(screen.getByRole('button', { name: /apply write-off/i }));
 
     await waitFor(() => {

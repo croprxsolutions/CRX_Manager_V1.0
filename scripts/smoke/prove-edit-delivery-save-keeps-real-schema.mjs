@@ -28,7 +28,8 @@ const BASELINE = path.join(ROOT, 'supabase', 'baselines');
 const MIGRATIONS = path.join(ROOT, 'supabase', 'migrations');
 const CANDIDATE = path.join(MIGRATIONS, '20270429220200_edit_delivery_save_keeps_what_it_should.sql');
 const FOLLOW_UPS = [];
-const LATER_READ_ONLY = new Set([]);
+// 20270501090000 re-emits these bodies with one added refusal (another rep's order) and has its own proof.
+const LATER_READ_ONLY = new Set(['20270501090000_delivery_changes_by_the_orders_rep.sql']);
 const PARKED = new Set([
   '20260914100700_customer_document_bytes_server_only.sql',
   '20261015230000_staff_photo_storage_access.sql',

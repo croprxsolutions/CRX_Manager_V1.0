@@ -170,7 +170,7 @@ describe('Payment History inside Accounts Receivable', () => {
   // The void commits before its reply comes back, or the reply is lost on the way.
   it.each([
     ['tab', 'success'], ['workspace', 'success'], ['default tab', 'success'], ['Refresh', 'success'],
-    ['workspace', 'lost'], ['default tab', 'lost'], ['Refresh', 'lost'],
+    ['tab', 'lost'], ['workspace', 'lost'], ['default tab', 'lost'], ['Refresh', 'lost'],
   ])('shows post-void totals after %s mid-void (%s reply)', async (what, outcome) => {
     let voided = false;
     let settle!: () => void;
@@ -197,10 +197,14 @@ describe('Payment History inside Accounts Receivable', () => {
       open(what === 'workspace' ? '/accounts-receivable?tab=payments' : '/accounts-receivable');
     }
     await act(async () => { await new Promise((resolve) => { setTimeout(resolve, 20); }); });
-    // Asked for mid-void: say loading rather than show the old amounts. A tab switch alone asks for nothing.
-    if (what !== 'tab') expect(screen.queryByText('Net Position')).not.toBeInTheDocument();
+    // Say what it is waiting for rather than show the old amounts.
+    expect(screen.getByText('Waiting for the void to finish before loading the money summary…')).toBeInTheDocument();
+    expect(screen.queryByText('Net Position')).not.toBeInTheDocument();
+    const summaryReads = () => H.rpc.mock.calls.filter(([name]) => name === 'get_ar_aging').length;
+    const before = summaryReads();
     await act(async () => { settle(); });
     await waitFor(() => expect(money('Net Position')).toHaveTextContent('$1,000.00'));
+    expect(summaryReads()).toBe(before + 1);
     expect(H.rpc.mock.calls.filter(([name]) => name === 'void_payment')).toHaveLength(1);
   });
 

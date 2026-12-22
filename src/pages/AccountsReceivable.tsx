@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Navigate, useSearchParams } from 'react-router-dom';
 import { useAuth } from '../contexts/AuthContext';
 import { supabase, assertRpcResult } from '../lib/db';
@@ -70,23 +70,30 @@ export default function AccountsReceivable() {
   const [summaryFailed, setSummaryFailed] = useState(false);
   // Bumped to read the strip again: Try again, a Payment History refresh, a void or a returned check.
   const [summaryAttempt, setSummaryAttempt] = useState(0);
+  const [waitingForVoid, setWaitingForVoid] = useState(false);
   // Only the latest read may set the strip; asking for a new one drops any still running.
   const summarySeq = useRef(0);
 
-  function refreshSummary() {
+  // Stable, so Payment History can call it from an effect.
+  const refreshSummary = useCallback(() => {
     summarySeq.current += 1;
     setOwed(null);
     setSummaryFailed(false);
     setSummaryAttempt((n) => n + 1);
-  }
+  }, []);
 
   useEffect(() => {
     const seq = ++summarySeq.current;
     (async () => {
       try {
         // A void still running would make these totals old as soon as it finished.
-        await pendingVoids.get(operator);
-        if (seq !== summarySeq.current) return;
+        const pending = pendingVoids.get(operator);
+        setWaitingForVoid(!!pending);
+        if (pending) {
+          await pending;
+          if (seq !== summarySeq.current) return;
+          setWaitingForVoid(false);
+        }
         // Chicago's date, not UTC's: from about 7pm Central, UTC is already tomorrow,
         // and the strip would ask for tomorrow's aging above today's AR Aging table.
         const today = todayInBusinessTz();
@@ -159,7 +166,7 @@ export default function AccountsReceivable() {
       />
 
       {owed === null && !summaryFailed && (
-        <p className="text-sm text-secondary">Loading the money summary…</p>
+        <p className="text-sm text-secondary">{waitingForVoid ? 'Waiting for the void to finish before loading the money summary…' : 'Loading the money summary…'}</p>
       )}
 
       {summaryFailed && (

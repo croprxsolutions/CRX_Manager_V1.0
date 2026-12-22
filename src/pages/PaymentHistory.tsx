@@ -264,6 +264,9 @@ export default function PaymentHistory({ onRefresh }: { onRefresh?: () => void }
     };
   }, [fetchPayments, operator]);
 
+  // Opened mid-void: the workspace totals above are from before it. They wait for the void, then reread.
+  useEffect(() => { if (pendingVoids.has(operator)) onRefresh?.(); }, [operator, onRefresh]);
+
   // Explicit reloads and confirmed reversals also invalidate the workspace totals.
   function refreshHistory() {
     onRefresh?.();

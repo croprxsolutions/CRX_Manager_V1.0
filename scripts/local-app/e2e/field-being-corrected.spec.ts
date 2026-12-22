@@ -410,11 +410,16 @@ test('a record whose job has an open correction shows "Being corrected" on every
     const sheet = async (stem: string, job: { jobNumber: string }, previous: 'yes' | 'no', click: () => Promise<void>) => {
       await jobsList();
       await row(job).getByRole('checkbox').check();
+      // The dialog reads the saved print choices as it opens and then resets to them, so choose only after that.
+      const saved = page.waitForResponse((r) => r.url().includes('/rest/v1/app_settings') && r.url().includes('setting_key'));
       await page.getByRole('button', { name: 'Applicator Sheets', exact: true }).click();
+      await saved;
       const dialog = page.getByRole('dialog', { name: 'Print Applicator Field Sheet' });
+      await expect(dialog.getByRole('button', { name: 'Print', exact: true })).toBeEnabled();
       await dialog.getByLabel('Show previous applications on these fields', { exact: false }).selectOption(previous);
       await dialog.getByLabel('Show company banner/header', { exact: false }).selectOption('no');
       await dialog.getByLabel('Print safety sheet', { exact: false }).selectOption('no');
+      await expect(dialog.getByLabel('Show previous applications on these fields', { exact: false })).toHaveValue(previous);
       return { dialog, go: click };
     };
     await check('17 Bulk print: applicator sheet for the job under correction', 'desktop', '17-bulk-sheet-A-refused.png', async () => {

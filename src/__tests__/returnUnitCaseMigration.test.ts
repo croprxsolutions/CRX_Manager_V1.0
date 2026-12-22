@@ -38,7 +38,7 @@ describe('20270429230200 the same unit spelled differently is one unit in the re
   it('re-emits exactly the 14 return-path functions, each pinned by its live body in the preflight', () => {
     expect(MIGRATION.match(/CREATE OR REPLACE FUNCTION/g)).toHaveLength(Object.keys(FUNCTIONS).length);
     for (const name of Object.keys(FUNCTIONS)) expect(MIGRATION).toContain(`('${name}', '`);
-    expect(MIGRATION.match(/^    \('[a-z_0-9]+', '[0-9a-f]{32}'\)/gm)).toHaveLength(Object.keys(FUNCTIONS).length);
+    expect(MIGRATION.match(/^ {4}\('[a-z_0-9]+', '[0-9a-f]{32}'\)/gm)).toHaveLength(Object.keys(FUNCTIONS).length);
   });
 
   it('uses the helper for every invoice-line unit comparison and leaves none exact', () => {

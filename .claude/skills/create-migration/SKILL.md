@@ -43,6 +43,8 @@ npm run next-migration-stamp -- --live <live high-water>
    - Use `public` schema explicitly
    - Start the SQL, before any other statement, with this header: the file then runs as one
      transaction or not at all, and gives up after 5 seconds instead of queueing behind a long lock.
+     It relies on a runner that stops at the first error, as the CRX apply scripts do; by hand use
+     `psql -1 -v ON_ERROR_STOP=1`, because plain `psql -f` prints the refusal and carries on.
      Rename both `my_change` names to this migration. Write it now: adding it after review voids the
      review. Exception: a file that cannot run inside a transaction (`CREATE INDEX CONCURRENTLY`).
 

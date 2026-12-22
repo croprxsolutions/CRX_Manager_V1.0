@@ -239,6 +239,25 @@ describe('Customers list filters', () => {
       expect(customerUpdates()[0].chain.in).toHaveBeenCalledWith('id', ['c-1']);
     });
 
+    it('keeps the question open while the check runs, so "Keep active" never looks like a cancel', async () => {
+      let answer!: (result: QueryResult) => void;
+      const pending = new Promise<QueryResult>((resolve) => { answer = resolve; });
+      const tables = mockFrom.getMockImplementation()!;
+      mockFrom.mockImplementation((table: string) => {
+        const chain = tables(table);
+        if (table === 'invoices') chain.then = pending.then.bind(pending);
+        return chain;
+      });
+      await confirmDeactivate();
+      fireEvent.click(screen.getByRole('button', { name: 'Keep customer active' }));
+      expect(screen.getByRole('button', { name: 'Keep customer active' })).toBeInTheDocument();
+      answer({ data: null, error: { message: 'invoice read failed' } });
+      await waitFor(() => expect(mockToast).toHaveBeenCalledWith('error', expect.stringMatching(/nothing was deactivated/i)));
+      fireEvent.click(screen.getByRole('button', { name: 'Keep customer active' }));
+      expect(screen.queryByRole('button', { name: 'Keep customer active' })).not.toBeInTheDocument();
+      expect(customerUpdates()).toHaveLength(0);
+    });
+
     it('refuses when a selected customer has an open invoice', async () => {
       mockTables(book, null, okBook, undefined, [{ data: [{ id: 'inv-1', customer_id: 'c-1' }], error: null }]);
       await confirmDeactivate();

@@ -546,7 +546,8 @@ export default function Customers() {
 
       <BulkDeleteConfirmModal
         open={deactivateModalOpen}
-        onClose={() => setDeactivateModalOpen(false)}
+        // Closing cannot call back a request already on its way, so the question stays until it answers.
+        onClose={() => { if (!deactivating) setDeactivateModalOpen(false); }}
         count={selectedCount}
         entityName="customer"
         actionWord="deactivate"

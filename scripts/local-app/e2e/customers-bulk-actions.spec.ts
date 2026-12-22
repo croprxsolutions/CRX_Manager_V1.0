@@ -55,6 +55,12 @@ test('a failed open-invoice check deactivates nobody; trying again does', async 
   await button(page, 'Deactivate 1 customer').click();
   await expect(page.getByText(/Could not check for open invoices, so nothing was deactivated/)).toBeVisible();
   await expect(button(page, 'Deactivate 1 customer')).toBeEnabled();
+  // Readable over the open question, once its fade-in is done.
+  await expect.poll(() => page.getByText(/Could not check for open invoices/).evaluate((el) => {
+    for (let node: Element | null = el; node; node = node.parentElement) if (getComputedStyle(node).opacity !== '1') return false;
+    const box = el.getBoundingClientRect();
+    return el.contains(document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2));
+  })).toBe(true);
   await shot(page, 'invoice-check-failed');
   expect(updates).toBe(0);
   expect(active(check.id)).toBe('t');

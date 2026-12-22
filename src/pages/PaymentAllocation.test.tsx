@@ -181,6 +181,8 @@ describe('PaymentAllocation duplicate and retry warnings', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'Confirm Record Anyway' }));
     expect(mockToast).toHaveBeenCalledWith('error', 'Enter $9,999,999,999.99 or less.');
     expect(rpcCalls()).toHaveLength(1);
+    // Nothing was sent, so reopening Payments must not warn about a lost payment.
+    expect(localStorage.getItem('crx:pending-payment:user-1')).toBeNull();
   });
 
   it('confirms an ACH using the payment day bound by the database, separate from the earlier receipt', async () => {
@@ -591,7 +593,7 @@ describe('Record Payments: faster entry', () => {
     expect(mockRpc).not.toHaveBeenCalled();
     fireEvent.change(screen.getByLabelText('Check Amount'), { target: { value: '55' } });
     fireEvent.change(screen.getByLabelText('Check #'), { target: { value: '4251' } });
-    mockRpc.mockResolvedValueOnce({ data: { total_allocated_cents: 5500, prepay_created_cents: 0, invoices_paid: 0 }, error: null });
+    mockRpc.mockResolvedValueOnce({ data: { success: true, allocation_set_id: '4b0d7369-cfd7-4d91-84cf-7fa419162e21', total_allocated_cents: 5500, prepay_created_cents: 0, invoices_paid: 0 }, error: null });
     fireEvent.click(screen.getByRole('button', { name: /Apply Payment/ }));
     await waitFor(() => expect(mockRpc).toHaveBeenCalledWith('allocate_payment', expect.objectContaining({
       p_total_cents: 5500,
@@ -698,6 +700,31 @@ describe('Record Payments: faster entry', () => {
     expect(screen.getByLabelText('Allocate to INV-OLD')).toHaveValue('');
   });
 
+  it('keeps the typed digits through the limit and back while the invoice box has focus', async () => {
+    renderPayments();
+    await chooseByKeyboard();
+    fireEvent.change(screen.getByLabelText('Check Amount'), { target: { value: '30' } });
+    const row = screen.getByLabelText<HTMLInputElement>('Allocate to INV-OLD');
+    row.focus();
+    const enter = (value: string) => fireEvent.input(row, { target: { value }, inputType: 'insertText' });
+    enter('9999999999');
+    expect(row).toHaveValue('9999999999');
+    enter('99999999999');
+    expect(row).toHaveValue('99999999999');
+    expect(row).toHaveAttribute('aria-invalid', 'true');
+    // A refused keystroke leaves the over-limit digits, not the last accepted amount.
+    enter('99999999999-');
+    expect(row).toHaveValue('99999999999');
+    act(() => row.blur());
+    expect(row).toHaveValue('99999999999');
+    act(() => row.focus());
+    enter('25');
+    expect(row).toHaveValue('25');
+    expect(screen.getByText('Allocated:').parentElement!).toHaveTextContent('$25.00');
+    act(() => row.blur());
+    expect(row).toHaveValue('25.00');
+  });
+
   it('keeps digits and a decimal during entry, then sends the displayed cents', async () => {
     renderPayments();
     await chooseByKeyboard();
@@ -764,7 +791,7 @@ describe('Record Payments: faster entry', () => {
     expect(row).toHaveValue('12.00');
     expect(other).toHaveValue('10.00');
     expect(screen.getByText('Allocated:').parentElement!).toHaveTextContent('$22.00');
-    mockRpc.mockResolvedValueOnce({ data: { total_allocated_cents: 2200, prepay_created_cents: 800, invoices_paid: 0 }, error: null });
+    mockRpc.mockResolvedValueOnce({ data: { success: true, allocation_set_id: '4b0d7369-cfd7-4d91-84cf-7fa419162e21', total_allocated_cents: 2200, prepay_created_cents: 800, invoices_paid: 0 }, error: null });
     fireEvent.click(screen.getByRole('button', { name: /Apply Payment/ }));
     await waitFor(() => expect(mockRpc).toHaveBeenCalledWith('allocate_payment', expect.objectContaining({
       p_total_cents: 3000,

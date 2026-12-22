@@ -13,9 +13,13 @@
  * therefore never quietly wrong. For a finished batch, a payer verification gap is
  * shown beside the job and does not remove its filed quantities from the total.
  *
- * Job numbers for the excluded list are pre-fetched once (a single jobs query over
- * the selected ids) so an excluded job still shows a human-readable label even when
- * its full fetch failed.
+ * Only finished jobs (completed or invoiced) are summed. Any other job's quantities are
+ * still the plan, so it is EXCLUDED with a reason and never reaches "Total Applied" or the
+ * Printed stamp (#3501). Planned quantities have their own Projected Use Report (#13).
+ *
+ * Job numbers and statuses are read once up front (a single jobs query over the selected
+ * ids). An excluded job then still shows a readable label, and if the statuses cannot be
+ * read nothing is summed.
  *
  * N+1 is acceptable here (one fetch per user-selected job — a bounded set); we do NOT
  * over-engineer a batch query. We just never undercount.
@@ -31,11 +35,26 @@ export interface ChemicalSummaryFetchResult {
   excluded: ChemicalSummaryExcludedJob[];
 }
 
+/** Statuses whose quantities are a filed application rather than a plan. */
+const APPLIED_STATUSES = new Set(['completed', 'invoiced']);
+
+interface ScopeRow {
+  id: string;
+  job_number: string | null;
+  status: string | null;
+}
+
+function notAppliedReason(status: string | null): string {
+  if (status === 'cancelled') return 'Cancelled job, not counted as applied';
+  return `Not finished (status: ${status?.replace('_', ' ') ?? 'unknown'}), so its quantities are planned, not applied. Use the Projected Use Report for planned quantities`;
+}
+
 /**
  * Fetch every selected job for the chemical summary. Returns the successfully-fetched
  * jobs AND the excluded jobs (with reasons). Order of `jobs` follows `jobIds`.
  *
  * A job is EXCLUDED (not silently dropped) when:
+ *   • it is not completed or invoiced (its quantities are planned, not applied), or
  *   • its fetch throws (RLS/compliance abort, network, label/customer unresolved), or
  *   • it returns null (job no longer exists), or
  *   • it has no chemicals to total (nothing to contribute — surfaced so the count is honest).
@@ -44,19 +63,30 @@ export async function fetchChemicalSummaryData(jobIds: string[]): Promise<Chemic
   const uniqueIds = [...new Set(jobIds)];
   if (uniqueIds.length === 0) return { jobs: [], excluded: [] };
 
-  // Pre-fetch job numbers once so an EXCLUDED job (whose full fetch failed) still shows a
-  // readable label. A failure here is non-fatal — fall back to the id as the label.
-  const numberById = new Map<string, string>();
+  const scopeById = new Map<string, ScopeRow>();
   try {
-    const { data } = await supabase.from('jobs').select('id, job_number').in('id', uniqueIds);
-    (data as Array<{ id: string; job_number: string }> | null)?.forEach((j) => numberById.set(j.id, j.job_number));
-  } catch { /* labels are best-effort */ }
+    const { data, error } = await supabase.from('jobs').select('id, job_number, status').in('id', uniqueIds);
+    if (error) throw error;
+    (data as ScopeRow[] | null)?.forEach((j) => scopeById.set(j.id, j));
+  } catch (err) {
+    const reason = sanitizeError(err);
+    return { jobs: [], excluded: uniqueIds.map((id) => ({ job_id: id, job_number: null, reason })) };
+  }
 
   const jobs: ChemicalSummaryJobInput[] = [];
   const excluded: ChemicalSummaryExcludedJob[] = [];
 
   for (const jobId of uniqueIds) {
-    const jobNumber = numberById.get(jobId) ?? null;
+    const scope = scopeById.get(jobId);
+    if (!scope) {
+      excluded.push({ job_id: jobId, job_number: null, reason: 'Job no longer exists' });
+      continue;
+    }
+    const jobNumber = scope.job_number;
+    if (!scope.status || !APPLIED_STATUSES.has(scope.status)) {
+      excluded.push({ job_id: jobId, job_number: jobNumber, reason: notAppliedReason(scope.status) });
+      continue;
+    }
     try {
       const data = await fetchChemicalApplicationReportData(jobId, { keptEpa: 'filed-only', allowUnverifiedBatchPayers: true });
       if (!data) {

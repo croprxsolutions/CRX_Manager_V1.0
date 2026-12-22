@@ -1,0 +1,68 @@
+import { useState } from 'react';
+import { AlertTriangle } from 'lucide-react';
+import Button from '../ui/Button';
+import { useToast } from '../ui/Toast';
+import { sanitizeError } from '../../lib/errorSanitizer';
+import { stampJobPrinted } from '../../lib/printStamp';
+
+/** A job whose report downloaded but whose Printed update failed. */
+export interface UnstampedReport {
+  jobId: string;
+  jobNumber: string;
+}
+
+interface Props {
+  reports: UnstampedReport[];
+  /** The job is now marked Printed. */
+  onStamped: (jobId: string) => void;
+  onDismiss: (jobId: string) => void;
+}
+
+/** Retries only the missing Printed update (#3483); the report is not generated again. */
+export default function PrintedStampRetryNotice({ reports, onStamped, onDismiss }: Props) {
+  const { toast } = useToast();
+  const [pending, setPending] = useState<ReadonlySet<string>>(() => new Set());
+
+  const retry = async ({ jobId, jobNumber }: UnstampedReport) => {
+    setPending((prev) => new Set(prev).add(jobId));
+    try {
+      await stampJobPrinted(jobId);
+      toast('success', `Job ${jobNumber} marked Printed`);
+      onStamped(jobId);
+    } catch (err) {
+      toast('error', `Job ${jobNumber} is still not marked Printed. ${sanitizeError(err)}`);
+    } finally {
+      setPending((prev) => new Set([...prev].filter((id) => id !== jobId)));
+    }
+  };
+
+  if (reports.length === 0) return null;
+  return (
+    <section aria-label="Reports not marked Printed" className="space-y-2 rounded-lg border border-amber-300 bg-amber-50 p-3 text-sm text-amber-900">
+      {reports.map((report) => (
+        <div key={report.jobId} className="flex flex-wrap items-center gap-2">
+          <AlertTriangle aria-hidden="true" className="h-4 w-4 shrink-0" />
+          <p className="min-w-0 flex-1 basis-56">
+            The Chemical Application Report for job {report.jobNumber} downloaded, but the job could not be marked Printed.
+          </p>
+          <Button
+            variant="secondary"
+            loading={pending.has(report.jobId)}
+            onClick={() => retry(report)}
+            aria-label={`Mark job ${report.jobNumber} as Printed`}
+          >
+            Mark as Printed
+          </Button>
+          <Button
+            variant="ghost"
+            disabled={pending.has(report.jobId)}
+            onClick={() => onDismiss(report.jobId)}
+            aria-label={`Dismiss the Printed notice for job ${report.jobNumber}`}
+          >
+            Dismiss
+          </Button>
+        </div>
+      ))}
+    </section>
+  );
+}

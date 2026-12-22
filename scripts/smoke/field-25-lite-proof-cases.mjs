@@ -380,8 +380,8 @@ export async function prove({ H, say, CASES, SQL, HASH, CANDIDATE, REVERSE, spaw
   confirm(L48, { vehicle: V48, jobs: [J48.job], finished: 100, inputs: [...[P48, P48low, P48none].map((product, i) => ({ product, amount: 15, job: J48.job, line: J48.lines[i] })),
     { product: P48sub, amount: 15, job: J48.job }] });
   pass(J48.job, J48.fields[0], 10, [[L48, 10]]);
-  close(J48.job);
   call(REP, `public.save_field_job_label_note('${J48.job}'::uuid,'${P48}'::uuid,'${noteState(J48.job, P48)}','reviewed','note48')`, 'note 48');
+  close(J48.job);
   const names48 = { [P48]: 'raised', [P48low]: 'lowered', [P48none]: 'gained', [P48sub]: 'off-recipe' };
   const over48 = () => usage(J48.job).label_over.map((x) => `${names48[x.product_id]}:max ${Number(x.max_rate)} ${x.max_rate_unit}:${x.covered}`).sort().join(',') || 'none';
   const before48 = over48();
@@ -1215,6 +1215,58 @@ export async function prove({ H, say, CASES, SQL, HASH, CANDIDATE, REVERSE, spaw
   psql(`BEGIN; SET LOCAL session_replication_role=replica; UPDATE public.customers SET assigned_tier=1 WHERE id='${CUSTOMER}'; COMMIT;`);
   caseResult(50, 'A product added to the tank by a correction after the customer moved to tier 2 is priced at the tier 1 the job was priced at',
     'tank fix wrote tier 2; after Finish both tier 1 at 1250', `tank fix tier ${mid50}; after ${tiers50}`, mid50 === '2' && tiers50 === '1:1250,1:1250');
+
+  // 52. The same when the tank fix began before Start and only went through after it: its clock time is older than the correction.
+  const P52 = mkProduct();
+  const P52add = mkProduct();
+  const V52 = mkVehicle();
+  const J52 = mkJob({ fields: [10], recipe: [{ product: P52, rate: 1 }], vehicle: V52 });
+  const L52 = nid();
+  confirm(L52, { vehicle: V52, jobs: [J52.job], finished: 200, inputs: [{ product: P52, amount: 10, job: J52.job, line: J52.lines[0] }] });
+  pass(J52.job, J52.fields[0], 10, [[L52, 10]]);
+  close(J52.job);
+  psql(`BEGIN; SET LOCAL session_replication_role=replica; UPDATE public.products SET tier2_price=9 WHERE id='${P52add}';
+    UPDATE public.customers SET assigned_tier=2 WHERE id='${CUSTOMER}'; COMMIT;`);
+  const early52 = startSql(prepareConcurrentSql(ADMIN, `SELECT ${correctExpr(L52, [{ product: P52, amount: 10, job: J52.job, line: J52.lines[0] }, { product: P52add, amount: 5, job: J52.job }])} INTO r;`, 'f25-early-fix', { beforeMs: 2500 }));
+  assert.ok(await waitForDatabaseEvent('f25-early-fix', "wait_event='PgSleep'"), 'the early tank fix is waiting');
+  const c52 = call(ADMIN, startExpr(J52.job, 'a product was left off the tank'), 'start 52');
+  const fix52 = raceNotices([await early52])[0];
+  const older52 = val(`SELECT sn.created_at<c.opened_at FROM public.field_job_price_snapshots sn, public.field_job_corrections c WHERE sn.job_id='${J52.job}' AND sn.product_id='${P52add}' AND c.id='${c52.correction_id}';`);
+  call(ADMIN, finishExpr(J52.job, c52.correction_id), 'finish 52');
+  const tiers52 = val(`SELECT string_agg(customer_tier||':'||unit_price_cents, ',' ORDER BY product_id) FROM public.field_job_price_snapshots WHERE job_id='${J52.job}';`);
+  psql(`BEGIN; SET LOCAL session_replication_role=replica; UPDATE public.customers SET assigned_tier=1 WHERE id='${CUSTOMER}'; COMMIT;`);
+  caseResult(52, 'A tank fix that began before Start and saved after it: the product it adds is still priced at the tier the job was priced at',
+    'fix ok, price row older than the correction; after Finish both tier 1 at 1250', `fix ${fix52.slice(0, 2)}, older ${older52}; after ${tiers52}`,
+    fix52.startsWith('ok') && older52 === 't' && tiers52 === '1:1250,1:1250');
+
+  // 53. The agreed late-pass rule: another job's work on a shared tank is saved after this job was invoiced; the invoice stays.
+  const P53 = mkProduct();
+  const V53 = mkVehicle();
+  const J53 = mkJob({ fields: [10], recipe: [{ product: P53, rate: 1 }], vehicle: V53 });
+  const J53b = mkJob({ fields: [10], recipe: [{ product: P53, rate: 1 }], vehicle: V53, createdBy: REP });
+  const L53 = nid();
+  confirm(L53, { vehicle: V53, jobs: [J53.job, J53b.job], finished: 200, inputs: [{ product: P53, amount: 22, job: J53.job, line: J53.lines[0] }] });
+  pass(J53.job, J53.fields[0], 10, [[L53, 10]]);
+  const p53b = pass(J53b.job, J53b.fields[0], 10, [[L53, 10]], { hour: '11' });
+  close(J53.job);
+  call(REP, decideExpr(J53.job, P53, 'actual', line(usage(J53.job), P53).state), 'decide 53');
+  const before53 = line(usage(J53.job), P53);
+  const INV53 = nid();
+  psql(`BEGIN; SET LOCAL session_replication_role=replica;
+    INSERT INTO public.invoices(id,invoice_number,customer_id,invoice_type,status,invoice_date,due_date,total_amount_cents,created_by,posted_at)
+      SELECT '${INV53}','F25-INV-53',j.customer_id,'field_application','posted','${DAY}','${DAY}',13750,'${ADMIN}',now() FROM public.jobs j WHERE j.id='${J53.job}';
+    UPDATE public.jobs SET status='invoiced', invoice_id='${INV53}' WHERE id='${J53.job}'; COMMIT;`);
+  const invoice53 = () => val(`SELECT md5(to_jsonb(i)::text)||(SELECT j.invoice_id::text||j.status FROM public.jobs j WHERE j.id='${J53.job}') FROM public.invoices i WHERE i.id='${INV53}';`);
+  const inv53 = invoice53();
+  const remove53 = rpc(REP, `public.review_field_work_pass('${p53b}'::uuid,'removed','not sprayed',(SELECT entry_version FROM public.job_applied_records WHERE id='${p53b}'),'rv53')`);
+  const after53 = line(usage(J53.job), P53);
+  const repDecide53 = rpc(REP, decideExpr(J53.job, P53, 'actual', after53.state));
+  const audit53 = val(`SELECT string_agg(decision||':'||reason, ',') FROM public.job_applied_record_reviews WHERE application_record_id='${p53b}';`);
+  caseResult(53, 'Another job sharing the tank removes a pass after this job was invoiced: saved and audited there, the invoice unchanged, this job\'s decision no longer current, a rep still refused here',
+    'billable 11 -> none, actual 11 -> 22; removal ok (removed:not sprayed); invoice same; rep FIELD_JOB_INVOICED_ADMIN_ONLY',
+    `billable ${before53.billable} -> ${after53.billable}, actual ${Number(before53.actual)} -> ${Number(after53.actual)}; removal ${remove53.slice(0, 2)} (${audit53}); invoice ${invoice53() === inv53 ? 'same' : 'changed'}; rep ${repDecide53.split(':')[0].split('|').at(-1)}`,
+    Number(before53.billable) === 11 && after53.billable === null && Number(after53.actual) === 22 && remove53.startsWith('ok|') && audit53 === 'removed:not sprayed'
+      && invoice53() === inv53 && refused(repDecide53, 'FIELD_JOB_INVOICED_ADMIN_ONLY'));
 
   // 51. A finished correction is final and none can be deleted, even by the database owner.
   const owner51 = (sql) => docker(['exec', '-i', NAME, 'psql', '-U', 'postgres', '-d', 'postgres', '-X', '-q', '-v', 'ON_ERROR_STOP=1'], { input: `BEGIN; ${sql}; ROLLBACK;`, allowFailure: true });

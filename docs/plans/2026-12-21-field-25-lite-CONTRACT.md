@@ -128,7 +128,10 @@ marked `lot_cleared`, and obeys its page switch), `get_field_dashboard`, `get_fi
   `state` the office saw (a changed line is refused `FIELD_USAGE_CHANGED`), and only the latest confirmation for a
   product counts (Sol r1).
 - Both lock the job row. A pass saved on a shared tank by another job after a decision changes this job's actual;
-  the decision then stops being current and readiness asks again (no lock across jobs needed).
+  the decision then stops being current and readiness asks again (no lock across jobs needed). The same holds once this job is
+  invoiced (Part 0: "the B9 late-pass rule stands"): the other job's work is always saved and audited there, needs no
+  correction here, and the issued invoice never changes. The third pre-staging review asked for a correction on the invoiced
+  job instead; not taken, because Mason's rule is to warn, not block, and no batch job can be invoiced before slice 3.
 
 ### 2.3 Ready to bill (`field_job_billing_ready`)
 
@@ -263,8 +266,7 @@ re-files on an invoiced job (Finish neither sets nor clears it; a retired record
   is not tied to what the screen showed (close is not either); an edit to very few acres is an edit, with the original kept;
   "invoiced" means the job's own invoice link or status, a slice 3
   duty if an invoice is ever saved before the link; there is no in-app reader for an archived original without lots; the
-  archive keeps no customer name, and Finish no old prices; a price first saved by a pass save already waiting when Start ran
-  keeps the tank's mix day on an invoiced job; the new operations are not on the bound-receipt trigger's list (each binds its own).
+  archive keeps no customer name, and Finish no old prices; the new operations are not on the bound-receipt trigger's list (each binds its own).
 - **Sol r7 lesser findings.** Fixed: an unchanged filed pass is left alone before Finish's record checks, so an old record
   with no products cannot strand a correction. Deferred, named in the PR: the stale lot editor (also when a pass moved
   tank); an edit prepared in one correction and saved in the next one (the pass version still has to match); a tank fix's
@@ -369,6 +371,9 @@ after PR 1 is on staging.
     filed ones (pass saved again unchanged, which also keeps its lot; notes fixed; removed then restored).
 50. A product added to a tank by a correction after the customer changed tier is priced at the job's own tier.
 51. A finished correction cannot be changed or deleted, even by the database owner.
+52. A tank fix that began before Start and waited for it: the product it adds is priced at the job's own tier.
+53. After a job is invoiced, another job sharing its tank removes a pass: saved, the invoice row unchanged, the decision no longer
+    current, a rep still refused on the invoiced job.
 48. A product's label maximum raised, lowered or first set after spraying changes neither a sprayed job's warning nor its
     note; a tank product not on the recipe follows the product.
 35. A dry product stocked in pounds with a 16 oz/ac recipe plans 10 lb on 10 ac ('oz' on a dry product is a dry ounce).
@@ -468,6 +473,8 @@ blocks, or B6/slice 3 scope). No business decision for Mason arose.
    The review, run before round 8, found two HIGH problems. The agreed fixes: nobody reads the spray record history directly;
    Finish refuses a filed pass edited to zero acres and sends the office to Remove. Round 8 was unspent and keeps its limits.
 
+   Third pre-staging review (2026-12-22), also fixed: Start records which products were already priced, so a save waiting while
+   a correction starts is priced as part of it.
 8. **Label maximum: the limit saved with the job** (decision card in the design session, 2026-12-22, "Fix it and keep going").
    The second pre-staging review found the warning read the product's current maximum. It now uses the maximum the job kept
    when it was sprayed (20270430090000), a kept "no maximum" included, and the product's own only when the job kept none: a

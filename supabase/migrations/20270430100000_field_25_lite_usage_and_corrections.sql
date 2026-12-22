@@ -136,6 +136,9 @@ CREATE TABLE public.field_job_corrections (
   -- Each pass's tanks when the correction opened: a filed lot stays on a record only while its pass's tanks stay the
   -- same (Sol r1 HIGH 1, 2).
   pass_tanks_before jsonb NOT NULL DEFAULT '{}'::jsonb CHECK (jsonb_typeof(pass_tanks_before) = 'object'),
+  -- The products already priced on the job when it opened, read under the job lock: a price saved after that belongs to
+  -- this correction, whatever its clock time says.
+  priced_products_before uuid[] NOT NULL DEFAULT '{}'::uuid[],
   -- Set at Finish: the job's spray records then (a late retry returns these, Sol r1), and the records whose lots the
   -- office must enter again because their pass's tanks changed.
   filed_record_ids jsonb CHECK (filed_record_ids IS NULL OR jsonb_typeof(filed_record_ids) = 'array'),
@@ -396,6 +399,12 @@ $function$;
 REVOKE ALL ON FUNCTION public._field_job_usage_detail(uuid) FROM PUBLIC, anon, authenticated, service_role;
 
 -- One row per product and source: planned, actual, the 5% flag, the latest decision, and the billable quantity.
+-- Shared tanks (agreed with Mason, 2026-12-21, Part 0: "the B9 late-pass rule stands"): a tank's use is split by the acres of
+-- every job that sprayed it, so another job's later work moves this job's actual, also when this job is closed or
+-- invoiced. That work is always saved, needs no correction here and is audited on its own job. A decision made against the
+-- old numbers stops being current; an issued invoice never changes. No batch job can be invoiced yet (the
+-- a3_refuse_batch_invoice_before_billing trigger); the billing release compares the invoice's own quantities with these
+-- and shows "usage changed" for an admin to credit or rebill.
 -- billable: Customer-supplied 0; not flagged = planned; flagged = the latest decision's quantity only while that
 -- decision is current (made against today's planned and actual), else NULL (the office must decide).
 -- state: what the office saw (planned, actual, latest decision); a decision is refused when it no longer matches.
@@ -825,7 +834,7 @@ REVOKE ALL ON FUNCTION public._field_job_close_checks(uuid) FROM PUBLIC, anon, a
 CREATE FUNCTION public._field_job_capture_close_prices(p_job_id uuid, p_reprice boolean)
 RETURNS void LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp
 AS $function$
-DECLARE v_since timestamptz; v_tier integer;
+DECLARE v_priced uuid[]; v_tier integer;
 BEGIN
   PERFORM set_config('crx.field_work_entry',p_job_id::text,true);
   PERFORM public._field_work_capture_prices(p_job_id,(SELECT min(COALESCE(r.spray_date,r.application_date)) FROM public.job_applied_records r
@@ -884,12 +893,13 @@ BEGIN
   ON CONFLICT (job_id, product_id) DO NOTHING;
   -- Invoiced: prices captured before the correction stay; a price first captured during it (for example by a pass save,
   -- at the tank's mix day) moves to the first spray day like any close price (Sol r2).
-  SELECT c.opened_at INTO v_since FROM public.field_job_corrections c WHERE c.job_id=p_job_id AND c.closed_at IS NULL;
-  IF NOT p_reprice AND v_since IS NULL THEN RETURN; END IF;
+  -- v_priced: the products priced when the open correction started; NULL when no correction is open.
+  SELECT c.priced_products_before INTO v_priced FROM public.field_job_corrections c WHERE c.job_id=p_job_id AND c.closed_at IS NULL;
+  IF NOT p_reprice AND v_priced IS NULL THEN RETURN; END IF;
   -- A product first priced during a correction takes the customer tier the job was already priced at, not today's tier.
-  IF v_since IS NOT NULL THEN
+  IF v_priced IS NOT NULL THEN
     SELECT sn.customer_tier INTO v_tier FROM public.field_job_price_snapshots sn
-     WHERE sn.job_id=p_job_id AND sn.created_at<v_since ORDER BY sn.created_at,sn.product_id LIMIT 1;
+     WHERE sn.job_id=p_job_id AND sn.product_id=ANY(v_priced) ORDER BY sn.created_at,sn.product_id LIMIT 1;
   END IF;
   -- Mason 2026-12-06 ("One price: first spray day"): every product is priced from price history at the first spray
   -- day it was used on this job (recipe products at the job's first spray day), whenever its row was written.
@@ -897,8 +907,8 @@ BEGIN
      SET tier1_price_cents=CASE WHEN pp.tier1_price=round(pp.tier1_price,2) THEN (pp.tier1_price*100)::bigint END,
          tier2_price_cents=CASE WHEN pp.tier2_price=round(pp.tier2_price,2) THEN (pp.tier2_price*100)::bigint END,
          tier3_price_cents=CASE WHEN pp.tier3_price=round(pp.tier3_price,2) THEN (pp.tier3_price*100)::bigint END,
-         customer_tier=CASE WHEN v_tier IS NOT NULL AND sn.created_at>=v_since THEN v_tier ELSE sn.customer_tier END,
-         unit_price_cents=CASE CASE WHEN v_tier IS NOT NULL AND sn.created_at>=v_since THEN v_tier ELSE sn.customer_tier END
+         customer_tier=CASE WHEN v_tier IS NOT NULL AND sn.product_id<>ALL(v_priced) THEN v_tier ELSE sn.customer_tier END,
+         unit_price_cents=CASE CASE WHEN v_tier IS NOT NULL AND sn.product_id<>ALL(v_priced) THEN v_tier ELSE sn.customer_tier END
            WHEN 1 THEN CASE WHEN pp.tier1_price IS NULL THEN NULL ELSE public._field_work_price_cents(pp.tier1_price) END
            WHEN 2 THEN CASE WHEN pp.tier2_price IS NULL THEN NULL ELSE public._field_work_price_cents(pp.tier2_price) END
            ELSE CASE WHEN pp.tier3_price IS NULL THEN NULL ELSE public._field_work_price_cents(pp.tier3_price) END END,
@@ -924,7 +934,7 @@ BEGIN
                AND l2.carried_in_from_load_id IS NOT NULL AND l2.carried_in_gallons>0 AND c2.amount>0
           ) x WHERE x.d IS NOT NULL GROUP BY x.product_id) fd
     CROSS JOIN LATERAL public._field_work_price_on(fd.product_id, fd.d) pp
-   WHERE sn.job_id=p_job_id AND sn.product_id=fd.product_id AND (p_reprice OR sn.created_at>=v_since);
+   WHERE sn.job_id=p_job_id AND sn.product_id=fd.product_id AND (p_reprice OR sn.product_id<>ALL(v_priced));
 END;
 $function$;
 REVOKE ALL ON FUNCTION public._field_job_capture_close_prices(uuid,boolean) FROM PUBLIC, anon, authenticated, service_role;
@@ -1982,9 +1992,10 @@ BEGIN
   END IF;
   IF public._field_job_open_correction(p_job_id) IS NOT NULL THEN RAISE EXCEPTION 'FIELD_CORRECTION_ALREADY_OPEN: A correction is already open on this job.'; END IF;
   INSERT INTO public.field_job_corrections(job_id,reason,had_invoice,opened_by,billable_before,start_key,start_fingerprint,
-      pass_tanks_before)
+      pass_tanks_before,priced_products_before)
     VALUES(p_job_id,btrim(p_reason),public._field_job_is_invoiced(p_job_id),v_actor,public._field_job_billable(p_job_id),
-      p_idempotency_key,v_fp,public._field_job_tanks_by_pass(p_job_id))
+      p_idempotency_key,v_fp,public._field_job_tanks_by_pass(p_job_id),
+      ARRAY(SELECT sn.product_id FROM public.field_job_price_snapshots sn WHERE sn.job_id=p_job_id ORDER BY sn.product_id))
     RETURNING * INTO v_row;
   UPDATE public.application_records SET being_corrected=true
    WHERE source_type='job' AND source_id=p_job_id AND job_applied_record_id IS NOT NULL;

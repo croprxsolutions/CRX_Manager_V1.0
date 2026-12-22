@@ -849,6 +849,10 @@ export default function SettingsPage() {
     submittedUserDraftRef.current = draft;
     // True from the moment the request leaves until its reply is understood: the login may exist by then.
     let outcomeUnknown = false;
+    const reportUnknown = () => {
+      toast('error', `No clear reply for ${newName}: the login ${newEmail} may or may not have been created. Check the user list before trying again.`);
+      fetchUsers();
+    };
     setCreatingUserName(newName);
     try {
       const session = (await supabase.auth.getSession()).data.session;
@@ -882,23 +886,29 @@ export default function SettingsPage() {
       const newUserId: string | null = response.ok && !data?.error ? data.user.id : null;
       outcomeUnknown = false;
       if (!newUserId) {
-        let message = data?.error || `Request failed (${response.status})`;
-        if (/already (been )?registered|already exists/i.test(String(data?.error ?? ''))) {
+        if (response.status >= 500 || !data?.error) {
+          // A server or gateway failure can come after the login was made, so never say it was not added.
+          reportUnknown();
+        } else if (/already (been )?registered|already exists/i.test(String(data.error))) {
+          let message = `A login for ${newEmail} already exists. Check the user list before trying again.`;
           // An earlier click whose reply was lost can leave this email's login created but never
           // activated ('Pending user <id>', inactive, login banned). It is NOT adopted here: a
           // self-signup could have taken the email first and would own the password, so an admin
           // decides. Only say so, so the admin is not left with a bare "already registered".
-          const { data: pending } = await supabase
+          const pending = await supabase
             .from('profiles')
             .select('id, full_name, is_active')
             .eq('email', newEmail.trim().toLowerCase())
-            .maybeSingle();
+            .maybeSingle()
+            .then((result) => result.data, () => null);
           if (pending && !pending.is_active && pending.full_name === `Pending user ${pending.id}`) {
             message = `${newEmail} already has a blocked, not-yet-activated login (${pending.full_name}). If you just created it, open it in the list, set the name and role, mark it active, and set its password; if you did not, leave it blocked.`;
           }
+          toast('error', message);
+          fetchUsers();
+        } else {
+          toast('error', `${newName} was not added: ${data.error}`);
         }
-        toast('error', `${newName} was not added: ${message}`);
-        if (message !== data?.error) fetchUsers();
       } else {
         // handle_new_user (migration 20261022023000) creates every new login as an inactive,
         // login-blocked driver named 'Pending user <id>', whatever the signup metadata says. The
@@ -934,7 +944,10 @@ export default function SettingsPage() {
             ? activationError
             : `The login ${newEmail} was created but could not be confirmed active (${activationError}). Check it in the list; if it is not active, open it, set the name and role, and mark it active.`);
           if (profile) logActivity({ event: 'user_created', description: `User ${newEmail} created but not activated`, performedBy: profile.id });
-          if (newUserDraftRef.current === draft) setUserModalOpen(false);
+          if (newUserDraftRef.current === draft) {
+            setUserModalOpen(false);
+            resetNewUserDraft();
+          }
           fetchUsers();
           setCreatingUserName(null);
           return;
@@ -951,8 +964,7 @@ export default function SettingsPage() {
     } catch (err) {
       Sentry.captureException(toSentryError(err), { extra: { context: 'create_user' } });
       if (outcomeUnknown) {
-        toast('error', `No clear reply for ${newName}: the login ${newEmail} may or may not have been created. Check the user list before trying again.`);
-        fetchUsers();
+        reportUnknown();
       } else {
         toast('error', `${newName} was not added: ${err instanceof Error ? err.message : 'something went wrong'}`);
       }
@@ -1090,6 +1102,7 @@ export default function SettingsPage() {
     const draft = passwordDraftRef.current;
     // True from the moment the request leaves until its reply is read: the password may have changed by then.
     let outcomeUnknown = false;
+    const unknownMessage = `No clear reply for ${passwordTarget.full_name}: the password may or may not have changed. Set it again to be sure.`;
     setSettingPasswordName(passwordTarget.full_name);
     try {
       const session = (await supabase.auth.getSession()).data.session;
@@ -1120,7 +1133,8 @@ export default function SettingsPage() {
       const data = await response.json();
       outcomeUnknown = false;
       if (!response.ok || data?.error) {
-        toast('error', `Password for ${passwordTarget.full_name}: ${data?.error || `Request failed (${response.status})`}`);
+        // The server's own text says whether the password changed; a gateway failure without it does not.
+        toast('error', data?.error ? `Password for ${passwordTarget.full_name}: ${data.error}` : unknownMessage);
       } else {
         toast('success', `Password updated for ${passwordTarget.full_name}`);
         if (profile) logActivity({ event: 'user_password_reset', description: `Admin reset password for ${passwordTarget.full_name}`, performedBy: profile.id });
@@ -1134,7 +1148,7 @@ export default function SettingsPage() {
     } catch (err) {
       Sentry.captureException(toSentryError(err), { extra: { context: 'admin_reset_password' } });
       toast('error', outcomeUnknown
-        ? `No clear reply for ${passwordTarget.full_name}: the password may or may not have changed. Set it again to be sure.`
+        ? unknownMessage
         : `Password for ${passwordTarget.full_name} was not changed: ${err instanceof Error ? err.message : 'something went wrong'}`);
     }
     setSettingPasswordName(null);

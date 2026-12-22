@@ -9,7 +9,9 @@ import { RouterProvider, createMemoryRouter } from 'react-router';
 // Same module copy for the page's useNavigate and the hook's useBlocker.
 vi.mock('react-router-dom', async () => vi.importActual('react-router'));
 
-const { mockUsersRead, mockToast, mockGetSession, mockCapture, mockLog } = vi.hoisted(() => ({
+const { mockRpc, mockEmailLookup, mockUsersRead, mockToast, mockGetSession, mockCapture, mockLog } = vi.hoisted(() => ({
+  mockRpc: vi.fn(),
+  mockEmailLookup: vi.fn(),
   mockUsersRead: vi.fn(),
   mockToast: vi.fn(),
   mockGetSession: vi.fn(),
@@ -24,9 +26,9 @@ vi.mock('../components/ui/Toast', () => ({ useToast: () => ({ toast: mockToast }
 vi.mock('../lib/db', () => ({
   supabase: {
     from: (table: string) => (table === 'profiles'
-      ? { select: () => ({ neq: () => ({ order: mockUsersRead }) }) }
+      ? { select: () => ({ neq: () => ({ order: mockUsersRead }), eq: () => ({ maybeSingle: mockEmailLookup }) }) }
       : { select: () => Promise.resolve({ data: [], error: null }) }),
-    rpc: vi.fn(),
+    rpc: mockRpc,
     auth: { getSession: mockGetSession },
   },
   assertRpcResult: <T,>(data: unknown): T => data as T,
@@ -45,7 +47,7 @@ const USERS = [person('sam', 'Sam Rep'), person('jo', 'Jo Rep')];
 const FIRST_PASS = 'invented-first';
 const NEWER_PASS = 'invented-newer';
 
-const reply = (body: unknown, ok = true) => ({ ok, status: ok ? 200 : 400, json: async () => body }) as Response;
+const reply = (body: unknown, ok = true, status = ok ? 200 : 400) => ({ ok, status, json: async () => body }) as Response;
 const usersOk = () => Promise.resolve({ data: USERS, error: null });
 const usersFailed = () => Promise.resolve({ data: null, error: new Error('offline') });
 
@@ -72,6 +74,7 @@ const settle = (run: () => void) => act(async () => { run(); });
 beforeEach(() => {
   vi.clearAllMocks();
   mockUsersRead.mockReset().mockImplementation(usersOk);
+  mockEmailLookup.mockReset().mockResolvedValue({ data: null, error: null });
   mockGetSession.mockReset().mockResolvedValue({ data: { session: { access_token: 'invented' } } });
   fetchSpy = vi.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('Unexpected fetch'));
 });
@@ -210,6 +213,52 @@ describe('Settings Add User: late replies (#3793)', () => {
     expect(within(dialog).getByLabelText('Full Name')).toHaveValue('Ann First');
     expect(within(dialog).getByRole('button', { name: 'Create User' })).toBeEnabled();
   });
+
+  it.each([
+    ['a 504 with an error body', { error: 'upstream timed out' }, 504],
+    ['a refusal with no reason', { message: 'odd' }, 400],
+  ])('does not claim the person was not added after %s', async (_name, body, status) => {
+    const { held } = await submitFirst();
+    await settle(() => held.resolve(reply(body, false, status)));
+    expect(mockToast).toHaveBeenCalledTimes(1);
+    expect(mockToast).toHaveBeenCalledWith('error', expect.stringMatching(/^No clear reply for Ann First: .*may or may not have been created/));
+    expect(mockUsersRead).toHaveBeenCalledTimes(2);
+  });
+
+  it.each([
+    ['finds nothing', () => Promise.resolve({ data: null, error: null })],
+    ['throws', () => Promise.reject(new Error('offline'))],
+  ])('says the login already exists when a retry is told so and the lookup %s', async (_name, lookup) => {
+    mockEmailLookup.mockImplementation(lookup);
+    const { held } = await submitFirst();
+    await settle(() => held.resolve(reply({ error: 'A user with this email address has already been registered' }, false)));
+    expect(mockToast).toHaveBeenCalledTimes(1);
+    expect(mockToast).toHaveBeenCalledWith('error', 'A login for ann@example.test already exists. Check the user list before trying again.');
+    expect(mockUsersRead).toHaveBeenCalledTimes(2);
+  });
+
+  describe('created but not activated', () => {
+    const notActivated = () => reply({ user: { id: 'new-1' }, activated: false });
+    beforeEach(() => { mockRpc.mockResolvedValue({ data: { error: 'refused' }, error: null }); });
+
+    it('clears the draft it sent, password included', async () => {
+      const { held } = await submitFirst();
+      await settle(() => held.resolve(notActivated()));
+      expect(mockToast).toHaveBeenCalledWith('error', expect.stringContaining('was created but could not be confirmed active'));
+      expect(screen.queryByRole('dialog', { name: /Add/ })).toBeNull();
+      const fresh = within(openAddUser());
+      expect(fresh.getByLabelText('Full Name')).toHaveValue('');
+      expect(fresh.getByLabelText('Password')).toHaveValue('');
+    });
+
+    it('keeps newer typing', async () => {
+      const { dialog, held } = await submitFirst();
+      fillAddUser(dialog, 'Bob Second', NEWER_PASS);
+      await settle(() => held.resolve(notActivated()));
+      expect(within(dialog).getByLabelText('Full Name')).toHaveValue('Bob Second');
+      expect(within(dialog).getByLabelText('Password')).toHaveValue(NEWER_PASS);
+    });
+  });
 });
 
 describe('Settings Set Password: late replies (#3795)', () => {
@@ -266,6 +315,12 @@ describe('Settings Set Password: late replies (#3795)', () => {
     const { held } = await submitForSam();
     await settle(() => held.resolve(reply({ error: 'User not found' }, false)));
     expect(mockToast).toHaveBeenCalledWith('error', 'Password for Sam Rep: User not found');
+  });
+
+  it('says a gateway failure with no reason may have changed the password', async () => {
+    const { held } = await submitForSam();
+    await settle(() => held.resolve(reply({ message: 'timeout' }, false, 504)));
+    expect(mockToast).toHaveBeenCalledWith('error', expect.stringMatching(/^No clear reply for Sam Rep: .*may or may not have changed/));
   });
 
   it('says a lost reply may have changed the password, and can be tried again', async () => {

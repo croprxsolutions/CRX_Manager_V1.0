@@ -20,7 +20,7 @@
 -- caller-analysis: _assign_job_applicator_replay_impl_20261015 :: internal; confirmation setting scoped to its own update; history wording.
 -- caller-analysis: _enforce_applicator_license :: trigger; same check, then lets a confirmed warning through and reports its expiry in app.license_warning_expiry.
 -- ROLLBACK: scripts/smoke/dispatch-page-access-license-reverse.sql, shipped as a reviewed forward migration. It
--- restores the eight previous bodies and changes no rows: assignments made after a warning stay as they are.
+-- restores the eight previous bodies and the previous activity_insert policy, and changes no rows: assignments made after a warning stay as they are.
 SET LOCAL lock_timeout = '5s';
 
 DO $preflight$
@@ -391,6 +391,11 @@ BEGIN
     RAISE EXCEPTION 'DUPLICATE_LOCATION: each job_field_id may appear at most once per dispatch';
   END IF;
 
+  -- Hold these applicators' license rows to commit, so a license edit waits for this dispatch or is seen by it.
+  PERFORM 1 FROM applicator_licenses
+   WHERE profile_id IN (SELECT nullif(e->>'applicator_id', '')::uuid FROM jsonb_array_elements(p_assignments) e)
+   ORDER BY id FOR SHARE;
+
   -- #3541: without the confirmation, name EVERY expired applicator in this request in one warning, so the
   -- dispatcher sees them all before continuing. History records the license as it stands when saved. Same rule as the per-location check below.
   IF NOT COALESCE(p_license_override, false) THEN
@@ -719,6 +724,9 @@ BEGIN
     RETURN NEW;
   END IF;
 
+  -- Held to commit, so a license edit waits for this assignment or is seen by the check below.
+  PERFORM 1 FROM applicator_licenses WHERE profile_id = NEW.applicator_id ORDER BY id FOR SHARE;
+
   SELECT count(*) > 0, max(expiry_date)
     INTO v_has_licenses, v_latest_expiry
     FROM applicator_licenses
@@ -742,6 +750,39 @@ BEGIN
   RETURN NEW;
 END;
 $function$;
+
+-- Assignment history (job_assigned, job_location_dispatched, job_location_undispatched) is written only by the
+-- database functions above, so signed-in users can no longer add those lines directly. Other inserts are unchanged.
+DO $history_preflight$
+BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_policy
+        WHERE polrelid = 'public.activity_feed'::regclass AND polname = 'activity_insert' AND polcmd = 'a'
+          AND polroles = ARRAY['authenticated'::regrole]::oid[] AND polqual IS NULL
+          AND pg_get_expr(polwithcheck, polrelid) = '((performed_by = ( SELECT auth.uid() AS uid)) AND (event_type !~~ ''auth\_password\_reset%''::text) AND (event_type <> ''duplicate_check_recorded_anyway''::text) AND (NOT _activity_is_billing(event_type, related_entity_type)) AND (event_type !~~ ''po\_%''::text))')
+     OR (SELECT count(*) FROM pg_policy WHERE polrelid = 'public.activity_feed'::regclass AND polcmd IN ('a', '*')) <> 1 THEN
+    RAISE EXCEPTION 'DISPATCH_ACCESS_LICENSE_PREFLIGHT: activity_insert is not the 20270429170100 policy';
+  END IF;
+END
+$history_preflight$;
+
+ALTER POLICY activity_insert ON public.activity_feed
+  WITH CHECK (performed_by = (SELECT auth.uid()) AND event_type NOT LIKE 'auth\_password\_reset%'
+              AND event_type <> 'duplicate_check_recorded_anyway'
+              AND NOT public._activity_is_billing(event_type, related_entity_type)
+              AND event_type NOT LIKE 'po\_%'
+              AND event_type NOT IN ('job_assigned', 'job_location_dispatched', 'job_location_undispatched'));
+
+DO $history_postflight$
+BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_policy
+        WHERE polrelid = 'public.activity_feed'::regclass AND polname = 'activity_insert' AND polcmd = 'a'
+          AND polroles = ARRAY['authenticated'::regrole]::oid[] AND polqual IS NULL
+          AND pg_get_expr(polwithcheck, polrelid) = '((performed_by = ( SELECT auth.uid() AS uid)) AND (event_type !~~ ''auth\_password\_reset%''::text) AND (event_type <> ''duplicate_check_recorded_anyway''::text) AND (NOT _activity_is_billing(event_type, related_entity_type)) AND (event_type !~~ ''po\_%''::text) AND (event_type <> ALL (ARRAY[''job_assigned''::text, ''job_location_dispatched''::text, ''job_location_undispatched''::text])))')
+     OR (SELECT count(*) FROM pg_policy WHERE polrelid = 'public.activity_feed'::regclass AND polcmd IN ('a', '*')) <> 1 THEN
+    RAISE EXCEPTION 'DISPATCH_ACCESS_LICENSE_POSTFLIGHT: activity_insert does not reserve assignment history';
+  END IF;
+END
+$history_postflight$;
 
 -- CREATE OR REPLACE keeps each function's owner and grants; assert who may call each one.
 DO $postflight$

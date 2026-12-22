@@ -2,7 +2,7 @@
 /**
  * Proves 20270429200100_dispatch_page_access_and_license_warning and
  * 20270429200200_staffing_changes_advance_job_version on a disposable real-schema PostgreSQL (never production).
- * Covers cases A1-A6, B1-B5, C1-C7 and R1 of docs/plans/2026-12-21-dispatch-db-fixes-CONTRACT.md.
+ * Covers cases A1-A6, B1-B5, C1-C9 and R1 of docs/plans/2026-12-21-dispatch-db-fixes-CONTRACT.md.
  * Run: node scripts/smoke/prove-dispatch-db-fixes-real-schema.mjs (needs Docker)
  * UNDO_PATHS_CONTAINER=<name> UNDO_PATHS_REUSE=1 reuses an already built, not yet migrated container and keeps it.
  * Prints DISPATCH_DB_FIXES_PROOF_PASS at the end.
@@ -125,6 +125,7 @@ const settings = () => scalar(`SELECT string_agg(concat_ws('|', p.oid::regproced
     p.proconfig::text, pg_get_function_arguments(p.oid), pg_get_function_result(p.oid), p.proacl::text,
     (SELECT count(*) FROM pg_proc o WHERE o.pronamespace = p.pronamespace AND o.proname = p.proname)), E'\\n' ORDER BY p.oid::regprocedure::text)
   FROM pg_proc p WHERE p.oid IN ${inSigs};`);
+const historyPolicy = () => scalar(`SELECT pg_get_expr(polwithcheck, polrelid) FROM pg_policy WHERE polrelid = 'public.activity_feed'::regclass AND polname = 'activity_insert';`);
 const crewTrigger = () => scalar(`SELECT count(*) || ':' || (to_regprocedure('public._advance_jobs_on_crew_delete()') IS NOT NULL)
   FROM pg_trigger WHERE tgname = 'trg_advance_jobs_on_crew_delete';`);
 
@@ -231,6 +232,12 @@ function licenseCases() {
     SELECT string_agg(description, ';') INTO v FROM public.activity_feed WHERE related_entity_id = '${jobId(8)}';`);
   assert.match(edited, /^ok\|Job assigned to .* with an EXPIRED license \(\d{4}-\d\d-\d\d\) after a license warning$/, `C7: ${edited}`);
   console.log('[C7] a license edit during the call: history matches the license the check saw');
+
+  const line = (type) => attempt(P.rep, asUser(`INSERT INTO public.activity_feed (event_type, description, performed_by, related_entity_type, related_entity_id)
+    VALUES ('${type}', 'Invented line', '${P.rep}', 'job', '${jobId(8)}');`));
+  for (const type of ['job_assigned', 'job_location_dispatched', 'job_location_undispatched']) assert.match(line(type), /^42501\|/, `C8 ${type}`);
+  assert.match(line('job_note'), /^ok\|/, 'C8: other history lines still save');
+  console.log('[C8] assignment history lines come only from the database functions');
 
   const leak = attempt(P.rep, `${asUser(`PERFORM ${assign(jobId(8), 'expired1', 'c4', true)};`)}
     v := COALESCE(current_setting('app.license_warning_confirmed', true), 'unset') || ':' || COALESCE(current_setting('app.admin_override', true), 'unset');
@@ -376,6 +383,22 @@ async function concurrencyCases() {
   assert.equal(holder(loc(16, 1)), `dispatched:${P.valid}`);
   assert.equal(historyCount(jobId(16)), history);
   assert.equal(scalar(`SELECT count(*) FROM public.idempotency_keys WHERE idempotency_key = '${key('b3-3')}';`), '0');
+  const expire = (days) => `UPDATE public.applicator_licenses SET expiry_date = CURRENT_DATE + (${days}) WHERE profile_id = '${P.valid}'`;
+  for (const [tag, n, save] of [['c9d', 16, wizard([person(loc(16, 2), 'valid')], 'c9-1', false, 'reassign')], ['c9j', 11, assign(jobId(11), 'valid', 'c9-2')]]) {
+    [x, y] = await race(tag, `SELECT ${save}`, expire(-3), { bAdmin: true });
+    assert.equal(x.status, 0, x.stderr);
+    assert.equal(y.status, 0, y.stderr);
+    assert.equal(warnings(jobId(n)), 0, 'C9: it was saved while the license was current');
+    force(`${expire(200)};`);
+  }
+  for (const [tag, save] of [['c9e', wizard([person(loc(4, 2), 'valid')], 'c9-3')], ['c9k', assign(jobId(2), 'valid', 'c9-4')]]) {
+    [x, y] = await race(tag, expire(-3), `SELECT ${save}`, { aAdmin: true });
+    assert.equal(x.status, 0, x.stderr);
+    assert.match(y.stderr, /LICENSE_EXPIRED/, `C9: the second call sees the edit: ${y.stderr}`);
+    force(`${expire(200)};`);
+  }
+  console.log('[C9] a license edit and an assignment take turns, both ways, on both routes');
+
   // A cancelled row re-dispatched to its own crew on the older route: the delete waits, then advances the job again.
   ok('B5 setup', 'rep', wizard([crew(loc(16, 2), 'e')], 'b5-setup', false, 'reassign'));
   ok('B5 setup', 'rep', removal(loc(16, 2), 'b5-off'));
@@ -398,6 +421,7 @@ async function main() {
   seed();
   const oldBodies = bodies();
   const oldSettings = settings();
+  const oldPolicy = historyPolicy();
   assert.equal(crewTrigger(), '0:false');
 
   // The defects exist on the old code (rolled back or on their own jobs).
@@ -425,6 +449,7 @@ async function main() {
   const data = everything();
   applyOk(STAFFING_REVERSE);
   applyOk(ACCESS_REVERSE);
+  assert.equal(historyPolicy(), oldPolicy, 'R1: the reverse files restore the history policy');
   assert.equal(bodies(), oldBodies, 'R1: the reverse files restore the previous bodies');
   assert.equal(settings(), oldSettings);
   assert.equal(crewTrigger(), '0:false');

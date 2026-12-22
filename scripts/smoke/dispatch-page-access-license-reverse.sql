@@ -1,5 +1,5 @@
 -- Rollback for 20270429200100_dispatch_page_access_and_license_warning. Run as ONE transaction (psql -1).
--- Restores the eight previous bodies exactly (md5 checked at the end): Page Access no longer locks dispatch writes,
+-- Restores the eight previous bodies (md5 checked at the end) and the previous activity_insert policy: Page Access no longer locks dispatch writes,
 -- and an expired applicator license is an admin-only override again. Assignments and history made meanwhile stay as
 -- they are. Changes no rows.
 -- idempotency-body-check: exempt — the restored bodies keep the receipts of the migrations they come from.
@@ -14,10 +14,10 @@ BEGIN
         ('public.dispatch_location_with_notices(text,jsonb,uuid[],boolean,text)', 'f4b0b683cdc54bf076006f9366a35d60'),
         ('public.dispatch_job_locations(jsonb,uuid,text,boolean)', 'a9791bb17394356e454d205eb2dd591d'),
         ('public.undispatch_job_locations(uuid[],uuid,text)', '28e7b3596f3a6cabd30b721e55b0aaf7'),
-        ('public._dispatch_job_locations_replay_impl_20261015(jsonb,uuid,text,boolean)', '686abddf9521f05b5ff7c0180d25cc96'),
+        ('public._dispatch_job_locations_replay_impl_20261015(jsonb,uuid,text,boolean)', '63af4ebc49d878eca389cd142b662ec1'),
         ('public.assign_job_applicator(uuid,uuid,boolean,uuid,text)', '3897bdf2b0c1601e6d7ecc98b390b605'),
         ('public._assign_job_applicator_replay_impl_20261015(uuid,uuid,boolean,uuid,text)', 'ea25d572f9e0ff69ec3ba70c195f4468'),
-        ('public._enforce_applicator_license()', '6eab9ae73a83aaf8222b18e0ac299a8e')
+        ('public._enforce_applicator_license()', '9fb23f5629ccd3147c42c6a333085381')
       ) AS e(signature, body_md5)
       LEFT JOIN pg_catalog.pg_proc p ON p.oid = to_regprocedure(e.signature)
      WHERE md5(replace(p.prosrc, chr(13), '')) IS DISTINCT FROM e.body_md5
@@ -684,6 +684,36 @@ $function$;
 
 COMMENT ON FUNCTION public._require_page_access(text) IS
   'KI-119: allows active admins, and active sales reps without p_page in profiles.denied_pages. Office follows the same denied-page check for customers only. Pages: reports, sales-reports, inventory, customers.';
+
+DO $polpre$
+BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_policy
+        WHERE polrelid = 'public.activity_feed'::regclass AND polname = 'activity_insert' AND polcmd = 'a'
+          AND polroles = ARRAY['authenticated'::regrole]::oid[] AND polqual IS NULL
+          AND pg_get_expr(polwithcheck, polrelid) = '((performed_by = ( SELECT auth.uid() AS uid)) AND (event_type !~~ ''auth\_password\_reset%''::text) AND (event_type <> ''duplicate_check_recorded_anyway''::text) AND (NOT _activity_is_billing(event_type, related_entity_type)) AND (event_type !~~ ''po\_%''::text) AND (event_type <> ALL (ARRAY[''job_assigned''::text, ''job_location_dispatched''::text, ''job_location_undispatched''::text])))')
+     OR (SELECT count(*) FROM pg_policy WHERE polrelid = 'public.activity_feed'::regclass AND polcmd IN ('a', '*')) <> 1 THEN
+    RAISE EXCEPTION 'DISPATCH_ACCESS_LICENSE_REVERSE: activity_insert is not the policy this migration installed';
+  END IF;
+END
+$polpre$;
+
+ALTER POLICY activity_insert ON public.activity_feed
+  WITH CHECK (performed_by = (SELECT auth.uid()) AND event_type NOT LIKE 'auth\_password\_reset%'
+              AND event_type <> 'duplicate_check_recorded_anyway'
+              AND NOT public._activity_is_billing(event_type, related_entity_type)
+              AND event_type NOT LIKE 'po\_%');
+
+DO $polpost$
+BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_policy
+        WHERE polrelid = 'public.activity_feed'::regclass AND polname = 'activity_insert' AND polcmd = 'a'
+          AND polroles = ARRAY['authenticated'::regrole]::oid[] AND polqual IS NULL
+          AND pg_get_expr(polwithcheck, polrelid) = '((performed_by = ( SELECT auth.uid() AS uid)) AND (event_type !~~ ''auth\_password\_reset%''::text) AND (event_type <> ''duplicate_check_recorded_anyway''::text) AND (NOT _activity_is_billing(event_type, related_entity_type)) AND (event_type !~~ ''po\_%''::text))')
+     OR (SELECT count(*) FROM pg_policy WHERE polrelid = 'public.activity_feed'::regclass AND polcmd IN ('a', '*')) <> 1 THEN
+    RAISE EXCEPTION 'DISPATCH_ACCESS_LICENSE_REVERSE: the restored activity_insert policy does not match';
+  END IF;
+END
+$polpost$;
 
 DO $post$
 BEGIN

@@ -85,6 +85,8 @@ without touching `jobs`. Live: 0 dispatch rows disagree with their location's jo
   "with an EXPIRED license (date) after a license warning"; the whole-job assignment says the same.
 - `assign_job_applicator` sets a transaction-local `app.license_warning_confirmed` around its own update only.
   The license trigger decides once and reports the expiry it let through, which is what history records.
+- Assignment history lines are written only by the database functions; signed-in users cannot add them directly.
+- The license rows are held from the check to commit on every assignment route.
   `app.admin_override` is not used, because it also unlocks other guards: a rep's confirmation must not unlock a billed job.
 - Retry: the confirmation is part of the request fingerprint, so "continue" uses a new key, and an exact retry returns
   the saved result without a second row or notice.
@@ -99,6 +101,9 @@ without touching `jobs`. Live: 0 dispatch rows disagree with their location's jo
 - C3. Valid and untracked licenses pass without confirming, and no warning is recorded even when the flag is sent.
 - C4. After a confirmed assignment the setting is off, and a rep's confirmation does not change a billed job.
 - C5. A null confirmation on the older routes counts as no.
+- C8. When a signed-in user inserts an assignment history line directly, then it is refused; other history lines still save.
+- C9. When a license edit and an assignment overlap, then the second waits: a dispatch saved first keeps its result, and
+  one that comes second sees the edited license and warns.
 - C7. When the license changes during a confirmed whole-job assignment, then history matches the license the check saw.
 - C6. When the job is deleted, then the whole-job assignment is refused with nothing changed, confirmed or not.
 

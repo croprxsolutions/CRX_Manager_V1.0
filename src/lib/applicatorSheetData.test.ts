@@ -182,6 +182,26 @@ describe('buildApplicatorSheetData — totals + conversion', () => {
   });
 });
 
+describe('buildApplicatorSheetData — which totals are the job\'s own (#3450)', () => {
+  const saved: Partial<RawSheetProduct> = { rate_per_acre: 32, rate_unit: 'oz', unit: 'GAL', total_quantity: 30 };
+  it.each<[string, Partial<RawSheetProduct>, number, boolean]>([
+    ['a saved total with its unit and acres', {}, 120, true],
+    ['no saved total', { total_quantity: null }, 120, false],
+    ['a saved total of zero', { total_quantity: 0 }, 120, false],
+    ['a total that rounds to zero', { total_quantity: 0.00001 }, 120, false],
+    ['no unit for the total', { unit: null }, 120, false],
+    ['a blank unit for the total', { unit: '  ' }, 120, false],
+    ['a saved total with no rate', { rate_per_acre: null, rate_unit: null }, 120, true],
+    ['a saved total whose rate rounds to zero', { rate_per_acre: 0 }, 120, true],
+    ['no acres', {}, 0, false],
+  ])('%s', (_label, over, acres, expected) => {
+    const data = buildApplicatorSheetData(baseInput({
+      fields: [field({ acres })], products: [product({ ...saved, ...over })],
+    }));
+    expect(data.products[0].total_is_saved).toBe(expected);
+  });
+});
+
 describe('buildApplicatorSheetData — passthrough', () => {
   it('carries customers, applicator, vehicle, REI/PHI, epa', () => {
     const data = buildApplicatorSheetData(baseInput({

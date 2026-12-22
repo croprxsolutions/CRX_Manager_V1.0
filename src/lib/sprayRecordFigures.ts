@@ -241,6 +241,17 @@ export function sprayedAcres(figures: SprayedFigures | null, fieldId: string, pl
 }
 
 /**
+ * The crop to print for a job field. A finished or sprayed job prints only the crop saved on the job, or blank when none was
+ * saved: the field's current crop may be from a later rotation (#3482). A job still to be sprayed can use the field's crop.
+ */
+export function reportCrop(
+  saved: string | null, current: string | null | undefined, figures: SprayedFigures | null, finished: boolean,
+): string | null {
+  if (saved) return saved;
+  return finished || figures ? null : current ?? null;
+}
+
+/**
  * Fields at their sprayed acres. A field with 0 sprayed stays listed at 0: the record shows it was not sprayed, and the
  * applicator sheet refuses to print when its field list differs from the saved job's.
  */

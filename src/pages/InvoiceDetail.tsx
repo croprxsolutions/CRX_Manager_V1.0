@@ -23,6 +23,7 @@ import {
   type DuplicateOutcome,
 } from '../lib/paymentDuplicate';
 import { requireGroupVersions, requirePostVersion } from '../lib/invoicePostVersion';
+import { isUnderOwnName } from '../lib/myRecords';
 import { useUnsavedChanges } from '../hooks/useUnsavedChanges';
 import UnsavedChangesModal from '../components/ui/UnsavedChangesModal';
 import { assertInvoiceSendable } from '../lib/invoiceSendDisposition';
@@ -205,7 +206,7 @@ export default function InvoiceDetail({ routeArea }: { routeArea?: 'field' | 'ch
   const { id } = useParams<{ id: string }>();
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
-  const { profile } = useAuth();
+  const { profile, isSignedInAs } = useAuth();
   const { toast } = useToast();
   const { runWithBelowCostApproval } = useBelowCostApproval();
   const isAdmin = profile?.role === 'admin';
@@ -1856,7 +1857,18 @@ export default function InvoiceDetail({ routeArea }: { routeArea?: 'field' | 'ch
     let rows: Array<{ offer_cents: number; taken_cents: number; blocked: string | null; discount_date: string | null }>;
     try { rows = assertRpcResult(data, 'get_invoice_early_pay'); } catch { return; }
     const text = Array.isArray(rows) && rows[0] ? earlyPayMissedText(rows[0], owedCents) : null;
-    if (text) toast('warning', text);
+    if (!text || !profile?.id) return;
+    // The shared toast survives navigation. Only show it to the clerk who recorded the payment.
+    try {
+      const { data: { session }, error: sessionError } = await supabase.auth.getSession();
+      if (sessionError || session?.user.id !== profile.id || !isSignedInAs(profile.id)) return;
+    } catch { return; }
+    // This render belongs to the payment, even if the clerk has since opened another invoice.
+    const number = invoice?.id === invoiceId ? invoice.invoice_number?.trim() : null;
+    // Sticky notes are the ones the app removes on sign-out, so this never reaches the sign-in screen.
+    toast('warning', number
+      ? `Invoice ${number}: ${text}`
+      : 'The early-pay discount was not taken. Check the original payment invoice for its balance.', { sticky: true });
   };
 
   // Closing the form mid-save: the save still finishes, but a duplicate warning for it is no longer shown.
@@ -1955,7 +1967,7 @@ export default function InvoiceDetail({ routeArea }: { routeArea?: 'field' | 'ch
     if (!invoice?.customer_id) { toast('error', 'This invoice has no customer linked'); return; }
     const { data, error } = await supabase
       .from('invoices')
-      .select('id, invoice_number, balance_cents')
+      .select('id, invoice_number, balance_cents, salesman_id, created_by')
       .eq('customer_id', invoice.customer_id)
       .eq('invoice_type', 'credit_memo')
       .eq('status', 'posted')
@@ -1963,7 +1975,9 @@ export default function InvoiceDetail({ routeArea }: { routeArea?: 'field' | 'ch
       .is('deleted_at', null)
       .order('invoice_date', { ascending: true });
     if (error) { toast('error', sanitizeError(error)); return; }
-    let credits = (data || []) as Array<{ id: string; invoice_number: string; balance_cents: number }>;
+    // A sales rep may use only credit memos under their own name, as the server checks.
+    let credits = (data || [])
+      .filter((memo) => isAdmin || isUnderOwnName(memo, profile?.id)) as Array<{ id: string; invoice_number: string; balance_cents: number }>;
     const unresolved = unresolvedApplyCreditIntent?.targetInvoiceId === id
       ? unresolvedApplyCreditIntent
       : null;
@@ -1982,7 +1996,11 @@ export default function InvoiceDetail({ routeArea }: { routeArea?: 'field' | 'ch
       setShowApplyCreditModal(true);
       return;
     }
-    if (credits.length === 0) { toast('info', 'This customer has no available credit memos to apply'); return; }
+    if (credits.length === 0) {
+      toast('info', isAdmin ? 'This customer has no available credit memos to apply'
+        : 'This customer has no available credit memos under your name. An admin can check for others');
+      return;
+    }
     const first = credits[0];
     setAvailableCredits(credits);
     setSelectedCreditId(first.id);
@@ -2510,6 +2528,8 @@ export default function InvoiceDetail({ routeArea }: { routeArea?: 'field' | 'ch
           applyCredit={!isNew && invoice.invoice_type !== 'credit_memo'
             && (invoice.status === 'posted' || invoice.status === 'overdue')
             && (invoice.balance_cents || 0) > 0 && isAdminOrRep
+            // A sales rep applies credits only on invoices under their own name, as the server checks.
+            && (isAdmin || isUnderOwnName(invoice, profile?.id))
             ? { onClick: () => void openApplyCredit() }
             : undefined}
           // #28/U16b: Unpost — reverse a posting on a field-application or chemical-sale invoice back to the

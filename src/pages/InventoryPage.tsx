@@ -19,6 +19,7 @@ import { fetchAllRows, pageWithList } from '../lib/pagedRead';
 import { LoadFailedState } from '../components/ui/EmptyState';
 import { exportToCSV } from '../lib/csvExport';
 import { formatCents } from '../lib/money';
+import { formatQuantity, totalsByUnit, unitTotalLines, type UnitTotal } from '../lib/inventoryQuantity';
 import { inventoryValueNote, summarizeInventoryValue } from '../lib/inventoryValue';
 import { downloadReportPdf } from '../lib/reportPdf';
 import { useIdempotencyKey } from '../hooks/useIdempotencyKey';
@@ -310,7 +311,7 @@ export default function InventoryPage() {
           { header: 'Unit', key: 'inventory_unit', format: (v) => v ? String(v) : '-' },
           { header: 'On Order', key: 'quantity_on_order', align: 'right' },
           { header: 'On Floor', key: 'total_on_floor', align: 'right' },
-          { header: 'Net', key: 'net_position', align: 'right', format: (v) => v != null ? Number(v).toFixed(1) : '-' },
+          { header: 'Net', key: 'net_position', align: 'right', format: (v) => v != null ? formatQuantity(Number(v), false) : '-' },
           { header: 'Committed', key: 'quantity_prebooked', align: 'right' },
         ],
         data: filtered as unknown as Record<string, unknown>[],
@@ -1228,12 +1229,10 @@ export default function InventoryPage() {
     });
   };
 
-  const totalOnOrder = inventory.reduce((s, i) => s + i.quantity_on_order, 0);
-  const totalOnFloor = inventory.reduce((s, i) => s + i.total_on_floor, 0);
-  const totalNetPosition = inventory.reduce((s, i) => s + i.net_position, 0);
-  const totalPlanned = inventory.reduce((s, i) => s + i.total_planned_qty, 0);
-  const totalCommitted = inventory.reduce((s, i) => s + i.quantity_prebooked, 0);
-  const totalDeliveredYTD = inventory.reduce((s, i) => s + i.delivered_ytd, 0);
+  const unitTotals = (quantityOf: (row: InventoryRow) => number) => totalsByUnit(
+    inventory.map((row) => ({ unit: row.inventory_unit?.trim() || row.unit_size, quantity: quantityOf(row) })),
+  );
+  const netPositionTotals = unitTotals((row) => row.net_position);
   const showInventoryCost = isAdmin && inventoryForAdmin === true;
   const valuation = summarizeInventoryValue(inventory.map((r) => ({ quantity: r.quantity_available, unitCost: r.current_cost })));
 
@@ -1375,7 +1374,7 @@ export default function InventoryPage() {
       sortable: true,
       render: (row) => (
         <span className={`font-semibold ${netPositionColor(row.net_position)}`}>
-          {row.net_position.toFixed(1)}
+          {formatQuantity(row.net_position, false)}
         </span>
       ),
     },
@@ -1384,7 +1383,7 @@ export default function InventoryPage() {
       header: 'Planned',
       sortable: true,
       render: (row) => (
-        <span className="text-amber-600 font-medium">{row.total_planned_qty.toFixed(1)}</span>
+        <span className="text-amber-600 font-medium">{formatQuantity(row.total_planned_qty, false)}</span>
       ),
     },
     {
@@ -1400,7 +1399,7 @@ export default function InventoryPage() {
       header: 'Delivered YTD',
       sortable: true,
       render: (row) => (
-        <span className="text-gray-500">{row.delivered_ytd.toFixed(1)}</span>
+        <span className="text-gray-500">{formatQuantity(row.delivered_ytd, false)}</span>
       ),
     },
     ...(showInventoryCost ? [
@@ -1507,16 +1506,16 @@ export default function InventoryPage() {
       : []),
   ];
 
-  const summaryCards: Array<{ label: string; value: number; color: string; icon: typeof Package; format?: 'cents'; note?: string }> = [
-    { label: 'On Order', value: totalOnOrder, color: 'bg-teal-50 text-teal-600', icon: Package },
-    { label: 'Total on Floor', value: totalOnFloor, color: 'bg-blue-50 text-blue-600', icon: Package },
-    { label: 'Net Position', value: totalNetPosition, color: totalNetPosition >= 0 ? 'bg-emerald-50 text-emerald-600' : 'bg-red-50 text-red-600', icon: Package },
-    { label: 'Planned', value: totalPlanned, color: 'bg-amber-50 text-amber-600', icon: Package },
-    { label: 'Committed', value: totalCommitted, color: 'bg-orange-50 text-orange-600', icon: Package },
-    { label: 'Delivered YTD', value: totalDeliveredYTD, color: 'bg-gray-50 text-gray-600', icon: Package },
+  const summaryCards: Array<{ label: string; value: number | UnitTotal[]; color: string; icon: typeof Package; note?: string }> = [
+    { label: 'On Order', value: unitTotals((row) => row.quantity_on_order), color: 'bg-teal-50 text-teal-600', icon: Package },
+    { label: 'Total on Floor', value: unitTotals((row) => row.total_on_floor), color: 'bg-blue-50 text-blue-600', icon: Package },
+    { label: 'Net Position', value: netPositionTotals, color: netPositionTotals.some((t) => t.total < 0) ? 'bg-red-50 text-red-600' : 'bg-emerald-50 text-emerald-600', icon: Package },
+    { label: 'Planned', value: unitTotals((row) => row.total_planned_qty), color: 'bg-amber-50 text-amber-600', icon: Package },
+    { label: 'Committed', value: unitTotals((row) => row.quantity_prebooked), color: 'bg-orange-50 text-orange-600', icon: Package },
+    { label: 'Delivered YTD', value: unitTotals((row) => row.delivered_ytd), color: 'bg-gray-50 text-gray-600', icon: Package },
     // Valued at cost, so admin-only (cost is admin-only, Mason 2026-10-15; the server
     // no longer sends non-admins current_cost, which would show a false $0).
-    ...(showInventoryCost ? [{ label: 'Inventory Value (price-list cost)', value: valuation.valueCents, color: 'bg-emerald-50 text-emerald-600', icon: Package, format: 'cents' as const, note: inventoryValueNote(valuation) }] : []),
+    ...(showInventoryCost ? [{ label: 'Inventory Value (price-list cost)', value: valuation.valueCents, color: 'bg-emerald-50 text-emerald-600', icon: Package, note: inventoryValueNote(valuation) }] : []),
   ];
 
   const filteredProducts = products.filter((p) =>
@@ -1584,18 +1583,18 @@ export default function InventoryPage() {
 
       {/* Hidden after a failed read, where every total would read 0 */}
       {!inventoryFailed && !hasProductFilter && (
-      <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-7 gap-3 sm:gap-4">
+      <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 xl:grid-cols-7 gap-3 sm:gap-4">
         {summaryCards.map((c) => (
           <Card key={c.label}>
             <div className={`w-10 h-10 rounded-lg ${c.color} flex items-center justify-center mb-3`}>
               <c.icon className="w-5 h-5" />
             </div>
             <p className="text-xs text-secondary">{c.label}</p>
-            <p className="text-2xl font-semibold font-heading text-nav-dark">
-              {c.format === 'cents'
-                ? formatCents(c.value)
-                : c.value.toLocaleString(undefined, { maximumFractionDigits: 1 })}
-            </p>
+            {(typeof c.value === 'number' ? [formatCents(c.value)] : unitTotalLines(c.value)).map((line, _, lines) => (
+              <p key={line} className={`${lines.length === 1 ? 'text-2xl' : 'text-lg'} font-semibold font-heading text-nav-dark break-words`}>
+                {line}
+              </p>
+            ))}
             {c.note && <p className="text-xs text-secondary mt-1">{c.note}</p>}
           </Card>
         ))}

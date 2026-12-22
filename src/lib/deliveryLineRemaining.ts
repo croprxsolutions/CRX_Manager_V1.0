@@ -1,5 +1,27 @@
 import { supabase } from './db';
 import { Sentry } from './sentry';
+import { exactDecimalSum } from './chemCalculator';
+import { fetchAllRows, pageWithList } from './pagedRead';
+
+type OpenLoadLine = { order_item_id: string | null; quantity: number | null };
+
+/** Decimal-exact sum: 1 - 0.7 - 0.3 is 0, not 5.55e-17. A non-finite amount makes the total 0. */
+function exactSum(...amounts: number[]): number {
+  const sum = exactDecimalSum(amounts);
+  return sum ? Number(`${sum.coefficient}e-${sum.scale}`) : 0;
+}
+
+/** `total` less every amount in `taken`, never below zero. */
+export const unitsLeft = (total: number, ...taken: number[]): number =>
+  Math.max(0, exactSum(total, ...taken.map((amount) => -amount)));
+
+function sumByOrderLine(rows: readonly OpenLoadLine[]): Record<string, number> {
+  const byOrderLine: Record<string, number> = {};
+  for (const di of rows) {
+    if (di.order_item_id) byOrderLine[di.order_item_id] = exactSum(byOrderLine[di.order_item_id] ?? 0, Number(di.quantity ?? 0));
+  }
+  return byOrderLine;
+}
 
 /**
  * Figures for one line of the delivery page's Products table (F05).
@@ -21,7 +43,7 @@ export function deliveryLineFigures(input: {
   const stillHeld = status === 'scheduled' || status === 'in_progress' ? scheduled : 0;
   return {
     prevDelivered: Math.max(0, orderDelivered - countedDelivered),
-    remainingAfter: Math.max(0, ordered - orderDelivered - otherOpen - stillHeld),
+    remainingAfter: unitsLeft(ordered, orderDelivered, otherOpen, stillHeld),
   };
 }
 
@@ -40,11 +62,27 @@ export async function fetchOtherOpenByOrderLine(
     .is('delivery.deleted_at', null)
     .in('delivery.status', ['scheduled', 'in_progress'])
     .neq('delivery_id', deliveryId);
-  const byOrderLine: Record<string, number> = {};
-  for (const di of (data ?? []) as Array<{ order_item_id: string | null; quantity: number | null }>) {
-    if (di.order_item_id) byOrderLine[di.order_item_id] = (byOrderLine[di.order_item_id] ?? 0) + Number(di.quantity ?? 0);
-  }
   // Fail open: the column falls back to the old figure; the server still enforces the rule.
   if (error) Sentry.captureException(error, { extra: { context: 'load_delivery_other_open_loads', deliveryId } });
-  return byOrderLine;
+  return sumByOrderLine(data ?? []);
+}
+
+/**
+ * Units each order line already has on open loads, for scheduling a NEW load. It counts the same rows as the cap in
+ * create_delivery_with_items (scheduled and in-progress, with no deleted_at test), so the form never offers what the
+ * server refuses. Null when the read failed: the caller must stop, not offer the whole remainder.
+ */
+export async function fetchOpenLoadsByOrderLine(orderId: string): Promise<Record<string, number> | null> {
+  const { data, error } = await fetchAllRows((from, to) => pageWithList(supabase
+    .from('delivery_items')
+    .select('id, order_item_id, quantity, delivery:deliveries!inner(order_id, status)', { count: 'exact' })
+    .eq('delivery.order_id', orderId)
+    .in('delivery.status', ['scheduled', 'in_progress'])
+    .order('id')
+    .range(from, to)));
+  if (error || !data) {
+    Sentry.captureException(error ?? new Error('open loads read returned no list'), { tags: { source: 'fetch', action: 'load_open_loads' } });
+    return null;
+  }
+  return sumByOrderLine(data);
 }

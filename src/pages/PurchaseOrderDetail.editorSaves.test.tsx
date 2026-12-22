@@ -195,6 +195,31 @@ describe('Correct Unit Cost', () => {
     fireEvent.click(dialog.getByRole('button', { name: 'Save Cost' }));
     expect(calls[1].args).toEqual(calls[0].args);
   });
+
+  it('closes and reloads after someone else changed the cost first, so the next save starts from their cost (#2683)', async () => {
+    const calls = holdRpc('set_purchase_order_item_costs');
+    await openPage();
+    const dialog = await openCosts();
+    type(dialog.getByLabelText('Unit cost for Alpha, line 1'), '12');
+    fireEvent.click(dialog.getByRole('button', { name: 'Save Cost' }));
+
+    lines[0] = line('a', 'Alpha', 15);
+    await calls[0].answer({ data: null, error: { code: 'P0001', message: 'PO_COST_CHANGED_SINCE_LOADED: stale line' } });
+    expect(mocks.toast).toHaveBeenCalledWith('error', expect.stringContaining('Nothing was saved'));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Correct Unit Cost' })).toBeEnabled());
+
+    const reopened = await openCosts();
+    const alpha = reopened.getByLabelText('Unit cost for Alpha, line 1');
+    expect(alpha).toHaveValue('15');
+    type(alpha, '12');
+    fireEvent.click(reopened.getByRole('button', { name: 'Save Cost' }));
+    expect(calls[1].args.p_items).toEqual([
+      { id: 'a', unit_cost_cents: 1200, expected_unit_cost_cents: 1500, expected_product_id: 'product-a' },
+    ]);
+    await calls[1].answer({ data: { lines_changed: 1, lines_confirmed: 0 }, error: null });
+    expect(mocks.toast).toHaveBeenLastCalledWith('success', 'Unit cost saved for 1 line');
+  });
 });
 
 describe('Edit PO', () => {
@@ -303,6 +328,54 @@ describe('Edit PO product search', () => {
     fireEvent.click(dialog.getAllByRole('button', { name: 'Cancel' }).at(-1)!);
     await reply(forBravo, [], new Error('Late failure'));
     expect(mocks.toast).not.toHaveBeenCalledWith('error', expect.anything());
+  });
+});
+
+describe('Edit PO product switch', () => {
+  const pick = async (dialog: ReturnType<typeof within>, from: string, to: ReturnType<typeof product>) => {
+    fireEvent.click(dialog.getByRole('button', { name: from }));
+    fireEvent.change(dialog.getByPlaceholderText('Search products...'), { target: { value: to.product_name } });
+    await waitFor(() => expect(productAnswers.at(-1)?.query).toBe(to.product_name));
+    await act(async () => { productAnswers.at(-1)!.answer([to]); });
+    fireEvent.click(dialog.getByRole('button', { name: new RegExp(to.product_name) }));
+  };
+
+  it('clears the old cost, saves nothing until a new one is typed, and leaves other lines alone', async () => {
+    const calls = holdRpc('save_purchase_order');
+    await openPage();
+    const dialog = await openEdit();
+    await pick(dialog, 'Alpha', product('product-d', 'Delta'));
+    const cost = dialog.getByLabelText('Unit cost for Delta, line 1');
+    expect(cost).toHaveValue(null);
+    expect(dialog.getByLabelText('Quantity for Delta, line 1')).toHaveValue(2);
+    expect(dialog.getByLabelText('Unit cost for Bravo, line 2')).toHaveValue(20);
+
+    fireEvent.click(dialog.getByRole('button', { name: 'Save Changes' }));
+    expect(calls).toHaveLength(0);
+    expect(mocks.toast).toHaveBeenCalledWith('error', expect.stringMatching(/^Enter a unit cost for "Delta" \(line 1\)\./));
+
+    type(cost, '7.25');
+    fireEvent.click(dialog.getByRole('button', { name: 'Save Changes' }));
+    await waitFor(() => expect(calls).toHaveLength(1));
+    expect(calls[0].args.p_items).toEqual([
+      expect.objectContaining({ id: 'a', product_id: 'product-d', unit_cost_cents: 725 }),
+      expect.objectContaining({ id: 'b', product_id: 'product-b', unit_cost_cents: 2000 }),
+    ]);
+  });
+
+  it('keeps the cost when the same product is picked again', async () => {
+    await openPage();
+    const dialog = await openEdit();
+    await pick(dialog, 'Alpha', product('product-a', 'Alpha'));
+    expect(dialog.getByLabelText('Unit cost for Alpha, line 1')).toHaveValue(10);
+  });
+
+  it('does not bring the first cost back after switching away and back', async () => {
+    await openPage();
+    const dialog = await openEdit();
+    await pick(dialog, 'Alpha', product('product-d', 'Delta'));
+    await pick(dialog, 'Delta', product('product-a', 'Alpha'));
+    expect(dialog.getByLabelText('Unit cost for Alpha, line 1')).toHaveValue(null);
   });
 });
 

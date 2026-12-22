@@ -1029,7 +1029,7 @@ describe('QuoteBuilder', () => {
     authState.role = 'admin';
     mockFrom.mockImplementation(() => buildChain({ data: [], error: null }));
     mockRpc.mockImplementation((name: string) => Promise.resolve({
-      data: name === 'generate_quote_number' ? 'Q-2026-0042' : null, error: null,
+      data: name === 'generate_quote_number' ? 'Q-2026-0042' : name === 'quote_is_rollover_draft' ? false : null, error: null,
     }));
     mockSendEmail.mockResolvedValue({ deduplicated: false });
   });
@@ -4568,7 +4568,7 @@ describe('QuoteBuilder', () => {
       ? Promise.resolve({ data: { quote_id: quote.id, row_version: 8 }, error: null })
       : name === 'create_quote_version'
         ? new Promise((resolve) => { finishVersion = resolve; })
-        : Promise.resolve({ data: null, error: null }));
+        : Promise.resolve({ data: name === 'quote_is_rollover_draft' ? false : null, error: null }));
     vi.stubGlobal('URL', { ...URL, createObjectURL: vi.fn(() => 'blob:quote'), revokeObjectURL: vi.fn() });
     renderQuoteBuilder(quote.id);
     expect(await screen.findByDisplayValue('Products')).toBeEnabled();
@@ -4579,6 +4579,41 @@ describe('QuoteBuilder', () => {
     expect(screen.getByDisplayValue('Products')).toBeDisabled();
     finishVersion({ data: { version_number: 1, row_version: 9 }, error: null });
     await waitFor(() => expect(within(screen.getByTestId('quote-header')).getByText('Maybe')).toBeInTheDocument());
+  });
+
+  it.each([
+    ['committed', { data: { version_number: 1, row_version: 9 }, error: null }, 'info', 'Quote Q-version-test was marked as presented (version 1).'],
+    ['lost reply', { data: null, error: new Error('Failed to fetch') }, 'warning', 'Quote Q-version-test may not have been marked as presented. Reopen it to check before trying again.'],
+  ])('does not show the next quote as sent when Mark as presented finishes after switching (%s; Sol #4187 MED)', async (_case, reply, level, message) => {
+    const { quote, product, section, item } = makeQuoteFixture('draft', 7);
+    const other = { ...quote, id: 'quote-other-draft', quote_number: 'Q-other' };
+    let finishVersion: (value: unknown) => void = () => {};
+    let shown = quote;
+    mockFrom.mockImplementation((table: string) => buildChain({ data: table === 'quotes' ? shown : table === 'quote_sections' ? [{ ...section, quote_id: shown.id, section_name: shown === quote ? 'Products' : 'Other products' }] : table === 'quote_items' ? [{ ...item, quote_id: shown.id }] : table === 'customers' ? [{ id: 'customer-1', farm_name: 'Farm', assigned_tier: 1, is_active: true }] : table === 'products' ? [product] : [], error: null }));
+    mockRpc.mockImplementation((name: string) => name === 'save_quote'
+      ? Promise.resolve({ data: { quote_id: quote.id, row_version: 8 }, error: null })
+      : name === 'create_quote_version'
+        ? new Promise((resolve) => { finishVersion = resolve; })
+        : Promise.resolve({ data: name === 'quote_is_rollover_draft' ? false : null, error: null }));
+    // Keep the URL class: the data router builds URLs with it.
+    URL.createObjectURL = vi.fn(() => 'blob:quote');
+    URL.revokeObjectURL = vi.fn();
+    // A data router, as in App.tsx: the open preview cannot stop a route change (e.g. the browser Back button).
+    const router = createMemoryRouter([{ path: '/quotes/:id/edit', element: <QuoteBuilder /> }],
+      { initialEntries: [`/quotes/${quote.id}/edit`] });
+    render(<RouterProvider router={router} />);
+    await screen.findByDisplayValue('Products');
+    fireEvent.click(await screen.findByRole('button', { name: 'Preview & send' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Mark as presented' }));
+    await waitFor(() => expect(mockRpc).toHaveBeenCalledWith('create_quote_version', expect.objectContaining({ p_quote_id: quote.id })));
+    shown = other;
+    await act(async () => { await router.navigate(`/quotes/${other.id}/edit`); });
+    await screen.findByDisplayValue('Other products');
+    finishVersion(reply);
+    await waitFor(() => expect(mockToast).toHaveBeenCalledWith(level, message));
+    expect(mockToast).not.toHaveBeenCalledWith('success', expect.stringContaining('marked as presented'));
+    expect(screen.queryByRole('button', { name: 'Revise quote' })).not.toBeInTheDocument();
+    expect(screen.queryByText('Reload Quote')).not.toBeInTheDocument();
   });
 
   it('requires a numeric reload and a new confirmed freeze before retrying an aborted email', async () => {
@@ -5664,7 +5699,7 @@ describe('QuoteBuilder', () => {
           ? { data: { version_number: 1, status: 'created', row_version: 9 }, error: null }
           : name === 'convert_quote_to_order'
             ? { data: { status: 'converted', order_id: 'order-5', order_number: 'O-5', warnings: [] }, error: null }
-            : { data: null, error: null },
+            : { data: name === 'quote_is_rollover_draft' ? false : null, error: null },
     ));
 
     renderQuoteBuilder(quote.id);
@@ -5866,7 +5901,7 @@ describe('QuoteBuilder', () => {
         ? { data: { quote_id: quote.id, row_version: 8 }, error: null }
         : name === 'create_quote_version'
           ? { data: { version_number: 1, status: 'created', row_version: 9 }, error: null }
-          : { data: null, error: null },
+          : { data: name === 'quote_is_rollover_draft' ? false : null, error: null },
     ));
 
     renderQuoteBuilder(quote.id);

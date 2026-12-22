@@ -18,9 +18,7 @@ import { isCodexBotLogin } from "../.claude/hooks/codex-bot-review-lib.mjs";
 import { readTeammateComments } from "../.claude/hooks/teammate-comments-lib.mjs";
 import { ownerHoldProblem } from "../.claude/hooks/pr-owner-hold-lib.mjs";
 import { TAHA_LOGIN } from "../.claude/hooks/migration-landing-gate-lib.mjs";
-import { finalOpusReviewCheck } from "../.claude/hooks/final-opus-review-lib.mjs";
 import { preStagingLine } from "./lib/pre-staging-review.mjs";
-import { hasReviewReceipt, receiptDirFor } from "../.claude/hooks/review-receipt-lib.mjs";
 
 const REPO = "croprxsolutions/CRX_Manager_V1.0";
 const THREADS_QUERY = `query($n:Int!,$after:String,$limit:Int!){repository(owner:"croprxsolutions",name:"CRX_Manager_V1.0"){pullRequest(number:$n){
@@ -296,16 +294,6 @@ export function findSolProof({ view, dirs, gh, now = Date.now() }) {
     && (exactHead || !solRiskOnGitHub({ baseSha: data.head_sha, headSha, repo: REPO, gh }).risky));
 }
 
-// Final Opus review record (ship.md › Final Opus review), for a staging PR: a warning, never a READY signal.
-// Commit messages and the local receipt are readiness-only hints; the merge gates read neither.
-export function finalOpusLine({ view, files, cleanReceipt }) {
-  // A back-merge (head `main`) carries released work; releases and hotfixes are outside the pilot.
-  if (view.headRefName === "main") return "  final Opus review: not needed (back-merge from main)";
-  const { status, problems } = finalOpusReviewCheck({ body: view.body, headSha: view.headRefOid, headRefName: view.headRefName, author: view.author?.login, files, commits: view.commits, cleanReceipt });
-  const said = { taha: "not needed (Taha's own PR)", "not-mason": "not needed (not Mason's PR; the pilot covers his)","docs-only": "not needed (docs only)", "claude-only": "not needed (Builder says Claude only)", recorded: "recorded for this head (self-reported; not proof)" }[status];
-  return `  final Opus review: ${said ?? `${status === "verify" ? "CHECK BY HAND" : "WARNING"} - ${problems.join("; ")}`}`;
-}
-
 // Printed under the SOL LIST line, only for a PR on the list.
 export function solProofLine(sol, proof, view = {}) {
   if (!/^SOL NEEDED: /.test(String(sol))) return null;
@@ -371,14 +359,12 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
         tahaApproved: ({ exactHead }) => tahaApprovedOnGitHub({ repo: REPO, gh, pullRequest: Number(n), headSha: view.headRefOid, exactHead }),
       }) : null;
       const root = fileURLToPath(new URL("..", import.meta.url));
-      const opus = view.baseRefName === "staging" ? finalOpusLine({ view, files, cleanReceipt: (sha) => hasReviewReceipt({ head: sha, kind: "opus", verdict: "clean",
-        dir: receiptDirFor(path.resolve(root, execFileSync("git", ["rev-parse", "--git-common-dir"], { cwd: root, encoding: "utf8" }).trim())) }) }) : null;
       const dirs = proofSearchDirs(root, () => execFileSync("git", ["worktree", "list", "--porcelain"], { cwd: root, encoding: "utf8" }));
       const proof = /^SOL NEEDED: /.test(sol) ? findSolProof({ view, gh, dirs }) : null;
       // A feature PR's money migration needs the release's apply reviewers CLEAN first (ship.md Step 5a). A warning, not a gate.
       const preStaging = view.baseRefName === "staging"
         ? (files ? preStagingLine(files, dirs) : "  pre-staging apply review: UNREADABLE (PR file list) - NOT READY: check by hand (ship.md Step 5a)") : null;
-      console.log([formatBlock(n, view, threads, sol, teammates, headRuns(view, gh)), geminiReport(n, view, threads, files, gh), lane, solProofLine(sol, proof, view), preStaging, opus].filter(Boolean).join("\n") + "\n");
+      console.log([formatBlock(n, view, threads, sol, teammates, headRuns(view, gh)), geminiReport(n, view, threads, files, gh), lane, solProofLine(sol, proof, view), preStaging].filter(Boolean).join("\n") + "\n");
     } catch (error) {
       failed = true;
       console.log(`#${n} UNREADABLE: ${String(error.message).split(/\r?\n/)[0]}\n`);

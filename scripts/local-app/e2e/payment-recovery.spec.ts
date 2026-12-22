@@ -56,12 +56,12 @@ test('reopens a payment after the server saves but confirmation is lost', async 
   await enterCheck(page, '', note);
   await expect(page.getByRole('button', { name: /Apply Payment/ })).toBeEnabled();
   await enterCheck(stale, '', note);
-  await expect(stale.getByText(/Another Payments tab/)).toBeVisible();
+  await expect(stale.getByText(/another tab/)).toBeVisible();
   expect(otherSends).toBe(0);
   const observer = await page.context().newPage();
   await observer.goto('/payments');
   await observer.getByRole('button', { name: /I checked the outcome/ }).click();
-  await expect(observer.getByText(/Another Payments tab/)).toBeVisible();
+  await expect(observer.getByText(/another tab/)).toBeVisible();
   await observer.close();
   await page.setViewportSize({ width: 390, height: 844 });
   await page.reload();
@@ -87,7 +87,7 @@ test('reopens a payment after the server saves but confirmation is lost', async 
   await expect(page.getByRole('combobox', { name: 'Customer' })).toHaveValue('');
   expect(keys).toHaveLength(1);
   await enterCheck(late, '', note);
-  await expect(late.getByText(/handled in another Payments tab/)).toBeVisible();
+  await expect(late.getByText(/handled in another tab/)).toBeVisible();
   await expect(late.getByRole('button', { name: /Apply Payment/ })).toBeDisabled();
   expect(otherSends).toBe(0);
   await late.close();
@@ -107,7 +107,7 @@ test('reopens a payment after the server saves but confirmation is lost', async 
   await reopened.goto('/payments');
   await expect(reopened.getByText('Payment already saved')).toBeVisible();
   await reopened.getByRole('button', { name: 'Continue' }).click();
-  await expect(reopened.getByText(/Another Payments tab/)).toBeVisible();
+  await expect(reopened.getByText(/another tab/)).toBeVisible();
   await page.close();
   page = reopened;
   await page.reload();

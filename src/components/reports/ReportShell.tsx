@@ -27,10 +27,9 @@ function getPresetDates(preset: string): { start: string; end: string } {
       const s = computeSeason();
       return { start: seasonStartDate(s), end: todayInBusinessTz() };
     }
-    // One read of today, so a click at midnight cannot mix two dates.
+    // Both bounds count. Include today once, even when a click spans midnight.
     case 'last30': {
       const today = todayInBusinessTz();
-      // Inclusive of today, like Sales Reports: today and the 29 days before (#4196).
       return { start: addDaysToDate(today, -29), end: today };
     }
     case 'last90': {
@@ -121,7 +120,7 @@ export default function ReportShell({
                 className="px-3 py-2 text-sm border border-gray-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-crx-green/20 focus:border-crx-green"
               />
             </div>
-            <div className="flex gap-1.5">
+            <div className="flex flex-wrap gap-1.5">
               {presets.filter((p) => showAllTime || p.key !== 'all').map((p) => (
                 <button
                   key={p.key}

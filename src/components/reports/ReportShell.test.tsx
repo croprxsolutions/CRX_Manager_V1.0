@@ -123,10 +123,13 @@ describe('ReportShell', () => {
     }
   });
 
-  it('ends Last 30d and Last 90d on the Chicago date in the evening (KI-18)', () => {
-    // Sep 30, 9 PM CDT = Oct 1 in UTC
+  it.each([
+    ['2026-10-01T02:00:00Z', '2026-09-01', '2026-07-03', '2026-09-30'],
+    ['2026-03-16T02:00:00Z', '2026-02-14', '2025-12-16', '2026-03-15'],
+    ['2026-12-16T03:00:00Z', '2026-11-16', '2026-09-17', '2026-12-15'],
+  ])('includes exactly 30 or 90 Chicago dates through today at %s', (now, start30, start90, end) => {
     vi.useFakeTimers({ toFake: ['Date'] });
-    vi.setSystemTime(new Date('2026-10-01T02:00:00Z'));
+    vi.setSystemTime(new Date(now));
     try {
       const onDateChange = vi.fn();
       render(
@@ -137,8 +140,8 @@ describe('ReportShell', () => {
       fireEvent.click(screen.getByText('Last 30d'));
       fireEvent.click(screen.getByText('Last 90d'));
       expect(onDateChange.mock.calls).toEqual([
-        ['2026-09-01', '2026-09-30'],
-        ['2026-07-03', '2026-09-30'],
+        [start30, end],
+        [start90, end],
       ]);
     } finally {
       vi.useRealTimers();

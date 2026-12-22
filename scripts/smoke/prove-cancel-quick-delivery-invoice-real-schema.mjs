@@ -361,7 +361,8 @@ function setupCases() {
   raw(`INSERT INTO public.deliveries (id, delivery_number, order_id, customer_id, created_by, status, is_quick_delivery, scheduled_date)
     VALUES ('${id('fe')}', 'QD-SIBLING', '${open.order}', '${CUST}', '${ADMIN}', 'scheduled', false, ${TODAY});
     INSERT INTO public.delivery_items (delivery_id, order_item_id, product_id, quantity, unit_size) VALUES ('${id('fe')}', '${open.item}', '${PROD}', 1, 'Gal');`);
-  cases = { one, many, repOwn, repOther, money, bulkA, bulkB, retry, posted, open };
+  const splitMoney = quick(); splitMoney.inv = invoice(splitMoney, { cents: 2000, paid: 50, group: id('9b'), customer: CUST2 });
+  cases = { splitMoney, one, many, repOwn, repOther, money, bulkA, bulkB, retry, posted, open };
 }
 
 function beforeCase() {
@@ -389,6 +390,8 @@ function afterCases() {
   assert.equal(auditTotal(c.many.invs[0]), '1000/-1000');
   assert.equal(auditTotal(c.many.invs[2]), '700/-700');
   assert.equal(auditTotal(c.many.invs[3]), '4200/-4200');
+  assert.equal(n('SELECT count(*) FROM public.split_invoice_mutation_claims'), 0, 'no claim is left behind');
+  assert.equal(n(`SELECT count(*) FROM public.split_invoice_provenance p JOIN public.invoices i ON i.id = p.invoice_id WHERE p.invoice_id = '${c.many.invs[3].id}' AND p.total_amount_cents = i.total_amount_cents`), 1, 'provenance matches the cancelled split draft');
   console.log('[case 2] several drafts, an unposted one and a bill-split one all end cancelled at zero, each audit row keeps its total');
 
   // 3. rep checks of 20270501090000 still hold.
@@ -405,6 +408,9 @@ function afterCases() {
     assert.match(invState(o.inv), /^draft:5000:/);
     assert.equal(auditTotal(o.inv), '');
   }
+  refusedProbe(cancel(c.splitMoney.del, ADMIN, 'k-split-money'), /DELIVERY_CANCEL_INVOICE_HAS_APPLIED_MONEY/, ADMIN);
+  assert.equal(state(c.splitMoney), 'scheduled/confirmed'); assert.match(invState(c.splitMoney.inv), /^draft:2000:50:/);
+  assert.equal(n('SELECT count(*) FROM public.split_invoice_mutation_claims'), 0);
   console.log('[case 4] a draft with a payment, prepay, write-off or credit refuses the cancel with the new message; nothing changes');
 
   // 5. bulk cancel.

@@ -20,10 +20,11 @@
 -- NOT CHANGED: cancel_delivery and batch_cancel_deliveries (the rep checks of 20270501090000 stay), every signature, grant,
 --   table, row and policy; posted invoices (still left, with an admin notification); the invoice guard.
 --
--- HOW: the body is the live one (md5 pinned below, from 20270419200200) with only three edits, each opening with a
+-- HOW: the body is the live one (md5 pinned below, from 20270419200200) with only these edits (new variables, the order-closed read, the zero-money branch with the Bill Split claim), each next to a
 --   20270501120000 comment or sitting next to one: two variables, the order-closed read, and the zero-money branch.
 --
--- ROLLBACK (its own reviewed migration): re-create _cancel_delivery_replay_impl_20261015 from 20270419200200 (CREATE OR
+-- ROLLBACK (its own reviewed migration; this must be rolled back before a rollback of 20270419200200, whose reverse script pins the
+--   older body): re-create _cancel_delivery_replay_impl_20261015 from 20270419200200 (CREATE OR
 --   REPLACE; it must refuse if the body is not the one this file installed). No data to restore; cancelled invoices keep zero.
 --
 -- idempotency-body-check: exempt -- the impl checks and saves the request key exactly as before; the wrappers are unchanged.
@@ -44,6 +45,12 @@ BEGIN
      OR has_function_privilege('anon', v_oid, 'EXECUTE') OR has_function_privilege('authenticated', v_oid, 'EXECUTE')
      OR has_function_privilege('service_role', v_oid, 'EXECUTE') THEN
     RAISE EXCEPTION 'CANCEL_QUICK_DELIVERY_INVOICE_PREFLIGHT: the cancel body is missing, changed, or has different grants';
+  END IF;
+  IF to_regprocedure('public._split_invoice_content_claim(uuid)') IS NULL
+     OR NOT EXISTS (SELECT 1 FROM pg_trigger WHERE tgrelid = 'public.invoices'::regclass AND tgname = 'guard_split_invoice_provenance_identity')
+     OR NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid = 'public.split_invoice_mutation_claims'::regclass AND contype = 'c'
+                      AND pg_get_constraintdef(oid) LIKE '%cancel_order%') THEN
+    RAISE EXCEPTION 'CANCEL_QUICK_DELIVERY_INVOICE_PREFLIGHT: the split-invoice guards this relies on are missing or changed';
   END IF;
   IF to_regprocedure('public.cancel_delivery(uuid,text,uuid,text)') IS NULL
      OR NOT EXISTS (SELECT 1 FROM pg_proc WHERE oid = to_regprocedure('public.cancel_delivery(uuid,text,uuid,text)')
@@ -307,7 +314,7 @@ BEGIN
       ORDER BY id FOR UPDATE
     LOOP
       IF v_invoice.status IN ('draft', 'unposted') AND v_order_final THEN
-        -- A never-posted invoice has no financial impact: cancel it at zero. The update itself matches only an invoice with no
+        -- An open draft or unposted invoice with no applied money is cancelled at zero (an unposted one was posted once; the audit row keeps its total). The update itself matches only an invoice with no
         -- payment, prepay, write-off or credit on it, so recorded money is never wiped, even by a write that lands meanwhile.
         -- A governed Bill Split draft (it has a provenance row) may change only under a same-transaction claim, as cancel_order and
         -- void_order do: claim it, cancel it, refresh its provenance, prove it matches, drop the claim.
@@ -325,7 +332,9 @@ BEGIN
         END IF;
         IF v_governed THEN
           UPDATE split_invoice_provenance sp SET total_amount_cents = i.total_amount_cents, content_claim = _split_invoice_content_claim(i.id)
-            FROM invoices i WHERE sp.invoice_id = i.id AND i.id = v_invoice.id AND i.status = 'cancelled';
+            FROM invoices i WHERE sp.invoice_id = i.id AND i.id = v_invoice.id AND i.status = 'cancelled'
+             AND sp.order_id = i.order_id AND sp.invoice_group_id = i.invoice_group_id AND sp.customer_id = i.customer_id
+             AND sp.invoice_type = i.invoice_type AND sp.season = i.season;
           IF EXISTS (SELECT 1 FROM invoices i LEFT JOIN split_invoice_provenance sp ON sp.invoice_id = i.id
                       WHERE i.id = v_invoice.id AND (i.status IS DISTINCT FROM 'cancelled' OR sp.total_amount_cents IS DISTINCT FROM i.total_amount_cents
                         OR sp.content_claim IS DISTINCT FROM _split_invoice_content_claim(i.id))) THEN
@@ -378,7 +387,7 @@ DO $postflight$
 DECLARE
   v_oid oid := to_regprocedure('public._cancel_delivery_replay_impl_20261015(uuid,text,uuid,text)');
 BEGIN
-  IF (SELECT md5(replace(prosrc, chr(13), '')) FROM pg_proc WHERE oid = v_oid) IS DISTINCT FROM '7e577ce75a9159cd9d039277cc465df5'
+  IF (SELECT md5(replace(prosrc, chr(13), '')) FROM pg_proc WHERE oid = v_oid) IS DISTINCT FROM 'ef16b8ab30a60d4f36ee65ca54dfea89'
      OR NOT (SELECT prosecdef FROM pg_proc WHERE oid = v_oid)
      OR (SELECT proowner FROM pg_proc WHERE oid = v_oid) IS DISTINCT FROM 'postgres'::regrole
      OR (SELECT proconfig FROM pg_proc WHERE oid = v_oid) IS DISTINCT FROM ARRAY['search_path=public, pg_temp']::text[]

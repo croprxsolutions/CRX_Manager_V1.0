@@ -1,4 +1,6 @@
 import { supabase } from './db';
+import { Sentry } from './sentry';
+import { toSentryError } from './sentryError';
 
 const DOCUMENT_BUCKET = 'customer-documents';
 const FILES_FUNCTION = 'customer-document-files';
@@ -54,6 +56,45 @@ export async function uploadCustomerDocumentFile(customerId: string, file: File)
     .uploadToSignedUrl(prepared.storage_path, prepared.token, file, { contentType: file.type });
   if (error) throw error;
   return prepared.storage_path;
+}
+
+// The one answer (404) that means the record exists but Storage has no file for it.
+// Must match supabase/functions/customer-document-files/index.ts.
+export const FILE_NOT_FOUND = 'The document file could not be found.';
+const FILE_CHECK_TIMEOUT_MS = 30_000;
+
+/**
+ * Asks the download service for a saved document and stops at its answer, without fetching the bytes.
+ * functions.invoke always reads the whole body, so this uses fetch. Anything short of a clear answer is
+ * 'unchecked', never 'missing'. userId is who saved it: another person's sign-in is never used to check.
+ */
+export async function checkCustomerDocumentFile(documentId: string, userId: string): Promise<'available' | 'missing' | 'unchecked'> {
+  const stop = new AbortController();
+  const timer = window.setTimeout(() => stop.abort(), FILE_CHECK_TIMEOUT_MS);
+  try {
+    const { data: { session } } = await supabase.auth.getSession();
+    if (session?.user.id !== userId) return 'unchecked';
+    const response = await fetch(`${import.meta.env.VITE_SUPABASE_URL}/functions/v1/${FILES_FUNCTION}`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${session.access_token}`,
+        apikey: import.meta.env.VITE_SUPABASE_ANON_KEY,
+      },
+      body: JSON.stringify({ action: 'download', document_id: documentId }),
+      signal: stop.signal,
+    });
+    if (response.ok) return 'available';
+    const body = await response.json() as { error?: unknown } | null;
+    if (response.status === 404 && body?.error === FILE_NOT_FOUND) return 'missing';
+    throw new Error(`Document file check failed: ${typeof body?.error === 'string' ? body.error : 'unknown answer'}`);
+  } catch (error: unknown) {
+    Sentry.captureException(toSentryError(error), { extra: { context: 'customerDocumentFiles.check', documentId } });
+    return 'unchecked';
+  } finally {
+    window.clearTimeout(timer);
+    stop.abort();
+  }
 }
 
 export async function downloadCustomerDocumentFile(

@@ -6,16 +6,22 @@ const mocks = vi.hoisted(() => ({
   uploadToSignedUrl: vi.fn(),
   createSignedUrl: vi.fn(),
   download: vi.fn(),
+  getSession: vi.fn(),
+  capture: vi.fn(),
 }));
+
+vi.mock('./sentry', () => ({ Sentry: { captureException: mocks.capture } }));
 
 vi.mock('./db', () => ({
   supabase: {
+    auth: { getSession: mocks.getSession },
     functions: { invoke: mocks.invoke },
     storage: { from: mocks.storageFrom },
   },
 }));
 
 import {
+  checkCustomerDocumentFile,
   downloadCustomerDocumentFile,
   uploadCustomerDocumentFile,
 } from './customerDocumentFiles';
@@ -93,6 +99,61 @@ describe('customerDocumentFiles', () => {
     });
     expect(mocks.storageFrom).toHaveBeenCalledWith('customer-documents');
     expect(mocks.uploadToSignedUrl).toHaveBeenCalledWith('cust/u1-map.pdf', 'tok', file, { contentType: 'application/pdf' });
+  });
+
+  describe('checkCustomerDocumentFile', () => {
+    const fetchMock = vi.fn();
+    const answer = (status: number, error: string) => new Response(JSON.stringify({ error }), { status });
+
+    beforeEach(() => {
+      fetchMock.mockReset();
+      vi.stubGlobal('fetch', fetchMock);
+      mocks.getSession.mockResolvedValue({ data: { session: { access_token: 'jwt', user: { id: 'rep' } } } });
+    });
+    afterEach(() => vi.unstubAllGlobals());
+
+    it('accepts the download answer without reading the bytes', async () => {
+      const response = new Response('pdf bytes');
+      fetchMock.mockResolvedValue(response);
+      await expect(checkCustomerDocumentFile('doc-1', 'rep')).resolves.toBe('available');
+      const [url, init] = fetchMock.mock.calls[0];
+      expect(url).toMatch(/\/functions\/v1\/customer-document-files$/);
+      expect(JSON.parse(init.body)).toEqual({ action: 'download', document_id: 'doc-1' });
+      expect(init.headers.Authorization).toBe('Bearer jwt');
+      expect(response.bodyUsed).toBe(false);
+      expect(init.signal.aborted).toBe(true);
+    });
+
+    it('calls a file missing only on the exact missing-file answer', async () => {
+      fetchMock.mockResolvedValueOnce(answer(404, 'The document file could not be found.'));
+      await expect(checkCustomerDocumentFile('doc-1', 'rep')).resolves.toBe('missing');
+      for (const other of [
+        answer(404, 'This document is no longer available.'),
+        answer(500, 'Unable to complete the document request.'),
+        new Response('gateway error', { status: 502 }),
+      ]) {
+        fetchMock.mockResolvedValueOnce(other);
+        await expect(checkCustomerDocumentFile('doc-1', 'rep')).resolves.toBe('unchecked');
+      }
+      fetchMock.mockRejectedValueOnce(new TypeError('Failed to fetch'));
+      await expect(checkCustomerDocumentFile('doc-1', 'rep')).resolves.toBe('unchecked');
+      expect(mocks.capture).toHaveBeenCalledTimes(4);
+    });
+
+    it('gives up after 30 seconds', async () => {
+      fetchMock.mockImplementation((_url, init) => new Promise((_resolve, reject) => {
+        init.signal.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError')));
+      }));
+      const result = checkCustomerDocumentFile('doc-1', 'rep');
+      await vi.advanceTimersByTimeAsync(30_000);
+      await expect(result).resolves.toBe('unchecked');
+    });
+
+    it("never checks with another person's sign-in", async () => {
+      mocks.getSession.mockResolvedValue({ data: { session: { access_token: 'jwt', user: { id: 'someone-else' } } } });
+      await expect(checkCustomerDocumentFile('doc-1', 'rep')).resolves.toBe('unchecked');
+      expect(fetchMock).not.toHaveBeenCalled();
+    });
   });
 
   it('refuses a malformed prepare response instead of uploading', async () => {

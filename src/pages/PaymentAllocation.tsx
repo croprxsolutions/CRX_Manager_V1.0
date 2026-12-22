@@ -6,7 +6,7 @@
  * Sprint 16: Unified Payment Allocation
  * AR Single Source of Truth: This is now the sole payment entry point.
  */
-import { Fragment, useEffect, useState, useMemo, useCallback, useRef } from 'react';
+import { Fragment, useEffect, useLayoutEffect, useState, useMemo, useCallback, useRef } from 'react';
 import { Link } from 'react-router-dom';
 import {
   DollarSign,
@@ -53,7 +53,7 @@ import { isDefinitiveRpcRejection } from '../lib/idempotency';
 import { useUnsavedChanges } from '../hooks/useUnsavedChanges';
 import { hasPageAccess } from '../lib/pagePermissions';
 import { fetchAllRows, pageWithList } from '../lib/pagedRead';
-import { MONEY_PRECISION_MESSAGE, parseDollarsToCents } from '../lib/parseCents';
+import { isWholeCentDollarInput, MONEY_PRECISION_MESSAGE, parseDollarsToCents } from '../lib/parseCents';
 import { formatCents as fmt } from '../lib/money';
 import type { PaymentAllocationEntry, PaymentAllocationResult, InvoiceType } from '../types';
 import { toSentryError } from '../lib/sentryError';
@@ -64,11 +64,27 @@ import { earlyPayLine, earlyPayMatch, earlyPayMissedText, earlyPayTotal, formatE
 
 const toDollarDisplay = (cents: number): string => (cents / 100).toFixed(2);
 
-const daysBetween = (from: string, to: Date): number => {
-  const d = new Date(from);
-  if (isNaN(d.getTime())) return 0;
-  return Math.max(0, Math.floor((to.getTime() - d.getTime()) / (1000 * 60 * 60 * 24)));
-};
+// Compare two calendar dates, so a 23- or 25-hour Chicago day still counts as one.
+function invoiceAge(invoiceDate: string, businessToday: string): number {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(invoiceDate)) return 0;
+  const start = Date.parse(invoiceDate);
+  if (!Number.isFinite(start) || new Date(start).toISOString().slice(0, 10) !== invoiceDate) return 0;
+  return Math.max(0, (Date.parse(businessToday) - start) / 86_400_000);
+}
+
+// Check the original sign before the shared positive-only parser can discard it.
+function readCheckAmount(input: string) {
+  const invalid = { cents: 0, problem: 'Enter a positive check amount, such as $125.00.' };
+  if (!input.trim()) return { cents: 0, problem: null };
+  const bare = input.trim().replace(/^\$\s*/, '');
+  if (bare.includes(',') && !/^\d{1,3}(,\d{3})+(\.\d*)?$/.test(bare)) return invalid;
+  const plain = bare.replace(/,/g, '');
+  if (!isWholeCentDollarInput(plain)) {
+    return /^\d*\.\d{3,}$/.test(plain) ? { cents: 0, problem: MONEY_PRECISION_MESSAGE } : invalid;
+  }
+  const cents = parseDollarsToCents(plain);
+  return cents === null ? { cents: 0, problem: MONEY_PRECISION_MESSAGE } : { cents, problem: null };
+}
 
 /** Auto-allocate: distribute check amount across invoices, oldest first */
 // eslint-disable-next-line react-refresh/only-export-components
@@ -249,9 +265,9 @@ export default function PaymentAllocation() {
   // sees a different request (IDEMPOTENCY_ARGUMENT_MISMATCH) instead of returning the saved receipt.
   const overrideDayByKeyRef = useRef(new Map<string, string>());
 
-  // Leaving the page during the duplicate check drops the save.
+  // Mark the page gone during unmount, before a late response can alert the next page.
   const mountedRef = useRef(true);
-  useEffect(() => {
+  useLayoutEffect(() => {
     mountedRef.current = true;
     return () => { mountedRef.current = false; };
   }, []);
@@ -273,10 +289,10 @@ export default function PaymentAllocation() {
   // (Mason, 2026-11-27), so a check is never posted against a list that has since changed.
   const fetchInvoices = useCallback(async (customerId: string, keepAllocations = false) => {
     const seq = ++invoiceLoadSeq.current;
+    const isCurrent = () => mountedRef.current && seq === invoiceLoadSeq.current;
     setLoadingInvoices(true);
     // The previous customer's invoices must never stay on screen to be paid against.
     if (!keepAllocations) setInvoices([]);
-    const today = new Date();
     // Every open invoice, page by page: a check could only be applied to the
     // customer's first 200 before (2026-10-20 Goal 4 part 2).
     const { data, error } = await fetchAllRows((from, to) => pageWithList(supabase
@@ -293,8 +309,7 @@ export default function PaymentAllocation() {
       .order('created_at', { ascending: true })
       .order('id')
       .range(from, to)));
-    // Another customer was picked (or cleared) while this one loaded.
-    if (seq !== invoiceLoadSeq.current) return;
+    if (!isCurrent()) return;
 
     if (error || !data) {
       toast('error', 'Failed to load invoices');
@@ -312,7 +327,6 @@ export default function PaymentAllocation() {
       invoice_type: inv.invoice_type as InvoiceType,
       total_amount_cents: inv.total_amount_cents,
       balance_cents: inv.balance_cents,
-      days_aged: daysBetween(inv.invoice_date, today),
       allocated_cents: 0,
       discount_earned_cents: inv.discount_earned_cents ?? 0,
       discount_date: inv.discount_date,
@@ -325,7 +339,7 @@ export default function PaymentAllocation() {
     for (let i = 0; i < offered.length; i += 500) {
       const ids = offered.slice(i, i + 500).map((inv) => inv.invoice_id);
       const { data: epData, error: epError } = await supabase.rpc('get_invoice_early_pay', { p_invoice_ids: ids });
-      if (seq !== invoiceLoadSeq.current) return;
+      if (!isCurrent()) return;
       let rows: Array<{ invoice_id: string; offer_cents: number; discount_date: string | null; blocked: string | null; taken_cents: number }> | null = null;
       if (!epError) { try { rows = assertRpcResult(epData, 'get_invoice_early_pay'); } catch { rows = null; } }
       for (const inv of mapped) {
@@ -422,12 +436,7 @@ export default function PaymentAllocation() {
 
   /* ── Allocation helpers ────────────────────────────────────────────── */
 
-  // null = the typed check amount has more than two decimals (refused). It is
-  // kept separate from checkCents so the two submit paths can name the reason
-  // instead of reporting "Enter a check amount" for an amount that IS entered.
-  const checkCentsParsed = parseDollarsToCents(checkAmountInput);
-  const checkAmountRefused = checkCentsParsed === null;
-  const checkCents = checkCentsParsed ?? 0;
+  const { cents: checkCents, problem: checkAmountProblem } = readCheckAmount(checkAmountInput);
 
   const setAllocationForInvoice = useCallback((invoiceId: string, cents: number) => {
     // A manual edit supersedes this row's Fill and any amount a different Fill cleared here.
@@ -441,8 +450,8 @@ export default function PaymentAllocation() {
   }, []);
 
   const handleAutoAllocate = useCallback(() => {
-    if (checkAmountRefused) {
-      toast('error', MONEY_PRECISION_MESSAGE);
+    if (checkAmountProblem) {
+      toast('error', checkAmountProblem);
       return;
     }
     if (checkCents <= 0) {
@@ -460,14 +469,14 @@ export default function PaymentAllocation() {
         allocated_cents: allocMap.get(inv.invoice_id) || 0,
       })),
     );
-  }, [checkAmountRefused, checkCents, invoices, toast]);
+  }, [checkAmountProblem, checkCents, invoices, toast]);
 
   // Pays every open invoice in full, in the order and by the rules Auto-Allocate uses. It only
   // fills the screen: nothing is saved until Apply Payment, which checks everything as before.
   const handlePayFullBalance = useCallback(() => {
     if (!canPayFullBalance) return;
-    if (checkAmountRefused) {
-      toast('error', MONEY_PRECISION_MESSAGE);
+    if (checkAmountProblem) {
+      toast('error', checkAmountProblem);
       return;
     }
     // The check amount always comes from the paper check, never from the balance owed (Mason,
@@ -495,7 +504,7 @@ export default function PaymentAllocation() {
         allocated_cents: allocMap.get(inv.invoice_id) || 0,
       })),
     );
-  }, [canPayFullBalance, checkAmountRefused, checkCents, invoices, toast]);
+  }, [canPayFullBalance, checkAmountProblem, checkCents, invoices, toast]);
 
   const handleClearAllocations = useCallback(() => {
     earlyPayPrior.current.clear();
@@ -587,7 +596,7 @@ export default function PaymentAllocation() {
   // Why Apply Payment cannot go ahead with what is on screen, or null.
   const entryProblem = (): string | null => {
     if (invoicesNotReady) return 'Wait for the open invoices to load before applying the check.';
-    if (checkAmountRefused) return MONEY_PRECISION_MESSAGE;
+    if (checkAmountProblem) return checkAmountProblem;
     if (checkCents <= 0) return 'Enter a check amount';
     if (totalAllocated > checkCents) return 'Allocations exceed check amount';
     if (hasValidationError) return 'Some allocations exceed invoice balances';
@@ -951,15 +960,13 @@ export default function PaymentAllocation() {
                     // Choose the customer first: the open invoices to pay come from them.
                     disabled={submitting || !selectedCustomer}
                     onChange={(e) => setCheckAmountInput(e.target.value)}
-                    aria-invalid={checkAmountRefused}
-                    className={`w-full pl-9 pr-3 py-2 text-sm font-semibold bg-white border rounded-lg focus:outline-none focus:ring-2 focus:ring-crx-green/20 focus:border-crx-green disabled:bg-gray-50 ${checkAmountRefused ? 'border-red-400' : 'border-gray-200'}`}
+                    aria-invalid={!!checkAmountProblem}
+                    aria-describedby={checkAmountProblem ? 'payment-check-error' : undefined}
+                    className={`w-full pl-9 pr-3 py-2 text-sm font-semibold bg-white border rounded-lg focus:outline-none focus:ring-2 focus:ring-crx-green/20 focus:border-crx-green disabled:bg-gray-50 ${checkAmountProblem ? 'border-red-400' : 'border-gray-200'}`}
                   />
                 </div>
-                {/* A refused amount (more than two decimals) parses to null, so checkCents is
-                    0 and both action buttons stay disabled — the handler toasts can never
-                    fire. Say why right under the field instead (CodeRabbit on PR #588). */}
-                {checkAmountRefused && (
-                  <p role="alert" className="mt-1 text-sm text-red-600">{MONEY_PRECISION_MESSAGE}</p>
+                {checkAmountProblem && (
+                  <p id="payment-check-error" role="alert" className="mt-1 text-sm text-red-600">{checkAmountProblem}</p>
                 )}
               </div>
 
@@ -1064,7 +1071,7 @@ export default function PaymentAllocation() {
                         icon={<ListChecks className="w-4 h-4" />}
                         onClick={handlePayFullBalance}
                         showChevron={false}
-                        disabled={submitting || customerBeingChanged || invoicesNotReady || invoices.length === 0 || checkAmountRefused || checkCents <= 0}
+                        disabled={submitting || customerBeingChanged || invoicesNotReady || invoices.length === 0 || checkCents <= 0}
                         title="Enter the check amount first. Fills every open invoice with its full balance; any extra becomes prepay credit. Nothing is saved until Apply Payment."
                       >
                         Pay full balance
@@ -1131,6 +1138,7 @@ export default function PaymentAllocation() {
                       </thead>
                       <tbody>
                         {invoices.map((inv) => {
+                          const age = invoiceAge(inv.invoice_date, businessToday);
                           const overAllocated = inv.allocated_cents > inv.balance_cents;
                           const earlyPay = earlyPayLines.get(inv.invoice_id) ?? { kind: 'none' as const };
                           const lineId = `early-pay-${inv.invoice_id}`;
@@ -1146,8 +1154,8 @@ export default function PaymentAllocation() {
                                 {inv.due_date ? new Date(inv.due_date + 'T00:00:00').toLocaleDateString() : '—'}
                               </td>
                               <td className="py-2.5 px-3">
-                                <Badge variant={inv.days_aged > 90 ? 'danger' : inv.days_aged > 30 ? 'warning' : 'default'}>
-                                  {inv.days_aged}d
+                                <Badge variant={age > 90 ? 'danger' : age > 30 ? 'warning' : 'default'}>
+                                  {age}d
                                 </Badge>
                               </td>
                               <td className="py-2.5 px-3 text-right text-secondary">{fmt(inv.total_amount_cents)}</td>
@@ -1163,10 +1171,17 @@ export default function PaymentAllocation() {
                                     placeholder="0.00"
                                     disabled={submitting}
                                     onChange={(e) => {
-                                      const cents = parseDollarsToCents(e.target.value);
-                                      // null = a third decimal digit. Refuse the keystroke rather than
-                                      // drop the allocation to 0 (which would bank the money as prepay).
+                                      // Reject the whole edit before the parser can drop a sign or clear an allocation.
+                                      const input = e.target.value;
+                                      const amount = input.trim().replace(/^\$\s*/, '');
+                                      const invalid = 'Allocation unchanged. Enter an amount such as 25.00 without a sign, or clear the field.';
+                                      if (input !== '' && !/^(?:(?:\d+|\d{1,3}(?:,\d{3})+)(?:\.\d*)?|\.\d+)$/.test(amount)) {
+                                        toast('error', invalid);
+                                        return;
+                                      }
+                                      const cents = parseDollarsToCents(amount);
                                       if (cents === null) { toast('error', MONEY_PRECISION_MESSAGE); return; }
+                                      if (!Number.isSafeInteger(cents)) { toast('error', invalid); return; }
                                       setAllocationForInvoice(inv.invoice_id, cents);
                                     }}
                                     className={`w-[120px] pl-5 pr-2 py-1.5 text-sm text-right border rounded-lg focus:outline-none focus:ring-2 ${

@@ -6,7 +6,7 @@
  * Sprint 16: Unified Payment Allocation
  * AR Single Source of Truth: This is now the sole payment entry point.
  */
-import { Fragment, useEffect, useState, useMemo, useCallback, useRef } from 'react';
+import { Fragment, useEffect, useLayoutEffect, useState, useMemo, useCallback, useRef } from 'react';
 import { Link } from 'react-router-dom';
 import {
   DollarSign,
@@ -265,9 +265,9 @@ export default function PaymentAllocation() {
   // sees a different request (IDEMPOTENCY_ARGUMENT_MISMATCH) instead of returning the saved receipt.
   const overrideDayByKeyRef = useRef(new Map<string, string>());
 
-  // Leaving the page during the duplicate check drops the save.
+  // Mark the page gone during unmount, before a late response can alert the next page.
   const mountedRef = useRef(true);
-  useEffect(() => {
+  useLayoutEffect(() => {
     mountedRef.current = true;
     return () => { mountedRef.current = false; };
   }, []);
@@ -289,6 +289,7 @@ export default function PaymentAllocation() {
   // (Mason, 2026-11-27), so a check is never posted against a list that has since changed.
   const fetchInvoices = useCallback(async (customerId: string, keepAllocations = false) => {
     const seq = ++invoiceLoadSeq.current;
+    const isCurrent = () => mountedRef.current && seq === invoiceLoadSeq.current;
     setLoadingInvoices(true);
     // The previous customer's invoices must never stay on screen to be paid against.
     if (!keepAllocations) setInvoices([]);
@@ -308,8 +309,7 @@ export default function PaymentAllocation() {
       .order('created_at', { ascending: true })
       .order('id')
       .range(from, to)));
-    // Another customer was picked (or cleared) while this one loaded.
-    if (seq !== invoiceLoadSeq.current) return;
+    if (!isCurrent()) return;
 
     if (error || !data) {
       toast('error', 'Failed to load invoices');
@@ -339,7 +339,7 @@ export default function PaymentAllocation() {
     for (let i = 0; i < offered.length; i += 500) {
       const ids = offered.slice(i, i + 500).map((inv) => inv.invoice_id);
       const { data: epData, error: epError } = await supabase.rpc('get_invoice_early_pay', { p_invoice_ids: ids });
-      if (seq !== invoiceLoadSeq.current) return;
+      if (!isCurrent()) return;
       let rows: Array<{ invoice_id: string; offer_cents: number; discount_date: string | null; blocked: string | null; taken_cents: number }> | null = null;
       if (!epError) { try { rows = assertRpcResult(epData, 'get_invoice_early_pay'); } catch { rows = null; } }
       for (const inv of mapped) {

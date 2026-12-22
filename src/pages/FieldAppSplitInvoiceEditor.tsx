@@ -182,8 +182,6 @@ export function splitBackendError(err: unknown): string {
   return sanitizeError(err);
 }
 
-const LEFT_DURING_SAVE = 'You left a split invoice before its Save was answered, so it may have been saved. Look in Field Invoices before you start it again.';
-
 /** Each split, a new one, and each signed-in person gets their own page, so a late answer for one never lands on another (#2912). */
 export default function FieldAppSplitInvoicePage() {
   const { id } = useParams<{ id: string }>();
@@ -199,10 +197,11 @@ function FieldAppSplitInvoiceEditor() {
   // would re-price and could subtly change. Editing a reopened draft stays a future enhancement.
   const { id: routeSetId } = useParams<{ id: string }>();
   const isReopen = !!routeSetId;
-  const { profile } = useAuth();
+  const { profile, isSignedInAs } = useAuth();
   const { toast } = useToast();
+  const userId = profile?.id || '';
 
-  const { save: saveSplit, hasUnanswered } = useSplitSave(profile?.id || '');
+  const { save: saveSplit, openNote, leaveNote } = useSplitSave(userId, profile?.role === 'admin');
   const postIdem = useIdempotencyKey('post_invoice_group', profile?.id || '');
   // Each child invoice's group and invoice_post_version, as the last result readback read them.
   const postVersionsRef = useRef<Array<{ id: string; invoice_group_id: string | null; invoice_post_version: string | null }>>([]);
@@ -269,9 +268,10 @@ function FieldAppSplitInvoiceEditor() {
     leftRef.current = false;
     return () => {
       leftRef.current = true;
-      if (savingRef.current || hasUnanswered()) toast('info', LEFT_DURING_SAVE, { sticky: true });
+      const note = leaveNote(savingRef.current);
+      if (note && isSignedInAs(userId)) toast('info', note, { sticky: true });
     };
-  }, [toast, hasUnanswered]);
+  }, [toast, leaveNote, isSignedInAs, userId]);
   const [posting, setPosting] = useState(false);
   const [showPostConfirm, setShowPostConfirm] = useState(false);
   const [postChecking, setPostChecking] = useState(false);
@@ -778,8 +778,8 @@ function FieldAppSplitInvoiceEditor() {
     } catch (err) {
       if (err instanceof SplitSaveStop) setSaveStop(err);
       else {
-        // A refusal says nothing about an earlier save that is still unanswered: keep that note up.
-        if (hasUnanswered()) setSaveStop(saveStop);
+        // A refusal says nothing about an earlier save that is still open: keep that note up.
+        setSaveStop(openNote());
         if (!leftRef.current) toast('error', splitBackendError(err));
       }
     } finally {
@@ -1033,6 +1033,7 @@ function FieldAppSplitInvoiceEditor() {
                 setSourceJobId(saveStop.backToJob!.id);
                 setSourceJobLabel(saveStop.backToJob!.label);
                 setSaveStop(null);
+                focusHeadingAfterReload(); // this button goes away
               }}
             >
               Go back to {saveStop.backToJob.label}

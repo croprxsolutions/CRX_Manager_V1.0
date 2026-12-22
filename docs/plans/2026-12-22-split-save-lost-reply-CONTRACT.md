@@ -21,8 +21,10 @@ The page never guesses what a lost save did and never leaves staff without a nex
 posting do not change. Files: `src/components/field-invoices/useSplitSave.ts` (new), the editor page, tests, docs.
 
 ## Behavior
-1. **Unchanged retry:** same key, same request, first answer. The page then looks at that draft before it says saved: if it was
-   cancelled meanwhile, or can't be read, it says so instead.
+1. **Unchanged retry:** same key, same request, first answer. It says saved only when the draft is exactly as that save
+   left it. If it was changed, partly or fully cancelled, posted (also when unposted again) or can't be read, the page says so and
+   rules 3 and 4 apply. Once it has confirmed an untouched draft, correcting it and pressing Re-save is ordinary editing, with or
+   without a job: "never overwritten" is about a draft whose save is still unsettled, and about different work.
 2. **Changed after a lost reply:** the page sends the new request under the same key. If the first one never arrived, this simply
    saves. If the server says the key was used, the page asks for the receipt with the original request, and only then acts.
 3. **The first draft has no job:** nothing is written, whatever is on the screen. The page names the invoices, says not to post
@@ -31,12 +33,14 @@ posting do not change. Files: `src/components/field-invoices/useSplitSave.ts` (n
    of it is cancelled or voided it saves a new split under a new key. Until then it writes nothing, even if the first lines are typed
    back. This also covers a re-save of a job-less draft whose reply was lost.
 4. **The first draft has the same job:** the save goes onto that draft, only if it is exactly as its last save left it. If it was
-   edited, posted or partly cancelled, nothing is written and the page links to it. If all of it was cancelled, the page says the
+   edited or partly cancelled, nothing is written; the page links to it and says how to get missing corrections billed: cancel it, then
+   bill the job as a regular field invoice, because it can't go on a split again. If it was posted, the page says not to bill it again. If all of it was cancelled, the page says the
    job can only be billed as a regular field invoice now.
 5. **A different job, or the job cleared:** nothing is written. The page explains the two ways on: go back to the first job (one
    button, because the job search no longer lists it) and correct that draft, or reload and start a new split. It warns against
    cancelling the first draft, because its job could never go on a split again.
-6. **Anything else the server refuses** shows as today and changes nothing the page remembers; the note about an unanswered save stays.
+6. **Anything else the server refuses** shows as today and changes nothing the page remembers; the note about an unanswered
+   save, or the found draft's invoice numbers, stays on the page.
 
 ## Failure and timing
 - **No answer, or 30 seconds without one:** the page says the save may have gone through and to press Save again before leaving.
@@ -46,7 +50,7 @@ posting do not change. Files: `src/components/field-invoices/useSplitSave.ts` (n
 - **Double click:** one request.
 - **Two people:** no screen lets a second person re-save a split. An edit, post or cancel by another person is found by the check.
 - **Leaving the page during a save, or with one unanswered:** one general note says it may have been saved and to look in Field
-  Invoices first. It stays until closed, names nobody, and nothing is said later on another page. A check still running then writes nothing more.
+  Invoices first. It stays until closed, gives invoice numbers only when the draft was found, and nothing is said later on another page. A check still running then writes nothing more.
 - **`/split-billing/new`, each saved split and each signed-in person get their own page,** so one split's answer or memory cannot reach the next.
 
 ## Accepted limits

@@ -168,7 +168,7 @@ test('no job, then changed lines, other customers, or a job: never overwritten; 
   const numbers = localSql(`SELECT string_agg(invoice_number, ', ' ORDER BY invoice_number) FROM invoices i JOIN customers c ON c.id = i.customer_id WHERE farm_name LIKE '%${tag}%';`);
 
   await fee(page, 'Corrected', '250.03');
-  await pressAndStop(page, /Do not post it.*use Cancel draft.*press Save here to start a new split/);
+  await pressAndStop(page, /Do not post it. Open that split and use Cancel draft.*press Save here to start a new split/);
   await expect(stopNote(page)).toContainText(numbers);
   await shot(page, 'no-job');
   await page.getByRole('button', { name: 'Remove field' }).click();
@@ -266,13 +266,62 @@ for (const change of ['edited', 'posted', 'cancelled', 'voided'] as const) {
     }
     const before = books(tag);
     await fee(page, 'Corrected', '250.03');
-    const text = change === 'edited' || change === 'posted' ? /changed or posted since.*Open that split to check it/ : /cancelled or voided since.*Bill it as a regular field invoice/;
+    const text = { edited: /changed since.*Open that split to check it.*regular field invoice/, posted: /posted since. Do not bill/, cancelled: /cancelled or voided since/, voided: /cancelled or voided since.*Bill it as a regular field invoice/ }[change];
     await pressAndStop(page, text);
     await pressAndStop(page, text);
     expect(books(tag)).toEqual(before);
     await expect(page.getByLabel('Description', { exact: true })).toHaveValue('Corrected');
   });
 }
+
+for (const job of [false, true]) for (const change of ['one invoice deleted', 'posted and unposted'] as const) {
+  test(`${job ? 'same job' : 'no job'}, unchanged retry after ${change}: never "saved", and nothing goes over the draft`, async ({ page }) => {
+    const tag = newTag();
+    await signIn(page);
+    const fieldId = await seedField(page, tag);
+    if (job) seedJob(fieldId, `J-${tag}`);
+    await fillSplit(page, tag, job ? `J-${tag}` : undefined);
+    await lostSave(page);
+    const errors = await page.evaluate(async ([tag, change]) => {
+      const { supabase, supabaseUntyped: db } = await import(/* @vite-ignore */ '/src/lib/db.ts');
+      const actor = (await supabase.auth.getUser()).data.user!.id;
+      const { data: farms } = await db.from('customers').select('id').like('farm_name', `%${tag}%`);
+      const { data } = await db.from('invoices_postable').select('id, invoice_group_id, invoice_postable_version').in('customer_id', (farms as Array<{ id: string }>).map((f) => f.id));
+      const rows = data as Array<{ id: string; invoice_group_id: string; invoice_postable_version: string }>;
+      const run = async (name: string, args: Record<string, unknown>) => (await db.rpc(name, { ...args, p_performed_by: actor, p_idempotency_key: crypto.randomUUID() })).error?.message ?? null;
+      if (change === 'one invoice deleted') return [await run('delete_invoices', { p_invoice_ids: [rows[0].id] })];
+      const group = { p_invoice_group_id: rows[0].invoice_group_id };
+      return [await run('post_invoice_group', { ...group, p_expected_versions: Object.fromEntries(rows.map((r) => [r.id, r.invoice_postable_version])) }),
+        await run('unpost_invoice_group', group)];
+    }, [tag, change] as const);
+    expect(errors.filter(Boolean)).toEqual([]);
+    const before = books(tag);
+    await pressAndStop(page, /It has been changed since|and has been changed since/);
+    await fee(page, 'Corrected', '250.03');
+    await pressAndStop(page, /It has been changed since|and has been changed since/);
+    expect(books(tag)).toEqual(before);
+  });
+}
+
+test('no job, a lost re-save of a draft an admin then cancelled: Save starts a new split', async ({ page, context }) => {
+  const tag = newTag();
+  await signIn(page);
+  await seedField(page, tag);
+  await fillSplit(page, tag);
+  await save(page).click();
+  await expect(savedToast(page)).toBeVisible();
+  await expect(savedToast(page)).toHaveCount(0, { timeout: 15_000 });
+  await fee(page, 'Second', '200.02');
+  await lostSave(page);
+  await fee(page, 'Third', '300.05');
+  await pressAndStop(page, /Do not post it/);
+  const popup = context.waitForEvent('page');
+  await page.getByRole('link', { name: 'Open that split in a new tab' }).click();
+  await cancelDraft(await popup);
+  await save(page).click();
+  await expect(savedToast(page)).toBeVisible();
+  expect(books(tag)).toMatchObject({ sets: ['no job|Second|cancelled:10001,cancelled:10001', 'no job|Third|draft:15002,draft:15003'], owed: '0' });
+});
 
 test('a different job: nothing is written, the first job can be chosen again, and each job is billed once', async ({ page }) => {
   const tag = newTag();

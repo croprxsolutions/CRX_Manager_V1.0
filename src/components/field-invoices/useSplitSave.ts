@@ -18,7 +18,7 @@ export interface SplitSaveArgs {
 interface SplitSaveReceipt { billing_set_id: string; invoice_group_id: string }
 interface SentSave { args: SplitSaveArgs; jobLabel: string; wallMs: number; upMs: number }
 /** A save whose reply was lost, once its receipt has named the split it made. */
-interface FirstSave { setId: string; jobId: string | null; jobLabel: string }
+interface FirstSave { setId: string; jobId: string | null; jobLabel: string; /** Its invoice numbers, once read. */ names?: string; gone?: boolean }
 
 /** Why a save stopped, in full, for the page to keep on screen. */
 export class SplitSaveStop extends Error {
@@ -39,9 +39,10 @@ const sentNow = () => ({ wallMs: Date.now(), upMs: performance.now() });
 const isTooOld = (s: SentSave) => Date.now() - s.wallMs > RECEIPT_MS || performance.now() - s.upMs > RECEIPT_MS;
 
 const NO_ANSWER = 'No answer came back, so this Save may have gone through. Press Save again before you leave or reload this page: only this page can check.';
-const NOT_CHECKED = 'Not saved. An earlier Save of this split went through, but it could not be checked. Press Save to try again.';
+const NOT_CHECKED = 'Nothing was saved this time. An earlier Save of this split went through, but it could not be checked. Press Save to try again.';
 const NOT_READ = 'This split was saved, but it could not be checked. Press Save to check it again.';
-const LOST_TRACK = 'Not saved. An earlier Save of this split may have gone through, and this page can no longer check it. Look for it in Field Invoices before you reload this page and start again.';
+const LOST_TRACK = 'Nothing was saved this time. An earlier Save of this split may have gone through, and this page can no longer check it. Look for it in Field Invoices before you reload this page and start again.';
+const LEFT_DURING_SAVE = 'You left a split invoice before its Save was answered, so it may have been saved. Look in Field Invoices before you start it again.';
 const START_OTHER = 'To bill something else, reload this page and start a new split.';
 
 const notChecked = (error: unknown) =>
@@ -91,23 +92,29 @@ async function readDraft(setId: string) {
   };
 }
 
+const firstWent = (first: FirstSave) =>
+  `An earlier Save of this split went through${first.jobId ? ` for ${first.jobLabel}` : ' without a source job'} (${first.names || 'invoices not shown'})`;
+
 /** Where a save may go now that the first one is known: its split, a new split (null), or nowhere (throws what to do). */
-async function whereToSave(first: FirstSave, jobId: string | null, jobLabel: string): Promise<string | null> {
+async function whereToSave(first: FirstSave, jobId: string | null, jobLabel: string, isAdmin: boolean): Promise<string | null> {
   const draft = await readDraft(first.setId).catch((error) => { throw notChecked(error); });
-  const went = `An earlier Save of this split went through${first.jobId ? ` for ${first.jobLabel}` : ' without a source job'} (${draft.names || 'invoices not shown'})`;
+  Object.assign(first, { names: draft.names, gone: draft.gone });
+  const went = `Nothing was saved this time. ${firstWent(first)}`;
+  const cancelIt = isAdmin ? 'Open that split and use Cancel draft' : 'Ask an admin to open that split and use Cancel draft';
   const stop = (text: string, back = false) => new SplitSaveStop(text, first.setId, back ? { id: first.jobId!, label: first.jobLabel } : undefined);
 
   if (!first.jobId) {
     // Mason, 2026-12-22: a draft without a job is never overwritten; an admin cancels it, then staff start again.
     if (draft.gone) return null;
     throw stop(draft.posted
-      ? `Not saved. ${went} and has been posted since. Do not bill this work again. Ask an admin to review that split first.`
-      : `Not saved. ${went}. Do not post it.${draft.untouched ? '' : ' It has been changed since, so check it first.'} Ask an admin to open that split and use Cancel draft. Keep this page open: once it is cancelled, press Save here to start a new split with what is on this page.`);
+      ? `${went} and has been posted since. Do not bill this work again. ${isAdmin ? 'Review that split first.' : 'Ask an admin to review that split first.'}`
+      : `${went}. Do not post it.${draft.untouched ? '' : ' It has been changed since, so check it first.'} ${cancelIt}. Keep this page open: once it is cancelled, press Save here to start a new split with what is on this page.`);
   }
-  if (draft.gone) throw stop(`Not saved. ${went}, and has been cancelled or voided since. ${first.jobLabel} can’t go on a split again. Bill it as a regular field invoice. ${START_OTHER}`);
-  if (!draft.untouched) throw stop(`${went}, and has been changed or posted since. This page did not save over it, so your latest changes may not be on it. Open that split to check it. ${START_OTHER}`);
+  if (draft.gone) throw stop(`${went}, and has been cancelled or voided since. ${first.jobLabel} can’t go on a split again. Bill it as a regular field invoice. ${START_OTHER}`);
+  if (draft.posted) throw stop(`${went}, and has been posted since. Do not bill ${first.jobLabel} again. Open that split to check it: your latest changes may not be on it. If they are missing, ${isAdmin ? 'correct' : 'ask an admin to correct'} the posted invoices. ${START_OTHER}`);
+  if (!draft.untouched) throw stop(`${went}, and has been changed since. This page did not save over it. Open that split to check it: your latest changes may not be on it. If they are missing, don’t post it. ${cancelIt}, then bill ${first.jobLabel} as a regular field invoice: after that it can’t go on a split again. ${START_OTHER}`);
   if (jobId !== first.jobId) {
-    throw stop(`Not saved. ${went}, and a saved split can’t change its job. To correct that split, go back to ${first.jobLabel}, make this page right for it, then press Save. To bill ${jobId ? jobLabel : 'work without a job'}, reload this page and start a new split. Don’t cancel the first split to do this: ${first.jobLabel} could never go on a split again.`, true);
+    throw stop(`${went}, and a saved split can’t change its job. To correct that split, go back to ${first.jobLabel}, make this page right for it, then press Save. To bill ${jobId ? jobLabel : 'work without a job'}, reload this page and start a new split. Don’t cancel the first split to do this: ${first.jobLabel} could never go on a split again.`, true);
   }
   return first.setId;
 }
@@ -118,11 +125,24 @@ async function whereToSave(first: FirstSave, jobId: string | null, jobLabel: str
  * The server refuses a used key carrying a changed request without saying what it stored, but still answers the
  * original request with the first save's receipt. Contract: docs/plans/2026-12-22-split-save-lost-reply-CONTRACT.md.
  */
-export function useSplitSave(userId: string) {
+export function useSplitSave(userId: string, isAdmin: boolean) {
   const { getKey, resetKey } = useIdempotencyKey('save_field_app_split_invoice', userId);
   /** Every save sent under the current key and not answered: any of them may be the one the server kept. */
   const unanswered = useRef<SentSave[]>([]);
   const first = useRef<FirstSave | null>(null);
+
+  /** What an earlier save left open, for the page to keep up after a refusal; null when nothing is. */
+  const openNote = useCallback((): SplitSaveStop | null => {
+    const known = first.current?.gone ? null : first.current;
+    if (unanswered.current.length > 0) return new SplitSaveStop(known ? `${NO_ANSWER} ${firstWent(known)}.` : NO_ANSWER, known?.setId);
+    return known && new SplitSaveStop(`${firstWent(known)}. What you changed since is not on it. Fix the problem, then press Save again.`, known.setId);
+  }, []);
+  /** What to say once the page is left, or null when nothing is open. */
+  const leaveNote = useCallback((saving: boolean): string | null => {
+    if (!saving && !openNote()) return null;
+    const names = first.current?.gone ? '' : first.current?.names;
+    return names ? `You left a split invoice before your latest changes to it were saved for certain. An earlier Save of it went through (${names}). Look at those invoices before you start it again.` : LEFT_DURING_SAVE;
+  }, [openNote]);
 
   const settle = (known: FirstSave | null) => { unanswered.current = []; first.current = known; resetKey(); };
 
@@ -130,7 +150,7 @@ export function useSplitSave(userId: string) {
   const save = async (args: SplitSaveArgs, jobLabel: string, hasLeft: () => boolean): Promise<SplitSaveReceipt> => {
     const earlier = unanswered.current;
     if (earlier.some(isTooOld)) throw new SplitSaveStop(LOST_TRACK);
-    const setId = first.current ? await whereToSave(first.current, args.p_source_job_id, jobLabel) : args.p_billing_set_id;
+    const setId = first.current ? await whereToSave(first.current, args.p_source_job_id, jobLabel, isAdmin) : args.p_billing_set_id;
     if (hasLeft()) throw new SplitSaveStop(NOT_CHECKED);
     const request = { ...args, p_billing_set_id: setId };
     unanswered.current = [...earlier, { args: request, jobLabel, ...sentNow() }];
@@ -138,24 +158,24 @@ export function useSplitSave(userId: string) {
     try {
       receipt = await send(request, getKey());
     } catch (error) {
-      if (!isDefinitiveRpcRejection(error)) throw new SplitSaveStop(NO_ANSWER);
+      if (!isDefinitiveRpcRejection(error)) throw openNote();
       // A refusal stored nothing for this request; the earlier ones are still unanswered.
       unanswered.current = earlier;
       if (earlier.length === 0 || !hasRpcCode(error, RpcErrorCodes.IDEMPOTENCY_PAYLOAD_CONFLICT)) throw error;
       settle(await findFirstSave(earlier, getKey()).catch((e) => { throw notChecked(e); }));
       return save(args, jobLabel, hasLeft);
     }
-    // This may be the first save's own answer, so its draft may have been cancelled since.
+    // This may be the first save's own answer, so its draft may have been changed, posted or cancelled since.
     const draft = earlier.length > 0 ? await readDraft(receipt.billing_set_id).catch(() => { throw new SplitSaveStop(NOT_READ, receipt.billing_set_id); }) : null;
     settle(null);
-    if (draft?.gone) {
+    if (draft && !draft.untouched) {
       const known = { setId: receipt.billing_set_id, jobId: args.p_source_job_id, jobLabel };
       settle(known);
-      await whereToSave(known, known.jobId, jobLabel);
+      await whereToSave(known, known.jobId, jobLabel, isAdmin);
       throw new SplitSaveStop('This split was saved earlier and has been cancelled since. Press Save again to start a new split with what is on this page.', known.setId);
     }
     return receipt;
   };
 
-  return { save, hasUnanswered: useCallback(() => unanswered.current.length > 0, []) };
+  return { save, openNote, leaveNote };
 }

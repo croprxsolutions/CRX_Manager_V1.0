@@ -75,6 +75,8 @@ services:
       KONG_STREAM_LISTEN: 0.0.0.0:5432
       KONG_DNS_ORDER: LAST,A,CNAME
       KONG_PLUGINS: cors
+      # Kong starts one worker per CPU by default: about 3 GB on a 20-CPU PC, about 0.35 GB with two.
+      KONG_NGINX_MAIN_WORKER_PROCESSES: "2"
     # Only so app.mjs can remove this container's default route.
     cap_add: [NET_ADMIN]
     volumes:

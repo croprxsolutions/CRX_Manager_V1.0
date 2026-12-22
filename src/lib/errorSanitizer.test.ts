@@ -77,6 +77,8 @@ describe('sanitizeError', () => {
       .toMatch(/^Your latest changes were not saved\. This delivery changed after you opened this form/);
     expect(sanitizeError({ message: 'DRIVER_CLEAR_STARTED: a started delivery cannot be unassigned; assign another driver instead' }))
       .toMatch(/^Nothing was saved\. This delivery has started, so it cannot be unassigned/);
+    expect(sanitizeError({ message: 'Cannot edit a completed delivery' }))
+      .toMatch(/^Nothing was saved\. This delivery was completed or cancelled/);
     expect(sanitizeError({ message: 'Cannot edit delivery items once delivery is in progress' }))
       .toMatch(/^Nothing was saved\. This delivery has started, so its items cannot be edited/);
   });

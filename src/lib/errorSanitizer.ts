@@ -100,6 +100,7 @@ const CONSTRAINT_PATTERNS: Array<[RegExp, string]> = [
   [/^DRIVER_CHANGED\b/, 'Nothing was saved. The driver was changed since you opened this form. The page now shows the current driver; edit again if needed'],
   [/^DELIVERY_CHANGED\b/, 'Your latest changes were not saved. This delivery changed after you opened this form: someone else changed it, or an earlier save of yours went through. The page now shows the current delivery; check it before editing again'],
   [/^DRIVER_CLEAR_STARTED\b/, 'Nothing was saved. This delivery has started, so it cannot be unassigned. The page now shows it; pick another driver if needed'],
+  [/^Cannot edit an? (completed|cancelled|voided) delivery$/, 'Nothing was saved. This delivery was completed or cancelled after you opened this form. The page now shows it'],
   [/^Cannot edit delivery items once delivery is in progress/, 'Nothing was saved. This delivery has started, so its items cannot be edited. The page now shows it'],
   // A completion retried under a fresh key after an earlier attempt already completed the record.
   [/^Delivery must be in_progress to complete \(current status: completed\)/,

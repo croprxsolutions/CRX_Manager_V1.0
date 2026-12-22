@@ -3305,9 +3305,9 @@ async function fetchInvoicesByDelivery(deliveryId: string): Promise<Record<strin
 // A form that opened with no driver never clears (a Take Delivery since then must survive its save).
 type EditDeliveryResult = { brand_lines_dropped?: { old_delivery_item_id: string; product_id: string | null }[] };
 
-// Refusals that mean the form showed an older delivery (it changed, its driver changed, or it started).
+// Refusals that mean the form showed an older delivery (it changed, its driver changed, it started, or it was completed or cancelled).
 function isStaleEditFormError(error: { message?: string }): boolean {
-  return /^(DRIVER_CHANGED|DELIVERY_CHANGED|DRIVER_CLEAR_STARTED|Cannot edit delivery items once delivery is in progress)\b/.test(error.message ?? '');
+  return /^(DRIVER_CHANGED|DELIVERY_CHANGED|DRIVER_CLEAR_STARTED|Cannot edit delivery items once delivery is in progress|Cannot edit an? \w+ delivery)\b/.test(error.message ?? '');
 }
 
 // Send a driver only when the user changed it: an untouched list keeps whatever driver the delivery has now,

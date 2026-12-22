@@ -262,9 +262,12 @@ describe('DeliveryDetail edit: only what changed is sent (#2921, #2922, #2923)',
     expect((farmSelect() as HTMLSelectElement).value).toBe('addr-1');
   });
 
-  it('a delivery changed since the form opened: the refusal closes the form and reloads', async () => {
+  it.each([
+    'DELIVERY_CHANGED: the delivery was changed since the form opened; reload and try again',
+    'Cannot edit a completed delivery',
+  ])('an out-of-date form (%s): the refusal closes the form and reloads', async (message) => {
     mockRpc.mockImplementation((name: string) => Promise.resolve(name === 'edit_delivery'
-      ? { data: null, error: { message: 'DELIVERY_CHANGED: the delivery was changed since the form opened; reload and try again' } }
+      ? { data: null, error: { message } }
       : { data: { success: true }, error: null }));
     await openForm();
     const loads = () => mockFrom.mock.calls.filter(([t]) => t === 'deliveries').length;

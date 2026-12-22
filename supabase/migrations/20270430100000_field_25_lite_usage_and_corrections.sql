@@ -8,15 +8,22 @@
 -- actor-binding-check: exempt (no public RPC takes an actor; private helpers that take one are revoked from every API role and their callers pass auth.uid())
 
 SET LOCAL lock_timeout = '5s';
+CREATE TEMP TABLE field_25_lite_tx ON COMMIT DROP AS SELECT pg_current_xact_id() AS transaction_id;
 
 DO $preflight$
 BEGIN
+  IF to_regclass('pg_temp.field_25_lite_tx') IS NULL
+     OR (SELECT transaction_id FROM pg_temp.field_25_lite_tx) IS DISTINCT FROM pg_current_xact_id() THEN
+    RAISE EXCEPTION 'FIELD_25_NOT_IN_TRANSACTION: apply this file as one transaction';
+  END IF;
   IF to_regclass('public.field_tank_mismatch_acceptances') IS NULL
      OR to_regprocedure('public._field_work_tank_state(uuid)') IS NULL THEN
     RAISE EXCEPTION 'FIELD_25_PREFLIGHT: apply 20270419170000 (tank flag) first';
   END IF;
   IF (SELECT count(*) FROM pg_attribute WHERE attrelid=to_regclass('public.job_product_epa') AND NOT attisdropped
-       AND attname IN ('max_label_rate','max_label_rate_unit','label_source')) <> 3 THEN
+       AND attname IN ('max_label_rate','max_label_rate_unit','label_source')) <> 3
+     OR NOT EXISTS (SELECT 1 FROM pg_trigger t WHERE t.tgrelid=to_regclass('public.job_product_epa')
+                     AND t.tgname='trg_job_product_epa_keep_label' AND t.tgenabled='O') THEN
     RAISE EXCEPTION 'FIELD_25_PREFLIGHT: apply 20270430090000 (label values kept on a sprayed job) first';
   END IF;
   IF to_regclass('public.field_job_billing_decisions') IS NOT NULL
@@ -195,6 +202,20 @@ CREATE POLICY application_record_history_admin_select ON public.application_reco
 
 REVOKE ALL ON TABLE public.field_job_billing_decisions, public.field_job_label_notes, public.field_job_corrections,
   public.application_record_history FROM PUBLIC, anon, authenticated, service_role;
+-- Default privileges also give new tables to other roles (a reporting login on production): take those back too.
+DO $strip_grants$
+DECLARE v_grant record;
+BEGIN
+  FOR v_grant IN SELECT DISTINCT c.oid::regclass AS tbl, a.grantee::regrole AS role
+      FROM pg_class c CROSS JOIN LATERAL aclexplode(c.relacl) a
+     WHERE c.oid IN ('public.field_job_billing_decisions'::regclass,'public.field_job_label_notes'::regclass,
+             'public.field_job_corrections'::regclass,'public.application_record_history'::regclass)
+       AND a.grantee<>c.relowner AND a.grantee<>0
+  LOOP
+    EXECUTE format('REVOKE ALL ON TABLE %s FROM %s', v_grant.tbl, v_grant.role);
+  END LOOP;
+END
+$strip_grants$;
 GRANT SELECT ON TABLE public.field_job_billing_decisions, public.field_job_label_notes, public.field_job_corrections TO authenticated;
 
 CREATE TRIGGER set_field_job_billing_decisions_updated_at BEFORE UPDATE ON public.field_job_billing_decisions
@@ -219,6 +240,20 @@ BEGIN
 END;
 $function$;
 REVOKE ALL ON FUNCTION public._field_25_append_only() FROM PUBLIC, anon, authenticated, service_role;
+-- A correction row is part of the audit trail: Finish fills it in once, then it is final, and it is never deleted.
+CREATE FUNCTION public._field_25_correction_final()
+RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp
+AS $function$
+BEGIN
+  IF TG_OP = 'DELETE' OR OLD.closed_at IS NOT NULL THEN
+    RAISE EXCEPTION 'FIELD_25_CORRECTION_FINAL: a finished correction cannot be changed, and no correction can be deleted.';
+  END IF;
+  RETURN NEW;
+END;
+$function$;
+REVOKE ALL ON FUNCTION public._field_25_correction_final() FROM PUBLIC, anon, authenticated, service_role;
+CREATE TRIGGER field_job_corrections_final BEFORE UPDATE OR DELETE ON public.field_job_corrections
+  FOR EACH ROW EXECUTE FUNCTION public._field_25_correction_final();
 CREATE TRIGGER field_job_billing_decisions_append_only BEFORE UPDATE OR DELETE ON public.field_job_billing_decisions
   FOR EACH ROW EXECUTE FUNCTION public._field_25_append_only();
 CREATE TRIGGER field_job_label_notes_append_only BEFORE UPDATE OR DELETE ON public.field_job_label_notes
@@ -445,8 +480,9 @@ REVOKE ALL ON FUNCTION public._field_job_billable_changed(jsonb,jsonb) FROM PUBL
 -- only (Mason, 2026-12-21). It reads the size's own maximum only; EPA-registry maxima and per-100-gallon limits are
 -- the hard-gate follow-up. rate is the highest segment rate, in the label maximum's unit.
 -- The maximum is the one the job kept when it was sprayed (job_product_epa, 20270430090000), rate and unit as one pair, a
--- kept "no maximum" included, so a later product edit never changes a sprayed job's warning or its note. The product's own
--- maximum is read only when the job kept none: a tank product that is not on the job's recipe, or label_source NULL.
+-- kept "no maximum" included, so a later edit of the product's maximum never changes a sprayed job's warning or its note. The
+-- product's own maximum is read only when the job kept none: a tank product that is not on the job's recipe, or label_source
+-- NULL. The product's form (liquid or dry), which decides how "oz" converts, is always the product's own.
 CREATE FUNCTION public._field_job_label_check(p_job_id uuid)
 RETURNS TABLE(record_id uuid, product_id uuid, product_name text, rate numeric, max_rate numeric,
   max_rate_unit text, comparable boolean, over boolean)
@@ -681,7 +717,9 @@ END;
 $function$;
 REVOKE ALL ON FUNCTION public._field_job_lock_tanks(uuid) FROM PUBLIC, anon, authenticated, service_role;
 
--- Every close check of 2.2 (20270417120000:2168-2257, same order and messages), plus the label-maximum note.
+-- Every close check of 2.2 (20270417120000:2168-2257, same order and messages), with two differences: the label maximum is a
+-- warning elsewhere, never a check here; and a pass with no acres no longer accounts for a planned field, at an ordinary close
+-- too (that field needs sprayed acres or its acres closed as not sprayed).
 CREATE FUNCTION public._field_job_close_checks(p_job_id uuid)
 RETURNS void LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp
 AS $function$
@@ -787,7 +825,7 @@ REVOKE ALL ON FUNCTION public._field_job_close_checks(uuid) FROM PUBLIC, anon, a
 CREATE FUNCTION public._field_job_capture_close_prices(p_job_id uuid, p_reprice boolean)
 RETURNS void LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp
 AS $function$
-DECLARE v_since timestamptz;
+DECLARE v_since timestamptz; v_tier integer;
 BEGIN
   PERFORM set_config('crx.field_work_entry',p_job_id::text,true);
   PERFORM public._field_work_capture_prices(p_job_id,(SELECT min(COALESCE(r.spray_date,r.application_date)) FROM public.job_applied_records r
@@ -848,13 +886,19 @@ BEGIN
   -- at the tank's mix day) moves to the first spray day like any close price (Sol r2).
   SELECT c.opened_at INTO v_since FROM public.field_job_corrections c WHERE c.job_id=p_job_id AND c.closed_at IS NULL;
   IF NOT p_reprice AND v_since IS NULL THEN RETURN; END IF;
+  -- A product first priced during a correction takes the customer tier the job was already priced at, not today's tier.
+  IF v_since IS NOT NULL THEN
+    SELECT sn.customer_tier INTO v_tier FROM public.field_job_price_snapshots sn
+     WHERE sn.job_id=p_job_id AND sn.created_at<v_since ORDER BY sn.created_at,sn.product_id LIMIT 1;
+  END IF;
   -- Mason 2026-12-06 ("One price: first spray day"): every product is priced from price history at the first spray
   -- day it was used on this job (recipe products at the job's first spray day), whenever its row was written.
   UPDATE public.field_job_price_snapshots sn
      SET tier1_price_cents=CASE WHEN pp.tier1_price=round(pp.tier1_price,2) THEN (pp.tier1_price*100)::bigint END,
          tier2_price_cents=CASE WHEN pp.tier2_price=round(pp.tier2_price,2) THEN (pp.tier2_price*100)::bigint END,
          tier3_price_cents=CASE WHEN pp.tier3_price=round(pp.tier3_price,2) THEN (pp.tier3_price*100)::bigint END,
-         unit_price_cents=CASE sn.customer_tier
+         customer_tier=CASE WHEN v_tier IS NOT NULL AND sn.created_at>=v_since THEN v_tier ELSE sn.customer_tier END,
+         unit_price_cents=CASE CASE WHEN v_tier IS NOT NULL AND sn.created_at>=v_since THEN v_tier ELSE sn.customer_tier END
            WHEN 1 THEN CASE WHEN pp.tier1_price IS NULL THEN NULL ELSE public._field_work_price_cents(pp.tier1_price) END
            WHEN 2 THEN CASE WHEN pp.tier2_price IS NULL THEN NULL ELSE public._field_work_price_cents(pp.tier2_price) END
            ELSE CASE WHEN pp.tier3_price IS NULL THEN NULL ELSE public._field_work_price_cents(pp.tier3_price) END END,
@@ -927,8 +971,9 @@ REVOKE ALL ON FUNCTION public._field_job_tanks_by_pass(uuid) FROM PUBLIC, anon, 
 -- yet. In a correction (p_correction_id set): a record whose pass is now removed (Finish refuses one edited to no acres) is copied to
 -- application_record_history and deleted (its number retires, as Undo Filing does); a pass that already has a record
 -- keeps that record's id and number and, only when something on it changed, is updated in place after its original
--- (with field row and lots) is copied to history. The filed applicator name and license stay unless the applicator
--- changed, and a lot whose product is no longer on the record is removed (it stays in history).
+-- (with field row and lots) is copied to history. What was filed from the catalog and the staff list stays as filed: the
+-- applicator name and license unless the applicator changed, and each product's EPA number and restricted-use flag; a product
+-- new to the record is filed as today. A removed pass that is restored takes them from its last archived record. A lot whose product is no longer on the record is removed (it stays in history).
 -- Lots (Mason, 2026-12-21: clear and re-enter): lots are typed per record with a quantity and a source, so a record
 -- the correction changes (its pass, or any tank it drew from, changed, and the filed record differs) loses its lots to
 -- history and is listed for the office to enter them again; a restored pass is listed too. A record whose pass and
@@ -940,7 +985,7 @@ RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_tem
 AS $function$
 DECLARE v_job public.jobs%ROWTYPE; v_record record; v_record_number text; v_app_record_id uuid; v_products jsonb;
   v_existing public.application_records%ROWTYPE; v_gone uuid; v_customer uuid; v_name text; v_license text;
-  v_before jsonb:='{}'::jsonb; v_tanks jsonb; v_tanks_changed boolean; v_pass_changed boolean; v_review jsonb:='[]'::jsonb;
+  v_kept jsonb; v_before jsonb:='{}'::jsonb; v_tanks jsonb; v_tanks_changed boolean; v_pass_changed boolean; v_review jsonb:='[]'::jsonb;
 BEGIN
   SELECT * INTO v_job FROM public.jobs WHERE id=p_job_id;
   IF p_correction_id IS NOT NULL THEN
@@ -1016,16 +1061,27 @@ BEGIN
     -- Sol r10 HIGH 3: a sprayed extra field is filed under its stored payer, as the proof shows it, not the job's customer.
     v_customer:=CASE WHEN v_record.extra_field THEN COALESCE(v_record.extra_added_under_customer_id,v_job.customer_id) ELSE v_job.customer_id END;
     SELECT * INTO v_existing FROM public.application_records ar WHERE ar.job_applied_record_id=v_record.id FOR UPDATE;
-    IF FOUND THEN
+    -- What this pass was filed with: its record now, or for a restored pass its last archived record. NULL when never filed.
+    v_kept:=CASE WHEN v_existing.id IS NOT NULL THEN to_jsonb(v_existing) ELSE (SELECT h.record FROM public.application_record_history h
+      WHERE h.job_id=p_job_id AND h.record->>'job_applied_record_id'=v_record.id::text ORDER BY h.archived_at DESC,h.id DESC LIMIT 1) END;
+    IF v_kept IS NOT NULL AND v_kept->>'applicator_id' IS NOT DISTINCT FROM v_record.applicator_id::text THEN
+      v_name:=v_kept->>'applicator_name'; v_license:=v_kept->>'applicator_license_number';
+    ELSE
+      -- Same applicator snapshots as the legacy writer (20260707050000): name, newest active license, else the profile's.
+      v_name:=(SELECT pr.full_name FROM public.profiles pr WHERE pr.id=v_record.applicator_id);
+      v_license:=COALESCE((SELECT al.license_number FROM public.applicator_licenses al WHERE al.profile_id=v_record.applicator_id
+          AND al.is_active=true ORDER BY al.expiry_date DESC NULLS LAST LIMIT 1),
+        (SELECT pr.applicator_license_number FROM public.profiles pr WHERE pr.id=v_record.applicator_id));
+    END IF;
+    IF jsonb_typeof(v_kept->'product_data')='array' THEN
+      v_products:=(SELECT jsonb_agg(CASE WHEN o.e IS NULL THEN n.e
+            ELSE n.e||jsonb_build_object('epa_registration',o.e->'epa_registration','is_rup',o.e->'is_rup') END ORDER BY n.ord)
+          FROM jsonb_array_elements(v_products) WITH ORDINALITY n(e,ord)
+          LEFT JOIN LATERAL (SELECT x.e FROM jsonb_array_elements(v_kept->'product_data') x(e)
+             WHERE x.e->>'product_id'=n.e->>'product_id' AND x.e ? 'epa_registration' AND x.e ? 'is_rup' LIMIT 1) o ON true);
+    END IF;
+    IF v_existing.id IS NOT NULL THEN
       IF p_correction_id IS NULL THEN RAISE EXCEPTION 'FIELD_JOB_CLOSE_ALREADY_FILED: A pass on this job already has a spray record.'; END IF;
-      IF v_existing.applicator_id IS NOT DISTINCT FROM v_record.applicator_id THEN
-        v_name:=v_existing.applicator_name; v_license:=v_existing.applicator_license_number;
-      ELSE
-        v_name:=(SELECT pr.full_name FROM public.profiles pr WHERE pr.id=v_record.applicator_id);
-        v_license:=COALESCE((SELECT al.license_number FROM public.applicator_licenses al WHERE al.profile_id=v_record.applicator_id
-            AND al.is_active=true ORDER BY al.expiry_date DESC NULLS LAST LIMIT 1),
-          (SELECT pr.applicator_license_number FROM public.profiles pr WHERE pr.id=v_record.applicator_id));
-      END IF;
       -- Nothing on the record changes: leave it, its lots and its history alone.
       IF ROW(v_existing.customer_id,v_existing.applicator_id,v_existing.field_id,v_existing.application_date,v_existing.application_time,
              v_existing.product_data,v_existing.total_acres,v_existing.total_volume,v_existing.vehicle_id,v_existing.weather_conditions,
@@ -1081,11 +1137,7 @@ BEGIN
       v_products,v_record.field_acres,v_record.field_acres*v_record.carrier_rate_gpa,'gal',v_record.vehicle_id,
       public._field_work_weather_json(v_record.id),
       v_record.crew_members,v_record.notes,v_job.season,p_actor,false,v_record.id,v_record.start_at,v_record.end_at,v_record.rup_values,
-      -- Same applicator snapshots as the legacy writer (20260707050000): name, newest active license, else the profile's.
-      (SELECT pr.full_name FROM public.profiles pr WHERE pr.id=v_record.applicator_id),
-      COALESCE((SELECT al.license_number FROM public.applicator_licenses al WHERE al.profile_id=v_record.applicator_id
-          AND al.is_active=true ORDER BY al.expiry_date DESC NULLS LAST LIMIT 1),
-        (SELECT pr.applicator_license_number FROM public.profiles pr WHERE pr.id=v_record.applicator_id)))
+      v_name,v_license)
     RETURNING id INTO v_app_record_id;
     INSERT INTO public.application_record_fields(application_record_id,field_id,acres,sort_order)
       VALUES(v_app_record_id,v_record.field_id,v_record.field_acres,0);
@@ -1131,6 +1183,9 @@ BEGIN
   -- Codex App P2 (after Sol r13): tanks and their upstream chains locked in id order, so an addition to a source tank
   -- waits for this close instead of landing between the checks and the carried-mix dose.
   PERFORM public._field_job_lock_tanks(p_job_id);
+  -- 2.5: access is checked again after the tank-lock wait, as Finish does.
+  v_job:=public._field_work_assert_access(p_job_id,v_actor,true);
+  IF NOT public._field_work_is_office(v_actor) THEN RAISE EXCEPTION 'FIELD_WORK_OFFICE_ONLY: Only the office can close a batch job.'; END IF;
   PERFORM public._field_job_close_checks(p_job_id);
   PERFORM public._field_job_capture_close_prices(p_job_id,true);
   PERFORM public._field_job_file_records(p_job_id,v_actor,NULL);
@@ -1174,6 +1229,9 @@ BEGIN
   IF NOT public._field_work_is_office(v_actor) THEN RAISE EXCEPTION 'FIELD_WORK_OFFICE_ONLY: Only the office can end an unsprayed batch job.'; END IF;
   PERFORM l.id FROM public.field_loads l JOIN public.field_load_jobs lj ON lj.load_id=l.id
     WHERE lj.job_id=p_job_id ORDER BY l.id FOR UPDATE OF l;
+  -- 2.5: access is checked again after the tank-lock wait.
+  v_job:=public._field_work_assert_access(p_job_id,v_actor,true);
+  IF NOT public._field_work_is_office(v_actor) THEN RAISE EXCEPTION 'FIELD_WORK_OFFICE_ONLY: Only the office can end an unsprayed batch job.'; END IF;
   IF NOT EXISTS(SELECT 1 FROM public.field_load_jobs WHERE job_id=p_job_id) THEN RAISE EXCEPTION 'FIELD_JOB_UNSPRAYED_LOAD_REQUIRED: Confirm at least one load before ending this job.'; END IF;
   -- Sol r10 HIGH 2: same rule as close (Mason "Block close until filing undone"): a filed blend ticket says the job was sprayed.
   IF EXISTS(SELECT 1 FROM public.application_records ar JOIN public.blend_tickets bt ON bt.id=ar.source_id
@@ -1282,6 +1340,10 @@ BEGIN
   IF NOT FOUND THEN
     RAISE EXCEPTION 'APPLICATION_RECORD_NOT_FOUND: %', p_application_record_id;
   END IF;
+  -- 2.5: the role is checked again after waiting for the record (Start and Finish hold it too).
+  IF NOT (is_admin() OR is_sales_rep()) THEN
+    RAISE EXCEPTION 'INSUFFICIENT_ROLE: admin or sales role required to set application record lots';
+  END IF;
 
   v_fingerprint := public._replay_fingerprint_20261015(jsonb_build_object(
     'actor_id', v_actor, 'p_application_record_id', p_application_record_id,
@@ -1381,6 +1443,9 @@ BEGIN
   PERFORM l.id FROM public.field_loads l WHERE l.id IN (SELECT s.load_id FROM public.job_applied_record_fields f
       JOIN public.job_applied_record_segments s ON s.record_field_id=f.id WHERE f.application_record_id=p_record_id)
     ORDER BY l.id FOR UPDATE;
+  -- 2.5: access is checked again after the tank-lock wait.
+  v_job:=public._field_work_assert_access(v_job_id,v_actor,true);
+  IF NOT public._field_work_is_office(v_actor) THEN RAISE EXCEPTION 'FIELD_WORK_REVIEW_ROLE: Only the office can review work passes.'; END IF;
   PERFORM set_config('crx.field_work_entry',v_job_id::text,true);
   UPDATE public.job_applied_records SET review_decision=CASE WHEN p_decision='clear' THEN NULL ELSE p_decision END,
     review_by=CASE WHEN p_decision='clear' THEN NULL ELSE v_actor END,
@@ -2477,7 +2542,7 @@ BEGIN
   -- Every private helper this file creates or re-emits: no API role may run it.
   IF EXISTS (SELECT 1 FROM pg_proc p CROSS JOIN unnest(ARRAY['anon','authenticated','service_role']) r(role)
        WHERE p.pronamespace='public'::regnamespace
-         AND p.proname IN ('_field_25_append_only','_field_job_is_invoiced','_field_job_open_correction','_field_job_tank_used',
+         AND p.proname IN ('_field_25_append_only','_field_25_correction_final','_field_job_is_invoiced','_field_job_open_correction','_field_job_tank_used',
            '_field_job_usage_detail','_field_job_usage_lines','_field_job_billable','_field_job_label_check','_field_job_flags',
            '_field_job_ready_reasons','_field_work_pass_products','_field_job_lock_tanks','_field_job_close_checks',
            '_field_job_capture_close_prices','_field_job_file_records','_field_work_assert_access','_field_job_office_write',
@@ -2494,6 +2559,13 @@ BEGIN
            'end_field_job_unsprayed','correct_field_load','review_field_work_pass')
          AND has_function_privilege(r.role, p.oid, 'EXECUTE')) THEN
     RAISE EXCEPTION 'FIELD_25_POSTFLIGHT: a field RPC is executable by anon or service_role';
+  END IF;
+  IF EXISTS (SELECT 1 FROM pg_proc p WHERE p.pronamespace='public'::regnamespace
+         AND p.proname IN ('get_field_job_usage','field_job_billing_ready','decide_field_job_product','confirm_field_job_zero_price',
+           'save_field_job_label_note','start_field_job_correction','finish_field_job_correction','close_field_job',
+           'end_field_job_unsprayed','correct_field_load')
+         AND NOT has_function_privilege('authenticated', p.oid, 'EXECUTE')) THEN
+    RAISE EXCEPTION 'FIELD_25_POSTFLIGHT: a signed-in user cannot run a field RPC';
   END IF;
   IF NOT has_function_privilege('authenticated','public.review_field_work_pass(uuid,text,text,integer,text)','EXECUTE')
      OR NOT has_function_privilege('authenticated','public.set_application_record_lots(uuid,jsonb,uuid,jsonb,text)','EXECUTE')
@@ -2517,7 +2589,12 @@ BEGIN
        WHERE has_table_privilege(r.role, t.tbl, k.priv))
      OR has_table_privilege('anon','public.field_job_corrections','SELECT')
      OR EXISTS (SELECT 1 FROM unnest(ARRAY['anon','authenticated','service_role']) r(role)
-          WHERE has_any_column_privilege(r.role,'public.application_record_history','SELECT')) THEN
+          WHERE has_any_column_privilege(r.role,'public.application_record_history','SELECT'))
+     OR EXISTS (SELECT 1 FROM pg_class c CROSS JOIN LATERAL aclexplode(c.relacl) a
+          WHERE c.oid IN ('public.field_job_billing_decisions'::regclass,'public.field_job_label_notes'::regclass,
+                  'public.field_job_corrections'::regclass,'public.application_record_history'::regclass)
+            AND a.grantee<>c.relowner
+            AND NOT (a.grantee='authenticated'::regrole AND a.privilege_type='SELECT' AND c.oid<>'public.application_record_history'::regclass)) THEN
     RAISE EXCEPTION 'FIELD_25_POSTFLIGHT: grants on a new table are wider than designed';
   END IF;
 END

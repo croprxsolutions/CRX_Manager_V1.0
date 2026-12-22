@@ -1164,6 +1164,63 @@ export async function prove({ H, say, CASES, SQL, HASH, CANDIDATE, REVERSE, spaw
   caseResult(47, 'The spray record history cannot be read directly by an admin, a rep, a rep denied Jobs or an applicator',
     'permission denied 4 times, with archived lots present', `${history47.map((x) => x.replace(/^error\|/, '').slice(0, 60)).join('; ')}; archived ${archived47 > 0}`,
     history47.every((x) => refused(x, 'permission denied for table application_record_history')) && archived47 > 0);
+  // 49. What was filed from the catalog and the staff list stays as filed when a correction re-files the record.
+  const P49 = mkProduct();
+  const P49sub = mkProduct(); // not on the recipe, so the job keeps no EPA number for it
+  const V49 = mkVehicle();
+  const J49 = mkJob({ fields: [10], recipe: [{ product: P49, rate: 1 }], vehicle: V49 });
+  const L49 = nid();
+  confirm(L49, { vehicle: V49, jobs: [J49.job], finished: 200, inputs: [{ product: P49, amount: 10, job: J49.job, line: J49.lines[0] }, { product: P49sub, amount: 5, job: J49.job }] });
+  const p49 = pass(J49.job, J49.fields[0], 10, [[L49, 10]]);
+  close(J49.job);
+  addLot(p49, P49, 'LOT-49');
+  const filed49 = () => val(`SELECT (SELECT string_agg((e->>'epa_registration')||'/'||(e->>'is_rup'), ',' ORDER BY e->>'product_id') FROM jsonb_array_elements(ar.product_data) e)
+    ||'|'||ar.applicator_name||'|'||COALESCE(ar.applicator_license_number,'-') FROM public.application_records ar WHERE ar.job_applied_record_id='${p49}';`);
+  const lots49 = () => val(`SELECT count(*) FROM public.application_record_lots l JOIN public.application_records ar ON ar.id=l.application_record_id WHERE ar.job_applied_record_id='${p49}';`);
+  const first49 = filed49();
+  const appName49 = val(`SELECT full_name FROM public.profiles WHERE id='${APP}';`);
+  psql(`BEGIN; SET LOCAL session_replication_role=replica;
+    UPDATE public.products SET epa_registration='EPA-CHANGED',is_rup=true WHERE id IN ('${P49}','${P49sub}');
+    UPDATE public.profiles SET full_name='[F25] Renamed Applicator' WHERE id='${APP}'; COMMIT;`);
+  const correct49 = (label, change) => { const c = call(ADMIN, startExpr(J49.job, label), `start 49 ${label}`); const r = change(); call(ADMIN, finishExpr(J49.job, c.correction_id), `finish 49 ${label}`); return r; };
+  const review49 = (decision, key) => call(ADMIN, `public.review_field_work_pass('${p49}'::uuid,${q(decision)},${decision === 'removed' ? "'proof'" : 'NULL'},(SELECT entry_version FROM public.job_applied_records WHERE id='${p49}'),${q(key)})`, `${decision} 49`);
+  const same49 = correct49('saved again unchanged', () => editPassRaw(ADMIN, J49.job, p49, J49.fields[0], 10, [[L49, 10]]));
+  const after49 = [`${filed49() === first49}/${lots49()}`];
+  const note49 = correct49('typo in the notes', () => editPassRaw(ADMIN, J49.job, p49, J49.fields[0], 10, [[L49, 10]], { notes: 'typo fixed' }));
+  after49.push(`${filed49() === first49}/${lots49()}/${val(`SELECT notes FROM public.application_records WHERE job_applied_record_id='${p49}';`)}`);
+  correct49('removed', () => review49('removed', 'rv49a'));
+  correct49('restored', () => review49('clear', 'rv49b'));
+  after49.push(`${filed49() === first49}`);
+  psql(`BEGIN; SET LOCAL session_replication_role=replica; UPDATE public.profiles SET full_name=${q(appName49)} WHERE id='${APP}'; COMMIT;`);
+  caseResult(49, 'A correction keeps the filed EPA numbers, restricted-use flags and applicator name after the catalog and staff list changed: saved again unchanged (the lot stays too), notes fixed, and removed then restored',
+    'true/1; true/0/typo fixed; true', `${same49.slice(0, 2)} ${note49.slice(0, 2)}: ${after49.join('; ')} (filed ${first49})`,
+    same49.startsWith('ok|') && note49.startsWith('ok|') && after49.join('; ') === 'true/1; true/0/typo fixed; true' && first49.includes('/false') && !first49.includes('CHANGED'));
+
+  // 50. A product first priced during a correction uses the tier the job was priced at, not the customer's tier today.
+  const P50 = mkProduct();
+  const P50add = mkProduct();
+  const V50 = mkVehicle();
+  const J50 = mkJob({ fields: [10], recipe: [{ product: P50, rate: 1 }], vehicle: V50 });
+  const L50 = nid();
+  confirm(L50, { vehicle: V50, jobs: [J50.job], finished: 200, inputs: [{ product: P50, amount: 10, job: J50.job, line: J50.lines[0] }] });
+  pass(J50.job, J50.fields[0], 10, [[L50, 10]]);
+  close(J50.job);
+  psql(`BEGIN; SET LOCAL session_replication_role=replica; UPDATE public.products SET tier2_price=9 WHERE id='${P50add}';
+    UPDATE public.customers SET assigned_tier=2 WHERE id='${CUSTOMER}'; COMMIT;`);
+  const c50 = call(ADMIN, startExpr(J50.job, 'a product was left off the tank'), 'start 50');
+  call(ADMIN, correctExpr(L50, [{ product: P50, amount: 10, job: J50.job, line: J50.lines[0] }, { product: P50add, amount: 5, job: J50.job }]), 'tank 50');
+  const mid50 = val(`SELECT customer_tier FROM public.field_job_price_snapshots WHERE job_id='${J50.job}' AND product_id='${P50add}';`);
+  call(ADMIN, finishExpr(J50.job, c50.correction_id), 'finish 50');
+  const tiers50 = val(`SELECT string_agg(customer_tier||':'||unit_price_cents, ',' ORDER BY product_id) FROM public.field_job_price_snapshots WHERE job_id='${J50.job}';`);
+  psql(`BEGIN; SET LOCAL session_replication_role=replica; UPDATE public.customers SET assigned_tier=1 WHERE id='${CUSTOMER}'; COMMIT;`);
+  caseResult(50, 'A product added to the tank by a correction after the customer moved to tier 2 is priced at the tier 1 the job was priced at',
+    'tank fix wrote tier 2; after Finish both tier 1 at 1250', `tank fix tier ${mid50}; after ${tiers50}`, mid50 === '2' && tiers50 === '1:1250,1:1250');
+
+  // 51. A finished correction is final and none can be deleted, even by the database owner.
+  const owner51 = (sql) => docker(['exec', '-i', NAME, 'psql', '-U', 'postgres', '-d', 'postgres', '-X', '-q', '-v', 'ON_ERROR_STOP=1'], { input: `BEGIN; ${sql}; ROLLBACK;`, allowFailure: true });
+  const final51 = [`UPDATE public.field_job_corrections SET reason='changed' WHERE id='${c50.correction_id}'`, `DELETE FROM public.field_job_corrections WHERE id='${c50.correction_id}'`].map((sql) => owner51(sql).stderr.includes('FIELD_25_CORRECTION_FINAL'));
+  caseResult(51, 'A finished correction cannot be changed or deleted, even by the owner', 'refused twice', final51.join(','), final51.every(Boolean));
+
   // 44. A 2.2 record filed with no products (its tank held none) does not keep a correction from finishing; a changed pass on
   // such a tank is still refused (case 27).
   const P44 = mkProduct();

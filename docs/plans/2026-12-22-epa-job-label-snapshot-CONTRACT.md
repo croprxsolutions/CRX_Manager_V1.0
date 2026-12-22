@@ -179,8 +179,8 @@ values is PR B's decision to raise (recommendation there: print as today).
 ## Follow-ups
 
 - PR B (readers) and PR C (clearing): tracked on #2952.
-- Field 2.5 `_field_job_label_check`: read the kept max rate pair for sprayed passes once both land (note left in the
-  shared session notes for the Field 2.5 session).
+- Field 2.5 `_field_job_label_check` (20270430100000): done in that migration, it reads the kept max rate pair. It is the first
+  reader of the kept columns, so a rollback here must come after its rollback.
 
 ## Astra challenge settlement (2026-12-22)
 

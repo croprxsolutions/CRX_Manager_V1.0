@@ -163,7 +163,8 @@ re-files on an invoiced job (Finish neither sets nor clears it; a retired record
   - Sprayed acres left: the same checks as close (one shared helper; the label maximum is a warning, not a check), then
     re-files: a pass with a record is compared with what close would write now; only a changed record is copied
     (record + fields + lots as JSON) into `application_record_history` and updated in place (same id and record
-    number; the filed applicator name and license stay unless the applicator changed; a lot whose product left the
+    number; the filed applicator name and license stay unless the applicator changed, and each product's filed EPA number and
+    restricted-use flag stay, for a restored pass from its last archived record; a product new to the record is filed as today; a lot whose product left the
     record is removed, it stays in history); **lots: clear and re-enter** (Mason, 2026-12-21): a record the correction
     changes loses its typed lots (history keeps them) and is listed in `lots_to_review` (`tanks_changed`,
     `quantity_changed` or `record_changed`) for the office to enter them again. "Changed" is read from a snapshot taken
@@ -245,6 +246,25 @@ re-files on an invoiced job (Finish neither sets nor clears it; a retired record
   Filing: admin only, unchanged. Direct table writes: none on spray records; on a batch job's passes a trigger refuses them, and
   a filed pass cannot be deleted. A retry of a Finish that already worked returns its saved result; access is checked again
   after the lock waits. An edit that leaves some acres stays with the people who may edit the pass, with the original in history.
+- **Independent reviews of 2026-12-22** (access: 0 BLOCKER, 0 HIGH, 4 MED, 12 LOW; schema drift: 0 BLOCKER, 1 HIGH, 4 MED, 13
+  LOW). Fixed: a correction re-read a product's EPA number and restricted-use flag from today's catalog (HIGH; now kept as
+  filed, with a restored pass's applicator name and license); a product first priced in a correction took today's customer
+  tier; close, end unsprayed, pass review and the lot editor check access again after their last lock wait; every other
+  role's default grant on the new tables is taken back; a finished correction row is final; the file refuses to run outside
+  one transaction or without the kept-label trigger; more grant checks after apply and after the undo script.
+  An ordinary close also changed in one way: a pass with no acres no longer accounts for a planned field.
+  **Must be settled before the stock switch is turned on** (batch jobs do not exist in production until then), each its own
+  change to a live 2.2 or older function, named in the PR:
+  (a) the job save's completed-job lock covers a batch job's recipe rate, price, customer and season too; (b) the pass editor
+  stores who edited a pass; (c) it accepts the pass's own applicator after that person changed role; (d) it accepts
+  restricted-use answers already stored on the pass.
+  Known and left: the Lot Trace switch applies to the search and the archived lots (the older read rules for lots are their own
+  item); a retry returns the caller's own saved result before access is checked again; Finish
+  is not tied to what the screen showed (close is not either); an edit to very few acres is an edit, with the original kept;
+  "invoiced" means the job's own invoice link or status, a slice 3
+  duty if an invoice is ever saved before the link; there is no in-app reader for an archived original without lots; the
+  archive keeps no customer name, and Finish no old prices; a price first saved by a pass save already waiting when Start ran
+  keeps the tank's mix day on an invoiced job; the new operations are not on the bound-receipt trigger's list (each binds its own).
 - **Sol r7 lesser findings.** Fixed: an unchanged filed pass is left alone before Finish's record checks, so an old record
   with no products cannot strand a correction. Deferred, named in the PR: the stale lot editor (also when a pass moved
   tank); an edit prepared in one correction and saved in the next one (the pass version still has to match); a tank fix's
@@ -345,6 +365,10 @@ after PR 1 is on staging.
 46. The pass's named applicator, now in the office, cannot take a filed record out that way or by Remove; an admin removes it
     with a reason.
 47. Nobody signed in can read `application_record_history` directly.
+49. The catalog's EPA number and restricted-use flag and the applicator's name change after filing: a correction keeps the
+    filed ones (pass saved again unchanged, which also keeps its lot; notes fixed; removed then restored).
+50. A product added to a tank by a correction after the customer changed tier is priced at the job's own tier.
+51. A finished correction cannot be changed or deleted, even by the database owner.
 48. A product's label maximum raised, lowered or first set after spraying changes neither a sprayed job's warning nor its
     note; a tank product not on the recipe follows the product.
 35. A dry product stocked in pounds with a 16 oz/ac recipe plans 10 lb on 10 ac ('oz' on a dry product is a dry ounce).
@@ -447,7 +471,8 @@ blocks, or B6/slice 3 scope). No business decision for Mason arose.
 8. **Label maximum: the limit saved with the job** (decision card in the design session, 2026-12-22, "Fix it and keep going").
    The second pre-staging review found the warning read the product's current maximum. It now uses the maximum the job kept
    when it was sprayed (20270430090000), a kept "no maximum" included, and the product's own only when the job kept none: a
-   tank product that is not on the job's recipe, or a job with no kept label. Same answer: small, clear fixes from this
+   tank product that is not on the job's recipe, or a job with no kept label. The product's form (liquid or dry) is always the
+   product's own. Same answer: small, clear fixes from this
    database review go in without asking each time; a business choice, a returning problem or a BLOCKER or HIGH in round 8 stops.
 
 ## Open business decisions

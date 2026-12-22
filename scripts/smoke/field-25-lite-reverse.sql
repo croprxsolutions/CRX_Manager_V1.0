@@ -26,11 +26,11 @@ BEGIN
   -- reversed or reconciled first, or this would silently erase its fix.
   IF (SELECT md5(replace(p.prosrc, chr(13), '')) FROM pg_proc p WHERE p.oid='public._field_work_assert_access(uuid,uuid,boolean)'::regprocedure) IS DISTINCT FROM '106344f81b7a54f56db3c52f027f8381'
      OR (SELECT md5(replace(p.prosrc, chr(13), '')) FROM pg_proc p WHERE p.oid='public.correct_field_load(uuid,uuid,text,jsonb,text)'::regprocedure) IS DISTINCT FROM 'f3b3f11cfaa09ac77a6a3e9ae51ecd74'
-     OR (SELECT md5(replace(p.prosrc, chr(13), '')) FROM pg_proc p WHERE p.oid='public.close_field_job(uuid,text)'::regprocedure) IS DISTINCT FROM 'ba24b06a2bbbfbbea3fccb83f6cd6f24'
-     OR (SELECT md5(replace(p.prosrc, chr(13), '')) FROM pg_proc p WHERE p.oid='public.end_field_job_unsprayed(uuid,text,text)'::regprocedure) IS DISTINCT FROM '6f91d19e73f7bfbd7c46ea61da33f0f1'
+     OR (SELECT md5(replace(p.prosrc, chr(13), '')) FROM pg_proc p WHERE p.oid='public.close_field_job(uuid,text)'::regprocedure) IS DISTINCT FROM '80dbeda3f1c42aa6d9040e62d2b35d06'
+     OR (SELECT md5(replace(p.prosrc, chr(13), '')) FROM pg_proc p WHERE p.oid='public.end_field_job_unsprayed(uuid,text,text)'::regprocedure) IS DISTINCT FROM 'd90d0fd9a0f1bee8a4dd71d25ce4f6a5'
      OR (SELECT md5(replace(p.prosrc, chr(13), '')) FROM pg_proc p WHERE p.oid='public._field_work_pass_products(uuid)'::regprocedure) IS DISTINCT FROM '1ec2211a32f39028bb59d189cb832395'
-     OR (SELECT md5(replace(p.prosrc, chr(13), '')) FROM pg_proc p WHERE p.oid='public.review_field_work_pass(uuid,text,text,integer,text)'::regprocedure) IS DISTINCT FROM '3cc6b922574b4b5fd3c73e75d98abaaf'
-     OR (SELECT md5(replace(p.prosrc, chr(13), '')) FROM pg_proc p WHERE p.oid='public.set_application_record_lots(uuid,jsonb,uuid,jsonb,text)'::regprocedure) IS DISTINCT FROM '46a608d6f7039b314c5c048b3e507683' THEN
+     OR (SELECT md5(replace(p.prosrc, chr(13), '')) FROM pg_proc p WHERE p.oid='public.review_field_work_pass(uuid,text,text,integer,text)'::regprocedure) IS DISTINCT FROM '45fbdf9594d9e4516a4d61b86e4a68eb'
+     OR (SELECT md5(replace(p.prosrc, chr(13), '')) FROM pg_proc p WHERE p.oid='public.set_application_record_lots(uuid,jsonb,uuid,jsonb,text)'::regprocedure) IS DISTINCT FROM 'ca13d01c1ae1ab5658fd38f34599f49a' THEN
     RAISE EXCEPTION 'FIELD_25_REVERSE: a function this file restores is not the 2.5 body it reverses (changed by a later migration?)';
   END IF;
   IF (SELECT md5(replace(p.prosrc, chr(13), '')) FROM pg_proc p WHERE p.oid='public.get_logbook_by_applicator(uuid,date,date)'::regprocedure) IS DISTINCT FROM '13e0e462dd85d507b5c6de2cdca927dd'
@@ -1126,6 +1126,10 @@ BEGIN
      OR (SELECT md5(replace(p.prosrc, chr(13), '')) FROM pg_proc p WHERE p.oid='public.get_field_dashboard(uuid,integer)'::regprocedure) IS DISTINCT FROM 'd23f7db79cea23d77983d3459e802264'
      OR (SELECT md5(replace(p.prosrc, chr(13), '')) FROM pg_proc p WHERE p.oid='public.get_field_spray_record(uuid,uuid)'::regprocedure) IS DISTINCT FROM '0e6bb06c4946c4d0742a2a200d2f7387' THEN
     RAISE EXCEPTION 'FIELD_25_REVERSE_POSTFLIGHT: a restored spray record reader does not match the live one';
+  END IF;
+  IF EXISTS (SELECT 1 FROM unnest(ARRAY['public.get_logbook_by_applicator(uuid,date,date)','public.get_logbook_by_customer(uuid,date,date)','public.get_logbook_by_field(uuid,date,date)','public.get_logbook_faa(date,date)','public.get_lot_application_trace(text)','public.get_field_dashboard(uuid,integer)','public.get_field_spray_record(uuid,uuid)']) f(sig)
+       WHERE has_function_privilege('anon', f.sig::regprocedure, 'EXECUTE') OR NOT has_function_privilege('authenticated', f.sig::regprocedure, 'EXECUTE')) THEN
+    RAISE EXCEPTION 'FIELD_25_REVERSE_POSTFLIGHT: a restored spray record reader has the wrong grants';
   END IF;
   IF EXISTS (SELECT 1 FROM pg_proc p WHERE p.pronamespace='public'::regnamespace
        AND p.proname IN ('_field_job_is_invoiced','_field_job_open_correction','_field_job_tank_used','_field_job_usage_detail',

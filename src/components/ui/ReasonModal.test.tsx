@@ -57,4 +57,12 @@ describe('ReasonModal', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Go back' }));
     expect(onClose).toHaveBeenCalledOnce();
   });
+
+  it('cannot be closed while its action is running', () => {
+    const onClose = vi.fn();
+    render(<ReasonModal {...props} onClose={onClose} open loading onConfirm={vi.fn()} />);
+    expect(screen.getByRole('button', { name: 'Close' })).toBeDisabled();
+    fireEvent.keyDown(document, { key: 'Escape' });
+    expect(onClose).not.toHaveBeenCalled();
+  });
 });

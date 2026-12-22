@@ -87,6 +87,7 @@ export default function ReasonModal({
     <Modal
       open={open}
       onClose={onClose}
+      closeDisabled={loading}
       title={title}
       icon={icon || toneIcons[variant]}
       iconClassName={toneIconStyles[variant]}

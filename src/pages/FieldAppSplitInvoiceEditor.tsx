@@ -28,6 +28,8 @@ import UnitSelect from '../components/blendtickets/UnitSelect';
 import CancelSplitDraft from '../components/field-invoices/CancelSplitDraft';
 import { SplitSaveStop, useSplitSave } from '../components/field-invoices/useSplitSave';
 import { useHeadingFocusAfterReload } from '../components/field-invoices/useHeadingFocusAfterReload';
+import { watchSignOut } from '../components/field-invoices/watchSignOut';
+import { closedSplitMessage, memberNames } from '../components/field-invoices/splitMembersRead';
 import { splitDraftState, type SplitMember } from '../components/field-invoices/splitDraftMembers';
 import { blockedUnitSaveMessage, rateUnitOptionsForProduct, type UnitLoadState } from '../lib/units';
 import type { ProductSearchResult, UnitConversion } from '../types';
@@ -182,8 +184,8 @@ export function splitBackendError(err: unknown): string {
   return sanitizeError(err);
 }
 
-/** Each split, a new one, and each signed-in person gets their own page, so a late answer for one never lands on another (#2912). */
-export default function FieldAppSplitInvoicePage() {
+/** Each split, a new one, and each signed-in person gets their own page, so nothing typed, read or answered late for one shows on another (#2912, #4430). */
+export default function SplitInvoiceEditorPage() {
   const { id } = useParams<{ id: string }>();
   const { profile } = useAuth();
   return <FieldAppSplitInvoiceEditor key={`${profile?.id}/${id ?? 'new'}`} />;
@@ -244,6 +246,9 @@ function FieldAppSplitInvoiceEditor() {
   // Resolved default split + customer names
   const [members, setMembers] = useState<Member[]>([]);
   const [customerNames, setCustomerNames] = useState<Record<string, string>>({});
+  // Read by loadResults without depending on it, so names arriving (or missing) never start the split's read again.
+  const customerNamesRef = useRef(customerNames);
+  useEffect(() => { customerNamesRef.current = customerNames; }, [customerNames]);
   const [resolving, setResolving] = useState(false);
 
   // Lines
@@ -256,23 +261,23 @@ function FieldAppSplitInvoiceEditor() {
   // slow load for set A could resolve AFTER a newer load for set B and overwrite B's result card with
   // A's amounts while the URL/billingSetId are B's — the operator would then review A but Post B. Each
   // loadResults stamps this ref; a stale in-flight load sees the ref changed and bails before setState.
-  const activeLoadSetIdRef = useRef<string | null>(null);
+  // It counts loads, so an older load of the SAME set can't overwrite a newer one either.
+  const activeLoadRef = useRef(0);
+  /** False once the user has left this split: a late Post answer then has to name it. */
+  const shownRef = useRef(true);
+  useEffect(() => { shownRef.current = true; return () => { shownRef.current = false; }; }, []);
   /** Every invoice still in this set's group, cancelled and deleted ones too (#4430). */
   const [groupMembers, setGroupMembers] = useState<SplitMember[]>([]);
   const [saving, setSaving] = useState(false);
   const savingRef = useRef(false);
   /** Why the last Save did not finish and what to do; stays until the next Save. */
   const [saveStop, setSaveStop] = useState<SplitSaveStop | null>(null);
-  const leftRef = useRef(false);
-  useEffect(() => {
-    leftRef.current = false;
-    return () => {
-      leftRef.current = true;
-      const note = leaveNote(savingRef.current);
-      if (note && isSignedInAs(userId)) toast('info', note, { sticky: true });
-    };
+  useEffect(() => () => {
+    const note = leaveNote(savingRef.current);
+    if (note && isSignedInAs(userId)) toast('info', note, { sticky: true });
   }, [toast, leaveNote, isSignedInAs, userId]);
   const [posting, setPosting] = useState(false);
+  const [cancelling, setCancelling] = useState(false);
   const [showPostConfirm, setShowPostConfirm] = useState(false);
   const [postChecking, setPostChecking] = useState(false);
   // Codex round-8 P2: the credit-limit + RUP-license advisories the normal invoice post shows.
@@ -637,8 +642,8 @@ function FieldAppSplitInvoiceEditor() {
   const loadResults = useCallback(async (setId: string): Promise<boolean> => {
     // Fable-adversarial HIGH: mark this as the latest load; a slower earlier load bails at each
     // `stale()` checkpoint below instead of overwriting a newer set's result card.
-    activeLoadSetIdRef.current = setId;
-    const stale = () => activeLoadSetIdRef.current !== setId;
+    const load = ++activeLoadRef.current;
+    const stale = () => activeLoadRef.current !== load;
     // Post stays unauthorized while this readback runs: the versions are kept local and published
     // only once the invoices, items and shares they cover have all been read and shown.
     postVersionsRef.current = [];
@@ -674,7 +679,11 @@ function FieldAppSplitInvoiceEditor() {
     const loadedVersions = (invRows as unknown as Array<{ id: string; invoice_group_id: string | null; invoice_post_version?: string | null }>)
       .map((r) => ({ id: r.id, invoice_group_id: r.invoice_group_id, invoice_post_version: r.invoice_post_version ?? null }));
     setResultInvoices(invoices);
-    setGroupMembers(memberRows as SplitMember[]);
+    // Post and Cancel draft both act on these versions, so they change only once everything they cover is on screen.
+    const acceptVersions = () => {
+      postVersionsRef.current = loadedVersions;
+      setGroupMembers(memberRows as SplitMember[]);
+    };
     // "Posted" means every child is in a COMMITTED status — NOT merely "not draft" (Codex round-3
     // P2). An unposted group has children in status 'unposted'; treating that as posted would label
     // a reopened, re-postable group "Posted" and disable Post, breaking the unpost/repost lifecycle.
@@ -682,7 +691,7 @@ function FieldAppSplitInvoiceEditor() {
       && invoices.every((i) => i.status !== 'draft' && i.status !== 'unposted'));
 
     // Names for any customers we do not yet have.
-    const missing = invoices.map((i) => i.customer_id).filter((id) => !customerNames[id]);
+    const missing = invoices.map((i) => i.customer_id).filter((id) => !customerNamesRef.current[id]);
     if (missing.length > 0) {
       const { data: custs } = await supabase.from('customers').select('id, farm_name').in('id', missing);
       const map: Record<string, string> = {};
@@ -691,7 +700,7 @@ function FieldAppSplitInvoiceEditor() {
     }
 
     const invoiceIds = invoices.map((i) => i.id);
-    if (invoiceIds.length === 0) { if (stale()) return false; setResultShares([]); postVersionsRef.current = loadedVersions; return true; }
+    if (invoiceIds.length === 0) { if (stale()) return false; setResultShares([]); acceptVersions(); return true; }
 
     // 2) Invoice items (invoice_id + description) for those invoices.
     const { data: itemRows, error: itemErr } = await supabaseUntyped
@@ -708,7 +717,7 @@ function FieldAppSplitInvoiceEditor() {
     if (stale()) return false;
     // 3) Per-line shares, joined to their item for invoice_id + description.
     const itemIds = Array.from(itemMap.keys());
-    if (itemIds.length === 0) { setResultShares([]); postVersionsRef.current = loadedVersions; return true; }
+    if (itemIds.length === 0) { setResultShares([]); acceptVersions(); return true; }
     const { data: shareRows, error: shareErr } = await supabaseUntyped
       .from('invoice_line_shares')
       .select('invoice_item_id, customer_id, unit_price_cents, amount_cents')
@@ -727,9 +736,9 @@ function FieldAppSplitInvoiceEditor() {
     });
     if (stale()) return false;
     setResultShares(shares);
-    postVersionsRef.current = loadedVersions;
+    acceptVersions();
     return true;
-  }, [customerNames]);
+  }, []);
 
   const handleSave = async () => {
     const problem = validateForSave();
@@ -757,7 +766,7 @@ function FieldAppSplitInvoiceEditor() {
         p_lines: buildLinesPayload(),
         p_performed_by: profile.id,
         p_application_service_id: null,
-      }, sourceJobLabel, () => leftRef.current);
+      }, sourceJobLabel, () => !shownRef.current);
       // billingSetId is safe to set now (enables re-save / retry). But do NOT enable Post yet —
       // Codex r5 P1: if the authoritative readback fails, invoiceGroupId/savedSig must stay unset so
       // Post can't act on stale/unseen amounts. loadResults throws on any read error (surfaced below).
@@ -768,19 +777,23 @@ function FieldAppSplitInvoiceEditor() {
       } catch {
         // Save succeeded but the authoritative readback failed: keep Post DISABLED (invoiceGroupId
         // stays unset per r5) and tell the operator to reload before posting.
-        if (!leftRef.current) toast('info', 'Saved. Reload to refresh the summary before posting.');
+        if (shownRef.current) toast('info', 'Saved. Reload to refresh the summary before posting.');
       }
       if (readbackComplete) {
         setInvoiceGroupId(res.invoice_group_id);
         setSavedSig(currentSig); // snapshot what was just persisted → Post is enabled until the next edit (#5)
       }
-      if (!leftRef.current) toast('success', 'Draft split invoice saved.');
+      // Once the page is left, the note above has said what to check, and nothing more is said.
+      if (shownRef.current) toast('success', 'Draft split invoice saved.');
     } catch (err) {
       if (err instanceof SplitSaveStop) setSaveStop(err);
       else {
         // A refusal says nothing about an earlier save that is still open: keep that note up.
         setSaveStop(openNote());
-        if (!leftRef.current) toast('error', splitBackendError(err));
+        const closed = billingSetId && hasRpcCode(err, RpcErrorCodes.SPLIT_DRAFT_CLOSED) ? await closedSplitMessage(billingSetId, () => shownRef.current) : null;
+        if (!shownRef.current) return;
+        if (closed) toast('error', closed, { sticky: true });
+        else toast('error', splitBackendError(err));
       }
     } finally {
       savingRef.current = false;
@@ -794,6 +807,7 @@ function FieldAppSplitInvoiceEditor() {
     // Post stays busy while the checks run (a few reads per member), so a second click waits.
     setPostChecking(true);
     const result = await checkSplitGroupBeforePost(invoiceGroupId).finally(() => setPostChecking(false));
+    if (!shownRef.current) return; // nothing was posted, and the user is on another split now
     if (!result.ok) {
       toast('error', result.message);
       return;
@@ -806,6 +820,7 @@ function FieldAppSplitInvoiceEditor() {
     if (!invoiceGroupId || !profile?.id) return;
     setPosting(true);
     setShowPostConfirm(false);
+    const watch = watchSignOut(profile.id);
     try {
       const { data, error } = await supabaseUntyped.rpc('post_invoice_group', {
         p_invoice_group_id: invoiceGroupId,
@@ -821,16 +836,16 @@ function FieldAppSplitInvoiceEditor() {
       // best-effort refresh — a failing readback must NOT leave the UI showing "unposted" (a retry
       // would then hit already-posted invoices with a fresh key and fail).
       setPosted(true);
-      toast('success', 'Invoice group posted.');
+      if (!watch.signedOut()) toast('success', `Invoice group posted (${memberNames(resultInvoices)}).`);
       if (billingSetId) {
         try {
           await loadResults(billingSetId);
         } catch {
-          toast('info', 'Posted. Reload to refresh the on-screen summary.');
+          if (shownRef.current) toast('info', 'Posted. Reload to refresh the on-screen summary.');
         }
       }
     } catch (err) {
-      toast('error', splitBackendError(err));
+      if (!watch.signedOut()) toast('error', `${shownRef.current ? '' : `Split ${memberNames(resultInvoices)}: `}${splitBackendError(err)}`);
       // A refusal because the group changed: re-read the results and versions, so the next Post is
       // bound to what is then on screen. Best-effort; the toast above already reported the refusal.
       // If that re-read does not finish, the versions are cleared so Post refuses ("reload")
@@ -840,6 +855,7 @@ function FieldAppSplitInvoiceEditor() {
         if (!reloaded) postVersionsRef.current = [];
       }
     } finally {
+      watch.stop();
       setPosting(false);
     }
   };
@@ -856,7 +872,7 @@ function FieldAppSplitInvoiceEditor() {
     (async () => {
       setReopenLoading(true);
       setReopenFailedId(null);
-      // Try again and the reload after a cancel read this set again: drop what was shown before.
+      // A reload (after a cancel, or Try again) starts clean, so nothing from the last read can be posted meanwhile.
       setResultInvoices([]);
       setResultShares([]);
       setPosted(false);
@@ -959,7 +975,7 @@ function FieldAppSplitInvoiceEditor() {
     );
   }
 
-  // A reopened set is still loading: show neither its review card nor its Post.
+  // A reopened set is still loading, or its first read has not started: show neither its review card nor its Post.
   const reopenBusy = isReopen && (reopenLoading || billingSetId !== routeSetId);
 
   const draftState = splitDraftState(groupMembers);
@@ -980,7 +996,7 @@ function FieldAppSplitInvoiceEditor() {
             <ArrowLeft className="w-5 h-5" />
           </button>
           <div>
-            <h1 ref={headingRef} tabIndex={-1} className="text-xl font-semibold font-heading text-nav-dark focus:outline-none">
+            <h1 ref={headingRef} tabIndex={-1} className="text-xl font-semibold font-heading text-nav-dark focus:outline-hidden">
               {!isReopen ? 'Split Billing — New' : splitCancelled ? 'Split Billing — Cancelled' : splitVoided ? 'Split Billing — Voided' : posted ? 'Split Billing — Posted' : 'Split Billing — Saved Draft'}
             </h1>
             <p className="text-xs text-secondary">Per-line split of a field application across multiple customers.</p>
@@ -994,12 +1010,12 @@ function FieldAppSplitInvoiceEditor() {
           )}
           {isReopen && !reopenBusy && !posted && profile?.role === 'admin' && draftState.cancellable.length > 0 && (
             <CancelSplitDraft
-              key={billingSetId}
               setId={billingSetId!}
               actorId={profile.id}
               drafts={draftState.cancellable}
               hasSourceJob={!!sourceJobId}
               disabled={!invoiceGroupId || posting || postChecking}
+              onBusyChange={setCancelling}
               onReload={() => { focusHeadingAfterReload(); setReopenAttempt((n) => n + 1); }}
             />
           )}
@@ -1007,7 +1023,7 @@ function FieldAppSplitInvoiceEditor() {
             variant="primary"
             icon={<Send className="w-4 h-4" />}
             showChevron={false}
-            disabled={!invoiceGroupId || reopenBusy || draftState.partlyCancelled || posted || dirtyAfterSave || saving || posting || postChecking}
+            disabled={!invoiceGroupId || reopenBusy || draftState.partlyCancelled || posted || dirtyAfterSave || saving || posting || postChecking || cancelling}
             loading={posting || postChecking}
             onClick={openPostConfirm}
             title={dirtyAfterSave ? 'You have unsaved changes — re-save the draft before posting.' : undefined}
@@ -1057,11 +1073,11 @@ function FieldAppSplitInvoiceEditor() {
       {isReopen && !reopenBusy && (
         <div className="rounded-lg bg-blue-50 border border-blue-200 px-3 py-2 text-sm text-blue-800">
           {splitCancelled
-            ? `This split was cancelled, so there is nothing to post. Cancelled: ${groupMembers.map((m) => m.invoice_number || 'draft with no number').join(', ')}. To bill this work, start a new invoice.`
+            ? `This split was cancelled, so there is nothing to post. Cancelled: ${memberNames(groupMembers.filter((m) => m.status !== 'voided'))}. To bill this work, start a new invoice.`
             : splitVoided
             ? 'This split was posted and later voided, and its invoices were deleted, so there is nothing to post.'
             : draftState.partlyCancelled
-            ? 'Some invoices in this split were cancelled, so it can’t be posted. An admin can cancel the rest with Cancel draft.'
+            ? `Some invoices in this split were cancelled, deleted or voided, so it can’t be posted. ${draftState.cancellable.length > 0 ? 'An admin can cancel the rest with Cancel draft.' : 'Check them on Field Invoices.'}`
             : posted
             ? 'This split invoice group is posted and read-only.'
             : 'Reopened a saved draft. Review the server-computed split below, then Post when you’re ready. To change the split, start a new one.'}

@@ -1,7 +1,7 @@
 import { renderHook } from '@testing-library/react';
 import { beforeEach, expect, it, vi } from 'vitest';
 
-/** A fake server with the real save function's retry rules: a used key answers the same request with its receipt and refuses a changed one. */
+/** A fake server with the real save function's retry rules: a used key answers the same request with its receipt and refuses a changed one, then a closed split is not saved again. */
 const { rpc, from } = vi.hoisted(() => ({ rpc: vi.fn(), from: vi.fn() }));
 vi.mock('../../lib/db', async () => ({ ...(await vi.importActual<typeof import('../../lib/db')>('../../lib/db')), supabaseUntyped: { rpc, from } }));
 
@@ -27,6 +27,8 @@ function store({ p_idempotency_key: key, ...rest }: Sent): Reply {
   const request = JSON.stringify(rest);
   const used = receipts.get(key);
   if (used && used.request !== request) return refused('IDEMPOTENCY_PAYLOAD_CONFLICT')();
+  const target = rest.p_billing_set_id ? drafts.get(rest.p_billing_set_id) : undefined;
+  if (!used && target && (target.deletedAt || !['draft', 'unposted'].includes(target.status ?? 'draft'))) return refused('SPLIT_DRAFT_CLOSED: closed')();
   const id = used?.id ?? rest.p_billing_set_id ?? `set-${drafts.size + 1}`;
   if (!used) {
     const now = `t${receipts.size + 1}`;
@@ -58,8 +60,8 @@ beforeEach(() => {
 function open(isAdmin = false) {
   const { result } = renderHook(() => useSplitSave('user-1', isAdmin));
   /** Saves one line and answers with the set it went to, or with why it stopped. */
-  const save = (line: string, job: string | null = null) => result.current.save({
-    p_billing_set_id: null, p_source_job_id: job, p_invoice: {}, p_fields: [], p_lines: [{ description: line }], p_performed_by: 'user-1', p_application_service_id: null,
+  const save = (line: string, job: string | null = null, onPage: string | null = null) => result.current.save({
+    p_billing_set_id: onPage, p_source_job_id: job, p_invoice: {}, p_fields: [], p_lines: [{ description: line }], p_performed_by: 'user-1', p_application_service_id: null,
   }, job ?? '', () => left).then((r) => r.billing_set_id, (e: Error) => (e instanceof SplitSaveStop ? e.message : `refused: ${e.message}`));
   return { save, note: () => result.current.openNote()?.message ?? null, leaveNote: () => result.current.leaveNote(false) };
 }
@@ -101,7 +103,7 @@ it('looks at the draft again when the corrected save never arrived and an admin 
   expect(lines()).toEqual(['set-1:First']);
 });
 
-it('an unchanged retry never calls a cancelled or unreadable draft saved', async () => {
+it('an unchanged retry never calls an unreadable draft saved, and starts a new split once the draft is cancelled', async () => {
   const { save, note } = open();
   steps = [lost];
   await save('First');
@@ -110,8 +112,55 @@ it('an unchanged retry never calls a cancelled or unreadable draft saved', async
   expect(note()).toMatch(/may have gone through/);
   readsFail = false;
   drafts.get('set-1')!.deletedAt = 'now';
-  expect(await save('First')).toMatch(/has been cancelled since.*start a new split/);
   expect(await save('First')).toBe('set-2');
+  expect(sent.at(-1)!.p_idempotency_key).not.toBe(sent[0].p_idempotency_key);
+});
+
+/** A split saved and answered, then a re-save of it that got no answer, then an admin cancels it. */
+async function cancelledAfterALostResave(resave: (run: () => Reply) => Reply, job: string | null) {
+  const page = open();
+  expect(await page.save('First', job)).toBe('set-1');
+  steps = [resave];
+  expect(await page.save('Second', job, 'set-1')).toMatch(/may have gone through/);
+  drafts.get('set-1')!.deletedAt = 'now';
+  return page;
+}
+it.each([
+  ['arrived, nothing changed since', lost, 'Second'],
+  ['arrived, a line changed since', lost, 'Third'],
+  ['never arrived, nothing changed since', neverArrived, 'Second'],
+  ['never arrived, a line changed since', neverArrived, 'Third'],
+] as const)('no job, a lost re-save that %s: one press starts a new split once an admin has cancelled', async (_name, resave, line) => {
+  const { save, note } = await cancelledAfterALostResave(resave, null);
+  expect(await save(line, null, 'set-1')).toBe('set-2');
+  expect(lines()).toEqual([`set-1:${resave === lost ? 'Second' : 'First'}`, `set-2:${line}`]);
+  expect(note()).toBeNull();
+});
+
+it.each([['arrived', lost], ['never arrived', neverArrived]] as const)('with a job, a lost re-save that %s: nothing is written once an admin has cancelled, even with the job cleared', async (_name, resave) => {
+  const { save } = await cancelledAfterALostResave(resave, 'J1');
+  expect(await save('Second', 'J1', 'set-1')).toMatch(/J1 can’t go on a split again/);
+  expect(await save('Second', null, 'set-1')).toMatch(/J1 can’t go on a split again/);
+  expect(lines()).toHaveLength(1);
+});
+
+it('a re-save with nothing unanswered is refused as the server says', async () => {
+  const { save } = open();
+  await save('First');
+  drafts.get('set-1')!.deletedAt = 'now';
+  expect(await save('Second', null, 'set-1')).toMatch(/^refused: SPLIT_DRAFT_CLOSED/);
+  expect(lines()).toEqual(['set-1:First']);
+});
+
+it('stops after a second refusal when the split looks open here but is closed on the server', async () => {
+  const { save } = open();
+  await save('First', 'J1');
+  steps = [neverArrived];
+  await save('Second', 'J1', 'set-1');
+  sent = [];
+  steps = [refused('SPLIT_DRAFT_CLOSED: closed'), refused('SPLIT_DRAFT_CLOSED: closed')];
+  expect(await save('Second', 'J1', 'set-1')).toMatch(/^refused: SPLIT_DRAFT_CLOSED/);
+  expect(sent).toHaveLength(2);
 });
 
 it('a refusal does not make the page forget the unanswered save', async () => {

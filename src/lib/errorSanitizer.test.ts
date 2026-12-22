@@ -1013,4 +1013,10 @@ describe('M9 refund and returned-check refusals', () => {
     expect(sanitizeError({ message: 'QUOTE_EXPIRY_IN_PAST: quote Q-2027-0042 expires on 2026-12-01, which has passed; pick a later date or season end' }))
       .toBe('Quote Q-2027-0042 expires on 2026-12-01, which has passed; pick a later date or season end');
   });
+
+  it('says a closed or someone else\'s split was not saved (#4430)', () => {
+    expect(sanitizeError('SPLIT_DRAFT_USE_CANCEL: invoice 1 is part of a split draft')).toMatch(/^Nothing was changed\. This invoice is part of a split draft/);
+    expect(sanitizeError('SPLIT_DRAFT_CLOSED: an invoice in this split was cancelled')).toMatch(/^Nothing was saved\. An invoice in this split was cancelled, deleted, voided or posted/);
+    expect(sanitizeError('SPLIT_SET_NOT_OWNED: this split belongs to another sales rep')).toMatch(/^Nothing was saved\. This split belongs to another sales rep/);
+  });
 });

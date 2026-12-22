@@ -14,7 +14,7 @@ may still appear inside pages the role can open, as RLS allows.
 | Quotes CRUD | Full | Read all; edit own | No access | No access |
 | Orders CRUD | Full | Create/Read/Edit lines | No access | No access |
 | Inventory | Full | Read + holds | No page access | No access |
-| Deliveries | Full | Create/Edit/Cancel | Own + confirm/complete/photos/issues/quick delivery | No access |
+| Deliveries | Full | Create/Edit/Cancel | Own + confirm/complete/photos/issues | No access |
 | Purchase Orders | Full | Create/Edit/Submit/Cancel/Receive (no delete, no reversing a receipt, no over-receiving) | No access | No access |
 | Blend Tickets | Full | Upload/review | No access | No access |
 | Jobs | Full | Create/Edit | No access | Own assigned + record applied info |
@@ -44,7 +44,7 @@ may still appear inside pages the role can open, as RLS allows.
 10. Record payment (updates the invoice's `paid_amount_cents`, so its generated `balance_cents` falls — orders carry no balance)
 
 ### Quick Delivery (ad-hoc)
-1. Open Quick Delivery modal (from Deliveries page or driver dashboard)
+1. Open Quick Delivery modal from the Deliveries page (admin, sales rep or office)
 2. Search/select customer
 3. Add products with quantities
 4. Optionally assign driver, set date, add notes

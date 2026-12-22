@@ -1,6 +1,6 @@
 # Behavior contract: a split invoice save whose reply was lost (#2912)
 
-Read at 0da5c28ddc (the Cancel draft branch, #4430). Screen only, no migration. It replaces a first attempt that was never pushed.
+First read at 0da5c28ddc; read again on the Cancel draft branch with its database rule (#4430, `20270501110000`). Screen only: this change adds no migration of its own. It replaces a first attempt that was never pushed.
 
 ## Facts
 - The page learns a saved split's id only from the reply. If the reply is lost and a line is then corrected, the server refuses
@@ -10,6 +10,8 @@ Read at 0da5c28ddc (the Cancel draft branch, #4430). Screen only, no migration. 
 - One save gives its billing lines and every invoice in the split one same time. A later edit, post, void or cancel changes that.
 - A saved split's job can never change, and a job that was ever on a split can never go on another, even after a cancel.
 - Reps read their own invoices, deleted ones too, so a rep's page can see that an admin cancelled the draft.
+- The server saves an existing split again only while every invoice in it is an open draft (`SPLIT_DRAFT_CLOSED`, #4430). It looks for the
+  key first, so a finished save still gets its receipt, and "closed" also says that none of this key's saves was ever kept.
 - A save takes no expected version, so the server cannot refuse one because the draft changed.
 
 ## Decided (Mason, 2026-12-22)
@@ -31,7 +33,8 @@ posting do not change. Files: `src/components/field-invoices/useSplitSave.ts` (n
    them, says an admin can remove them with Cancel draft, and links to that split in a new tab, so the typed lines stay.
    **Starting again without retyping:** press Save on the same page. The page looks at the first draft on every press, and once all
    of it is cancelled or voided it saves a new split under a new key. Until then it writes nothing, even if the first lines are typed
-   back. This also covers a re-save of a job-less draft whose reply was lost.
+   back. This also covers a re-save of a job-less draft whose reply was lost, whether or
+   not it arrived: once an admin has cancelled the draft, one press starts the new split, with or without a changed line.
 4. **The first draft has the same job:** the save goes onto that draft, only if it is exactly as its last save left it. If it was
    edited or partly cancelled, nothing is written; the page links to it and says how to get missing corrections billed: cancel it, then
    bill the job as a regular field invoice, because it can't go on a split again. If it was posted, the page says not to bill it again. If all of it was cancelled, the page says the
@@ -39,7 +42,9 @@ posting do not change. Files: `src/components/field-invoices/useSplitSave.ts` (n
 5. **A different job, or the job cleared:** nothing is written. The page explains the two ways on: go back to the first job (one
    button, because the job search no longer lists it) and correct that draft, or reload and start a new split. It warns against
    cancelling the first draft, because its job could never go on a split again.
-6. **Anything else the server refuses** shows as today and changes nothing the page remembers; the note about an unanswered
+6. **An ordinary re-save of a closed split, with nothing unanswered,** is refused by the server, and the page says what #4430 says: which
+   invoices closed it and what to do next.
+7. **Anything else the server refuses** shows as today and changes nothing the page remembers; the note about an unanswered
    save, or the found draft's invoice numbers, stays on the page.
 
 ## Failure and timing
@@ -57,8 +62,8 @@ posting do not change. Files: `src/components/field-invoices/useSplitSave.ts` (n
 - **The leftover can still be posted by mistake.** Nothing locks it: the instruction and the Cancel draft button are the
   protection. Mason knows (2026-12-22).
 - **Reloading or closing the tab forgets the attempt.** The page asks staff to press Save again first. Nothing is stored for it.
-- **An edit in the moment between the check and the save is not seen,** exactly as in today's ordinary re-save. Closing that needs
-  a database change.
+- **An edit in the moment between the check and the save is not seen,** exactly as in today's ordinary re-save. A cancel, void or post in
+  that moment is: the server refuses the save, and the page looks at the draft again.
 - **Ships only with the Cancel draft button (#4430),** which the instruction depends on.
 - After an ordinary answered save, Re-save works as today, with or without a job.
 
@@ -69,6 +74,7 @@ owed are compared before and after:
 - same job: changed lines; draft edited, posted, cancelled or voided meanwhile; a different job, then back;
 - the receipt request fails; the draft check fails; the second reply is lost; the first request never arrived;
 - a double click; leaving mid-save; a sales rep's view;
+- a lost re-save that arrived or not, cancelled, then Save with and without a changed line;
 - the whole way: lost save, instruction, admin cancels, Save starts a new split, posted once.
 
 ## Design challenge (Astra, gpt-6.3-astra, high, 2026-12-22)

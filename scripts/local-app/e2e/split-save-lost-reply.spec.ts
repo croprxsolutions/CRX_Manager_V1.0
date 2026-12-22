@@ -129,7 +129,7 @@ async function pressAndStop(page: Page, text: RegExp) {
 async function post(page: Page) {
   await page.getByRole('button', { name: 'Post', exact: true }).click();
   await page.getByRole('alertdialog').getByRole('button', { name: 'Post' }).click();
-  await expect(page.getByText('Invoice group posted.')).toBeVisible();
+  await expect(page.getByText(/^Invoice group posted \(/)).toBeVisible();
 }
 async function cancelDraft(page: Page) {
   await page.getByRole('button', { name: 'Cancel draft', exact: true }).click();
@@ -282,19 +282,22 @@ for (const job of [false, true]) for (const change of ['one invoice deleted', 'p
     if (job) seedJob(fieldId, `J-${tag}`);
     await fillSplit(page, tag, job ? `J-${tag}` : undefined);
     await lostSave(page);
-    const errors = await page.evaluate(async ([tag, change]) => {
-      const { supabase, supabaseUntyped: db } = await import(/* @vite-ignore */ '/src/lib/db.ts');
-      const actor = (await supabase.auth.getUser()).data.user!.id;
-      const { data: farms } = await db.from('customers').select('id').like('farm_name', `%${tag}%`);
-      const { data } = await db.from('invoices_postable').select('id, invoice_group_id, invoice_postable_version').in('customer_id', (farms as Array<{ id: string }>).map((f) => f.id));
-      const rows = data as Array<{ id: string; invoice_group_id: string; invoice_postable_version: string }>;
-      const run = async (name: string, args: Record<string, unknown>) => (await db.rpc(name, { ...args, p_performed_by: actor, p_idempotency_key: crypto.randomUUID() })).error?.message ?? null;
-      if (change === 'one invoice deleted') return [await run('delete_invoices', { p_invoice_ids: [rows[0].id] })];
-      const group = { p_invoice_group_id: rows[0].invoice_group_id };
-      return [await run('post_invoice_group', { ...group, p_expected_versions: Object.fromEntries(rows.map((r) => [r.id, r.invoice_postable_version])) }),
-        await run('unpost_invoice_group', group)];
-    }, [tag, change] as const);
-    expect(errors.filter(Boolean)).toEqual([]);
+    // The server lets nobody take one invoice out of a split any more (#4430), so an older removal is written underneath.
+    if (change === 'one invoice deleted') localSql(`BEGIN; SET LOCAL session_replication_role = replica; UPDATE invoices SET deleted_at = now(), updated_at = now() WHERE id = (SELECT id FROM invoices WHERE customer_id IN (SELECT id FROM customers WHERE farm_name LIKE '%${tag}%') LIMIT 1); COMMIT;`);
+    else {
+      const errors = await page.evaluate(async (tag) => {
+        const { supabase, supabaseUntyped: db } = await import(/* @vite-ignore */ '/src/lib/db.ts');
+        const actor = (await supabase.auth.getUser()).data.user!.id;
+        const { data: farms } = await db.from('customers').select('id').like('farm_name', `%${tag}%`);
+        const { data } = await db.from('invoices_postable').select('id, invoice_group_id, invoice_postable_version').in('customer_id', (farms as Array<{ id: string }>).map((f) => f.id));
+        const rows = data as Array<{ id: string; invoice_group_id: string; invoice_postable_version: string }>;
+        const run = async (name: string, args: Record<string, unknown>) => (await db.rpc(name, { ...args, p_performed_by: actor, p_idempotency_key: crypto.randomUUID() })).error?.message ?? null;
+        const group = { p_invoice_group_id: rows[0].invoice_group_id };
+        return [await run('post_invoice_group', { ...group, p_expected_versions: Object.fromEntries(rows.map((r) => [r.id, r.invoice_postable_version])) }),
+          await run('unpost_invoice_group', group)];
+      }, tag);
+      expect(errors.filter(Boolean)).toEqual([]);
+    }
     const before = books(tag);
     await pressAndStop(page, /It has been changed since|and has been changed since/);
     await fee(page, 'Corrected', '250.03');
@@ -322,6 +325,35 @@ test('no job, a lost re-save of a draft an admin then cancelled: Save starts a n
   await expect(savedToast(page)).toBeVisible();
   expect(books(tag)).toMatchObject({ sets: ['no job|Second|cancelled:10001,cancelled:10001', 'no job|Third|draft:15002,draft:15003'], owed: '0' });
 });
+
+for (const arrived of [true, false]) for (const changed of [false, true]) {
+  test(`no job, a lost re-save that ${arrived ? 'arrived' : 'never arrived'}, then cancelled: one press starts a new split ${changed ? 'with the changed line' : 'as it was'}`, async ({ page, context }) => {
+    const tag = newTag();
+    await signIn(page);
+    await seedField(page, tag);
+    await fillSplit(page, tag);
+    await save(page).click();
+    await expect(savedToast(page)).toBeVisible();
+    await expect(savedToast(page)).toHaveCount(0, { timeout: 15_000 });
+    await fee(page, 'Second', '200.02');
+    if (arrived) await lostSave(page);
+    else {
+      await page.route(SAVE, (route) => route.abort('connectionreset'), { times: 1 });
+      await save(page).click();
+      await expect(page.getByRole('alert').filter({ hasText: /may have gone through/ })).toBeVisible();
+    }
+    const admin = await context.newPage();
+    await admin.goto(`/split-billing/${localSql(`SELECT DISTINCT field_app_billing_set_id FROM invoices WHERE customer_id IN (SELECT id FROM customers WHERE farm_name LIKE '%${tag}%');`)}`);
+    await cancelDraft(admin);
+    await admin.close();
+    if (changed) await fee(page, 'Third', '300.05');
+    await save(page).click();
+    await expect(savedToast(page)).toBeVisible();
+    await expect(stopNote(page)).toHaveCount(0);
+    expect(books(tag)).toMatchObject({ sets: [arrived ? 'no job|Second|cancelled:10001,cancelled:10001' : 'no job|First|cancelled:5000,cancelled:5001',
+      changed ? 'no job|Third|draft:15002,draft:15003' : 'no job|Second|draft:10001,draft:10001'], owed: '0' });
+  });
+}
 
 test('a different job: nothing is written, the first job can be chosen again, and each job is billed once', async ({ page }) => {
   const tag = newTag();

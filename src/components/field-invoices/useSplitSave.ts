@@ -4,6 +4,7 @@ import { INVOICES_POSTABLE } from '../../lib/costFields';
 import { assertRpcResult, hasRpcCode, RpcErrorCodes, sanitizeError, supabaseUntyped } from '../../lib/db';
 import { isDefinitiveRpcRejection } from '../../lib/idempotency';
 import { isOpenDraft, isRemovedMember, type SplitMember } from './splitDraftMembers';
+import { memberNames } from './splitMembersRead';
 
 /** One save_field_app_split_invoice request, without its retry key. */
 export interface SplitSaveArgs {
@@ -84,7 +85,7 @@ async function readDraft(setId: string) {
   // One save gives its lines and every invoice the same time, so any later change to an invoice shows.
   const savedAt = (lines.data[0] as { created_at?: string } | undefined)?.created_at;
   return {
-    names: (live.length > 0 ? live : members).map((m) => m.invoice_number || 'a draft with no number').join(', '),
+    names: memberNames(live.length > 0 ? live : members),
     /** Every invoice was cancelled, deleted or voided. Never true when none could be read. */
     gone: members.length > 0 && live.length === 0,
     posted: live.some((m) => !isOpenDraft(m)),
@@ -130,6 +131,8 @@ export function useSplitSave(userId: string, isAdmin: boolean) {
   /** Every save sent under the current key and not answered: any of them may be the one the server kept. */
   const unanswered = useRef<SentSave[]>([]);
   const first = useRef<FirstSave | null>(null);
+  /** The split this page last saved, with the job it was saved with: the page's job box may say another one by now. */
+  const saved = useRef<FirstSave | null>(null);
 
   /** What an earlier save left open, for the page to keep up after a refusal; null when nothing is. */
   const openNote = useCallback((): SplitSaveStop | null => {
@@ -146,8 +149,11 @@ export function useSplitSave(userId: string, isAdmin: boolean) {
 
   const settle = (known: FirstSave | null) => { unanswered.current = []; first.current = known; resetKey(); };
 
-  /** `hasLeft` says the page is gone: checks may still be running then, and nothing more may be written. */
-  const save = async (args: SplitSaveArgs, jobLabel: string, hasLeft: () => boolean): Promise<SplitSaveReceipt> => {
+  /**
+   * `hasLeft` says the page is gone: checks may still be running then, and nothing more may be written.
+   * `closedBefore` says this press was already refused once because its split was closed, so it is not tried a third time.
+   */
+  const save = async (args: SplitSaveArgs, jobLabel: string, hasLeft: () => boolean, closedBefore = false): Promise<SplitSaveReceipt> => {
     const earlier = unanswered.current;
     if (earlier.some(isTooOld)) throw new SplitSaveStop(LOST_TRACK);
     const setId = first.current ? await whereToSave(first.current, args.p_source_job_id, jobLabel, isAdmin) : args.p_billing_set_id;
@@ -161,9 +167,16 @@ export function useSplitSave(userId: string, isAdmin: boolean) {
       if (!isDefinitiveRpcRejection(error)) throw openNote();
       // A refusal stored nothing for this request; the earlier ones are still unanswered.
       unanswered.current = earlier;
+      // The server looks for the key before the split's state, so "closed" means it never kept any of the earlier ones either:
+      // what is left is the split they were for. Look at it, then start a new one or say what to do (#4430).
+      const split = first.current ?? (earlier.length > 0 ? saved.current : null);
+      if (split && !closedBefore && hasRpcCode(error, RpcErrorCodes.SPLIT_DRAFT_CLOSED)) {
+        settle(split);
+        return save(args, jobLabel, hasLeft, true);
+      }
       if (earlier.length === 0 || !hasRpcCode(error, RpcErrorCodes.IDEMPOTENCY_PAYLOAD_CONFLICT)) throw error;
       settle(await findFirstSave(earlier, getKey()).catch((e) => { throw notChecked(e); }));
-      return save(args, jobLabel, hasLeft);
+      return save(args, jobLabel, hasLeft, closedBefore);
     }
     // This may be the first save's own answer, so its draft may have been changed, posted or cancelled since.
     const draft = earlier.length > 0 ? await readDraft(receipt.billing_set_id).catch(() => { throw new SplitSaveStop(NOT_READ, receipt.billing_set_id); }) : null;
@@ -171,9 +184,11 @@ export function useSplitSave(userId: string, isAdmin: boolean) {
     if (draft && !draft.untouched) {
       const known = { setId: receipt.billing_set_id, jobId: args.p_source_job_id, jobLabel };
       settle(known);
+      // Cancelled since, and without a job: this press starts the new split. Anything else stops here with what to do.
       await whereToSave(known, known.jobId, jobLabel, isAdmin);
-      throw new SplitSaveStop('This split was saved earlier and has been cancelled since. Press Save again to start a new split with what is on this page.', known.setId);
+      return save(args, jobLabel, hasLeft, closedBefore);
     }
+    saved.current = { setId: receipt.billing_set_id, jobId: args.p_source_job_id, jobLabel };
     return receipt;
   };
 

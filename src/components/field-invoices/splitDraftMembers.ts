@@ -18,9 +18,9 @@ export const isOpenDraft = (m: SplitMember): boolean => !isRemovedMember(m) && (
 export interface SplitDraftState {
   /** The drafts Cancel draft acts on; empty once any member is posted. */
   cancellable: SplitMember[];
-  /** Every invoice was cancelled or deleted, and none had been posted and voided first. */
+  /** Every invoice was cancelled or deleted, and at least one of them was not a voided one. */
   allCancelled: boolean;
-  /** The split was posted, voided, and its invoices later deleted. */
+  /** Every invoice was posted, voided, and later deleted. */
   voidedThenDeleted: boolean;
   /** Some were removed and some are still drafts, so posting would leave a customer unbilled. */
   partlyCancelled: boolean;
@@ -30,11 +30,11 @@ export function splitDraftState(members: SplitMember[]): SplitDraftState {
   const drafts = members.filter(isOpenDraft);
   const removed = members.filter(isRemovedMember);
   const gone = members.length > 0 && members.every((m) => Boolean(m.deleted_at) || m.status === 'cancelled');
-  const wasPosted = members.some((m) => m.status === 'voided');
+  const allVoided = members.every((m) => m.status === 'voided');
   return {
     cancellable: drafts.length + removed.length === members.length ? drafts : [],
-    allCancelled: gone && !wasPosted,
-    voidedThenDeleted: gone && wasPosted,
+    allCancelled: gone && !allVoided,
+    voidedThenDeleted: gone && allVoided,
     partlyCancelled: drafts.length > 0 && removed.length > 0,
   };
 }

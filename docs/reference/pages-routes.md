@@ -20,7 +20,7 @@
 | `/orders/new` | NewOrder | Direct order creation (bypasses quote) |
 | `/orders/:id` | OrderDetail | Order detail with status transitions, convert to invoice (the "Order Confirmed" email is sent when the order is created, from NewOrder, Quotes or QuoteBuilder, not from this page) |
 | `/inventory` | InventoryPage | Inventory levels, vendor-grouped reorder alerts, transaction ledger, batch adjust, cost valuation columns |
-| `/deliveries` | Deliveries | Delivery management + driver dashboard + batch actions + quick delivery + load sheet PDF. Roles: admin/sales_rep/driver |
+| `/deliveries` | Deliveries | Delivery management + driver dashboard + batch actions + quick delivery (admin, sales rep and office) + load sheet PDF. Roles: admin/sales_rep/office/driver |
 | `/deliveries/new` | NewDelivery | Create delivery from order |
 | `/deliveries/:id` | DeliveryDetail | Full lifecycle: confirm, edit, cancel, photos, issues, remainders, order context, auto-emails customer on completion. Roles: admin/sales_rep/driver |
 | `/delivery-remainders` | DeliveryRemainders | Pending remainder items across all customers |
@@ -62,7 +62,7 @@
 | `/fields/:id` | FieldSetup | Field CRUD with two-panel layout and satellite map with polygon drawing |
 | `/recipes` | BlendRecipes | Reusable blend recipe management, create job from recipe |
 | `/cycle-counts` | CycleCounts | Admin-only. Inventory cycle counting with variance tracking |
-| `/returns` | Returns | Returns/RMA workflow (request -> approve -> receive -> credit) |
+| `/returns` | Returns | Returns/RMA workflow (request -> approve -> receive -> credit). Admins and sales reps start and receive returns; the screen offers approve, reject, cancel and issue credit to admins only |
 | `/brand-vs-generic` | BrandVsGeneric | Compare each brand size with a generic build or matching copy. Admins manage shared picks and see profit. Sales reps see selling prices. |
 | `/group-products` | GroupProducts | Admin: group product sizes under one parent (build, hold, reject, approve proposals) |
 | `/crop-programs` | CropPrograms | Seasonal crop program management |
@@ -88,7 +88,7 @@
 | `/field-invoices` | FieldInvoices | Admin/sales. Field-application invoices area (as-applied billing) with five tabs (`?tab=`): **Unbilled** (`unbilled`: applied-but-unbilled field work awaiting an invoice), **Drafts** (`drafts`: unposted field invoices), **Posted** (`posted`), **By Customer** (`customer`: combined Customer Invoice Summary of unposted chem sales + unposted field-app), **All Invoices** (`all`: the original all-status list with CSV/report actions) |
 | `/field-invoices/:id` | InvoiceDetail (`routeArea="field"`) | Admin/sales. Field-invoice detail: the generic invoice editor under the field-invoices permission (job-built quantity invoices and posted field invoices) |
 | `/split-billing/new` | FieldAppSplitInvoiceEditor | Per-line split-billing editor (flag-gated: per_line_split_billing_enabled; renders a not-enabled notice when OFF). Roles: admin/sales_rep. Added 2026-07-20 (inherited from main merge) |
-| `/split-billing/:id` | FieldAppSplitInvoiceEditor | Edit an existing per-line split-billing set (same flag gate) |
+| `/split-billing/:id` | FieldAppSplitInvoiceEditor | A saved split: read-only review, Post, and an admin-only Cancel draft while it is unposted (same flag gate and roles) |
 | `/field-invoices/unposted` | Redirect -> `/field-invoices?tab=drafts` | Admin/sales. Old bookmark |
 | `/field-invoices/posted` | Redirect -> `/field-invoices?tab=posted` | Admin/sales. Old bookmark |
 | `/field-invoices/summary` | Redirect -> `/field-invoices?tab=customer` | Admin/sales. Old bookmark |

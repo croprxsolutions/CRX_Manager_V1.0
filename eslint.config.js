@@ -117,6 +117,10 @@ export default tseslint.config(
       'local-rules/handle-supabase-error': 'error',
       // fire-and-forget supabase .update()/.delete() whose result is discarded (Architecture Rule #3)
       'local-rules/require-check-mutation-result': 'error',
+      // repeat-bug checks (2026-12-22 review of ~445 fix commits)
+      'local-rules/stale-reply-guard': 'error',
+      'local-rules/busy-flag-reset-in-finally': 'error',
+      'local-rules/no-blank-to-number-input': 'error',
     },
   },
   {
@@ -131,6 +135,9 @@ export default tseslint.config(
       'local-rules/idempotency-key-from-hook': 'off',
       'local-rules/handle-supabase-error': 'off',
       'local-rules/require-check-mutation-result': 'off',
+      'local-rules/stale-reply-guard': 'off',
+      'local-rules/busy-flag-reset-in-finally': 'off',
+      'local-rules/no-blank-to-number-input': 'off',
       'local-rules/require-supabase-error-capture': 'off',
     },
   },

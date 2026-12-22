@@ -97,8 +97,8 @@ for (const start of ['', '3']) {
     await page.goto('/receiving?tab=quick');
     await page.getByRole('button', { name: /^Add (First )?Product$/ }).first().click();
     await page.getByRole('button', { name: 'Select Product' }).click();
-    await page.getByRole('dialog').getByRole('textbox').fill(`Alpha ${tag}`);
-    await page.getByRole('dialog').getByRole('button', { name: new RegExp(`Alpha ${tag}`) }).click();
+    await page.getByPlaceholder('Search by name, SKU, or vendor...').fill(`Alpha ${tag}`);
+    await page.getByRole('button', { name: new RegExp(`Alpha ${tag}`) }).click();
     const box = page.getByRole('spinbutton', { name: 'Quantity received' });
     if (start) await box.fill(start);
     await leaveUnfinished(box);
@@ -121,6 +121,6 @@ for (const start of ['', '3']) {
     await page.screenshot({ path: test.info().outputPath('quick-review.png') });
     await confirm.click();
     await expect.poll(alpha).toBe('0.5|0.5|0.5');
-    expect(calls).toEqual(['match_quick_receive_items', 'receive_po_items']);
+    await expect.poll(() => calls).toEqual(['match_quick_receive_items', 'receive_po_items']);
   });
 }

@@ -40,15 +40,15 @@ Known issues: `2026-12-02-split-stock-lock-order-retry.md`, `2026-12-10-split-st
    `STOCK_SPLIT_COUNT_OPEN` refusal instead of a deadlock. The same check inside the preview after the locks stays exactly as is.
 3. **Keep creating the target row before locking** (not "existing rows first"): tote fill also creates missing rows first,
    and creating existing-first would let a split and a tote fill of the same pair deadlock on the new row.
-4. **Feed:** the large-change rule skips a stock update only when this same transaction already holds a split record for that
+4. **Feed:** the large-change rule skips a stock update only when a marker the split set names a split record for that
    product whose recorded before and after balance equal the update's old and new balance. To make that checkable, the split now inserts its two
-   ledger rows and its split record BEFORE the two stock updates (nothing reads stock from them; the only insert trigger left is the split's own feed line; the reconciliation check after the updates is unchanged). The signal is the split record's own row
-   (`xmin` = this transaction) AND its recorded before and after balance equal to this update's old and new balance, not a setting:
-   only `split_product_stock` can write that table, so a caller cannot forge it, and a second same-size change in the same transaction is still logged.
-   If the split ever ran inside a savepoint the skip simply does not apply and the generic lines appear, as today. Accepted residual (cold
-   challenge, feed only, no figure changes): inside ONE database transaction that also contains a split, a later ordinary change that
-   repeats the exact same balances on that product would also be skipped; the app makes one call per transaction and
-   `adjust_inventory` still writes its ledger row, so nothing is unaudited. Old duplicate feed lines stay as written.
+   ledger rows and its split record BEFORE the two stock updates (nothing reads stock from them; the only insert trigger left is the split's own feed line; the reconciliation check after the updates is unchanged). The signal is a transaction-local marker per side that the split sets just before its two updates (naming its own split record) AND
+   that record's recorded before and after balance equal to this update's old and new balance; the trigger clears the marker when it
+   uses it, so only the two updates are skipped (a later identical change in the same transaction is logged) and it works inside a
+   savepoint. A bare marker is not trusted: it must name a real split record (only `split_product_stock` writes that table) for this
+   product with exactly this old and new balance.
+   Residual: someone with raw database access or the service key (which can run read-only SQL text) who sets the marker to an old split record's id and then makes a change with exactly that
+   record's balances in one transaction could hide that one feed line (feed only; the ledger row is still written). Old duplicate feed lines stay as written.
 
 ## Not fixable from the split side (stay in the trimmed known issue)
 

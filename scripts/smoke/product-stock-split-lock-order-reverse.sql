@@ -2,6 +2,16 @@
 -- Puts back split_product_stock as 20270416060000_product_stock_split.sql defined it (no advisory lock 73492009, no early
 -- count check, stock updates before the ledger rows and the split record) and trg_inventory_significant_change as it was
 -- live before (no split skip). The trigger function's EXECUTE stays revoked from everyone on purpose (a trigger needs none). No data changes; splits and feed lines already written stay.
+DO $reverse_guard$
+BEGIN
+  IF (SELECT md5(replace(prosrc, chr(13), '')) FROM pg_proc WHERE oid = 'public.split_product_stock(uuid, uuid, integer, text, text, jsonb, text)'::regprocedure)
+       IS DISTINCT FROM '42b2f032d4e4c32b57c5e3e58d618e7d'
+     OR (SELECT md5(replace(prosrc, chr(13), '')) FROM pg_proc WHERE oid = 'public.trg_inventory_significant_change()'::regprocedure)
+       IS DISTINCT FROM 'b6d714441f87d5d09856443b70b3e65e' THEN
+    RAISE EXCEPTION 'REVERSE_GUARD: a function this reverse restores is not the body 20270430120000 installed; a later change would be lost';
+  END IF;
+END
+$reverse_guard$;
 CREATE OR REPLACE FUNCTION public.split_product_stock(p_source_product_id uuid, p_target_product_id uuid, p_containers integer,
   p_lot_number text, p_reason text, p_expected jsonb, p_idempotency_key text DEFAULT NULL)
 RETURNS jsonb

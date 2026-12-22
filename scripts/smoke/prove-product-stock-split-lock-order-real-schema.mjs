@@ -315,6 +315,27 @@ try {
     log(`mixed transaction (${label}): 1 split line + 1 generic line for the ordinary change`);
   }
 
+  // The split's own transition repeated by ordinary changes in the same transaction (add back, then take off again) is logged both
+  // times; and a split run inside a savepoint (the block() wrapper has an EXCEPTION clause) still leaves exactly one feed line.
+  {
+    const si3 = invId(fa.g.src); const ti3 = invId(fa.g.tgt);
+    const n0 = feedCount('inventory_adjusted', si3, ti3); const sp0 = feedCount('stock_split');
+    const rep = await session(plain(asApp(`r := public.preview_product_stock_split('${fa.g.src}', '${fa.g.tgt}', 5);
+      r2 := public.split_product_stock('${fa.g.src}', '${fa.g.tgt}', 5, NULL, 'repeat proof', jsonb_build_object('preview_hash', r->>'preview_hash'), 'lp-a${RUN}-repeat');
+      r := public.adjust_inventory('${si3}', 12.5, 'repeat proof up', '${ADMIN}', 'lp-a${RUN}-repeat-up');
+      r := public.adjust_inventory('${si3}', -12.5, 'repeat proof down', '${ADMIN}', 'lp-a${RUN}-repeat-down'); v := 'repeat';`)));
+    assert.equal(rep, 'ok|repeat', rep);
+    assert.equal(feedCount('stock_split') - sp0, 1);
+    assert.equal(feedCount('inventory_adjusted', si3, ti3) - n0, 2, 'both ordinary changes are logged, including the one repeating the split\'s own transition');
+    log('same transaction: split + add back + take off again -> 1 split line + 2 generic lines (the repeat is not hidden)');
+    const n1 = feedCount('inventory_adjusted', si3, ti3); const sp1 = feedCount('stock_split');
+    const sav = await session(block(splitBody(fa.g.src, fa.g.tgt, 5, `lp-a${RUN}-savepoint`)));
+    assert.equal(sav, 'ok|split', sav);
+    assert.equal(feedCount('stock_split') - sp1, 1);
+    assert.equal(feedCount('inventory_adjusted', si3, ti3) - n1, 0, 'a split inside a savepoint still skips only its own two updates');
+    log('split inside a savepoint -> 1 split line + 0 generic lines');
+  }
+
   // ===== the earlier Split stock chains still pass on the new bodies =====
   // The older chains assert that no split exists and offer every same-brand size as a target: clear this proof's own splits and
   // transfers (throwaway database, so the append-only guards are switched off for the delete) and give its products another brand.

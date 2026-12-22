@@ -20,17 +20,18 @@
 --      STOCK_SPLIT_BUSY (SQLSTATE 55P03), because the split holds the global lock while it waits and must not queue receiving,
 --      field loads and job completion behind some other long stock change. The setting is restored right after.
 --   3. Its two ledger rows and its split record are written before the two stock updates (nothing reads stock from them and
---      neither table has an insert trigger that does), so the large-change feed rule below can tell the split's own two updates
---      apart. The reconciliation check after the updates, the preview-hash check, replay and idempotency receipt are unchanged.
+--      neither table has an insert trigger that does), so the large-change feed rule below can check the split record the
+--      markers name and so tell the split's own two updates apart. The reconciliation check after the updates, the preview-hash check, replay and idempotency receipt are unchanged.
 -- WHAT DOES NOT CHANGE: the order the split locks the stock rows (it still creates a missing target row first, then locks both
 --   by product id, which also keeps it clear of tote fill that creates missing rows first), who may split, the refusals.
 --
 -- trg_inventory_significant_change is re-emitted from its LIVE body (SECURITY DEFINER, search_path public/pg_temp, no feed line
--- without a signed-in user) with one addition: a large change is not logged here when this same transaction already holds a
--- product_stock_splits row for that product whose recorded before and after balances are exactly this update's old and new
--- balance (source goes from source_before to source_after, target from target_before to target_after). Only split_product_stock
--- can write that table, so a caller cannot make another stock change look like a split; the split writes its own feed line
--- (20270423200000_split_stock_activity_feed.sql). Every other large change is logged as before. The trigger function also gets
+-- without a signed-in user) with one addition: split_product_stock names the split record it just wrote in two transaction-local
+-- markers (one per side) just before its two stock updates, and a large change is skipped here only when a marker names a
+-- product_stock_splits row for that product whose recorded balances are exactly this update's old and new balance (source goes
+-- from source_before to source_after, target from target_before to target_after); the marker is cleared when used, so a later
+-- change in the same transaction is still logged, and it works inside a savepoint. Only split_product_stock writes that table;
+-- the split writes its own feed line (20270423200000_split_stock_activity_feed.sql). Every other large change is logged as before. The trigger function also gets
 -- its EXECUTE revoked from everyone (a trigger needs none), like the sibling feed trigger.
 --
 -- The migration refuses to run when either live body is not the one this was written against (drift guard).
@@ -151,7 +152,7 @@ BEGIN
     || COALESCE(', lot ' || v_lot, '') || ': ' || v_reason;
 
   -- The ledger rows and the split record come BEFORE the two stock updates, so the large-change feed rule
-  -- (trg_inventory_significant_change) finds this split's record in the transaction and leaves its two updates to the
+  -- (trg_inventory_significant_change) can check the split record the markers below name and leave its two updates to the
   -- split's own feed line.
   INSERT INTO public.inventory_transactions (product_id, transaction_type, quantity, from_location, performed_by, notes)
   VALUES (p_source_product_id, 'transferred', -v_qty, 'Main Warehouse', v_actor, v_note)
@@ -168,10 +169,16 @@ BEGIN
     -- Stamped after the stock-row locks, so it is later than any receipt or return those locks waited for.
     v_out, v_in, p_idempotency_key, v_fp, v_actor, clock_timestamp())
   RETURNING * INTO v_row;
+  -- One use each: the large-change feed rule (trg_inventory_significant_change) skips the update that matches this split
+  -- record's recorded balances and clears the marker, so only these two updates are skipped, even in a savepoint.
+  PERFORM set_config('crx.split_feed_skip_src', v_row.id::text, true);
+  PERFORM set_config('crx.split_feed_skip_tgt', v_row.id::text, true);
   UPDATE public.inventory SET quantity_available = quantity_available - v_qty, updated_at = now()
    WHERE product_id = p_source_product_id AND location = 'Main Warehouse';
   UPDATE public.inventory SET quantity_available = quantity_available + v_qty, updated_at = now()
    WHERE product_id = p_target_product_id AND location = 'Main Warehouse';
+  PERFORM set_config('crx.split_feed_skip_src', '', true);
+  PERFORM set_config('crx.split_feed_skip_tgt', '', true);
 
   IF (SELECT quantity_available FROM public.inventory WHERE product_id = p_source_product_id AND location = 'Main Warehouse')
        IS DISTINCT FROM v_row.source_after
@@ -198,23 +205,36 @@ GRANT EXECUTE ON FUNCTION public.split_product_stock(uuid, uuid, integer, text, 
 CREATE OR REPLACE FUNCTION public.trg_inventory_significant_change()
 RETURNS trigger
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $function$
-DECLARE v_product_name text; v_qty_change numeric;
+DECLARE v_product_name text; v_qty_change numeric; v_skip text;
 BEGIN
   v_qty_change := NEW.quantity_available - COALESCE(OLD.quantity_available, 0);
   IF ABS(v_qty_change) > 10 OR (
     COALESCE(OLD.quantity_available, 0) > 0 AND
     ABS(v_qty_change) > COALESCE(OLD.quantity_available, 1) * 0.10
   ) THEN
-    -- One of the two stock updates of a split made by split_product_stock in THIS transaction: its record (written only
-    -- by that function, so a caller cannot forge one) names this product and records exactly this old and new balance.
-    -- The split writes its own feed line, so the generic line is skipped for these two updates only.
-    IF NEW.location = 'Main Warehouse' AND EXISTS (
-      SELECT 1 FROM public.product_stock_splits s
-       WHERE s.xmin = pg_current_xact_id()::xid
-         AND ((s.source_product_id = NEW.product_id AND OLD.quantity_available = s.source_before AND NEW.quantity_available = s.source_after)
-           OR (s.target_product_id = NEW.product_id AND OLD.quantity_available = s.target_before AND NEW.quantity_available = s.target_after))
-    ) THEN
-      RETURN NEW;
+    -- One of the two stock updates split_product_stock makes: it names the split record it just wrote in a transaction-local
+    -- marker (one per side, cleared when used), and that record (only that function writes the table) must name this product and
+    -- record exactly this old and new balance. The split writes its own feed line, so the generic line is skipped for these
+    -- two updates only; a later change in the same transaction, even with the same balances, finds the marker cleared.
+    IF NEW.location = 'Main Warehouse' THEN
+      v_skip := NULLIF(current_setting('crx.split_feed_skip_src', true), '');
+      IF v_skip IS NOT NULL AND EXISTS (
+        SELECT 1 FROM public.product_stock_splits s
+         WHERE s.id::text = v_skip AND s.source_product_id = NEW.product_id
+           AND OLD.quantity_available = s.source_before AND NEW.quantity_available = s.source_after
+      ) THEN
+        PERFORM set_config('crx.split_feed_skip_src', '', true);
+        RETURN NEW;
+      END IF;
+      v_skip := NULLIF(current_setting('crx.split_feed_skip_tgt', true), '');
+      IF v_skip IS NOT NULL AND EXISTS (
+        SELECT 1 FROM public.product_stock_splits s
+         WHERE s.id::text = v_skip AND s.target_product_id = NEW.product_id
+           AND OLD.quantity_available = s.target_before AND NEW.quantity_available = s.target_after
+      ) THEN
+        PERFORM set_config('crx.split_feed_skip_tgt', '', true);
+        RETURN NEW;
+      END IF;
     END IF;
     IF auth.uid() IS NOT NULL THEN
       SELECT product_name INTO v_product_name FROM products WHERE id = NEW.product_id;

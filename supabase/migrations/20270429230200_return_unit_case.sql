@@ -77,7 +77,9 @@ REVOKE ALL ON FUNCTION public._return_unit_same_20261221(text, text) FROM PUBLIC
 
 -- Note on the legacy branch of _return_check_parts_20270315 (credits that name no invoice line, written before A2): it
 -- is unchanged in logic. The unit helper only lets such a credit written under another spelling of the line's unit be
--- counted at all (before, it was invisible to the check); every per-lot quantity and cents limit still applies.
+-- counted at all (before, it was invisible to the check); every per-lot quantity and cents limit still applies. The
+-- branch compares the cents such credits used, not their units: a separate, pre-existing gap, decided as out of scope for
+-- this fix on 2026-12-22 (docs/manual/decision-log.d/2026-12-22-return-unit-case-old-credit-gap.md, issue #4352).
 
 -- 3. The return path -------------------------------------------------------------------------------------------------
 -- _return_line_lots_20270315: 1 unit comparison now use the helper; nothing else changes.

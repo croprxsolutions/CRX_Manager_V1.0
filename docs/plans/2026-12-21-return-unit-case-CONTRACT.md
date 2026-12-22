@@ -31,4 +31,4 @@ Known issue: `known-issues.d/2026-12-15-return-unit-case.md` (a billed return li
 
 ## Open business decisions
 
-None. Matching only spellings the app already treats as one unit, and never converting, is the known-issue entry's own scope.
+None. (Decision of 2026-12-22, `docs/manual/decision-log.d/2026-12-22-return-unit-case-old-credit-gap.md`: the old-credit units gap in the stored-allocation re-check is pre-existing, out of scope here and logged as issue #4352; this fix goes ahead.) Matching only spellings the app already treats as one unit, and never converting, is the known-issue entry's own scope.

@@ -6,7 +6,7 @@
  * Sprint 16: Unified Payment Allocation
  * AR Single Source of Truth: This is now the sole payment entry point.
  */
-import { Fragment, useEffect, useLayoutEffect, useState, useMemo, useCallback, useRef } from 'react';
+import { Fragment, type ChangeEvent, useEffect, useLayoutEffect, useState, useMemo, useCallback, useRef } from 'react';
 import { Link } from 'react-router-dom';
 import {
   DollarSign,
@@ -48,21 +48,72 @@ import {
 } from '../lib/paymentDateCheck';
 import { daysSinceBusinessDate, parseLocalDate, todayInBusinessTz } from '../lib/dateUtils';
 import { Sentry } from '../lib/sentry';
+import { usePaymentRecovery } from '../hooks/usePaymentRecovery';
+import PaymentRecoveryNotice from '../components/invoices/PaymentRecoveryNotice';
 import { useIdempotencyKey } from '../hooks/useIdempotencyKey';
 import { isDefinitiveRpcRejection } from '../lib/idempotency';
 import { useUnsavedChanges } from '../hooks/useUnsavedChanges';
 import { hasPageAccess } from '../lib/pagePermissions';
 import { fetchAllRows, pageWithList } from '../lib/pagedRead';
 import { isWholeCentDollarInput, MONEY_PRECISION_MESSAGE, parseDollarsToCents } from '../lib/parseCents';
-import { formatCents as fmt } from '../lib/money';
+import { centsToDollarInput, formatExactCents } from '../lib/money';
 import type { PaymentAllocationEntry, PaymentAllocationResult, InvoiceType } from '../types';
 import { toSentryError } from '../lib/sentryError';
 import EarlyPayLine from '../components/invoices/EarlyPayLine';
-import { earlyPayLine, earlyPayMatch, earlyPayMissedText, earlyPayTotal, formatEarlyPayDate, type EarlyPayRowInput } from '../lib/earlyPay';
+import { readPaymentDiscounts } from '../lib/paymentDiscountReceipt';
+import { earlyPayLine, earlyPayMatch, earlyPayMissedText, earlyPayTotal, formatEarlyPayDate, type EarlyPayLineState, type EarlyPayRowInput } from '../lib/earlyPay';
 
 /* ─── Helpers ──────────────────────────────────────────────────────────── */
 
-const toDollarDisplay = (cents: number): string => (cents / 100).toFixed(2);
+// allocate_payment records the amount in a numeric(12,2) audit description.
+const PAYMENT_MAX_CENTS = 999_999_999_999;
+const PAYMENT_LIMIT_MESSAGE = 'Enter $9,999,999,999.99 or less.';
+const exceedsLimit = (cents: number) => !Number.isSafeInteger(cents) || cents > PAYMENT_MAX_CENTS;
+
+function paymentLimitProblem(payment: PaymentEntry): string | null {
+  if (exceedsLimit(payment.cents)) return PAYMENT_LIMIT_MESSAGE;
+  let total = 0;
+  for (const { amount_cents } of payment.allocations) {
+    if (exceedsLimit(amount_cents)) return PAYMENT_LIMIT_MESSAGE;
+    total += amount_cents;
+    if (total > PAYMENT_MAX_CENTS) return PAYMENT_LIMIT_MESSAGE;
+  }
+  return null;
+}
+
+const formatPaymentCents = (cents: number): string =>
+  Number.isSafeInteger(cents) ? formatExactCents(BigInt(cents)) : 'Amount out of range';
+
+// heldInput: typed text that cannot be allocated yet (over the limit, or a comma group still being typed). It stays on
+// the row to finish or correct; allocated_cents keeps the last accepted amount, and nothing can be sent meanwhile.
+type PaymentRow = PaymentAllocationEntry & { heldInput?: string };
+
+/** The text of the invoice box being typed in, and the cents it stands for. */
+interface LineEdit { id: string; cents: number; text: string }
+
+function allocationDisplay(row: PaymentRow, edit: LineEdit | null): string {
+  if (edit?.id === row.invoice_id && edit.cents === row.allocated_cents) return edit.text;
+  return row.heldInput ?? (row.allocated_cents > 0 ? centsToDollarInput(row.allocated_cents) : '');
+}
+
+// "1," and "1,50" and "1,500,5": a comma group with digits still to come.
+const isUnfinishedGroup = (text: string) => /^\d{1,3}(?:,\d{3})*,\d{0,2}$/.test(text.trim().replace(/^\$\s*/, ''));
+const heldProblem = (text: string) => (isUnfinishedGroup(text) ? 'Finish the amount, such as 1,500.00.' : PAYMENT_LIMIT_MESSAGE);
+
+function allocationError(row: PaymentRow): string | null {
+  if (row.heldInput !== undefined) return heldProblem(row.heldInput);
+  return row.allocated_cents > row.balance_cents ? 'Exceeds balance' : null;
+}
+
+function allocationColors(row: PaymentRow): string {
+  if (row.allocated_cents > row.balance_cents) return 'border-red-300 focus:ring-red-200 bg-red-50';
+  return row.allocated_cents > 0
+    ? 'border-crx-green focus:ring-crx-green/20 bg-crx-green-light/30'
+    : 'border-gray-200 focus:ring-crx-green/20';
+}
+
+// Undo, or a Fill the check covers. Without one, the invoice's amount box takes the focus after Undo.
+const hasUsableButton = (line: EarlyPayLineState) => line.kind === 'filled' || ('canFill' in line && line.canFill);
 
 // Compare two calendar dates, so a 23- or 25-hour Chicago day still counts as one.
 function invoiceAge(invoiceDate: string, businessToday: string): number {
@@ -79,6 +130,9 @@ function readCheckAmount(input: string) {
   const bare = input.trim().replace(/^\$\s*/, '');
   if (bare.includes(',') && !/^\d{1,3}(,\d{3})+(\.\d*)?$/.test(bare)) return invalid;
   const plain = bare.replace(/,/g, '');
+  if (/^\d+(?:\.\d{0,2})?$/.test(plain) && exceedsLimit(parseDollarsToCents(plain) ?? 0)) {
+    return { cents: 0, problem: PAYMENT_LIMIT_MESSAGE };
+  }
   if (!isWholeCentDollarInput(plain)) {
     return /^\d*\.\d{3,}$/.test(plain) ? { cents: 0, problem: MONEY_PRECISION_MESSAGE } : invalid;
   }
@@ -92,7 +146,7 @@ export function autoAllocate(
   checkCents: number,
   invoices: { id: string; balance_cents: number }[],
 ): Map<string, number> {
-  if (!Number.isFinite(checkCents) || checkCents <= 0) return new Map();
+  if (exceedsLimit(checkCents) || checkCents <= 0) return new Map();
   const result = new Map<string, number>();
   let remaining = checkCents;
   for (const inv of invoices) {
@@ -145,8 +199,25 @@ interface PaymentToConfirm {
 
 const STALE_LIST_MESSAGE = "This customer's open invoices changed since you allocated. The amounts were cleared: allocate the check again.";
 
+/** A payment whose reply was lost or unusable, so it may be saved. */
+interface UncertainPayment { cents: number; hadAllocations: boolean; farm: string; draftCleared: boolean }
+
+// Once its split is cleared, "Apply again" as it stands would send the whole check to prepay.
+function uncertainMessage({ cents, hadAllocations, farm, draftCleared }: UncertainPayment, hasAllocations: boolean): string {
+  const amount = formatPaymentCents(cents);
+  if (draftCleared) {
+    return `The ${amount} payment for ${farm} may already be saved. Check with the office before entering any other payment, `
+      + `or choose ${farm}, enter that same check exactly as before and click Apply Payment.`;
+  }
+  return `The ${amount} payment may already be saved. ${hadAllocations && !hasAllocations
+    ? `Its invoice amounts were cleared. Allocate the same ${amount} check again, then click Apply Payment,`
+    : 'Click Apply Payment again without changing anything,'} or check with the office before entering it again.`;
+}
+
 const prepayMessage = (cents: number): string =>
-  `No invoices allocated. ${fmt(cents)} will be added as prepay credit. Continue?`;
+  Number.isSafeInteger(cents)
+    ? `No invoices allocated. ${formatPaymentCents(cents)} will be added as prepay credit. Continue?`
+    : 'No invoices allocated. The check amount is out of range. Cancel and correct it before continuing.';
 
 // A payment received before its invoice existed is usually a wrong date: the statement would show it first.
 const laterInvoiceMessage = (numbers: string[], day: string): string =>
@@ -188,8 +259,49 @@ function paymentDateHelper(day: string, today: string, keptFromLastCheck: boolea
 
 /* ─── Component ────────────────────────────────────────────────────────── */
 
-export default function PaymentAllocation() {
-  const { profile, role, deniedPages } = useAuth();
+function paymentArgs(
+  payment: PaymentEntry,
+  actor: string,
+  idemKey: string,
+  paymentDate?: string,
+  token?: string,
+) {
+  return {
+    p_customer_id: payment.customerId,
+    p_total_cents: payment.cents,
+    p_allocations: payment.allocations,
+    p_payment_method: payment.method,
+    p_reference_number: payment.reference || undefined,
+    p_check_number: payment.checkNumber || undefined,
+    p_payment_date: paymentDate,
+    p_notes: payment.notes || undefined,
+    p_expected_open_invoices: payment.openInvoices,
+    p_confirm_duplicate_token: token,
+    p_performed_by: actor,
+    p_idempotency_key: idemKey,
+  };
+}
+
+// The reply must describe the payment that was sent. allocate_payment pays each invoice exactly what was asked and
+// puts the rest in prepay, and a replay returns the first reply to the same request, so an honest reply always matches.
+function requireConfirmedReceipt(result: PaymentAllocationResult, payment: PaymentEntry) {
+  const allocated = payment.allocations.reduce((sum, a) => sum + a.amount_cents, 0);
+  const count = (n: number) => Number.isSafeInteger(n) && n >= 0;
+  if (result?.success !== true || !/^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i.test(result.allocation_set_id)
+    || !count(result.total_allocated_cents) || !count(result.prepay_created_cents) || !count(result.invoices_paid)
+    || result.total_allocated_cents !== allocated || result.prepay_created_cents !== payment.cents - allocated) {
+    throw new Error('Payment was not confirmed. Check Payment History or ask the office before entering it again.');
+  }
+}
+
+export default function PaymentsPage() {
+  const { profile } = useAuth();
+  const [session, setSession] = useState(0);
+  return <PaymentAllocation key={`${profile?.id}:${session}`} focusCustomer={session > 0} onChecked={() => setSession(n => n + 1)} />;
+}
+
+function PaymentAllocation({ onChecked, focusCustomer }: { onChecked: () => void; focusCustomer: boolean }) {
+  const { profile, role, deniedPages, isSignedInAs } = useAuth();
   // Pay full balance totals the invoices on screen. Only an admin sees all of a customer's
   // invoices; a sales rep sees only their own, so the total could be short of what the farm owes.
   const canPayFullBalance = role === 'admin';
@@ -198,6 +310,7 @@ export default function PaymentAllocation() {
   // True from the first save attempt until one is confirmed: a retry must reach allocate_payment, which
   // replays a save that committed before its reply was lost even if the month has since been closed.
   const saveUnresolvedRef = useRef(false);
+  const recovery = usePaymentRecovery(profile?.id ?? '', onChecked);
 
   // Customer: the shared customer box (type to search, arrow keys, Enter to choose).
   const [selectedCustomer, setSelectedCustomer] = useState<CustomerOption | null>(null);
@@ -229,7 +342,8 @@ export default function PaymentAllocation() {
   const [paymentDateRefused, setPaymentDateRefused] = useState<string | null>(null);
 
   // Invoice list + allocations
-  const [invoices, setInvoices] = useState<PaymentAllocationEntry[]>([]);
+  const [invoices, setInvoices] = useState<PaymentRow[]>([]);
+  const [lineEdit, setLineEdit] = useState<LineEdit | null>(null);
   const [loadingInvoices, setLoadingInvoices] = useState(false);
   // The last invoice load failed: an error shows instead of "no open invoices".
   const [invoicesFailed, setInvoicesFailed] = useState(false);
@@ -250,9 +364,12 @@ export default function PaymentAllocation() {
   const earlyPayPrior = useRef(new Map<string, Map<string, number>>());
   // Only the newest saved check's discount read may set the success card.
   const discountReadSeq = useRef(0);
+  const [discountStatus, setDiscountStatus] = useState<'checking' | 'incomplete' | null>(null);
 
   // A refused edited retry: stays on screen until the next attempt, a toast is too short for it.
   const [retryRefused, setRetryRefused] = useState(false);
+  // The notice about it stays until that payment is settled.
+  const [uncertainPayment, setUncertainPayment] = useState<UncertainPayment | null>(null);
 
   // A payment waiting on the user's answer. Each holds what was validated, so the answer saves exactly that.
   const [paymentToConfirm, setPaymentToConfirm] = useState<PaymentToConfirm | null>(null);
@@ -271,6 +388,11 @@ export default function PaymentAllocation() {
     mountedRef.current = true;
     return () => { mountedRef.current = false; };
   }, []);
+
+  // Continue on the earlier-payment notice opens this blank form: start at the Customer box.
+  useEffect(() => {
+    if (focusCustomer) document.getElementById('payment-customer')?.focus();
+  }, [focusCustomer]);
 
   useEffect(() => {
     if (!selectedCustomer || !focusAmountAfterPick.current) return;
@@ -292,6 +414,7 @@ export default function PaymentAllocation() {
     const isCurrent = () => mountedRef.current && seq === invoiceLoadSeq.current;
     setLoadingInvoices(true);
     // The previous customer's invoices must never stay on screen to be paid against.
+    setLineEdit(null);
     if (!keepAllocations) setInvoices([]);
     // Every open invoice, page by page: a check could only be applied to the
     // customer's first 200 before (2026-10-20 Goal 4 part 2).
@@ -358,9 +481,9 @@ export default function PaymentAllocation() {
     const unchanged = prev.length === mapped.length
       && mapped.every((inv, i) => prev[i].invoice_id === inv.invoice_id && prev[i].balance_cents === inv.balance_cents);
     if (keepAllocations && unchanged) {
-      setInvoices(prev.map((inv, i) => ({ ...mapped[i], allocated_cents: inv.allocated_cents })));
+      setInvoices(prev.map((inv, i) => ({ ...mapped[i], allocated_cents: inv.allocated_cents, heldInput: inv.heldInput })));
     } else {
-      if (keepAllocations && prev.some((inv) => inv.allocated_cents > 0)) {
+      if (keepAllocations && prev.some((inv) => inv.allocated_cents > 0 || inv.heldInput)) {
         toast('warning', STALE_LIST_MESSAGE);
       }
       earlyPayPrior.current.clear();
@@ -391,6 +514,7 @@ export default function PaymentAllocation() {
     submitAttemptRef.current += 1;
     setPaymentToConfirm(null);
     setDuplicateToConfirm(null);
+    setUncertainPayment(earlier => earlier && { ...earlier, draftCleared: true });
     selectedCustomerIdRef.current = c.id;
     setSelectedCustomer(c);
     prepayReadSeq.current += 1;
@@ -408,12 +532,14 @@ export default function PaymentAllocation() {
     submitAttemptRef.current += 1;
     setPaymentToConfirm(null);
     setDuplicateToConfirm(null);
+    setUncertainPayment(earlier => earlier && { ...earlier, draftCleared: true });
     selectedCustomerIdRef.current = null;
     setSelectedCustomer(null);
     setCustomerBoxText(null);
     prepayReadSeq.current += 1;
     setPrepayBalanceCents(null);
     earlyPayPrior.current.clear();
+    setLineEdit(null);
     setInvoices([]);
     setCheckAmountInput('');
     setReferenceNumber('');
@@ -437,19 +563,57 @@ export default function PaymentAllocation() {
   /* ── Allocation helpers ────────────────────────────────────────────── */
 
   const { cents: checkCents, problem: checkAmountProblem } = readCheckAmount(checkAmountInput);
+  const totalAllocated = useMemo(
+    () => invoices.reduce((sum, inv) => sum + inv.allocated_cents, 0),
+    [invoices],
+  );
+  const heldText = invoices.find(inv => inv.heldInput !== undefined)?.heldInput;
+  // Why nothing can be totalled, filled or sent until an amount is finished or corrected, or null.
+  const amountsProblem = checkAmountProblem === PAYMENT_LIMIT_MESSAGE || exceedsLimit(totalAllocated)
+    ? PAYMENT_LIMIT_MESSAGE : heldText !== undefined ? heldProblem(heldText) : null;
+  const amountsBlocked = amountsProblem !== null;
 
-  const setAllocationForInvoice = useCallback((invoiceId: string, cents: number) => {
+  // cents null: the text is not a finished amount, so it is only held on the row.
+  const setAllocationForInvoice = useCallback((invoiceId: string, cents: number | null, input: string) => {
     // A manual edit supersedes this row's Fill and any amount a different Fill cleared here.
     earlyPayPrior.current.delete(invoiceId);
     for (const prior of earlyPayPrior.current.values()) prior.delete(invoiceId);
     setInvoices((prev) =>
       prev.map((inv) =>
-        inv.invoice_id === invoiceId ? { ...inv, allocated_cents: cents } : inv,
+        inv.invoice_id !== invoiceId ? inv : cents === null || exceedsLimit(cents)
+          ? { ...inv, heldInput: input }
+          : { ...inv, allocated_cents: cents, heldInput: undefined },
       ),
     );
   }, []);
 
+  const handleAllocationInput = (invoiceId: string, e: ChangeEvent<HTMLInputElement>) => {
+    // Reject the whole edit before the parser can drop a sign or clear an allocation.
+    setLineEdit(null);
+    const inputType = (e.nativeEvent as InputEvent).inputType ?? '';
+    const input = e.target.value === '.' && inputType === 'insertText' ? '0.' : e.target.value;
+    const amount = input.trim().replace(/^\$\s*/, '');
+    // Only while typing or deleting: a pasted "25,50" is a malformed amount and is refused below.
+    if (/^(?:insertText|insertCompositionText|delete)/.test(inputType) && isUnfinishedGroup(amount)) {
+      setAllocationForInvoice(invoiceId, null, e.target.value);
+      return;
+    }
+    if (input !== '' && !/^(?:(?:\d+|\d{1,3}(?:,\d{3})+)(?:\.\d*)?|\.\d+)$/.test(amount)) {
+      toast('error', 'Allocation unchanged. Enter an amount such as 25.00 without a sign, or clear the field.');
+      return;
+    }
+    const cents = parseDollarsToCents(amount);
+    if (cents === null) { toast('error', MONEY_PRECISION_MESSAGE); return; }
+    setAllocationForInvoice(invoiceId, cents, e.target.value);
+    // Keep the commas, decimal point and trailing zeros as typed only during keyboard entry.
+    // An amount over the limit keeps its own raw text on the row instead.
+    if (!exceedsLimit(cents) && e.currentTarget === document.activeElement) {
+      setLineEdit({ id: invoiceId, cents, text: amount });
+    }
+  };
+
   const handleAutoAllocate = useCallback(() => {
+    if (amountsBlocked) return;
     if (checkAmountProblem) {
       toast('error', checkAmountProblem);
       return;
@@ -469,12 +633,13 @@ export default function PaymentAllocation() {
         allocated_cents: allocMap.get(inv.invoice_id) || 0,
       })),
     );
-  }, [checkAmountProblem, checkCents, invoices, toast]);
+  }, [checkAmountProblem, checkCents, invoices, amountsBlocked, toast]);
 
   // Pays every open invoice in full, in the order and by the rules Auto-Allocate uses. It only
   // fills the screen: nothing is saved until Apply Payment, which checks everything as before.
   const handlePayFullBalance = useCallback(() => {
     if (!canPayFullBalance) return;
+    if (amountsBlocked) return;
     if (checkAmountProblem) {
       toast('error', checkAmountProblem);
       return;
@@ -491,9 +656,13 @@ export default function PaymentAllocation() {
       0,
     );
     if (fullBalanceCents <= 0) return;
+    if (exceedsLimit(fullBalanceCents)) {
+      toast('error', 'The full balance exceeds $9,999,999,999.99. Use Auto-Allocate for this payment.');
+      return;
+    }
     // A typed check smaller than the balance cannot pay it all; its amount is never changed here.
     if (checkCents < fullBalanceCents) {
-      toast('error', `This check is ${fmt(fullBalanceCents - checkCents)} short of the full balance of ${fmt(fullBalanceCents)}. Use Auto-Allocate to apply it oldest first.`);
+      toast('error', `This check is ${formatPaymentCents(fullBalanceCents - checkCents)} short of the full balance of ${formatPaymentCents(fullBalanceCents)}. Use Auto-Allocate to apply it oldest first.`);
       return;
     }
     const allocMap = autoAllocate(fullBalanceCents, owed);
@@ -504,21 +673,19 @@ export default function PaymentAllocation() {
         allocated_cents: allocMap.get(inv.invoice_id) || 0,
       })),
     );
-  }, [canPayFullBalance, checkAmountProblem, checkCents, invoices, toast]);
+  }, [canPayFullBalance, checkAmountProblem, checkCents, invoices, amountsBlocked, toast]);
 
   const handleClearAllocations = useCallback(() => {
     earlyPayPrior.current.clear();
-    setInvoices((prev) => prev.map((inv) => ({ ...inv, allocated_cents: 0 })));
+    setLineEdit(null);
+    setInvoices((prev) => prev.map((inv) => ({ ...inv, allocated_cents: 0, heldInput: undefined })));
   }, []);
 
   /* ── Computed values ──────────────────────────────────────────────── */
 
-  const totalAllocated = useMemo(
-    () => invoices.reduce((s, inv) => s + inv.allocated_cents, 0),
-    [invoices],
-  );
   const remaining = checkCents - totalAllocated;
-  const hasAllocations = totalAllocated > 0;
+  const exactBalance = Number.isSafeInteger(checkCents) && Number.isSafeInteger(totalAllocated);
+  const hasAllocations = totalAllocated > 0 || heldText !== undefined;
   const hasValidationError = useMemo(() => {
     return invoices.some((inv) => inv.allocated_cents > inv.balance_cents);
   }, [invoices]);
@@ -531,7 +698,7 @@ export default function PaymentAllocation() {
   const isCheck = paymentMethod === 'check';
 
   // M5: what each invoice's early-pay offer will do with what is allocated now (judged by the payment date).
-  const earlyPayRows = invoices.map((inv): EarlyPayRowInput & { id: string; number: string } => ({
+  const earlyPayRows = (amountsBlocked || checkAmountProblem ? [] : invoices).map((inv): EarlyPayRowInput & { id: string; number: string } => ({
     id: inv.invoice_id,
     number: inv.invoice_number,
     invoiceType: inv.invoice_type,
@@ -545,11 +712,11 @@ export default function PaymentAllocation() {
   }));
   const earlyPayLines = new Map(earlyPayRows.map((r) => [r.id, earlyPayLine({ ...r, unallocatedCents: checkCents - totalAllocated })]));
   const earlyPayDiscountCents = earlyPayTotal(earlyPayRows);
-  const earlyPayCheckMatch = checkCents > 0 ? earlyPayMatch(checkCents, earlyPayRows) : null;
+  const earlyPayCheckMatch = !customerBeingChanged && checkCents > 0 ? earlyPayMatch(checkCents, earlyPayRows) : null;
   // One polite announcement when a discount will be taken or has ended (the rows themselves are not live regions).
   const earlyPayStatus = earlyPayRows.flatMap((r) => {
     const line = earlyPayLines.get(r.id);
-    if (line?.kind === 'filled') return [`${r.number}: early-pay discount ${fmt(line.offerCents)} will be taken.`];
+    if (line?.kind === 'filled') return [`${r.number}: early-pay discount ${formatPaymentCents(line.offerCents)} will be taken.`];
     if (line?.kind === 'ended') return [`${r.number}: early-pay discount ended (payment date ${formatEarlyPayDate(line.paymentDate)}).`];
     return [];
   }).join(' ');
@@ -568,11 +735,9 @@ export default function PaymentAllocation() {
     // A row the Fill cleared is put back only if it is still clear (a later edit to it stays).
     setInvoices((prev) => prev.map((inv) => (!prior.has(inv.invoice_id) ? inv
       : inv.invoice_id === invoiceId || inv.allocated_cents === 0 ? { ...inv, allocated_cents: prior.get(inv.invoice_id) ?? 0 } : inv)));
-    // Undo can land on a line with no button (a part payment): then nothing waits to take the focus (Mason LOW 11).
-    const restored = prior.get(invoiceId) ?? 0;
-    earlyPayFocus.current = restored === 0 ? invoiceId : null;
+    earlyPayFocus.current = invoiceId;
   };
-  const focusEarlyPayButton = (invoiceId: string) => (el: HTMLButtonElement | null) => {
+  const focusEarlyPayControl = (invoiceId: string) => (el: HTMLButtonElement | HTMLInputElement | null) => {
     if (el && earlyPayFocus.current === invoiceId) {
       earlyPayFocus.current = null;
       el.focus();
@@ -580,7 +745,7 @@ export default function PaymentAllocation() {
   };
 
   // Typed payment details not yet saved: leaving the page (a link, Back, closing the tab) asks first.
-  const hasUnsavedPayment = !lastResult
+  const hasUnsavedPayment = !recovery.pending && !lastResult
     && (checkAmountInput.trim() !== '' || hasAllocations || referenceNumber.trim() !== '' || notes.trim() !== ''
       || paymentDateChanged);
   const leaveBlocker = useUnsavedChanges(hasUnsavedPayment);
@@ -596,6 +761,7 @@ export default function PaymentAllocation() {
   // Why Apply Payment cannot go ahead with what is on screen, or null.
   const entryProblem = (): string | null => {
     if (invoicesNotReady) return 'Wait for the open invoices to load before applying the check.';
+    if (amountsProblem) return amountsProblem;
     if (checkAmountProblem) return checkAmountProblem;
     if (checkCents <= 0) return 'Enter a check amount';
     if (totalAllocated > checkCents) return 'Allocations exceed check amount';
@@ -632,6 +798,7 @@ export default function PaymentAllocation() {
     setRetryRefused(false);
     setPaymentDateRefused(null);
     const attempt = ++submitAttemptRef.current;
+    setLineEdit(null);
     setSubmitting(true);
     const closedPeriod = await findClosedPeriod(payment.paymentDate);
     if (!mountedRef.current) return;
@@ -662,6 +829,19 @@ export default function PaymentAllocation() {
     toast('error', message);
   };
 
+  // The clerk left before the refusal came back and may believe the payment was recorded. The toast outlives this page,
+  // so it is shown only while the clerk who sent the payment is still the one signed in. Nothing else records the
+  // refusal, so it stays until dismissed.
+  const tellRefusedAfterLeaving = async (cents: number) => {
+    try {
+      const { data: { session }, error } = await supabase.auth.getSession();
+      if (error || !profile || session?.user.id !== profile.id || !isSignedInAs(profile.id)) return;
+    } catch { return; }
+    // This render belongs to the payment, so its customer is the one the payment was for.
+    const farm = selectedCustomer ? ` for ${selectedCustomer.farm_name}` : '';
+    toast('error', `The ${formatPaymentCents(cents)} payment${farm} you applied before leaving Payments was refused. It was not saved.`, { sticky: true });
+  };
+
   // Everything a refused or failed Apply Payment does: the warning, the retry-key bookkeeping, the message.
   const handleSaveFailure = (
     err: unknown,
@@ -685,6 +865,14 @@ export default function PaymentAllocation() {
       // Rolled back: the day Record Anyway sent no longer binds the next try.
       overrideDayByKeyRef.current.delete(allocatePaymentIdem.getKey());
     }
+    const uncertain = saveUnresolvedRef.current;
+    if (!mountedRef.current) {
+      if (!uncertain) void tellRefusedAfterLeaving(payment.cents);
+      return;
+    }
+    setUncertainPayment(uncertain ? {
+      cents: payment.cents, hadAllocations: payment.allocations.length > 0, farm: selectedCustomer?.farm_name ?? 'the earlier farm', draftCleared: false,
+    } : null);
     const dateRefusal = paymentDateRefusal(err, payment.paymentDate);
     if (duplicate) {
       // Nothing was saved. Ask only while this is still the attempt on screen and the page is open.
@@ -713,45 +901,50 @@ export default function PaymentAllocation() {
     override?: { token: string; paymentDate: string },
   ) => {
     if (!profile || submitAttemptRef.current !== attempt) return;
+    const problem = amountsProblem ?? paymentLimitProblem(payment);
+    if (problem) {
+      toast('error', problem);
+      return;
+    }
     // Not ready: the open warning stays, with its frozen request, so the next click sends it again.
     if (invoicesNotReady) {
       toast('error', 'Wait for the open invoices to load before applying the check.');
       return;
     }
     setPaymentToConfirm(null);
+    setLineEdit(null);
     setSubmitting(true);
     const earlierAttemptUnresolved = saveUnresolvedRef.current;
+    const idemKey = allocatePaymentIdem.getKey();
+    // Keep the original key and any Record Anyway day so a lost reply replays the same receipt.
+    const day = override?.paymentDate ?? (payment.dateChosen ? payment.paymentDate : overrideDayByKeyRef.current.get(idemKey));
+    const started = await recovery.begin({
+      customerId: payment.customerId,
+      cents: payment.cents,
+      paymentDate: day ?? todayInBusinessTz(),
+      override: !!override,
+    }, () => submitAttemptRef.current === attempt);
+    if (started === 'busy') return;
+    if (!started) {
+      setDuplicateToConfirm(null);
+      setSubmitting(false);
+      return;
+    }
     try {
-      const idemKey = allocatePaymentIdem.getKey();
+      if (!mountedRef.current || submitAttemptRef.current !== attempt) return;
       if (override) overrideDayByKeyRef.current.set(idemKey, override.paymentDate);
-      const args = {
-        p_customer_id: payment.customerId,
-        p_total_cents: payment.cents,
-        p_allocations: payment.allocations,
-        p_payment_method: payment.method,
-        p_reference_number: payment.reference || undefined,
-        p_check_number: payment.checkNumber || undefined,
-        // A date the user chose wins; otherwise the day Record Anyway sent under this key (until it is known not saved).
-        p_payment_date: override?.paymentDate ?? (payment.dateChosen ? payment.paymentDate : overrideDayByKeyRef.current.get(idemKey)),
-        p_notes: payment.notes || undefined,
-        p_expected_open_invoices: payment.openInvoices,
-      };
-      // One key for this check until it is confirmed: allocate_payment compares a retry's arguments with the
-      // first attempt's (the payment date and check number included), so an edited retry after a lost reply
-      // is refused instead of saving a second payment. A new key per date would let that edit save twice.
       saveUnresolvedRef.current = true;
-      const { data, error } = await supabase.rpc('allocate_payment', {
-        ...args,
-        p_confirm_duplicate_token: override?.token,
-        p_performed_by: profile.id,
-        p_idempotency_key: idemKey,
-      });
-
+      const args = paymentArgs(payment, profile.id, idemKey, day, override?.token);
+      const { data, error } = await supabase.rpc('allocate_payment', args);
       if (error) throw error;
       const result = assertRpcResult<PaymentAllocationResult>(data, 'allocate_payment');
+      requireConfirmedReceipt(result, payment);
+      recovery.confirmReceipt();
+      if (!mountedRef.current) return;
       allocatePaymentIdem.resetKey();
       overrideDayByKeyRef.current.delete(idemKey);
       saveUnresolvedRef.current = false;
+      setUncertainPayment(null);
       setDuplicateToConfirm(null);
       setLastResult(result);
       void readDiscountsTaken(payment.allocations.map((a) => a.invoice_id), new Map(earlyPayRows.flatMap((r) => {
@@ -759,44 +952,48 @@ export default function PaymentAllocation() {
         return line?.kind === 'filled' ? [[r.id, line.offerCents] as const] : [];
       })));
 
-      const parts = [`Applied ${fmt(result.total_allocated_cents)} to ${result.invoices_paid} invoice(s)`];
+      const parts = [`Applied ${formatPaymentCents(result.total_allocated_cents)} to ${result.invoices_paid} invoice(s)`];
       if (result.prepay_created_cents > 0) {
-        parts.push(`${fmt(result.prepay_created_cents)} added as prepay credit`);
+        parts.push(`${formatPaymentCents(result.prepay_created_cents)} added as prepay credit`);
       }
       toast('success', parts.join('. '));
     } catch (err: unknown) {
       handleSaveFailure(err, payment, attempt, override, earlierAttemptUnresolved);
+    } finally {
+      recovery.finish(saveUnresolvedRef.current);
+      setSubmitting(false);
     }
-    setSubmitting(false);
   };
 
-  // M5: which of the paid invoices took their early-pay discount (the database decides; a failed read only drops
-  // the phrase from the success card).
-  // Only the invoices this check was filled to take a discount on (Sol r1: not a discount an earlier check earned).
+  // Confirm only the invoices this check was filled to pay with a discount.
   const readDiscountsTaken = async (invoiceIds: string[], filled: Map<string, number>) => {
     const seq = ++discountReadSeq.current;
     setDiscountsTaken([]);
     setDiscountsMissed([]);
-    const offered = invoices.filter((inv) => invoiceIds.includes(inv.invoice_id) && filled.has(inv.invoice_id)).slice(0, 500);
-    if (offered.length === 0) return;
-    const { data, error } = await supabase.rpc('get_invoice_early_pay', { p_invoice_ids: offered.map((inv) => inv.invoice_id) });
-    if (error || !mountedRef.current || seq !== discountReadSeq.current) return;
-    let rows: Array<{ invoice_id: string; offer_cents: number; taken_cents: number; blocked: string | null; discount_date: string | null }>;
-    try { rows = assertRpcResult(data, 'get_invoice_early_pay'); } catch { return; }
-    if (!Array.isArray(rows)) return;
-    const numberOf = (id: string) => offered.find((inv) => inv.invoice_id === id)?.invoice_number ?? '';
+    const paid = new Set(invoiceIds);
+    const numbers = new Map(invoices
+      .filter(inv => paid.has(inv.invoice_id) && filled.has(inv.invoice_id))
+      .map(inv => [inv.invoice_id, inv.invoice_number]));
+    setDiscountStatus(numbers.size ? 'checking' : null);
+    if (!numbers.size) return;
+    const current = () => mountedRef.current && seq === discountReadSeq.current;
+    const rows = await readPaymentDiscounts([...numbers.keys()], current);
+    if (!rows || !current()) return;
+    setDiscountStatus(rows.length === numbers.size ? null : 'incomplete');
+    const numberOf = (id: string) => numbers.get(id) ?? '';
     setDiscountsMissed(rows.flatMap((d) => {
       const text = earlyPayMissedText(d, filled.get(d.invoice_id) ?? 0);
       return text ? [{ number: numberOf(d.invoice_id), text }] : [];
     }));
     setDiscountsTaken(rows
       .filter((d) => d.taken_cents > 0)
-      .map((d) => ({ number: offered.find((inv) => inv.invoice_id === d.invoice_id)?.invoice_number ?? '', cents: d.taken_cents })));
+      .map((d) => ({ number: numberOf(d.invoice_id), cents: d.taken_cents })));
   };
 
   /* ── Post-success actions ──────────────────────────────────────────── */
 
   const handleNextCheck = () => {
+    if (!recovery.continueReceipt()) return;
     // Keep customer, clear amounts
     startNextCheck();
     if (selectedCustomer) {
@@ -808,6 +1005,7 @@ export default function PaymentAllocation() {
   // A saved check's date stays for the next check, so a stack received on one day is entered in a row.
   // An unsaved check's date is dropped like its amount.
   const startNextCheck = () => {
+    discountReadSeq.current++;
     setCheckAmountInput('');
     setReferenceNumber('');
     setNotes('');
@@ -827,12 +1025,21 @@ export default function PaymentAllocation() {
   };
 
   const handleNewCustomer = () => {
+    if (!recovery.continueReceipt()) return;
     clearCustomer();
     startNextCheck();
     setPaymentMethod('check');
   };
 
   /* ── Render ──────────────────────────────────────────────────────── */
+  if (recovery.pending) {
+    return <PaymentRecoveryNotice
+      payment={recovery.pending}
+      message={recovery.message}
+      canSeeHistory={hasPageAccess(role, deniedPages ?? [], 'payment-history')}
+      onChecked={async () => { if (await recovery.acknowledge()) onChecked(); }}
+    />;
+  }
 
   return (
     <div className="space-y-4">
@@ -848,15 +1055,22 @@ export default function PaymentAllocation() {
             <CheckCircle className="w-6 h-6 text-crx-green shrink-0 mt-0.5" />
             <div className="flex-1">
               <p className="font-medium text-nav-dark">Payment Applied Successfully</p>
+              {recovery.message && <p role="alert">{recovery.message}</p>}
               <p className="text-sm text-secondary mt-1">
-                {fmt(lastResult.total_allocated_cents)} applied to {lastResult.invoices_paid} invoice(s)
+                {formatPaymentCents(lastResult.total_allocated_cents)} applied to {lastResult.invoices_paid} invoice(s)
                 {lastResult.prepay_created_cents > 0 && (
-                  <> &middot; {fmt(lastResult.prepay_created_cents)} added as prepay credit</>
+                  <> &middot; {formatPaymentCents(lastResult.prepay_created_cents)} added as prepay credit</>
                 )}
                 {discountsTaken.map((d) => (
-                  <span key={d.number} className="font-semibold text-emerald-800"> &middot; early-pay discount {fmt(d.cents)} taken on {d.number}</span>
+                  <span key={d.number} className="font-semibold text-emerald-800"> &middot; early-pay discount {formatPaymentCents(d.cents)} taken on {d.number}</span>
                 ))}
               </p>
+              {discountStatus && (
+                <p role="status" className="text-sm font-medium mt-1">
+                  {discountStatus === 'checking' ? 'Checking early-pay discounts…'
+                    : 'Payment saved. Some early-pay discounts could not be verified. Check the invoices before following up. Do not enter this payment again.'}
+                </p>
+              )}
               {discountsMissed.map((d) => (
                 <p key={d.number} role="status" className="text-sm font-medium text-amber-800 mt-1">{d.number}: {d.text}</p>
               ))}
@@ -929,7 +1143,7 @@ export default function PaymentAllocation() {
                 )}
                 {selectedCustomer && prepayBalanceCents !== null && prepayBalanceCents > 0 && (
                   <p className="mt-1 text-xs text-secondary">
-                    Prepay on account: <span className="font-medium text-crx-green">{fmt(prepayBalanceCents)}</span>
+                    Prepay on account: <span className="font-medium text-crx-green">{formatPaymentCents(prepayBalanceCents)}</span>
                     {canApplyPrepay && (
                       <>
                         {' · '}
@@ -1049,7 +1263,7 @@ export default function PaymentAllocation() {
                     Open Invoices for {selectedCustomer.farm_name}
                     {invoices.length > 0 && (
                       <span className="ml-2 text-secondary font-normal">
-                        ({invoices.length} invoice{invoices.length !== 1 ? 's' : ''}, {fmt(invoices.reduce((s, i) => s + i.balance_cents, 0))} outstanding)
+                        ({invoices.length} invoice{invoices.length !== 1 ? 's' : ''}, {formatPaymentCents(invoices.reduce((s, i) => s + i.balance_cents, 0))} outstanding)
                       </span>
                     )}
                   </h2>
@@ -1060,7 +1274,7 @@ export default function PaymentAllocation() {
                       icon={<Zap className="w-4 h-4" />}
                       onClick={handleAutoAllocate}
                       // Locked while the invoices (re)load: a re-pick keeps the old list on screen until the fresh one lands.
-                      disabled={submitting || customerBeingChanged || invoicesNotReady || checkCents <= 0 || invoices.length === 0}
+                      disabled={submitting || amountsBlocked || customerBeingChanged || invoicesNotReady || checkCents <= 0 || invoices.length === 0}
                     >
                       Auto-Allocate
                     </Button>
@@ -1071,7 +1285,7 @@ export default function PaymentAllocation() {
                         icon={<ListChecks className="w-4 h-4" />}
                         onClick={handlePayFullBalance}
                         showChevron={false}
-                        disabled={submitting || customerBeingChanged || invoicesNotReady || invoices.length === 0 || checkCents <= 0}
+                        disabled={submitting || amountsBlocked || customerBeingChanged || invoicesNotReady || invoices.length === 0 || checkCents <= 0}
                         title="Enter the check amount first. Fills every open invoice with its full balance; any extra becomes prepay credit. Nothing is saved until Apply Payment."
                       >
                         Pay full balance
@@ -1083,13 +1297,16 @@ export default function PaymentAllocation() {
                       icon={<RotateCcw className="w-4 h-4" />}
                       onClick={handleClearAllocations}
                       showChevron={false}
-                      disabled={submitting || invoicesNotReady || !hasAllocations}
+                      disabled={submitting || customerBeingChanged || invoicesNotReady || !hasAllocations}
                     >
                       Clear
                     </Button>
                   </div>
                 </div>
 
+                {exceedsLimit(totalAllocated) && (
+                  <p role="alert" className="mb-3 text-sm text-red-600">Combined allocations cannot exceed $9,999,999,999.99.</p>
+                )}
                 {earlyPayCheckMatch && !invoicesNotReady && (
                   <div className="mb-3 flex flex-wrap items-center gap-x-3 gap-y-1 text-[13px] leading-5 text-secondary">
                     <span className="flex min-w-0 flex-[1_1_16rem] items-start gap-1.5">
@@ -1139,9 +1356,11 @@ export default function PaymentAllocation() {
                       <tbody>
                         {invoices.map((inv) => {
                           const age = invoiceAge(inv.invoice_date, businessToday);
-                          const overAllocated = inv.allocated_cents > inv.balance_cents;
+                          const amountError = allocationError(inv);
+                          const errorId = `allocation-error-${inv.invoice_id}`;
                           const earlyPay = earlyPayLines.get(inv.invoice_id) ?? { kind: 'none' as const };
                           const lineId = `early-pay-${inv.invoice_id}`;
+                          const focusAmount = !hasUsableButton(earlyPay);
                           return (
                             <Fragment key={inv.invoice_id}>
                             <tr className={`${earlyPay.kind === 'none' ? 'border-b border-gray-50' : ''} hover:bg-gray-25`}>
@@ -1158,43 +1377,29 @@ export default function PaymentAllocation() {
                                   {age}d
                                 </Badge>
                               </td>
-                              <td className="py-2.5 px-3 text-right text-secondary">{fmt(inv.total_amount_cents)}</td>
-                              <td className="py-2.5 px-3 text-right font-medium text-red-600">{fmt(inv.balance_cents)}</td>
+                              <td className="py-2.5 px-3 text-right text-secondary">{formatPaymentCents(inv.total_amount_cents)}</td>
+                              <td className="py-2.5 px-3 text-right font-medium text-red-600">{formatPaymentCents(inv.balance_cents)}</td>
                               <td className="py-2.5 px-3 text-right">
                                 <div className="relative inline-block">
                                   <span className="absolute left-2 top-1/2 -translate-y-1/2 text-gray-400 text-xs">$</span>
                                   <input
+                                    ref={focusAmount ? focusEarlyPayControl(inv.invoice_id) : undefined}
                                     aria-label={`Allocate to ${inv.invoice_number}`}
-                                    aria-describedby={earlyPay.kind === 'none' ? undefined : lineId}
+                                    aria-describedby={[amountError && errorId, earlyPay.kind !== 'none' && lineId].filter(Boolean).join(' ') || undefined}
                                     type="text"
-                                    value={inv.allocated_cents > 0 ? toDollarDisplay(inv.allocated_cents) : ''}
-                                    placeholder="0.00"
-                                    disabled={submitting}
-                                    onChange={(e) => {
-                                      // Reject the whole edit before the parser can drop a sign or clear an allocation.
-                                      const input = e.target.value;
-                                      const amount = input.trim().replace(/^\$\s*/, '');
-                                      const invalid = 'Allocation unchanged. Enter an amount such as 25.00 without a sign, or clear the field.';
-                                      if (input !== '' && !/^(?:(?:\d+|\d{1,3}(?:,\d{3})+)(?:\.\d*)?|\.\d+)$/.test(amount)) {
-                                        toast('error', invalid);
-                                        return;
-                                      }
-                                      const cents = parseDollarsToCents(amount);
-                                      if (cents === null) { toast('error', MONEY_PRECISION_MESSAGE); return; }
-                                      if (!Number.isSafeInteger(cents)) { toast('error', invalid); return; }
-                                      setAllocationForInvoice(inv.invoice_id, cents);
-                                    }}
-                                    className={`w-[120px] pl-5 pr-2 py-1.5 text-sm text-right border rounded-lg focus:outline-none focus:ring-2 ${
-                                      overAllocated
-                                        ? 'border-red-300 focus:ring-red-200 bg-red-50'
-                                        : inv.allocated_cents > 0
-                                          ? 'border-crx-green focus:ring-crx-green/20 bg-crx-green-light/30'
-                                          : 'border-gray-200 focus:ring-crx-green/20'
-                                    }`}
+                                    inputMode="decimal"
+                                    aria-invalid={amountError !== null}
+                                    value={allocationDisplay(inv, lineEdit)}
+                                    onFocus={(e) => e.currentTarget.select()}
+                                    onBlur={() => setLineEdit(null)}
+                                    placeholder={Number.isSafeInteger(inv.allocated_cents) ? '0.00' : 'Out of range'}
+                                    disabled={submitting || customerBeingChanged}
+                                    onChange={(e) => handleAllocationInput(inv.invoice_id, e)}
+                                    className={`w-[120px] pl-5 pr-2 py-1.5 text-sm text-right border rounded-lg focus:outline-none focus:ring-2 ${allocationColors(inv)}`}
                                   />
                                 </div>
-                                {overAllocated && (
-                                  <p className="text-xs text-red-500 mt-0.5">Exceeds balance</p>
+                                {amountError && (
+                                  <p id={errorId} role={amountError === PAYMENT_LIMIT_MESSAGE ? 'alert' : undefined} className="text-xs text-red-500 mt-0.5">{amountError}</p>
                                 )}
                               </td>
                             </tr>
@@ -1203,11 +1408,12 @@ export default function PaymentAllocation() {
                                 <td colSpan={7} className="px-3 pb-3 pt-0">
                                   <div className="sticky left-3 w-[calc(100cqw-24px)]">
                                     <EarlyPayLine
-                                      ref={focusEarlyPayButton(inv.invoice_id)}
+                                      ref={focusAmount ? undefined : focusEarlyPayControl(inv.invoice_id)}
                                       id={lineId}
                                       state={earlyPay}
+                                      showPrepay={exactBalance}
                                       invoiceNumber={inv.invoice_number}
-                                      disabled={submitting}
+                                      disabled={submitting || customerBeingChanged}
                                       onFill={(cents) => fillEarlyPay(inv.invoice_id, cents)}
                                       onUndo={() => undoEarlyPay(inv.invoice_id)}
                                     />
@@ -1226,12 +1432,16 @@ export default function PaymentAllocation() {
             </Card>
           )}
 
+          {recovery.message && <p role="alert" className="text-sm text-red-600">{recovery.message}</p>}
+          {uncertainPayment && !retryRefused && !submitting && (
+            <p role="alert" className="text-sm text-red-600">{uncertainMessage(uncertainPayment, hasAllocations)}</p>
+          )}
           {retryRefused && (
             <p role="alert" className="text-sm text-red-600">{PAYMENT_RETRY_REFUSED_MESSAGE}</p>
           )}
 
           {/* Summary Bar: stays on screen (above the phone's bottom bar) while a long invoice list scrolls. */}
-          {selectedCustomer && checkCents > 0 && (
+          {selectedCustomer && !amountsBlocked && checkCents > 0 && (
             <Card
               role="region"
               aria-label="Payment totals"
@@ -1241,32 +1451,32 @@ export default function PaymentAllocation() {
                 <div className="flex flex-wrap gap-x-6 gap-y-1 text-sm">
                   <div>
                     <span className="text-secondary">Check Total:</span>{' '}
-                    <span className="font-semibold text-nav-dark">{fmt(checkCents)}</span>
+                    <span className="font-semibold text-nav-dark">{formatPaymentCents(checkCents)}</span>
                   </div>
                   <div>
                     <span className="text-secondary">Allocated:</span>{' '}
-                    <span className="font-semibold text-nav-dark">{fmt(totalAllocated)}</span>
+                    <span className="font-semibold text-nav-dark">{formatPaymentCents(totalAllocated)}</span>
                   </div>
                   <div>
                     <span className="text-secondary">Remaining:</span>{' '}
                     <span
                       className={`font-semibold ${
-                        remaining === 0
+                        !exactBalance ? 'text-secondary' : remaining === 0
                           ? 'text-crx-green'
                           : remaining > 0
                             ? 'text-amber-600'
                             : 'text-red-600'
                       }`}
                     >
-                      {fmt(Math.abs(remaining))}
-                      {remaining > 0 && ' → Prepay'}
-                      {remaining < 0 && ' over-allocated!'}
+                      {exactBalance ? formatPaymentCents(Math.abs(remaining)) : 'Amount out of range'}
+                      {exactBalance && remaining > 0 && ' → Prepay'}
+                      {exactBalance && remaining < 0 && ' over-allocated!'}
                     </span>
                   </div>
                   {earlyPayDiscountCents > 0 && (
                     <div className="text-emerald-800">
                       <span className="hidden sm:inline">Early-pay discount</span><span className="sm:hidden">Discount</span>:{' '}
-                      <span className="font-semibold">{fmt(earlyPayDiscountCents)}</span>
+                      <span className="font-semibold">{formatPaymentCents(earlyPayDiscountCents)}</span>
                     </div>
                   )}
                 </div>
@@ -1274,7 +1484,9 @@ export default function PaymentAllocation() {
                   {remaining > 0 && (
                     <div className="flex items-center gap-1 text-xs text-amber-600 mr-2">
                       <AlertTriangle className="w-3.5 h-3.5" />
-                      <span>{fmt(remaining)} will become a prepay credit</span>
+                      <span>{exactBalance
+                        ? formatPaymentCents(remaining) + ' will become a prepay credit'
+                        : 'Prepay preview unavailable. Amount out of range.'}</span>
                     </div>
                   )}
                   <Button
@@ -1282,6 +1494,7 @@ export default function PaymentAllocation() {
                     onClick={handleSubmit}
                     loading={submitting}
                     disabled={
+                      recovery.reloadRequired ||
                       customerBeingChanged ||
                       invoicesNotReady ||
                       paymentDateError !== null ||

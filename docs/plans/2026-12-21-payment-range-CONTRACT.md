@@ -1,0 +1,21 @@
+# Payment range (#4251)
+
+Mason decided on 2026-12-21 to stop amounts above $9,999,999,999.99 on standalone Payments. The approved ceiling is 999999999999 cents inclusive. Staging 67145e406e, supabase/migrations/20270429001200_check_receipt_scope_and_binding.sql:506, records every new allocate_payment in the same transaction with a numeric(12,2) audit amount. $10 billion cannot fit. The screen currently permits it. The limit is below floating display ambiguity, and #4053 separately covers larger displayed amounts. No autofill per #2438. Use the existing parser and precision refusal. Malformed input is separate (#4042, #4048).
+
+## Screen and failure behavior
+
+Only PaymentAllocation.tsx, focused tests and this plan. No new database behavior, authorization, storage or query. Existing server authority for active admin, office and sales reps, invoice ownership, retry keys and saved records remains unchanged. A screen restriction cannot replace the database and cannot rely on recovering lost digits from a sent number. No production state assumption.
+
+Compare whole cents before showing previews, changing amounts automatically or sending. Keep an oversized check visible. An oversized invoice keeps its typed text and previous valid allocation until corrected or explicitly cleared. Preserve other rows. Show the field error “Enter $9,999,999,999.99 or less.” Also flag a combined allocation over the limit outside the totals bar, even with no check entered. Suppress prepay and discount previews and prevent Apply, Auto, Pay full, Fill and Undo on an invalid draft. Never silently convert an oversized value to prepay. Clear must enable for invalid-only invoice drafts and wipe errors and amounts. Treat those edits as unsaved. Retain invoice text only on unchanged same-customer reload. Discard on list replacement, changed balances, switching customers and a fresh check, with the existing changed-list warning (#2661). The check field follows its existing lifecycle.
+
+Auto and full use only supported checks and safe positive balance inputs. Auto may distribute a smaller check against a larger total. Refuse full balances over the ceiling without replacing the split. A permitted Fill fits the valid check. Undo can restore a combined split above the ceiling, so detect it like any excessive total and prevent sending until corrected. A frozen request is rechecked immediately before executeSubmit sends, including duplicate override. No send or key reset on refusal. No amount, receipt or access change for valid requests.
+
+## Proof
+
+Local Chrome at 390 and 1440 with invented invoices reproduced Apply enabled above the ceiling. Component tests and local browser verify limit and next cent, overflow, manual corrections, Clear, Auto, Pay full, combined overflow, change of customer or refresh, prepay and confirmation. Assert no write for rejected entries and ordinary payment payload after correction. Existing duplicate and entry tests remain green. These are screen checks only, no new backend contract or live payment. Roll back by reverting this PR. No open decisions.
+
+## Targeted review resolutions
+
+When a value has a third fractional digit, then the existing precision error wins. When the amount exceeds the ceiling, then the offending text stays editable. A toast alone could leave an apparently valid earlier split available to post, so keep and block that text. When the sole invoice draft is invalid, then leaving warns, Clear works, an unchanged reload retains the draft, and a changed-list reload discards it with the same warning as a valid allocation. When sign-out from this or another tab is cancelled, then the local draft stays. Confirmed sign-out discards it across both, with no payment sent (local walkthrough). The test spec and decision record are also in scope.
+
+When an invalid row exists, then no Fill or Undo can act. When Undo or manual editing leaves the total too large, then Apply stays unavailable. When an oversized check or allocation exists, then no confirmation or override may submit it. Check the frozen snapshot too. When a valid check is corrected, then existing payment warnings and key handling remain in force. Test in components with simulated calls, plus a local walkthrough with an invalid draft. Track Invoice Detail and Prepay validation separately.

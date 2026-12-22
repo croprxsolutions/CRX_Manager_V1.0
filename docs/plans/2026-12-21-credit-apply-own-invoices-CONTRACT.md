@@ -39,7 +39,7 @@ Database cases run on a full-chain local replay as the signed-in `authenticated`
 - P11 When an admin becomes a sales rep while their credit waits, then the sales rep rule applies; a rep deactivated during the wait is refused.
 - P12 When the same request is sent twice at once, then both get one result and one ledger row exists; also when the saved key is removed as expired during a retry's wait (the proof removes the row).
 - Catalog: attributes and grants are unchanged, the file refuses to run outside one transaction, the reverse restores the previous body, and the candidate applies again.
-- Screen (`InvoiceDetail.test.tsx`): Apply credit is offered or not for each owner combination, the credit list is filtered, and the empty list is explained.
+- Screen (`InvoiceDetail.test.tsx`, and `scripts/local-app/e2e/credit-apply-own-invoices.spec.ts` in the running app): Apply credit is offered or not for each owner combination, the credit list is filtered, and the empty list is explained.
 
 ## Challenge (gpt-6.3-astra, high, 2026-12-21; packet review, 95 items)
 

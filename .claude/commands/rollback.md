@@ -26,4 +26,4 @@ State the diagnosis in one plain-English sentence ("the 2:10pm site deploy broke
 ## Step 4: Verify and log
 
 1. **Verify the rollback worked:** load https://croprxsolutions.app (or retry the failing action / hit the endpoint) and confirm the error is gone. Show Mason what you ran and what you saw — "done = ran and proven".
-2. **Log the incident:** add an entry to `docs/CHANGELOG.md` — what broke, when, what was rolled back, and the follow-up fix still owed. Rolling back is a stopgap; the real fix still goes through `/ship`.
+2. **Log the incident:** add a new `docs/changelog.d/<YYYY-MM-DD>-<slug>.md` file — what broke, when, what was rolled back, and the follow-up fix still owed. Rolling back is a stopgap; the real fix still goes through `/ship`.

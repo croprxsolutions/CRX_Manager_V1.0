@@ -20,11 +20,11 @@ Mason does not type this command name. Treat plain-English requests like these a
 
 On top of it, **this loop deliberately launches the hunter with no database connector**: `scripts/codex-hunt.mjs` passes `--ignore-user-config`, which drops the Supabase/Vercel/GitHub/Sentry plugins for that run, so Codex hunts against repo + migration files and **Claude does the live-DB grounding**. That is a workflow choice for this loop, **not** a limit on Codex.
 
-> **Do not restate this as "Codex cannot reach the live database."** Codex's Supabase access is write-enabled by Mason's 2026-08-14 decision (`docs/manual/DECISION_LOG.md`) — `.codex/config.toml` declares `read_only=false` with database features. Two caveats on the *current* state (verified 2026-08-19): that tracked entry's OAuth grant is still dead — real `invalid_grant` / `failed to refresh OAuth tokens for server supabase` runtime errors in the Codex session logs as recently as 2026-08-17 — so it carries essentially no traffic; and the channel that actually served Codex's Supabase calls when last observed is the built-in `codex_apps/supabase` App connector, whose scope is an **owner-only toggle in the Codex app's own settings, not represented in or verified by any file in this repo**. Capability here is unproven in both directions; never write a workflow doc that asserts Codex has, or lacks, live-DB reach as a fact. A stale version of this sentence propagated into `docs/plans/2026-08-18-product-data-model-PRD.md` (that file lives on branch `claude/product-data-storage-58ba26`, not on `main`) and misled an executor.
+> **Do not restate this as "Codex cannot reach the live database."** Codex's Supabase access is write-enabled by Mason's 2026-08-14 decision (`docs/manual/DECISION_LOG.md`) — `.codex/config.toml` declares `read_only=false` with database features. Whether it works at a given moment depends on a sign-in and on an owner-only setting in the Codex app, and no file in this repo shows either. Never write a workflow doc that asserts Codex has, or lacks, live-DB reach as a fact; check it when it matters.
 
 ## Branch, scope, state
 
-- **Branch:** an isolated debug branch (based on `main`) in a **fresh dedicated worktree** — check `git worktree list` live before starting; do NOT reuse a torn-down path (e.g. `C:\CRX_MainDebug` was torn down 2026-07-01 — a path that "exists" may be a revived or half-deleted leftover). Stay on the debug branch — never commit to `main` or any feature branch, and **never edit a sibling worktree another session is actively working in** (again: `git worktree list` is the source of truth, not memory).
+- **Branch:** an isolated debug branch (based on `origin/staging`) in a **fresh dedicated worktree** — check `git worktree list` live before starting; do NOT reuse a torn-down path (e.g. `C:\CRX_MainDebug` was torn down 2026-07-01 — a path that "exists" may be a revived or half-deleted leftover). Stay on the debug branch — never commit to `main`, `staging` or any feature branch, and **never edit a sibling worktree another session is actively working in** (again: `git worktree list` is the source of truth, not memory).
 - **Scope order:** the billing / money engine first (where ~80% of past bugs lived), then a broad whole-app sweep. **1–3 subsystem keys per cycle** keeps Codex's hunt focused and under the timeout.
 - **State dir:** `docs/audits/codex-driven-bug-hunt/` — `LEDGER.json` (every candidate + dedupe key + tier + status), `REPORT.md` (Mason's morning read), `PHASE-PLAN.md` (subsystem queue + drained markers). Initialize them on the first run.
 
@@ -57,7 +57,7 @@ On top of it, **this loop deliberately launches the hunter with no database conn
 ### Step 0 — Resume state + SAFETY SELF-TEST (abort the loop if either check fails)
 ```bash
 git rev-parse --abbrev-ref HEAD     # must be the debug branch, NOT main/feature
-git fetch origin main && git rev-list --left-right --count origin/main...HEAD
+git fetch origin staging && git rev-list --left-right --count origin/staging...HEAD
 
 # (a) SCRIPT sanity: the guard logic itself must DENY a push.
 echo '{"tool_name":"Bash","tool_input":{"command":"git push origin HEAD"}}' | node .claude/hooks/loop-guard.mjs

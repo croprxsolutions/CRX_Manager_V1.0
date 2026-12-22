@@ -37,7 +37,7 @@
 -- idempotency-body-check: exempt -- the wrapper checks the key (check_idempotency_intent) and the impl records it;
 --   the wrapper only rewrites the stored result and binds the receipt, as the 20270226163000 wrapper did.
 --
--- ORDERING: after 20270226163000. Not re-runnable (preflight refuses). Postflight pins the new body md5 4b6e982cbeb4c102b9d9169eeb106c2f.
+-- ORDERING: after 20270226163000. Not re-runnable (preflight refuses). Postflight pins the new body md5 2b147a27b39a426b696af42b45cdd9d7.
 
 SET LOCAL lock_timeout = '5s';
 
@@ -180,16 +180,18 @@ BEGIN
   -- (the pick key cascades), so no save can slip between the copy and the delete.
   IF v_replay IS NULL THEN
     PERFORM 1 FROM public.deliveries WHERE id = p_delivery_id FOR UPDATE;
-    -- 20270429220200: this save may have waited for the lock, so the caller is read again, FOR SHARE, as Unassigned does:
-    -- an access change made while it waited is seen, and a later one waits for this save.
-    SELECT pr.role, pr.denied_pages INTO v_role, v_denied
-      FROM public.profiles pr WHERE pr.id = v_actor AND pr.is_active = true FOR SHARE;
-    IF v_role IS DISTINCT FROM 'admin' AND v_role IS DISTINCT FROM 'sales_rep' THEN
-      RAISE EXCEPTION 'INSUFFICIENT_ROLE';
-    END IF;
-    IF v_role = 'sales_rep' AND 'deliveries' = ANY (COALESCE(v_denied, '{}'::text[])) THEN
-      RAISE EXCEPTION 'PAGE_ACCESS_DENIED: deliveries' USING ERRCODE = '42501';
-    END IF;
+  END IF;
+  -- 20270429220200: this call may have waited for the key or the delivery, so the caller is read again, FOR SHARE, as
+  -- Unassigned does: an access change made while it waited is seen, by a repeat of a finished save too, and a later one waits.
+  SELECT pr.role, pr.denied_pages INTO v_role, v_denied
+    FROM public.profiles pr WHERE pr.id = v_actor AND pr.is_active = true FOR SHARE;
+  IF v_role IS DISTINCT FROM 'admin' AND v_role IS DISTINCT FROM 'sales_rep' THEN
+    RAISE EXCEPTION 'INSUFFICIENT_ROLE';
+  END IF;
+  IF v_role = 'sales_rep' AND 'deliveries' = ANY (COALESCE(v_denied, '{}'::text[])) THEN
+    RAISE EXCEPTION 'PAGE_ACCESS_DENIED: deliveries' USING ERRCODE = '42501';
+  END IF;
+  IF v_replay IS NULL THEN
     IF EXISTS (SELECT 1 FROM public.deliveries WHERE id = p_delivery_id AND deleted_at IS NOT NULL) THEN
       RAISE EXCEPTION 'Delivery not found' USING ERRCODE = 'P0002';
     END IF;
@@ -565,7 +567,7 @@ DECLARE
 BEGIN
   IF v_oid IS NULL
      OR (SELECT count(*) FROM pg_proc WHERE pronamespace = 'public'::regnamespace AND proname = 'edit_delivery') <> 1
-     OR (SELECT md5(replace(prosrc, chr(13), '')) FROM pg_proc WHERE oid = v_oid) IS DISTINCT FROM '4b6e982cbeb4c102b9d9169eeb106c2f'
+     OR (SELECT md5(replace(prosrc, chr(13), '')) FROM pg_proc WHERE oid = v_oid) IS DISTINCT FROM '2b147a27b39a426b696af42b45cdd9d7'
      OR NOT (SELECT prosecdef FROM pg_proc WHERE oid = v_oid)
      OR (SELECT proconfig FROM pg_proc WHERE oid = v_oid) IS DISTINCT FROM ARRAY['search_path=public, pg_temp']::text[] THEN
     RAISE EXCEPTION 'EDIT_DELIVERY_SAVE_KEEPS_POSTFLIGHT: edit_delivery is not one reviewed SECURITY DEFINER signature';

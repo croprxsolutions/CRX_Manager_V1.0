@@ -56,7 +56,7 @@ Screen (component tests and the running app): a date-only save sends no lines; E
 
 ## Business decision
 
-**Settled (Mason, 2026-12-21: "Yes, refuse"):** every edit needs the Deliveries page. A sales rep whose page is off is refused (`PAGE_ACCESS_DENIED`), a repeat of an earlier save included. Admins are never limited. The check repeats under the delivery lock. The rule covers every way to edit a delivery: the Edit form, reschedule and change driver. Direct updates of a `deliveries` row are switched off for every signed-in user (nothing uses them, and one would skip these rules and the version check), as they already are for `delivery_items`. A driver taking an open delivery keeps their own check. Creating, cancelling, voiding and completing a delivery are not edits and are not changed here (#3637, #3652). `decision-log.d/2026-12-21-delivery-edit-needs-deliveries-page.md`.
+**Settled (Mason, 2026-12-21: "Yes, refuse"):** every edit needs the Deliveries page. A sales rep whose page is off is refused (`PAGE_ACCESS_DENIED`), a repeat of an earlier save included. Admins are never limited. The check repeats after every wait, for a repeat of a finished save too. The rule covers every way to edit a delivery: the Edit form, reschedule and change driver. Direct updates of a `deliveries` row are switched off for every signed-in user (nothing uses them, and one would skip these rules and the version check), as they already are for `delivery_items`. A driver taking an open delivery keeps their own check. Creating, cancelling, voiding and completing a delivery are not edits and are not changed here (#3637, #3652). `decision-log.d/2026-12-21-delivery-edit-needs-deliveries-page.md`.
 
 ## Challenge record
 

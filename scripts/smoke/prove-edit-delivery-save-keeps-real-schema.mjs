@@ -524,6 +524,22 @@ async function accessRaceCase() {
   }
   assert.equal(scalar(`SELECT scheduled_date || '|' || coalesce(assigned_driver::text, '-') FROM public.deliveries WHERE id = '${DEL4}';`), before);
   console.log('[access race] a reschedule or a driver change that was waiting when the page was turned off is refused too');
+  // A repeat of a finished save that is still waiting for its key when the page is turned off gets a refusal, not "saved".
+  setPages("'{}'");
+  const repeats = [waiting.replace('k-a1', 'k-a3'), siblingEdits(REP, 'k-a3').reschedule, siblingEdits(REP, 'k-a3').driver];
+  for (const sql of repeats) committed(sql, REP);
+  const keys = ['k-a3', 'k-a3-m', 'k-a3-d'].map((k) => `SELECT pg_advisory_xact_lock(hashtextextended('crx:idempotency:${k}', 0));`).join(' ');
+  const holdKeys = session(`${keys} SELECT pg_sleep(6);`, ADMIN);
+  const again = repeats.map((sql) => session(sql, REP, 1500));
+  await new Promise((r) => setTimeout(r, 3500));
+  assert.equal(scalar(`SELECT count(*) FROM pg_stat_activity WHERE wait_event = 'advisory' AND query ~ 'k-a3';`), '3', 'all three repeats are waiting');
+  raw(`UPDATE public.profiles SET denied_pages = ARRAY['deliveries'] WHERE id = '${REP}';`);
+  assert.equal((await holdKeys).code, 0);
+  for (const r of await Promise.all(again)) {
+    assert.notEqual(r.code, 0, r.out);
+    assert.match(r.out, /PAGE_ACCESS_DENIED: deliveries/);
+  }
+  console.log('[access race] a waiting repeat of a finished save, reschedule or driver change is refused as well');
 }
 
 // The reader in #2921: completing an edited delivery puts the kept tote number on the invoice line.

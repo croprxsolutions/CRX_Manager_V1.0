@@ -23,7 +23,7 @@ import { useCustomerParam } from '../../hooks/useCustomerParam';
 import { exportToCSV, fmtCSV } from '../../lib/csvExport';
 import { runCriticalAction } from '../../lib/criticalAction';
 import { Sentry } from '../../lib/sentry';
-import { MONEY_PRECISION_MESSAGE, parseDollarsToCents } from '../../lib/parseCents';
+import { POSITIVE_AMOUNT_MESSAGE, readDollarEntry } from '../../lib/parseCents';
 import { logActivity } from '../../lib/activityLogger';
 import { formatCents as fmt } from '../../lib/money';
 import { getIdempotencyBindingRejection } from '../../lib/idempotency';
@@ -298,15 +298,15 @@ export default function PrepaymentManagerPanel() {
     // A Prepayment Manager check's or an overpayment's amount is locked: send no balance (null keeps it), so notes and
     // reference still save even if the balance moved since the modal opened (Sol r14 MED 19).
     const locked = isPrepaymentCheck(editCredit) || isOverpayment(editCredit) || isOpeningCredit(editCredit);
-    const newBalanceCents = locked ? 0 : parseDollarsToCents(editForm.balance);
-    // null = refused for excess precision. Never let it through as 0: the RPC
-    // would wipe this live prepay bucket's balance to $0.
-    if (newBalanceCents === null) {
-      toast('error', MONEY_PRECISION_MESSAGE);
+    // Never let a blank or refused entry through as 0: the RPC would wipe this live prepay bucket's balance
+    // to $0.
+    if (!locked && !editForm.balance.trim()) {
+      toast('error', 'Enter the balance. Use 0 for none.');
       return;
     }
-    if (isNaN(newBalanceCents) || newBalanceCents < 0) {
-      toast('error', 'Balance must be a non-negative number');
+    const { cents: newBalanceCents, problem } = readDollarEntry(locked ? '0' : editForm.balance);
+    if (newBalanceCents === null) {
+      toast('error', problem === POSITIVE_AMOUNT_MESSAGE ? 'Enter a balance of 0 or more, such as $125.00.' : problem);
       return;
     }
 
@@ -495,33 +495,31 @@ export default function PrepaymentManagerPanel() {
       toast('error', 'Fill in customer, check #, and total amount');
       return;
     }
-    const totalCents = parseDollarsToCents(checkForm.total);
-    if (totalCents === null) { toast('error', `Check total: ${MONEY_PRECISION_MESSAGE}`); return; }
+    const { cents: totalCents, problem: totalProblem } = readDollarEntry(checkForm.total);
+    if (totalCents === null) { toast('error', `Check total: ${totalProblem}`); return; }
     if (totalCents <= 0) { toast('error', 'Total must be positive'); return; }
 
-    const validSplits = bucketSplits.filter((s) => s.label && parseFloat(s.amount) > 0);
+    // M3: use per-split exact cents to avoid float rounding mismatch. Every typed split is read before any is
+    // skipped, so a signed or malformed amount refuses the check by name instead of dropping its row.
+    const validSplits: { label: string; amount_cents: number }[] = [];
+    for (const [i, s] of bucketSplits.entries()) {
+      const { cents, problem } = readDollarEntry(s.amount);
+      if (cents === null) { toast('error', `Split ${s.label || i + 1}: ${problem}`); return; }
+      if (s.label && cents > 0) validSplits.push({ label: s.label, amount_cents: cents });
+    }
     if (validSplits.length === 0) { toast('error', 'Add at least one bucket split'); return; }
 
-    // M3: use per-split exact cents to avoid float rounding mismatch. A split
-    // with more than two decimals is refused by name — before this, it would
-    // have been truncated and the user told only that the totals disagreed.
-    const splitAmountsCents: number[] = [];
-    for (const s of validSplits) {
-      const c = parseDollarsToCents(s.amount);
-      if (c === null) { toast('error', `Split "${s.label}": ${MONEY_PRECISION_MESSAGE}`); return; }
-      splitAmountsCents.push(c);
-    }
-    const splitTotal = splitAmountsCents.reduce((sum, c) => sum + c, 0);
+    const splitTotal = validSplits.reduce((sum, s) => sum + s.amount_cents, 0);
     // Money is already integer cents here, so the totals must match exactly.
     if (splitTotal !== totalCents) {
-      toast('error', `Splits total ($${(splitTotal / 100).toFixed(2)}) must equal check total ($${checkForm.total})`);
+      toast('error', `Splits total ($${(splitTotal / 100).toFixed(2)}) must equal check total ($${(totalCents / 100).toFixed(2)})`);
       return;
     }
 
     await submitCheck({
       customerId: checkForm.customer_id,
       referenceNumber: checkForm.reference_number,
-      splits: validSplits.map((s, i) => ({ label: s.label, amount_cents: splitAmountsCents[i] })),
+      splits: validSplits,
       totalCents,
       bucketCount: validSplits.length,
     }, ++checkAttemptRef.current);
@@ -770,6 +768,12 @@ export default function PrepaymentManagerPanel() {
     },
   ];
 
+  // The New Check totals preview, read the same way the save reads them.
+  const previewTotal = readDollarEntry(checkForm.total);
+  const previewSplits = bucketSplits.map((s) => readDollarEntry(s.amount).cents);
+  const previewSplitCents = previewSplits.reduce<number>((sum, c) => sum + (c ?? 0), 0);
+  const previewMatches = !previewSplits.includes(null) && previewSplitCents === previewTotal.cents;
+
   return (
     <div className="space-y-4">
       {/* Header */}
@@ -1011,9 +1015,8 @@ export default function PrepaymentManagerPanel() {
             ) : (
               <Input
                 label="Balance ($)"
-                type="number"
-                step="0.01"
-                min="0"
+                type="text"
+                inputMode="decimal"
                 value={editForm.balance}
                 onChange={(e) => setEditForm({ ...editForm, balance: e.target.value })}
               />
@@ -1229,9 +1232,8 @@ export default function PrepaymentManagerPanel() {
             />
             <Input
               label="Total Amount *"
-              type="number"
-              step="0.01"
-              min="0"
+              type="text"
+              inputMode="decimal"
               value={checkForm.total}
               onChange={(e) => setCheckForm({ ...checkForm, total: e.target.value })}
               placeholder="10000.00"
@@ -1259,9 +1261,9 @@ export default function PrepaymentManagerPanel() {
                     ))}
                   </select>
                   <Input
-                    type="number"
-                    step="0.01"
-                    min="0"
+                    type="text"
+                    inputMode="decimal"
+                    aria-label={`Split ${idx + 1} amount`}
                     value={split.amount}
                     onChange={(e) => {
                       const updated = [...bucketSplits];
@@ -1296,15 +1298,15 @@ export default function PrepaymentManagerPanel() {
             <div className="bg-gray-50 p-3 rounded-lg">
               <div className="flex justify-between text-sm">
                 <span className="text-secondary">Check Total</span>
-                <span className="font-medium">${parseFloat(checkForm.total || '0').toFixed(2)}</span>
+                <span className="font-medium">{fmt(previewTotal.cents ?? 0)}</span>
               </div>
               <div className="flex justify-between text-sm mt-1">
                 <span className="text-secondary">Split Total</span>
                 <span className={`font-medium ${
-                  Math.abs(bucketSplits.reduce((s, b) => s + parseFloat(b.amount || '0'), 0) - parseFloat(checkForm.total || '0')) < 0.01
+                  previewMatches
                     ? 'text-crx-green' : 'text-red-600'
                 }`}>
-                  ${bucketSplits.reduce((s, b) => s + parseFloat(b.amount || '0'), 0).toFixed(2)}
+                  {fmt(previewSplitCents)}
                 </span>
               </div>
             </div>

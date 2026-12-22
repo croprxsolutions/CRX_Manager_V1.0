@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /**
- * Proves 20270429200100_dispatch_page_access_and_license_warning and
- * 20270429200200_staffing_changes_advance_job_version on a disposable real-schema PostgreSQL (never production).
+ * Proves 20270430110100_dispatch_page_access_and_license_warning and
+ * 20270430110200_staffing_changes_advance_job_version on a disposable real-schema PostgreSQL (never production).
  * Covers cases A1-A6, B1-B5, C1-C9 and R1 of docs/plans/2026-12-21-dispatch-db-fixes-CONTRACT.md.
  * Run: node scripts/smoke/prove-dispatch-db-fixes-real-schema.mjs (needs Docker)
  * UNDO_PATHS_CONTAINER=<name> UNDO_PATHS_REUSE=1 reuses an already built, not yet migrated container and keeps it.
@@ -19,8 +19,8 @@ import {
 } from './undo-paths/harness.mjs';
 
 const REUSE = process.env.UNDO_PATHS_REUSE === '1';
-const ACCESS = 'supabase/migrations/20270429200100_dispatch_page_access_and_license_warning.sql';
-const STAFFING = 'supabase/migrations/20270429200200_staffing_changes_advance_job_version.sql';
+const ACCESS = 'supabase/migrations/20270430110100_dispatch_page_access_and_license_warning.sql';
+const STAFFING = 'supabase/migrations/20270430110200_staffing_changes_advance_job_version.sql';
 const ACCESS_REVERSE = 'scripts/smoke/dispatch-page-access-license-reverse.sql';
 const STAFFING_REVERSE = 'scripts/smoke/staffing-changes-job-version-reverse.sql';
 const psqlArgs = ['exec', '-i', NAME, 'psql', '-U', 'postgres', '-d', 'postgres', '-X', '-qAt', '-v', 'ON_ERROR_STOP=1'];
@@ -470,7 +470,7 @@ async function main() {
   staffingCases({ fixed: true });
   await concurrencyCases();
 
-  if (REUSE) { applyOk(STAFFING_REVERSE); applyOk(ACCESS_REVERSE); psql("DELETE FROM supabase_migrations.schema_migrations WHERE version IN ('20270429200100', '20270429200200');"); }
+  if (REUSE) { applyOk(STAFFING_REVERSE); applyOk(ACCESS_REVERSE); psql("DELETE FROM supabase_migrations.schema_migrations WHERE version IN ('20270430110100', '20270430110200');"); }
   console.log('DISPATCH_DB_FIXES_PROOF_PASS');
 }
 

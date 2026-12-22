@@ -44,8 +44,10 @@ interface RemainderRow {
 export default function DeliveryRemainders() {
   const navigate = useNavigate();
   const { toast } = useToast();
-  const { profile, deniedPages } = useAuth();
+  const { profile, deniedPages, isSignedInAs } = useAuth();
   const canViewDeliveries = hasPageAccess(profile?.role ?? null, deniedPages, 'deliveries');
+  const canViewCustomers = hasPageAccess(profile?.role ?? null, deniedPages, 'customers');
+  const canViewOrders = hasPageAccess(profile?.role ?? null, deniedPages, 'orders');
   const isCurrentPage = useRef(false);
   useLayoutEffect(() => {
     isCurrentPage.current = true;
@@ -124,14 +126,15 @@ export default function DeliveryRemainders() {
   const customerCount = new Set(remainders.filter((r) => r.status === 'pending').map((r) => r.customer_id)).size;
 
   const handleCreateFollowup = async (deliveryId: string) => {
-    if (creating !== null) return;
+    if (creating !== null || !profile) return;
+    const startedBy = profile.id;
     const startedBrowserPath = window.location.pathname;
     setCreating(deliveryId);
     try {
       // Keyed per remainder row: a retry on row A reuses A's key, row B never redeems A's receipt.
       const { data, error } = await supabase.rpc('create_followup_delivery', {
         p_original_delivery_id: deliveryId,
-        p_performed_by: profile?.id,
+        p_performed_by: startedBy,
         p_idempotency_key: followupIdem.getKeyFor(deliveryId),
       });
       if (error) throw error;
@@ -141,6 +144,8 @@ export default function DeliveryRemainders() {
       // The mount check also covers leaving the page and returning before the reply.
       const stillOnStartingRoute = isCurrentPage.current
         && window.location.pathname === startedBrowserPath;
+      // The toast outlives this page, so only the person who started the follow-up may see its result.
+      if (!isSignedInAs(startedBy)) return;
       toast('success', `Follow-up delivery ${followupResult.delivery_number} created with ${followupResult.item_count} item(s)`);
       if (stillOnStartingRoute) {
         if (canViewDeliveriesRef.current) {
@@ -151,7 +156,7 @@ export default function DeliveryRemainders() {
       }
     } catch (err: unknown) {
       Sentry.captureException(toSentryError(err), { extra: { context: 'create_followup_delivery' } });
-      toast('error', sanitizeError(err));
+      if (isSignedInAs(startedBy)) toast('error', sanitizeError(err));
     } finally {
       setCreating(null);
     }
@@ -163,12 +168,14 @@ export default function DeliveryRemainders() {
       header: 'Customer',
       sortable: true,
       render: (row) => (
-        <button
-          onClick={(e) => { e.stopPropagation(); navigate(`/customers/${row.customer_id}`); }}
-          className="text-crx-green hover:underline font-medium"
-        >
-          {row.customer_name}
-        </button>
+        canViewCustomers ? (
+          <button
+            onClick={(e) => { e.stopPropagation(); navigate(`/customers/${row.customer_id}`); }}
+            className="text-crx-green hover:underline font-medium"
+          >
+            {row.customer_name}
+          </button>
+        ) : <span className="font-medium">{row.customer_name}</span>
       ),
     },
     {
@@ -214,14 +221,14 @@ export default function DeliveryRemainders() {
       key: 'order_number',
       header: 'Order',
       render: (row) =>
-        row.order_number && row.order_id ? (
+        row.order_number && row.order_id && canViewOrders ? (
           <button
             onClick={(e) => { e.stopPropagation(); navigate(`/orders/${row.order_id}`); }}
             className="text-crx-green hover:underline text-sm"
           >
             {row.order_number}
           </button>
-        ) : '-',
+        ) : row.order_number || '-',
     },
     {
       key: 'status',

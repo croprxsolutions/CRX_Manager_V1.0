@@ -3314,9 +3314,9 @@ const MUTATOR_INVENTORY_EXEMPT: Record<string, string> = {
   set_primary_customer_contact: 'convergent primary-contact promotion; replays settle to the same single-primary state; SECURITY INVOKER under customer RLS',
   settle_applied_record_acres: 'trigger-only derived-acre recomputation; direct client EXECUTE is revoked',
   _advance_jobs_on_crew_delete:
-    'BEFORE DELETE row trigger on ground_crews (#3540, 20270429200200) that only advances updated_at on open jobs still holding a dispatched row for the crew; the deleter owns the write; Postgres refuses direct calls of a trigger function and every API-role EXECUTE is revoked. Prune once the candidate is in the generated snapshot.',
+    'BEFORE DELETE row trigger on ground_crews (#3540, 20270430110200) that only advances updated_at on open jobs still holding a dispatched row for the crew; the deleter owns the write; Postgres refuses direct calls of a trigger function and every API-role EXECUTE is revoked. Prune once the candidate is in the generated snapshot.',
   _sync_job_location_dispatch_on_applicator_qualify:
-    'KI-28 row trigger on profiles, re-emitted by #3540 (20270429200200): adds missing dispatch rows for a newly active applicator and advances only those jobs; ON CONFLICT DO NOTHING is replay-safe; Postgres refuses direct calls of a trigger function and every API-role EXECUTE is revoked',
+    'KI-28 row trigger on profiles, re-emitted by #3540 (20270430110200): adds missing dispatch rows for a newly active applicator and advances only those jobs; ON CONFLICT DO NOTHING is replay-safe; Postgres refuses direct calls of a trigger function and every API-role EXECUTE is revoked',
   _field_acres_advance_jobs:
     'AFTER UPDATE OF total_acres/override_acres/measured_acres trigger on fields (20270429140000 round 29) that only touches the open jobs on that field so their version advances; Postgres refuses direct calls of a trigger function and every API-role EXECUTE is revoked; a repeat touch is convergent',
   _job_applied_info_advances_job:

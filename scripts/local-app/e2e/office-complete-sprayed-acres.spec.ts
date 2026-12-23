@@ -63,6 +63,7 @@ function removeJob(c: Case) {
   localSql(`BEGIN; SET LOCAL session_replication_role = replica;
     DELETE FROM public.idempotency_keys WHERE result->>'job_id' = '${c.job}' OR result::text LIKE '%${c.job}%';
     DELETE FROM public.activity_feed WHERE related_entity_id = '${c.job}' OR description LIKE '%${c.jobNumber}%';
+    DELETE FROM public.invoice_shares WHERE invoice_id IN (SELECT id FROM public.invoices WHERE job_id = '${c.job}');
     DELETE FROM public.invoice_items WHERE invoice_id IN (SELECT id FROM public.invoices WHERE job_id = '${c.job}');
     DELETE FROM public.invoices WHERE job_id = '${c.job}';
     DELETE FROM public.application_record_fields WHERE application_record_id IN (SELECT id FROM public.application_records WHERE source_type = 'job' AND source_id = '${c.job}');
@@ -163,6 +164,21 @@ test('two growers are each billed for the acres typed for their own field', asyn
     expect(filed(c)).toEqual({ fields: { 'Invented North': 10, 'Invented South': 20 }, gallons: 7.5 });
     // 2.5 Gal x $27 + 10 ac x $8, and 5 Gal x $27 + 20 ac x $8.
     expect(await invoiceTotals(page, c)).toEqual({ 'Invented North Farm': 14_750, 'Invented South Farm': 29_500 });
+  } finally {
+    removeJob(c);
+  }
+});
+
+test('a grower whose field was not sprayed gets no bill', async ({ page }) => {
+  test.setTimeout(90_000);
+  const c = makeCase();
+  try {
+    insertJob(c, { status: 'in_progress', twoGrowers: true });
+    const form = await openCompletion(page, c, process.env.LOCAL_TEST_EMAIL!, process.env.LOCAL_TEST_PASSWORD!);
+    await expect(form.getByLabel(/Invented North/)).toHaveValue('30');
+    await form.getByLabel(/Invented South/).fill('0');
+    await confirmAndSend(page, 'Invented North: 30; Invented South: 0. Total 30 of 80 planned acres.');
+    expect(await invoiceTotals(page, c)).toEqual({ 'Invented North Farm': 44_250 });
   } finally {
     removeJob(c);
   }

@@ -479,4 +479,64 @@ describe('JobDetail — acres sprayed on Complete Job (#3269)', () => {
     await waitFor(() => expect(calls('complete_job')).toHaveLength(1));
     expect(sent()).toMatchObject({ expected_job_updated_at: 't2', field_acres: [{ field_id: 'f1', acres_applied: '30' }] });
   });
+
+  it('when someone else starts it between the read and Start, asks for another look and does not claim the start', async () => {
+    const reply = done;
+    mockRpc.mockImplementation((fn: string) => {
+      if (fn === 'complete_job') return Promise.resolve(reply());
+      if (fn !== 'start_job') return Promise.resolve({ data: null, error: null });
+      dbStatus = 'in_progress'; current = { ...current, updated_at: 't2' };
+      return Promise.resolve({ data: { success: true, already_started: true }, error: null });
+    });
+    const dialog = await openOn(thirtyOfEighty(), 'scheduled');
+    await box(dialog);
+    await submitAndConfirm(dialog);
+    await waitFor(() => expect(mockToast).toHaveBeenCalledWith('warning', expect.stringMatching(/^This job or its logged acres changed/)));
+    expect(calls('complete_job')).toHaveLength(0);
+    await submitAndConfirm(dialog);
+    await waitFor(() => expect(calls('complete_job')).toHaveLength(1));
+  });
+
+  it('an applicator whose job is gone when they confirm is told so and the form closes', async () => {
+    who.role = 'applicator';
+    answer(done);
+    const dialog = await openOn(thirtyOfEighty({ applicator_id: 'user-1' }), 'in_progress');
+    await box(dialog);
+    const read = mockFrom.getMockImplementation()!;
+    mockFrom.mockImplementation((t: string) => (t === 'jobs_crew' ? buildChain({ data: null, error: null }) : read(t)));
+    await submitAndConfirm(dialog);
+    await waitFor(() => expect(mockToast).toHaveBeenCalledWith('warning', expect.stringContaining('can no longer be opened here')));
+    expect(calls('complete_job')).toHaveLength(0);
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Complete Job' })).toBeNull());
+  });
+
+  it('Clear entries while the acres are still loading does not bring the old acres back', async () => {
+    let dialog = await openOn(thirtyOfEighty(), 'in_progress');
+    fireEvent.change(await box(dialog), { target: { value: '25' } });
+    fireEvent.change(within(dialog).getByLabelText('Wind Direction'), { target: { value: 'NW' } });
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }));
+    const read = mockFrom.getMockImplementation()!;
+    let release = () => {};
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    mockFrom.mockImplementation((t: string) => {
+      const c = read(t);
+      if (t === 'jobs') c.then = (ok: (v: unknown) => unknown, no: (e: unknown) => unknown) => gate.then(() => ({ data: { ...current, status: dbStatus }, error: null })).then(ok, no);
+      return c;
+    });
+    dialog = await openDialog();
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Clear entries' }));
+    await act(async () => { release(); });
+    expect(await box(dialog)).toHaveValue('30');
+  });
+
+  it('a read that lands after the form was closed does not drop the typed acres unseen', async () => {
+    let dialog = await openOn(thirtyOfEighty(), 'in_progress');
+    fireEvent.change(await box(dialog), { target: { value: '25' } });
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }));
+    current = { ...current, job_applied_records: [logged('p1', 45)] };
+    dialog = await openDialog();
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }));
+    dialog = await openDialog();
+    expect(await box(dialog)).toHaveValue('45');
+  });
 });

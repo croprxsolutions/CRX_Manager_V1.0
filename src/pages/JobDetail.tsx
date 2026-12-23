@@ -4217,10 +4217,11 @@ export default function JobDetail() {
       p_idempotency_key: startJobIdem.getKeyFor(id!),
     });
     if (error) throw error;
-    assertRpcResult(data, 'start_job');
+    const result = assertRpcResult<{ already_started?: boolean }>(data, 'start_job');
     startJobIdem.resetKeyFor(id!);
     // The page must not go on saying Scheduled if the completion then stops. A full reload would drop the weather typed so far.
     if (stillOnThisJob()) setStatus('in_progress');
+    return { alreadyStarted: result.already_started === true };
   };
 
   const reportCompletionFailure = (err: unknown, attempt: CompletionAttempt, stillHere: boolean) => {
@@ -4241,6 +4242,11 @@ export default function JobDetail() {
     toast('error', completeMsg.includes('Not authorized to complete this job')
       ? 'This job is split with another applicator or crew — the office will complete and close it.'
       : started + completeMsg);
+  };
+
+  const closeCompleteForm = () => {
+    completionAcres.close();
+    setShowCompleteModal(false);
   };
 
   const handleComplete = async () => {
@@ -6312,7 +6318,7 @@ export default function JobDetail() {
 
       {/* Complete Job Modal */}
       {/* #3439: while Complete is saving, the form is locked and cannot close, so nothing typed after submit is lost. */}
-      <Modal open={showCompleteModal} onClose={() => { if (!completing) setShowCompleteModal(false); }} closeDisabled={completing} title="Complete Job">
+      <Modal open={showCompleteModal} onClose={() => { if (!completing) closeCompleteForm(); }} closeDisabled={completing} title="Complete Job">
         <form className="space-y-4" onSubmit={(event) => {
           event.preventDefault();
           if (!completing && !fetchingWeather && completionAcres.validate()) setShowCompleteConfirm(true);
@@ -6365,7 +6371,7 @@ export default function JobDetail() {
             </div>
           </div>
           <div className="flex justify-end gap-2 pt-2">
-            <Button variant="secondary" onClick={() => setShowCompleteModal(false)}>Cancel</Button>
+            <Button variant="secondary" onClick={closeCompleteForm}>Cancel</Button>
             <Button type="submit" icon={<Check className="w-4 h-4" />} loading={completing} disabled={completing || fetchingWeather || !completionAcres.ready}>
               Complete Job
             </Button>
@@ -6544,7 +6550,7 @@ export default function JobDetail() {
         onClose={() => setShowCompleteConfirm(false)}
         onConfirm={() => { setShowCompleteConfirm(false); handleComplete(); }}
         title="Complete Job"
-        message={completionAcres.review?.fields.length && completionAcres.checked
+        message={completionAcres.review && completionAcres.checked
           ? confirmAcresMessage(completionAcres.review, completionAcres.checked)
           : 'Complete this job? This will deduct inventory and create application records.'}
         confirmLabel="Complete Job"

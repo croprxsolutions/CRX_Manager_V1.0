@@ -74,15 +74,16 @@ describe('what the boxes start at', () => {
     expect(suggestAcres(r)).toEqual({ a: '0.3' });
     expect(r.fields[0].passCount).toBe(2);
   });
-  it('never suggests more than a plan with a long decimal', async () => {
-    const r = await review({ job_fields: [field('a', 66.66666666666667)] });
-    expect(Number(suggestAcres(r).a)).toBeLessThanOrEqual(66.66666666666667);
-    expect(checkAcres(r, suggestAcres(r)).errors).toEqual({});
+  it('keeps a plan with many decimals as stored, and rounds down only one no box can hold', async () => {
+    const kept = await review({ job_fields: [field('a', 80.123456789)] });
+    expect(suggestAcres(kept)).toEqual({ a: '80.123456789' });
+    expect(checkAcres(kept, suggestAcres(kept)).errors).toEqual({});
+    expect(suggestAcres(await review({ job_fields: [field('a', 66.66666666666667)] }))).toEqual({ a: '66.66666666' });
   });
 });
 
 describe('what may be sent', () => {
-  it.each(['', '  ', '12e', '-5', '1e2', '30,5', '+30', '0x10', '30.', '1.123456789'])('refuses %j and names the field', async (text) => {
+  it.each(['', '  ', '12e', '-5', '1e2', '30,5', '+30', '0x10', '30.', '1.1234567890123'])('refuses %j and names the field', async (text) => {
     const c = checkAcres(await review(), { a: text });
     expect(c.errors.a).toContain('A');
     expect(c.payload).toEqual([]);
@@ -113,7 +114,13 @@ describe('what may be sent', () => {
     const r = await review({ job_applied_records: [pass('p1', [{ field_id: 'a', applied_acres: 30 }])] });
     expect(acresNotes(r, { a: '25' }).a).toBe('The log says 30 acres.');
     expect(acresNotes(r, { a: '30' })).toEqual({});
+    expect(acresNotes(r, { a: '85' }).a).toBe('The log says 30 acres. More than planned.');
   });
+});
+
+it('the confirm box names the customer on a job with no fields too', async () => {
+  const r = await review({ job_fields: [] });
+  expect(confirmAcresMessage(r, checkAcres(r, {}))).toContain('for Smith Farm?');
 });
 
 describe('what counts as a change', () => {
@@ -152,26 +159,32 @@ describe('reads that must not look like "nothing logged"', () => {
     expect(checkAcres(r, { a: '90' }).errors).toEqual({});
     expect(checkAcres(r, { a: '91' }).errors.a).toBeTruthy();
   });
-  it('an applicator reads the crew view in one select, asks for no prices, shares or products, and gets the version', async () => {
-    let table = ''; let columns = '';
+  it('an applicator reads the crew views, asks for no prices or percentages, and gets the version and the products', async () => {
+    const asked: Record<string, string> = {};
     from.mockImplementation((t: string) => {
-      table = t;
-      const c = chain({ data: job({ job_chemicals: undefined, job_field_shares: undefined, job_location_dispatches: undefined, job_fields: [field('a', 0)] }), error: null });
-      c.select = (text: string) => { columns = text; return c; };
+      const c = chain({
+        data: t === 'jobs_crew' ? job({ job_chemicals: undefined, job_field_shares: undefined, job_fields: [field('a', 0)] })
+          : t === 'job_chemicals_crew' ? [{ id: 'q', quantity: 20 }] : [],
+        error: null,
+      });
+      c.select = (text: string) => { asked[t] = text; return c; };
       return c;
     });
     const r = await readCompletionReview('job-1', false);
-    expect(table).toBe('jobs_crew');
-    expect(columns).not.toMatch(/price|share|chemical|cost/);
+    expect(Object.keys(asked)).toEqual(['jobs_crew', 'job_chemicals_crew', 'job_field_shares_crew']);
+    expect(Object.values(asked).join()).not.toMatch(/price|cost|pct|bills_customer/);
     expect(r.updatedAt).toBe('t1');
-    // Products are unknown to them, so all zeros is stopped before Start.
     expect(checkAcres(r, { a: '0' }).errors['']).toMatch(/cancel the job/);
+  });
+  it('an applicator is stopped when the products cannot be read', async () => {
+    from.mockImplementation((t: string) => chain(t === 'jobs_crew' ? { data: job(), error: null } : { data: null, error: { message: 'down' } }));
+    await expect(readCompletionReview('job-1', false)).rejects.toEqual({ message: 'down' });
   });
 });
 
 describe('awkward log rows', () => {
-  it('a one-field pass with a typed total of 0 is a known 0; one with no total is not', async () => {
-    expect(suggestAcres(await review({ job_applied_records: [pass('p1', [], 0)] }))).toEqual({ a: '0' });
+  it('a one-field pass with no field line and no acres, as a weather-only entry saves, leaves the box blank', async () => {
+    expect(suggestAcres(await review({ job_applied_records: [pass('p1', [], 0)] }))).toEqual({ a: '' });
     expect(suggestAcres(await review({ job_applied_records: [pass('p1', [])] }))).toEqual({ a: '' });
   });
   it('a pass line with no field counts as tied to none', async () => {

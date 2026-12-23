@@ -4,7 +4,7 @@ import { sanitizeError } from '../../lib/db';
 import { isDefinitiveRpcRejection } from '../../lib/idempotency';
 import { toSentryError } from '../../lib/sentryError';
 import {
-  CompletionAcresUnreadableError, acresNotes, checkAcres, readCompletionReview, suggestAcres,
+  CompletionAcresUnreadableError, CompletionJobGoneError, acresNotes, checkAcres, readCompletionReview, suggestAcres,
   type CheckedAcres, type CompletionReview, type TypedAcres,
 } from './completionAcres';
 
@@ -78,7 +78,13 @@ export function useCompletionAcres(jobId: string | undefined, office: boolean) {
   /** The job now. Throws when it is not the job on screen; a finished one passes only after this form sent a completion. */
   const recheck = async (): Promise<CompletionReview> => {
     const read = ++readRef.current;
-    const next = await readCompletionReview(jobId!, office);
+    let next: CompletionReview;
+    try {
+      next = await readCompletionReview(jobId!, office);
+    } catch (err) {
+      if (err instanceof CompletionJobGoneError) throw new CompletionReviewChangedError(err.message, true);
+      throw err;
+    }
     if (next.status !== 'scheduled' && next.status !== 'in_progress') {
       if (completeSentRef.current && next.status !== 'cancelled') return next;
       throw new CompletionReviewChangedError(`This job is already ${next.status}. Nothing was completed here.`, true);
@@ -97,19 +103,21 @@ export function useCompletionAcres(jobId: string | undefined, office: boolean) {
    * compare again. Returns the job version the acres were checked against. Fills `attempt` as it goes, so a failure can
    * say what already happened. Leaving the page does not stop it: the person confirmed, and half done is worse.
    */
-  const prepare = async (attempt: CompletionAttempt, start: () => Promise<void>): Promise<string> => {
+  const prepare = async (attempt: CompletionAttempt, start: () => Promise<{ alreadyStarted: boolean }>): Promise<string> => {
     let now = await recheck();
     attempt.foundFinished = now.status !== 'scheduled' && now.status !== 'in_progress';
     if (now.status === 'scheduled') {
       startSentRef.current = true;
       try {
-        await start();
+        const { alreadyStarted } = await start();
+        // Someone else started it since the read: the compare below then asks for another look.
+        startSentRef.current = !alreadyStarted;
+        attempt.startedHere = startSentRef.current;
       } catch (err) {
         if (isDefinitiveRpcRejection(err)) startSentRef.current = false;
         else attempt.startedHere = 'maybe';
         throw err;
       }
-      attempt.startedHere = true;
       now = await recheck();
     }
     completeSentRef.current = true;
@@ -123,6 +131,8 @@ export function useCompletionAcres(jobId: string | undefined, office: boolean) {
     notes: review ? acresNotes(review, typed) : {},
     errors: showErrors && checked ? checked.errors : {},
     ready: review !== null,
+    /** The form was closed: a read still on its way no longer counts. */
+    close: () => { readRef.current++; },
     setAcres: (fieldId: string, value: string) => {
       touchedRef.current = true;
       setTyped((prev) => ({ ...prev, [fieldId]: value }));
@@ -134,6 +144,8 @@ export function useCompletionAcres(jobId: string | undefined, office: boolean) {
     },
     clear: () => {
       if (review) setTyped(suggestAcres(review));
+      // Still loading: forget what the typed acres belonged to, so the read brings its own suggestions.
+      else reviewRef.current = null;
       setShowErrors(false);
       setDraft(null);
       touchedRef.current = false;

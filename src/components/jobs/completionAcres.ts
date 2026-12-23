@@ -8,7 +8,7 @@ import { supabase } from '../../lib/db';
 
 /** Acres are compared and added as whole hundred-millionths, so 0.1 + 0.2 is 0.3. The database keeps every decimal. */
 const SCALE = 10 ** 8;
-const ACRES_TEXT = /^(\d{1,7}(\.\d{1,8})?|\.\d{1,8})$/;
+const ACRES_TEXT = /^(\d{1,7}(\.\d{1,12})?|\.\d{1,12})$/;
 
 type Num = number | string | null | undefined;
 
@@ -40,10 +40,10 @@ interface JobRead {
   application_service_bills_customer?: boolean | null;
   application_service_vendor_id?: string | null;
   job_fields: FieldRead[] | null;
-  /** Left out of an applicator's read. */
+  /** An applicator's come from the crew view, without prices. */
   job_chemicals?: Array<{ id: string; quantity: Num }> | null;
   job_field_shares?: Array<{ id: string }> | null;
-  job_location_dispatches?: Array<{ id: string }> | null;
+  job_location_dispatches: Array<{ id: string }> | null;
   job_applied_records: PassRead[] | null;
 }
 
@@ -51,6 +51,7 @@ export interface CompletionField {
   fieldId: string;
   name: string;
   planned: number;
+  planText: string;
   /** Acres logged for this field, or null when no pass names it. */
   logged: number | null;
   passCount: number;
@@ -86,14 +87,17 @@ const JOB_COLUMNS = `status, updated_at, customer_id, application_service_id, ap
   job_field_shares(id, field_id, customer_id, split_pct, is_primary),
   job_location_dispatches(id, job_field_id, applicator_id, crew_id, dispatch_status),
   job_applied_records(${PASS_COLUMNS})`;
-/** What crew may read: no prices, shares or products. The version still catches a change to those. */
+/** What crew may read: no prices, share percentages or billing settings. The version still catches a change to those. */
 const JOB_CREW_COLUMNS = `status, updated_at, customer_id, application_service_id, applicator_id, ground_crew_id, vehicle_id,
   total_acres, job_date, season, carrier_rate_gpa, customer:customers_crew(farm_name),
   job_fields(${FIELD_COLUMNS}),
+  job_location_dispatches(id, job_field_id, applicator_id, crew_id, dispatch_status),
   job_applied_records(${PASS_COLUMNS})`;
 
 /** The job could not be read, or holds a number that is not an acreage: never treated as "nothing to enter". */
 export class CompletionAcresUnreadableError extends Error {}
+/** No row came back: cancelled, deleted or given to someone else since the page opened. */
+export class CompletionJobGoneError extends CompletionAcresUnreadableError {}
 
 /** A stored number that is not a real acreage stops the form instead of counting as 0. */
 function units(value: Num): number {
@@ -105,6 +109,11 @@ function units(value: Num): number {
 const acres = (u: number) => u / SCALE;
 /** Plain digits, never "1e-7". */
 const acresText = (value: number) => String(value).includes('e') ? value.toFixed(8).replace(/\.?0+$/, '') : String(value);
+/** The stored plan as it stands, unless it has more decimals than a box takes (then rounded down, never above the field). */
+function planText(value: Num): string {
+  const text = String(Number(value ?? 0));
+  return ACRES_TEXT.test(text) ? text : acresText(acres(units(value)));
+}
 /** A field size only caps the box; the server ignores a bad one when a good one exists, so this does too. */
 const sizeUnits = (value: Num) => (Number(value) > 0 && Number.isFinite(Number(value)) ? units(value) : 0);
 
@@ -133,7 +142,8 @@ function buildReview(job: JobRead): CompletionReview {
   }
   // One field and passes that name no other field: a typed total can only be that field.
   const namesOtherField = passes.some((p) => (p.job_applied_record_fields ?? []).some((l) => !l.field_id || !onJob.has(l.field_id)));
-  const anyAcres = passes.some((p) => p.applied_acres !== null || (p.job_applied_record_fields ?? []).length > 0);
+  // A total of 0 with no field line is what an entry holding only weather saves, so it says nothing about acres.
+  const anyAcres = unassigned > 0 || logged.size > 0;
   if (rows.length === 1 && anyAcres && !namesOtherField) {
     logged.set(rows[0].field_id, (logged.get(rows[0].field_id) ?? 0) + unassigned);
     passCount.set(rows[0].field_id, passes.length);
@@ -146,6 +156,7 @@ function buildReview(job: JobRead): CompletionReview {
       fieldId: r.field_id,
       name: r.field?.field_name || 'Field',
       planned: acres(planned),
+      planText: planText(r.acres_to_treat ?? r.field?.total_acres),
       logged: known === undefined ? null : acres(known),
       passCount: passCount.get(r.field_id) ?? 0,
       size: acres(Math.max(planned, sizeUnits(r.field?.override_acres), sizeUnits(r.field?.measured_acres), sizeUnits(r.field?.total_acres))),
@@ -157,8 +168,7 @@ function buildReview(job: JobRead): CompletionReview {
     updatedAt: job.updated_at,
     customerName: job.customer?.farm_name ?? null,
     fields,
-    // Unknown to an applicator, so assumed: all zeros is then stopped here and not after Start.
-    hasProduct: job.job_chemicals ? job.job_chemicals.some((c) => Number(c.quantity) > 0) : true,
+    hasProduct: (job.job_chemicals ?? []).some((c) => Number(c.quantity) > 0),
     hasPasses: passes.length > 0,
     unassigned: acres(unassigned),
     loggedTotal: acres(unassigned + fields.reduce((sum, f) => sum + units(f.logged), 0)),
@@ -174,8 +184,8 @@ function buildReview(job: JobRead): CompletionReview {
 }
 
 /**
- * The job, its fields and its passes in one select, so they belong together. An applicator reads the crew view, which
- * leaves out prices, shares and products.
+ * The job, its fields and its passes in one select, so they belong together. An applicator reads the crew views; their
+ * products and payers are read after the job, so a change in between leaves an older version, which the server refuses.
  */
 export async function readCompletionReview(jobId: string, office: boolean): Promise<CompletionReview> {
   const query = office
@@ -183,14 +193,26 @@ export async function readCompletionReview(jobId: string, office: boolean): Prom
     : supabase.from('jobs_crew').select(JOB_CREW_COLUMNS);
   const { data, error } = await query.eq('id', jobId).is('deleted_at', null).maybeSingle();
   if (error) throw error;
-  if (!data) throw new CompletionAcresUnreadableError('This job could not be read. It may have been cancelled or given to someone else. Reload the page.');
-  return buildReview(data as unknown as JobRead);
+  if (!data) throw new CompletionJobGoneError('This job can no longer be opened here. It may have been cancelled or given to someone else.');
+  const job = data as unknown as JobRead;
+  if (office) return buildReview(job);
+  const [chemicals, shares] = await Promise.all([
+    supabase.from('job_chemicals_crew').select('id, product_id, quantity, unit, rate_per_acre, rate_unit, customer_supplied').eq('job_id', jobId),
+    supabase.from('job_field_shares_crew').select('id, field_id, customer_id, is_primary').eq('job_id', jobId),
+  ]);
+  if (chemicals.error) throw chemicals.error;
+  if (shares.error) throw shares.error;
+  return buildReview({
+    ...job,
+    job_chemicals: chemicals.data as unknown as JobRead['job_chemicals'],
+    job_field_shares: shares.data as unknown as JobRead['job_field_shares'],
+  });
 }
 
 /** What each box starts at: the plan with nothing logged, the logged acres when they are clear, else blank. */
 export function suggestAcres(review: CompletionReview): TypedAcres {
   return Object.fromEntries(review.fields.map((f) => {
-    if (!review.hasPasses) return [f.fieldId, acresText(f.planned)];
+    if (!review.hasPasses) return [f.fieldId, f.planText];
     const clear = review.unassigned === 0 && f.logged !== null && f.logged <= f.planned;
     return [f.fieldId, clear ? acresText(f.logged!) : ''];
   }));
@@ -236,14 +258,20 @@ export function acresNotes(review: CompletionReview, typed: TypedAcres): Record<
       continue;
     }
     const value = units(text);
-    if (f.logged !== null && value !== units(f.logged)) notes[f.fieldId] = `The log says ${formatCompletionAcres(f.logged)} acres.`;
-    else if (value > units(f.planned)) notes[f.fieldId] = 'More than planned.';
+    const said = [
+      f.logged !== null && value !== units(f.logged) ? `The log says ${formatCompletionAcres(f.logged)} acres.` : '',
+      value > units(f.planned) ? 'More than planned.' : '',
+    ].filter(Boolean).join(' ');
+    if (said) notes[f.fieldId] = said;
   }
   return notes;
 }
 
 /** The confirm box: every field, then the total stock and the bill will use. */
 export function confirmAcresMessage(review: CompletionReview, checked: CheckedAcres): string {
+  if (review.fields.length === 0) {
+    return `Complete this job${review.customerName ? ` for ${review.customerName}` : ''}? This will deduct inventory and create application records.`;
+  }
   const each = checked.payload.map((p, i) => `${review.fields[i].name}: ${p.acres_applied}`).join('; ');
   const short = review.hasPasses && units(checked.total) < units(review.loggedTotal)
     ? ` This is less than the ${formatCompletionAcres(review.loggedTotal)} acres logged.` : '';

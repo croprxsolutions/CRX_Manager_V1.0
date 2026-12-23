@@ -43,7 +43,7 @@ Field work review; `complete_job` refuses them). None changes.
 - **One read.** For admins and reps the form reads the job in ONE select: status, `updated_at`, customer, application
   service, fields with their sizes, chemical lines, payer shares, logged passes and their field lines. RLS lets both roles
   see every row, so an empty list means there are none. An applicator reads the same things from
-  `jobs_crew`, without prices, shares, products or dispatches. If the job cannot be read the form says so and Complete stays off.
+  the crew views, without prices, share percentages or billing settings. If the job cannot be read the form says so and Complete stays off.
 - **Planned acres** are the server's: `acres_to_treat`, else the field's `total_acres`, else 0. The planned total is their
   sum, not the job header.
 - **The boxes.** One per job field, planned and logged acres beside it. Logged acres of a pass follow the page's own rule:
@@ -53,9 +53,10 @@ Field work review; `complete_job` refuses them). None changes.
     sum is above its plan (repeat coverage and overspray look the same).
   - Any logged acres not tied to a field on the job (a total with no field line, or a field since removed): every box
     starts blank and the form shows that number. Exception: a one-field job whose passes name no other field.
-  - An explicit logged 0 is a known 0, not blank.
+  - A 0 logged on a field is a known 0, not blank. A total of 0 with no field line is what a weather-only entry saves, so it
+    is not.
   - The number in the box when the person confirms is what is filed. The log is only a suggestion (decision 1).
-- **Accepted text:** digits with an optional decimal part, up to 8 decimals (the record column is `numeric` with no rounding).
+- **Accepted text:** digits with an optional decimal part, up to 12 decimals (the record column is `numeric` with no rounding).
   No sign, exponent or separator. Sums use scaled integers. The exact text shown is what is sent.
 - **Refused on screen, naming the field, before Start or Complete:** blank or bad text, acres above the largest known size
   (the server's rule: override, measured, recorded or planned; no cap when all are 0), all zeros on a job with planned
@@ -105,7 +106,8 @@ Rollback is reverting the PR.
    only a print stamp changes, it completes.
 7. When the reply is lost after the server committed, a second try returns the saved record; one record, one stock draw.
 8. When a scheduled job is completed in one step, Start then Complete succeed with the typed acres.
-9. When a rep who sells but did not create the booking completes, it succeeds with every field confirmed.
+9. When a rep who sells but did not create the booking completes, the form sends every field, the confirmation and the
+   version, which is what the server asks of them (form tests here; the server side by the existing real-schema proof).
 10. When an assigned applicator completes here with 30 logged, 30 is filed; one who cannot read the job is stopped.
 11. When the acres read fails, Complete stays off and Try again works.
 12. When two payers share the job and one field is 0, only the sprayed field's payer is billed.
@@ -151,3 +153,10 @@ today, and is now told the job was started; Cancel during saving is already off,
 Luna round 2 (0 BLOCKER, 0 HIGH, 3 MED, 1 LOW). Fixed: the service charge settings, job date, season and carrier rate are
 compared across Start; a lost Start reply says the job may have been started; acres show up to 8 decimals. Refuted: the
 500-field limit is in `stage_offline_action` (the phone's offline queue), which this form never calls; `complete_job` has none.
+
+Sol round 1 (1 HIGH, 9 MED, 5 LOW). Fixed: applicators' products and payers are compared; a Start someone else made first is
+not taken for this form's own; Clear while loading, closing while loading, a job that disappeared, all zeros for an
+applicator, long decimals, both notes at once, the customer name without fields, test cleanup and a zero-acre grower.
+Kept: an acreage so small that a product line rounds to zero can complete and then not transfer (the phone form allows the
+same); the two service-billing columns are read outright, because their migration is applied before this can merge.
+The HIGH is about an older rule outside this screen and is settled with Mason privately.

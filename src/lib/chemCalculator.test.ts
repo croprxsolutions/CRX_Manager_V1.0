@@ -1246,7 +1246,14 @@ describe('chemCalculator — job lines counted in the stock unit (contract 2026-
           const want = Number((2n * top + bottom) / (2n * bottom)) / 10000;
           const got = applyChemEdit(row({ rate_per_acre: rate, rate_unit: from, unit: to }), 'rate_per_acre', rate, acres, form);
           expect(Number(got.quantity), `${rate} ${from} x ${acres} -> ${to}`).toBe(want);
-          expect(recomputeChemRowForAcres({ ...got, driver: 'qty' }, acres, form).quantity).toBe(got.quantity);
+          // The same total typed instead: it stays, and the rate worked out from it is one the save accepts.
+          const typed = applyChemEdit({ ...got, rate_per_acre: '', quantity: got.quantity }, 'quantity', got.quantity, acres, form);
+          expect(typed.quantity).toBe(got.quantity);
+          if (Number(typed.rate_per_acre) > 0 && Number(acres) >= 78 && Number(acres) <= 2000) {
+            const priced = { ...typed, price_per_unit_cents: '100', cost_per_unit_cents: '0' };
+            expect(chemLineBillingHazard(priced, Number(acres), form).hazard, `${got.quantity} ${to} typed over ${acres} at ${from}`).toBe(false);
+            expect(chemQuantityDisagreesWithRate(typed, acres)).toBeNull();
+          }
         }
       }
     }
@@ -1259,6 +1266,11 @@ describe('chemCalculator — job lines counted in the stock unit (contract 2026-
       expect(defect({})).toBeNull();
       expect(defect({ quantity: '0' }, '0')).toBeNull();
       expect(defect({ quantity: '0.0001', price_per_unit_cents: '1', customer_supplied: true })).toBeNull();
+    });
+    it('a priced line the customer supplied still needs a rate and acres, as the save does', () => {
+      expect(defect({ rate_per_acre: '', driver: 'qty', customer_supplied: true })).toMatch(/no rate per acre/);
+      expect(defect({ customer_supplied: true }, '0')).toMatch(/no acres/);
+      expect(defect({ price_per_unit_cents: '', customer_supplied: true }, '0')).toBeNull();
     });
     it('names a rate with no unit, showing the number and the usual unit', () => {
       expect(defect({ rate_unit: '', quantity: '' })).toMatch(/rate of 32 has no unit.*usually uses fl oz\/ac/);
@@ -1316,6 +1328,20 @@ describe('chemCalculator — job lines counted in the stock unit (contract 2026-
       expect(quarts('2700')).toBeNull();
       expect(quarts('2701', '50')).toBeNull(); // exactly 50 cents is allowed
       expect(quarts('2701', '50.01')).toMatch(/more than \$0\.50/); // 50.01 cents, which is 50 once rounded
+    });
+    it('MONEY: a product with no form is judged as the liquid the database takes it for', () => {
+      expect(invoiceRoundingDefect({ unit: 'fl oz', quantity: '0.5', price_per_unit_cents: '1' }, 'Gal', null)).toMatch(/comes to \$0\.00/);
+      expect(chemLineCostNotice({ unit: 'fl oz', quantity: '100', price_per_unit_cents: '1', customer_supplied: false },
+        { current_cost: 30, inventory_unit: 'Gal', product_form: null })).toBe('below_cost');
+    });
+    it('MONEY: a stock unit is accepted only in a spelling the invoice reads', () => {
+      const ok = (unit: string, stock: string, form: 'liquid' | 'dry' | 'seed' | 'each') => stockUnitDefect(unit, { inventory_unit: stock }, form) === null;
+      for (const [unit, form] of [['Gal', 'liquid'], ['qt', 'liquid'], ['Lb', 'dry'], ['oz', 'dry'], ['Dry oz', 'dry'], ['g', 'dry'], ['Unit', 'seed'], ['ea', 'each']] as const) {
+        expect(ok(unit, unit, form), unit).toBe(true);
+      }
+      expect(ok('fl. oz', 'Gal', 'liquid')).toBe(true);
+      expect(ok('gallons', 'Gal', 'liquid')).toBe(true);
+      expect(ok('Grams', 'Grams', 'dry')).toBe(false);
     });
     it('leaves alone what the invoice can bill, and what other checks own', () => {
       expect(ounces('0.5', '4')).toBeNull();

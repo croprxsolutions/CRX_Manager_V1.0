@@ -3,7 +3,7 @@ import { fmt4, type ChemBillingHazard } from './chemCalculator';
 /** What is wrong with a flagged line and how to fix it, for the row's banner and the refused save. */
 export function chemHazardText(hazard: ChemBillingHazard, total: string | number, unit: string): string {
   if (hazard.reason === 'no_acres') {
-    return `Its total (${total} ${unit}) cannot be checked against its rate because the job has no acres. Add the fields treated.`;
+    return `Its total (${total} ${unit}) cannot be checked against its rate because the job has no acres. Add the fields treated${hazard.quantityUnit ? `, or, for a product the customer supplied, set the Unit to ${hazard.quantityUnit}` : ''}.`;
   }
   if (hazard.reason === 'fluid_on_dry') {
     return 'It is a dry product, so it cannot be measured in fluid ounces (fl oz). Pick weights for its Rate Unit and Unit.';

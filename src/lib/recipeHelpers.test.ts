@@ -215,7 +215,9 @@ describe('recipeItemDefect', () => {
     const totalOnly = { ...row, rate_per_acre: '', recipe_total_only: true };
     expect(recipeItemDefect({ ...totalOnly, driver: undefined }, 'liquid', undefined, '80')).toMatch(/no rate per acre/);
     expect(recipeItemDefect({ ...totalOnly, driver: 'qty' }, 'liquid', undefined, '0')).toMatch(/no acres/);
-    expect(recipeItemDefect({ ...totalOnly, driver: 'qty', customer_supplied: true }, 'liquid', undefined, '0')).toBeNull();
+    // save_job checks a priced line the customer supplied too; with no price there is nothing to check.
+    expect(recipeItemDefect({ ...totalOnly, driver: 'qty', customer_supplied: true }, 'liquid', undefined, '0')).toMatch(/no acres/);
+    expect(recipeItemDefect({ ...totalOnly, driver: 'qty', customer_supplied: true, price_per_unit_cents: '' }, 'liquid', undefined, '0')).toBeNull();
   });
   it('MONEY: refuses a line the invoice would round to $0.00', () => {
     const ounce = { ...row, unit: 'fl oz', rate_per_acre: '0.01', quantity: '0.8', price_per_unit_cents: '1' };

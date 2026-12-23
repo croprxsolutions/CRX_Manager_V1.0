@@ -1,6 +1,14 @@
 import type { ProductForm } from '../types';
 import { centsTimesQuantity } from './money';
 import { chemUnitSizes, exactRatioText, fieldAppPricedQuantity, gridDecimal, isPositive, zeroAmountDefect } from './chemCalculator';
+import { normalizeRateUnit } from './labelGuardrails';
+
+/** Whether the invoice can turn `unit` into the stock unit. It folds the spelling of the job's unit only, never the product's. */
+function invoiceConverts(unit: string, stock: string, form: ProductForm | null): boolean {
+  const folded = normalizeRateUnit(unit);
+  const named = folded === 'oz' && /^(fl|fluid)/i.test(unit.trim()) ? 'fl oz' : folded ?? unit.trim();
+  return named.toLowerCase() === stock.toLowerCase() || fieldAppPricedQuantity(1, named, stock, form) != null;
+}
 
 /**
  * Why a line counted in `unit` could never be invoiced, or null. The invoice bills in the product's
@@ -13,8 +21,7 @@ export function stockUnitDefect(
   if (!product || !unit.trim()) return null;
   const stock = product.inventory_unit?.trim();
   if (!stock) return "its product has no Inventory Unit, so it could not be invoiced. Set the product's Inventory Unit first";
-  if (chemUnitSizes(unit, stock, form)) return null;
-  if (form == null && fieldAppPricedQuantity(1, unit, stock, null) != null) return null;
+  if ((form == null || chemUnitSizes(unit, stock, form)) && invoiceConverts(unit, stock, form)) return null;
   return `its Unit is ${unit}, which cannot be converted to ${stock}, the unit it is sold in, so it could not be invoiced. Set the Unit to ${stock}`;
 }
 
@@ -32,7 +39,7 @@ export function invoiceRoundingDefect(
   form?: ProductForm | null,
 ): string | null {
   const quantity = gridDecimal(row.quantity);
-  const sizes = chemUnitSizes(row.unit, stockUnit, form);
+  const sizes = chemUnitSizes(row.unit, stockUnit, form ?? 'liquid'); // as the database reads a missing form
   if (!sizes || sizes.from === sizes.to || !isPositive(quantity)) return null;
   const sold = exactRatioText(quantity, sizes.from, { coefficient: BigInt(sizes.to), scale: 0 }) ?? '';
   if (Number(sold) === 0) return `its quantity is under 0.0001 ${stockUnit}, too small for the invoice to record`;

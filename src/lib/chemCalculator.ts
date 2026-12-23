@@ -336,12 +336,12 @@ export function zeroAmountDefect(priceText: string | undefined, quantityText: st
 
 /** Mirror of CHEM_QUANTITY_UNVERIFIABLE, and of the invoice's refusal of a priced line that comes to $0.00. */
 function pricedLineDefect(
-  priceText: string | undefined, quantityText: string, known: { hasRate: boolean; hasAcres: boolean },
+  priceText: string | undefined, quantityText: string, known: { hasRate: boolean; hasAcres: boolean }, customerSupplied = false,
 ): string | null {
   if (!isPositive(gridDecimal(quantityText)) || !isPositive(gridDecimal(priceText ?? ''))) return null;
-  if (!known.hasAcres) return 'it has a price and a total but the job has no acres to check the total against. Add the fields treated';
+  if (!known.hasAcres) return 'it has a price and a total but the job has no acres to check the total against. Add the fields treated, or clear the price if it does not bill';
   if (!known.hasRate) return 'it has a price and a total but no rate per acre to check the total against. Type the rate or re-type the total';
-  return zeroAmountDefect(priceText, quantityText);
+  return customerSupplied ? null : zeroAmountDefect(priceText, quantityText);
 }
 
 /**
@@ -368,7 +368,7 @@ export function chemLineEntryDefect(
   if (decimalPlaces(row.rate_per_acre) > 4) return 'its rate has more than 4 decimal places. Round it to 4 or fewer';
   if (decimalPlaces(row.quantity) > 4) return 'its quantity has more than 4 decimal places. Round it to 4 or fewer';
   const roundedAway = known.hasAcres ? roundedToZeroDefect(row, rate, quantity) : null;
-  return roundedAway ?? (row.customer_supplied ? null : pricedLineDefect(row.price_per_unit_cents, row.quantity, known));
+  return roundedAway ?? pricedLineDefect(row.price_per_unit_cents, row.quantity, known, row.customer_supplied);
 }
 
 /**
@@ -386,7 +386,7 @@ export function chemLineCostNotice(
   if (cost == null || cost.coefficient < 0n || (cost.coefficient === 0n && !product.no_cost_item)
     || exactDecimalPlaces(cost) > 2) return 'no_usable_cost';
   const price = gridDecimal(row.price_per_unit_cents);
-  const sizes = chemUnitSizes(row.unit, product.inventory_unit, product.product_form);
+  const sizes = chemUnitSizes(row.unit, product.inventory_unit, product.product_form ?? 'liquid');
   if (price == null || !sizes) return null;
   const priceSide: ExactDecimal = { coefficient: price.coefficient * BigInt(sizes.to), scale: price.scale };
   const costSide: ExactDecimal = { coefficient: cost.coefficient * 100n * BigInt(sizes.from), scale: cost.scale };

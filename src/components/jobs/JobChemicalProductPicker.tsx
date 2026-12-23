@@ -1,3 +1,4 @@
+import { useState } from 'react';
 import SearchableSelect from '../ui/SearchableSelect';
 import {
   ProductOptionDetails,
@@ -14,7 +15,7 @@ export function JobChemicalProductPicker({
   disabled = false,
 }: {
   products: ProductOptionPresentationModel[];
-  /** The line's own product. A discontinued one is not in `products`; unlisted, the box would look empty and leaving it would clear the line. */
+  /** The line's own product. A discontinued one is not in `products`; unlisted, the box would look empty. */
   current?: ProductOptionPresentationModel;
   /** Names the line's product while `current` is still loading. */
   savedName?: string;
@@ -23,19 +24,24 @@ export function JobChemicalProductPicker({
   disabled?: boolean;
 }) {
   const active = products.find((product) => product.id === value);
+  const [clears, setClears] = useState(0);
   const selected = active ?? current;
   const unlisted = active || !value ? null : current ?? { id: value, product_name: savedName || null };
   const listed = unlisted ? [unlisted, ...products] : products;
   return (
     <>
       <SearchableSelect
+        key={clears}
         options={listed.map((product) => ({
           value: product.id,
           label: productOptionLabel(product),
         }))}
         value={value}
-        // Choosing the same discontinued product again changes nothing: its catalog details are not in `products` to refill from.
-        onChange={(next) => { if (active || next !== value) onChange(next); }}
+        onChange={(next) => {
+          // The line keeps its product when the box is emptied, so the box is drawn again with its name.
+          if (!next) setClears((n) => n + 1);
+          onChange(next);
+        }}
         disabled={disabled}
         placeholder="Select product..."
       />

@@ -1,4 +1,5 @@
 import { describe, it, expect } from 'vitest';
+import { previewAmountText } from './loaderWeights';
 import {
   computeLoaderWorksheet,
   loaderProductTotals,
@@ -384,6 +385,17 @@ describe('small amounts totalled in gallons', () => {
   const amounts = (total: number, over: object = {}) => computeLoaderWorksheet({
     total_acres: 101, carrier_rate_gpa: 10, tank_capacity: 500, products: [{ product_name: 'Trace', total_quantity: total, unit: 'gal' }], ...over,
   }).loads.map((load) => load.products[0].amount);
+
+  it('STOCK: with many small loads the leftover is spread, so no load is refused', () => {
+    // 4 fl oz/ac on 200 ac is 6.25 Gal over 40 tanks of 10 gal: 0.15625 each. One load must not take all of it.
+    const plan = computeLoaderWorksheet({ total_acres: 200, carrier_rate_gpa: 2, tank_capacity: 10,
+      products: [{ product_name: 'P', total_quantity: 6.25, unit: 'gal' }] });
+    const amounts = plan.loads.map((load) => load.products[0].amount);
+    expect(amounts).toHaveLength(40);
+    expect(new Set(amounts)).toEqual(new Set([0.1562, 0.1563]));
+    expect(Math.round(amounts.reduce((sum, amount) => sum + amount, 0) * 10000)).toBe(62500);
+    expect(previewAmountText(plan, 0, plan.loads[0])).toBe('0.1562');
+  });
 
   it('STOCK: a small last load gets its own share, and the largest load takes what rounding left over', () => {
     // 1 fl oz/ac: 0.7891 gal over 500, 500 and 10 gal of spray. The leftover (0.0079) would be 1.1% too much.

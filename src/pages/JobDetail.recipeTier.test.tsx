@@ -178,7 +178,8 @@ beforeEach(() => {
   customerByIdReads = 0;
   customerByIdRequested = [];
   recipeItemReads = 0;
-  mockRpc.mockResolvedValue({ data: null, error: null });
+  // The notes panel reads a list; without one it raises its own error toast at any moment.
+  mockRpc.mockImplementation((fn: string) => Promise.resolve({ data: fn === 'get_notes_for_entity' ? [] : null, error: null }));
 });
 
 describe('JobDetail recipe pricing tier', () => {
@@ -451,8 +452,7 @@ describe('JobDetail counts, costs and prices a job line in the stock unit (contr
     expect(box('Cost ¢/unit')).toBeEnabled();
   });
 
-  it('MONEY: re-picking the product after a unit change brings the catalog rate back in its own unit', async () => {
-    // 32 fl oz/ac must never come back as 32 pt/ac: 320 Gal instead of 20.
+  it('STOCK: re-picking the product after a unit change never guesses a rate, and a blank price is filled', async () => {
     serveTables(TIER_1, OUNCES, [], JOB_80);
     await openChemicalLine();
     await pickProduct(/Ounce Herbicide/);
@@ -460,10 +460,41 @@ describe('JobDetail counts, costs and prices a job line in the stock unit (contr
     const pint = Array.from(rateUnit().options).find((o) => /^pt/i.test(o.value))!.value;
     fireEvent.change(rateUnit(), { target: { value: pint } });
     expect(box('Rate/ac').value).toBe('');
+    fireEvent.change(priceInput(), { target: { value: '' } });
     await pickProduct(/Ounce Herbicide/);
-    await waitFor(() => expect(box('Rate/ac').value).toBe('32'));
-    expect(rateUnit().value).toMatch(/^fl oz/);
+    await waitFor(() => expect(priceInput().value).toBe('2700'));
+    expect(box('Rate/ac').value).toBe('');
+    expect(rateUnit().value).toBe(pint);
+    fireEvent.change(box('Rate/ac'), { target: { value: '2' } });
     expect(box('Total Applied').value).toBe('20');
+  });
+
+  it('STOCK: re-picking a recipe line\'s product fills its price but never the unit its rate is in', async () => {
+    // 2 pt/ac read as 2 fl oz/ac would spray 1.25 Gal, not 20.
+    serveTables(TIER_1, { ...OUNCES, id: 'prod-1' }, [], JOB_80);
+    serveRecipe({ rate_per_acre: 2, quantity: 160, unit: 'fl oz', price_per_unit_cents: 0 });
+    await loadRecipe();
+    await waitFor(() => expect(box('Rate/ac').value).toBe('2'));
+    await pickProduct(/Ounce Herbicide/);
+    expect(rateUnit().value).toBe('');
+    expect(mockToast).toHaveBeenCalledWith('info', 'Herbicide X has no catalog price per fl oz. Type a price, or set the Unit to Gal and pick it again.');
+    expect(screen.getByText(/rate of 2 has no unit/)).toBeInTheDocument();
+  });
+
+  it('MONEY: emptying the product box keeps the line, its price and its customer-supplied tick', async () => {
+    serveTables(TIER_1, OUNCES, [], JOB_80);
+    await openChemicalLine();
+    await pickProduct(/Ounce Herbicide/);
+    await waitFor(() => expect(priceInput().value).toBe('2700'));
+    fireEvent.change(priceInput(), { target: { value: '2500' } });
+    fireEvent.click(document.getElementById('cust-supp-0') as HTMLInputElement);
+    const product = () => screen.getByPlaceholderText('Select product...') as HTMLInputElement;
+    fireEvent.change(product(), { target: { value: '' } });
+    fireEvent.blur(product());
+    expect(mockToast).toHaveBeenLastCalledWith('info', 'Ounce Herbicide is still on this line. Pick another product to replace it, or delete the line.');
+    expect(product().value).toMatch(/Ounce Herbicide/);
+    expect(priceInput().value).toBe('2500');
+    expect((document.getElementById('cust-supp-0') as HTMLInputElement).checked).toBe(true);
   });
 
   it('STOCK: a rate typed in another unit is cleared, not re-labelled, when a seed product is picked', async () => {
@@ -584,16 +615,16 @@ describe('JobDetail counts, costs and prices a job line in the stock unit (contr
     expect(mockRpc).not.toHaveBeenCalledWith('save_blend_recipe', expect.anything());
   });
 
-  it('retrying a recipe save with an unknown outcome reuses its request, and a changed choice is a new one', async () => {
+  it('retrying a recipe save with an unknown outcome reuses its request, and a changed one needs another name', async () => {
     serveTables(TIER_1, { ...OUNCES, id: 'prod-1' }, [], JOB_80);
     serveRecipe(TOTAL_ONLY);
     mockRpc.mockImplementation((fn: string) => Promise.resolve(fn === 'save_blend_recipe' ? { data: null, error: { message: 'reply lost' } } : { data: null, error: null }));
     await loadRecipe();
     await waitFor(() => expect(box('Rate/ac').value).toBe('16'));
     const keys = () => mockRpc.mock.calls.filter(([name]) => name === 'save_blend_recipe').map(([, args]) => (args as { p_idempotency_key: string }).p_idempotency_key);
-    const attempt = async (choice: RegExp, n: number) => {
+    const attempt = async (choice: RegExp, n: number, name = 'Copy') => {
       fireEvent.click(screen.getByRole('button', { name: /Save as Recipe/ }));
-      fireEvent.change(await screen.findByPlaceholderText(/Corn Pre-Emerge/), { target: { value: 'Copy' } });
+      fireEvent.change(await screen.findByPlaceholderText(/Corn Pre-Emerge/), { target: { value: name } });
       choose(choice);
       fireEvent.click(screen.getByRole('button', { name: /^Save Recipe$/ }));
       await waitFor(() => expect(keys()).toHaveLength(n));
@@ -602,7 +633,9 @@ describe('JobDetail counts, costs and prices a job line in the stock unit (contr
     };
     await attempt(/10 Gal on every job/, 1);
     await attempt(/10 Gal on every job/, 2);
-    await attempt(/16 fl oz per acre/, 3);
+    await attempt(/16 fl oz per acre/, 2);
+    expect(mockToast).toHaveBeenLastCalledWith('error', expect.stringMatching(/^The last save of "Copy" may have gone through/));
+    await attempt(/16 fl oz per acre/, 3, 'Copy by rate');
     const [first, retry, changed] = keys();
     expect(retry).toBe(first);
     expect(changed).not.toBe(first);

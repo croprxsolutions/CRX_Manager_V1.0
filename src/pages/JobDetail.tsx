@@ -2367,6 +2367,7 @@ export default function JobDetail() {
   const [newRecipeName, setNewRecipeName] = useState('');
   const [savingRecipe, setSavingRecipe] = useState(false);
   const saveRecipeIdem = useIdempotencyKey('save_blend_recipe', profile?.id || '');
+  const unconfirmedRecipeRef = useRef<{ name: string; scope: string } | null>(null);
 
   // A stable string of every editable form field — the unit of dirty comparison.
   const formSnapshot = useCallback(() => JSON.stringify({
@@ -4252,6 +4253,10 @@ export default function JobDetail() {
 
   const handleStart = async () => {
     if (!profile || !id) return;
+    if (loadingRecipe || loadingProgram) {
+      toast('error', 'Products are still loading into this job. Start it once they are in and saved.');
+      return;
+    }
     const stillOnThisJob = captureRouteEpoch();
     setStarting(true);
     try {
@@ -4658,17 +4663,10 @@ export default function JobDetail() {
     loadRecipeById(lastRecipeId, 'replace');
   };
 
-  /** Save the current chemical lines as a NEW blend recipe via save_blend_recipe. */
-  const handleSaveAsRecipe = async () => {
-    if (!profile) return;
-    if (!newRecipeName.trim()) { toast('error', 'Recipe name is required'); return; }
-    if (blockedByMissingProduct()) return;
-    const recipeRows = chemRows.map((row, i) => ({ ...row, recipe_total_only: recipeTotalChoices[i] === 'total' }));
+  /** Why these lines cannot go into a recipe, naming the first one, or null. */
+  const recipeLinesProblem = (recipeRows: ChemRow[]): string | null => {
     const unchosen = chemRows.find((row, i) => needsTotalChoice(row) && !recipeTotalChoices[i]);
-    if (unchosen) {
-      toast('error', `Choose how "${unchosen.product_name || 'a chemical line'}" is used on the next job: the same total, or its rate per acre.`);
-      return;
-    }
+    if (unchosen) return `Choose how "${unchosen.product_name || 'a chemical line'}" is used on the next job: the same total, or its rate per acre.`;
     const acres = sumAcresExact(fieldRows);
     for (const [i, row] of recipeRows.entries()) {
       const hazard = chemBillingHazards.get(i);
@@ -4676,17 +4674,30 @@ export default function JobDetail() {
       const defect = recipeItemDefect(row, productFormFor(row.product_id), productFor(row.product_id), acres)
         ?? (mismatch ? 'its total does not match its rate' : null)
         ?? noTierPriceDefect(row, productFor(row.product_id), customerPricingTier, vendorSourcingOn);
-      if (defect) {
-        toast('error', `"${row.product_name || 'A chemical line'}" cannot go in a recipe because ${defect}. Fix the line and save the recipe again.`);
-        return;
-      }
+      if (defect) return `"${row.product_name || 'A chemical line'}" cannot go in a recipe because ${defect}. Fix the line and save the recipe again.`;
     }
+    return null;
+  };
+
+  /** Save the current chemical lines as a NEW blend recipe via save_blend_recipe. */
+  const handleSaveAsRecipe = async () => {
+    if (!profile) return;
+    if (!newRecipeName.trim()) { toast('error', 'Recipe name is required'); return; }
+    if (blockedByMissingProduct()) return;
+    const recipeRows = chemRows.map((row, i) => ({ ...row, recipe_total_only: recipeTotalChoices[i] === 'total' }));
+    const problem = recipeLinesProblem(recipeRows);
+    if (problem) { toast('error', problem); return; }
     const items = chemRowsToRecipeItems(recipeRows);
     if (items.length === 0) { toast('error', 'Add at least one chemical with a product first.'); return; }
-    setSavingRecipe(true);
     // One key per name and content, kept until a save is confirmed: a retry after a lost reply returns the saved
     // recipe, also from a reopened dialog, and a changed choice is a new request.
     const saveScope = fingerprintIntentPayload([newRecipeName.trim(), items]);
+    const unconfirmed = unconfirmedRecipeRef.current;
+    if (unconfirmed?.name === newRecipeName.trim() && unconfirmed.scope !== saveScope) {
+      toast('error', `The last save of "${newRecipeName.trim()}" may have gone through, and this version is different. Give it another name, or put it back as it was and save again.`);
+      return;
+    }
+    setSavingRecipe(true);
     try {
       const idemKey = saveRecipeIdem.getKeyFor(saveScope);
       const { data, error } = await supabase.rpc('save_blend_recipe', {
@@ -4699,6 +4710,7 @@ export default function JobDetail() {
       if (error) throw error;
       const result = assertRpcResult<{ recipe_id: string; created: boolean }>(data, 'save_blend_recipe');
       saveRecipeIdem.resetKeyFor(saveScope);
+      if (unconfirmed?.scope === saveScope) unconfirmedRecipeRef.current = null;
       logActivity({ event: 'recipe_created', description: `Recipe "${newRecipeName.trim()}" saved from job ${jobNumber}`, performedBy: profile.id });
       toast('success', `Recipe "${newRecipeName.trim()}" saved`);
       // Refresh the picker so the new recipe is selectable, and mark it last-used.
@@ -4711,6 +4723,8 @@ export default function JobDetail() {
       setNewRecipeName('');
     } catch (err: unknown) {
       Sentry.captureException(toSentryError(err), { extra: { context: 'save_blend_recipe' } });
+      // The database gives every refusal a code; without one the reply was lost and the recipe may exist.
+      if (!(err as { code?: string } | null)?.code) unconfirmedRecipeRef.current = { name: newRecipeName.trim(), scope: saveScope };
       toast('error', sanitizeError(err));
     }
     setSavingRecipe(false);
@@ -4899,7 +4913,7 @@ export default function JobDetail() {
     if (supplierCost) Object.assign(next, supplierCost);
     if (!nextSupplied && (wasSupplied || returningToCrxStock)) {
       next.price_per_unit_cents = priceWhenBillableAgain(row, productFor(row.product_id), customerPricingTier);
-      if (next.price_per_unit_cents !== '' && isBlankOrZeroAmount(row.price_per_unit_cents.trim())) {
+      if (row.product_id && next.price_per_unit_cents !== '' && isBlankOrZeroAmount(row.price_per_unit_cents.trim())) {
         next.price_from_catalog = true;
         toast('info', `${row.product_name || 'The line'} is billed again, at its catalog price.`);
       }
@@ -4929,16 +4943,34 @@ export default function JobDetail() {
       customerSuppliedFromSourceVendor(vendorId, sourceVendorOptions) ?? row.customer_supplied,
       row.source_vendor_id !== null && vendorId === null);
   };
-  /** Picking the line's own product again must not swap an agreed price for the catalog's: the line stays as it is. */
-  const keepsAgreedLine = (row: ChemRow | undefined, productId: string): boolean => {
-    if (!row || row.product_id !== productId || row.price_from_catalog || row.price_per_unit_cents.trim() === '') return false;
-    toast('info', `${row.product_name || 'That product'} is already on this line, so its price and amounts were kept. To start over, remove the line and add it again.`);
+  /**
+   * A line keeps its product, dose and money when its box is emptied or its own product is picked again: only a
+   * blank price is filled. Either would otherwise be a quiet way to swap an agreed price, drop a customer-supplied
+   * tick, or guess the unit of a recipe's rate. True when there is nothing more to do.
+   */
+  const keepsOwnProduct = (i: number, productId: string): boolean => {
+    const row = chemRows[i];
+    if (!row?.product_id || (productId && productId !== row.product_id)) return false;
+    const name = row.product_name || 'That product';
+    if (!productId) {
+      toast('info', `${name} is still on this line. Pick another product to replace it, or delete the line.`);
+    } else if (row.price_per_unit_cents.trim() !== '') {
+      toast('info', `${name} is already on this line, so its price and amounts were kept. To start over, delete the line and add it again.`);
+    } else {
+      const tier = requirePricingTier();
+      if (tier == null) return true;
+      const price = catalogPriceText(productFor(productId), row.unit, tier);
+      if (price !== '') setChemRows(chemRows.map((c, n) => (n === i ? { ...c, price_per_unit_cents: price, price_from_catalog: true as const } : c)));
+      const stockUnit = productStockUnit(productFor(productId));
+      toast('info', price !== '' ? `${name} is now at its catalog price. Its amounts were kept.`
+        : `${name} has no catalog price per ${row.unit || 'unit'}. Type a price${stockUnit && stockUnit !== row.unit ? `, or set the Unit to ${stockUnit} and pick it again` : ''}.`);
+    }
     return true;
   };
   const updateChemRow = (i: number, key: keyof ChemRow, value: string) => {
+    if (key === 'product_id' && keepsOwnProduct(i, value)) return;
     // Picking a product prices it at the customer's tier: never at a guessed one.
     const pickedProduct = key === 'product_id' ? allProducts.find((ap) => ap.id === value) : undefined;
-    if (pickedProduct && keepsAgreedLine(chemRows[i], value)) return;
     const pickTier = pickedProduct ? requirePricingTier() : null;
     if (pickedProduct && pickTier == null) return;
     const updated = [...chemRows];

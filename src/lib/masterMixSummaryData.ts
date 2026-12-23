@@ -263,10 +263,14 @@ function concentrationKey(p: ApplicatorSheetData['products'][number], acres: num
   const total = p.total_applied as number;
   const sizes = p.rate_per_acre == null || p.driver === 'qty' ? null : chemUnitSizes(p.rate_unit, p.total_unit, p.product_form);
   const fromRate = sizes && p.rate_per_acre != null ? (p.rate_per_acre * sizes.from) / sizes.to : null;
-  const off = fromRate == null ? Infinity : Math.abs(fromRate * acres - total);
-  // A rate worked out from a tiny total is itself rounded, so it must also be within the 1% a load may be off.
-  const explained = off <= 0.0001001 && off <= total * 0.01;
-  return (explained && fromRate != null ? fromRate : total / acres).toPrecision(13);
+  if (fromRate == null) return (total / acres).toPrecision(13);
+  const off = Math.abs(fromRate * acres - total);
+  // The job's acres are rounded to 4 decimals too. A line with no known side may come from a quote, whose total
+  // keeps 2 decimals, or its rate may be worked out from a tiny total, so it must also be within the 1% a load may be off.
+  const explained = p.driver === 'rate'
+    ? off <= 0.0001001 + fromRate * 0.00005
+    : off <= 0.0050001 + fromRate * 0.00005 && off <= total * 0.01;
+  return (explained ? fromRate : total / acres).toPrecision(13);
 }
 
 /**

@@ -15,7 +15,14 @@ const byProduct = <T extends { product_id: string }>(rows: T[]) => {
   return [...groups.values()];
 };
 /** A label rate is always per acre; some products save the unit as "pt/ac", others as plain "gal". */
-const perAcre = (value: number | null, unit: string | null) => `${quantity(value, unit)}${/\/|per\b/i.test(unit ?? '') ? '' : ' per acre'}`;
+const perAcre = (value: number | null, unit: string | null, decimals?: number) => `${quantity(value, unit, decimals)}${/\/|per\b/i.test(unit ?? '') ? '' : ' per acre'}`;
+/** A rate just over the maximum must not read as equal to it: then both show the 10 decimals the database compares. */
+const overText = (rows: LabelOver[], passNumber: (recordId: string) => number) => {
+  const { max_rate: max, max_rate_unit: unit } = rows[0];
+  const decimals = rows.some((row) => quantity(row.rate, unit) === quantity(max, unit)) ? 10 : undefined;
+  const sprayed = rows.map((row) => `${passNumber(row.record_id) > 0 ? `pass ${passNumber(row.record_id)}` : 'a new pass'} at ${perAcre(row.rate, unit, decimals)}`);
+  return `Label maximum ${perAcre(max, unit, decimals)}. Sprayed: ${sprayed.join(', ')}.`;
+};
 const passes = (count: number) => (count === 1 ? '1 pass' : `${count} passes`);
 
 function NoteDialog({ product, busy, onSave, onClose }: { product: string; busy: boolean; onSave: (note: string) => void; onClose: () => void }) {
@@ -69,7 +76,7 @@ export default function FieldJobLabelRates({ usage, passNumber, canNote, busy, s
               {rows.every((row) => row.covered) ? <Badge variant="success" normalCase>Noted</Badge> : <Badge variant="warning" normalCase>No note</Badge>}
             </div>
             <p className="mt-1 text-nav-dark">
-              Label maximum {perAcre(rows[0].max_rate, rows[0].max_rate_unit)}. Sprayed: {rows.map((row) => `${passNumber(row.record_id) > 0 ? `pass ${passNumber(row.record_id)}` : 'a new pass'} at ${perAcre(row.rate, row.max_rate_unit)}`).join(', ')}.
+              {overText(rows, passNumber)}
             </p>
             {usage.label_notes.filter((note) => note.product_id === rows[0].product_id).map(noteLine)}
             {canNote && (

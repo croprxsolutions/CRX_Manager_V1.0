@@ -173,6 +173,12 @@ describe('tanks, label rates and corrections', () => {
     expect(screen.queryByRole('link')).not.toBeInTheDocument();
   });
 
+  it('shows a rate just over the label maximum as more than it (Codex)', () => {
+    const over = { record_id: 'R1', product_id: 'P1', product_name: 'Weedout', rate: 2.00004, max_rate: 2, max_rate_unit: 'pt/ac', state: 'L1', covered: false };
+    render(<FieldJobLabelRates usage={usage({ label_over: [over] })} passNumber={() => 3} canNote busy={false} send={send} />);
+    expect(screen.getByText('Label maximum 2 pt/ac. Sprayed: pass 3 at 2.00004 pt/ac.')).toBeInTheDocument();
+  });
+
   it('saves a label note against the rates on screen', async () => {
     const over = { record_id: 'R1', product_id: 'P1', product_name: 'Weedout', rate: 2.5, max_rate: 2, max_rate_unit: 'pt/ac', state: 'L1', covered: false };
     render(<FieldJobLabelRates usage={usage({ label_over: [over] })} passNumber={() => 3} canNote busy={false} send={send} />);

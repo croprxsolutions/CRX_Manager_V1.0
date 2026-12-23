@@ -62,12 +62,12 @@ export interface FieldJobUsage {
 }
 
 /** Amounts are saved to at most 4 decimals; a smaller amount says so instead of reading as none. */
-export function quantity(value: number | null | undefined, unit: string | null | undefined): string {
+export function quantity(value: number | null | undefined, unit: string | null | undefined, decimals = 4): string {
   if (value === null || value === undefined) return 'Unknown';
   const number = Number(value);
-  const text = number !== 0 && Math.abs(number) < 0.0001
+  const text = decimals === 4 && number !== 0 && Math.abs(number) < 0.0001
     ? 'under 0.0001'
-    : number.toLocaleString('en-US', { maximumFractionDigits: 4 });
+    : number.toLocaleString('en-US', { maximumFractionDigits: decimals });
   return unit ? `${text} ${unit}` : text;
 }
 

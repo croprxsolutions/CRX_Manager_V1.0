@@ -44,6 +44,7 @@ try {
     const { pass, message } = interpretResult(r.stderr);
     const passed = r.status === 0 ? /^\s*[A-Z0-9_]+_PASS(?:_ROLLBACK)?\s*$/m.test(r.stdout) : pass;
     console.log(passed ? `PASS ${chain}` : `FAIL ${chain} :: ${r.status === 0 ? 'finished without its pass message' : message}`);
+    if (!passed) console.log(r.stderr.trimEnd());
     return !passed;
   });
   if (failed.length > 0) {

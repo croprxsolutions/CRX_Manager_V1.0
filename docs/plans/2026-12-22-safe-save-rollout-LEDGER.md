@@ -10,8 +10,8 @@ Every save found in the app, and what happens to it. Follows `2026-12-22-safe-sa
 
 | Batch | What | Saves | Status |
 |---|---|---|---|
-| Trial | Blend Recipes, New Delivery | 3 | Waiting: its own pull requests |
-| P1 | Inventory page: Add Inventory, Release a hold, Delete an item | 3 | In progress |
+| Trial | Blend Recipes, New Delivery | 3 | Waiting: pull requests 4491 and 4499 |
+| P1 | Inventory page: Add Inventory, Release a hold, Delete an item | 3 | Built and tried on a local copy; waits for the trial |
 | P2 | Purchase order actions: submit, cancel, close short, correct cost, reverse a receipt | 7 | Waiting |
 | P3 | Purchase order save: new and edit | 3 | Waiting |
 | P4 | Cycle counts, stock clean-up, tote fill, inline reorder points | 12 | Waiting |
@@ -30,7 +30,16 @@ Every save found in the app, and what happens to it. Follows `2026-12-22-safe-sa
 
 **Overlap on 2026-12-22.** The open pull requests to staging (4491, 4487, 4479, 4472, 4471, 4341) do not touch the P1, P2, P3 or P4 screens.
 
-**The automatic check (step 3)** waits for the rules in `C:\CRX_wt\repeat-bug-checks` to land. Then those rules learn that `useSafeSave` satisfies them; no competing rule.
+**The automatic check (step 3)** is built: a lint rule, next to the repeat-bug checks that landed in pull request 4437, refuses any new save outside `useSafeSave`. The saves that exist today are on a list that may only shrink. It goes in after P1's screen, because the list is counted with P1 moved.
+
+## What P1 has to do when the trial has merged
+
+1. Bring the branches up to date, and restamp P1's migration later than the trial's (the trial's stamp is behind staging's newest, so it moves first). Drop any old-stamp copy of the trial's migration.
+2. Run the database proof from scratch and the browser cases again, then the final review.
+3. Database half first, screen half soon after. Ask people to refresh open tabs.
+4. At the release: re-key `manual_inventory_add` in `scripts/db-invariant-sweeps/allowlist.json`, and refresh the types, the schema registry and the list of live functions.
+5. Correct two comments that will then be out of date: `src/hooks/useSafeSave.ts` ("both name their operations one by one": they share one list now) and the retention note in `src/lib/idempotency.ts`.
+6. Re-run issue 4334's steps on staging, then close it.
 
 ## Batches
 
@@ -38,7 +47,7 @@ An issue is closed only after its own steps are re-run on the finished screen.
 
 ### P1: Inventory page: Add Inventory, Release a hold, Delete an item
 
-Building now. Contract: `2026-12-22-safe-save-inventory-CONTRACT.md`. Database half first.
+Built. Contract: `2026-12-22-safe-save-inventory-CONTRACT.md`. Database half first.
 
 Issues: #4334.
 

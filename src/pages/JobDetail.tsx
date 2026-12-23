@@ -3379,10 +3379,8 @@ export default function JobDetail() {
   // is flagged on the grid but NEVER blocks the save. BLOCK mode (owner opt-in) opens the
   // admin-override modal (admins only) so the save proceeds only with a LOGGED reason; a
   // non-admin is told to fix the rate (no silent corruption).
-  const handleSave = () => saveAfterChecks(false);
-
   // licenseConfirmed: the expired-license warning was accepted. It skips only that warning, never another check.
-  const saveAfterChecks = async (licenseConfirmed: boolean) => {
+  const handleSave = async (licenseConfirmed: boolean) => {
     if (lookupsLoading) {
       toast('error', 'Customers, fields and products are still loading. Try again in a moment.');
       return;
@@ -3466,7 +3464,7 @@ export default function JobDetail() {
     pendingLicenseSaveRef.current = null;
     setShowLicenseOverrideConfirm(false);
     if (pending?.reason && pending.mix === chemRows) await runJobSave(pending.reason, true);
-    else await saveAfterChecks(true);
+    else await handleSave(true);
   };
 
   // §5: admin confirms the block-mode override. The reason is carried INTO the save and the
@@ -5090,7 +5088,7 @@ export default function JobDetail() {
             </Button>
           )}
           {(canEdit || (saving && (isNew || canEditUnlessStarting))) && (
-            <Button icon={<Save className="w-4 h-4" />} onClick={handleSave} loading={saving} disabled={carrierDefaultBlocksSave}>
+            <Button icon={<Save className="w-4 h-4" />} onClick={() => handleSave(false)} loading={saving} disabled={carrierDefaultBlocksSave}>
               {isNew ? `Save Job ${jobNumber || ''}`.trim() : 'Save Changes'}
             </Button>
           )}

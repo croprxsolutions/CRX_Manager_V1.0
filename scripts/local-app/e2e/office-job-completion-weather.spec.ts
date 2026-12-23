@@ -78,6 +78,9 @@ for (const { name, status, wind, temperature, humidity, gallons, direction, note
         actual_gallons_applied: gallons?.toString() ?? null,
         wind_direction: direction,
         notes,
+        field_acres: [{ field_id: field, acres_applied: '40' }],
+        acres_confirmed: true,
+        expected_job_updated_at: expect.any(String),
       });
 
       expect(JSON.parse(localSql(`SELECT jsonb_build_array(j.status, a.wind_speed, a.temperature,

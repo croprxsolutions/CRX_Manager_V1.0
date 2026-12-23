@@ -5,7 +5,8 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 
-const { mockFrom, mockRpc, mockToast, mockNavigate, dirty } = vi.hoisted(() => ({
+const { mockFrom, mockRpc, mockToast, mockNavigate, dirty, who } = vi.hoisted(() => ({
+  who: { role: 'admin' },
   dirty: { value: false },
   mockFrom: vi.fn(),
   mockRpc: vi.fn(),
@@ -57,7 +58,7 @@ vi.mock('../lib/db', async (orig) => {
   };
 });
 vi.mock('../contexts/AuthContext', () => ({
-  useAuth: () => ({ profile: { id: 'user-1', role: 'admin', full_name: 'Test Admin' }, role: 'admin' }),
+  useAuth: () => ({ profile: { id: 'user-1', role: who.role, full_name: 'Test User' }, role: who.role }),
 }));
 vi.mock('../components/ui/Toast', () => ({ useToast: () => ({ toast: mockToast }) }));
 vi.mock('react-router-dom', async () => {
@@ -118,11 +119,22 @@ function mountAt(path: string) {
 
 // The job row as the database holds it now; a committed completion moves it on even when its reply is lost.
 let dbStatus = 'scheduled';
-// An assigned applicator's read of the jobs row returns no row (office-only policy).
-let rowHidden = false;
+// An assigned applicator's read of the jobs row returns no row (office-only policy); their access can end with the job.
+let accessEnded = false;
+let current: Record<string, unknown> = {};
+let readError: unknown = null;
 function serveJob(job: Record<string, unknown>) {
+  current = job;
   mockFrom.mockImplementation((table: string) => {
-    if (table === 'jobs') return buildChain({ data: rowHidden ? null : { ...job, status: dbStatus }, error: null });
+    if (table === 'jobs') return buildChain({ data: who.role === 'applicator' ? null : { ...current, status: dbStatus }, error: readError });
+    if (table === 'jobs_crew') {
+      const chain = buildChain({ data: { ...current, status: dbStatus }, error: null });
+      // The crew snapshot check reads a list of versions; the page itself reads one row.
+      chain.select = (columns: string) => (columns === 'id, updated_at' ? buildChain({ data: [{ id: current.id, updated_at: 'same' }], error: null }) : chain);
+      return chain;
+    }
+    if (table === 'job_fields') return buildChain({ data: accessEnded ? [] : current.job_fields, error: null });
+    if (table === 'job_applied_records') return buildChain({ data: accessEnded ? [] : current.job_applied_records ?? [], error: null });
     return buildChain({ data: [], error: null });
   });
 }
@@ -130,7 +142,9 @@ function serveJob(job: Record<string, unknown>) {
 beforeEach(() => {
   vi.clearAllMocks();
   dbStatus = 'scheduled';
-  rowHidden = false;
+  accessEnded = false;
+  readError = null;
+  who.role = 'admin';
   mockRpc.mockResolvedValue({ data: null, error: null });
 });
 
@@ -173,19 +187,6 @@ describe('JobDetail — office Complete Job (#3439)', () => {
     expect(mockToast).toHaveBeenCalledWith('success', expect.stringContaining('AR-7'));
   });
 
-  it('when the jobs row cannot be read, a scheduled job still starts before completing (Sol r1)', async () => {
-    serveJob(makeJob({ status: 'scheduled' }));
-    mockRpc.mockImplementation((fn: string) => Promise.resolve(fn === 'complete_job' ? { data: { record_number: 'AR-8' }, error: null }
-      : fn === 'start_job' ? { data: { success: true }, error: null } : { data: null, error: null }));
-    mountAt('/jobs/job-x');
-    await screen.findByRole('heading', { name: 'J-0001' });
-    const dialog = await openDialog();
-    rowHidden = true;
-    await submitAndConfirm(dialog);
-    await waitFor(() => expect(calls('complete_job')).toHaveLength(1));
-    expect(calls('start_job')).toHaveLength(1);
-  });
-
   it('while Complete is saving, the form is locked and cannot be closed', async () => {
     dbStatus = 'in_progress';
     serveJob(makeJob({ status: 'in_progress' }));
@@ -221,5 +222,165 @@ describe('JobDetail — office Complete Job (#3439)', () => {
     fireEvent.click(within(dialog).getByRole('button', { name: 'Clear entries' }));
     expect(within(dialog).getByLabelText('Wind Speed (mph)')).toHaveValue(null);
     expect(within(dialog).queryByText(/entries from your last try/)).toBeNull();
+  });
+});
+
+const acresField = (id: string, name: string, planned: number) => ({
+  id: `jf-${id}`, field_id: id, acres_to_treat: planned, sort_order: 0, crop: null, strip: null, pests: null, planted_acres: null,
+  field: { id, field_name: name, total_acres: planned, override_acres: null, measured_acres: null },
+});
+const logged = (id: string, acres: number) => ({
+  id, applied_acres: acres, application_date: '2026-08-19', job_applied_record_fields: [{ field_id: 'f1', applied_acres: acres }], job_applied_record_crew: [],
+});
+const thirtyOfEighty = (over: Record<string, unknown> = {}) => makeJob({
+  updated_at: 't1', total_acres: 80, job_fields: [acresField('f1', 'North', 80)], job_applied_records: [logged('p1', 30)], ...over,
+});
+const sent = (n = 0) => (calls('complete_job')[n][1] as { p_applied_info: Record<string, unknown> }).p_applied_info;
+function answer(complete: () => unknown) {
+  mockRpc.mockImplementation((fn: string) => {
+    if (fn === 'start_job') { dbStatus = 'in_progress'; current = { ...current, updated_at: 't2' }; return Promise.resolve({ data: { success: true }, error: null }); }
+    if (fn === 'complete_job') return Promise.resolve(complete());
+    return Promise.resolve({ data: who.role === 'applicator' ? [] : null, error: null });
+  });
+}
+const done = () => ({ data: { record_number: 'AR-9' }, error: null });
+async function openOn(job: Record<string, unknown>, status: string) {
+  dbStatus = status;
+  serveJob({ ...job, status });
+  mountAt('/jobs/job-x');
+  await screen.findByRole('heading', { name: 'J-0001' });
+  return openDialog();
+}
+const box = (dialog: HTMLElement) => within(dialog).findByLabelText(/North/);
+
+describe('JobDetail — acres sprayed on Complete Job (#3269)', () => {
+  it('with 30 of 80 acres logged, starts at 30, lists it in the confirm box and sends it with the job version', async () => {
+    answer(done);
+    const dialog = await openOn(thirtyOfEighty(), 'in_progress');
+    expect(await box(dialog)).toHaveValue('30');
+    await act(async () => { fireEvent.click(within(dialog).getByRole('button', { name: /Complete Job/ })); });
+    expect(await screen.findByRole('alertdialog')).toHaveTextContent('North: 30. Total 30 of 80 planned acres.');
+    await act(async () => { fireEvent.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: /Complete Job/ })); });
+    await waitFor(() => expect(calls('complete_job')).toHaveLength(1));
+    expect(sent()).toMatchObject({ field_acres: [{ field_id: 'f1', acres_applied: '30' }], acres_confirmed: true, expected_job_updated_at: 't1' });
+    expect(calls('start_job')).toHaveLength(0);
+  });
+
+  it('sends the number typed over the suggestion, and going back to edit asks again', async () => {
+    answer(done);
+    const dialog = await openOn(thirtyOfEighty(), 'in_progress');
+    await box(dialog);
+    await act(async () => { fireEvent.click(within(dialog).getByRole('button', { name: /Complete Job/ })); });
+    await act(async () => { fireEvent.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: 'Cancel' })); });
+    fireEvent.change(await box(dialog), { target: { value: '25' } });
+    expect(calls('complete_job')).toHaveLength(0);
+    await submitAndConfirm(dialog);
+    await waitFor(() => expect(calls('complete_job')).toHaveLength(1));
+    expect(sent().field_acres).toEqual([{ field_id: 'f1', acres_applied: '25' }]);
+  });
+
+  it.each(['', '12e', '-5', '0', '800'])('%j is refused on the form and nothing starts', async (text) => {
+    answer(done);
+    const dialog = await openOn(thirtyOfEighty(), 'scheduled');
+    fireEvent.change(await box(dialog), { target: { value: text } });
+    await act(async () => { fireEvent.click(within(dialog).getByRole('button', { name: /Complete Job/ })); });
+    expect(within(dialog).getByRole('alert')).toBeInTheDocument();
+    expect(screen.queryByRole('alertdialog')).toBeNull();
+    expect(calls('start_job')).toHaveLength(0);
+  });
+
+  it('starts a scheduled job, then completes against the version Start left', async () => {
+    answer(done);
+    const dialog = await openOn(thirtyOfEighty(), 'scheduled');
+    await box(dialog);
+    await submitAndConfirm(dialog);
+    await waitFor(() => expect(calls('complete_job')).toHaveLength(1));
+    expect(sent()).toMatchObject({ expected_job_updated_at: 't2', field_acres: [{ field_id: 'f1', acres_applied: '30' }] });
+  });
+
+  it('when a pass changed while the form was open, sends nothing and shows the new acres', async () => {
+    answer(done);
+    const dialog = await openOn(thirtyOfEighty(), 'scheduled');
+    await box(dialog);
+    current = { ...current, job_applied_records: [logged('p1', 45)] };
+    await submitAndConfirm(dialog);
+    await waitFor(() => expect(mockToast).toHaveBeenCalledWith('warning', expect.stringContaining('changed while the form was open')));
+    expect([calls('start_job').length, calls('complete_job').length]).toEqual([0, 0]);
+    expect(await box(dialog)).toHaveValue('45');
+  });
+
+  it('when the job changed during Start, stops before Complete and says it was started', async () => {
+    answer(done);
+    const start = mockRpc.getMockImplementation()!;
+    mockRpc.mockImplementation((fn: string) => { const reply = start(fn); if (fn === 'start_job') current = { ...current, customer_id: 'cust-2' }; return reply; });
+    const dialog = await openOn(thirtyOfEighty(), 'scheduled');
+    await box(dialog);
+    await submitAndConfirm(dialog);
+    await waitFor(() => expect(mockToast).toHaveBeenCalledWith('warning', expect.stringContaining('started but not completed')));
+    expect(calls('complete_job')).toHaveLength(0);
+    await submitAndConfirm(dialog);
+    await waitFor(() => expect(calls('complete_job')).toHaveLength(1));
+    expect(calls('start_job')).toHaveLength(1);
+  });
+
+  it('when someone else started the job meanwhile, asks for another look', async () => {
+    answer(done);
+    const dialog = await openOn(thirtyOfEighty(), 'scheduled');
+    await box(dialog);
+    dbStatus = 'in_progress';
+    await submitAndConfirm(dialog);
+    await waitFor(() => expect(mockToast).toHaveBeenCalledWith('warning', expect.stringContaining('changed')));
+    expect(calls('complete_job')).toHaveLength(0);
+  });
+
+  it('two quick confirms send one completion', async () => {
+    answer(done);
+    const dialog = await openOn(thirtyOfEighty(), 'in_progress');
+    await box(dialog);
+    await act(async () => { fireEvent.click(within(dialog).getByRole('button', { name: /Complete Job/ })); });
+    const yes = within(await screen.findByRole('alertdialog')).getByRole('button', { name: /Complete Job/ });
+    await act(async () => { yes.click(); yes.click(); });
+    await waitFor(() => expect(mockToast).toHaveBeenCalledWith('success', expect.stringContaining('AR-9')));
+    expect(calls('complete_job')).toHaveLength(1);
+  });
+
+  it('a failed read keeps Complete off until Try again works', async () => {
+    dbStatus = 'in_progress';
+    serveJob({ ...thirtyOfEighty(), status: 'in_progress' });
+    mountAt('/jobs/job-x');
+    await screen.findByRole('heading', { name: 'J-0001' });
+    readError = { message: 'offline' };
+    const dialog = await openDialog();
+    expect(await within(dialog).findByText(/could not be loaded/)).toBeInTheDocument();
+    expect(within(dialog).getByRole('button', { name: /Complete Job/ })).toBeDisabled();
+    readError = null;
+    await act(async () => { fireEvent.click(within(dialog).getByRole('button', { name: 'Try again' })); });
+    expect(await box(dialog)).toHaveValue('30');
+    expect(within(dialog).getByRole('button', { name: /Complete Job/ })).toBeEnabled();
+  });
+
+  it('typed acres survive Cancel, count as entries, and Clear entries puts the logged acres back', async () => {
+    let dialog = await openOn(thirtyOfEighty(), 'in_progress');
+    fireEvent.change(await box(dialog), { target: { value: '25' } });
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }));
+    dialog = await openDialog();
+    expect(await box(dialog)).toHaveValue('25');
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Clear entries' }));
+    expect(await box(dialog)).toHaveValue('30');
+  });
+
+  it('an applicator sends the acres without a version, and a lost reply is resent after their access ends', async () => {
+    who.role = 'applicator';
+    let first = true;
+    answer(() => { if (!first) return done(); first = false; accessEnded = true; return { data: null, error: { message: 'Failed to fetch' } }; });
+    const dialog = await openOn(thirtyOfEighty({ applicator_id: 'user-1' }), 'scheduled');
+    expect(await box(dialog)).toHaveValue('30');
+    await submitAndConfirm(dialog);
+    await waitFor(() => expect(calls('complete_job')).toHaveLength(1));
+    expect(sent()).not.toHaveProperty('expected_job_updated_at');
+    await submitAndConfirm(await screen.findByRole('dialog', { name: 'Complete Job' }));
+    await waitFor(() => expect(calls('complete_job')).toHaveLength(2));
+    expect(sent(1)).toEqual(sent(0));
+    expect(calls('start_job')).toHaveLength(1);
   });
 });

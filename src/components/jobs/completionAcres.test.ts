@@ -1,0 +1,154 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+
+const { from } = vi.hoisted(() => ({ from: vi.fn() }));
+vi.mock('../../lib/db', () => ({ supabase: { from } }));
+
+import { CompletionAcresUnreadableError, acresNotes, checkAcres, confirmAcresMessage, readCompletionReview, suggestAcres } from './completionAcres';
+
+type Line = { field_id: string; applied_acres: number | string };
+const field = (id: string, planned: number | null, size: Partial<{ total_acres: number; override_acres: number; measured_acres: number }> = {}, sort = 0) => ({
+  field_id: id, acres_to_treat: planned, sort_order: sort,
+  field: { field_name: id.toUpperCase(), total_acres: null, override_acres: null, measured_acres: null, ...size },
+});
+const pass = (id: string, lines: Line[], applied: number | null = null) => ({ id, applied_acres: applied, job_applied_record_fields: lines });
+
+function chain(result: unknown) {
+  const c: Record<string, unknown> = { then: (ok: (v: unknown) => unknown) => Promise.resolve(result).then(ok) };
+  for (const m of ['select', 'eq', 'is', 'maybeSingle']) c[m] = () => c;
+  return c;
+}
+const job = (over: Record<string, unknown> = {}) => ({
+  status: 'in_progress', updated_at: 't1', customer_id: 'c1', customer: { farm_name: 'Smith Farm' }, application_service_id: null,
+  applicator_id: 'joe', ground_crew_id: null, vehicle_id: null, total_acres: 80,
+  job_fields: [field('a', 80)], job_chemicals: [{ id: 'q', quantity: 20 }], job_field_shares: [], job_location_dispatches: [], job_applied_records: [],
+  ...over,
+});
+async function review(over: Record<string, unknown> = {}) {
+  from.mockReturnValue(chain({ data: job(over), error: null }));
+  return readCompletionReview('job-1', true);
+}
+
+beforeEach(() => from.mockReset());
+
+describe('what the boxes start at', () => {
+  it('is the plan when nothing is logged, using the server\'s own plan fallback', async () => {
+    const r = await review({ job_fields: [field('a', 80), field('b', null, { total_acres: 40 }, 1), field('c', 0, { total_acres: 60 }, 2)], total_acres: 999 });
+    expect(suggestAcres(r)).toEqual({ a: '80', b: '40', c: '0' });
+    expect(r.plannedTotal).toBe(120);
+  });
+  it('is the logged acres when they are logged, not the plan', async () => {
+    const r = await review({ job_applied_records: [pass('p1', [{ field_id: 'a', applied_acres: 30 }], 30)] });
+    expect(suggestAcres(r)).toEqual({ a: '30' });
+  });
+  it('is blank for a field with no log beside one that has it, and 0 where 0 was logged', async () => {
+    const r = await review({
+      job_fields: [field('a', 80), field('b', 40, {}, 1), field('c', 20, {}, 2)],
+      job_applied_records: [pass('p1', [{ field_id: 'a', applied_acres: 30 }, { field_id: 'c', applied_acres: 0 }])],
+    });
+    expect(suggestAcres(r)).toEqual({ a: '30', b: '', c: '0' });
+  });
+  it('is blank only for the field logged above its plan', async () => {
+    const r = await review({
+      job_fields: [field('a', 40), field('b', 30, {}, 1)],
+      job_applied_records: [pass('p1', [{ field_id: 'a', applied_acres: 45 }, { field_id: 'b', applied_acres: 20 }])],
+    });
+    expect(suggestAcres(r)).toEqual({ a: '', b: '20' });
+    expect(acresNotes(r, suggestAcres(r)).a).toMatch(/More acres are logged than planned/);
+  });
+  it('uses a typed pass total for a one-field job, but not when a pass names a removed field', async () => {
+    expect(suggestAcres(await review({ job_applied_records: [pass('p1', [], 30)] }))).toEqual({ a: '30' });
+    const removed = await review({ job_applied_records: [pass('p1', [{ field_id: 'gone', applied_acres: 30 }], 30)] });
+    expect(suggestAcres(removed)).toEqual({ a: '' });
+    expect(removed.unassigned).toBe(30);
+  });
+  it('is blank everywhere when a multi-field job has acres tied to no field', async () => {
+    const r = await review({
+      job_fields: [field('a', 80), field('b', 40, {}, 1)],
+      job_applied_records: [pass('p1', [{ field_id: 'a', applied_acres: 30 }]), pass('p2', [], 20)],
+    });
+    expect(suggestAcres(r)).toEqual({ a: '', b: '' });
+    expect([r.unassigned, r.loggedTotal]).toEqual([20, 50]);
+  });
+  it('adds 0.1 and 0.2 to exactly 0.3 and counts the passes', async () => {
+    const r = await review({ job_fields: [field('a', 0.3)], job_applied_records: [pass('p1', [{ field_id: 'a', applied_acres: 0.1 }]), pass('p2', [{ field_id: 'a', applied_acres: '0.2' }])] });
+    expect(suggestAcres(r)).toEqual({ a: '0.3' });
+    expect(r.fields[0].passCount).toBe(2);
+  });
+  it('never suggests more than a plan with a long decimal', async () => {
+    const r = await review({ job_fields: [field('a', 66.66666666666667)] });
+    expect(Number(suggestAcres(r).a)).toBeLessThanOrEqual(66.66666666666667);
+    expect(checkAcres(r, suggestAcres(r)).errors).toEqual({});
+  });
+});
+
+describe('what may be sent', () => {
+  it.each(['', '  ', '12e', '-5', '1e2', '30,5', '+30', '0x10', '30.', '1.123456789'])('refuses %j and names the field', async (text) => {
+    const c = checkAcres(await review(), { a: text });
+    expect(c.errors.a).toContain('A');
+    expect(c.payload).toEqual([]);
+  });
+  it('refuses more acres than the field has, by its largest known size', async () => {
+    const r = await review({ job_fields: [field('a', 80, { override_acres: 90 })] });
+    expect(checkAcres(r, { a: '800' }).errors.a).toMatch(/more than A has \(90\)/);
+    expect(checkAcres(r, { a: '90' }).errors).toEqual({});
+  });
+  it('has no cap for a field with no known size', async () => {
+    const r = await review({ job_fields: [field('a', 0)] });
+    expect(checkAcres(r, { a: '15' }).errors).toEqual({});
+  });
+  it('refuses all zeros, except on a job with no plan and no product', async () => {
+    expect(checkAcres(await review(), { a: '0' }).errors['']).toMatch(/cancel the job/);
+    expect(checkAcres(await review({ job_fields: [field('a', 0)] }), { a: '0' }).errors['']).toMatch(/cancel the job/);
+    expect(checkAcres(await review({ job_fields: [field('a', 0)], job_chemicals: [] }), { a: '0' }).errors).toEqual({});
+  });
+  it('sends each field its own acres and lists every one in the confirm box', async () => {
+    const r = await review({ job_fields: [field('b', 40, {}, 1), field('a', 80)], job_applied_records: [pass('p1', [], 50)] });
+    const c = checkAcres(r, { a: '10', b: '20' });
+    expect(c.payload).toEqual([{ field_id: 'a', acres_applied: '10' }, { field_id: 'b', acres_applied: '20' }]);
+    const text = confirmAcresMessage(r, c);
+    expect(text).toContain('for Smith Farm: A: 10; B: 20. Total 30 of 120 planned acres.');
+    expect(text).toContain('less than the 50 acres logged');
+  });
+  it('notes a number that differs from the log', async () => {
+    const r = await review({ job_applied_records: [pass('p1', [{ field_id: 'a', applied_acres: 30 }])] });
+    expect(acresNotes(r, { a: '25' }).a).toBe('The log says 30 acres.');
+    expect(acresNotes(r, { a: '30' })).toEqual({});
+  });
+});
+
+describe('what counts as a change', () => {
+  const base = { job_fields: [field('a', 80), field('b', 80, {}, 1)], job_applied_records: [pass('p1', [{ field_id: 'a', applied_acres: 30 }], 30)] };
+  it.each([
+    ['the customer', { customer_id: 'c2' }],
+    ['the applicator', { applicator_id: 'sam' }],
+    ['a dispatch', { job_location_dispatches: [{ id: 'd1', applicator_id: 'sam' }] }],
+    ['a chemical line', { job_chemicals: [{ id: 'q', quantity: 25 }] }],
+    ['a pass moved to another field', { job_applied_records: [pass('p1', [{ field_id: 'b', applied_acres: 30 }], 30)] }],
+    ['a pass replaced by one with the same acres', { job_applied_records: [pass('p9', [{ field_id: 'a', applied_acres: 30 }], 30)] }],
+  ])('%s does', async (_name, change) => {
+    expect((await review({ ...base, ...change })).signature).not.toBe((await review(base)).signature);
+  });
+  it('a print stamp or row order does not', async () => {
+    const other = await review({ ...base, updated_at: 't2', job_fields: [...base.job_fields].reverse() });
+    expect(other.signature).toBe((await review(base)).signature);
+    expect(other.updatedAt).toBe('t2');
+  });
+});
+
+describe('reads that must not look like "nothing logged"', () => {
+  it('stops on an unreadable job, a bad stored number and a failed read', async () => {
+    from.mockReturnValue(chain({ data: null, error: null }));
+    await expect(readCompletionReview('job-1', true)).rejects.toBeInstanceOf(CompletionAcresUnreadableError);
+    await expect(review({ total_acres: -1 })).rejects.toBeInstanceOf(CompletionAcresUnreadableError);
+    await expect(review({ job_applied_records: [pass('p1', [{ field_id: 'a', applied_acres: 'NaN' }])] })).rejects.toBeInstanceOf(CompletionAcresUnreadableError);
+    from.mockReturnValue(chain({ data: null, error: { message: 'down' } }));
+    await expect(readCompletionReview('job-1', true)).rejects.toEqual({ message: 'down' });
+  });
+  it('an applicator with no readable field is stopped, and otherwise gets no version', async () => {
+    from.mockImplementation(() => chain({ data: [], error: null }));
+    await expect(readCompletionReview('job-1', false)).rejects.toThrow(/Field View/);
+    from.mockImplementation((t: string) => chain({ data: t === 'job_fields' ? [field('a', 80)] : [pass('p1', [{ field_id: 'a', applied_acres: 30 }])], error: null }));
+    const r = await readCompletionReview('job-1', false);
+    expect([r.updatedAt, suggestAcres(r)]).toEqual([null, { a: '30' }]);
+  });
+});

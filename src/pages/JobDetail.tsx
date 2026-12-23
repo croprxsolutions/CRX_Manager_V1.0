@@ -21,7 +21,7 @@ import { supabase, assertRpcResult, assertTransferDataPresent, assertTransferRes
 import { warnIfOverCreditLimit } from '../lib/creditLimit';
 import { useIdempotencyKey } from '../hooks/useIdempotencyKey';
 import { useLatestRef } from '../hooks/useLatestRef';
-import { fingerprintIntentPayload, getIdempotencyBindingRejection, getIdempotencyMismatchResult } from '../lib/idempotency';
+import { fingerprintIntentPayload, getIdempotencyBindingRejection, getIdempotencyMismatchResult, isDefinitiveRpcRejection } from '../lib/idempotency';
 import { getLicenseStatus, licenseStatusLabel } from '../lib/licenseStatus';
 import { generateWpsNoticePdf } from '../lib/wpsNoticePdf';
 import { applyKeptEpa } from '../lib/jobEpa';
@@ -75,6 +75,9 @@ import { programItemToChemRowSeed, parseCropPrograms, orderProgramsForJob, type 
 import { moveItem, moveUp, moveDown } from '../lib/routeOrder';
 import { billableAcres } from '../lib/fieldGeometry';
 import AppliedRecordsManager from '../components/jobs/AppliedRecordsManager';
+import CompletionAcresFields from '../components/jobs/CompletionAcresFields';
+import { CompletionAcresUnreadableError, confirmAcresMessage } from '../components/jobs/completionAcres';
+import { CompletionReviewChangedError, useCompletionAcres } from '../components/jobs/useCompletionAcres';
 import TankMismatchFlags from '../components/jobs/TankMismatchFlags';
 import FieldWorkReview from '../components/jobs/FieldWorkReview';
 import CrewCustomerContact from '../components/jobs/CrewCustomerContact';
@@ -2267,6 +2270,15 @@ export default function JobDetail() {
   // Applied info (completion)
   const [showCompleteModal, setShowCompleteModal] = useState(false);
   const [completing, setCompleting] = useState(false);
+  // #3269: the acres sprayed per field that this form confirms and sends.
+  const completionAcres = useCompletionAcres(isNew ? undefined : id, isEditable);
+  const completionInFlight = useRef(false);
+  // This form's own Start / Complete went out: a job found in progress is then ours, and an applicator whose access
+  // ended with the job can still ask for the saved result of a completion whose reply was lost.
+  const startSent = useRef(false);
+  const completeSent = useRef(false);
+  // An applicator's screen keeps the old status after Start, since it cannot read the jobs row.
+  const startedAlready = useRef(false);
   const [starting, setStarting] = useState(false);
   const [cancelling, setCancelling] = useState(false);
   // Entries kept from an earlier Cancel or unanswered try, shown when the dialog reopens (#3439).
@@ -4203,7 +4215,12 @@ export default function JobDetail() {
   };
 
   const handleComplete = async () => {
+    const acres = completionAcres.checked;
+    if (completionInFlight.current || !acres) return;
+    completionInFlight.current = true;
     const stillOnThisJob = captureRouteEpoch();
+    let startedHere = false;
+    let foundCompleted = false;
     // One key per job: the server binds this key to its request, so edited details after a lost reply are refused with the committed result.
     const completeScope = id ?? '';
     setCompleting(true);
@@ -4215,21 +4232,39 @@ export default function JobDetail() {
       // modal is the nicer follow-up the review noted.
       // #3439: ask the database, not the screen: after a lost reply the job may already be started or completed, and a
       // second Start would refuse before the completion below could replay its saved result.
-      const { data: saved, error: savedErr } = await supabase.from('jobs').select('status').eq('id', id!).maybeSingle();
-      if (savedErr) throw savedErr;
+      // #3269: the same read compares the job and its logged passes with what the form showed; any difference stops here.
+      let current: Awaited<ReturnType<typeof completionAcres.recheck>> | null = null;
+      let resend = false;
+      try {
+        current = await completionAcres.recheck(startSent.current);
+      } catch (readErr) {
+        resend = !isEditable && completeSent.current && readErr instanceof CompletionAcresUnreadableError;
+        if (!resend) throw readErr;
+      }
+      if (!stillOnThisJob()) return;
+      foundCompleted = current?.status === 'completed';
       // An assigned applicator cannot read the jobs row (office-only policy): fall back to the screen's status. Start's
       // per-job key is kept after a lost reply, so a repeat Start replays its saved result instead of refusing (Sol r1).
-      if ((saved ? saved.status : status) === 'scheduled') {
+      if (!resend && (current?.status ?? (startedAlready.current ? 'in_progress' : status)) === 'scheduled') {
+        startSent.current = true;
         const startKey = startJobIdem.getKeyFor(id!);
         const { data: startData, error: startErr } = await supabase.rpc('start_job', {
           p_job_id: id!,
           p_performed_by: profile!.id,
           p_idempotency_key: startKey,
         });
-        if (startErr) throw startErr;
+        if (startErr) {
+          if (isDefinitiveRpcRejection(startErr)) startSent.current = false;
+          throw startErr;
+        }
         assertRpcResult(startData, 'start_job');
         startJobIdem.resetKeyFor(id!);
+        startedAlready.current = true;
+        startedHere = true;
+        current = await completionAcres.recheck(true);
+        if (!stillOnThisJob()) return;
       }
+      completeSent.current = true;
       const { data, error } = await supabase.rpc('complete_job', {
         p_job_id: id!,
         p_applied_info: {
@@ -4238,6 +4273,9 @@ export default function JobDetail() {
           temperature: appliedInfo.temperature || null,
           humidity: appliedInfo.humidity || null,
           actual_gallons_applied: appliedInfo.actual_gallons_applied || null,
+          // The confirm box listed every field's acres. A job with no fields sends none, as before.
+          ...(acres.payload.length > 0 ? { field_acres: acres.payload, acres_confirmed: true } : {}),
+          ...(current?.updatedAt ? { expected_job_updated_at: current.updatedAt } : {}),
         },
         p_performed_by: profile!.id,
         p_idempotency_key: completeJobIdem.getKeyFor(completeScope),
@@ -4267,6 +4305,14 @@ export default function JobDetail() {
           setShowCompleteModal(false);
           fetchJob();
         }
+      } else if (foundCompleted && isDefinitiveRpcRejection(err) && stillOnThisJob()) {
+        // Someone else completed it: show the job as it is now.
+        setShowCompleteModal(false);
+        fetchJob();
+      }
+      if (err instanceof CompletionReviewChangedError) {
+        if (stillOnThisJob()) toast('warning', startedHere ? `The job was started but not completed. ${err.message}` : err.message);
+        return;
       }
       Sentry.captureException(toSentryError(err), { extra: { context: 'complete_job' } });
       // U12 Codex R5 #2: same translation as FieldView — a dispatch-only
@@ -4276,9 +4322,11 @@ export default function JobDetail() {
       const completeMsg = sanitizeError(err);
       toast('error', completeMsg.includes('Not authorized to complete this job')
         ? 'This job is split with another applicator or crew — the office will complete and close it.'
-        : completeMsg);
+        : startedHere && stillOnThisJob() ? `The job was started but not completed. ${completeMsg}` : completeMsg);
+    } finally {
+      completionInFlight.current = false;
+      setCompleting(false);
     }
-    setCompleting(false);
   };
 
   const handleCancelJob = async () => {
@@ -5063,8 +5111,9 @@ export default function JobDetail() {
                   toast('warning', 'You have unsaved changes — click Save Changes first, then complete the job.');
                   return;
                 }
-                setCompleteDraftKept(Object.values(appliedInfo).some((value) => String(value).trim() !== ''));
+                setCompleteDraftKept(completionAcres.edited || Object.values(appliedInfo).some((value) => String(value).trim() !== ''));
                 setShowCompleteModal(true);
+                void completionAcres.load();
               }}
               // #3804: Start's reload would replace weather and notes typed into the Complete dialog meanwhile.
               disabled={starting}
@@ -6285,7 +6334,7 @@ export default function JobDetail() {
       <Modal open={showCompleteModal} onClose={() => { if (!completing) setShowCompleteModal(false); }} closeDisabled={completing} title="Complete Job">
         <form className="space-y-4" onSubmit={(event) => {
           event.preventDefault();
-          if (!completing) setShowCompleteConfirm(true);
+          if (!completing && !fetchingWeather && completionAcres.validate()) setShowCompleteConfirm(true);
         }}>
           <fieldset disabled={completing} className="space-y-4 min-w-0">
           <p className="text-sm text-secondary">
@@ -6297,6 +6346,7 @@ export default function JobDetail() {
               {/* A weather reply still on its way would write back into the cleared form (Sol r1). */}
               <Button size="sm" variant="ghost" disabled={fetchingWeather} onClick={() => {
                 setAppliedInfo({ wind_speed: '', wind_direction: '', temperature: '', humidity: '', actual_gallons_applied: '', notes: '' });
+                completionAcres.clear();
                 setCompleteDraftKept(false);
               }}>Clear entries</Button>
             </div>
@@ -6307,6 +6357,7 @@ export default function JobDetail() {
               <span>This job hasn&apos;t been started yet &mdash; completing it will mark it started and finished in one step (for a job sprayed earlier and recorded now).</span>
             </div>
           )}
+          <CompletionAcresFields acres={completionAcres} />
           {jobFieldCentroid && (
             <Button icon={<CloudSun className="w-4 h-4" />} variant="ghost" size="sm" onClick={handleFetchWeather} loading={fetchingWeather}>
               
@@ -6323,7 +6374,7 @@ export default function JobDetail() {
             <Input label="Humidity (%)" type="number" step="any" value={appliedInfo.humidity}
               onChange={(e) => setAppliedInfo({ ...appliedInfo, humidity: e.target.value })} />
             <div className="col-span-2">
-              <Input label="Actual Gallons Applied" type="number" step="any" value={appliedInfo.actual_gallons_applied}
+              <Input label="Actual Gallons Applied" type="number" step="any" min={0} value={appliedInfo.actual_gallons_applied}
                 onChange={(e) => setAppliedInfo({ ...appliedInfo, actual_gallons_applied: e.target.value })} />
             </div>
             <div className="col-span-2">
@@ -6334,7 +6385,7 @@ export default function JobDetail() {
           </div>
           <div className="flex justify-end gap-2 pt-2">
             <Button variant="secondary" onClick={() => setShowCompleteModal(false)}>Cancel</Button>
-            <Button type="submit" icon={<Check className="w-4 h-4" />} loading={completing}>
+            <Button type="submit" icon={<Check className="w-4 h-4" />} loading={completing} disabled={completing || fetchingWeather || !completionAcres.ready}>
               Complete Job
             </Button>
           </div>
@@ -6512,7 +6563,9 @@ export default function JobDetail() {
         onClose={() => setShowCompleteConfirm(false)}
         onConfirm={() => { setShowCompleteConfirm(false); handleComplete(); }}
         title="Complete Job"
-        message="Complete this job? This will deduct inventory and create application records."
+        message={completionAcres.review?.fields.length && completionAcres.checked
+          ? confirmAcresMessage(completionAcres.review, completionAcres.checked)
+          : 'Complete this job? This will deduct inventory and create application records.'}
         confirmLabel="Complete Job"
         variant="warning"
         loading={completing}

@@ -1,0 +1,143 @@
+# Office Complete records the acres sprayed (issue #3269) — behavior contract
+
+Read at `origin/staging` `d850af030a`. Screen only: no migration, no grant, no new function.
+
+## Outcome and authority
+
+When the office completes a spray job, the spray record, the stock draw and the later bill use the acres the office
+confirms for each field. Today the office form sends no acres, so the server files, draws and bills the plan. Local walk,
+2026-12-23: 30 of 80 acres logged, then Complete: 80 filed, $1,180.00 billed instead of $442.50.
+
+**Facts**
+- F1. `complete_job` already takes `p_applied_info.field_acres` `[{field_id, acres_applied}]`, checks each entry
+  (number of 0 or more, field on this job, no duplicate, not above the field's largest known size) and uses it for the
+  record, stock and billing (`20270429140000_release_apply_review_fixes_8.sql` L671-690, L980-1022, L1212-1262). An
+  omitted list falls back to the plan.
+- F2. The phone (`src/pages/FieldView.tsx` `readCompletion`) sends it, and `expected_job_updated_at` online.
+- F3. `JobDetail.tsx` `handleComplete` sends neither. It is the only other screen that calls `complete_job`.
+- F4. A sales rep completing a booking someone else created must send every field, `expected_job_updated_at` and
+  `acres_confirmed: true` (L967-978, L1019-1027). Job Detail is refused there today.
+- F5. The saved result for a repeated key is returned before the version check, and the version is left out of the
+  request fingerprint (`_complete_job_work_canonical`).
+- F6. Logged passes are `job_applied_records` (`applied_acres`) with per-field `job_applied_record_fields`. A pass can
+  have a total and no field lines. `job_fields.field_id` is NOT NULL and unique per job.
+- F7. Every field at 0 is refused by the server (`NOTHING_SPRAYED`).
+
+**Established decisions**
+- 2026-11-22 (KI-185) 1: the office Complete gets the same per-field "acres sprayed" boxes as the phone, and the page's
+  as-applied log is not a billing source. 4: all zeros is refused; cancel instead.
+- 2026-12-06: a field cannot be sprayed on more acres than it has.
+- 2026-12-13 follow-ups contract: show every field and its acres, never set `acres_confirmed` silently, and an edit
+  needs a new confirmation.
+- 2026-12-23 (Mason, in chat, "Build it"): fix the office Complete billing 80 acres when 30 were logged.
+
+**Who may act:** unchanged. The server decides. Values from the screen are locators plus the acres the person typed.
+
+**Every other way in:** the phone form (already sends acres), the offline queue (phone only) and batch jobs (closed by
+Field work review; `complete_job` refuses them). None changes.
+
+## State and failure
+
+- **Who.** `/jobs/:id` opens for admins, sales reps and applicators (`appPages.tsx`). The Billing Office role has no such
+  page, so "the office" here is admins and sales reps. All three get the boxes.
+- **One read.** For admins and reps the form reads the job in ONE select: status, `updated_at`, customer, application
+  service, fields with their sizes, chemical lines, payer shares, logged passes and their field lines. RLS lets both roles
+  see every row, so an empty list means there are none. An applicator cannot read `jobs`: the form reads `job_fields` and
+  the passes on their own. If that returns no field, the form says so and sends them to Field View. It never falls back to
+  the plan in silence.
+- **Planned acres** are the server's: `acres_to_treat`, else the field's `total_acres`, else 0. The planned total is their
+  sum, not the job header.
+- **The boxes.** One per job field, planned and logged acres beside it. Logged acres of a pass follow the page's own rule:
+  its field lines, else its typed total.
+  - No pass logged: starts at the planned acres, as on the phone.
+  - Passes logged: a field starts at its logged sum. It starts **blank** when nothing is logged for it, or when the logged
+    sum is above its plan (repeat coverage and overspray look the same).
+  - Any logged acres not tied to a field on the job (a total with no field line, or a field since removed): every box
+    starts blank and the form shows that number. Exception: a one-field job whose passes name no other field.
+  - An explicit logged 0 is a known 0, not blank.
+  - The number in the box when the person confirms is what is filed. The log is only a suggestion (decision 1).
+- **Accepted text:** digits with an optional decimal part, up to 8 decimals (the record column is `numeric` with no rounding).
+  No sign, exponent or separator. Sums use scaled integers. The exact text shown is what is sent.
+- **Refused on screen, naming the field, before Start or Complete:** blank or bad text, acres above the largest known size
+  (the server's rule: override, measured, recorded or planned; no cap when all are 0), all zeros on a job with planned
+  acres or product, a stored plan or log that is not a number of 0 or more, and negative gallons.
+- **Warned, never blocked:** a box that differs from its logged acres, a box above plan, and a total below the logged total.
+- **Confirm** lists EVERY field with its acres, then the total of the planned total, and says stock and the bill follow it.
+  It names the customer when the caller can read the job. Editing means confirming again. This is the review that `acres_confirmed: true` reports.
+- **Job changed while the form was open.** On confirm the form reads again and compares the customer, service,
+  applicator, crew, vehicle, dispatches, fields, chemical lines, shares, each pass by id, field and acres, and the status
+  (only this form's own Start may have moved it).
+  - Different: nothing is started or completed; the new figures load and a message says to check them.
+  - Same: it sends the `updated_at` of that read, so the server refuses anything later. A print stamp alone passes.
+  - Still `scheduled`: compare, Start, read and compare again, then complete. An edit that lands in the instant between
+    the first compare and Start leaves the job started and the second compare stops the completion. Start has no version
+    input today; a started job is recoverable.
+  - Already `completed`: no comparison. The kept key returns the saved result; if someone else completed it, the server's
+    refusal shows and the page reloads.
+- **Applicators send no version**, as today, and after their own sent completion a retry reads again first. Only when
+  that read finds no field, because their access ended with the job, does it resend the same request with the same key.
+- **One submission at a time** through a synchronous guard. A pending weather lookup holds the Complete button.
+- **Leaving the job** before a write stops the attempt. A reply that lands later touches no other page (existing gate).
+- **A failed read** shows a message and Try again; Complete stays off. A late reply from an earlier opening is ignored.
+- **A job with no fields** sends no acres, as today (the server still refuses it for the F4 reps).
+- **Drafts** live in the page only. Typed acres are kept with the weather and notes while the same review still matches,
+  count as entries for the "last try" note, and Clear entries puts back the suggestions. Sign-out unmounts the page.
+- **Existing rows and undo:** completed jobs are not touched and no correction is added. A wrong one still needs #3266.
+
+## Delivery
+
+One screen PR. Files: `src/pages/JobDetail.tsx`, a new `src/components/jobs/completionAcres.ts` and
+`CompletionAcresFields.tsx`, tests, one local walkthrough spec, docs. Opened and not merged: staging is on hold.
+Rollback is reverting the PR.
+
+## Proof cases
+
+1. When 30 of 80 acres are logged and the office completes, the box starts at 30, and the record, stock and invoice show
+   30: 7.5 gal of a $27.00 product ($202.50) and 30 acres of spraying at $8.00 ($240.00), $442.50 in all. On the
+   unfixed screen the same case bills all 80. (Browser, local database, real invoice.)
+2. When nothing is logged, the box starts at plan and the bill equals plan.
+3. When two of three fields have passes, the third is blank and Complete is refused naming it; 0 is then accepted.
+4. When a pass has a total and no field line: one-field job uses it; two-field job starts blank and shows it. The same for
+   a pass on a removed field, and for logged acres above plan.
+5. When a box is blank, "12e", "-5", "1e2", "30,5", above the field's size, or all are zero, nothing is started or sent.
+6. When the plan, a chemical line or a pass changes while the form is open, nothing completes and the new figures show. When
+   only a print stamp changes, it completes.
+7. When the reply is lost after the server committed, a second try returns the saved record; one record, one stock draw.
+8. When a scheduled job is completed in one step, Start then Complete succeed with the typed acres.
+9. When a rep who sells but did not create the booking completes, it succeeds with every field confirmed.
+10. When an assigned applicator completes here with 30 logged, 30 is filed; one who cannot read the fields is stopped.
+11. When the acres read fails, Complete stays off and Try again works.
+12. When two payers share the job and one field is 0, only the sprayed field's payer is billed.
+13. When Complete is pressed twice quickly, one request is sent.
+
+Server results this relies on and does not change (bookings, delivery tickets, unit conversion, rounding, replay binding)
+are proven by `scripts/smoke/prove-job-sprayed-acres-real-schema.mjs` and the KI-185 contract.
+
+## Open business decisions
+
+None. Where the log is unclear the box starts blank. The prefill from logged passes follows Mason's request of 2026-12-23 and stays a suggestion the office confirms.
+
+## Challenge
+
+`gpt-6.3-astra` high, 2026-12-23, 105 items, many repeated from different angles.
+- **Corrected above:** single read and what an empty read means (3-6, 15, 48); non-acre edits and pass identity (12, 16);
+  stale and scheduled jobs (18-21, 56-58); removed fields, mixed and repeated passes (25-28, 33); plan source and total
+  (35, 36); every field at confirm (37, 38); text and decimals (39-43); size named before Start (44, 45); zero plan (46);
+  double click, drafts, late replies, weather, navigation (62, 64, 65, 68, 69, 72).
+- **Answered by code:** Billing Office cannot open the page (1, 2); pass reads allow admin, rep and the assigned applicator
+  (`20261217100000` L2021-2025) (4-6); `field_id` NOT NULL and unique (55); wrapper binding (59, 60).
+- **Existing behavior, unchanged:** start time as record date (22), crew without a version (7), phone payload (84, 85), old
+  tabs (95), corrections (89-92).
+- **Declined:** a separate Start step (103) removes the one-click after-the-fact completion #68 asked for.
+- **Named proof cases:** 74, 76, 79, 81.
+
+Targeted re-check of the two revised sections, same model, same day, 27 items:
+- **Corrected above and in code:** assignment and dispatches compared (1); a pass moved between fields (2); someone else's
+  Start (3); customer named at confirm (4); all zeros with product but no plan (7); stored bad acres and negative gallons
+  before Start (9, 10); an applicator's retry reads first (11); the cap only when a size is known (15).
+- **Kept, with the count shown:** two passes on one field are added, within plan, and the box says "in 2 passes" (5). A
+  one-field job uses a typed total only when no pass names another field (6); both are suggestions the person confirms.
+- **Existing behavior, unchanged:** a job with no fields (8), now told "started but not completed"; edited details after a
+  committed lost reply are refused with the saved result (12).
+- **Answered:** the API returns up to 1,000 rows per list, far above any job (13); the column is `numeric` (14).
+- **Tests added:** 16-22, 24-27, and 23 by the form belonging to one job id. Case 4's parts are separate tests.

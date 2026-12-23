@@ -221,7 +221,10 @@ describe('Add Inventory', () => {
     expect(await within(addWindow()).findByText(/last inventory record you added went through/i)).toBeInTheDocument();
   });
 
-  it('B5: a late row check never closes or clears the form opened after it, and names its own product', async () => {
+  it.each([
+    ['still there', { data: { id: 'inv-new' }, error: null }, 'success', 'Inventory record added: Product A'],
+    ['deleted since', { data: null, error: null }, 'warning', 'Product A was added to inventory, but someone has deleted it since.'],
+  ] as const)('B5: a form opened during a late row check waits for its news, then is free (%s)', async (_case, row, kind, news) => {
     const check = byHand();
     server.rpc.manual_inventory_add = () => added();
     server.row = () => check.promise;
@@ -232,11 +235,13 @@ describe('Add Inventory', () => {
     await waitFor(() => expect(within(addWindow()).getByRole('button', { name: 'Cancel' })).toBeEnabled());
     expect(quantityBox()).toBeDisabled();
     pressIn('Cancel');
-    await fillAdd('B', '7');
-    await check.give({ data: { id: 'inv-new' }, error: null });
-    expect(quantityBox()).toHaveValue(7);
+    fireEvent.click(screen.getByRole('button', { name: 'Add Inventory' }));
+    expect(quantityBox()).toBeDisabled();
+    expect(within(addWindow()).getByRole('button', { name: /Checking/ })).toBeDisabled();
+    await check.give(row);
+    await waitFor(() => expect(said(kind)).toEqual([news]));
     expect(quantityBox()).toBeEnabled();
-    await waitFor(() => expect(said('success')).toEqual(['Inventory record added: Product A']));
+    expect(callsTo('manual_inventory_add')).toHaveLength(1);
   });
 
   it('B6: an add whose row was deleted since says so, unlocks, and only the next press adds again', async () => {

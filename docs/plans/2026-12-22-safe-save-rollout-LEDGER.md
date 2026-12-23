@@ -40,6 +40,8 @@ Every save found in the app, and what happens to it. Follows `2026-12-22-safe-sa
 4. At the release: re-key `manual_inventory_add` in `scripts/db-invariant-sweeps/allowlist.json`, and refresh the types, the schema registry and the list of live functions.
 5. Correct two comments that will then be out of date: `src/hooks/useSafeSave.ts` ("both name their operations one by one": they share one list now) and the retention note in `src/lib/idempotency.ts`.
 6. Re-run issue 4334's steps on staging, then close it.
+7. With the restamp, before the last proof: let the migration's own checks also cover the insert guard being on, the three helper functions it relies on, and who may run the three saves; the reverse the same.
+8. Ask the trial's owner whether the hook should forget its note when a line is dismissed and when someone signs out. Nothing reads those notes again; they hold ids only.
 
 ## Batches
 

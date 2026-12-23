@@ -639,7 +639,6 @@ export default function InventoryPage() {
     setAddReorderPoint('');
     setAddMinStock('');
     setProductSearch('');
-    setCheckingAdded(false);
     setAddedThenDeleted(false);
     addVisitRef.current = { busy: false };
     setAddOpen(true);
@@ -648,7 +647,6 @@ export default function InventoryPage() {
   const closeAddModal = () => {
     addVisitRef.current = null;
     setAddOpen(false);
-    setCheckingAdded(false);
     setAskAddAnyway(false);
   };
 
@@ -910,11 +908,13 @@ export default function InventoryPage() {
     if (outcome.status !== 'saved' && outcome.status !== 'saved_after_leaving') return;
 
     // A repeated request gets its first answer, however old: the row may have been deleted since.
-    if (windowOpen()) setCheckingAdded(true);
+    // Until that is known, no new add: a window opened meanwhile waits too, unless it was already open for something else.
+    const locks = windowOpen() || addVisitRef.current === null;
+    if (locks) setCheckingAdded(true);
     const gone = await addedRowIsGone(outcome.recordId);
+    if (locks) setCheckingAdded(false);
     if (!userId || !isSignedInAs(userId)) return;
     if (windowOpen()) {
-      setCheckingAdded(false);
       if (gone) {
         setAddedThenDeleted(true);
       } else {
@@ -2315,7 +2315,7 @@ export default function InventoryPage() {
           <div className="flex justify-end gap-2">
             <Button variant="secondary" onClick={closeAddModal} disabled={addSave.phase === 'saving'}>Cancel</Button>
             <Button ref={addButtonRef} onClick={() => handleAdd()} loading={addWaiting} disabled={!addLocked && (productsFailed || productsLoading)}>
-              {addSave.phase === 'unknown' ? 'Try again' : addWaiting ? 'Adding...' : 'Add Inventory'}
+              {addSave.phase === 'unknown' ? 'Try again' : checkingAdded ? 'Checking...' : addWaiting ? 'Adding...' : 'Add Inventory'}
             </Button>
           </div>
         </div>

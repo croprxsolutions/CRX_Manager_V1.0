@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Real-schema proof for 20270502000000_cancel_quick_delivery_with_draft_invoice.sql (cancelling a quick delivery whose auto-created
+ * Real-schema proof for 20270502170000_cancel_quick_delivery_with_draft_invoice.sql (cancelling a quick delivery whose auto-created
  * order has an open draft invoice with money on it works, instead of failing with ORDER_INVOICE_TERMINAL).
  *
  * Builds the checked-in production schema baseline in a network-disabled Supabase PostgreSQL 17 container, replays every
@@ -25,7 +25,7 @@ const KEEP = process.env.CRX_PROVER_KEEP_CONTAINER === '1';
 const IMAGE = 'public.ecr.aws/supabase/postgres:17.6.1.143';
 const BASELINE = path.join(ROOT, 'supabase', 'baselines');
 const MIGRATIONS = path.join(ROOT, 'supabase', 'migrations');
-const CANDIDATE = path.join(MIGRATIONS, '20270502000000_cancel_quick_delivery_with_draft_invoice.sql');
+const CANDIDATE = path.join(MIGRATIONS, '20270502170000_cancel_quick_delivery_with_draft_invoice.sql');
 const FOLLOW_UPS = [];
 const LATER_READ_ONLY = new Set([]);
 const PARKED = new Set([

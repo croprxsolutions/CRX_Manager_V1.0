@@ -104,14 +104,16 @@ function seedSet(s) {
 const idOf = (name) => scalar(`SELECT id FROM undo_paths.ids WHERE name = '${name}';`);
 
 const ended = new Map();
+const open = new Set();
 /** Starts one psql session tagged `label` (application_name). `hold` keeps its transaction open until release(). */
 function start(label, sql, { hold = false } = {}) {
   const c = spawn('docker', PSQL, { cwd: ROOT });
+  open.add(c);
   let out = '';
   c.stdout.on('data', (d) => { out += d; }); c.stderr.on('data', (d) => { out += d; });
   c.stdin.on('error', () => {}); // psql stops at the first error; its output says why
   const p = new Promise((resolve) => {
-    c.on('close', (code) => { const r = { label, code, out: out.trim(), ok: out.includes(`DONE ${label}`) }; ended.set(label, r); resolve(r); });
+    c.on('close', (code) => { open.delete(c); const r = { label, code, out: out.trim(), ok: out.includes(`DONE ${label}`) }; ended.set(label, r); resolve(r); });
   });
   p.release = () => c.stdin.end(`COMMIT;\nSELECT 'DONE ${label}';\n`);
   p.held = async () => {
@@ -126,19 +128,18 @@ function start(label, sql, { hold = false } = {}) {
 const session = (label, body) => start(label, `${claims(ADMIN)}\nSET LOCAL ROLE authenticated;\n${body}`);
 /** Holds `lockSql` (as postgres) until released. */
 async function blocker(label, lockSql) { const b = start(label, lockSql, { hold: true }); await b.held(); return { release: b.release, done: b }; }
-/** What `label` is waiting on right now ('' when running or gone). */
-const waitOf = (label) => scalar(`SELECT coalesce(string_agg(wait_event_type || ':' || wait_event, ','), '') FROM pg_stat_activity WHERE application_name = '${label}';`);
-/** Waits (bounded) until `label` is blocked on a lock; returns that wait and who holds it. */
-async function blockedOn(label, ms = 15000) {
-  for (const t0 = Date.now(); Date.now() - t0 < ms; await new Promise((r) => setTimeout(r, 100))) {
-    const w = waitOf(label);
-    if (w.startsWith('Lock:')) {
-      const by = scalar(`SELECT coalesce(string_agg(DISTINCT b.application_name, '+'), '?') FROM pg_stat_activity a, unnest(pg_blocking_pids(a.pid)) bp JOIN pg_stat_activity b ON b.pid = bp WHERE a.application_name = '${label}';`);
-      return `${w} by ${by}`;
+/** Waits until `label` is blocked by `holder`, so the collision is real; returns the wait. `mayEnd`: it may refuse at once instead. */
+async function blockedOn(label, holder, { mayEnd = false } = {}) {
+  let by = '';
+  for (const t0 = Date.now(); Date.now() - t0 < 15000; await new Promise((r) => setTimeout(r, 100))) {
+    if (ended.has(label)) {
+      if (mayEnd) return 'nothing (refused at once)';
+      throw new Error(`${label} ended before ${holder} blocked it: ${ended.get(label).out}`);
     }
-    if (ended.has(label)) return 'ended';
+    by = scalar(`SELECT coalesce(string_agg(DISTINCT b.application_name, '+'), '') FROM pg_stat_activity a, unnest(pg_blocking_pids(a.pid)) bp JOIN pg_stat_activity b ON b.pid = bp WHERE a.application_name = '${label}';`);
+    if (by.split('+').includes(holder)) return `for ${holder}`;
   }
-  throw new Error(`${label} never blocked on a lock (last wait: ${waitOf(label) || 'none'})`);
+  throw new Error(`${label} was never blocked by ${holder} (blocked by: ${by || 'nobody'})`);
 }
 /** Refusals that mean "someone else was working on this; try again": a deadlock victim, or the app's own busy message. */
 const RETRYABLE = /ERROR:\s+40P01:|DELIVERY_ORDER_BUSY_RETRY/;
@@ -155,8 +156,13 @@ async function settle(name, rs, calls, delivery) {
   }
   return lost.length ? `${lost[0].label} was turned away (${/40P01/.test(lost[0].out) ? 'deadlock' : 'busy, retry'}), saved nothing, and its retry finished` : 'both finished';
 }
-const stateOf = (id) => scalar(`SELECT d.status || '/' || (d.deleted_at IS NOT NULL)::text || '/' || (SELECT coalesce(sum(quantity_delivered), 0) FROM public.delivery_items WHERE delivery_id = d.id)::numeric(12,2)
-  || '/' || (SELECT count(*) FROM public.inventory_transactions WHERE delivery_id = d.id) FROM public.deliveries d WHERE d.id = '${id}';`);
+/** Everything one call may write for a delivery: its row, items, order lines, remainders and stock moves. */
+const stateOf = (id) => scalar(`SELECT md5(jsonb_build_array(
+    (SELECT to_jsonb(d) FROM public.deliveries d WHERE d.id = '${id}'),
+    (SELECT jsonb_agg(to_jsonb(i) ORDER BY i.id) FROM public.delivery_items i WHERE i.delivery_id = '${id}'),
+    (SELECT jsonb_agg(to_jsonb(o) ORDER BY o.id) FROM public.order_items o WHERE o.id IN (SELECT order_item_id FROM public.delivery_items WHERE delivery_id = '${id}')),
+    (SELECT jsonb_agg(to_jsonb(m) ORDER BY m.id) FROM public.delivery_remainders m WHERE '${id}' IN (m.original_delivery_id, m.followup_delivery_id)),
+    (SELECT jsonb_agg(to_jsonb(t) ORDER BY t.id) FROM public.inventory_transactions t WHERE t.delivery_id = '${id}'))::text);`);
 const summary = (rs) => rs.map((r) => `${r.label}:${r.ok ? 'ok' : (r.out.match(/ERROR:\s*([^\n]*)/)?.[1] ?? r.out).slice(0, 90)}`).join(' | ');
 const onHand = (pid) => scalar(`SELECT string_agg(quantity_available::numeric(12,2)::text, ',') FROM public.inventory WHERE product_id = '${pid}' AND location = 'Main Warehouse';`);
 const voidCall = (del, key) => `SELECT public.void_delivery('${del}', '[C3] race test', '${ADMIN}', '${key}');`;
@@ -166,9 +172,9 @@ async function case1(I, p) {
   const h = await blocker(`${p}-h1`, `SELECT 1 FROM public.inventory WHERE product_id = '${I.B1}' AND location = 'Main Warehouse' FOR UPDATE;`);
   const calls = [callComplete(`c3-${p}-y`, I.Y1), callComplete(`c3-${p}-z`, I.X1)];
   const del = [I.Y1, I.X1].map((id) => ({ id, before: stateOf(id) }));
-  const y = session(`${p}-Y`, calls[0]); const yWait = await blockedOn(`${p}-Y`);
+  const y = session(`${p}-Y`, calls[0]); const yWait = await blockedOn(`${p}-Y`, `${p}-h1`);
   psql(`INSERT INTO public.inventory (product_id, location, quantity_available, quantity_prebooked, unit_size) VALUES ('${I.A1}', 'Main Warehouse', 0, 0, 'Gal');`);
-  const z = session(`${p}-Z`, calls[1]); const zWait = await blockedOn(`${p}-Z`);
+  const z = session(`${p}-Z`, calls[1]); const zWait = await blockedOn(`${p}-Z`, `${p}-Y`);
   h.release();
   const rs = await Promise.all([y, z]); await h.done;
   const how = await settle('case 1', rs, calls, del);
@@ -181,8 +187,8 @@ async function case2(I, p, set) {
   const h = await blocker(`${p}-h2`, `SELECT 1 FROM public.delivery_remainders WHERE followup_delivery_id = '${x2}' FOR UPDATE;`);
   const calls = [callComplete(`c3-${p}-x2`, x2), voidCall(I.D2, `c3-${p}-vd2`)];
   const del = [x2, I.D2].map((id) => ({ id, before: stateOf(id) }));
-  const x = session(`${p}-complete2`, calls[0]); await blockedOn(`${p}-complete2`);
-  const v = session(`${p}-void2`, calls[1]); const vWait = await blockedOn(`${p}-void2`);
+  const x = session(`${p}-complete2`, calls[0]); await blockedOn(`${p}-complete2`, `${p}-h2`);
+  const v = session(`${p}-void2`, calls[1]); const vWait = await blockedOn(`${p}-void2`, `${p}-complete2`, { mayEnd: true });
   h.release();
   const rs = await Promise.all([x, v]); await h.done;
   const how = await settle('case 2', rs, calls, del);
@@ -195,8 +201,8 @@ async function case3(I, p) {
   const h = await blocker(`${p}-h3`, `SELECT 1 FROM public.order_items WHERE id = '${I.L3aQ}' FOR UPDATE;`);
   const calls = [voidCall(I.V3, `c3-${p}-v3`), callComplete(`c3-${p}-c3`, I.C3)];
   const del = [I.V3, I.C3].map((id) => ({ id, before: stateOf(id) }));
-  const v = session(`${p}-void3`, calls[0]); await blockedOn(`${p}-void3`);
-  const c = session(`${p}-complete3`, calls[1]); const cWait = await blockedOn(`${p}-complete3`, 3000).catch(() => 'nothing');
+  const v = session(`${p}-void3`, calls[0]); await blockedOn(`${p}-void3`, `${p}-h3`);
+  const c = session(`${p}-complete3`, calls[1]); const cWait = await blockedOn(`${p}-complete3`, `${p}-void3`);
   h.release();
   const rs = await Promise.all([v, c]); await h.done;
   const how = await settle('case 3', rs, calls, del);
@@ -209,10 +215,12 @@ async function case4(I, p, set) {
   // Mason 2026-11-22 ("cancel newest first"): F4 cannot be voided while its own follow-up G4 is live.
   const older = await session(`${p}-voidF4`, voidCall(I.F4, `c3-${p}-vf4`));
   assert.match(older.out, /FOLLOWUP_STILL_OPEN/, `case 4: the older delivery is voided last: ${older.out}`);
+  const r0 = Number(onHand(I.R4)); const before = stateOf(g4);
+  const moves = () => Number(scalar(`SELECT count(*) FROM public.inventory_transactions WHERE delivery_id = '${g4}';`)); const m0 = moves();
   const h = await blocker(`${p}-h4`, `SELECT 1 FROM public.order_items WHERE id = '${I.L4}' FOR UPDATE;`);
-  const v = session(`${p}-voidG4`, voidCall(g4, `c3-${p}-vg4`)); await blockedOn(`${p}-voidG4`);
+  const v = session(`${p}-voidG4`, voidCall(g4, `c3-${p}-vg4`)); await blockedOn(`${p}-voidG4`, `${p}-h4`);
   const f = session(`${p}-schedG4`, `SELECT public.create_followup_delivery('${g4}', CURRENT_DATE, '${ADMIN}', 'c3-${p}-h4');`);
-  const fWait = await blockedOn(`${p}-schedG4`, 3000).catch(() => 'nothing');
+  const fWait = await blockedOn(`${p}-schedG4`, `${p}-voidG4`);
   h.release();
   const rs = await Promise.all([v, f]); await h.done;
   assert.equal(rs.filter((r) => r.ok).length, 1, `case 4: exactly one of the two goes through: ${summary(rs)}`);
@@ -221,6 +229,9 @@ async function case4(I, p, set) {
     WHERE r.original_delivery_id = '${g4}' AND d.status = 'scheduled' AND d.deleted_at IS NULL;`);
   const g4State = scalar(`SELECT status FROM public.deliveries WHERE id = '${g4}';`);
   assert.equal(`${g4State}/${made}`, rs[0].ok ? 'voided/0' : 'completed/1', 'case 4: a voided delivery never ends up with a live follow-up');
+  assert.equal(onHand(I.R4), (r0 + (rs[0].ok ? 2 : 0)).toFixed(2), 'case 4: the void puts back the 2 delivered; scheduling moves no stock');
+  assert.equal(moves() - m0, rs[0].ok ? 1 : 0, 'case 4: only a void that went through records a stock move');
+  assert.notEqual(stateOf(g4), before, 'case 4: the winner was saved');
   return `voiding a delivery while its follow-up is scheduled: scheduler waited ${fWait}; ${rs[0].ok ? 'the void won and no follow-up was made' : 'the follow-up won and the delivery stayed'}`;
 }
 
@@ -252,4 +263,4 @@ async function main() {
   console.log('ONE_LOCK_ORDER_RACE_PASS');
 }
 
-main().catch((e) => { console.error(e); process.exitCode = 1; }).finally(() => { if (!reuse) removeContainer(); });
+main().catch((e) => { console.error(e); process.exitCode = 1; }).finally(() => { for (const c of open) c.stdin.end(); if (!reuse) removeContainer(); }); // closing input drops any held lock

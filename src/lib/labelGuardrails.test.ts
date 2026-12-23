@@ -1,7 +1,9 @@
 import { afterEach, describe, it, expect, vi } from 'vitest';
 import {
   normalizeRateUnit,
+  compareMixToMaxRates,
   compareToMaxRate,
+  overLabelRateText,
   phiHarvestWarning,
   formatRei,
   formatPhi,
@@ -191,5 +193,136 @@ describe('phiHarvestWarning with no application date', () => {
     const r = phiHarvestWarning(30, '2026-10-30', null);
     expect(r.earliestHarvest).toBe('2026-10-30'); // Sep 30 + 30 days; UTC would give Oct 31
     expect(r.status).toBe('clear');
+  });
+});
+
+describe('compareToMaxRate across units of the same kind', () => {
+  it('dry: a Dry oz rate is checked against an oz or lb maximum', () => {
+    expect(compareToMaxRate(5, 'Dry oz', 4, 'oz/A', 'dry')).toMatchObject({ status: 'over', rate: 5, maxRate: 4 });
+    expect(compareToMaxRate(4, 'Dry oz', 4, 'oz/A', 'dry').status).toBe('within');
+    expect(compareToMaxRate(33, 'Dry oz', 2, 'lb/A', 'dry').status).toBe('over');
+    expect(compareToMaxRate(32, 'Dry oz', 2, 'lb/A', 'dry').status).toBe('within');
+    expect(compareToMaxRate(3, 'Lb', 40, 'oz/A', 'dry').status).toBe('over');
+    expect(compareToMaxRate(114, 'g', 4, 'oz/A', 'dry').status).toBe('over');
+    expect(compareToMaxRate(113, 'g', 4, 'oz/A', 'dry').status).toBe('within');
+    expect(compareToMaxRate(113000, 'MG', 4, 'oz/A', 'dry').status).toBe('within');
+    expect(compareToMaxRate(30, 'g', 28000, 'milligrams/A', 'dry').status).toBe('over');
+  });
+
+  it('liquid: an oz rate is checked against a pt, qt or gal maximum', () => {
+    for (const [unit, size] of [['pt/A', 16], ['qt/A', 32], ['gal/A', 128]] as const) {
+      for (const oz of ['oz', 'fl oz', 'Fl. Oz']) {
+        expect(compareToMaxRate(size + 0.01, oz, 1, unit, 'liquid').status).toBe('over');
+        expect(compareToMaxRate(size, oz, 1, unit, 'liquid').status).toBe('within');
+      }
+    }
+    expect(compareToMaxRate(3, 'Pt', 1, 'qt/A', 'liquid').status).toBe('over');
+    expect(compareToMaxRate(1, 'Gal', 128, 'fl oz/A', 'liquid').status).toBe('within');
+  });
+
+  it('a rate exactly at a fractional maximum never warns', () => {
+    for (let hundredths = 1; hundredths <= 1000; hundredths++) {
+      const max = hundredths / 100;
+      const oz = Number((max * 16).toFixed(2)); // 16 oz per lb and per pt, always exact at two decimals
+      expect(compareToMaxRate(oz, 'Dry oz', max, 'lb/A', 'dry').status).toBe('within');
+      expect(compareToMaxRate(oz, 'oz', max, 'pt/A', 'liquid').status).toBe('within');
+      expect(compareToMaxRate(max, 'lb', oz, 'oz/A', 'dry').status).toBe('within');
+    }
+  });
+
+  it('reads every per-acre spelling a saved rate can have', () => {
+    for (const unit of ['Qt per ac', 'qt per acre', 'Qt / ac', 'qt/A']) {
+      expect(compareToMaxRate(2, unit, 1, 'qt/A', 'liquid').status).toBe('over');
+      expect(compareToMaxRate(2, unit, 4, 'pt/A', 'liquid').status).toBe('within');
+    }
+  });
+
+  it('a rate a hair over the maximum still warns', () => {
+    expect(compareToMaxRate(16, 'oz', 0.9999999999995, 'pt/A', 'liquid').status).toBe('over');
+    expect(compareToMaxRate(1.0000000000005, 'oz', 1, 'oz/A', 'liquid').status).toBe('over');
+    // 1.35 lb is exactly 612.3496995 g.
+    expect(compareToMaxRate(612.3496, 'g', 1.35, 'lb/A', 'dry').status).toBe('within');
+    expect(compareToMaxRate(612.3497, 'g', 1.35, 'lb/A', 'dry').status).toBe('over');
+  });
+
+  it('never compares weight with volume', () => {
+    expect(compareToMaxRate(50, 'oz', 1, 'lb/A', 'liquid').status).toBe('cannot_compare');
+    expect(compareToMaxRate(50, 'Dry oz', 1, 'qt/A', 'dry').status).toBe('cannot_compare');
+    expect(compareToMaxRate(50, 'oz', 1, 'pt/A', 'dry').status).toBe('cannot_compare');
+    expect(compareToMaxRate(50, 'oz', 1, 'fl oz/A', 'dry').status).toBe('cannot_compare');
+    expect(compareToMaxRate(50, 'Dry oz', 1, 'oz/A', 'liquid').status).toBe('cannot_compare');
+    expect(compareToMaxRate(50, 'lb', 1, 'gal/A').status).toBe('cannot_compare');
+  });
+
+  it('a bare oz is converted only when the product is dry or liquid', () => {
+    for (const form of [null, undefined, 'seed', 'each'] as const) {
+      expect(compareToMaxRate(50, 'oz', 1, 'lb/A', form).status).toBe('cannot_compare');
+      expect(compareToMaxRate(50, 'oz', 1, 'pt/A', form).status).toBe('cannot_compare');
+      expect(compareToMaxRate(5, 'oz', 2, 'oz/A', form).status).toBe('over');
+    }
+    expect(compareToMaxRate(50, 'fl oz', 1, 'pt/A').status).toBe('over');
+  });
+
+  it('other denominators and unknown units stay unchecked', () => {
+    for (const max of ['fl oz/cwt', 'fl oz/1000 linear ft', 'fl oz/100 gal', 'qt/100 gal', 'L/A', 'fl oz/100 lb seed']) {
+      expect(compareToMaxRate(500, 'oz', 1, max, 'liquid').status).toBe('cannot_compare');
+    }
+    expect(compareToMaxRate(500, 'Dry oz', 1, 'oz/1000 ft row', 'dry').status).toBe('cannot_compare');
+    expect(compareToMaxRate(500, 'Ea', 1, 'fl oz/A', 'each').status).toBe('cannot_compare');
+  });
+});
+
+describe('compareMixToMaxRates', () => {
+  const line = (product_id: string | null, rate_per_acre: number | null, rate_unit: string, max_label_rate: number | null = 1) =>
+    ({ product_id, rate_per_acre, rate_unit, max_label_rate, max_label_rate_unit: 'qt/A', product_form: 'liquid' as const });
+  const statuses = (lines: Parameters<typeof compareMixToMaxRates>[0]) => compareMixToMaxRates(lines).map((c) => c.status);
+
+  it('adds up the lines of one product, in any unit, against its maximum', () => {
+    const lines = [line('p1', 24, 'oz'), line('p1', 1.5, 'Pt'), line('p2', 24, 'oz')];
+    const result = compareMixToMaxRates(lines);
+    expect(result.map((c) => c.status)).toEqual(['over', 'over', 'within']);
+    expect(overLabelRateText(result[0], lines[0])).toBe("1.5 qt/A with this product's other lines > 1 qt/A");
+    expect(statuses([line('p1', 20, 'oz'), line('p1', 20, 'oz')])).toEqual(['over', 'over']);
+  });
+
+  it('stays quiet when the lines together are at or under the maximum', () => {
+    expect(statuses([line('p1', 16, 'oz'), line('p1', 1, 'Pt')])).toEqual(['within', 'within']);
+    expect(statuses([line('p1', 0.1, 'Qt', 0.3), line('p1', 0.2, 'Qt', 0.3)])).toEqual(['within', 'within']);
+  });
+
+  it('measures the total against each line\'s own maximum when one line holds an older label', () => {
+    const older = { ...line('p1', 8, 'oz', 32), max_label_rate_unit: 'fl oz/A' };
+    expect(statuses([older, line('p1', 8, 'oz')])).toEqual(['within', 'within']);
+    expect(statuses([{ ...older, rate_per_acre: 20 }, line('p1', 20, 'oz')])).toEqual(['over', 'over']);
+  });
+
+  it('does not add up rates that are not per acre', () => {
+    for (const unit of ['oz/100 gal', 'oz per 100 gal', 'oz/cwt']) {
+      const each = { ...line('p1', 0.8, unit), max_label_rate_unit: unit };
+      expect(statuses([each, each])).toEqual(['within', 'within']);
+    }
+  });
+
+  it('a total just over the maximum never reads as equal to it', () => {
+    const lines = [line('p1', 0.5, 'Qt'), line('p1', 0.50000001, 'Qt')];
+    expect(overLabelRateText(compareMixToMaxRates(lines)[0], lines[0])).toBe("1.00000001 qt/A with this product's other lines > 1 qt/A");
+  });
+
+  it('a line over on its own shows its own rate', () => {
+    const lines = [line('p1', 40, 'oz'), line('p1', 1, 'oz')];
+    const result = compareMixToMaxRates(lines);
+    expect(result.map((c) => c.status)).toEqual(['over', 'over']);
+    expect(overLabelRateText(result[0], lines[0])).toBe('40 oz > 1 qt/A');
+  });
+
+  it('leaves lines without a product, a rate, a maximum or a comparable unit out of the total', () => {
+    expect(statuses([
+      line(null, 24, 'oz'), line(null, 24, 'oz'), line('p1', 24, 'oz'), line('p1', null, 'oz'), line('p1', 24, 'lb'), line('p2', 24, 'oz', null),
+    ])).toEqual(['within', 'within', 'within', 'no_rate', 'cannot_compare', 'no_label_max']);
+  });
+
+  it("reads a bare oz from the product's current form when the saved line has none", () => {
+    expect(statuses([{ ...line('p1', 40, 'oz'), product_form: null }])).toEqual(['cannot_compare']);
+    expect(statuses([{ ...line('p1', 40, 'oz'), product_form: null, label_product_form: 'liquid' }])).toEqual(['over']);
   });
 });

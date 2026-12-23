@@ -1517,9 +1517,9 @@ export default function ARaging() {
         onConfirm={() => {
           setEmailConfirm(null);
           if (emailConfirm === 'resend') {
-            handleEmailBatchStatements({ mode: 'summary', show_shares: true, as_of_date: emailRetry?.date ?? asOfDate }, emailResendId, emailRecipientIds);
+            handleEmailBatchStatements({ mode: 'summary', as_of_date: emailRetry?.date ?? asOfDate }, emailResendId, emailRecipientIds);
           } else {
-            handleEmailBatchStatements({ mode: 'summary', show_shares: true, as_of_date: asOfDate });
+            handleEmailBatchStatements({ mode: 'summary', as_of_date: asOfDate });
           }
         }}
         title={emailConfirm === 'resend' ? 'Send Statements Again' : 'Email Statements'}

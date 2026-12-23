@@ -7,12 +7,12 @@
 
 **Statement PDF and dialog.** The statement is rebuilt to the approved design:
 
-- Condensed: one block per open invoice with its activity rows and "Net Due (<invoice>)".
-- Full: the same blocks plus products and price per acre. On a split: this account's own share line (share, acres, amount, its own price per acre), "Whole job: <acres> acres" and a Grower / Share / Acres table; never another grower's amount, a whole-job total or a whole-job rate. With Grower shares off, only this account's own price per acre and total.
+- Condensed: one block per open invoice with its activity rows and "Net Due (<invoice>)". The invoice row prints no grower names.
+- Full: the same blocks plus products and price per acre. An invoice with this customer's own share prints "Your share: <acres> acres · Price per acre <price>" (the share's stored rate, else its amount over its acres, to the cent) and the invoice Total; nothing of any other grower. An older multi-grower invoice (no share sent) and a one-payer invoice print the invoice's own price per acre and Total.
 - A finance charge linked to an invoice prints as an information line (not part of its Net Due); a finance-charge invoice itself does not repeat its own charge.
 - The top aging bar is gone; the stub shows 0-29 / 30-59 / 60-89 / 90+ days and Total open, remit-to and Amount Paid. Later pages repeat the company, farm and page "n of N", and the column header on every page that lists invoices; an invoice block that runs over a page (Condensed or Full) says where it continues. When nothing is owed the stub has no payment instruction.
 - The PDF and the emailed statement both label the total "Balance".
-- The statement dialog offers Condensed / Full, an as-of date and grower shares (Full only), and resets to the defaults every time it opens, so a cancelled date never prints. On AR Aging one statement downloads at a time: the row Print Statement buttons are disabled until it finishes.
+- The statement dialog offers Condensed / Full and an as-of date (the Grower shares option is gone: there is nothing of other growers to hide), and resets to the defaults every time it opens, so a cancelled date never prints. On AR Aging one statement download runs at a time, single or batch: Print Statement and Batch Print are disabled until it finishes.
 
 Batch statements (Month End Close, AR Aging) and emailed statements use the same layout.
 

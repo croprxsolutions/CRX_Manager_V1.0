@@ -16,8 +16,8 @@ interface StatementPrintDialogProps {
 
 // The two Chem Man layouts (T2.1 canvas StmtDlg). The stored modes keep their names: summary = Condensed, detailed = Full.
 const LAYOUTS = [
-  ['summary', 'Condensed', 'One block per open invoice: growers, payments and Net Due'],
-  ['detailed', 'Full', 'Adds each invoice\u2019s products, price per acre and grower shares'],
+  ['summary', 'Condensed', 'One block per open invoice: payments and Net Due'],
+  ['detailed', 'Full', 'Adds each invoice\u2019s products, price per acre and the customer\u2019s own share'],
 ] as const;
 
 export default function StatementPrintDialog({
@@ -29,7 +29,6 @@ export default function StatementPrintDialog({
 }: StatementPrintDialogProps) {
   const layoutName = `statement-layout-${useId()}`;
   const [mode, setMode] = useState<'summary' | 'detailed'>('summary');
-  const [showShares, setShowShares] = useState(true);
   const [asOfDate, setAsOfDate] = useState(defaultDate || localToday());
   // Every opening starts from the defaults, so a date changed and then cancelled never prints next time.
   const [wasOpen, setWasOpen] = useState(open);
@@ -37,17 +36,12 @@ export default function StatementPrintDialog({
     setWasOpen(open);
     if (open) {
       setMode('summary');
-      setShowShares(true);
       setAsOfDate(defaultDate || localToday());
     }
   }
 
   const handleGenerate = () => {
-    onGenerate({
-      mode,
-      show_shares: showShares,
-      as_of_date: asOfDate,
-    });
+    onGenerate({ mode, as_of_date: asOfDate });
   };
 
   return (
@@ -89,24 +83,6 @@ export default function StatementPrintDialog({
             helper="Open invoices, payments and credits up to the end of this day."
           />
         </fieldset>
-
-        {mode === 'detailed' && (
-          <fieldset disabled={loading}>
-            <legend className="text-xs font-semibold uppercase tracking-wide text-secondary mb-1.5">Full layout only</legend>
-            <label className="flex min-h-11 md:min-h-0 items-start gap-3 cursor-pointer">
-              <input
-                type="checkbox"
-                checked={showShares}
-                onChange={(e) => setShowShares(e.target.checked)}
-                className="mt-0.5 w-4 h-4 rounded border-gray-300 text-crx-green focus:ring-crx-green"
-              />
-              <div>
-                <div className="text-sm font-medium text-nav-dark">Grower shares</div>
-                <div className="text-xs text-secondary">Each grower&rsquo;s share, acres and total under the invoice</div>
-              </div>
-            </label>
-          </fieldset>
-        )}
 
         <div className="flex flex-col-reverse gap-2 pt-2 md:flex-row md:justify-end md:gap-3">
           <Button variant="ghost" className="min-h-11 md:min-h-0" onClick={onClose} disabled={loading}>Cancel</Button>

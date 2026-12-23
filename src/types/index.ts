@@ -3289,7 +3289,6 @@ export type { InvoicePrintOptions } from '../../supabase/functions/_shared/pdf/i
 
 export interface StatementOptions {
   mode: 'summary' | 'detailed';
-  show_shares: boolean;
   as_of_date: string;
 }
 

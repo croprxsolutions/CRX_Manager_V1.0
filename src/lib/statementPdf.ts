@@ -3,7 +3,7 @@
  *
  * Two layouts on US Letter:
  *   1. Condensed (mode 'summary') — one block per open invoice: the invoice, its payments/credits, its Net Due.
- *   2. Full (mode 'detailed') — the same blocks plus each invoice's products, price per acre and grower shares.
+ *   2. Full (mode 'detailed') — the same blocks plus each invoice's products, price per acre and this customer's own share.
  *
  * Both end with a totals box and a tear-off remittance stub (4-bucket aging) on the last page. Every page after
  * the first repeats "<company> – for <farm>", "n of N" and the column header. Figures come from
@@ -17,7 +17,7 @@ import type {
   StatementOptions,
 } from '../types';
 import type { JsPDFWithAutoTable } from './pdfTheme';
-import type { autoTable as autoTableFn, CellDef, CellHookData, RowInput, UserOptions } from 'jspdf-autotable';
+import type { autoTable as autoTableFn, CellDef, RowInput, UserOptions } from 'jspdf-autotable';
 import { COMPANY_PHONE, COMPANY_REMIT_ADDRESS, COMPANY_WEBSITE, type CompanyInfo } from './companyInfo';
 import { loadCompanyInfoForPdf } from './companyInfoForPdf';
 import { loadLogoDrawer, type LogoDrawer } from './pdfBrand';
@@ -78,7 +78,6 @@ type Ctx = {
   data: DetailedStatementData;
   pos: Position;
   asOfDate: string;
-  showShares: boolean;
   pageW: number;
   pageH: number;
   /** Pages whose column header is already drawn. */
@@ -133,7 +132,6 @@ export async function generateStatementPdf(
     data,
     pos: getStatementAccountPosition(data),
     asOfDate: options?.as_of_date ?? data.as_of_date,
-    showShares: options?.show_shares ?? true,
     pageW: doc.internal.pageSize.getWidth(),
     pageH: doc.internal.pageSize.getHeight(),
     headed: new Set(),
@@ -308,18 +306,11 @@ const GRID_COLUMNS: UserOptions['columnStyles'] = {
   4: { cellWidth: COL_W[4], halign: 'right' },
 };
 
-/** The description cell of an invoice row and its bold "Grower:"/"Growers:" label, drawn by growerHooks. */
-const growerLabels = new WeakMap<object, string>();
-
+/** No grower names: a statement shows only this customer's own share (Taha, 2026-12-23), and other growers' names
+ *  are not this customer's data. */
 function invoiceRow(tx: DetailedStatementTransaction): RowInput {
-  const growers = tx.grower_names?.filter(Boolean) ?? [];
-  const label = growers.length > 1 ? 'Growers:' : 'Grower:';
   const fill = { fillColor: INVOICE_BG };
-  const description: CellDef = {
-    content: [buildShortDescription(tx), ...(growers.length ? [`${label} ${growers.join(' \u00b7 ')}`] : [])].join('\n'),
-    styles: { ...fill, fontSize: 7.9 },
-  };
-  if (growers.length) growerLabels.set(description, label);
+  const description: CellDef = { content: buildShortDescription(tx), styles: { ...fill, fontSize: 7.9 } };
   return [
     { content: tx.invoice_number, styles: { ...fill, fontStyle: 'bold' } },
     { content: fmtDate(tx.invoice_date), styles: fill },
@@ -368,14 +359,11 @@ function closingRows(tx: DetailedStatementTransaction): RowInput[] {
 
 /** Rows that stay together on one page (moved whole to the next page when they do not fit). */
 function drawInvoiceBlock(ctx: Ctx, body: RowInput[], y: number, pageBreak: UserOptions['pageBreak'] = 'avoid'): number {
-  const grower = growerHooks(ctx.doc);
   return drawTable(ctx, y, {
     body,
     pageBreak,
     columnStyles: GRID_COLUMNS,
-    willDrawCell: grower.willDrawCell,
     didDrawCell: (d) => {
-      grower.didDrawCell?.(d);
       // The invoice's first drawn row arms "continues on page n" for the rest of it.
       if (ctx.continuing && ctx.continuing.page == null && d.section === 'body') ctx.continuing.page = pageNo(ctx.doc);
     },
@@ -415,37 +403,6 @@ function drawCondensedInvoice(ctx: Ctx, tx: DetailedStatementTransaction, y: num
   return end;
 }
 
-/** Draws the grower line's label in bold and the names in the normal font. */
-function growerHooks(doc: JsPDFWithAutoTable): Pick<UserOptions, 'willDrawCell' | 'didDrawCell'> {
-  let lines: string[] = [];
-  return {
-    willDrawCell: (d: CellHookData) => {
-      if (d.section !== 'body' || !growerLabels.has(d.cell.raw as object)) return;
-      lines = d.cell.text;
-      d.cell.text = [];
-    },
-    didDrawCell: (d: CellHookData) => {
-      const label = growerLabels.get(d.cell.raw as object);
-      if (d.section !== 'body' || !label || !lines.length) return;
-      const size = d.cell.styles.fontSize;
-      const { x, y } = d.cell.getTextPos();
-      const first = lines.findIndex((l) => l.startsWith(`${label} `));
-      doc.setFontSize(size);
-      lines.forEach((line, i) => {
-        const baseline = y + size * 0.85 + i * size * doc.getLineHeightFactor();
-        doc.setFont('helvetica', i === first ? 'bold' : 'normal');
-        doc.text(i === first ? label : line, x, baseline);
-        if (i === first) {
-          const labelW = doc.getTextWidth(`${label} `);
-          doc.setFont('helvetica', 'normal');
-          doc.text(line.slice(label.length + 1), x + labelW, baseline);
-        }
-      });
-      lines = [];
-    },
-  };
-}
-
 // ── Full layout: products, price per acre and shares under each invoice ─
 
 function drawFullInvoice(ctx: Ctx, tx: DetailedStatementTransaction, startY: number): number {
@@ -455,10 +412,7 @@ function drawFullInvoice(ctx: Ctx, tx: DetailedStatementTransaction, startY: num
   // From here a page break notes "continues on page n" and repeats the invoice row (drawTable's willDrawPage).
   ctx.continuing = { tx, page: pageNo(ctx.doc) };
   if (tx.items?.length) y = drawItems(ctx, tx, y + 4);
-  const split = splitOf(tx);
-  // Grower shares on: this account's own share line and the growers' shares and acres. Off: only this account's
-  // own price per acre and total, as for a one-payer invoice.
-  y = split && ctx.showShares ? drawShares(ctx, split, drawSplitLine(ctx, tx, split, y)) : drawJobLine(ctx, tx, split, y);
+  y = drawPriceLine(ctx, tx, y);
   y = drawInvoiceBlock(ctx, closingRows(tx), y + 2);
   ctx.continuing = null;
   return y;
@@ -568,35 +522,6 @@ function drawItems(ctx: Ctx, tx: DetailedStatementTransaction, y: number): numbe
   });
 }
 
-/** One grower's line of a split job. Another grower's amount is private (the database sends null). */
-type ShareRow = { customerId: string | null; name: string; note: string | null; pct: number | null; acres: number | null; cents: number | null };
-type Split = { acres: number | null; rows: ShareRow[] };
-
-/** The job this invoice belongs to: the database's job block when present (the current billing flows post one
- *  invoice per grower, each with one 100% share), else an older invoice that carries several shares itself; null
- *  for a single-payer invoice. */
-function splitOf(tx: DetailedStatementTransaction): Split | null {
-  if (tx.job) {
-    return {
-      acres: tx.job.acres,
-      rows: tx.job.shares.map((s) => ({
-        customerId: s.customer_id, name: s.customer_name, note: null, pct: s.share_pct, acres: s.acres, cents: s.amount_cents,
-      })),
-    };
-  }
-  if ((tx.shares?.length ?? 0) < 2) return null;
-  return {
-    acres: tx.total_acres,
-    rows: tx.shares.map((s) => ({
-      customerId: s.customer_id, name: s.customer_name, note: s.pricing_note, pct: s.split_percentage, acres: s.acres, cents: s.amount_cents,
-    })),
-  };
-}
-
-// By id only: two growers can share a farm name. A share with no customer_id is never this account.
-const isThisAccount = (ctx: Ctx, customerId: string | null) => customerId != null && customerId === ctx.data.customer.id;
-const mineOf = (ctx: Ctx, split: Split | null) => split?.rows.find((r) => isThisAccount(ctx, r.customerId));
-
 /** Dollars per acre to the cent from exact cents, rounded half up like the database's numeric rounding
  *  ($100.05 over 10 acres is 10.01); '' when there are no acres. Acres are numeric(12,2). */
 export function perAcreExact(cents: number | null, acres: number | null): string {
@@ -606,59 +531,26 @@ export function perAcreExact(cents: number | null, acres: number | null): string
   return formatExactCents((2n * BigInt(cents) * 100n + h) / (2n * h)).replace('$', '');
 }
 
-/** This account's own price per acre: its share's amount over its acres on a split, else the invoice's. */
-function ownPerAcre(ctx: Ctx, tx: DetailedStatementTransaction, split: Split | null): string {
-  if (tx.invoice_type !== 'field_application') return '';
-  const mine = mineOf(ctx, split);
-  if (split && mine) return perAcreExact(mine.cents, mine.acres);
-  return tx.price_per_acre && tx.price_per_acre > 0 ? fmtNum(tx.price_per_acre) : '';
-}
-
-/** One-payer invoice, or a split with Grower shares off: "Price per acre" (this account's own) and "Total". */
-function drawJobLine(ctx: Ctx, tx: DetailedStatementTransaction, split: Split | null, y: number): number {
-  const perAcre = ownPerAcre(ctx, tx, split);
+/** Under a Full invoice: "Your share: 16.00 acres · Price per acre 25.00" from this customer's own share (the only
+ *  share the database sends; matched by id, so another customer's is never printed), else the invoice's own
+ *  "Price per acre", and its Total. */
+function drawPriceLine(ctx: Ctx, tx: DetailedStatementTransaction, y: number): number {
+  const own = tx.shares?.find((s) => s.customer_id != null && s.customer_id === ctx.data.customer.id);
+  let left = '';
+  if (own) {
+    const price = own.price_per_acre_cents != null && own.price_per_acre_cents > 0
+      ? exactMoney(own.price_per_acre_cents).replace('$', '')
+      : perAcreExact(own.amount_cents, own.acres);
+    const parts = [own.acres != null ? `${fmtNum(own.acres)} acres` : '', price ? `Price per acre ${price}` : ''].filter(Boolean);
+    left = parts.length ? `Your share: ${parts.join(' \u00b7 ')}` : '';
+  } else if (tx.invoice_type === 'field_application' && tx.price_per_acre && tx.price_per_acre > 0) {
+    left = `Price per acre: ${fmtNum(tx.price_per_acre)}`;
+  }
   return drawTable(ctx, y, {
     margin: ITEM_TABLE.margin,
-    body: [['', perAcre ? `Price per acre: ${perAcre}` : '', `Total ${exactMoney(tx.total_amount_cents)}`]],
+    body: [['', left, `Total ${exactMoney(tx.total_amount_cents)}`]],
     styles: { fontSize: 7.5, cellPadding: 2.5 },
-    columnStyles: { 0: { cellWidth: 'auto' }, 1: { halign: 'center', cellWidth: 120 }, 2: { halign: 'right', cellWidth: 150 } },
-  });
-}
-
-/** A split with Grower shares on: "This account: 40.00% · 16.00 acres · $400.02 · Price per acre 25.00" and
- *  "Whole job: 40.00 acres". Never another grower's amount, a job total or a job rate (other growers' pricing is
- *  private). */
-function drawSplitLine(ctx: Ctx, tx: DetailedStatementTransaction, split: Split, y: number): number {
-  const mine = mineOf(ctx, split);
-  const perAcre = ownPerAcre(ctx, tx, split);
-  const own = mine ? [
-    mine.pct != null ? `${fmtNum(mine.pct)}%` : '',
-    mine.acres != null ? `${fmtNum(mine.acres)} acres` : '',
-    mine.cents != null ? exactMoney(mine.cents) : '',
-    perAcre ? `Price per acre ${perAcre}` : '',
-  ].filter(Boolean) : [];
-  return drawTable(ctx, y, {
-    margin: ITEM_TABLE.margin,
-    body: [[own.length ? `This account: ${own.join(' \u00b7 ')}` : '', split.acres ? `Whole job: ${fmtNum(split.acres)} acres` : '']],
-    styles: { fontSize: 7.5, cellPadding: 2.5 },
-    columnStyles: { 0: { cellWidth: 'auto' }, 1: { halign: 'right', cellWidth: 150 } },
-  });
-}
-
-/** Grower / Share / Acres: names, shares and acres only (no amounts, no rates). */
-function drawShares(ctx: Ctx, split: Split, y: number): number {
-  return drawTable(ctx, y, {
-    margin: { left: ctx.pageW - M - 330, right: M, top: CONT_TOP, bottom: BOTTOM },
-    pageBreak: 'avoid',
-    head: [['Grower', 'Share', 'Acres']],
-    body: split.rows.map((r) => [
-      `${r.name}${isThisAccount(ctx, r.customerId) ? ' (this account)' : ''}${r.note && isThisAccount(ctx, r.customerId) ? `\n${r.note}` : ''}`,
-      r.pct != null ? `${fmtNum(r.pct)}%` : '',
-      r.acres != null ? fmtNum(r.acres) : '',
-    ]),
-    styles: { fontSize: 7.5, cellPadding: 2.5 },
-    headStyles: { fillColor: HEAD_BG, fontStyle: 'bold', fontSize: 7 },
-    columnStyles: { 0: { cellWidth: 'auto' }, 1: { halign: 'right', cellWidth: 60 }, 2: { halign: 'right', cellWidth: 70 } },
+    columnStyles: { 0: { cellWidth: 'auto' }, 1: { halign: 'center', cellWidth: 200 }, 2: { halign: 'right', cellWidth: 150 } },
   });
 }
 

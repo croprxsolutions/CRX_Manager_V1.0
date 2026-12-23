@@ -348,7 +348,7 @@ describe('generateStatementPdf', () => {
   it('respects statement options', async () => {
     const doc = await generateStatementPdf(
       makeStatementData({ mode: 'detailed' }),
-      { mode: 'summary', show_shares: false, as_of_date: '2026-03-15' },
+      { mode: 'summary', as_of_date: '2026-03-15' },
     );
     expect(doc).toBe(mockDoc);
   });

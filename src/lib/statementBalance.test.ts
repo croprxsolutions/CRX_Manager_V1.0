@@ -243,25 +243,23 @@ describe('getStatementAccountPosition activity rows (T2.1)', () => {
   });
 });
 
-describe('getStatementAccountPosition share and job figures (Sol round 2)', () => {
+describe('getStatementAccountPosition own-share figures (Sol round 2, own share only from round 3)', () => {
   const tx = (extra: Record<string, unknown>) => ({
-    invoice_number: 'INV-1', total_amount_cents: 500, balance_cents: 500, activity: [], finance_charge_cents: 0, shares: [], job: null, ...extra,
+    invoice_number: 'INV-1', total_amount_cents: 500, balance_cents: 500, activity: [], finance_charge_cents: 0, shares: [], ...extra,
   });
   const payload = (t: unknown) => ({ ...base, transactions: [t] }) as unknown as DetailedStatementData;
   const share = (amount_cents: unknown) => ({ customer_id: 'c', customer_name: 'ZZ (fake)', amount_cents, price_per_acre_cents: null });
 
-  it('accepts whole-cent and null (another grower\'s private) amounts', () => {
-    expect(() => getStatementAccountPosition(payload(tx({
-      shares: [share(500), share(null)],
-      job: { acres: 40, shares: [{ ...share(500), share_pct: 40, acres: 16 }, { ...share(null), share_pct: 60, acres: 24 }] },
-    })))).not.toThrow();
+  it('accepts a whole-cent own share and no share at all', () => {
+    expect(() => getStatementAccountPosition(payload(tx({ shares: [share(500)] })))).not.toThrow();
+    expect(() => getStatementAccountPosition(payload(tx({ shares: [] })))).not.toThrow();
   });
 
   it.each([
-    ['a share amount in fractional cents', tx({ shares: [share(500.5), share(null)] })],
+    ['a share amount in fractional cents', tx({ shares: [share(500.5)] })],
     ['a share amount beyond the safe range', tx({ shares: [share(Number.MAX_SAFE_INTEGER + 2)] })],
-    ['a job share amount as text', tx({ job: { acres: 40, shares: [{ ...share('500'), share_pct: 40, acres: 16 }] } })],
-    ['a job block with no share list', tx({ job: { acres: 40 } })],
+    ['a share amount as text', tx({ shares: [share('500')] })],
+    ['a share price per acre in fractional cents', tx({ shares: [{ ...share(500), price_per_acre_cents: 2.5 }] })],
     ['a fractional finance charge', tx({ finance_charge_cents: 1.5 })],
   ])('refuses %s', (_label, bad) => {
     expect(() => getStatementAccountPosition(payload(bad))).toThrow(/balance disclosure is not ready/);

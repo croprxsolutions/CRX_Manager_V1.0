@@ -37,7 +37,7 @@ describe('StatementPrintDialog', () => {
     expect(screen.getByRole('radiogroup', { name: 'Layout' })).toBeInTheDocument();
     expect(screen.getByRole('radio', { name: /Condensed/ })).toBeChecked();
     expect(screen.getByRole('radio', { name: /Full/ })).not.toBeChecked();
-    expect(screen.getByText('One block per open invoice: growers, payments and Net Due')).toBeInTheDocument();
+    expect(screen.getByText('One block per open invoice: payments and Net Due')).toBeInTheDocument();
   });
 
   it('shows the as-of date from defaultDate with its help line', () => {
@@ -49,29 +49,22 @@ describe('StatementPrintDialog', () => {
   it('Condensed downloads the summary mode for the date shown', () => {
     render(<StatementPrintDialog {...defaultProps} />);
     fireEvent.click(screen.getByRole('button', { name: /download pdf/i }));
-    expect(defaultProps.onGenerate).toHaveBeenCalledWith({ mode: 'summary', show_shares: true, as_of_date: '2026-01-15' });
+    expect(defaultProps.onGenerate).toHaveBeenCalledWith({ mode: 'summary', as_of_date: '2026-01-15' });
   });
 
-  it('grower shares appear only for the Full layout, ticked', () => {
+  it('has no Grower shares toggle in either layout (a statement shows only the customer\'s own share)', () => {
     render(<StatementPrintDialog {...defaultProps} />);
-    expect(screen.queryByRole('checkbox', { name: /Grower shares/ })).toBeNull();
+    expect(screen.queryByRole('checkbox')).toBeNull();
     fireEvent.click(screen.getByRole('radio', { name: /Full/ }));
-    expect(screen.getByRole('checkbox', { name: /Grower shares/ })).toBeChecked();
+    expect(screen.queryByRole('checkbox')).toBeNull();
+    expect(screen.queryByText(/Grower shares|each grower/i)).toBeNull();
   });
 
   it('Full downloads the detailed mode', () => {
     render(<StatementPrintDialog {...defaultProps} />);
     fireEvent.click(screen.getByRole('radio', { name: /Full/ }));
     fireEvent.click(screen.getByRole('button', { name: /download pdf/i }));
-    expect(defaultProps.onGenerate).toHaveBeenCalledWith({ mode: 'detailed', show_shares: true, as_of_date: '2026-01-15' });
-  });
-
-  it('unticking grower shares passes show_shares=false', () => {
-    render(<StatementPrintDialog {...defaultProps} />);
-    fireEvent.click(screen.getByRole('radio', { name: /Full/ }));
-    fireEvent.click(screen.getByRole('checkbox', { name: /Grower shares/ }));
-    fireEvent.click(screen.getByRole('button', { name: /download pdf/i }));
-    expect(defaultProps.onGenerate).toHaveBeenCalledWith(expect.objectContaining({ mode: 'detailed', show_shares: false }));
+    expect(defaultProps.onGenerate).toHaveBeenCalledWith({ mode: 'detailed', as_of_date: '2026-01-15' });
   });
 
   it('calls onClose when Cancel clicked', () => {
@@ -85,7 +78,6 @@ describe('StatementPrintDialog', () => {
     const day = screen.getAllByRole('spinbutton').find((s) => s.getAttribute('data-type') === 'day')!;
     fireEvent.keyDown(day, { key: 'ArrowUp' });
     fireEvent.click(screen.getByRole('radio', { name: /Full/ }));
-    fireEvent.click(screen.getByRole('checkbox', { name: /Grower shares/ }));
     expect(segments()).toEqual(['1', '16', '2026']);
     fireEvent.click(screen.getByRole('button', { name: /^cancel$/i }));
 
@@ -94,7 +86,7 @@ describe('StatementPrintDialog', () => {
     expect(segments()).toEqual(['1', '15', '2026']);
     expect(screen.getByRole('radio', { name: /Condensed/ })).toBeChecked();
     fireEvent.click(screen.getByRole('button', { name: /download pdf/i }));
-    expect(defaultProps.onGenerate).toHaveBeenCalledWith({ mode: 'summary', show_shares: true, as_of_date: '2026-01-15' });
+    expect(defaultProps.onGenerate).toHaveBeenCalledWith({ mode: 'summary', as_of_date: '2026-01-15' });
   });
 
   it('disables the download button while loading', () => {

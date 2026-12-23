@@ -17,11 +17,10 @@ const activityAddsUp = (tx: DetailedStatementData['transactions'][number]) =>
 
 const centsOrNull = (value: unknown) => value == null || isCents(value);
 
-/** Every money figure the PDF prints from a row's shares, job block and finance charge is whole safe cents (null
- *  is another grower's private amount). Nothing is summed from them. */
+/** Every money figure the PDF prints from a row's own share and finance charge is whole safe cents. Nothing is
+ *  summed from them. */
 const splitFiguresAreCents = (tx: DetailedStatementData['transactions'][number]) =>
   (tx.shares ?? []).every((s) => centsOrNull(s?.amount_cents) && centsOrNull(s?.price_per_acre_cents)) &&
-  (tx.job == null || (Array.isArray(tx.job.shares) && tx.job.shares.every((s) => centsOrNull(s?.amount_cents)))) &&
   centsOrNull(tx.finance_charge_cents);
 
 /** What the screen asked for; a payload for anything else is refused (never printed). */

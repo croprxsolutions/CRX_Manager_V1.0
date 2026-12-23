@@ -58,6 +58,9 @@ new RuleTester({ languageOptions: { ecmaVersion: 2022, sourceType: 'module' } })
     // other ways to write the call
     { filename: inFile('New.tsx'), code: `await supabase['rpc']('manual_inventory_add', args);`, errors: [{ messageId: 'outside' }] },
     { filename: inFile('New.tsx'), code: `await supabase.rpc(name, args);`, errors: [{ messageId: 'outside' }] },
+    { filename: inFile('New.tsx'), code: `await supabase.rpc(name, { ...args });`, errors: [{ messageId: 'outside' }] },
+    // a later spread can replace the hook's key
+    { filename: inFile('New.tsx'), code: `${HOOK}save.run({ send: (key) => supabase.rpc('manual_inventory_add', { p_idempotency_key: key, ...args }) });`, errors: [{ messageId: 'outside' }] },
     // shaped like a safe save, in a file that never uses it
     { filename: inFile('New.tsx'), code: `const request = { send: (key) => supabase.rpc('manual_inventory_add', { p_idempotency_key: key }) };`, errors: [{ messageId: 'outside' }] },
     // inside send, but with another key than the one handed over

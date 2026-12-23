@@ -8,7 +8,7 @@
 //     supabase.rpc('save_thing', { ...args, p_idempotency_key: key }).abortSignal(signal) });
 //
 // What counts as a save: a database function that takes a request key (p_idempotency_key) in the
-// generated types, any call that passes one, or a call whose name and arguments are both variables.
+// generated types, any call that passes one, or a call whose name and arguments cannot be read here.
 // What passes: the key is the first parameter of a function given as `send`, in a file that calls
 // useSafeSave.
 //
@@ -49,11 +49,12 @@ function unwrap(expr) {
 const nameOf = (key) => (key.type === 'Identifier' ? key.name : key.value);
 const isFunction = (node) => node.type === 'ArrowFunctionExpression' || node.type === 'FunctionExpression';
 
-/** The value passed as the request key in this call, when the arguments are written in place. */
+/** The value passed as the request key in this call, when the arguments are written in place and nothing spread in later can replace it. */
 function keyValue(args) {
   if (!args || args.type !== 'ObjectExpression') return null;
-  const property = args.properties.find((p) => p.type === 'Property' && !p.computed && nameOf(p.key) === 'p_idempotency_key');
-  return property ? unwrap(property.value) : null;
+  const at = args.properties.findIndex((p) => p.type === 'Property' && !p.computed && nameOf(p.key) === 'p_idempotency_key');
+  if (at === -1 || args.properties.slice(at + 1).some((p) => p.type !== 'Property')) return null;
+  return unwrap(args.properties[at].value);
 }
 
 /** Whether the call sits in a `send` function and passes on the key that function was given. */
@@ -81,7 +82,7 @@ module.exports = {
     messages: {
       outside:
         "'{{ name }}' is a save sent without useSafeSave, so a lost reply can show a wrong error or save twice. Send it with " +
-        '`useSafeSave(...).run({ content, send: (key, signal) => supabase.rpc(...) })`. See src/hooks/useSafeSave.ts and ' +
+        '`useSafeSave(...).run({ content, send: (key, signal) => supabase.rpc(...) })`, and add its operation to the database lookup in a migration first. See src/hooks/useSafeSave.ts and ' +
         'docs/plans/2026-12-22-safe-save-PLAN.md. Do not add it to eslint-local-rules/saves-outside-safe-save.json: that list only shrinks.',
       settled: "'{{ name }}' is no longer sent outside useSafeSave here. Take it off the list for this file in eslint-local-rules/saves-outside-safe-save.json.",
     },
@@ -104,7 +105,7 @@ module.exports = {
         const name = first.type === 'Literal' ? String(first.value) : null;
         const args = unwrap(node.arguments[1]);
         const key = keyValue(args);
-        const unreadable = !name && args && args.type !== 'ObjectExpression';
+        const unreadable = !name && args && (args.type !== 'ObjectExpression' || args.properties.some((p) => p.type !== 'Property'));
         if (!key && !unreadable && !(name && keyedFunctions.has(name))) return;
         if (usesSafeSave && isSentBySafeSave(node, key)) return;
         const shown = name ?? context.sourceCode.getText(first);

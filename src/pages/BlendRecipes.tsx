@@ -7,6 +7,7 @@ import Input from '../components/ui/Input';
 import NumberBox from '../components/quotes/NumberBox';
 import Modal from '../components/ui/Modal';
 import ConfirmModal from '../components/ui/ConfirmModal';
+import SafeSaveNotice from '../components/SafeSaveNotice';
 import DataTable, { type Column } from '../components/ui/DataTable';
 import PageHeader from '../components/ui/PageHeader';
 import { useToast } from '../components/ui/Toast';
@@ -15,6 +16,7 @@ import { supabase, checkMutationResult, assertRpcResult } from '../lib/db';
 import { MONEY_PRECISION_MESSAGE, parseDollarsToCents } from '../lib/parseCents';
 import { runCriticalAction } from '../lib/criticalAction';
 import { useIdempotencyKey } from '../hooks/useIdempotencyKey';
+import { refusalText, useSafeSave, type SafeSaveOutcome } from '../hooks/useSafeSave';
 import { useUnresolvedIntent, UNRESOLVED_INTENT_MESSAGE } from '../hooks/useUnresolvedIntent';
 import { fingerprintIntentPayload } from '../lib/idempotency';
 import { Sentry } from '../lib/sentry';
@@ -68,7 +70,6 @@ interface EditItem {
 export default function BlendRecipes() {
   const { profile } = useAuth();
   const { toast } = useToast();
-  const saveRecipeIdem = useIdempotencyKey('save_blend_recipe', profile?.id || '');
   const duplicateRecipeIdem = useIdempotencyKey('save_blend_recipe', profile?.id || '');
   const duplicateUnresolved = useUnresolvedIntent();
   const [recipes, setRecipes] = useState<RecipeRow[]>([]);
@@ -90,7 +91,13 @@ export default function BlendRecipes() {
   // Editor modal
   const [showEditor, setShowEditor] = useState(false);
   const [editId, setEditId] = useState<string | null>(null);
-  const [saving, setSaving] = useState(false);
+  const recipeSave = useSafeSave('save_blend_recipe', profile?.id, showEditor ? editId ?? 'new' : null, {
+    idField: 'recipe_id', creates: !editId,
+  });
+  const saving = recipeSave.phase === 'saving';
+  // Once no reply came, Cancel works again: opening the recipe later says what became of the save.
+  const waiting = saving || recipeSave.phase === 'checking';
+  const [askSaveAnyway, setAskSaveAnyway] = useState(false);
   const [form, setForm] = useState({
     name: '',
     description: '',
@@ -108,7 +115,6 @@ export default function BlendRecipes() {
   // While a saved recipe's ingredients load, the editor shows none and the whole form waits, so nothing
   // typed or shown can belong to the previously opened recipe (#2918) or be lost if the read fails (#3139).
   const [itemsLoading, setItemsLoading] = useState(false);
-  const savingRef = useRef(false);
   // Set from the moment a save is sent until it is confirmed: a save whose reply was lost may still have gone through.
   const saveUnconfirmedRef = useRef(false);
 
@@ -132,9 +138,9 @@ export default function BlendRecipes() {
   const saveButtonRef = useRef<HTMLButtonElement>(null);
   const wasSavingRef = useRef(false);
   useEffect(() => {
-    if (wasSavingRef.current && !saving) saveButtonRef.current?.focus();
-    wasSavingRef.current = saving;
-  }, [saving]);
+    if (wasSavingRef.current && !waiting) saveButtonRef.current?.focus();
+    wasSavingRef.current = waiting;
+  }, [waiting]);
 
   const fetchRecipes = useCallback(async () => {
     if (leftPageRef.current) return;
@@ -239,8 +245,13 @@ export default function BlendRecipes() {
   // Open editor for new or existing recipe
   const closeEditor = () => {
     // The editor stays open while its save runs, so a late result never lands on a newer editor.
-    if (savingRef.current) return;
+    if (saving) return;
+    dismissEditor();
+  };
+
+  const dismissEditor = () => {
     editorOpenSeq.current += 1;
+    setAskSaveAnyway(false);
     setItemsLoading(false);
     setShowEditor(false);
     // Read the list again before a recipe can be reopened, or it could show, and save back, the old details (#3139).
@@ -252,15 +263,10 @@ export default function BlendRecipes() {
 
   const openEditor = async (recipe?: RecipeRow) => {
     // A recipe opened during its own save would show its pre-save ingredients (#3139).
-    if (savingRef.current) {
+    if (saving) {
       toast('info', 'A recipe is still saving. Open another one when it finishes.');
       return;
     }
-    // Codex P2 fix (PR #59, 2026-05-16): reset saveRecipeIdem on every editor
-    // open. The page-scoped key was shared across all recipes; if save A
-    // succeeded but the response was lost, opening the editor for recipe B
-    // and submitting would replay A's cached success without mutating B.
-    saveRecipeIdem.resetKey();
     const seq = ++editorOpenSeq.current;
     if (recipe) {
       setEditId(recipe.id);
@@ -314,7 +320,11 @@ export default function BlendRecipes() {
     }
   };
 
-  const handleSave = async () => {
+  const handleSave = async (confirmed = false) => {
+    if (recipeSave.phase === 'unknown') {
+      finishSave(await recipeSave.retry());
+      return;
+    }
     if (itemsLoading) {
       toast('error', 'The recipe is still loading. Try again in a moment.');
       return;
@@ -398,50 +408,52 @@ export default function BlendRecipes() {
       return;
     }
 
-    const saveSeq = editorOpenSeq.current;
-    await runCriticalAction({
-      action: async () => {
-        // Audit #34: atomic save — recipe + items in one transaction. Update
-        // path replaces all items in the same statement, so a failed insert
-        // can't wipe the recipe's items (the DELETE rolls back too).
-        const saveKey = saveRecipeIdem.getKey();
-        saveUnconfirmedRef.current = true;
-        const { data, error } = await supabase.rpc('save_blend_recipe', {
-          p_recipe_id: editId as string,
-          p_name: form.name.trim(),
-          p_recipe_type: form.recipe_type,
-          p_items: editItems.map((item, idx) => ({
-            product_id: item.product_id,
-            product_name: item.product_name,
-            quantity: item.quantity,
-            unit: item.unit,
-            rate_per_acre: item.rate_per_acre,
-            price_per_unit_cents: itemPriceCents[idx] as number,
-            notes: item.notes || null,
-          })),
-          p_description: form.description || undefined,
-          p_crop_type: form.recipe_type === 'crop_specific' ? form.crop_type || undefined : undefined,
-          p_timing: form.recipe_type === 'crop_specific' ? form.timing || undefined : undefined,
-          p_idempotency_key: saveKey,
-        });
-        if (error) throw error;
-        assertRpcResult<{ recipe_id: string; created: boolean }>(data, 'save_blend_recipe');
-        saveRecipeIdem.resetKey();
-      },
-      toast,
-      setLoading: (busy: boolean) => { savingRef.current = busy; setSaving(busy); },
-      successMessage: editId ? 'Recipe updated' : 'Recipe created',
-      sentryTag: editId ? 'update_recipe' : 'create_recipe',
-      onSuccess: () => {
-        // Close only the editor this save came from, never one opened since (Sol r1 on #2918).
-        // onSuccess runs before the loading flag clears, so release the save lock first.
-        savingRef.current = false;
-        saveUnconfirmedRef.current = false;
-        if (saveSeq === editorOpenSeq.current) closeEditor();
-        fetchRecipes();
-      },
-    });
+    // Audit #34: atomic save — recipe + items in one transaction. Update path replaces all items in the
+    // same statement, so a failed insert can't wipe the recipe's items (the DELETE rolls back too).
+    const args = {
+      p_recipe_id: editId as string,
+      p_name: form.name.trim(),
+      p_recipe_type: form.recipe_type,
+      p_items: editItems.map((item, idx) => ({
+        product_id: item.product_id,
+        product_name: item.product_name,
+        quantity: item.quantity,
+        unit: item.unit,
+        rate_per_acre: item.rate_per_acre,
+        price_per_unit_cents: itemPriceCents[idx] as number,
+        notes: item.notes || null,
+      })),
+      p_description: form.description || undefined,
+      p_crop_type: form.recipe_type === 'crop_specific' ? form.crop_type || undefined : undefined,
+      p_timing: form.recipe_type === 'crop_specific' ? form.timing || undefined : undefined,
+    };
+    saveUnconfirmedRef.current = true;
+    finishSave(await recipeSave.run({
+      content: args,
+      confirmed,
+      send: (key, signal) => supabase.rpc('save_blend_recipe', { ...args, p_idempotency_key: key }).abortSignal(signal),
+    }));
   };
+
+  const finishSave = (outcome: SafeSaveOutcome) => {
+    if (outcome.status === 'ask_first') setAskSaveAnyway(true);
+    if (outcome.status === 'refused' || outcome.status === 'refused_after_leaving') {
+      const late = outcome.status === 'refused_after_leaving';
+      toast('error', refusalText(outcome, late ? `recipe "${form.name.trim()}"` : 'recipe'), { sticky: late });
+      Sentry.captureException(outcome.error, { tags: { source: 'critical_action', action: editId ? 'update_recipe' : 'create_recipe' } });
+    }
+    if (outcome.status !== 'saved') return;
+    toast('success', editId ? 'Recipe updated' : 'Recipe created');
+    saveUnconfirmedRef.current = false;
+    dismissEditor();
+    fetchRecipes();
+  };
+
+  // An earlier save the server has just confirmed belongs in the list behind the editor.
+  const earlierRecipeId = recipeSave.earlier?.state === 'saved' ? recipeSave.earlier.recordId : null;
+  useEffect(() => {
+    if (earlierRecipeId) fetchRecipes();
+  }, [earlierRecipeId, fetchRecipes]);
 
   const handleDuplicate = async (recipe: RecipeRow) => {
     const scope = `duplicate:${recipe.id}`;
@@ -712,9 +724,9 @@ export default function BlendRecipes() {
       </Card>
 
       {/* Recipe Editor Modal */}
-      <Modal open={showEditor} onClose={closeEditor} closeDisabled={saving} title={editId ? 'Edit Recipe' : 'New Recipe'} size="large">
+      <Modal open={showEditor} onClose={closeEditor} closeDisabled={saving || askSaveAnyway} title={editId ? 'Edit Recipe' : 'New Recipe'} size="large">
         {/* Locked while a save runs or the ingredients load, so nothing typed then can be lost (#3139). */}
-        <fieldset disabled={saving || itemsLoading} className="m-0 min-w-0 border-0 p-0 space-y-4">
+        <fieldset disabled={recipeSave.phase !== 'idle' || itemsLoading} className="m-0 min-w-0 border-0 p-0 space-y-4">
           <div>
             <label className="block text-sm font-medium text-gray-700 mb-1">Recipe Name *</label>
             <Input
@@ -873,13 +885,36 @@ export default function BlendRecipes() {
           </div>
         </fieldset>
 
+        <div className="mt-4">
+          <SafeSaveNotice
+            phase={recipeSave.phase}
+            earlier={recipeSave.earlier}
+            thing="recipe"
+            whereToCheck="the recipe list"
+            earlierSaved={() => (editId
+              ? 'Your last save of this recipe went through. Close it and open it again to see the saved version before you change it.'
+              : 'The last new recipe you saved went through. It is in the recipe list.')}
+          />
+        </div>
         <div className="mt-4 flex justify-end gap-2 pt-2 border-t">
           <Button variant="secondary" onClick={closeEditor} disabled={saving}>Cancel</Button>
-          <Button ref={saveButtonRef} onClick={handleSave} loading={saving} disabled={productsFailed || productsLoading || itemsLoading}>
-            {editId ? 'Save Changes' : 'Create Recipe'}
+          <Button ref={saveButtonRef} onClick={() => handleSave()} loading={waiting} disabled={recipeSave.phase !== 'unknown' && (productsFailed || productsLoading || itemsLoading)}>
+            {recipeSave.phase === 'unknown' ? 'Try again' : editId ? 'Save Changes' : 'Create Recipe'}
           </Button>
         </div>
       </Modal>
+
+      <ConfirmModal
+        open={askSaveAnyway}
+        onClose={() => { setAskSaveAnyway(false); saveButtonRef.current?.focus(); }}
+        onConfirm={() => { setAskSaveAnyway(false); handleSave(true); }}
+        title={earlierRecipeId ? 'Your last save went through' : 'Your last save may have gone through'}
+        message={editId
+          ? `${earlierRecipeId ? 'Your last save of this recipe went through.' : 'We could not confirm your last save of this recipe. If it is still on its way, it could arrive later and replace this one, so check the recipe afterwards.'} Saving now replaces it with what is on the screen.`
+          : `${earlierRecipeId ? 'The last new recipe you saved went through' : 'We could not confirm the last new recipe you saved'}, and this one is different. Saving now adds this as another recipe.`}
+        confirmLabel="Save anyway"
+        variant="warning"
+      />
 
       <ConfirmModal
         open={deleteTarget !== null}

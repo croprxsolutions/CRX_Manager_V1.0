@@ -9,12 +9,13 @@ import ConfirmModal from '../components/ui/ConfirmModal';
 import { useToast } from '../components/ui/Toast';
 import { useAuth } from '../contexts/AuthContext';
 import { useUnsavedChanges } from '../hooks/useUnsavedChanges';
-import { supabase, assertRpcResult, sanitizeError } from '../lib/db';
+import { supabase } from '../lib/db';
 import { Sentry } from '../lib/sentry';
 
 import { logActivity } from '../lib/activityLogger';
 import { useOverloadedDriverCheck } from '../hooks/useGuardrails';
-import { useIdempotencyKey } from '../hooks/useIdempotencyKey';
+import { refusalText, useSafeSave, type SafeSaveOutcome } from '../hooks/useSafeSave';
+import SafeSaveNotice from '../components/SafeSaveNotice';
 import GuardrailBanner from '../components/ui/GuardrailBanner';
 import { checkRUPCompliance } from '../lib/rupCompliance';
 import { localToday } from '../lib/dateUtils';
@@ -56,17 +57,6 @@ export default function NewDelivery() {
   const [searchParams] = useSearchParams();
   const { profile } = useAuth();
   const { toast } = useToast();
-  // Idempotency key for create_delivery_with_items (audit #10): the RPC writes
-  // both the delivery and its items atomically; the key prevents double-insert
-  // on retry/double-submit.
-  const createDeliveryKey = useIdempotencyKey('create_delivery_with_items', profile?.id || 'anon');
-  // Codex P2 fix (PR #59, 2026-05-16): reset the key when form intent changes.
-  // The page stays mounted across submissions — if create A succeeded but the
-  // response was lost, the user can edit the form (different order/items/date)
-  // and resubmit, and the persisted key would replay A's cached result without
-  // creating B. Hashing the submission-affecting inputs detects intent
-  // changes; identical retries (form unchanged) still reuse the key.
-  // See useEffect below — needs to fire AFTER state declarations.
   const { warning: driverWarning, check: checkDriverLoad, dismiss: dismissDriverWarning } = useOverloadedDriverCheck();
 
   const preselectedOrderId = searchParams.get('order') || '';
@@ -96,26 +86,13 @@ export default function NewDelivery() {
   const [scheduledTime, setScheduledTime] = useState('');
   const [deliveryNotes, setDeliveryNotes] = useState('');
 
-  // Codex P2 fix (PR #59, 2026-05-16): reset the createDeliveryKey when the
-  // form intent (order/items/date/driver) changes. Stable form = same key
-  // = idempotent retry. Changed form = fresh key = new intent.
-  // Hash MUST cover EVERY submitted field — Codex 2026-05-16 follow-up flagged
-  // that omitting any field (notes, per-item unit_size/tote_number/notes) lets
-  // a same-key replay return success while silently dropping the edited data.
-  const intentHash = [
-    selectedOrderId, scheduledDate, scheduledTime, selectedDriverId,
-    selectedAddressId, deliveryNotes,
-    deliveryItems
-      .map((i) => `${i.order_item_id}:${i.product_id}:${i.quantity}:${i.unit_size || ''}:${i.tote_number || ''}:${i.notes || ''}`)
-      .sort()
-      .join(','),
-  ].join('|');
-  useEffect(() => {
-    createDeliveryKey.resetKey();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [intentHash]);
-
-  const [saving, setSaving] = useState(false);
+  // Creates the delivery and its items once, however often the same request is sent (audit #10).
+  const deliverySave = useSafeSave('create_delivery_with_items', profile?.id, selectedOrderId || null, {
+    idField: 'delivery_id', creates: true,
+  });
+  const saving = deliverySave.phase === 'saving' || deliverySave.phase === 'checking';
+  const earlierSaved = deliverySave.earlier?.state === 'saved';
+  const [askScheduleAnyway, setAskScheduleAnyway] = useState(false);
   const [loadingDetails, setLoadingDetails] = useState(false);
   const [rupWarnings, setRupWarnings] = useState<string[]>([]);
   const [inventoryWarnings, setInventoryWarnings] = useState<string[]>([]);
@@ -127,7 +104,16 @@ export default function NewDelivery() {
   const [isDirty, setIsDirty] = useState(false);
   // Lets the navigate() right after a successful save past the prompt (see useUnsavedChanges).
   const skipUnsavedPromptRef = useRef(false);
-  const blocker = useUnsavedChanges(isDirty, skipUnsavedPromptRef);
+  // A save that has not ended is worth a warning too, even on a form filled only by an order link.
+  const blocker = useUnsavedChanges(isDirty || deliverySave.phase !== 'idle', skipUnsavedPromptRef);
+
+  // The save lock disables the pressed button; when the save ends on this page, put the keyboard back on it.
+  const saveButtonRef = useRef<HTMLButtonElement>(null);
+  const wasSavingRef = useRef(false);
+  useEffect(() => {
+    if (wasSavingRef.current && !saving) saveButtonRef.current?.focus();
+    wasSavingRef.current = saving;
+  }, [saving]);
 
   const fetchDrivers = useCallback(async () => {
     // PR-07 follow-up: driver picker only uses d.id + d.full_name + d.role; safe via view.
@@ -405,7 +391,11 @@ export default function NewDelivery() {
     setDeliveryItems((prev) => prev.filter((item) => item.order_item_id !== orderItemId));
   };
 
-  const handleSave = async () => {
+  const handleSave = async (confirmed = false) => {
+    if (deliverySave.phase === 'unknown') {
+      finishSave(await deliverySave.retry());
+      return;
+    }
     if (!selectedOrderId) {
       toast('error', 'Please select an order');
       return;
@@ -422,7 +412,7 @@ export default function NewDelivery() {
 
     // Warn if scheduled date is in the past
     const today = localToday();
-    if (scheduledDate < today) {
+    if (!confirmed && scheduledDate < today) {
       toast('warning', 'Scheduled date is in the past — delivery will be created anyway');
     }
 
@@ -432,10 +422,13 @@ export default function NewDelivery() {
       return;
     }
 
-    // Lock the form before the duplicate check (#2925): on a slow connection an edit typed during
-    // the check would otherwise be shown on screen but not saved, and a second click would check twice.
-    setSaving(true);
+    // The hook locks the form before this check (#2925): on a slow connection an edit typed during it
+    // would otherwise be shown on screen but not saved, and a second click would check twice.
+    await submitDelivery(confirmed, noOtherDeliveries);
+  };
 
+  /** False stops the save: the check failed, or the person must first confirm another delivery for this order. */
+  const noOtherDeliveries = async (): Promise<boolean> => {
     // Check for duplicate deliveries on same order
     let existingDels: { delivery_number: string; status: string }[] | null = null;
     try {
@@ -452,37 +445,32 @@ export default function NewDelivery() {
       existingDels = data;
     } catch {
       toast('error', 'Failed to check for existing deliveries');
-      setSaving(false);
-      return;
+      return false;
     }
 
     if (existingDels && existingDels.length > 0) {
       const delList = existingDels.map(d => `${d.delivery_number} (${d.status.replace('_', ' ')})`).join(', ');
-      setSaving(false);
       setDuplicateWarning(
         `This order already has ${existingDels.length} active delivery(ies): ${delList}. Create another delivery for this order?`
       );
-      return;
+      return false;
     }
-
-    await submitDelivery();
+    return true;
   };
 
-  const submitDelivery = async () => {
+  const submitDelivery = async (confirmed: boolean, before?: () => Promise<boolean>) => {
     if (!profile) return;
     const activeItems = deliveryItems.filter((item) => item.quantity > 0);
-    setSaving(true);
 
     const order = selectedOrder?.id === selectedOrderId ? selectedOrder : null;
     if (!order) {
       toast('error', orderProblem ?? 'The order is still loading. Try again in a moment.');
-      setSaving(false);
       return;
     }
 
     // Audit #10: atomic create — delivery + items in one transaction. If items
     // fail, the delivery is rolled back too (no orphaned delivery rows).
-    const { data, error } = await supabase.rpc('create_delivery_with_items', {
+    const args = {
       p_order_id: selectedOrderId,
       p_customer_id: order.customer_id,
       p_scheduled_date: scheduledDate,
@@ -498,27 +486,33 @@ export default function NewDelivery() {
       p_assigned_driver: selectedDriverId || undefined,
       p_scheduled_time: scheduledTime || undefined,
       p_delivery_notes: deliveryNotes || undefined,
-      p_idempotency_key: createDeliveryKey.getKey(),
-    });
+    };
+    finishSave(await deliverySave.run({
+      content: args,
+      confirmed,
+      before,
+      send: (key, signal) => supabase.rpc('create_delivery_with_items', { ...args, p_idempotency_key: key }).abortSignal(signal),
+    }));
+  };
 
-    if (error) {
-      toast('error', sanitizeError(error) || 'Failed to create delivery');
-      Sentry.captureException(error, { extra: { context: 'create_delivery_with_items' } });
-      setSaving(false);
-      return;
+  const finishSave = (outcome: SafeSaveOutcome) => {
+    if (outcome.status === 'ask_first') setAskScheduleAnyway(true);
+    if (outcome.status === 'refused' || outcome.status === 'refused_after_leaving') {
+      const late = outcome.status === 'refused_after_leaving';
+      toast('error', refusalText(outcome, late ? `delivery for order ${selectedOrder?.order_number ?? ''}`.trim() : 'delivery'), { sticky: late });
+      Sentry.captureException(outcome.error, { extra: { context: 'create_delivery_with_items' } });
     }
-
-    const result = assertRpcResult<{ delivery_id: string; delivery_number: string }>(data, 'create_delivery_with_items');
-    const deliveryNumber = result.delivery_number;
-    const deliveryId = result.delivery_id;
-
+    if (outcome.status !== 'saved' && outcome.status !== 'saved_after_leaving') return;
+    // The lookup confirms a save without its number; the delivery's own page shows it.
+    const name = typeof outcome.data?.delivery_number === 'string' ? `Delivery ${outcome.data.delivery_number}` : 'Delivery';
+    if (profile && outcome.firstNews) {
+      logActivity({ event: 'delivery_created', description: `${name} created for order ${selectedOrder?.order_number ?? ''}`.trim(), performedBy: profile.id, entityType: 'delivery', entityId: outcome.recordId, customerId: selectedOrder?.customer_id });
+    }
+    if (outcome.status !== 'saved') return;
     setIsDirty(false);
-    createDeliveryKey.resetKey();
-    toast('success', `Delivery ${deliveryNumber} scheduled`);
-    logActivity({ event: 'delivery_created', description: `Delivery ${deliveryNumber} created for order ${order.order_number}`, performedBy: profile.id, entityType: 'delivery', entityId: deliveryId, customerId: order.customer_id });
-
+    toast('success', `${name} scheduled`);
     skipUnsavedPromptRef.current = true;
-    navigate(`/deliveries/${deliveryId}`);
+    navigate(`/deliveries/${outcome.recordId}`);
   };
 
   return (
@@ -532,7 +526,7 @@ export default function NewDelivery() {
       </button>
 
       {/* Locked while a new record saves: an edit typed then would be neither saved nor warned about. */}
-      <fieldset disabled={saving} className="min-w-0 space-y-4">
+      <fieldset disabled={deliverySave.phase !== 'idle'} className="min-w-0 space-y-4">
       <Card>
         <h2 className="text-xl font-semibold font-heading text-nav-dark mb-6">
           Schedule Delivery
@@ -745,21 +739,36 @@ export default function NewDelivery() {
       )}
       </fieldset>
 
+      <SafeSaveNotice
+        phase={deliverySave.phase}
+        earlier={deliverySave.earlier}
+        thing="delivery"
+        whereToCheck="this order's deliveries"
+        earlierSaved={(deliveryId) => (
+          <>
+            The last delivery you scheduled for this order went through.
+            <button type="button" onClick={() => navigate(`/deliveries/${deliveryId}`)} className="ml-2 font-medium underline hover:text-green-900">
+              Open it
+            </button>
+          </>
+        )}
+      />
+
       <div className="flex justify-end gap-3">
         <Button variant="secondary" onClick={() => navigate('/deliveries')}>
           Cancel
         </Button>
-        <Button onClick={handleSave} disabled={saving || !selectedOrderId || selectedOrder?.id !== selectedOrderId}>
-          {saving ? 'Scheduling...' : 'Schedule Delivery'}
+        <Button ref={saveButtonRef} onClick={() => handleSave()} disabled={saving || !selectedOrderId || (deliverySave.phase !== 'unknown' && selectedOrder?.id !== selectedOrderId)}>
+          {saving ? 'Scheduling...' : deliverySave.phase === 'unknown' ? 'Try again' : 'Schedule Delivery'}
         </Button>
       </div>
 
       <ConfirmModal
         open={!!duplicateWarning}
-        onClose={() => setDuplicateWarning(null)}
+        onClose={() => { setDuplicateWarning(null); saveButtonRef.current?.focus(); }}
         onConfirm={() => {
           setDuplicateWarning(null);
-          submitDelivery();
+          submitDelivery(true);
         }}
         title="Duplicate Delivery Warning"
         message={duplicateWarning || ''}
@@ -767,8 +776,28 @@ export default function NewDelivery() {
         variant="warning"
       />
 
+      <ConfirmModal
+        open={askScheduleAnyway}
+        onClose={() => { setAskScheduleAnyway(false); saveButtonRef.current?.focus(); }}
+        onConfirm={() => { setAskScheduleAnyway(false); handleSave(true); }}
+        title={earlierSaved ? 'Your last delivery went through' : 'Your last delivery may have gone through'}
+        message={`${earlierSaved ? 'The last delivery you scheduled for this order went through' : 'We could not confirm the last delivery you scheduled for this order'}, and this one is different. Scheduling now adds this as another delivery.`}
+        confirmLabel="Schedule anyway"
+        variant="warning"
+      />
+
+      <ConfirmModal
+        open={blocker.state === 'blocked' && deliverySave.phase !== 'idle'}
+        onClose={() => blocker.reset?.()}
+        onConfirm={() => blocker.proceed?.()}
+        title="Leave before we know if it saved?"
+        message="If you leave now, this delivery may still be saved, or it may not. Check the delivery list before you schedule it again."
+        confirmLabel="Leave"
+        cancelLabel="Stay here"
+        variant="warning"
+      />
       <UnsavedChangesModal
-        open={blocker.state === 'blocked'}
+        open={blocker.state === 'blocked' && deliverySave.phase === 'idle'}
         onStay={() => blocker.reset?.()}
         onLeave={() => blocker.proceed?.()}
       />

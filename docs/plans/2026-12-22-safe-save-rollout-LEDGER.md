@@ -15,8 +15,8 @@ The rollout is paused by Mason's decision. No new batch starts, and the P1 pull 
 | Branch | Holds | Where |
 |---|---|---|
 | `claude/safe-save-inventory-db` | Migration `20270502160000`, its undo, smoke test and database proof | Pull request 4642, head `005ee0da1e` |
-| `claude/safe-save-inventory-screen` | The above, plus the Inventory page, its tests and browser cases, and this ledger | One computer only, `C:\CRX_wt\safe-save-inventory-screen` |
-| `claude/safe-save-rollout` | The above, plus the lint rule and its list of 304 existing calls | One computer only, `C:\CRX_wt\safe-save-rollout` |
+| `claude/safe-save-inventory-screen` | The above, plus the Inventory page, its tests and browser cases, and this ledger | On GitHub, no pull request |
+| `claude/safe-save-rollout` | The above, plus the lint rule and its list of 304 existing calls | On GitHub, no pull request |
 
 **Proven.** Database proof passed and Sol clean at `005ee0da1e`. Full suite passed on the screen branch (14182 passed, 0 failed) before two docs-only commits. The 19 browser cases passed on a local copy at `00283b7095`.
 

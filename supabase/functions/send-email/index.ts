@@ -43,8 +43,8 @@ import {
 //        admin            -> every type, including purchase_order
 //        sales_rep        -> the customer types except ar_reminder
 //        driver           -> only delivery_completed (with proof of assignment)
-//        (ar_reminder is admin-only; reps send invoices and statements;
-//        Mason, 2026-11-05)
+//        (ar_reminder is admin-only, Mason 2026-11-05; statements are office
+//        and admin only, Mason 2026-12-22)
 //   3. Drivers must supply resource_type='delivery' + resource_id and be the
 //      assigned driver of that delivery; the delivery's customer_id must
 //      match the request's customer_id.
@@ -117,18 +117,19 @@ const JOB_NOTICE_TYPE_BY_EMAIL_TYPE: Record<string, string> = {
   post_application_notice: "post",
 };
 
-// Collection reminders are admin-only; reps may send invoices and statements
-// (Mason, 2026-11-05, revising the 2026-11-02 #1302 answer).
-const ADMIN_ONLY_CUSTOMER_EMAIL_TYPES = new Set(["ar_reminder"]);
+// Collection reminders are admin-only (Mason, 2026-11-05). Statements are office
+// and admin only (Mason, 2026-12-22, revising his 2026-11-05 answer that reps may
+// send them); the statement screen was already admin and office only.
+const NOT_FOR_SALES_REP_EMAIL_TYPES = new Set(["ar_reminder", "statement"]);
 
 // What email types each role may send.
 //   admin     -> all types in ALL_EMAIL_TYPES (incl. purchase_order)
-//   sales_rep -> the customer types except ar_reminder
+//   sales_rep -> the customer types except ar_reminder and statement
 //   driver    -> only delivery_completed
 //   office    -> statement, order_confirmed, delivery_completed
 const EMAIL_TYPES_BY_ROLE: Record<string, Set<string>> = {
   admin: ALL_EMAIL_TYPES,
-  sales_rep: new Set([...CUSTOMER_EMAIL_TYPES].filter((t) => !ADMIN_ONLY_CUSTOMER_EMAIL_TYPES.has(t))),
+  sales_rep: new Set([...CUSTOMER_EMAIL_TYPES].filter((t) => !NOT_FOR_SALES_REP_EMAIL_TYPES.has(t))),
   driver: new Set(["delivery_completed"]),
   // Office (billing staff, M8; Mason 2026-11-05: print or email statements), plus the order and delivery notices
   // of the sales she enters. No invoice emails (the screens keep them admin-only), collection reminders, quotes, job
@@ -162,6 +163,37 @@ function decodedBase64Length(b64: string): number {
 
 // Reads the saved invoice and its lines and builds the email from them. Any read
 // error refuses the send (503): never state an amount on a guess.
+
+/**
+ * KI-208: a quote email must name the quote's latest frozen version, the one the quote
+ * screen saves just before it sends, so a draft or an outdated version is never mailed.
+ * Any rep may send any quote (Mason, 2026-12-22). Returns why not, or null.
+ */
+export async function checkQuoteEmailVersion(
+  adminClient: SupabaseClient,
+  quoteId: string,
+  quoteVersionId: unknown,
+  quoteDeletedAt: string | null | undefined,
+): Promise<{ error: string; status: number } | null> {
+  if (quoteDeletedAt) return { error: "This quote was deleted and cannot be emailed", status: 409 };
+  if (typeof quoteVersionId !== "string" || !UUID_PATTERN.test(quoteVersionId)) {
+    return { error: "Quote emails require quote_version_id (the version saved for this send). Reload the app and send again", status: 400 };
+  }
+  const { data: latest, error } = await adminClient
+    .from("quote_versions")
+    .select("id, quote_id")
+    .eq("quote_id", quoteId)
+    .order("version_number", { ascending: false })
+    .limit(1)
+    .maybeSingle<{ id: string; quote_id: string }>();
+  if (error) return { error: `Quote version lookup failed: ${error.message}`, status: 503 };
+  if (!latest) return { error: "This quote has never been sent, so it cannot be emailed. Send it from the quote screen", status: 409 };
+  if (latest.id.toLowerCase() !== quoteVersionId) {
+    return { error: "This is not the quote's latest sent version. Reload the quote and email it again", status: 409 };
+  }
+  return null;
+}
+
 async function loadInvoiceEmail(
   adminClient: SupabaseClient,
   invoiceId: string,
@@ -274,10 +306,13 @@ Deno.serve(async (req: Request) => {
       // KI-98 refuses this app's PO copy instead of mailing it with no PDF.
       purchase_order_screen,
       invoice_snapshot,
+      // The quote version the screen froze for this send (KI-208).
+      quote_version_id: rawQuoteVersionId,
     } = body;
     // Postgres answers uuids in lowercase; compare like with like (Luna r6).
     const customer_id = typeof rawCustomerId === "string" ? rawCustomerId.toLowerCase() : rawCustomerId;
     const resource_id = typeof rawResourceId === "string" ? rawResourceId.toLowerCase() : rawResourceId;
+    const quote_version_id = typeof rawQuoteVersionId === "string" ? rawQuoteVersionId.toLowerCase() : rawQuoteVersionId;
     // An invoice email's subject, body and attachment name are replaced below (step 6c).
     let { subject, html, attachments } = body;
     // A PDF drawn here gets a random file id each time, so its fingerprint is taken from the saved data it is drawn from.
@@ -423,9 +458,9 @@ Deno.serve(async (req: Request) => {
       }
       const { data: recordRow, error: recordErr } = await adminClient
         .from(recordSpec.table)
-        .select(email_type === "quote" ? "customer_id, quote_number" : "customer_id")
+        .select(email_type === "quote" ? "customer_id, quote_number, deleted_at" : "customer_id")
         .eq("id", resource_id)
-        .maybeSingle<{ customer_id: string | null; quote_number?: string | null }>();
+        .maybeSingle<{ customer_id: string | null; quote_number?: string | null; deleted_at?: string | null }>();
       if (recordErr) {
         return jsonResponse({ error: `${recordSpec.resourceType} lookup failed: ${recordErr.message}` }, 503);
       }
@@ -434,6 +469,10 @@ Deno.serve(async (req: Request) => {
       }
       if (recordRow.customer_id !== customer_id) {
         return jsonResponse({ error: `${recordSpec.resourceType} does not belong to customer_id` }, 403);
+      }
+      if (email_type === "quote") {
+        const quoteVersionProblem = await checkQuoteEmailVersion(adminClient, resource_id, quote_version_id, recordRow.deleted_at);
+        if (quoteVersionProblem) return jsonResponse({ error: quoteVersionProblem.error }, quoteVersionProblem.status);
       }
       recordRef = `${resource_type}:${resource_id}`;
       // QuoteBuilder's keys never held the quote id; its old rows name the quote's PDF instead.

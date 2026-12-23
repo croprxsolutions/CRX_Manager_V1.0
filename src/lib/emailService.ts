@@ -72,7 +72,9 @@ type NoAppAttachments = { attachments?: undefined };
  * these (still sent so an older server keeps working).
  */
 export type SendEmailParams =
-  | (SendEmailBase & { email_type: Exclude<EmailType, 'purchase_order' | 'invoice'>; customer_id: string })
+  | (SendEmailBase & { email_type: Exclude<EmailType, 'purchase_order' | 'invoice' | 'quote'>; customer_id: string })
+  // KI-208: a quote email names the version the quote screen froze for this send; the server refuses any other.
+  | (SendEmailBase & { email_type: 'quote'; customer_id: string; resource_type: 'quote'; resource_id: string; quote_version_id: string })
   | (SendEmailBase & NoAppAttachments & { email_type: 'invoice'; customer_id: string; invoice_snapshot: InvoiceEmailSnapshot })
   | (SendEmailBase & NoAppAttachments & {
       email_type: 'purchase_order';

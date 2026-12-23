@@ -116,12 +116,13 @@ quantities and prices, as a Phase B line item.
 
 ### KI-208 — The quote email service does not check that the rep owns the quote
 
-**HIGH · OPEN (source-confirmed, not reproduced) · quotes · found 2026-12-16 (Sol, KI-193 hotfix round 1, pre-existing) · Taha**
-`send-email` (`index.ts` ~L417-440) checks that a quote belongs to the customer and that the mail goes to the customer's
-email on file. It does not check the quote's owner, or that the quote has a sent version, and it mails the PDF the caller
-supplies. A signed-in rep calling the service directly could email that customer a PDF of their choosing for another rep's
-quote, or for a draft never sent. The quote screen freezes a version first. Fix: check the owner and the
-frozen version in the service. Rule needed first: may a rep email another rep's quote?
+**HIGH · PARTIAL (server check written on `fix/email-quote-version-statement-roles`; live after Mason approves the `send-email` deploy) · quotes · found 2026-12-16 (Sol, KI-193 hotfix round 1, pre-existing) · moved from Taha, who is leaving**
+`send-email` checked that a quote belongs to the customer and that the mail goes to the customer's email on file, but not
+that the quote has a sent version, and it mails the PDF the caller supplies. Mason's rule (2026-12-22): any rep may email
+any quote, but only a version really sent from the quote screen, with a PDF the server makes. Fixed so far: a quote email
+must name the quote's latest frozen version (the one the quote screen saves just before sending), and a deleted quote is
+refused. Still open: the server drawing the quote PDF itself from that version (plan
+`docs/plans/2026-12-22-customer-email-pdfs-server-side.md`, Part B); until then the attached PDF is the app's.
 
 ### KI-212 — Bulk quote import turns a liquid rate into pounds on a dry product
 

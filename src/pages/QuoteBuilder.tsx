@@ -4412,6 +4412,8 @@ function QuoteBuilder() {
       if (!emailMayContinue()) return;
       if (freezeErr) throw freezeErr;
       const freezeResult = freezeVer;
+      // The email service sends only the version frozen here (KI-208).
+      const frozenVersionId = freezeResult.version_id;
       setStatus('sent');
       clearSentExpiry(quoteId);
       const rowVersionConfirmed = await refreshQuoteRowVersionAfterMutation(
@@ -4425,7 +4427,7 @@ function QuoteBuilder() {
       // The snapshot/status change committed, but a missing or jumped token
       // means the local lines may no longer match that frozen snapshot. Never
       // send the locally rendered PDF until a reload proves what was frozen.
-      if (!rowVersionConfirmed) {
+      if (!rowVersionConfirmed || !frozenVersionId) {
         // A new key makes the next same-tab attempt create and confirm a fresh
         // snapshot of the reloaded authoritative Quote instead of replaying the
         // mismatched version. A remount naturally receives a new key too.
@@ -4471,6 +4473,7 @@ function QuoteBuilder() {
         customer_id: customerId,
         resource_type: 'quote',
         resource_id: quoteId,
+        quote_version_id: frozenVersionId,
         idempotency_key: idemKey,
         attachments: [{ filename: `Quote-${quoteNumber}.pdf`, content: base64 }],
       });

@@ -31,23 +31,31 @@ await import("./index.ts");
 
 const ADMIN = "aaaaaaaa-0000-4000-8000-000000000001";
 const REP = "aaaaaaaa-0000-4000-8000-000000000002";
+const OFFICE = "aaaaaaaa-0000-4000-8000-000000000003";
 const CUSTOMER = "cccccccc-0000-4000-8000-000000000001";
 const OTHER_CUSTOMER = "cccccccc-0000-4000-8000-000000000002";
 const QUOTE = "dddddddd-0000-4000-8000-000000000001";
 const OTHER_QUOTE = "dddddddd-0000-4000-8000-000000000002";
+const UNSENT_QUOTE = "dddddddd-0000-4000-8000-000000000003";
+const DELETED_QUOTE = "dddddddd-0000-4000-8000-000000000004";
+const QUOTE_V1 = "ffffffff-0000-4000-8000-000000000001";
+const QUOTE_V2 = "ffffffff-0000-4000-8000-000000000002";
+const OTHER_QUOTE_V1 = "ffffffff-0000-4000-8000-000000000003";
+const DELETED_QUOTE_V1 = "ffffffff-0000-4000-8000-000000000004";
 const INVOICE = "eeeeeeee-0000-4000-8000-000000000001";
 
 interface ResendCall {
   body: Record<string, unknown>;
 }
 
-// Minimal PostgREST: eq / neq / is.null / in / gte filters, exact counts, unique email_log keys,
+// Minimal PostgREST: eq / neq / is.null / in / gte filters, one-column order and limit, exact counts, unique email_log keys,
 // and object replies with the 406 "0 rows" error postgrest-js turns into null.
 function makeWorld(resend: (call: ResendCall, signal: AbortSignal | null) => Promise<Response>) {
   const tables: Record<string, Row[]> = {
     profiles: [
       { id: ADMIN, role: "admin", is_active: true },
       { id: REP, role: "sales_rep", is_active: true },
+      { id: OFFICE, role: "office", is_active: true },
     ],
     customers: [
       { id: CUSTOMER, email: "farmer@example.com", farm_name: "Test Farm" },
@@ -56,6 +64,15 @@ function makeWorld(resend: (call: ResendCall, signal: AbortSignal | null) => Pro
     quotes: [
       { id: QUOTE, customer_id: CUSTOMER, quote_number: "Q-1" },
       { id: OTHER_QUOTE, customer_id: OTHER_CUSTOMER, quote_number: "Q-2" },
+      { id: UNSENT_QUOTE, customer_id: CUSTOMER, quote_number: "Q-3" },
+      { id: DELETED_QUOTE, customer_id: CUSTOMER, quote_number: "Q-4", deleted_at: "2026-12-01T00:00:00Z" },
+    ],
+    // QUOTE was sent twice; its second version is the latest.
+    quote_versions: [
+      { id: QUOTE_V1, quote_id: QUOTE, version_number: 1 },
+      { id: QUOTE_V2, quote_id: QUOTE, version_number: 2 },
+      { id: OTHER_QUOTE_V1, quote_id: OTHER_QUOTE, version_number: 1 },
+      { id: DELETED_QUOTE_V1, quote_id: DELETED_QUOTE, version_number: 1 },
     ],
     invoices: [{
       id: INVOICE, customer_id: CUSTOMER, invoice_number: "INV-1", invoice_type: "standard", invoice_date: "2026-11-01",
@@ -129,7 +146,14 @@ function makeWorld(resend: (call: ResendCall, signal: AbortSignal | null) => Pro
     // Let other requests run between reading and writing, as a real server would.
     await new Promise((r) => setTimeout(r, 0));
     if (req.method === "HEAD" || req.method === "GET") {
-      const found = rows.filter((row) => matches(row, url.searchParams));
+      let found = rows.filter((row) => matches(row, url.searchParams));
+      const order = url.searchParams.get("order");
+      if (order) {
+        const [col, dir] = order.split(".");
+        found = [...found].sort((a, b) => (Number(a[col]) - Number(b[col])) * (dir === "desc" ? -1 : 1));
+      }
+      const limit = url.searchParams.get("limit");
+      if (limit) found = found.slice(0, Number(limit));
       if (req.method === "HEAD") {
         return new Response(null, { status: 200, headers: { "content-range": `*/${found.length}` } });
       }
@@ -202,12 +226,14 @@ const statementEmail = {
   subject: "Your statement",
   html: "<p>Your statement is attached.</p>",
 };
+const LATEST_VERSION: Record<string, string> = { [QUOTE]: QUOTE_V2, [OTHER_QUOTE]: OTHER_QUOTE_V1 };
 const quoteEmail = (quoteId: string, key?: string) => ({
   to: "farmer@example.com",
   email_type: "quote",
   customer_id: CUSTOMER,
   resource_type: "quote",
   resource_id: quoteId,
+  quote_version_id: LATEST_VERSION[quoteId],
   subject: "Your quote",
   html: "<p>Your quote.</p>",
   ...(key ? { idempotency_key: key } : {}),
@@ -224,7 +250,7 @@ Deno.test("a sales rep is refused an A/R reminder; nothing is logged or sent", a
   assertEquals(world.tables.email_log.length, 0, "email_log rows");
 });
 
-for (const [who, caller] of [["an admin", ADMIN], ["a sales rep", REP]]) {
+for (const [who, caller] of [["an admin", ADMIN], ["an office user", OFFICE]]) {
   Deno.test(`${who} may send a statement`, async () => {
     const world = makeWorld(okResend);
     const res = await send(world, caller, statementEmail);
@@ -234,6 +260,45 @@ for (const [who, caller] of [["an admin", ADMIN], ["a sales rep", REP]]) {
     assertEquals(world.tables.email_log[0].status, "sent");
   });
 }
+
+Deno.test("a sales rep is refused a statement (office and admin only, Mason 2026-12-22); nothing is logged or sent", async () => {
+  const world = makeWorld(okResend);
+  const res = await send(world, REP, statementEmail);
+  assertEquals(res.status, 403);
+  assertEquals(res.body.error, "Role 'sales_rep' is not permitted to send 'statement' emails");
+  assertEquals(world.resendCalls.length, 0, "Resend calls");
+  assertEquals(world.tables.email_log.length, 0, "email_log rows");
+});
+
+// --- A quote email names the quote's latest sent version (KI-208) -------------
+
+for (const [what, quoteId, versionId, status, error] of [
+  ["with no version", QUOTE, undefined, 400,
+    "Quote emails require quote_version_id (the version saved for this send). Reload the app and send again"],
+  ["naming an older version", QUOTE, QUOTE_V1, 409,
+    "This is not the quote's latest sent version. Reload the quote and email it again"],
+  ["naming another quote's version", QUOTE, OTHER_QUOTE_V1, 409,
+    "This is not the quote's latest sent version. Reload the quote and email it again"],
+  ["for a quote never sent", UNSENT_QUOTE, QUOTE_V2, 409,
+    "This quote has never been sent, so it cannot be emailed. Send it from the quote screen"],
+  ["for a deleted quote", DELETED_QUOTE, DELETED_QUOTE_V1, 409, "This quote was deleted and cannot be emailed"],
+] as const) {
+  Deno.test(`a quote email ${what} is refused; nothing is logged or sent`, async () => {
+    const world = makeWorld(okResend);
+    const res = await send(world, REP, { ...quoteEmail(quoteId), quote_version_id: versionId });
+    assertEquals(res.status, status);
+    assertEquals(res.body.error, error);
+    assertEquals(world.resendCalls.length, 0, "Resend calls");
+    assertEquals(world.tables.email_log.length, 0, "email_log rows");
+  });
+}
+
+Deno.test("a quote email naming the latest version is sent, whatever the id's letter case", async () => {
+  const world = makeWorld(okResend);
+  const res = await send(world, REP, { ...quoteEmail(QUOTE), quote_version_id: QUOTE_V2.toUpperCase() });
+  assertEquals(res.status, 200);
+  assertEquals(world.resendCalls.length, 1, "Resend calls");
+});
 
 Deno.test("a sales rep may still send a quote for the quote's customer", async () => {
   const world = makeWorld(okResend);

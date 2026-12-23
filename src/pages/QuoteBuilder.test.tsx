@@ -3158,7 +3158,7 @@ describe('QuoteBuilder', () => {
       // The save answers its one line's id, as save_quote does: a pre-send save stops on a line it did not answer.
       mockRpc.mockImplementation((name: string, args?: unknown) => Promise.resolve(name === 'save_quote'
         ? { data: { status: 'saved', quote_id: fixture.quote.id, row_version: 8, item_ids: lineIds(args, fixture.item.id), section_ids: {} }, error: null }
-        : { data: { version_number: 1, row_version: 9 }, error: null }));
+        : { data: { version_id: 'frozen-v1', version_number: 1, row_version: 9 }, error: null }));
       renderQuoteBuilder(fixture.quote.id);
       return fixture;
     };
@@ -3460,7 +3460,7 @@ describe('QuoteBuilder', () => {
       const fixture = makeQuoteFixture('draft', 7);
       const section = { ...fixture.section, confidence: null };
       mockFrom.mockImplementation((table: string) => buildChain({ data: table === 'quotes' ? fixture.quote : table === 'quote_sections' ? [section] : table === 'quote_items' ? [fixture.item] : table === 'customers' ? [{ id: 'customer-1', farm_name: 'Farm', assigned_tier: 1, is_active: true }] : table === 'products' ? [fixture.product] : [], error: null }));
-      mockRpc.mockResolvedValue({ data: { version_number: 1, row_version: 9 }, error: null });
+      mockRpc.mockResolvedValue({ data: { version_id: 'frozen-v1', version_number: 1, row_version: 9 }, error: null });
       renderQuoteBuilderWithQuoteSwitch(fixture.quote.id, 'quote-b');
       fireEvent.click(await screen.findByRole('button', { name: 'Preview & send' }));
       fireEvent.click(await screen.findByRole('button', { name: 'Mark as presented' }));
@@ -4541,7 +4541,7 @@ describe('QuoteBuilder', () => {
     mockFrom.mockImplementation((table: string) => buildChain({ data: table === 'quotes' ? (++quoteReads <= 2 ? quote : { row_version: 9 }) : table === 'quote_sections' ? [section] : table === 'quote_items' ? [item] : table === 'customers' ? [{ id: 'customer-1', farm_name: 'Farm', assigned_tier: 1, is_active: true }] : table === 'products' ? [product] : [], error: null }));
     mockRpc.mockImplementation((name: string) => Promise.resolve(name === 'save_quote'
       ? { data: { quote_id: quote.id, row_version: ++quoteSaves === 1 ? 8 : 10 }, error: null }
-      : { data: { version_number: 1, row_version: 9 }, error: null }));
+      : { data: { version_id: 'frozen-v1', version_number: 1, row_version: 9 }, error: null }));
     vi.stubGlobal('URL', { ...URL, createObjectURL: vi.fn(() => 'blob:quote'), revokeObjectURL: vi.fn() });
     renderQuoteBuilder(quote.id);
     fireEvent.click(await screen.findByRole('button', { name: 'Preview & send' }));
@@ -4577,12 +4577,12 @@ describe('QuoteBuilder', () => {
     await waitFor(() => expect(mockRpc).toHaveBeenCalledWith('create_quote_version', expect.anything()));
     // Version still recording: an edit made now would not be in the sent booking.
     expect(screen.getByDisplayValue('Products')).toBeDisabled();
-    finishVersion({ data: { version_number: 1, row_version: 9 }, error: null });
+    finishVersion({ data: { version_id: 'frozen-v1', version_number: 1, row_version: 9 }, error: null });
     await waitFor(() => expect(within(screen.getByTestId('quote-header')).getByText('Maybe')).toBeInTheDocument());
   });
 
   it.each([
-    ['committed', { data: { version_number: 1, row_version: 9 }, error: null }, 'info', 'Quote Q-version-test was marked as presented (version 1).'],
+    ['committed', { data: { version_id: 'frozen-v1', version_number: 1, row_version: 9 }, error: null }, 'info', 'Quote Q-version-test was marked as presented (version 1).'],
     ['lost reply', { data: null, error: new Error('Failed to fetch') }, 'warning', 'Quote Q-version-test may not have been marked as presented. Reopen it to check before trying again.'],
   ])('does not show the next quote as sent when Mark as presented finishes after switching (%s; Sol #4187 MED)', async (_case, reply, level, message) => {
     const { quote, product, section, item } = makeQuoteFixture('draft', 7);
@@ -4640,6 +4640,7 @@ describe('QuoteBuilder', () => {
     }));
     mockRpc.mockImplementation(() => Promise.resolve({
       data: {
+        version_id: 'frozen-v1',
         version_number: 1,
         status: 'created',
         row_version: recoveryReadMode === 'refrozen' ? 10 : 8,
@@ -4709,7 +4710,7 @@ describe('QuoteBuilder', () => {
     }));
     mockRpc.mockImplementation((name: string) => Promise.resolve(
       name === 'create_quote_version'
-        ? { data: { version_number: 2, status: 'created', row_version: 8 }, error: null }
+        ? { data: { version_id: 'frozen-v2', version_number: 2, status: 'created', row_version: 8 }, error: null }
         : { data: null, error: null },
     ));
 
@@ -4752,7 +4753,7 @@ describe('QuoteBuilder', () => {
     }));
     mockRpc.mockImplementation((name: string) => Promise.resolve(
       name === 'create_quote_version'
-        ? { data: { version_number: 2, status: 'created', row_version: 8 }, error: null }
+        ? { data: { version_id: 'frozen-v2', version_number: 2, status: 'created', row_version: 8 }, error: null }
         : { data: null, error: null },
     ));
 
@@ -4787,6 +4788,7 @@ describe('QuoteBuilder', () => {
         createVersionCalls += 1;
         return Promise.resolve({
           data: {
+            version_id: 'frozen-v1',
             version_number: 1,
             status: createVersionCalls === 1 ? 'created' : 'duplicate',
             row_version: 8,
@@ -4845,6 +4847,7 @@ describe('QuoteBuilder', () => {
           ? { data: null, error: { message: 'network response lost' } }
           : {
               data: {
+                version_id: 'frozen-v1',
                 version_number: 1,
                 status: 'duplicate',
                 row_version: 8,
@@ -4908,7 +4911,7 @@ describe('QuoteBuilder', () => {
         createVersionCalls += 1;
         return Promise.resolve(createVersionCalls === 1
           ? { data: null, error: { message: 'QUOTE_STALE_WRITE' } }
-          : { data: { version_number: 2, status: 'created', row_version: 9 }, error: null });
+          : { data: { version_id: 'frozen-v2', version_number: 2, status: 'created', row_version: 9 }, error: null });
       }
       return Promise.resolve({ data: null, error: null });
     });
@@ -5402,7 +5405,7 @@ describe('QuoteBuilder', () => {
     it('does not mark the quote presented when its save stored a different price than the preview showed', async () => {
       const { quote } = configureLockedQuote();
       mockRpc.mockImplementation((name: string, args?: unknown) => {
-        if (name !== 'save_quote') return Promise.resolve({ data: { version_number: 2, row_version: 9 }, error: null });
+        if (name !== 'save_quote') return Promise.resolve({ data: { version_id: 'frozen-v2', version_number: 2, row_version: 9 }, error: null });
         const line = (args as { p_sections: Array<{ items: Array<{ client_key: string }> }> }).p_sections[0].items[0];
         return Promise.resolve({ data: {
           quote_id: quote.id, row_version: 8,
@@ -5742,7 +5745,7 @@ describe('QuoteBuilder', () => {
       name === 'save_quote'
         ? { data: { quote_id: quote.id, row_version: 8, item_ids: lineIds(args, item.id) }, error: null }
         : name === 'create_quote_version'
-          ? { data: { version_number: 1, status: 'created', row_version: 9 }, error: null }
+          ? { data: { version_id: 'frozen-v1', version_number: 1, status: 'created', row_version: 9 }, error: null }
           : name === 'convert_quote_to_order'
             ? { data: { status: 'converted', order_id: 'order-5', order_number: 'O-5', warnings: [] }, error: null }
             : { data: name === 'quote_is_rollover_draft' ? false : null, error: null },
@@ -5946,7 +5949,7 @@ describe('QuoteBuilder', () => {
       name === 'save_quote'
         ? { data: { quote_id: quote.id, row_version: 8 }, error: null }
         : name === 'create_quote_version'
-          ? { data: { version_number: 1, status: 'created', row_version: 9 }, error: null }
+          ? { data: { version_id: 'frozen-v1', version_number: 1, status: 'created', row_version: 9 }, error: null }
           : { data: name === 'quote_is_rollover_draft' ? false : null, error: null },
     ));
 
@@ -6163,7 +6166,7 @@ describe('QuoteBuilder', () => {
     const b = makeSwitchFixture('quote-b', 'Q-B');
     a.quote.status = b.quote.status = 'sent';
     mockRpc.mockImplementation((name: string) => Promise.resolve({
-      data: name === 'get_quote_versions' ? [] : name === 'create_quote_version' ? { version_number: 1 } : null,
+      data: name === 'get_quote_versions' ? [] : name === 'create_quote_version' ? { version_id: 'frozen-v1', version_number: 1 } : null,
       error: null,
     }));
     let finishA!: (value: { deduplicated: boolean }) => void;
@@ -6236,7 +6239,7 @@ describe('QuoteBuilder', () => {
     await waitFor(() => expect(finish).toBeTypeOf('function'));
     await goToQuote(router, b.quote.id);
     await screen.findAllByText('Q-B');
-    await act(async () => { finish({ data: { version_number: 1, row_version: 8 }, error: null }); });
+    await act(async () => { finish({ data: { version_id: 'frozen-v1', version_number: 1, row_version: 8 }, error: null }); });
     fireEvent.click(await screen.findByRole('button', { name: 'Preview & send' }));
     const nextPreview = await screen.findByRole('dialog', { name: 'Preview and send' });
     expect(within(nextPreview).getByRole('button', { name: 'Mark as presented' })).toBeEnabled();
@@ -8193,7 +8196,7 @@ describe('QuoteBuilder', () => {
       }));
       mockRpc.mockImplementation((name: string) => Promise.resolve(
         name === 'create_quote_version'
-          ? { data: { version_number: 2, status: 'created', row_version: 8 }, error: null }
+          ? { data: { version_id: 'frozen-v2', version_number: 2, status: 'created', row_version: 8 }, error: null }
           : { data: null, error: null },
       ));
       renderQuoteBuilder(quote.id);
@@ -8243,7 +8246,7 @@ describe('QuoteBuilder', () => {
       }));
       mockRpc.mockImplementation((name: string) => Promise.resolve(
         name === 'create_quote_version'
-          ? { data: { version_number: 2, status: 'created', row_version: 8 }, error: null }
+          ? { data: { version_id: 'frozen-v2', version_number: 2, status: 'created', row_version: 8 }, error: null }
           : { data: null, error: null },
       ));
       renderQuoteBuilder(quote.id);
@@ -8748,7 +8751,11 @@ describe('QuoteBuilder', () => {
   describe('first send of a never-sent draft (KI-193, #2182)', () => {
     type Line = { client_key: string; price_per_unit: number; price_override: number | null };
     /** A never-sent draft (no versions). `todayPrice` is what save_quote stores for a line with no manual price. */
-    function serveDraft(itemOverrides: Record<string, unknown>, { todayPrice = 10, status = 'draft' }: { todayPrice?: number | null; status?: 'draft' | 'sent' } = {}) {
+    function serveDraft(
+      itemOverrides: Record<string, unknown>,
+      { todayPrice = 10, status = 'draft', frozenVersionId = 'frozen-v1' }:
+        { todayPrice?: number | null; status?: 'draft' | 'sent'; frozenVersionId?: string | null } = {},
+    ) {
       const fixture = makeQuoteFixture(status, 7);
       const product = { ...fixture.product, tier1_price: todayPrice };
       const item = { ...fixture.item, product, ...itemOverrides };
@@ -8776,7 +8783,7 @@ describe('QuoteBuilder', () => {
         if (name === 'quote_is_rollover_draft') return Promise.resolve({ data: false, error: null });
         if (name === 'create_quote_version') {
           rowVersion = 9;
-          return Promise.resolve({ data: { status: 'created', version_number: 1, row_version: 9 }, error: null });
+          return Promise.resolve({ data: { status: 'created', version_id: frozenVersionId ?? undefined, version_number: 1, row_version: 9 }, error: null });
         }
         return Promise.resolve({ data: null, error: null });
       });
@@ -8929,7 +8936,7 @@ describe('QuoteBuilder', () => {
         if (name === 'create_quote_version') {
           freezes += 1;
           return Promise.resolve(freezes === 1 ? { data: null, error: { message: 'network response lost' } }
-            : { data: { status: 'created', version_number: 1, row_version: 13 }, error: null });
+            : { data: { status: 'created', version_id: 'frozen-v1', version_number: 1, row_version: 13 }, error: null });
         }
         return served(name, args);
       });
@@ -9085,6 +9092,20 @@ describe('QuoteBuilder', () => {
       await waitFor(() => expect(mockSendEmail).toHaveBeenCalledTimes(1));
       expect(rpcNames().indexOf('save_quote')).toBeGreaterThanOrEqual(0);
       expect(rpcNames().indexOf('save_quote')).toBeLessThan(rpcNames().indexOf('create_quote_version'));
+    });
+
+    it('KI-208: the email names the version frozen for this send', async () => {
+      serveDraft({}, { status: 'sent', frozenVersionId: 'frozen-v7' });
+      await emailIt();
+      await waitFor(() => expect(mockSendEmail).toHaveBeenCalledTimes(1));
+      expect(mockSendEmail).toHaveBeenCalledWith(expect.objectContaining({ email_type: 'quote', quote_version_id: 'frozen-v7' }));
+    });
+
+    it('KI-208: a freeze that names no version sends no email and says so', async () => {
+      serveDraft({}, { status: 'sent', frozenVersionId: null });
+      await emailIt();
+      await waitFor(() => expect(mockToast).toHaveBeenCalledWith('error', 'The quote was frozen, but the email was NOT sent. Reload the quote, then email it again.'));
+      expect(mockSendEmail).not.toHaveBeenCalled();
     });
 
     it('pin: re-emailing an already-sent quote does not save it again (its prices are locked)', async () => {

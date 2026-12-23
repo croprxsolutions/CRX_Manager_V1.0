@@ -38,8 +38,9 @@ export function getStatementAccountPosition(data: DetailedStatementData, request
     !isCents(data.net_account_position_cents) ||
     credits < 0 ||
     prepay < 0 ||
-    gross - credits - prepay !== due ||
-    data.net_account_position_cents !== gross - credits ||
+    // Exact integer arithmetic (every figure is already checked as a safe integer above, so BigInt cannot throw).
+    BigInt(gross) - BigInt(credits) - BigInt(prepay) !== BigInt(due) ||
+    BigInt(data.net_account_position_cents) !== BigInt(gross) - BigInt(credits) ||
     !(data.transactions ?? []).every(activityAddsUp) ||
     (request &&
       (data.customer?.id !== request.customerId ||

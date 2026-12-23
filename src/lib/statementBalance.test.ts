@@ -186,6 +186,29 @@ describe('getStatementAccountPosition with available prepayment (#3629)', () => 
 });
 
 /** T2.1: every invoice's printed rows must take its total to its balance, or the statement is not printed. */
+describe('getStatementAccountPosition at ~9e15 cents (exact figures)', () => {
+  const max = Number.MAX_SAFE_INTEGER; // 9,007,199,254,740,991
+  const at = (gross: number, credits: number, prepay: number, net: number, due: number) => ({
+    ...base, outstanding_balance_cents: gross, open_credit_cents: credits, prepay_available_cents: prepay,
+    net_account_position_cents: net, amount_due_cents: due, transactions: [],
+  }) as unknown as DetailedStatementData;
+
+  it('accepts figures that add up exactly at the largest safe amounts', () => {
+    expect(getStatementAccountPosition(at(max, max - 3, 1, 3, 2)).netAccountPositionCents).toBe(2);
+    expect(getStatementAccountPosition(at(max, 0, max - 1, max, 1)).netAccountPositionCents).toBe(1);
+    expect(getStatementAccountPosition(at(-max, 0, 0, -max, -max)).netAccountPositionCents).toBe(-max);
+  });
+
+  it.each([
+    ['amount due one cent off', at(max, max - 3, 1, 3, 1)],
+    ['net position one cent off', at(max, max - 3, 1, 2, 2)],
+    ['a true result below the safe range (gross -max less a cent of credit)', at(-max, 1, 0, -max - 1, -max - 1)],
+    ['prepayment taking the amount due below the safe range', at(-max, 0, 1, -max, -max - 1)],
+  ])('refuses %s', (_label, data) => {
+    expect(() => getStatementAccountPosition(data)).toThrow(/balance disclosure is not ready/);
+  });
+});
+
 describe('getStatementAccountPosition activity rows (T2.1)', () => {
   const tx = (total: number, balance: number, amounts: unknown[] | undefined) => ({
     invoice_number: 'INV-1',

@@ -18,12 +18,12 @@ The rollout is paused by Mason's decision. No new batch starts, and the P1 pull 
 | `claude/safe-save-inventory-screen` | The above, plus the Inventory page, its tests and browser cases, and this ledger | On GitHub, no pull request |
 | `claude/safe-save-rollout` | The above, plus the lint rule and its list of 304 existing calls | On GitHub, no pull request |
 
-**Proven.** Database proof passed and Sol clean at `005ee0da1e`. Full suite passed on the screen branch (14182 passed, 0 failed) before two docs-only commits. The 19 browser cases passed on a local copy at `00283b7095`.
+**Proven.** Database proof passed and Sol clean at `005ee0da1e`. The final screen code is `85e5c30d89`; only docs changed after it. On it the full suite passed (14206 passed, 124 skipped, 0 failed), and so did the 20 browser cases on a local copy (`f477b40b93` on the rollout branch). 36 guards were broken on purpose, one at a time, over the last two versions. The tests caught 35. The other, the Add window's own busy flag, backs up a lock in `useSafeSave`.
 
 **Not proven.**
 
 - Nothing has been applied to staging or production, and nothing was tried on staging.
-- The screen branch has had no Sol review. A fresh Claude reviewer read all of it on 2026-12-23: nothing serious, 3 MED and 9 LOW. Fixed that day, except two LOW ones: one is an accepted limit in the contract, the other is in the follow-ups file.
+- The screen branch has had no Sol review. A fresh Claude reviewer read it in four rounds on 2026-12-23: no BLOCKER or HIGH, 4 MED and 27 LOW. All were fixed that day, except the ones written down as accepted limits in the contract or in the follow-ups file. The fixes for the last five, all LOW, were tested but not reviewed again.
 - Issues 4334 and 4639 are still open. The screen branch is built to fix them, but their steps have not been re-run on staging.
 - Mason has not looked at the Inventory page's new messages.
 - Batches P2 onward are only a list: no contract, no code.

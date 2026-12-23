@@ -927,12 +927,12 @@ describe('JobDetail — billing-hazard guard is wired, not just implemented', ()
     });
 
     /** Picks the expired applicator, starts a recipe that has not loaded yet, saves, and leaves the warning open. */
-    async function openWarningWithRecipeLoading() {
+    async function openWarningWithRecipeLoading(savedLine: object = WITHIN_LABEL, warning: () => Promise<HTMLElement> = () => screen.findByRole('button', { name: /assign anyway/i }, { timeout: 15000 })) {
       let land!: (result: { data: unknown; error: unknown }) => void;
       const held = new Promise<{ data: unknown; error: unknown }>((resolve) => { land = resolve; });
       setLastRecipeId('recipe-1');
       mockRpc.mockImplementation((fn: string) => Promise.resolve({ data: fn === 'save_job' ? { job_id: 'job-1' } : null, error: null }));
-      mountWith(WITHIN_LABEL, 100, {
+      mountWith(savedLine as typeof WITHIN_LABEL, 100, {
         applicator: PAT, license: { profile_id: PAT.id, expiry_date: '2025-01-01', is_active: true },
       }, LIMITED, { tables: {
         app_settings: () => buildChain({ data: { setting_value: 'block' }, error: null }),
@@ -949,7 +949,7 @@ describe('JobDetail — billing-hazard guard is wired, not just implemented', ()
       const save = (await screen.findAllByRole('button', { name: /save/i })).find((b) => !/recipe/i.test(b.textContent || ''))!;
       fireEvent.click(await screen.findByRole('button', { name: /Use Last Recipe/i }));
       await clickSave(save);
-      const assign = await screen.findByRole('button', { name: /assign anyway/i }, { timeout: 15000 });
+      const assign = await warning();
       return {
         assign,
         // The recipe's rate loads with its unit blank; the line is refused until it is picked.
@@ -982,6 +982,29 @@ describe('JobDetail — billing-hazard guard is wired, not just implemented', ()
       expect(mockRpc.mock.calls.map((c) => c[0])).not.toContain('save_job');
       await landRecipe(1, false);
       expect(mockToast).toHaveBeenCalledWith('success', expect.stringContaining('from recipe'));
+    }, 30000);
+
+    it('an over-label reason does not cover a recipe that loaded after it was asked for', async () => {
+      const over = { ...WITHIN_LABEL, quantity: 800, rate_per_acre: 8 };
+      const { assign: reason, landRecipe } = await openWarningWithRecipeLoading(over, () => screen.findByLabelText(/Reason for the override/, {}, { timeout: 15000 }));
+      await landRecipe(1, false);
+      fireEvent.change(reason, { target: { value: 'Split application' } });
+      const confirm = screen.getAllByRole('button', { name: /override/i }).find((b) => !(b as HTMLButtonElement).disabled)!;
+      await act(async () => { fireEvent.click(confirm); });
+      // The full set of checks ran again on the new line, by name, not only the last-chance one.
+      await waitFor(() => expect(mockToast).toHaveBeenCalledWith('error', expect.stringMatching(/rate of 1 has no unit/)));
+      expect(mockRpc.mock.calls.map((c) => c[0])).not.toContain('save_job');
+    }, 30000);
+
+    it('an over-label reason is asked for again when the loaded recipe is over the label too', async () => {
+      const over = { ...WITHIN_LABEL, quantity: 800, rate_per_acre: 8 };
+      const { assign: reason, landRecipe } = await openWarningWithRecipeLoading(over, () => screen.findByLabelText(/Reason for the override/, {}, { timeout: 15000 }));
+      await landRecipe(9);
+      fireEvent.change(reason, { target: { value: 'Split application' } });
+      const confirm = screen.getAllByRole('button', { name: /override/i }).find((b) => !(b as HTMLButtonElement).disabled)!;
+      await act(async () => { fireEvent.click(confirm); });
+      expect(((await screen.findByLabelText(/Reason for the override/)) as HTMLTextAreaElement).value).toBe('');
+      expect(mockRpc.mock.calls.map((c) => c[0])).not.toContain('save_job');
     }, 30000);
 
     it('refuses the recipe line until its rate unit is picked', async () => {

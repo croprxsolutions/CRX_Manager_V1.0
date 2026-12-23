@@ -22,7 +22,9 @@ export function stockUnitDefect(
  * The invoice first turns the amount into the stock unit at 4 decimals and the price into whole cents per
  * stock unit (_job_transfer_line_price), then refuses a line that comes to no quantity or to $0.00, or that
  * this moves by more than 50 cents. Half an ounce at 1 cent an ounce is 1 cent here and nothing there, and
- * 100 Gal at $27.01 is $2,700.00 as 400 qt at $6.75. Say so while the line can still be fixed.
+ * 100 Gal at $27.01 is $2,700.00 as 400 qt at $6.75. Say so while the line can still be fixed. The invoice also
+ * limits how far this moves the booked cost. That takes a product costing over $10,000 per stock unit, and saying
+ * so here would show a rep the cost, so only the invoice checks it.
  */
 export function invoiceRoundingDefect(
   row: { unit?: string | null; quantity: string; price_per_unit_cents?: string },

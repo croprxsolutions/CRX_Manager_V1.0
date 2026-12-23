@@ -87,7 +87,9 @@ export function masterMixLoadBody(g: MasterMixLoadGroup): string[][] {
       const cell = w?.loads[li]?.cells[pi];
       if (!cell) {
         // Weights can be missing; an amount too small to print accurately is still refused.
-        row.push(previewAmountText(ws, pi, l));
+        const text = previewAmountText(ws, pi, l);
+        if (text !== (fmtNum(lp.amount) || '—')) refused = true;
+        row.push(text);
         return;
       }
       // Judge each load on its own: one refused load withholds only the row total, never another load's weight.

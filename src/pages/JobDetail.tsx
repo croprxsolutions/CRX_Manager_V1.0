@@ -248,7 +248,7 @@ interface JobDbRow {
     sort_order: number;
     /** F06: 'rate' | 'qty' | null; absent on a pre-apply schema (select is `*`). */
     driver?: string | null;
-    product?: { product_name: string } | null;
+    product?: { product_name: string; product_form?: string | null } | null;
   }>;
   job_field_shares?: Array<{
     field_id: string;
@@ -332,6 +332,8 @@ interface ChemRow {
   price_per_unit_cents: string;
   /** The screen filled this price from the catalog: only such a price follows a customer change. Never saved. */
   price_from_catalog?: true;
+  /** The product's form as read with the saved job. Never saved. */
+  saved_product_form?: ProductForm | null;
   // Field-app parity #1: chemical extras.
   diluent_rate: string;
   rei_hours: string;
@@ -383,7 +385,7 @@ const JOB_DETAIL_COLUMNS = `
   quote:quotes!jobs_quote_id_fkey(quote_number),
   quote_section:quote_sections!jobs_quote_section_id_fkey(section_name),
   job_fields(*, field:fields(field_name)),
-  job_chemicals(${JOB_CHEMICAL_COLUMNS}, product:products(product_name)),
+  job_chemicals(${JOB_CHEMICAL_COLUMNS}, product:products(product_name, product_form)),
   job_field_shares(*),
   job_location_dispatches(job_field_id, applicator_id, crew_id, dispatch_status),
   applied_info:job_applied_info(*)
@@ -595,6 +597,7 @@ function jobChemicalEditorRows(
       driver,
       product_id: chemical.product_id,
       product_name: chemical.product?.product_name || '',
+      saved_product_form: asProductForm(chemical.product?.product_form ?? null),
       quantity: String(chemical.quantity ?? 0),
       unit: chemical.unit || '',
       rate_per_acre: String(chemical.rate_per_acre ?? ''),
@@ -669,8 +672,13 @@ function pickedChemicalCost(
 
 /** A reopened line whose saved cost is the catalog's. A supplier's own cost is not, so it is left to re-enter. */
 function refillsCatalogCost(row: ChemRow, admin: boolean, product: Product | undefined): boolean {
-  return Boolean(row.cost_from_catalog)
-    || (admin && row.catalog_cost_per_line_unit_dollars != null && !row.source_vendor_id && product?.current_cost != null);
+  if (row.cost_from_catalog) return true;
+  if (!admin || row.source_vendor_id || product?.current_cost == null) return false;
+  if (row.catalog_cost_per_line_unit_dollars != null) return true;
+  // A line saved in the stock unit keeps no separate basis: its cost is the catalog's when it still equals it.
+  const sizes = chemUnitSizes(row.unit, productStockUnit(product), product.product_form);
+  return !row.cost_manually_entered && sizes != null && sizes.from === sizes.to
+    && row.cost_per_unit_cents === quantityTimesDollarsCents(1, product.current_cost).toString();
 }
 
 function costAfterUnitEdit(row: ChemRow, value: string, product: Product | undefined, admin: boolean): string {
@@ -713,16 +721,10 @@ function priceWhenBillableAgain(row: ChemRow, product: Product | undefined, pric
   return catalogPriceText(product, row.unit, pricingTierOf(pricingTier));
 }
 
-/** What picking a product changed without being asked, or null: a tick, a source or a typed price the new product does not keep. */
+/** Says so when a new product drops the old one's customer-supplied tick or source, or null. */
 function productPickNotice(before: ChemRow, after: ChemRow): string | null {
-  const name = after.product_name || 'The new product';
-  if (before.product_id && before.product_id !== after.product_id && (before.customer_supplied || before.source_vendor_id)) {
-    return `${name} is billed as our product: ${before.product_name || 'the last one'} was customer supplied or had its own source, and that was cleared.`;
-  }
-  const typed = before.price_per_unit_cents.trim();
-  return !before.product_id && !isBlankOrZeroAmount(typed) && typed !== after.price_per_unit_cents
-    ? `${name} was priced from the catalog, replacing the price typed before it was picked.`
-    : null;
+  if (!before.product_id || before.product_id === after.product_id || !(before.customer_supplied || before.source_vendor_id)) return null;
+  return `${after.product_name || 'The new product'} is billed as our product: ${before.product_name || 'the last one'} was customer supplied or had its own source, and that was cleared.`;
 }
 
 function supplierCostDraft(
@@ -786,6 +788,10 @@ function jobCostInput(row: ChemRow) {
   }
   return { value: row.cost_per_unit_cents };
 }
+
+/** Locked until there is a product, so picking one never replaces a typed price or cost (Mason, 2026-12-23). */
+const moneyLocked = (row: ChemRow, canEdit: boolean) => !canEdit || !row.product_id;
+const jobPriceInput = (row: ChemRow) => (row.product_id ? { value: row.price_per_unit_cents } : { value: '', placeholder: 'Pick a product' });
 
 function customerSuppliedLabel(isCrew: boolean, vendorSourcingOn: boolean): string {
   if (isCrew) return 'Customer supplied — apply it without deducting from our inventory';
@@ -2265,6 +2271,7 @@ export default function JobDetail() {
   const [jobLabelsLoadedKey, setJobLabelsLoadedKey] = useState<string | null>(null);
   const [jobEarliestHarvestDate, setJobEarliestHarvestDate] = useState<string | null>(null);
   const [showOverrideModal, setShowOverrideModal] = useState(false);
+  const overrideMixRef = useRef<ChemRow[] | null>(null);
   const [overrideReason, setOverrideReason] = useState('');
   // §5 (Codex follow-up): carries the confirmed over-label override reason ACROSS the
   // separate license-override confirmation round-trip, so an over-label job that ALSO needs
@@ -2473,8 +2480,10 @@ export default function JobDetail() {
   const productFormFor = useCallback((productId: string): ProductForm | null => {
     const fromJob = jobProductLabels.get(productId);
     if (fromJob) return fromJob.product_form;
-    return asProductForm(productFor(productId)?.product_form ?? null);
-  }, [jobProductLabels, productFor]);
+    // The form read with the job covers a discontinued product whose own details are still loading.
+    return asProductForm(productFor(productId)?.product_form ?? null)
+      ?? chemRows.find((row) => row.product_id === productId)?.saved_product_form ?? null;
+  }, [jobProductLabels, productFor, chemRows]);
 
   const chemLabelLines = useMemo(() => chemRows.map((c) => ({
     ...labelMaxFor(c.product_id),
@@ -3522,6 +3531,7 @@ export default function JobDetail() {
         return;
       }
       setOverrideReason('');
+      overrideMixRef.current = chemRows;
       setShowOverrideModal(true);
       return;
     }
@@ -3554,7 +3564,9 @@ export default function JobDetail() {
     if (reason === '') { toast('error', 'Enter a reason for the over-label-rate override.'); return; }
     setShowOverrideModal(false);
     setOverrideReason('');
-    await runJobSave(reason);
+    // A recipe can finish loading while this is open: a reason counts only for the mix it was given for.
+    if (overrideMixRef.current !== chemRows) await handleSave(false);
+    else await runJobSave(reason);
   };
 
   // §5: after a SUCCESSFUL save, write the override audit linked to the real saved job id.
@@ -4672,8 +4684,11 @@ export default function JobDetail() {
     const items = chemRowsToRecipeItems(recipeRows);
     if (items.length === 0) { toast('error', 'Add at least one chemical with a product first.'); return; }
     setSavingRecipe(true);
+    // One key per name and content, kept until a save is confirmed: a retry after a lost reply returns the saved
+    // recipe, also from a reopened dialog, and a changed choice is a new request.
+    const saveScope = fingerprintIntentPayload([newRecipeName.trim(), items]);
     try {
-      const idemKey = saveRecipeIdem.getKey();
+      const idemKey = saveRecipeIdem.getKeyFor(saveScope);
       const { data, error } = await supabase.rpc('save_blend_recipe', {
         p_recipe_id: null as unknown as string,
         p_name: newRecipeName.trim(),
@@ -4683,7 +4698,7 @@ export default function JobDetail() {
       });
       if (error) throw error;
       const result = assertRpcResult<{ recipe_id: string; created: boolean }>(data, 'save_blend_recipe');
-      saveRecipeIdem.resetKey();
+      saveRecipeIdem.resetKeyFor(saveScope);
       logActivity({ event: 'recipe_created', description: `Recipe "${newRecipeName.trim()}" saved from job ${jobNumber}`, performedBy: profile.id });
       toast('success', `Recipe "${newRecipeName.trim()}" saved`);
       // Refresh the picker so the new recipe is selectable, and mark it last-used.
@@ -5740,7 +5755,6 @@ export default function JobDetail() {
                 <Button icon={<BookmarkPlus className="w-4 h-4" />} size="sm" variant="secondary"
                   disabled={chemRowsToRecipeItems(chemRows).length === 0 || loadingRecipe || loadingProgram}
                   onClick={() => {
-                    saveRecipeIdem.resetKey();
                     setNewRecipeName('');
                     setRecipeTotalChoices({});
                     setShowSaveRecipeModal(true);
@@ -5889,7 +5903,7 @@ export default function JobDetail() {
                         <label className="block text-xs font-medium text-secondary mb-1">Cost ¢/unit</label>
                         <input type="number" {...jobCostInput(c)}
                           onChange={(e) => updateChemRow(i, 'cost_per_unit_cents', e.target.value)}
-                          disabled={!canEdit} step="1" className="w-full px-2 py-1.5 text-sm border border-gray-200 rounded-lg disabled:bg-gray-50" />
+                          disabled={moneyLocked(c, canEdit)} step="1" className="w-full px-2 py-1.5 text-sm border border-gray-200 rounded-lg disabled:bg-gray-50" />
                         {showsSavedCatalogCost(c) && (
                           <p className="text-xs text-secondary">The total uses the full catalog rate. Type a cost to override it.</p>
                         )}
@@ -5898,8 +5912,8 @@ export default function JobDetail() {
                       {!isCrew && (
                       <div className="col-span-6 md:col-span-2">
                         <label className="block text-xs font-medium text-secondary mb-1">Price ¢/unit</label>
-                        <input type="number" value={c.price_per_unit_cents} onChange={(e) => updateChemRow(i, 'price_per_unit_cents', e.target.value)}
-                          disabled={!canEdit} step="1" className="w-full px-2 py-1.5 text-sm border border-gray-200 rounded-lg disabled:bg-gray-50" />
+                        <input type="number" {...jobPriceInput(c)} onChange={(e) => updateChemRow(i, 'price_per_unit_cents', e.target.value)}
+                          disabled={moneyLocked(c, canEdit)} step="1" className="w-full px-2 py-1.5 text-sm border border-gray-200 rounded-lg disabled:bg-gray-50" />
                       </div>
                       )}
                     </div>
@@ -6568,7 +6582,7 @@ export default function JobDetail() {
       </Modal>
 
       {/* Save As Recipe Modal */}
-      <Modal open={showSaveRecipeModal} onClose={() => setShowSaveRecipeModal(false)} title="Save as Recipe">
+      <Modal open={showSaveRecipeModal} onClose={() => { if (!savingRecipe) setShowSaveRecipeModal(false); }} title="Save as Recipe">
         <div className="space-y-4">
           <p className="text-sm text-secondary">
             Save this job's chemical lines as a reusable recipe. Products, rates, units and prices are stored so you can load them into another job in one click.
@@ -6579,6 +6593,7 @@ export default function JobDetail() {
               type="text"
               value={newRecipeName}
               onChange={(e) => setNewRecipeName(e.target.value)}
+              disabled={savingRecipe}
               placeholder="e.g., Corn Pre-Emerge Standard"
             />
           </div>
@@ -6587,7 +6602,7 @@ export default function JobDetail() {
             {chemRowsToRecipeItems(chemRows).length} product{chemRowsToRecipeItems(chemRows).length === 1 ? '' : 's'} will be saved.
           </p>
           <div className="flex justify-end gap-2 pt-2">
-            <Button variant="secondary" onClick={() => setShowSaveRecipeModal(false)}>Cancel</Button>
+            <Button variant="secondary" onClick={() => setShowSaveRecipeModal(false)} disabled={savingRecipe}>Cancel</Button>
             <Button icon={<BookmarkPlus className="w-4 h-4" />} onClick={handleSaveAsRecipe} disabled={!newRecipeName.trim()} loading={savingRecipe}>
               Save Recipe
             </Button>

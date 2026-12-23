@@ -67,9 +67,6 @@ vi.mock('react-router-dom', async () => {
   const actual = await vi.importActual('react-router-dom');
   return { ...actual, useNavigate: () => mockNavigate };
 });
-vi.mock('../hooks/useIdempotencyKey', () => ({
-  useIdempotencyKey: () => ({ getKey: () => 'test-idem-key', resetKey: vi.fn(), getKeyFor: () => 'test-idem-key', resetKeyFor: vi.fn() }),
-}));
 vi.mock('../hooks/usePageMeta', () => ({ usePageMeta: () => {} }));
 vi.mock('../hooks/useUnsavedChanges', () => ({
   useUnsavedChanges: () => ({ state: 'unblocked', reset: vi.fn(), proceed: vi.fn() }),
@@ -440,13 +437,18 @@ describe('JobDetail counts, costs and prices a job line in the stock unit (contr
     expect(mockToast).toHaveBeenCalledWith('info', expect.stringMatching(/^Plain Adjuvant is billed as our product: Ounce Herbicide was customer supplied/));
   });
 
-  it('MONEY: a price typed before the product is picked is replaced out loud', async () => {
+  it('MONEY: no price or cost can be typed until the line has a product, so picking one never replaces it', async () => {
+    // 80 qt at 2700 cents a quart, then a product at 2700 cents a gallon: 20 Gal would bill $540, not $2,160.
+    authRole.current = 'admin';
     serveTables(TIER_1, OUNCES, [], JOB_80);
     await openChemicalLine();
-    fireEvent.change(priceInput(), { target: { value: '2500' } });
+    expect(priceInput()).toBeDisabled();
+    expect(priceInput().placeholder).toBe('Pick a product');
+    expect(box('Cost ¢/unit')).toBeDisabled();
     await pickProduct(/Ounce Herbicide/);
     await waitFor(() => expect(priceInput().value).toBe('2700'));
-    expect(mockToast).toHaveBeenCalledWith('info', 'Ounce Herbicide was priced from the catalog, replacing the price typed before it was picked.');
+    expect(priceInput()).toBeEnabled();
+    expect(box('Cost ¢/unit')).toBeEnabled();
   });
 
   it('MONEY: re-picking the product after a unit change brings the catalog rate back in its own unit', async () => {
@@ -580,6 +582,41 @@ describe('JobDetail counts, costs and prices a job line in the stock unit (contr
     fireEvent.click(screen.getByRole('button', { name: /^Save Recipe$/ }));
     expect(mockToast).toHaveBeenLastCalledWith('error', expect.stringMatching(/cannot go in a recipe because its product has no price for this customer's tier/));
     expect(mockRpc).not.toHaveBeenCalledWith('save_blend_recipe', expect.anything());
+  });
+
+  it('retrying a recipe save with an unknown outcome reuses its request, and a changed choice is a new one', async () => {
+    serveTables(TIER_1, { ...OUNCES, id: 'prod-1' }, [], JOB_80);
+    serveRecipe(TOTAL_ONLY);
+    mockRpc.mockImplementation((fn: string) => Promise.resolve(fn === 'save_blend_recipe' ? { data: null, error: { message: 'reply lost' } } : { data: null, error: null }));
+    await loadRecipe();
+    await waitFor(() => expect(box('Rate/ac').value).toBe('16'));
+    const keys = () => mockRpc.mock.calls.filter(([name]) => name === 'save_blend_recipe').map(([, args]) => (args as { p_idempotency_key: string }).p_idempotency_key);
+    const attempt = async (choice: RegExp, n: number) => {
+      fireEvent.click(screen.getByRole('button', { name: /Save as Recipe/ }));
+      fireEvent.change(await screen.findByPlaceholderText(/Corn Pre-Emerge/), { target: { value: 'Copy' } });
+      choose(choice);
+      fireEvent.click(screen.getByRole('button', { name: /^Save Recipe$/ }));
+      await waitFor(() => expect(keys()).toHaveLength(n));
+      await waitFor(() => expect(screen.getByRole('button', { name: /^Cancel$/ })).toBeEnabled());
+      fireEvent.click(screen.getByRole('button', { name: /^Cancel$/ }));
+    };
+    await attempt(/10 Gal on every job/, 1);
+    await attempt(/10 Gal on every job/, 2);
+    await attempt(/16 fl oz per acre/, 3);
+    const [first, retry, changed] = keys();
+    expect(retry).toBe(first);
+    expect(changed).not.toBe(first);
+  });
+
+  it('the recipe dialog stays as it is while its save is on the way', async () => {
+    serveTables(TIER_1, { ...OUNCES, id: 'prod-1' }, [], JOB_80);
+    serveRecipe(TOTAL_ONLY);
+    mockRpc.mockImplementation((fn: string) => fn === 'save_blend_recipe' ? new Promise(() => {}) : Promise.resolve({ data: null, error: null }));
+    await loadRecipe();
+    await waitFor(() => expect(box('Rate/ac').value).toBe('16'));
+    await saveAsRecipe(() => choose(/10 Gal on every job/));
+    expect(screen.getByPlaceholderText(/Corn Pre-Emerge/)).toBeDisabled();
+    expect(screen.getByRole('button', { name: /^Cancel$/ })).toBeDisabled();
   });
 
   it('STOCK: the same line can be saved by its rate instead', async () => {
@@ -850,6 +887,36 @@ describe('JobDetail counts, costs and prices a job line in the stock unit (contr
     save();
     // Past the line checks: the next stop is the job version, which this fixture does not serve.
     await waitFor(() => expect(mockToast).toHaveBeenLastCalledWith('error', expect.stringMatching(/could not check whether the job is current/)));
+  });
+
+  it('STOCK: new acres still work out the total while a discontinued product is loading', async () => {
+    const line = { ...OLD_LINE, driver: 'rate', product: { ...OLD_LINE.product, product_form: 'liquid' } };
+    serveTables(TIER_1, OUNCES, [], { ...JOB_80, job_chemicals: [line] });
+    serveRecipe({}, vi.fn(() => new Promise(() => {})));
+    openJob();
+    await waitFor(() => expect(box('Total Applied').value).toBe('20'));
+    const acres = await screen.findByDisplayValue('80');
+    await waitFor(() => expect(acres).toBeEnabled());
+    fireEvent.change(acres, { target: { value: '40' } });
+    expect(box('Total Applied').value).toBe('10');
+  });
+
+  it('MONEY: a reopened gallon line at the catalog cost keeps an automatic cost when its Unit changes', async () => {
+    authRole.current = 'admin';
+    const costAfterOunces = async (cost: number) => {
+      const line = { ...OLD_LINE, product_id: 'prod-1', product: { product_name: 'Ounce Herbicide' }, cost_per_unit_cents: cost, driver: 'rate' };
+      serveTables(TIER_1, OUNCES, [], { ...JOB_80, job_chemicals: [line] });
+      const { unmount } = openJob();
+      await waitFor(() => expect((screen.getByPlaceholderText('Select product...') as HTMLInputElement).value).toMatch(/Unit: Gal/));
+      const unit = screen.getByText('Unit').parentElement!.querySelector('select')!;
+      await waitFor(() => expect(unit).toBeEnabled());
+      fireEvent.change(unit, { target: { value: [...unit.options].find((o) => /^fl oz$/i.test(o.value))!.value } });
+      const placeholder = box('Cost ¢/unit').placeholder;
+      unmount();
+      return placeholder;
+    };
+    expect(await costAfterOunces(2000)).toBe('Calculated on save');
+    expect(await costAfterOunces(1900)).toBe(''); // someone's own cost: typed again, never guessed
   });
 
   it('STOCK: a dropped recipe load never replaces what a newer load found for the same product', async () => {

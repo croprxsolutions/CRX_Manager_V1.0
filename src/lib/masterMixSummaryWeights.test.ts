@@ -70,7 +70,7 @@ describe('masterMixLoadBody (DM-2)', () => {
     tiny.data.products[0].total_applied = 0.0001;
     const g = buildMasterMixSummaryData([tiny], [], { unavailable: 'could not be read' }).load_groups[0];
     expect(g.weights).toBeUndefined();
-    expect(masterMixLoadBody(g)).toEqual([['P a (gal)', 'Too small per load', 'Too small per load', '0.0001']]);
+    expect(masterMixLoadBody(g)).toEqual([['P a (gal)', 'Too small per load', 'Too small per load', '—']]);
   });
 
   it('keeps the old table when no weights are passed', () => {

@@ -635,6 +635,8 @@
     },
     "supplier_pricing_phase3_return_policy": {
       "chain": "smoke-supplier-pricing-phase3-return-policy.sql",
+      "container_only": true,
+      "container_prover": "prove-smoke-chains-real-schema.mjs",
       "description": "Supplier Pricing Phase 3 Stage A rollback matrix: dormant unknown/default Product compatibility; full returnable create/approve/receive/restock/credit lifecycle; governed metadata refusal at requested/approved/received; exact no-return create/re-credit and direct return-items refusals; received cancellation inventory reversal; linked and unrelated-credit-memo unapply boundaries; reject/cancel/unapply reversal boundaries; and forced late-failure atomic rollback for requested, approved, received/restock, credit-issued, rejected, cancelled, and credit-memo-unapplied effects. The companion prove-supplier-pricing-phase3-return-policy-concurrency.mjs (NOT RUNNABLE since 2026-10-15: its own migration replay stops at 20260810010308 before any race runs, see KNOWN_ISSUES.md) was written to prove autocommit and explicit deferred-FK timing plus two independent-session sorted advisory-lock races for wrappers, direct return_items writes, unapply, and a regression-sensitive received-cancel versus approved-receive race on the same Product/inventory row. The chain prices its own products through the governed pricing RPCs and delivers each returned line through the real complete_delivery; companion container proof of the chain itself: prove-supplier-pricing-phase3-return-policy-real-schema.mjs.",
       "covers": [
         "create_return",
@@ -1060,6 +1062,8 @@
     },
     "financial_scope_and_delivery_aggregate": {
       "chain": "smoke-financial-scope-and-delivery-aggregate.sql",
+      "container_only": true,
+      "container_prover": "prove-smoke-chains-real-schema.mjs",
       "description": "Security and inventory aggregate chain: an active sales rep creates and replays a draft invoice and reads a statement for their assigned customer, but cannot edit or replay an unassigned customer's invoice, cannot hijack it by requesting reassignment to an assigned customer, and cannot read that customer's statement; inactive access is denied. A real delivery with two individually in-stock lines for one product but an aggregate shortage completes under WARN-NOT-BLOCK, returns and caches one warning, marks both append-only delivered ledger rows for review at insertion, emits one activity/notification set, and replays without duplicating warnings. Self-contained fixtures and terminal rollback.",
       "covers": [
         "save_invoice",
@@ -1088,6 +1092,8 @@
     },
     "enforce_delivery_accounting_period": {
       "chain": "smoke-delivery-accounting-period-guard.sql",
+      "container_only": true,
+      "container_prover": "prove-smoke-chains-real-schema.mjs",
       "description": "Delivery closed-period, rewrite, and replay-authorization invariant: the real complete_delivery RPC rejects a closed business date during its side-effect-free outer preflight; an open-date completion succeeds; a different active but unauthorized user is denied before its committed result can replay; authenticated direct rewrites cannot move completed history or legacy scheduled-date-backed terminal history into or out of a closed period; the real admin void_delivery RPC rejects once the completion date is closed without leaking a reversal; reopening the disposable period permits the normal void path. Self-contained fixtures and terminal rollback.",
       "covers": [
         "enforce_delivery_accounting_period",
@@ -1824,6 +1830,8 @@
     },
     "cancel_return": {
       "chain": "smoke-cancel-return-chain.sql",
+      "container_only": true,
+      "container_prover": "prove-smoke-chains-real-schema.mjs",
       "description": "Return cancellation lifecycle chain: create_return -> approve_return -> receive_return, then active soft-delete and hard-delete are rejected, NULL/forged cancel actors are rejected without mutation, cancel_return reverses received inventory, stamps cancellation/activity/reversal attribution, clears restocked flags, and idempotent replay creates no duplicate reversal.",
       "covers": [
         "cancel_return",

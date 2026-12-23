@@ -17,7 +17,9 @@
 -- SAFETY: the transaction check, preflight, ALTER POLICY (via EXECUTE) and postflight run in ONE DO block, so a
 --   refused preflight can never be followed by the ALTER, even under plain psql without ON_ERROR_STOP. The block
 --   fixes search_path to 'public, pg_temp' before reading pg_policies.qual, so the pins do not depend on the
---   applying session's search_path (Sol r1).
+--   applying session's search_path (Sol r1). The setting (set_config is_local = true) lasts to the end of the
+--   transaction, not just the block; nothing runs after the block, and every name in the policy is
+--   schema-qualified.
 
 SET LOCAL lock_timeout = '5s';
 
@@ -36,6 +38,7 @@ BEGIN
   END IF;
 
   -- pg_policies.qual is deparsed against search_path: fix it, so the md5 pins mean the same in every session.
+  -- is_local = true: this path holds until the transaction ends (commit or rollback), not only inside this block.
   PERFORM pg_catalog.set_config('search_path', 'public, pg_temp', true);
 
   -- Held to commit, so no other session can change this table's policies between the checks and the ALTER.

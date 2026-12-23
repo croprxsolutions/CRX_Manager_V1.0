@@ -30,7 +30,7 @@ $asRun = git hash-object "$dir\as-run.diff"
 if ((Get-Item "$dir\exact.diff").Length -eq 0 -or $blob -notmatch '^[0-9a-f]{40}$' -or $blob -ne $asRun) { throw 'The diffs are empty or differ (a diff driver or text conversion); stop' }
 $saved = Join-Path (git rev-parse --git-common-dir) "opus-final-$head-$($dir.Name).txt"
 $pinned = git rev-parse HEAD
-$cmd = @('scripts/run-claude-review.mjs', '--scope', 'commit', '--commit', $frozen, '--model', 'claude-opus-5-5', '--effort', 'high', '--timeout-ms', '900000', '--reason', "Trusted frozen-diff fallback: whole PR diff of $head vs origin/staging. This checkout is origin/staging, so files on disk are the old versions: judge the changed code from the diff.")
+$cmd = @('scripts/run-claude-review.mjs', '--scope', 'commit', '--commit', $frozen, '--model', 'claude-opus-5-6', '--effort', 'high', '--timeout-ms', '900000', '--reason', "Trusted frozen-diff fallback: whole PR diff of $head vs origin/staging. This checkout is origin/staging, so files on disk are the old versions: judge the changed code from the diff.")
 # One encoding for the terminal and the saved file (UTF-8) on Windows PowerShell 5.1 and PowerShell 7.
 [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
 "head $head`nmerge-base $base`ndiff $blob`ncommand: node $($cmd | ConvertTo-Json -Compress)" | Out-File -LiteralPath $saved -Encoding utf8 -ErrorAction Stop

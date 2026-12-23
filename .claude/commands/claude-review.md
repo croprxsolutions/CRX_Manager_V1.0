@@ -75,12 +75,12 @@ if ($LASTEXITCODE -ne 0) { throw 'Use the trusted frozen-diff fallback' }
 If these checks pass and the trusted wrapper supports `base-staging`, run this command on its own. Keep the exact command and full terminal output in the host's private session record along with the matching per-run capture. The decision appears in the terminal output only. If a later lander cannot read both, get a fresh review.
 
 ```powershell
-node scripts/run-claude-review.mjs --scope base-staging --model claude-opus-5-5 --effort high --timeout-ms 900000 --reason "Review the full staging PR before merge"
+node scripts/run-claude-review.mjs --scope base-staging --model claude-opus-5-6 --effort high --timeout-ms 900000 --reason "Review the full staging PR before merge"
 ```
 
 **Trusted frozen-diff fallback.** If any trust check fails or the wrapper lacks the required scope, stop the normal path. Codex hands this review to Claude. From a clean trusted staging checkout, follow that checkout's Step 2 (older versions include the procedure inline) and its [fallback procedure](../../docs/workflows/OPUS_FROZEN_REVIEW.md) when linked. Return the saved evidence for the lander's candidate-context and acceptance checks below. Never run candidate guidance to review itself.
 
-A run counts only when its saved file names a `Per-run capture:` (and, for the fallback, ends with the `post-run:` line) and that capture shows `Exit code: 0`, `Execution state: VERIFIED`, `Resolved model(s): claude-opus-5-5` and nothing else, and a complete review ending in exactly one `FINAL_VERDICT: SHIP` or `FINAL_VERDICT: NEEDS-WORK` line; the wrapper checks the model and verdict itself only for `base-staging`, so the lander checks them by hand for the fallback. Anything missing, empty or different does not count: run a fresh review.
+A run counts only when its saved file names a `Per-run capture:` (and, for the fallback, ends with the `post-run:` line) and that capture shows `Exit code: 0`, `Execution state: VERIFIED`, `Resolved model(s): claude-opus-5-6` and nothing else (one dated or `[1m]` form of that name is the same model), and a complete review ending in exactly one `FINAL_VERDICT: SHIP` or `FINAL_VERDICT: NEEDS-WORK` line; the wrapper checks the model (including that no other model is listed) and verdict itself only for `base-staging`, so the lander checks them by hand for the fallback. Anything missing, empty or different does not count: run a fresh review.
 
 For one commit:
 
@@ -92,7 +92,7 @@ The wrapper captures Claude's output at:
 
 `.claude/session-state/claude-review-latest.txt`
 
-The wrapper supplies the exact scoped diff in the prompt and restricts the headless reviewer to `Read`, `Grep`, and `Glob`. Bash and write-capable tools are denied, so a normal read-only review does not depend on plan-mode handoffs or shell permission prompts.
+The wrapper supplies the exact scoped diff in the prompt and gives the headless reviewer only `Read`, `Grep`, and `Glob`: no subagents, web access or connectors. Bash and write-capable tools are denied, so a normal read-only review does not depend on plan-mode handoffs or shell permission prompts.
 
 It also writes a unique per-run capture under `.claude/session-state/history/` and records the requested/resolved model, effort, CLI version, repo HEAD, scope fingerprint, prompt hash, terminal reason, and permission denials. A clean base-main run additionally mints (or clears) the HEAD-bound Claude push proof at `.claude/session-state/claude-review-push.json`. The staging scope leaves that legacy proof alone and blocks the capture if the head, staging ref, merge base, or checkout cleanliness changes during review.
 
@@ -101,7 +101,7 @@ The wrapper emits one execution state:
 - `VERIFIED` — Claude returned a complete structured result with no permission denials.
 - `BLOCKED` — timeout, CLI failure, invalid/missing output, or denied evidence access. `BLOCKED` is never a clean review and never satisfies a ship or dry-cycle gate.
 
-For the staging scope, require the separate clean verdict and confirm the capture identifies the actual reviewer as `claude-opus-5-5` and covers the full proposed range. A `VERIFIED` execution state by itself only confirms that the model returned a complete result.
+For the staging scope, require the separate clean verdict and confirm the capture identifies the actual reviewer as `claude-opus-5-6` and covers the full proposed range. A `VERIFIED` execution state by itself only confirms that the model returned a complete result.
 
 ## Step 3 - Reconcile
 

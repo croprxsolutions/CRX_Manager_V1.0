@@ -101,9 +101,9 @@ const wait = (ms: number) => new Promise<void>((resolve) => { setTimeout(resolve
 
 /** Settles within `ms` even if the request ignores its abort signal; a timeout, a throw or an empty reply is unclear. */
 async function withLimit(
-  rpcName: string,
-  ms: number,
   start: (signal: AbortSignal) => PromiseLike<{ data: unknown; error: unknown }>,
+  ms: number,
+  rpcName: string,
 ): Promise<{ data: unknown; error: unknown }> {
   const controller = new AbortController();
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -126,8 +126,8 @@ async function withLimit(
 
 /** The saved record's id, or null when the server cannot confirm the save (which is not proof that it failed). */
 async function lookUp(key: string): Promise<string | null> {
-  const { data, error } = await withLimit('get_request_status', LOOKUP_LIMIT_MS, (signal) =>
-    supabase.rpc('get_request_status', { p_request_key: key }).abortSignal(signal));
+  const { data, error } = await withLimit((signal) =>
+    supabase.rpc('get_request_status', { p_request_key: key }).abortSignal(signal), LOOKUP_LIMIT_MS, 'get_request_status');
   const reply = data as { state?: unknown; record_id?: unknown } | null;
   return !error && reply?.state === 'saved' && typeof reply.record_id === 'string' ? reply.record_id : null;
 }
@@ -293,7 +293,7 @@ export function useSafeSave(
     writeSlot(slotName, sent);
     heldRef.current = sent;
     const answer = readAnswer(
-      await withLimit(operation, SAVE_LIMIT_MS, (signal) => request.send(request.key, signal)), idField, request.sentBefore,
+      await withLimit((signal) => request.send(request.key, signal), SAVE_LIMIT_MS, operation), idField, request.sentBefore,
     );
     if (!stillHere()) {
       if (answer.nothingSaved) remember(request.previous.held);

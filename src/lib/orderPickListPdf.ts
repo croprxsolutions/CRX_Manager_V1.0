@@ -46,6 +46,86 @@ export interface PickListData {
 
 const fmtQty = (n: number) => n.toLocaleString();
 
+const statusLabel = (item: PickListItem) => item.inventory_available === null
+  ? 'N/A'
+  : item.has_shortage ? 'LOW' : 'OK';
+
+/**
+ * Items table columns, keyed by id so the Status and Remaining colours follow their columns with
+ * Manufacturer on or off. Off keeps today's widths; on narrows the number columns so Product keeps
+ * about 135 pt on A4.
+ */
+function pickListColumns(on: boolean): { id: string; header: string; style: object; cell: (item: PickListItem) => string }[] {
+  return [
+    { id: 'product', header: 'Product', style: { cellWidth: 'auto' }, cell: (item) => item.product_name },
+    ...(on
+      ? [{ id: 'manufacturer', header: 'Manufacturer', style: { cellWidth: 90, overflow: 'linebreak' }, cell: (item: PickListItem) => item.manufacturer || '' }]
+      : []),
+    { id: 'unit', header: 'Unit', style: { cellWidth: on ? 40 : 55 }, cell: (item) => item.unit_size || '-' },
+    { id: 'ordered', header: 'Ordered', style: { halign: 'right', cellWidth: on ? 50 : 55 }, cell: (item) => fmtQty(item.total_units_needed) },
+    { id: 'delivered', header: 'Delivered', style: { halign: 'right', cellWidth: on ? 52 : 60 }, cell: (item) => fmtQty(item.quantity_delivered) },
+    { id: 'remaining', header: 'Remaining', style: { halign: 'right', cellWidth: on ? 56 : 65 }, cell: (item) => fmtQty(item.quantity_remaining) },
+    { id: 'available', header: 'Available', style: { halign: 'right', cellWidth: on ? 52 : 60 }, cell: (item) => item.inventory_available !== null ? fmtQty(item.inventory_available) : 'N/A' },
+    { id: 'status', header: 'Status', style: { halign: 'center', cellWidth: on ? 40 : 45 }, cell: statusLabel },
+  ];
+}
+
+/** Status red/green and Remaining amber, by column id. */
+function highlightCell(hookData: CellHookData, items: PickListItem[]) {
+  try {
+    if (hookData.section !== 'body') return;
+    const item = items[hookData.row.index];
+    // Status column highlighting
+    if (hookData.column.dataKey === 'status') {
+      if (item?.has_shortage) {
+        hookData.cell.styles.textColor = RED;
+        hookData.cell.styles.fontStyle = 'bold';
+      } else if (item?.inventory_available !== null && !item?.has_shortage) {
+        hookData.cell.styles.textColor = CRX_GREEN;
+        hookData.cell.styles.fontStyle = 'bold';
+      }
+    }
+    // Highlight remaining column amber if there are items still to pick
+    if (hookData.column.dataKey === 'remaining' && item?.has_shortage) {
+      hookData.cell.styles.textColor = AMBER;
+      hookData.cell.styles.fontStyle = 'bold';
+    }
+  } catch (e) {
+    // eslint-disable-next-line no-console
+    console.error('orderPickListPdf: didParseCell failed', e);
+  }
+}
+
+/**
+ * Inventory warnings: one per product. A tier split puts one product on several lines, so its need is
+ * the sum of their remaining quantities (F15 review). Returns the y below the section.
+ */
+function drawShortageWarnings(doc: JsPDFWithAutoTable, items: PickListItem[], shortageItems: PickListItem[], margin: number, y: number): number {
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(10);
+  doc.setTextColor(...RED);
+  doc.text('INVENTORY WARNINGS', margin, y);
+  y += 14;
+
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(9);
+  const productKey = (item: PickListItem) => item.product_id ?? item.product_name;
+  const warned = new Set<string>();
+  for (const item of shortageItems) {
+    const key = productKey(item);
+    if (warned.has(key)) continue;
+    warned.add(key);
+    const need = items.filter((other) => productKey(other) === key).reduce((sum, other) => sum + other.quantity_remaining, 0);
+    const avail = item.inventory_available ?? 0;
+    const short = item.quantity_short ?? Math.max(0, need - avail);
+    doc.setTextColor(...RED);
+    const line = `${item.product_name} — Need ${fmtQty(need)}, Available ${fmtQty(avail)} (Short ${fmtQty(short)})`;
+    doc.text(line, margin + 10, y);
+    y += 13;
+  }
+  return y + 10;
+}
+
 function renderPickListPage(
   doc: JsPDFWithAutoTable,
   company: CompanyInfo,
@@ -127,26 +207,8 @@ function renderPickListPage(
 
   y += 20;
 
-  // Items table with fulfillment progress. Columns are keyed by id so the Status and Remaining colours
-  // follow their columns with Manufacturer on or off. Off keeps today's widths; on narrows the number
-  // columns so Product keeps about 135 pt on A4.
   const shortageItems: PickListItem[] = data.items.filter((item) => item.has_shortage);
-  const statusLabel = (item: PickListItem) => item.inventory_available === null
-    ? 'N/A'
-    : item.has_shortage ? 'LOW' : 'OK';
-  const on = showManufacturer;
-  const cols: { id: string; header: string; style: object; cell: (item: PickListItem) => string }[] = [
-    { id: 'product', header: 'Product', style: { cellWidth: 'auto' }, cell: (item) => item.product_name },
-    ...(on
-      ? [{ id: 'manufacturer', header: 'Manufacturer', style: { cellWidth: 90, overflow: 'linebreak' }, cell: (item: PickListItem) => item.manufacturer || '' }]
-      : []),
-    { id: 'unit', header: 'Unit', style: { cellWidth: on ? 40 : 55 }, cell: (item) => item.unit_size || '-' },
-    { id: 'ordered', header: 'Ordered', style: { halign: 'right', cellWidth: on ? 50 : 55 }, cell: (item) => fmtQty(item.total_units_needed) },
-    { id: 'delivered', header: 'Delivered', style: { halign: 'right', cellWidth: on ? 52 : 60 }, cell: (item) => fmtQty(item.quantity_delivered) },
-    { id: 'remaining', header: 'Remaining', style: { halign: 'right', cellWidth: on ? 56 : 65 }, cell: (item) => fmtQty(item.quantity_remaining) },
-    { id: 'available', header: 'Available', style: { halign: 'right', cellWidth: on ? 52 : 60 }, cell: (item) => item.inventory_available !== null ? fmtQty(item.inventory_available) : 'N/A' },
-    { id: 'status', header: 'Status', style: { halign: 'center', cellWidth: on ? 40 : 45 }, cell: statusLabel },
-  ];
+  const cols = pickListColumns(showManufacturer);
 
   autoTable(doc, {
     startY: y,
@@ -159,65 +221,13 @@ function renderPickListPage(
     headStyles: { fillColor: [240, 240, 240], textColor: CHARCOAL, fontStyle: 'bold' },
     columnStyles: Object.fromEntries(cols.map((c) => [c.id, c.style])),
     // A wrapped manufacturer makes rows taller; keep each row whole on one page.
-    ...(on ? { rowPageBreak: 'avoid' as const } : {}),
-    didParseCell: (hookData: CellHookData) => {
-      try {
-        // Status column highlighting
-        if (hookData.section === 'body' && hookData.column.dataKey === 'status') {
-          const item = data.items[hookData.row.index];
-          if (item?.has_shortage) {
-            hookData.cell.styles.textColor = RED;
-            hookData.cell.styles.fontStyle = 'bold';
-          } else if (item?.inventory_available !== null && !item?.has_shortage) {
-            hookData.cell.styles.textColor = CRX_GREEN;
-            hookData.cell.styles.fontStyle = 'bold';
-          }
-        }
-        // Highlight remaining column amber if there are items still to pick
-        if (hookData.section === 'body' && hookData.column.dataKey === 'remaining') {
-          const item = data.items[hookData.row.index];
-          if (item?.has_shortage) {
-            hookData.cell.styles.textColor = AMBER;
-            hookData.cell.styles.fontStyle = 'bold';
-          }
-        }
-      } catch (e) {
-        // eslint-disable-next-line no-console
-        console.error('orderPickListPdf: didParseCell failed', e);
-      }
-    },
+    ...(showManufacturer ? { rowPageBreak: 'avoid' as const } : {}),
+    didParseCell: (hookData: CellHookData) => highlightCell(hookData, data.items),
   });
 
   y = doc.lastAutoTable.finalY + 15;
 
-  // Inventory warnings section
-  if (shortageItems.length > 0) {
-    doc.setFont('helvetica', 'bold');
-    doc.setFontSize(10);
-    doc.setTextColor(...RED);
-    doc.text('INVENTORY WARNINGS', margin, y);
-    y += 14;
-
-    doc.setFont('helvetica', 'normal');
-    doc.setFontSize(9);
-    // One warning per product: a tier split puts one product on several lines, so its need is the sum
-    // of their remaining quantities (F15 review).
-    const productKey = (item: PickListItem) => item.product_id ?? item.product_name;
-    const warned = new Set<string>();
-    for (const item of shortageItems) {
-      const key = productKey(item);
-      if (warned.has(key)) continue;
-      warned.add(key);
-      const need = data.items.filter((other) => productKey(other) === key).reduce((sum, other) => sum + other.quantity_remaining, 0);
-      const avail = item.inventory_available ?? 0;
-      const short = item.quantity_short ?? Math.max(0, need - avail);
-      doc.setTextColor(...RED);
-      const line = `${item.product_name} — Need ${fmtQty(need)}, Available ${fmtQty(avail)} (Short ${fmtQty(short)})`;
-      doc.text(line, margin + 10, y);
-      y += 13;
-    }
-    y += 10;
-  }
+  if (shortageItems.length > 0) y = drawShortageWarnings(doc, data.items, shortageItems, margin, y);
 
   // Notes
   if (data.notes || data.program_notes) {

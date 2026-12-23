@@ -1310,6 +1310,7 @@ export default function SettingsPage() {
                 type="checkbox"
                 checked={printManufacturer}
                 onChange={(e) => setPrintManufacturer(e.target.checked)}
+                disabled={savingOrderPrinting}
                 className={CHECK_CLASS}
               />
               Include the manufacturer column on order PDFs

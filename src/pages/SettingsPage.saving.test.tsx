@@ -68,8 +68,10 @@ function chain(data: unknown) {
     return { select: () => Promise.resolve(result) };
   };
   self.upsert = (row: { setting_key: string }) => {
-    mockUpsert(row);
-    return { select: () => Promise.resolve({ data: [row], error: null, key: row.setting_key }) };
+    // A test can hold the save in flight by returning a promise from mockUpsert.
+    const held = mockUpsert(row) as Promise<unknown> | undefined;
+    const reply = { data: [row], error: null, key: row.setting_key };
+    return { select: () => (held ? held.then(() => reply) : Promise.resolve(reply)) };
   };
   const promise = Promise.resolve({ data, error: null });
   self.then = promise.then.bind(promise);
@@ -783,6 +785,21 @@ describe('SettingsPage — Order printing (T1.5)', () => {
     ]));
     await renderPage();
     expect(box()).not.toBeChecked();
+  });
+
+  // Sol r1 MED 6: the box can't change while a save is in flight, so the form never looks like it matches a value
+  // the earlier request may still overwrite.
+  it('the Manufacturer box is disabled while its save is in flight', async () => {
+    await renderPage();
+    let release!: () => void;
+    mockUpsert.mockReturnValueOnce(new Promise<void>((r) => { release = r; }));
+    fireEvent.click(box());
+    fireEvent.click(saveButton('Save order printing'));
+    await waitFor(() => expect(box()).toBeDisabled());
+    release();
+    await waitFor(() => expect(box()).toBeEnabled());
+    expect(box()).not.toBeChecked();
+    expect(within(heading()).queryByText('Unsaved')).not.toBeInTheDocument();
   });
 
   it("unchecking marks Unsaved and turns on Save, which writes 'false'", async () => {

@@ -29,14 +29,16 @@ const REUSE = process.env.UNDO_PATHS_REUSE === '1';
 const ADMIN = USERS.admin;
 const PSQL = ['exec', '-i', NAME, 'psql', '-U', 'postgres', '-d', 'postgres', '-X', '-q', '-v', 'ON_ERROR_STOP=1'];
 
+const open = new Set();
 /** A real concurrent session. `hold` keeps its transaction open until release(). */
 function session(label, sql, { hold = false } = {}) {
   const c = spawn('docker', [...PSQL, '-A', '-t'], { cwd: ROOT });
+  open.add(c);
   let out = '';
   c.stdout.on('data', (d) => { out += d; }); c.stderr.on('data', (d) => { out += d; });
   c.stdin.on('error', () => {}); // psql stops at the first error; its output says why
   const s = { label, ended: false, output: () => out, release: () => c.stdin.end('COMMIT;\n') };
-  s.done = new Promise((resolve) => { c.on('close', (code) => { s.ended = true; resolve({ code, out }); }); });
+  s.done = new Promise((resolve) => { c.on('close', (code) => { open.delete(c); s.ended = true; resolve({ code, out }); }); });
   c.stdin.write(`\\set VERBOSITY verbose\nSET application_name = '${label}';\nBEGIN;\n${sql}\n${hold ? `SELECT 'HELD ${label}';\n` : ''}`);
   if (!hold) s.release();
   s.held = async () => { await until(() => out.includes(`HELD ${label}`), `${label} never took its lock:\n`, () => out); };
@@ -91,6 +93,7 @@ const directCall = (job, key) => `SELECT 'D ' || public.complete_job('${job}', '
 const receiptState = (action) => scalar(`SELECT status || '/' || attempt_count || '/' || coalesce(failure_code, '-') FROM public.offline_action_receipts WHERE client_action_id = '${action}';`);
 const sideEffects = (job) => scalar(`SELECT (SELECT status FROM public.jobs WHERE id = '${job}')
   || '/' || (SELECT count(*) FROM public.inventory_transactions WHERE job_id = '${job}' AND transaction_type = 'job_applied')
+  || '/' || (SELECT coalesce(sum(quantity), 0)::numeric(12,2) FROM public.inventory_transactions WHERE job_id = '${job}' AND transaction_type = 'job_applied')
   || '/' || (SELECT count(*) FROM public.application_records WHERE source_id = '${job}')
   || '/' || (SELECT count(*) FROM public.job_product_draws WHERE job_id = '${job}');`);
 
@@ -106,14 +109,14 @@ async function main() {
     INSERT INTO public.inventory (product_id, location, unit_size, quantity_available, quantity_prebooked, quantity_on_order)
       VALUES ('${P}', 'Main Warehouse', 'Gal', 100, 0, 0);`);
 
-  // A job completed alone sets the expected side effects (status / stock moves / application records / draws).
+  // A job completed alone sets the expected side effects (status / stock moves / quantity moved / application records / draws).
   const [QC, JC] = [ids('qc'), ids('c9')];
   seedBooking('c', QC, [JC]);
   psql(`${signedIn} ${directCall(JC, `control-${JC}`)}`);
   const DONE = sideEffects(JC);
-  assert.match(DONE, /^completed\/1\/[01]\/1$/, `a job completed alone: ${DONE}`);
+  assert.match(DONE, /^completed\/1\/-?1\.00\/1\/1$/, `a job completed alone: ${DONE}`);
   assert.equal(onHand(), 99, 'a job completed alone takes 1 out of stock');
-  console.log(`[control] a job completed alone: status/stock moves/application records/draws = ${DONE}`);
+  console.log(`[control] a job completed alone: status/stock moves/quantity moved/application records/draws = ${DONE}`);
 
   // 1. Two jobs on one booking. The office holds the booking, so the direct completion of J2 stops on it already holding
   // the record-number lock; the offline completion of J1 takes its job and waits for that number lock; the booking is
@@ -189,4 +192,4 @@ async function main() {
   console.log('OFFLINE_JOB_RACE_PROOF_PASS');
 }
 
-try { await main(); } finally { if (!REUSE) removeContainer(); }
+try { await main(); } finally { for (const c of open) c.stdin.end(); /* closing input drops any held lock */ if (!REUSE) removeContainer(); }

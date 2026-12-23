@@ -1,7 +1,8 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { fireEvent, render, screen } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { act, fireEvent, render, screen } from '@testing-library/react';
 
-const { updateServiceWorker, registerOptions } = vi.hoisted(() => ({
+const { updateServiceWorker, registerOptions, waiting } = vi.hoisted(() => ({
+  waiting: { current: true },
   updateServiceWorker: vi.fn(),
   registerOptions: { current: undefined as undefined | { onRegistered?: (r: ServiceWorkerRegistration | undefined) => void } },
 }));
@@ -10,7 +11,7 @@ vi.mock('virtual:pwa-register/react', () => ({
   useRegisterSW: (options: typeof registerOptions.current) => {
     registerOptions.current = options;
     return {
-      needRefresh: [true],
+      needRefresh: [waiting.current],
       updateServiceWorker,
     };
   },
@@ -22,6 +23,7 @@ describe('UpdatePrompt', () => {
   beforeEach(() => {
     sessionStorage.clear();
     updateServiceWorker.mockClear();
+    waiting.current = true;
   });
 
   it('shows a prominent update action above the mobile bottom navigation', async () => {
@@ -68,5 +70,45 @@ describe('UpdatePrompt', () => {
     } finally {
       setIntervalSpy.mockRestore();
     }
+  });
+
+  describe('when a part of the app fails to load', () => {
+    const failToLoad = (message: string) => act(() => {
+      window.dispatchEvent(Object.assign(new Event('vite:preloadError', { cancelable: true }), { payload: new TypeError(message) }));
+    });
+    const reload = vi.fn();
+
+    beforeEach(() => {
+      waiting.current = false;
+      reload.mockClear();
+      vi.stubGlobal('location', { ...window.location, reload });
+    });
+    afterEach(() => {
+      vi.unstubAllGlobals();
+      vi.restoreAllMocks();
+    });
+
+    it('shows the notice and reloads only on the click, with no waiting worker needed', () => {
+      render(<UpdatePrompt />);
+      expect(screen.queryByTestId('update-prompt')).not.toBeInTheDocument();
+
+      failToLoad('Failed to fetch dynamically imported module: https://example.test/assets/JobFieldMap-old.js');
+      expect(screen.getByText('A new version of CRX is ready')).toBeInTheDocument();
+      expect(reload).not.toHaveBeenCalled();
+
+      fireEvent.click(screen.getByRole('button', { name: 'Reload' }));
+      expect(reload).toHaveBeenCalledTimes(1);
+      expect(updateServiceWorker).not.toHaveBeenCalled();
+    });
+
+    it('stays quiet for a crash inside a loaded part, and while offline', () => {
+      render(<UpdatePrompt />);
+      failToLoad("Cannot read properties of undefined (reading 'map')");
+      expect(screen.queryByTestId('update-prompt')).not.toBeInTheDocument();
+
+      vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(false);
+      failToLoad('Failed to fetch dynamically imported module: https://example.test/assets/JobFieldMap-old.js');
+      expect(screen.queryByTestId('update-prompt')).not.toBeInTheDocument();
+    });
   });
 });

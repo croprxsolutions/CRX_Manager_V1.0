@@ -1,7 +1,7 @@
 import PayerProgramLinks from '../components/jobs/PayerProgramLinks';
 import { hasPageAccess } from '../lib/pagePermissions';
 import { toSentryError } from '../lib/sentryError';
-import { useEffect, useLayoutEffect, useRef, useState , useCallback, useMemo, lazy, Suspense } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState , useCallback, useMemo, Suspense } from 'react';
 import { useParams, useNavigate, useSearchParams } from 'react-router-dom';
 import { Save, Plus, Trash2, Check, FileText, Beaker, Ban, MessageSquarePlus, Printer, CloudSun, MapPin, Truck, ClipboardList, FlaskConical, Bell, History, BookmarkPlus, GripVertical, ChevronUp, ChevronDown, Map as MapIcon, ShieldAlert, CalendarClock, AlertTriangle, Sprout, Send, Paperclip, StickyNote } from 'lucide-react';
 import Card from '../components/ui/Card';
@@ -14,6 +14,7 @@ import UnsavedChangesModal from '../components/ui/UnsavedChangesModal';
 import { useToast } from '../components/ui/Toast';
 import { useAuth } from '../contexts/AuthContext';
 import { useUnsavedChanges } from '../hooks/useUnsavedChanges';
+import { lazyPanel } from '../components/lazyPanel';
 import { logActivity } from '../lib/activityLogger';
 import { notifyApplicatorDispatched, notifyApplicatorRescheduled, notifyApplicatorUndispatched } from '../lib/notificationTriggers';
 import { supabase, assertRpcResult, assertTransferDataPresent, assertTransferResultForJob, hasRpcCode, isTransferInvoiceResultInvalid, RpcErrorCodes, sanitizeError, transferInvoiceErrorMessage } from '../lib/db';
@@ -122,9 +123,9 @@ import type { DispatchLocation } from '../lib/dispatchWizard';
 // Codex #16 P2: lazy-load the map component so the mapbox bundle is only fetched when
 // the user actually opens the Map / Logs tab — not on every JobDetail page load (matters
 // on field/mobile connections). JobAttachments is light, so it stays a static import.
-const JobFieldMap = lazy(() => import('../components/jobs/JobFieldMap'));
+const JobFieldMap = lazyPanel(() => import('../components/jobs/JobFieldMap'));
 // The picker contains Mapbox GL, so keep it out of the normal job-editor load.
-const JobFieldPickerModal = lazy(() => import('../components/jobs/JobFieldPickerModal'));
+const JobFieldPickerModal = lazyPanel(() => import('../components/jobs/JobFieldPickerModal'));
 import { loaderNumberError } from '../components/jobs/jobMassEdit';
 import { editJobs, editJobsErrorMessage, summarizeEditJobs, type EditJobsChanges } from '../lib/editJobs';
 import JobAttachments from '../components/jobs/JobAttachments';

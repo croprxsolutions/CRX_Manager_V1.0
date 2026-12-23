@@ -23,7 +23,7 @@ import { useLatestRef } from '../hooks/useLatestRef';
 import { fingerprintIntentPayload, getIdempotencyBindingRejection, getIdempotencyMismatchResult } from '../lib/idempotency';
 import { getLicenseStatus, licenseStatusLabel } from '../lib/licenseStatus';
 import { generateWpsNoticePdf } from '../lib/wpsNoticePdf';
-import { applyKeptEpa, readKeptLabels, stricterMax } from '../lib/jobEpa';
+import { applyKeptEpa } from '../lib/jobEpa';
 import { readSprayedFigures, reportCrop, sprayedFields, sprayedProducts } from '../lib/sprayRecordFigures';
 import { readBatchReportPayers } from '../lib/batchReportPayers';
 import { generateApplicatorSheetPdf, NO_MAP_PAGES_MESSAGE } from '../lib/applicatorSheetPdf';
@@ -2219,8 +2219,8 @@ export default function JobDetail() {
   const [guardrailModeLoaded, setGuardrailModeLoaded] = useState(false);
   // The product-id set whose by-id label fetch has settled; see jobLabelsLoaded below.
   const [jobLabelsLoadedKey, setJobLabelsLoadedKey] = useState<string | null>(null);
-  // #2952: bumps every time the saved job is (re)loaded, so label reads re-run after a save, spray or finish and a
-  // product the job has just kept a label for is judged by that kept label.
+  // #2952: bumps every time the saved job is (re)loaded, so the label-corrections notice re-reads after a save,
+  // spray or finish and never offers a product the job has just kept a label for.
   const [jobLoadSeq, setJobLoadSeq] = useState(0);
   const [jobEarliestHarvestDate, setJobEarliestHarvestDate] = useState<string | null>(null);
   const [showOverrideModal, setShowOverrideModal] = useState(false);
@@ -2359,30 +2359,18 @@ export default function JobDetail() {
   // Loaded only for the CURRENT id set. A boolean flag stayed true from the empty set
   // for the render in which the job's lines arrived, before this effect could clear it,
   // so a Save in that window passed the fail-closed gate with no label data.
-  // Loaded for the CURRENT product set AND the current load of the saved job (#2952 Sol r5).
-  const jobLabelsReadKey = `${chemProductIdKey}#${jobLoadSeq}`;
-  const jobLabelsLoaded = jobLabelsLoadedKey === jobLabelsReadKey;
+  const jobLabelsLoaded = jobLabelsLoadedKey === chemProductIdKey;
   useEffect(() => {
     let cancelled = false;
     const ids = chemProductIdKey ? chemProductIdKey.split(',') : [];
-    if (ids.length === 0) { setJobProductLabels(new Map()); setJobLabelsLoadedKey(jobLabelsReadKey); return; }
+    if (ids.length === 0) { setJobProductLabels(new Map()); setJobLabelsLoadedKey(chemProductIdKey); return; }
     (async () => {
-      // A new read starts: an earlier success for the same product set no longer counts as loaded (Sol r2).
-      setJobLabelsLoadedKey(null);
       const { data, error } = await supabase
         .from('products')
         .select('id, max_label_rate, max_label_rate_unit, product_form')
         .in('id', ids);
       if (cancelled) return;
-      // #2952 (Sol r1): a saved job may be sprayed, and its kept max must be read for every product; a failed or
-      // short product read there FAILS CLOSED (Save stays blocked) instead of falling back to the cached catalog.
-      const savedJob = !isNew && !!id;
-      if (savedJob && (error || !Array.isArray(data) || data.length < ids.length)) {
-        Sentry.captureException(error ?? new Error('job label read left out a product'), { tags: { source: 'fetch', action: 'job_label_read' } });
-        toast('error', 'Could not load the label values for this job. Reload the page before saving.');
-        return;
-      }
-      if (error) { setJobProductLabels(new Map()); setJobLabelsLoadedKey(jobLabelsReadKey); return; }
+      if (error) { setJobProductLabels(new Map()); setJobLabelsLoadedKey(chemProductIdKey); return; }
       const m = new Map<string, { max_label_rate: number | null; max_label_rate_unit: string | null; product_form: ProductForm | null }>();
       for (const p of (data as unknown as Array<{ id: string; max_label_rate: number | null; max_label_rate_unit: string | null; product_form: string | null }> | null) ?? []) {
         m.set(p.id, {
@@ -2391,31 +2379,11 @@ export default function JobDetail() {
           product_form: asProductForm(p.product_form),
         });
       }
-      // #2952 (Sol r4): a sprayed job may still have work to do, so its rate check uses the STRICTER of the max it
-      // kept and today's catalog max (same unit: the lower one; different units: the catalog's, as before). The
-      // check is never looser than before; printouts still show the kept label. A failed kept read FAILS CLOSED
-      // (labels never count as loaded, so Save stays blocked).
-      if (!isNew && id) {
-        try {
-          const kept = await readKeptLabels(id, m.keys(), isEditable);
-          if (cancelled) return;
-          m.forEach((label, productId) => {
-            const strict = stricterMax(label, kept.get(productId));
-            label.max_label_rate = strict.max_label_rate;
-            label.max_label_rate_unit = strict.max_label_rate_unit;
-          });
-        } catch (err) {
-          if (cancelled) return;
-          Sentry.captureException(err, { tags: { source: 'fetch', action: 'job_kept_label_read' } });
-          toast('error', 'Could not load the label values this job kept. Reload the page before saving.');
-          return;
-        }
-      }
       setJobProductLabels(m);
-      setJobLabelsLoadedKey(jobLabelsReadKey);
+      setJobLabelsLoadedKey(chemProductIdKey);
     })();
     return () => { cancelled = true; };
-  }, [chemProductIdKey, jobLabelsReadKey, id, isNew, isEditable, toast]);
+  }, [chemProductIdKey]);
 
   // §5: resolve a line's label max — the by-id fetch (inactive-safe) wins, then allProducts.
   const labelMaxFor = useCallback((productId: string): { max_label_rate: number | null; max_label_rate_unit: string | null } => {

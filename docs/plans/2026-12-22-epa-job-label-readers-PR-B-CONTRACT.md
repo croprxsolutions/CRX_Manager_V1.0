@@ -40,7 +40,7 @@ printed on the day PR A applied, so nothing a customer already saw changes.
 | 6 | `FieldApplicationInvoice.tsx` invoice opened from a job | Kept max pair/REI/PHI for products the job kept; engine-built invoice with no job stays catalog. |
 | 9 | `FieldView.tsx` crew job card REI/PHI | Adds `product_id` to the read; kept REI/PHI for products the job kept. |
 | 10 | `JobLabelCorrectionsNotice` | Shows only on scheduled jobs (Mason, 2026-12-22); a product the saved job already kept a label for is not offered the catalog correction. A failed kept read shows the existing "could not check" line. |
-| 11 | `JobDetail.tsx` max-rate badges and block-mode save gate | The stricter of the kept max and today's catalog max (a sprayed job may still have work to do; never looser than before). |
+| 11 | `JobDetail.tsx` max-rate badges and block-mode save gate | **Unchanged: today's catalog max, as before PR B** (Mason, 2026-12-22, after Sol rounds 4-6). |
 
 Shared helper: `src/lib/jobEpa.ts` (`applyKeptEpa`, `readKeptLabels`, `overlayKeptLabel`). Every read checks the
 job is visible before and after (existing KI-195 pattern) and throws on a failed read: a past-work reader never
@@ -186,3 +186,13 @@ None: Mason's 2026-12-20 rule decides every switched reader; displays keep their
 - **Deferred (follow-ups on #2952):** invoice Unpost reload window and same-product re-pick; a packet with an
   unloaded safety section counting as printed (pre-existing); the proof script does not drive screen gates (they
   are unit-tested, `stricterMax` included).
+
+## Sol round 6 and Mason's decision (head 09f0e76e2e)
+
+- **Round 6 HIGH:** the stricter-of max check treated `fl. oz/ac` and `fl oz/ac` as different units, the third
+  HIGH in a row on the JobDetail max-rate check.
+- **Mason, 2026-12-22:** drop that change. The JobDetail max-rate badges and save check read today's catalog max,
+  exactly as before PR B; the `stricterMax` helper is removed. Sprayed jobs still keep their REI/PHI, signal word
+  and EPA number on the proof, printouts, crew card and field invoice. Recorded in `docs/manual/decision-log.d/`.
+- **Follow-up on #2952:** whether the Job screen should judge remaining work on a sprayed job by its kept max (needs
+  one shared unit-normalising comparison first).

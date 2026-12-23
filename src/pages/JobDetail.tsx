@@ -29,7 +29,7 @@ import { readBatchReportPayers } from '../lib/batchReportPayers';
 import { generateApplicatorSheetPdf, NO_MAP_PAGES_MESSAGE } from '../lib/applicatorSheetPdf';
 import { describeApplicatorPrintFailure, prepareApplicatorSheetPrintData, printApplicatorMapPages } from '../lib/applicatorSheetPrintData';
 import PrintOptionsDialog, { type ApplicatorPrintSelection } from '../components/jobs/PrintOptionsDialog';
-import {
+import { fmtNum,
   buildApplicatorSheetData,
   requireApplicatorSheetPayers,
   parseCustomConfig,
@@ -70,8 +70,8 @@ import {
   type GuardrailMode,
 } from '../lib/labelGuardrailSetting';
 import { computeSeason } from '../utils/season';
-import { RecipeFixedTotals, needsTotalChoice, type RecipeTotalChoices } from '../components/jobs/RecipeFixedTotals';
-import { recipeItemToChemRowSeed, chemRowsToRecipeItems, recipeItemDefect, getLastRecipeId, setLastRecipeId } from '../lib/recipeHelpers';
+import { RecipeFixedTotals, type RecipeTotalChoices } from '../components/jobs/RecipeFixedTotals';
+import { needsTotalChoice, recipeItemToChemRowSeed, chemRowsToRecipeItems, recipeItemDefect, getLastRecipeId, setLastRecipeId } from '../lib/recipeHelpers';
 import { getStatedTierPriceCents } from '../lib/quoteCalc';
 import { programItemToChemRowSeed, parseCropPrograms, orderProgramsForJob, type CropProgram } from '../lib/cropProgramHelpers';
 import { moveItem, moveUp, moveDown } from '../lib/routeOrder';
@@ -6017,7 +6017,7 @@ export default function JobDetail() {
                           <td className="py-1.5 px-2 text-nav-dark">{p.product_name}{p.unit ? ` (${p.unit})` : ''}</td>
                           {loaderWorksheet.loads.map((l) => (
                             <td key={l.load_number} className="text-right py-1.5 px-2 text-nav-dark">
-                              {l.products[pi]?.amount.toLocaleString() ?? '—'}
+                              {fmtNum(l.products[pi]?.amount) || '—'}
                             </td>
                           ))}
                         </tr>

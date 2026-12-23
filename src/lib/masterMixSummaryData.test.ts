@@ -326,6 +326,12 @@ describe('buildMasterMixSummaryData — per-capacity loads grouping (criterion 3
     expect(out.load_groups.map((g) => g.job_numbers)).toEqual([['A', 'B']]);
   });
 
+  it('a partly sprayed job, whose total is rounded twice, still combines with the same rate', () => {
+    // 0.4063 gal for 52 acres, 26 of them sprayed: 0.2032 gal, where 1 fl oz/ac gives 0.203125.
+    const out = buildMasterMixSummaryData([gallonJob('A', 26, 1, 0.2032), gallonJob('B', 100, 1, 0.7813)]);
+    expect(out.load_groups.map((g) => g.job_numbers)).toEqual([['A', 'B']]);
+  });
+
   it('STOCK: a rate that does not account for its total is ignored, so the loads follow the totals', () => {
     const out = buildMasterMixSummaryData([gallonJob('A', 100, 0.52, 0.4063), gallonJob('B', 100, 0.52, 0.8126)]);
     expect(out.load_groups).toHaveLength(2);

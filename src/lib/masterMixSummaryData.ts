@@ -253,14 +253,15 @@ function rowWeightText(lines: ApplicatorSheetData['products'], weights: MasterMi
 
 /**
  * Amount per acre in the total's own unit, precise enough that two different rates never look alike: 0.52 and
- * 0.53 fl oz/ac are 0.0040625 and 0.0041406 gal/ac. A total is stored to 4 decimals, so the same rate on
+ * 0.53 fl oz/ac are 0.0040625 and 0.0041406 gal/ac. A total is rounded to 4 decimals when it is stored, and
+ * again when only part of the job was sprayed, so the same rate on
  * different acres would come out slightly different; when the line's rate accounts for the total, the rate is used.
  */
 function concentrationKey(p: ApplicatorSheetData['products'][number], acres: number): string {
   const total = p.total_applied as number;
   const sizes = p.rate_per_acre == null ? null : chemUnitSizes(p.rate_unit, p.total_unit, p.product_form);
   const fromRate = sizes && p.rate_per_acre != null ? (p.rate_per_acre * sizes.from) / sizes.to : null;
-  const explained = fromRate != null && Math.abs(fromRate * acres - total) <= 0.0000501;
+  const explained = fromRate != null && Math.abs(fromRate * acres - total) <= 0.0001001;
   return (explained ? fromRate : total / acres).toPrecision(9);
 }
 

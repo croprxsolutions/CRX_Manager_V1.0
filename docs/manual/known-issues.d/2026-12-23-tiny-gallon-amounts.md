@@ -1,0 +1,9 @@
+## 2026-12-23 — Very small ounce amounts are awkward in gallons
+
+**Severity:** LOW. **Area:** Jobs, loader worksheets, stock. **Status:** OPEN.
+**Owner:** unassigned.
+
+Since 2026-12-22 a job line's total is in the product's stock unit, usually gallons, kept to 4 decimals. Nothing is billed wrongly. Two small effects remain:
+
+- The loader worksheet and master mix sheet refuse a product when one load needs less than about 0.005 gal (0.64 fl oz) and rounding would move it over 1%. The refusal says the amount is too small. The fix is to print small per-load amounts in the rate's own unit (1 fl oz, not 0.0078 gal), which would also be easier to measure.
+- A job whose blend ticket already took the product can draw up to 0.00005 gal more when it is finished. With an empty shelf that can add a false "SHORT STOCK" note. The line is already flagged for review as counted by a ticket.

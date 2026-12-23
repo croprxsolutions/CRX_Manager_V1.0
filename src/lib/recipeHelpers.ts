@@ -125,6 +125,11 @@ export function recipeItemToChemRowSeed(
   };
 }
 
+/** A line set by its total also shows the rate it works out to, so only the user can say which is meant. */
+export function needsTotalChoice(row: { product_id: string; rate_per_acre: string; driver?: 'rate' | 'qty' }): boolean {
+  return Boolean(row.product_id) && row.driver === 'qty' && row.rate_per_acre.trim() !== '';
+}
+
 /** The rate a recipe stores for this line: none when the line is kept as a fixed total. */
 function recipeRateText(row: RecipeItemSource): string {
   return row.recipe_total_only ? '' : row.rate_per_acre.trim();

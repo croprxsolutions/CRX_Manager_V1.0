@@ -1,4 +1,5 @@
 import { baseUnitOfRate } from '../../lib/chemCalculator';
+import { needsTotalChoice } from '../../lib/recipeHelpers';
 
 interface RecipeTotalLine {
   product_id: string;
@@ -12,11 +13,6 @@ interface RecipeTotalLine {
 
 /** By line position: what the recipe keeps for a line that was set by its total. */
 export type RecipeTotalChoices = Readonly<Record<number, 'total' | 'rate'>>;
-
-/** A line set by its total also shows the rate it works out to, so only the user can say which is meant. */
-export function needsTotalChoice(row: RecipeTotalLine): boolean {
-  return Boolean(row.product_id) && row.driver === 'qty' && row.rate_per_acre.trim() !== '';
-}
 
 /**
  * Save as Recipe: a line set by its total can go into the recipe as that total or as the rate it works

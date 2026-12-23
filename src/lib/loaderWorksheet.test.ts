@@ -379,3 +379,22 @@ describe('loaderProductTotals', () => {
     expect(loaderProductTotals(ws)).toHaveLength(0);
   });
 });
+
+describe('small amounts totalled in gallons', () => {
+  const amounts = (total: number, over: object = {}) => computeLoaderWorksheet({
+    total_acres: 101, carrier_rate_gpa: 10, tank_capacity: 500, products: [{ product_name: 'Trace', total_quantity: total, unit: 'gal' }], ...over,
+  }).loads.map((load) => load.products[0].amount);
+
+  it('STOCK: a small last load gets its own share, and the largest load takes what rounding left over', () => {
+    // 1 fl oz/ac: 0.7891 gal over 500, 500 and 10 gal of spray. The leftover (0.0079) would be 1.1% too much.
+    expect(amounts(0.7891)).toEqual([0.3907, 0.3906, 0.0078]);
+  });
+
+  it('works the same on acres typed per load', () => {
+    expect(amounts(0.7891, { perLoadAcresOverride: [50, 50, 1] })).toEqual([0.3907, 0.3906, 0.0078]);
+  });
+
+  it('leaves an ordinary split alone', () => {
+    expect(amounts(101)).toEqual([50, 50, 1]);
+  });
+});

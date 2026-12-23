@@ -140,6 +140,26 @@ export const LOAD_ACRES_TOLERANCE = 0.01;
  */
 const MANUAL_LOAD_CAPACITY_TOLERANCE = 0.005;
 
+/**
+ * The last load takes what rounding left over. On a small amount (1 fl oz/ac totalled in gallons) that can be
+ * over 1% of a small last load, and the worksheet would refuse to print the product. The last load then gets
+ * its own share and the largest load takes the leftover, where it is negligible. The sum stays the job total.
+ */
+function moveLeftoverToLargestLoad(loads: LoaderLoad[], total: number, shares: number[]): void {
+  const last = loads.length - 1;
+  const amountOf = (index: number) => loads[index].products[loads[index].products.length - 1];
+  const exact = total * shares[last];
+  const ownShare = round4(exact);
+  const isOff = (amount: number) => Math.abs(amount - exact) > exact * 0.01;
+  // An amount too small for 4 decimals either way is left for the worksheet to refuse.
+  if (last === 0 || !isOff(amountOf(last).amount) || isOff(ownShare)) return;
+  const leftover = round4(amountOf(last).amount - ownShare);
+  const largest = shares.indexOf(Math.max(...shares));
+  if (largest === last || amountOf(largest).amount + leftover < 0) return;
+  amountOf(largest).amount = round4(amountOf(largest).amount + leftover);
+  amountOf(last).amount = ownShare;
+}
+
 function formatGallons(value: number): string {
   return round4(value).toLocaleString(undefined, { maximumFractionDigits: 4 });
 }
@@ -304,6 +324,7 @@ export function computeLoaderWorksheet(input: LoaderWorksheetInput): LoaderWorks
       loads[i].products.push({ product_name: p.product_name, amount, unit: p.unit,
         product_id: p.product_id, product_form: p.product_form, source_line_id: p.source_line_id });
     }
+    moveLeftoverToLargestLoad(loads, total, perLoadAcres?.map((acres) => acres / totalAcres) ?? loadVolumes.map((vol) => vol / sprayVolume));
   }
 
   return {

@@ -113,6 +113,13 @@ describe('MixerTablet tank log', () => {
     expect(await screen.findByRole('button', { name: 'Back to jobs' })).toBeInTheDocument();
   });
 
+  it('shows the job list, and asks the database nothing, for a link that names no real tank', async () => {
+    open(`/mixer?load=${encodeURIComponent('call this number')}&job=${jobId}`);
+    expect(await screen.findByRole('button', { name: /all loads|loads/i })).toBeInTheDocument();
+    expect(api.loadFieldLoad).not.toHaveBeenCalled();
+    expect(toast).not.toHaveBeenCalled();
+  });
+
   it("does not offer it on a closed job, where the leftover follows the correction", async () => {
     api.loadMixableJobs.mockResolvedValue([]);
     api.loadFieldLoad.mockResolvedValue(corrected);

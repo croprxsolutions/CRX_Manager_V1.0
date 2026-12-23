@@ -39,8 +39,8 @@ export default function MixerTablet() {
   return <OperatorMixer key={profile?.id} profileId={profile?.id} />;
 }
 
-/** Only a real job id may become part of the way back. */
-const jobIdFrom = (value: string | null) => (value && /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(value) ? value : null);
+/** Only a real id from the link may be looked up or become part of the way back. */
+const idFrom = (value: string | null) => (value && /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(value) ? value : null);
 
 function OperatorMixer({ profileId }: { profileId?: string }) {
   const { toast } = useToast();
@@ -53,7 +53,7 @@ function OperatorMixer({ profileId }: { profileId?: string }) {
   const navigate = useNavigate();
   const [params] = useSearchParams();
   // The office's Field work review links here to correct one tank (?load=…&job=…); going back returns to that job.
-  const [linkedLoad, linkedJob] = [params.get('load'), jobIdFrom(params.get('job'))];
+  const [linkedLoad, linkedJob] = [idFrom(params.get('load')), idFrom(params.get('job'))];
   const linkOpened = useRef(false);
   // The revision whose leftover was saved here, so the tablet does not ask for it again.
   const [leftoverSavedFor, setLeftoverSavedFor] = useState<string | null>(null);

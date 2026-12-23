@@ -429,6 +429,82 @@
         "regression"
       ]
     },
+    "payment_allocation_limits": {
+      "chain": "smoke-payment-allocation-limits.sql",
+      "description": "Taking a payment: never more on an invoice than it owes, never more than the payment, not on a draft, not dated tomorrow, not from an out-of-date list; what is left over becomes prepay; a void gives everything back once. Terminal rollback.",
+      "covers": [
+        "allocate_payment",
+        "void_payment"
+      ],
+      "area": [
+        "billing",
+        "security",
+        "regression"
+      ]
+    },
+    "credit_prepay_writeoff_limits": {
+      "chain": "smoke-credit-prepay-writeoff-limits.sql",
+      "description": "Credits, prepay and write-offs: never more than they hold or the invoice owes, never across customers, only on posted invoices; each reversal gives back the exact amount once. Terminal rollback.",
+      "covers": [
+        "apply_credit_memo_to_invoice",
+        "unapply_credit_memo",
+        "apply_prepay_to_invoice",
+        "apply_write_off",
+        "reverse_write_off",
+        "create_prepay_check_splits",
+        "allocate_payment"
+      ],
+      "area": [
+        "billing",
+        "security",
+        "regression"
+      ]
+    },
+    "receiving_adjust_hold_limits": {
+      "chain": "smoke-receiving-adjust-hold-limits.sql",
+      "description": "Receiving a purchase order, correcting a stock count and holding stock: the refusals, what lands on hand, and a stock log that cannot be edited. Terminal rollback.",
+      "covers": [
+        "receive_po_items",
+        "adjust_inventory",
+        "create_inventory_hold",
+        "release_inventory_hold",
+        "_guard_inventory_transactions_immutable",
+        "save_purchase_order",
+        "submit_purchase_order"
+      ],
+      "area": [
+        "inventory",
+        "security",
+        "regression"
+      ]
+    },
+    "delivery_return_limits": {
+      "chain": "smoke-delivery-return-limits.sql",
+      "container_only": true,
+      "container_prover": "prove-smoke-chains-real-schema.mjs",
+      "description": "An order delivers and returns only what it has: no scheduling past what is left, no completing twice, no returning more than was delivered, stock back only when an approved return arrives, and a void gives back the stock and the promise. Terminal rollback.",
+      "covers": [
+        "create_delivery_with_items",
+        "complete_delivery",
+        "create_return",
+        "approve_return",
+        "receive_return",
+        "void_delivery",
+        "preview_product_pricing_changes",
+        "apply_product_pricing_change_set",
+        "create_direct_order",
+        "confirm_delivery",
+        "post_invoice",
+        "_invoice_post_version",
+        "delete_invoices"
+      ],
+      "area": [
+        "inventory",
+        "lifecycle",
+        "billing",
+        "regression"
+      ]
+    },
     "adjust_inventory": {
       "chain": "smoke-adjust-inventory-intent-binding.sql",
       "container_only": true,
@@ -1253,8 +1329,80 @@
       "description": "REQUIRES 20270427160300. Save typed quantities with missing, nonpositive, non-finite and valid rates. Check both per-acre values and the billed total including a rounded-up purchase.",
       "covers": ["_quote_item_per_acre_from_rate_20270428", "save_quote"]
     },
+    "quote_line_math": {
+      "chain": "smoke-quote-line-math.sql",
+      "description": "What a quote line comes to, on each customer tier: rate on acres to stock units, units typed directly, price per acre, total, profit and margin per line, and the quote totals; the numbers the screen sent are ignored. Terminal rollback.",
+      "covers": [
+        "save_quote",
+        "_save_quote_below_cost_impl_20260810",
+        "_quote_item_per_acre_from_rate_20270428",
+        "preview_product_pricing_changes",
+        "apply_product_pricing_change_set"
+      ],
+      "area": [
+        "pricing",
+        "regression"
+      ]
+    },
+    "product_pricing_math": {
+      "chain": "smoke-product-pricing-math.sql",
+      "description": "A product's three tier prices from cost and margins, and margins from typed prices; a 100% or negative margin, margins on a $0 cost, a $0 price on a real cost and half a cent are refused and leave the prices alone. Terminal rollback.",
+      "covers": [
+        "_calculate_product_pricing",
+        "_parse_pricing_dollars",
+        "_parse_pricing_margin_percent",
+        "preview_product_pricing_changes",
+        "apply_product_pricing_change_set"
+      ],
+      "area": [
+        "pricing",
+        "regression"
+      ]
+    },
+    "booking_draw_limits": {
+      "chain": "smoke-booking-draw-limits.sql",
+      "container_only": true,
+      "container_prover": "prove-smoke-chains-real-schema.mjs",
+      "description": "Ordering part of a booking: never more than is left, nothing off the booking, no zero, negative or non-number quantity, no old screen; the order keeps the booked price and cost, and the last draw accepts the booking. Terminal rollback.",
+      "covers": [
+        "draw_down_quote",
+        "_draw_down_quote_below_cost_impl_20260810",
+        "preview_product_pricing_changes",
+        "apply_product_pricing_change_set",
+        "save_quote",
+        "create_quote_version"
+      ],
+      "area": [
+        "lifecycle",
+        "pricing",
+        "inventory",
+        "regression"
+      ]
+    },
+    "booking_two_prices_and_extra": {
+      "chain": "smoke-booking-two-prices-and-extra.sql",
+      "container_only": true,
+      "container_prover": "prove-smoke-chains-real-schema.mjs",
+      "description": "One product booked at two prices is billed line by line at each price, all partial orders add up to the quote, and units over the booking go on a separate order at the price the rep picked and today's cost. Terminal rollback.",
+      "covers": [
+        "draw_down_quote",
+        "_draw_down_quote_below_cost_impl_20260810",
+        "preview_product_pricing_changes",
+        "apply_product_pricing_change_set",
+        "save_quote",
+        "create_quote_version"
+      ],
+      "area": [
+        "lifecycle",
+        "pricing",
+        "inventory",
+        "regression"
+      ]
+    },
     "save_quote": {
       "chain": "smoke-save-quote-drawn-guard.sql",
+      "container_only": true,
+      "container_prover": "prove-smoke-chains-real-schema.mjs",
       "description": "Drawn-product edit guard (A4): reducing a booking below its drawn quantity and removing a drawn product both raise BOOKING_OVERDRAWN; a legal reduce keeps booked/drawn/status consistent and the booking still closes at the new total; a no-draws control quote edits freely.",
       "covers": [
         "save_quote",
@@ -1348,6 +1496,8 @@
     },
     "quote_sent_price_lock": {
       "chain": "smoke-quote-sent-price-lock.sql",
+      "container_only": true,
+      "container_prover": "prove-smoke-chains-real-schema.mjs",
       "description": "To-Do 1.2 / migration 20261027040000: a sent quote keeps the prices the customer saw. After a reprice: a quantity-only revision keeps the sent price and expiry and converts at it; re-presenting keeps the price; use_todays_price takes today's price and Convert, Partial Order and an accepted save are refused QUOTE_RESEND_REQUIRED until the re-send (which sets a new expiry), then it converts at the new price; a manual price is refused, rewind restores the sent line id and price and converts; an added line and a changed customer are refused; an unchanged booking draws at the sent price; a revised planned booking cannot schedule a job while a never-sent planned draft can; versions without line ids pair by product (refused with a repeated product); an untrusted last version is refused; a never-sent draft still follows the catalog. Terminal rollback.",
       "covers": [
         "save_quote",
@@ -1404,6 +1554,8 @@
     },
     "draw_quantity_step": {
       "chain": "smoke-draw-quantity-step.sql",
+      "container_only": true,
+      "container_prover": "prove-smoke-chains-real-schema.mjs",
       "description": "Migration 20261106110000 (S02): a Partial Order quantity with more than 2 decimal places (3.333 gal) is refused BOOKING_QUANTITY_PRECISION and writes no order or draw; 3.33 + 3.33 + 3.34 gal closes a 10 gal booking with nothing left, the booking accepted, and the orders adding up to the booking total exactly. Terminal rollback.",
       "covers": [
         "draw_down_quote"
@@ -1506,6 +1658,94 @@
         "lifecycle"
       ]
     },
+    "quote_edit_send_guards": {
+      "chain": "smoke-quote-edit-send-guards.sql",
+      "description": "Who may save, send and restore a quote and from which copy of it; a first send needs quantities and current prices; what was sent (cost, product, price history) cannot be rewritten. Terminal rollback.",
+      "covers": [
+        "save_quote",
+        "create_quote_version",
+        "restore_quote_version",
+        "_quote_first_send_ready_20270427160400",
+        "_guard_quote_item_cost_snapshot",
+        "_quote_price_changes_append_only",
+        "preview_product_pricing_changes",
+        "apply_product_pricing_change_set"
+      ],
+      "area": [
+        "lifecycle",
+        "security",
+        "pricing",
+        "regression"
+      ]
+    },
+    "quote_to_order_guards": {
+      "chain": "smoke-quote-to-order-guards.sql",
+      "container_only": true,
+      "container_prover": "prove-smoke-chains-real-schema.mjs",
+      "description": "Turning a quote into an order: once only, never from a draft, declined or part-ordered quote; accepted only with an order behind it; the order carries the quoted price, cost and stock promise. Terminal rollback.",
+      "covers": [
+        "convert_quote_to_order",
+        "_convert_quote_to_order_owner_impl",
+        "_enforce_quote_accepted_has_order",
+        "_enforce_quote_status_transition",
+        "_enforce_quote_terminal_not_drawn",
+        "enforce_quote_accepted_fully_drawn",
+        "preview_product_pricing_changes",
+        "apply_product_pricing_change_set",
+        "save_quote",
+        "create_quote_version",
+        "draw_down_quote"
+      ],
+      "area": [
+        "lifecycle",
+        "pricing",
+        "idempotency",
+        "regression"
+      ]
+    },
+    "quote_reopen_copy_close": {
+      "chain": "smoke-quote-reopen-copy-close.sql",
+      "container_only": true,
+      "container_prover": "prove-smoke-chains-real-schema.mjs",
+      "description": "Reopening, copying and closing a quote: who may, when a live order or job blocks it, and what a copy costs and sells for. Terminal rollback.",
+      "covers": [
+        "revert_quote_status",
+        "duplicate_quote",
+        "close_quote_as_short",
+        "preview_product_pricing_changes",
+        "apply_product_pricing_change_set",
+        "save_quote",
+        "create_quote_version",
+        "convert_quote_to_order",
+        "cancel_order",
+        "draw_down_quote"
+      ],
+      "area": [
+        "lifecycle",
+        "pricing",
+        "security",
+        "regression"
+      ]
+    },
+    "rollover_send_guards": {
+      "chain": "smoke-rollover-send-guards.sql",
+      "container_only": true,
+      "container_prover": "prove-smoke-chains-real-schema.mjs",
+      "description": "Next season's booking carries only what last season has left, and cannot be sent twice, early, without a need date or after last season's remainder moved. Terminal rollback.",
+      "covers": [
+        "rollover_quote_to_season",
+        "_rollover_send_guard_20270417",
+        "preview_product_pricing_changes",
+        "apply_product_pricing_change_set",
+        "save_quote",
+        "create_quote_version",
+        "draw_down_quote"
+      ],
+      "area": [
+        "lifecycle",
+        "regression"
+      ]
+    },
     "rollover_quote_to_season": {
       "chain": "smoke-rollover-remainder.sql",
       "description": "Remainder-only season rollover (A5): 500-booked/200-drawn rolls over exactly 300 with FIFO consumption across split items and acre proration; fully-drawn raises BOOKING_FULLY_DRAWN; no-draws rollover preserves live copy behavior (total_units_needed stays NULL).",
@@ -1528,6 +1768,8 @@
     },
     "void_order": {
       "chain": "smoke-draw-ledger-reversal.sql",
+      "container_only": true,
+      "container_prover": "prove-smoke-chains-real-schema.mjs",
       "description": "Draw-ledger reversal on void/cancel: voiding a partial draw order restores the booking balance (re-draw works); cancelling a draw order restores the ledger but preserves the open booking's active hold (F7 skip); voiding the FINAL draw reopens an accepted booking ('booking_reopened' activity) and re-draw re-accepts; whole-conversion void leaves the booking closed; double-void/re-cancel guards hold.",
       "covers": [
         "draw_down_quote",
@@ -1663,6 +1905,8 @@
     },
     "update_order_items": {
       "chain": "smoke-order-draw-lock.sql",
+      "container_only": true,
+      "container_prover": "prove-smoke-chains-real-schema.mjs",
       "description": "Draw-order item lock (Codex r2 HIGH): editing items on a booking_draw order raises BOOKING_DRAW_ORDER_LOCKED (qty change AND add-item) with order+ledger intact, the remaining balance still draws to closure, and a whole-conversion control order (booking_draw=false) edits freely.",
       "covers": [
         "update_order_items",
@@ -1715,7 +1959,7 @@
     },
     "get_detailed_statement_data": {
       "chain": "smoke-detailed-statement-balance-disclosure.sql",
-      "description": "Detailed and batch statement consistency: an overdue-only synthetic customer is included in the month-end batch; a finance-charge invoice exposes linked charge metadata without adding it twice to net_due_cents; gross open invoices, unapplied credit memos, and net account position reconcile exactly; available prepayment and amount due after prepayment (#3629, full cases in prove-statement-prepay-local.mjs) are 0 and equal to net for a customer with no prepay; forged actors and a non-admin empty-result probe raise their exact authorization errors. Synthetic fixtures and candidate function replacements roll back.",
+      "description": "Detailed and batch statement consistency: an overdue-only synthetic customer is included in the month-end batch; a finance-charge invoice counts its charge once (finance_charge_cents 0 since 20270502140000: a charge is linked only to its own invoice) and net_due_cents is its balance; gross open invoices, unapplied credit memos, and net account position reconcile exactly; available prepayment and amount due after prepayment (#3629, full cases in prove-statement-prepay-local.mjs) are 0 and equal to net for a customer with no prepay; forged actors and a non-admin empty-result probe raise their exact authorization errors. Synthetic fixtures and candidate function replacements roll back.",
       "covers": [
         "get_detailed_statement_data",
         "generate_batch_statements"
@@ -1737,6 +1981,19 @@
         "billing"
       ]
     },
+    "statement_activity": {
+      "chain": "smoke-statement-activity.sql",
+      "container_prover": "prove-statement-activity-real-schema.mjs",
+      "container_only": true,
+      "description": "Migration 20270502140000 (T2.1): each statement invoice row carries activity (payments, prepay, credits active at the cutoff, write-offs, early-pay discounts, returned checks), oldest first, and total plus activity equals the balance to the cent on every row; every traced row is listed and what a lever's rows do not explain (a hand-edited paid amount, an uncounted write-off) is one undated summary row; one check paying two invoices lists each share on its own invoice; a returned check puts back prepay it had funded; a past-dated statement lists a credit reversed after its cutoff; voided invoices stay off, the Chem Man opening balance stays on, amount due still nets open credits and prepay, and a sales rep is still refused. Built through the app's own RPCs for a fake farm; every fixture rolls back.",
+      "covers": [
+        "get_detailed_statement_data"
+      ],
+      "area": [
+        "billing",
+        "regression"
+      ]
+    },
     "delete_rebate_program": {
       "chain": "smoke-delete-rebate-program.sql",
       "description": "Deleting a rebate program removes it and all of its claims in one transaction; a non-admin, a missing key and an unknown program are refused with nothing deleted; a retry with the same key replays and the key cannot be reused for another program.",
@@ -1752,7 +2009,7 @@
       "chain": "smoke-planned-holds-drawn-sync.sql",
       "container_only": true,
       "container_prover": "prove-draw-down-quote-intent-binding.mjs",
-      "description": "CONTAINER ONLY pending-apply planned-hold/post-tier-split restore chain: active holds always equal booked − drawn per product after create_planned_holds and save_quote (Draft/Revise/Present), with FIFO consumption so per-item expiry (needed_by+14d) follows the still-reserved tail; rebuild-after-draw no longer re-reserves drawn quantity. A drawn booking's post-cutover restore_quote_version refusal is pinned to QUOTE_RESTORE_BLOCKED_BY_DRAW and leaves synchronized holds unchanged; is_planned switched off + save releases all holds server-side. Run only through prove-draw-down-quote-intent-binding.mjs after the pending cutover sequence; live still has the earlier restore behavior.",
+      "description": "CONTAINER ONLY pending-apply planned-hold/post-tier-split restore chain: active holds always equal booked − drawn per product after create_planned_holds and save_quote (Draft/Revise/Present), with the latest-needed units consumed first and per-item expiry (needed_by+14d) following what is still reserved; rebuild-after-draw no longer re-reserves drawn quantity. A drawn booking's post-cutover restore_quote_version refusal is pinned to QUOTE_RESTORE_BLOCKED_BY_DRAW and leaves synchronized holds unchanged; clearing the booking level on every section + save releases all holds server-side. Run only through prove-draw-down-quote-intent-binding.mjs after the pending cutover sequence; live still has the earlier restore behavior.",
       "covers": [
         "create_planned_holds",
         "release_planned_holds",
@@ -1784,6 +2041,8 @@
     },
     "draw_down_quote": {
       "chain": "smoke-auth-probe-template.sql",
+      "container_only": true,
+      "container_prover": "prove-smoke-chains-real-schema.mjs",
       "description": "Standard 4-probe auth set, worked example against draw_down_quote: no-auth -> AUTH_REQUIRED; anon-key -> AUTH_REQUIRED with zero rows written; wrong-role (driver/applicator) -> INSUFFICIENT_ROLE; forged p_performed_by -> ACTOR_MISMATCH; plus a positive admin control draw proving the probes failed for the right reason. File header documents the placeholders for adapting it to any new RPC.",
       "covers": [
         "draw_down_quote"
@@ -2787,7 +3046,7 @@
     },
     "get_request_status": {
       "chain": "smoke-safe-save-request-status.sql",
-      "description": "REQUIRES 20270501190000. Safe-save trial: after a real save_blend_recipe the read-only lookup answers saved with that recipe's id only, the receipt lasts 30 days and the same request makes no second recipe; an unknown key is not_found and a receipt with no recorded person is unclear, never saved; another person's key, another operation's key, an empty key and a signed-out caller are refused; other operations keep 24 hours; anon cannot execute it. Self-seeding, terminal rollback.",
+      "description": "REQUIRES 20270502130000. Safe-save trial: after a real save_blend_recipe the read-only lookup answers saved with that recipe's id only, the receipt lasts 30 days and the same request makes no second recipe; an unknown key is not_found and a receipt with no recorded person is unclear, never saved; another person's key, another operation's key, an empty key and a signed-out caller are refused; other operations keep 24 hours; anon cannot execute it. Self-seeding, terminal rollback.",
       "covers": [
         "get_request_status",
         "save_blend_recipe"

@@ -4,7 +4,7 @@
  * summary tiles, instead of "30 Days" / "60 Days" next to "90–119 Days".
  */
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, render, screen } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 
 const H = vi.hoisted(() => ({ toast: vi.fn() }));
@@ -66,5 +66,15 @@ describe('AR aging labels', () => {
     for (const old of ['30 Days', '60 Days', '90–119 Days', '120+ Days', '30-89 Days', '90+ Days', 'Current (<30 days)']) {
       expect(screen.queryByText(old)).toBeNull();
     }
+  });
+
+  it('Print Statement opens the Statement dialog with the Condensed and Full layouts (T2.1)', async () => {
+    render(<MemoryRouter><ARaging /></MemoryRouter>);
+    await screen.findAllByRole('button', { name: 'Big Farm' });
+    fireEvent.click(screen.getAllByTitle('Print Statement')[0]);
+    expect(await screen.findByRole('heading', { name: 'Statement' })).toBeInTheDocument();
+    expect(screen.getByRole('radio', { name: /Condensed/ })).toBeChecked();
+    expect(screen.getByRole('radio', { name: /Full/ })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /download pdf/i })).toBeEnabled();
   });
 });

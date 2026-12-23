@@ -1,5 +1,5 @@
 -- Rollback for 20270501230000_safe_save_inventory_operations. Run as ONE transaction (psql -1 with ON_ERROR_STOP).
--- Restores the lookup and receipt trigger exactly as 20270501190000 wrote them, and the Add body from 20270417035000;
+-- Restores the lookup and receipt trigger exactly as 20270502130000 wrote them, and the Add body from 20270417035000;
 -- drops _safe_save_id_field. Receipts already stored keep their date. Deletes no rows. The migration's ledger row
 -- stays: to go forward again, write a new migration.
 -- Refuses once a later migration has changed the list, the lookup, the trigger or the Add body: undo that one first.
@@ -215,6 +215,25 @@ BEGIN
           IS DISTINCT FROM ARRAY[pin.body];
   IF v_wrong IS NOT NULL THEN
     RAISE EXCEPTION 'SAFE_SAVE_INVENTORY_REVERSE: not restored exactly: %', v_wrong;
+  END IF;
+  SELECT string_agg(want.signature, ', ') INTO v_wrong FROM (VALUES
+      ('public.get_request_status(text)', ARRAY['authenticated', 'postgres']),
+      ('public._keep_safe_save_receipt_30_days()', ARRAY['postgres']),
+      ('public._manual_inventory_add_replay_impl_20261015(uuid,text,numeric,text,uuid,text,numeric,text,numeric,numeric)', ARRAY['postgres'])
+    ) AS want(signature, callers)
+    WHERE (SELECT ARRAY(SELECT DISTINCT CASE WHEN a.grantee = 0 THEN 'PUBLIC' ELSE a.grantee::regrole::text END
+                          FROM aclexplode(p.proacl) a WHERE a.privilege_type = 'EXECUTE' ORDER BY 1)
+             FROM pg_proc p WHERE p.oid = to_regprocedure(want.signature)) IS DISTINCT FROM want.callers;
+  IF v_wrong IS NOT NULL THEN
+    RAISE EXCEPTION 'SAFE_SAVE_INVENTORY_REVERSE: the wrong people can run: %', v_wrong;
+  END IF;
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_trigger t WHERE t.tgrelid = 'public.idempotency_keys'::regclass
+       AND t.tgname = 'keep_safe_save_receipt_30_days' AND t.tgenabled = 'O'
+       AND t.tgfoid = 'public._keep_safe_save_receipt_30_days()'::regprocedure
+       AND pg_get_triggerdef(t.oid) LIKE '%WHEN ((new.operation = ANY (ARRAY[''save_blend_recipe''::text, ''create_delivery_with_items''::text])))%'
+  ) THEN
+    RAISE EXCEPTION 'SAFE_SAVE_INVENTORY_REVERSE: the 30-day receipt trigger is not restored';
   END IF;
 END
 $post$;

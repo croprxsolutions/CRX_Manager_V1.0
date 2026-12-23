@@ -1,0 +1,3 @@
+## 2026-12-22 - Four database tests for what a quote and a booking bill
+
+Four new rolled-back smoke chains check quote and booking arithmetic that no working test checked: `quote_line_math` (units, price, total, profit and margin of a quote line on each tier), `product_pricing_math` (tier prices from cost and margin, and back), `booking_draw_limits` (a partial order takes only what is left, at the booked price) and `booking_two_prices_and_extra` (one product booked at two prices, and units over the booking). Each was shown to fail when the rule it states is broken in a throwaway database. Tests only: no app or database change.

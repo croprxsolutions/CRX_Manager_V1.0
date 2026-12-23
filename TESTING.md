@@ -186,7 +186,7 @@ This keeps running and automatically re-tests when you save a file. Great during
 ### What Runs Automatically
 
 - **On every commit (pre-commit hook):** fast checks — the SQL and frontend validators and the ledger check on the staged files, and the private-artifact containment check, which also scans untracked and modified files (plus agent-workflow and dependency checks when those files changed). It does **not** build the app or run the tests.
-- **On every push (pre-push hook):** private-artifact containment, `npm run typecheck`, and `npm run build`. If any fails, the push is **blocked**.
+- **On every push (pre-push hook):** private-artifact containment; when app files changed, also the whole-app list tests, `npm run typecheck`, `npm run check:code-health` and `npm run build`, run side by side. If any fails, the push is **blocked**.
 - **On every pull request (CI):** the documentation and SQL checks always; lint, typecheck, the full unit-test suite with coverage, and the build when the `ci-scope` job routes the pull request to full CI (a docs-only change skips them). Run `npm test` yourself before pushing if you want the test answer early.
 
 The hooks live in the tracked `.husky/` folder. See [docs/CONTRIBUTING.md](docs/CONTRIBUTING.md#pre-commit-checks) for the full list.

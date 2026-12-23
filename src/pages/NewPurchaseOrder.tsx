@@ -5,7 +5,6 @@ import Card, { CardHeader } from '../components/ui/Card';
 import Button from '../components/ui/Button';
 import Input from '../components/ui/Input';
 import Skeleton from '../components/ui/Skeleton';
-import UnsavedChangesModal from '../components/ui/UnsavedChangesModal';
 import { useToast } from '../components/ui/Toast';
 import { PURCHASE_ORDERS_CHANGED, usePurchaseOrderFeedback } from '../hooks/usePurchaseOrderFeedback';
 import { useAuth } from '../contexts/AuthContext';
@@ -17,41 +16,24 @@ import {
   purchaseOrderLineTotalCents,
   purchaseOrderUnitCostCents,
 } from '../lib/purchaseOrderMoney';
-import { useUnsavedChanges } from '../hooks/useUnsavedChanges';
+import { usePurchaseOrderLeavePrompt } from '../hooks/usePurchaseOrderLeavePrompt';
 import { supabase, assertRpcResult } from '../lib/db';
 import { runCriticalAction } from '../lib/criticalAction';
 import type { POItemDraft, Product } from '../types';
 import { Sentry } from '../lib/sentry';
 import NewPurchaseOrderItems from '../components/purchase-orders/NewPurchaseOrderItems';
+import NewPurchaseOrderLeaveDialog, { type LeaveOutcome } from '../components/purchase-orders/NewPurchaseOrderLeaveDialog';
 import NewPurchaseOrderProductPicker, { type PickerProduct } from '../components/purchase-orders/NewPurchaseOrderProductPicker';
 import { PRODUCT_COLUMNS, withAdminCosts } from '../lib/costFields';
 import { costForVendor, fetchPreferredVendorCost } from '../lib/poVendorSuggestion';
 import { fetchAllRows, pageWithList } from '../lib/pagedRead';
 import { purchaseOrderDraftIdentity, reviewPurchaseOrderCosts, validatePurchaseOrderItems } from '../lib/purchaseOrderDraft';
+import { browserEntry, earlierDraft, isDefinitiveNewWriteRejection, savedOrderNoticeText, verifySubmission, withRefusal, type SavedOrderNotice } from '../lib/purchaseOrderWriteResult';
 
 let keyCounter = 0;
 const nextKey = () => `poi_${++keyCounter}`;
 
 type PurchaseOrderEntryLocation = { key: string; pathname: string; search: string; browserEntry: string };
-
-// The browser may already be at a different entry with the same URL before React catches up.
-function browserEntry() {
-  return JSON.stringify([window.location.href, window.history.state?.key, window.history.state?.idx]);
-}
-
-function earlierDraft(id: string | null, number: string | null) {
-  return id && number ? { id, number, status: 'unchanged' as const } : null;
-}
-
-function verifySubmission(receipt: { po_id: string; status: string }, poId: string) {
-  if (receipt.po_id !== poId || receipt.status !== 'submitted') {
-    throw new Error('Submission did not confirm this purchase order.');
-  }
-}
-
-function isDefinitiveNewWriteRejection(error: unknown, retryingUncertainWrite: boolean) {
-  return !retryingUncertainWrite && isDefinitiveRpcRejection(error);
-}
 
 export default function NewPurchaseOrderRoute() {
   const { profile } = useAuth();
@@ -92,14 +74,11 @@ function NewPurchaseOrder() {
   const [vendors, setVendors] = useState<string[]>([]);
   const [saving, setSaving] = useState(false);
   const [writeRole, setWriteRole] = useState(profile?.role);
+  const [writeAction, setWriteAction] = useState<'draft' | 'submitted'>('draft');
   const [retryRefused, setRetryRefused] = useState(false);
   const [writeUncertain, setWriteUncertain] = useState(false);
   const [uncertainAction, setUncertainAction] = useState<'draft' | 'submitted' | null>(null);
-  const [savedOrderNotice, setSavedOrderNotice] = useState<{
-    id: string;
-    number: string;
-    status: 'draft' | 'submitted' | 'unchanged';
-  } | null>(null);
+  const [savedOrderNotice, setSavedOrderNotice] = useState<SavedOrderNotice | null>(null);
   const roleChanged = (saving || writeUncertain) && profile?.role !== writeRole;
   const retryBlocked = roleChanged || retryRefused;
   const fieldsRef = useRef<HTMLFieldSetElement>(null);
@@ -118,9 +97,8 @@ function NewPurchaseOrder() {
   // rewrite the lines too: unsaved work only once a draft exists, since submit re-saves on isDirty.
   const [isDirty, setIsDirty] = useState(false);
   const savedPoIdRef = useRef<string | null>(null);
-  // Lets the navigate() right after a successful save past the prompt (see useUnsavedChanges).
-  const skipUnsavedPromptRef = useRef(false);
-  const blocker = useUnsavedChanges(isDirty, skipUnsavedPromptRef);
+  const leavePrompt = usePurchaseOrderLeavePrompt(isDirty || saving || writeUncertain);
+  const clearLeavePrompt = leavePrompt.clear;
   const { getKey: getSaveKey, resetKey: resetSaveKey } = useIdempotencyKey('save_purchase_order', profile?.id || '');
   const { getKey: getSubmitKey, resetKey: resetSubmitKey } = useIdempotencyKey('submit_purchase_order', profile?.id || '');
 
@@ -222,7 +200,7 @@ function NewPurchaseOrder() {
     savedPoIdRef.current = null;
     setSavedPoNumber(null);
     setIsDirty(false);
-    skipUnsavedPromptRef.current = false;
+    clearLeavePrompt();
     setProductSearchOpen(null);
     // The router can finish a new entry after the reply. Keep its recovery link until dismissed.
     preselectApplied.current = false;
@@ -230,7 +208,7 @@ function NewPurchaseOrder() {
     uncertainWriteLocation.current = null;
     resetSaveKey();
     resetSubmitKey();
-  }, [resetSaveKey, resetSubmitKey]);
+  }, [clearLeavePrompt, resetSaveKey, resetSubmitKey]);
   const locationKeyRef = useRef(location.key);
   useEffect(() => {
     if (locationKeyRef.current === location.key) return;
@@ -356,6 +334,7 @@ function NewPurchaseOrder() {
       browserEntry: browserEntry(),
     };
     setWriteRole(profile.role);
+    setWriteAction(submitStatus);
     uncertainWriteLocation.current = startedLocation;
     const isAtStartedLocation = () => browserEntry() === startedLocation.browserEntry
       && activeLocationKey.current === startedLocation.key
@@ -364,13 +343,21 @@ function NewPurchaseOrder() {
     let submitAttempted = false;
     let submitRefused = false;
     let draftRefused = false;
+    let promptOutcome: LeaveOutcome | null = null;
 
     const handleRejection = (error: unknown) => {
       const refused = isDefinitiveNewWriteRejection(error, retryingUncertainWrite);
       pendingWrite.current = !refused;
       setWriteUncertain(!refused);
       setUncertainAction(refused ? null : submitStatus);
-      if (refused) uncertainWriteLocation.current = null;
+      if (refused) {
+        uncertainWriteLocation.current = null;
+        draftForFailure = withRefusal(draftForFailure, submitAttempted, isDirty);
+        promptOutcome = leavePrompt.report({
+          kind: 'refused', step: submitAttempted ? 'submit' : 'draft', number: confirmedDraft,
+          hadEdits: isDirty, entriesKept: isAtStartedLocation(),
+        });
+      }
       // A refused retry cannot establish whether the original write committed.
       if (retryingUncertainWrite && isDefinitiveRpcRejection(error)) setRetryRefused(true);
       return refused;
@@ -485,15 +472,11 @@ function NewPurchaseOrder() {
         }
 
         setIsDirty(false);
-        if (isAtStartedLocation()) {
-          skipUnsavedPromptRef.current = true;
-          navigate(`/purchase-orders/${poId}`, { replace: true });
-        } else if (isCurrentAtPath(startedLocation.pathname)) {
-          savedOrderForNewEntry = {
-            id: poId,
-            number: poNumber || confirmedDraft || 'Purchase order',
-            status: submitStatus,
-          };
+        const openOrder = isAtStartedLocation();
+        const number = poNumber || confirmedDraft || 'Purchase order';
+        promptOutcome = leavePrompt.report({ kind: 'saved', id: poId, number, status: submitStatus, openOrder });
+        if (!openOrder && isCurrentAtPath(startedLocation.pathname)) {
+          savedOrderForNewEntry = { id: poId, number, status: submitStatus };
         }
 
         uncertainWriteLocation.current = null;
@@ -535,7 +518,22 @@ function NewPurchaseOrder() {
     if (pendingWrite.current || isAtStartedLocation() || !isCurrentAtPath(startedLocation.pathname)) return;
     resetForNewEntry();
     setSavedOrderNotice(result === undefined ? draftForFailure : savedOrderForNewEntry);
+    leavePrompt.restoreOutcome(promptOutcome);
   };
+
+  const leaveDialog = (
+    <NewPurchaseOrderLeaveDialog
+      open={leavePrompt.open}
+      write={saving ? 'pending' : writeUncertain ? 'uncertain' : 'none'}
+      action={writeAction}
+      canRetry={!retryBlocked}
+      orderNumber={savedPoNumber}
+      isDirty={isDirty}
+      outcome={leavePrompt.outcome}
+      onStay={leavePrompt.stay}
+      onLeave={leavePrompt.leave}
+    />
+  );
 
   if (productsLoading) {
     return (
@@ -544,6 +542,7 @@ function NewPurchaseOrder() {
         <Skeleton className="h-48 w-full rounded-xl" />
         <Skeleton className="h-64 w-full rounded-xl" />
         <Skeleton className="h-10 w-48 ml-auto" />
+        {leaveDialog}
       </div>
     );
   }
@@ -567,7 +566,7 @@ function NewPurchaseOrder() {
             : 'Retry the same action with the original details before starting another purchase order.'}
           {retryBlocked && (
             <a className="ml-2 underline" href={savedPoId ? `/purchase-orders/${savedPoId}` : '/purchase-orders'}
-              onClick={(event) => { event.preventDefault(); navigate(event.currentTarget.pathname); }}>
+              onClick={(event) => leavePrompt.followCheckLink(event, isDirty)}>
               {savedPoId ? 'Check order status' : 'Check order list'}
             </a>
           )}
@@ -576,9 +575,7 @@ function NewPurchaseOrder() {
       {savedOrderNotice && (
         <div role="status" className="flex items-center justify-between gap-3 rounded-lg border border-blue-200 bg-blue-50 px-4 py-3 text-sm text-blue-950">
           <span>
-            {savedOrderNotice.status === 'unchanged'
-              ? `Changes to ${savedOrderNotice.number} were refused. Check the existing draft.`
-              : `${savedOrderNotice.number} was ${savedOrderNotice.status === 'submitted' ? 'submitted' : 'saved as a draft'} while you opened another reorder.`}
+            {savedOrderNoticeText(savedOrderNotice)}
             {' '}<a
               className="font-medium underline"
               href={`/purchase-orders/${savedOrderNotice.id}`}
@@ -677,7 +674,7 @@ function NewPurchaseOrder() {
 
       {productSearchOpen && !saving && !writeUncertain && (
         <NewPurchaseOrderProductPicker
-          open={blocker.state !== 'blocked'}
+          open={!leavePrompt.open}
           products={products}
           isAdmin={isAdmin}
           productsLoadFailed={productsLoadFailed}
@@ -686,11 +683,7 @@ function NewPurchaseOrder() {
         />
       )}
 
-      <UnsavedChangesModal
-        open={blocker.state === 'blocked'}
-        onStay={() => blocker.reset?.()}
-        onLeave={() => blocker.proceed?.()}
-      />
+      {leaveDialog}
     </div>
   );
 }

@@ -371,10 +371,11 @@ function LineAcres({ item, onAcres, disabled }: { item: LocalItem; onAcres: (acr
 const plansOnZeroAcres = (items: LocalItem[]) =>
   items.some((i) => (i.actual_rate ?? 0) > 0) && !items.some((i) => (i.acres ?? 0) > 0);
 
-/** KI-193: the database names the line or rolled-over product a first send refused and what to do. */
+/** KI-193: the database names the line, rolled-over product or passed expiry date a send refused and what to do. */
 const isNamedSendRefusal = (err: unknown) =>
   [RpcErrorCodes.QUOTE_FIRST_SEND_NOT_READY, RpcErrorCodes.ROLLOVER_SOURCE_CHANGED,
-    RpcErrorCodes.ROLLOVER_FIRM_NEEDS_DATE, RpcErrorCodes.ROLLOVER_SOURCE_NOT_SENT].some((code) => hasRpcCode(err, code));
+    RpcErrorCodes.ROLLOVER_FIRM_NEEDS_DATE, RpcErrorCodes.ROLLOVER_SOURCE_NOT_SENT,
+    RpcErrorCodes.ROLLOVER_ALREADY_ROLLED, RpcErrorCodes.QUOTE_EXPIRY_IN_PAST].some((code) => hasRpcCode(err, code));
 
 /** A section note's box, drawn where its text prints. Clear empties it and keeps it open; Remove
  *  closes it. An empty note saves as none either way. */
@@ -1284,6 +1285,8 @@ function QuoteBuilder() {
   useLayoutEffect(() => {
     routeQuoteIdRef.current = id ?? null;
     rolloverOpeningRef.current += 1;
+    // A Book and draw all question asked about the quote the rep left must not book the one now open (Luna).
+    setConfirmBookAsOrderOpen(false);
   }, [id]);
   // A screen closed by New (QuoteBuilderPage starts a fresh one) has left its quote: every late reply it still
   // awaits (tier check, save, below-cost approval, auto-save tick, draw) sees the route and load move, and stops.
@@ -3258,8 +3261,12 @@ function QuoteBuilder() {
     if (!selectedCustomer) return null;
     if (!auto) setSaveProblemsFor(null);
     const checkedAcres = uncheckedAcres(sections);
+    // Taken before the acres question: the operator may open another quote while it is open (Sol).
+    const routeAtTierRead = routeQuoteIdRef.current;
+    const loadAtTierRead = quoteLoadSerialRef.current;
     // The acres check is a question, so only a pressed Save asks it.
     if (auto ? checkedAcres.size > 0 : !(await confirmAutoAcres())) return null;
+    if (routeQuoteIdRef.current !== routeAtTierRead || quoteLoadSerialRef.current !== loadAtTierRead) return null;
 
     if (priceLocked) {
       const unconfirmed = sections.flatMap((sec) => sec.items).find((item) => {
@@ -3277,8 +3284,6 @@ function QuoteBuilder() {
     // Screen-only BY DECISION (Mason, 2026-11-05, DECISION_LOG): anyone may quote at any tier, so
     // save_quote does not check the tick, and an admin change landing after this read is not caught.
     // The operator may open another quote during the read; this save then belongs to neither (Codex, #1605).
-    const routeAtTierRead = routeQuoteIdRef.current;
-    const loadAtTierRead = quoteLoadSerialRef.current;
     const currentAssignedTier = await readAssignedTier(customerId).catch((err: unknown) => {
       Sentry.captureException(err, { tags: { action: 'quote_tier_check' } });
       return null;
@@ -3767,7 +3772,7 @@ function QuoteBuilder() {
         toast('warning', `The quote was saved, but ${repricedCount} priced at today's catalog price, which changed since this page loaded. Reload the quote to see the saved prices before sending it.`);
         return null;
       }
-      // Not after an auto-save: the form stayed open, so it could reprice over a tier changed meanwhile.
+      // An auto-save does this itself, only while the form still matches what it sent (runAutoSave).
       if (isAdmin && !auto && savedLineIdsRef.current.size > 0) {
         await refreshSavedLineCosts(editingSessionChanged);
       }
@@ -4489,7 +4494,10 @@ function QuoteBuilder() {
         customerId,
       });
     } catch (err) {
-      Sentry.captureException(err instanceof Error ? err : new Error(String(err)), { tags: { source: 'critical_action', action: 'email_quote_to_grower' } });
+      // A named refusal (e.g. a line with no quantity) is shown to the rep; it is not a fault (same as Mark as presented).
+      if (!isNamedSendRefusal(err)) {
+        Sentry.captureException(err instanceof Error ? err : new Error(String(err)), { tags: { source: 'critical_action', action: 'email_quote_to_grower' } });
+      }
       if (!emailStillShown()) return;
       if (hasRpcCode(err, RpcErrorCodes.QUOTE_STALE_WRITE)
         || hasRpcCode(err, RpcErrorCodes.IDEMPOTENCY_PAYLOAD_CONFLICT)) {
@@ -4507,16 +4515,41 @@ function QuoteBuilder() {
     }
   };
 
+  // Hand-set prices are named before Mark as presented saves.
+  const confirmPresentPrices = async () => priceLocked || confirmManualPrices('Keep prices and mark as presented');
+
+  const logQuotePresented = async (versionNumber: number | undefined, presentedId: string, performedBy: string) => {
+    try {
+      await logActivity({ event: 'quote_presented', description: `Quote ${quoteNumber} V${versionNumber} marked as presented to ${selectedCustomer?.farm_name || 'customer'}`, performedBy, entityType: 'quote', entityId: presentedId, customerId });
+    } catch (logError) {
+      // The version/status change already committed. Do not strand Book as Order
+      // because the secondary activity-feed write failed.
+      Sentry.captureException(logError instanceof Error ? logError : new Error(String(logError)), { tags: { source: 'activity_log', action: 'quote_presented' } });
+    }
+  };
+
   const handleMarkPresented = async (): Promise<boolean> => {
     if (!quoteId) {
       toast('error', 'Save the quote first, then mark it presented');
       return false;
     }
     if (!profile) return false;
-    if (!priceLocked && !(await confirmManualPrices('Keep prices and mark as presented'))) return false;
+    // Opening another quote while this runs must not paint that quote as sent (Sol on #4187, MED).
+    const presentingFor = quoteId;
+    const presentLoad = quoteLoadSerialRef.current;
+    const presentStillShown = () => routeQuoteIdRef.current === presentingFor && quoteLoadSerialRef.current === presentLoad;
+    // This quote's version key, so a mark confirmed after the rep opened another quote still retires it.
+    const retireVersionKey = resetCreateVersionIdempotencyKey;
+    const notMarkedAfterLeaving = () => {
+      toast('warning', `Quote ${quoteNumber} was NOT marked as presented. Reopen it and try again.`);
+      return false;
+    };
+    if (!(await confirmPresentPrices())) return false;
+    if (!presentStillShown()) return notMarkedAfterLeaving();
     // Save current state first
     const savedId = await saveQuote(status === 'draft' ? 'draft' : status, false, { beforeSend: true });
     if (!savedId) return false;
+    if (!presentStillShown()) return notMarkedAfterLeaving();
     // The save moved the quote to a new row version: an attempt held from an earlier refused press names an old one
     // (same as the email path; Claude review, 15 Dec).
     resetCreateVersionAttempt();
@@ -4533,6 +4566,14 @@ function QuoteBuilder() {
       });
       if (error) throw error;
       const ver = versionData;
+      // Committed for the quote the rep left: retire its key and log it, but leave the open quote's screen alone.
+      const markedAfterLeaving = async () => {
+        retireVersionKey();
+        toast('info', `Quote ${quoteNumber} was marked as presented (version ${ver.version_number}).`);
+        await logQuotePresented(ver.version_number, savedId, profile.id);
+        return false;
+      };
+      if (!presentStillShown()) return await markedAfterLeaving();
       // Version creation can update the quote. Keep the committed sent status
       // even if the follow-up version read fails; that condition clears the
       // local token and tells the operator to refresh instead of faking failure.
@@ -4544,18 +4585,14 @@ function QuoteBuilder() {
         previousRowVersion === null ? null : readRowVersion(ver.row_version),
         'presented',
       );
+      // The rep may have opened another quote during that read: never close its preview or reset its state (Sol).
+      if (!presentStillShown()) return await markedAfterLeaving();
       resetCreateVersionAttempt();
       setShowPreviewModal(false);
       setPreviewPdfBlob(null);
       setIsDirty(false);
       fetchVersions();
-      try {
-        await logActivity({ event: 'quote_presented', description: `Quote ${quoteNumber} V${ver.version_number} marked as presented to ${selectedCustomer?.farm_name || 'customer'}`, performedBy: profile.id, entityType: 'quote', entityId: savedId, customerId });
-      } catch (logError) {
-        // The version/status change already committed. Do not strand Book as Order
-        // because the secondary activity-feed write failed.
-        Sentry.captureException(logError instanceof Error ? logError : new Error(String(logError)), { tags: { source: 'activity_log', action: 'quote_presented' } });
-      }
+      await logQuotePresented(ver.version_number, savedId, profile.id);
       if (rowVersionConfirmed) {
         toast('success', `Quote marked as presented (version ${ver.version_number})`);
       }
@@ -4568,17 +4605,29 @@ function QuoteBuilder() {
       if (!isNamedSendRefusal(err)) {
         Sentry.captureException(toSentryError(err), { tags: { source: 'critical_action', action: 'create_quote_version' } });
       }
-      if (hasRpcCode(err, RpcErrorCodes.QUOTE_STALE_WRITE)
-        || hasRpcCode(err, RpcErrorCodes.IDEMPOTENCY_PAYLOAD_CONFLICT)) {
-        resetCreateVersionAfterReloadRef.current = true;
-        quoteVersionRecoveryRequiredRef.current = true;
-        staleSaveConflictScopeRef.current = NON_SAVE_RECOVERY;
-        setStaleSaveOpen(true);
-        toast('error', 'The quote changed before it could be marked presented. Reload and review it before trying again.');
-      } else {
-        toast('error', isNamedSendRefusal(err) ? sanitizeError(err) : 'Failed to mark as presented');
+      // The failure is about the quote the rep left: never open recovery on the one now shown.
+      if (!presentStillShown()) {
+        if (isDefinitiveRpcRejection(err)) return notMarkedAfterLeaving();
+        // A lost reply may still have committed (Luna): never claim it was not marked.
+        toast('warning', `Quote ${quoteNumber} may not have been marked as presented. Reopen it to check before trying again.`);
+        return false;
       }
+      showPresentFailure(err);
       return false;
+    }
+  };
+
+  // Mark as presented failed on the quote still open: a changed quote asks for a reload, a named refusal says why.
+  const showPresentFailure = (err: unknown) => {
+    if (hasRpcCode(err, RpcErrorCodes.QUOTE_STALE_WRITE)
+      || hasRpcCode(err, RpcErrorCodes.IDEMPOTENCY_PAYLOAD_CONFLICT)) {
+      resetCreateVersionAfterReloadRef.current = true;
+      quoteVersionRecoveryRequiredRef.current = true;
+      staleSaveConflictScopeRef.current = NON_SAVE_RECOVERY;
+      setStaleSaveOpen(true);
+      toast('error', 'The quote changed before it could be marked presented. Reload and review it before trying again.');
+    } else {
+      toast('error', isNamedSendRefusal(err) ? sanitizeError(err) : 'Failed to mark as presented');
     }
   };
 
@@ -5481,6 +5530,9 @@ function QuoteBuilder() {
   // first step succeeds but conversion fails, the quote stays sent, so staff can
   // retry with the normal Convert button.
   const handleBookAsOrder = async () => {
+    const bookingFor = quoteId;
+    const bookingLoad = quoteLoadSerialRef.current;
+    const bookingStillShown = () => routeQuoteIdRef.current === bookingFor && quoteLoadSerialRef.current === bookingLoad;
     setBookingAsOrder(true);
     try {
       if (quoteVersionRecoveryRequiredRef.current) {
@@ -5499,6 +5551,11 @@ function QuoteBuilder() {
             .select('status')
             .eq('id', quoteId)
             .maybeSingle();
+          // A late answer about the quote the rep left must not set the open quote's status (Sol).
+          if (!bookingStillShown()) {
+            toast('warning', `The order was not created for quote ${quoteNumber}. Reopen it and try Book and draw all again.`);
+            return;
+          }
           if (liveQuoteError) throw liveQuoteError;
           const liveStatus = liveQuote?.status;
           if (liveStatus === 'sent' || liveStatus === 'revised') {
@@ -5516,6 +5573,11 @@ function QuoteBuilder() {
           return;
         }
       }
+      // The rep may have opened another quote while the mark was logged: never convert from that screen (Sol).
+      if (!bookingStillShown()) {
+        toast('warning', `Quote ${quoteNumber} was marked as presented, but no order was created. Reopen it and use Convert to order.`);
+        return;
+      }
       setConfirmBookAsOrderOpen(false);
       await handleConvertToOrder();
     } finally {
@@ -5531,7 +5593,9 @@ function QuoteBuilder() {
 
   // Save draft's disabled state, shared by the page's Save buttons, the preview's Save quote and Ctrl+S.
   // Also off while a template creates its draft: that draft replaces this page, so a save then would race it.
-  const saveDraftDisabled = (!canEdit && isEditing) || (!isEditing && quoteNumberLoading) || (!isDirty && !saving) || creatingFromTemplate || autoSaving;
+  // A send in flight runs its own save on this quote: a second save then would race it on the same key and version (Sol).
+  const saveDraftDisabled = (!canEdit && isEditing) || (!isEditing && quoteNumberLoading) || (!isDirty && !saving) || creatingFromTemplate || autoSaving
+    || markingPresented || emailingGrower || bookingAsOrder;
   // Ctrl+S / Cmd+S presses Save draft, only while that button is on screen and can be clicked.
   useSaveShortcut(handleSaveDraft, !loading && !(isEditing && id && installedQuoteId !== id && quoteLoadFailedId === id)
     && (!isEditing || canEdit) && !saveDraftDisabled && !saving && !converting);
@@ -5618,6 +5682,11 @@ function QuoteBuilder() {
         autoSaveSentRef.current = editSnapshot;
         setIsDirty(false);
         setAutoSaveNote({ kind: 'saved', at: new Date() });
+        // A new line can be recorded above today's cost (20270430140000), so an admin sees the recorded costs here
+        // too, as after Save. Dropped if the form changed meanwhile (a new tier, say): the next save shows them.
+        if (isAdmin && savedLineIdsRef.current.size > 0) {
+          void refreshSavedLineCosts(() => !sameSession() || !matchesAutoSaved(editSnapshot, autoSaveLatestEditRef.current));
+        }
       } else if (saved) {
         // Typed while it ran: saved up to the request, the rest waits for the next one.
         cleanSnapshotRef.current = EDITED_DURING_AUTO_SAVE;

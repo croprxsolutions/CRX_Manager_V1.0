@@ -1,6 +1,8 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Navigate, useSearchParams } from 'react-router-dom';
+import { useAuth } from '../contexts/AuthContext';
 import { supabase, assertRpcResult } from '../lib/db';
+import { pendingVoids } from '../lib/pendingVoids';
 import { isPricedAgingRow } from '../lib/arAging';
 import type { ARAgingRow } from '../types';
 import { formatExactCents, MAX_LOSSLESS_WHOLE_CENT_JSON_DOLLARS } from '../lib/money';
@@ -48,7 +50,16 @@ function balanceCents(value: number | string | null): bigint {
   return BigInt(value);
 }
 
+function SummaryLoading({ waitingForVoid }: { waitingForVoid: boolean }) {
+  return (
+    <p className="text-sm text-secondary">
+      {waitingForVoid ? 'Waiting for the void to finish before loading the money summary…' : 'Loading the money summary…'}
+    </p>
+  );
+}
+
 export default function AccountsReceivable() {
+  const operator = useAuth().profile?.id || '';
   const [searchParams, setSearchParams] = useSearchParams();
   const raw = searchParams.get('tab');
   const tab = TABS.some((t) => t.key === raw) ? (raw as (typeof TABS)[number]['key']) : 'aging';
@@ -65,13 +76,32 @@ export default function AccountsReceivable() {
   const [owedExcluded, setOwedExcluded] = useState(0);
   // The strip's last read failed: it says so instead of silently disappearing.
   const [summaryFailed, setSummaryFailed] = useState(false);
-  // Bumped by Try again to read the strip once more.
+  // Bumped to read the strip again: Try again, a Payment History refresh, a void or a returned check.
   const [summaryAttempt, setSummaryAttempt] = useState(0);
+  const [waitingForVoid, setWaitingForVoid] = useState(false);
+  // Only the latest read may set the strip; asking for a new one drops any still running.
+  const summarySeq = useRef(0);
+
+  // Stable, so Payment History can call it from an effect.
+  const refreshSummary = useCallback(() => {
+    summarySeq.current += 1;
+    setOwed(null);
+    setSummaryFailed(false);
+    setSummaryAttempt((n) => n + 1);
+  }, []);
 
   useEffect(() => {
-    let cancelled = false;
+    const seq = ++summarySeq.current;
     (async () => {
       try {
+        // A void still running would make these totals old as soon as it finished.
+        const pending = pendingVoids.get(operator);
+        setWaitingForVoid(!!pending);
+        if (pending) {
+          await pending;
+          if (seq !== summarySeq.current) return;
+          setWaitingForVoid(false);
+        }
         // Chicago's date, not UTC's: from about 7pm Central, UTC is already tomorrow,
         // and the strip would ask for tomorrow's aging above today's AR Aging table.
         const today = todayInBusinessTz();
@@ -110,23 +140,23 @@ export default function AccountsReceivable() {
           .range(from, to)));
         if (creditErr) throw creditErr;
         const creditSum = (creditRows || []).reduce((s, r) => s - balanceCents(r.balance_cents), 0n);
-        if (!cancelled) {
+        if (seq === summarySeq.current) {
           setOwed(owedSum);
           setOwedExcluded(excluded);
           setPrepay(prepaySum);
           setOpenCredit(creditSum);
         }
       } catch {
-        if (!cancelled) {
+        if (seq === summarySeq.current) {
           setOwed(null);
           setSummaryFailed(true);
         }
       }
     })();
     return () => {
-      cancelled = true;
+      summarySeq.current += 1;
     };
-  }, [summaryAttempt]);
+  }, [operator, summaryAttempt]);
 
   // Prepayments has one home, the Prepayments page (/prepay); its old tab here,
   // which showed the same screen, now sends old links and bookmarks there.
@@ -144,12 +174,12 @@ export default function AccountsReceivable() {
       />
 
       {owed === null && !summaryFailed && (
-        <p className="text-sm text-secondary">Loading the money summary…</p>
+        <SummaryLoading waitingForVoid={waitingForVoid} />
       )}
 
       {summaryFailed && (
         <Card>
-          <LoadFailedState title="The money summary could not be loaded" onRetry={() => { setSummaryFailed(false); setSummaryAttempt((n) => n + 1); }} />
+          <LoadFailedState title="The money summary could not be loaded" onRetry={refreshSummary} />
         </Card>
       )}
 
@@ -214,7 +244,7 @@ export default function AccountsReceivable() {
 
       <div>
         {tab === 'aging' && <ARaging />}
-        {tab === 'payments' && <PaymentHistory />}
+        {tab === 'payments' && <PaymentHistory onRefresh={refreshSummary} />}
         {tab === 'ledger' && <CustomerTransactionReview />}
       </div>
     </div>

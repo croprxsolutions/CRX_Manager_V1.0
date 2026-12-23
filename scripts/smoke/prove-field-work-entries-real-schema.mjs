@@ -21,7 +21,7 @@ const CANDIDATE = '20270417120000_field_work_entries.sql';
 const TANK_FLAG = '20270419170000_field_tank_flag_not_refuse.sql';
 const WITH_TANK_FLAG = process.env.PROVE_WITHOUT_TANK_FLAG !== '1';
 // Field 2.5 lite changes 2.2's correction and close rules on purpose; it has its own proof
-// (scripts/smoke/prove-field-25-lite-real-schema.mjs), so this 2.2 proof stops before it.
+// (scripts/smoke/prove-field-25-lite-real-schema.mjs), so this 2.2 proof stops before it, except its last two cases (TU1, TU2).
 const FIELD_25 = '20270502010000_field_25_lite_usage_and_corrections.sql';
 const STAGING_REF = 'origin/staging';
 const PROOF_DIR = 'C:\\CRX_wt\\field-db-proof\\2.2';
@@ -2185,9 +2185,21 @@ async function prove() {
     `preview=${previewProduct}; legal=${legalProduct}; catalog_after=${catalogProduct}; after_edit=${legalAfterCatalogEdit}`,
     previewProduct === 'EPA-X' && legalProduct === 'EPA-X' && catalogProduct === '123456-78901' && legalAfterCatalogEdit === 'EPA-X');
 
+  // The cases above stop before Field 2.5, which replaces the close. The last two run on everything after it as well.
+  const rest = [
+    ...chain.filter((x) => x >= FIELD_25).map((name) => ({ name, local: true })),
+    ...tail.filter((x) => path.basename(x) >= FIELD_25).map((file) => ({ name: path.basename(file), file })),
+  ].sort((x, y) => (x.name < y.name ? -1 : 1));
+  for (const m of rest) {
+    const sql = m.local ? readFileSync(path.join(ROOT, 'supabase', 'migrations', m.name), 'utf8') : git(['show', `${stagingHead}:${m.file}`]);
+    applySql(sql.replaceAll('\r\n', '\n'), `current migration ${m.name}`);
+    recordApplied(m.name);
+    say(`CURRENT_MIGRATION_APPLY_OK ${m.name}`);
+  }
   proveProductAfterMixing();
 }
 
+// Runs on the full current schema, 2.5 included.
 // Mason 2026-12-06 ("Block adds after mixing"): product wanted after a tank is mixed goes in a new tank that takes the
 // leftover. Both jobs run through the real load, pass and close calls, each on its own rig. Rescued from the unmerged
 // claude/field22-taha-meds (its M2 and M2b), whose rule let a yard top-up onto the mixed tank; that rule was replaced.

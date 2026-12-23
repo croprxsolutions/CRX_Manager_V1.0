@@ -75,11 +75,19 @@ describe('StatementPrintDialog', () => {
     fireEvent.keyDown(day(), { key: 'Backspace' });
     expect(segments()[1]).toBe('dd');
     expect(download()).toBeDisabled();
+    expect(screen.getByText('Fill in the whole date to download.')).toBeInTheDocument();
     fireEvent.click(download());
     expect(defaultProps.onGenerate).not.toHaveBeenCalled();
     fireEvent.keyDown(day(), { key: 'ArrowUp' });
     expect(segments()[1]).not.toBe('dd');
     expect(download()).toBeEnabled();
+    // the date sent is the one now on screen, not the one held while the day was blank
+    const [m, d, y] = segments();
+    fireEvent.click(download());
+    expect(defaultProps.onGenerate).toHaveBeenLastCalledWith({
+      mode: expect.any(String),
+      as_of_date: `${y}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`,
+    });
   });
 
   it('calls onClose when Cancel clicked', () => {

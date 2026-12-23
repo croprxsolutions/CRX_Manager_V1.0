@@ -99,7 +99,15 @@ export default function DatePicker({
   // Same day, same object: the field compares by reference and would snap a half-typed date back on any redraw.
   // Only a form that holds off while a part is blank (onIncompleteChange) keeps the blank; any other form keeps the
   // snap-back, so after a redraw the box shows the date it will save.
-  const stableDate = useMemo(() => safeParse(value), [value]);
+  // Picking the day it already holds (after a part was blanked) bumps `refill`, so the field gets a fresh object and
+  // fills the blank part in again.
+  const [refill, setRefill] = useState(0);
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- refill only forces a fresh object for the same value
+  const stableDate = useMemo(() => safeParse(value), [value, refill]);
+  const emit = (next: string | null) => {
+    if (onIncompleteChange && next !== null && next === value) setRefill((n) => n + 1);
+    onChange(next);
+  };
   const date = onIncompleteChange ? stableDate : safeParse(value);
   const min = safeParse(minValue);
   const max = safeParse(maxValue);
@@ -110,7 +118,7 @@ export default function DatePicker({
     <I18nProvider locale="en-US">
     <RacDatePicker
       value={date}
-      onChange={(d) => onChange(d ? d.toString() : null)}
+      onChange={(d) => emit(d ? d.toString() : null)}
       minValue={min ?? undefined}
       maxValue={max ?? undefined}
       placeholderValue={todayChicago}
@@ -175,7 +183,7 @@ export default function DatePicker({
                   type="button"
                   disabled={blocked}
                   onClick={() => {
-                    onChange(p.value);
+                    emit(p.value);
                     setOpen(false);
                   }}
                   className={`h-11 md:h-10 px-2.5 rounded-full border text-xs font-medium outline-none disabled:text-gray-300 disabled:line-through disabled:cursor-not-allowed focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-crx-green focus-visible:ring-offset-2 ${

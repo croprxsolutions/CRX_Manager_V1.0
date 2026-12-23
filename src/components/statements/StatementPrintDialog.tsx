@@ -85,7 +85,7 @@ export default function StatementPrintDialog({
             disabled={loading}
             onChange={(value) => setAsOfDate(value ?? '')}
             onIncompleteChange={setDateIncomplete}
-            helper="Open invoices, payments and credits up to the end of this day."
+            helper={dateIncomplete ? 'Fill in the whole date to download.' : 'Open invoices, payments and credits up to the end of this day.'}
           />
         </fieldset>
 

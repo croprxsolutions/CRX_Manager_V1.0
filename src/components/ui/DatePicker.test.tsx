@@ -72,10 +72,24 @@ describe('DatePicker', () => {
     const day = () => screen.getAllByRole('spinbutton').find((s) => s.getAttribute('data-type') === 'day')!;
     fireEvent.keyDown(day(), { key: 'Backspace' });
     fireEvent.keyDown(day(), { key: 'Backspace' });
+    // the first Backspace commits Sep 3, the second blanks the day while the field still holds Sep 3
     expect(segs()).toEqual(['9', 'dd', '2027']);
     fireEvent.click(screen.getByRole('button', { name: /calendar/i }));
-    fireEvent.click(screen.getByRole('button', { name: /September 30, 2027/ }));
-    expect(segs()).toEqual(['9', '30', '2027']);
+    fireEvent.click(screen.getByRole('button', { name: /September 3, 2027/ }));
+    expect(segs()).toEqual(['9', '3', '2027']);
+    expect(onIncomplete).toHaveBeenLastCalledWith(false);
+  });
+
+  it('choosing a preset for the date it already holds fills a blanked part again', () => {
+    const onIncomplete = vi.fn();
+    render(<Harness initial="2027-09-30" onChange={vi.fn()} onIncompleteChange={onIncomplete} presets={[{ label: 'Third', value: '2027-09-03' }]} />);
+    const day = () => screen.getAllByRole('spinbutton').find((s) => s.getAttribute('data-type') === 'day')!;
+    fireEvent.keyDown(day(), { key: 'Backspace' });
+    fireEvent.keyDown(day(), { key: 'Backspace' });
+    expect(segs()).toEqual(['9', 'dd', '2027']);
+    fireEvent.click(screen.getByRole('button', { name: /calendar/i }));
+    fireEvent.click(screen.getByRole('button', { name: 'Third' }));
+    expect(segs()).toEqual(['9', '3', '2027']);
     expect(onIncomplete).toHaveBeenLastCalledWith(false);
   });
 

@@ -53,9 +53,13 @@ function usePrinting() {
   return printing;
 }
 
+/** Others can log work while the page is open, so a copy says how old its figures are. */
+const readText = (state: LoadState<FieldReport<unknown>>) =>
+  (state.status === 'loaded' ? `Figures read ${state.data.readAt.toLocaleString('en-US', { dateStyle: 'short', timeStyle: 'short' })}` : '');
+
 const align = (column: { right?: boolean }) => (column.right ? 'text-right tabular-nums' : '');
 
-function PrintCopy<T>({ title, scope, summary, warning, totals, notes, columns: all, rows }: FieldReportFrameProps<T>) {
+function PrintCopy<T>({ state, title, scope, summary, warning, totals, notes, columns: all, rows }: FieldReportFrameProps<T>) {
   const columns = all.filter((c) => !c.csvOnly);
   return createPortal(
     <div className="crx-print-report hidden print:block text-[10px] text-black">
@@ -63,7 +67,7 @@ function PrintCopy<T>({ title, scope, summary, warning, totals, notes, columns: 
         <strong className="text-sm">{title}</strong>
         <span>Crop Rx Solutions · printed {new Date().toLocaleDateString('en-US')}</span>
       </div>
-      <p className="mb-2">{scope} · {summary}</p>
+      <p className="mb-2">{scope} · {summary} · {readText(state)}</p>
       {warning}
       {totals}
       <table className="my-2 w-full border-collapse">
@@ -82,18 +86,18 @@ function PrintCopy<T>({ title, scope, summary, warning, totals, notes, columns: 
   );
 }
 
-function downloadCsv<T>({ title, scope, columns, rows, notes, csvExtraLines = [] }: FieldReportFrameProps<T>) {
+function downloadCsv<T>({ state, title, scope, columns, rows, notes, csvExtraLines = [] }: FieldReportFrameProps<T>) {
   const lines = [
     ...rows.map((row) => Object.fromEntries(columns.map((c) => [c.key, (c.csv ?? c.text)(row)]))),
     ...csvExtraLines,
     {},
-    ...[`${title} · ${scope}`, 'How to read these numbers', ...notes].map((note) => ({ [columns[0].key]: note })),
+    ...[`${title} · ${scope} · ${readText(state)}`, 'How to read these numbers', ...notes].map((note) => ({ [columns[0].key]: note })),
   ];
   exportToCSV(lines, columns.map(({ key, header }) => ({ key, header })), `${title} ${scope}`.toLowerCase().replace(/[^a-z0-9]+/g, '_'));
 }
 
 function LoadedReport<T>(props: FieldReportFrameProps<T>) {
-  const { title, icon, rows, columns, renderers, phoneRow, summary, warning, totals, notes, empty } = props;
+  const { state, title, icon, rows, columns, renderers, phoneRow, summary, warning, totals, notes, empty } = props;
   if (rows.length === 0) return <>{warning}<Card><EmptyState icon={icon} title={empty.title} description={empty.description} /></Card></>;
   const tableColumns = columns.filter((c) => !c.csvOnly).map((c): Column<Record<string, unknown>> => ({
     key: c.key, header: c.header, className: align(c), render: (row) => (renderers?.[c.key] ?? c.text)(row as T),
@@ -109,6 +113,7 @@ function LoadedReport<T>(props: FieldReportFrameProps<T>) {
       <SectionCard id="field-report-lines" icon={icon} title={title}>
         <div className="space-y-3 p-4 sm:p-5">
           <p className="text-sm font-semibold text-nav-dark">{summary}</p>
+          <p className="text-sm text-secondary">{readText(state)}</p>
           <DataTable data={rows as Record<string, unknown>[]} columns={tableColumns} mobileRow={(row) => phoneRow(row as T)} />
         </div>
       </SectionCard>

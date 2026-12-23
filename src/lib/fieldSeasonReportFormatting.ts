@@ -50,7 +50,14 @@ export interface AcresTotal<T = SeasonAcresRow> {
   rows: T[];
 }
 
-/** Rows grouped by id. Two groups with the same name also show one of their job numbers, to tell them apart. */
+/** Enough of a record's id to tell two alike apart. */
+const shortId = (id: string) => id.slice(0, 8).toUpperCase();
+
+/** Adds something to the labels that more than one group has. */
+const tellApart = <T>(totals: AcresTotal<T>[], extra: (total: AcresTotal<T>) => string) =>
+  totals.map((t) => (totals.some((o) => o !== t && o.label === t.label) ? { ...t, label: `${t.label} (${extra(t)})` } : t));
+
+/** Rows grouped by id. Groups with the same name also show a job number, and a code when even that is the same. */
 export function groupAcres<T extends { job_number: string }>(rows: T[], key: (r: T) => string, label: (r: T) => string): AcresTotal<T>[] {
   const groups = new Map<string, T[]>();
   for (const row of rows) {
@@ -59,13 +66,10 @@ export function groupAcres<T extends { job_number: string }>(rows: T[], key: (r:
     else groups.set(key(row), [row]);
   }
   const totals = [...groups].map(([id, members]) => ({ key: id, label: label(members[0]), rows: members }));
-  return totals
-    .map((t) => (totals.some((o) => o !== t && o.label === t.label) ? { ...t, label: `${t.label} (job ${t.rows[0].job_number})` } : t))
+  return tellApart(tellApart(totals, (t) => `job ${t.rows[0].job_number}`), (t) => shortId(t.key))
     .sort((a, b) => a.label.localeCompare(b.label));
 }
 
-/** Enough of a record's id to tell two alike apart. */
-const shortId = (id: string) => id.slice(0, 8).toUpperCase();
 export const blendLoadText = (row: BlendReportRow) => shortId(row.load_id);
 
 export const blendJobsText = (row: BlendReportRow) => row.jobs.map((j) => j.job_number).join(', ');

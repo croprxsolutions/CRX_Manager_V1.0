@@ -16,6 +16,7 @@ const NOTES = [
   'If the service is changed on an open job, acres already sprayed on that job move to the new service.',
   'A field split between growers has one line for each grower, with that grower\'s share of the acres.',
   'Growers are who pays for the field. A field the crew added is listed under the payer saved with it, or the job\'s customer if none was saved.',
+  'If a field\'s payer changes in Field Setup, past acres on jobs with no saved split move to the new payer.',
   'Product amounts are for the whole pass and repeat on every line of that pass, so do not add them up.',
   '"No tank record" means the pass was logged without a mixed load. Its acres still count.',
   'Acres show two decimals, so shares of a split field can look 0.01 off the total. The spreadsheet has the exact acres.',
@@ -57,7 +58,7 @@ function UncountedFields({ fields }: { fields: UncountedField[] }) {
         <ul className="divide-y divide-gray-100">
           {fields.map((field, i) => (
             <li key={i} className="flex items-baseline justify-between gap-4 py-2">
-              <span className="min-w-0 break-words">{field.job_number} · {fieldText(field)} · {serviceText(field)}</span>
+              <span className="min-w-0 break-words">{field.job_number} · {uncountedText(field)} · {serviceText(field)}</span>
               <span className="shrink-0 font-semibold tabular-nums">{acresText(field.acres)} ac</span>
             </li>
           ))}
@@ -67,8 +68,12 @@ function UncountedFields({ fields }: { fields: UncountedField[] }) {
   );
 }
 
+/** The field, and a warning when its acres may already be on a line with no field. */
+const uncountedText = (field: UncountedField) =>
+  `${fieldText(field)}${field.maybeCounted ? ' (may already be counted on this job\'s line with no field)' : ''}`;
+
 const uncountedLine = (field: UncountedField) => ({
-  date: 'Not counted, no crew entry', job: field.job_number, grower: 'See the job for who pays', field: fieldText(field),
+  date: 'Not counted, no crew entry', job: field.job_number, grower: 'See the job for who pays', field: uncountedText(field),
   service: serviceText(field), missing: exactAcres(field.acres),
 });
 

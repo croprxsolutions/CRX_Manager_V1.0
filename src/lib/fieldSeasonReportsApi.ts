@@ -61,7 +61,7 @@ export interface BlendReportRow {
 }
 
 /** denied: the database refused this login (a sales rep whose Job Schedule page is turned off). */
-export type FieldReport<T> = { denied: boolean; rows: T[] };
+export type FieldReport<T> = { denied: boolean; rows: T[]; readAt: Date };
 
 type Loose = Record<string, unknown>;
 const isObject = (v: unknown): v is Loose => v !== null && typeof v === 'object' && !Array.isArray(v);
@@ -89,23 +89,23 @@ const isDenied = (error: { message?: string } | null) => !!error?.message?.inclu
 /** All or nothing: one row this screen cannot read fails the report, so a total is never quietly short. */
 function readRows<T>(report: unknown, rpcName: string, isRow: (row: Loose) => boolean): FieldReport<T> {
   if (!isObject(report) || !listOf(report.rows, isRow)) throw new Error(`${rpcName} returned rows this screen cannot read`);
-  return { denied: false, rows: report.rows as T[] };
+  return { denied: false, rows: report.rows as T[], readAt: new Date() };
 }
 
 export type SeasonAcresReport = FieldReport<SeasonAcresRow> & { uncounted: UncountedField[] };
 
 export async function loadSeasonAcresReport(season: number): Promise<SeasonAcresReport> {
   const { data, error } = await supabaseUntyped.rpc('get_field_season_acres_report', { p_season: season });
-  if (isDenied(error)) return { denied: true, rows: [], uncounted: [] };
+  if (isDenied(error)) return { denied: true, rows: [], readAt: new Date(), uncounted: [] };
   if (error) throw error;
-  const { rows } = readRows<SeasonAcresRow>(assertRpcResult(data, 'get_field_season_acres_report'), 'get_field_season_acres_report', isSeasonAcresRow);
+  const { rows, readAt } = readRows<SeasonAcresRow>(assertRpcResult(data, 'get_field_season_acres_report'), 'get_field_season_acres_report', isSeasonAcresRow);
   const [paid, uncounted] = await Promise.all([withSavedPayers(rows), loadUncountedFields(season, rows)]);
-  return { denied: false, rows: paid, uncounted };
+  return { denied: false, rows: paid, readAt, uncounted };
 }
 
 export async function loadBlendReport(season: number, from: string | null, to: string | null): Promise<FieldReport<BlendReportRow>> {
   const { data, error } = await supabaseUntyped.rpc('get_field_blend_report', { p_season: season, p_from: from, p_to: to });
-  if (isDenied(error)) return { denied: true, rows: [] };
+  if (isDenied(error)) return { denied: true, rows: [], readAt: new Date() };
   if (error) throw error;
   return readRows(assertRpcResult(data, 'get_field_blend_report'), 'get_field_blend_report', isBlendReportRow);
 }

@@ -37,10 +37,10 @@ beforeEach(() => { rpc.mockReset(); Object.assign(tables, { rows: { job_applied_
 describe('reading the reports', () => {
   it('calls the live functions with their real arguments and returns their rows', async () => {
     rpc.mockResolvedValueOnce({ data: { season: 2027, rows: [acresRow()] }, error: null });
-    expect(await loadSeasonAcresReport(2027)).toEqual({ denied: false, rows: [acresRow()], uncounted: [] });
+    expect(await loadSeasonAcresReport(2027)).toEqual({ denied: false, rows: [acresRow()], readAt: expect.any(Date), uncounted: [] });
     expect(rpc).toHaveBeenLastCalledWith('get_field_season_acres_report', { p_season: 2027 });
     rpc.mockResolvedValueOnce({ data: { season: 2027, rows: [blendRow()] }, error: null });
-    expect(await loadBlendReport(2027, '2026-10-01', null)).toEqual({ denied: false, rows: [blendRow()] });
+    expect(await loadBlendReport(2027, '2026-10-01', null)).toEqual({ denied: false, rows: [blendRow()], readAt: expect.any(Date) });
     expect(rpc).toHaveBeenLastCalledWith('get_field_blend_report', { p_season: 2027, p_from: '2026-10-01', p_to: null });
   });
 
@@ -59,8 +59,8 @@ describe('reading the reports', () => {
 
   it('reports a refused login as denied, and any other error as a failure', async () => {
     rpc.mockResolvedValue({ data: null, error: { message: 'INSUFFICIENT_ROLE' } });
-    expect(await loadSeasonAcresReport(2027)).toEqual({ denied: true, rows: [], uncounted: [] });
-    expect(await loadBlendReport(2027, null, null)).toEqual({ denied: true, rows: [] });
+    expect(await loadSeasonAcresReport(2027)).toEqual({ denied: true, rows: [], readAt: expect.any(Date), uncounted: [] });
+    expect(await loadBlendReport(2027, null, null)).toEqual({ denied: true, rows: [], readAt: expect.any(Date) });
     rpc.mockResolvedValue({ data: null, error: { message: 'connection lost' } });
     await expect(loadSeasonAcresReport(2027)).rejects.toMatchObject({ message: 'connection lost' });
     await expect(loadBlendReport(2027, null, null)).rejects.toMatchObject({ message: 'connection lost' });
@@ -70,7 +70,7 @@ describe('reading the reports', () => {
 describe('what the season acres function leaves out', () => {
   const job = (id: string, vendor: string | null = null) => ({ id, job_number: `JOB-${id}`, application_service_id: 's1', application_service_vendor_id: vendor,
     application_services: { name: 'Ground' } });
-  const record = (source_id: string, ...fields: [string, number][]) => ({ id: `rec-${source_id}`, source_id, total_acres: 12,
+  const record = (source_id: string, ...fields: [string, number][]) => ({ id: `rec-${source_id}`, source_id, total_acres: 12, field_id: null, fields: null,
     application_record_fields: fields.map(([field_id, acres]) => ({ field_id, acres, fields: { field_name: field_id } })) });
   const load = (rows: SeasonAcresRow[]) => { rpc.mockResolvedValueOnce({ data: { rows }, error: null }); return loadSeasonAcresReport(2027); };
   const sprayed = [sprayedField('f1')];
@@ -89,6 +89,19 @@ describe('what the season acres function leaves out', () => {
     tables.rows = { job_applied_record_fields: sprayed, jobs: [job('j1')], application_records: [record('j1', ['north', 50], ['south', 50])] };
     const { uncounted } = await load([acresRow({ acres: 50 }), acresRow({ record_id: 'r2', acres: 50 })]);
     expect(uncounted.map((u) => [u.field_name, u.acres])).toEqual([['south', 50]]);
+  });
+
+  it('keeps a missing 0.005 acres, names an older record\'s one field, and says when acres may be on a line with no field', async () => {
+    tables.rows = { job_applied_record_fields: sprayed, jobs: [job('j1'), job('j2')],
+      application_records: [record('j1', ['north', 20.005]), { ...record('j2'), field_id: 'west', fields: { field_name: 'west' } }] };
+    const { uncounted } = await load([acresRow({ acres: 20 }), acresRow({ job_id: 'j2', record_field_id: null, field_id: null, acres: 12 })]);
+    expect(uncounted.map((u) => [u.field_name, u.acres, u.maybeCounted])).toEqual([['north', 0.005, false], ['west', 12, true]]);
+  });
+
+  it('keeps an added field one line for its saved payer after the office splits it on the job', async () => {
+    tables.rows = { job_applied_record_fields: [sprayedField('f1', { extra_field: true, extra_added_under_customer_id: 'g2', customers: { farm_name: 'Grower Two' } })] };
+    const { rows } = await load([acresRow({ acres: 24 }), acresRow({ acres: 16, grower_id: 'g3' })]);
+    expect(rows.map((r) => [r.grower_id, r.acres])).toEqual([['g2', 40]]);
   });
 
   it('names an archived outside company, and fails rather than leave it out', async () => {
@@ -134,6 +147,8 @@ describe('season acres text and totals', () => {
     expect(totals).toEqual([
       ['Ground', '40.00'], ['Ground · Air Co (job JOB-1)', '10.00'], ['Ground · Air Co (job JOB-2)', '5.00'], ['No service picked', '1.00'],
     ]);
+    const sameJob = [acresRow({ grower_id: 'aaaa' }), acresRow({ grower_id: 'bbbb' })];
+    expect(groupAcres(sameJob, (r) => r.grower_id, (r) => r.grower_name).map((t) => t.label)).toEqual(['Grower One (job JOB-1) (AAAA)', 'Grower One (job JOB-1) (BBBB)']);
   });
 
   it('says so when a tank, an amount or a field is missing', () => {

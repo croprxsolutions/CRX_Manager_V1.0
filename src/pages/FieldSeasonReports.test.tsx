@@ -37,7 +37,7 @@ describe('FieldSeasonReports', () => {
       expect.objectContaining({ job: 'JOB-1', acres: '12.5', service: 'Ground · Air Co', billed: 'No' }),
       { date: 'Service total', service: 'Ground · Air Co', total: '12.5' }, { date: 'Grower total', grower: 'Grower One', total: '12.5' },
       { date: 'Report total', total: '12.5' }, {},
-      { date: `Season acres · Season ${computeSeason()} · Ground · Air Co` }, { date: 'How to read these numbers' },
+      { date: expect.stringMatching(new RegExp(`^Season acres · Season ${computeSeason()} · Ground · Air Co · Figures read \\d`)) }, { date: 'How to read these numbers' },
     ]);
     expect(columns).toHaveLength(11);
     expect(filename).toBe(`season_acres_season_${computeSeason()}_ground_air_co`);
@@ -55,15 +55,15 @@ describe('FieldSeasonReports', () => {
 
   it('shows acres the report leaves out on screen, in print and in the CSV, even when nothing was counted', async () => {
     answer([]);
-    loadUncountedFields.mockResolvedValue([{ job_number: 'JOB-9', field_name: 'North', acres: 40, application_service_id: 's1',
+    loadUncountedFields.mockResolvedValue([{ job_number: 'JOB-9', field_name: 'North', acres: 40, maybeCounted: true, application_service_id: 's1',
       application_service_name: 'Ground', outside_vendor_id: null, outside_vendor_name: null }]);
     render(<FieldSeasonReports />);
     expect(await screen.findByText('40.00 acres on 1 finished job are not in this report.')).toBeInTheDocument();
     fireEvent(window, new Event('beforeprint'));
-    expect(document.querySelector('.crx-print-report')).toHaveTextContent('JOB-9 · North · Ground');
+    expect(document.querySelector('.crx-print-report')).toHaveTextContent('JOB-9 · North (may already be counted on this job\'s line with no field) · Ground');
     fireEvent.click(screen.getByRole('button', { name: 'Download CSV' }));
     const line = exportToCSV.mock.calls[0][0][1];
-    expect(line).toMatchObject({ date: 'Not counted, no crew entry', job: 'JOB-9', field: 'North', missing: '40' });
+    expect(line).toMatchObject({ date: 'Not counted, no crew entry', job: 'JOB-9', field: expect.stringContaining('North (may'), missing: '40' });
     expect(line).not.toHaveProperty('acres');
   });
 

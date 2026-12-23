@@ -13,6 +13,8 @@ export interface UncountedField extends Pick<SeasonAcresRow, 'job_number' | 'fie
   | 'application_service_id' | 'application_service_name' | 'outside_vendor_id' | 'outside_vendor_name'> {
   /** The acres the report leaves out. */
   acres: number;
+  /** The job also has crew acres with no field named, which may be these. */
+  maybeCounted: boolean;
 }
 
 interface FinishedJob {
@@ -26,6 +28,8 @@ interface CompletionRecord {
   id: string;
   source_id: string;
   total_acres: number | null;
+  field_id: string | null;
+  fields: { field_name: string } | null;
   application_record_fields: { field_id: string | null; acres: number | null; fields: { field_name: string } | null }[];
 }
 interface SprayedField {
@@ -40,6 +44,9 @@ function allOf<T>({ data, error }: { data: unknown[] | null; error: { message: s
   return (data ?? []) as T[];
 }
 
+/** Acres are kept to a millionth, so sums and differences drop the floating-point tail. */
+const exact = (acres: number) => Math.round(acres * 1_000_000) / 1_000_000;
+
 /** The row's grower, or the payer saved with a field the crew added. The spray record is filed under the same payer. */
 export async function withSavedPayers(rows: SeasonAcresRow[]): Promise<SeasonAcresRow[]> {
   const ids = rows.flatMap((row) => row.record_field_id ?? []);
@@ -49,7 +56,7 @@ export async function withSavedPayers(rows: SeasonAcresRow[]): Promise<SeasonAcr
     .in('id', chunk)
     .order('id')
     .range(from, to))).map((field) => [field.id, field]));
-  return rows.map((row) => {
+  const paid = rows.map((row) => {
     if (row.record_field_id === null) return row;
     const field = sprayed.get(row.record_field_id);
     // Saving a corrected pass replaces its field rows, so a row that is gone means the report itself is already old.
@@ -58,11 +65,21 @@ export async function withSavedPayers(rows: SeasonAcresRow[]): Promise<SeasonAcr
     if (!field.customers) throw new Error('The payer saved with an added field could not be read');
     return { ...row, grower_id: field.extra_added_under_customer_id, grower_name: field.customers.farm_name };
   });
+  // An added field later put on the job with a split comes as one row per share; one payer is one line again.
+  const lines = new Map<string, SeasonAcresRow>();
+  paid.forEach((row, i) => {
+    const key = row.record_field_id === null ? `row ${i}` : `${row.record_field_id}|${row.grower_id}`;
+    const line = lines.get(key);
+    lines.set(key, line ? { ...line, acres: exact(line.acres + row.acres) } : row);
+  });
+  return [...lines.values()];
 }
 
-/** Acres per field; a record with no field lines is one line with no field. */
+/** Acres per field; an older record with no field lines has its one field, if any, on the record itself. */
 function recordFields(record: CompletionRecord) {
-  if (record.application_record_fields.length === 0) return [{ field_id: null, field_name: null, acres: record.total_acres ?? 0 }];
+  if (record.application_record_fields.length === 0) {
+    return [{ field_id: record.field_id, field_name: record.fields?.field_name ?? null, acres: record.total_acres ?? 0 }];
+  }
   const fields = new Map<string | null, { field_id: string | null; field_name: string | null; acres: number }>();
   for (const line of record.application_record_fields) {
     const acres = (fields.get(line.field_id)?.acres ?? 0) + (line.acres ?? 0);
@@ -87,7 +104,7 @@ export async function loadUncountedFields(season: number, rows: SeasonAcresRow[]
   // A record with no job_applied_record_id came from Complete Job, not from a crew entry.
   const records = allOf<CompletionRecord>(await fetchAllRowsForIds(jobs.map((job) => job.id), (ids, from, to) => supabaseUntyped
     .from('application_records')
-    .select('id, source_id, total_acres, application_record_fields(field_id, acres, fields(field_name))', { count: 'exact' })
+    .select('id, source_id, total_acres, field_id, fields!application_records_field_id_fkey(field_name), application_record_fields(field_id, acres, fields(field_name))', { count: 'exact' })
     .eq('source_type', 'job')
     .is('job_applied_record_id', null)
     .in('source_id', ids)
@@ -107,14 +124,18 @@ export async function loadUncountedFields(season: number, rows: SeasonAcresRow[]
   const missing = jobs.flatMap((job) => {
     const record = recordOf.get(job.id);
     return (record ? recordFields(record) : [])
-      .map((field) => ({ job, field_name: field.field_name, acres: field.acres - (counted.get(fieldKey(job.id, field.field_id)) ?? 0) }))
+      .map((field) => ({
+        job, field_name: field.field_name,
+        acres: exact(field.acres - (counted.get(fieldKey(job.id, field.field_id)) ?? 0)),
+        maybeCounted: field.field_id !== null && counted.has(fieldKey(job.id, null)),
+      }))
       .filter((field) => field.acres >= 0.005); // less than the report can show
   });
   // Not read from vendors: a sales rep cannot read an archived company there.
   const vendors = await loadFieldVendorNames(missing.map(({ job }) => job.application_service_vendor_id));
   if (!vendors.available) throw new Error('The outside applicator names could not be read');
-  return missing.map(({ job, field_name, acres }) => ({
-    job_number: job.job_number, field_name, acres,
+  return missing.map(({ job, field_name, acres, maybeCounted }) => ({
+    job_number: job.job_number, field_name, acres, maybeCounted,
     application_service_id: job.application_service_id, application_service_name: job.application_services?.name ?? null,
     outside_vendor_id: job.application_service_vendor_id,
     outside_vendor_name: vendors.vendors.find((v) => v.id === job.application_service_vendor_id)?.name ?? null,

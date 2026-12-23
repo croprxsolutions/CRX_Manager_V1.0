@@ -17,6 +17,8 @@
 --   A sales rep is refused (DELIVERY_CANCEL_UNPOSTED_ADMIN_ONLY, nothing saved) when the cancel closes the order and any invoice
 --   to cancel is unposted (posted once, then reversed); an admin is allowed, and a never-posted draft still works for a rep.
 --
+--   A sales rep is also refused (DELIVERY_CANCEL_INVOICE_OF_OTHER_REP, nothing saved) when an invoice to zero is assigned to a different rep.
+--
 --   A governed Bill Split draft (one with a provenance row) is cancelled under the same one-transaction claim cancel_order and
 --   void_order use: claim, cancel, refresh its provenance, prove the match, drop the claim.
 --
@@ -50,7 +52,7 @@ BEGIN
     RAISE EXCEPTION 'CANCEL_QUICK_DELIVERY_INVOICE_PREFLIGHT: the cancel body is missing, changed, or has different grants';
   END IF;
   IF to_regprocedure('public._split_invoice_content_claim(uuid)') IS NULL
-     OR NOT EXISTS (SELECT 1 FROM pg_trigger WHERE tgrelid = 'public.invoices'::regclass AND tgname = 'guard_split_invoice_provenance_identity')
+     OR NOT EXISTS (SELECT 1 FROM pg_trigger WHERE tgrelid = 'public.invoices'::regclass AND tgname = 'guard_split_invoice_provenance_identity' AND tgenabled = 'O')
      OR NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid = 'public.split_invoice_mutation_claims'::regclass AND contype = 'c'
                       AND pg_get_constraintdef(oid) LIKE '%cancel_order%') THEN
     RAISE EXCEPTION 'CANCEL_QUICK_DELIVERY_INVOICE_PREFLIGHT: the split-invoice guards this relies on are missing or changed';
@@ -318,6 +320,10 @@ BEGIN
     LOOP
       IF v_invoice.status IN ('draft', 'unposted') AND v_order_final THEN
         -- Only an admin may cancel an invoice that was posted once and then unposted (Mason, 2026-12-22): a rep is refused, nothing is saved.
+        -- A rep may not zero an invoice assigned to a different rep (the order may be unassigned while the invoice is not).
+        IF v_invoice_role IS DISTINCT FROM 'admin' AND v_invoice.salesman_id IS NOT NULL AND v_invoice.salesman_id <> v_actor THEN
+          RAISE EXCEPTION 'DELIVERY_CANCEL_INVOICE_OF_OTHER_REP: invoice % is assigned to another rep, so only that rep or an admin can cancel this delivery', v_invoice.invoice_number;
+        END IF;
         IF v_invoice.status = 'unposted' AND v_invoice_role IS DISTINCT FROM 'admin' THEN
           RAISE EXCEPTION 'DELIVERY_CANCEL_UNPOSTED_ADMIN_ONLY: invoice % was posted and then unposted, so only an admin can cancel this delivery; ask an admin', v_invoice.invoice_number;
         END IF;
@@ -394,7 +400,7 @@ DO $postflight$
 DECLARE
   v_oid oid := to_regprocedure('public._cancel_delivery_replay_impl_20261015(uuid,text,uuid,text)');
 BEGIN
-  IF (SELECT md5(replace(prosrc, chr(13), '')) FROM pg_proc WHERE oid = v_oid) IS DISTINCT FROM 'f19d337ecff2039d79c3f8ad338bb93b'
+  IF (SELECT md5(replace(prosrc, chr(13), '')) FROM pg_proc WHERE oid = v_oid) IS DISTINCT FROM '6e330f3aa9768fed85f75fe9ea3b3a71'
      OR NOT (SELECT prosecdef FROM pg_proc WHERE oid = v_oid)
      OR (SELECT proowner FROM pg_proc WHERE oid = v_oid) IS DISTINCT FROM 'postgres'::regrole
      OR (SELECT proconfig FROM pg_proc WHERE oid = v_oid) IS DISTINCT FROM ARRAY['search_path=public, pg_temp']::text[]

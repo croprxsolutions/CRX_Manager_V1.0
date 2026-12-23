@@ -371,7 +371,10 @@ function setupCases() {
   raw(`INSERT INTO public.deliveries (id, delivery_number, order_id, customer_id, created_by, status, is_quick_delivery, scheduled_date)
     VALUES ('${id('fd')}', 'QD-SIBLING2', '${repOpenUn.order}', '${CUST}', '${ADMIN}', 'scheduled', false, ${TODAY});
     INSERT INTO public.delivery_items (delivery_id, order_item_id, product_id, quantity, unit_size) VALUES ('${id('fd')}', '${repOpenUn.item}', '${PROD}', 1, 'Gal');`);
-  cases = { repUnposted, repBulkOk, repBulkUn, adminUnposted, repOpenUn, splitMoney, one, many, repOwn, repOther, money, bulkA, bulkB, retry, posted, open };
+  // An unassigned order whose draft invoice is assigned to another rep.
+  const repOtherInv = quick(); repOtherInv.inv = invoice(repOtherInv, { cents: 1500 });
+  raw(`UPDATE public.invoices SET salesman_id = '${REPB}' WHERE id = '${repOtherInv.inv.id}';`);
+  cases = { repOtherInv, repUnposted, repBulkOk, repBulkUn, adminUnposted, repOpenUn, splitMoney, one, many, repOwn, repOther, money, bulkA, bulkB, retry, posted, open };
 }
 
 function beforeCase() {
@@ -469,12 +472,18 @@ function unpostedCases() {
   // 13. a rep, an unposted invoice, but the order stays open: the old path, not blocked, money untouched.
   committed(cancel(c.repOpenUn.del, REPA, 'k-rep-open-un'), REPA);
   assert.equal(invState(c.repOpenUn.inv), 'cancelled:1400:0:0:0:0');
+  // 14. a rep may not zero another rep's invoice through an unassigned order; the owner and an admin may.
+  refusedProbe(cancel(c.repOtherInv.del, REPA, 'k-other-inv'), /DELIVERY_CANCEL_INVOICE_OF_OTHER_REP/, REPA);
+  assert.equal(state(c.repOtherInv), 'scheduled/confirmed'); assert.equal(invState(c.repOtherInv.inv), 'draft:1500:0:0:0:0');
+  committed(cancel(c.repOtherInv.del, ADMIN, 'k-other-inv-admin'), ADMIN);
+  assert.equal(invState(c.repOtherInv.inv), 'cancelled:0:0:0:0:0');
+  console.log('[case 14] a rep is refused when the draft belongs to another rep (nothing saved); an admin may cancel it');
   console.log('[cases 10-13] a rep is refused (single and bulk, nothing saved) when the cancel closes the order and an invoice is unposted; an admin is allowed; an open order is unchanged');
 }
 
 function messageCase() {
   const src = readFileSync(path.join(ROOT, 'src', 'lib', 'errorSanitizer.ts'), 'utf8');
-  assert.match(src, /DELIVERY_CANCEL_INVOICE_HAS_APPLIED_MONEY/); assert.match(src, /DELIVERY_CANCEL_UNPOSTED_ADMIN_ONLY/);
+  assert.match(src, /DELIVERY_CANCEL_INVOICE_HAS_APPLIED_MONEY/); assert.match(src, /DELIVERY_CANCEL_UNPOSTED_ADMIN_ONLY/); assert.match(src, /DELIVERY_CANCEL_INVOICE_OF_OTHER_REP/);
   console.log('[case 9] the app has plain wording for the new refusal');
 }
 

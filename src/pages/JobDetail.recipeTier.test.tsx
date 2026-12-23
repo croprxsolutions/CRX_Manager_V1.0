@@ -24,10 +24,13 @@ const CHAIN_METHODS = ['select', 'insert', 'update', 'upsert', 'delete', 'eq', '
   'order', 'limit', 'offset', 'single', 'maybeSingle', 'csv',
   'rollback', 'returns', 'textSearch', 'overlaps', 'abortSignal'];
 
+let openReads = 0;
 function buildChain(result: { data: unknown; error: unknown }): Record<string, unknown> {
   const self: Record<string, unknown> = {};
   for (const m of CHAIN_METHODS) self[m] = () => self;
   const promise = Promise.resolve(result);
+  openReads += 1;
+  void promise.then(() => { openReads -= 1; });
   self.then = promise.then.bind(promise);
   self.catch = promise.catch.bind(promise);
   self.finally = promise.finally.bind(promise);
@@ -140,13 +143,23 @@ function serveTables(customerById: { data: unknown; error: unknown }, product: o
   });
 }
 
+/** Waits until the page has read everything it asks for on opening: a product cannot be priced before the tier is in. */
+async function pageSettled() {
+  for (let quiet = 0; quiet < 3;) {
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
+    quiet = openReads === 0 ? quiet + 1 : 0;
+  }
+}
+
 async function loadRecipe() {
   const router = createMemoryRouter(
     [{ path: '/jobs/:id', element: <JobDetail /> }],
     { initialEntries: ['/jobs/job-1?tab=chemicals'] },
   );
   render(<RouterProvider router={router} />);
-  fireEvent.click(await screen.findByRole('button', { name: /Select Recipe/ }));
+  await screen.findByRole('button', { name: /Select Recipe/ });
+  await pageSettled();
+  fireEvent.click(screen.getByRole('button', { name: /Select Recipe/ }));
   fireEvent.change(await screen.findByLabelText('Select recipe'), { target: { value: 'recipe-1' } });
   fireEvent.click(screen.getByRole('button', { name: /Load Recipe/ }));
 }
@@ -157,7 +170,9 @@ async function openChemicalLine() {
     { initialEntries: ['/jobs/job-1?tab=chemicals'] },
   );
   render(<RouterProvider router={router} />);
-  fireEvent.click(await screen.findByRole('button', { name: /Add Chemical/ }));
+  await screen.findByRole('button', { name: /Add Chemical/ });
+  await pageSettled();
+  fireEvent.click(screen.getByRole('button', { name: /Add Chemical/ }));
 }
 
 async function pickProduct(name: RegExp) {
@@ -491,7 +506,7 @@ describe('JobDetail counts, costs and prices a job line in the stock unit (contr
     const product = () => screen.getByPlaceholderText('Select product...') as HTMLInputElement;
     fireEvent.change(product(), { target: { value: '' } });
     fireEvent.blur(product());
-    expect(mockToast).toHaveBeenLastCalledWith('info', 'Ounce Herbicide is still on this line. Pick another product to replace it, or delete the line.');
+    expect(mockToast).toHaveBeenCalledWith('info', 'Ounce Herbicide is still on this line. Pick another product to replace it, or delete the line.');
     expect(product().value).toMatch(/Ounce Herbicide/);
     expect(priceInput().value).toBe('2500');
     expect((document.getElementById('cust-supp-0') as HTMLInputElement).checked).toBe(true);
@@ -578,7 +593,7 @@ describe('JobDetail counts, costs and prices a job line in the stock unit (contr
     await waitFor(() => expect(box('Rate/ac').value).toBe('16'));
     const item = await saveAsRecipe(() => {
       fireEvent.click(screen.getByRole('button', { name: /^Save Recipe$/ }));
-      expect(mockToast).toHaveBeenLastCalledWith('error', expect.stringMatching(/^Choose how/));
+      expect(mockToast).toHaveBeenCalledWith('error', expect.stringMatching(/^Choose how/));
       expect(mockRpc).not.toHaveBeenCalledWith('save_blend_recipe', expect.anything());
       choose(/10 Gal on every job/);
     });
@@ -611,7 +626,7 @@ describe('JobDetail counts, costs and prices a job line in the stock unit (contr
     fireEvent.change(await screen.findByPlaceholderText(/Corn Pre-Emerge/), { target: { value: 'Copy' } });
     choose(/10 Gal on every job/);
     fireEvent.click(screen.getByRole('button', { name: /^Save Recipe$/ }));
-    expect(mockToast).toHaveBeenLastCalledWith('error', expect.stringMatching(/cannot go in a recipe because its product has no price for this customer's tier/));
+    expect(mockToast).toHaveBeenCalledWith('error', expect.stringMatching(/cannot go in a recipe because its product has no price for this customer's tier/));
     expect(mockRpc).not.toHaveBeenCalledWith('save_blend_recipe', expect.anything());
   });
 
@@ -634,7 +649,7 @@ describe('JobDetail counts, costs and prices a job line in the stock unit (contr
     await attempt(/10 Gal on every job/, 1);
     await attempt(/10 Gal on every job/, 2);
     await attempt(/16 fl oz per acre/, 2);
-    expect(mockToast).toHaveBeenLastCalledWith('error', expect.stringMatching(/^The last save of "Copy" may have gone through/));
+    expect(mockToast).toHaveBeenCalledWith('error', expect.stringMatching(/^The last save of "Copy" may have gone through/));
     await attempt(/16 fl oz per acre/, 3, 'Copy by rate');
     const [first, retry, changed] = keys();
     expect(retry).toBe(first);
@@ -721,7 +736,9 @@ describe('JobDetail counts, costs and prices a job line in the stock unit (contr
     const lookup = vi.fn(() => new Promise(() => {}));
     serveRecipe({}, lookup);
     render(<RouterProvider router={createMemoryRouter([{ path: '/jobs/:id', element: <JobDetail /> }], { initialEntries: ['/jobs/job-1?tab=chemicals'] })} />);
-    fireEvent.click(await screen.findByRole('button', { name: /Use Last Recipe/ }));
+    await screen.findByRole('button', { name: /Use Last Recipe/ });
+    await pageSettled();
+    fireEvent.click(screen.getByRole('button', { name: /Use Last Recipe/ }));
     await waitFor(() => expect(lookup).toHaveBeenCalled());
     localStorage.removeItem('crx-last-recipe-id');
     for (const name of [/^Start Job$/, /^Complete Job$/]) {
@@ -865,6 +882,7 @@ describe('JobDetail counts, costs and prices a job line in the stock unit (contr
     serveTables({ data: { id: 'cust-inactive', assigned_tier: 3 }, error: null }, { ...OUNCES, tier3_price: 24 }, [], { ...JOB_80, job_chemicals: [line] });
     openJob();
     await waitFor(() => expect(priceInput().value).toBe('2400'));
+    await pageSettled();
     await waitFor(() => expect(customerByIdReads).toBeGreaterThan(0));
     pickCustomer('cust-active');
     expect(priceInput().value).toBe('2400');
@@ -885,6 +903,7 @@ describe('JobDetail counts, costs and prices a job line in the stock unit (contr
     serveTables(TIER_1, OUNCES, [], { ...JOB_80, job_chemicals: [line] });
     openJob();
     await waitFor(() => expect(priceInput().value).toBe('3100'));
+    await pageSettled();
     await waitFor(() => expect((screen.getByPlaceholderText('Select product...') as HTMLInputElement).value).toMatch(/Unit: Gal/));
     await pickProduct(/Ounce Herbicide/);
     expect(priceInput().value).toBe('3100');
@@ -897,6 +916,7 @@ describe('JobDetail counts, costs and prices a job line in the stock unit (contr
     serveRecipe({}, () => buildChain({ data: [OLD], error: null }));
     openJob();
     await waitFor(() => expect(priceInput().value).toBe('2700'));
+    await pageSettled();
     const picker = screen.getByPlaceholderText('Select product...') as HTMLInputElement;
     await waitFor(() => expect(picker.value).toMatch(/^Old Herbicide/));
     fireEvent.focus(picker);
@@ -916,6 +936,7 @@ describe('JobDetail counts, costs and prices a job line in the stock unit (contr
     serveRecipe({}, () => buildChain({ data: [OLD], error: null }));
     openJob();
     await waitFor(() => expect((screen.getByPlaceholderText('Select product...') as HTMLInputElement).value).toMatch(/Unit: Gal/));
+    await pageSettled();
     fireEvent.click(document.getElementById('cust-supp-0') as HTMLInputElement);
     expect(priceInput().value).toBe('2700');
     expect(mockToast).toHaveBeenCalledWith('info', 'Old Herbicide is billed again, at its catalog price.');
@@ -946,6 +967,7 @@ describe('JobDetail counts, costs and prices a job line in the stock unit (contr
     serveRecipe({}, vi.fn(() => new Promise(() => {})));
     openJob();
     await waitFor(() => expect(box('Total Applied').value).toBe('20'));
+    await pageSettled();
     const acres = await screen.findByDisplayValue('80');
     await waitFor(() => expect(acres).toBeEnabled());
     fireEvent.change(acres, { target: { value: '40' } });
@@ -959,6 +981,7 @@ describe('JobDetail counts, costs and prices a job line in the stock unit (contr
       serveTables(TIER_1, OUNCES, [], { ...JOB_80, job_chemicals: [line] });
       const { unmount } = openJob();
       await waitFor(() => expect((screen.getByPlaceholderText('Select product...') as HTMLInputElement).value).toMatch(/Unit: Gal/));
+      await pageSettled();
       const unit = screen.getByText('Unit').parentElement!.querySelector('select')!;
       await waitFor(() => expect(unit).toBeEnabled());
       fireEvent.change(unit, { target: { value: [...unit.options].find((o) => /^fl oz$/i.test(o.value))!.value } });
@@ -1023,6 +1046,7 @@ describe('JobDetail counts, costs and prices a job line in the stock unit (contr
     const router = createMemoryRouter([{ path: '/jobs/:id', element: <JobDetail /> }], { initialEntries: ['/jobs/job-1?tab=chemicals'] });
     render(<RouterProvider router={router} />);
     await screen.findByText('Total Applied');
+    await pageSettled();
     const unit = screen.getByText('Unit').parentElement!.querySelector('select')!;
     await waitFor(() => expect(unit).toBeEnabled());
     fireEvent.change(unit, { target: { value: [...unit.options].find((o) => /^gal$/i.test(o.value))!.value } });

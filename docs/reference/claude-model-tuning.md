@@ -39,11 +39,13 @@ The `compliance-reviewer` agent runs on `sonnet` at `high` (Mason, 2026-10-27): 
 
 `money-inventory-hunt.js` deliberately pins its finder and verifier calls to `high` until a real effort comparison proves a better setting. Do not change that based only on the table above.
 
-Current Claude models (December 2026): Fable 5.2 (`claude-fable-5-2`), Opus 5.5 (`claude-opus-5-5`), Sonnet 5.5 (`claude-sonnet-5-5`), and Haiku 5.5 (`claude-haiku-5-5`). Pin a model with the Claude Code aliases `fable`, `opus`, `sonnet`, or `haiku` rather than a dated ID, so agents, workflows, and `scripts/run-claude-review.mjs` follow each new release instead of going stale. Pin an exact ID only when a measurement depends on that exact model, and say so next to the pin.
+Current Claude models (December 2026): Fable 5.2 (`claude-fable-5-2`), Opus 5.6 (`claude-opus-5-6`), Sonnet 5.6 (`claude-sonnet-5-6`), and Haiku 5.5 (`claude-haiku-5-5`). Pin a model with the Claude Code aliases `fable`, `opus`, `sonnet`, or `haiku` rather than a dated ID, so agents, workflows, and `scripts/run-claude-review.mjs` follow each new release instead of going stale. Pin an exact ID only when a measurement depends on that exact model, and say so next to the pin. The `claude-review` staging scope is the standing case: its wrapper compares the requested ID with the model that answered, so each Opus release updates the pin in `.claude/commands/claude-review.md` and `docs/workflows/OPUS_FROZEN_REVIEW.md`.
 
-The July 2026 tuning was measured on Opus 5. Applying it to newer models (Opus 5.5, Fable 5.1) remains provisional but binding until a newer CRX harness review replaces it; a Fable or newer Opus session must not treat this guidance as Opus-only or skip it. Background and measurements: `docs/research/2026-07-25-opus5-harness-review.md`. The Codex equivalent of this document is `docs/reference/codex-model-tuning.md`.
+The July 2026 tuning was measured on Opus 5. Applying it to newer models (Opus 5.5, Fable 5.1) remains provisional but binding, and that covers Opus 5.6, Sonnet 5.6, Fable 5.2 and later releases, until a newer CRX harness review replaces it; a Fable, Sonnet, or newer Opus session must not treat this guidance as Opus-only or skip it. Background and measurements: `docs/research/2026-07-25-opus5-harness-review.md`. The Codex equivalent of this document is `docs/reference/codex-model-tuning.md`.
 
-Helpers (Mason, 2026-12-20): run delegated helpers on Opus 5.5 at `medium` effort for complex work and on Sonnet for simple work. This picks the model, and `medium` only for work the table above rates `medium`: any work the table rates `high` or `xhigh` keeps that effort.
+Helpers (Mason, 2026-12-20): run delegated helpers on Opus 5.6 (`opus`) at `medium` effort for complex work and on Sonnet 5.6 (`sonnet`) for simple work. This picks the model, and `medium` only for work the table above rates `medium`: any work the table rates `high` or `xhigh` keeps that effort.
+
+Opus 5.6 may start calling tools before it says what it plans to do, so post the short plan `AGENTS.md` asks for first. It can also read more than a research task needs: name the files or the question. Source: `https://platform.claude.com/docs/en/models/opus-5-6/whats-new-opus-5-6`.
 
 ## December 2026 guidance
 

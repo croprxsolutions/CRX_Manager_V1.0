@@ -569,7 +569,7 @@ Migration `20270310140000` limits browser writes to the existing `refresh_watchd
 
 ### Did my save happen? (safe-save trial, 2026-12-22)
 
-- `get_request_status(p_request_key text)` → jsonb `{state, operation?, record_id?}`. SECURITY DEFINER, authenticated EXECUTE, any active staff account, for its own `save_blend_recipe` and `create_delivery_with_items` requests only (migration `20270501190000_safe_save_request_status.sql`, not applied when written). Read-only. `state` is `in_progress`, `saved` (with the recipe's or delivery's id), `unclear`, `retired` or `not_found`. Only `saved` proves anything: `not_found` and `retired` do not mean that nothing was saved. The same migration keeps those two operations' receipts for 30 days; every other operation keeps its own expiry.
+- `get_request_status(p_request_key text)` → jsonb `{state, operation?, record_id?}`. SECURITY DEFINER, authenticated EXECUTE, any active staff account, for its own `save_blend_recipe` and `create_delivery_with_items` requests only (migration `20270502130000_safe_save_request_status.sql`, not applied when written). Read-only. `state` is `in_progress`, `saved` (with the recipe's or delivery's id), `unclear`, `retired` or `not_found`. Only `saved` proves anything: `not_found` and `retired` do not mean that nothing was saved. The same migration keeps those two operations' receipts for 30 days; every other operation keeps its own expiry.
 
 ### Saved delivery alerts
 

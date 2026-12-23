@@ -3905,13 +3905,22 @@ describe('QuoteBuilder', () => {
     });
 
     // HIGH 2: the levels stay with the lines, so a Firm line would hold stock for the new grower on save.
-    const FIRM_FOR_NEW_CUSTOMER = 'The customer changed. Firm lines stay Firm and will hold stock for South Farm when you save. Check each line\'s level.';
+    const firmWarning = (when: string) => `The customer changed. Firm lines stay Firm and will hold stock for South Farm ${when}. Check each line's level.`;
+    const FIRM_FOR_NEW_CUSTOMER = firmWarning('when you save');
+    const ANY_FIRM_WARNING = expect.stringMatching(/Firm lines stay Firm/);
+    const pickCustomer = async (search: string, name: RegExp, shown: string) => {
+      fireEvent.change(await screen.findByRole('combobox', { name: 'Customer' }), { target: { value: search } });
+      fireEvent.click(await screen.findByRole('option', { name }));
+      await waitFor(() => expect(screen.getByRole('combobox', { name: 'Customer' })).toHaveValue(shown));
+    };
     const pickSouthFarm = async () => {
       await screen.findByRole('group', { name: /Level for line 1/ });
-      const customerBox = screen.getByRole('combobox', { name: 'Customer' });
-      fireEvent.change(customerBox, { target: { value: 'South' } });
-      fireEvent.click(await screen.findByRole('option', { name: /South Farm/ }));
-      await waitFor(() => expect(customerBox).toHaveValue('South Farm'));
+      await pickCustomer('South', /South Farm/, 'South Farm');
+    };
+    const openFirmLine = (status: 'draft' | 'revised') => openLevels(status, (f) => ({ sections: [f.section], items: [{ ...f.item, confidence: 'firm' }] }));
+    const clearCustomer = async () => {
+      await screen.findByRole('group', { name: /Level for line 1/ });
+      fireEvent.click(screen.getByRole('button', { name: /^Clear customer/ }));
     };
 
     it('warns that Firm lines will hold stock for the new customer, beside the acres warning', async () => {
@@ -3924,7 +3933,56 @@ describe('QuoteBuilder', () => {
     it('does not warn about Firm lines on a customer change when no line is Firm', async () => {
       openLevels('revised', (f) => ({ sections: [f.section], items: [f.item] }));
       await pickSouthFarm();
-      expect(mockToast).not.toHaveBeenCalledWith('warning', FIRM_FOR_NEW_CUSTOMER);
+      expect(mockToast).not.toHaveBeenCalledWith('warning', ANY_FIRM_WARNING);
+    });
+
+    // The change is judged against the customer the quote was saved with: emptying the box first is still a change.
+    it('still warns when the Customer box was emptied before the new customer was picked', async () => {
+      openFirmLine('revised');
+      await clearCustomer();
+      await pickCustomer('South', /South Farm/, 'South Farm');
+      expect(mockToast).toHaveBeenCalledWith('warning', FIRM_FOR_NEW_CUSTOMER);
+    });
+
+    it('does not warn when the saved customer is picked back after the box was emptied', async () => {
+      openFirmLine('revised');
+      await clearCustomer();
+      await pickCustomer('Farm', /^Farm/, 'Farm');
+      expect(mockToast).not.toHaveBeenCalledWith('warning', ANY_FIRM_WARNING);
+    });
+
+    it('says a draft\'s Firm lines hold stock once the booking is sent, not on save', async () => {
+      openFirmLine('draft');
+      await pickSouthFarm();
+      expect(mockToast).toHaveBeenCalledWith('warning', firmWarning('once this booking is sent'));
+    });
+
+    // Save writes the section level on screen, so that level decides, with each line's own saved level.
+    it.each([
+      { saved: 'maybe', picked: 'Firm', warned: true },
+      { saved: 'firm', picked: 'Maybe', warned: false },
+    ])('goes by the section level on screen: saved $saved, now $picked', async ({ saved, picked, warned }) => {
+      openLevels('revised', (f) => ({ sections: [{ ...f.section, confidence: saved }], items: [f.item] }));
+      await screen.findByRole('group', { name: /Level for line 1/ });
+      fireEvent.click(screen.getByRole('radio', { name: picked }));
+      await pickSouthFarm();
+      if (warned) expect(mockToast).toHaveBeenCalledWith('warning', FIRM_FOR_NEW_CUSTOMER);
+      else expect(mockToast).not.toHaveBeenCalledWith('warning', ANY_FIRM_WARNING);
+    });
+
+    it('never warns on a new quote that is not saved yet', async () => {
+      const fixture = makeQuoteFixture('draft', 7);
+      mockFrom.mockImplementation((table: string) => buildChain({ data: table === 'customers' ? [QUOTE_FIXTURE_CUSTOMER, SOUTH_FARM]
+        : table === 'products' ? [fixture.product] : [], error: null }));
+      renderQuoteBuilder();
+      await pickCustomer('Farm', /^Farm/, 'Farm');
+      fireEvent.click(screen.getByRole('radio', { name: 'Firm' }));
+      fireEvent.click(screen.getByRole('button', { name: 'Add one' }));
+      fireEvent.click(await screen.findByRole('button', { name: 'Select product' }));
+      fireEvent.click(await within(await screen.findByRole('dialog')).findByRole('button', { name: /^Product/ }));
+      await screen.findByRole('spinbutton', { name: 'Quantity' });
+      await pickCustomer('South', /South Farm/, 'South Farm');
+      expect(mockToast).not.toHaveBeenCalledWith('warning', ANY_FIRM_WARNING);
     });
 
     // MED 4: a sent quote's form is locked, but its lines' levels still change at once.
@@ -3988,18 +4046,49 @@ describe('QuoteBuilder', () => {
       expect(within(dialog).queryByText(/stock/)).not.toBeInTheDocument();
     });
 
+    // The stock a section holds is what was saved: a Firm line removed on screen is still held until Save.
+    it('still says removing the section lets go of held stock after its saved Firm line was removed on screen', async () => {
+      openLevels('revised', (f) => ({
+        sections: [{ ...f.section, section_name: 'April' }, { ...f.section, id: 'section-2', section_name: 'June', sort_order: 1 }],
+        items: [{ ...f.item, confidence: 'firm' }, { ...f.item, id: 'item-2', section_id: 'section-2' }],
+        holds: [{ product_id: f.product.id, quantity: 10, expires_at: null }],
+      }));
+      await screen.findByText(/Held for this booking: 10 gal/);
+      fireEvent.click(screen.getByRole('button', { name: 'Actions for line 1 in April' }));
+      fireEvent.click(screen.getByRole('menuitem', { name: /^Remove line/ }));
+      fireEvent.click(within(await screen.findByRole('alertdialog', { name: 'Remove this line?' })).getByRole('button', { name: 'Remove line' }));
+      await waitFor(() => expect(screen.getAllByRole('group', { name: /Level for line/ })).toHaveLength(1));
+      fireEvent.click(screen.getByRole('button', { name: 'Actions for section April' }));
+      fireEvent.click(await screen.findByRole('menuitem', { name: 'Remove section…' }));
+      const dialog = await screen.findByRole('alertdialog', { name: 'Remove this section?' });
+      expect(within(dialog).getByText(/This quote is booked\. Saving takes this section off the grower's booking and lets go of the stock held for it\./)).toBeInTheDocument();
+    });
+
     // MED 12: a level change in flight owns the quote's version; a send behind it would fail stale.
     it('holds Mark as presented and Email to grower while a line\'s level change is pending', async () => {
       let finish!: (v: unknown) => void;
       openLevels('draft', (f) => ({ sections: [f.section], items: [f.item], levelRpc: () => new Promise((resolve) => { finish = resolve; }) }));
-      fireEvent.click(within(await screen.findByRole('group', { name: /Level for line 1/ })).getByRole('button', { name: 'Firm' }));
+      await screen.findByRole('group', { name: /Level for line 1/ });
+      const openPreview = async () => {
+        fireEvent.click(screen.getByRole('button', { name: 'Preview & send' }));
+        return screen.findByRole('dialog', { name: 'Preview and send' });
+      };
+      const sendButtons = (dialog: HTMLElement) => ['Mark as presented', 'Email to grower'].map((name) => within(dialog).getByRole('button', { name }));
+      // With no level change pending, both are on.
+      let dialog = await openPreview();
+      await waitFor(() => sendButtons(dialog).forEach((button) => expect(button).toBeEnabled()));
+      fireEvent.click(within(dialog).getByRole('button', { name: 'Close' }));
+      await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Preview and send' })).not.toBeInTheDocument());
+
+      fireEvent.click(within(screen.getByRole('group', { name: /Level for line 1/ })).getByRole('button', { name: 'Firm' }));
       await waitFor(() => expect(mockRpc).toHaveBeenCalledWith('set_quote_line_levels', expect.anything()));
-      fireEvent.click(screen.getByRole('button', { name: 'Preview & send' }));
-      const dialog = await screen.findByRole('dialog', { name: 'Preview and send' });
-      expect(within(dialog).getByRole('button', { name: 'Mark as presented' })).toBeDisabled();
-      expect(within(dialog).getByRole('button', { name: 'Email to grower' })).toBeDisabled();
+      dialog = await openPreview();
+      sendButtons(dialog).forEach((button) => expect(button).toBeDisabled());
+      // Email names no other reason to be off ("Updating the preview…", no email on file): the pending change is why.
+      expect(dialog.querySelector('#quote-email-blocked-reason')).toBeNull();
+
       await act(async () => { finish({ data: { row_version: 8, changed: 1, warnings: [] }, error: null }); });
-      await waitFor(() => expect(within(dialog).getByRole('button', { name: 'Mark as presented' })).toBeEnabled());
+      await waitFor(() => sendButtons(dialog).forEach((button) => expect(button).toBeEnabled()));
     });
   });
 

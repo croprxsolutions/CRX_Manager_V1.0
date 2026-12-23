@@ -219,6 +219,13 @@ const withLineLevels = (sections: LocalSection[], levels: Record<string, QuoteLi
   savedId: (item: LocalItem) => string | null | undefined = (item) => item.id) =>
   sections.map((s) => ({ confidence: s.confidence, quote_items: s.items.map((i) => { const itemId = savedId(i); return { confidence: itemId ? levels[itemId] ?? null : null }; }) }));
 
+// Each section's saved rows by section key (T1.1): what the booking holds until the next save, whatever is edited since.
+const savedRowsBySection = (sections: LocalSection[], saved: ReadonlyMap<string, { id: string; productId: string }>) =>
+  new Map(sections.map((sec) => [sec._key, sec.items.flatMap((item) => {
+    const row = saved.get(item._key);
+    return row && row.productId === item.product_id ? [{ id: row.id, productId: row.productId }] : [];
+  })]));
+
 type CalcMode = 'rate_acres' | 'units_direct';
 
 // Keeps the reason-bearing retry key safely below PostgreSQL B-tree entry limits.
@@ -867,6 +874,8 @@ function QuoteBuilder() {
   const customerIdRef = useLatestRef(customerId);
   // Whether a customer was picked since the open quote loaded (picking one and back still counts).
   const customerPickedSinceLoadRef = useRef(false);
+  // The customer this quote was last loaded or saved with: what a pick is a change from (Sol r6 HIGH 2).
+  const savedCustomerRef = useRef<{ quoteId: string; customerId: string | null } | null>(null);
   const [{ tier, appliedTierCustomerId }, setPricingTier] = useState<{ tier: number; appliedTierCustomerId: string | null }>({
     tier: 1, appliedTierCustomerId: null,
   });
@@ -1263,6 +1272,16 @@ function QuoteBuilder() {
   // The render-side copy of savedLineIdsRef, set with it on load and on each save. A line added and
   // saved since the page loaded has no local id, so the price lock names it from here.
   const [savedLineIdByKey, setSavedLineIdByKey] = useState<ReadonlyMap<string, { id: string; productId: string; price: number }>>(new Map());
+  // Each section's saved rows, set with it on load and on each save.
+  const [savedSectionRows, setSavedSectionRows] = useState<ReadonlyMap<string, { id: string; productId: string }[]>>(new Map());
+  // What a loaded quote holds as saved: each line's row, each section's rows and the customer.
+  const installLoadedRows = useCallback((q: { id: string; customer_id: string | null }, loaded: LocalSection[]) => {
+    savedLineIdsRef.current = new Map(loaded.flatMap((s) => s.items).filter((item) => item.id)
+      .map((item) => [item._key, { id: item.id as string, productId: item.product_id, price: item.price_per_unit }]));
+    setSavedLineIdByKey(new Map(savedLineIdsRef.current));
+    setSavedSectionRows(savedRowsBySection(loaded, savedLineIdsRef.current));
+    savedCustomerRef.current = { quoteId: q.id, customerId: q.customer_id };
+  }, []);
   // Item 11: a rep's cost-rise flags per saved line id (no cost numbers).
   const [costAlerts, setCostAlerts] = useState<ReadonlyMap<string, CostAlert>>(new Map());
   const priceLockLineOf = useCallback((item: LocalItem): PriceLockLine => {
@@ -1283,9 +1302,11 @@ function QuoteBuilder() {
   // A line's effective level (T1.1): its own saved level, else the section level given (as saved, or as on screen).
   const lineLevelUnder = (item: LocalItem, sectionLevel: BookingConfidence | null | undefined) =>
     effectiveLineLevel({ confidence: lineLevels[lineSavedId(item) ?? ''] ?? null }, { confidence: sectionLevel });
-  // The products a section's saved Firm lines hold stock for: only Firm lines hold.
-  const firmProductIds = (sec: LocalSection) => Array.from(new Set(sec.items
-    .filter((item) => !!lineSavedId(item) && lineLevelUnder(item, sec.confidence_loaded) === 'firm').map((item) => item.product_id).filter(Boolean)));
+  // The products a section's saved Firm lines hold stock for: only Firm lines hold. Read from the saved rows, so a
+  // line removed or switched to another product on screen still counts until Save lets its stock go.
+  const firmProductIds = (sec: LocalSection) => Array.from(new Set((savedSectionRows.get(sec._key) ?? [])
+    .filter((row) => effectiveLineLevel({ confidence: lineLevels[row.id] ?? null }, { confidence: sec.confidence_loaded }) === 'firm')
+    .map((row) => row.productId)));
   // The database's re-send rule as the page can see it (src/lib/quotePriceLock.ts).
   const unsentChange = useMemo(() => unsentQuoteChange({
     lastSent: lastSentVersion,
@@ -2086,12 +2107,7 @@ function QuoteBuilder() {
     setSplitNote(null);
     autoSplitRef.current = q.commission_split ?? { splits: [] };
     setQuoteCreatedAt(q.created_at || null);
-    savedLineIdsRef.current = new Map(
-      localSections.flatMap((s) => s.items)
-        .filter((item) => item.id)
-        .map((item) => [item._key, { id: item.id as string, productId: item.product_id, price: item.price_per_unit }]),
-    );
-    setSavedLineIdByKey(new Map(savedLineIdsRef.current));
+    installLoadedRows(q, localSections);
     setLoadedSections(localSections);
     const loadedLineLevels = Object.fromEntries(dbItems.map((item) => [item.id, item.confidence ?? null]));
     setLineLevels(loadedLineLevels);
@@ -2151,7 +2167,7 @@ function QuoteBuilder() {
     const loadGeneration = ++initialLoadGenerationRef.current;
     setInstalledLoadGeneration(loadGeneration);
     return true;
-  }, [toast, navigate, resetSaveQuoteKeyFor, isAdmin, refreshPriceChanges, setLoadedSections]);
+  }, [toast, navigate, resetSaveQuoteKeyFor, isAdmin, refreshPriceChanges, setLoadedSections, installLoadedRows]);
 
   const reloadAfterStaleSave = useCallback(async () => {
     if (!quoteId) return false;
@@ -2341,6 +2357,17 @@ function QuoteBuilder() {
       : item)),
   });
 
+  // The levels stay with the lines: a Firm one would hold stock for the new grower (Sol r6 HIGH 2). The change is
+  // judged against the customer the quote was saved with, so emptying the box first is still a change, and by the
+  // levels Save would write: the section's on screen, with each line's own saved level.
+  const warnFirmForNewCustomer = (cust: QuoteCustomer) => {
+    const saved = savedCustomerRef.current;
+    if (!quoteId || saved?.quoteId !== quoteId || !saved.customerId || saved.customerId === cust.id) return;
+    if (!sections.some((sec) => sec.items.some((item) => !!item.product_id && lineLevelUnder(item, sec.confidence) === 'firm'))) return;
+    // A draft holds nothing until it is sent.
+    toast('warning', `The customer changed. Firm lines stay Firm and will hold stock for ${cust.farm_name} ${currentStatus === 'draft' ? 'once this booking is sent' : 'when you save'}. Check each line's level.`);
+  };
+
   const handleCustomerChange = (cust: QuoteCustomer | null): boolean => {
     if (!cust) {
       // Clearing is the first half of a change: flag now, so clear-then-pick cannot skip the check (Sol round 10).
@@ -2384,10 +2411,7 @@ function QuoteBuilder() {
     } else if (customerChanged && sections.some((sec) => sec.items.some((item) => (item.acres ?? 0) > 0))) {
       toast('warning', 'The customer changed. Check the acres highlighted in yellow.');
     }
-    // The levels stay with the lines: a Firm one would hold stock for the new grower on save (Sol r6 HIGH 2).
-    if (customerChanged && sections.some((sec) => sec.items.some((item) => !!item.product_id && lineLevelUnder(item, sec.confidence_loaded) === 'firm'))) {
-      toast('warning', `The customer changed. Firm lines stay Firm and will hold stock for ${cust.farm_name} when you save. Check each line's level.`);
-    }
+    warnFirmForNewCustomer(cust);
     return true;
   };
 
@@ -3680,6 +3704,7 @@ function QuoteBuilder() {
       // the sentence true, and it is why the reset now sits below it rather than
       // above the assert as it did on main.
       if (editingSessionChanged()) return null;
+      savedCustomerRef.current = { quoteId: savedQuoteId, customerId };
       // save_quote rewrites every line; install the id each one now has so the
       // next save can name it. A line switched to another product while this save
       // was in flight gets none, so it is still sent unnamed. A reply without the
@@ -3710,6 +3735,7 @@ function QuoteBuilder() {
         }
         savedLineIdsRef.current = savedLineIds;
         setSavedLineIdByKey(new Map(savedLineIds));
+        setSavedSectionRows(savedRowsBySection(sections, savedLineIds));
         // A saved fill counts as the rep's acres: the section box no longer refills it.
         setSectionAcresFilled((prev) => new Map([...prev].filter(([key, acres]) =>
           !sentLineProducts.has(key) || acresFilledAtSend.get(key) !== acres)));

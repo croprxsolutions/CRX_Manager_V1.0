@@ -1,110 +1,216 @@
-# Behavior contract: field billing from sprayed work
+# Behavior contract: billing a field job from acres sprayed (slice 3)
 
-**Master copy (2026-11-24).** Self-contained; replaces every earlier draft (git history keeps them). Newest answers only. Business rules: `SPEC.md` stages 8–10 and section 9; numbers: `SCENARIOS.md` + `scenarios-calc.py`; who pays, grants, retry keys and rollout: `CONTRACT-who-pays.md`; order and gates: `BUILD-PLAN.md`.
+**Master copy, rewritten 2026-12-22.** Replaces every earlier draft (git history keeps them). **Nothing here authorizes building: slice 3 needs a separate go from Mason.** Numbers: `SCENARIOS.md` and `scenarios-calc.py`. Who pays: `CONTRACT-who-pays.md` (FP-1 is live). Review and corrections: `docs/plans/2026-12-21-field-25-lite-CONTRACT.md` on branch `claude/field-25-lite` ("2.5" below).
 
-## Facts (checked in code; re-check read-only before building)
+## Outcome
 
-- Four routes bill field work today with different math (KI-198): the field-app location save, the per-line Split Billing save, the job transfer (`transfer_job_to_invoice`) and the blend-ticket invoice.
-- The job route bills **planned** acres (`job_fields.acres_to_treat`, KI-185) and sets `jobs.status = 'invoiced'` when it drafts.
-- The per-line engine (`field_app_billing_sets`, `field_app_billing_lines`, `invoice_line_shares`, `compute_line_split_allocation`, `20260720214000`) is live and switched on (`per_line_split_billing_enabled`) but has never billed a real invoice. Its split is largest-remainder, which is **not** the chemical-sale rule; so is the staging-only `20270226150000` transfer change.
-- Chemical-sale split invoices (`_bill_split_line_shares`, `20261215110000`, applied 2026-11-09): the rule in `SPEC.md` section 9; quantities in 1/10000 units, whole hundredths when the share allows, else 4 places (negatives take the 4-place branch). Chemical sales also have a per-sale tax checkbox (`20270109100200`, applied live 2026-11-21).
-- `field_app_billing_lines` allows a `fuel_surcharge` line kind (`compute_fuel_surcharge_cents`, `src/lib/fuelSurcharge.ts`, a Settings value).
-- Service prices: `application_services.default_rate_per_acre_cents` and `cost_per_acre_cents`; `customer_application_rates` (customer, service, season).
-- A rep can post only their own invoices today; Split Billing creates zero-dollar payer invoices.
-- Two invoice PDF builders: `src/lib/invoicePdf.ts` (browser print) and `supabase/functions/_shared/pdf/invoicePdf.ts` (email, through `send-email`; deploying it needs Mason's yes).
-- No product sell-price history table exists; the job's line keeps its own price (`job_chemicals.price_per_unit_cents`).
+The office opens a closed field job, sees exactly what each payer will be billed, and presses one button. CRX makes one unposted invoice per payer. Posting, payments, statements and printing then work as they do today.
 
-## The rules
+**The rule (Mason, 2026-12-21):** bill = the job's rate × the acres actually sprayed. When the tanks used more than 5% above or below that, the office picks planned, actual or a typed amount for that product. Tank amounts never change a bill by themselves. Stock always comes off the real tank amounts.
 
-| # | Rule | Source |
-|---|---|---|
-| B1 | Invoices are made **only when the job is closed** (`completed`) and every load it shares with another job is **settled**: its leftover is recorded and every job on it is Ready for review or closed (S16). The office can settle a load by hand with a reason (it records the leftover as best known), which settles it for every job on it; nothing else bypasses B1 | G2, Sol 6 |
-| B2 | **Bill what went in the tank** (Mason 2026-11-24): per load and product, used = final contents + carried in − carried out − to tote (never below 0), split across the load's jobs by acres, then over the fields it sprayed by acres logged (S1, S4, S4b, S15, S17). The engine prices from `field_job_product_usage` (one exact billable total per job and product, `CONTRACT-review-checks.md` 1.3) and never recomputes it; `field_job_usage` is the per-segment display reader. Service = each field's **sprayed acres**, counted once per work entry however many loads or products it had, only when the job's application service bills the customer (S32, S33). Each real pass bills its own service acres (M8). Never planned acres; the recipe is the plan and the 5% check only. Only a Customer-vendor line bills $0; every other vendor line bills like a normal CRX sale [D1, Sol 4/5, M5, M8, 2026-11-29 #2738] |
-| B3 | **Money the chemical-sale way:** (1) each product, and service, is priced **once per job**, total exact quantity × price rounded half up once; all lines add up to that once-rounded amount; (2) that total is shared across the fields by quantity (acres for service) in the **spray order saved on the draft when it is made** (a later reorder changes cents only through a logged refresh): every field but the one with the most is floored to the cent, that one takes the rest (ties: earlier in spray order); a field with several split lines (B5) shares its part the same way, ties to the earlier spray date; (3) each field line is shared across its payers by `_bill_split_line_shares`'s rule with **the job's customer as main customer**, cents and quantity, as live. A line stores its quantity at 4 decimals (half up); cents are never recomputed from stored quantity × price. Field-only: a payer share too small for 0.0001 of a unit keeps its cents with quantity 0 instead of refusing. Built as a new field allocator that mirrors `_bill_split_line_shares`, with a test that both give the same cents and units on the same inputs (`scenarios-calc.py` `live_split` cases). Pins: 1 gal at 10.01 over two equal fields = 5.01 + 5.00; thirds of 603.75 = 201.27 / 201.24 / 201.24 | SPEC 9; SCENARIOS rules 1–4 |
-| B4 | **No flat fee and no fuel charge** on job-sourced field invoices: `flat_fee` and `fuel_surcharge` lines are refused by the server | Sol 67, 2026-11-24 c |
-| B5 | Each work entry uses the field split in force on its **spray date** (the Central date of its start time; a pass past midnight keeps its start date); a field sprayed across a split change gets one line per split (S7). Products use **product shares**, service **application shares**. Precedence: job office split (with reason, for every spray date) → field split on the spray date → 100% to the grower the field was added under. A legacy job share row bills as an office split; a version with `history_known = false` bills as stored and the draft says so | Q3, Sol 41, A1, GR5 |
-| B6 | **Prices:** locked quote or booking prices carry forward. Otherwise, on the job's **first spray day** (Central date of the first entry with acres above zero) each unlocked product's current price is copied onto the job's line; that is the job's **one price per product**. The **service rate** is the job customer's season rate for the job's service (`customer_application_rates`, season = `jobs.season`) if set, else the service's default rate, copied the same day; one rate per job. The copy is made by the work-entries PR when the first entry with acres is saved; a late paper entry takes the price on the day it is entered, and the draft shows that date. A substitute's price, and the price of any other product not in the job's recipe, is copied when the load that adds it is confirmed (matching work-entries settlement 6 and the review-checks contract). A price edit (with a reason) applies to that product on the whole job. A logged **price refresh** moves unlocked, unedited prices and the service rate to today's; it never touches locked or office-edited prices. A substitute with no price drafts with that line unpriced (`invoices.pricing_pending`); the set cannot post until the office prices it (M9). A correction that moves the first spray day flags open invoices; it does not reprice them | Sol 66, M2, M9, S8, 2026-11-24 c, i |
-| B7 | **A payer whose total is $0 gets no invoice.** Every payer's lines, quantities and cents are kept in `field_app_billing_line_payers` whether or not an invoice is made. Customer-vendor lines print at $0 on a payer's invoice that has other lines (S9, S10); other vendor lines keep their normal CRX-sale prices. A payer with an unpriced line gets an invoice (`pricing_pending`) even while their total is $0. A set where every payer is $0 is still made, with no invoices: the job becomes `invoiced` and leaves the unbilled list | 2026-11-24 e; 2026-11-29 #2738 |
-| B8 | **No sales tax** and no tax checkbox. Each payer invoice has an **internal note** (`invoices.internal_notes`: never in either PDF, the email body or statements) and a **customer note** (`header_notes` / `footer_notes`, printed as on chemical invoices). Notes stay with that payer's invoice through saves, unpost and repost, and are copied to a replacement invoice | Sol 48; 2026-11-24 g |
-| B9 | Any admin or sales rep may open, save, refresh and post a **field** payer set. Each payer invoice pays commission to that payer's customer rep, by the existing formula on that invoice's own profit (per-payer cost = its own lines' cost, as chemical splits do; a line's cost uses the same cost source chemical-sale lines use, Customer-vendor lines have $0 cost, other vendor lines use normal CRX cost, shared across fields and payers by the B3 rule and stored on the line), recorded at posting; unpost and repost never leave two records; a B11 credit reverses the credited invoice's commission as chemical-sale credits do | F2, 2026-11-24 e; 2026-11-29 #2738 |
-| B10 | Invoice date defaults to the posting day (Central); the office may set an earlier one; the server refuses a date after the posting day; the month-close check uses the invoice date. The draft shows due date, season, terms and rep as estimates; posting fixes all of them on each invoice (S28) | GR7 |
-| B11 | **Posted corrections:** while no payment, prepay, credit or write-off is on any invoice in the set and the month is open, unpost the whole set, fix, repost. Otherwise, as chemical sales do today: each payer whose dollars changed gets a credit for what remains on their original invoice (after earlier credits and write-offs) and a new invoice; in order: the payment is unapplied from the original, the credit is made, then the payment is applied to the new invoice up to its balance, any remainder staying on that customer's account as credit; a payer who drops to $0 gets only the credit (their payment stays as account credit); each correction works from each payer's current invoice (the newest in its replace chain); a payer newly owing gets a new invoice in the set; a payer whose dollars did not change is untouched. Labels: an invoice whose **printed total** changes is marked **"Corrected"** (the office chooses whether to re-send); any changed line or field detail with the same total is flagged but not labelled; money moves only when dollars change. Each post is a new revision of the set; the old posted version (lines, field names, terms, dates) stays readable from the snapshot. The whole correction is one transaction, retry-safe (S24, S25) | D9, Q10, M3, 2026-11-24 e |
-| B12 | Correcting a spray record or load after drafting or posting flags every draft or posted invoice whose amounts would change or that carries that field; it never changes them (S26). Any edit to a job's work entries or loads (including work on a load it shares) marks that job's drafts stale; a stale draft is refreshed before it can post. An office correction after close adds a corrected version of that field's legal record; the original stays readable. The office correction has its own narrow permission; `JOB_INVOICED_LOCKED` stays for everyone else | Sol 47 |
-| B13 | A hand-typed invoice (no job) naming the same field, `application_date` and product as a job's work (each work entry's own spray date, not the invoice header) warns (note optional), checked when either is saved; one with no field or date is not compared. Billing the same job twice is refused (S29) | B04 |
-| B14 | **Billing switch-on date:** `app_settings` `field_billing_start_date`, set once by an admin with Mason's yes once the whole field app is live; the server refuses any later change, under a lock, whether or not drafts exist. No date set = every job-sourced field draft is refused. A job whose first spray day is before the date (on the date counts as after) is never drafted in CRX (billed in Chem Man); the date is absolute. **Any job open at the switch-on, and any job on the `at_completion` stock path, is finished and billed in Chem Man** (Mason: no job will be mid-work at the switch). A job marked billed in Chem Man (`job_external_billings`, `CONTRACT-who-pays.md` FP-4) is refused too. The date is checked when the set is first made, so a later spray-date correction never strands a set; posting re-checks the Chem Man mark under the job lock (S31) | M5, GR11, 2026-11-24 k |
-| B15 | **Application service** decides the service line: the "bills the customer" flag and outside company **copied onto the job** when the service is picked (a later change to the service does not move old jobs). "Not billed" writes no service line; products still bill under B2 (S32, S33) | 2026-11-24 f |
-| B16 | Field invoices take no product returns (the product was sprayed); a return on a field-set invoice is refused; money corrections go through B11 only, which never moves stock | Sol 24 |
+**Not in this version:** changes to how invoices are built or printed, new crew screens, automatic billing of tank amounts, a price per payer, fuel charges, flat fees, sales tax.
 
-**Spring, not February:** per-payer prices on one field (M2); blend-ticket invoices on this engine; orders and deliveries reading field shares.
+## Facts
 
-## Every route after the engine lands
+Checked in `origin/staging` at `4b267ab220` and 2.5 at `44cc66f105` (PR 4479, open; re-check both before building).
 
-| Record or route | Rule |
+- Production had 0 jobs, 0 invoices and 0 per-line billing sets on 2026-12-22 (read-only count), with `field_batch_stock_enabled` off. There are no old records to convert.
+- A job that takes stock by tank (`jobs.stock_path = 'batch'`) cannot be billed by any route today. Trigger `a3_refuse_batch_invoice_before_billing` (`20270417120000`) refuses `completed` → `invoiced` unless the transaction setting `crx.field_billing` holds the job id. Nothing sets it. It was left there for this slice.
+- 2.5 gives one quantity per product per job (`_field_job_usage_lines`, `field_job_billing_ready`), sprayed acres per field (`_field_job_field_acres`) and the office's planned / actual / typed picks (`field_job_billing_decisions`). It leaves pricing to this slice.
+- First-spray-day prices are already stored: `field_job_price_snapshots` (the job customer's tier price) and `field_job_service_rate_snapshots` (`20270417120000`).
+- `job_chemicals.price_per_unit_cents` holds the price on the job screen. Nothing records whether a person typed it or the screen filled it in.
+- `job_field_shares` holds a split per field on the job. The job screen fills it from Field Setup and lets the office edit it. Nothing records whether it was edited.
+- A field's split by date is live: `field_billing_split_versions`, read with `_field_split_in_force_20270303(field, date)`. Until FP-4, `set_field_billing_split` refuses different product and application shares for one payer (`FIELD_SPLIT_SHARES_MUST_MATCH_UNTIL_FP4`, `20270305190000`).
+- Today's job transfer (`transfer_job_to_invoice`, latest body `20270420150100`) already makes one unposted `field_application` invoice per payer, linked by `invoice_group_id`. A group posts and unposts all or none (`post_invoice_group`, `unpost_invoice_group`). `void_invoice` voids one member; when the last live member goes, the job returns to `completed`.
+- **Gap:** no screen sends an unposted job group back to the job. Today's only way is to post it and void each invoice.
+- **Gap:** a credit memo needs a product return tied to an order (`RETURN_ORDER_REQUIRED`), so a field job's invoice has no credit route.
+- `save_invoice` keeps a line's cents when its quantity and price are unchanged (`20270416180000`), so opening and saving a split invoice does not re-round it.
+- An `office` role exists beside `admin` and `sales_rep` (`20270405130000`): it may post, but 2.5 lets only admins and sales reps work on field jobs.
+- The below-cost wall (`_enforce_below_cost_line`, `20270501100000`) judges every invoice line against today's catalog cost. An admin may approve with a typed reason, logged in `below_cost_approvals`. The job transfer adds its own stricter check with no override (Mason, 2026-11-21).
+
+## Decisions this follows
+
+| Decision | Where |
 |---|---|
-| New job invoices (`transfer_job_to_invoice`) | This engine (B1–B16) for batch-path jobs |
-| Per-line Split Billing save on a job-sourced invoice | Same engine; edits re-checked on the server |
-| Old-path jobs (none live after the reset) | Today's routes, test only; refused once `field_billing_start_date` is set |
-| Converted old drafts (`legacy_fixed`), old posted invoices once unposted, and hand-typed invoices (no job) | Keep today's per-line rules; editable; never refreshed from a field; hand-typed field work warns on overlap (B13) |
-| Field-app location save | Retired; refuses with a pointer to the job route |
-| Blend-ticket invoice | Refused for batch-path jobs; unchanged for others until spring |
-| Every invoice mutation (`save_invoice`, `delete_invoices`, void, `unpost_invoice`, `post_invoice`, batch posting, credit memos, returns, write-off) | Refuses a single member of a field set outside the set functions. Deleting an unposted set is set-wide, clears the job's billing link and returns the job to `completed` in the same transaction; voiding a posted member goes through B11 |
-| Payments and prepay | The normal payment and prepay screens work on one payer's posted field-set invoice, taking the set's locks (Authority and timing › Locks); a payment or prepay on any member then blocks unposting the set (B11) |
+| Bill = rate × sprayed acres; office picks when over 5% off; invoices never change by themselves; admin corrects "the normal way" | Mason 2026-12-21 (2.5 contract) |
+| One price per product per job; no fuel charge | Mason 2026-11-24 c |
+| Bill the job screen's price. If the customer has a quote for that product at another price, sent or not, the office is told and picks | Mason 2026-12-22 |
+| Pay by Field Setup's split on the spray day; the job's own split is one click away | Mason 2026-12-22 |
+| Admins and sales reps may bill a field job below cost, with a logged reason | Mason 2026-12-22 |
+| Rounding follows chemical sales: other payers round down, the job's grower takes the rest | Mason 2026-11-24 a |
+| The split in force on the day a field was sprayed decides who pays; a field with no split bills its own grower | SPEC Q3, GR5 |
+| A $0 payer gets no invoice; each payer's invoice pays that payer's own rep | Mason 2026-11-24 e |
+| Service rate = the customer's season rate, else the service's default | Mason 2026-11-24 i |
+| Products marked Customer bill $0; every other vendor is only a label | Mason 2026-11-29 |
+| Billing starts on one date; work sprayed before it was billed in Chem Man | Mason 2026-11-24 k |
 
-## Storage
+The per-grower prices in KI-198 (2026-11-21) lose to "one price per product per job" (2026-11-24 c) for these jobs. The 2026-12-07 answers Q1, Q3 and Q6 that held bills on tank problems lose to the 2026-12-21 rule. "Every product is priced at its first spray day" (2026-12-06) loses to the job screen's price (2026-12-22) and now covers only products with no price on the job.
 
-- **One field per billing line:** `field_app_billing_lines` gains `field_id`; a product over two fields is two lines, grouped under one heading on screen and PDF. A line's stable key is (set, field, product or service, product source (CRX stock or vendor), split source); hand edits stay on that line. A refresh that splits or merges lines drops hand edits on those lines only; its before-and-after shows them before it saves and the refresh log lists them. A quantity edit (B03) is per load and product: it replaces that load's used amount with the measured one, shown beside the raw used amount, and the cents are rerun through the allocator. A line with no single field (converted old lines) has `field_id` blank and is never re-split from a field.
-- **Draft tables** (shared grants matrix; office read; writes by RPC only):
-  - `field_app_billing_line_sources` (one row per work segment; a line can have many, one per spray date): line, field, acres, spray date, work-entry and load-revision ids, source (`field_version` with version id, `job_override`, `legacy`, `grower_fallback`, `legacy_fixed`) and the full source payer list with both share sets.
-  - `field_app_billing_line_payers`: line, customer, micro-percent, quantity, cents, override reason, `hand_edited`. The draft's source of truth (B7); `invoice_items` and `invoice_line_shares` are regenerated from it on every save; readers use its stored cents.
-- **Stable line ids:** saves update lines in place, insert only new ones, delete only lines the office removed.
-- **Posted record:** the append-only `invoice_line_share_snapshots` gains a **post revision** and, per line and payer, field name, spray date, source and version, the full eligible set, override reasons, quantity, cents and cost, plus the invoice's date, season, terms, due date, rep, customer note and "Shared with" names. Each post is a new revision; credits point at the revision they reverse.
-- **Refresh log** `field_split_refresh_log`: per refreshed line, payers and shares before and after, the spray order before and after, scope, who, when, why. `refresh_split` gains its `invoice_draft` mode; nothing else re-reads a field's split for an existing draft.
-- **Payer eligibility** (Q1): each line's eligible set is the payers in its snapshot; any of them may be re-weighted, including from 0% back up; a payer outside it is added to the field first, then brought in by a logged refresh.
-- **Credits** reverse the named posted revision's remaining cents per line and payer, reduced under a row lock, so two corrections of a 1-cent line credit 1 cent in total. The set (`field_app_billing_sets`) is the job's one billing link; each payer invoice records the one it replaces, so the job is never billable twice and never stuck.
+## Rules
 
-## Authority and timing
+| # | Rule |
+|---|---|
+| R1 | **Quantity.** Each product's quantity is 2.5's billable quantity for the job, read again at the moment of billing; a pick of 0 means it is not billed. Service quantity is the sprayed acres. Every kept pass counts; planned acres are never billed |
+| R2 | **Price.** One price per product per job: the one the office picked or typed for this job; else the job screen's price; else (blank or $0 there, or a substitute not on the job) the stored price for the first day it was sprayed. Job prices are turned into the stock unit as today's transfer does (`_job_transfer_line_price_20270207`). **The office must pick** when the job lists the product at two prices, or when the job's customer has a quote for it at a different price. That means any quote, sent or not, that is not deleted, declined or cancelled, was written on or before the first spray day and had not expired by it. The preview lists each price with its source (job, quote number and whether it was sent, spray-day list) and the office clicks one or types another. A quote at the same price asks nothing. A product whose stock unit changed after it was sprayed cannot be billed until the unit is put back |
+| R3 | **Service.** The stored first-spray-day rate × sprayed acres. No service line when the job's copied `application_service_bills_customer` is false or the job has no service. A missing or $0 rate needs an office rate |
+| R4 | **One rounding.** Exact quantity × price is rounded half up to a whole cent once per product per job, and once for service. That cent amount is the bill; printed quantities are rounded to 4 decimals, so quantity × price on one payer's line can differ from its amount by a few cents, as split invoices do today |
+| R5 | **Who pays.** Every pass counts its acres × the payer's share of that field on that spray day (product share for products, application share for service). A split saved slightly off 100% is scaled to 100% first. A product billed as **actual or typed** counts what each pass's tank put on the field instead of the acres, so a swapped product is paid by the fields that got it. Only CRX's own supply counts, never the customer's. If any of those amounts is unknown, or no tank held it, acres are used. Other payers' cents and 4-decimal quantities round down and the job's customer takes the rest. If the job's customer has no share of the line, the largest share takes the rest (ties: lowest customer id). On a priced product, no cents means no line; a payer who owes a cent shows at least 0.0001 |
+| R6 | **Which split.** Field Setup's split on the spray day. If the job screen's saved split for a field names different payers or differs by more than 0.01 percentage points, the preview shows both, with each payer's dollars, and the office may pick "Use the job's split" for that field, for all its spray days (Mason, 2026-12-22); it must total 100%. A field with no split bills `fields.customer_id`; an extra field with no split bills the grower it was added under |
+| R7 | **Lines.** Each payer's invoice has one line per product and one service line, built and printed as job invoices are today, with only that payer's fields and acres (application-share acres, or product-share acres when they have no service). A product's "total applied" is its line's quantity, never acres × rate; the rate prints only when it was billed as planned. Application date = first spray day. A customer-supplied product is its own line at $0 with no cost: the job's rate × acres, or what the tanks held if it is not in the recipe. If CRX also supplied some, the CRX part is a normal line |
+| R8 | **$0.** Customer-supplied and marked no-cost products are always $0. Any other $0 price needs an office price of $0 with a reason. A payer whose total is $0 gets no invoice. A job whose whole total is $0 is refused (`NOTHING_TO_BILL`), stays `completed` and is labelled "Nothing to bill" |
+| R9 | **Cost and below cost.** Each CRX line records billed quantity × today's catalog cost, as job invoices do now (stock keeps the real tank amount). If a price is below that cost, whoever bills, **admin or sales rep**, types a reason, which is logged under their name (Mason, 2026-12-22). A rep is told the price is below cost, never the cost. This covers field job billing only; the wall stays admin-only everywhere else, including a later edit of the invoice. A product whose catalog cost is missing or not a whole cent must be fixed there first, and the preview says so |
+| R10 | **When.** Only a closed tank-stock job that 2.5 calls ready, whose first spray day is on or after `field_billing_start_date`. With no date set, nothing can be billed. A job CRX has already billed once stays billable here even if its first day is corrected to before the date. A tank warning never blocks |
+| R11 | **Once.** A job with a live invoice cannot be billed again. A billed or live-invoiced blend ticket on the job refuses, as today |
+| R12 | **After billing.** Nothing changes an invoice by itself. "Usage changed" recalculates with the billed prices and the way each product was billed (planned, actual or typed) and shows each payer's difference in fields, quantity and cents. A product now over 5% off plan is marked "needs a pick to bill again"; a new product with no price is named without a dollar guess. "Invoice edited" shows when a live invoice's lines differ from what was billed. Both are worked out when the page opens, so they clear themselves |
 
-- Invoice creation: admin or sales rep. The server checks B1, B14 and the one-set-per-job link under a row lock on the job, so two transfers with different keys create one set. A retry with the same key returns the same set. A set is created in one transaction: all payers or none.
-- Edits before posting: admin or sales rep, with a reason on price, quantity and date edits. Each override (share, quantity, price, invoice date) is a named field the server checks; prices, acres, rates and eligibility are derived on the server, never trusted from the screen.
-- A save regenerates set membership (a payer who drops to $0 loses their invoice; their notes are kept on the set per payer and copied back when they return; one who gains a cent gets one). Every set action (save, refresh, post, unpost, delete) sends the set revision it read; an older one is refused ("someone else changed this; reload") (S23); a replayed successful request returns its first result.
-- **Locks:** every set action, and every payment, prepay, credit, write-off or void writer that touches an invoice in a field set, locks the job row, then the set's invoice rows `FOR UPDATE` in id order, before checking anything; posting checks the invoice date through `check_period_open`, which takes the same accounting-month lock month close takes (`20261103220000`). Spray-record and load corrections take the job row lock first. So unpost racing a payment, or a backdate racing month close, has one winner and no half state. Posting is all-or-nothing (S22).
-- **Posting:** a **separate post function for field sets**, so Taha's chemical post path is not rewritten; the shared single-invoice functions (`post_invoice`, `post_invoice_group`, batch posting) and the other mutation routes above gain one refusal: a field-set member changes only through the set. That touches Taha's functions: built in a window agreed with Mason and Taha, after 2026-12-15, with Taha's review.
+## Who and which route
 
-## Old records at cutover
+| Route | Admin | Sales rep | Everyone else | After this slice |
+|---|---|---|---|---|
+| Preview, office price, split pick | yes | yes, with job access (as 2.5) | refused | new |
+| Make invoices | yes | yes; below cost with a reason (R9) | refused | new |
+| Send the unposted set back | yes | only when every invoice in it is under their name (the posting rule) | refused | new |
+| Post / unpost the set | yes | as today: only sets that are all under their name | as today (the `office` role may post) | unchanged; the preview names each invoice's rep so nobody is surprised |
+| Void a posted invoice | yes | no | refused | unchanged |
+| `transfer_job_to_invoice`, Split Billing, blend-ticket invoice on a tank-stock job | refused | refused | refused | unchanged; still refused, because only the new writer sets `crx.field_billing` |
+| `save_invoice` price or line edit on one unposted member | as today | as today | as today | unchanged; the job shows "Invoice edited" (R12). An unchanged line keeps its cents (`save_invoice` already does this) |
+| Hand-typed field invoice for the same work | as today | as today | as today | unchanged; an overlap warning is a follow-up |
 
-Unposted location-engine and job-transfer drafts (cutover inventory, taken inside the migration's own locks) are converted **cent for cent** to per-line drafts marked `legacy_fixed`: each payer invoice's lines billed 100% to that payer at their existing cents; a line keeps a field only when the old record names exactly one. `legacy_fixed` lines are never refreshed; to rebill differently the office deletes and re-creates the draft. A draft whose lines do not add up to its payer totals, or a shared-header job draft with several `invoice_shares`, is not converted: the cutover stops until the office deletes and re-creates it. Proof compares invoice numbers, payer, every line's quantity, unit, price, cents and cost, due date, season, dates and links before and after. The same migration replaces the old engines' functions with refusals. Posted old invoices stay as they are and unpost through today's path; once unposted they follow the `legacy_fixed` route. (After Taha's reset, live has none of these.)
+The server decides everything from ids: job, field, product. The screen sends no amount except an office price or rate, which is stored with who, when and why. Costs are never returned to a sales rep.
 
-## Switches
+## What gets built
 
-| `app_settings` key (created by) | Off / unset | On |
+**Two tables** (row security on, no direct access for any login; read only through the functions below, which check job access; append-only):
+
+- `field_job_billing_choices`: job, kind (`price`, `service_rate`, `split`), product or field, value (cents, `job_split`, or "back to automatic"), where the price came from, the stock unit, reason, who, when. The latest row counts. A typed price or rate needs a reason; clicking a listed price does not. A pick is kept when a set is sent back; it lapses, and the preview says so, if the job's customer, or the product's price day or unit, changes, or if the job's split it chose changes.
+- `field_job_billings`: one row per time a job is billed: job, `invoice_group_id`, and the basis (each product's quantity, pick, price, price source and unit; the service rate; each pass's field, day, acres and split version; each payer's lines).
+
+**Functions:**
+
+| Function | Does |
+|---|---|
+| `_field_job_invoice_lines(job)` | The one calculation (R1–R6), read from 2.5's quantities and the job's passes and tank segments: job lines, payer lines, open questions. Used by the preview, the writer and "Usage changed". Not callable by any login |
+| `preview_field_job_invoices(job)` | Office read: 2.5's reasons, the lines per payer, price and split differences, each invoice's rep, and a `state` fingerprint of that whole answer plus everything behind it: every pass and tank revision, cost, unit, split version, listed quote price, customer and commission split. Costs go into the fingerprint but are not returned to a rep |
+| `choose_field_job_billing(job, state, kind, target, value, reason, key)` | Saves an office price, rate or split pick, or returns it to automatic. Refused if `state` is old, or once invoiced |
+| `invoice_field_job(job, state, below_cost_reason, key)` | Makes the whole set or nothing |
+| `return_field_job_invoices(job, group, group_state, reason, key)` | Cancels the named set if it is still exactly as the screen showed it and every live member is unposted now with no payment, prepay or credit on it; cancels its pending commissions, clears the job and spray-record links and returns the job to `completed`. A set that was posted and then unposted qualifies. Moves no stock |
+
+2.5's $0 check (both `has_price` and its $0 confirmation) is replaced by R2 and R8, so there is one answer to "what does this cost". Its confirm button then saves an office price of $0. The price snapshot gains the stock unit it was stored in.
+
+**The writer, in order:** check role and job access → lock the job and every job sharing its tanks (id order), then the tanks (`_field_job_lock_tanks`), then the fields and their splits → return the saved result if this key already succeeded for the same person and the same whole request (with the set's current status), and refuse the key for anything else → re-check R10, R11 and 2.5's reasons → recalculate and refuse if `state` differs ("Something changed. Review it again.") → write the group in the same shape as today's transfer: draft, lines, share row, then `unposted` → set `crx.field_billing` and mark the job `invoiced` → link the spray records → commissions, each payer on their own profit with their own default split (the job's customer keeps the job's split) → `field_job_billings`, audit and activity rows. Any failure rolls back everything. The other two writing functions use the same key rule.
+
+Quotes are not locked: a quote never sets a price by itself, so one saved during billing counts as saved after it. The `state` check covers rows added while waiting. A record re-filed by a correction on an invoiced job gets the same `invoice_id` as the job's other records. The job's live set is found by the invoices' `job_id`, not by the single `jobs.invoice_id` pointer, so voiding one member never hides the others.
+
+**The below-cost change** is one branch in `_enforce_below_cost_line`: for the operation `invoice_field_job` only, an active sales rep's reason counts as an admin's does. It is a money permission change, so PR 2 needs `/security-review` as well as Sol.
+
+## States, timing and undo
+
+| Situation | Result |
+|---|---|
+| Two people press the button | One set. The second is told it is already invoiced; the same key returns the first result |
+| A pass, tank, price, split, customer or service changes after the preview | The writer refuses; the office reviews again |
+| Work is added to a shared tank from another job after billing | This job's invoices stay; "Usage changed" may show |
+| Mistake found, set unposted | Send back → fix (correction) → preview → bill again |
+| Mistake found, posted, unpaid, month open | Unpost the set → send back → fix → bill again |
+| Paid, month open | Admin unapplies the payment → unposts → same as above → applies the payment to the new invoice. Anything left over stays on that payer's account (S25) |
+| Month closed | No route today. Needs a credit for job invoices (To-Do 5.4), which is in Taha's area |
+| One member voided | The others stand and the job stays invoiced, showing "1 of 3 voided". A set with a voided member cannot be unposted as a set; to bill again, void the rest (unapplying payments first) |
+| Job first sprayed before the start date, never billed in CRX | Never billable here; listed as "Before CRX billing". It is billed in Chem Man |
+
+`field_billing_start_date` is one `app_settings` row, written only through a guarded admin function. It cannot change or be deleted once any `field_job_billings` row exists; the writer locks the row, so a change and the first bill cannot cross. It is empty on release, so no job can be invoiced until Mason gives the date (the preview and the $0 question do change on release).
+
+**Before the date is set:** re-count jobs, invoices, unusual splits and unpriced products on production; list every job already sprayed or open and agree which system bills it; confirm no job that takes stock at completion is left open, and list every completed one not invoiced in CRX, because the old Create Invoice button still works on those (0 such jobs on 2026-12-22). **The first job:** checked by hand before posting (`SCENARIOS.md`, last section). This is a procedure, not a lock: any set starts unposted, and today's posting button works on it.
+
+**Rollback:** clear the date while nothing has been billed. After that, pause by revoking `invoice_field_job`: no new sets are made, existing unposted sets can still be sent back or posted, and granting it again resumes.
+
+## Build order (smallest first)
+
+**Can be built without touching Taha's writers** (`transfer_job_to_invoice`, `create_invoice_from_blend_ticket`, `save_field_app_*`, posting, payments, statements, quotes to orders). All need 2.5 merged first. Run `npm run pr-readiness` on each: a file on his hold list still waits for him.
+
+| PR | Contents | Size | Proves |
+|---|---|---|---|
+| 1 | Database: `field_job_billing_choices`, the calculation, the preview, the price half of 2.5's check. **Writes no invoice** | M | S1–S10, S24, S26, S30, S32, S36, S38 as SQL tests; proof 1, 7, 8, 12, 17, 18 |
+| 2 | Database: `field_job_billings`, start date and its guard, `invoice_field_job`, `return_field_job_invoices`, the below-cost operation name | M | S9, S16, S22–S25, S28, S31, S37, S39 |
+| 3 | Screens: preview and buttons on the job; the Unbilled tab sends tank-stock jobs here instead of to a button that errors; "Usage changed" note | M | Staging walkthrough as admin and as rep |
+| 4 | No new code expected: one staging job end to end (bill, print, post, pay one payer, statement, correct, bill again) | S | The ledger journey |
+
+After PR 4 and a production release: Mason gives the start date, and the first real job is checked by hand.
+
+**Needs Taha** (none blocks the first bill):
+
+| Item | Why his | When |
 |---|---|---|
-| `field_batch_stock_enabled` (loads PR) | New jobs take stock at completion | New jobs take the batch path; production: slice 2 Mason batch |
-| `field_billing_start_date` (billing-engine PR) | Every job-sourced field draft refused | Jobs first sprayed on or after it can be drafted; set once, with Mason's yes, after slice 3 is live |
-| `split_field_invoice_posting_enabled` (posting PR) | Field sets can be drafted and edited, not posted | Staging: on when the posting PR lands. Production: only with Mason's yes, after the deployed app and Edge Function versions carrying field sets are live (release evidence); first a pilot job id (only that set posts), then on for everyone after Mason's second yes |
+| Credit for a job invoice in a closed month | Credits, month-end close | Before the first month with field invoices closes |
+| Landlord pays product but no application (different shares) | His other invoice writers read one share per payer | Before the first such field is sprayed; until then the office cannot save that split |
+| "Do not bill this service" (S32, S33) | Saving such a service is refused today (`SERVICE_NOT_BILLED_NOT_YET`) because his hand-typed and blend writers would still charge it | Before the first custom-applicator job; the new writer already honors it (R3) |
 
-**Production pilot:** (1) Mason sets the switch-on date; (2) the pilot job (Mason's pick) is drafted and checked by hand with the `SCENARIOS.md` checklist (before posting); (3) with Mason's yes, posting is switched on **for the pilot set only** (`split_field_invoice_posting_enabled` holds the pilot job id; any other set is refused); (4) the pilot is posted and checked on statements and aging (after posting); (5) with Mason's second yes the switch is set to on for everyone (D12).
+## Parked items: verdicts
 
-Direct writes on `field_app_location_shares` and `invoice_shares` are revoked by the engine PR, each in the release whose screens no longer write it (the PR lists the callers it checked). `I approve`.
+| Item | Verdict | Evidence |
+|---|---|---|
+| FP-2 billable acres | **Drop for billing.** Planning nicety only | Billing reads sprayed acres (`job_applied_record_fields.applied_acres`), never stored field acres |
+| FP-4 job payer splits | **Mostly covered; drop the package.** Keep only "different product and application shares", as its own small PR | R5 reads the dated split directly; R6 replaces `refresh_split` and the source columns; the start date replaces the "billed in Chem Man" mark |
+| FP-3 field archive | **Drop from slice 3.** Optional later | A field with a job or split history cannot be deleted today: `field_billing_split_versions` and `job_fields` block it, and the Fields screen says to mark it Inactive |
+| Unbilled-service fee | **Covered for field jobs by R3.** The parked branch is not needed for them | The job already copies the flag (`jobs.application_service_bills_customer`). The refusal to save a "not billed" service still has to be lifted, with Taha's agreement (table above) |
 
-## After posting
+## Machinery cut from the old contract
 
-No new engine; the posting PR proves the paths after posting with one **ledger journey**: a multi-payer job → posted payer invoices → each payer's PDF from both builders (same content: only their lines and fields; "Shared with"; field total and your share; customer note; no internal note or cost) → balance and aging → a payment to one payer only (through the normal payment screen) → that payer's statement → a B11 correction that takes one payer to $0 (credit only, payment kept as account credit, commission reversed) → one payer's prepay applied to their own invoice only. Every recipient-facing read (invoice page, both PDFs, map attachments, the email link, the job-done email) is built from a payer-scoped view: that payer's own lines, plus each shared field line's total and the sharing payers' names; never other payers' amounts or any cost. A direct request for another payer's invoice or PDF is refused. Inventory every reader first (`InvoiceDetail.tsx`, `Invoices.tsx`, the field invoice panels, `fieldInvoiceList.ts`, `invoiceBatchPosting.ts`, `splitGroupPostChecks.ts`, both PDF builders, statements, AR aging, commission).
+| Cut | Why it is not needed |
+|---|---|
+| Billing tank amounts by tank and segment; `field_job_product_usage`; holding a bill until a shared tank is settled | Replaced by the 2026-12-21 rule |
+| One billing line per field, `field_app_billing_line_sources`, `field_app_billing_line_payers`, field-then-payer rounding | One line per product per payer, as invoices are built today |
+| Invoice sections per field, "field total / your share", "Shared with" | "No changes to how invoices are built" |
+| Draft refresh, split refresh, stale-draft rules, refresh log | No drafts to refresh: preview until billed; send back and bill again |
+| Share override per line | Change the field's split, or pick the job's split (R6) |
+| A separate posting path, posting switch, post revisions | Today's group posting is all or none; basis is kept in `field_job_billings` |
+| `legacy_fixed` conversion and cutover inventory | No old records exist |
+| Automatic credit-and-rebill chain | Admin corrects the normal way |
+| Per-line billing engine for job work | One writer |
 
 ## Proof cases
 
-Every money scenario in `SCENARIOS.md` (S1–S10, S20, S22–S26, S28–S33) becomes a SQL test as the real caller on a migrated database, expected cents from the tables, plus:
+Run as the real caller on a migrated Docker database unless marked. Expected cents come from `SCENARIOS.md`.
 
-1. A job with an unsettled shared load: invoice creation refused with a plain message; after a hand settle with a reason: allowed.
-2. A `flat_fee` or `fuel_surcharge` line on a job-sourced invoice: refused; on a hand-typed invoice: allowed as today.
-3. A rep who is not the customer's rep makes, edits and posts a field set; each payer invoice's commission goes to that payer's rep, on that invoice's profit; unpost and repost leave one record.
-4. A rep posting another rep's **chemical** invoice: refused as today.
-5. One invoice in a set cannot post: none post.
-6. Two transfers of the same job with different keys at once: one set.
-7. Single-invoice post, unpost, delete, void and return on a field set member: refused. A payment and a prepay on one payer's invoice through the normal screens: accepted; the set then cannot be unposted.
-8. Unpost racing a payment, and a backdated post racing month close, in both orders: one wins, no half state.
-9. Credit and rebill after a timeout between steps: the retry finishes; the job is billed once; P2's payment sits on P2's new invoice (S25's exact balances).
-10. Field allocator and `_bill_split_line_shares` give the same cents and units for the same line, shares and main customer (the `live_split` pins).
-11. A re-save keeps every line id and every hand edit; a post from an older set revision is refused.
-12. A marked job, a job first sprayed before the switch-on date, and any job while no date is set: refused.
-13. `internal_notes` appears in neither PDF, the email body nor a statement; notes survive unpost, repost and replacement.
-14. P2 opens P1's invoice or PDF directly: refused.
+1. When the office previews any table scenario, then the cents and quantities match it exactly, and the invoices made match the preview.
+2. When a flagged product has no pick, then billing is refused naming it; planned, actual and typed each bill that amount (S5).
+3. When two sessions bill one job with different keys, then one set exists; the same key returns the same set.
+4. When a pass, tank, office price, quote, split or job customer changes between preview and billing, then billing is refused and nothing is written.
+5. When a split save, a job close on a shared tank and billing run together, in every order, then none deadlocks and each result is whole.
+6. When a rep or an admin bills a line below today's cost with no reason, then it is refused, and the rep is not shown the cost; with a reason, then it saves and is logged once per line under their name; when a rep tries the same on any other invoice route, then it is still refused.
+7. When the customer has a draft or a sent quote for the product at another price, then billing waits for a pick and lists each price; at the same price, or when the quote was declined, had expired or was written later, then nothing is asked.
+8. When a payer has a share on one field only, then only that field is on their invoice.
+9. When a set is unposted, including one that was posted before, then sending it back clears every link and commission, moves no stock, and the job can be billed again; when any member is posted, paid or credited, or the screen shows an older set, then it is refused.
+10. When one member of three is voided, then the job still finds the other two; when all are voided one by one, then the job returns to `completed` once and can be billed again.
+11. When the start date is empty, or after the first spray day, then billing is refused; when the first bill and a date change run together, then they never disagree; when a job has been billed, then the date cannot change.
+12. When an applicator, driver, mixer or signed-out caller calls any new function or reads either table, then it is refused.
+13. When the old transfer, Split Billing or the blend-ticket route is called on a tank-stock job, then each still refuses.
+14. When a tank is corrected or a split is back-dated after billing, then the invoices do not change and "Usage changed" shows each payer's difference; when it is put back, then the note is gone. When an invoice line is edited, then "Invoice edited" shows; when only its date is edited, then its cents do not change.
+15. When a rep with job access who is not the customer's rep makes a set, then posting follows today's rule and each commission goes to that payer's rep.
+16. (Staging, browser) When the ledger journey in PR 4 runs, then each payer's PDF shows only their fields and lines; and stock, invoice totals, balances, payments, commissions and statements are right before, during and after the undo.
+17. When one product is partly customer-supplied (in a different field's tank), is a customer-supplied substitute, has an unknown tank amount, changed unit, has no catalog cost, or is exactly 5% off plan, then each gives the answer in R2, R5, R7 and R9 or 2.5's contract, and never a silent $0.
+18. When a job has one payer, a tie for the largest share, no share for its customer, or a payer under a cent, then every line adds up to the once-rounded amount.
+
+## Questions Mason answered
+
+| Question | Answer (Mason, 2026-12-22) |
+|---|---|
+| The job's price differs from the spray-day price | The job screen's price. "If customer was quoted a price and it was marked presented or not", tell the office or an admin and let them choose (R2) |
+| The job's split differs from Field Setup's split | Field Setup's split; one click to use the job's (R6) |
+| Cost rose after spraying, so the price is now below cost | Admins and sales reps may bill it with a reason (R9) |
+
+Recorded in `docs/manual/decision-log.d/2026-12-22-field-job-billing-price-split-below-cost.md`.
+
+## Challenge
+
+**Cold challenge, 2026-12-22:** `gpt-6.3-astra` at high effort, read-only, on this contract, `SCENARIOS.md` and the code it relies on. 96 findings (90 on the design, 6 suggestions). It recalculated all 12 money tables independently and every cent and quantity matched.
+
+| How settled | Findings |
+|---|---|
+| **Fixed in the text** | Who pays for a swapped product (R5: planned by acres, actual or typed by what each tank put down); calculation reads passes and tank segments, not field totals; mixed customer and CRX supply; printed quantity against billed cents; payers under a cent; one price day per product; quote coverage; one $0 answer; missing catalog cost; unit changes; when a pick lapses and how to undo it; cost on the line; same split, different payers; send-back names its set, follows the posting rule and allows a set that was posted and unposted; stale screens and reused retry keys; "Usage changed" separate from "Invoice edited"; start-date locking and wording; pausing; before-start checks; proof cases 17 and 18 |
+| **Refuted from code** | Segment acres must equal pass acres (`FIELD_PASS_SEGMENT_TOTAL`); every pass with acres needs a field and a tank at close; every field that had a split got a dated version (`20270305190000`); saving an untouched split line keeps its cents (`20270416180000`); old routes write in one transaction, so the batch guard undoes everything they wrote |
+| **Belongs to 2.5** | The exact 5% rule, unknown quantities, when a planned / actual / typed pick goes stale, typed limits, carry chains |
+| **Accepted** | Rounding of a few cents per line on the grower; the first-job check is a procedure, not a lock; a hand-typed duplicate is not caught yet; a split pick covers all of a field's spray days; a sold field with no split bills its owner at billing |
+| **Proved when built** | Lock order against every writer, row security, privacy on the invoice and PDF, commissions, partial voids (proof cases 3–5, 8–10, 12, 15, 16) |
+| **Taken to Mason** | The three questions above |
+
+**Targeted re-check, 2026-12-22:** the same model and effort, on the changed text. 22 findings, all settled. **Fixed:** customer supply kept out of the payer weights and the cost; a customer-supplied substitute's quantity; "total applied" on the line; a changed stock unit; when a price pick lapses; unusable catalog costs; send-back and retry keys tied to the whole reviewed request; tank and pass revisions in the fingerprint; changed fields in "Usage changed"; a job billed once and then dated before the start; splits just off 100%; unknown tank amounts; a priced line of 0 cents; three over-strong sentences in `SCENARIOS.md`. **Removed by Mason's answer:** both quote-rule findings, because a quote no longer sets a price by itself. **Accepted:** a one-cent line can carry 0.0001 of extra quantity and its cost. **Procedure:** old-path jobs are listed before the date is set. Mason's answers came after the re-check, so R2 and R9 in their final form have not had a second-model read; Sol reviews them in PRs 1 and 2.

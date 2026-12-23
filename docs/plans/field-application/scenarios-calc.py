@@ -1,278 +1,210 @@
-# Reference calculator for SCENARIOS.md: exact decimals, whole cents, no floating point.
+# Reference calculator for SCENARIOS.md: exact fractions, whole cents, no floating point.
 #   python -I scenarios-calc.py          prints the tables
 #   python -I scenarios-calc.py --check  fails if SCENARIOS.md tables differ from the printed ones
-# Rules (SCENARIOS.md "Rules the numbers follow"; Mason 2026-11-24: "billing logic and rounding matches chemical sales"):
-#   1. Bill what actually went in the tank (Mason, 2026-11-24): each load's billed gallons of a product = what was put
-#      in the load (confirmed mix, adds and corrections, plus any carried in) minus what was carried out or sent to a
-#      tote. A field's quantity = the sum over the loads that sprayed it of (load gallons x acres that load sprayed on the
-#      field / all acres that load sprayed). Each product is priced ONCE per job: total quantity x price, rounded half up
-#      to whole cents once. Service: total sprayed acres x rate, rounded once, only when the job's application service
-#      bills the customer. No fuel charge.
-#   2. That job total is shared across the fields by quantity (acres for service) with the chemical-sale rule:
-#      every field but the taker gets its exact part rounded down; the taker (the field with the most, ties to the
-#      earlier field in spray order) gets the rest.
-#   3. Each field line is shared across its payers with the chemical-sale rule (_bill_split_line_shares, live since
-#      2026-11-09): every payer but the main customer gets their exact share rounded down; the main customer (the job's
-#      customer) gets the rest; if the main customer has 0% on that line, the largest share gets it (ties: lowest
-#      customer id, IDS below, as live). Credits, as live: every other share floors away from zero.
+# Rules (SCENARIOS.md "Rules the numbers follow"; CONTRACT-field-billing.md R1-R5):
+#   1. Quantity per product per job = job rate x acres actually sprayed. If the tanks used more than 5% above or below
+#      that, the office picks planned, actual or typed (Mason, 2026-12-21). Service = sprayed acres.
+#   2. Each product, and service, is priced ONCE per job: exact quantity x price, half up to whole cents once.
+#   3. That one amount is shared across the payers: each sprayed pass counts its acres x that payer's share of that
+#      field on that spray day. A product billed as "actual" or typed counts what each pass's tank put on the field
+#      instead of the acres, so a product swapped mid-job is paid by the fields that got it (CRX supply only; if any
+#      of those amounts is unknown, acres are used).
+#   4. Every payer but the job's grower is rounded down; the grower takes the rest. If the grower has no share of the
+#      line, the largest share takes the rest (ties: lowest customer id). Quantity is shared the same way at 4 decimals.
+#      No cents, no line (its quantity goes to the taker); a payer who owes a cent shows at least 0.0001.
 import io
+import math
 import re
 import sys
-from decimal import Decimal as D
 from fractions import Fraction as F
-import math
 
 MICRO = 100_000_000
 MAIN = 'P1'   # the job's customer (the grower)
 IDS = {'P1': 3, 'P2': 1, 'P3': 2}   # made-up customer ids: P2 sorts lowest, so ties do not follow payer order
-DAYS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun']   # split tags that are spray days sort by date (Sol r2 109)
+PAYERS = ('P1', 'P2', 'P3')
 
 
 def cents(x):
-    """Exact rational in, whole cents out, half up (away from zero). Never rounds an intermediate value."""
+    """Exact rational in, whole number out, half up. Never rounds an intermediate value. Amounts are never negative."""
     x = F(x)
-    sign = -1 if x < 0 else 1
-    return sign * math.floor(abs(x) + F(1, 2))
+    assert x >= 0
+    return math.floor(x + F(1, 2))
 
 
-def take_rest(total, weights, taker):
-    """weights: {key: non-negative exact weight}. Everyone but the taker gets their exact part rounded down."""
-    w_all = sum(weights.values())
-    assert w_all > 0 and weights[taker] > 0
-    out = {k: math.floor(F(total) * F(w) / w_all) for k, w in weights.items() if k != taker}
+def take_rest(total, weights):
+    """weights: {payer: exact weight}. Everyone but the taker gets their exact part rounded down (rule 4)."""
+    w = {p: F(v) for p, v in weights.items() if v > 0}
+    assert w
+    taker = MAIN if MAIN in w else max(w, key=lambda p: (w[p], -IDS[p]))
+    out = {p: math.floor(F(total) * v / sum(w.values())) for p, v in w.items() if p != taker}
     out[taker] = total - sum(out.values())
-    return out   # no sign check: live gives the main payer +1 on a -1 cent thirds line (pinned below)
-
-
-def split(total, shares, main=MAIN):
-    """shares: list of (payer, micro_pct) in payer order. Chemical-sale rule (rule 3)."""
-    assert all(isinstance(s, int) and 0 <= s <= MICRO for _, s in shares), shares
-    assert sum(s for _, s in shares) == MICRO, shares
-    assert len({p for p, _ in shares}) == len(shares), shares
-    sh = dict(shares)
-    taker = main if sh.get(main, 0) > 0 else max(sh, key=lambda p: (sh[p], -IDS[p]))   # ties: lowest customer id
-    out = take_rest(total, sh, taker)
-    assert sum(out.values()) == total
+    assert sum(out.values()) == total and min(out.values()) >= 0
     return out
 
 
-def by_field(total, weights):
-    """Rule 2: weights in spray order; the taker is the biggest, ties to the earlier field. Zero weights get 0."""
-    keys = [k for k in weights if weights[k] > 0]
-    taker = max(keys, key=lambda k: (weights[k], -keys.index(k)))
-    out = take_rest(total, {k: weights[k] for k in keys}, taker)
-    return {k: out.get(k, 0) for k in weights}
+def pct(**ps):
+    out = {p: F(str(v)) * MICRO / 100 for p, v in ps.items()}
+    assert sum(out.values()) == MICRO and all(m.denominator == 1 for m in out.values()), ps
+    return out
 
 
-def pct(*ps):
-    out = [(p, D(v) * MICRO / 100) for p, v in ps]
-    assert all(m == m.to_integral_value() for _, m in out), f'share finer than one micro-percent: {ps}'
-    return [(p, int(m)) for p, m in out]
+def show(units):
+    whole, part = divmod(units, 10000)
+    return f'{whole}.{part:04d}'.rstrip('0').rstrip('.')
 
 
-def units(q):
-    """Exact quantity -> stored 1/10000 units, half up (contract B3), never Decimal's default half-even."""
-    return cents(F(q) * 10000)
+THIRDS = {'P1': F(33_333_334), 'P2': F(33_333_333), 'P3': F(33_333_333)}
+HALF = pct(P1=50, P2=50)
+SOLE = pct(P1=100)
+FIELDS = {'A': SOLE, 'B': HALF, 'C': THIRDS}
+PRICE = {'X': 4137, 'Y': 2319}          # made-up cents per gallon
+RATE = {'X': F(1, 4), 'Y': F(3, 16)}    # recipe gallons per acre: 32 and 24 fl oz
+SVC = 875                               # made-up cents per acre
 
 
-def show(q):
-    return format((D(units(q)) / 10000).normalize(), 'f')
+def acres(work):
+    return sum((F(str(w[1])) for w in work), F(0))
 
 
-THIRDS = [('P1', 33_333_334), ('P2', 33_333_333), ('P3', 33_333_333)]
-FIELDS = {'A': pct(('P1', 100)), 'B': pct(('P1', 50), ('P2', 50)), 'C': THIRDS}
-PRICE = {'X': 4137, 'Y': 2319}   # made-up cents per gallon
-SVC = 875                        # made-up cents per acre; no fuel charge (Mason, 2026-11-24)
+def planned(work, product):
+    """Job rate x every sprayed acre, whichever tank sprayed it."""
+    return RATE[product] * acres(work)
 
 
-def job(work, loads, prod_shares=FIELDS, app_shares=None, order=None, service=True):
-    """work: list of (field, load_id, acres[, split]) sprayed segments (one pass can take several products).
-    split: which field split was in force on the spray day (S7): one line per split, the larger line taking the rest.
-    loads: {load_id: {product: billed gallons}} = put in, minus carried out or to a tote.
-    order: saved spray order (defaults to first appearance in work); it, not entry order, picks the cent taker.
-    Shares are looked up by field, or by (field, split) when a field has more than one split."""
-    work = [tuple(w) if len(w) == 4 else tuple(w) + (None,) for w in work]
-    if sum(F(w[2]) for w in work) == 0:
-        return []   # nothing sprayed: no lines, never planned acres (Sol 100)
-    fields = [f for f in (order or dict.fromkeys(w[0] for w in work)) if any(w[0] == f for w in work)]
-    # split buckets sort by spray date, not entry order (ties go to the earlier date)
-    tags = {f: sorted(dict.fromkeys(w[3] for w in work if w[0] == f), key=lambda t: DAYS.index(t) if t in DAYS else -1)
-            for f in fields}
-    load_acres = {}
-    for f, l, a, t in work:
-        load_acres[l] = load_acres.get(l, F(0)) + F(a)
-    qty = {}   # product -> {field: {split: gallons}}, fields in spray order
-    acres = {f: {t: F(0) for t in tags[f]} for f in fields}
-    for f, l, a, t in work:
-        acres[f][t] += F(a)
-    for f in fields:
-        for fw, l, a, t in work:
-            if fw != f or load_acres[l] == 0:   # a load with no sprayed acres spreads nothing
-                continue
-            for p, g in loads[l].items():
-                q = qty.setdefault(p, {}).setdefault(f, {tt: F(0) for tt in tags[f]})
-                q[t] += F(g) * F(a) / load_acres[l]
-    # zero-use products and zero-acre fields get no line (a recorded 0 stays on the work entry, not the bill)
-    qty = {p: {f: v for f, v in pf.items() if sum(v.values()) > 0} for p, pf in qty.items()}
-    qty = {p: pf for p, pf in qty.items() if pf}
+def flagged(plan, actual):
+    """More than 5% off plan either way, or not in the recipe."""
+    plan, actual = F(plan), F(actual)
+    return actual > 0 if plan == 0 else abs(actual - plan) > plan / 20
 
-    def spread(total, per_field):   # rule 2: across fields, then across one field's split lines (positive weights only)
-        c = by_field(total, {f: sum(v.values()) for f, v in per_field.items()})
-        return {(f, t): ct for f, v in per_field.items() if c[f] or sum(v.values())
-                for t, ct in by_field(c[f], v).items() if v[t] > 0}
-    line = {}  # (field, split, line name) -> (qty text, cents)
-    for p, per_field in qty.items():
-        c = spread(cents(sum(sum(v.values()) for v in per_field.values()) * PRICE[p]), per_field)
-        for (f, t), ct in c.items():
-            line[(f, t, p)] = (f'{show(per_field[f][t])} gal', ct)
-    if service:
-        c = spread(cents(sum(sum(v.values()) for v in acres.values()) * SVC), acres)
-        for (f, t), ct in c.items():
-            line[(f, t, 'Service')] = (f'{show(acres[f][t])} ac', ct)
 
-    def shares(table, f, t):
-        return table[(f, t)] if len(tags[f]) > 1 else table[f]
+def bill(work, qty, prod=None, app=None, service=True, price=None, tank=()):
+    """work: list of (split key, acres, {product: tank strength}), one per sprayed pass (or part of a pass per tank).
+    The split key names the field, or the field and day when its split changed. Strength is gallons per acre; only the
+    ratio between passes matters; None = unknown. qty: {product: billed quantity}. tank: the products billed as "actual" or typed.
+    Returns rows (name, unit, total 1/10000 units, total cents, {payer: cents}, {payer: units})."""
+    prod = {**FIELDS, **(prod or {})}
+    app = {**prod, **(app or {})}
+    price = {**PRICE, **(price or {})}
     rows = []
-    for f in fields:
-        for t in tags[f]:
-            label = f if len(tags[f]) == 1 else f'{f} ({t})'
-            for p in qty:
-                if (f, t, p) in line:
-                    rows.append((label, p) + line[(f, t, p)] + (shares(prod_shares, f, t),))
-            if service and (f, t, 'Service') in line:
-                rows.append((label, 'Service') + line[(f, t, 'Service')] + (shares(app_shares or prod_shares, f, t),))
+
+    def row(name, unit, q, rate, amount, table):
+        weights = {}
+        for w in work:
+            for p, share in table[w[0]].items():
+                weights[p] = weights.get(p, F(0)) + amount(w) * share
+        if not any(weights.values()):
+            return
+        total, units = cents(F(q) * rate), cents(F(q) * 10000)
+        if total or (units and not rate):   # no cents, no line, unless the price itself is $0
+            money, shown = take_rest(total, weights), take_rest(units, weights)
+            if total:
+                keep = [p for p in money if money[p]]
+                spare = sum(shown[p] for p in shown if p not in keep)
+                top = MAIN if MAIN in keep else max(keep, key=lambda p: (weights[p], -IDS[p]))
+                money = {p: money[p] for p in keep}
+                shown = {p: max(1, shown[p] + (spare if p == top else 0)) for p in keep}
+            rows.append((name, unit, units, total, money, shown))
+
+    def on_acres(w):
+        return F(str(w[1]))
+    for p, q in qty.items():
+        strength = (lambda w, p=p: F(str(w[1])) * F(w[2].get(p, 0)))
+        known = all(w[2].get(p, 0) is not None for w in work)
+        # No tank held it, or any amount is unknown: shared over every sprayed acre.
+        by_tank = p in tank and known and any(strength(w) for w in work)
+        row(p, 'gal', q, price[p], strength if by_tank else on_acres, prod)
+    if service:
+        row('Service', 'ac', acres(work), SVC, on_acres, app)
     return rows
 
 
 def table(rows):
-    lines = ['| Field | Line | Qty | Field total (cents) | P1 | P2 | P3 |', '|---|---|---|---|---|---|---|']
-    tot = {'P1': 0, 'P2': 0, 'P3': 0}
-    grand = 0
-    for f, name, q, amt, sh in rows:
-        s = split(amt, sh)
-        grand += amt
-        for p in s:
-            tot[p] += s[p]
-        lines.append(f'| {f} | {name} | {q} | {amt} | ' + ' | '.join(str(s[p]) if p in s else '-' for p in ('P1', 'P2', 'P3')) + ' |')
+    out = ['| Line | Quantity | Total (cents) | P1 | P2 | P3 |', '|---|---|---|---|---|---|']
+    tot = dict.fromkeys(PAYERS, 0)
+    for name, unit, units, total, c, u in rows:
+        for p in c:
+            tot[p] += c[p]
+        out.append(f'| {name} | {show(units)} {unit} | {total} | '
+                   + ' | '.join(f'{c[p]} ({show(u[p])} {unit})' if p in c else '-' for p in PAYERS) + ' |')
+    grand = sum(r[3] for r in rows)
     assert sum(tot.values()) == grand
-    lines.append(f'| **Total** | | | **{grand}** | **{tot["P1"]}** | **{tot["P2"]}** | **{tot["P3"]}** |')
-    return '\n'.join(lines), tot, grand
+    out.append(f'| **Total** | | **{grand}** | ' + ' | '.join(f'**{tot[p]}**' for p in PAYERS) + ' |')
+    return '\n'.join(out), tot, grand
 
 
-STD = [('A', 'L1', 49), ('B', 'L1', 110), ('C', 'L1', 69)]
-L58 = {'L1': {'X': 58}}           # 58 gal X put in, ran dry
-s6 = job(STD, L58)
-s6[2] = s6[2][:4] + (pct(('P1', 100), ('P2', 0)),)
-S4L = {'L1': {'X': F('12.25')}, 'L2': {'Y': F('33.5625')}}
-S4BL = {'L1': {'X': F('22.25')}, 'L2': {'Y': F('26.0625')}}
-S4B = [('A', 'L1', 49), ('B', 'L1', 40), ('B', 'L2', 70), ('C', 'L2', 69)]
-S7W = [('A', 'L1', 49), ('B', 'L1', 60, 'Tue'), ('B', 'L1', 50, 'Thu'), ('C', 'L1', 69)]
+X, Y, XY = {'X': F(1, 4)}, {'Y': F(3, 16)}, {'X': F(1, 4), 'Y': F(3, 16)}
+STD = [('A', 49, X), ('B', 110, X), ('C', 69, X)]
+S2W = [('A', 49, X), ('B', 110, X), ('C', '68.7', X)]
+S4W = [('A', 49, X), ('B', 110, Y), ('C', 69, Y)]
+S4BW = [('A', 49, X), ('B', 40, X), ('B', 70, Y), ('C', 69, Y)]
+S7W = [('A', 49, X), ('B Tue', 60, X), ('B Thu', 50, X), ('C', 69, X)]
+S24W = [('A', 49, X), ('B', 100, X), ('C', 69, X)]
+S26W = [('A', 110, X), ('B', 110, X), ('C', 69, X)]
+S32W = [(f, a, XY) for f, a, _ in STD]
+NO_P3 = {'C': HALF}
 ROWS = {
-    'S1': job(STD, L58),
-    'S2': job([('A', 'L1', 49), ('B', 'L1', 110), ('C', 'L1', '68.7')], L58),
-    'S3': job(STD, L58, app_shares={'A': pct(('P1', 100)), 'B': pct(('P1', 100), ('P2', 0)), 'C': pct(('P1', 50), ('P2', 50), ('P3', 0))}),
-    'S4': job([('A', 'L1', 49), ('B', 'L2', 110), ('C', 'L2', 69)], S4L),
-    'S4b': job(S4B, S4BL),
-    'S6': s6,
-    'S9': job(STD, L58, prod_shares={'A': pct(('P1', 100)), 'B': pct(('P1', 50), ('P2', 50)), 'C': pct(('P1', 50), ('P2', 50), ('P3', 0))}),
-    'S7': job(S7W, L58, prod_shares={**FIELDS, ('B', 'Tue'): pct(('P1', 50), ('P2', 50)), ('B', 'Thu'): pct(('P1', 100))}),
-    'S24': job([('A', 'L1', 49), ('B', 'L1', 100), ('C', 'L1', 69)], L58),
-    'S26': job([('A', 'L1', 110), ('B', 'L1', 110), ('C', 'L1', 69)], L58),
-    'S32': job(STD, {'L1': {'X': 58, 'Y': F('42.75')}}, service=False),
+    'S1': bill(STD, {'X': planned(STD, 'X')}),
+    'S2': bill(S2W, {'X': planned(S2W, 'X')}),
+    'S3': bill(STD, {'X': 57}, app={'B': SOLE, 'C': HALF}),
+    'S4': bill(S4W, {'X': F('12.25'), 'Y': F('33.5625')}, tank=XY),
+    'S4b': bill(S4BW, {'X': F('22.25'), 'Y': F('26.0625')}, tank=XY),
+    'S5': bill(STD, {'X': 62}, tank=X),
+    'S6': bill(STD, {'X': 57}, prod={'B': SOLE}),
+    'S7': bill(S7W, {'X': 57}, prod={'B Tue': HALF, 'B Thu': SOLE}),
+    'S9': bill(STD, {'X': 57}, prod=NO_P3),
+    'S24': bill(S24W, {'X': planned(S24W, 'X')}),
+    'S26': bill(S26W, {'X': planned(S26W, 'X')}),
+    'S32': bill(S32W, {'X': 57, 'Y': planned(S32W, 'Y')}, service=False),
 }
 TABLES = {k: table(v) for k, v in ROWS.items()}
 
-# Pins: any change here is a rule change and needs SCENARIOS.md and SPEC.md updated.
-assert split(3, pct(('P1', 70), ('P2', 30))) == {'P1': 3, 'P2': 0}, 'others round down, the main customer takes the rest'
-assert split(3, pct(('P1', 30), ('P2', 70))) == {'P1': 1, 'P2': 2}
-assert split(1, pct(('P1', 0), ('P2', 60), ('P3', 40))) == {'P1': 0, 'P2': 1, 'P3': 0}, 'main at 0%: largest share takes the rest'
-assert split(60375, THIRDS) == {'P1': 20127, 'P2': 20124, 'P3': 20124}, 'thirds: the others round down, the grower takes 2 cents more'
-assert split(-1, pct(('P1', 50), ('P2', 50))) == {'P1': 0, 'P2': -1}, 'credits as live: others floor away from zero'
-assert split(-1, THIRDS) == {'P1': 1, 'P2': -1, 'P3': -1}, 'live: a -1 cent thirds credit gives the main customer +1'
-try:
-    pct(('P1', '33.3333333'))
-    raise SystemExit('pct must refuse a share finer than one micro-percent')
-except AssertionError:
-    pass
-assert cents(F(6895, 10)) == 690 and cents(F(-6895, 10)) == -690, 'half up on exact values'
-assert by_field(cents(F(1001)), {'A': F(1, 2), 'B': F(1, 2)}) == {'A': 501, 'B': 500}, '1 gal at $10.01 over two equal fields bills $10.01'
-# All lines add up to the job amount rounded ONCE per product (quantity x price, then one rounding).
-assert TABLES['S1'][2] == cents(58 * F(4137)) + cents(228 * F(SVC))
+# Pins: any change here is a rule change and needs SCENARIOS.md, SPEC.md and the contract updated.
+assert take_rest(3, {'P1': 70, 'P2': 30}) == {'P1': 3, 'P2': 0}, 'others round down, the grower takes the rest'
+assert take_rest(3, {'P1': 30, 'P2': 70}) == {'P1': 1, 'P2': 2}
+assert take_rest(1, {'P1': 0, 'P2': 60, 'P3': 40}) == {'P2': 1, 'P3': 0}, 'grower has no share: largest share takes the rest'
+assert take_rest(1, {'P3': 50, 'P2': 50}) == {'P2': 1, 'P3': 0}, 'tie: lowest customer id'
+assert take_rest(60375, THIRDS) == {'P1': 20127, 'P2': 20124, 'P3': 20124}, 'thirds'
+assert cents(F(6895, 10)) == 690, 'half up on exact values'
+# 5% check (either way, exactly 5% passes, a product not in the recipe always flags).
+assert planned(STD, 'X') == 57 and not flagged(57, 58) and flagged(57, 62) and flagged(57, 54)
+assert not flagged(100, 105) and not flagged(100, 95) and flagged(0, 1) and not flagged(0, 0)
+assert flagged(planned(S4W, 'X'), '12.25') and flagged(planned(S24W, 'X'), 58) and flagged(planned(S26W, 'X'), 58)
+# Every line is quantity x price rounded once.
+assert TABLES['S1'][2] == cents(57 * F(4137)) + cents(228 * F(SVC))
+assert TABLES['S2'][2] == cents(F('56.925') * 4137) + cents(F('227.7') * SVC)
 assert TABLES['S4b'][2] == cents(F('22.25') * 4137) + cents(F('26.0625') * 2319) + cents(228 * F(SVC))
-assert TABLES['S32'][2] == cents(58 * F(4137)) + cents(F('42.75') * 2319), 'custom applicator: products only, no service line'
-# S7: field B's part of the job total is the same as in S1; only its two split lines share it (Sol 103).
-assert sum(r[3] for r in job(S7W, L58, prod_shares={**FIELDS, ('B', 'Tue'): FIELDS['B'], ('B', 'Thu'): FIELDS['B']})
-           if r[0].startswith('B')) == sum(r[3] for r in job(STD, L58) if r[0] == 'B')
-# S26: correcting field A's acres moves money for every payer, not only A's (Sol 97): billed gallons spread by acres.
-assert all(TABLES['S26'][1][p] != TABLES['S1'][1][p] for p in ('P1', 'P2', 'P3'))
-# Nothing sprayed: no lines, no invoice (Sol 100).
-assert job([('A', 'L1', 0)], L58) == [] and table([])[2] == 0
-
-
-def live_split(amount, units, shares, main, ids):
-    """Line-for-line copy of live _bill_split_line_shares (20261215110000), explicit customer ids (Sol 13, 102).
-    units are 1/10000 of a unit (an invoice line's 4 decimals). Returns {payer: (cents, units)}."""
-    sh = {p: s for p, s in shares if s > 0}
-    rank = sorted(sh, key=lambda p: (p != main, -sh[p], ids[p]))
-    out = {}
-    for p in rank[1:]:
-        hund = math.floor(F(units) * sh[p] / MICRO / 100)
-        out[p] = (math.floor(F(amount) * sh[p] / MICRO), hund * 100 if hund > 0 else math.floor(F(units) * sh[p] / MICRO))
-    out[rank[0]] = (amount - sum(c for c, _ in out.values()), units - sum(u for _, u in out.values()))
-    return out
-
-
-assert live_split(-1, -310, pct(('P1', 50), ('P2', 50)), 'P1', IDS) == {'P2': (-1, -155), 'P1': (0, -155)}, 'signed quantity: 4-place branch'
-assert live_split(1, 10000, THIRDS, 'P1', IDS) == {'P2': (0, 3300), 'P3': (0, 3300), 'P1': (1, 3400)}, '1 unit over thirds: hundredths'
-assert live_split(1, 1, pct(('P1', 0), ('P2', 50), ('P3', 50)), 'P1', IDS)['P2'] == (1, 1), 'main at 0%, tie: lowest customer id'
-assert live_split(1, 100, pct(('P1', 50), ('P2', 50)), 'P1', IDS) == {'P2': (0, 50), 'P1': (1, 50)}, 'quantity with no cents (Sol 15)'
-# Cents parity with the live helper on every line of every table, with the line's real stored units
-# (rule 3 = live, main customer = P1); every payer's units add up to the line (Sol r2 111).
-for _k, _rows in ROWS.items():
-    for _f, _n, _q, _amt, _sh in _rows:
-        _u = units(F(_q.split()[0]))
-        _lv = live_split(_amt, _u, _sh, 'P1', IDS)
-        assert all(_lv.get(p, (0, 0))[0] == c for p, c in split(_amt, _sh).items()), (_k, _f, _n)
-        assert sum(u for _, u in _lv.values()) == _u, (_k, _f, _n)
-# One pass with two products counts its acres once (Sol 99).
-_two = job([('A', 'L1', 10)], {'L1': {'X': 1, 'Y': 1}})
-assert [r[2] for r in _two if r[1] == 'Service'] == ['10 ac']
-# Spray order, not entry order, picks the cent taker (Sol 101): B entered first, A first in spray order, equal acres.
-_ord = job([('B', 'L1', 1), ('A', 'L1', 1)], {'L1': {'X': F(1001, 4137)}}, prod_shares={'A': pct(('P1', 100)), 'B': pct(('P1', 100))}, order=['A', 'B'], service=False)
-assert {r[0]: r[3] for r in _ord} == {'A': 501, 'B': 500}
-
-# Sol round 2 pins.
-# 105: main at 0% with a tie goes to the lowest customer id, whatever the payer order.
-assert split(1, [('P1', 0), ('P3', 50_000_000), ('P2', 50_000_000)]) == {'P1': 0, 'P3': 0, 'P2': 1}
-# 106: stored quantity rounds half up: 0.0001 gal over two equal fields shows 0.0001 each, not 0.
-assert show(F(1, 20000)) == '0.0001'
-# 107/108: a zero-acre field, a load with no sprayed acres and a zeroed product make no line and no crash.
-_z = job([('A', 'L1', 10), ('B', 'L2', 0)], {'L1': {'X': 1, 'Y': 0}, 'L2': {'X': 5}}, order=['A', 'B', 'C'])
-assert [(r[0], r[1]) for r in _z] == [('A', 'X'), ('A', 'Service')]
-# 109: split lines tie to the earlier spray date even when the later entry is supplied first.
-_t = job([('B', 'L1', 1, 'Thu'), ('B', 'L1', 1, 'Tue')], {'L1': {'X': F(1001, 4137)}},
-         prod_shares={('B', 'Tue'): pct(('P1', 100)), ('B', 'Thu'): pct(('P1', 100))}, service=False)
-assert {r[0]: r[3] for r in _t} == {'B (Tue)': 501, 'B (Thu)': 500}
-assert table(job(list(reversed(S7W)), L58, order=['A', 'B', 'C'], prod_shares={**FIELDS, ('B', 'Tue'): pct(('P1', 50), ('P2', 50)), ('B', 'Thu'): pct(('P1', 100))}))[0] == TABLES['S7'][0]
-# 110: one entry over two load segments bills its acres once (S4b field B: 40 + 70 = 110 ac);
-# a kept second pass on the same field and day bills again (M8).
-assert [r[2] for r in ROWS['S4b'] if r[0] == 'B' and r[1] == 'Service'] == ['110 ac']
-assert [r[2] for r in job([('A', 'L1', 10), ('A', 'L1', 10)], {'L1': {'X': 1}}) if r[1] == 'Service'] == ['20 ac']
-# 112: a load shared by two jobs splits its used gallons by acres and conserves them; a non-Customer
-# vendor label keeps the product's normal CRX-sale price.
-_L4 = F(50)
-_j1, _j2 = _L4 * 60 / 100, _L4 * 40 / 100
-assert _j1 + _j2 == _L4
-PRICE['Z'] = 1000   # normal CRX sale; vendor V is only the source label
-_v = job([('A', 'L4', 60)], {'L4': {'X': _j1, 'Z': 10}}, service=False)
-assert [(r[1], r[2], r[3]) for r in _v] == [('X', '30 gal', cents(30 * F(4137))), ('Z', '10 gal', 10000)]
-# 113: S25 credit and rebill (P2 paid 100,000 of 150,335). Payment unapplied, credit 150,335, new invoice
-# 144,223 (S24), payment reapplied: new balance 44,223. If P3 had paid 44,328 in full and dropped to $0:
-# credit 44,328 and the payment stays as P3's account credit.
-assert TABLES['S1'][1]['P2'] == 150335 and TABLES['S24'][1]['P2'] == 144223 and TABLES['S24'][1]['P2'] - 100000 == 44223
-assert TABLES['S1'][1]['P3'] == 44328
-# 114: S26's A takes two residual cents over B.
-assert [r[3] for r in ROWS['S26'] if r[1] == 'X'][:2] == [91330, 91328]
+# S4: only the payers whose fields got a product pay for it (X went on field A only, which is P1's alone).
+assert ROWS['S4'][0][4] == {'P1': 50678}
+# S4 with "planned" picked for X instead: the plan was for every field, so all three payers share it as in S1.
+assert bill(S4W, {'X': 57})[0] == ROWS['S1'][0]
+# A product no tank held is shared over every sprayed acre. A stronger tank's field pays more; a trace pays a trace.
+assert bill(STD, {'Y': 10}, tank=XY)[0] == bill(STD, {'Y': 10})[0]
+MIXED = [('A', 10, {'X': F(1, 2)}), ('B2', 10, {'X': F(1, 4)})]
+assert bill(MIXED, {'X': F('7.5')}, prod={'B2': pct(P2=100)}, service=False, tank=X)[0][5] == {'P1': 50000, 'P2': 25000}
+# S5: picking "planned" on the flagged product gives S1 exactly; typed 60 bills 60.
+assert bill(STD, {'X': 57}) == ROWS['S1'] and bill(STD, {'X': 60}, tank=X)[0][3] == 248220
+# S7: a split change mid-job moves money between payers, never the job total.
+assert TABLES['S7'][2] == TABLES['S1'][2] and TABLES['S6'][2] == TABLES['S1'][2]
+# S24 "actual" instead of "planned" would bill 58 gal.
+assert bill(S24W, {'X': 58})[0][3] == 239946
+# S30: 1 gal at $10.01 bills exactly $10.01, however many fields; two 50/50 payers get 5.01 (grower) and 5.00.
+assert bill([('A', 1, X), ('A', 1, X)], {'X': 1}, service=False, price={'X': 1001})[0][3] == 1001
+assert bill([('B', 1, X)], {'X': 1}, service=False, price={'X': 1001})[0][4] == {'P1': 501, 'P2': 500}
+# Nothing sprayed: no lines. A second kept pass bills its own acres. Two tanks on one field bill its acres once.
+assert bill([], {'X': 0}) == [] and bill([('A', 0, X)], {'X': 0}) == []
+assert bill([('A', 10, X), ('A', 10, X)], {'X': 5})[1][2] == 200000 and ROWS['S4b'][2][2] == 2280000
+PART = [('A', 10, X), ('B2', 10, {'X': None})]
+assert bill(PART, {'X': 10}, prod={'B2': pct(P2=100)}, service=False, tank=X)[0][5] == {'P1': 50000, 'P2': 50000}, 'unknown'
+assert bill([('A', 1, X)], {'X': F(1, 10000)}, service=False) == [], 'a priced line of 0 cents is not made'
+assert bill([('A', 1, X)], {'X': 1}, service=False, price={'X': 0})[0][3:] == (0, {'P1': 0}, {'P1': 10000}), '$0 item'
+# A payer whose share is under a cent has no line; one who owes a cent shows at least 0.0001. The line still adds up.
+assert bill([('B', 1, X)], {'X': 1}, service=False, price={'X': 1})[0][4:] == ({'P1': 1}, {'P1': 10000})
+assert bill([('B', 1, X)], {'X': F(1, 10000)}, service=False, price={'X': 1000000})[0][4:] == ({'P2': 50, 'P1': 50}, {'P2': 1, 'P1': 1})
+# Entry order never changes the money.
+assert table(bill(list(reversed(S7W)), {'X': 57}, prod={'B Tue': HALF, 'B Thu': SOLE}))[0] == TABLES['S7'][0]
+# S25: P2 paid 100,000 on S1's invoice, then the job is corrected to S24's acres.
+assert (TABLES['S1'][1]['P2'], TABLES['S24'][1]['P2']) == (148920, 139374)
+assert TABLES['S1'][1]['P3'] == TABLES['S24'][1]['P3'] == 43911, 'correcting field B leaves P3 alone'
 
 
 if __name__ == '__main__':

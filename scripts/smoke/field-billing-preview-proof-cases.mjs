@@ -979,6 +979,12 @@ export async function prove({ H, say, CASES, SQL, HASH, CANDIDATE, REVERSE, spaw
   const t0 = Date.now(); const pBig = preview(big); const ms = Date.now() - t0;
   say(`large job preview: ${ms} ms, ${pBig.lines.length} lines`);
   same('P8', '30 fields and 12 products preview within three seconds', '7200000 true (ready)', `${pBig.total_cents} ${ms < 3000} ${codes(pBig)}`);
+  // The slowest case: every field has a job split that differs, so each one's other answer is worked out as well.
+  asFixture(`INSERT INTO public.job_field_shares(job_id,field_id,customer_id,split_pct) SELECT DISTINCT '${big.job}'::uuid, f.field_id, '${P1}'::uuid, 100
+    FROM public.job_applied_records r JOIN public.job_applied_record_fields f ON f.application_record_id=r.id WHERE r.job_id='${big.job}' ON CONFLICT DO NOTHING;`);
+  const t1 = Date.now(); const pSplits = preview(big); const msSplits = Date.now() - t1;
+  say(`large job preview with 30 job splits: ${msSplits} ms`);
+  same('P8b', 'The same job with a different split saved for all 30 fields previews within five seconds (the server stops a call at 8)', '7200000 true 30 splits', `${pSplits.total_cents} ${msSplits < 5000} ${pSplits.splits.filter((x) => x.differs).length} splits`);
   same('P7', 'Every complete preview adds up: payer lines to the line, lines and payers to the total', 'none wrong', badSums.length ? `${badSums.length} wrong of ${summed}: ${badSums.slice(0, 5).join('; ')}` : 'none wrong');
   say(`previews checked for sums: ${summed}`);
 

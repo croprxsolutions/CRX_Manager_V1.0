@@ -429,6 +429,82 @@
         "regression"
       ]
     },
+    "payment_allocation_limits": {
+      "chain": "smoke-payment-allocation-limits.sql",
+      "description": "Taking a payment: never more on an invoice than it owes, never more than the payment, not on a draft, not dated tomorrow, not from an out-of-date list; what is left over becomes prepay; a void gives everything back once. Terminal rollback.",
+      "covers": [
+        "allocate_payment",
+        "void_payment"
+      ],
+      "area": [
+        "billing",
+        "security",
+        "regression"
+      ]
+    },
+    "credit_prepay_writeoff_limits": {
+      "chain": "smoke-credit-prepay-writeoff-limits.sql",
+      "description": "Credits, prepay and write-offs: never more than they hold or the invoice owes, never across customers, only on posted invoices; each reversal gives back the exact amount once. Terminal rollback.",
+      "covers": [
+        "apply_credit_memo_to_invoice",
+        "unapply_credit_memo",
+        "apply_prepay_to_invoice",
+        "apply_write_off",
+        "reverse_write_off",
+        "create_prepay_check_splits",
+        "allocate_payment"
+      ],
+      "area": [
+        "billing",
+        "security",
+        "regression"
+      ]
+    },
+    "receiving_adjust_hold_limits": {
+      "chain": "smoke-receiving-adjust-hold-limits.sql",
+      "description": "Receiving a purchase order, correcting a stock count and holding stock: the refusals, what lands on hand, and a stock log that cannot be edited. Terminal rollback.",
+      "covers": [
+        "receive_po_items",
+        "adjust_inventory",
+        "create_inventory_hold",
+        "release_inventory_hold",
+        "_guard_inventory_transactions_immutable",
+        "save_purchase_order",
+        "submit_purchase_order"
+      ],
+      "area": [
+        "inventory",
+        "security",
+        "regression"
+      ]
+    },
+    "delivery_return_limits": {
+      "chain": "smoke-delivery-return-limits.sql",
+      "container_only": true,
+      "container_prover": "prove-smoke-chains-real-schema.mjs",
+      "description": "An order delivers and returns only what it has: no scheduling past what is left, no completing twice, no returning more than was delivered, stock back only when an approved return arrives, and a void gives back the stock and the promise. Terminal rollback.",
+      "covers": [
+        "create_delivery_with_items",
+        "complete_delivery",
+        "create_return",
+        "approve_return",
+        "receive_return",
+        "void_delivery",
+        "preview_product_pricing_changes",
+        "apply_product_pricing_change_set",
+        "create_direct_order",
+        "confirm_delivery",
+        "post_invoice",
+        "_invoice_post_version",
+        "delete_invoices"
+      ],
+      "area": [
+        "inventory",
+        "lifecycle",
+        "billing",
+        "regression"
+      ]
+    },
     "adjust_inventory": {
       "chain": "smoke-adjust-inventory-intent-binding.sql",
       "container_only": true,
@@ -1253,6 +1329,76 @@
       "description": "REQUIRES 20270427160300. Save typed quantities with missing, nonpositive, non-finite and valid rates. Check both per-acre values and the billed total including a rounded-up purchase.",
       "covers": ["_quote_item_per_acre_from_rate_20270428", "save_quote"]
     },
+    "quote_line_math": {
+      "chain": "smoke-quote-line-math.sql",
+      "description": "What a quote line comes to, on each customer tier: rate on acres to stock units, units typed directly, price per acre, total, profit and margin per line, and the quote totals; the numbers the screen sent are ignored. Terminal rollback.",
+      "covers": [
+        "save_quote",
+        "_save_quote_below_cost_impl_20260810",
+        "_quote_item_per_acre_from_rate_20270428",
+        "preview_product_pricing_changes",
+        "apply_product_pricing_change_set"
+      ],
+      "area": [
+        "pricing",
+        "regression"
+      ]
+    },
+    "product_pricing_math": {
+      "chain": "smoke-product-pricing-math.sql",
+      "description": "A product's three tier prices from cost and margins, and margins from typed prices; a 100% or negative margin, margins on a $0 cost, a $0 price on a real cost and half a cent are refused and leave the prices alone. Terminal rollback.",
+      "covers": [
+        "_calculate_product_pricing",
+        "_parse_pricing_dollars",
+        "_parse_pricing_margin_percent",
+        "preview_product_pricing_changes",
+        "apply_product_pricing_change_set"
+      ],
+      "area": [
+        "pricing",
+        "regression"
+      ]
+    },
+    "booking_draw_limits": {
+      "chain": "smoke-booking-draw-limits.sql",
+      "container_only": true,
+      "container_prover": "prove-smoke-chains-real-schema.mjs",
+      "description": "Ordering part of a booking: never more than is left, nothing off the booking, no zero, negative or non-number quantity, no old screen; the order keeps the booked price and cost, and the last draw accepts the booking. Terminal rollback.",
+      "covers": [
+        "draw_down_quote",
+        "_draw_down_quote_below_cost_impl_20260810",
+        "preview_product_pricing_changes",
+        "apply_product_pricing_change_set",
+        "save_quote",
+        "create_quote_version"
+      ],
+      "area": [
+        "lifecycle",
+        "pricing",
+        "inventory",
+        "regression"
+      ]
+    },
+    "booking_two_prices_and_extra": {
+      "chain": "smoke-booking-two-prices-and-extra.sql",
+      "container_only": true,
+      "container_prover": "prove-smoke-chains-real-schema.mjs",
+      "description": "One product booked at two prices is billed line by line at each price, all partial orders add up to the quote, and units over the booking go on a separate order at the price the rep picked and today's cost. Terminal rollback.",
+      "covers": [
+        "draw_down_quote",
+        "_draw_down_quote_below_cost_impl_20260810",
+        "preview_product_pricing_changes",
+        "apply_product_pricing_change_set",
+        "save_quote",
+        "create_quote_version"
+      ],
+      "area": [
+        "lifecycle",
+        "pricing",
+        "inventory",
+        "regression"
+      ]
+    },
     "save_quote": {
       "chain": "smoke-save-quote-drawn-guard.sql",
       "description": "Drawn-product edit guard (A4): reducing a booking below its drawn quantity and removing a drawn product both raise BOOKING_OVERDRAWN; a legal reduce keeps booked/drawn/status consistent and the booking still closes at the new total; a no-draws control quote edits freely.",
@@ -1504,6 +1650,94 @@
       "area": [
         "billing",
         "lifecycle"
+      ]
+    },
+    "quote_edit_send_guards": {
+      "chain": "smoke-quote-edit-send-guards.sql",
+      "description": "Who may save, send and restore a quote and from which copy of it; a first send needs quantities and current prices; what was sent (cost, product, price history) cannot be rewritten. Terminal rollback.",
+      "covers": [
+        "save_quote",
+        "create_quote_version",
+        "restore_quote_version",
+        "_quote_first_send_ready_20270427160400",
+        "_guard_quote_item_cost_snapshot",
+        "_quote_price_changes_append_only",
+        "preview_product_pricing_changes",
+        "apply_product_pricing_change_set"
+      ],
+      "area": [
+        "lifecycle",
+        "security",
+        "pricing",
+        "regression"
+      ]
+    },
+    "quote_to_order_guards": {
+      "chain": "smoke-quote-to-order-guards.sql",
+      "container_only": true,
+      "container_prover": "prove-smoke-chains-real-schema.mjs",
+      "description": "Turning a quote into an order: once only, never from a draft, declined or part-ordered quote; accepted only with an order behind it; the order carries the quoted price, cost and stock promise. Terminal rollback.",
+      "covers": [
+        "convert_quote_to_order",
+        "_convert_quote_to_order_owner_impl",
+        "_enforce_quote_accepted_has_order",
+        "_enforce_quote_status_transition",
+        "_enforce_quote_terminal_not_drawn",
+        "enforce_quote_accepted_fully_drawn",
+        "preview_product_pricing_changes",
+        "apply_product_pricing_change_set",
+        "save_quote",
+        "create_quote_version",
+        "draw_down_quote"
+      ],
+      "area": [
+        "lifecycle",
+        "pricing",
+        "idempotency",
+        "regression"
+      ]
+    },
+    "quote_reopen_copy_close": {
+      "chain": "smoke-quote-reopen-copy-close.sql",
+      "container_only": true,
+      "container_prover": "prove-smoke-chains-real-schema.mjs",
+      "description": "Reopening, copying and closing a quote: who may, when a live order or job blocks it, and what a copy costs and sells for. Terminal rollback.",
+      "covers": [
+        "revert_quote_status",
+        "duplicate_quote",
+        "close_quote_as_short",
+        "preview_product_pricing_changes",
+        "apply_product_pricing_change_set",
+        "save_quote",
+        "create_quote_version",
+        "convert_quote_to_order",
+        "cancel_order",
+        "draw_down_quote"
+      ],
+      "area": [
+        "lifecycle",
+        "pricing",
+        "security",
+        "regression"
+      ]
+    },
+    "rollover_send_guards": {
+      "chain": "smoke-rollover-send-guards.sql",
+      "container_only": true,
+      "container_prover": "prove-smoke-chains-real-schema.mjs",
+      "description": "Next season's booking carries only what last season has left, and cannot be sent twice, early, without a need date or after last season's remainder moved. Terminal rollback.",
+      "covers": [
+        "rollover_quote_to_season",
+        "_rollover_send_guard_20270417",
+        "preview_product_pricing_changes",
+        "apply_product_pricing_change_set",
+        "save_quote",
+        "create_quote_version",
+        "draw_down_quote"
+      ],
+      "area": [
+        "lifecycle",
+        "regression"
       ]
     },
     "rollover_quote_to_season": {

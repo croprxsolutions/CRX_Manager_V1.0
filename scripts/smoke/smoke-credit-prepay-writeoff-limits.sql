@@ -107,7 +107,17 @@ BEGIN
 
   -- 2: 1000 - 300 - 200 - 100 = 400, then the last 400 settles it.
   PERFORM apply_credit_memo_to_invoice(v_memo, v_inv, 30000, v_admin, 'smk-cpw-a1-' || v_tag);
+  SELECT format('owes %s, credit left %s, prepay left %s', i.balance_cents, m.balance_cents, p.balance_cents)
+    INTO v_got FROM invoices i, invoices m, prepay_credits p WHERE i.id = v_inv AND m.id = v_memo AND p.id = v_prepay;
+  IF v_got IS DISTINCT FROM 'owes 70000, credit left 0, prepay left 20000' THEN
+    RAISE EXCEPTION 'SMOKE_FAIL: after a $300 credit on $1,000: %', v_got;
+  END IF;
   PERFORM apply_prepay_to_invoice(v_prepay, v_inv, 20000, v_admin, 'smk-cpw-a2-' || v_tag);
+  SELECT format('owes %s, prepay left %s, customer prepay %s', i.balance_cents, p.balance_cents, c.prepay_balance_cents)
+    INTO v_got FROM invoices i, prepay_credits p, customers c WHERE i.id = v_inv AND p.id = v_prepay AND c.id = v_customer;
+  IF v_got IS DISTINCT FROM 'owes 50000, prepay left 0, customer prepay 0' THEN
+    RAISE EXCEPTION 'SMOKE_FAIL: after a $300 credit and $200 prepay on $1,000: %', v_got;
+  END IF;
   PERFORM apply_write_off(v_inv, 10000, 'smoke', v_admin, 'smk-cpw-a3-' || v_tag);
   SELECT format('%s owes %s, credit left %s, prepay left %s, customer prepay %s', i.status, i.balance_cents, m.balance_cents, p.balance_cents, c.prepay_balance_cents)
     INTO v_got FROM invoices i, invoices m, prepay_credits p, customers c WHERE i.id = v_inv AND m.id = v_memo AND p.id = v_prepay AND c.id = v_customer;

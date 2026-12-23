@@ -13,7 +13,7 @@ DECLARE
 BEGIN
   SELECT id INTO STRICT v_admin FROM profiles WHERE role = 'admin' AND is_active ORDER BY created_at, id LIMIT 1;
   SELECT id INTO STRICT v_rep FROM profiles WHERE role = 'sales_rep' AND is_active ORDER BY created_at, id LIMIT 1;
-  SELECT id INTO STRICT v_worker FROM profiles WHERE role = 'applicator' AND is_active ORDER BY created_at, id LIMIT 1;
+  SELECT id INTO STRICT v_worker FROM profiles WHERE role IN ('applicator', 'driver') AND is_active ORDER BY created_at, id LIMIT 1;
   PERFORM set_config('request.jwt.claims', json_build_object('sub', v_admin, 'role', 'authenticated')::text, true);
   INSERT INTO customers (farm_name) VALUES ('[SMOKE] Delivery Limits ' || v_tag) RETURNING id INTO v_customer;
   INSERT INTO products (product_name, unit_size, product_form, inventory_unit)

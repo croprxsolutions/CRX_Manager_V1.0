@@ -113,7 +113,7 @@ describe('FieldJobUsagePanel', () => {
     fireEvent.change(screen.getByRole('textbox', { name: /^Amount/ }), { target: { value: '11.25' } });
     fireEvent.change(screen.getByRole('textbox', { name: /^Reason/ }), { target: { value: ' Spilled some ' } });
     fireEvent.click(screen.getByRole('button', { name: 'Save' }));
-    await waitFor(() => expect(rpc.mock.calls[0][1]).toMatchObject({ p_choice: 'typed', p_quantity: 11.25, p_reason: 'Spilled some' }));
+    await waitFor(() => expect(rpc.mock.calls[0][1]).toMatchObject({ p_choice: 'typed', p_quantity: '11.25', p_reason: 'Spilled some' }));
   });
 
   it('withdraws the dialog when the amounts move under it', () => {

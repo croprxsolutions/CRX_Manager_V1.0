@@ -85,13 +85,14 @@ function waterOnlyBlockers(work: FieldJobWork, details: FieldWorkDetails | null)
   return [...sprayed].flatMap((id) => {
     const tank = details?.tanks.get(id);
     return tank?.noProduct
-      ? [`${tankCode(id)}, mixed ${when(tank.confirmedAt)}, holds only water. An admin can correct the tank to add its products, or its passes can be removed.`]
+      ? [`${tankCode(id)}, mixed ${when(tank.confirmedAt)}, holds only water. An admin can correct the amounts in the tank, or its passes can be removed.`]
       : [];
   });
 }
 
-/** How a label note's retry key starts (see send). */
-const NOTE_SCOPE = '["save_field_job_label_note",';
+/** Records that stand alone: only their own success settles them, so their retry keys outlive other saves and leaving the job. */
+const STANDS_ALONE = new Set(['save_field_job_label_note', 'confirm_field_job_zero_price']);
+const standaloneKeys = new Map<string, string>();
 
 /** Reads the job's work (and creator) and sends writes; every write reloads, so the panel shows the database's state. */
 export function useFieldWork(jobId: string, actorId: string) {
@@ -106,6 +107,7 @@ export function useFieldWork(jobId: string, actorId: string) {
   const [reading, setReading] = useState<UsageReading | null>(null);
   const [usageError, setUsageError] = useState<string | null>(null);
   const current = useRef<FieldJobWork | null>(null);
+  const currentUsage = useRef<FieldJobUsage | null>(null);
 
   // One retry key per operation and payload, kept until a confirmed success: a double click or a lost reply replays the
   // same request, and a changed payload (or a pass's new entry_version after a reload) is a new request.
@@ -137,6 +139,7 @@ export function useFieldWork(jobId: string, actorId: string) {
       const fresh = { ...read, close_blockers: [...read.close_blockers, ...waterOnlyBlockers(read, more)] };
       setDetails(more);
       setReading(usage);
+      currentUsage.current = usage?.usage ?? null;
       setUsageError(failed);
       current.current = fresh;
       // A failed creator read only hides Remove on other people's passes; the database decides on submit either way.
@@ -154,19 +157,21 @@ export function useFieldWork(jobId: string, actorId: string) {
   useEffect(() => { void load(); }, [load]);
 
   const send: Send = async (rpc, call, scope, done) => {
-    const id = JSON.stringify(scope);
-    let key = keys.current.get(id);
+    const alone = STANDS_ALONE.has(rpc);
+    const store = alone ? standaloneKeys : keys.current;
+    const id = JSON.stringify(alone ? [actorId, ...scope] : scope);
+    let key = store.get(id);
     if (!key) {
       key = generateIdempotencyKey(String(scope[0]), actorId);
-      keys.current.set(id, key);
+      store.set(id, key);
     }
     setBusy(true);
     let succeeded = false;
     try {
       if ((await call(key)).success !== true) throw new Error(`The change was not recorded (${rpc}). Reload the job and try again.`);
       // A confirmed success moves the job on; a key kept from an earlier lost reply would now replay a stale request.
-      // A label note stands alone: its own success is the only one that settles it, so its retry never saves it twice.
-      for (const kept of [...keys.current.keys()]) if (kept === id || !kept.startsWith(NOTE_SCOPE)) keys.current.delete(kept);
+      store.delete(id);
+      keys.current.clear();
       succeeded = true;
       toast('success', done);
     } catch (error) {
@@ -184,5 +189,5 @@ export function useFieldWork(jobId: string, actorId: string) {
     try { await load(); } finally { setBusy(false); }
   };
 
-  return { work, details, reading, usageError, current, createdBy, loadError, busy, setBusy, load, refresh, send };
+  return { work, details, reading, usageError, current, currentUsage, createdBy, loadError, busy, setBusy, load, refresh, send };
 }

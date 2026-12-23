@@ -870,4 +870,37 @@ describe('FieldWorkReview', () => {
     // Once the note itself was saved, the same words again are a new note.
     expect(used[5]).not.toBe(used[0]);
   });
+
+  it('a note or no-charge confirmation with a lost reply keeps its retry key after leaving the job (Sol)', async () => {
+    rpc.mockResolvedValue({ data: work(), error: null });
+    const used: string[] = [];
+    const visit = async (scope: string[], lost: boolean) => {
+      const { result, unmount } = renderHook(() => useFieldWork('J1', 'u1'));
+      await waitFor(() => expect(result.current.work).not.toBeNull());
+      await act(async () => {
+        await result.current.send(scope[0], async (key) => { used.push(key); if (lost) throw new Error('Failed to fetch'); return { success: true }; }, scope, 'Saved.');
+      });
+      unmount();
+    };
+    const [free, note] = [['confirm_field_job_zero_price', 'J1', 'P1', 'S1', 'Sample'], ['save_field_job_label_note', 'J1', 'P1', 'L1', 'Left']];
+    await visit(free, true); await visit(note, true); await visit(free, false); await visit(note, false);
+    expect(used[2]).toBe(used[0]);
+    expect(used[3]).toBe(used[1]);
+  });
+
+  it('Finish correction stops when an earlier tank changed what this job used (Sol)', async () => {
+    const open = { status: 'completed' as const, open_correction_id: 'C1', corrections: [{ id: 'C1', reason: 'x', had_invoice: false, opened_by_name: null,
+      opened_at: '2026-12-02T15:00:00Z', closed_at: null, billable_before: [], billable_after: null, usage_changed: false }] };
+    const tank = (used: number) => ({ load_id: 'L1', confirmed_at: '2026-12-01T14:00:00Z', vehicle_id: null, mixed_by_name: null, finished_gallons: 400, carried_in_gallons: 50,
+      leftover_gallons: null, leftover_disposition: null, contents: [{ product_id: 'P1', customer_supplied: false, used }], acres_by_job: [] });
+    usageRpc.mockResolvedValue({ data: usage({ ...open, tanks: [tank(10)] }), error: null });
+    rpc.mockImplementation(async () => ({ data: work({ status: 'completed' }), error: null }));
+    show({ isAdmin: true });
+    fireEvent.click(await screen.findByRole('button', { name: 'Finish correction' }));
+    await screen.findByText('Finish this correction?');
+    usageRpc.mockResolvedValue({ data: usage({ ...open, tanks: [tank(12)] }), error: null });
+    fireEvent.click(screen.getAllByRole('button', { name: 'Finish correction' }).at(-1)!);
+    await waitFor(() => expect(toast).toHaveBeenCalledWith('error', expect.stringMatching(/correction is not finished/)));
+    expect(rpc).not.toHaveBeenCalledWith('finish_field_job_correction', expect.anything());
+  });
 });

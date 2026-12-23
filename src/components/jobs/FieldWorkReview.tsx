@@ -19,7 +19,7 @@ import { assertRpcResult, supabaseUntyped } from '../../lib/db';
 import { PassActions, PassCard } from './FieldWorkPassCard';
 import { acres, clock, day, fieldWorkErrorMessage, compareLookAlikes, passRecordFacts, suggestedClosureAcres, passWhere, type Names, type FieldJobWork, type FieldWorkField, type FieldWorkPass, type PassReading } from './fieldWorkReviewModel';
 import { distinctLabels, readFieldTags, type FieldWorkDetails } from './fieldWorkDetails';
-import { usageRights } from './fieldJobUsageModel';
+import { usageRights, type FieldJobUsage } from './fieldJobUsageModel';
 import FieldJobUsagePanel from './FieldJobUsagePanel';
 import FieldJobTankLog from './FieldJobTankLog';
 import FieldJobLabelRates from './FieldJobLabelRates';
@@ -373,6 +373,12 @@ const workSeen = (work: FieldJobWork) => JSON.stringify([work.applied_acres, wor
   .map((p) => [p.record_id, p.entry_version, p.review_decision, p.segments.map((s) => [s.load_id, s.current_revision_id ?? null, s.applied_acres])])
   .sort((a, b) => String(a[0]).localeCompare(String(b[0])))]);
 
+/** What the tanks say was used: an earlier tank's correction changes the dose filed without changing this job's own tanks. */
+const usageSeen = (usage: FieldJobUsage) => JSON.stringify([
+  usage.products.map((p) => [p.product_id, p.customer_supplied, p.state, p.actual]),
+  usage.tanks.map((t) => [t.load_id, t.carried_in_gallons, t.contents]),
+]);
+
 // Only completed means closed here; an ended-unsprayed job is completed with no sprayed acres.
 function closedLabel(work: FieldJobWork): string {
   if (work.status === 'completed') return work.applied_acres > 0 ? 'Closed' : 'Closed · nothing sprayed';
@@ -403,7 +409,7 @@ function UsageSections({ reading, error, work, rights, isAdmin, names, rigName, 
 
 export default function FieldWorkReview({ jobId, actorId, applicators, vehicles, isAdmin, hasUnsavedEdits, shownCustomerId, onJobClosed }: FieldWorkReviewProps) {
   const { toast } = useToast();
-  const { work, details, reading, usageError, current, createdBy, loadError, busy, setBusy, load, refresh, send } = useFieldWork(jobId, actorId);
+  const { work, details, reading, usageError, current, currentUsage, createdBy, loadError, busy, setBusy, load, refresh, send } = useFieldWork(jobId, actorId);
   const [pending, setPending] = useState<Pending | null>(null);
   const done = () => setPending(null);
   // A job edit withdraws an open Close or End unsprayed for good; it must not come back once the edit is saved.
@@ -457,7 +463,8 @@ export default function FieldWorkReview({ jobId, actorId, applicators, vehicles,
     setBusy(true);
     const fresh = await load();
     setBusy(false);
-    return fresh && fresh.close_blockers.length === 0 ? workSeen(fresh) : null;
+    const usage = currentUsage.current;
+    return fresh && usage && fresh.close_blockers.length === 0 ? workSeen(fresh) + usageSeen(usage) : null;
   };
   const review = (pass: FieldWorkPass, decision: 'kept' | 'removed' | 'clear', reason: string | null, message: string) =>
     send('review_field_work_pass', async (key) => { const r = await supabaseUntyped.rpc('review_field_work_pass',

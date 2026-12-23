@@ -18,7 +18,7 @@ import { tankConfirmKey, useUnsettledLoadId } from '../components/field-app/useU
 import { tankCode } from '../components/field-app/tankCode';
 import { useMixerJobs } from '../components/field-app/useMixerJobs';
 import {
-  confirmLoad, correctLoad, loadFieldLoad, loadJobLoads, loadMixableJobs, loadRecipe,
+  confirmLoad, correctLoad, isJobNotMixable, loadFieldLoad, loadJobLoads, loadMixableJobs, loadRecipe,
   mixerErrorMessage, recordLeftover,
   type Choice, type ConfirmLoadRequest, type FieldLoad, type JobLoadSummary, type LeftoverDisposition, type LoadInputRequest, type MixableJob, type RecipeLine,
 } from '../components/field-app/mixerTabletApi';
@@ -215,8 +215,6 @@ async function readTicked(ticked: MixableJob[]): Promise<MixableJob[] | null> {
   const picked = ticked.flatMap((job) => fresh.find((f) => f.job_id === job.job_id) ?? []);
   return picked.length === ticked.length ? picked : null;
 }
-
-const isJobNotMixable = (error: unknown) => String((error as { message?: unknown } | null)?.message ?? '').startsWith('JOB_NOT_MIXABLE');
 
 /**
  * The proposed tank rows and the recipe panel's lines. A repeat load still opens when the recipe cannot be read, its

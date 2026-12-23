@@ -26,6 +26,7 @@ function LoadFacts({ load }: { load: FieldLoad }) {
       {load.leftover_disposition
         ? <p>Leftover: {LEFTOVER_LABELS[load.leftover_disposition]}{load.leftover_gallons ? `, ${load.leftover_gallons} gal` : ''}</p>
         : <Badge variant="warning" normalCase>Leftover not recorded</Badge>}
+      {load.leftover_disposition && load.revisions.length > 1 && <p>This tank was corrected, so its leftover may be from before that. Open it to check.</p>}
     </div>
   );
 }

@@ -97,7 +97,8 @@ function DecisionDialog({ usage, product: p, names, busy, send, onClose }: {
   const save = () => {
     setTried(true);
     if (!choice || typedProblem || reasonProblem) return;
-    const amount = choice === 'typed' ? Number(typed) : null;
+    // Sent as typed: a JavaScript number would lose the last decimals of a very large amount.
+    const amount = choice === 'typed' ? typed.trim() : null;
     const why = reason.trim() || null;
     void send('decide_field_job_product', async (key) => { const r = await supabaseUntyped.rpc('decide_field_job_product',
       { p_job_id: usage.job_id, p_product_id: p.product_id, p_choice: choice, p_state: p.state, p_quantity: amount, p_reason: why, p_idempotency_key: key }); replyOf(r); return assertRpcResult<Ok>(r.data, 'decide_field_job_product'); },

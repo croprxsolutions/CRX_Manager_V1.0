@@ -68,7 +68,8 @@ let server: {
   rpc: Record<string, (args: Args) => Reply | Promise<Reply>>;
   /** The by-id read of one stock row. */
   row: () => Reply | Promise<Reply>;
-  holds: unknown[];
+  /** null: the read fails. */
+  holds: unknown[] | null;
   stock: () => Reply | Promise<Reply>;
 };
 
@@ -87,7 +88,7 @@ function table(name: string) {
   chain.maybeSingle = () => answering(name === 'inventory' ? server.row : () => ({ data: null, error: null }));
   const rows = name === 'products' ? [product('a'), product('b')] : name === 'inventory_holds' ? server.holds : [];
   chain.then = (resolve: (value: unknown) => void) =>
-    Promise.resolve({ data: rows, error: null, count: rows.length }).then(resolve);
+    Promise.resolve(rows ? { data: rows, error: null, count: rows.length } : { ...LOST, count: null }).then(resolve);
   return chain;
 }
 const callsTo = (name: string) => mocks.rpc.mock.calls.filter(([rpc]) => rpc === name).map(([, args]) => args as Args);
@@ -347,11 +348,16 @@ describe('Add Inventory', () => {
     let reads = stockReads();
     pressIn('Add Inventory');
     const retry = await within(addWindow()).findByRole('button', { name: 'Try again' });
-    await waitFor(() => expect(stockReads()).toBe(reads + 1));
-    reads = stockReads();
     server.rpc.manual_inventory_add = () => refusal('Inventory record already exists');
     fireEvent.click(retry);
     await waitFor(() => expect(stockReads()).toBe(reads + 1));
+    // The same when the window is opened again and still says so.
+    pressIn('Cancel');
+    fireEvent.click(screen.getByRole('button', { name: 'Add Inventory' }));
+    await waitFor(() => expect(stockReads()).toBe(reads + 2));
+    expect(within(addWindow()).getByRole('alert')).toHaveTextContent('Check the inventory list');
+    pressIn(/SKU-A/);
+    fireEvent.change(quantityBox(), { target: { value: '5' } });
     reads = stockReads();
     server.rpc.manual_inventory_add = () => added();
     pressIn('Add Inventory');
@@ -366,11 +372,14 @@ describe('Add Inventory', () => {
     pressIn('Add Inventory');
     await within(addWindow()).findByRole('button', { name: 'Try again' });
     pressIn('Cancel');
-    await waitFor(() => expect(stockReads()).toBe(2));
-    server.rpc.get_request_status = () => status('saved', 'inv-new');
+    const reads = stockReads();
+    const lookup = byHand();
+    server.rpc.get_request_status = () => lookup.promise;
     fireEvent.click(screen.getByRole('button', { name: 'Add Inventory' }));
+    await waitFor(() => expect(stockReads()).toBe(reads + 1));
+    await lookup.give(status('saved', 'inv-new'));
     await within(addWindow()).findByText(/last inventory record you added went through/i);
-    await waitFor(() => expect(stockReads()).toBe(3));
+    await waitFor(() => expect(stockReads()).toBe(reads + 2));
   });
 
   it('the "deleted since" message is about its own product only', async () => {
@@ -525,6 +534,39 @@ describe('Release a hold', () => {
     expect(stockReads()).toBe(reads + 2);
     // The pressed button is gone; the keyboard stays where the lines are.
     expect(document.activeElement).toHaveAttribute('role', 'status');
+  });
+
+  it('with the connection down, an unclear line keeps both lists and what is being typed, and says they may be old', async () => {
+    server.rpc.release_inventory_hold = () => LOST;
+    await open();
+    fireEvent.click(screen.getByRole('button', { name: /^Edit/ }));
+    const typed = screen.getAllByRole('spinbutton')[0];
+    fireEvent.change(typed, { target: { value: '7' } });
+    server.stock = () => LOST;
+    server.holds = null;
+    release();
+    fireEvent.click(await screen.findByRole('button', { name: /^Dismiss/ }));
+    await waitFor(() => expect(said('warning').filter((message) => message.includes('may be out of date'))).toHaveLength(2));
+    expect(screen.getAllByRole('spinbutton')[0]).toHaveValue(7);
+    expect(screen.getByText('Farm A')).toBeInTheDocument();
+    expect(said('error')).toEqual([]);
+  });
+
+  it('a list known to be out of date is still emptied when an unclear line reloads over it', async () => {
+    const stock = byHand();
+    server.rpc.release_inventory_hold = ({ p_hold_id }) => (p_hold_id === 'hold-a' ? LOST : released('hold-b'));
+    await open();
+    release(0);
+    const dismiss = await screen.findByRole('button', { name: /^Dismiss/ });
+    await waitFor(() => expect(stockReads()).toBe(2));
+    server.stock = () => stock.promise;
+    release(0);
+    await waitFor(() => expect(stockReads()).toBe(3));
+    fireEvent.click(dismiss);
+    await waitFor(() => expect(stockReads()).toBe(4));
+    await stock.give(LOST);
+    await waitFor(() => expect(said('error')).toEqual(['Failed to load inventory. Please try again.']));
+    expect(screen.queryByRole('button', { name: 'Delete Inventory Item' })).toBeNull();
   });
 
   it('a release that finishes after leaving is told once, and a page opened since shows it', async () => {
@@ -686,14 +728,20 @@ describe('Delete an inventory item', () => {
     expect(callsTo('retire_inventory_item')).toHaveLength(1);
   });
 
-  it('B11: leaving while the stock is checked sends nothing', async () => {
+  it('B11: leaving while the stock is checked sends nothing and says nothing afterwards', async () => {
     const retry = await unclearDelete();
+    await waitFor(() => expect(stockReads()).toBe(2));
     const check = byHand();
     server.row = () => check.promise;
+    retry.focus();
     fireEvent.click(retry);
+    expect(document.activeElement).toHaveAttribute('role', 'status');
     cleanup();
-    await check.give(row(100));
+    await check.give(row(40));
+    await act(async () => { await Promise.resolve(); });
     expect(callsTo('retire_inventory_item')).toHaveLength(1);
+    expect(stockReads()).toBe(2);
+    expect(said('error')).toEqual([]);
   });
 
   it('an unclear delete is reported', async () => {

@@ -337,7 +337,7 @@ test('B7 one release loses its reply while another settles and the panel is coll
   await release(page, second);
   await expect(toast(page, new RegExp(`^Hold released: ${second.name}`))).toBeVisible();
   // The list has read the holds again, and the first one is no longer in it.
-  await expect(page.getByRole('row').filter({ hasText: first.name }).getByRole('button', { name: /Releas/ })).toHaveCount(0);
+  await expect(page.getByRole('row').filter({ hasText: first.name }).getByRole('button', { name: /^(Release|See top of page)$/ })).toHaveCount(0);
   await page.getByRole('button', { name: /Active Holds/ }).click();
   await expect(line(page, first)).toBeVisible();
   await shot(page, 'b7-line-survives');
@@ -512,7 +512,8 @@ test('B12 an empty reply, or one that names no record, is looked up and never st
 test('B13 an unclear release dismissed and pressed again: the new line reports only its own outcome', async ({ page }) => {
   const held = item({ held: 3 });
   await openPage(page, held);
-  await page.route(RELEASE, loseReply);
+  const sent = sentTo(page, RELEASE);
+  await page.route(RELEASE, drop);
   await page.route(LOOKUP, drop);
   await release(page, held);
   await expect(line(page, held)).toContainText("We can't tell yet", LIMIT);
@@ -521,8 +522,23 @@ test('B13 an unclear release dismissed and pressed again: the new line reports o
   await page.unroute(RELEASE);
   await page.unroute(LOOKUP);
   await release(page, held);
-  await expect(toast(page, new RegExp(`^That hold was already released: ${held.name}`))).toBeVisible();
-  await expect(toast(page, /^Hold released/)).toHaveCount(0);
+  await expect(toast(page, new RegExp(`^Hold released: ${held.name}`))).toBeVisible();
+  await expect(lines(page)).toHaveCount(0);
+  expect(holdOf(held)).toBe(RELEASED);
+  expect(new Set(sent).size).toBe(2);
+});
+
+test('an unclear release that did go through: the list it points at no longer shows the hold', async ({ page }) => {
+  const held = item({ held: 3 });
+  await openPage(page, held);
+  await page.route(RELEASE, loseReply);
+  await page.route(LOOKUP, drop);
+  await release(page, held);
+  await expect(line(page, held)).toContainText('Or check Active Holds', LIMIT);
+  await expect(page.getByRole('row').filter({ hasText: held.name })
+    .getByRole('button', { name: /^(Release|See top of page)$/ })).toHaveCount(0);
+  await line(page, held).getByRole('button', { name: /^Dismiss/ }).click();
+  await expect(lines(page)).toHaveCount(0);
   expect(holdOf(held)).toBe(RELEASED);
 });
 

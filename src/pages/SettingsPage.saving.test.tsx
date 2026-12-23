@@ -403,7 +403,7 @@ describe('SettingsPage — sales tax rate (billing plan M4a)', () => {
     await renderPage();
     const billing = document.getElementById('settings-billing') as HTMLElement;
     const parts = within(billing).getAllByRole('heading', { level: 3 }).map((h) => h.textContent);
-    expect(parts).toEqual(['Sales tax', 'Automatic invoice drafts', 'Fuel surcharge', 'Reminders and quote defaults']);
+    expect(parts).toEqual(['Sales tax', 'Order printing', 'Automatic invoice drafts', 'Fuel surcharge', 'Reminders and quote defaults']);
 
     const input = screen.getByLabelText('Sales tax rate');
     expect(input.parentElement).toHaveTextContent('%');
@@ -755,5 +755,45 @@ describe('SettingsPage — Add User draft after dismissal (#3794)', () => {
     expect(reopened.getByLabelText('Full Name')).toHaveValue('Invented Person');
     expect(reopened.getByLabelText('Email')).toHaveValue('invented@example.test');
     expect(reopened.getByLabelText('Role')).toHaveValue('admin');
+  });
+});
+
+describe('SettingsPage — Order printing (T1.5)', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mockCheck.mockReset();
+    mockFrom.mockImplementation((table: string) => chain(table === 'profiles' ? USERS : []));
+    mockRpc.mockResolvedValue({ data: {}, error: null });
+  });
+
+  const box = () => screen.getByRole('checkbox', { name: /Include the manufacturer column on order PDFs/ });
+  const heading = () => screen.getByRole('heading', { name: /^Order printing/ });
+
+  it('loads ON when the row is missing, with Save off', async () => {
+    await renderPage();
+    expect(box()).toBeChecked();
+    expect(saveButton('Save order printing')).toBeDisabled();
+    expect(within(heading()).queryByText('Unsaved')).not.toBeInTheDocument();
+    expect(screen.getByText(/Bulk prints from the Orders list always follow this\./)).toBeInTheDocument();
+  });
+
+  it("loads OFF only from the exact value 'false'", async () => {
+    mockFrom.mockImplementation((table: string) => chain(table === 'profiles' ? USERS : [
+      { setting_key: 'print_manufacturer_on_orders', setting_value: 'false' },
+    ]));
+    await renderPage();
+    expect(box()).not.toBeChecked();
+  });
+
+  it("unchecking marks Unsaved and turns on Save, which writes 'false'", async () => {
+    await renderPage();
+    fireEvent.click(box());
+    expect(within(heading()).getByText('Unsaved')).toBeInTheDocument();
+    expect(saveButton('Save order printing')).toBeEnabled();
+    fireEvent.click(saveButton('Save order printing'));
+    await waitFor(() => expect(saveButton('Save order printing')).toBeDisabled());
+    expect(mockUpsert).toHaveBeenCalledTimes(1);
+    expect(mockUpsert).toHaveBeenCalledWith(expect.objectContaining({ setting_key: 'print_manufacturer_on_orders', setting_value: 'false' }));
+    expect(mockCheck).toHaveBeenCalled();
   });
 });

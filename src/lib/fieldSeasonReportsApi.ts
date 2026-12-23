@@ -1,4 +1,5 @@
 import { assertRpcResult, supabaseUntyped } from './db';
+import { loadUncountedJobs, withSavedPayers, type UncountedJob } from './fieldSeasonAcresChecks';
 
 // Rows as get_field_season_acres_report (20270423140000) and get_field_blend_report (20270419180000) return them.
 
@@ -13,7 +14,10 @@ interface SeasonAcresProduct {
 /** One sprayed field on one pass for one paying grower; a field split between growers gives one row each. */
 export interface SeasonAcresRow {
   record_id: string;
+  /** Null on an old entry with acres but no field. */
+  record_field_id: string | null;
   application_date: string;
+  job_id: string;
   job_number: string;
   grower_id: string;
   grower_name: string;
@@ -36,6 +40,7 @@ interface BlendReportJob {
 
 interface BlendReportWork {
   spray_date: string;
+  job_number: string;
   field_name: string | null;
   acres: number;
 }
@@ -66,16 +71,17 @@ const isDay = (v: unknown): v is string => typeof v === 'string' && /^\d{4}-\d{2
 const listOf = (v: unknown, ok: (item: Loose) => boolean) => Array.isArray(v) && v.every((item) => isObject(item) && ok(item));
 
 const isSeasonAcresRow = (r: Loose) =>
-  [r.record_id, r.job_number, r.grower_id, r.grower_name].every(isText) && isDay(r.application_date) && isAmount(r.acres)
-  && [r.field_name, r.note, r.application_service_id, r.application_service_name, r.outside_vendor_id, r.outside_vendor_name].every(isTextOrNull)
+  [r.record_id, r.job_id, r.job_number, r.grower_id, r.grower_name].every(isText) && isDay(r.application_date) && isAmount(r.acres)
+  && [r.record_field_id, r.field_name, r.note, r.application_service_id, r.application_service_name, r.outside_vendor_id, r.outside_vendor_name].every(isTextOrNull)
   && typeof r.billed_by_crx === 'boolean'
-  && listOf(r.products, (p) => isText(p.product_name) && (p.quantity === null || isAmount(p.quantity)) && isTextOrNull(p.unit));
+  && listOf(r.products, (p) => isText(p.product_name) && (p.quantity === null || isAmount(p.quantity)) && isTextOrNull(p.unit)
+    && (p.customer_supplied === null || typeof p.customer_supplied === 'boolean'));
 
 const isBlendReportRow = (r: Loose) =>
   [r.load_id, r.vehicle_name, r.product_name, r.unit].every(isText) && isDay(r.load_date) && isAmount(r.amount)
   && isTextOrNull(r.sourced_from) && typeof r.customer_supplied === 'boolean'
   && listOf(r.jobs, (j) => [j.job_number, j.grower_id, j.grower_name].every(isText))
-  && listOf(r.work, (w) => isDay(w.spray_date) && isTextOrNull(w.field_name) && isAmount(w.acres));
+  && listOf(r.work, (w) => isDay(w.spray_date) && isText(w.job_number) && isTextOrNull(w.field_name) && isAmount(w.acres));
 
 const isDenied = (error: { message?: string } | null) => !!error?.message?.includes('INSUFFICIENT_ROLE');
 
@@ -85,11 +91,15 @@ function readRows<T>(report: unknown, rpcName: string, isRow: (row: Loose) => bo
   return { denied: false, rows: report.rows as T[] };
 }
 
-export async function loadSeasonAcresReport(season: number): Promise<FieldReport<SeasonAcresRow>> {
+export type SeasonAcresReport = FieldReport<SeasonAcresRow> & { uncounted: UncountedJob[] };
+
+export async function loadSeasonAcresReport(season: number): Promise<SeasonAcresReport> {
   const { data, error } = await supabaseUntyped.rpc('get_field_season_acres_report', { p_season: season });
-  if (isDenied(error)) return { denied: true, rows: [] };
+  if (isDenied(error)) return { denied: true, rows: [], uncounted: [] };
   if (error) throw error;
-  return readRows(assertRpcResult(data, 'get_field_season_acres_report'), 'get_field_season_acres_report', isSeasonAcresRow);
+  const { rows } = readRows<SeasonAcresRow>(assertRpcResult(data, 'get_field_season_acres_report'), 'get_field_season_acres_report', isSeasonAcresRow);
+  const [paid, uncounted] = await Promise.all([withSavedPayers(rows), loadUncountedJobs(season, rows)]);
+  return { denied: false, rows: paid, uncounted };
 }
 
 export async function loadBlendReport(season: number, from: string | null, to: string | null): Promise<FieldReport<BlendReportRow>> {

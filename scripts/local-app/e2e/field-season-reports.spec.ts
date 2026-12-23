@@ -36,17 +36,18 @@ function setDeniedPages(pages: string) {
 
 /** Moves only this test's own invented jobs out of the season, by their job numbers. */
 const clearSeason = () => localSql(`BEGIN; SET LOCAL session_replication_role = replica;
-  UPDATE public.jobs SET season = 2000 WHERE season = ${SEASON} AND job_number ~ '^(AIR|GROUND)-[0-9A-F]{6}$'; COMMIT;`);
+  UPDATE public.jobs SET season = 2000 WHERE season = ${SEASON} AND job_number ~ '^(AIR|GROUND|DONE)-[0-9A-F]{6}$'; COMMIT;`);
 
 function makeData() {
   const admin = person('TEST');
   const crew = person('APPLICATOR');
-  const id = Object.fromEntries(['farm', 'neighbor', 'north', 'south', 'west', 'herbicide', 'adjuvant', 'rig', 'ground', 'air', 'vendor', 'job', 'airJob',
+  const id = Object.fromEntries(['farm', 'neighbor', 'north', 'south', 'west', 'herbicide', 'adjuvant', 'rig', 'ground', 'air', 'vendor', 'job', 'airJob', 'east', 'addedPass', 'doneJob', 'doneRecord',
     'crewId', 'line1', 'line2', 'load', 'spareLoad', 'airPass'].map((k) => [k, randomUUID()]));
   localSql(`BEGIN; SET LOCAL session_replication_role = replica;
     INSERT INTO public.customers(id,farm_name,is_active,assigned_tier) VALUES ('${id.farm}','${farm}',true,1),('${id.neighbor}','${neighbor}',true,1);
     INSERT INTO public.fields(id,customer_id,field_name,total_acres,is_active,state) VALUES ('${id.north}','${id.farm}','North ${tag}',40,true,'IA'),
-      ('${id.south}','${id.farm}','South ${tag}',30.5,true,'IA'),('${id.west}','${id.neighbor}','West ${tag}',80,true,'IA');
+      ('${id.south}','${id.farm}','South ${tag}',30.5,true,'IA'),('${id.west}','${id.neighbor}','West ${tag}',80,true,'IA'),
+      ('${id.east}','${id.farm}','East ${tag}',10,true,'IA');
     INSERT INTO public.field_billing_defaults(field_id,customer_id,split_pct,is_primary) VALUES ('${id.north}','${id.farm}',100,true),
       ('${id.south}','${id.farm}',60,true),('${id.south}','${id.neighbor}',40,false),('${id.west}','${id.neighbor}',100,true);
     INSERT INTO public.products(id,product_name,product_form,unit_size,inventory_unit,rate_unit,current_cost,tier1_price,tier2_price,tier3_price,is_active,is_rup)
@@ -65,6 +66,16 @@ function makeData() {
     INSERT INTO public.job_fields(job_id,field_id,acres_to_treat,sort_order) VALUES ('${id.airJob}','${id.west}',80,0);
     INSERT INTO public.job_applied_records(id,job_id,application_date) VALUES ('${id.airPass}','${id.airJob}',current_date);
     INSERT INTO public.job_applied_record_fields(application_record_id,field_id,applied_acres) VALUES ('${id.airPass}','${id.west}',80);
+    BEGIN; SET LOCAL session_replication_role = replica;
+    INSERT INTO public.job_applied_records(id,job_id,application_date) VALUES ('${id.addedPass}','${id.airJob}',current_date);
+    INSERT INTO public.job_applied_record_fields(application_record_id,field_id,applied_acres,extra_field,extra_added_under_customer_id)
+      VALUES ('${id.addedPass}','${id.east}',10,true,'${id.farm}');
+    INSERT INTO public.jobs(id,job_number,customer_id,job_date,status,total_acres,season,application_service_id)
+      VALUES ('${id.doneJob}','DONE-${tag}','${id.farm}',current_date,'completed',25,${SEASON},'${id.ground}');
+    INSERT INTO public.application_records(id,record_number,source_type,source_id,customer_id,application_date,total_acres,season)
+      VALUES ('${id.doneRecord}','INVENTED-${tag}','job','${id.doneJob}','${id.farm}',current_date,25,${SEASON});
+    INSERT INTO public.application_record_fields(application_record_id,field_id,acres,sort_order) VALUES ('${id.doneRecord}','${id.north}',25,0);
+    COMMIT;
     UPDATE public.app_settings SET setting_value='true' WHERE setting_key='field_batch_stock_enabled';
     INSERT INTO public.jobs(id,job_number,customer_id,job_date,status,applicator_id,vehicle_id,total_acres,carrier_rate_gpa,created_by,season,application_service_id)
       VALUES ('${id.job}','GROUND-${tag}','${id.farm}',current_date,'scheduled','${crew}','${id.rig}',70.5,5,'${admin}',${SEASON},'${id.ground}');
@@ -112,7 +123,9 @@ async function csv(page: Page) {
   const file = await download;
   const path = test.info().outputPath(file.suggestedFilename());
   await file.saveAs(path);
-  return readFileSync(path, 'utf8').replace(/^\uFEFF/, '').split('\n');
+  const [table, notes] = readFileSync(path, 'utf8').replace(/^\uFEFF/, '').split(/\n(?:"",?)+\n/); // a blank line, then the notes
+  expect(notes).toContain('How to read these numbers');
+  return table.split('\n');
 }
 
 const shot = (page: Page, name: string) => page.screenshot({ path: test.info().outputPath(`${name}.png`), fullPage: true });
@@ -142,34 +155,40 @@ test('admin: season acres by service and grower, service filter, CSV, print, emp
   await page.getByRole('link', { name: 'Season Reports' }).first().click();
   await expect(page.getByRole('heading', { name: 'Season Reports' })).toBeVisible();
   await pickSeason(page, SEASON);
-  await expect(page.getByText('150.50 acres on 4 lines')).toBeVisible();
+  await expect(page.getByText('160.50 acres on 5 lines')).toBeVisible();
   const byService = page.locator('#acres-acres-by-service');
   const byGrower = page.locator('#acres-acres-by-grower');
-  await expect(byService).toContainText(`${air} · ${flyer}80.00 ac`);
+  await expect(byService).toContainText(`${air} · ${flyer}90.00 ac`);
   await expect(byService).toContainText(`${ground}70.50 ac`);
-  await expect(byGrower).toContainText(`${farm}58.30 ac`); // 40 + 60% of 30.5
+  await expect(byGrower).toContainText(`${farm}68.30 ac`); // 40 + 60% of 30.5 + the added field it pays for, on the neighbor's job
   await expect(byGrower).toContainText(`${neighbor}92.20 ac`); // 80 + 40% of 30.5
-  await expect(page.getByRole('row').filter({ hasText: `AIR-${tag}` })).toContainText('No tank record');
+  await expect(page.locator('#acres-not-counted')).toContainText('25.00 acres on 1 finished job are not in this report');
+  await expect(page.locator('#acres-not-counted')).toContainText(`DONE-${tag} · ${farm} · ${ground}`);
+  await expect(page.getByRole('row').filter({ hasText: `East ${tag}` })).toContainText(farm);
+  await expect(page.getByRole('row').filter({ hasText: `West ${tag}` })).toContainText('No tank record');
   await expect(page.getByRole('row').filter({ hasText: `North ${tag}` })).toContainText('(customer supplied)');
   await noSidewaysScroll(page);
   await shot(page, '1-admin-acres-1440');
   const all = await csv(page);
   test.info().annotations.push({ type: 'season-acres-csv', description: all.join('\n') });
-  expect(all).toHaveLength(6);
-  expect(all[5]).toContain('"Total"');
-  expect(all[5]).toContain('"150.5"');
+  expect(all).toHaveLength(8);
+  expect(all[6]).toContain('"Total"');
+  expect(all[6]).toContain('"160.5"');
+  expect(all[7]).toMatch(new RegExp(`Not in the total.*DONE-${tag}.*"25"`));
 
   await page.emulateMedia({ media: 'print' });
   await page.evaluate(() => window.dispatchEvent(new Event('beforeprint')));
-  await expect(page.locator('.crx-print-report')).toContainText('150.50 acres on 4 lines');
+  await expect(page.locator('.crx-print-report')).toContainText('160.50 acres on 5 lines');
+  await expect(page.locator('.crx-print-report')).toContainText('25.00 acres on 1 finished job are not in this report');
   await shot(page, '2-admin-acres-print');
   await page.evaluate(() => window.dispatchEvent(new Event('afterprint')));
   await page.emulateMedia({ media: null });
 
   await page.getByRole('button', { name: /All services/ }).click();
   await page.getByRole('option', { name: `${air} · ${flyer}` }).click();
-  await expect(page.getByText('80.00 acres on 1 line')).toBeVisible();
-  expect(await csv(page)).toHaveLength(3);
+  await expect(page.getByText('90.00 acres on 2 lines')).toBeVisible();
+  await expect(page.locator('#acres-not-counted')).toHaveCount(0); // that job was the ground service
+  expect(await csv(page)).toHaveLength(4);
 
   await pickSeason(page, EMPTY_SEASON);
   await expect(page.getByText('No sprayed acres for this season')).toBeVisible();
@@ -182,7 +201,7 @@ test('admin: season acres by service and grower, service filter, CSV, print, emp
   await shot(page, '4-admin-acres-failed');
   await page.unroute(/rpc\/get_field_season_acres_report/);
   await page.getByRole('button', { name: 'Try again' }).click();
-  await expect(page.getByText('80.00 acres on 1 line')).toBeVisible(); // the picked service is still picked
+  await expect(page.getByText('90.00 acres on 2 lines')).toBeVisible(); // the picked service is still picked
 });
 
 test('sales rep: both reports on phone, tablet and computer widths; blend sources, dates and refusal', async ({ page }) => {
@@ -191,10 +210,10 @@ test('sales rep: both reports on phone, tablet and computer widths; blend source
   await signIn(page, 'REP');
   await page.goto('/field-season-reports');
   await pickSeason(page, SEASON);
-  await expect(page.getByText('150.50 acres on 4 lines')).toBeVisible();
+  await expect(page.getByText('160.50 acres on 5 lines')).toBeVisible();
   for (const width of [360, 390, 430, 820, 1180, 1440]) {
     await page.setViewportSize({ width, height: 900 });
-    await expect(page.getByText('150.50 acres on 4 lines')).toBeVisible();
+    await expect(page.getByText('160.50 acres on 5 lines')).toBeVisible();
     await noSidewaysScroll(page);
     if (width === 390 || width === 820) await shot(page, `5-rep-acres-${width}`);
   }

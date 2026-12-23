@@ -5,12 +5,12 @@ import DatePicker from '../ui/DatePicker';
 import { useLoad } from '../../hooks/useLoad';
 import { loadBlendReport, type BlendReportRow } from '../../lib/fieldSeasonReportsApi';
 import {
-  blendAmountText, blendColumns, blendGrowersText, blendJobsText, blendSourceText, blendWorkText, NO_WORK, reportDate,
+  blendAmountText, blendColumns, blendGrowersText, blendJobsText, blendLoadText, blendSourceText, blendWorkText, NO_WORK, reportDate,
 } from '../../lib/fieldSeasonReportFormatting';
 import FieldReportFrame from './FieldReportFrame';
 
 const NOTES = [
-  'One line for each product and source in each mixed load. "Customer supplied" is product the grower brought.',
+  'One line for each product and source in each mixed load. Lines with the same Load code came from one fill. "Customer supplied" is product the grower brought.',
   'Only loads mixed on the Mixer Tablet or entered by the office as field loads are listed, not blend tickets.',
   'Growers are the customers on the load\'s jobs, not each grower who shares a field.',
   'A load shared by jobs in two seasons shows its full amount in both seasons, so do not add seasons together.',
@@ -29,7 +29,7 @@ const phoneRow = (row: BlendReportRow): ReactNode => (
       <p className="shrink-0 font-semibold tabular-nums text-nav-dark">{blendAmountText(row)}</p>
     </div>
     <p>{sourceCell(row)}</p>
-    <p className="text-secondary">{reportDate(row.load_date)} · {row.vehicle_name}</p>
+    <p className="text-secondary">{reportDate(row.load_date)} · {row.vehicle_name} · Load {blendLoadText(row)}</p>
     <p className="break-words text-secondary">{blendGrowersText(row)} · {blendJobsText(row)}</p>
     <div className="break-words text-secondary">{workCell(row)}</div>
   </div>

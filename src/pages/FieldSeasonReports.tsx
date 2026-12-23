@@ -6,8 +6,10 @@ import FieldBlendReport from '../components/reports/FieldBlendReport';
 import FieldSeasonAcresReport from '../components/reports/FieldSeasonAcresReport';
 import { computeSeason } from '../utils/season';
 
-/** Next season (jobs are booked ahead) back through the last four. */
-const seasonChoices = () => Array.from({ length: 6 }, (_, i) => String(computeSeason() + 1 - i));
+/** Before the first CRX spray job, so no season with records ever drops off the list. */
+const FIRST_SEASON = 2023;
+/** Next season (jobs are booked ahead) back to the first. */
+const seasonChoices = () => Array.from({ length: computeSeason() + 2 - FIRST_SEASON }, (_, i) => String(computeSeason() + 1 - i));
 
 export default function FieldSeasonReports() {
   const [tab, setTab] = useState('acres');

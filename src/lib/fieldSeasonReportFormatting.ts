@@ -21,14 +21,16 @@ export const totalAcresText = (rows: { acres: number }[]) => twoDecimals(sumMill
 export const exactAcres = (acres: number) => String(millionths(acres) / MILLION);
 export const exactTotalAcres = (rows: { acres: number }[]) => String(sumMillionths(rows) / MILLION);
 
-export function serviceText(row: SeasonAcresRow): string {
+type ServiceOf = Pick<SeasonAcresRow, 'application_service_id' | 'application_service_name' | 'outside_vendor_id' | 'outside_vendor_name'>;
+
+export function serviceText(row: ServiceOf): string {
   if (row.application_service_id === null) return 'No service picked';
   const name = row.application_service_name ?? 'Service name missing';
   return row.outside_vendor_id === null ? name : `${name} · ${row.outside_vendor_name ?? 'Company name missing'}`;
 }
 
 /** The service and the outside company saved on the job: one custom applicator, one key. */
-export const serviceKey = (row: SeasonAcresRow) => `${row.application_service_id ?? 'none'}|${row.outside_vendor_id ?? 'crx'}`;
+export const serviceKey = (row: ServiceOf) => `${row.application_service_id ?? 'none'}|${row.outside_vendor_id ?? 'crx'}`;
 
 export function fieldText(row: SeasonAcresRow): string {
   return [row.field_name ?? 'No field recorded', row.note].filter(Boolean).join(' · ');
@@ -42,21 +44,29 @@ export function tankProductsText(row: SeasonAcresRow): string {
   }).join(', ');
 }
 
-export interface AcresTotal {
+export interface AcresTotal<T = SeasonAcresRow> {
   key: string;
   label: string;
-  rows: SeasonAcresRow[];
+  rows: T[];
 }
 
 /** Rows grouped by id. Two groups with the same name also show one of their job numbers, to tell them apart. */
-export function groupAcres(rows: SeasonAcresRow[], key: (r: SeasonAcresRow) => string, label: (r: SeasonAcresRow) => string): AcresTotal[] {
-  const groups = new Map<string, SeasonAcresRow[]>();
-  for (const row of rows) groups.set(key(row), [...(groups.get(key(row)) ?? []), row]);
+export function groupAcres<T extends { job_number: string }>(rows: T[], key: (r: T) => string, label: (r: T) => string): AcresTotal<T>[] {
+  const groups = new Map<string, T[]>();
+  for (const row of rows) {
+    const group = groups.get(key(row));
+    if (group) group.push(row);
+    else groups.set(key(row), [row]);
+  }
   const totals = [...groups].map(([id, members]) => ({ key: id, label: label(members[0]), rows: members }));
   return totals
     .map((t) => (totals.some((o) => o !== t && o.label === t.label) ? { ...t, label: `${t.label} (job ${t.rows[0].job_number})` } : t))
     .sort((a, b) => a.label.localeCompare(b.label));
 }
+
+/** Enough of a record's id to tell two alike apart. */
+const shortId = (id: string) => id.slice(0, 8).toUpperCase();
+export const blendLoadText = (row: BlendReportRow) => shortId(row.load_id);
 
 export const blendJobsText = (row: BlendReportRow) => row.jobs.map((j) => j.job_number).join(', ');
 
@@ -71,7 +81,8 @@ export function blendSourceText(row: BlendReportRow): string {
 
 export const NO_WORK = 'No spraying logged';
 export const blendWorkText = (row: BlendReportRow) => row.work
-  .map((w) => `${w.field_name ?? 'No field recorded'} ${reportDate(w.spray_date)}, ${acresText(w.acres)} ac`).join('; ') || NO_WORK;
+  // Two jobs on one load can both have a "North", so each field then names its job.
+  .map((w) => `${row.jobs.length > 1 ? `${w.job_number} ` : ''}${w.field_name ?? 'No field recorded'} ${reportDate(w.spray_date)}, ${acresText(w.acres)} ac`).join('; ') || NO_WORK;
 
 /** One column for the screen table, the print copy and the spreadsheet, so the three cannot drift apart. */
 export interface ReportColumn<T> {
@@ -81,6 +92,8 @@ export interface ReportColumn<T> {
   /** Only where the spreadsheet needs something other than the screen text, such as unrounded acres. */
   csv?: (row: T) => string;
   right?: boolean;
+  /** Left off the screen and print. */
+  csvOnly?: boolean;
 }
 
 export const seasonAcresColumns: ReportColumn<SeasonAcresRow>[] = [
@@ -89,6 +102,7 @@ export const seasonAcresColumns: ReportColumn<SeasonAcresRow>[] = [
   { key: 'grower', header: 'Grower', text: (r) => r.grower_name },
   { key: 'field', header: 'Field', text: fieldText },
   { key: 'acres', header: 'Acres', text: (r) => acresText(r.acres), csv: (r) => exactAcres(r.acres), right: true },
+  { key: 'pass', header: 'Pass', text: (r) => shortId(r.record_id), csvOnly: true },
   { key: 'products', header: 'Products in tank (whole pass)', text: tankProductsText },
   { key: 'service', header: 'Service', text: serviceText },
   { key: 'billed', header: 'Billed by CRX', text: (r) => (r.billed_by_crx ? 'Yes' : 'No') },
@@ -96,6 +110,7 @@ export const seasonAcresColumns: ReportColumn<SeasonAcresRow>[] = [
 
 export const blendColumns: ReportColumn<BlendReportRow>[] = [
   { key: 'date', header: 'Date', text: (r) => reportDate(r.load_date) },
+  { key: 'load', header: 'Load', text: blendLoadText },
   { key: 'rig', header: 'Rig', text: (r) => r.vehicle_name },
   { key: 'jobs', header: 'Jobs', text: blendJobsText },
   { key: 'growers', header: 'Growers', text: blendGrowersText },

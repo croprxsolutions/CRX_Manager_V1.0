@@ -29,12 +29,15 @@ interface FieldReportFrameProps<T> {
   summary: string;
   /** What was picked, for the print heading. */
   scope: string;
+  /** What the rows leave out, on screen and in print. Shown even when there are no rows. */
+  warning?: ReactNode;
   /** Totals, on screen and in print. */
   totals?: ReactNode;
   /** Limits of the report, in plain words. */
   notes: string[];
   empty: { title: string; description: string };
-  csv: { filename: string; totalRow?: Record<string, string> };
+  /** extraLines go under the rows, before the notes. */
+  csv: { filename: string; extraLines?: Record<string, string>[] };
 }
 
 // The print copy is built only while printing (Print, or the browser's own print).
@@ -52,7 +55,8 @@ function usePrinting() {
 
 const align = (column: { right?: boolean }) => (column.right ? 'text-right tabular-nums' : '');
 
-function PrintCopy<T>({ title, scope, summary, totals, notes, columns, rows }: Pick<FieldReportFrameProps<T>, 'title' | 'scope' | 'summary' | 'totals' | 'notes' | 'columns' | 'rows'>) {
+function PrintCopy<T>({ title, scope, summary, warning, totals, notes, columns: all, rows }: FieldReportFrameProps<T>) {
+  const columns = all.filter((c) => !c.csvOnly);
   return createPortal(
     <div className="crx-print-report hidden print:block text-[10px] text-black">
       <div className="mb-2 flex justify-between border-b border-black pb-1">
@@ -60,6 +64,7 @@ function PrintCopy<T>({ title, scope, summary, totals, notes, columns, rows }: P
         <span>Crop Rx Solutions · printed {new Date().toLocaleDateString('en-US')}</span>
       </div>
       <p className="mb-2">{scope} · {summary}</p>
+      {warning}
       {totals}
       <table className="my-2 w-full border-collapse">
         <thead>
@@ -77,20 +82,25 @@ function PrintCopy<T>({ title, scope, summary, totals, notes, columns, rows }: P
   );
 }
 
-function downloadCsv<T>({ columns, rows, csv }: Pick<FieldReportFrameProps<T>, 'columns' | 'rows' | 'csv'>) {
-  const lines = rows.map((row) => Object.fromEntries(columns.map((c) => [c.key, (c.csv ?? c.text)(row)])));
-  if (csv.totalRow) lines.push(csv.totalRow);
+function downloadCsv<T>({ columns, rows, notes, csv }: FieldReportFrameProps<T>) {
+  const lines = [
+    ...rows.map((row) => Object.fromEntries(columns.map((c) => [c.key, (c.csv ?? c.text)(row)]))),
+    ...(csv.extraLines ?? []),
+    {},
+    ...['How to read these numbers', ...notes].map((note) => ({ [columns[0].key]: note })),
+  ];
   exportToCSV(lines, columns.map(({ key, header }) => ({ key, header })), csv.filename);
 }
 
 function LoadedReport<T>(props: FieldReportFrameProps<T>) {
-  const { title, icon, rows, columns, renderers, phoneRow, summary, totals, notes, empty } = props;
-  if (rows.length === 0) return <Card><EmptyState icon={icon} title={empty.title} description={empty.description} /></Card>;
-  const tableColumns = columns.map((c): Column<Record<string, unknown>> => ({
+  const { title, icon, rows, columns, renderers, phoneRow, summary, warning, totals, notes, empty } = props;
+  if (rows.length === 0) return <>{warning}<Card><EmptyState icon={icon} title={empty.title} description={empty.description} /></Card></>;
+  const tableColumns = columns.filter((c) => !c.csvOnly).map((c): Column<Record<string, unknown>> => ({
     key: c.key, header: c.header, className: align(c), render: (row) => (renderers?.[c.key] ?? c.text)(row as T),
   }));
   return (
     <>
+      {warning}
       {totals}
       <Card>
         <h2 className="font-heading text-lg font-bold text-nav-dark">How to read these numbers</h2>
@@ -118,9 +128,9 @@ function ReportBody<T>(props: FieldReportFrameProps<T>) {
 }
 
 export default function FieldReportFrame<T>(props: FieldReportFrameProps<T>) {
-  const { controls, state, rows } = props;
+  const { controls, state, rows, warning } = props;
   const printing = usePrinting();
-  const ready = state.status === 'loaded' && rows.length > 0;
+  const ready = state.status === 'loaded' && (rows.length > 0 || !!warning);
   return (
     <div className="space-y-4">
       <Card>

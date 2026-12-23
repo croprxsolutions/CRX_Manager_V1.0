@@ -4680,7 +4680,7 @@ export interface FieldJobPriceSnapshot {
   unit_price_cents: number | null;
   captured_on: string;
   source: 'first_spray' | 'load_add';
-  /** The stock unit the price is per, saved with it. */
+  /** The product's stock unit when this price was first stored. Billing stops while the product's unit differs. */
   price_unit: string | null;
   /** The job's customer the price was read for. */
   customer_id: string | null;
@@ -4706,6 +4706,7 @@ export interface FieldJobBillingDecision {
   id: string;
   job_id: string;
   product_id: string;
+  /** 'zero_price' is no longer written or read since 20270502150000: a $0 price is a FieldJobBillingChoice. */
   kind: 'quantity' | 'zero_price';
   choice: 'planned' | 'actual' | 'typed' | null;
   quantity: number;

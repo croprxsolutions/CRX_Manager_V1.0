@@ -403,6 +403,22 @@ export async function prove({ H, say, CASES, SQL, HASH, CANDIDATE, REVERSE, spaw
     '(ready) 1250 spray_day 800 | PRICE_PICK_NEEDED[customer_changed],SERVICE_RATE_NEEDED 4137 job complete false',
     `${codes(p8d)} ${priceText(p8d, W8)} ${p8d.service.rate_cents} | ${codes(p8d2)} ${priceText(p8d2, X)} complete ${p8d2.complete}`);
 
+  // The customer changes, then a correction puts a never-priced product in the tank. 2.5 prices it at the first customer's
+  // tier, so it must be marked as the first customer's price and ask.
+  const P4 = nid(); const X8e = mkProduct(); const N8e = mkProduct({ price: 20 });
+  asFixture(`INSERT INTO public.customers(id,farm_name,is_active,assigned_tier) VALUES ('${P4}','[FB] P4 Tier Two',true,2);
+    UPDATE public.products SET tier2_price=15.00 WHERE id='${N8e}';`);
+  const J8e = mkJob({ fields: [{ acres: 10 }], recipe: [{ product: X8e, rate: 1, price: 1000 }] });
+  const { load: L8e } = spray(J8e, [10]);
+  asFixture(`UPDATE public.jobs SET customer_id='${P4}' WHERE id='${J8e.job}';`);
+  const c8e = call(ADMIN, `public.start_field_job_correction('${J8e.job}'::uuid,'wrong product','start-${nid()}')`, 'start 8e');
+  call(ADMIN, `public.correct_field_load('${L8e}'::uuid,'${revision(L8e)}'::uuid,'wrong product',${q(JSON.stringify([{ product_id: X8e, amount: 10, unit: 'gal', job_id: J8e.job, job_chemical_id: J8e.lines[0] }, { product_id: N8e, amount: 10, unit: 'gal', job_id: J8e.job }]))}::jsonb,'fix-${nid()}')`, 'fix 8e');
+  decide(J8e, N8e, 'actual');
+  call(ADMIN, `public.finish_field_job_correction('${J8e.job}'::uuid,'${c8e.correction_id}'::uuid,'finish-${nid()}')`, 'finish 8e');
+  const snap8e = val(`SELECT customer_tier||' '||unit_price_cents||' '||(customer_id='${P1}') FROM public.field_job_price_snapshots WHERE job_id='${J8e.job}' AND product_id='${N8e}';`);
+  same('8e', 'A product first priced in a correction after the customer changed carries the first customer\'s tier: marked so, and it asks', '1 2000 true | PRICE_PICK_NEEDED[customer_changed]',
+    `${snap8e} | ${codes(preview(J8e))}`);
+
   // ---------------------------------------------------------------------------------------------------------------
   // S10: a vendor label is a normal sale; the Customer vendor bills $0; all-$0 payers get no invoice.
   // ---------------------------------------------------------------------------------------------------------------
@@ -502,11 +518,12 @@ export async function prove({ H, say, CASES, SQL, HASH, CANDIDATE, REVERSE, spaw
     ['no state', chooseExpr(J36, '', 'price', X36, '4000')], ['bad kind', chooseExpr(J36, 's', 'discount', X36, '4000')],
     ['negative', chooseExpr(J36, 's', 'price', X36, '-1')], ['half a cent', chooseExpr(J36, 's', 'price', X36, '10.5')],
     ['split as amount', chooseExpr(J36, 's', 'split', J36.fields[0], '50')], ['service with a target', chooseExpr(J36, 's', 'service_rate', X36, '50')],
+    ['reason of dots', chooseExpr(J36, preview(J36).state, 'price', X36, '1', ' .. ')], ['long reason', chooseExpr(J36, 's', 'price', X36, '1', 'r'.repeat(501))],
     ['no key', chooseExpr(J36, 's', 'price', X36, '4000', null, ' ')],
     ['product not on the job', chooseExpr(J36, preview(J36).state, 'price', Z10, '4000')], ['no service', chooseExpr(J36, preview(J36).state, 'service_rate', null, '50', 'r')],
     ['no job split', chooseExpr(J36, preview(J36).state, 'split', J36.fields[0], 'job_split')],
   ].map(([name, e]) => `${name}:${code(rpc(ADMIN, e))}`).join(', ');
-  same('P2', 'Bad requests are refused', 'no state:FIELD_BILLING_INVALID, bad kind:FIELD_BILLING_INVALID, negative:FIELD_BILLING_VALUE_INVALID, half a cent:FIELD_BILLING_VALUE_INVALID, split as amount:FIELD_BILLING_VALUE_INVALID, service with a target:FIELD_BILLING_INVALID, no key:FIELD_WORK_IDEMPOTENCY, product not on the job:FIELD_BILLING_TARGET_INVALID, no service:FIELD_BILLING_TARGET_INVALID, no job split:FIELD_BILLING_TARGET_INVALID', invalid);
+  same('P2', 'Bad requests are refused', 'no state:FIELD_BILLING_INVALID, bad kind:FIELD_BILLING_INVALID, negative:FIELD_BILLING_VALUE_INVALID, half a cent:FIELD_BILLING_VALUE_INVALID, split as amount:FIELD_BILLING_VALUE_INVALID, service with a target:FIELD_BILLING_INVALID, reason of dots:FIELD_BILLING_REASON_REQUIRED, long reason:FIELD_BILLING_INVALID, no key:FIELD_WORK_IDEMPOTENCY, product not on the job:FIELD_BILLING_TARGET_INVALID, no service:FIELD_BILLING_TARGET_INVALID, no job split:FIELD_BILLING_TARGET_INVALID', invalid);
 
   // A pick lapses when the price day moves (a correction), and says so.
   const S37 = quoted([{}]);
@@ -538,6 +555,12 @@ export async function prove({ H, say, CASES, SQL, HASH, CANDIDATE, REVERSE, spaw
   const rateNoReason = code(rpc(ADMIN, chooseExpr(JR, pr0.state, 'service_rate', null, '875')));
   choose(JR, 'service_rate', null, '875', 'agreed by phone');
   const pr1 = preview(JR);
+  choose(JR, 'service_rate', null, '499', 'below our cost');
+  const prLow = preview(JR); const prLowRep = preview(JR, REP);
+  const svcLine = (p) => p.lines.find((l) => l.kind === 'service');
+  const svcCost = prLow.costs.find((c) => c.kind === 'service');
+  same('R9', 'A service rate below the service\'s cost is marked; at or above it is not; only an admin gets the cost', 'above false, below true, cost 500 | rep below true costs hidden',
+    `above ${svcLine(pr1).below_cost}, below ${svcLine(prLow).below_cost}, cost ${svcCost.unit_cost_cents} | rep below ${svcLine(prLowRep).below_cost} costs ${'costs' in prLowRep ? 'SHOWN' : 'hidden'}`);
   asFixture(`UPDATE public.jobs SET application_service_id='${SVC}' WHERE id='${JR.job}';`);
   const pr2 = preview(JR);
   same('R3', 'A $0 service rate asks, never bills $0; a typed rate needs a reason and bills as S1; changing the service drops it',
@@ -590,7 +613,7 @@ export async function prove({ H, say, CASES, SQL, HASH, CANDIDATE, REVERSE, spaw
   same('17e', 'A $0 or blank catalog cost asks. Below cost shows to both; the cost only to an admin', 'COST_MISSING COST_MISSING | (ready) below true costs 12000 | rep below true costs hidden, no cost anywhere',
     `${costs17.join(' ')} | ${codes(admin17)} below ${admin17.lines[0].below_cost} costs ${admin17.costs[0].cost_cents} | rep below ${rep17.lines[0].below_cost} costs ${'costs' in rep17 ? 'SHOWN' : 'hidden'}, ${/"[a-z_]*cost_cents"|1200\b/.test(JSON.stringify(rep17)) ? 'COST FOUND' : 'no cost anywhere'}`);
 
-  // The $0 button, now one answer with the price: stale and unexplained refused, stands when the quantity changes.
+  // The $0 button, now one answer with the price: stale and unexplained refused.
   const F17 = mkProduct();
   const J17f = mkJob({ fields: [{ acres: 10 }], recipe: [{ product: F17, rate: 1, price: null }] }); dropListPrice(F17); spray(J17f, [10]);
   const state17 = usageLine(J17f, F17).state;
@@ -601,6 +624,29 @@ export async function prove({ H, say, CASES, SQL, HASH, CANDIDATE, REVERSE, spaw
   same('17f', 'A product with no price anywhere: the $0 button needs a reason and a fresh screen, saves one office price of $0, and shows as confirmed',
     'FIELD_USAGE_REASON_REQUIRED FIELD_USAGE_CHANGED | qty 10, retry same | price 0 typed, confirmed true, NOTHING_TO_BILL',
     `${z1} ${z2} | qty ${Number(z3.quantity)}, retry ${z4.decision_id === z3.decision_id ? 'same' : 'NEW'} | price ${priceText(p17f, F17)}, confirmed ${l17f.zero_price_confirmed}, ${codes(p17f)}`);
+
+  // A $0 price is for the quantity the office saw: a new quantity asks again, from the button and from a typed $0 alike.
+  const recut = (J, product, amount) => {
+    const load = val(`SELECT lj.load_id::text FROM public.field_load_jobs lj WHERE lj.job_id='${J.job}' LIMIT 1;`);
+    const c = call(ADMIN, `public.start_field_job_correction('${J.job}'::uuid,'tank read again','start-${nid()}')`, 'start recut');
+    call(ADMIN, `public.correct_field_load('${load}'::uuid,'${revision(load)}'::uuid,'tank read again',${q(JSON.stringify([{ product_id: product, amount, unit: 'gal', job_id: J.job, job_chemical_id: J.lines[0] }]))}::jsonb,'fix-${nid()}')`, 'fix recut');
+    decide(J, product, 'actual');
+    call(ADMIN, `public.finish_field_job_correction('${J.job}'::uuid,'${c.correction_id}'::uuid,'finish-${nid()}')`, 'finish recut');
+  };
+  recut(J17f, F17, 20);
+  const p17i = preview(J17f);
+  choose(J17f, 'price', F17, '0', 'free sample, both cases');
+  const p17i2 = codes(preview(J17f));
+  recut(J17f, F17, 30);
+  same('17i', 'A $0 price asks again when the billed quantity changes', 'ZERO_PRICE complete false amount null | NOTHING_TO_BILL | ZERO_PRICE',
+    `${codes(p17i)} complete ${p17i.complete} amount ${p17i.lines[0].amount_cents} | ${p17i2} | ${codes(preview(J17f))}`);
+
+  // An impossible amount is an answer, not a crash.
+  const B17 = mkProduct(); const J17j = mkJob({ fields: [{ acres: 10 }], recipe: [{ product: B17, rate: 1, price: 1000 }] });
+  spray(J17j, [10], { inputs: [{ product: B17, amount: 20, line: J17j.lines[0] }] });
+  decide(J17j, B17, 'typed', 999999); choose(J17j, 'price', B17, '9999999999', 'slipped keys');
+  const p17j = preview(J17j);
+  same('17j', 'An amount too large to be real never bills and never breaks the preview', 'AMOUNT_NOT_SETTLED ready false amount null', `${codes(p17j)} ready ${p17j.ready} amount ${p17j.lines[0].amount_cents}`);
 
   // A product marked as costing nothing (water) bills $0 with nothing asked.
   const H17 = mkProduct({ price: 0, cost: 0 });
@@ -647,6 +693,30 @@ export async function prove({ H, say, CASES, SQL, HASH, CANDIDATE, REVERSE, spaw
   const units = val(`SELECT count(*) FILTER (WHERE s.price_unit IS DISTINCT FROM p.inventory_unit OR s.customer_id IS NULL)||' of '||(count(*)>0)::text
     FROM public.field_job_price_snapshots s JOIN public.products p ON p.id=s.product_id;`);
   same('P6', 'Every stored spray-day price carries its stock unit and customer', '0 of true', units);
+
+  // More races: the $0 button against a price pick, a caller switched off while waiting, a pick against a correction.
+  const said = (race) => race.results.map((r) => (r.stderr.match(/RACE_RESULT\|([^\r\n]*)/)?.[1] ?? `exit:${r.code} ${r.stderr.slice(0, 200)}`)).map((r) => (r.startsWith('ok|') ? 'ok' : r.split(':')[0].split('|')[1]));
+  const RZ9 = mkProduct(); const JZ9 = mkJob({ fields: [{ acres: 10 }], recipe: [{ product: RZ9, rate: 1, price: null }] }); dropListPrice(RZ9); spray(JZ9, [10]);
+  asFixture(`UPDATE public.field_job_price_snapshots SET unit_price_cents=NULL WHERE job_id='${JZ9.job}';`);
+  const race9 = await raceInOrder(`SELECT ${chooseExpr(JZ9, preview(JZ9).state, 'price', RZ9, '700', 'phone price')} INTO r;`, ADMIN,
+    `SELECT public.confirm_field_job_zero_price('${JZ9.job}'::uuid,'${RZ9}'::uuid,${q(usageLine(JZ9, RZ9).state)},'free','race-${nid()}') INTO r;`, REP, 'pick-zero');
+  const SZ9 = quoted([{}]);
+  const race9b = await raceInOrder(`RESET ROLE; SET LOCAL session_replication_role=replica; UPDATE public.profiles SET is_active=false WHERE id='${REP2}'; r:='{}';`, ADMIN,
+    `SELECT ${chooseExpr(SZ9.J, preview(SZ9.J).state, 'price', SZ9.product, '4000')} INTO r;`, REP2, 'switched-off');
+  asFixture(`UPDATE public.profiles SET is_active=true WHERE id='${REP2}';`);
+  const race9c = await raceInOrder(`SELECT public.start_field_job_correction('${SZ9.J.job}'::uuid,'tank read again','start-${nid()}') INTO r;`, ADMIN,
+    `SELECT ${chooseExpr(SZ9.J, preview(SZ9.J).state, 'price', SZ9.product, '4000')} INTO r;`, REP, 'pick-correction');
+  same('P9', 'A price pick beats the $0 button, a caller switched off while waiting is refused, and a pick loses to a correction',
+    'true ok/FIELD_USAGE_PRICE_NOT_ZERO | true ok/FIELD_WORK_OFFICE_ONLY | true ok/FIELD_BILLING_CHANGED | 1 pick kept',
+    `${[race9, race9b, race9c].map((r) => `${r.waited} ${said(r).join('/')}`).join(' | ')} | ${val(`SELECT count(*) FROM public.field_job_billing_choices WHERE job_id IN ('${JZ9.job}','${SZ9.J.job}');`)} pick kept`);
+
+  // One key is one person's one action.
+  const key10 = `shared-${nid()}`; const S10b = quoted([{}]); const st10 = preview(S10b.J).state;
+  call(ADMIN, chooseExpr(S10b.J, st10, 'price', S10b.product, '4000', null, key10), 'first use');
+  const other10 = rpc(REP, chooseExpr(S10b.J, st10, 'price', S10b.product, '4000', null, key10));
+  const writer10 = rpc(ADMIN, `public.confirm_field_job_zero_price('${S10b.J.job}'::uuid,'${S10b.product}'::uuid,'s','free',${q(key10)})`);
+  same('P10', 'Another person, or the other action, cannot reuse a key', 'refused refused 1',
+    `${[other10, writer10].map((r) => (/IDEMPOTENCY/.test(r) && !r.startsWith('ok|') ? 'refused' : r.slice(0, 120))).join(' ')} ${val(`SELECT count(*) FROM public.field_job_billing_choices WHERE job_id='${S10b.J.job}';`)}`);
 
   // A large job: the preview answers within three seconds.
   const big = mkJob({ fields: Array.from({ length: 30 }, () => ({ acres: 20, split: HALF })), recipe: Array.from({ length: 12 }, () => ({ product: mkProduct(), rate: 1, price: 1000 })) });

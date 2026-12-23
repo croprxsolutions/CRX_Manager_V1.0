@@ -17,9 +17,9 @@ BEGIN
   END IF;
   -- Replace only the bodies this file reverses; a later migration that changed one, or that bills from the
   -- calculation, must be reversed first.
-  IF (SELECT position('_field_job_prices' IN p.prosrc) FROM pg_proc p WHERE p.oid='public._field_job_usage_lines(uuid)'::regprocedure) = 0
-     OR (SELECT position('PRICE_PICK_NEEDED' IN p.prosrc) FROM pg_proc p WHERE p.oid='public._field_job_ready_reasons(uuid)'::regprocedure) = 0
-     OR (SELECT position('field_job_billing_choices' IN p.prosrc) FROM pg_proc p WHERE p.oid='public.confirm_field_job_zero_price(uuid,uuid,text,text,text)'::regprocedure) = 0 THEN
+  IF (SELECT md5(p.prosrc) FROM pg_proc p WHERE p.oid='public._field_job_usage_lines(uuid)'::regprocedure) <> 'c81a38874427940ce69071714d42d80f'
+     OR (SELECT md5(p.prosrc) FROM pg_proc p WHERE p.oid='public._field_job_ready_reasons(uuid)'::regprocedure) <> '6c1752c3b9313101e297721f7fa9a1be'
+     OR (SELECT md5(p.prosrc) FROM pg_proc p WHERE p.oid='public.confirm_field_job_zero_price(uuid,uuid,text,text,text)'::regprocedure) <> '9796d91bbe1ea5715e894b1238ffa7b9' THEN
     RAISE EXCEPTION 'FIELD_BILLING_REVERSE: a function this file restores is not the body it reverses (changed by a later migration?)';
   END IF;
   IF EXISTS (SELECT 1 FROM pg_proc p WHERE p.pronamespace='public'::regnamespace

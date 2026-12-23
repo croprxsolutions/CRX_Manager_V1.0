@@ -115,7 +115,7 @@ Briefs (2026-11-25, from the merged slice 1 code): `docs/loops/field-app-s2-db.m
 | 2.2 tank check flags a mismatch instead of refusing work | MERGED (#3188, 2026-12-07, `20270419170000_field_tank_flag_not_refuse`) | Goes live only in the same release as #3286 or after it (Mason 2026-12-07); a release cut at or after `56f77d57a` satisfies it |
 | Gram/mg pricing, split acres add up (#1933) | MERGED (#3204, 2026-12-07, `20270419190000`, `20270419190100`, `20270419190200`) | |
 | 2.5 Review and corrections | MERGED into staging (#4479, 2026-12-23; not live; switch off) | Simpler design agreed 2026-12-21 (`docs/plans/2026-12-21-field-25-lite-CONTRACT.md`); `CONTRACT-review-checks.md` is superseded |
-| Slice 3 PR 1: billing math and preview (database) | IN REVIEW | `20270502150000_field_billing_preview`; contract `CONTRACT-field-billing.md`. Writes no invoice. PRs 2 to 4 each need Mason's go |
+| Slice 3 PR 1: billing math and preview (database) | IN REVIEW | `20270502150000_field_billing_preview`; contract `CONTRACT-field-billing.md`. Writes no invoice. PRs 2 to 4 are paused, not started and not on staging, until Mason says to resume; another session reports he wants billing finished |
 | 2.6 FP-3 archive fields | OPTIONAL LATER (2026-12-22) | Not needed for billing; `CONTRACT-who-pays.md` › FP-3 |
 | 2.7 Mixer account | NOT STARTED | Mason said yes 2026-11-25; created after loads and stock is on staging |
 | Office job screen on the 2.1 schema | MERGED (#3029, 2026-12-04; flags off) | |

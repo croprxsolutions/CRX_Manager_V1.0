@@ -65,7 +65,7 @@ correction, so a record cannot go stale).
 | `get_field_job_usage(job)` | office | Products (planned, actual, flag, decision, billable, price status, `state`), per-field split, tank log, flags, label notes (per product), corrections, readiness. |
 | `field_job_billing_ready(job)` | office | `{ready, reasons[], billable[]}`; slice 3 calls the reasons helper under its own locks (see 2.3). |
 | `decide_field_job_product(job, product, choice, state, quantity, reason, key)` | office; admin once invoiced | Flagged CRX product only; `state` is what the screen showed. |
-| `confirm_field_job_zero_price(job, product, state, reason, key)` | office; admin once invoiced | Billable CRX product with no positive price only; bound to today's billable quantity. |
+| `confirm_field_job_zero_price(job, product, state, reason, key)` | office; admin once invoiced | Billable CRX product with no positive price only; bound to today's billable quantity. Replaced by `20270502150000`: it saves a $0 price pick, still for that quantity. |
 | `save_field_job_label_note(job, product, state, note, key)` | office; admin once invoiced | Open job any time; closed job only inside a correction. Refused (`FIELD_LABEL_NOTE_NOT_OVER`) unless a pass is over that product's maximum now, and (`FIELD_USAGE_CHANGED`) when the over-maximum doses are no longer the ones the screen showed (`state` from `label_over`); the note stores what it covers (each pass then over, its rate and the maximum). |
 | `start_field_job_correction(job, reason, key)` / `finish_field_job_correction(job, correction, key)` | office; admin once invoiced | Finish names the correction it closes. |
 
@@ -136,6 +136,9 @@ marked `lot_cleared`, and obeys its page switch), `get_field_dashboard`, `get_fi
   job instead; not taken, because Mason's rule is to warn, not block, and no batch job can be invoiced before slice 3.
 
 ### 2.3 Ready to bill (`field_job_billing_ready`)
+
+`20270502150000_field_billing_preview` replaces the price status, `ZERO_PRICE` and the $0 confirmation with one price
+answer and adds reasons: `CONTRACT-field-billing.md`.
 
 Reasons (empty = ready): `ALREADY_INVOICED`, `NOT_CLOSED` (status not `completed`/`invoiced`), `ENDED_UNSPRAYED`
 (nothing to bill on this path), `CORRECTION_OPEN`, `DECISION_NEEDED` (per flagged product without a current

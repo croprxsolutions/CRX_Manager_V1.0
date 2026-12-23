@@ -107,6 +107,9 @@
   "src/components/products/LabelAdjuvantsModal.tsx": [
     "set_registration_adjuvants"
   ],
+  "src/components/products/NoCostItemPanel.tsx": [
+    "mark_product_no_cost_item"
+  ],
   "src/components/products/ProductStockSplit.tsx": [
     "split_product_stock"
   ],

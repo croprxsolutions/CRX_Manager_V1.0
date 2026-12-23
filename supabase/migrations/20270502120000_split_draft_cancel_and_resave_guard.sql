@@ -389,7 +389,7 @@ DECLARE
 BEGIN
   FOR v_fn IN SELECT * FROM (VALUES
       ('public.save_field_app_split_invoice(uuid,uuid,jsonb,jsonb,jsonb,uuid,uuid,text)', '4a36aa971f6bda51eb08dd178a5255ba', ARRAY['authenticated', 'owner', 'service_role']),
-      ('public.cancel_field_app_split_draft(uuid,jsonb,text,uuid,text)', 'ac77166aad679910800b443c786934aa', ARRAY['authenticated', 'owner']),
+      ('public.cancel_field_app_split_draft(uuid,jsonb,text,uuid,text)', 'd39fcaba1b68b5db841b5cc8bd1fb0ff', ARRAY['authenticated', 'owner']),
       ('public._refuse_split_draft_removal()', '5f69ba04e0c75ee496192a381ed354bc', ARRAY['owner'])) f(signature, body_md5, grantees)
   LOOP
     IF NOT EXISTS (SELECT 1 FROM pg_proc p

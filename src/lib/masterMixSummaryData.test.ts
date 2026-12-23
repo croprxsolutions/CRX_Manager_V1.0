@@ -310,10 +310,10 @@ describe('buildMasterMixSummaryData — per-capacity loads grouping (criterion 3
   });
 
   /** One 1,000 gal tank; the total is in gallons while the rate is in fluid ounces, as the job screen saves it. */
-  const gallonJob = (name: string, acres: number, rate: number, total: number, rate_unit = 'fl oz/ac') => job(name, {
+  const gallonJob = (name: string, acres: number, rate: number, total: number, rate_unit = 'fl oz/ac', driver?: 'rate' | 'qty') => job(name, {
     job_number: name,
     fields: [field({ acres })],
-    products: [product({ product_name: 'Trace', rate_per_acre: rate, rate_unit, total_quantity: total, unit: 'gal', product_form: 'liquid' })],
+    products: [product({ product_name: 'Trace', rate_per_acre: rate, rate_unit, driver, total_quantity: total, unit: 'gal', product_form: 'liquid' })],
   }, { tank_capacity: 1000, carrier_rate_gpa: 10 });
 
   it('STOCK: small ounce rates totalled in gallons stay apart, so neither tank gets the average', () => {
@@ -329,6 +329,13 @@ describe('buildMasterMixSummaryData — per-capacity loads grouping (criterion 3
   it('STOCK: tiny totals whose worked-out rates round alike stay apart', () => {
     const tiny = (name: string, total: number) => gallonJob(name, 5, 0.0002, total, 'qt/ac');
     expect(buildMasterMixSummaryData([tiny('A', 0.0002), tiny('B', 0.0003)]).load_groups).toHaveLength(2);
+  });
+
+  it('STOCK: two typed totals stay apart although both work out to the same rounded rate', () => {
+    // 1.5149 and 1.5151 gal on 300 ac are both 0.6464 fl oz/ac. Combined, each tank would get 1.5150.
+    const typed = (name: string, total: number) => gallonJob(name, 300, 0.6464, total, 'fl oz/ac', 'qty');
+    const out = buildMasterMixSummaryData([typed('A', 1.5149), typed('B', 1.5151), typed('C', 1.5149)]);
+    expect(out.load_groups.map((g) => g.job_numbers)).toEqual([['A', 'C'], ['B']]);
   });
 
   it('a partly sprayed job, whose total is rounded twice, still combines with the same rate', () => {

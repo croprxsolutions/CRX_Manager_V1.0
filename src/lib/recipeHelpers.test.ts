@@ -204,55 +204,67 @@ describe('recipeItemDefect', () => {
   });
 
   it('accepts a line the job could save, with or without a rate', () => {
-    expect(recipeItemDefect(row, 'liquid')).toBeNull();
+    expect(recipeItemDefect(row, 'liquid', undefined, '80')).toBeNull();
     // The job reads 2700.0 as 2700 cents, and a customer-supplied line needs no price.
-    expect(recipeItemDefect({ ...row, price_per_unit_cents: '2700.0' }, 'liquid')).toBeNull();
-    expect(recipeItemDefect({ ...row, price_per_unit_cents: '', customer_supplied: true }, 'liquid')).toBeNull();
-    expect(recipeItemDefect({ ...row, rate_per_acre: '', driver: 'qty' }, 'liquid')).toBeNull();
-    expect(recipeItemDefect({ ...row, product_id: '', unit: '' }, 'liquid')).toBeNull();
+    expect(recipeItemDefect({ ...row, price_per_unit_cents: '2700.0' }, 'liquid', undefined, '80')).toBeNull();
+    expect(recipeItemDefect({ ...row, price_per_unit_cents: '', customer_supplied: true }, 'liquid', undefined, '80')).toBeNull();
+    expect(recipeItemDefect({ ...row, driver: 'qty', recipe_total_only: true }, 'liquid', undefined, '80')).toBeNull();
+    expect(recipeItemDefect({ ...row, product_id: '', unit: '' }, 'liquid', undefined, '80')).toBeNull();
+  });
+  it('refuses a priced total the job itself could not save: nothing to check it against', () => {
+    const totalOnly = { ...row, rate_per_acre: '', recipe_total_only: true };
+    expect(recipeItemDefect({ ...totalOnly, driver: undefined }, 'liquid', undefined, '80')).toMatch(/no rate per acre/);
+    expect(recipeItemDefect({ ...totalOnly, driver: 'qty' }, 'liquid', undefined, '0')).toMatch(/no acres/);
+    expect(recipeItemDefect({ ...totalOnly, driver: 'qty', customer_supplied: true }, 'liquid', undefined, '0')).toBeNull();
+  });
+  it('MONEY: refuses a line the invoice would round to $0.00', () => {
+    const ounce = { ...row, unit: 'fl oz', rate_per_acre: '0.01', quantity: '0.8', price_per_unit_cents: '1' };
+    expect(recipeItemDefect(ounce, 'liquid', { inventory_unit: 'Gal' }, '80')).toBeNull();
+    expect(recipeItemDefect({ ...ounce, rate_per_acre: '0.0063', quantity: '0.5' }, 'liquid', { inventory_unit: 'Gal' }, '80')).toMatch(/invoice bills it as 0\.0039 Gal/);
+    expect(recipeItemDefect({ ...ounce, quantity: '0.5', customer_supplied: true }, 'liquid', { inventory_unit: 'Gal' }, '80')).toBeNull();
   });
   it('refuses a line whose numbers would mean something else on the next job', () => {
-    expect(recipeItemDefect({ ...row, unit: '' }, 'liquid')).toMatch(/Unit is blank/);
-    expect(recipeItemDefect({ ...row, quantity: '', rate_per_acre: '' }, 'liquid')).toMatch(/Total Applied is blank or 0/);
-    expect(recipeItemDefect({ ...row, quantity: '0' }, 'liquid')).toMatch(/Total Applied is blank or 0/);
-    expect(recipeItemDefect({ ...row, rate_unit: '' }, 'liquid')).toMatch(/rate has no unit/);
-    expect(recipeItemDefect({ ...row, rate_unit: 'lb/ac' }, 'liquid')).toMatch(/cannot be converted/);
-    expect(recipeItemDefect({ ...row, rate_per_acre: '1e3' }, 'liquid')).toMatch(/not a plain number/);
-    expect(recipeItemDefect({ ...row, quantity: '-1' }, 'liquid')).toMatch(/not a plain number/);
-    expect(recipeItemDefect({ ...row, quantity: '1.00001' }, 'liquid')).toMatch(/4 decimal/);
-    expect(recipeItemDefect({ ...row, price_per_unit_cents: '27.5' }, 'liquid')).toMatch(/whole number of cents/);
-    expect(recipeItemDefect({ ...row, price_per_unit_cents: '' }, 'liquid')).toMatch(/price is blank/);
-    expect(recipeItemDefect({ ...row, rate_per_acre: '0' }, 'liquid')).toMatch(/rate is 0/);
+    expect(recipeItemDefect({ ...row, unit: '' }, 'liquid', undefined, '80')).toMatch(/Unit is blank/);
+    expect(recipeItemDefect({ ...row, quantity: '', rate_per_acre: '' }, 'liquid', undefined, '80')).toMatch(/Total Applied is blank or 0/);
+    expect(recipeItemDefect({ ...row, quantity: '0', driver: 'qty' }, 'liquid', undefined, '80')).toMatch(/Total Applied is blank or 0/);
+    expect(recipeItemDefect({ ...row, rate_unit: '' }, 'liquid', undefined, '80')).toMatch(/rate has no unit/);
+    expect(recipeItemDefect({ ...row, rate_unit: 'lb/ac' }, 'liquid', undefined, '80')).toMatch(/cannot be converted/);
+    expect(recipeItemDefect({ ...row, rate_per_acre: '1e3' }, 'liquid', undefined, '80')).toMatch(/not a plain number/);
+    expect(recipeItemDefect({ ...row, quantity: '-1' }, 'liquid', undefined, '80')).toMatch(/not a plain number/);
+    expect(recipeItemDefect({ ...row, quantity: '1.00001' }, 'liquid', undefined, '80')).toMatch(/4 decimal/);
+    expect(recipeItemDefect({ ...row, price_per_unit_cents: '27.5' }, 'liquid', undefined, '80')).toMatch(/whole number of cents/);
+    expect(recipeItemDefect({ ...row, price_per_unit_cents: '' }, 'liquid', undefined, '80')).toMatch(/price is blank/);
+    expect(recipeItemDefect({ ...row, rate_per_acre: '0', price_per_unit_cents: '0' }, 'liquid', undefined, '80')).toMatch(/rate is 0/);
   });
   it('refuses a unit the product could never be invoiced in', () => {
     const mg = { ...row, unit: 'MG', rate_unit: 'MG/ac' };
-    expect(recipeItemDefect(mg, 'dry', { inventory_unit: 'Lb' })).toMatch(/cannot be converted to Lb/);
-    expect(recipeItemDefect(row, 'liquid', { inventory_unit: 'Gal' })).toBeNull();
+    expect(recipeItemDefect(mg, 'dry', { inventory_unit: 'Lb' }, '80')).toMatch(/cannot be converted to Lb/);
+    expect(recipeItemDefect(row, 'liquid', { inventory_unit: 'Gal' }, '80')).toBeNull();
   });
   it('MONEY: refuses a price and total that come to $0.00, as the job does', () => {
-    expect(recipeItemDefect({ ...row, quantity: '0.1', price_per_unit_cents: '1' }, 'liquid')).toMatch(/comes to \$0\.00/);
-    expect(recipeItemDefect({ ...row, quantity: '0.1', price_per_unit_cents: '5' }, 'liquid')).toBeNull();
-    expect(recipeItemDefect({ ...row, quantity: '0.1', price_per_unit_cents: '0' }, 'liquid')).toBeNull();
+    expect(recipeItemDefect({ ...row, quantity: '0.1', price_per_unit_cents: '1' }, 'liquid', undefined, '80')).toMatch(/comes to \$0\.00/);
+    expect(recipeItemDefect({ ...row, quantity: '0.1', price_per_unit_cents: '5' }, 'liquid', undefined, '80')).toBeNull();
+    expect(recipeItemDefect({ ...row, quantity: '0.1', price_per_unit_cents: '0' }, 'liquid', undefined, '80')).toBeNull();
   });
   it('STOCK: a fixed total is saved without the rate the job worked out, and checked as a total', () => {
     const fixed = { ...row, driver: 'qty' as const, recipe_total_only: true };
     expect(chemRowsToRecipeItems([fixed])[0].rate_per_acre).toBeNull();
     expect(chemRowsToRecipeItems([{ ...fixed, recipe_total_only: false }])[0].rate_per_acre).toBe(Number(row.rate_per_acre));
     // Ordinary rounding is only allowed where the job works the total out again from the rate.
-    expect(recipeItemDefect({ ...fixed, quantity: '20.3125' }, 'liquid')).toMatch(/2 decimals/);
+    expect(recipeItemDefect({ ...fixed, quantity: '20.3125' }, 'liquid', undefined, '80')).toMatch(/2 decimals/);
   });
   it('names the total PostgreSQL would store: a half rounds up', () => {
-    expect(recipeItemDefect({ ...row, quantity: '0.045' }, 'liquid')).toMatch(/would change 0\.045 Gal to 0\.05/);
+    expect(recipeItemDefect({ ...row, quantity: '0.045' }, 'liquid', undefined, '80')).toMatch(/would change 0\.045 Gal to 0\.05/);
   });
   it('STOCK: refuses a total the recipe table would change when it rounds to 2 decimals', () => {
-    const totalOnly = { ...row, rate_per_acre: '', driver: 'qty' as const };
-    expect(recipeItemDefect({ ...totalOnly, quantity: '0.0469' }, 'liquid')).toMatch(/would change 0\.0469 Gal to 0\.05/);
-    expect(recipeItemDefect({ ...totalOnly, quantity: '20.125' }, 'liquid')).toMatch(/2 decimals/);
-    expect(recipeItemDefect({ ...totalOnly, quantity: '20.12' }, 'liquid')).toBeNull();
+    const totalOnly = { ...row, driver: 'qty' as const, recipe_total_only: true };
+    expect(recipeItemDefect({ ...totalOnly, quantity: '0.0469' }, 'liquid', undefined, '80')).toMatch(/would change 0\.0469 Gal to 0\.05/);
+    expect(recipeItemDefect({ ...totalOnly, quantity: '20.125' }, 'liquid', undefined, '80')).toMatch(/2 decimals/);
+    expect(recipeItemDefect({ ...totalOnly, quantity: '20.12' }, 'liquid', undefined, '80')).toBeNull();
     // With a rate the next job works the total out again, so only a real change is refused.
-    expect(recipeItemDefect({ ...row, quantity: '20.3125' }, 'liquid')).toBeNull();
-    expect(recipeItemDefect({ ...row, quantity: '0.0469' }, 'liquid')).toMatch(/2 decimals/);
-    expect(recipeItemDefect({ ...row, quantity: '0.004' }, 'liquid')).toMatch(/to 0\b/);
+    expect(recipeItemDefect({ ...row, quantity: '20.3125' }, 'liquid', undefined, '80')).toBeNull();
+    expect(recipeItemDefect({ ...row, quantity: '0.0469' }, 'liquid', undefined, '80')).toMatch(/2 decimals/);
+    expect(recipeItemDefect({ ...row, quantity: '0.004' }, 'liquid', undefined, '80')).toMatch(/to 0\b/);
   });
 });
 

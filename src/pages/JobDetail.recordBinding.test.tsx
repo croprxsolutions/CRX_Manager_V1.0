@@ -1143,7 +1143,7 @@ describe('JobDetail cross-record binding', () => {
     });
     mockFrom.mockImplementation((table: string) => (table === 'jobs'
       ? buildChain({ data: jobWithChemical, error: null })
-      : buildChain({ data: [], error: null })));
+      : buildChain({ data: table === 'products' ? [{ id: 'product-1', product_name: 'Product One', inventory_unit: 'gal' }] : [], error: null })));
 
     mountAt('/jobs/job-a');
     await screen.findByRole('heading', { name: 'J-AAAA-1001' });

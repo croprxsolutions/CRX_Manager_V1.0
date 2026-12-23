@@ -65,6 +65,14 @@ describe('masterMixLoadBody (DM-2)', () => {
     expect(masterMixLoadBody(g)[0]).toEqual(['P a (gal)', 'Not shown: refused', '2\n16.00 lb', '—']);
   });
 
+  it('STOCK: an amount too small to split is refused when weights could not be read, never printed as 0', () => {
+    const tiny = job('j1', ['a']);
+    tiny.data.products[0].total_applied = 0.0001;
+    const g = buildMasterMixSummaryData([tiny], [], { unavailable: 'could not be read' }).load_groups[0];
+    expect(g.weights).toBeUndefined();
+    expect(masterMixLoadBody(g)).toEqual([['P a (gal)', 'Too small per load', 'Too small per load', '0.0001']]);
+  });
+
   it('keeps the old table when no weights are passed', () => {
     const mix = buildMasterMixSummaryData([job('j1', ['a'])]);
     expect(masterMixLoadBody(mix.load_groups[0])).toEqual([['P a (gal)', '2', '2', '4']]);

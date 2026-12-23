@@ -333,6 +333,30 @@ export function zeroAmountDefect(priceText: string | undefined, quantityText: st
     : null;
 }
 
+/**
+ * The invoice first turns the amount into the stock unit at 4 decimals and the price into whole cents per
+ * stock unit (_job_transfer_line_price), then refuses a line that comes to no quantity or to $0.00. Half an
+ * ounce at 1 cent an ounce is 1 cent here and nothing there, so say so while the line can still be fixed.
+ */
+export function invoiceRoundingDefect(
+  row: { unit?: string | null; quantity: string; price_per_unit_cents?: string },
+  stockUnit: string | null | undefined,
+  form?: ProductForm | null,
+): string | null {
+  const quantity = gridDecimal(row.quantity);
+  const sizes = chemUnitSizes(row.unit, stockUnit, form);
+  if (!sizes || sizes.from === sizes.to || !isPositive(quantity)) return null;
+  const sold = exactRatioText(quantity, sizes.from, { coefficient: BigInt(sizes.to), scale: 0 }) ?? '';
+  if (Number(sold) === 0) return `its quantity is under 0.0001 ${stockUnit}, too small for the invoice to record`;
+  const price = Number(row.price_per_unit_cents);
+  if (!Number.isSafeInteger(price) || price <= 0) return null;
+  const from = BigInt(sizes.from);
+  const soldPrice = (2n * BigInt(price) * BigInt(sizes.to) + from) / (2n * from);
+  const amount = soldPrice === 0n ? null : zeroAmountDefect(soldPrice.toString(), sold);
+  return soldPrice > 0n && amount == null ? null
+    : `the invoice bills it as ${sold} ${stockUnit}, which comes to $0.00, and it cannot bill that`;
+}
+
 /** Mirror of CHEM_QUANTITY_UNVERIFIABLE, and of the invoice's refusal of a priced line that comes to $0.00. */
 function pricedLineDefect(
   priceText: string | undefined, quantityText: string, known: { hasRate: boolean; hasAcres: boolean },

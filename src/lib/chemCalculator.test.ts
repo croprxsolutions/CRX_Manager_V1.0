@@ -11,6 +11,8 @@ import {
   fieldAppPricedQuantity,
   baseUnitOfRate,
   applyChemUnitEdit,
+  invoiceRoundingDefect,
+  zeroAmountDefect,
   chemUnitSizes,
   chemLineEntryDefect,
   chemLineCostNotice,
@@ -1207,10 +1209,34 @@ describe('chemCalculator — job lines counted in the stock unit (contract 2026-
     });
   });
 
-  it('matches field_app_priced_quantity at 4 decimals over the units, rates and acres in use', () => {
+  // Read from PostgreSQL 2026-12-23: round(field_app_priced_quantity(rate * acres, from, to, form), 4); '' = NULL.
+  // Columns: 0.5 on 78.31 ac, 1.005 on 0.1 ac, 22 on 33 ac, 9.6 on 5,000 ac.
+  it.each([
+    ['liquid', 'fl oz', 'Gal', ['0.3059', '0.0008', '5.6719', '375']],
+    ['liquid', 'pt', 'Gal', ['4.8944', '0.0126', '90.75', '6000']],
+    ['liquid', 'qt', 'Gal', ['9.7888', '0.0251', '181.5', '12000']],
+    ['liquid', 'Gal', 'fl oz', ['5011.84', '12.864', '92928', '6144000']],
+    ['liquid', 'Dry oz', 'Gal', ['', '', '', '']],
+    ['dry', 'Dry oz', 'Lb', ['2.4472', '0.0063', '45.375', '3000']],
+    ['dry', 'oz', 'Lb', ['2.4472', '0.0063', '45.375', '3000']],
+    ['dry', 'Lb', 'ton', ['0.0196', '0.0001', '0.363', '24']],
+    ['dry', 'fl oz', 'Lb', ['', '', '', '']],
+    ['dry', 'g', 'Lb', ['', '', '', '']],
+    ['dry', 'Lb', 'g', ['', '', '', '']],
+    ['dry', 'g', 'g', ['39.155', '0.1005', '726', '48000']],
+    ['seed', 'Unit', 'Unit', ['39.155', '0.1005', '726', '48000']],
+    ['seed', 'Bag', 'Unit', ['', '', '', '']],
+    ['each', 'ea', 'ea', ['39.155', '0.1005', '726', '48000']],
+  ] as const)('gives the total PostgreSQL gives: %s %s to %s', (form, from, to, want) => {
+    const got = ([['0.5', '78.31'], ['1.005', '0.1'], ['22', '33'], ['9.6', '5000']] as const).map(([rate, acres]) =>
+      applyChemEdit(row({ rate_per_acre: rate, rate_unit: from, unit: to }), 'rate_per_acre', rate, acres, form).quantity);
+    expect(got).toEqual([...want]);
+  });
+
+  it('rounds like exact integer arithmetic over every unit pair, and a typed total survives', () => {
     const units = { liquid: ['fl oz', 'pt', 'qt', 'Gal'], dry: ['Dry oz', 'oz', 'Lb', 'ton'] } as const;
     const size: Record<string, bigint> = { 'fl oz': 1n, pt: 16n, qt: 32n, Gal: 128n, 'Dry oz': 1n, oz: 1n, Lb: 16n, ton: 32000n };
-    // Integer arithmetic with half-up rounding is what PostgreSQL numeric does.
+    // A second, integer-only formula; the values PostgreSQL itself gives are pinned in the test above.
     const scaled = (text: string) => BigInt(Math.round(Number(text) * 10000));
     for (const form of ['liquid', 'dry'] as const) {
       for (const from of units[form]) for (const to of units[form]) {
@@ -1256,6 +1282,25 @@ describe('chemCalculator — job lines counted in the stock unit (contract 2026-
     it('a typed exponent cannot freeze the page', () => {
       expect(defect({ rate_per_acre: '1e-9999999' })).toMatch(/no rate per acre/);
       expect(applyChemEdit(gal({ rate_per_acre: '1e-9999999' }), 'rate_per_acre', '1e-9999999', '80', 'liquid')).toBeDefined();
+    });
+  });
+
+  describe('invoiceRoundingDefect', () => {
+    // 0.0162 and 0.004 fl oz at 31 cents are refused by _job_transfer_line_price itself (JOB_LINE_ROUNDING); 0.5 at 4 cents bills.
+    const ounces = (quantity: string, price: string) => invoiceRoundingDefect({ unit: 'fl oz', quantity, price_per_unit_cents: price }, 'Gal', 'liquid');
+    it('MONEY: refuses a line worth a cent here and nothing once the invoice converts it', () => {
+      expect(zeroAmountDefect('31', '0.0162')).toBeNull(); // 0.5022 cents as typed
+      expect(ounces('0.0162', '31')).toMatch(/bills it as 0\.0001 Gal, which comes to \$0\.00/);
+      expect(ounces('0.5', '1')).toMatch(/bills it as 0\.0039 Gal, which comes to \$0\.00/);
+      expect(ounces('0.004', '31')).toMatch(/under 0\.0001 Gal/);
+      expect(ounces('0.004', '0')).toMatch(/under 0\.0001 Gal/);
+    });
+    it('leaves alone what the invoice can bill, and what other checks own', () => {
+      expect(ounces('0.5', '4')).toBeNull();
+      expect(ounces('2560', '21')).toBeNull();
+      expect(ounces('2560', '0')).toBeNull();
+      expect(invoiceRoundingDefect({ unit: 'Gal', quantity: '0.0001', price_per_unit_cents: '1' }, 'gallon', 'liquid')).toBeNull();
+      expect(invoiceRoundingDefect({ unit: 'Lb', quantity: '1', price_per_unit_cents: '1' }, 'Gal', 'liquid')).toBeNull();
     });
   });
 

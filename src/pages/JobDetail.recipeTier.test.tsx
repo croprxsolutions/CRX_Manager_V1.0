@@ -676,6 +676,16 @@ describe('JobDetail counts, costs and prices a job line in the stock unit (contr
     await waitFor(() => expect(screen.queryByText(/Priced below cost/)).toBeNull());
   });
 
+  it('MONEY: a line the invoice would round to $0.00 is refused while it can still be fixed', async () => {
+    const line = {
+      id: 'jc-1', product_id: 'prod-1', product: { product_name: 'Ounce Herbicide' }, quantity: 0.5, unit: 'fl oz', rate_per_acre: 0.0063,
+      rate_unit: 'fl oz/ac', price_per_unit_cents: 1, customer_supplied: false, sort_order: 0, driver: 'qty',
+    };
+    serveTables(TIER_1, OUNCES, [], { ...JOB_80, job_chemicals: [line] });
+    render(<RouterProvider router={createMemoryRouter([{ path: '/jobs/:id', element: <JobDetail /> }], { initialEntries: ['/jobs/job-1?tab=chemicals'] })} />);
+    expect(await screen.findByText(/the invoice bills it as 0\.0039 Gal, which comes to \$0\.00/)).toBeInTheDocument();
+  });
+
   const pickCustomer = (id: string) => {
     const select = [...document.querySelectorAll('select')].find((el) => [...el.options].some((o) => o.value === 'cust-active'))!;
     fireEvent.change(select, { target: { value: id } });
@@ -689,6 +699,115 @@ describe('JobDetail counts, costs and prices a job line in the stock unit (contr
     pickCustomer('cust-active');
     expect(priceInput().value).toBe('2700');
     expect(mockToast).toHaveBeenCalledWith('info', "Now at this customer's price: Ounce Herbicide.");
+  });
+
+  it('MONEY: a typed price that equals the catalog price is still the agreed price', async () => {
+    serveTables({ data: { id: 'cust-inactive', assigned_tier: 3 }, error: null }, { ...OUNCES, tier3_price: 24 }, [], JOB_80);
+    await openChemicalLine();
+    await pickProduct(/Ounce Herbicide/);
+    fireEvent.change(priceInput(), { target: { value: '2500' } });
+    fireEvent.change(priceInput(), { target: { value: '2400' } });
+    pickCustomer('cust-active');
+    expect(priceInput().value).toBe('2400');
+    expect(mockToast).toHaveBeenCalledWith('info', 'Price not changed: Ounce Herbicide. Check it is right for this customer.');
+  });
+
+  it.each([
+    ['its own price, equal to the catalog price, stays', 2400, '2400'],
+    ['no price takes the new customer\'s catalog price', 0, '2700'],
+  ])('MONEY: changing the customer after loading a recipe: %s', async (_name, recipeCents, want) => {
+    serveTables({ data: { id: 'cust-inactive', assigned_tier: 3 }, error: null }, { ...OUNCES, id: 'prod-1', tier3_price: 24 }, [], JOB_80);
+    serveRecipe({ unit: 'Gal', price_per_unit_cents: recipeCents });
+    await loadRecipe();
+    await waitFor(() => expect(priceInput().value).toBe('2400'));
+    pickCustomer('cust-active');
+    expect(priceInput().value).toBe(want);
+  });
+
+  it('MONEY: a saved line keeps its price when the customer changes, equal to the catalog or not', async () => {
+    const line = {
+      id: 'jc-1', product_id: 'prod-1', product: { product_name: 'Ounce Herbicide' }, quantity: 20, unit: 'Gal', rate_per_acre: 32,
+      rate_unit: 'fl oz/ac', price_per_unit_cents: 2400, customer_supplied: false, sort_order: 0, driver: 'rate',
+    };
+    serveTables({ data: { id: 'cust-inactive', assigned_tier: 3 }, error: null }, { ...OUNCES, tier3_price: 24 }, [], { ...JOB_80, job_chemicals: [line] });
+    openJob();
+    await waitFor(() => expect(priceInput().value).toBe('2400'));
+    await waitFor(() => expect(customerByIdReads).toBeGreaterThan(0));
+    pickCustomer('cust-active');
+    expect(priceInput().value).toBe('2400');
+    expect(mockToast).toHaveBeenCalledWith('info', expect.stringMatching(/^Price not changed: Ounce Herbicide/));
+  });
+
+  const OLD_LINE = {
+    id: 'jc-1', product_id: 'prod-old', product: { product_name: 'Old Herbicide' }, quantity: 20, unit: 'Gal', rate_per_acre: 32,
+    rate_unit: 'fl oz/ac', price_per_unit_cents: 2700, customer_supplied: false, sort_order: 0, driver: 'rate',
+  };
+  const OLD = { ...OUNCES, id: 'prod-old', product_name: 'Old Herbicide', is_active: false };
+  const openJob = () => render(<RouterProvider router={createMemoryRouter([{ path: '/jobs/:id', element: <JobDetail /> }],
+    { initialEntries: ['/jobs/job-1?tab=chemicals'] })} />);
+
+  it('MONEY: tabbing past a discontinued product does not clear its line', async () => {
+    serveTables(TIER_1, OUNCES, [], { ...JOB_80, job_chemicals: [OLD_LINE] });
+    serveRecipe({}, () => buildChain({ data: [OLD], error: null }));
+    openJob();
+    await waitFor(() => expect(priceInput().value).toBe('2700'));
+    const picker = screen.getByPlaceholderText('Select product...') as HTMLInputElement;
+    await waitFor(() => expect(picker.value).toMatch(/^Old Herbicide/));
+    fireEvent.focus(picker);
+    fireEvent.blur(picker);
+    expect(priceInput().value).toBe('2700');
+    expect(box('Rate/ac').value).toBe('32');
+    // Choosing it again keeps the line too: it is not in the catalog list to fill from.
+    fireEvent.click(picker);
+    fireEvent.click(await screen.findByRole('option', { name: /Old Herbicide/ }));
+    fireEvent.change(priceInput(), { target: { value: '2600' } });
+    pickCustomer('cust-active');
+    expect(mockToast).toHaveBeenCalledWith('info', 'Price not changed: Old Herbicide. Check it is right for this customer.');
+  });
+
+  it('MONEY: a discontinued line that stops being customer supplied takes its catalog price', async () => {
+    serveTables(TIER_1, OUNCES, [], { ...JOB_80, job_chemicals: [{ ...OLD_LINE, price_per_unit_cents: 0, customer_supplied: true }] });
+    serveRecipe({}, () => buildChain({ data: [OLD], error: null }));
+    openJob();
+    await waitFor(() => expect((screen.getByPlaceholderText('Select product...') as HTMLInputElement).value).toMatch(/Unit: Gal/));
+    fireEvent.click(document.getElementById('cust-supp-0') as HTMLInputElement);
+    expect(priceInput().value).toBe('2700');
+  });
+
+  it('MONEY: a job is not saved until every product is read, and Save asks for it again', async () => {
+    let answer: unknown = { data: null, error: { message: 'offline' } };
+    const lookup = vi.fn(() => buildChain(answer as { data: unknown; error: unknown }));
+    serveTables(TIER_1, OUNCES, [], { ...JOB_80, job_chemicals: [OLD_LINE] });
+    serveRecipe({}, lookup);
+    openJob();
+    await waitFor(() => expect(lookup).toHaveBeenCalled());
+    const save = () => fireEvent.click(screen.getAllByRole('button', { name: /^Save/ }).find((b) => !/Recipe/.test(b.textContent ?? ''))!);
+    fireEvent.change(box('Warehouse'), { target: { value: 'North' } });
+    await waitFor(() => { save(); expect(mockToast).toHaveBeenCalledWith('error', expect.stringMatching(/product details for "Old Herbicide" are not loaded yet/)); });
+    expect(mockRpc).not.toHaveBeenCalledWith('save_job', expect.anything());
+    answer = { data: [OLD], error: null };
+    save();
+    await waitFor(() => expect((screen.getByPlaceholderText('Select product...') as HTMLInputElement).value).toMatch(/Unit: Gal/));
+    save();
+    // Past the line checks: the next stop is the job version, which this fixture does not serve.
+    await waitFor(() => expect(mockToast).toHaveBeenLastCalledWith('error', expect.stringMatching(/could not check whether the job is current/)));
+  });
+
+  it('STOCK: a dropped recipe load never replaces what a newer load found for the same product', async () => {
+    const answers: ((value: unknown) => void)[] = [];
+    serveTables(TIER_1, { ...OUNCES, id: 'prod-other', product_name: 'Other' }, [], JOB_80);
+    serveRecipe({ unit: 'Gal' }, () => new Promise((resolve) => { answers.push(resolve); }));
+    await loadRecipe();
+    await waitFor(() => expect(answers.length).toBe(1));
+    fireEvent.click(screen.getByRole('button', { name: /^Cancel$/ }));
+    fireEvent.click(await screen.findByRole('button', { name: /Select Recipe/ }));
+    fireEvent.change(await screen.findByLabelText('Select recipe'), { target: { value: 'recipe-1' } });
+    fireEvent.click(screen.getByRole('button', { name: /Load Recipe/ }));
+    await waitFor(() => expect(answers.length).toBe(2));
+    await act(async () => { answers[1]({ data: [{ ...OUNCES, id: 'prod-1', product_name: 'Newer' }], error: null }); });
+    await waitFor(() => expect(box('Rate/ac').value).toBe('1'));
+    await act(async () => { answers[0]({ data: [{ ...OUNCES, id: 'prod-1', product_name: 'Older' }], error: null }); });
+    expect((screen.getByPlaceholderText('Select product...') as HTMLInputElement).value).toMatch(/^Newer/);
   });
 
   it('MONEY: changing the customer keeps a typed price and says to check it', async () => {

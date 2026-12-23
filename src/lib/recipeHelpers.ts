@@ -18,7 +18,7 @@
 import { stockUnitDefect } from './stockUnitDefect';
 import type { BlendRecipeItem, Product, ProductForm } from '../types';
 import { getStatedTierPriceCents } from './quoteCalc';
-import { chemLineEntryDefect, zeroAmountDefect, chemUnitSizes, priceTextInLineUnit, productStockUnit } from './chemCalculator';
+import { chemLineEntryDefect, invoiceRoundingDefect, zeroAmountDefect, chemUnitSizes, priceTextInLineUnit, productStockUnit } from './chemCalculator';
 import { isExactDecimalText, quantityTimesDollarsCents } from './money';
 
 /** localStorage key for the per-browser "last used recipe" shortcut. */
@@ -35,6 +35,8 @@ export interface RecipeChemRowSeed {
   rate_unit: string;
   cost_per_unit_cents: string;
   price_per_unit_cents: string;
+  /** Set when the price came from the catalog, so a customer change may replace it. */
+  price_from_catalog?: true;
   diluent_rate: string;
   rei_hours: string;
   phi_days: string;
@@ -116,6 +118,7 @@ export function recipeItemToChemRowSeed(
     rate_unit: hasRate ? '' : product?.rate_unit || '',
     cost_per_unit_cents: cost,
     price_per_unit_cents: price,
+    ...(recipePrice <= 0 && price !== '' ? { price_from_catalog: true as const } : {}),
     diluent_rate: '',
     rei_hours: product?.rei_hours != null ? product.rei_hours.toString() : '',
     phi_days: product?.phi_days != null ? product.phi_days.toString() : '',
@@ -192,10 +195,11 @@ export function recipeItemDefect(
     if (!row.rate_unit.trim()) return 'its rate has no unit';
     if (!chemUnitSizes(row.rate_unit, row.unit, form)) return `its rate in ${row.rate_unit} cannot be converted to ${row.unit}`;
   }
-  // The job's own rules, on the job's own acres. The price is checked below, as a recipe has no acres.
-  const defect = chemLineEntryDefect({ ...row, price_per_unit_cents: '', customer_supplied: true }, acres ?? '0', form);
+  // The job's own rules, on the job's own acres.
+  const defect = chemLineEntryDefect(row, acres ?? '0', form);
   if (defect) return defect;
-  const billingDefect = zeroAmountDefect(price, row.quantity) ?? stockUnitDefect(row.unit, product, form);
+  const billingDefect = zeroAmountDefect(price, row.quantity) ?? stockUnitDefect(row.unit, product, form)
+    ?? (row.customer_supplied ? null : invoiceRoundingDefect(row, product?.inventory_unit, form));
   if (billingDefect) return billingDefect;
   return recipeAmountDefect(recipeRateText(row), Number(row.quantity), row.unit);
 }

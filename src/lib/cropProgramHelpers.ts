@@ -133,6 +133,7 @@ export function programItemToChemRowSeed(
     rate_unit: rateUnit,
     cost_per_unit_cents: costStockCents.toString(),
     price_per_unit_cents: tierPriceCents?.toString() ?? '',
+    ...(tierPriceCents != null ? { price_from_catalog: true as const } : {}),
     diluent_rate: '',
     rei_hours: product?.rei_hours != null ? product.rei_hours.toString() : '',
     phi_days: product?.phi_days != null ? product.phi_days.toString() : '',

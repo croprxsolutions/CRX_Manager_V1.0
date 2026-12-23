@@ -57,7 +57,7 @@ import SectionCard from '../components/ui/SectionCard';
 import SectionJumpBar from '../components/ui/SectionJumpBar';
 import { parseLocalDate, todayInBusinessTz, BUSINESS_TIMEZONE } from '../lib/dateUtils';
 import { isExactDecimalText, quantitySurvivesSave, quantityTimesDollarsCents } from '../lib/money';
-import { applyChemEdit, applyChemUnitEdit, chemLineCostNotice, chemLineEntryDefect, chemUnitSizes, priceTextInLineUnit, productStockUnit, chemLineBillingHazard, chemQuantityDisagreesWithRate, chemQuantityExpectedButZero, chemUnitUnspecifiedSides, unitHasCharacterSaveJobRefuses, fieldAcresSurvivesSave, fieldAppPricedQuantity, fmt4, rateDenominatorIsUnrecognized, recomputeChemRowForAcres, sumAcres, sumAcresExact, toGallonOrLbEquivalent, type ChemBillingHazard } from '../lib/chemCalculator';
+import { applyChemEdit, applyChemUnitEdit, chemLineCostNotice, chemLineEntryDefect, chemUnitSizes, invoiceRoundingDefect, priceTextInLineUnit, productStockUnit, chemLineBillingHazard, chemQuantityDisagreesWithRate, chemQuantityExpectedButZero, chemUnitUnspecifiedSides, unitHasCharacterSaveJobRefuses, fieldAcresSurvivesSave, fieldAppPricedQuantity, fmt4, rateDenominatorIsUnrecognized, recomputeChemRowForAcres, sumAcres, sumAcresExact, toGallonOrLbEquivalent, type ChemBillingHazard } from '../lib/chemCalculator';
 import { chemHazardText } from '../lib/chemHazardText';
 import { stockUnitDefect } from '../lib/stockUnitDefect';
 import { compareToMaxRate, normalizeRateUnit, phiHarvestWarning } from '../lib/labelGuardrails';
@@ -329,6 +329,8 @@ interface ChemRow {
   cost_manually_entered?: boolean;
   cost_from_catalog?: boolean;
   price_per_unit_cents: string;
+  /** The screen filled this price from the catalog: only such a price follows a customer change. Never saved. */
+  price_from_catalog?: true;
   // Field-app parity #1: chemical extras.
   diluent_rate: string;
   rei_hours: string;
@@ -618,7 +620,7 @@ const isBlankOrZeroAmount = (raw: string) => raw === '' || (isExactDecimalText(r
 // so one product's dose, money or "customer supplied" tick never carries to another.
 const BLANK_PRODUCT_FIELDS = {
   product_name: '', quantity: '0', unit: '', rate_per_acre: '', rate_unit: '', driver: undefined,
-  cost_per_unit_cents: '0', price_per_unit_cents: '0', rei_hours: '', phi_days: '', vendor: '',
+  cost_per_unit_cents: '0', price_per_unit_cents: '0', price_from_catalog: undefined, rei_hours: '', phi_days: '', vendor: '',
   customer_supplied: false, source_vendor_id: null,
 } satisfies Partial<ChemRow>;
 
@@ -2427,6 +2429,7 @@ export default function JobDetail() {
     setDiscontinuedProducts((prev) => new Map([...prev, ...found.map((p) => [p.id, p] as const)])), []);
   const productFor = useCallback((productId: string): Product | undefined =>
     allProducts.find((p) => p.id === productId) ?? discontinuedProducts.get(productId), [allProducts, discontinuedProducts]);
+  const [missingProductAttempt, setMissingProductAttempt] = useState(0);
   const missingProductKey = lookupsLoading || isCrew ? '' : chemProductIdKey.split(',').filter((pid) => pid && !productFor(pid)).join(',');
   useEffect(() => {
     if (!missingProductKey) return;
@@ -2438,7 +2441,15 @@ export default function JobDetail() {
       if (!cancelled && found.length > 0) keepDiscontinuedProducts(found);
     })().catch((err) => Sentry.captureException(toSentryError(err), { tags: { source: 'fetch', action: 'load_job_discontinued_products' } }));
     return () => { cancelled = true; };
-  }, [missingProductKey, isAdmin, keepDiscontinuedProducts]);
+  }, [missingProductKey, missingProductAttempt, isAdmin, keepDiscontinuedProducts]);
+  /** The unit and price checks need every line's product, so nothing is saved until each one is read. Asks again too. */
+  const blockedByMissingProduct = (): boolean => {
+    if (!missingProductKey) return false;
+    const missing = chemRows.find((c) => missingProductKey.split(',').includes(c.product_id));
+    toast('error', `The product details for "${missing?.product_name || 'a chemical line'}" are not loaded yet, so the line cannot be checked. Try again in a moment.`);
+    setMissingProductAttempt((n) => n + 1);
+    return true;
+  };
   const productFormFor = useCallback((productId: string): ProductForm | null => {
     const fromJob = jobProductLabels.get(productId);
     if (fromJob) return fromJob.product_form;
@@ -2629,7 +2640,8 @@ export default function JobDetail() {
         return;
       }
       const unitDefect = customerSuppliedForBilling || parseFloat(c.quantity) === 0 ? null
-        : stockUnitDefect(c.unit, lineProduct, productFormFor(c.product_id));
+        : stockUnitDefect(c.unit, lineProduct, productFormFor(c.product_id))
+          ?? invoiceRoundingDefect(c, lineProduct?.inventory_unit, productFormFor(c.product_id));
       if (unitDefect) {
         byIndex.set(i, unitDefect);
         return;
@@ -3453,6 +3465,7 @@ export default function JobDetail() {
       toast('error', 'Checking the label-rate policy — try Save again in a moment.');
       return;
     }
+    if (blockedByMissingProduct()) return;
     // FAIL CLOSED on a proven unit mismatch. There is NO admin override here: unlike an
     // over-label rate (a judgement call an admin may own), this line is arithmetically
     // wrong — its quantity is counted in one unit and priced per another, so saving it
@@ -4470,7 +4483,7 @@ export default function JobDetail() {
    * found ones are kept, so later edits to the line can convert its units too. Throws when the lookup
    * fails: a line without those details must not load as if it were complete.
    */
-  const productsIncludingDiscontinued = async (ids: string[]): Promise<Map<string, Product>> => {
+  const productsIncludingDiscontinued = async (ids: string[], stillWanted: () => boolean): Promise<Map<string, Product>> => {
     const byId = new Map<string, Product>(allProducts.map((p) => [p.id, p] as const));
     const missingIds = [...new Set(ids.filter((pid) => pid && !byId.has(pid)))];
     if (missingIds.length === 0) return byId;
@@ -4481,7 +4494,8 @@ export default function JobDetail() {
     if (missingIds.some((id) => !byId.has(id))) {
       throw new Error('One of its products is no longer in the catalog, so nothing was loaded. Remove that product from it, then load it again.');
     }
-    keepDiscontinuedProducts(found);
+    // A late answer to a dropped load must not replace what a newer one found.
+    if (stillWanted()) keepDiscontinuedProducts(found);
     return byId;
   };
 
@@ -4508,7 +4522,7 @@ export default function JobDetail() {
         .order('sort_order');
       if (error) throw error;
       const items = (data || []) as BlendRecipeItem[];
-      const byId = await productsIncludingDiscontinued(items.map((it) => it.product_id));
+      const byId = await productsIncludingDiscontinued(items.map((it) => it.product_id), () => load.problem() == null);
       const problem = load.problem() ?? (items.length === 0 ? 'That recipe has no products.' : null);
       if (problem != null) {
         if (problem) toast('error', problem);
@@ -4572,7 +4586,7 @@ export default function JobDetail() {
     const acres = sumAcres(fieldRows);
     const exactAcres = sumAcresExact(fieldRows) ?? '0';
 
-    const byId = await productsIncludingDiscontinued(program.items.map((it) => it.product_id));
+    const byId = await productsIncludingDiscontinued(program.items.map((it) => it.product_id), () => load.problem() == null);
     const problem = load.problem();
     if (problem != null) {
       if (problem) toast('error', problem);
@@ -4613,6 +4627,7 @@ export default function JobDetail() {
   const handleSaveAsRecipe = async () => {
     if (!profile) return;
     if (!newRecipeName.trim()) { toast('error', 'Recipe name is required'); return; }
+    if (blockedByMissingProduct()) return;
     const recipeRows = chemRows.map((row, i) => ({ ...row, recipe_total_only: recipeTotalChoices[i] === 'total' }));
     const unchosen = chemRows.find((row, i) => needsTotalChoice(row) && !recipeTotalChoices[i]);
     if (unchosen) {
@@ -4844,7 +4859,8 @@ export default function JobDetail() {
       : undefined;
     if (supplierCost) Object.assign(next, supplierCost);
     if (!nextSupplied && (wasSupplied || returningToCrxStock)) {
-      next.price_per_unit_cents = priceWhenBillableAgain(row, p, customerPricingTier);
+      next.price_per_unit_cents = priceWhenBillableAgain(row, productFor(row.product_id), customerPricingTier);
+      if (next.price_per_unit_cents !== '' && isBlankOrZeroAmount(row.price_per_unit_cents.trim())) next.price_from_catalog = true;
       if (!supplierCost && row.catalog_cost_per_line_unit_dollars == null && !next.cost_from_catalog) {
         Object.assign(next, costWhenBillableAgain(row, p, vendorSourcingOn, { costIsTyped: isAdmin, wasSupplied }));
       }
@@ -4855,7 +4871,7 @@ export default function JobDetail() {
   /** The lines were priced for the customer being replaced, whose tier may differ. */
   const repriceChemicalsFor = (newCustomerId: string) => {
     const newTier = pricingTierOf(customers.find((c) => c.id === newCustomerId)?.assigned_tier);
-    const repriced = repriceForCustomer(chemRows, productFor, pricingTierOf(customerPricingTier), newTier);
+    const repriced = repriceForCustomer(chemRows, productFor, newTier);
     setChemRows(repriced.rows);
     const message = newCustomerId ? repriceMessage(repriced) : null;
     if (message) toast('info', message);
@@ -4906,7 +4922,7 @@ export default function JobDetail() {
       if (carriesMoney && beforeNorm != null && lineUnitChanged) {
         // A non-admin cannot see or enter cost (the server derives it on save), so their line resets
         // cost to 0, not blank, or the blank-cost gate would block a save they cannot fix (CodeRabbit).
-        updated[i] = { ...updated[i], cost_per_unit_cents: isAdmin ? '' : '0', price_per_unit_cents: '' };
+        updated[i] = { ...updated[i], cost_per_unit_cents: isAdmin ? '' : '0', price_per_unit_cents: '', price_from_catalog: undefined };
         toast('info', isAdmin && !refillsCost
           ? `The Unit changed from ${beforeRaw} to ${value}. The line's cost and price were entered per ${beforeRaw}, `
             + `so they were cleared — re-enter them per ${value} before saving.`
@@ -4928,6 +4944,7 @@ export default function JobDetail() {
       const replacesProduct = key === 'product_id' && updated[i].product_id !== '' && updated[i].product_id !== value;
       updated[i] = { ...updated[i], ...(replacesProduct ? BLANK_PRODUCT_FIELDS : {}), [key]: value };
     }
+    if (key === 'price_per_unit_cents') updated[i].price_from_catalog = undefined;
     if (key === 'cost_per_unit_cents' || lineUnitChanged || key === 'product_id') {
       updated[i].catalog_cost_per_line_unit_dollars = null;
       updated[i].cost_manually_entered = key === 'cost_per_unit_cents';
@@ -4962,6 +4979,7 @@ export default function JobDetail() {
         Object.assign(updated[i], pickedChemicalCost(updated[i], p, quantityTimesDollarsCents(1, p.current_cost ?? 0),
           isAdmin, vendorSourcingOn ? savedChemRowsRef.current : []));
         updated[i].price_per_unit_cents = tierPriceCents?.toString() ?? '';
+        updated[i].price_from_catalog = tierPriceCents == null ? undefined : true;
         // Re-derive the quantity now that a rate auto-filled.
         updated[i] = recomputeChemRowForAcres(updated[i], acres, asProductForm(p.product_form));
       }
@@ -5738,6 +5756,7 @@ export default function JobDetail() {
                         <label className="block text-xs font-medium text-secondary mb-1">Chemical</label>
                         <JobChemicalProductPicker
                           products={allProducts}
+                          current={c.product_id ? productFor(c.product_id) ?? { id: c.product_id, product_name: c.product_name } : undefined}
                           value={c.product_id}
                           onChange={(value) => updateChemRow(i, 'product_id', value)}
                           disabled={!canEdit}

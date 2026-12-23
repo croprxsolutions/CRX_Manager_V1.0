@@ -69,7 +69,8 @@ describe('programItemToChemRowSeed', () => {
   });
 
   it('MONEY: fills the exact catalog price and cost per stock unit, at the customer tier', () => {
-    expect(programItemToChemRowSeed(item, galProduct, 1)).toMatchObject({ price_per_unit_cents: '1000', cost_per_unit_cents: '500' });
+    // Marked as the catalog's price, so it follows a customer change.
+    expect(programItemToChemRowSeed(item, galProduct, 1)).toMatchObject({ price_per_unit_cents: '1000', price_from_catalog: true, cost_per_unit_cents: '500' });
     expect(programItemToChemRowSeed(item, galProduct, 3).price_per_unit_cents).toBe('800');
   });
 

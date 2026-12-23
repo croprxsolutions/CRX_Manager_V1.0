@@ -46,11 +46,11 @@ Screens only: no migration, grant, or change to who may act. **PR A** delivers 1
 - Inputs: which side the person typed (`driver`), the typed text, the exact decimal sum of the acres, the rate's base measure (`baseUnitOfRate`, so `pt/ac` works), the line unit and the product's form. Exact decimal arithmetic rounded to 4 decimals like PostgreSQL; never floating point.
 - Two units convert when they are the same measure, or both are sized for the product's form. They do not when: exactly one is blank; the line unit is per acre; the units differ and the form is seed, each or not loaded; a fluid ounce is on a dry product, even on both sides; or `Dry oz` is on a product that is not dry. The worked-out side is then blank (never an old number), and the save is refused, naming the line.
 - Same measure on both sides: as today, except that ties now round exactly.
-- **Too small to store.** When a real rate gives a total of 0, or a real total gives a rate of 0, at 4 decimals, the save is refused, naming the line. A priced line whose amount rounds to $0.00 is refused too, because the invoice refuses it. With no fields on the job, 0 is normal and is not "too small".
+- **Too small to store.** When a real rate gives a total of 0, or a real total gives a rate of 0, at 4 decimals, the save is refused, naming the line. A priced line whose amount rounds to $0.00 is refused too, because the invoice refuses it. The test runs on the amount as typed and again as the invoice converts it: the total in the stock unit at 4 decimals times a whole-cent price per stock unit. With no fields on the job, 0 is normal and is not "too small".
 - A rate or total with more than 4 decimals is refused, not rounded, whoever filled it. Both boxes step by 0.0001.
 - The screen may refuse more than `save_job`, never less.
 
-**Line unit.** Always the stock unit (`inventory_unit`, else `unit_size`). A billable line whose unit cannot convert to the stock unit is refused at save, because the invoice refuses it. So is one whose product has no `inventory_unit`.
+**Line unit.** Always the stock unit (`inventory_unit`, else `unit_size`). A billable line whose unit cannot convert to the stock unit is refused at save, because the invoice refuses it. So is one whose product has no `inventory_unit`. Nothing saves until every line's product has been read, discontinued ones included; Save asks for a missing one again.
 
 **Changing a unit never re-labels a number.**
 - Rate unit: a typed rate **clears** and must be typed again in the new unit, and the total it gave clears with it. The app cannot know whether "2, then pt" means 2 pt or 2 oz, so it does not guess. A total-driven line keeps its total and re-solves the rate (blank until there are acres). A line with no known side keeps its total and clears its rate.
@@ -62,9 +62,9 @@ Screens only: no migration, grant, or change to who may act. **PR A** delivers 1
 
 **No fields yet.** The typed side is remembered at 0 acres and fills in when fields are added. Removing the last field sets a rate-driven total to 0, as today.
 
-**Replacing or removing the product** on a line resets everything that belonged to the old one: rate, rate unit, total, typed side, unit, price, cost, vendor, label fields, customer-supplied and supplier. Only warehouse and diluent stay. The new product then fills in as on a new line. A first product picked on a line keeps a rate or total typed before it. The catalog's rate always fills in together with its own unit, and never over a total that is already there. A seed or each product is only rated in its stock unit, so a rate typed in another unit clears.
+**Replacing or removing the product** on a line resets everything that belonged to the old one: rate, rate unit, total, typed side, unit, price, cost, vendor, label fields, customer-supplied and supplier. Only warehouse and diluent stay. A discontinued product shows by name on its line, so leaving the box does not clear it. The new product then fills in as on a new line. A first product picked on a line keeps a rate or total typed before it. The catalog's rate always fills in together with its own unit, and never over a total that is already there. A seed or each product is only rated in its stock unit, so a rate typed in another unit clears.
 
-**Combined loads.** The master mix sheet combines jobs only when their amounts per acre really match. It compares the rate that explains the total, or the unrounded total per acre, because small ounce rates look alike once a gallon total is rounded.
+**Combined loads.** The master mix sheet combines jobs only when their amounts per acre really match. It compares the rate that explains the total, or the unrounded total per acre, because small ounce rates look alike once a gallon total is rounded. A line set by its total always compares by that total, because its rate was worked out and rounded. An amount too small to split is refused whether or not the product weights could be read.
 
 **Recipes.** A recipe line keeps its own unit and price; a blank recipe unit stays blank.
 - With a rate: the rate unit loads blank and the line is refused until the person picks it, whether or not it bills, because nothing stored proves it. The message shows the number and the product's usual unit. Picking it keeps the number and works out the total from this job's acres.
@@ -102,7 +102,7 @@ Screens only: no migration, grant, or change to who may act. **PR A** delivers 1
 - A line may still be typed per ounce by choice, with the 2026-11-23 rounding.
 - A quote whose products cover different acres makes one job at the largest acreage. Typing the quoted **total** keeps the amount; retyping the rate applies it to every acre, and the total shows it. Unchanged.
 - Recipe prices override the customer's tier, and a multi-owner job prices at one customer's tier, as today.
-- Changing a job's customer moves each line still at the last customer's catalog price to the new customer's catalog price, and fills a blank one. A typed, recipe or quoted price stays, and a message names it to be checked (Sol round 3, 2026-12-23).
+- Changing a job's customer moves only a price the screen itself filled from the catalog (a product pick, a crop program, or a recipe line with no price of its own) to the new customer's catalog price, and fills a blank one. Equal numbers prove nothing: a typed, recipe, quoted or already saved price stays even when it equals the old catalog price, and a message names it to be checked (Sol rounds 3 and 4, 2026-12-23).
 - A crop program's "Dry oz" on a dry product loads as "oz", the same measure and the spelling label maximums use, so the over-label check keeps working.
 
 ## Files

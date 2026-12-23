@@ -7,25 +7,31 @@ import {
 
 export function JobChemicalProductPicker({
   products,
+  current,
   value,
   onChange,
   disabled = false,
 }: {
   products: ProductOptionPresentationModel[];
+  /** The line's own product. A discontinued one is not in `products`; unlisted, the box would look empty and leaving it would clear the line. */
+  current?: ProductOptionPresentationModel;
   value: string;
   onChange: (value: string) => void;
   disabled?: boolean;
 }) {
-  const selected = products.find((product) => product.id === value);
+  const active = products.find((product) => product.id === value);
+  const selected = active ?? current;
+  const listed = active || !current ? products : [current, ...products];
   return (
     <>
       <SearchableSelect
-        options={products.map((product) => ({
+        options={listed.map((product) => ({
           value: product.id,
           label: productOptionLabel(product),
         }))}
         value={value}
-        onChange={onChange}
+        // Choosing the same discontinued product again changes nothing: its catalog details are not in `products` to refill from.
+        onChange={(next) => { if (active || next !== value) onChange(next); }}
         disabled={disabled}
         placeholder="Select product..."
       />

@@ -392,7 +392,11 @@ function setupCases() {
     VALUES ('${id('fa')}', 'QD-SIBLING5', '${repTied.order}', '${CUST}', '${ADMIN}', 'scheduled', false, ${TODAY});
     INSERT INTO public.delivery_items (delivery_id, order_item_id, product_id, quantity, unit_size) VALUES ('${id('fa')}', '${repTied.item}', '${PROD}', 1, 'Gal');
     UPDATE public.invoices SET delivery_id = '${id('fa')}' WHERE id = '${repTied.inv.id}';`);
-  cases = { repAdminMade, repTied, repBatchOther, repBatchUn, repOtherInv, repUnposted, repBulkOk, repBulkUn, adminUnposted, repOpenUn, splitMoney, one, many, repOwn, repOther, money, bulkA, bulkB, retry, posted, open };
+  // Header money is zero, but a prepay application still points at the draft (a legacy shape).
+  const legacyPrepay = quick(); legacyPrepay.inv = invoice(legacyPrepay, { cents: 2100 });
+  raw(`INSERT INTO public.prepay_credits (id, customer_id, original_amount_cents, balance_cents) VALUES ('${id('99')}', '${CUST}', 500, 0);
+    INSERT INTO public.prepay_applications (prepay_credit_id, invoice_id, applied_amount_cents) VALUES ('${id('99')}', '${legacyPrepay.inv.id}', 500);`);
+  cases = { legacyPrepay, repAdminMade, repTied, repBatchOther, repBatchUn, repOtherInv, repUnposted, repBulkOk, repBulkUn, adminUnposted, repOpenUn, splitMoney, one, many, repOwn, repOther, money, bulkA, bulkB, retry, posted, open };
 }
 
 function beforeCase() {
@@ -474,12 +478,12 @@ function afterCases() {
 function unpostedCases() {
   const c = cases;
   // 10. a rep is refused (mixed draft + unposted), nothing saved, no audit row.
-  refusedProbe(cancel(c.repUnposted.del, REPA, 'k-rep-un'), /DELIVERY_CANCEL_UNPOSTED_ADMIN_ONLY/, REPA);
+  refusedProbe(cancel(c.repUnposted.del, REPA, 'k-rep-un'), /DELIVERY_CANCEL_NEEDS_ADMIN/, REPA);
   assert.equal(state(c.repUnposted), 'scheduled/confirmed');
   assert.equal(invState(c.repUnposted.invs[0]), 'draft:800:0:0:0:0'); assert.equal(invState(c.repUnposted.invs[1]), 'unposted:900:0:0:0:0');
   assert.equal(auditTotal(c.repUnposted.invs[0]) + auditTotal(c.repUnposted.invs[1]), '');
   // 11. a bulk cancel by a rep with one unposted among two is refused as a whole.
-  refusedProbe(bulk([c.repBulkOk.del, c.repBulkUn.del], REPA, 'k-rep-bulk-un'), /DELIVERY_CANCEL_UNPOSTED_ADMIN_ONLY/, REPA);
+  refusedProbe(bulk([c.repBulkOk.del, c.repBulkUn.del], REPA, 'k-rep-bulk-un'), /DELIVERY_CANCEL_NEEDS_ADMIN/, REPA);
   assert.equal(state(c.repBulkOk), 'scheduled/confirmed'); assert.equal(state(c.repBulkUn), 'scheduled/confirmed');
   assert.equal(invState(c.repBulkOk.inv), 'draft:1200:0:0:0:0'); assert.equal(invState(c.repBulkUn.inv), 'unposted:1300:0:0:0:0');
   // 12. an admin cancelling the same kind of mix on a rep's order is allowed: both end at zero, the audit keeps the totals.
@@ -488,34 +492,38 @@ function unpostedCases() {
   for (const i of c.adminUnposted.invs) assert.match(invState(i), /^cancelled:0:0:0:0:0$/);
   assert.equal(auditTotal(c.adminUnposted.invs[1]), '910/-910');
   // 13. a rep, an unposted invoice, the order stays open: refused too (Mason, 2026-12-22: both paths); an admin may, money untouched.
-  refusedProbe(cancel(c.repOpenUn.del, REPA, 'k-rep-open-un'), /DELIVERY_CANCEL_UNPOSTED_ADMIN_ONLY/, REPA);
+  refusedProbe(cancel(c.repOpenUn.del, REPA, 'k-rep-open-un'), /DELIVERY_CANCEL_NEEDS_ADMIN/, REPA);
   assert.equal(invState(c.repOpenUn.inv), 'unposted:1400:0:0:0:0');
   committed(cancel(c.repOpenUn.del, ADMIN, 'k-admin-open-un'), ADMIN);
   assert.equal(invState(c.repOpenUn.inv), 'cancelled:1400:0:0:0:0');
   // 15. the same bulk cancel by a rep cannot get around the rule by cancelling the open-order sibling first: refused as a whole, nothing saved.
-  refusedProbe(bulk([id('fc'), c.repBatchUn.del], REPA, 'k-rep-batch-un'), /DELIVERY_CANCEL_UNPOSTED_ADMIN_ONLY/, REPA);
+  refusedProbe(bulk([id('fc'), c.repBatchUn.del], REPA, 'k-rep-batch-un'), /DELIVERY_CANCEL_NEEDS_ADMIN/, REPA);
   assert.equal(state(c.repBatchUn), 'scheduled/confirmed'); assert.equal(invState(c.repBatchUn.inv), 'unposted:1700:0:0:0:0');
   console.log('[case 15] a rep\'s bulk cancel that closes the order cannot go around the unposted rule (refused as a whole, nothing saved)');
   // 16. the same bulk shape with a draft assigned to another rep: refused as a whole for a rep; an admin may do it.
-  refusedProbe(bulk([id('fb'), c.repBatchOther.del], REPA, 'k-rep-batch-other'), /DELIVERY_CANCEL_INVOICE_OF_OTHER_REP/, REPA);
+  refusedProbe(bulk([id('fb'), c.repBatchOther.del], REPA, 'k-rep-batch-other'), /DELIVERY_CANCEL_NEEDS_ADMIN/, REPA);
   assert.equal(state(c.repBatchOther), 'scheduled/confirmed'); assert.equal(invState(c.repBatchOther.inv), 'draft:1800:0:0:0:0');
   assert.equal(committed(bulk([id('fb'), c.repBatchOther.del], ADMIN, 'k-admin-batch-other'), ADMIN), '2');
   assert.equal(state(c.repBatchOther), 'cancelled/cancelled');
   console.log('[case 16] a rep bulk cancel cannot cancel a draft of another rep by going through an open-order sibling first; an admin can');
   // 17. a protected invoice tied to an earlier delivery: a rep's bulk cancel in either order, and a retry with the same key, is refused as a whole.
   for (const [k, ds] of [['a', [id('fa'), c.repTied.del]], ['b', [c.repTied.del, id('fa')]], ['a', [id('fa'), c.repTied.del]]]) {
-    refusedProbe(bulk(ds, REPA, `k-rep-tied-${k}`), /DELIVERY_CANCEL_UNPOSTED_ADMIN_ONLY/, REPA);
+    refusedProbe(bulk(ds, REPA, `k-rep-tied-${k}`), /DELIVERY_CANCEL_NEEDS_ADMIN/, REPA);
     assert.equal(state(c.repTied), 'scheduled/confirmed'); assert.equal(invState(c.repTied.inv), 'unposted:1900:0:0:0:0'); assert.equal(invState(c.repTied.own), 'draft:450:0:0:0:0');
   }
   console.log('[case 17] a protected invoice tied to an earlier delivery: a rep bulk cancel in either order and a retry with the same key are refused, nothing saved');
   // 18. no rep assigned: the creator owns it. A draft the office made is refused for a rep (even on the rep's own order); an admin may cancel it.
-  refusedProbe(cancel(c.repAdminMade.del, REPA, 'k-admin-made'), /DELIVERY_CANCEL_INVOICE_OF_OTHER_REP/, REPA);
+  refusedProbe(cancel(c.repAdminMade.del, REPA, 'k-admin-made'), /DELIVERY_CANCEL_NEEDS_ADMIN/, REPA);
   assert.equal(state(c.repAdminMade), 'scheduled/confirmed'); assert.equal(invState(c.repAdminMade.inv), 'draft:1550:0:0:0:0');
   committed(cancel(c.repAdminMade.del, ADMIN, 'k-admin-made-admin'), ADMIN);
   assert.equal(invState(c.repAdminMade.inv), 'cancelled:0:0:0:0:0');
   console.log('[case 18] an unassigned draft belongs to its creator: refused for another rep, allowed for the creator (case 3) and for an admin');
+  // 19. a draft with a prepay application record but zero header money is refused for an admin too, nothing changed.
+  refusedProbe(cancel(c.legacyPrepay.del, ADMIN, 'k-legacy-prepay'), /DELIVERY_CANCEL_INVOICE_HAS_APPLIED_MONEY/, ADMIN);
+  assert.equal(state(c.legacyPrepay), 'scheduled/confirmed'); assert.equal(invState(c.legacyPrepay.inv), 'draft:2100:0:0:0:0');
+  console.log('[case 19] a draft with a prepay record but zero header money is refused, not zeroed');
   // 14. a rep may not zero another rep's invoice through an unassigned order; the owner and an admin may.
-  refusedProbe(cancel(c.repOtherInv.del, REPA, 'k-other-inv'), /DELIVERY_CANCEL_INVOICE_OF_OTHER_REP/, REPA);
+  refusedProbe(cancel(c.repOtherInv.del, REPA, 'k-other-inv'), /DELIVERY_CANCEL_NEEDS_ADMIN/, REPA);
   assert.equal(state(c.repOtherInv), 'scheduled/confirmed'); assert.equal(invState(c.repOtherInv.inv), 'draft:1500:0:0:0:0');
   committed(cancel(c.repOtherInv.del, ADMIN, 'k-other-inv-admin'), ADMIN);
   assert.equal(invState(c.repOtherInv.inv), 'cancelled:0:0:0:0:0');
@@ -525,7 +533,7 @@ function unpostedCases() {
 
 function messageCase() {
   const src = readFileSync(path.join(ROOT, 'src', 'lib', 'errorSanitizer.ts'), 'utf8');
-  assert.match(src, /DELIVERY_CANCEL_INVOICE_HAS_APPLIED_MONEY/); assert.match(src, /DELIVERY_CANCEL_UNPOSTED_ADMIN_ONLY/); assert.match(src, /DELIVERY_CANCEL_INVOICE_OF_OTHER_REP/);
+  assert.match(src, /DELIVERY_CANCEL_INVOICE_HAS_APPLIED_MONEY/); assert.match(src, /DELIVERY_CANCEL_NEEDS_ADMIN/); assert.match(src, /DELIVERY_CANCEL_NEEDS_ADMIN/);
   console.log('[case 9] the app has plain wording for the new refusal');
 }
 

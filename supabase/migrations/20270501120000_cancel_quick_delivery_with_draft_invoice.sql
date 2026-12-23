@@ -14,10 +14,10 @@
 --   saved (never silently wiped). An audit row (invoice_cancelled) keeps the invoice's original total. When the order stays
 --   open (other live deliveries), the invoice branch is exactly as before.
 --
---   A sales rep is refused (DELIVERY_CANCEL_UNPOSTED_ADMIN_ONLY, nothing saved) when any draft or unposted invoice of the delivery's order
+--   A sales rep is refused (DELIVERY_CANCEL_NEEDS_ADMIN, nothing saved) when any draft or unposted invoice of the delivery's order
 --   is unposted (posted once, then reversed), whether or not the cancel closes the order, checked once at the start over every open invoice of the order (so a bulk cancel cannot go around it); an admin is allowed, and a never-posted draft still works for a rep.
 --
---   A sales rep is also refused (DELIVERY_CANCEL_INVOICE_OF_OTHER_REP, nothing saved) when any draft or unposted invoice of the order belongs to someone else: the rep it is assigned to, or its creator when none is assigned (same timing). Admin and office are exempt; the messages carry no invoice number, so a rep learns nothing about invoices they cannot read.
+--   The same refusal (one generic code, so nothing is revealed about invoices the rep cannot read) applies when any draft or unposted invoice of the order belongs to someone else: the rep it is assigned to, or its creator when none is assigned (same timing). Admin and office are exempt; a draft with a payment allocation, prepay application or active write-off record is refused like one with header money.
 --
 --   A governed Bill Split draft (one with a provenance row) is cancelled under the same one-transaction claim cancel_order and
 --   void_order use: claim, cancel, refresh its provenance, prove the match, drop the claim.
@@ -80,7 +80,7 @@ DECLARE
   v_quick_scheduled_exclusive boolean := false; v_prebooked_released integer := 0;
   v_qd_item record; v_release_qty numeric; v_actor_role text; v_paid_commissions integer := 0;
   v_prebooked_before numeric; v_newer_followups text;
-  v_order_final boolean := false; v_invoice_role text; v_governed boolean; v_claim_count integer; v_protect_unposted boolean;
+  v_order_final boolean := false; v_invoice_role text; v_governed boolean; v_claim_count integer;
 BEGIN
   IF auth.uid() IS NULL THEN RAISE EXCEPTION 'authentication required'; END IF;
   IF p_performed_by IS NOT NULL AND auth.uid() IS DISTINCT FROM p_performed_by THEN RAISE EXCEPTION 'ACTOR_MISMATCH: actor mismatch'; END IF;
@@ -128,16 +128,14 @@ BEGIN
     IF v_invoice_role NOT IN ('admin', 'office') OR v_invoice_role IS NULL THEN
       -- Posted ones are locked too, so an admin cannot unpost one between this check and the cancel below.
       PERFORM 1 FROM invoices WHERE order_id = v_delivery.order_id AND status IN ('draft', 'unposted', 'posted') AND invoice_type <> 'credit_memo' AND deleted_at IS NULL ORDER BY id FOR UPDATE;
-      SELECT (i.status = 'unposted') INTO v_protect_unposted
+      PERFORM 1
         FROM invoices i
        WHERE i.order_id = v_delivery.order_id AND i.status IN ('draft', 'unposted') AND i.invoice_type <> 'credit_memo' AND i.deleted_at IS NULL
          AND (i.status = 'unposted' OR COALESCE(i.salesman_id, i.created_by) IS DISTINCT FROM v_actor)
-       ORDER BY (i.status = 'unposted') DESC, i.id LIMIT 1;
+       LIMIT 1;
+      -- One generic refusal: a rep must not learn whether an invoice they cannot read exists, or what state it is in.
       IF FOUND THEN
-        IF v_protect_unposted THEN
-          RAISE EXCEPTION 'DELIVERY_CANCEL_UNPOSTED_ADMIN_ONLY: an invoice on this order was posted and then unposted, so only an admin can cancel this delivery; ask an admin';
-        END IF;
-        RAISE EXCEPTION 'DELIVERY_CANCEL_INVOICE_OF_OTHER_REP: an invoice on this order belongs to someone else (the rep it is assigned to, or its creator when none is), so only they or an admin can cancel this delivery; ask an admin';
+        RAISE EXCEPTION 'DELIVERY_CANCEL_NEEDS_ADMIN: this delivery cannot be cancelled by a sales rep; ask an admin to cancel it';
       END IF;
     END IF;
   END IF;
@@ -354,7 +352,11 @@ BEGIN
                total_amount_cents = 0, paid_amount_cents = 0, prepay_applied_cents = 0, write_off_cents = 0, updated_at = now()
          WHERE id = v_invoice.id
            AND COALESCE(paid_amount_cents, 0) = 0 AND COALESCE(prepay_applied_cents, 0) = 0
-           AND COALESCE(write_off_cents, 0) = 0 AND COALESCE(credit_applied_cents, 0) = 0;
+           AND COALESCE(write_off_cents, 0) = 0 AND COALESCE(credit_applied_cents, 0) = 0
+           AND NOT EXISTS (SELECT 1 FROM write_offs w WHERE w.invoice_id = invoices.id AND w.reversed_at IS NULL)
+           AND NOT EXISTS (SELECT 1 FROM prepay_applications pa WHERE pa.invoice_id = invoices.id)
+           AND NOT EXISTS (SELECT 1 FROM invoice_line_allocations ila JOIN allocation_sets aset ON aset.id = ila.allocation_set_id
+                            WHERE ila.invoice_id = invoices.id AND aset.entity_type = 'payment' AND aset.is_active);
         IF NOT FOUND THEN
           RAISE EXCEPTION 'DELIVERY_CANCEL_INVOICE_HAS_APPLIED_MONEY: invoice % has a payment, prepay, write-off or credit recorded on it; reverse that first, then cancel this delivery', v_invoice.invoice_number;
         END IF;
@@ -415,7 +417,7 @@ DO $postflight$
 DECLARE
   v_oid oid := to_regprocedure('public._cancel_delivery_replay_impl_20261015(uuid,text,uuid,text)');
 BEGIN
-  IF (SELECT md5(replace(prosrc, chr(13), '')) FROM pg_proc WHERE oid = v_oid) IS DISTINCT FROM 'ba9ee1e129c053e838a87d6158bbcdc5'
+  IF (SELECT md5(replace(prosrc, chr(13), '')) FROM pg_proc WHERE oid = v_oid) IS DISTINCT FROM 'd28d2689ecc1051ad78e8727d29849cb'
      OR NOT (SELECT prosecdef FROM pg_proc WHERE oid = v_oid)
      OR (SELECT proowner FROM pg_proc WHERE oid = v_oid) IS DISTINCT FROM 'postgres'::regrole
      OR (SELECT proconfig FROM pg_proc WHERE oid = v_oid) IS DISTINCT FROM ARRAY['search_path=public, pg_temp']::text[]

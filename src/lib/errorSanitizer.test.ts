@@ -636,8 +636,7 @@ describe('sanitizeError', () => {
     expect(sanitizeError('ORDER_INVOICE_TERMINAL')).toContain('cancelled, voided or deleted');
     expect(sanitizeError('ORDER_INVOICE_TERMINAL')).not.toContain('already final');
     expect(sanitizeError('DELIVERY_CANCEL_INVOICE_HAS_APPLIED_MONEY: invoice X has a payment')).toContain('Reverse that first');
-    expect(sanitizeError('DELIVERY_CANCEL_UNPOSTED_ADMIN_ONLY: invoice X was posted')).toContain('Ask an admin');
-    expect(sanitizeError('DELIVERY_CANCEL_INVOICE_OF_OTHER_REP: invoice X is assigned')).toContain('belongs to someone else');
+    expect(sanitizeError('DELIVERY_CANCEL_NEEDS_ADMIN: this delivery cannot be cancelled by a sales rep')).toContain('Ask an admin');
     expect(sanitizeError(
       'ORDER_HAS_FIELD_SPLIT: this order is split across fields; bill it per field owner through create_split_invoices_from_order'
     )).toBe("Nothing was billed. This order's lines are split across fields, so it is billed by field. Refresh the page, then choose Create Invoice again");

@@ -29,7 +29,7 @@ DECLARE
   v_revoked boolean := false;
 BEGIN
   IF to_regclass('supabase_migrations.schema_migrations') IS NOT NULL THEN
-    v_revoked := EXISTS (SELECT 1 FROM supabase_migrations.schema_migrations WHERE version = '20270126100000');
+    v_revoked := EXISTS (SELECT 1 FROM supabase_migrations.schema_migrations WHERE name = '20270126100000_product_rate_direct_writes_revoked');
   END IF;
   FOR v_sig, v_md5 IN SELECT * FROM (VALUES
     ('public.set_product_rates(jsonb,uuid,text)', '6e95a6d54d96e7e1421dee56f60b8a74'),

@@ -31,7 +31,7 @@ DECLARE
   v_md5_update text := '9c1385aa3c9ce2c40f48415195db79b5';
 BEGIN
   IF to_regclass('supabase_migrations.schema_migrations') IS NOT NULL THEN
-    v_msrp := EXISTS (SELECT 1 FROM supabase_migrations.schema_migrations WHERE version = '20270417100000');
+    v_msrp := EXISTS (SELECT 1 FROM supabase_migrations.schema_migrations WHERE name = '20270417100000_product_msrp');
   END IF;
   IF v_msrp THEN
     v_md5_fingerprint := '3b4b273d0ed25125ead3ecd131df021e';

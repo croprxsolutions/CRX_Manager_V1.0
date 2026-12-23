@@ -41,7 +41,7 @@ DECLARE
   v_direct_closed boolean := false;
 BEGIN
   IF to_regclass('supabase_migrations.schema_migrations') IS NOT NULL THEN
-    v_direct_closed := EXISTS (SELECT 1 FROM supabase_migrations.schema_migrations WHERE version = '20261231210000');
+    v_direct_closed := EXISTS (SELECT 1 FROM supabase_migrations.schema_migrations WHERE name = '20261231210000_rup_records_by_line');
   END IF;
   IF EXISTS (
     SELECT 1 FROM accounting_periods

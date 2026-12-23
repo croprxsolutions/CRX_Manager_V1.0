@@ -25,7 +25,7 @@ DECLARE
   v_brands boolean := false;
 BEGIN
   IF to_regclass('supabase_migrations.schema_migrations') IS NOT NULL THEN
-    v_brands := EXISTS (SELECT 1 FROM supabase_migrations.schema_migrations WHERE version = '20270106110000');
+    v_brands := EXISTS (SELECT 1 FROM supabase_migrations.schema_migrations WHERE name = '20270106110000_invoice_brands_rup');
   END IF;
   -- Shape.
   SELECT p.prosrc INTO v_src FROM pg_proc p WHERE p.oid = v_proc;

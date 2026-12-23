@@ -39,7 +39,7 @@ DECLARE
   start_job_prefix text := '';
 BEGIN
   IF to_regclass('supabase_migrations.schema_migrations') IS NOT NULL THEN
-    IF EXISTS (SELECT 1 FROM supabase_migrations.schema_migrations WHERE version='20270429011900') THEN
+    IF EXISTS (SELECT 1 FROM supabase_migrations.schema_migrations WHERE name = '20270429011900_job_actor_mismatch') THEN
       start_job_prefix := 'ACTOR_MISMATCH: ';
     END IF;
   END IF;

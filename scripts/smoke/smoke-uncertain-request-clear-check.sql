@@ -53,7 +53,7 @@ DECLARE
   v_office_role boolean := false;
 BEGIN
   IF to_regclass('supabase_migrations.schema_migrations') IS NOT NULL THEN
-    v_office_role := EXISTS (SELECT 1 FROM supabase_migrations.schema_migrations WHERE version = '20270405130000');
+    v_office_role := EXISTS (SELECT 1 FROM supabase_migrations.schema_migrations WHERE name = '20270405130000_m8_office_role');
   END IF;
   IF md5(replace((SELECT prosrc FROM pg_proc WHERE oid = v_fn), chr(13), ''))
      <> (CASE WHEN v_office_role THEN 'd12deff0ffc160cc6d845afc22ffa41d' ELSE 'addf6df43b0e9d23c91e88dba315a1d0' END) THEN

@@ -165,3 +165,10 @@ describe('pickListStock', () => {
     expect(pickListStock(undefined, 20)).toEqual({ available: null, short: 0 });
   });
 });
+
+describe('pickListStock — other orders short too (F15 review)', () => {
+  it("clamps Available at 0, so this order is never charged other orders' shortage", () => {
+    // 5 on hand; prebooked 22 = 10 for other orders + this order's 12.
+    expect(pickListStock({ available: 5, prebooked: 22 }, 12)).toEqual({ available: 0, short: 12 });
+  });
+});

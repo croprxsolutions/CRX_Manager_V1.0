@@ -16,6 +16,8 @@ import type { OrderPrintOptions } from './orderSummaryPdf';
 
 
 export interface PickListItem {
+  /** Groups a tier-split product's lines into one shortage warning; falls back to the name. */
+  product_id?: string;
   product_name: string;
   /** products.manufacturer; printed only when the Manufacturer column is on. Missing = blank cell. */
   manufacturer?: string | null;
@@ -198,11 +200,19 @@ function renderPickListPage(
 
     doc.setFont('helvetica', 'normal');
     doc.setFontSize(9);
+    // One warning per product: a tier split puts one product on several lines, so its need is the sum
+    // of their remaining quantities (F15 review).
+    const productKey = (item: PickListItem) => item.product_id ?? item.product_name;
+    const warned = new Set<string>();
     for (const item of shortageItems) {
+      const key = productKey(item);
+      if (warned.has(key)) continue;
+      warned.add(key);
+      const need = data.items.filter((other) => productKey(other) === key).reduce((sum, other) => sum + other.quantity_remaining, 0);
       const avail = item.inventory_available ?? 0;
-      const short = item.quantity_short ?? Math.max(0, item.quantity_remaining - avail);
+      const short = item.quantity_short ?? Math.max(0, need - avail);
       doc.setTextColor(...RED);
-      const line = `${item.product_name} — Need ${fmtQty(item.quantity_remaining)}, Available ${fmtQty(avail)} (Short ${fmtQty(short)})`;
+      const line = `${item.product_name} — Need ${fmtQty(need)}, Available ${fmtQty(avail)} (Short ${fmtQty(short)})`;
       doc.text(line, margin + 10, y);
       y += 13;
     }

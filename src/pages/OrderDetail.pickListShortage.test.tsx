@@ -156,6 +156,8 @@ describe('OrderDetail pick list — shortage across tier-split lines', () => {
 
     expect(pickList.items).toHaveLength(2);
     expect(pickList.items.map((i) => i.has_shortage)).toEqual([true, true]);
+    // The PDF groups its shortage warning by product id (F15 review).
+    expect(pickList.items.map((i) => i.product_id)).toEqual(['product-1', 'product-1']);
   });
 
   it('stays quiet when the same two lines are genuinely covered', async () => {

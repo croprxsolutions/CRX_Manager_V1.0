@@ -99,6 +99,10 @@ function makePickListData(
 
 // ── generatePickListPdf ──────────────────────────────────────────────────
 
+const warningLines = () => mockDoc.text.mock.calls
+  .map((args: unknown[]) => args[0])
+  .filter((t: unknown) => typeof t === 'string' && t.includes(' — Need '));
+
 describe('generatePickListPdf', () => {
   beforeEach(() => {
     vi.clearAllMocks();
@@ -237,19 +241,30 @@ describe('generatePickListPdf', () => {
       items: [
         { ...base, product_name: 'Clethodim 2EC', quantity_remaining: 20, inventory_available: 0 },
         { ...base, product_name: 'Atrazine 4L', quantity_remaining: 12.5, inventory_available: 0 },
-        // A tier line whose product is short only with its sibling line: the page passes the product's short.
-        { ...base, product_name: 'Tier Split', quantity_remaining: 6, inventory_available: 10, quantity_short: 2 },
-        // Without that figure the line's own short is clamped at zero.
+        // Without the page's product short, the line's own short is clamped at zero.
         { ...base, product_name: 'Old Caller', quantity_remaining: 5, inventory_available: 10 },
       ],
     }), OFF);
-    const lines = mockDoc.text.mock.calls.map((args: unknown[]) => args[0]).filter((t: unknown) => typeof t === 'string' && t.includes(' — Need '));
-    expect(lines).toEqual([
+    expect(warningLines()).toEqual([
       'Clethodim 2EC — Need 20, Available 0 (Short 20)',
       'Atrazine 4L — Need 12.5, Available 0 (Short 12.5)',
-      'Tier Split — Need 6, Available 10 (Short 2)',
       'Old Caller — Need 5, Available 10 (Short 0)',
     ]);
+  });
+
+  it('F15: a tier-split product warns once, with the product totals', async () => {
+    const tier = { product_id: 'p-tier', product_name: 'Tier Split', unit_size: 'gal', total_units_needed: 6, quantity_delivered: 0, quantity_remaining: 6, inventory_available: 10, has_shortage: true, quantity_short: 2 };
+    await generatePickListPdf(makePickListData({
+      items: [tier, { ...tier }, { ...tier, product_id: 'p-other', product_name: 'Tier Split', quantity_remaining: 3, quantity_short: 3, inventory_available: 0 }],
+    }), OFF);
+    // Same name, different product: still its own warning.
+    expect(warningLines()).toEqual([
+      'Tier Split — Need 12, Available 10 (Short 2)',
+      'Tier Split — Need 3, Available 0 (Short 3)',
+    ]);
+    // Every row of the short product is flagged, matching the warning.
+    const body = (mockAutoTable.mock.calls[0][1] as { body: string[][] }).body;
+    expect(body.map((r) => r[6])).toEqual(['LOW', 'LOW', 'LOW']);
   });
 
   it('does not render warnings section when no shortages', async () => {

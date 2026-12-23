@@ -695,7 +695,7 @@
       "suspect_param": "p_group_by",
       "reviewed_contracts": {
         "auth.uid()": "d0f4a847e4284ab3265335fd66ce2a12",
-        "public._get_profitability_report_cost_impl_20261019(p_group_by text, p_start_date date, p_end_date date)": "cc95934f1a232bda0028e7a5c378663d",
+        "public._get_profitability_report_cost_impl_20261019(p_group_by text, p_start_date date, p_end_date date)": "b67627455658af03ff24006646579978",
         "public.get_profitability_report(p_group_by text, p_start_date date, p_end_date date)": "75b4383ee7ce30e402fc8df19c8f6096",
         "public.is_admin()": "8c4f9cb1ee80faa22ed435f970e2fd9f",
         "public.require_admin()": "d2da26cc3296886b0dcfa3efd5d81489"

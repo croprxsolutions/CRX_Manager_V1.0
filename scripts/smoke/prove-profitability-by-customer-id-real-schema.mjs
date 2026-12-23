@@ -25,12 +25,14 @@ const file = path.join(ROOT, 'supabase', 'migrations', CANDIDATE);
 const read = (...p) => readFileSync(path.join(ROOT, ...p), 'utf8').replaceAll('\r\n', '\n');
 const IMPL = 'public._get_profitability_report_cost_impl_20261019(p_group_by text, p_start_date date, p_end_date date)';
 
-const C = { smithA: id(9101), smithB: id(9102), twinA: id(9103), twinB: id(9104), dupA: id(9105), dupB: id(9106), unknown: id(9107), jones: id(9108) };
+const C = { smithA: id(9101), smithB: id(9102), twinA: id(9103), twinB: id(9104), dupA: id(9105), dupB: id(9106), unknown: id(9107), jones: id(9108), clashA: id(9109), clashB: id(9110), clashC: id(9111) };
 const CUSTOMERS = [
   [C.smithA, '[P] Smith Farms', 'PA-1'], [C.smithB, '[P] Smith Farms', 'PA-2'],
   [C.twinA, '[P] Twin Acres', null], [C.twinB, '[P] Twin Acres', '  '],
   [C.dupA, '[P] Dup Farm', 'PA-9'], [C.dupB, '[P] Dup Farm', 'PA-9'],
   [C.unknown, 'Unknown', 'PA-7'], [C.jones, '[P] Jones', 'PA-5'],
+  // The third farm's real name is exactly the tag the first one would get.
+  [C.clashA, '[P] Clash', 'PA-20'], [C.clashB, '[P] Clash', 'PA-21'], [C.clashC, '[P] Clash (#PA-20)', 'PA-22'],
 ];
 const P = { x: id(9201), y: id(9202) };
 // [order date, customer, [[product, quantity, total $, unit cost $]...]]. Expected figures below are added up by hand.
@@ -44,6 +46,9 @@ const ORDERS = [
   ['2026-11-16', C.dupB, [[P.x, 4, 40, 6]]],
   ['2026-11-17', C.unknown, [[P.x, 5, 55, 6]]],
   ['2026-11-19', C.jones, [[P.x, 3, 33, 6]]],
+  ['2026-11-20', C.clashA, [[P.x, 1, 11, 6]]],
+  ['2026-11-21', C.clashB, [[P.x, 1, 12, 6]]],
+  ['2026-11-22', C.clashC, [[P.x, 1, 13, 6]]],
 ];
 const lit = (v) => (v === null ? 'NULL' : `'${v}'`);
 
@@ -103,6 +108,7 @@ try {
   const before = snap();
   const jones = row('[P] Jones', 33, 18, 1, 3);
   assert.deepEqual(before.all, [
+    row('[P] Clash', 23, 12, 2, 2), row('[P] Clash (#PA-20)', 13, 6, 1, 1),
     row('[P] Dup Farm', 70, 42, 2, 7), jones, row('[P] Smith Farms', 215.25, 126, 3, 23),
     row('[P] Twin Acres', 30, 14, 2, 3), row('Unknown', 55, 30, 1, 5)].sort(byName));
   console.log('[before] merged:', JSON.stringify(before.all.find((r) => r.name === '[P] Smith Farms')));
@@ -130,6 +136,7 @@ try {
   // AFTER (green): one row per customer, each with only its own figures (Smith A is $155.25 less the $10.00 discount).
   const after = snap();
   assert.deepEqual(after.all, [
+    row(`[P] Clash (${C.clashA})`, 11, 6, 1, 1), row('[P] Clash (#PA-21)', 12, 6, 1, 1), row(`[P] Clash (#PA-20) (${C.clashC})`, 13, 6, 1, 1),
     row(`[P] Dup Farm (${C.dupA})`, 30, 18, 1, 3), row(`[P] Dup Farm (${C.dupB})`, 40, 24, 1, 4), jones,
     row('[P] Smith Farms (#PA-1)', 145.25, 84, 2, 16), row('[P] Smith Farms (#PA-2)', 70, 42, 1, 7),
     row(`[P] Twin Acres (${C.twinA})`, 10, 6, 1, 1), row(`[P] Twin Acres (${C.twinB})`, 20, 8, 1, 2),

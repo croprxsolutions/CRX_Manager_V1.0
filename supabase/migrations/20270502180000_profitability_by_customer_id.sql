@@ -10,12 +10,13 @@
 --   - 'customer' groups by the order's customer id, not the name.
 --   - group_key stays the farm name when it is unique in the result. When two or more customers in the result share
 --     a name, each gets a short tag: " (#<account number>)" when that account number is unique among them, otherwise
---     " (<customer id>)" (rare: every customer gets an account number by default). Every order has a customer
+--     " (<customer id>)" (rare: every customer gets an account number by default). If a tagged label still equals
+--     another farm's real name, both rows use the customer id. Every order has a customer
 --     (orders.customer_id is NOT NULL), so the 'Unknown' label is only a fallback, kept so a label is never NULL.
 --   - 'product' and 'month' rows are unchanged (customer id is NULL there, so their grouping is the same).
 --
 -- PINS: preflight pins the 20270117130000 body (a90588dd40003794cb44c87ee362ad12) and its header; postflight pins this
---   body (1bc4573c382e9ecd9f14411df855f4ff). md5 over the CR-stripped source.
+--   body (f2985c5cea914240c1e81978b7ac7fee). md5 over the CR-stripped source.
 --
 -- ROLLBACK (its own reviewed migration if needed): re-emit the 20270117130000 body of this function.
 -- Proof: node scripts/smoke/prove-profitability-by-customer-id-real-schema.mjs
@@ -121,14 +122,24 @@ BEGIN
            COUNT(*) OVER (PARTITION BY g.grp) AS name_n,
            COUNT(*) OVER (PARTITION BY g.grp, g.cust_acct) AS acct_n
     FROM grouped g
+  ),
+  labelled AS (
+    SELECT c.*,
+           -- A repeated name gets a short tag so each customer row has its own label (#2970).
+           CASE
+             WHEN p_group_by <> 'customer' OR c.name_n = 1 THEN c.grp
+             WHEN c.cust_id IS NULL THEN 'Unknown'
+             WHEN c.cust_acct IS NOT NULL AND c.acct_n = 1 THEN c.grp || ' (#' || c.cust_acct || ')'
+             ELSE c.grp || ' (' || c.cust_id::text || ')'
+           END AS label
+    FROM counted c
   )
   SELECT
-    -- A repeated name gets a short tag so each customer row has its own unique label (#2970).
+    -- A farm whose real name already looks like another farm's tag: both fall back to the customer id.
     CASE
-      WHEN p_group_by <> 'customer' OR k.name_n = 1 THEN k.grp
-      WHEN k.cust_id IS NULL THEN 'Unknown'
-      WHEN k.cust_acct IS NOT NULL AND k.acct_n = 1 THEN k.grp || ' (#' || k.cust_acct || ')'
-      ELSE k.grp || ' (' || k.cust_id::text || ')'
+      WHEN k.cust_id IS NOT NULL AND COUNT(*) OVER (PARTITION BY k.label) > 1
+        THEN k.grp || ' (' || k.cust_id::text || ')'
+      ELSE k.label
     END AS group_key,
     k.total_revenue,
     k.total_cost,
@@ -136,7 +147,7 @@ BEGIN
     k.margin_pct,
     k.order_count,
     k.units_sold
-  FROM counted k
+  FROM labelled k
   ORDER BY k.revenue_sort DESC;
 END;
 $function$;
@@ -145,7 +156,7 @@ DO $postflight$
 BEGIN
   IF (SELECT count(*) FROM pg_proc p
        WHERE p.oid = to_regprocedure('public._get_profitability_report_cost_impl_20261019(text,date,date)')
-         AND md5(replace(p.prosrc, chr(13), '')) = '1bc4573c382e9ecd9f14411df855f4ff'
+         AND md5(replace(p.prosrc, chr(13), '')) = 'f2985c5cea914240c1e81978b7ac7fee'
          AND p.proowner = 'postgres'::regrole AND p.prosecdef AND p.provolatile = 's'
          AND p.proacl = ARRAY['postgres=X/postgres']::aclitem[]
          AND p.proconfig IS NOT DISTINCT FROM ARRAY['search_path=public, pg_temp']::text[]) <> 1 THEN

@@ -56,8 +56,10 @@ Field work review; `complete_job` refuses them). None changes.
   - A 0 logged on a field is a known 0, not blank. A total of 0 with no field line is what a weather-only entry saves, so it
     is not.
   - The number in the box when the person confirms is what is filed. The log is only a suggestion (decision 1).
-- **Accepted text:** digits with an optional decimal part, up to 12 decimals (the record column is `numeric` with no rounding).
-  No sign, exponent or separator. Sums use scaled integers. The exact text shown is what is sent.
+- **Accepted text:** digits with an optional decimal part, up to 17 decimals, so any stored number fits. No sign, exponent or
+  separator. Acres are compared and added exactly. The exact text shown is what is sent.
+- **Same field name twice:** the farm that owns the field, then its place on the job, is added in the form, the messages and
+  the confirm box.
 - **Refused on screen, naming the field, before Start or Complete:** blank or bad text, acres above the largest known size
   (the server's rule: override, measured, recorded or planned; no cap when all are 0), all zeros on a job with planned
   acres or product, a stored plan or log that is not a number of 0 or more, and negative gallons.
@@ -74,13 +76,17 @@ Field work review; `complete_job` refuses them). None changes.
   - Still `scheduled`: compare, Start, read and compare again, then complete. An edit that lands in the instant between
     the first compare and Start leaves the job started and the second compare stops the completion. Start has no version
     input today; a started job is recoverable.
-  - Already `completed` or `invoiced` after this form sent a completion: the kept key returns the saved result. Finished by
-    someone else, or cancelled: nothing is sent, the form says so, closes and the page reloads.
+  - Already finished or cancelled: nothing is sent, the form says so, closes and the page reloads.
+- **No answer to Start:** the next try asks again with the same key. Only the server's answer says whose start it was; someone
+  else's start needs a second look.
+- **No answer to Complete:** it may have been saved. The form locks its entries, says so, and the next try sends exactly the
+  same request with the same key, before any new read. A refusal unlocks it and reloads the page.
 - **Applicators** are held to the same version and the same comparison as the office. The phone form already sends one.
 - **One submission at a time** through a synchronous guard. A pending weather lookup holds the Complete button.
 - **Leaving the page** after confirming does not stop the work: Start and Complete finish as confirmed, as before this
   change. If they stop, the message names the job. A reply that lands later touches no other page (existing gate).
-- **A failed read** shows a message and Try again; Complete stays off. A late reply from an earlier opening is ignored.
+- **A failed read**, on opening or after confirming, shows a message and Try again; Complete stays off and typed acres are
+  kept. A late reply from an earlier opening is ignored.
 - **A job with no fields** sends no acres, as today (the server still refuses it for the F4 reps).
 - **Drafts** live in the page only. Typed acres are kept with the weather and notes while the same review still matches,
   count as entries for the "last try" note, and Clear entries puts back the suggestions. Sign-out unmounts the page.
@@ -159,4 +165,8 @@ not taken for this form's own; Clear while loading, closing while loading, a job
 applicator, long decimals, both notes at once, the customer name without fields, test cleanup and a zero-acre grower.
 Kept: an acreage so small that a product line rounds to zero can complete and then not transfer (the phone form allows the
 same); the two service-billing columns are read outright, because their migration is applied before this can merge.
-The HIGH is about an older rule outside this screen and is settled with Mason privately.
+One HIGH is about an older rule outside this screen and is settled with Mason privately.
+
+Sol round 2 (2 HIGH, 5 MED, 2 LOW). The second HIGH and all MED and LOW are fixed: same-name fields; exact decimals; an
+unanswered Complete is repeated as it was sent instead of rebuilt; an unanswered Start is asked again; a failed read after
+confirming; the pass count; the changelog wording.

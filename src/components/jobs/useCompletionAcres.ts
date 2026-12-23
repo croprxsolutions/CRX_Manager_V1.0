@@ -16,12 +16,13 @@ export class CompletionReviewChangedError extends Error {
 export interface CompletionAttempt {
   /** 'maybe': Start went out and no answer came back. */
   startedHere: boolean | 'maybe';
-  /** The job was already finished when this try began: it asks for the result of an earlier try. */
-  foundFinished: boolean;
 }
 
 const REVIEW_CHANGED_MESSAGE =
   'This job or its logged acres changed while the form was open. The new figures are shown. Check the acres, then complete it.';
+
+const readFailure = (err: unknown) =>
+  err instanceof CompletionAcresUnreadableError ? err.message : `The acres could not be loaded. ${sanitizeError(err)}`;
 
 /**
  * What the Complete Job form shows and confirms (#3269). The caller renders `review` with CompletionAcresFields and calls
@@ -35,9 +36,8 @@ export function useCompletionAcres(jobId: string | undefined, office: boolean) {
   // One number per read: a late answer from an earlier opening is dropped.
   const readRef = useRef(0);
   const reviewRef = useRef<CompletionReview | null>(null);
-  // This form's own Start / Complete went out, so a job found in progress / finished may be its own doing.
-  const startSentRef = useRef(false);
-  const completeSentRef = useRef(false);
+  // Start went out and no answer came back: only asking again with the same key tells whose start it was.
+  const startUnansweredRef = useRef(false);
   const touchedRef = useRef(false);
   /** On reopening: the acres typed before are still here, or the job changed and they were replaced. */
   const [draft, setDraft] = useState<'kept' | 'replaced' | null>(null);
@@ -71,28 +71,32 @@ export function useCompletionAcres(jobId: string | undefined, office: boolean) {
     } catch (err) {
       if (readRef.current !== read) return;
       Sentry.captureException(toSentryError(err), { extra: { context: 'completion_acres' } });
-      setFailure(err instanceof CompletionAcresUnreadableError ? err.message : `The acres could not be loaded. ${sanitizeError(err)}`);
+      setFailure(readFailure(err));
     }
   }, [jobId, office, install]);
 
-  /** The job now. Throws when it is not the job on screen; a finished one passes only after this form sent a completion. */
-  const recheck = async (): Promise<CompletionReview> => {
-    const read = ++readRef.current;
-    let next: CompletionReview;
+  const readNow = async (): Promise<CompletionReview> => {
     try {
-      next = await readCompletionReview(jobId!, office);
+      return await readCompletionReview(jobId!, office);
     } catch (err) {
       if (err instanceof CompletionJobGoneError) throw new CompletionReviewChangedError(err.message, true);
+      // Complete stays off until Try again has read the job; the typed acres are kept.
+      setReview(null);
+      setFailure(readFailure(err));
       throw err;
     }
+  };
+
+  /** The job now. Throws when it is not the job on screen. `ownStart`: only this form's own Start may have moved it. */
+  const recheck = async (ownStart: boolean): Promise<CompletionReview> => {
+    const read = ++readRef.current;
+    const next = await readNow();
     if (next.status !== 'scheduled' && next.status !== 'in_progress') {
-      if (completeSentRef.current && next.status !== 'cancelled') return next;
       throw new CompletionReviewChangedError(`This job is already ${next.status}. Nothing was completed here.`, true);
     }
     const shown = reviewRef.current;
-    // This form's own Start moves the status and the version; from then on both must hold still again.
-    const ownStart = startSentRef.current && shown?.status === 'scheduled' && next.status === 'in_progress';
-    const same = next.signature === shown?.signature && (ownStart || (next.status === shown.status && next.updatedAt === shown.updatedAt));
+    const started = ownStart && shown?.status === 'scheduled' && next.status === 'in_progress';
+    const same = next.signature === shown?.signature && (started || (next.status === shown.status && next.updatedAt === shown.updatedAt));
     if (readRef.current === read) install(next);
     if (!same) throw new CompletionReviewChangedError(REVIEW_CHANGED_MESSAGE);
     return next;
@@ -104,24 +108,25 @@ export function useCompletionAcres(jobId: string | undefined, office: boolean) {
    * say what already happened. Leaving the page does not stop it: the person confirmed, and half done is worse.
    */
   const prepare = async (attempt: CompletionAttempt, start: () => Promise<{ alreadyStarted: boolean }>): Promise<string> => {
-    let now = await recheck();
-    attempt.foundFinished = now.status !== 'scheduled' && now.status !== 'in_progress';
-    if (now.status === 'scheduled') {
-      startSentRef.current = true;
-      try {
-        const { alreadyStarted } = await start();
-        // Someone else started it since the read: the compare below then asks for another look.
-        startSentRef.current = !alreadyStarted;
-        attempt.startedHere = startSentRef.current;
-      } catch (err) {
-        if (isDefinitiveRpcRejection(err)) startSentRef.current = false;
-        else attempt.startedHere = 'maybe';
-        throw err;
-      }
-      now = await recheck();
+    const now = await recheck(startUnansweredRef.current);
+    if (now.status !== 'scheduled' && !startUnansweredRef.current) return now.updatedAt;
+    startUnansweredRef.current = true;
+    let alreadyStarted: boolean;
+    try {
+      ({ alreadyStarted } = await start());
+    } catch (err) {
+      if (isDefinitiveRpcRejection(err)) startUnansweredRef.current = false;
+      else attempt.startedHere = 'maybe';
+      throw err;
     }
-    completeSentRef.current = true;
-    return now.updatedAt;
+    startUnansweredRef.current = false;
+    if (alreadyStarted) {
+      // Someone else started it: show the job as they left it.
+      install(await readNow());
+      throw new CompletionReviewChangedError(REVIEW_CHANGED_MESSAGE);
+    }
+    attempt.startedHere = true;
+    return (await recheck(true)).updatedAt;
   };
 
   const checked = useMemo<CheckedAcres | null>(() => (review ? checkAcres(review, typed) : null), [review, typed]);

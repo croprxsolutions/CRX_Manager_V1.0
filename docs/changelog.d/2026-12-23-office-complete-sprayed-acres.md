@@ -5,9 +5,10 @@ The Complete Job form on the job page never asked for acres, so it filed, drew s
 - The form shows one "Acres sprayed" box for each field, with the planned and logged acres beside it. It starts at the logged acres, or at the plan when nothing is logged.
 - A box starts blank when the log is unclear: nothing logged for that field while others are, more logged than planned, or logged acres not tied to a field. It must be filled in; 0 means not sprayed.
 - The confirm box lists every field's acres before anything is saved.
-- A number that differs from the log or the plan shows a note and does not stop anyone. Blank or bad text, more acres than the field has, and all zeros are refused before the job is started.
+- A number that differs from the log, or is above the plan, shows a note and does not stop anyone. Blank or bad text, more acres than the field has, and all zeros on a job with planned acres or product are refused before the job is started.
+- Two fields with the same name show their farm, so one grower's acres cannot be mistaken for another's.
 - If the job or its logged acres changed while the form was open, nothing is completed and the new figures show (#3806). Applicators get the same check.
-- After a lost reply, trying again returns the saved result, also for an applicator (#3727, item 1) and for a job already invoiced.
+- When a try gets no answer, the form says the job may already be completed, locks the entries and sends the same ones again, so it is never completed twice (#3727, item 1).
 
 Screen change only; no database change. Jobs already completed are not corrected (#3266).
 

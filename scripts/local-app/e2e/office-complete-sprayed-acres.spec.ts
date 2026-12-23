@@ -184,6 +184,20 @@ test('a grower whose field was not sprayed gets no bill', async ({ page }) => {
   }
 });
 
+test('two fields with the same name are told apart by their farm', async ({ page }) => {
+  const c = makeCase();
+  try {
+    insertJob(c, { status: 'in_progress', twoGrowers: true });
+    localSql(`UPDATE public.fields SET field_name = 'Invented Home' WHERE id IN ('${c.north}', '${c.south}');`);
+    const form = await openCompletion(page, c, process.env.LOCAL_TEST_EMAIL!, process.env.LOCAL_TEST_PASSWORD!);
+    await expect(form.getByLabel(/Invented Home \(Invented North Farm\)/)).toHaveValue('30');
+    await expect(form.getByLabel(/Invented Home \(Invented South Farm\)/)).toHaveValue('');
+    await page.screenshot({ path: test.info().outputPath('same-name.png') });
+  } finally {
+    removeJob(c);
+  }
+});
+
 test('an assigned applicator completes from the job page with the acres sprayed', async ({ page }) => {
   test.setTimeout(90_000);
   const c = makeCase();
@@ -231,8 +245,9 @@ test('a corrected pass stops the completion, and a lost reply is not filed twice
     });
     await send();
     await expect.poll(() => localSql(`SELECT status FROM public.jobs WHERE id = '${c.job}';`)).toBe('completed');
-    await expect(form.getByRole('button', complete)).toBeEnabled();
+    await expect(form.getByText(/may already be completed/)).toBeVisible();
     await expect(acres).toHaveValue('40');
+    await expect(acres).toBeDisabled();
     await send();
     await expect(form).toHaveCount(0);
     expect(new Set(keys).size).toBe(1);

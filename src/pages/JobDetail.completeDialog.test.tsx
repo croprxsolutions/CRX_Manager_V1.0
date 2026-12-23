@@ -372,8 +372,14 @@ describe('JobDetail — acres sprayed on Complete Job (#3269)', () => {
     fireEvent.change(await box(dialog), { target: { value: '25' } });
     await submitAndConfirm(dialog);
     await waitFor(() => expect(calls('complete_job')).toHaveLength(1));
-    await submitAndConfirm(await screen.findByRole('dialog', { name: 'Complete Job' }));
+    const again = await screen.findByRole('dialog', { name: 'Complete Job' });
+    expect(within(again).getByRole('status')).toHaveTextContent('may already be completed');
+    expect(await box(again)).toBeDisabled();
+    // Closing and reopening keeps the same request; nothing is read again.
+    fireEvent.click(within(again).getByRole('button', { name: 'Cancel' }));
+    await submitAndConfirm(await openDialog());
     await waitFor(() => expect(mockToast).toHaveBeenCalledWith('success', expect.stringContaining('AR-9')));
+    expect(sent(1)).toEqual(sent(0));
     expect(sent(1).field_acres).toEqual([{ field_id: 'f1', acres_applied: '25' }]);
     const key = (n: number) => (calls('complete_job')[n][1] as { p_idempotency_key: string }).p_idempotency_key;
     expect(key(1)).toBe(key(0));
@@ -452,7 +458,9 @@ describe('JobDetail — acres sprayed on Complete Job (#3269)', () => {
     await waitFor(() => expect(mockToast).toHaveBeenCalledWith('error', expect.stringContaining('may have been started')));
     await submitAndConfirm(dialog);
     await waitFor(() => expect(calls('complete_job')).toHaveLength(1));
-    expect(calls('start_job')).toHaveLength(1);
+    // Start is asked again with the same key, which returns its saved result.
+    const keys = calls('start_job').map((c) => (c[1] as { p_idempotency_key: string }).p_idempotency_key);
+    expect(keys).toEqual([keys[0], keys[0]]);
   });
 
   it('typed acres replaced by newer logged acres are not shown as the last try', async () => {
@@ -538,5 +546,51 @@ describe('JobDetail — acres sprayed on Complete Job (#3269)', () => {
     fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }));
     dialog = await openDialog();
     expect(await box(dialog)).toHaveValue('45');
+  });
+
+  it('a repeated request the server refuses closes the form and unlocks it', async () => {
+    let first = true;
+    answer(() => { if (!first) return { data: null, error: { code: 'P0001', message: 'JOB_CHANGED_SINCE_LOADED: changed' } }; first = false; return { data: null, error: { message: 'Failed to fetch' } }; });
+    let dialog = await openOn(thirtyOfEighty(), 'in_progress');
+    await box(dialog);
+    await submitAndConfirm(dialog);
+    await waitFor(() => expect(calls('complete_job')).toHaveLength(1));
+    await submitAndConfirm(await screen.findByRole('dialog', { name: 'Complete Job' }));
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Complete Job' })).toBeNull());
+    await screen.findByRole('heading', { name: 'J-0001' });
+    dialog = await openDialog();
+    expect(await box(dialog)).toBeEnabled();
+  });
+
+  it('a lost Start that never arrived does not take someone else\'s start for its own', async () => {
+    let tries = 0;
+    mockRpc.mockImplementation((fn: string) => {
+      if (fn === 'complete_job') return Promise.resolve(done());
+      if (fn !== 'start_job') return Promise.resolve({ data: null, error: null });
+      tries += 1;
+      return Promise.resolve(tries === 1 ? { data: null, error: { message: 'Failed to fetch' } } : { data: { success: true, already_started: true }, error: null });
+    });
+    const dialog = await openOn(thirtyOfEighty(), 'scheduled');
+    await box(dialog);
+    await submitAndConfirm(dialog);
+    await waitFor(() => expect(calls('start_job')).toHaveLength(1));
+    dbStatus = 'in_progress'; current = { ...current, updated_at: 't3' };
+    await submitAndConfirm(dialog);
+    await waitFor(() => expect(mockToast).toHaveBeenCalledWith('warning', expect.stringMatching(/^This job or its logged acres changed/)));
+    expect(calls('complete_job')).toHaveLength(0);
+  });
+
+  it('a failed read after confirming turns Complete off until Try again, and keeps the typed acres', async () => {
+    answer(done);
+    const dialog = await openOn(thirtyOfEighty(), 'in_progress');
+    fireEvent.change(await box(dialog), { target: { value: '25' } });
+    readError = { message: 'offline' };
+    await submitAndConfirm(dialog);
+    expect(await within(dialog).findByText(/could not be loaded/)).toBeInTheDocument();
+    expect(within(dialog).getByRole('button', { name: /Complete Job/ })).toBeDisabled();
+    readError = null;
+    await act(async () => { fireEvent.click(within(dialog).getByRole('button', { name: 'Try again' })); });
+    expect(await box(dialog)).toHaveValue('25');
+    expect(calls('complete_job')).toHaveLength(0);
   });
 });

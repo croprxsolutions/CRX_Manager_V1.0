@@ -74,16 +74,22 @@ describe('what the boxes start at', () => {
     expect(suggestAcres(r)).toEqual({ a: '0.3' });
     expect(r.fields[0].passCount).toBe(2);
   });
-  it('keeps a plan with many decimals as stored, and rounds down only one no box can hold', async () => {
-    const kept = await review({ job_fields: [field('a', 80.123456789)] });
-    expect(suggestAcres(kept)).toEqual({ a: '80.123456789' });
-    expect(checkAcres(kept, suggestAcres(kept)).errors).toEqual({});
-    expect(suggestAcres(await review({ job_fields: [field('a', 66.66666666666667)] }))).toEqual({ a: '66.66666666' });
+  it('keeps every decimal of a plan or a log', async () => {
+    for (const value of [80.123456789, 66.66666666666667, 30.0000000091]) {
+      const plan = await review({ job_fields: [field('a', value)] });
+      expect(suggestAcres(plan)).toEqual({ a: String(value) });
+      expect(checkAcres(plan, suggestAcres(plan)).errors).toEqual({});
+    }
+    expect(suggestAcres(await review({ job_applied_records: [pass('p1', [{ field_id: 'a', applied_acres: 30.0000000091 }])] }))).toEqual({ a: '30.0000000091' });
+  });
+  it('counts only the passes that hold acres', async () => {
+    const r = await review({ job_applied_records: [pass('p1', [{ field_id: 'a', applied_acres: 30 }]), pass('p2', [], 0)] });
+    expect([suggestAcres(r), r.fields[0].passCount]).toEqual([{ a: '30' }, 1]);
   });
 });
 
 describe('what may be sent', () => {
-  it.each(['', '  ', '12e', '-5', '1e2', '30,5', '+30', '0x10', '30.', '1.1234567890123'])('refuses %j and names the field', async (text) => {
+  it.each(['', '  ', '12e', '-5', '1e2', '30,5', '+30', '0x10', '30.', '1.123456789012345678'])('refuses %j and names the field', async (text) => {
     const c = checkAcres(await review(), { a: text });
     expect(c.errors.a).toContain('A');
     expect(c.payload).toEqual([]);
@@ -92,6 +98,21 @@ describe('what may be sent', () => {
     const r = await review({ job_fields: [field('a', 80, { override_acres: 90 })] });
     expect(checkAcres(r, { a: '800' }).errors.a).toMatch(/more than A has \(90\)/);
     expect(checkAcres(r, { a: '90' }).errors).toEqual({});
+  });
+  it('sees a hair over the size, and a tiny amount as more than zero', async () => {
+    const r = await review();
+    expect(checkAcres(r, { a: '80.000000001' }).errors.a).toMatch(/more than A has/);
+    expect(checkAcres(r, { a: '0.000000001' }).errors).toEqual({});
+  });
+  it('tells fields with the same name apart, by farm and then by order', async () => {
+    const home = (id: string, farm: string | null, sort: number) => {
+      const f = field(id, 40, {}, sort);
+      return { ...f, field: { ...f.field, field_name: 'Home', customer: farm ? { farm_name: farm } : null } };
+    };
+    const r = await review({ job_fields: [home('a', 'North Farm', 0), home('b', 'South Farm', 1), home('c', 'South Farm', 2), field('d', 40, {}, 3)] });
+    expect(r.fields.map((f) => f.name)).toEqual(['Home (North Farm)', 'Home (South Farm), field 2 of 4', 'Home (South Farm), field 3 of 4', 'D']);
+    const text = confirmAcresMessage(r, checkAcres(r, { a: '40', b: '0', c: '1', d: '2' }));
+    expect(text).toContain('Home (North Farm): 40; Home (South Farm), field 2 of 4: 0');
   });
   it('has no cap for a field with no known size', async () => {
     const r = await review({ job_fields: [field('a', 0)] });

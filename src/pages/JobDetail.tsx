@@ -143,7 +143,7 @@ import { Sentry } from '../lib/sentry';
 import { fetchAllRows } from '../lib/pagedRead';
 import type { JobStatus, Customer, Product, Field, JobVehicle, Profile, BlendRecipe, BlendRecipeItem, LinkedEntityType, JobNotification, UnitConversion } from '../types';
 
-import type { Json } from '../types/supabase';
+import type { Database, Json } from '../types/supabase';
 import type { ProductOptionPresentationModel } from '../components/products/ProductOptionPresentation';
 import { JobChemicalProductPicker } from '../components/jobs/JobChemicalProductPicker';
 import JobLabelCorrectionsNotice from '../components/jobs/JobLabelCorrectionsNotice';
@@ -282,6 +282,16 @@ interface JobDbRow {
 // replayed: a retry after a lost reply got the first save's stored result (20270302160000).
 interface SaveJobResult { job_id: string; replayed?: boolean }
 interface CompleteJobResult { record_number: string }
+function blankNumbersAsNull<T extends Record<'wind_speed' | 'temperature' | 'humidity' | 'actual_gallons_applied', string>>(info: T) {
+  return {
+    ...info,
+    wind_speed: info.wind_speed || null,
+    temperature: info.temperature || null,
+    humidity: info.humidity || null,
+    actual_gallons_applied: info.actual_gallons_applied || null,
+  };
+}
+type CompleteJobRequest = Database['public']['Functions']['complete_job']['Args'];
 interface TransferJobResult {
   // Checked against the route's job before the request key is retired.
   job_id: string;
@@ -2273,6 +2283,9 @@ export default function JobDetail() {
   // #3269: the acres sprayed per field that this form confirms and sends.
   const completionAcres = useCompletionAcres(isNew ? undefined : id, isEditable);
   const completionInFlight = useRef(false);
+  // A completion that got no answer: it may have been saved, so the next try sends exactly the same request and the form
+  // is locked until the server answers.
+  const [unansweredCompletion, setUnansweredCompletion] = useState<CompleteJobRequest | null>(null);
   const [starting, setStarting] = useState(false);
   const [cancelling, setCancelling] = useState(false);
   // Entries kept from an earlier Cancel or unanswered try, shown when the dialog reopens (#3439).
@@ -4255,7 +4268,8 @@ export default function JobDetail() {
     if (completionInFlight.current || !acres || Object.keys(acres.errors).length > 0) return;
     completionInFlight.current = true;
     const stillOnThisJob = captureRouteEpoch();
-    const attempt: CompletionAttempt = { startedHere: false, foundFinished: false };
+    const attempt: CompletionAttempt = { startedHere: false };
+    let sent: CompleteJobRequest | null = null;
     // One key per job: the server binds this key to its request, so edited details after a lost reply are refused with the committed result.
     const completeScope = id ?? '';
     setCompleting(true);
@@ -4268,23 +4282,22 @@ export default function JobDetail() {
       // #3439: ask the database, not the screen: after a lost reply the job may already be started or completed, and a
       // second Start would refuse before the completion below could replay its saved result.
       // #3269: the same read compares the job and its logged passes with what the form showed; any difference stops here.
-      const checkedVersion = await completionAcres.prepare(attempt, startForCompletion);
-      const { data, error } = await supabase.rpc('complete_job', {
-        p_job_id: id!,
-        p_applied_info: {
-          ...appliedInfo,
-          wind_speed: appliedInfo.wind_speed || null,
-          temperature: appliedInfo.temperature || null,
-          humidity: appliedInfo.humidity || null,
-          actual_gallons_applied: appliedInfo.actual_gallons_applied || null,
-          ...completionAcresInfo(acres, checkedVersion),
-        },
-        p_performed_by: profile!.id,
-        p_idempotency_key: completeJobIdem.getKeyFor(completeScope),
-      });
+      let request = unansweredCompletion;
+      if (!request) {
+        const checkedVersion = await completionAcres.prepare(attempt, startForCompletion);
+        request = {
+          p_job_id: id!,
+          p_applied_info: { ...blankNumbersAsNull(appliedInfo), ...completionAcresInfo(acres, checkedVersion) },
+          p_performed_by: profile!.id,
+          p_idempotency_key: completeJobIdem.getKeyFor(completeScope),
+        };
+      }
+      sent = request;
+      const { data, error } = await supabase.rpc('complete_job', request);
       if (error) throw error;
       const result = assertRpcResult<CompleteJobResult>(data, 'complete_job');
       completeJobIdem.resetKeyFor(completeScope);
+      setUnansweredCompletion(null);
       if (profile) logActivity({ event: 'job_completed', description: `Job ${jobNumber} completed → App Record ${result.record_number}`, performedBy: profile.id });
       // Completion committed; the activity log above records it either way. Everything
       // below writes to whatever job is on screen NOW, so it is gated on that still
@@ -4303,8 +4316,10 @@ export default function JobDetail() {
       // Close the modal and reload so a completion an earlier attempt already committed shows.
       const bindingRefused = getIdempotencyBindingRejection(err);
       if (bindingRefused) completeJobIdem.resetKeyFor(completeScope);
-      // The same reload when the job was already finished or cancelled: show it as it is now.
-      const over = (err instanceof CompletionReviewChangedError && err.closed) || (attempt.foundFinished && isDefinitiveRpcRejection(err));
+      const refused = Boolean(bindingRefused) || isDefinitiveRpcRejection(err);
+      setUnansweredCompletion(sent && !refused ? sent : null);
+      // The same reload when the job is finished or cancelled, or a repeated request is refused: show the job as it is now.
+      const over = (err instanceof CompletionReviewChangedError && err.closed) || (unansweredCompletion !== null && refused);
       if (stillOnThisJob() && (bindingRefused || over)) {
         setShowCompleteModal(false);
         fetchJob();
@@ -5100,7 +5115,7 @@ export default function JobDetail() {
                 }
                 setCompleteDraftKept(Object.values(appliedInfo).some((value) => String(value).trim() !== ''));
                 setShowCompleteModal(true);
-                void completionAcres.load();
+                if (!unansweredCompletion) void completionAcres.load();
               }}
               // #3804: Start's reload would replace weather and notes typed into the Complete dialog meanwhile.
               disabled={starting}
@@ -6327,7 +6342,13 @@ export default function JobDetail() {
           <p className="text-sm text-secondary">
             Record weather conditions and actual application data. This will create an application record and deduct inventory.
           </p>
-          {(completeDraftKept || completionAcres.draft === 'kept') && (
+          {unansweredCompletion && (
+            <p role="status" className="p-2.5 rounded-lg bg-amber-50 text-xs text-nav-dark">
+              The last try got no answer, so this job may already be completed. Press Complete Job to check. It sends the same entries again and never completes the job twice.
+            </p>
+          )}
+          <fieldset disabled={unansweredCompletion !== null} className="space-y-4 min-w-0">
+          {!unansweredCompletion && (completeDraftKept || completionAcres.draft === 'kept') && (
             <div className="flex flex-wrap items-center justify-between gap-2 p-2.5 rounded-lg bg-amber-50 text-xs text-nav-dark">
               <span>These are the entries from your last try. Check them before completing.</span>
               {/* A weather reply still on its way would write back into the cleared form (Sol r1). */}
@@ -6370,6 +6391,7 @@ export default function JobDetail() {
                 rows={2} className="w-full px-3 py-2 text-sm border border-gray-200 rounded-lg resize-none" />
             </div>
           </div>
+          </fieldset>
           <div className="flex justify-end gap-2 pt-2">
             <Button variant="secondary" onClick={closeCompleteForm}>Cancel</Button>
             <Button type="submit" icon={<Check className="w-4 h-4" />} loading={completing} disabled={completing || fetchingWeather || !completionAcres.ready}>

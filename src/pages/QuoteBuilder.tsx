@@ -1280,6 +1280,12 @@ function QuoteBuilder() {
     const saved = savedLineIdByKey.get(item._key);
     return saved && saved.productId === item.product_id ? saved.id : undefined;
   }, [savedLineIdByKey]);
+  // A line's effective level (T1.1): its own saved level, else the section level given (as saved, or as on screen).
+  const lineLevelUnder = (item: LocalItem, sectionLevel: BookingConfidence | null | undefined) =>
+    effectiveLineLevel({ confidence: lineLevels[lineSavedId(item) ?? ''] ?? null }, { confidence: sectionLevel });
+  // The products a section's saved Firm lines hold stock for: only Firm lines hold.
+  const firmProductIds = (sec: LocalSection) => Array.from(new Set(sec.items
+    .filter((item) => !!lineSavedId(item) && lineLevelUnder(item, sec.confidence_loaded) === 'firm').map((item) => item.product_id).filter(Boolean)));
   // The database's re-send rule as the page can see it (src/lib/quotePriceLock.ts).
   const unsentChange = useMemo(() => unsentQuoteChange({
     lastSent: lastSentVersion,
@@ -2377,6 +2383,10 @@ function QuoteBuilder() {
       toast('warning', `The previous customer's field was removed from ${clearedSections.map((sec) => sec.section_name || 'a section').join(', ')}. Check those lines' acres.`);
     } else if (customerChanged && sections.some((sec) => sec.items.some((item) => (item.acres ?? 0) > 0))) {
       toast('warning', 'The customer changed. Check the acres highlighted in yellow.');
+    }
+    // The levels stay with the lines: a Firm one would hold stock for the new grower on save (Sol r6 HIGH 2).
+    if (customerChanged && sections.some((sec) => sec.items.some((item) => !!item.product_id && lineLevelUnder(item, sec.confidence_loaded) === 'firm'))) {
+      toast('warning', `The customer changed. Firm lines stay Firm and will hold stock for ${cust.farm_name} when you save. Check each line's level.`);
     }
     return true;
   };
@@ -4127,11 +4137,15 @@ function QuoteBuilder() {
 
   // Rule 8 (Mason, 2026-11-20): on Send or Revise, a section left Just quoting gets a reminder that
   // it won't reserve or buy stock. It never blocks: Continue runs the action.
+  // T1.1: a section is just quoting when none of its lines is Firm or Maybe, by the line's own level or the section's.
   // The reminder belongs to the booking it opened on: another booking closes it, and Continue checks it.
   const [levelReminder, setLevelReminder] = useState<{ verb: string; names: string[]; run: () => void; quoteId: string } | null>(null);
   const withLevelReminder = (verb: string, run: () => void) => {
     const names = sections
-      .filter((sec) => !sec.confidence && sec.items.some((item) => item.product_id))
+      .filter((sec) => {
+        const lines = sec.items.filter((item) => item.product_id);
+        return lines.length > 0 && lines.every((item) => !lineLevelUnder(item, sec.confidence));
+      })
       .map((sec) => sec.section_name || 'Untitled section');
     if (names.length === 0) run();
     else setLevelReminder({ verb, names, run, quoteId: `${id ?? ''}|${quoteId ?? ''}` });
@@ -5793,7 +5807,7 @@ function QuoteBuilder() {
     return (
       <LineLevelChips name={`line-level-${item._key}`}
         label={`Level for line ${n}${productName ? `, ${productName}` : ''}`}
-        value={effectiveLineLevel({ confidence: lineLevels[lineSavedId(item) ?? ''] ?? null }, { confidence: sec.confidence_loaded })}
+        value={lineLevelUnder(item, sec.confidence_loaded)}
         disabled={!!reason || formLocked || autoSaving || revising}
         disabledReason={reason}
         onPick={(pick) => void changeLineLevels(sec, [item], pick)} />
@@ -7327,9 +7341,7 @@ function QuoteBuilder() {
                 {/* Only Firm lines hold stock, so only a section's saved Firm lines show the booking's holds. */}
                 {!customerView && quoteId && activePlannedHolds.length > 0 && (
                   <div className="sm:pt-7 flex flex-col items-start gap-0.5 text-xs text-secondary">
-                    {Array.from(new Set(sec.items
-                      .filter((item) => { const savedId = lineSavedId(item); return !!savedId && effectiveLineLevel({ confidence: lineLevels[savedId] }, { confidence: sec.confidence_loaded }) === 'firm'; })
-                      .map((item) => item.product_id).filter(Boolean))).map((productId) => {
+                    {firmProductIds(sec).map((productId) => {
                       const holds = activePlannedHolds.filter((candidate) => candidate.product_id === productId);
                       if (holds.length === 0) return null;
                       const heldQuantity = holds.reduce((sum, hold) => sum + hold.quantity, 0);
@@ -7339,9 +7351,11 @@ function QuoteBuilder() {
                       }, null);
                       const unit = products.find((product) => product.id === productId)?.inventory_unit;
                       const isLapsed = earliestExpiry != null && earliestExpiry.slice(0, 10) <= localToday();
+                      // The total is the booking's: say so when another pass's Firm line shares it (Sol r6 HIGH 3).
+                      const allPasses = sections.filter((other) => firmProductIds(other).includes(productId)).length > 1;
                       return (
                         <span key={productId}>
-                          Held for this booking: {heldQuantity}{unit ? ` ${unit}` : ''} &middot; {earliestExpiry ? (
+                          Held for this booking{allPasses ? ', all passes' : ''}: {heldQuantity}{unit ? ` ${unit}` : ''} &middot; {earliestExpiry ? (
                             <>expires <span className={isLapsed ? 'text-red-600 font-medium' : undefined}>{parseLocalDate(earliestExpiry.slice(0, 10)).toLocaleDateString()}{isLapsed ? ' (lapsed)' : ''}</span></>
                           ) : 'no expiry (no needed-by date)'}
                         </span>
@@ -8060,7 +8074,8 @@ function QuoteBuilder() {
               icon={<Send className="w-4 h-4" />}
               onClick={() => withLevelReminder('Email', () => { void handleEmailToGrower(); })}
               loading={emailingGrower}
-              disabled={emailBlockedReason !== null || markingPresented}
+              // A level change in flight owns the quote's version: a send behind it would fail stale (Sol r6 MED 12).
+              disabled={emailBlockedReason !== null || markingPresented || lineLevelBusy !== null}
               aria-describedby={emailBlockedReason ? 'quote-email-blocked-reason' : undefined}
               className="h-11 w-full"
             >
@@ -8079,7 +8094,7 @@ function QuoteBuilder() {
                 })}
                 loading={markingPresented}
                 // One send at a time: an email in flight owns the quote's version (Sol r3 MED 5).
-                disabled={emailingGrower || (status !== 'draft' && status !== 'revised')}
+                disabled={emailingGrower || lineLevelBusy !== null || (status !== 'draft' && status !== 'revised')}
                 className="min-h-11 flex-1 whitespace-nowrap md:min-h-10"
               >
                 {markingPresented ? 'Marking…' : 'Mark as presented'}
@@ -8301,6 +8316,8 @@ function QuoteBuilder() {
       {(() => {
         const target = removeSectionTarget ? sections.find((sec) => sec._key === removeSectionTarget) : undefined;
         if (!target) return null;
+        // Only a Firm line is on the booking and holds stock, whatever its section's own level (Sol r6 MED 7).
+        const firmProducts = customerView ? [] : firmProductIds(target);
         return (
           <ConfirmModal
             open
@@ -8316,10 +8333,9 @@ function QuoteBuilder() {
               name: target.section_name,
               lineCount: passLineCount(target.items),
               sent: !!target.id && (currentStatus === 'sent' || currentStatus === 'revised'),
-              booked: !customerView && target.confidence_loaded === 'firm',
+              booked: firmProducts.length > 0,
               // Held now: the same per-product match the section's "Held for this booking" line uses.
-              held: !customerView && target.confidence_loaded === 'firm'
-                && target.items.some((item) => !!item.product_id && activePlannedHolds.some((hold) => hold.product_id === item.product_id)),
+              held: firmProducts.some((productId) => activePlannedHolds.some((hold) => hold.product_id === productId)),
             })}
             confirmLabel="Remove section"
             cancelLabel="Keep section"

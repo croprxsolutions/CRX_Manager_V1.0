@@ -750,9 +750,19 @@ describe('FieldWorkReview', () => {
   it('names a tank that holds only water before Close, unless a carried mix put product in it', async () => {
     tables.field_load_inputs = [{ load_id: 'L1', revision_id: 'V1', product_name: 'Weedout', input_amount: 0, input_unit: 'gal' }];
     rpc.mockResolvedValue({ data: work(), error: null });
-    show();
+    const first = show();
     expect(await screen.findByText(/Tank L1, mixed .* holds only water/)).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Close job' })).toBeDisabled();
+    first.unmount();
+    // The same water on top of an earlier tank that held product: the mix carries it, so Close is offered.
+    tables.field_loads = [
+      { id: 'L1', confirmed_at: '2026-12-01T14:00:00Z', finished_gallons: 300, mixed_by_name: 'Pat Mixer', current_revision_id: 'V1', carried_in_gallons: 100, carried_in_from_load_id: 'L0' },
+      { id: 'L0', confirmed_at: '2026-11-30T14:00:00Z', finished_gallons: 200, mixed_by_name: 'Pat Mixer', current_revision_id: 'V0', carried_in_gallons: 0, carried_in_from_load_id: null }];
+    tables.field_load_inputs = [...tables.field_load_inputs,
+      { load_id: 'L0', revision_id: 'V0', product_name: 'Weedout', input_amount: 10, input_unit: 'gal', stock_amount: 10, stock_unit: 'gal' }];
+    show();
+    expect(await screen.findByRole('button', { name: 'Close job' })).toBeEnabled();
+    expect(screen.queryByText(/holds only water/)).not.toBeInTheDocument();
   });
 
   it('a failed usage read says so and leaves the pass review working', async () => {
@@ -803,5 +813,20 @@ describe('FieldWorkReview', () => {
     fireEvent.click(screen.getAllByRole('button', { name: 'Finish correction' }).at(-1)!);
     await waitFor(() => expect(screen.queryByText('Finish this correction?')).not.toBeInTheDocument());
     expect(rpc.mock.calls.some((c) => c[0] === 'finish_field_job_correction')).toBe(false);
+    expect(toast).toHaveBeenCalledWith('error', expect.stringMatching(/^The correction is not finished\./));
+  });
+
+  it('Finish correction sends the open correction once the passes are the same', async () => {
+    const open = { status: 'completed' as const, open_correction_id: 'C1', corrections: [{ id: 'C1', reason: 'x', had_invoice: false, opened_by_name: null,
+      opened_at: '2026-12-02T15:00:00Z', closed_at: null, billable_before: [], billable_after: null, usage_changed: false }] };
+    usageRpc.mockResolvedValue({ data: usage(open), error: null });
+    rpc.mockImplementation(async (name: string) => ({ data: name === 'finish_field_job_correction' ? { success: true } : work({ status: 'completed' }), error: null }));
+    show({ isAdmin: false });
+    expect(await screen.findByText(/Only an admin can correct a tank/)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Finish correction' }));
+    await screen.findByText('Finish this correction?');
+    fireEvent.click(screen.getAllByRole('button', { name: 'Finish correction' }).at(-1)!);
+    await waitFor(() => expect(rpc).toHaveBeenCalledWith('finish_field_job_correction', { p_job_id: 'J1', p_correction_id: 'C1', p_idempotency_key: expect.any(String) }));
+    await waitFor(() => expect(toast).toHaveBeenCalledWith('success', 'Correction finished.'));
   });
 });

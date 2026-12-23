@@ -8,7 +8,7 @@ import { assertRpcResult, supabaseUntyped } from '../../lib/db';
 import { generateIdempotencyKey } from '../../lib/idempotency';
 import { tankCode } from '../field-app/tankCode';
 import { fieldWorkErrorMessage, type FieldJobWork } from './fieldWorkReviewModel';
-import { readFieldWorkDetails, readProductNames, type FieldWorkDetails } from './fieldWorkDetails';
+import { readFieldWorkDetails, reportFailedRead, type FieldWorkDetails } from './fieldWorkDetails';
 import { when, type FieldJobUsage } from './fieldJobUsageModel';
 
 export type Ok = { success?: boolean };
@@ -22,8 +22,8 @@ export interface LotsToEnter { id: string; record_number: string }
 
 export interface UsageReading {
   usage: FieldJobUsage;
-  /** Names for products a tank held that are not on the job's own list. */
-  otherProducts: Map<string, string>;
+  /** Products a tank held that are not on the job's own list, with their stock unit. */
+  otherProducts: Map<string, { name: string; unit: string | null }>;
   /** null when the read failed: the panel says so instead of showing none. */
   lots: LotsToEnter[] | null;
 }
@@ -46,6 +46,14 @@ async function readLotsToEnter(jobId: string): Promise<LotsToEnter[]> {
     .sort((a, b) => a.record_number.localeCompare(b.record_number));
 }
 
+async function readOtherProducts(ids: string[]): Promise<UsageReading['otherProducts']> {
+  if (ids.length === 0) return new Map();
+  const read = await supabaseUntyped.from('products').select('id, product_name, inventory_unit').in('id', [...new Set(ids)]);
+  if (read.error) throw read.error;
+  return new Map(((read.data ?? []) as { id: string; product_name: string; inventory_unit: string | null }[])
+    .map((p) => [p.id, { name: p.product_name, unit: p.inventory_unit }]));
+}
+
 async function readUsage(jobId: string): Promise<UsageReading> {
   const { data, error } = await supabaseUntyped.rpc('get_field_job_usage', { p_job_id: jobId });
   if (error) throw error;
@@ -53,20 +61,22 @@ async function readUsage(jobId: string): Promise<UsageReading> {
   const listed = new Set(usage.products.map((p) => p.product_id));
   const others = usage.tanks.flatMap((tank) => tank.contents.map((c) => c.product_id)).filter((id) => !listed.has(id));
   const [otherProducts, lots] = await Promise.all([
-    readProductNames(others).catch(() => new Map<string, string>()),
-    usage.corrections.length > 0 ? readLotsToEnter(jobId).catch(() => null) : [],
+    readOtherProducts(others).catch((error: unknown) => { reportFailedRead('readOtherProducts', error); return new Map() as UsageReading['otherProducts']; }),
+    usage.corrections.length > 0 ? readLotsToEnter(jobId).catch((error: unknown) => { reportFailedRead('readLotsToEnter', error); return null; }) : [],
   ]);
   return { usage, otherProducts, lots };
 }
 
 /** The close check's refusal the reader does not list yet: a counted pass sprayed from a tank that holds only water. */
 function waterOnlyBlockers(work: FieldJobWork, details: FieldWorkDetails | null): string[] {
+  // Finish correction checks only the passes it files again, so there the database's own refusal decides.
+  if (work.status !== 'scheduled' && work.status !== 'in_progress') return [];
   const sprayed = new Set(work.passes.filter((p) => p.review_decision !== 'removed' && Number(p.applied_acres) > 0)
     .flatMap((p) => p.segments.filter((s) => Number(s.applied_acres) > 0).map((s) => s.load_id)));
   return [...sprayed].flatMap((id) => {
     const tank = details?.tanks.get(id);
     return tank?.noProduct
-      ? [`${tankCode(id)}, mixed ${when(tank.confirmedAt)}, holds only water. Correct the tank to add its products, or remove its passes.`]
+      ? [`${tankCode(id)}, mixed ${when(tank.confirmedAt)}, holds only water. An admin can correct the tank to add its products, or its passes can be removed.`]
       : [];
   });
 }
@@ -109,7 +119,7 @@ export function useFieldWork(jobId: string, actorId: string) {
       let failed: string | null = null;
       const [more, usage] = await Promise.all([
         readFieldWorkDetails(jobId, read).catch(() => null),
-        readUsage(jobId).catch((thrown: unknown) => { failed = fieldWorkErrorMessage(thrown); return null; }),
+        readUsage(jobId).catch((thrown: unknown) => { reportFailedRead('readUsage', thrown); failed = fieldWorkErrorMessage(thrown); return null; }),
       ]);
       if (mine !== latestLoad.current) return null;
       const fresh = { ...read, close_blockers: [...read.close_blockers, ...waterOnlyBlockers(read, more)] };

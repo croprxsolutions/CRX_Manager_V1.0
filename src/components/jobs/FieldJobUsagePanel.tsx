@@ -21,13 +21,13 @@ interface PanelProps { usage: FieldJobUsage; names: Names; closed: boolean; canD
 type Ask = { kind: 'decide' | 'free'; key: string; state: string };
 
 /** The amount billed and why: the plan, the office's choice, or what is still missing. */
-function BillsCell({ product: p, closed }: { product: UsageProduct; closed: boolean }) {
+function BillsCell({ product: p, waitingText }: { product: UsageProduct; waitingText: string }) {
   if (p.customer_supplied) return <span className="text-secondary">Not billed: customer's own product</span>;
   const waiting = p.flagged && p.billable === null;
   return (
     <div className="space-y-1">
       {waiting
-        ? <Badge variant="warning" normalCase>{closed ? 'Choose an amount' : 'Choose after closing'}</Badge>
+        ? <Badge variant="warning" normalCase>{waitingText}</Badge>
         : <span className="font-medium tabular-nums text-nav-dark">{quantity(p.billable, p.unit)}</span>}
       {p.decision?.current && <p className="text-secondary">{decisionText(p.decision)}</p>}
       {p.decision && !p.decision.current && p.flagged && <p className="text-nav-dark">The amounts changed after the last choice. Choose again.</p>}
@@ -58,25 +58,25 @@ function RowActions({ product: p, busy, onAsk }: { product: UsageProduct; busy: 
   return (
     <div className="flex flex-wrap gap-2">
       {p.flagged && (
-        <Button size="sm" variant="secondary" disabled={busy} aria-label={`Choose the amount to bill for ${p.product_name}`} onClick={() => ask('decide')}>
+        <Button size="sm" variant="secondary" className="min-h-11 whitespace-nowrap" disabled={busy} aria-label={`Choose the amount to bill for ${p.product_name}`} onClick={() => ask('decide')}>
           {p.decision?.current ? 'Change amount' : 'Choose amount'}
         </Button>
       )}
       {needsPrice(p) && (
-        <Button size="sm" variant="secondary" disabled={busy} aria-label={`Confirm ${p.product_name} is free of charge`} onClick={() => ask('free')}>Confirm no charge</Button>
+        <Button size="sm" variant="secondary" className="min-h-11 whitespace-nowrap" disabled={busy} aria-label={`Confirm ${p.product_name} is free of charge`} onClick={() => ask('free')}>Confirm no charge</Button>
       )}
     </div>
   );
 }
 
-function PhoneRow({ product: p, closed, actions }: { product: UsageProduct; closed: boolean; actions: ReactNode }) {
+function PhoneRow({ product: p, waitingText, actions }: { product: UsageProduct; waitingText: string; actions: ReactNode }) {
   return (
     <div className="space-y-2 p-3 text-sm">
       <div className="flex flex-wrap items-center justify-between gap-2"><ProductName product={p} /><Difference product={p} /></div>
       <dl className="grid grid-cols-2 gap-2">
         <div><dt className="text-secondary">Planned</dt><dd className="tabular-nums text-nav-dark">{quantity(p.planned, p.unit)}</dd></div>
         <div><dt className="text-secondary">From the tanks</dt><dd className="tabular-nums text-nav-dark">{quantity(p.actual, p.unit)}</dd></div>
-        <div className="col-span-2"><dt className="text-secondary">Bills</dt><dd><BillsCell product={p} closed={closed} /></dd></div>
+        <div className="col-span-2"><dt className="text-secondary">Bills</dt><dd><BillsCell product={p} waitingText={waitingText} /></dd></div>
       </dl>
       {actions}
     </div>
@@ -151,6 +151,7 @@ function ReadyToBill({ usage }: { usage: FieldJobUsage }) {
       </p>
     );
   }
+  if (usage.invoiced) return <p className="text-sm font-medium text-nav-dark">Already invoiced. The invoice does not change when this job is corrected.</p>;
   return (
     <div className="rounded-lg border border-gray-200 p-3 text-sm">
       <p className="font-medium text-nav-dark">Not ready to bill</p>
@@ -166,12 +167,15 @@ export default function FieldJobUsagePanel({ usage, names, closed, canDecide, bu
   // Amounts that moved while a dialog was open withdraw it: saving against the older state is refused anyway.
   const asked = ask ? usage.products.find((p) => productKey(p) === ask.key && p.state === ask.state) : undefined;
   const actions = (p: UsageProduct) => (canDecide && !p.customer_supplied ? <RowActions product={p} busy={busy} onAsk={setAsk} /> : null);
+  // An invoiced job, or a reader, cannot choose here: say what is missing without asking for it.
+  const decidable = canDecide ? 'Choose an amount' : 'Not decided';
+  const waitingText = closed ? decidable : 'Choose after closing';
   const columns: Column<UsageProduct>[] = [
     { key: 'product_name', header: 'Product', render: (p) => <ProductName product={p} /> },
     { key: 'planned', header: 'Planned', className: 'text-right whitespace-nowrap tabular-nums', render: (p) => quantity(p.planned, p.unit) },
     { key: 'actual', header: 'From the tanks', className: 'text-right whitespace-nowrap tabular-nums', render: (p) => quantity(p.actual, p.unit) },
     { key: 'difference', header: 'Difference', className: 'text-right whitespace-nowrap', render: (p) => <Difference product={p} /> },
-    { key: 'billable', header: 'Bills', render: (p) => <BillsCell product={p} closed={closed} /> },
+    { key: 'billable', header: 'Bills', render: (p) => <BillsCell product={p} waitingText={waitingText} /> },
     ...(canDecide ? [{ key: 'actions', header: <span className="sr-only">Actions</span>, render: actions }] : []),
   ];
   const confirmFree = (p: UsageProduct, reason: string) => {
@@ -189,7 +193,7 @@ export default function FieldJobUsagePanel({ usage, names, closed, canDecide, bu
         </p>
       </div>
       <DataTable data={usage.products} columns={columns} emptyTitle="No product to compare yet"
-        mobileRow={(p) => <PhoneRow product={p} closed={closed} actions={actions(p)} />} />
+        mobileRow={(p) => <PhoneRow product={p} waitingText={waitingText} actions={actions(p)} />} />
       {closed && <ReadyToBill usage={usage} />}
       {ask?.kind === 'decide' && asked && (
         <DecisionDialog key={asked.state} usage={usage} product={asked} names={names} busy={busy} send={send} onClose={() => { if (!busy) setAsk(null); }} />

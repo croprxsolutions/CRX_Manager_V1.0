@@ -3,7 +3,8 @@
 import { useState } from 'react';
 import Badge from '../ui/Badge';
 import Button from '../ui/Button';
-import ReasonModal from '../ui/ReasonModal';
+import Input from '../ui/Input';
+import Modal from '../ui/Modal';
 import { assertRpcResult, supabaseUntyped } from '../../lib/db';
 import { quantity, when, type FieldJobUsage, type LabelOver } from './fieldJobUsageModel';
 import { replyOf, type Ok, type Send } from './useFieldWork';
@@ -14,6 +15,28 @@ const byProduct = <T extends { product_id: string }>(rows: T[]) => {
   return [...groups.values()];
 };
 const passes = (count: number) => (count === 1 ? '1 pass' : `${count} passes`);
+
+function NoteDialog({ product, busy, onSave, onClose }: { product: string; busy: boolean; onSave: (note: string) => void; onClose: () => void }) {
+  const [note, setNote] = useState('');
+  const [tried, setTried] = useState(false);
+  const save = () => { setTried(true); if (note.trim()) onSave(note.trim()); };
+  return (
+    <Modal open onClose={onClose} closeDisabled={busy} title="Add a label note"
+      footer={(
+        <div className="flex justify-end gap-2">
+          <Button variant="secondary" disabled={busy} onClick={onClose}>Cancel</Button>
+          <Button disabled={busy} loading={busy} onClick={save}>Save note</Button>
+        </div>
+      )}>
+      <div className="space-y-4">
+        <p className="text-sm text-secondary">Explain the rate used for {product}. The note stays with the job. It is optional: the job can close without it.</p>
+        <Input id="label-note" label="Note" value={note} disabled={busy} required error={tried && !note.trim() ? 'Type the note first.' : undefined}
+          onChange={(e) => setNote(e.target.value)} />
+      </div>
+    </Modal>
+  );
+}
+
 export default function FieldJobLabelRates({ usage, passNumber, canNote, busy, send }: {
   usage: FieldJobUsage; passNumber: (recordId: string) => number; canNote: boolean; busy: boolean; send: Send;
 }) {
@@ -41,14 +64,14 @@ export default function FieldJobLabelRates({ usage, passNumber, canNote, busy, s
           <li key={rows[0].product_id} className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <span className="font-medium text-nav-dark">{rows[0].product_name}: over the label maximum on {passes(rows.length)}</span>
-              {rows.every((row) => row.covered) ? <Badge variant="success">Noted</Badge> : <Badge variant="warning">No note</Badge>}
+              {rows.every((row) => row.covered) ? <Badge variant="success" normalCase>Noted</Badge> : <Badge variant="warning" normalCase>No note</Badge>}
             </div>
             <p className="mt-1 text-nav-dark">
-              Label maximum {quantity(rows[0].max_rate, rows[0].max_rate_unit)}. Sprayed: {rows.map((row) => `pass ${passNumber(row.record_id)} at ${quantity(row.rate, row.max_rate_unit)}`).join(', ')}.
+              Label maximum {quantity(rows[0].max_rate, rows[0].max_rate_unit)}. Sprayed: {rows.map((row) => `${passNumber(row.record_id) > 0 ? `pass ${passNumber(row.record_id)}` : 'a new pass'} at ${quantity(row.rate, row.max_rate_unit)}`).join(', ')}.
             </p>
             {usage.label_notes.filter((note) => note.product_id === rows[0].product_id).map(noteLine)}
             {canNote && (
-              <Button size="sm" variant="secondary" className="mt-2" disabled={busy} aria-label={`Add a label note for ${rows[0].product_name}`}
+              <Button size="sm" variant="secondary" className="mt-2 min-h-11" disabled={busy} aria-label={`Add a label note for ${rows[0].product_name}`}
                 onClick={() => setNoting({ product: rows[0].product_id, state: rows[0].state })}>Add note</Button>
             )}
           </li>
@@ -60,17 +83,9 @@ export default function FieldJobLabelRates({ usage, passNumber, canNote, busy, s
         ))}
       </ul>
       {oldNotes.length > 0 && <div className="text-sm"><p className="text-secondary">Earlier notes, for rates that are no longer over:</p>{oldNotes.map(noteLine)}</div>}
-      <ReasonModal
-        open={live !== undefined}
-        onClose={() => { if (!busy) setNoting(null); }}
-        onConfirm={(note) => { if (live) save(live, note); }}
-        title="Add a label note"
-        message={live ? `Explain the rate used for ${live.product_name}. The note stays with the job. It is optional: the job can close without it.` : ''}
-        confirmLabel="Save note"
-        variant="info"
-        placeholder="Note (required)"
-        loading={busy}
-      />
+      {live && (
+        <NoteDialog key={live.state} product={live.product_name} busy={busy} onSave={(note) => save(live, note)} onClose={() => { if (!busy) setNoting(null); }} />
+      )}
     </div>
   );
 }

@@ -39,6 +39,9 @@ export default function MixerTablet() {
   return <OperatorMixer key={profile?.id} profileId={profile?.id} />;
 }
 
+/** Only a real job id may become part of the way back. */
+const jobIdFrom = (value: string | null) => (value && /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(value) ? value : null);
+
 function OperatorMixer({ profileId }: { profileId?: string }) {
   const { toast } = useToast();
   const actor = profileId ?? 'signed-out';
@@ -50,7 +53,7 @@ function OperatorMixer({ profileId }: { profileId?: string }) {
   const navigate = useNavigate();
   const [params] = useSearchParams();
   // The office's Field work review links here to correct one tank (?load=…&job=…); going back returns to that job.
-  const [linkedLoad, linkedJob] = [params.get('load'), params.get('job')];
+  const [linkedLoad, linkedJob] = [params.get('load'), jobIdFrom(params.get('job'))];
   const linkOpened = useRef(false);
   // The revision whose leftover was saved here, so the tablet does not ask for it again.
   const [leftoverSavedFor, setLeftoverSavedFor] = useState<string | null>(null);
@@ -70,6 +73,8 @@ function OperatorMixer({ profileId }: { profileId?: string }) {
       setView({ kind: 'load', load });
     } catch (error) {
       toast('error', mixerErrorMessage(error, 'Could not open that load.'));
+      // The office came here for this one tank: without it, go back to the job.
+      if (loadId === linkedLoad && linkedJob) navigate(`/jobs/${linkedJob}`);
     } finally {
       setSaving(false);
     }
@@ -132,7 +137,13 @@ function OperatorMixer({ profileId }: { profileId?: string }) {
       setLeftoverSavedFor(load.current_revision_id);
       await afterLoadChange(load.load_id, null, 'Leftover saved.');
     } catch (error) {
-      toast('error', mixerErrorMessage(error, 'The leftover was not saved.'));
+      // The database takes one leftover per mix and answers a second one as "changed": the same mix means it is already recorded.
+      const now = /^This load has changed/.test(String((error as { message?: unknown } | null)?.message ?? '')) ? await loadFieldLoad(load.load_id).catch(() => null) : null;
+      if (now?.leftover_disposition && now.current_revision_id === load.current_revision_id) {
+        setLeftoverSavedFor(now.current_revision_id);
+        setView({ kind: 'load', load: now });
+        toast('info', 'The leftover for this mix was already recorded, so nothing was changed.');
+      } else toast('error', mixerErrorMessage(error, 'The leftover was not saved.'));
     } finally {
       setSaving(false);
     }

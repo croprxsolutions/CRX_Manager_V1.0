@@ -105,8 +105,8 @@ function PanelHeader({ work, open, correcting, busy, onRefresh }: { work: FieldJ
           <ClipboardCheck className="w-5 h-5 text-crx-green" aria-hidden="true" />
           Field work review
         </h3>
-        <span className="flex items-center gap-2">
-          {correcting && <Badge variant="warning">{BEING_CORRECTED_LABEL}</Badge>}
+        <span className="flex flex-wrap items-center gap-2">
+          {correcting && <Badge variant="warning" normalCase>{BEING_CORRECTED_LABEL}</Badge>}
           {!open
             ? <Badge variant={work.status === 'cancelled' ? 'default' : 'success'}>{closedLabel(work)}</Badge>
             : work.ready_for_review ? <Badge variant="info">Ready for review</Badge> : <Badge variant="default">Crew still working</Badge>}
@@ -494,7 +494,7 @@ export default function FieldWorkReview({ jobId, actorId, applicators, vehicles,
     <section aria-labelledby="field-work-review-heading" className="phone-touch space-y-4">
       <PanelHeader work={work} open={open} correcting={rights.correcting} busy={busy} onRefresh={() => { void refresh(); }} />
 
-      <OpenCorrection work={work} usage={rights.correcting ? usage : null} canFinish={rights.finishCorrection} hasUnsavedEdits={hasUnsavedEdits} busy={busy} onRecheck={recheckCorrection} send={send} />
+      <OpenCorrection work={work} usage={rights.correcting ? usage : null} isAdmin={isAdmin} canFinish={rights.finishCorrection} hasUnsavedEdits={hasUnsavedEdits} busy={busy} onRecheck={recheckCorrection} send={send} />
 
       <FieldAcresTable fields={work.fields} names={names} untold={(id) => fieldLabels.get(id) === null} open={rights.editPasses} busy={busy} onCloseAcres={(field) => setPending({ kind: 'closure', field })} />
 

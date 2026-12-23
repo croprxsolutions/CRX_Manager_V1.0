@@ -115,11 +115,11 @@ test('the office reviews usage and corrects a job; a rep and an applicator see o
   expect(actor).toMatch(/^[0-9a-f-]{36}$/);
   const startRole = localSql(`SELECT role FROM public.profiles WHERE id = '${actor}';`);
   const batchSwitch = localSql(`SELECT setting_value FROM public.app_settings WHERE setting_key='field_batch_stock_enabled';`);
-  setRole(actor, 'admin');
   const someoneElse = localSql(`SELECT id FROM public.profiles WHERE id <> '${actor}' ORDER BY id LIMIT 1;`);
   expect(someoneElse).toMatch(/^[0-9a-f-]{36}$/);
   const run = randomUUID().slice(0, 6).toUpperCase();
   try {
+    setRole(actor, 'admin');
     const main = makeJob(actor, `${run}-A`, true);
     const others = makeJob(actor, `${run}-B`, true);
     const water = makeJob(actor, `${run}-C`, true);
@@ -199,7 +199,7 @@ test('the office reviews usage and corrects a job; a rep and an applicator see o
     await expect(panel.getByText('A correction is open. Finish it first.')).toBeVisible();
 
     await panel.getByRole('button', { name: `Add a label note for ${main.weedName}` }).click();
-    await page.getByPlaceholder('Note (required)').fill('Loader typing mistake, being corrected');
+    await page.getByRole('dialog').getByRole('textbox', { name: /Note/ }).fill('Loader typing mistake, being corrected');
     await page.getByRole('button', { name: 'Save note' }).click();
     await expect(page.getByText('Label note saved.')).toBeVisible();
     await expect(panel.getByText('Noted', { exact: true })).toBeVisible();
@@ -252,6 +252,8 @@ test('the office reviews usage and corrects a job; a rep and an applicator see o
     await page.getByPlaceholder('Reason (required)').fill('Pass logged on the wrong job');
     await page.getByRole('button', { name: 'Start correction' }).click();
     await expect(page.getByText('Correction started.')).toBeVisible();
+    // The banner is the reloaded, editable view: only there does a missing button mean anything.
+    await expect(panel.getByText(/Only an admin can correct a tank/)).toBeVisible();
     await expect(panel.getByRole('button', { name: /^Remove pass/ })).toHaveCount(0);
     await expect(panel.getByRole('link', { name: /^Correct Tank/ })).toHaveCount(0);
     const review1 = (decision: string, reason: string) => {
@@ -275,7 +277,7 @@ test('the office reviews usage and corrects a job; a rep and an applicator see o
     asOwner(`UPDATE public.jobs SET status='invoiced' WHERE id='${main.job}';`);
     setRole(actor, 'sales_rep');
     panel = await openJob(page, main);
-    await expect(panel.getByText('This job is already on an invoice.')).toBeVisible();
+    await expect(panel.getByText(/^Already invoiced\./)).toBeVisible();
     await expect(panel.getByRole('button', { name: /Correct job|Choose the amount|free of charge/ })).toHaveCount(0);
     await shoot(page, panel, out, '09-rep-invoiced');
     setRole(actor, 'admin');
@@ -327,6 +329,7 @@ test('the office reviews usage and corrects a job; a rep and an applicator see o
     expect(localSql(`SELECT leftover_recorded_revision_id = current_revision_id FROM public.field_loads WHERE id='${loader.load}';`)).toBe('t');
     await page.goto(`/jobs/${water.job}`);
     await expect(page.getByRole('heading', { name: water.number })).toBeVisible({ timeout: 20_000 });
+    await page.waitForLoadState('networkidle');
     await expect(page.getByRole('heading', { name: 'Field work review' })).toHaveCount(0);
   } finally {
     setRole(actor, startRole);

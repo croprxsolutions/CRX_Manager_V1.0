@@ -111,7 +111,7 @@ export function tankFlagText({ code, percent }: UsageFlag): string {
     case 'TANK_NO_ACRES': return 'Product was used from this tank, but no pass sprayed it.';
     case 'CARRY_NOT_TAKEN': return 'The leftover was marked carried to the next tank, but no tank took it.';
     case 'SHARED_TANK_OPEN': return 'Another job on this tank is still open, so the amounts here can still change.';
-    default: return code.toLowerCase().replaceAll('_', ' ');
+    default: return `Check this tank (${code.toLowerCase().replaceAll('_', ' ')}).`;
   }
 }
 

@@ -138,6 +138,7 @@ describe('FieldJobUsagePanel', () => {
   it("offers no choice to a reader, nor on the customer's own product", () => {
     const { unmount } = panel(usage(), false);
     expect(screen.queryByRole('button', { name: /Choose the amount/ })).not.toBeInTheDocument();
+    expect(screen.getByText('Not decided')).toBeInTheDocument();
     unmount();
     panel(usage({ products: [product({ customer_supplied: true, flagged: false, billable: 0, has_price: false })] }));
     expect(screen.getByText("Not billed: customer's own product")).toBeInTheDocument();
@@ -152,13 +153,13 @@ describe('tanks, label rates and corrections', () => {
     leftover_disposition: 'to_tote' as const, contents: [{ product_id: 'P1', customer_supplied: false, used: 9 }, { product_id: 'P9', customer_supplied: false, used: 1 }],
     acres_by_job: [{ job_id: 'J1', job_number: 'JOB-1', acres: 40 }],
   });
-  const reading = (value: FieldJobUsage) => ({ usage: value, otherProducts: new Map([['P9', 'Spreader']]), lots: [] });
+  const reading = (value: FieldJobUsage) => ({ usage: value, otherProducts: new Map([['P9', { name: 'Spreader', unit: 'qt' }]]), lots: [] });
   const two = usage({ tanks: [tank('aaaaaa11'), tank('bbbbbb22')], flags: [{ code: 'TANK_UNACCOUNTED', load_id: 'bbbbbb22', product_id: null, percent: 12.5 }] });
 
   it('lists the tanks needing a look first, and the rest on request', () => {
     render(<MemoryRouter><FieldJobTankLog reading={reading(two)} rigName={() => 'Rig 3'} canCorrect /></MemoryRouter>);
     expect(screen.getByText('12.5% of this tank was neither sprayed nor recorded as left over.')).toBeInTheDocument();
-    expect(screen.getByText('Used: Weedout 9 gal, Spreader 1')).toBeInTheDocument();
+    expect(screen.getByText('Used: Weedout 9 gal, Spreader 1 qt')).toBeInTheDocument();
     expect(screen.queryByText(/Tank AAAAAA/)).not.toBeInTheDocument();
     expect(screen.getByRole('link', { name: 'Correct Tank BBBBBB' })).toHaveAttribute('href', '/mixer?load=bbbbbb22&job=J1');
     fireEvent.click(screen.getByRole('button', { name: 'Show all tanks' }));
@@ -175,7 +176,10 @@ describe('tanks, label rates and corrections', () => {
     render(<FieldJobLabelRates usage={usage({ label_over: [over] })} passNumber={() => 3} canNote busy={false} send={send} />);
     expect(screen.getByText('Label maximum 2 pt/ac. Sprayed: pass 3 at 2.5 pt/ac.')).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Add a label note for Weedout' }));
-    fireEvent.change(await screen.findByRole('textbox'), { target: { value: 'Agronomist agreed' } });
+    fireEvent.click(await screen.findByRole('button', { name: 'Save note' }));
+    expect(await screen.findByText('Type the note first.')).toBeInTheDocument();
+    expect(rpc).not.toHaveBeenCalled();
+    fireEvent.change(screen.getByRole('textbox', { name: /Note/ }), { target: { value: ' Agronomist agreed ' } });
     fireEvent.click(screen.getByRole('button', { name: 'Save note' }));
     await waitFor(() => expect(rpc).toHaveBeenCalledWith('save_field_job_label_note', { p_job_id: 'J1', p_product_id: 'P1', p_state: 'L1', p_note: 'Agronomist agreed', p_idempotency_key: 'key-1' }));
   });
@@ -196,6 +200,10 @@ describe('tanks, label rates and corrections', () => {
     expect(screen.getByText('Usage changed')).toBeInTheDocument();
     expect(screen.getByText(/Weedout 10 gal → 8 gal.*the invoice was not changed/)).toBeInTheDocument();
     expect(screen.getByText(/cleared the lots on APP-7/)).toBeInTheDocument();
+    // Undecided before and after, while the acres moved: say only what is known.
+    const undecided = usage({ corrections: [correction({ usage_changed: true })] });
+    rerender(<MemoryRouter><CorrectionHistory usage={undecided} lots={[]} /></MemoryRouter>);
+    expect(screen.getByText(/The sprayed acres changed; the amounts to bill are the same or not decided yet/)).toBeInTheDocument();
     rerender(<MemoryRouter><CorrectionHistory usage={value} lots={null} /></MemoryRouter>);
     expect(screen.getByRole('alert')).toHaveTextContent('Could not check which spray records');
   });

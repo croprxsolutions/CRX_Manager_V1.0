@@ -164,7 +164,7 @@ function holdsNoProduct(load: LoadRow, loads: Map<string, LoadRow>, inputs: Inpu
 }
 
 /** Product id → name for the given ids. */
-export async function readProductNames(ids: string[]): Promise<Map<string, string>> {
+async function readProductNames(ids: string[]): Promise<Map<string, string>> {
   const names = new Map<string, string>();
   const wanted = unique(ids.filter(Boolean));
   if (wanted.length === 0) return names;
@@ -248,7 +248,7 @@ async function readTanks(ids: string[]): Promise<Map<string, TankInfo>> {
 }
 
 /** A failed read holds the office's decisions, so report it: the reason only, no job, pass or person. */
-const reportFailedRead = (action: string, error: unknown) =>
+export const reportFailedRead = (action: string, error: unknown) =>
   Sentry.captureException(toSentryError(error), { tags: { source: 'fieldWorkDetails', action } });
 
 export async function readFieldWorkDetails(jobId: string, work: FieldJobWork): Promise<FieldWorkDetails> {

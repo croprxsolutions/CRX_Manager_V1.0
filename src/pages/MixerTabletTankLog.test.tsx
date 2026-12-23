@@ -15,12 +15,13 @@ vi.mock('../lib/db', () => ({ supabase: {}, supabaseUntyped: {}, assertRpcResult
 
 import MixerTablet from './MixerTablet';
 
+const jobId = '11111111-2222-4333-8444-555555555555';
 const id = 'abcdef12-0000-4000-8000-000000000000';
 const input = { product_id: 'p1', product_name: 'Weedout', amount: 12.5, unit: 'gal', source_label: null, warehouse: 'Main' } as MixInput;
 const load = (over: Partial<FieldLoad> = {}): FieldLoad => ({
   load_id: id, vehicle_id: 'v1', vehicle_name: 'Rig 1', mixed_by_name: 'Sam', confirmed_at: '2026-12-05T16:00:00Z', finished_gallons: 400,
   water_gallons: 380, carried_in_gallons: 0, leftover_gallons: null, leftover_disposition: null, current_revision_id: 'r1', requires_review: false,
-  review_flags: [], jobs: [{ job_id: 'j-1', job_number: 'J-1', customer_name: 'Acme', field_names: [] }],
+  review_flags: [], jobs: [{ job_id: jobId, job_number: 'J-1', customer_name: 'Acme', field_names: [] }],
   revisions: [{ revision_id: 'r1', revision_number: 1, kind: 'confirm', reason: null, created_at: '', inputs: [input] }], carried_in_mix: [], ...over,
 });
 const corrected = load({
@@ -28,7 +29,7 @@ const corrected = load({
   revisions: [...load().revisions, { revision_id: 'r2', revision_number: 2, kind: 'correct', reason: 'Typo', created_at: '', inputs: [input] }],
 });
 const job: MixableJob = {
-  job_id: 'j-1', job_number: 'J-1', customer_name: 'Acme', field_names: [], rig_id: null, rig_name: null, planned_acres: 40, acres_sprayed_to_date: 0,
+  job_id: jobId, job_number: 'J-1', customer_name: 'Acme', field_names: [], rig_id: null, rig_name: null, planned_acres: 40, acres_sprayed_to_date: 0,
   acres_left: 40, latest_mix: [], rig_last_load: null, carried_leftover_gallons: null,
 };
 const open = (path: string) => render(
@@ -60,7 +61,7 @@ describe('MixerTablet tank log', () => {
   it('offers the leftover again after a correction, and not once it is saved', async () => {
     api.loadFieldLoad.mockResolvedValue(corrected);
     api.recordLeftover.mockResolvedValue({ success: true });
-    open(`/mixer?load=${id}&job=j-1`);
+    open(`/mixer?load=${id}&job=${jobId}`);
     fireEvent.click(await screen.findByRole('button', { name: 'Record leftover again' }));
     fireEvent.click(screen.getByRole('button', { name: 'Ran dry' }));
     fireEvent.click(screen.getByRole('button', { name: 'Save leftover' }));
@@ -69,12 +70,45 @@ describe('MixerTablet tank log', () => {
     expect(screen.queryByRole('button', { name: /leftover/i })).not.toBeInTheDocument();
   });
 
+  it('stops asking when the leftover turns out to be recorded for this mix already', async () => {
+    api.loadFieldLoad.mockResolvedValue(corrected);
+    api.recordLeftover.mockRejectedValue({ message: 'This load has changed since you opened it' });
+    open(`/mixer?load=${id}&job=${jobId}`);
+    fireEvent.click(await screen.findByRole('button', { name: 'Record leftover again' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Ran dry' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Save leftover' }));
+    await waitFor(() => expect(toast).toHaveBeenCalledWith('info', expect.stringMatching(/already recorded/)));
+    expect(screen.queryByRole('button', { name: /leftover/i })).not.toBeInTheDocument();
+  });
+
+  it('still refuses a leftover when the mix itself changed', async () => {
+    api.loadFieldLoad.mockResolvedValueOnce(corrected).mockResolvedValue({ ...corrected, current_revision_id: 'r3' });
+    api.recordLeftover.mockRejectedValue({ message: 'This load has changed since you opened it' });
+    open(`/mixer?load=${id}&job=${jobId}`);
+    fireEvent.click(await screen.findByRole('button', { name: 'Record leftover again' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Ran dry' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Save leftover' }));
+    await waitFor(() => expect(toast).toHaveBeenCalledWith('error', 'This load has changed since you opened it'));
+  });
+
+  it('returns to the job when its linked tank cannot be opened, and ignores a link that names no real job', async () => {
+    api.loadFieldLoad.mockRejectedValue(new Error('FIELD_LOAD_ALREADY_INVOICED'));
+    const first = open(`/mixer?load=${id}&job=${jobId}`);
+    expect(await screen.findByText('Job page')).toBeInTheDocument();
+    expect(toast).toHaveBeenCalledWith('error', expect.any(String));
+    first.unmount();
+    api.loadFieldLoad.mockResolvedValue(load());
+    open(`/mixer?load=${id}&job=../settings`);
+    expect(await screen.findByRole('button', { name: 'Back to jobs' })).toBeInTheDocument();
+  });
+
   it("does not offer it on a closed job, where the leftover follows the correction", async () => {
     api.loadMixableJobs.mockResolvedValue([]);
     api.loadFieldLoad.mockResolvedValue(corrected);
-    open(`/mixer?load=${id}&job=j-1`);
-    fireEvent.click(await screen.findByRole('button', { name: 'Back to the job' }));
+    open(`/mixer?load=${id}&job=${jobId}`);
+    const back = await screen.findByRole('button', { name: 'Back to the job' });
     expect(screen.queryByRole('button', { name: 'Record leftover again' })).not.toBeInTheDocument();
+    fireEvent.click(back);
     expect(await screen.findByText('Job page')).toBeInTheDocument();
     expect(api.loadFieldLoad).toHaveBeenCalledTimes(1);
   });

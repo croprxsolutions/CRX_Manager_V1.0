@@ -24,7 +24,7 @@ function TankCard({ tank, flags, rig, product, fixTo }: {
     <li className={`rounded-lg border p-3 text-sm ${flags.length > 0 ? 'border-amber-200 bg-amber-50' : 'border-gray-200'}`}>
       <div className="flex flex-wrap items-center justify-between gap-2">
         <span className="font-medium text-nav-dark">{tankCode(tank.load_id)}{rig ? ` · ${rig}` : ''} · mixed {when(tank.confirmed_at)}</span>
-        {flags.length > 0 && <Badge variant="warning">Needs a look</Badge>}
+        {flags.length > 0 && <Badge variant="warning" normalCase>Needs a look</Badge>}
       </div>
       {flags.map((flag) => <p key={flag.code} className="mt-1 text-nav-dark">{tankFlagText(flag)}</p>)}
       <p className="mt-1 text-secondary">
@@ -50,14 +50,14 @@ export default function FieldJobTankLog({ reading, rigName, canCorrect }: {
   const flagged = usage.tanks.filter((tank) => flagsOf(tank).length > 0);
   const shown = all ? [...flagged, ...usage.tanks.filter((tank) => !flagged.includes(tank))] : flagged;
   const listed = new Map(usage.products.map((p) => [p.product_id, { name: p.product_name, unit: p.unit }]));
-  const product = (id: string) => listed.get(id) ?? { name: otherProducts.get(id) ?? 'Another product', unit: null };
+  const product = (id: string) => listed.get(id) ?? otherProducts.get(id) ?? { name: 'Another product', unit: null };
   const rest = usage.tanks.length - flagged.length;
   return (
     <div className="space-y-2">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <h4 className="font-medium text-nav-dark">Tanks ({usage.tanks.length})</h4>
         {rest > 0 && (
-          <Button size="sm" variant="ghost" aria-expanded={all} onClick={() => setAll(!all)}>
+          <Button size="sm" variant="ghost" className="min-h-11" aria-expanded={all} onClick={() => setAll(!all)}>
             {all ? (flagged.length > 0 ? 'Show only tanks needing a look' : 'Hide tanks') : 'Show all tanks'}
           </Button>
         )}

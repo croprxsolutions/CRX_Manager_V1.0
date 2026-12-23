@@ -6,6 +6,7 @@ import Badge from '../ui/Badge';
 import Button from '../ui/Button';
 import ConfirmModal from '../ui/ConfirmModal';
 import ReasonModal from '../ui/ReasonModal';
+import { useToast } from '../ui/Toast';
 import { assertRpcResult, supabaseUntyped } from '../../lib/db';
 import { billableChanges, when, type FieldJobUsage, type UsageCorrection } from './fieldJobUsageModel';
 import type { FieldJobWork } from './fieldWorkReviewModel';
@@ -18,19 +19,33 @@ const finishMessage = (work: FieldJobWork, invoiced: boolean) => [
   invoiced ? 'The invoice does not change. If the amounts changed, the job is marked so you can adjust the billing yourself.' : '',
 ].filter(Boolean).join(' ');
 
+const fixHint = (isAdmin: boolean, invoiced: boolean) => {
+  if (invoiced) return 'Fix the passes or closed acres below, then finish. The tanks of an invoiced job cannot be corrected.';
+  return isAdmin ? 'Fix the passes, closed acres or tanks below, then finish.' : 'Fix the passes or closed acres below, then finish. Only an admin can correct a tank.';
+};
+
 /** The banner while a correction is open: why, what can be changed, what still stops Finish, and Finish itself. */
-export function OpenCorrection({ work, usage, canFinish, hasUnsavedEdits, busy, onRecheck, send }: {
-  work: FieldJobWork; usage: FieldJobUsage | null; canFinish: boolean; hasUnsavedEdits: boolean; busy: boolean;
+export function OpenCorrection({ work, usage, isAdmin, canFinish, hasUnsavedEdits, busy, onRecheck, send }: {
+  work: FieldJobWork; usage: FieldJobUsage | null; isAdmin: boolean; canFinish: boolean; hasUnsavedEdits: boolean; busy: boolean;
   /** Reads the job again; resolves to a mark of its passes, or null when it could not be read or can no longer finish. */
   onRecheck: () => Promise<string | null>; send: Send;
 }) {
+  const { toast } = useToast();
   const [seen, setSeen] = useState<string | null>(null);
+  // A job edit withdraws an open confirmation for good; it must not come back once the edit is saved.
+  if (hasUnsavedEdits && seen !== null) setSeen(null);
   const correction = usage?.corrections.find((c) => c.id === usage.open_correction_id);
   if (!usage || !correction) return null;
-  const finish = async () => {
-    // Finish takes no version: if the passes moved since the confirmation opened, show it again on the new numbers.
+  const notFinished = () => toast('error', 'The correction is not finished. Check what the job shows now, then press Finish correction again.');
+  const ask = async () => {
     const now = await onRecheck();
-    if (now === null || now !== seen) { setSeen(null); return; }
+    setSeen(now);
+    if (now === null) notFinished();
+  };
+  const finish = async () => {
+    // Finish takes no version: if the passes moved since the confirmation opened, say so and start over on the new numbers.
+    const now = await onRecheck();
+    if (now === null || now !== seen) { setSeen(null); notFinished(); return; }
     await send('finish_field_job_correction', async (key) => { const r = await supabaseUntyped.rpc('finish_field_job_correction',
       { p_job_id: usage.job_id, p_correction_id: correction.id, p_idempotency_key: key }); replyOf(r); return assertRpcResult<Ok>(r.data, 'finish_field_job_correction'); },
       ['finish_field_job_correction', usage.job_id, correction.id], 'Correction finished.');
@@ -41,7 +56,7 @@ export function OpenCorrection({ work, usage, canFinish, hasUnsavedEdits, busy, 
       <p className="font-medium">Being corrected since {when(correction.opened_at)}{correction.opened_by_name ? ` by ${correction.opened_by_name}` : ''}</p>
       <p>Reason: {correction.reason}</p>
       {canFinish
-        ? <p>Fix the passes, closed acres or tanks below, then finish. If nothing needs to change, finish without changing anything.</p>
+        ? <p>{fixHint(isAdmin, usage.invoiced)} If nothing needs to change, finish without changing anything.</p>
         : <p>This job is invoiced, so only an admin can change it or finish the correction.</p>}
       {work.close_blockers.length > 0 && (
         <div>
@@ -51,10 +66,10 @@ export function OpenCorrection({ work, usage, canFinish, hasUnsavedEdits, busy, 
       )}
       {canFinish && hasUnsavedEdits && <p>Save or discard your job edits before finishing: the correction works from the saved job.</p>}
       {canFinish && (
-        <Button disabled={busy || hasUnsavedEdits || work.close_blockers.length > 0} onClick={() => { void onRecheck().then(setSeen); }}>Finish correction</Button>
+        <Button disabled={busy || hasUnsavedEdits || work.close_blockers.length > 0} onClick={() => { void ask(); }}>Finish correction</Button>
       )}
       <ConfirmModal
-        open={seen !== null && !hasUnsavedEdits}
+        open={seen !== null}
         onClose={() => { if (!busy) setSeen(null); }}
         onConfirm={() => { void finish(); }}
         title="Finish this correction?"
@@ -69,6 +84,7 @@ export function OpenCorrection({ work, usage, canFinish, hasUnsavedEdits, busy, 
 
 export function StartCorrection({ usage, hasUnsavedEdits, busy, send }: { usage: FieldJobUsage; hasUnsavedEdits: boolean; busy: boolean; send: Send }) {
   const [asking, setAsking] = useState(false);
+  if (hasUnsavedEdits && asking) setAsking(false);
   const start = (reason: string) => {
     void send('start_field_job_correction', async (key) => { const r = await supabaseUntyped.rpc('start_field_job_correction',
       { p_job_id: usage.job_id, p_reason: reason, p_idempotency_key: key }); replyOf(r); return assertRpcResult<Ok>(r.data, 'start_field_job_correction'); },
@@ -80,7 +96,7 @@ export function StartCorrection({ usage, hasUnsavedEdits, busy, send }: { usage:
       <Button variant="secondary" disabled={busy || hasUnsavedEdits} onClick={() => setAsking(true)}>Correct job</Button>
       {hasUnsavedEdits && <p className="text-sm text-nav-dark">Save or discard your job edits before correcting: the correction works from the saved job.</p>}
       <ReasonModal
-        open={asking && !hasUnsavedEdits}
+        open={asking}
         onClose={() => { if (!busy) setAsking(false); }}
         onConfirm={start}
         title="Correct this job?"
@@ -99,12 +115,12 @@ function PastCorrection({ correction: c }: { correction: UsageCorrection }) {
     <li className="rounded-lg border border-gray-200 p-3 text-sm">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <span className="font-medium text-nav-dark">{when(c.opened_at)}{c.opened_by_name ? `, ${c.opened_by_name}` : ''}</span>
-        {c.usage_changed ? <Badge variant="warning">Usage changed</Badge> : <Badge>Usage not changed</Badge>}
+        {c.usage_changed ? <Badge variant="warning" normalCase>Usage changed</Badge> : <Badge normalCase>Usage not changed</Badge>}
       </div>
       <p className="mt-1 text-nav-dark">Reason: {c.reason}</p>
       {c.usage_changed && (
         <p className="mt-1 text-nav-dark">
-          {changes.length > 0 ? `Amount to bill: ${changes.join('; ')}.` : 'Sprayed acres moved between fields or payers.'}
+          {changes.length > 0 ? `Amount to bill: ${changes.join('; ')}.` : 'The sprayed acres changed; the amounts to bill are the same or not decided yet.'}
           {c.had_invoice && ' The job was already invoiced, and the invoice was not changed.'}
         </p>
       )}

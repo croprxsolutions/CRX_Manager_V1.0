@@ -14,7 +14,17 @@ const pdf = vi.hoisted(() => ({
 }));
 vi.mock('../../lib/orderSummaryPdf', () => ({ generateOrderSummaryPdf: pdf.generateSummary, downloadOrderSummaryPdf: pdf.downloadSummary }));
 vi.mock('../../lib/orderPickListPdf', () => ({ generatePickListPdf: pdf.generatePick, downloadPickListPdf: pdf.downloadPick }));
-vi.mock('../quotes/PdfPagePreview', () => ({ default: ({ title }: { title: string }) => <div data-testid="pdf-preview">{title}</div> }));
+// Each mount gets its own number, so a test can tell a fresh preview from one that kept the last PDF's pages.
+const mounts = vi.hoisted(() => ({ n: 0 }));
+vi.mock('../quotes/PdfPagePreview', async () => {
+  const { useState } = await import('react');
+  return {
+    default: function MockPreview({ title }: { title: string }) {
+      const [mount] = useState(() => ++mounts.n);
+      return <div data-testid="pdf-preview" data-mount={mount}>{title}</div>;
+    },
+  };
+});
 const toast = vi.hoisted(() => vi.fn());
 vi.mock('../ui/Toast', () => ({ useToast: () => ({ toast }) }));
 vi.mock('../../lib/sentry', () => ({ Sentry: { captureException: vi.fn() } }));
@@ -28,7 +38,7 @@ const SUMMARY = { order_number: 'ORD-2210', items: [] } as never;
 const PICK = { order_number: 'ORD-2210', items: [] } as never;
 const fakeDoc = { output: () => new Blob(['%PDF']) };
 
-function Harness({ defaultOn = true, getSummaryData = () => Promise.resolve(SUMMARY) }: { defaultOn?: boolean; getSummaryData?: (withManufacturer: boolean) => Promise<never> }) {
+function Harness({ defaultOn = true, getSummaryData = () => Promise.resolve(SUMMARY), getPickListData = () => Promise.resolve(PICK) }: { defaultOn?: boolean; getSummaryData?: (withManufacturer: boolean) => Promise<never>; getPickListData?: (withManufacturer: boolean) => Promise<never> }) {
   const [open, setOpen] = useState(false);
   return (
     <>
@@ -40,7 +50,7 @@ function Harness({ defaultOn = true, getSummaryData = () => Promise.resolve(SUMM
         subtitle="ZZ Test Farms (fake) · 6 products"
         defaultShowManufacturer={defaultOn}
         getSummaryData={getSummaryData}
-        getPickListData={() => Promise.resolve(PICK)}
+        getPickListData={getPickListData}
       />
     </>
   );
@@ -215,6 +225,29 @@ describe('PrintOrderDialog', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Download PDF' }));
     await waitFor(() => expect(toast).toHaveBeenCalledWith('error', 'Failed to generate PDF'));
     expect(pdf.downloadSummary).not.toHaveBeenCalled();
+  });
+
+  // Sol r1 MED 4: Download prints stock as it is at click time, as the one-click print does.
+  it('Download reads the pick list data again at click time; the preview read is not reused', async () => {
+    const pickRead = vi.fn(() => Promise.resolve(PICK));
+    render(<Harness getPickListData={pickRead as never} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Print' }));
+    fireEvent.click(screen.getByRole('radio', { name: 'Pick list' }));
+    await screen.findByTestId('pdf-preview');
+    expect(pickRead).toHaveBeenCalledTimes(1);
+    fireEvent.click(screen.getByRole('button', { name: 'Download PDF' }));
+    await waitFor(() => expect(pdf.downloadPick).toHaveBeenCalled());
+    expect(pickRead).toHaveBeenCalledTimes(2);
+  });
+
+  // Sol r1 MED 5: a switch never shows the previous PDF's pages under the new choice.
+  it('a new PDF gets a fresh preview, so the previous pages are never drawn under the new choice', async () => {
+    openDialog(true);
+    const first = (await screen.findByTestId('pdf-preview')).getAttribute('data-mount');
+    fireEvent.click(chip());
+    await waitFor(() => expect(pdf.generateSummary).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(screen.getByTestId('pdf-preview').getAttribute('data-mount')).not.toBe(first));
+    expect(screen.getAllByTestId('pdf-preview')).toHaveLength(1);
   });
 
   it("hides the old preview while the new one builds, so it can't be read under the new choice", async () => {

@@ -53,7 +53,7 @@ function PrintOptions({ defaultShowManufacturer, getSummaryData, getPickListData
   const [kind, setKind] = useState<DocKind>('summary');
   const [showManufacturer, setShowManufacturer] = useState(defaultShowManufacturer);
   const [showPreview, setShowPreview] = useState(false);
-  const [blob, setBlob] = useState<{ pdf: Blob; title: string } | null>(null);
+  const [blob, setBlob] = useState<{ pdf: Blob; title: string; seq: number } | null>(null);
   const [preview, setPreview] = useState<'building' | 'ready' | 'failed'>('building');
   // Try again bumps this to rebuild the preview (and reread anything that failed).
   const [attempt, setAttempt] = useState(0);
@@ -81,7 +81,7 @@ function PrintOptions({ defaultShowManufacturer, getSummaryData, getPickListData
           ? await generateOrderSummaryPdf(await summaryData(), options)
           : await generatePickListPdf(await pickData(), options);
         if (cancelled) return;
-        setBlob({ pdf: doc.output('blob'), title: kind === 'summary' ? 'Order summary' : 'Pick list' });
+        setBlob((prev) => ({ pdf: doc.output('blob'), title: kind === 'summary' ? 'Order summary' : 'Pick list', seq: (prev?.seq ?? 0) + 1 }));
         setPreview('ready');
       } catch (err: unknown) {
         if (cancelled) return;
@@ -99,7 +99,8 @@ function PrintOptions({ defaultShowManufacturer, getSummaryData, getPickListData
     try {
       const options = { showManufacturer };
       if (kind === 'summary') await downloadOrderSummaryPdf(await summaryData(), options);
-      else await downloadPickListPdf(await pickData(), options);
+      // Stock is read at click time, as the one-click print does: the preview's read may be stale (Sol r1).
+      else await downloadPickListPdf(await getPickListData(showManufacturer), options);
       toast('success', kind === 'summary' ? 'Order summary downloaded' : 'Pick list downloaded');
       setDownloading(false);
       onClose();
@@ -200,10 +201,11 @@ function PrintOptions({ defaultShowManufacturer, getSummaryData, getPickListData
             {preview === 'building' ? 'Building PDF…' : ''}
           </div>
           {preview === 'failed' && <LoadFailedState title="The PDF could not be built" onRetry={() => setAttempt((n) => n + 1)} />}
-          {/* The last pages stay mounted (no flash) but hidden until the new choice's pages are drawn. */}
+          {/* The last pages stay mounted but hidden while the new PDF builds; each new PDF gets a fresh preview
+              (keyed), which shows its own loading state, so the previous pages are never drawn under the new choice. */}
           {blob && (
             <div aria-hidden={preview !== 'ready'} className={preview === 'ready' ? '' : preview === 'failed' ? 'hidden' : 'invisible'}>
-              <PdfPagePreview blob={blob.pdf} title={blob.title} />
+              <PdfPagePreview key={blob.seq} blob={blob.pdf} title={blob.title} />
             </div>
           )}
         </div>

@@ -1,6 +1,6 @@
 # Behavior contract: a split invoice save whose reply was lost (#2912)
 
-First read at 0da5c28ddc; read again on the Cancel draft branch with its database rule (#4430, `20270501110000`). Screen only: this change adds no migration of its own. It replaces a first attempt that was never pushed.
+First read at 0da5c28ddc; read again on the Cancel draft branch with its database rule (#4430, `20270502120000`). Screen only: this change adds no migration of its own. It replaces a first attempt that was never pushed.
 
 ## Facts
 - The page learns a saved split's id only from the reply. If the reply is lost and a line is then corrected, the server refuses

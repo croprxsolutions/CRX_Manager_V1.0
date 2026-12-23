@@ -1,4 +1,4 @@
--- Reverse of 20270501110000_split_draft_cancel_and_resave_guard. Run as ONE transaction (psql -1), after the screen is rolled back.
+-- Reverse of 20270502120000_split_draft_cancel_and_resave_guard. Run as ONE transaction (psql -1), after the screen is rolled back.
 -- Puts back the 20260720233000 save function byte for byte and the 20270430110100 activity_insert policy, and removes
 -- cancel_field_app_split_draft and the split draft trigger on invoices. Cancelled invoices and their Timeline entries stay as they are. Changes no rows.
 SET LOCAL lock_timeout = '5s';

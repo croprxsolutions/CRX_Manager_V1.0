@@ -259,7 +259,7 @@ export const RpcErrorCodes = {
   // screen sent no version.
   INVOICE_CHANGED_SINCE_LOADED: 'INVOICE_CHANGED_SINCE_LOADED',
   INVOICE_VERSION_REQUIRED: 'INVOICE_VERSION_REQUIRED',
-  // save_field_app_split_invoice / cancel_field_app_split_draft (20270501110000)
+  // save_field_app_split_invoice / cancel_field_app_split_draft (20270502120000)
   SPLIT_DRAFT_CLOSED: 'SPLIT_DRAFT_CLOSED',
   SPLIT_CANCEL_POSTED: 'SPLIT_CANCEL_POSTED',
   SPLIT_CANCEL_NOTHING_LEFT: 'SPLIT_CANCEL_NOTHING_LEFT',

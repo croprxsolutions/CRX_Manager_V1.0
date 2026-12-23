@@ -1,5 +1,5 @@
 -- Written 2026-12-22. STATUS: NOT APPLIED (local candidate). Apply status is tracked only in
--- docs/reference/migrations.d/20270501110000_split_draft_cancel_and_resave_guard.md.
+-- docs/reference/migrations.d/20270502120000_split_draft_cancel_and_resave_guard.md.
 --
 -- WHY (#4430, #4461; Mason, 2026-12-22): an admin cancels a whole saved split draft, and a split that was cancelled stays cancelled.
 --

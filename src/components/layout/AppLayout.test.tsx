@@ -1,6 +1,6 @@
-import { describe, it, expect, vi } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { act, fireEvent, render, screen } from '@testing-library/react';
-import { MemoryRouter } from 'react-router-dom';
+import { MemoryRouter, RouterProvider, createBrowserRouter, useLocation } from 'react-router-dom';
 
 vi.mock('./Sidebar', () => ({
   default: ({ mobileOpen }: { mobileOpen: boolean }) => (
@@ -97,5 +97,61 @@ describe('AppLayout', () => {
     renderLayout();
     fireEvent.keyDown(document, { key: 'k', ctrlKey: true });
     expect(screen.getByTestId('palette')).toHaveAttribute('data-open', 'true');
+  });
+});
+
+// Pages that start afresh on a new address entry (New PO, New Quote, the new field invoice) read this key (#4419).
+function PageEntry() {
+  const { key, state } = useLocation();
+  return <><p data-testid="entry">{key}|{JSON.stringify(state)}</p><input aria-label="First field" /></>;
+}
+
+describe('the "Skip to main content" link', () => {
+  let router: ReturnType<typeof createBrowserRouter>;
+  const link = () => screen.getByRole('link', { name: 'Skip to main content' });
+  const main = () => screen.getByRole('main');
+  // A real link press reaches the router a moment later, so give it time to arrive.
+  const press = (init: MouseEventInit = {}) => act(async () => {
+    link().focus();
+    link().dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, ...init }));
+    await new Promise((resolve) => { setTimeout(resolve, 20); });
+  });
+
+  beforeEach(async () => {
+    window.history.replaceState(null, '', '/list');
+    router = createBrowserRouter([{ element: <AppLayout />, children: [{ path: '*', element: <PageEntry /> }] }]);
+    render(<RouterProvider router={router} />);
+    await act(async () => { await router.navigate('/form?from=list', { state: { duplicateFrom: 'invented' } }); });
+  });
+  afterEach(() => { router.dispose(); window.history.replaceState(null, '', '/'); });
+
+  it('moves focus to the content and leaves the address entry alone, on every press', async () => {
+    const entry = screen.getByTestId('entry').textContent;
+    const entries = window.history.length;
+    for (let time = 1; time <= 2; time++) {
+      await press();
+      expect(main()).toHaveFocus();
+      expect(window.location.href).toMatch(/\/form\?from=list$/);
+      expect(window.history.length).toBe(entries);
+      expect(screen.getByTestId('entry')).toHaveTextContent(entry!);
+    }
+  });
+
+  it('leaves the content area unfocusable again once focus moves on', async () => {
+    expect(main()).not.toHaveAttribute('tabindex');
+    await press();
+    expect(main()).toHaveAttribute('tabindex', '-1');
+    act(() => screen.getByLabelText('First field').focus());
+    expect(main()).not.toHaveAttribute('tabindex');
+  });
+
+  it.each(['ctrlKey', 'shiftKey', 'metaKey', 'altKey'])('leaves a press with %s to the browser', async (modifier) => {
+    let handled = true;
+    // Read the result, then stop jsdom from following the link itself.
+    const read = (event: Event) => { handled = event.defaultPrevented; event.preventDefault(); };
+    window.addEventListener('click', read, { once: true });
+    await press({ [modifier]: true });
+    expect(handled).toBe(false);
+    expect(link()).toHaveFocus();
   });
 });

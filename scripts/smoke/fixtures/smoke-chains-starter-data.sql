@@ -26,6 +26,7 @@ INSERT INTO public.warehouses (name, is_active) SELECT 'Main Warehouse', true
 SET session_replication_role = origin;
 
 -- Products are priced through the app's own preview and apply calls, signed in as the first admin. The fifth has no stock row.
+-- Fixed ids that sort first: many chains take the first active product by id, and must get the same one on every run.
 SET ROLE postgres;
 DO $$
 DECLARE v_admin uuid; v_p uuid; v_res jsonb; r record; v_quoted record;
@@ -36,8 +37,8 @@ BEGIN
   FOR r IN SELECT * FROM (VALUES (1, 'Governed Product 1', '6.00'), (2, 'Governed Product 2', '8.00'), (3, 'Governed Product 3', '9.00'),
       (4, 'Governed Product 4', '24.00'), (5, 'Product Without Stock Row', '7.00')) AS t(n, label, cost) LOOP
     PERFORM set_config('crx.pricing_mode', '', true);
-    INSERT INTO products (product_name, unit_size, product_form, inventory_unit, created_at)
-      VALUES ('[PROVER] ' || r.label, 'Gal', 'liquid', 'Gal', now() - make_interval(hours => 10 - r.n)) RETURNING id INTO v_p;
+    INSERT INTO products (id, product_name, unit_size, product_form, inventory_unit, created_at)
+      VALUES (('00000000-0000-4000-8000-0000000000f' || r.n)::uuid, '[PROVER] ' || r.label, 'Gal', 'liquid', 'Gal', now() - make_interval(hours => 10 - r.n)) RETURNING id INTO v_p;
     v_res := preview_product_pricing_changes('product_page', NULL, jsonb_build_array(jsonb_build_object(
       'product_id', v_p, 'row_version', (SELECT pricing_version FROM products WHERE id = v_p), 'pricing_mode', 'margin_driven',
       'new_cost', r.cost, 'tier1_margin_percent', '20', 'tier2_margin_percent', '25', 'tier3_margin_percent', '30',

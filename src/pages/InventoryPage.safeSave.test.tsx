@@ -71,6 +71,8 @@ let server: {
   /** null: the read fails. */
   holds: unknown[] | null;
   stock: () => Reply | Promise<Reply>;
+  /** The names of the people who made the holds. */
+  names: () => Reply | Promise<Reply>;
 };
 
 /** Waits that pass at once, in milliseconds. */
@@ -87,7 +89,7 @@ function table(name: string) {
   }
   chain.maybeSingle = () => answering(name === 'inventory' ? server.row : () => ({ data: null, error: null }));
   const rows = name === 'products' ? [product('a'), product('b')] : name === 'inventory_holds' ? server.holds : [];
-  chain.then = (resolve: (value: unknown) => void) =>
+  chain.then = (resolve: (value: unknown) => void) => name === 'profile_public_view' ? answering(server.names).then(resolve) :
     Promise.resolve(rows ? { data: rows, error: null, count: rows.length } : { ...LOST, count: null }).then(resolve);
   return chain;
 }
@@ -102,6 +104,7 @@ function byHand() {
 
 /** Two presses before the page can draw the first one, so a disabled button does not hide a missing guard. */
 const pressTwice = (button: HTMLElement) => act(async () => { button.click(); button.click(); });
+const namesAsked = () => mocks.from.mock.calls.filter(([name]) => name === 'profile_public_view').length;
 const stockReads = () => callsTo('get_inventory_position').length;
 
 const page = () => <MemoryRouter><InventoryPage /></MemoryRouter>;
@@ -145,6 +148,7 @@ beforeEach(() => {
     row: () => ({ data: { id: 'inv-new', quantity_available: 100 }, error: null }),
     holds: [hold('a'), hold('b')],
     stock: () => ({ data: [position('a'), position('b')], error: null }),
+    names: () => ({ data: [], error: null }),
   };
   mocks.from.mockImplementation(table);
   mocks.rpc.mockImplementation((name: string, args: Args) => answering(() => (
@@ -371,8 +375,11 @@ describe('Add Inventory', () => {
     await fillAdd('A');
     pressIn('Add Inventory');
     await within(addWindow()).findByRole('button', { name: 'Try again' });
+    let reads = stockReads();
     pressIn('Cancel');
-    const reads = stockReads();
+    // Closed without an answer: the list is where the person looks next.
+    await waitFor(() => expect(stockReads()).toBe(reads + 1));
+    reads = stockReads();
     const lookup = byHand();
     server.rpc.get_request_status = () => lookup.promise;
     fireEvent.click(screen.getByRole('button', { name: 'Add Inventory' }));
@@ -380,6 +387,22 @@ describe('Add Inventory', () => {
     await lookup.give(status('saved', 'inv-new'));
     await within(addWindow()).findByText(/last inventory record you added went through/i);
     await waitFor(() => expect(stockReads()).toBe(reads + 2));
+  });
+
+  it('a list that cannot be read is emptied after a finished add, and kept when it only has to be checked', async () => {
+    server.rpc.manual_inventory_add = () => LOST;
+    await open();
+    await fillAdd();
+    pressIn('Add Inventory');
+    const retry = await within(addWindow()).findByRole('button', { name: 'Try again' });
+    server.stock = () => LOST;
+    server.rpc.manual_inventory_add = () => refusal('Inventory record already exists');
+    fireEvent.click(retry);
+    expect(await screen.findByText(/^The inventory list could not be refreshed/)).toBeInTheDocument();
+    expect(said('error').filter((message) => message.startsWith('Failed to load'))).toEqual([]);
+    server.rpc.manual_inventory_add = () => added();
+    pressIn('Add Inventory');
+    await waitFor(() => expect(said('error')).toContain('Failed to load inventory. Please try again.'));
   });
 
   it('the "deleted since" message is about its own product only', async () => {
@@ -546,10 +569,55 @@ describe('Release a hold', () => {
     server.holds = null;
     release();
     fireEvent.click(await screen.findByRole('button', { name: /^Dismiss/ }));
-    await waitFor(() => expect(said('warning').filter((message) => message.includes('may be out of date'))).toHaveLength(2));
+    expect(await screen.findByText('The inventory list and Active Holds could not be refreshed and may be out of date.')).toBeInTheDocument();
     expect(screen.getAllByRole('spinbutton')[0]).toHaveValue(7);
     expect(screen.getByText('Farm A')).toBeInTheDocument();
     expect(said('error')).toEqual([]);
+    // The note stays until a read succeeds, and names only the list it is about.
+    server.stock = () => ({ data: [position('a'), position('b')], error: null });
+    fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
+    expect(await screen.findByText('Active Holds could not be refreshed and may be out of date.')).toBeInTheDocument();
+    server.holds = [hold('b')];
+    server.stock = () => LOST;
+    fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
+    expect(await screen.findByText('The inventory list could not be refreshed and may be out of date.')).toBeInTheDocument();
+    expect(screen.queryByText('Farm A')).toBeNull();
+    server.stock = () => ({ data: [position('a'), position('b')], error: null });
+    fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
+    await waitFor(() => expect(screen.queryByText(/may be out of date/)).toBeNull());
+  });
+
+  it('lists already emptied are not also called out of date', async () => {
+    server.rpc.release_inventory_hold = ({ p_hold_id }) => (p_hold_id === 'hold-a' ? LOST : released('hold-b'));
+    await open();
+    release(0);
+    const dismiss = await screen.findByRole('button', { name: /^Dismiss/ });
+    server.stock = () => LOST;
+    server.holds = null;
+    release(0);
+    await waitFor(() => expect(said('error')).toHaveLength(2));
+    const reads = stockReads();
+    fireEvent.click(dismiss);
+    await waitFor(() => expect(stockReads()).toBe(reads + 1));
+    await act(async () => { await Promise.resolve(); });
+    expect(screen.queryByText(/may be out of date/)).toBeNull();
+  });
+
+  it('holds known to be out of date are still emptied when a failed read overtakes them waiting for names', async () => {
+    const names = byHand();
+    server.rpc.release_inventory_hold = ({ p_hold_id }) => (p_hold_id === 'hold-a' ? LOST : released('hold-b'));
+    await open();
+    release(0);
+    const dismiss = await screen.findByRole('button', { name: /^Dismiss/ });
+    server.holds = [{ ...hold('a'), created_by: 'admin-1' }];
+    server.names = () => names.promise;
+    release(0);
+    await waitFor(() => expect(namesAsked()).toBe(1));
+    server.holds = null;
+    fireEvent.click(dismiss);
+    await waitFor(() => expect(said('error')).toEqual(['Failed to load inventory holds.']));
+    await names.give({ data: [], error: null });
+    expect(screen.queryByText('Farm B')).toBeNull();
   });
 
   it('a list known to be out of date is still emptied when an unclear line reloads over it', async () => {
@@ -582,6 +650,19 @@ describe('Release a hold', () => {
     await save.give(released('hold-a'));
     await waitFor(() => expect(said('success')).toEqual(['Hold released: Product A, 5, Farm A']));
     await waitFor(() => expect(screen.queryByText('Farm A')).toBeNull());
+  });
+
+  it('a page opened since empties a list it cannot read after such a release', async () => {
+    const save = byHand();
+    server.rpc.release_inventory_hold = () => save.promise;
+    const view = await open();
+    release();
+    await waitFor(() => expect(callsTo('release_inventory_hold')).toHaveLength(1));
+    view.unmount();
+    await open();
+    server.holds = null;
+    await save.give(released('hold-a'));
+    await waitFor(() => expect(said('error')).toEqual(['Failed to load inventory holds.']));
   });
 
   it('a late answer after leaving for another page reads no list and shows no list error', async () => {

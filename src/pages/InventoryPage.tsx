@@ -271,6 +271,9 @@ export default function InventoryPage() {
   const earlierAddedId = addSave.earlier?.state === 'saved' ? addSave.earlier.recordId : null;
   // Releases and deletes that are not settled yet, one line each.
   const [stockActions, setStockActions] = useState<StockAction[]>([]);
+  // The list on screen could not be refreshed and may be out of date.
+  const [stockIsOld, setStockIsOld] = useState(false);
+  const [holdsAreOld, setHoldsAreOld] = useState(false);
   const [productSearch, setProductSearch] = useState('');
   const [holdsExpanded, setHoldsExpanded] = useState(true);
 
@@ -367,8 +370,8 @@ export default function InventoryPage() {
   const inventoryRequestId = useRef(0);
   // Whether a failed load empties the grid. Stays true until a load ends, in case a `keepOld` one overtakes this one.
   const emptyGridOnFailure = useRef(false);
-  /** False when a `keepOld` load failed: the old list is still there. */
-  const loadInventory = useCallback(async (keepOld = false): Promise<boolean> => {
+  /** `keepOld`: when it fails, the list stays and a note says that it may be out of date. */
+  const loadInventory = useCallback(async (keepOld = false): Promise<void> => {
     const requestId = ++inventoryRequestId.current;
     if (!keepOld) emptyGridOnFailure.current = true;
     const forAdmin = isAdmin;
@@ -376,7 +379,7 @@ export default function InventoryPage() {
     // RPC computes net_position = available - prebooked + on_order server-side
     // and returns holds_qty / planned_qty / delivered_ytd alongside.
     const { data, error } = await supabase.rpc('get_inventory_position');
-    if (requestId !== inventoryRequestId.current) return true;
+    if (requestId !== inventoryRequestId.current) return;
     const mayEmpty = emptyGridOnFailure.current;
     emptyGridOnFailure.current = false;
 
@@ -388,7 +391,8 @@ export default function InventoryPage() {
       validateInventoryPositionShape(positions);
     } catch (loadErr) {
       Sentry.captureException(loadErr, { tags: { source: 'fetch', page: 'inventory' } });
-      if (!mayEmpty) return false;
+      setStockIsOld(!mayEmpty);
+      if (!mayEmpty) return;
       toast('error', 'Failed to load inventory. Please try again.');
       setInventory([]);
       setLocations([]);
@@ -397,7 +401,7 @@ export default function InventoryPage() {
       setSelectedIds(new Set());
       setInventoryFailed(true);
       setLoading(false);
-      return true;
+      return;
     }
 
     const rows: InventoryRow[] = positions.map((p) => ({
@@ -435,10 +439,10 @@ export default function InventoryPage() {
     setInventory(rows);
     setInventoryForAdmin(forAdmin);
     setInventoryFailed(false);
+    setStockIsOld(false);
     setLoading(false);
-    return true;
   }, [isAdmin, toast]);
-  const newestLoad = useRef<Promise<boolean>>(Promise.resolve(true));
+  const newestLoad = useRef<Promise<void>>(Promise.resolve());
   const fetchInventory = useCallback((keepOld = false) => {
     const load = loadInventory(keepOld);
     newestLoad.current = load;
@@ -470,8 +474,7 @@ export default function InventoryPage() {
   // Only the newest holds read may set state (a refresh after a write can overlap an older one).
   const holdsRequestId = useRef(0);
   const emptyHoldsOnFailure = useRef(false);
-  /** False when a `keepOld` read failed: the old holds are still there. */
-  const fetchHolds = useCallback(async (keepOld = false): Promise<boolean> => {
+  const fetchHolds = useCallback(async (keepOld = false): Promise<void> => {
     const requestId = ++holdsRequestId.current;
     if (!keepOld) emptyHoldsOnFailure.current = true;
     // PR-07 follow-up: dropped creator FK embed; resolved via profile_public_view.
@@ -485,17 +488,18 @@ export default function InventoryPage() {
       .eq('is_active', true)
       .or(`expires_at.is.null,expires_at.gte.${localToday()}`)
       .order('created_at', { ascending: false });
-    if (requestId !== holdsRequestId.current) return true;
-    const mayEmpty = emptyHoldsOnFailure.current;
-    emptyHoldsOnFailure.current = false;
+    if (requestId !== holdsRequestId.current) return;
 
     if (error || !Array.isArray(data)) {
+      const mayEmpty = emptyHoldsOnFailure.current;
+      emptyHoldsOnFailure.current = false;
       Sentry.captureException(error ?? new Error('inventory holds read returned no list'), { tags: { source: 'fetch', page: 'inventory' } });
-      if (!mayEmpty) return false;
+      setHoldsAreOld(!mayEmpty);
+      if (!mayEmpty) return;
       toast('error', 'Failed to load inventory holds.');
       setHolds([]);
       setHoldsFailed(true);
-      return true;
+      return;
     }
 
     const creatorIds = [...new Set(
@@ -509,7 +513,7 @@ export default function InventoryPage() {
         .from('profile_public_view')
         .select('id, full_name')
         .in('id', creatorIds);
-      if (requestId !== holdsRequestId.current) return true;
+      if (requestId !== holdsRequestId.current) return;
       ((creators || []) as Array<{ id: string; full_name: string }>).forEach((p) => { creatorMap[p.id] = p.full_name; });
     }
 
@@ -520,15 +524,18 @@ export default function InventoryPage() {
       creator_name: h.created_by ? creatorMap[h.created_by] || 'Unknown' : 'Unknown',
     })) as HoldWithRelations[];
 
+    // Only now: a read that overtakes this one while it waits for the names must still know.
+    emptyHoldsOnFailure.current = false;
     setHolds(holdRows);
     setHoldsFailed(false);
-    return true;
+    setHoldsAreOld(false);
   }, [toast]);
-  // Unclear usually means the connection is down. Then the lists stay, and so does anything being typed in them.
-  useStockChanged(useCallback(async (certain: boolean) => {
-    const [stockRead, holdsRead] = await Promise.all([fetchInventory(!certain), fetchHolds(!certain)]);
-    if (!stockRead || !holdsRead) toast('warning', 'The lists on this page could not be refreshed, so they may be out of date.');
-  }, [fetchInventory, fetchHolds, toast]));
+  // Not certain usually means the connection is down. Then the lists stay, and so does anything being typed in them.
+  const refreshLists = useCallback((certain: boolean) => {
+    fetchInventory(!certain);
+    fetchHolds(!certain);
+  }, [fetchInventory, fetchHolds]);
+  useStockChanged(refreshLists);
 
   useEffect(() => {
     const recovered = receivePoIntent.unresolvedIntent;
@@ -687,6 +694,8 @@ export default function InventoryPage() {
   };
 
   const closeAddModal = () => {
+    // Closed without an answer: the list is where the person looks next.
+    if (addSave.phase === 'unknown') announceStockChanged(false);
     addVisitRef.current = null;
     setAddOpen(false);
     setAskAddAnyway(false);
@@ -1621,7 +1630,21 @@ export default function InventoryPage() {
   const holdPickerProducts = createHoldIntent.isIntentLocked ? filteredProducts : filteredProducts.filter((product) => product.is_active);
 
   // First in both views, so React keeps the lines (and their requests) while the page swaps between them.
-  const stockActionLines = <StockActionLines actions={stockActions} userId={profile?.id ?? ''} onEnd={endStockAction} reloadStock={reloadStock} />;
+  // An emptied list already says that it could not be loaded.
+  const oldLists = [stockIsOld && !inventoryFailed && 'The inventory list', holdsAreOld && !holdsFailed && 'Active Holds'].filter(Boolean);
+  const stockActionLines = (
+    <>
+      <StockActionLines actions={stockActions} userId={profile?.id ?? ''} onEnd={endStockAction} reloadStock={reloadStock} />
+      <div role="status">
+        {oldLists.length > 0 && (
+          <div className="mb-4 flex flex-col gap-3 rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-800 sm:flex-row sm:items-center sm:justify-between">
+            <p>{oldLists.join(' and ')} could not be refreshed and may be out of date.</p>
+            <Button size="sm" variant="secondary" onClick={() => refreshLists(false)}>Refresh</Button>
+          </div>
+        )}
+      </div>
+    </>
+  );
 
   if (loading) {
     return (

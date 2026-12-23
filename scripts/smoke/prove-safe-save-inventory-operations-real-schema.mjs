@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Proves 20270501230000_safe_save_inventory_operations on a disposable real-schema PostgreSQL (never production):
+ * Proves 20270502160000_safe_save_inventory_operations on a disposable real-schema PostgreSQL (never production):
  * the "did my save happen?" lookup and 30-day receipts for adding stock, releasing a hold and deleting an item.
  * Covers A1-A9 of docs/plans/2026-12-22-safe-save-inventory-CONTRACT.md.
  * Run: node scripts/smoke/prove-safe-save-inventory-operations-real-schema.mjs (needs Docker)
@@ -17,7 +17,7 @@ import {
   seedUsers, USERS,
 } from './undo-paths/harness.mjs';
 
-const CANDIDATE = '20270501230000_safe_save_inventory_operations.sql';
+const CANDIDATE = '20270502160000_safe_save_inventory_operations.sql';
 const MIGRATION = `supabase/migrations/${CANDIDATE}`;
 const REVERSE = 'scripts/smoke/safe-save-inventory-operations-reverse.sql';
 const { admin: ADMIN, rep: REP, driver: GONE } = USERS;

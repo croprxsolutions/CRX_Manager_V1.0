@@ -1,5 +1,5 @@
 -- ============================================================================
--- 20270501230000_safe_save_inventory_operations
+-- 20270502160000_safe_save_inventory_operations
 -- Safe-save rollout, batch P1, database part: the Inventory page can ask "did my save happen?" for adding stock,
 -- releasing a hold and deleting an item, and those three saves keep their receipt for 30 days.
 -- STATUS: NOT APPLIED. Main restamps at merge time. Must stay after 20270502130000_safe_save_request_status.

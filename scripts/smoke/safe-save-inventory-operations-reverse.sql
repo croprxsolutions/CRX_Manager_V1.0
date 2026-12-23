@@ -1,4 +1,4 @@
--- Rollback for 20270501230000_safe_save_inventory_operations. Run as ONE transaction (psql -1 with ON_ERROR_STOP).
+-- Rollback for 20270502160000_safe_save_inventory_operations. Run as ONE transaction (psql -1 with ON_ERROR_STOP).
 -- Restores the lookup and receipt trigger exactly as 20270502130000 wrote them, and the Add body from 20270417035000;
 -- drops _safe_save_id_field. Receipts already stored keep their date. Deletes no rows. The migration's ledger row
 -- stays: to go forward again, write a new migration.

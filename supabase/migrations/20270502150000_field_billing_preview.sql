@@ -324,7 +324,8 @@ REVOKE ALL ON FUNCTION public._field_job_billed_quantities(uuid) FROM PUBLIC, an
 -- the product's price day or its stock unit changes; a $0 price also until the billed quantity does. A lapsed $0 on a product
 -- that has a price asks again (free_lapsed): what was given free never stays free, or turns into a charge, unseen.
 -- cost_cents is today's catalog cost, NULL when missing or not whole cents (R9); it never leaves these private functions except to an admin, and neither does no_cost: a rep may see a $0 price, never
--- the product's no-cost mark (Mason, 2026-12-21), so such a line has no source.
+-- the product's no-cost mark (Mason, 2026-12-21), so such a line has only the source of a saved pick, and a $0 or automatic pick
+-- on it saves like any other (choose_field_job_billing).
 CREATE FUNCTION public._field_job_prices(p_job_id uuid)
 RETURNS TABLE(product_id uuid, status text, price_cents bigint, source text, source_quote_number text, pick_why text[],
   no_cost boolean, price_day date, stock_unit text, pick_id uuid, pick_reason text, picked_by uuid, picked_at timestamptz,
@@ -379,8 +380,8 @@ AS $function$
   )
   SELECT y.product_id, y.st,
          CASE WHEN y.st <> 'ok' THEN NULL WHEN y.no_cost THEN 0 WHEN y.k_current THEN y.value_cents ELSE y.auto_cents END,
-         CASE WHEN y.st <> 'ok' OR y.no_cost THEN NULL WHEN y.k_current THEN y.k_source ELSE y.auto_source END,
-         CASE WHEN y.st = 'ok' AND y.k_current AND NOT y.no_cost THEN y.k_quote END,
+         CASE WHEN y.st <> 'ok' THEN NULL WHEN y.k_current THEN y.k_source WHEN NOT y.no_cost THEN y.auto_source END,
+         CASE WHEN y.st = 'ok' AND y.k_current THEN y.k_quote END,
          CASE WHEN y.no_cost THEN '{}'::text[] ELSE y.whys END, y.no_cost, y.price_day, y.inventory_unit,
          CASE WHEN y.k_current THEN y.k_id END, CASE WHEN y.k_current THEN y.k_reason END,
          CASE WHEN y.k_current THEN y.k_by END, CASE WHEN y.k_current THEN y.k_at END,
@@ -393,7 +394,7 @@ REVOKE ALL ON FUNCTION public._field_job_prices(uuid) FROM PUBLIC, anon, authent
 
 -- The service (R3): sprayed acres x the rate stored on the first spray day, or the office's rate. No line when the job
 -- has no service or its copied flag says the service does not bill the customer. An office rate counts until the job's
--- customer, service or first spray day changes.
+-- customer or service changes; rates are per season, so a corrected first spray day keeps it (R3).
 CREATE FUNCTION public._field_job_service_rate(p_job_id uuid)
 RETURNS TABLE(service_id uuid, service_name text, billed boolean, acres numeric, first_spray_day date, stored_cents bigint,
   rate_cents bigint, source text, pick_id uuid, pick_reason text, picked_by uuid, picked_at timestamptz, pick_lapsed boolean)
@@ -410,8 +411,7 @@ AS $function$
              WHERE r.job_id = j.id AND r.review_decision IS DISTINCT FROM 'removed' AND f.applied_acres > 0), 0) AS acres,
            d.day, CASE WHEN sn.customer_id = j.customer_id THEN NULLIF(sn.rate_per_acre_cents, 0) END AS stored,
            COALESCE(k.choice = 'amount', false) AS k_amount,
-           COALESCE(k.choice = 'amount' AND k.customer_id = j.customer_id AND k.service_id IS NOT DISTINCT FROM j.application_service_id
-             AND k.price_day IS NOT DISTINCT FROM d.day, false) AS k_current,
+           COALESCE(k.choice = 'amount' AND k.customer_id = j.customer_id AND k.service_id IS NOT DISTINCT FROM j.application_service_id, false) AS k_current,
            k.id AS k_id, k.value_cents, k.source AS k_source, k.reason AS k_reason, k.decided_by AS k_by, k.decided_at AS k_at
       FROM public.jobs j CROSS JOIN LATERAL (SELECT public._field_job_first_spray_day(j.id) AS day) d
       LEFT JOIN public.application_services s ON s.id = j.application_service_id
@@ -888,6 +888,13 @@ BEGIN
              JOIN public.job_applied_records r ON r.id = f.application_record_id
             WHERE s.load_id = l.id AND r.review_decision IS DISTINCT FROM 'removed' AND s.applied_acres > 0)) ORDER BY l.id)
         FROM public.field_loads l WHERE l.id IN (SELECT lj.load_id FROM public.field_load_jobs lj WHERE lj.job_id = p_job_id)),
+    -- Tanks carried into those, up the chain: any fix to one refuses an old screen too.
+    'carried', (WITH RECURSIVE chain(load_id, depth) AS (
+        SELECT lj.load_id, 0 FROM public.field_load_jobs lj WHERE lj.job_id = p_job_id
+        UNION
+        SELECT l.carried_in_from_load_id, chain.depth + 1 FROM chain JOIN public.field_loads l ON l.id = chain.load_id
+         WHERE l.carried_in_from_load_id IS NOT NULL AND l.carried_in_gallons > 0 AND chain.depth < 100)
+      SELECT jsonb_agg(DISTINCT jsonb_build_array(l.id, l.current_revision_id)) FROM chain JOIN public.field_loads l ON l.id = chain.load_id WHERE chain.depth > 0),
     'products', (SELECT jsonb_agg(jsonb_build_array(u.product_id, u.customer_supplied, u.state, u.billable, p.pricing_version, p.inventory_unit)
           ORDER BY u.product_id, u.customer_supplied)
         FROM public._field_job_usage_lines(p_job_id) u JOIN public.products p ON p.id = u.product_id),
@@ -935,7 +942,7 @@ AS $function$
 DECLARE v_actor uuid:=auth.uid(); v_job public.jobs%ROWTYPE; v_fp text; v_replay jsonb; v_result jsonb;
   v_from text:=lower(NULLIF(btrim(p_source),'')); v_row public.field_job_billing_choices%ROWTYPE; v_value text:=btrim(p_value); v_reason text:=CASE WHEN p_reason ~ '[[:alnum:]]' THEN btrim(p_reason) END;
   v_choice text; v_cents bigint; v_source text; v_quote text; v_price record; v_service record; v_split record;
-  v_day date; v_unit text; v_service_id uuid; v_basis text; v_quantity numeric;
+  v_day date; v_unit text; v_service_id uuid; v_basis text; v_quantity numeric; v_found boolean;
 BEGIN
   IF v_actor IS NULL THEN RAISE EXCEPTION 'FIELD_WORK_AUTH: Sign in before choosing a price.'; END IF;
   IF p_idempotency_key IS NULL OR btrim(p_idempotency_key)='' THEN RAISE EXCEPTION 'FIELD_WORK_IDEMPOTENCY: A retry key is required.'; END IF;
@@ -980,15 +987,29 @@ BEGIN
     RAISE EXCEPTION 'FIELD_BILLING_INVOICED: This job is already invoiced. Send its invoices back before changing what it bills.';
   END IF;
   IF v_job.status<>'completed' THEN RAISE EXCEPTION 'FIELD_USAGE_JOB_NOT_CLOSED: Close the job before choosing what to bill.'; END IF;
+  -- What the pick is stored against is read before the check: a change after this read fails the check (another job's pass on a
+  -- shared tank can change this job's quantity without its lock), and a change after the check makes the pick lapse.
+  IF p_kind='price' THEN
+    SELECT * INTO v_price FROM public._field_job_prices(p_job_id) pr WHERE pr.product_id=p_target_id;
+    v_found:=FOUND;
+    IF v_cents=0 THEN
+      SELECT b.billable INTO v_quantity FROM public._field_job_billed_quantities(p_job_id) b WHERE b.product_id=p_target_id AND NOT b.cs;
+    END IF;
+  ELSIF p_kind='service_rate' THEN
+    SELECT * INTO v_service FROM public._field_job_service_rate(p_job_id);
+  ELSE
+    SELECT * INTO v_split FROM public._field_job_split_picks(p_job_id) k WHERE k.field_id=p_target_id;
+    v_found:=FOUND;
+  END IF;
   -- A quote or list price edited after this check is the same as one edited just after the pick: a pick keeps its price.
   IF public._field_job_billing_answer(p_job_id)->>'state' IS DISTINCT FROM btrim(p_state) THEN
     RAISE EXCEPTION 'FIELD_BILLING_CHANGED: Something on this job changed. Review it again.';
   END IF;
 
   IF p_kind='price' THEN
-    SELECT * INTO v_price FROM public._field_job_prices(p_job_id) pr WHERE pr.product_id=p_target_id;
-    IF NOT FOUND THEN RAISE EXCEPTION 'FIELD_BILLING_TARGET_INVALID: This product is not one CRX bills on this job.'; END IF;
-    IF v_price.no_cost THEN RAISE EXCEPTION 'FIELD_BILLING_TARGET_INVALID: This product always bills at no charge.'; END IF;
+    IF NOT v_found THEN RAISE EXCEPTION 'FIELD_BILLING_TARGET_INVALID: This product is not one CRX bills on this job.'; END IF;
+    -- Only a price above $0 is refused, in the words Mason accepted for reps (2026-12-21); $0 and 'auto' answer as for any product.
+    IF v_price.no_cost AND v_cents>0 THEN RAISE EXCEPTION 'FIELD_BILLING_TARGET_INVALID: This product is always given at $0.'; END IF;
     IF v_price.status='unit_changed' THEN
       RAISE EXCEPTION 'FIELD_BILLING_UNIT_CHANGED: This product''s stock unit is not the one its price and tank amounts were recorded in. Put the unit back first; if only a tank differs, correct the tank.';
     END IF;
@@ -1001,11 +1022,7 @@ BEGIN
         RAISE EXCEPTION 'FIELD_BILLING_TARGET_INVALID: That price is not one this job lists for the product.';
       END IF;
     END IF;
-    IF v_cents=0 THEN
-      SELECT u.billable INTO v_quantity FROM public._field_job_usage_lines(p_job_id) u WHERE u.product_id=p_target_id AND NOT u.customer_supplied;
-    END IF;
   ELSIF p_kind='service_rate' THEN
-    SELECT * INTO v_service FROM public._field_job_service_rate(p_job_id);
     IF NOT COALESCE(v_service.billed,false) THEN RAISE EXCEPTION 'FIELD_BILLING_TARGET_INVALID: This job has no service to bill.'; END IF;
     v_day:=v_service.first_spray_day; v_service_id:=v_service.service_id;
     IF v_from IS NOT NULL THEN
@@ -1015,8 +1032,7 @@ BEGIN
       v_source:=v_from;
     END IF;
   ELSE
-    SELECT * INTO v_split FROM public._field_job_split_picks(p_job_id) k WHERE k.field_id=p_target_id;
-    IF NOT FOUND THEN RAISE EXCEPTION 'FIELD_BILLING_TARGET_INVALID: This job has no split of its own for that field.'; END IF;
+    IF NOT v_found THEN RAISE EXCEPTION 'FIELD_BILLING_TARGET_INVALID: This job has no split of its own for that field.'; END IF;
     IF v_choice='job_split' AND NOT v_split.usable THEN
       RAISE EXCEPTION 'FIELD_BILLING_SPLIT_NOT_100: The job''s split for that field does not total 100%%.';
     END IF;
@@ -1094,12 +1110,13 @@ BEGIN
     -- Sol r2: on an invoiced job a bill change goes through a correction, so it shows as "usage changed".
     RAISE EXCEPTION 'FIELD_CORRECTION_REQUIRED: This job is invoiced. Start a correction to change what it bills.';
   END IF;
+  -- Read before the line, whose state covers the same day and unit: a change in between fails the check below.
+  SELECT * INTO v_price FROM public._field_job_prices(p_job_id) pr WHERE pr.product_id=p_product_id;
   SELECT * INTO v_line FROM public._field_job_usage_lines(p_job_id) u WHERE u.product_id=p_product_id AND NOT u.customer_supplied;
   IF NOT FOUND OR COALESCE(v_line.billable,0)<=0 OR v_line.has_price THEN
     RAISE EXCEPTION 'FIELD_USAGE_PRICE_NOT_ZERO: This product has a price, a quote to choose from, or nothing to bill.';
   END IF;
   IF v_line.state IS DISTINCT FROM btrim(p_state) THEN RAISE EXCEPTION 'FIELD_USAGE_CHANGED: This product''s amounts changed. Reload the job.'; END IF;
-  SELECT * INTO v_price FROM public._field_job_prices(p_job_id) pr WHERE pr.product_id=p_product_id;
   INSERT INTO public.field_job_billing_choices(job_id,kind,product_id,choice,value_cents,source,customer_id,price_day,stock_unit,quantity,
       reason,decided_by,idempotency_key,request_fingerprint)
     VALUES(p_job_id,'price',p_product_id,'amount',0,'typed',v_job.customer_id,v_price.price_day,v_price.stock_unit,v_line.billable,

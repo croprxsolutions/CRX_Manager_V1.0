@@ -637,6 +637,9 @@ export async function prove({ H, say, CASES, SQL, HASH, CANDIDATE, REVERSE, spaw
   const svcCost = prLow.costs.find((c) => c.kind === 'service');
   same('R9', 'A service rate below the service\'s cost is marked; at or above it is not; only an admin gets the cost', 'above false, below true, cost 500 | rep below true costs hidden',
     `above ${svcLine(pr1).below_cost}, below ${svcLine(prLow).below_cost}, cost ${svcCost.unit_cost_cents} | rep below ${svcLine(prLowRep).below_cost} costs ${'costs' in prLowRep ? 'SHOWN' : 'hidden'}`);
+  asFixture(`UPDATE public.job_applied_records SET spray_date='${WED}', application_date='${WED}' WHERE job_id='${JR.job}';`);
+  const prDay = preview(JR);
+  same('R3b', 'A corrected first spray day keeps the office\'s service rate', `${WED} 499 lapsed false`, `${prDay.first_spray_day} ${prDay.service.rate_cents} lapsed ${prDay.service.pick_lapsed}`);
   asFixture(`UPDATE public.jobs SET application_service_id='${SVC}' WHERE id='${JR.job}';`);
   const pr2 = preview(JR);
   same('R3', 'A $0 service rate asks, never bills $0; a typed rate needs a reason and bills as S1; changing the service drops it',
@@ -801,6 +804,16 @@ export async function prove({ H, say, CASES, SQL, HASH, CANDIDATE, REVERSE, spaw
   asFixture(`UPDATE public.field_loads SET carried_in_from_load_id='${L17n}', carried_in_gallons=20 WHERE id='${L17n2}';
     INSERT INTO public.job_chemicals(job_id,product_id,quantity,unit,rate_per_acre,rate_unit,customer_supplied,source_vendor_id,cost_per_unit_cents,sort_order,warehouse)
       VALUES ('${J17n2.job}','${G17n}',1,'gal',0,'gal',true,'${VENDOR_CS}',500,2,'${MAIN}');`);
+  // A new revision of the tank that was carried in refuses the old screen, also at the same amounts.
+  const state17n = preview(J17n2).state;
+  const newRevision = nid(); const oldRevision = revision(L17n);
+  const copyRow = (table, where, change) => `INSERT INTO public.${table} SELECT (jsonb_populate_record(t, ${change})).* FROM public.${table} t WHERE ${where};`;
+  asFixture(`${copyRow('field_load_revisions', `t.id='${oldRevision}'`, `jsonb_build_object('id','${newRevision}','revision_number',t.revision_number+1)`)}
+    ${copyRow('field_load_inputs', `t.revision_id='${oldRevision}'`, `jsonb_build_object('id',gen_random_uuid(),'revision_id','${newRevision}')`)}
+    UPDATE public.field_loads SET current_revision_id='${newRevision}' WHERE id='${L17n}';`);
+  const after17z = preview(J17n2);
+  same('17z', 'A new revision of a tank carried into this job\'s tank moves the fingerprint, with the bill unchanged', 'moved true, same bill true',
+    `moved ${after17z.state !== state17n}, same bill ${after17z.total_cents > 0}`);
   const before17n = csText(J17n, G17n); const carried17n = Number(preview(J17n2).lines.find((l) => l.product_id === G17n).quantity) > 0;
   unitTo(G17n, 'Qt'); const after17n = csText(J17n, G17n); const carriedAfter = preview(J17n2);
   unitTo(G17n, 'Gal'); const back17n = csText(J17n, G17n);
@@ -868,6 +881,14 @@ export async function prove({ H, say, CASES, SQL, HASH, CANDIDATE, REVERSE, spaw
   const rep17g = preview(J17g, REP);
   same('17g', 'A no-cost item (water) shows at $0 and asks nothing; only an admin is told it carries the no-cost mark', '(ready) 0 null 10 gal on the bill | admin mark true, rep 0 with no mark',
     `${codes(p17g)} ${priceText(p17g, H17)} ${Number(p17g.payers[0].lines.find((l) => l.product_id === H17).quantity)} gal on the bill | admin mark ${p17g.costs.find((c) => c.product_id === H17).no_cost_item}, rep ${rep17g.lines.find((l) => l.product_id === H17).unit_price_cents} with ${/no_c(harge|ost)/.test(JSON.stringify(rep17g)) ? 'THE MARK' : 'no mark'}`);
+
+  // What a rep can save tells nothing the $0 price does not: $0 and "auto" answer alike for water and for an ordinary product.
+  const answers17y = [[J17g, H17], [J17w, P17w]].map(([J, p]) => [['0', 'free'], ['auto', null]].map(([value, reason]) => {
+    const r = rpc(REP, chooseExpr(J, preview(J, REP).state, 'price', p, value, reason));
+    return `${code(r)} ${r.startsWith('ok|') ? JSON.parse(r.slice(3)).source : ''}`; }).join(','));
+  const above17y = rpc(REP, chooseExpr(J17g, preview(J17g, REP).state, 'price', H17, '100', 'r'));
+  same('17y', 'A rep\'s $0 or automatic pick is answered alike with and without the no-cost mark; only a price above $0 is refused, in the accepted words',
+    'alike ok typed,ok null | always given at $0 | still (ready) 0', `${answers17y[0] === answers17y[1] ? 'alike' : 'DIFFERENT'} ${answers17y[0]} | ${/always given at \$0/.test(above17y) ? 'always given at $0' : above17y.slice(0, 120)} | still ${codes(preview(J17g))} ${preview(J17g).lines.find((l) => l.product_id === H17).unit_price_cents}`);
 
   // ---------------------------------------------------------------------------------------------------------------
   // Proof 12: who may call. Then invoiced, open and unsprayed jobs, and two people at once.

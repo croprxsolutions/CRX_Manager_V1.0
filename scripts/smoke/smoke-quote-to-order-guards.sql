@@ -5,12 +5,13 @@
 --   4. "Accepted" without an order is refused; a part-ordered booking cannot be converted, accepted or declined.
 DO $smoke$
 DECLARE
-  v_admin uuid; v_worker uuid; v_customer uuid; v_p uuid; v_draft uuid; v_quote uuid; v_part uuid; v_order uuid;
+  v_admin uuid; v_rep uuid; v_worker uuid; v_customer uuid; v_p uuid; v_draft uuid; v_quote uuid; v_part uuid; v_order uuid;
   v_draft_rv bigint; v_rv bigint; v_part_rv bigint;
   v_tag text := substr(gen_random_uuid()::text, 1, 8);
   v_res jsonb; v_err text; v_case record; v_line record; v_n numeric; v_i integer; v_id uuid; v_new_rv bigint;
 BEGIN
   SELECT id INTO STRICT v_admin FROM profiles WHERE role = 'admin' AND is_active ORDER BY created_at, id LIMIT 1;
+  SELECT id INTO STRICT v_rep FROM profiles WHERE role = 'sales_rep' AND is_active ORDER BY created_at, id LIMIT 1;
   SELECT id INTO STRICT v_worker FROM profiles WHERE role IN ('applicator', 'driver') AND is_active ORDER BY created_at, id LIMIT 1;
   PERFORM set_config('request.jwt.claims', json_build_object('sub', v_admin, 'role', 'authenticated')::text, true);
 
@@ -45,10 +46,10 @@ BEGIN
     'smk-qto-draw-' || v_tag, p_expected_row_version => v_part_rv);
   SELECT row_version INTO v_part_rv FROM quotes WHERE id = v_part;
 
-  -- The catalog cost and price then double; the quotes keep theirs.
+  -- The catalog then moves to $9 cost and $15; the quotes keep theirs, still above today's cost.
   v_res := preview_product_pricing_changes('product_page', NULL, jsonb_build_array(jsonb_build_object(
       'product_id', v_p, 'row_version', (SELECT pricing_version FROM products WHERE id = v_p), 'pricing_mode', 'margin_driven',
-      'new_cost', '12.00', 'tier1_margin_percent', '40', 'tier2_margin_percent', '40', 'tier3_margin_percent', '40',
+      'new_cost', '9.00', 'tier1_margin_percent', '40', 'tier2_margin_percent', '40', 'tier3_margin_percent', '40',
       'change_reason', 'Rollback smoke quote to order price move')), v_admin, 'smk-qto-p2-' || v_tag);
   PERFORM apply_product_pricing_change_set((v_res->>'change_set_id')::uuid, v_res->>'request_fingerprint', v_admin, 'smk-qto-a2-' || v_tag);
 
@@ -145,6 +146,30 @@ BEGIN
   IF v_err IS NULL OR v_err NOT LIKE 'IDEMPOTENCY_PAYLOAD_CONFLICT%' THEN
     RAISE EXCEPTION 'SMOKE_FAIL: a used request key answered for another quote: %', COALESCE(v_err, 'it was allowed');
   END IF;
+
+  -- 1: a sales rep converts their own quote; a declined one is refused.
+  SET CONSTRAINTS trg_quote_accepted_requires_order DEFERRED;
+  PERFORM set_config('request.jwt.claims', json_build_object('sub', v_rep, 'role', 'authenticated')::text, true);
+  FOR v_i IN 4..5 LOOP
+    v_res := save_quote(NULL, jsonb_build_object('quote_number', '[SMOKE] QTO' || v_i || '-' || v_tag, 'customer_id', v_customer,
+        'status', 'draft', 'tier', 1, 'commission_split', '{"splits": []}'::jsonb),
+      jsonb_build_array(jsonb_build_object('section_name', 'Booked', 'sort_order', 0, 'items', jsonb_build_array(jsonb_build_object(
+        'product_id', v_p, 'sort_order', 0, 'calc_mode', 'units_direct', 'total_units_needed', 30, 'unit_size', 'gal', 'acres', 0)))),
+      v_rep, 'smk-qto-save' || v_i || '-' || v_tag);
+    v_id := (v_res->>'quote_id')::uuid;
+    PERFORM create_quote_version(v_id, v_rep, 'presented', 'smk-qto-send' || v_i || '-' || v_tag, (v_res->>'row_version')::bigint);
+    IF v_i = 5 THEN UPDATE quotes SET status = 'declined' WHERE id = v_id; END IF;
+    SELECT row_version INTO v_new_rv FROM quotes WHERE id = v_id;
+    v_err := NULL;
+    BEGIN PERFORM convert_quote_to_order(v_id, v_rep, 'smk-qto-rep' || v_i || '-' || v_tag, v_new_rv);
+    EXCEPTION WHEN OTHERS THEN v_err := SQLERRM; END;
+    IF v_i = 4 AND (SELECT count(*) FROM orders WHERE quote_id = v_id AND total_price = 450) <> 1 THEN
+      RAISE EXCEPTION 'SMOKE_FAIL: a sales rep could not turn their own quote into its $450 order: %', v_err;
+    ELSIF v_i = 5 AND (v_err IS NULL OR v_err NOT LIKE 'BOOKING_CLOSED: cannot convert a declined quote%') THEN
+      RAISE EXCEPTION 'SMOKE_FAIL: a declined quote was turned into an order: %', COALESCE(v_err, 'it was allowed');
+    END IF;
+  END LOOP;
+  SET CONSTRAINTS ALL IMMEDIATE;  -- the checks that wait for the commit, which this chain never reaches
 
   RAISE EXCEPTION 'SMOKE_PASS_ROLLBACK';
 END $smoke$;

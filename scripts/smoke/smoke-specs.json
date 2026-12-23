@@ -1515,7 +1515,9 @@
         "restore_quote_version",
         "_quote_first_send_ready_20270427160400",
         "_guard_quote_item_cost_snapshot",
-        "_quote_price_changes_append_only"
+        "_quote_price_changes_append_only",
+        "preview_product_pricing_changes",
+        "apply_product_pricing_change_set"
       ],
       "area": [
         "lifecycle",
@@ -1535,7 +1537,12 @@
         "_enforce_quote_accepted_has_order",
         "_enforce_quote_status_transition",
         "_enforce_quote_terminal_not_drawn",
-        "enforce_quote_accepted_fully_drawn"
+        "enforce_quote_accepted_fully_drawn",
+        "preview_product_pricing_changes",
+        "apply_product_pricing_change_set",
+        "save_quote",
+        "create_quote_version",
+        "draw_down_quote"
       ],
       "area": [
         "lifecycle",
@@ -1552,7 +1559,14 @@
       "covers": [
         "revert_quote_status",
         "duplicate_quote",
-        "close_quote_as_short"
+        "close_quote_as_short",
+        "preview_product_pricing_changes",
+        "apply_product_pricing_change_set",
+        "save_quote",
+        "create_quote_version",
+        "convert_quote_to_order",
+        "cancel_order",
+        "draw_down_quote"
       ],
       "area": [
         "lifecycle",
@@ -1568,7 +1582,12 @@
       "description": "Next season's booking carries only what last season has left, and cannot be sent twice, early, without a need date or after last season's remainder moved. Terminal rollback.",
       "covers": [
         "rollover_quote_to_season",
-        "_rollover_send_guard_20270417"
+        "_rollover_send_guard_20270417",
+        "preview_product_pricing_changes",
+        "apply_product_pricing_change_set",
+        "save_quote",
+        "create_quote_version",
+        "draw_down_quote"
       ],
       "area": [
         "lifecycle",

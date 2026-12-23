@@ -119,6 +119,12 @@ BEGIN
     END IF;
   END LOOP;
 
+  -- 1 and 4: an admin may save the rep's quote, and a price typed on the line may be sent.
+  PERFORM set_config('request.jwt.claims', json_build_object('sub', v_admin, 'role', 'authenticated')::text, true);
+  v_res := save_quote(v_quote, v_payload || jsonb_build_object('row_version_expected', v_rv),
+    jsonb_set(v_sections, '{0,items,0,price_override}', '14'), v_admin, 'smk-qes-s4-' || v_tag);
+  v_rv := (v_res->>'row_version')::bigint;
+
   -- The send works for its own rep; a retry gives back the same version and a reused key is refused.
   PERFORM set_config('request.jwt.claims', json_build_object('sub', v_rep, 'role', 'authenticated')::text, true);
   v_res := create_quote_version(v_quote, v_rep, 'presented', 'smk-qes-send-' || v_tag, v_rv);
@@ -172,6 +178,19 @@ BEGIN
       RAISE EXCEPTION 'SMOKE_FAIL: (%) expected %, got %', v_case.label, v_case.expected, COALESCE(v_err, 'it was allowed');
     END IF;
   END LOOP;
+
+  -- The rep then quotes 20 units instead, and restoring the sent version brings back 30 at $14.
+  PERFORM set_config('request.jwt.claims', json_build_object('sub', v_rep, 'role', 'authenticated')::text, true);
+  v_res := save_quote(v_quote, v_payload || jsonb_build_object('row_version_expected', v_rv, 'status', 'sent'),
+    jsonb_set(jsonb_set(v_sections, '{0,items,0,price_override}', '14'), '{0,items,0,total_units_needed}', '20'), v_rep, 'smk-qes-s5-' || v_tag);
+  IF (SELECT total_price FROM quotes WHERE id = v_quote) IS DISTINCT FROM 280::numeric THEN
+    RAISE EXCEPTION 'SMOKE_FAIL: 20 units at the typed $14 must be $280';
+  END IF;
+  PERFORM restore_quote_version(v_quote, v_version, v_rep, 'smk-qes-restore-' || v_tag, (v_res->>'row_version')::bigint);
+  IF (SELECT total_price FROM quotes WHERE id = v_quote) IS DISTINCT FROM 420::numeric THEN
+    RAISE EXCEPTION 'SMOKE_FAIL: restoring the sent version must bring back 30 units at $14 ($420)';
+  END IF;
+  SELECT id INTO STRICT v_item FROM quote_items WHERE quote_id = v_quote;
 
   -- 5: price history is append only.
   INSERT INTO quote_price_changes (quote_id, quote_item_id, product_id, old_price_cents, new_price_cents, changed_by)

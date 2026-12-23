@@ -89,7 +89,10 @@ export default function DatePicker({
   }, [error]);
 
   // Same day, same object: the field compares by reference and would snap a half-typed date back on any redraw.
-  const date = useMemo(() => safeParse(value), [value]);
+  // Only a form that holds off while a part is blank (onIncompleteChange) keeps the blank; any other form keeps the
+  // snap-back, so after a redraw the box shows the date it will save.
+  const stableDate = useMemo(() => safeParse(value), [value]);
+  const date = onIncompleteChange ? stableDate : safeParse(value);
   const min = safeParse(minValue);
   const max = safeParse(maxValue);
   const todayChicago = today(BUSINESS_TZ);

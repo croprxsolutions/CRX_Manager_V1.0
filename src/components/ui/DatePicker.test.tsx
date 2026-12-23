@@ -39,6 +39,19 @@ const segs = () =>
   ['month', 'day', 'year'].map((t) => screen.getAllByRole('spinbutton').find((s) => s.getAttribute('data-type') === t)!.textContent);
 
 describe('DatePicker', () => {
+  it('without onIncompleteChange a redraw still snaps a blank part back to the date the form holds', () => {
+    const onChange = vi.fn();
+    const ui = () => <Harness initial="2027-09-30" onChange={onChange} />;
+    const { rerender } = render(ui());
+    const day = screen.getAllByRole('spinbutton').find((s) => s.getAttribute('data-type') === 'day')!;
+    fireEvent.keyDown(day, { key: 'Backspace' });
+    fireEvent.keyDown(day, { key: 'Backspace' });
+    expect(segs()).toEqual(['9', 'dd', '2027']);
+    rerender(ui());
+    expect(segs()).toEqual(['9', '3', '2027']);
+    expect(onChange).toHaveBeenLastCalledWith('2027-09-03');
+  });
+
   it('a redraw while a part is blank keeps it blank and reports it (no snap back to the old date)', () => {
     const onIncomplete = vi.fn();
     const onChange = vi.fn();

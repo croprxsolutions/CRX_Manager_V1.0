@@ -3369,15 +3369,29 @@ export default function JobDetail() {
       toast('error', 'Could not fetch weather — enter conditions manually');
       return;
     }
-    setAppliedInfo((prev) => ({
-      ...prev,
+    const current = {
       wind_speed: w.wind_speed_mph.toString(),
       wind_direction: w.wind_direction,
       temperature: w.temperature_f.toString(),
       humidity: w.humidity_pct.toString(),
-    }));
+    };
+    setAppliedInfo((prev) => ({ ...prev, ...current }));
+    setCurrentWeather(current);
     toast('success', 'Weather filled from current conditions — adjust if needed');
   };
+
+  // Today's weather must not be filed for an earlier day: moving the date takes it out again, unless it was typed over.
+  const [currentWeather, setCurrentWeather] = useState<{ wind_speed: string; wind_direction: string; temperature: string; humidity: string } | null>(null);
+  const weatherDay = completionAcres.sprayedOn;
+  useEffect(() => {
+    if (!currentWeather || !weatherDay || weatherDay === todayInBusinessTz()) return;
+    setCurrentWeather(null);
+    setAppliedInfo((prev) => {
+      const untouched = (Object.keys(currentWeather) as Array<keyof typeof currentWeather>).every((k) => prev[k] === currentWeather[k]);
+      return untouched ? { ...prev, wind_speed: '', wind_direction: '', temperature: '', humidity: '' } : prev;
+    });
+    toast('info', "Today's weather was taken out because the date sprayed is not today. Enter the weather of that day.");
+  }, [currentWeather, weatherDay, toast]);
 
   // ── Per-field customer-share validation: each field's shares must total 100% ──
   const fieldShareTotals = (() => {
@@ -4237,7 +4251,7 @@ export default function JobDetail() {
     return { alreadyStarted: result.already_started === true };
   };
 
-  const reportCompletionFailure = (err: unknown, attempt: CompletionAttempt, stillHere: boolean) => {
+  const reportCompletionFailure = (err: unknown, attempt: CompletionAttempt, stillHere: boolean, unanswered: boolean) => {
     // Someone who moved on is still told, with the job named.
     const progress = attempt.startedHere === 'maybe' ? 'The job was not completed, but it may have been started. '
       : attempt.startedHere ? 'The job was started but not completed. ' : '';
@@ -4253,8 +4267,8 @@ export default function JobDetail() {
     // objects too, and maps the replay-binding refusal codes to plain English.
     const completeMsg = sanitizeError(err);
     toast('error', completeMsg.includes('Not authorized to complete this job')
-      ? 'This job is split with another applicator or crew — the office will complete and close it.'
-      : started + completeMsg);
+      ? `${started}This job is split with another applicator or crew — the office will complete and close it.`
+      : `${started}${completeMsg}${unanswered && !stillHere ? ' It may already be completed. Open the job to check.' : ''}`);
   };
 
   // Finished or cancelled, or a repeated request refused: show the job as it is now. A first request refused: read the acres again.
@@ -4295,7 +4309,7 @@ export default function JobDetail() {
       // #3269: the same read compares the job and its logged passes with what the form showed; any difference stops here.
       let request = unansweredCompletion;
       if (!request) {
-        const checkedJob = await completionAcres.prepare(attempt, startForCompletion);
+        const checkedJob = await completionAcres.prepare(attempt, sprayedOn, startForCompletion);
         request = {
           p_job_id: id!,
           p_applied_info: { ...blankNumbersAsNull(appliedInfo), ...completionAcresInfo(acres, checkedJob, sprayedOn) },
@@ -4340,7 +4354,7 @@ export default function JobDetail() {
         setUnansweredCompletion(refused ? null : sent);
         if (stillOnThisJob()) showJobAfterRefusal(err, refused && sent !== null, unansweredCompletion !== null);
       }
-      reportCompletionFailure(err, attempt, stillOnThisJob());
+      reportCompletionFailure(err, attempt, stillOnThisJob(), sent !== null && !refused);
     } finally {
       completionInFlight.current = false;
       setCompleting(false);

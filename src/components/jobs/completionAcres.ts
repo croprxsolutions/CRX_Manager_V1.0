@@ -72,6 +72,7 @@ export interface CompletionReview {
   startedOn: string | null;
   /** Days with a logged pass, oldest first. */
   passDates: string[];
+  jobDate: string | null;
   suggestedDate: string;
   fields: CompletionField[];
   /** A line with an amount: the server then refuses 0 acres on every field even when the plan is 0. */
@@ -181,7 +182,7 @@ function sprayDates(job: JobRead, passes: PassRead[]) {
   const passDates = [...new Set(passes.flatMap((p) => (p.application_date ? [p.application_date] : [])))].sort();
   const pastDay = [passDates[0], job.job_date].find((day) => day && day <= today);
   // Never started: the first day someone logged spraying, else the day it was planned for.
-  return { startedOn, passDates, suggestedDate: startedOn ?? pastDay ?? today };
+  return { startedOn, passDates, jobDate: job.job_date, suggestedDate: startedOn ?? pastDay ?? today };
 }
 
 function buildReview(job: JobRead): CompletionReview {
@@ -337,13 +338,24 @@ export function completionAcresInfo(checked: CheckedAcres, review: CompletionRev
   };
 }
 
-export function dateSprayedError(sprayedOn: string | null): string {
+/** No spray record in this app is older; it catches a year typed as 26. */
+export const EARLIEST_SPRAY_DATE = '2020-01-01';
+
+export function dateSprayedError(review: CompletionReview | null, sprayedOn: string | null): string {
   if (!sprayedOn) return 'Enter the date sprayed.';
+  // The start day is the server's own, so a computer with a wrong clock must not refuse it.
+  if (sprayedOn === review?.startedOn) return '';
+  if (sprayedOn < EARLIEST_SPRAY_DATE) return 'Check the year of the date sprayed. Type all four digits.';
   return sprayedOn > todayInBusinessTz() ? 'The date sprayed cannot be in the future.' : '';
 }
 
-/** Worth a second look, never a stop: the log names other days. */
+/** Worth a second look, never a stop: what the job says when it is not the date in the box. */
 export function dateSprayedNote(review: CompletionReview, sprayedOn: string | null): string {
-  if (!sprayedOn || review.passDates.length === 0 || (review.passDates.length === 1 && review.passDates[0] === sprayedOn)) return '';
-  return `Spraying is logged on ${review.passDates.map(showDay).join(', ')}.`;
+  if (!sprayedOn) return '';
+  const { passDates, startedOn, jobDate } = review;
+  return [
+    startedOn && startedOn !== sprayedOn ? `The job was started on ${showDay(startedOn)}.` : '',
+    passDates.some((day) => day !== sprayedOn) ? `Spraying is logged on ${passDates.map(showDay).join(', ')}.` : '',
+    passDates.length === 0 && jobDate && jobDate !== sprayedOn ? `The job date is ${showDay(jobDate)}.` : '',
+  ].filter(Boolean).join(' ');
 }

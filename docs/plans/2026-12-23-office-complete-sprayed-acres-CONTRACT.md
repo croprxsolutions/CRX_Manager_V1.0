@@ -64,8 +64,10 @@ Field work review; `complete_job` refuses them). None changes.
   now, so a job sprayed earlier and never started was filed under today. The form shows the date, and the confirm box repeats
   it. It starts at the day the job was started; for a job never started, the first logged day, else the job date, never a
   later day than today. A changed or never-started date is sent as midday Central in `actual_start_time`, which `complete_job`
-  already accepts. Blank and future dates are refused; other logged days are a note. Once this form has sent Start, or
-  someone picked a date, a new read does not replace it. "Use current weather" shows only when the date is today.
+  already accepts. Blank, half-typed, future and pre-2020 dates are refused; a different start day, logged day or
+  job date is a note. The box follows the job on every read until someone picks a date, or this form's own Start goes out;
+  then the picked or confirmed date stays. Clear entries puts the suggestion back. "Use current weather" shows only when the date is today (a
+  job finished after midnight needs it typed), and weather it filled is taken out when the date moves to another day.
 - **Same field name twice:** the farm that owns the field, then its place on the job, is added in the form, the messages and
   the confirm box.
 - **Refused on screen, naming the field, before Start or Complete:** blank or bad text, acres above the largest known size
@@ -188,3 +190,8 @@ Sol round 4 (1 HIGH, 6 MED, 3 LOW). The HIGH, the wrong date for a job recorded 
 Also fixed: someone who starts and finishes the job in between, a stalled weather lookup, the weather reminder when a draft is
 replaced, unassigned acres without fields, test cleanup. Answered: the API returns 1,000 rows per list; field sizes keep 2
 decimals. Accepted: the Start instant above.
+
+Opus review of the date box (2 HIGH, 4 MED, 8 LOW; the first two and most others reproduced). Fixed: a kept form missed the
+real start, a two-digit year, half-typed dates, Clear entries, weather on a moved date, a slow clock, two messages. Known: the
+draft invoice's application date is the job date, as before (#4681); a job started, stopped, then reopened on another
+computer suggests the start day, with a note naming the job date.

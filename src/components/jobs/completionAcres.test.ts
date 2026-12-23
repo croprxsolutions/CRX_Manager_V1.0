@@ -168,12 +168,18 @@ describe('the date sprayed', () => {
     expect(confirmAcresMessage(r, c, '2026-12-22')).toContain('Date sprayed: 12/22/2026.');
   });
   it('refuses a blank or future date and notes other logged days', async () => {
-    expect(dateSprayedError(null)).toMatch(/Enter the date/);
-    expect(dateSprayedError('2026-12-24')).toMatch(/future/);
-    expect(dateSprayedError('2026-12-23')).toBe('');
+    expect(dateSprayedError(null, null)).toMatch(/Enter the date/);
+    expect(dateSprayedError(null, '2026-12-24')).toMatch(/future/);
+    expect(dateSprayedError(null, '2026-12-23')).toBe('');
+    // A year typed as 26 is year 26 to the date box.
+    expect(dateSprayedError(null, '0026-12-20')).toMatch(/all four digits/);
+    // The server's own start day is never refused by a slow computer clock.
+    expect(dateSprayedError(await review({ applied_info: { actual_start_time: '2026-12-24T18:00:00Z' } }), '2026-12-24')).toBe('');
     const r = await review({ job_applied_records: passes });
     expect(dateSprayedNote(r, '2026-12-23')).toBe('Spraying is logged on 12/21/2026, 12/22/2026.');
-    expect(dateSprayedNote(await review(), '2026-12-23')).toBe('');
+    expect(dateSprayedNote(await review({ job_date: '2026-12-23' }), '2026-12-23')).toBe('');
+    expect(dateSprayedNote(await review({ job_date: '2026-12-20', applied_info: { actual_start_time: '2026-12-23T18:00:00Z' } }), '2026-12-22'))
+      .toBe('The job was started on 12/23/2026. The job date is 12/20/2026.');
   });
 });
 

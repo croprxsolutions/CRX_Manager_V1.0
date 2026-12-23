@@ -39,10 +39,12 @@ export function useCompletionAcres(jobId: string | undefined, office: boolean) {
   // Start went out and no answer came back: only asking again with the same key tells whose start it was.
   const startUnansweredRef = useRef(false);
   const touchedRef = useRef(false);
-  const [sprayedOn, setSprayedOn] = useState<string | null>(null);
+  // The date picked by hand; undefined until then, so the box follows what the job says on every read.
+  const [pickedDate, setPickedDate] = useState<string | null | undefined>(undefined);
   const [dateIncomplete, setDateIncomplete] = useState(false);
-  // Chosen by hand, or this form started the job (whose start then says today): a new read must not replace the date.
-  const dateHeldRef = useRef(false);
+  // Once this form's own confirmed Start went out the job says "started today", so the confirmed date is held.
+  const heldDateRef = useRef<string | undefined>(undefined);
+  const sprayedOn = pickedDate === undefined ? review?.suggestedDate ?? null : pickedDate;
   /** On reopening: the acres typed before are still here, or the job changed and they were replaced. */
   const [draft, setDraft] = useState<'kept' | 'replaced' | null>(null);
 
@@ -55,7 +57,6 @@ export function useCompletionAcres(jobId: string | undefined, office: boolean) {
       setTyped(suggestAcres(next));
       setShowErrors(false);
       touchedRef.current = false;
-      if (!dateHeldRef.current) setSprayedOn(next.suggestedDate);
     }
     return kept;
   }, []);
@@ -112,21 +113,29 @@ export function useCompletionAcres(jobId: string | undefined, office: boolean) {
    * compare again. Returns the job the acres were checked against. Fills `attempt` as it goes, so a failure can
    * say what already happened. Leaving the page does not stop it: the person confirmed, and half done is worse.
    */
-  const prepare = async (attempt: CompletionAttempt, start: () => Promise<{ alreadyStarted: boolean }>): Promise<CompletionReview> => {
+  const prepare = async (attempt: CompletionAttempt, confirmedDate: string, start: () => Promise<{ alreadyStarted: boolean }>): Promise<CompletionReview> => {
     const now = await recheck(startUnansweredRef.current);
     if (now.status !== 'scheduled' && !startUnansweredRef.current) return now;
     startUnansweredRef.current = true;
-    dateHeldRef.current = true;
+    const before = [heldDateRef.current, pickedDate] as const;
+    const holdDate = (held: string | undefined, picked: string | null | undefined) => {
+      heldDateRef.current = held;
+      setPickedDate(picked);
+    };
+    holdDate(confirmedDate, confirmedDate);
     let alreadyStarted: boolean;
     try {
       ({ alreadyStarted } = await start());
     } catch (err) {
-      if (isDefinitiveRpcRejection(err)) startUnansweredRef.current = false;
-      else attempt.startedHere = 'maybe';
+      if (isDefinitiveRpcRejection(err)) {
+        startUnansweredRef.current = false;
+        holdDate(...before);
+      } else attempt.startedHere = 'maybe';
       throw err;
     }
     startUnansweredRef.current = false;
     if (alreadyStarted) {
+      holdDate(undefined, before[0] === undefined ? before[1] : undefined);
       // Someone else started it: this read shows the job as they left it, and stops here if they also finished it.
       await recheck(false);
       throw new CompletionReviewChangedError(REVIEW_CHANGED_MESSAGE);
@@ -136,7 +145,7 @@ export function useCompletionAcres(jobId: string | undefined, office: boolean) {
   };
 
   const offered = review ? loggedAcres(review) : {};
-  const dateError = dateIncomplete ? 'Enter the whole date sprayed.' : dateSprayedError(sprayedOn);
+  const dateError = dateIncomplete ? 'Enter the whole date sprayed.' : dateSprayedError(review, sprayedOn);
   const checked = useMemo<CheckedAcres | null>(() => (review ? checkAcres(review, typed) : null), [review, typed]);
 
   return {
@@ -145,13 +154,18 @@ export function useCompletionAcres(jobId: string | undefined, office: boolean) {
     errors: showErrors && checked ? checked.errors : {},
     ready: review !== null,
     /** The form was closed: a read still on its way no longer counts. */
-    close: () => { readRef.current++; },
+    close: () => {
+      readRef.current++;
+      // A half-typed date is not a choice.
+      if (dateIncomplete) setPickedDate(heldDateRef.current);
+      setDateIncomplete(false);
+    },
     sprayedOn,
     dateError: showErrors ? dateError : '',
     dateNote: review ? dateSprayedNote(review, sprayedOn) : '',
     setSprayedOn: (day: string | null) => {
-      dateHeldRef.current = true;
-      setSprayedOn(day);
+      touchedRef.current = true;
+      setPickedDate(day);
     },
     setDateIncomplete,
     setAcres: (fieldId: string, value: string) => {
@@ -170,6 +184,7 @@ export function useCompletionAcres(jobId: string | undefined, office: boolean) {
       return checked !== null && Object.keys(checked.errors).length === 0 && !dateError;
     },
     clear: () => {
+      setPickedDate(heldDateRef.current);
       if (review) setTyped(suggestAcres(review));
       // Still loading: forget what the typed acres belonged to, so the read brings its own suggestions.
       else reviewRef.current = null;

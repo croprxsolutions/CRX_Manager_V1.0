@@ -81,7 +81,7 @@ vi.mock('../lib/criticalAction', () => ({
 }));
 vi.mock('../lib/dateUtils', async (orig) => {
   const actual = await (orig() as Promise<Record<string, unknown>>);
-  return { ...actual, todayInBusinessTz: () => '2026-08-19' };
+  return { ...actual, todayInBusinessTz: (at?: Date) => (at ? (actual.todayInBusinessTz as (now: Date) => string)(at) : '2026-08-19') };
 });
 
 import { createMemoryRouter, RouterProvider } from 'react-router-dom';
@@ -641,5 +641,67 @@ describe('JobDetail — acres sprayed on Complete Job (#3269)', () => {
     await submitAndConfirm(dialog);
     await waitFor(() => expect(calls('complete_job')).toHaveLength(2));
     expect(sent(1).actual_start_time).toBe('2026-08-18T17:00:00.000Z');
+  });
+
+  const daySegment = (dialog: HTMLElement) => within(dialog).findByRole('spinbutton', { name: /^day/i });
+  const reopen = async (dialog: HTMLElement) => {
+    await act(async () => { fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' })); });
+    return openDialog();
+  };
+
+  it('a kept form follows the real start when nobody picked a date', async () => {
+    answer(done);
+    const dialog = await openOn(thirtyOfEighty({ job_date: '2026-08-16', job_applied_records: [{ ...logged('p1', 30), application_date: '2026-08-16' }] }), 'scheduled');
+    expect(await daySegment(dialog)).toHaveTextContent('16');
+    // Started meanwhile from the job page or by the crew.
+    dbStatus = 'in_progress';
+    current = { ...current, updated_at: 't3', applied_info: { actual_start_time: '2026-08-18T15:00:00Z' } };
+    const again = await reopen(dialog);
+    expect(await daySegment(again)).toHaveTextContent('18');
+    await submitAndConfirm(again);
+    await waitFor(() => expect(calls('complete_job')).toHaveLength(1));
+    expect(sent()).not.toHaveProperty('actual_start_time');
+  });
+
+  it('a picked date survives Cancel with the banner, and Clear entries puts the suggestion back', async () => {
+    answer(done);
+    const dialog = await openOn(thirtyOfEighty(), 'scheduled');
+    fireEvent.keyDown(await daySegment(dialog), { key: 'ArrowDown' });
+    expect(await daySegment(dialog)).toHaveTextContent('18');
+    const again = await reopen(dialog);
+    expect(await daySegment(again)).toHaveTextContent('18');
+    await act(async () => { fireEvent.click(within(again).getByRole('button', { name: 'Clear entries' })); });
+    expect(await daySegment(again)).toHaveTextContent('19');
+  });
+
+  it('a half-typed date is refused, and is not kept as a date on reopening', async () => {
+    answer(done);
+    const dialog = await openOn(thirtyOfEighty(), 'scheduled');
+    fireEvent.keyDown(await daySegment(dialog), { key: 'Backspace' });
+    fireEvent.keyDown(await daySegment(dialog), { key: 'Backspace' });
+    await act(async () => { fireEvent.click(within(dialog).getByRole('button', { name: /Complete Job/ })); });
+    expect(screen.queryByRole('alertdialog')).toBeNull();
+    expect(within(dialog).getByText('Enter the whole date sprayed.')).toBeInTheDocument();
+    expect(await daySegment(await reopen(dialog))).toHaveTextContent('19');
+  });
+
+  it("today's weather is taken out when the date moves to an earlier day", async () => {
+    answer(done);
+    const reply = mockRpc.getMockImplementation()!;
+    mockRpc.mockImplementation((fn: string) => (fn === 'get_field_geojson'
+      ? Promise.resolve({ data: [{ centroid_geojson: '{"type":"Point","coordinates":[-89,40]}' }], error: null }) : reply(fn)));
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: true, json: async () => ({
+      current: { temperature_2m: 72, relative_humidity_2m: 54, wind_speed_10m: 8, wind_direction_10m: 200 },
+    }) }));
+    try {
+      const dialog = await openOn(thirtyOfEighty(), 'scheduled');
+      await act(async () => { fireEvent.click(await within(dialog).findByRole('button', { name: /current weather/i })); });
+      await waitFor(() => expect(within(dialog).getByLabelText(/Temperature/)).toHaveValue(72));
+      fireEvent.keyDown(await daySegment(dialog), { key: 'ArrowDown' });
+      await waitFor(() => expect(within(dialog).getByLabelText(/Temperature/)).toHaveValue(null));
+      expect(within(dialog).queryByRole('button', { name: /current weather/i })).toBeNull();
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });

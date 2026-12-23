@@ -701,11 +701,11 @@ function getClaudeCliVersion(claudeBin) {
 // VERIFIED only means the reviewer ran; base-staging also needs a clean verdict from the
 // requested model alone. Any other model in the list means it did part of the work.
 export function baseStagingReviewDecision({ executionState, status, stdout, resolvedModels = [], requestedModel } = {}) {
-  const isRequested = (model) => Boolean(requestedModel) && (model === requestedModel || model.startsWith(`${requestedModel}-`) || model.startsWith(`${requestedModel}[`));
-  const otherModels = resolvedModels.filter((model) => !isRequested(model));
-  const requestedOnly = resolvedModels.length > 0 && otherModels.length === 0;
+  const [model = ""] = resolvedModels;
+  const requestedOnly = Boolean(requestedModel) && resolvedModels.length === 1
+    && (model === requestedModel || model.startsWith(`${requestedModel}-`) || model.startsWith(`${requestedModel}[`));
   const clean = executionState === "VERIFIED" && requestedOnly && claudeReviewProofVerdict({ status, stdout }) === "clean";
-  return { clean, label: clean ? "CLEAN" : "NOT CLEAN", otherModels };
+  return { clean, label: clean ? "CLEAN" : "NOT CLEAN", requestedOnly };
 }
 
 export function runClaudeReview(options) {
@@ -894,8 +894,8 @@ export function runClaudeReview(options) {
   if (options.scope === "base-staging") {
     const decision = baseStagingReviewDecision({ executionState, status: result.status, stdout: parsed.result, resolvedModels: parsed.resolvedModels, requestedModel: options.model });
     process.stdout.write(`Base-staging review decision: ${decision.label}\n`);
-    if (decision.otherModels.length > 0) {
-      process.stdout.write(`This run does not count: ${decision.otherModels.join(", ")} answered as well as or instead of ${options.model}. Run a fresh review.\n`);
+    if (!decision.requestedOnly) {
+      process.stdout.write(`This run does not count: it lists ${parsed.resolvedModels.join(", ") || "no model"}, not ${options.model} alone. Run a fresh review.\n`);
     }
     return { status: decision.clean ? 0 : 1, output, archiveOutput, prompt, executionState };
   }

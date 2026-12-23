@@ -448,10 +448,14 @@ assert.equal(baseStagingReviewDecision({ executionState: "VERIFIED", status: 0, 
 assert.equal(baseStagingReviewDecision({ executionState: "VERIFIED", status: 0, stdout: "FINAL_VERDICT: SHIP", resolvedModels: ["claude-opus-4-7"], requestedModel }).clean, false);
 assert.equal(baseStagingReviewDecision({ executionState: "VERIFIED", status: 0, stdout: "FINAL_VERDICT: SHIP" }).clean, false);
 // #4498: a second model means the requested one did not do the whole review, in either order.
-for (const resolvedModels of [["claude-opus-5-6", "claude-haiku-5-5"], ["claude-haiku-5-5", "claude-opus-5-6"]]) {
+for (const resolvedModels of [
+  ["claude-opus-5-6", "claude-haiku-5-5"],
+  ["claude-haiku-5-5", "claude-opus-5-6"],
+  ["claude-opus-5-6-20261201", "claude-opus-5-6-20261215"],
+]) {
   const mixed = baseStagingReviewDecision({ executionState: "VERIFIED", status: 0, stdout: "FINAL_VERDICT: SHIP", resolvedModels, requestedModel });
   assert.equal(mixed.clean, false, "a review that lists another model must not count");
-  assert.deepEqual(mixed.otherModels, ["claude-haiku-5-5"]);
+  assert.equal(mixed.requestedOnly, false);
 }
 // Dated and long-context names of the requested model are still that model.
 for (const model of ["claude-opus-5-6-20261201", "claude-opus-5-6[1m]"]) {

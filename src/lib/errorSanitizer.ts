@@ -4,6 +4,8 @@
  * that could leak schema information.
  */
 
+import { productRefusalMessage } from './productRefusalMessage';
+
 const CONSTRAINT_PATTERNS: Array<[RegExp, string]> = [
   [/^REBATE_CLAIM_ORDER_CUSTOMER_MISMATCH\b/, 'Choose a customer billed on the selected order'],
   [/^REBATE_CLAIM_PROGRAM_PRODUCT_MISMATCH\b/, 'The selected product does not match this rebate program. Choose the product named in the program'],
@@ -463,18 +465,6 @@ export function isCommissionPayoutsOff(error: unknown): boolean {
   return typeof message === 'string' && /^COMMISSION_PAYOUTS_OFF_UNTIL_M16\b/.test(message);
 }
 
-// 20270501100000: no-cost item refusals. A no-cost item is sold at exactly $0; that refusal carries only the
-// product id (never its cost). The others carry a sentence after the code that names the product and the fix.
-function noCostItemMessage(message: string): string | null {
-  if (/^PRICE_FIXED_AT_ZERO(?::|$)/.test(message)) {
-    return 'Nothing was saved. A product on this line is always given at $0. Set its price to $0.00, then save again.';
-  }
-  if (/^NO_COST_ITEM_(?:PERMANENT|COST_LOCKED|PRICE_LOCKED|COST_NOT_ZERO|PRICE_NOT_ZERO|NOT_NEW|HAS_HISTORY|REASON_REQUIRED|REASON_TOO_LONG|RPC_REQUIRED):/.test(message)) {
-    return `Nothing was saved. ${message.slice(message.indexOf(':') + 1).replace(/[\p{Cc}\p{Cf}]+/gu, ' ').trim()}`;
-  }
-  return null;
-}
-
 // 20270501090000 (Mason, 2026-12-22): a sales rep changes deliveries on their own orders. A refused cancel names the deliveries.
 function otherRepsDeliveryMessage(message: string): string {
   const named = /^DELIVERY_OTHER_REP: nothing was cancelled; on another sales rep's order: (.+)$/.exec(message)?.[1];
@@ -499,12 +489,8 @@ export function sanitizeError(error: unknown): string {
   if (/^CALLBACK_SOURCE_TASK_LOCKED(?::|$)/.test(message)) {
     return "Nothing was saved. A callback outcome is recorded on this task, so its customer can't change. Make a new task instead.";
   }
-  const noCost = noCostItemMessage(message);
-  if (noCost) return noCost;
-  if (/^PRODUCT_INACTIVE(?::|$)/.test(message)) {
-    return message.slice('PRODUCT_INACTIVE'.length).replace(/^:\s*/, '').trim()
-      || 'This product is turned off. Ask an admin to reactivate it.';
-  }
+  const productRefusal = productRefusalMessage(message);
+  if (productRefusal) return productRefusal;
   // #3211: the database refuses a label maximum unit the rate check cannot read; its text names the unit and the fix.
   if (/^PRODUCT_LABEL_MAX_UNIT_UNREADABLE:/.test(message)) return `Nothing was saved. ${message.slice(message.indexOf(':') + 1).replace(/[\p{Cc}\p{Cf}]+/gu, ' ').trim()}`;
   if (/^DELIVERY_OTHER_REP\b/.test(message)) return otherRepsDeliveryMessage(message);

@@ -14,15 +14,15 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen, fireEvent, waitFor, within } from '@testing-library/react';
 import LotsEditorModal from './LotsEditorModal';
 
-const { mockFetchRecordLots, mockFetchRecentLots, mockSaveRecordLots, mockToast } = vi.hoisted(() => ({
-  mockFetchRecordLots: vi.fn(),
+const { mockFetchRecordLotState, mockFetchRecentLots, mockSaveRecordLots, mockToast } = vi.hoisted(() => ({
+  mockFetchRecordLotState: vi.fn(),
   mockFetchRecentLots: vi.fn(),
   mockSaveRecordLots: vi.fn(),
   mockToast: vi.fn(),
 }));
 
 vi.mock('../lib/lotRpc', () => ({
-  fetchRecordLots: mockFetchRecordLots,
+  fetchRecordLotState: mockFetchRecordLotState,
   fetchRecentLots: mockFetchRecentLots,
   saveRecordLots: mockSaveRecordLots,
 }));
@@ -35,6 +35,7 @@ vi.mock('../lib/db', () => ({
     PRODUCT_NOT_ON_RECORD: 'PRODUCT_NOT_ON_RECORD',
     SOURCE_RECEIPT_MISMATCH: 'SOURCE_RECEIPT_MISMATCH',
     APPLICATION_RECORD_LOTS_STALE: 'APPLICATION_RECORD_LOTS_STALE',
+    APPLICATION_RECORD_BEING_CORRECTED: 'APPLICATION_RECORD_BEING_CORRECTED',
     IDEMPOTENCY_INTENT_MISMATCH: 'IDEMPOTENCY_INTENT_MISMATCH',
     LOT_MISSING_NUMBER: 'LOT_MISSING_NUMBER',
     INSUFFICIENT_ROLE: 'INSUFFICIENT_ROLE',
@@ -66,9 +67,14 @@ const RECORD = {
   ],
 };
 
+// What the database hands the editor when it opens: the record as filed now, its mark, its lots and its version.
+function state(lots: unknown[], over: Record<string, unknown> = {}) {
+  return { record_id: 'rec-1', record_number: 'AR-1001', being_corrected: false, version: 'ver-1', product_data: RECORD.product_data, lots, ...over };
+}
+
 beforeEach(() => {
   vi.clearAllMocks();
-  mockFetchRecordLots.mockResolvedValue([EXISTING_LOT]);
+  mockFetchRecordLotState.mockResolvedValue(state([EXISTING_LOT]));
   mockFetchRecentLots.mockImplementation((productId: string) =>
     Promise.resolve(
       productId === PID_A
@@ -97,6 +103,7 @@ describe('LotsEditorModal', () => {
       p_application_record_id: 'rec-1',
       p_performed_by: 'user-1',
       p_expected_lots: { [EXISTING_LOT.id]: RCV_1 },
+      p_expected_record_version: 'ver-1',
       p_idempotency_key: 'idem-key-1',
     });
     expect(args.p_lots).toEqual(
@@ -110,7 +117,7 @@ describe('LotsEditorModal', () => {
   it('reloads after a stale refusal and only saves again after another click', async () => {
     const newerLot = { ...EXISTING_LOT, id: 'new-a' };
     const addedLot = { ...EXISTING_LOT, id: 'new-b', product_id: PID_B, lot_number: 'ADDED-B', source_receiving_record_id: null };
-    mockFetchRecordLots.mockResolvedValueOnce([EXISTING_LOT]).mockResolvedValueOnce([newerLot, addedLot]);
+    mockFetchRecordLotState.mockResolvedValueOnce(state([EXISTING_LOT])).mockResolvedValueOnce(state([newerLot, addedLot], { version: 'ver-2' }));
     mockSaveRecordLots.mockRejectedValueOnce(new Error('APPLICATION_RECORD_LOTS_STALE'));
     const onClose = vi.fn();
     render(<LotsEditorModal open record={RECORD} onClose={onClose} />);
@@ -121,15 +128,16 @@ describe('LotsEditorModal', () => {
     expect(await screen.findByDisplayValue('ADDED-B')).toBeInTheDocument();
     expect(screen.queryByDisplayValue('MY-EDIT')).not.toBeInTheDocument();
     expect(mockToast).toHaveBeenCalledWith(
-      'error', 'These lots changed since you opened them, so your changes were NOT saved. The newest list is shown: re-enter your changes and save again.',
+      'error', 'This spray record or its lots changed since you opened them, so your changes were NOT saved. The newest version is shown: re-enter your changes and save again.',
     );
-    expect(mockFetchRecordLots.mock.calls).toEqual([['rec-1'], ['rec-1']]);
+    expect(mockFetchRecordLotState.mock.calls).toEqual([['rec-1'], ['rec-1']]);
     expect(mockSaveRecordLots).toHaveBeenCalledTimes(1);
     expect(onClose).not.toHaveBeenCalled();
 
     fireEvent.click(screen.getByRole('button', { name: 'Save lots' }));
     expect(mockSaveRecordLots).toHaveBeenLastCalledWith(expect.objectContaining({
       p_expected_lots: { [newerLot.id]: RCV_1, [addedLot.id]: null },
+      p_expected_record_version: 'ver-2',
       p_lots: expect.arrayContaining([expect.objectContaining({ lot_number: 'ADDED-B' })]),
     }));
     await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1));
@@ -137,7 +145,7 @@ describe('LotsEditorModal', () => {
 
   it('reloads when an edited retry reuses a lost-reply save key, then saves again', async () => {
     const savedLot = { ...EXISTING_LOT, id: 'saved-a', lot_number: 'FIRST-SAVE' };
-    mockFetchRecordLots.mockResolvedValueOnce([EXISTING_LOT]).mockResolvedValueOnce([savedLot]);
+    mockFetchRecordLotState.mockResolvedValueOnce(state([EXISTING_LOT])).mockResolvedValueOnce(state([savedLot]));
     mockSaveRecordLots.mockRejectedValueOnce(new Error('IDEMPOTENCY_INTENT_MISMATCH: different request'));
     render(<LotsEditorModal open record={RECORD} onClose={vi.fn()} />);
 
@@ -146,13 +154,13 @@ describe('LotsEditorModal', () => {
 
     expect(await screen.findByDisplayValue('FIRST-SAVE')).toBeInTheDocument();
     expect(mockToast).toHaveBeenCalledWith('error', expect.stringContaining('earlier save may already have gone through'));
-    expect(mockFetchRecordLots).toHaveBeenCalledTimes(2); // reload starts a fresh save intent (load resets the key)
+    expect(mockFetchRecordLotState).toHaveBeenCalledTimes(2); // reload starts a fresh save intent (load resets the key)
     fireEvent.click(screen.getByRole('button', { name: 'Save lots' }));
     await waitFor(() => expect(mockSaveRecordLots).toHaveBeenCalledTimes(2));
   });
 
   it('carries the receiving_record_id when a suggested lot is chosen', async () => {
-    mockFetchRecordLots.mockResolvedValue([]); // start empty
+    mockFetchRecordLotState.mockResolvedValue(state([])); // start empty
     render(<LotsEditorModal open record={RECORD} onClose={vi.fn()} />);
     await screen.findByText('Herbicide A');
     await waitFor(() => expect(mockFetchRecentLots).toHaveBeenCalledWith(PID_A));
@@ -169,7 +177,7 @@ describe('LotsEditorModal', () => {
   });
 
   it('disables save and blocks data loss when existing lots fail to load', async () => {
-    mockFetchRecordLots.mockRejectedValue(new Error('network down'));
+    mockFetchRecordLotState.mockRejectedValue(new Error('network down'));
     render(<LotsEditorModal open record={RECORD} onClose={vi.fn()} />);
     await waitFor(() => expect(mockToast).toHaveBeenCalledWith('error', 'Failed to load lots'));
 
@@ -180,10 +188,10 @@ describe('LotsEditorModal', () => {
   });
 
   it('dedupes repeated product_data entries into one section and saves once', async () => {
-    mockFetchRecordLots.mockResolvedValue([]);
+    mockFetchRecordLotState.mockResolvedValue(state([]));
     // blend-style record: same product_id appears twice in product_data
-    const dupRecord = { ...RECORD, product_data: [RECORD.product_data[0], RECORD.product_data[0]] };
-    render(<LotsEditorModal open record={dupRecord} onClose={vi.fn()} />);
+    mockFetchRecordLotState.mockResolvedValue(state([], { product_data: [RECORD.product_data[0], RECORD.product_data[0]] }));
+    render(<LotsEditorModal open record={RECORD} onClose={vi.fn()} />);
     await screen.findByText('Herbicide A');
 
     expect(screen.getAllByText('Herbicide A')).toHaveLength(1); // one section, not two
@@ -198,23 +206,24 @@ describe('LotsEditorModal', () => {
   });
 
   it('drops a stale lot load when the record changes mid-load', async () => {
-    let resolveA!: (rows: unknown[]) => void;
-    const aDeferred = new Promise<unknown[]>((r) => { resolveA = r; });
-    mockFetchRecordLots
+    let resolveA!: (value: unknown) => void;
+    const aDeferred = new Promise<unknown>((r) => { resolveA = r; });
+    mockFetchRecordLotState
       .mockReturnValueOnce(aDeferred) // record A — resolves late
-      .mockResolvedValueOnce([
-        { ...EXISTING_LOT, id: 'lot-b', product_id: PID_B, lot_number: 'B-FRESH', source_receiving_record_id: null },
-      ]); // record B — resolves immediately
+      .mockResolvedValueOnce(state(
+        [{ ...EXISTING_LOT, id: 'lot-b', product_id: PID_B, lot_number: 'B-FRESH', source_receiving_record_id: null }],
+        { record_id: 'rec-B', product_data: [RECORD.product_data[1]] },
+      )); // record B — resolves immediately
     mockFetchRecentLots.mockResolvedValue([]);
 
-    const recA = { id: 'rec-A', record_number: 'AR-A', product_data: [RECORD.product_data[0]] };
-    const recB = { id: 'rec-B', record_number: 'AR-B', product_data: [RECORD.product_data[1]] };
+    const recA = { id: 'rec-A', record_number: 'AR-A' };
+    const recB = { id: 'rec-B', record_number: 'AR-B' };
 
     const { rerender } = render(<LotsEditorModal open record={recA} onClose={vi.fn()} />);
     rerender(<LotsEditorModal open record={recB} onClose={vi.fn()} />); // switch before A resolves
     await waitFor(() => expect(screen.getByDisplayValue('B-FRESH')).toBeInTheDocument());
 
-    resolveA([{ ...EXISTING_LOT, lot_number: 'A-STALE' }]);
+    resolveA(state([{ ...EXISTING_LOT, lot_number: 'A-STALE' }], { record_id: 'rec-A', product_data: [RECORD.product_data[0]] }));
     await Promise.resolve();
     await Promise.resolve();
 
@@ -223,7 +232,7 @@ describe('LotsEditorModal', () => {
   });
 
   it('blocks a duplicate (product, lot) before calling save', async () => {
-    mockFetchRecordLots.mockResolvedValue([]);
+    mockFetchRecordLotState.mockResolvedValue(state([]));
     render(<LotsEditorModal open record={RECORD} onClose={vi.fn()} />);
     const section = (await screen.findByText('Herbicide A')).closest('div')!.parentElement as HTMLElement;
 
@@ -262,5 +271,64 @@ describe('LotsEditorModal', () => {
     // Once the save completes, the success path closes the modal normally (exactly once).
     resolveSave({ success: true, count: 1 });
     await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1));
+  });
+  // Sol r10 HIGH: the boxes come from the record as the database holds it now, never from the list row the editor was opened from.
+  it('builds its boxes from the record it reads when it opens, not from the list row', async () => {
+    const staleRow = { id: 'rec-1', record_number: 'AR-1001', product_data: [RECORD.product_data[0]] }; // the list still shows only A
+    const lotB = { ...EXISTING_LOT, id: 'lot-b', product_id: PID_B, lot_number: 'B-ADDED', source_receiving_record_id: null };
+    mockFetchRecordLotState.mockResolvedValue(state([EXISTING_LOT, lotB], { version: 'ver-after-correction' }));
+    render(<LotsEditorModal open record={staleRow} onClose={vi.fn()} />);
+
+    expect(await screen.findByText('Adjuvant B')).toBeInTheDocument();
+    expect(screen.getByDisplayValue('B-ADDED')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Save lots' }));
+    await waitFor(() => expect(mockSaveRecordLots).toHaveBeenCalled());
+    const args = mockSaveRecordLots.mock.calls[0][0];
+    expect(args.p_lots).toEqual(expect.arrayContaining([expect.objectContaining({ product_id: PID_B, lot_number: 'B-ADDED' })]));
+    expect(args.p_expected_record_version).toBe('ver-after-correction');
+  });
+
+  it('shows a lot whose product the record no longer lists, so Save cannot delete it unseen', async () => {
+    const orphan = { ...EXISTING_LOT, id: 'lot-x', product_id: 'eeeeeeee-0000-0000-0000-000000000009', lot_number: 'ORPHAN-1' };
+    mockFetchRecordLotState.mockResolvedValue(state([EXISTING_LOT, orphan]));
+    render(<LotsEditorModal open record={RECORD} onClose={vi.fn()} />);
+    expect(await screen.findByDisplayValue('ORPHAN-1')).toBeInTheDocument();
+    expect(screen.getByText('A product no longer on this record')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Save lots' }));
+    await waitFor(() => expect(mockSaveRecordLots).toHaveBeenCalled());
+    expect(mockSaveRecordLots.mock.calls[0][0].p_lots).toEqual(expect.arrayContaining([expect.objectContaining({ lot_number: 'ORPHAN-1' })]));
+  });
+
+  it('says the record is being corrected before anyone types, and cannot save', async () => {
+    mockFetchRecordLotState.mockResolvedValue(state([], { being_corrected: true }));
+    render(<LotsEditorModal open record={RECORD} onClose={vi.fn()} />);
+    expect(await screen.findByRole('alert')).toHaveTextContent('This spray record is being corrected');
+    expect(screen.queryByRole('button', { name: 'Add lot' })).not.toBeInTheDocument();
+    const saveBtn = screen.getByRole('button', { name: 'Save lots' });
+    expect(saveBtn).toBeDisabled();
+    fireEvent.click(saveBtn);
+    expect(mockSaveRecordLots).not.toHaveBeenCalled();
+  });
+
+  it('reads the record again when a correction began after it opened, and shows the mark', async () => {
+    mockFetchRecordLotState.mockResolvedValueOnce(state([EXISTING_LOT])).mockResolvedValueOnce(state([], { being_corrected: true }));
+    mockSaveRecordLots.mockRejectedValueOnce(new Error('APPLICATION_RECORD_BEING_CORRECTED: This spray record is being corrected.'));
+    render(<LotsEditorModal open record={RECORD} onClose={vi.fn()} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Save lots' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('being corrected');
+    expect(mockToast).toHaveBeenCalledWith('error', expect.stringContaining('NOT saved'));
+    expect(mockFetchRecordLotState).toHaveBeenCalledTimes(2);
+  });
+
+  it('locks every box while a save runs', async () => {
+    let resolveSave: (v: { success: boolean; count: number }) => void = () => {};
+    mockSaveRecordLots.mockReturnValueOnce(new Promise((r) => { resolveSave = r; }));
+    render(<LotsEditorModal open record={RECORD} onClose={vi.fn()} />);
+    await waitFor(() => expect(screen.getByDisplayValue('EXIST-1')).toBeInTheDocument());
+    fireEvent.click(screen.getByRole('button', { name: 'Save lots' }));
+    await waitFor(() => expect(mockSaveRecordLots).toHaveBeenCalled());
+    expect(screen.getByDisplayValue('EXIST-1')).toBeDisabled();
+    expect(screen.getAllByRole('button', { name: 'Add lot' })[0]).toBeDisabled();
+    resolveSave({ success: true, count: 1 });
   });
 });

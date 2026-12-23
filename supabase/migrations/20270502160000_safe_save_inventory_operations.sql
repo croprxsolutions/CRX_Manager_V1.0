@@ -1,8 +1,8 @@
 -- ============================================================================
--- 20270501230000_safe_save_inventory_operations
+-- 20270502160000_safe_save_inventory_operations
 -- Safe-save rollout, batch P1, database part: the Inventory page can ask "did my save happen?" for adding stock,
 -- releasing a hold and deleting an item, and those three saves keep their receipt for 30 days.
--- STATUS: NOT APPLIED. Main restamps at merge time. Must stay after 20270501190000_safe_save_request_status.
+-- STATUS: NOT APPLIED. Main restamps at merge time. Must stay after 20270502130000_safe_save_request_status.
 -- ============================================================================
 -- Contract: docs/plans/2026-12-22-safe-save-inventory-CONTRACT.md.
 --
@@ -47,7 +47,7 @@ BEGIN
   IF EXISTS (SELECT 1 FROM pg_proc WHERE pronamespace = 'public'::regnamespace AND proname = '_safe_save_id_field') THEN
     RAISE EXCEPTION 'SAFE_SAVE_INVENTORY_PREFLIGHT: already applied, or a name is taken';
   END IF;
-  -- The bodies this file replaces or relies on: the trial's two (20270501190000), and the rest as read live 2026-12-22.
+  -- The bodies this file replaces or relies on: the trial's two (20270502130000), and the rest as read live 2026-12-22.
   SELECT string_agg(pin.name, ', ' ORDER BY pin.name) INTO v_changed FROM (VALUES
       ('get_request_status', '0d14d8fc2bbf2b6da15c9dc3cb44fdbc'),
       ('_keep_safe_save_receipt_30_days', '3c931c8c743c101cdf6138c71f401035'),
@@ -63,7 +63,10 @@ BEGIN
       ('check_idempotency', 'cb810b6f78d587b8e0f2869f87ded757'),
       ('_guard_idempotency_key_insert', 'b6d31e7221291e5fb9c40aa146c93ef6'),
       ('_require_bound_replay_receipt_20261015', '5c0478525131ddbeb7b96ef1535ff91e'),
-      ('retire_uncertain_request', 'd12deff0ffc160cc6d845afc22ffa41d')
+      ('retire_uncertain_request', 'd12deff0ffc160cc6d845afc22ffa41d'),
+      ('_replay_fingerprint_20261015', '68d5c0c62579349ced47c89e6b65ccaf'),
+      ('_assert_whole_item_quantity', 'cd6bbb13b43f4c8db6aaf65fd3802898'),
+      ('is_admin', 'f76bf61116c3bd52bd9c6ea125079b73')
     ) AS pin(name, body)
     WHERE (SELECT array_agg(md5(replace(p.prosrc, chr(13), ''))) FROM pg_proc p
             WHERE p.pronamespace = 'public'::regnamespace AND p.proname = pin.name)
@@ -76,7 +79,16 @@ BEGIN
        AND t.tgname = 'keep_safe_save_receipt_30_days' AND t.tgenabled = 'O'
        AND pg_get_triggerdef(t.oid) LIKE '%WHEN ((new.operation = ANY (ARRAY[''save_blend_recipe''::text, ''create_delivery_with_items''::text])))%'
   ) THEN
-    RAISE EXCEPTION 'SAFE_SAVE_INVENTORY_PREFLIGHT: the 30-day receipt trigger is not the one from 20270501190000';
+    RAISE EXCEPTION 'SAFE_SAVE_INVENTORY_PREFLIGHT: the 30-day receipt trigger is not the one from 20270502130000';
+  END IF;
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_trigger t WHERE t.tgrelid = 'public.idempotency_keys'::regclass
+       AND t.tgname = 'guard_idempotency_key_insert' AND t.tgenabled = 'O'
+       AND t.tgfoid = 'public._guard_idempotency_key_insert()'::regprocedure
+       AND pg_get_triggerdef(t.oid) = 'CREATE TRIGGER guard_idempotency_key_insert BEFORE INSERT ON public.idempotency_keys '
+         || 'FOR EACH ROW EXECUTE FUNCTION _guard_idempotency_key_insert()'
+  ) THEN
+    RAISE EXCEPTION 'SAFE_SAVE_INVENTORY_PREFLIGHT: the check on new receipts is missing, off or changed';
   END IF;
   -- Later migrations rebuild this trigger's list, so check it still covers the three.
   IF NOT EXISTS (
@@ -295,7 +307,11 @@ BEGIN
       ('public._safe_save_id_field(text)', false, 'i', ARRAY['postgres', 'service_role']),
       ('public.get_request_status(text)', true, 'v', ARRAY['authenticated', 'postgres']),
       ('public._keep_safe_save_receipt_30_days()', false, 'v', ARRAY['postgres']),
-      ('public._manual_inventory_add_replay_impl_20261015(uuid,text,numeric,text,uuid,text,numeric,text,numeric,numeric)', true, 'v', ARRAY['postgres'])
+      ('public._manual_inventory_add_replay_impl_20261015(uuid,text,numeric,text,uuid,text,numeric,text,numeric,numeric)', true, 'v', ARRAY['postgres']),
+      -- Not changed here, but this file relies on who may run them.
+      ('public.manual_inventory_add(uuid,text,numeric,text,uuid,text,numeric,text,numeric,numeric)', true, 'v', ARRAY['authenticated', 'postgres', 'service_role']),
+      ('public.release_inventory_hold(uuid,uuid,text)', true, 'v', ARRAY['authenticated', 'postgres', 'service_role']),
+      ('public.retire_inventory_item(uuid,uuid,text)', true, 'v', ARRAY['authenticated', 'postgres', 'service_role'])
     ) AS want(signature, definer, volatility, callers)
     WHERE NOT EXISTS (
       SELECT 1 FROM pg_proc p

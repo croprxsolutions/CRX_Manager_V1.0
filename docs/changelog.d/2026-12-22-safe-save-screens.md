@@ -4,5 +4,5 @@
 - After leaving or reloading, the form says what became of the last save. Different content asks before it adds a second record.
 - A reply that lands after the person left no longer moves them or closes what they opened next. A refusal that lands late is shown in a note that stays until dismissed.
 - Fixed on the way: Escape on a question over the recipe editor closed the editor behind it.
-- Shared code: `src/hooks/useSafeSave.ts` and `src/components/SafeSaveNotice.tsx`. Only these two screens use them, and an operation may join only once the lookup and the 30-day receipts list it (`20270501190000_safe_save_request_status`, which must be live first).
+- Shared code: `src/hooks/useSafeSave.ts` and `src/components/SafeSaveNotice.tsx`. Only these two screens use them, and an operation may join only once the lookup and the 30-day receipts list it (`20270502130000_safe_save_request_status`, which must be live first).
 - Rules, limits and proof cases: `docs/plans/2026-12-22-safe-save-trial-CONTRACT.md`. Browser proof: `scripts/local-app/e2e/safe-save-trial.spec.ts`.

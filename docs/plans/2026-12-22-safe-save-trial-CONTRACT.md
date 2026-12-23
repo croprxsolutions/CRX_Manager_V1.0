@@ -13,7 +13,7 @@ Words used here: a **request key** is the random ID a screen sends with a save. 
 
 ### Part A: database
 
-One migration, three objects: `20270501190000_safe_save_request_status.sql`. No table, column, policy, scheduled job or flag. No existing function changes.
+One migration, three objects: `20270502130000_safe_save_request_status.sql`. No table, column, policy, scheduled job or flag. No existing function changes.
 
 1. **`get_request_status(p_request_key text) returns jsonb`**, new. It answers "did my recipe or delivery save?" and writes nothing.
    - Who: a signed-in, active staff account (the same five roles as `retire_uncertain_request`), about their own keys only.

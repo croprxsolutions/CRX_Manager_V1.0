@@ -1,7 +1,7 @@
 -- ============================================================================
 -- ROLLED-BACK smoke: get_request_status for adding stock, releasing a hold and deleting an item
 -- ----------------------------------------------------------------------------
--- Migration 20270501230000_safe_save_inventory_operations. Before it is applied the run ends with SMOKE_PREREQ.
+-- Migration 20270502160000_safe_save_inventory_operations. Before it is applied the run ends with SMOKE_PREREQ.
 --   S1  a real add, release and delete each leave a 30-day receipt; the lookup says saved with that record's id only
 --   S2  each request again returns its first answer; the deleted stock does not come back
 --   S3  a second release of the same hold answers already_released and stores no receipt
@@ -32,7 +32,7 @@ DECLARE
   v_fails text := '';
 BEGIN
   IF to_regprocedure('public._safe_save_id_field(text)') IS NULL THEN
-    RAISE EXCEPTION 'SMOKE_PREREQ: 20270501230000_safe_save_inventory_operations is not applied';
+    RAISE EXCEPTION 'SMOKE_PREREQ: 20270502160000_safe_save_inventory_operations is not applied';
   END IF;
   SELECT id INTO v_admin FROM profiles WHERE role = 'admin' AND is_active = true ORDER BY created_at LIMIT 1;
   IF v_admin IS NULL THEN RAISE EXCEPTION 'SMOKE_SETUP: needs an active admin'; END IF;

@@ -1292,6 +1292,32 @@ describe('FieldApplicationInvoice — existing single invoice (no group)', () =>
     expect(mockFrom.mock.calls.some((call) => call[0] === 'activity_feed')).toBe(false);
   });
 
+  it('a reopened invoice with one product split over two lines, and no saved form, still needs the override', async () => {
+    const existingFrom = mockFrom.getMockImplementation()!;
+    const line = { product_id: 'product-split', description: 'Split product', quantity: 80, unit_price_cents: 100, extended_cents: 8000, cost_cents: 50 };
+    const splitFrom = makeFromMock({
+      app_settings: { data: [{ setting_value: 'block' }] },
+      invoice_items: { data: [
+        { ...line, id: 'split-1', rate_per_acre: 24, rate_unit: 'oz', unit_size: 'oz', sort_order: 0 },
+        { ...line, id: 'split-2', rate_per_acre: 1.5, rate_unit: 'Pt', unit_size: 'Pt', sort_order: 1 },
+      ] },
+      products: { data: [{
+        id: 'product-split', max_label_rate: 1, max_label_rate_unit: 'qt/A', product_form: 'liquid', rei_hours: null, phi_days: null,
+      }] },
+    });
+    mockFrom.mockImplementation((table: string) =>
+      ['app_settings', 'invoice_items', 'products'].includes(table) ? splitFrom(table) : existingFrom(table),
+    );
+    await renderPage();
+    await screen.findByText(/Field Application INV-1001/);
+    fireEvent.click(screen.getByRole('button', { name: /Select Locations/i }));
+    fireEvent.click(await screen.findByTestId('mock-select-one-field'));
+    fireEvent.click(screen.getByRole('button', { name: /^Save$/i }));
+
+    expect(await screen.findByRole('dialog', { name: 'Over-label-rate override' })).toBeInTheDocument();
+    expect(mockRpc.mock.calls.some((call) => call[0] === 'save_field_app_invoice')).toBe(false);
+  });
+
   it('#1983: a product line saved with no sold unit reloads in the product sold unit; a blank rate unit keeps oz (never the recorded or catalog unit)', async () => {
     const existingFrom = mockFrom.getMockImplementation()!;
     const unitFrom = makeFromMock({

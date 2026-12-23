@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Proves 20270501230000_safe_save_inventory_operations on a disposable real-schema PostgreSQL (never production):
+ * Proves 20270502160000_safe_save_inventory_operations on a disposable real-schema PostgreSQL (never production):
  * the "did my save happen?" lookup and 30-day receipts for adding stock, releasing a hold and deleting an item.
  * Covers A1-A9 of docs/plans/2026-12-22-safe-save-inventory-CONTRACT.md.
  * Run: node scripts/smoke/prove-safe-save-inventory-operations-real-schema.mjs (needs Docker)
@@ -17,7 +17,7 @@ import {
   seedUsers, USERS,
 } from './undo-paths/harness.mjs';
 
-const CANDIDATE = '20270501230000_safe_save_inventory_operations.sql';
+const CANDIDATE = '20270502160000_safe_save_inventory_operations.sql';
 const MIGRATION = `supabase/migrations/${CANDIDATE}`;
 const REVERSE = 'scripts/smoke/safe-save-inventory-operations-reverse.sql';
 const { admin: ADMIN, rep: REP, driver: GONE } = USERS;
@@ -80,6 +80,9 @@ const redefine = (name, from, to) => `DO $d$ DECLARE d text := pg_get_functionde
   WHERE pronamespace = 'public'::regnamespace AND proname = '${name}')); BEGIN
   IF position($f$${from}$f$ IN d) = 0 THEN RAISE EXCEPTION 'PROVER: nothing to change in ${name}'; END IF;
   EXECUTE replace(d, $f$${from}$f$, $t$${to}$t$); END $d$;`;
+/** The same function with a comment in front of its body, whatever its language. */
+const drift = (name) => `DO $d$ BEGIN EXECUTE (SELECT replace(pg_get_functiondef(p.oid), p.prosrc, ' /* drift */ ' || p.prosrc) FROM pg_proc p
+  WHERE p.pronamespace = 'public'::regnamespace AND p.proname = '${name}'); END $d$;`;
 const TRIGGER = 'keep_safe_save_receipt_30_days';
 const retrigger = (from, to, trigger = TRIGGER) => `DO $x$ DECLARE d text := (SELECT pg_get_triggerdef(oid) FROM pg_trigger WHERE tgname = '${trigger}'); BEGIN
   EXECUTE 'DROP TRIGGER ${trigger} ON public.idempotency_keys';
@@ -331,25 +334,28 @@ async function main() {
   }
   assert.match(over(retrigger('IS NOT NULL', "IS NOT NULL AND new.operation <> 'x'"), REVERSE), /a later migration changed the trigger/);
   assert.match(applyFile('scripts/smoke/safe-save-request-status-reverse.sql', ['-1']).stderr, /undo that one first/, 'the trial cannot be undone under this');
+  assert.match(over('GRANT EXECUTE ON FUNCTION public.get_request_status(text) TO service_role;', REVERSE), /the wrong people can run: public\.get_request_status/);
   const reversed = applyFile(REVERSE, ['-1']);
   assert.equal(reversed.status, 0, reversed.stderr);
   assert.equal(catalog(), before, 'the reverse restores the exact catalog');
   assert.equal(lifeHours(good), 720, 'a stored receipt keeps its date');
   assert.match(applyFile(REVERSE, ['-1']).stderr, /already rolled back/);
   const pinned = [...lf(MIGRATION).matchAll(/^ {6}\('(\w+)', '[0-9a-f]{32}'\)/gm)].map((m) => m[1]);
-  assert.equal(pinned.length, 15);
+  assert.equal(pinned.length, 18);
   for (const name of pinned) {
-    assert.ok(over(redefine(name, 'BEGIN', 'BEGIN /* drift */'), MIGRATION).includes(`re-check: ${name}`), name);
+    assert.ok(over(drift(name), MIGRATION).includes(`re-check: ${name}`), name);
   }
   assert.match(over(retrigger('ARRAY[', "ARRAY['allocate_payment'::text, "), MIGRATION), /receipt trigger is not the one/);
   for (const operation of [ADD, RELEASE, RETIRE]) {
     assert.match(over(retrigger(`'${operation}'::text, `, '', 'require_bound_replay_receipt_20261015'), MIGRATION), /names no person or request/, operation);
   }
+  assert.match(over('ALTER TABLE public.idempotency_keys DISABLE TRIGGER guard_idempotency_key_insert;', MIGRATION), /check on new receipts is missing, off or changed/);
+  assert.match(over(`GRANT EXECUTE ON FUNCTION public.release_inventory_hold(uuid, uuid, text) TO anon;`, MIGRATION), /POSTFLIGHT: not as written: public\.release_inventory_hold/);
   assert.equal(catalog(), before);
   const forward = applyFile(MIGRATION, ['-1']);
   assert.equal(forward.status, 0, forward.stderr);
   assert.equal(catalog(), after, 'forward again gives the same catalog');
-  console.log('[A8] refuses outside a transaction, twice, and over any of 15 functions or either trigger changed; the reverse refuses over its own four and the trigger, restores the catalog; applies again');
+  console.log('[A8] refuses outside a transaction, twice, and over any of 18 functions, a changed or disabled trigger, or a wrong grant; the reverse refuses over its own four, the trigger and a wrong grant, restores the catalog; applies again');
   console.log('SAFE_SAVE_INVENTORY_PROOF_PASS');
 }
 

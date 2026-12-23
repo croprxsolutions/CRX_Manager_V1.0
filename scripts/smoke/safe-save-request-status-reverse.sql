@@ -1,4 +1,4 @@
--- Rollback for 20270501190000_safe_save_request_status. Run as ONE transaction (psql -1).
+-- Rollback for 20270502130000_safe_save_request_status. Run as ONE transaction (psql -1).
 -- Drops the lookup, the receipt trigger and its function. Receipts already extended to 30 days keep their
 -- date. Deletes no rows. The migration's ledger row stays: remove it by hand before applying the file again.
 -- Refuses once a later migration has added an operation to the trigger: undo that one first. Take the safe-save screens back first: without the lookup they treat every check as

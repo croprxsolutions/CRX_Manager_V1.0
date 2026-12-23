@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Proves 20270501190000_safe_save_request_status on a disposable real-schema PostgreSQL (never production):
+ * Proves 20270502130000_safe_save_request_status on a disposable real-schema PostgreSQL (never production):
  * the read-only "did my save happen?" lookup, and 30-day receipts for the two safe-save trial operations.
  * Covers A1-A8 of docs/plans/2026-12-22-safe-save-trial-CONTRACT.md.
  * Run: node scripts/smoke/prove-safe-save-request-status-real-schema.mjs (needs Docker)
@@ -17,7 +17,7 @@ import {
   seedUsers, USERS,
 } from './undo-paths/harness.mjs';
 
-const CANDIDATE = '20270501190000_safe_save_request_status.sql';
+const CANDIDATE = '20270502130000_safe_save_request_status.sql';
 const MIGRATION = `supabase/migrations/${CANDIDATE}`;
 const REVERSE = 'scripts/smoke/safe-save-request-status-reverse.sql';
 const { admin: ADMIN, rep: REP, driver: DRIVER, applicator: APPLICATOR } = USERS;

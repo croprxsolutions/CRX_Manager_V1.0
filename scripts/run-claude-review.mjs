@@ -557,6 +557,12 @@ export function buildClaudeCommandArgs({
     outputFormat,
     "--permission-mode",
     permissionMode,
+    // --allowedTools only pre-approves tools; it removes none. --tools is what limits the
+    // built-in set, and --strict-mcp-config drops every configured connector. Without both, a
+    // reviewer could start a subagent on another model, which one did on 2026-12-22 (#4498).
+    "--tools",
+    "Read,Grep,Glob",
+    "--strict-mcp-config",
     "--allowedTools",
     "Read,Grep,Glob",
     "--no-session-persistence",
@@ -692,11 +698,14 @@ function getClaudeCliVersion(claudeBin) {
   return (version.stdout || version.stderr || "unavailable").trim() || "unavailable";
 }
 
-// VERIFIED only means the reviewer ran; base-staging also needs a clean verdict.
+// VERIFIED only means the reviewer ran; base-staging also needs a clean verdict from the
+// requested model alone. Any other model in the list means it did part of the work.
 export function baseStagingReviewDecision({ executionState, status, stdout, resolvedModels = [], requestedModel } = {}) {
-  const requested = Boolean(requestedModel) && resolvedModels.some((model) => model === requestedModel || model.startsWith(`${requestedModel}-`) || model.startsWith(`${requestedModel}[`));
-  const clean = executionState === "VERIFIED" && requested && claudeReviewProofVerdict({ status, stdout }) === "clean";
-  return { clean, label: clean ? "CLEAN" : "NOT CLEAN" };
+  const [model = ""] = resolvedModels;
+  const requestedOnly = Boolean(requestedModel) && resolvedModels.length === 1
+    && (model === requestedModel || model.startsWith(`${requestedModel}-`) || model.startsWith(`${requestedModel}[`));
+  const clean = executionState === "VERIFIED" && requestedOnly && claudeReviewProofVerdict({ status, stdout }) === "clean";
+  return { clean, label: clean ? "CLEAN" : "NOT CLEAN", requestedOnly };
 }
 
 export function runClaudeReview(options) {
@@ -885,6 +894,9 @@ export function runClaudeReview(options) {
   if (options.scope === "base-staging") {
     const decision = baseStagingReviewDecision({ executionState, status: result.status, stdout: parsed.result, resolvedModels: parsed.resolvedModels, requestedModel: options.model });
     process.stdout.write(`Base-staging review decision: ${decision.label}\n`);
+    if (!decision.requestedOnly) {
+      process.stdout.write(`This run does not count: it lists ${parsed.resolvedModels.join(", ") || "no model"}, not ${options.model} alone. Run a fresh review.\n`);
+    }
     return { status: decision.clean ? 0 : 1, output, archiveOutput, prompt, executionState };
   }
   return { status: 0, output, archiveOutput, prompt, executionState };

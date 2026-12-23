@@ -1,7 +1,7 @@
 -- ============================================================================
 -- ROLLED-BACK smoke: get_request_status, and the 30-day receipts of the two safe-save trial saves
 -- ----------------------------------------------------------------------------
--- Migration 20270501190000_safe_save_request_status. Before it is applied the run ends with SMOKE_PREREQ.
+-- Migration 20270502130000_safe_save_request_status. Before it is applied the run ends with SMOKE_PREREQ.
 --   S1  a real save_blend_recipe leaves a 30-day receipt; the lookup says saved with that recipe's id only
 --   S2  the same request again returns the first answer and makes no second recipe
 --   S3  an unknown key -> not_found; a receipt with no recorded person -> unclear, never saved
@@ -30,7 +30,7 @@ DECLARE
   v_fails text := '';
 BEGIN
   IF to_regprocedure('public.get_request_status(text)') IS NULL THEN
-    RAISE EXCEPTION 'SMOKE_PREREQ: 20270501190000_safe_save_request_status is not applied';
+    RAISE EXCEPTION 'SMOKE_PREREQ: 20270502130000_safe_save_request_status is not applied';
   END IF;
   SELECT id INTO v_admin FROM profiles WHERE role = 'admin' AND is_active = true ORDER BY created_at LIMIT 1;
   -- Not one whose family uses its approved rate: guard_blend_line_rate_source may refuse a recipe line for it.

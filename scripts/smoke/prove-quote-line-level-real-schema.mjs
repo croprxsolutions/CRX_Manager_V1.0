@@ -249,15 +249,15 @@ try {
     '0', 'no line history on the new draft');
   console.log('[qll] rollover: next season\'s lines start at their section\'s level');
 
-  // Sol r1 HIGH 1, r2 HIGH 2: the successor records no line Firm, and a line goes Firm on it before the first Send only
-  // in a section with a need date (that Send checks dates by section).
+  // Sol r1 HIGH 1, r2 HIGH 2/3, r3 HIGH 1 (Taha, 23 Dec): a rolled-over booking's lines follow their sections until
+  // its first Send, which checks section levels against what is left on the old booking; after it, lines can change.
   assert.equal(scalar(`SELECT COALESCE(copied_firm->>'${products[0]}', 'none') FROM public.quote_rollover_sources WHERE quote_id = '${rolled}';`), 'none');
   const rolledLine = lineIds(rolled)[0];
-  psql(`UPDATE public.quote_sections SET needed_by_date = NULL WHERE quote_id = '${rolled}';`);
-  refused(setLevels(REP, rolled, [{ item_id: rolledLine, level: 'firm' }]), 'ROLLOVER_FIRM_NEEDS_DATE', 'Firm line in an undated section of a rolled-over draft');
-  psql(`UPDATE public.quote_sections SET needed_by_date = '2028-05-01' WHERE quote_id = '${rolled}';`);
-  must(setLevels(REP, rolled, [{ item_id: rolledLine, level: 'firm' }]), 'Firm line once the section has a date');
-  console.log('[qll] rolled-over draft: a line goes Firm only in a dated section');
+  refused(setLevels(REP, rolled, [{ item_id: rolledLine, level: 'firm' }]), 'ROLLOVER_LEVELS_AFTER_SEND', 'a line level on a rolled-over draft');
+  assert.equal(scalar(`SELECT count(*) FROM public.quote_items WHERE quote_id = '${rolled}' AND confidence IS NOT NULL;`), '0', 'nothing changed');
+  must(rpc(REP, `public.create_quote_version('${rolled}', '${REP}', 'presented', '${key('rsend')}', (SELECT row_version FROM public.quotes WHERE id = '${rolled}'))`), 'first Send of the rolled-over booking');
+  must(setLevels(REP, rolled, [{ item_id: rolledLine, level: 'firm' }]), 'a line level after the first Send');
+  console.log('[qll] rolled-over booking: line levels wait for its first Send');
 
   // Sol r1 HIGH 2: a job draw comes off its section's Firm or Maybe lines, never a Just quoting line.
   const jq = book('job', 'maybe', [products[2], products[2]]);

@@ -872,8 +872,8 @@ END;
 $function$;
 
 -- 3b. Rollover's draw split and turned-off-product note read the old booking's line levels. The new season's lines
---     start at their section's level, which rollover keeps (Mason, 2026-11-20 rule 9); the rep sets lines again on
---     the draft before sending (Taha, 23 Dec: the first-Send checks read the section). Nothing else in it changed.
+--     start at their section's level, which rollover keeps (Mason, 2026-11-20 rule 9); the rep sets lines again after
+--     its first Send (Taha, 23 Dec: that Send checks section levels). Nothing else in it changed.
 CREATE OR REPLACE FUNCTION public._rollover_quote_to_season_replay_impl_20261015(p_quote_id uuid, p_new_season integer, p_performed_by uuid, p_idempotency_key text DEFAULT NULL::text)
  RETURNS jsonb
  LANGUAGE plpgsql
@@ -1523,6 +1523,9 @@ BEGIN
   IF v_quote.status NOT IN ('draft', 'sent', 'revised') THEN
     RAISE EXCEPTION 'BOOKING_CLOSED: this quote is %; its lines'' levels can no longer change', v_quote.status;
   END IF;
+  -- The actor's profile stays as checked until this write commits: a page or role change waits for it (Sol r3 MED 17),
+  -- as Dispatch writes do.
+  PERFORM 1 FROM profiles WHERE id = v_actor FOR SHARE;
   -- Another rep changes a level only by revising the booking (Mason, 2026-11-20 rule 6). The booking's rep is its
   -- saved rep (salesman_id), as for scheduling (#3866); its creator only while no rep is saved. Read again under the
   -- quote lock, so a deactivation or a rep change while this call waited is seen.
@@ -1541,6 +1544,13 @@ BEGIN
 
   -- Which lines the booking's draws come off, read once before any change: a batch is judged on the booking as it
   -- stands, whatever order its lines come in (Sol r1 HIGH 8).
+  -- A rolled-over booking's first Send checks it against what is left on the old booking by section level, so its
+  -- lines follow their sections until that Send (Taha, 23 Dec; Sol r1 HIGH 1, r2 HIGH 2/3, r3 HIGH 1).
+  IF EXISTS (SELECT 1 FROM quote_rollover_sources r WHERE r.quote_id = p_quote_id AND r.send_checked_at IS NULL) THEN
+    RAISE EXCEPTION 'ROLLOVER_LEVELS_AFTER_SEND: this booking was rolled over from last season. Send it first; then set Firm / Maybe / Just quoting per line.'
+      USING ERRCODE = 'P0001';
+  END IF;
+
   SELECT COALESCE(array_agg(r.item_id), '{}'),
          COALESCE(jsonb_object_agg(r.item_id::text, r.booked - r.remaining) FILTER (WHERE r.remaining < r.booked), '{}')
     INTO v_drawn_before, v_taken_before
@@ -1570,27 +1580,20 @@ BEGIN
     SELECT * INTO v_section FROM quote_sections WHERE id = v_item.section_id;
     v_from := NULLIF(COALESCE(v_item.confidence, v_section.confidence), 'none');
     v_to := NULLIF(COALESCE(v_level, v_section.confidence), 'none');
+    -- Drawn = an open order names this line, or the booking's draws currently come off it. The first holds even
+    -- when another line's change would move the pooled draw split off this one (attack run, MED).
+    SELECT EXISTS (SELECT 1 FROM order_items oi JOIN orders o ON o.id = oi.order_id
+                    WHERE oi.quote_item_id = v_item_id AND o.deleted_at IS NULL AND o.status NOT IN ('cancelled', 'voided'))
+        OR v_item_id = ANY (v_drawn_before)
+      INTO v_drawn;
     -- A drawn line keeps its own stored level even where the effective level would not change, so a later section
-    -- change can never move it (Sol r1 MED 24).
-    CONTINUE WHEN v_from IS NOT DISTINCT FROM v_to AND v_item_id = ANY (v_drawn_before);
+    -- change can never move it (Sol r1 MED 24; r3 MED 6: an order-named line too).
+    CONTINUE WHEN v_from IS NOT DISTINCT FROM v_to AND COALESCE(v_drawn, false);
     IF v_from IS DISTINCT FROM v_to THEN
-      -- Drawn = an open order names this line, or the booking's draws currently come off it. The first holds even
-      -- when another line's change would move the pooled draw split off this one (attack run, MED).
-      SELECT EXISTS (SELECT 1 FROM order_items oi JOIN orders o ON o.id = oi.order_id
-                      WHERE oi.quote_item_id = v_item_id AND o.deleted_at IS NULL AND o.status NOT IN ('cancelled', 'voided'))
-          OR v_item_id = ANY (v_drawn_before)
-        INTO v_drawn;
       IF COALESCE(v_drawn, false) THEN
         RAISE EXCEPTION 'LINE_ALREADY_DRAWN: % has already been ordered from this line; its level stays %',
           (SELECT product_name FROM products WHERE id = v_item.product_id),
           COALESCE(initcap(v_from), 'Just quoting');
-      END IF;
-      -- A rolled-over booking's first Send checks need dates by section (Taha, 23 Dec): a line goes Firm on it only
-      -- in a section with a need date, so its hold has an expiry.
-      IF v_to = 'firm' AND v_section.needed_by_date IS NULL
-         AND EXISTS (SELECT 1 FROM quote_rollover_sources r WHERE r.quote_id = p_quote_id AND r.send_checked_at IS NULL) THEN
-        RAISE EXCEPTION 'ROLLOVER_FIRM_NEEDS_DATE: % has no need date. Give it a need date before making a line Firm.',
-          COALESCE(NULLIF(btrim(v_section.section_name), ''), 'This section') USING ERRCODE = 'P0001';
       END IF;
       INSERT INTO quote_section_confidence_changes (quote_id, section_id, section_name, from_level, to_level, changed_by, source, item_id)
       VALUES (p_quote_id, v_item.section_id, COALESCE(v_section.section_name, ''), v_from, v_to, v_actor, 'line', v_item_id);
@@ -1629,14 +1632,14 @@ BEGIN
     FROM (SELECT jsonb_build_object('product_id', need.product_id, 'product_name', pr.product_name,
                    'short_by', trim_scale(need.qty - GREATEST(0, onhand.qty - others.qty)),
                    'other_customers', others.names) AS w
-            -- Per product, this booking's whole Firm need (every Firm line of it, not only the ones just moved).
-            FROM (SELECT r.product_id, SUM(r.remaining) AS qty
-                    FROM _booking_line_remaining(p_quote_id) r
-                    JOIN quote_items qi ON qi.id = r.item_id
-                    JOIN quote_sections qs ON qs.id = r.section_id
-                   WHERE NULLIF(COALESCE(qi.confidence, qs.confidence), 'none') = 'firm' AND r.remaining > 0
-                     AND r.product_id IN (SELECT m.product_id FROM quote_items m WHERE m.id = ANY (v_firm_items))
-                   GROUP BY r.product_id) need
+            -- Per product, what this booking now holds (every Firm line of it, not only the ones just moved), live
+            -- holds only: a Firm line whose need date has passed reserves nothing (Sol r3 MED 7).
+            FROM (SELECT h.product_id, SUM(h.quantity) AS qty
+                    FROM inventory_holds h
+                   WHERE h.source_id = p_quote_id AND h.hold_type = 'crop_program' AND h.is_active
+                     AND (h.expires_at IS NULL OR h.expires_at >= (now() AT TIME ZONE 'America/Chicago')::date)
+                     AND h.product_id IN (SELECT m.product_id FROM quote_items m WHERE m.id = ANY (v_firm_items))
+                   GROUP BY h.product_id) need
             JOIN products pr ON pr.id = need.product_id
             -- The warehouse's own balance (get_inventory_overview): on hand less prebooked orders, less every other
             -- live hold (any grower, this one's other records too); an expired hold reserves nothing (Sol r1 HIGH 9).

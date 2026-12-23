@@ -214,8 +214,10 @@ const loadedLevel = (s: { confidence?: BookingConfidence | null; confidence_set_
 });
 
 // Sections with their saved lines' own levels (T1.1), for the Booked / Maybe / Presented label.
-const withLineLevels = (sections: LocalSection[], levels: Record<string, QuoteLineLevel | null>) =>
-  sections.map((s) => ({ confidence: s.confidence, quote_items: s.items.map((i) => ({ confidence: i.id ? levels[i.id] ?? null : null })) }));
+// A line saved since the load has no LocalItem.id yet: savedId resolves it from the save's id map (Sol r3 MED 11).
+const withLineLevels = (sections: LocalSection[], levels: Record<string, QuoteLineLevel | null>,
+  savedId: (item: LocalItem) => string | null | undefined = (item) => item.id) =>
+  sections.map((s) => ({ confidence: s.confidence, quote_items: s.items.map((i) => { const itemId = savedId(i); return { confidence: itemId ? levels[itemId] ?? null : null }; }) }));
 
 type CalcMode = 'rate_acres' | 'units_direct';
 
@@ -1142,6 +1144,8 @@ function QuoteBuilder() {
   // change saves at once and never marks the quote unsaved. The section key whose lines are saving.
   const [lineLevels, setLineLevels] = useState<Record<string, QuoteLineLevel | null>>({});
   const [lineLevelBusy, setLineLevelBusy] = useState<string | null>(null);
+  // A level change still in flight belongs to the booking it started on: another one never waits for it (Sol r3 MED 10).
+  useEffect(() => setLineLevelBusy(null), [id]);
   const lineLevelIdem = useIdempotencyKey('set_quote_line_levels', profile?.id || '');
   // Close a booking the customer ABANDONED (walked away / took only part): the
   // un-fulfilled remainder is released back to free inventory. Distinct terminal
@@ -3655,6 +3659,8 @@ function QuoteBuilder() {
       // was in flight gets none, so it is still sent unnamed. A reply without the
       // map (a receipt cached before it existed) keeps the ids already held, which
       // still name this quote's lines.
+      // The levels the badge reads after this save: the server's, once read below (Sol r3 MED 11).
+      let savedLevels = lineLevels;
       if (result.item_ids && typeof result.item_ids === 'object' && !Array.isArray(result.item_ids)) {
         // Each saved row's stored price (item_prices, 20261027040000) becomes the price a sent
         // quote keeps. A reply without it (a receipt cached before it existed) keeps the price
@@ -3688,15 +3694,17 @@ function QuoteBuilder() {
         if (editingSessionChanged()) return null;
         // T1.1 (Taha, 23 Dec): show the level each line has after the save. A same-product line saved under a removed
         // line's id keeps that line's level on the server, so the screen shows it instead of the section's.
-        // ponytail: one read, capped at the API's 1,000 rows; page it like the loader if a quote ever has more lines.
-        const { data: levelRows, error: levelError } = await supabase.from('quote_items').select('id, confidence').eq('quote_id', result.quote_id);
+        // Paged past the 1,000-row cap like the loader, so no saved level falls back to its section's (Sol r3 MED 12).
+        const { data: levelRows, error: levelError } = await fetchAllRows((from, to) => pageWithList(supabase.from('quote_items')
+          .select('id, confidence', { count: 'exact' }).eq('quote_id', result.quote_id).order('sort_order').order('id').range(from, to)));
         if (editingSessionChanged()) return null;
-        if (levelError) {
+        if (levelError || !levelRows) {
           // The save is in; only the read of its levels failed, so the chips may be out of date until a reload.
-          Sentry.captureException(levelError, { tags: { source: 'query', action: 'reload_line_levels' } });
+          Sentry.captureException(new Error(levelError?.message ?? 'no line levels'), { tags: { source: 'query', action: 'reload_line_levels' } });
           toast('warning', 'Saved. Reload the quote to see each line\'s Firm / Maybe level.');
-        } else if (levelRows) {
-          setLineLevels(Object.fromEntries(levelRows.map((row) => [row.id, (row.confidence ?? null) as QuoteLineLevel | null])));
+        } else {
+          savedLevels = Object.fromEntries(levelRows.map((row) => [row.id, (row.confidence ?? null) as QuoteLineLevel | null]));
+          setLineLevels(savedLevels);
         }
       }
       // save_quote answers each section's id (section_ids, 20270125110000); the next save names them
@@ -3705,7 +3713,8 @@ function QuoteBuilder() {
       const sectionIds = result.section_ids && typeof result.section_ids === 'object' && !Array.isArray(result.section_ids)
         ? result.section_ids
         : null;
-      setSentStatus(quoteDisplayStatus('sent', withLineLevels(sections, lineLevels)));
+      setSentStatus(quoteDisplayStatus('sent', withLineLevels(sections, savedLevels,
+        (item) => savedLineIdsRef.current.get(item._key)?.id ?? item.id)));
       // The saved level is now the baseline: a changed or reviewed level cleared its switch-on tag.
       const saved = (sec: LocalSection): LocalSection => ({
         ...sec,
@@ -4235,8 +4244,9 @@ function QuoteBuilder() {
       if (!sameLoad()) return;
       const next = { ...lineLevels, ...Object.fromEntries(levels.map((entry) => [entry.item_id, entry.level])) };
       setLineLevels(next);
-      setSentStatus(quoteDisplayStatus('sent', withLineLevels(sections, next)));
+      setSentStatus(quoteDisplayStatus('sent', withLineLevels(sections, next, lineSavedId)));
       await refreshQuoteRowVersionAfterMutation(id, previousRowVersion, readRowVersion(result.row_version), 'given new line levels');
+      if (!sameLoad()) return;
       void loadActivePlannedHolds(id);
       const warning = lineLevelWarningText(result.warnings ?? []);
       if (warning) toast('warning', warning);
@@ -4244,7 +4254,8 @@ function QuoteBuilder() {
       Sentry.captureException(err instanceof Error ? err : new Error(String(err)), { tags: { source: 'mutation', action: 'set_quote_line_levels' } });
       if (sameLoad()) toast('error', lineLevelErrorMessage(err));
     } finally {
-      setLineLevelBusy(null);
+      // Only this visit's busy flag: a load since cleared it, and another booking's chips never wait on this one.
+      if (sameLoad()) setLineLevelBusy(null);
     }
   };
 
@@ -5721,6 +5732,8 @@ function QuoteBuilder() {
       && !loadedQuoteOwner?.salesmanId && loadedQuoteOwner?.createdBy === profile?.id);
     if (!lineLevelOwner) return 'Another rep\'s booking: an admin or its rep changes levels.';
     if ((sec.confidence ?? null) !== (sec.confidence_loaded ?? null)) return 'Save the section\'s level first.';
+    // The level acts on the saved line: a quantity or date edited since would be held without its warning (Sol r3 MED 13).
+    if (isDirty) return 'Save your changes first.';
     if (item && !lineSavedId(item)) return 'Save this line first.';
     // Set all would skip a new line, which then takes the section's level on save.
     if (!item && sec.items.some((it) => it.product_id && !lineSavedId(it))) return 'Save the new lines first.';

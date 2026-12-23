@@ -247,6 +247,7 @@ const TABLES_NOT_YET_LIVE: Record<string, string> = {
 // The same for a column a pending migration adds to a live table: 'table.column' and its migration.
 const COLUMNS_NOT_YET_LIVE: Record<string, string> = {
   'application_records.being_corrected': 'Field 2.5 (migration 20270502010000_field_25_lite_usage_and_corrections) adds it',
+  'quote_items.confidence': 'T1.1 (migration 20270502100000_quote_line_level) adds it; read after a save by src/pages/QuoteBuilder.tsx',
 };
 
 // What is checked, per call site (the callback text up to its `.range(`):

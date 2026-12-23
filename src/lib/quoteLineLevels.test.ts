@@ -28,8 +28,8 @@ describe('lineLevelErrorMessage', () => {
     expect(lineLevelErrorMessage({ message: 'CONFIDENCE_VIA_REVISE: x' })).toMatch(/an admin or its rep/);
     expect(lineLevelErrorMessage({ message: 'LINE_DRAW_WOULD_MOVE: this change would move ZZ Product already ordered or scheduled onto another line. Revise the booking to change it.' }))
       .toMatch(/^this change would move ZZ Product/);
-    expect(lineLevelErrorMessage({ message: 'ROLLOVER_FIRM_NEEDS_DATE: Corn has no need date. Give it a need date before making a line Firm.' }))
-      .toBe('Corn has no need date. Give it a need date before making a line Firm.');
+    expect(lineLevelErrorMessage({ message: 'ROLLOVER_LEVELS_AFTER_SEND: this booking was rolled over from last season. Send it first; then set Firm / Maybe / Just quoting per line.' }))
+      .toMatch(/^this booking was rolled over from last season\. Send it first/);
     expect(lineLevelErrorMessage({ message: 'LINE_ALREADY_DRAWN: ZZ Product has already been ordered from this line; its level stays Firm' }))
       .toBe('ZZ Product has already been ordered from this line; its level stays Firm');
   });

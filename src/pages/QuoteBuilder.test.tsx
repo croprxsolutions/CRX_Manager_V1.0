@@ -2963,9 +2963,13 @@ describe('QuoteBuilder', () => {
     const chips = await screen.findByRole('group', { name: /Level for line 1/ });
     expect(within(chips).getByRole('button', { name: 'Firm' })).toHaveAttribute('aria-pressed', 'false');
     fireEvent.change(await screen.findByDisplayValue('Version test header'), { target: { value: 'An edit' } });
+    // Sol r3 MED 13: a level acts on the saved line, so the chips wait while there are unsaved edits.
+    await waitFor(() => expect(within(screen.getByRole('group', { name: /Level for line 1/ })).getByRole('button', { name: 'Firm' }))
+      .toHaveAttribute('aria-disabled', 'true'));
     fireEvent.click(screen.getByText('Save draft'));
     await waitFor(() => expect(within(screen.getByRole('group', { name: /Level for line 1/ })).getByRole('button', { name: 'Firm' }))
       .toHaveAttribute('aria-pressed', 'true'));
+    expect(within(screen.getByRole('group', { name: /Level for line 1/ })).getByRole('button', { name: 'Firm' })).not.toHaveAttribute('aria-disabled');
   });
 
   // save_quote kept a section (and the spray job scheduled from it) only when the save names it (20270125110000).

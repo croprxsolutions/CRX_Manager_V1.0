@@ -194,7 +194,7 @@ Run as the real caller on a migrated Docker database unless marked. Expected cen
 
 | Question | Answer (Mason, 2026-12-22) |
 |---|---|
-| The job's price differs from the spray-day price | The job screen's price. "If customer was quoted a price and it was marked presented or not", tell the office or an admin and let them choose (R2) |
+| The job's price differs from the spray-day price | The job screen's price. "If customer was quoted a price and it was marked presented or not", tell the office or an admin and let them choose; confirmed: billing waits for the pick (R2) |
 | The job's split differs from Field Setup's split | Field Setup's split; one click to use the job's (R6) |
 | Cost rose after spraying, so the price is now below cost | Admins and sales reps may bill it with a reason (R9) |
 

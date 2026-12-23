@@ -1506,6 +1506,69 @@
         "lifecycle"
       ]
     },
+    "quote_edit_send_guards": {
+      "chain": "smoke-quote-edit-send-guards.sql",
+      "description": "Who may save, send and restore a quote and from which copy of it; a first send needs quantities and current prices; what was sent (cost, product, price history) cannot be rewritten. Terminal rollback.",
+      "covers": [
+        "save_quote",
+        "create_quote_version",
+        "restore_quote_version",
+        "_quote_first_send_ready_20270427160400",
+        "_guard_quote_item_cost_snapshot",
+        "_quote_price_changes_append_only"
+      ],
+      "area": [
+        "lifecycle",
+        "security",
+        "pricing",
+        "regression"
+      ]
+    },
+    "quote_to_order_guards": {
+      "chain": "smoke-quote-to-order-guards.sql",
+      "description": "Turning a quote into an order: once only, never from a draft, declined or part-ordered quote; accepted only with an order behind it; the order carries the quoted price, cost and stock promise. Terminal rollback.",
+      "covers": [
+        "convert_quote_to_order",
+        "_convert_quote_to_order_owner_impl",
+        "_enforce_quote_accepted_has_order",
+        "_enforce_quote_status_transition",
+        "_enforce_quote_terminal_not_drawn",
+        "enforce_quote_accepted_fully_drawn"
+      ],
+      "area": [
+        "lifecycle",
+        "pricing",
+        "idempotency",
+        "regression"
+      ]
+    },
+    "quote_reopen_copy_close": {
+      "chain": "smoke-quote-reopen-copy-close.sql",
+      "description": "Reopening, copying and closing a quote: who may, when a live order or job blocks it, and what a copy costs and sells for. Terminal rollback.",
+      "covers": [
+        "revert_quote_status",
+        "duplicate_quote",
+        "close_quote_as_short"
+      ],
+      "area": [
+        "lifecycle",
+        "pricing",
+        "security",
+        "regression"
+      ]
+    },
+    "rollover_send_guards": {
+      "chain": "smoke-rollover-send-guards.sql",
+      "description": "Next season's booking carries only what last season has left, and cannot be sent twice, early, without a need date or after last season's remainder moved. Terminal rollback.",
+      "covers": [
+        "rollover_quote_to_season",
+        "_rollover_send_guard_20270417"
+      ],
+      "area": [
+        "lifecycle",
+        "regression"
+      ]
+    },
     "rollover_quote_to_season": {
       "chain": "smoke-rollover-remainder.sql",
       "description": "Remainder-only season rollover (A5): 500-booked/200-drawn rolls over exactly 300 with FIFO consumption across split items and acre proration; fully-drawn raises BOOKING_FULLY_DRAWN; no-draws rollover preserves live copy behavior (total_units_needed stays NULL).",

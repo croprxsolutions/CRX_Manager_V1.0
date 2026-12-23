@@ -15,10 +15,10 @@
  * products/rates/units match) is unit-tested without mounting the page.
  */
 
-import { stockUnitDefect } from './stockUnitDefect';
+import { invoiceRoundingDefect, stockUnitDefect } from './stockUnitDefect';
 import type { BlendRecipeItem, Product, ProductForm } from '../types';
 import { getStatedTierPriceCents } from './quoteCalc';
-import { chemLineEntryDefect, invoiceRoundingDefect, zeroAmountDefect, chemUnitSizes, priceTextInLineUnit, productStockUnit } from './chemCalculator';
+import { chemLineEntryDefect, zeroAmountDefect, chemUnitSizes, priceTextInLineUnit, productStockUnit } from './chemCalculator';
 import { isExactDecimalText, quantityTimesDollarsCents } from './money';
 
 /** localStorage key for the per-browser "last used recipe" shortcut. */

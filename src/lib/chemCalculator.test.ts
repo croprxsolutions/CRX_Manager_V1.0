@@ -11,7 +11,6 @@ import {
   fieldAppPricedQuantity,
   baseUnitOfRate,
   applyChemUnitEdit,
-  invoiceRoundingDefect,
   zeroAmountDefect,
   chemUnitSizes,
   chemLineEntryDefect,
@@ -26,6 +25,7 @@ import {
   chemQuantityExpectedButZero,
   type ChemCalcRow,
 } from './chemCalculator';
+import { invoiceRoundingDefect } from './stockUnitDefect';
 import { chemHazardText } from './chemHazardText';
 import { stockUnitDefect } from './stockUnitDefect';
 import { normalizeRateUnit } from './labelGuardrails';

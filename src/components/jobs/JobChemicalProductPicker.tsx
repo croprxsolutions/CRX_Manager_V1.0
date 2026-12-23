@@ -8,6 +8,7 @@ import {
 export function JobChemicalProductPicker({
   products,
   current,
+  savedName,
   value,
   onChange,
   disabled = false,
@@ -15,13 +16,16 @@ export function JobChemicalProductPicker({
   products: ProductOptionPresentationModel[];
   /** The line's own product. A discontinued one is not in `products`; unlisted, the box would look empty and leaving it would clear the line. */
   current?: ProductOptionPresentationModel;
+  /** Names the line's product while `current` is still loading. */
+  savedName?: string;
   value: string;
   onChange: (value: string) => void;
   disabled?: boolean;
 }) {
   const active = products.find((product) => product.id === value);
   const selected = active ?? current;
-  const listed = active || !current ? products : [current, ...products];
+  const unlisted = active || !value ? null : current ?? { id: value, product_name: savedName || null };
+  const listed = unlisted ? [unlisted, ...products] : products;
   return (
     <>
       <SearchableSelect

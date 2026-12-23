@@ -1,14 +1,37 @@
 import { Component, type ReactNode } from 'react';
+import { isMissingAppFile } from '../lib/missingAppFile';
+import Button from './ui/Button';
 
 interface Props {
   children: ReactNode;
   /** When true, renders a smaller inline fallback instead of a full-screen overlay */
   inline?: boolean;
+  /** Page-section id for the missing-part notice, so a shortcut to that section still finds it */
+  sectionId?: string;
 }
 
 interface State {
   hasError: boolean;
   error: Error | null;
+}
+
+/**
+ * Shown instead of a crash when this tab is older than the live app and the part it needs is gone. Trying again
+ * cannot work, so the only button is Reload. It never reloads by itself: the rest of the page may hold unsaved work.
+ */
+function MissingAppFileNotice({ id }: { id?: string }) {
+  return (
+    <div id={id} role="alert" className="flex scroll-mt-32 items-center justify-center px-4 py-10">
+      <div className="w-full max-w-md rounded-xl bg-white p-6 text-center shadow-lg">
+        <h3 className="mb-1 text-lg font-bold text-gray-900">Reload to open this part</h3>
+        <p className="mb-4 text-sm text-gray-600">
+          It could not load, most likely because CRX was updated after you opened this tab. If you have unsaved work
+          on this page, save it first.
+        </p>
+        <Button onClick={() => window.location.reload()}>Reload</Button>
+      </div>
+    </div>
+  );
 }
 
 export default class ErrorBoundary extends Component<Props, State> {
@@ -40,6 +63,8 @@ export default class ErrorBoundary extends Component<Props, State> {
 
   render() {
     if (this.state.hasError) {
+      if (isMissingAppFile(this.state.error)) return <MissingAppFileNotice id={this.props.sectionId} />;
+
       // Inline mode: compact card that fits within the page layout so the user
       // can still navigate via the sidebar without a full page reload.
       if (this.props.inline) {

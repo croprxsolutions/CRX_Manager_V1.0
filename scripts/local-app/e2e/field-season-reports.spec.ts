@@ -17,6 +17,7 @@ const flyer = `Invented Flyers ${tag}`;
 const person = (key: string) => localSql(`SELECT id FROM public.profiles WHERE email = '${process.env[`LOCAL_${key}_EMAIL`]!.replaceAll("'", "''")}';`);
 let batchSwitch = '';
 let rep = '';
+let repDenied = 'NULL';
 
 function asUser(actor: string, sql: string) {
   localSql(`BEGIN;
@@ -27,12 +28,15 @@ function asUser(actor: string, sql: string) {
     COMMIT;`);
 }
 
-/** Turns the rep's Job Schedule page off or on, as an admin (only an admin may change page access). */
-function setJobsPage(on: boolean) {
-  const pages = on ? "array_remove(denied_pages, 'jobs')" : "array_append(array_remove(COALESCE(denied_pages, '{}'), 'jobs'), 'jobs')";
+/** Sets the rep's turned-off pages (a SQL array), as an admin: only an admin may change page access. */
+function setDeniedPages(pages: string) {
   localSql(`BEGIN; SELECT set_config('request.jwt.claim.sub','${person('TEST')}',true) \\g /dev/null
     UPDATE public.profiles SET denied_pages = ${pages} WHERE id = '${rep}'; COMMIT;`);
 }
+
+/** Moves only this test's own invented jobs out of the season, by their job numbers. */
+const clearSeason = () => localSql(`BEGIN; SET LOCAL session_replication_role = replica;
+  UPDATE public.jobs SET season = 2000 WHERE season = ${SEASON} AND job_number ~ '^(AIR|GROUND)-[0-9A-F]{6}$'; COMMIT;`);
 
 function makeData() {
   const admin = person('TEST');
@@ -40,7 +44,6 @@ function makeData() {
   const id = Object.fromEntries(['farm', 'neighbor', 'north', 'south', 'west', 'herbicide', 'adjuvant', 'rig', 'ground', 'air', 'vendor', 'job', 'airJob',
     'crewId', 'line1', 'line2', 'load', 'spareLoad', 'airPass'].map((k) => [k, randomUUID()]));
   localSql(`BEGIN; SET LOCAL session_replication_role = replica;
-    UPDATE public.jobs SET season = 2000 WHERE season = ${SEASON}; -- an earlier run's jobs leave this season
     INSERT INTO public.customers(id,farm_name,is_active,assigned_tier) VALUES ('${id.farm}','${farm}',true,1),('${id.neighbor}','${neighbor}',true,1);
     INSERT INTO public.fields(id,customer_id,field_name,total_acres,is_active,state) VALUES ('${id.north}','${id.farm}','North ${tag}',40,true,'IA'),
       ('${id.south}','${id.farm}','South ${tag}',30.5,true,'IA'),('${id.west}','${id.neighbor}','West ${tag}',80,true,'IA');
@@ -120,11 +123,15 @@ const noSidewaysScroll = async (page: Page) =>
 test.beforeAll(() => {
   batchSwitch = localSql(`SELECT setting_value FROM public.app_settings WHERE setting_key='field_batch_stock_enabled';`);
   rep = person('REP');
+  repDenied = localSql(`SELECT quote_nullable(denied_pages::text) FROM public.profiles WHERE id = '${rep}';`);
+  setDeniedPages("'{}'");
+  clearSeason();
   makeData();
 });
 test.afterAll(() => {
   localSql(`UPDATE public.app_settings SET setting_value='${batchSwitch.replaceAll("'", "''")}' WHERE setting_key='field_batch_stock_enabled';`);
-  setJobsPage(true);
+  setDeniedPages(`${repDenied}::text[]`);
+  clearSeason();
 });
 
 test('admin: season acres by service and grower, service filter, CSV, print, empty and failed reads', async ({ page }) => {
@@ -234,12 +241,15 @@ test('sales rep: both reports on phone, tablet and computer widths; blend source
   await shot(page, '8-rep-blend-failed');
   await page.unroute(/rpc\/get_field_blend_report/);
 
-  // With Job Schedule turned off the menu still offers the page, and the database refuses the rows.
-  setJobsPage(false);
-  await page.reload();
+  // Job Schedule is turned off while the page is open: the database refuses the next read.
+  setDeniedPages("ARRAY['jobs']");
+  await pickSeason(page, EMPTY_SEASON);
   await expect(page.getByText("Your login can't see this report")).toBeVisible();
   await expect(page.getByRole('button', { name: 'Print' })).toBeDisabled();
   await shot(page, '9-rep-denied');
+  // On the next visit the page itself is closed (src/routeBaseline.json covers the menu link).
+  await page.goto('/field-season-reports');
+  await expect(page).not.toHaveURL(/field-season-reports/);
 });
 
 test('applicator: no menu link and no page', async ({ page }) => {

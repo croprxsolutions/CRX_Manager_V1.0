@@ -27,8 +27,8 @@ import type { UserRole } from './types';
  *             group it. A page with neither has no permission entry and is exempt
  *             from the deny list (see EXEMPT_ROUTE_SEGMENTS).
  *   routes    its router paths, relative (no leading slash). The FIRST is the page's
- *             own address, where Settings, the command palette and the sidebar link.
- *             A route may narrow `roles` further.
+ *             own address, where Settings and the command palette link; the sidebar
+ *             may link to any route without a parameter. A route may narrow `roles` further.
  *
  * Order is the Settings screen and command palette order. The sidebar's order,
  * wording and icons differ by role and live in components/layout/Sidebar.tsx.
@@ -207,6 +207,9 @@ export const APP_PAGES = [
     routes: [
       { path: 'jobs', element: <Jobs /> },
       { path: 'jobs/:id', element: <JobDetailRoute /> },
+      // Season acres and the field load (blend) report. Here, not a page of its own, because the database checks
+      // the Job Schedule switch before it returns either report (lib/pagePermissions.ts maps the address to it).
+      { path: 'field-season-reports', element: <FieldSeasonReports />, roles: ['admin', 'sales_rep'] },
     ],
   },
   {
@@ -257,11 +260,6 @@ export const APP_PAGES = [
     // Phone/mobile applicator field view (#38) — read-only "my jobs" cards.
     key: 'field', label: 'Field Crew View', category: 'Spray Fields', roles: ['admin', 'sales_rep', 'applicator'],
     routes: [{ path: 'field', element: <FieldView /> }],
-  },
-  {
-    // Season acres by service and grower, and the field load (blend) report.
-    key: 'field-season-reports', label: 'Season Acres & Blend Reports', category: 'Spray Fields', roles: ['admin', 'sales_rep'],
-    routes: [{ path: 'field-season-reports', element: <FieldSeasonReports /> }],
   },
   {
     key: 'applicator-phone', label: 'Applicator Phone', category: 'Spray Fields', roles: ['admin', 'applicator'],
@@ -514,18 +512,20 @@ export const APP_PAGES = [
   },
 ] as const satisfies readonly AppPage[];
 
-/** A page's own address, e.g. '/quotes'. The sidebar may only link to one of these. */
-export type PagePath = `/${(typeof APP_PAGES)[number]['routes'][0]['path']}`;
+type WithoutParameter<Path extends string> = Path extends `${string}:${string}` ? never : Path;
+
+/** An address with no parameter, e.g. '/quotes'. The sidebar may only link to one of these. */
+export type PagePath = `/${WithoutParameter<(typeof APP_PAGES)[number]['routes'][number]['path']>}`;
 
 const PAGES: readonly AppPage[] = APP_PAGES;
 
 export const pagePath = (page: AppPage): string => `/${page.routes[0].path}`;
 
-const PAGE_BY_PATH = new Map(PAGES.map((page) => [pagePath(page), page]));
+const ROLES_BY_PATH = new Map(PAGES.flatMap((page) => page.routes.map((route) => [`/${route.path}`, route.roles ?? page.roles])));
 
 /** Who may open the page at this address. */
 export function rolesForPage(path: PagePath): readonly UserRole[] {
-  const page = PAGE_BY_PATH.get(path);
-  if (!page) throw new Error(`No page at ${path} in src/appPages.tsx`);
-  return page.roles;
+  const roles = ROLES_BY_PATH.get(path);
+  if (!roles) throw new Error(`No page at ${path} in src/appPages.tsx`);
+  return roles;
 }

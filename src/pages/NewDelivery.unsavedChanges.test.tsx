@@ -3,7 +3,7 @@
  * the lines and address, which is not unsaved work; a user edit is.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 
 type Row = Record<string, unknown>;
@@ -35,28 +35,28 @@ function query(table: string): Record<string, unknown> {
 
 vi.mock('../lib/db', async () => {
   const actual = await vi.importActual<typeof import('../lib/db')>('../lib/db');
-  return { ...actual, supabase: { from: query, rpc: H.rpc } };
+  return { ...actual, supabase: { from: query, rpc: (...args: unknown[]) => Object.assign(Promise.resolve(H.rpc(...args)), { abortSignal() { return this; } }) } };
 });
 vi.mock('../lib/sentry', () => ({ Sentry: { captureException: vi.fn(), captureMessage: vi.fn() } }));
 vi.mock('../lib/activityLogger', () => ({ logActivity: vi.fn() }));
 vi.mock('../lib/rupCompliance', () => ({ checkRUPCompliance: () => Promise.resolve({ compliant: true, warnings: [] }) }));
 vi.mock('../hooks/useGuardrails', () => ({ useOverloadedDriverCheck: () => ({ warning: null, checkDriverLoad: vi.fn() }) }));
 // Records every isDirty value the page hands the unsaved-changes guard.
-const dirty = vi.hoisted(() => ({ values: [] as boolean[] }));
+const dirty = vi.hoisted(() => ({ values: [] as boolean[], leaving: false }));
 vi.mock('../hooks/useUnsavedChanges', () => ({
-  useUnsavedChanges: (isDirty: boolean) => { dirty.values.push(isDirty); return { state: 'unblocked' }; },
+  useUnsavedChanges: (isDirty: boolean) => { dirty.values.push(isDirty); return { state: dirty.leaving ? 'blocked' : 'unblocked' }; },
 }));
 vi.mock('../contexts/AuthContext', () => ({
   useAuth: () => ({ profile: { id: 'user-1', role: 'admin', full_name: 'Admin' }, role: 'admin', deniedPages: [] }),
 }));
 vi.mock('../components/ui/Toast', () => ({ useToast: () => ({ toast: H.toast }) }));
-vi.mock('../hooks/useIdempotencyKey', () => ({ useIdempotencyKey: () => ({ getKey: () => 'idem', resetKey: vi.fn() }) }));
 
 import NewDelivery from './NewDelivery';
 
 beforeEach(() => {
   vi.clearAllMocks();
   dirty.values = [];
+  dirty.leaving = false;
   H.failing = new Map();
   H.rpc.mockResolvedValue({ data: null, error: null });
   H.tables = {
@@ -86,5 +86,18 @@ describe('New Delivery unsaved changes', () => {
 
     fireEvent.change(screen.getByPlaceholderText('Special instructions, gate codes, etc.'), { target: { value: 'gate 4' } });
     expect(dirty.values[dirty.values.length - 1]).toBe(true);
+  });
+
+  it('a save that has not ended is worth a warning on an untouched form, and it never says the delivery was lost', async () => {
+    H.rpc.mockImplementation(() => new Promise(() => {}));
+    render(<MemoryRouter initialEntries={['/deliveries/new?order=o1']}><NewDelivery /></MemoryRouter>);
+    const button = await screen.findByRole('button', { name: 'Schedule Delivery' });
+    await waitFor(() => expect(button).not.toBeDisabled());
+    expect(dirty.values).not.toContain(true);
+    dirty.leaving = true;
+    fireEvent.click(button);
+    expect(await screen.findByText(/this delivery may still be saved, or it may not/)).toBeInTheDocument();
+    expect(dirty.values[dirty.values.length - 1]).toBe(true);
+    expect(screen.queryByText(/will be lost/)).toBeNull();
   });
 });

@@ -319,8 +319,8 @@ try {
         (ahead > 0
           ? `   It also has ${ahead} local commit(s) that are not on origin/staging: ask Mason before changing anything there.`
           : `   When Mason wants it updated: check that none of its uncommitted files change upstream\n` +
-            `   (compare git -C ${root} status --short with git -C ${root} diff --name-only HEAD refs/remotes/origin/staging),\n` +
-            `   confirm it is still on staging, then run: git -C ${root} merge --ff-only --no-overwrite-ignore refs/remotes/origin/staging\n` +
+            `   (compare git -C "${root}" status --short with git -C "${root}" diff --name-only HEAD refs/remotes/origin/staging),\n` +
+            `   confirm it is still on staging, then run: git -C "${root}" merge --ff-only --no-overwrite-ignore refs/remotes/origin/staging\n` +
             `   If git refuses or a lock file is in the way, stop and ask Mason; never delete the lock.`)
       );
     }

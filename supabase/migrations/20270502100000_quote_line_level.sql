@@ -883,6 +883,7 @@ AS $rollover$
 DECLARE
   v_actor uuid;
   v_old_quote quotes%ROWTYPE;
+  v_off_section RECORD;
   v_new_quote_id uuid;
   v_new_quote_number text;
   v_section RECORD;
@@ -936,6 +937,21 @@ BEGIN
 
   SELECT * INTO v_old_quote FROM quotes WHERE id = p_quote_id AND deleted_at IS NULL FOR UPDATE;
   IF NOT FOUND THEN RAISE EXCEPTION 'Quote not found: %', p_quote_id; END IF;
+
+  -- T1.1 (Taha, 23 Dec, after Sol r4): a booking rolls over only while every line follows its section's level, so
+  -- the new booking's sections carry what was held, and its first Send and the Close prompt check them as before.
+  SELECT pr.product_name, COALESCE(NULLIF(btrim(qs.section_name), ''), 'its section') AS section_name INTO v_off_section
+    FROM quote_items qi
+    JOIN quote_sections qs ON qs.id = qi.section_id
+    JOIN products pr ON pr.id = qi.product_id
+   WHERE qi.quote_id = p_quote_id
+     AND NULLIF(COALESCE(qi.confidence, qs.confidence), 'none') IS DISTINCT FROM NULLIF(qs.confidence, 'none')
+   ORDER BY qs.sort_order, qs.id, qi.sort_order, qi.id
+   LIMIT 1;
+  IF FOUND THEN
+    RAISE EXCEPTION 'ROLLOVER_LINES_OFF_SECTION: % in % is set apart from its section''s Firm / Maybe / Just quoting. Move it to its own section, or set it to match its section, then roll over.',
+      v_off_section.product_name, v_off_section.section_name USING ERRCODE = 'P0001';
+  END IF;
 
   -- ONCE, EVER (Taha 2026-12-08, after Sol B7 r2): a booking is rolled over once. Any booking ever rolled over
   -- from it, deleted or not, sent or not, stops a new rollover; a mistaken draft is edited, not deleted and redone.
@@ -1675,7 +1691,7 @@ BEGIN
         ('public._booking_line_remaining(uuid)', 'f6956a56712ab08f680da5f6b9dde4b6'),
         ('public._sync_planned_holds(uuid,uuid)', 'ff34aa519c7c3dc5f5769079c9d8bf1b'),
         ('public.get_purchasing_plan(integer)', 'fc4416dfe078e0ca55b937a770a37a4b'),
-        ('public._rollover_quote_to_season_replay_impl_20261015(uuid,integer,uuid,text)', '15af45da1bc652267255ae8f592eef8c'),
+        ('public._rollover_quote_to_season_replay_impl_20261015(uuid,integer,uuid,text)', '09f8aba689570ba5b549a5cd97e49129'),
         ('public._rollover_firm_qty_20270417(uuid)', '042dedb419d089f693d027407e56de96'),
         ('public.auto_expire_quotes(text)', '39a3ef0f6444e56149feb42bfc66b680')) AS pin(sig, body_md5)
       LEFT JOIN pg_proc p ON p.oid = to_regprocedure(pin.sig)

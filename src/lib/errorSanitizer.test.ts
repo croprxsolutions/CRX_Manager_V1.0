@@ -1020,6 +1020,9 @@ describe('M9 refund and returned-check refusals', () => {
     // The wording from 20270427160400 (KI-193).
     expect(sanitizeError({ message: "ROLLOVER_SOURCE_CHANGED: Check Atrazine 4L: last season's booking now has 588.77 Gal Firm left, but this booking holds 588.8 (it copied 588.77). Lower its Firm quantity to 588.77 or less (on a rate line, lower the acres), then send. To book more, revise it after it is sent." }))
       .toBe("Check Atrazine 4L: last season's booking now has 588.77 Gal Firm left, but this booking holds 588.8 (it copied 588.77). Lower its Firm quantity to 588.77 or less (on a rate line, lower the acres), then send. To book more, revise it after it is sent.");
+    // T1.1: a booking with a line set apart from its section does not roll over.
+    expect(sanitizeError({ message: "ROLLOVER_LINES_OFF_SECTION: ZZ Product in Pre-plant is set apart from its section's Firm / Maybe / Just quoting. Move it to its own section, or set it to match its section, then roll over." }))
+      .toBe("ZZ Product in Pre-plant is set apart from its section's Firm / Maybe / Just quoting. Move it to its own section, or set it to match its section, then roll over.");
     expect(sanitizeError({ message: 'ROLLOVER_FIRM_NEEDS_DATE: Pre-plant has no need date. Give each Firm section a need date before sending.' }))
       .toBe('Pre-plant has no need date. Give each Firm section a need date before sending.');
     expect(sanitizeError({ message: "ROLLOVER_ALREADY_ROLLED: last season's booking was also rolled over to Q-2027-0042. Delete one of the two, then send." }))

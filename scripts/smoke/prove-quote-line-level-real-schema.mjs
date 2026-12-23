@@ -242,6 +242,11 @@ try {
   const roll = book('roll', 'maybe', products.slice(0, 3));
   const rids = lineIds(roll);
   must(setLevels(REP, roll, [{ item_id: rids[0], level: 'firm' }, { item_id: rids[1], level: 'none' }]), 'roll levels');
+  // Taha, 23 Dec (Sol r4 HIGH 1/2): a booking with a line set apart from its section does not roll over; once every
+  // line follows its section again, it does.
+  refused(rpc(REP, `public.rollover_quote_to_season('${roll}', 2028, '${REP}', '${key('roll-mixed')}')`), 'ROLLOVER_LINES_OFF_SECTION', 'rollover of a mixed section');
+  assert.equal(scalar(`SELECT count(*) FROM public.quote_rollover_sources WHERE source_quote_id = '${roll}';`), '0', 'nothing rolled over');
+  must(setLevels(REP, roll, [{ item_id: rids[0], level: null }, { item_id: rids[1], level: 'maybe' }]), 'lines follow the section again');
   const rolled = must(rpc(REP, `public.rollover_quote_to_season('${roll}', 2028, '${REP}', '${key('roll')}')`), 'rollover').quote_id;
   assert.equal(scalar(`SELECT string_agg(COALESCE(confidence, '-'), ',' ORDER BY sort_order) FROM public.quote_items WHERE quote_id = '${rolled}';`),
     '-,-,-', 'next season\'s lines start at their section\'s level');

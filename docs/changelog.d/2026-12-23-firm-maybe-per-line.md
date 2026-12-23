@@ -6,7 +6,8 @@
   Only Firm lines hold stock; moving a line to Maybe releases its hold. A line already ordered from keeps its level,
   and a change that would move what is already ordered onto another line is refused.
   The Purchasing plan and the Firm-first draw order follow the line's level. Roll over gives next season's lines
-  their section's level; set lines again once the new booking has been sent.
+  their section's level; set lines again once the new booking has been sent. A booking with a line set apart
+  from its section does not roll over: move that line to its own section, or match its section, first.
   A booking with any Firm line is no longer expired by the nightly sweep. Only an admin or the booking's saved rep
   changes levels. The short-stock note uses the warehouse's own balance (prebooked orders count, expired holds don't).
 - Migration `20270502100000_quote_line_level`; proof `prove-quote-line-level-real-schema.mjs`.

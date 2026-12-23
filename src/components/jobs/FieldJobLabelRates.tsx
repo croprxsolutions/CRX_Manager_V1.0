@@ -14,6 +14,8 @@ const byProduct = <T extends { product_id: string }>(rows: T[]) => {
   for (const row of rows) groups.set(row.product_id, [...(groups.get(row.product_id) ?? []), row]);
   return [...groups.values()];
 };
+/** A label rate is always per acre; some products save the unit as "pt/ac", others as plain "gal". */
+const perAcre = (value: number | null, unit: string | null) => `${quantity(value, unit)}${/\/|per\b/i.test(unit ?? '') ? '' : ' per acre'}`;
 const passes = (count: number) => (count === 1 ? '1 pass' : `${count} passes`);
 
 function NoteDialog({ product, busy, onSave, onClose }: { product: string; busy: boolean; onSave: (note: string) => void; onClose: () => void }) {
@@ -67,7 +69,7 @@ export default function FieldJobLabelRates({ usage, passNumber, canNote, busy, s
               {rows.every((row) => row.covered) ? <Badge variant="success" normalCase>Noted</Badge> : <Badge variant="warning" normalCase>No note</Badge>}
             </div>
             <p className="mt-1 text-nav-dark">
-              Label maximum {quantity(rows[0].max_rate, rows[0].max_rate_unit)}. Sprayed: {rows.map((row) => `${passNumber(row.record_id) > 0 ? `pass ${passNumber(row.record_id)}` : 'a new pass'} at ${quantity(row.rate, row.max_rate_unit)}`).join(', ')}.
+              Label maximum {perAcre(rows[0].max_rate, rows[0].max_rate_unit)}. Sprayed: {rows.map((row) => `${passNumber(row.record_id) > 0 ? `pass ${passNumber(row.record_id)}` : 'a new pass'} at ${perAcre(row.rate, row.max_rate_unit)}`).join(', ')}.
             </p>
             {usage.label_notes.filter((note) => note.product_id === rows[0].product_id).map(noteLine)}
             {canNote && (
@@ -78,7 +80,7 @@ export default function FieldJobLabelRates({ usage, passNumber, canNote, busy, s
         ))}
         {unchecked.map((rows) => (
           <li key={rows[0].product_id} className="rounded-lg border border-gray-200 p-3 text-sm text-nav-dark">
-            {rows[0].product_name}: {passes(rows.length)} could not be compared with the label maximum of {quantity(rows[0].max_rate, rows[0].max_rate_unit)}. Check by hand.
+            {rows[0].product_name}: {passes(rows.length)} could not be compared with the label maximum of {perAcre(rows[0].max_rate, rows[0].max_rate_unit)}. Check by hand.
           </li>
         ))}
       </ul>

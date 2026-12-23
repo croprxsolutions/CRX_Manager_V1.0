@@ -142,6 +142,7 @@ test('the office reviews usage and corrects a job; a rep and an applicator see o
     await expect(row(main.weedName)).toContainText('+33.3%');
     await expect(row(main.weedName)).toContainText('Choose after closing');
     await expect(panel.getByText(`${main.weedName}: over the label maximum on 1 pass`)).toBeVisible();
+    await expect(panel.getByText(/^Label maximum 0\.1 gal per acre\. Sprayed: pass 1 at 0\.13 gal per acre\.$/)).toBeVisible();
     await expect(panel.getByText('35% of this tank was neither sprayed nor recorded as left over.')).toBeVisible();
     await expect(panel.getByRole('button', { name: 'Close job' })).toBeEnabled();
     await shoot(page, panel, out, '01-admin-before-close');
@@ -301,7 +302,9 @@ test('the office reviews usage and corrects a job; a rep and an applicator see o
     await expect(listed).toBeVisible({ timeout: 20_000 });
     await listed.getByRole('button', { name: 'All loads' }).click();
     dialog = page.getByRole('dialog');
-    await expect(dialog.getByText(`${loader.weedName} 8 gal, ${loader.wetName} 2 gal`)).toBeVisible();
+    // The two products can be listed in either order.
+    await expect(dialog.getByText(`${loader.weedName} 8 gal`)).toBeVisible();
+    await expect(dialog.getByText(`${loader.wetName} 2 gal`)).toBeVisible();
     await expect(dialog.getByText('Leftover not recorded')).toBeVisible();
     for (const [label, size] of [['phone', PHONE], ['tablet', { width: 820, height: 1180 }], ['desktop', DESKTOP]] as const) {
       await page.setViewportSize(size);

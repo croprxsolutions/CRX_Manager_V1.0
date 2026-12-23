@@ -4,6 +4,7 @@
 // src/types/supabase.ts is regenerated from staging.
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useToast } from '../ui/Toast';
+import { markedRecordNumber } from '../../lib/beingCorrected';
 import { assertRpcResult, supabaseUntyped } from '../../lib/db';
 import { generateIdempotencyKey } from '../../lib/idempotency';
 import { tankCode } from '../field-app/tankCode';
@@ -37,16 +38,17 @@ async function readLotsToEnter(jobId: string): Promise<LotsToEnter[]> {
     .flatMap((row) => (row.lots_to_review ?? []).map((record) => record.application_record_id)))];
   if (ids.length === 0) return [];
   const [records, lots] = await Promise.all([
-    supabaseUntyped.from('application_records').select('id, record_number, product_data').in('id', ids),
+    supabaseUntyped.from('application_records').select('id, record_number, being_corrected, product_data').in('id', ids),
     supabaseUntyped.from('application_record_lots').select('application_record_id, product_id').in('application_record_id', ids),
   ]);
   if (records.error) throw records.error;
   if (lots.error) throw lots.error;
   const entered = new Set(((lots.data ?? []) as { application_record_id: string; product_id: string }[]).map((row) => `${row.application_record_id}:${row.product_id}`));
   // A line without a catalog product cannot carry a lot; the lot editor leaves it out as well.
-  return ((records.data ?? []) as { id: string; record_number: string; product_data: { product_id: string | null; product_name: string }[] | null }[])
-    .map(({ id, record_number, product_data }) => ({
-      id, record_number,
+  return ((records.data ?? []) as { id: string; record_number: string; being_corrected: boolean; product_data: { product_id: string | null; product_name: string }[] | null }[])
+    .map(({ id, product_data, ...record }) => ({
+      // Lots wait while a later correction is open, so its records carry the mark here too.
+      id, record_number: markedRecordNumber(record),
       missing: [...new Map((product_data ?? []).filter((p) => p.product_id && !entered.has(`${id}:${p.product_id}`)).map((p) => [p.product_id, p.product_name])).values()],
     }))
     .filter((record) => record.missing.length > 0)

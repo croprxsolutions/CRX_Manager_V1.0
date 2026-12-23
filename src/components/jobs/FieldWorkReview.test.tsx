@@ -830,6 +830,10 @@ describe('FieldWorkReview', () => {
     const second = show();
     expect(await screen.findByText('APP-7: no lot for Wetter')).toBeInTheDocument();
     second.unmount();
+    Object.assign(tables.application_records[0] as object, { being_corrected: true });
+    const again = show();
+    expect(await screen.findByText('APP-7 (being corrected): no lot for Wetter')).toBeInTheDocument();
+    again.unmount();
     tables.application_record_lots.push({ application_record_id: 'A1', product_id: 'P2' });
     show();
     expect(await screen.findByText('Corrections (1)')).toBeInTheDocument();

@@ -430,6 +430,67 @@ try {
     ok(!additionalContextOf(r).includes("behind origin/main"), "MAIN-BEHIND: no origin/main stays silent");
   }
 
+  // ── MAIN-ON-STAGING (2026-12-23): on staging, any lag behind origin/staging is reported
+  // and the hook never fetches, moves the folder or touches its files (Mason: warn only). ──
+  {
+    const mainRepo = path.join(tmpRoot, "staging-main");
+    const linked = path.join(tmpRoot, "staging-linked");
+    const git = (...args) => execFileSync("git", ["-C", mainRepo, ...args], { env: isolatedGitEnv, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
+    execFileSync("git", ["init", "-b", "staging", mainRepo], { env: isolatedGitEnv, stdio: "ignore" });
+    git("config", "user.email", "session-staleness@example.com");
+    git("config", "user.name", "Session Staleness Test");
+    writeFileSync(path.join(mainRepo, "a.txt"), "one\n");
+    writeFileSync(path.join(mainRepo, ".gitignore"), "local.json\n");
+    git("add", ".");
+    git("commit", "-m", "base");
+    // Upstream is two commits ahead and starts tracking a file this folder ignores.
+    git("switch", "-c", "upstream");
+    writeFileSync(path.join(mainRepo, "local.json"), "upstream\n");
+    git("add", "-f", "local.json");
+    git("commit", "-m", "upstream 1");
+    git("commit", "--allow-empty", "-m", "upstream 2");
+    const tip = git("rev-parse", "HEAD");
+    git("switch", "staging");
+    git("branch", "-D", "upstream");
+    git("worktree", "add", "--detach", linked);
+
+    r = runHook(linked);
+    eq(r.status, 0, "MAIN-ON-STAGING: no origin/staging still exits 0");
+    ok(!additionalContextOf(r).includes("behind origin/staging"), "MAIN-ON-STAGING: no origin/staging stays silent");
+
+    git("update-ref", "refs/remotes/origin/staging", tip);
+    git("tag", "origin/staging", "HEAD"); // a decoy tag must not stand in for the remote ref
+    writeFileSync(path.join(mainRepo, "a.txt"), "local edit\n");
+    writeFileSync(path.join(mainRepo, "local.json"), "mine\n");
+    const before = [git("rev-parse", "HEAD"), git("status", "--porcelain"), git("for-each-ref")];
+    r = runHook(linked);
+    eq(r.status, 0, "MAIN-ON-STAGING: exits 0");
+    let ctx = additionalContextOf(r);
+    ok(ctx.includes("2 commit(s) behind origin/staging"), "MAIN-ON-STAGING: a small lag is reported");
+    ok(ctx.includes("not an instruction to update it") && ctx.includes("Nothing was changed"), "MAIN-ON-STAGING: the warning is a notice, not an order");
+    assert.deepEqual([git("rev-parse", "HEAD"), git("status", "--porcelain"), git("for-each-ref")], before, "MAIN-ON-STAGING: commit, files and refs are unchanged"); pass++;
+    eq(readFileSync(path.join(mainRepo, "a.txt"), "utf8"), "local edit\n", "MAIN-ON-STAGING: a local edit is untouched");
+
+    // The update it describes refuses to overwrite an ignored file.
+    git("checkout", "--", "a.txt");
+    const cmd = ctx.match(/merge --ff-only --no-overwrite-ignore \S+/)[0].split(" ");
+    assert.throws(() => git(...cmd), undefined, "MAIN-ON-STAGING: the described merge refuses to overwrite an ignored file"); pass++;
+    eq(readFileSync(path.join(mainRepo, "local.json"), "utf8"), "mine\n", "MAIN-ON-STAGING: the ignored file survives");
+
+    // Its own commits as well: no update command, ask Mason.
+    git("commit", "--allow-empty", "-m", "local only");
+    ctx = additionalContextOf(runHook(linked));
+    ok(ctx.includes("1 local commit(s)") && ctx.includes("ask Mason") && !ctx.includes("--ff-only"), "MAIN-ON-STAGING: local commits are for Mason, with no update command");
+
+    // Level with origin/staging: silent, even with an old origin/main far ahead of it.
+    git("update-ref", "refs/remotes/origin/staging", "HEAD");
+    let main = git("rev-parse", "HEAD");
+    for (let i = 0; i < 51; i++) main = git("commit-tree", "HEAD^{tree}", "-p", main, "-m", `main ${i}`);
+    git("update-ref", "refs/remotes/origin/main", main);
+    ctx = additionalContextOf(runHook(linked));
+    ok(!ctx.includes("The main checkout"), "MAIN-ON-STAGING: level with staging stays silent and is never told to merge main");
+  }
+
   console.log(`session-staleness: ${pass} assertions passed`);
 } finally {
   rmSync(tmpRoot, { recursive: true, force: true });

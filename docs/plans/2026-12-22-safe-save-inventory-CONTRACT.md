@@ -66,7 +66,7 @@ One migration, after the trial's. No table, column, policy, scheduled job or fla
 - After a reload, or when only a later check could tell, Release and Delete say nothing: the list is the answer. A hold or item still listed can be pressed again as a new request.
 - Two admins: the second release is told it was already released; the second delete is told the row was not found, or that the stock is being changed if both land at once.
 - Signing in as someone else empties the list of lines and closes the Add window; nothing of the first person's is shown.
-- Every message that sends the person to a list also reads that list again, and so does **Dismiss**. If that read fails, the lists stay as they were, with anything being typed in them, and a message says they may be out of date. The Inventory page that is open does the reading, also when the save was started on an earlier visit to it.
+- Every message that sends the person to a list also reads that list again, and so does **Dismiss**. If that read fails, the lists stay as they were, with anything being typed in them, and a note above them says which may be out of date until a read succeeds. When stock is known to have changed, a list that cannot be read is emptied instead. The Inventory page that is open does the reading, also when the save was started on an earlier visit to it.
 - The success message is about the request. If the reload that follows fails, the page shows its usual load error.
 
 **Accepted limits**

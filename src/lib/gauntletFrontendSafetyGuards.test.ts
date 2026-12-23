@@ -245,16 +245,22 @@ describe('gauntlet caller-side safety guards', () => {
     expect(adjustRpc).not.toContain('p_delta: qty');
     expect(adjustRpc).not.toContain('p_reason: adjustNote');
 
-    expect(inventory).toContain('const scope = `retire:${fingerprintIntentPayload([deleteConfirmId])}`');
-    expect(inventory).toContain('retireIdem.getKeyFor(scope)');
+    // Release, Delete and Add hold one request each in useSafeSave, which ties its key to the request's content.
+    const stockActions = source('src/components/inventory/StockActionLines.tsx');
+    for (const rpc of ['release_inventory_hold', 'retire_inventory_item']) {
+      expect(stockActions).toContain(`supabase.rpc('${rpc}', { ...args, p_idempotency_key: key })`);
+      expect(inventory).not.toContain(`supabase.rpc('${rpc}'`);
+    }
+    expect(stockActions).toContain('await run(buildRequest(action, userId))');
+    expect(stockActions).not.toContain('useIdempotencyKey');
+    expect(inventory).toContain("useSafeSave('manual_inventory_add', ");
 
     expect(purchaseOrder).toContain('savePOIdem.getKeyFor(saveScope)');
     expect(purchaseOrder).toContain('fingerprintIntentPayload([poPayload, itemsPayload])');
     expect(purchaseOrder).toContain('cancelPOIdem.getKeyFor(cancelScope)');
     expect(purchaseOrder).toContain('fingerprintIntentPayload([cancelReason || \'Cancelled\'])');
 
-    // The scoped retirement/PO calls still have no durable request record.
-    expect(inventory, 'retireIdem must not use a bare getKey()').not.toContain('retireIdem.getKey()');
+    // The scoped PO calls still have no durable request record.
     for (const idem of ['savePOIdem', 'cancelPOIdem']) {
       expect(purchaseOrder, `${idem} must not use a bare getKey()`).not.toContain(`${idem}.getKey()`);
     }

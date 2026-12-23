@@ -132,8 +132,9 @@ describe('Section 9 actor-and-intent replay binding', () => {
     const receivingHub = source('src', 'components', 'receiving', 'ReceivingHubPanel.tsx');
     const inventoryPage = source('src', 'pages', 'InventoryPage.tsx');
 
-    for (const page of [vendorBill, purchaseOrder, inventoryPage]) {
-      expect(page).toContain('getIdempotencyBindingRejection');
+    // Inventory's Release, Delete and Add leave this to useSafeSave.
+    for (const file of [vendorBill, purchaseOrder, source('src', 'hooks', 'useSafeSave.ts')]) {
+      expect(file).toContain('getIdempotencyBindingRejection');
     }
 
     for (const page of [quickReceive, receivingHub, purchaseOrder]) {
@@ -152,9 +153,8 @@ describe('Section 9 actor-and-intent replay binding', () => {
     // 20260911120000 (applied 2026-09-20); the browser's own protection moved
     // from a per-payload key scope to the durable record that binds the key and
     // payload together. The RPC must consume that frozen request, not form
-    // state; this is not a reduction back to a bare getKey(). Retirement still
-    // needs its payload-scoped key because it replays on the key alone and has
-    // no durable request record.
+    // state; this is not a reduction back to a bare getKey(). Retirement keeps
+    // one request per press in useSafeSave, which ties the key to the content.
     expect(inventoryPage).toContain('const request = await adjustIntent.beginIntent({');
     expect(inventoryPage).toContain('const idemKey = adjustIntent.getIdempotencyKey();');
     expect(inventoryPage).toContain('p_inventory_id: request.inventoryId');
@@ -165,9 +165,9 @@ describe('Section 9 actor-and-intent replay binding', () => {
     expect(inventoryPage).not.toContain('p_reason: adjustNote');
     expect(inventoryPage).toContain('adjustIntent.classifyFailure(error)');
     expect(inventoryPage).toContain('await adjustIntent.resolveIntent();');
-    // Replay-binding batch 2 (20261016140000): only an intent or actor refusal retires the key.
-    expect(inventoryPage).toContain("if (bindingRejection === 'intent' || bindingRejection === 'actor') retireIdem.resetKeyFor(scope);");
-    expect(inventoryPage).not.toContain('if (getIdempotencyBindingRejection(error)) retireIdem.resetKeyFor(scope);');
+    const stockActions = source('src', 'components', 'inventory', 'StockActionLines.tsx');
+    expect(stockActions).toContain("supabase.rpc('retire_inventory_item', { ...args, p_idempotency_key: key })");
+    expect(inventoryPage).not.toContain("supabase.rpc('retire_inventory_item'");
     expect(vendorBill).toContain('editIdem.resetKey();');
     expect(vendorBill).toContain('voidIdem.resetKeyFor(voidBillScope);');
   });

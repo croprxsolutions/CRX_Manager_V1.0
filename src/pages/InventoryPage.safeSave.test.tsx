@@ -481,12 +481,20 @@ describe('Delete an inventory item', () => {
   it('B11: Try again after the quantity changed sends nothing, says why until dismissed, and reloads', async () => {
     const retry = await unclearDelete();
     server.row = () => row(40);
-    const loads = callsTo('get_inventory_position').length;
+    let reloaded = (_reply: unknown) => {};
+    server.stock = () => new Promise((resolve) => { reloaded = resolve; });
     fireEvent.click(retry);
     await waitFor(() => expect(mocks.toast).toHaveBeenCalledWith('error', expect.stringMatching(/Product A.*changed/), { sticky: true }));
-    expect(lines()).toHaveLength(0);
+    // The list still shows the old quantity, so the item cannot be deleted from it yet.
+    expect(lines()).toHaveLength(1);
+    expect(screen.queryByRole('button', { name: /^Try again/ })).toBeNull();
+    fireEvent.click(screen.getAllByRole('button', { name: 'Delete Inventory Item' })[0]);
+    expect(screen.queryByRole('alertdialog')).toBeNull();
+    reloaded({ data: [{ ...position('a'), quantity_available: 40 }, position('b')], error: null });
+    await waitFor(() => expect(lines()).toHaveLength(0));
+    fireEvent.click(screen.getAllByRole('button', { name: 'Delete Inventory Item' })[0]);
+    expect(await screen.findByRole('alertdialog')).toHaveTextContent(/Product A, 40/);
     expect(callsTo('retire_inventory_item')).toHaveLength(1);
-    expect(callsTo('get_inventory_position').length).toBeGreaterThan(loads);
   });
 
   it('B11: Try again when the quantity cannot be read sends nothing and keeps the line', async () => {

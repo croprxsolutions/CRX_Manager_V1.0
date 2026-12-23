@@ -156,7 +156,7 @@ async function submitAndConfirm(dialog: HTMLElement) {
 const calls = (fn: string) => mockRpc.mock.calls.filter((c) => c[0] === fn);
 
 describe('JobDetail — office Complete Job (#3439)', () => {
-  it('after a lost reply, a retry asks the database first and does not run Start again', async () => {
+  it('after a lost reply, a retry replays the saved result and does not run Start again', async () => {
     serveJob(makeJob({ status: 'scheduled' }));
     mockRpc.mockImplementation((fn: string) => {
       if (fn === 'start_job') {
@@ -625,5 +625,21 @@ describe('JobDetail — acres sprayed on Complete Job (#3269)', () => {
     expect(await within(dialog).findByText(/Logged 45/)).toBeInTheDocument();
     expect(await box(dialog)).toHaveValue('');
     expect(await box(dialog)).toBeEnabled();
+  });
+
+  it('a job never started is filed under the day the crew logged, also when the first Complete is refused after Start', async () => {
+    let first = true;
+    answer(() => { if (!first) return done(); first = false; return { data: null, error: { code: 'P0001', message: 'Not enough stock' } }; });
+    const reply = mockRpc.getMockImplementation()!;
+    // Start stamps now, as the server does.
+    mockRpc.mockImplementation((fn: string) => { const r = reply(fn); if (fn === 'start_job') current = { ...current, applied_info: { actual_start_time: new Date().toISOString() } }; return r; });
+    const dialog = await openOn(thirtyOfEighty({ job_applied_records: [{ ...logged('p1', 30), application_date: '2026-08-18' }] }), 'scheduled');
+    await submitAndConfirm(dialog);
+    await waitFor(() => expect(calls('complete_job')).toHaveLength(1));
+    expect(sent().actual_start_time).toBe('2026-08-18T17:00:00.000Z');
+    await box(dialog);
+    await submitAndConfirm(dialog);
+    await waitFor(() => expect(calls('complete_job')).toHaveLength(2));
+    expect(sent(1).actual_start_time).toBe('2026-08-18T17:00:00.000Z');
   });
 });

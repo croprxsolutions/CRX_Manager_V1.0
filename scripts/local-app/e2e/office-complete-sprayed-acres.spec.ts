@@ -53,7 +53,7 @@ function insertJob(c: Case, opts: { status: string; twoGrowers?: boolean; applic
       VALUES ('${c.job}', '${c.north}', '${c.customer}', 100, true)${opts.twoGrowers ? `, ('${c.job}', '${c.south}', '${c.neighbor}', 100, true)` : ''};
     INSERT INTO public.job_chemicals (job_id, product_id, quantity, unit, rate_per_acre, rate_unit, price_per_unit_cents, cost_per_unit_cents, sort_order, customer_supplied)
       VALUES ('${c.job}', '${c.product}', 20, 'Gal', 32, 'fl oz', 2700, 1000, 0, false);
-    INSERT INTO public.job_applied_records (id, job_id, application_date, applied_acres) VALUES ('${c.pass}', '${c.job}', CURRENT_DATE, ${opts.loggedAcres ?? 30});
+    INSERT INTO public.job_applied_records (id, job_id, application_date, applied_acres) VALUES ('${c.pass}', '${c.job}', (now() AT TIME ZONE 'America/Chicago')::date - 1, ${opts.loggedAcres ?? 30});
     INSERT INTO public.job_applied_record_fields (application_record_id, field_id, applied_acres) VALUES ('${c.pass}', '${c.north}', ${opts.loggedAcres ?? 30});
     INSERT INTO public.job_applied_info (job_id, actual_start_time) SELECT id, now() FROM public.jobs WHERE id = '${c.job}' AND status = 'in_progress';
     COMMIT;`);
@@ -71,6 +71,8 @@ function removeJob(c: Case) {
     DELETE FROM public.job_applied_record_fields WHERE application_record_id = '${c.pass}';
     DELETE FROM public.job_applied_records WHERE job_id = '${c.job}';
     DELETE FROM public.job_applied_info WHERE job_id = '${c.job}';
+    DELETE FROM public.job_product_epa WHERE job_id = '${c.job}';
+    DELETE FROM public.job_epa_sprayed WHERE job_id = '${c.job}';
     DELETE FROM public.inventory_transactions WHERE product_id = '${c.product}';
     DELETE FROM public.job_chemicals WHERE job_id = '${c.job}';
     DELETE FROM public.job_field_shares WHERE job_id = '${c.job}';
@@ -142,6 +144,9 @@ test('30 of 80 logged acres are filed, drawn and billed as 30', async ({ page })
     await expect(form.getByLabel(/Invented North/)).toHaveValue('30');
     await page.screenshot({ path: test.info().outputPath('form.png') });
     await confirmAndSend(page, 'Invented North: 30. Total 30 of 80 planned acres.');
+    // Sprayed yesterday, recorded today: the legal record keeps yesterday.
+    expect(localSql(`SELECT application_date = (now() AT TIME ZONE 'America/Chicago')::date - 1 FROM public.application_records
+      WHERE source_type = 'job' AND source_id = '${c.job}';`)).toBe('t');
     expect(filed(c)).toEqual({ fields: { 'Invented North': 30 }, gallons: 7.5 });
     expect(await invoiceTotals(page, c)).toEqual({ 'Invented North Farm': 44_250 });
   } finally {

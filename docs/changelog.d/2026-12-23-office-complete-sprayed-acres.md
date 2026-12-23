@@ -7,6 +7,7 @@ The Complete Job form on the job page never asked for acres, so it filed, drew s
 - The button leaves a box alone when its log is unclear: nothing logged for that field, more logged than planned, or logged acres not tied to a field.
 - The confirm box lists every field's acres before anything is saved.
 - A number that differs from the log, or is above the plan, shows a note and does not stop anyone. Blank or bad text, more acres than the field has, and all zeros on a job with planned acres or product are refused before the job is started.
+- The form shows the date sprayed. A job sprayed earlier and never started was filed under the day someone pressed Complete; it now starts at the first logged day, or the job date, and can be changed (#4680).
 - Two fields with the same name show their farm, so one grower's acres cannot be mistaken for another's.
 - If the job or its logged acres changed while the form was open, nothing is completed and the new figures show (#3806). Applicators get the same check.
 - When a try gets no answer, the form says the job may already be completed, locks the entries and sends the same ones again, so it is never completed twice (#3727, item 1).

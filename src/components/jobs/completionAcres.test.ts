@@ -1,16 +1,16 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const { from } = vi.hoisted(() => ({ from: vi.fn() }));
 vi.mock('../../lib/db', () => ({ supabase: { from } }));
 
-import { CompletionAcresUnreadableError, acresNotes, checkAcres, confirmAcresMessage, loggedAcres, readCompletionReview, suggestAcres } from './completionAcres';
+import { CompletionAcresUnreadableError, acresNotes, checkAcres, completionAcresInfo, confirmAcresMessage, dateSprayedError, dateSprayedNote, loggedAcres, readCompletionReview, suggestAcres } from './completionAcres';
 
 type Line = { field_id: string; applied_acres: number | string };
 const field = (id: string, planned: number | null, size: Partial<{ total_acres: number; override_acres: number; measured_acres: number }> = {}, sort = 0) => ({
   field_id: id, acres_to_treat: planned, sort_order: sort,
   field: { field_name: id.toUpperCase(), total_acres: null, override_acres: null, measured_acres: null, ...size },
 });
-const pass = (id: string, lines: Line[], applied: number | null = null) => ({ id, applied_acres: applied, job_applied_record_fields: lines });
+const pass = (id: string, lines: Line[], applied: number | null = null, day: string | null = null) => ({ id, application_date: day, applied_acres: applied, job_applied_record_fields: lines });
 
 function chain(result: unknown) {
   const c: Record<string, unknown> = { then: (ok: (v: unknown) => unknown) => Promise.resolve(result).then(ok) };
@@ -115,7 +115,7 @@ describe('what may be sent', () => {
     };
     const r = await review({ job_fields: [home('a', 'North Farm', 0), home('b', 'South Farm', 1), home('c', 'South Farm', 2), field('d', 40, {}, 3)] });
     expect(r.fields.map((f) => f.name)).toEqual(['Home (North Farm)', 'Home (South Farm), field 2 of 4', 'Home (South Farm), field 3 of 4', 'D']);
-    const text = confirmAcresMessage(r, checkAcres(r, { a: '40', b: '0', c: '1', d: '2' }));
+    const text = confirmAcresMessage(r, checkAcres(r, { a: '40', b: '0', c: '1', d: '2' }), '2026-12-22');
     expect(text).toContain('Home (North Farm): 40; Home (South Farm), field 2 of 4: 0');
   });
   it('has no cap for a field with no known size', async () => {
@@ -131,7 +131,7 @@ describe('what may be sent', () => {
     const r = await review({ job_fields: [field('b', 40, {}, 1), field('a', 80)], job_applied_records: [pass('p1', [], 50)] });
     const c = checkAcres(r, { a: '10', b: '20' });
     expect(c.payload).toEqual([{ field_id: 'a', acres_applied: '10' }, { field_id: 'b', acres_applied: '20' }]);
-    const text = confirmAcresMessage(r, c);
+    const text = confirmAcresMessage(r, c, '2026-12-22');
     expect(text).toContain('for Smith Farm: A: 10; B: 20. Total 30 of 120 planned acres.');
     expect(text).toContain('less than the 50 acres logged');
   });
@@ -145,7 +145,36 @@ describe('what may be sent', () => {
 
 it('the confirm box names the customer on a job with no fields too', async () => {
   const r = await review({ job_fields: [] });
-  expect(confirmAcresMessage(r, checkAcres(r, {}))).toContain('for Smith Farm?');
+  expect(confirmAcresMessage(r, checkAcres(r, {}), '2026-12-22')).toContain('for Smith Farm?');
+});
+
+describe('the date sprayed', () => {
+  beforeEach(() => { vi.useFakeTimers({ now: new Date('2026-12-23T18:00:00Z'), toFake: ['Date'] }); });
+  afterEach(() => vi.useRealTimers());
+  const passes = [pass('p1', [], 10, '2026-12-22'), pass('p2', [], 20, '2026-12-21')];
+  it.each([
+    ['the first logged day on a job never started', { job_date: '2026-12-20', job_applied_records: passes }, '2026-12-21'],
+    ['the job date with nothing logged', { job_date: '2026-12-20' }, '2026-12-20'],
+    ['today when the job date is still to come', { job_date: '2026-12-30' }, '2026-12-23'],
+    ['the day it was started, late evening Central included', { job_date: '2026-12-20', job_applied_records: passes, applied_info: { actual_start_time: '2026-12-23T03:00:00Z' } }, '2026-12-22'],
+  ])('starts at %s', async (_name, over, day) => {
+    expect((await review(over)).suggestedDate).toBe(day);
+  });
+  it('is sent as midday Central only when it is not the day the job was started', async () => {
+    const r = await review({ applied_info: [{ actual_start_time: '2026-12-23T15:00:00Z' }] });
+    const c = checkAcres(r, { a: '30' });
+    expect(completionAcresInfo(c, r, '2026-12-23')).not.toHaveProperty('actual_start_time');
+    expect(completionAcresInfo(c, r, '2026-12-22')).toMatchObject({ actual_start_time: '2026-12-22T17:00:00.000Z', expected_job_updated_at: 't1' });
+    expect(confirmAcresMessage(r, c, '2026-12-22')).toContain('Date sprayed: 12/22/2026.');
+  });
+  it('refuses a blank or future date and notes other logged days', async () => {
+    expect(dateSprayedError(null)).toMatch(/Enter the date/);
+    expect(dateSprayedError('2026-12-24')).toMatch(/future/);
+    expect(dateSprayedError('2026-12-23')).toBe('');
+    const r = await review({ job_applied_records: passes });
+    expect(dateSprayedNote(r, '2026-12-23')).toBe('Spraying is logged on 12/21/2026, 12/22/2026.');
+    expect(dateSprayedNote(await review(), '2026-12-23')).toBe('');
+  });
 });
 
 describe('what counts as a change', () => {
@@ -156,6 +185,7 @@ describe('what counts as a change', () => {
     ['a dispatch', { job_location_dispatches: [{ id: 'd1', applicator_id: 'sam' }] }],
     ['a chemical line', { job_chemicals: [{ id: 'q', quantity: 25 }] }],
     ['the service charge setting', { application_service_bills_customer: false }],
+    ['the day of a pass', { job_applied_records: [pass('p1', [{ field_id: 'a', applied_acres: 30 }], 30, '2026-12-01')] }],
     ['the notes', { notes: 'Skip the creek side' }],
     ['the job date', { job_date: '2026-12-01' }],
     ['the main payer', { job_field_shares: [{ id: 's1', is_primary: true }] }],

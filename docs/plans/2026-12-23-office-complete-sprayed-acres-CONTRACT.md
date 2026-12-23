@@ -60,6 +60,12 @@ Field work review; `complete_job` refuses them). None changes.
   - The number in the box when the person confirms is what is filed. The log is only a suggestion (decision 1).
 - **Accepted text:** digits with an optional decimal part, up to 17 decimals, so any stored number fits. No sign, exponent or
   separator. Acres are compared and added exactly. The exact text shown is what is sent.
+- **Date sprayed** (added after Sol round 4). The server files the record under the day of the start time, and Start stamps
+  now, so a job sprayed earlier and never started was filed under today. The form shows the date, and the confirm box repeats
+  it. It starts at the day the job was started; for a job never started, the first logged day, else the job date, never a
+  later day than today. A changed or never-started date is sent as midday Central in `actual_start_time`, which `complete_job`
+  already accepts. Blank and future dates are refused; other logged days are a note. Once this form has sent Start, or
+  someone picked a date, a new read does not replace it. "Use current weather" shows only when the date is today.
 - **Same field name twice:** the farm that owns the field, then its place on the job, is added in the form, the messages and
   the confirm box.
 - **Refused on screen, naming the field, before Start or Complete:** blank or bad text, acres above the largest known size
@@ -73,7 +79,8 @@ Field work review; `complete_job` refuses them). None changes.
   (only this form's own Start may have moved it).
   - Different: nothing is started or completed; the new figures load and a message says to check them.
   - The job's version must match too, so a change the form does not list (a crew comment, a batch number) also asks for a
-    second look; the typed acres stay when the listed figures are the same.
+    second look; the typed acres stay when the listed figures are the same. One gap is accepted: Start moves the version, so an
+    unlisted change in that instant is not noticed. Everything that decides the record, stock or bill is listed.
   - Same: it sends the `updated_at` of that read, so the server refuses anything later. A print stamp does not move it.
   - Still `scheduled`: compare, Start, read and compare again, then complete. An edit that lands in the instant between
     the first compare and Start leaves the job started and the second compare stops the completion. Start has no version
@@ -176,3 +183,8 @@ confirming; the pass count; the changelog wording.
 Sol round 3: CLEAN, 6 MED, 2 LOW. Fixed after it: notes are compared; a refusal because the job just changed loads the new
 figures; the rep and unanswered-retry tests. Decided: a tiny amount may round to zero (Mason, 2026-12-23, decision-log entry
 `2026-12-23-tiny-sprayed-amounts-may-round-to-zero.md` in PR #4666). Follow-ups: #4680, #4681.
+
+Sol round 4 (1 HIGH, 6 MED, 3 LOW). The HIGH, the wrong date for a job recorded later, is fixed with the date box (#4680).
+Also fixed: someone who starts and finishes the job in between, a stalled weather lookup, the weather reminder when a draft is
+replaced, unassigned acres without fields, test cleanup. Answered: the API returns 1,000 rows per list; field sizes keep 2
+decimals. Accepted: the Start instant above.

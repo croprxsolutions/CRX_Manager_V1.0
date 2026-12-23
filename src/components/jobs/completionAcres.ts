@@ -5,6 +5,8 @@
  * the person chooses.
  */
 import { supabase } from '../../lib/db';
+import { parseLocalDate, todayInBusinessTz } from '../../lib/dateUtils';
+import { completedAtForDeliveredOn } from '../../lib/paperTicket';
 
 /** Acres are compared and added as whole numbers at 17 decimals, so 0.1 + 0.2 is 0.3 and nothing is rounded. */
 const DECIMALS = 17;
@@ -20,6 +22,7 @@ interface FieldRead {
 }
 interface PassRead {
   id: string;
+  application_date: string | null;
   applied_acres: Num;
   job_applied_record_fields: Array<{ field_id: string | null; applied_acres: Num }> | null;
 }
@@ -46,6 +49,7 @@ interface JobRead {
   job_field_shares?: Array<{ id: string }> | null;
   job_location_dispatches: Array<{ id: string }> | null;
   job_applied_records: PassRead[] | null;
+  applied_info: { actual_start_time: string | null } | Array<{ actual_start_time: string | null }> | null;
 }
 
 export interface CompletionField {
@@ -64,6 +68,11 @@ export interface CompletionReview {
   /** The job's version: every office save moves it, a print does not. */
   updatedAt: string;
   customerName: string | null;
+  /** The day the job was started: what the spray record is filed under unless another date is sent. */
+  startedOn: string | null;
+  /** Days with a logged pass, oldest first. */
+  passDates: string[];
+  suggestedDate: string;
   fields: CompletionField[];
   /** A line with an amount: the server then refuses 0 acres on every field even when the plan is 0. */
   hasProduct: boolean;
@@ -80,20 +89,22 @@ export type TypedAcres = Record<string, string>;
 
 const fieldColumns = (customers: string) =>
   `field_id, acres_to_treat, sort_order, field:fields(field_name, total_acres, override_acres, measured_acres, customer:${customers}(farm_name))`;
-const PASS_COLUMNS = 'id, applied_acres, job_applied_record_fields(field_id, applied_acres)';
+const PASS_COLUMNS = 'id, application_date, applied_acres, job_applied_record_fields(field_id, applied_acres)';
 const JOB_COLUMNS = `status, updated_at, customer_id, application_service_id, applicator_id, ground_crew_id, vehicle_id,
   total_acres, job_date, notes, season, carrier_rate_gpa, application_service_bills_customer, application_service_vendor_id, customer:customers(farm_name),
   job_fields(${fieldColumns('customers')}),
   job_chemicals(id, product_id, quantity, unit, rate_per_acre, rate_unit, price_per_unit_cents, customer_supplied),
   job_field_shares(id, field_id, customer_id, split_pct, is_primary),
   job_location_dispatches(id, job_field_id, applicator_id, crew_id, dispatch_status),
-  job_applied_records(${PASS_COLUMNS})`;
+  job_applied_records(${PASS_COLUMNS}),
+  applied_info:job_applied_info(actual_start_time)`;
 /** What crew may read: no prices, share percentages or billing settings. The version still catches a change to those. */
 const JOB_CREW_COLUMNS = `status, updated_at, customer_id, application_service_id, applicator_id, ground_crew_id, vehicle_id,
   total_acres, job_date, notes, season, carrier_rate_gpa, customer:customers_crew(farm_name),
   job_fields(${fieldColumns('customers_crew')}),
   job_location_dispatches(id, job_field_id, applicator_id, crew_id, dispatch_status),
-  job_applied_records(${PASS_COLUMNS})`;
+  job_applied_records(${PASS_COLUMNS}),
+  applied_info:job_applied_info(actual_start_time)`;
 
 /** The job could not be read, or holds a number that is not an acreage: never treated as "nothing to enter". */
 export class CompletionAcresUnreadableError extends Error {}
@@ -114,6 +125,7 @@ const acres = (u: bigint) => {
   const digits = u.toString().padStart(DECIMALS + 1, '0');
   return Number(`${digits.slice(0, -DECIMALS)}.${digits.slice(-DECIMALS)}`);
 };
+const showDay = (day: string) => parseLocalDate(day).toLocaleDateString('en-US');
 const largest = (list: bigint[]) => list.reduce((a, b) => (b > a ? b : a), 0n);
 /** A field size only caps the box; the server ignores a bad one when a good one exists, so this does too. */
 const sizeUnits = (value: Num) => (Number(value) > 0 && Number(value) < 1e12 ? units(value) : 0n);
@@ -133,14 +145,12 @@ export function formatCompletionAcres(value: number): string {
   return value.toLocaleString('en-US', { maximumFractionDigits: DECIMALS });
 }
 
-function buildReview(job: JobRead): CompletionReview {
-  const rows = [...(job.job_fields ?? [])].sort((a, b) => (a.sort_order ?? 0) - (b.sort_order ?? 0) || a.field_id.localeCompare(b.field_id));
+/** Logged acres and the number of passes per field on the job, and the acres that belong to none of them. */
+function tallyPasses(rows: FieldRead[], passes: PassRead[]) {
   const onJob = new Set(rows.map((r) => r.field_id));
-  const passes = [...(job.job_applied_records ?? [])].sort((a, b) => a.id.localeCompare(b.id));
   const logged = new Map<string, bigint>();
   const passCount = new Map<string, number>();
   let unassigned = 0n;
-  units(job.total_acres); // a header the server would refuse stops here, before Start
   for (const pass of passes) {
     const lines = pass.job_applied_record_fields ?? [];
     // A pass with field lines counts by its lines, as the page's own Applied total does.
@@ -161,6 +171,24 @@ function buildReview(job: JobRead): CompletionReview {
     passCount.set(rows[0].field_id, passes.filter((p) => p.job_applied_record_fields?.length || Number(p.applied_acres) > 0).length);
     unassigned = 0n;
   }
+  return { logged, passCount, unassigned };
+}
+
+function sprayDates(job: JobRead, passes: PassRead[]) {
+  const today = todayInBusinessTz();
+  const start = (Array.isArray(job.applied_info) ? job.applied_info[0] : job.applied_info)?.actual_start_time;
+  const startedOn = start ? todayInBusinessTz(new Date(start)) : null;
+  const passDates = [...new Set(passes.flatMap((p) => (p.application_date ? [p.application_date] : [])))].sort();
+  const pastDay = [passDates[0], job.job_date].find((day) => day && day <= today);
+  // Never started: the first day someone logged spraying, else the day it was planned for.
+  return { startedOn, passDates, suggestedDate: startedOn ?? pastDay ?? today };
+}
+
+function buildReview(job: JobRead): CompletionReview {
+  const rows = [...(job.job_fields ?? [])].sort((a, b) => (a.sort_order ?? 0) - (b.sort_order ?? 0) || a.field_id.localeCompare(b.field_id));
+  const passes = [...(job.job_applied_records ?? [])].sort((a, b) => a.id.localeCompare(b.id));
+  units(job.total_acres); // a header the server would refuse stops here, before Start
+  const { logged, passCount, unassigned } = tallyPasses(rows, passes);
   const labels = fieldLabels(rows);
   const fields = rows.map((r, i) => {
     const planned = units(r.acres_to_treat ?? r.field?.total_acres);
@@ -179,6 +207,7 @@ function buildReview(job: JobRead): CompletionReview {
     status: job.status,
     updatedAt: job.updated_at,
     customerName: job.customer?.farm_name ?? null,
+    ...sprayDates(job, passes),
     fields,
     hasProduct: (job.job_chemicals ?? []).some((c) => Number(c.quantity) > 0),
     hasPasses: passes.length > 0,
@@ -189,7 +218,7 @@ function buildReview(job: JobRead): CompletionReview {
       job.customer_id, job.application_service_id, job.applicator_id, job.ground_crew_id, job.vehicle_id, job.total_acres, fields,
       job.job_date, job.notes, job.season, job.carrier_rate_gpa, job.application_service_bills_customer, job.application_service_vendor_id,
       byId(job.job_chemicals), byId(job.job_field_shares), byId(job.job_location_dispatches),
-      passes.map((p) => [p.id, p.applied_acres, [...(p.job_applied_record_fields ?? [])]
+      passes.map((p) => [p.id, p.application_date, p.applied_acres, [...(p.job_applied_record_fields ?? [])]
         .sort((a, b) => String(a.field_id).localeCompare(String(b.field_id))).map((l) => [l.field_id, l.applied_acres])]),
     ]),
   };
@@ -286,21 +315,35 @@ export function acresNotes(review: CompletionReview, typed: TypedAcres): Record<
 }
 
 /** The confirm box: every field, then the total stock and the bill will use. */
-export function confirmAcresMessage(review: CompletionReview, checked: CheckedAcres): string {
+export function confirmAcresMessage(review: CompletionReview, checked: CheckedAcres, sprayedOn: string): string {
+  const day = `Date sprayed: ${showDay(sprayedOn)}.`;
   if (review.fields.length === 0) {
-    return `Complete this job${review.customerName ? ` for ${review.customerName}` : ''}? This will deduct inventory and create application records.`;
+    return `${day} Complete this job${review.customerName ? ` for ${review.customerName}` : ''}? This will deduct inventory and create application records.`;
   }
   const each = checked.payload.map((p, i) => `${review.fields[i].name}: ${p.acres_applied}`).join('; ');
   const short = review.hasPasses && units(checked.total) < units(review.loggedTotal)
     ? ` This is less than the ${formatCompletionAcres(review.loggedTotal)} acres logged.` : '';
-  return `Acres sprayed${review.customerName ? ` for ${review.customerName}` : ''}: ${each}. Total ${formatCompletionAcres(checked.total)} of ${formatCompletionAcres(review.plannedTotal)} planned acres.${short} `
+  return `${day} Acres sprayed${review.customerName ? ` for ${review.customerName}` : ''}: ${each}. Total ${formatCompletionAcres(checked.total)} of ${formatCompletionAcres(review.plannedTotal)} planned acres.${short} `
     + 'The spray record, stock and bill will use these acres. Complete this job?';
 }
 
-/** The acres part of complete_job's p_applied_info. A job with no fields sends none, as before. */
-export function completionAcresInfo(checked: CheckedAcres, updatedAt: string) {
+/** The date and acres part of complete_job's p_applied_info. A job with no fields sends no acres, as before. */
+export function completionAcresInfo(checked: CheckedAcres, review: CompletionReview, sprayedOn: string) {
   return {
     ...(checked.payload.length > 0 ? { field_acres: checked.payload, acres_confirmed: true } : {}),
-    expected_job_updated_at: updatedAt,
+    // The server files the record under the day of the start time; midday keeps the chosen day in Central time.
+    ...(sprayedOn !== review.startedOn ? { actual_start_time: completedAtForDeliveredOn(sprayedOn) } : {}),
+    expected_job_updated_at: review.updatedAt,
   };
+}
+
+export function dateSprayedError(sprayedOn: string | null): string {
+  if (!sprayedOn) return 'Enter the date sprayed.';
+  return sprayedOn > todayInBusinessTz() ? 'The date sprayed cannot be in the future.' : '';
+}
+
+/** Worth a second look, never a stop: the log names other days. */
+export function dateSprayedNote(review: CompletionReview, sprayedOn: string | null): string {
+  if (!sprayedOn || review.passDates.length === 0 || (review.passDates.length === 1 && review.passDates[0] === sprayedOn)) return '';
+  return `Spraying is logged on ${review.passDates.map(showDay).join(', ')}.`;
 }

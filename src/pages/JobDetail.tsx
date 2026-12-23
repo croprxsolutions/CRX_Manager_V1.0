@@ -4275,7 +4275,8 @@ export default function JobDetail() {
   const handleComplete = async () => {
     const acres = completionAcres.checked;
     // Checked again here: the server fills a field left out with its planned acres.
-    if (completionInFlight.current || !acres || Object.keys(acres.errors).length > 0) return;
+    const { sprayedOn } = completionAcres;
+    if (completionInFlight.current || !acres || !sprayedOn || Object.keys(acres.errors).length > 0) return;
     completionInFlight.current = true;
     const stillOnThisJob = captureRouteEpoch();
     const attempt: CompletionAttempt = { startedHere: false };
@@ -4294,10 +4295,10 @@ export default function JobDetail() {
       // #3269: the same read compares the job and its logged passes with what the form showed; any difference stops here.
       let request = unansweredCompletion;
       if (!request) {
-        const checkedVersion = await completionAcres.prepare(attempt, startForCompletion);
+        const checkedJob = await completionAcres.prepare(attempt, startForCompletion);
         request = {
           p_job_id: id!,
-          p_applied_info: { ...blankNumbersAsNull(appliedInfo), ...completionAcresInfo(acres, checkedVersion) },
+          p_applied_info: { ...blankNumbersAsNull(appliedInfo), ...completionAcresInfo(acres, checkedJob, sprayedOn) },
           p_performed_by: profile!.id,
           p_idempotency_key: completeJobIdem.getKeyFor(completeScope),
         };
@@ -6380,8 +6381,9 @@ export default function JobDetail() {
               <span>This job hasn&apos;t been started yet &mdash; completing it will mark it started and finished in one step (for a job sprayed earlier and recorded now).</span>
             </div>
           )}
-          <CompletionAcresFields acres={completionAcres} />
-          {jobFieldCentroid && (
+          <CompletionAcresFields acres={completionAcres} locked={completing || unansweredCompletion !== null} />
+          {/* Only for a job sprayed today: the current weather is not the weather of an earlier day. */}
+          {jobFieldCentroid && completionAcres.sprayedOn === todayInBusinessTz() && (
             <Button icon={<CloudSun className="w-4 h-4" />} variant="ghost" size="sm" onClick={handleFetchWeather} loading={fetchingWeather}>
               
               Use current weather at {allFields.find(f => f.id === fieldRows.find(r => r.field_id)?.field_id)?.field_name || 'field'}
@@ -6587,8 +6589,8 @@ export default function JobDetail() {
         onClose={() => setShowCompleteConfirm(false)}
         onConfirm={() => { setShowCompleteConfirm(false); handleComplete(); }}
         title="Complete Job"
-        message={completionAcres.review && completionAcres.checked
-          ? confirmAcresMessage(completionAcres.review, completionAcres.checked)
+        message={completionAcres.review && completionAcres.checked && completionAcres.sprayedOn
+          ? confirmAcresMessage(completionAcres.review, completionAcres.checked, completionAcres.sprayedOn)
           : 'Complete this job? This will deduct inventory and create application records.'}
         confirmLabel="Complete Job"
         variant="warning"

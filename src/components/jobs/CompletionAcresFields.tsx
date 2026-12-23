@@ -1,10 +1,12 @@
 import { useId } from 'react';
+import { todayInBusinessTz } from '../../lib/dateUtils';
 import Button from '../ui/Button';
+import DatePicker from '../ui/DatePicker';
 import { formatCompletionAcres } from './completionAcres';
 import type { CompletionAcresState } from './useCompletionAcres';
 
-/** "Acres sprayed" boxes on the office Complete Job form, one per field (#3269). */
-export default function CompletionAcresFields({ acres }: { acres: CompletionAcresState }) {
+/** "Date sprayed" and the "Acres sprayed" boxes on the office Complete Job form, one box per field (#3269). */
+export default function CompletionAcresFields({ acres, locked }: { acres: CompletionAcresState; locked: boolean }) {
   const base = useId();
   const { review, failure, checked } = acres;
   if (failure) {
@@ -16,8 +18,22 @@ export default function CompletionAcresFields({ acres }: { acres: CompletionAcre
     );
   }
   if (!review) return <p role="status" className="text-sm text-secondary">Loading the acres for each field…</p>;
-  if (review.fields.length === 0) return null;
+  const unassigned = review.unassigned > 0 && (
+    <p className="p-2.5 rounded-lg bg-amber-50 text-xs text-nav-dark">
+      {formatCompletionAcres(review.unassigned)} logged acres are not tied to a field on this job.{review.fields.length > 0 && ' Enter the acres for each field.'}
+    </p>
+  );
+  const date = (
+    <DatePicker
+      label="Date sprayed" value={acres.sprayedOn} maxValue={todayInBusinessTz()} disabled={locked}
+      onChange={acres.setSprayedOn} onIncompleteChange={acres.setDateIncomplete}
+      error={acres.dateError || undefined} helper={acres.dateNote || 'The spray record is filed under this date.'}
+    />
+  );
+  if (review.fields.length === 0) return <>{date}{unassigned}</>;
   return (
+    <>
+    {date}
     <section aria-labelledby={`${base}-title`} className="space-y-2">
       <div className="flex flex-wrap items-start justify-between gap-2">
         <div>
@@ -28,14 +44,10 @@ export default function CompletionAcresFields({ acres }: { acres: CompletionAcre
       </div>
       {acres.draft === 'replaced' && (
         <p className="p-2.5 rounded-lg bg-amber-50 text-xs text-nav-dark">
-          This job or its logged acres changed since you last had this form open, so the acres you typed were replaced.
+          This job or its logged acres changed since you last had this form open, so the acres you typed were replaced. Check the weather and notes too.
         </p>
       )}
-      {review.unassigned > 0 && (
-        <p className="p-2.5 rounded-lg bg-amber-50 text-xs text-nav-dark">
-          {formatCompletionAcres(review.unassigned)} logged acres are not tied to a field on this job. Enter the acres for each field.
-        </p>
-      )}
+      {unassigned}
       <ul className="divide-y divide-gray-100">
         {review.fields.map((f, i) => {
           const id = `${base}-${i}`;
@@ -73,5 +85,6 @@ export default function CompletionAcresFields({ acres }: { acres: CompletionAcre
       )}
       {acres.errors[''] && <p role="alert" className="text-xs text-red-600">{acres.errors['']}</p>}
     </section>
+    </>
   );
 }

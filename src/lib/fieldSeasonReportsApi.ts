@@ -1,5 +1,5 @@
 import { assertRpcResult, supabaseUntyped } from './db';
-import { loadUncountedFields, withSavedPayers, type UncountedField } from './fieldSeasonAcresChecks';
+import { findUncountedFields, loadFinishedWork, markAddedFields, type UncountedField } from './fieldSeasonAcresChecks';
 
 // Rows as get_field_season_acres_report (20270423140000) and get_field_blend_report (20270419180000) return them.
 
@@ -95,12 +95,13 @@ function readRows<T>(report: unknown, rpcName: string, isRow: (row: Loose) => bo
 export type SeasonAcresReport = FieldReport<SeasonAcresRow> & { uncounted: UncountedField[] };
 
 export async function loadSeasonAcresReport(season: number): Promise<SeasonAcresReport> {
+  const finished = await loadFinishedWork(season);
   const { data, error } = await supabaseUntyped.rpc('get_field_season_acres_report', { p_season: season });
   if (isDenied(error)) return { denied: true, rows: [], readAt: new Date(), uncounted: [] };
   if (error) throw error;
   const { rows, readAt } = readRows<SeasonAcresRow>(assertRpcResult(data, 'get_field_season_acres_report'), 'get_field_season_acres_report', isSeasonAcresRow);
-  const [paid, uncounted] = await Promise.all([withSavedPayers(rows), loadUncountedFields(season, rows)]);
-  return { denied: false, rows: paid, readAt, uncounted };
+  const [lines, uncounted] = await Promise.all([markAddedFields(rows), findUncountedFields(finished, rows)]);
+  return { denied: false, rows: lines, readAt, uncounted };
 }
 
 export async function loadBlendReport(season: number, from: string | null, to: string | null): Promise<FieldReport<BlendReportRow>> {

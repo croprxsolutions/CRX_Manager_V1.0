@@ -3,9 +3,9 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import FieldSeasonReports from './FieldSeasonReports';
 import { computeSeason } from '../utils/season';
 
-const { rpc, exportToCSV, loadUncountedFields } = vi.hoisted(() => ({ rpc: vi.fn(), exportToCSV: vi.fn(), loadUncountedFields: vi.fn() }));
+const { rpc, exportToCSV, findUncountedFields } = vi.hoisted(() => ({ rpc: vi.fn(), exportToCSV: vi.fn(), findUncountedFields: vi.fn() }));
 vi.mock('../lib/db', async (importOriginal) => ({ ...(await importOriginal<typeof import('../lib/db')>()), supabaseUntyped: { rpc } }));
-vi.mock('../lib/fieldSeasonAcresChecks', () => ({ loadUncountedFields, withSavedPayers: async (rows: unknown) => rows }));
+vi.mock('../lib/fieldSeasonAcresChecks', () => ({ findUncountedFields, loadFinishedWork: async () => ({}), markAddedFields: async (rows: unknown) => rows }));
 vi.mock('../lib/csvExport', () => ({ exportToCSV }));
 
 const acres = (over = {}) => ({
@@ -20,7 +20,7 @@ const blend = (over = {}) => ({
 const answer = (acresRows: unknown[], blendRows: unknown[] = []) => rpc.mockImplementation((name: string) =>
   Promise.resolve({ data: { rows: name === 'get_field_season_acres_report' ? acresRows : blendRows }, error: null }));
 
-beforeEach(() => { rpc.mockReset(); exportToCSV.mockReset(); loadUncountedFields.mockReset().mockResolvedValue([]); });
+beforeEach(() => { rpc.mockReset(); exportToCSV.mockReset(); findUncountedFields.mockReset().mockResolvedValue([]); });
 
 describe('FieldSeasonReports', () => {
   it('totals acres by service and grower, filters by service, and exports exactly what is shown', async () => {
@@ -55,7 +55,7 @@ describe('FieldSeasonReports', () => {
 
   it('shows acres the report leaves out on screen, in print and in the CSV, even when nothing was counted', async () => {
     answer([]);
-    loadUncountedFields.mockResolvedValue([{ job_number: 'JOB-9', field_name: 'North', acres: 40, maybeCounted: true, application_service_id: 's1',
+    findUncountedFields.mockResolvedValue([{ job_number: 'JOB-9', field_name: 'North', acres: 40, maybeCounted: true, application_service_id: 's1',
       application_service_name: 'Ground', outside_vendor_id: null, outside_vendor_name: null }]);
     render(<FieldSeasonReports />);
     expect(await screen.findByText('40.00 acres on 1 finished job are not in this report.')).toBeInTheDocument();

@@ -15,17 +15,18 @@ const NOTES = [
   'Totals are by the service picked on the job (a CRX sprayer or an outside applicator), not by the rig or person who sprayed.',
   'If the service is changed on an open job, acres already sprayed on that job move to the new service.',
   'A field split between growers has one line for each grower, with that grower\'s share of the acres.',
-  'Growers are who pays for the field. A field the crew added is listed under the payer saved with it, or the job\'s customer if none was saved.',
+  'Growers are who pays for the field. A field the crew added says "check who pays", and its acres are in no grower\'s total. Look up its split in Field Setup.',
   'If a field\'s payer changes in Field Setup, past acres on jobs with no saved split move to the new payer and can differ from an invoice already made.',
   'Product amounts are for the whole pass and repeat on every line of that pass, so do not add them up.',
   '"No tank record" means the pass was logged without a mixed load. Its acres still count.',
   'Acres show two decimals, so shares of a split field can look 0.01 off the total. The spreadsheet has the exact acres.',
   'Cancelled jobs, acres closed without spraying, and entries the office removed are left out.',
+  'Acres filed only from a blend ticket are left out too, and are not listed under "Acres not counted".',
 ];
 
 const EMPTY = {
   title: 'No sprayed acres for this season',
-  description: 'Acres show here once crews log field work on that season\'s spray jobs.',
+  description: 'Acres show here once crews log field work on that season\'s spray jobs. Acres filed only from a blend ticket are not counted.',
 };
 
 function TotalsList({ title, totals }: { title: string; totals: AcresTotal[] }) {

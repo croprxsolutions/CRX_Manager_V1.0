@@ -14,7 +14,7 @@ const NOTES = [
   'Only loads mixed on the Mixer Tablet or entered by the office as field loads are listed, not blend tickets.',
   'Growers are the customers on the load\'s jobs, not each grower who shares a field.',
   'A load shared by jobs in two seasons shows its full amount in both seasons, so do not add seasons together.',
-  'Product left in the tank and carried into the next load counts on the load it was first mixed in.',
+  'Product left in the tank and carried into the next load counts on the load it was first mixed in. The fields sprayed with it from the next load are not listed for it.',
   'The same product can show on two lines if its unit was typed two ways, such as "Gal" and "gal".',
   'A product corrected to zero is not listed, and a load with nothing else in it drops off. Older loads can show a product\'s old name after it is renamed.',
 ];

@@ -6,7 +6,7 @@ import type { SeasonAcresRow } from './fieldSeasonReportsApi';
 
 // Two gaps in get_field_season_acres_report (20270423140000), covered here until the function itself is fixed (issue 3231):
 // it counts crew entries only, so acres saved by Complete Job alone are missing, and it lists a field the crew added under
-// the job's customer instead of the payer saved with it. Admins and sales reps may read every table used here.
+// the job's customer, not whoever pays for that field. Admins and sales reps may read every table used here.
 
 /** A field of a finished job with more acres on the Complete Job record than crews logged. Its payer is on the job. */
 export interface UncountedField extends Pick<SeasonAcresRow, 'job_number' | 'field_name'
@@ -32,12 +32,6 @@ interface CompletionRecord {
   fields: { field_name: string } | null;
   application_record_fields: { field_id: string | null; acres: number | null; fields: { field_name: string } | null }[];
 }
-interface SprayedField {
-  id: string;
-  extra_field: boolean;
-  extra_added_under_customer_id: string | null;
-  customers: { farm_name: string } | null;
-}
 
 function allOf<T>({ data, error }: { data: unknown[] | null; error: { message: string } | null }): T[] {
   if (error) throw error;
@@ -47,30 +41,28 @@ function allOf<T>({ data, error }: { data: unknown[] | null; error: { message: s
 /** Acres are kept to a millionth, so sums and differences drop the floating-point tail. */
 const exact = (acres: number) => Math.round(acres * 1_000_000) / 1_000_000;
 
-/** The row's grower, or the payer saved with a field the crew added. The spray record is filed under the same payer. */
-export async function withSavedPayers(rows: SeasonAcresRow[]): Promise<SeasonAcresRow[]> {
+/** Shown in place of a grower: an added field's split is not on the job, so this page does not name who pays. */
+export const CHECK_PAYER = 'Crew-added field: check who pays';
+
+/** Takes a grower's name off every field the crew added, so its acres count for the service but for no grower. */
+export async function markAddedFields(rows: SeasonAcresRow[]): Promise<SeasonAcresRow[]> {
   const ids = rows.flatMap((row) => row.record_field_id ?? []);
-  const sprayed = new Map(allOf<SprayedField>(await fetchAllRowsForIds(ids, (chunk, from, to) => supabaseUntyped
+  const added = new Map(allOf<{ id: string; extra_field: boolean }>(await fetchAllRowsForIds(ids, (chunk, from, to) => supabaseUntyped
     .from('job_applied_record_fields')
-    .select('id, extra_field, extra_added_under_customer_id, customers(farm_name)', { count: 'exact' })
+    .select('id, extra_field', { count: 'exact' })
     .in('id', chunk)
     .order('id')
-    .range(from, to))).map((field) => [field.id, field]));
-  const paid = rows.map((row) => {
-    if (row.record_field_id === null) return row;
-    const field = sprayed.get(row.record_field_id);
-    // Saving a corrected pass replaces its field rows, so a row that is gone means the report itself is already old.
-    if (!field) throw new Error('A pass was changed while the report was loading');
-    if (!field.extra_field || field.extra_added_under_customer_id === null) return row;
-    if (!field.customers) throw new Error('The payer saved with an added field could not be read');
-    return { ...row, grower_id: field.extra_added_under_customer_id, grower_name: field.customers.farm_name };
-  });
-  // An added field later put on the job with a split comes as one row per share; one payer is one line again.
+    .range(from, to))).map((field) => [field.id, field.extra_field]));
+  // An added field later put on the job with a split comes as one row per share; with no grower named it is one line again.
   const lines = new Map<string, SeasonAcresRow>();
-  paid.forEach((row, i) => {
-    const key = row.record_field_id === null ? `row ${i}` : `${row.record_field_id}|${row.grower_id}`;
+  rows.forEach((row, i) => {
+    const isAdded = row.record_field_id !== null && added.get(row.record_field_id);
+    // Saving a corrected pass replaces its field rows, so a row that is gone means the report itself is already old.
+    if (isAdded === undefined) throw new Error('A pass was changed while the report was loading');
+    const key = isAdded ? `added ${row.record_field_id}` : `row ${i}`;
     const line = lines.get(key);
-    lines.set(key, line ? { ...line, acres: exact(line.acres + row.acres) } : row);
+    if (line) lines.set(key, { ...line, acres: exact(line.acres + row.acres) });
+    else lines.set(key, isAdded ? { ...row, grower_id: 'check-payer', grower_name: CHECK_PAYER } : row);
   });
   return [...lines.values()];
 }
@@ -88,8 +80,13 @@ function recordFields(record: CompletionRecord) {
   return [...fields.values()];
 }
 
-/** Fields of the season's finished jobs whose acres are missing from the report's rows, in full or in part. */
-export async function loadUncountedFields(season: number, rows: SeasonAcresRow[]): Promise<UncountedField[]> {
+interface FinishedWork {
+  jobs: FinishedJob[];
+  records: CompletionRecord[];
+}
+
+/** The season's finished jobs and their Complete Job records. Read before the report, so a crew entry saved in between is counted, never listed as missing. */
+export async function loadFinishedWork(season: number): Promise<FinishedWork> {
   // The report's own season rule: a job with no saved season counts in the season of its date.
   const inSeason = `season.eq.${season},and(season.is.null,job_date.gte.${seasonStartDate(season)},job_date.lte.${seasonEndDate(season)})`;
   const jobs = allOf<FinishedJob>(await fetchAllRows((from, to) => supabaseUntyped
@@ -111,7 +108,11 @@ export async function loadUncountedFields(season: number, rows: SeasonAcresRow[]
     .order('created_at')
     .order('id')
     .range(from, to)));
+  return { jobs, records };
+}
 
+/** Fields of the season's finished jobs whose acres are missing from the report's rows, in full or in part. */
+export async function findUncountedFields({ jobs, records }: FinishedWork, rows: SeasonAcresRow[]): Promise<UncountedField[]> {
   // Field by field: a second pass on one field must not hide a field nobody logged.
   const fieldKey = (jobId: string, fieldId: string | null) => `${jobId}|${fieldId ?? 'none'}`;
   const counted = new Map<string, number>();

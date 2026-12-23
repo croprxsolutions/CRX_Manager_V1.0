@@ -160,22 +160,23 @@ test('admin: season acres by service and grower, service filter, CSV, print, emp
   const byGrower = page.locator('#acres-acres-by-grower');
   await expect(byService).toContainText(`${air} · ${flyer}90.00 ac`);
   await expect(byService).toContainText(`${ground}70.50 ac`);
-  await expect(byGrower).toContainText(`${farm}68.30 ac`); // 40 + 60% of 30.5 + the added field it pays for, on the neighbor's job
+  await expect(byGrower).toContainText(`${farm}58.30 ac`); // 40 + 60% of 30.5
+  await expect(byGrower).toContainText('Crew-added field: check who pays10.00 ac'); // in no grower's total
   await expect(byGrower).toContainText(`${neighbor}92.20 ac`); // 80 + 40% of 30.5
   await expect(page.locator('#acres-not-counted')).toContainText('25.00 acres on 1 finished job are not in this report');
   await expect(page.locator('#acres-not-counted')).toContainText(`DONE-${tag} · North ${tag} · ${ground}`);
-  await expect(page.getByRole('row').filter({ hasText: `East ${tag}` })).toContainText(farm);
+  await expect(page.getByRole('row').filter({ hasText: `East ${tag}` })).toContainText('Crew-added field: check who pays');
   await expect(page.getByRole('row').filter({ hasText: `West ${tag}` })).toContainText('No tank record');
   await expect(page.getByRole('row').filter({ hasText: `North ${tag}` })).toContainText('(customer supplied)');
   await noSidewaysScroll(page);
   await shot(page, '1-admin-acres-1440');
   const all = await csv(page);
   test.info().annotations.push({ type: 'season-acres-csv', description: all.join('\n') });
-  expect(all).toHaveLength(12); // the header, 5 lines, 2 service totals, 2 grower totals, the report total and the job not counted
+  expect(all).toHaveLength(13); // the header, 5 lines, 2 service totals, 2 grower totals, the added field, the report total and the job not counted
   const acresColumn = all[0].slice(1, -1).split('","').indexOf('Acres');
   expect(all.slice(1).reduce((sum, line) => sum + Number(line.slice(1, -1).split('","')[acresColumn]), 0)).toBeCloseTo(160.5, 6);
-  expect(all[10]).toMatch(/^"Report total".*"160\.5"/);
-  expect(all[11]).toMatch(new RegExp(`^"Not counted.*DONE-${tag}.*"25"$`));
+  expect(all[11]).toMatch(/^"Report total".*"160\.5"/);
+  expect(all[12]).toMatch(new RegExp(`^"Not counted.*DONE-${tag}.*"25"$`));
 
   await page.emulateMedia({ media: 'print' });
   await page.evaluate(() => window.dispatchEvent(new Event('beforeprint')));

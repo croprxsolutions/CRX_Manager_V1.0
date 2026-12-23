@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { CHECK_PAYER } from './fieldSeasonAcresChecks';
 import { loadBlendReport, loadSeasonAcresReport, type BlendReportRow, type SeasonAcresRow } from './fieldSeasonReportsApi';
 import {
   blendAmountText, blendGrowersText, blendSourceText, blendWorkText, exactAcres, exactTotalAcres, fieldText, groupAcres, serviceKey, serviceText,
@@ -31,7 +32,7 @@ const blendRow = (over: Partial<BlendReportRow> = {}): BlendReportRow => ({
   sourced_from: 'CRX stock', customer_supplied: false, ...over,
 });
 
-const sprayedField = (id: string, over = {}) => ({ id, extra_field: false, extra_added_under_customer_id: null, customers: null, ...over });
+const sprayedField = (id: string, extra_field = false) => ({ id, extra_field });
 beforeEach(() => { rpc.mockReset(); Object.assign(tables, { rows: { job_applied_record_fields: [sprayedField('f1')] }, error: null, filters: [] }); });
 
 describe('reading the reports', () => {
@@ -98,10 +99,19 @@ describe('what the season acres function leaves out', () => {
     expect(uncounted.map((u) => [u.field_name, u.acres, u.maybeCounted])).toEqual([['north', 0.005, false], ['west', 12, true]]);
   });
 
-  it('keeps an added field one line for its saved payer after the office splits it on the job', async () => {
-    tables.rows = { job_applied_record_fields: [sprayedField('f1', { extra_field: true, extra_added_under_customer_id: 'g2', customers: { farm_name: 'Grower Two' } })] };
-    const { rows } = await load([acresRow({ acres: 24 }), acresRow({ acres: 16, grower_id: 'g3' })]);
-    expect(rows.map((r) => [r.grower_id, r.acres])).toEqual([['g2', 40]]);
+  it('names no grower for a field the crew added, and keeps it one line with all its acres after the office splits it', async () => {
+    tables.rows = { job_applied_record_fields: [sprayedField('f1'), sprayedField('f2', true)] };
+    const { rows } = await load([acresRow(), acresRow({ record_field_id: 'f2', acres: 24 }), acresRow({ record_field_id: 'f2', acres: 16, grower_id: 'g3' })]);
+    expect(rows.map((r) => [r.grower_id, r.grower_name, r.acres])).toEqual([['g1', 'Grower One', 40], ['check-payer', CHECK_PAYER, 40]]);
+  });
+
+  it('reads finished jobs before the report, so a crew entry saved in between is not listed as missing', async () => {
+    tables.rows = { job_applied_record_fields: sprayed, jobs: [job('j1')], application_records: [record('j1', ['north', 40])] };
+    rpc.mockImplementationOnce(async () => {
+      expect(tables.filters.map(([table]) => table)).toEqual(expect.arrayContaining(['jobs', 'application_records']));
+      return { data: { rows: [acresRow()] }, error: null };
+    });
+    expect((await loadSeasonAcresReport(2027)).uncounted).toEqual([]);
   });
 
   it('names an archived outside company, and fails rather than leave it out', async () => {
@@ -110,13 +120,6 @@ describe('what the season acres function leaves out', () => {
     expect((await loadSeasonAcresReport(2027)).uncounted[0].outside_vendor_name).toBe('Air Co');
     rpc.mockResolvedValueOnce({ data: { rows: [] }, error: null }).mockResolvedValueOnce({ data: [], error: null });
     await expect(loadSeasonAcresReport(2027)).rejects.toThrow('applicator names');
-  });
-
-  it('lists a field the crew added under its saved payer', async () => {
-    tables.rows = { job_applied_record_fields: [sprayedField('f1'), sprayedField('f3', { extra_field: true }),
-      sprayedField('f2', { extra_field: true, extra_added_under_customer_id: 'g2', customers: { farm_name: 'Grower Two' } })] };
-    const { rows } = await load([acresRow(), acresRow({ record_field_id: 'f2' }), acresRow({ record_field_id: 'f3' })]);
-    expect(rows.map((r) => [r.grower_id, r.grower_name])).toEqual([['g1', 'Grower One'], ['g2', 'Grower Two'], ['g1', 'Grower One']]);
   });
 
   it('fails when a pass was corrected between the two reads, or a read fails', async () => {

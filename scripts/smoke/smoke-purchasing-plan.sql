@@ -8,8 +8,8 @@
 --   P9   on hand 100, Firm 80 at +100, an open order of 50 (no delivery: needed today),
 --        Firm 80 at +131: order 30 by +86, order 80 by +117, suggested 110
 --   P9b  an order line is dated by its earliest scheduled, undelivered delivery
---   P10  Firm 100 at +100, a PO of 100 due +126, Likely 100 at +130: the late PO covers the Firm line (flagged),
---        nothing to buy; the Likely 100 is could-add
+--   P10  Firm 100 at +100, a PO of 100 due +126, Maybe 100 at +130: the late PO covers the Firm line (flagged),
+--        nothing to buy; the Maybe 100 is shown as not covered (Likely became Maybe in 20270407100000)
 --   P11  on hand -10 and nothing else: order 10 now
 --   P23  a booking line saved in lb on a Gal product: Check units, not counted; its booking's hold is not read
 --   P24  Firm 100 at +100 and a PO of only 10 due +126: the PO is late cover, buy 90
@@ -146,7 +146,8 @@ BEGIN
   INSERT INTO order_items (order_id, product_id, product_name, unit_size, price_per_unit, cost_per_unit,
     total_units_needed, total_price, quantity_delivered, quantity_remaining)
   VALUES (v_order, v_p[1], '[SMOKE] P9', 'Gal', 20, 6, 50, 1000, 0, 50);
-  -- P9b: product 2. An order line with a cancelled delivery at +3 and scheduled ones at +20 and +40.
+  -- P9b: product 2. An order line of 10 with a cancelled delivery at +3 and scheduled ones of 5 at +20 and +40
+  -- (open deliveries together never exceed the order, 20270224100000).
   INSERT INTO orders (order_number, customer_id, order_date, status, salesman_id)
   VALUES ('SMK-PP9B-' || v_suffix, v_customer, v_t, 'confirmed', v_admin) RETURNING id INTO v_order;
   INSERT INTO order_items (order_id, product_id, product_name, unit_size, price_per_unit, cost_per_unit,
@@ -158,7 +159,7 @@ BEGIN
             v_t + (ARRAY[3, 20, 40])[v_i], v_admin)
     RETURNING id INTO v_job;  -- (a delivery id; v_job is reused as scratch)
     INSERT INTO delivery_items (delivery_id, order_item_id, product_id, quantity, unit_size)
-    VALUES (v_job, v_line, v_p[2], 10, 'Gal');
+    VALUES (v_job, v_line, v_p[2], CASE v_i WHEN 1 THEN 10 ELSE 5 END, 'Gal');
     IF v_i = 1 THEN
       UPDATE deliveries SET status = 'cancelled' WHERE id = v_job;
     END IF;
@@ -173,7 +174,7 @@ BEGIN
   VALUES (v_job, v_line, v_p[3], 2, 'Gal');
   PERFORM set_config('app.crx_below_cost_operation', '', true);
 
-  -- P10: product 4. Firm 100 at +100 and Likely 100 at +130 (two sections, one booking); PO 100 due +126.
+  -- P10: product 4. Firm 100 at +100 and Maybe 100 at +130 (two sections, one booking); PO 100 due +126.
   v_res := save_quote(NULL, jsonb_build_object(
       'quote_number', '[SMOKE] PP10-' || v_suffix, 'customer_id', v_customer, 'status', 'draft',
       'tier', 1, 'commission_split', '{"splits": []}'::jsonb, 'section_ids_v1', true),
@@ -183,8 +184,8 @@ BEGIN
         'items', jsonb_build_array(jsonb_build_object('client_key', '_ka', 'product_id', v_p[4], 'sort_order', 0,
           'calc_mode', 'units_direct', 'total_units_needed', 100, 'price_override', 20, 'price_per_unit', 20,
           'current_cost', 6, 'unit_size', 'Gal', 'acres', 0))),
-      jsonb_build_object('client_key', '_b', 'section_name', 'P10 likely', 'sort_order', 1,
-        'needed_by_date', v_t + 130, 'confidence', 'likely',
+      jsonb_build_object('client_key', '_b', 'section_name', 'P10 maybe', 'sort_order', 1,
+        'needed_by_date', v_t + 130, 'confidence', 'maybe',
         'items', jsonb_build_array(jsonb_build_object('client_key', '_kb', 'product_id', v_p[4], 'sort_order', 0,
           'calc_mode', 'units_direct', 'total_units_needed', 100, 'price_override', 20, 'price_per_unit', 20,
           'current_cost', 6, 'unit_size', 'Gal', 'acres', 0)))),
@@ -323,7 +324,7 @@ BEGIN
   FOR v_i IN 1..4 LOOP
     v_sec := v_sec || jsonb_build_array(jsonb_build_object('client_key', '_s' || v_i, 'section_name', 'P16 ' || v_i,
       'sort_order', v_i, 'needed_by_date', v_t + (ARRAY[14, 15, 14, 15])[v_i],
-      'timing', (ARRAY['late_summer', 'in_season', NULL, NULL])[v_i], 'confidence', 'likely',
+      'timing', (ARRAY['late_summer', 'in_season', NULL, NULL])[v_i], 'confidence', 'maybe',
       'items', jsonb_build_array(jsonb_build_object('client_key', '_k' || v_i, 'product_id', v_p[10 + v_i], 'sort_order', 0,
         'calc_mode', 'units_direct', 'total_units_needed', 5, 'price_override', 20, 'price_per_unit', 20,
         'current_cost', 6, 'unit_size', 'Gal', 'acres', 0))));
@@ -410,7 +411,7 @@ BEGIN
           'calc_mode', 'units_direct', 'total_units_needed', 50, 'price_override', 20, 'price_per_unit', 20,
           'current_cost', 6, 'unit_size', 'Gal', 'acres', 0))),
       jsonb_build_object('client_key', '_d', 'section_name', 'P26 window', 'sort_order', 3,
-        'needed_by_date', make_date(extract(year FROM v_t)::int, 12, 31), 'timing', 'pre_plant', 'confidence', 'likely',
+        'needed_by_date', make_date(extract(year FROM v_t)::int, 12, 31), 'timing', 'pre_plant', 'confidence', 'maybe',
         'items', jsonb_build_array(jsonb_build_object('client_key', '_kd', 'product_id', v_p[34], 'sort_order', 0,
           'calc_mode', 'units_direct', 'total_units_needed', 5, 'price_override', 20, 'price_per_unit', 20,
           'current_cost', 6, 'unit_size', 'Gal', 'acres', 0))),
@@ -419,7 +420,7 @@ BEGIN
         'items', (SELECT jsonb_agg(jsonb_build_object('client_key', '_ke' || x.i, 'product_id', v_p[x.i], 'sort_order', x.i,
                     'calc_mode', 'units_direct', 'total_units_needed', x.q, 'price_override', 20, 'price_per_unit', 20,
                     'current_cost', 6, 'unit_size', 'Gal', 'acres', 0))
-                    FROM (VALUES (35, 40), (37, 50), (38, 0)) x(i, q))),
+                    FROM (VALUES (35, 40), (37, 50), (38, 1)) x(i, q))),
       jsonb_build_object('client_key', '_f', 'section_name', 'P26 maybe sooner', 'sort_order', 5,
         'needed_by_date', v_t + 10, 'confidence', 'maybe',
         'items', jsonb_build_array(jsonb_build_object('client_key', '_kf', 'product_id', v_p[37], 'sort_order', 0,
@@ -576,6 +577,8 @@ BEGIN
   END LOOP;
   UPDATE quotes SET status = 'sent'
    WHERE id IN (SELECT quote_id FROM smk_pp_bookings WHERE tag NOT IN ('P15-1', 'P28D'));
+  -- P26j: a line of 0 is refused at the first Send, so it is only an old booking's; set it after sending.
+  UPDATE quote_items SET total_units_needed = 0 WHERE product_id = v_p[38];
   UPDATE quotes SET status = 'closed_short' WHERE id = (SELECT quote_id FROM smk_pp_bookings WHERE tag = 'P15-2');
   UPDATE quotes SET status = 'accepted' WHERE id IN (SELECT quote_id FROM smk_pp_bookings WHERE tag IN ('P15-3', 'P15-4'));
   INSERT INTO orders (order_number, customer_id, order_date, status, salesman_id, quote_id)
@@ -676,9 +679,12 @@ BEGIN
   INSERT INTO quote_product_draws (quote_id, product_id, quantity_drawn) VALUES (v_q, v_p[8], 60), (v_q, v_p[9], 150), (v_q, v_p[25], 100);
   -- P25: an active job on this booking with product 26 in '2.5 GL' (stock Gal: not convertible), drawing 20;
   -- a crop-program hold of 20 on product 27 (one Gal line of 30, one set-aside lb line of 10).
-  INSERT INTO jobs (job_number, customer_id, status, job_date, quote_id, created_by)
-  VALUES ('SMK-PP25-' || v_suffix, v_customer, 'scheduled', v_t + 20, v_q, v_admin) RETURNING id INTO v_job;
+  -- A booking's job line is refused in such a unit since 20270427160300, so the line is written before the job is
+  -- linked to the booking, as an older job's still is.
+  INSERT INTO jobs (job_number, customer_id, status, job_date, created_by)
+  VALUES ('SMK-PP25-' || v_suffix, v_customer, 'scheduled', v_t + 20, v_admin) RETURNING id INTO v_job;
   INSERT INTO job_chemicals (job_id, product_id, quantity, unit, sort_order) VALUES (v_job, v_p[26], 20, '2.5 GL', 1);
+  UPDATE jobs SET quote_id = v_q WHERE id = v_job;
   INSERT INTO job_product_draws (job_id, quote_id, product_id, quantity_drawn) VALUES (v_job, v_q, v_p[26], 20);
   INSERT INTO inventory_holds (product_id, customer_id, quantity, hold_type, source_id, created_by, is_active)
   VALUES (v_p[27], v_customer, 20, 'crop_program', v_q, v_admin, true);
@@ -811,8 +817,10 @@ BEGIN
   -- P10
   SELECT e INTO v_x FROM jsonb_array_elements(v_plan->'products') e WHERE (e->>'product_id')::uuid = v_p[4];
   -- 20270216110000 (answer 4): the PO arriving at +126 is late cover for the Firm 100, never a second buy;
-  -- the Likely 100 then has nothing left and is could-add.
-  IF v_x IS NULL OR (v_x->>'suggested')::numeric <> 0 OR (v_x->>'could_add')::numeric <> 100 OR (v_x->>'incoming')::numeric <> 100
+  -- the Maybe 100 then has nothing left and is shown as not covered.
+  IF v_x IS NULL OR (v_x->>'suggested')::numeric <> 0 OR (v_x->>'incoming')::numeric <> 100
+     OR NOT EXISTS (SELECT 1 FROM jsonb_array_elements(v_x->'coverage') c
+                     WHERE c->>'group' = 'shown' AND (c->>'booked')::numeric = 100 AND (c->>'not_covered')::numeric = 100)
      OR jsonb_array_length(v_x->'suggestions') <> 0 OR NOT (v_x->>'has_late_cover')::boolean THEN
     RAISE EXCEPTION 'SMOKE_FAIL: (P10) %', v_x;
   END IF;

@@ -6,23 +6,21 @@
 --   1. OPEN booking (status='sent'), 500 booked / 200 drawn (split across TWO
 --      items, 300 + 200, to exercise the FIFO item math) rolls over to a
 --      new-season quote carrying exactly the 300-unit remainder: item 1
---      reduced 300 -> 100 (acres prorated 30 -> 10.00), item 2 untouched at
+--      reduced 300 -> 100 (acres prorated 30 -> 10), item 2 untouched at
 --      200 (acres 40 unchanged); remainder_rollover=true.
 --   2. Regression control (legacy renewal): an ACCEPTED fully-drawn booking
 --      (500 booked / 500 drawn, then sent -> accepted — the exact end state
---      draw_down_quote leaves on full drain) rolls over as the VERBATIM LIVE
---      full-quantity copy: NO BOOKING_FULLY_DRAWN, all items copied, acres
---      exactly the originals (30/40 — the full program, not the 0 remainder),
---      total_units_needed NULL on every copy (live never writes tun on
---      rollover; QuoteBuilder rematerializes the FULL quantity from
---      acres x rate), remainder_rollover=false.
+--      draw_down_quote leaves on full drain) rolls over as the full-quantity
+--      copy: NO BOOKING_FULLY_DRAWN, all items copied, quantities and acres
+--      exactly the originals (300/200 units, 30/40 acres — the full program, not
+--      the 0 remainder; quantities are copied since 20270420160000),
+--      remainder_rollover=false.
 --   3. Corrupt-ledger guard: an OPEN booking (status='sent') whose ledger
 --      reads fully drawn (500/500 — unreachable via draw_down_quote, which
 --      flips the quote to 'accepted' on full drain; forced via direct ledger
 --      INSERT as the DO-block owner) raises BOOKING_FULLY_DRAWN (clear
 --      error, no new quote).
---   4. No-draws control: rolls over exactly as live did — item copied,
---      total_units_needed left NULL.
+--   4. No-draws control: the item is copied with its whole quantity.
 --
 -- The DO block ALWAYS ends in RAISE EXCEPTION — on success it raises
 -- 'SMOKE_PASS_ROLLBACK' — so nothing here ever commits.
@@ -50,6 +48,7 @@ DECLARE
   v_acres1 numeric;
   v_acres2 numeric;
   v_caught boolean := false;
+  v_key text := 'smoke-a5-' || substr(gen_random_uuid()::text, 1, 8);  -- every rollover needs its own key
 BEGIN
   SELECT id INTO v_admin FROM profiles WHERE role = 'admin' AND is_active = true LIMIT 1;
   SELECT id INTO v_customer FROM customers LIMIT 1;
@@ -84,7 +83,7 @@ BEGIN
   INSERT INTO quote_product_draws (quote_id, product_id, quantity_drawn)
   VALUES (v_quote, v_product, 200);
 
-  v_result := public.rollover_quote_to_season(v_quote, 2027, v_admin, NULL);
+  v_result := public.rollover_quote_to_season(v_quote, 2027, v_admin, v_key || '-1');
   IF v_result->>'status' <> 'created' THEN
     RAISE EXCEPTION 'SMOKE_FAIL: partial rollover returned status % (expected created)', v_result->>'status';
   END IF;
@@ -100,10 +99,11 @@ BEGIN
     RAISE EXCEPTION 'SMOKE_FAIL: expected 2 items summing 300 on the new-season quote, got % items summing %', v_n, v_sum;
   END IF;
 
+  -- The copy numbers its lines from 0.
   SELECT total_units_needed, acres INTO v_tun1, v_acres1
-  FROM quote_items WHERE quote_id = v_new_quote AND sort_order = 1;
+  FROM quote_items WHERE quote_id = v_new_quote AND sort_order = 0;
   SELECT total_units_needed, acres INTO v_tun2, v_acres2
-  FROM quote_items WHERE quote_id = v_new_quote AND sort_order = 2;
+  FROM quote_items WHERE quote_id = v_new_quote AND sort_order = 1;
   IF v_tun1 <> 100 OR v_tun2 <> 200 THEN
     RAISE EXCEPTION 'SMOKE_FAIL: FIFO item math wrong — item1=% (expected 100), item2=% (expected 200)', v_tun1, v_tun2;
   END IF;
@@ -140,9 +140,12 @@ BEGIN
   -- enforcer-allowed transition).
   INSERT INTO quote_product_draws (quote_id, product_id, quantity_drawn)
   VALUES (v_quote, v_product, 500);
+  -- A quote is accepted only with an order behind it.
+  INSERT INTO orders (order_number, quote_id, customer_id, status)
+  VALUES ('SMOKE-A5-ORD-' || substr(gen_random_uuid()::text, 1, 8), v_quote, v_customer, 'confirmed');
   UPDATE quotes SET status = 'accepted' WHERE id = v_quote;
 
-  v_result := public.rollover_quote_to_season(v_quote, 2027, v_admin, NULL);
+  v_result := public.rollover_quote_to_season(v_quote, 2027, v_admin, v_key || '-2');
   IF v_result->>'status' <> 'created' THEN
     RAISE EXCEPTION 'SMOKE_FAIL: accepted fully-drawn rollover returned status % (expected created — remainder mode must not engage on closed bookings)', v_result->>'status';
   END IF;
@@ -155,17 +158,14 @@ BEGIN
   IF v_n <> 2 THEN
     RAISE EXCEPTION 'SMOKE_FAIL: accepted fully-drawn rollover copied % items (expected ALL 2 — full-quantity copy)', v_n;
   END IF;
-  -- Byte-identical to live: the live full copy NEVER writes
-  -- total_units_needed (QuoteBuilder rematerializes the FULL quantity from
-  -- acres x rate), so "per-product totals equal the original booked
-  -- quantities" is asserted the way live expresses it — every copied item has
-  -- tun NULL and carries the ORIGINAL, un-prorated acres (30/40 = the full
-  -- 500-unit program, not the 0-unit remainder).
-  IF EXISTS (SELECT 1 FROM quote_items WHERE quote_id = v_new_quote AND total_units_needed IS NOT NULL) THEN
-    RAISE EXCEPTION 'SMOKE_FAIL: accepted fully-drawn rollover wrote total_units_needed — not the verbatim live full copy';
+  -- Every copied item carries the ORIGINAL quantity and un-prorated acres
+  -- (300/200 units, 30/40 acres = the full 500-unit program, not the 0-unit
+  -- remainder).
+  SELECT total_units_needed, acres INTO v_tun1, v_acres1 FROM quote_items WHERE quote_id = v_new_quote AND sort_order = 0;
+  SELECT total_units_needed, acres INTO v_tun2, v_acres2 FROM quote_items WHERE quote_id = v_new_quote AND sort_order = 1;
+  IF v_tun1 IS DISTINCT FROM 300 OR v_tun2 IS DISTINCT FROM 200 THEN
+    RAISE EXCEPTION 'SMOKE_FAIL: accepted fully-drawn rollover changed quantities — item1=% (expected 300), item2=% (expected 200)', v_tun1, v_tun2;
   END IF;
-  SELECT acres INTO v_acres1 FROM quote_items WHERE quote_id = v_new_quote AND sort_order = 1;
-  SELECT acres INTO v_acres2 FROM quote_items WHERE quote_id = v_new_quote AND sort_order = 2;
   IF v_acres1 <> 30 OR v_acres2 <> 40 THEN
     RAISE EXCEPTION 'SMOKE_FAIL: accepted fully-drawn rollover changed acres — item1=% (expected 30), item2=% (expected 40)', v_acres1, v_acres2;
   END IF;
@@ -195,7 +195,7 @@ BEGIN
   VALUES (v_quote, v_product, 500);
 
   BEGIN
-    v_result := public.rollover_quote_to_season(v_quote, 2027, v_admin, NULL);
+    v_result := public.rollover_quote_to_season(v_quote, 2027, v_admin, v_key || '-3');
     RAISE EXCEPTION 'SMOKE_FAIL: open corrupt fully-drawn rollover did not raise (returned %)', v_result;
   EXCEPTION
     WHEN OTHERS THEN
@@ -210,8 +210,8 @@ BEGIN
   END IF;
 
   -- ==========================================================================
-  -- Scenario 4 (no-draws control): open quote, empty ledger -> live behavior
-  -- preserved exactly (item copied, total_units_needed stays NULL on the copy)
+  -- Scenario 4 (no-draws control): open quote, empty ledger -> the item is
+  -- copied with its whole quantity
   -- ==========================================================================
   INSERT INTO quotes (quote_number, customer_id, created_by, status, commission_split, season)
   VALUES ('SMOKE-A5-CLEAN-' || substr(gen_random_uuid()::text, 1, 8), v_customer, v_admin,
@@ -226,7 +226,7 @@ BEGIN
     price_per_unit, current_cost, acres, total_units_needed)
   VALUES (v_quote, v_section, v_product, 1, 10, 6, 100, 500);
 
-  v_result := public.rollover_quote_to_season(v_quote, 2027, v_admin, NULL);
+  v_result := public.rollover_quote_to_season(v_quote, 2027, v_admin, v_key || '-4');
   IF v_result->>'status' <> 'created' THEN
     RAISE EXCEPTION 'SMOKE_FAIL: no-draws rollover returned status % (expected created)', v_result->>'status';
   END IF;
@@ -239,8 +239,9 @@ BEGIN
   IF v_n <> 1 THEN
     RAISE EXCEPTION 'SMOKE_FAIL: no-draws rollover copied % items (expected 1)', v_n;
   END IF;
-  IF EXISTS (SELECT 1 FROM quote_items WHERE quote_id = v_new_quote AND total_units_needed IS NOT NULL) THEN
-    RAISE EXCEPTION 'SMOKE_FAIL: no-draws rollover set total_units_needed — live behavior was NOT preserved';
+  SELECT total_units_needed, acres INTO v_tun1, v_acres1 FROM quote_items WHERE quote_id = v_new_quote;
+  IF v_tun1 IS DISTINCT FROM 500 OR v_acres1 IS DISTINCT FROM 100 THEN
+    RAISE EXCEPTION 'SMOKE_FAIL: no-draws rollover copied % units on % acres (expected 500 on 100)', v_tun1, v_acres1;
   END IF;
 
   RAISE EXCEPTION 'SMOKE_PASS_ROLLBACK';

@@ -1,9 +1,9 @@
 -- ============================================================================
 -- Valid quotes expire on the run's own Chicago date (the inclusive boundary), so the chain holds on any day of the season.
 -- CONTAINER ONLY smoke chain for 20270125163000_ki81_invoices_bill_sent_quote_price (KI-81).
--- Run through scripts/smoke/prove-ki81-sent-quote-price-real-schema.mjs, never against a shared
+-- Run through scripts/smoke/prove-smoke-chains-real-schema.mjs (psql only), never against a shared
 -- database: it saves invoices, which draw invoice numbers a rollback does not return.
--- It needs the prover's committed fixtures (ids a81a81a8-...) and its k81.quote() helper.
+-- Its invented rows (ids a81a81a8-...) and k81.* helpers come from the setup below, or from the prover when it runs this.
 --
 -- Rules under test (Mason, 2026-11-17; contract docs/plans/2026-11-17-ki81-sent-price-invoices-CONTRACT.md):
 --   F1  a field-app chemical on the billed grower's sent quote bills the sent price (source quoted);
@@ -35,6 +35,150 @@
 --       $0 quote asks for the below-cost approval (B16).
 -- Each case runs in its own sub-transaction (rolled back by K81_UNDO). Terminal SMOKE_PASS_ROLLBACK.
 -- ============================================================================
+-- The prover commits its own copy of these rows and helpers first; anywhere else the chain makes them here.
+SELECT to_regnamespace('k81') IS NULL AS k81_setup \gset
+\if :k81_setup
+INSERT INTO auth.users (id, email, raw_user_meta_data) VALUES
+('a81a81a8-0000-4000-8000-0000000000a1', 'ki81-admin@example.invalid', '{"full_name":"[PROVER] KI81 Admin","role":"admin"}'::jsonb);
+SET LOCAL session_replication_role = replica;
+UPDATE public.profiles SET role = 'admin', is_active = true WHERE id = 'a81a81a8-0000-4000-8000-0000000000a1';
+INSERT INTO public.customers (id, farm_name, assigned_tier, is_active) VALUES
+  ('a81a81a8-0000-4000-8000-0000000000c1', '[PROVER] KI81 Farm A', 1, true), ('a81a81a8-0000-4000-8000-0000000000c2', '[PROVER] KI81 Farm B', 1, true), ('a81a81a8-0000-4000-8000-0000000000c3', '[PROVER] KI81 Farm C', 1, true);
+INSERT INTO public.products (id, product_name, sku, product_form, inventory_unit, unit_size, rate_unit, container_unit, is_active) VALUES
+  ('a81a81a8-0000-4000-8000-0000000000d1', '[PROVER] KI81 Gallon chem', 'K81-GAL', 'liquid', 'Gal', 'Gal', 'oz', 'Gal', true),
+  ('a81a81a8-0000-4000-8000-0000000000d2', '[PROVER] KI81 Blend chem', 'K81-BLEND', 'liquid', 'Gal', 'Gal', 'Gal', 'Gal', true);
+UPDATE public.products SET current_cost = 5, tier1_price = 10, tier2_price = 10, tier3_price = 10
+ WHERE id IN ('a81a81a8-0000-4000-8000-0000000000d1', 'a81a81a8-0000-4000-8000-0000000000d2');
+INSERT INTO public.fields (id, customer_id, field_name, total_acres, is_active) VALUES
+  ('a81a81a8-0000-4000-8000-0000000000f1', 'a81a81a8-0000-4000-8000-0000000000c1', '[PROVER] KI81 field A', 100, true), ('a81a81a8-0000-4000-8000-0000000000f2', 'a81a81a8-0000-4000-8000-0000000000c1', '[PROVER] KI81 field A+B', 100, true),
+  ('a81a81a8-0000-4000-8000-0000000000f3', 'a81a81a8-0000-4000-8000-0000000000c2', '[PROVER] KI81 field B', 100, true);
+INSERT INTO public.field_billing_defaults (field_id, customer_id, split_pct, is_primary, price_override_cents) VALUES
+  ('a81a81a8-0000-4000-8000-0000000000f1', 'a81a81a8-0000-4000-8000-0000000000c1', 100, true, NULL), ('a81a81a8-0000-4000-8000-0000000000f2', 'a81a81a8-0000-4000-8000-0000000000c1', 50, true, NULL), ('a81a81a8-0000-4000-8000-0000000000f2', 'a81a81a8-0000-4000-8000-0000000000c2', 50, false, NULL), ('a81a81a8-0000-4000-8000-0000000000f3', 'a81a81a8-0000-4000-8000-0000000000c2', 100, true, NULL);
+DELETE FROM public.app_settings WHERE setting_key = 'per_line_split_billing_enabled';
+INSERT INTO public.app_settings (setting_key, setting_value) VALUES ('per_line_split_billing_enabled', 'true');
+SET LOCAL session_replication_role = origin;
+CREATE SCHEMA k81;
+CREATE FUNCTION k81.quote(p_customer uuid, p_field uuid, p_product uuid, p_price numeric, p_status text, p_expires date, p_sent boolean)
+RETURNS uuid LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $f$
+DECLARE v_q uuid := gen_random_uuid(); v_s uuid := gen_random_uuid(); v_i uuid := gen_random_uuid();
+BEGIN
+  SET LOCAL session_replication_role = replica;
+  INSERT INTO quotes (id, quote_number, customer_id, created_by, status, expires_at)
+  VALUES (v_q, 'K81-' || left(v_q::text, 8), p_customer, 'a81a81a8-0000-4000-8000-0000000000a1', p_status,
+          p_expires);  -- quotes.expires_at is a calendar date
+  INSERT INTO quote_sections (id, quote_id, section_name, sort_order, field_id) VALUES (v_s, v_q, 'K81', 0, p_field);
+  INSERT INTO quote_items (id, quote_id, section_id, product_id, sort_order, price_per_unit, total_units_needed, unit_size, acres, actual_rate, rate_unit)
+  VALUES (v_i, v_q, v_s, p_product, 0, p_price, 20, 'Gal', 10, 2, 'gal/ac');
+  IF p_sent THEN
+    INSERT INTO quote_versions (quote_id, version_number, sent_by, snapshot_data, restore_trusted_at)
+    VALUES (v_q, 1, 'a81a81a8-0000-4000-8000-0000000000a1', jsonb_build_object('quote', jsonb_build_object('customer_id', p_customer),
+      'sections', jsonb_build_array(jsonb_build_object('field_id', p_field, 'items', jsonb_build_array(jsonb_build_object(
+        'quote_item_id', v_i, 'product_id', p_product, 'unit_size', 'Gal', 'price_per_unit', p_price))))), now());
+  END IF;
+  SET LOCAL session_replication_role = origin;
+  RETURN v_q;
+END $f$;
+-- A price change after the send; recorded = save_quote's trail row for V1 (a lower price needs no grower tick).
+CREATE FUNCTION k81.reprice(p_quote uuid, p_price numeric, p_recorded boolean DEFAULT false)
+RETURNS void LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $f$
+DECLARE v_i record;
+BEGIN
+  SET LOCAL session_replication_role = replica;
+  SELECT id, product_id, price_per_unit INTO v_i FROM quote_items WHERE quote_id = p_quote;
+  UPDATE quote_items SET price_per_unit = p_price WHERE id = v_i.id;
+  IF p_recorded THEN
+    INSERT INTO quote_price_changes (quote_id, quote_item_id, product_id, old_price_cents, new_price_cents, changed_by, sent_version)
+    VALUES (p_quote, v_i.id, v_i.product_id, ROUND(v_i.price_per_unit * 100), ROUND(p_price * 100), 'a81a81a8-0000-4000-8000-0000000000a1', 1);
+  END IF;
+  SET LOCAL session_replication_role = origin;
+END $f$;
+CREATE FUNCTION k81.set_created(p_quote uuid, p_at timestamptz) RETURNS void LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $f$
+BEGIN
+  SET LOCAL session_replication_role = replica;
+  UPDATE quotes SET created_at = p_at WHERE id = p_quote;
+  SET LOCAL session_replication_role = origin;
+END $f$;
+CREATE FUNCTION k81.soft_delete(p_quote uuid) RETURNS void LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $f$
+BEGIN
+  SET LOCAL session_replication_role = replica;
+  UPDATE quotes SET deleted_at = now() WHERE id = p_quote;
+  SET LOCAL session_replication_role = origin;
+END $f$;
+-- A job on the quote's section, and an approved, unbilled blend ticket for 20 Gal of the product on the field.
+CREATE FUNCTION k81.blend_ticket(p_by uuid, p_customer uuid, p_field uuid, p_product uuid, p_quote uuid)
+RETURNS uuid LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $f$
+DECLARE v_job uuid; v_t uuid;
+BEGIN
+  SET LOCAL session_replication_role = replica;
+  INSERT INTO jobs (job_number, customer_id, job_date, status, quote_id, quote_section_id, total_acres)
+  VALUES ('K81-J-' || left(gen_random_uuid()::text, 8), p_customer, (now() AT TIME ZONE 'America/Chicago')::date, 'scheduled',
+          p_quote, (SELECT id FROM quote_sections WHERE quote_id = p_quote), 10) RETURNING id INTO v_job;
+  INSERT INTO blend_tickets (ticket_number, uploaded_by, customer_id, status, review_status, payment_status, order_link_status,
+      season, total_acres, source, job_id)
+  VALUES ('K81-BT-' || left(gen_random_uuid()::text, 8), p_by, p_customer, 'completed', 'approved', 'unbilled', 'unlinked',
+          public.current_season(), 10, 'manual', v_job) RETURNING id INTO v_t;
+  INSERT INTO blend_ticket_fields (blend_ticket_id, field_id, customer_id, actual_acres) VALUES (v_t, p_field, p_customer, 10);
+  INSERT INTO blend_ticket_products (blend_ticket_id, product_id, product_name, quantity, unit, rate_per_acre, rate_per_acre_unit, sequence_order)
+  VALUES (v_t, p_product, '[PROVER] KI81 blend line', 20, 'Gal', 2, 'gal/ac', 1);
+  SET LOCAL session_replication_role = origin;
+  RETURN v_t;
+END $f$;
+CREATE FUNCTION k81.save_single(p_by uuid, p_field uuid, p_product uuid, p_manual bigint)
+RETURNS TABLE (unit_price_cents bigint, price_source text) LANGUAGE plpgsql SET search_path = public, pg_temp AS $f$
+DECLARE v_res jsonb;
+BEGIN
+  v_res := public.save_field_app_invoice(NULL,
+    jsonb_build_object('invoice_date', ((now() AT TIME ZONE 'America/Chicago')::date)::text, 'salesman_id', p_by),
+    jsonb_build_array(jsonb_build_object('field_id', p_field, 'map_number', 1, 'total_acres', 100, 'planted_acres', 100,
+      'applied_acres', 10, 'sort_order', 0)),
+    jsonb_build_array(jsonb_build_object('description', 'K81 chem', 'rate_per_acre', 16, 'rate_unit', 'oz', 'unit_size', 'Gal',
+      'cost_cents', 500, 'sort_order', 0, 'manual_override', p_manual IS NOT NULL, 'product_id', p_product, 'unit_price_cents', p_manual)),
+    p_by, NULL, 'k81-single-' || gen_random_uuid());
+  RETURN QUERY SELECT ii.unit_price_cents::bigint, ii.price_source FROM invoice_items ii
+    WHERE ii.invoice_id = (v_res->'invoice_ids'->>0)::uuid AND ii.product_id = p_product;
+END $f$;
+-- The same single save, returning every billed grower's line (a shared field bills each owner).
+CREATE FUNCTION k81.save_single_all(p_by uuid, p_fields uuid[], p_product uuid)
+RETURNS TABLE (customer_id uuid, unit_price_cents bigint, price_source text) LANGUAGE plpgsql SET search_path = public, pg_temp AS $f$
+DECLARE v_res jsonb;
+BEGIN
+  v_res := public.save_field_app_invoice(NULL,
+    jsonb_build_object('invoice_date', ((now() AT TIME ZONE 'America/Chicago')::date)::text, 'salesman_id', p_by),
+    (SELECT jsonb_agg(jsonb_build_object('field_id', f, 'map_number', n, 'total_acres', 100, 'planted_acres', 100,
+      'applied_acres', 10, 'sort_order', n - 1)) FROM unnest(p_fields) WITH ORDINALITY AS u(f, n)),
+    jsonb_build_array(jsonb_build_object('description', 'K81 chem', 'rate_per_acre', 16, 'rate_unit', 'oz', 'unit_size', 'Gal',
+      'cost_cents', 500, 'sort_order', 0, 'manual_override', false, 'product_id', p_product)),
+    p_by, NULL, 'k81-single-' || gen_random_uuid());
+  RETURN QUERY SELECT i.customer_id, ii.unit_price_cents::bigint, ii.price_source FROM invoice_items ii JOIN invoices i ON i.id = ii.invoice_id
+    WHERE ii.invoice_id IN (SELECT (x #>> '{}')::uuid FROM jsonb_array_elements(v_res->'invoice_ids') x) AND ii.product_id = p_product;
+END $f$;
+-- The invoice screen's preview of that save: each grower's previewed chemical unit price.
+CREATE FUNCTION k81.preview(p_fields uuid[], p_product uuid)
+RETURNS TABLE (customer_id uuid, unit_price_cents bigint) LANGUAGE plpgsql SET search_path = public, pg_temp AS $f$
+DECLARE v_res jsonb;
+BEGIN
+  v_res := public.preview_field_app_invoice_split(
+    (SELECT jsonb_agg(jsonb_build_object('field_id', f, 'applied_acres', 10)) FROM unnest(p_fields) f),
+    jsonb_build_array(jsonb_build_object('description', 'K81 chem', 'rate_per_acre', 16, 'rate_unit', 'oz', 'unit_size', 'Gal',
+      'manual_override', false, 'product_id', p_product)),
+    NULL, NULL, (now() AT TIME ZONE 'America/Chicago')::date);
+  RETURN QUERY SELECT (c->>'customer_id')::uuid, (l->>'unit_price_cents')::bigint
+    FROM jsonb_array_elements(v_res->'per_customer') c, jsonb_array_elements(c->'lines') l WHERE l->>'kind' = 'chemical';
+END $f$;
+-- 1 Gal on the field through the split-bill save; returns the total of every child invoice.
+CREATE FUNCTION k81.save_split(p_by uuid, p_fields uuid[], p_product uuid) RETURNS bigint LANGUAGE plpgsql SET search_path = public, pg_temp AS $f$
+DECLARE v_res jsonb;
+BEGIN
+  v_res := public.save_field_app_split_invoice(NULL, NULL,
+    jsonb_build_object('invoice_date', ((now() AT TIME ZONE 'America/Chicago')::date)::text),
+    (SELECT jsonb_agg(jsonb_build_object('field_id', f, 'applied_acres', 10)) FROM unnest(p_fields) f),
+    jsonb_build_array(jsonb_build_object('line_kind', 'chemical', 'product_id', p_product, 'description', 'K81 split chem',
+      'source_quantity', 1, 'rate_unit', 'Gal', 'manual_override', false)),
+    p_by, NULL, 'k81-split-' || gen_random_uuid());
+  RETURN (SELECT sum(total_amount_cents) FROM invoices WHERE invoice_group_id = (v_res->>'invoice_group_id')::uuid AND deleted_at IS NULL);
+END $f$;
+\endif
+
 DO $smoke$
 DECLARE
   c_admin  constant uuid := 'a81a81a8-0000-4000-8000-0000000000a1';
@@ -260,7 +404,7 @@ BEGIN
   -- ---------------------------------------------------------------- blend-ticket invoice (grower A's job quote, 20 GL)
   FOREACH v_case IN ARRAY ARRAY['B1', 'B2', 'B3', 'B4', 'B5', 'B6', 'B7'] LOOP
     BEGIN
-      v_q := k81.quote(c_a, NULL, c_bp, 20.00,
+      v_q := k81.quote(c_a, CASE WHEN v_case = 'B7' THEN c_f ELSE c_g END, c_bp, 20.00,
                        CASE v_case WHEN 'B3' THEN 'draft' WHEN 'B4' THEN 'declined' ELSE 'sent' END,
                        CASE WHEN v_case = 'B5' THEN v_today - 5 ELSE v_today END, v_case <> 'B3');
       IF v_case = 'B6' THEN PERFORM k81.set_created(v_q, now() + interval '3 days'); END IF;
@@ -303,7 +447,7 @@ BEGIN
   -- ---------------------------------------------------------------- blend-ticket invoice, grower B's own quote
   FOREACH v_case IN ARRAY ARRAY['B8', 'B9', 'B10', 'B11'] LOOP
     BEGIN
-      v_q := k81.quote(c_a, NULL, c_bp, 20.00, 'sent', v_today, true);
+      v_q := k81.quote(c_a, CASE WHEN v_case = 'B10' THEN c_h ELSE c_f END, c_bp, 20.00, 'sent', v_today, true);
       IF v_case <> 'B10' THEN
         v_q2 := k81.quote(c_b, c_f, c_bp, CASE WHEN v_case = 'B11' THEN 0.00 ELSE 30.00 END, 'sent', v_today, true);
       END IF;
@@ -354,7 +498,7 @@ BEGIN
   -- ---------------------------------------------------------------- blend-ticket invoice, the owner's own quote
   FOREACH v_case IN ARRAY ARRAY['B12', 'B13'] LOOP
     BEGIN
-      v_q := k81.quote(c_a, NULL, c_bp, 20.00, CASE WHEN v_case = 'B12' THEN 'declined' ELSE 'sent' END, v_today, true);
+      v_q := k81.quote(c_a, c_f, c_bp, 20.00, CASE WHEN v_case = 'B12' THEN 'declined' ELSE 'sent' END, v_today, true);
       v_q2 := k81.quote(c_a, c_f, c_bp, 25.00, 'sent', v_today, true);
       v_t := k81.blend_ticket(c_admin, c_a, c_f, c_bp, v_q);
       v_res := public.create_invoice_from_blend_ticket(v_t, c_admin, 'k81-blend-' || v_case || '-' || md5(random()::text));
@@ -437,6 +581,23 @@ BEGIN
     END;
   END LOOP;
 
+  -- B17 (20270129180000): a job's quote for another field never prices this ticket's field; it stops with its reason.
+  BEGIN
+    v_q := k81.quote(c_a, c_g, c_bp, 20.00, 'sent', v_today, true);
+    v_t := k81.blend_ticket(c_admin, c_a, c_f, c_bp, v_q);
+    v_err := NULL;
+    BEGIN
+      v_res := public.create_invoice_from_blend_ticket(v_t, c_admin, 'k81-blend-B17-' || md5(random()::text));
+    EXCEPTION WHEN OTHERS THEN v_err := SQLERRM;
+    END;
+    IF v_err IS NULL OR v_err NOT LIKE 'QUOTE_RESEND_REQUIRED: The job''s quote is for a different field%' THEN
+      RAISE EXCEPTION 'SMOKE_FAIL(B17): a job quote for another field did not refuse as expected: %', v_err;
+    END IF;
+    RAISE EXCEPTION 'K81_UNDO';
+  EXCEPTION WHEN OTHERS THEN IF SQLERRM <> 'K81_UNDO' THEN RAISE; END IF;
+  END;
+
   RAISE NOTICE 'SMOKE_PASS_ROLLBACK';
 END;
 $smoke$;
+\echo SMOKE_PASS_ROLLBACK

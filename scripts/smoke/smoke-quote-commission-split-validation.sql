@@ -1,7 +1,8 @@
 -- Fail-first rollback smoke for the quote commission-split guard. Before the
 -- migration, the first blank-recipient INSERT succeeds and deliberately raises
 -- SMOKE_FAIL. After the migration, invalid inserts/updates are rejected while
--- empty (no commission) and complete named splits remain valid.
+-- empty (no commission) and complete named splits remain valid. A recipient must be one active user, so the
+-- splits below name the signed-in admin.
 DO $smoke$
 DECLARE
   v_admin uuid;
@@ -9,9 +10,11 @@ DECLARE
   v_quote uuid;
   v_suffix text := substr(md5(random()::text), 1, 8);
   v_error text;
+  v_name text;
+  v_saved jsonb;
 BEGIN
-  SELECT p.id
-    INTO v_admin
+  SELECT p.id, btrim(p.full_name)
+    INTO v_admin, v_name
     FROM public.profiles p
    WHERE p.role = 'admin'
      AND p.is_active = true
@@ -58,13 +61,13 @@ BEGIN
       v_customer,
       v_admin,
       'draft',
-      '{"splits":[{"recipient":"Missing Percent"}]}'::jsonb
+      jsonb_build_object('splits', jsonb_build_array(jsonb_build_object('recipient', v_name)))
     );
     RAISE EXCEPTION 'SMOKE_FAIL: missing quote commission percentage was accepted';
   EXCEPTION WHEN OTHERS THEN
     v_error := SQLERRM;
     IF v_error LIKE 'SMOKE_FAIL:%' THEN RAISE; END IF;
-    IF v_error NOT LIKE 'COMMISSION_SPLIT_INVALID: percentage out of range for Missing Percent%' THEN
+    IF v_error NOT LIKE 'COMMISSION_SPLIT_INVALID: percentage out of range for ' || v_name || '%' THEN
       RAISE EXCEPTION 'SMOKE_FAIL: missing percentage raised unexpected error: %', v_error;
     END IF;
   END;
@@ -77,13 +80,13 @@ BEGIN
       v_customer,
       v_admin,
       'draft',
-      '{"splits":[{"recipient":"Null Percent","percentage":null}]}'::jsonb
+      jsonb_build_object('splits', jsonb_build_array(jsonb_build_object('recipient', v_name, 'percentage', NULL)))
     );
     RAISE EXCEPTION 'SMOKE_FAIL: null quote commission percentage was accepted';
   EXCEPTION WHEN OTHERS THEN
     v_error := SQLERRM;
     IF v_error LIKE 'SMOKE_FAIL:%' THEN RAISE; END IF;
-    IF v_error NOT LIKE 'COMMISSION_SPLIT_INVALID: percentage out of range for Null Percent%' THEN
+    IF v_error NOT LIKE 'COMMISSION_SPLIT_INVALID: percentage out of range for ' || v_name || '%' THEN
       RAISE EXCEPTION 'SMOKE_FAIL: null percentage raised unexpected error: %', v_error;
     END IF;
   END;
@@ -100,13 +103,21 @@ BEGIN
 
   UPDATE public.quotes
      SET commission_split =
-           '{"splits":[{"recipient":"Mason Wells","percentage":100}]}'::jsonb
-   WHERE id = v_quote;
+           jsonb_build_object('splits', jsonb_build_array(jsonb_build_object('recipient', v_name, 'percentage', 100)))
+   WHERE id = v_quote
+  RETURNING commission_split INTO v_saved;
+  IF v_saved->'splits'->0->>'recipient' IS DISTINCT FROM v_name
+     OR (v_saved->'splits'->0->>'percentage')::numeric IS DISTINCT FROM 100
+     OR jsonb_array_length(v_saved->'splits') <> 1 THEN
+    RAISE EXCEPTION 'SMOKE_FAIL: a complete named split was not kept: %', v_saved;
+  END IF;
 
   BEGIN
     UPDATE public.quotes
        SET commission_split =
-             '{"splits":[{"recipient":"Mason Wells","percentage":50},{"recipient":" mason wells ","percentage":50}]}'::jsonb
+             jsonb_build_object('splits', jsonb_build_array(
+               jsonb_build_object('recipient', v_name, 'percentage', 50),
+               jsonb_build_object('recipient', ' ' || lower(v_name) || ' ', 'percentage', 50)))
      WHERE id = v_quote;
     RAISE EXCEPTION 'SMOKE_FAIL: duplicate quote commission recipient was accepted';
   EXCEPTION WHEN OTHERS THEN
@@ -118,8 +129,7 @@ BEGIN
   END;
 
   IF (SELECT commission_split FROM public.quotes WHERE id = v_quote)
-     IS DISTINCT FROM
-       '{"splits":[{"recipient":"Mason Wells","percentage":100}]}'::jsonb THEN
+     IS DISTINCT FROM v_saved THEN
     RAISE EXCEPTION 'SMOKE_FAIL: rejected update changed the valid commission split';
   END IF;
 

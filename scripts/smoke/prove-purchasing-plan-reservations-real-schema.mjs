@@ -20,6 +20,7 @@ import { tmpdir } from 'node:os';
 import { spawnSync } from 'node:child_process';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { earlierChain } from './earlier-chain.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 // Iterating: CRX_PROVER_REUSE=<kept container> CRX_PROVER_DB=crx_copy_<name> (a copy of its replayed database) skips the replay.
@@ -268,7 +269,7 @@ function seed() {
 }
 
 function chainOutcome(file) {
-  stageText(file, lf(path.join(ROOT, 'scripts', 'smoke', file)));
+  stageText(file, earlierChain(file)); // #4500: today's chains need a later schema
   const r = apply(file);
   const line = r.output.split(/\r?\n/).find((l) => /ERROR:/.test(l)) ?? `(no error, status ${r.status})`;
   return line.replace(/^.*?ERROR:\s*/, '');

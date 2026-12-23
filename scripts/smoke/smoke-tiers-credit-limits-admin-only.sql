@@ -122,15 +122,15 @@ BEGIN
   PERFORM set_config('request.jwt.claim.sub', v_rep::text, true);
   SET LOCAL ROLE authenticated;
   BEGIN
-    INSERT INTO quotes (quote_number, customer_id, status, tier, created_by, salesman_id)
-      VALUES ('SMK-TIER-G1-' || v_suffix, v_c1, 'draft', 3, v_rep, v_rep);
+    INSERT INTO quotes (quote_number, customer_id, status, tier, created_by)
+      VALUES ('SMK-TIER-G1-' || v_suffix, v_c1, 'draft', 3, v_rep);
     v_fails := v_fails || ' (G) a rep inserted a tier-3 booking directly;';
   EXCEPTION WHEN OTHERS THEN
     IF SQLERRM NOT LIKE 'QUOTE_TIER_PLANNED_VIA_SAVE_QUOTE%' THEN v_fails := v_fails || ' (G) wrong refusal: ' || SQLERRM || ';'; END IF;
   END;
   BEGIN
-    INSERT INTO quotes (quote_number, customer_id, status, tier, is_planned, created_by, salesman_id)
-      VALUES ('SMK-TIER-G2-' || v_suffix, v_c1, 'draft', 1, true, v_rep, v_rep);
+    INSERT INTO quotes (quote_number, customer_id, status, tier, is_planned, created_by)
+      VALUES ('SMK-TIER-G2-' || v_suffix, v_c1, 'draft', 1, true, v_rep);
     v_fails := v_fails || ' (G) a rep inserted a planned booking directly;';
   EXCEPTION WHEN OTHERS THEN
     IF SQLERRM NOT LIKE 'QUOTE_TIER_PLANNED_VIA_SAVE_QUOTE%' THEN v_fails := v_fails || ' (G) wrong refusal: ' || SQLERRM || ';'; END IF;

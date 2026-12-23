@@ -25,6 +25,7 @@ DECLARE
   v_cancelled uuid := gen_random_uuid();
   v_line uuid := gen_random_uuid();
   v_invoice uuid := gen_random_uuid();
+  v_delivery uuid := gen_random_uuid();
   v_suffix text := substr(md5(random()::text), 1, 8);
   v_result jsonb;
   v_rep_result jsonb;
@@ -112,6 +113,16 @@ BEGIN
   IF (SELECT price_tier_at_sale FROM public.order_items WHERE id = v_line) IS DISTINCT FROM 2 THEN
     RAISE EXCEPTION 'SMOKE_FAIL stamp moved with the customer tier';
   END IF;
+
+  -- An order is billed only for what was delivered: record its one unit as delivered.
+  INSERT INTO public.deliveries (id, delivery_number, order_id, customer_id, scheduled_date, status, created_by)
+  VALUES (v_delivery, 'DEL-SMOKE-' || v_suffix, v_order, v_customer, DATE '2026-10-04', 'scheduled', v_admin);
+  INSERT INTO public.delivery_items (delivery_id, order_item_id, product_id, quantity, quantity_delivered)
+  VALUES (v_delivery, v_line, v_product, 1, 1);
+  PERFORM set_config('crx.delivery_completion_evidence', v_delivery::text, true);
+  UPDATE public.deliveries SET status = 'in_progress' WHERE id = v_delivery;
+  UPDATE public.deliveries SET status = 'completed', completed_at = now(), signed_by = '[SMOKE] signer' WHERE id = v_delivery;
+  PERFORM set_config('crx.delivery_completion_evidence', '', true);
 
   -- A draft invoice line for that order line: stamped 2 from the order line, and not a charge.
   INSERT INTO public.invoices (id, invoice_number, customer_id, order_id, status, invoice_date, created_by)

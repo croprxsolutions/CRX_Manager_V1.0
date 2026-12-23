@@ -54,6 +54,7 @@ afterEach(() => cleanup());
 
 describe('AR Aging statement print lock', () => {
   it('while A downloads, no row can open another Statement dialog', async () => {
+    H.statementCalls = 0;
     render(<MemoryRouter><ARaging /></MemoryRouter>);
     await screen.findAllByRole('button', { name: 'ZZ Farm B (fake)' });
     const prints = () => screen.getAllByTitle('Print Statement');
@@ -68,5 +69,33 @@ describe('AR Aging statement print lock', () => {
     await waitFor(() => { for (const b of prints()) expect(b).toBeDisabled(); });
     fireEvent.click(prints()[1]);
     expect(screen.queryByRole('heading', { name: 'Statement' })).toBeNull();
+  });
+
+  it('while one statement downloads, Batch Print is disabled', async () => {
+    H.statementCalls = 0;
+    render(<MemoryRouter><ARaging /></MemoryRouter>);
+    await screen.findAllByRole('button', { name: 'ZZ Farm B (fake)' });
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Select ZZ Farm A (fake)' }));
+    const batch = () => screen.getByRole('button', { name: /Batch Print \(1\)/ });
+    expect(batch()).toBeEnabled();
+    fireEvent.click(screen.getAllByTitle('Print Statement')[1]);
+    fireEvent.click(await screen.findByRole('button', { name: /download pdf/i }));
+    await waitFor(() => expect(batch()).toBeDisabled());
+    expect(H.statementCalls).toBe(1);
+  });
+
+  it('while a batch downloads, no row can open a single Statement dialog', async () => {
+    H.statementCalls = 0;
+    render(<MemoryRouter><ARaging /></MemoryRouter>);
+    await screen.findAllByRole('button', { name: 'ZZ Farm B (fake)' });
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Select ZZ Farm A (fake)' }));
+    fireEvent.click(screen.getByRole('button', { name: /Batch Print \(1\)/ }));
+    fireEvent.click(await screen.findByRole('button', { name: /download pdf/i }));
+    await waitFor(() => expect(screen.queryByRole('heading', { name: 'Statement' })).toBeNull());
+    const prints = () => screen.getAllByTitle('Print Statement');
+    await waitFor(() => { for (const b of prints()) expect(b).toBeDisabled(); });
+    fireEvent.click(prints()[1]);
+    expect(screen.queryByRole('heading', { name: 'Statement' })).toBeNull();
+    expect(H.statementCalls).toBe(1);
   });
 });

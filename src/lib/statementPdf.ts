@@ -329,14 +329,15 @@ function invoiceRow(tx: DetailedStatementTransaction): RowInput {
   ];
 }
 
-/** "Payment received: ACH · ACH-397": the row's reference, unless the description already names it as a whole word:
- *  "#<ref>" (a check or returned check) or, on a credit row, the memo number itself. Never a substring match: an ACH
- *  reference "ACH" is not the method label "ACH". */
+/** "Payment received: ACH · ACH-397": the row's reference, unless the description already shows it: ending in
+ *  "#<ref>" (a check or returned check, spaces in the number included), being the reference, or, on a credit row,
+ *  naming the memo number as a whole word. Never a substring match: an ACH reference "ACH" is not the method label. */
 function withReference(a: DetailedStatementActivity): string {
-  const ref = a.reference?.trim().replace(/^#\s*/, '');
+  const norm = (t: string) => t.trim().replace(/\s+/g, ' ');
+  const ref = norm(a.reference ?? '').replace(/^#\s*/, '');
   if (!ref) return a.description;
-  const words = a.description.split(/\s+/);
-  const said = words.includes(`#${ref}`) || (a.kind === 'credit' && words.includes(ref));
+  const desc = norm(a.description);
+  const said = desc.endsWith(`#${ref}`) || desc === ref || (a.kind === 'credit' && desc.split(' ').includes(ref));
   return said ? a.description : `${a.description} \u00b7 ${ref}`;
 }
 
@@ -381,12 +382,33 @@ function drawInvoiceBlock(ctx: Ctx, body: RowInput[], y: number, pageBreak: User
   });
 }
 
+/** The grid height of these rows, from each cell's wrapped line count at its column width (colSpan included). */
+function blockHeight(ctx: Ctx, rows: RowInput[]): number {
+  const widths = COL_W.map((w) => w || ctx.pageW - 2 * M - COL_W.reduce((a, b) => a + b, 0));
+  const lineH = ctx.doc.getLineHeightFactor();
+  let total = 0;
+  for (const row of rows as CellDef[][]) {
+    let col = 0;
+    let rowH = 0;
+    for (const cell of row) {
+      const span = cell.colSpan ?? 1;
+      const w = widths.slice(col, col + span).reduce((a, b) => a + b, 0) - PAD.left - PAD.right;
+      const size = cell.styles?.fontSize ?? 8.25;
+      const lines = String(cell.content ?? '').split('\n')
+        .reduce((n, part) => n + (ctx.doc.splitTextToSize(part, w, { fontSize: size }) as string[]).length, 0);
+      rowH = Math.max(rowH, lines * size * lineH + PAD.top + PAD.bottom);
+      col += span;
+    }
+    total += rowH + 1; // ruled rows: a point of line width each
+  }
+  return total;
+}
+
 /** Condensed: the invoice row, its activity and its Net Due; one longer than a page continues like a Full invoice. */
 function drawCondensedInvoice(ctx: Ctx, tx: DetailedStatementTransaction, y: number): number {
   const rows = [invoiceRow(tx), ...closingRows(tx)];
   // A block that cannot fit on one page starts where it is instead of leaving this page empty.
-  // ponytail: rough height (about 17pt a row); a block of wrapped rows near a page tall may still move first.
-  const tooTall = rows.length * 17 + 10 > ctx.pageH - CONT_TOP - BOTTOM;
+  const tooTall = blockHeight(ctx, rows) > ctx.pageH - CONT_TOP - BOTTOM;
   ctx.continuing = { tx, page: null };
   const end = drawInvoiceBlock(ctx, rows, y, tooTall ? 'auto' : 'avoid');
   ctx.continuing = null;

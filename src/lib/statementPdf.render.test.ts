@@ -226,6 +226,8 @@ describe('condensed statement (canvas StmtCondP1/P2)', () => {
           row('# 7789', 'Payment received: Check #7789', -500),
           row('CM-2026-0021', 'Credit memo CM-2026-0021 applied', -100, 'credit'),
           row('7788', 'Returned check #7788', 2_000, 'returned_check'),
+          row('12 345', 'Payment received: Check #12 345', -100),
+          row('12  345', 'Returned check #12 345', 100, 'returned_check'),
         ],
       })],
       outstanding_balance_cents: 8_400, open_credit_cents: 0, net_account_position_cents: 8_400, amount_due_cents: 8_400,
@@ -237,6 +239,9 @@ describe('condensed statement (canvas StmtCondP1/P2)', () => {
     expect(allText).toContain('Credit memo CM-2026-0021 applied -$1.00');
     expect(allText).toContain('Returned check #7788 $20.00');
     expect(allText).not.toContain('\u00b7 7788');
+    expect(allText).toContain('Payment received: Check #12 345 -$1.00');
+    expect(allText).toContain('Returned check #12 345 $1.00');
+    expect(allText).not.toContain('\u00b7 12 345');
     expect(allText).not.toContain('\u00b7 # 7789');
     expect(allText).not.toContain('applied \u00b7 CM');
   });
@@ -280,6 +285,26 @@ describe('condensed: an invoice longer than a page', () => {
       expect(c.bottom).toBeLessThanOrEqual(pageH - 30);
     }
     for (const [key, set] of rowPages) expect(set.size, key).toBe(1);
+  });
+
+  it('38 payments with wrapped references: starts on page 1 (no empty grid) and continues on page 2', async () => {
+    const ref = (i: number) => `WIRE-${i} ZZ Test Farms (fake) remittance for spring application, field block ${i}, batch ${i}`;
+    const payments = Array.from({ length: 38 }, (_, i) => pay('2026-08-02', ref(i), -100));
+    const long = invoice('INV-WRAP', '2026-08-01', 30, 10_000, { invoice_type: 'chemical_sale', description: 'Chemical Sale', grower_names: null, activity: payments });
+    const { doc, pageText } = await render({
+      ...small, transactions: [long], open_credit_cents: 0,
+      outstanding_balance_cents: 6_200, net_account_position_cents: 6_200, amount_due_cents: 6_200,
+      aging: { ...small.aging, current_cents: 6_200 },
+    });
+    expect(doc.getNumberOfPages()).toBeGreaterThan(1);
+    // Page 1 carries the invoice row and its first payments, not a grid header alone.
+    expect(pageText(1)).toContain('INV-WRAP 08/01/2026 Chemical Sale');
+    expect(pageText(1)).toContain('Payment received: Check #WIRE-0');
+    const pageH = doc.internal.pageSize.getHeight();
+    for (const c of cellLog.cells) expect(c.bottom).toBeLessThanOrEqual(pageH - 30);
+    expect(pageText(1)).toContain('INV-WRAP continues on page 2');
+    expect(pageText(2)).toContain('INV-WRAP (continued)');
+    expect(pageText(2)).toContain('Net Due (INV-WRAP): $62.00');
   });
 });
 

@@ -162,6 +162,8 @@ export default function ARaging() {
   const [lastEmailedFailed, setLastEmailedFailed] = useState(false);
   const [showBatchStatementDialog, setShowBatchStatementDialog] = useState(false);
   const [batchPrinting, setBatchPrinting] = useState(false);
+  // One statement download at a time, single or batch: both can save the same farm, date and file name.
+  const statementBusy = printingStatement || batchPrinting;
 
   // AR Reminder emails
   const [sendingReminders, setSendingReminders] = useState(false);
@@ -491,8 +493,8 @@ export default function ARaging() {
         <button
           className="text-crx-green hover:text-crx-green/70 p-1 disabled:cursor-not-allowed disabled:opacity-50"
           title="Print Statement"
-          // One statement request at a time: the dialog closes when a download starts, so no other row opens meanwhile.
-          disabled={printingStatement}
+          // One statement request at a time (single or batch): the dialog closes when a download starts.
+          disabled={statementBusy}
           onClick={(e) => {
             e.stopPropagation();
             openStatementDialog(r.customer_id, r.farm_name, asOfDate);
@@ -612,7 +614,7 @@ export default function ARaging() {
   };
 
   const openStatementDialog = (custId: string, custName: string, defaultDate: string) => {
-    if (printingStatement) return; // another statement is still downloading
+    if (statementBusy) return; // another statement (single or batch) is still downloading
     setPrintCustomerId(custId);
     setPrintCustomerName(custName);
     setPrintDefaultDate(defaultDate);
@@ -1016,6 +1018,7 @@ export default function ARaging() {
                 icon={<FileStack className="w-4 h-4" />}
                 onClick={() => setShowBatchStatementDialog(true)}
                 loading={batchPrinting}
+                disabled={printingStatement}
               >
                 Batch Print ({selectedVisibleIds.length})
               </Button>
@@ -1324,6 +1327,7 @@ export default function ARaging() {
                     openStatementDialog(selectedCustomer, selectedCustomerName || 'Customer', stmtEnd);
                   }}
                   loading={printingStatement}
+                  disabled={batchPrinting}
                 >
                   Print Statement
                 </Button>
@@ -1482,7 +1486,7 @@ export default function ARaging() {
         open={showBatchStatementDialog}
         onClose={() => setShowBatchStatementDialog(false)}
         onGenerate={handleBatchStatements}
-        loading={batchPrinting}
+        // As for one statement: the dialog closes when its request starts, so it never owns a pending one.
         defaultDate={asOfDate}
       />
 

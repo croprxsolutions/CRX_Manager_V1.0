@@ -14,18 +14,19 @@
  *   past-dated statement (1900) lists a credit applied before the cutoff and reversed after it; the voided invoice
  *   absent; R (own customer) one check paying it in cash and through its own overpayment prepay, then returned -> ONE
  *   returned_check row of $500.00; Q (own customer) a check saved as "#7788" and one saved with only a reference both
- *   read "Check #..." (a returned "#7788" check too) with the "#" dropped from `reference`; J field jobs billed through
- *   save_field_app_invoice (one invoice and one 100% share per grower): J1 60/40 of 40 acres -> each grower sees both
- *   growers' acres and shares but only its own amount, no job total; J2 thirds of 10 acres -> job acres 10.00, not
- *   9.99; J3 a sibling dated after the cutoff -> job null; E an early-pay
+ *   read "Check #..." (a returned "#7788" check too) with the "#" dropped from `reference`; J shares are only the
+ *   statement customer's own: J1 a 60/40 field job billed through save_field_app_invoice (one invoice and one 100%
+ *   share per grower) -> each grower's row has exactly its own share and nothing of the other grower; J2 an older
+ *   one-invoice split (two growers' shares on one invoice) -> shares []; J3 a one-payer field invoice -> its own
+ *   share; no `job` key anywhere; E an early-pay
  *   discount taken through set_invoice_early_pay_discount + allocate_payment leaves the invoice off the statement;
  *   the Chem Man opening balance present; $500.00 prepay netted in amount_due_cents; the invariant to the cent
  *   on EVERY row; a sales rep refused (as today: statements are admin and Office only).
  * Shares: the payload probe adds two grower shares on A with the SAME farm name, one for this customer and one for a
- *   second customer; after the apply each share carries its own `customer_id` (the PDF tags "this account" by id).
+ *   second customer; before the apply both print, after it A's shares are [] (an invoice carrying another customer's
+ *   share shows none; Taha, 2026-12-23).
  * Unchanged: the whole payload for the same fixtures, before and after the apply, is identical apart from `activity`,
- *   `job` (null on every one-payer row), each share's `customer_id`, and the other payer's share `amount_cents` (now
- *   null: with acres it gives their private rate) (all excluded explicitly below).
+ *   A's `shares` and each share's `customer_id` (all excluded explicitly below).
  * Also runs smoke-detailed-statement-balance-disclosure.sql and smoke-statement-opening-balance.sql after the apply.
  *
  * Run: node scripts/smoke/prove-statement-activity-real-schema.mjs   (needs Docker)
@@ -70,7 +71,6 @@ function payload() {
   // The customer id and the opening balance's sequence number differ run to run (a sequence is not rolled back).
   const p = JSON.parse(m[1].replace(/INV-\d{4}-\d+/g, 'INV-N'));
   const shares = p.transactions.find((t) => t.invoice_number.startsWith('ZZ-A-')).shares;
-  assert.equal(shares.length, 2, 'the probe adds two shares on A');
   const ids = { self: p.customer.id, twin: m[2] };
   delete p.customer.id;
   return { p, shares, ids };
@@ -88,7 +88,7 @@ try {
   console.log(`BEFORE: smoke-statement-activity fails as expected (${before.slice(0, 80)}...)`);
   const { p: old, shares: oldShares } = payload();
   assert.ok(oldShares.every((s) => !('customer_id' in s)), 'old shares carry no customer_id');
-  assert.ok(oldShares.every((s) => s.amount_cents === 184568), 'old shares show every payer\'s amount');
+  assert.equal(oldShares.length, 2, 'before the apply both growers\' shares on A print');
   assert.ok(old.transactions.length >= 8 && old.transactions.every((t) => !('activity' in t) && !('job' in t)), 'old payload shape');
 
   const first = applyAsOneMessage(path.join(ROOT, 'supabase/migrations', FILE), { allowFailure: true });
@@ -101,25 +101,20 @@ try {
 
   const after = outcome(SMOKE);
   assert.equal(after, 'SMOKE_PASS_ROLLBACK', `smoke-statement-activity after the apply: ${after}`);
-  console.log('PASS smoke-statement-activity: A+B one check, C, D, L+M returned prepay, F, G and N summary rows, H, past-dated credit, R one returned-check row for a check that paid R in cash and prepay; Q check and returned-check labels; J1 job block amounts private, J2 10.00 job acres, J3 sibling after cutoff left out; E real early-pay discount; invariant on every row; void absent; opening balance; amount due; rep refused');
+  console.log('PASS smoke-statement-activity: A+B one check, C, D, L+M returned prepay, F, G and N summary rows, H, past-dated credit, R one returned-check row for a check that paid R in cash and prepay; Q check and returned-check labels; J1 split job own share only, J2 two-grower invoice shares [], J3 one-payer own share; no job key; E real early-pay discount; invariant on every row; void absent; opening balance; amount due; rep refused');
 
-  const { p: now, shares, ids } = payload();
-  assert.deepEqual(shares.map((s) => s.customer_id), [ids.self, ids.twin], 'each share carries its own customer_id');
-  assert.equal(shares[0].customer_name, shares[1].customer_name, 'the two shares share one farm name');
-  assert.deepEqual(shares.map((s) => s.amount_cents), [184568, null], 'only this customer\'s own share keeps its amount');
-  console.log('PASS shares carry customer_id: two same-name growers on A, each with its own id; the other payer\'s amount is null');
-  const twinShare = (t) => t.shares.find((s) => s.customer_id === ids.twin);
-  delete old.transactions.find((t) => t.invoice_number.startsWith('ZZ-A-')).shares[1].amount_cents; // the twin (sort_order 1)
+  const { p: now, shares } = payload();
+  assert.deepEqual(shares, [], 'an invoice carrying another customer\'s share shows no shares');
+  console.log('PASS two growers\' shares on A -> shares [] (own customer\'s share only)');
+  for (const p of [old, now]) delete p.transactions.find((t) => t.invoice_number.startsWith('ZZ-A-')).shares;
   for (const t of now.transactions) {
-    if (twinShare(t)) delete twinShare(t).amount_cents;
-    for (const s of t.shares) delete s.customer_id;
+    assert.ok(!('job' in t), `${t.invoice_number} has no job key`);
+    for (const s of t.shares ?? []) delete s.customer_id;
     assert.ok(Array.isArray(t.activity), `${t.invoice_number} has no activity array`);
     assert.equal(t.total_amount_cents + t.activity.reduce((s, a) => s + a.amount_cents, 0), t.balance_cents, `${t.invoice_number} invariant`);
     delete t.activity;
-    assert.equal(t.job, null, `${t.invoice_number}: a one-payer invoice has job null`);
-    delete t.job;
   }
-  assert.deepEqual(now, old, 'every key other than activity, job, shares[].customer_id and the other payer\'s shares[].amount_cents must be unchanged');
+  assert.deepEqual(now, old, 'every key other than activity, A\'s shares and shares[].customer_id must be unchanged');
   console.log(`PASS every other key unchanged (${old.transactions.length} rows, detailed mode)`);
 
   for (const name of ['smoke-detailed-statement-balance-disclosure.sql', 'smoke-statement-opening-balance.sql']) {

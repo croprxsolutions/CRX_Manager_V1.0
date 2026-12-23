@@ -1,11 +1,9 @@
 -- T2.1 (December close, Track 2): customer statements show, under each open invoice, the payments, prepayment,
 -- credits, write-offs and returned checks that took it from its total to its balance (Chem Man style).
 -- Re-emits get_detailed_statement_data from its newest definition (20270427150000_statement_amount_due_after_prepay.sql)
--- adding only: `customer_id` on each element of `shares` (the PDF tags "this account" by id; farm names are not
--- unique), whose `amount_cents` is now NULL on another payer's share (with acres it gives their private rate);
--- `job` on each transaction (a job billed as one invoice per grower, gathered across its invoice group:
---   { acres, shares: [{ customer_id, customer_name, share_pct, acres, amount_cents (this customer's own share only) }] },
---   or NULL when the invoice is not one of two or more invoices of one job); and an `activity` array on each element of `transactions`:
+-- changing only: `shares` holds only this customer's own share, with `customer_id` (the PDF tags "this account" by
+-- id; farm names are not unique), and is [] on an invoice that also carries another customer's share (Taha,
+-- 2026-12-23: a statement shows only its own customer's share); and an `activity` array on each element of `transactions`:
 --   [{ kind: payment|prepay|credit|write_off|discount|returned_check, date, reference, description, amount_cents,
 --      is_summary }]
 --   dated rows oldest first (date, then the ledger row's created_at, then payment, prepay, credit, write-off, returned
@@ -64,7 +62,6 @@ DECLARE
   v_grower_names text[];
   v_prepay bigint;
   v_activity jsonb;
-  v_job jsonb;
 BEGIN
   PERFORM public.require_billing_staff();
   SELECT * INTO v_customer FROM customers WHERE id = p_customer_id;
@@ -164,6 +161,8 @@ BEGIN
       v_description := COALESCE(v_inv.header_notes, v_inv.invoice_type);
     END IF;
 
+    -- T2.1 (Taha, 2026-12-23): a statement shows only this customer's own share. An invoice that carries another
+    -- customer's share too (the older one-invoice split) returns no shares and prints as billed.
     SELECT COALESCE(
       jsonb_agg(
         jsonb_build_object(
@@ -171,25 +170,22 @@ BEGIN
           'customer_name', s.customer_name,
           'split_percentage', s.split_percentage,
           'acres', s.acres,
-          -- T2.1: another payer's amount is private like their price (amount / acres is their rate; rates are per
-          -- customer and an older split invoice can price each grower differently).
-          'amount_cents', CASE WHEN s.customer_id = p_customer_id THEN s.amount_cents END,
+          'amount_cents', s.amount_cents,
           'is_primary', s.is_primary,
-          'price_per_acre_cents', CASE
-            WHEN s.customer_id = p_customer_id THEN s.price_per_acre_cents
-            ELSE NULL
-          END,
-          'pricing_note', CASE
-            WHEN s.customer_id = p_customer_id THEN s.pricing_note
-            ELSE NULL
-          END
+          'price_per_acre_cents', s.price_per_acre_cents,
+          'pricing_note', s.pricing_note
         ) ORDER BY s.sort_order
       ),
       '[]'::jsonb
     )
     INTO v_shares
     FROM invoice_shares s
-    WHERE s.invoice_id = v_inv.id;
+    WHERE s.invoice_id = v_inv.id
+      AND s.customer_id = p_customer_id
+      AND NOT EXISTS (
+        SELECT 1 FROM invoice_shares o
+        WHERE o.invoice_id = v_inv.id AND o.customer_id IS DISTINCT FROM p_customer_id
+      );
 
     SELECT array_agg(s.customer_name ORDER BY s.sort_order)
     INTO v_grower_names
@@ -314,47 +310,6 @@ BEGIN
     INTO v_activity
     FROM act;
 
-    -- T2.1: a job billed to several growers is one invoice per grower, linked by invoice_group_id, each with one 100%
-    -- share. `job` gathers the whole job across those invoices, each counted only when it is on a statement of this
-    -- cutoff (posted and dated by it, not voided or deleted by it): the job's acres and every grower's name, acres and
-    -- acre share. Only this customer's own share carries an amount, and there is no job total: another grower's
-    -- amount over their acres is their negotiated rate, which stays private (as price_per_acre does on `shares`).
-    -- Job acres come from the job's saved fields (field_app_locations of the group, the figure each grower's rounded
-    -- acres were taken from); a group with none (a job-page bill) sums its growers' acres. NULL unless two or more
-    -- invoices of the group count.
-    v_job := NULL;
-    IF v_inv.invoice_group_id IS NOT NULL THEN
-      WITH js AS (
-        SELECT g.id AS inv_id, s.customer_id, s.customer_name, s.acres, s.amount_cents, s.is_primary
-        FROM invoices g
-        JOIN invoice_shares s ON s.invoice_id = g.id
-        WHERE g.invoice_group_id = v_inv.invoice_group_id
-          AND g.invoice_type <> 'credit_memo'
-          AND public.statement_invoice_was_posted_as_of(g.id, g.posted_at, p_as_of_date)
-          AND g.invoice_date <= p_as_of_date
-          AND (g.voided_at IS NULL OR (g.voided_at AT TIME ZONE 'America/Chicago')::date > p_as_of_date)
-          AND (g.deleted_at IS NULL OR (g.deleted_at AT TIME ZONE 'America/Chicago')::date > p_as_of_date)
-      ), tot AS (
-        SELECT count(DISTINCT js.inv_id) AS n,
-          COALESCE(
-            (SELECT sum(fl.applied_acres) FROM field_app_locations fl WHERE fl.invoice_group_id = v_inv.invoice_group_id),
-            sum(js.acres)) AS acres
-        FROM js
-      )
-      SELECT CASE WHEN tot.n >= 2 THEN jsonb_build_object(
-          'acres', tot.acres,
-          'shares', (SELECT jsonb_agg(jsonb_build_object(
-              'customer_id', js.customer_id,
-              'customer_name', js.customer_name,
-              'share_pct', CASE WHEN tot.acres > 0 THEN round(js.acres / tot.acres * 100, 2) END,
-              'acres', js.acres,
-              'amount_cents', CASE WHEN js.customer_id = p_customer_id THEN js.amount_cents END
-            ) ORDER BY js.is_primary DESC, js.customer_name, js.customer_id, js.inv_id) FROM js)
-        ) END
-      INTO v_job
-      FROM tot;
-    END IF;
-
     v_txn_list := v_txn_list || jsonb_build_object(
       'invoice_number', v_inv.invoice_number,
       'invoice_date', v_inv.invoice_date,
@@ -376,7 +331,6 @@ BEGIN
       'finance_charge_cents', v_finance_cents,
       'net_due_cents', v_inv.statement_balance_cents,
       'activity', v_activity,
-      'job', v_job,
       'price_per_acre', CASE
         WHEN v_inv.total_acres > 0 THEN
           round(v_inv.total_amount_cents / 100.0 / v_inv.total_acres, 2)
@@ -515,7 +469,7 @@ BEGIN
      OR EXISTS (SELECT 1 FROM aclexplode(v_p.proacl) a WHERE a.grantee = 0) THEN
     RAISE EXCEPTION 'STATEMENT_ACTIVITY_POSTFLIGHT: grants changed (need authenticated and service_role, no anon or PUBLIC)';
   END IF;
-  IF v_p.prosrc NOT LIKE '%''activity''%' OR v_p.prosrc NOT LIKE '%''job'', v_job%' OR v_p.prosrc NOT LIKE '%''customer_id'', s.customer_id%' OR v_p.prosrc NOT LIKE '%prepay_available_cents%' OR v_p.prosrc NOT LIKE '%amount_due_cents%' THEN
+  IF v_p.prosrc NOT LIKE '%''activity''%' OR v_p.prosrc NOT LIKE '%''customer_id'', s.customer_id%' OR v_p.prosrc NOT LIKE '%prepay_available_cents%' OR v_p.prosrc NOT LIKE '%amount_due_cents%' THEN
     RAISE EXCEPTION 'STATEMENT_ACTIVITY_POSTFLIGHT: the activity or share customer_id key (or an earlier payload key) is missing';
   END IF;
 END

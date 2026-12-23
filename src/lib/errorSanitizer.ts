@@ -4,6 +4,8 @@
  * that could leak schema information.
  */
 
+import { productRefusalMessage } from './productRefusalMessage';
+
 const CONSTRAINT_PATTERNS: Array<[RegExp, string]> = [
   [/^REBATE_CLAIM_ORDER_CUSTOMER_MISMATCH\b/, 'Choose a customer billed on the selected order'],
   [/^REBATE_CLAIM_PROGRAM_PRODUCT_MISMATCH\b/, 'The selected product does not match this rebate program. Choose the product named in the program'],
@@ -160,6 +162,8 @@ const CONSTRAINT_PATTERNS: Array<[RegExp, string]> = [
    'Nothing was saved. Finance-charge grace days cannot be negative, and the rate must be zero or a positive number'],
   [/^QUOTE_TIER_PLANNED_VIA_SAVE_QUOTE\b/i,
    "A booking's tier and planned flag change only by saving the quote"],
+  [/^SALESMAN_SCOPE_DENIED: this blend ticket belongs to another sales\b/i,
+   'This blend ticket belongs to another sales rep, so nothing was changed. Only they or an admin can change it'],
   [/^SALESMAN_SCOPE_DENIED\b/i,
    "Sales reps work under their own name: choose yourself as the salesman, or ask an admin to handle another salesman's work"],
   [/^INVOICE_SCOPE_DENIED\b/i,
@@ -469,6 +473,14 @@ export function isCommissionPayoutsOff(error: unknown): boolean {
   return typeof message === 'string' && /^COMMISSION_PAYOUTS_OFF_UNTIL_M16\b/.test(message);
 }
 
+// 20270501090000 (Mason, 2026-12-22): a sales rep changes deliveries on their own orders. A refused cancel names the deliveries.
+function otherRepsDeliveryMessage(message: string): string {
+  const named = /^DELIVERY_OTHER_REP: nothing was cancelled; on another sales rep's order: (.+)$/.exec(message)?.[1];
+  return named
+    ? `Nothing was cancelled. On another sales rep's order: ${named}. That rep or an admin can cancel it`
+    : "Nothing was saved. This delivery is on another sales rep's order. That rep or an admin can change it; you can still move its date from the Deliveries list";
+}
+
 export function sanitizeError(error: unknown): string {
   if (!error) return 'An unexpected error occurred';
 
@@ -485,12 +497,11 @@ export function sanitizeError(error: unknown): string {
   if (/^CALLBACK_SOURCE_TASK_LOCKED(?::|$)/.test(message)) {
     return "Nothing was saved. A callback outcome is recorded on this task, so its customer can't change. Make a new task instead.";
   }
-  if (/^PRODUCT_INACTIVE(?::|$)/.test(message)) {
-    return message.slice('PRODUCT_INACTIVE'.length).replace(/^:\s*/, '').trim()
-      || 'This product is turned off. Ask an admin to reactivate it.';
-  }
+  const productRefusal = productRefusalMessage(message);
+  if (productRefusal) return productRefusal;
   // #3211: the database refuses a label maximum unit the rate check cannot read; its text names the unit and the fix.
   if (/^PRODUCT_LABEL_MAX_UNIT_UNREADABLE:/.test(message)) return `Nothing was saved. ${message.slice(message.indexOf(':') + 1).replace(/[\p{Cc}\p{Cf}]+/gu, ' ').trim()}`;
+  if (/^DELIVERY_OTHER_REP\b/.test(message)) return otherRepsDeliveryMessage(message);
   if (/^BRAND_(?:DOCUMENT_)?CHANGED:/.test(message)) return 'This brand or link changed. Review it and try again.';
   if (/^BRAND_DOCUMENT_(?:URL_INVALID|URL_BLOCKED|REASON_REQUIRED|GROUP_CONFLICT|MOVE_CONFLICT|IDENTITY_CHANGED):/.test(message)) {
     return message.slice(message.indexOf(':') + 1).replace(/\p{Cc}+/gu, ' ').trim();

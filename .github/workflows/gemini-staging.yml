@@ -4,8 +4,9 @@
 # Strictly opt-in: nothing runs on its own. A request happens only when a person adds the label `needs-gemini` to a
 # PR (once per label added; later pushes are not asked again until the label is added again) or runs the manual
 # one-PR dispatch. No schedule, no CI-triggered run and no on/off variable exist.
-# The label run uses pull_request_target so it runs the base branch's (staging's) trusted copy of this file and
-# script; it never checks out PR code and uses no secrets. The manual run works only from main.
+# The label run uses pull_request_target, which GitHub always runs from the default branch (main), whatever the PR's
+# base: so the label works only once this file is on main. It never checks out PR code and uses no secrets. The
+# manual run also works only from main.
 # Token: issues: write for the one REST comment, everything else read (Mason, 2026-12-15). taha-ready's first
 # live run (2026-11-24) needed pull-requests: write to comment on a PR; if GitHub refuses here too, the run
 # fails red and posts nothing, and widening the permission is a person's decision.
@@ -44,13 +45,13 @@ jobs:
 
   request:
     name: Request Gemini review
-    # A manual run from any branch but main is refused here; a label run only counts from staging (the PR's base,
-    # where pull_request_target runs), and only for the label `needs-gemini`. The script refuses to write unless
-    # GITHUB_WORKFLOW_REF is this file on that branch.
+    # A manual run from any branch but main is refused here; a label run also runs from main, and only counts for
+    # the label `needs-gemini` on a PR into staging. The script refuses to write unless
+    # GITHUB_WORKFLOW_REF is this file on main.
     if: >-
       github.repository == 'croprxsolutions/CRX_Manager_V1.0' && (
         (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') ||
-        (github.event_name == 'pull_request_target' && github.ref == 'refs/heads/staging' && github.event.label.name == 'needs-gemini'))
+        (github.event_name == 'pull_request_target' && github.ref == 'refs/heads/main' && github.event.pull_request.base.ref == 'staging' && github.event.label.name == 'needs-gemini'))
     runs-on: ubuntu-latest
     timeout-minutes: 25
     # One run at a time per PR, never cancelled midway (a label on another PR never replaces a queued one); each run re-reads GitHub, so a queued run cannot double-post.

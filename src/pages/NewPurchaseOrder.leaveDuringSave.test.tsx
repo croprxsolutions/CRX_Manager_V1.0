@@ -45,6 +45,16 @@ vi.mock('../lib/costFields', () => ({
 vi.mock('../components/ui/Toast', () => ({ useToast: () => ({ toast: mockToast }) }));
 vi.mock('../lib/sentry', () => ({ Sentry: { captureException: vi.fn() } }));
 
+// The layout's other parts load their own data and have their own tests.
+vi.mock('../components/layout/Sidebar', () => ({ default: () => null }));
+vi.mock('../components/layout/TopBar', () => ({ default: () => null }));
+vi.mock('../components/layout/WorkspaceTabs', () => ({ default: () => null }));
+vi.mock('../components/layout/MobileBottomNav', () => ({ default: () => null }));
+vi.mock('../components/ui/OfflineBanner', () => ({ default: () => null }));
+vi.mock('../components/ui/CommandPalette', () => ({ default: () => null }));
+vi.mock('../components/ui/WhatsNewDialog', () => ({ default: () => null }));
+
+import AppLayout from '../components/layout/AppLayout';
 import NewPurchaseOrder from './NewPurchaseOrder';
 
 type Reply = { data: unknown; error: unknown };
@@ -56,7 +66,7 @@ const LOST: Reply = { data: null, error: new Error('Response lost') };
 let calls: Array<{ name: string; args: Record<string, unknown>; reply: (value: Reply) => Promise<void> }>;
 
 const routes = () => [{
-  element: <><a href="#main-content">Skip to main content</a><Link to="/elsewhere">Elsewhere</Link><Link to="/purchase-orders/new?product=product-2">Reorder second</Link><Outlet /></>,
+  element: <><Link to="/elsewhere">Elsewhere</Link><Link to="/purchase-orders/new?product=product-2">Reorder second</Link><Outlet /></>,
   children: [
     { path: '/purchase-orders/new', element: <NewPurchaseOrder /> },
     { path: '/purchase-orders/:id', element: <p>Saved order page</p> },
@@ -573,40 +583,41 @@ describe('another New PO link while a save is pending', () => {
   });
 });
 
-// The router asks the guard about a plain "#" link but cannot hold it, so no warning opens.
+// The real shared layout, so this is the link staff press (#4419).
 describe('the "Skip to main content" link', () => {
   let router: ReturnType<typeof createBrowserRouter>;
   afterEach(() => { router.dispose(); window.history.replaceState(null, '', '/'); });
   async function openInBrowser(how: 'from another page' | 'directly') {
     window.history.replaceState(null, '', how === 'directly' ? '/purchase-orders/new' : '/elsewhere');
-    router = createBrowserRouter(routes());
-    render(<RouterProvider router={router} />);
+    router = createBrowserRouter([{ element: <AppLayout />, children: routes() }]);
+    render(<><a href="#section">Plain section link</a><RouterProvider router={router} /></>);
     if (how !== 'directly') await act(async () => { await router.navigate('/purchase-orders/new'); });
     await fillForm();
   }
-  const skipLink = () => screen.getByRole('link', { name: 'Skip to main content' });
+  // Followed as a plain link, the press would reach the router a moment later.
+  const skip = () => act(async () => {
+    screen.getByRole('link', { name: 'Skip to main content' }).click();
+    await new Promise((resolve) => { setTimeout(resolve, 20); });
+  });
+  function expectEntriesKept() {
+    expect(screen.getByRole('main')).toHaveFocus();
+    expect(router.state.location.hash).toBe('');
+    expect(screen.getByRole('spinbutton')).toHaveValue(5);
+    expect(screen.getByPlaceholderText('Enter or select vendor...')).toHaveValue('Test Vendor');
+    expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
+  }
 
-  // jsdom gives each press its own entry; the browser spec covers a second press that repeats the first.
   it.each([
-    ['from another page', 1, 'Save as Draft', [SAVED]],
-    ['from another page', 1, 'Submit PO', [SAVED, SUBMITTED]],
-    ['from another page', 2, 'Save as Draft', [SAVED]],
-    ['from another page', 2, 'Submit PO', [SAVED, SUBMITTED]],
-    ['directly', 1, 'Save as Draft', [SAVED]],
-    ['directly', 1, 'Submit PO', [SAVED, SUBMITTED]],
-    ['directly', 2, 'Save as Draft', [SAVED]],
-    ['directly', 2, 'Submit PO', [SAVED, SUBMITTED]],
-  ] as const)('page opened %s, link pressed %ix: %s still opens the order afterwards', async (how, presses, action, replies) => {
+    ['from another page', 'Save as Draft', [SAVED]],
+    ['from another page', 'Submit PO', [SAVED, SUBMITTED]],
+    ['directly', 'Save as Draft', [SAVED]],
+    ['directly', 'Submit PO', [SAVED, SUBMITTED]],
+  ] as const)('page opened %s: two presses keep the entries, and %s opens the order', async (how, action, replies) => {
     await openInBrowser(how);
-    for (let press = 1; press <= presses; press++) {
-      await act(async () => {
-        skipLink().click();
-        await vi.waitFor(() => expect(router.state.location.hash).toBe('#main-content'));
-      });
-      expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
-      // Arriving from another page, the link counts as a new entry and starts the form again, as before #3900.
-      if (screen.getByRole<HTMLInputElement>('spinbutton').value === '') await fillForm();
-    }
+    await skip();
+    expectEntriesKept();
+    await skip();
+    expectEntriesKept();
     await send(action);
     for (const [index, reply] of replies.entries()) {
       await waitFor(() => expect(calls).toHaveLength(index + 1));
@@ -617,15 +628,37 @@ describe('the "Skip to main content" link', () => {
     expect(calls).toHaveLength(replies.length);
   });
 
-  it('does not keep a result for a later warning when the reply lands just after it', async () => {
+  it('leaving afterwards still warns', async () => {
+    await openInBrowser('from another page');
+    await skip();
+    expect(tabCloseWarns()).toBe(true);
+    leaveFor('Elsewhere');
+    expect(await prompt()).toHaveTextContent('The changes you made on this page will be lost.');
+    choose('Keep editing');
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument());
+    expect(screen.getByRole('spinbutton')).toHaveValue(5);
+  });
+
+  it('pressed while a save is pending, the reply still opens the order', async () => {
+    await openInBrowser('from another page');
+    const save = await send('Save as Draft');
+    await skip();
+    expectEntriesKept();
+    await save.reply(SAVED);
+    expect(await screen.findByText('Saved order page')).toBeInTheDocument();
+  });
+
+  // Staff can still add a "#" by hand, and the router cannot hold that move, so no warning opens.
+  it('a "#" added to the address while a save is pending keeps no result for a later warning', async () => {
     await openInBrowser('from another page');
     const save = await send('Save as Draft');
     await act(async () => {
-      skipLink().click();
-      await vi.waitFor(() => expect(router.state.location.hash).toBe('#main-content'));
+      screen.getByRole('link', { name: 'Plain section link' }).click();
+      await vi.waitFor(() => expect(router.state.location.hash).toBe('#section'));
       await save.reply(SAVED);
     });
     expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
+    expect(router.state.location.pathname).toBe('/purchase-orders/new');
     await fillForm();
     leaveFor('Elsewhere');
     expect(await prompt()).toHaveTextContent('The changes you made on this page will be lost.');

@@ -221,6 +221,8 @@ export const RpcErrorCodes = {
   BRAND_PICKS_CHANGED: 'BRAND_PICKS_CHANGED',
   INVOICE_POSTED: 'INVOICE_POSTED',
   COST_BASIS_REQUIRED: 'COST_BASIS_REQUIRED',
+  // No-cost items (20270501100000): the line's price is not $0.
+  PRICE_FIXED_AT_ZERO: 'PRICE_FIXED_AT_ZERO',
   COST_BASIS_CENTS_REQUIRED: 'COST_BASIS_CENTS_REQUIRED',
   DRAW_ALLOCATION_MISMATCH: 'DRAW_ALLOCATION_MISMATCH',
   // Same migration: a draw line that matches no booked price tier, and a tier

@@ -23,6 +23,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 
+const mockProfile = vi.hoisted(() => ({ value: { id: 'user-1', role: 'admin', full_name: 'Test Admin', denied_pages: [] as string[] } }));
 const {
   mockFrom,
   mockRpc,
@@ -125,7 +126,7 @@ vi.mock('../lib/db', async (orig) => {
   };
 });
 vi.mock('../contexts/AuthContext', () => ({
-  useAuth: () => ({ profile: { id: 'user-1', role: 'admin', full_name: 'Test Admin' }, role: 'admin' }),
+  useAuth: () => ({ profile: mockProfile.value, role: mockProfile.value.role }),
 }));
 vi.mock('../components/ui/Toast', () => ({ useToast: () => ({ toast: mockToast }) }));
 vi.mock('react-router-dom', async () => {
@@ -228,6 +229,7 @@ function deferred() {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  mockProfile.value = { id: 'user-1', role: 'admin', full_name: 'Test Admin', denied_pages: [] };
   mockRpc.mockResolvedValue({ data: null, error: null });
   mockLoadActiveJobSourceVendors.mockResolvedValue({ available: true, vendors: [] });
   mockLoadFieldVendorNames.mockResolvedValue({ available: true, vendors: [] });
@@ -768,6 +770,62 @@ describe('JobDetail cross-record binding', () => {
     expect(screen.queryByText('Applicator License Expired')).toBeNull();
     expect(screen.queryByRole('button', { name: /Assign Anyway/ })).toBeNull();
   });
+
+  it('lets a sales rep continue past the expired-license warning (#3541)', async () => {
+    mockProfile.value = { ...mockProfile.value, role: 'sales_rep' };
+    mockFrom.mockImplementation((table: string) => (table === 'jobs' ? buildChain({ data: JOB_A, error: null })
+      : buildChain({ data: table === 'profile_public_view' ? [{ id: 'app-1', full_name: 'Pat Example', role: 'applicator', is_active: true }] : [], error: null })));
+    mockRpc.mockImplementation((fn: string) => Promise.resolve(fn === 'save_job'
+      ? { data: null, error: LICENSE_EXPIRED_ERROR } : { data: null, error: null }));
+    mountAt('/jobs/job-a');
+    await screen.findByRole('heading', { name: 'J-AAAA-1001' });
+    await screen.findAllByRole('option', { name: 'Pat Example (applicator)' });
+    fireEvent.change(screen.getByRole('option', { name: 'Select applicator...' }).closest('select')!, { target: { value: 'app-1' } });
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: /Save Changes/ })); });
+    await screen.findByText('Applicator License Expired');
+    mockRpc.mockImplementation((fn: string) => Promise.resolve(fn === 'save_job'
+      ? { data: { job_id: 'job-a' }, error: null } : { data: null, error: null }));
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: /Assign Anyway/ })); });
+    await waitFor(() => expect(mockRpc).toHaveBeenCalledWith('assign_job_applicator',
+      expect.objectContaining({ p_job_id: 'job-a', p_applicator_id: 'app-1', p_license_override: true })));
+  });
+
+  it.each([[false], [true]])('still assigns the applicator when the crew/loader change is refused; assign fails: %s (#3541)', async (assignFails) => {
+    mockProfile.value = { ...mockProfile.value, role: 'sales_rep' };
+    mockFrom.mockImplementation((table: string) => (table === 'jobs' ? buildChain({ data: JOB_A, error: null })
+      : buildChain({ data: table === 'profile_public_view' ? [{ id: 'app-1', full_name: 'Pat Example', role: 'applicator', is_active: true }] : [], error: null })));
+    mockRpc.mockImplementation((fn: string) => Promise.resolve(fn === 'save_job'
+      ? { data: null, error: LICENSE_EXPIRED_ERROR } : { data: null, error: null }));
+    mountAt('/jobs/job-a');
+    await screen.findByRole('heading', { name: 'J-AAAA-1001' });
+    await screen.findAllByRole('option', { name: 'Pat Example (applicator)' });
+    fireEvent.change(screen.getByRole('option', { name: 'Select applicator...' }).closest('select')!, { target: { value: 'app-1' } });
+    fireEvent.change(screen.getByPlaceholderText('e.g. 15'), { target: { value: '15' } });
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: /Save Changes/ })); });
+    await screen.findByText('Applicator License Expired');
+    mockRpc.mockImplementation((fn: string) => Promise.resolve(
+      fn === 'save_job' ? { data: { job_id: 'job-a' }, error: null }
+        : fn === 'edit_jobs' ? { data: { updated: [], cancelled: [], deleted: [], skipped: [{ id: 'job-a', reason: 'billed' }] }, error: null }
+          : fn === 'assign_job_applicator' ? (assignFails ? { data: null, error: { code: 'P0001', message: 'refused' } } : { data: { success: true }, error: null })
+            : { data: null, error: null }));
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: /Assign Anyway/ })); });
+    await waitFor(() => expect(mockRpc).toHaveBeenCalledWith('assign_job_applicator',
+      expect.objectContaining({ p_job_id: 'job-a', p_applicator_id: 'app-1', p_license_override: true })));
+    await waitFor(() => expect(mockToast).toHaveBeenCalledWith('error', expect.stringMatching(assignFails
+      ? /applicator change failed.*Also, the crew\/loader settings did not save/
+      : /Job saved and the applicator was assigned, but the crew\/loader settings did not save/)));
+    expect(mockToast).not.toHaveBeenCalledWith('success', 'Job saved');
+  });
+
+  it.each([[[], true], [['dispatch'], false], [['reports'], true]])(
+    'offers Dispatch Locations to a rep with %j hidden: %s (#3544)', async (denied, offered) => {
+      mockProfile.value = { ...mockProfile.value, role: 'sales_rep', denied_pages: denied };
+      mockFrom.mockImplementation((table: string) => (table === 'jobs'
+        ? buildChain({ data: JOB_A, error: null }) : buildChain({ data: [], error: null })));
+      mountAt('/jobs/job-a');
+      await screen.findByRole('heading', { name: 'J-AAAA-1001' });
+      expect(screen.queryByRole('button', { name: /Dispatch Locations/ }) !== null).toBe(offered);
+    });
 
   it('closes an already-open license override prompt when the operator changes job', async () => {
     // The companion to the test above. There the rejection lands LATE and must not raise the

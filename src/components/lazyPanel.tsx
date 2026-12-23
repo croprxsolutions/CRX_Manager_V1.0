@@ -11,9 +11,11 @@ export function lazyPanel<P extends object>(
   sectionId?: string,
 ): ComponentType<P> {
   const Panel = lazy(load) as unknown as ComponentType<P>;
-  return (props) => (
-    <ErrorBoundary inline sectionId={sectionId}>
-      <Panel {...props} />
-    </ErrorBoundary>
-  );
+  return function LazyPanel(props) {
+    return (
+      <ErrorBoundary inline sectionId={sectionId}>
+        <Panel {...props} />
+      </ErrorBoundary>
+    );
+  };
 }

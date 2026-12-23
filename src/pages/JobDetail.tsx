@@ -70,7 +70,7 @@ import {
   type GuardrailMode,
 } from '../lib/labelGuardrailSetting';
 import { computeSeason } from '../utils/season';
-import { RecipeFixedTotals } from '../components/jobs/RecipeFixedTotals';
+import { RecipeFixedTotals, needsTotalChoice, type RecipeTotalChoices } from '../components/jobs/RecipeFixedTotals';
 import { recipeItemToChemRowSeed, chemRowsToRecipeItems, recipeItemDefect, getLastRecipeId, setLastRecipeId } from '../lib/recipeHelpers';
 import { getStatedTierPriceCents } from '../lib/quoteCalc';
 import { programItemToChemRowSeed, parseCropPrograms, orderProgramsForJob, type CropProgram } from '../lib/cropProgramHelpers';
@@ -348,8 +348,6 @@ interface ChemRow {
    *  chemRowDefects mirror then shows the disagreement on the row instead of
    *  letting save_job roll the whole save back. */
   driver?: 'rate' | 'qty';
-  /** Loaded from a recipe that states only a total; cleared once a rate is typed. Not saved with the job. */
-  recipe_total_only?: boolean;
 }
 
 interface FieldRow {
@@ -619,7 +617,7 @@ const isBlankOrZeroAmount = (raw: string) => raw === '' || (isExactDecimalText(r
 const BLANK_PRODUCT_FIELDS = {
   product_name: '', quantity: '0', unit: '', rate_per_acre: '', rate_unit: '', driver: undefined,
   cost_per_unit_cents: '0', price_per_unit_cents: '0', rei_hours: '', phi_days: '', vendor: '',
-  customer_supplied: false, source_vendor_id: null, recipe_total_only: undefined,
+  customer_supplied: false, source_vendor_id: null,
 } satisfies Partial<ChemRow>;
 
 function convertedCatalogCostText(
@@ -2318,7 +2316,7 @@ export default function JobDetail() {
   const chemLoadTicketRef = useRef(0);
   const chemLoadBasisRef = useLatestRef({ customerId, chemRows, fieldRows });
   /** Save as Recipe: the lines stored as a fixed total instead of a rate, by row index. */
-  const [recipeFixedTotals, setRecipeFixedTotals] = useState<ReadonlySet<number>>(new Set());
+  const [recipeTotalChoices, setRecipeTotalChoices] = useState<RecipeTotalChoices>({});
   // 'replace' wipes the current chem lines; 'append' merges the recipe in (so a
   // recipe can be loaded WITHOUT discarding hand-entered lines). Client-side, so
   // it never touches unrelated job data and works on a brand-new unsaved job.
@@ -4432,6 +4430,9 @@ export default function JobDetail() {
     const ticket = ++chemLoadTicketRef.current;
     const started = chemLoadBasisRef.current;
     const isCurrent = () => ticket === chemLoadTicketRef.current;
+    // An overtaken load can no longer clear its own spinner.
+    setLoadingRecipe(false);
+    setLoadingProgram(false);
     setBusy(true);
     return {
       problem: (): string | null => {
@@ -4467,6 +4468,9 @@ export default function JobDetail() {
     if (error) throw error;
     const found = await withAdminCosts('products', (data || []) as unknown as Product[], isAdmin);
     found.forEach((p) => byId.set(p.id, p));
+    if (missingIds.some((id) => !byId.has(id))) {
+      throw new Error('One of its products is no longer in the catalog, so nothing was loaded. Remove that product from it, then load it again.');
+    }
     keepDiscontinuedProducts(found);
     return byId;
   };
@@ -4599,7 +4603,12 @@ export default function JobDetail() {
   const handleSaveAsRecipe = async () => {
     if (!profile) return;
     if (!newRecipeName.trim()) { toast('error', 'Recipe name is required'); return; }
-    const recipeRows = chemRows.map((row, i) => ({ ...row, recipe_total_only: recipeFixedTotals.has(i) }));
+    const recipeRows = chemRows.map((row, i) => ({ ...row, recipe_total_only: recipeTotalChoices[i] === 'total' }));
+    const unchosen = chemRows.find((row, i) => needsTotalChoice(row) && !recipeTotalChoices[i]);
+    if (unchosen) {
+      toast('error', `Choose how "${unchosen.product_name || 'a chemical line'}" is used on the next job: the same total, or its rate per acre.`);
+      return;
+    }
     const acres = sumAcresExact(fieldRows);
     for (const [i, row] of recipeRows.entries()) {
       const hazard = chemBillingHazards.get(i);
@@ -4899,7 +4908,6 @@ export default function JobDetail() {
       const replacesProduct = key === 'product_id' && updated[i].product_id !== '' && updated[i].product_id !== value;
       updated[i] = { ...updated[i], ...(replacesProduct ? BLANK_PRODUCT_FIELDS : {}), [key]: value };
     }
-    if (key === 'rate_per_acre') updated[i].recipe_total_only = undefined;
     if (key === 'cost_per_unit_cents' || lineUnitChanged || key === 'product_id') {
       updated[i].catalog_cost_per_line_unit_dollars = null;
       updated[i].cost_manually_entered = key === 'cost_per_unit_cents';
@@ -5654,11 +5662,11 @@ export default function JobDetail() {
               )}
               {canEdit && (
                 <Button icon={<BookmarkPlus className="w-4 h-4" />} size="sm" variant="secondary"
-                  disabled={chemRowsToRecipeItems(chemRows).length === 0}
+                  disabled={chemRowsToRecipeItems(chemRows).length === 0 || loadingRecipe || loadingProgram}
                   onClick={() => {
                     saveRecipeIdem.resetKey();
                     setNewRecipeName('');
-                    setRecipeFixedTotals(new Set(chemRows.flatMap((c, i) => (c.recipe_total_only && c.driver === 'qty' ? [i] : []))));
+                    setRecipeTotalChoices({});
                     setShowSaveRecipeModal(true);
                   }}
                   title="Save the current chemical lines as a reusable recipe">
@@ -6495,7 +6503,7 @@ export default function JobDetail() {
               placeholder="e.g., Corn Pre-Emerge Standard"
             />
           </div>
-          <RecipeFixedTotals rows={chemRows} fixed={recipeFixedTotals} onChange={setRecipeFixedTotals} />
+          <RecipeFixedTotals rows={chemRows} choices={recipeTotalChoices} onChange={setRecipeTotalChoices} disabled={savingRecipe} />
           <p className="text-xs text-secondary">
             {chemRowsToRecipeItems(chemRows).length} product{chemRowsToRecipeItems(chemRows).length === 1 ? '' : 's'} will be saved.
           </p>

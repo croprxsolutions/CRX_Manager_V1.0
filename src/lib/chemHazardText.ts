@@ -11,7 +11,7 @@ export function chemHazardText(hazard: ChemBillingHazard, total: string | number
   const overBill = hazard.billedRatio && hazard.billedRatio > 1
     ? ` — invoicing it would charge about ${fmt4(hazard.billedRatio)}× too much` : '';
   const problem = hazard.reason === 'rate_unit'
-    ? `Its quantity (${total}) is counted in ${hazard.quantityUnit}, but its cost and price are quoted per ${hazard.priceUnit}${overBill}.`
+    ? `Its quantity (${total}) looks counted in ${hazard.quantityUnit}, but its cost and price are quoted per ${hazard.priceUnit}${overBill}.`
     : `Its total (${total} ${unit}) does not match its rate on these acres.`;
   return `${problem} Re-type the rate per acre to work the total out again in ${hazard.priceUnit}, or re-type the total to work out the rate.`;
 }

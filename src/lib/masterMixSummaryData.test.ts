@@ -309,6 +309,28 @@ describe('buildMasterMixSummaryData — per-capacity loads grouping (criterion 3
     expect(Math.round(totalIn(gB) * 10000) / 10000).toBe(200); // Job B's own 200 pt
   });
 
+  /** One 1,000 gal tank; the total is in gallons while the rate is in fluid ounces, as the job screen saves it. */
+  const gallonJob = (name: string, acres: number, rate: number, total: number) => job(name, {
+    job_number: name,
+    fields: [field({ acres })],
+    products: [product({ product_name: 'Trace', rate_per_acre: rate, rate_unit: 'fl oz/ac', total_quantity: total, unit: 'gal', product_form: 'liquid' })],
+  }, { tank_capacity: 1000, carrier_rate_gpa: 10 });
+
+  it('STOCK: small ounce rates totalled in gallons stay apart, so neither tank gets the average', () => {
+    const out = buildMasterMixSummaryData([gallonJob('A', 100, 0.52, 0.4063), gallonJob('B', 100, 0.53, 0.4141)]);
+    expect(out.load_groups.map((g) => g.worksheet.loads[0].products[0].amount)).toEqual([0.4063, 0.4141]);
+  });
+
+  it('the same ounce rate on different acres still combines, although its gallon totals are rounded', () => {
+    const out = buildMasterMixSummaryData([gallonJob('A', 100, 0.52, 0.4063), gallonJob('B', 37, 0.52, 0.1503)]);
+    expect(out.load_groups.map((g) => g.job_numbers)).toEqual([['A', 'B']]);
+  });
+
+  it('STOCK: a rate that does not account for its total is ignored, so the loads follow the totals', () => {
+    const out = buildMasterMixSummaryData([gallonJob('A', 100, 0.52, 0.4063), gallonJob('B', 100, 0.52, 0.8126)]);
+    expect(out.load_groups).toHaveLength(2);
+  });
+
   it('QUANTITY-ONLY lines with the SAME effective concentration DO merge (one valid batch)', () => {
     // Both hand-entered 100 pt on 100 ac (1 pt/ac each) → same effective concentration → merge.
     const a = job('jA', { job_number: 'JOB-A', fields: [field({ acres: 100, sort_order: 0 })], products: [product({ product_name: 'Roundup', rate_per_acre: null, total_quantity: 100, rate_unit: 'pt', unit: 'pt', product_form: 'liquid' })] }, { tank_capacity: 1000, carrier_rate_gpa: 10 });

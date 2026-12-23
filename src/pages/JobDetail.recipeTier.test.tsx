@@ -526,36 +526,47 @@ describe('JobDetail counts, costs and prices a job line in the stock unit (contr
   }
   const TOTAL_ONLY = { quantity: 10, unit: 'Gal', rate_per_acre: null };
 
-  it('STOCK: a copy of a fixed-total recipe stays a fixed total', async () => {
-    serveTables(TIER_1, { ...OUNCES, id: 'prod-1' }, [], JOB_80);
-    serveRecipe(TOTAL_ONLY);
-    await loadRecipe();
-    await waitFor(() => expect(box('Rate/ac').value).toBe('16'));
-    const item = await saveAsRecipe(() => expect(screen.getByRole('checkbox', { name: /always 10 Gal/ })).toBeChecked());
-    expect(item).toMatchObject({ rate_per_acre: null, quantity: 10 });
-  });
+  const choose = (name: RegExp) => fireEvent.click(screen.getByRole('radio', { name }));
 
-  it('STOCK: the same line can be saved by its rate instead, and the dialog says which', async () => {
+  it('STOCK: a line set by its total goes into a recipe only as what the user chose, never by default', async () => {
     serveTables(TIER_1, { ...OUNCES, id: 'prod-1' }, [], JOB_80);
     serveRecipe(TOTAL_ONLY);
     await loadRecipe();
     await waitFor(() => expect(box('Rate/ac').value).toBe('16'));
     const item = await saveAsRecipe(() => {
-      fireEvent.click(screen.getByRole('checkbox', { name: /always 10 Gal/ }));
-      expect(screen.getByRole('checkbox', { name: /16 fl oz per acre/ })).not.toBeChecked();
+      fireEvent.click(screen.getByRole('button', { name: /^Save Recipe$/ }));
+      expect(mockToast).toHaveBeenLastCalledWith('error', expect.stringMatching(/^Choose how/));
+      expect(mockRpc).not.toHaveBeenCalledWith('save_blend_recipe', expect.anything());
+      choose(/10 Gal on every job/);
     });
-    expect(item).toMatchObject({ rate_per_acre: 16, quantity: 10 });
+    expect(item).toMatchObject({ rate_per_acre: null, quantity: 10 });
   });
 
-  it('STOCK: once a rate is typed on it, the line is an ordinary rate line', async () => {
+  it('STOCK: the same line can be saved by its rate instead', async () => {
     serveTables(TIER_1, { ...OUNCES, id: 'prod-1' }, [], JOB_80);
     serveRecipe(TOTAL_ONLY);
     await loadRecipe();
     await waitFor(() => expect(box('Rate/ac').value).toBe('16'));
-    fireEvent.change(box('Rate/ac'), { target: { value: '32' } });
-    fireEvent.change(box('Total Applied'), { target: { value: '30' } });
-    const item = await saveAsRecipe(() => expect(screen.getByRole('checkbox', { name: /48 fl oz per acre/ })).not.toBeChecked());
+    const item = await saveAsRecipe(() => choose(/16 fl oz per acre/));
+    expect(item).toMatchObject({ rate_per_acre: 16, quantity: 10 });
+  });
+
+  it('a line set by its rate is not asked about', async () => {
+    serveTables(TIER_1, { ...OUNCES, id: 'prod-1' }, [], JOB_80);
+    serveRecipe(TOTAL_ONLY);
+    await loadRecipe();
+    await waitFor(() => expect(box('Rate/ac').value).toBe('16'));
+    fireEvent.change(box('Rate/ac'), { target: { value: '48' } });
+    const item = await saveAsRecipe(() => expect(screen.queryByRole('radio')).toBeNull());
     expect(item).toMatchObject({ rate_per_acre: 48, quantity: 30 });
+  });
+
+  it('a recipe naming a product that no longer exists is not loaded in part', async () => {
+    serveTables(TIER_1, { ...OUNCES, id: 'prod-other', product_name: 'Other' }, [], JOB_80);
+    serveRecipe({}, () => buildChain({ data: [], error: null }));
+    await loadRecipe();
+    await waitFor(() => expect(mockToast).toHaveBeenCalledWith('error', expect.stringMatching(/no longer in the catalog, so nothing was loaded/)));
+    expect(screen.queryByText('Rate/ac')).toBeNull();
   });
 
   it('STOCK: a cancelled recipe load never fills the grid, even when its products arrive later', async () => {
@@ -579,8 +590,12 @@ describe('JobDetail counts, costs and prices a job line in the stock unit (contr
     const lookup = vi.fn(() => new Promise((resolve) => { answer = resolve; }));
     serveRecipe({}, lookup);
     await openChemicalLine();
+    await pickProduct(/Other/);
+    await waitFor(() => expect(screen.getByRole('button', { name: /Save as Recipe/ })).toBeEnabled());
     fireEvent.click(await screen.findByRole('button', { name: /Use Last Recipe/ }));
     await waitFor(() => expect(lookup).toHaveBeenCalled());
+    // What the recipe keeps is chosen by line, so it cannot be chosen while the lines may be replaced.
+    expect(screen.getByRole('button', { name: /Save as Recipe/ })).toBeDisabled();
     fireEvent.change(box('Total Applied'), { target: { value: '7' } });
     await act(async () => { answer({ data: [{ ...OUNCES, id: 'prod-1' }], error: null }); });
     localStorage.removeItem('crx-last-recipe-id');

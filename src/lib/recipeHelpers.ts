@@ -42,8 +42,6 @@ export interface RecipeChemRowSeed {
   vendor: string;
   /** The side the recipe states: a later acreage change re-derives the other one. */
   driver: 'rate' | 'qty';
-  /** The recipe states only a total. The job works out a rate for it, which is not the recipe's. */
-  recipe_total_only?: boolean;
 }
 
 /** The minimal chem-row shape needed to build a save_blend_recipe p_items entry. */
@@ -124,7 +122,6 @@ export function recipeItemToChemRowSeed(
     warehouse: '',
     vendor: product?.vendor || '',
     driver: hasRate ? 'rate' : 'qty',
-    recipe_total_only: !hasRate,
   };
 }
 
@@ -172,7 +169,7 @@ function recipeAmountDefect(rate: string, quantity: number, unit: string): strin
  * stores a number the job itself could not save, or one whose unit is unknown.
  */
 export function recipeItemDefect(
-  row: RecipeItemSource & { rate_unit: string; driver?: 'rate' | 'qty' },
+  row: RecipeItemSource & { rate_unit: string; driver?: 'rate' | 'qty'; customer_supplied?: boolean },
   form: ProductForm | null,
   product?: { inventory_unit?: string | null },
 ): string | null {
@@ -182,7 +179,9 @@ export function recipeItemDefect(
   const bad = amounts.find(([, text]) => text.trim() !== '' && !(isExactDecimalText(text) && Number(text) >= 0));
   if (bad) return `its ${bad[0]} is not a plain number`;
   const price = row.price_per_unit_cents.trim();
-  if (price !== '' && !(/^\d+$/.test(price) && Number.isSafeInteger(Number(price)))) return 'its price is not a whole number of cents';
+  // The recipe would store a blank price as 0, which loads as the catalog price. The job refuses it too.
+  if (price === '' && !row.customer_supplied) return 'its price is blank';
+  if (price !== '' && !(/^\d+(\.0*)?$/.test(price) && Number.isSafeInteger(Number(price)))) return 'its price is not a whole number of cents';
   if (row.rate_per_acre.trim() !== '') {
     if (!row.rate_unit.trim()) return 'its rate has no unit';
     if (!chemUnitSizes(row.rate_unit, row.unit, form)) return `its rate in ${row.rate_unit} cannot be converted to ${row.unit}`;

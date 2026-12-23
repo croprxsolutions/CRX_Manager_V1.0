@@ -596,7 +596,7 @@ describe('JobDetail — billing-hazard guard is wired, not just implemented', ()
     await clickSave(save);
     await waitFor(() => {
       const errors = mockToast.mock.calls.filter((c) => c[0] === 'error').map((c) => String(c[1]));
-      expect(errors.some((m) => /is counted in dry oz/i.test(m) && /re-type the rate/i.test(m))).toBe(true);
+      expect(errors.some((m) => /looks counted in dry oz/i.test(m) && /re-type the rate/i.test(m))).toBe(true);
     }, { timeout: 15000 });
 
     const rate = screen.getByText('Rate/ac').nextElementSibling as HTMLInputElement;

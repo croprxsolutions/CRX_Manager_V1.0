@@ -44,6 +44,7 @@
  * React- and jsPDF-free so the aggregation + grouping are unit-tested in isolation; the
  * PDF layout lives in masterMixSummaryPdf.ts.
  */
+import { chemUnitSizes } from './chemCalculator';
 import type { ProductForm, ProductWeight, WeightUnitFactors } from '../types';
 import type { ApplicatorSheetData } from './applicatorSheetData';
 import { fmtNum } from './applicatorSheetData';
@@ -251,6 +252,19 @@ function rowWeightText(lines: ApplicatorSheetData['products'], weights: MasterMi
 }
 
 /**
+ * Amount per acre in the total's own unit, precise enough that two different rates never look alike: 0.52 and
+ * 0.53 fl oz/ac are 0.0040625 and 0.0041406 gal/ac. A total is stored to 4 decimals, so the same rate on
+ * different acres would come out slightly different; when the line's rate accounts for the total, the rate is used.
+ */
+function concentrationKey(p: ApplicatorSheetData['products'][number], acres: number): string {
+  const total = p.total_applied as number;
+  const sizes = p.rate_per_acre == null ? null : chemUnitSizes(p.rate_unit, p.total_unit, p.product_form);
+  const fromRate = sizes && p.rate_per_acre != null ? (p.rate_per_acre * sizes.from) / sizes.to : null;
+  const explained = fromRate != null && Math.abs(fromRate * acres - total) <= 0.0000501;
+  return (explained ? fromRate : total / acres).toPrecision(9);
+}
+
+/**
  * An order-independent signature of a job's TANK RECIPE — the set of (product, unit,
  * EFFECTIVE per-acre concentration) it mixes. Two jobs with the SAME signature have an
  * identical tank mix, so combining their loads into one scaled-up batch is exact; a
@@ -277,7 +291,7 @@ function recipeSignature(products: ApplicatorSheetData['products'], totalAcres: 
       const unit = (p.total_unit ?? '').trim();
       // Effective per-acre concentration drives the load split — derive it from the total
       // and the acre basis, falling back to the raw total when there is no acre basis.
-      const effRate = acres > 0 ? round4((p.total_applied as number) / acres) : `q${round4(p.total_applied as number)}`;
+      const effRate = acres > 0 ? concentrationKey(p, acres) : `q${round4(p.total_applied as number)}`;
       // NUL-delimited (not "|"): a product name could in principle contain a pipe, which
       // would let two distinct recipes collide into one signature (Codex P2 sibling case).
       // The same product identity the load groups combine by, so two products sharing a name never share loads.

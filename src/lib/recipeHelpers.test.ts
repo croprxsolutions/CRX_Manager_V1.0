@@ -198,9 +198,11 @@ describe('recipeItemDefect', () => {
     product_id: PROD_ID, product_name: 'Roundup', quantity: '20', unit: 'Gal', rate_per_acre: '32',
     rate_unit: 'fl oz/ac', price_per_unit_cents: '2700', driver: 'rate' as const,
   };
-  it('accepts a line the job could save, with or without a price or rate', () => {
+  it('accepts a line the job could save, with or without a rate', () => {
     expect(recipeItemDefect(row, 'liquid')).toBeNull();
-    expect(recipeItemDefect({ ...row, price_per_unit_cents: '' }, 'liquid')).toBeNull();
+    // The job reads 2700.0 as 2700 cents, and a customer-supplied line needs no price.
+    expect(recipeItemDefect({ ...row, price_per_unit_cents: '2700.0' }, 'liquid')).toBeNull();
+    expect(recipeItemDefect({ ...row, price_per_unit_cents: '', customer_supplied: true }, 'liquid')).toBeNull();
     expect(recipeItemDefect({ ...row, rate_per_acre: '', driver: 'qty' }, 'liquid')).toBeNull();
     expect(recipeItemDefect({ ...row, product_id: '', unit: '' }, 'liquid')).toBeNull();
   });
@@ -214,6 +216,7 @@ describe('recipeItemDefect', () => {
     expect(recipeItemDefect({ ...row, quantity: '-1' }, 'liquid')).toMatch(/not a plain number/);
     expect(recipeItemDefect({ ...row, quantity: '1.00001' }, 'liquid')).toMatch(/4 decimal/);
     expect(recipeItemDefect({ ...row, price_per_unit_cents: '27.5' }, 'liquid')).toMatch(/whole number of cents/);
+    expect(recipeItemDefect({ ...row, price_per_unit_cents: '' }, 'liquid')).toMatch(/price is blank/);
     expect(recipeItemDefect({ ...row, rate_per_acre: '0' }, 'liquid')).toMatch(/rate is 0/);
   });
   it('refuses a unit the product could never be invoiced in', () => {

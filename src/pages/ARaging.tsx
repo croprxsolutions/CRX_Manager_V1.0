@@ -37,6 +37,7 @@ import { escapeHtml } from '../lib/proofNotification';
 import { buildStatementEmailContent } from '../lib/statementEmail';
 import { sanitizeError } from '../lib/errorSanitizer';
 import { getStatementAccountPosition, reminderCoveredByCredit } from '../lib/statementBalance';
+import { setStatementDownload, useStatementDownloadLock } from '../lib/statementDownloadLock';
 import { logActivity } from '../lib/activityLogger';
 import { unavailableReasonText } from '../lib/historicalBalanceReasons';
 import ConfirmModal from '../components/ui/ConfirmModal';
@@ -146,7 +147,8 @@ export default function ARaging() {
   const [loading, setLoading] = useState(true);
   const [showFinanceChargePreview, setShowFinanceChargePreview] = useState(false);
   const [showStatementDialog, setShowStatementDialog] = useState(false);
-  const [printingStatement, setPrintingStatement] = useState(false);
+  // One statement download at a time across remounts (a tab switch must not free it): see statementDownloadLock.
+  const { single: printingStatement, batch: batchPrinting } = useStatementDownloadLock();
   const [printCustomerId, setPrintCustomerId] = useState<string | null>(null);
   const [printCustomerName, setPrintCustomerName] = useState('');
   // The date of the screen Print Statement was opened from: the aging table's as-of date,
@@ -161,7 +163,6 @@ export default function ARaging() {
   const [lastEmailedAt, setLastEmailedAt] = useState<Map<string, string> | null>(null);
   const [lastEmailedFailed, setLastEmailedFailed] = useState(false);
   const [showBatchStatementDialog, setShowBatchStatementDialog] = useState(false);
-  const [batchPrinting, setBatchPrinting] = useState(false);
   // One statement download at a time, single or batch: both can save the same farm, date and file name.
   const statementBusy = printingStatement || batchPrinting;
 
@@ -646,7 +647,7 @@ export default function ARaging() {
       },
       toast,
       successMessage: `Statement downloaded for ${printCustomerName}`,
-      setLoading: setPrintingStatement,
+      setLoading: setStatementDownload('single'),
       sentryTag: 'print_statement',
     });
   };
@@ -708,7 +709,7 @@ export default function ARaging() {
       },
       toast,
       successMessage: 'Downloaded batch statement(s)',
-      setLoading: setBatchPrinting,
+      setLoading: setStatementDownload('batch'),
       sentryTag: 'batch_print_statements',
     });
   };

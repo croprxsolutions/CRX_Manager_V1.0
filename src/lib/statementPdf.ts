@@ -183,25 +183,29 @@ function drawFirstPageHeader(ctx: Ctx, company: CompanyInfo, drawLogo: LogoDrawe
   const rx = pageW - M - RIGHT_COL_W;
   const rows: Array<[string, string]> = [['Date', fmtDate(ctx.asOfDate)], ['Acct Nbr', c.account_number ?? ''], ['Terms', c.payment_terms ?? '']];
   doc.setFontSize(7.5);
+  // Saved terms are free text and print in full (Sol round 4 LOW 7): their extra lines push the Balance box down.
+  const termLines = doc.splitTextToSize(c.payment_terms ?? '', RIGHT_COL_W - 50) as string[];
+  const shift = Math.max(0, termLines.length - 1) * 9;
   rows.forEach(([label, value], i) => {
     doc.setFont('helvetica', 'bold');
     doc.text(label, rx, 44 + i * 10);
     doc.setFont('helvetica', 'normal');
-    doc.text(oneLine(doc, value, RIGHT_COL_W - 50), rx + 50, 44 + i * 10);
+    if (label === 'Terms') termLines.forEach((line, j) => doc.text(line, rx + 50, 44 + i * 10 + j * 9));
+    else doc.text(oneLine(doc, value, RIGHT_COL_W - 50), rx + 50, 44 + i * 10);
   });
-  drawBalanceBox(doc, rx, 69, RIGHT_COL_W, pos.netAccountPositionCents);
+  drawBalanceBox(doc, rx, 69 + shift, RIGHT_COL_W, pos.netAccountPositionCents);
   const after = [
     pos.openCreditCents > 0 ? `${less(pos.openCreditCents)} unapplied credit memos` : '',
     pos.availablePrepayCents > 0 ? `${less(pos.availablePrepayCents)} available prepayment` : '',
   ].filter(Boolean);
-  let rightBottom = 92;
+  let rightBottom = 92 + shift;
   if (after.length) {
     doc.setFont('helvetica', 'normal');
     doc.setFontSize(7);
     doc.setTextColor(...MUTED);
     const noteLines = doc.splitTextToSize(`After ${after.join(' and ')}`, RIGHT_COL_W) as string[];
-    noteLines.forEach((line, i) => doc.text(line, pageW - M, 97 + i * 9, { align: 'right' }));
-    rightBottom = 97 + noteLines.length * 9;
+    noteLines.forEach((line, i) => doc.text(line, pageW - M, 97 + shift + i * 9, { align: 'right' }));
+    rightBottom = 97 + shift + noteLines.length * 9;
   }
 
   // The mailing block, placed for a window envelope.
@@ -328,9 +332,15 @@ function withReference(a: DetailedStatementActivity): string {
   const ref = norm(a.reference ?? '').replace(/^#\s*/, '');
   if (!ref) return a.description;
   const desc = norm(a.description);
-  const said = desc.endsWith(`#${ref}`) || desc === ref || (a.kind === 'credit' && desc.split(' ').includes(ref));
-  return said ? a.description : `${a.description} \u00b7 ${ref}`;
+  // A reference is free text (a pasted bank remittance can run to pages): print at most REF_MAX characters of it, so
+  // one row always fits on a page with its amount (Sol round 4 MED 3).
+  const shown = ref.length > REF_MAX ? `${ref.slice(0, REF_MAX - 1)}\u2026` : ref;
+  if (desc.endsWith(`#${ref}`)) return `${desc.slice(0, desc.length - ref.length)}${shown}`;
+  if (desc === ref) return shown;
+  if (a.kind === 'credit' && desc.split(' ').includes(ref)) return a.description;
+  return `${a.description} \u00b7 ${shown}`;
 }
+const REF_MAX = 60;
 
 /** The invoice's activity rows (summary rows have no date) and its Net Due. */
 function closingRows(tx: DetailedStatementTransaction): RowInput[] {
@@ -341,10 +351,10 @@ function closingRows(tx: DetailedStatementTransaction): RowInput[] {
     { content: withReference(a), colSpan: 2, styles: rowStyle },
     { content: exactMoney(a.amount_cents), styles: rowStyle },
   ]);
-  // A finance charge linked to this invoice is shown for information only; it is not part of its Net Due. A
-  // finance-charge invoice (a misc charge, linked to its own finance_charges row) IS the charge: no second line.
+  // A finance charge linked to this invoice is shown for information only; it is not part of its Net Due. The
+  // database leaves out a finance-charge invoice's own (self-linked) charge, so any misc charge shows a linked one.
   const muted = { ...rowStyle, textColor: MUTED };
-  const finance: RowInput[] = tx.finance_charge_cents > 0 && tx.invoice_type !== 'misc_charge' ? [[
+  const finance: RowInput[] = tx.finance_charge_cents > 0 ? [[
     { content: 'FIN', styles: muted },
     { content: '', styles: muted },
     { content: 'Finance charges (not included in Net Due)', colSpan: 2, styles: muted },

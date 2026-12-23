@@ -1,6 +1,15 @@
 import { describe, it, expect } from 'vitest';
-import { getStatementAccountPosition, reminderCoveredByCredit, statementAging4 } from './statementBalance';
+import { getStatementAccountPosition as gate, reminderCoveredByCredit, statementAging4 } from './statementBalance';
 import type { DetailedStatementData } from '../types';
+
+// Most cases here are not about aging: a payload without one gets aging that matches its open total. The aging
+// gate itself (Sol round 4 MED 2) is tested against `gate` directly below.
+const getStatementAccountPosition = (data: DetailedStatementData, request?: Parameters<typeof gate>[1]) => {
+  const d = data as Partial<DetailedStatementData> | null;
+  return gate((d && typeof d === 'object' && d.aging === undefined ? { ...d, aging: {
+    current_cents: d.outstanding_balance_cents, days_30_cents: 0, days_60_cents: 0, days_90_cents: 0, over_120_cents: 0,
+  } } : data) as DetailedStatementData, request);
+};
 
 /**
  * getStatementAccountPosition is the fail-closed gate between a statement RPC
@@ -284,5 +293,33 @@ describe('reminderCoveredByCredit (dunning hold, D1=B)', () => {
     expect(reminderCoveredByCredit(10_000, 4_000, 5_999)).toBe(false);
     expect(reminderCoveredByCredit(10_000, 0, 0)).toBe(false);
     expect(reminderCoveredByCredit(0, 5_000, 5_000)).toBe(false);
+  });
+});
+
+describe('getStatementAccountPosition aging buckets (Sol round 4 MED 2)', () => {
+  const aging = (c: unknown, d30: unknown = 0, d60: unknown = 0, d90: unknown = 0, d120: unknown = 0) => ({
+    current_cents: c, days_30_cents: d30, days_60_cents: d60, days_90_cents: d90, over_120_cents: d120,
+  });
+  const at = (a: unknown) => ({ ...base, aging: a }) as unknown as DetailedStatementData;
+  const max = Number.MAX_SAFE_INTEGER;
+
+  it('accepts buckets that add up exactly to the open-invoice total, at the largest safe amounts too', () => {
+    expect(() => gate(at(aging(100_00, 50_00, 50_00, 25_00, 25_00)))).not.toThrow();
+    const big = { ...base, outstanding_balance_cents: max, open_credit_cents: 0, net_account_position_cents: max, amount_due_cents: max };
+    expect(() => gate({ ...big, aging: aging(max - 3, 1, 1, 1, 0) } as unknown as DetailedStatementData)).not.toThrow();
+    expect(() => gate({ ...big, aging: aging(max - 3, 1, 1, 1, 1) } as unknown as DetailedStatementData)).toThrow(/balance disclosure is not ready/);
+  });
+
+  it.each([
+    ['buckets that sum to more than the open total', aging(250_00, 1)],
+    ['buckets that sum to less', aging(249_99)],
+    ['no open invoices but $100.00 aged', aging(100_00)],
+    ['a missing bucket', { current_cents: 250_00, days_30_cents: 0, days_60_cents: 0, days_90_cents: 0 }],
+    ['a fractional bucket', aging(249_99.5, 0.5)],
+    ['a bucket as text', aging('250_00')],
+    ['no aging at all', undefined],
+  ])('refuses %s', (label, a) => {
+    const data = label.startsWith('no open') ? { ...at(a), outstanding_balance_cents: 0, open_credit_cents: 0, net_account_position_cents: 0, amount_due_cents: 0 } : at(a);
+    expect(() => gate(data as DetailedStatementData)).toThrow(/balance disclosure is not ready/);
   });
 });

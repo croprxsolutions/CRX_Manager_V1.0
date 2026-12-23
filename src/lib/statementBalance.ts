@@ -23,6 +23,15 @@ const splitFiguresAreCents = (tx: DetailedStatementData['transactions'][number])
   (tx.shares ?? []).every((s) => centsOrNull(s?.amount_cents) && centsOrNull(s?.price_per_acre_cents)) &&
   centsOrNull(tx.finance_charge_cents);
 
+/** The stub prints "Total open" twice (totals box and aging), so the five aging buckets must be whole cents that
+ *  add up, exactly, to the open-invoice total (Sol round 4 MED 2). */
+const agingAddsUp = (data: DetailedStatementData) => {
+  const a = data.aging;
+  const buckets = a ? [a.current_cents, a.days_30_cents, a.days_60_cents, a.days_90_cents, a.over_120_cents] : [];
+  return buckets.length === 5 && buckets.every(isCents) &&
+    buckets.reduce((sum, c) => sum + BigInt(c), 0n) === BigInt(data.outstanding_balance_cents);
+};
+
 /** What the screen asked for; a payload for anything else is refused (never printed). */
 export type StatementRequest = { customerId: string; asOfDate: string; mode: 'summary' | 'detailed' };
 
@@ -51,6 +60,7 @@ export function getStatementAccountPosition(data: DetailedStatementData, request
     BigInt(data.net_account_position_cents) !== BigInt(gross) - BigInt(credits) ||
     !(data.transactions ?? []).every(activityAddsUp) ||
     !(data.transactions ?? []).every(splitFiguresAreCents) ||
+    !agingAddsUp(data) ||
     (request &&
       (data.customer?.id !== request.customerId ||
         data.as_of_date !== request.asOfDate ||

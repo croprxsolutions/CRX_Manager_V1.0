@@ -3,10 +3,10 @@
  * request is pending, every row's Print Statement button is disabled and no other dialog opens locked by A.
  */
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 
-const H = vi.hoisted(() => ({ toast: vi.fn(), statementCalls: 0 }));
+const H = vi.hoisted(() => ({ toast: vi.fn(), statementCalls: 0, finish: [] as Array<() => void> }));
 
 const reply = (rows: unknown[] = []) => {
   const chain: object = new Proxy({}, {
@@ -17,8 +17,14 @@ const reply = (rows: unknown[] = []) => {
   });
   return chain;
 };
-// A statement request that never finishes: the download stays pending for the whole test.
-const pending = () => ({ then: () => undefined });
+// A statement request that stays pending until the test (or afterEach) finishes it, failing so nothing downloads.
+const pending = () => new Promise((resolve) => {
+  H.finish.push(() => resolve({ data: null, error: { message: 'ZZ test request finished (fake)' } }));
+});
+const finishAll = async () => {
+  for (const f of H.finish.splice(0)) f();
+  await new Promise((r) => setTimeout(r, 0));
+};
 
 const row = (customer_id: string, farm_name: string) => ({
   customer_id, farm_name, current_amount: 10, days_30: 20, days_60: 30, days_90: 40, over_90: 50,
@@ -50,7 +56,11 @@ vi.mock('../components/ui/Toast', () => ({ useToast: () => ({ toast: H.toast }) 
 
 import ARaging from './ARaging';
 
-afterEach(() => cleanup());
+// The lock lives in module scope (it outlives a remount), so every test finishes its downloads.
+afterEach(async () => {
+  cleanup();
+  await act(finishAll);
+});
 
 describe('AR Aging statement print lock', () => {
   it('while A downloads, no row can open another Statement dialog', async () => {
@@ -96,6 +106,30 @@ describe('AR Aging statement print lock', () => {
     await waitFor(() => { for (const b of prints()) expect(b).toBeDisabled(); });
     fireEvent.click(prints()[1]);
     expect(screen.queryByRole('heading', { name: 'Statement' })).toBeNull();
+    expect(H.statementCalls).toBe(1);
+  });
+
+  it('a batch still running after a remount (AR tab switch) keeps Print Statement and Batch Print disabled', async () => {
+    H.statementCalls = 0;
+    const first = render(<MemoryRouter><ARaging /></MemoryRouter>);
+    await screen.findAllByRole('button', { name: 'ZZ Farm B (fake)' });
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Select ZZ Farm A (fake)' }));
+    fireEvent.click(screen.getByRole('button', { name: /Batch Print \(1\)/ }));
+    fireEvent.click(await screen.findByRole('button', { name: /download pdf/i }));
+    await waitFor(() => expect(H.statementCalls).toBe(1));
+    first.unmount();
+
+    render(<MemoryRouter><ARaging /></MemoryRouter>);
+    await screen.findAllByRole('button', { name: 'ZZ Farm B (fake)' });
+    const prints = () => screen.getAllByTitle('Print Statement');
+    for (const b of prints()) expect(b).toBeDisabled();
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Select ZZ Farm A (fake)' }));
+    const batch = () => screen.getByRole('button', { name: /Batch Print \(1\)/ });
+    expect(batch()).toBeDisabled();
+
+    await act(finishAll);
+    await waitFor(() => { for (const b of prints()) expect(b).toBeEnabled(); });
+    expect(batch()).toBeEnabled();
     expect(H.statementCalls).toBe(1);
   });
 });

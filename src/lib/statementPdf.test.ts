@@ -141,6 +141,10 @@ function makeStatementData(overrides: Partial<DetailedStatementData> = {}): Deta
     amount_due_cents: 50000,
     as_of_date: '2026-03-15',
     mode: 'summary',
+    // The gate refuses aging that does not add up to the open total (Sol round 4 MED 2): follow an overridden total.
+    ...(overrides.outstanding_balance_cents != null && !overrides.aging ? { aging: {
+      current_cents: overrides.outstanding_balance_cents, days_30_cents: 0, days_60_cents: 0, days_90_cents: 0, over_120_cents: 0,
+    } } : {}),
     ...overrides,
   };
 }

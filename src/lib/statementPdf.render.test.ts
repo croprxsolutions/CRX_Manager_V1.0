@@ -61,6 +61,8 @@ companyInfo.load.mockResolvedValue(DEFAULT_COMPANY_INFO);
 
 // ── Fake data (the canvas example, renamed) ────────────────────────────────
 
+// The gate refuses aging that does not add up to the open-invoice total (Sol round 4 MED 2).
+const aged = (cents: number) => ({ current_cents: cents, days_30_cents: 0, days_60_cents: 0, days_90_cents: 0, over_120_cents: 0 });
 const pay = (date: string, check: string, cents: number): DetailedStatementActivity => ({
   kind: 'payment', date, reference: check, description: `Payment received: Check #${check}`, amount_cents: cents, is_summary: false,
 });
@@ -157,6 +159,17 @@ describe('condensed statement (canvas StmtCondP1/P2)', () => {
     expect(allText).not.toContain('120+ days');
   });
 
+  it('prints saved payment terms in full, wrapped, with the Balance box below them', async () => {
+    const terms = 'Net 30 from delivery, except December invoices (fake) are due January 31 of the next year';
+    const { seen, pageText } = await render({ ...canvasStatement, customer: { ...canvasStatement.customer, payment_terms: terms } });
+    const termEntries = seen.filter((e) => e.page === 1 && terms.includes(e.text) && e.text.length > 3 && e.y < 120);
+    expect(termEntries.length).toBeGreaterThan(1);
+    expect(termEntries.map((e) => e.text).join(' ')).toBe(terms);
+    const balance = seen.find((e) => e.page === 1 && e.text === 'Balance')!;
+    expect(balance.y).toBeGreaterThan(Math.max(...termEntries.map((e) => e.y)) + 5);
+    expect(pageText(1)).toContain('Balance $16,282.61');
+  });
+
   it('prints each invoice, then its activity rows, then its Net Due', async () => {
     const { pageText } = await render(canvasStatement);
     const p1 = pageText(1);
@@ -192,7 +205,7 @@ describe('condensed statement (canvas StmtCondP1/P2)', () => {
           kind: 'payment', date: null, reference: null, description: 'Earlier payments (not itemised)', amount_cents: -2_000, is_summary: true,
         }],
       })],
-      outstanding_balance_cents: 7_000, open_credit_cents: 0, net_account_position_cents: 7_000, amount_due_cents: 7_000,
+      outstanding_balance_cents: 7_000, open_credit_cents: 0, net_account_position_cents: 7_000, amount_due_cents: 7_000, aging: aged(7_000),
     };
     const { pageText } = await render(data);
     expect(pageText(1)).toContain('-$10.00 Payment Earlier payments (not itemised) -$20.00 Net Due (INV-S): $70.00');
@@ -206,7 +219,7 @@ describe('condensed statement (canvas StmtCondP1/P2)', () => {
           kind: 'payment', date: '2026-08-03', reference: 'ACH-397', description: 'Payment received: ACH', amount_cents: -2_000, is_summary: false,
         }],
       })],
-      outstanding_balance_cents: 7_000, open_credit_cents: 0, net_account_position_cents: 7_000, amount_due_cents: 7_000,
+      outstanding_balance_cents: 7_000, open_credit_cents: 0, net_account_position_cents: 7_000, amount_due_cents: 7_000, aging: aged(7_000),
     };
     const { allText } = await render(data);
     expect(allText).toContain('Payment received: ACH \u00b7 ACH-397 -$20.00');
@@ -231,7 +244,7 @@ describe('condensed statement (canvas StmtCondP1/P2)', () => {
           row('12  345', 'Returned check #12 345', 100, 'returned_check'),
         ],
       })],
-      outstanding_balance_cents: 8_400, open_credit_cents: 0, net_account_position_cents: 8_400, amount_due_cents: 8_400,
+      outstanding_balance_cents: 8_400, open_credit_cents: 0, net_account_position_cents: 8_400, amount_due_cents: 8_400, aging: aged(8_400),
     };
     const { allText } = await render(data);
     expect(allText).toContain('Payment received: ACH \u00b7 ACH -$10.00');
@@ -247,24 +260,49 @@ describe('condensed statement (canvas StmtCondP1/P2)', () => {
     expect(allText).not.toContain('applied \u00b7 CM');
   });
 
-  it('a finance-charge invoice (a misc charge) is not shown its own charge again; a linked charge on another invoice is', async () => {
+  it('a linked finance charge prints its information line on any invoice, a misc charge too; a charge invoice gets none of its own', async () => {
+    // The database sends 0 for a finance-charge invoice's own (self-linked) charge (Sol round 4 MED 4).
     const charge = invoice('FC-2026-0007', '2026-08-01', 2, 5_000, {
-      invoice_type: 'misc_charge', description: 'Finance charge', crop_type: null, grower_names: null, finance_charge_cents: 5_000,
+      invoice_type: 'misc_charge', description: 'Finance charge', crop_type: null, grower_names: null, finance_charge_cents: 0,
+    });
+    const legacyMisc = invoice('MC-2026-0003', '2026-08-01', 2, 10_000, {
+      invoice_type: 'misc_charge', description: 'Misc charge', crop_type: null, grower_names: null, finance_charge_cents: 1_500,
     });
     const linked = invoice('INV-FC', '2026-08-01', 2, 5_000, {
       invoice_type: 'chemical_sale', description: 'Chemical Sale', grower_names: null, finance_charge_cents: 1_500,
     });
     for (const mode of ['summary', 'detailed'] as const) {
-      const { allText } = await render({ ...small, mode, transactions: [charge, linked], open_credit_cents: 0,
-        outstanding_balance_cents: 10_000, net_account_position_cents: 10_000, amount_due_cents: 10_000 });
-      expect(allText.match(/Finance charges \(not included in Net Due\)/g), mode).toHaveLength(1);
+      const { allText } = await render({ ...small, mode, transactions: [charge, linked, legacyMisc], open_credit_cents: 0,
+        outstanding_balance_cents: 20_000, net_account_position_cents: 20_000, amount_due_cents: 20_000, aging: aged(20_000) });
+      expect(allText.match(/Finance charges \(not included in Net Due\)/g), mode).toHaveLength(2);
       expect(allText).toContain('Finance charges (not included in Net Due) $15.00 Net Due (INV-FC): $50.00');
+      expect(allText).toContain('Finance charges (not included in Net Due) $15.00 Net Due (MC-2026-0003): $100.00');
       expect(allText).toContain('Net Due (FC-2026-0007): $50.00');
     }
   });
 });
 
 describe('condensed: an invoice longer than a page', () => {
+  it('a 2,000-character payment reference prints as 60 characters with "\u2026", on the same page as its amount', async () => {
+    const long = 'ZZ remittance (fake) '.repeat(100).slice(0, 2_000);
+    const capped = `${long.trim().replace(/\s+/g, ' ').slice(0, 59)}\u2026`;
+    const payments = [
+      pay('2026-08-02', long, -100),
+      { kind: 'payment' as const, date: '2026-08-03', reference: long, description: 'Payment received: ACH', amount_cents: -200, is_summary: false },
+      { kind: 'returned_check' as const, date: '2026-08-04', reference: long, description: `Returned check #${long}`, amount_cents: 100, is_summary: false },
+    ];
+    const tx = invoice('INV-REF', '2026-08-01', 30, 10_000, { invoice_type: 'chemical_sale', description: 'Chemical Sale', grower_names: null, activity: payments });
+    const { doc, pageText, allText } = await render({
+      ...small, transactions: [tx], open_credit_cents: 0,
+      outstanding_balance_cents: 9_800, net_account_position_cents: 9_800, amount_due_cents: 9_800, aging: aged(9_800),
+    });
+    expect(doc.getNumberOfPages()).toBe(1);
+    expect(pageText(1)).toContain(`Payment received: Check #${capped} -$1.00`);
+    expect(pageText(1)).toContain(`Payment received: ACH \u00b7 ${capped} -$2.00`);
+    expect(pageText(1)).toContain(`Returned check #${capped} $1.00`);
+    expect(allText).not.toContain(long.slice(0, 80));
+  });
+
   it('60 payments: "continues on page 2", the invoice row again marked "(continued)", no row cut', async () => {
     const payments = Array.from({ length: 60 }, (_, i) => pay('2026-08-02', String(5000 + i), -100));
     const long = invoice('INV-LONG', '2026-08-01', 30, 10_000, { invoice_type: 'chemical_sale', description: 'Chemical Sale', grower_names: null, activity: payments });
@@ -380,7 +418,7 @@ describe('full statement (canvas StmtFullP1/P2)', () => {
     const products = Array.from({ length: 45 }, (_, i) => item(`ZZ Product ${i + 1} (fake)`, i === 0 ? 738_272 - 44 * 100 : 100));
     const long = { ...full.transactions[0], items: products };
     const { doc, pageText, seen } = await render({
-      ...full, transactions: [long], outstanding_balance_cents: 69_136, net_account_position_cents: 69_136, prepay_available_cents: 0, amount_due_cents: 69_136,
+      ...full, transactions: [long], outstanding_balance_cents: 69_136, net_account_position_cents: 69_136, prepay_available_cents: 0, amount_due_cents: 69_136, aging: aged(69_136),
     });
     const pageH = doc.internal.pageSize.getHeight();
     expect(doc.getNumberOfPages()).toBeGreaterThan(1);
@@ -587,7 +625,7 @@ describe('balance edge cases (real renderer)', () => {
       ...small,
       transactions: [{ ...small.transactions[0], total_amount_cents: 7036874417766401, balance_cents: 7036874417766401, net_due_cents: 7036874417766401 }],
       outstanding_balance_cents: 7036874417766401, net_account_position_cents: 7036874417766401, prepay_available_cents: 7036874417766401,
-      open_credit_cents: 0, amount_due_cents: 0,
+      open_credit_cents: 0, amount_due_cents: 0, aging: aged(7036874417766401),
     } as unknown as DetailedStatementData;
     const { allText } = await render(huge);
     expect(allText).toContain('-$70,368,744,177,664.01');
@@ -627,7 +665,7 @@ describe('balance edge cases (real renderer)', () => {
   });
 
   it('a statement with no invoices still renders one page with its totals', async () => {
-    const { pages, allText } = await render({ ...small, transactions: [], outstanding_balance_cents: 0, open_credit_cents: 0, net_account_position_cents: 0, amount_due_cents: 0 });
+    const { pages, allText } = await render({ ...small, transactions: [], outstanding_balance_cents: 0, open_credit_cents: 0, net_account_position_cents: 0, amount_due_cents: 0, aging: aged(0) });
     expect(pages).toBe(1);
     expect(allText).toContain('Open invoices (0) $0.00');
   });

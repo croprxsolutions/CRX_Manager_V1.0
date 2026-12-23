@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Real-schema proof for T2.1 statement activity rows: 20270502110000_statement_activity_rows.sql.
+ * Real-schema proof for T2.1 statement activity rows: 20270502140000_statement_activity_rows.sql.
  * Written first: before the apply the activity cases fail; after it they pass; a second apply stops at its preflight.
  *
  * Container: undo-paths/harness.mjs replays every post-baseline migration up to this file (network none).
@@ -39,7 +39,7 @@ import path from 'node:path';
 const H = await import('./undo-paths/harness.mjs');
 const { buildContainer, removeContainer, seedUsers, ROOT, NAME, docker, scalar, applyAsOneMessage } = H;
 
-const FILE = '20270502110000_statement_activity_rows.sql';
+const FILE = '20270502140000_statement_activity_rows.sql';
 const SMOKE = readFileSync(path.join(ROOT, 'scripts/smoke/smoke-statement-activity.sql'), 'utf8').replaceAll('\r\n', '\n');
 const MIGRATION = readFileSync(path.join(ROOT, 'supabase/migrations', FILE), 'utf8').replaceAll('\r\n', '\n');
 // The preflight's own pin expression (body, settings, owner, arguments, grants) and the value it pins.

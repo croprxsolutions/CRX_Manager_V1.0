@@ -6,7 +6,7 @@
 -- POST-APPLY: this DO block runs directly through run-smoke.mjs.
 --
 -- Proves an overdue-only customer is included in the month-end batch, a linked
--- finance charge is counted once (since 20270502110000 finance_charge_cents is 0:
+-- finance charge is counted once (since 20270502140000 finance_charge_cents is 0:
 -- the charge is linked only to its own invoice, so listing it again repeated that
 -- invoice's own amount), and unapplied credit
 -- memos are disclosed separately from gross positive invoices.

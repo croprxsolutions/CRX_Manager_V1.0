@@ -1,4 +1,4 @@
--- Rolled-back proof for 20270502110000_statement_activity_rows (T2.1): each statement invoice row carries
+-- Rolled-back proof for 20270502140000_statement_activity_rows (T2.1): each statement invoice row carries
 -- `activity`, the payments, prepayment, credits, write-offs and returned checks that brought it from its total to its
 -- balance, oldest first, and total_amount_cents + sum(activity.amount_cents) = balance_cents on every row.
 --

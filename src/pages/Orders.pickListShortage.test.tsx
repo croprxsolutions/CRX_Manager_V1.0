@@ -179,10 +179,31 @@ describe('Orders pick list — shortage across tier-split lines', () => {
     expect(pickList.items.map((i) => i.has_shortage)).toEqual([false, false]);
   });
 
-  it('still counts prebooked stock against the combined need', async () => {
-    // 20 on hand, 9 already spoken for -> 11 net free against a 12-unit need.
+  it("F15: this order's own prebooked quantity is not subtracted twice", async () => {
+    // No stock; prebooked holds only this order's 12 -> Available 0, short 12 (not -12 and 24).
     tables.data.inventory = [
-      { product_id: 'product-1', quantity_available: 20, quantity_prebooked: 9 },
+      { product_id: 'product-1', quantity_available: 0, quantity_prebooked: 12 },
+    ];
+    const [pickList] = await printPickList();
+    expect(pickList.items.map((i) => i.inventory_available)).toEqual([0, 0]);
+    expect(pickList.items.map((i) => i.has_shortage)).toEqual([true, true]);
+    expect(pickList.items.map((i) => i.quantity_short)).toEqual([12, 12]);
+  });
+
+  it('F15: stock that covers this order is not flagged because of its own prebook', async () => {
+    // 15 on hand, all 12 prebooked are this order's: 15 free covers 12.
+    tables.data.inventory = [
+      { product_id: 'product-1', quantity_available: 15, quantity_prebooked: 12 },
+    ];
+    const [pickList] = await printPickList();
+    expect(pickList.items.map((i) => i.inventory_available)).toEqual([15, 15]);
+    expect(pickList.items.map((i) => i.has_shortage)).toEqual([false, false]);
+  });
+
+  it('still counts prebooked stock against the combined need', async () => {
+    // 20 on hand; prebooked 21 = 9 for other orders + this order's own 12 (F15) -> 11 free against 12.
+    tables.data.inventory = [
+      { product_id: 'product-1', quantity_available: 20, quantity_prebooked: 21 },
     ];
 
     const [pickList] = await printPickList();

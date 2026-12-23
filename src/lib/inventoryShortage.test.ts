@@ -5,7 +5,7 @@
  * guards, which that page test cannot reach.
  */
 import { describe, expect, it } from 'vitest';
-import { findShortDeliveries, sumNeedByProduct } from './inventoryShortage';
+import { findShortDeliveries, pickListStock, sumNeedByProduct } from './inventoryShortage';
 
 describe('sumNeedByProduct', () => {
   it('adds every tier line of the same product into one need', () => {
@@ -129,5 +129,39 @@ describe('findShortDeliveries', () => {
         { p1: 0 }
       ).size
     ).toBe(0);
+  });
+});
+
+// F15: inventory.quantity_prebooked already holds this order's own undelivered quantity (added when the
+// order is created, lowered as deliveries complete). The pick list must not subtract it twice.
+describe('pickListStock', () => {
+  it('need 20 with no stock: Available 0, Short 20 (not -20 and 40)', () => {
+    expect(pickListStock({ available: 0, prebooked: 20 }, 20)).toEqual({ available: 0, short: 20 });
+  });
+
+  it('need 12.5 with no stock: Short 12.5', () => {
+    expect(pickListStock({ available: 0, prebooked: 12.5 }, 12.5)).toEqual({ available: 0, short: 12.5 });
+  });
+
+  it('stock 30 covers a need of 20: no shortage', () => {
+    expect(pickListStock({ available: 30, prebooked: 20 }, 20)).toEqual({ available: 30, short: 0 });
+  });
+
+  it('a partly delivered line uses its remaining quantity', () => {
+    // Ordered 20, 8 delivered: 12 remain, and delivery lowered prebooked to 12.
+    expect(pickListStock({ available: 5, prebooked: 12 }, 12)).toEqual({ available: 5, short: 7 });
+  });
+
+  it("other orders' commitments still count", () => {
+    // 20 on hand; prebooked 21 = 9 for other orders + this order's 12.
+    expect(pickListStock({ available: 20, prebooked: 21 }, 12)).toEqual({ available: 11, short: 1 });
+  });
+
+  it('never lets a prebooked figure below our own need add phantom stock', () => {
+    expect(pickListStock({ available: 10, prebooked: 4 }, 12)).toEqual({ available: 10, short: 2 });
+  });
+
+  it('a product with no stock row has no Available and no shortage flag', () => {
+    expect(pickListStock(undefined, 20)).toEqual({ available: null, short: 0 });
   });
 });

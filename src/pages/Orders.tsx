@@ -23,7 +23,7 @@ import type { SortDir } from '../lib/tableSearchSort';
 import { ORDER_ITEM_COLUMNS } from '../lib/costFields';
 import { Sentry } from '../lib/sentry';
 import { formatUSD as fmt, formatCents } from '../lib/money';
-import { sumNeedByProduct } from '../lib/inventoryShortage';
+import { pickListStock, sumNeedByProduct } from '../lib/inventoryShortage';
 import { exportToCSV, fmtCSV, fmtDateCSV } from '../lib/csvExport';
 import { downloadReportPdf } from '../lib/reportPdf';
 import { downloadBatchOrderSummaryPdf } from '../lib/orderSummaryPdf';
@@ -462,9 +462,9 @@ export default function Orders() {
           delivery_addresses: addresses,
           items: orderItems.map((it: Record<string, unknown>) => {
             const pid = it.product_id as string;
-            const inv = invMap[pid];
-            const netFree = inv ? inv.available - inv.prebooked : null;
             const remaining = Number(it.quantity_remaining);
+            // F15: prebooked already holds this order's own remaining; see pickListStock.
+            const stock = pickListStock(invMap[pid], remainingByProduct[pid] ?? remaining);
             return {
               product_name: it.product_name as string,
               manufacturer: manufacturers[pid] ?? null,
@@ -472,8 +472,9 @@ export default function Orders() {
               total_units_needed: Number(it.total_units_needed),
               quantity_delivered: Number(it.quantity_delivered),
               quantity_remaining: remaining,
-              inventory_available: netFree,
-              has_shortage: netFree !== null ? (remainingByProduct[pid] ?? remaining) > netFree : false,
+              inventory_available: stock.available,
+              has_shortage: stock.short > 0,
+              quantity_short: stock.short,
             };
           }),
           notes: o.notes,

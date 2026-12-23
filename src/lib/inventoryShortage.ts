@@ -112,3 +112,25 @@ export function findShortDeliveries(
   }
   return short;
 }
+
+/**
+ * Pick list stock for one product on one order (F15).
+ *
+ * inventory.quantity_prebooked already includes THIS order's own undelivered quantity: it is added when
+ * the order is created and lowered as its deliveries complete. Subtracting all of it and then comparing the
+ * order's need again counted the order twice (need 20, no stock printed "Available -20 (Short 40)"). So
+ * Available here leaves out only the other orders' commitments: on hand − (prebooked − own remaining),
+ * where that other-orders share never drops below zero. Short = max(0, need − Available).
+ * `ownRemaining` is the order's remaining quantity of the product, summed over its lines.
+ * No stock row: Available is unknown (null) and nothing is flagged, as before.
+ */
+export function pickListStock(
+  stock: { available: number; prebooked: number } | undefined,
+  ownRemaining: number,
+): { available: number | null; short: number } {
+  if (!stock) return { available: null, short: 0 };
+  const others = Math.max(0, stock.prebooked - ownRemaining);
+  const available = stock.available - others;
+  const short = ownRemaining - available > QUANTITY_TOLERANCE ? ownRemaining - available : 0;
+  return { available, short };
+}

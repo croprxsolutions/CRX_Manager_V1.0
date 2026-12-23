@@ -54,7 +54,7 @@ import { downloadOrderSummaryPdf } from '../lib/orderSummaryPdf';
 import { downloadPickListPdf } from '../lib/orderPickListPdf';
 import { loadManufacturerByProduct, loadPrintManufacturer } from '../lib/orderPrintOptions';
 import PrintOrderDialog from '../components/orders/PrintOrderDialog';
-import { sumNeedByProduct } from '../lib/inventoryShortage';
+import { pickListStock, sumNeedByProduct } from '../lib/inventoryShortage';
 import { buildInvoicePostTargets } from '../lib/invoiceBatchPosting';
 import { postInvoiceTarget } from '../lib/invoicePostVersion';
 import type { OrderSummaryData } from '../lib/orderSummaryPdf';
@@ -651,9 +651,8 @@ export default function OrderDetail() {
       phone: customer.phone || null,
       delivery_addresses: addresses,
       items: items.map((it) => {
-        const inv = invMap[it.product_id];
-        const netFree = inv ? inv.available - inv.prebooked : null;
-        const remaining = remainingByProduct[it.product_id] ?? it.quantity_remaining;
+        // F15: prebooked already holds this order's own remaining; see pickListStock.
+        const stock = pickListStock(invMap[it.product_id], remainingByProduct[it.product_id] ?? Number(it.quantity_remaining));
         return {
           product_name: it.product_name,
           manufacturer: manufacturers[it.product_id] ?? null,
@@ -661,8 +660,9 @@ export default function OrderDetail() {
           total_units_needed: it.total_units_needed,
           quantity_delivered: it.quantity_delivered,
           quantity_remaining: it.quantity_remaining,
-          inventory_available: netFree,
-          has_shortage: netFree !== null ? remaining > netFree : false,
+          inventory_available: stock.available,
+          has_shortage: stock.short > 0,
+          quantity_short: stock.short,
         };
       }),
       notes: order.notes,

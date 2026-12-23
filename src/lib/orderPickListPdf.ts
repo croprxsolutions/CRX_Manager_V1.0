@@ -25,6 +25,8 @@ export interface PickListItem {
   quantity_remaining: number;
   inventory_available: number | null;
   has_shortage: boolean;
+  /** The product's shortfall on this order (pickListStock); the warning falls back to this line's own. */
+  quantity_short?: number;
 }
 
 export interface PickListData {
@@ -198,7 +200,7 @@ function renderPickListPage(
     doc.setFontSize(9);
     for (const item of shortageItems) {
       const avail = item.inventory_available ?? 0;
-      const short = item.quantity_remaining - avail;
+      const short = item.quantity_short ?? Math.max(0, item.quantity_remaining - avail);
       doc.setTextColor(...RED);
       const line = `${item.product_name} — Need ${fmtQty(item.quantity_remaining)}, Available ${fmtQty(avail)} (Short ${fmtQty(short)})`;
       doc.text(line, margin + 10, y);

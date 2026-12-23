@@ -231,6 +231,27 @@ describe('generatePickListPdf', () => {
     expect(hasShortageDetail).toBe(true);
   });
 
+  it('F15: Short is the need minus Available, never doubled and never negative', async () => {
+    const base = { unit_size: 'gal', total_units_needed: 20, quantity_delivered: 0, has_shortage: true };
+    await generatePickListPdf(makePickListData({
+      items: [
+        { ...base, product_name: 'Clethodim 2EC', quantity_remaining: 20, inventory_available: 0 },
+        { ...base, product_name: 'Atrazine 4L', quantity_remaining: 12.5, inventory_available: 0 },
+        // A tier line whose product is short only with its sibling line: the page passes the product's short.
+        { ...base, product_name: 'Tier Split', quantity_remaining: 6, inventory_available: 10, quantity_short: 2 },
+        // Without that figure the line's own short is clamped at zero.
+        { ...base, product_name: 'Old Caller', quantity_remaining: 5, inventory_available: 10 },
+      ],
+    }), OFF);
+    const lines = mockDoc.text.mock.calls.map((args: unknown[]) => args[0]).filter((t: unknown) => typeof t === 'string' && t.includes(' — Need '));
+    expect(lines).toEqual([
+      'Clethodim 2EC — Need 20, Available 0 (Short 20)',
+      'Atrazine 4L — Need 12.5, Available 0 (Short 12.5)',
+      'Tier Split — Need 6, Available 10 (Short 2)',
+      'Old Caller — Need 5, Available 10 (Short 0)',
+    ]);
+  });
+
   it('does not render warnings section when no shortages', async () => {
     const data = makePickListData({
       items: [

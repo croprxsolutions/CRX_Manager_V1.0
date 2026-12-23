@@ -9,6 +9,7 @@ const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '.
 
 export function earlierChain(file) {
   const r = spawnSync('git', ['show', `${BEFORE_REPAIR}:scripts/smoke/${file}`], { cwd: ROOT, encoding: 'utf8', maxBuffer: 20 * 1024 * 1024 });
+  if (r.error) throw new Error(`could not run git: ${r.error.message}`);
   if (r.status !== 0) throw new Error(`cannot read ${file} at ${BEFORE_REPAIR} (a shallow clone lacks it): ${r.stderr}`);
   return r.stdout.replaceAll('\r\n', '\n');
 }

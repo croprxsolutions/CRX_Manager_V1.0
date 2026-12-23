@@ -2,14 +2,14 @@
 -- ROLLED-BACK smoke test for 20260611132115_planned_holds_drawn_sync
 -- ----------------------------------------------------------------------------
 -- Verifies authoritative server-side planned-hold synchronization (Codex r2
--- handoff §3): active holds for an OPEN planned quote always equal
+-- handoff §3): active holds for an OPEN quote's Firm sections always equal
 -- GREATEST(booked − drawn, 0) per product after EVERY quote-saving workflow —
 -- create_planned_holds, save_quote (Draft save / Revise / Mark Presented all
 -- flow through it). A drawn booking's restore_quote_version path now refuses
 -- before mutation because it cannot preserve per-line billing provenance; this
 -- smoke proves that refusal leaves the already-synchronized holds unchanged.
--- Each product's drawn total consumes the EARLIEST items first so per-item expires_at
--- (needed_by + 14 days) follows the still-reserved tail.
+-- Each product's drawn total consumes the LATEST-needed items first (Mason, 2026-12-13), so
+-- what stays reserved is the earliest-needed line, expiring needed_by + 14 days.
 --
 -- HOW TO RUN: CONTAINER ONLY through
 -- prove-draw-down-quote-intent-binding.mjs after the pending cutover sequence.
@@ -31,14 +31,12 @@
 --       holds -> 3 holds, PA 500 / PB 100, early item expires needed_by+14d
 --   (b) draw 250 of PA -> existing FIFO hold decrement leaves PA 250
 --   (c) create_planned_holds AGAIN (the reported bug: previously re-reserved
---       the full 500) -> PA 250 (50 @ early expiry + 200 @ late expiry),
---       PB 100 — booked − drawn with FIFO expiry
+--       the full 500) -> PA 250 (one hold, early expiry), PB 100
 --   (d) save_quote rebooks PA to 400 (Revise/Present path; previously synced
 --       nothing) -> PA holds 150 (= 400 − 250), PB 100
 --   (e) snapshot at the 400 state, rebook to 450 via save (holds 200), then
 --       restore_quote_version -> QUOTE_RESTORE_BLOCKED_BY_DRAW and holds stay 200
---   (f) is_planned switched off + save -> 0 active holds (server-side
---       release; the frontend's direct release becomes redundant)
+--   (f) both sections set to Just quoting (confidence null) + save -> 0 active holds
 -- ============================================================================
 
 CREATE OR REPLACE FUNCTION pg_temp.restore_quote_version_smoke(

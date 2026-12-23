@@ -450,7 +450,9 @@
         "unapply_credit_memo",
         "apply_prepay_to_invoice",
         "apply_write_off",
-        "reverse_write_off"
+        "reverse_write_off",
+        "create_prepay_check_splits",
+        "allocate_payment"
       ],
       "area": [
         "billing",
@@ -466,7 +468,9 @@
         "adjust_inventory",
         "create_inventory_hold",
         "release_inventory_hold",
-        "_guard_inventory_transactions_immutable"
+        "_guard_inventory_transactions_immutable",
+        "save_purchase_order",
+        "submit_purchase_order"
       ],
       "area": [
         "inventory",
@@ -485,7 +489,14 @@
         "create_return",
         "approve_return",
         "receive_return",
-        "void_delivery"
+        "void_delivery",
+        "preview_product_pricing_changes",
+        "apply_product_pricing_change_set",
+        "create_direct_order",
+        "confirm_delivery",
+        "post_invoice",
+        "_invoice_post_version",
+        "delete_invoices"
       ],
       "area": [
         "inventory",

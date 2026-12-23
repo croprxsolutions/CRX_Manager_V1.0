@@ -17,7 +17,12 @@ One database PR with two migrations, screens in their own PR after the database 
   keeps following the Job Schedule page, including the location sync that assignment already causes. `save_job`
   already enforces that page on the server; `assign_job_applicator` now does too (A5).
 - Mason 2026-12-13 (#3541): an expired license is **warn only**: anyone allowed to dispatch sees a warning, may
-  continue, and it is recorded in history. This replaces the admin-only override in the issue text.
+  continue, and it is recorded in history. This replaces the admin-only override in the issue text. Who may dispatch
+  is unchanged: before and after this change an admin or a rep may dispatch any job, whichever rep it belongs to.
+- Mason 2026-12-22 (#4288): staff may assign or change the applicator on an unfinished job that is already billed
+  through its blend ticket, from the Dispatch Board or Job Detail, because the field still has to be sprayed. The invoice
+  does not change. Mass Edit keeps refusing billed jobs (Mason 2026-11-21), and a job whose own status is `invoiced`
+  stays protected by the billed-job guard (case C4).
 - Mason 2026-11-08: activation re-sync does not re-check the license.
 
 ## A. #3544 Page Access on dispatch writes

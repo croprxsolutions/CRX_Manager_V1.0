@@ -1526,6 +1526,8 @@
     },
     "quote_to_order_guards": {
       "chain": "smoke-quote-to-order-guards.sql",
+      "container_only": true,
+      "container_prover": "prove-smoke-chains-real-schema.mjs",
       "description": "Turning a quote into an order: once only, never from a draft, declined or part-ordered quote; accepted only with an order behind it; the order carries the quoted price, cost and stock promise. Terminal rollback.",
       "covers": [
         "convert_quote_to_order",
@@ -1544,6 +1546,8 @@
     },
     "quote_reopen_copy_close": {
       "chain": "smoke-quote-reopen-copy-close.sql",
+      "container_only": true,
+      "container_prover": "prove-smoke-chains-real-schema.mjs",
       "description": "Reopening, copying and closing a quote: who may, when a live order or job blocks it, and what a copy costs and sells for. Terminal rollback.",
       "covers": [
         "revert_quote_status",
@@ -1559,6 +1563,8 @@
     },
     "rollover_send_guards": {
       "chain": "smoke-rollover-send-guards.sql",
+      "container_only": true,
+      "container_prover": "prove-smoke-chains-real-schema.mjs",
       "description": "Next season's booking carries only what last season has left, and cannot be sent twice, early, without a need date or after last season's remainder moved. Terminal rollback.",
       "covers": [
         "rollover_quote_to_season",

@@ -137,16 +137,14 @@ Local validation:
   "🛑 STOP — N blockers found. Fix before committing.">
 ```
 
-## Step 6: Wait
+## Step 6: Hand back
 
-Do NOT run `git commit` yourself. Mason commits. Even if everything is green.
-
-If Mason types "commit" or "go ahead" after a green preflight, you may then assist with the commit (drafting the message) — but the actual `git commit` is Mason's call.
+Preflight itself never commits. When it runs inside authorized build or ship work, continue with the commit step in `ship.md` once the verdict is READY TO COMMIT. For a readiness question, report and stop.
 
 ## Hard Rules
 
 - ALWAYS dispatch subagents in Step 2 if applicable. Skipping them defeats the purpose of preflight.
 - ALWAYS dispatch them in parallel (single message, multiple Agent tool calls).
 - NEVER report "READY TO COMMIT" if any subagent returned BLOCKER findings, even if lint/build/test all pass.
-- NEVER run `git commit` automatically.
+- Preflight reports only. Commits follow `ship.md` Step 7.
 - Keep the verdict report under one screen — full subagent reports stay in the agent's context, only summarize here.

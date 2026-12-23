@@ -230,7 +230,7 @@ test('B4 the server refuses: the reason shows, and it adds once put right', asyn
   await expect(toast(page, /^This try was refused:.*already exists/i)).toBeVisible(LIMIT);
   await expect(addWindow(page).getByText(/may have gone through/)).toBeVisible();
   await shot(page, 'b4-refused-after-unclear');
-  expect(stockOf(unsure)).toMatch(/^Main Warehouse 1 Gal\|/);
+  expect(stockOf(unsure)).toMatch(/^Main Warehouse 1 Gal 0\|/);
 });
 
 for (const late of ['the answer', 'the row check'] as const) {
@@ -307,10 +307,10 @@ for (const since of ['deleted', 'deleted, and the check is slow', 'deleted and p
     await shot(page, 'b6-deleted-since');
     await expect(quantity(page)).toHaveValue('12.5');
     if (since === 'deleted and put back') {
-      expect(stockOf(added)).toMatch(/^Main Warehouse 1 Gal\|/);
+      expect(stockOf(added)).toMatch(/^Main Warehouse 1 Gal 0\|/);
       await addButton(page).click();
       await expect(toast(page, /already exists/i)).toBeVisible();
-      expect(stockOf(added)).toMatch(/^Main Warehouse 1 Gal\|/);
+      expect(stockOf(added)).toMatch(/^Main Warehouse 1 Gal 0\|/);
       return;
     }
     expect(stockOf(added)).toMatch(/^none\|/);

@@ -397,7 +397,7 @@ describe('LotsEditorModal', () => {
     });
 
     // A number box would report "1e" as empty, so the row would look blank or save without its quantity.
-    it.each(['1e', '-', '-2', '1,5'])('refuses the quantity %s and keeps it, with the lot number or without', async (qty) => {
+    it.each(['1e', '1.', '.', '-', '-2', '1,5', '1e3'])('refuses the quantity %s and keeps it, with the lot number or without', async (qty) => {
       render(<LotsEditorModal open record={RECORD} onClose={vi.fn()} />);
       await screen.findByDisplayValue('EXIST-1');
       fireEvent.click(screen.getAllByRole('button', { name: 'Add lot' })[1]);
@@ -409,6 +409,15 @@ describe('LotsEditorModal', () => {
       expect(mockToast).toHaveBeenLastCalledWith('error', 'Invalid quantity for lot "B-2"');
       expect(screen.getByLabelText('Quantity from lot for Adjuvant B')).toHaveValue(qty);
       expect(mockSaveRecordLots).not.toHaveBeenCalled();
+    });
+
+    it.each([['0', 0], ['.5', 0.5], [' 12.25 ', 12.25]])('saves the quantity %s as a number', async (typed, saved) => {
+      render(<LotsEditorModal open record={RECORD} onClose={vi.fn()} />);
+      await screen.findByDisplayValue('EXIST-1');
+      type('Quantity from lot for Herbicide A', typed);
+      save();
+      await waitFor(() => expect(mockSaveRecordLots).toHaveBeenCalledTimes(1));
+      expect(mockSaveRecordLots.mock.calls[0][0].p_lots).toEqual([expect.objectContaining({ quantity_from_lot: saved })]);
     });
 
     it('keeps a half-typed quantity with its own row when a row above it is removed', async () => {

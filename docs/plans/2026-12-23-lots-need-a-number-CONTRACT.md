@@ -18,7 +18,7 @@ On Save, for each row, spaces count as blank:
 | No lot number, but a quantity or a unit | Save refused |
 | No lot number, and the row was loaded from a saved lot, even with no quantity or unit | Save refused |
 | New row, all three boxes blank now | Ignored, as today, whatever was typed there before |
-| Any row whose quantity box holds a half-typed number, such as "1e" | Save refused. A number box reports it as empty, so the row would be saved without it or left out. The box becomes a text box with a number keypad, so Save sees what was typed |
+| Any row whose quantity box holds a half-typed number, such as "1e" or "1." | Save refused. A number box reports it as empty, so the row would be saved without it or left out. The box becomes a text box with a number keypad, so Save sees what was typed |
 | Row removed with the trash button | Removed on Save, as today |
 
 A refusal happens before any request is sent, and it neither uses nor resets the retry key, so an earlier save with no answer keeps its protection. The editor stays open and nothing typed is lost. Missing numbers are checked first, on every row, before the duplicate and quantity checks. After a refusal each row that still breaks the rule is marked, with a line of text beside it, until it is fixed or removed.

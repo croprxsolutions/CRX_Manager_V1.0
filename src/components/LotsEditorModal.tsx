@@ -254,8 +254,8 @@ export default function LotsEditorModal({ open, onClose, record, onSaved }: Lots
         }
         seen.add(key);
         const qtyRaw = row.quantity_from_lot.trim();
-        const qty = qtyRaw === '' ? null : Number(qtyRaw);
-        if (qty !== null && (!Number.isFinite(qty) || qty < 0)) {
+        // Complete plain numbers only: Number() would also take "1." (someone partway through 1.5) and "1e3".
+        if (qtyRaw !== '' && !/^(\d+(\.\d+)?|\.\d+)$/.test(qtyRaw)) {
           toast('error', `Invalid quantity for lot "${lot}"`);
           return;
         }
@@ -263,7 +263,7 @@ export default function LotsEditorModal({ open, onClose, record, onSaved }: Lots
           product_id: p.product_id,
           lot_number: lot,
           source_receiving_record_id: row.source_receiving_record_id,
-          quantity_from_lot: qty,
+          quantity_from_lot: qtyRaw === '' ? null : Number(qtyRaw),
           unit: row.unit.trim() || null,
         });
       }

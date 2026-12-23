@@ -270,7 +270,7 @@ for (const late of ['the answer', 'the row check'] as const) {
   });
 }
 
-for (const since of ['deleted', 'deleted, and the check is slow', 'deleted and put back', 'deleted, and the check fails'] as const) {
+for (const since of ['deleted', 'deleted, after a reload that did not wait', 'deleted, and the check is slow', 'deleted and put back', 'deleted, and the check fails'] as const) {
   test(`B6 added, reply lost, page reloaded, row ${since}: the same Add brings no stock back`, async ({ page }) => {
     const added = item();
     await openPage(page, added);
@@ -279,11 +279,13 @@ for (const since of ['deleted', 'deleted, and the check is slow', 'deleted and p
     await page.route(ADD, loseReply);
     await page.route(LOOKUP, drop);
     await addButton(page).click();
-    await expect(page.getByText(ADD_UNCLEAR)).toBeVisible(LIMIT);
+    if (since === 'deleted, after a reload that did not wait') await expect.poll(() => stockOf(added), LIMIT).toBe(ADDED);
+    else await expect(page.getByText(ADD_UNCLEAR)).toBeVisible(LIMIT);
     expect(stockOf(added)).toBe(ADDED);
+    // Lookups stay cut off until the reload, so the page cannot learn the answer before it.
+    await openPage(page, added);
     await page.unroute(ADD);
     await page.unroute(LOOKUP);
-    await openPage(page, added);
     localSql(`DELETE FROM public.inventory WHERE product_id = '${added.product}';`);
     if (since === 'deleted and put back') {
       localSql(`INSERT INTO public.inventory (product_id, location, quantity_available, unit_size) VALUES ('${added.product}', 'Main Warehouse', 1, 'Gal');`);

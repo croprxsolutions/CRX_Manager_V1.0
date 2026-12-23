@@ -17,6 +17,8 @@ import { stripBelowCostApprovalNote } from './belowCostApproval';
 
 export interface OrderSummaryItem {
   product_name: string;
+  /** products.manufacturer; printed only when the Manufacturer column is on. Missing = blank cell. */
+  manufacturer?: string | null;
   quantity: number;
   unit_size: string | null;
   price_per_unit: number;
@@ -38,13 +40,19 @@ export interface OrderSummaryData {
   notes: string | null;
 }
 
+/** Per-print options. showManufacturer adds the Manufacturer column right after Product (T1.5). */
+export interface OrderPrintOptions {
+  showManufacturer: boolean;
+}
+
 const fmtQty = (n: number) => n.toLocaleString();
 
 function renderOrderSummaryPage(
   doc: JsPDFWithAutoTable,
   company: CompanyInfo,
   data: OrderSummaryData,
-  autoTable: typeof autoTableFn
+  autoTable: typeof autoTableFn,
+  { showManufacturer }: OrderPrintOptions,
 ) {
   const pageW = doc.internal.pageSize.getWidth();
   const margin = 40;
@@ -116,31 +124,31 @@ function renderOrderSummaryPage(
     y += 10;
   }
 
-  // Items table — NO cost, margin, or profit columns
-  const head = [['Product', 'Qty', 'Unit', 'Unit Price', 'Extended']];
-  const rows = data.items.map((item) => [
-    item.product_name,
-    fmtQty(item.quantity),
-    item.unit_size || '-',
-    fmtMoney(item.price_per_unit),
-    fmtMoney(item.extended_price),
-  ]);
+  // Items table — NO cost, margin, or profit columns. Columns are keyed by id so styles follow the column,
+  // not its position. Off keeps today's widths; on narrows Unit and Unit Price to fit Manufacturer (110 pt).
+  const cols: { id: string; header: string; style: object; cell: (item: OrderSummaryItem) => string }[] = [
+    { id: 'product', header: 'Product', style: { cellWidth: 'auto' }, cell: (item) => item.product_name },
+    ...(showManufacturer
+      ? [{ id: 'manufacturer', header: 'Manufacturer', style: { cellWidth: 110, overflow: 'linebreak' }, cell: (item: OrderSummaryItem) => item.manufacturer || '' }]
+      : []),
+    { id: 'qty', header: 'Qty', style: { halign: 'right', cellWidth: 50 }, cell: (item) => fmtQty(item.quantity) },
+    { id: 'unit', header: 'Unit', style: { cellWidth: showManufacturer ? 50 : 60 }, cell: (item) => item.unit_size || '-' },
+    { id: 'unit_price', header: 'Unit Price', style: { halign: 'right', cellWidth: showManufacturer ? 75 : 80 }, cell: (item) => fmtMoney(item.price_per_unit) },
+    { id: 'extended', header: 'Extended', style: { halign: 'right', cellWidth: 80 }, cell: (item) => fmtMoney(item.extended_price) },
+  ];
 
   autoTable(doc, {
     startY: y,
     margin: { left: margin, right: margin },
-    head,
-    body: rows,
+    columns: cols.map((c) => ({ header: c.header, dataKey: c.id })),
+    head: [cols.map((c) => c.header)],
+    body: data.items.map((item) => cols.map((c) => c.cell(item))),
     theme: 'plain',
     styles: { fontSize: 10, cellPadding: 6, textColor: CHARCOAL },
     headStyles: { fillColor: [240, 240, 240], textColor: CHARCOAL, fontStyle: 'bold' },
-    columnStyles: {
-      0: { cellWidth: 'auto' },
-      1: { halign: 'right', cellWidth: 50 },
-      2: { cellWidth: 60 },
-      3: { halign: 'right', cellWidth: 80 },
-      4: { halign: 'right', cellWidth: 80 },
-    } as Record<number, object>,
+    columnStyles: Object.fromEntries(cols.map((c) => [c.id, c.style])),
+    // A wrapped manufacturer makes rows taller; keep each row whole on one page.
+    ...(showManufacturer ? { rowPageBreak: 'avoid' as const } : {}),
   });
 
   y = doc.lastAutoTable.finalY + 10;
@@ -181,22 +189,22 @@ function renderOrderSummaryPage(
   );
 }
 
-export async function generateOrderSummaryPdf(data: OrderSummaryData) {
+export async function generateOrderSummaryPdf(data: OrderSummaryData, options: OrderPrintOptions) {
   const { default: jsPDF } = await import('jspdf');
   const { default: autoTable } = await import('jspdf-autotable');
   const company = await loadCompanyInfoForPdf();
 
   const doc = new jsPDF({ orientation: 'portrait', unit: 'pt', format: 'letter' }) as unknown as JsPDFWithAutoTable;
-  renderOrderSummaryPage(doc, company, data, autoTable);
+  renderOrderSummaryPage(doc, company, data, autoTable, options);
   return doc;
 }
 
-export async function downloadOrderSummaryPdf(data: OrderSummaryData) {
-  const doc = await generateOrderSummaryPdf(data);
+export async function downloadOrderSummaryPdf(data: OrderSummaryData, options: OrderPrintOptions) {
+  const doc = await generateOrderSummaryPdf(data, options);
   doc.save(`${data.order_number}_summary.pdf`);
 }
 
-export async function downloadBatchOrderSummaryPdf(dataList: OrderSummaryData[]) {
+export async function downloadBatchOrderSummaryPdf(dataList: OrderSummaryData[], options: OrderPrintOptions) {
   if (dataList.length === 0) {
     throw new Error('No orders to generate');
   }
@@ -207,7 +215,7 @@ export async function downloadBatchOrderSummaryPdf(dataList: OrderSummaryData[])
 
   if (dataList.length === 1) {
     const doc = new jsPDF({ orientation: 'portrait', unit: 'pt', format: 'letter' }) as unknown as JsPDFWithAutoTable;
-    renderOrderSummaryPage(doc, company, dataList[0], autoTable);
+    renderOrderSummaryPage(doc, company, dataList[0], autoTable, options);
     doc.save(`${dataList[0].order_number}_summary.pdf`);
     return;
   }
@@ -215,7 +223,7 @@ export async function downloadBatchOrderSummaryPdf(dataList: OrderSummaryData[])
   const doc = new jsPDF({ orientation: 'portrait', unit: 'pt', format: 'letter' }) as unknown as JsPDFWithAutoTable;
   for (let i = 0; i < dataList.length; i++) {
     if (i > 0) doc.addPage();
-    renderOrderSummaryPage(doc, company, dataList[i], autoTable);
+    renderOrderSummaryPage(doc, company, dataList[i], autoTable, options);
   }
   doc.save(`order_summaries_batch_${dataList.length}.pdf`);
 }

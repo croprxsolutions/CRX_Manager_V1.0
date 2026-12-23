@@ -30,6 +30,7 @@ import { downloadBatchOrderSummaryPdf } from '../lib/orderSummaryPdf';
 import { downloadBatchPickListPdf } from '../lib/orderPickListPdf';
 import type { OrderSummaryData } from '../lib/orderSummaryPdf';
 import type { PickListData } from '../lib/orderPickListPdf';
+import { loadManufacturerByProduct, loadPrintManufacturer } from '../lib/orderPrintOptions';
 import { SkeletonTable } from '../components/ui/Skeleton';
 import HelpTip from '../components/ui/HelpTip';
 import PageHeader from '../components/ui/PageHeader';
@@ -313,6 +314,11 @@ export default function Orders() {
       // A failed read must not print an order with no lines.
       if (itemsRes.error) throw itemsRes.error;
       if (customersRes.error) throw customersRes.error;
+      // Bulk prints follow Settings > Order printing (T1.5).
+      const showManufacturer = await loadPrintManufacturer();
+      const manufacturers = showManufacturer
+        ? await loadManufacturerByProduct((itemsRes.data || []).map((it) => it.product_id).filter(Boolean))
+        : {};
 
       const customerMap: Record<string, { farm_name: string; contact_name: string | null; phone: string | null; billing_address: string | null }> = {};
       for (const c of customersRes.data || []) {
@@ -341,6 +347,7 @@ export default function Orders() {
           billing_address: cust.billing_address,
           items: orderItems.map((it: Record<string, unknown>) => ({
             product_name: it.product_name as string,
+            manufacturer: manufacturers[it.product_id as string] ?? null,
             quantity: Number(it.total_units_needed),
             unit_size: (it.unit_size as string | null),
             price_per_unit: Number(it.price_per_unit),
@@ -351,7 +358,7 @@ export default function Orders() {
         };
       });
 
-      await downloadBatchOrderSummaryPdf(dataList);
+      await downloadBatchOrderSummaryPdf(dataList, { showManufacturer });
       toast('success', `Downloaded ${dataList.length} order summary PDF(s)`);
     } catch (err: unknown) {
       Sentry.captureException(toSentryError(err), { extra: { context: 'bulk_print_summaries' } });
@@ -386,6 +393,11 @@ export default function Orders() {
       for (const res of [itemsRes, customersRes, addrRes, invRes]) {
         if (res.error) throw res.error;
       }
+      // Bulk prints follow Settings > Order printing (T1.5).
+      const showManufacturer = await loadPrintManufacturer();
+      const manufacturers = showManufacturer
+        ? await loadManufacturerByProduct((itemsRes.data || []).map((it) => it.product_id).filter(Boolean))
+        : {};
 
       const customerMap: Record<string, { farm_name: string; contact_name: string | null; phone: string | null; billing_address: string | null }> = {};
       for (const c of customersRes.data || []) {
@@ -455,6 +467,7 @@ export default function Orders() {
             const remaining = Number(it.quantity_remaining);
             return {
               product_name: it.product_name as string,
+              manufacturer: manufacturers[pid] ?? null,
               unit_size: (it.unit_size as string | null),
               total_units_needed: Number(it.total_units_needed),
               quantity_delivered: Number(it.quantity_delivered),
@@ -468,7 +481,7 @@ export default function Orders() {
         };
       });
 
-      await downloadBatchPickListPdf(dataList);
+      await downloadBatchPickListPdf(dataList, { showManufacturer });
       toast('success', `Downloaded ${dataList.length} pick list PDF(s)`);
     } catch (err: unknown) {
       Sentry.captureException(toSentryError(err), { extra: { context: 'bulk_print_pick_lists' } });

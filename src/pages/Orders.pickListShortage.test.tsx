@@ -20,11 +20,12 @@ import { buildPaginatedQueryChain as buildChain } from '../test-utils/supabaseCh
 import { MemoryRouter } from 'react-router-dom';
 import type { PickListData } from '../lib/orderPickListPdf';
 
-const { mockFrom, mockRpc, mockToast, mockDownloadPickList, selectedOrder, tables } = vi.hoisted(() => ({
+const { mockFrom, mockRpc, mockToast, mockDownloadPickList, mockDownloadSummaries, selectedOrder, tables } = vi.hoisted(() => ({
   mockFrom: vi.fn(),
   mockRpc: vi.fn(),
   mockToast: vi.fn(),
   mockDownloadPickList: vi.fn(),
+  mockDownloadSummaries: vi.fn(),
   selectedOrder: {
     id: 'order-1',
     order_number: 'ORD-TIER-1',
@@ -80,6 +81,9 @@ vi.mock('../lib/sentry', () => ({ Sentry: { captureException: vi.fn() } }));
 vi.mock('../lib/orderPickListPdf', () => ({
   downloadBatchPickListPdf: mockDownloadPickList,
 }));
+vi.mock('../lib/orderSummaryPdf', () => ({
+  downloadBatchOrderSummaryPdf: mockDownloadSummaries,
+}));
 
 import Orders from './Orders';
 
@@ -109,7 +113,7 @@ function tierSplitLines() {
   ];
 }
 
-async function printPickList(): Promise<PickListData[]> {
+function serveTables() {
   mockFrom.mockImplementation((table: string) => {
     const rows = tables.data[table] ?? [];
     const chain = buildChain({ data: rows, error: null });
@@ -117,6 +121,8 @@ async function printPickList(): Promise<PickListData[]> {
     // the read ends on an empty page however many times the table is asked.
     chain.range = vi.fn((from: number, to: number) =>
       Promise.resolve({ data: rows.slice(from, to + 1), error: null }));
+    // A single-row read (the Order printing setting): the first row or none.
+    chain.maybeSingle = vi.fn(() => Promise.resolve({ data: rows[0] ?? null, error: null }));
     return chain;
   });
 
@@ -124,6 +130,10 @@ async function printPickList(): Promise<PickListData[]> {
   mockRpc.mockResolvedValue({ data: { rows: [selectedOrder], total_count: 1, total_price_cents: 0, next_cursor: null }, error: null });
 
   render(<MemoryRouter><Orders /></MemoryRouter>);
+}
+
+async function printPickList(): Promise<PickListData[]> {
+  serveTables();
   fireEvent.click(await screen.findByRole('button', { name: /Print Pick Lists/i }));
 
   await waitFor(() => expect(mockDownloadPickList).toHaveBeenCalled());
@@ -178,5 +188,45 @@ describe('Orders pick list — shortage across tier-split lines', () => {
     const [pickList] = await printPickList();
 
     expect(pickList.items.map((i) => i.has_shortage)).toEqual([true, true]);
+  });
+});
+
+describe('Orders bulk prints follow the Order printing setting (T1.5)', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    tables.data = {
+      orders: [],
+      order_items: tierSplitLines(),
+      customers: [{ id: 'customer-1', farm_name: 'ZZ Test Farms (fake)', contact_name: null, phone: null, billing_address: null }],
+      customer_addresses: [],
+      inventory: [],
+      invoices: [],
+      deliveries: [],
+      products: [{ id: 'product-1', manufacturer: 'Albaugh' }],
+    };
+  });
+
+  it.each([
+    ['missing (default on)', [], true],
+    ["'false'", [{ setting_value: 'false' }], false],
+  ])('pick lists: %s', async (_label, setting, on) => {
+    tables.data.app_settings = setting;
+    await printPickList();
+    expect(mockDownloadPickList.mock.calls[0][1]).toEqual({ showManufacturer: on });
+    const [pickList] = mockDownloadPickList.mock.calls[0][0] as PickListData[];
+    if (on) expect(pickList.items.map((i) => i.manufacturer)).toEqual(['Albaugh', 'Albaugh']);
+  });
+
+  it.each([
+    ['missing (default on)', [], true],
+    ["'false'", [{ setting_value: 'false' }], false],
+  ])('summaries: %s', async (_label, setting, on) => {
+    tables.data.app_settings = setting;
+    serveTables();
+    fireEvent.click(await screen.findByRole('button', { name: /Print Summaries/i }));
+    await waitFor(() => expect(mockDownloadSummaries).toHaveBeenCalled());
+    expect(mockDownloadSummaries.mock.calls[0][1]).toEqual({ showManufacturer: on });
+    const [summary] = mockDownloadSummaries.mock.calls[0][0] as { items: { manufacturer?: string | null }[] }[];
+    if (on) expect(summary.items.map((i) => i.manufacturer)).toEqual(['Albaugh', 'Albaugh']);
   });
 });

@@ -11,11 +11,14 @@ import type { autoTable as autoTableFn } from 'jspdf-autotable';
 import type { CellHookData } from 'jspdf-autotable';
 import { companyFooterInternal, fitCompanyNameFont, type CompanyInfo } from './companyInfo';
 import { loadCompanyInfoForPdf } from './companyInfoForPdf';
+import type { OrderPrintOptions } from './orderSummaryPdf';
 
 
 
 export interface PickListItem {
   product_name: string;
+  /** products.manufacturer; printed only when the Manufacturer column is on. Missing = blank cell. */
+  manufacturer?: string | null;
   unit_size: string | null;
   total_units_needed: number;
   quantity_delivered: number;
@@ -43,7 +46,8 @@ function renderPickListPage(
   doc: JsPDFWithAutoTable,
   company: CompanyInfo,
   data: PickListData,
-  autoTable: typeof autoTableFn
+  autoTable: typeof autoTableFn,
+  { showManufacturer }: OrderPrintOptions,
 ) {
   const pageW = doc.internal.pageSize.getWidth();
   const margin = 40;
@@ -119,47 +123,43 @@ function renderPickListPage(
 
   y += 20;
 
-  // Items table with fulfillment progress
-  const head = [['Product', 'Unit', 'Ordered', 'Delivered', 'Remaining', 'Available', 'Status']];
-  const shortageItems: PickListItem[] = [];
-
-  const rows = data.items.map((item) => {
-    if (item.has_shortage) shortageItems.push(item);
-    const statusLabel = item.inventory_available === null
-      ? 'N/A'
-      : item.has_shortage ? 'LOW' : 'OK';
-    return [
-      item.product_name,
-      item.unit_size || '-',
-      fmtQty(item.total_units_needed),
-      fmtQty(item.quantity_delivered),
-      fmtQty(item.quantity_remaining),
-      item.inventory_available !== null ? fmtQty(item.inventory_available) : 'N/A',
-      statusLabel,
-    ];
-  });
+  // Items table with fulfillment progress. Columns are keyed by id so the Status and Remaining colours
+  // follow their columns with Manufacturer on or off. Off keeps today's widths; on narrows the number
+  // columns so Product keeps about 135 pt on A4.
+  const shortageItems: PickListItem[] = data.items.filter((item) => item.has_shortage);
+  const statusLabel = (item: PickListItem) => item.inventory_available === null
+    ? 'N/A'
+    : item.has_shortage ? 'LOW' : 'OK';
+  const on = showManufacturer;
+  const cols: { id: string; header: string; style: object; cell: (item: PickListItem) => string }[] = [
+    { id: 'product', header: 'Product', style: { cellWidth: 'auto' }, cell: (item) => item.product_name },
+    ...(on
+      ? [{ id: 'manufacturer', header: 'Manufacturer', style: { cellWidth: 90, overflow: 'linebreak' }, cell: (item: PickListItem) => item.manufacturer || '' }]
+      : []),
+    { id: 'unit', header: 'Unit', style: { cellWidth: on ? 40 : 55 }, cell: (item) => item.unit_size || '-' },
+    { id: 'ordered', header: 'Ordered', style: { halign: 'right', cellWidth: on ? 50 : 55 }, cell: (item) => fmtQty(item.total_units_needed) },
+    { id: 'delivered', header: 'Delivered', style: { halign: 'right', cellWidth: on ? 52 : 60 }, cell: (item) => fmtQty(item.quantity_delivered) },
+    { id: 'remaining', header: 'Remaining', style: { halign: 'right', cellWidth: on ? 56 : 65 }, cell: (item) => fmtQty(item.quantity_remaining) },
+    { id: 'available', header: 'Available', style: { halign: 'right', cellWidth: on ? 52 : 60 }, cell: (item) => item.inventory_available !== null ? fmtQty(item.inventory_available) : 'N/A' },
+    { id: 'status', header: 'Status', style: { halign: 'center', cellWidth: on ? 40 : 45 }, cell: statusLabel },
+  ];
 
   autoTable(doc, {
     startY: y,
     margin: { left: margin, right: margin },
-    head,
-    body: rows,
+    columns: cols.map((c) => ({ header: c.header, dataKey: c.id })),
+    head: [cols.map((c) => c.header)],
+    body: data.items.map((item) => cols.map((c) => c.cell(item))),
     theme: 'plain',
     styles: { fontSize: 9, cellPadding: 5, textColor: CHARCOAL },
     headStyles: { fillColor: [240, 240, 240], textColor: CHARCOAL, fontStyle: 'bold' },
-    columnStyles: {
-      0: { cellWidth: 'auto' },
-      1: { cellWidth: 55 },
-      2: { halign: 'right', cellWidth: 55 },
-      3: { halign: 'right', cellWidth: 60 },
-      4: { halign: 'right', cellWidth: 65 },
-      5: { halign: 'right', cellWidth: 60 },
-      6: { halign: 'center', cellWidth: 45 },
-    } as Record<number, object>,
+    columnStyles: Object.fromEntries(cols.map((c) => [c.id, c.style])),
+    // A wrapped manufacturer makes rows taller; keep each row whole on one page.
+    ...(on ? { rowPageBreak: 'avoid' as const } : {}),
     didParseCell: (hookData: CellHookData) => {
       try {
         // Status column highlighting
-        if (hookData.section === 'body' && hookData.column.index === 6) {
+        if (hookData.section === 'body' && hookData.column.dataKey === 'status') {
           const item = data.items[hookData.row.index];
           if (item?.has_shortage) {
             hookData.cell.styles.textColor = RED;
@@ -170,7 +170,7 @@ function renderPickListPage(
           }
         }
         // Highlight remaining column amber if there are items still to pick
-        if (hookData.section === 'body' && hookData.column.index === 4) {
+        if (hookData.section === 'body' && hookData.column.dataKey === 'remaining') {
           const item = data.items[hookData.row.index];
           if (item?.has_shortage) {
             hookData.cell.styles.textColor = AMBER;
@@ -243,22 +243,22 @@ function renderPickListPage(
   );
 }
 
-export async function generatePickListPdf(data: PickListData) {
+export async function generatePickListPdf(data: PickListData, options: OrderPrintOptions) {
   const { default: jsPDF } = await import('jspdf');
   const { default: autoTable } = await import('jspdf-autotable');
   const company = await loadCompanyInfoForPdf();
 
   const doc = new jsPDF({ orientation: 'portrait', unit: 'pt', format: 'letter' }) as unknown as JsPDFWithAutoTable;
-  renderPickListPage(doc, company, data, autoTable);
+  renderPickListPage(doc, company, data, autoTable, options);
   return doc;
 }
 
-export async function downloadPickListPdf(data: PickListData) {
-  const doc = await generatePickListPdf(data);
+export async function downloadPickListPdf(data: PickListData, options: OrderPrintOptions) {
+  const doc = await generatePickListPdf(data, options);
   doc.save(`${data.order_number}_pick_list.pdf`);
 }
 
-export async function downloadBatchPickListPdf(dataList: PickListData[]) {
+export async function downloadBatchPickListPdf(dataList: PickListData[], options: OrderPrintOptions) {
   if (dataList.length === 0) {
     throw new Error('No orders to generate');
   }
@@ -269,7 +269,7 @@ export async function downloadBatchPickListPdf(dataList: PickListData[]) {
 
   if (dataList.length === 1) {
     const doc = new jsPDF({ orientation: 'portrait', unit: 'pt', format: 'letter' }) as unknown as JsPDFWithAutoTable;
-    renderPickListPage(doc, company, dataList[0], autoTable);
+    renderPickListPage(doc, company, dataList[0], autoTable, options);
     doc.save(`${dataList[0].order_number}_pick_list.pdf`);
     return;
   }
@@ -277,7 +277,7 @@ export async function downloadBatchPickListPdf(dataList: PickListData[]) {
   const doc = new jsPDF({ orientation: 'portrait', unit: 'pt', format: 'letter' }) as unknown as JsPDFWithAutoTable;
   for (let i = 0; i < dataList.length; i++) {
     if (i > 0) doc.addPage();
-    renderPickListPage(doc, company, dataList[i], autoTable);
+    renderPickListPage(doc, company, dataList[i], autoTable, options);
   }
   doc.save(`pick_lists_batch_${dataList.length}.pdf`);
 }

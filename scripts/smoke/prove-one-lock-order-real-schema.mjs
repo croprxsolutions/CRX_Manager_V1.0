@@ -163,6 +163,9 @@ const stateOf = (id) => scalar(`SELECT md5(jsonb_build_array(
     (SELECT jsonb_agg(to_jsonb(o) ORDER BY o.id) FROM public.order_items o WHERE o.id IN (SELECT order_item_id FROM public.delivery_items WHERE delivery_id = '${id}')),
     (SELECT jsonb_agg(to_jsonb(m) ORDER BY m.id) FROM public.delivery_remainders m WHERE '${id}' IN (m.original_delivery_id, m.followup_delivery_id)),
     (SELECT jsonb_agg(to_jsonb(t) ORDER BY t.id) FROM public.inventory_transactions t WHERE t.delivery_id = '${id}'))::text);`);
+/** A delivery's status, then delivered/still owed on each given order line. */
+const result = (id, ...lines) => [scalar(`SELECT status FROM public.deliveries WHERE id = '${id}';`),
+  ...lines.map((l) => scalar(`SELECT quantity_delivered::numeric(12,2) || '/' || quantity_remaining::numeric(12,2) FROM public.order_items WHERE id = '${l}';`))].join(' ');
 const summary = (rs) => rs.map((r) => `${r.label}:${r.ok ? 'ok' : (r.out.match(/ERROR:\s*([^\n]*)/)?.[1] ?? r.out).slice(0, 90)}`).join(' | ');
 const onHand = (pid) => scalar(`SELECT string_agg(quantity_available::numeric(12,2)::text, ',') FROM public.inventory WHERE product_id = '${pid}' AND location = 'Main Warehouse';`);
 const voidCall = (del, key) => `SELECT public.void_delivery('${del}', '[C3] race test', '${ADMIN}', '${key}');`;
@@ -179,7 +182,8 @@ async function case1(I, p) {
   const rs = await Promise.all([y, z]); await h.done;
   const how = await settle('case 1', rs, calls, del);
   assert.equal(`${onHand(I.A1)}/${onHand(I.B1)}`, '-12.00/88.00', 'case 1: one stock row each; A down 5 + 7 from 0, B down 5 + 7 from 100');
-  return `two completions sharing two products: Y waited ${yWait}, Z waited ${zWait}; ${how}; stock is right`;
+  assert.deepEqual([result(I.Y1, I.L1yA, I.L1yB), result(I.X1, I.L1xA, I.L1xB)], ['completed 7.00/0.00 7.00/0.00', 'completed 5.00/0.00 5.00/0.00'], 'case 1: records');
+  return `two completions sharing two products: Y waited ${yWait}, Z waited ${zWait}; ${how}; stock and records are right`;
 }
 /** Completion X2 (order O2) holds P2 and is held on its remainder row; void D2 (same order) takes O2 and wants P2. */
 async function case2(I, p, set) {
@@ -193,7 +197,8 @@ async function case2(I, p, set) {
   const rs = await Promise.all([x, v]); await h.done;
   const how = await settle('case 2', rs, calls, del);
   assert.equal(onHand(I.P2), (p0 - 4 + 3).toFixed(2), 'case 2: 4 delivered, 3 put back');
-  return `a completion and a void on one order: void waited ${vWait}; ${how}; stock is right`;
+  assert.deepEqual([result(x2, I.L2a), result(I.D2, I.L2b)], ['completed 10.00/0.00', 'voided 0.00/3.00'], 'case 2: records');
+  return `a completion and a void on one order: void waited ${vWait}; ${how}; stock and records are right`;
 }
 /** Void V3 (order O3a: Q3, P3 lines) held on its Q3 order line; completion C3 (order O3b: P3, Q3) starts. */
 async function case3(I, p) {
@@ -207,7 +212,8 @@ async function case3(I, p) {
   const rs = await Promise.all([v, c]); await h.done;
   const how = await settle('case 3', rs, calls, del);
   assert.equal(`${onHand(I.P3)}/${onHand(I.Q3)}`, `${(p0 + 4 - 6).toFixed(2)}/${(q0 + 4 - 6).toFixed(2)}`, 'case 3: 4 put back and 6 delivered of each');
-  return `a void and a completion on two orders sharing two products: completion waited ${cWait}; ${how}; stock is right`;
+  assert.deepEqual([result(I.V3, I.L3aQ, I.L3aP), result(I.C3, I.L3bP, I.L3bQ)], ['voided 0.00/4.00 0.00/4.00', 'completed 6.00/0.00 6.00/0.00'], 'case 3: records');
+  return `a void and a completion on two orders sharing two products: completion waited ${cWait}; ${how}; stock and records are right`;
 }
 /** G4 still owes 2. One person voids G4 while another schedules its follow-up: never both. */
 async function case4(I, p, set) {
@@ -232,6 +238,7 @@ async function case4(I, p, set) {
   assert.equal(onHand(I.R4), (r0 + (rs[0].ok ? 2 : 0)).toFixed(2), 'case 4: the void puts back the 2 delivered; scheduling moves no stock');
   assert.equal(moves() - m0, rs[0].ok ? 1 : 0, 'case 4: only a void that went through records a stock move');
   assert.notEqual(stateOf(g4), before, 'case 4: the winner was saved');
+  assert.equal(result(g4, I.L4), rs[0].ok ? 'voided 6.00/4.00' : 'completed 8.00/2.00', 'case 4: records');
   return `voiding a delivery while its follow-up is scheduled: scheduler waited ${fWait}; ${rs[0].ok ? 'the void won and no follow-up was made' : 'the follow-up won and the delivery stayed'}`;
 }
 

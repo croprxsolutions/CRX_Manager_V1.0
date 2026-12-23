@@ -49,7 +49,7 @@ two owner decisions taken 2026-08-19)
 **Branch (original):** `claude/product-data-storage-58ba26` — now merged to `main` (see status above)
 **Intended executor:** Codex **`sol`** (`gpt-5.6-sol` when written; now `gpt-6-sol`)
 **Reviewer of record:** Claude **Opus 5** — per-package gate plus a final coverage audit
-**Design source of truth:** `docs/plans/2026-08-18-product-data-model-MASTER-RECORD.md` (removed 2026-12-23, [old copy](https://github.com/croprxsolutions/CRX_Manager_V1.0/blob/3b63191458ad159cf7718e2b4454d6e63036d160/docs/plans/2026-08-18-product-data-model-MASTER-RECORD.md))
+**Design source of truth:** `docs/plans/2026-08-18-product-data-model-MASTER-RECORD.md`
 (43 issues, every decision, and why) and `…-PRD.md` (numbered requirements + acceptance)
 
 This file is the **executable** layer. The master record says *what is wrong and why*; this

@@ -4,7 +4,7 @@
 
 **How this was done:** 13 analyst agents each walked one slice of the app (7 "day in the life" persona walkthroughs + 6 structural analyses) against the real code and the live database, producing **121 candidate findings**, a **navigation blueprint**, and an **entry-point consolidation proposal**. Every finding carries a code citation. An adversarial verification pass re-checks each finding (status recorded in `findings.json`); the four headline money findings were **additionally verified by hand** (files opened, lines read) and key screens were **walked in the live production app** (see `live-app-anchors.md` (removed 2026-12-23, [old copy](https://github.com/croprxsolutions/CRX_Manager_V1.0/blob/3b63191458ad159cf7718e2b4454d6e63036d160/docs/audits/business-workflow-review-2026-07/live-app-anchors.md))). Known items from previous audits (units bug, label data, thin scheduling UI, etc.) were excluded and appear only in the wave plan.
 
-**Companion files in this folder:** `findings.json` (all 121, with citations) · `journeys.md` (removed 2026-12-23, [old copy](https://github.com/croprxsolutions/CRX_Manager_V1.0/blob/3b63191458ad159cf7718e2b4454d6e63036d160/docs/audits/business-workflow-review-2026-07/journeys.md)) (the 7 walkthroughs with click counts) · `proposals.md` (removed 2026-12-23, [old copy](https://github.com/croprxsolutions/CRX_Manager_V1.0/blob/3b63191458ad159cf7718e2b4454d6e63036d160/docs/audits/business-workflow-review-2026-07/proposals.md)) (full navigation blueprint + entry-point catalog) · `live-app-anchors.md` (removed 2026-12-23, [old copy](https://github.com/croprxsolutions/CRX_Manager_V1.0/blob/3b63191458ad159cf7718e2b4454d6e63036d160/docs/audits/business-workflow-review-2026-07/live-app-anchors.md)) (what was verified in the running app).
+**Companion files in this folder:** `findings.json` (all 121, with citations) · `journeys.md` (the 7 walkthroughs with click counts) · `proposals.md` (full navigation blueprint + entry-point catalog) · `live-app-anchors.md` (removed 2026-12-23, [old copy](https://github.com/croprxsolutions/CRX_Manager_V1.0/blob/3b63191458ad159cf7718e2b4454d6e63036d160/docs/audits/business-workflow-review-2026-07/live-app-anchors.md)) (what was verified in the running app).
 
 ---
 
@@ -28,7 +28,7 @@
 
 ### 2a. One obvious path per real-world situation
 
-Today there are **7 ways to create an order, 12 ways to create an invoice, and 2 ways to create a job** — ~22 create-buttons across 13 pages. The engines under them are mostly right; the problem is presentation. The consolidation (full detail in `proposals.md` (removed 2026-12-23, [old copy](https://github.com/croprxsolutions/CRX_Manager_V1.0/blob/3b63191458ad159cf7718e2b4454d6e63036d160/docs/audits/business-workflow-review-2026-07/proposals.md))):
+Today there are **7 ways to create an order, 12 ways to create an invoice, and 2 ways to create a job** — ~22 create-buttons across 13 pages. The engines under them are mostly right; the problem is presentation. The consolidation (full detail in `proposals.md`):
 
 | Situation | The ONE path (after) | What changes |
 |---|---|---|
@@ -41,7 +41,7 @@ Today there are **7 ways to create an order, 12 ways to create an invoice, and 2
 | Misc charge (freight, a fee) | a **"Misc Charge"** button (owner decision — the page exists today but has NO button anywhere) | today reachable only by typing the URL |
 | Credit memo | unchanged — Returns → Issue Credit (already exactly one path) | make the credit *applicable* to invoices (§3.5) |
 
-### 2b. The new menu (summary — full 82-route mapping in `proposals.md` (removed 2026-12-23, [old copy](https://github.com/croprxsolutions/CRX_Manager_V1.0/blob/3b63191458ad159cf7718e2b4454d6e63036d160/docs/audits/business-workflow-review-2026-07/proposals.md)), nothing lost)
+### 2b. The new menu (summary — full 82-route mapping in `proposals.md`, nothing lost)
 
 - **Top:** **Today** (renamed Office Cockpit — your morning screen and post-login landing) · **To-Ship** (the load-out board) · a global **"+ New"** button in the top bar (Quote · Order · Delivery · Job · Field Invoice · PO · Quick Receive) so every create is 2 clicks from anywhere.
 - **SELL & DELIVER** (chemical channel): Quotes & Bookings · Orders · Deliveries · My Route · Remainders · Invoices — Chemical · Returns.

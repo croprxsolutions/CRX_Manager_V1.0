@@ -44,6 +44,7 @@ export default function StatementPrintDialog({
   }
 
   const handleGenerate = () => {
+    if (!asOfDate || dateIncomplete) return; // a click queued before the button turned off
     onGenerate({ mode, as_of_date: asOfDate });
   };
 

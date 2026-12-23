@@ -1,4 +1,4 @@
-import { useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import {
   DatePicker as RacDatePicker,
   Label,
@@ -56,11 +56,19 @@ function safeParse(v: string | null | undefined): CalendarDate | null {
   }
 }
 
-// Reads the field's own segments (only DateInput's children can) and reports when a part is blank.
+// Reads the field's own segments (only DateInput's children can) and reports when a part is blank. It reports only
+// when that changes, from a layout effect so the form knows before the next click, and keeps the latest callback in a
+// ref so an inline callback that sets form state cannot loop.
 function IncompleteWatch({ onChange }: { onChange: (incomplete: boolean) => void }) {
   const state = useContext(DateFieldStateContext);
   const incomplete = !!state?.segments.some((s) => s.isEditable && s.isPlaceholder);
-  useEffect(() => onChange(incomplete), [incomplete, onChange]);
+  const latest = useRef(onChange);
+  useLayoutEffect(() => {
+    latest.current = onChange;
+  });
+  useLayoutEffect(() => {
+    latest.current(incomplete);
+  }, [incomplete]);
   return null;
 }
 

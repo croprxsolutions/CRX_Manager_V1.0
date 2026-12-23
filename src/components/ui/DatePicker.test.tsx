@@ -39,6 +39,46 @@ const segs = () =>
   ['month', 'day', 'year'].map((t) => screen.getAllByRole('spinbutton').find((s) => s.getAttribute('data-type') === t)!.textContent);
 
 describe('DatePicker', () => {
+  it('an inline callback that stores the flag in form state does not loop, and one that returns a value does not break', () => {
+    const events: boolean[] = [];
+    function FormHarness() {
+      const [form, setForm] = useState({ date: '2027-09-30' as string | null, incomplete: false });
+      return (
+        <DatePicker
+          label="Expires"
+          value={form.date}
+          onChange={(n) => setForm((p) => ({ ...p, date: n }))}
+          onIncompleteChange={(incomplete) => {
+            events.push(incomplete);
+            setForm((p) => ({ ...p, incomplete }));
+          }}
+        />
+      );
+    }
+    const { unmount } = render(<FormHarness />);
+    const day = () => screen.getAllByRole('spinbutton').find((s) => s.getAttribute('data-type') === 'day')!;
+    fireEvent.keyDown(day(), { key: 'Backspace' });
+    fireEvent.keyDown(day(), { key: 'Backspace' });
+    expect(events.at(-1)).toBe(true);
+    expect(events.length).toBeLessThan(6);
+    const returning: number[] = [];
+    const r2 = render(<DatePicker label="Other" value="2027-09-30" onChange={() => {}} onIncompleteChange={(v) => returning.push(v ? 1 : 0)} />);
+    expect(() => { r2.unmount(); unmount(); }).not.toThrow();
+  });
+
+  it('picking the date it already holds from the calendar fills a blanked part again', () => {
+    const onIncomplete = vi.fn();
+    render(<Harness initial="2027-09-30" onChange={vi.fn()} onIncompleteChange={onIncomplete} />);
+    const day = () => screen.getAllByRole('spinbutton').find((s) => s.getAttribute('data-type') === 'day')!;
+    fireEvent.keyDown(day(), { key: 'Backspace' });
+    fireEvent.keyDown(day(), { key: 'Backspace' });
+    expect(segs()).toEqual(['9', 'dd', '2027']);
+    fireEvent.click(screen.getByRole('button', { name: /calendar/i }));
+    fireEvent.click(screen.getByRole('button', { name: /September 30, 2027/ }));
+    expect(segs()).toEqual(['9', '30', '2027']);
+    expect(onIncomplete).toHaveBeenLastCalledWith(false);
+  });
+
   it('without onIncompleteChange a redraw still snaps a blank part back to the date the form holds', () => {
     const onChange = vi.fn();
     const ui = () => <Harness initial="2027-09-30" onChange={onChange} />;

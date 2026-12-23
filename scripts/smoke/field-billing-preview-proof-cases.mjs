@@ -724,6 +724,23 @@ export async function prove({ H, say, CASES, SQL, HASH, CANDIDATE, REVERSE, spaw
   same('17i', 'A $0 price asks again when the billed quantity changes', 'ZERO_PRICE complete false amount null, price no_price lapsed true | NOTHING_TO_BILL | ZERO_PRICE',
     `${codes(p17i)} complete ${p17i.complete} amount ${p17i.lines[0].amount_cents}, price ${priceOf(p17i, F17).status} lapsed ${priceOf(p17i, F17).pick_lapsed} | ${p17i2} | ${codes(preview(J17f))}`);
 
+  // A product with a price, given free for 10 gal; then 20 gal are billed. The price is a choice again, and the $0 button is not one.
+  const P17w = mkProduct(); const J17w = mkJob({ fields: [{ acres: 10 }], service: SVC, recipe: [{ product: P17w, rate: 1, price: 1000 }] }); spray(J17w, [10]);
+  choose(J17w, 'price', P17w, '0', 'first job free');
+  const free17w = preview(J17w); recut(J17w, P17w, 20); const p17w = preview(J17w);
+  const button17w = code(rpc(ADMIN, `public.confirm_field_job_zero_price('${J17w.job}'::uuid,'${P17w}'::uuid,${q(usageLine(J17w, P17w).state)},'free',${q(`z-${nid()}`)})`));
+  const options17w = priceOf(p17w, P17w).options.map((o) => `${o.source} ${o.price_cents}`).join('/');
+  choose(J17w, 'price', P17w, '1000');
+  same('17w', 'A $0 given on a product that has a price lapses with its quantity: the office picks again with the price in view, and the $0 button cannot renew it',
+    '(ready) 0 | PRICE_PICK_NEEDED[free_lapsed] amount null, job 1000/spray_day 1250 | FIELD_USAGE_PRICE_NOT_ZERO | 20=20000 (ready)',
+    `${codes(free17w)} ${free17w.lines.find((l) => l.product_id === P17w).amount_cents} | ${codes(p17w)} amount ${p17w.lines.find((l) => l.product_id === P17w).amount_cents}, ${options17w} | ${button17w} | ${lineText(preview(J17w), P17w).split(':')[0]} ${codes(preview(J17w))}`);
+
+  // What is already known is asked at once: a missing cost shows beside an undecided quantity.
+  const C17x = mkProduct(); const J17x = mkJob({ fields: [{ acres: 10 }], recipe: [{ product: C17x, rate: 1, price: 1000 }] });
+  spray(J17x, [10], { inputs: [{ product: C17x, amount: 20, line: J17x.lines[0] }] });
+  asFixture(`UPDATE public.products SET current_cost=NULL WHERE id='${C17x}';`);
+  same('17x', 'A missing cost is named while the quantity is still undecided', 'DECISION_NEEDED,COST_MISSING', codes(preview(J17x)));
+
   // An impossible amount is an answer, not a crash.
   const B17 = mkProduct(); const J17j = mkJob({ fields: [{ acres: 10 }], recipe: [{ product: B17, rate: 1, price: 1000 }] });
   spray(J17j, [10], { inputs: [{ product: B17, amount: 20, line: J17j.lines[0] }] });
@@ -824,14 +841,16 @@ export async function prove({ H, say, CASES, SQL, HASH, CANDIDATE, REVERSE, spaw
   });
   same('17v', 'A retry of a $0 confirmed before this release with a long or wordless reason gets its result; a new one is refused',
     'ok FIELD_USAGE_INVALID | ok FIELD_USAGE_REASON_REQUIRED', oldReasons.join(' | '));
-  const chooseOld = code(rpc(ADMIN, chooseExpr(J17o, preview(J17o).state, 'price', F17o, '700', 'phone price', 'old-zero')));
+  const quantityKey = val(`SELECT idempotency_key FROM public.field_job_billing_decisions WHERE kind='quantity' AND decided_by='${ADMIN}' ORDER BY decided_at LIMIT 1;`);
+  psql(`DELETE FROM public.idempotency_keys WHERE idempotency_key='${quantityKey}';`);
+  const chooseOld = ['old-zero', quantityKey].map((key) => code(rpc(ADMIN, chooseExpr(J17o, preview(J17o).state, 'price', F17o, '700', 'phone price', key)))).join(' ');
   // The latest pick is part of what the button saw: a price put back to automatic, or the same $0 from someone else, refuses it.
   choose(J17o, 'price', F17o, '700', 'phone price', REP); choose(J17o, 'price', F17o, 'auto', null, REP);
   const afterReset = code(rpc(ADMIN, zero17o('free', `z-${nid()}`)));
   const zeroNow = (state, reason, actor) => code(rpc(actor, `public.confirm_field_job_zero_price('${J17o.job}'::uuid,'${F17o}'::uuid,${q(state)},${q(reason)},${q(`z-${nid()}`)})`));
   const seen17q = usageLine(J17o, F17o).state;
-  same('17q', 'A key kept from a $0 before this release cannot save another action; the $0 button is refused after a reset to automatic, and to a second person confirming the same $0',
-    'IDEMPOTENCY_KEY_REUSED | FIELD_USAGE_CHANGED | ok FIELD_USAGE_CHANGED', `${chooseOld} | ${afterReset} | ${zeroNow(seen17q, 'free', ADMIN)} ${zeroNow(seen17q, 'sample', REP)}`);
+  same('17q', 'A key kept from a quantity decision, or from a $0 before this release, cannot save another action; the $0 button is refused after a reset to automatic, and to a second person confirming the same $0',
+    'IDEMPOTENCY_KEY_REUSED IDEMPOTENCY_KEY_REUSED | FIELD_USAGE_CHANGED | ok FIELD_USAGE_CHANGED', `${chooseOld} | ${afterReset} | ${zeroNow(seen17q, 'free', ADMIN)} ${zeroNow(seen17q, 'sample', REP)}`);
 
   // A quote that lists the product at $0 can be the pick, with a reason, and is recorded as that quote.
   const Q17r = mkProduct(); const quote17r = mkQuote({ product: Q17r, price: 0 });

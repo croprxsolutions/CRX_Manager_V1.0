@@ -4706,7 +4706,7 @@ export interface FieldJobBillingDecision {
   id: string;
   job_id: string;
   product_id: string;
-  /** 'zero_price' is no longer written or read since 20270502150000: a $0 price is a FieldJobBillingChoice. */
+  /** 'zero_price' is no longer written since 20270502150000 (a $0 price is a FieldJobBillingChoice); old rows only answer a late retry. */
   kind: 'quantity' | 'zero_price';
   choice: 'planned' | 'actual' | 'typed' | null;
   quantity: number;

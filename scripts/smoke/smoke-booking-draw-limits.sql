@@ -5,12 +5,12 @@
 --   4. Each order line is billed at the booked price even after the catalog price moves.
 DO $smoke$
 DECLARE
-  v_admin uuid; v_warehouse uuid; v_customer uuid; v_p uuid; v_other uuid; v_quote uuid; v_rv bigint;
+  v_admin uuid; v_worker uuid; v_customer uuid; v_p uuid; v_other uuid; v_quote uuid; v_rv bigint;
   v_tag text := substr(gen_random_uuid()::text, 1, 8);
   v_res jsonb; v_err text; v_case record; v_line record; v_n numeric;
 BEGIN
   SELECT id INTO STRICT v_admin FROM profiles WHERE role = 'admin' AND is_active ORDER BY created_at, id LIMIT 1;
-  SELECT id INTO STRICT v_warehouse FROM profiles WHERE role IN ('applicator', 'driver') AND is_active ORDER BY created_at, id LIMIT 1;
+  SELECT id INTO STRICT v_worker FROM profiles WHERE role IN ('applicator', 'driver') AND is_active ORDER BY created_at, id LIMIT 1;
   PERFORM set_config('request.jwt.claims', json_build_object('sub', v_admin, 'role', 'authenticated')::text, true);
 
   INSERT INTO customers (farm_name) VALUES ('[SMOKE] Draw Limits ' || v_tag) RETURNING id INTO v_customer;
@@ -54,7 +54,7 @@ BEGIN
       ('unknown extra price',   v_p,     '"101"',      'free',   v_admin,     v_rv,      '%DRAW_EXTRA_PRICE_INVALID:%'),
       ('screen out of date',    v_p,     '"1"',        NULL,     v_admin,     v_rv - 1,  '%QUOTE_STALE_WRITE: this booking changed%'),
       ('old screen, no version', v_p,    '"1"',        NULL,     v_admin,     NULL,      '%QUOTE_STALE_WRITE: this screen is out of date%'),
-      ('field worker',          v_p,     '"1"',        NULL,     v_warehouse, v_rv,      'INSUFFICIENT_ROLE%')
+      ('field worker',          v_p,     '"1"',        NULL,     v_worker, v_rv,      'INSUFFICIENT_ROLE%')
     ) AS c(label, product, quantity, extra_price, actor, seen_version, expected)
   LOOP
     PERFORM set_config('request.jwt.claims', json_build_object('sub', v_case.actor, 'role', 'authenticated')::text, true);

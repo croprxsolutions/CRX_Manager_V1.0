@@ -48,7 +48,8 @@ should request a review. Check that the PR is still open, ready for review and
 targeting `staging` immediately before requesting it. Skip a version already
 requested or reviewed. The Gemini settings cannot enforce the target branch.
 
-After the workflow in PR #4051 ships, it requests a review only when a person
+The label works only once the workflow is on `main`, because GitHub runs it from
+there. It then requests a review only when a person
 adds the label `needs-gemini` to a ready PR into `staging` (or runs the manual
 one-PR run). Nothing runs on a schedule, on CI or on a push: after a push, add
 the label again to ask about the new commit. Gemini stays advisory and never a

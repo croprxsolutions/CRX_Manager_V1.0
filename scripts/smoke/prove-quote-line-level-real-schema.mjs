@@ -352,6 +352,32 @@ try {
   assert.equal(rowVersion(tq), rvNoop, 'no version bump');
   console.log('[qll] a request that changes nothing leaves the booking alone');
 
+  // Sol r4 MED 4: a line quoted in another unit than its stock unit does not go Firm. MED 12: a Firm line on a draft
+  // (which holds nothing yet) still warns when stock is short.
+  const unitP = randomUUID();
+  const draftP = randomUUID();
+  psql(`BEGIN; ALTER TABLE public.products DISABLE TRIGGER trigger_y_require_governed_product_pricing;
+    INSERT INTO public.products (id, product_name, unit_size, current_cost, tier1_price, inventory_unit, product_form)
+      VALUES ('${unitP}', '[QLL ${RUN}] Product 11', 'gal', 3.00, 12.00, 'Gal', 'liquid'),
+             ('${draftP}', '[QLL ${RUN}] Product 12', 'gal', 3.00, 12.00, 'Gal', 'liquid');
+    ALTER TABLE public.products ENABLE TRIGGER trigger_y_require_governed_product_pricing;
+    INSERT INTO public.inventory (product_id, location, quantity_available, quantity_prebooked, unit_size)
+      VALUES ('${unitP}', 'Main Warehouse', 0, 0, 'Gal'), ('${draftP}', 'Main Warehouse', 4, 0, 'Gal');
+    COMMIT;`);
+  const uq = book('unit', 'maybe', [unitP]);
+  // An older line whose stored unit no longer matches the stock unit (the catalog guards a unit change itself).
+  psql(`UPDATE public.quote_items SET unit_size = 'lb' WHERE quote_id = '${uq}';`);
+  refused(setLevels(REP, uq, [{ item_id: lineIds(uq)[0], level: 'firm' }]), 'LINE_UNIT_CHECK', 'a line in another unit than its stock unit');
+  const dFarm = randomUUID();
+  psql(`INSERT INTO public.customers (id, farm_name) VALUES ('${dFarm}', 'ZZ draft Farms (fake)');`);
+  const dq2 = must(rpc(REP, `public.save_quote(NULL, ${lit({ quote_number: `QLL-${RUN}-draft`, status: 'draft', tier: 1, commission_split: { splits: [] },
+    customer_id: dFarm, is_planned: false, section_ids_v1: true })}, ${lit([{ section_name: 'Pass', sort_order: 0, needed_by_date: '2027-05-01', confidence: 'maybe',
+    items: [{ product_id: draftP, sort_order: 0, calc_mode: 'units_direct', total_units_needed: 10, unit_size: 'gal' }] }])}, '${REP}', '${key('draft')}')`), 'draft').quote_id;
+  const dw = must(setLevels(REP, dq2, [{ item_id: lineIds(dq2)[0], level: 'firm' }]), 'Firm on a draft');
+  assert.equal(dw.warnings.length, 1, JSON.stringify(dw));
+  assert.equal(Number(dw.warnings[0].short_by), 6, '10 Firm against 4 on hand');
+  console.log('[qll] a line in another unit does not go Firm; a Firm line on a draft warns when stock is short');
+
   // ---- ROLLBACK.
   const reversed = applyText('reverse.sql', readFileSync(REVERSE, 'utf8'));
   assert.equal(reversed.status, 0, reversed.output);

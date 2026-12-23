@@ -1144,6 +1144,11 @@ function QuoteBuilder() {
   // change saves at once and never marks the quote unsaved. The section key whose lines are saving.
   const [lineLevels, setLineLevels] = useState<Record<string, QuoteLineLevel | null>>({});
   const [lineLevelBusy, setLineLevelBusy] = useState<string | null>(null);
+  // The levels read after a save failed: the chips may show old levels, so they lock until a reload (Sol r4 MED 9).
+  // Stale while the screen still shows that same set of levels; any load or fresh read replaces it.
+  const [staleLineLevels, setStaleLineLevels] = useState<Record<string, QuoteLineLevel | null> | null>(null);
+  const lineLevelsStale = staleLineLevels !== null && staleLineLevels === lineLevels;
+  const lineLevelRequestRef = useRef(0);
   // A level change still in flight belongs to the booking it started on: another one never waits for it (Sol r3 MED 10).
   useEffect(() => setLineLevelBusy(null), [id]);
   const lineLevelIdem = useIdempotencyKey('set_quote_line_levels', profile?.id || '');
@@ -3701,6 +3706,7 @@ function QuoteBuilder() {
         if (levelError || !levelRows) {
           // The save is in; only the read of its levels failed, so the chips may be out of date until a reload.
           Sentry.captureException(new Error(levelError?.message ?? 'no line levels'), { tags: { source: 'query', action: 'reload_line_levels' } });
+          setStaleLineLevels(lineLevels);
           toast('warning', 'Saved. Reload the quote to see each line\'s Firm / Maybe level.');
         } else {
           savedLevels = Object.fromEntries(levelRows.map((row) => [row.id, (row.confidence ?? null) as QuoteLineLevel | null]));
@@ -4125,6 +4131,8 @@ function QuoteBuilder() {
 
   const handleReviseQuote = async () => {
     if (!quoteId) return;
+    // A level change in flight owns the quote's version: Revise would fail stale behind it (Sol r4 MED 7).
+    if (lineLevelBusy !== null) { toast('info', 'Wait for the Firm / Maybe change to finish.'); return; }
     setRevising(true);
     const savedId = await saveQuote('revised');
     if (savedId) {
@@ -4225,7 +4233,10 @@ function QuoteBuilder() {
     }
     // Held per request: a retry of the same change after a lost answer replays it instead of failing as stale.
     const keyScope = `${id}:${previousRowVersion}:${JSON.stringify(levels)}`;
-    setLineLevelBusy(sec._key);
+    // Each request clears only its own flag, even after a reload of this quote took over (Sol r4 MED 8).
+    lineLevelRequestRef.current += 1;
+    const busyToken = `${loadAtStart}:${sec._key}:${lineLevelRequestRef.current}`;
+    setLineLevelBusy(busyToken);
     try {
       const { data, error } = await supabase.rpc('set_quote_line_levels', {
         p_quote_id: id,
@@ -4255,8 +4266,7 @@ function QuoteBuilder() {
       Sentry.captureException(err instanceof Error ? err : new Error(String(err)), { tags: { source: 'mutation', action: 'set_quote_line_levels' } });
       if (sameLoad()) toast('error', lineLevelErrorMessage(err));
     } finally {
-      // Only this visit's busy flag: a load since cleared it, and another booking's chips never wait on this one.
-      if (sameLoad()) setLineLevelBusy(null);
+      setLineLevelBusy((current) => (current === busyToken ? null : current));
     }
   };
 
@@ -4979,6 +4989,7 @@ function QuoteBuilder() {
   // Partial booking draw-down: open the modal with the per-product balance
   const openDrawDownModal = async () => {
     if (!id) return false;
+    if (lineLevelBusy !== null) { toast('info', 'Wait for the Firm / Maybe change to finish.'); return false; }
     // Draw-down bills at this quote's locked prices, so a current-price stale guard
     // would be misleading and block the first click without protecting the customer.
     if (isDirty) {
@@ -5727,14 +5738,21 @@ function QuoteBuilder() {
   const planningLocked = editLocked || otherRepsQuote;
   // T1.1: a line's own level changes on a saved draft, sent or revised booking without a re-send.
   const showLineLevels = !customerView && !!id && isEditing && ['draft', 'sent', 'revised'].includes(currentStatus);
-  const lineLevelLockReason = (sec: LocalSection, item: LocalItem | null): string | undefined => {
+  // Why no line of this quote can change level right now, if any.
+  const quoteLineLevelLock = (): string | undefined => {
     // The server allows the booking's saved rep (salesman_id), or its creator while no rep is saved.
     const lineLevelOwner = isAdmin || isBookingRep || (profile?.role === 'sales_rep' && loadedQuoteOwner?.quoteId === id
       && !loadedQuoteOwner?.salesmanId && loadedQuoteOwner?.createdBy === profile?.id);
     if (!lineLevelOwner) return 'Another rep\'s booking: an admin or its rep changes levels.';
-    if ((sec.confidence ?? null) !== (sec.confidence_loaded ?? null)) return 'Save the section\'s level first.';
+    if (lineLevelsStale) return 'Reload the quote to change levels.';
     // The level acts on the saved line: a quantity or date edited since would be held without its warning (Sol r3 MED 13).
     if (isDirty) return 'Save your changes first.';
+    return undefined;
+  };
+  const lineLevelLockReason = (sec: LocalSection, item: LocalItem | null): string | undefined => {
+    const quoteLock = quoteLineLevelLock();
+    if (quoteLock) return quoteLock;
+    if ((sec.confidence ?? null) !== (sec.confidence_loaded ?? null)) return 'Save the section\'s level first.';
     if (item && !lineSavedId(item)) return 'Save this line first.';
     // Set all would skip a new line, which then takes the section's level on save.
     if (!item && sec.items.some((it) => it.product_id && !lineSavedId(it))) return 'Save the new lines first.';

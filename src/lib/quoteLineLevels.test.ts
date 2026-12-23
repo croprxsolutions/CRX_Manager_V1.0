@@ -28,6 +28,8 @@ describe('lineLevelErrorMessage', () => {
     expect(lineLevelErrorMessage({ message: 'CONFIDENCE_VIA_REVISE: x' })).toMatch(/an admin or its rep/);
     expect(lineLevelErrorMessage({ message: 'LINE_DRAW_WOULD_MOVE: this change would move ZZ Product already ordered or scheduled onto another line. Revise the booking to change it.' }))
       .toMatch(/^this change would move ZZ Product/);
+    expect(lineLevelErrorMessage({ message: 'LINE_UNIT_CHECK: ZZ Product is quoted in lb but stocked in another unit. Revise the line into its stock unit, then make it Firm.' }))
+      .toMatch(/^ZZ Product is quoted in lb/);
     expect(lineLevelErrorMessage({ message: 'ROLLOVER_LEVELS_AFTER_SEND: this booking was rolled over from last season. Send it first; then set Firm / Maybe / Just quoting per line.' }))
       .toMatch(/^this booking was rolled over from last season\. Send it first/);
     expect(lineLevelErrorMessage({ message: 'LINE_ALREADY_DRAWN: ZZ Product has already been ordered from this line; its level stays Firm' }))

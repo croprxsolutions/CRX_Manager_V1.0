@@ -1611,6 +1611,14 @@ BEGIN
           (SELECT product_name FROM products WHERE id = v_item.product_id),
           COALESCE(initcap(v_from), 'Just quoting');
       END IF;
+      -- A line quoted in a unit other than its product's stock unit holds nothing it can count: Save refuses it, so a
+      -- line goes Firm only once it is revised into the stock unit (Sol r4 MED 4).
+      IF v_to = 'firm' AND NOT EXISTS (SELECT 1 FROM products p WHERE p.id = v_item.product_id
+                                         AND _unit_matches_stock_unit(v_item.unit_size, COALESCE(NULLIF(btrim(p.inventory_unit), ''), p.unit_size))) THEN
+        RAISE EXCEPTION 'LINE_UNIT_CHECK: % is quoted in % but stocked in another unit. Revise the line into its stock unit, then make it Firm.',
+          (SELECT product_name FROM products WHERE id = v_item.product_id), COALESCE(NULLIF(btrim(v_item.unit_size), ''), 'no unit')
+          USING ERRCODE = 'P0001';
+      END IF;
       INSERT INTO quote_section_confidence_changes (quote_id, section_id, section_name, from_level, to_level, changed_by, source, item_id)
       VALUES (p_quote_id, v_item.section_id, COALESCE(v_section.section_name, ''), v_from, v_to, v_actor, 'line', v_item_id);
     END IF;
@@ -1650,12 +1658,25 @@ BEGIN
                    'other_customers', others.names) AS w
             -- Per product, what this booking now holds (every Firm line of it, not only the ones just moved), live
             -- holds only: a Firm line whose need date has passed reserves nothing (Sol r3 MED 7).
+            -- A draft holds nothing yet, but Purchasing already counts its Firm lines: there the need is its Firm lines
+            -- whose need date has not passed (Sol r4 MED 12).
             FROM (SELECT h.product_id, SUM(h.quantity) AS qty
                     FROM inventory_holds h
-                   WHERE h.source_id = p_quote_id AND h.hold_type = 'crop_program' AND h.is_active
+                   WHERE v_quote.status <> 'draft'
+                     AND h.source_id = p_quote_id AND h.hold_type = 'crop_program' AND h.is_active
                      AND (h.expires_at IS NULL OR h.expires_at >= (now() AT TIME ZONE 'America/Chicago')::date)
                      AND h.product_id IN (SELECT m.product_id FROM quote_items m WHERE m.id = ANY (v_firm_items))
-                   GROUP BY h.product_id) need
+                   GROUP BY h.product_id
+                  UNION ALL
+                  SELECT r.product_id, SUM(r.remaining)
+                    FROM _booking_line_remaining(p_quote_id) r
+                    JOIN quote_items qi ON qi.id = r.item_id
+                    JOIN quote_sections qs ON qs.id = r.section_id
+                   WHERE v_quote.status = 'draft'
+                     AND NULLIF(COALESCE(qi.confidence, qs.confidence), 'none') = 'firm' AND r.remaining > 0
+                     AND (r.needed_by_date IS NULL OR r.needed_by_date >= (now() AT TIME ZONE 'America/Chicago')::date)
+                     AND r.product_id IN (SELECT m.product_id FROM quote_items m WHERE m.id = ANY (v_firm_items))
+                   GROUP BY r.product_id) need
             JOIN products pr ON pr.id = need.product_id
             -- The warehouse's own balance (get_inventory_overview): on hand less prebooked orders, less every other
             -- live hold (any grower, this one's other records too); an expired hold reserves nothing (Sol r1 HIGH 9).

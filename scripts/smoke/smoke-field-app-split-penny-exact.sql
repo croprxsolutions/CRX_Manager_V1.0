@@ -78,22 +78,19 @@ BEGIN
   -- through the public governed pricing route; never disable the cost guard.
   INSERT INTO products (product_name, unit_size, inventory_unit, product_form)
     VALUES ('[SMOKE] Split Prod '||v_sfx, 'Gal', 'Gal', 'liquid') RETURNING id INTO v_prod;
-  v_pricing_preview := public.preview_product_cost_basis_changes(
+  v_pricing_preview := public.preview_product_pricing_changes(
     'product_page', NULL,
     jsonb_build_array(jsonb_build_object(
       'product_id', v_prod,
       'row_version', (SELECT pricing_version FROM products WHERE id = v_prod),
       'pricing_mode', 'price_driven', 'new_cost', '1.00',
-      'tier1_price', '15.01', 'tier2_price', '15.01', 'tier3_price', '15.01',
-      'change_reason', '[SMOKE] split-chain cost fixture',
-      'basis_type', 'manual_override', 'basis_source', 'product_page',
-      'basis_reason', '[SMOKE] split-chain cost fixture', 'basis_selection', false
+      'tier1_price', '15.01', 'tier2_price', '15.01', 'tier3_price', '15.01'
     )), v_admin, 'smoke-split-cost-preview-' || v_sfx
   );
   IF (v_pricing_preview->>'apply_allowed')::boolean IS DISTINCT FROM true THEN
     RAISE EXCEPTION 'SMOKE_SETUP: governed cost preview refused: %', v_pricing_preview;
   END IF;
-  PERFORM public.apply_product_cost_basis_change_set(
+  PERFORM public.apply_product_pricing_change_set(
     (v_pricing_preview->>'change_set_id')::uuid,
     v_pricing_preview->>'request_fingerprint', v_admin,
     'smoke-split-cost-apply-' || v_sfx
@@ -226,9 +223,37 @@ BEGIN
   -- deleting/rebuilding any invoice lines. The catalog assertions pin the
   -- concurrency mechanism itself because a single SQL session cannot interleave
   -- two transactions deterministically.
-  SELECT prosrc INTO v_save_source
-  FROM pg_proc
-  WHERE oid = 'public.save_field_app_invoice(uuid,jsonb,jsonb,jsonb,uuid,uuid,text)'::regprocedure;
+  -- The lock and status recheck sit in the public save itself, or, since 20261102180000 wrapped it,
+  -- two private layers down: public save -> replay layer -> lock layer -> body. Older container proofs
+  -- have the first shape, so this checks whichever the database has.
+  IF to_regprocedure('public._save_field_app_invoice_replay_impl_20261015(uuid,jsonb,jsonb,jsonb,uuid,uuid,text)') IS NULL THEN
+    SELECT prosrc INTO v_save_source
+    FROM pg_proc
+    WHERE oid = 'public.save_field_app_invoice(uuid,jsonb,jsonb,jsonb,uuid,uuid,text)'::regprocedure;
+  ELSE
+    IF (SELECT prosrc FROM pg_proc
+         WHERE oid = 'public.save_field_app_invoice(uuid,jsonb,jsonb,jsonb,uuid,uuid,text)'::regprocedure)
+         NOT LIKE '%_save_field_app_invoice_replay_impl_20261015(%'
+       OR (SELECT prosrc FROM pg_proc
+         WHERE oid = 'public._save_field_app_invoice_replay_impl_20261015(uuid,jsonb,jsonb,jsonb,uuid,uuid,text)'::regprocedure)
+         NOT LIKE '%_save_field_app_invoice_cost_step2_impl(%' THEN
+      RAISE EXCEPTION 'SMOKE_FAIL(P6): public save no longer goes through the lock layer';
+    END IF;
+    IF has_function_privilege(
+         'authenticated',
+         'public._save_field_app_invoice_replay_impl_20261015(uuid,jsonb,jsonb,jsonb,uuid,uuid,text)',
+         'EXECUTE'
+       ) OR has_function_privilege(
+         'authenticated',
+         'public._save_field_app_invoice_cost_step2_impl(uuid,jsonb,jsonb,jsonb,uuid,uuid,text)',
+         'EXECUTE'
+       ) THEN
+      RAISE EXCEPTION 'SMOKE_FAIL(P6): authenticated can bypass the public save';
+    END IF;
+    SELECT prosrc INTO v_save_source
+    FROM pg_proc
+    WHERE oid = 'public._save_field_app_invoice_cost_step2_impl(uuid,jsonb,jsonb,jsonb,uuid,uuid,text)'::regprocedure;
+  END IF;
   IF v_save_source NOT LIKE '%FOR UPDATE%'
      OR v_save_source NOT LIKE '%LIMIT 1%'
      OR v_save_source NOT LIKE '%v_locked_status NOT IN%'

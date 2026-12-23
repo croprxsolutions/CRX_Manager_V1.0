@@ -13,6 +13,7 @@
 --       override_acres (the #1 defect this feature fixes).
 --   (D) idempotency: replaying set_field_boundary with the same key returns the
 --       same result (no second measure).
+--   (K) both RPCs refuse a call with no idempotency key (20261114200000), so every call passes one.
 --   (E) the fields_acre_authority trigger BLOCKS a direct UPDATE of measured_acres
 --       (only the RPCs may write the acre-authority columns).
 --
@@ -34,32 +35,46 @@ BEGIN
   INSERT INTO customers (farm_name) VALUES ('[SMOKE] FAB '||v_sfx) RETURNING id INTO v_cust;
   INSERT INTO fields (customer_id, field_name) VALUES (v_cust, '[SMOKE] Field '||v_sfx) RETURNING id INTO v_field;
 
+  -- (K) no key, no write
+  BEGIN
+    r := set_field_boundary(v_field, poly40, v_admin, NULL);
+    RAISE EXCEPTION 'SMOKE_FAIL(K) set_field_boundary accepted a call with no key';
+  EXCEPTION WHEN invalid_parameter_value THEN
+    IF SQLERRM <> 'IDEMPOTENCY_KEY_REQUIRED: set_field_boundary requires p_idempotency_key' THEN RAISE EXCEPTION 'SMOKE_FAIL(K) wrong error: %', SQLERRM; END IF;
+  END;
+  BEGIN
+    r := set_field_override_acres(v_field, 38.5, v_admin, NULL);
+    RAISE EXCEPTION 'SMOKE_FAIL(K) set_field_override_acres accepted a call with no key';
+  EXCEPTION WHEN invalid_parameter_value THEN
+    IF SQLERRM <> 'IDEMPOTENCY_KEY_REQUIRED: set_field_override_acres requires p_idempotency_key' THEN RAISE EXCEPTION 'SMOKE_FAIL(K) wrong error: %', SQLERRM; END IF;
+  END;
+
   -- (A) measure a ~40-ac polygon
-  r := set_field_boundary(v_field, poly40, v_admin, NULL);
+  r := set_field_boundary(v_field, poly40, v_admin, 'smoke-a-'||v_sfx);
   m := (r->>'measured_acres')::numeric;
   IF m IS NULL OR m < 30 OR m > 50 THEN RAISE EXCEPTION 'SMOKE_FAIL(A) measured % out of expected range', m; END IF;
-  IF (r->>'acres_source') <> 'measured' THEN RAISE EXCEPTION 'SMOKE_FAIL(A) acres_source %', r->>'acres_source'; END IF;
+  IF (r->>'acres_source') IS DISTINCT FROM 'measured' THEN RAISE EXCEPTION 'SMOKE_FAIL(A) acres_source %', r->>'acres_source'; END IF;
 
   -- (B) oversized boundary -> AREA_OUT_OF_BAND
   BEGIN
-    r := set_field_boundary(v_field, huge, v_admin, NULL);
+    r := set_field_boundary(v_field, huge, v_admin, 'smoke-b-'||v_sfx);
     RAISE EXCEPTION 'SMOKE_FAIL(B) oversized boundary not rejected';
   EXCEPTION WHEN OTHERS THEN
     IF SQLERRM NOT LIKE '%AREA_OUT_OF_BAND%' THEN RAISE EXCEPTION 'SMOKE_FAIL(B) wrong error: %', SQLERRM; END IF;
   END;
 
   -- (C) override 38.5 survives a redraw
-  r := set_field_override_acres(v_field, 38.5, v_admin, NULL);
-  IF (r->>'billable_acres')::numeric <> 38.5 THEN RAISE EXCEPTION 'SMOKE_FAIL(C) override billable %', r->>'billable_acres'; END IF;
-  r := set_field_boundary(v_field, poly40, v_admin, NULL);   -- redraw
+  r := set_field_override_acres(v_field, 38.5, v_admin, 'smoke-c-'||v_sfx);
+  IF (r->>'billable_acres')::numeric IS DISTINCT FROM 38.5 THEN RAISE EXCEPTION 'SMOKE_FAIL(C) override billable %', r->>'billable_acres'; END IF;
+  r := set_field_boundary(v_field, poly40, v_admin, 'smoke-c2-'||v_sfx);   -- redraw
   SELECT override_acres INTO ov FROM fields WHERE id=v_field;
-  IF ov <> 38.5 THEN RAISE EXCEPTION 'SMOKE_FAIL(C) override CLOBBERED by redraw: %', ov; END IF;
+  IF ov IS DISTINCT FROM 38.5 THEN RAISE EXCEPTION 'SMOKE_FAIL(C) override CLOBBERED by redraw: %', ov; END IF;
 
   -- (D) idempotent replay returns the same result
   r := set_field_boundary(v_field, poly40, v_admin, 'smoke-idem-'||v_sfx);
   m := (r->>'measured_acres')::numeric;
   r := set_field_boundary(v_field, poly40, v_admin, 'smoke-idem-'||v_sfx);
-  IF (r->>'measured_acres')::numeric <> m THEN RAISE EXCEPTION 'SMOKE_FAIL(D) replay differs'; END IF;
+  IF m IS NULL OR (r->>'measured_acres')::numeric IS DISTINCT FROM m THEN RAISE EXCEPTION 'SMOKE_FAIL(D) replay differs'; END IF;
 
   -- (E) the authority trigger blocks a direct write to measured_acres
   BEGIN

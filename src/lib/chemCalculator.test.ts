@@ -1285,6 +1285,15 @@ describe('chemCalculator — job lines counted in the stock unit (contract 2026-
     });
   });
 
+  it('with no fields yet, a rate cleared and typed again has a total of 0, not blank, and fills in later', () => {
+    const cleared = applyChemEdit(gal({ rate_per_acre: '', quantity: '0', driver: 'rate' }), 'rate_per_acre', '', '0', 'liquid');
+    const again = applyChemEdit({ ...cleared, rate_per_acre: '24' }, 'rate_per_acre', '24', '0', 'liquid');
+    expect(again).toMatchObject({ quantity: '0', driver: 'rate' });
+    expect(recomputeChemRowForAcres(again, '80', 'liquid').quantity).toBe('15');
+    const newUnit = applyChemUnitEdit(gal({ rate_per_acre: '32', quantity: '0', driver: 'rate' }), 'rate_unit', 'pt/ac', '0', 'liquid');
+    expect(applyChemEdit({ ...newUnit, rate_per_acre: '2' }, 'rate_per_acre', '2', '0', 'liquid').quantity).toBe('0');
+  });
+
   describe('invoiceRoundingDefect', () => {
     // 0.0162 and 0.004 fl oz at 31 cents are refused by _job_transfer_line_price itself (JOB_LINE_ROUNDING); 0.5 at 4 cents bills.
     const ounces = (quantity: string, price: string) => invoiceRoundingDefect({ unit: 'fl oz', quantity, price_per_unit_cents: price }, 'Gal', 'liquid');
@@ -1294,6 +1303,12 @@ describe('chemCalculator — job lines counted in the stock unit (contract 2026-
       expect(ounces('0.5', '1')).toMatch(/bills it as 0\.0039 Gal, which comes to \$0\.00/);
       expect(ounces('0.004', '31')).toMatch(/under 0\.0001 Gal/);
       expect(ounces('0.004', '0')).toMatch(/under 0\.0001 Gal/);
+    });
+    it('MONEY: refuses a price that whole cents per stock unit would move by over 50 cents', () => {
+      const quarts = (price: string, quantity = '100') => invoiceRoundingDefect({ unit: 'Gal', quantity, price_per_unit_cents: price }, 'qt', 'liquid');
+      expect(quarts('2701')).toMatch(/change this line by more than \$0\.50\. Set the Unit to qt/); // $2,701 becomes $2,700
+      expect(quarts('2700')).toBeNull();
+      expect(quarts('2701', '50')).toBeNull(); // exactly 50 cents is allowed
     });
     it('leaves alone what the invoice can bill, and what other checks own', () => {
       expect(ounces('0.5', '4')).toBeNull();

@@ -204,7 +204,8 @@ export function applyChemEdit<T extends ChemCalcRow>(
   }
   if (gridDecimal(value) == null) return row;
   const exactAcres = usableAcres(acres);
-  if (exactAcres.coefficient === 0n) return { ...row, driver: typed };
+  // No fields yet: a rate's total is 0 until there are some, also when clearing the old rate had blanked it.
+  if (exactAcres.coefficient === 0n) return typed === 'rate' && isBlankText(row.quantity) ? { ...row, driver: typed, quantity: '0' } : { ...row, driver: typed };
   return typed === 'rate'
     ? { ...row, driver: typed, quantity: quantityFromRate(row, exactAcres, form) }
     : { ...row, driver: typed, rate_per_acre: rateFromQuantity(row, exactAcres, form) };

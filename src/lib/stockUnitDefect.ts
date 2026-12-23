@@ -1,4 +1,5 @@
 import type { ProductForm } from '../types';
+import { centsTimesQuantity } from './money';
 import { chemUnitSizes, exactRatioText, fieldAppPricedQuantity, gridDecimal, isPositive, zeroAmountDefect } from './chemCalculator';
 
 /**
@@ -19,8 +20,9 @@ export function stockUnitDefect(
 
 /**
  * The invoice first turns the amount into the stock unit at 4 decimals and the price into whole cents per
- * stock unit (_job_transfer_line_price), then refuses a line that comes to no quantity or to $0.00. Half an
- * ounce at 1 cent an ounce is 1 cent here and nothing there, so say so while the line can still be fixed.
+ * stock unit (_job_transfer_line_price), then refuses a line that comes to no quantity or to $0.00, or that
+ * this moves by more than 50 cents. Half an ounce at 1 cent an ounce is 1 cent here and nothing there, and
+ * 100 Gal at $27.01 is $2,700.00 as 400 qt at $6.75. Say so while the line can still be fixed.
  */
 export function invoiceRoundingDefect(
   row: { unit?: string | null; quantity: string; price_per_unit_cents?: string },
@@ -36,7 +38,11 @@ export function invoiceRoundingDefect(
   if (!Number.isSafeInteger(price) || price <= 0) return null;
   const from = BigInt(sizes.from);
   const soldPrice = (2n * BigInt(price) * BigInt(sizes.to) + from) / (2n * from);
-  const amount = soldPrice === 0n ? null : zeroAmountDefect(soldPrice.toString(), sold);
-  return soldPrice > 0n && amount == null ? null
-    : `the invoice bills it as ${sold} ${stockUnit}, which comes to $0.00, and it cannot bill that`;
+  if (soldPrice === 0n || zeroAmountDefect(soldPrice.toString(), sold)) {
+    return `the invoice bills it as ${sold} ${stockUnit}, which comes to $0.00, and it cannot bill that`;
+  }
+  const typedCents = Number(centsTimesQuantity(price, row.quantity));
+  return Math.abs(centsTimesQuantity(Number(soldPrice), sold) - typedCents) > 50
+    ? `the invoice bills it per ${stockUnit} in whole cents, which would change this line by more than $0.50. Set the Unit to ${stockUnit} and price it per ${stockUnit}`
+    : null;
 }

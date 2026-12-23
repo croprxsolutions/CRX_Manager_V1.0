@@ -437,6 +437,16 @@ describe('JobDetail counts, costs and prices a job line in the stock unit (contr
     expect(box('Total Applied').value).toBe('0');
     expect(rateUnit().value).toMatch(/^pt/);
     expect((document.getElementById('cust-supp-0') as HTMLInputElement).checked).toBe(false);
+    expect(mockToast).toHaveBeenCalledWith('info', expect.stringMatching(/^Plain Adjuvant is billed as our product: Ounce Herbicide was customer supplied/));
+  });
+
+  it('MONEY: a price typed before the product is picked is replaced out loud', async () => {
+    serveTables(TIER_1, OUNCES, [], JOB_80);
+    await openChemicalLine();
+    fireEvent.change(priceInput(), { target: { value: '2500' } });
+    await pickProduct(/Ounce Herbicide/);
+    await waitFor(() => expect(priceInput().value).toBe('2700'));
+    expect(mockToast).toHaveBeenCalledWith('info', 'Ounce Herbicide was priced from the catalog, replacing the price typed before it was picked.');
   });
 
   it('MONEY: re-picking the product after a unit change brings the catalog rate back in its own unit', async () => {
@@ -698,9 +708,12 @@ describe('JobDetail counts, costs and prices a job line in the stock unit (contr
     await openChemicalLine();
     await pickProduct(/Ounce Herbicide/);
     await waitFor(() => expect(priceInput().value).toBe('2400'));
+    expect(box('Total Applied').value).toBe('20');
     pickCustomer('cust-active');
     expect(priceInput().value).toBe('2700');
     expect(mockToast).toHaveBeenCalledWith('info', "Now at this customer's price: Ounce Herbicide.");
+    // The new customer's fields are not chosen yet, so nothing is left of the old acres.
+    expect(box('Total Applied').value).toBe('0');
   });
 
   it('MONEY: a typed price that equals the catalog price is still the agreed price', async () => {
@@ -787,6 +800,7 @@ describe('JobDetail counts, costs and prices a job line in the stock unit (contr
     await waitFor(() => expect((screen.getByPlaceholderText('Select product...') as HTMLInputElement).value).toMatch(/Unit: Gal/));
     fireEvent.click(document.getElementById('cust-supp-0') as HTMLInputElement);
     expect(priceInput().value).toBe('2700');
+    expect(mockToast).toHaveBeenCalledWith('info', 'Old Herbicide is billed again, at its catalog price.');
   });
 
   it('MONEY: a job is not saved until every product is read, and Save asks for it again', async () => {

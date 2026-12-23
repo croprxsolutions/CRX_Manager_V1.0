@@ -712,6 +712,18 @@ function priceWhenBillableAgain(row: ChemRow, product: Product | undefined, pric
   return catalogPriceText(product, row.unit, pricingTierOf(pricingTier));
 }
 
+/** What picking a product changed without being asked, or null: a tick, a source or a typed price the new product does not keep. */
+function productPickNotice(before: ChemRow, after: ChemRow): string | null {
+  const name = after.product_name || 'The new product';
+  if (before.product_id && before.product_id !== after.product_id && (before.customer_supplied || before.source_vendor_id)) {
+    return `${name} is billed as our product: ${before.product_name || 'the last one'} was customer supplied or had its own source, and that was cleared.`;
+  }
+  const typed = before.price_per_unit_cents.trim();
+  return !before.product_id && !isBlankOrZeroAmount(typed) && typed !== after.price_per_unit_cents
+    ? `${name} was priced from the catalog, replacing the price typed before it was picked.`
+    : null;
+}
+
 function supplierCostDraft(
   row: ChemRow, next: ChemRow, savedRows: ChemRow[], product: PickerProduct | undefined, form: ProductForm | null,
 ): Partial<ChemRow> | undefined {
@@ -3639,6 +3651,11 @@ export default function JobDetail() {
       }
     }
 
+    // After the license warning, which may stay open while they load: the reload that follows a save would wipe them.
+    if (loadingRecipe || loadingProgram) {
+      toast('error', 'Products are still loading into this job. Try Save again in a moment.');
+      return;
+    }
     await performSave(licenseConfirmed, overrideReasonForAudit);
   };
 
@@ -4864,7 +4881,10 @@ export default function JobDetail() {
     if (supplierCost) Object.assign(next, supplierCost);
     if (!nextSupplied && (wasSupplied || returningToCrxStock)) {
       next.price_per_unit_cents = priceWhenBillableAgain(row, productFor(row.product_id), customerPricingTier);
-      if (next.price_per_unit_cents !== '' && isBlankOrZeroAmount(row.price_per_unit_cents.trim())) next.price_from_catalog = true;
+      if (next.price_per_unit_cents !== '' && isBlankOrZeroAmount(row.price_per_unit_cents.trim())) {
+        next.price_from_catalog = true;
+        toast('info', `${row.product_name || 'The line'} is billed again, at its catalog price.`);
+      }
       if (!supplierCost && row.catalog_cost_per_line_unit_dollars == null && !next.cost_from_catalog) {
         Object.assign(next, costWhenBillableAgain(row, p, vendorSourcingOn, { costIsTyped: isAdmin, wasSupplied }));
       }
@@ -4995,6 +5015,8 @@ export default function JobDetail() {
         updated[i] = recomputeChemRowForAcres(updated[i], acres, asProductForm(p.product_form));
       }
     }
+    const pickNotice = pickedProduct ? productPickNotice(chemRows[i], updated[i]) : null;
+    if (pickNotice) toast('info', pickNotice);
     // 3-way calculator (rate ⇄ quantity via total acres).
     updated[i] = applyChemEdit(updated[i], key, value, acres, productFormFor(updated[i].product_id));
     setChemRows(updated);
@@ -5258,6 +5280,7 @@ export default function JobDetail() {
               onChange={(e) => {
                 const newCustomerId = e.target.value;
                 repriceChemicalsFor(newCustomerId);
+                recomputeChemQtyFromAcres([]); // its fields are cleared below
                 setCustomerId(newCustomerId);
                 setFieldRows([]);
                 setShareRows([]);

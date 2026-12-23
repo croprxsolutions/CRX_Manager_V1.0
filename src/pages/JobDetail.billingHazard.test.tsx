@@ -975,6 +975,15 @@ describe('JobDetail — billing-hazard guard is wired, not just implemented', ()
       } finally { authRole.current = 'admin'; }
     }, 30000);
 
+    it('does not save while the recipe is still loading, since the reload after a save would wipe it', async () => {
+      const { assign, landRecipe } = await openWarningWithRecipeLoading();
+      await act(async () => { fireEvent.click(assign); });
+      await waitFor(() => expect(mockToast).toHaveBeenCalledWith('error', expect.stringMatching(/still loading into this job/)));
+      expect(mockRpc.mock.calls.map((c) => c[0])).not.toContain('save_job');
+      await landRecipe(1, false);
+      expect(mockToast).toHaveBeenCalledWith('success', expect.stringContaining('from recipe'));
+    }, 30000);
+
     it('refuses the recipe line until its rate unit is picked', async () => {
       const { assign, landRecipe } = await openWarningWithRecipeLoading();
       await landRecipe(1, false);

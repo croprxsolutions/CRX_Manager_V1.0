@@ -29,7 +29,7 @@ import { readBatchReportPayers } from '../lib/batchReportPayers';
 import { generateApplicatorSheetPdf, NO_MAP_PAGES_MESSAGE } from '../lib/applicatorSheetPdf';
 import { describeApplicatorPrintFailure, prepareApplicatorSheetPrintData, printApplicatorMapPages } from '../lib/applicatorSheetPrintData';
 import PrintOptionsDialog, { type ApplicatorPrintSelection } from '../components/jobs/PrintOptionsDialog';
-import { fmtNum,
+import {
   buildApplicatorSheetData,
   requireApplicatorSheetPayers,
   parseCustomConfig,
@@ -71,6 +71,8 @@ import {
 } from '../lib/labelGuardrailSetting';
 import { computeSeason } from '../utils/season';
 import { RecipeFixedTotals, type RecipeTotalChoices } from '../components/jobs/RecipeFixedTotals';
+import { previewAmountText } from '../lib/loaderWeights';
+import { pricingTierOf, repriceForCustomer, repriceMessage } from '../lib/customerReprice';
 import { needsTotalChoice, recipeItemToChemRowSeed, chemRowsToRecipeItems, recipeItemDefect, getLastRecipeId, setLastRecipeId } from '../lib/recipeHelpers';
 import { getStatedTierPriceCents } from '../lib/quoteCalc';
 import { programItemToChemRowSeed, parseCropPrograms, orderProgramsForJob, type CropProgram } from '../lib/cropProgramHelpers';
@@ -660,6 +662,12 @@ function pickedChemicalCost(
     cost_per_unit_cents: admin && !canCalculate ? '' : fallbackCents.toString(),
     cost_from_catalog: admin && canCalculate,
   };
+}
+
+/** A reopened line whose saved cost is the catalog's. A supplier's own cost is not, so it is left to re-enter. */
+function refillsCatalogCost(row: ChemRow, admin: boolean, product: Product | undefined): boolean {
+  return Boolean(row.cost_from_catalog)
+    || (admin && row.catalog_cost_per_line_unit_dollars != null && !row.source_vendor_id && product?.current_cost != null);
 }
 
 function costAfterUnitEdit(row: ChemRow, value: string, product: Product | undefined, admin: boolean): string {
@@ -2314,6 +2322,8 @@ export default function JobDetail() {
   const [selectedRecipeId, setSelectedRecipeId] = useState('');
   const [loadingRecipe, setLoadingRecipe] = useState(false);
   const chemLoadTicketRef = useRef(0);
+  // Leaving the page cancels a load, so a late answer cannot change the last-used recipe.
+  useEffect(() => () => { chemLoadTicketRef.current += 1; }, []);
   const chemLoadBasisRef = useLatestRef({ customerId, chemRows, fieldRows });
   /** Save as Recipe: the lines stored as a fixed total instead of a rate, by row index. */
   const [recipeTotalChoices, setRecipeTotalChoices] = useState<RecipeTotalChoices>({});
@@ -4613,7 +4623,7 @@ export default function JobDetail() {
     for (const [i, row] of recipeRows.entries()) {
       const hazard = chemBillingHazards.get(i);
       const mismatch = (hazard && hazard.reason !== 'no_acres') || (acres != null && chemQuantityDisagreesWithRate(row, acres) != null);
-      const defect = recipeItemDefect(row, productFormFor(row.product_id), productFor(row.product_id))
+      const defect = recipeItemDefect(row, productFormFor(row.product_id), productFor(row.product_id), acres)
         ?? (mismatch ? 'its total does not match its rate' : null);
       if (defect) {
         toast('error', `"${row.product_name || 'A chemical line'}" cannot go in a recipe because ${defect}. Fix the line and save the recipe again.`);
@@ -4842,6 +4852,14 @@ export default function JobDetail() {
     updated[i] = next;
     setChemRows(updated);
   };
+  /** The lines were priced for the customer being replaced, whose tier may differ. */
+  const repriceChemicalsFor = (newCustomerId: string) => {
+    const newTier = pricingTierOf(customers.find((c) => c.id === newCustomerId)?.assigned_tier);
+    const repriced = repriceForCustomer(chemRows, productFor, pricingTierOf(customerPricingTier), newTier);
+    setChemRows(repriced.rows);
+    const message = newCustomerId ? repriceMessage(repriced) : null;
+    if (message) toast('info', message);
+  };
   const toggleChemSupplied = (i: number) => {
     if (chemRows[i]) setChemSupplied(i, {}, !chemRows[i].customer_supplied);
   };
@@ -4880,6 +4898,8 @@ export default function JobDetail() {
       const afterNorm = normalizeRateUnit(value);
       const sizes = chemUnitSizes(beforeRaw, value, productFormFor(updated[i].product_id));
       lineUnitChanged = (beforeNorm != null || afterNorm != null) && !(sizes && sizes.from === sizes.to);
+      const product = productFor(updated[i].product_id);
+      const refillsCost = lineUnitChanged && refillsCatalogCost(updated[i], isAdmin, product);
       const carriesMoney = updated[i].catalog_cost_per_line_unit_dollars != null || updated[i].cost_from_catalog
         || (parseInt(updated[i].cost_per_unit_cents) || 0) !== 0
         || (parseInt(updated[i].price_per_unit_cents) || 0) !== 0;
@@ -4887,15 +4907,15 @@ export default function JobDetail() {
         // A non-admin cannot see or enter cost (the server derives it on save), so their line resets
         // cost to 0, not blank, or the blank-cost gate would block a save they cannot fix (CodeRabbit).
         updated[i] = { ...updated[i], cost_per_unit_cents: isAdmin ? '' : '0', price_per_unit_cents: '' };
-        toast('info', isAdmin
+        toast('info', isAdmin && !refillsCost
           ? `The Unit changed from ${beforeRaw} to ${value}. The line's cost and price were entered per ${beforeRaw}, `
             + `so they were cleared — re-enter them per ${value} before saving.`
           : `The Unit changed from ${beforeRaw} to ${value}. The line's price was entered per ${beforeRaw}, `
             + `so it was cleared — re-enter it per ${value} before saving.`);
       }
-      if (lineUnitChanged && updated[i].cost_from_catalog) {
-        const product = productFor(updated[i].product_id);
-        updated[i] = { ...updated[i], cost_per_unit_cents: costAfterUnitEdit(updated[i], value, product, isAdmin) };
+      if (refillsCost) {
+        updated[i] = { ...updated[i], cost_from_catalog: true };
+        updated[i].cost_per_unit_cents = costAfterUnitEdit(updated[i], value, product, isAdmin);
       }
     }
     if (key === 'rate_unit' || key === 'unit') {
@@ -5208,6 +5228,7 @@ export default function JobDetail() {
               value={customerId}
               onChange={(e) => {
                 const newCustomerId = e.target.value;
+                repriceChemicalsFor(newCustomerId);
                 setCustomerId(newCustomerId);
                 setFieldRows([]);
                 setShareRows([]);
@@ -6017,7 +6038,7 @@ export default function JobDetail() {
                           <td className="py-1.5 px-2 text-nav-dark">{p.product_name}{p.unit ? ` (${p.unit})` : ''}</td>
                           {loaderWorksheet.loads.map((l) => (
                             <td key={l.load_number} className="text-right py-1.5 px-2 text-nav-dark">
-                              {fmtNum(l.products[pi]?.amount) || '—'}
+                              {previewAmountText(loaderWorksheet, pi, l)}
                             </td>
                           ))}
                         </tr>
@@ -6424,6 +6445,7 @@ export default function JobDetail() {
             <select
               value={selectedRecipeId}
               onChange={(e) => setSelectedRecipeId(e.target.value)}
+              disabled={loadingRecipe}
               aria-label="Select recipe"
               className="w-full px-3 py-2 text-sm border border-gray-200 rounded-lg"
             >
@@ -6437,12 +6459,12 @@ export default function JobDetail() {
             <label className="block text-xs font-medium text-secondary mb-1">Load mode</label>
             <div className="flex gap-4">
               <label className="flex items-center gap-1.5 text-sm text-secondary">
-                <input type="radio" name="recipeMode" checked={recipeMode === 'replace'}
+                <input type="radio" name="recipeMode" checked={recipeMode === 'replace'} disabled={loadingRecipe}
                   onChange={() => setRecipeMode('replace')} />
                 Replace current chemicals
               </label>
               <label className="flex items-center gap-1.5 text-sm text-secondary">
-                <input type="radio" name="recipeMode" checked={recipeMode === 'append'}
+                <input type="radio" name="recipeMode" checked={recipeMode === 'append'} disabled={loadingRecipe}
                   onChange={() => setRecipeMode('append')} />
                 Add to current chemicals
               </label>
@@ -6468,6 +6490,7 @@ export default function JobDetail() {
             <select
               value={selectedProgramId}
               onChange={(e) => setSelectedProgramId(e.target.value)}
+              disabled={loadingProgram}
               aria-label="Select crop program"
               className="w-full px-3 py-2 text-sm border border-gray-200 rounded-lg"
             >

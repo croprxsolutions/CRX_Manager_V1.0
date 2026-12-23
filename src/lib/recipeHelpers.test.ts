@@ -198,6 +198,11 @@ describe('recipeItemDefect', () => {
     product_id: PROD_ID, product_name: 'Roundup', quantity: '20', unit: 'Gal', rate_per_acre: '32',
     rate_unit: 'fl oz/ac', price_per_unit_cents: '2700', driver: 'rate' as const,
   };
+  it('refuses a total whose rate rounds to 0 on this job, as the job itself does', () => {
+    const tiny = { ...row, quantity: '0.01', rate_per_acre: '0', rate_unit: 'gal', driver: 'qty' as const, recipe_total_only: true };
+    expect(recipeItemDefect(tiny, 'liquid', undefined, '500')).toMatch(/rate too small to record/);
+  });
+
   it('accepts a line the job could save, with or without a rate', () => {
     expect(recipeItemDefect(row, 'liquid')).toBeNull();
     // The job reads 2700.0 as 2700 cents, and a customer-supplied line needs no price.

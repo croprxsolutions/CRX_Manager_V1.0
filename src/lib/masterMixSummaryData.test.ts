@@ -310,10 +310,10 @@ describe('buildMasterMixSummaryData — per-capacity loads grouping (criterion 3
   });
 
   /** One 1,000 gal tank; the total is in gallons while the rate is in fluid ounces, as the job screen saves it. */
-  const gallonJob = (name: string, acres: number, rate: number, total: number) => job(name, {
+  const gallonJob = (name: string, acres: number, rate: number, total: number, rate_unit = 'fl oz/ac') => job(name, {
     job_number: name,
     fields: [field({ acres })],
-    products: [product({ product_name: 'Trace', rate_per_acre: rate, rate_unit: 'fl oz/ac', total_quantity: total, unit: 'gal', product_form: 'liquid' })],
+    products: [product({ product_name: 'Trace', rate_per_acre: rate, rate_unit, total_quantity: total, unit: 'gal', product_form: 'liquid' })],
   }, { tank_capacity: 1000, carrier_rate_gpa: 10 });
 
   it('STOCK: small ounce rates totalled in gallons stay apart, so neither tank gets the average', () => {
@@ -324,6 +324,11 @@ describe('buildMasterMixSummaryData — per-capacity loads grouping (criterion 3
   it('the same ounce rate on different acres still combines, although its gallon totals are rounded', () => {
     const out = buildMasterMixSummaryData([gallonJob('A', 100, 0.52, 0.4063), gallonJob('B', 37, 0.52, 0.1503)]);
     expect(out.load_groups.map((g) => g.job_numbers)).toEqual([['A', 'B']]);
+  });
+
+  it('STOCK: tiny totals whose worked-out rates round alike stay apart', () => {
+    const tiny = (name: string, total: number) => gallonJob(name, 5, 0.0002, total, 'qt/ac');
+    expect(buildMasterMixSummaryData([tiny('A', 0.0002), tiny('B', 0.0003)]).load_groups).toHaveLength(2);
   });
 
   it('a partly sprayed job, whose total is rounded twice, still combines with the same rate', () => {

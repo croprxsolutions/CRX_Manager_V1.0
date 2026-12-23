@@ -9,6 +9,7 @@ import {
   type CropProgram,
   type ProgramItem,
 } from './cropProgramHelpers';
+import { compareToMaxRate } from './labelGuardrails';
 import type { Product } from '../types';
 
 const prog = (over: Partial<CropProgram>): CropProgram => ({
@@ -72,17 +73,26 @@ describe('programItemToChemRowSeed', () => {
     expect(programItemToChemRowSeed(item, galProduct, 3).price_per_unit_cents).toBe('800');
   });
 
-  it('MONEY: a Dry oz rate on a per-lb dry product bills pounds; on a liquid it gives no total', () => {
+  it('MONEY: a Dry oz rate on a per-lb dry product bills pounds, spelled like the label maximum; on a liquid it gives no total', () => {
     const dryItem: ProgramItem = { ...item, rate: 32, rate_unit: 'Dry oz' };
     const lbProduct = {
       id: 'p2', product_name: 'AMS', current_cost: 8, tier1_price: 16, tier2_price: 15,
       tier3_price: 14, rate_unit: 'oz', unit_size: 'lb', product_form: 'dry',
     } as unknown as Product;
     const seed = programItemToChemRowSeed(dryItem, lbProduct, 1);
-    expect(seed).toMatchObject({ rate_unit: 'Dry oz', unit: 'lb', price_per_unit_cents: '1600', cost_per_unit_cents: '800' });
+    expect(seed).toMatchObject({ rate_unit: 'oz', unit: 'lb', price_per_unit_cents: '1600', cost_per_unit_cents: '800' });
     // 100 ac × 32 oz = 3,200 oz = 200 lb.
     expect(recomputeChemRowForAcres(seed, '100', 'dry').quantity).toBe('200');
     expect(recomputeChemRowForAcres(programItemToChemRowSeed(dryItem, galProduct, 1), '100', 'liquid').quantity).toBe('');
+  });
+
+  it('LABEL: a Dry oz program line over an oz label maximum is still caught, however it is spelled', () => {
+    const dry = { ...galProduct, unit_size: 'lb', product_form: 'dry' } as unknown as Product;
+    for (const rate_unit of ['Dry oz', 'dry oz/ac', 'Dry Ounces', 'oz']) {
+      const seed = programItemToChemRowSeed({ ...item, rate: 16, rate_unit }, dry, 1);
+      expect(compareToMaxRate(16, seed.rate_unit, 12, 'oz').status).toBe('over');
+      expect(recomputeChemRowForAcres(seed, '100', 'dry').quantity).toBe('100');
+    }
   });
 
   it('MONEY: a missing tier-2/3 price falls back to tier 1, not $0', () => {

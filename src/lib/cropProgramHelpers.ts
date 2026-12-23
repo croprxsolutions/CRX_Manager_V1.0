@@ -118,7 +118,10 @@ export function programItemToChemRowSeed(
   const tierPriceCents = product ? getStatedTierPriceCents(product, tier) : null;
   const costStockCents = product?.current_cost != null ? Math.round(product.current_cost * 100) : 0;
   const rate = typeof item.rate === 'number' && Number.isFinite(item.rate) ? item.rate : null;
-  const rateUnit = (item.rate_unit || '').trim() || product?.rate_unit || '';
+  const writtenUnit = (item.rate_unit || '').trim() || product?.rate_unit || '';
+  // On a dry product "Dry oz" and "oz" are one measure, and label maximums are kept in "oz": one spelling
+  // keeps the over-label check working. On any other form it stays, so it is refused, not read as fluid.
+  const rateUnit = product?.product_form === 'dry' ? writtenUnit.replace(/^dry\s+(?=oz|ounce)/i, '') : writtenUnit;
 
   return {
     product_id: item.product_id,

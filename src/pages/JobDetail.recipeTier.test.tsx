@@ -8,7 +8,7 @@
  */
 
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { cleanup, act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 
 const { mockFrom, mockRpc, mockToast, mockNavigate, mockCapture } = vi.hoisted(() => ({
   mockFrom: vi.fn(),
@@ -674,5 +674,65 @@ describe('JobDetail counts, costs and prices a job line in the stock unit (contr
     expect(await screen.findByText(/Priced below cost/)).toBeInTheDocument();
     fireEvent.change(priceInput(), { target: { value: '2000' } });
     await waitFor(() => expect(screen.queryByText(/Priced below cost/)).toBeNull());
+  });
+
+  const pickCustomer = (id: string) => {
+    const select = [...document.querySelectorAll('select')].find((el) => [...el.options].some((o) => o.value === 'cust-active'))!;
+    fireEvent.change(select, { target: { value: id } });
+  };
+
+  it("MONEY: changing the customer moves a catalog price to the new customer's tier", async () => {
+    serveTables({ data: { id: 'cust-inactive', assigned_tier: 3 }, error: null }, { ...OUNCES, tier3_price: 24 }, [], JOB_80);
+    await openChemicalLine();
+    await pickProduct(/Ounce Herbicide/);
+    await waitFor(() => expect(priceInput().value).toBe('2400'));
+    pickCustomer('cust-active');
+    expect(priceInput().value).toBe('2700');
+    expect(mockToast).toHaveBeenCalledWith('info', "Now at this customer's price: Ounce Herbicide.");
+  });
+
+  it('MONEY: changing the customer keeps a typed price and says to check it', async () => {
+    serveTables({ data: { id: 'cust-inactive', assigned_tier: 3 }, error: null }, { ...OUNCES, tier3_price: 24 }, [], JOB_80);
+    await openChemicalLine();
+    await pickProduct(/Ounce Herbicide/);
+    fireEvent.change(priceInput(), { target: { value: '2550' } });
+    pickCustomer('cust-active');
+    expect(priceInput().value).toBe('2550');
+    expect(mockToast).toHaveBeenCalledWith('info', 'Price not changed: Ounce Herbicide. Check it is right for this customer.');
+  });
+
+  it('STOCK: Replace or Add cannot be switched while a recipe loads, and leaving the page drops it', async () => {
+    localStorage.setItem('crx-last-recipe-id', 'recipe-before');
+    let answer: (value: unknown) => void = () => {};
+    serveTables(TIER_1, { ...OUNCES, id: 'prod-other', product_name: 'Other' }, [], JOB_80);
+    const lookup = vi.fn(() => new Promise((resolve) => { answer = resolve; }));
+    serveRecipe({}, lookup);
+    await loadRecipe();
+    await waitFor(() => expect(lookup).toHaveBeenCalled());
+    screen.getAllByRole('radio').forEach((radio) => expect(radio).toBeDisabled());
+    expect(screen.getByLabelText('Select recipe')).toBeDisabled();
+    cleanup();
+    await act(async () => { answer({ data: [{ ...OUNCES, id: 'prod-1' }], error: null }); });
+    expect(localStorage.getItem('crx-last-recipe-id')).toBe('recipe-before');
+    localStorage.removeItem('crx-last-recipe-id');
+  });
+
+  it('MONEY: a reopened line takes the catalog cost again when its unit changes', async () => {
+    authRole.current = 'admin';
+    serveTables(TIER_1, { ...OUNCES, id: 'prod-1' }, [], { ...JOB_80, job_chemicals: [{
+      id: 'jc-1', product_id: 'prod-1', product: { product_name: 'Ounce Herbicide' }, quantity: 2560, unit: 'fl oz', rate_per_acre: 32,
+      rate_unit: 'fl oz/ac', cost_per_unit_cents: 16, catalog_cost_per_line_unit_dollars: '0.15625', price_per_unit_cents: 21,
+      customer_supplied: false, sort_order: 0, driver: 'rate',
+    }] });
+    const router = createMemoryRouter([{ path: '/jobs/:id', element: <JobDetail /> }], { initialEntries: ['/jobs/job-1?tab=chemicals'] });
+    render(<RouterProvider router={router} />);
+    await screen.findByText('Total Applied');
+    const unit = screen.getByText('Unit').parentElement!.querySelector('select')!;
+    await waitFor(() => expect(unit).toBeEnabled());
+    fireEvent.change(unit, { target: { value: [...unit.options].find((o) => /^gal$/i.test(o.value))!.value } });
+    expect(box('Total Applied').value).toBe('20');
+    expect(box('Cost ¢/unit').placeholder).toBe('Calculated on save');
+    expect(mockToast).toHaveBeenCalledWith('info', expect.stringMatching(/line's price was entered per fl oz, so it was cleared/));
+    expect(priceInput().value).toBe('');
   });
 });

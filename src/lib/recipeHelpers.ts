@@ -177,6 +177,7 @@ export function recipeItemDefect(
   row: RecipeItemSource & { rate_unit: string; driver?: 'rate' | 'qty'; customer_supplied?: boolean },
   form: ProductForm | null,
   product?: { inventory_unit?: string | null },
+  acres?: string | null,
 ): string | null {
   if (!row.product_id) return null;
   if (!row.unit.trim()) return 'its Unit is blank';
@@ -191,8 +192,8 @@ export function recipeItemDefect(
     if (!row.rate_unit.trim()) return 'its rate has no unit';
     if (!chemUnitSizes(row.rate_unit, row.unit, form)) return `its rate in ${row.rate_unit} cannot be converted to ${row.unit}`;
   }
-  // A recipe has no acres, so the price is checked on its own below.
-  const defect = chemLineEntryDefect({ ...row, price_per_unit_cents: '' }, 0, form);
+  // The job's own rules, on the job's own acres. The price is checked below, as a recipe has no acres.
+  const defect = chemLineEntryDefect({ ...row, price_per_unit_cents: '', customer_supplied: true }, acres ?? '0', form);
   if (defect) return defect;
   const billingDefect = zeroAmountDefect(price, row.quantity) ?? stockUnitDefect(row.unit, product, form);
   if (billingDefect) return billingDefect;

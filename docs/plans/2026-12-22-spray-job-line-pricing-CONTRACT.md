@@ -102,6 +102,8 @@ Screens only: no migration, grant, or change to who may act. **PR A** delivers 1
 - A line may still be typed per ounce by choice, with the 2026-11-23 rounding.
 - A quote whose products cover different acres makes one job at the largest acreage. Typing the quoted **total** keeps the amount; retyping the rate applies it to every acre, and the total shows it. Unchanged.
 - Recipe prices override the customer's tier, and a multi-owner job prices at one customer's tier, as today.
+- Changing a job's customer moves each line still at the last customer's catalog price to the new customer's catalog price, and fills a blank one. A typed, recipe or quoted price stays, and a message names it to be checked (Sol round 3, 2026-12-23).
+- A crop program's "Dry oz" on a dry product loads as "oz", the same measure and the spelling label maximums use, so the over-label check keeps working.
 
 ## Files
 

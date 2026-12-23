@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { computeLoaderWorksheet, type LoaderProductInput } from './loaderWorksheet';
-import { loaderGroupWeightText, loaderLoadWeights, loaderWeightCaption, sourceAmount, type LoaderProductWeights, type LoaderSourceLine } from './loaderWeights';
+import { loaderGroupWeightText, loaderLoadWeights, loaderWeightCaption, previewAmountText, sourceAmount, type LoaderProductWeights, type LoaderSourceLine } from './loaderWeights';
 import type { JobLoaderWorksheetWeight, WeightUnitFactors } from '../types';
 
 // Hand-checked values from the DM-2 build sheet, section 4.3.
@@ -32,6 +32,20 @@ const weigh = (lines: Line[], weights: Record<string, LoaderProductWeights>, ove
   return { ws, result: loaderLoadWeights(ws, weights, units, sources) };
 };
 const lbOf = (cell: { weight: unknown }) => (cell.weight as { lb: number }).lb;
+
+describe('previewAmountText', () => {
+  const texts = (quantity: number) => {
+    const { ws } = plan([{ id: 'l1', product_id: 'p1', quantity, unit: 'gal' }], { acres: 100.07, capacity: 500 });
+    return ws.loads.map((load) => previewAmountText(ws, 0, load));
+  };
+  it('STOCK: never shows a load amount the printed worksheet refuses', () => {
+    // 0.5 fl oz/ac: the 0.7-gal last load needs 0.00027 gal, which 4 decimals would show as 0.0003.
+    expect(texts(0.3909)).toEqual(['Too small per load', 'Too small per load', 'Too small per load']);
+  });
+  it('shows an amount the worksheet prints', () => {
+    expect(texts(100.07)).toEqual(['50', '50', '0.07']);
+  });
+});
 
 describe('loaderLoadWeights', () => {
   it('weighs each load\'s printed amount: 0.3 Gal over three loads prints 0.1 and weighs 0.83454 lb each', () => {

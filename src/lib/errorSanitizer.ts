@@ -4,6 +4,8 @@
  * that could leak schema information.
  */
 
+import { productRefusalMessage } from './productRefusalMessage';
+
 const CONSTRAINT_PATTERNS: Array<[RegExp, string]> = [
   [/^REBATE_CLAIM_ORDER_CUSTOMER_MISMATCH\b/, 'Choose a customer billed on the selected order'],
   [/^REBATE_CLAIM_PROGRAM_PRODUCT_MISMATCH\b/, 'The selected product does not match this rebate program. Choose the product named in the program'],
@@ -160,6 +162,8 @@ const CONSTRAINT_PATTERNS: Array<[RegExp, string]> = [
    'Nothing was saved. Finance-charge grace days cannot be negative, and the rate must be zero or a positive number'],
   [/^QUOTE_TIER_PLANNED_VIA_SAVE_QUOTE\b/i,
    "A booking's tier and planned flag change only by saving the quote"],
+  [/^SALESMAN_SCOPE_DENIED: this blend ticket belongs to another sales\b/i,
+   'This blend ticket belongs to another sales rep, so nothing was changed. Only they or an admin can change it'],
   [/^SALESMAN_SCOPE_DENIED\b/i,
    "Sales reps work under their own name: choose yourself as the salesman, or ask an admin to handle another salesman's work"],
   [/^INVOICE_SCOPE_DENIED\b/i,
@@ -487,10 +491,8 @@ export function sanitizeError(error: unknown): string {
   if (/^CALLBACK_SOURCE_TASK_LOCKED(?::|$)/.test(message)) {
     return "Nothing was saved. A callback outcome is recorded on this task, so its customer can't change. Make a new task instead.";
   }
-  if (/^PRODUCT_INACTIVE(?::|$)/.test(message)) {
-    return message.slice('PRODUCT_INACTIVE'.length).replace(/^:\s*/, '').trim()
-      || 'This product is turned off. Ask an admin to reactivate it.';
-  }
+  const productRefusal = productRefusalMessage(message);
+  if (productRefusal) return productRefusal;
   // #3211: the database refuses a label maximum unit the rate check cannot read; its text names the unit and the fix.
   if (/^PRODUCT_LABEL_MAX_UNIT_UNREADABLE:/.test(message)) return `Nothing was saved. ${message.slice(message.indexOf(':') + 1).replace(/[\p{Cc}\p{Cf}]+/gu, ' ').trim()}`;
   if (/^DELIVERY_OTHER_REP\b/.test(message)) return otherRepsDeliveryMessage(message);

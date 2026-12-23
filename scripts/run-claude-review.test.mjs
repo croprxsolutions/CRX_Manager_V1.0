@@ -436,12 +436,12 @@ assert.equal(claudeReviewProofVerdict({ status: 0, stdout: "No explicit verdict"
 assert.equal(claudeReviewProofVerdict({ status: 0, stdout: "Verdict: SHIP\nFINAL_VERDICT: NEEDS-WORK" }), null);
 assert.equal(claudeReviewProofVerdict({ status: 0, stdout: "FINAL_VERDICT: SHIP\nMore prose" }), null);
 assert.equal(claudeReviewProofVerdict({ status: 0, stdout: "FINAL_VERDICT: SHIP\nFINAL_VERDICT: SHIP" }), null);
-const opusModels = ["claude-opus-5-5"];
-const requestedModel = "claude-opus-5-5";
+const opusModels = ["claude-opus-5-6"];
+const requestedModel = "claude-opus-5-6";
 assert.equal(baseStagingReviewDecision({ executionState: "VERIFIED", status: 0, stdout: "Clean.\nFINAL_VERDICT: SHIP", resolvedModels: opusModels, requestedModel }).clean, true);
 assert.equal(baseStagingReviewDecision({ executionState: "VERIFIED", status: 0, stdout: "One blocker.\nFINAL_VERDICT: NEEDS-WORK", resolvedModels: opusModels, requestedModel }).clean, false);
 assert.equal(baseStagingReviewDecision({ executionState: "BLOCKED", status: 0, stdout: "FINAL_VERDICT: SHIP", resolvedModels: opusModels, requestedModel }).clean, false);
-assert.equal(baseStagingReviewDecision({ executionState: "VERIFIED", status: 0, stdout: "FINAL_VERDICT: SHIP", resolvedModels: ["claude-sonnet-5-5"], requestedModel }).clean, false);
+assert.equal(baseStagingReviewDecision({ executionState: "VERIFIED", status: 0, stdout: "FINAL_VERDICT: SHIP", resolvedModels: ["claude-sonnet-5-6"], requestedModel }).clean, false);
 assert.equal(baseStagingReviewDecision({ executionState: "VERIFIED", status: 0, stdout: "FINAL_VERDICT: SHIP", resolvedModels: ["claude-opus-4-7"], requestedModel }).clean, false);
 assert.equal(baseStagingReviewDecision({ executionState: "VERIFIED", status: 0, stdout: "FINAL_VERDICT: SHIP" }).clean, false);
 assert.match(

@@ -319,6 +319,24 @@ try {
   assert.deepEqual(tw.warnings[0].other_customers, [], 'an expired hold names nobody');
   console.log('[qll] the warning counts prebooked orders and ignores expired holds');
 
+  // Sol r2 HIGH 1: a rep whose Quotes page is switched off is refused.
+  psql(`${as(ADMIN)} UPDATE public.profiles SET denied_pages = ARRAY['quotes'] WHERE id = '${rep2}'; COMMIT;`);
+  refused(setLevels(rep2, moved, [{ item_id: lineIds(moved)[0], level: 'maybe' }]), 'CONFIDENCE_VIA_REVISE', 'rep without the Quotes page');
+  psql(`${as(ADMIN)} UPDATE public.profiles SET denied_pages = '{}' WHERE id = '${rep2}'; COMMIT;`);
+  // Sol r2 HIGH 6: stock at another location does not hide a Main Warehouse shortfall.
+  const away = randomUUID();
+  psql(`BEGIN; ALTER TABLE public.products DISABLE TRIGGER trigger_y_require_governed_product_pricing;
+    INSERT INTO public.products (id, product_name, unit_size, current_cost, tier1_price, inventory_unit, product_form)
+      VALUES ('${away}', '[QLL ${RUN}] Product 10', 'gal', 3.00, 12.00, 'Gal', 'liquid');
+    ALTER TABLE public.products ENABLE TRIGGER trigger_y_require_governed_product_pricing;
+    INSERT INTO public.inventory (product_id, location, quantity_available, quantity_prebooked, unit_size)
+      VALUES ('${away}', 'Main Warehouse', 0, 0, 'Gal'), ('${away}', 'North Shed', 100, 0, 'Gal');
+    COMMIT;`);
+  const aq = book('away', 'maybe', [away]);
+  const aw = must(setLevels(REP, aq, [{ item_id: lineIds(aq)[0], level: 'firm' }]), 'away product Firm');
+  assert.equal(aw.warnings.length, 1, JSON.stringify(aw));
+  console.log('[qll] a rep without the Quotes page is refused; the warning counts Main Warehouse only');
+
   // Sol r1 MED 23: a request that changes nothing moves no version and rebuilds no hold.
   const rvNoop = rowVersion(tq);
   assert.equal(must(setLevels(REP, tq, [{ item_id: lineIds(tq)[0], level: 'firm' }]), 'no-op').changed, 0);

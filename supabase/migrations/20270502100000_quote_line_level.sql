@@ -1537,7 +1537,9 @@ BEGIN
   -- quote lock, so a deactivation or a rep change while this call waited is seen.
   IF NOT EXISTS (SELECT 1 FROM profiles pr WHERE pr.id = v_actor AND pr.is_active = true
                    AND (pr.role = 'admin'
-                        OR (pr.role = 'sales_rep' AND (pr.id = v_quote.salesman_id
+                        -- A rep whose Quotes & Bookings page is switched off is refused, as job writes refuse 'jobs' (Sol r2 HIGH 1).
+                        OR (pr.role = 'sales_rep' AND NOT COALESCE('quotes' = ANY (pr.denied_pages), false)
+                            AND (pr.id = v_quote.salesman_id
                                                        OR (v_quote.salesman_id IS NULL AND pr.id = v_quote.created_by))))) THEN
     RAISE EXCEPTION 'CONFIDENCE_VIA_REVISE: another rep changes Firm / Maybe / Just quoting only by revising the booking'
       USING ERRCODE = 'P0001';
@@ -1627,8 +1629,9 @@ BEGIN
             JOIN products pr ON pr.id = need.product_id
             -- The warehouse's own balance (get_inventory_overview): on hand less prebooked orders, less every other
             -- live hold (any grower, this one's other records too); an expired hold reserves nothing (Sol r1 HIGH 9).
+            -- Main Warehouse, as Purchasing counts it (Sol r2 HIGH 6).
             CROSS JOIN LATERAL (SELECT COALESCE(SUM(i.quantity_available - COALESCE(i.quantity_prebooked, 0)), 0) AS qty
-                                  FROM inventory i WHERE i.product_id = need.product_id) onhand
+                                  FROM inventory i WHERE i.product_id = need.product_id AND i.location = 'Main Warehouse') onhand
             CROSS JOIN LATERAL (SELECT COALESCE(SUM(h.quantity), 0) AS qty,
                                        COALESCE(jsonb_agg(DISTINCT c.farm_name)
                                          FILTER (WHERE c.farm_name IS NOT NULL AND h.customer_id IS DISTINCT FROM v_quote.customer_id),

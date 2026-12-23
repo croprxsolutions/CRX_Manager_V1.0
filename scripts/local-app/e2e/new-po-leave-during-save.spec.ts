@@ -35,7 +35,6 @@ async function openForm(page: Page) {
   await expect(page).toHaveURL(/\/purchase-orders\/new/);
   await fillForm(page, tag);
   return {
-    refill: () => fillForm(page, tag),
     vendor: `Vendor ${tag}`,
     orders: () => localSql(`SELECT count(*) || '|' || coalesce(string_agg(status || ' ' || total_cost_cents, ','), '')
       FROM public.purchase_orders WHERE vendor = 'Vendor ${tag}';`),
@@ -190,29 +189,21 @@ test('signing out while a save is pending says it may still finish, and it does'
   await expect(page).toHaveURL(/login/);
 });
 
-// The router asks the leave guard about this plain "#" link but cannot hold it. A second press repeats the
-// same address, which only a real browser shows.
-for (const presses of [1, 2]) {
-  for (const action of ['Save as Draft', 'Submit PO'] as const) {
-    test(`"Skip to main content" pressed ${presses}x: ${action} still opens the order`, async ({ page }) => {
-      const { refill, orders } = await openForm(page);
-      const skip = async () => {
-        await page.getByRole('link', { name: 'Skip to main content' }).focus();
-        await page.keyboard.press('Enter');
-        await expect(page).toHaveURL(/\/purchase-orders\/new#main-content$/);
-      };
-      await skip();
-      // The first press counts as a new entry, so the form starts again (as before #3900).
-      await expect(page.getByRole('spinbutton').first()).toHaveValue('');
-      await refill();
-      if (presses === 2) {
-        await skip();
-        await expect(page.getByRole('spinbutton').first()).toHaveValue('4');
-      }
-      await page.getByRole('button', { name: action }).click();
-      await expect(page).toHaveURL(/\/purchase-orders\/[0-9a-f-]{36}$/);
-      await expect(dialog(page)).toHaveCount(0);
-      expect(orders()).toBe(action === 'Submit PO' ? '1|submitted 5000' : '1|draft 5000');
-    });
-  }
+// The link moves focus without a new address entry, so the form and its later save carry on (#4419).
+for (const action of ['Save as Draft', 'Submit PO'] as const) {
+  test(`"Skip to main content" pressed twice: the entries stay and ${action} still opens the order`, async ({ page }) => {
+    const { vendor, orders } = await openForm(page);
+    for (let time = 1; time <= 2; time++) {
+      await page.getByRole('link', { name: 'Skip to main content' }).focus();
+      await page.keyboard.press('Enter');
+      await expect(page.getByRole('main')).toBeFocused();
+      await expect(page).toHaveURL(/\/purchase-orders\/new$/);
+      await expect(page.getByRole('spinbutton').first()).toHaveValue('4');
+      await expect(page.getByPlaceholder('Enter or select vendor...')).toHaveValue(vendor);
+    }
+    await page.getByRole('button', { name: action }).click();
+    await expect(page).toHaveURL(/\/purchase-orders\/[0-9a-f-]{36}$/);
+    await expect(dialog(page)).toHaveCount(0);
+    expect(orders()).toBe(action === 'Submit PO' ? '1|submitted 5000' : '1|draft 5000');
+  });
 }

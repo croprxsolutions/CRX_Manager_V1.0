@@ -154,7 +154,8 @@ BEGIN
   -- --------------------------------------------------------------------
   v_res := draw_down_quote(v_quote_id,
     jsonb_build_array(jsonb_build_object('product_id', v_product_id, 'quantity', 200)),
-    v_admin, 'smk-sqdg-first-' || v_suffix);
+    v_admin, 'smk-sqdg-first-' || v_suffix,
+    p_expected_row_version => (SELECT (to_jsonb(q)->>'row_version')::bigint FROM quotes q WHERE q.id = v_quote_id));
   IF (v_res->>'fully_drawn')::boolean IS DISTINCT FROM false THEN
     RAISE EXCEPTION 'SMOKE_FAIL: draw 200/500 reported fully_drawn: %', v_res;
   END IF;
@@ -238,7 +239,8 @@ BEGIN
 
   v_res := draw_down_quote(v_quote_id,
     jsonb_build_array(jsonb_build_object('product_id', v_product_id, 'quantity', 200)),
-    v_admin, 'smk-sqdg-final-' || v_suffix);
+    v_admin, 'smk-sqdg-final-' || v_suffix,
+    p_expected_row_version => (SELECT (to_jsonb(q)->>'row_version')::bigint FROM quotes q WHERE q.id = v_quote_id));
   IF (v_res->>'fully_drawn')::boolean IS DISTINCT FROM true THEN
     RAISE EXCEPTION 'SMOKE_FAIL: (c) draw to 400/400 not reported fully drawn: %', v_res;
   END IF;

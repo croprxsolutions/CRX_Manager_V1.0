@@ -141,8 +141,9 @@ const source = readFileSync('supabase/functions/send-email/index.ts', 'utf8').re
 describe('send-email purchase order wiring', () => {
   it('limits purchase_order emails to admins', () => {
     expect(source).toContain('admin: ALL_EMAIL_TYPES,');
-    // Reps get the customer types minus the admin-only ones (A/R reminders).
-    expect(source).toContain('sales_rep: new Set([...CUSTOMER_EMAIL_TYPES].filter((t) => !ADMIN_ONLY_CUSTOMER_EMAIL_TYPES.has(t))),');
+    // Reps get the customer types minus A/R reminders and statements (Mason, 2026-12-22).
+    expect(source).toContain('const NOT_FOR_SALES_REP_EMAIL_TYPES = new Set(["ar_reminder", "statement"]);');
+    expect(source).toContain('sales_rep: new Set([...CUSTOMER_EMAIL_TYPES].filter((t) => !NOT_FOR_SALES_REP_EMAIL_TYPES.has(t))),');
     expect(source).toContain('driver: new Set(["delivery_completed"]),');
     const customerTypes = source.slice(source.indexOf('const CUSTOMER_EMAIL_TYPES'), source.indexOf(']);', source.indexOf('const CUSTOMER_EMAIL_TYPES')));
     expect(customerTypes).not.toContain('purchase_order');

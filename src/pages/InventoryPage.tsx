@@ -22,22 +22,24 @@ import { formatCents } from '../lib/money';
 import { formatQuantity, totalsByUnit, unitTotalLines, type UnitTotal } from '../lib/inventoryQuantity';
 import { inventoryValueNote, summarizeInventoryValue } from '../lib/inventoryValue';
 import { downloadReportPdf } from '../lib/reportPdf';
-import { useIdempotencyKey } from '../hooks/useIdempotencyKey';
+import { refusalText, useSafeSave, type SafeSaveOutcome } from '../hooks/useSafeSave';
 import { useActiveWarehouses, warehouseOptions } from '../hooks/useActiveWarehouses';
 import {
   UNCERTAIN_MUTATION_OTHER_SURFACE_MESSAGE,
   UNCERTAIN_MUTATION_RECONCILIATION_MESSAGE,
   useUncertainMutationIntent,
 } from '../hooks/useUncertainMutationIntent';
-import { fingerprintIntentPayload, getIdempotencyBindingRejection, getIdempotencyMismatchResult } from '../lib/idempotency';
+import { getIdempotencyMismatchResult } from '../lib/idempotency';
 import { logActivity } from '../lib/activityLogger';
 import TransactionLedgerModal from '../components/inventory/TransactionLedgerModal';
 import BatchAdjustModal from '../components/inventory/BatchAdjustModal';
 import InventoryPositionMobileCards from '../components/inventory/InventoryPositionMobileCards';
 import ToteFillModal from '../components/inventory/ToteFillModal';
+import StockActionLines, { type NewStockAction, type StockAction } from '../components/inventory/StockActionLines';
 import PurchasingTab from '../components/inventory/PurchasingTab';
 import { listFillableToteIds, TOTE_FILL_LOCATION } from '../lib/toteFill';
 import ConfirmModal from '../components/ui/ConfirmModal';
+import SafeSaveNotice from '../components/SafeSaveNotice';
 import ReasonModal from '../components/ui/ReasonModal';
 import { localToday, parseLocalDate } from '../lib/dateUtils';
 import { SkeletonTable, SkeletonCard } from '../components/ui/Skeleton';
@@ -80,6 +82,18 @@ interface HoldWithRelations extends InventoryHold {
   creator_name: string;
 }
 
+/** Whether the stock row an add made has been deleted since. A read that fails is no proof of that. */
+async function addedRowIsGone(inventoryId: string): Promise<boolean> {
+  try {
+    const { data, error } = await supabase.from('inventory').select('id').eq('id', inventoryId)
+      .abortSignal(AbortSignal.timeout(15_000)).maybeSingle();
+    if (error) return false;
+    return data === null;
+  } catch {
+    return false;
+  }
+}
+
 function inventoryIntentErrorMessage(error: unknown): string {
   const message = error instanceof Error ? error.message : typeof error === 'string' ? error : '';
   if (message === 'DURABLE_MUTATION_INTENT_CONFLICT') return UNCERTAIN_MUTATION_OTHER_SURFACE_MESSAGE;
@@ -94,7 +108,7 @@ export default function InventoryPage() {
   const [searchParams, setSearchParams] = useSearchParams();
   const hasProductFilter = searchParams.has('product');
   const productIdFilter = searchParams.get('product');
-  const { role, profile } = useAuth();
+  const { role, profile, isSignedInAs } = useAuth();
   const receivePoIntent = useUncertainMutationIntent<{
     items: Array<{ po_item_id: string; quantity: number }>;
     performedBy: string;
@@ -173,9 +187,6 @@ export default function InventoryPage() {
       p_force_reason: intent.forceReason,
     }),
   });
-  const retireIdem = useIdempotencyKey('retire_inventory_item', profile?.id || '');
-  const releaseHoldIdem = useIdempotencyKey('release_inventory_hold', profile?.id || '');
-  const manualAddIdem = useIdempotencyKey('manual_inventory_add', profile?.id || '');
   const { toast } = useToast();
   const [inventory, setInventory] = useState<InventoryRow[]>([]);
   // Which role the loaded rows were fetched for: get_inventory_position omits current_cost for
@@ -244,7 +255,20 @@ export default function InventoryPage() {
   const [addUnitSize, setAddUnitSize] = useState('');
   const [addReorderPoint, setAddReorderPoint] = useState('');
   const [addMinStock, setAddMinStock] = useState('');
-  const [adding, setAdding] = useState(false);
+  // Contract for Add, Release and Delete: docs/plans/2026-12-22-safe-save-inventory-CONTRACT.md.
+  const addSave = useSafeSave('manual_inventory_add', profile?.id, addOpen ? 'new' : null, { idField: 'inventory_id', creates: true });
+  // One token per opened Add window: an answer that belongs to an earlier one never touches this form (#4334).
+  const addVisitRef = useRef<{ busy: boolean } | null>(null);
+  const [checkingAdded, setCheckingAdded] = useState(false);
+  const [addedThenDeleted, setAddedThenDeleted] = useState(false);
+  const [askAddAnyway, setAskAddAnyway] = useState(false);
+  const addButtonRef = useRef<HTMLButtonElement>(null);
+  const addLocked = addSave.phase !== 'idle' || checkingAdded;
+  // Once no reply came, Cancel works again: opening the window later says what became of the add.
+  const addWaiting = addLocked && addSave.phase !== 'unknown';
+  const earlierAddedId = addSave.earlier?.state === 'saved' ? addSave.earlier.recordId : null;
+  // Releases and deletes that are not settled yet, one line each.
+  const [stockActions, setStockActions] = useState<StockAction[]>([]);
   const [productSearch, setProductSearch] = useState('');
   const [holdsExpanded, setHoldsExpanded] = useState(true);
 
@@ -265,7 +289,19 @@ export default function InventoryPage() {
   }, [productIdFilter]);
 
   // Delete confirm modal
-  const [deleteConfirmId, setDeleteConfirmId] = useState<string | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<NewStockAction | null>(null);
+
+  // Someone else signed in on this tab: nothing of the first person's unsettled work is shown or sent again.
+  const [stockActionsUser, setStockActionsUser] = useState(profile?.id);
+  if (stockActionsUser !== profile?.id) {
+    setStockActionsUser(profile?.id);
+    setStockActions([]);
+    setDeleteTarget(null);
+    setAddOpen(false);
+    setCheckingAdded(false);
+    setAskAddAnyway(false);
+  }
+  useEffect(() => () => { addVisitRef.current = null; }, [profile?.id]);
 
   const isAdmin = role === 'admin';
   const [exportingPdf, setExportingPdf] = useState(false);
@@ -392,6 +428,14 @@ export default function InventoryPage() {
     setInventoryFailed(false);
     setLoading(false);
   }, [isAdmin, toast]);
+
+  // An earlier add the server has just confirmed belongs in the list behind the window.
+  useEffect(() => {
+    if (earlierAddedId) fetchInventory();
+  }, [earlierAddedId, fetchInventory]);
+  useEffect(() => {
+    if (addSave.phase === 'unknown') addButtonRef.current?.focus();
+  }, [addSave.phase]);
 
   // Only the newest holds read may set state (a refresh after a write can overlap an older one).
   const holdsRequestId = useRef(0);
@@ -595,7 +639,17 @@ export default function InventoryPage() {
     setAddReorderPoint('');
     setAddMinStock('');
     setProductSearch('');
+    setCheckingAdded(false);
+    setAddedThenDeleted(false);
+    addVisitRef.current = { busy: false };
     setAddOpen(true);
+  };
+
+  const closeAddModal = () => {
+    addVisitRef.current = null;
+    setAddOpen(false);
+    setCheckingAdded(false);
+    setAskAddAnyway(false);
   };
 
   const openHoldModal = () => {
@@ -627,7 +681,6 @@ export default function InventoryPage() {
   };
 
   const [creatingHold, setCreatingHold] = useState(false);
-  const [releasingHoldId, setReleasingHoldId] = useState<string | null>(null);
   // Admin-override flow when the server rejects with INSUFFICIENT_HOLD_INVENTORY
   // (P4-3 — create_inventory_hold RPC blocks negative-going holds by default;
   //  admin can force-create with a reason).
@@ -826,35 +879,74 @@ export default function InventoryPage() {
     }
   };
 
-  const handleReleaseHold = async (holdId: string) => {
-    setReleasingHoldId(holdId);
-    try {
-      const { data, error } = await supabase.rpc('release_inventory_hold', {
-        p_hold_id: holdId,
-        p_performed_by: profile?.id,
-        p_idempotency_key: releaseHoldIdem.getKey(),
-      });
-      if (error) {
-        // Refused as another request's or another person's retry key: nothing changed, so start the next try fresh.
-        // Only 'intent' and 'actor' prove nothing committed under this key; a 'receipt' refusal keeps it.
-        const bindingRejection = getIdempotencyBindingRejection(error);
-        if (bindingRejection === 'intent' || bindingRejection === 'actor') releaseHoldIdem.resetKey();
-        throw error;
-      }
-      assertRpcResult(data, 'release_inventory_hold');
-      releaseHoldIdem.resetKey();
+  /** One line per hold or item: pressing again while its line is there starts nothing. */
+  const startStockAction = (action: NewStockAction) => {
+    const line: StockAction = { ...action, lineId: crypto.randomUUID() };
+    setStockActions((prev) => (prev.some((other) => other.recordId === action.recordId) ? prev : [...prev, line]));
+  };
 
-      toast('success', 'Hold released');
-      fetchInventory();
-      fetchHolds();
-    } catch (error: unknown) {
-      toast('error', sanitizeError(error));
+  const endStockAction = (lineId: string, settled: boolean) => {
+    setStockActions((prev) => prev.filter((action) => action.lineId !== lineId));
+    if (!settled) return;
+    fetchInventory();
+    fetchHolds();
+  };
+
+  const handleReleaseHold = (hold: HoldWithRelations) => startStockAction({
+    kind: 'release',
+    recordId: hold.id,
+    label: [hold.product_name, formatQuantity(hold.quantity), hold.customer_name].filter(Boolean).join(', '),
+  });
+
+  /** Settles one press of Add. `visit` is the window it started in; the form is only touched while that one is open. */
+  const finishAdd = async (outcome: SafeSaveOutcome, visit: { busy: boolean }, productName: string) => {
+    const userId = profile?.id;
+    const windowOpen = () => addVisitRef.current === visit;
+    if (outcome.status === 'ask_first') setAskAddAnyway(true);
+    if (outcome.status === 'refused' || outcome.status === 'refused_after_leaving') {
+      const late = outcome.status === 'refused_after_leaving';
+      toast('error', refusalText(outcome, late ? `new inventory record for "${productName}"` : 'inventory record'), { sticky: late });
+    }
+    if (outcome.status !== 'saved' && outcome.status !== 'saved_after_leaving') return;
+
+    // A repeated request gets its first answer, however old: the row may have been deleted since.
+    if (windowOpen()) setCheckingAdded(true);
+    const gone = await addedRowIsGone(outcome.recordId);
+    if (!userId || !isSignedInAs(userId)) return;
+    if (windowOpen()) {
+      setCheckingAdded(false);
+      if (gone) {
+        setAddedThenDeleted(true);
+      } else {
+        toast('success', 'Inventory record added');
+        closeAddModal();
+      }
+    } else if (gone) {
+      toast('warning', `${productName} was added to inventory, but someone has deleted it since.`, { sticky: true });
+    } else {
+      toast('success', `Inventory record added: ${productName}`);
+    }
+    fetchInventory();
+  };
+
+  /** One press at a time per window, through the check that follows the add. */
+  const pressAdd = async (press: () => Promise<SafeSaveOutcome>) => {
+    const visit = addVisitRef.current;
+    if (!visit || visit.busy) return;
+    visit.busy = true;
+    const productName = products.find((p) => p.id === addProductId)?.product_name ?? 'the product';
+    try {
+      await finishAdd(await press(), visit, productName);
     } finally {
-      setReleasingHoldId(null);
+      visit.busy = false;
     }
   };
 
-  const handleAdd = async () => {
+  const handleAdd = async (confirmed = false) => {
+    if (addSave.phase === 'unknown') {
+      await pressAdd(addSave.retry);
+      return;
+    }
     if (productsFailed) {
       toast('error', PRODUCTS_FAILED_MESSAGE);
       return;
@@ -878,11 +970,9 @@ export default function InventoryPage() {
       toast('error', 'Quantity must be greater than 0');
       return;
     }
-    setAdding(true);
-
     const reorderPoint = addReorderPoint ? parseFloat(addReorderPoint) : null;
     const minStock = addMinStock ? parseFloat(addMinStock) : null;
-    const { data: manualAddData, error } = await supabase.rpc('manual_inventory_add', {
+    const args = {
       p_product_id: addProductId,
       p_location: addLocation || 'Main Warehouse',
       p_quantity: qty,
@@ -891,23 +981,16 @@ export default function InventoryPage() {
       p_notes: qty > 0 ? `Initial inventory record created with ${qty} units` : undefined,
       p_reorder_point: reorderPoint != null && reorderPoint >= 0 ? reorderPoint : undefined,
       p_min_stock_level: minStock != null && minStock >= 0 ? minStock : undefined,
-      p_idempotency_key: manualAddIdem.getKey(),
-    });
-    if (!error) assertRpcResult(manualAddData, 'manual_inventory_add');
-
-    if (error) {
-      // Refused as another request's or another person's retry key: nothing changed, so start the next try fresh.
-      // Only 'intent' and 'actor' prove nothing committed under this key; a 'receipt' refusal keeps it.
-      const bindingRejection = getIdempotencyBindingRejection(error);
-      if (bindingRejection === 'intent' || bindingRejection === 'actor') manualAddIdem.resetKey();
-      toast('error', sanitizeError(error));
-    } else {
-      manualAddIdem.resetKey();
-      toast('success', 'Inventory record added');
-      setAddOpen(false);
-      fetchInventory();
-    }
-    setAdding(false);
+    };
+    setAddedThenDeleted(false);
+    await pressAdd(() => addSave.run({
+      content: args,
+      confirmed,
+      send: (key, signal) => supabase.rpc('manual_inventory_add', {
+        ...args,
+        p_idempotency_key: key,
+      }).abortSignal(signal),
+    }));
   };
 
   // Only the newest receive-dialog read may fill the PO list: opening the dialog for
@@ -1164,47 +1247,24 @@ export default function InventoryPage() {
   // order/delivery between validation and delete. retire_inventory_item RPC
   // does it all in one transaction with FOR UPDATE on the inventory row.
   const handleDelete = (inventoryId: string) => {
-    setDeleteConfirmId(inventoryId);
+    if (stockActions.some((action) => action.recordId === inventoryId)) {
+      toast('info', 'This item is already being deleted. See the top of the page.');
+      return;
+    }
+    const row = inventory.find((item) => item.id === inventoryId);
+    if (!row) return;
+    const amount = [formatQuantity(row.quantity_available), row.inventory_unit].filter(Boolean).join(' ');
+    setDeleteTarget({
+      kind: 'delete',
+      recordId: row.id,
+      label: [row.product_name, amount, row.location].filter(Boolean).join(', '),
+      quantity: row.quantity_available,
+    });
   };
 
-  const executeDelete = async () => {
-    if (!deleteConfirmId || !profile) return;
-
-    await runCriticalAction({
-      action: async () => {
-        // retire_inventory_item replays on the key alone, and this confirmation
-        // carries no editable payload — only the row. Keep one key per row so a
-        // lost reply is retried under the same key (the server returns the
-        // original receipt instead of retiring twice), while confirming a
-        // DIFFERENT row mints its own key rather than replaying this receipt.
-        // The key is retired only on confirmed success.
-        const scope = `retire:${fingerprintIntentPayload([deleteConfirmId])}`;
-        const idemKey = retireIdem.getKeyFor(scope);
-        const { data, error } = await supabase.rpc('retire_inventory_item', {
-          p_inventory_id: deleteConfirmId,
-          p_performed_by: profile.id,
-          p_idempotency_key: idemKey,
-        });
-        if (error) {
-          // Refused as another request's or another person's retry key: nothing changed, so start the next try fresh.
-          // Only 'intent' and 'actor' prove nothing committed under this key; a 'receipt' refusal keeps it.
-          const bindingRejection = getIdempotencyBindingRejection(error);
-          if (bindingRejection === 'intent' || bindingRejection === 'actor') retireIdem.resetKeyFor(scope);
-          throw error;
-        }
-        assertRpcResult(data, 'retire_inventory_item');
-        retireIdem.resetKeyFor(scope);
-      },
-      toast,
-      successMessage: 'Inventory item deleted',
-      sentryTag: 'retire_inventory_item',
-      onSuccess: () => {
-        fetchInventory();
-        setDeleteConfirmId(null);
-      },
-    });
-    // Also clear on failure
-    setDeleteConfirmId(null);
+  const executeDelete = () => {
+    if (deleteTarget) startStockAction(deleteTarget);
+    setDeleteTarget(null);
   };
 
   const filtered = inventory.filter((i) => {
@@ -1523,8 +1583,13 @@ export default function InventoryPage() {
   );
   const holdPickerProducts = createHoldIntent.isIntentLocked ? filteredProducts : filteredProducts.filter((product) => product.is_active);
 
+  // First in both views, so React keeps the lines (and their requests) while the page swaps between them.
+  const stockActionLines = <StockActionLines actions={stockActions} userId={profile?.id ?? ''} onEnd={endStockAction} />;
+
   if (loading) {
     return (
+      <>
+      {stockActionLines}
       <div className="p-6 space-y-6">
         <div className="grid grid-cols-1 md:grid-cols-4 gap-4">
           <SkeletonCard />
@@ -1534,10 +1599,13 @@ export default function InventoryPage() {
         </div>
         <SkeletonTable rows={8} />
       </div>
+      </>
     );
   }
 
   return (
+    <>
+    {stockActionLines}
     <div className="space-y-4">
       <Tabs
         tabs={[
@@ -1887,11 +1955,11 @@ export default function InventoryPage() {
                             </span>
                           ) : (
                             <button
-                              onClick={() => handleReleaseHold(hold.id)}
-                              disabled={releasingHoldId === hold.id}
+                              onClick={() => handleReleaseHold(hold)}
+                              disabled={stockActions.some((action) => action.recordId === hold.id)}
                               className="text-xs text-red-600 hover:text-red-700 font-medium disabled:opacity-50"
                             >
-                              {releasingHoldId === hold.id ? 'Releasing...' : 'Release'}
+                              {stockActions.some((action) => action.recordId === hold.id) ? 'Releasing...' : 'Release'}
                             </button>
                           )}
                         </td>
@@ -2152,8 +2220,9 @@ export default function InventoryPage() {
       </Modal>
 
       {/* Add Inventory Modal */}
-      <Modal open={addOpen} onClose={() => setAddOpen(false)} title="Add" accent="Inventory">
-        <div className="space-y-4">
+      <Modal open={addOpen} onClose={closeAddModal} closeDisabled={addSave.phase === 'saving' || askAddAnyway} title="Add" accent="Inventory">
+        {/* Locked while an add is unsettled, so what is typed is always what was sent. */}
+        <fieldset disabled={addLocked} className="m-0 min-w-0 border-0 p-0 space-y-4">
           <div>
             <label className="block text-sm font-medium text-secondary mb-1">Product</label>
             <input
@@ -2229,14 +2298,39 @@ export default function InventoryPage() {
               Reorder point flags this item on the "Needs Reorder" list when stock runs low. Leave blank to set later.
             </p>
           </div>
+        </fieldset>
+        <div className="mt-4 space-y-4">
+          <SafeSaveNotice
+            phase={addSave.phase}
+            earlier={addSave.earlier}
+            thing="inventory record"
+            whereToCheck="the inventory list"
+            earlierSaved={() => 'The last inventory record you added went through. Check the inventory list before you add it again.'}
+          />
+          {addedThenDeleted && (
+            <p role="alert" className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-800">
+              This was added to inventory, but someone has deleted it since. Press Add Inventory only if you want to add it again.
+            </p>
+          )}
           <div className="flex justify-end gap-2">
-            <Button variant="secondary" onClick={() => setAddOpen(false)}>Cancel</Button>
-            <Button onClick={handleAdd} disabled={adding || productsFailed || productsLoading}>
-              {adding ? 'Adding...' : 'Add Inventory'}
+            <Button variant="secondary" onClick={closeAddModal} disabled={addSave.phase === 'saving'}>Cancel</Button>
+            <Button ref={addButtonRef} onClick={() => handleAdd()} loading={addWaiting} disabled={!addLocked && (productsFailed || productsLoading)}>
+              {addSave.phase === 'unknown' ? 'Try again' : addWaiting ? 'Adding...' : 'Add Inventory'}
             </Button>
           </div>
         </div>
       </Modal>
+
+      {/* Asked when an earlier add may have gone through and this one is different. */}
+      <ConfirmModal
+        open={askAddAnyway}
+        onClose={() => { setAskAddAnyway(false); addButtonRef.current?.focus(); }}
+        onConfirm={() => { setAskAddAnyway(false); handleAdd(true); }}
+        title={earlierAddedId ? 'Your last add went through' : 'Your last add may have gone through'}
+        message={`${earlierAddedId ? 'The last inventory record you added went through' : 'We could not confirm the last inventory record you added'}, and this one is different. Adding now makes another record.`}
+        confirmLabel="Add anyway"
+        variant="warning"
+      />
 
       {/* Receive Modal */}
       <Modal open={receiveOpen} closeDisabled={receivePoIntent.isIntentLocked && !receivePoIntent.isForeignIntentLocked} onClose={() => { if (!receivePoIntent.isIntentLocked || receivePoIntent.isForeignIntentLocked) setReceiveOpen(false); }} title="Receive" accent="Shipment">
@@ -2403,11 +2497,11 @@ export default function InventoryPage() {
       />
 
       <ConfirmModal
-        open={deleteConfirmId !== null}
-        onClose={() => setDeleteConfirmId(null)}
+        open={deleteTarget !== null}
+        onClose={() => setDeleteTarget(null)}
         onConfirm={executeDelete}
         title="Delete Inventory Item"
-        message="Are you sure you want to delete this inventory item? This action cannot be undone and will be recorded in the audit log."
+        message={`Are you sure you want to delete this inventory item: ${deleteTarget?.label ?? ''}? This action cannot be undone and will be recorded in the audit log.`}
         confirmLabel="Delete Item"
         variant="danger"
         icon={Trash2}
@@ -2426,5 +2520,6 @@ export default function InventoryPage() {
         minLength={5}
       />
     </div>
+    </>
   );
 }

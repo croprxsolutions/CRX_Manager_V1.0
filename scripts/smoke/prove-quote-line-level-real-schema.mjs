@@ -248,6 +248,83 @@ try {
     '2', 'each carried line level has its own history row');
   console.log('[qll] rollover keeps each line\'s own level');
 
+  // Sol r1 HIGH 1: rollover records a line's own Firm, so the successor's first Send compares it with what is left.
+  assert.equal(scalar(`SELECT trim_scale((copied_firm->>'${products[0]}')::numeric) FROM public.quote_rollover_sources WHERE quote_id = '${rolled}';`), '10',
+    'the copied Firm quantity counts the line made Firm in a Maybe section');
+  must(rpc(REP, `public.draw_down_quote('${roll}', '[{"product_id": "${products[0]}", "quantity": 4}]'::jsonb, '${REP}', '${key('draw')}', NULL,
+    (SELECT row_version FROM public.quotes WHERE id = '${roll}'))`), 'draw 4 from last season');
+  refused(rpc(REP, `public.create_quote_version('${rolled}', '${REP}', 'presented', '${key('send')}', (SELECT row_version FROM public.quotes WHERE id = '${rolled}'))`),
+    'ROLLOVER_SOURCE_CHANGED', 'successor holding 10 Firm with 6 left');
+  console.log('[qll] rollover: a line\'s own Firm is recorded; the successor cannot send more Firm than is left');
+
+  // Sol r1 HIGH 2: a job draw comes off its section's Firm or Maybe lines, never a Just quoting line.
+  const jq = book('job', 'maybe', [products[2], products[2]]);
+  const [jNone, jFirm] = lineIds(jq);
+  must(setLevels(REP, jq, [{ item_id: jNone, level: 'none' }, { item_id: jFirm, level: 'firm' }]), 'job booking levels');
+  const job = randomUUID();
+  psql(`INSERT INTO public.jobs (id, job_number, customer_id, job_date, quote_id, quote_section_id)
+      SELECT '${job}', 'QLL-${RUN}-J', customer_id, (now() AT TIME ZONE 'America/Chicago')::date + 7, id,
+             (SELECT id FROM public.quote_sections WHERE quote_id = '${jq}') FROM public.quotes WHERE id = '${jq}';
+    INSERT INTO public.job_product_draws (job_id, quote_id, product_id, quantity_drawn) VALUES ('${job}', '${jq}', '${products[2]}', 10);`);
+  assert.equal(scalar(`SELECT string_agg(trim_scale(remaining)::text, ',' ORDER BY item_id = '${jNone}' DESC)
+    FROM public._booking_line_remaining('${jq}');`), '10,0', 'the job takes the Firm line; the Just quoting line is untouched');
+  console.log('[qll] a job draw comes off the Firm line, not the Just quoting one');
+
+  // Sol r1 HIGH 3: a booking with a Firm line is not expired by the nightly sweep; an all-Maybe one still is.
+  const exp = book('exp', 'maybe', [products[2]]);
+  const expControl = book('expc', 'maybe', [products[2]]);
+  must(setLevels(REP, exp, [{ item_id: lineIds(exp)[0], level: 'firm' }]), 'exp line Firm');
+  psql(`UPDATE public.quotes SET expires_at = CURRENT_DATE - 1 WHERE id IN ('${exp}', '${expControl}');`);
+  psql(`SELECT public.auto_expire_quotes(NULL);`);
+  assert.equal(status(exp), 'sent', 'a booking with a Firm line stays open');
+  assert.equal(status(expControl), 'expired', 'an all-Maybe booking past its date expires');
+  console.log('[qll] nightly expiry leaves a booking with a Firm line open');
+
+  // Sol r1 HIGH 4: after an admin moves the booking to another rep, its creator no longer changes levels.
+  const moved = book('moved', 'maybe', [products[2]]);
+  psql(`UPDATE public.quotes SET salesman_id = '${rep2}' WHERE id = '${moved}';`);
+  refused(setLevels(REP, moved, [{ item_id: lineIds(moved)[0], level: 'firm' }]), 'CONFIDENCE_VIA_REVISE', 'creator after reassignment');
+  must(setLevels(rep2, moved, [{ item_id: lineIds(moved)[0], level: 'firm' }]), 'the saved rep');
+  console.log('[qll] the saved rep changes levels; the creator does not once the booking is reassigned');
+
+  // Sol r1 HIGH 6: a copy in a new section starts at its section's level, even when save reuses the removed line's id.
+  const cp = book('copy', 'maybe', [products[2]]);
+  const cpLine = lineIds(cp)[0];
+  must(setLevels(REP, cp, [{ item_id: cpLine, level: 'firm' }]), 'copy source Firm');
+  const cpQuote = JSON.parse(scalar(`SELECT jsonb_build_object('quote_number', quote_number, 'status', 'revised', 'tier', tier,
+      'commission_split', commission_split, 'customer_id', customer_id, 'is_planned', is_planned, 'valid_days', valid_days,
+      'row_version_expected', row_version, 'section_ids_v1', true) FROM public.quotes WHERE id = '${cp}';`));
+  const cpSections = [{ section_name: 'Corn program (copy)', sort_order: 0, needed_by_date: '2027-05-01', confidence: 'maybe',
+    items: [{ product_id: products[2], sort_order: 0, calc_mode: 'units_direct', total_units_needed: 10, unit_size: 'gal' }] }];
+  must(rpc(REP, `public.save_quote('${cp}', ${lit(cpQuote)}, ${lit(cpSections)}, '${REP}', '${key('copy')}')`), 'save the copy alone');
+  assert.equal(scalar(`SELECT string_agg(COALESCE(confidence, '-'), ',') FROM public.quote_items WHERE quote_id = '${cp}';`), '-',
+    'the copy takes its section\'s level');
+  assert.equal(holds(cp), '', 'and holds nothing');
+  console.log('[qll] a copy in a new section starts at its section\'s level');
+
+  // Sol r1 HIGH 9: the warning uses the warehouse balance: prebooked orders count, an expired hold does not.
+  const tight = randomUUID();
+  psql(`BEGIN; ALTER TABLE public.products DISABLE TRIGGER trigger_y_require_governed_product_pricing;
+    INSERT INTO public.products (id, product_name, unit_size, current_cost, tier1_price, inventory_unit, product_form)
+      VALUES ('${tight}', '[QLL ${RUN}] Product 9', 'gal', 3.00, 12.00, 'Gal', 'liquid');
+    ALTER TABLE public.products ENABLE TRIGGER trigger_y_require_governed_product_pricing;
+    INSERT INTO public.inventory (product_id, location, quantity_available, quantity_prebooked, unit_size) VALUES ('${tight}', 'Main Warehouse', 10, 8, 'Gal');
+    INSERT INTO public.inventory_holds (id, product_id, customer_id, quantity, hold_type, source_id, created_by, is_active, expires_at)
+      SELECT gen_random_uuid(), '${tight}', customer_id, 50, 'crop_program', id, '${ADMIN}', true, CURRENT_DATE - 30 FROM public.quotes WHERE id = '${other}';
+    COMMIT;`);
+  const tq = book('tight', 'maybe', [tight]);
+  const tw = must(setLevels(REP, tq, [{ item_id: lineIds(tq)[0], level: 'firm' }]), 'tight product Firm');
+  assert.equal(tw.warnings.length, 1, JSON.stringify(tw));
+  assert.equal(Number(tw.warnings[0].short_by), 8, '10 Firm against 10 on hand less 8 prebooked; the expired hold reserves nothing');
+  assert.deepEqual(tw.warnings[0].other_customers, [], 'an expired hold names nobody');
+  console.log('[qll] the warning counts prebooked orders and ignores expired holds');
+
+  // Sol r1 MED 23: a request that changes nothing moves no version and rebuilds no hold.
+  const rvNoop = rowVersion(tq);
+  assert.equal(must(setLevels(REP, tq, [{ item_id: lineIds(tq)[0], level: 'firm' }]), 'no-op').changed, 0);
+  assert.equal(rowVersion(tq), rvNoop, 'no version bump');
+  console.log('[qll] a request that changes nothing leaves the booking alone');
+
   // ---- ROLLBACK.
   const reversed = applyText('reverse.sql', readFileSync(REVERSE, 'utf8'));
   assert.equal(reversed.status, 0, reversed.output);

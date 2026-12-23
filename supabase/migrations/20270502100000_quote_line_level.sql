@@ -12,14 +12,16 @@
 --      No new version, no status change, prices untouched; the row version moves once so an open draw window
 --      reloads. A line with any draw is refused. Holds re-sync at once; a short product is saved with a warning
 --      naming the growers whose holds use the stock. Each change is logged (source 'line').
---   3. Three readers switch from the section level to the effective level, nothing else changed:
---      _booking_line_remaining (draw order: Firm first), _sync_planned_holds (holds follow Firm),
---      get_purchasing_plan (committed vs shown). md5 pinned before and after.
+--   3. Readers switch from the section level to the effective level, nothing else changed:
+--      _booking_line_remaining (draw order: Firm first; a job draw comes off its section's Firm or Maybe lines only),
+--      _sync_planned_holds (holds follow Firm), get_purchasing_plan (committed vs shown), rollover (3b, carries a
+--      line's own level forward), the Firm quantity a rollover records (3c) and the nightly expiry (3d: a booking with a
+--      Firm line stays open). md5 pinned before and after.
 -- NOT CHANGED: save_quote (it re-inserts kept lines under their ids; two triggers carry a line's own level across
---   that, 1b; a line re-added under a new id starts at its section's level), quote PDF and grower view, prices, versions, draws, job draws (they keep
---   counting their job's section level). Rollover (3b) now carries a line's own level forward too.
---   Restoring an older version rebuilds every line under a new id, so its lines start at their section's level
---   (version snapshots never held line levels); duplicate starts blank as before.
+--   that in the same section, 1b; a line under a new id or in a new section starts at its section's level), quote PDF
+--   and grower view, prices, versions, draws.
+--   Restoring an older version rebuilds every section anew, so its lines start at their section's level
+--   (version snapshots never held line levels); a duplicate's copy starts blank as before.
 -- ROLLBACK: scripts/smoke/quote-line-level-reverse.sql (refuses unless these bodies are still in place).
 -- Proof: scripts/smoke/prove-quote-line-level-real-schema.mjs.
 -- ============================================================================
@@ -45,12 +47,14 @@ BEGIN
         ('public._booking_line_remaining(uuid)', '1e79a6f8ca90199ca4b675fc98636c71'),
         ('public._sync_planned_holds(uuid,uuid)', 'a47aa62b2f323f7f53ad7acb7400484d'),
         ('public.get_purchasing_plan(integer)', '10bc300591ca2252c0114ab147d20fa5'),
-        ('public._rollover_quote_to_season_replay_impl_20261015(uuid,integer,uuid,text)', 'c9307649ef39e20f49964ecf1b86e43b')) AS pin(sig, body_md5)
+        ('public._rollover_quote_to_season_replay_impl_20261015(uuid,integer,uuid,text)', 'c9307649ef39e20f49964ecf1b86e43b'),
+        ('public._rollover_firm_qty_20270417(uuid)', '1cefc5d1ce7812d741874f433fddd4a7'),
+        ('public.auto_expire_quotes(text)', '3e90e26e3b86d442f1fa1274c684efef')) AS pin(sig, body_md5)
       LEFT JOIN pg_proc p ON p.oid = to_regprocedure(pin.sig)
      WHERE p.oid IS NULL OR md5(replace(p.prosrc, chr(13), '')) IS DISTINCT FROM pin.body_md5
   ) OR (SELECT count(*) FROM pg_proc WHERE pronamespace = 'public'::regnamespace
          AND proname IN ('_booking_line_remaining', '_sync_planned_holds', 'get_purchasing_plan',
-                         '_rollover_quote_to_season_replay_impl_20261015')) <> 4 THEN
+                         '_rollover_quote_to_season_replay_impl_20261015', '_rollover_firm_qty_20270417', 'auto_expire_quotes')) <> 6 THEN
     RAISE EXCEPTION 'QUOTE_LINE_LEVEL_PREFLIGHT: a re-emitted body is not the one this file was written against';
   END IF;
 END
@@ -61,7 +65,8 @@ CREATE TEMP TABLE quote_line_level_acl ON COMMIT DROP AS
   SELECT p.oid, p.proacl::text AS acl FROM pg_proc p
    WHERE p.oid IN ('public._booking_line_remaining(uuid)'::regprocedure, 'public._sync_planned_holds(uuid,uuid)'::regprocedure,
                    'public.get_purchasing_plan(integer)'::regprocedure,
-                   'public._rollover_quote_to_season_replay_impl_20261015(uuid,integer,uuid,text)'::regprocedure);
+                   'public._rollover_quote_to_season_replay_impl_20261015(uuid,integer,uuid,text)'::regprocedure,
+                   'public._rollover_firm_qty_20270417(uuid)'::regprocedure, 'public.auto_expire_quotes(text)'::regprocedure);
 
 -- 1. The line's own level.
 ALTER TABLE public.quote_items ADD COLUMN confidence text NULL
@@ -84,15 +89,16 @@ ALTER TABLE public.quote_section_confidence_changes DROP CONSTRAINT quote_sectio
 -- 1b. A save keeps each line's own level. save_quote deletes a booking's sections (its lines go by cascade) and
 --     re-inserts the lines it keeps under the same ids, without this column. The delete stashes a set level in a
 --     transaction-local setting (an API caller runs one function per transaction and cannot set it first); the
---     re-insert of the same id, quote and product restores it (save reuses a prior line's id for the same product).
---     A line under a new id starts at its section's level.
+--     re-insert of the same id, quote, section and product restores it (save keeps section ids; it can also reuse a
+--     prior line's id for the same product in another section, such as a duplicate's copy). A line under a new id or
+--     in another section (a duplicate's copy, a restored version, whose sections are new) starts at its section's level.
 CREATE FUNCTION public._quote_line_level_stash() RETURNS trigger
 LANGUAGE plpgsql SECURITY DEFINER SET search_path TO 'public', 'pg_temp'
 AS $function$
 BEGIN
   PERFORM set_config('crx.quote_line_level_stash',
     (COALESCE(NULLIF(current_setting('crx.quote_line_level_stash', true), ''), '{}')::jsonb
-      || jsonb_build_object(OLD.id::text, jsonb_build_object('q', OLD.quote_id, 'p', OLD.product_id, 'c', OLD.confidence)))::text,
+      || jsonb_build_object(OLD.id::text, jsonb_build_object('q', OLD.quote_id, 's', OLD.section_id, 'p', OLD.product_id, 'c', OLD.confidence)))::text,
     true);
   RETURN OLD;
 END;
@@ -103,7 +109,7 @@ AS $function$
 DECLARE
   v_kept jsonb := COALESCE(NULLIF(current_setting('crx.quote_line_level_stash', true), ''), '{}')::jsonb -> NEW.id::text;
 BEGIN
-  IF v_kept IS NOT NULL AND (v_kept ->> 'q')::uuid = NEW.quote_id
+  IF v_kept IS NOT NULL AND (v_kept ->> 'q')::uuid = NEW.quote_id AND (v_kept ->> 's')::uuid = NEW.section_id
      AND (v_kept ->> 'p')::uuid IS NOT DISTINCT FROM NEW.product_id THEN
     NEW.confidence := v_kept ->> 'c';
   END IF;
@@ -152,7 +158,8 @@ AS $function$
     SELECT j.quote_section_id AS section_id, d.product_id, SUM(d.quantity_drawn) AS drawn
       FROM stock_draws d
       JOIN jobs j ON j.id = d.job_id
-      JOIN quote_sections s ON s.id = j.quote_section_id AND s.quote_id = d.quote_id AND s.confidence IN ('firm', 'maybe')
+      -- T1.1: any section; only its Firm or Maybe lines take the draw (s1), the rest goes to the shared pool.
+      JOIN quote_sections s ON s.id = j.quote_section_id AND s.quote_id = d.quote_id
      WHERE d.quote_id = p_quote_id
      GROUP BY 1, 2
   ),
@@ -164,10 +171,14 @@ AS $function$
      GROUP BY 1
   ),
   s1 AS (
+    -- A job draw comes off its own section's Firm or Maybe lines only: a Just quoting line holds nothing to take.
     SELECT li.*,
-           li.qty - LEAST(li.qty, GREATEST(0, COALESCE(jd.drawn, 0)
-             - (SUM(li.qty) OVER (PARTITION BY li.section_id, li.product_id ORDER BY li.i_sort, li.item_id
-                                  ROWS UNBOUNDED PRECEDING) - li.qty))) AS rem1
+           CASE WHEN li.draw_order < 2 THEN
+             li.qty - LEAST(li.qty, GREATEST(0, COALESCE(jd.drawn, 0)
+               - (SUM(CASE WHEN li.draw_order < 2 THEN li.qty ELSE 0 END)
+                    OVER (PARTITION BY li.section_id, li.product_id ORDER BY li.i_sort, li.item_id
+                          ROWS UNBOUNDED PRECEDING) - li.qty)))
+           ELSE li.qty END AS rem1
       FROM li LEFT JOIN jd ON jd.section_id = li.section_id AND jd.product_id = li.product_id
   ),
   s2 AS (
@@ -394,7 +405,8 @@ BEGIN
               FROM job_product_draws jpd
               JOIN eq ON eq.id = jpd.quote_id
               JOIN jobs j ON j.id = jpd.job_id
-              LEFT JOIN quote_sections s ON s.id = j.quote_section_id AND s.quote_id = jpd.quote_id AND s.confidence IN ('firm', 'maybe')
+              -- T1.1: any section; only its Firm or Maybe lines take the draw (s1).
+              LEFT JOIN quote_sections s ON s.id = j.quote_section_id AND s.quote_id = jpd.quote_id
              WHERE NOT EXISTS (SELECT 1 FROM jcl WHERE jcl.job_id = jpd.job_id AND jcl.product_id = jpd.product_id AND jcl.unit_problem)
                AND abs(COALESCE(jpd.quantity_drawn, 0)) < 'Infinity'::numeric) x
   ),
@@ -417,9 +429,12 @@ BEGIN
   -- Step 1: a job draw comes off its own Firm or Maybe section first.
   s1 AS (
     SELECT bl.*,
-           bl.qty - LEAST(bl.qty, GREATEST(0, COALESCE(kd.drawn, 0)
-             - (SUM(bl.qty) OVER (PARTITION BY bl.quote_id, bl.product_id, bl.section_id
-                                  ORDER BY bl.i_sort, bl.item_id ROWS UNBOUNDED PRECEDING) - bl.qty))) AS rem1
+           CASE WHEN bl.confidence IN ('firm', 'maybe') THEN
+             bl.qty - LEAST(bl.qty, GREATEST(0, COALESCE(kd.drawn, 0)
+               - (SUM(CASE WHEN bl.confidence IN ('firm', 'maybe') THEN bl.qty ELSE 0 END)
+                    OVER (PARTITION BY bl.quote_id, bl.product_id, bl.section_id
+                          ORDER BY bl.i_sort, bl.item_id ROWS UNBOUNDED PRECEDING) - bl.qty)))
+           ELSE bl.qty END AS rem1
       FROM bl
       LEFT JOIN kd ON kd.quote_id = bl.quote_id AND kd.product_id = bl.product_id AND kd.section_id = bl.section_id
   ),
@@ -1242,6 +1257,212 @@ BEGIN
 END;
 $rollover$;
 
+-- 3c. Rollover's recorded Firm quantity (the first-send check compares against it) reads the line's level.
+CREATE OR REPLACE FUNCTION public._rollover_firm_qty_20270417(p_quote_id uuid)
+ RETURNS jsonb
+ LANGUAGE sql
+ STABLE
+ SET search_path TO 'public', 'pg_temp'
+AS $function$
+  SELECT COALESCE(jsonb_object_agg(x.product_id::text, x.qty), '{}'::jsonb)
+    FROM (SELECT qi.product_id, SUM(COALESCE(qi.total_units_needed, 0)) AS qty
+            FROM quote_items qi
+            JOIN quote_sections qs ON qs.id = qi.section_id
+           -- T1.1: the line's own level.
+           WHERE qi.quote_id = p_quote_id AND NULLIF(COALESCE(qi.confidence, qs.confidence), 'none') = 'firm' AND qi.product_id IS NOT NULL
+           GROUP BY 1) x;
+$function$;
+
+-- 3d. Season-end expiry leaves a booking with a Firm line open (rule 9), as it already does a Planned one.
+CREATE OR REPLACE FUNCTION public.auto_expire_quotes(p_idempotency_key text DEFAULT NULL)
+ RETURNS jsonb
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO 'public', 'pg_temp'
+AS $function$
+DECLARE
+  v_quote record;
+  v_expired_count integer := 0;
+  v_holds_released integer := 0;
+  v_hold_count integer;
+  v_actor uuid;
+  v_cached jsonb;
+  v_result jsonb;
+BEGIN
+  -- #1990 apply review: runs take turns (the nightly job and any manual or retried call), so a second run waits, then
+  -- sees the first one's expiries and alerts and sends none twice; a repeated key returns the first result.
+  -- A waiting REPEATABLE READ or SERIALIZABLE run would keep its first snapshot and miss those alerts (the cron runs
+  -- READ COMMITTED).
+  IF current_setting('transaction_isolation') NOT IN ('read committed', 'read uncommitted') THEN
+    RAISE EXCEPTION 'AUTO_EXPIRE_NEEDS_READ_COMMITTED: run the quote expiry sweep in a READ COMMITTED transaction (this one is %).',
+      current_setting('transaction_isolation') USING ERRCODE = 'serialization_failure';
+  END IF;
+  PERFORM pg_advisory_xact_lock(hashtextextended('crx:auto_expire_quotes', 0));
+  IF p_idempotency_key IS NOT NULL THEN
+    v_cached := check_idempotency(p_idempotency_key, 'auto_expire_quotes');
+    IF v_cached IS NOT NULL THEN
+      RETURN v_cached;
+    END IF;
+  END IF;
+  FOR v_quote IN
+    SELECT q.* FROM public.quotes q
+    WHERE q.expires_at < CURRENT_DATE
+      AND q.status IN ('sent', 'revised')
+      AND q.deleted_at IS NULL
+      -- A5 (2026-06-10): a quote with partial draw-downs is an open season
+      -- booking — being past its quote-expiry date is normal business, not an
+      -- expired quote. Never auto-expire it (the undrawn balance would be
+      -- destroyed: 'expired' is terminal and releases the booking's holds).
+      AND NOT EXISTS (
+        SELECT 1 FROM public.quote_product_draws d
+        WHERE d.quote_id = q.id AND d.quantity_drawn > 0
+      )
+      -- #5 (2026-06-13, owner gate G-AE = Option 1): Planned Programs are
+      -- deliberate season commitments that reserve inventory on purpose — never
+      -- silently auto-expire them (that would release the booking's holds out
+      -- from under the forecast). Staff close planned quotes by hand if needed.
+      AND q.is_planned = false
+      -- T1.1 (rule 9): a booking with a Firm line is the grower's commitment: season-end expiry is for bookings
+      -- whose lines are all Maybe or Just quoting.
+      AND NOT EXISTS (
+        SELECT 1 FROM public.quote_items qi JOIN public.quote_sections qs ON qs.id = qi.section_id
+        WHERE qi.quote_id = q.id AND NULLIF(COALESCE(qi.confidence, qs.confidence), 'none') = 'firm'
+      )
+      -- #1959 (Mason 2026-11-17): a booking with a live spray job cannot expire; the
+      -- booking live-job trigger would refuse it and fail the whole batch.
+      AND NOT EXISTS (
+        SELECT 1 FROM public.jobs j
+        WHERE (j.quote_id = q.id
+               OR j.quote_section_id IN (SELECT qs.id FROM public.quote_sections qs WHERE qs.quote_id = q.id))
+          AND j.deleted_at IS NULL AND j.status <> 'cancelled'
+      )
+    FOR UPDATE SKIP LOCKED
+  LOOP
+    -- #1959: a job committed after the loop's snapshot but before this row was locked is not in the
+    -- filter above; re-check under the lock (fresh snapshot) and skip it rather than fail the night.
+    CONTINUE WHEN EXISTS (
+      SELECT 1 FROM public.jobs j
+      WHERE (j.quote_id = v_quote.id
+             OR j.quote_section_id IN (SELECT qs.id FROM public.quote_sections qs WHERE qs.quote_id = v_quote.id))
+        AND j.deleted_at IS NULL AND j.status <> 'cancelled'
+    );
+    -- #2097: the same for a draw. A draw committed after the loop's snapshot but before this row was locked is not
+    -- in the A5 filter above (the lock re-checks only the quote row, not its draws); re-check under the lock and
+    -- leave the part-drawn booking open with its holds. A draw locks this quote row first, so none can land now.
+    CONTINUE WHEN EXISTS (
+      SELECT 1 FROM public.quote_product_draws d
+      WHERE d.quote_id = v_quote.id AND d.quantity_drawn > 0
+    );
+    -- T1.1: a line made Firm after the loop's snapshot keeps the booking open too.
+    CONTINUE WHEN EXISTS (
+      SELECT 1 FROM public.quote_items qi JOIN public.quote_sections qs ON qs.id = qi.section_id
+      WHERE qi.quote_id = v_quote.id AND NULLIF(COALESCE(qi.confidence, qs.confidence), 'none') = 'firm'
+    );
+    -- M1 (2026-06-10): release holds BEFORE the status flip so the AFTER
+    -- UPDATE trigger finds 0 active holds and its FK-fragile log insert does
+    -- not run. End state identical.
+    UPDATE public.inventory_holds SET is_active = false, updated_at = now()
+      WHERE source_id = v_quote.id AND is_active = true;
+    GET DIAGNOSTICS v_hold_count = ROW_COUNT;
+    v_holds_released := v_holds_released + v_hold_count;
+
+    UPDATE public.quotes SET status = 'expired', updated_at = now() WHERE id = v_quote.id;
+    v_expired_count := v_expired_count + 1;
+
+    INSERT INTO public.notifications (
+      user_id, title, message, notification_type, related_entity_type, related_entity_id
+    )
+    SELECT
+      v_quote.created_by,
+      'Quote expired',
+      'Quote ' || v_quote.quote_number || ' expired',
+      'quote_expired',
+      'quote',
+      v_quote.id
+    FROM public.profiles p
+    WHERE v_quote.created_by IS NOT NULL
+      AND p.id = v_quote.created_by
+      AND p.is_active = true;
+  END LOOP;
+
+  -- SEASON END (20261029100000, Mason 2026-10-26): a part-drawn booking stays open past its date
+  -- (A5 above), so its rep gets one alert per expiry date to re-check it with the grower. A
+  -- re-send sets a new date, which can alert again once it passes. #1959: so does a booking kept
+  -- open by a live spray job.
+  INSERT INTO public.notifications (
+    user_id, title, message, notification_type, related_entity_type, related_entity_id
+  )
+  SELECT
+    q.created_by,
+    'Booking past its date',
+    'Booking ' || q.quote_number || ' passed its expiry date (' || to_char(q.expires_at, 'Mon DD, YYYY')
+      || CASE WHEN EXISTS (
+                SELECT 1 FROM public.quote_product_draws d
+                WHERE d.quote_id = q.id AND d.quantity_drawn > 0)
+              THEN ') with product still to draw. Re-check it with the grower.'
+              ELSE ') with a spray job made from it, so it stays open. Re-check it with the grower.'
+         END,
+    'booking_past_expiry',
+    'quote',
+    q.id
+  FROM public.quotes q
+  JOIN public.profiles p ON p.id = q.created_by AND p.is_active = true
+  WHERE q.expires_at < CURRENT_DATE
+    AND q.status IN ('sent', 'revised')
+    AND q.deleted_at IS NULL
+    AND (
+      (q.is_planned = false AND EXISTS (
+        SELECT 1 FROM public.quote_product_draws d
+        WHERE d.quote_id = q.id AND d.quantity_drawn > 0
+      ))
+      -- #1959 (Sol HIGH r4): the scheduler only makes jobs from planned bookings, so a job alerts planned or not.
+      OR EXISTS (
+        SELECT 1 FROM public.jobs j
+        WHERE (j.quote_id = q.id
+               OR j.quote_section_id IN (SELECT qs.id FROM public.quote_sections qs WHERE qs.quote_id = q.id))
+          AND j.deleted_at IS NULL AND j.status <> 'cancelled'
+      )
+    )
+    AND NOT EXISTS (
+      SELECT 1 FROM public.notifications n
+      WHERE n.related_entity_id = q.id
+        AND n.notification_type = 'booking_past_expiry'
+        AND n.created_at >= q.expires_at
+    );
+
+  IF v_expired_count > 0 THEN
+    v_actor := (
+      SELECT id
+      FROM public.profiles
+      WHERE role = 'admin' AND is_active = true
+      ORDER BY created_at
+      LIMIT 1
+    );
+
+    -- Best-effort summary row using a real active admin actor when one exists;
+    -- logging must never cancel the expiry work it summarizes.
+    IF v_actor IS NOT NULL THEN
+      BEGIN
+        INSERT INTO public.activity_feed (event_type, description, performed_by)
+        VALUES (
+          'quotes_auto_expired',
+          'Auto-expired ' || v_expired_count || ' quotes, deactivated ' || v_holds_released || ' inventory hold(s)',
+          v_actor
+        );
+      EXCEPTION WHEN OTHERS THEN
+        NULL;
+      END;
+    END IF;
+  END IF;
+
+  v_result := jsonb_build_object('expired_count', v_expired_count, 'holds_released', v_holds_released);
+  IF p_idempotency_key IS NOT NULL THEN
+    PERFORM save_idempotency(p_idempotency_key, 'auto_expire_quotes', v_result);
+  END IF;
+  RETURN v_result;
+END;
+$function$;
+
 -- 2. Set lines' levels without a re-send.
 CREATE FUNCTION public.set_quote_line_levels(p_quote_id uuid, p_levels jsonb, p_performed_by uuid DEFAULT NULL,
   p_idempotency_key text DEFAULT NULL, p_expected_row_version bigint DEFAULT NULL)
@@ -1267,6 +1488,7 @@ DECLARE
   v_changed integer := 0;
   v_firm_items uuid[] := '{}';
   v_seen uuid[] := '{}';
+  v_drawn_before uuid[] := '{}';
   v_warnings jsonb;
   v_result jsonb;
 BEGIN
@@ -1310,14 +1532,24 @@ BEGIN
   IF v_quote.status NOT IN ('draft', 'sent', 'revised') THEN
     RAISE EXCEPTION 'BOOKING_CLOSED: this quote is %; its lines'' levels can no longer change', v_quote.status;
   END IF;
-  -- Another rep changes a level only by revising the booking (Mason, 2026-11-20 rule 6).
-  IF v_role <> 'admin' AND v_actor IS DISTINCT FROM v_quote.created_by AND v_actor IS DISTINCT FROM v_quote.salesman_id THEN
+  -- Another rep changes a level only by revising the booking (Mason, 2026-11-20 rule 6). The booking's rep is its
+  -- saved rep (salesman_id), as for scheduling (#3866); its creator only while no rep is saved. Read again under the
+  -- quote lock, so a deactivation or a rep change while this call waited is seen.
+  IF NOT EXISTS (SELECT 1 FROM profiles pr WHERE pr.id = v_actor AND pr.is_active = true
+                   AND (pr.role = 'admin'
+                        OR (pr.role = 'sales_rep' AND (pr.id = v_quote.salesman_id
+                                                       OR (v_quote.salesman_id IS NULL AND pr.id = v_quote.created_by))))) THEN
     RAISE EXCEPTION 'CONFIDENCE_VIA_REVISE: another rep changes Firm / Maybe / Just quoting only by revising the booking'
       USING ERRCODE = 'P0001';
   END IF;
   IF p_expected_row_version IS NULL OR p_expected_row_version IS DISTINCT FROM v_quote.row_version THEN
     RAISE EXCEPTION 'QUOTE_STALE_WRITE: this quote changed since it was opened; reload it';
   END IF;
+
+  -- Which lines the booking's draws come off, read once before any change: a batch is judged on the booking as it
+  -- stands, whatever order its lines come in (Sol r1 HIGH 8).
+  SELECT COALESCE(array_agg(r.item_id), '{}') INTO v_drawn_before
+    FROM _booking_line_remaining(p_quote_id) r WHERE r.remaining < r.booked;
 
   FOR v_entry IN SELECT e FROM jsonb_array_elements(p_levels) e LOOP
     IF jsonb_typeof(v_entry) <> 'object' OR NOT (v_entry ? 'item_id') OR NOT (v_entry ? 'level')
@@ -1343,12 +1575,15 @@ BEGIN
     SELECT * INTO v_section FROM quote_sections WHERE id = v_item.section_id;
     v_from := NULLIF(COALESCE(v_item.confidence, v_section.confidence), 'none');
     v_to := NULLIF(COALESCE(v_level, v_section.confidence), 'none');
+    -- A drawn line keeps its own stored level even where the effective level would not change, so a later section
+    -- change can never move it (Sol r1 MED 24).
+    CONTINUE WHEN v_from IS NOT DISTINCT FROM v_to AND v_item_id = ANY (v_drawn_before);
     IF v_from IS DISTINCT FROM v_to THEN
       -- Drawn = an open order names this line, or the booking's draws currently come off it. The first holds even
       -- when another line's change would move the pooled draw split off this one (attack run, MED).
       SELECT EXISTS (SELECT 1 FROM order_items oi JOIN orders o ON o.id = oi.order_id
                       WHERE oi.quote_item_id = v_item_id AND o.deleted_at IS NULL AND o.status NOT IN ('cancelled', 'voided'))
-          OR COALESCE((SELECT r.remaining < r.booked FROM _booking_line_remaining(p_quote_id) r WHERE r.item_id = v_item_id), false)
+          OR v_item_id = ANY (v_drawn_before)
         INTO v_drawn;
       IF COALESCE(v_drawn, false) THEN
         RAISE EXCEPTION 'LINE_ALREADY_DRAWN: % has already been ordered from this line; its level stays %',
@@ -1365,6 +1600,13 @@ BEGIN
     END IF;
   END LOOP;
 
+  -- Nothing changed: no version bump and no hold rebuild, so another editor's page stays current (Sol r1 MED 23).
+  IF v_changed = 0 THEN
+    v_result := jsonb_build_object('row_version', v_quote.row_version, 'changed', 0, 'warnings', '[]'::jsonb);
+    INSERT INTO idempotency_keys (idempotency_key, operation, result, request_actor_id, request_fingerprint)
+    VALUES (p_idempotency_key, 'set_quote_line_levels', v_result, v_actor, v_fingerprint);
+    RETURN v_result;
+  END IF;
   -- Moves the row version once, so an open draw or edit window reloads instead of acting on old levels.
   UPDATE quotes SET updated_at = now() WHERE id = p_quote_id RETURNING row_version INTO v_quote.row_version;
   PERFORM _sync_planned_holds(p_quote_id, v_actor);
@@ -1383,13 +1625,18 @@ BEGIN
                      AND r.product_id IN (SELECT m.product_id FROM quote_items m WHERE m.id = ANY (v_firm_items))
                    GROUP BY r.product_id) need
             JOIN products pr ON pr.id = need.product_id
-            CROSS JOIN LATERAL (SELECT COALESCE(SUM(i.quantity_available), 0) AS qty FROM inventory i WHERE i.product_id = need.product_id) onhand
+            -- The warehouse's own balance (get_inventory_overview): on hand less prebooked orders, less every other
+            -- live hold (any grower, this one's other records too); an expired hold reserves nothing (Sol r1 HIGH 9).
+            CROSS JOIN LATERAL (SELECT COALESCE(SUM(i.quantity_available - COALESCE(i.quantity_prebooked, 0)), 0) AS qty
+                                  FROM inventory i WHERE i.product_id = need.product_id) onhand
             CROSS JOIN LATERAL (SELECT COALESCE(SUM(h.quantity), 0) AS qty,
-                                       COALESCE(jsonb_agg(DISTINCT c.farm_name) FILTER (WHERE c.farm_name IS NOT NULL), '[]'::jsonb) AS names
+                                       COALESCE(jsonb_agg(DISTINCT c.farm_name)
+                                         FILTER (WHERE c.farm_name IS NOT NULL AND h.customer_id IS DISTINCT FROM v_quote.customer_id),
+                                         '[]'::jsonb) AS names
                                   FROM inventory_holds h LEFT JOIN customers c ON c.id = h.customer_id
                                  WHERE h.product_id = need.product_id AND h.is_active
-                                   AND h.source_id IS DISTINCT FROM p_quote_id
-                                   AND h.customer_id IS DISTINCT FROM v_quote.customer_id) others
+                                   AND (h.expires_at IS NULL OR h.expires_at >= (now() AT TIME ZONE 'America/Chicago')::date)
+                                   AND h.source_id IS DISTINCT FROM p_quote_id) others
            WHERE need.qty > GREATEST(0, onhand.qty - others.qty)) x(w);
 
   v_result := jsonb_build_object('row_version', v_quote.row_version, 'changed', v_changed, 'warnings', v_warnings);
@@ -1408,10 +1655,12 @@ DO $postflight$
 BEGIN
   IF EXISTS (
     SELECT 1 FROM (VALUES
-        ('public._booking_line_remaining(uuid)', '18716d26073d003bc57b112f31736033'),
+        ('public._booking_line_remaining(uuid)', 'f6956a56712ab08f680da5f6b9dde4b6'),
         ('public._sync_planned_holds(uuid,uuid)', 'ff34aa519c7c3dc5f5769079c9d8bf1b'),
-        ('public.get_purchasing_plan(integer)', '7ffbeb47402428b7d320ef744a867fbc'),
-        ('public._rollover_quote_to_season_replay_impl_20261015(uuid,integer,uuid,text)', '65aeddf64d1294f60495f2c77f91e99b')) AS pin(sig, body_md5)
+        ('public.get_purchasing_plan(integer)', 'fc4416dfe078e0ca55b937a770a37a4b'),
+        ('public._rollover_quote_to_season_replay_impl_20261015(uuid,integer,uuid,text)', '65aeddf64d1294f60495f2c77f91e99b'),
+        ('public._rollover_firm_qty_20270417(uuid)', '042dedb419d089f693d027407e56de96'),
+        ('public.auto_expire_quotes(text)', '39a3ef0f6444e56149feb42bfc66b680')) AS pin(sig, body_md5)
       LEFT JOIN pg_proc p ON p.oid = to_regprocedure(pin.sig)
      WHERE p.oid IS NULL OR md5(replace(p.prosrc, chr(13), '')) IS DISTINCT FROM pin.body_md5
   ) OR EXISTS (SELECT 1 FROM pg_temp.quote_line_level_acl a JOIN pg_proc p ON p.oid = a.oid WHERE p.proacl::text IS DISTINCT FROM a.acl)

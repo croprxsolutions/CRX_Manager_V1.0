@@ -1254,6 +1254,12 @@ function QuoteBuilder() {
       saved_price_per_unit: saved && saved.productId === item.product_id ? saved.price : undefined,
     };
   }, [savedLineIdByKey]);
+  // T1.1: the saved line a level change names: the one saved under this row with the product it shows now
+  // (a replaced product, or a line not saved yet, has none; a line saved since load has one with no local id).
+  const lineSavedId = useCallback((item: LocalItem): string | undefined => {
+    const saved = savedLineIdByKey.get(item._key);
+    return saved && saved.productId === item.product_id ? saved.id : undefined;
+  }, [savedLineIdByKey]);
   // The database's re-send rule as the page can see it (src/lib/quotePriceLock.ts).
   const unsentChange = useMemo(() => unsentQuoteChange({
     lastSent: lastSentVersion,
@@ -4180,8 +4186,10 @@ function QuoteBuilder() {
   // T1.1: set saved lines' Firm / Maybe / Just quoting at once, without a re-send (set_quote_line_levels).
   // Holds re-sync on the server; a short product saves anyway and names the growers whose holds use it.
   const changeLineLevels = async (sec: LocalSection, items: LocalItem[], pick: LinePick) => {
-    if (!id || lineLevelBusy) return;
-    const levels = lineLevelRequest(items, sec.confidence_loaded, pick)
+    if (!id || lineLevelBusy || formLocked || autoSaving) return;
+    const loadAtStart = quoteLoadSerialRef.current;
+    const sameLoad = () => routeQuoteIdRef.current === id && quoteLoadSerialRef.current === loadAtStart;
+    const levels = lineLevelRequest(items.map((item) => ({ id: lineSavedId(item) })), sec.confidence_loaded, pick)
       .filter((entry) => (lineLevels[entry.item_id] ?? null) !== entry.level);
     if (levels.length === 0) return;
     if (levels.length > 500) {
@@ -4211,8 +4219,8 @@ function QuoteBuilder() {
       }
       const result = assertRpcResult<{ row_version: unknown; changed: number; warnings?: LineLevelWarning[] }>(data, 'set_quote_line_levels');
       lineLevelIdem.resetKeyFor(keyScope);
-      // A late answer for a quote no longer on screen must not touch this one's levels or badge.
-      if (routeQuoteIdRef.current !== id) return;
+      // A late answer for a quote no longer on screen, or reopened since, must not touch its levels or badge.
+      if (!sameLoad()) return;
       const next = { ...lineLevels, ...Object.fromEntries(levels.map((entry) => [entry.item_id, entry.level])) };
       setLineLevels(next);
       setSentStatus(quoteDisplayStatus('sent', withLineLevels(sections, next)));
@@ -4222,7 +4230,7 @@ function QuoteBuilder() {
       if (warning) toast('warning', warning);
     } catch (err) {
       Sentry.captureException(err instanceof Error ? err : new Error(String(err)), { tags: { source: 'mutation', action: 'set_quote_line_levels' } });
-      toast('error', lineLevelErrorMessage(err));
+      if (sameLoad()) toast('error', lineLevelErrorMessage(err));
     } finally {
       setLineLevelBusy(null);
     }
@@ -5661,13 +5669,15 @@ function QuoteBuilder() {
   // Also off while a template creates its draft: that draft replaces this page, so a save then would race it.
   // A send in flight runs its own save on this quote: a second save then would race it on the same key and version (Sol).
   const saveDraftDisabled = (!canEdit && isEditing) || (!isEditing && quoteNumberLoading) || (!isDirty && !saving) || creatingFromTemplate || autoSaving
-    || markingPresented || emailingGrower || bookingAsOrder;
+    || markingPresented || emailingGrower || bookingAsOrder || lineLevelBusy !== null;
   // Ctrl+S / Cmd+S presses Save draft, only while that button is on screen and can be clicked.
   useSaveShortcut(handleSaveDraft, !loading && !(isEditing && id && installedQuoteId !== id && quoteLoadFailedId === id)
     && (!isEditing || canEdit) && !saveDraftDisabled && !saving && !converting);
 
   // An edit made during a save, mark-presented, order action or template draft would miss what was written.
-  const formLocked = saving || converting || drawing || markingPresented || emailingGrower || bookingAsOrder || creatingFromTemplate;
+  // A line-level change in flight too: a save or auto-save then would race it on the same row version (Sol r1 MED 16).
+  const formLocked = saving || converting || drawing || markingPresented || emailingGrower || bookingAsOrder || creatingFromTemplate
+    || lineLevelBusy !== null;
   const readOnly = isEditing && !canEdit;
   const editLocked = formLocked || readOnly;
   // Scroll to a save problem and put the cursor in its box, once the form is unlocked again.
@@ -5694,12 +5704,14 @@ function QuoteBuilder() {
   // T1.1: a line's own level changes on a saved draft, sent or revised booking without a re-send.
   const showLineLevels = !customerView && !!id && isEditing && ['draft', 'sent', 'revised'].includes(currentStatus);
   const lineLevelLockReason = (sec: LocalSection, item: LocalItem | null): string | undefined => {
-    // The server allows the booking's creator or its saved rep (salesman_id); the page's otherRepsQuote knows only the creator.
-    if (otherRepsQuote && !isBookingRep) return 'Another rep\'s booking: revise it to change levels.';
+    // The server allows the booking's saved rep (salesman_id), or its creator while no rep is saved.
+    const lineLevelOwner = isAdmin || isBookingRep || (profile?.role === 'sales_rep' && loadedQuoteOwner?.quoteId === id
+      && !loadedQuoteOwner?.salesmanId && loadedQuoteOwner?.createdBy === profile?.id);
+    if (!lineLevelOwner) return 'Another rep\'s booking: an admin or its rep changes levels.';
     if ((sec.confidence ?? null) !== (sec.confidence_loaded ?? null)) return 'Save the section\'s level first.';
-    if (item && !item.id) return 'Save this line first.';
+    if (item && !lineSavedId(item)) return 'Save this line first.';
     // Set all would skip a new line, which then takes the section's level on save.
-    if (!item && sec.items.some((it) => it.product_id && !it.id)) return 'Save the new lines first.';
+    if (!item && sec.items.some((it) => it.product_id && !lineSavedId(it))) return 'Save the new lines first.';
     return undefined;
   };
   const lineLevelChips = (sec: LocalSection, item: LocalItem, n: number, prod: { product_name: string } | null | undefined) => {
@@ -5709,8 +5721,8 @@ function QuoteBuilder() {
     return (
       <LineLevelChips name={`line-level-${item._key}`}
         label={`Level for line ${n}${productName ? `, ${productName}` : ''}`}
-        value={effectiveLineLevel({ confidence: item.id ? lineLevels[item.id] : null }, { confidence: sec.confidence_loaded })}
-        disabled={!!reason || formLocked || lineLevelBusy !== null}
+        value={effectiveLineLevel({ confidence: lineLevels[lineSavedId(item) ?? ''] ?? null }, { confidence: sec.confidence_loaded })}
+        disabled={!!reason || formLocked || autoSaving}
         disabledReason={reason}
         onPick={(pick) => void changeLineLevels(sec, [item], pick)} />
     );
@@ -7227,7 +7239,7 @@ function QuoteBuilder() {
                     </div>
                   );
                 })()}
-                {showLineLevels && sec.items.some((item) => item.id && item.product_id) && (
+                {showLineLevels && sec.items.some((item) => item.product_id && lineSavedId(item)) && (
                   <div className="w-full sm:w-44" data-testid={`set-all-line-levels-${sec._key}`}>
                     <Dropdown
                       label="Set all lines to"
@@ -7235,7 +7247,7 @@ function QuoteBuilder() {
                       placeholder="Choose…"
                       onChange={(v) => void changeLineLevels(sec, sec.items.filter((item) => item.product_id), v === 'none' ? null : v as BookingConfidence)}
                       options={[{ value: 'firm', label: 'Firm' }, { value: 'maybe', label: 'Maybe' }, { value: 'none', label: 'Just quoting' }]}
-                      disabled={!!lineLevelLockReason(sec, null) || formLocked || lineLevelBusy !== null}
+                      disabled={!!lineLevelLockReason(sec, null) || formLocked || autoSaving}
                     />
                   </div>
                 )}
@@ -7244,7 +7256,7 @@ function QuoteBuilder() {
                 {!customerView && quoteId && activePlannedHolds.length > 0 && (
                   <div className="sm:pt-7 flex flex-col items-start gap-0.5 text-xs text-secondary">
                     {Array.from(new Set(sec.items
-                      .filter((item) => item.id && effectiveLineLevel({ confidence: lineLevels[item.id] }, { confidence: sec.confidence_loaded }) === 'firm')
+                      .filter((item) => { const savedId = lineSavedId(item); return !!savedId && effectiveLineLevel({ confidence: lineLevels[savedId] }, { confidence: sec.confidence_loaded }) === 'firm'; })
                       .map((item) => item.product_id).filter(Boolean))).map((productId) => {
                       const holds = activePlannedHolds.filter((candidate) => candidate.product_id === productId);
                       if (holds.length === 0) return null;

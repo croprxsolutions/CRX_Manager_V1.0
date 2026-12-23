@@ -163,7 +163,11 @@ async function main() {
     const [f, x] = await Promise.all([first.done, second.done]);
     assert.equal(f.code, 0, f.out);
     assert.ok(!deadlock(x), x.out);
-    assert.ok(x.code === 0 || /completed/.test(x.out), `the direct call may only be refused because the job is already completed:\n${x.out}`);
+    if (sameKey) {
+      const number = (r) => /"record_number": "([^"]+)"/.exec(r.out)?.[1];
+      assert.equal(x.code, 0, `the same request repeated gets the saved answer:\n${x.out}`);
+      assert.ok(number(f) && number(x) === number(f), `both answers name one record:\n${f.out}\n${x.out}`);
+    } else assert.ok(x.code === 0 || /completed/.test(x.out), `the direct call may only be refused because the job is already completed:\n${x.out}`);
     assert.equal(receiptState(A), 'succeeded/1/-');
     assert.equal(sideEffects(J), DONE, x.out);
     assert.equal(onHand(), stock - 1, 'the job took stock once');

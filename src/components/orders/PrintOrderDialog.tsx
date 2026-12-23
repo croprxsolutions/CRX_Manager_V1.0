@@ -2,6 +2,7 @@ import { useEffect, useId, useRef, useState, type KeyboardEvent } from 'react';
 import { Check, Download, Plus } from 'lucide-react';
 import Modal from '../ui/Modal';
 import Button from '../ui/Button';
+import { LoadFailedState } from '../ui/EmptyState';
 import PdfPagePreview from '../quotes/PdfPagePreview';
 import { useToast } from '../ui/Toast';
 import { Sentry } from '../../lib/sentry';
@@ -52,14 +53,25 @@ function PrintOptions({ defaultShowManufacturer, getSummaryData, getPickListData
   const [kind, setKind] = useState<DocKind>('summary');
   const [showManufacturer, setShowManufacturer] = useState(defaultShowManufacturer);
   const [showPreview, setShowPreview] = useState(false);
-  const [blob, setBlob] = useState<Blob | null>(null);
+  const [blob, setBlob] = useState<{ pdf: Blob; title: string } | null>(null);
   const [preview, setPreview] = useState<'building' | 'ready' | 'failed'>('building');
+  // Try again bumps this to rebuild the preview (and reread anything that failed).
+  const [attempt, setAttempt] = useState(0);
   const radios = useRef<Record<DocKind, HTMLButtonElement | null>>({ summary: null, pick: null });
 
   // Each document's data is read once per opening; the chip and switch only rebuild the PDF.
+  // A failed read is dropped from the cache, so the next rebuild or Download reads again.
   const dataRef = useRef<{ summary?: Promise<OrderSummaryData>; pick?: Promise<PickListData> }>({});
-  const summaryData = () => (dataRef.current.summary ??= getSummaryData());
-  const pickData = () => (dataRef.current.pick ??= getPickListData());
+  const summaryData = () => {
+    const read = (dataRef.current.summary ??= getSummaryData());
+    read.catch(() => { if (dataRef.current.summary === read) dataRef.current.summary = undefined; });
+    return read;
+  };
+  const pickData = () => {
+    const read = (dataRef.current.pick ??= getPickListData());
+    read.catch(() => { if (dataRef.current.pick === read) dataRef.current.pick = undefined; });
+    return read;
+  };
 
   useEffect(() => {
     let cancelled = false;
@@ -71,7 +83,7 @@ function PrintOptions({ defaultShowManufacturer, getSummaryData, getPickListData
           ? await generateOrderSummaryPdf(await summaryData(), options)
           : await generatePickListPdf(await pickData(), options);
         if (cancelled) return;
-        setBlob(doc.output('blob'));
+        setBlob({ pdf: doc.output('blob'), title: kind === 'summary' ? 'Order summary' : 'Pick list' });
         setPreview('ready');
       } catch (err: unknown) {
         if (cancelled) return;
@@ -82,7 +94,7 @@ function PrintOptions({ defaultShowManufacturer, getSummaryData, getPickListData
     return () => { cancelled = true; };
     // summaryData/pickData read a per-opening cache; only the document and the chip rebuild.
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [kind, showManufacturer]);
+  }, [kind, showManufacturer, attempt]);
 
   const handleDownload = async () => {
     setDownloading(true);
@@ -103,10 +115,10 @@ function PrintOptions({ defaultShowManufacturer, getSummaryData, getPickListData
   // Arrow keys move the choice and the focus, as a radiogroup does.
   const onRadioKey = (e: KeyboardEvent<HTMLButtonElement>) => {
     const step = e.key === 'ArrowRight' || e.key === 'ArrowDown' ? 1 : e.key === 'ArrowLeft' || e.key === 'ArrowUp' ? -1 : 0;
-    if (!step) return;
+    if (!step && e.key !== 'Home' && e.key !== 'End') return;
     e.preventDefault();
     const at = DOCS.findIndex((d) => d.kind === kind);
-    const next = DOCS[(at + step + DOCS.length) % DOCS.length].kind;
+    const next = e.key === 'Home' ? DOCS[0].kind : e.key === 'End' ? DOCS[DOCS.length - 1].kind : DOCS[(at + step + DOCS.length) % DOCS.length].kind;
     setKind(next);
     radios.current[next]?.focus();
   };
@@ -186,10 +198,16 @@ function PrintOptions({ defaultShowManufacturer, getSummaryData, getPickListData
         </div>
 
         <div id={previewId} className={`bg-cream-dark p-4 md:col-start-1 md:row-span-2 md:row-start-1 md:block md:overflow-y-auto md:p-7 ${showPreview ? '' : 'max-md:hidden'}`}>
-          <div role="status" aria-live="polite" className={preview === 'ready' ? 'sr-only' : 'mb-3 text-sm text-secondary'}>
-            {preview === 'building' ? 'Building PDF…' : preview === 'failed' ? 'Preview could not be built. Download still uses the options you picked.' : ''}
+          <div role="status" aria-live="polite" className={preview === 'building' ? 'mb-3 text-sm text-secondary' : 'sr-only'}>
+            {preview === 'building' ? 'Building PDF…' : ''}
           </div>
-          {blob && <PdfPagePreview blob={blob} title={kind === 'summary' ? 'Order summary' : 'Pick list'} />}
+          {preview === 'failed' && <LoadFailedState title="The PDF could not be built" onRetry={() => setAttempt((n) => n + 1)} />}
+          {/* The last pages stay mounted (no flash) but hidden until the new choice's pages are drawn. */}
+          {blob && (
+            <div aria-hidden={preview !== 'ready'} className={preview === 'ready' ? '' : preview === 'failed' ? 'hidden' : 'invisible'}>
+              <PdfPagePreview blob={blob.pdf} title={blob.title} />
+            </div>
+          )}
         </div>
       </div>
 

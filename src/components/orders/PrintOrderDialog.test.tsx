@@ -28,7 +28,7 @@ const SUMMARY = { order_number: 'ORD-2210', items: [] } as never;
 const PICK = { order_number: 'ORD-2210', items: [] } as never;
 const fakeDoc = { output: () => new Blob(['%PDF']) };
 
-function Harness({ defaultOn = true }: { defaultOn?: boolean }) {
+function Harness({ defaultOn = true, getSummaryData = () => Promise.resolve(SUMMARY) }: { defaultOn?: boolean; getSummaryData?: () => Promise<never> }) {
   const [open, setOpen] = useState(false);
   return (
     <>
@@ -39,15 +39,15 @@ function Harness({ defaultOn = true }: { defaultOn?: boolean }) {
         orderNumber="ORD-2210"
         subtitle="ZZ Test Farms (fake) · 6 products"
         defaultShowManufacturer={defaultOn}
-        getSummaryData={() => Promise.resolve(SUMMARY)}
+        getSummaryData={getSummaryData}
         getPickListData={() => Promise.resolve(PICK)}
       />
     </>
   );
 }
 
-function openDialog(defaultOn = true) {
-  render(<Harness defaultOn={defaultOn} />);
+function openDialog(defaultOn = true, getSummaryData?: () => Promise<never>) {
+  render(<Harness defaultOn={defaultOn} getSummaryData={getSummaryData} />);
   const print = screen.getByRole('button', { name: 'Print' });
   print.focus();
   fireEvent.click(print);
@@ -171,5 +171,48 @@ describe('PrintOrderDialog', () => {
     expect(toggle).toHaveAttribute('aria-expanded', 'true');
     expect(toggle).toHaveTextContent('Hide preview');
     expect(document.getElementById(toggle.getAttribute('aria-controls')!)).not.toHaveClass('max-md:hidden');
+  });
+
+  it('a failed data read does not stick: Try again rereads, and the message never promises Download', async () => {
+    const read = vi.fn().mockRejectedValueOnce(new Error('offline')).mockResolvedValue(SUMMARY);
+    openDialog(true, read);
+    expect(await screen.findByText('The PDF could not be built')).toBeInTheDocument();
+    expect(screen.queryByText(/Download still uses/)).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+    expect(await screen.findByTestId('pdf-preview')).toBeInTheDocument();
+    expect(read).toHaveBeenCalledTimes(2);
+    expect(screen.queryByText('The PDF could not be built')).not.toBeInTheDocument();
+  });
+
+  it('after a failed read, Download reads again', async () => {
+    const read = vi.fn().mockRejectedValueOnce(new Error('offline')).mockResolvedValue(SUMMARY);
+    openDialog(true, read);
+    await screen.findByText('The PDF could not be built');
+    fireEvent.click(screen.getByRole('button', { name: 'Download PDF' }));
+    await waitFor(() => expect(pdf.downloadSummary).toHaveBeenCalledWith(SUMMARY, { showManufacturer: true }));
+    expect(read).toHaveBeenCalledTimes(2);
+  });
+
+  it("hides the old preview while the new one builds, so it can't be read under the new choice", async () => {
+    openDialog(true);
+    await screen.findByTestId('pdf-preview');
+    pdf.generatePick.mockReturnValue(new Promise(() => {}));
+    fireEvent.click(screen.getByRole('radio', { name: 'Pick list' }));
+    expect(await screen.findByText('Building PDF…')).toBeInTheDocument();
+    const old = screen.getByTestId('pdf-preview').closest('[aria-hidden="true"]');
+    expect(old).not.toBeNull();
+    expect(old).toHaveClass('invisible');
+  });
+
+  it('Home and End jump to the first and last document', () => {
+    openDialog(true);
+    const summary = screen.getByRole('radio', { name: 'Order summary' });
+    fireEvent.keyDown(summary, { key: 'End' });
+    const pick = screen.getByRole('radio', { name: 'Pick list' });
+    expect(pick).toHaveAttribute('aria-checked', 'true');
+    expect(pick).toHaveFocus();
+    fireEvent.keyDown(pick, { key: 'Home' });
+    expect(summary).toHaveAttribute('aria-checked', 'true');
+    expect(summary).toHaveFocus();
   });
 });

@@ -21,8 +21,9 @@
 --
 -- The config writes here are inside the rolled-back transaction, so the persisted
 -- shipped default (OFF/blank) is NEVER changed by this test.
--- Ends in RAISE EXCEPTION 'SMOKE_PASS_ROLLBACK'.
+-- Ends in RAISE EXCEPTION 'SMOKE_PASS_ROLLBACK'. BEGIN keeps both blocks in one transaction, so that rolls back both.
 -- ============================================================================
+BEGIN;
 DO $smoke$
 DECLARE
   v_admin uuid;

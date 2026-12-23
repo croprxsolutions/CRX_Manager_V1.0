@@ -32,7 +32,8 @@ BEGIN
   PERFORM set_config('request.jwt.claims', json_build_object('sub', v_admin, 'role','authenticated')::text, true);
   PERFORM set_config('app.current_actor', v_admin::text, true);
 
-  INSERT INTO customers (farm_name) VALUES ('[SMOKE] FAB '||v_sfx) RETURNING id INTO v_cust;
+  -- Its own account number: the default draws a real one, which a rollback does not give back.
+  INSERT INTO customers (farm_name, account_number) VALUES ('[SMOKE] FAB '||v_sfx, '[SMOKE]-' || left(gen_random_uuid()::text, 13)) RETURNING id INTO v_cust;
   INSERT INTO fields (customer_id, field_name) VALUES (v_cust, '[SMOKE] Field '||v_sfx) RETURNING id INTO v_field;
 
   -- (K) no key, no write

@@ -17,6 +17,7 @@
     "log_customer_interaction"
   ],
   "src/components/deliveries/FixDeliveryModal.tsx": [
+    "fix_delivery",
     "fix_delivery"
   ],
   "src/components/deliveries/QuickDeliveryModal.tsx": [
@@ -151,7 +152,9 @@
   ],
   "src/lib/deliveryBrands.ts": [
     "correct_delivery_brands",
+    "correct_delivery_brands",
     "review_typed_brand",
+    "set_delivery_brands",
     "set_delivery_brands"
   ],
   "src/lib/editJobs.ts": [
@@ -261,7 +264,10 @@
   ],
   "src/lib/quoteLifecycleRpc.ts": [
     "convert_quote_to_order",
+    "convert_quote_to_order",
     "create_quote_version",
+    "create_quote_version",
+    "restore_quote_version",
     "restore_quote_version"
   ],
   "src/lib/rateReviewWorkbook.ts": [
@@ -318,11 +324,13 @@
   "src/pages/CycleCounts.tsx": [
     "cancel_cycle_count",
     "complete_cycle_count",
+    "complete_cycle_count",
     "create_cycle_count",
     "reverse_completed_cycle_count",
     "update_cycle_count_item"
   ],
   "src/pages/Dashboard.tsx": [
+    "log_failed_notification",
     "log_failed_notification"
   ],
   "src/pages/Deliveries.tsx": [
@@ -345,6 +353,7 @@
     "create_followup_delivery"
   ],
   "src/pages/DispatchBoard.tsx": [
+    "dispatch_location_with_notices",
     "dispatch_location_with_notices"
   ],
   "src/pages/FieldAppSplitInvoiceEditor.tsx": [
@@ -357,6 +366,7 @@
     "post_invoice",
     "post_invoice_group",
     "record_job_post_notifications",
+    "save_field_app_invoice",
     "save_field_app_invoice",
     "transfer_invoice_to_job",
     "unpost_invoice",
@@ -411,10 +421,12 @@
     "assign_job_applicator",
     "complete_job",
     "confirm_job_notification_sent",
+    "confirm_job_notification_sent",
     "record_job_post_notifications",
     "record_job_pre_notifications",
     "save_blend_recipe",
     "save_job",
+    "start_job",
     "start_job",
     "transfer_job_to_invoice"
   ],
@@ -509,6 +521,7 @@
     "reject_return"
   ],
   "src/pages/SettingsPage.tsx": [
+    "admin_update_profile",
     "admin_update_profile"
   ],
   "src/pages/TeamBoard.tsx": [

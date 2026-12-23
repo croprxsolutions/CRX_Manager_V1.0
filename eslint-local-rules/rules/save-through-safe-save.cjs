@@ -8,11 +8,14 @@
 //     supabase.rpc('save_thing', { ...args, p_idempotency_key: key }).abortSignal(signal) });
 //
 // What counts as a save: a database function that takes a request key (p_idempotency_key) in the
-// generated types, or any call that passes one. What passes: the key is the first parameter of a
-// function given as `send`.
+// generated types, any call that passes one, or a call whose name and arguments are both variables.
+// What passes: the key is the first parameter of a function given as `send`, in a file that calls
+// useSafeSave.
 //
-// SAVES_OUTSIDE holds the saves that existed when the check began, by file and function. It only
-// shrinks: moving a save (or deleting it) makes its entry an error until it is taken off, and
+// Not seen: a changing function that takes no key (the hard rules require one) and direct table writes.
+//
+// SAVES_OUTSIDE holds the saves that existed when the check began, by file and function, once per
+// call. It only shrinks: moving a save (or deleting it) makes its entry an error until it is taken off, and
 // src/lib/eslintSafeSaveRule.test.ts holds the total. Some stay for good because another recovery
 // already covers them (useUncertainMutationIntent, usePaymentRecovery, the offline queue); the
 // reasons are in docs/plans/2026-12-22-safe-save-rollout-LEDGER.md.
@@ -30,7 +33,7 @@ function readKeyedFunctions() {
   for (const line of types.split(/\r?\n/)) {
     const start = /^ {6}(\w+):/.exec(line);
     if (start) current = start[1];
-    if (current && line.includes('p_idempotency_key?:')) keyed.add(current);
+    if (current && /\bp_idempotency_key\??:/.test(line)) keyed.add(current);
   }
   return keyed;
 }
@@ -66,6 +69,10 @@ function isSentBySafeSave(call, key) {
   return false;
 }
 
+const isRpc = (callee) => callee.type === 'MemberExpression' && (callee.computed
+  ? callee.property.type === 'Literal' && callee.property.value === 'rpc'
+  : callee.property.name === 'rpc');
+
 /** @type {import('eslint').Rule.RuleModule} */
 module.exports = {
   meta: {
@@ -84,27 +91,29 @@ module.exports = {
     const filename = (context.filename ?? context.getFilename()).replace(/\\/g, '/');
     const file = Object.keys(SAVES_OUTSIDE).find((listed) => filename.endsWith(`/${listed}`) || filename === listed);
     const listed = file ? SAVES_OUTSIDE[file] : [];
-    const found = new Set();
+    const usesSafeSave = /\buseSafeSave\s*\(/.test(context.sourceCode.text);
+    const left = [...listed];
     keyedFunctions ??= readKeyedFunctions();
 
     return {
       CallExpression(node) {
         const callee = unwrap(node.callee);
-        if (callee.type !== 'MemberExpression' || callee.computed || callee.property.name !== 'rpc') return;
+        if (!isRpc(callee)) return;
         const first = unwrap(node.arguments[0]);
         if (!first) return;
         const name = first.type === 'Literal' ? String(first.value) : null;
-        const key = keyValue(unwrap(node.arguments[1]));
-        if (!key && !(name && keyedFunctions.has(name))) return;
-        if (isSentBySafeSave(node, key)) return;
+        const args = unwrap(node.arguments[1]);
+        const key = keyValue(args);
+        const unreadable = !name && args && args.type !== 'ObjectExpression';
+        if (!key && !unreadable && !(name && keyedFunctions.has(name))) return;
+        if (usesSafeSave && isSentBySafeSave(node, key)) return;
         const shown = name ?? context.sourceCode.getText(first);
-        found.add(shown);
-        if (!listed.includes(shown)) context.report({ node, messageId: 'outside', data: { name: shown } });
+        const entry = left.indexOf(shown);
+        if (entry === -1) context.report({ node, messageId: 'outside', data: { name: shown } });
+        else left.splice(entry, 1);
       },
       'Program:exit'(node) {
-        for (const name of listed) {
-          if (!found.has(name)) context.report({ node, messageId: 'settled', data: { name } });
-        }
+        for (const name of left) context.report({ node, messageId: 'settled', data: { name } });
       },
     };
   },

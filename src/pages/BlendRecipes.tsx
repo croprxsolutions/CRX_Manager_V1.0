@@ -67,6 +67,93 @@ interface EditItem {
   notes: string;
 }
 
+/** Why these items' units cannot be saved, or null. */
+function findUnitProblem(
+  editItems: EditItem[], products: Product[], unitLoad: UnitLoadState, unitConversions: UnitConversion[],
+): string | null {
+  // The unit field is a picker now: when the list never arrived the operator had no way to
+  // choose a unit, so a blank one is the failed request's doing and not a choice they made.
+  // Say that plainly instead of telling them to fill in a field they cannot fill in. The
+  // healthy-list case is handled by the stricter check below.
+  const unitBlock = blockedUnitSaveMessage(
+    unitLoad,
+    unitConversions,
+    editItems.some((item) => !item.unit.trim()),
+  );
+  if (unitBlock) {
+    return unitBlock;
+  }
+  // With a healthy list the picker can always offer a usable unit, so a unit that is blank or
+  // that this product's form cannot use is a real error rather than an outage. Checked AFTER
+  // blockedUnitSaveMessage so a genuine outage still gets the outage message and is never
+  // blamed on the operator. Deliberately not applied while unitLoad is anything but 'loaded':
+  // during an outage isKnownUnit is false for everything, and this would reject every item.
+  //
+  // A blank unit is rejected here even though free text allowed it. A recipe bills off
+  // rate_per_acre and a blank unit still bills, so "saved but unpriceable" is the outcome this
+  // screen exists to prevent, and the picker makes a blank the easy accident now that there is
+  // no seeded default.
+  if (unitLoad === 'loaded' && unitConversions.length > 0) {
+    // "Product not in the list" is NOT the same as "product whose form is null", even though
+    // `?.product_form ?? null` renders them identically — and a null form means isKnownUnit
+    // accepts every unit. So an item whose product has not loaded yet (open an existing
+    // recipe before fetchProducts returns) would sail through the check below carrying a
+    // liquid unit on a dry product. Refuse to guess: if the product is unresolved there is
+    // nothing to validate against. This is the same shape as the product_form bug fixed in
+    // c461493b — absent data reading as "no restriction".
+    const unresolved = editItems.find(
+      (item) => item.product_id && !products.some((p) => p.id === item.product_id),
+    );
+    if (unresolved) {
+      return `Product details for ${unresolved.product_name || 'an item'} have not loaded yet, so its unit cannot be checked. Try saving again in a moment.`;
+    }
+    const badItem = editItems.find((item) => {
+      // Safe now: either the product resolved, or product_id is blank (nothing picked yet),
+      // where a null form correctly means "any real unit is acceptable so far".
+      const productForm = products.find((p) => p.id === item.product_id)?.product_form ?? null;
+      return !item.unit.trim() || !isKnownUnit(unitConversions, productForm, item.unit);
+    });
+    if (badItem) {
+      const who = badItem.product_name || 'each product';
+      return badItem.unit.trim()
+        ? `"${badItem.unit}" is not a unit ${who} can use. Pick one from the list.`
+        : `Pick a unit for ${who}.`;
+    }
+  }
+  return null;
+}
+
+/** The open editor's save: a new recipe, or `editId`. */
+function useRecipeSave(userId: string | undefined, open: boolean, editId: string | null) {
+  const save = useSafeSave('save_blend_recipe', userId, open ? editId ?? 'new' : null, {
+    idField: 'recipe_id', creates: !editId,
+  });
+  const saving = save.phase === 'saving';
+  // Once no reply came, Cancel works again: opening the recipe later says what became of the save.
+  const waiting = saving || save.phase === 'checking';
+  return { ...save, saving, waiting, earlierRecipeId: save.earlier?.state === 'saved' ? save.earlier.recordId : null };
+}
+
+/** Asked when an earlier save may have gone through and this one is different. */
+function SaveAnywayQuestion({ open, isEdit, confirmed, onClose, onConfirm }: {
+  open: boolean; isEdit: boolean; confirmed: boolean; onClose: () => void; onConfirm: () => void;
+}) {
+  const message = isEdit
+    ? `${confirmed ? 'Your last save of this recipe went through.' : 'We could not confirm your last save of this recipe. If it is still on its way, it could arrive later and replace this one, so check the recipe afterwards.'} Saving now replaces it with what is on the screen.`
+    : `${confirmed ? 'The last new recipe you saved went through' : 'We could not confirm the last new recipe you saved'}, and this one is different. Saving now adds this as another recipe.`;
+  return (
+    <ConfirmModal
+      open={open}
+      onClose={onClose}
+      onConfirm={onConfirm}
+      title={confirmed ? 'Your last save went through' : 'Your last save may have gone through'}
+      message={message}
+      confirmLabel="Save anyway"
+      variant="warning"
+    />
+  );
+}
+
 export default function BlendRecipes() {
   const { profile } = useAuth();
   const { toast } = useToast();
@@ -91,12 +178,8 @@ export default function BlendRecipes() {
   // Editor modal
   const [showEditor, setShowEditor] = useState(false);
   const [editId, setEditId] = useState<string | null>(null);
-  const recipeSave = useSafeSave('save_blend_recipe', profile?.id, showEditor ? editId ?? 'new' : null, {
-    idField: 'recipe_id', creates: !editId,
-  });
-  const saving = recipeSave.phase === 'saving';
-  // Once no reply came, Cancel works again: opening the recipe later says what became of the save.
-  const waiting = saving || recipeSave.phase === 'checking';
+  const recipeSave = useRecipeSave(profile?.id, showEditor, editId);
+  const { saving, waiting, earlierRecipeId } = recipeSave;
   const [askSaveAnyway, setAskSaveAnyway] = useState(false);
   const [form, setForm] = useState({
     name: '',
@@ -345,57 +428,10 @@ export default function BlendRecipes() {
       toast('error', 'Add at least one product');
       return;
     }
-    // The unit field is a picker now: when the list never arrived the operator had no way to
-    // choose a unit, so a blank one is the failed request's doing and not a choice they made.
-    // Say that plainly instead of telling them to fill in a field they cannot fill in. The
-    // healthy-list case is handled by the stricter check below.
-    const unitBlock = blockedUnitSaveMessage(
-      unitLoad,
-      unitConversions,
-      editItems.some((item) => !item.unit.trim()),
-    );
-    if (unitBlock) {
-      toast('error', unitBlock);
+    const unitProblem = findUnitProblem(editItems, products, unitLoad, unitConversions);
+    if (unitProblem) {
+      toast('error', unitProblem);
       return;
-    }
-    // With a healthy list the picker can always offer a usable unit, so a unit that is blank or
-    // that this product's form cannot use is a real error rather than an outage. Checked AFTER
-    // blockedUnitSaveMessage so a genuine outage still gets the outage message and is never
-    // blamed on the operator. Deliberately not applied while unitLoad is anything but 'loaded':
-    // during an outage isKnownUnit is false for everything, and this would reject every item.
-    //
-    // A blank unit is rejected here even though free text allowed it. A recipe bills off
-    // rate_per_acre and a blank unit still bills, so "saved but unpriceable" is the outcome this
-    // screen exists to prevent, and the picker makes a blank the easy accident now that there is
-    // no seeded default.
-    if (unitLoad === 'loaded' && unitConversions.length > 0) {
-      // "Product not in the list" is NOT the same as "product whose form is null", even though
-      // `?.product_form ?? null` renders them identically — and a null form means isKnownUnit
-      // accepts every unit. So an item whose product has not loaded yet (open an existing
-      // recipe before fetchProducts returns) would sail through the check below carrying a
-      // liquid unit on a dry product. Refuse to guess: if the product is unresolved there is
-      // nothing to validate against. This is the same shape as the product_form bug fixed in
-      // c461493b — absent data reading as "no restriction".
-      const unresolved = editItems.find(
-        (item) => item.product_id && !products.some((p) => p.id === item.product_id),
-      );
-      if (unresolved) {
-        toast('error', `Product details for ${unresolved.product_name || 'an item'} have not loaded yet, so its unit cannot be checked. Try saving again in a moment.`);
-        return;
-      }
-      const badItem = editItems.find((item) => {
-        // Safe now: either the product resolved, or product_id is blank (nothing picked yet),
-        // where a null form correctly means "any real unit is acceptable so far".
-        const productForm = products.find((p) => p.id === item.product_id)?.product_form ?? null;
-        return !item.unit.trim() || !isKnownUnit(unitConversions, productForm, item.unit);
-      });
-      if (badItem) {
-        const who = badItem.product_name || 'each product';
-        toast('error', badItem.unit.trim()
-          ? `"${badItem.unit}" is not a unit ${who} can use. Pick one from the list.`
-          : `Pick a unit for ${who}.`);
-        return;
-      }
     }
 
     // A price with more than two decimals is refused (null) and stops the save
@@ -450,7 +486,6 @@ export default function BlendRecipes() {
   };
 
   // An earlier save the server has just confirmed belongs in the list behind the editor.
-  const earlierRecipeId = recipeSave.earlier?.state === 'saved' ? recipeSave.earlier.recordId : null;
   useEffect(() => {
     if (earlierRecipeId) fetchRecipes();
   }, [earlierRecipeId, fetchRecipes]);
@@ -904,16 +939,12 @@ export default function BlendRecipes() {
         </div>
       </Modal>
 
-      <ConfirmModal
+      <SaveAnywayQuestion
         open={askSaveAnyway}
+        isEdit={editId !== null}
+        confirmed={earlierRecipeId !== null}
         onClose={() => { setAskSaveAnyway(false); saveButtonRef.current?.focus(); }}
         onConfirm={() => { setAskSaveAnyway(false); handleSave(true); }}
-        title={earlierRecipeId ? 'Your last save went through' : 'Your last save may have gone through'}
-        message={editId
-          ? `${earlierRecipeId ? 'Your last save of this recipe went through.' : 'We could not confirm your last save of this recipe. If it is still on its way, it could arrive later and replace this one, so check the recipe afterwards.'} Saving now replaces it with what is on the screen.`
-          : `${earlierRecipeId ? 'The last new recipe you saved went through' : 'We could not confirm the last new recipe you saved'}, and this one is different. Saving now adds this as another recipe.`}
-        confirmLabel="Save anyway"
-        variant="warning"
       />
 
       <ConfirmModal

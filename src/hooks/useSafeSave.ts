@@ -24,7 +24,7 @@ import {
 
 export const SAVE_LIMIT_MS = 30_000;
 /** Waits before each lookup after a lost reply. */
-export const LOOKUP_WAITS_MS = [0, 2_000, 3_000];
+const LOOKUP_WAITS_MS = [0, 2_000, 3_000];
 const LOOKUP_LIMIT_MS = 10_000;
 /** How long after sending it a save nobody confirmed is still remembered when the form is opened again. */
 export const REMEMBER_MS = 10 * 60_000;
@@ -141,6 +141,72 @@ async function lookUpUntilSaved(key: string, stillHere: () => boolean, waits = L
   return null;
 }
 
+interface HeldRequest {
+  key: string;
+  digest: string;
+  send: SafeSaveRequest['send'];
+  /** An earlier try of this same request may have gone through. */
+  sentBefore: boolean;
+  /** The unconfirmed save this one follows; it is remembered again if the server refuses this one outright. */
+  previous: { held: Remembered | null; earlier: EarlierSave | null };
+}
+
+/** What one answer proves about the request it belongs to. */
+function readAnswer({ data, error }: { data: unknown; error: unknown }, idField: string, sentBefore: boolean) {
+  const reply = !error && data && typeof data === 'object' ? data as Record<string, unknown> : null;
+  const recordId = reply?.[idField];
+  // The key belongs to a save with other content (or a receipt nobody can use), so a lookup would answer for that one.
+  const otherContent = Boolean(error) && getIdempotencyBindingRejection(error) !== null;
+  const refused = otherContent || (Boolean(error) && isDefinitiveRpcRejection(error));
+  return {
+    saved: reply && typeof recordId === 'string' ? { recordId, data: reply } : null,
+    error,
+    otherContent,
+    refused,
+    // Only a refusal of the first and only send proves nothing was saved.
+    nothingSaved: refused && !sentBefore && !otherContent,
+  };
+}
+type Answer = ReturnType<typeof readAnswer>;
+
+/** True the first time any visit reports this request as saved. */
+function firstNews(key: string, latest: Remembered): boolean {
+  const known = tries.get(key);
+  tries.set(key, { latest: known?.latest ?? latest, reported: true });
+  return !known?.reported;
+}
+
+/** The answer landed after the person left. A save that went through, or may have, stays remembered. */
+function outcomeAfterLeaving(answer: Answer, sent: Remembered): SafeSaveOutcome {
+  if (answer.saved) return { status: 'saved_after_leaving', ...answer.saved, firstNews: firstNews(sent.key, sent) };
+  // Someone who came back and sent this again may have saved it: then this refusal is not the last word.
+  const lastWord = tries.get(sent.key)?.latest === sent;
+  return answer.nothingSaved && lastWord ? { status: 'refused_after_leaving', error: answer.error } : { status: 'stopped' };
+}
+
+/** Different content, while nobody knows whether the save before it went through. */
+const mustAsk = (held: Remembered, digest: string, earlier: EarlierSave | null) =>
+  held.digest !== digest && earlier?.state !== 'saved';
+
+/** What the form still has to keep in mind once a save has ended. */
+function whatRemains(
+  saved: boolean, answer: Answer, sent: Remembered, previous: HeldRequest['previous'], creates: boolean,
+): HeldRequest['previous'] {
+  const { held, earlier } = previous;
+  const isRepeat = held?.key === sent.key;
+  const confirmed = earlier?.state === 'saved';
+  if (saved) {
+    // "Save anyway" went through, but the save before it is still unconfirmed: its content must not make a second one.
+    const stillUnsure = creates && Boolean(held?.digest) && !isRepeat && !confirmed;
+    return stillUnsure ? previous : { held: null, earlier: null };
+  }
+  if (answer.nothingSaved) return previous;
+  // An empty digest matches no content, so the next save asks first instead of meeting the same refusal.
+  if (answer.otherContent) return { held: { ...sent, digest: '' }, earlier: { state: 'unsure' } };
+  // A refused repeat cannot undo a save the server already confirmed.
+  return { held: sent, earlier: isRepeat && confirmed ? earlier : { state: 'unsure' } };
+}
+
 /**
  * @param operation the RPC's name (the key's first part, and the receipt's operation).
  * @param userId    the signed-in person.
@@ -160,11 +226,7 @@ export function useSafeSave(
   // One token per open form. Anything still in flight compares it, so a late reply changes nothing on screen.
   const visitRef = useRef<object | null>(null);
   const busyRef = useRef(false);
-  const requestRef = useRef<{
-    key: string; digest: string; send: SafeSaveRequest['send']; sentBefore: boolean;
-    /** The unconfirmed save this one follows; it is remembered again if the server refuses this one outright. */
-    previous: { held: Remembered | null; earlier: EarlierSave | null };
-  } | null>(null);
+  const requestRef = useRef<HeldRequest | null>(null);
   // The unconfirmed save this open form knows about. It does not age while the form is open.
   const heldRef = useRef<Remembered | null>(null);
   const earlierRef = useRef<EarlierSave | null>(null);
@@ -215,73 +277,41 @@ export function useSafeSave(
       if (stored?.key === sent.key && stored.at === sent.at) writeSlot(slotName, entry);
       if (stillHere()) heldRef.current = entry;
     };
-    const { previous } = request;
     setPhase('saving');
     // Remembered before it is sent, so a reload in the middle still knows about it.
     writeSlot(slotName, sent);
     heldRef.current = sent;
     tries.set(sent.key, { latest: sent, reported: tries.get(sent.key)?.reported ?? false });
-    const firstNews = () => {
-      const first = !tries.get(sent.key)?.reported;
-      tries.set(sent.key, { latest: tries.get(sent.key)?.latest ?? sent, reported: true });
-      return first;
-    };
-    const { data, error } = await withLimit(operation, SAVE_LIMIT_MS, (signal) => request.send(request.key, signal));
-
-    const reply = !error && data && typeof data === 'object' ? data as Record<string, unknown> : null;
-    const recordId = reply?.[idField];
-    // The key belongs to a save with other content (or a receipt nobody can use), so a lookup would answer for that one.
-    const otherContent = Boolean(error) && getIdempotencyBindingRejection(error) !== null;
-    const refused = otherContent || (Boolean(error) && isDefinitiveRpcRejection(error));
-    // Only a refusal of the first and only send proves nothing was saved.
-    const nothingSaved = refused && !request.sentBefore && !otherContent;
-    if (nothingSaved) remember(previous.held);
+    const answer = readAnswer(
+      await withLimit(operation, SAVE_LIMIT_MS, (signal) => request.send(request.key, signal)), idField, request.sentBefore,
+    );
     if (!stillHere()) {
-      // A save that went through, or may have, stays remembered, so coming back says so.
-      if (!userId || !isSignedInAs(userId)) return { status: 'stopped' };
-      if (reply && typeof recordId === 'string') {
-        return { status: 'saved_after_leaving', recordId, data: reply, firstNews: firstNews() };
-      }
-      // Someone who came back and sent this again may have saved it: then this refusal is not the last word.
-      const lastWord = tries.get(sent.key)?.latest === sent;
-      return nothingSaved && lastWord ? { status: 'refused_after_leaving', error } : { status: 'stopped' };
+      if (answer.nothingSaved) remember(request.previous.held);
+      return userId && isSignedInAs(userId) ? outcomeAfterLeaving(answer, sent) : { status: 'stopped' };
     }
 
-    let outcome: SafeSaveOutcome;
-    if (typeof recordId === 'string') {
-      outcome = { status: 'saved', recordId, data: reply, firstNews: firstNews() };
-    } else if (otherContent || nothingSaved) {
-      outcome = { status: 'refused', error, unsure: otherContent };
-    } else {
+    let saved: { recordId: string; data: Record<string, unknown> | null } | null = answer.saved;
+    if (!saved && !answer.otherContent && !answer.nothingSaved) {
       setPhase('checking');
-      const confirmed = refused ? await lookUp(request.key) : await lookUpUntilSaved(request.key, stillHere);
+      const recordId = await lookUpUntilSaved(request.key, stillHere, answer.refused ? [0] : LOOKUP_WAITS_MS);
       if (!stillHere()) return { status: 'stopped' };
-      if (confirmed) outcome = { status: 'saved', recordId: confirmed, data: null, firstNews: firstNews() };
-      else outcome = refused ? { status: 'refused', error, unsure: true } : { status: 'unknown' };
+      if (recordId) saved = { recordId, data: null };
     }
 
     busyRef.current = false;
-    if (outcome.status === 'unknown') {
+    if (!saved && !answer.refused) {
       request.sentBefore = true;
       setPhase('unknown');
-      return outcome;
+      return { status: 'unknown' };
     }
     requestRef.current = null;
-    if (outcome.status === 'saved') {
-      // "Save anyway" went through, but the save before it is still unconfirmed: its content must not make a second one.
-      const stillUnsure = creates && previous.held?.digest && previous.held.key !== request.key
-        && previous.earlier?.state !== 'saved' ? previous.held : null;
-      remember(stillUnsure);
-      showEarlier(stillUnsure ? { state: 'unsure' } : null);
-    } else {
-      // Matches no content, so the next save asks first instead of meeting the same refusal.
-      if (otherContent) remember({ key: request.key, digest: '', at: Date.now() });
-      // A refused repeat cannot undo a save the server already confirmed.
-      const known = nothingSaved || (previous.held?.key === request.key && previous.earlier?.state === 'saved' && !otherContent);
-      showEarlier(known ? previous.earlier : { state: 'unsure' });
-    }
+    const remains = whatRemains(saved !== null, answer, sent, request.previous, creates);
+    remember(remains.held);
+    showEarlier(remains.earlier);
     setPhase('idle');
-    return outcome;
+    return saved
+      ? { status: 'saved', ...saved, firstNews: firstNews(sent.key, sent) }
+      : { status: 'refused', error: answer.error, unsure: !answer.nothingSaved };
   }, [creates, idField, isSignedInAs, operation, showEarlier, userId]);
 
   const run = useCallback(async ({ content, send, before, confirmed }: SafeSaveRequest): Promise<SafeSaveOutcome> => {
@@ -298,16 +328,15 @@ export function useSafeSave(
       const digest = await digestIntentPayload(content);
       if (visitRef.current !== visit) return { status: 'stopped' };
       const held = heldRef.current;
-      const sameContent = held?.digest === digest;
-      if (held && !sameContent && !confirmed && earlierRef.current?.state !== 'saved') {
+      if (held && !confirmed && mustAsk(held, digest, earlierRef.current)) {
         // It may have landed since the form opened: ask with what the server knows now.
         await confirmHeld(visit, slot, held, [0]);
         return release({ status: visitRef.current === visit ? 'ask_first' : 'stopped' });
       }
-      const repeats = sameContent && creates;
+      const repeats = creates && held?.digest === digest;
       if (!repeats && before && !(await before())) return release({ status: 'stopped' });
       if (visitRef.current !== visit) return { status: 'stopped' };
-      const key = repeats && held ? held.key : generateIdempotencyKey(operation, userId);
+      const key = repeats ? held.key : generateIdempotencyKey(operation, userId);
       requestRef.current = { key, digest, send, sentBefore: repeats, previous: { held, earlier: earlierRef.current } };
       showEarlier(null);
     } catch (error) {

@@ -326,6 +326,8 @@ describe('buildMasterMixSummaryData — per-capacity loads grouping (criterion 3
     expect(groups(gallonJob('A', 33, 22, 5.67), gallonJob('B', 50, 22, 8.59))).toBe(1);
     expect(groups(gallonJob('A', 1, 0.25, 0.002, 'fl oz/ac', 'rate'), gallonJob('B', 100, 0.25, 0.1953, 'fl oz/ac', 'rate'))).toBe(1);
     expect(groups(gallonJob('A', 33.33333, 20, 666.6666, 'gal/ac', 'rate'), gallonJob('B', 80, 20, 1600, 'gal/ac', 'rate'))).toBe(1);
+    // Only a 2-decimal total can be a quote's: these two really differ by 1.8%.
+    expect(groups(gallonJob('A', 4, 16, 0.4955), gallonJob('B', 4, 16, 0.5045))).toBe(2);
     // A total typed by the office is still compared as the total it is.
     expect(groups(gallonJob('A', 33, 22, 5.67, 'fl oz/ac', 'qty'), gallonJob('B', 50, 22, 8.59, 'fl oz/ac', 'qty'))).toBe(2);
   });

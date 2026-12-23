@@ -22,6 +22,9 @@ export function stockUnitDefect(
   const stock = product.inventory_unit?.trim();
   if (!stock) return "its product has no Inventory Unit, so it could not be invoiced. Set the product's Inventory Unit first";
   if ((form == null || chemUnitSizes(unit, stock, form)) && invoiceConverts(unit, stock, form)) return null;
+  if (unit.trim().toLowerCase() === stock.toLowerCase()) {
+    return `the invoice cannot read its product's Inventory Unit, ${stock}. Set that on the product to one from the list first`;
+  }
   return `its Unit is ${unit}, which cannot be converted to ${stock}, the unit it is sold in, so it could not be invoiced. Set the Unit to ${stock}`;
 }
 
@@ -39,7 +42,7 @@ export function invoiceRoundingDefect(
   form?: ProductForm | null,
 ): string | null {
   const quantity = gridDecimal(row.quantity);
-  const sizes = chemUnitSizes(row.unit, stockUnit, form ?? 'liquid'); // as the database reads a missing form
+  const sizes = chemUnitSizes(row.unit, stockUnit, form) ?? (form ? null : chemUnitSizes(row.unit, stockUnit, 'liquid')); // as the database reads a missing form
   if (!sizes || sizes.from === sizes.to || !isPositive(quantity)) return null;
   const sold = exactRatioText(quantity, sizes.from, { coefficient: BigInt(sizes.to), scale: 0 }) ?? '';
   if (Number(sold) === 0) return `its quantity is under 0.0001 ${stockUnit}, too small for the invoice to record`;

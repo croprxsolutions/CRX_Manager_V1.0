@@ -339,8 +339,9 @@ function pricedLineDefect(
   priceText: string | undefined, quantityText: string, known: { hasRate: boolean; hasAcres: boolean }, customerSupplied = false,
 ): string | null {
   if (!isPositive(gridDecimal(quantityText)) || !isPositive(gridDecimal(priceText ?? ''))) return null;
-  if (!known.hasAcres) return 'it has a price and a total but the job has no acres to check the total against. Add the fields treated, or clear the price if it does not bill';
-  if (!known.hasRate) return 'it has a price and a total but no rate per acre to check the total against. Type the rate or re-type the total';
+  const orClear = customerSupplied ? ', or clear the price, since it does not bill' : '';
+  if (!known.hasAcres) return `it has a price and a total but the job has no acres to check the total against. Add the fields treated${orClear}`;
+  if (!known.hasRate) return `it has a price and a total but no rate per acre to check the total against. Type the rate or re-type the total${orClear}`;
   return customerSupplied ? null : zeroAmountDefect(priceText, quantityText);
 }
 
@@ -386,7 +387,8 @@ export function chemLineCostNotice(
   if (cost == null || cost.coefficient < 0n || (cost.coefficient === 0n && !product.no_cost_item)
     || exactDecimalPlaces(cost) > 2) return 'no_usable_cost';
   const price = gridDecimal(row.price_per_unit_cents);
-  const sizes = chemUnitSizes(row.unit, product.inventory_unit, product.product_form ?? 'liquid');
+  // A missing form is read as liquid, as the database does.
+  const sizes = chemUnitSizes(row.unit, product.inventory_unit, product.product_form) ?? (product.product_form ? null : chemUnitSizes(row.unit, product.inventory_unit, 'liquid'));
   if (price == null || !sizes) return null;
   const priceSide: ExactDecimal = { coefficient: price.coefficient * BigInt(sizes.to), scale: price.scale };
   const costSide: ExactDecimal = { coefficient: cost.coefficient * 100n * BigInt(sizes.from), scale: cost.scale };

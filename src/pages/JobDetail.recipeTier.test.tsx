@@ -715,6 +715,24 @@ describe('JobDetail counts, costs and prices a job line in the stock unit (contr
     expect(mockToast).toHaveBeenCalledWith('error', expect.stringMatching(/chemicals changed while/));
   });
 
+  it('MONEY: a clean job is not started or completed while a recipe is still loading into it', async () => {
+    localStorage.setItem('crx-last-recipe-id', 'recipe-1');
+    serveTables(TIER_1, { ...OUNCES, id: 'prod-other', product_name: 'Other' }, [], JOB_80);
+    const lookup = vi.fn(() => new Promise(() => {}));
+    serveRecipe({}, lookup);
+    render(<RouterProvider router={createMemoryRouter([{ path: '/jobs/:id', element: <JobDetail /> }], { initialEntries: ['/jobs/job-1?tab=chemicals'] })} />);
+    fireEvent.click(await screen.findByRole('button', { name: /Use Last Recipe/ }));
+    await waitFor(() => expect(lookup).toHaveBeenCalled());
+    localStorage.removeItem('crx-last-recipe-id');
+    for (const name of [/^Start Job$/, /^Complete Job$/]) {
+      mockToast.mockClear();
+      fireEvent.click(screen.getByRole('button', { name }));
+      expect(mockToast).toHaveBeenCalledWith('warning', expect.stringMatching(/still loading into this job/));
+    }
+    expect(mockRpc).not.toHaveBeenCalledWith('start_job', expect.anything());
+    expect(screen.queryByRole('dialog', { name: /Complete Job/ })).toBeNull();
+  });
+
   it('a recipe whose discontinued product cannot be looked up is not loaded half-filled', async () => {
     serveTables(TIER_1, { ...OUNCES, id: 'prod-other', product_name: 'Other' }, [], JOB_80);
     serveRecipe({}, () => buildChain({ data: null, error: { message: 'lookup failed' } }));

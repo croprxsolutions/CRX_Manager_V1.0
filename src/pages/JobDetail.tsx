@@ -21,7 +21,7 @@ import { supabase, assertRpcResult, assertTransferDataPresent, assertTransferRes
 import { warnIfOverCreditLimit } from '../lib/creditLimit';
 import { useIdempotencyKey } from '../hooks/useIdempotencyKey';
 import { useLatestRef } from '../hooks/useLatestRef';
-import { fingerprintIntentPayload, getIdempotencyBindingRejection, getIdempotencyMismatchResult } from '../lib/idempotency';
+import { fingerprintIntentPayload, getIdempotencyBindingRejection, getIdempotencyMismatchResult, isDefinitiveRpcRejection } from '../lib/idempotency';
 import { getLicenseStatus, licenseStatusLabel } from '../lib/licenseStatus';
 import { generateWpsNoticePdf } from '../lib/wpsNoticePdf';
 import { applyKeptEpa } from '../lib/jobEpa';
@@ -620,7 +620,7 @@ function jobChemicalEditorRows(
 // chemRowDefects to refuse.
 const isBlankOrZeroAmount = (raw: string) => raw === '' || (isExactDecimalText(raw) && !/[1-9]/.test(raw));
 
-// Everything on a line that belongs to its product. Changing or removing the product resets all of it,
+// Everything on a line that belongs to its product. Changing the product resets all of it,
 // so one product's dose, money or "customer supplied" tick never carries to another.
 const BLANK_PRODUCT_FIELDS = {
   product_name: '', quantity: '0', unit: '', rate_per_acre: '', rate_unit: '', driver: undefined,
@@ -2367,7 +2367,7 @@ export default function JobDetail() {
   const [newRecipeName, setNewRecipeName] = useState('');
   const [savingRecipe, setSavingRecipe] = useState(false);
   const saveRecipeIdem = useIdempotencyKey('save_blend_recipe', profile?.id || '');
-  const unconfirmedRecipeRef = useRef<{ name: string; scope: string } | null>(null);
+  const unconfirmedRecipeRef = useRef(new Map<string, string>()); // recipe name to the save it may hold
 
   // A stable string of every editable form field — the unit of dirty comparison.
   const formSnapshot = useCallback(() => JSON.stringify({
@@ -4253,10 +4253,6 @@ export default function JobDetail() {
 
   const handleStart = async () => {
     if (!profile || !id) return;
-    if (loadingRecipe || loadingProgram) {
-      toast('error', 'Products are still loading into this job. Start it once they are in and saved.');
-      return;
-    }
     const stillOnThisJob = captureRouteEpoch();
     setStarting(true);
     try {
@@ -4509,6 +4505,11 @@ export default function JobDetail() {
       end: () => { if (isCurrent()) setBusy(false); },
     };
   };
+  /** Starting or completing reloads the job, which would drop products still on their way: they would never be billed. */
+  const blockedByChemLoad = (): boolean => {
+    if (loadingRecipe || loadingProgram) toast('warning', 'Products are still loading into this job. Wait for them, save, then try again.');
+    return loadingRecipe || loadingProgram;
+  };
   const cancelChemLoad = () => {
     chemLoadTicketRef.current += 1;
     setLoadingRecipe(false);
@@ -4692,8 +4693,8 @@ export default function JobDetail() {
     // One key per name and content, kept until a save is confirmed: a retry after a lost reply returns the saved
     // recipe, also from a reopened dialog, and a changed choice is a new request.
     const saveScope = fingerprintIntentPayload([newRecipeName.trim(), items]);
-    const unconfirmed = unconfirmedRecipeRef.current;
-    if (unconfirmed?.name === newRecipeName.trim() && unconfirmed.scope !== saveScope) {
+    const unconfirmed = unconfirmedRecipeRef.current.get(newRecipeName.trim());
+    if (unconfirmed && unconfirmed !== saveScope) {
       toast('error', `The last save of "${newRecipeName.trim()}" may have gone through, and this version is different. Give it another name, or put it back as it was and save again.`);
       return;
     }
@@ -4710,7 +4711,7 @@ export default function JobDetail() {
       if (error) throw error;
       const result = assertRpcResult<{ recipe_id: string; created: boolean }>(data, 'save_blend_recipe');
       saveRecipeIdem.resetKeyFor(saveScope);
-      if (unconfirmed?.scope === saveScope) unconfirmedRecipeRef.current = null;
+      unconfirmedRecipeRef.current.delete(newRecipeName.trim());
       logActivity({ event: 'recipe_created', description: `Recipe "${newRecipeName.trim()}" saved from job ${jobNumber}`, performedBy: profile.id });
       toast('success', `Recipe "${newRecipeName.trim()}" saved`);
       // Refresh the picker so the new recipe is selectable, and mark it last-used.
@@ -4723,8 +4724,8 @@ export default function JobDetail() {
       setNewRecipeName('');
     } catch (err: unknown) {
       Sentry.captureException(toSentryError(err), { extra: { context: 'save_blend_recipe' } });
-      // The database gives every refusal a code; without one the reply was lost and the recipe may exist.
-      if (!(err as { code?: string } | null)?.code) unconfirmedRecipeRef.current = { name: newRecipeName.trim(), scope: saveScope };
+      // Anything but a clear refusal may have saved the recipe.
+      if (!isDefinitiveRpcRejection(err)) unconfirmedRecipeRef.current.set(newRecipeName.trim(), saveScope);
       toast('error', sanitizeError(err));
     }
     setSavingRecipe(false);
@@ -4957,11 +4958,12 @@ export default function JobDetail() {
     } else if (row.price_per_unit_cents.trim() !== '') {
       toast('info', `${name} is already on this line, so its price and amounts were kept. To start over, delete the line and add it again.`);
     } else {
-      const tier = requirePricingTier();
-      if (tier == null) return true;
-      const price = catalogPriceText(productFor(productId), row.unit, tier);
+      const product = productFor(productId);
+      const tier = blockedByMissingProduct() ? null : requirePricingTier();
+      if (tier == null || !product) return true;
+      const price = catalogPriceText(product, row.unit, tier);
       if (price !== '') setChemRows(chemRows.map((c, n) => (n === i ? { ...c, price_per_unit_cents: price, price_from_catalog: true as const } : c)));
-      const stockUnit = productStockUnit(productFor(productId));
+      const stockUnit = getStatedTierPriceCents(product, tier) == null ? '' : productStockUnit(product);
       toast('info', price !== '' ? `${name} is now at its catalog price. Its amounts were kept.`
         : `${name} has no catalog price per ${row.unit || 'unit'}. Type a price${stockUnit && stockUnit !== row.unit ? `, or set the Unit to ${stockUnit} and pick it again` : ''}.`);
     }
@@ -5228,6 +5230,7 @@ export default function JobDetail() {
                   toast('warning', 'You have unsaved changes — click Save Changes first, then start the job.');
                   return;
                 }
+                if (blockedByChemLoad()) return;
                 void handleStart();
               }}
               loading={starting}
@@ -5248,6 +5251,7 @@ export default function JobDetail() {
                   toast('warning', 'You have unsaved changes — click Save Changes first, then complete the job.');
                   return;
                 }
+                if (blockedByChemLoad()) return;
                 setCompleteDraftKept(Object.values(appliedInfo).some((value) => String(value).trim() !== ''));
                 setShowCompleteModal(true);
               }}

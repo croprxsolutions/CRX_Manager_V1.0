@@ -14,6 +14,7 @@ Picking a product on a job at 32 fl oz/ac over 80 acres now gives 20 Gal at the 
 - With many small tank loads, rounding is spread over the loads, so a normal amount is not refused as too small.
 - A line the invoice would round to $0.00 is refused on the job, while it can still be fixed (#4517).
 - A recipe or crop program line records the exact catalog cost, not a cost rounded to whole cents per ounce.
+- A job is not saved, started or completed while a recipe or crop program is still loading into it.
 - A discontinued product stays on its line when its box is tabbed past, and the job is not saved until that product's details are read.
 - The master mix sheet no longer combines two typed totals because their rounded rates match, and it refuses an amount too small to split even when weights could not be read.
 

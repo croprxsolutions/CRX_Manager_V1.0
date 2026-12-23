@@ -64,7 +64,7 @@ Screens only: no migration, grant, or change to who may act. **PR A** delivers 1
 
 **Replacing the product** on a line resets everything that belonged to the old one: rate, rate unit, total, typed side, unit, price, cost, vendor, label fields, customer-supplied and supplier. Only warehouse and diluent stay. A discontinued product shows by name on its line, so leaving the box does not clear it. Emptying the box keeps the line as it is; deleting the line removes the product. The new product then fills in as on a new line. Picking the line's own product again changes nothing but a blank price, which takes the catalog price, and a message says which. A message also says when a new product drops a customer-supplied tick or source. Price and cost cannot be typed until the line has a product (Mason, 2026-12-23), so picking one never replaces a typed price. A first product picked on a line keeps a rate or total typed before it. The catalog's rate always fills in together with its own unit, and never over a total that is already there. A seed or each product is only rated in its stock unit, so a rate typed in another unit clears.
 
-**Combined loads.** The master mix sheet combines jobs only when their amounts per acre really match. It compares the rate that explains the total, or the unrounded total per acre, because small ounce rates look alike once a gallon total is rounded. A line set by its total always compares by that total, because its rate was worked out and rounded. An amount too small to split is refused whether or not the product weights could be read.
+**Combined loads.** The master mix sheet combines jobs only when their amounts per acre really match. It compares the rate that explains the total, or the unrounded total per acre, because small ounce rates look alike once a gallon total is rounded. A line made from a quote keeps a 2-decimal total, so its rate explains a total within 0.005 and 1%. A line set by its total always compares by that total, because its rate was worked out and rounded. An amount too small to split is refused whether or not the product weights could be read.
 
 **Recipes.** A recipe line keeps its own unit and price; a blank recipe unit stays blank.
 - With a rate: the rate unit loads blank and the line is refused until the person picks it, whether or not it bills, because nothing stored proves it. The message shows the number and the product's usual unit. Picking it keeps the number and works out the total from this job's acres.
@@ -82,6 +82,8 @@ Screens only: no migration, grant, or change to who may act. **PR A** delivers 1
 
 **Dollars (PR B).** Text boxes, not number boxes. Whole cents stay the only stored and calculated value; the typed text lives in a separate field that no total, payload or recipe reads.
 - `parseDollarsToCents` decides. More than two decimals, a negative, unreadable text or an unsafe size shows `MONEY_PRECISION_MESSAGE`, shows the job total as unknown, and blocks both the save and "Save as recipe".
+- A line with a price and a total needs a rate and acres to check the total against, also when the customer supplied it, as `save_job` requires.
+- A job is not saved, started or completed while a recipe or crop program is loading into it.
 - A blank price is a missing price; a blank cost is a missing cost. Neither ever means $0.
 - An unreadable draft stays until the person fixes it or picks another product or unit; a supplier change does not hide it.
 - A price 10 times above or below the product's catalog price shows a notice to everyone who sees prices. It does not block.
@@ -122,7 +124,7 @@ PR A shows money in cents (2700) and PR B in dollars; proofs 1 to 16 are PR A's,
 7. When a total-driven 10 Gal on 78 ac changes its rate unit or line unit, then the amount stays 10 gal and it saves once priced.
 8. When a rate-driven 22 fl oz/ac on 33 ac changes Gal → fl oz, then exactly 726 fl oz, the price is blank, the catalog cost is refilled, and it saves once priced.
 9. When any recipe line with a rate loads, then its rate unit is blank and the save is refused until picked, including a customer-supplied line; picking it on 40 acres gives 10 Gal, not the recipe's 20. A total-only recipe line keeps its total.
-10. When a product is replaced (or removed first), then nothing of the old one remains, a customer-supplied tick included, and the new product's own rate, unit, total and price fill in; with no default rate, the total is 0, never the old 20 Gal.
+10. When a product is replaced, then nothing of the old one remains, a customer-supplied tick included, and the new product's own rate, unit, total and price fill in; with no default rate, the total is 0, never the old 20 Gal.
 11. When a product has a blank `unit_size`, then its line fills with its stock unit.
 12. When the tier 2 price is missing, no price is stated, or it is a stated $0, then tier 1, blank, or $0.
 13. When catalog cost is $30 and the line's cost is $20 at a $25 price, then an admin sees the notice; with catalog cost $20 and line cost $30, no notice; $15.99/lb against $1.00 per dry oz shows it; editing the price updates it at once; a rep never sees the notice or a cost.

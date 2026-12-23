@@ -395,6 +395,12 @@ describe('small amounts totalled in gallons', () => {
     expect(new Set(amounts)).toEqual(new Set([0.1562, 0.1563]));
     expect(Math.round(amounts.reduce((sum, amount) => sum + amount, 0) * 10000)).toBe(62500);
     expect(previewAmountText(plan, 0, plan.loads[0])).toBe('0.1562');
+    // Rounding up used the total early here, so the load before the last was short too.
+    const long = computeLoaderWorksheet({ total_acres: 230.4589, carrier_rate_gpa: 20, tank_capacity: 100,
+      products: [{ product_name: 'P', total_quantity: 0.4501, unit: 'gal' }] });
+    expect(long.loads).toHaveLength(47);
+    expect(previewAmountText(long, 0, long.loads[0])).toMatch(/^0\.009/);
+    expect(Math.round(long.loads.reduce((sum, load) => sum + load.products[0].amount, 0) * 10000)).toBe(4501);
   });
 
   it('STOCK: a small last load gets its own share, and the largest load takes what rounding left over', () => {

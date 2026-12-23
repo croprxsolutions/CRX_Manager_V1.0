@@ -47,6 +47,9 @@ vi.mock('../lib/db', async (importOriginal) => {
   return {
     ...actual,
     supabase: { from: mockFrom, rpc: mockRpc, storage: { from: vi.fn() } },
+    // The loader worksheet panel reads through this one. Left real, it went to the network and raised its error
+    // toast seconds later, in whichever test was running by then.
+    supabaseUntyped: { from: mockFrom, rpc: mockRpc },
     checkMutationResult: vi.fn((result: { error?: unknown }) => {
       if (result?.error) throw result.error;
     }),
@@ -564,7 +567,7 @@ describe('JobDetail counts, costs and prices a job line in the stock unit (contr
   });
 
   /** `serve` with the recipe's own items, and `products.in()` (the by-id lookup) answered by `byId`. */
-  function serveRecipe(item: object, byId?: () => unknown) {
+  function serveRecipe(item: object, byId?: (column: string, ids: string[]) => unknown) {
     const serve = mockFrom.getMockImplementation()!;
     mockFrom.mockImplementation((table: string) => {
       if (table === 'blend_recipe_items') return buildChain({ data: [{ ...RECIPE_ITEM, ...item }], error: null });
@@ -704,6 +707,7 @@ describe('JobDetail counts, costs and prices a job line in the stock unit (contr
     mockToast.mockClear();
     fireEvent.click(screen.getByRole('button', { name: /^Cancel$/ }));
     await act(async () => { answer({ data: [{ ...OUNCES, id: 'prod-1' }], error: null }); });
+    await pageSettled();
     expect(screen.queryByText('Rate/ac')).toBeNull();
     expect(mockToast).not.toHaveBeenCalled();
   });
@@ -712,19 +716,23 @@ describe('JobDetail counts, costs and prices a job line in the stock unit (contr
     localStorage.setItem('crx-last-recipe-id', 'recipe-1');
     let answer: (value: unknown) => void = () => {};
     serveTables(TIER_1, { ...OUNCES, id: 'prod-other', product_name: 'Other' }, [], JOB_80);
-    const lookup = vi.fn(() => new Promise((resolve) => { answer = resolve; }));
+    // The picked line reads its label data through the same lookup, so only the recipe's own product is held back.
+    const lookup = vi.fn((_column: string, ids: string[]) => ids.includes('prod-1')
+      ? new Promise((resolve) => { answer = resolve; })
+      : buildChain({ data: [], error: null }));
     serveRecipe({}, lookup);
     await openChemicalLine();
     await pickProduct(/Other/);
     await waitFor(() => expect(screen.getByRole('button', { name: /Save as Recipe/ })).toBeEnabled());
     fireEvent.click(await screen.findByRole('button', { name: /Use Last Recipe/ }));
-    await waitFor(() => expect(lookup).toHaveBeenCalled());
+    await waitFor(() => expect(lookup).toHaveBeenCalledWith('id', ['prod-1']));
     // What the recipe keeps is chosen by line, so it cannot be chosen while the lines may be replaced.
     expect(screen.getByRole('button', { name: /Save as Recipe/ })).toBeDisabled();
     // Opened now, the picker would be filled and closed by the load already on its way.
     expect(screen.getByRole('button', { name: /Select Recipe/ })).toBeDisabled();
     fireEvent.change(box('Total Applied'), { target: { value: '7' } });
     await act(async () => { answer({ data: [{ ...OUNCES, id: 'prod-1' }], error: null }); });
+    await pageSettled();
     localStorage.removeItem('crx-last-recipe-id');
     expect(box('Total Applied').value).toBe('7');
     expect(mockToast).toHaveBeenCalledWith('error', expect.stringMatching(/chemicals changed while/));
@@ -1005,8 +1013,10 @@ describe('JobDetail counts, costs and prices a job line in the stock unit (contr
     fireEvent.click(screen.getByRole('button', { name: /Load Recipe/ }));
     await waitFor(() => expect(answers.length).toBe(2));
     await act(async () => { answers[1]({ data: [{ ...OUNCES, id: 'prod-1', product_name: 'Newer' }], error: null }); });
+    await pageSettled();
     await waitFor(() => expect(box('Rate/ac').value).toBe('1'));
     await act(async () => { answers[0]({ data: [{ ...OUNCES, id: 'prod-1', product_name: 'Older' }], error: null }); });
+    await pageSettled();
     expect((screen.getByPlaceholderText('Select product...') as HTMLInputElement).value).toMatch(/^Newer/);
   });
 
@@ -1032,6 +1042,7 @@ describe('JobDetail counts, costs and prices a job line in the stock unit (contr
     expect(screen.getByLabelText('Select recipe')).toBeDisabled();
     cleanup();
     await act(async () => { answer({ data: [{ ...OUNCES, id: 'prod-1' }], error: null }); });
+    await pageSettled();
     expect(localStorage.getItem('crx-last-recipe-id')).toBe('recipe-before');
     localStorage.removeItem('crx-last-recipe-id');
   });

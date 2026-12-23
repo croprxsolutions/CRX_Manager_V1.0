@@ -1401,6 +1401,8 @@
     },
     "save_quote": {
       "chain": "smoke-save-quote-drawn-guard.sql",
+      "container_only": true,
+      "container_prover": "prove-smoke-chains-real-schema.mjs",
       "description": "Drawn-product edit guard (A4): reducing a booking below its drawn quantity and removing a drawn product both raise BOOKING_OVERDRAWN; a legal reduce keeps booked/drawn/status consistent and the booking still closes at the new total; a no-draws control quote edits freely.",
       "covers": [
         "save_quote",
@@ -1494,6 +1496,8 @@
     },
     "quote_sent_price_lock": {
       "chain": "smoke-quote-sent-price-lock.sql",
+      "container_only": true,
+      "container_prover": "prove-smoke-chains-real-schema.mjs",
       "description": "To-Do 1.2 / migration 20261027040000: a sent quote keeps the prices the customer saw. After a reprice: a quantity-only revision keeps the sent price and expiry and converts at it; re-presenting keeps the price; use_todays_price takes today's price and Convert, Partial Order and an accepted save are refused QUOTE_RESEND_REQUIRED until the re-send (which sets a new expiry), then it converts at the new price; a manual price is refused, rewind restores the sent line id and price and converts; an added line and a changed customer are refused; an unchanged booking draws at the sent price; a revised planned booking cannot schedule a job while a never-sent planned draft can; versions without line ids pair by product (refused with a repeated product); an untrusted last version is refused; a never-sent draft still follows the catalog. Terminal rollback.",
       "covers": [
         "save_quote",
@@ -1550,6 +1554,8 @@
     },
     "draw_quantity_step": {
       "chain": "smoke-draw-quantity-step.sql",
+      "container_only": true,
+      "container_prover": "prove-smoke-chains-real-schema.mjs",
       "description": "Migration 20261106110000 (S02): a Partial Order quantity with more than 2 decimal places (3.333 gal) is refused BOOKING_QUANTITY_PRECISION and writes no order or draw; 3.33 + 3.33 + 3.34 gal closes a 10 gal booking with nothing left, the booking accepted, and the orders adding up to the booking total exactly. Terminal rollback.",
       "covers": [
         "draw_down_quote"
@@ -1762,6 +1768,8 @@
     },
     "void_order": {
       "chain": "smoke-draw-ledger-reversal.sql",
+      "container_only": true,
+      "container_prover": "prove-smoke-chains-real-schema.mjs",
       "description": "Draw-ledger reversal on void/cancel: voiding a partial draw order restores the booking balance (re-draw works); cancelling a draw order restores the ledger but preserves the open booking's active hold (F7 skip); voiding the FINAL draw reopens an accepted booking ('booking_reopened' activity) and re-draw re-accepts; whole-conversion void leaves the booking closed; double-void/re-cancel guards hold.",
       "covers": [
         "draw_down_quote",
@@ -1897,6 +1905,8 @@
     },
     "update_order_items": {
       "chain": "smoke-order-draw-lock.sql",
+      "container_only": true,
+      "container_prover": "prove-smoke-chains-real-schema.mjs",
       "description": "Draw-order item lock (Codex r2 HIGH): editing items on a booking_draw order raises BOOKING_DRAW_ORDER_LOCKED (qty change AND add-item) with order+ledger intact, the remaining balance still draws to closure, and a whole-conversion control order (booking_draw=false) edits freely.",
       "covers": [
         "update_order_items",
@@ -1986,7 +1996,7 @@
       "chain": "smoke-planned-holds-drawn-sync.sql",
       "container_only": true,
       "container_prover": "prove-draw-down-quote-intent-binding.mjs",
-      "description": "CONTAINER ONLY pending-apply planned-hold/post-tier-split restore chain: active holds always equal booked − drawn per product after create_planned_holds and save_quote (Draft/Revise/Present), with FIFO consumption so per-item expiry (needed_by+14d) follows the still-reserved tail; rebuild-after-draw no longer re-reserves drawn quantity. A drawn booking's post-cutover restore_quote_version refusal is pinned to QUOTE_RESTORE_BLOCKED_BY_DRAW and leaves synchronized holds unchanged; is_planned switched off + save releases all holds server-side. Run only through prove-draw-down-quote-intent-binding.mjs after the pending cutover sequence; live still has the earlier restore behavior.",
+      "description": "CONTAINER ONLY pending-apply planned-hold/post-tier-split restore chain: active holds always equal booked − drawn per product after create_planned_holds and save_quote (Draft/Revise/Present), with the latest-needed units consumed first and per-item expiry (needed_by+14d) following what is still reserved; rebuild-after-draw no longer re-reserves drawn quantity. A drawn booking's post-cutover restore_quote_version refusal is pinned to QUOTE_RESTORE_BLOCKED_BY_DRAW and leaves synchronized holds unchanged; clearing the booking level on every section + save releases all holds server-side. Run only through prove-draw-down-quote-intent-binding.mjs after the pending cutover sequence; live still has the earlier restore behavior.",
       "covers": [
         "create_planned_holds",
         "release_planned_holds",
@@ -2018,6 +2028,8 @@
     },
     "draw_down_quote": {
       "chain": "smoke-auth-probe-template.sql",
+      "container_only": true,
+      "container_prover": "prove-smoke-chains-real-schema.mjs",
       "description": "Standard 4-probe auth set, worked example against draw_down_quote: no-auth -> AUTH_REQUIRED; anon-key -> AUTH_REQUIRED with zero rows written; wrong-role (driver/applicator) -> INSUFFICIENT_ROLE; forged p_performed_by -> ACTOR_MISMATCH; plus a positive admin control draw proving the probes failed for the right reason. File header documents the placeholders for adapting it to any new RPC.",
       "covers": [
         "draw_down_quote"
@@ -3016,6 +3028,18 @@
       ],
       "area": [
         "security",
+        "regression"
+      ]
+    },
+    "get_request_status": {
+      "chain": "smoke-safe-save-request-status.sql",
+      "description": "REQUIRES 20270502130000. Safe-save trial: after a real save_blend_recipe the read-only lookup answers saved with that recipe's id only, the receipt lasts 30 days and the same request makes no second recipe; an unknown key is not_found and a receipt with no recorded person is unclear, never saved; another person's key, another operation's key, an empty key and a signed-out caller are refused; other operations keep 24 hours; anon cannot execute it. Self-seeding, terminal rollback.",
+      "covers": [
+        "get_request_status",
+        "save_blend_recipe"
+      ],
+      "area": [
+        "idempotency",
         "regression"
       ]
     }

@@ -54,7 +54,7 @@
 -- ---------------------------------------------------------------------------
 -- WORKED EXAMPLE below: draw_down_quote(p_quote_id uuid, p_draws jsonb,
 --   p_performed_by uuid DEFAULT NULL, p_idempotency_key text DEFAULT NULL,
---   p_below_cost_reason text DEFAULT NULL)
+--   p_below_cost_reason text DEFAULT NULL, p_expected_row_version bigint DEFAULT NULL)
 -- Pending post-cutover order: barrier -> AUTH_REQUIRED -> ACTOR_MISMATCH -> role
 -- gate (admin, sales_rep, is_active) -> key required -> payload validation ->
 -- intent replay -> live quote FOR UPDATE -> governed money/inventory call.
@@ -210,7 +210,8 @@ BEGIN
   -- --------------------------------------------------------------------
   -- P5: positive control - honest admin draw succeeds (claims already admin)
   -- --------------------------------------------------------------------
-  v_res := draw_down_quote(v_quote, v_lines, v_admin, 'smk-apt-' || v_suffix);
+  v_res := draw_down_quote(v_quote, v_lines, v_admin, ('smk-apt-' || v_suffix),
+    p_expected_row_version => (SELECT (to_jsonb(q)->>'row_version')::bigint FROM quotes q WHERE q.id = v_quote));
   IF COALESCE((v_res->>'success')::boolean, false) IS NOT TRUE
      OR COALESCE((v_res->>'fully_drawn')::boolean, true) THEN
     RAISE EXCEPTION 'SMOKE_FAIL: P5 admin control draw failed or mis-reported: %', v_res;

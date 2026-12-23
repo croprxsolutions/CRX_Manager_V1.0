@@ -108,7 +108,9 @@ def bill(work, qty, prod=None, app=None, service=True, price=None, tank=()):
     def on_acres(w):
         return F(str(w[1]))
     for p, q in qty.items():
-        strength = (lambda w, p=p: F(str(w[1])) * F(w[2].get(p, 0)))
+        def strength(w, p=p):
+            return F(str(w[1])) * F(w[2].get(p, 0))
+
         known = all(w[2].get(p, 0) is not None for w in work)
         # No tank held it, or any amount is unknown: shared over every sprayed acre.
         by_tank = p in tank and known and any(strength(w) for w in work)

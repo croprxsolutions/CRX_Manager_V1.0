@@ -32,16 +32,13 @@ Every save found in the app, and what happens to it. Follows `2026-12-22-safe-sa
 
 **The automatic check (step 3)** is built: a lint rule, next to the repeat-bug checks that landed in pull request 4437, refuses any new save outside `useSafeSave`. The saves that exist today are on a list that may only shrink. It goes in after P1's screen, because the list is counted with P1 moved.
 
-## What P1 has to do when the trial has merged
+## What P1 still has to do
 
-1. Bring the branches up to date, and restamp P1's migration later than the trial's (the trial's stamp is behind staging's newest, so it moves first). Drop any old-stamp copy of the trial's migration.
-2. Run the database proof from scratch and the browser cases again, then the final review.
-3. Database half first, screen half soon after. Ask people to refresh open tabs.
-4. At the release: re-key `manual_inventory_add` in `scripts/db-invariant-sweeps/allowlist.json`, and refresh the types, the schema registry and the list of live functions.
-5. Correct two comments that will then be out of date: `src/hooks/useSafeSave.ts` ("both name their operations one by one": they share one list now) and the retention note in `src/lib/idempotency.ts`.
-6. Re-run issue 4334's steps on staging, then close it.
-7. With the restamp, before the last proof: let the migration's own checks also cover the insert guard being on, the three helper functions it relies on, and who may run the three saves; the reverse the same.
-8. Ask the trial's owner whether the hook should forget its note when a line is dismissed and when someone signs out. Nothing reads those notes again; they hold ids only.
+Done 2026-12-23, after the trial's database half merged: branches up to date, migration restamped to `20270502160000`, its own checks and the reverse's made stricter, database proof and browser cases run again.
+
+1. Database half first, screen half soon after. Ask people to refresh open tabs.
+2. Re-run issue 4334's steps on staging, then close it.
+3. The rest is in `docs/manual/known-issues.d/2026-12-23-safe-save-inventory-followups.md`.
 
 ## What the automatic check does not see
 

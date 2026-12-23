@@ -6,4 +6,6 @@
 
 **What this forbids/implies:** the release applies both database changes to production before the screens go live. If they are pulled from the release, #4421 must be pulled from it too; without them a rep would be refused after continuing past the license warning. If round 6 finds a serious problem, stop and tell Mason. This covers #4421 only.
 
-**Decision (Mason, 2026-12-22, in chat: "Fix and run round 7").** Round 6 found two serious problems on Job Detail, so nothing landed. Both are fixed on #4421 and a seventh Sol review runs. If it finds another serious problem in the same save step, bring Mason a simpler design instead of another patch.
+**Decision (Mason, 2026-12-22, in chat: "Fix and run round 7").** Round 6 found two serious problems on Job Detail. Fix both and run Sol again. If it finds another serious problem in the same save step, bring Mason a simpler design instead of another patch.
+
+**What happened next:** #4421 landed in staging at `d6759b5c57`, the version round 6 had blocked, before the fixes were pushed. The fixes follow in their own PR. No release may carry #4421 to production without them.

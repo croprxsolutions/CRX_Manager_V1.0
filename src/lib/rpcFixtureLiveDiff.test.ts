@@ -77,6 +77,8 @@ function rpcGateTarget({ base, head, headRepo, repo, refName, event }: GateEnv):
     const ours = Boolean(repo) && headRepo === repo;
     return ours && /^(release\/next|hotfix\/[\w.-]+)$/.test(head ?? '') ? 'release' : 'main';
   }
+  // Dev (field work, 2026-12-23) starts from staging and holds migrations that are not live yet: same rule.
+  if (base === 'Dev' || (!base && refName === 'Dev')) return 'staging';
   if (base) return base;
   if (refName === 'main') return event === 'push' ? 'release' : 'main';
   return refName || '';
@@ -459,6 +461,9 @@ describe('Live pg_proc snapshot integrity', () => {
     expect(rpcGateTarget({ ...pr, head: 'hotfix/a/b' })).toBe('main');
     expect(rpcGateTarget({ ...pr, head: undefined })).toBe('main');
     expect(rpcGateTarget({ base: 'staging', head: 'claude/feature' })).toBe('staging');
+    expect(rpcGateTarget({ base: 'Dev', head: 'claude/feature' })).toBe('staging');
+    expect(rpcGateTarget({ refName: 'Dev', event: 'push' })).toBe('staging');
+    expect(rpcGateTarget({ base: 'main', head: 'Dev' })).toBe('main');
     expect(rpcGateTarget({ refName: 'main', event: 'push' })).toBe('release');
     expect(rpcGateTarget({ refName: 'main', event: 'workflow_dispatch' })).toBe('main');
     expect(rpcGateTarget({ refName: 'staging', event: 'push' })).toBe('staging');

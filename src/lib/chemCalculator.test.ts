@@ -1294,6 +1294,12 @@ describe('chemCalculator — job lines counted in the stock unit (contract 2026-
     expect(applyChemEdit({ ...newUnit, rate_per_acre: '2' }, 'rate_per_acre', '2', '0', 'liquid').quantity).toBe('0');
   });
 
+  it('a total whose Unit was cleared is refused, also on a line the customer supplied', () => {
+    const row = gal({ rate_per_acre: '', quantity: '20', unit: '', driver: 'qty' });
+    expect(chemLineEntryDefect({ ...row, customer_supplied: true }, '80', 'liquid')).toMatch(/its total of 20 has no unit/);
+    expect(chemLineEntryDefect({ ...row, quantity: '0', customer_supplied: true }, '80', 'liquid')).toBeNull();
+  });
+
   describe('invoiceRoundingDefect', () => {
     // 0.0162 and 0.004 fl oz at 31 cents are refused by _job_transfer_line_price itself (JOB_LINE_ROUNDING); 0.5 at 4 cents bills.
     const ounces = (quantity: string, price: string) => invoiceRoundingDefect({ unit: 'fl oz', quantity, price_per_unit_cents: price }, 'Gal', 'liquid');
@@ -1309,6 +1315,7 @@ describe('chemCalculator — job lines counted in the stock unit (contract 2026-
       expect(quarts('2701')).toMatch(/change this line by more than \$0\.50\. Set the Unit to qt/); // $2,701 becomes $2,700
       expect(quarts('2700')).toBeNull();
       expect(quarts('2701', '50')).toBeNull(); // exactly 50 cents is allowed
+      expect(quarts('2701', '50.01')).toMatch(/more than \$0\.50/); // 50.01 cents, which is 50 once rounded
     });
     it('leaves alone what the invoice can bill, and what other checks own', () => {
       expect(ounces('0.5', '4')).toBeNull();

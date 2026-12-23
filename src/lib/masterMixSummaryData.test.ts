@@ -321,6 +321,13 @@ describe('buildMasterMixSummaryData — per-capacity loads grouping (criterion 3
     expect(out.load_groups.map((g) => g.worksheet.loads[0].products[0].amount)).toEqual([0.4063, 0.4141]);
   });
 
+  it('STOCK: two typed totals that differ only past the ninth digit per acre stay apart', () => {
+    const out = buildMasterMixSummaryData([gallonJob('A', 200, 19.9111, 31.1099, 'fl oz/ac', 'qty'), gallonJob('B', 201.82, 19.9103, 31.393, 'fl oz/ac', 'qty')]);
+    expect(out.load_groups).toHaveLength(2);
+    const same = buildMasterMixSummaryData([gallonJob('A', 30, 12.8, 3, 'fl oz/ac', 'qty'), gallonJob('B', 70, 12.8, 7, 'fl oz/ac', 'qty')]);
+    expect(same.load_groups).toHaveLength(1);
+  });
+
   it('the same ounce rate on different acres still combines, although its gallon totals are rounded', () => {
     const out = buildMasterMixSummaryData([gallonJob('A', 100, 0.52, 0.4063), gallonJob('B', 37, 0.52, 0.1503)]);
     expect(out.load_groups.map((g) => g.job_numbers)).toEqual([['A', 'B']]);

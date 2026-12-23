@@ -256,7 +256,8 @@ function rowWeightText(lines: ApplicatorSheetData['products'], weights: MasterMi
  * 0.53 fl oz/ac are 0.0040625 and 0.0041406 gal/ac. A total is rounded to 4 decimals when it is stored, and
  * again when only part of the job was sprayed, so the same rate on different acres would come out slightly
  * different; when the line's rate accounts for the total, the rate is used. Never when the office typed the
- * total: that rate was worked out from it, and two different totals can round to one rate.
+ * total: that rate was worked out from it, and two different totals can round to one rate. 13 digits only absorb
+ * the noise of the division itself.
  */
 function concentrationKey(p: ApplicatorSheetData['products'][number], acres: number): string {
   const total = p.total_applied as number;
@@ -265,7 +266,7 @@ function concentrationKey(p: ApplicatorSheetData['products'][number], acres: num
   const off = fromRate == null ? Infinity : Math.abs(fromRate * acres - total);
   // A rate worked out from a tiny total is itself rounded, so it must also be within the 1% a load may be off.
   const explained = off <= 0.0001001 && off <= total * 0.01;
-  return (explained && fromRate != null ? fromRate : total / acres).toPrecision(9);
+  return (explained && fromRate != null ? fromRate : total / acres).toPrecision(13);
 }
 
 /**

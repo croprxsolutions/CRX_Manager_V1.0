@@ -68,7 +68,7 @@ vi.mock('react-router-dom', async () => {
   return { ...actual, useNavigate: () => mockNavigate };
 });
 vi.mock('../hooks/useIdempotencyKey', () => ({
-  useIdempotencyKey: () => ({ getKey: () => 'test-idem-key', resetKey: vi.fn() }),
+  useIdempotencyKey: () => ({ getKey: () => 'test-idem-key', resetKey: vi.fn(), getKeyFor: () => 'test-idem-key', resetKeyFor: vi.fn() }),
 }));
 vi.mock('../hooks/usePageMeta', () => ({ usePageMeta: () => {} }));
 vi.mock('../hooks/useUnsavedChanges', () => ({
@@ -550,6 +550,36 @@ describe('JobDetail counts, costs and prices a job line in the stock unit (contr
       choose(/10 Gal on every job/);
     });
     expect(item).toMatchObject({ rate_per_acre: null, quantity: 10 });
+  });
+
+  it('MONEY: an ounce recipe is costed by the database at the exact catalog cost, not at rounded cents per ounce', async () => {
+    // $30.00 a gallon is 23.4375 cents an ounce: 2,560 oz at a rounded 23 cents would record $588.80, not $600.00.
+    authRole.current = 'admin';
+    serveTables(TIER_1, { ...OUNCES, id: 'prod-1', current_cost: 30, tier1_price: 32 }, [], JOB_80);
+    serveRecipe({ rate_per_acre: null, quantity: 2560, unit: 'fl oz', price_per_unit_cents: 25 });
+    mockRpc.mockImplementation((fn: string) => Promise.resolve({ data: fn === 'job_edit_version' ? { core: 'v1', dispatches: [], rev: '1' } : fn === 'save_job' ? { job_id: 'job-1' } : null, error: null }));
+    await loadRecipe();
+    await waitFor(() => expect(box('Rate/ac').value).toBe('32'));
+    await waitFor(() => {
+      fireEvent.click(screen.getByRole('button', { name: /^Save Changes$/ }));
+      expect(mockRpc).toHaveBeenCalledWith('save_job', expect.anything());
+    });
+    const saved = mockRpc.mock.calls.find(([name]) => name === 'save_job')![1] as { p_chemicals: unknown[] };
+    expect(saved.p_chemicals[0]).toMatchObject({ quantity: 2560, unit: 'fl oz', cost_from_catalog: true });
+  });
+
+  it('MONEY: a $0 price on a product with no catalog price is not saved into a recipe', async () => {
+    serveTables(TIER_1, { ...OUNCES, id: 'prod-1', tier1_price: null, tier2_price: null, tier3_price: null }, [], JOB_80);
+    serveRecipe({ rate_per_acre: null, quantity: 10, unit: 'Gal', price_per_unit_cents: 2700 });
+    await loadRecipe();
+    await waitFor(() => expect(box('Rate/ac').value).toBe('16'));
+    fireEvent.change(priceInput(), { target: { value: '0' } });
+    fireEvent.click(screen.getByRole('button', { name: /Save as Recipe/ }));
+    fireEvent.change(await screen.findByPlaceholderText(/Corn Pre-Emerge/), { target: { value: 'Copy' } });
+    choose(/10 Gal on every job/);
+    fireEvent.click(screen.getByRole('button', { name: /^Save Recipe$/ }));
+    expect(mockToast).toHaveBeenLastCalledWith('error', expect.stringMatching(/cannot go in a recipe because its product has no price for this customer's tier/));
+    expect(mockRpc).not.toHaveBeenCalledWith('save_blend_recipe', expect.anything());
   });
 
   it('STOCK: the same line can be saved by its rate instead', async () => {

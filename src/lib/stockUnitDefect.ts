@@ -41,8 +41,12 @@ export function invoiceRoundingDefect(
   if (soldPrice === 0n || zeroAmountDefect(soldPrice.toString(), sold)) {
     return `the invoice bills it as ${sold} ${stockUnit}, which comes to $0.00, and it cannot bill that`;
   }
-  const typedCents = Number(centsTimesQuantity(price, row.quantity));
-  return Math.abs(centsTimesQuantity(Number(soldPrice), sold) - typedCents) > 50
+  // Against the exact amount, as the database compares it: rounded first, 50.01 cents would pass as 50.
+  const billed = centsTimesQuantity(Number(soldPrice), sold);
+  if (!Number.isSafeInteger(billed)) return null;
+  const one = 10n ** BigInt(quantity.scale);
+  const moved = BigInt(billed) * one - BigInt(price) * quantity.coefficient;
+  return (moved < 0n ? -moved : moved) > 50n * one
     ? `the invoice bills it per ${stockUnit} in whole cents, which would change this line by more than $0.50. Set the Unit to ${stockUnit} and price it per ${stockUnit}`
     : null;
 }

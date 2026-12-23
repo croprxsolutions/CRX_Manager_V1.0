@@ -755,8 +755,17 @@ function supplierCostDraft(
   return { cost_per_unit_cents: row.cost_per_unit_cents || '0', cost_from_catalog: true };
 }
 
-function importedJobChemical(row: ChemRow, autoCost: boolean): ChemRow {
-  return autoCost ? { ...row, cost_from_catalog: true } : row;
+/** A line from a recipe or crop program is costed by save_job at the exact catalog cost, as a picked product is: whole cents per ounce would move $30.00 a gallon to $29.44. */
+function importedJobChemical(row: ChemRow, product: Product | undefined, admin: boolean, vendorSourcingOn: boolean): ChemRow {
+  const catalogCosts = product?.current_cost != null && chemUnitSizes(row.unit, productStockUnit(product), product.product_form) != null;
+  return admin && (vendorSourcingOn || catalogCosts) ? { ...row, cost_from_catalog: true } : row;
+}
+
+/** Mirror of the job_chemicals CHEM_PRICE_REQUIRED trigger: $0 on a product with no price for the tier (tier 1 when it is not known yet). A stated $0 is fine. */
+function noTierPriceDefect(row: ChemRow, product: Product | undefined, pricingTier: unknown, vendorSourcingOn: boolean): string | null {
+  if (row.customer_supplied || !product || parseFloat(row.quantity) === 0 || Number(row.price_per_unit_cents) !== 0) return null;
+  if (getStatedTierPriceCents(product, pricingTierOf(pricingTier) ?? 1) != null) return null;
+  return `its product has no price for this customer's tier, so it would bill $0 — enter a price, ${vendorSourcingOn ? 'pick Sourced from "Customer"' : 'tick Customer supplied'} if the grower supplied it, or give the product a $0 price if you give it away`;
 }
 
 function jobChemicalCarriesMoney(row: ChemRow): boolean {
@@ -2662,16 +2671,8 @@ export default function JobDetail() {
         byIndex.set(i, unitDefect);
         return;
       }
-      // Mirror of the job_chemicals CHEM_PRICE_REQUIRED trigger (20261022087000): a billable line at
-      // $0 whose product states no price for the customer's tier (tier 1 when it is not known yet,
-      // as the server reads it). A product with a stated $0 price is not caught.
-      if (!customerSuppliedForBilling && parseFloat(c.quantity) !== 0 && Number(c.price_per_unit_cents) === 0) {
-        const product = lineProduct;
-        const tier = customerPricingTier === 2 || customerPricingTier === 3 ? customerPricingTier : 1;
-        if (product && getStatedTierPriceCents(product, tier) == null) {
-          byIndex.set(i, `its product has no price for this customer's tier, so it would bill $0 — enter a price, ${vendorSourcingOn ? 'pick Sourced from "Customer"' : 'tick Customer supplied'} if the grower supplied it, or give the product a $0 price if you give it away`);
-        }
-      }
+      const priceDefect = noTierPriceDefect(c, lineProduct, customerPricingTier, vendorSourcingOn);
+      if (priceDefect) byIndex.set(i, priceDefect);
     });
     return byIndex;
   }, [isCrew, billedChemRows, fieldRows, productFor, productFormFor, customerPricingTier, vendorSourcingOn]);
@@ -4563,7 +4564,7 @@ export default function JobDetail() {
         const row = acres > 0
           ? recomputeChemRowForAcres({ ...seed, sort_order: idx }, exactAcres, product?.product_form)
           : { ...seed, sort_order: idx };
-        return importedJobChemical(row as ChemRow, isAdmin && vendorSourcingOn);
+        return importedJobChemical(row as ChemRow, product, isAdmin, vendorSourcingOn);
       });
 
       setChemRows((prev) => {
@@ -4620,7 +4621,7 @@ export default function JobDetail() {
       const row = acres > 0
         ? recomputeChemRowForAcres({ ...seed, sort_order: idx }, exactAcres, product?.product_form)
         : { ...seed, sort_order: idx };
-      return importedJobChemical(row as ChemRow, isAdmin && vendorSourcingOn);
+      return importedJobChemical(row as ChemRow, product, isAdmin, vendorSourcingOn);
     });
     setChemRows((prev) => [...prev, ...seeds].map((c, i) => ({ ...c, sort_order: i })));
     toast('success', `Added ${program.items.length} product${program.items.length === 1 ? '' : 's'} from "${program.name}" — review and Save.`);
@@ -4660,7 +4661,8 @@ export default function JobDetail() {
       const hazard = chemBillingHazards.get(i);
       const mismatch = (hazard && hazard.reason !== 'no_acres') || (acres != null && chemQuantityDisagreesWithRate(row, acres) != null);
       const defect = recipeItemDefect(row, productFormFor(row.product_id), productFor(row.product_id), acres)
-        ?? (mismatch ? 'its total does not match its rate' : null);
+        ?? (mismatch ? 'its total does not match its rate' : null)
+        ?? noTierPriceDefect(row, productFor(row.product_id), customerPricingTier, vendorSourcingOn);
       if (defect) {
         toast('error', `"${row.product_name || 'A chemical line'}" cannot go in a recipe because ${defect}. Fix the line and save the recipe again.`);
         return;

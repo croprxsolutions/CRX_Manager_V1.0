@@ -71,8 +71,8 @@ Screens only: no migration, grant, or change to who may act. **PR A** delivers 1
 - With a total only: the total is the typed side, and the rate is worked out in the product's usual unit.
 - A discontinued product is looked up before its line loads, for recipes and crop programs alike. If that lookup fails, or the load is cancelled, or the fields or chemicals change meanwhile, nothing loads. The same goes for a product that no longer exists.
 - "Save as recipe" asks about every line that was set by its total: the same total on every job, or the rate it works out to here. Nothing is assumed, because the two apply different amounts on the next job.
-- The cost is converted to the recipe's unit. The catalog price fallback uses the stock unit. A $0 recipe price still means "no recipe price", as today.
-- "Save as recipe" refuses, naming the line: a blank or unconvertible unit (to the rate's unit or the stock unit), a blank price on a line the customer pays for, a rate with no unit or of 0, a total that does not match its rate, or a number the job itself could not save. Recipe totals are stored to 2 decimals, so it also refuses a total-only line with more, and a line with a rate whose total would change by more than 0.5%.
+- The database works out the cost from the exact catalog cost when an admin saves, as it does for a picked product; whole cents per ounce would move $30.00 a gallon to $29.44. The catalog price fallback uses the stock unit. A $0 recipe price still means "no recipe price", as today.
+- "Save as recipe" refuses, naming the line: a blank or unconvertible unit (to the rate's unit or the stock unit), a blank price on a line the customer pays for, a rate with no unit or of 0, a total that does not match its rate, or a number the job itself could not save, or a $0 price on a product with no catalog price. Recipe totals are stored to 2 decimals, so it also refuses a total-only line with more, and a line with a rate whose total would change by more than 0.5%.
 
 **Price source.** Catalog tier price as today (missing tier 2/3 falls to tier 1; stated $0 kept; none stated is blank). A rate, total or acreage edit never changes a price.
 

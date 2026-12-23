@@ -39,7 +39,7 @@ export type SafeSaveOutcome =
   | { status: 'unknown' }
   /** The reply landed after the person left the form: log or report it, but never touch the screen's form. */
   | { status: 'saved_after_leaving'; recordId: string; data: Record<string, unknown>; firstNews: boolean }
-  | { status: 'refused_after_leaving'; error: unknown }
+  | { status: 'refused_after_leaving'; error: unknown; unsure: boolean }
   /** An earlier save may have gone through and this content differs: ask, then run again with `confirmed`. */
   | { status: 'ask_first' }
   /** `before` said no, a save is already running, or the person left with nothing certain to report: do nothing. */
@@ -59,7 +59,7 @@ export interface SafeSaveRequest {
 export type EarlierSave = { state: 'saved'; recordId: string } | { state: 'unsure' };
 
 /** An empty digest marks a key that belongs to other content: it matches nothing and is never looked up. */
-type Remembered = { key: string; digest: string; at: number };
+type Remembered = { key: string; digest: string; at: number; /** An outcome already reported it saved. */ reported?: boolean };
 export type SafeSavePhase = 'idle' | 'saving' | 'checking' | 'unknown';
 
 /** What to tell the person about a refused save. */
@@ -67,7 +67,9 @@ export function refusalText(
   outcome: Extract<SafeSaveOutcome, { status: 'refused' | 'refused_after_leaving' }>, thing: string,
 ): string {
   const reason = sanitizeError(outcome.error);
-  if (outcome.status === 'refused_after_leaving') return `Your ${thing} was not saved. ${reason}`;
+  if (outcome.status === 'refused_after_leaving') {
+    return outcome.unsure ? `We couldn't confirm your ${thing}. The last try was refused: ${reason}` : `Your ${thing} was not saved. ${reason}`;
+  }
   return outcome.unsure ? `This try was refused: ${reason}` : reason;
 }
 
@@ -169,6 +171,14 @@ function readAnswer({ data, error }: { data: unknown; error: unknown }, idField:
 }
 type Answer = ReturnType<typeof readAnswer>;
 
+/** Notes this try as its key's latest, with whether this save was already reported (also before a reload). */
+function startTry({ key, digest, previous: { held } }: HeldRequest): Remembered {
+  const reported = tries.get(key)?.reported ?? (held?.key === key && held.reported === true);
+  const sent: Remembered = { key, digest, at: Date.now(), ...(reported && { reported }) };
+  tries.set(key, { latest: sent, reported });
+  return sent;
+}
+
 /** True the first time any visit reports this request as saved. */
 function firstNews(key: string, latest: Remembered): boolean {
   const known = tries.get(key);
@@ -181,7 +191,8 @@ function outcomeAfterLeaving(answer: Answer, sent: Remembered): SafeSaveOutcome 
   if (answer.saved) return { status: 'saved_after_leaving', ...answer.saved, firstNews: firstNews(sent.key, sent) };
   // Someone who came back and sent this again may have saved it: then this refusal is not the last word.
   const lastWord = tries.get(sent.key)?.latest === sent;
-  return answer.nothingSaved && lastWord ? { status: 'refused_after_leaving', error: answer.error } : { status: 'stopped' };
+  return answer.refused && lastWord
+    ? { status: 'refused_after_leaving', error: answer.error, unsure: !answer.nothingSaved } : { status: 'stopped' };
 }
 
 /** Different content, while nobody knows whether the save before it went through. */
@@ -270,7 +281,7 @@ export function useSafeSave(
     const request = requestRef.current;
     if (!request) return { status: 'stopped' };
     const stillHere = () => visitRef.current === visit;
-    const sent: Remembered = { key: request.key, digest: request.digest, at: Date.now() };
+    const sent = startTry(request);
     // The person may have come back and saved here again: only this try's own entry may be changed.
     const remember = (entry: Remembered | null) => {
       const stored = readSlot(slotName);
@@ -281,13 +292,15 @@ export function useSafeSave(
     // Remembered before it is sent, so a reload in the middle still knows about it.
     writeSlot(slotName, sent);
     heldRef.current = sent;
-    tries.set(sent.key, { latest: sent, reported: tries.get(sent.key)?.reported ?? false });
     const answer = readAnswer(
       await withLimit(operation, SAVE_LIMIT_MS, (signal) => request.send(request.key, signal)), idField, request.sentBefore,
     );
     if (!stillHere()) {
       if (answer.nothingSaved) remember(request.previous.held);
-      return userId && isSignedInAs(userId) ? outcomeAfterLeaving(answer, sent) : { status: 'stopped' };
+      if (!userId || !isSignedInAs(userId)) return { status: 'stopped' };
+      // Kept with the entry, so the same content sent again after a reload is not reported twice.
+      if (answer.saved) remember({ ...sent, reported: true });
+      return outcomeAfterLeaving(answer, sent);
     }
 
     let saved: { recordId: string; data: Record<string, unknown> | null } | null = answer.saved;

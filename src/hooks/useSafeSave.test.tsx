@@ -14,7 +14,7 @@ vi.mock('../lib/idempotency', async () => ({
   digestIntentPayload: (value: unknown) => Promise.resolve(JSON.stringify(value)),
 }));
 
-import { REMEMBER_MS, rememberedSaves, SAVE_LIMIT_MS, useSafeSave, type SafeSaveOutcome, type SafeSaveRequest } from './useSafeSave';
+import { refusalText, REMEMBER_MS, rememberedSaves, SAVE_LIMIT_MS, useSafeSave, type SafeSaveOutcome, type SafeSaveRequest } from './useSafeSave';
 
 const USER = '11111111-1111-4111-8111-111111111111';
 const OTHER_USER = '22222222-2222-4222-8222-222222222222';
@@ -322,7 +322,7 @@ describe('useSafeSave after leaving and coming back', () => {
 
   it.each([
     ['saved', saved, { status: 'saved_after_leaving', recordId: 'd-1', data: saved().data, firstNews: true }, true],
-    ['refused', refused, { status: 'refused_after_leaving', error: REFUSAL }, false],
+    ['refused', refused, { status: 'refused_after_leaving', error: REFUSAL, unsure: false }, false],
     ['lost', lost, { status: 'stopped' }, true],
   ])('a reply that lands after leaving (%s) is handed over, and coming back tells the truth', async (_label, reply, expected, remembered) => {
     const hook = form();
@@ -378,6 +378,32 @@ describe('useSafeSave after leaving and coming back', () => {
     await first.reply(saved());
     expect(first.outcome).toMatchObject({ status: 'saved_after_leaving', firstNews: true });
     expect(await run(form(), vi.fn().mockResolvedValue(saved()), 1)).toMatchObject({ status: 'saved', firstNews: false });
+  });
+
+  it('a second try refused after leaving is still reported, without claiming nothing was saved', async () => {
+    await leaveUnsure();
+    const back = form();
+    const second = await hold(back, { qty: 1 });
+    back.unmount();
+    await second.reply(refused());
+    expect(second.outcome).toEqual({ status: 'refused_after_leaving', error: REFUSAL, unsure: true });
+    expect(refusalText(second.outcome as Parameters<typeof refusalText>[0], 'delivery')).toMatch(/^We couldn't confirm your delivery\. The last try was refused: /);
+    expect(form().result.current.earlier).toEqual({ state: 'unsure' });
+  });
+
+  it('a save reported after leaving is not news again after a reload', async () => {
+    const hook = form();
+    const first = await hold(hook);
+    hook.unmount();
+    await first.reply(saved());
+    expect(first.outcome).toMatchObject({ status: 'saved_after_leaving', firstNews: true });
+    vi.resetModules();
+    const reloaded = await import('./useSafeSave');
+    const back = renderHook(() => reloaded.useSafeSave('create_delivery_with_items', USER, 'order-1', { idField: 'delivery_id', creates: true }));
+    const send = vi.fn().mockResolvedValue(saved());
+    const outcome = await settle(() => back.result.current.run({ content: 1, send }));
+    expect(keyOf(send)).toBe(first.key);
+    expect(outcome).toMatchObject({ status: 'saved', firstNews: false });
   });
 
   it.each([['saved', saved], ['refused', refused]])('a reply (%s) that lands after someone else signed in tells them nothing', async (_label, reply) => {

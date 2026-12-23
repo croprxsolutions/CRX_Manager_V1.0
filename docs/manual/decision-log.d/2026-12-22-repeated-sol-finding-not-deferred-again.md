@@ -1,0 +1,5 @@
+## 2026-12-22 — A repeated Sol finding that could harm a saved record is not deferred again
+
+**Decision (Mason, 2026-12-22):** "Yes, both", to two proposals from a session retro. This entry records the first: a MED or LOW that could lose or change a saved lot, spray record, stock or bill, and that Sol raises a second time on the same branch, may not be deferred again.
+**Why:** on one feature branch, a finding about a screen left open while its record changed was deferred with a reason in seven Sol rounds, then came back in round 10 as a serious one. The fix took about 40 minutes and the next round was clean. PR #3027 showed the same pattern on 2026-12-04, when three deferred findings came back as serious ones. Mason accepts more work early in exchange for what should be fewer late rounds.
+**What this forbids/implies:** `.claude/commands/ship.md` Step 6 is the controlling text. Before the next Sol run, fix the finding or make the app refuse the action that causes it. Refuting it with evidence, or a decision Mason has recorded, still settles it. Every other deferral rule is unchanged. This decision unlocks no Sol round.

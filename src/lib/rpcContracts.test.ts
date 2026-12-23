@@ -3091,6 +3091,8 @@ const MIGRATION_ONLY_RPCS_WITH_IDEMPOTENCY = new Set<string>([
  * as soon as the inventory no longer needs them.
  */
 const MUTATOR_INVENTORY_EXEMPT: Record<string, string> = {
+  _end_no_cost_eligibility:
+    'AFTER row trigger on sale, purchase, stock, job, blend, rebate and pricing-evidence tables; only turns products.no_cost_eligible off, inside the writing RPC\'s own transaction, so a replay writes nothing. RETURNS trigger; all API-role EXECUTE is revoked.',
   // 20270430130000 re-emits these two (only the invoice-line unit comparisons change); both stay private.
   _return_price_from_invoice_lines_20270315:
     'private A2 pricing helper called only inside the keyed create, receive and credit return RPCs; every API-role EXECUTE is revoked (stated again in 20270430130000)',

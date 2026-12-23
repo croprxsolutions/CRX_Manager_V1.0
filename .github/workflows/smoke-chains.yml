@@ -1,0 +1,86 @@
+# Runs the database smoke chains (scripts/smoke/) so a broken money, stock, quote or permission rule is
+# noticed without anyone running them by hand (issue #4500). It builds the real schema from the files in this
+# checkout in a throwaway container with no network. It holds no secret and never contacts staging or production.
+# On a PR that changes the database or a chain: a red check. Nightly: one GitHub issue, closed again by the next clean run.
+name: Database smoke chains
+
+on:
+  pull_request:
+    branches: [staging, main]
+    paths:
+      - 'supabase/migrations/**'
+      - 'supabase/baselines/**'
+      - 'scripts/smoke/**'
+      - 'scripts/list-post-baseline-migrations.mjs'
+      - 'scripts/decompress-schema-baseline.mjs'
+      - '.github/workflows/smoke-chains.yml'
+  # Nightly on staging, 3:17 AM Central in winter. Kept after midnight Central on purpose: some chains compare Central
+  # and UTC dates. Scheduled runs use main's copy of this file, so they start once a release carries it there.
+  schedule:
+    - cron: '17 9 * * *'
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: smoke-chains-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
+jobs:
+  chains:
+    name: Database smoke chains
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    outputs:
+      failed: ${{ steps.run.outputs.failed }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event_name == 'schedule' && 'staging' || '' }}
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: '.nvmrc'
+      - name: Build the database and run the chains
+        id: run
+        shell: bash # turns on pipefail, so a failed chain still fails this step through tee
+        run: |
+          status=0
+          node scripts/smoke/prove-smoke-chains-real-schema.mjs 2>&1 | tee "$RUNNER_TEMP/chains.log" || status=$?
+          failed=$(sed -n 's/^FAIL \([A-Za-z0-9_./-]*\) ::.*/\1/p' "$RUNNER_TEMP/chains.log" | paste -sd ' ')
+          echo "failed=$failed" >> "$GITHUB_OUTPUT"
+          {
+            echo "### Database smoke chains"
+            echo "$(grep -c '^PASS ' "$RUNNER_TEMP/chains.log") passed. Failed: ${failed:-none}"
+          } >> "$GITHUB_STEP_SUMMARY"
+          exit "$status"
+
+  nightly-issue:
+    name: Open or close the nightly issue
+    needs: chains
+    if: always() && github.event_name == 'schedule'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      issues: write
+    steps:
+      - name: Keep one issue in step with the last nightly run
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RESULT: ${{ needs.chains.result }}
+          FAILED: ${{ needs.chains.outputs.failed }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          TITLE: Nightly database smoke chains are failing on staging
+        run: |
+          open=$(gh issue list --state open --author 'github-actions[bot]' --limit 200 --json number,title --jq 'map(select(.title == env.TITLE)) | .[0].number // empty')
+          if [ "$RESULT" = "success" ]; then
+            [ -z "$open" ] || gh issue close "$open" --comment "Passing again: $RUN_URL"
+            exit 0
+          fi
+          body=$(printf 'Failed: %s\n\nRun: %s\n\nEach chain checks a money, stock, quote or permission rule on a database built from staging. Read the failing line in the run, then fix the rule, or update the chain if the rule was changed on purpose. This issue closes itself after a clean nightly run.' \
+            "${FAILED:-none named: the run stopped before a chain could fail}" "$RUN_URL")
+          if [ -n "$open" ]; then gh issue comment "$open" --body "$body"; else gh issue create --title "$TITLE" --body "$body"; fi

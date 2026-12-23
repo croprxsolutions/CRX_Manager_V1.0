@@ -51,9 +51,16 @@ vi.mock('../lib/db', async (importOriginal) => {
     sanitizeError: vi.fn((e: unknown) => (e as Error)?.message || 'Error'),
   };
 });
+const authRole = vi.hoisted(() => ({ current: 'sales_rep' }));
+vi.mock('../lib/costFields', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../lib/costFields')>()),
+  withAdminCost: async (_table: string, row: unknown) => row,
+  withAdminCosts: async (_table: string, rows: readonly unknown[]) => [...rows],
+  withAdminNestedCosts: async (_table: string, rows: readonly unknown[]) => [...rows],
+}));
 vi.mock('../contexts/AuthContext', () => ({
   // A sales rep edits jobs and sees no cost, so the page reads no admin cost table.
-  useAuth: () => ({ profile: { id: 'user-1', role: 'sales_rep', full_name: 'Test Rep' }, role: 'sales_rep' }),
+  useAuth: () => ({ profile: { id: 'user-1', role: authRole.current, full_name: 'Test Rep' }, role: authRole.current }),
 }));
 vi.mock('../components/ui/Toast', () => ({ useToast: () => ({ toast: mockToast }) }));
 vi.mock('react-router-dom', async () => {
@@ -104,9 +111,9 @@ let customerByIdReads = 0;
 let customerByIdRequested: unknown[] = [];
 let recipeItemReads = 0;
 
-function serveTables(customerById: { data: unknown; error: unknown }, product: object = PRODUCT, extraProducts: object[] = []) {
+function serveTables(customerById: { data: unknown; error: unknown }, product: object = PRODUCT, extraProducts: object[] = [], job: object = JOB) {
   mockFrom.mockImplementation((table: string) => {
-    if (table === 'jobs') return buildChain({ data: JOB, error: null });
+    if (table === 'jobs') return buildChain({ data: job, error: null });
     if (table === 'customers') {
       // The list read pages with .range(); the by-id tier read ends in .maybeSingle().
       const chain = buildChain({ data: [{ id: 'cust-active', farm_name: 'Active Farm', assigned_tier: 1, is_active: true }], error: null });
@@ -122,6 +129,13 @@ function serveTables(customerById: { data: unknown; error: unknown }, product: o
       return chain;
     }
     if (table === 'products') return buildChain({ data: [product, ...extraProducts], error: null });
+    if (table === 'unit_conversions') {
+      return buildChain({ data: [
+        { id: 'uc-floz', unit: 'fl oz', factor_oz: 1, unit_type: 'liquid' },
+        { id: 'uc-pt', unit: 'pt', factor_oz: 16, unit_type: 'liquid' },
+        { id: 'uc-gal', unit: 'Gal', factor_oz: 128, unit_type: 'liquid' },
+      ], error: null });
+    }
     if (table === 'blend_recipes') return buildChain({ data: [RECIPE], error: null });
     if (table === 'blend_recipe_items') { recipeItemReads += 1; return buildChain({ data: [RECIPE_ITEM], error: null }); }
     return buildChain({ data: [], error: null });
@@ -162,6 +176,7 @@ function priceInput() {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  authRole.current = 'sales_rep';
   customerByIdReads = 0;
   customerByIdRequested = [];
   recipeItemReads = 0;
@@ -253,18 +268,14 @@ describe('JobDetail recipe pricing tier', () => {
     expect(await screen.findByText(/its price is blank, negative, or not a whole number of cents/)).toBeInTheDocument();
   });
 
-  it('MONEY: a per-gallon price that is not whole cents per oz is left blank with a warning, not rounded', async () => {
-    // $1.50/gal is 1.17¢/oz: a rounded 1¢ would bill 128 oz at $1.28.
+  it('MONEY: an ounce rate keeps the exact per-gallon price and is counted in gallons', async () => {
+    // $1.50/gal is 1.17¢/oz, which no whole-cent ounce price can hold.
     const PER_GAL = { ...PRODUCT, id: 'prod-gal', product_name: 'Oz Rate Chem', rate_unit: 'oz/ac', product_form: 'liquid', tier1_price: 1.5, tier2_price: 1.5, tier3_price: 1.5 };
     serveTables({ data: { id: 'cust-inactive', assigned_tier: 3 }, error: null }, PRODUCT, [PER_GAL]);
     await openChemicalLine();
     await pickProduct(/Oz Rate Chem/);
-    await waitFor(() => expect(mockToast).toHaveBeenCalledWith('warning', expect.stringContaining('is not a whole number of cents per oz')));
-    expect(priceInput().value).toBe('');
-    // Even at quantity 0 the blank blocks: a saved blank becomes $0, which would bill nothing once
-    // the quantity rose.
-    fireEvent.change(screen.getByText('Total Applied').nextElementSibling as HTMLInputElement, { target: { value: '0' } });
-    expect(await screen.findByText(/its price is blank, negative, or not a whole number of cents/)).toBeInTheDocument();
+    await waitFor(() => expect(priceInput().value).toBe('150'));
+    expect(mockToast).not.toHaveBeenCalledWith('warning', expect.anything());
   });
 
   it('MONEY: a blank price on a quantity-0 line of an unpriced product still blocks the save', async () => {
@@ -363,5 +374,80 @@ describe('JobDetail recipe pricing tier', () => {
     expect(mockToast).toHaveBeenCalledWith('error', "The job's customer changed while the products were loading. Load them again to price them for this customer.");
     expect(mockToast).not.toHaveBeenCalledWith('success', expect.stringContaining('from recipe'));
     expect(screen.queryByDisplayValue('700')).not.toBeInTheDocument();
+  });
+});
+
+describe('JobDetail counts, costs and prices a job line in the stock unit (contract 2026-12-22)', () => {
+  const TIER_1 = { data: { id: 'cust-inactive', assigned_tier: 1 }, error: null };
+  const JOB_80 = { ...JOB, job_fields: [{ id: 'jf-1', acres_to_treat: 80, field: { field_name: 'North' } }] };
+  const OUNCES = {
+    ...PRODUCT, product_name: 'Ounce Herbicide', product_form: 'liquid', unit_size: 'Gal', inventory_unit: 'Gal',
+    rate_unit: 'fl oz/ac', rate_per_acre: 32, current_cost: 20, tier1_price: 27, no_cost_item: false,
+  };
+  const PLAIN = { ...OUNCES, id: 'prod-2', product_name: 'Plain Adjuvant', rate_per_acre: null, rate_unit: 'pt/ac', tier1_price: 12, current_cost: 5 };
+  const box = (label: string) => screen.getByText(label).nextElementSibling as HTMLInputElement;
+  const rateUnit = () => screen.getByText('Rate Unit').parentElement!.querySelector('select')!;
+
+  it('MONEY: a picked product fills 20 Gal at the exact per-gallon price, and a rep sees no cost notice', async () => {
+    serveTables(TIER_1, OUNCES, [], JOB_80);
+    await openChemicalLine();
+    await pickProduct(/Ounce Herbicide/);
+    await waitFor(() => expect(box('Total Applied').value).toBe('20'));
+    expect(priceInput().value).toBe('2700');
+    expect(box('Rate/ac').value).toBe('32');
+    expect(screen.queryByText(/cannot be saved/)).toBeNull();
+    fireEvent.change(priceInput(), { target: { value: '1999' } });
+    expect(screen.queryByText(/Priced below cost/)).toBeNull();
+  });
+
+  it('a total typed before the product is picked is kept, and the rate is worked out', async () => {
+    serveTables(TIER_1, PLAIN, [], JOB_80);
+    await openChemicalLine();
+    fireEvent.change(box('Total Applied'), { target: { value: '20' } });
+    await pickProduct(/Plain Adjuvant/);
+    await waitFor(() => expect(box('Rate/ac').value).toBe('2'));
+    expect(box('Total Applied').value).toBe('20');
+  });
+
+  it('a new rate unit clears the typed rate and says so; typing it again works out the total', async () => {
+    serveTables(TIER_1, OUNCES, [], JOB_80);
+    await openChemicalLine();
+    await pickProduct(/Ounce Herbicide/);
+    await waitFor(() => expect(box('Total Applied').value).toBe('20'));
+    const pint = Array.from(rateUnit().options).find((o) => /^pt/i.test(o.value))!.value;
+    fireEvent.change(rateUnit(), { target: { value: pint } });
+    expect(box('Rate/ac').value).toBe('');
+    expect(box('Total Applied').value).toBe('');
+    expect(mockToast).toHaveBeenCalledWith('info', expect.stringMatching(/the rate was cleared/));
+    expect(await screen.findByText(/cannot be saved/)).toBeInTheDocument();
+    fireEvent.change(box('Rate/ac'), { target: { value: '2' } });
+    expect(box('Total Applied').value).toBe('20');
+  });
+
+  it('MONEY: replacing the product keeps nothing of the old one, not even its customer-supplied tick', async () => {
+    serveTables(TIER_1, OUNCES, [PLAIN], JOB_80);
+    await openChemicalLine();
+    await pickProduct(/Ounce Herbicide/);
+    await waitFor(() => expect(box('Total Applied').value).toBe('20'));
+    fireEvent.click(document.getElementById('cust-supp-0') as HTMLInputElement);
+    await pickProduct(/Plain Adjuvant/);
+    await waitFor(() => expect(priceInput().value).toBe('1200'));
+    expect(box('Rate/ac').value).toBe('');
+    expect(box('Total Applied').value).toBe('0');
+    expect(rateUnit().value).toMatch(/^pt/);
+    expect((document.getElementById('cust-supp-0') as HTMLInputElement).checked).toBe(false);
+  });
+
+  it('MONEY: an admin is told at once when the price is under the current catalog cost', async () => {
+    authRole.current = 'admin';
+    serveTables(TIER_1, OUNCES, [], JOB_80);
+    await openChemicalLine();
+    await pickProduct(/Ounce Herbicide/);
+    await waitFor(() => expect(priceInput().value).toBe('2700'));
+    expect(screen.queryByText(/Priced below cost/)).toBeNull();
+    fireEvent.change(priceInput(), { target: { value: '1999' } });
+    expect(await screen.findByText(/Priced below cost/)).toBeInTheDocument();
+    fireEvent.change(priceInput(), { target: { value: '2000' } });
+    await waitFor(() => expect(screen.queryByText(/Priced below cost/)).toBeNull());
   });
 });

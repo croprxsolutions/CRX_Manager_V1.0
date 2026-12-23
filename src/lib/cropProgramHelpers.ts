@@ -17,7 +17,7 @@
 
 import type { Product } from '../types';
 import type { RecipeChemRowSeed } from './recipeHelpers';
-import { autofillPriceText, reconcileChemAutofillUnits } from './chemCalculator';
+import { productStockUnit } from './chemCalculator';
 import { getStatedTierPriceCents } from './quoteCalc';
 
 /** One product line inside a crop program. Mirrors the shape written by
@@ -100,19 +100,6 @@ export function orderProgramsForJob(programs: CropProgram[], jobCrops: string[])
 }
 
 /**
- * Normalize a crop-program rate unit so the money/loader math can reconcile it.
- * Crop programs carry free-text units; the live data uses "Dry oz", which the
- * unit-factor tables (and reconcileChemAutofillUnits) key as bare "oz" — the
- * dry-vs-liquid distinction is carried by the product's form, not the unit text.
- * Strips a leading "dry " qualifier so "Dry oz" → "oz" (and leaves everything
- * else, incl. per-acre suffixes, untouched). Empty in → empty out.
- */
-function normalizeProgramRateUnit(unit: string | null | undefined): string {
-  const u = (unit || '').trim();
-  return /^dry\s+/i.test(u) ? u.replace(/^dry\s+/i, '').trim() : u;
-}
-
-/**
  * Map a crop-program item (+ its current product, + the customer's tier) into a
  * chem-row seed for the job editor. The program's per-acre rate + unit are
  * authoritative (the program author set them); cost/vendor/REI/PHI come from the
@@ -129,39 +116,20 @@ export function programItemToChemRowSeed(
   // the product states no price: the line's price is then left blank so the job's save check asks
   // for one instead of billing it at $0.
   const tierPriceCents = product ? getStatedTierPriceCents(product, tier) : null;
-  const priceStockCents = tierPriceCents ?? 0;
   const costStockCents = product?.current_cost != null ? Math.round(product.current_cost * 100) : 0;
   const rate = typeof item.rate === 'number' && Number.isFinite(item.rate) ? item.rate : null;
-  // Normalize "Dry oz" → "oz" so the reconciliation below can convert it (dry vs
-  // liquid comes from product_form). Without this, a "Dry oz" line on a per-lb
-  // product falls through reconcile and over-bills 16×.
-  const rateUnit = normalizeProgramRateUnit(item.rate_unit) || product?.rate_unit || '';
-
-  // P1 MONEY fix (mirror the manual product-pick path in JobDetail): quantity =
-  // rate × acres comes out in the RATE's base unit (e.g. oz), but the product's
-  // STOCK unit (unit_size, e.g. GAL) and its per-unit cost/price are per STOCK unit.
-  // Without reconciling, saving an oz/acre program line for a per-gallon product
-  // persists (acres × oz) labeled as GAL at the per-GAL price — a ~128× over-bill.
-  // reconcileChemAutofillUnits expresses unit + cost/price in the rate's base unit
-  // (falls back to the stock unit unchanged when it can't convert). Uses the same
-  // server-parity factors as the invoice math.
-  const reconciled = reconcileChemAutofillUnits(
-    product?.unit_size,
-    rateUnit,
-    costStockCents,
-    priceStockCents,
-    product?.product_form ?? null,
-  );
+  const rateUnit = (item.rate_unit || '').trim() || product?.rate_unit || '';
 
   return {
     product_id: item.product_id,
     product_name: item.product_name || product?.product_name || '',
     quantity: '0',
-    unit: reconciled.unit,
+    // The stock unit, at the exact catalog price; the caller converts the rate into it.
+    unit: productStockUnit(product),
     rate_per_acre: rate != null ? rate.toString() : '',
     rate_unit: rateUnit,
-    cost_per_unit_cents: reconciled.costPerUnitCents.toString(),
-    price_per_unit_cents: autofillPriceText(tierPriceCents, reconciled),
+    cost_per_unit_cents: costStockCents.toString(),
+    price_per_unit_cents: tierPriceCents?.toString() ?? '',
     diluent_rate: '',
     rei_hours: product?.rei_hours != null ? product.rei_hours.toString() : '',
     phi_days: product?.phi_days != null ? product.phi_days.toString() : '',

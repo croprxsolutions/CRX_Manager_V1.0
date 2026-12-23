@@ -18,6 +18,10 @@ export type ChemDriver = 'rate' | 'qty';
 export interface ChemCalcRow {
   quantity: string;
   rate_per_acre: string;
+  /** The unit the rate is dosed in. Both units absent = one unnamed measure, so no conversion. */
+  rate_unit?: string | null;
+  /** The unit the quantity is counted in, and the cost and price are per. */
+  unit?: string | null;
   /**
    * Which field the user last drove. Since F06 (2026-09-03) this is PERSISTED on
    * job_chemicals.driver, so a reloaded line carries it back; undefined = unknown (a line
@@ -91,44 +95,184 @@ export function sumAcres(fieldRows: { acres_to_treat: string }[]): number {
   return Number(exactDecimalText(total));
 }
 
+/** Exact text without trailing decimal zeros ('20.0000' -> '20'), as the grid shows numbers. */
+function trimmedDecimalText(text: string): string {
+  return text.includes('.') ? text.replace(/0+$/, '').replace(/\.$/, '') : text;
+}
+
+/** round(value * numerator / denominator, 4) as text, exactly; null when an input is unusable. */
+function exactRatioText(value: ExactDecimal | null, numerator: number, denominator: ExactDecimal | null): string | null {
+  if (!value || !denominator || denominator.coefficient <= 0n) return null;
+  const top = value.coefficient * BigInt(numerator) * 10n ** BigInt(denominator.scale + 4);
+  const bottom = denominator.coefficient * 10n ** BigInt(value.scale);
+  const magnitude = top < 0n ? -top : top;
+  const rounded = magnitude / bottom + (2n * (magnitude % bottom) >= bottom ? 1n : 0n);
+  return trimmedDecimalText(exactDecimalText({ coefficient: top < 0n ? -rounded : rounded, scale: 4 }));
+}
+
+export interface ChemUnitSizes { from: number; to: number }
+
+/**
+ * How a per-acre rate unit carries into a line unit: quantity = applied × from / to. Null when it
+ * cannot be converted, so the caller leaves the worked-out side blank instead of guessing: a blank or
+ * per-area line unit, a non-acre rate, a fluid ounce on a dry product (even on both sides), or two
+ * different units that are not both sized for a known liquid or dry form.
+ */
+export function chemUnitSizes(
+  rateUnit: string | null | undefined,
+  lineUnit: string | null | undefined,
+  productForm?: ProductForm | null,
+): ChemUnitSizes | null {
+  if (rateDenominatorIsUnrecognized(rateUnit)) return null;
+  const foldedLine = foldInvisibleUnitChars(lineUnit ?? '').toLowerCase();
+  if (foldedLine.includes('/') || /\bper\b/.test(foldedLine)) return null;
+  const rateBase = baseUnitOfRate(rateUnit);
+  if (productForm === 'dry' && (isExplicitlyFluidUnit(rateBase) || isExplicitlyFluidUnit(lineUnit))) return null;
+  const from = normalizeRateUnit(rateBase);
+  const to = normalizeRateUnit(lineUnit);
+  if (from == null || to == null) return null;
+  if (from === to) return { from: 1, to: 1 };
+  if (productForm !== 'dry' && productForm !== 'liquid') return null;
+  const sizes = productForm === 'dry' ? DRY_UNIT_SIZE : LIQUID_UNIT_SIZE;
+  const size = (unit: string) => (Object.prototype.hasOwnProperty.call(sizes, unit) ? sizes[unit] : null);
+  const fromSize = size(from);
+  const toSize = size(to);
+  return fromSize == null || toSize == null ? null : { from: fromSize, to: toSize };
+}
+
+/** A grid number as an exact decimal; null when blank or not a finite number. */
+function gridDecimal(text: string): ExactDecimal | null {
+  const parsed = Number(text);
+  // The finite, nonzero check also bounds the exponent, so a typed '1e-9999999' cannot allocate it.
+  if (text.trim() === '' || !Number.isFinite(parsed)) return null;
+  return parsed === 0 ? { coefficient: 0n, scale: 0 } : exactDecimal(text);
+}
+
+const isBlankText = (text: string | null | undefined): boolean => (text ?? '').trim() === '';
+
+function rowUnitSizes(row: ChemCalcRow, form: ProductForm | null | undefined): ChemUnitSizes | null {
+  // A flat line that names no units at all is counted in one unnamed measure.
+  if (isBlankText(row.rate_unit) && isBlankText(row.unit)) return { from: 1, to: 1 };
+  return chemUnitSizes(row.rate_unit, row.unit, form);
+}
+
+function quantityFromRate(row: ChemCalcRow, acres: ExactDecimal, form: ProductForm | null | undefined): string {
+  const sizes = rowUnitSizes(row, form);
+  const rate = gridDecimal(row.rate_per_acre);
+  if (!sizes || !rate) return '';
+  return exactRatioText(multiplyExactDecimal(rate, acres), sizes.from, { coefficient: BigInt(sizes.to), scale: 0 }) ?? '';
+}
+
+function rateFromQuantity(row: ChemCalcRow, acres: ExactDecimal, form: ProductForm | null | undefined): string {
+  const sizes = rowUnitSizes(row, form);
+  if (!sizes) return '';
+  return exactRatioText(gridDecimal(row.quantity), sizes.to,
+    { coefficient: acres.coefficient * BigInt(sizes.from), scale: acres.scale }) ?? '';
+}
+
+const NO_ACRES: ExactDecimal = { coefficient: 0n, scale: 0 };
+function usableAcres(acres: number | string): ExactDecimal {
+  const exact = exactDecimal(acres);
+  return exact && exact.coefficient > 0n ? exact : NO_ACRES;
+}
+
 /**
  * Apply a calculator edit to a chem row (the row must ALREADY carry the new `key`=`value`).
  * Records the `driver` flag whenever the user edits the rate or quantity — EVEN with no
- * fields selected yet (`acres === 0`). The DERIVED value (quantity from rate, or rate from
- * quantity) needs acres, so it is only computed when `acres > 0`; but the driver must be set
+ * fields selected yet (no acres). The DERIVED value (quantity from rate, or rate from
+ * quantity) needs acres, so it is only computed once there are some; but the driver must be set
  * now so that adding fields later (recomputeChemRowForAcres) fills the derived value in.
- * Without recording the driver at acres === 0, a rate (or total) entered BEFORE fields were
- * chosen would be silently dropped and the job would persist a 0 / stale quantity. A blank
- * value leaves the row alone, so a flat / quantity-only line still works. Returns a NEW row.
+ * The two sides are carried between the rate unit and the line unit exactly; when the units do
+ * not convert, the derived side is left blank and the save is refused. Clearing the side the user
+ * typed also clears the side worked out from it, so a stale number cannot stay billable. Clearing
+ * anything else leaves the row alone, so a flat / quantity-only line still works. Returns a NEW row.
+ * Pass `acres` as the exact text from sumAcresExact.
  */
 export function applyChemEdit<T extends ChemCalcRow>(
   row: T,
   key: string,
   value: string,
-  acres: number,
+  acres: number | string,
+  form?: ProductForm | null,
 ): T {
-  if (key === 'rate_per_acre' && value.trim() !== '') {
-    const rate = parseFloat(value);
-    if (!Number.isNaN(rate)) {
-      return { ...row, driver: 'rate', ...(acres > 0 ? { quantity: fmt4(rate * acres) } : {}) };
-    }
+  if (key !== 'rate_per_acre' && key !== 'quantity') return row;
+  const typed: ChemDriver = key === 'quantity' ? 'qty' : 'rate';
+  if (value.trim() === '') {
+    if (row.driver !== typed) return row;
+    return typed === 'rate' ? { ...row, driver: undefined, quantity: '' } : { ...row, driver: undefined, rate_per_acre: '' };
   }
-  if (key === 'quantity' && value.trim() !== '') {
-    const qty = parseFloat(value);
-    if (!Number.isNaN(qty)) {
-      return { ...row, driver: 'qty', ...(acres > 0 ? { rate_per_acre: fmt4(qty / acres) } : {}) };
-    }
-  }
-  return row;
+  if (gridDecimal(value) == null) return row;
+  const exactAcres = usableAcres(acres);
+  if (exactAcres.coefficient === 0n) return { ...row, driver: typed };
+  return typed === 'rate'
+    ? { ...row, driver: typed, quantity: quantityFromRate(row, exactAcres, form) }
+    : { ...row, driver: typed, rate_per_acre: rateFromQuantity(row, exactAcres, form) };
+}
+
+function solveRateForUnit<T extends ChemCalcRow>(row: T, acres: ExactDecimal, form?: ProductForm | null): T {
+  return { ...row, rate_per_acre: acres.coefficient === 0n ? '' : rateFromQuantity(row, acres, form) };
+}
+
+/** `row` already carries the new rate unit; its numbers are still the old ones. */
+function afterRateUnitEdit<T extends ChemCalcRow>(row: T, wasBlank: boolean, acres: ExactDecimal, form?: ProductForm | null): T {
+  if (row.driver === 'qty') return solveRateForUnit(row, acres, form);
+  if (wasBlank) return row.driver === 'rate' ? { ...row, quantity: quantityFromRate(row, acres, form) } : row;
+  return row.driver === 'rate'
+    ? { ...row, rate_per_acre: '', quantity: '', driver: undefined }
+    : { ...row, rate_per_acre: '' };
+}
+
+/** `row` already carries the new line unit; `sizes` converts its old quantity, or is null when nothing can. */
+function afterLineUnitEdit<T extends ChemCalcRow>(
+  row: T, wasBlank: boolean, sizes: { from: number; to: number } | null, acres: ExactDecimal, form?: ProductForm | null,
+): T {
+  if (row.driver === 'rate') return { ...row, quantity: quantityFromRate(row, acres, form) };
+  if (wasBlank) return row.driver === 'qty' ? solveRateForUnit(row, acres, form) : row;
+  const quantity = sizes && !isBlankText(row.quantity)
+    ? exactRatioText(gridDecimal(row.quantity), sizes.from, { coefficient: BigInt(sizes.to), scale: 0 }) ?? ''
+    : '';
+  if (row.driver !== 'qty') return { ...row, quantity };
+  return quantity === ''
+    ? { ...row, quantity, rate_per_acre: '', driver: undefined }
+    : solveRateForUnit({ ...row, quantity }, acres, form);
 }
 
 /**
- * Re-derive a chem row when total acres change. Safe for `acres === 0` (the caller no
+ * Change one of a row's units WITHOUT re-labelling a number (contract 2026-12-22).
+ *  • another spelling of the same measure → only the label changes.
+ *  • rate unit → a typed rate is cleared, with the quantity it gave: "2, then pt" could mean 2 pt or
+ *    2 oz. A typed quantity is kept and the rate solved again. With no driver the quantity stays and
+ *    the rate clears.
+ *  • line unit → a typed rate gives the quantity again; otherwise the quantity is converted, and a
+ *    typed one solves the rate again.
+ *  • naming a blank unit keeps the number beside it. Choosing blank clears that number.
+ * `row` is the row BEFORE the change. Cost and price are the caller's job.
+ */
+export function applyChemUnitEdit<T extends ChemCalcRow>(
+  row: T,
+  key: 'rate_unit' | 'unit',
+  value: string,
+  acres: number | string,
+  form?: ProductForm | null,
+): T {
+  const next: T = { ...row, [key]: value };
+  const wasBlank = isBlankText(row[key]);
+  if (wasBlank && isBlankText(value)) return next;
+  // Old unit into new. A rate unit's new side drops its '/ac' so the two compare as measures.
+  const sizes = wasBlank || isBlankText(value) ? null
+    : chemUnitSizes(row[key], key === 'rate_unit' ? baseUnitOfRate(value) : value, form);
+  if (sizes && sizes.from === sizes.to) return next;
+  const exactAcres = usableAcres(acres);
+  return key === 'rate_unit' ? afterRateUnitEdit(next, wasBlank, exactAcres, form) : afterLineUnitEdit(next, wasBlank, sizes, exactAcres, form);
+}
+
+/**
+ * Re-derive a chem row when total acres change. Safe with no acres (the caller no
  * longer early-returns) so removing the last field clears a derived quantity.
- *  • driver 'rate' → quantity = rate × acres, re-derived on EVERY acreage change INCLUDING
- *                    acres dropping to 0 (→ quantity 0). Otherwise a removed-field job keeps
+ *  • driver 'rate' → quantity = rate × acres in the line's unit, re-derived on EVERY acreage change
+ *                    INCLUDING acres dropping to 0 (→ quantity 0). Otherwise a removed-field job keeps
  *                    a stale billable quantity for 0 acres. (Codex r16)
- *  • driver 'qty'  → HOLD the user's typed total; refigure the rate only when acres > 0
+ *  • driver 'qty'  → HOLD the user's typed total; refigure the rate only when there are acres
  *                    (never silently rewrite a hand-entered total, and never divide by 0).
  *  • no driver     → a line whose origin is UNKNOWN is left exactly as saved (an acreage
  *                    change must not rewrite a persisted quantity whose origin is unknown).
@@ -136,20 +280,110 @@ export function applyChemEdit<T extends ChemCalcRow>(
  *                    before the column existed or written by a path that never sends it.
  * Returns a NEW row when it changes, otherwise the same row reference.
  */
-export function recomputeChemRowForAcres<T extends ChemCalcRow>(row: T, acres: number): T {
-  const rate = parseFloat(row.rate_per_acre);
-  const qty = parseFloat(row.quantity);
+export function recomputeChemRowForAcres<T extends ChemCalcRow>(
+  row: T, acres: number | string, form?: ProductForm | null,
+): T {
+  const exactAcres = usableAcres(acres);
   if (row.driver === 'rate') {
-    return row.rate_per_acre.trim() !== '' && !Number.isNaN(rate)
-      ? { ...row, quantity: fmt4(rate * acres) }
-      : row;
+    return gridDecimal(row.rate_per_acre) == null ? row : { ...row, quantity: quantityFromRate(row, exactAcres, form) };
   }
-  if (row.driver === 'qty') {
-    return acres > 0 && row.quantity.trim() !== '' && !Number.isNaN(qty) && qty !== 0
-      ? { ...row, rate_per_acre: fmt4(qty / acres) }
-      : row;
+  const quantity = gridDecimal(row.quantity);
+  if (row.driver === 'qty' && exactAcres.coefficient > 0n && quantity != null && quantity.coefficient !== 0n) {
+    return { ...row, rate_per_acre: rateFromQuantity(row, exactAcres, form) };
   }
   return row;
+}
+
+/** Digits after the decimal point that count ('1.50' has 1). */
+function decimalPlaces(text: string): number {
+  return exactDecimalPlaces(gridDecimal(text));
+}
+function exactDecimalPlaces(value: ExactDecimal | null): number {
+  if (!value) return 0;
+  let { coefficient, scale } = value;
+  while (scale > 0 && coefficient % 10n === 0n) { coefficient /= 10n; scale -= 1; }
+  return scale;
+}
+
+function isPositive(value: ExactDecimal | null): value is ExactDecimal {
+  return value != null && value.coefficient > 0n;
+}
+
+/** The worked-out side came to 0 because 4 decimals of its unit cannot hold it. */
+function roundedToZeroDefect(row: ChemCalcRow, rate: ExactDecimal | null, quantity: ExactDecimal | null): string | null {
+  if (row.driver === 'rate' && isPositive(rate) && quantity?.coefficient === 0n) {
+    return `its rate gives a total too small to record in ${row.unit || 'this unit'}`;
+  }
+  if (row.driver === 'qty' && isPositive(quantity) && rate?.coefficient === 0n) {
+    return `its total gives a rate too small to record in ${row.rate_unit || 'this unit'} per acre. Pick a smaller Rate Unit`;
+  }
+  return null;
+}
+
+/** Mirror of CHEM_QUANTITY_UNVERIFIABLE, and of the invoice's refusal of a priced line that comes to $0.00. */
+function pricedLineDefect(
+  priceText: string | undefined, quantity: ExactDecimal | null, known: { hasRate: boolean; hasAcres: boolean },
+): string | null {
+  const price = gridDecimal(priceText ?? '');
+  if (!isPositive(quantity) || !isPositive(price)) return null;
+  if (!known.hasAcres) return 'it has a price and a total but the job has no acres to check the total against. Add the fields treated';
+  if (!known.hasRate) return 'it has a price and a total but no rate per acre to check the total against. Type the rate or re-type the total';
+  const amount = multiplyExactDecimal(price, quantity);
+  return 2n * amount.coefficient < 10n ** BigInt(amount.scale)
+    ? 'its price times its quantity comes to $0.00, and the invoice cannot bill that'
+    : null;
+}
+
+/**
+ * Why a chemical line's own numbers cannot be saved, as the end of "This line cannot be saved
+ * because …", or null. Covers what the unit-mismatch guard cannot see: a side left blank because the
+ * units do not convert, and amounts that 4 decimals or whole cents cannot hold.
+ */
+export function chemLineEntryDefect(
+  row: ChemCalcRow & { price_per_unit_cents?: string; customer_supplied?: boolean },
+  acres: number | string,
+  form?: ProductForm | null,
+  usualRateUnit?: string | null,
+): string | null {
+  const rate = gridDecimal(row.rate_per_acre);
+  const quantity = gridDecimal(row.quantity);
+  const known = { hasRate: isPositive(rate), hasAcres: usableAcres(acres).coefficient > 0n };
+  if (known.hasRate && isBlankText(row.rate_unit) && row.driver === 'rate') {
+    return `its rate of ${row.rate_per_acre} has no unit. Pick the Rate Unit that number is written in${usualRateUnit ? ` (this product usually uses ${usualRateUnit})` : ''}`;
+  }
+  if (row.driver && !isBlankText(row.rate_unit) && !isBlankText(row.unit) && !chemUnitSizes(row.rate_unit, row.unit, form)) {
+    return `a rate in ${row.rate_unit} cannot be converted to a total in ${row.unit} for this product. Pick units that measure the same thing`;
+  }
+  if (decimalPlaces(row.rate_per_acre) > 4) return 'its rate has more than 4 decimal places. Round it to 4 or fewer';
+  if (decimalPlaces(row.quantity) > 4) return 'its quantity has more than 4 decimal places. Round it to 4 or fewer';
+  const roundedAway = known.hasAcres ? roundedToZeroDefect(row, rate, quantity) : null;
+  return roundedAway ?? (row.customer_supplied ? null : pricedLineDefect(row.price_per_unit_cents, quantity, known));
+}
+
+/**
+ * Whether the invoice will refuse this line's price, by its own test (_job_transfer_line_price): the
+ * exact price against the product's CURRENT catalog cost, both per stock unit and never rounded.
+ * Admin-only information. Null = nothing to say, or not enough known to say it.
+ */
+export function chemLineCostNotice(
+  row: { unit: string; price_per_unit_cents: string; customer_supplied: boolean },
+  product: { current_cost?: number | null; inventory_unit?: string | null; product_form?: ProductForm | null; no_cost_item?: boolean } | undefined,
+): 'below_cost' | 'no_usable_cost' | null {
+  if (row.customer_supplied || !product || product.current_cost === undefined) return null;
+  const cost = product.current_cost === null ? null : exactDecimal(product.current_cost);
+  if (cost == null || cost.coefficient < 0n || (cost.coefficient === 0n && !product.no_cost_item)
+    || exactDecimalPlaces(cost) > 2) return 'no_usable_cost';
+  const price = gridDecimal(row.price_per_unit_cents);
+  const sizes = chemUnitSizes(row.unit, product.inventory_unit, product.product_form);
+  if (price == null || !sizes) return null;
+  const priceSide: ExactDecimal = { coefficient: price.coefficient * BigInt(sizes.to), scale: price.scale };
+  const costSide: ExactDecimal = { coefficient: cost.coefficient * 100n * BigInt(sizes.from), scale: cost.scale };
+  return compareExactDecimal(priceSide, costSide) < 0 ? 'below_cost' : null;
+}
+
+/** The unit a product is stocked, priced and billed in. */
+export function productStockUnit(product: { inventory_unit?: string | null; unit_size?: string | null } | undefined): string {
+  return product?.inventory_unit?.trim() || product?.unit_size?.trim() || '';
 }
 
 // `inferChemDriver` USED TO LIVE HERE AND WAS REMOVED AS UNSOUND. It tried to recover a
@@ -447,8 +681,7 @@ export function toGallonOrLbEquivalent(
   // #25 field-app preview: branch on product_form so screen == saved/PDF.
   if (productForm === 'dry') {
     if (key in DRY_TO_POUNDS) return { value: round4(quantity, DRY_TO_POUNDS[key]), unit: 'lb' };
-    // 'Dry oz' (RT-2, Mason 2026-11-09) matches convert_to_gl_lb's DRY OZ case. Kept out of DRY_TO_POUNDS:
-    // reconcileChemAutofillUnits and the billing-hazard guard size units off that table (parked redesign).
+    // 'Dry oz' (RT-2, Mason 2026-11-09) matches convert_to_gl_lb's DRY OZ case.
     if (key === 'dry oz') return { value: round4(quantity, 1 / 16), unit: 'lb' };
     return null; // a non-dry unit on a dry product → don't guess
   }
@@ -549,22 +782,6 @@ export function fieldAppRoundedPricedQuantity(
   return exactDecimalText({ coefficient: numerator < 0n ? -rounded : rounded, scale });
 }
 
-// ── Product-autofill unit reconciliation (P1 MONEY fix) ──────────────────────
-//
-// THE BUG this fixes. The job chem grid carries TWO units:
-//   • rate_unit  (e.g. 'pt/ac')  — the per-acre dosing unit. quantity = rate × acres
-//                                  is therefore expressed in this rate's BASE unit (pt).
-//   • unit       (e.g. 'GAL')    — the measure unit OF that quantity; cost_per_unit_cents
-//                                  and price_per_unit_cents are per THIS unit; it also
-//                                  drives the gal/lb (loader) conversion.
-// When a product's STOCK unit (products.unit_size, e.g. GAL) differs from its rate's
-// base unit (pt), the old autofill set unit = stock unit (GAL) while quantity came out
-// in pints — so the saved row read "240 GAL" instead of "240 pt", and because cost/price
-// were per-GAL multiplied by a pint quantity, the line cost/price (and loader gallons)
-// inflated ~8×. The fix expresses quantity, unit, AND cost/price in ONE consistent
-// measure: the rate's base unit. cost/price are converted from per-stock-unit to
-// per-base-unit with the SAME server-parity factor tables above.
-
 /**
  * Does this raw unit spelling name a FLUID ounce *explicitly*?
  *
@@ -618,67 +835,6 @@ export function baseUnitOfRate(rateUnit: string | null | undefined): string {
 }
 
 /**
- * Size of a unit within its product form (gallons for liquid, pounds for dry),
- * using the same server-parity tables as toGallonOrLbEquivalent. Returns null when
- * the unit is unknown for the given form.
- */
-function unitSizeInForm(unitKey: string, form: ProductForm): number | null {
-  if (form === 'liquid') return unitKey in LIQUID_TO_GALLONS ? LIQUID_TO_GALLONS[unitKey] : null;
-  if (form === 'dry') return unitKey in DRY_TO_POUNDS ? DRY_TO_POUNDS[unitKey] : null;
-  return null;
-}
-
-export interface ChemAutofillUnits {
-  /** The measure unit to store on the row (the rate's base unit when reconcilable). */
-  unit: string;
-  /** Per-`unit` cost in cents (converted from the per-stock-unit cost when units differ). */
-  costPerUnitCents: number;
-  /** Per-`unit` price in cents (converted from the per-stock-unit price when units differ). */
-  pricePerUnitCents: number;
-  /**
-   * False when converting the price lost part of a cent (150¢/GAL is 1.17¢/oz, kept as 1¢).
-   * Such a price would bill the line wrongly, so autofillPriceText leaves it blank.
-   */
-  priceIsExact: boolean;
-}
-
-/**
- * Reconcile a product's autofill so the row's quantity, unit, and per-unit cost/price
- * are all in ONE measure — the rate's base unit — so quantity (= rate × acres, in the
- * rate's base unit) is billed and loader-converted correctly.
- *
- * Inputs are per the STOCK unit (products.unit_size): costPerStockCents, pricePerStockCents.
- *
- * Behavior:
- *  • No rate_unit, or stock base == rate base → returns the STOCK unit unchanged and the
- *    per-stock cost/price unchanged (the common case; NOTHING changes vs before).
- *  • Stock unit ≠ rate base unit, BOTH known in the same form → returns the rate's base
- *    unit and the cost/price CONVERTED to per-base-unit
- *    (perBase = perStock × sizeOf(baseUnit) / sizeOf(stockUnit)). Example: GAL→pt is
- *    1/8, so a $22.50/GAL cost becomes $2.8125/pt; 240 pt × $2.8125 = $675 = 30 gal ×
- *    $22.50 (the correct, NON-inflated amount).
- *  • Units can't be reconciled (unknown unit, or different forms) → SAFE FALLBACK: keep
- *    the STOCK unit + per-stock cost/price unchanged (never guess a conversion). This is
- *    the pre-fix behavior for those rows; the mismatch is at least no worse than before
- *    and the user can correct the unit/cost manually.
- *
- * Pure + tested (chemCalculator.test.ts).
- */
-/**
- * The price text an autofilled chemical line gets: blank when the product states no price, or
- * when the stated price does not convert to whole cents in the reconciled unit (150¢/GAL per oz
- * is 1.17¢, which would bill 128 oz at $1.28 instead of $1.50; 50¢/GAL per oz rounds to $0).
- * A blank price makes the job's save check ask for one instead of billing a rounded price.
- */
-export function autofillPriceText(
-  statedPriceCents: number | null,
-  reconciled: Pick<ChemAutofillUnits, 'pricePerUnitCents' | 'priceIsExact'>,
-): string {
-  if (statedPriceCents == null || !reconciled.priceIsExact) return '';
-  return reconciled.pricePerUnitCents.toString();
-}
-
-/**
  * A stated per-stock-unit price as price text for a line billed in `lineUnit`. Filled in only when
  * the line is billed in the product's own stock unit: converting to another unit rounds to whole
  * cents (64¢/GAL is 0.5¢/oz), which would bill the line wrongly. Blank otherwise, and when there
@@ -699,59 +855,6 @@ export function priceTextInLineUnit(
   return statedPricePerStockCents.toString();
 }
 
-export function reconcileChemAutofillUnits(
-  stockUnit: string | null | undefined,
-  rateUnit: string | null | undefined,
-  costPerStockCents: number,
-  pricePerStockCents: number,
-  productForm?: ProductForm | null,
-): ChemAutofillUnits {
-  const stock = (stockUnit || '').trim();
-  const stockKey = stock.toLowerCase();
-  const baseKey = baseUnitOfRate(rateUnit);
-
-  const fallback: ChemAutofillUnits = {
-    unit: stock,
-    costPerUnitCents: costPerStockCents,
-    pricePerUnitCents: pricePerStockCents,
-    priceIsExact: true,
-  };
-
-  // No rate unit, or identical units → nothing to reconcile (common case).
-  if (baseKey === '' || baseKey === stockKey || stockKey === '') return fallback;
-
-  // Determine the form: trust product_form when given, else infer from the stock unit.
-  let form: ProductForm | null = productForm ?? null;
-  if (form == null) {
-    if (stockKey in LIQUID_TO_GALLONS) form = 'liquid';
-    else if (stockKey in DRY_TO_POUNDS) form = 'dry';
-  }
-  if (form == null) return fallback;
-
-  const stockSize = unitSizeInForm(stockKey, form);
-  const baseSize = unitSizeInForm(baseKey, form);
-  // Both units must be known in the SAME form to safely convert; otherwise don't guess.
-  if (stockSize == null || baseSize == null || baseSize === 0) return fallback;
-
-  // base-units per stock-unit = stockSize / baseSize (e.g. GAL/pt = 1 / (1/8) = 8).
-  // per-base cost = per-stock cost / (base-units per stock-unit) = perStock × baseSize / stockSize.
-  const perBaseFactor = baseSize / stockSize;
-  const pricePerBase = pricePerStockCents * perBaseFactor;
-  const pricePerUnitCents = Math.round(pricePerBase);
-  return {
-    unit: baseKey,
-    costPerUnitCents: Math.round(costPerStockCents * perBaseFactor),
-    pricePerUnitCents,
-    // The tolerance absorbs float noise only (1/2000 for tons is not exact in binary): the finest
-    // step in the unit tables is 1/32000 (ton → oz), so a lost fraction is never under 3e-5 cents.
-    // A positive price that comes out at 0 is never exact, whatever the factor; nor is one past
-    // 2^53, where the stated cents were already rounded before this ran.
-    priceIsExact: Number.isSafeInteger(pricePerStockCents)
-      && Math.abs(pricePerBase - pricePerUnitCents) < 1e-6
-      && (pricePerStockCents === 0 || pricePerUnitCents !== 0),
-  };
-}
-
 // ── Billing-hazard guard (production fail-closed) ─────────────────────────────
 //
 // THE LIVE DEFECT this closes. A job chem row carries TWO units:
@@ -762,17 +865,10 @@ export function reconcileChemAutofillUnits(
 // conversion, so those two units MUST describe the same measure or the invoice is wrong by
 // exactly their ratio.
 //
-// reconcileChemAutofillUnits normally keeps them aligned, but it sizes units off
-// DRY_TO_POUNDS / LIQUID_TO_GALLONS, which mirror the DISPLAY function convert_to_gl_lb.
-// That dry table has no 'dry oz' entry, so a 'Dry oz' rate against pound stock cannot be
-// reconciled and takes the SAFE-FALLBACK branch: `unit` stays 'Lb' and the price stays per
-// pound while the quantity is counted in ounces. 32 Dry oz/ac × 100 ac then bills
-// 3,200 × $1.50 = $4,800 against a true $300 — 16× — and nothing on screen says so.
-// 75 live products carry a 'Dry oz' rate (61 of them against pound stock).
-//
-// This guard deliberately changes NO money math — carrying the quantity into the selling
-// unit is the separate, parked redesign. It only detects a row we can PROVE is mislabelled,
-// so the save can be refused and a wrong invoice never created.
+// The calculator above keeps them aligned by converting the rate into the line's unit. This
+// guard changes NO money math: it catches a row that arrives mislabelled anyway (an older save,
+// a line left as saved when its acres changed), so the save is refused and a wrong invoice is
+// never created. 32 Dry oz/ac × 100 ac kept as 3,200 at a per-pound price would bill 16×.
 
 /**
  * True when a rate unit carries a denominator that is NOT acres — 'oz/cwt', 'fl oz/100 gal',
@@ -876,9 +972,14 @@ export interface ChemBillingHazard {
   priceUnit: string;
   /** How many times too high the bill would be, when both units size in a known form. */
   billedRatio: number | null;
+  /**
+   * True when the quantity IS rate × acres in the rate's own unit. False means it only fails to match,
+   * for example after the acres changed, so no message may claim which unit it was counted in.
+   */
+  countedInRateUnit: boolean;
 }
 
-const NO_HAZARD: ChemBillingHazard = { hazard: false, quantityUnit: '', priceUnit: '', billedRatio: null };
+const NO_HAZARD: ChemBillingHazard = { hazard: false, quantityUnit: '', priceUnit: '', billedRatio: null, countedInRateUnit: false };
 
 /**
  * Detect a row whose quantity is measured in one unit but priced per another.
@@ -975,6 +1076,7 @@ export function chemLineBillingHazard(
       quantityUnit: (rateBaseRaw ?? '').trim() || quantityUnit,
       priceUnit: String(row.unit ?? '').trim() || priceUnit,
       billedRatio: null,
+      countedInRateUnit: true,
     };
   }
 
@@ -1017,5 +1119,7 @@ export function chemLineBillingHazard(
     quantityUnit,
     priceUnit,
     billedRatio: correctlyPriced != null && correctlyPriced !== 0 ? qty / correctlyPriced : null,
+    // Wording only. The slack covers a 4-decimal rate worked back from a typed total.
+    countedInRateUnit: Math.abs(qty - rate * Number(acres)) <= Math.max(0.1, qty * 0.001),
   };
 }

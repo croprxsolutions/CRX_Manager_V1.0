@@ -15,9 +15,10 @@
  * products/rates/units match) is unit-tested without mounting the page.
  */
 
-import type { BlendRecipeItem, Product } from '../types';
+import type { BlendRecipeItem, Product, ProductForm } from '../types';
 import { getStatedTierPriceCents } from './quoteCalc';
-import { priceTextInLineUnit } from './chemCalculator';
+import { chemLineEntryDefect, chemUnitSizes, priceTextInLineUnit, productStockUnit } from './chemCalculator';
+import { isExactDecimalText, quantityTimesDollarsCents } from './money';
 
 /** localStorage key for the per-browser "last used recipe" shortcut. */
 const LAST_RECIPE_KEY = 'crx-last-recipe-id';
@@ -38,7 +39,7 @@ export interface RecipeChemRowSeed {
   phi_days: string;
   warehouse: string;
   vendor: string;
-  /** 'rate' so a later acreage change re-derives quantity = rate × acres. */
+  /** The side the recipe states: a later acreage change re-derives the other one. */
   driver: 'rate' | 'qty';
 }
 
@@ -81,18 +82,27 @@ export function recipeItemToChemRowSeed(
   // Blank when neither the recipe nor the product states a price: the job's save check then asks
   // for one instead of billing the line at $0. A missing tier-2/3 price falls back to tier 1; a
   // stated $0 is kept.
-  // Unit of the recipe item wins; fall back to the product's pack unit.
-  const unit = item.unit || product?.unit_size || '';
+  // The recipe's own unit, blank included: inventing one would re-label its number.
+  const unit = item.unit || '';
+  const stockUnit = productStockUnit(product);
   // The catalog price is per the product's stock unit, so it is put in the line's unit (blank when
   // it cannot be).
   let price = recipePrice > 0 ? recipePrice.toString() : '';
   if (recipePrice <= 0 && product) {
-    price = priceTextInLineUnit(product.unit_size, unit, getStatedTierPriceCents(product, tier));
+    price = priceTextInLineUnit(stockUnit, unit, getStatedTierPriceCents(product, tier));
   }
 
-  const costCents = product?.current_cost != null ? Math.round(product.current_cost * 100) : 0;
-  // rate_unit isn't stored on the recipe item — pull the product's default.
-  const rateUnit = product?.rate_unit || '';
+  // The catalog cost is per stock unit; the line's is per the recipe's unit. Blank when it cannot be
+  // carried over, so the save asks an admin for it.
+  const costSizes = chemUnitSizes(unit, stockUnit, product?.product_form);
+  let cost = '0';
+  if (product?.current_cost != null && unit) {
+    cost = costSizes ? quantityTimesDollarsCents(costSizes.from / costSizes.to, product.current_cost).toString() : '';
+  }
+  // A recipe stores its rate WITHOUT the rate's unit, and the product's usual unit may not be the one
+  // it was written in, so a rate loads with its unit blank and the save asks for it. A recipe with
+  // only a total has nothing to misread: its rate is worked out from the total, in the usual unit.
+  const hasRate = item.rate_per_acre != null;
 
   return {
     product_id: item.product_id,
@@ -100,15 +110,15 @@ export function recipeItemToChemRowSeed(
     quantity: item.quantity != null ? item.quantity.toString() : '0',
     unit,
     rate_per_acre: item.rate_per_acre != null ? item.rate_per_acre.toString() : '',
-    rate_unit: rateUnit,
-    cost_per_unit_cents: costCents.toString(),
+    rate_unit: hasRate ? '' : product?.rate_unit || '',
+    cost_per_unit_cents: cost,
     price_per_unit_cents: price,
     diluent_rate: '',
     rei_hours: product?.rei_hours != null ? product.rei_hours.toString() : '',
     phi_days: product?.phi_days != null ? product.phi_days.toString() : '',
     warehouse: '',
     vendor: product?.vendor || '',
-    driver: 'rate',
+    driver: hasRate ? 'rate' : 'qty',
   };
 }
 
@@ -123,11 +133,37 @@ export function chemRowToRecipeItem(row: RecipeItemSource): RecipeItemPayload | 
     product_id: row.product_id,
     product_name: row.product_name || '',
     quantity: parseFloat(row.quantity) || 0,
-    unit: row.unit || 'gal',
+    unit: row.unit,
     rate_per_acre: row.rate_per_acre.trim() !== '' ? parseFloat(row.rate_per_acre) : null,
     price_per_unit_cents: parseInt(row.price_per_unit_cents, 10) || 0,
     notes: null,
   };
+}
+
+/**
+ * Why a job line cannot be saved into a recipe, or null. A recipe is reused on other jobs, so it never
+ * stores a number the job itself could not save, or one whose unit is unknown.
+ */
+export function recipeItemDefect(
+  row: RecipeItemSource & { rate_unit: string; driver?: 'rate' | 'qty' },
+  form: ProductForm | null,
+): string | null {
+  if (!row.product_id) return null;
+  if (!row.unit.trim()) return 'its Unit is blank';
+  const amounts = [['rate', row.rate_per_acre], ['quantity', row.quantity]] as const;
+  const bad = amounts.find(([, text]) => text.trim() !== '' && !(isExactDecimalText(text) && Number(text) >= 0));
+  if (bad) return `its ${bad[0]} is not a plain number`;
+  const price = row.price_per_unit_cents.trim();
+  if (price !== '' && !(/^\d+$/.test(price) && Number.isSafeInteger(Number(price)))) return 'its price is not a whole number of cents';
+  if (row.rate_per_acre.trim() !== '') {
+    if (!row.rate_unit.trim()) return 'its rate has no unit';
+    if (!chemUnitSizes(row.rate_unit, row.unit, form)) return `its rate in ${row.rate_unit} cannot be converted to ${row.unit}`;
+  }
+  // No acres and no price: a recipe holds neither, so only the numbers themselves are checked.
+  const defect = chemLineEntryDefect({ ...row, price_per_unit_cents: '' }, 0, form);
+  if (defect) return defect;
+  // save_blend_recipe refuses a line with no quantity.
+  return Number(row.quantity) > 0 ? null : 'its Total Applied is blank or 0';
 }
 
 /** Build the full p_items array for save_blend_recipe, dropping product-less rows. */

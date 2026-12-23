@@ -3,6 +3,7 @@ import {
   recipeItemToChemRowSeed,
   chemRowToRecipeItem,
   chemRowsToRecipeItems,
+  recipeItemDefect,
   getLastRecipeId,
   setLastRecipeId,
   type RecipeItemSource,
@@ -81,12 +82,28 @@ describe('recipeItemToChemRowSeed', () => {
     expect(seed.quantity).toBe('50');
     expect(seed.unit).toBe('gal');
     expect(seed.rate_per_acre).toBe('2');
-    expect(seed.rate_unit).toBe('pt/ac');
+    // The recipe does not store its rate's unit, so the person picks it.
+    expect(seed.rate_unit).toBe('');
     expect(seed.cost_per_unit_cents).toBe('500');
     expect(seed.vendor).toBe('Bayer');
     expect(seed.rei_hours).toBe('12');
     expect(seed.phi_days).toBe('7');
     expect(seed.driver).toBe('rate');
+  });
+
+  it('a total-only recipe line keeps its total and works out the rate in the usual unit', () => {
+    const seed = recipeItemToChemRowSeed(recipeItem({ rate_per_acre: null }), product(), 1);
+    expect(seed).toMatchObject({ quantity: '50', rate_per_acre: '', rate_unit: 'pt/ac', driver: 'qty' });
+  });
+
+  it('MONEY: carries the catalog cost into the recipe unit, blank when it cannot', () => {
+    const perGal = product({ unit_size: 'pt', inventory_unit: 'Gal', product_form: 'liquid', current_cost: 12.8 });
+    expect(recipeItemToChemRowSeed(recipeItem({ unit: 'qt' }), perGal, 1).cost_per_unit_cents).toBe('320');
+    expect(recipeItemToChemRowSeed(recipeItem({ unit: 'lb' }), perGal, 1).cost_per_unit_cents).toBe('');
+  });
+
+  it('keeps a blank recipe unit blank instead of inventing one', () => {
+    expect(recipeItemToChemRowSeed(recipeItem({ unit: '' }), product(), 1).unit).toBe('');
   });
 
   it('a recipe price overrides the tier default', () => {
@@ -170,8 +187,32 @@ describe('chemRowToRecipeItem', () => {
     expect(out?.price_per_unit_cents).toBe(0);
   });
 
-  it('defaults a blank unit to gal', () => {
-    expect(chemRowToRecipeItem({ ...row, unit: '' })?.unit).toBe('gal');
+  it('never invents a unit', () => {
+    expect(chemRowToRecipeItem({ ...row, unit: '' })?.unit).toBe('');
+  });
+});
+
+describe('recipeItemDefect', () => {
+  const row = {
+    product_id: PROD_ID, product_name: 'Roundup', quantity: '20', unit: 'Gal', rate_per_acre: '32',
+    rate_unit: 'fl oz/ac', price_per_unit_cents: '2700', driver: 'rate' as const,
+  };
+  it('accepts a line the job could save, with or without a price or rate', () => {
+    expect(recipeItemDefect(row, 'liquid')).toBeNull();
+    expect(recipeItemDefect({ ...row, price_per_unit_cents: '' }, 'liquid')).toBeNull();
+    expect(recipeItemDefect({ ...row, rate_per_acre: '', driver: 'qty' }, 'liquid')).toBeNull();
+    expect(recipeItemDefect({ ...row, product_id: '', unit: '' }, 'liquid')).toBeNull();
+  });
+  it('refuses a line whose numbers would mean something else on the next job', () => {
+    expect(recipeItemDefect({ ...row, unit: '' }, 'liquid')).toMatch(/Unit is blank/);
+    expect(recipeItemDefect({ ...row, quantity: '', rate_per_acre: '' }, 'liquid')).toMatch(/Total Applied is blank or 0/);
+    expect(recipeItemDefect({ ...row, quantity: '0' }, 'liquid')).toMatch(/Total Applied is blank or 0/);
+    expect(recipeItemDefect({ ...row, rate_unit: '' }, 'liquid')).toMatch(/rate has no unit/);
+    expect(recipeItemDefect({ ...row, rate_unit: 'lb/ac' }, 'liquid')).toMatch(/cannot be converted/);
+    expect(recipeItemDefect({ ...row, rate_per_acre: '1e3' }, 'liquid')).toMatch(/not a plain number/);
+    expect(recipeItemDefect({ ...row, quantity: '-1' }, 'liquid')).toMatch(/not a plain number/);
+    expect(recipeItemDefect({ ...row, quantity: '1.00001' }, 'liquid')).toMatch(/4 decimal/);
+    expect(recipeItemDefect({ ...row, price_per_unit_cents: '27.5' }, 'liquid')).toMatch(/whole number of cents/);
   });
 });
 

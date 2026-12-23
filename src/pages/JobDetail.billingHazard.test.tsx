@@ -9,9 +9,8 @@
  * genuinely refused.
  *
  * The scenario is the live one: a product carrying a 'Dry oz' rate against pound stock.
- * reconcileChemAutofillUnits cannot size 'dry oz' in DRY_TO_POUNDS, so it keeps the per-POUND
- * price while quantity counts OUNCES, and transfer_job_to_invoice bills quantity × price with
- * no conversion — 16× too much, silently. 75 live products carry a 'Dry oz' rate.
+ * A saved line whose quantity counts OUNCES at a per-POUND price would bill 16× too much, because
+ * transfer_job_to_invoice bills quantity × price with no conversion.
  */
 
 import { describe, it, expect, vi, beforeEach } from 'vitest';
@@ -587,35 +586,28 @@ describe('JobDetail — billing-hazard guard is wired, not just implemented', ()
     expect(mockRpc.mock.calls.map((c) => c[0])).not.toContain('save_job');
   }, 30000);
 
-  it('never offers the relabel-only remedy — in the banner OR the save toast', async () => {
-    // THE BYPASS THIS PINS. Changing `rate_unit` only changes a LABEL: it does not recalculate
-    // the quantity or the price. Turning 'Dry oz/ac' into 'Lb/ac' therefore makes the two units
-    // match, which silences the guard, while quantity 3200 and price 150c/Lb stay exactly as
-    // they were — saving the identical $4,800-instead-of-$300 charge in silence.
-    //
-    // An operator who follows the remedy VERBATIM must not end up there. This asserts both
-    // places that carry the advice, because the first fix corrected the banner and left the
-    // save-time toast still teaching the bypass. (Codex, 2026-08-20)
+  it('MONEY: the remedy it names works — re-typing the rate counts the line in pounds and saves', async () => {
     mountWith(HAZARD_CHEM);
     const banner = await screen.findByText(/This line cannot be saved/i, {}, { timeout: 15000 });
-    const bannerText = banner.closest('div')?.textContent || '';
-    expect(bannerText).toMatch(/re-enter the rate/i);
-    expect(bannerText).toMatch(/does not change the amount/i);
+    expect(banner.closest('div')?.textContent).toMatch(/re-type the rate/i);
 
     const saveButtons = await screen.findAllByRole('button', { name: /save/i }, { timeout: 15000 });
-    await clickSave(saveButtons.find((b) => !/recipe/i.test(b.textContent || '')) as HTMLElement);
-    // Wait for the MATCHING toast, not the first toast of any kind (CI-interleaving race).
-    const hazardToast = await waitFor(() => {
+    const save = saveButtons.find((b) => !/recipe/i.test(b.textContent || '')) as HTMLElement;
+    await clickSave(save);
+    await waitFor(() => {
       const errors = mockToast.mock.calls.filter((c) => c[0] === 'error').map((c) => String(c[1]));
-      const found = errors.find((m) => /quantity counted in/i.test(m)) || '';
-      expect(found).not.toBe('');
-      return found;
+      expect(errors.some((m) => /quantity counted in/i.test(m) && /re-type the rate/i.test(m))).toBe(true);
     }, { timeout: 15000 });
-    expect(hazardToast).toMatch(/re-enter the rate/i);
-    expect(hazardToast).toMatch(/does not change the amount/i);
-    // The specific dangerous shape: a bare "or change the rate unit to X/ac." that ENDS the
-    // sentence, with no instruction to re-enter the rate alongside it.
-    expect(hazardToast).not.toMatch(/or change the rate unit to \S+\/ac\.\s*$/i);
+
+    const rate = screen.getByText('Rate/ac').nextElementSibling as HTMLInputElement;
+    fireEvent.change(rate, { target: { value: '16' } });
+    fireEvent.change(rate, { target: { value: '32' } });
+    await waitFor(() => expect(screen.queryByText(/This line cannot be saved/i)).toBeNull());
+    fireEvent.click(save); // the label lookup is already open
+    await waitFor(() => expect(mockRpc.mock.calls.some((c) => c[0] === 'save_job')).toBe(true), { timeout: 15000 });
+    const args = mockRpc.mock.calls.find((c) => c[0] === 'save_job')?.[1] as { p_chemicals: Array<Record<string, unknown>> };
+    // 32 oz × 100 ac = 200 lb at $1.50 = $300, not 3,200 × $1.50 = $4,800.
+    expect(args.p_chemicals[0]).toMatchObject({ quantity: 200, unit: 'Lb', price_per_unit_cents: 150, driver: 'rate' });
   }, 30000);
 
   it('clears the per-unit money when the stock Unit is RELABELLED to a different unit (Codex P1, 2026-08-24)', async () => {
@@ -769,7 +761,7 @@ describe('JobDetail — billing-hazard guard is wired, not just implemented', ()
     // exact 0.3. A binary client sum of 0.30000000000000004 used to falsely block this row.
     mountWith({
       ...HAZARD_CHEM,
-      quantity: 0.01493, unit: 'Lb', rate_per_acre: 0.0501, rate_unit: 'Lb/ac',
+      quantity: 0.0149, unit: 'Lb', rate_per_acre: 0.05, rate_unit: 'Lb/ac',
     }, [0.1, 0.2]);
 
     const saveButtons = await screen.findAllByRole('button', { name: /save/i }, { timeout: 15000 });
@@ -789,7 +781,7 @@ describe('JobDetail — billing-hazard guard is wired, not just implemented', ()
     };
     expect(args.p_job_payload.total_acres).toBe(0.3);
     expect(args.p_fields.map((field) => field.acres_to_treat)).toEqual([0.1, 0.2]);
-    expect(args.p_chemicals[0]).toMatchObject({ quantity: 0.01493, rate_per_acre: 0.0501 });
+    expect(args.p_chemicals[0]).toMatchObject({ quantity: 0.0149, rate_per_acre: 0.05 });
   }, 30000);
 
   it('SAVES the lower boundary that restoration of floating-point comparison rejects', async () => {
@@ -800,7 +792,7 @@ describe('JobDetail — billing-hazard guard is wired, not just implemented', ()
     // comparison through the real save gate; the schema has no precision ceiling.
     mountWith({
       ...HAZARD_CHEM,
-      quantity: 999999999.9000003, unit: 'Lb', rate_per_acre: 0.000001, rate_unit: 'Lb/ac',
+      quantity: 999999999999.9003, unit: 'Lb', rate_per_acre: 0.001, rate_unit: 'Lb/ac',
       cost_per_unit_cents: 0, price_per_unit_cents: 0,
     }, [1000000000000000.1, 0.2]);
 
@@ -824,7 +816,7 @@ describe('JobDetail — billing-hazard guard is wired, not just implemented', ()
     // total makes its exact-decimal difference 0.1000001 instead of SQL's accepted 0.1.
     mountWith({
       ...HAZARD_CHEM,
-      quantity: 1000000000.1000003, unit: 'Lb', rate_per_acre: 0.000001, rate_unit: 'Lb/ac',
+      quantity: 1000000000000.1003, unit: 'Lb', rate_per_acre: 0.001, rate_unit: 'Lb/ac',
       cost_per_unit_cents: 0, price_per_unit_cents: 0,
     }, [1000000000000000.1, 0.2]);
 
@@ -960,7 +952,13 @@ describe('JobDetail — billing-hazard guard is wired, not just implemented', ()
       const assign = await screen.findByRole('button', { name: /assign anyway/i }, { timeout: 15000 });
       return {
         assign,
-        landRecipe: (rate: number) => act(async () => { land(recipeRows(rate)); await held; }),
+        // The recipe's rate loads with its unit blank; the line is refused until it is picked.
+        landRecipe: async (rate: number, pickUnit = true) => {
+          await act(async () => { land(recipeRows(rate)); await held; });
+          if (!pickUnit) return;
+          const unit = (await screen.findByText('Rate Unit')).parentElement!.querySelector('select')!;
+          fireEvent.change(unit, { target: { value: Array.from(unit.options).find((o) => /^lb/i.test(o.value))!.value } });
+        },
       };
     }
 
@@ -975,6 +973,14 @@ describe('JobDetail — billing-hazard guard is wired, not just implemented', ()
         expect(mockRpc.mock.calls.map((c) => c[0])).not.toContain('save_job');
         expect(mockRpc.mock.calls.map((c) => c[0])).not.toContain('assign_job_applicator');
       } finally { authRole.current = 'admin'; }
+    }, 30000);
+
+    it('refuses the recipe line until its rate unit is picked', async () => {
+      const { assign, landRecipe } = await openWarningWithRecipeLoading();
+      await landRecipe(1, false);
+      await act(async () => { fireEvent.click(assign); });
+      await waitFor(() => expect(mockToast).toHaveBeenCalledWith('error', expect.stringMatching(/rate of 1 has no unit/)));
+      expect(mockRpc.mock.calls.map((c) => c[0])).not.toContain('save_job');
     }, 30000);
 
     it('still saves and assigns when the recipe that landed is within the label', async () => {
@@ -1087,7 +1093,7 @@ describe('JobDetail — billing-hazard guard is wired, not just implemented', ()
   it("SAVES the stored driver and the re-derived quantity end to end", async () => {
     // Database driver='rate' → acreage change → the payload save_job receives carries
     // driver 'rate' and the re-derived quantity, so the next reload knows the side again.
-    mountWith({ ...HAZARD_CHEM, quantity: 150, unit: 'pt', rate_per_acre: 1.5, rate_unit: 'pt/ac', driver: 'rate' });
+    mountWith({ ...HAZARD_CHEM, quantity: 150, unit: 'Lb', rate_per_acre: 1.5, rate_unit: 'Lb/ac', driver: 'rate' });
     const acresInput = await waitFor(() => {
       const found = screen.getAllByRole('spinbutton')
         .find((el) => (el as HTMLInputElement).value === '100');

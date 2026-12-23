@@ -36,11 +36,18 @@ export function fieldText(row: { field_name: string | null; note?: string | null
   return [row.field_name ?? 'No field recorded', row.note].filter(Boolean).join(' · ');
 }
 
+/** Whose product it was: all the grower's, or their part of a line both supplied. */
+function suppliedText({ unit, customer_supplied, mixed_sources, customer_quantity }: SeasonAcresRow['products'][number]): string {
+  if (customer_supplied) return ' (customer supplied)';
+  if (!mixed_sources) return '';
+  return customer_quantity == null ? ' (part customer supplied)' : ` (${amountText(customer_quantity)} ${unit ?? ''} of it customer supplied)`;
+}
+
 export function tankProductsText(row: SeasonAcresRow): string {
   if (row.products.length === 0) return 'No tank record';
   return row.products.map((p) => {
     const amount = p.quantity === null ? 'amount not known' : `${amountText(p.quantity)} ${p.unit ?? ''}`.trim();
-    return `${p.product_name} ${amount}${p.customer_supplied ? ' (customer supplied)' : ''}`;
+    return `${p.product_name} ${amount}${suppliedText(p)}`;
   }).join(', ');
 }
 

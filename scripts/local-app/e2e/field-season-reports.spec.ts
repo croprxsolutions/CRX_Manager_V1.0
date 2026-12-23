@@ -42,7 +42,7 @@ function makeData() {
   const admin = person('TEST');
   const crew = person('APPLICATOR');
   const id = Object.fromEntries(['farm', 'neighbor', 'north', 'south', 'west', 'herbicide', 'adjuvant', 'rig', 'ground', 'air', 'vendor', 'job', 'airJob', 'east', 'addedPass', 'doneJob', 'doneRecord',
-    'crewId', 'line1', 'line2', 'load', 'spareLoad', 'airPass'].map((k) => [k, randomUUID()]));
+    'crewId', 'line1', 'line2', 'line3', 'load', 'spareLoad', 'airPass'].map((k) => [k, randomUUID()]));
   localSql(`BEGIN; SET LOCAL session_replication_role = replica;
     INSERT INTO public.customers(id,farm_name,is_active,assigned_tier) VALUES ('${id.farm}','${farm}',true,1),('${id.neighbor}','${neighbor}',true,1);
     INSERT INTO public.fields(id,customer_id,field_name,total_acres,is_active,state) VALUES ('${id.north}','${id.farm}','North ${tag}',40,true,'IA'),
@@ -84,12 +84,14 @@ function makeData() {
       ('${id.job}','${id.south}','${id.farm}',60,true),('${id.job}','${id.south}','${id.neighbor}',40,false) ON CONFLICT DO NOTHING;
     INSERT INTO public.job_chemicals(id,job_id,product_id,quantity,unit,rate_per_acre,rate_unit,cost_per_unit_cents,price_per_unit_cents,sort_order,warehouse,source_vendor_id)
       VALUES ('${id.line1}','${id.job}','${id.herbicide}',14.1,'gal',0.2,'gal',500,1200,0,'Main Warehouse',NULL),
+        ('${id.line3}','${id.job}','${id.herbicide}',3,'gal',0.04,'gal',0,0,2,NULL,(SELECT id FROM public.vendors WHERE is_customer_source)),
         ('${id.line2}','${id.job}','${id.adjuvant}',7.05,'gal',0.1,'gal',0,0,1,NULL,(SELECT id FROM public.vendors WHERE is_customer_source));`);
   expect(localSql(`SELECT stock_path FROM public.jobs WHERE id='${id.job}';`)).toBe('batch');
   const confirm = (load: string, gallons: number, carrier: number, inputs: object[]) => asUser(admin, `SELECT public.confirm_field_load('${load}'::uuid,'${id.rig}'::uuid,
     'Invented Mixer ${tag}',${gallons},${carrier},NULL,NULL,ARRAY['${id.job}'::uuid],'${JSON.stringify(inputs)}'::jsonb,'confirm-${load}') \\g /dev/null`);
   const herbicide = (amount: number) => ({ product_id: id.herbicide, amount, unit: 'gal', job_id: id.job, job_chemical_id: id.line1 });
-  confirm(id.load, 400, 380, [herbicide(14.1), { product_id: id.adjuvant, amount: 5.9, unit: 'gal', job_id: id.job, job_chemical_id: id.line2 }]);
+  // The herbicide is ours and the grower's, so the season report gets it as one mixed line.
+  confirm(id.load, 400, 377, [herbicide(14.1), { ...herbicide(3), job_chemical_id: id.line3 }, { product_id: id.adjuvant, amount: 5.9, unit: 'gal', job_id: id.job, job_chemical_id: id.line2 }]);
   const rev = localSql(`SELECT current_revision_id FROM public.field_loads WHERE id='${id.load}';`);
   [[id.north, 40, 15], [id.south, 30.5, 17]].forEach(([field, acres, hour]) => {
     const body = JSON.stringify({ field_id: field, applicator_id: crew, vehicle_id: id.rig, carrier_rate_gpa: 5,
@@ -168,6 +170,7 @@ test('admin: season acres by service and grower, service filter, CSV, print, emp
   await expect(page.getByRole('row').filter({ hasText: `East ${tag}` })).toContainText('Crew-added field: check who pays');
   await expect(page.getByRole('row').filter({ hasText: `West ${tag}` })).toContainText('No tank record');
   await expect(page.getByRole('row').filter({ hasText: `North ${tag}` })).toContainText('(customer supplied)');
+  await expect(page.getByRole('row').filter({ hasText: `North ${tag}` })).toContainText('8.55 gal (1.5 gal of it customer supplied)');
   await noSidewaysScroll(page);
   await shot(page, '1-admin-acres-1440');
   const all = await csv(page);
@@ -221,7 +224,7 @@ test('sales rep: both reports on phone, tablet and computer widths; blend source
     if (width === 390 || width === 820) await shot(page, `5-rep-acres-${width}`);
   }
   await page.getByRole('tab', { name: 'Blend report' }).click();
-  const summary = page.getByText('3 product lines from 2 loads; 1 load has no spraying logged');
+  const summary = page.getByText('4 product lines from 2 loads; 1 load has no spraying logged');
   await expect(summary).toBeVisible();
   const adjuvant = page.getByRole('row').filter({ hasText: `Invented Adjuvant ${tag}` });
   await expect(adjuvant).toContainText('Customer supplied');
@@ -230,7 +233,7 @@ test('sales rep: both reports on phone, tablet and computer widths; blend source
   await expect(page.getByRole('row').filter({ hasText: `Invented Spare Rig ${tag}` })).toContainText('No spraying logged');
   const lines = await csv(page);
   test.info().annotations.push({ type: 'blend-csv', description: lines.join('\n') });
-  expect(lines).toHaveLength(4);
+  expect(lines).toHaveLength(5);
   expect(lines.join('\n')).toContain('"CRX stock"');
   for (const width of [360, 390, 430, 820, 1180, 1440]) {
     await page.setViewportSize({ width, height: 900 });

@@ -8,7 +8,11 @@ interface SeasonAcresProduct {
   /** Whole-pass amount; null when the pass has no usable tank rate. */
   quantity: number | null;
   unit: string | null;
+  /** False on a mixed line. */
   customer_supplied: boolean | null;
+  /** Sent only when CRX and the grower both supplied the product (20270502010000); customer_quantity is the grower's part. */
+  mixed_sources?: boolean;
+  customer_quantity?: number | null;
 }
 
 /** One sprayed field on one pass for one paying grower; a field split between growers gives one row each. */
@@ -76,7 +80,8 @@ const isSeasonAcresRow = (r: Loose) =>
   && [r.record_field_id, r.field_id, r.field_name, r.note, r.application_service_id, r.application_service_name, r.outside_vendor_id, r.outside_vendor_name].every(isTextOrNull)
   && typeof r.billed_by_crx === 'boolean'
   && listOf(r.products, (p) => isText(p.product_name) && (p.quantity === null || isAmount(p.quantity)) && isTextOrNull(p.unit)
-    && (p.customer_supplied === null || typeof p.customer_supplied === 'boolean'));
+    && (p.customer_supplied === null || typeof p.customer_supplied === 'boolean')
+    && (p.mixed_sources === undefined || (p.mixed_sources === true && (p.customer_quantity === null || isAmount(p.customer_quantity)))));
 
 const isBlendReportRow = (r: Loose) =>
   [r.load_id, r.vehicle_name, r.product_name, r.unit].every(isText) && isDay(r.load_date) && isAmount(r.amount)

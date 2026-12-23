@@ -47,7 +47,8 @@ describe('reading the reports', () => {
 
   it('fails the whole report rather than dropping a row it cannot read', async () => {
     const bad = [{ ...acresRow(), acres: '40' }, { ...acresRow(), application_date: null }, { ...acresRow(), products: null },
-      { ...acresRow(), products: [{ ...acresRow().products[0], customer_supplied: 'false' }] }, { ...acresRow(), grower_name: undefined }];
+      { ...acresRow(), products: [{ ...acresRow().products[0], customer_supplied: 'false' }] },
+      { ...acresRow(), products: [{ ...acresRow().products[0], mixed_sources: true }] }, { ...acresRow(), grower_name: undefined }];
     for (const row of bad) {
       rpc.mockResolvedValueOnce({ data: { rows: [acresRow(), row] }, error: null });
       await expect(loadSeasonAcresReport(2027)).rejects.toThrow('cannot read');
@@ -159,6 +160,9 @@ describe('season acres text and totals', () => {
     expect(tankProductsText(acresRow({ products: [
       { product_name: 'A', quantity: null, unit: null, customer_supplied: null }, { product_name: 'B', quantity: 1234.5, unit: 'gal', customer_supplied: true },
     ] }))).toBe('A amount not known, B 1,234.5 gal (customer supplied)');
+    const mixed = { product_name: 'C', quantity: 10, unit: 'gal', customer_supplied: false, mixed_sources: true, customer_quantity: 6 };
+    expect(tankProductsText(acresRow({ products: [mixed, { ...mixed, quantity: null, customer_quantity: null }] })))
+      .toBe('C 10 gal (6 gal of it customer supplied), C amount not known (part customer supplied)');
     expect(fieldText(acresRow({ field_name: null, note: 'Moved the rig' }))).toBe('No field recorded · Moved the rig');
   });
 });

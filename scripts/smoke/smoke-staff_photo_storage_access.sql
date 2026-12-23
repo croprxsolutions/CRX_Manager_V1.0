@@ -22,7 +22,7 @@
 DO $$
 DECLARE
   v_admin uuid; v_rep uuid; v_driver uuid; v_driver_b uuid; v_applicator uuid; v_entity uuid;
-  v_delivery uuid; v_delivery_b uuid; v_note uuid;
+  v_delivery uuid; v_delivery_b uuid; v_note uuid; v_customer uuid; v_order uuid;
   v_note_url text := 'https://rhyzpcqhnizqbxphqdkr.supabase.co/storage/v1/object/public/team-note-attachments/';
   v_tag text := 'smoke-' || replace(gen_random_uuid()::text, '-', '');
   v_del_obj text; v_recv_obj text; v_note_obj text;
@@ -38,19 +38,25 @@ BEGIN
   SELECT id INTO v_rep FROM public.profiles WHERE role = 'sales_rep' AND is_active ORDER BY created_at LIMIT 1;
   SELECT id INTO v_applicator FROM public.profiles WHERE role = 'applicator' AND is_active ORDER BY created_at LIMIT 1;
   SELECT id INTO v_entity FROM public.profiles WHERE role = 'entity_recipient' AND is_active ORDER BY created_at LIMIT 1;
-  SELECT d.id, d.assigned_driver INTO v_delivery, v_driver
-    FROM public.deliveries d JOIN public.profiles p ON p.id = d.assigned_driver
-   WHERE p.role = 'driver' AND p.is_active
-   ORDER BY d.created_at DESC LIMIT 1;
+  SELECT id INTO v_driver FROM public.profiles WHERE role = 'driver' AND is_active ORDER BY created_at, id LIMIT 1;
   SELECT id INTO v_driver_b FROM public.profiles
-   WHERE role = 'driver' AND is_active AND id IS DISTINCT FROM v_driver ORDER BY created_at LIMIT 1;
-  SELECT d.id INTO v_delivery_b FROM public.deliveries d
-   WHERE d.assigned_driver IS DISTINCT FROM v_driver ORDER BY d.created_at DESC LIMIT 1;
-  SELECT id INTO v_note FROM public.team_notes ORDER BY created_at DESC LIMIT 1;
+   WHERE role = 'driver' AND is_active AND id IS DISTINCT FROM v_driver ORDER BY created_at, id LIMIT 1;
   IF v_admin IS NULL OR v_rep IS NULL OR v_applicator IS NULL OR v_entity IS NULL OR v_driver IS NULL
-     OR v_driver_b IS NULL OR v_delivery IS NULL OR v_delivery_b IS NULL OR v_note IS NULL THEN
-    RAISE EXCEPTION 'SMOKE_SETUP: missing a live role, a delivery assigned to an active driver or a team note';
+     OR v_driver_b IS NULL THEN
+    RAISE EXCEPTION 'SMOKE_SETUP: missing a live role or a second active driver';
   END IF;
+  -- One delivery for each driver and a team note, made here as the admin (rolled back with the rest).
+  PERFORM set_config('request.jwt.claims', json_build_object('sub', v_admin, 'role', 'authenticated')::text, true);
+  PERFORM set_config('request.jwt.claim.sub', v_admin::text, true);
+  INSERT INTO public.customers (farm_name, account_number) VALUES ('[SMOKE] Photo Farm', '[SMOKE]-' || left(v_tag, 20))
+  RETURNING id INTO v_customer;
+  INSERT INTO public.orders (order_number, customer_id, status, booking_draw)
+  VALUES ('[SMOKE]-' || v_tag, v_customer, 'confirmed', false) RETURNING id INTO v_order;
+  INSERT INTO public.deliveries (delivery_number, order_id, customer_id, scheduled_date, status, assigned_driver, created_by)
+  VALUES ('[SMOKE]-A-' || v_tag, v_order, v_customer, CURRENT_DATE, 'scheduled', v_driver, v_admin) RETURNING id INTO v_delivery;
+  INSERT INTO public.deliveries (delivery_number, order_id, customer_id, scheduled_date, status, assigned_driver, created_by)
+  VALUES ('[SMOKE]-B-' || v_tag, v_order, v_customer, CURRENT_DATE, 'scheduled', v_driver_b, v_admin) RETURNING id INTO v_delivery_b;
+  INSERT INTO public.team_notes (content, created_by) VALUES ('[SMOKE] photo note', v_admin) RETURNING id INTO v_note;
   -- Storage runs a delete as the signed-in user after setting storage.allow_delete_query (live's
   -- storage.protect_delete trigger refuses any other direct DELETE). Do the same, so row-level
   -- security alone decides which rows each DELETE below reaches. Transaction-local; rolled back.

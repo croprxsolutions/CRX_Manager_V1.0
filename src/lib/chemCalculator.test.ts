@@ -25,6 +25,7 @@ import {
   type ChemCalcRow,
 } from './chemCalculator';
 import { chemHazardText } from './chemHazardText';
+import { stockUnitDefect } from './stockUnitDefect';
 import { normalizeRateUnit } from './labelGuardrails';
 
 const row = (over: Partial<ChemCalcRow> = {}): ChemCalcRow => ({
@@ -1083,6 +1084,25 @@ describe('chemCalculator — job lines counted in the stock unit (contract 2026-
     // 20 Gal was right for 80 acres. On 40 acres it does not match, but it was never counted in ounces.
     expect(line('20', 80).hazard).toBe(false);
     expect(line('20', 40)).toMatchObject({ hazard: true, reason: 'mismatch' });
+    // A small number near rate × acres is still not rate × acres.
+    expect(chemLineBillingHazard({ quantity: '0.05', rate_per_acre: '0.1', rate_unit: 'fl oz', unit: 'Gal' }, 1, 'liquid'))
+      .toMatchObject({ hazard: true, reason: 'mismatch' });
+  });
+
+  it('STOCK: a total too small for the new line unit goes blank, never 0', () => {
+    const tiny = row({ rate_unit: 'fl oz/ac', unit: 'fl oz', quantity: '0.0001', rate_per_acre: '0.0001', driver: 'qty' });
+    expect(applyChemUnitEdit(tiny, 'unit', 'Gal', '1', 'liquid')).toMatchObject({ quantity: '', rate_per_acre: '' });
+    expect(applyChemUnitEdit({ ...tiny, driver: undefined }, 'unit', 'Gal', '1', 'liquid').quantity).toBe('');
+    expect(applyChemUnitEdit({ ...tiny, quantity: '0' }, 'unit', 'Gal', '1', 'liquid').quantity).toBe('0');
+  });
+
+  it('refuses a unit the invoice could not convert to the stock unit, with or without a product form', () => {
+    expect(stockUnitDefect('Ea', { inventory_unit: 'Unit' }, null)).toMatch(/cannot be converted to Unit/);
+    expect(stockUnitDefect('MG', { inventory_unit: 'Lb' }, 'dry')).toMatch(/cannot be converted to Lb/);
+    expect(stockUnitDefect('Unit', { inventory_unit: 'Unit' }, null)).toBeNull();
+    expect(stockUnitDefect('fl oz', { inventory_unit: 'Gal' }, null)).toBeNull();
+    expect(stockUnitDefect('Dry oz', { inventory_unit: 'Lb' }, 'dry')).toBeNull();
+    expect(stockUnitDefect('Gal', undefined, 'liquid')).toBeNull();
   });
 
   it('says to add the fields, not that the total is wrong, when the job has no acres', () => {

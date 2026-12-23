@@ -216,6 +216,11 @@ describe('recipeItemDefect', () => {
     expect(recipeItemDefect({ ...row, price_per_unit_cents: '27.5' }, 'liquid')).toMatch(/whole number of cents/);
     expect(recipeItemDefect({ ...row, rate_per_acre: '0' }, 'liquid')).toMatch(/rate is 0/);
   });
+  it('refuses a unit the product could never be invoiced in', () => {
+    const mg = { ...row, unit: 'MG', rate_unit: 'MG/ac' };
+    expect(recipeItemDefect(mg, 'dry', { inventory_unit: 'Lb' })).toMatch(/cannot be converted to Lb/);
+    expect(recipeItemDefect(row, 'liquid', { inventory_unit: 'Gal' })).toBeNull();
+  });
   it('STOCK: refuses a total the recipe table would change when it rounds to 2 decimals', () => {
     const totalOnly = { ...row, rate_per_acre: '', driver: 'qty' as const };
     expect(recipeItemDefect({ ...totalOnly, quantity: '0.0469' }, 'liquid')).toMatch(/would change 0\.0469 Gal to 0\.05/);

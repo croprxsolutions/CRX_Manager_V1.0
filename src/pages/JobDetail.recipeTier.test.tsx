@@ -453,6 +453,18 @@ describe('JobDetail counts, costs and prices a job line in the stock unit (contr
     expect(box('Total Applied').value).toBe('20');
   });
 
+  it('STOCK: a rate typed in another unit is cleared, not re-labelled, when a seed product is picked', async () => {
+    const SEED = { ...OUNCES, id: 'prod-seed', product_name: 'Seed Corn', product_form: 'seed', unit_size: 'Unit', inventory_unit: 'Unit', rate_per_acre: null, rate_unit: null };
+    serveTables(TIER_1, OUNCES, [SEED], JOB_80);
+    await openChemicalLine();
+    const pint = Array.from(rateUnit().options).find((o) => /^pt/i.test(o.value))!.value;
+    fireEvent.change(rateUnit(), { target: { value: pint } });
+    fireEvent.change(box('Rate/ac'), { target: { value: '2' } });
+    await pickProduct(/Seed Corn/);
+    await waitFor(() => expect(rateUnit().value).toBe('Unit'));
+    expect(box('Rate/ac').value).toBe('');
+  });
+
   it('STOCK: a total typed first is not replaced by the catalog rate', async () => {
     serveTables(TIER_1, OUNCES, [], JOB_80);
     await openChemicalLine();

@@ -15,6 +15,7 @@
  * products/rates/units match) is unit-tested without mounting the page.
  */
 
+import { stockUnitDefect } from './stockUnitDefect';
 import type { BlendRecipeItem, Product, ProductForm } from '../types';
 import { getStatedTierPriceCents } from './quoteCalc';
 import { chemLineEntryDefect, chemUnitSizes, priceTextInLineUnit, productStockUnit } from './chemCalculator';
@@ -162,6 +163,7 @@ function recipeAmountDefect(rate: string, quantity: number, unit: string): strin
 export function recipeItemDefect(
   row: RecipeItemSource & { rate_unit: string; driver?: 'rate' | 'qty' },
   form: ProductForm | null,
+  product?: { inventory_unit?: string | null },
 ): string | null {
   if (!row.product_id) return null;
   if (!row.unit.trim()) return 'its Unit is blank';
@@ -177,6 +179,8 @@ export function recipeItemDefect(
   // No acres and no price: a recipe holds neither, so only the numbers themselves are checked.
   const defect = chemLineEntryDefect({ ...row, price_per_unit_cents: '' }, 0, form);
   if (defect) return defect;
+  const unitDefect = stockUnitDefect(row.unit, product, form);
+  if (unitDefect) return unitDefect;
   return recipeAmountDefect(row.rate_per_acre.trim(), Number(row.quantity), row.unit);
 }
 

@@ -59,6 +59,7 @@ import { parseLocalDate, todayInBusinessTz, BUSINESS_TIMEZONE } from '../lib/dat
 import { isExactDecimalText, quantitySurvivesSave, quantityTimesDollarsCents } from '../lib/money';
 import { applyChemEdit, applyChemUnitEdit, chemLineCostNotice, chemLineEntryDefect, chemUnitSizes, priceTextInLineUnit, productStockUnit, chemLineBillingHazard, chemQuantityDisagreesWithRate, chemQuantityExpectedButZero, chemUnitUnspecifiedSides, unitHasCharacterSaveJobRefuses, fieldAcresSurvivesSave, fieldAppPricedQuantity, fmt4, rateDenominatorIsUnrecognized, recomputeChemRowForAcres, sumAcres, sumAcresExact, toGallonOrLbEquivalent, type ChemBillingHazard } from '../lib/chemCalculator';
 import { chemHazardText } from '../lib/chemHazardText';
+import { stockUnitDefect } from '../lib/stockUnitDefect';
 import { compareToMaxRate, normalizeRateUnit, phiHarvestWarning } from '../lib/labelGuardrails';
 import { rateUnitOptionsForProduct, asProductForm } from '../lib/units';
 import type { ProductForm } from '../types';
@@ -2613,11 +2614,10 @@ export default function JobDetail() {
         byIndex.set(i, `its ${badCents[0]} is blank, negative, or not a whole number of cents, and would not be billed correctly`);
         return;
       }
-      // The invoice bills in the product's stock unit and refuses a line it cannot convert to it.
-      const lineForm = productFormFor(c.product_id);
-      if (!customerSuppliedForBilling && lineForm && lineProduct?.inventory_unit?.trim() && c.unit.trim()
-          && parseFloat(c.quantity) !== 0 && !chemUnitSizes(c.unit, lineProduct.inventory_unit, lineForm)) {
-        byIndex.set(i, `its Unit is ${c.unit}, which cannot be converted to ${lineProduct.inventory_unit}, the unit it is sold in, so it could not be invoiced. Set the Unit to ${lineProduct.inventory_unit}`);
+      const unitDefect = customerSuppliedForBilling || parseFloat(c.quantity) === 0 ? null
+        : stockUnitDefect(c.unit, lineProduct, productFormFor(c.product_id));
+      if (unitDefect) {
+        byIndex.set(i, unitDefect);
         return;
       }
       // Mirror of the job_chemicals CHEM_PRICE_REQUIRED trigger (20261022087000): a billable line at
@@ -4572,7 +4572,7 @@ export default function JobDetail() {
     if (!newRecipeName.trim()) { toast('error', 'Recipe name is required'); return; }
     for (const [i, row] of chemRows.entries()) {
       const hazard = chemBillingHazards.get(i);
-      const defect = recipeItemDefect(row, productFormFor(row.product_id))
+      const defect = recipeItemDefect(row, productFormFor(row.product_id), productFor(row.product_id))
         ?? (hazard && hazard.reason !== 'no_acres' ? 'its total does not match its rate' : null);
       if (defect) {
         toast('error', `"${row.product_name || 'A chemical line'}" cannot go in a recipe because ${defect}. Fix the line and save the recipe again.`);
@@ -4887,7 +4887,8 @@ export default function JobDetail() {
         if (p.rate_per_acre != null && !updated[i].rate_per_acre && !keepsTotal) {
           Object.assign(updated[i], { rate_per_acre: p.rate_per_acre.toString(), rate_unit: p.rate_unit || '', driver: 'rate' });
         }
-        if (p.product_form === 'seed' || p.product_form === 'each') updated[i].rate_unit = p.inventory_unit || '';
+        // Seed and each products are only ever rated in their stock unit; a rate typed in another unit clears.
+        if (p.product_form === 'seed' || p.product_form === 'each') updated[i] = applyChemUnitEdit(updated[i], 'rate_unit', p.inventory_unit || '', acres, p.product_form);
         else if (p.rate_unit && !updated[i].rate_unit) updated[i].rate_unit = p.rate_unit;
         // The line is counted, costed and priced in the product's STOCK unit at its exact catalog
         // price (Mason, 2026-12-22), and the rate is converted into it. A total typed before the

@@ -54,7 +54,7 @@ Screens only: no migration, grant, or change to who may act. **PR A** delivers 1
 
 **Changing a unit never re-labels a number.**
 - Rate unit: a typed rate **clears** and must be typed again in the new unit, and the total it gave clears with it. The app cannot know whether "2, then pt" means 2 pt or 2 oz, so it does not guess. A total-driven line keeps its total and re-solves the rate (blank until there are acres). A line with no known side keeps its total and clears its rate.
-- Line unit: a rate-driven line recalculates the total from the rate. Otherwise the total converts, to 4 decimals (1 fl oz reads 0.0078 Gal), and a total-driven line re-solves the rate. The price clears; a typed cost clears; a catalog cost refills in the new unit, as today.
+- Line unit: a rate-driven line recalculates the total from the rate. Otherwise the total converts, to 4 decimals (1 fl oz reads 0.0078 Gal; one that would read 0 goes blank), and a total-driven line re-solves the rate. The price clears; a typed cost clears; a catalog cost refills in the new unit, as today.
 - A different spelling of the same measure changes nothing. Naming a blank unit keeps the number and money beside it, as today, and works out the other side. Choosing blank clears the number that unit described.
 - Clearing the side that was typed also clears the side worked out from it.
 - When a coarser rate unit leaves a 4-decimal rate too far from the total for the server's tolerance (above about 2,000 acres), the save is refused; a finer rate unit fixes it.
@@ -62,13 +62,13 @@ Screens only: no migration, grant, or change to who may act. **PR A** delivers 1
 
 **No fields yet.** The typed side is remembered at 0 acres and fills in when fields are added. Removing the last field sets a rate-driven total to 0, as today.
 
-**Replacing or removing the product** on a line resets everything that belonged to the old one: rate, rate unit, total, typed side, unit, price, cost, vendor, label fields, customer-supplied and supplier. Only warehouse and diluent stay. The new product then fills in as on a new line. A first product picked on a line keeps a rate or total typed before it. The catalog's rate always fills in together with its own unit, and never over a total that is already there.
+**Replacing or removing the product** on a line resets everything that belonged to the old one: rate, rate unit, total, typed side, unit, price, cost, vendor, label fields, customer-supplied and supplier. Only warehouse and diluent stay. The new product then fills in as on a new line. A first product picked on a line keeps a rate or total typed before it. The catalog's rate always fills in together with its own unit, and never over a total that is already there. A seed or each product is only rated in its stock unit, so a rate typed in another unit clears.
 
 **Recipes.** A recipe line keeps its own unit and price; a blank recipe unit stays blank.
 - With a rate: the rate unit loads blank and the line is refused until the person picks it, whether or not it bills, because nothing stored proves it. The message shows the number and the product's usual unit. Picking it keeps the number and works out the total from this job's acres.
 - With a total only: the total is the typed side, and the rate is worked out in the product's usual unit.
 - The cost is converted to the recipe's unit. The catalog price fallback uses the stock unit. A $0 recipe price still means "no recipe price", as today.
-- "Save as recipe" refuses, naming the line: a blank or unconvertible unit, a rate with no unit or of 0, a total that does not match its rate, or a number the job itself could not save. Recipe totals are stored to 2 decimals, so it also refuses a total-only line with more, and a line with a rate whose total would change by more than 0.5%.
+- "Save as recipe" refuses, naming the line: a blank or unconvertible unit (to the rate's unit or the stock unit), a rate with no unit or of 0, a total that does not match its rate, or a number the job itself could not save. Recipe totals are stored to 2 decimals, so it also refuses a total-only line with more, and a line with a rate whose total would change by more than 0.5%.
 
 **Price source.** Catalog tier price as today (missing tier 2/3 falls to tier 1; stated $0 kept; none stated is blank). A rate, total or acreage edit never changes a price.
 

@@ -116,8 +116,7 @@ export interface ChemUnitSizes { from: number; to: number }
  * How a per-acre rate unit carries into a line unit: quantity = applied × from / to. Null when it
  * cannot be converted, so the caller leaves the worked-out side blank instead of guessing: a blank or
  * per-area line unit, a non-acre rate, a fluid ounce on a dry product or a dry ounce on any other (even
- * on both sides), or two
- * different units that are not both sized for a known liquid or dry form.
+ * on both sides), or two different units that are not both sized for a known liquid or dry form.
  */
 export function chemUnitSizes(
   rateUnit: string | null | undefined,
@@ -230,9 +229,10 @@ function afterLineUnitEdit<T extends ChemCalcRow>(
 ): T {
   if (row.driver === 'rate') return { ...row, quantity: quantityFromRate(row, acres, form) };
   if (wasBlank) return row.driver === 'qty' ? solveRateForUnit(row, acres, form) : row;
-  const quantity = sizes && !isBlankText(row.quantity)
-    ? exactRatioText(gridDecimal(row.quantity), sizes.from, { coefficient: BigInt(sizes.to), scale: 0 }) ?? ''
-    : '';
+  const before = gridDecimal(row.quantity);
+  const converted = sizes ? exactRatioText(before, sizes.from, { coefficient: BigInt(sizes.to), scale: 0 }) ?? '' : '';
+  // An amount too small for the new unit goes blank, never 0: a saved 0 would lose it without a word.
+  const quantity = before?.coefficient !== 0n && Number(converted) === 0 ? '' : converted;
   if (row.driver !== 'qty') return { ...row, quantity };
   return quantity === ''
     ? { ...row, quantity, rate_per_acre: '', driver: undefined }
@@ -984,10 +984,10 @@ export interface ChemBillingHazard {
 
 const NO_HAZARD: ChemBillingHazard = { hazard: false, quantityUnit: '', priceUnit: '', billedRatio: null, reason: null };
 
-/** Wording only. The slack covers a 4-decimal rate worked back from a typed total. */
+/** Wording only. The slack is what rounding a rate or a total to 4 decimals can cause, in the rate's unit. */
 function hazardReason(quantity: number, rate: number, acres: number): ChemBillingHazard['reason'] {
   if (!(acres > 0)) return 'no_acres';
-  return Math.abs(quantity - rate * acres) <= Math.max(0.1, quantity * 0.001) ? 'rate_unit' : 'mismatch';
+  return Math.abs(quantity - rate * acres) <= 0.0001 + 0.00005 * acres ? 'rate_unit' : 'mismatch';
 }
 
 /**

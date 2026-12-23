@@ -4680,6 +4680,10 @@ export interface FieldJobPriceSnapshot {
   unit_price_cents: number | null;
   captured_on: string;
   source: 'first_spray' | 'load_add';
+  /** The stock unit the price is per, saved with it. */
+  price_unit: string | null;
+  /** The job's customer the price was read for. */
+  customer_id: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -4691,6 +4695,8 @@ export interface FieldJobServiceRateSnapshot {
   rate_per_acre_cents: number;
   basis: 'customer_season' | 'service_default';
   captured_on: string;
+  /** The job's customer the rate was read for. */
+  customer_id: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -4706,6 +4712,32 @@ export interface FieldJobBillingDecision {
   unit: string | null;
   planned_basis: number | null;
   actual_basis: number | null;
+  reason: string | null;
+  decided_by: string;
+  decided_at: string;
+  idempotency_key: string;
+  request_fingerprint: string;
+  created_at: string;
+  updated_at: string;
+}
+
+// Field job billing, 20270502150000. No API role reads the table; the preview and choose_field_job_billing do.
+export interface FieldJobBillingChoice {
+  id: string;
+  job_id: string;
+  kind: 'price' | 'service_rate' | 'split';
+  product_id: string | null;
+  field_id: string | null;
+  choice: 'amount' | 'job_split' | 'auto';
+  value_cents: number | null;
+  source: 'job' | 'quote' | 'spray_day' | 'typed' | null;
+  source_quote_number: string | null;
+  customer_id: string;
+  price_day: string | null;
+  stock_unit: string | null;
+  service_id: string | null;
+  split_basis: string | null;
+  quantity: number | null;
   reason: string | null;
   decided_by: string;
   decided_at: string;

@@ -4,8 +4,8 @@
 --   2. Refused: a product that already has a stock row, a sales rep, a field worker, a request under someone else's name, no
 --      request key, a used key with another amount, any place but Main Warehouse, an unknown product, not a number, and
 --      part of a product sold by the whole item.
---   3. Zero or a minus amount starts the row at 0 with nothing in the stock log, never below zero. The typed cost is never
---      written where a sales rep could read it.
+--   3. Zero or a minus amount starts the row at 0 with nothing in the stock log, never below zero. The typed cost is in
+--      neither the stock row nor the stock log, which sales reps can read.
 DO $smoke$
 DECLARE
   v_admin uuid; v_rep uuid; v_worker uuid; v_p uuid; v_new uuid; v_each uuid; v_zero uuid; v_minus uuid;
@@ -34,8 +34,9 @@ BEGIN
      OR v_res IS DISTINCT FROM v_res2 THEN
     RAISE EXCEPTION 'SMOKE_FAIL: after adding 12.5, sent twice: %; second answer %', v_got, v_res2;
   END IF;
-  IF EXISTS (SELECT 1 FROM inventory_transactions WHERE product_id = v_p AND to_jsonb(inventory_transactions)::text LIKE '%987.65%') THEN
-    RAISE EXCEPTION 'SMOKE_FAIL: the typed cost is in the stock log, which sales reps can read';
+  IF EXISTS (SELECT 1 FROM inventory_transactions WHERE product_id = v_p AND to_jsonb(inventory_transactions)::text LIKE '%987.65%')
+     OR EXISTS (SELECT 1 FROM inventory WHERE product_id = v_p AND to_jsonb(inventory)::text LIKE '%987.65%') THEN
+    RAISE EXCEPTION 'SMOKE_FAIL: the typed cost is in the stock row or the stock log, which sales reps can read';
   END IF;
 
   -- 2: refusals.

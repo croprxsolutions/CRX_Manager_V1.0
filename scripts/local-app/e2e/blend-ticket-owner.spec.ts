@@ -3,7 +3,7 @@ import { expect, test, type Page } from '@playwright/test';
 import { API_URL, IS_SCREEN_WALK } from '../target.mjs';
 import { localSql } from './local-db';
 
-/** Blend tickets are changed by their own rep or an admin (20270501200000). Invented data only. */
+/** Blend tickets are changed by their own rep or an admin (20270501210000). Invented data only. */
 test('a sales rep changes only their own and shared blend tickets, and an admin any', async ({ page, browser, baseURL }) => {
   test.skip(!IS_SCREEN_WALK, 'Requires the checkout-owned walkthrough lane.');
   test.setTimeout(180_000);
@@ -73,12 +73,8 @@ test('a sales rep changes only their own and shared blend tickets, and an admin 
     const repHeaders = await signIn(page, email(rep));
 
     // Photos through the real Storage service: the first call uploads, the second replaces.
-    // A rep does both before the ticket exists; once it does, whoever's it is, only an admin.
-    expect(await putPhoto(repHeaders, unsaved), 'upload').toBe(true);
-    expect(await putPhoto(repHeaders, unsaved), 'replace').toBe(true);
-    await removePhotos(repHeaders, [unsaved]);
-    expect(photos(unsaved)).toBe('0');
-    for (const folder of [own, shared, theirs]) {
+    // Only an admin does either, whoever's ticket it is and before there is one.
+    for (const folder of [own, shared, theirs, unsaved]) {
       expect(await putPhoto(repHeaders, folder)).toBe(false);
       expect(photos(folder)).toBe('0');
     }

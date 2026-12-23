@@ -269,11 +269,12 @@ function photoList() {
     ['admin listed as page-off', ADMIN_LISTED, photoTry(ADMIN_LISTED, f('theirs')), ALL_OK, ALL_OK],
     ['driver', DRIVER, photoTry(DRIVER, f('shared')), NONE, NONE],
     ['switched-off rep, their own ticket', OFF_REP, photoTry(OFF_REP, f('exRep')), NONE, NONE],
-    ['before the ticket exists, their own upload', REP, photoTry(REP, NEW_FOLDER, 'rep'), ALL_OK, ALL_OK],
-    ['before the ticket exists, another rep’s upload', REP, photoTry(REP, NEW_FOLDER, 'rep-b'), 'replace 0 add 1 delete 0', 'replace 0 add 1 delete 0'],
-    ['before the ticket exists, page off', PAGE_OFF, photoTry(PAGE_OFF, NEW_FOLDER, 'page-off'), ALL_OK, ALL_OK],
+    ['before the ticket exists, their own upload', REP, photoTry(REP, NEW_FOLDER, 'rep'), ALL_OK, NONE],
+    ['admin, before the ticket exists', ADMIN, photoTry(ADMIN, NEW_FOLDER, 'rep'), ALL_OK, ALL_OK],
+    ['before the ticket exists, another rep’s upload', REP, photoTry(REP, NEW_FOLDER, 'rep-b'), 'replace 0 add 1 delete 0', NONE],
+    ['before the ticket exists, page off', PAGE_OFF, photoTry(PAGE_OFF, NEW_FOLDER, 'page-off'), ALL_OK, NONE],
     ['moved from their ticket to another rep’s', REP, move(f('mine'), f('theirs')), 'allowed 1', 'allowed 0'],
-    ['moved from a new upload to their ticket', REP, move(NEW_FOLDER, f('mine'), 'rep'), 'allowed 1', '42501 n 0'],
+    ['moved from a new upload to their ticket', REP, move(NEW_FOLDER, f('mine'), 'rep'), 'allowed 1', 'allowed 0'],
     ['their own ticket, deleted', REP, photoTry(REP, f('mine'), 'first', setUp(`UPDATE public.blend_tickets SET deleted_at = now() WHERE id = '${f('mine')}';`)), OLD_FILE, NONE],
     ['moved from another rep’s ticket to theirs', REP, move(f('theirs'), f('mine')), 'allowed 0', 'allowed 0'],
     ...[['rep', REP], ['page-off rep', PAGE_OFF], ['admin', ADMIN]].map(([who, uid]) => [`${who} reads`, uid, see, every, every]),
@@ -300,7 +301,7 @@ const FUNCTIONS = `p.pronamespace = 'public'::regnamespace`;
 /** Every public function, policy and trigger except the named attribute `without`. */
 const catalog = (withBodies) => scalar(`SELECT md5((SELECT string_agg(concat_ws('|', p.oid::regprocedure, p.proowner::regrole, p.prosecdef, p.provolatile::text, p.proconfig::text, pg_get_function_arguments(p.oid), pg_get_function_result(p.oid), p.proacl::text
     ${withBodies ? ", md5(replace(p.prosrc, chr(13), ''))" : ''}), chr(10) ORDER BY p.oid::regprocedure::text) FROM pg_proc p WHERE ${FUNCTIONS}
-      ${withBodies ? '' : "AND p.proname NOT IN ('can_change_blend_ticket', 'blend_ticket_photo_has_ticket', '_require_blend_tickets_page', '_require_own_blend_tickets', '_guard_blend_ticket_uploader', '_guard_blend_ticket_line_owner')"})
+      ${withBodies ? '' : "AND p.proname NOT IN ('can_change_blend_ticket', '_require_blend_tickets_page', '_require_own_blend_tickets', '_guard_blend_ticket_uploader', '_guard_blend_ticket_line_owner')"})
   ${withBodies ? `|| (SELECT string_agg(concat_ws('|', tablename, policyname, permissive, roles::text, cmd, qual, with_check), chr(10) ORDER BY tablename, policyname) FROM pg_policies WHERE schemaname IN ('public', 'storage'))
   || (SELECT string_agg(pg_get_triggerdef(oid), chr(10) ORDER BY tgrelid::regclass::text, tgname) FROM pg_trigger WHERE NOT tgisinternal)` : ''});`);
 
@@ -432,7 +433,7 @@ try {
         UPDATE public.blend_tickets SET payment_status = 'billed' WHERE id = '${ticket('mine', 'old')}';`)} ${caught(`r := to_jsonb(public.void_invoice('${id('1a1')}', '[BTO] void', 'bto-void'));`)}
       v := t || ', ticket ' || (SELECT payment_status FROM public.blend_tickets WHERE id = '${ticket('mine', 'old')}');`],
     ['the private steps are not callable', REP, `${caught('PERFORM public._require_blend_tickets_page();')} v := left(t, 5); ${caught(`PERFORM public._require_own_blend_tickets('{}'::uuid[]);`)} v := v || ' ' || left(t, 5);`],
-    ['P10 signed out', REP, `SELECT string_agg(p.proname, ',') INTO v FROM pg_proc p WHERE ${FUNCTIONS} AND p.proname IN ('can_change_blend_ticket', 'blend_ticket_photo_has_ticket', 'batch_approve_blend_tickets', 'batch_reject_blend_tickets', 'save_blend_ticket', 'save_blend_ticket_fields', 'create_application_record_from_blend_ticket', 'set_blend_ticket_product_quote_price', 'update_blend_ticket_billing_status') AND has_function_privilege('anon', p.oid, 'EXECUTE'); v := COALESCE(v, 'none');`],
+    ['P10 signed out', REP, `SELECT string_agg(p.proname, ',') INTO v FROM pg_proc p WHERE ${FUNCTIONS} AND p.proname IN ('can_change_blend_ticket', 'batch_approve_blend_tickets', 'batch_reject_blend_tickets', 'save_blend_ticket', 'save_blend_ticket_fields', 'create_application_record_from_blend_ticket', 'set_blend_ticket_product_quote_price', 'update_blend_ticket_billing_status') AND has_function_privilege('anon', p.oid, 'EXECUTE'); v := COALESCE(v, 'none');`],
     ['P10 filing a batch ticket still needs the Jobs page', REP, `${setUp(`UPDATE public.profiles SET denied_pages = ARRAY['jobs'] WHERE id = '${REP}';`)} ${caught(act('file (batch stock)', REP, 'mine'))} v := t; ${caught(act('file (stock at completion)', REP, 'mine', 'bto-2'))} v := left(v, 23) || ' / at completion ' || t;`],
   ]);
   const expectRest = (name) => {

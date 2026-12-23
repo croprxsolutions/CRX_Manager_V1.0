@@ -2120,7 +2120,7 @@ BEGIN
        SELECT 1 FROM pg_policies
         WHERE schemaname = 'storage' AND tablename = 'objects'
           AND (COALESCE(qual, '') || COALESCE(with_check, '')) LIKE '%blend-ticket-images%'
-          AND cmd IN ('INSERT', 'SELECT')
+          AND cmd = 'SELECT'
           AND (
             position('is_admin()' IN COALESCE(qual, '') || COALESCE(with_check, '')) = 0
             OR position('is_sales_rep()' IN COALESCE(qual, '') || COALESCE(with_check, '')) = 0
@@ -2129,12 +2129,10 @@ BEGIN
        SELECT 1 FROM pg_policies
         WHERE schemaname = 'storage' AND tablename = 'objects'
           AND (COALESCE(qual, '') || COALESCE(with_check, '')) LIKE '%blend-ticket-images%'
-          AND cmd IN ('UPDATE', 'DELETE')
+          AND cmd IN ('INSERT', 'UPDATE', 'DELETE')
           AND (
             position('is_admin()' IN COALESCE(qual, '') || COALESCE(with_check, '')) = 0
-            OR position('is_sales_rep()' IN COALESCE(qual, '') || COALESCE(with_check, '')) = 0
-            OR position('owner_id' IN COALESCE(qual, '') || COALESCE(with_check, '')) = 0
-            OR position('blend_ticket_photo_has_ticket(' IN COALESCE(qual, '') || COALESCE(with_check, '')) = 0
+            OR position('is_sales_rep()' IN COALESCE(qual, '') || COALESCE(with_check, '')) <> 0
           )
      ) THEN
     RAISE EXCEPTION 'SMOKE_FAIL(storage): bucket policy commands/roles/office predicates are not restrictive';

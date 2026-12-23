@@ -67,5 +67,10 @@ BEGIN
     END IF;
   END LOOP;
 
+  -- No screen uses this one, so signed-in users may not run it.
+  IF has_function_privilege('anon', 'public.restore_cancelled_delivery'::regproc, 'EXECUTE') OR has_function_privilege('authenticated', 'public.restore_cancelled_delivery'::regproc, 'EXECUTE') THEN
+    RAISE EXCEPTION 'SMOKE_FAIL: restore_cancelled_delivery is open to app users';
+  END IF;
+
   RAISE EXCEPTION 'SMOKE_PASS_ROLLBACK';
 END $smoke$;

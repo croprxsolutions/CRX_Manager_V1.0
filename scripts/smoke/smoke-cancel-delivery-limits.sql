@@ -149,5 +149,10 @@ BEGIN
     END IF;
   END LOOP;
 
+  -- The database lets signed-in users run it, and nobody signed out.
+  IF has_function_privilege('anon', 'public.cancel_delivery'::regproc, 'EXECUTE') OR NOT has_function_privilege('authenticated', 'public.cancel_delivery'::regproc, 'EXECUTE') THEN
+    RAISE EXCEPTION 'SMOKE_FAIL: cancel_delivery is open to signed-out callers, or closed to signed-in users';
+  END IF;
+
   RAISE EXCEPTION 'SMOKE_PASS_ROLLBACK';
 END $smoke$;

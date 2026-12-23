@@ -146,5 +146,10 @@ BEGIN
     RAISE EXCEPTION 'SMOKE_FAIL: after unassigning, emptying the notes, starting and moving the day: %', v_got;
   END IF;
 
+  -- The database lets signed-in users run it, and nobody signed out.
+  IF has_function_privilege('anon', 'public.edit_delivery'::regproc, 'EXECUTE') OR NOT has_function_privilege('authenticated', 'public.edit_delivery'::regproc, 'EXECUTE') THEN
+    RAISE EXCEPTION 'SMOKE_FAIL: edit_delivery is open to signed-out callers, or closed to signed-in users';
+  END IF;
+
   RAISE EXCEPTION 'SMOKE_PASS_ROLLBACK';
 END $smoke$;

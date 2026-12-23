@@ -129,5 +129,10 @@ BEGIN
     RAISE EXCEPTION 'SMOKE_FAIL: office staff could not make a quick delivery: %', v_res;
   END IF;
 
+  -- The database lets signed-in users run it, and nobody signed out.
+  IF has_function_privilege('anon', 'public.create_quick_delivery'::regproc, 'EXECUTE') OR NOT has_function_privilege('authenticated', 'public.create_quick_delivery'::regproc, 'EXECUTE') THEN
+    RAISE EXCEPTION 'SMOKE_FAIL: create_quick_delivery is open to signed-out callers, or closed to signed-in users';
+  END IF;
+
   RAISE EXCEPTION 'SMOKE_PASS_ROLLBACK';
 END $smoke$;

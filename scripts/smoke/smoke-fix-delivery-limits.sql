@@ -144,5 +144,10 @@ BEGIN
     INTO v_got FROM inventory i WHERE i.id = v_inv;
   IF v_got IS DISTINCT FROM '95 on hand, 5 promised, invoices draft 5000, voided 0' THEN RAISE EXCEPTION 'SMOKE_FAIL: after delivering 5 in its place: %', v_got; END IF;
 
+  -- The database lets signed-in users run it, and nobody signed out.
+  IF has_function_privilege('anon', 'public.fix_delivery'::regproc, 'EXECUTE') OR NOT has_function_privilege('authenticated', 'public.fix_delivery'::regproc, 'EXECUTE') THEN
+    RAISE EXCEPTION 'SMOKE_FAIL: fix_delivery is open to signed-out callers, or closed to signed-in users';
+  END IF;
+
   RAISE EXCEPTION 'SMOKE_PASS_ROLLBACK';
 END $smoke$;

@@ -3350,7 +3350,24 @@ export interface DetailedStatementTransaction {
   net_due_cents: number;
   /** T2.1: what took the invoice from its total to its balance; total_amount_cents + sum(amount_cents) = balance_cents. */
   activity: DetailedStatementActivity[];
+  /** T2.1: the whole job when this invoice is one of two or more invoices of one job (one per grower); else null.
+   *  Always sent by the RPC; optional here only so older fixtures still type-check. */
+  job?: DetailedStatementJob | null;
   price_per_acre: number | null;
+}
+
+/** A job billed as one invoice per grower, gathered across its invoice group (members posted by the cutoff; voided or deleted ones left out). */
+export interface DetailedStatementJob {
+  total_cents: number;
+  acres: number | null;
+  shares: Array<{
+    customer_id: string | null;
+    customer_name: string;
+    /** This grower's share of the job's acres, two decimals; null when the job has no acres. */
+    share_pct: number | null;
+    acres: number | null;
+    amount_cents: number;
+  }>;
 }
 
 /** One grower share of a statement invoice, as get_detailed_statement_data sends it. The PDF tags "this account"

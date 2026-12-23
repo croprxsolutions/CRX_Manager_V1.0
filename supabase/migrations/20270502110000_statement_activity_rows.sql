@@ -2,7 +2,9 @@
 -- credits, write-offs and returned checks that took it from its total to its balance (Chem Man style).
 -- Re-emits get_detailed_statement_data from its newest definition (20270427150000_statement_amount_due_after_prepay.sql)
 -- adding only: `customer_id` on each element of `shares` (the PDF tags "this account" by id; farm names are not
--- unique), and an `activity` array on each element of `transactions`:
+-- unique); `job` on each transaction (a job billed as one invoice per grower, gathered across its invoice group:
+--   { total_cents, acres, shares: [{ customer_id, customer_name, share_pct, acres, amount_cents }] }, or NULL when the
+--   invoice is not one of two or more invoices of one job); and an `activity` array on each element of `transactions`:
 --   [{ kind: payment|prepay|credit|write_off|discount|returned_check, date, reference, description, amount_cents,
 --      is_summary }]
 --   dated rows oldest first (date, then the ledger row's created_at, then payment, prepay, credit, write-off, returned
@@ -61,6 +63,7 @@ DECLARE
   v_grower_names text[];
   v_prepay bigint;
   v_activity jsonb;
+  v_job jsonb;
 BEGIN
   PERFORM public.require_billing_staff();
   SELECT * INTO v_customer FROM customers WHERE id = p_customer_id;
@@ -228,10 +231,16 @@ BEGIN
     -- not explain (a hand-edited or Chem Man-imported amount; a legacy payments row has no invoice) is ONE undated
     -- summary row, so total_amount_cents + sum(activity) = balance_cents always holds.
     WITH raw AS (
-      SELECT 'paid' AS lever, 'payment' AS kind, a.payment_date AS d,
+      -- Dated like the running statement: the payment date, else the Chicago day the payment was recorded.
+      SELECT 'paid' AS lever, 'payment' AS kind,
+        COALESCE(a.payment_date, (a.created_at AT TIME ZONE 'America/Chicago')::date) AS d,
         COALESCE(NULLIF(btrim(a.check_number), ''), NULLIF(btrim(a.reference_number), '')) AS ref,
+        -- One "#" whichever screen saved the check: Record Payment fills check_number, Invoice Detail only the reference.
         'Payment received: ' || CASE
-          WHEN NULLIF(btrim(a.check_number), '') IS NOT NULL THEN 'Check #' || btrim(a.check_number)
+          WHEN NULLIF(btrim(ltrim(btrim(a.check_number), '#')), '') IS NOT NULL
+            THEN 'Check #' || btrim(ltrim(btrim(a.check_number), '#'))
+          WHEN a.payment_method = 'check' AND NULLIF(btrim(ltrim(btrim(a.reference_number), '#')), '') IS NOT NULL
+            THEN 'Check #' || btrim(ltrim(btrim(a.reference_number), '#'))
           WHEN a.payment_method = 'ach' THEN 'ACH'
           ELSE initcap(replace(COALESCE(a.payment_method, 'other'), '_', ' ')) END AS descr,
         -sum(l.amount_cents)::bigint AS cents, 1 AS rnk, a.created_at AS ca, a.id AS sort_id
@@ -298,6 +307,39 @@ BEGIN
     INTO v_activity
     FROM act;
 
+    -- T2.1: a job billed to several growers is one invoice per grower, linked by invoice_group_id, each with one 100%
+    -- share. `job` gathers the whole job across those invoices (only those posted by the cutoff, as on the statement; voided or deleted ones left out): its
+    -- total, acres and every grower's share (the same fields `shares` already prints for a split invoice; no prices).
+    -- NULL when the invoice is not part of a job billed to two or more invoices.
+    v_job := NULL;
+    IF v_inv.invoice_group_id IS NOT NULL THEN
+      WITH js AS (
+        SELECT g.id AS inv_id, s.customer_id, s.customer_name, s.acres, s.amount_cents, s.is_primary
+        FROM invoices g
+        JOIN invoice_shares s ON s.invoice_id = g.id
+        WHERE g.invoice_group_id = v_inv.invoice_group_id
+          AND g.invoice_type <> 'credit_memo'
+          AND public.statement_invoice_was_posted_as_of(g.id, g.posted_at, p_as_of_date)
+          AND (g.voided_at IS NULL OR (g.voided_at AT TIME ZONE 'America/Chicago')::date > p_as_of_date)
+          AND (g.deleted_at IS NULL OR (g.deleted_at AT TIME ZONE 'America/Chicago')::date > p_as_of_date)
+      ), tot AS (
+        SELECT count(DISTINCT js.inv_id) AS n, sum(js.acres) AS acres, sum(js.amount_cents)::bigint AS cents FROM js
+      )
+      SELECT CASE WHEN tot.n >= 2 THEN jsonb_build_object(
+          'total_cents', tot.cents,
+          'acres', tot.acres,
+          'shares', (SELECT jsonb_agg(jsonb_build_object(
+              'customer_id', js.customer_id,
+              'customer_name', js.customer_name,
+              'share_pct', CASE WHEN tot.acres > 0 THEN round(js.acres / tot.acres * 100, 2) END,
+              'acres', js.acres,
+              'amount_cents', js.amount_cents
+            ) ORDER BY js.is_primary DESC, js.customer_name, js.customer_id, js.inv_id) FROM js)
+        ) END
+      INTO v_job
+      FROM tot;
+    END IF;
+
     v_txn_list := v_txn_list || jsonb_build_object(
       'invoice_number', v_inv.invoice_number,
       'invoice_date', v_inv.invoice_date,
@@ -319,6 +361,7 @@ BEGIN
       'finance_charge_cents', v_finance_cents,
       'net_due_cents', v_inv.statement_balance_cents,
       'activity', v_activity,
+      'job', v_job,
       'price_per_acre', CASE
         WHEN v_inv.total_acres > 0 THEN
           round(v_inv.total_amount_cents / 100.0 / v_inv.total_acres, 2)
@@ -457,7 +500,7 @@ BEGIN
      OR EXISTS (SELECT 1 FROM aclexplode(v_p.proacl) a WHERE a.grantee = 0) THEN
     RAISE EXCEPTION 'STATEMENT_ACTIVITY_POSTFLIGHT: grants changed (need authenticated and service_role, no anon or PUBLIC)';
   END IF;
-  IF v_p.prosrc NOT LIKE '%''activity''%' OR v_p.prosrc NOT LIKE '%''customer_id'', s.customer_id%' OR v_p.prosrc NOT LIKE '%prepay_available_cents%' OR v_p.prosrc NOT LIKE '%amount_due_cents%' THEN
+  IF v_p.prosrc NOT LIKE '%''activity''%' OR v_p.prosrc NOT LIKE '%''job'', v_job%' OR v_p.prosrc NOT LIKE '%''customer_id'', s.customer_id%' OR v_p.prosrc NOT LIKE '%prepay_available_cents%' OR v_p.prosrc NOT LIKE '%amount_due_cents%' THEN
     RAISE EXCEPTION 'STATEMENT_ACTIVITY_POSTFLIGHT: the activity or share customer_id key (or an earlier payload key) is missing';
   END IF;
 END

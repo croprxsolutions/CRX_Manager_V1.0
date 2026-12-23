@@ -13,12 +13,16 @@
  *   N a write-off row its invoice never counted -> that row plus one "Balance adjustment"; H an early-pay discount; a
  *   past-dated statement (1900) lists a credit applied before the cutoff and reversed after it; the voided invoice
  *   absent; R (own customer) one check paying it in cash and through its own overpayment prepay, then returned -> ONE
- *   returned_check row of $500.00; the Chem Man opening balance present; $500.00 prepay netted in amount_due_cents; the invariant to the cent
+ *   returned_check row of $500.00; Q (own customer) a check saved as "#7788" and one saved with only a reference both
+ *   read "Check #..."; J a two-grower field job billed through save_field_app_invoice (one invoice and one 100% share
+ *   per grower) -> both growers' rows carry the same `job` (total, 40 acres, 60%/40% shares, no prices); E an early-pay
+ *   discount taken through set_invoice_early_pay_discount + allocate_payment leaves the invoice off the statement;
+ *   the Chem Man opening balance present; $500.00 prepay netted in amount_due_cents; the invariant to the cent
  *   on EVERY row; a sales rep refused (as today: statements are admin and Office only).
  * Shares: the payload probe adds two grower shares on A with the SAME farm name, one for this customer and one for a
  *   second customer; after the apply each share carries its own `customer_id` (the PDF tags "this account" by id).
- * Unchanged: the whole payload for the same fixtures, before and after the apply, is identical apart from `activity`
- *   and each share's `customer_id` (both excluded explicitly below).
+ * Unchanged: the whole payload for the same fixtures, before and after the apply, is identical apart from `activity`,
+ *   `job` (null on every one-payer row) and each share's `customer_id` (all excluded explicitly below).
  * Also runs smoke-detailed-statement-balance-disclosure.sql and smoke-statement-opening-balance.sql after the apply.
  *
  * Run: node scripts/smoke/prove-statement-activity-real-schema.mjs   (needs Docker)
@@ -81,7 +85,7 @@ try {
   console.log(`BEFORE: smoke-statement-activity fails as expected (${before.slice(0, 80)}...)`);
   const { p: old, shares: oldShares } = payload();
   assert.ok(oldShares.every((s) => !('customer_id' in s)), 'old shares carry no customer_id');
-  assert.ok(old.transactions.length >= 8 && old.transactions.every((t) => !('activity' in t)), 'old payload shape');
+  assert.ok(old.transactions.length >= 8 && old.transactions.every((t) => !('activity' in t) && !('job' in t)), 'old payload shape');
 
   const first = applyAsOneMessage(path.join(ROOT, 'supabase/migrations', FILE), { allowFailure: true });
   if (first.status !== 0) throw new Error(`apply failed:\n${first.stderr}`);
@@ -93,7 +97,7 @@ try {
 
   const after = outcome(SMOKE);
   assert.equal(after, 'SMOKE_PASS_ROLLBACK', `smoke-statement-activity after the apply: ${after}`);
-  console.log('PASS smoke-statement-activity: A+B one check, C, D, L+M returned prepay, F, G and N summary rows, H, past-dated credit, R one returned-check row for a check that paid R in cash and prepay; invariant on every row; void absent; opening balance; amount due; rep refused');
+  console.log('PASS smoke-statement-activity: A+B one check, C, D, L+M returned prepay, F, G and N summary rows, H, past-dated credit, R one returned-check row for a check that paid R in cash and prepay; Q check labels; J two-grower job block; E real early-pay discount; invariant on every row; void absent; opening balance; amount due; rep refused');
 
   const { p: now, shares, ids } = payload();
   assert.deepEqual(shares.map((s) => s.customer_id), [ids.self, ids.twin], 'each share carries its own customer_id');
@@ -104,8 +108,10 @@ try {
     assert.ok(Array.isArray(t.activity), `${t.invoice_number} has no activity array`);
     assert.equal(t.total_amount_cents + t.activity.reduce((s, a) => s + a.amount_cents, 0), t.balance_cents, `${t.invoice_number} invariant`);
     delete t.activity;
+    assert.equal(t.job, null, `${t.invoice_number}: a one-payer invoice has job null`);
+    delete t.job;
   }
-  assert.deepEqual(now, old, 'every key other than activity and shares[].customer_id must be unchanged');
+  assert.deepEqual(now, old, 'every key other than activity, job and shares[].customer_id must be unchanged');
   console.log(`PASS every other key unchanged (${old.transactions.length} rows, detailed mode)`);
 
   for (const name of ['smoke-detailed-statement-balance-disclosure.sql', 'smoke-statement-opening-balance.sql']) {

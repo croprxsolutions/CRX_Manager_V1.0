@@ -1,0 +1,87 @@
+import { useState, type ReactNode } from 'react';
+import { Beaker } from 'lucide-react';
+import Badge from '../ui/Badge';
+import DatePicker from '../ui/DatePicker';
+import { useLoad } from '../../hooks/useLoad';
+import { loadBlendReport, type BlendReportRow } from '../../lib/fieldSeasonReportsApi';
+import {
+  blendAmountText, blendColumns, blendGrowersText, blendJobsText, blendSourceText, blendWorkText, NO_WORK, reportDate,
+} from '../../lib/fieldSeasonReportFormatting';
+import FieldReportFrame from './FieldReportFrame';
+
+const NOTES = [
+  'One line for each product and source in each mixed load. "Customer supplied" is product the grower brought.',
+  'Only loads mixed on the Mixer Tablet or entered by the office as field loads are listed, not blend tickets.',
+  'Growers are the customers on the load\'s jobs, not each grower who shares a field.',
+  'A load shared by jobs in two seasons shows its full amount in both seasons, so do not add seasons together.',
+  'Product left in the tank and carried into the next load counts on the load it was first mixed in.',
+  'The same product can show on two lines if its unit was typed two ways, such as "Gal" and "gal".',
+  'A product corrected to zero is not listed. Older loads can show a product\'s old name after it is renamed.',
+];
+
+const workCell = (row: BlendReportRow) => (row.work.length === 0 ? <Badge variant="warning" normalCase>{NO_WORK}</Badge> : blendWorkText(row));
+const sourceCell = (row: BlendReportRow) => (row.customer_supplied ? <Badge variant="info" normalCase>{blendSourceText(row)}</Badge> : blendSourceText(row));
+
+const phoneRow = (row: BlendReportRow): ReactNode => (
+  <div className="space-y-1 p-4 text-sm">
+    <div className="flex items-baseline justify-between gap-3">
+      <p className="min-w-0 break-words font-semibold text-nav-dark">{row.product_name}</p>
+      <p className="shrink-0 font-semibold tabular-nums text-nav-dark">{blendAmountText(row)}</p>
+    </div>
+    <p>{sourceCell(row)}</p>
+    <p className="text-secondary">{reportDate(row.load_date)} · {row.vehicle_name}</p>
+    <p className="break-words text-secondary">{blendGrowersText(row)} · {blendJobsText(row)}</p>
+    <div className="break-words text-secondary">{workCell(row)}</div>
+  </div>
+);
+
+function blendSummary(rows: BlendReportRow[]): string {
+  const loads = new Set(rows.map((r) => r.load_id)).size;
+  const noWork = new Set(rows.filter((r) => r.work.length === 0).map((r) => r.load_id)).size;
+  const text = `${rows.length} product ${rows.length === 1 ? 'line' : 'lines'} from ${loads} ${loads === 1 ? 'load' : 'loads'}`;
+  return noWork === 0 ? text : `${text}; ${noWork} ${noWork === 1 ? 'load has' : 'loads have'} no spraying logged`;
+}
+
+function dateScope(from: string | null, to: string | null): string {
+  if (from && to) return `${reportDate(from)} to ${reportDate(to)}`;
+  if (from) return `from ${reportDate(from)}`;
+  return to ? `up to ${reportDate(to)}` : 'All dates';
+}
+
+export default function FieldBlendReport({ season, seasonPicker }: { season: number; seasonPicker: ReactNode }) {
+  const [from, setFrom] = useState<string | null>(null);
+  const [to, setTo] = useState<string | null>(null);
+  const datesCrossed = from !== null && to !== null && from > to;
+  const { reload, ...state } = useLoad(datesCrossed ? null : `field-blend:${season}:${from}:${to}`, () => loadBlendReport(season, from, to), {
+    report: { tags: { source: 'fetch', action: 'load_field_blend_report' } },
+  });
+  const rows = state.status === 'loaded' ? state.data.rows : [];
+
+  return (
+    <FieldReportFrame
+      title="Blend report"
+      icon={<Beaker className="h-5 w-5" />}
+      controls={<>
+        {seasonPicker}
+        <div className="w-full sm:w-48"><DatePicker label="From" value={from} onChange={setFrom} /></div>
+        <div className="w-full sm:w-48">
+          <DatePicker label="To" value={to} onChange={setTo} error={datesCrossed ? 'To must be on or after From.' : undefined} />
+        </div>
+      </>}
+      state={state}
+      onRetry={() => void reload()}
+      rows={rows}
+      columns={blendColumns}
+      renderers={{ work: workCell, source: sourceCell }}
+      phoneRow={phoneRow}
+      summary={blendSummary(rows)}
+      scope={`Season ${season} · ${dateScope(from, to)}`}
+      notes={NOTES}
+      empty={{
+        title: 'No field loads found',
+        description: from || to ? 'No confirmed loads for this season in these dates. Try a wider date range.' : 'Loads show here once they are mixed on the Mixer Tablet or entered by the office.',
+      }}
+      csv={{ filename: `field_blend_report_${season}` }}
+    />
+  );
+}

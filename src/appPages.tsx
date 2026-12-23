@@ -103,6 +103,7 @@ const Jobs = lazy(() => import('./pages/Jobs'));
 const JobDetailRoute = lazy(() => import('./components/JobDetailRoute'));
 const DispatchBoard = lazy(() => import('./pages/DispatchBoard'));
 const FieldView = lazy(() => import('./pages/FieldView'));
+const FieldSeasonReports = lazy(() => import('./pages/FieldSeasonReports'));
 const ApplicatorPhone = lazy(() => import('./pages/ApplicatorPhone'));
 const MixerTablet = lazy(() => import('./pages/MixerTablet'));
 const MonthEndClose = lazy(() => import('./pages/MonthEndClose'));
@@ -256,6 +257,11 @@ export const APP_PAGES = [
     // Phone/mobile applicator field view (#38) — read-only "my jobs" cards.
     key: 'field', label: 'Field Crew View', category: 'Spray Fields', roles: ['admin', 'sales_rep', 'applicator'],
     routes: [{ path: 'field', element: <FieldView /> }],
+  },
+  {
+    // Season acres by service and grower, and the field load (blend) report.
+    key: 'field-season-reports', label: 'Season Acres & Blend Reports', category: 'Spray Fields', roles: ['admin', 'sales_rep'],
+    routes: [{ path: 'field-season-reports', element: <FieldSeasonReports /> }],
   },
   {
     key: 'applicator-phone', label: 'Applicator Phone', category: 'Spray Fields', roles: ['admin', 'applicator'],

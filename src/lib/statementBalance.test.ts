@@ -243,6 +243,31 @@ describe('getStatementAccountPosition activity rows (T2.1)', () => {
   });
 });
 
+describe('getStatementAccountPosition share and job figures (Sol round 2)', () => {
+  const tx = (extra: Record<string, unknown>) => ({
+    invoice_number: 'INV-1', total_amount_cents: 500, balance_cents: 500, activity: [], finance_charge_cents: 0, shares: [], job: null, ...extra,
+  });
+  const payload = (t: unknown) => ({ ...base, transactions: [t] }) as unknown as DetailedStatementData;
+  const share = (amount_cents: unknown) => ({ customer_id: 'c', customer_name: 'ZZ (fake)', amount_cents, price_per_acre_cents: null });
+
+  it('accepts whole-cent and null (another grower\'s private) amounts', () => {
+    expect(() => getStatementAccountPosition(payload(tx({
+      shares: [share(500), share(null)],
+      job: { acres: 40, shares: [{ ...share(500), share_pct: 40, acres: 16 }, { ...share(null), share_pct: 60, acres: 24 }] },
+    })))).not.toThrow();
+  });
+
+  it.each([
+    ['a share amount in fractional cents', tx({ shares: [share(500.5), share(null)] })],
+    ['a share amount beyond the safe range', tx({ shares: [share(Number.MAX_SAFE_INTEGER + 2)] })],
+    ['a job share amount as text', tx({ job: { acres: 40, shares: [{ ...share('500'), share_pct: 40, acres: 16 }] } })],
+    ['a job block with no share list', tx({ job: { acres: 40 } })],
+    ['a fractional finance charge', tx({ finance_charge_cents: 1.5 })],
+  ])('refuses %s', (_label, bad) => {
+    expect(() => getStatementAccountPosition(payload(bad))).toThrow(/balance disclosure is not ready/);
+  });
+});
+
 describe('statementAging4 (the stub\'s four buckets)', () => {
   it('folds 90-119 and 120+ into 90+ and totals the five buckets', () => {
     expect(statementAging4({

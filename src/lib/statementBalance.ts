@@ -15,6 +15,15 @@ const activityAddsUp = (tx: DetailedStatementData['transactions'][number]) =>
   // Summed exactly: each amount is a safe integer, but a running JS-number sum of large ones can round.
   BigInt(tx.total_amount_cents) + tx.activity.reduce((sum, row) => sum + BigInt(row.amount_cents), 0n) === BigInt(tx.balance_cents);
 
+const centsOrNull = (value: unknown) => value == null || isCents(value);
+
+/** Every money figure the PDF prints from a row's shares, job block and finance charge is whole safe cents (null
+ *  is another grower's private amount). Nothing is summed from them. */
+const splitFiguresAreCents = (tx: DetailedStatementData['transactions'][number]) =>
+  (tx.shares ?? []).every((s) => centsOrNull(s?.amount_cents) && centsOrNull(s?.price_per_acre_cents)) &&
+  (tx.job == null || (Array.isArray(tx.job.shares) && tx.job.shares.every((s) => centsOrNull(s?.amount_cents)))) &&
+  centsOrNull(tx.finance_charge_cents);
+
 /** What the screen asked for; a payload for anything else is refused (never printed). */
 export type StatementRequest = { customerId: string; asOfDate: string; mode: 'summary' | 'detailed' };
 
@@ -42,6 +51,7 @@ export function getStatementAccountPosition(data: DetailedStatementData, request
     BigInt(gross) - BigInt(credits) - BigInt(prepay) !== BigInt(due) ||
     BigInt(data.net_account_position_cents) !== BigInt(gross) - BigInt(credits) ||
     !(data.transactions ?? []).every(activityAddsUp) ||
+    !(data.transactions ?? []).every(splitFiguresAreCents) ||
     (request &&
       (data.customer?.id !== request.customerId ||
         data.as_of_date !== request.asOfDate ||

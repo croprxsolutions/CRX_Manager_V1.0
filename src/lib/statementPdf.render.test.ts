@@ -212,6 +212,50 @@ describe('condensed statement (canvas StmtCondP1/P2)', () => {
     expect(allText).toContain('Payment received: Check #2214 -$10.00');
     expect(allText).not.toContain('Check #2214 \u00b7 2214');
   });
+
+  it('matches references as whole words: an "ACH" reference prints; "#7788" or "# 7788" on a check prints once', async () => {
+    const row = (reference: string, description: string, cents: number, kind: DetailedStatementActivity['kind'] = 'payment'): DetailedStatementActivity => ({
+      kind, date: '2026-08-03', reference, description, amount_cents: cents, is_summary: false,
+    });
+    const data = {
+      ...small,
+      transactions: [invoice('INV-T', '2026-08-01', 2, 10_000, {
+        activity: [
+          row('ACH', 'Payment received: ACH', -1_000),
+          row('#7788', 'Payment received: Check #7788', -2_000),
+          row('# 7789', 'Payment received: Check #7789', -500),
+          row('CM-2026-0021', 'Credit memo CM-2026-0021 applied', -100, 'credit'),
+          row('7788', 'Returned check #7788', 2_000, 'returned_check'),
+        ],
+      })],
+      outstanding_balance_cents: 8_400, open_credit_cents: 0, net_account_position_cents: 8_400, amount_due_cents: 8_400,
+    };
+    const { allText } = await render(data);
+    expect(allText).toContain('Payment received: ACH \u00b7 ACH -$10.00');
+    expect(allText).toContain('Payment received: Check #7788 -$20.00');
+    expect(allText).toContain('Payment received: Check #7789 -$5.00');
+    expect(allText).toContain('Credit memo CM-2026-0021 applied -$1.00');
+    expect(allText).toContain('Returned check #7788 $20.00');
+    expect(allText).not.toContain('\u00b7 7788');
+    expect(allText).not.toContain('\u00b7 # 7789');
+    expect(allText).not.toContain('applied \u00b7 CM');
+  });
+
+  it('a finance-charge invoice (a misc charge) is not shown its own charge again; a linked charge on another invoice is', async () => {
+    const charge = invoice('FC-2026-0007', '2026-08-01', 2, 5_000, {
+      invoice_type: 'misc_charge', description: 'Finance charge', crop_type: null, grower_names: null, finance_charge_cents: 5_000,
+    });
+    const linked = invoice('INV-FC', '2026-08-01', 2, 5_000, {
+      invoice_type: 'chemical_sale', description: 'Chemical Sale', grower_names: null, finance_charge_cents: 1_500,
+    });
+    for (const mode of ['summary', 'detailed'] as const) {
+      const { allText } = await render({ ...small, mode, transactions: [charge, linked], open_credit_cents: 0,
+        outstanding_balance_cents: 10_000, net_account_position_cents: 10_000, amount_due_cents: 10_000 });
+      expect(allText.match(/Finance charges \(not included in Net Due\)/g), mode).toHaveLength(1);
+      expect(allText).toContain('Finance charges (not included in Net Due) $15.00 Net Due (INV-FC): $50.00');
+      expect(allText).toContain('Net Due (FC-2026-0007): $50.00');
+    }
+  });
 });
 
 describe('condensed: an invoice longer than a page', () => {
@@ -245,7 +289,8 @@ describe('full statement (canvas StmtFullP1/P2)', () => {
     total_applied_gl_lb: 103.125, gl_lb_unit: 'GL', unit_price_cents: 1_766, total_cost_cents: cents, is_application_fee: false,
     quantity: 103.125, unit_size: 'GL', product_form: 'liquid', ...extra,
   });
-  const share = (name: string, pct: number, acres: number, cents: number, customerId: string | null = `id-${name}`): DetailedStatementShare => ({
+  // As the database sends them: another payer's amount is null (their pricing is private).
+  const share = (name: string, pct: number, acres: number, cents: number | null, customerId: string | null = `id-${name}`): DetailedStatementShare => ({
     customer_id: customerId, customer_name: name, split_percentage: pct, acres, amount_cents: cents,
     is_primary: false, price_per_acre_cents: null, pricing_note: null,
   });
@@ -260,7 +305,7 @@ describe('full statement (canvas StmtFullP1/P2)', () => {
           epa_registration: null, rate_per_acre: null, total_applied: null, total_applied_gl_lb: null, is_application_fee: true,
           quantity: 412.5, unit_price_cents: 800,
         })],
-        shares: [share('ZZ Test Farms (fake)', 50, 206.25, 369_136, 'customer-render'), share('ZZ Grain LLC (fake)', 30, 123.75, 221_482), share('ZZ Dunn (fake)', 20, 82.5, 147_654)],
+        shares: [share('ZZ Test Farms (fake)', 50, 206.25, 369_136, 'customer-render'), share('ZZ Grain LLC (fake)', 30, 123.75, null), share('ZZ Dunn (fake)', 20, 82.5, null)],
       },
       {
         ...canvasInvoices[6],
@@ -270,22 +315,23 @@ describe('full statement (canvas StmtFullP1/P2)', () => {
     ],
   };
 
-  it('a split job prints the products, the job total, every share and the Net Due', async () => {
+  it('a split job prints the products, this account\'s own share line, every grower\'s share and acres, and the Net Due', async () => {
     const { allText } = await render(full);
     for (const t of [
       'Product EPA Reg Rate / Acre Total Applied Total Applied GL/LB Unit Price Total Cost',
       'Glyphosate 54 (2.5 gal) 100-1001 32.00 OZ 13,200.00 OZ 103.125 GL 17.66/GL $1,821.19',
       'Hagie chemical application', '412.50 AC', '8.00/AC', '$3,300.00',
-      'This account: 50.00% = $3,691.36 (the Amount above)', 'Price per acre: 17.90', 'Whole job (all growers) $7,382.72',
-      'Grower Share Acres Total',
-      'ZZ Test Farms (fake) (this account) 50.00% 206.25 $3,691.36',
-      'ZZ Grain LLC (fake) 30.00% 123.75 $2,214.82',
-      'ZZ Dunn (fake) 20.00% 82.50 $1,476.54',
-      'Total $7,382.72',
+      // $3,691.36 / 206.25 acres = 17.8975 -> 17.90 (this account's own rate)
+      'This account: 50.00% \u00b7 206.25 acres \u00b7 $3,691.36 \u00b7 Price per acre 17.90', 'Whole job: 412.50 acres',
+      'Grower Share Acres',
+      'ZZ Test Farms (fake) (this account) 50.00% 206.25',
+      'ZZ Grain LLC (fake) 30.00% 123.75',
+      'ZZ Dunn (fake) 20.00% 82.50',
       'Payment received: Check #2214 -$3,000.00 Net Due (CS-2026-0104): $691.36',
     ]) {
       expect(allText).toContain(t);
     }
+    for (const t of ['Whole job (all growers)', '$7,382.72', 'Grower Share Acres Total', '$2,214.82', '$1,476.54']) expect(allText, t).not.toContain(t);
   });
 
   it('a chemical sale prints its product table and a Net Due', async () => {
@@ -294,26 +340,11 @@ describe('full statement (canvas StmtFullP1/P2)', () => {
     expect(allText).toContain('Net Due (CS-2026-0195): $872.40');
   });
 
-  it('the price per acre on a split is the whole job over its acres, not this account\'s share', async () => {
-    const { allText } = await render(full);
-    expect(allText).toContain('Price per acre: 17.90'); // $7,382.72 / 412.50 acres
-    expect(allText).not.toContain('Price per acre: 8.95');
-  });
-
-  it('"This account" prints the matched share\'s amount, and claims "the Amount above" only when it is the invoice total', async () => {
-    // One invoice for the whole job: its total is the job, this account's share is half of it.
-    const wholeJob = { ...full.transactions[0], total_amount_cents: 738_272, balance_cents: 438_272, net_due_cents: 438_272 };
-    const { allText } = await render({ ...full, transactions: [wholeJob], outstanding_balance_cents: 438_272, net_account_position_cents: 438_272, prepay_available_cents: 0, amount_due_cents: 438_272 });
-    expect(allText).toContain('This account: 50.00% = $3,691.36');
-    expect(allText).not.toContain('(the Amount above)');
-    expect(allText).not.toContain('This account: 50.00% = $7,382.72');
-  });
-
-  it('no share matching this account: no "This account" line', async () => {
+  it('no share matching this account: no "This account" line, no "(this account)" tag', async () => {
     const { allText } = await render({ ...full, customer: { ...full.customer, id: 'customer-someone-else' } });
     expect(allText).not.toContain('This account:');
     expect(allText).not.toContain('(this account)');
-    expect(allText).toContain('Whole job (all growers) $7,382.72');
+    expect(allText).toContain('Whole job: 412.50 acres');
   });
 
   it('"this account" is matched by customer id, not by farm name', async () => {
@@ -321,14 +352,14 @@ describe('full statement (canvas StmtFullP1/P2)', () => {
     // no customer id never matches, even with the same name.
     const tx = full.transactions[0];
     const sameName = [
-      share('ZZ Test Farms (fake)', 40, 165, 295_309, 'customer-other-same-name'),
+      share('ZZ Test Farms (fake)', 40, 165, null, 'customer-other-same-name'),
       share('ZZ Test Farms (fake)', 35, 144.37, 258_395, 'customer-render'),
-      share('ZZ Test Farms (fake)', 25, 103.13, 184_568, null),
+      share('ZZ Test Farms (fake)', 25, 103.13, null, null),
     ];
     const { allText } = await render({ ...full, transactions: [{ ...tx, shares: sameName }] });
-    expect(allText).toContain('This account: 35.00% = $2,583.95');
+    expect(allText).toContain('This account: 35.00% \u00b7 144.37 acres \u00b7 $2,583.95');
     expect(allText.match(/\(this account\)/g)).toHaveLength(1);
-    expect(allText).toContain('ZZ Test Farms (fake) (this account) 35.00% 144.37 $2,583.95');
+    expect(allText).toContain('ZZ Test Farms (fake) (this account) 35.00% 144.37');
     expect(allText).not.toContain('This account: 40.00%');
 
     const { allText: none } = await render({ ...full, transactions: [{ ...tx, shares: sameName.map((s) => ({ ...s, customer_id: null })) }] });
@@ -366,16 +397,18 @@ describe('full statement (canvas StmtFullP1/P2)', () => {
 });
 
 describe('full statement: a job billed as one invoice per grower (like DB smoke case J)', () => {
-  // This account's invoice carries one 100% share; the job block carries both growers (60% / 40% of 40 acres).
+  // This account's invoice carries one 100% share; the job block carries both growers (60% / 40% of 40 acres), the
+  // other grower's amount null as the database sends it.
   const jobInvoice = invoice('FA-2026-0301', '2026-11-02', 43, 40_002, {
     crop_type: 'Wheat', total_acres: 16, field_names: ['Smith West'], grower_names: ['ZZ Test Farms (fake)'],
+    price_per_acre: 25,
     shares: [{
       customer_id: 'customer-render', customer_name: 'ZZ Test Farms (fake)', split_percentage: 100, acres: 16, amount_cents: 40_002,
       is_primary: true, price_per_acre_cents: null, pricing_note: null,
     }],
     job: {
-      total_cents: 100_005, acres: 40, shares: [
-        { customer_id: 'customer-other', customer_name: 'ZZ Grain LLC (fake)', share_pct: 60, acres: 24, amount_cents: 60_003 },
+      acres: 40, shares: [
+        { customer_id: 'customer-other', customer_name: 'ZZ Grain LLC (fake)', share_pct: 60, acres: 24, amount_cents: null },
         { customer_id: 'customer-render', customer_name: 'ZZ Test Farms (fake)', share_pct: 40, acres: 16, amount_cents: 40_002 },
       ],
     },
@@ -386,43 +419,56 @@ describe('full statement: a job billed as one invoice per grower (like DB smoke 
     aging: { ...small.aging, current_cents: tx.balance_cents },
   });
   const asOf = { mode: 'detailed' as const, as_of_date: '2026-12-15' };
+  const dollars = (text: string) => new Set(text.match(/-?\$[\d,]+\.\d\d/g));
 
-  it('prints the job line and both growers from the job block, this account tagged by id', async () => {
+  it('prints this account\'s own share line, the job acres and both growers\' shares and acres', async () => {
     const { allText } = await render(statementFor(jobInvoice), { ...asOf, show_shares: true });
-    expect(allText).toContain('This account: 40.00% = $400.02 (the Amount above)');
-    expect(allText).toContain('Price per acre: 25.00'); // $1,000.05 / 40 acres
-    expect(allText).toContain('Whole job (all growers) $1,000.05');
-    expect(allText).toContain('ZZ Grain LLC (fake) 60.00% 24.00 $600.03');
-    expect(allText).toContain('ZZ Test Farms (fake) (this account) 40.00% 16.00 $400.02');
-    expect(allText).toContain('Total $1,000.05');
+    expect(allText).toContain('This account: 40.00% \u00b7 16.00 acres \u00b7 $400.02 \u00b7 Price per acre 25.00');
+    expect(allText).toContain('Whole job: 40.00 acres');
+    expect(allText).toContain('Grower Share Acres ZZ Grain LLC (fake) 60.00% 24.00 ZZ Test Farms (fake) (this account) 40.00% 16.00');
     expect(allText).toContain('Net Due (FA-2026-0301): $400.02');
-    expect(allText).not.toContain('Total $400.02');
+    expect(allText).not.toContain('Whole job (all growers)');
   });
 
-  it('Grower shares off: no job line and no share table, for a job block or an invoice with several shares', async () => {
+  it('no dollar figure but this account\'s own appears, even if another grower\'s amount were sent', async () => {
+    const leaky = { ...jobInvoice, job: { ...jobInvoice.job!, shares: jobInvoice.job!.shares.map((s) => ({ ...s, amount_cents: s.amount_cents ?? 60_003 })) } };
+    for (const tx of [jobInvoice, leaky]) {
+      const { allText } = await render(statementFor(tx), { ...asOf, show_shares: true });
+      expect([...dollars(allText)].sort()).toEqual(['$0.00', '$400.02']);
+      expect(allText).not.toMatch(/25\.00\D[^]*25\.00\D[^]*25\.00/); // only this account's own rate, once
+    }
+  });
+
+  it('Grower shares off: this account\'s own price per acre and total only, no other grower', async () => {
     const off = { ...asOf, show_shares: false };
     const { allText } = await render(statementFor(jobInvoice), off);
-    for (const t of ['This account', 'Whole job', 'ZZ Grain LLC', '$600.03', '$1,000.05', 'Price per acre', '(this account)']) {
-      expect(allText, t).not.toContain(t);
-    }
+    expect(allText).toContain('Price per acre: 25.00 Total $400.02');
+    for (const t of ['This account', 'Whole job', 'ZZ Grain LLC', '(this account)', '24.00']) expect(allText, t).not.toContain(t);
     expect(allText).toContain('Net Due (FA-2026-0301): $400.02');
+    // An older invoice carrying both shares: its own rate ($3,691.36 / 165 acres = 22.37), no share line or table.
     const legacy = await render({ ...canvasStatement, mode: 'detailed', transactions: [{ ...canvasInvoices[0], shares: [
       { customer_id: 'customer-render', customer_name: 'ZZ Test Farms (fake)', split_percentage: 40, acres: 165, amount_cents: 369_136, is_primary: true, price_per_acre_cents: null, pricing_note: null },
-      { customer_id: 'customer-other', customer_name: 'ZZ Grain LLC (fake)', split_percentage: 60, acres: 247.5, amount_cents: 553_704, is_primary: false, price_per_acre_cents: null, pricing_note: null },
+      { customer_id: 'customer-other', customer_name: 'ZZ Grain LLC (fake)', split_percentage: 60, acres: 247.5, amount_cents: null, is_primary: false, price_per_acre_cents: null, pricing_note: null },
     ] }], outstanding_balance_cents: 69_136, net_account_position_cents: 69_136, prepay_available_cents: 0, amount_due_cents: 69_136 }, off);
-    for (const t of ['This account', 'Whole job', '$5,537.04', '$9,228.40', '(this account)']) expect(legacy.allText, t).not.toContain(t);
+    expect(legacy.allText).toContain('Price per acre: 22.37');
+    for (const t of ['This account', 'Whole job', '(this account)', '247.50']) expect(legacy.allText, t).not.toContain(t);
   });
 
-  it('price per acre on a split is exact to the cent, rounded half up', async () => {
+  it('price per acre is exact to the cent, rounded half up', async () => {
     expect(perAcreExact(10_005, 10)).toBe('10.01');
     expect(perAcreExact(738_272, 412.5)).toBe('17.90');
     expect(perAcreExact(100_005, 40)).toBe('25.00');
     expect(perAcreExact(0, 10)).toBe('');
+    expect(perAcreExact(null, 10)).toBe('');
     expect(perAcreExact(10_005, null)).toBe('');
     expect(perAcreExact(10_005, 0)).toBe('');
-    const tenAcres = { ...jobInvoice, job: { ...jobInvoice.job!, total_cents: 10_005, acres: 10 } };
+    const own = { customer_id: 'customer-render', customer_name: 'ZZ Test Farms (fake)', share_pct: 40, acres: 10, amount_cents: 10_005 };
+    const tenAcres = invoice('FA-2026-0302', '2026-11-02', 43, 10_005, {
+      crop_type: 'Wheat', total_acres: 10, field_names: ['Smith West'], grower_names: ['ZZ Test Farms (fake)'],
+      job: { acres: 25, shares: [{ ...own, customer_id: 'customer-other', customer_name: 'ZZ Grain LLC (fake)', share_pct: 60, acres: 15, amount_cents: null }, own] },
+    });
     const { allText } = await render(statementFor(tenAcres), { ...asOf, show_shares: true });
-    expect(allText).toContain('Price per acre: 10.01');
+    expect(allText).toContain('Price per acre 10.01');
   });
 });
 
@@ -599,7 +645,7 @@ describe.runIf(process.env.STATEMENT_SAMPLES_DIR)('sample PDFs', () => {
         unit_price_cents: 1_766, total_cost_cents: t.total_amount_cents, is_application_fee: false, quantity: 4, unit_size: 'GL', product_form: 'liquid',
       }],
       shares: t.grower_names && t.grower_names.length > 1 ? t.grower_names.map((n, i) => ({
-        customer_id: i === 0 ? canvasStatement.customer.id : `id-${n}`, customer_name: n, split_percentage: [50, 30, 20][i], acres: 100, amount_cents: i === 0 ? t.total_amount_cents : 100_000,
+        customer_id: i === 0 ? canvasStatement.customer.id : `id-${n}`, customer_name: n, split_percentage: [50, 30, 20][i], acres: 100, amount_cents: i === 0 ? t.total_amount_cents : null,
         is_primary: i === 0, price_per_acre_cents: null, pricing_note: null,
       })) : [],
     })) };

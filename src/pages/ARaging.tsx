@@ -489,8 +489,10 @@ export default function ARaging() {
       header: '',
       render: (r) => (
         <button
-          className="text-crx-green hover:text-crx-green/70 p-1"
+          className="text-crx-green hover:text-crx-green/70 p-1 disabled:cursor-not-allowed disabled:opacity-50"
           title="Print Statement"
+          // One statement request at a time: the dialog closes when a download starts, so no other row opens meanwhile.
+          disabled={printingStatement}
           onClick={(e) => {
             e.stopPropagation();
             openStatementDialog(r.customer_id, r.farm_name, asOfDate);
@@ -610,6 +612,7 @@ export default function ARaging() {
   };
 
   const openStatementDialog = (custId: string, custName: string, defaultDate: string) => {
+    if (printingStatement) return; // another statement is still downloading
     setPrintCustomerId(custId);
     setPrintCustomerName(custName);
     setPrintDefaultDate(defaultDate);
@@ -1469,7 +1472,7 @@ export default function ARaging() {
         open={showStatementDialog}
         onClose={() => setShowStatementDialog(false)}
         onGenerate={handlePrintStatement}
-        loading={printingStatement}
+        // No shared loading flag: the dialog closes when its request starts, so an open dialog never owns a pending one.
         defaultDate={printDefaultDate}
       />
 

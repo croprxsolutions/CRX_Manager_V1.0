@@ -3,16 +3,17 @@
 **Database.** Migration `20270502110000_statement_activity_rows.sql` (local candidate, not applied) adds to every invoice row of `get_detailed_statement_data`:
 
 - `activity`: each check or other payment ("Payment received: Check #2214"), prepayment applied, credit memo applied, write-off, early-pay discount and returned check, oldest first, reductions negative and a returned check positive. The invoice total plus its activity always equals the balance printed. A payment with no payment date is dated the day it was recorded, as on the running statement. A check, and a returned check, prints one "#" whether it was saved with a check number (with or without a "#") or, from Invoice Detail, with only a reference; the reference comes back without the "#". When the records behind one amount do not explain all of it (an imported or hand-edited amount), the rest prints as one undated line at the end ("Earlier payments (not itemised)", "Earlier prepayment applied", "Earlier write-offs and discounts", "Earlier credits applied", or "Balance adjustment" when it adds to what is owed), so a statement never fails because of it.
-- `job`: for a field job billed as one invoice per grower, the whole job across those invoices on this statement's dates: the job's acres (from its saved fields, so thirds of 10 acres read 10.00, not 9.99) and each grower's name, acres and acre share, with an amount only on this customer's own share and no job total or price, or null. The Full layout uses it to print the whole job and every grower's share.
+- `job`: for a field job billed as one invoice per grower, the whole job across those invoices on this statement's dates: the job's acres (from its saved fields, so thirds of 10 acres read 10.00, not 9.99) and each grower's name, acres and acre share, with an amount only on this customer's own share and no job total or price, or null. The Full layout uses it to print the job's acres and every grower's share and acres.
 - `customer_id` on each grower share, so the statement marks "this account" by account, not by farm name. Another grower's share no longer carries its amount: with its acres it would give that grower's private rate, which stays private like their price.
 
 **Statement PDF and dialog.** The statement is rebuilt to the approved design:
 
 - Condensed: one block per open invoice with its activity rows and "Net Due (<invoice>)".
-- Full: the same blocks plus products, price per acre, "Whole job (all growers)" and every grower share on splits.
-- The top aging bar is gone; the stub shows 0-29 / 30-59 / 60-89 / 90+ days and Total open, remit-to and Amount Paid. Later pages repeat the company, farm, page "n of N" and column header; an invoice block that runs over a page says where it continues.
+- Full: the same blocks plus products and price per acre. On a split: this account's own share line (share, acres, amount, its own price per acre), "Whole job: <acres> acres" and a Grower / Share / Acres table; never another grower's amount, a whole-job total or a whole-job rate. With Grower shares off, only this account's own price per acre and total.
+- A finance charge linked to an invoice prints as an information line (not part of its Net Due); a finance-charge invoice itself does not repeat its own charge.
+- The top aging bar is gone; the stub shows 0-29 / 30-59 / 60-89 / 90+ days and Total open, remit-to and Amount Paid. Later pages repeat the company, farm and page "n of N", and the column header on every page that lists invoices; an invoice block that runs over a page (Condensed or Full) says where it continues. When nothing is owed the stub has no payment instruction.
 - The PDF and the emailed statement both label the total "Balance".
-- The statement dialog offers Condensed / Full, an as-of date and grower shares (Full only), and resets to the defaults every time it opens, so a cancelled date never prints.
+- The statement dialog offers Condensed / Full, an as-of date and grower shares (Full only), and resets to the defaults every time it opens, so a cancelled date never prints. On AR Aging one statement downloads at a time: the row Print Statement buttons are disabled until it finishes.
 
 Batch statements (Month End Close, AR Aging) and emailed statements use the same layout.
 

@@ -329,10 +329,15 @@ function invoiceRow(tx: DetailedStatementTransaction): RowInput {
   ];
 }
 
-/** "Payment received: ACH · ACH-397": the row's reference, unless its description already says it ("Check #2214"). */
+/** "Payment received: ACH · ACH-397": the row's reference, unless the description already names it as a whole word:
+ *  "#<ref>" (a check or returned check) or, on a credit row, the memo number itself. Never a substring match: an ACH
+ *  reference "ACH" is not the method label "ACH". */
 function withReference(a: DetailedStatementActivity): string {
-  const ref = a.reference?.trim();
-  return ref && !a.description.includes(ref) ? `${a.description} \u00b7 ${ref}` : a.description;
+  const ref = a.reference?.trim().replace(/^#\s*/, '');
+  if (!ref) return a.description;
+  const words = a.description.split(/\s+/);
+  const said = words.includes(`#${ref}`) || (a.kind === 'credit' && words.includes(ref));
+  return said ? a.description : `${a.description} \u00b7 ${ref}`;
 }
 
 /** The invoice's activity rows (summary rows have no date) and its Net Due. */
@@ -344,9 +349,10 @@ function closingRows(tx: DetailedStatementTransaction): RowInput[] {
     { content: withReference(a), colSpan: 2, styles: rowStyle },
     { content: exactMoney(a.amount_cents), styles: rowStyle },
   ]);
-  // A linked finance charge is shown for information only; it is not part of this invoice's Net Due.
+  // A finance charge linked to this invoice is shown for information only; it is not part of its Net Due. A
+  // finance-charge invoice (a misc charge, linked to its own finance_charges row) IS the charge: no second line.
   const muted = { ...rowStyle, textColor: MUTED };
-  const finance: RowInput[] = tx.finance_charge_cents > 0 ? [[
+  const finance: RowInput[] = tx.finance_charge_cents > 0 && tx.invoice_type !== 'misc_charge' ? [[
     { content: 'FIN', styles: muted },
     { content: '', styles: muted },
     { content: 'Finance charges (not included in Net Due)', colSpan: 2, styles: muted },
@@ -428,9 +434,9 @@ function drawFullInvoice(ctx: Ctx, tx: DetailedStatementTransaction, startY: num
   ctx.continuing = { tx, page: pageNo(ctx.doc) };
   if (tx.items?.length) y = drawItems(ctx, tx, y + 4);
   const split = splitOf(tx);
-  // Grower shares off: no split figures at all (this account's share against the whole job reveals the others').
-  if (!split) y = drawJobLine(ctx, tx, null, y);
-  else if (ctx.showShares) y = drawShares(ctx, split, drawJobLine(ctx, tx, split, y));
+  // Grower shares on: this account's own share line and the growers' shares and acres. Off: only this account's
+  // own price per acre and total, as for a one-payer invoice.
+  y = split && ctx.showShares ? drawShares(ctx, split, drawSplitLine(ctx, tx, split, y)) : drawJobLine(ctx, tx, split, y);
   y = drawInvoiceBlock(ctx, closingRows(tx), y + 2);
   ctx.continuing = null;
   return y;
@@ -540,12 +546,9 @@ function drawItems(ctx: Ctx, tx: DetailedStatementTransaction, y: number): numbe
   });
 }
 
-/** One grower's line of a split job. */
-type ShareRow = {
-  customerId: string | null; name: string; note: string | null; pct: number | null; acres: number | null; cents: number;
-  perAcreCents: number | null;
-};
-type Split = { totalCents: number; acres: number | null; rows: ShareRow[] };
+/** One grower's line of a split job. Another grower's amount is private (the database sends null). */
+type ShareRow = { customerId: string | null; name: string; note: string | null; pct: number | null; acres: number | null; cents: number | null };
+type Split = { acres: number | null; rows: ShareRow[] };
 
 /** The job this invoice belongs to: the database's job block when present (the current billing flows post one
  *  invoice per grower, each with one 100% share), else an older invoice that carries several shares itself; null
@@ -553,78 +556,87 @@ type Split = { totalCents: number; acres: number | null; rows: ShareRow[] };
 function splitOf(tx: DetailedStatementTransaction): Split | null {
   if (tx.job) {
     return {
-      totalCents: tx.job.total_cents,
       acres: tx.job.acres,
       rows: tx.job.shares.map((s) => ({
-        customerId: s.customer_id, name: s.customer_name, note: null, pct: s.share_pct, acres: s.acres, cents: s.amount_cents, perAcreCents: null,
+        customerId: s.customer_id, name: s.customer_name, note: null, pct: s.share_pct, acres: s.acres, cents: s.amount_cents,
       })),
     };
   }
   if ((tx.shares?.length ?? 0) < 2) return null;
   return {
-    totalCents: tx.shares.reduce((sum, s) => sum + s.amount_cents, 0),
     acres: tx.total_acres,
     rows: tx.shares.map((s) => ({
-      customerId: s.customer_id, name: s.customer_name, note: s.pricing_note, pct: s.split_percentage, acres: s.acres,
-      cents: s.amount_cents, perAcreCents: s.price_per_acre_cents,
+      customerId: s.customer_id, name: s.customer_name, note: s.pricing_note, pct: s.split_percentage, acres: s.acres, cents: s.amount_cents,
     })),
   };
 }
 
 // By id only: two growers can share a farm name. A share with no customer_id is never this account.
 const isThisAccount = (ctx: Ctx, customerId: string | null) => customerId != null && customerId === ctx.data.customer.id;
+const mineOf = (ctx: Ctx, split: Split | null) => split?.rows.find((r) => isThisAccount(ctx, r.customerId));
 
 /** Dollars per acre to the cent from exact cents, rounded half up like the database's numeric rounding
  *  ($100.05 over 10 acres is 10.01); '' when there are no acres. Acres are numeric(12,2). */
-export function perAcreExact(cents: number, acres: number | null): string {
+export function perAcreExact(cents: number | null, acres: number | null): string {
   const hundredths = acres != null ? Math.round(acres * 100) : 0;
-  if (cents <= 0 || hundredths <= 0) return '';
+  if (cents == null || cents <= 0 || hundredths <= 0) return '';
   const h = BigInt(hundredths);
   return formatExactCents((2n * BigInt(cents) * 100n + h) / (2n * h)).replace('$', '');
 }
 
-/** "This account: 50.00% = $3,691.36 (the Amount above)" · "Price per acre" · "Whole job (all growers)" or "Total". */
+/** This account's own price per acre: its share's amount over its acres on a split, else the invoice's. */
+function ownPerAcre(ctx: Ctx, tx: DetailedStatementTransaction, split: Split | null): string {
+  if (tx.invoice_type !== 'field_application') return '';
+  const mine = mineOf(ctx, split);
+  if (split && mine) return perAcreExact(mine.cents, mine.acres);
+  return tx.price_per_acre && tx.price_per_acre > 0 ? fmtNum(tx.price_per_acre) : '';
+}
+
+/** One-payer invoice, or a split with Grower shares off: "Price per acre" (this account's own) and "Total". */
 function drawJobLine(ctx: Ctx, tx: DetailedStatementTransaction, split: Split | null, y: number): number {
-  const mine = split?.rows.find((r) => isThisAccount(ctx, r.customerId));
-  // "The Amount above" only when this account's share is the invoice's own total (one invoice per grower).
-  const left = mine
-    ? `This account: ${mine.pct != null ? `${fmtNum(mine.pct)}% = ` : ''}${exactMoney(mine.cents)}${mine.cents === tx.total_amount_cents ? ' (the Amount above)' : ''}`
-    : '';
-  // A split prints the whole job's price per acre (canvas: $7,382.72 / 412.50 = 17.90), for display only.
-  const perAcre = split ? perAcreExact(split.totalCents, split.acres) : tx.price_per_acre && tx.price_per_acre > 0 ? fmtNum(tx.price_per_acre) : '';
-  const middle = tx.invoice_type === 'field_application' && perAcre ? `Price per acre: ${perAcre}` : '';
-  const right = split ? `Whole job (all growers) ${exactMoney(split.totalCents)}` : `Total ${exactMoney(tx.total_amount_cents)}`;
+  const perAcre = ownPerAcre(ctx, tx, split);
   return drawTable(ctx, y, {
     margin: ITEM_TABLE.margin,
-    body: [[left, middle, right]],
+    body: [['', perAcre ? `Price per acre: ${perAcre}` : '', `Total ${exactMoney(tx.total_amount_cents)}`]],
     styles: { fontSize: 7.5, cellPadding: 2.5 },
     columnStyles: { 0: { cellWidth: 'auto' }, 1: { halign: 'center', cellWidth: 120 }, 2: { halign: 'right', cellWidth: 150 } },
   });
 }
 
+/** A split with Grower shares on: "This account: 40.00% · 16.00 acres · $400.02 · Price per acre 25.00" and
+ *  "Whole job: 40.00 acres". Never another grower's amount, a job total or a job rate (other growers' pricing is
+ *  private). */
+function drawSplitLine(ctx: Ctx, tx: DetailedStatementTransaction, split: Split, y: number): number {
+  const mine = mineOf(ctx, split);
+  const perAcre = ownPerAcre(ctx, tx, split);
+  const own = mine ? [
+    mine.pct != null ? `${fmtNum(mine.pct)}%` : '',
+    mine.acres != null ? `${fmtNum(mine.acres)} acres` : '',
+    mine.cents != null ? exactMoney(mine.cents) : '',
+    perAcre ? `Price per acre ${perAcre}` : '',
+  ].filter(Boolean) : [];
+  return drawTable(ctx, y, {
+    margin: ITEM_TABLE.margin,
+    body: [[own.length ? `This account: ${own.join(' \u00b7 ')}` : '', split.acres ? `Whole job: ${fmtNum(split.acres)} acres` : '']],
+    styles: { fontSize: 7.5, cellPadding: 2.5 },
+    columnStyles: { 0: { cellWidth: 'auto' }, 1: { halign: 'right', cellWidth: 150 } },
+  });
+}
+
+/** Grower / Share / Acres: names, shares and acres only (no amounts, no rates). */
 function drawShares(ctx: Ctx, split: Split, y: number): number {
-  const perAcre = split.rows.some((r) => r.perAcreCents != null);
-  const total = split.rows.reduce((sum, r) => sum + r.cents, 0);
-  const totalStyle = { fontStyle: 'bold' as const, lineWidth: { top: 0.75 }, lineColor: RULE_MID };
   return drawTable(ctx, y, {
     margin: { left: ctx.pageW - M - 330, right: M, top: CONT_TOP, bottom: BOTTOM },
     pageBreak: 'avoid',
-    head: [['Grower', ...(perAcre ? ['$/Acre'] : []), 'Share', 'Acres', 'Total']],
-    body: [
-      ...split.rows.map((r) => [
-        `${r.name}${isThisAccount(ctx, r.customerId) ? ' (this account)' : ''}${r.note ? `\n${r.note}` : ''}`,
-        ...(perAcre ? [r.perAcreCents != null ? exactMoney(r.perAcreCents) : ''] : []),
-        r.pct != null ? `${fmtNum(r.pct)}%` : '',
-        r.acres != null ? fmtNum(r.acres) : '',
-        exactMoney(r.cents),
-      ]),
-      [{ content: 'Total', colSpan: perAcre ? 4 : 3, styles: totalStyle }, { content: exactMoney(total), styles: { ...totalStyle, halign: 'right' } }],
-    ],
+    head: [['Grower', 'Share', 'Acres']],
+    body: split.rows.map((r) => [
+      `${r.name}${isThisAccount(ctx, r.customerId) ? ' (this account)' : ''}${r.note && isThisAccount(ctx, r.customerId) ? `\n${r.note}` : ''}`,
+      r.pct != null ? `${fmtNum(r.pct)}%` : '',
+      r.acres != null ? fmtNum(r.acres) : '',
+    ]),
     styles: { fontSize: 7.5, cellPadding: 2.5 },
     headStyles: { fillColor: HEAD_BG, fontStyle: 'bold', fontSize: 7 },
-    columnStyles: perAcre
-      ? { 0: { cellWidth: 'auto' }, 1: { halign: 'right', cellWidth: 45 }, 2: { halign: 'right', cellWidth: 45 }, 3: { halign: 'right', cellWidth: 45 }, 4: { halign: 'right', cellWidth: 60 } }
-      : { 0: { cellWidth: 'auto' }, 1: { halign: 'right', cellWidth: 50 }, 2: { halign: 'right', cellWidth: 50 }, 3: { halign: 'right', cellWidth: 65 } },
+    columnStyles: { 0: { cellWidth: 'auto' }, 1: { halign: 'right', cellWidth: 60 }, 2: { halign: 'right', cellWidth: 70 } },
   });
 }
 

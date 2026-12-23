@@ -386,7 +386,7 @@ BEGIN
 
   -- P26 (20270206130000, held stock never reads as free): one booking.
   --   _a Maybe at +60: product 28 (100), 29 (100), 30 (100), 33 (20); _b Firm at +400: product 31 (100);
-  --   _c Firm, no date: product 32 (50); _d pre_plant, Likely, needed Dec 31 this year: product 34 (5);
+  --   _c Firm, no date: product 32 (50); _d pre_plant, Maybe, needed Dec 31 this year: product 34 (5);
   --   _e Firm at +30: product 35 (40), 37 (50), 38 (0); _f Maybe at +10: product 37 (50).
   -- On hand: 28 100, 29 none, 30 60, 31 100, 32 50, 33 30, 35 100, 36 100, 37 50.
   -- Open orders needed today: 28 100, 31 100, 35 60, 36 100. Product 36: an active job at +5 of 100 (no booking).
@@ -1006,7 +1006,7 @@ BEGIN
   v_n := v_n + 1;
 
   -- P26 (rewritten for the #1989 redesign): the booking's own holds are never read; its lines are the reservation,
-  -- Firm (and orders, jobs) first, then Likely, then Maybe.
+  -- Firm (and orders, jobs) first, then Maybe.
   SELECT quote_id INTO v_q FROM smk_pp_bookings WHERE tag = 'P26';
   -- a: 100 on hand, a Maybe 100 and an order of 100 today: the order takes the shelf first; Maybe shown; nothing to buy.
   SELECT e INTO v_x FROM jsonb_array_elements(v_plan->'products') e WHERE (e->>'product_id')::uuid = v_p[28];

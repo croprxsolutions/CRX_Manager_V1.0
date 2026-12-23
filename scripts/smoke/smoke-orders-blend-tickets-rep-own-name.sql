@@ -411,17 +411,19 @@ BEGIN
   END IF;
 
   -- 6. A blend ticket no longer becomes an order (20261107050000): the conversion is refused for a rep,
-  --    on another rep's ticket and on an unassigned one, and for an admin, and writes no order.
-  FOR v_i IN 1..3 LOOP
+  --    on another rep's ticket, an unassigned one and their own, and for an admin, and writes no order.
+  FOR v_i IN 1..4 LOOP
     IF v_i = 3 THEN
+      UPDATE public.blend_tickets SET salesman_id = v_rep WHERE id = v_tickets[5];
+    ELSIF v_i = 4 THEN
       PERFORM set_config('request.jwt.claims',
         json_build_object('sub', v_admin, 'role', 'authenticated')::text, true);
       PERFORM set_config('request.jwt.claim.sub', v_admin::text, true);
     END IF;
     BEGIN
       v_json := public.create_order_from_blend_ticket(
-        CASE WHEN v_i = 2 THEN v_tickets[5] ELSE v_tickets[4] END, 'E2E-RSN-6-' || v_i || '-' || v_suffix, v_today, NULL,
-        CASE WHEN v_i = 3 THEN v_admin ELSE v_rep END, 'e2e-rsn-order-' || v_i || '-' || v_suffix);
+        CASE WHEN v_i IN (2, 3) THEN v_tickets[5] ELSE v_tickets[4] END, 'E2E-RSN-6-' || v_i || '-' || v_suffix, v_today, NULL,
+        CASE WHEN v_i = 4 THEN v_admin ELSE v_rep END, 'e2e-rsn-order-' || v_i || '-' || v_suffix);
       RAISE EXCEPTION 'SMOKE_FAIL: a blend ticket was converted into an order (case %): %', v_i, v_json;
     EXCEPTION WHEN OTHERS THEN
       GET STACKED DIAGNOSTICS v_err = MESSAGE_TEXT;

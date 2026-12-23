@@ -77,6 +77,14 @@ describe('addSummaryTotals', () => {
     expect(c.totalAmountCents).toBe(35000);
     expect(c.balanceCents).toBe(35000);
   });
+
+  it('adds what was paid, prepaid, written off and discounted on both sides', () => {
+    const a = { count: 1, totalAmountCents: 10000, paidAmountCents: 2500, prepayAppliedCents: 500, writeOffCents: 100, discountEarnedCents: 50, balanceCents: 6900 };
+    const b = { count: 2, totalAmountCents: 30000, paidAmountCents: 4000, prepayAppliedCents: 700, writeOffCents: 30, discountEarnedCents: 9, balanceCents: 25270 };
+    expect(addSummaryTotals(a, b)).toEqual({
+      count: 3, totalAmountCents: 40000, paidAmountCents: 6500, prepayAppliedCents: 1200, writeOffCents: 130, discountEarnedCents: 59, balanceCents: 32170,
+    });
+  });
 });
 
 describe('buildCustomerInvoiceSummary', () => {

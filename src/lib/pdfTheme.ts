@@ -30,11 +30,11 @@ export function ensureRoom(doc: Doc, y: number, needed: number, margin: number):
   return y;
 }
 
-/** Draws text lines one by one, starting a new page whenever the next line won't fit. Returns the y after the last. */
-export function drawLinesAcrossPages(doc: Doc, lines: string[], x: number, y: number, lineHeight: number, margin: number): number {
+/** Draws text lines one by one at the left margin, starting a new page whenever the next line won't fit. Returns the y after the last. */
+export function drawLinesAcrossPages(doc: Doc, lines: string[], y: number, lineHeight: number, margin: number): number {
   for (const line of lines) {
     y = ensureRoom(doc, y, lineHeight, margin);
-    doc.text(line, x, y);
+    doc.text(line, margin, y);
     y += lineHeight;
   }
   return y;

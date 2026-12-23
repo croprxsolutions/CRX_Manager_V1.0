@@ -144,10 +144,10 @@ function drawNotes(doc: JsPDFWithAutoTable, data: PickListData, margin: number, 
   doc.setTextColor(...GRAY);
   y += 14;
   // Line by line: notes taller than a page carry on over the break (Sol r1 re-review).
-  if (noteLines.length) y = drawLinesAcrossPages(doc, noteLines, margin, y, 12, margin) + 6;
+  if (noteLines.length) y = drawLinesAcrossPages(doc, noteLines, y, 12, margin) + 6;
   if (programLines.length) {
     doc.setFont('helvetica', 'italic');
-    y = drawLinesAcrossPages(doc, programLines, margin, y, 12, margin) + 6;
+    y = drawLinesAcrossPages(doc, programLines, y, 12, margin) + 6;
   }
   return y;
 }

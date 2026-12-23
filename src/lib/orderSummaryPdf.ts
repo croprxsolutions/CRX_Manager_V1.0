@@ -175,7 +175,7 @@ function renderOrderSummaryPage(
     doc.setFont('helvetica', 'normal');
     doc.setTextColor(...GRAY);
     // Line by line: notes taller than a page carry on over the break (Sol r1 re-review).
-    y = drawLinesAcrossPages(doc, lines, margin, y + 14, 12, margin) + 10;
+    y = drawLinesAcrossPages(doc, lines, y + 14, 12, margin) + 10;
   }
 
   // Footer on every page of this order (a batch adds each order on its own pages).

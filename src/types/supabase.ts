@@ -12710,6 +12710,7 @@ export type Database = {
           changed_by: string | null
           from_level: string | null
           id: number
+          item_id: string | null
           quote_id: string
           section_id: string
           section_name: string
@@ -12721,6 +12722,7 @@ export type Database = {
           changed_by?: string | null
           from_level?: string | null
           id?: never
+          item_id?: string | null
           quote_id: string
           section_id: string
           section_name: string
@@ -12732,6 +12734,7 @@ export type Database = {
           changed_by?: string | null
           from_level?: string | null
           id?: never
+          item_id?: string | null
           quote_id?: string
           section_id?: string
           section_name?: string

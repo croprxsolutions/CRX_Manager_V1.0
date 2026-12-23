@@ -36,6 +36,6 @@ export function lineLevelErrorMessage(err: unknown): string {
   const message = err && typeof err === 'object' && 'message' in err ? String((err as { message: unknown }).message) : String(err ?? '');
   const known = MESSAGES.find(([pattern]) => pattern.test(message));
   if (known) return known[1];
-  if (/^(LINE_ALREADY_DRAWN|LINE_DRAW_WOULD_MOVE|LINE_UNIT_CHECK|ROLLOVER_LEVELS_AFTER_SEND):/.test(message)) return message.slice(message.indexOf(':') + 1).trim();
+  if (/^(LINE_ALREADY_DRAWN|LINE_DRAW_WOULD_MOVE|LINE_UNIT_CHECK|LINE_PRODUCT_INACTIVE|ROLLOVER_LEVELS_AFTER_SEND):/.test(message)) return message.slice(message.indexOf(':') + 1).trim();
   return sanitizeError(err);
 }

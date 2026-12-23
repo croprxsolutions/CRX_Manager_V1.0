@@ -378,6 +378,26 @@ try {
   assert.equal(Number(dw.warnings[0].short_by), 6, '10 Firm against 4 on hand');
   console.log('[qll] a line in another unit does not go Firm; a Firm line on a draft warns when stock is short');
 
+  // Sol r5 HIGH 2: a turned-off product takes no new Firm line. MED 4: a finished booking with a line set apart from its
+  // section still rolls over (it starts blank).
+  const offP = randomUUID();
+  psql(`BEGIN; ALTER TABLE public.products DISABLE TRIGGER trigger_y_require_governed_product_pricing;
+    INSERT INTO public.products (id, product_name, unit_size, current_cost, tier1_price, inventory_unit, product_form)
+      VALUES ('${offP}', '[QLL ${RUN}] Product 13', 'gal', 3.00, 12.00, 'Gal', 'liquid');
+    ALTER TABLE public.products ENABLE TRIGGER trigger_y_require_governed_product_pricing;
+    INSERT INTO public.inventory (product_id, location, quantity_available, quantity_prebooked, unit_size)
+      VALUES ('${offP}', 'Main Warehouse', 100, 0, 'Gal');
+    COMMIT;`);
+  const oq = book('off', 'maybe', [offP]);
+  psql(`${as(ADMIN)} SELECT set_config('app.product_active_rpc', 'on', true); UPDATE public.products SET is_active = false WHERE id = '${offP}'; COMMIT;`);
+  refused(setLevels(REP, oq, [{ item_id: lineIds(oq)[0], level: 'firm' }]), 'LINE_PRODUCT_INACTIVE', 'a turned-off product');
+  psql(`${as(ADMIN)} SELECT set_config('app.product_active_rpc', 'on', true); UPDATE public.products SET is_active = true WHERE id = '${offP}'; COMMIT;`);
+  must(setLevels(REP, oq, [{ item_id: lineIds(oq)[0], level: 'firm' }]), 'Firm once the product is on again');
+  psql(`${as(ADMIN)} UPDATE public.quotes SET status = 'expired' WHERE id = '${oq}'; COMMIT;`);
+  const oRolled = must(rpc(REP, `public.rollover_quote_to_season('${oq}', 2028, '${REP}', '${key('roll-finished')}')`), 'rollover of a finished booking').quote_id;
+  assert.equal(scalar(`SELECT string_agg(COALESCE(confidence, '-'), ',') FROM public.quote_items WHERE quote_id = '${oRolled}';`), '-');
+  console.log('[qll] a turned-off product does not go Firm; a finished booking with a Firm line rolls over blank');
+
   // ---- ROLLBACK.
   const reversed = applyText('reverse.sql', readFileSync(REVERSE, 'utf8'));
   assert.equal(reversed.status, 0, reversed.output);

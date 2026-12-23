@@ -888,7 +888,6 @@ DECLARE
   v_new_quote_number text;
   v_section RECORD;
   v_new_section_id uuid;
-  v_new_item_id uuid;
   v_item RECORD;
   v_tier_price numeric;
   v_current_cost numeric;
@@ -945,6 +944,8 @@ BEGIN
     JOIN quote_sections qs ON qs.id = qi.section_id
     JOIN products pr ON pr.id = qi.product_id
    WHERE qi.quote_id = p_quote_id
+     -- Only an open booking carries its levels over; a finished one starts blank (v_carry below; Sol r5 MED 4).
+     AND v_old_quote.status IN ('draft', 'sent', 'revised')
      AND NULLIF(COALESCE(qi.confidence, qs.confidence), 'none') IS DISTINCT FROM NULLIF(qs.confidence, 'none')
    ORDER BY qs.sort_order, qs.id, qi.sort_order, qi.id
    LIMIT 1;
@@ -1195,7 +1196,7 @@ BEGIN
           v_item.notes, v_tier_price, v_current_cost, v_item.suggested_rate,
           v_item.actual_rate, v_item.rate_unit, v_new_acres,
           v_item.calc_mode, v_item.price_unit, v_new_tun
-        ) RETURNING id INTO v_new_item_id;
+        );
       ELSE
         INSERT INTO quote_items (
           quote_id, section_id, product_id, sort_order, notes,
@@ -1208,7 +1209,7 @@ BEGIN
           -- ROLLOVER KEEPS LEVELS: an undrawn line keeps its quantity too (B7: "plus quantities"); without it a
           -- units_direct line (quantity typed, no rate) came over empty and a Firm section held nothing.
           v_item.calc_mode, v_item.price_unit, v_item.total_units_needed
-        ) RETURNING id INTO v_new_item_id;
+        );
       END IF;
       v_line_pos := v_line_pos + 1;
     END LOOP;
@@ -1611,6 +1612,11 @@ BEGIN
           (SELECT product_name FROM products WHERE id = v_item.product_id),
           COALESCE(initcap(v_from), 'Just quoting');
       END IF;
+      -- A turned-off (off-season) product takes no new Firm commitment (Sol r5 HIGH 2), as Save refuses adding it.
+      IF v_to = 'firm' AND EXISTS (SELECT 1 FROM products p WHERE p.id = v_item.product_id AND p.is_active IS NOT TRUE) THEN
+        RAISE EXCEPTION 'LINE_PRODUCT_INACTIVE: % is turned off, so it can''t be made Firm. Turn it on in Products first.',
+          (SELECT product_name FROM products WHERE id = v_item.product_id) USING ERRCODE = 'P0001';
+      END IF;
       -- A line quoted in a unit other than its product's stock unit holds nothing it can count: Save refuses it, so a
       -- line goes Firm only once it is revised into the stock unit (Sol r4 MED 4).
       IF v_to = 'firm' AND NOT EXISTS (SELECT 1 FROM products p WHERE p.id = v_item.product_id
@@ -1712,7 +1718,7 @@ BEGIN
         ('public._booking_line_remaining(uuid)', 'f6956a56712ab08f680da5f6b9dde4b6'),
         ('public._sync_planned_holds(uuid,uuid)', 'ff34aa519c7c3dc5f5769079c9d8bf1b'),
         ('public.get_purchasing_plan(integer)', 'fc4416dfe078e0ca55b937a770a37a4b'),
-        ('public._rollover_quote_to_season_replay_impl_20261015(uuid,integer,uuid,text)', '09f8aba689570ba5b549a5cd97e49129'),
+        ('public._rollover_quote_to_season_replay_impl_20261015(uuid,integer,uuid,text)', '352133275328e64f17d74d4caaa87ea6'),
         ('public._rollover_firm_qty_20270417(uuid)', '042dedb419d089f693d027407e56de96'),
         ('public.auto_expire_quotes(text)', '39a3ef0f6444e56149feb42bfc66b680')) AS pin(sig, body_md5)
       LEFT JOIN pg_proc p ON p.oid = to_regprocedure(pin.sig)

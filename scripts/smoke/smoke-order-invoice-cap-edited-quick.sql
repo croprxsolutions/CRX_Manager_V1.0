@@ -67,7 +67,9 @@ BEGIN
       FROM public.invoice_items WHERE invoice_id=v_invoice;
     -- 20270416180000: a save may no longer ADD a second line for a product already on the draft. A draft that
     -- already held one stays as saved, so assert the refusal, then make that older shape directly.
-    SELECT max(left(name, 14)) INTO v_schema FROM supabase_migrations.schema_migrations WHERE name ~ '^[0-9]{14}_';
+    IF to_regclass('supabase_migrations.schema_migrations') IS NOT NULL THEN
+      SELECT max(left(name, 14)) INTO v_schema FROM supabase_migrations.schema_migrations WHERE name ~ '^[0-9]{14}_';
+    END IF;
     IF coalesce(v_schema,'99999999999999') >= '20270416180000' THEN  -- the older-schema proofs stop short of it
       BEGIN
         PERFORM public.save_invoice(

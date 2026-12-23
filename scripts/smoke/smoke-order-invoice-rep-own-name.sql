@@ -239,8 +239,11 @@ BEGIN
   );
   -- Since 20270323130000 a whole-order sale draft records the order's salesperson, whoever was named;
   -- the older-schema provers stop short of it and keep the named one.
-  SELECT CASE WHEN max(left(name, 14)) < '20270323130000' THEN v_rep ELSE v_other_rep END INTO v_named
-    FROM supabase_migrations.schema_migrations WHERE name ~ '^[0-9]{14}_';
+  v_named := v_other_rep;
+  IF to_regclass('supabase_migrations.schema_migrations') IS NOT NULL THEN
+    SELECT CASE WHEN max(left(name, 14)) < '20270323130000' THEN v_rep ELSE v_other_rep END INTO v_named
+      FROM supabase_migrations.schema_migrations WHERE name ~ '^[0-9]{14}_';
+  END IF;
   IF (SELECT salesman_id FROM public.invoices WHERE id = v_invoice) IS DISTINCT FROM v_named
      OR (SELECT created_by FROM public.invoices WHERE id = v_invoice) IS DISTINCT FROM v_rep
      OR (SELECT salesman_id FROM public.invoices WHERE id = v_ids[1]) IS DISTINCT FROM v_rep
@@ -358,7 +361,7 @@ BEGIN
     json_build_object('sub', v_rep, 'role', 'authenticated')::text, true);
   PERFORM set_config('request.jwt.claim.sub', v_rep::text, true);
   -- A completion says how the customer confirmed it; the older-schema provers' function has no such argument.
-  IF EXISTS (SELECT 1 FROM pg_proc WHERE oid = to_regproc('public.complete_delivery') AND 'p_evidence' = ANY (proargnames)) THEN
+  IF EXISTS (SELECT 1 FROM pg_proc WHERE proname = 'complete_delivery' AND pronamespace = 'public'::regnamespace AND 'p_evidence' = ANY (proargnames)) THEN
     -- the signature image the screen saves under this delivery and key before it completes
     v_key := 'e2e-own-name-complete-' || v_suffix;
     v_err := 'signatures/' || v_delivery || '/' || left(encode(sha256(convert_to(v_key, 'UTF8')), 'hex'), 32) || '.png';

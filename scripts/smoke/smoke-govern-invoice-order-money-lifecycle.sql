@@ -1449,7 +1449,7 @@ BEGIN
 
   -- One check, one receipt (20270427170000): a second receipt with the same number and amount is refused
   -- until the caller confirms it with the refusal's token (Record Anyway). Older proof schemas have no token.
-  IF EXISTS (SELECT 1 FROM pg_proc WHERE oid = to_regproc('public.allocate_payment')
+  IF EXISTS (SELECT 1 FROM pg_proc WHERE proname = 'allocate_payment' AND pronamespace = 'public'::regnamespace
               AND 'p_confirm_duplicate_token' = ANY (proargnames)) THEN
     BEGIN
       v_result := public.allocate_payment(

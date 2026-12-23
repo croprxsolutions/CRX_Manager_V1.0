@@ -82,10 +82,13 @@ BEGIN
     RAISE EXCEPTION 'SMOKE_SETUP: no active sales_rep profile';
   END IF;
 
+  -- Its own account number: the default draws a real one, which a rollback does not give back.
   INSERT INTO public.customers (
+    account_number,
     farm_name,
     default_commission_split
   ) VALUES (
+    '[SMOKE]-' || left(gen_random_uuid()::text, 13),
     '[SMOKE] Bulk Import Customer ' || v_sfx,
     jsonb_build_object(
       'splits',

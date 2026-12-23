@@ -396,7 +396,12 @@ function setupCases() {
   const legacyPrepay = quick(); legacyPrepay.inv = invoice(legacyPrepay, { cents: 2100 });
   raw(`INSERT INTO public.prepay_credits (id, customer_id, original_amount_cents, balance_cents) VALUES ('${id('99')}', '${CUST}', 500, 0);
     INSERT INTO public.prepay_applications (prepay_credit_id, invoice_id, applied_amount_cents) VALUES ('${id('99')}', '${legacyPrepay.inv.id}', 500);`);
-  cases = { legacyPrepay, repAdminMade, repTied, repBatchOther, repBatchUn, repOtherInv, repUnposted, repBulkOk, repBulkUn, adminUnposted, repOpenUn, splitMoney, one, many, repOwn, repOther, money, bulkA, bulkB, retry, posted, open };
+  // An active payment allocation that names only an invoice line (invoice_id empty), header money zero.
+  const legacyLine = quick(); legacyLine.inv = invoice(legacyLine, { cents: 2200 });
+  raw(`INSERT INTO public.invoice_items (id, invoice_id, description) VALUES ('${id('98')}', '${legacyLine.inv.id}', 'line');
+    INSERT INTO public.allocation_sets (id, entity_type, entity_id, is_active, payment_date) VALUES ('${id('97')}', 'payment', '${id('96')}', true, CURRENT_DATE);
+    INSERT INTO public.invoice_line_allocations (allocation_set_id, invoice_item_id, bill_to_customer_id, split_percentage, amount_cents) VALUES ('${id('97')}', '${id('98')}', '${CUST}', 100, 500);`);
+  cases = { legacyLine, legacyPrepay, repAdminMade, repTied, repBatchOther, repBatchUn, repOtherInv, repUnposted, repBulkOk, repBulkUn, adminUnposted, repOpenUn, splitMoney, one, many, repOwn, repOther, money, bulkA, bulkB, retry, posted, open };
 }
 
 function beforeCase() {
@@ -522,6 +527,10 @@ function unpostedCases() {
   refusedProbe(cancel(c.legacyPrepay.del, ADMIN, 'k-legacy-prepay'), /DELIVERY_CANCEL_INVOICE_HAS_APPLIED_MONEY/, ADMIN);
   assert.equal(state(c.legacyPrepay), 'scheduled/confirmed'); assert.equal(invState(c.legacyPrepay.inv), 'draft:2100:0:0:0:0');
   console.log('[case 19] a draft with a prepay record but zero header money is refused, not zeroed');
+  // 20. an active payment allocation that names only an invoice line also blocks the zeroing; nothing changes.
+  refusedProbe(cancel(c.legacyLine.del, ADMIN, 'k-legacy-line'), /DELIVERY_CANCEL_INVOICE_HAS_APPLIED_MONEY/, ADMIN);
+  assert.equal(state(c.legacyLine), 'scheduled/confirmed'); assert.equal(invState(c.legacyLine.inv), 'draft:2200:0:0:0:0');
+  console.log('[case 20] an active payment allocation that names only an invoice line blocks the cancel too');
   // 14. a rep may not zero another rep's invoice through an unassigned order; the owner and an admin may.
   refusedProbe(cancel(c.repOtherInv.del, REPA, 'k-other-inv'), /DELIVERY_CANCEL_NEEDS_ADMIN/, REPA);
   assert.equal(state(c.repOtherInv), 'scheduled/confirmed'); assert.equal(invState(c.repOtherInv.inv), 'draft:1500:0:0:0:0');

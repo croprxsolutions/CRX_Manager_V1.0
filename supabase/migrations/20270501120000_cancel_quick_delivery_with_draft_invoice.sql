@@ -356,7 +356,8 @@ BEGIN
            AND NOT EXISTS (SELECT 1 FROM write_offs w WHERE w.invoice_id = invoices.id AND w.reversed_at IS NULL)
            AND NOT EXISTS (SELECT 1 FROM prepay_applications pa WHERE pa.invoice_id = invoices.id)
            AND NOT EXISTS (SELECT 1 FROM invoice_line_allocations ila JOIN allocation_sets aset ON aset.id = ila.allocation_set_id
-                            WHERE ila.invoice_id = invoices.id AND aset.entity_type = 'payment' AND aset.is_active);
+                            WHERE (ila.invoice_id = invoices.id OR ila.invoice_item_id IN (SELECT ii.id FROM invoice_items ii WHERE ii.invoice_id = invoices.id))
+                              AND aset.entity_type = 'payment' AND aset.is_active);
         IF NOT FOUND THEN
           RAISE EXCEPTION 'DELIVERY_CANCEL_INVOICE_HAS_APPLIED_MONEY: invoice % has a payment, prepay, write-off or credit recorded on it; reverse that first, then cancel this delivery', v_invoice.invoice_number;
         END IF;
@@ -417,7 +418,7 @@ DO $postflight$
 DECLARE
   v_oid oid := to_regprocedure('public._cancel_delivery_replay_impl_20261015(uuid,text,uuid,text)');
 BEGIN
-  IF (SELECT md5(replace(prosrc, chr(13), '')) FROM pg_proc WHERE oid = v_oid) IS DISTINCT FROM 'd28d2689ecc1051ad78e8727d29849cb'
+  IF (SELECT md5(replace(prosrc, chr(13), '')) FROM pg_proc WHERE oid = v_oid) IS DISTINCT FROM 'd9d06197e1d860c0ead224940c3a087e'
      OR NOT (SELECT prosecdef FROM pg_proc WHERE oid = v_oid)
      OR (SELECT proowner FROM pg_proc WHERE oid = v_oid) IS DISTINCT FROM 'postgres'::regrole
      OR (SELECT proconfig FROM pg_proc WHERE oid = v_oid) IS DISTINCT FROM ARRAY['search_path=public, pg_temp']::text[]

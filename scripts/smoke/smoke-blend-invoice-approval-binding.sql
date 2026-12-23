@@ -191,7 +191,7 @@ BEGIN
   VALUES (v_quote, v_section_c, v_p_t1only, 0, 6.00, 20, 10, 2, 'gal', 'Gal');
   INSERT INTO public.jobs (job_number, customer_id, job_date, status, quote_id, quote_section_id, total_acres)
   VALUES ('E2E-BTP-J4-' || v_suffix, v_customer, v_today, 'scheduled', v_quote, v_section_c, 10) RETURNING id INTO v_job4;
-  -- T8's own job: a ticket cannot leave a job once it is invoiced (20270317250000), and 13. moves T8.
+  -- T8's own job: a ticket cannot leave a job once it is invoiced (20270409190000), and 13. moves T8.
   INSERT INTO public.jobs (job_number, customer_id, job_date, status, quote_id, quote_section_id, total_acres)
   VALUES ('E2E-BTP-J6-' || v_suffix, v_customer, v_today, 'scheduled', v_quote, v_section, 10) RETURNING id INTO v_job6;
 

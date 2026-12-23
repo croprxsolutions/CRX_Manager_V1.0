@@ -16,7 +16,7 @@ const NOTES = [
   'If the service is changed on an open job, acres already sprayed on that job move to the new service.',
   'A field split between growers has one line for each grower, with that grower\'s share of the acres.',
   'Growers are who pays for the field. A field the crew added is listed under the payer saved with it, or the job\'s customer if none was saved.',
-  'If a field\'s payer changes in Field Setup, past acres on jobs with no saved split move to the new payer.',
+  'If a field\'s payer changes in Field Setup, past acres on jobs with no saved split move to the new payer and can differ from an invoice already made.',
   'Product amounts are for the whole pass and repeat on every line of that pass, so do not add them up.',
   '"No tank record" means the pass was logged without a mixed load. Its acres still count.',
   'Acres show two decimals, so shares of a split field can look 0.01 off the total. The spreadsheet has the exact acres.',

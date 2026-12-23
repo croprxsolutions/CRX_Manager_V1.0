@@ -4,7 +4,7 @@
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
-import { MemoryRouter, Route, Routes } from 'react-router-dom';
+import { MemoryRouter, Route, Routes, useNavigate } from 'react-router-dom';
 
 const { mockFrom, mockRpc, mockToast, mockDownloadPickList, mockDownloadSummary, tables } = vi.hoisted(() => ({
   mockFrom: vi.fn(),
@@ -113,9 +113,16 @@ function renderPage(setting: string | null, settingReadFails = false) {
   });
   render(
     <MemoryRouter initialEntries={['/orders/ord-1']}>
+      <GoToOrderB />
       <Routes><Route path="/orders/:id" element={<OrderDetail />} /></Routes>
     </MemoryRouter>,
   );
+}
+
+// Global search / history: the same OrderDetail instance moves to another order.
+function GoToOrderB() {
+  const navigate = useNavigate();
+  return <button type="button" onClick={() => navigate('/orders/ord-2')}>Go to order B</button>;
 }
 
 async function pick(item: string) {
@@ -214,6 +221,26 @@ describe('OrderDetail Print menu (T1.5)', () => {
     expect(await screen.findByRole('dialog', { name: 'Print ORD-2210' })).toBeInTheDocument();
     expect(settingReads).toBe(1);
     expect(screen.getAllByRole('dialog')).toHaveLength(1);
+  });
+
+  // Sol r1 HIGH 1: the dialog never outlives the order it was opened for.
+  it('moving to another order closes the dialog; reopening downloads only the new order', async () => {
+    renderPage('true');
+    await pick('Print with options');
+    expect(await screen.findByRole('dialog', { name: 'Print ORD-2210' })).toBeInTheDocument();
+    await waitFor(() => expect(mockFrom).toHaveBeenCalledWith('products'));
+    tables.singles.orders = { ...ORDER, id: 'ord-2', order_number: 'ORD-3300' };
+    tables.lists.order_items = LINES.map((l) => ({ ...l, order_id: 'ord-2', product_name: `${l.product_name} B` }));
+    fireEvent.click(screen.getByRole('button', { name: 'Go to order B' }));
+    await screen.findAllByText(/ORD-3300/);
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+    await pick('Print with options');
+    expect(await screen.findByRole('dialog', { name: 'Print ORD-3300' })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Download PDF' }));
+    await waitFor(() => expect(mockDownloadSummary).toHaveBeenCalled());
+    const [data] = mockDownloadSummary.mock.calls[0];
+    expect(data.order_number).toBe('ORD-3300');
+    expect(data.items.map((i: { product_name: string }) => i.product_name)).toEqual(['Glyphosate 5.5 B', 'NIS 90 surfactant B']);
   });
 
   it('Print with options opens at ON with the warning when the setting read fails', async () => {

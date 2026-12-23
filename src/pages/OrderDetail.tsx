@@ -450,6 +450,8 @@ export default function OrderDetail() {
 
   useEffect(() => {
     activeOrderIdRef.current = id;
+    // The print dialog never outlives the order it was opened for (Sol r1): its cached PDF data is that order's.
+    setPrintDialogDefault(null);
     editingRef.current = false;
     setEditing(false);
     setNewItems([]);
@@ -694,8 +696,11 @@ export default function OrderDetail() {
     if (openingPrintDialogRef.current) return;
     openingPrintDialogRef.current = true;
     setOpeningPrintDialog(true);
+    const forOrderId = activeOrderIdRef.current;
     try {
       const { showManufacturer, readFailed } = await loadPrintManufacturer();
+      // A reply that lands after the route moved to another order opens nothing.
+      if (activeOrderIdRef.current !== forOrderId) return;
       if (readFailed) toast('warning', PRINT_SETTING_READ_FAILED_DIALOG);
       setPrintDialogDefault(showManufacturer);
     } finally {
@@ -2409,6 +2414,7 @@ export default function OrderDetail() {
       />
 
       <PrintOrderDialog
+        key={order.id}
         open={printDialogDefault !== null}
         onClose={() => setPrintDialogDefault(null)}
         orderNumber={order.order_number}

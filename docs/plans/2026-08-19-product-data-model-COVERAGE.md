@@ -4,7 +4,7 @@
 Opus review grades against, so no reviewer ever has to reconstruct where something was
 addressed.
 
-**Source of truth for the issues themselves:** `2026-08-18-product-data-model-MASTER-RECORD.md` (removed 2026-12-23, [old copy](https://github.com/croprxsolutions/CRX_Manager_V1.0/blob/3b63191458ad159cf7718e2b4454d6e63036d160/docs/plans/2026-08-18-product-data-model-MASTER-RECORD.md))
+**Source of truth for the issues themselves:** `2026-08-18-product-data-model-MASTER-RECORD.md`
 **Source of truth for the packages:** `2026-08-19-product-data-model-BUILD-PLAN.md`
 
 ## How this file is used

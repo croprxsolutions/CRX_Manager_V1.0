@@ -221,6 +221,11 @@ describe('recipeItemDefect', () => {
     expect(recipeItemDefect(mg, 'dry', { inventory_unit: 'Lb' })).toMatch(/cannot be converted to Lb/);
     expect(recipeItemDefect(row, 'liquid', { inventory_unit: 'Gal' })).toBeNull();
   });
+  it('MONEY: refuses a price and total that come to $0.00, as the job does', () => {
+    expect(recipeItemDefect({ ...row, quantity: '0.1', price_per_unit_cents: '1' }, 'liquid')).toMatch(/comes to \$0\.00/);
+    expect(recipeItemDefect({ ...row, quantity: '0.1', price_per_unit_cents: '5' }, 'liquid')).toBeNull();
+    expect(recipeItemDefect({ ...row, quantity: '0.1', price_per_unit_cents: '0' }, 'liquid')).toBeNull();
+  });
   it('STOCK: refuses a total the recipe table would change when it rounds to 2 decimals', () => {
     const totalOnly = { ...row, rate_per_acre: '', driver: 'qty' as const };
     expect(recipeItemDefect({ ...totalOnly, quantity: '0.0469' }, 'liquid')).toMatch(/would change 0\.0469 Gal to 0\.05/);

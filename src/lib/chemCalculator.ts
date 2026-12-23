@@ -322,18 +322,25 @@ function roundedToZeroDefect(row: ChemCalcRow, rate: ExactDecimal | null, quanti
   return null;
 }
 
-/** Mirror of CHEM_QUANTITY_UNVERIFIABLE, and of the invoice's refusal of a priced line that comes to $0.00. */
-function pricedLineDefect(
-  priceText: string | undefined, quantity: ExactDecimal | null, known: { hasRate: boolean; hasAcres: boolean },
-): string | null {
+/** A priced amount that comes to $0.00, which the invoice refuses. Text in, so a recipe can ask too. */
+export function zeroAmountDefect(priceText: string | undefined, quantityText: string): string | null {
   const price = gridDecimal(priceText ?? '');
+  const quantity = gridDecimal(quantityText);
   if (!isPositive(quantity) || !isPositive(price)) return null;
-  if (!known.hasAcres) return 'it has a price and a total but the job has no acres to check the total against. Add the fields treated';
-  if (!known.hasRate) return 'it has a price and a total but no rate per acre to check the total against. Type the rate or re-type the total';
   const amount = multiplyExactDecimal(price, quantity);
   return 2n * amount.coefficient < 10n ** BigInt(amount.scale)
     ? 'its price times its quantity comes to $0.00, and the invoice cannot bill that'
     : null;
+}
+
+/** Mirror of CHEM_QUANTITY_UNVERIFIABLE, and of the invoice's refusal of a priced line that comes to $0.00. */
+function pricedLineDefect(
+  priceText: string | undefined, quantityText: string, known: { hasRate: boolean; hasAcres: boolean },
+): string | null {
+  if (!isPositive(gridDecimal(quantityText)) || !isPositive(gridDecimal(priceText ?? ''))) return null;
+  if (!known.hasAcres) return 'it has a price and a total but the job has no acres to check the total against. Add the fields treated';
+  if (!known.hasRate) return 'it has a price and a total but no rate per acre to check the total against. Type the rate or re-type the total';
+  return zeroAmountDefect(priceText, quantityText);
 }
 
 /**
@@ -359,7 +366,7 @@ export function chemLineEntryDefect(
   if (decimalPlaces(row.rate_per_acre) > 4) return 'its rate has more than 4 decimal places. Round it to 4 or fewer';
   if (decimalPlaces(row.quantity) > 4) return 'its quantity has more than 4 decimal places. Round it to 4 or fewer';
   const roundedAway = known.hasAcres ? roundedToZeroDefect(row, rate, quantity) : null;
-  return roundedAway ?? (row.customer_supplied ? null : pricedLineDefect(row.price_per_unit_cents, quantity, known));
+  return roundedAway ?? (row.customer_supplied ? null : pricedLineDefect(row.price_per_unit_cents, row.quantity, known));
 }
 
 /**
@@ -987,7 +994,7 @@ const NO_HAZARD: ChemBillingHazard = { hazard: false, quantityUnit: '', priceUni
 /** Wording only. The slack is what rounding a rate or a total to 4 decimals can cause, in the rate's unit. */
 function hazardReason(quantity: number, rate: number, acres: number): ChemBillingHazard['reason'] {
   if (!(acres > 0)) return 'no_acres';
-  return Math.abs(quantity - rate * acres) <= 0.0001 + 0.00005 * acres ? 'rate_unit' : 'mismatch';
+  return Math.abs(quantity - rate * acres) <= 0.0001 + Math.min(0.1, 0.00005 * acres) ? 'rate_unit' : 'mismatch';
 }
 
 /**

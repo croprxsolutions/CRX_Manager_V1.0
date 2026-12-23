@@ -18,7 +18,7 @@
 import { stockUnitDefect } from './stockUnitDefect';
 import type { BlendRecipeItem, Product, ProductForm } from '../types';
 import { getStatedTierPriceCents } from './quoteCalc';
-import { chemLineEntryDefect, chemUnitSizes, priceTextInLineUnit, productStockUnit } from './chemCalculator';
+import { chemLineEntryDefect, zeroAmountDefect, chemUnitSizes, priceTextInLineUnit, productStockUnit } from './chemCalculator';
 import { isExactDecimalText, quantityTimesDollarsCents } from './money';
 
 /** localStorage key for the per-browser "last used recipe" shortcut. */
@@ -176,11 +176,11 @@ export function recipeItemDefect(
     if (!row.rate_unit.trim()) return 'its rate has no unit';
     if (!chemUnitSizes(row.rate_unit, row.unit, form)) return `its rate in ${row.rate_unit} cannot be converted to ${row.unit}`;
   }
-  // No acres and no price: a recipe holds neither, so only the numbers themselves are checked.
+  // A recipe has no acres, so the price is checked on its own below.
   const defect = chemLineEntryDefect({ ...row, price_per_unit_cents: '' }, 0, form);
   if (defect) return defect;
-  const unitDefect = stockUnitDefect(row.unit, product, form);
-  if (unitDefect) return unitDefect;
+  const billingDefect = zeroAmountDefect(price, row.quantity) ?? stockUnitDefect(row.unit, product, form);
+  if (billingDefect) return billingDefect;
   return recipeAmountDefect(row.rate_per_acre.trim(), Number(row.quantity), row.unit);
 }
 

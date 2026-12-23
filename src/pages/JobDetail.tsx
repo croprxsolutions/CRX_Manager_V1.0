@@ -4419,6 +4419,27 @@ export default function JobDetail() {
   };
 
   /**
+   * The catalog by id, plus any since-deactivated products in `ids` (allProducts is is_active=true
+   * only), so a loaded recipe or program line still gets its cost, price, form and label data. The
+   * found ones are kept, so later edits to the line can convert its units too.
+   */
+  const productsIncludingDiscontinued = async (ids: string[]): Promise<Map<string, Product>> => {
+    const byId = new Map<string, Product>(allProducts.map((p) => [p.id, p] as const));
+    const missingIds = [...new Set(ids.filter((pid) => pid && !byId.has(pid)))];
+    if (missingIds.length === 0) return byId;
+    try {
+      const { data, error } = await supabase.from('products').select(PRODUCT_COLUMNS).in('id', missingIds);
+      if (error) throw error;
+      const found = await withAdminCosts('products', (data || []) as unknown as Product[], isAdmin);
+      found.forEach((p) => byId.set(p.id, p));
+      keepDiscontinuedProducts(found);
+    } catch (err) {
+      Sentry.captureException(toSentryError(err), { tags: { source: 'fetch', action: 'load_discontinued_products' } });
+    }
+    return byId;
+  };
+
+  /**
    * Load a recipe's products into the in-memory chem rows (client-side).
    *
    * Unlike the old load_recipe_into_job RPC (which DELETEd all job_chemicals
@@ -4441,12 +4462,13 @@ export default function JobDetail() {
         .eq('recipe_id', recipeId)
         .order('sort_order');
       if (error) throw error;
+      const items = (data || []) as BlendRecipeItem[];
+      const byId = await productsIncludingDiscontinued(items.map((it) => it.product_id));
       if (customerIdRef.current !== customerIdAtStart) {
         toast('error', "The job's customer changed while the products were loading. Load them again to price them for this customer.");
         setLoadingRecipe(false);
         return;
       }
-      const items = (data || []) as BlendRecipeItem[];
       if (items.length === 0) {
         toast('error', 'That recipe has no products.');
         setLoadingRecipe(false);
@@ -4456,7 +4478,7 @@ export default function JobDetail() {
       const acres = sumAcres(fieldRows);
       const exactAcres = sumAcresExact(fieldRows) ?? '0';
       const seeds: ChemRow[] = items.map((item, idx) => {
-        const product = allProducts.find((p) => p.id === item.product_id);
+        const product = byId.get(item.product_id);
         const seed = recipeItemToChemRowSeed(item, product, tier);
         // With fields on the job, re-derive quantity = rate × acres so the loaded
         // line reflects THIS job's acreage. With NO fields yet (acres === 0),
@@ -4510,33 +4532,10 @@ export default function JobDetail() {
     const acres = sumAcres(fieldRows);
     const exactAcres = sumAcresExact(fieldRows) ?? '0';
 
-    // Build a product lookup that ALSO includes any since-deactivated products the
-    // program references (allProducts is is_active=true only) so cost/price/REI/PHI
-    // are still correct — otherwise a discontinued line would load at $0 with no
-    // label data (Codex P2). Mirrors the applicator-sheet compliance fetch by id.
-    const byId = new Map(allProducts.map((p) => [p.id, p] as const));
-    const missingIds = [...new Set(program.items.map((it) => it.product_id).filter((id) => id && !byId.has(id)))];
-    if (missingIds.length > 0) {
-      const { data: extra, error: extraErr } = await supabase.from('products').select(PRODUCT_COLUMNS).in('id', missingIds);
-      let extraProducts = (extra || []) as unknown as Product[];
-      let extraCostErr: unknown = null;
-      if (!extraErr) {
-        try {
-          extraProducts = await withAdminCosts('products', extraProducts, isAdmin);
-        } catch (costErr) {
-          extraCostErr = costErr;
-        }
-      }
-      if (extraErr || extraCostErr) {
-        Sentry.captureException(extraErr || extraCostErr, { tags: { source: 'fetch', action: 'load_program_inactive_products' } });
-      } else {
-        extraProducts.forEach((p) => byId.set(p.id, p));
-        keepDiscontinuedProducts(extraProducts);
-      }
-      if (customerIdRef.current !== customerIdAtStart) {
-        toast('error', "The job's customer changed while the products were loading. Load them again to price them for this customer.");
-        return;
-      }
+    const byId = await productsIncludingDiscontinued(program.items.map((it) => it.product_id));
+    if (customerIdRef.current !== customerIdAtStart) {
+      toast('error', "The job's customer changed while the products were loading. Load them again to price them for this customer.");
+      return;
     }
 
     const seeds: ChemRow[] = program.items.map((item, idx) => {
@@ -4883,7 +4882,7 @@ export default function JobDetail() {
         updated[i].phi_days = p.phi_days != null ? p.phi_days.toString() : '';
         // The catalog's rate comes with the unit it is written in, whatever unit the line had, and
         // never replaces a total already typed.
-        const keepsTotal = updated[i].driver !== 'rate' && parseFloat(updated[i].quantity) > 0;
+        const keepsTotal = updated[i].driver === 'qty' || (updated[i].driver !== 'rate' && parseFloat(updated[i].quantity) > 0);
         if (p.rate_per_acre != null && !updated[i].rate_per_acre && !keepsTotal) {
           Object.assign(updated[i], { rate_per_acre: p.rate_per_acre.toString(), rate_unit: p.rate_unit || '', driver: 'rate' });
         }

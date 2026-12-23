@@ -50,7 +50,7 @@ Screens only: no migration, grant, or change to who may act. **PR A** delivers 1
 - A rate or total with more than 4 decimals is refused, not rounded, whoever filled it. Both boxes step by 0.0001.
 - The screen may refuse more than `save_job`, never less.
 
-**Line unit.** Always the stock unit (`inventory_unit`, else `unit_size`). A billable line whose unit cannot convert to the stock unit is refused at save, because the invoice refuses it.
+**Line unit.** Always the stock unit (`inventory_unit`, else `unit_size`). A billable line whose unit cannot convert to the stock unit is refused at save, because the invoice refuses it. So is one whose product has no `inventory_unit`.
 
 **Changing a unit never re-labels a number.**
 - Rate unit: a typed rate **clears** and must be typed again in the new unit, and the total it gave clears with it. The app cannot know whether "2, then pt" means 2 pt or 2 oz, so it does not guess. A total-driven line keeps its total and re-solves the rate (blank until there are acres). A line with no known side keeps its total and clears its rate.
@@ -67,6 +67,7 @@ Screens only: no migration, grant, or change to who may act. **PR A** delivers 1
 **Recipes.** A recipe line keeps its own unit and price; a blank recipe unit stays blank.
 - With a rate: the rate unit loads blank and the line is refused until the person picks it, whether or not it bills, because nothing stored proves it. The message shows the number and the product's usual unit. Picking it keeps the number and works out the total from this job's acres.
 - With a total only: the total is the typed side, and the rate is worked out in the product's usual unit.
+- A discontinued product is looked up before its line loads, for recipes and crop programs alike.
 - The cost is converted to the recipe's unit. The catalog price fallback uses the stock unit. A $0 recipe price still means "no recipe price", as today.
 - "Save as recipe" refuses, naming the line: a blank or unconvertible unit (to the rate's unit or the stock unit), a rate with no unit or of 0, a total that does not match its rate, or a number the job itself could not save. Recipe totals are stored to 2 decimals, so it also refuses a total-only line with more, and a line with a rate whose total would change by more than 0.5%.
 

@@ -98,7 +98,7 @@ const JOB = {
   applied_info: null,
 };
 const PRODUCT = {
-  id: 'prod-1', product_name: 'Herbicide X', is_active: true, unit_size: 'gal', rate_unit: 'gal',
+  id: 'prod-1', product_name: 'Herbicide X', is_active: true, unit_size: 'gal', inventory_unit: 'gal', rate_unit: 'gal',
   current_cost: 5, tier1_price: 10, tier2_price: 9, tier3_price: 7,
 };
 const RECIPE = { id: 'recipe-1', name: 'Spring Mix', is_active: true };
@@ -473,6 +473,35 @@ describe('JobDetail counts, costs and prices a job line in the stock unit (contr
     await waitFor(() => expect(box('Rate/ac').value).toBe('16'));
     expect(box('Total Applied').value).toBe('10');
     expect(rateUnit().value).toMatch(/^fl oz/);
+  });
+
+  it('STOCK: a typed total of 0 is kept too, not replaced by the catalog rate', async () => {
+    serveTables(TIER_1, OUNCES);
+    await openChemicalLine();
+    fireEvent.change(box('Total Applied'), { target: { value: '5' } });
+    fireEvent.change(box('Total Applied'), { target: { value: '0' } });
+    await pickProduct(/Ounce Herbicide/);
+    await waitFor(() => expect(priceInput().value).toBe('2700'));
+    expect(box('Total Applied').value).toBe('0');
+    expect(box('Rate/ac').value).toBe('');
+  });
+
+  it('STOCK: a recipe line for a discontinued product converts as soon as its Rate Unit is picked', async () => {
+    const OLD = { ...OUNCES, id: 'prod-1', is_active: false };
+    serveTables(TIER_1, { ...OUNCES, id: 'prod-other', product_name: 'Other' }, [], JOB_80);
+    const serve = mockFrom.getMockImplementation()!;
+    mockFrom.mockImplementation((table: string) => {
+      const chain = serve(table) as Record<string, unknown>;
+      if (table === 'products') chain.in = () => buildChain({ data: [OLD], error: null });
+      return chain;
+    });
+    await loadRecipe();
+    await waitFor(() => expect(box('Rate/ac').value).toBe('1'));
+    // The recipe has no price of its own, so the discontinued product's catalog price fills in.
+    expect(priceInput().value).toBe('2700');
+    const ounce = Array.from(rateUnit().options).find((o) => /^fl oz/i.test(o.value))!.value;
+    fireEvent.change(rateUnit(), { target: { value: ounce } });
+    expect(box('Total Applied').value).toBe('0.625');
   });
 
   it('a total typed before any fields is kept, and the line asks for the fields', async () => {

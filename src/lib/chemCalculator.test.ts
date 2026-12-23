@@ -1087,6 +1087,9 @@ describe('chemCalculator — job lines counted in the stock unit (contract 2026-
     // A small number near rate × acres is still not rate × acres.
     expect(chemLineBillingHazard({ quantity: '0.05', rate_per_acre: '0.1', rate_unit: 'fl oz', unit: 'Gal' }, 1, 'liquid'))
       .toMatchObject({ hazard: true, reason: 'mismatch' });
+    // Large acreage does not widen it without limit.
+    expect(chemLineBillingHazard({ quantity: '5000.2', rate_per_acre: '1', rate_unit: 'fl oz', unit: 'Gal' }, 5000, 'liquid'))
+      .toMatchObject({ hazard: true, reason: 'mismatch' });
   });
 
   it('STOCK: a total too small for the new line unit goes blank, never 0', () => {
@@ -1103,6 +1106,7 @@ describe('chemCalculator — job lines counted in the stock unit (contract 2026-
     expect(stockUnitDefect('fl oz', { inventory_unit: 'Gal' }, null)).toBeNull();
     expect(stockUnitDefect('Dry oz', { inventory_unit: 'Lb' }, 'dry')).toBeNull();
     expect(stockUnitDefect('Gal', undefined, 'liquid')).toBeNull();
+    expect(stockUnitDefect('Gal', { inventory_unit: null }, 'liquid')).toMatch(/no Inventory Unit/);
   });
 
   it('says to add the fields, not that the total is wrong, when the job has no acres', () => {

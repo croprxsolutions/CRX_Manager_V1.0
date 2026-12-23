@@ -47,7 +47,7 @@ const proofData: JobProofData = {
 const statement = {
   customer: { id: 'c1', farm_name: 'Smith & <Sons>', contact_name: null, account_number: 'A-1', email: 'x@example.test',
     phone: null, billing_address: null, city: null, state: null, zip: null, payment_terms: 'Net 30' },
-  transactions: [{ invoice_number: 'INV-1' }],
+  transactions: [{ invoice_number: 'INV-1', total_amount_cents: 10_000, balance_cents: 10_000, activity: [] }],
   aging: { current_cents: 10_000, days_30_cents: 0, days_60_cents: 0, days_90_cents: 0, over_120_cents: 0 },
   outstanding_balance_cents: 10_000,
   open_credit_cents: 0,
@@ -56,7 +56,7 @@ const statement = {
   amount_due_cents: 10_000,
   as_of_date: '2026-08-03',
   mode: 'summary',
-} as DetailedStatementData;
+} as unknown as DetailedStatementData;
 
 describe('emailContentProblem accepts every email the app builds', () => {
   const payloads = [

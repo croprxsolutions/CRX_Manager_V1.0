@@ -41,6 +41,7 @@ const SHARED_FILES = [
   'lib/fieldsGeojsonCache.ts',
   'lib/jobSourcedFrom.ts',
   'lib/loaderWorksheetFetch.ts',
+  'lib/lotRpc.ts',
   'lib/m9Reversals.ts',
   'lib/marginFloors.ts',
   'lib/ordersPage.ts',
@@ -209,6 +210,7 @@ const COLUMN_CHECK_EXEMPT: Record<string, { sites: number; reason: string }> = {
   'src/lib/customerStatement.ts': { sites: 1, reason: RPC },
   'src/lib/epaBatchFill.ts': { sites: 1, reason: 'the table comes from the readAll(table, ...) helper (ten reads); its unit test checks each table and column' },
   'src/lib/fieldsGeojsonCache.ts': { sites: 1, reason: RPC },
+  'src/lib/lotRpc.ts': { sites: 1, reason: RPC },
   'src/lib/ordersPage.ts': { sites: 1, reason: 'reads through fetchOrdersPage(), an RPC' },
   'src/pages/ARaging.tsx': { sites: 1, reason: RPC },
   'src/pages/AccountsPayable.tsx': { sites: 1, reason: RPC },
@@ -240,6 +242,11 @@ const VIEWS_NOT_IN_REGISTRY: Record<string, string> = {
 // applied live and the registry is regenerated. The check skips them; drop each entry after that regeneration.
 const TABLES_NOT_YET_LIVE: Record<string, string> = {
   money_reversal_lines: 'M9 (migration 20270301180000_m9_refunds_and_returned_checks) creates it; read by src/lib/reconciliation.ts',
+};
+
+// The same for a column a pending migration adds to a live table: 'table.column' and its migration.
+const COLUMNS_NOT_YET_LIVE: Record<string, string> = {
+  'application_records.being_corrected': 'Field 2.5 (migration 20270502010000_field_25_lite_usage_and_corrections) adds it',
 };
 
 // What is checked, per call site (the callback text up to its `.range(`):
@@ -312,7 +319,7 @@ describe('paged list reads only name columns their table has', () => {
       const known = REGISTRY_COLUMNS[site.table] ?? CREW_VIEW_COLUMNS[site.table];
       if (!known) return [`${site.file}:${site.line} table ${site.table} is not in the schema registry`];
       return site.columns
-        .filter((column) => !known.includes(column))
+        .filter((column) => !known.includes(column) && !(`${site.table}.${column}` in COLUMNS_NOT_YET_LIVE))
         .map((column) => `${site.file}:${site.line} ${site.table}.${column}`);
     });
     expect(missing, `paged reads naming a column their table lacks:\n${missing.join('\n')}`).toEqual([]);

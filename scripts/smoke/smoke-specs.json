@@ -1959,7 +1959,7 @@
     },
     "get_detailed_statement_data": {
       "chain": "smoke-detailed-statement-balance-disclosure.sql",
-      "description": "Detailed and batch statement consistency: an overdue-only synthetic customer is included in the month-end batch; a finance-charge invoice exposes linked charge metadata without adding it twice to net_due_cents; gross open invoices, unapplied credit memos, and net account position reconcile exactly; available prepayment and amount due after prepayment (#3629, full cases in prove-statement-prepay-local.mjs) are 0 and equal to net for a customer with no prepay; forged actors and a non-admin empty-result probe raise their exact authorization errors. Synthetic fixtures and candidate function replacements roll back.",
+      "description": "Detailed and batch statement consistency: an overdue-only synthetic customer is included in the month-end batch; a finance-charge invoice counts its charge once (finance_charge_cents 0 since 20270502140000: a charge is linked only to its own invoice) and net_due_cents is its balance; gross open invoices, unapplied credit memos, and net account position reconcile exactly; available prepayment and amount due after prepayment (#3629, full cases in prove-statement-prepay-local.mjs) are 0 and equal to net for a customer with no prepay; forged actors and a non-admin empty-result probe raise their exact authorization errors. Synthetic fixtures and candidate function replacements roll back.",
       "covers": [
         "get_detailed_statement_data",
         "generate_batch_statements"
@@ -1979,6 +1979,19 @@
       ],
       "area": [
         "billing"
+      ]
+    },
+    "statement_activity": {
+      "chain": "smoke-statement-activity.sql",
+      "container_prover": "prove-statement-activity-real-schema.mjs",
+      "container_only": true,
+      "description": "Migration 20270502140000 (T2.1): each statement invoice row carries activity (payments, prepay, credits active at the cutoff, write-offs, early-pay discounts, returned checks), oldest first, and total plus activity equals the balance to the cent on every row; every traced row is listed and what a lever's rows do not explain (a hand-edited paid amount, an uncounted write-off) is one undated summary row; one check paying two invoices lists each share on its own invoice; a returned check puts back prepay it had funded; a past-dated statement lists a credit reversed after its cutoff; voided invoices stay off, the Chem Man opening balance stays on, amount due still nets open credits and prepay, and a sales rep is still refused. Built through the app's own RPCs for a fake farm; every fixture rolls back.",
+      "covers": [
+        "get_detailed_statement_data"
+      ],
+      "area": [
+        "billing",
+        "regression"
       ]
     },
     "delete_rebate_program": {

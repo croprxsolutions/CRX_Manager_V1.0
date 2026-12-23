@@ -20538,6 +20538,10 @@ export type Database = {
         Args: { p_idempotency_key?: string }
         Returns: Json
       }
+      get_application_record_lot_state: {
+        Args: { p_application_record_id: string }
+        Returns: Json
+      }
       get_ar_aging: {
         Args: { p_as_of_date?: string }
         // Manual semantic overlay: KI-95 emits a complete priced row or a flagged all-NULL balance row.
@@ -22955,6 +22959,7 @@ export type Database = {
         Args: {
           p_application_record_id: string
           p_expected_lots: Json
+          p_expected_record_version?: string
           p_idempotency_key?: string
           p_lots: Json
           p_performed_by: string

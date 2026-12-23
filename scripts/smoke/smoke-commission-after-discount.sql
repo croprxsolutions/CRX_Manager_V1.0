@@ -46,7 +46,8 @@
 --   Z  $330.93 posted, the $165.47 row batched, unposted and posted again: the pair still totals $330.93
 --
 -- CONTAINER / LOCAL ONLY: completing deliveries and posting draw invoice numbers; the tax rate and discounts are set
--- inside the rolled-back transaction.
+-- inside the rolled-back transaction. It also turns the commission payout switch (off until M16, 20270309010000) on
+-- inside that transaction, because several cases pay a commission.
 --
 -- HOW TO RUN: execute this whole file as ONE statement. It ALWAYS ends with RAISE EXCEPTION 'SMOKE_PASS_ROLLBACK ...',
 -- so every fixture is rolled back. Any other error text is a failure.
@@ -81,6 +82,11 @@ BEGIN
     RAISE EXCEPTION 'SMOKE_SETUP: needs the M4 switch (20270117140000)';
   END IF;
   UPDATE public.billing_m4_switch SET enabled = true;
+  -- Payouts on for this rolled-back run only (cases F, L, M, Q, S, U-Z batch, post or void a payout).
+  IF to_regprocedure('public._commission_payouts_enabled()') IS NOT NULL THEN
+    EXECUTE $sw$CREATE OR REPLACE FUNCTION public._commission_payouts_enabled() RETURNS boolean LANGUAGE sql STABLE
+      SET search_path TO 'pg_catalog', 'pg_temp' AS $on$ SELECT true $on$$sw$;
+  END IF;
   UPDATE public.app_settings SET setting_value = '7' WHERE setting_key = 'sales_tax_rate';
   SELECT id INTO v_admin FROM profiles WHERE role = 'admin' AND is_active = true ORDER BY created_at LIMIT 1;
   SELECT id INTO v_rep1 FROM profiles WHERE role = 'sales_rep' AND is_active = true ORDER BY created_at, id LIMIT 1;
@@ -328,7 +334,12 @@ BEGIN
   v_got := pg_temp.smk_rows(v_order);
   PERFORM pg_temp.smk_deliver(v_admin, v_order, 100, 'g-' || v_suffix);
   PERFORM pg_temp.smk_post(pg_temp.smk_draft(v_order), 'g-' || v_suffix);
-  IF pg_temp.smk_rows(v_order) IS DISTINCT FROM v_got OR v_got IS DISTINCT FROM '133.69/133.66/133.65|401.00' THEN
+  -- The odd cent is the last listed recipient's (the admin), whatever the names sort to.
+  IF pg_temp.smk_rows(v_order) IS DISTINCT FROM v_got
+     OR (SELECT string_agg(to_char(commission_amount, 'FM999990.00') || '@' || to_char(order_profit, 'FM999990.00'), '/'
+                           ORDER BY array_position(ARRAY[v_rep1, v_rep2, v_admin], recipient_user_id))
+           FROM commissions WHERE order_id = v_order AND deleted_at IS NULL AND status <> 'cancelled')
+        IS DISTINCT FROM '133.69@401.00/133.65@401.00/133.66@401.00' THEN
     v_fails := v_fails || ' (G) an undiscounted sale''s commission moved: ' || COALESCE(v_got, 'none') || ' → ' || COALESCE(pg_temp.smk_rows(v_order), 'none') || ';';
   END IF;
   IF (SELECT count(*) FROM commission_earned_state_ledger) - v_ledger_before <> 3 THEN

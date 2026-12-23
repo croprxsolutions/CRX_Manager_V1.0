@@ -19,6 +19,9 @@
 --        call, still creates the governed split drafts under the order's salesperson when a rep
 --        completes another rep's delivery.
 --
+-- Orders billed whole (1-3, 7) carry zero quantities and orders 4-5 get a past completed delivery,
+-- since only delivered goods can be billed. Disposable database only: it pauses two delivery triggers.
+--
 -- Fixtures: an [E2E]-marked product priced through the governed preview/apply path, two
 -- existing active sales reps, and a customer assigned to the OTHER rep: reps invoice any customer,
 -- Mason 2026-10-13. One DO block, terminal exception -> nothing commits.
@@ -124,8 +127,11 @@ BEGIN
       total_units_needed, total_price, profit, net_margin,
       quantity_delivered, quantity_remaining
     ) VALUES (
+      -- Only delivered goods can be billed (20261029160000), and a whole order is billed only while it
+      -- has no delivery, so the lines of the orders billed that way (1-3 and 7) carry no quantity.
       v_order, v_product, '[E2E] own name line ' || v_i, 10, 5,
-      2, 20, 10, 50, 0, 2
+      CASE WHEN v_i BETWEEN 4 AND 6 THEN 2 ELSE 0 END, CASE WHEN v_i BETWEEN 4 AND 6 THEN 20 ELSE 0 END,
+      CASE WHEN v_i BETWEEN 4 AND 6 THEN 10 ELSE 0 END, 50, 0, CASE WHEN v_i BETWEEN 4 AND 6 THEN 2 ELSE 0 END
     ) RETURNING id INTO v_item;
     IF v_i BETWEEN 4 AND 6 THEN
       INSERT INTO public.order_item_field_allocations (order_item_id, field_id, acres)
@@ -134,6 +140,25 @@ BEGIN
     v_orders := v_orders || v_order;
     v_items := v_items || v_item;
   END LOOP;
+
+  -- The split of orders 4 and 5 needs delivered goods: a completed delivery of their two units each,
+  -- written as past history so that no completion bills them first.
+  IF EXISTS (SELECT 1 FROM pg_trigger WHERE tgname = 'require_delivery_completion_evidence') THEN  -- newer than some prover schemas
+    ALTER TABLE public.deliveries DISABLE TRIGGER require_delivery_completion_evidence;
+  END IF;
+  ALTER TABLE public.delivery_items DISABLE TRIGGER enforce_delivery_items_parent_lock;
+  FOR v_i IN 4..5 LOOP
+    INSERT INTO public.deliveries (delivery_number, order_id, customer_id, status, scheduled_date, signed_by, completed_at, created_by)
+    VALUES ('E2E-OWN-NAME-PAST-' || v_i || '-' || v_suffix, v_orders[v_i], v_customer, 'completed', v_today, '[E2E] history', now(), v_admin)
+    RETURNING id INTO v_delivery;
+    INSERT INTO public.delivery_items (delivery_id, order_item_id, product_id, quantity, quantity_delivered, unit_size)
+    VALUES (v_delivery, v_items[v_i], v_product, 2, 2, 'Gal');
+    UPDATE public.order_items SET quantity_delivered = 2, quantity_remaining = 0 WHERE id = v_items[v_i];
+  END LOOP;
+  ALTER TABLE public.delivery_items ENABLE TRIGGER enforce_delivery_items_parent_lock;
+  IF EXISTS (SELECT 1 FROM pg_trigger WHERE tgname = 'require_delivery_completion_evidence') THEN  -- newer than some prover schemas
+    ALTER TABLE public.deliveries ENABLE TRIGGER require_delivery_completion_evidence;
+  END IF;
 
   PERFORM set_config('request.jwt.claims',
     json_build_object('sub', v_rep, 'role', 'authenticated')::text, true);
@@ -212,7 +237,11 @@ BEGIN
   v_ids := v_ids || public.create_invoice_from_order(
     v_orders[3], v_other_rep, 'chemical_sale', 'e2e-own-name-single-admin-' || v_suffix
   );
-  IF (SELECT salesman_id FROM public.invoices WHERE id = v_invoice) IS DISTINCT FROM v_rep
+  -- Since 20270323130000 a whole-order sale draft records the order's salesperson, whoever was named;
+  -- the older-schema provers stop short of it and keep the named one.
+  SELECT CASE WHEN max(version) < '20270323130000' THEN v_rep ELSE v_other_rep END INTO v_named
+    FROM supabase_migrations.schema_migrations;
+  IF (SELECT salesman_id FROM public.invoices WHERE id = v_invoice) IS DISTINCT FROM v_named
      OR (SELECT created_by FROM public.invoices WHERE id = v_invoice) IS DISTINCT FROM v_rep
      OR (SELECT salesman_id FROM public.invoices WHERE id = v_ids[1]) IS DISTINCT FROM v_rep
      OR (SELECT salesman_id FROM public.invoices WHERE id = v_ids[2]) IS NOT NULL
@@ -328,11 +357,25 @@ BEGIN
   PERFORM set_config('request.jwt.claims',
     json_build_object('sub', v_rep, 'role', 'authenticated')::text, true);
   PERFORM set_config('request.jwt.claim.sub', v_rep::text, true);
-  PERFORM public.complete_delivery(
-    v_delivery, 'Smoke Receiver', v_rep,
-    jsonb_build_object(v_delivery_item::text, 2),
-    NULL, NULL, 'e2e-own-name-complete-' || v_suffix, NULL
-  );
+  -- A completion says how the customer confirmed it; the older-schema provers' function has no such argument.
+  IF EXISTS (SELECT 1 FROM pg_proc WHERE oid = to_regproc('public.complete_delivery') AND 'p_evidence' = ANY (proargnames)) THEN
+    -- the signature image the screen saves under this delivery and key before it completes
+    v_key := 'e2e-own-name-complete-' || v_suffix;
+    v_err := 'signatures/' || v_delivery || '/' || left(encode(sha256(convert_to(v_key, 'UTF8')), 'hex'), 32) || '.png';
+    INSERT INTO storage.objects (bucket_id, name, owner_id, metadata)
+    VALUES ('delivery-signatures', v_err, v_rep::text, '{"size": 1024, "mimetype": "image/png"}'::jsonb);
+    EXECUTE 'SELECT public.complete_delivery($1, ''Smoke Receiver'', $2, $3, NULL, NULL, $4, NULL, ''signature'', $5, p_lines_seen => $6)'
+      USING v_delivery, v_rep, jsonb_build_object(v_delivery_item::text, 2), v_key, v_err,
+        (SELECT jsonb_agg(jsonb_build_object('order_item_id', di.order_item_id, 'product_id', di.product_id,
+                'quantity', di.quantity, 'delivered', di.quantity))
+           FROM public.delivery_items di WHERE di.delivery_id = v_delivery);
+  ELSE
+    PERFORM public.complete_delivery(
+      v_delivery, 'Smoke Receiver', v_rep,
+      jsonb_build_object(v_delivery_item::text, 2),
+      NULL, NULL, 'e2e-own-name-complete-' || v_suffix, NULL
+    );
+  END IF;
   PERFORM set_config('request.jwt.claims',
     json_build_object('sub', v_admin, 'role', 'authenticated')::text, true);
   PERFORM set_config('request.jwt.claim.sub', v_admin::text, true);

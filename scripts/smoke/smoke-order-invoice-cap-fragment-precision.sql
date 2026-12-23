@@ -1,4 +1,32 @@
 -- Disposable historical fixture; delivery measurements retain more than four places.
+-- Fixture rows. prove-order-invoice-delivered-cap-real-schema.mjs seeds these ids itself; elsewhere the
+-- chain makes its own, priced through the app's preview and apply calls.
+DO $setup$
+DECLARE
+  v_admin uuid := '7e320000-0000-4000-8000-000000000001';
+  v_customer uuid := '7e320000-0000-4000-8000-000000000003';
+  v_product uuid := '7e320000-0000-4000-8000-000000000004';
+  v_change jsonb;
+BEGIN
+  IF EXISTS (SELECT 1 FROM public.products WHERE id=v_product) THEN RETURN; END IF;
+  INSERT INTO auth.users (id,email,raw_user_meta_data)
+    VALUES (v_admin,'order-cap-admin@example.invalid','{"full_name":"[PROVER] Admin","role":"admin"}');
+  UPDATE public.profiles SET role='admin',is_active=true WHERE id=v_admin;
+  PERFORM set_config('request.jwt.claims',jsonb_build_object('sub',v_admin,'role','authenticated')::text,true);
+  PERFORM set_config('request.jwt.claim.sub',v_admin::text,true);
+  INSERT INTO public.customers (id,farm_name,is_active) VALUES (v_customer,'[PROVER] Order Cap',true);
+  INSERT INTO public.products (id,product_name,unit_size,product_form,inventory_unit)
+    VALUES (v_product,'[PROVER] Cap Product','Gal','liquid','Gal');
+  v_change := public.preview_product_pricing_changes('product_page',NULL,jsonb_build_array(jsonb_build_object(
+    'product_id',v_product,'row_version',(SELECT pricing_version FROM public.products WHERE id=v_product),
+    'pricing_mode','margin_driven','new_cost','6.00','tier1_margin_percent','40','tier2_margin_percent','40',
+    'tier3_margin_percent','40','change_reason','smoke fixture')),v_admin,gen_random_uuid()::text);
+  PERFORM public.apply_product_pricing_change_set((v_change->>'change_set_id')::uuid,
+    v_change->>'request_fingerprint',v_admin,gen_random_uuid()::text);
+  INSERT INTO public.inventory (product_id,location,unit_size,quantity_available,quantity_prebooked,quantity_on_order)
+    VALUES (v_product,'Main Warehouse','Gal',1000,0,0);
+END;
+$setup$;
 DO $proof$
 DECLARE
   v_admin uuid := '7e320000-0000-4000-8000-000000000001';
@@ -50,3 +78,5 @@ BEGIN
   RAISE NOTICE 'FRAGMENTED_DELIVERY_PRECISION_PASS';
 END;
 $proof$;
+-- The prover runs this file inside its own transaction and expects success; the smoke job reads this line.
+SELECT 'SMOKE_PASS_ROLLBACK' AS result;

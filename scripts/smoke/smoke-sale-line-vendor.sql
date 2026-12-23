@@ -7,7 +7,7 @@
 --   C  A line's vendor changed on the sale reaches its invoice, and the product isn't touched
 --   D  An older line with no vendor invoices with the product's preferred vendor
 --   E  Re-saving a draft without sending the vendor keeps it; a save that sends one changes it
---   F  A product with no preferred vendor, if any, leaves the line blank with no error
+--   F  A product with no preferred vendor leaves the line blank with no error
 --   G  Only the vendor column is open to UPDATE
 --   H  Swapping a line's product takes the new product's preferred vendor, unless the same write names one;
 --      a write that keeps the product keeps a named vendor
@@ -36,20 +36,44 @@ DECLARE
   v_header jsonb;
   v_lines jsonb;
   v_fails text := '';
+  v_new uuid;
+  v_change jsonb;
 BEGIN
   SELECT id INTO v_admin FROM profiles WHERE role = 'admin' AND is_active = true ORDER BY created_at LIMIT 1;
   SELECT id INTO v_customer FROM customers WHERE is_active = true ORDER BY created_at LIMIT 1;
-  SELECT * INTO v_p FROM products WHERE is_active = true AND current_cost > 0 AND current_cost = round(current_cost, 2)
-     AND NULLIF(btrim(vendor), '') IS NOT NULL ORDER BY created_at LIMIT 1;
-  -- Optional: every active product may have a preferred vendor, and F then has nothing to check.
-  SELECT * INTO v_blank FROM products WHERE is_active = true AND current_cost > 0 AND current_cost = round(current_cost, 2)
-     AND NULLIF(btrim(vendor), '') IS NULL ORDER BY created_at LIMIT 1;
-  IF v_admin IS NULL OR v_customer IS NULL OR v_p.id IS NULL THEN
-    RAISE EXCEPTION 'SMOKE_SETUP: needs an active admin, an active customer and an active product with a cost and a preferred vendor';
+  IF v_admin IS NULL OR v_customer IS NULL THEN
+    RAISE EXCEPTION 'SMOKE_SETUP: needs an active admin and an active customer';
   END IF;
-  v_preferred := v_p.vendor;
   PERFORM set_config('request.jwt.claims', jsonb_build_object('sub', v_admin, 'role', 'authenticated')::text, true);
   PERFORM set_config('request.jwt.claim.sub', v_admin::text, true);
+
+  -- The chain's own products, priced through the app's preview and apply calls: one with a preferred vendor, one
+  -- without (F) and one with a different vendor (H).
+  FOR v_i IN 1..3 LOOP
+    PERFORM set_config('crx.pricing_mode', '', true);  -- the previous apply leaves it set for this transaction
+    INSERT INTO products (product_name, unit_size, product_form, inventory_unit, vendor)
+      VALUES ('[SMOKE] Vendor Product ' || v_i || ' ' || v_suffix, 'gal', 'liquid', 'Gal',
+              CASE v_i WHEN 1 THEN '[SMOKE] Preferred Supply' WHEN 3 THEN '[SMOKE] Other Supply' END)
+      RETURNING id INTO v_new;
+    v_change := preview_product_pricing_changes('product_page', NULL, jsonb_build_array(jsonb_build_object(
+      'product_id', v_new, 'row_version', (SELECT pricing_version FROM products WHERE id = v_new),
+      'pricing_mode', 'margin_driven', 'new_cost', (5 + v_i)::text || '.00', 'tier1_margin_percent', '20',
+      'tier2_margin_percent', '25', 'tier3_margin_percent', '30', 'change_reason', 'smoke fixture')),
+      v_admin, 'smk-vnd-preview-' || v_i || v_suffix);
+    PERFORM apply_product_pricing_change_set((v_change->>'change_set_id')::uuid, v_change->>'request_fingerprint',
+      v_admin, 'smk-vnd-apply-' || v_i || v_suffix);
+    INSERT INTO inventory (product_id, location, unit_size, quantity_available, quantity_prebooked, quantity_on_order)
+      VALUES (v_new, 'Main Warehouse', 'Gal', 1000, 0, 0);
+    IF v_i = 1 THEN SELECT * INTO v_p FROM products WHERE id = v_new;
+    ELSIF v_i = 2 THEN SELECT * INTO v_blank FROM products WHERE id = v_new;
+    ELSE SELECT * INTO v_other FROM products WHERE id = v_new;
+    END IF;
+  END LOOP;
+  IF NULLIF(btrim(v_p.vendor), '') IS NULL OR NULLIF(btrim(v_blank.vendor), '') IS NOT NULL
+     OR v_other.vendor IS NOT DISTINCT FROM v_p.vendor THEN
+    RAISE EXCEPTION 'SMOKE_SETUP: the three products do not carry the vendors the chain needs';
+  END IF;
+  v_preferred := v_p.vendor;
   INSERT INTO orders (order_number, customer_id, order_date, status, salesman_id)
     VALUES ('SMK-VND-' || v_suffix, v_customer, CURRENT_DATE, 'confirmed', v_admin) RETURNING id INTO v_o;
   PERFORM set_config('app.crx_below_cost_operation', 'create_direct_order', true);
@@ -136,29 +160,25 @@ BEGIN
     v_fails := v_fails || ' (G) the column grants are not exactly the vendor column;';
   END IF;
 
-  -- H on a fresh line of the same sale, not delivered. Optional: needs a second product whose preferred vendor differs.
-  SELECT * INTO v_other FROM products WHERE is_active = true AND current_cost > 0 AND current_cost = round(current_cost, 2)
-     AND NULLIF(btrim(vendor), '') IS NOT NULL AND vendor <> v_preferred AND id <> v_p.id ORDER BY created_at LIMIT 1;
-  IF v_other.id IS NOT NULL THEN
-    PERFORM set_config('app.crx_below_cost_operation', 'create_direct_order', true);
-    -- Priced above both products' costs, so a swap either way stays above cost (the below-cost rule).
-    INSERT INTO order_items (order_id, product_id, product_name, unit_size, price_per_unit, cost_per_unit, total_units_needed, total_price, quantity_delivered, quantity_remaining, sort_order)
-      VALUES (v_o, v_p.id, '[SMOKE] Swapped', 'gal', greatest(v_p.current_cost, v_other.current_cost) + 1, v_p.current_cost, 5, (greatest(v_p.current_cost, v_other.current_cost) + 1) * 5, 0, 5, 4) RETURNING id INTO v_l4;
-    UPDATE order_items SET product_id = v_other.id, cost_per_unit = v_other.current_cost WHERE id = v_l4;
-    IF (SELECT vendor FROM order_items WHERE id = v_l4) IS DISTINCT FROM v_other.vendor THEN
-      v_fails := v_fails || format(' (H) a product swap kept %s, want %s;', (SELECT vendor FROM order_items WHERE id = v_l4), v_other.vendor);
-    END IF;
-    UPDATE order_items SET vendor = '[SMOKE] Kept Supply' WHERE id = v_l4;
-    UPDATE order_items SET product_id = v_other.id WHERE id = v_l4;
-    IF (SELECT vendor FROM order_items WHERE id = v_l4) IS DISTINCT FROM '[SMOKE] Kept Supply' THEN
-      v_fails := v_fails || ' (H) a write that kept the product dropped a named vendor;';
-    END IF;
-    UPDATE order_items SET product_id = v_p.id, cost_per_unit = v_p.current_cost, vendor = '[SMOKE] Swap Supply' WHERE id = v_l4;
-    IF (SELECT vendor FROM order_items WHERE id = v_l4) IS DISTINCT FROM '[SMOKE] Swap Supply' THEN
-      v_fails := v_fails || ' (H) a swap that named a vendor did not keep it;';
-    END IF;
-    PERFORM set_config('app.crx_below_cost_operation', '', true);
+  -- H on a fresh line of the same sale, not delivered.
+  PERFORM set_config('app.crx_below_cost_operation', 'create_direct_order', true);
+  -- Priced above both products' costs, so a swap either way stays above cost (the below-cost rule).
+  INSERT INTO order_items (order_id, product_id, product_name, unit_size, price_per_unit, cost_per_unit, total_units_needed, total_price, quantity_delivered, quantity_remaining, sort_order)
+    VALUES (v_o, v_p.id, '[SMOKE] Swapped', 'gal', greatest(v_p.current_cost, v_other.current_cost) + 1, v_p.current_cost, 5, (greatest(v_p.current_cost, v_other.current_cost) + 1) * 5, 0, 5, 4) RETURNING id INTO v_l4;
+  UPDATE order_items SET product_id = v_other.id, cost_per_unit = v_other.current_cost WHERE id = v_l4;
+  IF (SELECT vendor FROM order_items WHERE id = v_l4) IS DISTINCT FROM v_other.vendor THEN
+    v_fails := v_fails || format(' (H) a product swap kept %s, want %s;', (SELECT vendor FROM order_items WHERE id = v_l4), v_other.vendor);
   END IF;
+  UPDATE order_items SET vendor = '[SMOKE] Kept Supply' WHERE id = v_l4;
+  UPDATE order_items SET product_id = v_other.id WHERE id = v_l4;
+  IF (SELECT vendor FROM order_items WHERE id = v_l4) IS DISTINCT FROM '[SMOKE] Kept Supply' THEN
+    v_fails := v_fails || ' (H) a write that kept the product dropped a named vendor;';
+  END IF;
+  UPDATE order_items SET product_id = v_p.id, cost_per_unit = v_p.current_cost, vendor = '[SMOKE] Swap Supply' WHERE id = v_l4;
+  IF (SELECT vendor FROM order_items WHERE id = v_l4) IS DISTINCT FROM '[SMOKE] Swap Supply' THEN
+    v_fails := v_fails || ' (H) a swap that named a vendor did not keep it;';
+  END IF;
+  PERFORM set_config('app.crx_below_cost_operation', '', true);
 
   IF v_fails <> '' THEN
     RAISE EXCEPTION 'SMOKE_FAIL sale line vendor:%', v_fails;

@@ -15,7 +15,8 @@
 -- the Product cost, malformed cost fails without residue, and an active sales
 -- rep cannot inflate commission profit with an explicit zero/lower cost.
 -- It also proves retries are actor/payload bound and fractional multi-line
--- imports use the trigger-canonical order profit for lines and commissions.
+-- imports use the canonical order profit (each line rounded to the cent, then
+-- added) for the order, its lines and commissions.
 -- The terminal SMOKE_PASS_ROLLBACK exception aborts every synthetic write.
 -- ============================================================================
 DO $$
@@ -520,8 +521,9 @@ BEGIN
     RAISE EXCEPTION 'SMOKE_FAIL: expected one booked inventory transaction, got %', v_count;
   END IF;
 
-  -- Find a fractional quantity that distinguishes the old per-line accumulator
-  -- from the order trigger's canonical aggregate for this live Product cost.
+  -- Since 20260809230500_single_canonical_line_profit every line's profit is rounded to the cent
+  -- once and the order only adds those cents. Find a quantity where that differs from rounding the
+  -- ten lines' sum at the end, for this live Product cost.
   SELECT g::numeric / 10000
     INTO v_fractional_qty
     FROM generate_series(1, 9999) AS g
@@ -534,20 +536,19 @@ BEGIN
            - 10 * (g::numeric / 10000) * v_product_cost,
            2
          )
+     AND round((g::numeric / 10000) * 20, 2) - round((g::numeric / 10000) * v_product_cost, 2) > 0
    ORDER BY g
    LIMIT 1;
   IF v_fractional_qty IS NULL THEN
     RAISE EXCEPTION 'SMOKE_SETUP: could not find a fractional rounding discriminator';
   END IF;
 
-  v_fractional_expected_profit := round(
-    10 * round(v_fractional_qty * 20, 2)
-    - 10 * v_fractional_qty * v_product_cost,
-    2
+  v_fractional_expected_profit := 10 * (
+    round(v_fractional_qty * 20, 2) - round(v_fractional_qty * v_product_cost, 2)
   );
 
-  -- Ten fractional lines now prove commission and line-profit totals use that
-  -- trigger-canonical stored profit, not the old per-line rounded accumulator.
+  -- Ten fractional lines prove the order, its lines and its commission all carry that
+  -- same per-line-cents profit.
   SELECT jsonb_agg(jsonb_build_object(
            'product_id', v_product_id,
            'product_name', v_product_name,

@@ -302,10 +302,23 @@ BEGIN
   -- --------------------------------------------------------------------------------------------
   -- c. close_accounting_period: the key reused for a different month is refused.
   -- --------------------------------------------------------------------------------------------
+  -- Close as the screen does: since 20270224120000 it sends the reviewed figures' token and both
+  -- ticks. Every call carries them, so a refusal here is never just the missing review.
+  EXECUTE $f$
+    CREATE FUNCTION pg_temp.smk_close(p_end date, p_admin uuid, p_key text) RETURNS jsonb
+    LANGUAGE plpgsql AS $b$
+    BEGIN
+      IF to_regprocedure('public._month_close_figures_20270208(date,date)') IS NULL THEN
+        RETURN public.close_accounting_period(p_end, p_admin, p_key);
+      END IF;
+      RETURN public.close_accounting_period(p_end, p_admin, p_key,
+        public.get_monthly_summary(date_trunc('month', p_end)::date, p_end) ->> 'review_token', true, true);
+    END $b$
+  $f$;
   v_key := v_prefix || 'close';
-  v_res := public.close_accounting_period(DATE '1990-05-31', v_admin, v_key);
+  v_res := pg_temp.smk_close(DATE '1990-05-31', v_admin, v_key);
   BEGIN
-    v_res2 := public.close_accounting_period(DATE '1990-06-30', v_admin, v_key);
+    v_res2 := pg_temp.smk_close(DATE '1990-06-30', v_admin, v_key);
     RAISE EXCEPTION 'SMOKE_FAIL: close_accounting_period replayed May''s receipt as success for June: %', v_res2;
   EXCEPTION WHEN OTHERS THEN
     IF SQLERRM LIKE 'SMOKE_FAIL%' THEN RAISE; END IF;
@@ -316,12 +329,12 @@ BEGIN
   IF EXISTS (SELECT 1 FROM public.accounting_periods WHERE period_start = DATE '1990-06-01') THEN
     RAISE EXCEPTION 'SMOKE_FAIL: June changed after a refused close_accounting_period';
   END IF;
-  v_res2 := public.close_accounting_period(DATE '1990-05-31', v_admin, v_key);
+  v_res2 := pg_temp.smk_close(DATE '1990-05-31', v_admin, v_key);
   IF v_res2 IS DISTINCT FROM v_res THEN
     RAISE EXCEPTION 'SMOKE_FAIL: the exact close_accounting_period retry did not replay: % vs %', v_res2, v_res;
   END IF;
   BEGIN
-    v_res2 := public.close_accounting_period(DATE '1990-06-30', v_admin, NULL);
+    v_res2 := pg_temp.smk_close(DATE '1990-06-30', v_admin, NULL);
     RAISE EXCEPTION 'SMOKE_FAIL: close_accounting_period ran without an idempotency key: %', v_res2;
   EXCEPTION WHEN OTHERS THEN
     IF SQLERRM LIKE 'SMOKE_FAIL%' THEN RAISE; END IF;
@@ -329,7 +342,7 @@ BEGIN
       RAISE EXCEPTION 'SMOKE_FAIL: wrong keyless close_accounting_period refusal: %', SQLERRM;
     END IF;
   END;
-  PERFORM public.close_accounting_period(DATE '1990-06-30', v_admin, v_prefix || 'close-june');
+  PERFORM pg_temp.smk_close(DATE '1990-06-30', v_admin, v_prefix || 'close-june');
   SELECT array_agg(id ORDER BY period_start) INTO v_period
     FROM public.accounting_periods
    WHERE period_start IN (DATE '1990-05-01', DATE '1990-06-01') AND status = 'closed';

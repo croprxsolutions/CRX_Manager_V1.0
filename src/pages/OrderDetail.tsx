@@ -6,7 +6,7 @@
 import { Fragment, useEffect, useState , useCallback, useMemo, useRef } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { Button as RACButton, Menu, MenuItem, MenuTrigger, Popover } from 'react-aria-components';
-import { Truck, Pencil, Save, X, Trash2, FileText, Plus, AlertTriangle, MessageSquarePlus, Printer, ClipboardList, DollarSign, ChevronDown, ChevronRight } from 'lucide-react';
+import { Truck, Pencil, Save, X, Trash2, FileText, Plus, AlertTriangle, MessageSquarePlus, Printer, ClipboardList, SlidersHorizontal, DollarSign, ChevronDown, ChevronRight } from 'lucide-react';
 import Card, { CardHeader } from '../components/ui/Card';
 import Button from '../components/ui/Button';
 import Badge, { statusToBadgeVariant } from '../components/ui/Badge';
@@ -52,6 +52,8 @@ import RelatedNotes from '../components/team/RelatedNotes';
 import TransactionThread from '../components/ui/TransactionThread';
 import { downloadOrderSummaryPdf } from '../lib/orderSummaryPdf';
 import { downloadPickListPdf } from '../lib/orderPickListPdf';
+import { loadManufacturerByProduct, loadPrintManufacturer } from '../lib/orderPrintOptions';
+import PrintOrderDialog from '../components/orders/PrintOrderDialog';
 import { sumNeedByProduct } from '../lib/inventoryShortage';
 import { buildInvoicePostTargets } from '../lib/invoiceBatchPosting';
 import { postInvoiceTarget } from '../lib/invoicePostVersion';
@@ -192,6 +194,8 @@ export default function OrderDetail() {
   // Print state
   const [printingSummary, setPrintingSummary] = useState(false);
   const [printingPickList, setPrintingPickList] = useState(false);
+  // Print with options (T1.5): null = closed; otherwise the Settings value the chip starts at.
+  const [printDialogDefault, setPrintDialogDefault] = useState<boolean | null>(null);
 
   // Ship-now/price-later (#2): per-line price inputs for a needs_pricing order.
   const [priceInputs, setPriceInputs] = useState<Record<string, string>>({});
@@ -534,31 +538,42 @@ export default function OrderDetail() {
 
   // ── Print Handlers ────────────────────────────────────────────────────
 
+  // manufacturer by product id, read only when the column prints (products.manufacturer, T1.5).
+  const manufacturersFor = (withManufacturer: boolean) =>
+    withManufacturer ? loadManufacturerByProduct(items.map((it) => it.product_id).filter(Boolean)) : Promise.resolve({} as Record<string, string>);
+
+  const buildSummaryData = async (withManufacturer: boolean): Promise<OrderSummaryData> => {
+    if (!order || !customer) throw new Error('Order not loaded');
+    const manufacturers = await manufacturersFor(withManufacturer);
+    return {
+      order_number: order.order_number,
+      order_name: order.order_name,
+      order_date: order.order_date,
+      status: order.status,
+      customer_po_number: order.customer_po_number,
+      farm_name: customer.farm_name,
+      contact_name: customer.contact_name || null,
+      phone: customer.phone || null,
+      billing_address: customer.billing_address || null,
+      items: items.map((it) => ({
+        product_name: it.product_name,
+        manufacturer: manufacturers[it.product_id] ?? null,
+        quantity: it.total_units_needed,
+        unit_size: it.unit_size,
+        price_per_unit: it.price_per_unit,
+        extended_price: it.total_price,
+      })),
+      total_price: order.total_price,
+      notes: order.notes,
+    };
+  };
+
   const handlePrintSummary = async () => {
     if (!order || !customer) return;
     setPrintingSummary(true);
     try {
-      const data: OrderSummaryData = {
-        order_number: order.order_number,
-        order_name: order.order_name,
-        order_date: order.order_date,
-        status: order.status,
-        customer_po_number: order.customer_po_number,
-        farm_name: customer.farm_name,
-        contact_name: customer.contact_name || null,
-        phone: customer.phone || null,
-        billing_address: customer.billing_address || null,
-        items: items.map((it) => ({
-          product_name: it.product_name,
-          quantity: it.total_units_needed,
-          unit_size: it.unit_size,
-          price_per_unit: it.price_per_unit,
-          extended_price: it.total_price,
-        })),
-        total_price: order.total_price,
-        notes: order.notes,
-      };
-      await downloadOrderSummaryPdf(data);
+      const showManufacturer = await loadPrintManufacturer();
+      await downloadOrderSummaryPdf(await buildSummaryData(showManufacturer), { showManufacturer });
       toast('success', 'Order summary downloaded');
     } catch (err: unknown) {
       Sentry.captureException(err instanceof Error ? err : new Error(String(err)), { extra: { context: 'print_order_summary' } });
@@ -567,99 +582,110 @@ export default function OrderDetail() {
     setPrintingSummary(false);
   };
 
+  const buildPickListData = async (withManufacturer: boolean): Promise<PickListData> => {
+    if (!order || !customer) throw new Error('Order not loaded');
+    // Fetch customer addresses + inventory in parallel. Every row is read, page by
+    // page: one request stops at the server's row cap, and a product past it would
+    // print as out of stock (Goal 4 M62).
+    const [addrRes, invRes, manufacturers] = await Promise.all([
+      fetchAllRows((from, to) => supabase
+        .from('customer_addresses')
+        .select('*', { count: 'exact' })
+        .eq('customer_id', customer.id)
+        .order('is_default', { ascending: false })
+        .order('id')
+        .range(from, to)),
+      fetchAllRows<{ id: string; product_id: string; quantity_available: number; quantity_prebooked: number }>((from, to) => supabase
+        .from('inventory')
+        .select('id, product_id, quantity_available, quantity_prebooked', { count: 'exact' })
+        .order('id')
+        .range(from, to)),
+      manufacturersFor(withManufacturer),
+    ]);
+    // A pick list printed from part of the stock would flag false shortages.
+    if (invRes.error) throw new Error(`Stock could not be loaded: ${invRes.error.message}`);
+    if (addrRes.error) throw new Error(`Customer addresses could not be loaded: ${addrRes.error.message}`);
+
+    // Build inventory map
+    const invMap: Record<string, { available: number; prebooked: number }> = {};
+    for (const row of invRes.data || []) {
+      const pid = row.product_id as string;
+      if (!invMap[pid]) invMap[pid] = { available: 0, prebooked: 0 };
+      invMap[pid].available += Number(row.quantity_available);
+      invMap[pid].prebooked += Number(row.quantity_prebooked);
+    }
+
+    // Flag the shortage against the product's TOTAL remaining on this order.
+    // A tier-split booking puts the same product on several lines, and
+    // comparing each line alone against the full net-free stock lets two
+    // half-sized tier lines both look covered when together they are not.
+    // See src/lib/inventoryShortage.ts.
+    const remainingByProduct: Record<string, number> = {};
+    for (const need of sumNeedByProduct(
+      items.map((it) => ({
+        productId: it.product_id,
+        label: it.product_name,
+        quantity: Number(it.quantity_remaining),
+      }))
+    )) {
+      remainingByProduct[need.productId] = need.quantity;
+    }
+
+    // Format delivery addresses
+    const addresses = (addrRes.data || []).map((a: Record<string, unknown>) => {
+      const parts = [a.label, a.address_line, a.city, a.state, a.zip].filter(Boolean);
+      return parts.join(', ');
+    }).filter((s: string) => s.length > 0);
+
+    // Fall back to billing address if no delivery addresses
+    if (addresses.length === 0 && customer.billing_address) {
+      addresses.push(customer.billing_address);
+    }
+
+    return {
+      order_number: order.order_number,
+      order_name: order.order_name,
+      order_date: order.order_date,
+      farm_name: customer.farm_name,
+      contact_name: customer.contact_name || null,
+      phone: customer.phone || null,
+      delivery_addresses: addresses,
+      items: items.map((it) => {
+        const inv = invMap[it.product_id];
+        const netFree = inv ? inv.available - inv.prebooked : null;
+        const remaining = remainingByProduct[it.product_id] ?? it.quantity_remaining;
+        return {
+          product_name: it.product_name,
+          manufacturer: manufacturers[it.product_id] ?? null,
+          unit_size: it.unit_size,
+          total_units_needed: it.total_units_needed,
+          quantity_delivered: it.quantity_delivered,
+          quantity_remaining: it.quantity_remaining,
+          inventory_available: netFree,
+          has_shortage: netFree !== null ? remaining > netFree : false,
+        };
+      }),
+      notes: order.notes,
+      program_notes: order.program_notes,
+    };
+  };
+
   const handlePrintPickList = async () => {
     if (!order || !customer) return;
     setPrintingPickList(true);
     try {
-      // Fetch customer addresses + inventory in parallel. Every row is read, page by
-      // page: one request stops at the server's row cap, and a product past it would
-      // print as out of stock (Goal 4 M62).
-      const [addrRes, invRes] = await Promise.all([
-        fetchAllRows((from, to) => supabase
-          .from('customer_addresses')
-          .select('*', { count: 'exact' })
-          .eq('customer_id', customer.id)
-          .order('is_default', { ascending: false })
-          .order('id')
-          .range(from, to)),
-        fetchAllRows<{ id: string; product_id: string; quantity_available: number; quantity_prebooked: number }>((from, to) => supabase
-          .from('inventory')
-          .select('id, product_id, quantity_available, quantity_prebooked', { count: 'exact' })
-          .order('id')
-          .range(from, to)),
-      ]);
-      // A pick list printed from part of the stock would flag false shortages.
-      if (invRes.error) throw new Error(`Stock could not be loaded: ${invRes.error.message}`);
-      if (addrRes.error) throw new Error(`Customer addresses could not be loaded: ${addrRes.error.message}`);
-
-      // Build inventory map
-      const invMap: Record<string, { available: number; prebooked: number }> = {};
-      for (const row of invRes.data || []) {
-        const pid = row.product_id as string;
-        if (!invMap[pid]) invMap[pid] = { available: 0, prebooked: 0 };
-        invMap[pid].available += Number(row.quantity_available);
-        invMap[pid].prebooked += Number(row.quantity_prebooked);
-      }
-
-      // Flag the shortage against the product's TOTAL remaining on this order.
-      // A tier-split booking puts the same product on several lines, and
-      // comparing each line alone against the full net-free stock lets two
-      // half-sized tier lines both look covered when together they are not.
-      // See src/lib/inventoryShortage.ts.
-      const remainingByProduct: Record<string, number> = {};
-      for (const need of sumNeedByProduct(
-        items.map((it) => ({
-          productId: it.product_id,
-          label: it.product_name,
-          quantity: Number(it.quantity_remaining),
-        }))
-      )) {
-        remainingByProduct[need.productId] = need.quantity;
-      }
-
-      // Format delivery addresses
-      const addresses = (addrRes.data || []).map((a: Record<string, unknown>) => {
-        const parts = [a.label, a.address_line, a.city, a.state, a.zip].filter(Boolean);
-        return parts.join(', ');
-      }).filter((s: string) => s.length > 0);
-
-      // Fall back to billing address if no delivery addresses
-      if (addresses.length === 0 && customer.billing_address) {
-        addresses.push(customer.billing_address);
-      }
-
-      const data: PickListData = {
-        order_number: order.order_number,
-        order_name: order.order_name,
-        order_date: order.order_date,
-        farm_name: customer.farm_name,
-        contact_name: customer.contact_name || null,
-        phone: customer.phone || null,
-        delivery_addresses: addresses,
-        items: items.map((it) => {
-          const inv = invMap[it.product_id];
-          const netFree = inv ? inv.available - inv.prebooked : null;
-          const remaining = remainingByProduct[it.product_id] ?? it.quantity_remaining;
-          return {
-            product_name: it.product_name,
-            unit_size: it.unit_size,
-            total_units_needed: it.total_units_needed,
-            quantity_delivered: it.quantity_delivered,
-            quantity_remaining: it.quantity_remaining,
-            inventory_available: netFree,
-            has_shortage: netFree !== null ? remaining > netFree : false,
-          };
-        }),
-        notes: order.notes,
-        program_notes: order.program_notes,
-      };
-      await downloadPickListPdf(data);
+      const showManufacturer = await loadPrintManufacturer();
+      await downloadPickListPdf(await buildPickListData(showManufacturer), { showManufacturer });
       toast('success', 'Pick list downloaded');
     } catch (err: unknown) {
       Sentry.captureException(err instanceof Error ? err : new Error(String(err)), { extra: { context: 'print_pick_list' } });
       toast('error', 'Failed to generate pick list');
     }
     setPrintingPickList(false);
+  };
+
+  const openPrintDialog = async () => {
+    setPrintDialogDefault(await loadPrintManufacturer());
   };
 
   const handleAddProduct = (product: Product) => {
@@ -1635,8 +1661,9 @@ export default function OrderDetail() {
                 label="Print"
                 trigger={{ text: 'Print', variant: 'secondary', icon: <Printer className="h-4 w-4" aria-hidden="true" /> }}
                 items={[
-                  { id: 'summary', label: 'Order summary PDF', icon: <Printer className="h-4 w-4" />, disabled: printingSummary, onAction: () => void handlePrintSummary() },
-                  { id: 'pick', label: 'Pick list PDF', icon: <ClipboardList className="h-4 w-4" />, disabled: printingPickList, onAction: () => void handlePrintPickList() },
+                  { id: 'summary', label: 'Order summary PDF', description: 'Downloads now', icon: <Printer className="h-4 w-4" />, disabled: printingSummary, disabledReason: 'Building PDF…', onAction: () => void handlePrintSummary() },
+                  { id: 'pick', label: 'Pick list PDF', description: 'Downloads now', icon: <ClipboardList className="h-4 w-4" />, disabled: printingPickList, disabledReason: 'Building PDF…', onAction: () => void handlePrintPickList() },
+                  { id: 'options', label: 'Print with options…', description: 'Preview, Manufacturer on or off for this print', icon: <SlidersHorizontal className="h-4 w-4" />, onAction: () => void openPrintDialog() },
                 ]}
               />
               <ActionMenu
@@ -2363,6 +2390,16 @@ export default function OrderDetail() {
         variant="warning"
         confirmLabel={order?.status === 'partially_fulfilled' ? 'Cancel Remaining' : 'Cancel Order'}
         loading={changingStatus}
+      />
+
+      <PrintOrderDialog
+        open={printDialogDefault !== null}
+        onClose={() => setPrintDialogDefault(null)}
+        orderNumber={order.order_number}
+        subtitle={`${customer?.farm_name || 'Unknown'} · ${items.length} ${items.length === 1 ? 'product' : 'products'}`}
+        defaultShowManufacturer={printDialogDefault ?? true}
+        getSummaryData={() => buildSummaryData(true)}
+        getPickListData={() => buildPickListData(true)}
       />
 
       <QuickTaskModal

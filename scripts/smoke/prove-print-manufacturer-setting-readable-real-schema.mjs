@@ -8,6 +8,8 @@
  * each read made as that signed-in user (role authenticated) and rolled back:
  *   BEFORE (red):  sales rep, driver, applicator and office read no row for the key; admin reads 'false'.
  *   AUTOCOMMIT / EXTRA POLICY / RLS OFF: the file refuses at its preflight and changes nothing.
+ *   PLAIN PSQL:    without ON_ERROR_STOP (autocommit and -1), a drifted policy is refused and left as it was.
+ *   SEARCH_PATH:   applied from a session whose search_path has no public, it still applies (pins under the fixed path).
  *   APPLY:         POSTFLIGHT_OK; a second apply is refused by the preflight (md5 pin).
  *   AFTER (green): sales rep, driver, applicator and office read 'false'; nobody but admin reads a non-listed key
  *                  (auto_draft_invoice_on_job_completion); every other key each role reads is unchanged; an active
@@ -40,12 +42,16 @@ const INACTIVE = { rep: INACTIVE_REP, driver: id('b8'), applicator: id('b9'), of
 const asUser = (uid, sql) => `BEGIN; ${claims(uid)} SET LOCAL ROLE authenticated; ${sql} ROLLBACK;`;
 const valueFor = (uid, key) => scalar(asUser(uid, `SELECT coalesce((SELECT setting_value FROM public.app_settings WHERE setting_key = '${key}'), '<none>');`));
 const keysFor = (uid) => scalar(asUser(uid, `SELECT coalesce(string_agg(setting_key, ',' ORDER BY setting_key), '') || '|' FROM public.app_settings;`)).replace(/\|$/, '');
-const qualMd5 = () => scalar("SELECT md5(qual) FROM pg_policies WHERE schemaname = 'public' AND tablename = 'app_settings' AND policyname = 'settings_select';");
-function applyFile(text, name, { oneTransaction = true } = {}) {
+// The pins are md5s of pg_policies.qual deparsed under the search_path the migration fixes ('public, pg_temp').
+const QUAL_SQL = "SELECT md5(qual) FROM pg_policies WHERE schemaname = 'public' AND tablename = 'app_settings' AND policyname = 'settings_select';";
+const qualMd5 = (searchPath = 'public, pg_temp') => scalar(`SET search_path = ${searchPath}; ${QUAL_SQL}`);
+// stopOnError false = plain psql, which carries on after an error (the client default, Sol r1 MED 7).
+function applyFile(text, name, { oneTransaction = true, stopOnError = true } = {}) {
   const host = path.join(tmpdir(), `pmsr-${process.pid}-${name}`);
   writeFileSync(host, text, 'utf8');
   try { docker(['cp', host, `${NAME}:/tmp/pmsr-${name}`]); } finally { unlinkSync(host); }
-  const r = docker(['exec', '-i', NAME, 'psql', '-U', 'postgres', '-d', 'postgres', '-X', '-q', '-v', 'ON_ERROR_STOP=1',
+  const r = docker(['exec', '-i', NAME, 'psql', '-U', 'postgres', '-d', 'postgres', '-X', '-q',
+    ...(stopOnError ? ['-v', 'ON_ERROR_STOP=1'] : []),
     ...(oneTransaction ? ['-1'] : []), '-f', `/tmp/pmsr-${name}`], { allowFailure: true });
   return { status: r.status, out: `${r.stdout}\n${r.stderr}` };
 }
@@ -99,14 +105,32 @@ try {
   assert.equal(qualMd5(), oldMd5);
   console.log('[refusals] autocommit, an extra SELECT policy and RLS off are each refused; policy unchanged');
 
+  // Plain psql (no ON_ERROR_STOP), autocommit and one transaction, against a policy that does not match the pin:
+  // the ALTER sits in the same DO block as the refusal, so nothing changes (Sol r1 MED 7).
+  psql('ALTER POLICY settings_select ON public.app_settings USING ((SELECT public.is_admin()));');
+  const drifted = qualMd5();
+  for (const oneTransaction of [false, true]) {
+    const plain = applyFile(MIGRATION, `plain-${oneTransaction}.sql`, { oneTransaction, stopOnError: false });
+    assert.match(plain.out, /PRINT_MFR_SETTING_READ_(NOT_IN_TRANSACTION|PRECHECK_FAIL)/);
+    assert.equal(qualMd5(), drifted, `plain psql (one transaction: ${oneTransaction}) must not change a drifted policy`);
+  }
+  psql(read('supabase/migrations/20270311020000_scope_app_settings_browser_reads.sql').split('\n').slice(26, 50).join('\n'));
+  assert.equal(qualMd5(), oldMd5);
+  console.log('[plain psql] without ON_ERROR_STOP a drifted policy is refused and left as it was, autocommit and -1');
+
+  // search_path: a session without public deparses the qual schema-qualified; the pin must not depend on it (MED 8).
+  const bare = qualMd5('pg_catalog');
+  assert.notEqual(bare, oldMd5, 'without public on the path the deparsed qual differs (what the old pin compared)');
+
   // APPLY.
-  const applied = applyFile(MIGRATION, 'migration.sql');
+  // Applied from a session whose search_path has no public: the block fixes its own path, so it still applies.
+  const applied = applyFile(`SET search_path = pg_catalog;\n${MIGRATION}`, 'migration.sql');
   assert.equal(applied.status, 0, applied.out); assert.match(applied.out, /POSTFLIGHT_OK/);
   const newMd5 = qualMd5();
   console.log(`[pin] settings_select qual md5 after: ${newMd5}`);
   const again = applyFile(MIGRATION, 'again.sql');
   assert.notEqual(again.status, 0); assert.match(again.out, /PRINT_MFR_SETTING_READ_PRECHECK_FAIL/);
-  console.log('[apply] POSTFLIGHT_OK; a second apply is refused');
+  console.log(`[apply] POSTFLIGHT_OK from a session with search_path = pg_catalog (its own deparse ${bare} differs from the pin); a second apply is refused`);
 
   // AFTER (green).
   assert.deepEqual(values(KEY), { rep: 'false', driver: 'false', applicator: 'false', office: 'false' });

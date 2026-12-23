@@ -14,13 +14,17 @@
 --   expression is the 20270311020000 one, re-emitted unchanged.
 -- ROLLBACK: scripts/smoke/20270502200000_print_manufacturer_setting_readable-reverse.sql restores the 20270311020000
 --   expression (pinned to this file's qual), proven by scripts/smoke/prove-print-manufacturer-setting-readable-real-schema.mjs.
+-- SAFETY: the transaction check, preflight, ALTER POLICY (via EXECUTE) and postflight run in ONE DO block, so a
+--   refused preflight can never be followed by the ALTER, even under plain psql without ON_ERROR_STOP. The block
+--   fixes search_path to 'public, pg_temp' before reading pg_policies.qual, so the pins do not depend on the
+--   applying session's search_path (Sol r1).
 
 SET LOCAL lock_timeout = '5s';
 
 CREATE TEMP TABLE print_mfr_setting_read_tx ON COMMIT DROP AS
   SELECT pg_current_xact_id()::text AS transaction_id;
 
-DO $tx$
+DO $migration$
 BEGIN
   -- Statement by statement (autocommit) the marker is already gone here: refuse before any change.
   IF to_regclass('pg_temp.print_mfr_setting_read_tx') IS NULL THEN
@@ -30,11 +34,10 @@ BEGIN
   IF (SELECT transaction_id FROM pg_temp.print_mfr_setting_read_tx) IS DISTINCT FROM pg_current_xact_id()::text THEN
     RAISE EXCEPTION 'PRINT_MFR_SETTING_READ_NOT_IN_TRANSACTION: apply this file as one transaction';
   END IF;
-END
-$tx$;
 
-DO $preflight$
-BEGIN
+  -- pg_policies.qual is deparsed against search_path: fix it, so the md5 pins mean the same in every session.
+  PERFORM pg_catalog.set_config('search_path', 'public, pg_temp', true);
+
   -- Held to commit, so no other session can change this table's policies between the checks and the ALTER.
   LOCK TABLE public.app_settings IN ACCESS EXCLUSIVE MODE;
 
@@ -50,9 +53,9 @@ BEGIN
     WHERE schemaname = 'public' AND tablename = 'app_settings' AND policyname <> 'settings_select'
       AND cmd IN ('SELECT', 'ALL')
   ) THEN RAISE EXCEPTION 'PRINT_MFR_SETTING_READ_PRECHECK_FAIL'; END IF;
-END
-$preflight$;
 
+  -- In this block (not a separate statement), so a refused preflight above can never be followed by it.
+  EXECUTE $policy$
 ALTER POLICY settings_select ON public.app_settings
   USING (
     (SELECT public.is_active_profile())
@@ -80,14 +83,10 @@ ALTER POLICY settings_select ON public.app_settings
         AND setting_key = 'print_manufacturer_on_orders'
       )
     )
-  );
+  )
+$policy$;
 
-DO $postflight$
-BEGIN
-  IF to_regclass('pg_temp.print_mfr_setting_read_tx') IS NULL
-    OR (SELECT transaction_id FROM pg_temp.print_mfr_setting_read_tx) IS DISTINCT FROM pg_current_xact_id()::text
-  THEN RAISE EXCEPTION 'PRINT_MFR_SETTING_READ_NOT_IN_TRANSACTION'; END IF;
-
+  -- Postflight: one SELECT policy, RLS on, the new key and every old key, and the pinned result.
   IF (SELECT count(*) FROM pg_catalog.pg_policies
        WHERE schemaname = 'public' AND tablename = 'app_settings' AND cmd IN ('SELECT', 'ALL')) <> 1
      OR NOT EXISTS (SELECT 1 FROM pg_catalog.pg_class WHERE oid = 'public.app_settings'::regclass AND relrowsecurity)
@@ -105,4 +104,4 @@ BEGIN
   ) THEN RAISE EXCEPTION 'PRINT_MFR_SETTING_READ_POSTCHECK_FAIL'; END IF;
   RAISE NOTICE 'POSTFLIGHT_OK';
 END
-$postflight$;
+$migration$;

@@ -19,7 +19,7 @@ DO $smoke$
 DECLARE
   v_admin uuid;
   v_product uuid := gen_random_uuid();
-  v_hold uuid := gen_random_uuid();
+  v_hold uuid;
   v_item uuid;
   v_add_key text;
   v_release_key text;
@@ -47,9 +47,9 @@ BEGIN
   -- S1
   v_add := manual_inventory_add(v_product, 'Main Warehouse', 5, 'Gal', v_admin, NULL, NULL, v_add_key, 0, 0);
   SELECT id INTO v_item FROM inventory WHERE product_id = v_product;
-  -- A source_id keeps this row outside create_inventory_hold's insert guard.
-  INSERT INTO inventory_holds (id, product_id, quantity, hold_type, source_id, created_by)
-    VALUES (v_hold, v_product, 1, 'manual', gen_random_uuid(), v_admin);
+  PERFORM create_inventory_hold(v_product, NULL, 1, 'manual', NULL, NULL, v_admin, false, NULL,
+    'create_inventory_hold:' || v_admin || ':' || gen_random_uuid());
+  SELECT id INTO STRICT v_hold FROM inventory_holds WHERE product_id = v_product;
   v_release := release_inventory_hold(v_hold, v_admin, v_release_key);
   v_retire := retire_inventory_item(v_item, v_admin, v_retire_key);
   IF get_request_status(v_add_key) IS DISTINCT FROM jsonb_build_object('state', 'saved', 'operation', 'manual_inventory_add', 'record_id', v_item) THEN

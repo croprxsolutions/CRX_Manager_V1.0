@@ -79,7 +79,7 @@ async function saveDraft(page: Page): Promise<void> {
   await expect.poll(() => localSql(`SELECT count(*) FROM quotes WHERE id=${sqlText(quoteId)}::uuid AND status='draft'`)).toBe('1');
 }
 
-async function checkPdf(download: Download, name: string) {
+async function pdfText(download: Download, name: string): Promise<string> {
   const output = test.info().outputPath(`${name}.pdf`);
   await download.saveAs(output);
   const loading = getDocument({ data: new Uint8Array(readFileSync(output)) });
@@ -88,10 +88,106 @@ async function checkPdf(download: Download, name: string) {
     const content = await (await pdf.getPage(index + 1)).getTextContent();
     return content.items.map((item) => 'str' in item ? item.str : '').join(' ');
   }))).join(' ');
+  await loading.destroy();
+  return text;
+}
+
+async function checkPdf(download: Download, name: string) {
+  const text = await pdfText(download, name);
   expect(text.toLowerCase()).toContain(adminFarm.toLowerCase());
   expect(text).toContain(productName);
   expect(text).toContain((unitPriceCents * orderQuantity / 100).toFixed(2));
-  await loading.destroy();
+}
+
+// T2.6 full flow: one invented customer and eight invented products with fixed, distinct tier-1 prices (integer cents).
+// The first four lines change quantity on revise; the last two (revisedQty null) are dropped.
+const flowCustomerId = randomUUID();
+const flowFarm = `ZZ Fake Flow Farms ${run}`;
+const flowProducts = [
+  { key: 'Alpha', priceCents: 1234, costCents: 800, qty: 2, revisedQty: 5 },
+  { key: 'Bravo', priceCents: 2345, costCents: 1500, qty: 3, revisedQty: 1 },
+  { key: 'Charlie', priceCents: 789, costCents: 500, qty: 1, revisedQty: 6 },
+  { key: 'Delta', priceCents: 1567, costCents: 1000, qty: 4, revisedQty: 2 },
+  { key: 'Echo', priceCents: 999, costCents: 600, qty: 2, revisedQty: 2 },
+  { key: 'Foxtrot', priceCents: 3125, costCents: 2000, qty: 1, revisedQty: 1 },
+  { key: 'Golf', priceCents: 456, costCents: 300, qty: 5, revisedQty: null },
+  { key: 'Hotel', priceCents: 1803, costCents: 1200, qty: 3, revisedQty: null },
+].map((p) => ({ ...p, id: randomUUID(), name: `ZZ Fake ${p.key} ${run}` }));
+type FlowLine = { id: string; name: string; priceCents: number; qty: number };
+const quotedLines: FlowLine[] = flowProducts;
+const revisedLines: FlowLine[] = flowProducts.flatMap((p) => p.revisedQty === null ? [] : [{ ...p, qty: p.revisedQty }]);
+// The order and invoice reads sort by product id; uuid order in PostgreSQL is the order of its lowercase hex text.
+const byId = (lines: FlowLine[]) => [...lines].sort((a, b) => (a.id < b.id ? -1 : 1));
+const linesCents = (lines: FlowLine[]) => lines.reduce((sum, line) => sum + line.priceCents * line.qty, 0);
+// 2*1234 + 3*2345 + 1*789 + 4*1567 + 2*999 + 1*3125 + 5*456 + 3*1803 = 29372 ($293.72).
+const quotedTotalCents = linesCents(quotedLines);
+// 5*1234 + 1*2345 + 6*789 + 2*1567 + 2*999 + 1*3125 = 21506 ($215.06).
+const revisedTotalCents = linesCents(revisedLines);
+// Every amount stays under $1,000, so toFixed(2) matches the PDFs' "$x.xx" without a thousands comma.
+const dollars = (cents: number) => (cents / 100).toFixed(2);
+
+function flowFixtureSql() {
+  const ids = flowProducts.map((p) => `${sqlText(p.id)}::uuid`).join(', ');
+  // Products start pricing-free; cost and price are set as the database owner with triggers lifted,
+  // as quote-building-passes.spec.ts and below-cost-retry-binding.spec.ts do.
+  return `BEGIN;
+    INSERT INTO public.products (id, product_name, category, product_form, inventory_unit, container_unit, container_type,
+      container_size, unit_size, is_active)
+      VALUES ${flowProducts.map((p) => `(${sqlText(p.id)}::uuid, ${sqlText(p.name)}, 'Herbicide', 'liquid', 'Gal', 'Gal', 'Jug', 1, 'Gal', true)`).join(', ')};
+    INSERT INTO public.inventory (product_id, location, quantity_available, unit_size)
+      VALUES ${flowProducts.map((p) => `(${sqlText(p.id)}::uuid, 'Main Warehouse', 50, 'Gal')`).join(', ')};
+    INSERT INTO public.customers (id, farm_name, contact_name, email, assigned_tier, assigned_sales_rep, default_commission_split)
+      VALUES (${sqlText(flowCustomerId)}::uuid, ${sqlText(flowFarm)}, 'Invented Flow Contact', NULL, 1, NULL, '{"splits":[]}');
+    SET LOCAL session_replication_role = replica;
+    ${flowProducts.map((p) => `UPDATE public.products SET tier1_price = ${dollars(p.priceCents)}, current_cost = ${dollars(p.costCents)} WHERE id = ${sqlText(p.id)}::uuid;`).join('\n    ')}
+    SET LOCAL session_replication_role = origin;
+    COMMIT;
+    SELECT count(*) FROM public.products WHERE id IN (${ids}) AND round(tier1_price * 100) > round(current_cost * 100);`;
+}
+
+type StoredLine = { p: string; q: number; u: number; t: number };
+const expectLines = (stored: StoredLine[], lines: FlowLine[]) => expect(stored).toEqual(
+  lines.map((line) => ({ p: line.id, q: line.qty, u: line.priceCents, t: line.priceCents * line.qty })));
+const quoteLines = (quoteId: string): StoredLine[] => JSON.parse(localSql(`SELECT coalesce(json_agg(json_build_object(
+    'p', i.product_id, 'q', i.total_units_needed, 'u', round(i.price_per_unit * 100), 't', round(i.total_price * 100))
+    ORDER BY s.sort_order, i.sort_order, i.id), '[]')
+  FROM public.quote_items i JOIN public.quote_sections s ON s.id = i.section_id WHERE i.quote_id = ${sqlText(quoteId)}::uuid`));
+const quoteQuantities = (page: Page) => page.getByRole('spinbutton', { name: 'Quantity' })
+  .evaluateAll((els) => els.map((el) => (el as HTMLInputElement).value));
+
+async function addFlowLine(page: Page, line: FlowLine, first: boolean) {
+  await page.getByRole('button', { name: first ? 'Add one' : 'Add product', exact: true }).last().click();
+  await page.getByRole('button', { name: 'Select product', exact: true }).last().click();
+  await page.getByPlaceholder(/search by name, SKU, category, or vendor/i).fill(line.name);
+  await page.getByRole('dialog', { name: 'Select Product' }).getByRole('button', { name: new RegExp(line.name) }).click();
+  await page.getByRole('spinbutton', { name: 'Quantity' }).last().fill(String(line.qty));
+}
+
+async function markPresented(page: Page) {
+  await page.getByRole('button', { name: 'Preview & send', exact: true }).click();
+  await page.getByRole('dialog', { name: 'Preview and send' }).getByRole('button', { name: 'Mark as presented', exact: true }).click();
+  await page.getByRole('alertdialog', { name: /1 section just quoting/i }).getByRole('button', { name: 'Mark as presented', exact: true }).click();
+  await expect(page.getByRole('dialog', { name: 'Preview and send' })).toBeHidden({ timeout: 20_000 });
+}
+
+async function quotePdf(page: Page, name: string): Promise<string> {
+  const pdf = page.waitForEvent('download');
+  await page.getByRole('button', { name: 'More actions', exact: true }).click();
+  await page.getByRole('menuitem', { name: 'Download PDF', exact: true }).click();
+  const download = await pdf;
+  expect(download.suggestedFilename()).toMatch(/\.pdf$/i);
+  return pdfText(download, name);
+}
+
+/** The farm, every line's product and line total, and the grand total are on the PDF; dropped products are not. */
+function expectPdfLines(text: string, lines: FlowLine[], totalCents: number, absent: FlowLine[] = []) {
+  expect(text.toLowerCase()).toContain(flowFarm.toLowerCase());
+  for (const line of lines) {
+    expect(text).toContain(line.name);
+    expect(text).toContain(dollars(line.priceCents * line.qty));
+  }
+  expect(text).toContain(dollars(totalCents));
+  for (const line of absent) expect(text).not.toContain(line.name);
 }
 
 test.describe.serial('chemical sales quote to invoice gauntlet (local invented records only)', () => {
@@ -341,5 +437,195 @@ test.describe.serial('chemical sales quote to invoice gauntlet (local invented r
     expect(localSql(`SELECT row_version::text || '|' || coalesce(header_notes,'') FROM quotes WHERE id='${otherQuoteId}'`)).toBe(before);
     expect(localSql(`SELECT created_by::text FROM public.quotes WHERE id=${sqlText(otherQuoteId)}::uuid`).toLowerCase()).toBe(ids.otherRepId.toLowerCase());
     await Promise.all([repContext.close(), otherContext.close()]);
+  });
+
+  test.describe('T2.6 one sale end to end', () => {
+    test.beforeAll(() => {
+      expect(localSql(flowFixtureSql())).toBe(String(flowProducts.length));
+    });
+
+    test('quote, present, revise, order, signed delivery, posted invoice and statement agree to the cent', async ({ page }) => {
+      test.setTimeout(480_000);
+      let quoteId = '';
+      let orderId = '';
+      let invoiceId = '';
+      const dropped: FlowLine[] = flowProducts.filter((p) => p.revisedQty === null);
+
+      await test.step('1. Quote with 8 lines: saved, reopened, PDF', async () => {
+        await login(page, process.env.LOCAL_TEST_EMAIL!, process.env.LOCAL_TEST_PASSWORD!);
+        await page.goto('/quotes/new');
+        await page.getByRole('combobox', { name: 'Customer', exact: true }).fill(flowFarm);
+        await page.getByRole('option', { name: new RegExp(flowFarm, 'i') }).click();
+        for (const [index, line] of quotedLines.entries()) await addFlowLine(page, line, index === 0);
+        await saveDraft(page);
+        quoteId = page.url().split('/').at(-1)!;
+        expectLines(quoteLines(quoteId), quotedLines);
+        expect(localSql(`SELECT round(total_price * 100)::bigint::text FROM public.quotes WHERE id=${sqlText(quoteId)}::uuid`)).toBe(String(quotedTotalCents));
+
+        await page.reload();
+        for (const line of quotedLines) await expect(page.getByRole('button', { name: line.name, exact: true })).toBeVisible();
+        await expect.poll(() => quoteQuantities(page)).toEqual(quotedLines.map((line) => String(line.qty)));
+        expectPdfLines(await quotePdf(page, 'flow-quote'), quotedLines, quotedTotalCents);
+      });
+
+      await test.step('2. Presented: version 1 and its PDF', async () => {
+        await markPresented(page);
+        await expect.poll(() => localSql(`SELECT q.status || '|' || count(v.id)::text FROM public.quotes q
+          LEFT JOIN public.quote_versions v ON v.quote_id=q.id WHERE q.id=${sqlText(quoteId)}::uuid GROUP BY q.id, q.status`), { timeout: 20_000 }).toBe('sent|1');
+        expectLines(quoteLines(quoteId), quotedLines);
+        expectPdfLines(await quotePdf(page, 'flow-presented'), quotedLines, quotedTotalCents);
+      });
+
+      await test.step('3. Revise: 4 quantities changed, 2 lines dropped, presented again', async () => {
+        await page.getByRole('button', { name: 'Revise quote', exact: true }).click();
+        await page.getByRole('alertdialog', { name: /1 section just quoting/i }).getByRole('button', { name: 'Revise', exact: true }).click();
+        await expect.poll(() => localSql(`SELECT status FROM public.quotes WHERE id=${sqlText(quoteId)}::uuid`)).toBe('revised');
+        await expect(page.getByRole('button', { name: 'Save changes', exact: true })).toBeDisabled();
+        const quantities = page.getByRole('spinbutton', { name: 'Quantity' });
+        for (const [index, p] of flowProducts.entries()) {
+          if (p.revisedQty !== null && p.revisedQty !== p.qty) await quantities.nth(index).fill(String(p.revisedQty));
+        }
+        // Remove from the bottom up, so the line numbers in the menu names do not shift.
+        for (let n = flowProducts.length; n > revisedLines.length; n -= 1) {
+          await page.getByRole('button', { name: new RegExp(`^Actions for line ${n} in `) }).click();
+          await page.getByRole('menu').getByRole('menuitem', { name: /^Remove line/ }).click();
+          await page.getByRole('alertdialog', { name: 'Remove this line?' }).getByRole('button', { name: 'Remove line', exact: true }).click();
+        }
+        await expect(quantities).toHaveCount(revisedLines.length);
+        const saved = page.waitForResponse((response) => response.url().endsWith('/rpc/save_quote'));
+        await page.getByRole('button', { name: 'Save changes', exact: true }).click();
+        const savedResponse = await saved;
+        expect(savedResponse.ok(), await savedResponse.text()).toBe(true);
+        await expect.poll(() => quoteLines(quoteId).length).toBe(revisedLines.length);
+        expectLines(quoteLines(quoteId), revisedLines);
+        expect(localSql(`SELECT status || '|' || round(total_price * 100)::bigint::text FROM public.quotes WHERE id=${sqlText(quoteId)}::uuid`))
+          .toBe(`revised|${revisedTotalCents}`);
+
+        await page.reload();
+        await expect.poll(() => quoteQuantities(page)).toEqual(revisedLines.map((line) => String(line.qty)));
+        for (const line of dropped) await expect(page.getByRole('button', { name: line.name, exact: true })).toHaveCount(0);
+        await markPresented(page);
+        await expect.poll(() => localSql(`SELECT q.status || '|' || count(v.id)::text FROM public.quotes q
+          LEFT JOIN public.quote_versions v ON v.quote_id=q.id WHERE q.id=${sqlText(quoteId)}::uuid GROUP BY q.id, q.status`), { timeout: 20_000 }).toBe('sent|2');
+        expectPdfLines(await quotePdf(page, 'flow-revised'), revisedLines, revisedTotalCents, dropped);
+      });
+
+      await test.step.skip('T1.1 Firm/Maybe per line (PR #4674)', async () => {});
+
+      await test.step('5. Order: the whole revised quote, today', async () => {
+        await page.getByRole('button', { name: 'Draw from booking', exact: true }).click();
+        await page.getByRole('menuitem', { name: 'Whole booking', exact: true }).click();
+        const converted = page.waitForResponse((response) => response.url().endsWith('/rpc/convert_quote_to_order'));
+        await page.getByRole('button', { name: /^Create order$/i }).last().click();
+        const convertedResponse = await converted;
+        expect(convertedResponse.ok(), await convertedResponse.text()).toBe(true);
+        await expect(page).toHaveURL(/\/orders\/[0-9a-f-]+/i, { timeout: 25_000 });
+        orderId = page.url().split('/').at(-1)!;
+        expect(localSql(`SELECT count(*) FROM public.orders WHERE quote_id=${sqlText(quoteId)}::uuid`)).toBe('1');
+        const orderLines: StoredLine[] = JSON.parse(localSql(`SELECT coalesce(json_agg(json_build_object('p', product_id,
+            'q', total_units_needed, 'u', round(price_per_unit * 100), 't', round(total_price * 100)) ORDER BY product_id), '[]')
+          FROM public.order_items WHERE order_id=${sqlText(orderId)}::uuid`));
+        expectLines(orderLines, byId(revisedLines));
+      });
+
+      await test.step.skip('T1.2 order from chosen lines', async () => {});
+
+      await test.step('6. Signed delivery, then the posted invoice bills what was delivered', async () => {
+        await page.getByRole('button', { name: /^Schedule delivery$/i }).click();
+        await expect(page).toHaveURL(/\/deliveries\/new\?/i, { timeout: 15_000 });
+        await expect(page.getByRole('spinbutton').first()).toBeVisible();
+        const scheduled = page.waitForResponse((response) => response.url().endsWith('/rpc/create_delivery_with_items'));
+        await page.getByRole('button', { name: /^Schedule delivery$/i }).last().click();
+        const scheduledResponse = await scheduled;
+        expect(scheduledResponse.ok(), await scheduledResponse.text()).toBe(true);
+        await expect(page).toHaveURL(/\/deliveries\/[0-9a-f-]+/i, { timeout: 20_000 });
+        const deliveryId = localSql(`SELECT id::text FROM public.deliveries WHERE order_id=${sqlText(orderId)}::uuid ORDER BY created_at DESC LIMIT 1`);
+        expect(deliveryId).toMatch(/^[0-9a-f-]{36}$/i);
+        const productList = revisedLines.map((line) => `${sqlText(line.id)}::uuid`).join(', ');
+        const stock = () => Number(localSql(`SELECT sum(quantity_available) FROM public.inventory WHERE product_id IN (${productList})`));
+        const deliveredQty = revisedLines.reduce((sum, line) => sum + line.qty, 0);
+        await page.goto(`/deliveries/${deliveryId}`);
+        await page.getByRole('button', { name: /^Start delivery$/i }).first().click();
+        await page.getByRole('button', { name: /^Start delivery$/i }).last().click();
+        const stockBefore = stock();
+        await expect(page.getByText('Customer signature', { exact: true })).toBeVisible({ timeout: 15_000 });
+        await page.getByLabel('Signed by (name)').fill('Invented Flow Recipient');
+        await page.getByLabel('Email delivery receipt to customer').uncheck();
+        const canvas = page.locator('canvas').last();
+        const box = await canvas.boundingBox();
+        if (!box) throw new Error('Signature canvas was not visible on the local delivery.');
+        await page.mouse.move(box.x + 10, box.y + box.height / 2);
+        await page.mouse.down();
+        await page.mouse.move(box.x + box.width * 0.35, box.y + box.height * 0.25, { steps: 5 });
+        await page.mouse.move(box.x + box.width * 0.7, box.y + box.height * 0.65, { steps: 5 });
+        await page.mouse.up();
+        await page.getByRole('button', { name: /^Complete delivery$/i }).last().click();
+        await page.getByRole('button', { name: /^Complete delivery$/i }).last().click();
+        await expect(page.getByText(/completed/i).first()).toBeVisible({ timeout: 25_000 });
+        const deliveryFacts = localSql(`SELECT d.status || '|' || coalesce(d.signed_by,'') || '|' || (d.signature_url IS NOT NULL)::text
+            || '|' || count(di.id)::text || '|' || coalesce(sum(di.quantity),0)::text
+          FROM public.deliveries d JOIN public.delivery_items di ON di.delivery_id=d.id WHERE d.id=${sqlText(deliveryId)}::uuid GROUP BY d.id`);
+        const [deliveryStatus, signedBy, signatureStored, deliveryLines, deliveredSum] = deliveryFacts.split('|');
+        expect([deliveryStatus, signedBy, signatureStored, deliveryLines]).toEqual(['completed', 'Invented Flow Recipient', 'true', String(revisedLines.length)]);
+        expect(Number(deliveredSum)).toBe(deliveredQty);
+        expect(stock()).toBe(stockBefore - deliveredQty);
+
+        await expect.poll(() => localSql(`SELECT count(*)::text FROM public.invoices WHERE order_id=${sqlText(orderId)}::uuid AND status='draft'`), { timeout: 20_000 }).toBe('1');
+        invoiceId = localSql(`SELECT id::text FROM public.invoices WHERE order_id=${sqlText(orderId)}::uuid AND status='draft' ORDER BY created_at DESC LIMIT 1`);
+        await page.goto(`/invoices/${invoiceId}`);
+        for (const line of revisedLines) await expect(page.getByText(line.name).first()).toBeVisible();
+        const posting = page.waitForResponse((response) => response.url().endsWith('/rpc/post_invoice'));
+        await page.getByRole('button', { name: /^Post invoice…$/i }).click();
+        await page.getByRole('button', { name: /^(Post invoice|Post anyway)$/i }).last().click();
+        const postedResponse = await posting;
+        expect(postedResponse.ok(), await postedResponse.text()).toBe(true);
+        await expect(page.getByText(/posted/i).first()).toBeVisible({ timeout: 20_000 });
+        expect(localSql(`SELECT status || '|' || total_amount_cents::text || '|' || balance_cents::text FROM public.invoices WHERE id=${sqlText(invoiceId)}::uuid`))
+          .toBe(`posted|${revisedTotalCents}|${revisedTotalCents}`);
+        const invoiceLines: StoredLine[] = JSON.parse(localSql(`SELECT coalesce(json_agg(json_build_object('p', product_id,
+            'q', quantity, 'u', unit_price_cents, 't', extended_cents) ORDER BY product_id), '[]')
+          FROM public.invoice_items WHERE invoice_id=${sqlText(invoiceId)}::uuid`));
+        expectLines(invoiceLines, byId(revisedLines));
+
+        await page.getByRole('button', { name: /^Print…$/i }).click();
+        const invoicePdf = page.waitForEvent('download');
+        await page.getByRole('button', { name: 'Download PDF', exact: true }).click();
+        expectPdfLines(await pdfText(await invoicePdf, 'flow-invoice'), revisedLines, revisedTotalCents, dropped);
+      });
+
+      await test.step('7. Statement from AR Aging: PDF downloads and its figures equal the invoice', async () => {
+        const invoiceNumber = localSql(`SELECT invoice_number FROM public.invoices WHERE id=${sqlText(invoiceId)}::uuid`);
+        await page.goto('/ar-aging');
+        await page.getByPlaceholder('Search customers...').fill(flowFarm);
+        const row = page.getByRole('row').filter({ hasText: flowFarm });
+        await row.getByRole('button', { name: 'Print Statement', exact: true }).click();
+        const dialog = page.getByRole('dialog', { name: 'Statement' });
+        const statementRead = page.waitForResponse((response) => response.url().endsWith('/rpc/get_detailed_statement_data'));
+        const statementPdf = page.waitForEvent('download');
+        await dialog.getByRole('button', { name: 'Download PDF', exact: true }).click();
+        const statementResponse = await statementRead;
+        expect(statementResponse.ok(), await statementResponse.text()).toBe(true);
+        const statement = await statementResponse.json() as {
+          customer: { id: string }; outstanding_balance_cents: number; amount_due_cents: number;
+          aging: Record<string, number>; transactions: Array<{ invoice_number: string; total_amount_cents: number; balance_cents: number }>;
+        };
+        expect(statement.customer.id).toBe(flowCustomerId);
+        expect(statement.transactions.map((tx) => [tx.invoice_number, tx.total_amount_cents, tx.balance_cents]))
+          .toEqual([[invoiceNumber, revisedTotalCents, revisedTotalCents]]);
+        expect(statement.outstanding_balance_cents).toBe(revisedTotalCents);
+        expect(statement.amount_due_cents).toBe(revisedTotalCents);
+        expect(Object.values(statement.aging).reduce((sum, cents) => sum + cents, 0)).toBe(revisedTotalCents);
+        const download = await statementPdf;
+        expect(download.suggestedFilename()).toMatch(/^statement_.*\.pdf$/i);
+        const text = await pdfText(download, 'flow-statement');
+        expect(text.toLowerCase()).toContain(flowFarm.toLowerCase());
+        expect(text).toContain(invoiceNumber);
+        expect(text).toContain(dollars(revisedTotalCents));
+      });
+
+      await test.step.skip('T1.5 manufacturer column on order PDFs (PR #4682)', async () => {});
+      await test.step.skip('T1.3 + T2.4 check tied to the order / held deposit on the statement', async () => {});
+      await test.step.skip('T2.2 finance-charge preview (on hold)', async () => {});
+    });
   });
 });

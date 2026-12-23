@@ -2204,24 +2204,23 @@ function proveProductAfterMixing() {
     assert.equal(scalar(`SELECT stock_path FROM public.jobs WHERE id='${ids.job}';`), 'batch');
     const confirm = (load, finished, product, amount) => rpc(USERS.admin, `public.confirm_field_load('${load}'::uuid,'${ids.rig}'::uuid,'[UNDO] Applicator',${finished},0,NULL,NULL,
       ARRAY['${ids.job}'::uuid],${q(JSON.stringify([c(product, amount, 'gal', ids.job)]))}::jsonb,'fw22-tu${n}-${load}')`, { commit: true });
-    const pass = (field, acres, load, left, disposition) => rpc(FIELD_APP, savePass(ids.job,
+    const pass = (field, acres, load, gauge = null) => rpc(FIELD_APP, savePass(ids.job,
       { ...passPayload({ field, acres, segments: [saveSegment(load, acres)] }), vehicle_id: ids.rig, acres_left: 0 }, `fw22-tu${n}-pass-${load}`, null, null,
-      { load_id: load, observed_revision_id: revision(load), leftover_gallons: left, disposition }), { commit: true });
+      gauge && { load_id: load, observed_revision_id: revision(load), ...gauge }), { commit: true });
     const onHandY = () => Number(scalar(`SELECT sum(quantity_available) FROM public.inventory WHERE location='${MAIN}' AND product_id='${X.productY}';`));
 
     const load1 = confirm(ids.l1, 300, X.productX, 2);
     const mixed = revision(ids.l1);
     const yBefore = onHandY();
-    // The pass on the first tank (mid-tank case) or the whole unsprayed tank (yard case) leaves gallons that carry on.
-    const leftover = sprayFirst
-      ? pass(ids.fields[0], fields[0], ids.l1, 300 - 15 * fields[0], 'carried')
-      : rpc(USERS.admin, `public.record_field_load_leftover('${ids.l1}'::uuid,'${mixed}'::uuid,300,'carried','fw22-tu${n}-leftover')`, { commit: true });
-    const add = rpc(USERS.admin, `public.add_to_field_load('${ids.l1}'::uuid,'${mixed}'::uuid,${q(JSON.stringify([c(X.productY, 0.2, 'gal', ids.job)]))}::jsonb,'fw22-tu${n}-add')`);
+    const pass1 = sprayFirst ? pass(ids.fields[0], fields[0], ids.l1) : 'ok|none';
+    // Tried while the tank is still in use, before any leftover is recorded, and committed so anything it wrote would show.
+    const add = rpc(USERS.admin, `public.add_to_field_load('${ids.l1}'::uuid,'${mixed}'::uuid,${q(JSON.stringify([c(X.productY, 0.2, 'gal', ids.job)]))}::jsonb,'fw22-tu${n}-add')`, { commit: true });
     const untouched = revision(ids.l1) === mixed && onHandY() === yBefore;
+    const leftover = rpc(USERS.admin, `public.record_field_load_leftover('${ids.l1}'::uuid,'${mixed}'::uuid,${sprayFirst ? 300 - 15 * fields[0] : 300},'carried','fw22-tu${n}-leftover')`, { commit: true });
     const load2 = confirm(ids.l2, 0, X.productY, 0.2);
     const carried = scalar(`SELECT carried_in_gallons::numeric(12,2)||':'||(carried_in_from_load_id='${ids.l1}')::text FROM public.field_loads WHERE id='${ids.l2}';`);
     const lastField = ids.fields.at(-1);
-    const pass2 = pass(lastField, fields.at(-1), ids.l2, 0, 'ran_dry');
+    const pass2 = pass(lastField, fields.at(-1), ids.l2, { leftover_gallons: 0, disposition: 'ran_dry' });
     const close = rpc(USERS.admin, `public.close_field_job('${ids.job}'::uuid,'fw22-tu${n}-close')`, { commit: true });
     const filed = scalar(`SELECT string_agg(jf.sort_order||' '||(CASE e->>'product_id' WHEN '${X.productX}' THEN 'X' WHEN '${X.productY}' THEN 'Y' ELSE '?' END)
         ||' '||round((e->>'rate_per_acre')::numeric,4)||'@'||round((e->>'quantity')::numeric,4),', ' ORDER BY jf.sort_order,e->>'product_id')
@@ -2229,11 +2228,11 @@ function proveProductAfterMixing() {
       JOIN public.job_fields jf ON jf.job_id=ar.source_id AND jf.field_id=f.field_id, jsonb_array_elements(ar.product_data) e
      WHERE ar.source_id='${ids.job}' AND ar.source_type='job';`);
     const yUsed = Math.round((yBefore - onHandY()) * 10000) / 10000;
-    return { steps: { load1, leftover, load2, pass2, close }, add, untouched, carried, filed, yUsed };
+    return { steps: { load1, pass1, leftover, load2, pass2, close }, add, untouched, carried, filed, yUsed };
   };
   const check = (label, name, expected, r, carried, filed) => caseResult(label, name, expected,
     `${Object.entries(r.steps).map(([k, v]) => `${k}=${v.startsWith('ok|') ? 'ok' : v.slice(0, 200)}`).join('; ')}; add=${r.add.slice(0, 80)}; untouched=${r.untouched}; carried=${r.carried}; filed=${r.filed}; y_used=${r.yUsed}`,
-    Object.values(r.steps).every((v) => v.startsWith('ok|')) && r.add.includes('FIELD_LOAD_ADD_BLOCKED') && r.untouched
+    Object.values(r.steps).every((v) => v.startsWith('ok|')) && !r.add.startsWith('ok|') && r.add.includes('FIELD_LOAD_ADD_BLOCKED') && r.untouched
       && r.carried === carried && r.filed === filed && r.yUsed === 0.2);
 
   check('TU1', 'yard top-up: product wanted before any spraying goes in a new tank that takes the whole mixed tank',

@@ -206,8 +206,13 @@ export async function prove({ H, say, CASES, SQL, HASH, CANDIDATE, REVERSE, spaw
   const priceOf = (p, product) => p.prices.find((x) => x.product_id === product);
   const chooseExpr = (J, state, kind, target, value, reason = null, key = `choose-${nid()}`, source = null) =>
     `public.choose_field_job_billing('${J.job}'::uuid,${q(state)},${q(kind)},${target ? `'${target}'::uuid` : 'NULL'},${q(value)},${reason ? q(reason) : 'NULL'},${q(key)}${source ? `,${q(source)}` : ''})`;
-  const choose = (J, kind, target, value, reason = null, actor = ADMIN) =>
-    call(actor, chooseExpr(J, preview(J, actor).state, kind, target, value, reason), `choose ${kind} ${value}`);
+  // The screen's click: the first listed price at that amount. With a reason, the amount was typed.
+  const listed = (p, product, cents) => { const o = priceOf(p, product).options.filter((x) => String(x.price_cents) === cents).sort((a, b) => a.source.localeCompare(b.source))[0];
+    return o ? (o.quote_id ?? o.source) : null; };
+  const choose = (J, kind, target, value, reason = null, actor = ADMIN) => {
+    const p = preview(J, actor);
+    return call(actor, chooseExpr(J, p.state, kind, target, value, reason, undefined, kind === 'price' && !reason ? listed(p, target, value) : null), `choose ${kind} ${value}`);
+  };
 
   // ---------------------------------------------------------------------------------------------------------------
   // The scenario tables. X's list price is not its job price, so a wrong price source shows.
@@ -414,19 +419,28 @@ export async function prove({ H, say, CASES, SQL, HASH, CANDIDATE, REVERSE, spaw
 
   // The customer changes, then a correction puts a never-priced product in the tank. 2.5 prices it at the first customer's
   // tier, so it must be marked as the first customer's price and ask.
-  const P4 = nid(); const X8e = mkProduct(); const N8e = mkProduct({ price: 20 });
-  asFixture(`INSERT INTO public.customers(id,farm_name,is_active,assigned_tier) VALUES ('${P4}','[FB] P4 Tier Two',true,2);
-    UPDATE public.products SET tier2_price=15.00 WHERE id='${N8e}';`);
+  const P4 = nid();
+  asFixture(`INSERT INTO public.customers(id,farm_name,is_active,assigned_tier) VALUES ('${P4}','[FB] P4 Tier Two',true,2);`);
+  const lateProduct = (customerKnown) => {
+  const X8e = mkProduct(); const N8e = mkProduct({ price: 20 });
+  asFixture(`UPDATE public.products SET tier2_price=15.00 WHERE id='${N8e}';`);
   const J8e = mkJob({ fields: [{ acres: 10 }], recipe: [{ product: X8e, rate: 1, price: 1000 }] });
   const { load: L8e } = spray(J8e, [10]);
+  if (!customerKnown) asFixture(`UPDATE public.field_job_price_snapshots SET customer_id=NULL WHERE job_id='${J8e.job}';`);
   asFixture(`UPDATE public.jobs SET customer_id='${P4}' WHERE id='${J8e.job}';`);
   const c8e = call(ADMIN, `public.start_field_job_correction('${J8e.job}'::uuid,'wrong product','start-${nid()}')`, 'start 8e');
   call(ADMIN, `public.correct_field_load('${L8e}'::uuid,'${revision(L8e)}'::uuid,'wrong product',${q(JSON.stringify([{ product_id: X8e, amount: 10, unit: 'gal', job_id: J8e.job, job_chemical_id: J8e.lines[0] }, { product_id: N8e, amount: 10, unit: 'gal', job_id: J8e.job }]))}::jsonb,'fix-${nid()}')`, 'fix 8e');
   decide(J8e, N8e, 'actual');
   call(ADMIN, `public.finish_field_job_correction('${J8e.job}'::uuid,'${c8e.correction_id}'::uuid,'finish-${nid()}')`, 'finish 8e');
-  const snap8e = val(`SELECT customer_tier||' '||unit_price_cents||' '||(customer_id='${P1}') FROM public.field_job_price_snapshots WHERE job_id='${J8e.job}' AND product_id='${N8e}';`);
-  same('8e', 'A product first priced in a correction after the customer changed carries the first customer\'s tier: marked so, and it asks', '1 2000 true | PRICE_PICK_NEEDED[customer_changed],PRICE_PICK_NEEDED[customer_changed]',
-    `${snap8e} | ${codes(preview(J8e))}`);
+  const snap8e = val(`SELECT customer_tier||' '||unit_price_cents||' '||COALESCE((customer_id='${P1}')::text,'unknown') FROM public.field_job_price_snapshots WHERE job_id='${J8e.job}' AND product_id='${N8e}';`);
+  const asked8e = codes(preview(J8e));
+  // Put the blanked customer back, so P6 below still judges only what the triggers wrote.
+  if (!customerKnown) asFixture(`UPDATE public.field_job_price_snapshots SET customer_id='${P1}' WHERE job_id='${J8e.job}';`);
+  return `${snap8e} | ${asked8e}`;
+  };
+  same('8e', 'A product first priced in a correction after the customer changed carries the first customer\'s tier: marked so, and it asks; not known on a job priced before this release, it still asks',
+    '1 2000 true | PRICE_PICK_NEEDED[customer_changed],PRICE_PICK_NEEDED[customer_changed] || 1 2000 unknown | PRICE_PICK_NEEDED[customer_changed],PRICE_PICK_NEEDED[customer_changed]',
+    `${lateProduct(true)} || ${lateProduct(false)}`);
 
   // ---------------------------------------------------------------------------------------------------------------
   // S10: a vendor label is a normal sale; the Customer vendor bills $0; all-$0 payers get no invoice.
@@ -503,9 +517,9 @@ export async function prove({ H, say, CASES, SQL, HASH, CANDIDATE, REVERSE, spaw
   const [q41a, q41b, q41c] = priceOf(preview(S41.J), S41.product).options.filter((o) => o.source === 'quote').sort((a, b) => a.quote_number.localeCompare(b.quote_number));
   const click = (cents, source) => { const r = rpc(ADMIN, chooseExpr(S41.J, preview(S41.J).state, 'price', S41.product, cents, null, undefined, source));
     return r.startsWith('ok|') ? `${JSON.parse(r.slice(3)).source} ${priceOf(preview(S41.J), S41.product).source_quote_number ?? '-'}` : code(r); };
-  const clicks = [click('4137', q41c.quote_id), click('4137', q41b.quote_id), click('4000', q41a.quote_id), click('4000', 'job'), click('4137', 'job'), click('auto', 'job')];
-  same('P11', 'A clicked price is recorded as that one, also when another is the same amount; a source not listed at that amount is refused',
-    `quote ${q41c.quote_number} | quote ${q41b.quote_number} | quote ${q41a.quote_number} | job - | FIELD_BILLING_TARGET_INVALID | FIELD_BILLING_INVALID`, clicks.join(' | '));
+  const clicks = [click('4137', q41c.quote_id), click('4137', q41b.quote_id), click('4000', q41a.quote_id), click('4000', 'job'), click('4137', 'job'), click('4137', null), click('auto', 'job')];
+  same('P11', 'A clicked price is recorded as that one, also when another is the same amount; a source not listed at that amount is refused; the same amount typed needs a reason',
+    `quote ${q41c.quote_number} | quote ${q41b.quote_number} | quote ${q41a.quote_number} | job - | FIELD_BILLING_TARGET_INVALID | FIELD_BILLING_REASON_REQUIRED | FIELD_BILLING_INVALID`, clicks.join(' | '));
 
   const S36 = quoted([{}]);
   const J36 = S36.J; const X36 = S36.product;
@@ -525,7 +539,7 @@ export async function prove({ H, say, CASES, SQL, HASH, CANDIDATE, REVERSE, spaw
 
   // Retry, same key other words, expired receipt, back to automatic, append-only.
   const key36 = `keep-${nid()}`;
-  const expr36 = chooseExpr(J36, p38.state, 'price', X36, '4200', null, key36);
+  const expr36 = chooseExpr(J36, p38.state, 'price', X36, '4200', null, key36, listed(p38, X36, '4200'));
   const first36 = call(ADMIN, expr36, 'pick quote');
   const again36 = call(ADMIN, expr36, 'retry');
   psql(`DELETE FROM public.idempotency_keys WHERE idempotency_key='${key36}';`);
@@ -589,6 +603,17 @@ export async function prove({ H, say, CASES, SQL, HASH, CANDIDATE, REVERSE, spaw
   same('R6', 'Field Setup pays unless the office picks the job\'s split; only fields that differ are listed, with both sets of dollars; 90% cannot be picked; a changed job split drops the pick',
     `${S1_TABLE} ready | B field_setup usable true; C field_setup usable false | other 347487/43911/43911 | FIELD_BILLING_SPLIT_NOT_100 | 435309: 347487/43911/43911 B job_split usable true; C field_setup usable false | 435309: 242478/148920/43911 B field_setup usable true LAPSED; C field_setup usable false`,
     `${table(ps, X, 'service')} ${codes(ps) === '(ready)' ? 'ready' : codes(ps)} | ${splitText(ps)} | other ${other} | ${not100} | ${totals(psPicked)} ${splitText(psPicked)} | ${totals(psLapsed)} ${splitText(psLapsed)}`);
+
+  // Field Setup is changed to match a split already picked: the pick still decides, so it stays on show and can be taken back.
+  const JS2 = std({ shares: [{ field: 1, customer: P1, pct: 100 }] }); spray(JS2, [49, 110, 69], xIn(JS2, 58));
+  choose(JS2, 'split', JS2.fields[1], 'job_split');
+  asFixture(`DELETE FROM public.field_billing_split_payers WHERE version_id IN (SELECT id FROM public.field_billing_split_versions WHERE field_id='${JS2.fields[1]}') AND customer_id='${P2}';
+    UPDATE public.field_billing_split_payers SET product_share_micro_pct=100000000, application_share_micro_pct=100000000
+     WHERE version_id IN (SELECT id FROM public.field_billing_split_versions WHERE field_id='${JS2.fields[1]}');`);
+  const kept6b = preview(JS2).splits.map((x) => `${x.using} differs ${x.differs} pick ${x.pick ? 'shown' : 'HIDDEN'}`).join(';');
+  choose(JS2, 'split', JS2.fields[1], 'auto');
+  same('R6b', 'A picked job split stays listed when Field Setup later matches it, until it is taken back', 'job_split differs false pick shown | 0 listed',
+    `${kept6b} | ${preview(JS2).splits.length} listed`);
 
   const JR = std({ service: mkService({ rate: 0 }) });
   spray(JR, [49, 110, 69], xIn(JR, 58));
@@ -756,6 +781,22 @@ export async function prove({ H, say, CASES, SQL, HASH, CANDIDATE, REVERSE, spaw
     'first result, 0 picks, ZERO_PRICE | IDEMPOTENCY_KEY_REUSED',
     `${late17o.decision_id === oldId ? 'first result' : 'NEW'}, ${val(`SELECT count(*) FROM public.field_job_billing_choices WHERE job_id='${J17o.job}';`)} picks, ${codes(preview(J17o))} | ${reused17o}`);
 
+  const chooseOld = code(rpc(ADMIN, chooseExpr(J17o, preview(J17o).state, 'price', F17o, '700', 'phone price', 'old-zero')));
+  // The latest pick is part of what the button saw: a price put back to automatic, or the same $0 from someone else, refuses it.
+  choose(J17o, 'price', F17o, '700', 'phone price', REP); choose(J17o, 'price', F17o, 'auto', null, REP);
+  const afterReset = code(rpc(ADMIN, zero17o('free', `z-${nid()}`)));
+  const zeroNow = (state, reason, actor) => code(rpc(actor, `public.confirm_field_job_zero_price('${J17o.job}'::uuid,'${F17o}'::uuid,${q(state)},${q(reason)},${q(`z-${nid()}`)})`));
+  const seen17q = usageLine(J17o, F17o).state;
+  same('17q', 'A key kept from a $0 before this release cannot save another action; the $0 button is refused after a reset to automatic, and to a second person confirming the same $0',
+    'IDEMPOTENCY_KEY_REUSED | FIELD_USAGE_CHANGED | ok FIELD_USAGE_CHANGED', `${chooseOld} | ${afterReset} | ${zeroNow(seen17q, 'free', ADMIN)} ${zeroNow(seen17q, 'sample', REP)}`);
+
+  // A quote that lists the product at $0 can be the pick, with a reason, and is recorded as that quote.
+  const Q17r = mkProduct(); const quote17r = mkQuote({ product: Q17r, price: 0 });
+  const J17r = mkJob({ fields: [{ acres: 10 }], recipe: [{ product: Q17r, rate: 1, price: 1000 }] }); spray(J17r, [10]);
+  const free17r = (reason) => rpc(ADMIN, chooseExpr(J17r, preview(J17r).state, 'price', Q17r, '0', reason, undefined, quote17r));
+  same('17r', 'A quote at $0 is picked with a reason and recorded as that quote', 'FIELD_BILLING_REASON_REQUIRED | ok 0 quote NOTHING_TO_BILL',
+    `${code(free17r(null))} | ${code(free17r('promised free'))} ${priceText(preview(J17r), Q17r)} ${codes(preview(J17r))}`);
+
   // A product marked as costing nothing (water) bills $0 with nothing asked.
   const H17 = mkProduct({ price: 0, cost: 0 });
   asFixture(`UPDATE public.products SET no_cost_item=true,no_cost_item_reason='water',no_cost_item_marked_by='${ADMIN}',no_cost_item_marked_at=now() WHERE id='${H17}';`);
@@ -792,7 +833,7 @@ export async function prove({ H, say, CASES, SQL, HASH, CANDIDATE, REVERSE, spaw
 
   const S40 = quoted([{}]);
   const st40 = preview(S40.J).state;
-  const race = await raceInOrder(`SELECT ${chooseExpr(S40.J, st40, 'price', S40.product, '4000')} INTO r;`, ADMIN,
+  const race = await raceInOrder(`SELECT ${chooseExpr(S40.J, st40, 'price', S40.product, '4000', null, undefined, 'job')} INTO r;`, ADMIN,
     `SELECT ${chooseExpr(S40.J, st40, 'price', S40.product, '4137')} INTO r;`, REP, 'two-picks');
   const [r1, r2] = race.results.map((r) => r.stderr.match(/RACE_RESULT\|([^\r\n]*)/)?.[1] ?? `exit:${r.code} ${r.stderr.slice(0, 200)}`);
   same('P5', 'Two people pick at once: the second waits, then is told it changed; one pick is kept', 'ok | waited true FIELD_BILLING_CHANGED | 1',
@@ -810,17 +851,17 @@ export async function prove({ H, say, CASES, SQL, HASH, CANDIDATE, REVERSE, spaw
     `SELECT public.confirm_field_job_zero_price('${JZ9.job}'::uuid,'${RZ9}'::uuid,${q(usageLine(JZ9, RZ9).state)},'free','race-${nid()}') INTO r;`, REP, 'pick-zero');
   const SZ9 = quoted([{}]);
   const race9b = await raceInOrder(`RESET ROLE; SET LOCAL session_replication_role=replica; UPDATE public.profiles SET is_active=false WHERE id='${REP2}'; r:='{}';`, ADMIN,
-    `SELECT ${chooseExpr(SZ9.J, preview(SZ9.J).state, 'price', SZ9.product, '4000')} INTO r;`, REP2, 'switched-off');
+    `SELECT ${chooseExpr(SZ9.J, preview(SZ9.J).state, 'price', SZ9.product, '4000', null, undefined, 'job')} INTO r;`, REP2, 'switched-off');
   asFixture(`UPDATE public.profiles SET is_active=true WHERE id='${REP2}';`);
   const race9c = await raceInOrder(`SELECT public.start_field_job_correction('${SZ9.J.job}'::uuid,'tank read again','start-${nid()}') INTO r;`, ADMIN,
-    `SELECT ${chooseExpr(SZ9.J, preview(SZ9.J).state, 'price', SZ9.product, '4000')} INTO r;`, REP, 'pick-correction');
+    `SELECT ${chooseExpr(SZ9.J, preview(SZ9.J).state, 'price', SZ9.product, '4000', null, undefined, 'job')} INTO r;`, REP, 'pick-correction');
   same('P9', 'A price pick beats the $0 button, a caller switched off while waiting is refused, and a pick loses to a correction',
     'true ok/FIELD_USAGE_PRICE_NOT_ZERO | true ok/FIELD_WORK_OFFICE_ONLY | true ok/FIELD_BILLING_CHANGED | 1 pick kept',
     `${[race9, race9b, race9c].map((r) => `${r.waited} ${said(r).join('/')}`).join(' | ')} | ${val(`SELECT count(*) FROM public.field_job_billing_choices WHERE job_id IN ('${JZ9.job}','${SZ9.J.job}');`)} pick kept`);
 
   // One key is one person's one action.
   const key10 = `shared-${nid()}`; const S10b = quoted([{}]); const st10 = preview(S10b.J).state;
-  call(ADMIN, chooseExpr(S10b.J, st10, 'price', S10b.product, '4000', null, key10), 'first use');
+  call(ADMIN, chooseExpr(S10b.J, st10, 'price', S10b.product, '4000', null, key10, 'job'), 'first use');
   const other10 = rpc(REP, chooseExpr(S10b.J, st10, 'price', S10b.product, '4000', null, key10));
   const writer10 = rpc(ADMIN, `public.confirm_field_job_zero_price('${S10b.J.job}'::uuid,'${S10b.product}'::uuid,'s','free',${q(key10)})`);
   same('P10', 'Another person, or the other action, cannot reuse a key', 'refused refused 1',

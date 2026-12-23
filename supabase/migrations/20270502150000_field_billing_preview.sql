@@ -68,7 +68,8 @@ COMMENT ON COLUMN public.field_job_service_rate_snapshots.customer_id IS
 -- One place fills it, whichever writer stores the price. The first unit stays when a correction re-reads the price for
 -- another day: the job's tank amounts are in that unit, so a later unit must stay visible as a change. The first customer
 -- stays too, because a correction re-reads the price at that customer's tier. A product first stored during a correction is
--- moved to the tier the job was already priced at (2.5): its tier then changes, and it takes that earlier price's customer.
+-- moved to the tier the job was already priced at (2.5): its tier then changes, and it takes that earlier price's customer,
+-- also when that is not known (a price stored before this file).
 CREATE FUNCTION public._field_job_price_snapshot_unit()
 RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp
 AS $function$
@@ -77,8 +78,8 @@ BEGIN
     NEW.price_unit := OLD.price_unit;
     NEW.customer_id := OLD.customer_id;
     IF NEW.customer_tier IS DISTINCT FROM OLD.customer_tier THEN
-      NEW.customer_id := COALESCE((SELECT s.customer_id FROM public.field_job_price_snapshots s
-        WHERE s.job_id = NEW.job_id AND s.id <> NEW.id ORDER BY s.created_at, s.product_id LIMIT 1), OLD.customer_id);
+      NEW.customer_id := (SELECT s.customer_id FROM public.field_job_price_snapshots s
+        WHERE s.job_id = NEW.job_id AND s.id <> NEW.id ORDER BY s.created_at, s.product_id LIMIT 1);
     END IF;
   ELSE
     SELECT p.inventory_unit INTO NEW.price_unit FROM public.products p WHERE p.id = NEW.product_id;
@@ -265,7 +266,7 @@ AS $function$
     FROM prod pr JOIN public.quote_items qi ON qi.product_id = pr.product_id
     JOIN public.quotes q ON q.id = qi.quote_id
     JOIN public.jobs j ON j.id = p_job_id AND j.customer_id = q.customer_id
-    -- The unit a saved quote line's price is per (savedPriceUnit, src/lib/quoteCalc.ts).
+    -- The unit a saved quote line's price is per, read as the quote screen reads it (savedPriceUnit, src/lib/quoteCalc.ts).
     CROSS JOIN LATERAL (SELECT COALESCE(NULLIF(btrim(qi.unit_size), ''), NULLIF(btrim(pr.inventory_unit), ''),
       CASE WHEN pr.form NOT IN ('seed','each') THEN NULLIF(btrim(pr.unit_size), '') END, qi.price_unit) AS unit) qu
    WHERE q.deleted_at IS NULL AND q.status NOT IN ('declined','cancelled')
@@ -654,8 +655,8 @@ REVOKE ALL ON FUNCTION public._field_job_invoice_lines(uuid,uuid) FROM PUBLIC, a
 -- 4a. 2.5's price half, now the same answer the bill uses. Everything else in these bodies is 2.5's text.
 -- has_price: the product has a price above zero, or its price question is not "is this free?" (a pick is needed, or its
 -- stock unit changed; both have their own reason below). zero_price_confirmed: the office's current price is $0,
--- given for this billed quantity. state also covers the price day, the job's customer and the stock unit, so a $0 or an
--- amount confirmed on a screen from before one of them changed is refused.
+-- given for this billed quantity. state also covers the price day, the job's customer, the stock unit and the latest
+-- price pick, so a $0 or an amount confirmed on a screen from before one of them changed is refused.
 -- ---------------------------------------------------------------------------------------------------------------
 CREATE OR REPLACE FUNCTION public._field_job_usage_lines(p_job_id uuid)
 RETURNS TABLE(product_id uuid, customer_supplied boolean, product_name text, unit text, planned numeric, actual numeric,
@@ -694,7 +695,9 @@ AS $function$
          COALESCE(pr.no_cost OR pr.status IN ('pick_needed','unit_changed') OR pr.price_cents > 0, false),
          COALESCE(pr.status = 'ok' AND NOT pr.no_cost AND pr.price_cents = 0 AND pr.pick_quantity IS NOT DISTINCT FROM l.billable, false),
          md5(concat_ws('|', l.product_id::text, l.cs::text, COALESCE(l.planned::text, '-'), COALESCE(l.actual::text, '-'), COALESCE(l.dec_id::text, '-'),
-           COALESCE(pr.price_day::text, '-'), (SELECT j.customer_id::text FROM public.jobs j WHERE j.id = p_job_id), COALESCE(p.inventory_unit, '-')))
+           COALESCE(pr.price_day::text, '-'), (SELECT j.customer_id::text FROM public.jobs j WHERE j.id = p_job_id), COALESCE(p.inventory_unit, '-'),
+           COALESCE((SELECT c.id::text FROM public.field_job_billing_choices c WHERE c.job_id = p_job_id AND c.kind = 'price' AND c.product_id = l.product_id
+             AND NOT l.cs ORDER BY c.decided_at DESC, c.id DESC LIMIT 1), '-')))
     FROM billed l JOIN public.products p ON p.id = l.product_id
     LEFT JOIN public._field_job_prices(p_job_id) pr ON pr.product_id = l.product_id AND NOT l.cs
    ORDER BY p.product_name, l.product_id, l.cs
@@ -805,7 +808,7 @@ BEGIN
         'pick', CASE WHEN s.pick_id IS NOT NULL THEN jsonb_build_object('id', s.pick_id, 'reason', s.pick_reason, 'by', s.picked_by,
             'by_name', (SELECT f.full_name FROM public.profiles f WHERE f.id = s.picked_by), 'at', s.picked_at) END,
         'pick_lapsed', s.pick_lapsed) FROM public._field_job_service_rate(p_job_id) s WHERE s.service_id IS NOT NULL),
-    -- Fields whose saved job split differs from Field Setup, with each payer's dollars both ways, and any lapsed pick.
+    -- Fields whose saved job split differs from Field Setup, with each payer's dollars both ways, and any split pick, in use or lapsed.
     'splits', COALESCE((SELECT jsonb_agg(jsonb_build_object('field_id', k.field_id, 'field_name', fl.field_name,
         'using', CASE WHEN k.picked THEN 'job_split' ELSE 'field_setup' END, 'differs', k.differs, 'can_use_job_split', k.usable,
         'pick', CASE WHEN k.pick_id IS NOT NULL THEN jsonb_build_object('id', k.pick_id, 'reason', k.pick_reason, 'by', k.picked_by,
@@ -827,7 +830,7 @@ BEGIN
             FROM jsonb_array_elements(public._field_job_invoice_lines(p_job_id, k.field_id)->'payers') e) END)
         ORDER BY fl.field_name, k.field_id)
       FROM public._field_job_split_picks(p_job_id) k JOIN public.fields fl ON fl.id = k.field_id
-     WHERE k.differs OR k.pick_lapsed), '[]'::jsonb)
+     WHERE k.differs OR k.picked OR k.pick_lapsed), '[]'::jsonb)
   ) INTO v_answer;
 
   -- No cost goes into the fingerprint, only a mark that moves when one changes: a rep who holds the rest of the answer
@@ -882,9 +885,9 @@ $function$;
 --   p_kind 'price'        p_target_id = product, p_value = whole cents per stock unit, or 'auto'
 --   p_kind 'service_rate' p_target_id = NULL,    p_value = whole cents per acre, or 'auto'
 --   p_kind 'split'        p_target_id = field,   p_value = 'job_split' or 'auto'
--- p_source: which listed price was clicked, when p_kind is 'price': 'job', 'spray_day' or the quote's id. It must be listed at
--- that amount, and is what the pick records. Without it, an amount that equals a listed price is recorded as the first of job,
--- quote, spray day. Any other amount, and $0, needs a reason of at most 500 characters. The screen's p_state must match what the server sees now. Refused once the job is invoiced.
+-- p_source: which listed price or rate was clicked: 'job', 'spray_day' or the quote's id. It must be listed at that amount, and
+-- is what the pick records. An amount without it was typed, also when it equals a listed one. A typed amount, and any $0, needs
+-- a reason of at most 500 characters. The screen's p_state must match what the server sees now. Refused once the job is invoiced.
 CREATE FUNCTION public.choose_field_job_billing(p_job_id uuid, p_state text, p_kind text, p_target_id uuid, p_value text,
   p_reason text DEFAULT NULL, p_idempotency_key text DEFAULT NULL, p_source text DEFAULT NULL)
 RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp
@@ -905,8 +908,8 @@ BEGIN
                  WHEN p_kind<>'split' AND v_value ~ '^[0-9]{1,10}$' THEN 'amount' END;
   IF v_choice IS NULL THEN RAISE EXCEPTION 'FIELD_BILLING_VALUE_INVALID: Enter a price of zero or more in whole cents, or choose one that is listed.'; END IF;
   IF v_choice='amount' THEN v_cents:=v_value::bigint; END IF;
-  IF v_from IS NOT NULL AND (p_kind<>'price' OR v_choice<>'amount') THEN
-    RAISE EXCEPTION 'FIELD_BILLING_INVALID: Only a listed product price has a source.';
+  IF v_from IS NOT NULL AND v_choice<>'amount' THEN
+    RAISE EXCEPTION 'FIELD_BILLING_INVALID: Only a listed price or rate has a source.';
   END IF;
   -- Read gate only before the retry checks, as 2.5's office actions do.
   IF NOT public._field_work_is_office(v_actor) THEN RAISE EXCEPTION 'FIELD_WORK_OFFICE_ONLY: Only the office can do this.'; END IF;
@@ -927,6 +930,10 @@ BEGIN
     RETURN jsonb_build_object('success',true,'job_id',v_row.job_id,'kind',v_row.kind,'target_id',COALESCE(v_row.product_id,v_row.field_id),
       'choice_id',v_row.id,'choice',v_row.choice,'value_cents',v_row.value_cents,'source',v_row.source);
   END IF;
+  -- Nor may a key 2.5 kept for a $0 confirmed before this file save a different action.
+  IF EXISTS (SELECT 1 FROM public.field_job_billing_decisions b WHERE b.decided_by=v_actor AND b.kind='zero_price' AND b.idempotency_key=p_idempotency_key) THEN
+    RAISE EXCEPTION 'IDEMPOTENCY_KEY_REUSED: this key was already used for a different choice';
+  END IF;
   -- Access can change while waiting on the lock: check again now that it is held.
   v_job:=public._field_job_office_write(p_job_id,v_actor);
   IF public._field_job_is_invoiced(p_job_id) THEN
@@ -943,14 +950,14 @@ BEGIN
     IF NOT FOUND THEN RAISE EXCEPTION 'FIELD_BILLING_TARGET_INVALID: This product is not one CRX bills on this job.'; END IF;
     IF v_price.no_cost THEN RAISE EXCEPTION 'FIELD_BILLING_TARGET_INVALID: This product always bills at no charge.'; END IF;
     IF v_price.status='unit_changed' THEN
-      RAISE EXCEPTION 'FIELD_BILLING_UNIT_CHANGED: This product''s stock unit is not the one it was sprayed in. Put the unit back, or correct the tank, first.';
+      RAISE EXCEPTION 'FIELD_BILLING_UNIT_CHANGED: This product''s stock unit is not the one its price and tank amounts were recorded in. Put the unit back first; if only a tank differs, correct the tank.';
     END IF;
     v_day:=v_price.price_day; v_unit:=v_price.stock_unit;
-    IF v_choice='amount' THEN
+    IF v_from IS NOT NULL THEN
       SELECT o.source,o.quote_number INTO v_source,v_quote FROM public._field_job_price_options(p_job_id) o
-       WHERE o.product_id=p_target_id AND o.price_cents=v_cents AND (v_from IS NULL OR v_from=COALESCE(o.quote_id::text,o.source))
-       ORDER BY array_position(ARRAY['job','quote','spray_day'],o.source),o.quote_number LIMIT 1;
-      IF v_from IS NOT NULL AND v_source IS NULL THEN
+       WHERE o.product_id=p_target_id AND v_from=COALESCE(o.quote_id::text,o.source)
+         AND (o.price_cents=v_cents OR (v_cents=0 AND o.listed_cents=0)) LIMIT 1;
+      IF NOT FOUND THEN
         RAISE EXCEPTION 'FIELD_BILLING_TARGET_INVALID: That price is not one this job lists for the product.';
       END IF;
     END IF;
@@ -961,7 +968,12 @@ BEGIN
     SELECT * INTO v_service FROM public._field_job_service_rate(p_job_id);
     IF NOT COALESCE(v_service.billed,false) THEN RAISE EXCEPTION 'FIELD_BILLING_TARGET_INVALID: This job has no service to bill.'; END IF;
     v_day:=v_service.first_spray_day; v_service_id:=v_service.service_id;
-    IF v_choice='amount' AND v_cents=v_service.stored_cents THEN v_source:='spray_day'; END IF;
+    IF v_from IS NOT NULL THEN
+      IF v_from<>'spray_day' OR v_cents IS DISTINCT FROM v_service.stored_cents THEN
+        RAISE EXCEPTION 'FIELD_BILLING_TARGET_INVALID: That rate is not the one stored for this job.';
+      END IF;
+      v_source:=v_from;
+    END IF;
   ELSE
     SELECT * INTO v_split FROM public._field_job_split_picks(p_job_id) k WHERE k.field_id=p_target_id;
     IF NOT FOUND THEN RAISE EXCEPTION 'FIELD_BILLING_TARGET_INVALID: This job has no split of its own for that field.'; END IF;

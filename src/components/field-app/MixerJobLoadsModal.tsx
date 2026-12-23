@@ -1,6 +1,9 @@
+import { useEffect, useState } from 'react';
+import Badge from '../ui/Badge';
 import Button from '../ui/Button';
 import Modal from '../ui/Modal';
-import type { JobLoadSummary, MixableJob } from './mixerTabletApi';
+import { LEFTOVER_LABELS, currentInputs, readable } from './mixerLoadDraft';
+import { loadFieldLoad, type FieldLoad, type JobLoadSummary, type MixableJob } from './mixerTabletApi';
 import { tankCode } from './tankCode';
 
 interface MixerJobLoadsModalProps {
@@ -10,20 +13,56 @@ interface MixerJobLoadsModalProps {
   onOpen: (loadId: string) => void;
 }
 
+/** What went in the tank and what was left, so nobody has to open each load to find one. */
+function LoadFacts({ load }: { load: FieldLoad }) {
+  const mix = currentInputs(load).filter((input) => Number(input.amount) > 0);
+  return (
+    <div className="space-y-1 text-sm">
+      <p>{load.vehicle_name} · mixed by {load.mixed_by_name} · {load.finished_gallons} gal{load.carried_in_gallons > 0 ? ` + ${load.carried_in_gallons} gal carried in` : ''}</p>
+      <p>{mix.length > 0 ? mix.map((input) => `${input.product_name} ${readable(Number(input.amount))} ${input.unit}`).join(', ') : 'No product added'}</p>
+      {load.leftover_disposition
+        ? <p>Leftover: {LEFTOVER_LABELS[load.leftover_disposition]}{load.leftover_gallons ? `, ${load.leftover_gallons} gal` : ''}</p>
+        : <Badge variant="warning" normalCase>Leftover not recorded</Badge>}
+    </div>
+  );
+}
+
+function JobLoadList({ loads, busy, onOpen }: { loads: JobLoadSummary[]; busy: boolean; onOpen: (loadId: string) => void }) {
+  // null: this tank could not be read (its job may be billed); the row still opens it, where the reason is shown.
+  const [details, setDetails] = useState<Map<string, FieldLoad | null>>(new Map());
+  useEffect(() => {
+    let current = true;
+    for (const { load_id } of loads) {
+      loadFieldLoad(load_id).catch(() => null).then((load) => {
+        if (current) setDetails((known) => new Map(known).set(load_id, load));
+      });
+    }
+    return () => { current = false; };
+  }, [loads]);
+  return (
+    <ul className="space-y-3">
+      {loads.map(({ load_id, confirmed_at }) => {
+        const load = details.get(load_id);
+        return (
+          <li key={load_id} className="space-y-2 rounded-xl border border-gray-200 bg-white p-3">
+            <p className="font-semibold">{tankCode(load_id)} · {new Date(confirmed_at).toLocaleString()}</p>
+            {load === undefined && <p className="text-sm text-gray-600">Reading this tank…</p>}
+            {load === null && <p className="text-sm text-gray-600">This tank's details could not be read.</p>}
+            {load && <LoadFacts load={load} />}
+            <Button variant="secondary" size="lg" className="w-full" disabled={busy} onClick={() => onOpen(load_id)}>Open {tankCode(load_id)}</Button>
+          </li>
+        );
+      })}
+    </ul>
+  );
+}
+
 /** Every load on one job, newest first, to open one for a correction or its leftover. */
 export default function MixerJobLoadsModal({ value, busy, onClose, onOpen }: MixerJobLoadsModalProps) {
   return (
     <Modal open={value != null} onClose={onClose} closeDisabled={busy} title={value ? `Loads for ${value.job.job_number}` : 'Loads'}>
       {value && value.loads.length === 0 && <p>No loads yet.</p>}
-      <ul className="space-y-2">
-        {value?.loads.map((load) => (
-          <li key={load.load_id}>
-            <Button variant="secondary" size="lg" className="w-full" disabled={busy} onClick={() => onOpen(load.load_id)}>
-              {tankCode(load.load_id)} · {new Date(load.confirmed_at).toLocaleString()}
-            </Button>
-          </li>
-        ))}
-      </ul>
+      {value && value.loads.length > 0 && <JobLoadList loads={value.loads} busy={busy} onOpen={onOpen} />}
     </Modal>
   );
 }

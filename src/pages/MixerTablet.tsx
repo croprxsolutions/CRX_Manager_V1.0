@@ -1,4 +1,5 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
+import { useNavigate, useSearchParams } from 'react-router-dom';
 import PageHeader from '../components/ui/PageHeader';
 import PinnedAction from '../components/ui/PinnedAction';
 import { LoadFailedState } from '../components/ui/EmptyState';
@@ -46,6 +47,13 @@ function OperatorMixer({ profileId }: { profileId?: string }) {
   const mixer = useMixerJobs();
   const { jobs, choices, loading, loadFailed, selected, setSelected, refresh } = mixer;
   const { view, setView, saving, setSaving, startMix, confirm, savedTanks, closeSavedTanks, leaveLoad } = useTankActions(profileId, mixer);
+  const navigate = useNavigate();
+  const [params] = useSearchParams();
+  // The office's Field work review links here to correct one tank (?load=…&job=…); going back returns to that job.
+  const [linkedLoad, linkedJob] = [params.get('load'), params.get('job')];
+  const linkOpened = useRef(false);
+  // The revision whose leftover was saved here, so the tablet does not ask for it again.
+  const [leftoverSavedFor, setLeftoverSavedFor] = useState<string | null>(null);
   const [jobLoads, setJobLoads] = useState<{ job: MixableJob; loads: JobLoadSummary[] } | null>(null);
 
   function toggle(jobId: string) {
@@ -65,6 +73,17 @@ function OperatorMixer({ profileId }: { profileId?: string }) {
     } finally {
       setSaving(false);
     }
+  }
+
+  useEffect(() => {
+    if (!linkedLoad || linkOpened.current) return;
+    linkOpened.current = true;
+    void openLoad(linkedLoad);
+  });
+
+  function back(loadId: string) {
+    leaveLoad(loadId);
+    if (linkedJob && loadId === linkedLoad) navigate(`/jobs/${linkedJob}`);
   }
 
   async function listLoads(job: MixableJob) {
@@ -110,6 +129,7 @@ function OperatorMixer({ profileId }: { profileId?: string }) {
     try {
       await recordLeftover(load.load_id, load.current_revision_id, gallons, disposition, leftoverKeys.getKeyFor(scope));
       leftoverKeys.resetKeyFor(scope);
+      setLeftoverSavedFor(load.current_revision_id);
       await afterLoadChange(load.load_id, null, 'Leftover saved.');
     } catch (error) {
       toast('error', mixerErrorMessage(error, 'The leftover was not saved.'));
@@ -156,7 +176,9 @@ function OperatorMixer({ profileId }: { profileId?: string }) {
           products={choices.products}
           warehouses={choices.warehouses}
           saving={saving}
-          onBack={() => leaveLoad(view.load.load_id)}
+          leftoverMayBeOld={leftoverMayBeOld(view.load, jobs) && leftoverSavedFor !== view.load.current_revision_id}
+          backLabel={linkedJob && view.load.load_id === linkedLoad ? 'Back to the job' : 'Back to jobs'}
+          onBack={() => back(view.load.load_id)}
           onCorrect={(reason, inputs) => void correct(view.load, reason, inputs)}
           onLeftover={(disposition, gallons) => void leftover(view.load, disposition, gallons)}
         />
@@ -165,6 +187,15 @@ function OperatorMixer({ profileId }: { profileId?: string }) {
       <MixerJobLoadsModal value={jobLoads} busy={saving} onClose={() => setJobLoads(null)} onOpen={(id) => void openLoad(id)} />
     </div>
   );
+}
+
+/**
+ * A correction leaves an earlier leftover out of date until it is recorded again; on a closed job it follows the correction.
+ * shortcut: get_field_load does not say which revision the leftover belongs to, so this can also show when it is current.
+ */
+function leftoverMayBeOld(load: FieldLoad, openJobs: MixableJob[]): boolean {
+  return load.leftover_disposition != null && load.revisions.length > 1
+    && load.jobs.every((job) => openJobs.some((open) => open.job_id === job.job_id));
 }
 
 /** The ticked jobs as they are now, so the plan's acres are today's, not from when the list loaded (mr-a); null if one has closed. */

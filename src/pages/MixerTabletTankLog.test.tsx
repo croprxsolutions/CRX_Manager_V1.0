@@ -1,0 +1,81 @@
+import { MemoryRouter, Route, Routes } from 'react-router-dom';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import type { FieldLoad, MixInput, MixableJob } from '../components/field-app/mixerTabletApi';
+
+const api = vi.hoisted(() => ({ loadFieldLoad: vi.fn(), recordLeftover: vi.fn(), loadMixableJobs: vi.fn(), loadJobLoads: vi.fn() }));
+vi.mock('../components/field-app/mixerTabletApi', async (importOriginal) => ({
+  ...(await importOriginal<object>()), ...api,
+  loadRigs: async () => [], loadWarehouses: async () => [], loadProducts: async () => [], loadMixerNames: async () => [],
+}));
+const toast = vi.hoisted(() => vi.fn());
+vi.mock('../components/ui/Toast', () => ({ useToast: () => ({ toast }) }));
+vi.mock('../contexts/AuthContext', () => ({ useAuth: () => ({ profile: { id: 'u1' } }) }));
+vi.mock('../lib/db', () => ({ supabase: {}, supabaseUntyped: {}, assertRpcResult: <T,>(data: T) => data }));
+
+import MixerTablet from './MixerTablet';
+
+const id = 'abcdef12-0000-4000-8000-000000000000';
+const input = { product_id: 'p1', product_name: 'Weedout', amount: 12.5, unit: 'gal', source_label: null, warehouse: 'Main' } as MixInput;
+const load = (over: Partial<FieldLoad> = {}): FieldLoad => ({
+  load_id: id, vehicle_id: 'v1', vehicle_name: 'Rig 1', mixed_by_name: 'Sam', confirmed_at: '2026-12-05T16:00:00Z', finished_gallons: 400,
+  water_gallons: 380, carried_in_gallons: 0, leftover_gallons: null, leftover_disposition: null, current_revision_id: 'r1', requires_review: false,
+  review_flags: [], jobs: [{ job_id: 'j-1', job_number: 'J-1', customer_name: 'Acme', field_names: [] }],
+  revisions: [{ revision_id: 'r1', revision_number: 1, kind: 'confirm', reason: null, created_at: '', inputs: [input] }], carried_in_mix: [], ...over,
+});
+const corrected = load({
+  leftover_disposition: 'to_tote', leftover_gallons: 20, current_revision_id: 'r2',
+  revisions: [...load().revisions, { revision_id: 'r2', revision_number: 2, kind: 'correct', reason: 'Typo', created_at: '', inputs: [input] }],
+});
+const job: MixableJob = {
+  job_id: 'j-1', job_number: 'J-1', customer_name: 'Acme', field_names: [], rig_id: null, rig_name: null, planned_acres: 40, acres_sprayed_to_date: 0,
+  acres_left: 40, latest_mix: [], rig_last_load: null, carried_leftover_gallons: null,
+};
+const open = (path: string) => render(
+  <MemoryRouter initialEntries={[path]}>
+    <Routes><Route path="/mixer" element={<MixerTablet />} /><Route path="/jobs/:id" element={<p>Job page</p>} /></Routes>
+  </MemoryRouter>,
+);
+
+beforeEach(() => {
+  Object.values(api).forEach((fn) => fn.mockReset()); toast.mockReset(); localStorage.clear(); sessionStorage.clear();
+  api.loadMixableJobs.mockResolvedValue([job]);
+});
+
+describe('MixerTablet tank log', () => {
+  it("shows what is in each of a job's tanks, and still opens one that could not be read", async () => {
+    const other = 'bbbbbb12-0000-4000-8000-000000000000';
+    api.loadJobLoads.mockResolvedValue([{ load_id: id, confirmed_at: load().confirmed_at }, { load_id: other, confirmed_at: load().confirmed_at }]);
+    api.loadFieldLoad.mockImplementation(async (which: string) => { if (which === other) throw new Error('FIELD_LOAD_ALREADY_INVOICED'); return load(); });
+    open('/mixer');
+    fireEvent.click(await screen.findByRole('button', { name: /all loads|loads/i }));
+    const dialog = await screen.findByRole('dialog');
+    expect(await within(dialog).findByText('Weedout 12.5 gal')).toBeInTheDocument();
+    expect(within(dialog).getByText('Rig 1 · mixed by Sam · 400 gal')).toBeInTheDocument();
+    expect(within(dialog).getByText('Leftover not recorded')).toBeInTheDocument();
+    expect(await within(dialog).findByText("This tank's details could not be read.")).toBeInTheDocument();
+    expect(within(dialog).getByRole('button', { name: 'Open Tank BBBBBB' })).toBeEnabled();
+  });
+
+  it('offers the leftover again after a correction, and not once it is saved', async () => {
+    api.loadFieldLoad.mockResolvedValue(corrected);
+    api.recordLeftover.mockResolvedValue({ success: true });
+    open(`/mixer?load=${id}&job=j-1`);
+    fireEvent.click(await screen.findByRole('button', { name: 'Record leftover again' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Ran dry' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Save leftover' }));
+    await waitFor(() => expect(api.recordLeftover).toHaveBeenCalledWith(id, 'r2', 0, 'ran_dry', expect.any(String)));
+    await waitFor(() => expect(toast).toHaveBeenCalledWith('success', 'Leftover saved.'));
+    expect(screen.queryByRole('button', { name: /leftover/i })).not.toBeInTheDocument();
+  });
+
+  it("does not offer it on a closed job, where the leftover follows the correction", async () => {
+    api.loadMixableJobs.mockResolvedValue([]);
+    api.loadFieldLoad.mockResolvedValue(corrected);
+    open(`/mixer?load=${id}&job=j-1`);
+    fireEvent.click(await screen.findByRole('button', { name: 'Back to the job' }));
+    expect(screen.queryByRole('button', { name: 'Record leftover again' })).not.toBeInTheDocument();
+    expect(await screen.findByText('Job page')).toBeInTheDocument();
+    expect(api.loadFieldLoad).toHaveBeenCalledTimes(1);
+  });
+});

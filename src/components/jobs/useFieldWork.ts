@@ -1,0 +1,165 @@
+// Data for the office's Field work review: reads the job's passes, tank details and usage, and sends every write. The rules
+// live in the database functions; a write always reloads, so the panel shows the database's state.
+// shortcut: these RPCs are not in the generated Database types yet; switch to typed rpc calls once
+// src/types/supabase.ts is regenerated from staging.
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { useToast } from '../ui/Toast';
+import { assertRpcResult, supabaseUntyped } from '../../lib/db';
+import { generateIdempotencyKey } from '../../lib/idempotency';
+import { tankCode } from '../field-app/tankCode';
+import { fieldWorkErrorMessage, type FieldJobWork } from './fieldWorkReviewModel';
+import { readFieldWorkDetails, readProductNames, type FieldWorkDetails } from './fieldWorkDetails';
+import { when, type FieldJobUsage } from './fieldJobUsageModel';
+
+export type Ok = { success?: boolean };
+/** Sends one write: `call` runs the RPC with the retry key and returns its checked result. */
+export type Send = (rpc: string, call: (key: string) => Promise<Ok>, scope: unknown[], done: string) => Promise<boolean>;
+/** Each call site checks its own reply (assertRpcResult) so the repo's RPC scan can match call and check. */
+export const replyOf = ({ error }: { error: { message: string } | null }) => { if (error) throw error; };
+
+/** A spray record whose typed lots a correction cleared and nobody has entered again. */
+export interface LotsToEnter { id: string; record_number: string }
+
+export interface UsageReading {
+  usage: FieldJobUsage;
+  /** Names for products a tank held that are not on the job's own list. */
+  otherProducts: Map<string, string>;
+  /** null when the read failed: the panel says so instead of showing none. */
+  lots: LotsToEnter[] | null;
+}
+
+/** Records a finished correction listed for lot review that still exist and still have no lots. */
+async function readLotsToEnter(jobId: string): Promise<LotsToEnter[]> {
+  const corrections = await supabaseUntyped.from('field_job_corrections').select('lots_to_review').eq('job_id', jobId);
+  if (corrections.error) throw corrections.error;
+  const ids = [...new Set(((corrections.data ?? []) as { lots_to_review: { application_record_id: string }[] | null }[])
+    .flatMap((row) => (row.lots_to_review ?? []).map((record) => record.application_record_id)))];
+  if (ids.length === 0) return [];
+  const [records, lots] = await Promise.all([
+    supabaseUntyped.from('application_records').select('id, record_number').in('id', ids),
+    supabaseUntyped.from('application_record_lots').select('application_record_id').in('application_record_id', ids),
+  ]);
+  if (records.error) throw records.error;
+  if (lots.error) throw lots.error;
+  const entered = new Set(((lots.data ?? []) as { application_record_id: string }[]).map((row) => row.application_record_id));
+  return ((records.data ?? []) as LotsToEnter[]).filter((record) => !entered.has(record.id))
+    .sort((a, b) => a.record_number.localeCompare(b.record_number));
+}
+
+async function readUsage(jobId: string): Promise<UsageReading> {
+  const { data, error } = await supabaseUntyped.rpc('get_field_job_usage', { p_job_id: jobId });
+  if (error) throw error;
+  const usage = assertRpcResult<FieldJobUsage>(data, 'get_field_job_usage');
+  const listed = new Set(usage.products.map((p) => p.product_id));
+  const others = usage.tanks.flatMap((tank) => tank.contents.map((c) => c.product_id)).filter((id) => !listed.has(id));
+  const [otherProducts, lots] = await Promise.all([
+    readProductNames(others).catch(() => new Map<string, string>()),
+    usage.corrections.length > 0 ? readLotsToEnter(jobId).catch(() => null) : [],
+  ]);
+  return { usage, otherProducts, lots };
+}
+
+/** The close check's refusal the reader does not list yet: a counted pass sprayed from a tank that holds only water. */
+function waterOnlyBlockers(work: FieldJobWork, details: FieldWorkDetails | null): string[] {
+  const sprayed = new Set(work.passes.filter((p) => p.review_decision !== 'removed' && Number(p.applied_acres) > 0)
+    .flatMap((p) => p.segments.filter((s) => Number(s.applied_acres) > 0).map((s) => s.load_id)));
+  return [...sprayed].flatMap((id) => {
+    const tank = details?.tanks.get(id);
+    return tank?.noProduct
+      ? [`${tankCode(id)}, mixed ${when(tank.confirmedAt)}, holds only water. Correct the tank to add its products, or remove its passes.`]
+      : [];
+  });
+}
+
+/** Reads the job's work (and creator) and sends writes; every write reloads, so the panel shows the database's state. */
+export function useFieldWork(jobId: string, actorId: string) {
+  const { toast } = useToast();
+  const [work, setWork] = useState<FieldJobWork | null>(null);
+  const [createdBy, setCreatedBy] = useState<string | null>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  // null = the tank and field details could not load; the panel then refuses decisions that need them.
+  const [details, setDetails] = useState<FieldWorkDetails | null>(null);
+  // Planned vs actual, corrections and billing. A failed read shows its own message and leaves the pass review working.
+  const [reading, setReading] = useState<UsageReading | null>(null);
+  const [usageError, setUsageError] = useState<string | null>(null);
+  const current = useRef<FieldJobWork | null>(null);
+
+  // One retry key per operation and payload, kept until a confirmed success: a double click or a lost reply replays the
+  // same request, and a changed payload (or a pass's new entry_version after a reload) is a new request.
+  const keys = useRef(new Map<string, string>());
+
+  // Only the newest read may set the panel, so a slow earlier reply cannot undo a later one.
+  const latestLoad = useRef(0);
+  const load = useCallback(async (): Promise<FieldJobWork | null> => {
+    const mine = ++latestLoad.current;
+    try {
+      const creatorRead = supabaseUntyped.from('jobs').select('created_by').eq('id', jobId).maybeSingle();
+      const { data, error } = await supabaseUntyped.rpc('get_field_job_work', { p_job_id: jobId });
+      const creator = await creatorRead;
+      if (mine !== latestLoad.current) return null;
+      // Only batch jobs have field passes; the reader refuses every other job, which simply has no panel.
+      if (error && /^FIELD_WORK_BATCH_ONLY(?::|$)/.test(String(error.message))) {
+        setWork(null);
+        setLoadError(null);
+        return null;
+      }
+      if (error) throw error;
+      const read = assertRpcResult<FieldJobWork>(data, 'get_field_job_work');
+      let failed: string | null = null;
+      const [more, usage] = await Promise.all([
+        readFieldWorkDetails(jobId, read).catch(() => null),
+        readUsage(jobId).catch((thrown: unknown) => { failed = fieldWorkErrorMessage(thrown); return null; }),
+      ]);
+      if (mine !== latestLoad.current) return null;
+      const fresh = { ...read, close_blockers: [...read.close_blockers, ...waterOnlyBlockers(read, more)] };
+      setDetails(more);
+      setReading(usage);
+      setUsageError(failed);
+      current.current = fresh;
+      // A failed creator read only hides Remove on other people's passes; the database decides on submit either way.
+      setCreatedBy(creator.error ? null : (creator.data as { created_by: string | null } | null)?.created_by ?? null);
+      setWork(fresh);
+      setLoadError(null);
+      return fresh;
+    } catch (thrown) {
+      // A failed read replaces the whole panel with the error, so no stale button stays clickable.
+      if (mine === latestLoad.current) setLoadError(fieldWorkErrorMessage(thrown));
+      return null;
+    }
+  }, [jobId]);
+
+  useEffect(() => { void load(); }, [load]);
+
+  const send: Send = async (rpc, call, scope, done) => {
+    const id = JSON.stringify(scope);
+    let key = keys.current.get(id);
+    if (!key) {
+      key = generateIdempotencyKey(String(scope[0]), actorId);
+      keys.current.set(id, key);
+    }
+    setBusy(true);
+    let succeeded = false;
+    try {
+      if ((await call(key)).success !== true) throw new Error(`The change was not recorded (${rpc}). Reload the job and try again.`);
+      // A confirmed success moves the job on; a key kept from an earlier lost reply would now replay a stale request.
+      keys.current.clear();
+      succeeded = true;
+      toast('success', done);
+    } catch (error) {
+      toast('error', fieldWorkErrorMessage(error));
+    } finally {
+      await load();
+      setBusy(false);
+    }
+    return succeeded;
+  };
+
+  // Refresh holds the buttons until the new read lands, so nothing is sent with a version the screen is replacing.
+  const refresh = async () => {
+    setBusy(true);
+    try { await load(); } finally { setBusy(false); }
+  };
+
+  return { work, details, reading, usageError, current, createdBy, loadError, busy, setBusy, load, refresh, send };
+}

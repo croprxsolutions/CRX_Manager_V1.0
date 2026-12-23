@@ -111,7 +111,7 @@ RECOMMENDED NEXT STEPS
  because it dispatches the security/drift reviewers and stamps the apply-guard proof for this
  exact file content. So pick one:
  - "Explanation looks clean. NEXT: run /migration-review on this migration — that's the required
-    gate before any live apply. Nothing applies until it passes and you say go."
+    gate before any live apply. Nothing applies until it passes. If it deletes data, it also needs your yes."
  - "DO NOT apply yet. Fix these issues first: <list>, then run /migration-review."
  Never write "safe to apply — say 'apply it'"; that skips the gate.>
 ```

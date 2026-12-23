@@ -63,7 +63,7 @@ describe('blend ticket owner migration', () => {
 
   it('gives app users the rule and none of the private steps', () => {
     expect(migration).toContain('GRANT EXECUTE ON FUNCTION public.can_change_blend_ticket(uuid, uuid) TO authenticated, service_role;');
-    expect(migration).toContain('GRANT EXECUTE ON FUNCTION public.can_change_blend_ticket_photo(text, boolean) TO authenticated, service_role;');
+    expect(migration).toContain('GRANT EXECUTE ON FUNCTION public.blend_ticket_photo_has_ticket(text) TO authenticated, service_role;');
     expect(migration.match(/^GRANT /gm)).toHaveLength(2);
     for (const fn of ['_require_blend_tickets_page()', '_require_own_blend_tickets(uuid[])', '_guard_blend_ticket_uploader()', '_guard_blend_ticket_line_owner()']) {
       expect(migration).toContain(`REVOKE ALL ON FUNCTION public.${fn} FROM PUBLIC, anon, authenticated, service_role;`);
@@ -76,12 +76,12 @@ it.each(['blend_ticket_products', 'blend_ticket_fields'])('asks the rule again u
   expect(reverse).toContain(`DROP TRIGGER ${table}_guard_owner ON public.${table};`);
 });
 
-it('puts stored photos under the rule for adding, replacing and deleting, and leaves reading alone', () => {
+it('leaves the stored photos of an existing ticket to admins, and leaves reading alone', () => {
   const created = [...migration.matchAll(/^CREATE POLICY (blend_ticket_images_\w+) ON storage\.objects\n[^;]*;/gm)];
   expect(created.map(match => match[1])).toEqual(['blend_ticket_images_insert', 'blend_ticket_images_update', 'blend_ticket_images_delete']);
   for (const [text] of created) {
     expect(text).toContain("bucket_id = 'blend-ticket-images'");
-    expect(text).toContain('public.can_change_blend_ticket_photo(name, ');
+    expect(text).toContain('AND NOT public.blend_ticket_photo_has_ticket(name)');
   }
   expect(migration).not.toContain('blend_ticket_images_select');
 });

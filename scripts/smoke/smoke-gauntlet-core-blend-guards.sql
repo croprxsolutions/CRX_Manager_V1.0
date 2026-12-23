@@ -2134,7 +2134,7 @@ BEGIN
             position('is_admin()' IN COALESCE(qual, '') || COALESCE(with_check, '')) = 0
             OR position('is_sales_rep()' IN COALESCE(qual, '') || COALESCE(with_check, '')) = 0
             OR position('owner_id' IN COALESCE(qual, '') || COALESCE(with_check, '')) = 0
-            OR position('can_change_blend_ticket_photo(' IN COALESCE(qual, '') || COALESCE(with_check, '')) = 0
+            OR position('blend_ticket_photo_has_ticket(' IN COALESCE(qual, '') || COALESCE(with_check, '')) = 0
           )
      ) THEN
     RAISE EXCEPTION 'SMOKE_FAIL(storage): bucket policy commands/roles/office predicates are not restrictive';

@@ -1,8 +1,8 @@
--- Reverse of 20270501180000_blend_ticket_owner. Run as ONE transaction (psql -1 with ON_ERROR_STOP).
+-- Reverse of 20270501200000_blend_ticket_owner. Run as ONE transaction (psql -1 with ON_ERROR_STOP).
 -- Puts back the seven earlier function bodies and the earlier row security rules exactly (pins checked before and
 -- after), and removes the two rule functions, the private steps and the triggers. Touches no row.
 -- The migration ledger row (supabase_migrations.schema_migrations) stays. Deal with that row separately, as its own
--- approved step, before applying 20270501180000 again: a migration the ledger already lists is not run a second time.
+-- approved step, before applying 20270501200000 again: a migration the ledger already lists is not run a second time.
 -- idempotency-body-check: exempt -- each function keeps its own key check, receipt lookup and receipt binding.
 
 SET LOCAL lock_timeout = '5s';
@@ -46,7 +46,7 @@ BEGIN
   END IF;
   IF (SELECT md5(string_agg(concat_ws('|', tablename, policyname, permissive, roles::text, cmd, qual, with_check), chr(10) ORDER BY tablename, policyname))
         FROM pg_policies WHERE (schemaname = 'public' AND tablename IN ('blend_tickets', 'blend_ticket_products', 'blend_ticket_fields'))
-           OR (schemaname = 'storage' AND tablename = 'objects' AND policyname LIKE 'blend\_ticket\_images\_%')) IS DISTINCT FROM '4874c008e0cf13402e5d74dcd32548f3' THEN
+           OR (schemaname = 'storage' AND tablename = 'objects' AND policyname LIKE 'blend\_ticket\_images\_%')) IS DISTINCT FROM '4b236636dac11b9fe671338fd6d39343' THEN
     RAISE EXCEPTION 'BLEND_TICKET_OWNER_REVERSE_PREFLIGHT: the row security rules are not the reviewed ones';
   END IF;
 END;
@@ -642,7 +642,7 @@ DROP TRIGGER blend_tickets_guard_uploader ON public.blend_tickets;
 DROP FUNCTION public._guard_blend_ticket_uploader();
 DROP FUNCTION public._require_own_blend_tickets(uuid[]);
 DROP FUNCTION public._require_blend_tickets_page();
-DROP FUNCTION public.can_change_blend_ticket_photo(text, boolean);
+DROP FUNCTION public.blend_ticket_photo_has_ticket(text);
 DROP FUNCTION public.can_change_blend_ticket(uuid, uuid);
 
 DO $postflight$

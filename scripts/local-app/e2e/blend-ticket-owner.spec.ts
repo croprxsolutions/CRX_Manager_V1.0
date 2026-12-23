@@ -3,7 +3,7 @@ import { expect, test, type Page } from '@playwright/test';
 import { API_URL, IS_SCREEN_WALK } from '../target.mjs';
 import { localSql } from './local-db';
 
-/** Blend tickets are changed by their own rep or an admin (20270501180000). Invented data only. */
+/** Blend tickets are changed by their own rep or an admin (20270501200000). Invented data only. */
 test('a sales rep changes only their own and shared blend tickets, and an admin any', async ({ page, browser, baseURL }) => {
   test.skip(!IS_SCREEN_WALK, 'Requires the checkout-owned walkthrough lane.');
   test.setTimeout(180_000);
@@ -73,14 +73,15 @@ test('a sales rep changes only their own and shared blend tickets, and an admin 
     const repHeaders = await signIn(page, email(rep));
 
     // Photos through the real Storage service: the first call uploads, the second replaces.
-    for (const folder of [own, shared, raced, unsaved]) {
-      expect(await putPhoto(repHeaders, folder), 'upload').toBe(true);
-      expect(await putPhoto(repHeaders, folder), 'replace').toBe(true);
+    // A rep does both before the ticket exists; once it does, whoever's it is, only an admin.
+    expect(await putPhoto(repHeaders, unsaved), 'upload').toBe(true);
+    expect(await putPhoto(repHeaders, unsaved), 'replace').toBe(true);
+    await removePhotos(repHeaders, [unsaved]);
+    expect(photos(unsaved)).toBe('0');
+    for (const folder of [own, shared, theirs]) {
+      expect(await putPhoto(repHeaders, folder)).toBe(false);
+      expect(photos(folder)).toBe('0');
     }
-    expect(await putPhoto(repHeaders, theirs)).toBe(false);
-    expect(photos(theirs)).toBe('0');
-    await removePhotos(repHeaders, [own, unsaved]);
-    expect([photos(own), photos(unsaved)]).toEqual(['0', '0']);
 
     // Another rep's ticket: readable, named, nothing to press.
     await open(page, theirs, 'THEIRS');
@@ -110,10 +111,6 @@ test('a sales rep changes only their own and shared blend tickets, and an admin 
     await expect(page.getByText('This blend ticket belongs to another sales rep, so nothing was changed. Only they or an admin can change it').first()).toBeVisible();
     await page.screenshot({ path: test.info().outputPath('rep-refused.png') });
     expect(saved(raced)).toBe('unreviewed  false');
-    // The photo this rep uploaded went with the ticket.
-    expect(await putPhoto(repHeaders, raced)).toBe(false);
-    await removePhotos(repHeaders, [raced]);
-    expect(photos(raced)).toBe('1');
 
     // The list: another rep's ticket is not counted, and Delete is off with the reason.
     await page.goto('/blend-tickets');
@@ -129,7 +126,10 @@ test('a sales rep changes only their own and shared blend tickets, and an admin 
     // An admin reviews the other rep's ticket.
     const adminPage = await adminContext.newPage();
     adminHeaders = await signIn(adminPage, process.env.LOCAL_TEST_EMAIL!);
-    expect(await putPhoto(adminHeaders, theirs)).toBe(true);
+    for (const step of ['upload', 'replace']) expect(await putPhoto(adminHeaders, own), step).toBe(true);
+    expect(await putPhoto(repHeaders, own)).toBe(false);
+    await removePhotos(repHeaders, [own]);
+    expect(photos(own)).toBe('1');
     await open(adminPage, theirs, 'THEIRS');
     await approve(adminPage);
     await expect.poll(() => saved(theirs)).toBe('approved  false');

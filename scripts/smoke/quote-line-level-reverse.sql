@@ -1338,4 +1338,6 @@ DROP TRIGGER quote_items_line_level_stash ON public.quote_items;
 DROP TRIGGER quote_items_line_level_restore ON public.quote_items;
 DROP FUNCTION public._quote_line_level_stash();
 DROP FUNCTION public._quote_line_level_restore();
+DROP TRIGGER quotes_line_level_customer_change ON public.quotes;
+DROP FUNCTION public._quote_line_level_customer_change();
 ALTER TABLE public.quote_items DROP COLUMN confidence;

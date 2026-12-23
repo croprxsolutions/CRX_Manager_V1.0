@@ -2357,15 +2357,17 @@ function QuoteBuilder() {
       : item)),
   });
 
-  // The levels stay with the lines: a Firm one would hold stock for the new grower (Sol r6 HIGH 2). The change is
-  // judged against the customer the quote was saved with, so emptying the box first is still a change, and by the
-  // levels Save would write: the section's on screen, with each line's own saved level.
+  // A save for another customer leaves no line its own level (the database clears them; Taha, 24 Dec, Sol r7 HIGH 3),
+  // and a Firm section then holds stock for the new grower (Sol r6 HIGH 2). The change is judged against the customer
+  // the quote was saved with, so emptying the box first is still a change. Shown when a line is Firm now (its own
+  // saved level, else the section's on screen) or has its own saved level, which the save will drop.
   const warnFirmForNewCustomer = (cust: QuoteCustomer) => {
     const saved = savedCustomerRef.current;
     if (!quoteId || saved?.quoteId !== quoteId || !saved.customerId || saved.customerId === cust.id) return;
-    if (!sections.some((sec) => sec.items.some((item) => !!item.product_id && lineLevelUnder(item, sec.confidence) === 'firm'))) return;
+    if (!sections.some((sec) => sec.items.some((item) => !!item.product_id
+      && (lineLevelUnder(item, sec.confidence) === 'firm' || (lineLevels[lineSavedId(item) ?? ''] ?? null) !== null)))) return;
     // A draft holds nothing until it is sent.
-    toast('warning', `The customer changed. Firm lines stay Firm and will hold stock for ${cust.farm_name} ${currentStatus === 'draft' ? 'once this booking is sent' : 'when you save'}. Check each line's level.`);
+    toast('warning', `The customer changed. Lines with their own level go back to their section's level when you save. Firm sections will hold stock for ${cust.farm_name} ${currentStatus === 'draft' ? 'once this booking is sent' : 'when you save'}. Check each line's level.`);
   };
 
   const handleCustomerChange = (cust: QuoteCustomer | null): boolean => {

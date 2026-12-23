@@ -398,6 +398,106 @@ try {
   assert.equal(scalar(`SELECT string_agg(COALESCE(confidence, '-'), ',') FROM public.quote_items WHERE quote_id = '${oRolled}';`), '-');
   console.log('[qll] a turned-off product does not go Firm; a finished booking with a Firm line rolls over blank');
 
+  // ---- Taha, 24 Dec (Sol r6; r7 HIGH 3 and 4). Each case reports on its own line, so one run shows every result.
+  const failed = [];
+  const check = (name, fn) => {
+    try { fn(); console.log(`[qll] ok: ${name}`); } catch (e) { failed.push(name); console.log(`[qll] FAILED: ${name}: ${String(e.message).split('\n')[0]}`); }
+  };
+  const levels = (qid) => scalar(`SELECT string_agg(COALESCE(confidence, '-'), ',' ORDER BY sort_order) FROM public.quote_items WHERE quote_id = '${qid}';`);
+  const heldFor = (qid) => scalar(`SELECT COALESCE(string_agg(DISTINCT c.farm_name, ','), '') FROM public.inventory_holds h JOIN public.customers c ON c.id = h.customer_id
+    WHERE h.is_active AND h.hold_type = 'crop_program' AND h.source_id = '${qid}';`);
+  /** The booking as its screen would send it back on a revise save, optionally for another grower. */
+  const revise = (qid, newFarmTag) => {
+    const p = JSON.parse(scalar(`SELECT jsonb_build_object(
+        'quote', jsonb_build_object('quote_number', quote_number, 'status', 'revised', 'tier', tier, 'commission_split', commission_split,
+          'customer_id', customer_id, 'is_planned', is_planned, 'valid_days', valid_days, 'row_version_expected', row_version, 'section_ids_v1', true),
+        'sections', (SELECT jsonb_agg(jsonb_build_object('id', s.id, 'section_name', s.section_name, 'sort_order', s.sort_order,
+            'needed_by_date', s.needed_by_date, 'confidence', s.confidence,
+            'items', (SELECT jsonb_agg(jsonb_build_object('id', i.id, 'product_id', i.product_id, 'sort_order', i.sort_order,
+                'calc_mode', i.calc_mode, 'total_units_needed', i.total_units_needed, 'unit_size', i.unit_size) ORDER BY i.sort_order)
+              FROM public.quote_items i WHERE i.section_id = s.id))) FROM public.quote_sections s WHERE s.quote_id = q.id))
+      FROM public.quotes q WHERE q.id = '${qid}';`));
+    if (newFarmTag) {
+      p.quote.customer_id = randomUUID();
+      psql(`INSERT INTO public.customers (id, farm_name) VALUES ('${p.quote.customer_id}', 'ZZ ${newFarmTag} Farms (fake)');`);
+    }
+    return p;
+  };
+  const saveRevised = (qid, p, what) => must(rpc(REP, `public.save_quote('${qid}', ${lit(p.quote)}, ${lit(p.sections)}, '${REP}', '${key('cust')}')`), what);
+  const rollOver = (qid, what) => must(rpc(REP, `public.rollover_quote_to_season('${qid}', 2028, '${REP}', '${key('roll8')}')`), what).quote_id;
+  const send = (qid, what) => must(rpc(REP, `public.create_quote_version('${qid}', '${REP}', 'presented', '${key('send8')}',
+    (SELECT row_version FROM public.quotes WHERE id = '${qid}'))`), what);
+
+  // Rule 1: a save that changes the booking's customer leaves no line its own level, before holds are rebuilt.
+  const kept = book('kept', 'maybe', products.slice(0, 2));
+  must(setLevels(REP, kept, [{ item_id: lineIds(kept)[0], level: 'firm' }]), 'kept: line 1 Firm');
+  check('(c) a save for the same customer keeps the line\'s level and its hold', () => {
+    saveRevised(kept, revise(kept), 'same-customer save');
+    assert.equal(levels(kept), 'firm,-');
+    assert.equal(holds(kept), '1:10');
+    assert.equal(heldFor(kept), 'ZZ kept Farms (fake)');
+  });
+  check('(b) a kept Firm line in a Maybe section, customer changed: the line follows its section, nothing held', () => {
+    saveRevised(kept, revise(kept, 'kept-new'), 'customer-change save');
+    assert.equal(levels(kept), '-,-', 'no line keeps its own level');
+    assert.equal(holds(kept), '', 'the new grower holds nothing');
+    assert.equal(scalar(`SELECT count(*) FROM public.quote_section_confidence_changes WHERE quote_id = '${kept}'
+      AND item_id = '${lineIds(kept)[0]}' AND from_level = 'firm' AND to_level = 'maybe';`), '1', 'the line\'s move is logged');
+  });
+  const readd = book('readd', 'maybe', [products[0]]);
+  must(setLevels(REP, readd, [{ item_id: lineIds(readd)[0], level: 'firm' }]), 'readd: line Firm');
+  check('(a) Firm line removed, customer changed, same product added back at 30: Maybe, nothing held', () => {
+    const p = revise(readd, 'readd-new');
+    p.sections[0].items = [{ product_id: products[0], sort_order: 0, calc_mode: 'units_direct', total_units_needed: 30, unit_size: 'gal' }];
+    saveRevised(readd, p, 'remove, change customer, add back');
+    assert.equal(scalar(`SELECT string_agg(trim_scale(total_units_needed)::text, ',') FROM public.quote_items WHERE quote_id = '${readd}';`), '30');
+    assert.equal(levels(readd), '-', 'the new line follows its section');
+    assert.equal(holds(readd), '', 'the new grower holds nothing');
+  });
+  const firmSec = book('firmsec8', 'firm', [products[0]]);
+  check('(d) a Firm section, customer changed: still Firm, held for the new grower', () => {
+    saveRevised(firmSec, revise(firmSec, 'firmsec8-new'), 'Firm section customer change');
+    assert.equal(levels(firmSec), '-');
+    assert.equal(holds(firmSec), '1:10');
+    assert.equal(heldFor(firmSec), 'ZZ firmsec8-new Farms (fake)');
+  });
+
+  // Rule 2: the old booking takes no new Firm line while the booking rolled over from it waits for its first Send.
+  const src = book('rsrc', 'maybe', products.slice(0, 2));
+  const [srcA, srcB] = lineIds(src);
+  const succ = rollOver(src, 'roll over the all-Maybe booking');
+  const firmSrc = book('rsrcf', 'firm', [products[1]]);
+  rollOver(firmSrc, 'roll over the Firm booking');
+  check('(e) Firm on the old booking before the new one is sent: refused, nothing changes', () => {
+    refused(setLevels(REP, src, [{ item_id: srcA, level: 'firm' }]), 'ROLLOVER_SOURCE_FIRM_AFTER_SEND', 'Firm on a rolled-over source');
+    assert.equal(levels(src), '-,-');
+    assert.equal(holds(src), '');
+  });
+  check('(g) lowering a level on the old booking is allowed while the new one is unsent', () => {
+    must(setLevels(REP, src, [{ item_id: srcB, level: 'none' }]), 'Maybe to Just quoting');
+    must(setLevels(REP, firmSrc, [{ item_id: lineIds(firmSrc)[0], level: 'maybe' }]), 'Firm to Maybe');
+    assert.equal(holds(firmSrc), '', 'the lowered line lets its stock go');
+  });
+  check('(e) raising the lowered line back to Firm is refused too', () => {
+    refused(setLevels(REP, firmSrc, [{ item_id: lineIds(firmSrc)[0], level: null }]), 'ROLLOVER_SOURCE_FIRM_AFTER_SEND', 'back to Firm on a rolled-over source');
+    assert.equal(holds(firmSrc), '');
+  });
+  check('(f) after the new booking\'s first Send the same change is allowed', () => {
+    send(succ, 'first Send of the new booking');
+    must(setLevels(REP, src, [{ item_id: srcA, level: 'firm' }]), 'Firm on the old booking after the first Send');
+    assert.equal(holds(src), '1:10');
+  });
+  check('(h) an old booking whose new booking was deleted or cancelled is not blocked', () => {
+    const gone = book('rgone', 'maybe', [products[0]]);
+    psql(`UPDATE public.quotes SET deleted_at = now() WHERE id = '${rollOver(gone, 'roll over, then delete')}';`);
+    must(setLevels(REP, gone, [{ item_id: lineIds(gone)[0], level: 'firm' }]), 'Firm after the new booking was deleted');
+    const dropped = book('rcanc', 'maybe', [products[0]]);
+    psql(`UPDATE public.quotes SET status = 'cancelled' WHERE id = '${rollOver(dropped, 'roll over, then cancel')}';`);
+    must(setLevels(REP, dropped, [{ item_id: lineIds(dropped)[0], level: 'firm' }]), 'Firm after the new booking was cancelled');
+  });
+  assert.deepEqual(failed, [], 'customer-change and rollover-source rules');
+  console.log('[qll] a customer change leaves no line its own level; a rolled-over source takes no new Firm line until the new booking is sent');
+
   // ---- ROLLBACK.
   const reversed = applyText('reverse.sql', readFileSync(REVERSE, 'utf8'));
   assert.equal(reversed.status, 0, reversed.output);

@@ -3904,10 +3904,10 @@ describe('QuoteBuilder', () => {
       expect(screen.queryByText(/all passes/)).not.toBeInTheDocument();
     });
 
-    // HIGH 2: the levels stay with the lines, so a Firm line would hold stock for the new grower on save.
-    const firmWarning = (when: string) => `The customer changed. Firm lines stay Firm and will hold stock for South Farm ${when}. Check each line's level.`;
+    // A save for another customer drops each line's own level; a Firm section then holds stock for the new grower.
+    const firmWarning = (when: string) => `The customer changed. Lines with their own level go back to their section's level when you save. Firm sections will hold stock for South Farm ${when}. Check each line's level.`;
     const FIRM_FOR_NEW_CUSTOMER = firmWarning('when you save');
-    const ANY_FIRM_WARNING = expect.stringMatching(/Firm lines stay Firm/);
+    const ANY_FIRM_WARNING = expect.stringMatching(/Lines with their own level go back/);
     const pickCustomer = async (search: string, name: RegExp, shown: string) => {
       fireEvent.change(await screen.findByRole('combobox', { name: 'Customer' }), { target: { value: search } });
       fireEvent.click(await screen.findByRole('option', { name }));
@@ -3923,17 +3923,24 @@ describe('QuoteBuilder', () => {
       fireEvent.click(screen.getByRole('button', { name: /^Clear customer/ }));
     };
 
-    it('warns that Firm lines will hold stock for the new customer, beside the acres warning', async () => {
+    it('warns that line levels go back to their sections and Firm holds stock for the new customer, beside the acres warning', async () => {
       openLevels('revised', (f) => ({ sections: [f.section], items: [{ ...f.item, confidence: 'firm', acres: 80 }] }));
       await pickSouthFarm();
       expect(mockToast).toHaveBeenCalledWith('warning', FIRM_FOR_NEW_CUSTOMER);
       expect(mockToast).toHaveBeenCalledWith('warning', 'The customer changed. Check the acres highlighted in yellow.');
     });
 
-    it('does not warn about Firm lines on a customer change when no line is Firm', async () => {
+    it('does not warn on a customer change when no line is Firm or has its own level', async () => {
       openLevels('revised', (f) => ({ sections: [f.section], items: [f.item] }));
       await pickSouthFarm();
       expect(mockToast).not.toHaveBeenCalledWith('warning', ANY_FIRM_WARNING);
+    });
+
+    // The save drops a line's own level, so a line lowered inside a Firm section would be Firm for the new grower.
+    it('warns when a line has its own level that is not Firm', async () => {
+      openLevels('revised', (f) => ({ sections: [{ ...f.section, confidence: 'firm' }], items: [{ ...f.item, confidence: 'maybe' }] }));
+      await pickSouthFarm();
+      expect(mockToast).toHaveBeenCalledWith('warning', FIRM_FOR_NEW_CUSTOMER);
     });
 
     // The change is judged against the customer the quote was saved with: emptying the box first is still a change.
@@ -3951,7 +3958,7 @@ describe('QuoteBuilder', () => {
       expect(mockToast).not.toHaveBeenCalledWith('warning', ANY_FIRM_WARNING);
     });
 
-    it('says a draft\'s Firm lines hold stock once the booking is sent, not on save', async () => {
+    it('says a draft\'s Firm sections hold stock once the booking is sent, not on save', async () => {
       openFirmLine('draft');
       await pickSouthFarm();
       expect(mockToast).toHaveBeenCalledWith('warning', firmWarning('once this booking is sent'));

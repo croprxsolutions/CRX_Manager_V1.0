@@ -12,13 +12,15 @@
 --      No new version, no status change, prices untouched; the row version moves once so an open draw window
 --      reloads. A line with any draw is refused. Holds re-sync at once; a short product is saved with a warning
 --      naming the growers whose holds use the stock. Each change is logged (source 'line').
+--      A booking that was rolled over takes no new Firm line until the new booking's first Send (lowering is allowed).
 --   3. Readers switch from the section level to the effective level, nothing else changed:
 --      _booking_line_remaining (draw order: Firm first; a job draw comes off its section's Firm or Maybe lines only),
 --      _sync_planned_holds (holds follow Firm), get_purchasing_plan (committed vs shown), rollover (3b: its draw split
 --      reads the old booking's line levels; the new season's lines start at their section's level), the Firm quantity a rollover records (3c) and the nightly expiry (3d: a booking with a
 --      Firm line stays open). md5 pinned before and after.
 -- NOT CHANGED: save_quote (it re-inserts kept lines under their ids; two triggers carry a line's own level across
---   that in the same section, 1b; a line under a new id or in a new section starts at its section's level), quote PDF
+--   that in the same section, 1b; a line under a new id or in a new section starts at its section's level; when the
+--   save changes the booking's customer a trigger on quotes puts every line back at its section's level, 1c), quote PDF
 --   and grower view, prices, versions, draws.
 --   Restoring an older version rebuilds every section anew, so its lines start at their section's level
 --   (version snapshots never held line levels); a duplicate's copy starts blank as before.
@@ -121,6 +123,27 @@ CREATE TRIGGER quote_items_line_level_stash BEFORE DELETE ON public.quote_items
   FOR EACH ROW WHEN (OLD.confidence IS NOT NULL) EXECUTE FUNCTION public._quote_line_level_stash();
 CREATE TRIGGER quote_items_line_level_restore BEFORE INSERT ON public.quote_items
   FOR EACH ROW WHEN (NEW.confidence IS NULL) EXECUTE FUNCTION public._quote_line_level_restore();
+
+-- 1c. A save that changes the booking's customer leaves no line its own level (Taha, 24 Dec; Sol r6, r7 HIGH 3): a
+--     level chosen for one grower would hold stock for the next, also on a line re-added under a removed line's id.
+--     save_quote re-inserts the lines (1b restores their levels), then writes the customer, then rebuilds holds; this
+--     runs at the customer write, so the holds follow the sections alone. Each line whose level moves is logged.
+CREATE FUNCTION public._quote_line_level_customer_change() RETURNS trigger
+LANGUAGE plpgsql SECURITY DEFINER SET search_path TO 'public', 'pg_temp'
+AS $function$
+BEGIN
+  INSERT INTO quote_section_confidence_changes (quote_id, section_id, section_name, from_level, to_level, changed_by, source, item_id)
+  SELECT qi.quote_id, qs.id, COALESCE(qs.section_name, ''), NULLIF(qi.confidence, 'none'), NULLIF(qs.confidence, 'none'), auth.uid(), 'line', qi.id
+    FROM quote_items qi JOIN quote_sections qs ON qs.id = qi.section_id
+   WHERE qi.quote_id = NEW.id AND NULLIF(qi.confidence, 'none') IS DISTINCT FROM NULLIF(qs.confidence, 'none')
+     AND qi.confidence IS NOT NULL;
+  UPDATE quote_items SET confidence = NULL WHERE quote_id = NEW.id AND confidence IS NOT NULL;
+  RETURN NULL;
+END;
+$function$;
+REVOKE ALL ON FUNCTION public._quote_line_level_customer_change() FROM PUBLIC, anon, authenticated;
+CREATE TRIGGER quotes_line_level_customer_change AFTER UPDATE OF customer_id ON public.quotes
+  FOR EACH ROW WHEN (OLD.customer_id IS DISTINCT FROM NEW.customer_id) EXECUTE FUNCTION public._quote_line_level_customer_change();
 
 -- 3. Readers follow the effective level.
 CREATE OR REPLACE FUNCTION public._booking_line_remaining(p_quote_id uuid)
@@ -1612,6 +1635,15 @@ BEGIN
           (SELECT product_name FROM products WHERE id = v_item.product_id),
           COALESCE(initcap(v_from), 'Just quoting');
       END IF;
+      -- The booking rolled over from this one checks, at its first Send, only what was Firm here when it was copied: a
+      -- line made Firm here before that Send would be missed and let go when this booking is closed (Sol r7 HIGH 4;
+      -- Taha, 24 Dec). Only a live draft still waits for its first Send; lowering a level here stays allowed.
+      IF v_to = 'firm' AND EXISTS (SELECT 1 FROM quote_rollover_sources r JOIN quotes nq ON nq.id = r.quote_id
+                                    WHERE r.source_quote_id = p_quote_id AND r.send_checked_at IS NULL
+                                      AND nq.deleted_at IS NULL AND nq.status = 'draft') THEN
+        RAISE EXCEPTION 'ROLLOVER_SOURCE_FIRM_AFTER_SEND: This booking was rolled over and the new booking is not sent yet, so a line cannot be made Firm here. Send the new booking first, or make the change there.'
+          USING ERRCODE = 'P0001';
+      END IF;
       -- A turned-off (off-season) product takes no new Firm commitment (Sol r5 HIGH 2), as Save refuses adding it.
       IF v_to = 'firm' AND EXISTS (SELECT 1 FROM products p WHERE p.id = v_item.product_id AND p.is_active IS NOT TRUE) THEN
         RAISE EXCEPTION 'LINE_PRODUCT_INACTIVE: % is turned off, so it can''t be made Firm. Turn it on in Products first.',
@@ -1728,7 +1760,9 @@ BEGIN
     OR has_function_privilege('anon', 'public.set_quote_line_levels(uuid,jsonb,uuid,text,bigint)', 'EXECUTE')
     OR EXISTS (SELECT 1 FROM public.quote_items WHERE confidence IS NOT NULL)
     OR (SELECT count(*) FROM pg_trigger WHERE tgrelid = 'public.quote_items'::regclass
-         AND tgname IN ('quote_items_line_level_stash', 'quote_items_line_level_restore') AND tgenabled = 'O') <> 2 THEN
+         AND tgname IN ('quote_items_line_level_stash', 'quote_items_line_level_restore') AND tgenabled = 'O') <> 2
+    OR NOT EXISTS (SELECT 1 FROM pg_trigger WHERE tgrelid = 'public.quotes'::regclass
+                    AND tgname = 'quotes_line_level_customer_change' AND tgenabled = 'O') THEN
     RAISE EXCEPTION 'QUOTE_LINE_LEVEL_POSTFLIGHT: unexpected bodies, grants or line levels';
   END IF;
 END

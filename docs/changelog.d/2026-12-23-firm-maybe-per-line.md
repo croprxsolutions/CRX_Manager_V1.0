@@ -10,4 +10,7 @@
   from its section does not roll over: move that line to its own section, or match its section, first.
   A booking with any Firm line is no longer expired by the nightly sweep. Only an admin or the booking's saved rep
   changes levels. The short-stock note uses the warehouse's own balance (prebooked orders count, expired holds don't).
+  A save that changes the booking's customer puts every line back at its section's level before holds are rebuilt,
+  so the new grower gets no hold from a line's old level; the customer-change note on the quote says so. After a
+  rollover, the old booking takes no new Firm line until the new booking has been sent (lowering a line still works).
 - Migration `20270502100000_quote_line_level`; proof `prove-quote-line-level-real-schema.mjs`.

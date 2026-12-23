@@ -41,10 +41,21 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.event_name == 'schedule' && 'staging' || '' }}
+          fetch-depth: 2 # on a PR, HEAD^1 is its base
           persist-credentials: false
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: '.nvmrc'
+      # Listing a chain as not run is how a broken rule could slip past this check, so say so on the PR.
+      - name: Warn when this PR stops running a chain
+        if: github.event_name == 'pull_request'
+        shell: bash
+        env:
+          LIST: scripts/smoke/smoke-chains-not-run.json
+        run: |
+          git show "HEAD^1:$LIST" > "$RUNNER_TEMP/base.json" 2>/dev/null || exit 0 # the base has no list yet
+          added=$(jq -rn --slurpfile base "$RUNNER_TEMP/base.json" --slurpfile pr "$LIST" '($pr[0].chains | keys) - ($base[0].chains | keys) | join(" ")')
+          [ -z "$added" ] || echo "::warning file=$LIST,title=This PR stops running a database chain::$added. Check the reason given: a chain that fails because of this PR must be fixed, not listed."
       # Supabase publishes the same image on three registries, and the anonymous ones have download limits (the harness's
       # own source refused this job's first PR run). Try GitHub's registry first; a failure here is never a broken rule.
       - name: Download the database image

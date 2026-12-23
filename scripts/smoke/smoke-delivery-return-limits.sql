@@ -123,9 +123,10 @@ BEGIN
   IF v_got IS DISTINCT FROM '93 on hand, 4 promised' THEN RAISE EXCEPTION 'SMOKE_FAIL: after delivering the other 3: %', v_got; END IF;
   PERFORM delete_invoices(ARRAY(SELECT id FROM invoices WHERE delivery_id = v_del2 AND status = 'draft'), v_admin, 'smk-drl-di-' || v_tag);
   PERFORM void_delivery(v_del2, 'smoke', v_admin, 'smk-drl-v2-' || v_tag);
-  SELECT format('%s on hand, %s promised, %s delivered, %s left', trim_scale(i.quantity_available), trim_scale(i.quantity_prebooked),
-      trim_scale(l.quantity_delivered), trim_scale(l.quantity_remaining)) INTO v_got FROM inventory i, order_items l WHERE i.id = v_inv AND l.id = v_line2;
-  IF v_got IS DISTINCT FROM '96 on hand, 7 promised, 0 delivered, 3 left' THEN
+  SELECT format('%s on hand, %s promised, %s delivered, %s left, %s', trim_scale(i.quantity_available), trim_scale(i.quantity_prebooked),
+      trim_scale(l.quantity_delivered), trim_scale(l.quantity_remaining), d.status) INTO v_got
+    FROM inventory i, order_items l, deliveries d WHERE i.id = v_inv AND l.id = v_line2 AND d.id = v_del2;
+  IF v_got IS DISTINCT FROM '96 on hand, 7 promised, 0 delivered, 3 left, voided' THEN
     RAISE EXCEPTION 'SMOKE_FAIL: after voiding the delivery of 3: %', v_got;
   END IF;
 

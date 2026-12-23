@@ -476,6 +476,8 @@
     },
     "delivery_return_limits": {
       "chain": "smoke-delivery-return-limits.sql",
+      "container_only": true,
+      "container_prover": "prove-smoke-chains-real-schema.mjs",
       "description": "An order delivers and returns only what it has: no scheduling past what is left, no completing twice, no returning more than was delivered, stock back only when an approved return arrives, and a void gives back the stock and the promise. Terminal rollback.",
       "covers": [
         "create_delivery_with_items",

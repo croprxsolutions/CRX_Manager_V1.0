@@ -126,5 +126,18 @@ BEGIN
     INTO v_got FROM inventory i WHERE i.id = v_inv;
   IF v_got IS DISTINCT FROM '8 on hand, 8 held' THEN RAISE EXCEPTION 'SMOKE_FAIL: after releasing 5 and holding all 8: %', v_got; END IF;
 
+  -- 4: an admin may go over, with a reason: one unit found, a hold past what is free, and 11 received of 10 ordered.
+  PERFORM adjust_inventory(v_inv, 1, 'smoke found one', v_admin, 'smk-rah-adj2-' || v_tag);
+  PERFORM create_inventory_hold(v_p, v_customer, 2, 'manual', NULL, 'smoke', v_admin, true, 'because', 'smk-rah-h7-' || v_tag);
+  SELECT format('%s on hand, %s held', trim_scale(i.quantity_available), (SELECT trim_scale(SUM(quantity)) FROM inventory_holds WHERE product_id = v_p AND is_active))
+    INTO v_got FROM inventory i WHERE i.id = v_inv;
+  IF v_got IS DISTINCT FROM '9 on hand, 10 held' THEN RAISE EXCEPTION 'SMOKE_FAIL: after finding 1 and an admin hold past what is free: %', v_got; END IF;
+  PERFORM submit_purchase_order(v_draft_po, v_admin, 'smk-rah-submit2-' || v_tag);
+  PERFORM receive_po_items(jsonb_build_array(jsonb_build_object('po_item_id', v_draft_line, 'quantity', 11, 'over_receive_reason', 'extra jug')),
+    v_admin, 'smk-rah-r3-' || v_tag, true);
+  SELECT format('%s on hand, %s received', trim_scale(i.quantity_available), trim_scale(l.quantity_received))
+    INTO v_got FROM inventory i, purchase_order_items l WHERE i.id = v_inv AND l.id = v_draft_line;
+  IF v_got IS DISTINCT FROM '20 on hand, 11 received' THEN RAISE EXCEPTION 'SMOKE_FAIL: after an admin received 11 of 10 with a reason: %', v_got; END IF;
+
   RAISE EXCEPTION 'SMOKE_PASS_ROLLBACK';
 END $smoke$;

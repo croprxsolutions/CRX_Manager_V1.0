@@ -429,6 +429,69 @@
         "regression"
       ]
     },
+    "payment_allocation_limits": {
+      "chain": "smoke-payment-allocation-limits.sql",
+      "description": "Taking a payment: never more on an invoice than it owes, never more than the payment, not on a draft, not dated tomorrow, not from an out-of-date list; what is left over becomes prepay; a void gives everything back once. Terminal rollback.",
+      "covers": [
+        "allocate_payment",
+        "void_payment"
+      ],
+      "area": [
+        "billing",
+        "security",
+        "regression"
+      ]
+    },
+    "credit_prepay_writeoff_limits": {
+      "chain": "smoke-credit-prepay-writeoff-limits.sql",
+      "description": "Credits, prepay and write-offs: never more than they hold or the invoice owes, never across customers, only on posted invoices; each reversal gives back the exact amount once. Terminal rollback.",
+      "covers": [
+        "apply_credit_memo_to_invoice",
+        "unapply_credit_memo",
+        "apply_prepay_to_invoice",
+        "apply_write_off",
+        "reverse_write_off"
+      ],
+      "area": [
+        "billing",
+        "security",
+        "regression"
+      ]
+    },
+    "receiving_adjust_hold_limits": {
+      "chain": "smoke-receiving-adjust-hold-limits.sql",
+      "description": "Receiving a purchase order, correcting a stock count and holding stock: the refusals, what lands on hand, and a stock log that cannot be edited. Terminal rollback.",
+      "covers": [
+        "receive_po_items",
+        "adjust_inventory",
+        "create_inventory_hold",
+        "release_inventory_hold",
+        "_guard_inventory_transactions_immutable"
+      ],
+      "area": [
+        "inventory",
+        "security",
+        "regression"
+      ]
+    },
+    "delivery_return_limits": {
+      "chain": "smoke-delivery-return-limits.sql",
+      "description": "An order delivers and returns only what it has: no scheduling past what is left, no completing twice, no returning more than was delivered, stock back only when an approved return arrives, and a void gives back the stock and the promise. Terminal rollback.",
+      "covers": [
+        "create_delivery_with_items",
+        "complete_delivery",
+        "create_return",
+        "approve_return",
+        "receive_return",
+        "void_delivery"
+      ],
+      "area": [
+        "inventory",
+        "lifecycle",
+        "billing",
+        "regression"
+      ]
+    },
     "adjust_inventory": {
       "chain": "smoke-adjust-inventory-intent-binding.sql",
       "container_only": true,

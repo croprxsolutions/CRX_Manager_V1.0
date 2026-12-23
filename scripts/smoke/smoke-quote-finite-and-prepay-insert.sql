@@ -44,7 +44,7 @@ BEGIN
     SELECT oz_per_acre, price_per_acre INTO v_line FROM public.quote_items WHERE quote_id = (v_result->>'quote_id')::uuid;
     RAISE EXCEPTION 'SMOKE_FAIL: a NaN rate x acres line saved oz/acre % and $/acre %', v_line.oz_per_acre, v_line.price_per_acre;
   EXCEPTION WHEN check_violation THEN
-    IF SQLERRM NOT LIKE '%quote_items_oz_per_acre_finite_chk%' THEN RAISE; END IF;
+    IF SQLERRM NOT LIKE '%quote_items_actual_rate_finite_chk%' THEN RAISE; END IF;
   END;
 
   -- Infinity rate.
@@ -58,7 +58,7 @@ BEGIN
     SELECT oz_per_acre, price_per_acre INTO v_line FROM public.quote_items WHERE quote_id = (v_result->>'quote_id')::uuid;
     RAISE EXCEPTION 'SMOKE_FAIL: an Infinity rate x acres line saved oz/acre % and $/acre %', v_line.oz_per_acre, v_line.price_per_acre;
   EXCEPTION WHEN check_violation THEN
-    IF SQLERRM NOT LIKE '%quote_items_oz_per_acre_finite_chk%' THEN RAISE; END IF;
+    IF SQLERRM NOT LIKE '%quote_items_actual_rate_finite_chk%' THEN RAISE; END IF;
   END;
 
   -- A finite rate on the same line still saves (8 Lb = 128 oz per acre).

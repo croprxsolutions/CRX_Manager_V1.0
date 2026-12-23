@@ -195,6 +195,27 @@ describe('OrderDetail Print menu (T1.5)', () => {
     expect(mockToast.mock.calls.filter((c) => c[0] === 'warning')).toEqual([]);
   });
 
+  // Luna r2 MED: one setting read at a time, so a late reply can never reopen the dialog at a stale value.
+  it('a second Print with options click while the setting read is pending does nothing', async () => {
+    renderPage('false');
+    let release!: (v: unknown) => void;
+    const pending = new Promise((r) => { release = r; });
+    const served = mockFrom.getMockImplementation()!;
+    let settingReads = 0;
+    mockFrom.mockImplementation((table: string) => {
+      const chain = served(table);
+      if (table === 'app_settings') chain.maybeSingle = () => { settingReads += 1; return pending; };
+      return chain;
+    });
+    await pick('Print with options');
+    await pick('Print with options');
+    expect(settingReads).toBe(1);
+    release({ data: { setting_value: 'false' }, error: null });
+    expect(await screen.findByRole('dialog', { name: 'Print ORD-2210' })).toBeInTheDocument();
+    expect(settingReads).toBe(1);
+    expect(screen.getAllByRole('dialog')).toHaveLength(1);
+  });
+
   it('Print with options opens at ON with the warning when the setting read fails', async () => {
     renderPage('false', true);
     await pick('Print with options');

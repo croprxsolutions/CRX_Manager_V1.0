@@ -196,6 +196,9 @@ export default function OrderDetail() {
   const [printingPickList, setPrintingPickList] = useState(false);
   // Print with options (T1.5): null = closed; otherwise the Settings value the chip starts at.
   const [printDialogDefault, setPrintDialogDefault] = useState<boolean | null>(null);
+  // One setting read at a time: a late second reply could otherwise leave the chip at a stale value (Luna r2).
+  const [openingPrintDialog, setOpeningPrintDialog] = useState(false);
+  const openingPrintDialogRef = useRef(false);
 
   // Ship-now/price-later (#2): per-line price inputs for a needs_pricing order.
   const [priceInputs, setPriceInputs] = useState<Record<string, string>>({});
@@ -688,9 +691,17 @@ export default function OrderDetail() {
   };
 
   const openPrintDialog = async () => {
-    const { showManufacturer, readFailed } = await loadPrintManufacturer();
-    if (readFailed) toast('warning', PRINT_SETTING_READ_FAILED_DIALOG);
-    setPrintDialogDefault(showManufacturer);
+    if (openingPrintDialogRef.current) return;
+    openingPrintDialogRef.current = true;
+    setOpeningPrintDialog(true);
+    try {
+      const { showManufacturer, readFailed } = await loadPrintManufacturer();
+      if (readFailed) toast('warning', PRINT_SETTING_READ_FAILED_DIALOG);
+      setPrintDialogDefault(showManufacturer);
+    } finally {
+      openingPrintDialogRef.current = false;
+      setOpeningPrintDialog(false);
+    }
   };
 
   const handleAddProduct = (product: Product) => {
@@ -1668,7 +1679,7 @@ export default function OrderDetail() {
                 items={[
                   { id: 'summary', label: 'Order summary PDF', description: 'Downloads now', icon: <Printer className="h-4 w-4" />, disabled: printingSummary, disabledReason: 'Building PDF…', onAction: () => void handlePrintSummary() },
                   { id: 'pick', label: 'Pick list PDF', description: 'Downloads now', icon: <ClipboardList className="h-4 w-4" />, disabled: printingPickList, disabledReason: 'Building PDF…', onAction: () => void handlePrintPickList() },
-                  { id: 'options', label: 'Print with options…', description: 'Preview, Manufacturer on or off for this print', icon: <SlidersHorizontal className="h-4 w-4" />, onAction: () => void openPrintDialog() },
+                  { id: 'options', label: 'Print with options…', description: 'Preview, Manufacturer on or off for this print', icon: <SlidersHorizontal className="h-4 w-4" />, disabled: openingPrintDialog, disabledReason: 'Opening…', onAction: () => void openPrintDialog() },
                 ]}
               />
               <ActionMenu

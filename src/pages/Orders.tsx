@@ -30,7 +30,7 @@ import { downloadBatchOrderSummaryPdf } from '../lib/orderSummaryPdf';
 import { downloadBatchPickListPdf } from '../lib/orderPickListPdf';
 import type { OrderSummaryData } from '../lib/orderSummaryPdf';
 import type { PickListData } from '../lib/orderPickListPdf';
-import { loadManufacturerByProduct, loadPrintManufacturer } from '../lib/orderPrintOptions';
+import { loadManufacturerByProduct, loadPrintManufacturer, PRINT_SETTING_READ_FAILED } from '../lib/orderPrintOptions';
 import { SkeletonTable } from '../components/ui/Skeleton';
 import HelpTip from '../components/ui/HelpTip';
 import PageHeader from '../components/ui/PageHeader';
@@ -315,7 +315,8 @@ export default function Orders() {
       if (itemsRes.error) throw itemsRes.error;
       if (customersRes.error) throw customersRes.error;
       // Bulk prints follow Settings > Order printing (T1.5).
-      const showManufacturer = await loadPrintManufacturer();
+      const { showManufacturer, readFailed } = await loadPrintManufacturer();
+      if (readFailed) toast('warning', PRINT_SETTING_READ_FAILED);
       const manufacturers = showManufacturer
         ? await loadManufacturerByProduct((itemsRes.data || []).map((it) => it.product_id).filter(Boolean))
         : {};
@@ -394,7 +395,8 @@ export default function Orders() {
         if (res.error) throw res.error;
       }
       // Bulk prints follow Settings > Order printing (T1.5).
-      const showManufacturer = await loadPrintManufacturer();
+      const { showManufacturer, readFailed } = await loadPrintManufacturer();
+      if (readFailed) toast('warning', PRINT_SETTING_READ_FAILED);
       const manufacturers = showManufacturer
         ? await loadManufacturerByProduct((itemsRes.data || []).map((it) => it.product_id).filter(Boolean))
         : {};

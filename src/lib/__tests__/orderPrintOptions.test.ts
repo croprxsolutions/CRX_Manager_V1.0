@@ -9,6 +9,7 @@ import {
   parsePrintManufacturer,
   serializePrintManufacturer,
   loadManufacturerByProduct,
+  loadPrintManufacturer,
 } from '../orderPrintOptions';
 
 describe('orderPrintOptions', () => {
@@ -47,5 +48,21 @@ describe('orderPrintOptions', () => {
     const bad = { select: () => bad, in: () => bad, order: () => bad, range: () => Promise.resolve({ data: null, error: { message: 'nope' }, count: null }) };
     db.from.mockReturnValue(bad);
     await expect(loadManufacturerByProduct(['p1'])).rejects.toThrow(/Manufacturers could not be loaded/);
+  });
+
+  it('tells a failed settings read apart from a missing row; both print with the column', async () => {
+    const single = (result: unknown) => {
+      const c = { select: () => c, eq: () => c, maybeSingle: () => Promise.resolve(result) };
+      return c;
+    };
+    db.from.mockReturnValue(single({ data: null, error: null }));
+    expect(await loadPrintManufacturer()).toEqual({ showManufacturer: true, readFailed: false });
+    db.from.mockReturnValue(single({ data: { setting_value: 'false' }, error: null }));
+    expect(await loadPrintManufacturer()).toEqual({ showManufacturer: false, readFailed: false });
+    db.from.mockReturnValue(single({ data: null, error: { message: 'offline' } }));
+    expect(await loadPrintManufacturer()).toEqual({ showManufacturer: true, readFailed: true });
+    db.from.mockImplementation(() => { throw new Error('network'); });
+    expect(await loadPrintManufacturer()).toEqual({ showManufacturer: true, readFailed: true });
+    db.from.mockReset();
   });
 });

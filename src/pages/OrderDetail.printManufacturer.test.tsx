@@ -96,7 +96,7 @@ const LINES = [
     pricing_pending: false, section_name: null },
 ];
 
-function renderPage(setting: string | null) {
+function renderPage(setting: string | null, settingReadFails = false) {
   tables.lists = {
     order_items: LINES, customer_addresses: [], inventory: [],
     products: [{ id: 'p-gly', manufacturer: 'Albaugh' }, { id: 'p-nis', manufacturer: null }],
@@ -106,8 +106,11 @@ function renderPage(setting: string | null) {
     customers: { id: 'cust-1', farm_name: 'ZZ Test Farms (fake)', contact_name: null, phone: null, billing_address: null },
     app_settings: setting === null ? null : { setting_value: setting },
   };
-  mockFrom.mockImplementation((table: string) =>
-    buildChain((tables.lists[table] ?? []) as unknown[], tables.singles[table] ?? null));
+  mockFrom.mockImplementation((table: string) => {
+    const chain = buildChain((tables.lists[table] ?? []) as unknown[], tables.singles[table] ?? null);
+    if (table === 'app_settings' && settingReadFails) chain.maybeSingle = () => Promise.resolve({ data: null, error: { message: 'offline' } });
+    return chain;
+  });
   render(
     <MemoryRouter initialEntries={['/orders/ord-1']}>
       <Routes><Route path="/orders/:id" element={<OrderDetail />} /></Routes>
@@ -170,5 +173,29 @@ describe('OrderDetail Print menu (T1.5)', () => {
     expect(screen.getByRole('button', { name: /^Manufacturer/ })).toHaveAttribute('aria-pressed', 'false');
     expect(screen.getByText('ZZ Test Farms (fake) · 2 products')).toBeInTheDocument();
     expect(mockDownloadSummary).not.toHaveBeenCalled();
+  });
+
+  it("a failed setting read still prints with the column and warns once; a missing row doesn't warn", async () => {
+    const WARN = "Couldn't read the order printing setting. Printed with the manufacturer column.";
+    renderPage(null, true);
+    await pick('Order summary PDF');
+    await waitFor(() => expect(mockDownloadSummary).toHaveBeenCalled());
+    expect(mockDownloadSummary.mock.calls[0][1]).toEqual({ showManufacturer: true });
+    expect(mockToast.mock.calls.filter((c) => c[0] === 'warning')).toEqual([['warning', WARN]]);
+  });
+
+  it('a missing setting row prints with the column and no warning', async () => {
+    renderPage(null);
+    await pick('Pick list PDF');
+    await waitFor(() => expect(mockDownloadPickList).toHaveBeenCalled());
+    expect(mockToast.mock.calls.filter((c) => c[0] === 'warning')).toEqual([]);
+  });
+
+  it('Print with options opens at ON with the warning when the setting read fails', async () => {
+    renderPage('false', true);
+    await pick('Print with options');
+    expect(await screen.findByRole('dialog', { name: 'Print ORD-2210' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /^Manufacturer/ })).toHaveAttribute('aria-pressed', 'true');
+    expect(mockToast).toHaveBeenCalledWith('warning', "Couldn't read the order printing setting. The manufacturer column starts on.");
   });
 });

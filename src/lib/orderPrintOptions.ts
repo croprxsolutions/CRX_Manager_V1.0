@@ -21,17 +21,25 @@ export function serializePrintManufacturer(enabled: boolean): string {
   return enabled ? 'true' : 'false';
 }
 
-/** The Settings value for one-click and bulk prints. A failed read falls back to the default (ON). */
-export async function loadPrintManufacturer(): Promise<boolean> {
+/** Warnings for a failed settings read: the print still goes out with the shipped default (ON). */
+export const PRINT_SETTING_READ_FAILED = "Couldn't read the order printing setting. Printed with the manufacturer column.";
+export const PRINT_SETTING_READ_FAILED_DIALOG = "Couldn't read the order printing setting. The manufacturer column starts on.";
+
+/**
+ * The Settings value for one-click and bulk prints. A missing row is the default (ON). A failed read also
+ * prints ON, so a warehouse can still print, but reports readFailed so the screen can say so.
+ */
+export async function loadPrintManufacturer(): Promise<{ showManufacturer: boolean; readFailed: boolean }> {
   try {
-    const { data } = await supabase
+    const { data, error } = await supabase
       .from('app_settings')
       .select('setting_value')
       .eq('setting_key', PRINT_MANUFACTURER_SETTING_KEY)
       .maybeSingle();
-    return parsePrintManufacturer((data as { setting_value?: string } | null)?.setting_value);
+    if (error) return { showManufacturer: DEFAULT_PRINT_MANUFACTURER, readFailed: true };
+    return { showManufacturer: parsePrintManufacturer((data as { setting_value?: string } | null)?.setting_value), readFailed: false };
   } catch {
-    return DEFAULT_PRINT_MANUFACTURER;
+    return { showManufacturer: DEFAULT_PRINT_MANUFACTURER, readFailed: true };
   }
 }
 

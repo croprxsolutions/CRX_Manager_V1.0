@@ -52,7 +52,7 @@ import RelatedNotes from '../components/team/RelatedNotes';
 import TransactionThread from '../components/ui/TransactionThread';
 import { downloadOrderSummaryPdf } from '../lib/orderSummaryPdf';
 import { downloadPickListPdf } from '../lib/orderPickListPdf';
-import { loadManufacturerByProduct, loadPrintManufacturer } from '../lib/orderPrintOptions';
+import { loadManufacturerByProduct, loadPrintManufacturer, PRINT_SETTING_READ_FAILED, PRINT_SETTING_READ_FAILED_DIALOG } from '../lib/orderPrintOptions';
 import PrintOrderDialog from '../components/orders/PrintOrderDialog';
 import { pickListStock, sumNeedByProduct } from '../lib/inventoryShortage';
 import { buildInvoicePostTargets } from '../lib/invoiceBatchPosting';
@@ -572,7 +572,8 @@ export default function OrderDetail() {
     if (!order || !customer) return;
     setPrintingSummary(true);
     try {
-      const showManufacturer = await loadPrintManufacturer();
+      const { showManufacturer, readFailed } = await loadPrintManufacturer();
+      if (readFailed) toast('warning', PRINT_SETTING_READ_FAILED);
       await downloadOrderSummaryPdf(await buildSummaryData(showManufacturer), { showManufacturer });
       toast('success', 'Order summary downloaded');
     } catch (err: unknown) {
@@ -675,7 +676,8 @@ export default function OrderDetail() {
     if (!order || !customer) return;
     setPrintingPickList(true);
     try {
-      const showManufacturer = await loadPrintManufacturer();
+      const { showManufacturer, readFailed } = await loadPrintManufacturer();
+      if (readFailed) toast('warning', PRINT_SETTING_READ_FAILED);
       await downloadPickListPdf(await buildPickListData(showManufacturer), { showManufacturer });
       toast('success', 'Pick list downloaded');
     } catch (err: unknown) {
@@ -686,7 +688,9 @@ export default function OrderDetail() {
   };
 
   const openPrintDialog = async () => {
-    setPrintDialogDefault(await loadPrintManufacturer());
+    const { showManufacturer, readFailed } = await loadPrintManufacturer();
+    if (readFailed) toast('warning', PRINT_SETTING_READ_FAILED_DIALOG);
+    setPrintDialogDefault(showManufacturer);
   };
 
   const handleAddProduct = (product: Product) => {

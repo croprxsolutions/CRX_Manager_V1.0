@@ -252,4 +252,18 @@ describe('Orders bulk prints follow the Order printing setting (T1.5)', () => {
     const [summary] = mockDownloadSummaries.mock.calls[0][0] as { items: { manufacturer?: string | null }[] }[];
     if (on) expect(summary.items.map((i) => i.manufacturer)).toEqual(['Albaugh', 'Albaugh']);
   });
+
+  it('a failed setting read prints with the column and warns', async () => {
+    serveTables();
+    const served = mockFrom.getMockImplementation()!;
+    mockFrom.mockImplementation((table: string) => {
+      const chain = served(table);
+      if (table === 'app_settings') chain.maybeSingle = vi.fn(() => Promise.resolve({ data: null, error: { message: 'offline' } }));
+      return chain;
+    });
+    fireEvent.click(await screen.findByRole('button', { name: /Print Pick Lists/i }));
+    await waitFor(() => expect(mockDownloadPickList).toHaveBeenCalled());
+    expect(mockDownloadPickList.mock.calls[0][1]).toEqual({ showManufacturer: true });
+    expect(mockToast).toHaveBeenCalledWith('warning', "Couldn't read the order printing setting. Printed with the manufacturer column.");
+  });
 });

@@ -2788,6 +2788,24 @@
         "idempotency",
         "regression"
       ]
+    },
+    "safe_save_inventory_operations": {
+      "chain": "smoke-safe-save-inventory-operations.sql",
+      "description": "REQUIRES 20270501230000. Safe-save rollout, Inventory page: after a real manual_inventory_add, release_inventory_hold and retire_inventory_item the read-only lookup answers saved with that record's id only, each receipt lasts 30 days, and each request again returns its first answer without bringing deleted stock back; a second release answers already_released and stores nothing; a save that is not on the list is refused; other operations keep 24 hours; no app role can execute the list. Self-seeding, terminal rollback.",
+      "covers": [
+        "_safe_save_id_field",
+        "_keep_safe_save_receipt_30_days",
+        "_manual_inventory_add_replay_impl_20261015",
+        "get_request_status",
+        "manual_inventory_add",
+        "release_inventory_hold",
+        "retire_inventory_item"
+      ],
+      "area": [
+        "idempotency",
+        "inventory",
+        "regression"
+      ]
     }
   }
 }

@@ -9,7 +9,7 @@
  * the wrong day here.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 
 const H = vi.hoisted(() => ({
@@ -129,6 +129,13 @@ describe('Accounts Receivable in the evening, Central time', () => {
     expect(agingDates()).toEqual(['2026-10-20', '2026-10-20']);
   });
 
+  // The Statement dialog's date picker shows month/day/year segments; read them back as YYYY-MM-DD.
+  const printDialogDate = async () => {
+    const group = await screen.findByRole('group', { name: 'Statement date' });
+    const part = (t: string) => within(group).getAllByRole('spinbutton').find((s) => s.getAttribute('data-type') === t)!.textContent!;
+    return `${part('year')}-${part('month').padStart(2, '0')}-${part('day').padStart(2, '0')}`;
+  };
+
   it('Batch Print starts on the same Chicago date that Email Statements uses', async () => {
     H.functions.get_ar_aging = [{
       customer_id: 'c1', farm_name: 'Big Farm', current_amount: 10, days_30: 0, days_60: 0, days_90: 0,
@@ -138,8 +145,7 @@ describe('Accounts Receivable in the evening, Central time', () => {
     // The customer's row has the table's only checkbox.
     fireEvent.click((await screen.findAllByRole('checkbox'))[0]);
     fireEvent.click(await screen.findByRole('button', { name: /Batch Print \(1\)/ }));
-    const dateBox = (await screen.findByText('Statement As-of Date')).parentElement!.querySelector('input[type="date"]') as HTMLInputElement;
-    expect(dateBox.value).toBe('2026-10-20');
+    expect(await printDialogDate()).toBe('2026-10-20');
     // Loaded once: a reload would swap in the loading placeholder and take the pop-up with it.
     expect(agingDates()).toEqual(['2026-10-20']);
   });
@@ -150,8 +156,6 @@ describe('Accounts Receivable in the evening, Central time', () => {
       over_90: 0, total_outstanding: 10, prepay_balance_cents: 0, open_credit_cents: 0,
     }];
   };
-  const printDialogDate = async () =>
-    ((await screen.findByText('Statement As-of Date')).parentElement!.querySelector('input[type="date"]') as HTMLInputElement).value;
 
   it("Print Statement from an aging row starts on the table's date", async () => {
     oneCustomer();
@@ -187,7 +191,6 @@ describe('Accounts Receivable in the evening, Central time', () => {
     await waitFor(() => expect(agingDates()).toEqual(['2026-10-20', '2026-09-30']));
     fireEvent.click((await screen.findAllByRole('checkbox'))[0]);
     fireEvent.click(await screen.findByRole('button', { name: /Batch Print \(1\)/ }));
-    const dateBox = (await screen.findByText('Statement As-of Date')).parentElement!.querySelector('input[type="date"]') as HTMLInputElement;
-    expect(dateBox.value).toBe('2026-09-30');
+    expect(await printDialogDate()).toBe('2026-09-30');
   });
 });

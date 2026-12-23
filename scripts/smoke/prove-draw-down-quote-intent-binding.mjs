@@ -76,6 +76,16 @@ const KEYED_DRAW_SMOKE_PATHS = [
   'smoke-planned-holds-drawn-sync.sql',
   'smoke-auth-probe-template.sql',
 ].map((file) => path.join(ROOT, 'scripts', 'smoke', file));
+// This proof stops the database at its own migration. #4502 moved the six chains above onto the current schema
+// (draw_down_quote's version argument, section confidence), so they run here as they stood just before it.
+const KEYED_DRAW_SMOKE_COMMIT = 'bdc0894a13';
+
+function keyedDrawSmoke(file) {
+  const relative = path.relative(ROOT, file).replaceAll('\\', '/');
+  const result = spawnSync('git', ['show', `${KEYED_DRAW_SMOKE_COMMIT}:${relative}`], { cwd: ROOT, encoding: 'utf8', maxBuffer: 20 * 1024 * 1024 });
+  assert.equal(result.status, 0, `cannot read ${relative} at ${KEYED_DRAW_SMOKE_COMMIT} (a shallow clone lacks it): ${result.stderr}`);
+  return result.stdout;
+}
 
 const ACTOR_A = '11111111-1111-1111-1111-111111111111';
 const ACTOR_B = '22222222-2222-2222-2222-222222222222';
@@ -348,7 +358,7 @@ COMMIT;`);
   console.log('FULL_SCHEMA_PRICED_CATALOG_SEED_PASS count=2 trigger=enabled');
 
   for (const smokePath of KEYED_DRAW_SMOKE_PATHS) {
-    const keyedSmoke = psql(readFileSync(smokePath, 'utf8'), { allowFailure: true });
+    const keyedSmoke = psql(keyedDrawSmoke(smokePath), { allowFailure: true });
     const keyedOutput = `${keyedSmoke.stdout}\n${keyedSmoke.stderr}`;
     assert.notEqual(keyedSmoke.status, 0, `${path.basename(smokePath)} unexpectedly committed`);
     assert.match(

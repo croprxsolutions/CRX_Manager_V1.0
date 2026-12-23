@@ -13,11 +13,12 @@
  *   never prevents a save. 'block' is opt-in by the owner later, and even then an admin
  *   override with a LOGGED reason must let the save proceed (see needsOverride below).
  *
- * UNIT SAFETY (load-bearing): we only compare numerically when the rate's unit and the
- * max-label unit MATCH after normalization (lowercase, trimmed, empty→null). We never
- * compare oz/acre vs pt/acre as if the numbers were the same scale. When units differ or
- * either is missing, the result is 'cannot_compare' — NO over-rate flag (graceful, no
- * false positive). When the product has no max on file at all, the result is
+ * UNIT SAFETY (load-bearing): we compare numerically when the rate's unit and the max-label
+ * unit match after normalization, or when both are per-acre units of one kind (weight or
+ * volume), converted first (40 oz/acre vs 2 pt/acre is 40 vs 32). Weight is never compared
+ * with volume, and a bare 'oz' takes its kind from the product's form. Anything else (another
+ * denominator, an unknown unit, a missing unit) is 'cannot_compare' — NO over-rate flag
+ * (graceful, no false positive). When the product has no max on file at all, the result is
  * 'no_label_max' — a soft informational note, never a block, never an error.
  *
  * This module is React-free so every branch is unit-tested in isolation
@@ -25,6 +26,7 @@
  */
 
 import { todayInBusinessTz } from './dateUtils';
+import type { ProductForm } from '../types';
 
 // ── Unit normalization (mirrors SQL normalize_rate_unit: unit_fold_invisible, then lower(btrim(unit))) ──
 
@@ -107,16 +109,60 @@ export function normalizeRateUnit(unit: string | null | undefined): string | nul
   return Object.prototype.hasOwnProperty.call(SYNONYMS, base) ? SYNONYMS[base] : base;
 }
 
+// ── Unit kind and size, for comparing two different units ───────────────────
+
+const MILLIGRAM_OZ = 1 / 28349.523125;
+
+/**
+ * Size per unit: fluid ounces for volume, weight ounces for weight. The same units and factors as the
+ * server's product_rate_units (RT-1). Keys are normalizeRateUnit results; ounces are read separately
+ * below, because that function folds 'fl oz' into 'oz'.
+ */
+const UNIT_SIZES: ReadonlyMap<string, SizedUnit> = new Map([
+  ['pt', { kind: 'volume', size: 16 }],
+  ['qt', { kind: 'volume', size: 32 }],
+  ['gal', { kind: 'volume', size: 128 }],
+  ['lb', { kind: 'weight', size: 16 }],
+  ['g', { kind: 'weight', size: 1 / 28.349523125 }],
+  ['mg', { kind: 'weight', size: MILLIGRAM_OZ }],
+  // Spellings the billing code also sizes, which normalizeRateUnit leaves as they are.
+  ['milligram', { kind: 'weight', size: MILLIGRAM_OZ }],
+  ['milligrams', { kind: 'weight', size: MILLIGRAM_OZ }],
+]);
+
+interface SizedUnit {
+  kind: 'volume' | 'weight';
+  size: number;
+}
+
+/**
+ * The kind and size of a per-acre unit, or null when it cannot be converted. Ounces are told apart as the
+ * server's _product_rate_max_unit does: a spelling that names its kind keeps it, and only a bare ounce
+ * takes the product's form (fluid on a liquid, weight on a dry product, otherwise unknown).
+ */
+function sizedUnit(unit: string | null | undefined, form: ProductForm | null | undefined): SizedUnit | null {
+  const base = foldInvisibleUnitChars(unit ?? '').trim().toLowerCase()
+    .replace(/\s*\/\s*(?:ac|acre|acres|a)$|\s+per\s+(?:ac|acre|acres|a)$/, '')
+    .replace(/\s+/g, ' ');
+  if (/^dry\.? ?(?:oz|ounces?)\.?$/.test(base)) return { kind: 'weight', size: 1 };
+  if (/^(?:fl\.? ?oz\.?|fluid ?(?:oz|ounces?)\.?)$/.test(base)) return { kind: 'volume', size: 1 };
+  if (/^(?:oz\.?|ounces?)$/.test(base)) {
+    if (form === 'liquid') return { kind: 'volume', size: 1 };
+    return form === 'dry' ? { kind: 'weight', size: 1 } : null;
+  }
+  return UNIT_SIZES.get(normalizeRateUnit(base) ?? '') ?? null;
+}
+
 // ── Rate-vs-max comparison ───────────────────────────────────────────────────
 
 export type RateComparisonStatus =
-  /** rate is at or below the label max (units matched) — OK. */
+  /** rate is at or below the label max (same unit, or converted) — OK. */
   | 'within'
-  /** rate exceeds the label max (units matched) — over-label, FLAG. */
+  /** rate exceeds the label max (same unit, or converted) — over-label, FLAG. */
   | 'over'
   /** the product has no max_label_rate on file — soft note, never a block. */
   | 'no_label_max'
-  /** rate present but units differ / a unit is missing — can't compare, NO flag. */
+  /** rate present but the units do not convert / a unit is missing — can't compare, NO flag. */
   | 'cannot_compare'
   /** no rate entered yet on this line — nothing to compare. */
   | 'no_rate';
@@ -127,9 +173,20 @@ export interface RateComparison {
   rate: number | null;
   /** The product's max label rate, echoed for display. */
   maxRate: number | null;
-  /** The normalized unit both sides shared when status is within/over; else null. */
+  /** The max's normalized unit when status is within/over (the rate may be in another unit); else null. */
   comparedUnit: string | null;
+  /** The rate converted to the max's unit when status is within/over; else null. */
+  rateInMaxUnit: number | null;
+  /**
+   * Set only by compareMixToMaxRates, when this line is under the max on its own but over it together with the
+   * same product's other lines: their total, in the max's unit.
+   */
+  combinedRate: number | null;
 }
+
+/** Room for float rounding only, so a converted or added-up rate exactly at the maximum is not 'over'. */
+const FLOAT_SLACK = 1 + 16 * Number.EPSILON;
+const NOT_COMPARED = { comparedUnit: null, rateInMaxUnit: null, combinedRate: null };
 
 /**
  * Compare a line's per-acre rate to a product's max label rate. Pure.
@@ -137,43 +194,98 @@ export interface RateComparison {
  * Order of checks (each is a distinct, separately-tested branch):
  *  1. no rate entered            → 'no_rate'      (nothing to flag)
  *  2. no max on file (null/≤0)   → 'no_label_max' (soft note; NEVER a block/error)
- *  3. units missing or different → 'cannot_compare' (graceful — no false over-rate)
- *  4. rate > max (same unit)     → 'over'         (FLAG — over label)
+ *  3. units missing or not convertible → 'cannot_compare' (graceful — no false over-rate)
+ *  4. rate > max (converted if needed) → 'over'   (FLAG — over label)
  *  5. otherwise                  → 'within'       (OK)
  *
  * NaN/Infinity/negative inputs are treated defensively: a non-finite rate → 'no_rate',
  * a non-finite or non-positive max → 'no_label_max'. We never throw.
+ *
+ * @param productForm  tells a bare 'oz' apart (fluid or weight); without it a bare 'oz' is only
+ *   compared with another 'oz'.
  */
 export function compareToMaxRate(
   rate: number | null | undefined,
   rateUnit: string | null | undefined,
   maxRate: number | null | undefined,
   maxUnit: string | null | undefined,
+  productForm?: ProductForm | null,
 ): RateComparison {
   const r = typeof rate === 'number' && Number.isFinite(rate) ? rate : null;
   const m = typeof maxRate === 'number' && Number.isFinite(maxRate) ? maxRate : null;
 
   if (r == null || r <= 0) {
-    return { status: 'no_rate', rate: r, maxRate: m, comparedUnit: null };
+    return { status: 'no_rate', rate: r, maxRate: m, ...NOT_COMPARED };
   }
   if (m == null || m <= 0) {
     // No usable max on file → informational only. Graceful degrade: never block, never error.
-    return { status: 'no_label_max', rate: r, maxRate: null, comparedUnit: null };
+    return { status: 'no_label_max', rate: r, maxRate: null, ...NOT_COMPARED };
   }
 
   const ru = normalizeRateUnit(rateUnit);
   const mu = normalizeRateUnit(maxUnit);
-  // UNIT SAFETY: only a numeric comparison when both units are present AND equal.
-  if (ru == null || mu == null || ru !== mu) {
-    return { status: 'cannot_compare', rate: r, maxRate: m, comparedUnit: null };
+  const rateSize = sizedUnit(rateUnit, productForm);
+  const maxSize = sizedUnit(maxUnit, productForm);
+  // UNIT SAFETY: both units present, and either the same kind (weight or volume) or the same unit.
+  const comparable = rateSize && maxSize ? rateSize.kind === maxSize.kind : ru === mu;
+  if (ru == null || mu == null || !comparable) {
+    return { status: 'cannot_compare', rate: r, maxRate: m, ...NOT_COMPARED };
   }
 
+  const converted = rateSize && maxSize && rateSize.size !== maxSize.size;
+  const rateInMaxUnit = converted ? (r * rateSize.size) / maxSize.size : r;
   return {
-    status: r > m ? 'over' : 'within',
-    rate: r,
-    maxRate: m,
-    comparedUnit: ru,
+    status: rateInMaxUnit > (converted ? m * FLOAT_SLACK : m) ? 'over' : 'within',
+    rate: r, maxRate: m, comparedUnit: mu, rateInMaxUnit, combinedRate: null,
   };
+}
+
+/** One product line of a job or field invoice, with its product's label maximum. */
+export interface LabelRateLine {
+  product_id: string | null;
+  rate_per_acre: number | null;
+  rate_unit: string | null;
+  max_label_rate?: number | null;
+  max_label_rate_unit?: string | null;
+  product_form?: ProductForm | null;
+  /** The product's current form, where the line's saved product_form may be older or blank. */
+  label_product_form?: ProductForm | null;
+}
+
+/**
+ * Compare every line of one application, in line order. Each line's rate goes on every acre, so two lines of the
+ * same product (say, our stock and the customer's) add up: when their total passes the maximum, each of them is
+ * 'over' even if it is under the maximum on its own. The total is measured against each line's own maximum, since
+ * a line opened before a label change can hold the older one. A line that cannot be compared is left out of the
+ * total, and rates that are not per acre (per 100 gal, per cwt) are not added up.
+ */
+export function compareMixToMaxRates(lines: readonly LabelRateLine[]): RateComparison[] {
+  const compare = (rated: LabelRateLine, max: LabelRateLine) => compareToMaxRate(
+    rated.rate_per_acre, rated.rate_unit, max.max_label_rate, max.max_label_rate_unit, rated.label_product_form ?? rated.product_form,
+  );
+  return lines.map((line) => {
+    const own = compare(line, line);
+    if (own.status !== 'within' || !line.product_id || /\/|\bper\b(?!\s+ac?\b|\s+acres?\b)/.test(own.comparedUnit ?? '')) return own;
+    const total = lines.reduce(
+      (sum, other) => other.product_id === line.product_id ? sum + (compare(other, line).rateInMaxUnit ?? 0) : sum, 0,
+    );
+    return total > (own.maxRate ?? 0) * FLOAT_SLACK ? { ...own, status: 'over', combinedRate: total } : own;
+  });
+}
+
+/** At least six digits, and more when fewer would round the total down to the maximum it is over. */
+function totalText(total: number, max: number): string {
+  let digits = 6;
+  while (digits < 15 && Number(total.toPrecision(digits)) <= max) digits += 1;
+  return String(Number(total.toPrecision(digits)));
+}
+
+/** What an 'over' line shows, for example "40 Dry oz > 2 lb/A". */
+export function overLabelRateText(cmp: RateComparison, line: Pick<LabelRateLine, 'rate_unit' | 'max_label_rate_unit'>): string {
+  const rate = cmp.combinedRate == null
+    ? `${cmp.rate} ${line.rate_unit}`
+    : `${totalText(cmp.combinedRate, cmp.maxRate ?? 0)} ${line.max_label_rate_unit} with this product's other lines`;
+  return `${rate} > ${cmp.maxRate} ${line.max_label_rate_unit}`;
 }
 
 // ── PHI-vs-harvest-date window ────────────────────────────────────────────────

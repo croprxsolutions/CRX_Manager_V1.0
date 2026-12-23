@@ -148,6 +148,12 @@ function applySql(sql, label) {
   });
   assert.equal(r.status, 0, `${label} failed:\n${r.stdout}\n${r.stderr}`);
 }
+// Record an applied migration as live does: a later migration's preflight may look for it by name.
+function recordApplied(name) {
+  const stem = path.basename(name, '.sql');
+  psql(`INSERT INTO supabase_migrations.schema_migrations(version,name,statements) VALUES (${q(stem.slice(0, 14))},${q(stem)},ARRAY[]::text[]) ON CONFLICT (version) DO NOTHING;`);
+}
+
 function setupUsersAndData() {
   psql(`INSERT INTO auth.users(id,email,raw_user_meta_data) VALUES
     ('${X.inactive}','work-inactive@example.invalid','{"full_name":"[UNDO] Inactive Applicator","role":"applicator"}'::jsonb),
@@ -193,6 +199,9 @@ function setupUsersAndData() {
         ('${X.productX}','[UNDO] Work Product X','liquid','Gal','Gal','gal',5,12.34,23.45,34.56,true,false,'EPA-X'),
         ('${X.productY}','[UNDO] Work Product Y','liquid','Gal','Gal','gal',5,10.01,20.02,30.03,true,true,'EPA-Y'),
         ('${X.productDry}','[UNDO] Work Dry Product','dry','oz','oz','oz',5,5.01,6.02,7.03,true,false,'EPA-D');
+      -- First use of a product ends its "could be free" mark (20270501100000), and that edit re-checks its units, which
+      -- refuses the dry product's 'oz'. These three start with the mark already off, so first use edits nothing.
+      UPDATE public.products SET no_cost_eligible=false WHERE id IN ('${X.productX}','${X.productY}','${X.productDry}');
     INSERT INTO public.inventory(product_id,location,quantity_available,quantity_prebooked,quantity_on_order) VALUES
       ('${X.productX}','${MAIN}',1000,0,0),('${X.productY}','${MAIN}',1000,0,0),('${X.productDry}','${MAIN}',1000,0,0)
       ON CONFLICT(product_id,location) DO UPDATE SET quantity_available=EXCLUDED.quantity_available,quantity_prebooked=0,quantity_on_order=0;
@@ -405,9 +414,11 @@ async function prove() {
   for (const m of between) {
     const sql = m.local ? readFileSync(path.join(ROOT, 'supabase', 'migrations', m.name), 'utf8') : git(['show', `${stagingHead}:${m.file}`]);
     applySql(sql.replaceAll('\r\n', '\n'), `${m.local ? 'local' : 'staging'} migration ${m.name}`);
+    recordApplied(m.name);
     say(`${m.local ? 'LOCAL' : 'STAGING'}_MIGRATION_APPLY_OK ${m.name}`);
   }
   applySql(SQL, `2.2 migration ${CANDIDATE}`);
+  recordApplied(CANDIDATE);
   say(`CANDIDATE_APPLY_OK ${CANDIDATE} sha256=${HASH}`);
   // After 2.2, in the order staging applies them: every migration already on staging (local copies and
   // staging-only files) in stamp order, then the branch's own new follow-ups, which land after all of those.
@@ -426,10 +437,12 @@ async function prove() {
   for (const m of after) {
     const sql = m.local ? readFileSync(path.join(ROOT, 'supabase', 'migrations', m.name), 'utf8') : git(['show', `${stagingHead}:${m.file}`]);
     applySql(sql.replaceAll('\r\n', '\n'), `2.2 follow-up ${m.local ? 'local' : 'staging'} ${m.name}`);
+    recordApplied(m.name);
     say(`FOLLOWUP_APPLY_OK ${m.local ? 'LOCAL' : 'STAGING'} ${m.name}`);
   }
   if (WITH_TANK_FLAG) {
     applySql(readFileSync(path.join(ROOT, 'supabase', 'migrations', TANK_FLAG), 'utf8').replace(/\r\n/g, '\n'), `tank flag migration ${TANK_FLAG}`);
+    recordApplied(TANK_FLAG);
     say(`TANK_FLAG_APPLY_OK ${TANK_FLAG}`);
   }
   setupUsersAndData();
@@ -2171,6 +2184,64 @@ async function prove() {
     'preview and legal record show EPA-X at close; changing the catalog to a valid new EPA number leaves the legal record EPA-X',
     `preview=${previewProduct}; legal=${legalProduct}; catalog_after=${catalogProduct}; after_edit=${legalAfterCatalogEdit}`,
     previewProduct === 'EPA-X' && legalProduct === 'EPA-X' && catalogProduct === '123456-78901' && legalAfterCatalogEdit === 'EPA-X');
+
+  proveProductAfterMixing();
+}
+
+// Mason 2026-12-06 ("Block adds after mixing"): product wanted after a tank is mixed goes in a new tank that takes the
+// leftover. Both jobs run through the real load, pass and close calls, each on its own rig. Rescued from the unmerged
+// claude/field22-taha-meds (its M2 and M2b), whose rule let a yard top-up onto the mixed tank; that rule was replaced.
+function proveProductAfterMixing() {
+  const run = ({ n, fields, sprayFirst }) => {
+    const ids = { job: u(`e${n}0`), rig: u(`e${n}1`), l1: u(`e${n}2`), l2: u(`e${n}3`), fields: fields.map((_, i) => u(`e${n}${4 + i}`)) };
+    psql(`INSERT INTO public.vehicles(id,vehicle_name,vehicle_type,status) VALUES ('${ids.rig}','[UNDO] After-mix Rig ${n}','ground','active');
+      INSERT INTO public.fields(id,customer_id,field_name,total_acres,is_active,state) VALUES
+        ${fields.map((acres, i) => `('${ids.fields[i]}','${X.customer}','[UNDO] After-mix Field ${n}-${i}',${acres},true,'IA')`).join(',')};
+      INSERT INTO public.jobs(id,job_number,customer_id,job_date,status,applicator_id,vehicle_id,total_acres,carrier_rate_gpa,created_by,season) VALUES
+        ('${ids.job}','FW22-TU${n}','${X.customer}',current_date,'scheduled','${USERS.applicator}','${ids.rig}',${fields.reduce((x, y) => x + y, 0)},15,'${USERS.admin}',2026);
+      INSERT INTO public.job_fields(job_id,field_id,acres_to_treat,sort_order) VALUES
+        ${fields.map((acres, i) => `('${ids.job}','${ids.fields[i]}',${acres},${i})`).join(',')};`);
+    assert.equal(scalar(`SELECT stock_path FROM public.jobs WHERE id='${ids.job}';`), 'batch');
+    const confirm = (load, finished, product, amount) => rpc(USERS.admin, `public.confirm_field_load('${load}'::uuid,'${ids.rig}'::uuid,'[UNDO] Applicator',${finished},0,NULL,NULL,
+      ARRAY['${ids.job}'::uuid],${q(JSON.stringify([c(product, amount, 'gal', ids.job)]))}::jsonb,'fw22-tu${n}-${load}')`, { commit: true });
+    const pass = (field, acres, load, left, disposition) => rpc(FIELD_APP, savePass(ids.job,
+      { ...passPayload({ field, acres, segments: [saveSegment(load, acres)] }), vehicle_id: ids.rig, acres_left: 0 }, `fw22-tu${n}-pass-${load}`, null, null,
+      { load_id: load, observed_revision_id: revision(load), leftover_gallons: left, disposition }), { commit: true });
+    const onHandY = () => Number(scalar(`SELECT sum(quantity_available) FROM public.inventory WHERE location='${MAIN}' AND product_id='${X.productY}';`));
+
+    const load1 = confirm(ids.l1, 300, X.productX, 2);
+    const mixed = revision(ids.l1);
+    const yBefore = onHandY();
+    // The pass on the first tank (mid-tank case) or the whole unsprayed tank (yard case) leaves gallons that carry on.
+    const leftover = sprayFirst
+      ? pass(ids.fields[0], fields[0], ids.l1, 300 - 15 * fields[0], 'carried')
+      : rpc(USERS.admin, `public.record_field_load_leftover('${ids.l1}'::uuid,'${mixed}'::uuid,300,'carried','fw22-tu${n}-leftover')`, { commit: true });
+    const add = rpc(USERS.admin, `public.add_to_field_load('${ids.l1}'::uuid,'${mixed}'::uuid,${q(JSON.stringify([c(X.productY, 0.2, 'gal', ids.job)]))}::jsonb,'fw22-tu${n}-add')`);
+    const untouched = revision(ids.l1) === mixed && onHandY() === yBefore;
+    const load2 = confirm(ids.l2, 0, X.productY, 0.2);
+    const carried = scalar(`SELECT carried_in_gallons::numeric(12,2)||':'||(carried_in_from_load_id='${ids.l1}')::text FROM public.field_loads WHERE id='${ids.l2}';`);
+    const lastField = ids.fields.at(-1);
+    const pass2 = pass(lastField, fields.at(-1), ids.l2, 0, 'ran_dry');
+    const close = rpc(USERS.admin, `public.close_field_job('${ids.job}'::uuid,'fw22-tu${n}-close')`, { commit: true });
+    const filed = scalar(`SELECT string_agg(jf.sort_order||' '||(CASE e->>'product_id' WHEN '${X.productX}' THEN 'X' WHEN '${X.productY}' THEN 'Y' ELSE '?' END)
+        ||' '||round((e->>'rate_per_acre')::numeric,4)||'@'||round((e->>'quantity')::numeric,4),', ' ORDER BY jf.sort_order,e->>'product_id')
+      FROM public.application_records ar JOIN public.job_applied_record_fields f ON f.application_record_id=ar.job_applied_record_id
+      JOIN public.job_fields jf ON jf.job_id=ar.source_id AND jf.field_id=f.field_id, jsonb_array_elements(ar.product_data) e
+     WHERE ar.source_id='${ids.job}' AND ar.source_type='job';`);
+    const yUsed = Math.round((yBefore - onHandY()) * 10000) / 10000;
+    return { steps: { load1, leftover, load2, pass2, close }, add, untouched, carried, filed, yUsed };
+  };
+  const check = (label, name, expected, r, carried, filed) => caseResult(label, name, expected,
+    `${Object.entries(r.steps).map(([k, v]) => `${k}=${v.startsWith('ok|') ? 'ok' : v.slice(0, 200)}`).join('; ')}; add=${r.add.slice(0, 80)}; untouched=${r.untouched}; carried=${r.carried}; filed=${r.filed}; y_used=${r.yUsed}`,
+    Object.values(r.steps).every((v) => v.startsWith('ok|')) && r.add.includes('FIELD_LOAD_ADD_BLOCKED') && r.untouched
+      && r.carried === carried && r.filed === filed && r.yUsed === 0.2);
+
+  check('TU1', 'yard top-up: product wanted before any spraying goes in a new tank that takes the whole mixed tank',
+    'adding to the mixed tank refuses FIELD_LOAD_ADD_BLOCKED and changes nothing; a new tank (no fresh water, 0.2 gal Y) takes all 300 gal; 20 ac at 15 gal/ac closes and files X 0.1 x 20 = 2 and Y 0.01 x 20 = 0.2, exactly what went in',
+    run({ n: '1', fields: [20], sprayFirst: false }), '300.00:true', '0 X 0.1000@2.0000, 0 Y 0.0100@0.2000');
+  check('TU2', 'mid-tank addition: product wanted after half the tank is sprayed goes in a new tank that takes the leftover',
+    'adding to the sprayed tank refuses FIELD_LOAD_ADD_BLOCKED and changes nothing; the new tank takes the 150 gal left; close files X 0.1 x 10 = 1 on each field and Y 0.02 x 10 = 0.2 on the second only',
+    run({ n: '2', fields: [10, 10], sprayFirst: true }), '150.00:true', '0 X 0.1000@1.0000, 1 X 0.1000@1.0000, 1 Y 0.0200@0.2000');
 }
 
 try {

@@ -143,9 +143,9 @@ CREATE TABLE public.field_job_billing_choices (
     (choice = 'auto' AND value_cents IS NULL AND source IS NULL)
     OR (choice = 'amount' AND kind <> 'split' AND value_cents IS NOT NULL AND source IS NOT NULL)
     OR (choice = 'job_split' AND kind = 'split' AND value_cents IS NULL AND source IS NULL AND split_basis IS NOT NULL)),
-  -- A typed amount, and any amount of $0, says why.
+  -- A typed amount, and any amount of $0, says why. A CHECK lets NULL through, so a missing reason is tested by name.
   CONSTRAINT field_job_billing_choices_reason CHECK (
-    choice <> 'amount' OR (source <> 'typed' AND value_cents > 0) OR reason ~ '[[:alnum:]]'),
+    choice <> 'amount' OR (source <> 'typed' AND value_cents > 0) OR (reason IS NOT NULL AND reason ~ '[[:alnum:]]')),
   CONSTRAINT field_job_billing_choices_reason_length CHECK (char_length(reason) <= 500)
 );
 CREATE INDEX field_job_billing_choices_latest_idx ON public.field_job_billing_choices(job_id, kind, decided_at DESC, id DESC);

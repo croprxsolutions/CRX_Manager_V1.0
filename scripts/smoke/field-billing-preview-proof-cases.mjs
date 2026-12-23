@@ -514,6 +514,18 @@ export async function prove({ H, say, CASES, SQL, HASH, CANDIDATE, REVERSE, spaw
     'same same | IDEMPOTENCY_KEY_REUSED IDEMPOTENCY_KEY_REUSED | from FBQ | PRICE_PICK_NEEDED[quote] | 3 amount:4000,amount:4200,auto:- | update refused',
     `${again36.choice_id === first36.choice_id ? 'same' : 'NEW'} ${expired36.choice_id === first36.choice_id ? 'same' : 'NEW'} | ${reused36.replace(/_MISMATCH$|_CONFLICT$/, '')} ${reused36b} | from ${String(quoteNoKept).slice(0, 3)} | ${auto36} | ${rows36} | update ${appendOnly.status ? 'refused' : 'ALLOWED'}`);
 
+  // The table itself, not only the function, refuses a typed amount or a $0 with no reason.
+  const rawPick = (source, cents, reason) => {
+    const r = docker(['exec', '-i', NAME, 'psql', '-U', 'postgres', '-d', 'postgres', '-X', '-q', '-v', 'ON_ERROR_STOP=1'], { allowFailure: true, input: `BEGIN;
+      INSERT INTO public.field_job_billing_choices(job_id,kind,product_id,choice,value_cents,source,customer_id,reason,decided_by,idempotency_key,request_fingerprint)
+      SELECT j.id,'price','${X36}','amount',${cents},'${source}',j.customer_id,${reason},'${ADMIN}',gen_random_uuid()::text,'raw' FROM public.jobs j WHERE j.id='${J36.job}';
+      ROLLBACK;` });
+    return r.status ? (/field_job_billing_choices_reason"/.test(r.stderr) ? 'refused' : r.stderr.slice(0, 160)) : 'accepted';
+  };
+  same('P1b', 'The table refuses a typed amount, or a $0, stored with no reason; with a reason, or a quote price, it takes it',
+    'refused refused refused | accepted accepted',
+    `${rawPick('typed', 4000, 'NULL')} ${rawPick('quote', 0, 'NULL')} ${rawPick('typed', 4000, "'  '")} | ${rawPick('typed', 4000, "'agreed'")} ${rawPick('quote', 4000, 'NULL')}`);
+
   const invalid = [
     ['no state', chooseExpr(J36, '', 'price', X36, '4000')], ['bad kind', chooseExpr(J36, 's', 'discount', X36, '4000')],
     ['negative', chooseExpr(J36, 's', 'price', X36, '-1')], ['half a cent', chooseExpr(J36, 's', 'price', X36, '10.5')],

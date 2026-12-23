@@ -27,8 +27,8 @@ const { attempt, applyAsOneMessage, buildContainer, docker, id, NAME, psql, remo
 const CANDIDATE = '20270502150000_field_billing_preview.sql';
 const REVERSE = path.join(ROOT, 'scripts', 'smoke', 'field-billing-preview-reverse.sql');
 const KEEP = Boolean(process.env.FIELDBILL_CONTAINER);
-// Outside the repository, like the 2.2 proof (C:\CRX_wt\field-db-proof\2.2).
-const PROOF_DIR = process.env.FIELDBILL_PROOF_DIR || 'C:\\CRX_wt\\field-db-proof\\3.1-preview';
+// Beside the checkout, outside the repository, like the 2.2 proof.
+const PROOF_DIR = process.env.FIELDBILL_PROOF_DIR || path.join(ROOT, '..', 'field-db-proof', '3.1-preview');
 const SQL = readFileSync(path.join(ROOT, 'supabase', 'migrations', CANDIDATE), 'utf8').replaceAll('\r\n', '\n');
 const HASH = createHash('sha256').update(SQL, 'utf8').digest('hex');
 // Sol r2 LOW: a reused template is trusted only for the exact earlier migrations it was built from.

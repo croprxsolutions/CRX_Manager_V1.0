@@ -1,5 +1,5 @@
 -- Written 2026-12-22. STATUS: NOT APPLIED (local candidate). Apply status is tracked only in
--- docs/reference/migrations.d/20270501120000_cancel_quick_delivery_with_draft_invoice.md.
+-- docs/reference/migrations.d/20270502000000_cancel_quick_delivery_with_draft_invoice.md.
 --
 -- WHY: cancelling a quick delivery cancels the order it created, then cancels that order's open invoices. The invoice guard
 --   (guard_invoice_terminal_order) only lets an invoice be cancelled on a cancelled order when its total, paid, prepay, write-off

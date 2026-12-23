@@ -738,7 +738,7 @@ After 4e, only the accepted exceptions listed for batch 4c remain.
   and then clears `invoice_items.order_item_id` on draft, voided and cancelled invoices without locking the
   invoice. A rep's order-line edit can change that link after an admin's versioned post compared the invoice.
   No amount changes. Recommended fix, not applied: lock those draft invoices before clearing the link.
-- **FIX IN REVIEW 2026-12-22 (staging PR, migration `20270501120000`; not yet applied live):** the cancel now zeroes the draft first, keeps the original total in the audit log, and refuses a draft with payment/prepay/write-off/credit money with a clear message; a sales rep is refused when an invoice was posted then unposted or belongs to someone else (admin only, Mason 2026-12-22). Also hit on staging 2026-12-22 (a $30.99 draft). Part 2 below stays OPEN until it is live.
+- **FIX IN REVIEW 2026-12-22 (staging PR, migration `20270502000000`; not yet applied live):** the cancel now zeroes the draft first, keeps the original total in the audit log, and refuses a draft with payment/prepay/write-off/credit money with a clear message; a sales rep is refused when an invoice was posted then unposted or belongs to someone else (admin only, Mason 2026-12-22). Also hit on staging 2026-12-22 (a $30.99 draft). Part 2 below stays OPEN until it is live.
 - CONFIRMED, LOW, re-checked 2026-11-10 (code-read + live read-only). Cancelling a quick delivery marks the order
   cancelled and then marks its open draft invoice cancelled without zeroing the money. The invoice guard allows
   that only when the total is 0 cents; otherwise it raises `ORDER_INVOICE_TERMINAL` and the whole cancel rolls

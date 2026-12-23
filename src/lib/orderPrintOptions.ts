@@ -22,7 +22,7 @@ export function serializePrintManufacturer(enabled: boolean): string {
 }
 
 /** Warnings for a failed settings read: the print still goes out with the shipped default (ON). */
-export const PRINT_SETTING_READ_FAILED = "Couldn't read the order printing setting. Printed with the manufacturer column.";
+export const PRINT_SETTING_READ_FAILED = "Couldn't read the order printing setting. Printing with Manufacturer on.";
 export const PRINT_SETTING_READ_FAILED_DIALOG = "Couldn't read the order printing setting. The manufacturer column starts on.";
 
 /**

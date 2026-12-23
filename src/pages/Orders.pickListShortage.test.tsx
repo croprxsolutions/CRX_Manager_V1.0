@@ -285,6 +285,6 @@ describe('Orders bulk prints follow the Order printing setting (T1.5)', () => {
     fireEvent.click(await screen.findByRole('button', { name: /Print Pick Lists/i }));
     await waitFor(() => expect(mockDownloadPickList).toHaveBeenCalled());
     expect(mockDownloadPickList.mock.calls[0][1]).toEqual({ showManufacturer: true });
-    expect(mockToast).toHaveBeenCalledWith('warning', "Couldn't read the order printing setting. Printed with the manufacturer column.");
+    expect(mockToast).toHaveBeenCalledWith('warning', "Couldn't read the order printing setting. Printing with Manufacturer on.");
   });
 });

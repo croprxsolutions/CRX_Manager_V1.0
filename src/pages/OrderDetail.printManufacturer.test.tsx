@@ -187,7 +187,7 @@ describe('OrderDetail Print menu (T1.5)', () => {
   });
 
   it("a failed setting read still prints with the column and warns once; a missing row doesn't warn", async () => {
-    const WARN = "Couldn't read the order printing setting. Printed with the manufacturer column.";
+    const WARN = "Couldn't read the order printing setting. Printing with Manufacturer on.";
     renderPage(null, true);
     await pick('Order summary PDF');
     await waitFor(() => expect(mockDownloadSummary).toHaveBeenCalled());

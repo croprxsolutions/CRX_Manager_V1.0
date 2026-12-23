@@ -4,7 +4,8 @@
 -- admin profile: every receipt it reads it seeds itself. Proves, as a real signed-in
 -- session (role authenticated with that profile's claims) and with those claims cleared:
 --   * the installed bodies (the function and the receipt insert guard) are
---     20261110120000's and 20261111120000's, only authenticated can execute the function, and no client role
+--     20261110120000's (20270405130000's, which adds the office role, once the ledger has it) and
+--     20261111120000's, only authenticated can execute the function, and no client role
 --     can reach the signing-key or retired-request tables;
 --   * a request key recorded under the operation it names is safe ('recorded'), even
 --     when the receipt has expired; a receipt under another operation is not;
@@ -49,9 +50,14 @@ DECLARE
   v_r jsonb;
   v_refused boolean;
   v_role text;
+  v_office_role boolean := false;
 BEGIN
-  IF md5(replace((SELECT prosrc FROM pg_proc WHERE oid = v_fn), chr(13), '')) <> 'addf6df43b0e9d23c91e88dba315a1d0' THEN
-    RAISE EXCEPTION 'SMOKE_FAIL: retire_uncertain_request is not the body of 20261110120000';
+  IF to_regclass('supabase_migrations.schema_migrations') IS NOT NULL THEN
+    v_office_role := EXISTS (SELECT 1 FROM supabase_migrations.schema_migrations WHERE version = '20270405130000');
+  END IF;
+  IF md5(replace((SELECT prosrc FROM pg_proc WHERE oid = v_fn), chr(13), ''))
+     <> (CASE WHEN v_office_role THEN 'd12deff0ffc160cc6d845afc22ffa41d' ELSE 'addf6df43b0e9d23c91e88dba315a1d0' END) THEN
+    RAISE EXCEPTION 'SMOKE_FAIL: retire_uncertain_request is not the pinned body';
   END IF;
   IF md5(replace((SELECT prosrc FROM pg_proc WHERE oid = 'public._guard_idempotency_key_insert()'::regprocedure), chr(13), ''))
      <> 'b6d31e7221291e5fb9c40aa146c93ef6' THEN
@@ -127,6 +133,20 @@ BEGIN
       v_refused := true;
     END;
     IF NOT v_refused THEN RAISE EXCEPTION 'SMOKE_FAIL: a staff member was answered for another user''s key'; END IF;
+    EXECUTE 'RESET ROLE';
+  END IF;
+
+  -- The office role is staff too (20270405130000): answered for its own key.
+  IF v_office_role THEN
+    SELECT id INTO v_other FROM public.profiles WHERE is_active AND role = 'office' ORDER BY created_at LIMIT 1;
+    IF v_other IS NULL THEN RAISE EXCEPTION 'SMOKE_FAIL: need one active office profile'; END IF;
+    PERFORM set_config('request.jwt.claims', json_build_object('sub', v_other, 'role', 'authenticated')::text, true);
+    PERFORM set_config('request.jwt.claim.sub', v_other::text, true);
+    EXECUTE 'SET LOCAL ROLE authenticated';
+    v_r := public.retire_uncertain_request('save_vendor:' || v_other || ':' || gen_random_uuid());
+    IF (v_r->>'safe')::boolean IS NOT FALSE OR v_r->>'reason' <> 'first_check' THEN
+      RAISE EXCEPTION 'SMOKE_FAIL: an office user was not answered for their own key: %', v_r;
+    END IF;
     EXECUTE 'RESET ROLE';
   END IF;
 

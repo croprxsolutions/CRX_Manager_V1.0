@@ -2,7 +2,8 @@
 -- One DO block; always ends in SMOKE_PASS_ROLLBACK, so every rate, switch and log row it writes is
 -- rolled back. Proves, as a real signed-in browser session (role authenticated with each live
 -- profile's claims) and as a signed-out visitor (role anon), on an invented product:
---   * the installed bodies are exactly 20261107060000's and anon cannot execute the three functions;
+--   * the installed bodies are exactly 20261107060000's and anon cannot execute the three functions.
+--     The price workbook's refusal was re-worded by 20270126100000, so it is checked by behaviour;
 --   * unlocked, an admin's set_product_rates saves the rates and a same-key replay answers the same;
 --   * an admin locks rates with a reason; a direct browser rate edit and set_product_rates are then
 --     refused PRODUCT_RATES_LOCKED; an admin's one-product correction saves and is logged;
@@ -23,7 +24,13 @@ DECLARE
   v_md5 text;
   v_facts jsonb;
   v_prices jsonb;
+  -- 20270126100000 removed the browser's write grant on the rate columns; the prover replays an
+  -- older schema, where the lock itself refuses the direct edit.
+  v_revoked boolean := false;
 BEGIN
+  IF to_regclass('supabase_migrations.schema_migrations') IS NOT NULL THEN
+    v_revoked := EXISTS (SELECT 1 FROM supabase_migrations.schema_migrations WHERE version = '20270126100000');
+  END IF;
   FOR v_sig, v_md5 IN SELECT * FROM (VALUES
     ('public.set_product_rates(jsonb,uuid,text)', '6e95a6d54d96e7e1421dee56f60b8a74'),
     ('public.set_product_rate_lock(boolean,text,uuid,text)', '460bb0555033059b57fb6e017c4b38ef'),
@@ -32,13 +39,28 @@ BEGIN
     ('public.guard_product_rate_lock()', 'a97b953bced89e3bd7008de8e44a2d4f'),
     ('public.guard_unit_conversions_rate_lock()', 'c8731a0228a669d18513a7284a44576f'),
     ('public.share_product_rate_lock()', '72c46aacf55c1862e4babd1cc459b436'),
-    ('public.refuse_price_workbook_rate_change()', '8e55d2451eb8beff17bac81d156f3bd4'),
     ('public.preview_product_rate_correction(uuid,numeric,text)', '04f0a1b3b08b123db35b7e3ebeb3fd75')) AS pins(sig, body_md5) LOOP
     IF (SELECT md5(replace(prosrc, chr(13), '')) FROM pg_proc WHERE oid = v_sig::regprocedure) IS DISTINCT FROM v_md5 THEN
       RAISE EXCEPTION 'SMOKE_FAIL: % is not the body of 20261107060000', v_sig;
     END IF;
     IF v_sig <> 'public.guard_product_rate_lock()' AND has_function_privilege('anon', v_sig, 'EXECUTE') THEN
       RAISE EXCEPTION 'SMOKE_FAIL: anon can execute %', v_sig;
+    END IF;
+  END LOOP;
+  IF has_function_privilege('anon', 'public.refuse_price_workbook_rate_change()', 'EXECUTE') THEN
+    RAISE EXCEPTION 'SMOKE_FAIL: anon can execute public.refuse_price_workbook_rate_change()';
+  END IF;
+  -- A price workbook row that carries any rate field is refused. The row is otherwise empty: the
+  -- refusing trigger runs before the table's own checks, so nothing else may answer first.
+  FOREACH v_sig IN ARRAY ARRAY['rate_per_acre', 'rate_unit', 'suggested_rate'] LOOP
+    v_refused := false;
+    BEGIN
+      INSERT INTO public.product_info_change_set_rows (changes) VALUES (jsonb_build_object(v_sig, '1'));
+    EXCEPTION WHEN OTHERS THEN
+      v_refused := SQLSTATE = '23514' AND SQLERRM LIKE 'PRODUCT_RATES_READ_ONLY_IN_PRICE_WORKBOOK%';
+    END;
+    IF NOT v_refused THEN
+      RAISE EXCEPTION 'SMOKE_FAIL: the price workbook did not refuse a % change', v_sig;
     END IF;
   END LOOP;
 
@@ -70,6 +92,20 @@ BEGIN
     'expected', jsonb_build_object('rate_per_acre', NULL, 'rate_unit', NULL, 'suggested_rate', NULL) || v_facts || v_prices)),
     v_admin, 'smoke-rl-set-' || v_product);
   PERFORM public.set_product_rate_lock(true, 'smoke', v_admin, 'smoke-rl-lock-' || v_product);
+  IF v_revoked THEN
+    v_refused := false;
+    BEGIN
+      UPDATE public.products SET rate_per_acre = 20 WHERE id = v_product;
+    EXCEPTION
+      WHEN insufficient_privilege THEN v_refused := true;
+      WHEN check_violation THEN v_refused := false; -- the write got past the grant to the lock
+    END;
+    IF NOT v_refused THEN
+      RAISE EXCEPTION 'SMOKE_FAIL: the browser role wrote a rate column directly';
+    END IF;
+    -- Past the grant, the lock still refuses the write (as the owner, which the grant does not stop).
+    EXECUTE 'RESET ROLE';
+  END IF;
   v_refused := false;
   BEGIN
     UPDATE public.products SET rate_per_acre = 20 WHERE id = v_product;
@@ -78,6 +114,9 @@ BEGIN
   END;
   IF NOT v_refused THEN
     RAISE EXCEPTION 'SMOKE_FAIL: a locked rate was edited directly';
+  END IF;
+  IF v_revoked THEN
+    EXECUTE 'SET LOCAL ROLE authenticated';
   END IF;
   v_refused := false;
   BEGIN

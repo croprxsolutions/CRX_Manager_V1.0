@@ -1013,6 +1013,8 @@
     },
     "get_rup_sales_register": {
       "chain": "smoke-rup_register_admin_only.sql",
+      "container_only": true,
+      "container_prover": "prove-smoke-chains-real-schema.mjs",
       "covers": [
         "get_rup_sales_register",
         "rup_sales_records"
@@ -2159,7 +2161,7 @@
     "generate_rup_sales_records": {
       "chain": "smoke-rup-records-require-posted-invoice.sql",
       "container_prover": "prove-rup-records-require-posted-invoice-real-schema.mjs",
-      "description": "KI-05 (REQUIRES 20261110140000): the live body carries the RUP_INVOICE_NOT_POSTED check and the grants are unchanged; an active admin calling it directly on a [SMOKE] draft invoice with an RUP line is refused RUP_INVOICE_NOT_POSTED and nothing is written (no register row, no idempotency receipt), and the same admin's direct insert into rup_sales_records for the draft is refused by the new table trigger; post_invoice as the signed-in admin still posts the same invoice and writes exactly one compliant register row; a direct call on the posted invoice is let through and returns 0 (dedup).",
+      "description": "KI-05 (REQUIRES 20261110140000): the live body carries the RUP_INVOICE_NOT_POSTED check and the grants are unchanged; an active admin calling it directly on a [SMOKE] draft invoice with an RUP line is refused RUP_INVOICE_NOT_POSTED and nothing is written (no register row, no idempotency receipt), and a direct insert into rup_sales_records for the draft is refused by privilege for the signed-in admin (20261231210000) and by the table triggers for the owner; post_invoice as the signed-in admin still posts the same invoice and writes exactly one compliant register row; a direct call on the posted invoice is let through and returns 0 (dedup).",
       "covers": [
         "generate_rup_sales_records",
         "post_invoice"
@@ -2421,7 +2423,7 @@
       "chain": "smoke-customer-document-rep-soft-delete.sql",
       "container_only": true,
       "container_prover": "prove-customer-document-rep-soft-delete-real-schema.mjs",
-      "description": "CONTAINER ONLY - run via scripts/smoke/prove-customer-document-rep-soft-delete-real-schema.mjs, never through run-smoke.mjs against the live database: the chain seeds [SMOKE] customer_documents rows, which the LIVE-DATA GUARD correctly refuses. Covers 20260921180000 (PARKED, NOT APPLIED LIVE as of 2026-09-22): soft_delete_customer_document must require an authenticated actor and an ACTIVE admin or sales_rep BEFORE it looks at any receipt, and a rep replay is RE-AUTHORISED against the current customer assignment after the receipt is read and before it is returned (the first-call assignment test is in the same WHERE clause as the row lock); EXECUTE belongs to authenticated only and never to anon or service_role, and NO client role may execute the shared check_idempotency_intent helper; the key is required and bound to actor + document, so a replay returns the committed receipt without rewriting the row; and a document of another rep's customer, an already-removed document and a missing one are the same uniform CUSTOMER_DOCUMENT_NOT_FOUND. The prover adds the pre-fix RLS refusal, committed reassignment/deactivation races, exact-ACL drift and a mutation test. All document rows and receipts roll back on SMOKE_PASS_ROLLBACK.",
+      "description": "CONTAINER ONLY - run via scripts/smoke/prove-customer-document-rep-soft-delete-real-schema.mjs, never through run-smoke.mjs against the live database: the chain seeds [SMOKE] customer_documents rows, which the LIVE-DATA GUARD correctly refuses. Covers 20260921180000 (PARKED, NOT APPLIED LIVE as of 2026-09-22): soft_delete_customer_document must require an authenticated actor and an ACTIVE admin or sales_rep BEFORE it looks at any receipt, and, before 20261013220000, a rep only for their own customer (rechecked on a replay); since then a rep removes a document of any customer and a driver is refused; EXECUTE belongs to authenticated only and never to anon or service_role, and NO client role may execute the shared check_idempotency_intent helper; the key is required and bound to actor + document, so a replay returns the committed receipt without rewriting the row; and a document named under the wrong customer, an already-removed document and a missing one are the same uniform CUSTOMER_DOCUMENT_NOT_FOUND. The prover adds the pre-fix RLS refusal, committed reassignment/deactivation races, exact-ACL drift and a mutation test. All document rows and receipts roll back on SMOKE_PASS_ROLLBACK.",
       "covers": [
         "soft_delete_customer_document",
         "check_idempotency_intent",
@@ -2664,7 +2666,7 @@
     "get_vendor_link_proposals": {
       "chain": "smoke-vendor_link_proposals_admin_only.sql",
       "container_prover": "prove-vendor-link-proposals-real-schema.mjs",
-      "description": "REQUIRES 20261104180000. The vendor link proposal report (WP-PM-15a, DATA-11) is admin-only and read-only: its body is pinned, anon cannot execute it, an active admin gets one row per active product with a known status, a summary that adds up and no cost key, while an active sales rep, driver, applicator, commission-recipient profile and an id with no active profile are refused ADMIN_REQUIRED, and a signed-out visitor is refused EXECUTE.",
+      "description": "REQUIRES 20261105180000. The vendor link proposal report (WP-PM-15a, DATA-11) is admin-only and read-only: its body is pinned, anon cannot execute it, an active admin gets one row per active product with a known status, a summary that adds up and no cost key, while an active sales rep, driver, applicator, commission-recipient profile and an id with no active profile are refused ADMIN_REQUIRED, and a signed-out visitor is refused EXECUTE.",
       "covers": [
         "get_vendor_link_proposals"
       ],
@@ -2756,7 +2758,7 @@
     },
     "retire_uncertain_request": {
       "chain": "smoke-uncertain-request-clear-check.sql",
-      "description": "REQUIRES 20261111120000. KI-27 server check, and retire, before a staff member clears their own stuck request. Self-seeding (needs one active admin profile; everything is rolled back): the function and receipt-guard bodies are pinned, only authenticated can execute the function and no client role reaches either new table; a key recorded under its own operation is safe (expired too) and one under another operation is not; an unrecorded key needs two checks 15+ minutes apart by server time in a token signed for that exact request (no, forged, borrowed and future tokens start a new wait; 5 minutes refused, 16 minutes safe, then retired); a batch with a row saved under adjust_inventory is recorded and a row under another operation or not ending in a UUID is not; after a safe answer the database refuses a later save of the request, of any batch row under it (any ending) and of an expired key, while an unrelated key still saves and a retired request with a live receipt still replays (allocate_payment's claim row included); an active non-admin staff member (when one exists) is answered for their own key and refused another user's; a service profile (when one exists), another user's key, a row key, a wrong idempotency key and a signed-out session are refused. The in-progress answer needs two sessions and is proven on the local test database.",
+      "description": "REQUIRES 20261111120000. KI-27 server check, and retire, before a staff member clears their own stuck request. Self-seeding (needs one active admin and, since 20270405130000, one active office profile; everything is rolled back): the function and receipt-guard bodies are pinned, only authenticated can execute the function and no client role reaches either new table; a key recorded under its own operation is safe (expired too) and one under another operation is not; an unrecorded key needs two checks 15+ minutes apart by server time in a token signed for that exact request (no, forged, borrowed and future tokens start a new wait; 5 minutes refused, 16 minutes safe, then retired); a batch with a row saved under adjust_inventory is recorded and a row under another operation or not ending in a UUID is not; after a safe answer the database refuses a later save of the request, of any batch row under it (any ending) and of an expired key, while an unrelated key still saves and a retired request with a live receipt still replays (allocate_payment's claim row included); an active non-admin staff member (when one exists) is answered for their own key and refused another user's; a service profile (when one exists), another user's key, a row key, a wrong idempotency key and a signed-out session are refused. The in-progress answer needs two sessions and is proven on the local test database.",
       "covers": ["retire_uncertain_request"],
       "area": ["idempotency", "regression"]
     },

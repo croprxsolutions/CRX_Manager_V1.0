@@ -1,5 +1,9 @@
 -- Invented screen-walk database only. Roll back fixtures and column grants.
 BEGIN;
+-- The screen-walk database seeds this login; anywhere else the chain makes it (rolled back).
+INSERT INTO auth.users (id, email, raw_user_meta_data)
+SELECT gen_random_uuid(), 'admin@crx-local-app.test', '{"full_name":"[SMOKE] Logbook Admin","role":"admin"}'::jsonb
+WHERE NOT EXISTS (SELECT 1 FROM public.profiles WHERE email = 'admin@crx-local-app.test');
 SELECT id AS actor, gen_random_uuid() AS farm, gen_random_uuid() AS field
 FROM public.profiles
 WHERE email = 'admin@crx-local-app.test' AND role = 'admin' AND is_active

@@ -9,7 +9,9 @@
 --       draft invoice (left by complete_delivery) with one RUP line -> RUP_INVOICE_NOT_POSTED,
 --       and no register row or idempotency receipt is written.
 --   S1b the same admin's direct INSERT into rup_sales_records for the draft
---       is refused by the table trigger with RUP_INVOICE_NOT_POSTED.
+--       is refused by the table trigger with RUP_INVOICE_NOT_POSTED. Since 20261231210000 no API
+--       role may write the table at all: the admin's insert is refused by privilege, and the
+--       trigger is then checked with the same insert as the owner.
 --   S2  post_invoice AS ROLE authenticated (the real path) posts the same
 --       invoice and writes exactly 1 compliant register row.
 --   S3  a direct call on the now-posted invoice returns 0 (dedup), proving a
@@ -36,7 +38,11 @@ DECLARE
   v_status   text;
   v_grants   text;
   v_row      record;
+  v_direct_closed boolean := false;
 BEGIN
+  IF to_regclass('supabase_migrations.schema_migrations') IS NOT NULL THEN
+    v_direct_closed := EXISTS (SELECT 1 FROM supabase_migrations.schema_migrations WHERE version = '20261231210000');
+  END IF;
   IF EXISTS (
     SELECT 1 FROM accounting_periods
     WHERE status = 'closed' AND CURRENT_DATE BETWEEN period_start AND period_end
@@ -152,14 +158,42 @@ BEGIN
   END IF;
 
   -- S1b. A direct insert (the admin-only rup_sales_insert policy) for the draft is refused by the table trigger.
+  IF v_direct_closed THEN
+    BEGIN
+      SET LOCAL ROLE authenticated;
+      INSERT INTO public.rup_sales_records (invoice_id) VALUES (v_invoice);
+      RAISE EXCEPTION 'SMOKE_FAIL: S1b the browser role can write rup_sales_records directly';
+    EXCEPTION WHEN OTHERS THEN
+      IF SQLERRM NOT LIKE 'permission denied for table rup_sales_records%' THEN
+        RAISE EXCEPTION 'SMOKE_FAIL: S1b the browser role can write rup_sales_records directly (%)', SQLERRM;
+      END IF;
+    END;
+    RESET ROLE;
+  END IF;
+  IF v_direct_closed THEN
+    -- An active row is stopped first by the line guard (20261231210000): no line on a posted sale.
+    BEGIN
+      INSERT INTO public.rup_sales_records (invoice_id, customer_id, product_id, sale_date, product_name, unit)
+      VALUES (v_invoice, v_customer, v_product, CURRENT_DATE, '[SMOKE] RUP Product ' || v_suffix, 'gal');
+      RAISE EXCEPTION 'SMOKE_FAIL: S1b an active record for the draft was let through';
+    EXCEPTION WHEN OTHERS THEN
+      IF SQLERRM LIKE 'SMOKE_FAIL%' THEN RAISE; END IF;
+      IF SQLERRM NOT LIKE 'RUP_RECORD_LINE_MISMATCH%' THEN
+        RAISE EXCEPTION 'SMOKE_FAIL: S1b expected RUP_RECORD_LINE_MISMATCH for an active row, got % (%)', SQLERRM, SQLSTATE;
+      END IF;
+    END;
+  END IF;
   BEGIN
-    SET LOCAL ROLE authenticated;
+    IF NOT v_direct_closed THEN
+      SET LOCAL ROLE authenticated;
+    END IF;
     INSERT INTO public.rup_sales_records (invoice_id, order_id, customer_id, product_id, sale_date, product_name,
       quantity, unit, unit_price_cents, total_cents, buyer_name, buyer_certification_number, compliance_status,
-      season, created_by)
+      season, created_by, voided_at)
     VALUES (v_invoice, v_order, v_customer, v_product, CURRENT_DATE, '[SMOKE] RUP Product ' || v_suffix,
       10, 'gal', 500, 5000, '[SMOKE] RUP Posted Farm ' || v_suffix, v_lic_num, 'compliant',
-      EXTRACT(YEAR FROM CURRENT_DATE)::int, v_admin);
+      EXTRACT(YEAR FROM CURRENT_DATE)::int, v_admin,
+      CASE WHEN v_direct_closed THEN now() END);  -- voided: the line guard stands aside
     RAISE EXCEPTION 'SMOKE_FAIL: S1b a direct insert for the draft was let through';
   EXCEPTION WHEN OTHERS THEN
     IF SQLERRM LIKE 'SMOKE_FAIL%' THEN RAISE; END IF;

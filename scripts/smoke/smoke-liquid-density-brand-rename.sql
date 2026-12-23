@@ -14,6 +14,12 @@ DECLARE
   v_tag text := gen_random_uuid()::text;
   v_result jsonb;
 BEGIN
+  -- CONTAINER ONLY. A database built from the migrations keeps the review switch closed (only staging's
+  -- activation opens it). Open it for this transaction; the final SMOKE_PASS_ROLLBACK undoes it.
+  EXECUTE $open$
+    CREATE OR REPLACE FUNCTION public.liquid_density_review_open() RETURNS boolean
+    LANGUAGE sql STABLE SECURITY INVOKER SET search_path = public, pg_temp AS 'SELECT true';
+  $open$;
   SELECT id INTO STRICT v_admin FROM public.profiles WHERE role = 'admin' AND is_active ORDER BY id LIMIT 1;
   SELECT id INTO STRICT v_reviewer FROM public.profiles WHERE role = 'admin' AND is_active AND id <> v_admin ORDER BY id LIMIT 1;
   SELECT name INTO STRICT v_category FROM public.product_categories WHERE is_active ORDER BY name LIMIT 1;

@@ -22,12 +22,17 @@ DECLARE
   v_role text;
   v_count bigint;
   v_refused boolean;
+  v_brands boolean := false;
 BEGIN
+  IF to_regclass('supabase_migrations.schema_migrations') IS NOT NULL THEN
+    v_brands := EXISTS (SELECT 1 FROM supabase_migrations.schema_migrations WHERE version = '20270106110000');
+  END IF;
   -- Shape.
   SELECT p.prosrc INTO v_src FROM pg_proc p WHERE p.oid = v_proc;
-  -- The exact gated body 20261014220000 installs.
-  IF md5(replace(v_src, chr(13), '')) <> '01a56f57845ccc8fcc0bc91cfd114045' THEN
-    RAISE EXCEPTION 'SMOKE_FAIL: get_rup_sales_register is not the gated body of 20261014220000';
+  -- The exact gated body 20261014220000 installs; 20270106110000 rebuilt it to add brand_name.
+  IF md5(replace(v_src, chr(13), '')) <> (CASE WHEN v_brands THEN '72c3ba0e06d34ef0ad268234bf168e69'
+                                               ELSE '01a56f57845ccc8fcc0bc91cfd114045' END) THEN
+    RAISE EXCEPTION 'SMOKE_FAIL: get_rup_sales_register is not the gated body';
   END IF;
   IF has_function_privilege('anon', v_proc, 'EXECUTE') THEN
     RAISE EXCEPTION 'SMOKE_FAIL: anon can execute get_rup_sales_register';
@@ -41,14 +46,18 @@ BEGIN
     RAISE EXCEPTION 'SMOKE_FAIL: anon holds SELECT on rup_sales_records';
   END IF;
 
-  -- One probe register row (rolled back with everything else).
+  -- One probe register row (rolled back with everything else). It only has to exist: the record
+  -- guards (posted sale, invoice line) are not what this chain checks, so they stand aside for it. It
+  -- is voided because an active row must name an invoice line; every read below includes voided.
   SELECT c.id INTO v_customer FROM public.customers c ORDER BY c.created_at LIMIT 1;
   SELECT p.id INTO v_product FROM public.products p ORDER BY p.created_at LIMIT 1;
   IF v_customer IS NULL OR v_product IS NULL THEN
     RAISE EXCEPTION 'SMOKE_FAIL: no customer or product to attach the probe row to';
   END IF;
-  INSERT INTO public.rup_sales_records (id, customer_id, product_id, sale_date, product_name, quantity, unit, buyer_name, buyer_certification_number)
-  VALUES (v_row, v_customer, v_product, (now() AT TIME ZONE 'America/Chicago')::date, '[SMOKE] RUP probe', 1, 'GL', '[SMOKE] buyer', v_marker);
+  SET LOCAL session_replication_role = replica;
+  INSERT INTO public.rup_sales_records (id, customer_id, product_id, sale_date, product_name, quantity, unit, buyer_name, buyer_certification_number, voided_at)
+  VALUES (v_row, v_customer, v_product, (now() AT TIME ZONE 'America/Chicago')::date, '[SMOKE] RUP probe', 1, 'GL', '[SMOKE] buyer', v_marker, now());
+  SET LOCAL session_replication_role = origin;
 
   -- Each staff role, as a real active profile.
   FOR v_role IN SELECT unnest(ARRAY['admin', 'sales_rep', 'driver', 'applicator', 'entity_recipient']) LOOP

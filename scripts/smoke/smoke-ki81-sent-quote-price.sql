@@ -36,6 +36,8 @@
 -- Each case runs in its own sub-transaction (rolled back by K81_UNDO). Terminal SMOKE_PASS_ROLLBACK.
 -- ============================================================================
 -- The prover commits its own copy of these rows and helpers first; anywhere else the chain makes them here.
+-- One transaction, so a plain psql run leaves nothing behind either (sequence numbers excepted: container only).
+BEGIN;
 SELECT to_regnamespace('k81') IS NULL AS k81_setup \gset
 \if :k81_setup
 INSERT INTO auth.users (id, email, raw_user_meta_data) VALUES
@@ -600,4 +602,5 @@ BEGIN
   RAISE NOTICE 'SMOKE_PASS_ROLLBACK';
 END;
 $smoke$;
+ROLLBACK;
 \echo SMOKE_PASS_ROLLBACK

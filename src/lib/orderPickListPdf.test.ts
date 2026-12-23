@@ -528,3 +528,30 @@ describe('pick list Manufacturer column', () => {
     expect(tableOpts().head[0]).toContain('Manufacturer');
   });
 });
+
+// Sol r1 MED 3: two-line manufacturer rows can push the table to the page bottom; what follows must not run off it.
+describe('generatePickListPdf — blocks after the table start a new page when they do not fit', () => {
+  const PAGE_H = 792;
+  // Every text call made after the table, with its y, on the page it landed.
+  function afterTableText() {
+    return mockDoc.text.mock.calls
+      .map((args: unknown[], i: number) => ({ t: args[0], y: args[2] as number, order: mockDoc.text.mock.invocationCallOrder[i] }))
+      .filter((c) => c.order > mockAutoTable.mock.invocationCallOrder[0]);
+  }
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mockAutoTable.mockImplementationOnce((doc: Record<string, unknown>) => {
+      (doc as typeof mockDoc).lastAutoTable = { finalY: 720 };
+    });
+  });
+
+  it('warnings and notes move to a new page and stay above the footer', async () => {
+    await generatePickListPdf(makePickListData(), ON);
+    expect(mockDoc.addPage).toHaveBeenCalled();
+    const blocks = afterTableText().filter((c) => c.t === 'INVENTORY WARNINGS' || c.t === 'NOTES'
+      || (typeof c.t === 'string' && c.t.includes(' — Need '))
+      || (Array.isArray(c.t) && String(c.t[0]).match(/Gate code|Program:/)));
+    expect(blocks.length).toBeGreaterThanOrEqual(5);
+    for (const b of blocks) expect(b.y).toBeLessThan(PAGE_H - 60);
+  });
+});

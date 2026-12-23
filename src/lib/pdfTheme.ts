@@ -18,3 +18,14 @@ export {
   ALT_ROW_BG,
   BLUE,
 } from '../../supabase/functions/_shared/pdf/theme.ts';
+
+import type { JsPDFWithAutoTable as Doc } from '../../supabase/functions/_shared/pdf/theme.ts';
+
+/** Page-break guard: add a page when the next block (`needed` pt tall) won't fit above the footer. Returns new y. */
+export function ensureRoom(doc: Doc, y: number, needed: number, margin: number): number {
+  if (y + needed > doc.internal.pageSize.getHeight() - 60) {
+    doc.addPage();
+    return margin;
+  }
+  return y;
+}

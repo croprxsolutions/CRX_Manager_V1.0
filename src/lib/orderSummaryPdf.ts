@@ -6,7 +6,7 @@
  *
  * Follows the same dynamic-import + color-scheme pattern as deliveryPdf.ts.
  */
-import { CRX_GREEN, CHARCOAL, GRAY, type JsPDFWithAutoTable } from './pdfTheme';
+import { CRX_GREEN, CHARCOAL, GRAY, ensureRoom, type JsPDFWithAutoTable } from './pdfTheme';
 import type { autoTable as autoTableFn } from 'jspdf-autotable';
 import { companyFooterThanks, fitCompanyNameFont, type CompanyInfo } from './companyInfo';
 import { loadCompanyInfoForPdf } from './companyInfoForPdf';
@@ -151,7 +151,8 @@ function renderOrderSummaryPage(
     ...(showManufacturer ? { rowPageBreak: 'avoid' as const } : {}),
   });
 
-  y = doc.lastAutoTable.finalY + 10;
+  // The total and notes after a table that ends near the page bottom move to a new page (Sol r1).
+  y = ensureRoom(doc, doc.lastAutoTable.finalY + 10, 20, margin);
 
   // Total row
   doc.setFont('helvetica', 'bold');
@@ -164,13 +165,14 @@ function renderOrderSummaryPage(
   // Notes
   const visibleNotes = stripBelowCostApprovalNote(data.notes);
   if (visibleNotes) {
-    doc.setFont('helvetica', 'bold');
     doc.setFontSize(9);
+    const lines = doc.splitTextToSize(visibleNotes, pageW - margin * 2);
+    y = ensureRoom(doc, y, 14 + lines.length * 12, margin);
+    doc.setFont('helvetica', 'bold');
     doc.setTextColor(...CHARCOAL);
     doc.text('NOTES', margin, y);
     doc.setFont('helvetica', 'normal');
     doc.setTextColor(...GRAY);
-    const lines = doc.splitTextToSize(visibleNotes, pageW - margin * 2);
     doc.text(lines, margin, y + 14);
     y += lines.length * 12 + 24;
   }

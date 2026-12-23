@@ -405,3 +405,21 @@ describe('order summary Manufacturer column', () => {
     expect(tableOpts().head[0]).toContain('Manufacturer');
   });
 });
+
+// Sol r1 MED 3: the total and notes after a table that ends at the page bottom move to a new page.
+describe('generateOrderSummaryPdf — notes after a full table start a new page', () => {
+  it('the total and notes stay above the footer', async () => {
+    vi.clearAllMocks();
+    mockAutoTable.mockImplementationOnce((doc: Record<string, unknown>) => {
+      (doc as typeof mockDoc).lastAutoTable = { finalY: 730 };
+    });
+    await generateOrderSummaryPdf(makeOrderSummaryData(), ON);
+    expect(mockDoc.addPage).toHaveBeenCalled();
+    const after = mockDoc.text.mock.calls
+      .map((args: unknown[], i: number) => ({ t: args[0], y: args[2] as number, order: mockDoc.text.mock.invocationCallOrder[i] }))
+      .filter((c) => c.order > mockAutoTable.mock.invocationCallOrder[0])
+      .filter((c) => c.t === 'TOTAL' || c.t === 'NOTES' || (Array.isArray(c.t) && String(c.t[0]).includes('April')));
+    expect(after).toHaveLength(3);
+    for (const c of after) expect(c.y).toBeLessThan(792 - 60);
+  });
+});

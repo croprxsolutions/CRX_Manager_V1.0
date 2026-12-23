@@ -6,7 +6,7 @@
  *
  * Follows the same dynamic-import + color-scheme pattern as deliveryPdf.ts.
  */
-import { CRX_GREEN, CHARCOAL, GRAY, RED, AMBER, type JsPDFWithAutoTable } from './pdfTheme';
+import { CRX_GREEN, CHARCOAL, GRAY, RED, AMBER, ensureRoom, type JsPDFWithAutoTable } from './pdfTheme';
 import type { autoTable as autoTableFn } from 'jspdf-autotable';
 import type { CellHookData } from 'jspdf-autotable';
 import { companyFooterInternal, fitCompanyNameFont, type CompanyInfo } from './companyInfo';
@@ -101,6 +101,9 @@ function highlightCell(hookData: CellHookData, items: PickListItem[]) {
  * the sum of their remaining quantities (F15 review). Returns the y below the section.
  */
 function drawShortageWarnings(doc: JsPDFWithAutoTable, items: PickListItem[], shortageItems: PickListItem[], margin: number, y: number): number {
+  const productKey = (item: PickListItem) => item.product_id ?? item.product_name;
+  // Keep the heading with the warnings: move the whole block to a new page when it won't fit (Sol r1).
+  y = ensureRoom(doc, y, 24 + 13 * new Set(shortageItems.map(productKey)).size, margin);
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(10);
   doc.setTextColor(...RED);
@@ -109,7 +112,6 @@ function drawShortageWarnings(doc: JsPDFWithAutoTable, items: PickListItem[], sh
 
   doc.setFont('helvetica', 'normal');
   doc.setFontSize(9);
-  const productKey = (item: PickListItem) => item.product_id ?? item.product_name;
   const warned = new Set<string>();
   for (const item of shortageItems) {
     const key = productKey(item);
@@ -120,10 +122,37 @@ function drawShortageWarnings(doc: JsPDFWithAutoTable, items: PickListItem[], sh
     const short = item.quantity_short ?? Math.max(0, need - avail);
     doc.setTextColor(...RED);
     const line = `${item.product_name} — Need ${fmtQty(need)}, Available ${fmtQty(avail)} (Short ${fmtQty(short)})`;
+    y = ensureRoom(doc, y, 13, margin); // a list longer than a page carries on over the break
     doc.text(line, margin + 10, y);
     y += 13;
   }
   return y + 10;
+}
+
+/** Notes and program notes, measured first so the block moves whole to a new page when it won't fit (Sol r1). */
+function drawNotes(doc: JsPDFWithAutoTable, data: PickListData, margin: number, y: number): number {
+  const width = doc.internal.pageSize.getWidth() - margin * 2;
+  doc.setFontSize(9);
+  const noteLines = data.notes ? doc.splitTextToSize(data.notes, width) : [];
+  const programLines = data.program_notes ? doc.splitTextToSize(`Program: ${data.program_notes}`, width) : [];
+  const height = 14 + (noteLines.length ? noteLines.length * 12 + 6 : 0) + (programLines.length ? programLines.length * 12 + 6 : 0);
+  y = ensureRoom(doc, y, height, margin);
+  doc.setFont('helvetica', 'bold');
+  doc.setTextColor(...CHARCOAL);
+  doc.text('NOTES', margin, y);
+  doc.setFont('helvetica', 'normal');
+  doc.setTextColor(...GRAY);
+  y += 14;
+  if (noteLines.length) {
+    doc.text(noteLines, margin, y);
+    y += noteLines.length * 12 + 6;
+  }
+  if (programLines.length) {
+    doc.setFont('helvetica', 'italic');
+    doc.text(programLines, margin, y);
+    y += programLines.length * 12 + 6;
+  }
+  return y;
 }
 
 function renderPickListPage(
@@ -229,27 +258,7 @@ function renderPickListPage(
 
   if (shortageItems.length > 0) y = drawShortageWarnings(doc, data.items, shortageItems, margin, y);
 
-  // Notes
-  if (data.notes || data.program_notes) {
-    doc.setFont('helvetica', 'bold');
-    doc.setFontSize(9);
-    doc.setTextColor(...CHARCOAL);
-    doc.text('NOTES', margin, y);
-    doc.setFont('helvetica', 'normal');
-    doc.setTextColor(...GRAY);
-    y += 14;
-    if (data.notes) {
-      const lines = doc.splitTextToSize(data.notes, pageW - margin * 2);
-      doc.text(lines, margin, y);
-      y += lines.length * 12 + 6;
-    }
-    if (data.program_notes) {
-      doc.setFont('helvetica', 'italic');
-      const lines = doc.splitTextToSize(`Program: ${data.program_notes}`, pageW - margin * 2);
-      doc.text(lines, margin, y);
-      y += lines.length * 12 + 6;
-    }
-  }
+  if (data.notes || data.program_notes) y = drawNotes(doc, data, margin, y);
 
   // Footer
   const footerY = doc.internal.pageSize.getHeight() - 30;

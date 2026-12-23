@@ -90,6 +90,9 @@ function waterOnlyBlockers(work: FieldJobWork, details: FieldWorkDetails | null)
   });
 }
 
+/** How a label note's retry key starts (see send). */
+const NOTE_SCOPE = '["save_field_job_label_note",';
+
 /** Reads the job's work (and creator) and sends writes; every write reloads, so the panel shows the database's state. */
 export function useFieldWork(jobId: string, actorId: string) {
   const { toast } = useToast();
@@ -162,7 +165,8 @@ export function useFieldWork(jobId: string, actorId: string) {
     try {
       if ((await call(key)).success !== true) throw new Error(`The change was not recorded (${rpc}). Reload the job and try again.`);
       // A confirmed success moves the job on; a key kept from an earlier lost reply would now replay a stale request.
-      keys.current.clear();
+      // A label note stands alone: its own success is the only one that settles it, so its retry never saves it twice.
+      for (const kept of [...keys.current.keys()]) if (kept === id || !kept.startsWith(NOTE_SCOPE)) keys.current.delete(kept);
       succeeded = true;
       toast('success', done);
     } catch (error) {

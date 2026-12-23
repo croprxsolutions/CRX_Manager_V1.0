@@ -1,6 +1,6 @@
 import { describe, expect, it, vi, beforeEach } from 'vitest';
 import { MemoryRouter } from 'react-router-dom';
-import { render, screen, waitFor, fireEvent, within } from '@testing-library/react';
+import { act, render, renderHook, screen, waitFor, fireEvent, within } from '@testing-library/react';
 
 const rpc = vi.fn();
 // Read beside every get_field_job_work; its own mock keeps the ordered replies above it in step.
@@ -53,6 +53,7 @@ import FieldWorkReview from './FieldWorkReview';
 import { fieldWorkErrorMessage, suggestedClosureAcres, type FieldJobWork, type FieldWorkPass } from './fieldWorkReviewModel';
 import { distinctLabels } from './fieldWorkDetails';
 import type { FieldJobUsage } from './fieldJobUsageModel';
+import { useFieldWork } from './useFieldWork';
 
 const pass = (over: Partial<FieldWorkPass> = {}): FieldWorkPass => ({
   record_id: 'R1', applicator_id: 'a1', vehicle_id: 'v1', spray_date: '2026-12-01', start_at: '2026-12-01T15:00:00Z',
@@ -852,5 +853,21 @@ describe('FieldWorkReview', () => {
     fireEvent.click(screen.getAllByRole('button', { name: 'Finish correction' }).at(-1)!);
     await waitFor(() => expect(rpc).toHaveBeenCalledWith('finish_field_job_correction', { p_job_id: 'J1', p_correction_id: 'C1', p_idempotency_key: expect.any(String) }));
     await waitFor(() => expect(toast).toHaveBeenCalledWith('success', 'Correction finished.'));
+  });
+
+  it("another action's success leaves a label note's retry key alone, and drops the rest (Luna r2)", async () => {
+    rpc.mockResolvedValue({ data: work(), error: null });
+    const { result } = renderHook(() => useFieldWork('J1', 'u1'));
+    await waitFor(() => expect(result.current.work).not.toBeNull());
+    const used: string[] = [];
+    const attempt = (scope: string[], lost = false) => act(async () => {
+      await result.current.send(scope[0], async (key) => { used.push(key); if (lost) throw new Error('Failed to fetch'); return { success: true }; }, scope, 'Saved.');
+    });
+    const [note, decision, other] = [['save_field_job_label_note', 'J1', 'P1', 'L1', 'Agreed'], ['decide_field_job_product', 'J1', 'P1'], ['close_field_job', 'J1']];
+    await attempt(note, true); await attempt(decision, true); await attempt(other); await attempt(note); await attempt(decision); await attempt(note);
+    expect(used[3]).toBe(used[0]);
+    expect(used[4]).not.toBe(used[1]);
+    // Once the note itself was saved, the same words again are a new note.
+    expect(used[5]).not.toBe(used[0]);
   });
 });

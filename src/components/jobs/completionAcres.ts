@@ -246,3 +246,11 @@ export function confirmAcresMessage(review: CompletionReview, checked: CheckedAc
   return `Acres sprayed${review.customerName ? ` for ${review.customerName}` : ''}: ${each}. Total ${formatCompletionAcres(checked.total)} of ${formatCompletionAcres(review.plannedTotal)} planned acres.${short} `
     + 'The spray record, stock and bill will use these acres. Complete this job?';
 }
+
+/** The acres part of complete_job's p_applied_info. A job with no fields sends none, as before. */
+export function completionAcresInfo(checked: CheckedAcres, updatedAt: string | null) {
+  return {
+    ...(checked.payload.length > 0 ? { field_acres: checked.payload, acres_confirmed: true } : {}),
+    ...(updatedAt ? { expected_job_updated_at: updatedAt } : {}),
+  };
+}

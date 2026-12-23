@@ -76,8 +76,8 @@ import { moveItem, moveUp, moveDown } from '../lib/routeOrder';
 import { billableAcres } from '../lib/fieldGeometry';
 import AppliedRecordsManager from '../components/jobs/AppliedRecordsManager';
 import CompletionAcresFields from '../components/jobs/CompletionAcresFields';
-import { CompletionAcresUnreadableError, confirmAcresMessage } from '../components/jobs/completionAcres';
-import { CompletionReviewChangedError, useCompletionAcres } from '../components/jobs/useCompletionAcres';
+import { completionAcresInfo, confirmAcresMessage } from '../components/jobs/completionAcres';
+import { CompletionReviewChangedError, useCompletionAcres, type CompletionAttempt } from '../components/jobs/useCompletionAcres';
 import TankMismatchFlags from '../components/jobs/TankMismatchFlags';
 import FieldWorkReview from '../components/jobs/FieldWorkReview';
 import CrewCustomerContact from '../components/jobs/CrewCustomerContact';
@@ -2273,12 +2273,6 @@ export default function JobDetail() {
   // #3269: the acres sprayed per field that this form confirms and sends.
   const completionAcres = useCompletionAcres(isNew ? undefined : id, isEditable);
   const completionInFlight = useRef(false);
-  // This form's own Start / Complete went out: a job found in progress is then ours, and an applicator whose access
-  // ended with the job can still ask for the saved result of a completion whose reply was lost.
-  const startSent = useRef(false);
-  const completeSent = useRef(false);
-  // An applicator's screen keeps the old status after Start, since it cannot read the jobs row.
-  const startedAlready = useRef(false);
   const [starting, setStarting] = useState(false);
   const [cancelling, setCancelling] = useState(false);
   // Entries kept from an earlier Cancel or unanswered try, shown when the dialog reopens (#3439).
@@ -4214,13 +4208,41 @@ export default function JobDetail() {
     setStarting(false);
   };
 
+  // Start's per-job key is kept after a lost reply, so a repeat Start replays its saved result instead of refusing (Sol r1).
+  const startForCompletion = async () => {
+    const { data, error } = await supabase.rpc('start_job', {
+      p_job_id: id!,
+      p_performed_by: profile!.id,
+      p_idempotency_key: startJobIdem.getKeyFor(id!),
+    });
+    if (error) throw error;
+    assertRpcResult(data, 'start_job');
+    startJobIdem.resetKeyFor(id!);
+  };
+
+  const reportCompletionFailure = (err: unknown, attempt: CompletionAttempt, stillHere: boolean) => {
+    const started = attempt.startedHere && stillHere ? 'The job was started but not completed. ' : '';
+    if (err instanceof CompletionReviewChangedError) {
+      if (stillHere) toast('warning', started + err.message);
+      return;
+    }
+    Sentry.captureException(toSentryError(err), { extra: { context: 'complete_job' } });
+    // U12 Codex R5 #2: same translation as FieldView — a dispatch-only
+    // applicator on a SPLIT job gets the RPC's raw authorization rejection;
+    // explain the business reason instead. sanitizeError reads PostgREST's plain error
+    // objects too, and maps the replay-binding refusal codes to plain English.
+    const completeMsg = sanitizeError(err);
+    toast('error', completeMsg.includes('Not authorized to complete this job')
+      ? 'This job is split with another applicator or crew — the office will complete and close it.'
+      : started + completeMsg);
+  };
+
   const handleComplete = async () => {
     const acres = completionAcres.checked;
     if (completionInFlight.current || !acres) return;
     completionInFlight.current = true;
     const stillOnThisJob = captureRouteEpoch();
-    let startedHere = false;
-    let foundCompleted = false;
+    const attempt: CompletionAttempt = { startedHere: false, foundCompleted: false, updatedAt: null };
     // One key per job: the server binds this key to its request, so edited details after a lost reply are refused with the committed result.
     const completeScope = id ?? '';
     setCompleting(true);
@@ -4233,38 +4255,7 @@ export default function JobDetail() {
       // #3439: ask the database, not the screen: after a lost reply the job may already be started or completed, and a
       // second Start would refuse before the completion below could replay its saved result.
       // #3269: the same read compares the job and its logged passes with what the form showed; any difference stops here.
-      let current: Awaited<ReturnType<typeof completionAcres.recheck>> | null = null;
-      let resend = false;
-      try {
-        current = await completionAcres.recheck(startSent.current);
-      } catch (readErr) {
-        resend = !isEditable && completeSent.current && readErr instanceof CompletionAcresUnreadableError;
-        if (!resend) throw readErr;
-      }
-      if (!stillOnThisJob()) return;
-      foundCompleted = current?.status === 'completed';
-      // An assigned applicator cannot read the jobs row (office-only policy): fall back to the screen's status. Start's
-      // per-job key is kept after a lost reply, so a repeat Start replays its saved result instead of refusing (Sol r1).
-      if (!resend && (current?.status ?? (startedAlready.current ? 'in_progress' : status)) === 'scheduled') {
-        startSent.current = true;
-        const startKey = startJobIdem.getKeyFor(id!);
-        const { data: startData, error: startErr } = await supabase.rpc('start_job', {
-          p_job_id: id!,
-          p_performed_by: profile!.id,
-          p_idempotency_key: startKey,
-        });
-        if (startErr) {
-          if (isDefinitiveRpcRejection(startErr)) startSent.current = false;
-          throw startErr;
-        }
-        assertRpcResult(startData, 'start_job');
-        startJobIdem.resetKeyFor(id!);
-        startedAlready.current = true;
-        startedHere = true;
-        current = await completionAcres.recheck(true);
-        if (!stillOnThisJob()) return;
-      }
-      completeSent.current = true;
+      if (!await completionAcres.prepare(attempt, status, startForCompletion, stillOnThisJob)) return;
       const { data, error } = await supabase.rpc('complete_job', {
         p_job_id: id!,
         p_applied_info: {
@@ -4273,9 +4264,7 @@ export default function JobDetail() {
           temperature: appliedInfo.temperature || null,
           humidity: appliedInfo.humidity || null,
           actual_gallons_applied: appliedInfo.actual_gallons_applied || null,
-          // The confirm box listed every field's acres. A job with no fields sends none, as before.
-          ...(acres.payload.length > 0 ? { field_acres: acres.payload, acres_confirmed: true } : {}),
-          ...(current?.updatedAt ? { expected_job_updated_at: current.updatedAt } : {}),
+          ...completionAcresInfo(acres, attempt.updatedAt),
         },
         p_performed_by: profile!.id,
         p_idempotency_key: completeJobIdem.getKeyFor(completeScope),
@@ -4299,30 +4288,14 @@ export default function JobDetail() {
       // used) retires the key; nothing ran for THIS request. Safe for a completion even if an earlier
       // attempt committed: the next try runs fresh and the body refuses a record no longer in_progress.
       // Close the modal and reload so a completion an earlier attempt already committed shows.
-      if (getIdempotencyBindingRejection(err)) {
-        completeJobIdem.resetKeyFor(completeScope);
-        if (stillOnThisJob()) {
-          setShowCompleteModal(false);
-          fetchJob();
-        }
-      } else if (foundCompleted && isDefinitiveRpcRejection(err) && stillOnThisJob()) {
-        // Someone else completed it: show the job as it is now.
+      const bindingRefused = getIdempotencyBindingRejection(err);
+      if (bindingRefused) completeJobIdem.resetKeyFor(completeScope);
+      // The same reload when someone else had already completed it: show the job as it is now.
+      if (stillOnThisJob() && (bindingRefused || (attempt.foundCompleted && isDefinitiveRpcRejection(err)))) {
         setShowCompleteModal(false);
         fetchJob();
       }
-      if (err instanceof CompletionReviewChangedError) {
-        if (stillOnThisJob()) toast('warning', startedHere ? `The job was started but not completed. ${err.message}` : err.message);
-        return;
-      }
-      Sentry.captureException(toSentryError(err), { extra: { context: 'complete_job' } });
-      // U12 Codex R5 #2: same translation as FieldView — a dispatch-only
-      // applicator on a SPLIT job gets the RPC's raw authorization rejection;
-      // explain the business reason instead. sanitizeError reads PostgREST's plain error
-      // objects too, and maps the replay-binding refusal codes to plain English.
-      const completeMsg = sanitizeError(err);
-      toast('error', completeMsg.includes('Not authorized to complete this job')
-        ? 'This job is split with another applicator or crew — the office will complete and close it.'
-        : startedHere && stillOnThisJob() ? `The job was started but not completed. ${completeMsg}` : completeMsg);
+      reportCompletionFailure(err, attempt, stillOnThisJob());
     } finally {
       completionInFlight.current = false;
       setCompleting(false);

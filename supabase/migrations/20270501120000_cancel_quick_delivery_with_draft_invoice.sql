@@ -15,7 +15,7 @@
 --   open (other live deliveries), the invoice branch is exactly as before.
 --
 --   A sales rep is refused (DELIVERY_CANCEL_UNPOSTED_ADMIN_ONLY, nothing saved) when any draft or unposted invoice of the delivery's order
---   is unposted (posted once, then reversed), whether or not the cancel closes the order; an admin is allowed, and a never-posted draft still works for a rep.
+--   is unposted (posted once, then reversed), whether or not the cancel closes the order, checked once at the start over every open invoice of the order (so a bulk cancel cannot go around it); an admin is allowed, and a never-posted draft still works for a rep.
 --
 --   A sales rep is also refused (DELIVERY_CANCEL_INVOICE_OF_OTHER_REP, nothing saved) when any draft or unposted invoice of the order is assigned to a different rep (same timing).
 --
@@ -80,7 +80,7 @@ DECLARE
   v_quick_scheduled_exclusive boolean := false; v_prebooked_released integer := 0;
   v_qd_item record; v_release_qty numeric; v_actor_role text; v_paid_commissions integer := 0;
   v_prebooked_before numeric; v_newer_followups text;
-  v_order_final boolean := false; v_invoice_role text; v_governed boolean; v_claim_count integer;
+  v_order_final boolean := false; v_invoice_role text; v_governed boolean; v_claim_count integer; v_protect_no text; v_protect_unposted boolean;
 BEGIN
   IF auth.uid() IS NULL THEN RAISE EXCEPTION 'authentication required'; END IF;
   IF p_performed_by IS NOT NULL AND auth.uid() IS DISTINCT FROM p_performed_by THEN RAISE EXCEPTION 'ACTOR_MISMATCH: actor mismatch'; END IF;
@@ -117,6 +117,28 @@ BEGIN
       WHEN lock_not_available THEN
         RAISE EXCEPTION 'DELIVERY_ORDER_BUSY_RETRY';
     END;
+  END IF;
+
+  -- 20270501120000: a sales rep may not cancel a delivery whose order has a protected invoice: one posted and then unposted, or one assigned to
+  -- a different rep (Mason, 2026-12-22). Checked once, here, before any row changes, over every open invoice of the order, whether or not this
+  -- cancel closes the order; so a bulk cancel, in any order, hits it at its first delivery. The order is already locked above; the invoices are
+  -- locked in id order so the answer cannot change before the cancel below.
+  IF v_delivery.order_id IS NOT NULL THEN
+    SELECT role INTO v_invoice_role FROM profiles WHERE id = v_actor;
+    IF v_invoice_role IS DISTINCT FROM 'admin' THEN
+      PERFORM 1 FROM invoices WHERE order_id = v_delivery.order_id AND status IN ('draft', 'unposted') AND invoice_type <> 'credit_memo' AND deleted_at IS NULL ORDER BY id FOR UPDATE;
+      SELECT i.invoice_number, (i.status = 'unposted') INTO v_protect_no, v_protect_unposted
+        FROM invoices i
+       WHERE i.order_id = v_delivery.order_id AND i.status IN ('draft', 'unposted') AND i.invoice_type <> 'credit_memo' AND i.deleted_at IS NULL
+         AND (i.status = 'unposted' OR (i.salesman_id IS NOT NULL AND i.salesman_id <> v_actor))
+       ORDER BY (i.status = 'unposted') DESC, i.id LIMIT 1;
+      IF FOUND THEN
+        IF v_protect_unposted THEN
+          RAISE EXCEPTION 'DELIVERY_CANCEL_UNPOSTED_ADMIN_ONLY: invoice % was posted and then unposted, so only an admin can cancel this delivery; ask an admin', v_protect_no;
+        END IF;
+        RAISE EXCEPTION 'DELIVERY_CANCEL_INVOICE_OF_OTHER_REP: invoice % is assigned to another rep, so only that rep or an admin can cancel this delivery', v_protect_no;
+      END IF;
+    END IF;
   END IF;
 
   -- Match void_delivery's fail-closed active-return lineage boundary. This
@@ -318,16 +340,6 @@ BEGIN
       -- Lock each invoice so a concurrent post cannot slip between this read and the cancel below.
       ORDER BY id FOR UPDATE
     LOOP
-      -- A sales rep may not cancel an invoice assigned to a different rep, nor one that was posted and then unposted (admin only; Mason, 2026-12-22),
-      -- whether or not this cancel closes the order: refused before anything is saved.
-      IF v_invoice.status IN ('draft', 'unposted') AND v_invoice_role IS DISTINCT FROM 'admin' THEN
-        IF v_invoice.salesman_id IS NOT NULL AND v_invoice.salesman_id <> v_actor THEN
-          RAISE EXCEPTION 'DELIVERY_CANCEL_INVOICE_OF_OTHER_REP: invoice % is assigned to another rep, so only that rep or an admin can cancel this delivery', v_invoice.invoice_number;
-        END IF;
-        IF v_invoice.status = 'unposted' THEN
-          RAISE EXCEPTION 'DELIVERY_CANCEL_UNPOSTED_ADMIN_ONLY: invoice % was posted and then unposted, so only an admin can cancel this delivery; ask an admin', v_invoice.invoice_number;
-        END IF;
-      END IF;
       IF v_invoice.status IN ('draft', 'unposted') AND v_order_final THEN
         -- An open draft or unposted invoice with no applied money is cancelled at zero (an unposted one was posted once; the audit row keeps its total). The update itself matches only an invoice with no
         -- payment, prepay, write-off or credit on it, so recorded money is never wiped, even by a write that lands meanwhile.
@@ -402,7 +414,7 @@ DO $postflight$
 DECLARE
   v_oid oid := to_regprocedure('public._cancel_delivery_replay_impl_20261015(uuid,text,uuid,text)');
 BEGIN
-  IF (SELECT md5(replace(prosrc, chr(13), '')) FROM pg_proc WHERE oid = v_oid) IS DISTINCT FROM '5afb40e8ecff83cc1c37bbcc35f8e865'
+  IF (SELECT md5(replace(prosrc, chr(13), '')) FROM pg_proc WHERE oid = v_oid) IS DISTINCT FROM '653a162b6c2f984eeae7ff387873f83c'
      OR NOT (SELECT prosecdef FROM pg_proc WHERE oid = v_oid)
      OR (SELECT proowner FROM pg_proc WHERE oid = v_oid) IS DISTINCT FROM 'postgres'::regrole
      OR (SELECT proconfig FROM pg_proc WHERE oid = v_oid) IS DISTINCT FROM ARRAY['search_path=public, pg_temp']::text[]

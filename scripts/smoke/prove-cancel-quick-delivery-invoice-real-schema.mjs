@@ -385,7 +385,13 @@ function setupCases() {
     INSERT INTO public.deliveries (id, delivery_number, order_id, customer_id, created_by, status, is_quick_delivery, scheduled_date)
     VALUES ('${id('fb')}', 'QD-SIBLING4', '${repBatchOther.order}', '${CUST}', '${ADMIN}', 'scheduled', false, ${TODAY});
     INSERT INTO public.delivery_items (delivery_id, order_item_id, product_id, quantity, unit_size) VALUES ('${id('fb')}', '${repBatchOther.item}', '${PROD}', 1, 'Gal');`);
-  cases = { repBatchOther, repBatchUn, repOtherInv, repUnposted, repBulkOk, repBulkUn, adminUnposted, repOpenUn, splitMoney, one, many, repOwn, repOther, money, bulkA, bulkB, retry, posted, open };
+  // A protected (unposted) invoice tied to the earlier sibling delivery, plus a plain draft of the rep's own on the quick delivery.
+  const repTied = quick(REPA); repTied.inv = invoice(repTied, { status: 'unposted', cents: 1900, onDelivery: false }); repTied.own = invoice(repTied, { cents: 450 });
+  raw(`INSERT INTO public.deliveries (id, delivery_number, order_id, customer_id, created_by, status, is_quick_delivery, scheduled_date)
+    VALUES ('${id('fa')}', 'QD-SIBLING5', '${repTied.order}', '${CUST}', '${ADMIN}', 'scheduled', false, ${TODAY});
+    INSERT INTO public.delivery_items (delivery_id, order_item_id, product_id, quantity, unit_size) VALUES ('${id('fa')}', '${repTied.item}', '${PROD}', 1, 'Gal');
+    UPDATE public.invoices SET delivery_id = '${id('fa')}' WHERE id = '${repTied.inv.id}';`);
+  cases = { repTied, repBatchOther, repBatchUn, repOtherInv, repUnposted, repBulkOk, repBulkUn, adminUnposted, repOpenUn, splitMoney, one, many, repOwn, repOther, money, bulkA, bulkB, retry, posted, open };
 }
 
 function beforeCase() {
@@ -495,6 +501,12 @@ function unpostedCases() {
   assert.equal(committed(bulk([id('fb'), c.repBatchOther.del], ADMIN, 'k-admin-batch-other'), ADMIN), '2');
   assert.equal(state(c.repBatchOther), 'cancelled/cancelled');
   console.log('[case 16] a rep bulk cancel cannot cancel a draft of another rep by going through an open-order sibling first; an admin can');
+  // 17. a protected invoice tied to an earlier delivery: a rep's bulk cancel in either order, and a retry with the same key, is refused as a whole.
+  for (const [k, ds] of [['a', [id('fa'), c.repTied.del]], ['b', [c.repTied.del, id('fa')]], ['a', [id('fa'), c.repTied.del]]]) {
+    refusedProbe(bulk(ds, REPA, `k-rep-tied-${k}`), /DELIVERY_CANCEL_UNPOSTED_ADMIN_ONLY/, REPA);
+    assert.equal(state(c.repTied), 'scheduled/confirmed'); assert.equal(invState(c.repTied.inv), 'unposted:1900:0:0:0:0'); assert.equal(invState(c.repTied.own), 'draft:450:0:0:0:0');
+  }
+  console.log('[case 17] a protected invoice tied to an earlier delivery: a rep bulk cancel in either order and a retry with the same key are refused, nothing saved');
   // 14. a rep may not zero another rep's invoice through an unassigned order; the owner and an admin may.
   refusedProbe(cancel(c.repOtherInv.del, REPA, 'k-other-inv'), /DELIVERY_CANCEL_INVOICE_OF_OTHER_REP/, REPA);
   assert.equal(state(c.repOtherInv), 'scheduled/confirmed'); assert.equal(invState(c.repOtherInv.inv), 'draft:1500:0:0:0:0');

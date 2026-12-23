@@ -8,6 +8,7 @@ DO $smoke$
 DECLARE
   v_admin uuid; v_rep uuid; v_worker uuid; v_customer uuid; v_p uuid; v_inv uuid; v_order uuid; v_line uuid; v_del uuid; v_del2 uuid; v_ret uuid;
   v_order2 uuid; v_line2 uuid; v_invoice uuid;
+  v_today date := (now() AT TIME ZONE 'America/Chicago')::date;
   v_tag text := substr(gen_random_uuid()::text, 1, 8);
   v_res jsonb; v_err text; v_case record; v_got text;
 BEGIN
@@ -27,15 +28,15 @@ BEGIN
   VALUES (v_p, 'Main Warehouse', 100, 0, 'Gal') RETURNING id INTO v_inv;
 
   -- 1: order 10 (and a second order of 3, delivered at the end), deliver 6.
-  v_order := (create_direct_order(v_customer, CURRENT_DATE, '[SMOKE] delivery limits', NULL, jsonb_build_array(jsonb_build_object('product_id', v_p,
+  v_order := (create_direct_order(v_customer, v_today, '[SMOKE] delivery limits', NULL, jsonb_build_array(jsonb_build_object('product_id', v_p,
     'product_name', '[SMOKE] Delivery Limits ' || v_tag, 'quantity', 10, 'price_per_unit', 10, 'unit_cost', 6, 'unit_size', 'gal')), v_admin, 'smk-drl-o1-' || v_tag, NULL)->>'order_id')::uuid;
   SELECT id INTO STRICT v_line FROM order_items WHERE order_id = v_order;
   SELECT format('%s on hand, %s promised', trim_scale(quantity_available), trim_scale(quantity_prebooked)) INTO v_got FROM inventory WHERE id = v_inv;
   IF v_got IS DISTINCT FROM '100 on hand, 10 promised' THEN RAISE EXCEPTION 'SMOKE_FAIL: after ordering 10 of 100: %', v_got; END IF;
-  v_order2 := (create_direct_order(v_customer, CURRENT_DATE, '[SMOKE] delivery limits 2', NULL, jsonb_build_array(jsonb_build_object('product_id', v_p,
+  v_order2 := (create_direct_order(v_customer, v_today, '[SMOKE] delivery limits 2', NULL, jsonb_build_array(jsonb_build_object('product_id', v_p,
     'product_name', '[SMOKE] Delivery Limits ' || v_tag, 'quantity', 3, 'price_per_unit', 10, 'unit_cost', 6, 'unit_size', 'gal')), v_admin, 'smk-drl-o2-' || v_tag, NULL)->>'order_id')::uuid;
   SELECT id INTO STRICT v_line2 FROM order_items WHERE order_id = v_order2;
-  v_res := create_delivery_with_items(v_order, v_customer, CURRENT_DATE, jsonb_build_array(jsonb_build_object('order_item_id', v_line, 'product_id', v_p,
+  v_res := create_delivery_with_items(v_order, v_customer, v_today, jsonb_build_array(jsonb_build_object('order_item_id', v_line, 'product_id', v_p,
     'quantity', 6, 'unit_size', 'gal')), NULL, NULL, NULL, NULL, 'smk-drl-d1-' || v_tag);
   v_del := COALESCE((v_res->>'delivery_id')::uuid, (v_res->>'id')::uuid);
   PERFORM confirm_delivery(v_del, v_admin, 'smk-drl-c1-' || v_tag);
@@ -72,7 +73,7 @@ BEGIN
     BEGIN
       CASE v_case.label
         WHEN 'schedule 5 with 4 left' THEN
-          PERFORM create_delivery_with_items(v_order, v_customer, CURRENT_DATE, jsonb_build_array(jsonb_build_object('order_item_id', v_line, 'product_id', v_p, 'quantity', 5, 'unit_size', 'gal')), NULL, NULL, NULL, NULL, 'smk-drl-x1-' || v_tag);
+          PERFORM create_delivery_with_items(v_order, v_customer, v_today, jsonb_build_array(jsonb_build_object('order_item_id', v_line, 'product_id', v_p, 'quantity', 5, 'unit_size', 'gal')), NULL, NULL, NULL, NULL, 'smk-drl-x1-' || v_tag);
         WHEN 'complete it again' THEN
           PERFORM complete_delivery(v_del, 'No proof — recorded by office', v_admin, NULL, NULL, NULL, 'smk-drl-x2-' || v_tag, NULL, 'no_proof', 'Rollback smoke');
         WHEN 'return 5 of 4 returnable' THEN
@@ -113,7 +114,7 @@ BEGIN
   IF v_err IS NULL OR v_err NOT LIKE 'DELIVERY_HAS_RECEIVED_RETURN%' THEN
     RAISE EXCEPTION 'SMOKE_FAIL: a delivery with units already returned was voided: %', COALESCE(v_err, 'it was allowed');
   END IF;
-  v_res := create_delivery_with_items(v_order2, v_customer, CURRENT_DATE, jsonb_build_array(jsonb_build_object('order_item_id', v_line2, 'product_id', v_p,
+  v_res := create_delivery_with_items(v_order2, v_customer, v_today, jsonb_build_array(jsonb_build_object('order_item_id', v_line2, 'product_id', v_p,
     'quantity', 3, 'unit_size', 'gal')), NULL, NULL, NULL, NULL, 'smk-drl-d2-' || v_tag);
   v_del2 := COALESCE((v_res->>'delivery_id')::uuid, (v_res->>'id')::uuid);
   PERFORM confirm_delivery(v_del2, v_admin, 'smk-drl-c2-' || v_tag);

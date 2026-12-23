@@ -318,6 +318,13 @@ BEGIN
             AND f.old_values ->> 'status' = 'unposted' AND f.created_at = now()) THEN
       RAISE EXCEPTION 'DELIVERY_CANCEL_UNPOSTED_ADMIN_ONLY: an invoice on this order was posted and then unposted, so only an admin can cancel this delivery; ask an admin';
     END IF;
+    -- Likewise an invoice assigned to a different rep that an earlier step of this bulk cancel already cancelled.
+    IF v_order_final AND v_invoice_role IS DISTINCT FROM 'admin' AND EXISTS (
+         SELECT 1 FROM financial_audit_log f JOIN invoices i ON i.id = f.entity_id
+          WHERE f.entity_type = 'invoice' AND f.operation_type = 'invoice_cancelled' AND i.order_id = v_delivery.order_id
+            AND i.salesman_id IS NOT NULL AND i.salesman_id <> v_actor AND f.created_at = now()) THEN
+      RAISE EXCEPTION 'DELIVERY_CANCEL_INVOICE_OF_OTHER_REP: an invoice on this order is assigned to another rep, so only that rep or an admin can cancel this delivery';
+    END IF;
     -- U2 (Codex P1): scope the invoice reversal to THIS delivery's own invoice or an
     -- order-level one (delivery_id IS NULL) — NEVER a sibling delivery's invoice. Was
     -- an unscoped per-order loop, which with per-delivery invoices would auto-cancel a
@@ -375,13 +382,13 @@ BEGIN
         v_draft_cancelled := v_draft_cancelled + 1;
       ELSIF v_invoice.status IN ('draft', 'unposted') THEN
         UPDATE invoices SET status = 'cancelled', voided_by = v_actor, void_reason = 'Auto-cancelled: delivery ' || v_delivery.delivery_number || ' cancelled', updated_at = now() WHERE id = v_invoice.id;
-        IF v_invoice.status = 'unposted' THEN
+        IF true THEN
           -- 20270501120000: record it (money kept), so a later step of the same bulk cancel that closes the order can tell.
           INSERT INTO financial_audit_log (operation_type, entity_type, entity_id, actor_role, old_values, new_values, total_impact_cents, description)
           VALUES ('invoice_cancelled', 'invoice', v_invoice.id, COALESCE(v_invoice_role, 'sales_rep'),
-            jsonb_build_object('status', v_invoice.status, 'total_cents', v_invoice.total_amount_cents),
+            jsonb_build_object('status', v_invoice.status, 'total_cents', v_invoice.total_amount_cents, 'salesman_id', v_invoice.salesman_id),
             jsonb_build_object('status', 'cancelled', 'void_reason', 'Delivery cancelled'), 0,
-            'Cancelled unposted invoice ' || v_invoice.invoice_number || ' - delivery ' || v_delivery.delivery_number || ' cancelled; its order stays open');
+            'Cancelled ' || v_invoice.status || ' invoice ' || v_invoice.invoice_number || ' - delivery ' || v_delivery.delivery_number || ' cancelled; its order stays open');
         END IF;
         v_draft_cancelled := v_draft_cancelled + 1;
       ELSIF v_invoice.status = 'posted' THEN
@@ -416,7 +423,7 @@ DO $postflight$
 DECLARE
   v_oid oid := to_regprocedure('public._cancel_delivery_replay_impl_20261015(uuid,text,uuid,text)');
 BEGIN
-  IF (SELECT md5(replace(prosrc, chr(13), '')) FROM pg_proc WHERE oid = v_oid) IS DISTINCT FROM '26a75c064f473cdedc3e74e82c006f9b'
+  IF (SELECT md5(replace(prosrc, chr(13), '')) FROM pg_proc WHERE oid = v_oid) IS DISTINCT FROM 'bf62c6e16f14398c97cd4b985ae01b5f'
      OR NOT (SELECT prosecdef FROM pg_proc WHERE oid = v_oid)
      OR (SELECT proowner FROM pg_proc WHERE oid = v_oid) IS DISTINCT FROM 'postgres'::regrole
      OR (SELECT proconfig FROM pg_proc WHERE oid = v_oid) IS DISTINCT FROM ARRAY['search_path=public, pg_temp']::text[]

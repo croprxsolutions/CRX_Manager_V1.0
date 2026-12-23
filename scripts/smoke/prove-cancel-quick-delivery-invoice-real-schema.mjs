@@ -379,7 +379,13 @@ function setupCases() {
   raw(`INSERT INTO public.deliveries (id, delivery_number, order_id, customer_id, created_by, status, is_quick_delivery, scheduled_date)
     VALUES ('${id('fc')}', 'QD-SIBLING3', '${repBatchUn.order}', '${CUST}', '${ADMIN}', 'scheduled', false, ${TODAY});
     INSERT INTO public.delivery_items (delivery_id, order_item_id, product_id, quantity, unit_size) VALUES ('${id('fc')}', '${repBatchUn.item}', '${PROD}', 1, 'Gal');`);
-  cases = { repBatchUn, repOtherInv, repUnposted, repBulkOk, repBulkUn, adminUnposted, repOpenUn, splitMoney, one, many, repOwn, repOther, money, bulkA, bulkB, retry, posted, open };
+  // Same bulk shape, a draft order-level invoice assigned to another rep on an unassigned order.
+  const repBatchOther = quick(); repBatchOther.inv = invoice(repBatchOther, { cents: 1800, onDelivery: false });
+  raw(`UPDATE public.invoices SET salesman_id = '${REPB}' WHERE id = '${repBatchOther.inv.id}';
+    INSERT INTO public.deliveries (id, delivery_number, order_id, customer_id, created_by, status, is_quick_delivery, scheduled_date)
+    VALUES ('${id('fb')}', 'QD-SIBLING4', '${repBatchOther.order}', '${CUST}', '${ADMIN}', 'scheduled', false, ${TODAY});
+    INSERT INTO public.delivery_items (delivery_id, order_item_id, product_id, quantity, unit_size) VALUES ('${id('fb')}', '${repBatchOther.item}', '${PROD}', 1, 'Gal');`);
+  cases = { repBatchOther, repBatchUn, repOtherInv, repUnposted, repBulkOk, repBulkUn, adminUnposted, repOpenUn, splitMoney, one, many, repOwn, repOther, money, bulkA, bulkB, retry, posted, open };
 }
 
 function beforeCase() {
@@ -481,6 +487,12 @@ function unpostedCases() {
   refusedProbe(bulk([id('fc'), c.repBatchUn.del], REPA, 'k-rep-batch-un'), /DELIVERY_CANCEL_UNPOSTED_ADMIN_ONLY/, REPA);
   assert.equal(state(c.repBatchUn), 'scheduled/confirmed'); assert.equal(invState(c.repBatchUn.inv), 'unposted:1700:0:0:0:0');
   console.log('[case 15] a rep\'s bulk cancel that closes the order cannot go around the unposted rule (refused as a whole, nothing saved)');
+  // 16. the same bulk shape with a draft assigned to another rep: refused as a whole for a rep; an admin may do it.
+  refusedProbe(bulk([id('fb'), c.repBatchOther.del], REPA, 'k-rep-batch-other'), /DELIVERY_CANCEL_INVOICE_OF_OTHER_REP/, REPA);
+  assert.equal(state(c.repBatchOther), 'scheduled/confirmed'); assert.equal(invState(c.repBatchOther.inv), 'draft:1800:0:0:0:0');
+  assert.equal(committed(bulk([id('fb'), c.repBatchOther.del], ADMIN, 'k-admin-batch-other'), ADMIN), '2');
+  assert.equal(state(c.repBatchOther), 'cancelled/cancelled');
+  console.log('[case 16] a rep bulk cancel cannot cancel a draft of another rep by going through an open-order sibling first; an admin can');
   // 14. a rep may not zero another rep's invoice through an unassigned order; the owner and an admin may.
   refusedProbe(cancel(c.repOtherInv.del, REPA, 'k-other-inv'), /DELIVERY_CANCEL_INVOICE_OF_OTHER_REP/, REPA);
   assert.equal(state(c.repOtherInv), 'scheduled/confirmed'); assert.equal(invState(c.repOtherInv.inv), 'draft:1500:0:0:0:0');

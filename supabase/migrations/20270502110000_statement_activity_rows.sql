@@ -3,7 +3,8 @@
 -- Re-emits get_detailed_statement_data from its newest definition (20270427150000_statement_amount_due_after_prepay.sql)
 -- changing only: `shares` holds only this customer's own share, with `customer_id` (the PDF tags "this account" by
 -- id; farm names are not unique), and is [] on an invoice that also carries another customer's share (Taha,
--- 2026-12-23: a statement shows only its own customer's share); and an `activity` array on each element of `transactions`:
+-- 2026-12-23: a statement shows only its own customer's share), `grower_names` likewise (own name only, '{}' on such an
+-- invoice); and an `activity` array on each element of `transactions`:
 --   [{ kind: payment|prepay|credit|write_off|discount|returned_check, date, reference, description, amount_cents,
 --      is_summary }]
 --   dated rows oldest first (date, then the ledger row's created_at, then payment, prepay, credit, write-off, returned
@@ -187,7 +188,13 @@ BEGIN
         WHERE o.invoice_id = v_inv.id AND o.customer_id IS DISTINCT FROM p_customer_id
       );
 
-    SELECT array_agg(s.customer_name ORDER BY s.sort_order)
+    -- Grower names follow the same rule: this customer's own name only, and none ('{}') on an invoice that also
+    -- carries another customer's share. An invoice with no shares keeps NULL, as before.
+    SELECT CASE
+      WHEN count(*) = 0 THEN NULL
+      WHEN bool_or(s.customer_id IS DISTINCT FROM p_customer_id) THEN '{}'::text[]
+      ELSE array_agg(s.customer_name ORDER BY s.sort_order)
+    END
     INTO v_grower_names
     FROM invoice_shares s
     WHERE s.invoice_id = v_inv.id;

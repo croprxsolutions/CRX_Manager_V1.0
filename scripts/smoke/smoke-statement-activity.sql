@@ -371,10 +371,10 @@ BEGIN
 
   -- J: shares on a statement are only its own customer's (Taha, 2026-12-23).
   --   J1: a 60% / 40% field job of 40 acres billed by today's split save (one invoice and one 100% share per grower),
-  --       posted as a group: each grower's row has exactly its own share (acres, amount), no other customer's id or
-  --       name anywhere in it, and no `job` key.
+  --       posted as a group: each grower's row has exactly its own share (acres, amount), grower_names only its own
+  --       name, no other customer's id or name anywhere in it, and no `job` key.
   --   J2: an older one-invoice split (two growers' shares on the header customer's invoice, as transfer_job_to_invoice
-  --       wrote them): shares [] (it prints as billed); grower_names still lists both, as before.
+  --       wrote them): shares [] and grower_names [] (it prints as billed; no grower's name leaves the database).
   --   J3: a one-payer field invoice from the same save: its own share, as before.
   INSERT INTO public.products (product_name, unit_size, product_form, inventory_unit)
   VALUES ('ZZ Fake Chem ' || v_suffix, 'Gal', 'liquid', 'Gal') RETURNING id INTO v_prod;
@@ -428,6 +428,7 @@ BEGIN
     INTO v_got FROM jsonb_array_elements(v_txn -> 'shares') x;
   IF v_txn IS NULL OR v_txn ? 'job'
      OR v_got IS DISTINCT FROM v_j1a || ' 24.00 ' || (SELECT total_amount_cents FROM public.invoices WHERE invoice_group_id = v_group AND customer_id = v_j1a)
+     OR v_txn -> 'grower_names' IS DISTINCT FROM jsonb_build_array('ZZ Test Farms (fake) job 1-1 ' || v_suffix)
      OR position(v_j1b::text IN v_txn::text) > 0 OR position('job 1-2 ' IN v_txn::text) > 0 THEN
     RAISE EXCEPTION 'SMOKE_FAIL: J1 the statement of % shows more than its own share: %', v_j1a, v_txn;
   END IF;
@@ -438,6 +439,7 @@ BEGIN
     INTO v_got FROM jsonb_array_elements(v_txn -> 'shares') x;
   IF v_txn IS NULL OR v_txn ? 'job'
      OR v_got IS DISTINCT FROM v_j1b || ' 16.00 ' || (SELECT total_amount_cents FROM public.invoices WHERE invoice_group_id = v_group AND customer_id = v_j1b)
+     OR v_txn -> 'grower_names' IS DISTINCT FROM jsonb_build_array('ZZ Test Farms (fake) job 1-2 ' || v_suffix)
      OR position(v_j1a::text IN v_txn::text) > 0 OR position('job 1-1 ' IN v_txn::text) > 0 THEN
     RAISE EXCEPTION 'SMOKE_FAIL: J1 the statement of % shows more than its own share: %', v_j1b, v_txn;
   END IF;
@@ -456,8 +458,9 @@ BEGIN
   v_stmt := public.get_detailed_statement_data(v_lg, v_today, 'detailed');
   SELECT t INTO v_txn FROM jsonb_array_elements(v_stmt -> 'transactions') t WHERE t ->> 'invoice_number' = 'ZZ-LG-' || v_suffix;
   IF v_txn IS NULL OR v_txn -> 'shares' IS DISTINCT FROM '[]'::jsonb OR v_txn ? 'job'
-     OR v_txn -> 'grower_names' IS DISTINCT FROM jsonb_build_array('ZZ Test Farms (fake) legacy head ' || v_suffix, 'ZZ Test Farms (fake) legacy other ' || v_suffix) THEN
-    RAISE EXCEPTION 'SMOKE_FAIL: J2 a two-grower invoice should return shares [] and both grower names: %', v_txn;
+     OR v_txn -> 'grower_names' IS DISTINCT FROM '[]'::jsonb
+     OR position('legacy other' IN v_txn::text) > 0 THEN
+    RAISE EXCEPTION 'SMOKE_FAIL: J2 a two-grower invoice should return shares [] and grower_names []: %', v_txn;
   END IF;
 
   INSERT INTO public.customers (farm_name, account_number, is_active)
@@ -483,6 +486,7 @@ BEGIN
                     || (x ->> 'amount_cents') || ' ' || (x ->> 'is_primary'), '; ')
     INTO v_got FROM jsonb_array_elements(v_txn -> 'shares') x;
   IF v_txn IS NULL OR v_txn ? 'job'
+     OR v_txn -> 'grower_names' IS DISTINCT FROM jsonb_build_array('ZZ Test Farms (fake) single ' || v_suffix)
      OR v_got IS DISTINCT FROM v_sp || ' 100.000000 40.00 ' || (SELECT total_amount_cents FROM public.invoices WHERE customer_id = v_sp) || ' true' THEN
     RAISE EXCEPTION 'SMOKE_FAIL: J3 a one-payer field invoice should show its own share: % (shares %)', v_txn, v_got;
   END IF;

@@ -17,16 +17,16 @@
  *   read "Check #..." (a returned "#7788" check too) with the "#" dropped from `reference`; J shares are only the
  *   statement customer's own: J1 a 60/40 field job billed through save_field_app_invoice (one invoice and one 100%
  *   share per grower) -> each grower's row has exactly its own share and nothing of the other grower; J2 an older
- *   one-invoice split (two growers' shares on one invoice) -> shares []; J3 a one-payer field invoice -> its own
+ *   one-invoice split (two growers' shares on one invoice) -> shares and grower_names []; J3 a one-payer field invoice -> its own
  *   share; no `job` key anywhere; E an early-pay
  *   discount taken through set_invoice_early_pay_discount + allocate_payment leaves the invoice off the statement;
  *   the Chem Man opening balance present; $500.00 prepay netted in amount_due_cents; the invariant to the cent
  *   on EVERY row; a sales rep refused (as today: statements are admin and Office only).
  * Shares: the payload probe adds two grower shares on A with the SAME farm name, one for this customer and one for a
- *   second customer; before the apply both print, after it A's shares are [] (an invoice carrying another customer's
- *   share shows none; Taha, 2026-12-23).
+ *   second customer; before the apply both print, after it A's shares and grower_names are [] (an invoice carrying
+ *   another customer's share shows none; Taha, 2026-12-23).
  * Unchanged: the whole payload for the same fixtures, before and after the apply, is identical apart from `activity`,
- *   A's `shares` and each share's `customer_id` (all excluded explicitly below).
+ *   A's `shares` and `grower_names`, and each share's `customer_id` (all excluded explicitly below).
  * Also runs smoke-detailed-statement-balance-disclosure.sql and smoke-statement-opening-balance.sql after the apply.
  *
  * Run: node scripts/smoke/prove-statement-activity-real-schema.mjs   (needs Docker)
@@ -101,12 +101,15 @@ try {
 
   const after = outcome(SMOKE);
   assert.equal(after, 'SMOKE_PASS_ROLLBACK', `smoke-statement-activity after the apply: ${after}`);
-  console.log('PASS smoke-statement-activity: A+B one check, C, D, L+M returned prepay, F, G and N summary rows, H, past-dated credit, R one returned-check row for a check that paid R in cash and prepay; Q check and returned-check labels; J1 split job own share only, J2 two-grower invoice shares [], J3 one-payer own share; no job key; E real early-pay discount; invariant on every row; void absent; opening balance; amount due; rep refused');
+  console.log('PASS smoke-statement-activity: A+B one check, C, D, L+M returned prepay, F, G and N summary rows, H, past-dated credit, R one returned-check row for a check that paid R in cash and prepay; Q check and returned-check labels; J1 split job own share only, J2 two-grower invoice shares and grower_names [], J3 one-payer own share; no job key; E real early-pay discount; invariant on every row; void absent; opening balance; amount due; rep refused');
 
   const { p: now, shares } = payload();
+  const rowA = (p) => p.transactions.find((t) => t.invoice_number.startsWith('ZZ-A-'));
   assert.deepEqual(shares, [], 'an invoice carrying another customer\'s share shows no shares');
-  console.log('PASS two growers\' shares on A -> shares [] (own customer\'s share only)');
-  for (const p of [old, now]) delete p.transactions.find((t) => t.invoice_number.startsWith('ZZ-A-')).shares;
+  assert.equal(rowA(old).grower_names.length, 2, 'before the apply both growers\' names print');
+  assert.deepEqual(rowA(now).grower_names, [], 'an invoice carrying another customer\'s share shows no grower names');
+  console.log('PASS two growers\' shares on A -> shares [] and grower_names [] (own customer\'s share only)');
+  for (const p of [old, now]) { delete rowA(p).shares; delete rowA(p).grower_names; }
   for (const t of now.transactions) {
     assert.ok(!('job' in t), `${t.invoice_number} has no job key`);
     for (const s of t.shares ?? []) delete s.customer_id;
@@ -114,7 +117,7 @@ try {
     assert.equal(t.total_amount_cents + t.activity.reduce((s, a) => s + a.amount_cents, 0), t.balance_cents, `${t.invoice_number} invariant`);
     delete t.activity;
   }
-  assert.deepEqual(now, old, 'every key other than activity, A\'s shares and shares[].customer_id must be unchanged');
+  assert.deepEqual(now, old, 'every key other than activity, A\'s shares and grower_names, and shares[].customer_id must be unchanged');
   console.log(`PASS every other key unchanged (${old.transactions.length} rows, detailed mode)`);
 
   for (const name of ['smoke-detailed-statement-balance-disclosure.sql', 'smoke-statement-opening-balance.sql']) {

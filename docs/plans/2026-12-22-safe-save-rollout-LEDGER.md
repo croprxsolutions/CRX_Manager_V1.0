@@ -43,6 +43,15 @@ Every save found in the app, and what happens to it. Follows `2026-12-22-safe-sa
 7. With the restamp, before the last proof: let the migration's own checks also cover the insert guard being on, the three helper functions it relies on, and who may run the three saves; the reverse the same.
 8. Ask the trial's owner whether the hook should forget its note when a line is dismissed and when someone signs out. Nothing reads those notes again; they hold ids only.
 
+## What the automatic check does not see
+
+It catches the ordinary way of writing a save. A reviewer still has to look for these:
+
+- A changing function that takes no request key (the hard rules require one), and direct table writes.
+- A call whose function name is a variable, when its arguments show no request key.
+- A `send` function in a file that uses the hook, but never handed to it.
+- One listed save swapped for another in the list. The total stays the same, but the change shows in the list file.
+
 ## Batches
 
 An issue is closed only after its own steps are re-run on the finished screen.

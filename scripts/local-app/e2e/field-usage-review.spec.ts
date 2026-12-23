@@ -93,7 +93,8 @@ async function noSidewaysScroll(page: Page, where: string) {
   for (const width of WIDTHS) {
     await page.setViewportSize({ width, height: 900 });
     const over = () => page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
-    await expect.poll(over, { message: `${where} at ${width}px` }).toBeLessThanOrEqual(0);
+    // Soft, so one run shows every view that is too wide.
+    await expect.soft.poll(over, { message: `${where} at ${width}px` }).toBeLessThanOrEqual(0);
   }
   await page.setViewportSize(before);
 }
@@ -144,6 +145,7 @@ test('the office reviews usage and corrects a job; a rep and an applicator see o
     await expect(panel.getByText('35% of this tank was neither sprayed nor recorded as left over.')).toBeVisible();
     await expect(panel.getByRole('button', { name: 'Close job' })).toBeEnabled();
     await shoot(page, panel, out, '01-admin-before-close');
+    await noSidewaysScroll(page, 'open job');
 
     // ---- Admin, closed: what still stops billing, the amount to bill, and the no-charge confirmation ----
     closeJob(actor, main);

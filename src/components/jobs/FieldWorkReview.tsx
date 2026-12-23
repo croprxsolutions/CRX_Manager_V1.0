@@ -56,7 +56,8 @@ function FieldAcresTable({ fields, names, untold, open, busy, onCloseAcres }: {
   open: boolean; busy: boolean; onCloseAcres: (field: FieldWorkField) => void;
 }) {
   return (
-    <div className="overflow-x-auto">
+    // relative: the screen-reader heading is absolutely placed and would otherwise widen the whole page on a phone.
+    <div className="relative overflow-x-auto">
       <table className="min-w-full text-sm">
         <caption className="sr-only">Acres by field</caption>
         <thead>

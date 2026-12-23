@@ -3,6 +3,7 @@ import { MemoryRouter, useLocation } from 'react-router-dom';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { IDBFactory } from 'fake-indexeddb';
 import InventoryPage from './InventoryPage';
+import { rememberedSaves } from '../hooks/useSafeSave';
 import type { InventoryPositionRow } from '../types';
 
 vi.mock('../hooks/useUnsavedChanges', () => ({
@@ -122,7 +123,7 @@ function renderInventoryAt(entry: string) {
 function query(data: unknown) {
   const builder: Record<string, unknown> = {};
   let updating = false;
-  for (const method of ['select', 'eq', 'or', 'order', 'in', 'update', 'range']) {
+  for (const method of ['select', 'eq', 'or', 'order', 'in', 'update', 'range', 'abortSignal', 'maybeSingle']) {
     builder[method] = vi.fn((...args: unknown[]) => {
       if (method === 'update') { mocks.update(...args); updating = true; }
       if (method === 'eq' && updating) mocks.updateEq(...args);
@@ -141,7 +142,14 @@ function inventoryTableRow(table: HTMLElement, productName: string) {
 }
 
 vi.mock('../lib/db', async () => ({
-  supabase: { from: mocks.from, rpc: mocks.rpc },
+  // A request the page can cancel, as the real client returns it.
+  supabase: {
+    from: mocks.from,
+    rpc: (...args: unknown[]) => {
+      const reply = mocks.rpc(...args) as Promise<unknown>;
+      return Object.assign(reply, { abortSignal: () => reply });
+    },
+  },
   checkMutationResult: vi.fn(),
   // The REAL sanitizeError, never a stub. This mock previously declared a
   // second `fallback` parameter the real one-argument function does not have,
@@ -162,6 +170,7 @@ vi.mock('../contexts/AuthContext', () => ({
   useAuth: () => ({
     role: 'admin',
     profile: { id: 'admin-1', full_name: 'Admin' },
+    isSignedInAs: (id: string) => id === 'admin-1',
   }),
 }));
 
@@ -216,6 +225,7 @@ describe('InventoryPage Product identity writers', () => {
     // IndexedDB, so give each test a fresh one (same shape as the hook's own test).
     window.sessionStorage.clear();
     window.localStorage.clear();
+    rememberedSaves.clear();
     globalThis.indexedDB = new IDBFactory();
     mocks.from.mockImplementation((table: string) => {
       if (table === 'products') return query(siblings);
@@ -254,6 +264,7 @@ describe('InventoryPage Product identity writers', () => {
       'manual_inventory_add',
       expect.objectContaining({ p_product_id: 'product-b' }),
     ));
+    await waitFor(() => expect(mocks.toast).toHaveBeenCalledWith('success', 'Inventory record added'));
   });
 
   it('a failed product reload clears the earlier list and blocks Add Inventory (Goal 4 part 3)', async () => {

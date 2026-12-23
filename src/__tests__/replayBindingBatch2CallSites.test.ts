@@ -10,6 +10,9 @@
  * key is already scoped to the exact row, quantity and reason, so a binding refusal is unreachable
  * there, and its unresolved-intent guard must keep a refused scope frozen rather than mint a fresh
  * key for an absolute stock write.
+ *
+ * The Inventory page's add, release and delete left this list on 2026-12-22: useSafeSave owns their keys, sends
+ * each request under its own, and keeps a refused one that may have saved (useSafeSave.test.tsx).
  */
 import { readdirSync, readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
@@ -17,7 +20,6 @@ import { isDefinitiveRpcRejection } from '../lib/idempotency';
 
 // File -> number of batch-2 call sites in it.
 const SITES: Record<string, number> = {
-  'src/pages/InventoryPage.tsx': 3, // release_inventory_hold, manual_inventory_add, retire_inventory_item
   'src/pages/BlendTicketDetail.tsx': 2, // create_application_record_from_blend_ticket, reverse_application_record (Undo Filing)
   // NewOrder (#2826) keeps its key in the saved-request hook instead: pinned below.
   'src/pages/QuoteBuilder.tsx': 3, // create_planned_holds, close_quote_as_applied, close_quote_as_short
@@ -46,9 +48,9 @@ describe('replay-binding batch 2 call sites keep the key on a receipt refusal', 
   // After 20261016140000 twelve of the thirteen refuse a keyless call (IDEMPOTENCY_KEY_REQUIRED);
   // the generated types still mark the key optional, so pin that every app call sends one.
   const KEYED_CALLS: Array<[string, string]> = [
-    ['src/pages/InventoryPage.tsx', 'release_inventory_hold'],
+    ['src/components/inventory/StockActionLines.tsx', 'release_inventory_hold'],
     ['src/pages/InventoryPage.tsx', 'manual_inventory_add'],
-    ['src/pages/InventoryPage.tsx', 'retire_inventory_item'],
+    ['src/components/inventory/StockActionLines.tsx', 'retire_inventory_item'],
     ['src/components/integrity/IntegrityCleanupPanel.tsx', 'reconcile_negative_inventory'],
     ['src/pages/BlendTicketDetail.tsx', 'create_application_record_from_blend_ticket'],
     ['src/pages/NewOrder.tsx', 'create_rush_order'],

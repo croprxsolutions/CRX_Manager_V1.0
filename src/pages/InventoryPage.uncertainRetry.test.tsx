@@ -1,7 +1,8 @@
 /**
  * InventoryPage.uncertainRetry.test.tsx
  *
- * adjust_inventory, create_inventory_hold and retire_inventory_item replay on
+ * (Add, Release and Delete are in InventoryPage.safeSave.test.tsx.)
+ * adjust_inventory and create_inventory_hold replay on
  * the idempotency KEY ALONE — the server never compares the payload. Before
  * this fix the page reset its key every time a dialog opened, so an operator
  * whose reply was lost (server committed, browser saw an error) would close the
@@ -9,7 +10,7 @@
  * key. PostgreSQL applied the adjustment twice.
  *
  * These tests drive the RENDERED page with the REAL useUncertainMutationIntent
- * and REAL useIdempotencyKey hooks (fake-indexeddb stands in for the browser's
+ * hook (fake-indexeddb stands in for the browser's
  * IndexedDB). Only the Supabase client, auth, toasts, Sentry and the activity
  * logger are mocked. Every assertion is about what the server receives.
  */
@@ -698,45 +699,5 @@ describe('InventoryPage — a lost reply freezes the request instead of minting 
 
     await waitFor(() => expect(screen.queryByRole('dialog', { name: /^create.*hold$/i })).not.toBeInTheDocument());
     expect(mocks.toast).toHaveBeenCalledWith('success', 'Hold created with admin override');
-  });
-
-  it('retire keeps one key per row: a lost reply retries the same key, a different row gets its own', async () => {
-    let attempts = 0;
-    respond({
-      retire_inventory_item: () => {
-        attempts += 1;
-        // Attempt 1 (row A) is lost; every later attempt succeeds.
-        return attempts === 1
-          ? { data: null, error: LOST_REPLY }
-          : { data: { status: 'retired' }, error: null };
-      },
-    });
-    await renderPage();
-
-    const confirmDelete = async () => {
-      const dialog = await screen.findByRole('alertdialog', { name: /delete inventory item/i });
-      fireEvent.click(within(dialog).getByRole('button', { name: /^delete item$/i }));
-    };
-
-    fireEvent.click(screen.getAllByRole('button', { name: 'Delete Inventory Item' })[0]);
-    await confirmDelete();
-    await waitFor(() => expect(callsTo('retire_inventory_item')).toHaveLength(1));
-
-    // Row A again after the lost reply: same key, so the server replays its receipt.
-    fireEvent.click(screen.getAllByRole('button', { name: 'Delete Inventory Item' })[0]);
-    await confirmDelete();
-    await waitFor(() => expect(callsTo('retire_inventory_item')).toHaveLength(2));
-
-    // Row B: its own key, never row A's receipt.
-    fireEvent.click(screen.getAllByRole('button', { name: 'Delete Inventory Item' })[1]);
-    await confirmDelete();
-    await waitFor(() => expect(callsTo('retire_inventory_item')).toHaveLength(3));
-
-    const [first, second, third] = callsTo('retire_inventory_item');
-    expect(first.p_inventory_id).toBe('inv-a');
-    expect(second.p_inventory_id).toBe('inv-a');
-    expect(second.p_idempotency_key).toBe(first.p_idempotency_key);
-    expect(third.p_inventory_id).toBe('inv-b');
-    expect(third.p_idempotency_key).not.toBe(first.p_idempotency_key);
   });
 });

@@ -1,5 +1,5 @@
 -- ============================================================================
--- 20270501170000_blend_ticket_owner
+-- 20270501180000_blend_ticket_owner
 -- A blend ticket is changed by its own sales rep or an admin (Mason, 2026-12-22; #3419).
 -- ============================================================================
 -- Contract: docs/plans/2026-12-22-blend-ticket-owner-CONTRACT.md.
@@ -10,6 +10,7 @@
 --
 -- WHAT:
 --   can_change_blend_ticket: the rule, in one place.
+--   can_change_blend_ticket_photo: the same rule for a stored photo, found by the ticket id its folder is named after.
 --   _require_blend_tickets_page, _require_own_blend_tickets: private steps that refuse in plain codes.
 --   Seven functions call them; every other line is the earlier body (pinned below), except that filing and price pick
 --   drop the narrower salesperson check this one replaces:
@@ -17,6 +18,8 @@
 --     create_application_record_from_blend_ticket, set_blend_ticket_product_quote_price,
 --     update_blend_ticket_billing_status.
 --   Row security: direct changes to tickets, their products and their fields follow the same rule; reading is unchanged.
+--   Stored photos: once the ticket exists, adding, replacing and deleting its photos follow the same rule. Before that,
+--   an upload works as it did: any active admin or sales rep adds, and the uploader or an admin replaces or deletes.
 --   blend_tickets_guard_uploader: a signed-in person who is not an admin cannot change who entered a ticket.
 --   blend_ticket_products_guard_owner, blend_ticket_fields_guard_owner: a direct change to a product or field row locks
 --   its ticket and then asks the rule again, so an ownership change that landed during a wait counts.
@@ -70,7 +73,8 @@ BEGIN
     RAISE EXCEPTION 'BLEND_TICKET_OWNER_PREFLIGHT: not the reviewed body (missing, drifted or already replaced): %', v_bad;
   END IF;
   IF (SELECT md5(string_agg(concat_ws('|', tablename, policyname, permissive, roles::text, cmd, qual, with_check), chr(10) ORDER BY tablename, policyname))
-        FROM pg_policies WHERE schemaname = 'public' AND tablename IN ('blend_tickets', 'blend_ticket_products', 'blend_ticket_fields')) IS DISTINCT FROM '64eb9e4d771665880602c975da7c63b3' THEN
+        FROM pg_policies WHERE (schemaname = 'public' AND tablename IN ('blend_tickets', 'blend_ticket_products', 'blend_ticket_fields'))
+           OR (schemaname = 'storage' AND tablename = 'objects' AND policyname LIKE 'blend\_ticket\_images\_%')) IS DISTINCT FROM '62d6cf1341de81457ae713dc2e60a029' THEN
     RAISE EXCEPTION 'BLEND_TICKET_OWNER_PREFLIGHT: the row security rules are not the reviewed ones';
   END IF;
 END;
@@ -99,6 +103,23 @@ AS $function$
 $function$;
 REVOKE ALL ON FUNCTION public.can_change_blend_ticket(uuid, uuid) FROM PUBLIC, anon;
 GRANT EXECUTE ON FUNCTION public.can_change_blend_ticket(uuid, uuid) TO authenticated, service_role;
+
+-- A photo is stored in a folder named after its ticket's id. When there is no such ticket yet, the caller's own answer stands.
+CREATE FUNCTION public.can_change_blend_ticket_photo(p_object_name text, p_without_ticket boolean)
+RETURNS boolean
+LANGUAGE sql
+STABLE
+SECURITY DEFINER
+SET search_path = public, pg_temp
+AS $function$
+  SELECT COALESCE(
+    (SELECT public.can_change_blend_ticket(bt.uploaded_by, bt.salesman_id)
+       FROM public.blend_tickets bt
+      WHERE bt.id::text = split_part(p_object_name, '/', 1)),
+    p_without_ticket, false);
+$function$;
+REVOKE ALL ON FUNCTION public.can_change_blend_ticket_photo(text, boolean) FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.can_change_blend_ticket_photo(text, boolean) TO authenticated, service_role;
 
 CREATE FUNCTION public._require_blend_tickets_page()
 RETURNS void
@@ -704,6 +725,37 @@ ALTER POLICY blend_ticket_fields_office_all ON public.blend_ticket_fields
   WITH CHECK (EXISTS (SELECT 1 FROM public.blend_tickets bt WHERE bt.id = blend_ticket_fields.blend_ticket_id
                     AND public.can_change_blend_ticket(bt.uploaded_by, bt.salesman_id)));
 
+-- Stored photos. Reading them is unchanged.
+DROP POLICY blend_ticket_images_insert ON storage.objects;
+DROP POLICY blend_ticket_images_update ON storage.objects;
+DROP POLICY blend_ticket_images_delete ON storage.objects;
+CREATE POLICY blend_ticket_images_insert ON storage.objects
+  FOR INSERT TO authenticated
+  WITH CHECK (
+    bucket_id = 'blend-ticket-images'
+    AND (public.is_admin()
+         OR (public.is_sales_rep() AND public.can_change_blend_ticket_photo(name, true)))
+  );
+CREATE POLICY blend_ticket_images_update ON storage.objects
+  FOR UPDATE TO authenticated
+  USING (
+    bucket_id = 'blend-ticket-images'
+    AND (public.is_admin()
+         OR (public.is_sales_rep() AND public.can_change_blend_ticket_photo(name, owner_id = (SELECT auth.uid())::text)))
+  )
+  WITH CHECK (
+    bucket_id = 'blend-ticket-images'
+    AND (public.is_admin()
+         OR (public.is_sales_rep() AND public.can_change_blend_ticket_photo(name, owner_id = (SELECT auth.uid())::text)))
+  );
+CREATE POLICY blend_ticket_images_delete ON storage.objects
+  FOR DELETE TO authenticated
+  USING (
+    bucket_id = 'blend-ticket-images'
+    AND (public.is_admin()
+         OR (public.is_sales_rep() AND public.can_change_blend_ticket_photo(name, owner_id = (SELECT auth.uid())::text)))
+  );
+
 -- Who entered a ticket now decides who may change it, so only an admin (or a server job with no user) changes it.
 CREATE FUNCTION public._guard_blend_ticket_uploader()
 RETURNS trigger
@@ -786,7 +838,8 @@ BEGIN
     RAISE EXCEPTION 'BLEND_TICKET_OWNER_POSTFLIGHT: not the reviewed body (missing, drifted or already replaced): %', v_bad;
   END IF;
   IF (SELECT md5(string_agg(concat_ws('|', tablename, policyname, permissive, roles::text, cmd, qual, with_check), chr(10) ORDER BY tablename, policyname))
-        FROM pg_policies WHERE schemaname = 'public' AND tablename IN ('blend_tickets', 'blend_ticket_products', 'blend_ticket_fields')) IS DISTINCT FROM 'b5c6e3cf620b570519a27e2f0a057d83' THEN
+        FROM pg_policies WHERE (schemaname = 'public' AND tablename IN ('blend_tickets', 'blend_ticket_products', 'blend_ticket_fields'))
+           OR (schemaname = 'storage' AND tablename = 'objects' AND policyname LIKE 'blend\_ticket\_images\_%')) IS DISTINCT FROM '4874c008e0cf13402e5d74dcd32548f3' THEN
     RAISE EXCEPTION 'BLEND_TICKET_OWNER_POSTFLIGHT: the row security rules are not the reviewed ones';
   END IF;
 END;
@@ -798,10 +851,10 @@ DECLARE
   v_fn regprocedure;
 BEGIN
   IF (SELECT count(*) FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace
-        AND p.proname IN ('can_change_blend_ticket', '_require_blend_tickets_page', '_require_own_blend_tickets', '_guard_blend_ticket_uploader',
+        AND p.proname IN ('can_change_blend_ticket', 'can_change_blend_ticket_photo', '_require_blend_tickets_page', '_require_own_blend_tickets', '_guard_blend_ticket_uploader',
                           '_guard_blend_ticket_line_owner')
         AND p.prosecdef
-        AND p.proowner = (SELECT o.proowner FROM pg_proc o WHERE o.oid = 'public.save_blend_ticket(uuid,jsonb,jsonb,uuid,text)'::regprocedure)) <> 5 THEN
+        AND p.proowner = (SELECT o.proowner FROM pg_proc o WHERE o.oid = 'public.save_blend_ticket(uuid,jsonb,jsonb,uuid,text)'::regprocedure)) <> 6 THEN
     RAISE EXCEPTION 'BLEND_TICKET_OWNER_POSTFLIGHT: the added functions differ in owner, security or number';
   END IF;
   FOREACH v_fn IN ARRAY ARRAY[
@@ -815,10 +868,14 @@ BEGIN
       RAISE EXCEPTION 'BLEND_TICKET_OWNER_POSTFLIGHT: % must stay private', v_fn;
     END IF;
   END LOOP;
-  IF has_function_privilege('anon', 'public.can_change_blend_ticket(uuid,uuid)', 'EXECUTE')
-     OR NOT has_function_privilege('authenticated', 'public.can_change_blend_ticket(uuid,uuid)', 'EXECUTE') THEN
-    RAISE EXCEPTION 'BLEND_TICKET_OWNER_POSTFLIGHT: can_change_blend_ticket grants differ';
-  END IF;
+  FOREACH v_fn IN ARRAY ARRAY[
+    'public.can_change_blend_ticket(uuid,uuid)'::regprocedure,
+    'public.can_change_blend_ticket_photo(text,boolean)'::regprocedure
+  ] LOOP
+    IF has_function_privilege('anon', v_fn, 'EXECUTE') OR NOT has_function_privilege('authenticated', v_fn, 'EXECUTE') THEN
+      RAISE EXCEPTION 'BLEND_TICKET_OWNER_POSTFLIGHT: % grants differ', v_fn;
+    END IF;
+  END LOOP;
   IF (SELECT count(*) FROM pg_trigger t WHERE t.tgenabled = 'O' AND (t.tgrelid, t.tgname::text) IN (
         ('public.blend_tickets'::regclass, 'blend_tickets_guard_uploader'),
         ('public.blend_ticket_products'::regclass, 'blend_ticket_products_guard_owner'),

@@ -2062,7 +2062,7 @@ BEGIN
        IS DISTINCT FROM '{SELECT,UPDATE}'
      OR (SELECT array_agg(cmd ORDER BY cmd)::text FROM pg_policies
           WHERE schemaname = 'public' AND tablename = 'blend_ticket_products')
-       IS DISTINCT FROM '{ALL}'
+       IS DISTINCT FROM '{ALL,SELECT}'
      OR (SELECT array_agg(cmd ORDER BY cmd)::text FROM pg_policies
           WHERE schemaname = 'public' AND tablename = 'blend_ticket_images')
        IS DISTINCT FROM '{SELECT}'
@@ -2071,7 +2071,7 @@ BEGIN
        IS DISTINCT FROM '{SELECT}'
      OR (SELECT array_agg(cmd ORDER BY cmd)::text FROM pg_policies
           WHERE schemaname = 'public' AND tablename = 'blend_ticket_fields')
-       IS DISTINCT FROM '{ALL}'
+       IS DISTINCT FROM '{ALL,SELECT}'
      OR (SELECT array_agg(cmd ORDER BY cmd)::text FROM pg_policies
           WHERE schemaname = 'public' AND tablename = 'blend_ticket_to_order_items')
        IS DISTINCT FROM '{SELECT}' THEN
@@ -2095,6 +2095,8 @@ BEGIN
          'ocr_processing_queue', 'blend_ticket_fields',
          'blend_ticket_to_order_items'
        )
+       -- Changing a ticket, its products or its fields follows the owner rule, which holds the role check itself.
+       AND position('can_change_blend_ticket(' IN COALESCE(qual, '')) = 0
        AND (
          position('is_admin()' IN COALESCE(qual, '') || COALESCE(with_check, '')) = 0
          OR position('is_sales_rep()' IN COALESCE(qual, '') || COALESCE(with_check, '')) = 0
@@ -2132,7 +2134,7 @@ BEGIN
             position('is_admin()' IN COALESCE(qual, '') || COALESCE(with_check, '')) = 0
             OR position('is_sales_rep()' IN COALESCE(qual, '') || COALESCE(with_check, '')) = 0
             OR position('owner_id' IN COALESCE(qual, '') || COALESCE(with_check, '')) = 0
-            OR position('uploaded_by' IN COALESCE(qual, '') || COALESCE(with_check, '')) = 0
+            OR position('can_change_blend_ticket_photo(' IN COALESCE(qual, '') || COALESCE(with_check, '')) = 0
           )
      ) THEN
     RAISE EXCEPTION 'SMOKE_FAIL(storage): bucket policy commands/roles/office predicates are not restrictive';

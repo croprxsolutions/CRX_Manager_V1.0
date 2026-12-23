@@ -33,10 +33,11 @@ The rule reads `uploaded_by`, `salesman_id`, and the profiles table. It never tr
 | Pick a quoted price | `set_blend_ticket_product_quote_price` | page, then owner |
 | Billing status | `update_blend_ticket_billing_status` (no screen calls it) | page, then owner |
 | Delete, and any direct table change | row security on `blend_tickets`, `blend_ticket_products`, `blend_ticket_fields`; a trigger on the last two asks again once the ticket is locked | the same rule |
+| Add, replace or delete a stored photo | storage rules on the `blend-ticket-images` bucket | the same rule once the ticket exists; before that, as today (Mason, 2026-12-22, after the third database review) |
 
 Only admins can change `uploaded_by` once a ticket exists. A salesperson can already only go from blank to the rep doing it.
 
-Not changed: creating a ticket, reading tickets, billing a ticket (`create_invoice_from_blend_ticket`), undo approval, undo filing, ticket reading by OCR (turned off live), and the rules on stored ticket image files, which no screen changes after a ticket is created. No existing row changes. Invoice voids and other server steps that update a ticket's payment status keep working whoever's ticket it is, because they run as the database owner and never pass through row security.
+Not changed: creating a ticket, reading tickets, billing a ticket (`create_invoice_from_blend_ticket`), undo approval, undo filing, ticket reading by OCR (turned off live), reading stored photos, and uploading photos for a ticket that does not exist yet. No existing row changes. Invoice voids and other server steps that update a ticket's payment status keep working whoever's ticket it is, because they run as the database owner and never pass through row security.
 
 ## Order of checks and retries
 
@@ -87,6 +88,7 @@ Real database built from the baseline plus every migration, each call as the sig
 - P11. Reverse, then apply again: bodies, grants and policies match exactly both ways.
 - P12. Two overlapping batch approvals in opposite order do not deadlock.
 - P13. Screens: another rep's ticket is view-only with the note; own and admin-entered tickets are as before; the list counts only changeable tickets.
+- P14. When a photo of an existing ticket is added, replaced, deleted or moved, then the owner rule and the page switch decide. Before the ticket exists, uploads and their clean-up work as today. Reading photos is unchanged.
 
 ## Cold challenge (Astra, high effort, 2026-12-22)
 

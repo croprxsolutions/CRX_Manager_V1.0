@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Proof for the blend_ticket_owner migration (contract cases P1-P12; P13 is the screens,
+ * Proof for the blend_ticket_owner migration (contract cases P1-P12 and P14; P13 is the screens,
  * docs/plans/2026-12-22-blend-ticket-owner-CONTRACT.md).
  *
  * Builds a disposable database (checked-in baseline + every migration before the candidate), records what each person
@@ -181,7 +181,7 @@ const arrivesLate = (action) => {
   return setUp(`CREATE TABLE undo_paths.late AS SELECT * FROM public.blend_tickets WHERE id = '${t}'; DELETE FROM public.blend_tickets WHERE id = '${t}';
     ALTER FUNCTION public.${body}(${args}) RENAME TO bto_real_body;
     CREATE FUNCTION public.${body}(${args}) RETURNS ${returns} LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $late$ BEGIN
-      PERFORM set_config('session_replication_role', 'replica', true); INSERT INTO public.blend_tickets SELECT * FROM undo_paths.late; PERFORM set_config('session_replication_role', 'origin', true);
+      INSERT INTO public.blend_tickets SELECT * FROM undo_paths.late;
       RETURN public.bto_real_body(${args.split(',').map((_, i) => `$${i + 1}`).join(', ')}); END $late$;`);
 };
 const BEFORE = 'CREATE TEMP TABLE bto_before ON COMMIT DROP AS SELECT * FROM undo_paths.snap();';
@@ -229,6 +229,61 @@ function refusedList() {
   return list;
 }
 
+/** Stored photos: a folder is named after its ticket's id. NEW_FOLDER has no ticket yet. */
+const NEW_FOLDER = id('9f01');
+const photo = (folder, who) => `${folder}/${who}.jpg`;
+function seedPhotos() {
+  const rowsFor = [...Object.entries(KINDS).map(([kind, [by]]) => [photo(ticket(kind, 'fresh'), 'first'), by]), [photo(NEW_FOLDER, 'rep'), REP], [photo(NEW_FOLDER, 'rep-b'), REPB], [photo(NEW_FOLDER, 'page-off'), PAGE_OFF]];
+  // The harness's stand-in storage table has no app grants; live gives signed-in users these, and row security decides.
+  psql(`GRANT USAGE ON SCHEMA storage TO authenticated; GRANT SELECT, INSERT, UPDATE, DELETE ON storage.objects TO authenticated;
+    DELETE FROM storage.objects WHERE name LIKE '${FIXTURE_ID}%';
+    INSERT INTO storage.objects (bucket_id, name, owner_id, metadata) VALUES ${rowsFor.map(([name, by]) => `('blend-ticket-images', '${name}', '${by}', '{}')`).join(', ')};`, { user: 'supabase_admin' });
+}
+/** What happens when `uid` replaces, deletes and adds a photo in one folder. */
+function photoTry(uid, folder, file = 'first', before = '') {
+  const count = 'GET DIAGNOSTICS n = ROW_COUNT;';
+  const where = `WHERE bucket_id = 'blend-ticket-images' AND name = '${photo(folder, file)}'`;
+  const step = (word, sql) => `n := 0; ${caught(`${sql} ${count}`)} v := v || '${word} ' || CASE WHEN t = 'allowed' THEN n::text ELSE left(t, 5) END || ' ';`;
+  return `${before} v := ''; ${step('replace', `UPDATE storage.objects SET metadata = '{"size": 2}' ${where};`)}
+    ${step('add', `INSERT INTO storage.objects (bucket_id, name, owner_id) VALUES ('blend-ticket-images', '${photo(folder, 'added')}', '${uid}');`)}
+    ${step('delete', `DELETE FROM storage.objects ${where};`)} v := btrim(v);`;
+}
+const ALL_OK = 'replace 1 add 1 delete 1'; const NONE = 'replace 0 add 42501 delete 0'; const OLD_FILE = 'replace 1 add 1 delete 1';
+/** name, person, probe, result on the previous version, result now. */
+function photoList() {
+  const f = (kind) => ticket(kind, 'fresh');
+  const give = (to) => setUp(`UPDATE public.blend_tickets SET salesman_id = '${to}' WHERE id = '${f('mine')}';`);
+  const move = (from, to) => `n := 0; ${caught(`UPDATE storage.objects SET name = '${photo(to, 'moved')}' WHERE name = '${photo(from, 'first')}'; GET DIAGNOSTICS n = ROW_COUNT;`)} v := left(t, 7) || ' ' || n;`;
+  const see = asUser(`v := (SELECT count(*) FROM storage.objects WHERE name LIKE '${FIXTURE_ID}%')::text;`);
+  const every = String(Object.keys(KINDS).length + 3);
+  return [
+    ['own ticket', REP, photoTry(REP, f('mine')), OLD_FILE, ALL_OK],
+    ['ticket naming them, entered by another rep', REP, photoTry(REP, f('named')), 'replace 0 add 1 delete 0', ALL_OK],
+    ['admin-entered ticket', REP, photoTry(REP, f('shared')), 'replace 0 add 1 delete 0', ALL_OK],
+    ...['theirs', 'adminNamed', 'exRep'].map((k) => [`another rep's ticket (${k})`, REP, photoTry(REP, f(k)), 'replace 0 add 1 delete 0', NONE]),
+    ['the uploader, on a ticket naming another rep', REPB, photoTry(REPB, f('named')), OLD_FILE, NONE],
+    ['the uploader, after the ticket went to another rep', REP, photoTry(REP, f('mine'), 'first', give(REPB)), OLD_FILE, NONE],
+    ['the new owner, after the ticket came to them', REPB, photoTry(REPB, f('mine'), 'first', give(REPB)), 'replace 0 add 1 delete 0', ALL_OK],
+    ['page off, their own ticket', PAGE_OFF, photoTry(PAGE_OFF, f('offPage')), OLD_FILE, NONE],
+    ['admin', ADMIN, photoTry(ADMIN, f('theirs')), ALL_OK, ALL_OK],
+    ['admin listed as page-off', ADMIN_LISTED, photoTry(ADMIN_LISTED, f('theirs')), ALL_OK, ALL_OK],
+    ['driver', DRIVER, photoTry(DRIVER, f('shared')), NONE, NONE],
+    ['switched-off rep, their own ticket', OFF_REP, photoTry(OFF_REP, f('exRep')), NONE, NONE],
+    ['before the ticket exists, their own upload', REP, photoTry(REP, NEW_FOLDER, 'rep'), ALL_OK, ALL_OK],
+    ['before the ticket exists, another rep’s upload', REP, photoTry(REP, NEW_FOLDER, 'rep-b'), 'replace 0 add 1 delete 0', 'replace 0 add 1 delete 0'],
+    ['before the ticket exists, page off', PAGE_OFF, photoTry(PAGE_OFF, NEW_FOLDER, 'page-off'), ALL_OK, ALL_OK],
+    ['moved from their ticket to another rep’s', REP, move(f('mine'), f('theirs')), 'allowed 1', '42501 n 0'],
+    ['moved from another rep’s ticket to theirs', REP, move(f('theirs'), f('mine')), 'allowed 0', 'allowed 0'],
+    ...[['rep', REP], ['page-off rep', PAGE_OFF], ['admin', ADMIN]].map(([who, uid]) => [`${who} reads`, uid, see, every, every]),
+    ['driver reads', DRIVER, see, '0', '0'],
+  ];
+}
+function provePhotos(which) {
+  const list = photoList();
+  const got = probe(list.map(([name, uid, body]) => [name, uid, body]));
+  for (const [name, , , was, now] of list) check(`P14 photos ${which === 'now' ? 'now' : 'on the previous version'}: ${name}`, got[name], which === 'now' ? now : was);
+}
+
 function applyCandidate() {
   const r = applyAsOneMessage(CANDIDATE_PATH, { allowFailure: true });
   assert.equal(r.status, 0, `candidate failed to apply:\n${r.stdout}\n${r.stderr}`);
@@ -243,8 +298,8 @@ const FUNCTIONS = `p.pronamespace = 'public'::regnamespace`;
 /** Every public function, policy and trigger except the named attribute `without`. */
 const catalog = (withBodies) => scalar(`SELECT md5((SELECT string_agg(concat_ws('|', p.oid::regprocedure, p.proowner::regrole, p.prosecdef, p.provolatile::text, p.proconfig::text, pg_get_function_arguments(p.oid), pg_get_function_result(p.oid), p.proacl::text
     ${withBodies ? ", md5(replace(p.prosrc, chr(13), ''))" : ''}), chr(10) ORDER BY p.oid::regprocedure::text) FROM pg_proc p WHERE ${FUNCTIONS}
-      ${withBodies ? '' : "AND p.proname NOT IN ('can_change_blend_ticket', '_require_blend_tickets_page', '_require_own_blend_tickets', '_guard_blend_ticket_uploader', '_guard_blend_ticket_line_owner')"})
-  ${withBodies ? `|| (SELECT string_agg(concat_ws('|', tablename, policyname, permissive, roles::text, cmd, qual, with_check), chr(10) ORDER BY tablename, policyname) FROM pg_policies WHERE schemaname = 'public')
+      ${withBodies ? '' : "AND p.proname NOT IN ('can_change_blend_ticket', 'can_change_blend_ticket_photo', '_require_blend_tickets_page', '_require_own_blend_tickets', '_guard_blend_ticket_uploader', '_guard_blend_ticket_line_owner')"})
+  ${withBodies ? `|| (SELECT string_agg(concat_ws('|', tablename, policyname, permissive, roles::text, cmd, qual, with_check), chr(10) ORDER BY tablename, policyname) FROM pg_policies WHERE schemaname IN ('public', 'storage'))
   || (SELECT string_agg(pg_get_triggerdef(oid), chr(10) ORDER BY tgrelid::regclass::text, tgname) FROM pg_trigger WHERE NOT tgisinternal)` : ''});`);
 
 function session(name) {
@@ -311,8 +366,10 @@ try {
     reverseCandidate();
   }
   seedFixtures();
+  seedPhotos();
 
   console.log('\n[previous version]');
+  provePhotos('before');
   const oldCatalog = catalog(false); const oldAll = catalog(true);
   const previous = probe(allowedList());
   const rowsBefore = scalar(`SELECT ${SNAP};`);
@@ -373,7 +430,7 @@ try {
         UPDATE public.blend_tickets SET payment_status = 'billed' WHERE id = '${ticket('mine', 'old')}';`)} ${caught(`r := to_jsonb(public.void_invoice('${id('1a1')}', '[BTO] void', 'bto-void'));`)}
       v := t || ', ticket ' || (SELECT payment_status FROM public.blend_tickets WHERE id = '${ticket('mine', 'old')}');`],
     ['the private steps are not callable', REP, `${caught('PERFORM public._require_blend_tickets_page();')} v := left(t, 5); ${caught(`PERFORM public._require_own_blend_tickets('{}'::uuid[]);`)} v := v || ' ' || left(t, 5);`],
-    ['P10 signed out', REP, `SELECT string_agg(p.proname, ',') INTO v FROM pg_proc p WHERE ${FUNCTIONS} AND p.proname IN ('can_change_blend_ticket', 'batch_approve_blend_tickets', 'batch_reject_blend_tickets', 'save_blend_ticket', 'save_blend_ticket_fields', 'create_application_record_from_blend_ticket', 'set_blend_ticket_product_quote_price', 'update_blend_ticket_billing_status') AND has_function_privilege('anon', p.oid, 'EXECUTE'); v := COALESCE(v, 'none');`],
+    ['P10 signed out', REP, `SELECT string_agg(p.proname, ',') INTO v FROM pg_proc p WHERE ${FUNCTIONS} AND p.proname IN ('can_change_blend_ticket', 'can_change_blend_ticket_photo', 'batch_approve_blend_tickets', 'batch_reject_blend_tickets', 'save_blend_ticket', 'save_blend_ticket_fields', 'create_application_record_from_blend_ticket', 'set_blend_ticket_product_quote_price', 'update_blend_ticket_billing_status') AND has_function_privilege('anon', p.oid, 'EXECUTE'); v := COALESCE(v, 'none');`],
     ['P10 filing a batch ticket still needs the Jobs page', REP, `${setUp(`UPDATE public.profiles SET denied_pages = ARRAY['jobs'] WHERE id = '${REP}';`)} ${caught(act('file (batch stock)', REP, 'mine'))} v := t; ${caught(act('file (stock at completion)', REP, 'mine', 'bto-2'))} v := left(v, 23) || ' / at completion ' || t;`],
   ]);
   const expectRest = (name) => {
@@ -397,6 +454,9 @@ try {
     }[name];
   };
   for (const [name, text] of Object.entries(rest)) check(name, text, expectRest(name));
+
+  console.log('\n[photos]');
+  provePhotos('now');
 
   console.log('\n[wait] real connections');
   for (const action of ['approve', 'reject', 'save', 'save fields', 'pick a quoted price', 'billing status', 'file (stock at completion)', 'file (batch stock)', 'delete',

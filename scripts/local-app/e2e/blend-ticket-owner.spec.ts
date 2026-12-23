@@ -1,13 +1,13 @@
 import { randomUUID } from 'node:crypto';
 import { expect, test, type Page } from '@playwright/test';
-import { IS_SCREEN_WALK } from '../target.mjs';
+import { API_URL, IS_SCREEN_WALK } from '../target.mjs';
 import { localSql } from './local-db';
 
-/** Blend tickets are changed by their own rep or an admin (20270501170000). Invented data only. */
+/** Blend tickets are changed by their own rep or an admin (20270501180000). Invented data only. */
 test('a sales rep changes only their own and shared blend tickets, and an admin any', async ({ page, browser, baseURL }) => {
   test.skip(!IS_SCREEN_WALK, 'Requires the checkout-owned walkthrough lane.');
   test.setTimeout(180_000);
-  const [rep, otherRep, farm, own, shared, theirs, raced] = Array.from({ length: 7 }, () => randomUUID());
+  const [rep, otherRep, farm, own, shared, theirs, raced, unsaved] = Array.from({ length: 8 }, () => randomUUID());
   const tag = own.slice(0, 8);
   const email = (id: string) => `${id}@fixture.example.test`;
   const seededEmail = process.env.LOCAL_TEST_EMAIL!.replaceAll("'", "''");
@@ -32,14 +32,32 @@ test('a sales rep changes only their own and shared blend tickets, and an admin 
     COMMIT;`);
   const saved = (id: string) => localSql(`SELECT review_status || ' ' || coalesce(notes, '') || ' ' || (deleted_at IS NOT NULL) FROM public.blend_tickets WHERE id = '${id}';`);
 
+  /** Signs in on the page and returns the headers the app then sends, for calls to the real Storage service. */
   const signIn = async (target: Page, address: string) => {
     await target.routeWebSocket(/\/realtime\/v1\/websocket/, () => {});
+    const signedIn = target.waitForRequest(async request => {
+      const headers = await request.allHeaders();
+      return request.url().startsWith(`${API_URL}/rest/v1/`) && !!headers.apikey && !!headers.authorization && headers.authorization !== `Bearer ${headers.apikey}`;
+    });
     await target.goto('/login');
     await target.locator('#email').fill(address);
     await target.locator('#password').fill(process.env.LOCAL_TEST_PASSWORD!);
     await target.getByRole('button', { name: /sign in/i }).click();
     await expect(target).not.toHaveURL(/login/);
+    const { apikey, authorization } = await (await signedIn).allHeaders();
+    return { apikey, authorization };
   };
+  type Headers = Awaited<ReturnType<typeof signIn>>;
+  const bucket = `${API_URL}/storage/v1/object/blend-ticket-images`;
+  const pixel = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64');
+  /** Uploads, or replaces, the first photo of a ticket. */
+  const putPhoto = async (headers: Headers, folder: string) => (await fetch(`${bucket}/${folder}/1.png`, {
+    method: 'POST', headers: { ...headers, 'Content-Type': 'image/png', 'x-upsert': 'true' }, body: new Uint8Array(pixel),
+  })).ok;
+  const removePhotos = async (headers: Headers, folders: string[]) => {
+    await fetch(bucket, { method: 'DELETE', headers: { ...headers, 'Content-Type': 'application/json' }, body: JSON.stringify({ prefixes: folders.map(folder => `${folder}/1.png`) }) });
+  };
+  const photos = (folder: string) => localSql(`SELECT count(*) FROM storage.objects WHERE bucket_id = 'blend-ticket-images' AND name LIKE '${folder}/%';`);
   const open = async (target: Page, id: string, number: string) => {
     await target.goto(`/blend-tickets/${id}`);
     await expect(target.getByRole('heading', { name: `${number}-${tag}`, exact: true })).toBeVisible();
@@ -50,8 +68,19 @@ test('a sales rep changes only their own and shared blend tickets, and an admin 
   };
 
   const adminContext = await browser.newContext({ baseURL });
+  let adminHeaders: Headers | undefined;
   try {
-    await signIn(page, email(rep));
+    const repHeaders = await signIn(page, email(rep));
+
+    // Photos through the real Storage service: the first call uploads, the second replaces.
+    for (const folder of [own, shared, raced, unsaved]) {
+      expect(await putPhoto(repHeaders, folder), 'upload').toBe(true);
+      expect(await putPhoto(repHeaders, folder), 'replace').toBe(true);
+    }
+    expect(await putPhoto(repHeaders, theirs)).toBe(false);
+    expect(photos(theirs)).toBe('0');
+    await removePhotos(repHeaders, [own, unsaved]);
+    expect([photos(own), photos(unsaved)]).toEqual(['0', '0']);
 
     // Another rep's ticket: readable, named, nothing to press.
     await open(page, theirs, 'THEIRS');
@@ -81,6 +110,10 @@ test('a sales rep changes only their own and shared blend tickets, and an admin 
     await expect(page.getByText('This blend ticket belongs to another sales rep, so nothing was changed. Only they or an admin can change it').first()).toBeVisible();
     await page.screenshot({ path: test.info().outputPath('rep-refused.png') });
     expect(saved(raced)).toBe('unreviewed  false');
+    // The photo this rep uploaded went with the ticket.
+    expect(await putPhoto(repHeaders, raced)).toBe(false);
+    await removePhotos(repHeaders, [raced]);
+    expect(photos(raced)).toBe('1');
 
     // The list: another rep's ticket is not counted, and Delete is off with the reason.
     await page.goto('/blend-tickets');
@@ -95,11 +128,16 @@ test('a sales rep changes only their own and shared blend tickets, and an admin 
 
     // An admin reviews the other rep's ticket.
     const adminPage = await adminContext.newPage();
-    await signIn(adminPage, process.env.LOCAL_TEST_EMAIL!);
+    adminHeaders = await signIn(adminPage, process.env.LOCAL_TEST_EMAIL!);
+    expect(await putPhoto(adminHeaders, theirs)).toBe(true);
     await open(adminPage, theirs, 'THEIRS');
     await approve(adminPage);
     await expect.poll(() => saved(theirs)).toBe('approved  false');
+    const all = [own, shared, theirs, raced, unsaved];
+    await removePhotos(adminHeaders, all);
+    expect(all.map(photos)).toEqual(['0', '0', '0', '0', '0']);
   } finally {
+    if (adminHeaders) await removePhotos(adminHeaders, [own, shared, theirs, raced, unsaved]);
     await adminContext.close();
     localSql(`BEGIN; SET LOCAL session_replication_role = replica;
       DELETE FROM public.activity_feed WHERE related_entity_type = 'blend_ticket' AND related_entity_id IN (${ids});

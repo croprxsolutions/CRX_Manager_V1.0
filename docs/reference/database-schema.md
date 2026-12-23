@@ -453,8 +453,8 @@ Live postflight: catalog 604 Products → `no_return`=21, `returnable`=2, `unkno
 | activity_feed | All authenticated | Own performed_by | - | - |
 | notifications | Own user_id | Admin / Sales Rep / own user_id. Receiving damage notices use the receipt workflow. | Own user_id, `is_read` only | Admin |
 | app_settings | All authenticated | Admin | Admin | - |
-| blend_tickets | Admin / Sales Rep | - (no INSERT policy) | Admin / the ticket's own Sales Rep (local candidate `20270501170000`; any Sales Rep until applied) | - |
-| blend_ticket_products | Admin / Sales Rep | Admin / the ticket's own Sales Rep (local candidate `20270501170000`; any Sales Rep until applied) | Same | Same |
+| blend_tickets | Admin / Sales Rep | - (no INSERT policy) | Admin / the ticket's own Sales Rep (local candidate `20270501180000`; any Sales Rep until applied) | - |
+| blend_ticket_products | Admin / Sales Rep | Admin / the ticket's own Sales Rep (local candidate `20270501180000`; any Sales Rep until applied) | Same | Same |
 | ingredient_map | All authenticated | Admin | Admin | Admin |
 | unit_conversions | All authenticated | Admin | Admin | - |
 | invoices | Admin / Own created_by / Assigned salesman | Admin / Sales Rep | Admin | Admin |
@@ -468,7 +468,7 @@ Live postflight: catalog 604 Products → `no_return`=21, `returnable`=2, `unkno
 | blend_recipes | Admin / Sales Rep / Applicator | Admin / own created_by | Admin / own created_by | Admin |
 | blend_recipe_items | All authenticated | Admin / Recipe creator | Admin / Recipe creator | Admin / Recipe creator |
 | blend_ticket_to_order_items | Admin / Sales Rep | - (no INSERT policy) | - | - (no DELETE policy) |
-| blend_ticket_fields | Admin / Sales Rep | Admin / the ticket's own Sales Rep (local candidate `20270501170000`; any Sales Rep until applied) | Same | Same |
+| blend_ticket_fields | Admin / Sales Rep | Admin / the ticket's own Sales Rep (local candidate `20270501180000`; any Sales Rep until applied) | Same | Same |
 | warehouses | All authenticated | Admin | Admin | Admin |
 | cycle_counts | Admin / Sales Rep | Admin | Admin | Admin |
 | cycle_count_items | Admin / Sales Rep | Admin (count in progress) | Admin (count in progress) | Admin (count in progress) |

@@ -1,8 +1,8 @@
--- Reverse of 20270501170000_blend_ticket_owner. Run as ONE transaction (psql -1 with ON_ERROR_STOP).
+-- Reverse of 20270501180000_blend_ticket_owner. Run as ONE transaction (psql -1 with ON_ERROR_STOP).
 -- Puts back the seven earlier function bodies and the earlier row security rules exactly (pins checked before and
--- after), and removes the rule function, its private steps and the triggers. Touches no row.
+-- after), and removes the two rule functions, the private steps and the triggers. Touches no row.
 -- The migration ledger row (supabase_migrations.schema_migrations) stays. Deal with that row separately, as its own
--- approved step, before applying 20270501170000 again: a migration the ledger already lists is not run a second time.
+-- approved step, before applying 20270501180000 again: a migration the ledger already lists is not run a second time.
 -- idempotency-body-check: exempt -- each function keeps its own key check, receipt lookup and receipt binding.
 
 SET LOCAL lock_timeout = '5s';
@@ -45,7 +45,8 @@ BEGIN
     RAISE EXCEPTION 'BLEND_TICKET_OWNER_REVERSE_PREFLIGHT: not the reviewed body (missing, drifted or already replaced): %', v_bad;
   END IF;
   IF (SELECT md5(string_agg(concat_ws('|', tablename, policyname, permissive, roles::text, cmd, qual, with_check), chr(10) ORDER BY tablename, policyname))
-        FROM pg_policies WHERE schemaname = 'public' AND tablename IN ('blend_tickets', 'blend_ticket_products', 'blend_ticket_fields')) IS DISTINCT FROM 'b5c6e3cf620b570519a27e2f0a057d83' THEN
+        FROM pg_policies WHERE (schemaname = 'public' AND tablename IN ('blend_tickets', 'blend_ticket_products', 'blend_ticket_fields'))
+           OR (schemaname = 'storage' AND tablename = 'objects' AND policyname LIKE 'blend\_ticket\_images\_%')) IS DISTINCT FROM '4874c008e0cf13402e5d74dcd32548f3' THEN
     RAISE EXCEPTION 'BLEND_TICKET_OWNER_REVERSE_PREFLIGHT: the row security rules are not the reviewed ones';
   END IF;
 END;
@@ -569,6 +570,71 @@ ALTER POLICY blend_ticket_fields_office_all ON public.blend_ticket_fields
 DROP POLICY blend_ticket_products_office_select ON public.blend_ticket_products;
 DROP POLICY blend_ticket_fields_office_select ON public.blend_ticket_fields;
 
+DROP POLICY blend_ticket_images_insert ON storage.objects;
+DROP POLICY blend_ticket_images_update ON storage.objects;
+DROP POLICY blend_ticket_images_delete ON storage.objects;
+CREATE POLICY blend_ticket_images_insert ON storage.objects
+  FOR INSERT TO authenticated
+  WITH CHECK (
+    bucket_id = 'blend-ticket-images'
+    AND (public.is_admin() OR public.is_sales_rep())
+  );
+CREATE POLICY blend_ticket_images_update ON storage.objects
+  FOR UPDATE TO authenticated
+  USING (
+    bucket_id = 'blend-ticket-images'
+    AND (
+      public.is_admin()
+      OR (
+        public.is_sales_rep()
+        AND (
+          owner_id = (SELECT auth.uid())::text
+          OR EXISTS (
+            SELECT 1 FROM public.blend_tickets bt
+             WHERE bt.id::text = (storage.foldername(name))[1]
+               AND bt.uploaded_by = (SELECT auth.uid())
+          )
+        )
+      )
+    )
+  )
+  WITH CHECK (
+    bucket_id = 'blend-ticket-images'
+    AND (
+      public.is_admin()
+      OR (
+        public.is_sales_rep()
+        AND (
+          owner_id = (SELECT auth.uid())::text
+          OR EXISTS (
+            SELECT 1 FROM public.blend_tickets bt
+             WHERE bt.id::text = (storage.foldername(name))[1]
+               AND bt.uploaded_by = (SELECT auth.uid())
+          )
+        )
+      )
+    )
+  );
+CREATE POLICY blend_ticket_images_delete ON storage.objects
+  FOR DELETE TO authenticated
+  USING (
+    bucket_id = 'blend-ticket-images'
+    AND (
+      public.is_admin()
+      OR (
+        public.is_sales_rep()
+        AND (
+          owner_id = (SELECT auth.uid())::text
+          OR EXISTS (
+            SELECT 1 FROM public.blend_tickets bt
+             WHERE bt.id::text = (storage.foldername(name))[1]
+               AND bt.uploaded_by = (SELECT auth.uid())
+          )
+        )
+      )
+    )
+  );
+
 DROP TRIGGER blend_ticket_products_guard_owner ON public.blend_ticket_products;
 DROP TRIGGER blend_ticket_fields_guard_owner ON public.blend_ticket_fields;
 DROP FUNCTION public._guard_blend_ticket_line_owner();
@@ -576,6 +642,7 @@ DROP TRIGGER blend_tickets_guard_uploader ON public.blend_tickets;
 DROP FUNCTION public._guard_blend_ticket_uploader();
 DROP FUNCTION public._require_own_blend_tickets(uuid[]);
 DROP FUNCTION public._require_blend_tickets_page();
+DROP FUNCTION public.can_change_blend_ticket_photo(text, boolean);
 DROP FUNCTION public.can_change_blend_ticket(uuid, uuid);
 
 DO $postflight$
@@ -613,7 +680,8 @@ BEGIN
     RAISE EXCEPTION 'BLEND_TICKET_OWNER_REVERSE_POSTFLIGHT: not the reviewed body (missing, drifted or already replaced): %', v_bad;
   END IF;
   IF (SELECT md5(string_agg(concat_ws('|', tablename, policyname, permissive, roles::text, cmd, qual, with_check), chr(10) ORDER BY tablename, policyname))
-        FROM pg_policies WHERE schemaname = 'public' AND tablename IN ('blend_tickets', 'blend_ticket_products', 'blend_ticket_fields')) IS DISTINCT FROM '64eb9e4d771665880602c975da7c63b3' THEN
+        FROM pg_policies WHERE (schemaname = 'public' AND tablename IN ('blend_tickets', 'blend_ticket_products', 'blend_ticket_fields'))
+           OR (schemaname = 'storage' AND tablename = 'objects' AND policyname LIKE 'blend\_ticket\_images\_%')) IS DISTINCT FROM '62d6cf1341de81457ae713dc2e60a029' THEN
     RAISE EXCEPTION 'BLEND_TICKET_OWNER_REVERSE_POSTFLIGHT: the row security rules are not the reviewed ones';
   END IF;
 END;

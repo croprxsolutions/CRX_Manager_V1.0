@@ -274,6 +274,8 @@ export default function InventoryPage() {
   // The list on screen could not be refreshed and may be out of date.
   const [stockIsOld, setStockIsOld] = useState(false);
   const [holdsAreOld, setHoldsAreOld] = useState(false);
+  const [refreshing, setRefreshing] = useState(false);
+  const oldListsRef = useRef<HTMLDivElement>(null);
   const [productSearch, setProductSearch] = useState('');
   const [holdsExpanded, setHoldsExpanded] = useState(true);
 
@@ -531,9 +533,8 @@ export default function InventoryPage() {
     setHoldsAreOld(false);
   }, [toast]);
   // Not certain usually means the connection is down. Then the lists stay, and so does anything being typed in them.
-  const refreshLists = useCallback((certain: boolean) => {
-    fetchInventory(!certain);
-    fetchHolds(!certain);
+  const refreshLists = useCallback(async (certain: boolean) => {
+    await Promise.all([fetchInventory(!certain), fetchHolds(!certain)]);
   }, [fetchInventory, fetchHolds]);
   useStockChanged(refreshLists);
 
@@ -694,11 +695,15 @@ export default function InventoryPage() {
   };
 
   const closeAddModal = () => {
-    // Closed without an answer: the list is where the person looks next.
-    if (addSave.phase === 'unknown') announceStockChanged(false);
     addVisitRef.current = null;
     setAddOpen(false);
     setAskAddAnyway(false);
+  };
+
+  const cancelAdd = () => {
+    // Closed without an answer: the list is where the person looks next.
+    if (addSave.phase === 'checking' || addSave.phase === 'unknown') announceStockChanged(false);
+    closeAddModal();
   };
 
   const openHoldModal = () => {
@@ -1632,14 +1637,24 @@ export default function InventoryPage() {
   // First in both views, so React keeps the lines (and their requests) while the page swaps between them.
   // An emptied list already says that it could not be loaded.
   const oldLists = [stockIsOld && !inventoryFailed && 'The inventory list', holdsAreOld && !holdsFailed && 'Active Holds'].filter(Boolean);
+  const refreshOldLists = async () => {
+    // The button goes away when this works, so keyboard focus moves to the note's area.
+    oldListsRef.current?.focus();
+    setRefreshing(true);
+    try {
+      await refreshLists(false);
+    } finally {
+      setRefreshing(false);
+    }
+  };
   const stockActionLines = (
     <>
       <StockActionLines actions={stockActions} userId={profile?.id ?? ''} onEnd={endStockAction} reloadStock={reloadStock} />
-      <div role="status">
+      <div role="status" ref={oldListsRef} tabIndex={-1}>
         {oldLists.length > 0 && (
           <div className="mb-4 flex flex-col gap-3 rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-800 sm:flex-row sm:items-center sm:justify-between">
             <p>{oldLists.join(' and ')} could not be refreshed and may be out of date.</p>
-            <Button size="sm" variant="secondary" onClick={() => refreshLists(false)}>Refresh</Button>
+            <Button size="sm" variant="secondary" onClick={refreshOldLists} loading={refreshing}>{refreshing ? 'Refreshing...' : 'Refresh'}</Button>
           </div>
         )}
       </div>
@@ -2280,7 +2295,7 @@ export default function InventoryPage() {
       </Modal>
 
       {/* Add Inventory Modal */}
-      <Modal open={addOpen} onClose={closeAddModal} closeDisabled={addSave.phase === 'saving' || askAddAnyway} title="Add" accent="Inventory">
+      <Modal open={addOpen} onClose={cancelAdd} closeDisabled={addSave.phase === 'saving' || askAddAnyway} title="Add" accent="Inventory">
         {/* Locked while an add is unsettled, so what is typed is always what was sent. */}
         <fieldset disabled={addLocked} className="m-0 min-w-0 border-0 p-0 space-y-4">
           <div>
@@ -2373,7 +2388,7 @@ export default function InventoryPage() {
             </p>
           )}
           <div className="flex justify-end gap-2">
-            <Button variant="secondary" onClick={closeAddModal} disabled={addSave.phase === 'saving'}>Cancel</Button>
+            <Button variant="secondary" onClick={cancelAdd} disabled={addSave.phase === 'saving'}>Cancel</Button>
             <Button ref={addButtonRef} onClick={() => handleAdd()} loading={addWaiting} disabled={!addLocked && (productsFailed || productsLoading)}>
               {addSave.phase === 'unknown' ? 'Try again' : checkingAdded ? 'Checking...' : addWaiting ? 'Adding...' : 'Add Inventory'}
             </Button>

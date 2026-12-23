@@ -389,6 +389,37 @@ describe('Add Inventory', () => {
     await waitFor(() => expect(stockReads()).toBe(reads + 2));
   });
 
+  it('Cancel while the add is still being checked reads the list, and keeps it when that fails', async () => {
+    const lookup = byHand();
+    server.rpc.manual_inventory_add = () => LOST;
+    server.rpc.get_request_status = () => lookup.promise;
+    await open();
+    await fillAdd();
+    pressIn('Add Inventory');
+    await within(addWindow()).findByText(/Checking whether/i);
+    const reads = stockReads();
+    server.stock = () => LOST;
+    pressIn('Cancel');
+    await waitFor(() => expect(stockReads()).toBe(reads + 1));
+    expect(await screen.findByText(/^The inventory list could not be refreshed/)).toBeInTheDocument();
+    expect(said('error').filter((message) => message.startsWith('Failed to load'))).toEqual([]);
+    await lookup.give(status('not_found'));
+  });
+
+  it('a Try again that adds reads the list once', async () => {
+    server.rpc.manual_inventory_add = () => LOST;
+    await open();
+    await fillAdd();
+    pressIn('Add Inventory');
+    const retry = await within(addWindow()).findByRole('button', { name: 'Try again' });
+    const reads = stockReads();
+    server.rpc.manual_inventory_add = () => added();
+    fireEvent.click(retry);
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    await waitFor(() => expect(stockReads()).toBeGreaterThan(reads));
+    expect(stockReads()).toBe(reads + 1);
+  });
+
   it('a list that cannot be read is emptied after a finished add, and kept when it only has to be checked', async () => {
     server.rpc.manual_inventory_add = () => LOST;
     await open();
@@ -574,8 +605,12 @@ describe('Release a hold', () => {
     expect(screen.getByText('Farm A')).toBeInTheDocument();
     expect(said('error')).toEqual([]);
     // The note stays until a read succeeds, and names only the list it is about.
-    server.stock = () => ({ data: [position('a'), position('b')], error: null });
+    const reading = byHand();
+    server.stock = () => reading.promise;
     fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
+    expect(await screen.findByRole('button', { name: 'Refreshing...' })).toBeDisabled();
+    expect(document.activeElement).toHaveTextContent(/may be out of date/);
+    await reading.give({ data: [position('a'), position('b')], error: null });
     expect(await screen.findByText('Active Holds could not be refreshed and may be out of date.')).toBeInTheDocument();
     server.holds = [hold('b')];
     server.stock = () => LOST;

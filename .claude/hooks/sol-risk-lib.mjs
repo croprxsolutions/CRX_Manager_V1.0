@@ -283,7 +283,7 @@ export function agentMergeProblem(base, headRef) {
   if (base === "dev") {
     return "Dev holds field work kept out of staging, and who lands it there is not settled yet: Mason, Max or Taha merges it by hand, never an agent";
   }
-  if (base === "staging" && String(headRef || "").toLowerCase() === "dev") {
+  if (base === "staging" && headRef === "Dev") {
     return "moving Dev into staging puts all of its field work in the next release: Mason, Max or Taha merges it by hand, never an agent";
   }
   if (base === "staging" && headRef === "main") {

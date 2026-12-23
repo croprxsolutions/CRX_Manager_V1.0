@@ -632,7 +632,7 @@ function checkPrBaseText(text, cwd, branchOf) {
       return "Blocked moving a PR onto a branch other than `staging` or `Dev`. Feature PRs target `staging`; field work targets `Dev`; a hotfix opens straight into `main` from `hotfix/<name>` (AGENTS.md, ship.md › Staging).";
     }
     if (base === null || base === "") {
-      return "Blocked `gh pr create` with no `--base`: GitHub's default branch is `main`, so it would open into `main`. Add `--base staging` (a hotfix uses `--base main --head hotfix/<name>`).";
+      return "Blocked `gh pr create` with no `--base`: GitHub's default branch is `main`, so it would open into `main`. Add `--base staging` (field work: `--base Dev`; a hotfix uses `--base main --head hotfix/<name>`).";
     }
     if (branchName(base) !== "main") {
       return `Blocked a PR into \`${base}\`. PRs open into \`staging\`, into \`Dev\` (field work), or into \`main\` from a \`hotfix/<name>\` branch.`;

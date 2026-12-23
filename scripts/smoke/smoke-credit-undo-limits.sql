@@ -105,5 +105,10 @@ BEGIN
     RAISE EXCEPTION 'SMOKE_FAIL: a rep who lost the invoice still got the saved answer: %', COALESCE(v_err, 'it was allowed');
   END IF;
 
+  -- The database lets signed-in users run it, and nobody signed out.
+  IF has_function_privilege('anon', 'public.reverse_credit_memo_application'::regproc, 'EXECUTE') OR NOT has_function_privilege('authenticated', 'public.reverse_credit_memo_application'::regproc, 'EXECUTE') THEN
+    RAISE EXCEPTION 'SMOKE_FAIL: reverse_credit_memo_application is open to signed-out callers, or closed to signed-in users';
+  END IF;
+
   RAISE EXCEPTION 'SMOKE_PASS_ROLLBACK';
 END $smoke$;

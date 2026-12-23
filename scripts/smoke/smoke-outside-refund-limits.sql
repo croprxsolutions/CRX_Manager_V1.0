@@ -109,5 +109,10 @@ BEGIN
     END IF;
   END LOOP;
 
+  -- The database lets signed-in users run it, and nobody signed out.
+  IF has_function_privilege('anon', 'public.record_outside_refund'::regproc, 'EXECUTE') OR NOT has_function_privilege('authenticated', 'public.record_outside_refund'::regproc, 'EXECUTE') THEN
+    RAISE EXCEPTION 'SMOKE_FAIL: record_outside_refund is open to signed-out callers, or closed to signed-in users';
+  END IF;
+
   RAISE EXCEPTION 'SMOKE_PASS_ROLLBACK';
 END $smoke$;

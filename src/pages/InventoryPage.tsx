@@ -31,6 +31,7 @@ import {
 } from '../hooks/useUncertainMutationIntent';
 import { getIdempotencyMismatchResult } from '../lib/idempotency';
 import { logActivity } from '../lib/activityLogger';
+import { announceStockChanged, useStockChanged } from '../lib/stockChanged';
 import TransactionLedgerModal from '../components/inventory/TransactionLedgerModal';
 import BatchAdjustModal from '../components/inventory/BatchAdjustModal';
 import InventoryPositionMobileCards from '../components/inventory/InventoryPositionMobileCards';
@@ -260,7 +261,8 @@ export default function InventoryPage() {
   // One token per opened Add window: an answer that belongs to an earlier one never touches this form (#4334).
   const addVisitRef = useRef<{ busy: boolean } | null>(null);
   const [checkingAdded, setCheckingAdded] = useState(false);
-  const [addedThenDeleted, setAddedThenDeleted] = useState(false);
+  // The product whose row was added and then deleted by someone; the message goes when another product is picked.
+  const [addedThenDeletedId, setAddedThenDeletedId] = useState<string | null>(null);
   const [askAddAnyway, setAskAddAnyway] = useState(false);
   const addButtonRef = useRef<HTMLButtonElement>(null);
   const addLocked = addSave.phase !== 'idle' || checkingAdded;
@@ -363,7 +365,7 @@ export default function InventoryPage() {
   // Only the latest load may update the grid (a role change or a refresh after a write
   // can leave an older load in flight that would otherwise land last).
   const inventoryRequestId = useRef(0);
-  const fetchInventory = useCallback(async () => {
+  const loadInventory = useCallback(async () => {
     const requestId = ++inventoryRequestId.current;
     const forAdmin = isAdmin;
     // Wave B.3 — single read-only RPC replaces 4 separate fetches + JS reduce.
@@ -428,6 +430,21 @@ export default function InventoryPage() {
     setInventoryFailed(false);
     setLoading(false);
   }, [isAdmin, toast]);
+  const newestLoad = useRef<Promise<void>>(Promise.resolve());
+  const fetchInventory = useCallback(() => {
+    const load = loadInventory();
+    newestLoad.current = load;
+    return load;
+  }, [loadInventory]);
+  /** Resolves once the newest list is on the page: a load that a newer one overtook returns early, with nothing shown. */
+  const reloadStock = async () => {
+    fetchInventory();
+    let load;
+    do {
+      load = newestLoad.current;
+      await load;
+    } while (load !== newestLoad.current);
+  };
 
   // An earlier add the server has just confirmed belongs in the list behind the window.
   useEffect(() => {
@@ -487,6 +504,7 @@ export default function InventoryPage() {
     setHolds(holdRows);
     setHoldsFailed(false);
   }, [toast]);
+  useStockChanged(useCallback(() => { fetchInventory(); fetchHolds(); }, [fetchInventory, fetchHolds]));
 
   useEffect(() => {
     const recovered = receivePoIntent.unresolvedIntent;
@@ -639,7 +657,7 @@ export default function InventoryPage() {
     setAddReorderPoint('');
     setAddMinStock('');
     setProductSearch('');
-    setAddedThenDeleted(false);
+    setAddedThenDeletedId(null);
     addVisitRef.current = { busy: false };
     setAddOpen(true);
   };
@@ -883,12 +901,7 @@ export default function InventoryPage() {
     setStockActions((prev) => (prev.some((other) => other.recordId === action.recordId) ? prev : [...prev, line]));
   };
 
-  const endStockAction = (lineId: string, settled: boolean) => {
-    setStockActions((prev) => prev.filter((action) => action.lineId !== lineId));
-    if (!settled) return;
-    fetchInventory();
-    fetchHolds();
-  };
+  const endStockAction = (lineId: string) => setStockActions((prev) => prev.filter((action) => action.lineId !== lineId));
 
   const handleReleaseHold = (hold: HoldWithRelations) => startStockAction({
     kind: 'release',
@@ -905,7 +918,11 @@ export default function InventoryPage() {
       const late = outcome.status === 'refused_after_leaving';
       toast('error', refusalText(outcome, late ? `new inventory record for "${productName}"` : 'inventory record'), { sticky: late });
     }
-    if (outcome.status !== 'saved' && outcome.status !== 'saved_after_leaving') return;
+    if (outcome.status !== 'saved' && outcome.status !== 'saved_after_leaving') {
+      // The page now says to check the inventory list, so that list has to be current.
+      if (outcome.status === 'unknown' || ('unsure' in outcome && outcome.unsure)) announceStockChanged();
+      return;
+    }
 
     // A repeated request gets its first answer, however old: the row may have been deleted since.
     // Until that is known, no new add: a window opened meanwhile waits too, unless it was already open for something else.
@@ -916,7 +933,7 @@ export default function InventoryPage() {
     if (!userId || !isSignedInAs(userId)) return;
     if (windowOpen()) {
       if (gone) {
-        setAddedThenDeleted(true);
+        setAddedThenDeletedId(addProductId);
       } else {
         toast('success', 'Inventory record added');
         closeAddModal();
@@ -926,7 +943,7 @@ export default function InventoryPage() {
     } else {
       toast('success', `Inventory record added: ${productName}`);
     }
-    fetchInventory();
+    announceStockChanged();
   };
 
   /** One press at a time per window, through the check that follows the add. */
@@ -982,7 +999,7 @@ export default function InventoryPage() {
       p_reorder_point: reorderPoint != null && reorderPoint >= 0 ? reorderPoint : undefined,
       p_min_stock_level: minStock != null && minStock >= 0 ? minStock : undefined,
     };
-    setAddedThenDeleted(false);
+    setAddedThenDeletedId(null);
     await pressAdd(() => addSave.run({
       content: args,
       confirmed,
@@ -1248,7 +1265,7 @@ export default function InventoryPage() {
   // does it all in one transaction with FOR UPDATE on the inventory row.
   const handleDelete = (inventoryId: string) => {
     if (stockActions.some((action) => action.recordId === inventoryId)) {
-      toast('info', 'This item is already being deleted. See the top of the page.');
+      toast('info', 'A delete of this item is not settled yet. See the top of the page.');
       return;
     }
     const row = inventory.find((item) => item.id === inventoryId);
@@ -1584,7 +1601,7 @@ export default function InventoryPage() {
   const holdPickerProducts = createHoldIntent.isIntentLocked ? filteredProducts : filteredProducts.filter((product) => product.is_active);
 
   // First in both views, so React keeps the lines (and their requests) while the page swaps between them.
-  const stockActionLines = <StockActionLines actions={stockActions} userId={profile?.id ?? ''} onEnd={endStockAction} reloadStock={fetchInventory} />;
+  const stockActionLines = <StockActionLines actions={stockActions} userId={profile?.id ?? ''} onEnd={endStockAction} reloadStock={reloadStock} />;
 
   if (loading) {
     return (
@@ -1959,7 +1976,7 @@ export default function InventoryPage() {
                               disabled={stockActions.some((action) => action.recordId === hold.id)}
                               className="text-xs text-red-600 hover:text-red-700 font-medium disabled:opacity-50"
                             >
-                              {stockActions.some((action) => action.recordId === hold.id) ? 'Releasing...' : 'Release'}
+                              {stockActions.some((action) => action.recordId === hold.id) ? 'See top of page' : 'Release'}
                             </button>
                           )}
                         </td>
@@ -2307,7 +2324,7 @@ export default function InventoryPage() {
             whereToCheck="the inventory list"
             earlierSaved={() => 'The last inventory record you added went through. Check the inventory list before you add it again.'}
           />
-          {addedThenDeleted && (
+          {addedThenDeletedId !== null && addedThenDeletedId === addProductId && (
             <p role="alert" className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-800">
               This was added to inventory, but someone has deleted it since. Press Add Inventory only if you want to add it again.
             </p>

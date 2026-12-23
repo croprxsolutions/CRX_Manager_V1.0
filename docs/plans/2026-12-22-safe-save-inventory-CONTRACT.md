@@ -47,7 +47,7 @@ One migration, after the trial's. No table, column, policy, scheduled job or fla
 - A release answered `already_released` carries no id, so the page adds the hold it asked about before handing the reply to the hook. That answer writes nothing and stores no receipt; if it is lost, **Try again** gets it again.
 - **Try again** on a delete first reads the row, under the same lock as the send.
   - Same quantity as the person confirmed, or no row: the same request is sent again, and the database answers with its receipt or its refusal.
-  - Another quantity: nothing is sent, a message says so and stays until dismissed, and the line stays until stock has reloaded, so that a new delete shows the new quantity.
+  - Another quantity: nothing is sent, a message says so and stays until dismissed, and the line stays until stock has reloaded, so that a new delete shows the new quantity. If a newer reload overtakes that one, the line waits for the newer one. If stock has not reloaded after 15 seconds, **Try again** and **Dismiss** come back.
   - The read fails: nothing is sent and the line stays.
 
 ## State and failure
@@ -66,9 +66,12 @@ One migration, after the trial's. No table, column, policy, scheduled job or fla
 - After a reload, or when only a later check could tell, Release and Delete say nothing: the list is the answer. A hold or item still listed can be pressed again as a new request.
 - Two admins: the second release is told it was already released; the second delete is told the row was not found, or that the stock is being changed if both land at once.
 - Signing in as someone else empties the list of lines and closes the Add window; nothing of the first person's is shown.
+- Every message that sends the person to a list also reads that list again, and so does **Dismiss**. The Inventory page that is open does the reading, also when the save was started on an earlier visit to it.
 - The success message is about the request. If the reload that follows fails, the page shows its usual load error.
 
 **Accepted limits**
+- Reloading the browser in the few seconds while a repeated add is checked for "deleted since" loses that message; the same add pressed again is then a new one.
+- An open delete window keeps the quantity it was opened with, also when the list behind it reloads.
 - The trial's: one remembered add per tab, ten minutes, and an add delayed on the network for longer than that.
 - After the page has said that the last add went through, an add with other content is a new add, without another question.
 - "Add anyway" is the person's choice: if the first add then lands for the same product, the second is refused with "already exists".

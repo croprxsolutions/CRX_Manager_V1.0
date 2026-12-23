@@ -39,7 +39,9 @@ interface DatePickerProps {
   disabled?: boolean;
   presets?: DatePreset[];
   /** True while some part (month, day or year) is blank. The field keeps its last whole date until every part is
-   *  blank, so a form that acts on `value` should hold off while this is true. */
+   *  blank, so a form that acts on `value` should hold off while this is true. A parent that resets `value` to the
+   *  same date while the picker stays mounted does not refill a blank part; remount it (a `key`) to reset.
+   *  ponytail: only the Statement dialog opts in and it unmounts on close; add a reset hook if a form needs one. */
   onIncompleteChange?: (incomplete: boolean) => void;
 }
 
@@ -112,7 +114,8 @@ export default function DatePicker({
   const min = safeParse(minValue);
   const max = safeParse(maxValue);
   const todayChicago = today(BUSINESS_TZ);
-  const activePreset = presets?.find((p) => p.value === value);
+  const [blank, setBlank] = useState(false);
+  const activePreset = blank ? undefined : presets?.find((p) => p.value === value);
 
   return (
     <I18nProvider locale="en-US">
@@ -153,7 +156,12 @@ export default function DatePicker({
                 segment={segment}
                 className="px-0.5 rounded outline-none tabular-nums data-[placeholder]:text-gray-500 data-[focused]:bg-crx-green data-[focused]:text-white"
               />
-              {segment.type === 'year' && onIncompleteChange && <IncompleteWatch onChange={onIncompleteChange} />}
+              {segment.type === 'year' && onIncompleteChange && <IncompleteWatch
+                  onChange={(incomplete) => {
+                    setBlank(incomplete);
+                    onIncompleteChange(incomplete);
+                  }}
+                />}
             </>
           )}
         </DateInput>

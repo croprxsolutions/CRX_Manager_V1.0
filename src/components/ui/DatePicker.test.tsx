@@ -87,6 +87,7 @@ describe('DatePicker', () => {
     fireEvent.keyDown(day(), { key: 'Backspace' });
     fireEvent.keyDown(day(), { key: 'Backspace' });
     expect(segs()).toEqual(['9', 'dd', '2027']);
+    expect(screen.queryByText('Third')).toBeNull(); // no preset badge on a part-blank date
     fireEvent.click(screen.getByRole('button', { name: /calendar/i }));
     fireEvent.click(screen.getByRole('button', { name: 'Third' }));
     expect(segs()).toEqual(['9', '3', '2027']);

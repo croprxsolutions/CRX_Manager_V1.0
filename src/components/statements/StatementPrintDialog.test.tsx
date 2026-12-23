@@ -75,7 +75,7 @@ describe('StatementPrintDialog', () => {
     fireEvent.keyDown(day(), { key: 'Backspace' });
     expect(segments()[1]).toBe('dd');
     expect(download()).toBeDisabled();
-    expect(screen.getByText('Fill in the whole date to download.')).toBeInTheDocument();
+    expect(screen.getByRole('status')).toHaveTextContent('Fill in the whole date to download.');
     fireEvent.click(download());
     expect(defaultProps.onGenerate).not.toHaveBeenCalled();
     fireEvent.keyDown(day(), { key: 'ArrowUp' });
@@ -88,6 +88,28 @@ describe('StatementPrintDialog', () => {
       mode: expect.any(String),
       as_of_date: `${y}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`,
     });
+  });
+
+  it.each(['month', 'year'])('a blank %s also turns Download off', (type) => {
+    render(<StatementPrintDialog {...defaultProps} />);
+    const seg = () => screen.getAllByRole('spinbutton').find((s) => s.getAttribute('data-type') === type)!;
+    for (let i = 0; i < 5 && /\d/.test(seg().textContent ?? ''); i++) fireEvent.keyDown(seg(), { key: 'Backspace' });
+    expect(seg().textContent).not.toMatch(/\d/);
+    expect(screen.getByRole('button', { name: /download pdf/i })).toBeDisabled();
+  });
+
+  it('Cancel with a blank part, then reopen: the whole default date is back and Download works', () => {
+    const { rerender } = render(<StatementPrintDialog {...defaultProps} />);
+    const day = () => screen.getAllByRole('spinbutton').find((s) => s.getAttribute('data-type') === 'day')!;
+    fireEvent.keyDown(day(), { key: 'Backspace' });
+    fireEvent.keyDown(day(), { key: 'Backspace' });
+    expect(segments()[1]).toBe('dd');
+    fireEvent.click(screen.getByRole('button', { name: /^cancel$/i }));
+    rerender(<StatementPrintDialog {...defaultProps} open={false} />);
+    rerender(<StatementPrintDialog {...defaultProps} open />);
+    expect(segments()).toEqual(['1', '15', '2026']);
+    fireEvent.click(screen.getByRole('button', { name: /download pdf/i }));
+    expect(defaultProps.onGenerate).toHaveBeenLastCalledWith({ mode: 'summary', as_of_date: '2026-01-15' });
   });
 
   it('calls onClose when Cancel clicked', () => {

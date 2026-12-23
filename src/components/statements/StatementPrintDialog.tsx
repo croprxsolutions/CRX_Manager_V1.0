@@ -88,6 +88,7 @@ export default function StatementPrintDialog({
             helper={dateIncomplete ? 'Fill in the whole date to download.' : 'Open invoices, payments and credits up to the end of this day.'}
           />
         </fieldset>
+        <p role="status" className="sr-only">{dateIncomplete ? 'Fill in the whole date to download.' : ''}</p>
 
         <div className="flex flex-col-reverse gap-2 pt-2 md:flex-row md:justify-end md:gap-3">
           <Button variant="ghost" className="min-h-11 md:min-h-0" onClick={onClose} disabled={loading}>Cancel</Button>

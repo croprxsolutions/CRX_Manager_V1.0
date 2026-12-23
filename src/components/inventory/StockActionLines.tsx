@@ -102,7 +102,7 @@ function StockActionLine({ action, userId, onEnd, reloadStock, keepFocus }: Line
   const settle = (outcome: SafeSaveOutcome) => {
     if (outcome.status === 'stopped' || outcome.status === 'ask_first') return;
     // Every other outcome sends the person to the lists or changes them, so they are read again.
-    announceStockChanged();
+    announceStockChanged(outcome.status === 'saved' || outcome.status === 'saved_after_leaving');
     const report = (error: unknown) => {
       if (action.kind === 'delete') {
         Sentry.captureException(error, { tags: { source: 'critical_action', action: words.operation } });
@@ -166,7 +166,7 @@ function StockActionLine({ action, userId, onEnd, reloadStock, keepFocus }: Line
 
   const dismiss = () => {
     keepFocus();
-    announceStockChanged();
+    announceStockChanged(false);
     onEnd(action.lineId);
   };
 
@@ -200,7 +200,7 @@ export default function StockActionLines({ actions, userId, onEnd, reloadStock }
   const keepFocus = () => areaRef.current?.focus();
   return (
     // Always on the page, so a screen reader announces a line that appears or changes inside it.
-    <div role="status" ref={areaRef} tabIndex={-1} className="outline-none">
+    <div role="status" ref={areaRef} tabIndex={-1}>
       {actions.length > 0 && (
         <ul aria-label="Stock changes in progress" className="mb-4 space-y-2">
           {actions.map((action) => <StockActionLine key={action.lineId} action={action} userId={userId} onEnd={onEnd} reloadStock={reloadStock} keepFocus={keepFocus} />)}

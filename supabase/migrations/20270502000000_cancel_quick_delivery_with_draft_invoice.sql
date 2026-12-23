@@ -126,8 +126,8 @@ BEGIN
   IF v_delivery.order_id IS NOT NULL THEN
     SELECT role INTO v_invoice_role FROM profiles WHERE id = v_actor;
     IF v_invoice_role NOT IN ('admin', 'office') OR v_invoice_role IS NULL THEN
-      -- Posted ones are locked too, so an admin cannot unpost one between this check and the cancel below.
-      PERFORM 1 FROM invoices WHERE order_id = v_delivery.order_id AND status IN ('draft', 'unposted', 'posted') AND invoice_type <> 'credit_memo' AND deleted_at IS NULL ORDER BY id FOR UPDATE;
+      -- Posted and overdue ones are locked too (both can be unposted), so an admin cannot unpost one between this check and the cancel below.
+      PERFORM 1 FROM invoices WHERE order_id = v_delivery.order_id AND status IN ('draft', 'unposted', 'posted', 'overdue') AND invoice_type <> 'credit_memo' AND deleted_at IS NULL ORDER BY id FOR UPDATE;
       PERFORM 1
         FROM invoices i
        WHERE i.order_id = v_delivery.order_id AND i.status IN ('draft', 'unposted') AND i.invoice_type <> 'credit_memo' AND i.deleted_at IS NULL
@@ -418,7 +418,7 @@ DO $postflight$
 DECLARE
   v_oid oid := to_regprocedure('public._cancel_delivery_replay_impl_20261015(uuid,text,uuid,text)');
 BEGIN
-  IF (SELECT md5(replace(prosrc, chr(13), '')) FROM pg_proc WHERE oid = v_oid) IS DISTINCT FROM 'd9d06197e1d860c0ead224940c3a087e'
+  IF (SELECT md5(replace(prosrc, chr(13), '')) FROM pg_proc WHERE oid = v_oid) IS DISTINCT FROM '444c9e000457ce850abf7c94b40ea256'
      OR NOT (SELECT prosecdef FROM pg_proc WHERE oid = v_oid)
      OR (SELECT proowner FROM pg_proc WHERE oid = v_oid) IS DISTINCT FROM 'postgres'::regrole
      OR (SELECT proconfig FROM pg_proc WHERE oid = v_oid) IS DISTINCT FROM ARRAY['search_path=public, pg_temp']::text[]

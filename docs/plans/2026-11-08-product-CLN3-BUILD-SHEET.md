@@ -2,7 +2,7 @@
 
 **Status: BUILT 2026-11-09 (Mason: "ok start the work"); decisions in section 9.** This sheet turns CLN-3 of `docs/plans/2026-10-29-product-GRAND-PLAN.md` (Stage 8, section 6; order item 7 in section 8) into one package that can be built, in the format of `docs/plans/2026-11-04-product-stage2-BUILD-SHEET.md`. Nothing here authorizes building; the package starts when Mason says so.
 
-**The grand plan's whole requirement:** "a report lists every product name whose brands in brackets disagree with its brand rows, and changes nothing." The problem it closes is B-16 (`docs/plans/2026-08-18-product-data-model-MASTER-RECORD.md` (removed 2026-12-23, [old copy](https://github.com/croprxsolutions/CRX_Manager_V1.0/blob/3b63191458ad159cf7718e2b4454d6e63036d160/docs/plans/2026-08-18-product-data-model-MASTER-RECORD.md))): one product name carries the acceptable brands in brackets, and since August the brand list also lives in rows (`docs/plans/2026-08-19-product-data-model-BUILD-PLAN.md`, B-16 row: "name↔row drift is unaddressed and needs its own check").
+**The grand plan's whole requirement:** "a report lists every product name whose brands in brackets disagree with its brand rows, and changes nothing." The problem it closes is B-16 (`docs/plans/2026-08-18-product-data-model-MASTER-RECORD.md`): one product name carries the acceptable brands in brackets, and since August the brand list also lives in rows (`docs/plans/2026-08-19-product-data-model-BUILD-PLAN.md`, B-16 row: "name↔row drift is unaddressed and needs its own check").
 
 **Where this sheet and the grand plan disagree**, this sheet wins for CLN-3 *how*; the grand plan wins on order and on Mason's settled decisions. Section 2 lists each difference.
 

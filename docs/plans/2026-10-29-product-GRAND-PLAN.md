@@ -27,7 +27,7 @@ It doesn't replace the detailed documents. It says:
 | `docs/plans/2026-10-22-product-brands-step1-PLAN.md` | Brands and the delivered brand (To-Do 2.8) |
 | `docs/plans/2026-08-18-product-data-model-PRD.md` (removed 2026-12-23, [old copy](https://github.com/croprxsolutions/CRX_Manager_V1.0/blob/3b63191458ad159cf7718e2b4454d6e63036d160/docs/plans/2026-08-18-product-data-model-PRD.md)) | August requirements for every phase (sections 6 and 9) |
 | `docs/plans/2026-08-19-product-data-model-BUILD-PLAN.md` | August design: decisions D-A to D-AA, WP-0 to WP-5, section 4 (later phases), section 6 (43 issues) |
-| `docs/plans/2026-08-18-product-data-model-MASTER-RECORD.md` (removed 2026-12-23, [old copy](https://github.com/croprxsolutions/CRX_Manager_V1.0/blob/3b63191458ad159cf7718e2b4454d6e63036d160/docs/plans/2026-08-18-product-data-model-MASTER-RECORD.md)) | August reasoning |
+| `docs/plans/2026-08-18-product-data-model-MASTER-RECORD.md` | August reasoning |
 | `docs/manual/DECISION_LOG.md` | Mason's settled answers (2026-08 and 2026-10-28 entries) |
 
 **Words used below.**

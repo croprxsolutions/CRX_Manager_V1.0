@@ -210,6 +210,7 @@ Deferred: <items with homes>
 Feature work lands in `staging`; `main` takes only the weekly release and hotfixes. Both merge guards give a staging merge the same gates as a main merge and refuse an agent's merge into `main`.
 
 - **Every feature PR targets `staging`**, migrations included; all steps above apply.
+- **Field work targets `Dev`** (Max and Mason, 2026-12-23): cut the branch from `origin/Dev`, open with `gh pr create --base Dev`, same CI and reviews. No agent merges into `Dev`, or moves `Dev` into `staging`, until Max and Mason settle who lands it. `Dev` has no database job and no staging proof.
 - **Sol's base** (moved from `AGENTS.md`): Sol reviews a feature branch against `origin/staging` (hotfix/release: `origin/main`), and the PR's base must contain the commit Sol reviewed against. A migration's live apply needs a Sol proof bound to its exact head: a full review, or one carried forward after a clean merge of `main` (Mason, 2026-11-03; `docs/reference/sol-proof-mechanics.md`).
 - **The release PR is the one exception** (Mason, 2026-12-17): its live applies need no Sol proof on `release/next`'s head. Its PRs had theirs before staging, and every migration still needs its apply proofs. A hotfix is not excepted.
 - **Reviews cover the branch's own changes** (`origin/staging...HEAD`). A finding in someone else's staging code is theirs; say so in the PR.

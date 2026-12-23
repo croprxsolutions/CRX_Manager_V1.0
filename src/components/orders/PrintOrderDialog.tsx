@@ -81,7 +81,8 @@ function PrintOptions({ defaultShowManufacturer, getSummaryData, getPickListData
           ? await generateOrderSummaryPdf(await summaryData(), options)
           : await generatePickListPdf(await pickData(), options);
         if (cancelled) return;
-        setBlob((prev) => ({ pdf: doc.output('blob'), title: kind === 'summary' ? 'Order summary' : 'Pick list', seq: (prev?.seq ?? 0) + 1 }));
+        const pdf = doc.output('blob'); // inside the try: a failed build shows the load-failed state
+        setBlob((prev) => ({ pdf, title: kind === 'summary' ? 'Order summary' : 'Pick list', seq: (prev?.seq ?? 0) + 1 }));
         setPreview('ready');
       } catch (err: unknown) {
         if (cancelled) return;

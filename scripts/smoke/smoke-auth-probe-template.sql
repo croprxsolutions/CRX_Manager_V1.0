@@ -54,7 +54,7 @@
 -- ---------------------------------------------------------------------------
 -- WORKED EXAMPLE below: draw_down_quote(p_quote_id uuid, p_draws jsonb,
 --   p_performed_by uuid DEFAULT NULL, p_idempotency_key text DEFAULT NULL,
---   p_below_cost_reason text DEFAULT NULL)
+--   p_below_cost_reason text DEFAULT NULL, p_expected_row_version bigint DEFAULT NULL)
 -- Pending post-cutover order: barrier -> AUTH_REQUIRED -> ACTOR_MISMATCH -> role
 -- gate (admin, sales_rep, is_active) -> key required -> payload validation ->
 -- intent replay -> live quote FOR UPDATE -> governed money/inventory call.

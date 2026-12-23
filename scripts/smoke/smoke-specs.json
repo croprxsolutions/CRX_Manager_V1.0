@@ -1762,7 +1762,7 @@
       "chain": "smoke-planned-holds-drawn-sync.sql",
       "container_only": true,
       "container_prover": "prove-draw-down-quote-intent-binding.mjs",
-      "description": "CONTAINER ONLY pending-apply planned-hold/post-tier-split restore chain: active holds always equal booked − drawn per product after create_planned_holds and save_quote (Draft/Revise/Present), with FIFO consumption so per-item expiry (needed_by+14d) follows the still-reserved tail; rebuild-after-draw no longer re-reserves drawn quantity. A drawn booking's post-cutover restore_quote_version refusal is pinned to QUOTE_RESTORE_BLOCKED_BY_DRAW and leaves synchronized holds unchanged; is_planned switched off + save releases all holds server-side. Run only through prove-draw-down-quote-intent-binding.mjs after the pending cutover sequence; live still has the earlier restore behavior.",
+      "description": "CONTAINER ONLY pending-apply planned-hold/post-tier-split restore chain: active holds always equal booked − drawn per product after create_planned_holds and save_quote (Draft/Revise/Present), with the latest-needed units consumed first and per-item expiry (needed_by+14d) following what is still reserved; rebuild-after-draw no longer re-reserves drawn quantity. A drawn booking's post-cutover restore_quote_version refusal is pinned to QUOTE_RESTORE_BLOCKED_BY_DRAW and leaves synchronized holds unchanged; clearing the booking level on every section + save releases all holds server-side. Run only through prove-draw-down-quote-intent-binding.mjs after the pending cutover sequence; live still has the earlier restore behavior.",
       "covers": [
         "create_planned_holds",
         "release_planned_holds",

@@ -3,8 +3,9 @@
  * Runs every smoke chain that names this file as its "container_prover" in smoke-specs.json.
  * Those chains create orders, quotes or invoices. A rollback does not give a document number back, so against the live
  * database each run would leave a gap in the real numbering; they are container_only and run here instead.
- * Builds the production baseline plus every migration in this checkout (Docker, no network), adds invented people and
- * one stocked product, then runs each chain in its own transaction. Removes only the container it made.
+ * Builds the real schema through undo-paths/harness.mjs (production baseline, then this checkout's migrations except the
+ * few that file lists as skipped) in a container with no network. Adds invented people and two products, one of them
+ * without a stock row, then runs each chain in its own transaction. Removes only the container it made.
  * Run: node scripts/smoke/prove-smoke-chains-real-schema.mjs   (needs Docker). Prints SMOKE_CHAINS_PROOF_PASS.
  */
 import { readFileSync } from 'node:fs';
@@ -27,7 +28,8 @@ try {
       ('${id('c1')}', '[PROVER] Farm', true), ('${id('c2')}', '[PROVER] Landlord', true);
     INSERT INTO public.products (id, product_name, sku, product_form, inventory_unit, unit_size, rate_unit, container_unit,
         current_cost, tier1_price, tier2_price, tier3_price, pricing_version, is_active)
-      VALUES ('${id('f1')}', '[PROVER] Herbicide', 'PROVER-1', 'liquid', 'gal', 'gal', 'oz', 'gal', 24, 30, 30, 30, 1, true);
+      VALUES ('${id('f1')}', '[PROVER] Herbicide', 'PROVER-1', 'liquid', 'Gal', 'gal', 'oz', 'Gal', 6, 10, 10, 10, 1, true),
+             ('${id('f2')}', '[PROVER] No Stock Row', 'PROVER-2', 'liquid', 'Gal', 'gal', 'oz', 'Gal', 7, 10, 10, 10, 1, true);
     INSERT INTO public.warehouses (name, is_active) SELECT 'Main Warehouse', true
       WHERE NOT EXISTS (SELECT 1 FROM public.warehouses WHERE name = 'Main Warehouse');
     INSERT INTO public.inventory (product_id, location, unit_size, quantity_available, quantity_prebooked, quantity_on_order)

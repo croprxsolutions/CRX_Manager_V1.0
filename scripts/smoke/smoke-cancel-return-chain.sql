@@ -4,7 +4,7 @@
 -- THE CHAIN:
 --   create_return -> approve_return -> receive_return -> failed active delete
 --   probes -> failed NULL/forged actor cancel probes -> cancel_return ->
---   idempotent replay.
+--   idempotent replay. The 7 units are first delivered and their invoice posted.
 --
 -- PASS contract: execute this whole file as ONE statement. It must terminate
 -- with error text containing SMOKE_PASS_ROLLBACK. Any other error is a failure.
@@ -17,9 +17,12 @@ DECLARE
   v_customer_id uuid;
   v_product_id uuid;
   v_inventory_id uuid;
+  v_pricing jsonb;
   v_order_id uuid;
   v_order_item_id uuid;
   v_return_id uuid;
+  v_delivery uuid;
+  v_photo uuid;
   v_res jsonb;
   v_res_replay jsonb;
   v_qty numeric;
@@ -54,8 +57,24 @@ BEGIN
   VALUES ('[SMOKE] Cancel Return Product ' || v_suffix, 'liquid', 'Gal')
   RETURNING id INTO v_product_id;
 
+  -- A sale line needs a cost basis (COST_BASIS_REQUIRED): price the product the governed way.
+  v_pricing := preview_product_pricing_changes('product_page', NULL,
+    jsonb_build_array(jsonb_build_object(
+      'product_id', v_product_id,
+      'row_version', (SELECT pricing_version FROM products WHERE id = v_product_id),
+      'pricing_mode', 'price_driven', 'new_cost', '6.00',
+      'tier1_price', '10.00', 'tier2_price', '10.00', 'tier3_price', '10.00'
+    )), v_admin, 'smk-cancel-return-' || v_suffix || '-cost-preview');
+  IF v_pricing->>'status' IS DISTINCT FROM 'previewed'
+     OR (v_pricing->>'apply_allowed')::boolean IS DISTINCT FROM true THEN
+    RAISE EXCEPTION 'SMOKE_SETUP: governed cost preview refused: %', v_pricing;
+  END IF;
+  PERFORM apply_product_pricing_change_set(
+    (v_pricing->>'change_set_id')::uuid, v_pricing->>'request_fingerprint', v_admin,
+    'smk-cancel-return-' || v_suffix || '-cost-apply');
+
   INSERT INTO inventory (product_id, location, quantity_available)
-  VALUES (v_product_id, 'Main Warehouse', 100)
+  VALUES (v_product_id, 'Main Warehouse', 107)
   RETURNING id INTO v_inventory_id;
 
   INSERT INTO orders (order_number, customer_id, salesman_id)
@@ -67,9 +86,46 @@ BEGIN
     unit_size, total_price, quantity_delivered, quantity_remaining
   ) VALUES (
     v_order_id, v_product_id, '[SMOKE] Cancel Return Product ' || v_suffix,
-    10, 7, 'gal', 70, 7, 0
+    10, 7, 'gal', 70, 0, 7
   )
   RETURNING id INTO v_order_item_id;
+
+  -- A return comes off delivered units (20270409110000 and 20270409120000): deliver all 7 the way the app does,
+  -- which draws the warehouse from 107 to the 100 the rest of the chain starts from.
+  INSERT INTO deliveries (delivery_number, order_id, customer_id, scheduled_date, status, created_by)
+  VALUES ('SMK-CANCEL-RETURN-D-' || v_suffix, v_order_id, v_customer_id,
+    (now() AT TIME ZONE 'America/Chicago')::date, 'scheduled', v_admin)
+  RETURNING id INTO v_delivery;
+  INSERT INTO delivery_items (delivery_id, order_item_id, product_id, quantity, quantity_delivered, unit_size)
+  VALUES (v_delivery, v_order_item_id, v_product_id, 7, 7, 'gal');
+  UPDATE deliveries SET status = 'in_progress' WHERE id = v_delivery;
+  INSERT INTO storage.objects (bucket_id, name, owner_id, metadata)
+  VALUES ('delivery-photos', 'delivery-photos/' || v_delivery || '/ticket.jpg', v_admin::text,
+    '{"size": 1024, "mimetype": "image/jpeg"}'::jsonb);
+  -- 20270315083100: a ticket photo is refused unless it was saved with the lines the screen showed. The column is
+  -- missing on older proof schemas, which take the second insert.
+  IF EXISTS (SELECT 1 FROM information_schema.columns
+             WHERE table_schema = 'public' AND table_name = 'delivery_photos' AND column_name = 'lines_seen') THEN
+    INSERT INTO delivery_photos (delivery_id, storage_path, image_url, uploaded_by, caption, sort_order, lines_seen)
+    VALUES (v_delivery, 'delivery-photos/' || v_delivery || '/ticket.jpg', 'x', v_admin, 'Signed paper delivery ticket', 1,
+      (SELECT jsonb_agg(jsonb_build_object('order_item_id', di.order_item_id, 'product_id', di.product_id,
+              'quantity', di.quantity, 'delivered', di.quantity))
+         FROM delivery_items di WHERE di.delivery_id = v_delivery))
+    RETURNING id INTO v_photo;
+  ELSE
+    INSERT INTO delivery_photos (delivery_id, storage_path, image_url, uploaded_by, caption, sort_order)
+    VALUES (v_delivery, 'delivery-photos/' || v_delivery || '/ticket.jpg', 'x', v_admin, 'Signed paper delivery ticket', 1)
+    RETURNING id INTO v_photo;
+  END IF;
+  PERFORM complete_delivery(v_delivery, '[SMOKE] Receiver', v_admin, NULL, NULL, NULL,
+    'smk-cancel-return-' || v_suffix || '-deliver', now(), 'paper_ticket', v_photo::text);
+  SELECT quantity_available INTO v_qty FROM inventory WHERE id = v_inventory_id;
+  IF v_qty IS DISTINCT FROM 100 THEN
+    RAISE EXCEPTION 'SMOKE_SETUP: inventory after delivery = %, expected 100', v_qty;
+  END IF;
+  -- The delivery drafted an invoice; units on a draft cannot be returned (RETURN_UNITS_ON_DRAFT), so post it.
+  PERFORM post_invoice(i.id, _invoice_post_version(i.id), 'smk-cancel-return-' || v_suffix || '-post')
+    FROM invoices i WHERE i.order_id = v_order_id AND i.status = 'draft' AND i.deleted_at IS NULL;
 
   v_res := create_return(
     jsonb_build_object(
@@ -166,7 +222,7 @@ BEGIN
      OR v_res->>'status' IS DISTINCT FROM 'cancelled'
      OR COALESCE((v_res->>'was_received')::boolean, false) IS NOT TRUE
      OR COALESCE((v_res->>'reversed_count')::int, -1) <> 1
-     OR COALESCE((v_res->>'reversed_quantity')::bigint, -1) <> 7
+     OR COALESCE((v_res->>'reversed_quantity')::numeric, -1) <> 7
      OR COALESCE((v_res->>'skipped_count')::int, -1) <> 0 THEN
     RAISE EXCEPTION 'SMOKE_FAIL: cancel_return returned %', v_res;
   END IF;

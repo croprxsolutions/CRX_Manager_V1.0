@@ -22,6 +22,12 @@ DECLARE
   v_ledger_count bigint;
   v_receipt jsonb;
 BEGIN
+  -- The prover signs in before running this; anywhere else, sign in as an active admin.
+  IF v_admin IS NULL THEN
+    SELECT id INTO v_admin FROM public.profiles WHERE is_active AND role = 'admin' ORDER BY created_at, id LIMIT 1;
+    PERFORM set_config('request.jwt.claims', json_build_object('sub', v_admin, 'role', 'authenticated')::text, true);
+    PERFORM set_config('request.jwt.claim.sub', v_admin::text, true);
+  END IF;
   IF NOT EXISTS (SELECT 1 FROM public.profiles WHERE id = v_admin AND is_active AND role = 'admin') THEN
     RAISE EXCEPTION 'FAIL: smoke requires the seeded admin';
   END IF;

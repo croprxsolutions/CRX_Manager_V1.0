@@ -83,6 +83,9 @@ DECLARE
   v_stock numeric;
   v_txt text;
   v_fails text := '';
+  -- X9 (20270409120000): a return takes the units on no invoice first and holds them off Bill the rest. Cases 16, 18,
+  -- 20, 23 and 35 assert that where it is applied, and A2's own rule on the older proof schemas.
+  v_x9 boolean := to_regprocedure('public._return_unbilled_first_20270317(uuid,uuid,uuid)') IS NOT NULL;
 BEGIN
   IF to_regclass('public.billing_m4_switch') IS NOT NULL THEN UPDATE public.billing_m4_switch SET enabled = true; END IF;
   SELECT id INTO v_admin FROM profiles WHERE role = 'admin' AND is_active = true ORDER BY created_at LIMIT 1;
@@ -590,6 +593,20 @@ BEGIN
     IF (SELECT extended_cents FROM return_items WHERE return_id = v_ret) <> 23400 THEN
       RAISE EXCEPTION 'the return of 8 is not priced 5 x $46.80 with 3 unbilled';
     END IF;
+    IF v_x9 THEN
+      BEGIN
+        PERFORM create_invoice_for_unbilled_delivery(pg_temp.a2_delivery_of(v_inv), v_admin, 'smk-a2-rest-16' || v_suffix, 'rest_delivery');
+        v_fails := v_fails || ' (16) Bill the rest billed the 3 units an approved return holds;';
+      EXCEPTION WHEN OTHERS THEN
+        IF SQLERRM NOT LIKE 'UNBILLED_SCOPE_CHANGED%' THEN
+          v_fails := v_fails || format(' (16) the held-units refusal is not UNBILLED_SCOPE_CHANGED: %s;', SQLERRM);
+        END IF;
+      END;
+      v_credit := pg_temp.a2_settle(v_admin, v_ret, '16-' || v_suffix);
+      IF v_credit IS DISTINCT FROM 23400 THEN
+        v_fails := v_fails || format(' (16) the return of 8 with 3 never billed credited %s cents, want 23400 (5 x $46.80);', v_credit);
+      END IF;
+    ELSE
     PERFORM create_invoice_for_unbilled_delivery(pg_temp.a2_delivery_of(v_inv), v_admin, 'smk-a2-rest-16' || v_suffix, 'rest_delivery');
     SET CONSTRAINTS ALL IMMEDIATE; SET CONSTRAINTS ALL DEFERRED;
     SELECT id INTO v_inv_b FROM invoices WHERE order_id = v_order AND invoice_type <> 'credit_memo' AND id <> v_inv
@@ -612,6 +629,7 @@ BEGIN
     EXCEPTION WHEN OTHERS THEN
       v_fails := v_fails || format(' (16) once the rest posted, the return of 8 failed: %s;', SQLERRM);
     END;
+    END IF;
   EXCEPTION WHEN OTHERS THEN
     v_fails := v_fails || format(' (16) setup failed: %s;', SQLERRM);
   END;
@@ -649,11 +667,17 @@ BEGIN
     UPDATE invoice_items SET unit_size = 'ea' WHERE invoice_id = v_inv_b AND product_id IS NOT NULL AND charge_type IS NULL;
     BEGIN
       v_ret := pg_temp.a2_return(v_admin, v_customer, v_order, 8, '18-' || v_suffix);
-      IF (SELECT extended_cents FROM return_items WHERE return_id = v_ret) IS DISTINCT FROM 23400 THEN
+      IF v_x9 THEN
+        v_fails := v_fails || ' (18) a return beside a draft line in another unit was accepted (want RETURN_UNITS_ON_DRAFT);';
+      ELSIF (SELECT extended_cents FROM return_items WHERE return_id = v_ret) IS DISTINCT FROM 23400 THEN
         v_fails := v_fails || ' (18) the return of 8 with an ea draft is not 5 x $46.80 and 3 with no credit;';
       END IF;
     EXCEPTION WHEN OTHERS THEN
-      v_fails := v_fails || format(' (18) a draft line in another unit held the return: %s;', SQLERRM);
+      IF NOT v_x9 THEN
+        v_fails := v_fails || format(' (18) a draft line in another unit held the return: %s;', SQLERRM);
+      ELSIF SQLERRM NOT LIKE 'RETURN_UNITS_ON_DRAFT%' THEN
+        v_fails := v_fails || format(' (18) the draft refusal is not RETURN_UNITS_ON_DRAFT: %s;', SQLERRM);
+      END IF;
     END;
   EXCEPTION WHEN OTHERS THEN
     v_fails := v_fails || format(' (18) setup failed: %s;', SQLERRM);
@@ -708,6 +732,21 @@ BEGIN
     v_ret2 := pg_temp.a2_return(v_admin, v_customer, v_order, 3, '20b-' || v_suffix);
     PERFORM receive_return(v_ret2, v_admin, 'smk-a2-rc-20b-' || v_suffix);
     SET CONSTRAINTS ALL IMMEDIATE; SET CONSTRAINTS ALL DEFERRED;
+    IF v_x9 THEN
+      -- the first return of 2 is now the all-unbilled one; the 3 take 1 unbilled unit and both billed ones
+      IF NOT EXISTS (SELECT 1 FROM returns WHERE id = v_ret AND status = 'credited' AND total_credit_cents = 0
+                      AND credit_invoice_id IS NULL AND notes LIKE '%none of these units was billed%') THEN
+        v_fails := v_fails || format(' (20) a return of only unbilled units is %s, want credited at $0 with a note and no memo;',
+          (SELECT status || '/' || total_credit_cents || '/' || coalesce(credit_invoice_id::text, 'no memo') FROM returns WHERE id = v_ret));
+      END IF;
+      PERFORM issue_return_credit(v_ret2, v_admin, 'smk-a2-ic-20b-' || v_suffix);
+      SET CONSTRAINTS ALL IMMEDIATE; SET CONSTRAINTS ALL DEFERRED;
+      IF NOT EXISTS (SELECT 1 FROM returns WHERE id = v_ret2 AND status = 'credited' AND total_credit_cents = 9360
+                      AND credit_invoice_id IS NOT NULL) THEN
+        v_fails := v_fails || format(' (20) a return of 3 with 1 never billed is %s, want credited 9360 with a memo;',
+          (SELECT status || '/' || total_credit_cents || '/' || coalesce(credit_invoice_id::text, 'no memo') FROM returns WHERE id = v_ret2));
+      END IF;
+    ELSE
     BEGIN
       PERFORM issue_return_credit(v_ret2, v_admin, 'smk-a2-ic-20b-' || v_suffix);
       SET CONSTRAINTS ALL IMMEDIATE; SET CONSTRAINTS ALL DEFERRED;
@@ -719,6 +758,7 @@ BEGIN
     EXCEPTION WHEN OTHERS THEN
       v_fails := v_fails || format(' (20) closing a return of only unbilled units failed: %s;', SQLERRM);
     END;
+    END IF;
   EXCEPTION WHEN OTHERS THEN
     v_fails := v_fails || format(' (20) setup failed: %s;', SQLERRM);
   END;
@@ -779,12 +819,20 @@ BEGIN
     UPDATE invoices SET salesman_id = v_rep, created_by = v_rep WHERE id = v_inv;
     PERFORM pg_temp.a2_post(v_inv, '23a-' || v_suffix);
     v_ret := pg_temp.a2_return(v_admin, v_customer, v_order, 8, '23-' || v_suffix);
-    PERFORM create_invoice_for_unbilled_delivery(pg_temp.a2_delivery_of(v_inv), v_admin, 'smk-a2-rest-23' || v_suffix, 'rest_delivery');
-    SET CONSTRAINTS ALL IMMEDIATE; SET CONSTRAINTS ALL DEFERRED;
-    SELECT id INTO v_inv_b FROM invoices WHERE order_id = v_order AND invoice_type <> 'credit_memo' AND id <> v_inv
-       AND deleted_at IS NULL AND status IN ('draft', 'unposted');
-    UPDATE invoices SET salesman_id = v_admin, created_by = v_admin WHERE id = v_inv_b;
-    PERFORM pg_temp.a2_post(v_inv_b, '23b-' || v_suffix);
+    IF v_x9 THEN
+      -- the 3 unbilled are held, so no later invoice can bill them: the invoice it is priced from turns unreadable
+      UPDATE invoices SET salesman_id = v_admin, created_by = v_admin WHERE id = v_inv;
+      IF EXISTS (SELECT 1 FROM invoices WHERE id = v_inv AND (salesman_id = v_rep OR created_by = v_rep)) THEN
+        RAISE EXCEPTION 'the invoice is still the rep''s';
+      END IF;
+    ELSE
+      PERFORM create_invoice_for_unbilled_delivery(pg_temp.a2_delivery_of(v_inv), v_admin, 'smk-a2-rest-23' || v_suffix, 'rest_delivery');
+      SET CONSTRAINTS ALL IMMEDIATE; SET CONSTRAINTS ALL DEFERRED;
+      SELECT id INTO v_inv_b FROM invoices WHERE order_id = v_order AND invoice_type <> 'credit_memo' AND id <> v_inv
+         AND deleted_at IS NULL AND status IN ('draft', 'unposted');
+      UPDATE invoices SET salesman_id = v_admin, created_by = v_admin WHERE id = v_inv_b;
+      PERFORM pg_temp.a2_post(v_inv_b, '23b-' || v_suffix);
+    END IF;
     PERFORM set_config('request.jwt.claims', jsonb_build_object('sub', v_rep, 'role', 'authenticated')::text, true);
     PERFORM set_config('request.jwt.claim.sub', v_rep::text, true);
     BEGIN
@@ -976,6 +1024,20 @@ BEGIN
     IF (SELECT extended_cents FROM return_items WHERE return_id = v_ret2) <> 5000 THEN
       RAISE EXCEPTION 'the return of 2 is not $50 from lot B with 1 unbilled';
     END IF;
+    IF v_x9 THEN
+      BEGIN
+        PERFORM create_invoice_for_unbilled_delivery(pg_temp.a2_delivery_of(v_inv_b), v_admin, 'smk-a2-rest-35' || v_suffix, 'rest_delivery');
+        v_fails := v_fails || ' (35) Bill the rest billed the unit an approved return holds;';
+      EXCEPTION WHEN OTHERS THEN
+        IF SQLERRM NOT LIKE 'UNBILLED_SCOPE_CHANGED%' THEN
+          v_fails := v_fails || format(' (35) the held-unit refusal is not UNBILLED_SCOPE_CHANGED: %s;', SQLERRM);
+        END IF;
+      END;
+      v_credit2 := pg_temp.a2_settle(v_admin, v_ret2, '35b-' || v_suffix);
+      IF v_credit2 IS DISTINCT FROM 5000 THEN
+        v_fails := v_fails || format(' (35) with 1 unit never billed the return credited %s cents, want 5000 (what is left of lot B);', v_credit2);
+      END IF;
+    ELSE
     PERFORM create_invoice_for_unbilled_delivery(pg_temp.a2_delivery_of(v_inv_b), v_admin, 'smk-a2-rest-35' || v_suffix, 'rest_delivery');
     SET CONSTRAINTS ALL IMMEDIATE; SET CONSTRAINTS ALL DEFERRED;
     SELECT id INTO v_txt FROM invoices WHERE order_id = v_order AND invoice_type <> 'credit_memo' AND id NOT IN (v_inv, v_inv_b)
@@ -989,6 +1051,7 @@ BEGIN
     EXCEPTION WHEN OTHERS THEN
       v_fails := v_fails || format(' (35) once the unbilled unit was billed, the return failed: %s;', SQLERRM);
     END;
+    END IF;
   EXCEPTION WHEN OTHERS THEN
     v_fails := v_fails || format(' (35) setup failed: %s;', SQLERRM);
   END;
@@ -1154,7 +1217,8 @@ BEGIN
       RETURNING id INTO v_ret;
     INSERT INTO return_items (return_id, order_item_id, product_id, product_name, quantity, unit, unit_price_cents,
         extended_cents, condition, restock, sort_order, priced_from)
-      SELECT v_ret, oi.id, oi.product_id, oi.product_name, 3, coalesce(oi.unit_size, 'ea'), 0, 0, 'unopened', false, 0, 'invoice_lines'
+      -- 1 unit: all that is still on no invoice beside the returns of 2 and 3 (more would be a billed credit)
+      SELECT v_ret, oi.id, oi.product_id, oi.product_name, 1, coalesce(oi.unit_size, 'ea'), 0, 0, 'unopened', false, 0, 'invoice_lines'
         FROM order_items oi WHERE oi.order_id = v_order;
     BEGIN
       PERFORM issue_return_credit(v_ret, v_admin, 'smk-a2-ic-40d-' || v_suffix);

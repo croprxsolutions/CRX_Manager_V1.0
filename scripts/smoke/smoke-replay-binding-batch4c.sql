@@ -222,7 +222,11 @@ BEGIN
     format('SELECT public.cancel_purchase_order(%L, %L, %L, %L)', v_po[3], 'Cancelled', v_admin_b, v_key), 'IDEMPOTENCY_ACTOR_MISMATCH');
   PERFORM pg_temp.b4c_as(v_low);
   PERFORM pg_temp.b4c_refused('cancel_purchase_order answered an applicator',
-    format('SELECT public.cancel_purchase_order(%L, %L, %L, %L)', v_po[3], 'Cancelled', v_low, v_key), 'INSUFFICIENT_ROLE: only admins or sales reps%');
+    format('SELECT public.cancel_purchase_order(%L, %L, %L, %L)', v_po[3], 'Cancelled', v_low, v_key),
+    -- 20270429170100 let Office staff cancel and reworded the refusal; the prover's older schema has no Office role.
+    CASE WHEN to_regprocedure('public.is_office()') IS NOT NULL
+      THEN 'INSUFFICIENT_ROLE: only active admins, sales reps, or Office staff with Purchase Orders access can cancel%'
+      ELSE 'INSUFFICIENT_ROLE: only admins or sales reps%' END);
   PERFORM pg_temp.b4c_as(v_admin);
   PERFORM pg_temp.b4c_replays('cancel_purchase_order', format('SELECT public.cancel_purchase_order(%L, %L, %L, %L)', v_po[3], 'Cancelled', v_admin, v_key), v_res);
   PERFORM pg_temp.b4c_refused('cancel_purchase_order ran without an idempotency key',

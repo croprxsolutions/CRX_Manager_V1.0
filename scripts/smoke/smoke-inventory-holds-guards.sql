@@ -31,6 +31,7 @@ DECLARE
   v_constraint text;
   v_review jsonb;
   v_receipt uuid;
+  v_customer uuid;
 BEGIN
   SELECT p.id INTO v_admin FROM public.profiles p WHERE p.role = 'admin' AND p.is_active ORDER BY p.created_at LIMIT 1;
   IF v_admin IS NULL THEN
@@ -138,9 +139,11 @@ BEGIN
               WHERE resolved_at IS NULL AND alert_type IN ('stuck_job_hold', 'orphan_quote_hold')) THEN
     RAISE EXCEPTION 'SMOKE_FAIL: (c) an unresolved stuck_job_hold / orphan_quote_hold alert already exists';
   END IF;
-  INSERT INTO public.inventory_holds (product_id, quantity, hold_type, source_id, notes, created_by, is_active)
-  VALUES (v_plain, 2, 'job', gen_random_uuid(), '[E2E] smoke stuck job hold', v_admin, true),
-         (v_plain, 3, 'crop_program', gen_random_uuid(), '[E2E] smoke orphan program hold', v_admin, true);
+  -- 20270201120000: an active hold built from a job or quote names its customer.
+  INSERT INTO public.customers (farm_name) VALUES ('[E2E] smoke holds farm') RETURNING id INTO v_customer;
+  INSERT INTO public.inventory_holds (product_id, customer_id, quantity, hold_type, source_id, notes, created_by, is_active)
+  VALUES (v_plain, v_customer, 2, 'job', gen_random_uuid(), '[E2E] smoke stuck job hold', v_admin, true),
+         (v_plain, v_customer, 3, 'crop_program', gen_random_uuid(), '[E2E] smoke orphan program hold', v_admin, true);
   v_sweep := public.run_data_integrity_sweep();
   IF (v_sweep ->> 'new_stuck_job_holds') IS DISTINCT FROM '1' OR (v_sweep ->> 'new_orphan_quote_holds') IS DISTINCT FROM '1' THEN
     RAISE EXCEPTION 'SMOKE_FAIL: (c) the planted stuck job hold and orphan program hold were not each reported once: %', v_sweep;

@@ -138,9 +138,21 @@ BEGIN
   FOR v_i IN 1..2 LOOP
     INSERT INTO storage.objects (bucket_id, name, owner_id, metadata) VALUES ('delivery-photos',
       'delivery-photos/' || v_del[v_i] || '/ticket.jpg', v_admin::text, '{"size": 1024, "mimetype": "image/jpeg"}'::jsonb);
-    INSERT INTO public.delivery_photos (delivery_id, storage_path, image_url, uploaded_by, caption, sort_order)
-    VALUES (v_del[v_i], 'delivery-photos/' || v_del[v_i] || '/ticket.jpg', 'x', v_admin, 'Signed paper delivery ticket', 0)
-    RETURNING id INTO v_id;
+    -- 20270315083100: a ticket photo is refused unless it was saved with the lines the screen showed. The column is
+    -- missing on the prover's older schema, which takes the second insert.
+    IF EXISTS (SELECT 1 FROM information_schema.columns
+               WHERE table_schema = 'public' AND table_name = 'delivery_photos' AND column_name = 'lines_seen') THEN
+      INSERT INTO public.delivery_photos (delivery_id, storage_path, image_url, uploaded_by, caption, sort_order, lines_seen)
+      VALUES (v_del[v_i], 'delivery-photos/' || v_del[v_i] || '/ticket.jpg', 'x', v_admin, 'Signed paper delivery ticket', 0,
+        (SELECT jsonb_agg(jsonb_build_object('order_item_id', di.order_item_id, 'product_id', di.product_id,
+                'quantity', di.quantity, 'delivered', di.quantity))
+           FROM public.delivery_items di WHERE di.delivery_id = v_del[v_i]))
+      RETURNING id INTO v_id;
+    ELSE
+      INSERT INTO public.delivery_photos (delivery_id, storage_path, image_url, uploaded_by, caption, sort_order)
+      VALUES (v_del[v_i], 'delivery-photos/' || v_del[v_i] || '/ticket.jpg', 'x', v_admin, 'Signed paper delivery ticket', 0)
+      RETURNING id INTO v_id;
+    END IF;
     v_pic := v_pic || v_id;
   END LOOP;
 

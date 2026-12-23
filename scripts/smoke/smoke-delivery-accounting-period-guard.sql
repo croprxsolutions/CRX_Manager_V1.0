@@ -6,6 +6,7 @@
 DO $smoke$
 DECLARE
   v_ticket_photo uuid;
+  v_direct_closed boolean;
   v_admin uuid;
   v_unauthorized uuid;
   v_suffix text := substr(md5(random()::text), 1, 8);
@@ -145,9 +146,21 @@ BEGIN
   -- 20261022075000 (Goal 5): a completion names its saved proof; this chain uses a ticket photo.
   INSERT INTO storage.objects (bucket_id, name, owner_id, metadata)
   VALUES ('delivery-photos', 'delivery-photos/' || v_delivery || '/smoke-ticket.jpg', v_admin::text, '{"size": 1024, "mimetype": "image/jpeg"}'::jsonb);
-  INSERT INTO public.delivery_photos (delivery_id, storage_path, image_url, uploaded_by, caption, sort_order)
-  VALUES (v_delivery, 'delivery-photos/' || v_delivery || '/smoke-ticket.jpg', 'x', v_admin, 'Signed paper delivery ticket', 0)
-  RETURNING id INTO v_ticket_photo;
+  -- 20270315083100: a ticket photo is refused unless it was saved with the lines the screen showed. The column is
+  -- missing on older proof schemas, which take the second insert.
+  IF EXISTS (SELECT 1 FROM information_schema.columns
+             WHERE table_schema = 'public' AND table_name = 'delivery_photos' AND column_name = 'lines_seen') THEN
+    INSERT INTO public.delivery_photos (delivery_id, storage_path, image_url, uploaded_by, caption, sort_order, lines_seen)
+    VALUES (v_delivery, 'delivery-photos/' || v_delivery || '/smoke-ticket.jpg', 'x', v_admin, 'Signed paper delivery ticket', 0,
+      (SELECT jsonb_agg(jsonb_build_object('order_item_id', di.order_item_id, 'product_id', di.product_id,
+              'quantity', di.quantity, 'delivered', di.quantity))
+         FROM public.delivery_items di WHERE di.delivery_id = v_delivery))
+    RETURNING id INTO v_ticket_photo;
+  ELSE
+    INSERT INTO public.delivery_photos (delivery_id, storage_path, image_url, uploaded_by, caption, sort_order)
+    VALUES (v_delivery, 'delivery-photos/' || v_delivery || '/smoke-ticket.jpg', 'x', v_admin, 'Signed paper delivery ticket', 0)
+    RETURNING id INTO v_ticket_photo;
+  END IF;
 
   -- Closed-period completion must fail before any caller side effect commits.
   BEGIN
@@ -305,11 +318,40 @@ BEGIN
     RAISE EXCEPTION 'SMOKE_FAIL: unauthorized replay changed completion cache count to %', v_count;
   END IF;
 
-  -- A browser-authorized direct rewrite cannot move a completed delivery into
-  -- a closed period. This exercises the real enforce_delivery_accounting_period
-  -- trigger path, not an RPC wrapper.
+  -- 20270429220200: signed-in users have no direct UPDATE on deliveries at all. Where that migration is present, both
+  -- date columns are refused on an OPEN date, and the closed-period rewrites below run as the owner (the way the
+  -- delivery functions write). Older proof schemas still make them as the signed-in user.
+  v_direct_closed := to_regprocedure('public.edit_delivery(uuid,uuid,date,text,text,text,uuid,text,text,jsonb,uuid,text,boolean,uuid,text[],timestamptz)') IS NOT NULL;
+  IF v_direct_closed THEN
+    BEGIN
+      EXECUTE 'SET LOCAL ROLE authenticated';
+      UPDATE public.deliveries SET completed_at = v_second_open_at WHERE id = v_delivery;
+      RAISE EXCEPTION 'SMOKE_FAIL: a signed-in user rewrote a delivery completion time directly';
+    EXCEPTION WHEN OTHERS THEN
+      v_err := SQLERRM;
+      IF v_err LIKE 'SMOKE_FAIL:%' THEN RAISE; END IF;
+      IF v_err <> 'permission denied for table deliveries' THEN
+        RAISE EXCEPTION 'SMOKE_FAIL: wrong direct completion-time rewrite error: %', v_err;
+      END IF;
+    END;
+    BEGIN
+      EXECUTE 'SET LOCAL ROLE authenticated';
+      UPDATE public.deliveries SET scheduled_date = v_second_open_date WHERE id = v_delivery;
+      RAISE EXCEPTION 'SMOKE_FAIL: a signed-in user rewrote a delivery date directly';
+    EXCEPTION WHEN OTHERS THEN
+      v_err := SQLERRM;
+      IF v_err LIKE 'SMOKE_FAIL:%' THEN RAISE; END IF;
+      IF v_err <> 'permission denied for table deliveries' THEN
+        RAISE EXCEPTION 'SMOKE_FAIL: wrong direct date rewrite error: %', v_err;
+      END IF;
+    END;
+  END IF;
+
+  -- A rewrite cannot move a completed delivery into a closed period. This
+  -- exercises the real enforce_delivery_accounting_period trigger path, not
+  -- an RPC wrapper.
   BEGIN
-    EXECUTE 'SET LOCAL ROLE authenticated';
+    IF NOT v_direct_closed THEN EXECUTE 'SET LOCAL ROLE authenticated'; END IF;
     UPDATE public.deliveries
     SET completed_at = v_closed_at
     WHERE id = v_delivery;
@@ -344,7 +386,7 @@ BEGIN
   ) RETURNING id INTO v_legacy_delivery;
 
   BEGIN
-    EXECUTE 'SET LOCAL ROLE authenticated';
+    IF NOT v_direct_closed THEN EXECUTE 'SET LOCAL ROLE authenticated'; END IF;
     UPDATE public.deliveries
     SET scheduled_date = v_closed_date
     WHERE id = v_legacy_delivery;
@@ -366,7 +408,10 @@ BEGIN
       v_legacy_scheduled_date;
   END IF;
 
-  -- Freeze the completion date, then prove void_delivery is atomic too.
+  -- Freeze the completion date, then prove void_delivery is atomic too. 20270319130000: a month holding an unposted
+  -- invoice cannot be closed, so the draft moves to the open month first; only the delivery's own date is then closed.
+  UPDATE public.invoices SET invoice_date = v_second_open_date
+   WHERE order_id = v_order AND deleted_at IS NULL;
   INSERT INTO public.accounting_periods (
     period_start, period_end, status, closed_by, closed_at, notes
   ) VALUES (
@@ -377,9 +422,9 @@ BEGIN
   ) RETURNING id INTO v_open_period;
 
   -- Once the stored completion date is closed, it cannot be moved out to an
-  -- otherwise-open date through the authenticated table update path.
+  -- otherwise-open date through a table update.
   BEGIN
-    EXECUTE 'SET LOCAL ROLE authenticated';
+    IF NOT v_direct_closed THEN EXECUTE 'SET LOCAL ROLE authenticated'; END IF;
     UPDATE public.deliveries
     SET completed_at = v_second_open_at
     WHERE id = v_delivery;
@@ -451,9 +496,9 @@ BEGIN
   END IF;
 
   -- v_open_date is closed at this point. The same legacy row cannot move out
-  -- of that frozen period through a scheduled_date-only authenticated update.
+  -- of that frozen period through a scheduled_date-only update.
   BEGIN
-    EXECUTE 'SET LOCAL ROLE authenticated';
+    IF NOT v_direct_closed THEN EXECUTE 'SET LOCAL ROLE authenticated'; END IF;
     UPDATE public.deliveries
     SET scheduled_date = v_second_open_date
     WHERE id = v_legacy_delivery;
@@ -514,9 +559,9 @@ BEGIN
   END IF;
 
   -- A voided row is terminal history too; its date cannot be rewritten into
-  -- the independently closed smoke period through authenticated table access.
+  -- the independently closed smoke period through a table update.
   BEGIN
-    EXECUTE 'SET LOCAL ROLE authenticated';
+    IF NOT v_direct_closed THEN EXECUTE 'SET LOCAL ROLE authenticated'; END IF;
     UPDATE public.deliveries
     SET completed_at = v_closed_at
     WHERE id = v_delivery;

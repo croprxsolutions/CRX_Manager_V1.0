@@ -4,7 +4,7 @@ Every save found in the app, and what happens to it. Follows `2026-12-22-safe-sa
 
 - **Re-checked:** 2026-12-22 against staging `1bb8e97e4a`, by scanning `src/` for every database function call and table write: 408 saves in 151 files. The plan's "about 380" was an estimate.
 - **How sure:** the list of saves is from the code. Which batch an issue belongs to was read from its title, except the ones in P1, which were read in full. Each later batch re-reads its own code and issues before its contract.
-- **Merging:** no rollout screen merges until the trial is merged and Mason has seen it and says to go on.
+- **Merging:** nothing merges while the rollout is paused. See "To resume".
 
 ## Paused on 2026-12-23
 
@@ -23,20 +23,22 @@ The rollout is paused by Mason's decision. No new batch starts, and the P1 pull 
 **Not proven.**
 
 - Nothing has been applied to staging or production, and nothing was tried on staging.
-- The screen branch has had no Sol review. Its last fixes (an item stays locked until its new quantity loads; a reopened Add window waits for the row check) came after both Luna rounds, so no reviewer has read them.
+- The screen branch has had no Sol review. A fresh Claude reviewer read all of it on 2026-12-23: nothing serious, 3 MED and 9 LOW. Fixed that day, except two LOW ones: one is an accepted limit in the contract, the other is in the follow-ups file.
 - Issues 4334 and 4639 are still open. The screen branch is built to fix them, but their steps have not been re-run on staging.
 - Mason has not looked at the Inventory page's new messages.
 - Batches P2 onward are only a list: no contract, no code.
 
-**To resume.**
+**To resume.** Mason wants this to land later in the `Dev` branch, not in staging (2026-12-23). Staging is only for Taha's release until then. On that day both unfinished branches merged into `Dev` and staging without conflicts.
 
-1. Get Mason's go-ahead, and check that nobody else is changing the Inventory page.
-2. Wait for 4499 to land. If it is dropped, stop: P1 needs its hook, `src/hooks/useSafeSave.ts`.
-3. Bring staging into the database branch only if it conflicts. Restamp the migration if staging has a newer one. The migration refuses to run if any of the 18 functions it relies on has changed; if so, re-read those functions before updating the pins.
-4. Run the database proof again, and Sol if the branch changed or its proof is over 24 hours old. Land the database half.
-5. Bring staging into the screen branch. Run the full suite, the browser cases and Sol, then open its pull request. Land it soon after the database half.
-6. Then the lint rule. Regenerate its list first, since new saves will have been added.
-7. Re-run the steps of 4334 and 4639 on staging, then close them.
+1. Get Mason's go-ahead and Max's answer: inventory is his team's area, and he was asked whether to take this over, change it or drop it. Check that nobody else is changing the Inventory page.
+2. `Dev` must accept pull requests first (pull request 4652), and someone must have decided who merges into it.
+3. The trial's screens (4499) go in first, wherever this goes. If they are dropped, stop: P1 needs their hook, `src/hooks/useSafeSave.ts`.
+4. Point pull request 4642 at `Dev`. Bring `Dev` into its branch only if it conflicts. Restamp the migration if `Dev` has a newer one. The migration refuses to run if any of the 18 functions it relies on has changed; if so, re-read those functions before updating the pins.
+5. Run the database proof again, then Sol: its clean result from 2026-12-23 lasts 24 hours. Land the database half.
+6. Bring `Dev` into the screen branch. Run the full suite, the browser cases and Sol, then open its pull request. Land it soon after the database half.
+   - Sol counts every earlier run on the code a branch contains, the trial's and the database half's included. On 2026-12-23 the screen branch already stood at round 6, so Sol refuses to start until Mason says yes to another run and that is recorded as `docs/reference/sol-proof-mechanics.md` describes.
+7. Then the lint rule. Regenerate its list first, since new saves will have been added.
+8. Re-run the steps of 4334 and 4639 on a test copy of the app, then close them.
 
 **To drop it.** Close pull request 4642 and delete the three branches. Nothing is applied anywhere, so there is nothing to undo. Issues 4334, 4639 and 4640 stay open: they describe the page as it is today.
 

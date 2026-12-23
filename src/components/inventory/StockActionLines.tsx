@@ -4,6 +4,7 @@ import { useToast } from '../ui/Toast';
 import { refusalText, useSafeSave, type SafeSaveOutcome, type SafeSaveRequest } from '../../hooks/useSafeSave';
 import { assertRpcResult, supabase } from '../../lib/db';
 import { Sentry } from '../../lib/sentry';
+import { announceStockChanged } from '../../lib/stockChanged';
 
 /**
  * Releasing a hold and deleting a stock row on the Inventory page. Each press is one line near the top of the
@@ -71,8 +72,23 @@ async function readBeforeRepeat(inventoryId: string, quantity: number): Promise<
   }
 }
 
-function StockActionLine({ action, userId, onEnd, reloadStock }: {
-  action: StockAction; userId: string; onEnd: (lineId: string, settled: boolean) => void; reloadStock: () => Promise<void>;
+/** Whether `work` finished in time. It may still finish later. */
+const inTime = (work: Promise<void>) => Promise.race([
+  work.then(() => true),
+  new Promise<boolean>((resolve) => { setTimeout(() => resolve(false), READ_LIMIT_MS); }),
+]);
+
+type LineCallbacks = {
+  /** The line is finished and goes away. */
+  onEnd: (lineId: string) => void;
+  /** Resolves once the newest stock list is on the page. */
+  reloadStock: () => Promise<void>;
+};
+
+function StockActionLine({ action, userId, onEnd, reloadStock, keepFocus }: LineCallbacks & {
+  action: StockAction; userId: string;
+  /** The pressed button goes away, so keyboard focus moves to the list of lines. */
+  keepFocus: () => void;
 }) {
   const { toast } = useToast();
   const words = WORDS[action.kind];
@@ -85,9 +101,17 @@ function StockActionLine({ action, userId, onEnd, reloadStock }: {
 
   const settle = (outcome: SafeSaveOutcome) => {
     if (outcome.status === 'stopped' || outcome.status === 'ask_first') return;
+    // Every other outcome sends the person to the lists or changes them, so they are read again.
+    announceStockChanged();
+    const report = (error: unknown) => {
+      if (action.kind === 'delete') {
+        Sentry.captureException(error, { tags: { source: 'critical_action', action: words.operation } });
+      }
+    };
     if (outcome.status === 'unknown') {
       // The line may be scrolled out of sight.
       toast('warning', `${words.unclear}: ${action.label}. See the top of the page.`);
+      report(new Error('No reply to the delete, and the lookup could not settle it'));
       return;
     }
     if (outcome.status === 'saved' || outcome.status === 'saved_after_leaving') {
@@ -98,11 +122,9 @@ function StockActionLine({ action, userId, onEnd, reloadStock }: {
       const reason = refusalText({ status: 'refused', error: outcome.error, unsure: outcome.unsure }, action.label);
       const earlier = outcome.unsure ? ` An earlier try may have gone through, so check ${words.whereToCheck}.` : '';
       toast('error', `${words.refused} (${action.label}). ${reason}${earlier}`, { sticky: late || outcome.unsure });
-      if (action.kind === 'delete') {
-        Sentry.captureException(outcome.error, { tags: { source: 'critical_action', action: words.operation } });
-      }
+      report(outcome.error);
     }
-    onEnd(action.lineId, true);
+    onEnd(action.lineId);
   };
 
   const start = async () => settle(await run(buildRequest(action, userId)));
@@ -116,28 +138,36 @@ function StockActionLine({ action, userId, onEnd, reloadStock }: {
 
   const tryAgain = async () => {
     if (readingRef.current) return;
+    keepFocus();
     if (action.kind === 'delete') {
       readingRef.current = true;
       setReading(true);
       const found = await readBeforeRepeat(action.recordId, action.quantity);
       if (!shownRef.current) return;
+      const showButtons = () => { readingRef.current = false; setReading(false); };
       if (found === 'unread') {
-        readingRef.current = false;
-        setReading(false);
+        showButtons();
         toast('error', `The stock for ${action.label} could not be checked, so nothing was sent. Try again in a moment.`);
         return;
       }
       if (found === 'changed') {
         toast('error', `${action.label}: the quantity has changed since you confirmed the delete, so it was not sent again. Check the inventory list before you delete it.`, { sticky: true });
         // The item cannot be deleted again while its line is here, so the next delete starts from the new quantity.
-        await reloadStock();
-        if (shownRef.current) onEnd(action.lineId, false);
+        const reloaded = await inTime(reloadStock());
+        if (!shownRef.current) return;
+        if (reloaded) onEnd(action.lineId);
+        else showButtons();
         return;
       }
-      readingRef.current = false;
-      setReading(false);
+      showButtons();
     }
     settle(await retry());
+  };
+
+  const dismiss = () => {
+    keepFocus();
+    announceStockChanged();
+    onEnd(action.lineId);
   };
 
   const unclear = phase === 'unknown' && !reading;
@@ -156,23 +186,24 @@ function StockActionLine({ action, userId, onEnd, reloadStock }: {
       {unclear && (
         <div className="flex shrink-0 gap-2">
           <Button size="sm" onClick={tryAgain} aria-label={`Try again: ${action.label}`}>Try again</Button>
-          <Button size="sm" variant="secondary" onClick={() => onEnd(action.lineId, false)} aria-label={`Dismiss: ${action.label}`}>Dismiss</Button>
+          <Button size="sm" variant="secondary" onClick={dismiss} aria-label={`Dismiss: ${action.label}`}>Dismiss</Button>
         </div>
       )}
     </li>
   );
 }
 
-/** `onEnd`: the line is finished. `settled` is true when the lists behind it have to be read again. */
-export default function StockActionLines({ actions, userId, onEnd, reloadStock }: {
-  actions: StockAction[]; userId: string; onEnd: (lineId: string, settled: boolean) => void; reloadStock: () => Promise<void>;
+export default function StockActionLines({ actions, userId, onEnd, reloadStock }: LineCallbacks & {
+  actions: StockAction[]; userId: string;
 }) {
+  const areaRef = useRef<HTMLDivElement>(null);
+  const keepFocus = () => areaRef.current?.focus();
   return (
     // Always on the page, so a screen reader announces a line that appears or changes inside it.
-    <div role="status">
+    <div role="status" ref={areaRef} tabIndex={-1} className="outline-none">
       {actions.length > 0 && (
         <ul aria-label="Stock changes in progress" className="mb-4 space-y-2">
-          {actions.map((action) => <StockActionLine key={action.lineId} action={action} userId={userId} onEnd={onEnd} reloadStock={reloadStock} />)}
+          {actions.map((action) => <StockActionLine key={action.lineId} action={action} userId={userId} onEnd={onEnd} reloadStock={reloadStock} keepFocus={keepFocus} />)}
         </ul>
       )}
     </div>

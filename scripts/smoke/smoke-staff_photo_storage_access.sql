@@ -1,6 +1,6 @@
 -- Smoke chain: staff photo storage access (REQUIRES 20261015230000). One DO block; it always ends
--- in SMOKE_PASS_ROLLBACK, so none of the probe objects below is kept (they are catalog rows only;
--- no file is uploaded).
+-- in SMOKE_PASS_ROLLBACK, so nothing below is kept: not the probe objects (catalog rows only; no file is
+-- uploaded), nor the invented customer, order, two deliveries and team note. It draws no document number.
 -- Proves, as real signed-in sessions (role authenticated with each live profile's claims) and as a
 -- signed-out visitor (anon), exactly the storage.objects queries Supabase Storage runs for a
 -- download (SELECT), an upload (INSERT) and a delete (DELETE):

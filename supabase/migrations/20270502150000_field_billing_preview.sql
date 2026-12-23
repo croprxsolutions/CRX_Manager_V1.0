@@ -56,7 +56,10 @@ $preflight$;
 ALTER TABLE public.field_job_price_snapshots ADD COLUMN price_unit text;
 COMMENT ON COLUMN public.field_job_price_snapshots.price_unit IS
   'The product''s stock unit when this price was first stored. Billing stops while the product''s stock unit differs (R2).';
-UPDATE public.field_job_price_snapshots s SET price_unit = p.inventory_unit FROM public.products p WHERE p.id = s.product_id;
+-- An earlier price takes the unit the job's own first tank of it was recorded in, else today's.
+UPDATE public.field_job_price_snapshots s SET price_unit = COALESCE((SELECT i.stock_unit FROM public.field_load_jobs lj JOIN public.field_load_inputs i ON i.load_id = lj.load_id
+    WHERE lj.job_id = s.job_id AND i.product_id = s.product_id AND i.stock_unit IS NOT NULL ORDER BY i.created_at, i.id LIMIT 1), p.inventory_unit)
+  FROM public.products p WHERE p.id = s.product_id;
 ALTER TABLE public.field_job_price_snapshots ADD COLUMN customer_id uuid REFERENCES public.customers(id) ON DELETE RESTRICT;
 ALTER TABLE public.field_job_service_rate_snapshots ADD COLUMN customer_id uuid REFERENCES public.customers(id) ON DELETE RESTRICT;
 COMMENT ON COLUMN public.field_job_price_snapshots.customer_id IS
@@ -68,8 +71,8 @@ COMMENT ON COLUMN public.field_job_service_rate_snapshots.customer_id IS
 -- One place fills it, whichever writer stores the price. The first unit stays when a correction re-reads the price for
 -- another day: the job's tank amounts are in that unit, so a later unit must stay visible as a change. The first customer
 -- stays too, because a correction re-reads the price at that customer's tier. A product first stored during a correction is
--- moved to the tier the job was already priced at (2.5): its tier then changes, and it takes that earlier price's customer,
--- also when that is not known (a price stored before this file).
+-- priced at the tier the job was already priced at (2.5), so it takes that earlier price's customer, also when that is not
+-- known (a price stored before this file) and when both customers are on one tier.
 CREATE FUNCTION public._field_job_price_snapshot_unit()
 RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp
 AS $function$
@@ -77,13 +80,12 @@ BEGIN
   IF TG_OP = 'UPDATE' AND NEW.product_id = OLD.product_id AND OLD.price_unit IS NOT NULL THEN
     NEW.price_unit := OLD.price_unit;
     NEW.customer_id := OLD.customer_id;
-    IF NEW.customer_tier IS DISTINCT FROM OLD.customer_tier THEN
-      NEW.customer_id := (SELECT s.customer_id FROM public.field_job_price_snapshots s
-        WHERE s.job_id = NEW.job_id AND s.id <> NEW.id ORDER BY s.created_at, s.product_id LIMIT 1);
-    END IF;
   ELSE
     SELECT p.inventory_unit INTO NEW.price_unit FROM public.products p WHERE p.id = NEW.product_id;
-    SELECT j.customer_id INTO NEW.customer_id FROM public.jobs j WHERE j.id = NEW.job_id;
+    SELECT s.customer_id INTO NEW.customer_id FROM public.field_job_corrections c
+      JOIN public.field_job_price_snapshots s ON s.job_id = c.job_id AND s.product_id = ANY (c.priced_products_before) AND s.id <> NEW.id
+     WHERE c.job_id = NEW.job_id AND c.closed_at IS NULL ORDER BY s.created_at, s.product_id LIMIT 1;
+    IF NOT FOUND THEN SELECT j.customer_id INTO NEW.customer_id FROM public.jobs j WHERE j.id = NEW.job_id; END IF;
   END IF;
   RETURN NEW;
 END;
@@ -134,7 +136,8 @@ CREATE TABLE public.field_job_billing_choices (
   request_fingerprint text NOT NULL,
   created_at timestamptz NOT NULL DEFAULT now(),
   updated_at timestamptz NOT NULL DEFAULT now(),
-  UNIQUE (decided_by, idempotency_key),
+  -- One key is one action by one person, for good, as the shared receipts are.
+  UNIQUE (idempotency_key),
   CONSTRAINT field_job_billing_choices_target CHECK (
     (kind = 'price' AND product_id IS NOT NULL AND field_id IS NULL)
     OR (kind = 'service_rate' AND product_id IS NULL AND field_id IS NULL)
@@ -282,7 +285,8 @@ REVOKE ALL ON FUNCTION public._field_job_price_options(uuid) FROM PUBLIC, anon, 
 -- 'no_price' (nothing above $0 anywhere); 'unit_changed' (the stock unit is not the one it was sprayed or priced in).
 -- Job lines at two prices include a blank or $0 line beside a priced one. An office price counts until the job's customer,
 -- the product's price day or its stock unit changes. cost_cents is today's catalog cost, NULL when missing or not whole
--- cents (R9); it never leaves these private functions except to an admin.
+-- cents (R9); it never leaves these private functions except to an admin, and neither does no_cost: a rep may see a $0 price, never
+-- the product's no-cost mark (Mason, 2026-12-21), so such a line has no source.
 CREATE FUNCTION public._field_job_prices(p_job_id uuid)
 RETURNS TABLE(product_id uuid, status text, price_cents bigint, source text, source_quote_number text, pick_why text[],
   no_cost boolean, price_day date, stock_unit text, pick_id uuid, pick_reason text, picked_by uuid, picked_at timestamptz,
@@ -334,7 +338,7 @@ AS $function$
   )
   SELECT y.product_id, y.st,
          CASE WHEN y.st <> 'ok' THEN NULL WHEN y.no_cost THEN 0 WHEN y.k_current THEN y.value_cents ELSE y.auto_cents END,
-         CASE WHEN y.st <> 'ok' THEN NULL WHEN y.no_cost THEN 'no_charge' WHEN y.k_current THEN y.k_source ELSE y.auto_source END,
+         CASE WHEN y.st <> 'ok' OR y.no_cost THEN NULL WHEN y.k_current THEN y.k_source ELSE y.auto_source END,
          CASE WHEN y.st = 'ok' AND y.k_current AND NOT y.no_cost THEN y.k_quote END,
          CASE WHEN y.no_cost THEN '{}'::text[] ELSE y.why END, y.no_cost, y.price_day, y.inventory_unit,
          CASE WHEN y.k_current THEN y.k_id END, CASE WHEN y.k_current THEN y.k_reason END,
@@ -522,6 +526,24 @@ AS $function$
 $function$;
 REVOKE ALL ON FUNCTION public._field_job_share_line(uuid[],numeric[],uuid,bigint,bigint) FROM PUBLIC, anon, authenticated, service_role;
 
+-- What each customer-supplied product's line prints: the job's rate x acres, or what the tanks held when the recipe has no
+-- amount. NULL = not known, or recorded in another stock unit: the job waits (R7).
+CREATE FUNCTION public._field_job_supplied_amounts(p_job_id uuid)
+RETURNS TABLE(product_id uuid, quantity numeric, billed_as text) LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public, pg_temp
+AS $function$
+  WITH d AS (
+    SELECT x.product_id, CASE WHEN bool_and(x.planned_known) THEN sum(x.planned) END AS planned, CASE WHEN bool_and(x.actual_known) THEN sum(x.actual) END AS actual
+      FROM public._field_job_usage_detail(p_job_id) x WHERE x.customer_supplied GROUP BY x.product_id
+  )
+  SELECT d.product_id,
+         CASE WHEN d.planned > 0 THEN d.planned
+              WHEN EXISTS (SELECT 1 FROM public._field_job_tank_unit_changed(p_job_id) t WHERE t.product_id = d.product_id AND t.customer_supplied) THEN NULL
+              WHEN d.planned IS NULL THEN NULLIF(d.actual, 0) ELSE d.actual END,
+         CASE WHEN d.planned > 0 THEN 'planned' ELSE 'actual' END
+    FROM d
+$function$;
+REVOKE ALL ON FUNCTION public._field_job_supplied_amounts(uuid) FROM PUBLIC, anon, authenticated, service_role;
+
 -- ---------------------------------------------------------------------------------------------------------------
 -- 3c. The one calculation (R1-R9): job lines, each payer's lines, fields and acres. Used by the preview and, in PR 2, by
 --     the invoice writer. A CRX line whose quantity or price is not settled has NULL there and complete is false.
@@ -558,26 +580,26 @@ AS $function$
   ), used AS MATERIALIZED (SELECT * FROM public._field_job_tank_used(ARRAY(SELECT DISTINCT g.load_id FROM segs g))
   ), u AS (
     SELECT l.product_id, l.customer_supplied AS cs, l.product_name, l.unit,
-           CASE WHEN NOT l.customer_supplied THEN l.billable WHEN l.planned > 0 THEN l.planned
-                WHEN EXISTS (SELECT 1 FROM public._field_job_tank_unit_changed(p_job_id) t WHERE t.product_id = l.product_id AND t.customer_supplied) THEN NULL
-                WHEN l.planned IS NULL THEN NULLIF(l.actual, 0) ELSE l.actual END AS qty,
-           CASE WHEN l.customer_supplied THEN CASE WHEN l.planned > 0 THEN 'planned' ELSE 'actual' END
+           CASE WHEN l.customer_supplied THEN sp.quantity ELSE l.billable END AS qty,
+           CASE WHEN l.customer_supplied THEN sp.billed_as
                 WHEN NOT l.flagged THEN 'planned' WHEN l.billable IS NOT NULL THEN l.decision_choice END AS billed_as,
            -- A $0 price given for another quantity is not a price yet.
            CASE WHEN l.customer_supplied THEN 0 WHEN pr.no_cost OR pr.price_cents > 0 OR l.zero_price_confirmed THEN pr.price_cents END AS price,
            CASE WHEN l.customer_supplied THEN 'customer_supplied' WHEN pr.no_cost OR pr.price_cents > 0 OR l.zero_price_confirmed THEN pr.source END AS price_source,
            CASE WHEN NOT l.customer_supplied THEN pr.cost_cents END AS cost,
-           COALESCE(pr.source = 'job' AND pr.pick_id IS NULL, false) AS unsaved
+           COALESCE(pr.source = 'job' AND pr.pick_id IS NULL, false) AS unsaved, COALESCE(pr.no_cost, false) AS no_cost
       FROM public._field_job_usage_lines(p_job_id) l
       LEFT JOIN public._field_job_prices(p_job_id) pr ON pr.product_id = l.product_id AND NOT l.customer_supplied
+      LEFT JOIN public._field_job_supplied_amounts(p_job_id) sp ON sp.product_id = l.product_id AND l.customer_supplied
   ), lines AS (
+    -- A customer-supplied amount too small to print shows 0.0001, never nothing (R7).
     -- An amount or quantity too large to be real is left blank: the job is then not complete and is never billed.
     SELECT 'product' AS kind, u.*, CASE WHEN u.qty * u.price < 1e15 THEN round(round(u.qty * u.price, 10))::bigint END AS cents,
-           CASE WHEN u.qty < 1e11 THEN round(round(u.qty, 10) * 10000)::bigint END AS units
+           CASE WHEN u.qty < 1e11 THEN GREATEST(CASE WHEN u.cs THEN 1 ELSE 0 END, round(round(u.qty, 10) * 10000))::bigint END AS units
       FROM u WHERE u.qty IS NULL OR u.qty > 0
     UNION ALL
     SELECT 'service', NULL, false, svc.service_name, 'ac', svc.acres, 'sprayed', svc.rate_cents, svc.source,
-           (SELECT NULLIF(s.cost_per_acre_cents, 0)::bigint FROM public.application_services s WHERE s.id = svc.service_id), false,
+           (SELECT NULLIF(s.cost_per_acre_cents, 0)::bigint FROM public.application_services s WHERE s.id = svc.service_id), false, false,
            CASE WHEN svc.acres * svc.rate_cents < 1e15 THEN round(svc.acres * svc.rate_cents)::bigint END, round(svc.acres * 10000)::bigint
       FROM svc WHERE svc.billed AND svc.acres > 0
   ), acre_weights AS (
@@ -645,7 +667,7 @@ AS $function$
       FROM acre_weights a JOIN public.customers c ON c.id = a.customer_id
       CROSS JOIN LATERAL (SELECT COALESCE(sum(s.cents), 0) AS cents FROM shared s WHERE s.customer_id = c.id) t), '[]'::jsonb),
     'costs', COALESCE((SELECT jsonb_agg(jsonb_build_object('kind', l.kind, 'product_id', l.product_id, 'unit_cost_cents', l.cost,
-        'cost_cents', round(round(l.qty * l.cost, 10)), 'below_cost', COALESCE(l.price < l.cost, false)) ORDER BY l.kind, l.product_name, l.product_id)
+        'cost_cents', round(round(l.qty * l.cost, 10)), 'below_cost', COALESCE(l.price < l.cost, false), 'no_cost_item', l.no_cost) ORDER BY l.kind, l.product_name, l.product_id)
         FROM lines l WHERE NOT l.cs), '[]'::jsonb))
     FROM j CROSS JOIN svc CROSS JOIN done d
 $function$;
@@ -655,7 +677,7 @@ REVOKE ALL ON FUNCTION public._field_job_invoice_lines(uuid,uuid) FROM PUBLIC, a
 -- 4a. 2.5's price half, now the same answer the bill uses. Everything else in these bodies is 2.5's text.
 -- has_price: the product has a price above zero, or its price question is not "is this free?" (a pick is needed, or its
 -- stock unit changed; both have their own reason below). zero_price_confirmed: the office's current price is $0,
--- given for this billed quantity. state also covers the price day, the job's customer, the stock unit and the latest
+-- given for this billed quantity. A quantity decided in another stock unit is no longer current. state also covers the price day, the job's customer, the stock unit and the latest
 -- price pick, so a $0 or an amount confirmed on a screen from before one of them changed is refused.
 -- ---------------------------------------------------------------------------------------------------------------
 CREATE OR REPLACE FUNCTION public._field_job_usage_lines(p_job_id uuid)
@@ -682,8 +704,9 @@ AS $function$
   ), lines AS (
     SELECT f.*, dec.id AS dec_id, dec.choice, dec.quantity AS dec_qty, dec.reason AS dec_reason, dec.decided_by AS dec_by,
            dec.decided_at AS dec_at,
-           (dec.id IS NOT NULL AND dec.planned_basis IS NOT DISTINCT FROM f.planned AND dec.actual_basis IS NOT DISTINCT FROM f.actual) AS current
-      FROM f LEFT JOIN dec ON dec.product_id = f.product_id AND NOT f.cs
+           (dec.id IS NOT NULL AND dec.planned_basis IS NOT DISTINCT FROM f.planned AND dec.actual_basis IS NOT DISTINCT FROM f.actual
+             AND lower(btrim(dec.unit)) IS NOT DISTINCT FROM lower(btrim(p.inventory_unit))) AS current
+      FROM f JOIN public.products p ON p.id = f.product_id LEFT JOIN dec ON dec.product_id = f.product_id AND NOT f.cs
   ), billed AS (
     SELECT l.*, CASE WHEN l.cs THEN 0 WHEN NOT l.flagged THEN l.planned WHEN l.current THEN l.dec_qty END AS billable
       FROM lines l
@@ -705,7 +728,8 @@ $function$;
 REVOKE ALL ON FUNCTION public._field_job_usage_lines(uuid) FROM PUBLIC, anon, authenticated, service_role;
 
 -- Why this job cannot be billed yet; empty when ready. Slice 3 calls this under its own job lock.
--- New here: PRICE_PICK_NEEDED, UNIT_CHANGED, COST_MISSING, SERVICE_RATE_NEEDED and FIELD_PAYER_MISSING.
+-- New here: PRICE_PICK_NEEDED, UNIT_CHANGED, COST_MISSING, SERVICE_RATE_NEEDED, FIELD_PAYER_MISSING, and AMOUNT_NOT_SETTLED
+-- for a customer-supplied product whose amount is not known.
 CREATE OR REPLACE FUNCTION public._field_job_ready_reasons(p_job_id uuid)
 RETURNS jsonb LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public, pg_temp
 AS $function$
@@ -752,6 +776,9 @@ AS $function$
                    FROM public._field_job_pass_payers(p_job_id) y GROUP BY y.record_field_id) y ON y.record_field_id = f.id
      WHERE r.job_id = p_job_id AND r.review_decision IS DISTINCT FROM 'removed' AND f.applied_acres > 0
        AND (COALESCE(y.ps, 0) = 0 OR COALESCE(y.aps, 0) = 0)
+    UNION ALL
+    SELECT 8, u.product_name, jsonb_build_object('code', 'AMOUNT_NOT_SETTLED', 'product_id', u.product_id, 'product_name', u.product_name)
+      FROM u JOIN public._field_job_supplied_amounts(p_job_id) s ON s.product_id = u.product_id WHERE u.customer_supplied AND s.quantity IS NULL
   ) x
 $function$;
 REVOKE ALL ON FUNCTION public._field_job_ready_reasons(uuid) FROM PUBLIC, anon, authenticated, service_role;
@@ -771,15 +798,15 @@ BEGIN
   IF v_reasons = '[]'::jsonb AND (v_calc->>'complete')::boolean AND (v_calc->>'total_cents')::bigint = 0 THEN
     v_reasons := jsonb_build_array(jsonb_build_object('code', 'NOTHING_TO_BILL'));
   ELSIF NOT (v_calc->>'complete')::boolean THEN
-    -- Beside the reasons above, each line whose own question is not already listed: an impossible amount, or a customer-supplied
-    -- product whose tank amount is unknown. Never ready.
+    -- Beside the reasons above, each line whose own question is not already listed: an impossible amount. Never ready.
     v_reasons := v_reasons || COALESCE((SELECT jsonb_agg(jsonb_build_object('code', 'AMOUNT_NOT_SETTLED', 'product_id', l->'product_id', 'product_name', l->'name')
           ORDER BY l->>'name', l->>'product_id', l->>'customer_supplied')
       FROM jsonb_array_elements(v_calc->'lines') l
      WHERE (l->>'quantity' IS NULL OR (l->>'amount_cents' IS NULL AND NOT (l->>'customer_supplied')::boolean))
-       AND ((l->>'customer_supplied')::boolean OR NOT EXISTS (SELECT 1 FROM jsonb_array_elements(v_reasons) r
+       AND NOT EXISTS (SELECT 1 FROM jsonb_array_elements(v_reasons) r
          WHERE (l->>'kind' = 'service' AND r->>'code' = 'SERVICE_RATE_NEEDED')
-            OR (r->>'code' IN ('DECISION_NEEDED','ZERO_PRICE','PRICE_PICK_NEEDED','UNIT_CHANGED') AND r->>'product_id' = l->>'product_id')))), '[]'::jsonb);
+            OR (r->>'product_id' = l->>'product_id' AND CASE WHEN (l->>'customer_supplied')::boolean THEN r->>'code' = 'AMOUNT_NOT_SETTLED'
+              ELSE r->>'code' IN ('DECISION_NEEDED','ZERO_PRICE','PRICE_PICK_NEEDED','UNIT_CHANGED') END))), '[]'::jsonb);
     IF v_reasons = '[]'::jsonb THEN v_reasons := jsonb_build_array(jsonb_build_object('code', 'AMOUNT_NOT_SETTLED')); END IF;
   END IF;
 
@@ -856,6 +883,8 @@ BEGIN
     'payers', (SELECT jsonb_agg(jsonb_build_array(y.record_field_id, y.customer_id, y.version_id, y.product_share, y.application_share,
           c.default_commission_split) ORDER BY y.record_field_id, y.customer_id)
         FROM public._field_job_pass_payers(p_job_id) y JOIN public.customers c ON c.id = y.customer_id),
+    'field_setup', (SELECT jsonb_agg(jsonb_build_array(y.record_field_id, y.customer_id, y.version_id, y.product_share, y.application_share)
+          ORDER BY y.record_field_id, y.customer_id) FROM public._field_job_setup_payers(p_job_id) y),
     'job_splits', (SELECT jsonb_agg(jsonb_build_array(k.field_id, k.basis, k.picked) ORDER BY k.field_id) FROM public._field_job_split_picks(p_job_id) k)
   ) INTO v_behind;
   RETURN v_answer || jsonb_build_object('state', md5((v_answer - 'costs')::text || v_behind::text));
@@ -921,8 +950,8 @@ BEGIN
   PERFORM 1 FROM public.jobs WHERE id=p_job_id FOR NO KEY UPDATE;
   v_replay:=public.check_idempotency_intent(p_idempotency_key,'choose_field_job_billing',v_actor,v_fp);
   IF v_replay IS NOT NULL THEN RETURN v_replay->'result'; END IF;
-  -- The key kept on the row: a retry after the shared receipt expired returns the first result.
-  SELECT * INTO v_row FROM public.field_job_billing_choices c WHERE c.decided_by=v_actor AND c.idempotency_key=p_idempotency_key;
+  -- The key kept on the row: a retry after the shared receipt expired returns the first result. The fingerprint holds the person.
+  SELECT * INTO v_row FROM public.field_job_billing_choices c WHERE c.idempotency_key=p_idempotency_key;
   IF FOUND THEN
     IF v_row.request_fingerprint IS DISTINCT FROM v_fp OR v_row.job_id<>p_job_id THEN
       RAISE EXCEPTION 'IDEMPOTENCY_KEY_REUSED: this key was already used for a different choice';
@@ -931,7 +960,7 @@ BEGIN
       'choice_id',v_row.id,'choice',v_row.choice,'value_cents',v_row.value_cents,'source',v_row.source);
   END IF;
   -- Nor may a key 2.5 kept for a $0 confirmed before this file save a different action.
-  IF EXISTS (SELECT 1 FROM public.field_job_billing_decisions b WHERE b.decided_by=v_actor AND b.kind='zero_price' AND b.idempotency_key=p_idempotency_key) THEN
+  IF EXISTS (SELECT 1 FROM public.field_job_billing_decisions b WHERE b.kind='zero_price' AND b.idempotency_key=p_idempotency_key) THEN
     RAISE EXCEPTION 'IDEMPOTENCY_KEY_REUSED: this key was already used for a different choice';
   END IF;
   -- Access can change while waiting on the lock: check again now that it is held.
@@ -1015,8 +1044,7 @@ BEGIN
   IF p_job_id IS NULL OR p_product_id IS NULL OR NULLIF(btrim(p_state),'') IS NULL THEN
     RAISE EXCEPTION 'FIELD_USAGE_INVALID: Job, product and state are required.';
   END IF;
-  IF p_reason IS NULL OR p_reason !~ '[[:alnum:]]' THEN RAISE EXCEPTION 'FIELD_USAGE_REASON_REQUIRED: Enter why this product bills at no charge.'; END IF;
-  IF char_length(btrim(p_reason))>500 THEN RAISE EXCEPTION 'FIELD_USAGE_INVALID: Keep the reason to 500 characters.'; END IF;
+  IF NULLIF(btrim(p_reason),'') IS NULL THEN RAISE EXCEPTION 'FIELD_USAGE_REASON_REQUIRED: Enter why this product bills at no charge.'; END IF;
   -- Read gate only before the retry checks: a retry whose job was invoiced meanwhile still gets its saved result (Luna r2).
   IF NOT public._field_work_is_office(v_actor) THEN RAISE EXCEPTION 'FIELD_WORK_OFFICE_ONLY: Only the office can do this.'; END IF;
   v_job:=public._field_work_assert_access(p_job_id,v_actor,false);
@@ -1027,7 +1055,7 @@ BEGIN
   PERFORM 1 FROM public.jobs WHERE id=p_job_id FOR NO KEY UPDATE;
   v_replay:=public.check_idempotency_intent(p_idempotency_key,'confirm_field_job_zero_price',v_actor,v_fp);
   IF v_replay IS NOT NULL THEN RETURN v_replay->'result'; END IF;
-  SELECT * INTO v_row FROM public.field_job_billing_choices c WHERE c.decided_by=v_actor AND c.idempotency_key=p_idempotency_key;
+  SELECT * INTO v_row FROM public.field_job_billing_choices c WHERE c.idempotency_key=p_idempotency_key;
   IF FOUND THEN
     IF v_row.request_fingerprint IS DISTINCT FROM v_fp OR v_row.job_id<>p_job_id THEN
       RAISE EXCEPTION 'IDEMPOTENCY_KEY_REUSED: this key was already used for a different confirmation';
@@ -1037,7 +1065,8 @@ BEGIN
   END IF;
   -- A key used before this file is kept in 2.5's table: its late retry gets that first result, never a new $0. That $0 no
   -- longer counts, so the product still asks.
-  SELECT * INTO v_old FROM public.field_job_billing_decisions b WHERE b.decided_by=v_actor AND b.kind='zero_price' AND b.idempotency_key=p_idempotency_key;
+  SELECT * INTO v_old FROM public.field_job_billing_decisions b WHERE b.kind='zero_price' AND b.idempotency_key=p_idempotency_key
+   ORDER BY (b.decided_by=v_actor) DESC LIMIT 1;
   IF FOUND THEN
     IF v_old.request_fingerprint IS DISTINCT FROM v_fp OR v_old.job_id<>p_job_id THEN
       RAISE EXCEPTION 'IDEMPOTENCY_KEY_REUSED: this key was already used for a different confirmation';
@@ -1045,6 +1074,9 @@ BEGIN
     RETURN jsonb_build_object('success',true,'job_id',v_old.job_id,'product_id',v_old.product_id,'decision_id',v_old.id,
       'quantity',v_old.quantity);
   END IF;
+  -- Only after the retry checks: 2.5 took a longer reason, or one of dots, and its retry still gets its result.
+  IF p_reason !~ '[[:alnum:]]' THEN RAISE EXCEPTION 'FIELD_USAGE_REASON_REQUIRED: Enter why this product bills at no charge.'; END IF;
+  IF char_length(btrim(p_reason))>500 THEN RAISE EXCEPTION 'FIELD_USAGE_INVALID: Keep the reason to 500 characters.'; END IF;
   v_job:=public._field_job_office_write(p_job_id,v_actor);
   IF v_job.status NOT IN ('completed','invoiced') THEN RAISE EXCEPTION 'FIELD_USAGE_JOB_NOT_CLOSED: Close the job before confirming prices.'; END IF;
   IF public._field_job_is_invoiced(p_job_id) AND public._field_job_open_correction(p_job_id) IS NULL THEN
@@ -1084,7 +1116,8 @@ BEGIN
        AND p.proname IN ('_field_job_price_snapshot_unit','_field_job_first_spray_day','_field_job_stock_price','_field_job_price_options',
          '_field_job_prices','_field_job_service_rate','_field_job_setup_payers','_field_job_split_picks','_field_job_pass_payers',
          '_field_job_share_line','_field_job_invoice_lines','_field_job_billing_answer','_field_job_usage_lines','_field_job_ready_reasons',
-         '_field_job_rate_snapshot_customer','_field_job_tank_unit_changed','preview_field_job_invoices','choose_field_job_billing','confirm_field_job_zero_price')) <> 19 THEN
+         '_field_job_rate_snapshot_customer','_field_job_tank_unit_changed','_field_job_supplied_amounts','preview_field_job_invoices','choose_field_job_billing',
+         'confirm_field_job_zero_price')) <> 20 THEN
     RAISE EXCEPTION 'FIELD_BILLING_POSTFLIGHT: a function is missing or overloaded';
   END IF;
   -- Every private helper: no API role may run it (they return costs and other people's jobs).
@@ -1093,7 +1126,7 @@ BEGIN
          AND p.proname IN ('_field_job_price_snapshot_unit','_field_job_first_spray_day','_field_job_stock_price','_field_job_price_options',
            '_field_job_prices','_field_job_service_rate','_field_job_setup_payers','_field_job_split_picks','_field_job_pass_payers',
            '_field_job_share_line','_field_job_invoice_lines','_field_job_billing_answer','_field_job_usage_lines','_field_job_ready_reasons',
-           '_field_job_rate_snapshot_customer','_field_job_tank_unit_changed')
+           '_field_job_rate_snapshot_customer','_field_job_tank_unit_changed','_field_job_supplied_amounts')
          AND has_function_privilege(r.role, p.oid, 'EXECUTE')) THEN
     RAISE EXCEPTION 'FIELD_BILLING_POSTFLIGHT: a private helper is executable by an API role';
   END IF;

@@ -4,7 +4,8 @@
 -- KEPT: field_job_billing_choices and its rows (who picked which price, when and why is audit data) and
 -- the snapshots' price_unit and customer_id with the two triggers that fill them. Applying the preview again needs a new migration.
 -- After this, a $0 price confirmed through the replaced button no longer counts: 2.5 asks for it again, so a bill can
--- wait but never goes out at $0 unseen. Run it before field-25-lite-reverse.sql.
+-- wait but never goes out at $0 unseen. (A retry of such a confirmation within its day still returns its first result; the
+-- product asks all the same.) Run it before field-25-lite-reverse.sql.
 -- Run as the migration owner (postgres). The file is its own transaction.
 
 BEGIN;
@@ -17,17 +18,17 @@ BEGIN
   END IF;
   -- Replace only the bodies this file reverses; a later migration that changed one, or that bills from the
   -- calculation, must be reversed first.
-  IF (SELECT md5(replace(p.prosrc, chr(13), '')) FROM pg_proc p WHERE p.oid='public._field_job_usage_lines(uuid)'::regprocedure) <> '2391fe83990f9109228f66af48d5f355'
-     OR (SELECT md5(replace(p.prosrc, chr(13), '')) FROM pg_proc p WHERE p.oid='public._field_job_ready_reasons(uuid)'::regprocedure) <> '6c1752c3b9313101e297721f7fa9a1be'
-     OR (SELECT md5(replace(p.prosrc, chr(13), '')) FROM pg_proc p WHERE p.oid='public.confirm_field_job_zero_price(uuid,uuid,text,text,text)'::regprocedure) <> '37d309d8b31b3803285258b1f8e9123e' THEN
+  IF (SELECT md5(replace(p.prosrc, chr(13), '')) FROM pg_proc p WHERE p.oid='public._field_job_usage_lines(uuid)'::regprocedure) <> '91ab2ef7f171b1a37bff42863bc88c8f'
+     OR (SELECT md5(replace(p.prosrc, chr(13), '')) FROM pg_proc p WHERE p.oid='public._field_job_ready_reasons(uuid)'::regprocedure) <> '490b9c7a4036e02b2f866fee20d387f6'
+     OR (SELECT md5(replace(p.prosrc, chr(13), '')) FROM pg_proc p WHERE p.oid='public.confirm_field_job_zero_price(uuid,uuid,text,text,text)'::regprocedure) <> 'fba80fff64df10803083c816a11f8f7b' THEN
     RAISE EXCEPTION 'FIELD_BILLING_REVERSE: a function this file restores is not the body it reverses (changed by a later migration?)';
   END IF;
   IF EXISTS (SELECT 1 FROM pg_proc p WHERE p.pronamespace='public'::regnamespace
-       AND p.prosrc ~ '(preview_field_job_invoices|choose_field_job_billing|_field_job_(invoice_lines|billing_answer|pass_payers|setup_payers|split_picks|share_line|prices|price_options|stock_price|service_rate|first_spray_day|tank_unit_changed))\M'
+       AND p.prosrc ~ '(preview_field_job_invoices|choose_field_job_billing|_field_job_(invoice_lines|billing_answer|pass_payers|setup_payers|split_picks|share_line|prices|price_options|stock_price|service_rate|first_spray_day|tank_unit_changed|supplied_amounts))\M'
        AND p.proname NOT IN ('_field_job_prices','_field_job_service_rate','_field_job_pass_payers','_field_job_split_picks',
          '_field_job_setup_payers','_field_job_share_line','_field_job_price_options','_field_job_stock_price','_field_job_first_spray_day',
          '_field_job_invoice_lines','_field_job_billing_answer','_field_job_usage_lines','_field_job_ready_reasons',
-         '_field_job_tank_unit_changed','preview_field_job_invoices','choose_field_job_billing','confirm_field_job_zero_price')) THEN
+         '_field_job_tank_unit_changed','_field_job_supplied_amounts','preview_field_job_invoices','choose_field_job_billing','confirm_field_job_zero_price')) THEN
     RAISE EXCEPTION 'FIELD_BILLING_REVERSE: a later function uses this calculation. Reverse that migration first.';
   END IF;
 END
@@ -171,6 +172,7 @@ DROP FUNCTION public._field_job_prices(uuid);
 DROP FUNCTION public._field_job_price_options(uuid);
 DROP FUNCTION public._field_job_stock_price(uuid,numeric,text);
 DROP FUNCTION public._field_job_first_spray_day(uuid);
+DROP FUNCTION public._field_job_supplied_amounts(uuid);
 DROP FUNCTION public._field_job_tank_unit_changed(uuid);
 
 DO $reverse_postflight$

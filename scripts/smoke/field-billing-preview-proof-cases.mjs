@@ -4,7 +4,7 @@
  * scenarios-calc.py; case names carry the scenario (S1...) or proof number from CONTRACT-field-billing.md.
  */
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
@@ -48,12 +48,16 @@ export async function prove({ H, say, CASES, SQL, HASH, CANDIDATE, REVERSE, spaw
   // ---------------------------------------------------------------------------------------------------------------
   // Candidate apply: the exact text that was hashed, as one message. A price stored before it gets its unit filled.
   // ---------------------------------------------------------------------------------------------------------------
-  const hashedCopy = path.join(mkdtempSync(path.join(tmpdir(), 'fbill-')), CANDIDATE);
-  writeFileSync(hashedCopy, SQL);
-  const applied = applyAsOneMessage(hashedCopy, { allowFailure: true });
+  const copyDir = mkdtempSync(path.join(tmpdir(), 'fbill-'));
+  const hashedCopy = path.join(copyDir, CANDIDATE);
+  let applied; let reapply;
+  try {
+    writeFileSync(hashedCopy, SQL);
+    applied = applyAsOneMessage(hashedCopy, { allowFailure: true });
+    if (applied.status === 0) reapply = applyAsOneMessage(hashedCopy, { allowFailure: true });
+  } finally { rmSync(copyDir, { recursive: true, force: true }); }
   assert.equal(applied.status, 0, `candidate apply failed:\n${applied.stdout}\n${applied.stderr}`);
   say(`CANDIDATE_APPLY_OK ${CANDIDATE} sha256=${HASH}`);
-  const reapply = applyAsOneMessage(hashedCopy, { allowFailure: true });
   caseResult('0a', 'a second apply is refused by the preflight and changes nothing', 'FIELD_BILLING_PREFLIGHT already applied',
     (reapply.stderr.match(/FIELD_BILLING_PREFLIGHT[^\n]*/) ?? ['applied?'])[0], reapply.status !== 0 && reapply.stderr.includes('already applied'));
 
@@ -421,13 +425,13 @@ export async function prove({ H, say, CASES, SQL, HASH, CANDIDATE, REVERSE, spaw
   // tier, so it must be marked as the first customer's price and ask.
   const P4 = nid();
   asFixture(`INSERT INTO public.customers(id,farm_name,is_active,assigned_tier) VALUES ('${P4}','[FB] P4 Tier Two',true,2);`);
-  const lateProduct = (customerKnown) => {
+  const lateProduct = (customerKnown, newCustomer = P4) => {
   const X8e = mkProduct(); const N8e = mkProduct({ price: 20 });
   asFixture(`UPDATE public.products SET tier2_price=15.00 WHERE id='${N8e}';`);
   const J8e = mkJob({ fields: [{ acres: 10 }], recipe: [{ product: X8e, rate: 1, price: 1000 }] });
   const { load: L8e } = spray(J8e, [10]);
   if (!customerKnown) asFixture(`UPDATE public.field_job_price_snapshots SET customer_id=NULL WHERE job_id='${J8e.job}';`);
-  asFixture(`UPDATE public.jobs SET customer_id='${P4}' WHERE id='${J8e.job}';`);
+  asFixture(`UPDATE public.jobs SET customer_id='${newCustomer}' WHERE id='${J8e.job}';`);
   const c8e = call(ADMIN, `public.start_field_job_correction('${J8e.job}'::uuid,'wrong product','start-${nid()}')`, 'start 8e');
   call(ADMIN, `public.correct_field_load('${L8e}'::uuid,'${revision(L8e)}'::uuid,'wrong product',${q(JSON.stringify([{ product_id: X8e, amount: 10, unit: 'gal', job_id: J8e.job, job_chemical_id: J8e.lines[0] }, { product_id: N8e, amount: 10, unit: 'gal', job_id: J8e.job }]))}::jsonb,'fix-${nid()}')`, 'fix 8e');
   decide(J8e, N8e, 'actual');
@@ -438,9 +442,9 @@ export async function prove({ H, say, CASES, SQL, HASH, CANDIDATE, REVERSE, spaw
   if (!customerKnown) asFixture(`UPDATE public.field_job_price_snapshots SET customer_id='${P1}' WHERE job_id='${J8e.job}';`);
   return `${snap8e} | ${asked8e}`;
   };
-  same('8e', 'A product first priced in a correction after the customer changed carries the first customer\'s tier: marked so, and it asks; not known on a job priced before this release, it still asks',
-    '1 2000 true | PRICE_PICK_NEEDED[customer_changed],PRICE_PICK_NEEDED[customer_changed] || 1 2000 unknown | PRICE_PICK_NEEDED[customer_changed],PRICE_PICK_NEEDED[customer_changed]',
-    `${lateProduct(true)} || ${lateProduct(false)}`);
+  same('8e', 'A product first priced in a correction after the customer changed carries the first customer\'s tier: marked so, and it asks; not known on a job priced before this release, it still asks; so it does when both customers are on one tier',
+    '1 2000 true | PRICE_PICK_NEEDED[customer_changed],PRICE_PICK_NEEDED[customer_changed] || 1 2000 unknown | PRICE_PICK_NEEDED[customer_changed],PRICE_PICK_NEEDED[customer_changed] || 1 2000 true | PRICE_PICK_NEEDED[customer_changed],PRICE_PICK_NEEDED[customer_changed]',
+    `${lateProduct(true)} || ${lateProduct(false)} || ${lateProduct(true, P2)}`);
 
   // ---------------------------------------------------------------------------------------------------------------
   // S10: a vendor label is a normal sale; the Customer vendor bills $0; all-$0 payers get no invoice.
@@ -610,6 +614,12 @@ export async function prove({ H, say, CASES, SQL, HASH, CANDIDATE, REVERSE, spaw
   asFixture(`DELETE FROM public.field_billing_split_payers WHERE version_id IN (SELECT id FROM public.field_billing_split_versions WHERE field_id='${JS2.fields[1]}') AND customer_id='${P2}';
     UPDATE public.field_billing_split_payers SET product_share_micro_pct=100000000, application_share_micro_pct=100000000
      WHERE version_id IN (SELECT id FROM public.field_billing_split_versions WHERE field_id='${JS2.fields[1]}');`);
+  // The same split saved again in Field Setup with a later date is a new version: a screen from before it is refused.
+  const state6c = preview(JS2).state; const v6c = nid();
+  asFixture(`INSERT INTO public.field_billing_split_versions(id,field_id,version_number,effective_from) VALUES ('${v6c}','${JS2.fields[1]}',2,'2026-06-01');
+    INSERT INTO public.field_billing_split_payers(version_id,customer_id,product_share_micro_pct,application_share_micro_pct) VALUES ('${v6c}','${P1}',100000000,100000000);`);
+  same('R6c', 'A new Field Setup version refuses the old screen, also while the job\'s split is picked and the split is the same', 'FIELD_BILLING_CHANGED',
+    code(rpc(ADMIN, chooseExpr(JS2, state6c, 'split', JS2.fields[1], 'auto'))));
   const kept6b = preview(JS2).splits.map((x) => `${x.using} differs ${x.differs} pick ${x.pick ? 'shown' : 'HIDDEN'}`).join(';');
   choose(JS2, 'split', JS2.fields[1], 'auto');
   same('R6b', 'A picked job split stays listed when Field Setup later matches it, until it is taken back', 'job_split differs false pick shown | 0 listed',
@@ -728,8 +738,32 @@ export async function prove({ H, say, CASES, SQL, HASH, CANDIDATE, REVERSE, spaw
   const known17k = codes(preview(J17k));
   asFixture(`UPDATE public.field_load_inputs SET stock_amount=NULL, conversion_missing=true WHERE revision_id='${revision(L17k)}' AND product_id='${G17}';`);
   const p17k = preview(J17k);
-  same('17k', 'A customer-supplied product with an unknown tank amount is named and stops the bill', '(ready) | AMOUNT_NOT_SETTLED named true complete false',
-    `${known17k} | ${codes(p17k)} named ${p17k.reasons[0].product_id === G17} complete ${p17k.complete}`);
+  same('17k', 'A customer-supplied product with an unknown tank amount is named and stops the bill, in the preview and in 2.5\'s ready check', '(ready) | AMOUNT_NOT_SETTLED named true complete false | AMOUNT_NOT_SETTLED',
+    `${known17k} | ${codes(p17k)} named ${p17k.reasons[0].product_id === G17} complete ${p17k.complete} | ${call(ADMIN, `public.field_job_billing_ready('${J17k.job}'::uuid)`, 'ready 17k').reasons.map((r) => r.code).join(',')}`);
+
+  // A trace of the grower's own product still prints a quantity.
+  const G17s = mkProduct(); const J17s = mkJob({ fields: [{ acres: 10 }], recipe: [{ product: X, rate: 1, price: 1000 }, { product: G17s, rate: 0, cs: true }] });
+  spray(J17s, [10], { inputs: [{ product: X, amount: 10, line: J17s.lines[0] }, { product: G17s, amount: 0.00003, line: J17s.lines[1] }] });
+  const p17s = preview(J17s);
+  same('17s', 'A customer-supplied amount too small to print shows 0.0001 on the payer\'s bill', '(ready) 0.0001',
+    `${codes(p17s)} ${Number(p17s.payers[0].lines.find((l) => l.product_id === G17s)?.quantity ?? 0)}`);
+
+  // An amount decided in another stock unit is asked again, also when the numbers happen to be the same.
+  const D17t = mkProduct(); const J17t = mkJob({ fields: [{ acres: 10 }], recipe: [] });
+  pass(J17t, J17t.fields[0], [[tank(J17t, [{ product: D17t, amount: 10 }], { acres: 10 }), 10]]); close(J17t); decide(J17t, D17t, 'typed', 8);
+  const before17t = codes(preview(J17t));
+  asFixture(`UPDATE public.products SET inventory_unit='Qt' WHERE id='${D17t}'; UPDATE public.field_job_price_snapshots SET price_unit='Qt' WHERE job_id='${J17t.job}';
+    UPDATE public.field_load_inputs SET stock_unit='Qt' WHERE product_id='${D17t}';`);
+  same('17t', 'A typed amount decided in gallons is not read as quarts', '(ready) | DECISION_NEEDED', `${before17t} | ${codes(preview(J17t))}`);
+
+  // The unit an earlier price is given by this file: its own tank's, not today's catalog unit.
+  const backfill = SQL.match(/^UPDATE public\.field_job_price_snapshots s SET price_unit[\s\S]*?;$/m)[0];
+  const U17u = mkProduct(); const J17u = mkJob({ fields: [{ acres: 10 }], recipe: [{ product: U17u, rate: 1, price: 1000 }] }); spray(J17u, [10]);
+  asFixture(`UPDATE public.field_job_price_snapshots SET price_unit=NULL WHERE job_id='${J17u.job}'; UPDATE public.products SET inventory_unit='Qt' WHERE id='${U17u}';`);
+  asFixture(backfill.replace(/;$/, ` AND s.job_id='${J17u.job}';`));
+  const filled17u = val(`SELECT price_unit FROM public.field_job_price_snapshots WHERE job_id='${J17u.job}';`);
+  asFixture(`UPDATE public.products SET inventory_unit='Gal' WHERE id='${U17u}';`);
+  same('17u', 'A price stored before this release takes the unit its tank was recorded in', 'Gal', filled17u);
 
   // Unsettled amounts are named beside other reasons, and only when their own question is not already there.
   const G17m = mkProduct(); const J17m = mkJob({ fields: [{ acres: 10 }], service: mkService({ rate: 0 }), recipe: [XLINE, { product: G17m, rate: 0, cs: true }] });
@@ -781,6 +815,15 @@ export async function prove({ H, say, CASES, SQL, HASH, CANDIDATE, REVERSE, spaw
     'first result, 0 picks, ZERO_PRICE | IDEMPOTENCY_KEY_REUSED',
     `${late17o.decision_id === oldId ? 'first result' : 'NEW'}, ${val(`SELECT count(*) FROM public.field_job_billing_choices WHERE job_id='${J17o.job}';`)} picks, ${codes(preview(J17o))} | ${reused17o}`);
 
+  // 2.5 took a reason of any length, or of dots; the retry of one still gets its result.
+  const oldReasons = [['x'.repeat(501), 'old-long'], ['...', 'old-dots']].map(([reason, key]) => {
+    psql(`INSERT INTO public.field_job_billing_decisions(job_id,product_id,kind,quantity,unit,reason,decided_by,idempotency_key,request_fingerprint)
+      SELECT job_id,product_id,kind,quantity,unit,'${reason}',decided_by,'${key}',public._replay_fingerprint_20261015(jsonb_build_object('actor_id','${ADMIN}'::uuid,
+        'job_id','${J17o.job}'::uuid,'product_id','${F17o}'::uuid,'state',${q(state17o)},'reason','${reason}')) FROM public.field_job_billing_decisions WHERE idempotency_key='old-zero';`);
+    return `${code(rpc(ADMIN, zero17o(reason, key)))} ${code(rpc(ADMIN, zero17o(reason, `new-${key}`)))}`;
+  });
+  same('17v', 'A retry of a $0 confirmed before this release with a long or wordless reason gets its result; a new one is refused',
+    'ok FIELD_USAGE_INVALID | ok FIELD_USAGE_REASON_REQUIRED', oldReasons.join(' | '));
   const chooseOld = code(rpc(ADMIN, chooseExpr(J17o, preview(J17o).state, 'price', F17o, '700', 'phone price', 'old-zero')));
   // The latest pick is part of what the button saw: a price put back to automatic, or the same $0 from someone else, refuses it.
   choose(J17o, 'price', F17o, '700', 'phone price', REP); choose(J17o, 'price', F17o, 'auto', null, REP);
@@ -803,8 +846,9 @@ export async function prove({ H, say, CASES, SQL, HASH, CANDIDATE, REVERSE, spaw
   const J17g = mkJob({ fields: [{ acres: 10 }], recipe: [XLINE, { product: H17, rate: 1, price: 0, cost: 0 }] });
   spray(J17g, [10]);
   const p17g = preview(J17g);
-  same('17g', 'A no-cost item (water) shows at $0 and asks nothing', '(ready) 0 no_charge 10 gal on the bill',
-    `${codes(p17g)} ${priceText(p17g, H17)} ${Number(p17g.payers[0].lines.find((l) => l.product_id === H17).quantity)} gal on the bill`);
+  const rep17g = preview(J17g, REP);
+  same('17g', 'A no-cost item (water) shows at $0 and asks nothing; only an admin is told it carries the no-cost mark', '(ready) 0 null 10 gal on the bill | admin mark true, rep 0 with no mark',
+    `${codes(p17g)} ${priceText(p17g, H17)} ${Number(p17g.payers[0].lines.find((l) => l.product_id === H17).quantity)} gal on the bill | admin mark ${p17g.costs.find((c) => c.product_id === H17).no_cost_item}, rep ${rep17g.lines.find((l) => l.product_id === H17).unit_price_cents} with ${/no_c(harge|ost)/.test(JSON.stringify(rep17g)) ? 'THE MARK' : 'no mark'}`);
 
   // ---------------------------------------------------------------------------------------------------------------
   // Proof 12: who may call. Then invoiced, open and unsprayed jobs, and two people at once.
@@ -819,7 +863,7 @@ export async function prove({ H, say, CASES, SQL, HASH, CANDIDATE, REVERSE, spaw
     .map((s) => code(attempt(ADMIN, `${asUser(s)} v:='x';`))).join('/');
   const helpers = attempt(ADMIN, `${asUser(`SELECT public._field_job_billing_answer('${J1.job}') INTO r;`)} v:=r::text;`);
   same(12, 'Applicator, driver, Jobs-denied rep, inactive admin and signed-out callers are refused everywhere; nobody reads the table or a private function directly; any rep may preview',
-    'none allowed by FIELD_WORK_OFFICE_ONLY | denied denied | rep2 ok', `${allowed.join(',') || 'none'} allowed by ${[...refusals].sort().join(',')} | ${/permission denied/.test(tableRead) ? 'denied' : tableRead} ${/permission denied/.test(helpers) ? 'denied' : helpers.slice(0, 40)} | rep2 ${code(rpc(REP2, previewExpr(J1)))}`);
+    'none allowed by FIELD_WORK_OFFICE_ONLY | denied denied | rep2 ok', `${allowed.join(',') || 'none'} allowed by ${[...refusals].sort().join(',')} | ${tableRead.split('/').every((x) => /permission denied/.test(x)) ? 'denied' : tableRead} ${/permission denied/.test(helpers) ? 'denied' : helpers.slice(0, 40)} | rep2 ${code(rpc(REP2, previewExpr(J1)))}`);
 
   const JO = std(); const LO = tank(JO, [{ product: X, amount: 58, line: JO.lines[0] }], { acres: 228 }); pass(JO, JO.fields[0], [[LO, 49]]);
   const po = preview(JO);
@@ -864,8 +908,10 @@ export async function prove({ H, say, CASES, SQL, HASH, CANDIDATE, REVERSE, spaw
   call(ADMIN, chooseExpr(S10b.J, st10, 'price', S10b.product, '4000', null, key10, 'job'), 'first use');
   const other10 = rpc(REP, chooseExpr(S10b.J, st10, 'price', S10b.product, '4000', null, key10));
   const writer10 = rpc(ADMIN, `public.confirm_field_job_zero_price('${S10b.J.job}'::uuid,'${S10b.product}'::uuid,'s','free',${q(key10)})`);
-  same('P10', 'Another person, or the other action, cannot reuse a key', 'refused refused 1',
-    `${[other10, writer10].map((r) => (/IDEMPOTENCY/.test(r) && !r.startsWith('ok|') ? 'refused' : r.slice(0, 120))).join(' ')} ${val(`SELECT count(*) FROM public.field_job_billing_choices WHERE job_id='${S10b.J.job}';`)}`);
+  psql(`DELETE FROM public.idempotency_keys WHERE idempotency_key='${key10}';`);
+  const late10 = rpc(REP, chooseExpr(S10b.J, preview(S10b.J).state, 'price', S10b.product, '4000', null, key10, 'job'));
+  same('P10', 'Another person, or the other action, cannot reuse a key, also after its receipt expired', 'refused refused refused 1',
+    `${[other10, writer10, late10].map((r) => (/IDEMPOTENCY/.test(r) && !r.startsWith('ok|') ? 'refused' : r.slice(0, 120))).join(' ')} ${val(`SELECT count(*) FROM public.field_job_billing_choices WHERE job_id='${S10b.J.job}';`)}`);
 
   // A large job: the preview answers within three seconds.
   const big = mkJob({ fields: Array.from({ length: 30 }, () => ({ acres: 20, split: HALF })), recipe: Array.from({ length: 12 }, () => ({ product: mkProduct(), rate: 1, price: 1000 })) });

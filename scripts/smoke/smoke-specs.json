@@ -1259,7 +1259,9 @@
       "covers": [
         "save_quote",
         "_save_quote_below_cost_impl_20260810",
-        "_quote_item_per_acre_from_rate_20270428"
+        "_quote_item_per_acre_from_rate_20270428",
+        "preview_product_pricing_changes",
+        "apply_product_pricing_change_set"
       ],
       "area": [
         "pricing",
@@ -1288,7 +1290,11 @@
       "description": "Ordering part of a booking: never more than is left, nothing off the booking, no zero, negative or non-number quantity, no old screen; the order keeps the booked price and cost, and the last draw accepts the booking. Terminal rollback.",
       "covers": [
         "draw_down_quote",
-        "_draw_down_quote_below_cost_impl_20260810"
+        "_draw_down_quote_below_cost_impl_20260810",
+        "preview_product_pricing_changes",
+        "apply_product_pricing_change_set",
+        "save_quote",
+        "create_quote_version"
       ],
       "area": [
         "lifecycle",
@@ -1304,7 +1310,11 @@
       "description": "One product booked at two prices is billed line by line at each price, all partial orders add up to the quote, and units over the booking go on a separate order at the price the rep picked and today's cost. Terminal rollback.",
       "covers": [
         "draw_down_quote",
-        "_draw_down_quote_below_cost_impl_20260810"
+        "_draw_down_quote_below_cost_impl_20260810",
+        "preview_product_pricing_changes",
+        "apply_product_pricing_change_set",
+        "save_quote",
+        "create_quote_version"
       ],
       "area": [
         "lifecycle",

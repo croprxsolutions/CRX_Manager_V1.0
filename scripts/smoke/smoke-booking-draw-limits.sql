@@ -34,10 +34,10 @@ BEGIN
   PERFORM create_quote_version(v_quote, v_admin, 'presented', 'smk-dl-send-' || v_tag, (v_res->>'row_version')::bigint);
   SELECT row_version INTO v_rv FROM quotes WHERE id = v_quote;
 
-  -- The catalog price then moves to $20; the booking stays at $10.
+  -- The catalog then moves to $9 cost and $15; the booking stays at $10, still above today's cost.
   v_res := preview_product_pricing_changes('product_page', NULL, (
     SELECT jsonb_agg(jsonb_build_object('product_id', p.id, 'row_version', p.pricing_version, 'pricing_mode', 'margin_driven',
-      'new_cost', '12.00', 'tier1_margin_percent', '40', 'tier2_margin_percent', '40', 'tier3_margin_percent', '40',
+      'new_cost', '9.00', 'tier1_margin_percent', '40', 'tier2_margin_percent', '40', 'tier3_margin_percent', '40',
       'change_reason', 'Rollback smoke draw limits price move')) FROM products p WHERE p.id = v_p), v_admin, 'smk-dl-p2-' || v_tag);
   PERFORM apply_product_pricing_change_set((v_res->>'change_set_id')::uuid, v_res->>'request_fingerprint', v_admin, 'smk-dl-a2-' || v_tag);
 
@@ -105,6 +105,8 @@ BEGIN
      OR (SELECT SUM(total_price) FROM orders WHERE quote_id = v_quote) IS DISTINCT FROM 1000::numeric THEN
     RAISE EXCEPTION 'SMOKE_FAIL: a fully ordered booking must be accepted and its orders must add up to the $1000 booked';
   END IF;
+  SET CONSTRAINTS ALL IMMEDIATE;  -- the checks that wait for the commit, which this chain never reaches
+  SET CONSTRAINTS ALL DEFERRED;
 
   -- 1: a deleted booking can no longer be ordered from.
   v_res := save_quote(NULL, jsonb_build_object('quote_number', '[SMOKE] DL2-' || v_tag, 'customer_id', v_customer,

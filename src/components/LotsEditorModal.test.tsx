@@ -14,11 +14,13 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen, fireEvent, waitFor, within } from '@testing-library/react';
 import LotsEditorModal from './LotsEditorModal';
 
-const { mockFetchRecordLotState, mockFetchRecentLots, mockSaveRecordLots, mockToast } = vi.hoisted(() => ({
+const { mockFetchRecordLotState, mockFetchRecentLots, mockSaveRecordLots, mockToast, mockGetKey, mockResetKey } = vi.hoisted(() => ({
   mockFetchRecordLotState: vi.fn(),
   mockFetchRecentLots: vi.fn(),
   mockSaveRecordLots: vi.fn(),
   mockToast: vi.fn(),
+  mockGetKey: vi.fn(),
+  mockResetKey: vi.fn(),
 }));
 
 vi.mock('../lib/lotRpc', () => ({
@@ -47,7 +49,7 @@ vi.mock('../lib/sentry', () => ({ Sentry: { captureException: vi.fn() } }));
 vi.mock('../contexts/AuthContext', () => ({ useAuth: () => ({ profile: { id: 'user-1' } }) }));
 vi.mock('./ui/Toast', () => ({ useToast: () => ({ toast: mockToast }) }));
 vi.mock('../hooks/useIdempotencyKey', () => ({
-  useIdempotencyKey: () => ({ getKey: () => 'idem-key-1', resetKey: vi.fn() }),
+  useIdempotencyKey: () => ({ getKey: mockGetKey, resetKey: mockResetKey }),
 }));
 
 const PID_A = 'aaaaaaaa-0000-0000-0000-000000000001';
@@ -74,6 +76,7 @@ function state(lots: unknown[], over: Record<string, unknown> = {}) {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  mockGetKey.mockReturnValue('idem-key-1');
   mockFetchRecordLotState.mockResolvedValue(state([EXISTING_LOT]));
   mockFetchRecentLots.mockImplementation((productId: string) =>
     Promise.resolve(
@@ -330,5 +333,136 @@ describe('LotsEditorModal', () => {
     expect(screen.getByDisplayValue('EXIST-1')).toBeDisabled();
     expect(screen.getAllByRole('button', { name: 'Add lot' })[0]).toBeDisabled();
     resolveSave({ success: true, count: 1 });
+  });
+
+  // #4013: Save replaces the record's whole lot list, so a row left out of it is a lot lost from every recall search.
+  describe('a lot row needs a lot number', () => {
+    const save = () => fireEvent.click(screen.getByRole('button', { name: 'Save lots' }));
+    const type = (label: string, value: string) => fireEvent.change(screen.getByLabelText(label), { target: { value } });
+
+    it.each([
+      ['a quantity', 'Quantity from lot for Adjuvant B', '2.5'],
+      ['a quantity of zero', 'Quantity from lot for Adjuvant B', '0'],
+      ['a unit', 'Unit for Adjuvant B', 'gal'],
+    ])('refuses a new row with only %s, and keeps it', async (_what, label, value) => {
+      const onClose = vi.fn();
+      render(<LotsEditorModal open record={RECORD} onClose={onClose} />);
+      await screen.findByDisplayValue('EXIST-1');
+      fireEvent.click(screen.getAllByRole('button', { name: 'Add lot' })[1]); // product B
+      type(label, value);
+      save();
+
+      expect(mockToast).toHaveBeenCalledWith('error', expect.stringContaining('Adjuvant B'));
+      expect(mockSaveRecordLots).not.toHaveBeenCalled();
+      expect(onClose).not.toHaveBeenCalled();
+      expect(screen.getByDisplayValue(value)).toBeInTheDocument();
+      expect(screen.getByLabelText('Lot number for Adjuvant B')).toBeInvalid();
+      expect(screen.getByLabelText('Lot number for Herbicide A')).toBeValid();
+    });
+
+    it('refuses when the number of a saved lot is cleared, even with no quantity or unit', async () => {
+      render(<LotsEditorModal open record={RECORD} onClose={vi.fn()} />);
+      await screen.findByDisplayValue('EXIST-1');
+      type('Lot number for Herbicide A', '');
+      save();
+
+      expect(mockToast).toHaveBeenCalledWith('error', expect.stringContaining('Herbicide A'));
+      expect(mockSaveRecordLots).not.toHaveBeenCalled();
+      expect(screen.getByLabelText('Lot number for Herbicide A')).toBeInvalid();
+      expect(screen.getByLabelText('Lot number for Herbicide A')).toHaveAccessibleDescription('Enter the lot number, or remove this row.');
+    });
+
+    it('keeps the receipt a saved lot came with when its number is cleared and typed back', async () => {
+      mockFetchRecentLots.mockResolvedValue([{ lot_number: 'EXIST-1', last_received_at: null, receiving_record_id: 'another-receipt', source: 'receiving' }]);
+      render(<LotsEditorModal open record={RECORD} onClose={vi.fn()} />);
+      await screen.findByDisplayValue('EXIST-1');
+      await waitFor(() => expect(mockFetchRecentLots).toHaveBeenCalledWith(PID_A));
+      type('Lot number for Herbicide A', '');
+      save();
+      type('Lot number for Herbicide A', 'EXIST-1');
+      save();
+      await waitFor(() => expect(mockSaveRecordLots).toHaveBeenCalledTimes(1));
+      expect(mockSaveRecordLots.mock.calls[0][0].p_lots).toEqual([expect.objectContaining({ lot_number: 'EXIST-1', source_receiving_record_id: RCV_1 })]);
+    });
+
+    it('leaves the retry key alone when it refuses, so an earlier save with no reply keeps its protection', async () => {
+      render(<LotsEditorModal open record={RECORD} onClose={vi.fn()} />);
+      await screen.findByDisplayValue('EXIST-1');
+      mockResetKey.mockClear(); // opening the editor starts a fresh key
+      type('Lot number for Herbicide A', '');
+      save();
+      expect(mockGetKey).not.toHaveBeenCalled();
+      expect(mockResetKey).not.toHaveBeenCalled();
+    });
+
+    // A browser gives an empty value for a number box holding "1e", so the row looks blank to the code.
+    it.each([['with no lot number', ''], ['with a lot number', 'B-2']])('refuses a half-typed quantity on a new row %s', async (_what, lot) => {
+      render(<LotsEditorModal open record={RECORD} onClose={vi.fn()} />);
+      await screen.findByDisplayValue('EXIST-1');
+      fireEvent.click(screen.getAllByRole('button', { name: 'Add lot' })[1]);
+      type('Lot number for Adjuvant B', lot);
+      Object.defineProperty(screen.getByLabelText('Quantity from lot for Adjuvant B'), 'validity', { value: { badInput: true } });
+      save();
+      expect(mockToast).toHaveBeenCalledWith('error', expect.stringContaining('not a complete number'));
+      expect(mockSaveRecordLots).not.toHaveBeenCalled();
+    });
+
+    it('counts a lot number of only spaces as missing', async () => {
+      mockFetchRecordLotState.mockResolvedValue(state([]));
+      render(<LotsEditorModal open record={RECORD} onClose={vi.fn()} />);
+      fireEvent.click((await screen.findAllByRole('button', { name: 'Add lot' }))[0]);
+      type('Lot number for Herbicide A', '   ');
+      type('Quantity from lot for Herbicide A', '4');
+      save();
+      expect(mockSaveRecordLots).not.toHaveBeenCalled();
+    });
+
+    it('still ignores a new row nobody filled in', async () => {
+      render(<LotsEditorModal open record={RECORD} onClose={vi.fn()} />);
+      await screen.findByDisplayValue('EXIST-1');
+      fireEvent.click(screen.getAllByRole('button', { name: 'Add lot' })[1]);
+      save();
+      await waitFor(() => expect(mockSaveRecordLots).toHaveBeenCalledTimes(1));
+      expect(mockSaveRecordLots.mock.calls[0][0].p_lots).toEqual([expect.objectContaining({ lot_number: 'EXIST-1' })]);
+    });
+
+    it('still deletes a saved lot removed with the trash button', async () => {
+      render(<LotsEditorModal open record={RECORD} onClose={vi.fn()} />);
+      await screen.findByDisplayValue('EXIST-1');
+      fireEvent.click(screen.getByRole('button', { name: 'Remove lot 1 for Herbicide A' }));
+      save();
+      await waitFor(() => expect(mockSaveRecordLots).toHaveBeenCalledTimes(1));
+      expect(mockSaveRecordLots.mock.calls[0][0].p_lots).toEqual([]);
+    });
+
+    it('names every product with a missing number, and saves each row once after they are filled in', async () => {
+      render(<LotsEditorModal open record={RECORD} onClose={vi.fn()} />);
+      await screen.findByDisplayValue('EXIST-1');
+      type('Lot number for Herbicide A', '');
+      fireEvent.click(screen.getAllByRole('button', { name: 'Add lot' })[1]);
+      type('Quantity from lot for Adjuvant B', '3');
+      // A duplicate elsewhere must not hide the missing numbers.
+      fireEvent.click(screen.getAllByRole('button', { name: 'Add lot' })[0]);
+      fireEvent.click(screen.getAllByRole('button', { name: 'Add lot' })[0]);
+      screen.getAllByLabelText('Lot number for Herbicide A').slice(1).forEach((box) => fireEvent.change(box, { target: { value: 'DUP' } }));
+      save();
+      expect(mockToast).toHaveBeenCalledTimes(1);
+      expect(mockToast).toHaveBeenCalledWith('error', expect.stringMatching(/Herbicide A.*Adjuvant B/));
+
+      // Removing rows above or beside a marked one must not move its mark.
+      fireEvent.click(screen.getByRole('button', { name: 'Remove lot 3 for Herbicide A' }));
+      fireEvent.click(screen.getByRole('button', { name: 'Remove lot 2 for Herbicide A' }));
+      expect(screen.getByLabelText('Lot number for Herbicide A')).toBeInvalid();
+      type('Lot number for Herbicide A', 'A-2');
+      expect(screen.getByLabelText('Lot number for Herbicide A')).toBeValid();
+      expect(screen.getByLabelText('Lot number for Adjuvant B')).toBeInvalid();
+      type('Lot number for Adjuvant B', 'B-2');
+      save();
+      await waitFor(() => expect(mockSaveRecordLots).toHaveBeenCalledTimes(1));
+      expect(mockSaveRecordLots.mock.calls[0][0].p_lots).toEqual([
+        expect.objectContaining({ product_id: PID_A, lot_number: 'A-2' }),
+        expect.objectContaining({ product_id: PID_B, lot_number: 'B-2', quantity_from_lot: 3 }),
+      ]);
+    });
   });
 });

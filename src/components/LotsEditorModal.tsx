@@ -26,7 +26,14 @@ interface EditableLot {
   source_receiving_record_id: string | null;
   quantity_from_lot: string;
   unit: string;
+  /** What the database holds for a lot that was already saved; null for a row added here. */
+  saved: { lot_number: string; source_receiving_record_id: string | null } | null;
 }
+
+// Save replaces the record's whole lot list, so a row left out of it is a lot lost from every recall search. Only a new
+// row nobody filled in may be left out; a saved lot is deleted with its trash button, never by clearing its number.
+const needsLotNumber = (row: EditableLot) =>
+  !row.lot_number.trim() && (row.saved !== null || row.quantity_from_lot.trim() !== '' || row.unit.trim() !== '');
 
 // Case- and whitespace-insensitive normalization — mirrors the RPC's lower(btrim(...))
 // so suggestion matching and the local duplicate check agree with the server.
@@ -113,6 +120,9 @@ export default function LotsEditorModal({ open, onClose, record, onSaved }: Lots
   const [loading, setLoading] = useState(false);
   const [loadError, setLoadError] = useState(false);
   const [saving, setSaving] = useState(false);
+  // Set by a refused Save: from then on every row that still needs a lot number is marked.
+  const [markMissing, setMarkMissing] = useState(false);
+  const rowsRef = useRef<HTMLDivElement>(null);
   // Monotonic load token: a newer load (record switch or reopen) invalidates an in-flight
   // one so a slow resolve for record A can't apply A's lots to record B (replace-all save
   // would then wipe/corrupt B). Every post-await setState is guarded against this.
@@ -130,6 +140,7 @@ export default function LotsEditorModal({ open, onClose, record, onSaved }: Lots
     setLoading(true);
     setLoadError(false);
     setLoadedLots(null);
+    setMarkMissing(false);
     resetKey(); // each loaded snapshot starts a fresh save intent
     try {
       const state = await fetchRecordLotState(recId);
@@ -144,6 +155,7 @@ export default function LotsEditorModal({ open, onClose, record, onSaved }: Lots
           source_receiving_record_id: l.source_receiving_record_id,
           quantity_from_lot: l.quantity_from_lot != null ? String(l.quantity_from_lot) : '',
           unit: l.unit || '',
+          saved: { lot_number: l.lot_number, source_receiving_record_id: l.source_receiving_record_id },
         });
       });
       setLotsByProduct(grouped);
@@ -195,7 +207,7 @@ export default function LotsEditorModal({ open, onClose, record, onSaved }: Lots
   const addLot = (pid: string) =>
     setLotsByProduct((m) => ({
       ...m,
-      [pid]: [...(m[pid] || []), { lot_number: '', source_receiving_record_id: null, quantity_from_lot: '', unit: '' }],
+      [pid]: [...(m[pid] || []), { lot_number: '', source_receiving_record_id: null, quantity_from_lot: '', unit: '', saved: null }],
     }));
 
   const removeLot = (pid: string, idx: number) =>
@@ -210,21 +222,37 @@ export default function LotsEditorModal({ open, onClose, record, onSaved }: Lots
 
   // When the lot text matches a suggestion, carry its receiving_record_id so the saved
   // row keeps the receipt link (and passes the RPC's source-receipt validation). A free-typed
-  // value clears the link.
+  // value clears the link, but typing a saved lot's own number back restores the receipt it was saved with.
   const onLotNumberChange = (pid: string, idx: number, value: string) => {
+    const { saved } = lotsByProduct[pid][idx];
+    const savedReceipt = saved && norm(saved.lot_number) === norm(value) ? saved.source_receiving_record_id : null;
     const match = (suggestionsByProduct[pid] || []).find((s) => norm(s.lot_number) === norm(value));
-    updateLot(pid, idx, { lot_number: value, source_receiving_record_id: match ? match.receiving_record_id : null });
+    updateLot(pid, idx, { lot_number: value, source_receiving_record_id: savedReceipt ?? match?.receiving_record_id ?? null });
   };
 
   const handleSave = async () => {
     if (!record || !profile || loading || loadError || saving || !forThisRecord || beingCorrected) return;
+
+    // Refused before anything is sent and before the retry key is touched; what was typed stays.
+    const missing = products.filter((p) => (lotsByProduct[p.product_id] || []).some(needsLotNumber));
+    if (missing.length > 0) {
+      setMarkMissing(true);
+      toast('error', `Not saved. Enter the missing lot number, or remove the row, for: ${missing.map((p) => p.product_name).join(', ')}`);
+      return;
+    }
+    // A half-typed number ("1e") reads as an empty box, so the row would be saved without it, or left out as blank.
+    const boxes = rowsRef.current?.querySelectorAll<HTMLInputElement>('input[type="number"]') ?? [];
+    if (Array.from(boxes).some((box) => box.validity.badInput)) {
+      toast('error', 'Not saved. A quantity is not a complete number: finish it or clear it.');
+      return;
+    }
 
     const p_lots: ApplicationRecordLotInput[] = [];
     const seen = new Set<string>();
     for (const p of products) {
       for (const row of lotsByProduct[p.product_id] || []) {
         const lot = row.lot_number.trim();
-        if (!lot) continue; // skip empty rows
+        if (!lot) continue; // a new row nobody filled in
         const key = `${p.product_id}|${norm(lot)}`;
         if (seen.has(key)) {
           toast('error', `"${lot}" is listed more than once for ${p.product_name}`);
@@ -324,7 +352,7 @@ export default function LotsEditorModal({ open, onClose, record, onSaved }: Lots
         </p>
 
         {status ?? (
-          <div className="space-y-4">
+          <div ref={rowsRef} className="space-y-4">
             {products.map((p) => {
               const rows = lotsByProduct[p.product_id] || [];
               const listId = `lots-${p.product_id}`;
@@ -354,7 +382,10 @@ export default function LotsEditorModal({ open, onClose, record, onSaved }: Lots
                     <p className="text-xs text-secondary">No lots recorded for this product.</p>
                   ) : (
                     <div className="space-y-2">
-                      {rows.map((row, idx) => (
+                      {rows.map((row, idx) => {
+                        const missing = markMissing && needsLotNumber(row);
+                        const missingId = `lot-missing-${p.product_id}-${idx}`;
+                        return (
                         <div key={idx} className="flex flex-wrap items-center gap-2">
                           <input
                             list={listId}
@@ -362,8 +393,10 @@ export default function LotsEditorModal({ open, onClose, record, onSaved }: Lots
                             onChange={(e) => onLotNumberChange(p.product_id, idx, e.target.value)}
                             placeholder="Lot number"
                             aria-label={`Lot number for ${p.product_name}`}
+                            aria-invalid={missing || undefined}
+                            aria-describedby={missing ? missingId : undefined}
                             disabled={saving}
-                            className="flex-1 min-w-[10rem] px-3 py-2 text-sm border border-gray-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-crx-green/20 focus:border-crx-green"
+                            className={`flex-1 min-w-[10rem] px-3 py-2 text-sm border rounded-lg focus:outline-none focus:ring-2 focus:ring-crx-green/20 focus:border-crx-green ${missing ? 'border-red-600' : 'border-gray-200'}`}
                           />
                           <input
                             type="number"
@@ -393,8 +426,14 @@ export default function LotsEditorModal({ open, onClose, record, onSaved }: Lots
                           >
                             <Trash2 className="w-4 h-4" />
                           </button>
+                          {missing && (
+                            <p id={missingId} className="w-full text-xs text-red-600">
+                              Enter the lot number, or remove this row.
+                            </p>
+                          )}
                         </div>
-                      ))}
+                        );
+                      })}
                     </div>
                   )}
                 </div>

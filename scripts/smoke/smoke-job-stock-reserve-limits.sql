@@ -71,5 +71,10 @@ BEGIN
   SELECT format('%s holds, short %s', (SELECT count(*) FROM inventory_holds WHERE source_id = v_job AND is_active), v_res->'shortfalls') INTO v_got;
   IF v_got IS DISTINCT FROM '0 holds, short []' THEN RAISE EXCEPTION 'SMOKE_FAIL: a canceled job still holds or needs stock: %', v_got; END IF;
 
+  -- The database lets signed-in users run it, and nobody signed out.
+  IF has_function_privilege('anon', 'public.reserve_job_inventory'::regproc, 'EXECUTE') OR NOT has_function_privilege('authenticated', 'public.reserve_job_inventory'::regproc, 'EXECUTE') THEN
+    RAISE EXCEPTION 'SMOKE_FAIL: reserve_job_inventory is open to signed-out callers, or closed to signed-in users';
+  END IF;
+
   RAISE EXCEPTION 'SMOKE_PASS_ROLLBACK';
 END $smoke$;

@@ -77,5 +77,10 @@ BEGIN
     RAISE EXCEPTION 'SMOKE_FAIL: after adding 0, minus 5 and 3 whole items: %', v_got;
   END IF;
 
+  -- The database lets signed-in users run it, and nobody signed out.
+  IF has_function_privilege('anon', 'public.manual_inventory_add'::regproc, 'EXECUTE') OR NOT has_function_privilege('authenticated', 'public.manual_inventory_add'::regproc, 'EXECUTE') THEN
+    RAISE EXCEPTION 'SMOKE_FAIL: manual_inventory_add is open to signed-out callers, or closed to signed-in users';
+  END IF;
+
   RAISE EXCEPTION 'SMOKE_PASS_ROLLBACK';
 END $smoke$;

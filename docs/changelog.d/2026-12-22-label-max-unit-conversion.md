@@ -4,6 +4,6 @@ A job or field invoice line now shows the "Over label rate" warning when its rat
 
 Lines of the same product on one job or invoice are now added together, because each line's rate goes on every acre: 24 oz of ours plus 1.5 pt of the customer's warns against a 1 qt/A maximum. Before, each line was only checked alone.
 
-The warning now names both units, for example "40 Dry oz > 2 lb/A". It stays a warning unless the existing label-rate setting is on "block"; no setting, saved rate, price or quantity changes. The database's Watchdog flag still compares matching units only: `docs/manual/known-issues.d/2026-12-22-watchdog-label-rate-units.md`.
+The warning now names both units, for example "40 Dry oz > 2 lb/A". It stays a warning unless the existing label-rate setting is on "block"; no setting, saved rate, price or quantity changes. The database's Watchdog flag follows in `20270502190000` (see `2026-12-23-watchdog-label-rate-units.md`).
 
 Tests: `src/lib/labelGuardrails.test.ts`, `src/components/field-app/FieldAppChemicalEntry.test.tsx`, and the local browser spec `label-max-unit-conversion.spec.ts`.

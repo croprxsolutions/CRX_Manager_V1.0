@@ -232,9 +232,10 @@ export function compareToMaxRate(
     return { status: 'cannot_compare', rate: r, maxRate: m, ...NOT_COMPARED };
   }
 
-  const rateInMaxUnit = rateSize && maxSize && rateSize.size !== maxSize.size ? (r * rateSize.size) / maxSize.size : r;
+  const converted = rateSize && maxSize && rateSize.size !== maxSize.size;
+  const rateInMaxUnit = converted ? (r * rateSize.size) / maxSize.size : r;
   return {
-    status: rateInMaxUnit > m * FLOAT_SLACK ? 'over' : 'within',
+    status: rateInMaxUnit > (converted ? m * FLOAT_SLACK : m) ? 'over' : 'within',
     rate: r, maxRate: m, comparedUnit: mu, rateInMaxUnit, combinedRate: null,
   };
 }
@@ -254,29 +255,36 @@ export interface LabelRateLine {
 /**
  * Compare every line of one application, in line order. Each line's rate goes on every acre, so two lines of the
  * same product (say, our stock and the customer's) add up: when their total passes the maximum, each of them is
- * 'over' even if it is under the maximum on its own. A line that cannot be compared is left out of the total.
+ * 'over' even if it is under the maximum on its own. The total is measured against each line's own maximum, since
+ * a line opened before a label change can hold the older one. A line that cannot be compared is left out of the
+ * total, and rates that are not per acre (per 100 gal, per cwt) are not added up.
  */
 export function compareMixToMaxRates(lines: readonly LabelRateLine[]): RateComparison[] {
-  const own = lines.map((l) => compareToMaxRate(
-    l.rate_per_acre, l.rate_unit, l.max_label_rate, l.max_label_rate_unit, l.label_product_form ?? l.product_form,
-  ));
-  const totals = new Map<string, number>();
-  lines.forEach((l, i) => {
-    if (l.product_id) totals.set(l.product_id, (totals.get(l.product_id) ?? 0) + (own[i].rateInMaxUnit ?? 0));
+  const compare = (rated: LabelRateLine, max: LabelRateLine) => compareToMaxRate(
+    rated.rate_per_acre, rated.rate_unit, max.max_label_rate, max.max_label_rate_unit, rated.label_product_form ?? rated.product_form,
+  );
+  return lines.map((line) => {
+    const own = compare(line, line);
+    if (own.status !== 'within' || !line.product_id || /\/|\bper\b/.test(own.comparedUnit ?? '')) return own;
+    const total = lines.reduce(
+      (sum, other) => other.product_id === line.product_id ? sum + (compare(other, line).rateInMaxUnit ?? 0) : sum, 0,
+    );
+    return total > (own.maxRate ?? 0) * FLOAT_SLACK ? { ...own, status: 'over', combinedRate: total } : own;
   });
-  return own.map((cmp, i) => {
-    const total = totals.get(lines[i].product_id ?? '') ?? 0;
-    return cmp.status === 'within' && total > (cmp.maxRate ?? 0) * FLOAT_SLACK
-      ? { ...cmp, status: 'over', combinedRate: total }
-      : cmp;
-  });
+}
+
+/** At least six digits, and more when fewer would round the total down to the maximum it is over. */
+function totalText(total: number, max: number): string {
+  let digits = 6;
+  while (digits < 15 && Number(total.toPrecision(digits)) <= max) digits += 1;
+  return String(Number(total.toPrecision(digits)));
 }
 
 /** What an 'over' line shows, for example "40 Dry oz > 2 lb/A". */
 export function overLabelRateText(cmp: RateComparison, line: Pick<LabelRateLine, 'rate_unit' | 'max_label_rate_unit'>): string {
   const rate = cmp.combinedRate == null
     ? `${cmp.rate} ${line.rate_unit}`
-    : `${Number(cmp.combinedRate.toPrecision(6))} ${line.max_label_rate_unit} with this product's other lines`;
+    : `${totalText(cmp.combinedRate, cmp.maxRate ?? 0)} ${line.max_label_rate_unit} with this product's other lines`;
   return `${rate} > ${cmp.maxRate} ${line.max_label_rate_unit}`;
 }
 

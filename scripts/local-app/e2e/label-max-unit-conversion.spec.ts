@@ -40,6 +40,7 @@ test.afterAll(() => {
     DELETE FROM public.activity_feed WHERE related_entity_id IN (${jobs});
     DELETE FROM public.inventory_holds WHERE product_id IN (${ids});
     DELETE FROM public.job_chemicals WHERE job_id IN (${jobs});
+    DELETE FROM public.job_field_shares WHERE job_id IN (${jobs});
     DELETE FROM public.job_fields WHERE job_id IN (${jobs});
     DELETE FROM public.jobs WHERE customer_id = '${customer}';
     DELETE FROM public.product_change_history WHERE product_id IN (${ids});

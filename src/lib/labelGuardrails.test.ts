@@ -231,6 +231,7 @@ describe('compareToMaxRate across units of the same kind', () => {
   });
 
   it('a rate a hair over the maximum still warns', () => {
+    expect(compareToMaxRate(1.0000000000005, 'oz', 1, 'oz/A', 'liquid').status).toBe('over');
     // 1.35 lb is exactly 612.3496995 g.
     expect(compareToMaxRate(612.3496, 'g', 1.35, 'lb/A', 'dry').status).toBe('within');
     expect(compareToMaxRate(612.3497, 'g', 1.35, 'lb/A', 'dry').status).toBe('over');
@@ -279,6 +280,24 @@ describe('compareMixToMaxRates', () => {
   it('stays quiet when the lines together are at or under the maximum', () => {
     expect(statuses([line('p1', 16, 'oz'), line('p1', 1, 'Pt')])).toEqual(['within', 'within']);
     expect(statuses([line('p1', 0.1, 'Qt', 0.3), line('p1', 0.2, 'Qt', 0.3)])).toEqual(['within', 'within']);
+  });
+
+  it('measures the total against each line\'s own maximum when one line holds an older label', () => {
+    const older = { ...line('p1', 8, 'oz', 32), max_label_rate_unit: 'fl oz/A' };
+    expect(statuses([older, line('p1', 8, 'oz')])).toEqual(['within', 'within']);
+    expect(statuses([{ ...older, rate_per_acre: 20 }, line('p1', 20, 'oz')])).toEqual(['over', 'over']);
+  });
+
+  it('does not add up rates that are not per acre', () => {
+    for (const unit of ['oz/100 gal', 'oz per 100 gal', 'oz/cwt']) {
+      const each = { ...line('p1', 0.8, unit), max_label_rate_unit: unit };
+      expect(statuses([each, each])).toEqual(['within', 'within']);
+    }
+  });
+
+  it('a total just over the maximum never reads as equal to it', () => {
+    const lines = [line('p1', 0.5, 'Qt'), line('p1', 0.50000001, 'Qt')];
+    expect(overLabelRateText(compareMixToMaxRates(lines)[0], lines[0])).toBe("1.00000001 qt/A with this product's other lines > 1 qt/A");
   });
 
   it('a line over on its own shows its own rate', () => {

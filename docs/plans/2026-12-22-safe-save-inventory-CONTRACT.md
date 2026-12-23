@@ -38,7 +38,7 @@ One migration, after the trial's. No table, column, policy, scheduled job or fla
   - There: success, the window closes.
   - Gone: the add did happen, but someone has deleted the row since. The page says so and only then unlocks the form; the next press is a new add, on purpose.
   - The read fails: success and the window closes, since the add did happen. Nothing is left to press by accident.
-  - The answer counts only for the window and person it started with.
+  - The answer counts only for the window and person it started with. A window closed and opened again before that answer stays locked until it comes (15 seconds at most), so nobody adds again without the news. Leaving the page meanwhile lifts the lock; the news still comes as a message.
 - When the page itself learns on opening that the last add went through, it says so and says to check the list first. Pressing the same add then gets the first answer and goes through the same check.
 
 **Release and Delete** no longer live in the row or the confirm window. Pressing Release, or confirming the delete, puts one line in a list near the top of the page ("Releasing hold: product, quantity, customer") that owns the request until it is settled. The list stays when the rows, the holds panel or the filters change. The same hold or item cannot be started twice while its line is there.
@@ -94,7 +94,7 @@ Part B, in the browser against a local database, with the connection cut in the 
 - B2 The connection stays down: "can't tell yet"; **Try again** after reconnecting makes one effect with everything typed.
 - B3 A double click or repeated Enter: one request.
 - B4 The database refuses: the reason shows, and a corrected Add works. A refusal after an unclear try says the earlier one may have gone through.
-- B5 #4334: an Add closed while checking and reopened for another product: the earlier answer never closes or clears the new form, also when only the row check is late.
+- B5 #4334: an Add closed while checking and reopened for another product: the earlier answer never closes or clears the new form. When only the row check is late, the new form waits for it.
 - B6 The add saves, its reply is lost, the page reloads, another admin deletes the row, and the first presses the same Add: no stock comes back, the page says it was deleted since, and a second press adds it once. The same when someone put the product back under a new row (refused, "already exists"), and when the row check is slow or fails.
 - B7 Release on hold A loses its reply, B is released and the list reloads without A, the panel is collapsed: A's line still settles and both are released once.
 - B8 Two tabs release the same hold: one releases, the other is told it was already released; one activity line. The same with that second reply dropped once.

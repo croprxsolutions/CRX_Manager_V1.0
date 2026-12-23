@@ -234,7 +234,7 @@ test('B4 the server refuses: the reason shows, and it adds once put right', asyn
 });
 
 for (const late of ['the answer', 'the row check'] as const) {
-  test(`B5 (#4334) window closed and reopened for another product: ${late} arriving late leaves the new form alone`, async ({ page }) => {
+  test(`B5 (#4334) window closed and reopened for another product: ${late} arriving late never closes or clears the new form`, async ({ page }) => {
     const [first, second] = [item(), item()];
     await openPage(page, first);
     const held: Route[] = [];
@@ -254,7 +254,9 @@ for (const late of ['the answer', 'the row check'] as const) {
     await expect(addWindow(page)).toHaveCount(0);
     await page.unroute(ADD);
     await openAdd(page);
-    await fillAdd(page, second, '7');
+    // Whether the last add is still there is not known yet, so the new form waits for that.
+    if (late === 'the row check') await expect(quantity(page)).toBeDisabled();
+    else await fillAdd(page, second, '7');
 
     released = true;
     for (const route of held.splice(0)) await route.continue();
@@ -262,6 +264,7 @@ for (const late of ['the answer', 'the row check'] as const) {
     if (late === 'the answer') await expect(addWindow(page).getByText(/The last inventory record you added went through/)).toBeVisible(LIMIT);
     else await expect(toast(page, new RegExp(`Inventory record added: ${first.name}`))).toBeVisible(LIMIT);
     await expect(quantity(page)).toBeEnabled();
+    if (late === 'the row check') await fillAdd(page, second, '7');
     await expect(quantity(page)).toHaveValue('7');
     await expect(addWindow(page).getByPlaceholder('Search products...')).toHaveValue(second.name);
     await shot(page, 'b5-new-form-untouched');

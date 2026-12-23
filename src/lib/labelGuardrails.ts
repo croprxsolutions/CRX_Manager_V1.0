@@ -142,7 +142,7 @@ interface SizedUnit {
  */
 function sizedUnit(unit: string | null | undefined, form: ProductForm | null | undefined): SizedUnit | null {
   const base = foldInvisibleUnitChars(unit ?? '').trim().toLowerCase()
-    .replace(/\s*\/\s*(?:ac|acre|acres|a)$|\s+per\s+acre$/, '')
+    .replace(/\s*\/\s*(?:ac|acre|acres|a)$|\s+per\s+(?:ac|acre|acres|a)$/, '')
     .replace(/\s+/g, ' ');
   if (/^dry\.? ?(?:oz|ounces?)\.?$/.test(base)) return { kind: 'weight', size: 1 };
   if (/^(?:fl\.? ?oz\.?|fluid ?(?:oz|ounces?)\.?)$/.test(base)) return { kind: 'volume', size: 1 };
@@ -150,7 +150,7 @@ function sizedUnit(unit: string | null | undefined, form: ProductForm | null | u
     if (form === 'liquid') return { kind: 'volume', size: 1 };
     return form === 'dry' ? { kind: 'weight', size: 1 } : null;
   }
-  return UNIT_SIZES.get(normalizeRateUnit(unit) ?? '') ?? null;
+  return UNIT_SIZES.get(normalizeRateUnit(base) ?? '') ?? null;
 }
 
 // ── Rate-vs-max comparison ───────────────────────────────────────────────────
@@ -184,8 +184,8 @@ export interface RateComparison {
   combinedRate: number | null;
 }
 
-/** Float slack for a converted or added-up rate that sits exactly at the maximum; far below any typed precision. */
-const FLOAT_SLACK = 1 + 1e-12;
+/** Room for float rounding only, so a converted or added-up rate exactly at the maximum is not 'over'. */
+const FLOAT_SLACK = 1 + 16 * Number.EPSILON;
 const NOT_COMPARED = { comparedUnit: null, rateInMaxUnit: null, combinedRate: null };
 
 /**
@@ -265,7 +265,7 @@ export function compareMixToMaxRates(lines: readonly LabelRateLine[]): RateCompa
   );
   return lines.map((line) => {
     const own = compare(line, line);
-    if (own.status !== 'within' || !line.product_id || /\/|\bper\b/.test(own.comparedUnit ?? '')) return own;
+    if (own.status !== 'within' || !line.product_id || /\/|\bper\b(?!\s+ac?\b|\s+acres?\b)/.test(own.comparedUnit ?? '')) return own;
     const total = lines.reduce(
       (sum, other) => other.product_id === line.product_id ? sum + (compare(other, line).rateInMaxUnit ?? 0) : sum, 0,
     );

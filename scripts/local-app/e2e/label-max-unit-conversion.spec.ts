@@ -37,7 +37,7 @@ test.afterAll(() => {
   // Invented test rows only, in the local test database.
   sql(`BEGIN; SET LOCAL session_replication_role = replica;
     DELETE FROM public.idempotency_keys WHERE (result->>'job_id')::uuid IN (${jobs});
-    DELETE FROM public.activity_feed WHERE related_entity_id IN (${jobs});
+    DELETE FROM public.activity_feed WHERE customer_id = '${customer}' OR related_entity_id IN (${jobs});
     DELETE FROM public.inventory_holds WHERE product_id IN (${ids});
     DELETE FROM public.job_chemicals WHERE job_id IN (${jobs});
     DELETE FROM public.job_field_shares WHERE job_id IN (${jobs});
@@ -99,6 +99,8 @@ test('the job screen warns over the label maximum across units, stays quiet unde
   const saved = page.waitForResponse((r) => new URL(r.url()).pathname.endsWith('/rpc/save_job'));
   await page.getByRole('button', { name: /Save Job/ }).click();
   expect((await saved).ok()).toBe(true);
+  expect(sql(`SELECT string_agg(c.rate_per_acre::float8 || ' ' || c.rate_unit, ', ' ORDER BY c.sort_order)
+    FROM public.job_chemicals c JOIN public.jobs j ON j.id = c.job_id WHERE j.customer_id = '${customer}';`)).toBe('40 Dry oz, 24 oz, 1.5 Pt');
 });
 
 test('the field invoice warns the same way', async ({ page }) => {

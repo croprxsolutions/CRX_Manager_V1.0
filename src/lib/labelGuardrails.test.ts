@@ -230,7 +230,15 @@ describe('compareToMaxRate across units of the same kind', () => {
     }
   });
 
+  it('reads every per-acre spelling a saved rate can have', () => {
+    for (const unit of ['Qt per ac', 'qt per acre', 'Qt / ac', 'qt/A']) {
+      expect(compareToMaxRate(2, unit, 1, 'qt/A', 'liquid').status).toBe('over');
+      expect(compareToMaxRate(2, unit, 4, 'pt/A', 'liquid').status).toBe('within');
+    }
+  });
+
   it('a rate a hair over the maximum still warns', () => {
+    expect(compareToMaxRate(16, 'oz', 0.9999999999995, 'pt/A', 'liquid').status).toBe('over');
     expect(compareToMaxRate(1.0000000000005, 'oz', 1, 'oz/A', 'liquid').status).toBe('over');
     // 1.35 lb is exactly 612.3496995 g.
     expect(compareToMaxRate(612.3496, 'g', 1.35, 'lb/A', 'dry').status).toBe('within');

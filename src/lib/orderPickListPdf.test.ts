@@ -3,7 +3,7 @@
  * Follows the same jsPDF/autoTable mock pattern as deliveryPdf.test.ts
  */
 
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { afterEach, describe, it, expect, vi, beforeEach } from 'vitest';
 
 // Settings company details (Company Info) the PDF letterhead and footer print.
 const companyInfo = vi.hoisted(() => ({
@@ -31,6 +31,9 @@ const mockDoc = {
   splitTextToSize: vi.fn((text: string) => [text]),
   getTextWidth: vi.fn(() => 50),
   addPage: vi.fn(),
+  // Pages follow addPage, so a footer drawn on every page can be counted.
+  getNumberOfPages: vi.fn(() => mockDoc.addPage.mock.calls.length + 1),
+  setPage: vi.fn(),
   save: vi.fn(),
   lastAutoTable: { finalY: 400 },
 };
@@ -550,8 +553,41 @@ describe('generatePickListPdf — blocks after the table start a new page when t
     expect(mockDoc.addPage).toHaveBeenCalled();
     const blocks = afterTableText().filter((c) => c.t === 'INVENTORY WARNINGS' || c.t === 'NOTES'
       || (typeof c.t === 'string' && c.t.includes(' — Need '))
-      || (Array.isArray(c.t) && String(c.t[0]).match(/Gate code|Program:/)));
+      || String(Array.isArray(c.t) ? c.t[0] : c.t).match(/Gate code|Program:/));
     expect(blocks.length).toBeGreaterThanOrEqual(5);
     for (const b of blocks) expect(b.y).toBeLessThan(PAGE_H - 60);
+  });
+});
+
+
+// Sol r1 re-review B2/B3: notes taller than a page break line by line; the footer is on every page.
+describe('pick PDF — long notes and a footer on every page', () => {
+  const LONG = Array.from({ length: 80 }, (_, i) => `note line ${i + 1}`).join('\n');
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mockDoc.splitTextToSize.mockImplementation((text: string) => text.split('\n'));
+  });
+  afterEach(() => { mockDoc.splitTextToSize.mockImplementation((text: string) => [text]); });
+
+  it('80 note lines are each drawn on a page, above the footer', async () => {
+    await generatePickListPdf(makePickListData({ notes: LONG, program_notes: null }), ON);
+    const drawn = mockDoc.text.mock.calls
+      .flatMap((args: unknown[]) => (Array.isArray(args[0]) ? (args[0] as string[]).map((t, i) => [t, (args[2] as number) + i * 12]) : [[args[0], args[2]]]))
+      .filter(([t]) => typeof t === 'string' && t.startsWith('note line '));
+    expect(drawn).toHaveLength(80);
+    for (const [, y] of drawn) expect(y as number).toBeLessThan(792 - 60);
+    expect(mockDoc.addPage.mock.calls.length).toBeGreaterThanOrEqual(1);
+  });
+
+  it('the footer is drawn once on every page', async () => {
+    mockAutoTable.mockImplementationOnce((doc: Record<string, unknown>) => {
+      (doc as typeof mockDoc).lastAutoTable = { finalY: 720 };
+    });
+    await generatePickListPdf(makePickListData(), ON);
+    const pages = mockDoc.addPage.mock.calls.length + 1;
+    expect(pages).toBeGreaterThan(1);
+    const footerRules = mockDoc.line.mock.calls.filter((args: unknown[]) => args[1] === 792 - 40);
+    expect(footerRules).toHaveLength(pages);
+    expect(mockDoc.setPage.mock.calls.map((c: unknown[]) => c[0])).toEqual(Array.from({ length: pages }, (_, i) => i + 1));
   });
 });

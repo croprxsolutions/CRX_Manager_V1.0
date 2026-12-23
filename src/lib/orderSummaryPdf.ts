@@ -6,7 +6,7 @@
  *
  * Follows the same dynamic-import + color-scheme pattern as deliveryPdf.ts.
  */
-import { CRX_GREEN, CHARCOAL, GRAY, ensureRoom, type JsPDFWithAutoTable } from './pdfTheme';
+import { CRX_GREEN, CHARCOAL, GRAY, ensureRoom, drawLinesAcrossPages, drawOnEveryPage, type JsPDFWithAutoTable } from './pdfTheme';
 import type { autoTable as autoTableFn } from 'jspdf-autotable';
 import { companyFooterThanks, fitCompanyNameFont, type CompanyInfo } from './companyInfo';
 import { loadCompanyInfoForPdf } from './companyInfoForPdf';
@@ -57,6 +57,7 @@ function renderOrderSummaryPage(
   const pageW = doc.internal.pageSize.getWidth();
   const margin = 40;
   let y = 40;
+  const firstPage = doc.getNumberOfPages(); // this order's first page (batches add one per order)
 
   // Header
   doc.setFillColor(...CRX_GREEN);
@@ -173,22 +174,24 @@ function renderOrderSummaryPage(
     doc.text('NOTES', margin, y);
     doc.setFont('helvetica', 'normal');
     doc.setTextColor(...GRAY);
-    doc.text(lines, margin, y + 14);
-    y += lines.length * 12 + 24;
+    // Line by line: notes taller than a page carry on over the break (Sol r1 re-review).
+    y = drawLinesAcrossPages(doc, lines, margin, y + 14, 12, margin) + 10;
   }
 
-  // Footer
+  // Footer on every page of this order (a batch adds each order on its own pages).
   const footerY = doc.internal.pageSize.getHeight() - 30;
-  doc.setDrawColor(200, 200, 200);
-  doc.line(margin, footerY - 10, pageW - margin, footerY - 10);
-  doc.setFontSize(7);
-  doc.setTextColor(160, 160, 160);
-  doc.text(
-    doc.splitTextToSize(companyFooterThanks(company), pageW - margin * 2).slice(0, 2),
-    pageW / 2,
-    footerY,
-    { align: 'center' },
-  );
+  drawOnEveryPage(doc, firstPage, () => {
+    doc.setDrawColor(200, 200, 200);
+    doc.line(margin, footerY - 10, pageW - margin, footerY - 10);
+    doc.setFontSize(7);
+    doc.setTextColor(160, 160, 160);
+    doc.text(
+      doc.splitTextToSize(companyFooterThanks(company), pageW - margin * 2).slice(0, 2),
+      pageW / 2,
+      footerY,
+      { align: 'center' },
+    );
+  });
 }
 
 export async function generateOrderSummaryPdf(data: OrderSummaryData, options: OrderPrintOptions) {

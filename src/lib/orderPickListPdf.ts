@@ -6,7 +6,7 @@
  *
  * Follows the same dynamic-import + color-scheme pattern as deliveryPdf.ts.
  */
-import { CRX_GREEN, CHARCOAL, GRAY, RED, AMBER, ensureRoom, type JsPDFWithAutoTable } from './pdfTheme';
+import { CRX_GREEN, CHARCOAL, GRAY, RED, AMBER, ensureRoom, drawLinesAcrossPages, drawOnEveryPage, type JsPDFWithAutoTable } from './pdfTheme';
 import type { autoTable as autoTableFn } from 'jspdf-autotable';
 import type { CellHookData } from 'jspdf-autotable';
 import { companyFooterInternal, fitCompanyNameFont, type CompanyInfo } from './companyInfo';
@@ -143,14 +143,11 @@ function drawNotes(doc: JsPDFWithAutoTable, data: PickListData, margin: number, 
   doc.setFont('helvetica', 'normal');
   doc.setTextColor(...GRAY);
   y += 14;
-  if (noteLines.length) {
-    doc.text(noteLines, margin, y);
-    y += noteLines.length * 12 + 6;
-  }
+  // Line by line: notes taller than a page carry on over the break (Sol r1 re-review).
+  if (noteLines.length) y = drawLinesAcrossPages(doc, noteLines, margin, y, 12, margin) + 6;
   if (programLines.length) {
     doc.setFont('helvetica', 'italic');
-    doc.text(programLines, margin, y);
-    y += programLines.length * 12 + 6;
+    y = drawLinesAcrossPages(doc, programLines, margin, y, 12, margin) + 6;
   }
   return y;
 }
@@ -165,6 +162,7 @@ function renderPickListPage(
   const pageW = doc.internal.pageSize.getWidth();
   const margin = 40;
   let y = 40;
+  const firstPage = doc.getNumberOfPages(); // this order's first page (batches add one per order)
 
   // Header
   doc.setFillColor(...CRX_GREEN);
@@ -260,18 +258,20 @@ function renderPickListPage(
 
   if (data.notes || data.program_notes) y = drawNotes(doc, data, margin, y);
 
-  // Footer
+  // Footer on every page of this order (a batch adds each order on its own pages).
   const footerY = doc.internal.pageSize.getHeight() - 30;
-  doc.setDrawColor(200, 200, 200);
-  doc.line(margin, footerY - 10, pageW - margin, footerY - 10);
-  doc.setFontSize(7);
-  doc.setTextColor(160, 160, 160);
-  doc.text(
-    doc.splitTextToSize(companyFooterInternal(company), pageW - margin * 2).slice(0, 2),
-    pageW / 2,
-    footerY,
-    { align: 'center' },
-  );
+  drawOnEveryPage(doc, firstPage, () => {
+    doc.setDrawColor(200, 200, 200);
+    doc.line(margin, footerY - 10, pageW - margin, footerY - 10);
+    doc.setFontSize(7);
+    doc.setTextColor(160, 160, 160);
+    doc.text(
+      doc.splitTextToSize(companyFooterInternal(company), pageW - margin * 2).slice(0, 2),
+      pageW / 2,
+      footerY,
+      { align: 'center' },
+    );
+  });
 }
 
 export async function generatePickListPdf(data: PickListData, options: OrderPrintOptions) {

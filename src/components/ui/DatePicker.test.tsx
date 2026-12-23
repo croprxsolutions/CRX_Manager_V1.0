@@ -9,12 +9,14 @@ function Harness({
   minValue,
   maxValue,
   presets,
+  onIncompleteChange,
 }: {
   initial: string | null;
   onChange: (v: string | null) => void;
   minValue?: string;
   maxValue?: string;
   presets?: { label: string; value: string }[];
+  onIncompleteChange?: (incomplete: boolean) => void;
 }) {
   const [v, setV] = useState<string | null>(initial);
   return (
@@ -24,6 +26,7 @@ function Harness({
       minValue={minValue}
       maxValue={maxValue}
       presets={presets}
+      onIncompleteChange={onIncompleteChange}
       onChange={(n) => {
         setV(n);
         onChange(n);
@@ -36,6 +39,21 @@ const segs = () =>
   ['month', 'day', 'year'].map((t) => screen.getAllByRole('spinbutton').find((s) => s.getAttribute('data-type') === t)!.textContent);
 
 describe('DatePicker', () => {
+  it('a redraw while a part is blank keeps it blank and reports it (no snap back to the old date)', () => {
+    const onIncomplete = vi.fn();
+    const onChange = vi.fn();
+    const ui = () => <Harness initial="2027-09-30" onChange={onChange} onIncompleteChange={onIncomplete} />;
+    const { rerender } = render(ui());
+    expect(onIncomplete).toHaveBeenLastCalledWith(false);
+    const day = screen.getAllByRole('spinbutton').find((s) => s.getAttribute('data-type') === 'day')!;
+    fireEvent.keyDown(day, { key: 'Backspace' });
+    fireEvent.keyDown(day, { key: 'Backspace' });
+    expect(segs()).toEqual(['9', 'dd', '2027']);
+    expect(onIncomplete).toHaveBeenLastCalledWith(true);
+    rerender(ui());
+    expect(segs()).toEqual(['9', 'dd', '2027']);
+  });
+
   it('shows the stored day without shifting (segments 9/30/2027)', () => {
     render(<Harness initial="2027-09-30" onChange={vi.fn()} />);
     expect(segs()).toEqual(['9', '30', '2027']);

@@ -1,10 +1,11 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import {
   DatePicker as RacDatePicker,
   Label,
   Group,
   DateInput,
   DateSegment,
+  DateFieldStateContext,
   Button,
   Popover,
   Dialog,
@@ -37,6 +38,9 @@ interface DatePickerProps {
   error?: string;
   disabled?: boolean;
   presets?: DatePreset[];
+  /** True while some part (month, day or year) is blank. The field keeps its last whole date until every part is
+   *  blank, so a form that acts on `value` should hold off while this is true. */
+  onIncompleteChange?: (incomplete: boolean) => void;
 }
 
 // The business runs on Chicago time. Plain calendar days only: no JS Date ever touches the value.
@@ -50,6 +54,14 @@ function safeParse(v: string | null | undefined): CalendarDate | null {
   } catch {
     return null;
   }
+}
+
+// Reads the field's own segments (only DateInput's children can) and reports when a part is blank.
+function IncompleteWatch({ onChange }: { onChange: (incomplete: boolean) => void }) {
+  const state = useContext(DateFieldStateContext);
+  const incomplete = !!state?.segments.some((s) => s.isEditable && s.isPlaceholder);
+  useEffect(() => onChange(incomplete), [incomplete, onChange]);
+  return null;
 }
 
 const navBtn =
@@ -66,6 +78,7 @@ export default function DatePicker({
   error,
   disabled,
   presets,
+  onIncompleteChange,
 }: DatePickerProps) {
   const [open, setOpen] = useState(false);
   // RAC's Group drops aria-invalid (it only sets data-invalid), so set it directly like Dropdown does.
@@ -75,7 +88,8 @@ export default function DatePicker({
     else groupRef.current?.removeAttribute('aria-invalid');
   }, [error]);
 
-  const date = safeParse(value);
+  // Same day, same object: the field compares by reference and would snap a half-typed date back on any redraw.
+  const date = useMemo(() => safeParse(value), [value]);
   const min = safeParse(minValue);
   const max = safeParse(maxValue);
   const todayChicago = today(BUSINESS_TZ);
@@ -115,10 +129,13 @@ export default function DatePicker({
         </Button>
         <DateInput className="flex-1 min-w-0 flex items-center">
           {(segment) => (
-            <DateSegment
-              segment={segment}
-              className="px-0.5 rounded outline-none tabular-nums data-[placeholder]:text-gray-500 data-[focused]:bg-crx-green data-[focused]:text-white"
-            />
+            <>
+              <DateSegment
+                segment={segment}
+                className="px-0.5 rounded outline-none tabular-nums data-[placeholder]:text-gray-500 data-[focused]:bg-crx-green data-[focused]:text-white"
+              />
+              {segment.type === 'year' && onIncompleteChange && <IncompleteWatch onChange={onIncompleteChange} />}
+            </>
           )}
         </DateInput>
         {activePreset && (

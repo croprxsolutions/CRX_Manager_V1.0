@@ -30,6 +30,8 @@ export default function StatementPrintDialog({
   const layoutName = `statement-layout-${useId()}`;
   const [mode, setMode] = useState<'summary' | 'detailed'>('summary');
   const [asOfDate, setAsOfDate] = useState(defaultDate || localToday());
+  // A blank month, day or year: the picker still holds its last whole date, so never print that one (G12).
+  const [dateIncomplete, setDateIncomplete] = useState(false);
   // Every opening starts from the defaults, so a date changed and then cancelled never prints next time.
   const [wasOpen, setWasOpen] = useState(open);
   if (open !== wasOpen) {
@@ -37,6 +39,7 @@ export default function StatementPrintDialog({
     if (open) {
       setMode('summary');
       setAsOfDate(defaultDate || localToday());
+      setDateIncomplete(false);
     }
   }
 
@@ -80,6 +83,7 @@ export default function StatementPrintDialog({
             value={asOfDate}
             disabled={loading}
             onChange={(value) => setAsOfDate(value ?? '')}
+            onIncompleteChange={setDateIncomplete}
             helper="Open invoices, payments and credits up to the end of this day."
           />
         </fieldset>
@@ -91,7 +95,7 @@ export default function StatementPrintDialog({
             icon={<FileText className="w-4 h-4" />}
             onClick={handleGenerate}
             loading={loading}
-            disabled={!asOfDate}
+            disabled={!asOfDate || dateIncomplete}
           >
             Download PDF
           </Button>

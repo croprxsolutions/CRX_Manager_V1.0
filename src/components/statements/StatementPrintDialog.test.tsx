@@ -67,6 +67,21 @@ describe('StatementPrintDialog', () => {
     expect(defaultProps.onGenerate).toHaveBeenCalledWith({ mode: 'detailed', as_of_date: '2026-01-15' });
   });
 
+  it('a blank part of the date turns Download off until the date is whole again (G12)', () => {
+    render(<StatementPrintDialog {...defaultProps} />);
+    const day = () => screen.getAllByRole('spinbutton').find((s) => s.getAttribute('data-type') === 'day')!;
+    const download = () => screen.getByRole('button', { name: /download pdf/i });
+    fireEvent.keyDown(day(), { key: 'Backspace' });
+    fireEvent.keyDown(day(), { key: 'Backspace' });
+    expect(segments()[1]).toBe('dd');
+    expect(download()).toBeDisabled();
+    fireEvent.click(download());
+    expect(defaultProps.onGenerate).not.toHaveBeenCalled();
+    fireEvent.keyDown(day(), { key: 'ArrowUp' });
+    expect(segments()[1]).not.toBe('dd');
+    expect(download()).toBeEnabled();
+  });
+
   it('calls onClose when Cancel clicked', () => {
     render(<StatementPrintDialog {...defaultProps} />);
     fireEvent.click(screen.getByRole('button', { name: /^cancel$/i }));

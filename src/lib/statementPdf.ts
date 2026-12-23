@@ -183,8 +183,12 @@ function drawFirstPageHeader(ctx: Ctx, company: CompanyInfo, drawLogo: LogoDrawe
   const rx = pageW - M - RIGHT_COL_W;
   const rows: Array<[string, string]> = [['Date', fmtDate(ctx.asOfDate)], ['Acct Nbr', c.account_number ?? ''], ['Terms', c.payment_terms ?? '']];
   doc.setFontSize(7.5);
-  // Saved terms are free text and print in full (Sol round 4 LOW 7): their extra lines push the Balance box down.
-  const termLines = doc.splitTextToSize(c.payment_terms ?? '', RIGHT_COL_W - 50) as string[];
+  // Saved terms are free text (Sol round 4 LOW 7): up to TERMS_MAX lines, the last cut with "…" if there is more, so
+  // the Balance box and the mailing address stay on page 1. Their extra lines push the Balance box down.
+  const wrapped = doc.splitTextToSize(c.payment_terms ?? '', RIGHT_COL_W - 50) as string[];
+  const termLines = wrapped.length > TERMS_MAX
+    ? [...wrapped.slice(0, TERMS_MAX - 1), `${wrapped[TERMS_MAX - 1].replace(/\s*\S{0,3}$/, '')}\u2026`]
+    : wrapped;
   const shift = Math.max(0, termLines.length - 1) * 9;
   rows.forEach(([label, value], i) => {
     doc.setFont('helvetica', 'bold');
@@ -329,18 +333,21 @@ function invoiceRow(tx: DetailedStatementTransaction): RowInput {
  *  naming the memo number as a whole word. Never a substring match: an ACH reference "ACH" is not the method label. */
 function withReference(a: DetailedStatementActivity): string {
   const norm = (t: string) => t.trim().replace(/\s+/g, ' ');
-  const ref = norm(a.reference ?? '').replace(/^#\s*/, '');
-  if (!ref) return a.description;
   const desc = norm(a.description);
+  // Only a check's number carries a "#" to drop (the database strips it the same way); "#ACH-397" prints as given.
+  const isCheck = a.kind === 'returned_check' || /\bCheck #/.test(desc);
+  const ref = isCheck ? norm(a.reference ?? '').replace(/^[#\s]+/, '') : norm(a.reference ?? '');
+  if (!ref) return a.description;
   // A reference is free text (a pasted bank remittance can run to pages): print at most REF_MAX characters of it, so
   // one row always fits on a page with its amount (Sol round 4 MED 3).
   const shown = ref.length > REF_MAX ? `${ref.slice(0, REF_MAX - 1)}\u2026` : ref;
-  if (desc.endsWith(`#${ref}`)) return `${desc.slice(0, desc.length - ref.length)}${shown}`;
+  if (isCheck && desc.endsWith(`#${ref}`)) return `${desc.slice(0, desc.length - ref.length)}${shown}`;
   if (desc === ref) return shown;
   if (a.kind === 'credit' && desc.split(' ').includes(ref)) return a.description;
   return `${a.description} \u00b7 ${shown}`;
 }
 const REF_MAX = 60;
+const TERMS_MAX = 3;
 
 /** The invoice's activity rows (summary rows have no date) and its Net Due. */
 function closingRows(tx: DetailedStatementTransaction): RowInput[] {
@@ -490,7 +497,8 @@ function drawItems(ctx: Ctx, tx: DetailedStatementTransaction, y: number): numbe
           : item.is_application_fee ? `${fmtNum(item.quantity)} AC` : '',
         item.total_applied_gl_lb != null ? `${fmtQty(item.total_applied_gl_lb)} ${item.gl_lb_unit || ''}` : '',
         // Per the line's own (sold) unit.
-        `${fmtNum(item.unit_price_cents / 100)}/${item.is_application_fee ? 'AC' : item.unit_size || item.gl_lb_unit || ''}`,
+        // Exact from integer cents (bigint in the database), like every other figure: no float dollars.
+        `${exactMoney(item.unit_price_cents).replace('$', '')}/${item.is_application_fee ? 'AC' : item.unit_size || item.gl_lb_unit || ''}`,
         exactMoney(item.total_cost_cents),
       ]),
       columnStyles: {

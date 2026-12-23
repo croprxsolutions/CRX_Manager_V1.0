@@ -170,6 +170,20 @@ describe('condensed statement (canvas StmtCondP1/P2)', () => {
     expect(pageText(1)).toContain('Balance $16,282.61');
   });
 
+  it('a 1,000-character terms text prints at most 3 lines, the last cut with "\u2026"; Balance box and address stay on page 1', async () => {
+    const terms = 'Net 30 (fake) except as agreed in the seasonal program letter. '.repeat(20).slice(0, 1_000);
+    const { seen, pageText, pages } = await render({ ...canvasStatement, customer: { ...canvasStatement.customer, payment_terms: terms } });
+    const label = seen.find((e) => e.page === 1 && e.text === 'Terms')!;
+    const balance = seen.find((e) => e.page === 1 && e.text === 'Balance')!;
+    const termLines = seen.filter((e) => e.page === 1 && e.x > label.x + 40 && e.y >= label.y && e.y < balance.y && e.text.trim());
+    expect(termLines.length).toBeGreaterThan(1);
+    expect(termLines.length).toBeLessThanOrEqual(3);
+    expect(termLines.at(-1)!.text.endsWith('\u2026')).toBe(true);
+    expect(pageText(1)).toContain('Balance $16,282.61');
+    expect(pageText(1)).toContain('NEWTON, IL 62448');
+    expect(pages).toBe(2); // as with short terms
+  });
+
   it('prints each invoice, then its activity rows, then its Net Due', async () => {
     const { pageText } = await render(canvasStatement);
     const p1 = pageText(1);
@@ -242,11 +256,15 @@ describe('condensed statement (canvas StmtCondP1/P2)', () => {
           row('7788', 'Returned check #7788', 2_000, 'returned_check'),
           row('12 345', 'Payment received: Check #12 345', -100),
           row('12  345', 'Returned check #12 345', 100, 'returned_check'),
+          row('#ACH-397', 'Payment received: ACH', -100),
         ],
       })],
-      outstanding_balance_cents: 8_400, open_credit_cents: 0, net_account_position_cents: 8_400, amount_due_cents: 8_400, aging: aged(8_400),
+      outstanding_balance_cents: 8_300, open_credit_cents: 0, net_account_position_cents: 8_300, amount_due_cents: 8_300, aging: aged(8_300),
     };
     const { allText } = await render(data);
+    // Only a check's "#" is dropped: an ACH reference saved as "#ACH-397" prints as given, once.
+    expect(allText).toContain('Payment received: ACH \u00b7 #ACH-397 -$1.00');
+    expect(allText.match(/ACH-397/g)).toHaveLength(1);
     expect(allText).toContain('Payment received: ACH \u00b7 ACH -$10.00');
     expect(allText).toContain('Payment received: Check #7788 -$20.00');
     expect(allText).toContain('Payment received: Check #7789 -$5.00');
@@ -392,6 +410,16 @@ describe('full statement (canvas StmtFullP1/P2)', () => {
       expect(allText).toContain(t);
     }
     for (const t of ['Whole job', 'Grower', 'This account', 'ZZ Grain LLC', 'ZZ Dunn', '$7,382.72', '$2,214.82', '$1,476.54']) expect(allText, t).not.toContain(t);
+  });
+
+  it('field-application unit prices print exactly from integer cents (no float dollars)', async () => {
+    // 7,036,874,417,766,401 cents: as float dollars this prints 70,368,744,177,664.02.
+    const tx = { ...full.transactions[0], items: [item('ZZ Big (fake)', 182_119, { unit_price_cents: 7036874417766401 })] };
+    const { allText } = await render({ ...full, transactions: [tx], outstanding_balance_cents: 69_136, net_account_position_cents: 69_136,
+      prepay_available_cents: 0, amount_due_cents: 69_136, aging: aged(69_136) });
+    const squeezed = allText.replace(/\s+/g, ''); // the narrow Unit Price cell wraps a figure this long
+    expect(squeezed).toContain('70,368,744,177,664.01/GL');
+    expect(squeezed).not.toContain('177,664.02');
   });
 
   it('a chemical sale prints its product table and a Net Due', async () => {

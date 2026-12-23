@@ -381,12 +381,15 @@ describe('JobDetail — acres sprayed on Complete Job (#3269)', () => {
     fireEvent.change(await box(dialog), { target: { value: '25' } });
     await submitAndConfirm(dialog);
     await waitFor(() => expect(calls('complete_job')).toHaveLength(1));
+    const readsBefore = mockFrom.mock.calls.length;
     const again = await screen.findByRole('dialog', { name: 'Complete Job' });
     expect(within(again).getByRole('status')).toHaveTextContent('may already be completed');
     expect(await box(again)).toBeDisabled();
     // Closing and reopening keeps the same request; nothing is read again.
     fireEvent.click(within(again).getByRole('button', { name: 'Cancel' }));
-    await submitAndConfirm(await openDialog());
+    const reopened = await openDialog();
+    expect(mockFrom.mock.calls.length).toBe(readsBefore);
+    await submitAndConfirm(reopened);
     await waitFor(() => expect(mockToast).toHaveBeenCalledWith('success', expect.stringContaining('AR-9')));
     expect(sent(1)).toEqual(sent(0));
     expect(sent(1).field_acres).toEqual([{ field_id: 'f1', acres_applied: '25' }]);
@@ -601,5 +604,26 @@ describe('JobDetail — acres sprayed on Complete Job (#3269)', () => {
     await act(async () => { fireEvent.click(within(dialog).getByRole('button', { name: 'Try again' })); });
     expect(await box(dialog)).toHaveValue('25');
     expect(calls('complete_job')).toHaveLength(0);
+  });
+
+  it('a sales rep sends every field, the confirmation and the version, as the server asks on another rep\'s booking', async () => {
+    who.role = 'sales_rep';
+    answer(done);
+    const dialog = await openOn(thirtyOfEighty(), 'scheduled');
+    await submitAndConfirm(dialog);
+    await waitFor(() => expect(calls('complete_job')).toHaveLength(1));
+    expect(sent()).toMatchObject({ expected_job_updated_at: 't2', acres_confirmed: true, field_acres: [{ field_id: 'f1', acres_applied: '30' }] });
+  });
+
+  it('when the database refuses because the job just changed, the form reads the new figures', async () => {
+    answer(() => {
+      current = { ...current, updated_at: 't7', job_applied_records: [logged('p1', 45)] };
+      return { data: null, error: { code: 'P0001', message: 'JOB_CHANGED_SINCE_LOADED: changed' } };
+    });
+    const dialog = await openOn(thirtyOfEighty(), 'in_progress');
+    await submitAndConfirm(dialog);
+    expect(await within(dialog).findByText(/Logged 45/)).toBeInTheDocument();
+    expect(await box(dialog)).toHaveValue('');
+    expect(await box(dialog)).toBeEnabled();
   });
 });

@@ -72,7 +72,7 @@ Field work review; `complete_job` refuses them). None changes.
   applicator, crew, vehicle, dispatches, fields, chemical lines, shares, each pass by id, field and acres, and the status
   (only this form's own Start may have moved it).
   - Different: nothing is started or completed; the new figures load and a message says to check them.
-  - The job's version must match too, so a change the form does not list (service charge, notes, date) also asks for a
+  - The job's version must match too, so a change the form does not list (a crew comment, a batch number) also asks for a
     second look; the typed acres stay when the listed figures are the same.
   - Same: it sends the `updated_at` of that read, so the server refuses anything later. A print stamp does not move it.
   - Still `scheduled`: compare, Start, read and compare again, then complete. An edit that lands in the instant between
@@ -172,3 +172,7 @@ One HIGH, that the log filled the boxes by itself, was settled by Mason's one-ta
 Sol round 2 (2 HIGH, 5 MED, 2 LOW). The second HIGH and all MED and LOW are fixed: same-name fields; exact decimals; an
 unanswered Complete is repeated as it was sent instead of rebuilt; an unanswered Start is asked again; a failed read after
 confirming; the pass count; the changelog wording.
+
+Sol round 3: CLEAN, 6 MED, 2 LOW. Fixed after it: notes are compared; a refusal because the job just changed loads the new
+figures; the rep and unanswered-retry tests. Decided: a tiny amount may round to zero (Mason, 2026-12-23, decision-log entry
+`2026-12-23-tiny-sprayed-amounts-may-round-to-zero.md` in PR #4666). Follow-ups: #4680, #4681.

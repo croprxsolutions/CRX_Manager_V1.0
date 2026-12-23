@@ -34,6 +34,7 @@ interface JobRead {
   vehicle_id: string | null;
   total_acres: Num;
   job_date: string | null;
+  notes: string | null;
   season: number | null;
   carrier_rate_gpa: Num;
   /** The two billing settings are left out of an applicator's read. */
@@ -81,7 +82,7 @@ const fieldColumns = (customers: string) =>
   `field_id, acres_to_treat, sort_order, field:fields(field_name, total_acres, override_acres, measured_acres, customer:${customers}(farm_name))`;
 const PASS_COLUMNS = 'id, applied_acres, job_applied_record_fields(field_id, applied_acres)';
 const JOB_COLUMNS = `status, updated_at, customer_id, application_service_id, applicator_id, ground_crew_id, vehicle_id,
-  total_acres, job_date, season, carrier_rate_gpa, application_service_bills_customer, application_service_vendor_id, customer:customers(farm_name),
+  total_acres, job_date, notes, season, carrier_rate_gpa, application_service_bills_customer, application_service_vendor_id, customer:customers(farm_name),
   job_fields(${fieldColumns('customers')}),
   job_chemicals(id, product_id, quantity, unit, rate_per_acre, rate_unit, price_per_unit_cents, customer_supplied),
   job_field_shares(id, field_id, customer_id, split_pct, is_primary),
@@ -89,7 +90,7 @@ const JOB_COLUMNS = `status, updated_at, customer_id, application_service_id, ap
   job_applied_records(${PASS_COLUMNS})`;
 /** What crew may read: no prices, share percentages or billing settings. The version still catches a change to those. */
 const JOB_CREW_COLUMNS = `status, updated_at, customer_id, application_service_id, applicator_id, ground_crew_id, vehicle_id,
-  total_acres, job_date, season, carrier_rate_gpa, customer:customers_crew(farm_name),
+  total_acres, job_date, notes, season, carrier_rate_gpa, customer:customers_crew(farm_name),
   job_fields(${fieldColumns('customers_crew')}),
   job_location_dispatches(id, job_field_id, applicator_id, crew_id, dispatch_status),
   job_applied_records(${PASS_COLUMNS})`;
@@ -186,7 +187,7 @@ function buildReview(job: JobRead): CompletionReview {
     plannedTotal: acres(fields.reduce((sum, f) => sum + units(f.planned), 0n)),
     signature: JSON.stringify([
       job.customer_id, job.application_service_id, job.applicator_id, job.ground_crew_id, job.vehicle_id, job.total_acres, fields,
-      job.job_date, job.season, job.carrier_rate_gpa, job.application_service_bills_customer, job.application_service_vendor_id,
+      job.job_date, job.notes, job.season, job.carrier_rate_gpa, job.application_service_bills_customer, job.application_service_vendor_id,
       byId(job.job_chemicals), byId(job.job_field_shares), byId(job.job_location_dispatches),
       passes.map((p) => [p.id, p.applied_acres, [...(p.job_applied_record_fields ?? [])]
         .sort((a, b) => String(a.field_id).localeCompare(String(b.field_id))).map((l) => [l.field_id, l.applied_acres])]),

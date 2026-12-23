@@ -4257,6 +4257,16 @@ export default function JobDetail() {
       : started + completeMsg);
   };
 
+  // Finished or cancelled, or a repeated request refused: show the job as it is now. A first request refused: read the acres again.
+  const showJobAfterRefusal = (err: unknown, sentAndRefused: boolean, repeated: boolean) => {
+    if ((err instanceof CompletionReviewChangedError && err.closed) || (sentAndRefused && repeated)) {
+      setShowCompleteModal(false);
+      fetchJob();
+    } else if (sentAndRefused) {
+      void completionAcres.load();
+    }
+  };
+
   const closeCompleteForm = () => {
     completionAcres.close();
     setShowCompleteModal(false);
@@ -4293,7 +4303,10 @@ export default function JobDetail() {
         };
       }
       sent = request;
-      const { data, error } = await supabase.rpc('complete_job', request);
+      const { data, error } = await supabase.rpc('complete_job', {
+        ...request,
+        p_idempotency_key: request.p_idempotency_key,
+      });
       if (error) throw error;
       const result = assertRpcResult<CompleteJobResult>(data, 'complete_job');
       completeJobIdem.resetKeyFor(completeScope);
@@ -4314,15 +4327,17 @@ export default function JobDetail() {
       // used) retires the key; nothing ran for THIS request. Safe for a completion even if an earlier
       // attempt committed: the next try runs fresh and the body refuses a record no longer in_progress.
       // Close the modal and reload so a completion an earlier attempt already committed shows.
-      const bindingRefused = getIdempotencyBindingRejection(err);
-      if (bindingRefused) completeJobIdem.resetKeyFor(completeScope);
-      const refused = Boolean(bindingRefused) || isDefinitiveRpcRejection(err);
-      setUnansweredCompletion(sent && !refused ? sent : null);
-      // The same reload when the job is finished or cancelled, or a repeated request is refused: show the job as it is now.
-      const over = (err instanceof CompletionReviewChangedError && err.closed) || (unansweredCompletion !== null && refused);
-      if (stillOnThisJob() && (bindingRefused || over)) {
-        setShowCompleteModal(false);
-        fetchJob();
+      const refused = isDefinitiveRpcRejection(err);
+      if (getIdempotencyBindingRejection(err)) {
+        completeJobIdem.resetKeyFor(completeScope);
+        if (stillOnThisJob()) {
+          setShowCompleteModal(false);
+          fetchJob();
+        }
+        setUnansweredCompletion(null);
+      } else {
+        setUnansweredCompletion(refused ? null : sent);
+        if (stillOnThisJob()) showJobAfterRefusal(err, refused && sent !== null, unansweredCompletion !== null);
       }
       reportCompletionFailure(err, attempt, stillOnThisJob());
     } finally {

@@ -227,7 +227,8 @@ test('B4 the server refuses: the reason shows, and it adds once put right', asyn
   localSql(`INSERT INTO public.inventory (product_id, location, quantity_available, unit_size) VALUES ('${unsure.product}', 'Main Warehouse', 1, 'Gal');`);
   await page.unroute(ADD);
   await addButton(page).click();
-  await expect(toast(page, /may have gone through/)).toBeVisible(LIMIT);
+  await expect(toast(page, /^This try was refused:.*already exists/i)).toBeVisible(LIMIT);
+  await expect(addWindow(page).getByText(/may have gone through/)).toBeVisible();
   await shot(page, 'b4-refused-after-unclear');
   expect(stockOf(unsure)).toMatch(/^Main Warehouse 1 Gal\|/);
 });
@@ -237,7 +238,8 @@ for (const late of ['the answer', 'the row check'] as const) {
     const [first, second] = [item(), item()];
     await openPage(page, first);
     const held: Route[] = [];
-    const hold = (route: Route) => { held.push(route); };
+    let released = false;
+    const hold = (route: Route) => { if (released) return route.continue(); held.push(route); };
     if (late === 'the answer') {
       await page.route(ADD, loseReply);
       await page.route(LOOKUP, hold);
@@ -254,8 +256,7 @@ for (const late of ['the answer', 'the row check'] as const) {
     await openAdd(page);
     await fillAdd(page, second, '7');
 
-    await page.unroute(LOOKUP);
-    await page.unroute(isRead('id'));
+    released = true;
     for (const route of held.splice(0)) await route.continue();
     // Closed while the page was still asking: the new form's own check brings the news. Closed later: a message does.
     if (late === 'the answer') await expect(addWindow(page).getByText(/The last inventory record you added went through/)).toBeVisible(LIMIT);
@@ -278,7 +279,8 @@ for (const since of ['deleted', 'deleted, and the check is slow', 'deleted and p
     await page.route(ADD, loseReply);
     await page.route(LOOKUP, drop);
     await addButton(page).click();
-    await expect.poll(() => stockOf(added), LIMIT).toBe(ADDED);
+    await expect(page.getByText(ADD_UNCLEAR)).toBeVisible(LIMIT);
+    expect(stockOf(added)).toBe(ADDED);
     await page.unroute(ADD);
     await page.unroute(LOOKUP);
     await openPage(page, added);
@@ -319,7 +321,8 @@ for (const since of ['deleted', 'deleted, and the check is slow', 'deleted and p
 }
 
 test('B7 one release loses its reply while another settles and the panel is collapsed: both end up released once', async ({ page }) => {
-  const [first, second] = [item({ held: 3 }), item({ held: 5 })];
+  // The third keeps the holds panel on the page.
+  const [first, second] = [item({ held: 3 }), item({ held: 5 }), item({ held: 2 })];
   await openPage(page, first);
   const lookups: Route[] = [];
   await page.route(RELEASE, (route) => ((route.request().postData() ?? '').includes(first.hold) ? loseReply(route) : route.continue()));

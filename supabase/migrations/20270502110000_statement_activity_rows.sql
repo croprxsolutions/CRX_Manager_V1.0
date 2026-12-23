@@ -2,9 +2,10 @@
 -- credits, write-offs and returned checks that took it from its total to its balance (Chem Man style).
 -- Re-emits get_detailed_statement_data from its newest definition (20270427150000_statement_amount_due_after_prepay.sql)
 -- adding only: `customer_id` on each element of `shares` (the PDF tags "this account" by id; farm names are not
--- unique); `job` on each transaction (a job billed as one invoice per grower, gathered across its invoice group:
---   { total_cents, acres, shares: [{ customer_id, customer_name, share_pct, acres, amount_cents }] }, or NULL when the
---   invoice is not one of two or more invoices of one job); and an `activity` array on each element of `transactions`:
+-- unique), whose `amount_cents` is now NULL on another payer's share (with acres it gives their private rate);
+-- `job` on each transaction (a job billed as one invoice per grower, gathered across its invoice group:
+--   { acres, shares: [{ customer_id, customer_name, share_pct, acres, amount_cents (this customer's own share only) }] },
+--   or NULL when the invoice is not one of two or more invoices of one job); and an `activity` array on each element of `transactions`:
 --   [{ kind: payment|prepay|credit|write_off|discount|returned_check, date, reference, description, amount_cents,
 --      is_summary }]
 --   dated rows oldest first (date, then the ledger row's created_at, then payment, prepay, credit, write-off, returned
@@ -170,7 +171,9 @@ BEGIN
           'customer_name', s.customer_name,
           'split_percentage', s.split_percentage,
           'acres', s.acres,
-          'amount_cents', s.amount_cents,
+          -- T2.1: another payer's amount is private like their price (amount / acres is their rate; rates are per
+          -- customer and an older split invoice can price each grower differently).
+          'amount_cents', CASE WHEN s.customer_id = p_customer_id THEN s.amount_cents END,
           'is_primary', s.is_primary,
           'price_per_acre_cents', CASE
             WHEN s.customer_id = p_customer_id THEN s.price_per_acre_cents
@@ -234,20 +237,22 @@ BEGIN
       -- Dated like the running statement: the payment date, else the Chicago day the payment was recorded.
       SELECT 'paid' AS lever, 'payment' AS kind,
         COALESCE(a.payment_date, (a.created_at AT TIME ZONE 'America/Chicago')::date) AS d,
-        COALESCE(NULLIF(btrim(a.check_number), ''), NULLIF(btrim(a.reference_number), '')) AS ref,
+        COALESCE(n.cn, n.rn) AS ref,
         -- One "#" whichever screen saved the check: Record Payment fills check_number, Invoice Detail only the reference.
         'Payment received: ' || CASE
-          WHEN NULLIF(btrim(ltrim(btrim(a.check_number), '#')), '') IS NOT NULL
-            THEN 'Check #' || btrim(ltrim(btrim(a.check_number), '#'))
-          WHEN a.payment_method = 'check' AND NULLIF(btrim(ltrim(btrim(a.reference_number), '#')), '') IS NOT NULL
-            THEN 'Check #' || btrim(ltrim(btrim(a.reference_number), '#'))
+          WHEN n.cn IS NOT NULL THEN 'Check #' || n.cn
+          WHEN a.payment_method = 'check' AND n.rn IS NOT NULL THEN 'Check #' || n.rn
           WHEN a.payment_method = 'ach' THEN 'ACH'
           ELSE initcap(replace(COALESCE(a.payment_method, 'other'), '_', ' ')) END AS descr,
         -sum(l.amount_cents)::bigint AS cents, 1 AS rnk, a.created_at AS ca, a.id AS sort_id
       FROM invoice_line_allocations l
       JOIN allocation_sets a ON a.id = l.allocation_set_id
+      -- Check number and reference as printed: trimmed, one leading "#" dropped ("# 7788" -> "7788"), blank -> NULL.
+      CROSS JOIN LATERAL (SELECT
+        NULLIF(btrim(regexp_replace(btrim(a.check_number), '^#', '')), '') AS cn,
+        NULLIF(btrim(regexp_replace(btrim(a.reference_number), '^#', '')), '') AS rn) n
       WHERE l.invoice_id = v_inv.id AND a.is_active AND a.entity_type = 'payment'
-      GROUP BY a.id
+      GROUP BY a.id, n.cn, n.rn
       UNION ALL
       SELECT 'prepay', 'prepay', (pa.applied_at AT TIME ZONE 'America/Chicago')::date, NULL, 'Prepayment applied',
         -pa.applied_amount_cents, 2, pa.applied_at, pa.id
@@ -271,13 +276,15 @@ BEGIN
       WHERE wo.invoice_id = v_inv.id AND wo.reversed_at IS NULL
       UNION ALL
       -- A returned check puts back what it paid, in cash (paid lever) and through its prepay (prepay lever).
+      -- Its reference is normalised like a payment's (the return keeps the check's "#7788" as typed).
       SELECT CASE WHEN r.line_kind = 'invoice_payment' THEN 'paid' ELSE 'prepay' END, 'returned_check', mr.entry_date,
-        NULLIF(btrim(mr.reference), ''), 'Returned check' || COALESCE(' #' || NULLIF(btrim(mr.reference), ''), ''),
+        n.rn, 'Returned check' || COALESCE(' #' || n.rn, ''),
         sum(r.amount_cents)::bigint, 5, mr.created_at, mr.id
       FROM money_reversal_lines r
       JOIN money_reversals mr ON mr.id = r.reversal_id
+      CROSS JOIN LATERAL (SELECT NULLIF(btrim(regexp_replace(btrim(mr.reference), '^#', '')), '') AS rn) n
       WHERE r.invoice_id = v_inv.id AND mr.kind = 'returned_check' AND r.line_kind IN ('invoice_payment', 'prepay_application')
-      GROUP BY r.line_kind, mr.id
+      GROUP BY r.line_kind, mr.id, n.rn
     ), act AS (
       -- Every traced row on or before the cutoff (a returned check's cash and prepay parts are one row).
       SELECT raw.kind, raw.d, raw.ref, raw.descr, sum(raw.cents)::bigint AS cents, false AS is_summary, raw.rnk, raw.ca, raw.sort_id
@@ -308,9 +315,13 @@ BEGIN
     FROM act;
 
     -- T2.1: a job billed to several growers is one invoice per grower, linked by invoice_group_id, each with one 100%
-    -- share. `job` gathers the whole job across those invoices (only those posted by the cutoff, as on the statement; voided or deleted ones left out): its
-    -- total, acres and every grower's share (the same fields `shares` already prints for a split invoice; no prices).
-    -- NULL when the invoice is not part of a job billed to two or more invoices.
+    -- share. `job` gathers the whole job across those invoices, each counted only when it is on a statement of this
+    -- cutoff (posted and dated by it, not voided or deleted by it): the job's acres and every grower's name, acres and
+    -- acre share. Only this customer's own share carries an amount, and there is no job total: another grower's
+    -- amount over their acres is their negotiated rate, which stays private (as price_per_acre does on `shares`).
+    -- Job acres come from the job's saved fields (field_app_locations of the group, the figure each grower's rounded
+    -- acres were taken from); a group with none (a job-page bill) sums its growers' acres. NULL unless two or more
+    -- invoices of the group count.
     v_job := NULL;
     IF v_inv.invoice_group_id IS NOT NULL THEN
       WITH js AS (
@@ -320,20 +331,24 @@ BEGIN
         WHERE g.invoice_group_id = v_inv.invoice_group_id
           AND g.invoice_type <> 'credit_memo'
           AND public.statement_invoice_was_posted_as_of(g.id, g.posted_at, p_as_of_date)
+          AND g.invoice_date <= p_as_of_date
           AND (g.voided_at IS NULL OR (g.voided_at AT TIME ZONE 'America/Chicago')::date > p_as_of_date)
           AND (g.deleted_at IS NULL OR (g.deleted_at AT TIME ZONE 'America/Chicago')::date > p_as_of_date)
       ), tot AS (
-        SELECT count(DISTINCT js.inv_id) AS n, sum(js.acres) AS acres, sum(js.amount_cents)::bigint AS cents FROM js
+        SELECT count(DISTINCT js.inv_id) AS n,
+          COALESCE(
+            (SELECT sum(fl.applied_acres) FROM field_app_locations fl WHERE fl.invoice_group_id = v_inv.invoice_group_id),
+            sum(js.acres)) AS acres
+        FROM js
       )
       SELECT CASE WHEN tot.n >= 2 THEN jsonb_build_object(
-          'total_cents', tot.cents,
           'acres', tot.acres,
           'shares', (SELECT jsonb_agg(jsonb_build_object(
               'customer_id', js.customer_id,
               'customer_name', js.customer_name,
               'share_pct', CASE WHEN tot.acres > 0 THEN round(js.acres / tot.acres * 100, 2) END,
               'acres', js.acres,
-              'amount_cents', js.amount_cents
+              'amount_cents', CASE WHEN js.customer_id = p_customer_id THEN js.amount_cents END
             ) ORDER BY js.is_primary DESC, js.customer_name, js.customer_id, js.inv_id) FROM js)
         ) END
       INTO v_job

@@ -3358,7 +3358,8 @@ export interface DetailedStatementTransaction {
 
 /** A job billed as one invoice per grower, gathered across its invoice group (members posted by the cutoff; voided or deleted ones left out). */
 export interface DetailedStatementJob {
-  total_cents: number;
+  /** The job's acres (its saved fields), not the sum of each grower's rounded acres. There is no job total: another
+   *  grower's amount is private. */
   acres: number | null;
   shares: Array<{
     customer_id: string | null;
@@ -3366,15 +3367,20 @@ export interface DetailedStatementJob {
     /** This grower's share of the job's acres, two decimals; null when the job has no acres. */
     share_pct: number | null;
     acres: number | null;
-    amount_cents: number;
+    /** This customer's own share only; null on every other grower's share (amount / acres is their private rate). */
+    amount_cents: number | null;
   }>;
 }
 
 /** One grower share of a statement invoice, as get_detailed_statement_data sends it. The PDF tags "this account"
  *  by customer_id only (farm names are not unique); a null customer_id never matches. */
 export type DetailedStatementShare = Pick<InvoiceShare,
-  'customer_name' | 'split_percentage' | 'acres' | 'amount_cents' | 'is_primary' | 'price_per_acre_cents' | 'pricing_note'
-> & { customer_id: string | null };
+  'customer_name' | 'split_percentage' | 'acres' | 'is_primary' | 'price_per_acre_cents' | 'pricing_note'
+> & {
+  customer_id: string | null;
+  /** This customer's own share only; null on another payer's share (with acres it gives their private rate). */
+  amount_cents: number | null;
+};
 
 /** One payment, prepay, credit, write-off, discount or returned check row under a statement invoice (T2.1). */
 export interface DetailedStatementActivity {

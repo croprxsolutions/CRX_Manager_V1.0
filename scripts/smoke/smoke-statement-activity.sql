@@ -23,7 +23,9 @@ DECLARE
   v_past_customer uuid; v_p1 uuid; v_pcm uuid;
   v_r_customer uuid; v_r uuid; v_set_r uuid;
   v_q_customer uuid; v_q uuid;
-  v_ja uuid; v_jb uuid; v_field uuid; v_prod uuid; v_pricing jsonb; v_group uuid; v_job_a jsonb; v_job_b jsonb;
+  v_field uuid; v_prod uuid; v_pricing jsonb; v_group uuid; v_job jsonb;
+  v_set_q uuid;
+  v_j1a uuid; v_j1b uuid; v_j2a uuid; v_j2b uuid; v_j2c uuid; v_j3a uuid; v_j3b uuid;
   v_e_customer uuid; v_e uuid;
   r jsonb;
   v_stmt jsonb;
@@ -334,8 +336,8 @@ BEGIN
     RAISE EXCEPTION 'SMOKE_FAIL: R activity % balance %', v_got, v_txn ->> 'balance_cents';
   END IF;
 
-  -- Q (its own customer): a check saved as "#7788" prints one "#"; a check saved with only a reference (as Invoice
-  -- Detail saves it) prints "Check #<reference>", the same words. (A payment with no payment date cannot be built:
+  -- Q (its own customer): a check saved as "#7788" prints one "#"; a check saved with only a reference "# ZZ9911" (as
+  -- Invoice Detail saves it) prints "Check #ZZ9911", the same words; `reference` comes back trimmed without the "#". (A payment with no payment date cannot be built:
   -- allocation_sets_payment_has_date, validated since 20270224120000, refuses one; the fallback is defensive.)
   INSERT INTO public.customers (farm_name, account_number, is_active)
   VALUES ('ZZ Test Farms (fake) checks ' || v_suffix, 'ZZ-FAKE-Q-' || v_suffix, true)
@@ -349,26 +351,34 @@ BEGIN
          p_allocations => jsonb_build_array(jsonb_build_object('invoice_id', v_q, 'amount_cents', 10000)),
          p_performed_by => v_admin, p_idempotency_key => 'zz-act-q1-' || v_suffix);
   r := public.allocate_payment(p_customer_id => v_q_customer, p_total_cents => 5000, p_payment_method => 'check',
-         p_reference_number => 'ZZ9911' || v_suffix, p_check_number => NULL, p_payment_date => v_today, p_notes => NULL,
+         p_reference_number => '# ZZ9911' || v_suffix, p_check_number => NULL, p_payment_date => v_today, p_notes => NULL,
          p_allocations => jsonb_build_array(jsonb_build_object('invoice_id', v_q, 'amount_cents', 5000)),
          p_performed_by => v_admin, p_idempotency_key => 'zz-act-q2-' || v_suffix);
+  -- The "#7788" check comes back: the return keeps "#7788" as its reference and prints one "#" too.
+  SELECT a.id INTO v_set_q FROM public.allocation_sets a
+   WHERE a.entity_type = 'payment' AND a.customer_id = v_q_customer AND a.check_number = '#7788' || v_suffix;
+  PERFORM public.record_returned_check(v_set_q, v_today, 'Bounced (fake)', v_admin, 'zz-act-ret-q-' || v_suffix, NULL);
   v_stmt := public.get_detailed_statement_data(v_q_customer, v_today, 'summary');
   SELECT t INTO v_txn FROM jsonb_array_elements(v_stmt -> 'transactions') t WHERE t ->> 'invoice_number' = 'ZZ-Q-' || v_suffix;
-  SELECT string_agg(x ->> 'amount_cents' || ' ' || (x ->> 'description') || ' ' || COALESCE(x ->> 'date', 'undated')
-                    || ' ' || (x ->> 'is_summary'), '; ' ORDER BY x ->> 'description')
+  SELECT string_agg(x ->> 'amount_cents' || ' ' || (x ->> 'description') || ' [' || COALESCE(x ->> 'reference', 'none')
+                    || '] ' || COALESCE(x ->> 'date', 'undated') || ' ' || (x ->> 'is_summary'), '; ' ORDER BY x ->> 'description')
     INTO v_got FROM jsonb_array_elements(v_txn -> 'activity') x;
-  IF v_got IS DISTINCT FROM '-10000 Payment received: Check #7788' || v_suffix || ' ' || v_today || ' false; '
-                            || '-5000 Payment received: Check #ZZ9911' || v_suffix || ' ' || v_today || ' false'
-     OR (v_txn ->> 'balance_cents')::bigint <> 35000 THEN
+  IF v_got IS DISTINCT FROM '-10000 Payment received: Check #7788' || v_suffix || ' [7788' || v_suffix || '] ' || v_today || ' false; '
+                            || '-5000 Payment received: Check #ZZ9911' || v_suffix || ' [ZZ9911' || v_suffix || '] ' || v_today || ' false; '
+                            || '10000 Returned check #7788' || v_suffix || ' [7788' || v_suffix || '] ' || v_today || ' false'
+     OR (v_txn ->> 'balance_cents')::bigint <> 45000 THEN
     RAISE EXCEPTION 'SMOKE_FAIL: Q check labels % balance %', v_got, v_txn ->> 'balance_cents';
   END IF;
 
-  -- J: a two-grower field job (60% / 40% of 40 acres) billed by the real split save, one invoice per grower, posted as
-  -- a group. Each grower's statement row carries the same `job`: the job total, 40 acres and both shares.
-  INSERT INTO public.customers (farm_name, account_number, is_active)
-  VALUES ('ZZ Test Farms (fake) job A ' || v_suffix, 'ZZ-FAKE-JA-' || v_suffix, true) RETURNING id INTO v_ja;
-  INSERT INTO public.customers (farm_name, account_number, is_active)
-  VALUES ('ZZ Test Farms (fake) job B ' || v_suffix, 'ZZ-FAKE-JB-' || v_suffix, true) RETURNING id INTO v_jb;
+  -- J: field jobs billed by the real split save (one invoice and one 100% share per grower), posted as a group.
+  --   J1: 60% / 40% of 40 acres. Each grower's row carries `job`: 40 acres, both growers' names, acres and acre share,
+  --       but only the viewer's own amount; the other grower's amount is null and there is no job total (amount over
+  --       acres would be their private rate).
+  --   J2: thirds of 10 acres (33.34 / 33.33 / 33.33). Today's split save hands the leftover hundredth to one grower
+  --       (3.34 / 3.33 / 3.33); an older save rounded each third on its own (3.33 each, 9.99 in all), and the fixture
+  --       sets the draft's shares to that. The job still reads 10.00 acres, from its saved fields, not 9.99.
+  --   J3: 50 / 50, the second grower's invoice re-dated to tomorrow before posting. A statement as of today leaves it
+  --       out, so the first grower's `job` is null.
   INSERT INTO public.products (product_name, unit_size, product_form, inventory_unit)
   VALUES ('ZZ Fake Chem ' || v_suffix, 'Gal', 'liquid', 'Gal') RETURNING id INTO v_prod;
   v_pricing := public.preview_product_cost_basis_changes('product_page', NULL,
@@ -387,12 +397,15 @@ BEGIN
     NULL, v_admin, 'zz-act-price-approve-' || v_suffix);
   PERFORM public.apply_product_cost_basis_change_set((v_pricing ->> 'change_set_id')::uuid,
     v_pricing ->> 'request_fingerprint', v_admin, 'zz-act-price-apply-' || v_suffix);
+  INSERT INTO public.customers (farm_name, account_number, is_active)
+  VALUES ('ZZ Test Farms (fake) job 1-1 ' || v_suffix, 'ZZ-FAKE-J11-' || v_suffix, true) RETURNING id INTO v_j1a;
+  INSERT INTO public.customers (farm_name, account_number, is_active)
+  VALUES ('ZZ Test Farms (fake) job 1-2 ' || v_suffix, 'ZZ-FAKE-J12-' || v_suffix, true) RETURNING id INTO v_j1b;
   INSERT INTO public.fields (customer_id, field_name, crop_type, total_acres)
-  VALUES (v_ja, 'ZZ Fake Field ' || v_suffix, 'corn', 40) RETURNING id INTO v_field;
-  INSERT INTO public.field_billing_defaults (field_id, customer_id, split_pct, is_primary)
-  VALUES (v_field, v_ja, 60, true), (v_field, v_jb, 40, false);
+  VALUES (v_j1a, 'ZZ Fake Field 1 ' || v_suffix, 'corn', 40) RETURNING id INTO v_field;
+  INSERT INTO public.field_billing_defaults (field_id, customer_id, split_pct, is_primary) VALUES (v_field, v_j1a, 60, true), (v_field, v_j1b, 40, false);
   r := public.save_field_app_invoice(NULL,
-    jsonb_build_object('invoice_date', v_today::text, 'header_notes', 'ZZ fake job'),
+    jsonb_build_object('invoice_date', v_today::text, 'header_notes', 'ZZ fake job 1'),
     jsonb_build_array(jsonb_build_object(
       'field_id', v_field, 'map_number', 1, 'total_acres', 40, 'planted_acres', NULL,
       'applied_acres', 40, 'crop_type', NULL, 'wind_direction', NULL, 'sort_order', 0)),
@@ -400,34 +413,120 @@ BEGIN
       'product_id', v_prod, 'description', 'ZZ Fake Chem', 'quantity', 0, 'unit_size', 'Gal',
       'unit_price_cents', 1000, 'cost_cents', 100, 'sort_order', 0, 'rate_per_acre', 0.1,
       'rate_unit', 'Gal', 'manual_override', true)),
-    v_admin, NULL, 'zz-act-job-' || v_suffix);
+    v_admin, NULL, 'zz-act-job-1-' || v_suffix);
   v_group := (r ->> 'invoice_group_id')::uuid;
   IF v_group IS NULL OR (SELECT count(*) FROM public.invoices WHERE invoice_group_id = v_group) <> 2
      OR (SELECT count(*) FROM public.invoice_shares s JOIN public.invoices i ON i.id = s.invoice_id
           WHERE i.invoice_group_id = v_group AND s.split_percentage = 100) <> 2 THEN
-    RAISE EXCEPTION 'SMOKE_SETUP: the split save did not make two invoices with one 100%% share each: %', r;
+    RAISE EXCEPTION 'SMOKE_SETUP: J1 split save did not make one invoice with one 100%% share per grower: %', r;
   END IF;
   PERFORM public.post_invoice_group(v_group, v_admin,
     (SELECT jsonb_object_agg(i.id, public._invoice_post_version(i.id)) FROM public.invoices i
       WHERE i.invoice_group_id = v_group AND i.deleted_at IS NULL),
-    'zz-act-job-post-' || v_suffix);
-  v_stmt := public.get_detailed_statement_data(v_ja, v_today, 'detailed');
-  SELECT t -> 'job' INTO v_job_a FROM jsonb_array_elements(v_stmt -> 'transactions') t
-   WHERE t ->> 'invoice_number' = (SELECT invoice_number FROM public.invoices WHERE invoice_group_id = v_group AND customer_id = v_ja);
-  v_stmt := public.get_detailed_statement_data(v_jb, v_today, 'detailed');
-  SELECT t -> 'job' INTO v_job_b FROM jsonb_array_elements(v_stmt -> 'transactions') t
-   WHERE t ->> 'invoice_number' = (SELECT invoice_number FROM public.invoices WHERE invoice_group_id = v_group AND customer_id = v_jb);
-  SELECT string_agg(x ->> 'customer_id' || ' ' || (x ->> 'share_pct') || ' ' || (x ->> 'acres') || ' ' || (x ->> 'amount_cents'), '; ')
-    INTO v_got FROM jsonb_array_elements(v_job_a -> 'shares') x;
-  IF v_job_a IS NULL OR jsonb_typeof(v_job_a) <> 'object' OR v_job_a IS DISTINCT FROM v_job_b
-     OR (v_job_a ->> 'total_cents')::bigint IS DISTINCT FROM
-        (SELECT sum(total_amount_cents) FROM public.invoices WHERE invoice_group_id = v_group)
-     OR (v_job_a ->> 'acres')::numeric <> 40
-     OR v_got IS DISTINCT FROM v_ja || ' 60.00 24.00 ' || (SELECT total_amount_cents FROM public.invoices WHERE invoice_group_id = v_group AND customer_id = v_ja)
-                               || '; ' || v_jb || ' 40.00 16.00 ' || (SELECT total_amount_cents FROM public.invoices WHERE invoice_group_id = v_group AND customer_id = v_jb)
-     OR jsonb_array_length(v_job_a -> 'shares') <> 2
-     OR EXISTS (SELECT 1 FROM jsonb_array_elements(v_job_a -> 'shares') x WHERE x ? 'price_per_acre_cents' OR x ? 'pricing_note') THEN
-    RAISE EXCEPTION 'SMOKE_FAIL: job block A % B % shares %', v_job_a, v_job_b, v_got;
+    'zz-act-job-post-1-' || v_suffix);
+  v_stmt := public.get_detailed_statement_data(v_j1a, v_today, 'detailed');
+  SELECT t -> 'job' INTO v_job FROM jsonb_array_elements(v_stmt -> 'transactions') t
+   WHERE t ->> 'invoice_number' = (SELECT invoice_number FROM public.invoices WHERE invoice_group_id = v_group AND customer_id = v_j1a);
+  SELECT string_agg(x ->> 'customer_id' || ' ' || (x ->> 'share_pct') || ' ' || (x ->> 'acres') || ' '
+                    || COALESCE(x ->> 'amount_cents', 'null'), '; ' ORDER BY ord)
+    INTO v_got FROM jsonb_array_elements(v_job -> 'shares') WITH ORDINALITY AS e(x, ord);
+  IF v_job IS NULL OR jsonb_typeof(v_job) <> 'object' OR v_job ? 'total_cents' OR (v_job ->> 'acres')::numeric <> 40
+     OR v_got IS DISTINCT FROM v_j1a || ' 60.00 24.00 ' || (SELECT total_amount_cents FROM public.invoices WHERE invoice_group_id = v_group AND customer_id = v_j1a) || '; ' || v_j1b || ' 40.00 16.00 ' || 'null'
+     OR EXISTS (SELECT 1 FROM jsonb_array_elements(v_job -> 'shares') x WHERE x ? 'price_per_acre_cents' OR x ? 'pricing_note') THEN
+    RAISE EXCEPTION 'SMOKE_FAIL: J1 job block as seen by % is % (shares %)', v_j1a, v_job, v_got;
+  END IF;
+  v_stmt := public.get_detailed_statement_data(v_j1b, v_today, 'detailed');
+  SELECT t -> 'job' INTO v_job FROM jsonb_array_elements(v_stmt -> 'transactions') t
+   WHERE t ->> 'invoice_number' = (SELECT invoice_number FROM public.invoices WHERE invoice_group_id = v_group AND customer_id = v_j1b);
+  SELECT string_agg(x ->> 'customer_id' || ' ' || (x ->> 'share_pct') || ' ' || (x ->> 'acres') || ' '
+                    || COALESCE(x ->> 'amount_cents', 'null'), '; ' ORDER BY ord)
+    INTO v_got FROM jsonb_array_elements(v_job -> 'shares') WITH ORDINALITY AS e(x, ord);
+  IF v_job IS NULL OR jsonb_typeof(v_job) <> 'object' OR v_job ? 'total_cents' OR (v_job ->> 'acres')::numeric <> 40
+     OR v_got IS DISTINCT FROM v_j1a || ' 60.00 24.00 ' || 'null' || '; ' || v_j1b || ' 40.00 16.00 ' || (SELECT total_amount_cents FROM public.invoices WHERE invoice_group_id = v_group AND customer_id = v_j1b)
+     OR EXISTS (SELECT 1 FROM jsonb_array_elements(v_job -> 'shares') x WHERE x ? 'price_per_acre_cents' OR x ? 'pricing_note') THEN
+    RAISE EXCEPTION 'SMOKE_FAIL: J1 job block as seen by % is % (shares %)', v_j1b, v_job, v_got;
+  END IF;
+
+  INSERT INTO public.customers (farm_name, account_number, is_active)
+  VALUES ('ZZ Test Farms (fake) job 2-1 ' || v_suffix, 'ZZ-FAKE-J21-' || v_suffix, true) RETURNING id INTO v_j2a;
+  INSERT INTO public.customers (farm_name, account_number, is_active)
+  VALUES ('ZZ Test Farms (fake) job 2-2 ' || v_suffix, 'ZZ-FAKE-J22-' || v_suffix, true) RETURNING id INTO v_j2b;
+  INSERT INTO public.customers (farm_name, account_number, is_active)
+  VALUES ('ZZ Test Farms (fake) job 2-3 ' || v_suffix, 'ZZ-FAKE-J23-' || v_suffix, true) RETURNING id INTO v_j2c;
+  INSERT INTO public.fields (customer_id, field_name, crop_type, total_acres)
+  VALUES (v_j2a, 'ZZ Fake Field 2 ' || v_suffix, 'corn', 10) RETURNING id INTO v_field;
+  INSERT INTO public.field_billing_defaults (field_id, customer_id, split_pct, is_primary) VALUES (v_field, v_j2a, 33.34, true), (v_field, v_j2b, 33.33, false), (v_field, v_j2c, 33.33, false);
+  r := public.save_field_app_invoice(NULL,
+    jsonb_build_object('invoice_date', v_today::text, 'header_notes', 'ZZ fake job 2'),
+    jsonb_build_array(jsonb_build_object(
+      'field_id', v_field, 'map_number', 1, 'total_acres', 10, 'planted_acres', NULL,
+      'applied_acres', 10, 'crop_type', NULL, 'wind_direction', NULL, 'sort_order', 0)),
+    jsonb_build_array(jsonb_build_object(
+      'product_id', v_prod, 'description', 'ZZ Fake Chem', 'quantity', 0, 'unit_size', 'Gal',
+      'unit_price_cents', 1000, 'cost_cents', 100, 'sort_order', 0, 'rate_per_acre', 0.1,
+      'rate_unit', 'Gal', 'manual_override', true)),
+    v_admin, NULL, 'zz-act-job-2-' || v_suffix);
+  v_group := (r ->> 'invoice_group_id')::uuid;
+  IF v_group IS NULL OR (SELECT count(*) FROM public.invoices WHERE invoice_group_id = v_group) <> 3
+     OR (SELECT count(*) FROM public.invoice_shares s JOIN public.invoices i ON i.id = s.invoice_id
+          WHERE i.invoice_group_id = v_group AND s.split_percentage = 100) <> 3 THEN
+    RAISE EXCEPTION 'SMOKE_SETUP: J2 split save did not make one invoice with one 100%% share per grower: %', r;
+  END IF;
+  UPDATE public.invoice_shares s SET acres = 3.33 FROM public.invoices i
+   WHERE i.id = s.invoice_id AND i.invoice_group_id = v_group AND s.acres <> 3.33;
+  IF (SELECT sum(s.acres) FROM public.invoice_shares s JOIN public.invoices i ON i.id = s.invoice_id
+       WHERE i.invoice_group_id = v_group) <> 9.99 THEN
+    RAISE EXCEPTION 'SMOKE_SETUP: J2 shares should read 3.33 acres each (9.99 in all)';
+  END IF;
+  PERFORM public.post_invoice_group(v_group, v_admin,
+    (SELECT jsonb_object_agg(i.id, public._invoice_post_version(i.id)) FROM public.invoices i
+      WHERE i.invoice_group_id = v_group AND i.deleted_at IS NULL),
+    'zz-act-job-post-2-' || v_suffix);
+  v_stmt := public.get_detailed_statement_data(v_j2a, v_today, 'detailed');
+  SELECT t -> 'job' INTO v_job FROM jsonb_array_elements(v_stmt -> 'transactions') t
+   WHERE t ->> 'invoice_number' = (SELECT invoice_number FROM public.invoices WHERE invoice_group_id = v_group AND customer_id = v_j2a);
+  SELECT string_agg(x ->> 'customer_id' || ' ' || (x ->> 'share_pct') || ' ' || (x ->> 'acres') || ' '
+                    || COALESCE(x ->> 'amount_cents', 'null'), '; ' ORDER BY ord)
+    INTO v_got FROM jsonb_array_elements(v_job -> 'shares') WITH ORDINALITY AS e(x, ord);
+  IF v_job IS NULL OR jsonb_typeof(v_job) <> 'object' OR v_job ? 'total_cents' OR (v_job ->> 'acres')::numeric <> 10
+     OR v_got IS DISTINCT FROM v_j2a || ' 33.30 3.33 ' || (SELECT total_amount_cents FROM public.invoices WHERE invoice_group_id = v_group AND customer_id = v_j2a) || '; ' || v_j2b || ' 33.30 3.33 ' || 'null' || '; ' || v_j2c || ' 33.30 3.33 ' || 'null'
+     OR EXISTS (SELECT 1 FROM jsonb_array_elements(v_job -> 'shares') x WHERE x ? 'price_per_acre_cents' OR x ? 'pricing_note') THEN
+    RAISE EXCEPTION 'SMOKE_FAIL: J2 job block as seen by % is % (shares %)', v_j2a, v_job, v_got;
+  END IF;
+
+  INSERT INTO public.customers (farm_name, account_number, is_active)
+  VALUES ('ZZ Test Farms (fake) job 3-1 ' || v_suffix, 'ZZ-FAKE-J31-' || v_suffix, true) RETURNING id INTO v_j3a;
+  INSERT INTO public.customers (farm_name, account_number, is_active)
+  VALUES ('ZZ Test Farms (fake) job 3-2 ' || v_suffix, 'ZZ-FAKE-J32-' || v_suffix, true) RETURNING id INTO v_j3b;
+  INSERT INTO public.fields (customer_id, field_name, crop_type, total_acres)
+  VALUES (v_j3a, 'ZZ Fake Field 3 ' || v_suffix, 'corn', 40) RETURNING id INTO v_field;
+  INSERT INTO public.field_billing_defaults (field_id, customer_id, split_pct, is_primary) VALUES (v_field, v_j3a, 50, true), (v_field, v_j3b, 50, false);
+  r := public.save_field_app_invoice(NULL,
+    jsonb_build_object('invoice_date', v_today::text, 'header_notes', 'ZZ fake job 3'),
+    jsonb_build_array(jsonb_build_object(
+      'field_id', v_field, 'map_number', 1, 'total_acres', 40, 'planted_acres', NULL,
+      'applied_acres', 40, 'crop_type', NULL, 'wind_direction', NULL, 'sort_order', 0)),
+    jsonb_build_array(jsonb_build_object(
+      'product_id', v_prod, 'description', 'ZZ Fake Chem', 'quantity', 0, 'unit_size', 'Gal',
+      'unit_price_cents', 1000, 'cost_cents', 100, 'sort_order', 0, 'rate_per_acre', 0.1,
+      'rate_unit', 'Gal', 'manual_override', true)),
+    v_admin, NULL, 'zz-act-job-3-' || v_suffix);
+  v_group := (r ->> 'invoice_group_id')::uuid;
+  IF v_group IS NULL OR (SELECT count(*) FROM public.invoices WHERE invoice_group_id = v_group) <> 2
+     OR (SELECT count(*) FROM public.invoice_shares s JOIN public.invoices i ON i.id = s.invoice_id
+          WHERE i.invoice_group_id = v_group AND s.split_percentage = 100) <> 2 THEN
+    RAISE EXCEPTION 'SMOKE_SETUP: J3 split save did not make one invoice with one 100%% share per grower: %', r;
+  END IF;
+  UPDATE public.invoices SET invoice_date = v_today + 1 WHERE invoice_group_id = v_group AND customer_id = v_j3b;
+  PERFORM public.post_invoice_group(v_group, v_admin,
+    (SELECT jsonb_object_agg(i.id, public._invoice_post_version(i.id)) FROM public.invoices i
+      WHERE i.invoice_group_id = v_group AND i.deleted_at IS NULL),
+    'zz-act-job-post-3-' || v_suffix);
+  v_stmt := public.get_detailed_statement_data(v_j3a, v_today, 'detailed');
+  SELECT t -> 'job' INTO v_job FROM jsonb_array_elements(v_stmt -> 'transactions') t
+   WHERE t ->> 'invoice_number' = (SELECT invoice_number FROM public.invoices WHERE invoice_group_id = v_group AND customer_id = v_j3a);
+  IF v_job IS NULL OR jsonb_typeof(v_job) <> 'null' THEN
+    RAISE EXCEPTION 'SMOKE_FAIL: J3 a sibling dated after the cutoff still makes a job block: %', v_job;
   END IF;
 
   -- E: an early-pay discount earned through the real path (2% offer, paid in full by its date) takes the rest off and

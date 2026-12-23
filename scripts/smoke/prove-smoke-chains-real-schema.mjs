@@ -21,12 +21,14 @@ const all = [...new Set([
   ...Object.values(JSON.parse(read('smoke-specs.json')).specs).map((s) => s.chain),
   ...readdirSync(here('')).filter((f) => /^smoke-.*\.sql$/.test(f)),
 ])].sort();
+const missing = all.filter((f) => !existsSync(here(f)));
+if (missing.length > 0) throw new Error(`smoke-specs.json names chains that do not exist: ${missing.join(', ')}`);
 const { chains: notRun } = JSON.parse(read('smoke-chains-not-run.json'));
 const gone = Object.keys(notRun).filter((f) => !all.includes(f));
 if (gone.length > 0) throw new Error(`smoke-chains-not-run.json names chains that no longer exist: ${gone.join(', ')}`);
 
 const asked = process.argv.slice(2);
-const unknown = asked.filter((f) => !all.includes(f) || !existsSync(here(f)));
+const unknown = asked.filter((f) => !all.includes(f));
 if (unknown.length > 0) throw new Error(`no such smoke chain: ${unknown.join(', ')}`);
 const chains = asked.length > 0 ? asked : all.filter((f) => !Object.hasOwn(notRun, f));
 if (chains.length < all.length) console.log(`NOT RUN ${all.length - chains.length} of ${all.length} chains; smoke-chains-not-run.json gives the reasons`);

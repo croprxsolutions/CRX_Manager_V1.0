@@ -31,7 +31,7 @@ SET ROLE postgres;
 DO $$
 DECLARE v_admin uuid; v_p uuid; v_res jsonb; r record; v_quoted record;
 BEGIN
-  SELECT id INTO v_admin FROM profiles WHERE role = 'admin' AND is_active ORDER BY created_at LIMIT 1;
+  SELECT id INTO STRICT v_admin FROM profiles WHERE role = 'admin' AND is_active ORDER BY created_at LIMIT 1;
   PERFORM set_config('request.jwt.claims', json_build_object('sub', v_admin, 'role', 'authenticated')::text, true);
   PERFORM set_config('request.jwt.claim.sub', v_admin::text, true);
   FOR r IN SELECT * FROM (VALUES (1, 'Governed Product 1', '6.00'), (2, 'Governed Product 2', '8.00'), (3, 'Governed Product 3', '9.00'),

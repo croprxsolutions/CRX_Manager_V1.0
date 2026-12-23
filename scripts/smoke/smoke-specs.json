@@ -1994,6 +1994,18 @@
         "regression"
       ]
     },
+    "print_manufacturer_setting_readable": {
+      "chain": "smoke-print-manufacturer-setting-readable.sql",
+      "container_prover": "prove-print-manufacturer-setting-readable-real-schema.mjs",
+      "description": "Migration 20270502200000 (T1.5): with print_manufacturer_on_orders = 'false', every active sales rep, driver, applicator and office user reads 'false' (before it they read no row and printed with the manufacturer column); none of them reads a non-listed key (auto_draft_invoice_on_job_completion); anon reads nothing; admin reads both; a sales rep's UPDATE changes 0 rows. The container prover adds the red run before the apply, an inactive profile, a refused rep INSERT and the reverse script. Terminal rollback.",
+      "covers": [
+        "app_settings"
+      ],
+      "area": [
+        "security",
+        "regression"
+      ]
+    },
     "delete_rebate_program": {
       "chain": "smoke-delete-rebate-program.sql",
       "description": "Deleting a rebate program removes it and all of its claims in one transaction; a non-admin, a missing key and an unknown program are refused with nothing deleted; a retry with the same key replays and the key cannot be reused for another program.",

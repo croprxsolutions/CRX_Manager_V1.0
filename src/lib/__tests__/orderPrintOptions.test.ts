@@ -57,6 +57,8 @@ describe('orderPrintOptions', () => {
     };
     db.from.mockReturnValue(single({ data: null, error: null }));
     expect(await loadPrintManufacturer()).toEqual({ showManufacturer: true, readFailed: false });
+    // Every active profile reads this key since 20270502200000, so a rep, driver, applicator or office user gets the
+    // real 'false' here; only a missing row (none saved yet) falls back to ON.
     db.from.mockReturnValue(single({ data: { setting_value: 'false' }, error: null }));
     expect(await loadPrintManufacturer()).toEqual({ showManufacturer: false, readFailed: false });
     db.from.mockReturnValue(single({ data: null, error: { message: 'offline' } }));

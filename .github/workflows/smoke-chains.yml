@@ -41,7 +41,7 @@ jobs:
         with:
           ref: ${{ github.event_name == 'schedule' && 'staging' || '' }}
           persist-credentials: false
-      - uses: actions/setup-node@v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: '.nvmrc'
       - name: Build the database and run the chains
@@ -55,6 +55,8 @@ jobs:
           {
             echo "### Database smoke chains"
             echo "$(grep -c '^PASS ' "$RUNNER_TEMP/chains.log") passed. Failed: ${failed:-none}"
+            echo
+            sed -n 's/^NOT RUN //p' "$RUNNER_TEMP/chains.log"
           } >> "$GITHUB_STEP_SUMMARY"
           exit "$status"
 

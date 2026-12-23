@@ -29,6 +29,7 @@ const asked = process.argv.slice(2);
 const unknown = asked.filter((f) => !all.includes(f) || !existsSync(here(f)));
 if (unknown.length > 0) throw new Error(`no such smoke chain: ${unknown.join(', ')}`);
 const chains = asked.length > 0 ? asked : all.filter((f) => !Object.hasOwn(notRun, f));
+if (chains.length < all.length) console.log(`NOT RUN ${all.length - chains.length} of ${all.length} chains; smoke-chains-not-run.json gives the reasons`);
 
 try {
   buildContainer();

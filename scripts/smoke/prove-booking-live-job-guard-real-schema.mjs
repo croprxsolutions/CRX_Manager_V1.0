@@ -260,7 +260,7 @@ const CHAIN = 'smoke-booking-live-job-guard.sql';
 const REGRESSION = [
   'smoke-save-quote-drawn-guard.sql', 'smoke-quote-version-restore-trust.sql',
   ...('smoke-auto-expire-draw-skip smoke-backfill-refuse-split-billing smoke-billed-job-immutability '
-    + 'smoke-blend-invoice-approval-binding smoke-blend-invoice-binding-lows smoke-blend-ticket-pricing-guards '
+    + 'smoke-blend-invoice-approval-binding smoke-blend-invoice-binding-lows '
     + 'smoke-convert-sent-quote-in-one-step smoke-delivery-job-replay-binding-batch3a smoke-dispatch-job-locations '
     + 'smoke-draw-ledger-reversal smoke-field-functions-require-field-access smoke-field-invoice-loop '
     + 'smoke-field-tables-follow-field-access smoke-forbid-restore-cancelled-order smoke-get-jobs-billed-customers '

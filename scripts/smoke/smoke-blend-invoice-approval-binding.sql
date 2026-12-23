@@ -4,7 +4,7 @@
 -- the live database: it creates orders and invoices, which draw customer-visible order and invoice
 -- numbers from sequences that a rollback does not return.
 --
--- It is the 20261020210000 chain (smoke-blend-ticket-pricing-guards.sql, whose rules all still
+-- It is the 20261020210000 chain (smoke-blend-ticket-pricing-guards.sql, since deleted, whose rules all still
 -- hold) with its $0 approval step updated to the new contract, plus the rules under test here:
 --   * a ticket line with no product is refused before any invoice row (0. below);
 --   * no order is made from a blend ticket (20261107050000): refused, nothing written (1-2. below);

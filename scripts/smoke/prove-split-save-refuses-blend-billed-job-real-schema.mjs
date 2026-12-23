@@ -314,7 +314,7 @@ const REGRESSION = ('smoke-per-line-split-billing smoke-field-invoice-loop smoke
 // product form, missing fixtures), before any split or blend-invoice step; the prover only checks the candidate leaves
 // their outcome unchanged. Move them to REGRESSION once their fixtures are refreshed. machine_fee joined after #2240
 // (20270224110000) forbade the per-acre price override its case D inserts.
-const STALE = ('smoke-save-invoice-field-app smoke-field-app-split-penny-exact smoke-blend-ticket-pricing-guards '
+const STALE = ('smoke-save-invoice-field-app smoke-field-app-split-penny-exact '
   + 'smoke-gauntlet-core-blend-guards smoke-blend-invoice-approval-binding smoke-blend-invoice-binding-lows '
   + 'smoke-blend_invoice_app_service_guard smoke-transfer_job_invoice_machine_fee').split(' ').map((f) => `${f}.sql`);
 const JOBS = ['B1', 'U2', 'M3', 'L4', 'R5', 'X6', 'X7', 'X8', 'S9', 'I10'];

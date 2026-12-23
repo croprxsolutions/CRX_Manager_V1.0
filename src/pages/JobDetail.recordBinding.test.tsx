@@ -722,12 +722,12 @@ describe('JobDetail cross-record binding', () => {
 
     const saveToastStart = mockToast.mock.calls.length;
     const hasUnitBlock = () => mockToast.mock.calls.slice(saveToastStart)
-      .some(([, message]) => /is counted in fl oz/i.test(String(message)));
+      .some(([, message]) => /fluid ounces \(fl oz\)/i.test(String(message)));
     fireEvent.click(screen.getByRole('button', { name: 'Save Changes' }));
     await waitFor(() => expect(mockToast.mock.calls.slice(saveToastStart)
-      .some(([, message]) => /is counted in fl oz|Checking the label-rate policy/i.test(String(message)))).toBe(true));
+      .some(([, message]) => /fluid ounces \(fl oz\)|Checking the label-rate policy/i.test(String(message)))).toBe(true));
     if (!hasUnitBlock()) fireEvent.click(screen.getByRole('button', { name: 'Save Changes' }));
-    await waitFor(() => expect(mockToast).toHaveBeenCalledWith('error', expect.stringMatching(/is counted in fl oz/i)));
+    await waitFor(() => expect(mockToast).toHaveBeenCalledWith('error', expect.stringMatching(/fluid ounces \(fl oz\)/i)));
     expect(mockRpc.mock.calls.map(([name]) => name)).not.toContain('save_job');
   });
 

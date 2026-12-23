@@ -134,6 +134,7 @@ function serveTables(customerById: { data: unknown; error: unknown }, product: o
         { id: 'uc-floz', unit: 'fl oz', factor_oz: 1, unit_type: 'liquid' },
         { id: 'uc-pt', unit: 'pt', factor_oz: 16, unit_type: 'liquid' },
         { id: 'uc-gal', unit: 'Gal', factor_oz: 128, unit_type: 'liquid' },
+        { id: 'uc-bag', unit: 'Bag', factor_oz: 1, unit_type: 'count' },
       ], error: null });
     }
     if (table === 'blend_recipes') return buildChain({ data: [RECIPE], error: null });
@@ -502,6 +503,110 @@ describe('JobDetail counts, costs and prices a job line in the stock unit (contr
     const ounce = Array.from(rateUnit().options).find((o) => /^fl oz/i.test(o.value))!.value;
     fireEvent.change(rateUnit(), { target: { value: ounce } });
     expect(box('Total Applied').value).toBe('0.625');
+  });
+
+  /** `serve` with the recipe's own items, and `products.in()` (the by-id lookup) answered by `byId`. */
+  function serveRecipe(item: object, byId?: () => unknown) {
+    const serve = mockFrom.getMockImplementation()!;
+    mockFrom.mockImplementation((table: string) => {
+      if (table === 'blend_recipe_items') return buildChain({ data: [{ ...RECIPE_ITEM, ...item }], error: null });
+      const chain = serve(table) as Record<string, unknown>;
+      if (table === 'products' && byId) chain.in = byId;
+      return chain;
+    });
+  }
+  async function saveAsRecipe(beforeSave?: () => void) {
+    fireEvent.click(screen.getByRole('button', { name: /Save as Recipe/ }));
+    fireEvent.change(await screen.findByPlaceholderText(/Corn Pre-Emerge/), { target: { value: 'Copy' } });
+    beforeSave?.();
+    fireEvent.click(screen.getByRole('button', { name: /^Save Recipe$/ }));
+    await waitFor(() => expect(mockRpc).toHaveBeenCalledWith('save_blend_recipe', expect.anything()));
+    const call = mockRpc.mock.calls.find(([name]) => name === 'save_blend_recipe')!;
+    return (call[1] as { p_items: { rate_per_acre: number | null; quantity: number }[] }).p_items[0];
+  }
+  const TOTAL_ONLY = { quantity: 10, unit: 'Gal', rate_per_acre: null };
+
+  it('STOCK: a copy of a fixed-total recipe stays a fixed total', async () => {
+    serveTables(TIER_1, { ...OUNCES, id: 'prod-1' }, [], JOB_80);
+    serveRecipe(TOTAL_ONLY);
+    await loadRecipe();
+    await waitFor(() => expect(box('Rate/ac').value).toBe('16'));
+    const item = await saveAsRecipe(() => expect(screen.getByRole('checkbox', { name: /always 10 Gal/ })).toBeChecked());
+    expect(item).toMatchObject({ rate_per_acre: null, quantity: 10 });
+  });
+
+  it('STOCK: the same line can be saved by its rate instead, and the dialog says which', async () => {
+    serveTables(TIER_1, { ...OUNCES, id: 'prod-1' }, [], JOB_80);
+    serveRecipe(TOTAL_ONLY);
+    await loadRecipe();
+    await waitFor(() => expect(box('Rate/ac').value).toBe('16'));
+    const item = await saveAsRecipe(() => {
+      fireEvent.click(screen.getByRole('checkbox', { name: /always 10 Gal/ }));
+      expect(screen.getByRole('checkbox', { name: /16 fl oz per acre/ })).not.toBeChecked();
+    });
+    expect(item).toMatchObject({ rate_per_acre: 16, quantity: 10 });
+  });
+
+  it('STOCK: once a rate is typed on it, the line is an ordinary rate line', async () => {
+    serveTables(TIER_1, { ...OUNCES, id: 'prod-1' }, [], JOB_80);
+    serveRecipe(TOTAL_ONLY);
+    await loadRecipe();
+    await waitFor(() => expect(box('Rate/ac').value).toBe('16'));
+    fireEvent.change(box('Rate/ac'), { target: { value: '32' } });
+    fireEvent.change(box('Total Applied'), { target: { value: '30' } });
+    const item = await saveAsRecipe(() => expect(screen.getByRole('checkbox', { name: /48 fl oz per acre/ })).not.toBeChecked());
+    expect(item).toMatchObject({ rate_per_acre: 48, quantity: 30 });
+  });
+
+  it('STOCK: a cancelled recipe load never fills the grid, even when its products arrive later', async () => {
+    let answer: (value: unknown) => void = () => {};
+    serveTables(TIER_1, { ...OUNCES, id: 'prod-other', product_name: 'Other' }, [], JOB_80);
+    const lookup = vi.fn(() => new Promise((resolve) => { answer = resolve; }));
+    serveRecipe({}, lookup);
+    await loadRecipe();
+    await waitFor(() => expect(lookup).toHaveBeenCalled());
+    mockToast.mockClear();
+    fireEvent.click(screen.getByRole('button', { name: /^Cancel$/ }));
+    await act(async () => { answer({ data: [{ ...OUNCES, id: 'prod-1' }], error: null }); });
+    expect(screen.queryByText('Rate/ac')).toBeNull();
+    expect(mockToast).not.toHaveBeenCalled();
+  });
+
+  it('STOCK: Use Last Recipe does not replace a line typed while it was loading', async () => {
+    localStorage.setItem('crx-last-recipe-id', 'recipe-1');
+    let answer: (value: unknown) => void = () => {};
+    serveTables(TIER_1, { ...OUNCES, id: 'prod-other', product_name: 'Other' }, [], JOB_80);
+    const lookup = vi.fn(() => new Promise((resolve) => { answer = resolve; }));
+    serveRecipe({}, lookup);
+    await openChemicalLine();
+    fireEvent.click(await screen.findByRole('button', { name: /Use Last Recipe/ }));
+    await waitFor(() => expect(lookup).toHaveBeenCalled());
+    fireEvent.change(box('Total Applied'), { target: { value: '7' } });
+    await act(async () => { answer({ data: [{ ...OUNCES, id: 'prod-1' }], error: null }); });
+    localStorage.removeItem('crx-last-recipe-id');
+    expect(box('Total Applied').value).toBe('7');
+    expect(mockToast).toHaveBeenCalledWith('error', expect.stringMatching(/chemicals changed while/));
+  });
+
+  it('a recipe whose discontinued product cannot be looked up is not loaded half-filled', async () => {
+    serveTables(TIER_1, { ...OUNCES, id: 'prod-other', product_name: 'Other' }, [], JOB_80);
+    serveRecipe({}, () => buildChain({ data: null, error: { message: 'lookup failed' } }));
+    await loadRecipe();
+    await waitFor(() => expect(mockToast).toHaveBeenCalledWith('error', expect.anything()));
+    expect(mockToast).not.toHaveBeenCalledWith('success', expect.stringMatching(/from recipe/));
+    expect(screen.queryByText('Rate/ac')).toBeNull();
+  });
+
+  it('STOCK: a discontinued seed product still offers its own unit as the Rate Unit', async () => {
+    const SEED = { ...OUNCES, id: 'prod-1', is_active: false, product_form: 'seed', inventory_unit: 'Bag', rate_unit: 'Bag', rate_per_acre: null };
+    serveTables(TIER_1, { ...OUNCES, id: 'prod-other', product_name: 'Other' }, [], JOB_80);
+    serveRecipe({ unit: 'Bag' }, () => buildChain({ data: [SEED], error: null }));
+    await loadRecipe();
+    await waitFor(() => expect(box('Rate/ac').value).toBe('1'));
+    const bag = Array.from(rateUnit().options).find((o) => /^bag$/i.test(o.value));
+    expect(bag).toBeDefined();
+    fireEvent.change(rateUnit(), { target: { value: bag!.value } });
+    expect(box('Total Applied').value).toBe('80');
   });
 
   it('a total typed before any fields is kept, and the line asks for the fields', async () => {

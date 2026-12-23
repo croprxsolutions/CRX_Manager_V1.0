@@ -5,6 +5,9 @@ export function chemHazardText(hazard: ChemBillingHazard, total: string | number
   if (hazard.reason === 'no_acres') {
     return `Its total (${total} ${unit}) cannot be checked against its rate because the job has no acres. Add the fields treated.`;
   }
+  if (hazard.reason === 'fluid_on_dry') {
+    return 'It is a dry product, so it cannot be measured in fluid ounces (fl oz). Pick weights for its Rate Unit and Unit.';
+  }
   const overBill = hazard.billedRatio && hazard.billedRatio > 1
     ? ` — invoicing it would charge about ${fmt4(hazard.billedRatio)}× too much` : '';
   const problem = hazard.reason === 'rate_unit'

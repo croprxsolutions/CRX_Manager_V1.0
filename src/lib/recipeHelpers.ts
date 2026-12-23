@@ -42,6 +42,8 @@ export interface RecipeChemRowSeed {
   vendor: string;
   /** The side the recipe states: a later acreage change re-derives the other one. */
   driver: 'rate' | 'qty';
+  /** The recipe states only a total. The job works out a rate for it, which is not the recipe's. */
+  recipe_total_only?: boolean;
 }
 
 /** The minimal chem-row shape needed to build a save_blend_recipe p_items entry. */
@@ -52,6 +54,8 @@ export interface RecipeItemSource {
   unit: string;
   rate_per_acre: string;
   price_per_unit_cents: string;
+  /** Save the total alone, so another job uses that total whatever its acres. */
+  recipe_total_only?: boolean;
 }
 
 /** One p_items element for the save_blend_recipe RPC. */
@@ -120,7 +124,13 @@ export function recipeItemToChemRowSeed(
     warehouse: '',
     vendor: product?.vendor || '',
     driver: hasRate ? 'rate' : 'qty',
+    recipe_total_only: !hasRate,
   };
+}
+
+/** The rate a recipe stores for this line: none when the line is kept as a fixed total. */
+function recipeRateText(row: RecipeItemSource): string {
+  return row.recipe_total_only ? '' : row.rate_per_acre.trim();
 }
 
 /**
@@ -135,7 +145,7 @@ export function chemRowToRecipeItem(row: RecipeItemSource): RecipeItemPayload | 
     product_name: row.product_name || '',
     quantity: parseFloat(row.quantity) || 0,
     unit: row.unit,
-    rate_per_acre: row.rate_per_acre.trim() !== '' ? parseFloat(row.rate_per_acre) : null,
+    rate_per_acre: recipeRateText(row) !== '' ? parseFloat(recipeRateText(row)) : null,
     price_per_unit_cents: parseInt(row.price_per_unit_cents, 10) || 0,
     notes: null,
   };
@@ -149,7 +159,8 @@ export function chemRowToRecipeItem(row: RecipeItemSource): RecipeItemPayload | 
 function recipeAmountDefect(rate: string, quantity: number, unit: string): string | null {
   if (!(quantity > 0)) return 'its Total Applied is blank or 0';
   if (rate !== '' && Number(rate) === 0) return 'its rate is 0. Type the rate, or clear it to keep only the total';
-  const stored = Number(quantity.toFixed(2));
+  // Shifted as decimal text, so a half rounds up as PostgreSQL rounds it (0.045 to 0.05).
+  const stored = Number(`${Math.round(Number(`${quantity}e2`))}e-2`);
   const allowed = rate === '' ? 1e-9 : quantity * 0.005;
   return Math.abs(stored - quantity) > allowed
     ? `a recipe keeps totals to 2 decimals, which would change ${quantity} ${unit} to ${stored}. Use a smaller Unit`
@@ -181,7 +192,7 @@ export function recipeItemDefect(
   if (defect) return defect;
   const billingDefect = zeroAmountDefect(price, row.quantity) ?? stockUnitDefect(row.unit, product, form);
   if (billingDefect) return billingDefect;
-  return recipeAmountDefect(row.rate_per_acre.trim(), Number(row.quantity), row.unit);
+  return recipeAmountDefect(recipeRateText(row), Number(row.quantity), row.unit);
 }
 
 /** Build the full p_items array for save_blend_recipe, dropping product-less rows. */

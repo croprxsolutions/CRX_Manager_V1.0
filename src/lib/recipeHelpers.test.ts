@@ -226,6 +226,16 @@ describe('recipeItemDefect', () => {
     expect(recipeItemDefect({ ...row, quantity: '0.1', price_per_unit_cents: '5' }, 'liquid')).toBeNull();
     expect(recipeItemDefect({ ...row, quantity: '0.1', price_per_unit_cents: '0' }, 'liquid')).toBeNull();
   });
+  it('STOCK: a fixed total is saved without the rate the job worked out, and checked as a total', () => {
+    const fixed = { ...row, driver: 'qty' as const, recipe_total_only: true };
+    expect(chemRowsToRecipeItems([fixed])[0].rate_per_acre).toBeNull();
+    expect(chemRowsToRecipeItems([{ ...fixed, recipe_total_only: false }])[0].rate_per_acre).toBe(Number(row.rate_per_acre));
+    // Ordinary rounding is only allowed where the job works the total out again from the rate.
+    expect(recipeItemDefect({ ...fixed, quantity: '20.3125' }, 'liquid')).toMatch(/2 decimals/);
+  });
+  it('names the total PostgreSQL would store: a half rounds up', () => {
+    expect(recipeItemDefect({ ...row, quantity: '0.045' }, 'liquid')).toMatch(/would change 0\.045 Gal to 0\.05/);
+  });
   it('STOCK: refuses a total the recipe table would change when it rounds to 2 decimals', () => {
     const totalOnly = { ...row, rate_per_acre: '', driver: 'qty' as const };
     expect(recipeItemDefect({ ...totalOnly, quantity: '0.0469' }, 'liquid')).toMatch(/would change 0\.0469 Gal to 0\.05/);

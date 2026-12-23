@@ -1115,6 +1115,16 @@ describe('chemCalculator — job lines counted in the stock unit (contract 2026-
     expect(chemHazardText(hazard, '20', 'Gal')).toMatch(/no acres\. Add the fields treated/);
     expect(chemHazardText(hazard, '20', 'Gal')).not.toMatch(/does not match|too much/);
   });
+  it('a dry product in fluid ounces is told to use weights, not to re-type the same units', () => {
+    const hazard = chemLineBillingHazard({ quantity: '20', rate_per_acre: '32', rate_unit: 'fl oz', unit: 'Lb' }, 0, 'dry');
+    expect(hazard).toMatchObject({ hazard: true, billedRatio: null, reason: 'fluid_on_dry' });
+    expect(chemHazardText(hazard, '20', 'Lb')).toMatch(/dry product.*Pick weights/);
+    expect(chemHazardText(hazard, '20', 'Lb')).not.toMatch(/counted in|Re-type/);
+  });
+  it.each(['fl oz/ac', 'fl oz per ac', 'fl oz per acre', 'fl oz per acres', 'fl oz per a', 'fl oz-per-acre'])('converts every per-acre spelling save_job accepts: %s', (unit) => {
+    expect(chemUnitSizes(unit, 'Gal', 'liquid')).toEqual({ from: 1, to: 128 });
+    expect(chemUnitSizes('oz per cwt', 'Gal', 'liquid')).toBeNull();
+  });
 
   it('does not convert a dry ounce on a product that is not dry, even on both sides', () => {
     expect(chemUnitSizes('Dry oz/ac', 'Dry oz', 'liquid')).toBeNull();

@@ -67,7 +67,8 @@ Screens only: no migration, grant, or change to who may act. **PR A** delivers 1
 **Recipes.** A recipe line keeps its own unit and price; a blank recipe unit stays blank.
 - With a rate: the rate unit loads blank and the line is refused until the person picks it, whether or not it bills, because nothing stored proves it. The message shows the number and the product's usual unit. Picking it keeps the number and works out the total from this job's acres.
 - With a total only: the total is the typed side, and the rate is worked out in the product's usual unit.
-- A discontinued product is looked up before its line loads, for recipes and crop programs alike.
+- A discontinued product is looked up before its line loads, for recipes and crop programs alike. If that lookup fails, or the load is cancelled, or the fields or chemicals change meanwhile, nothing loads.
+- A line loaded from a total-only recipe is saved into a new recipe as that total, not as the rate this job worked out, until a rate is typed on it. "Save as recipe" lists every line driven by its total and lets the user pick: the same total on every job, or its rate. A line typed as a total starts as its rate, as today.
 - The cost is converted to the recipe's unit. The catalog price fallback uses the stock unit. A $0 recipe price still means "no recipe price", as today.
 - "Save as recipe" refuses, naming the line: a blank or unconvertible unit (to the rate's unit or the stock unit), a rate with no unit or of 0, a total that does not match its rate, or a number the job itself could not save. Recipe totals are stored to 2 decimals, so it also refuses a total-only line with more, and a line with a rate whose total would change by more than 0.5%.
 

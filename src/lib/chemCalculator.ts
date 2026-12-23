@@ -838,8 +838,8 @@ export function baseUnitOfRate(rateUnit: string | null | undefined): string {
   if (rateDenominatorIsUnrecognized(raw)) return raw;
   // take the part before the first '/' (handles 'pt/ac', 'pt/acre', 'pt/a')
   let base = raw.split('/')[0].trim();
-  // also handle the spelled-out ' per acre' form
-  base = base.replace(/\s+per\s+acre$/, '').trim();
+  // also the spelled-out ' per acre' form, in every spelling save_job strips
+  base = base.replace(/[\s-]+per[\s-]+(?:acres|acre|ac|a)$/, '').trim();
   return base;
 }
 
@@ -984,9 +984,9 @@ export interface ChemBillingHazard {
   /**
    * What the numbers prove, so no message claims more: 'rate_unit' = the quantity IS rate × acres in the
    * rate's own unit; 'no_acres' = nothing to check it against yet; 'mismatch' = it only fails to match,
-   * for example after the acres changed.
+   * for example after the acres changed; 'fluid_on_dry' = a dry product measured in fluid ounces.
    */
-  reason: 'rate_unit' | 'no_acres' | 'mismatch' | null;
+  reason: 'rate_unit' | 'no_acres' | 'mismatch' | 'fluid_on_dry' | null;
 }
 
 const NO_HAZARD: ChemBillingHazard = { hazard: false, quantityUnit: '', priceUnit: '', billedRatio: null, reason: null };
@@ -1092,7 +1092,7 @@ export function chemLineBillingHazard(
       quantityUnit: (rateBaseRaw ?? '').trim() || quantityUnit,
       priceUnit: String(row.unit ?? '').trim() || priceUnit,
       billedRatio: null,
-      reason: 'rate_unit',
+      reason: 'fluid_on_dry',
     };
   }
 

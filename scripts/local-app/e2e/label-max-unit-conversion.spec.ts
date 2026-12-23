@@ -88,7 +88,7 @@ test('the job screen warns over the label maximum across units, stays quiet unde
   for (const i of [0, 1]) await box(i, 'Rate/ac').fill('40');
   await expect(row(1)).toContainText('Over label rate');
   const saved = page.waitForResponse((r) => new URL(r.url()).pathname.endsWith('/rpc/save_job'));
-  await page.getByRole('button', { name: /^(Create|Save) Job$|^Save$/ }).first().click();
+  await page.getByRole('button', { name: /Save Job/ }).click();
   expect((await saved).ok()).toBe(true);
 });
 

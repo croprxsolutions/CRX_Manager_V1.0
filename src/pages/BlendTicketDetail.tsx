@@ -244,8 +244,8 @@ function BlendTicketDetail({ id }: { id: string | undefined }) {
 
   // Another sales rep's ticket is view-only. The database decides; this only says so before the click.
   const ticketOwner = ticket?.salesman_id ? ticket.salesman : ticket?.uploader;
-  // A known role other than sales rep means the owner cannot change it any more either.
-  const whoCanChange = ticketOwner?.role && ticketOwner.role !== 'sales_rep' ? 'an admin' : 'they or an admin';
+  // A switched-off owner, or one known to hold another role now, cannot change it any more either.
+  const whoCanChange = ticketOwner?.is_active === false || (ticketOwner?.role && ticketOwner.role !== 'sales_rep') ? 'an admin' : 'they or an admin';
   const viewOnlyReason = ticket && !canChangeBlendTicket(ticket, ticket.uploader?.role, { id: profile?.id, role: profile?.role })
     ? `This blend ticket belongs to ${ticketOwner?.full_name || 'another sales rep'}. You can look at it, but only ${whoCanChange} can change it.`
     : null;
@@ -390,16 +390,16 @@ function BlendTicketDetail({ id }: { id: string | undefined }) {
       // profile_public_view (safe columns only). UI uses .full_name.
       const tdata = ticketResult.data as { uploaded_by?: string | null; reviewed_by?: string | null; salesman_id?: string | null };
       const profIds = [tdata?.uploaded_by, tdata?.reviewed_by, tdata?.salesman_id].filter(Boolean) as string[];
-      const profMap: Record<string, { id: string; full_name: string; role: string | null }> = {};
+      const profMap: Record<string, { id: string; full_name: string; role: string | null; is_active: boolean | null }> = {};
       if (profIds.length > 0) {
         const { data: profRows, error: profError } = await supabase
           .from('profile_public_view')
-          .select('id, full_name, role')
+          .select('id, full_name, role, is_active')
           .in('id', profIds);
         ensureCurrent();
         // The names and the view-only note go missing; the database still decides who may change the ticket.
         if (profError) Sentry.captureException(profError, { tags: { source: 'fetch', action: 'load_blend_ticket_people' } });
-        ((profRows || []) as { id: string; full_name: string; role: string | null }[]).forEach((p) => {
+        ((profRows || []) as { id: string; full_name: string; role: string | null; is_active: boolean | null }[]).forEach((p) => {
           profMap[p.id] = p;
         });
       }

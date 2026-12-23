@@ -43,7 +43,7 @@ Not changed: creating a ticket, reading tickets, billing a ticket (`create_invoi
 1. Key present, signed in, actor matches, active admin or rep, Blend Tickets page on. These run before any saved receipt is returned, so a person whose access was removed gets no saved answer either.
 2. The existing receipt lookup. A repeat of a finished request returns its saved result, and does not ask about the owner again: nothing more is written. Price pick keeps its present order (owner before receipt).
 3. For new work: lock the tickets, lowest id first, then check role, page and owner again in a later statement, so a change that landed while the request waited counts.
-4. The existing body, unchanged.
+4. The existing body, unchanged. The five functions that pass ticket ids on to it (all but filing and price pick, which work from the ticket they locked) then ask about the owner once more, so a ticket that did not exist at the first check is refused too and the whole request is undone.
 
 Filing keeps its lock order (job, then ticket) and checks the owner after both locks, before choosing the batch or at-completion path. So a refusal happens before any stock is touched.
 
@@ -78,7 +78,7 @@ Real database built from the baseline plus every migration, each call as the sig
 - P2. When another rep runs each action, on a ticket entered by a rep and on one naming a salesperson, then it is refused, and every table is unchanged, stock included, on both filing paths.
 - P3. When the rep's Blend Tickets page is off, then every action on their own ticket is refused, including a repeat of a finished request. An admin with the page listed as off is not affected.
 - P4. When a finished request is repeated with the same key, then the same result returns and nothing more is written, also when the ticket has since gained another salesperson (except price pick, which refuses).
-- P5. When a batch holds one own and one foreign ticket, then nothing is approved or rejected.
+- P5. When a batch holds one own and one foreign ticket, then nothing is approved or rejected. When a foreign ticket is saved after the first check, then the request is still refused and nothing changes.
 - P6. When the salesperson changes, or the page is turned off, while a request waits for the ticket, then the request is refused.
 - P7. When a rep changes a foreign ticket, its products or its fields directly, or moves a line onto a foreign ticket, then no row changes or it is refused; on their own ticket it works. Reading is unchanged for every role.
 - P8. When a rep tries to change who entered a ticket, then it is refused. An admin can.

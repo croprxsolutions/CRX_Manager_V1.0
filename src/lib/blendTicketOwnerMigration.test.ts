@@ -43,9 +43,11 @@ describe('blend ticket owner migration', () => {
     }
     const code = added.filter(line => line && !line.startsWith('--'));
     expect(code.filter(line => line.includes('_require_blend_tickets_page()'))).toHaveLength(1);
-    expect(code.filter(line => line.includes('_require_own_blend_tickets('))).toHaveLength(1);
-    expect(code.filter(line => !line.includes('PERFORM public._require_'))).toEqual(
-      code.some(line => line.startsWith('IF')) ? ['IF v_replay IS NULL THEN', 'END IF;'] : [],
+    // The five wrappers also ask after the write; filing and price pick read the locked ticket itself.
+    const wrapper = code.some(line => line.startsWith('IF'));
+    expect(code.filter(line => line.includes('_require_own_blend_tickets('))).toHaveLength(wrapper ? 2 : 1);
+    expect(code.filter(line => !line.includes('PERFORM public._require_')).sort()).toEqual(
+      wrapper ? ['END IF;', 'END IF;', 'IF v_replay IS NULL THEN', 'IF v_replay IS NULL THEN'] : [],
     );
     const dropped = left.filter(line => line.trim() && !line.trim().startsWith('--')).join('\n');
     if (dropped) expect(dropped.split('\n').map(line => line.trim())).toMatchSnapshot();
@@ -53,6 +55,10 @@ describe('blend ticket owner migration', () => {
 
     const text = after.join('\n');
     expect(text.indexOf('_require_blend_tickets_page()')).toBeLessThan(text.indexOf('check_idempotency'));
+    if (wrapper) {
+      expect(text.indexOf('_require_own_blend_tickets(')).toBeLessThan(text.indexOf('v_result := public._'));
+      expect(text.lastIndexOf('_require_own_blend_tickets(')).toBeGreaterThan(text.indexOf('v_result := public._'));
+    }
   });
 
   it('gives app users the rule and none of the private steps', () => {

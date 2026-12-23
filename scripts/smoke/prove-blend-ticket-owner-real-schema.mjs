@@ -168,6 +168,22 @@ ROLLBACK;`).join('\n');
   assert.equal(results.length, list.length, `${results.length} of ${list.length} probes answered:\n${out.slice(-2000)}`);
   return Object.fromEntries(list.map(([name], i) => [name, results[i]]));
 }
+/** Another rep's ticket that is saved after the owner check and before the body: gone at first, put back as the body starts. */
+const LATE = {
+  approve: ['batch_approve_blend_tickets', 'uuid[],uuid,text', 'jsonb'],
+  reject: ['batch_reject_blend_tickets', 'uuid[],uuid,text', 'jsonb'],
+  save: ['save_blend_ticket', 'uuid,jsonb,jsonb,uuid,text', 'jsonb'],
+  'save fields': ['save_blend_ticket_fields', 'uuid,jsonb,uuid,text', 'jsonb'],
+  'billing status': ['update_blend_ticket_billing_status', 'uuid,text,uuid,text', 'json'],
+};
+const arrivesLate = (action) => {
+  const [fn, args, returns] = LATE[action]; const body = `_${fn}_replay_impl_20261015`; const t = ticket('theirs', 'fresh');
+  return setUp(`CREATE TABLE undo_paths.late AS SELECT * FROM public.blend_tickets WHERE id = '${t}'; DELETE FROM public.blend_tickets WHERE id = '${t}';
+    ALTER FUNCTION public.${body}(${args}) RENAME TO bto_real_body;
+    CREATE FUNCTION public.${body}(${args}) RETURNS ${returns} LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $late$ BEGIN
+      PERFORM set_config('session_replication_role', 'replica', true); INSERT INTO public.blend_tickets SELECT * FROM undo_paths.late; PERFORM set_config('session_replication_role', 'origin', true);
+      RETURN public.bto_real_body(${args.split(',').map((_, i) => `$${i + 1}`).join(', ')}); END $late$;`);
+};
 const BEFORE = 'CREATE TEMP TABLE bto_before ON COMMIT DROP AS SELECT * FROM undo_paths.snap();';
 /** One request: what came back and every row it wrote. */
 const outcome = (uid, action, kind) => `${BEFORE} ${read(action, kind)} ${caught(act(action, uid, kind))}
@@ -339,6 +355,7 @@ try {
   const both = (own, foreign) => ids([ticket(own, 'fresh'), ticket(foreign, 'fresh')]);
   const rest = probe([
     ...['approve', 'reject'].map((w) => [`P5 ${w} one own and one foreign`, REP, `f0 := ${SNAP}; ${caught(`r := to_jsonb(public.batch_${w}_blend_tickets(${both('mine', 'theirs')}, '${REP}', 'bto-1'));`)} v := t || ', nothing changed ' || (f0 = ${SNAP});`]),
+    ...Object.keys(LATE).map((a) => [`P5 ${a}: a foreign ticket saved after the first check`, REP, `${read(a, 'theirs')} ${arrivesLate(a)} f0 := ${SNAP}; ${caught(act(a, REP, 'theirs'))} v := t || ', nothing changed ' || (f0 = ${SNAP});`]),
     ...RPCS.map((a) => [`P3 ${a}: a repeat after the page is turned off`, REP, `${read(a, 'mine')} ${asUser(act(a, REP, 'mine'))} ${setUp(`UPDATE public.profiles SET denied_pages = ARRAY['blend-tickets'] WHERE id = '${REP}';`)} ${caught(act(a, REP, 'mine'))} v := t;`]),
     ...RPCS.map((a) => [`P4 ${a}: a repeat after the ticket went to another rep`, REP, `${read(a, 'mine')} ${asUser(act(a, REP, 'mine'))} r2 := r; ${setUp(`UPDATE public.blend_tickets SET salesman_id = '${REPB}' WHERE id = '${ticket('mine', ACTIONS[a].state)}';`)} f0 := ${SNAP}; ${caught(act(a, REP, 'mine'))} v := t || ', same answer ' || (r = r2) || ', nothing more written ' || (f0 = ${SNAP});`]),
     ...RPCS.map((a) => [`role today: ${a}, a rep made an admin`, REP, `${setUp(`UPDATE public.profiles SET role = 'admin' WHERE id = '${REPB}';`)} ${read(a, 'theirs')} ${caught(act(a, REP, 'theirs'))} v := t;`]),

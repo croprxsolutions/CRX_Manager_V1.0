@@ -1783,8 +1783,11 @@ describe("BlendTicketDetail — another rep's ticket (#3419)", () => {
     expect(mockRpc).not.toHaveBeenCalledWith('set_blend_ticket_product_quote_price', expect.anything());
   });
 
-  it('names only an admin once the owner is no longer a sales rep', async () => {
-    open({ uploaded_by: 'rep-a' }, 'sales_rep', [{ id: 'rep-a', full_name: 'Avery Rep', role: 'driver' }]);
+  it.each([
+    ['is no longer a sales rep', { role: 'driver', is_active: true }],
+    ['is switched off', { role: 'sales_rep', is_active: false }],
+  ])('names only an admin once the owner %s', async (_name, owner) => {
+    open({ uploaded_by: 'rep-a' }, 'sales_rep', [{ id: 'rep-a', full_name: 'Avery Rep', ...owner }]);
     expect(await screen.findByText('This blend ticket belongs to Avery Rep. You can look at it, but only an admin can change it.')).toBeInTheDocument();
   });
 

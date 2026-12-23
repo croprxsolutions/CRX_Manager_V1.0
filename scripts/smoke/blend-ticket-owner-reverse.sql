@@ -1,8 +1,8 @@
--- Reverse of 20270501160000_blend_ticket_owner. Run as ONE transaction (psql -1 with ON_ERROR_STOP).
+-- Reverse of 20270501170000_blend_ticket_owner. Run as ONE transaction (psql -1 with ON_ERROR_STOP).
 -- Puts back the seven earlier function bodies and the earlier row security rules exactly (pins checked before and
 -- after), and removes the rule function, its private steps and the triggers. Touches no row.
 -- The migration ledger row (supabase_migrations.schema_migrations) stays. Deal with that row separately, as its own
--- approved step, before applying 20270501160000 again: a migration the ledger already lists is not run a second time.
+-- approved step, before applying 20270501170000 again: a migration the ledger already lists is not run a second time.
 -- idempotency-body-check: exempt -- each function keeps its own key check, receipt lookup and receipt binding.
 
 SET LOCAL lock_timeout = '5s';
@@ -33,13 +33,13 @@ BEGIN
   END IF;
   SELECT string_agg(s.sig, ', ') INTO v_bad
     FROM (VALUES
-      ('public.batch_approve_blend_tickets(uuid[],uuid,text)', '073cce52b6ef956c3744cabdb9737452'),
-      ('public.batch_reject_blend_tickets(uuid[],uuid,text)', 'cab501a1bc8b64a9cb5087b6c940e201'),
-      ('public.save_blend_ticket(uuid,jsonb,jsonb,uuid,text)', 'f1f0e65e20c86e401a6c2e7c0e72b1f3'),
-      ('public.save_blend_ticket_fields(uuid,jsonb,uuid,text)', 'fec02693c18a4c7a34b7ea0357842141'),
+      ('public.batch_approve_blend_tickets(uuid[],uuid,text)', 'b860d839754fa4ff1f3e94f4a10a895c'),
+      ('public.batch_reject_blend_tickets(uuid[],uuid,text)', '8fc82562faf455c8caac7f7b3cbdada7'),
+      ('public.save_blend_ticket(uuid,jsonb,jsonb,uuid,text)', '67ba72285d1fe9e0d21c5188ae3d9d55'),
+      ('public.save_blend_ticket_fields(uuid,jsonb,uuid,text)', '8d97c669f08663d7adb7266bbcd25a27'),
       ('public.create_application_record_from_blend_ticket(uuid,uuid,text)', '74c6cf955cfe806839aec2c3b804c159'),
       ('public.set_blend_ticket_product_quote_price(uuid,uuid,uuid,text)', '9a1af5493063ad669acd33304d0ef6cd'),
-      ('public.update_blend_ticket_billing_status(uuid,text,uuid,text)', '0de0529eeadf031d51d621682c44b9b8')) AS s(sig, md5)
+      ('public.update_blend_ticket_billing_status(uuid,text,uuid,text)', 'd33e993ced3eb7302c5cf0834bf60339')) AS s(sig, md5)
    WHERE (SELECT md5(replace(p.prosrc, chr(13), '') || '|' || p.prosecdef::text || '|' || p.proisstrict::text || '|' || p.provolatile::text || '|' || p.proleakproof::text || '|' || p.proowner::regrole::text || '|' || COALESCE((SELECT string_agg(c, chr(31) ORDER BY c) FROM unnest(p.proconfig) AS u(c)), '<none>') || '|' || pg_get_function_arguments(p.oid) || '|' || CASE WHEN p.proacl IS NULL THEN '<default>' ELSE COALESCE((SELECT string_agg(g, chr(31) ORDER BY g) FROM (SELECT CASE a.grantee WHEN 0 THEN 'PUBLIC' ELSE a.grantee::regrole::text END || ':' || a.privilege_type || ':' || a.is_grantable::text || ':' || a.grantor::regrole::text AS g FROM aclexplode(p.proacl) a) x), '<empty>') END) FROM pg_proc p WHERE p.oid = to_regprocedure(s.sig)) IS DISTINCT FROM s.md5;
   IF v_bad IS NOT NULL THEN
     RAISE EXCEPTION 'BLEND_TICKET_OWNER_REVERSE_PREFLIGHT: not the reviewed body (missing, drifted or already replaced): %', v_bad;

@@ -2843,12 +2843,12 @@ export interface BlendTicket {
   manually_corrected_fields: string[];
   created_at: string;
   updated_at: string;
-  uploader?: (Pick<Profile, 'id' | 'full_name'> & { role?: string | null }) | null;
+  uploader?: (Pick<Profile, 'id' | 'full_name'> & { role?: string | null; is_active?: boolean | null }) | null;
   reviewer?: Pick<Profile, 'id' | 'full_name'> | null;
   customer?: Pick<Customer, 'id' | 'farm_name'> | null;
   field?: Pick<Field, 'id' | 'field_name'> | null;
   job?: Job;
-  salesman?: (Pick<Profile, 'id' | 'full_name'> & { role?: string | null }) | null;
+  salesman?: (Pick<Profile, 'id' | 'full_name'> & { role?: string | null; is_active?: boolean | null }) | null;
   applicator?: Profile;
   vehicle?: Vehicle;
   application_service?: ApplicationService;

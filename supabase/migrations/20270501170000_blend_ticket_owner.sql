@@ -1,5 +1,5 @@
 -- ============================================================================
--- 20270501160000_blend_ticket_owner
+-- 20270501170000_blend_ticket_owner
 -- A blend ticket is changed by its own sales rep or an admin (Mason, 2026-12-22; #3419).
 -- ============================================================================
 -- Contract: docs/plans/2026-12-22-blend-ticket-owner-CONTRACT.md.
@@ -178,6 +178,10 @@ BEGIN
     PERFORM public._require_own_blend_tickets(p_ticket_ids);
   END IF;
   v_result := public._batch_approve_blend_tickets_replay_impl_20261015(p_ticket_ids, p_approved_by, p_idempotency_key);
+  -- Once more after the write: a ticket that did not exist at the first check is refused too.
+  IF v_replay IS NULL THEN
+    PERFORM public._require_own_blend_tickets(p_ticket_ids);
+  END IF;
   IF v_replay IS NULL AND EXISTS (
     SELECT 1 FROM public.idempotency_keys k
     WHERE k.idempotency_key=p_idempotency_key AND k.operation='batch_approve_blend_tickets'
@@ -226,6 +230,10 @@ BEGIN
     PERFORM public._require_own_blend_tickets(p_ticket_ids);
   END IF;
   v_result := public._batch_reject_blend_tickets_replay_impl_20261015(p_ticket_ids, p_rejected_by, p_idempotency_key);
+  -- Once more after the write: a ticket that did not exist at the first check is refused too.
+  IF v_replay IS NULL THEN
+    PERFORM public._require_own_blend_tickets(p_ticket_ids);
+  END IF;
   IF v_replay IS NULL AND EXISTS (
     SELECT 1 FROM public.idempotency_keys k
     WHERE k.idempotency_key=p_idempotency_key AND k.operation='batch_reject_blend_tickets'
@@ -281,6 +289,10 @@ BEGIN
     PERFORM public._require_own_blend_tickets(ARRAY[p_ticket_id]);
   END IF;
   v_result := public._save_blend_ticket_replay_impl_20261015(p_ticket_id, p_ticket_payload, p_products, p_performed_by, p_idempotency_key);
+  -- Once more after the write: a ticket that did not exist at the first check is refused too.
+  IF v_replay IS NULL THEN
+    PERFORM public._require_own_blend_tickets(ARRAY[p_ticket_id]);
+  END IF;
   IF v_replay IS NULL AND EXISTS (
     SELECT 1 FROM public.idempotency_keys k
     WHERE k.idempotency_key=p_idempotency_key AND k.operation='save_blend_ticket'
@@ -330,6 +342,10 @@ BEGIN
     PERFORM public._require_own_blend_tickets(ARRAY[p_blend_ticket_id]);
   END IF;
   v_result := public._save_blend_ticket_fields_replay_impl_20261015(p_blend_ticket_id, p_fields, p_performed_by, p_idempotency_key);
+  -- Once more after the write: a ticket that did not exist at the first check is refused too.
+  IF v_replay IS NULL THEN
+    PERFORM public._require_own_blend_tickets(ARRAY[p_blend_ticket_id]);
+  END IF;
   IF v_replay IS NULL AND EXISTS (
     SELECT 1 FROM public.idempotency_keys k
     WHERE k.idempotency_key=p_idempotency_key AND k.operation='save_blend_ticket_fields'
@@ -653,6 +669,10 @@ BEGIN
     PERFORM public._require_own_blend_tickets(ARRAY[p_blend_ticket_id]);
   END IF;
   v_result := public._update_blend_ticket_billing_status_replay_impl_20261015(p_blend_ticket_id, p_payment_status, p_performed_by, p_idempotency_key);
+  -- Once more after the write: a ticket that did not exist at the first check is refused too.
+  IF v_replay IS NULL THEN
+    PERFORM public._require_own_blend_tickets(ARRAY[p_blend_ticket_id]);
+  END IF;
   -- A {success: false} answer is returned before any write, with no receipt: nothing to bind.
   IF v_replay IS NULL AND (v_result::jsonb -> 'success') IS DISTINCT FROM 'false'::jsonb THEN
     PERFORM public._bind_replay_receipt_20261015(p_idempotency_key, 'update_blend_ticket_billing_status', v_fingerprint);
@@ -754,13 +774,13 @@ BEGIN
   END IF;
   SELECT string_agg(s.sig, ', ') INTO v_bad
     FROM (VALUES
-      ('public.batch_approve_blend_tickets(uuid[],uuid,text)', '073cce52b6ef956c3744cabdb9737452'),
-      ('public.batch_reject_blend_tickets(uuid[],uuid,text)', 'cab501a1bc8b64a9cb5087b6c940e201'),
-      ('public.save_blend_ticket(uuid,jsonb,jsonb,uuid,text)', 'f1f0e65e20c86e401a6c2e7c0e72b1f3'),
-      ('public.save_blend_ticket_fields(uuid,jsonb,uuid,text)', 'fec02693c18a4c7a34b7ea0357842141'),
+      ('public.batch_approve_blend_tickets(uuid[],uuid,text)', 'b860d839754fa4ff1f3e94f4a10a895c'),
+      ('public.batch_reject_blend_tickets(uuid[],uuid,text)', '8fc82562faf455c8caac7f7b3cbdada7'),
+      ('public.save_blend_ticket(uuid,jsonb,jsonb,uuid,text)', '67ba72285d1fe9e0d21c5188ae3d9d55'),
+      ('public.save_blend_ticket_fields(uuid,jsonb,uuid,text)', '8d97c669f08663d7adb7266bbcd25a27'),
       ('public.create_application_record_from_blend_ticket(uuid,uuid,text)', '74c6cf955cfe806839aec2c3b804c159'),
       ('public.set_blend_ticket_product_quote_price(uuid,uuid,uuid,text)', '9a1af5493063ad669acd33304d0ef6cd'),
-      ('public.update_blend_ticket_billing_status(uuid,text,uuid,text)', '0de0529eeadf031d51d621682c44b9b8')) AS s(sig, md5)
+      ('public.update_blend_ticket_billing_status(uuid,text,uuid,text)', 'd33e993ced3eb7302c5cf0834bf60339')) AS s(sig, md5)
    WHERE (SELECT md5(replace(p.prosrc, chr(13), '') || '|' || p.prosecdef::text || '|' || p.proisstrict::text || '|' || p.provolatile::text || '|' || p.proleakproof::text || '|' || p.proowner::regrole::text || '|' || COALESCE((SELECT string_agg(c, chr(31) ORDER BY c) FROM unnest(p.proconfig) AS u(c)), '<none>') || '|' || pg_get_function_arguments(p.oid) || '|' || CASE WHEN p.proacl IS NULL THEN '<default>' ELSE COALESCE((SELECT string_agg(g, chr(31) ORDER BY g) FROM (SELECT CASE a.grantee WHEN 0 THEN 'PUBLIC' ELSE a.grantee::regrole::text END || ':' || a.privilege_type || ':' || a.is_grantable::text || ':' || a.grantor::regrole::text AS g FROM aclexplode(p.proacl) a) x), '<empty>') END) FROM pg_proc p WHERE p.oid = to_regprocedure(s.sig)) IS DISTINCT FROM s.md5;
   IF v_bad IS NOT NULL THEN
     RAISE EXCEPTION 'BLEND_TICKET_OWNER_POSTFLIGHT: not the reviewed body (missing, drifted or already replaced): %', v_bad;

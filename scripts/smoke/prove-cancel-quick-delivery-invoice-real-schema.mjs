@@ -317,11 +317,11 @@ function quick(rep = null, status = 'scheduled') {
   return o;
 }
 // An open invoice on that order/delivery, with money set directly (as live has it).
-function invoice(o, { status = 'draft', cents = 3099, paid = 0, prepay = 0, writeOff = 0, credit = 0, group = null, customer = CUST, tag = 'I', onDelivery = true } = {}) {
+function invoice(o, { status = 'draft', cents = 3099, paid = 0, prepay = 0, writeOff = 0, credit = 0, group = null, customer = CUST, tag = 'I', onDelivery = true, by = ADMIN } = {}) {
   const inv = id('1' + next().toString(16).padStart(3, '0'));
   const num = `INV-${o.name}-${seq}`;
   raw(`INSERT INTO public.invoices (id, invoice_number, order_id, delivery_id, customer_id, invoice_type, status, invoice_date, created_by, salesman_id, invoice_group_id, posted_at)
-      VALUES ('${inv}', '${num}', '${o.order}', ${onDelivery ? `'${o.del}'` : 'NULL'}, '${customer}', 'chemical_sale', '${status}', CURRENT_DATE, '${ADMIN}', NULL, ${group ? `'${group}'` : 'NULL'}, ${status === 'posted' ? 'now()' : 'NULL'});
+      VALUES ('${inv}', '${num}', '${o.order}', ${onDelivery ? `'${o.del}'` : 'NULL'}, '${customer}', 'chemical_sale', '${status}', CURRENT_DATE, '${by}', NULL, ${group ? `'${group}'` : 'NULL'}, ${status === 'posted' ? 'now()' : 'NULL'});
     UPDATE public.invoices SET total_amount_cents = ${cents}, paid_amount_cents = ${paid}, prepay_applied_cents = ${prepay}, write_off_cents = ${writeOff}, credit_applied_cents = ${credit} WHERE id = '${inv}';
     ${group ? `INSERT INTO public.order_shares (order_id, customer_id, customer_name, split_percentage, amount_cents) VALUES ('${o.order}', '${customer}', '[PROVER] payer', 40, 0);
       INSERT INTO public.split_invoice_provenance (invoice_id, order_id, invoice_group_id, customer_id, invoice_type, season, total_amount_cents, content_claim, created_by)
@@ -349,7 +349,8 @@ function setupCases() {
   const one = quick(); one.inv = invoice(one);
   const many = quick(); many.invs = [invoice(many, { cents: 1000 }), invoice(many, { cents: 2500 }), invoice(many, { status: 'unposted', cents: 700 }),
     invoice(many, { cents: 4200, group: id('9a'), customer: CUST2 }), invoice(many, { cents: 0 })];
-  const repOwn = quick(REPA); repOwn.inv = invoice(repOwn, { cents: 1500 });
+  const repOwn = quick(REPA); repOwn.inv = invoice(repOwn, { cents: 1500, by: REPA });
+  const repAdminMade = quick(REPA); repAdminMade.inv = invoice(repAdminMade, { cents: 1550 });
   const repOther = quick(REPB); repOther.inv = invoice(repOther, { cents: 1500 });
   const money = ['paid', 'prepay', 'writeOff', 'credit'].map((k) => { const o = quick(); o.kind = k; o.inv = invoice(o, { cents: 5000, [k]: 100 }); return o; });
   const bulkA = quick(); bulkA.inv = invoice(bulkA, { cents: 1111 });
@@ -363,11 +364,11 @@ function setupCases() {
     INSERT INTO public.delivery_items (delivery_id, order_item_id, product_id, quantity, unit_size) VALUES ('${id('fe')}', '${open.item}', '${PROD}', 1, 'Gal');`);
   const splitMoney = quick(); splitMoney.inv = invoice(splitMoney, { cents: 2000, paid: 50, group: id('9b'), customer: CUST2 });
   // Unposted (posted once, then reversed) invoices: a rep is refused when the order would close; an admin is not.
-  const repUnposted = quick(REPA); repUnposted.invs = [invoice(repUnposted, { cents: 800 }), invoice(repUnposted, { status: 'unposted', cents: 900 })];
-  const repBulkOk = quick(REPA); repBulkOk.inv = invoice(repBulkOk, { cents: 1200 });
-  const repBulkUn = quick(REPA); repBulkUn.inv = invoice(repBulkUn, { status: 'unposted', cents: 1300 });
+  const repUnposted = quick(REPA); repUnposted.invs = [invoice(repUnposted, { cents: 800, by: REPA }), invoice(repUnposted, { status: 'unposted', cents: 900, by: REPA })];
+  const repBulkOk = quick(REPA); repBulkOk.inv = invoice(repBulkOk, { cents: 1200, by: REPA });
+  const repBulkUn = quick(REPA); repBulkUn.inv = invoice(repBulkUn, { status: 'unposted', cents: 1300, by: REPA });
   const adminUnposted = quick(REPA); adminUnposted.invs = [invoice(adminUnposted, { cents: 810 }), invoice(adminUnposted, { status: 'unposted', cents: 910 })];
-  const repOpenUn = quick(REPA); repOpenUn.inv = invoice(repOpenUn, { status: 'unposted', cents: 1400 });
+  const repOpenUn = quick(REPA); repOpenUn.inv = invoice(repOpenUn, { status: 'unposted', cents: 1400, by: REPA });
   raw(`INSERT INTO public.deliveries (id, delivery_number, order_id, customer_id, created_by, status, is_quick_delivery, scheduled_date)
     VALUES ('${id('fd')}', 'QD-SIBLING2', '${repOpenUn.order}', '${CUST}', '${ADMIN}', 'scheduled', false, ${TODAY});
     INSERT INTO public.delivery_items (delivery_id, order_item_id, product_id, quantity, unit_size) VALUES ('${id('fd')}', '${repOpenUn.item}', '${PROD}', 1, 'Gal');`);
@@ -375,7 +376,7 @@ function setupCases() {
   const repOtherInv = quick(); repOtherInv.inv = invoice(repOtherInv, { cents: 1500 });
   raw(`UPDATE public.invoices SET salesman_id = '${REPB}' WHERE id = '${repOtherInv.inv.id}';`);
   // A rep's bulk cancel of a sibling delivery and the quick delivery: the first leaves the order open and cancels the unposted order-level invoice, the last closes the order.
-  const repBatchUn = quick(REPA); repBatchUn.inv = invoice(repBatchUn, { status: 'unposted', cents: 1700, onDelivery: false });
+  const repBatchUn = quick(REPA); repBatchUn.inv = invoice(repBatchUn, { status: 'unposted', cents: 1700, onDelivery: false, by: REPA });
   raw(`INSERT INTO public.deliveries (id, delivery_number, order_id, customer_id, created_by, status, is_quick_delivery, scheduled_date)
     VALUES ('${id('fc')}', 'QD-SIBLING3', '${repBatchUn.order}', '${CUST}', '${ADMIN}', 'scheduled', false, ${TODAY});
     INSERT INTO public.delivery_items (delivery_id, order_item_id, product_id, quantity, unit_size) VALUES ('${id('fc')}', '${repBatchUn.item}', '${PROD}', 1, 'Gal');`);
@@ -386,12 +387,12 @@ function setupCases() {
     VALUES ('${id('fb')}', 'QD-SIBLING4', '${repBatchOther.order}', '${CUST}', '${ADMIN}', 'scheduled', false, ${TODAY});
     INSERT INTO public.delivery_items (delivery_id, order_item_id, product_id, quantity, unit_size) VALUES ('${id('fb')}', '${repBatchOther.item}', '${PROD}', 1, 'Gal');`);
   // A protected (unposted) invoice tied to the earlier sibling delivery, plus a plain draft of the rep's own on the quick delivery.
-  const repTied = quick(REPA); repTied.inv = invoice(repTied, { status: 'unposted', cents: 1900, onDelivery: false }); repTied.own = invoice(repTied, { cents: 450 });
+  const repTied = quick(REPA); repTied.inv = invoice(repTied, { status: 'unposted', cents: 1900, onDelivery: false, by: REPA }); repTied.own = invoice(repTied, { cents: 450, by: REPA });
   raw(`INSERT INTO public.deliveries (id, delivery_number, order_id, customer_id, created_by, status, is_quick_delivery, scheduled_date)
     VALUES ('${id('fa')}', 'QD-SIBLING5', '${repTied.order}', '${CUST}', '${ADMIN}', 'scheduled', false, ${TODAY});
     INSERT INTO public.delivery_items (delivery_id, order_item_id, product_id, quantity, unit_size) VALUES ('${id('fa')}', '${repTied.item}', '${PROD}', 1, 'Gal');
     UPDATE public.invoices SET delivery_id = '${id('fa')}' WHERE id = '${repTied.inv.id}';`);
-  cases = { repTied, repBatchOther, repBatchUn, repOtherInv, repUnposted, repBulkOk, repBulkUn, adminUnposted, repOpenUn, splitMoney, one, many, repOwn, repOther, money, bulkA, bulkB, retry, posted, open };
+  cases = { repAdminMade, repTied, repBatchOther, repBatchUn, repOtherInv, repUnposted, repBulkOk, repBulkUn, adminUnposted, repOpenUn, splitMoney, one, many, repOwn, repOther, money, bulkA, bulkB, retry, posted, open };
 }
 
 function beforeCase() {
@@ -507,6 +508,12 @@ function unpostedCases() {
     assert.equal(state(c.repTied), 'scheduled/confirmed'); assert.equal(invState(c.repTied.inv), 'unposted:1900:0:0:0:0'); assert.equal(invState(c.repTied.own), 'draft:450:0:0:0:0');
   }
   console.log('[case 17] a protected invoice tied to an earlier delivery: a rep bulk cancel in either order and a retry with the same key are refused, nothing saved');
+  // 18. no rep assigned: the creator owns it. A draft the office made is refused for a rep (even on the rep's own order); an admin may cancel it.
+  refusedProbe(cancel(c.repAdminMade.del, REPA, 'k-admin-made'), /DELIVERY_CANCEL_INVOICE_OF_OTHER_REP/, REPA);
+  assert.equal(state(c.repAdminMade), 'scheduled/confirmed'); assert.equal(invState(c.repAdminMade.inv), 'draft:1550:0:0:0:0');
+  committed(cancel(c.repAdminMade.del, ADMIN, 'k-admin-made-admin'), ADMIN);
+  assert.equal(invState(c.repAdminMade.inv), 'cancelled:0:0:0:0:0');
+  console.log('[case 18] an unassigned draft belongs to its creator: refused for another rep, allowed for the creator (case 3) and for an admin');
   // 14. a rep may not zero another rep's invoice through an unassigned order; the owner and an admin may.
   refusedProbe(cancel(c.repOtherInv.del, REPA, 'k-other-inv'), /DELIVERY_CANCEL_INVOICE_OF_OTHER_REP/, REPA);
   assert.equal(state(c.repOtherInv), 'scheduled/confirmed'); assert.equal(invState(c.repOtherInv.inv), 'draft:1500:0:0:0:0');

@@ -24,7 +24,8 @@ FROM logbook_fixture WHERE label = 'active aircraft';
 GRANT SELECT ON logbook_fixture TO authenticated;
 
 SET LOCAL session_replication_role = replica;
-INSERT INTO public.customers (id, farm_name) VALUES (:'farm', 'Invented Logbook Smoke Farm');
+-- Its own account number: the default draws a real one, which a rollback does not give back.
+INSERT INTO public.customers (id, farm_name, account_number) VALUES (:'farm', 'Invented Logbook Smoke Farm', '[SMOKE]-' || left(gen_random_uuid()::text, 13));
 INSERT INTO public.fields (id, field_name, customer_id) VALUES (:'field', 'Invented Logbook Smoke Field', :'farm');
 INSERT INTO public.vehicles (id, vehicle_name, vehicle_type, status, registration)
 SELECT vehicle_id, 'Invented Logbook ' || label, kind, state, registration

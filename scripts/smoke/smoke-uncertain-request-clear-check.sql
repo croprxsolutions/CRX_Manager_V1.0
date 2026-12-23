@@ -139,7 +139,7 @@ BEGIN
   -- The office role is staff too (20270405130000): answered for its own key.
   IF v_office_role THEN
     SELECT id INTO v_other FROM public.profiles WHERE is_active AND role = 'office' ORDER BY created_at LIMIT 1;
-    IF v_other IS NULL THEN RAISE EXCEPTION 'SMOKE_FAIL: need one active office profile'; END IF;
+    IF v_other IS NULL THEN RAISE EXCEPTION 'SMOKE_SETUP: need one active office profile'; END IF;
     PERFORM set_config('request.jwt.claims', json_build_object('sub', v_other, 'role', 'authenticated')::text, true);
     PERFORM set_config('request.jwt.claim.sub', v_other::text, true);
     EXECUTE 'SET LOCAL ROLE authenticated';

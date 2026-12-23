@@ -164,6 +164,7 @@ BEGIN
       INSERT INTO public.rup_sales_records (invoice_id) VALUES (v_invoice);
       RAISE EXCEPTION 'SMOKE_FAIL: S1b the browser role can write rup_sales_records directly';
     EXCEPTION WHEN OTHERS THEN
+      IF SQLERRM LIKE 'SMOKE_FAIL%' THEN RAISE; END IF;
       IF SQLERRM NOT LIKE 'permission denied for table rup_sales_records%' THEN
         RAISE EXCEPTION 'SMOKE_FAIL: S1b the browser role can write rup_sales_records directly (%)', SQLERRM;
       END IF;

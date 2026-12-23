@@ -58,7 +58,7 @@ import SectionJumpBar from '../components/ui/SectionJumpBar';
 import { parseLocalDate, todayInBusinessTz, BUSINESS_TIMEZONE } from '../lib/dateUtils';
 import { isExactDecimalText, quantitySurvivesSave, quantityTimesDollarsCents } from '../lib/money';
 import { applyChemEdit, autofillPriceText, priceTextInLineUnit, chemLineBillingHazard, chemQuantityDisagreesWithRate, chemQuantityExpectedButZero, chemUnitUnspecifiedSides, unitHasCharacterSaveJobRefuses, fieldAcresSurvivesSave, fieldAppPricedQuantity, fmt4, rateDenominatorIsUnrecognized, recomputeChemRowForAcres, reconcileChemAutofillUnits, sumAcres, sumAcresExact, toGallonOrLbEquivalent, type ChemBillingHazard } from '../lib/chemCalculator';
-import { compareToMaxRate, normalizeRateUnit, phiHarvestWarning } from '../lib/labelGuardrails';
+import { compareMixToMaxRates, normalizeRateUnit, overLabelRateText, phiHarvestWarning } from '../lib/labelGuardrails';
 import { rateUnitOptionsForProduct, asProductForm } from '../lib/units';
 import type { ProductForm } from '../types';
 import {
@@ -2400,23 +2400,29 @@ export default function JobDetail() {
     return asProductForm(form);
   }, [jobProductLabels, allProducts]);
 
+  const chemLabelLines = useMemo(() => chemRows.map((c) => ({
+    ...labelMaxFor(c.product_id),
+    product_id: c.product_id || null,
+    rate_per_acre: parseFloat(c.rate_per_acre) || null,
+    rate_unit: c.rate_unit,
+    product_form: productFormFor(c.product_id),
+  })), [chemRows, labelMaxFor, productFormFor]);
+  const chemRateComparisons = useMemo(() => compareMixToMaxRates(chemLabelLines), [chemLabelLines]);
   // §5: aggregate guardrail state from chemRows + allProducts (the live label max). Drives
   // the BLOCK-mode save gate — computed here in the page so it's correct regardless of the
   // active tab. 'cannot_compare' / 'no_label_max' never count toward the gate.
   const guardrailState = useMemo(() => {
     const overRateProducts: string[] = [];
     let phiHarvestWarnCount = 0;
-    for (const c of chemRows) {
+    for (const [i, c] of chemRows.entries()) {
       if (!c.product_id) continue;
-      const lbl = labelMaxFor(c.product_id);
-      const cmp = compareToMaxRate(parseFloat(c.rate_per_acre) || null, c.rate_unit, lbl.max_label_rate, lbl.max_label_rate_unit);
-      if (cmp.status === 'over') overRateProducts.push(c.product_name || allProducts.find((p) => p.id === c.product_id)?.product_name || 'Unnamed product');
+      if (chemRateComparisons[i].status === 'over') overRateProducts.push(c.product_name || allProducts.find((p) => p.id === c.product_id)?.product_name || 'Unnamed product');
       if (phiHarvestWarning(parseFloat(c.phi_days) || null, jobEarliestHarvestDate, jobDate).status === 'inside_window') {
         phiHarvestWarnCount += 1;
       }
     }
     return { overRateCount: overRateProducts.length, overRateProducts, phiHarvestWarnCount };
-  }, [chemRows, allProducts, labelMaxFor, jobEarliestHarvestDate, jobDate]);
+  }, [chemRows, allProducts, chemRateComparisons, jobEarliestHarvestDate, jobDate]);
 
   const carrierDefaultBlocksSave = VEHICLE_CARRIER_DEFAULT_DB_READY
     && (serviceRigFill !== null
@@ -5781,15 +5787,14 @@ export default function JobDetail() {
                         Label max is read live from allProducts so it works on reopen too. */}
                     {(() => {
                       if (!c.product_id) return null;
-                      const lbl = labelMaxFor(c.product_id);
-                      const cmp = compareToMaxRate(parseFloat(c.rate_per_acre) || null, c.rate_unit, lbl.max_label_rate, lbl.max_label_rate_unit);
+                      const cmp = chemRateComparisons[i];
                       const phi = phiHarvestWarning(parseFloat(c.phi_days) || null, jobEarliestHarvestDate, jobDate);
                       if (cmp.status === 'no_rate' && phi.status !== 'inside_window') return null;
                       return (
                         <div className="flex flex-wrap items-center gap-2 text-xs pt-1">
                           {cmp.status === 'over' && (
                             <span className={`inline-flex items-center gap-1 rounded px-2 py-0.5 font-medium ${guardrailMode === 'block' ? 'bg-red-100 text-red-700' : 'bg-amber-100 text-amber-800'}`}>
-                              <ShieldAlert className="w-3 h-3" /> {guardrailMode === 'block' ? 'Over label rate — override required' : 'Over label rate'} ({cmp.rate} &gt; {cmp.maxRate} {lbl.max_label_rate_unit})
+                              <ShieldAlert className="w-3 h-3" /> {guardrailMode === 'block' ? 'Over label rate — override required' : 'Over label rate'} ({overLabelRateText(cmp, chemLabelLines[i])})
                             </span>
                           )}
                           {cmp.status === 'no_label_max' && (

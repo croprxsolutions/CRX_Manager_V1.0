@@ -3289,7 +3289,6 @@ export type { InvoicePrintOptions } from '../../supabase/functions/_shared/pdf/i
 
 export interface StatementOptions {
   mode: 'summary' | 'detailed';
-  show_shares: boolean;
   as_of_date: string;
 }
 
@@ -3345,10 +3344,31 @@ export interface DetailedStatementTransaction {
   prepay_applied_cents: number;
   balance_cents: number;
   items: DetailedStatementItem[];
-  shares: InvoiceShare[];
+  shares: DetailedStatementShare[];
   finance_charge_cents: number;
   net_due_cents: number;
+  /** T2.1: what took the invoice from its total to its balance; total_amount_cents + sum(amount_cents) = balance_cents. */
+  activity: DetailedStatementActivity[];
   price_per_acre: number | null;
+}
+
+/** This customer's own grower share of a statement invoice, as get_detailed_statement_data sends it: an invoice
+ *  that also carries another customer's share sends none (T2.1, Taha 2026-12-23). */
+export type DetailedStatementShare = Pick<InvoiceShare,
+  'customer_name' | 'split_percentage' | 'acres' | 'amount_cents' | 'is_primary' | 'price_per_acre_cents' | 'pricing_note'
+> & { customer_id: string | null };
+
+/** One payment, prepay, credit, write-off, discount or returned check row under a statement invoice (T2.1). */
+export interface DetailedStatementActivity {
+  kind: 'payment' | 'prepay' | 'credit' | 'write_off' | 'discount' | 'returned_check';
+  /** 'YYYY-MM-DD'; null on a summary row. */
+  date: string | null;
+  reference: string | null;
+  description: string;
+  /** Reductions negative, a returned check positive. */
+  amount_cents: number;
+  /** An undated remainder row ("Earlier payments (not itemised)", "Balance adjustment"), printed last with no date. */
+  is_summary: boolean;
 }
 
 export interface DetailedStatementItem {
@@ -3610,6 +3630,7 @@ export interface FieldSeasonSummary {
 export interface FieldApplicationRecord {
   id: string;
   record_number: string;
+  being_corrected?: boolean;
   application_date: string;
   application_time: string | null;
   total_acres: number | null;
@@ -4040,6 +4061,8 @@ export interface ApplicationRecord {
   invoice_id: string | null;
   /** Whether the source operation actually deducted inventory (20270413210000). */
   stock_deducted: boolean;
+  /** True from Start to Finish of a correction on the record's job (20270502010000). */
+  being_corrected?: boolean;
   /** One-to-one link from the batch work pass closed into this legal record. */
   job_applied_record_id?: string | null;
   start_at?: string | null;
@@ -4108,6 +4131,17 @@ export interface SetApplicationRecordLotsResult {
   count: number;
 }
 
+// get_application_record_lot_state return shape: what the lot editor opens on, read in one snapshot.
+// `version` must be sent back with the save; the database refuses the save if the record changed since.
+export interface ApplicationRecordLotState {
+  record_id: string;
+  record_number: string;
+  being_corrected: boolean;
+  product_data: ApplicationProduct[];
+  version: string;
+  lots: Pick<ApplicationRecordLot, 'id' | 'product_id' | 'lot_number' | 'source_receiving_record_id' | 'quantity_from_lot' | 'unit'>[];
+}
+
 // get_recent_lots_for_product return row — the application-time suggestion dropdown.
 // receiving_record_id lets the editor save source_receiving_record_id so the receipt link
 // (and the RPC's provenance validation) is preserved when a suggested lot is chosen.
@@ -4136,6 +4170,9 @@ export interface LotApplicationTraceRow {
   field_names: string | null;
   invoice_id: string | null;
   source_receiving_record_id: string | null;
+  being_corrected?: boolean;
+  /** A correction cleared this lot from the record (or removed the record); the row comes from the kept history. */
+  lot_cleared?: boolean;
 }
 
 // Phase 2 (2026-04-30): start_job RPC return shape.
@@ -4658,6 +4695,99 @@ export interface FieldJobServiceRateSnapshot {
   updated_at: string;
 }
 
+// Field Application 2.5 (lite), 20270502010000. Office read only; every write goes through the RPCs.
+export interface FieldJobBillingDecision {
+  id: string;
+  job_id: string;
+  product_id: string;
+  kind: 'quantity' | 'zero_price';
+  choice: 'planned' | 'actual' | 'typed' | null;
+  quantity: number;
+  unit: string | null;
+  planned_basis: number | null;
+  actual_basis: number | null;
+  reason: string | null;
+  decided_by: string;
+  decided_at: string;
+  idempotency_key: string;
+  request_fingerprint: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface FieldJobLabelNote {
+  id: string;
+  job_id: string;
+  product_id: string;
+  note: string;
+  /** The exceedances this note documents: each pass then over the maximum, its rate and the maximum. */
+  covers: { record_id: string; rate: number; max_rate: number; max_rate_unit: string | null }[];
+  created_by: string;
+  created_at: string;
+  idempotency_key: string;
+  request_fingerprint: string;
+  updated_at: string;
+}
+
+/** One product's billable quantity in a correction's before/after list. */
+export interface FieldJobBillableLine {
+  product_id: string;
+  product_name: string;
+  unit: string | null;
+  billable: number | null;
+  /** Sprayed acres per field, with the payer of a field that is not on the job (null: the job's own customer). */
+  field_acres: { field_id: string; extra_payer_id: string | null; acres: number }[];
+}
+
+export interface FieldJobPassState {
+  tanks: { load_id: string; revision_id: string | null }[];
+  pass: string | null;
+}
+
+export interface FieldJobCorrection {
+  id: string;
+  job_id: string;
+  reason: string;
+  had_invoice: boolean;
+  opened_by: string;
+  opened_at: string;
+  billable_before: FieldJobBillableLine[];
+  closed_by: string | null;
+  closed_at: string | null;
+  billable_after: FieldJobBillableLine[] | null;
+  ended_unsprayed: boolean;
+  start_key: string;
+  start_fingerprint: string;
+  finish_key: string | null;
+  /** Per pass: the tanks it drew from (with revision) and a fingerprint of the pass, when the correction opened. */
+  pass_tanks_before: Record<string, FieldJobPassState>;
+  /** The products already priced on the job when the correction opened. */
+  priced_products_before: string[];
+  /** Set at Finish: the job's spray record ids then. */
+  filed_record_ids: string[] | null;
+  /** Set at Finish: records whose lots the office must enter again. */
+  lots_to_review: { application_record_id: string; pass_id: string; reason: 'tanks_changed' | 'quantity_changed' | 'record_changed' | 'restored' }[] | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface ApplicationRecordHistory {
+  id: string;
+  application_record_id: string;
+  job_id: string;
+  correction_id: string;
+  action: 'updated' | 'deleted';
+  record: Record<string, unknown>;
+  fields: Record<string, unknown>[];
+  lots: Record<string, unknown>[];
+  /** The pass's tanks (load ids) as filed. */
+  pass_tanks: FieldJobPassState | null;
+  archived_by: string;
+  archived_at: string;
+  created_at: string;
+  updated_at: string;
+}
+
 export interface RestrictedUseStatePrompt {
   id: string;
   state: string;
@@ -4998,6 +5128,8 @@ export interface LogbookRow {
   season: number | null;
   source_type: string;
   created_at: string;
+  /** True while the job is being corrected (20270502010000): the row may still hold the old numbers. */
+  being_corrected?: boolean;
 }
 
 export interface FAALogbookRow extends LogbookRow {

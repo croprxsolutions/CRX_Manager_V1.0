@@ -19,6 +19,7 @@ import { formatCents, formatExactUSD, formatUSD } from '../lib/money';
 import { inventoryRowLeftOut, inventoryValueNote, summarizeInventoryValue } from '../lib/inventoryValue';
 import { parseDollarsToCentsSigned } from '../lib/parseCents';
 import LogbookReport from '../components/reports/LogbookReport';
+import RecordNumber from '../components/reports/RecordNumber';
 import ChemicalSaleHistory from '../components/reports/ChemicalSaleHistory';
 import { DATE_PRESETS } from '../lib/chemicalSaleHistory';
 import ProductSearchPicker from '../components/products/ProductSearchPicker';
@@ -819,7 +820,7 @@ export default function Reports() {
     const { data: pages, error } = await fetchAllRows((from, to) => {
       let query = supabase
         .from('application_records')
-        .select('id, record_number, application_date, customer:customers(farm_name), field:fields(field_name), applicator_id, applicator_name, applicator_license_number, total_acres, invoice_id, season', { count: 'exact' })
+        .select('id, record_number, application_date, customer:customers(farm_name), field:fields(field_name), applicator_id, applicator_name, applicator_license_number, total_acres, invoice_id, season, being_corrected', { count: 'exact' })
         .not('invoice_id', 'is', null);
       if (startDate) query = query.gte('application_date', startDate);
       if (endDate) query = query.lte('application_date', endDate);
@@ -1542,7 +1543,7 @@ export default function Reports() {
 
   const postedAppsCols: Column<Record<string, unknown>>[] = [
     { key: 'application_date', header: 'Date', sortable: true, render: (r) => new Date((r.application_date as string) + 'T00:00:00').toLocaleDateString() },
-    { key: 'record_number', header: 'Record #', render: (r) => <span className="font-medium text-nav-dark">{r.record_number as string}</span> },
+    { key: 'record_number', header: 'Record #', render: (r) => <RecordNumber record={{ record_number: r.record_number as string, being_corrected: r.being_corrected === true }} className="font-medium text-nav-dark" /> },
     { key: 'customer_name', header: 'Customer', sortable: true },
     { key: 'field_name', header: 'Field' },
     { key: 'applicator_name', header: 'Applicator' },

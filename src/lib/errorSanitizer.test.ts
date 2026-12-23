@@ -76,6 +76,11 @@ describe('sanitizeError', () => {
       .toBe('You do not have access to this page. Ask an administrator if you need access');
   });
 
+  it('explains why lots wait for an open correction', () => {
+    expect(sanitizeError({ message: 'APPLICATION_RECORD_BEING_CORRECTED: This spray record is being corrected. Finish the correction, then enter its lots.' }))
+      .toBe('Nothing was saved. This spray record is being corrected. Finish the correction, then enter its lots');
+  });
+
   it('keeps document-link errors actionable and strips control characters', () => {
     expect(sanitizeError({ message: 'BRAND_DOCUMENT_URL_BLOCKED: Use a manufacturer link.\tChoose another URL.' }))
       .toBe('Use a manufacturer link. Choose another URL.');

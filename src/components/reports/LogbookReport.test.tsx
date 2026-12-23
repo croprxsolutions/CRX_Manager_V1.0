@@ -69,7 +69,9 @@ it.each(['customer', 'faa'] as const)('requires both dates and labels both %s ex
   );
   const createUrl = vi.spyOn(URL, 'createObjectURL');
   vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
-  fireEvent.click(screen.getByRole('button', { name: 'CSV' }));
+  // A correction started after the logbook loaded: both exports read again and carry the mark.
+  rpc.mockImplementation(() => pagedRpcReply({ data: [{ ...row('Record A'), being_corrected: true }], error: null }));
+  await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'CSV' })); });
   const file = createUrl.mock.lastCall?.[0];
   if (!(file instanceof Blob)) throw new Error('Expected a CSV file');
   const csv = await new Promise<string>((resolve, reject) => {
@@ -80,17 +82,20 @@ it.each(['customer', 'faa'] as const)('requires both dates and labels both %s ex
   });
   const [header, record] = csv.split('\n');
   expect(header).toContain('"Date (report period 2026-11-01 to 2026-11-30)"');
+  expect(header).toContain('Correction status');
   expect(record).toContain('"Record A"');
-  await act(() => { fireEvent.click(screen.getByRole('button', { name: 'PDF' })); });
+  expect(record).toContain('Being corrected');
+  expect(screen.getByText('Being corrected')).toBeInTheDocument();
+  await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'PDF' })); });
   expect(downloadReportPdf).toHaveBeenCalledWith(expect.objectContaining({
     dateRange: { start: '2026-11-01', end: '2026-11-30' },
-    data: [row('Record A')],
+    data: [expect.objectContaining({ record_number: 'Record A (being corrected)' })],
   }));
 
   changeDate('start', '');
   expectExportsUnavailable();
   expect(screen.queryByText('Record A')).not.toBeInTheDocument();
-  expect(rpc).toHaveBeenCalledTimes(1);
+  expect(rpc).toHaveBeenCalledTimes(3); // the load, then a fresh read for each export
 });
 
 it('discards an older customer response and keeps exports unavailable after a newer range fails', async () => {

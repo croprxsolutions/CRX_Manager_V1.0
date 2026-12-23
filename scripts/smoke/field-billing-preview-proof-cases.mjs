@@ -204,8 +204,8 @@ export async function prove({ H, say, CASES, SQL, HASH, CANDIDATE, REVERSE, spaw
   const table = (p, ...products) => `${products.map((x) => lineText(p, x)).join(' | ')} | ${totals(p)}`;
   const codes = (p) => p.reasons.map((r) => r.code + (r.why ? `[${r.why.join('+')}]` : '')).join(',') || '(ready)';
   const priceOf = (p, product) => p.prices.find((x) => x.product_id === product);
-  const chooseExpr = (J, state, kind, target, value, reason = null, key = `choose-${nid()}`) =>
-    `public.choose_field_job_billing('${J.job}'::uuid,${q(state)},${q(kind)},${target ? `'${target}'::uuid` : 'NULL'},${q(value)},${reason ? q(reason) : 'NULL'},${q(key)})`;
+  const chooseExpr = (J, state, kind, target, value, reason = null, key = `choose-${nid()}`, source = null) =>
+    `public.choose_field_job_billing('${J.job}'::uuid,${q(state)},${q(kind)},${target ? `'${target}'::uuid` : 'NULL'},${q(value)},${reason ? q(reason) : 'NULL'},${q(key)}${source ? `,${q(source)}` : ''})`;
   const choose = (J, kind, target, value, reason = null, actor = ADMIN) =>
     call(actor, chooseExpr(J, preview(J, actor).state, kind, target, value, reason), `choose ${kind} ${value}`);
 
@@ -393,6 +393,14 @@ export async function prove({ H, say, CASES, SQL, HASH, CANDIDATE, REVERSE, spaw
   same('8c', 'A gallon price that is a fraction of a cent per fluid ounce asks; one that is whole cents converts exactly', 'PRICE_PICK_NEEDED[job_unit] amount null | 1280=6400 5 job',
     `${codes(p8c)} amount ${p8c.lines.find((l) => l.product_id === O8).amount_cents} | ${lineText(p8c, Q8).split(':')[0]} ${priceText(p8c, Q8)}`);
 
+  // A tank shared over three equal fields is a division: 2.5 gal comes back a hair under 2.5, and 2502.5 cents still rounds up.
+  const JR4 = mkJob({ fields: [{ acres: 1 }, { acres: 1 }, { acres: 1 }], recipe: [{ product: X, rate: 1, price: 1001 }] });
+  spray(JR4, [1, 1, 1], { inputs: [{ product: X, amount: 2.5, line: JR4.lines[0] }] });
+  decide(JR4, X, 'actual');
+  const under = val(`SELECT u.billable*1001 < 2502.5 FROM public._field_job_usage_lines('${JR4.job}') u;`);
+  same('R4', 'An exact half cent that a division leaves a hair short still rounds up, once', 'raw product under the half true | 2.5=2503',
+    `raw product under the half ${under === 't'} | ${lineText(preview(JR4), X).split(':')[0]}`);
+
   // The job's customer is changed after spraying: the first customer's tier price and season rate are never used.
   const J8d = mkJob({ fields: [{ acres: 10 }], service: SVC8, recipe: [{ product: X, rate: 1, price: 4137 }, { product: W8, rate: 1, price: null }] });
   spray(J8d, [10]);
@@ -479,6 +487,26 @@ export async function prove({ H, say, CASES, SQL, HASH, CANDIDATE, REVERSE, spaw
   });
   quoteCases.forEach(([name, , expected], i) => same(`7.${i + 1}`, `Quote: ${name}`, expected, quoteSeen[i]));
 
+  // A quote whose price is a fraction of a cent per stock unit, on a job with no price at all, is a quote to settle, not "free?".
+  const noPriceQuoted = (quotePrice) => {
+    const product = mkProduct({ price: 0.06, cost: 0.05, unit: 'fl oz' });
+    mkQuote({ product, price: quotePrice, unit: 'gal' });
+    const J = mkJob({ fields: [{ acres: 10 }], recipe: [{ product, rate: 1, price: null }] }); dropListPrice(product); spray(J, [10]);
+    const zeroTry = code(rpc(ADMIN, `public.confirm_field_job_zero_price('${J.job}'::uuid,'${product}'::uuid,${q(usageLine(J, product).state)},'free',${q(`zero-${nid()}`)})`, { commit: false }));
+    return `${codes(preview(J))} ${zeroTry}`;
+  };
+  same('7.12', 'Quote: a price that is a fraction of a cent per stock unit, on a job with no price, asks for a pick and stops the $0 button; a $0 quote asks about $0',
+    'PRICE_PICK_NEEDED[quote] FIELD_USAGE_PRICE_NOT_ZERO | ZERO_PRICE ok', `${noPriceQuoted(5.89)} | ${noPriceQuoted(0)}`);
+
+  // The screen says which listed price was clicked, so two at one amount are told apart.
+  const S41 = quoted([{ price: 40 }, {}, {}]);
+  const [q41a, q41b, q41c] = priceOf(preview(S41.J), S41.product).options.filter((o) => o.source === 'quote').sort((a, b) => a.quote_number.localeCompare(b.quote_number));
+  const click = (cents, source) => { const r = rpc(ADMIN, chooseExpr(S41.J, preview(S41.J).state, 'price', S41.product, cents, null, undefined, source));
+    return r.startsWith('ok|') ? `${JSON.parse(r.slice(3)).source} ${priceOf(preview(S41.J), S41.product).source_quote_number ?? '-'}` : code(r); };
+  const clicks = [click('4137', q41c.quote_id), click('4137', q41b.quote_id), click('4000', q41a.quote_id), click('4000', 'job'), click('4137', 'job'), click('auto', 'job')];
+  same('P11', 'A clicked price is recorded as that one, also when another is the same amount; a source not listed at that amount is refused',
+    `quote ${q41c.quote_number} | quote ${q41b.quote_number} | quote ${q41a.quote_number} | job - | FIELD_BILLING_TARGET_INVALID | FIELD_BILLING_INVALID`, clicks.join(' | '));
+
   const S36 = quoted([{}]);
   const J36 = S36.J; const X36 = S36.product;
   const p36 = preview(J36, REP);
@@ -488,7 +516,7 @@ export async function prove({ H, say, CASES, SQL, HASH, CANDIDATE, REVERSE, spaw
   const p36b = preview(J36, REP);
   same('S36', 'Billing waits and lists the unsent quote; a typed price needs a reason; a rep picks the job\'s price: 57 x 40.00; who picked is kept',
     'amount null, quote sent false 4137 | FIELD_BILLING_REASON_REQUIRED | source job | 57=228000 ready by [UNDO] Rep',
-    `amount ${p36.lines[0].amount_cents}, quote sent ${o36.quote_sent} ${o36.price_cents} | ${notListed} | source ${pick36.source} | ${lineText(p36b, X36).split(':')[0]} ${codes(p36b) === '(ready)' ? 'ready' : codes(p36b)} by ${priceOf(p36b, X36).pick.by_name}`);
+    `amount ${p36.lines[0].amount_cents}, quote sent ${o36.quote_was_sent} ${o36.price_cents} | ${notListed} | source ${pick36.source} | ${lineText(p36b, X36).split(':')[0]} ${codes(p36b) === '(ready)' ? 'ready' : codes(p36b)} by ${priceOf(p36b, X36).pick.by_name}`);
   asFixture(`UPDATE public.quote_items SET price_per_unit=42 WHERE product_id='${X36}';`);
   const stale38 = code(rpc(REP, chooseExpr(J36, p36b.state, 'price', X36, 'auto')));
   const p38 = preview(J36, REP);
@@ -677,6 +705,56 @@ export async function prove({ H, say, CASES, SQL, HASH, CANDIDATE, REVERSE, spaw
   const p17k = preview(J17k);
   same('17k', 'A customer-supplied product with an unknown tank amount is named and stops the bill', '(ready) | AMOUNT_NOT_SETTLED named true complete false',
     `${known17k} | ${codes(p17k)} named ${p17k.reasons[0].product_id === G17} complete ${p17k.complete}`);
+
+  // Unsettled amounts are named beside other reasons, and only when their own question is not already there.
+  const G17m = mkProduct(); const J17m = mkJob({ fields: [{ acres: 10 }], service: mkService({ rate: 0 }), recipe: [XLINE, { product: G17m, rate: 0, cs: true }] });
+  const { load: L17m } = spray(J17m, [10], { inputs: [{ product: X, amount: 20 * XLINE.rate / 128, line: J17m.lines[0] }, { product: G17m, amount: 5, line: J17m.lines[1] }] });
+  asFixture(`UPDATE public.field_load_inputs SET stock_amount=NULL, conversion_missing=true WHERE revision_id='${revision(L17m)}' AND product_id='${G17m}';`);
+  const p17m = preview(J17m);
+  same('17m', 'An unknown customer-supplied amount is named together with the other reasons; a product already asking is not named twice',
+    'DECISION_NEEDED,SERVICE_RATE_NEEDED,AMOUNT_NOT_SETTLED named true', `${codes(p17m)} named ${p17m.reasons.at(-1).product_id === G17m}`);
+
+  // A tank amount is in the stock unit of its day: another unit now, in this tank or one carried into it, is never printed as if it were.
+  const unitTo = (p, unit) => asFixture(`UPDATE public.products SET inventory_unit='${unit}' WHERE id='${p}';`);
+  const csText = (J, p) => { const v = preview(J); const l = v.lines.find((x) => x.product_id === p); return `${codes(v)} ${l.quantity === null ? 'null' : Number(l.quantity)}`; };
+  const G17n = mkProduct(); const X17n = mkProduct();
+  const J17n = mkJob({ fields: [{ acres: 10 }], recipe: [{ product: X17n, rate: 1, price: 1000 }, { product: G17n, rate: 0, cs: true }] });
+  const { load: L17n } = spray(J17n, [10], { inputs: [{ product: X17n, amount: 10, line: J17n.lines[0] }, { product: G17n, amount: 5, line: J17n.lines[1] }] });
+  const J17n2 = mkJob({ fields: [{ acres: 10 }], recipe: [{ product: X, rate: 1, price: 1000 }] });
+  const { load: L17n2 } = spray(J17n2, [10]);
+  asFixture(`UPDATE public.field_loads SET carried_in_from_load_id='${L17n}', carried_in_gallons=20 WHERE id='${L17n2}';
+    INSERT INTO public.job_chemicals(job_id,product_id,quantity,unit,rate_per_acre,rate_unit,customer_supplied,source_vendor_id,cost_per_unit_cents,sort_order,warehouse)
+      VALUES ('${J17n2.job}','${G17n}',1,'gal',0,'gal',true,'${VENDOR_CS}',500,2,'${MAIN}');`);
+  const before17n = csText(J17n, G17n); const carried17n = Number(preview(J17n2).lines.find((l) => l.product_id === G17n).quantity) > 0;
+  unitTo(G17n, 'Qt'); const after17n = csText(J17n, G17n); const carriedAfter = preview(J17n2);
+  unitTo(G17n, 'Gal'); const back17n = csText(J17n, G17n);
+  // A CRX product priced after the unit changed: its stored price agrees with the new unit, but its tank does not.
+  unitTo(X17n, 'Qt'); asFixture(`UPDATE public.field_job_price_snapshots SET price_unit='Qt' WHERE job_id='${J17n.job}' AND product_id='${X17n}';`);
+  const crx17n = codes(preview(J17n));
+  same('17n', 'A tank amount recorded in another stock unit is not printed: the customer\'s product is named, here and in a tank it was carried into; CRX\'s waits',
+    '(ready) 5 | AMOUNT_NOT_SETTLED null | (ready) 5 | carried true then named true | UNIT_CHANGED',
+    `${before17n} | ${after17n} | ${back17n} | carried ${carried17n} then named ${carriedAfter.reasons.some((r) => r.code === 'AMOUNT_NOT_SETTLED' && r.product_id === G17n)} | ${crx17n}`);
+
+  // The $0 button is tied to the day, customer and unit the office saw, and a key used before this release never makes a new $0.
+  const F17o = mkProduct(); const J17o = mkJob({ fields: [{ acres: 10 }], recipe: [{ product: F17o, rate: 1, price: null }] }); dropListPrice(F17o); spray(J17o, [10]);
+  const state17o = usageLine(J17o, F17o).state;
+  const zero17o = (reason, key) => `public.confirm_field_job_zero_price('${J17o.job}'::uuid,'${F17o}'::uuid,${q(state17o)},${q(reason)},${q(key)})`;
+  const zeroAfter = (change, undo) => { asFixture(change); const r = code(rpc(ADMIN, zero17o('free', `z-${nid()}`), { commit: false })); asFixture(undo); return r; };
+  const dayTo = (d) => `UPDATE public.field_job_price_snapshots SET captured_on='${d}' WHERE job_id='${J17o.job}';`;
+  const customerTo = (c) => `UPDATE public.jobs SET customer_id='${c}' WHERE id='${J17o.job}';`;
+  const everyUnitTo = (u) => `UPDATE public.products SET inventory_unit='${u}' WHERE id='${F17o}'; UPDATE public.field_job_price_snapshots SET price_unit='${u}' WHERE job_id='${J17o.job}';
+    UPDATE public.field_load_inputs SET stock_unit='${u}' WHERE product_id='${F17o}'; UPDATE public.job_chemicals SET rate_unit='${u}' WHERE product_id='${F17o}';`;
+  const stale17o = [zeroAfter(dayTo(WED), dayTo(TUE)), zeroAfter(customerTo(P2), customerTo(P1)), zeroAfter(everyUnitTo('Qt'), everyUnitTo('Gal'))].join(' ');
+  same('17o', 'A $0 confirmed from a screen before the spray day, the customer or the stock unit changed is refused; unchanged, it is taken',
+    'FIELD_USAGE_CHANGED FIELD_USAGE_CHANGED FIELD_USAGE_CHANGED | ok', `${stale17o} | ${code(rpc(ADMIN, zero17o('free', `z-${nid()}`), { commit: false }))}`);
+  psql(`INSERT INTO public.field_job_billing_decisions(job_id,product_id,kind,quantity,unit,reason,decided_by,idempotency_key,request_fingerprint)
+    VALUES ('${J17o.job}','${F17o}','zero_price',10,'Gal','free','${ADMIN}','old-zero',public._replay_fingerprint_20261015(jsonb_build_object('actor_id','${ADMIN}'::uuid,
+      'job_id','${J17o.job}'::uuid,'product_id','${F17o}'::uuid,'state',${q(state17o)},'reason','free')));`);
+  const oldId = val(`SELECT id::text FROM public.field_job_billing_decisions WHERE idempotency_key='old-zero';`);
+  const late17o = call(ADMIN, zero17o('free', 'old-zero'), 'late retry'); const reused17o = code(rpc(ADMIN, zero17o('other words', 'old-zero')));
+  same('17p', 'A late retry of a $0 confirmed before this release returns that first result and saves no new $0; the same key with other words is refused',
+    'first result, 0 picks, ZERO_PRICE | IDEMPOTENCY_KEY_REUSED',
+    `${late17o.decision_id === oldId ? 'first result' : 'NEW'}, ${val(`SELECT count(*) FROM public.field_job_billing_choices WHERE job_id='${J17o.job}';`)} picks, ${codes(preview(J17o))} | ${reused17o}`);
 
   // A product marked as costing nothing (water) bills $0 with nothing asked.
   const H17 = mkProduct({ price: 0, cost: 0 });

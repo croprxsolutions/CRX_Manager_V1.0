@@ -17,17 +17,17 @@ BEGIN
   END IF;
   -- Replace only the bodies this file reverses; a later migration that changed one, or that bills from the
   -- calculation, must be reversed first.
-  IF (SELECT md5(replace(p.prosrc, chr(13), '')) FROM pg_proc p WHERE p.oid='public._field_job_usage_lines(uuid)'::regprocedure) <> 'c81a38874427940ce69071714d42d80f'
+  IF (SELECT md5(replace(p.prosrc, chr(13), '')) FROM pg_proc p WHERE p.oid='public._field_job_usage_lines(uuid)'::regprocedure) <> 'cc738723df387ed92cc1e8ac8c9b46b6'
      OR (SELECT md5(replace(p.prosrc, chr(13), '')) FROM pg_proc p WHERE p.oid='public._field_job_ready_reasons(uuid)'::regprocedure) <> '6c1752c3b9313101e297721f7fa9a1be'
-     OR (SELECT md5(replace(p.prosrc, chr(13), '')) FROM pg_proc p WHERE p.oid='public.confirm_field_job_zero_price(uuid,uuid,text,text,text)'::regprocedure) <> '9796d91bbe1ea5715e894b1238ffa7b9' THEN
+     OR (SELECT md5(replace(p.prosrc, chr(13), '')) FROM pg_proc p WHERE p.oid='public.confirm_field_job_zero_price(uuid,uuid,text,text,text)'::regprocedure) <> '37d309d8b31b3803285258b1f8e9123e' THEN
     RAISE EXCEPTION 'FIELD_BILLING_REVERSE: a function this file restores is not the body it reverses (changed by a later migration?)';
   END IF;
   IF EXISTS (SELECT 1 FROM pg_proc p WHERE p.pronamespace='public'::regnamespace
-       AND p.prosrc ~ '(preview_field_job_invoices|choose_field_job_billing|_field_job_(invoice_lines|billing_answer|pass_payers|setup_payers|split_picks|share_line|prices|price_options|stock_price|service_rate|first_spray_day))\M'
+       AND p.prosrc ~ '(preview_field_job_invoices|choose_field_job_billing|_field_job_(invoice_lines|billing_answer|pass_payers|setup_payers|split_picks|share_line|prices|price_options|stock_price|service_rate|first_spray_day|tank_unit_changed))\M'
        AND p.proname NOT IN ('_field_job_prices','_field_job_service_rate','_field_job_pass_payers','_field_job_split_picks',
          '_field_job_setup_payers','_field_job_share_line','_field_job_price_options','_field_job_stock_price','_field_job_first_spray_day',
          '_field_job_invoice_lines','_field_job_billing_answer','_field_job_usage_lines','_field_job_ready_reasons',
-         'preview_field_job_invoices','choose_field_job_billing','confirm_field_job_zero_price')) THEN
+         '_field_job_tank_unit_changed','preview_field_job_invoices','choose_field_job_billing','confirm_field_job_zero_price')) THEN
     RAISE EXCEPTION 'FIELD_BILLING_REVERSE: a later function uses this calculation. Reverse that migration first.';
   END IF;
 END
@@ -159,7 +159,7 @@ END;
 $function$;
 
 DROP FUNCTION public.preview_field_job_invoices(uuid);
-DROP FUNCTION public.choose_field_job_billing(uuid,text,text,uuid,text,text,text);
+DROP FUNCTION public.choose_field_job_billing(uuid,text,text,uuid,text,text,text,text);
 DROP FUNCTION public._field_job_billing_answer(uuid);
 DROP FUNCTION public._field_job_invoice_lines(uuid,uuid);
 DROP FUNCTION public._field_job_share_line(uuid[],numeric[],uuid,bigint,bigint);
@@ -171,6 +171,7 @@ DROP FUNCTION public._field_job_prices(uuid);
 DROP FUNCTION public._field_job_price_options(uuid);
 DROP FUNCTION public._field_job_stock_price(uuid,numeric,text);
 DROP FUNCTION public._field_job_first_spray_day(uuid);
+DROP FUNCTION public._field_job_tank_unit_changed(uuid);
 
 DO $reverse_postflight$
 BEGIN

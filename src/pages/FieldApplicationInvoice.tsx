@@ -910,7 +910,7 @@ export default function FieldApplicationInvoice() {
     const appDate = jobApplicationDate ?? transactionDate;
     for (const c of chemicals) {
       if (c.product_id == null) continue;
-      const cmp = compareToMaxRate(c.rate_per_acre, c.rate_unit, c.max_label_rate ?? null, c.max_label_rate_unit ?? null);
+      const cmp = compareToMaxRate(c.rate_per_acre, c.rate_unit, c.max_label_rate ?? null, c.max_label_rate_unit ?? null, c.product_form);
       if (cmp.status === 'over') overRateProducts.push(c.product_name || 'Unnamed product');
       if (phiHarvestWarning(c.phi_days ?? null, earliestHarvestDate, appDate).status === 'inside_window') {
         phiHarvestWarnCount += 1;

@@ -193,3 +193,63 @@ describe('phiHarvestWarning with no application date', () => {
     expect(r.status).toBe('clear');
   });
 });
+
+describe('compareToMaxRate across units of the same kind', () => {
+  it('dry: a Dry oz rate is checked against an oz or lb maximum', () => {
+    expect(compareToMaxRate(5, 'Dry oz', 4, 'oz/A', 'dry')).toMatchObject({ status: 'over', rate: 5, maxRate: 4 });
+    expect(compareToMaxRate(4, 'Dry oz', 4, 'oz/A', 'dry').status).toBe('within');
+    expect(compareToMaxRate(33, 'Dry oz', 2, 'lb/A', 'dry').status).toBe('over');
+    expect(compareToMaxRate(32, 'Dry oz', 2, 'lb/A', 'dry').status).toBe('within');
+    expect(compareToMaxRate(3, 'Lb', 40, 'oz/A', 'dry').status).toBe('over');
+    expect(compareToMaxRate(114, 'g', 4, 'oz/A', 'dry').status).toBe('over');
+    expect(compareToMaxRate(113, 'g', 4, 'oz/A', 'dry').status).toBe('within');
+    expect(compareToMaxRate(113000, 'MG', 4, 'oz/A', 'dry').status).toBe('within');
+  });
+
+  it('liquid: an oz rate is checked against a pt, qt or gal maximum', () => {
+    for (const [unit, size] of [['pt/A', 16], ['qt/A', 32], ['gal/A', 128]] as const) {
+      for (const oz of ['oz', 'fl oz', 'Fl. Oz']) {
+        expect(compareToMaxRate(size + 0.01, oz, 1, unit, 'liquid').status).toBe('over');
+        expect(compareToMaxRate(size, oz, 1, unit, 'liquid').status).toBe('within');
+      }
+    }
+    expect(compareToMaxRate(3, 'Pt', 1, 'qt/A', 'liquid').status).toBe('over');
+    expect(compareToMaxRate(1, 'Gal', 128, 'fl oz/A', 'liquid').status).toBe('within');
+  });
+
+  it('a rate exactly at a fractional maximum never warns', () => {
+    for (let hundredths = 1; hundredths <= 1000; hundredths++) {
+      const max = hundredths / 100;
+      const oz = Number((max * 16).toFixed(2)); // 16 oz per lb and per pt, always exact at two decimals
+      expect(compareToMaxRate(oz, 'Dry oz', max, 'lb/A', 'dry').status).toBe('within');
+      expect(compareToMaxRate(oz, 'oz', max, 'pt/A', 'liquid').status).toBe('within');
+      expect(compareToMaxRate(max, 'lb', oz, 'oz/A', 'dry').status).toBe('within');
+    }
+  });
+
+  it('never compares weight with volume', () => {
+    expect(compareToMaxRate(50, 'oz', 1, 'lb/A', 'liquid').status).toBe('cannot_compare');
+    expect(compareToMaxRate(50, 'Dry oz', 1, 'qt/A', 'dry').status).toBe('cannot_compare');
+    expect(compareToMaxRate(50, 'oz', 1, 'pt/A', 'dry').status).toBe('cannot_compare');
+    expect(compareToMaxRate(50, 'oz', 1, 'fl oz/A', 'dry').status).toBe('cannot_compare');
+    expect(compareToMaxRate(50, 'Dry oz', 1, 'oz/A', 'liquid').status).toBe('cannot_compare');
+    expect(compareToMaxRate(50, 'lb', 1, 'gal/A').status).toBe('cannot_compare');
+  });
+
+  it('a bare oz is converted only when the product is dry or liquid', () => {
+    for (const form of [null, undefined, 'seed', 'each'] as const) {
+      expect(compareToMaxRate(50, 'oz', 1, 'lb/A', form).status).toBe('cannot_compare');
+      expect(compareToMaxRate(50, 'oz', 1, 'pt/A', form).status).toBe('cannot_compare');
+      expect(compareToMaxRate(5, 'oz', 2, 'oz/A', form).status).toBe('over');
+    }
+    expect(compareToMaxRate(50, 'fl oz', 1, 'pt/A').status).toBe('over');
+  });
+
+  it('other denominators and unknown units stay unchecked', () => {
+    for (const max of ['fl oz/cwt', 'fl oz/1000 linear ft', 'fl oz/100 gal', 'qt/100 gal', 'L/A', 'fl oz/100 lb seed']) {
+      expect(compareToMaxRate(500, 'oz', 1, max, 'liquid').status).toBe('cannot_compare');
+    }
+    expect(compareToMaxRate(500, 'Dry oz', 1, 'oz/1000 ft row', 'dry').status).toBe('cannot_compare');
+    expect(compareToMaxRate(500, 'Ea', 1, 'fl oz/A', 'each').status).toBe('cannot_compare');
+  });
+});

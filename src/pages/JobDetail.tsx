@@ -2409,14 +2409,14 @@ export default function JobDetail() {
     for (const c of chemRows) {
       if (!c.product_id) continue;
       const lbl = labelMaxFor(c.product_id);
-      const cmp = compareToMaxRate(parseFloat(c.rate_per_acre) || null, c.rate_unit, lbl.max_label_rate, lbl.max_label_rate_unit);
+      const cmp = compareToMaxRate(parseFloat(c.rate_per_acre) || null, c.rate_unit, lbl.max_label_rate, lbl.max_label_rate_unit, productFormFor(c.product_id));
       if (cmp.status === 'over') overRateProducts.push(c.product_name || allProducts.find((p) => p.id === c.product_id)?.product_name || 'Unnamed product');
       if (phiHarvestWarning(parseFloat(c.phi_days) || null, jobEarliestHarvestDate, jobDate).status === 'inside_window') {
         phiHarvestWarnCount += 1;
       }
     }
     return { overRateCount: overRateProducts.length, overRateProducts, phiHarvestWarnCount };
-  }, [chemRows, allProducts, labelMaxFor, jobEarliestHarvestDate, jobDate]);
+  }, [chemRows, allProducts, labelMaxFor, productFormFor, jobEarliestHarvestDate, jobDate]);
 
   const carrierDefaultBlocksSave = VEHICLE_CARRIER_DEFAULT_DB_READY
     && (serviceRigFill !== null
@@ -5782,14 +5782,14 @@ export default function JobDetail() {
                     {(() => {
                       if (!c.product_id) return null;
                       const lbl = labelMaxFor(c.product_id);
-                      const cmp = compareToMaxRate(parseFloat(c.rate_per_acre) || null, c.rate_unit, lbl.max_label_rate, lbl.max_label_rate_unit);
+                      const cmp = compareToMaxRate(parseFloat(c.rate_per_acre) || null, c.rate_unit, lbl.max_label_rate, lbl.max_label_rate_unit, productFormFor(c.product_id));
                       const phi = phiHarvestWarning(parseFloat(c.phi_days) || null, jobEarliestHarvestDate, jobDate);
                       if (cmp.status === 'no_rate' && phi.status !== 'inside_window') return null;
                       return (
                         <div className="flex flex-wrap items-center gap-2 text-xs pt-1">
                           {cmp.status === 'over' && (
                             <span className={`inline-flex items-center gap-1 rounded px-2 py-0.5 font-medium ${guardrailMode === 'block' ? 'bg-red-100 text-red-700' : 'bg-amber-100 text-amber-800'}`}>
-                              <ShieldAlert className="w-3 h-3" /> {guardrailMode === 'block' ? 'Over label rate — override required' : 'Over label rate'} ({cmp.rate} &gt; {cmp.maxRate} {lbl.max_label_rate_unit})
+                              <ShieldAlert className="w-3 h-3" /> {guardrailMode === 'block' ? 'Over label rate — override required' : 'Over label rate'} ({cmp.rate} {c.rate_unit} &gt; {cmp.maxRate} {lbl.max_label_rate_unit})
                             </span>
                           )}
                           {cmp.status === 'no_label_max' && (

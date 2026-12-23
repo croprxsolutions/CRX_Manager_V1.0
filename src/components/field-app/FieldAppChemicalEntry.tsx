@@ -373,7 +373,7 @@ export default function FieldAppChemicalEntry({
   let phiHarvestWarnCount = 0;
   for (const c of chemicals) {
     if (c.product_id == null) continue;
-    const cmp = compareToMaxRate(c.rate_per_acre, c.rate_unit, c.max_label_rate ?? null, c.max_label_rate_unit ?? null);
+    const cmp = compareToMaxRate(c.rate_per_acre, c.rate_unit, c.max_label_rate ?? null, c.max_label_rate_unit ?? null, c.product_form);
     if (cmp.status === 'over') overRateProducts.push(c.product_name || 'Unnamed product');
     const phi = phiHarvestWarning(c.phi_days ?? null, earliestHarvestDate, applicationDate);
     if (phi.status === 'inside_window') phiHarvestWarnCount += 1;
@@ -433,14 +433,15 @@ export default function FieldAppChemicalEntry({
           </thead>
           <tbody className="divide-y">
             {chemicals.map((line) => {
-            // §5 guardrail evaluation for this line (pure, unit-safe). Only flags when the
-            // rate's unit MATCHES the max-label unit; a mismatch/missing => 'cannot_compare'
+            // §5 guardrail evaluation for this line (pure, unit-safe). Compares units of
+            // the same kind (oz with pt, Dry oz with lb); anything else => 'cannot_compare'
             // (no false over-rate flag). A missing max => 'no_label_max' (soft note).
             const rateCmp = compareToMaxRate(
               line.rate_per_acre,
               line.rate_unit,
               line.max_label_rate ?? null,
               line.max_label_rate_unit ?? null,
+              line.product_form,
             );
             const phiCheck = phiHarvestWarning(line.phi_days ?? null, earliestHarvestDate, applicationDate);
             const hasGuardrailInfo =
@@ -665,7 +666,7 @@ export default function FieldAppChemicalEntry({
                           title={`Entered rate ${rateCmp.rate} ${line.rate_unit} exceeds the label max ${rateCmp.maxRate} ${line.max_label_rate_unit}`}
                         >
                           <ShieldAlert className="w-3 h-3" />
-                          {guardrailMode === 'block' ? 'OVER LABEL RATE — override required' : 'Over label rate'} ({rateCmp.rate} &gt; {rateCmp.maxRate} {line.max_label_rate_unit})
+                          {guardrailMode === 'block' ? 'OVER LABEL RATE — override required' : 'Over label rate'} ({rateCmp.rate} {line.rate_unit} &gt; {rateCmp.maxRate} {line.max_label_rate_unit})
                         </span>
                       )}
                       {rateCmp.status === 'no_label_max' && (
@@ -674,7 +675,7 @@ export default function FieldAppChemicalEntry({
                         </span>
                       )}
                       {rateCmp.status === 'cannot_compare' && (line.rate_per_acre ?? 0) > 0 && (
-                        <span className="inline-flex items-center gap-1 rounded bg-gray-100 px-2 py-0.5 text-gray-500" title={`Can't compare: rate unit (${line.rate_unit || '—'}) differs from the label-max unit (${line.max_label_rate_unit || '—'}).`}>
+                        <span className="inline-flex items-center gap-1 rounded bg-gray-100 px-2 py-0.5 text-gray-500" title={`Can't compare: rate unit (${line.rate_unit || '—'}) does not convert to the label-max unit (${line.max_label_rate_unit || '—'}).`}>
                           <AlertTriangle className="w-3 h-3" /> Units differ — rate not checked
                         </span>
                       )}

@@ -415,4 +415,16 @@ describe('FieldAppChemicalEntry', () => {
     // Disabled inputs do not fire change in real browsers; assert no spurious calls on render.
     expect(onChange).not.toHaveBeenCalled();
   });
+
+  it.each([
+    { product_form: 'dry', rate_unit: 'Dry oz', max_label_rate_unit: 'lb/A', over: 'Over label rate (40 Dry oz > 2 lb/A)' },
+    { product_form: 'liquid', rate_unit: 'oz', max_label_rate_unit: 'pt/A', over: 'Over label rate (40 oz > 2 pt/A)' },
+  ] as const)('warns over the label maximum in another unit of the same kind ($product_form)', async ({ over, ...line }) => {
+    const { rerender } = await renderEntry({ chemicals: [makeLine({ ...line, max_label_rate: 2, rate_per_acre: 40 })] });
+    expect(screen.getByText(over)).toBeInTheDocument();
+    await act(async () => {
+      rerender(<FieldAppChemicalEntry chemicals={[makeLine({ ...line, max_label_rate: 2, rate_per_acre: 32 })]} onChemicalsChange={vi.fn()} totalAppliedAcres={50} />);
+    });
+    expect(screen.queryByText(/Over label rate|rate not checked/)).not.toBeInTheDocument();
+  });
 });

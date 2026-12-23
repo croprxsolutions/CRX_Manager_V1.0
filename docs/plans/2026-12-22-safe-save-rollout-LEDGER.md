@@ -6,12 +6,48 @@ Every save found in the app, and what happens to it. Follows `2026-12-22-safe-sa
 - **How sure:** the list of saves is from the code. Which batch an issue belongs to was read from its title, except the ones in P1, which were read in full. Each later batch re-reads its own code and issues before its contract.
 - **Merging:** no rollout screen merges until the trial is merged and Mason has seen it and says to go on.
 
+## Paused on 2026-12-23
+
+The rollout is paused by Mason's decision. No new batch starts, and the P1 pull request stays open without landing. The trial's screens (pull request 4499) carry on separately, from their own session. Whoever picks this up may change it or drop it.
+
+**Built (P1 only, the Inventory page).** Three stacked branches:
+
+| Branch | Holds | Where |
+|---|---|---|
+| `claude/safe-save-inventory-db` | Migration `20270502160000`, its undo, smoke test and database proof | Pull request 4642, head `005ee0da1e` |
+| `claude/safe-save-inventory-screen` | The above, plus the Inventory page, its tests and browser cases, and this ledger | One computer only, `C:\CRX_wt\safe-save-inventory-screen` |
+| `claude/safe-save-rollout` | The above, plus the lint rule and its list of 304 existing calls | One computer only, `C:\CRX_wt\safe-save-rollout` |
+
+**Proven.** Database proof passed and Sol clean at `005ee0da1e`. Full suite passed on the screen branch (14182 passed, 0 failed) before two docs-only commits. The 19 browser cases passed on a local copy at `00283b7095`.
+
+**Not proven.**
+
+- Nothing has been applied to staging or production, and nothing was tried on staging.
+- The screen branch has had no Sol review. Its last fixes (an item stays locked until its new quantity loads; a reopened Add window waits for the row check) came after both Luna rounds, so no reviewer has read them.
+- Issues 4334 and 4639 are still open. The screen branch is built to fix them, but their steps have not been re-run on staging.
+- Mason has not looked at the Inventory page's new messages.
+- Batches P2 onward are only a list: no contract, no code.
+
+**To resume.**
+
+1. Get Mason's go-ahead, and check that nobody else is changing the Inventory page.
+2. Wait for 4499 to land. If it is dropped, stop: P1 needs its hook, `src/hooks/useSafeSave.ts`.
+3. Bring staging into the database branch only if it conflicts. Restamp the migration if staging has a newer one. The migration refuses to run if any of the 18 functions it relies on has changed; if so, re-read those functions before updating the pins.
+4. Run the database proof again, and Sol if the branch changed or its proof is over 24 hours old. Land the database half.
+5. Bring staging into the screen branch. Run the full suite, the browser cases and Sol, then open its pull request. Land it soon after the database half.
+6. Then the lint rule. Regenerate its list first, since new saves will have been added.
+7. Re-run the steps of 4334 and 4639 on staging, then close them.
+
+**To drop it.** Close pull request 4642 and delete the three branches. Nothing is applied anywhere, so there is nothing to undo. Issues 4334, 4639 and 4640 stay open: they describe the page as it is today.
+
 ## Where it stands
+
+While the rollout is paused, "Waiting" below means not started.
 
 | Batch | What | Saves | Status |
 |---|---|---|---|
-| Trial | Blend Recipes, New Delivery | 3 | Waiting: pull requests 4491 and 4499 |
-| P1 | Inventory page: Add Inventory, Release a hold, Delete an item | 3 | Built and tried on a local copy; waits for the trial |
+| Trial | Blend Recipes, New Delivery | 3 | Database half (4491) on staging; screens (4499) open |
+| P1 | Inventory page: Add Inventory, Release a hold, Delete an item | 3 | Paused: built and tried on a local copy; database half open as 4642 |
 | P2 | Purchase order actions: submit, cancel, close short, correct cost, reverse a receipt | 7 | Waiting |
 | P3 | Purchase order save: new and edit | 3 | Waiting |
 | P4 | Cycle counts, stock clean-up, tote fill, inline reorder points | 12 | Waiting |

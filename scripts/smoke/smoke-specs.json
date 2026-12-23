@@ -1750,6 +1750,8 @@
     },
     "rollover_quote_to_season": {
       "chain": "smoke-rollover-remainder.sql",
+      "container_only": true,
+      "container_prover": "prove-smoke-chains-real-schema.mjs",
       "description": "Remainder-only season rollover (A5): 500-booked/200-drawn rolls over exactly 300 with FIFO consumption across split items and acre proration; fully-drawn raises BOOKING_FULLY_DRAWN; no-draws rollover copies each line's quantity.",
       "covers": [
         "rollover_quote_to_season"

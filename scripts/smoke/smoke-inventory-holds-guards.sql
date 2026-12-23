@@ -140,7 +140,8 @@ BEGIN
     RAISE EXCEPTION 'SMOKE_FAIL: (c) an unresolved stuck_job_hold / orphan_quote_hold alert already exists';
   END IF;
   -- 20270201120000: an active hold built from a job or quote names its customer.
-  INSERT INTO public.customers (farm_name) VALUES ('[E2E] smoke holds farm') RETURNING id INTO v_customer;
+  -- Its own account number: the default draws a real one, which a rollback does not give back.
+  INSERT INTO public.customers (farm_name, account_number) VALUES ('[E2E] smoke holds farm', '[SMOKE]-' || left(gen_random_uuid()::text, 13)) RETURNING id INTO v_customer;
   INSERT INTO public.inventory_holds (product_id, customer_id, quantity, hold_type, source_id, notes, created_by, is_active)
   VALUES (v_plain, v_customer, 2, 'job', gen_random_uuid(), '[E2E] smoke stuck job hold', v_admin, true),
          (v_plain, v_customer, 3, 'crop_program', gen_random_uuid(), '[E2E] smoke orphan program hold', v_admin, true);

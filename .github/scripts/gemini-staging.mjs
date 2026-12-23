@@ -5,11 +5,11 @@
 // Unverified until the live manual trial: that Gemini still acts on the command when the marker line follows it.
 // Modes (workflow: .github/workflows/gemini-staging.yml); nothing runs on its own, a person starts every request:
 //   one <n>  manual trial for one PR (workflow_dispatch from main).
-//   label    a person added the label `needs-gemini` to the PR (pull_request_target, from staging). Only that label
+//   label    a person added the label `needs-gemini` to the PR (pull_request_target, which GitHub always runs from
+//            the default branch, main, whatever the PR's base; the staging base is checked below). Only that label
 //            counts; later pushes are never asked until the label is added again.
 // Usage: node .github/scripts/gemini-staging.mjs <one <n>|label> [--dry-run]
-// A real (non-dry) run only works inside this repository's workflow on its trusted branch (main for `one`, staging
-// for `label`); locally use --dry-run.
+// A real (non-dry) run only works inside this repository's workflow on main; locally use --dry-run.
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { ownerHoldProblem } from '../../.claude/hooks/pr-owner-hold-lib.mjs';
@@ -21,7 +21,6 @@ export const GEMINI_LOGIN = 'gemini-code-assist[bot]';
 export const LABEL = 'needs-gemini';
 const WORKFLOW = `${REPO}/.github/workflows/gemini-staging.yml`;
 export const MAIN_WORKFLOW_REF = `${WORKFLOW}@refs/heads/main`;
-export const LABEL_WORKFLOW_REF = `${WORKFLOW}@refs/heads/${BASE}`;
 export const READ_ATTEMPTS = 3;
 const GH_TIMEOUT_MS = 60_000;
 
@@ -33,15 +32,13 @@ export const marker = (n, head) => `<!-- crx-gemini-request pr=${n} sha=${String
 export const requestBody = (n, head) => `${COMMAND}\n${marker(n, head)}`;
 const lines = (body) => body.split(/\r?\n/).map((l) => l.trim());
 
-// Why this run may not proceed, or null. Writes need this repository's workflow running from its trusted branch
-// (main for a manual run, staging for a label run); a dry run may also run locally (no repository set) but never
-// against another repository.
-export function contextProblem(env, dry, mode = 'one') {
-  const [ref, wfRef] = mode === 'label' ? [`refs/heads/${BASE}`, LABEL_WORKFLOW_REF] : ['refs/heads/main', MAIN_WORKFLOW_REF];
+// Why this run may not proceed, or null. Writes need this repository's workflow running from main; a dry
+// run may also run locally (no repository set) but never against another repository.
+export function contextProblem(env, dry) {
   if (env.GITHUB_REPOSITORY && env.GITHUB_REPOSITORY !== REPO) return `wrong repository ${env.GITHUB_REPOSITORY}`;
   if (dry) return null;
-  if (env.GITHUB_ACTIONS !== 'true' || env.GITHUB_REPOSITORY !== REPO || env.GITHUB_REF !== ref || env.GITHUB_WORKFLOW_REF !== wfRef) {
-    return `writes need ${wfRef} in GitHub Actions; use --dry-run elsewhere`;
+  if (env.GITHUB_ACTIONS !== 'true' || env.GITHUB_REPOSITORY !== REPO || env.GITHUB_REF !== 'refs/heads/main' || env.GITHUB_WORKFLOW_REF !== MAIN_WORKFLOW_REF) {
+    return `writes need ${MAIN_WORKFLOW_REF} in GitHub Actions; use --dry-run elsewhere`;
   }
   return null;
 }
@@ -166,7 +163,7 @@ export function targets(mode, arg, env, log = console.log) {
 }
 
 export function run(mode, arg, { env = process.env, gh = makeGh(), dry = false, log = console.log } = {}) {
-  const ctx = contextProblem(env, dry, mode);
+  const ctx = contextProblem(env, dry);
   if (ctx) return (log(`::error::${ctx}`), { posted: 0, failed: 1 });
   const list = targets(mode, arg, env, log);
   if (list.error) return (log(`::error::${list.error}`), { posted: 0, failed: 1 });

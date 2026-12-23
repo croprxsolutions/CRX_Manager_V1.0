@@ -3547,18 +3547,15 @@ export default function JobDetail() {
     if (applicatorId && applicatorId !== (savedApplicatorId || '')) {
       const st = getLicenseStatus(licensesByProfile[applicatorId] || []);
       if (st.status === 'expired') {
-        if (profile?.role === 'admin') {
-          // §5: stash the label-override reason so confirming the license modal still
-          // records the audit (the modal's performSave(true) reads this ref). This site
-          // needs no staleness gate: nothing above it in runJobSave awaits, and handleSave
-          // reaches runJobSave without awaiting either, so it runs in the click's own tick
-          // and the route cannot have moved underneath it. The post-await twin in
-          // performSave's catch is the one that can go stale, and it is gated there.
-          pendingOverrideReasonRef.current = overrideReasonForAudit ?? null;
-          setShowLicenseOverrideConfirm(true);
-        } else {
-          toast('error', "This applicator's license has expired — an admin can override if needed.");
-        }
+        // §5: stash the label-override reason so confirming the license modal still
+        // records the audit (the modal's performSave(true) reads this ref). This site
+        // needs no staleness gate: nothing above it in runJobSave awaits, and handleSave
+        // reaches runJobSave without awaiting either, so it runs in the click's own tick
+        // and the route cannot have moved underneath it. The post-await twin in
+        // performSave's catch is the one that can go stale, and it is gated there.
+        // #3541: a warning anyone who can save the job may continue past, not an admin-only block.
+        pendingOverrideReasonRef.current = overrideReasonForAudit ?? null;
+        setShowLicenseOverrideConfirm(true);
         return;
       }
     }
@@ -3576,7 +3573,7 @@ export default function JobDetail() {
     return loaderError !== null;
   };
 
-  /** Assign the applicator via the override RPC (admin-only path, B5). */
+  /** Assign the applicator after the expired-license warning was confirmed (B5, #3541). */
   const assignWithOverride = async (jobId: string) => {
     // One key per job, applicator and confirmed-assign count: an exact retry reuses it, a different pick gets its own.
     const assignScope = fingerprintIntentPayload([jobId, applicatorId]);
@@ -4119,14 +4116,10 @@ export default function JobDetail() {
         // round and this one was missed; a partly-gated handler is the same defect.
         // (Codex CRX-SEC-002.)
         if (stillOnThisJob()) {
-          if (profile?.role === 'admin') {
-            // §5: the save was rejected (LICENSE_EXPIRED) — NOTHING committed — so carry the
-            // label-override reason into the license-override retry to record the audit then.
-            pendingOverrideReasonRef.current = overrideReasonForAudit ?? null;
-            setShowLicenseOverrideConfirm(true);
-          } else {
-            toast('error', "This applicator's license has expired — an admin can override if needed.");
-          }
+          // §5: the save was rejected (LICENSE_EXPIRED) — NOTHING committed — so carry the
+          // label-override reason into the license-override retry to record the audit then.
+          pendingOverrideReasonRef.current = overrideReasonForAudit ?? null;
+          setShowLicenseOverrideConfirm(true);
         }
       // `err instanceof Error && err.message.includes('SHARE_NOT_100')` was dead
       // on arrival here: save_job's refusal arrives as a plain PostgREST object,
@@ -4914,7 +4907,8 @@ export default function JobDetail() {
     // Locked while a new job saves: an edit typed then would be neither saved nor warned about.
     && !(isNew && saving);
   // #3804: locked while Start saves and reloads the job: that reload would wipe an edit typed meanwhile.
-  const canEdit = canEditUnlessStarting && !starting;
+  // #4401: the same while Save runs: its reload would silently drop anything typed meanwhile.
+  const canEdit = canEditUnlessStarting && !starting && !saving;
   // U12: the assigned applicator (job-level applicator_id match — mirrors the
   // existing AppliedRecordsManager canEdit gate a few hundred lines down) can
   // see Start/Complete on THEIR OWN job even though isEditable is office-only.
@@ -5092,7 +5086,7 @@ export default function JobDetail() {
               Create Task
             </Button>
           )}
-          {(canEdit || (isNew && saving)) && (
+          {(canEdit || (saving && (isNew || canEditUnlessStarting))) && (
             <Button icon={<Save className="w-4 h-4" />} onClick={handleSave} loading={saving} disabled={carrierDefaultBlocksSave}>
               {isNew ? `Save Job ${jobNumber || ''}`.trim() : 'Save Changes'}
             </Button>
@@ -5214,7 +5208,9 @@ export default function JobDetail() {
                 reassigning an existing split. */}
             {/* Codex R4 P2: only render for dispatchable statuses — the wizard's
                 RPC rejects anything else with JOB_NOT_DISPATCHABLE at Finish. */}
-            {!isNew && officeCanChange && (status === 'scheduled' || status === 'in_progress') && (
+            {/* #3544: without the Dispatch Board page a rep cannot dispatch from here either. */}
+            {!isNew && officeCanChange && (status === 'scheduled' || status === 'in_progress')
+              && hasPageAccess(role, profile?.denied_pages ?? [], 'dispatch') && (
               <button
                 type="button"
                 onClick={openDispatchWizard}
@@ -6492,7 +6488,7 @@ export default function JobDetail() {
         />
       )}
 
-      {/* License-override confirm (admin only, B5) */}
+      {/* Expired-license warning (B5, #3541) */}
       <ConfirmModal
         open={showLicenseOverrideConfirm}
         onClose={() => { pendingOverrideReasonRef.current = null; setShowLicenseOverrideConfirm(false); }}
@@ -6505,7 +6501,7 @@ export default function JobDetail() {
           performSave(true, reason);
         }}
         title="Applicator License Expired"
-        message="This applicator's license has expired. Save the job and assign them anyway? The override is recorded in the activity log."
+        message="This applicator's license has expired. Save the job and assign them anyway? This is recorded in the job history."
         confirmLabel="Assign Anyway"
         variant="warning"
         loading={saving}
@@ -6590,7 +6586,6 @@ export default function JobDetail() {
           .map((a) => ({ id: a.id, full_name: a.full_name }))}
         crews={groundCrews}
         performedBy={profile?.id || ''}
-        isAdmin={role === 'admin'}
         onDispatched={(sent) => {
           setDispatchWizardOpen(false);
           // Our own dispatch is not someone else's change: move just those locations' dispatch strings forward.

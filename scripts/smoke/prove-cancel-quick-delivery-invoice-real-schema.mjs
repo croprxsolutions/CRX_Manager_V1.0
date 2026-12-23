@@ -401,7 +401,10 @@ function setupCases() {
   raw(`INSERT INTO public.invoice_items (id, invoice_id, description) VALUES ('${id('98')}', '${legacyLine.inv.id}', 'line');
     INSERT INTO public.allocation_sets (id, entity_type, entity_id, is_active, payment_date) VALUES ('${id('97')}', 'payment', '${id('96')}', true, CURRENT_DATE);
     INSERT INTO public.invoice_line_allocations (allocation_set_id, invoice_item_id, bill_to_customer_id, split_percentage, amount_cents) VALUES ('${id('97')}', '${id('98')}', '${CUST}', 100, 500);`);
-  cases = { legacyLine, legacyPrepay, repAdminMade, repTied, repBatchOther, repBatchUn, repOtherInv, repUnposted, repBulkOk, repBulkUn, adminUnposted, repOpenUn, splitMoney, one, many, repOwn, repOther, money, bulkA, bulkB, retry, posted, open };
+  // An active credit-memo application on the draft, header money zero.
+  const legacyCredit = quick(); legacyCredit.inv = invoice(legacyCredit, { cents: 2300 }); const memoHolder = quick(); memoHolder.inv = invoice(memoHolder, { cents: 100 });
+  raw(`INSERT INTO public.credit_memo_applications (credit_memo_id, target_invoice_id, amount_cents, applied_by) VALUES ('${memoHolder.inv.id}', '${legacyCredit.inv.id}', 500, '${ADMIN}');`);
+  cases = { legacyCredit, legacyLine, legacyPrepay, repAdminMade, repTied, repBatchOther, repBatchUn, repOtherInv, repUnposted, repBulkOk, repBulkUn, adminUnposted, repOpenUn, splitMoney, one, many, repOwn, repOther, money, bulkA, bulkB, retry, posted, open };
 }
 
 function beforeCase() {
@@ -427,7 +430,7 @@ function afterCases() {
   assert.equal(state(c.many), 'cancelled/cancelled');
   for (const i of c.many.invs) assert.match(invState(i), /^cancelled:0:0:0:0:0$/);
   assert.equal(auditTotal(c.many.invs[0]), '1000/-1000');
-  assert.equal(auditTotal(c.many.invs[2]), '700/-700');
+  assert.equal(auditTotal(c.many.invs[2]), '700/0');
   assert.equal(auditTotal(c.many.invs[3]), '4200/-4200');
   assert.equal(n('SELECT count(*) FROM public.split_invoice_mutation_claims'), 0, 'no claim is left behind');
   assert.equal(n(`SELECT count(*) FROM public.split_invoice_provenance p JOIN public.invoices i ON i.id = p.invoice_id WHERE p.invoice_id = '${c.many.invs[3].id}' AND p.total_amount_cents = i.total_amount_cents`), 1, 'provenance matches the cancelled split draft');
@@ -495,7 +498,7 @@ function unpostedCases() {
   committed(cancel(c.adminUnposted.del, ADMIN, 'k-admin-un'), ADMIN);
   assert.equal(state(c.adminUnposted), 'cancelled/cancelled');
   for (const i of c.adminUnposted.invs) assert.match(invState(i), /^cancelled:0:0:0:0:0$/);
-  assert.equal(auditTotal(c.adminUnposted.invs[1]), '910/-910');
+  assert.equal(auditTotal(c.adminUnposted.invs[1]), '910/0');
   // 13. a rep, an unposted invoice, the order stays open: refused too (Mason, 2026-12-22: both paths); an admin may, money untouched.
   refusedProbe(cancel(c.repOpenUn.del, REPA, 'k-rep-open-un'), /DELIVERY_CANCEL_NEEDS_ADMIN/, REPA);
   assert.equal(invState(c.repOpenUn.inv), 'unposted:1400:0:0:0:0');
@@ -531,6 +534,10 @@ function unpostedCases() {
   refusedProbe(cancel(c.legacyLine.del, ADMIN, 'k-legacy-line'), /DELIVERY_CANCEL_INVOICE_HAS_APPLIED_MONEY/, ADMIN);
   assert.equal(state(c.legacyLine), 'scheduled/confirmed'); assert.equal(invState(c.legacyLine.inv), 'draft:2200:0:0:0:0');
   console.log('[case 20] an active payment allocation that names only an invoice line blocks the cancel too');
+  // 21. an active credit-memo application on the draft blocks the zeroing too; nothing changes.
+  refusedProbe(cancel(c.legacyCredit.del, ADMIN, 'k-legacy-credit'), /DELIVERY_CANCEL_INVOICE_HAS_APPLIED_MONEY/, ADMIN);
+  assert.equal(state(c.legacyCredit), 'scheduled/confirmed'); assert.equal(invState(c.legacyCredit.inv), 'draft:2300:0:0:0:0');
+  console.log('[case 21] an active credit-memo application blocks the cancel too');
   // 14. a rep may not zero another rep's invoice through an unassigned order; the owner and an admin may.
   refusedProbe(cancel(c.repOtherInv.del, REPA, 'k-other-inv'), /DELIVERY_CANCEL_NEEDS_ADMIN/, REPA);
   assert.equal(state(c.repOtherInv), 'scheduled/confirmed'); assert.equal(invState(c.repOtherInv.inv), 'draft:1500:0:0:0:0');

@@ -355,6 +355,7 @@ BEGIN
            AND COALESCE(write_off_cents, 0) = 0 AND COALESCE(credit_applied_cents, 0) = 0
            AND NOT EXISTS (SELECT 1 FROM write_offs w WHERE w.invoice_id = invoices.id AND w.reversed_at IS NULL)
            AND NOT EXISTS (SELECT 1 FROM prepay_applications pa WHERE pa.invoice_id = invoices.id)
+           AND NOT EXISTS (SELECT 1 FROM credit_memo_applications cma WHERE cma.reversed_at IS NULL AND cma.target_invoice_id = invoices.id)
            AND NOT EXISTS (SELECT 1 FROM invoice_line_allocations ila JOIN allocation_sets aset ON aset.id = ila.allocation_set_id
                             WHERE (ila.invoice_id = invoices.id OR ila.invoice_item_id IN (SELECT ii.id FROM invoice_items ii WHERE ii.invoice_id = invoices.id))
                               AND aset.entity_type = 'payment' AND aset.is_active);
@@ -380,7 +381,7 @@ BEGIN
         VALUES ('invoice_cancelled', 'invoice', v_invoice.id, COALESCE(v_invoice_role, 'sales_rep'),
           jsonb_build_object('status', v_invoice.status, 'total_cents', v_invoice.total_amount_cents),
           jsonb_build_object('status', 'cancelled', 'void_reason', 'Delivery cancelled'),
-          -1 * COALESCE(v_invoice.total_amount_cents, 0),
+          CASE WHEN v_invoice.status = 'unposted' THEN 0 ELSE -1 * COALESCE(v_invoice.total_amount_cents, 0) END,
           'Auto-cancelled ' || v_invoice.status || ' invoice ' || v_invoice.invoice_number || ' - delivery ' || v_delivery.delivery_number || ' cancelled and its order closed');
         v_draft_cancelled := v_draft_cancelled + 1;
       ELSIF v_invoice.status IN ('draft', 'unposted') THEN
@@ -418,7 +419,7 @@ DO $postflight$
 DECLARE
   v_oid oid := to_regprocedure('public._cancel_delivery_replay_impl_20261015(uuid,text,uuid,text)');
 BEGIN
-  IF (SELECT md5(replace(prosrc, chr(13), '')) FROM pg_proc WHERE oid = v_oid) IS DISTINCT FROM '444c9e000457ce850abf7c94b40ea256'
+  IF (SELECT md5(replace(prosrc, chr(13), '')) FROM pg_proc WHERE oid = v_oid) IS DISTINCT FROM 'c6c41a9e7d6159d26703295e5a3b16cb'
      OR NOT (SELECT prosecdef FROM pg_proc WHERE oid = v_oid)
      OR (SELECT proowner FROM pg_proc WHERE oid = v_oid) IS DISTINCT FROM 'postgres'::regrole
      OR (SELECT proconfig FROM pg_proc WHERE oid = v_oid) IS DISTINCT FROM ARRAY['search_path=public, pg_temp']::text[]

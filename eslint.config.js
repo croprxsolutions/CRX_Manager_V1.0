@@ -121,6 +121,8 @@ export default tseslint.config(
       'local-rules/stale-reply-guard': 'error',
       'local-rules/busy-flag-reset-in-finally': 'error',
       'local-rules/no-blank-to-number-input': 'error',
+      // a save that does not go through useSafeSave (safe-save plan 2.6)
+      'local-rules/save-through-safe-save': 'error',
     },
   },
   {
@@ -138,6 +140,7 @@ export default tseslint.config(
       'local-rules/stale-reply-guard': 'off',
       'local-rules/busy-flag-reset-in-finally': 'off',
       'local-rules/no-blank-to-number-input': 'off',
+      'local-rules/save-through-safe-save': 'off',
       'local-rules/require-supabase-error-capture': 'off',
     },
   },

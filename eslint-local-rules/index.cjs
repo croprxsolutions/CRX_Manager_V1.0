@@ -12,6 +12,7 @@ const requireSupabaseErrorCapture = require('./rules/require-supabase-error-capt
 const staleReplyGuard = require('./rules/stale-reply-guard.cjs');
 const busyFlagResetInFinally = require('./rules/busy-flag-reset-in-finally.cjs');
 const noBlankToNumberInput = require('./rules/no-blank-to-number-input.cjs');
+const saveThroughSafeSave = require('./rules/save-through-safe-save.cjs');
 
 module.exports = {
   'require-assert-rpc-result': requireAssertRpcResult,
@@ -24,4 +25,5 @@ module.exports = {
   'stale-reply-guard': staleReplyGuard,
   'busy-flag-reset-in-finally': busyFlagResetInFinally,
   'no-blank-to-number-input': noBlankToNumberInput,
+  'save-through-safe-save': saveThroughSafeSave,
 };

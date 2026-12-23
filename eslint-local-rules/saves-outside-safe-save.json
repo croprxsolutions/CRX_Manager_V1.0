@@ -1,0 +1,528 @@
+{
+  "src/components/blendtickets/ManualTicketCreate.tsx": [
+    "create_blend_ticket"
+  ],
+  "src/components/customers/BulkCustomerImport.tsx": [
+    "save_customer"
+  ],
+  "src/components/customers/CustomerDocuments.tsx": [
+    "soft_delete_customer_document"
+  ],
+  "src/components/customers/CustomerFacts.tsx": [
+    "log_customer_fact",
+    "review_customer_fact",
+    "supersede_customer_fact"
+  ],
+  "src/components/customers/LogInteractionModal.tsx": [
+    "log_customer_interaction"
+  ],
+  "src/components/deliveries/FixDeliveryModal.tsx": [
+    "fix_delivery"
+  ],
+  "src/components/deliveries/QuickDeliveryModal.tsx": [
+    "create_quick_delivery"
+  ],
+  "src/components/dispatch/DispatchWizard.tsx": [
+    "dispatch_location_with_notices"
+  ],
+  "src/components/field-app/applicatorPhoneApi.ts": [
+    "save_field_work_pass",
+    "set_field_job_done"
+  ],
+  "src/components/field-app/mixerTabletApi.ts": [
+    "confirm_field_load",
+    "correct_field_load",
+    "record_field_load_leftover"
+  ],
+  "src/components/field-invoices/FieldInvoicesPostedPanel.tsx": [
+    "unpost_invoice"
+  ],
+  "src/components/field-invoices/FieldInvoicesUnpostedPanel.tsx": [
+    "post_invoice"
+  ],
+  "src/components/field-invoices/UnbilledApplicationsPanel.tsx": [
+    "transfer_job_to_invoice"
+  ],
+  "src/components/fields/BulkFieldImport.tsx": [
+    "save_field",
+    "set_field_boundary",
+    "set_field_override_acres"
+  ],
+  "src/components/integrity/IntegrityCleanupPanel.tsx": [
+    "create_invoice_for_unbilled_delivery",
+    "mark_inventory_row_verified",
+    "reconcile_negative_inventory"
+  ],
+  "src/components/inventory/BatchAdjustModal.tsx": [
+    "adjust_inventory"
+  ],
+  "src/components/invoices/EarlyPayDiscountDialog.tsx": [
+    "set_invoice_early_pay_discount"
+  ],
+  "src/components/invoices/FinanceChargePreviewModal.tsx": [
+    "generate_finance_charges"
+  ],
+  "src/components/invoices/StandingDiscountControl.tsx": [
+    "set_invoice_standing_discount"
+  ],
+  "src/components/invoices/WriteOffModal.tsx": [
+    "apply_write_off"
+  ],
+  "src/components/jobs/AppliedRecordsManager.tsx": [
+    "save_job_applied_record"
+  ],
+  "src/components/jobs/FieldWorkReview.tsx": [
+    "close_field_job",
+    "close_field_remaining_acres",
+    "end_field_job_unsprayed",
+    "link_field_work_pass_field",
+    "review_field_work_pass"
+  ],
+  "src/components/jobs/PayerProgramLinks.tsx": [
+    "set_job_payer_program_link"
+  ],
+  "src/components/jobs/TankMismatchFlags.tsx": [
+    "accept_field_tank_mismatch"
+  ],
+  "src/components/orders/BulkOrderImport.tsx": [
+    "bulk_import_order"
+  ],
+  "src/components/prepay/PrepayWorkspacePanel.tsx": [
+    "batch_apply_prepayments"
+  ],
+  "src/components/prepay/PrepaymentManagerPanel.tsx": [
+    "apply_remaining_prepayments",
+    "batch_apply_all_prepayments",
+    "create_prepay_check_splits",
+    "delete_prepay_credit",
+    "edit_prepay_credit"
+  ],
+  "src/components/prepay/useRefundOrReturn.ts": [
+    "record_outside_refund",
+    "record_returned_check"
+  ],
+  "src/components/products/BulkProductImport.tsx": [
+    "apply_product_setup"
+  ],
+  "src/components/products/LabelAdjuvantsModal.tsx": [
+    "set_registration_adjuvants"
+  ],
+  "src/components/products/ProductStockSplit.tsx": [
+    "split_product_stock"
+  ],
+  "src/components/purchase-orders/BulkPOImport.tsx": [
+    "save_purchase_order"
+  ],
+  "src/components/quotes/BulkQuoteImport.tsx": [
+    "save_quote"
+  ],
+  "src/components/quotes/RolloverClosePrompt.tsx": [
+    "close_rolled_over_source"
+  ],
+  "src/components/receiving/QuickReceivePanel.tsx": [
+    "receive_po_items"
+  ],
+  "src/components/receiving/ReceivingHubPanel.tsx": [
+    "receive_po_items"
+  ],
+  "src/components/receiving/ReceivingLogPanel.tsx": [
+    "reverse_receiving_record"
+  ],
+  "src/components/team/CallbackOutcomeModal.tsx": [
+    "record_team_callback_outcome"
+  ],
+  "src/components/watchdog/WatchdogFlagBanner.tsx": [
+    "dismiss_watchdog_flag"
+  ],
+  "src/hooks/useUncertainMutationIntent.ts": [
+    "retire_uncertain_request"
+  ],
+  "src/lib/applicationServiceBilling.ts": [
+    "admin_save_application_service"
+  ],
+  "src/lib/brandDocuments.ts": [
+    "change_brand_document_links"
+  ],
+  "src/lib/creditLimit.ts": [
+    "send_direct_order_credit_notice"
+  ],
+  "src/lib/deliveryBrands.ts": [
+    "correct_delivery_brands",
+    "review_typed_brand",
+    "set_delivery_brands"
+  ],
+  "src/lib/editJobs.ts": [
+    "edit_jobs"
+  ],
+  "src/lib/epaProposals.ts": [
+    "commit_epa_proposal",
+    "commit_epa_proposal_batch",
+    "reject_epa_proposal",
+    "set_epa_registration",
+    "start_epa_lookup"
+  ],
+  "src/lib/epaRegistrationSeed.ts": [
+    "seed_epa_registrations"
+  ],
+  "src/lib/invoicePostVersion.ts": [
+    "post_invoice",
+    "post_invoice_group"
+  ],
+  "src/lib/lotRpc.ts": [
+    "set_application_record_lots"
+  ],
+  "src/lib/marginFloors.ts": [
+    "set_product_margin_floors"
+  ],
+  "src/lib/notificationTriggers.ts": [
+    "log_failed_notification",
+    "notify_damaged_receiving",
+    "notify_saved_delivery_completion"
+  ],
+  "src/lib/offlineReceipts.ts": [
+    "process_offline_action",
+    "stage_offline_action"
+  ],
+  "src/lib/openingBalances.ts": [
+    "record_opening_balance"
+  ],
+  "src/lib/orderSalesRep.ts": [
+    "set_order_salesman"
+  ],
+  "src/lib/printStamp.ts": [
+    "stamp_job_printed"
+  ],
+  "src/lib/productBrands.ts": [
+    "upsert_parent_brand",
+    "upsert_product_brand"
+  ],
+  "src/lib/productChemistry.ts": [
+    "commit_ingredients_tab",
+    "commit_weights_tab",
+    "correct_parent_chemistry",
+    "promote_chemistry_proposal",
+    "reactivate_active_ingredient",
+    "retire_active_ingredient",
+    "save_active_ingredient",
+    "set_active_ingredient_modes",
+    "set_parent_chemistry",
+    "set_parent_cost_reference"
+  ],
+  "src/lib/productParentProposals.ts": [
+    "approve_product_parent_groups",
+    "build_product_parent_proposal",
+    "hold_product_parent_group",
+    "reject_product_parent_group"
+  ],
+  "src/lib/productParents.ts": [
+    "add_product_size",
+    "commit_parent_rate_cutover",
+    "correct_parent_rates",
+    "correct_product_parent_identity",
+    "create_product_with_parent",
+    "move_product_size",
+    "set_parent_rates",
+    "update_product_parent"
+  ],
+  "src/lib/productPricing.ts": [
+    "apply_product_cost_basis_change_set",
+    "approve_pricing_change_set",
+    "create_pricing_workbook_export",
+    "preview_product_cost_basis_changes"
+  ],
+  "src/lib/productRateLock.ts": [
+    "correct_product_rates",
+    "set_product_rate_lock"
+  ],
+  "src/lib/productSetupWorkbook.ts": [
+    "apply_product_setup",
+    "set_product_rates"
+  ],
+  "src/lib/productUseTimings.ts": [
+    "add_use_timing_option",
+    "set_use_timing_option_active"
+  ],
+  "src/lib/productVendors.ts": [
+    "link_product_vendor",
+    "unlink_product_vendor"
+  ],
+  "src/lib/productWeights.ts": [
+    "approve_liquid_density_draft",
+    "approve_weights",
+    "correct_parent_density",
+    "correct_size_net_weight",
+    "reject_liquid_density_draft",
+    "set_parent_density",
+    "set_size_net_weight",
+    "submit_liquid_density_draft"
+  ],
+  "src/lib/quoteLifecycleRpc.ts": [
+    "convert_quote_to_order",
+    "create_quote_version",
+    "restore_quote_version"
+  ],
+  "src/lib/rateReviewWorkbook.ts": [
+    "commit_rate_review"
+  ],
+  "src/lib/receiptsToCheck.ts": [
+    "close_delivery_receipt"
+  ],
+  "src/lib/supplierPricing.ts": [
+    "approve_supplier_price_import",
+    "correct_supplier_price_observation",
+    "reject_supplier_price_import",
+    "review_vendor_alias",
+    "stage_supplier_price_import",
+    "stage_vendor_alias",
+    "upsert_product_supplier_link"
+  ],
+  "src/lib/toteFill.ts": [
+    "fill_tote_from_bulk",
+    "reverse_tote_fill"
+  ],
+  "src/pages/AccountsPayable.tsx": [
+    "get_ap_dashboard_summary"
+  ],
+  "src/pages/BlendRecipes.tsx": [
+    "save_blend_recipe"
+  ],
+  "src/pages/BlendTicketDetail.tsx": [
+    "batch_approve_blend_tickets",
+    "batch_reject_blend_tickets",
+    "create_application_record_from_blend_ticket",
+    "create_invoice_from_blend_ticket",
+    "reverse_application_record",
+    "save_blend_ticket",
+    "save_blend_ticket_fields",
+    "set_blend_ticket_product_quote_price"
+  ],
+  "src/pages/BlendTickets.tsx": [
+    "batch_approve_blend_tickets",
+    "batch_reject_blend_tickets"
+  ],
+  "src/pages/CommissionPayments.tsx": [
+    "create_commission_payment",
+    "post_commission_payment",
+    "void_commission_payment"
+  ],
+  "src/pages/CustomerDetail.tsx": [
+    "duplicate_quote",
+    "save_customer"
+  ],
+  "src/pages/Customers.tsx": [
+    "assign_customers_sales_rep"
+  ],
+  "src/pages/CycleCounts.tsx": [
+    "cancel_cycle_count",
+    "complete_cycle_count",
+    "create_cycle_count",
+    "reverse_completed_cycle_count",
+    "update_cycle_count_item"
+  ],
+  "src/pages/Dashboard.tsx": [
+    "log_failed_notification"
+  ],
+  "src/pages/Deliveries.tsx": [
+    "batch_cancel_deliveries",
+    "batch_reschedule_deliveries",
+    "reassign_delivery",
+    "start_and_complete_delivery"
+  ],
+  "src/pages/DeliveryDetail.tsx": [
+    "cancel_delivery",
+    "complete_delivery",
+    "confirm_delivery",
+    "create_followup_delivery",
+    "create_invoice_for_unbilled_delivery",
+    "edit_delivery",
+    "reassign_delivery",
+    "void_delivery"
+  ],
+  "src/pages/DeliveryRemainders.tsx": [
+    "create_followup_delivery"
+  ],
+  "src/pages/DispatchBoard.tsx": [
+    "dispatch_location_with_notices"
+  ],
+  "src/pages/FieldAppSplitInvoiceEditor.tsx": [
+    "post_invoice_group",
+    "save_field_app_split_invoice"
+  ],
+  "src/pages/FieldApplicationInvoice.tsx": [
+    "confirm_job_notification_sent",
+    "delete_invoices",
+    "post_invoice",
+    "post_invoice_group",
+    "record_job_post_notifications",
+    "save_field_app_invoice",
+    "transfer_invoice_to_job",
+    "unpost_invoice",
+    "unpost_invoice_group",
+    "update_field_app_applied_info",
+    "update_field_app_invoice_billing",
+    "void_invoice"
+  ],
+  "src/pages/FieldDashboard.tsx": [
+    "save_field_crop_history"
+  ],
+  "src/pages/FieldSetup.tsx": [
+    "save_field",
+    "set_field_billing_split",
+    "set_field_boundary",
+    "set_field_override_acres"
+  ],
+  "src/pages/FieldStop.tsx": [
+    "complete_delivery",
+    "confirm_delivery"
+  ],
+  "src/pages/FieldView.tsx": [
+    "complete_job",
+    "start_job"
+  ],
+  "src/pages/Fields.tsx": [
+    "link_fields_to_parent"
+  ],
+  "src/pages/InventoryPage.tsx": [
+    "adjust_inventory",
+    "create_inventory_hold",
+    "receive_po_items"
+  ],
+  "src/pages/InvoiceDetail.tsx": [
+    "allocate_payment",
+    "apply_credit_memo_to_invoice",
+    "post_invoice",
+    "post_invoice_group",
+    "reverse_write_off",
+    "save_invoice",
+    "transfer_invoice_to_job",
+    "unpost_invoice",
+    "unpost_invoice_group",
+    "void_invoice",
+    "void_invoice_group"
+  ],
+  "src/pages/Invoices.tsx": [
+    "batch_void_invoices",
+    "delete_invoices"
+  ],
+  "src/pages/JobDetail.tsx": [
+    "assign_job_applicator",
+    "complete_job",
+    "confirm_job_notification_sent",
+    "record_job_post_notifications",
+    "record_job_pre_notifications",
+    "save_blend_recipe",
+    "save_job",
+    "start_job",
+    "transfer_job_to_invoice"
+  ],
+  "src/pages/LabelReview.tsx": [
+    "commit_label_draft",
+    "create_label_draft"
+  ],
+  "src/pages/MonthEndClose.tsx": [
+    "close_accounting_period",
+    "generate_batch_statements",
+    "reopen_accounting_period"
+  ],
+  "src/pages/NewOrder.tsx": [
+    "create_direct_order_with_credit_notice",
+    "create_rush_order"
+  ],
+  "src/pages/NewPurchaseOrder.tsx": [
+    "save_purchase_order",
+    "submit_purchase_order"
+  ],
+  "src/pages/NewVendorBill.tsx": [
+    "create_vendor_bill"
+  ],
+  "src/pages/OfficeCockpit.tsx": [
+    "get_expiring_planned_holds",
+    "post_invoice"
+  ],
+  "src/pages/OfflineWorkReview.tsx": [
+    "resolve_offline_action"
+  ],
+  "src/pages/OrderDetail.tsx": [
+    "cancel_order_with_notice",
+    "create_split_invoices_from_order",
+    "price_order",
+    "set_order_sales_tax",
+    "update_order_items",
+    "void_order"
+  ],
+  "src/pages/PaymentAllocation.tsx": [
+    "allocate_payment"
+  ],
+  "src/pages/PaymentHistory.tsx": [
+    "void_payment"
+  ],
+  "src/pages/ProductDetail.tsx": [
+    "create_label_draft"
+  ],
+  "src/pages/Products.tsx": [
+    "set_product_active"
+  ],
+  "src/pages/PurchaseOrderDetail.tsx": [
+    "cancel_purchase_order",
+    "close_purchase_order_short",
+    "receive_po_items_with_excess_notice",
+    "reverse_receiving_record",
+    "save_purchase_order",
+    "set_purchase_order_item_costs",
+    "submit_purchase_order"
+  ],
+  "src/pages/PurchaseOrders.tsx": [
+    "cancel_purchase_order"
+  ],
+  "src/pages/QuoteBuilder.tsx": [
+    "close_quote_as_applied",
+    "close_quote_as_short",
+    "create_job_from_quote_section",
+    "create_planned_holds",
+    "create_quote_from_template",
+    "draw_down_quote",
+    "revert_quote_status",
+    "rollover_quote_to_season",
+    "save_quote",
+    "save_quote_template"
+  ],
+  "src/pages/Quotes.tsx": [
+    "duplicate_quote"
+  ],
+  "src/pages/Rebates.tsx": [
+    "create_rebate_claim",
+    "delete_rebate_program",
+    "transition_rebate_claim"
+  ],
+  "src/pages/Reports.tsx": [
+    "create_commission_payment"
+  ],
+  "src/pages/Returns.tsx": [
+    "approve_return",
+    "cancel_return",
+    "create_return",
+    "issue_return_credit",
+    "receive_return",
+    "reject_return"
+  ],
+  "src/pages/SettingsPage.tsx": [
+    "admin_update_profile"
+  ],
+  "src/pages/TeamBoard.tsx": [
+    "complete_team_note"
+  ],
+  "src/pages/VendorBillDetail.tsx": [
+    "record_vendor_payment",
+    "update_vendor_bill",
+    "void_vendor_bill",
+    "void_vendor_payment"
+  ],
+  "src/pages/Vendors.tsx": [
+    "delete_vendor",
+    "reactivate_vendor",
+    "save_vendor"
+  ],
+  "src/pages/WatchdogExceptions.tsx": [
+    "dismiss_watchdog_flag"
+  ]
+}

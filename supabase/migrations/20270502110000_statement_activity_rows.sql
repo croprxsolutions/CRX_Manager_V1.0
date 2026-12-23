@@ -56,7 +56,6 @@ DECLARE
   v_inv RECORD;
   v_items jsonb;
   v_shares jsonb;
-  v_finance_cents bigint;
   v_txn_list jsonb := '[]'::jsonb;
   v_days_aged integer;
   v_description text;
@@ -227,11 +226,6 @@ BEGIN
       WHERE ii.invoice_id = v_inv.id;
     END IF;
 
-    SELECT COALESCE(sum(fc.amount_cents), 0)
-    INTO v_finance_cents
-    FROM finance_charges fc
-    WHERE fc.invoice_id = v_inv.id;
-
     -- T2.1: the rows that took this invoice from its total to its statement balance, one lever at a time (cash paid,
     -- prepay applied, write-offs, credits active at the cutoff). Each traced row is listed; whatever a lever's rows do
     -- not explain (a hand-edited or Chem Man-imported amount; a legacy payments row has no invoice) is ONE undated
@@ -240,22 +234,24 @@ BEGIN
       -- Dated like the running statement: the payment date, else the Chicago day the payment was recorded.
       SELECT 'paid' AS lever, 'payment' AS kind,
         COALESCE(a.payment_date, (a.created_at AT TIME ZONE 'America/Chicago')::date) AS d,
-        COALESCE(n.cn, n.rn) AS ref,
+        COALESCE(n.cn, CASE WHEN a.payment_method = 'check' THEN n.rc ELSE n.rn END) AS ref,
         -- One "#" whichever screen saved the check: Record Payment fills check_number, Invoice Detail only the reference.
         'Payment received: ' || CASE
           WHEN n.cn IS NOT NULL THEN 'Check #' || n.cn
-          WHEN a.payment_method = 'check' AND n.rn IS NOT NULL THEN 'Check #' || n.rn
+          WHEN a.payment_method = 'check' AND n.rc IS NOT NULL THEN 'Check #' || n.rc
           WHEN a.payment_method = 'ach' THEN 'ACH'
           ELSE initcap(replace(COALESCE(a.payment_method, 'other'), '_', ' ')) END AS descr,
         -sum(l.amount_cents)::bigint AS cents, 1 AS rnk, a.created_at AS ca, a.id AS sort_id
       FROM invoice_line_allocations l
       JOIN allocation_sets a ON a.id = l.allocation_set_id
-      -- Check number and reference as printed: trimmed, one leading "#" dropped ("# 7788" -> "7788"), blank -> NULL.
+      -- As printed, blank -> NULL: a check number (cn), or a check's reference (rc), loses every leading "#" and space
+      -- ("##7788", "# 7788" -> "7788"); any other reference (rn: ACH, wire) is only trimmed ("#ACH-397" stays).
       CROSS JOIN LATERAL (SELECT
-        NULLIF(btrim(regexp_replace(btrim(a.check_number), '^#', '')), '') AS cn,
-        NULLIF(btrim(regexp_replace(btrim(a.reference_number), '^#', '')), '') AS rn) n
+        NULLIF(regexp_replace(btrim(a.check_number), '^[#[:space:]]+', ''), '') AS cn,
+        NULLIF(regexp_replace(btrim(a.reference_number), '^[#[:space:]]+', ''), '') AS rc,
+        NULLIF(btrim(a.reference_number), '') AS rn) n
       WHERE l.invoice_id = v_inv.id AND a.is_active AND a.entity_type = 'payment'
-      GROUP BY a.id, n.cn, n.rn
+      GROUP BY a.id, n.cn, n.rc, n.rn
       UNION ALL
       SELECT 'prepay', 'prepay', (pa.applied_at AT TIME ZONE 'America/Chicago')::date, NULL, 'Prepayment applied',
         -pa.applied_amount_cents, 2, pa.applied_at, pa.id
@@ -279,13 +275,13 @@ BEGIN
       WHERE wo.invoice_id = v_inv.id AND wo.reversed_at IS NULL
       UNION ALL
       -- A returned check puts back what it paid, in cash (paid lever) and through its prepay (prepay lever).
-      -- Its reference is normalised like a payment's (the return keeps the check's "#7788" as typed).
+      -- Its reference is normalised like a check's (the return keeps the check's "#7788" as typed).
       SELECT CASE WHEN r.line_kind = 'invoice_payment' THEN 'paid' ELSE 'prepay' END, 'returned_check', mr.entry_date,
         n.rn, 'Returned check' || COALESCE(' #' || n.rn, ''),
         sum(r.amount_cents)::bigint, 5, mr.created_at, mr.id
       FROM money_reversal_lines r
       JOIN money_reversals mr ON mr.id = r.reversal_id
-      CROSS JOIN LATERAL (SELECT NULLIF(btrim(regexp_replace(btrim(mr.reference), '^#', '')), '') AS rn) n
+      CROSS JOIN LATERAL (SELECT NULLIF(regexp_replace(btrim(mr.reference), '^[#[:space:]]+', ''), '') AS rn) n
       WHERE r.invoice_id = v_inv.id AND mr.kind = 'returned_check' AND r.line_kind IN ('invoice_payment', 'prepay_application')
       GROUP BY r.line_kind, mr.id, n.rn
     ), act AS (
@@ -335,7 +331,10 @@ BEGIN
       'balance_cents', v_inv.statement_balance_cents,
       'items', v_items,
       'shares', v_shares,
-      'finance_charge_cents', v_finance_cents,
+      -- T2.1: finance_charges.invoice_id is the charge's own generated invoice (every writer since 20260218200000), so
+      -- the only charge "linked" to an invoice is the invoice itself: listing it again under that invoice repeated its
+      -- whole amount. Always 0 now; the key stays so the payload keeps its shape.
+      'finance_charge_cents', 0::bigint,
       'net_due_cents', v_inv.statement_balance_cents,
       'activity', v_activity,
       'price_per_acre', CASE

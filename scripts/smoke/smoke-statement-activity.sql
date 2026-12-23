@@ -24,7 +24,7 @@ DECLARE
   v_r_customer uuid; v_r uuid; v_set_r uuid;
   v_q_customer uuid; v_q uuid;
   v_field uuid; v_prod uuid; v_pricing jsonb; v_group uuid;
-  v_set_q uuid;
+  v_set_q uuid; v_fc_customer uuid; v_fc uuid;
   v_j1a uuid; v_j1b uuid; v_lg uuid; v_lo uuid; v_lgi uuid; v_sp uuid;
   v_e_customer uuid; v_e uuid;
   r jsonb;
@@ -32,6 +32,7 @@ DECLARE
   v_txn jsonb;
   v_got text;
   v_bad text;
+  v_age_n bigint; v_age_bad bigint; v_age_old bigint; v_ag_customer uuid;
 BEGIN
   SELECT id INTO v_admin FROM public.profiles WHERE role = 'admin' AND is_active ORDER BY created_at LIMIT 1;
   SELECT id INTO v_rep FROM public.profiles WHERE role = 'sales_rep' AND is_active ORDER BY created_at LIMIT 1;
@@ -335,8 +336,9 @@ BEGIN
     RAISE EXCEPTION 'SMOKE_FAIL: R activity % balance %', v_got, v_txn ->> 'balance_cents';
   END IF;
 
-  -- Q (its own customer): a check saved as "#7788" prints one "#"; a check saved with only a reference "# ZZ9911" (as
-  -- Invoice Detail saves it) prints "Check #ZZ9911", the same words; `reference` comes back trimmed without the "#". (A payment with no payment date cannot be built:
+  -- Q (its own customer): a check saved as "#7788" or "##5566" prints one "#"; a check saved with only a reference
+  -- "# ZZ9911" (as Invoice Detail saves it) prints "Check #ZZ9911", the same words; a check's `reference` comes back
+  -- without any leading "#". An ACH reference "#ACH-397" is not a check number and is kept as saved. (A payment with no payment date cannot be built:
   -- allocation_sets_payment_has_date, validated since 20270224120000, refuses one; the fallback is defensive.)
   INSERT INTO public.customers (farm_name, account_number, is_active)
   VALUES ('ZZ Test Farms (fake) checks ' || v_suffix, 'ZZ-FAKE-Q-' || v_suffix, true)
@@ -353,6 +355,14 @@ BEGIN
          p_reference_number => '# ZZ9911' || v_suffix, p_check_number => NULL, p_payment_date => v_today, p_notes => NULL,
          p_allocations => jsonb_build_array(jsonb_build_object('invoice_id', v_q, 'amount_cents', 5000)),
          p_performed_by => v_admin, p_idempotency_key => 'zz-act-q2-' || v_suffix);
+  r := public.allocate_payment(p_customer_id => v_q_customer, p_total_cents => 2000, p_payment_method => 'check',
+         p_reference_number => NULL, p_check_number => '##5566' || v_suffix, p_payment_date => v_today, p_notes => NULL,
+         p_allocations => jsonb_build_array(jsonb_build_object('invoice_id', v_q, 'amount_cents', 2000)),
+         p_performed_by => v_admin, p_idempotency_key => 'zz-act-q4-' || v_suffix);
+  r := public.allocate_payment(p_customer_id => v_q_customer, p_total_cents => 1000, p_payment_method => 'ach',
+         p_reference_number => '#ACH-397' || v_suffix, p_check_number => NULL, p_payment_date => v_today, p_notes => NULL,
+         p_allocations => jsonb_build_array(jsonb_build_object('invoice_id', v_q, 'amount_cents', 1000)),
+         p_performed_by => v_admin, p_idempotency_key => 'zz-act-q5-' || v_suffix);
   -- The "#7788" check comes back: the return keeps "#7788" as its reference and prints one "#" too.
   SELECT a.id INTO v_set_q FROM public.allocation_sets a
    WHERE a.entity_type = 'payment' AND a.customer_id = v_q_customer AND a.check_number = '#7788' || v_suffix;
@@ -360,13 +370,34 @@ BEGIN
   v_stmt := public.get_detailed_statement_data(v_q_customer, v_today, 'summary');
   SELECT t INTO v_txn FROM jsonb_array_elements(v_stmt -> 'transactions') t WHERE t ->> 'invoice_number' = 'ZZ-Q-' || v_suffix;
   SELECT string_agg(x ->> 'amount_cents' || ' ' || (x ->> 'description') || ' [' || COALESCE(x ->> 'reference', 'none')
-                    || '] ' || COALESCE(x ->> 'date', 'undated') || ' ' || (x ->> 'is_summary'), '; ' ORDER BY x ->> 'description')
+                    || '] ' || COALESCE(x ->> 'date', 'undated') || ' ' || (x ->> 'is_summary'), '; ' ORDER BY x ->> 'description' COLLATE "C")
     INTO v_got FROM jsonb_array_elements(v_txn -> 'activity') x;
-  IF v_got IS DISTINCT FROM '-10000 Payment received: Check #7788' || v_suffix || ' [7788' || v_suffix || '] ' || v_today || ' false; '
+  IF v_got IS DISTINCT FROM '-1000 Payment received: ACH [#ACH-397' || v_suffix || '] ' || v_today || ' false; '
+                            || '-2000 Payment received: Check #5566' || v_suffix || ' [5566' || v_suffix || '] ' || v_today || ' false; '
+                            || '-10000 Payment received: Check #7788' || v_suffix || ' [7788' || v_suffix || '] ' || v_today || ' false; '
                             || '-5000 Payment received: Check #ZZ9911' || v_suffix || ' [ZZ9911' || v_suffix || '] ' || v_today || ' false; '
                             || '10000 Returned check #7788' || v_suffix || ' [7788' || v_suffix || '] ' || v_today || ' false'
-     OR (v_txn ->> 'balance_cents')::bigint <> 45000 THEN
+     OR (v_txn ->> 'balance_cents')::bigint <> 42000 THEN
     RAISE EXCEPTION 'SMOKE_FAIL: Q check labels % balance %', v_got, v_txn ->> 'balance_cents';
+  END IF;
+
+  -- FC (its own customer): a finance charge as the writer builds it (a misc_charge invoice, its finance_charges row
+  -- linked to that same invoice; finance_charges.invoice_id is always the charge's own invoice) does not list its own
+  -- amount again: finance_charge_cents 0, Net Due = its balance.
+  INSERT INTO public.customers (farm_name, account_number, is_active)
+  VALUES ('ZZ Test Farms (fake) finance charge ' || v_suffix, 'ZZ-FAKE-FC-' || v_suffix, true)
+  RETURNING id INTO v_fc_customer;
+  INSERT INTO public.invoices (invoice_number, customer_id, invoice_type, status, invoice_date, due_date, total_amount_cents, created_by)
+  VALUES ('ZZ-FIN-' || v_suffix, v_fc_customer, 'misc_charge', 'draft', v_today - 5, v_today + 25, 1500, v_admin)
+  RETURNING id INTO v_fc;
+  INSERT INTO public.finance_charges (customer_id, invoice_id, amount_cents, charge_rate, base_amount_cents, period_start, period_end, created_by)
+  VALUES (v_fc_customer, v_fc, 1500, 18, 100000, v_today - 35, v_today - 5, v_admin);
+  UPDATE public.invoices SET status = 'posted', posted_at = now() WHERE id = v_fc;
+  v_stmt := public.get_detailed_statement_data(v_fc_customer, v_today, 'summary');
+  SELECT t INTO v_txn FROM jsonb_array_elements(v_stmt -> 'transactions') t WHERE t ->> 'invoice_number' = 'ZZ-FIN-' || v_suffix;
+  IF v_txn IS NULL OR (v_txn ->> 'finance_charge_cents')::bigint <> 0
+     OR (v_txn ->> 'net_due_cents')::bigint <> 1500 OR (v_txn ->> 'balance_cents')::bigint <> 1500 THEN
+    RAISE EXCEPTION 'SMOKE_FAIL: FC a finance-charge invoice lists its own charge: %', v_txn;
   END IF;
 
   -- J: shares on a statement are only its own customer's (Taha, 2026-12-23).
@@ -515,6 +546,40 @@ BEGIN
   v_stmt := public.get_detailed_statement_data(v_e_customer, v_today, 'summary');
   IF jsonb_array_length(v_stmt -> 'transactions') <> 0 OR (v_stmt ->> 'outstanding_balance_cents')::bigint <> 0 THEN
     RAISE EXCEPTION 'SMOKE_FAIL: an invoice paid in full by its early-pay discount is still on the statement: %', v_stmt -> 'transactions';
+  END IF;
+
+  -- AGING (every customer this smoke built): the five aging buckets add up exactly to outstanding_balance_cents, which
+  -- the PDF now requires before it prints. Both sum the same invoices' statement balances, and the buckets cover every
+  -- day count (not yet due counts as current). Customer AG adds one invoice per bucket so every bucket is exercised.
+  -- (misc_charge keeps its typed total in this chain; an itemless chemical_sale here came back totalled 0.)
+  INSERT INTO public.customers (farm_name, account_number, is_active)
+  VALUES ('ZZ Test Farms (fake) aging ' || v_suffix, 'ZZ-FAKE-AG-' || v_suffix, true)
+  RETURNING id INTO v_ag_customer;
+  INSERT INTO public.invoices (invoice_number, customer_id, invoice_type, status, invoice_date, due_date, total_amount_cents, created_by)
+  VALUES ('ZZ-AG1-' || v_suffix, v_ag_customer, 'misc_charge', 'draft', v_today - 2, v_today + 28, 101, v_admin),
+         ('ZZ-AG2-' || v_suffix, v_ag_customer, 'misc_charge', 'draft', v_today - 75, v_today - 45, 202, v_admin),
+         ('ZZ-AG3-' || v_suffix, v_ag_customer, 'misc_charge', 'draft', v_today - 105, v_today - 75, 303, v_admin),
+         ('ZZ-AG4-' || v_suffix, v_ag_customer, 'misc_charge', 'draft', v_today - 130, v_today - 100, 404, v_admin),
+         ('ZZ-AG5-' || v_suffix, v_ag_customer, 'misc_charge', 'draft', v_today - 230, v_today - 200, 505, v_admin);
+  UPDATE public.invoices SET status = 'posted', posted_at = now() WHERE customer_id = v_ag_customer;
+  v_stmt := public.get_detailed_statement_data(v_ag_customer, v_today, 'summary');
+  IF v_stmt -> 'aging' IS DISTINCT FROM jsonb_build_object('current_cents', 101, 'days_30_cents', 202, 'days_60_cents', 303,
+                                                           'days_90_cents', 404, 'over_120_cents', 505)
+     OR (v_stmt ->> 'outstanding_balance_cents')::bigint <> 1515 THEN
+    RAISE EXCEPTION 'SMOKE_FAIL: AG one invoice per bucket: % outstanding %', v_stmt -> 'aging', v_stmt ->> 'outstanding_balance_cents';
+  END IF;
+  SELECT count(*),
+         count(*) FILTER (WHERE (x.s -> 'aging' ->> 'current_cents')::bigint + (x.s -> 'aging' ->> 'days_30_cents')::bigint
+                                + (x.s -> 'aging' ->> 'days_60_cents')::bigint + (x.s -> 'aging' ->> 'days_90_cents')::bigint
+                                + (x.s -> 'aging' ->> 'over_120_cents')::bigint
+                                IS DISTINCT FROM (x.s ->> 'outstanding_balance_cents')::bigint),
+         COALESCE(sum((x.s -> 'aging' ->> 'days_30_cents')::bigint + (x.s -> 'aging' ->> 'days_60_cents')::bigint
+                      + (x.s -> 'aging' ->> 'days_90_cents')::bigint + (x.s -> 'aging' ->> 'over_120_cents')::bigint), 0)
+    INTO v_age_n, v_age_bad, v_age_old
+    FROM (SELECT public.get_detailed_statement_data(c.id, v_today, 'summary') AS s
+            FROM public.customers c WHERE c.account_number LIKE 'ZZ-FAKE-%' || v_suffix) x;
+  IF v_age_n <> 12 OR v_age_bad <> 0 OR v_age_old <= 0 THEN
+    RAISE EXCEPTION 'SMOKE_FAIL: AGING buckets vs outstanding: % customers, % mismatched, % past current', v_age_n, v_age_bad, v_age_old;
   END IF;
 
   -- Reps are refused every customer's statement, another rep's included, as before.

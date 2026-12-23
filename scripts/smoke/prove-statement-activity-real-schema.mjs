@@ -101,7 +101,7 @@ try {
 
   const after = outcome(SMOKE);
   assert.equal(after, 'SMOKE_PASS_ROLLBACK', `smoke-statement-activity after the apply: ${after}`);
-  console.log('PASS smoke-statement-activity: A+B one check, C, D, L+M returned prepay, F, G and N summary rows, H, past-dated credit, R one returned-check row for a check that paid R in cash and prepay; Q check and returned-check labels; J1 split job own share only, J2 two-grower invoice shares and grower_names [], J3 one-payer own share; no job key; E real early-pay discount; invariant on every row; void absent; opening balance; amount due; rep refused');
+  console.log('PASS smoke-statement-activity: A+B one check, C, D, L+M returned prepay, F, G and N summary rows, H, past-dated credit, R one returned-check row for a check that paid R in cash and prepay; Q check and returned-check labels (##, ACH kept); FC no self-listed finance charge; AG aging buckets = outstanding for every smoke customer; J1 split job own share only, J2 two-grower invoice shares and grower_names [], J3 one-payer own share; no job key; E real early-pay discount; invariant on every row; void absent; opening balance; amount due; rep refused');
 
   const { p: now, shares } = payload();
   const rowA = (p) => p.transactions.find((t) => t.invoice_number.startsWith('ZZ-A-'));

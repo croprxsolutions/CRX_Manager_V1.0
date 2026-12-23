@@ -6,7 +6,9 @@
 -- POST-APPLY: this DO block runs directly through run-smoke.mjs.
 --
 -- Proves an overdue-only customer is included in the month-end batch, a linked
--- finance charge remains visible but is not added twice, and unapplied credit
+-- finance charge is counted once (since 20270502110000 finance_charge_cents is 0:
+-- the charge is linked only to its own invoice, so listing it again repeated that
+-- invoice's own amount), and unapplied credit
 -- memos are disclosed separately from gross positive invoices.
 
 DO $smoke$
@@ -250,10 +252,10 @@ BEGIN
     RAISE EXCEPTION 'SMOKE_FAIL: finance-charge invoice is missing from detailed statement';
   END IF;
   IF (v_charge_txn->>'balance_cents')::bigint IS DISTINCT FROM 1500
-     OR (v_charge_txn->>'finance_charge_cents')::bigint IS DISTINCT FROM 1500
+     OR (v_charge_txn->>'finance_charge_cents')::bigint IS DISTINCT FROM 0
      OR (v_charge_txn->>'net_due_cents')::bigint IS DISTINCT FROM 1500 THEN
     RAISE EXCEPTION
-      'SMOKE_FAIL: finance charge balance/metadata/net = %/%/% (expected 1500/1500/1500)',
+      'SMOKE_FAIL: finance charge balance/metadata/net = %/%/% (expected 1500/0/1500)',
       v_charge_txn->>'balance_cents',
       v_charge_txn->>'finance_charge_cents',
       v_charge_txn->>'net_due_cents';

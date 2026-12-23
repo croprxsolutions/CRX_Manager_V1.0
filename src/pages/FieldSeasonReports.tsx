@@ -20,7 +20,7 @@ export default function FieldSeasonReports() {
   );
   return (
     <div className="space-y-5">
-      <PageHeader large title="Season" accent="Reports" subtitle="What went into each field load, and whose product it was" />
+      <PageHeader large title="Season" accent="Reports" subtitle="What went into each field load, and whose product it was. From and To go by the day a load was mixed or entered, not the day it was sprayed." />
       <FieldBlendReport season={season} seasonPicker={seasonPicker} dates={dates} onDates={setDates} />
     </div>
   );

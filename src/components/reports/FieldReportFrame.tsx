@@ -86,18 +86,25 @@ function downloadCsv<T>({ state, title, scope, columns, rows, notes }: FieldRepo
   exportToCSV(lines, columns.map(({ key, header }) => ({ key, header })), `${title} ${scope}`.toLowerCase().replace(/[^a-z0-9]+/g, '_'));
 }
 
+function Notes({ notes }: { notes: string[] }) {
+  return (
+    <Card>
+      <h2 className="font-heading text-lg font-bold text-nav-dark">How to read these numbers</h2>
+      <ul className="mt-2 list-disc space-y-1 pl-5 text-sm text-secondary">{notes.map((note) => <li key={note}>{note}</li>)}</ul>
+    </Card>
+  );
+}
+
 function LoadedReport<T>(props: FieldReportFrameProps<T>) {
   const { state, title, icon, rows, columns, renderers, phoneRow, summary, notes, empty } = props;
-  if (rows.length === 0) return <Card><EmptyState icon={icon} title={empty.title} description={empty.description} /></Card>;
+  // The notes stay on an empty report: they say what is left out, which may be why it is empty.
+  if (rows.length === 0) return <><Card><EmptyState icon={icon} title={empty.title} description={empty.description} /></Card><Notes notes={notes} /></>;
   const tableColumns = columns.map((c): Column<Record<string, unknown>> => ({
     key: c.key, header: c.header, className: align(c), render: (row) => (renderers?.[c.key] ?? c.text)(row as T),
   }));
   return (
     <>
-      <Card>
-        <h2 className="font-heading text-lg font-bold text-nav-dark">How to read these numbers</h2>
-        <ul className="mt-2 list-disc space-y-1 pl-5 text-sm text-secondary">{notes.map((note) => <li key={note}>{note}</li>)}</ul>
-      </Card>
+      <Notes notes={notes} />
       <SectionCard id="field-report-lines" icon={icon} title={title}>
         <div className="space-y-3 p-4 sm:p-5">
           <p className="text-sm font-semibold text-nav-dark">{summary}</p>

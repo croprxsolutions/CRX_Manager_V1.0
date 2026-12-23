@@ -33,9 +33,10 @@ function setDeniedPages(pages: string) {
     UPDATE public.profiles SET denied_pages = ${pages} WHERE id = '${rep}'; COMMIT;`);
 }
 
-/** Moves only this test's own invented jobs out of the season, by their job numbers. */
+/** Moves only this test's own jobs out of the season: its job numbers, on its invented farms. */
 const clearSeason = () => localSql(`BEGIN; SET LOCAL session_replication_role = replica;
-  UPDATE public.jobs SET season = 2000 WHERE season = ${SEASON} AND job_number ~ '^(AIR|GROUND|DONE)-[0-9A-F]{6}$'; COMMIT;`);
+  UPDATE public.jobs SET season = 2000 WHERE season = ${SEASON} AND job_number ~ '^(AIR|GROUND|DONE)-[0-9A-F]{6}$'
+    AND customer_id IN (SELECT id FROM public.customers WHERE farm_name ~ '^Invented (Farm|Neighbor) [0-9A-F]{6}$'); COMMIT;`);
 
 function makeData() {
   const admin = person('TEST');
@@ -187,7 +188,7 @@ test('sales rep: phone, tablet and computer widths, dates and refusal', async ({
   const summary = page.getByText(SUMMARY);
   await expect(summary).toBeVisible();
   await expect(page.getByRole('row').filter({ hasText: `Invented Adjuvant ${tag}` })).toContainText(`South ${tag}`);
-  await expect(page.getByRole('row').filter({ hasText: `Invented Spare Rig ${tag}` })).toContainText('No spraying logged');
+  await expect(page.getByRole('row').filter({ hasText: `Invented Spare Rig ${tag}` })).toContainText('No spraying logged from this load');
   for (const width of [360, 390, 430, 820, 1180, 1440]) {
     await page.setViewportSize({ width, height: 900 });
     await expect(summary).toBeVisible();

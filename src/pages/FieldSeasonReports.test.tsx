@@ -23,11 +23,11 @@ describe('FieldSeasonReports', () => {
     expect(await screen.findByText(SUMMARY)).toBeInTheDocument();
     const table = within(screen.getByRole('table'));
     expect(table.getByText('Customer supplied')).toBeInTheDocument();
-    expect(table.getByText('No spraying logged')).toBeInTheDocument();
+    expect(table.getByText('No spraying logged from this load')).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Download CSV' }));
     const [lines, columns, filename] = exportToCSV.mock.calls[0];
     expect(lines.slice(0, 4)).toEqual([
-      expect.objectContaining({ jobs: 'JOB-1', product: 'Herbicide A', amount: '10.12345', source: 'Customer supplied', work: 'No spraying logged' }), {},
+      expect.objectContaining({ jobs: 'JOB-1', product: 'Herbicide A', amount: '10.12345', source: 'Customer supplied', work: 'No spraying logged from this load' }), {},
       { date: expect.stringMatching(new RegExp(`^Blend report · Season ${computeSeason()} · All dates · Figures read \\d`)) }, { date: 'How to read these numbers' },
     ]);
     expect(columns).toHaveLength(10);
@@ -38,6 +38,7 @@ describe('FieldSeasonReports', () => {
     answer([]);
     render(<FieldSeasonReports />);
     expect(await screen.findByText('No field loads found')).toBeInTheDocument();
+    expect(screen.getByText(/A product corrected to zero is not listed/)).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Print' })).toBeDisabled();
     expect(screen.getByRole('button', { name: 'Download CSV' })).toBeDisabled();
     fireEvent.click(screen.getByRole('button', { name: new RegExp(String(computeSeason())) }));

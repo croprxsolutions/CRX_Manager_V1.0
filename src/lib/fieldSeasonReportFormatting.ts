@@ -4,13 +4,14 @@ import type { BlendReportRow } from './fieldSeasonReportsApi';
 export const reportDate = (day: string) =>
   parseLocalDate(day).toLocaleDateString('en-US', { month: '2-digit', day: '2-digit', year: 'numeric' });
 
-const amountText = (amount: number) => amount.toLocaleString('en-US', { maximumFractionDigits: 4 });
+/** A trace amount says so, never a flat 0. */
+const amountText = (amount: number) =>
+  (amount > 0 && amount < 0.00005 ? 'under 0.0001' : amount.toLocaleString('en-US', { maximumFractionDigits: 4 }));
 
-/** Rounded by way of millionths, so a stored 1.005 shows 1.01 and never a floating-point 1.00. */
 const acresText = (acres: number) =>
-  (Math.round(Math.round(acres * 1_000_000) / 10_000) / 100).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  acres.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 
-/** Enough of the load's id to tell its lines from another load's. */
+/** Starts with the 6-character tank code the crew sees; two more keep a season's loads apart. */
 export const blendLoadText = (row: BlendReportRow) => row.load_id.slice(0, 8).toUpperCase();
 
 export const blendJobsText = (row: BlendReportRow) => row.jobs.map((j) => j.job_number).join(', ');
@@ -24,7 +25,8 @@ export function blendSourceText(row: BlendReportRow): string {
   return row.customer_supplied ? 'Customer supplied' : row.sourced_from ?? 'Vendor name missing';
 }
 
-export const NO_WORK = 'No spraying logged';
+/** A pass saved without this load, or that used only what was carried out of it, is on file but not here. */
+export const NO_WORK = 'No spraying logged from this load';
 export const blendWorkText = (row: BlendReportRow) => row.work
   // Two jobs on one load can both have a "North", so each field then names its job.
   .map((w) => `${row.jobs.length > 1 ? `${w.job_number} ` : ''}${w.field_name ?? 'No field recorded'} ${reportDate(w.spray_date)}, ${acresText(w.acres)} ac`).join('; ') || NO_WORK;

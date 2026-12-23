@@ -244,7 +244,7 @@ for (const [name, make] of [['Blend Recipes', recipes], ['New Delivery', deliver
       await expect.poll(s.records).toEqual([s.expected('five')]);
       await page.unroute(s.rpc);
       await s.open();
-      await expect(page.getByText(MAYBE)).toBeVisible();
+      await expect(page.getByText(MAYBE)).toBeInViewport();
       await shot(page, 'b5-may-have-gone-through');
 
       // Other content asks first, and "no" saves nothing.
@@ -259,7 +259,7 @@ for (const [name, make] of [['Blend Recipes', recipes], ['New Delivery', deliver
 
       await page.unroute(LOOKUP);
       await s.open();
-      await expect(page.getByText(/went through/)).toBeVisible();
+      await expect(page.getByText(/went through/)).toBeInViewport();
       await shot(page, 'b5-went-through');
       await s.fill('five');
       await s.save().click();

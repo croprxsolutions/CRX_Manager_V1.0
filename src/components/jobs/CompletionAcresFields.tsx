@@ -23,6 +23,11 @@ export default function CompletionAcresFields({ acres }: { acres: CompletionAcre
         <h3 id={`${base}-title`} className="text-sm font-semibold text-nav-dark">Acres sprayed</h3>
         <p className="text-xs text-secondary">The spray record, stock and bill use these acres.</p>
       </div>
+      {acres.draft === 'replaced' && (
+        <p className="p-2.5 rounded-lg bg-amber-50 text-xs text-nav-dark">
+          This job or its logged acres changed since you last had this form open, so the acres you typed were replaced.
+        </p>
+      )}
       {review.unassigned > 0 && (
         <p className="p-2.5 rounded-lg bg-amber-50 text-xs text-nav-dark">
           {formatCompletionAcres(review.unassigned)} logged acres are not tied to a field on this job. Enter the acres for each field.

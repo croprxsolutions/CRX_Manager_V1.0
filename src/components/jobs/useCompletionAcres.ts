@@ -8,14 +8,15 @@ import {
   type CheckedAcres, type CompletionReview, type TypedAcres,
 } from './completionAcres';
 
-/** The job changed after the form read it: the new figures are on screen, nothing more was sent. */
-export class CompletionReviewChangedError extends Error {}
+/** The job is not the one the form showed: nothing more was sent. `closed`: it is finished or cancelled, so the form is over. */
+export class CompletionReviewChangedError extends Error {
+  constructor(message: string, readonly closed = false) { super(message); }
+}
 
 export interface CompletionAttempt {
   startedHere: boolean;
-  foundCompleted: boolean;
-  /** The job version the acres were checked against; null for an applicator. */
-  updatedAt: string | null;
+  /** The job was already finished when this try began: it asks for the result of an earlier try. */
+  foundFinished: boolean;
 }
 
 const REVIEW_CHANGED_MESSAGE =
@@ -25,7 +26,7 @@ const REVIEW_CHANGED_MESSAGE =
  * What the Complete Job form shows and confirms (#3269). The caller renders `review` with CompletionAcresFields and calls
  * `prepare` right before complete_job, so the acres sent are the ones reviewed against the job as it is now.
  */
-export function useCompletionAcres(jobId: string | undefined, canReadJob: boolean) {
+export function useCompletionAcres(jobId: string | undefined, office: boolean) {
   const [review, setReview] = useState<CompletionReview | null>(null);
   const [typed, setTyped] = useState<TypedAcres>({});
   const [failure, setFailure] = useState<string | null>(null);
@@ -33,75 +34,72 @@ export function useCompletionAcres(jobId: string | undefined, canReadJob: boolea
   // One number per read: a late answer from an earlier opening is dropped.
   const readRef = useRef(0);
   const reviewRef = useRef<CompletionReview | null>(null);
-  // This form's own Start / Complete went out: a job found in progress is then ours, and an applicator whose access
-  // ended with the job can still ask for the saved result of a completion whose reply was lost.
+  // This form's own Start / Complete went out, so a job found in progress / finished may be its own doing.
   const startSentRef = useRef(false);
-  const startedRef = useRef(false);
   const completeSentRef = useRef(false);
+  const touchedRef = useRef(false);
+  /** On reopening: the acres typed before are still here, or the job changed and they were replaced. */
+  const [draft, setDraft] = useState<'kept' | 'replaced' | null>(null);
 
-  const install = useCallback((next: CompletionReview, keepTyped: boolean) => {
-    const kept = keepTyped && reviewRef.current?.signature === next.signature;
+  /** Typed acres stay while the job still matches what they were typed against. */
+  const install = useCallback((next: CompletionReview) => {
+    const kept = reviewRef.current?.signature === next.signature;
     reviewRef.current = next;
     setReview(next);
     if (!kept) {
       setTyped(suggestAcres(next));
       setShowErrors(false);
+      touchedRef.current = false;
     }
+    return kept;
   }, []);
 
-  /** Opening the form, or Try again. Typed acres stay while the job still matches what they were typed against. */
+  /** Opening the form, or Try again. */
   const load = useCallback(async () => {
     if (!jobId) return;
     const read = ++readRef.current;
     setFailure(null);
     setReview(null);
+    setDraft(null);
     try {
-      const next = await readCompletionReview(jobId, canReadJob);
-      if (readRef.current === read) install(next, true);
+      const next = await readCompletionReview(jobId, office);
+      if (readRef.current !== read) return;
+      const touched = touchedRef.current;
+      const kept = install(next);
+      setDraft(touched ? (kept ? 'kept' : 'replaced') : null);
     } catch (err) {
       if (readRef.current !== read) return;
       Sentry.captureException(toSentryError(err), { extra: { context: 'completion_acres' } });
       setFailure(err instanceof CompletionAcresUnreadableError ? err.message : `The acres could not be loaded. ${sanitizeError(err)}`);
     }
-  }, [jobId, canReadJob, install]);
+  }, [jobId, office, install]);
 
-  /** The job now. Throws when it no longer matches what is on screen, unless it is already completed (a retry). */
-  const recheck = useCallback(async (): Promise<CompletionReview> => {
+  /** The job now. Throws when it is not the job on screen; a finished one passes only after this form sent a completion. */
+  const recheck = async (): Promise<CompletionReview> => {
     const read = ++readRef.current;
-    const next = await readCompletionReview(jobId!, canReadJob);
-    if (next.status === 'completed') return next;
+    const next = await readCompletionReview(jobId!, office);
+    if (next.status !== 'scheduled' && next.status !== 'in_progress') {
+      if (completeSentRef.current && next.status !== 'cancelled') return next;
+      throw new CompletionReviewChangedError(`This job is already ${next.status}. Nothing was completed here.`, true);
+    }
     const shown = reviewRef.current;
-    const ownStart = startSentRef.current && next.status === 'in_progress';
-    if (next.signature !== shown?.signature || (next.status !== shown.status && !ownStart)) {
-      if (readRef.current === read) install(next, false);
-      throw new CompletionReviewChangedError(REVIEW_CHANGED_MESSAGE);
-    }
+    // This form's own Start moves the status and the version; from then on both must hold still again.
+    const ownStart = startSentRef.current && shown?.status === 'scheduled' && next.status === 'in_progress';
+    const same = next.signature === shown?.signature && (ownStart || (next.status === shown.status && next.updatedAt === shown.updatedAt));
+    if (readRef.current === read) install(next);
+    if (!same) throw new CompletionReviewChangedError(REVIEW_CHANGED_MESSAGE);
     return next;
-  }, [jobId, canReadJob, install]);
-
-  /** An applicator's own completion went out and the job can no longer be read: only its saved result is asked for. */
-  const recheckOrResend = async (): Promise<CompletionReview | null> => {
-    try {
-      return await recheck();
-    } catch (err) {
-      if (!canReadJob && completeSentRef.current && err instanceof CompletionAcresUnreadableError) return null;
-      throw err;
-    }
   };
 
   /**
    * Everything between the confirm and complete_job: compare the job with the form, start it when it is still scheduled,
-   * compare again. Fills `attempt` as it goes, so a failure can say what already happened. False: the operator left.
+   * compare again. Returns the job version the acres were checked against. Fills `attempt` as it goes, so a failure can
+   * say what already happened. Leaving the page does not stop it: the person confirmed, and half done is worse.
    */
-  const prepare = async (
-    attempt: CompletionAttempt, screenStatus: string, start: () => Promise<void>, stillHere: () => boolean,
-  ): Promise<boolean> => {
-    let now = await recheckOrResend();
-    if (!stillHere()) return false;
-    attempt.foundCompleted = now?.status === 'completed';
-    // An applicator cannot read the jobs row: fall back to the screen's status, unless this form already started the job.
-    const statusNow = now?.status ?? (startedRef.current ? 'in_progress' : screenStatus);
-    if (now && statusNow === 'scheduled') {
+  const prepare = async (attempt: CompletionAttempt, start: () => Promise<void>): Promise<string> => {
+    let now = await recheck();
+    attempt.foundFinished = now.status !== 'scheduled' && now.status !== 'in_progress';
+    if (now.status === 'scheduled') {
       startSentRef.current = true;
       try {
         await start();
@@ -109,33 +107,35 @@ export function useCompletionAcres(jobId: string | undefined, canReadJob: boolea
         if (isDefinitiveRpcRejection(err)) startSentRef.current = false;
         throw err;
       }
-      startedRef.current = true;
       attempt.startedHere = true;
       now = await recheck();
-      if (!stillHere()) return false;
     }
-    attempt.updatedAt = now?.updatedAt ?? null;
     completeSentRef.current = true;
-    return true;
+    return now.updatedAt;
   };
 
   const checked = useMemo<CheckedAcres | null>(() => (review ? checkAcres(review, typed) : null), [review, typed]);
-  const suggested = useMemo(() => (review ? suggestAcres(review) : null), [review]);
 
   return {
-    review, typed, checked, failure, load, prepare,
+    review, typed, checked, failure, draft, load, prepare,
     notes: review ? acresNotes(review, typed) : {},
     errors: showErrors && checked ? checked.errors : {},
     ready: review !== null,
-    /** Typed something other than the suggestion. */
-    edited: suggested !== null && Object.keys(suggested).some((k) => (typed[k] ?? '') !== suggested[k]),
-    setAcres: (fieldId: string, value: string) => setTyped((prev) => ({ ...prev, [fieldId]: value })),
+    setAcres: (fieldId: string, value: string) => {
+      touchedRef.current = true;
+      setTyped((prev) => ({ ...prev, [fieldId]: value }));
+    },
     /** True when every box can be sent; otherwise the messages show beside the boxes. */
     validate: () => {
       setShowErrors(true);
       return checked !== null && Object.keys(checked.errors).length === 0;
     },
-    clear: () => { if (suggested) setTyped(suggested); setShowErrors(false); },
+    clear: () => {
+      if (review) setTyped(suggestAcres(review));
+      setShowErrors(false);
+      setDraft(null);
+      touchedRef.current = false;
+    },
   };
 }
 

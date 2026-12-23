@@ -4210,6 +4210,7 @@ export default function JobDetail() {
 
   // Start's per-job key is kept after a lost reply, so a repeat Start replays its saved result instead of refusing (Sol r1).
   const startForCompletion = async () => {
+    const stillOnThisJob = captureRouteEpoch();
     const { data, error } = await supabase.rpc('start_job', {
       p_job_id: id!,
       p_performed_by: profile!.id,
@@ -4218,12 +4219,15 @@ export default function JobDetail() {
     if (error) throw error;
     assertRpcResult(data, 'start_job');
     startJobIdem.resetKeyFor(id!);
+    // The page must not go on saying Scheduled if the completion then stops. A full reload would drop the weather typed so far.
+    if (stillOnThisJob()) setStatus('in_progress');
   };
 
   const reportCompletionFailure = (err: unknown, attempt: CompletionAttempt, stillHere: boolean) => {
-    const started = attempt.startedHere && stillHere ? 'The job was started but not completed. ' : '';
+    // Someone who moved on is still told, with the job named.
+    const started = `${stillHere ? '' : `Job ${jobNumber}: `}${attempt.startedHere ? 'The job was started but not completed. ' : ''}`;
     if (err instanceof CompletionReviewChangedError) {
-      if (stillHere) toast('warning', started + err.message);
+      toast('warning', started + err.message);
       return;
     }
     Sentry.captureException(toSentryError(err), { extra: { context: 'complete_job' } });
@@ -4239,10 +4243,11 @@ export default function JobDetail() {
 
   const handleComplete = async () => {
     const acres = completionAcres.checked;
-    if (completionInFlight.current || !acres) return;
+    // Checked again here: the server fills a field left out with its planned acres.
+    if (completionInFlight.current || !acres || Object.keys(acres.errors).length > 0) return;
     completionInFlight.current = true;
     const stillOnThisJob = captureRouteEpoch();
-    const attempt: CompletionAttempt = { startedHere: false, foundCompleted: false, updatedAt: null };
+    const attempt: CompletionAttempt = { startedHere: false, foundFinished: false };
     // One key per job: the server binds this key to its request, so edited details after a lost reply are refused with the committed result.
     const completeScope = id ?? '';
     setCompleting(true);
@@ -4255,7 +4260,7 @@ export default function JobDetail() {
       // #3439: ask the database, not the screen: after a lost reply the job may already be started or completed, and a
       // second Start would refuse before the completion below could replay its saved result.
       // #3269: the same read compares the job and its logged passes with what the form showed; any difference stops here.
-      if (!await completionAcres.prepare(attempt, status, startForCompletion, stillOnThisJob)) return;
+      const checkedVersion = await completionAcres.prepare(attempt, startForCompletion);
       const { data, error } = await supabase.rpc('complete_job', {
         p_job_id: id!,
         p_applied_info: {
@@ -4264,7 +4269,7 @@ export default function JobDetail() {
           temperature: appliedInfo.temperature || null,
           humidity: appliedInfo.humidity || null,
           actual_gallons_applied: appliedInfo.actual_gallons_applied || null,
-          ...completionAcresInfo(acres, attempt.updatedAt),
+          ...completionAcresInfo(acres, checkedVersion),
         },
         p_performed_by: profile!.id,
         p_idempotency_key: completeJobIdem.getKeyFor(completeScope),
@@ -4290,8 +4295,9 @@ export default function JobDetail() {
       // Close the modal and reload so a completion an earlier attempt already committed shows.
       const bindingRefused = getIdempotencyBindingRejection(err);
       if (bindingRefused) completeJobIdem.resetKeyFor(completeScope);
-      // The same reload when someone else had already completed it: show the job as it is now.
-      if (stillOnThisJob() && (bindingRefused || (attempt.foundCompleted && isDefinitiveRpcRejection(err)))) {
+      // The same reload when the job was already finished or cancelled: show it as it is now.
+      const over = (err instanceof CompletionReviewChangedError && err.closed) || (attempt.foundFinished && isDefinitiveRpcRejection(err));
+      if (stillOnThisJob() && (bindingRefused || over)) {
         setShowCompleteModal(false);
         fetchJob();
       }
@@ -5084,7 +5090,7 @@ export default function JobDetail() {
                   toast('warning', 'You have unsaved changes — click Save Changes first, then complete the job.');
                   return;
                 }
-                setCompleteDraftKept(completionAcres.edited || Object.values(appliedInfo).some((value) => String(value).trim() !== ''));
+                setCompleteDraftKept(Object.values(appliedInfo).some((value) => String(value).trim() !== ''));
                 setShowCompleteModal(true);
                 void completionAcres.load();
               }}
@@ -6313,7 +6319,7 @@ export default function JobDetail() {
           <p className="text-sm text-secondary">
             Record weather conditions and actual application data. This will create an application record and deduct inventory.
           </p>
-          {completeDraftKept && (
+          {(completeDraftKept || completionAcres.draft === 'kept') && (
             <div className="flex flex-wrap items-center justify-between gap-2 p-2.5 rounded-lg bg-amber-50 text-xs text-nav-dark">
               <span>These are the entries from your last try. Check them before completing.</span>
               {/* A weather reply still on its way would write back into the cleared form (Sol r1). */}

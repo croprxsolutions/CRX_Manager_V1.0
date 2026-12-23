@@ -123,6 +123,7 @@ describe('what counts as a change', () => {
     ['the applicator', { applicator_id: 'sam' }],
     ['a dispatch', { job_location_dispatches: [{ id: 'd1', applicator_id: 'sam' }] }],
     ['a chemical line', { job_chemicals: [{ id: 'q', quantity: 25 }] }],
+    ['the main payer', { job_field_shares: [{ id: 's1', is_primary: true }] }],
     ['a pass moved to another field', { job_applied_records: [pass('p1', [{ field_id: 'b', applied_acres: 30 }], 30)] }],
     ['a pass replaced by one with the same acres', { job_applied_records: [pass('p9', [{ field_id: 'a', applied_acres: 30 }], 30)] }],
   ])('%s does', async (_name, change) => {
@@ -144,11 +145,40 @@ describe('reads that must not look like "nothing logged"', () => {
     from.mockReturnValue(chain({ data: null, error: { message: 'down' } }));
     await expect(readCompletionReview('job-1', true)).rejects.toEqual({ message: 'down' });
   });
-  it('an applicator with no readable field is stopped, and otherwise gets no version', async () => {
-    from.mockImplementation(() => chain({ data: [], error: null }));
-    await expect(readCompletionReview('job-1', false)).rejects.toThrow(/Field View/);
-    from.mockImplementation((t: string) => chain({ data: t === 'job_fields' ? [field('a', 80)] : [pass('p1', [{ field_id: 'a', applied_acres: 30 }])], error: null }));
+  it('a bad stored field size does not block a job whose plan is good', async () => {
+    const r = await review({ job_fields: [field('a', 80, { override_acres: -5, total_acres: 90 })] });
+    expect(checkAcres(r, { a: '90' }).errors).toEqual({});
+    expect(checkAcres(r, { a: '91' }).errors.a).toBeTruthy();
+  });
+  it('an applicator reads the crew view in one select, asks for no prices, shares or products, and gets the version', async () => {
+    let table = ''; let columns = '';
+    from.mockImplementation((t: string) => {
+      table = t;
+      const c = chain({ data: job({ job_chemicals: undefined, job_field_shares: undefined, job_location_dispatches: undefined, job_fields: [field('a', 0)] }), error: null });
+      c.select = (text: string) => { columns = text; return c; };
+      return c;
+    });
     const r = await readCompletionReview('job-1', false);
-    expect([r.updatedAt, suggestAcres(r)]).toEqual([null, { a: '30' }]);
+    expect(table).toBe('jobs_crew');
+    expect(columns).not.toMatch(/price|share|chemical|cost/);
+    expect(r.updatedAt).toBe('t1');
+    // Products are unknown to them, so all zeros is stopped before Start.
+    expect(checkAcres(r, { a: '0' }).errors['']).toMatch(/cancel the job/);
+  });
+});
+
+describe('awkward log rows', () => {
+  it('a one-field pass with a typed total of 0 is a known 0; one with no total is not', async () => {
+    expect(suggestAcres(await review({ job_applied_records: [pass('p1', [], 0)] }))).toEqual({ a: '0' });
+    expect(suggestAcres(await review({ job_applied_records: [pass('p1', [])] }))).toEqual({ a: '' });
+  });
+  it('a pass line with no field counts as tied to none', async () => {
+    const r = await review({ job_applied_records: [{ id: 'p1', applied_acres: 30, job_applied_record_fields: [{ field_id: null, applied_acres: 10 }, { field_id: null, applied_acres: 20 }] }] });
+    expect([r.unassigned, suggestAcres(r)]).toEqual([30, { a: '' }]);
+  });
+  it('a tiny plan is suggested as plain digits', async () => {
+    const r = await review({ job_fields: [field('a', 0.0000001)] });
+    expect(suggestAcres(r)).toEqual({ a: '0.0000001' });
+    expect(checkAcres(r, suggestAcres(r)).errors).toEqual({});
   });
 });

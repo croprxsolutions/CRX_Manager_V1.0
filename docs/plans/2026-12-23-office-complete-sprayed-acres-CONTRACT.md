@@ -42,9 +42,8 @@ Field work review; `complete_job` refuses them). None changes.
   page, so "the office" here is admins and sales reps. All three get the boxes.
 - **One read.** For admins and reps the form reads the job in ONE select: status, `updated_at`, customer, application
   service, fields with their sizes, chemical lines, payer shares, logged passes and their field lines. RLS lets both roles
-  see every row, so an empty list means there are none. An applicator cannot read `jobs`: the form reads `job_fields` and
-  the passes on their own. If that returns no field, the form says so and sends them to Field View. It never falls back to
-  the plan in silence.
+  see every row, so an empty list means there are none. An applicator reads the same things from
+  `jobs_crew`, without prices, shares, products or dispatches. If the job cannot be read the form says so and Complete stays off.
 - **Planned acres** are the server's: `acres_to_treat`, else the field's `total_acres`, else 0. The planned total is their
   sum, not the job header.
 - **The boxes.** One per job field, planned and logged acres beside it. Logged acres of a pass follow the page's own rule:
@@ -68,16 +67,18 @@ Field work review; `complete_job` refuses them). None changes.
   applicator, crew, vehicle, dispatches, fields, chemical lines, shares, each pass by id, field and acres, and the status
   (only this form's own Start may have moved it).
   - Different: nothing is started or completed; the new figures load and a message says to check them.
-  - Same: it sends the `updated_at` of that read, so the server refuses anything later. A print stamp alone passes.
+  - The job's version must match too, so a change the form does not list (service charge, notes, date) also asks for a
+    second look; the typed acres stay when the listed figures are the same.
+  - Same: it sends the `updated_at` of that read, so the server refuses anything later. A print stamp does not move it.
   - Still `scheduled`: compare, Start, read and compare again, then complete. An edit that lands in the instant between
     the first compare and Start leaves the job started and the second compare stops the completion. Start has no version
     input today; a started job is recoverable.
-  - Already `completed`: no comparison. The kept key returns the saved result; if someone else completed it, the server's
-    refusal shows and the page reloads.
-- **Applicators send no version**, as today, and after their own sent completion a retry reads again first. Only when
-  that read finds no field, because their access ended with the job, does it resend the same request with the same key.
+  - Already `completed` or `invoiced` after this form sent a completion: the kept key returns the saved result. Finished by
+    someone else, or cancelled: nothing is sent, the form says so, closes and the page reloads.
+- **Applicators** are held to the same version and the same comparison as the office. The phone form already sends one.
 - **One submission at a time** through a synchronous guard. A pending weather lookup holds the Complete button.
-- **Leaving the job** before a write stops the attempt. A reply that lands later touches no other page (existing gate).
+- **Leaving the page** after confirming does not stop the work: Start and Complete finish as confirmed, as before this
+  change. If they stop, the message names the job. A reply that lands later touches no other page (existing gate).
 - **A failed read** shows a message and Try again; Complete stays off. A late reply from an earlier opening is ignored.
 - **A job with no fields** sends no acres, as today (the server still refuses it for the F4 reps).
 - **Drafts** live in the page only. Typed acres are kept with the weather and notes while the same review still matches,
@@ -86,8 +87,8 @@ Field work review; `complete_job` refuses them). None changes.
 
 ## Delivery
 
-One screen PR. Files: `src/pages/JobDetail.tsx`, a new `src/components/jobs/completionAcres.ts` and
-`CompletionAcresFields.tsx`, tests, one local walkthrough spec, docs. Opened and not merged: staging is on hold.
+One screen PR. Files: `src/pages/JobDetail.tsx`, new `completionAcres.ts`, `useCompletionAcres.ts` and
+`CompletionAcresFields.tsx` in `src/components/jobs/`, tests, one local walkthrough spec, docs. Opened and not merged: staging is on hold.
 Rollback is reverting the PR.
 
 ## Proof cases
@@ -105,7 +106,7 @@ Rollback is reverting the PR.
 7. When the reply is lost after the server committed, a second try returns the saved record; one record, one stock draw.
 8. When a scheduled job is completed in one step, Start then Complete succeed with the typed acres.
 9. When a rep who sells but did not create the booking completes, it succeeds with every field confirmed.
-10. When an assigned applicator completes here with 30 logged, 30 is filed; one who cannot read the fields is stopped.
+10. When an assigned applicator completes here with 30 logged, 30 is filed; one who cannot read the job is stopped.
 11. When the acres read fails, Complete stays off and Try again works.
 12. When two payers share the job and one field is 0, only the sprayed field's payer is billed.
 13. When Complete is pressed twice quickly, one request is sent.
@@ -141,3 +142,9 @@ Targeted re-check of the two revised sections, same model, same day, 27 items:
   committed lost reply are refused with the saved result (12).
 - **Answered:** the API returns up to 1,000 rows per list, far above any job (13); the column is `numeric` (14).
 - **Tests added:** 16-22, 24-27, and 23 by the form belonging to one job id. Case 4's parts are separate tests.
+
+Code review before Sol, 2026-12-23 (Opus reviewer and Luna, 0 BLOCKER, 0 HIGH). The rules above are as corrected: applicators
+have a version and keep access for 7 days after completion, so the earlier "send no version" and "resend without reading"
+rules are gone; a job already invoiced counts as finished; leaving the page no longer leaves a job half done.
+Declined: a sales rep on someone else's booking with a job that has no acres or no fields is still refused after Start, as
+today, and is now told the job was started; Cancel during saving is already off, because the whole form is locked.

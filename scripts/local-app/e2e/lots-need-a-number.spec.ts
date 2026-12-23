@@ -73,15 +73,14 @@ test('a lot row without a lot number is refused, never dropped', async ({ page }
     await expect(numberA).not.toHaveAttribute('aria-invalid', 'true');
     await numberB.fill(`NEW-${run}`);
 
-    // A half-typed quantity shows on screen but reads as empty: refused, not saved without it.
+    // A half-typed quantity is refused, not saved without it.
     await quantityB.fill('');
     await quantityB.pressSequentially('1e');
     await save.click();
-    await expect(page.getByRole('alert').filter({ hasText: 'not a complete number' })).toBeVisible();
+    await expect(page.getByRole('alert').filter({ hasText: 'Invalid quantity' })).toBeVisible();
     expect(saves).toBe(0);
     expect(lots()).toBe(`${savedLot}:-:-`);
-    await quantityB.press('Backspace');
-    await quantityB.press('Backspace');
+    await expect(quantityB).toHaveValue('1e');
     await quantityB.fill('2.5');
 
     await dialog.getByRole('button', { name: 'Add lot' }).nth(0).click();

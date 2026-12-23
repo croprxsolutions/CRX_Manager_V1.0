@@ -122,7 +122,6 @@ export default function LotsEditorModal({ open, onClose, record, onSaved }: Lots
   const [saving, setSaving] = useState(false);
   // Set by a refused Save: from then on every row that still needs a lot number is marked.
   const [markMissing, setMarkMissing] = useState(false);
-  const rowsRef = useRef<HTMLDivElement>(null);
   // Monotonic load token: a newer load (record switch or reopen) invalidates an in-flight
   // one so a slow resolve for record A can't apply A's lots to record B (replace-all save
   // would then wipe/corrupt B). Every post-await setState is guarded against this.
@@ -241,12 +240,6 @@ export default function LotsEditorModal({ open, onClose, record, onSaved }: Lots
       toast('error', `Not saved. Enter the missing lot number, or remove the row, for: ${missing.map((p) => p.product_name).join(', ')}`);
       return;
     }
-    // A half-typed number ("1e") reads as an empty box, so the row would be saved without it, or left out as blank.
-    const boxes = rowsRef.current?.querySelectorAll<HTMLInputElement>('input[type="number"]') ?? [];
-    if (Array.from(boxes).some((box) => box.validity.badInput)) {
-      toast('error', 'Not saved. A quantity is not a complete number: finish it or clear it.');
-      return;
-    }
 
     const p_lots: ApplicationRecordLotInput[] = [];
     const seen = new Set<string>();
@@ -353,7 +346,7 @@ export default function LotsEditorModal({ open, onClose, record, onSaved }: Lots
         </p>
 
         {status ?? (
-          <div ref={rowsRef} className="space-y-4">
+          <div className="space-y-4">
             {products.map((p) => {
               const rows = lotsByProduct[p.product_id] || [];
               const listId = `lots-${p.product_id}`;
@@ -399,10 +392,9 @@ export default function LotsEditorModal({ open, onClose, record, onSaved }: Lots
                             disabled={saving}
                             className={`flex-1 min-w-[10rem] px-3 py-2 text-sm border rounded-lg focus:outline-none focus:ring-2 focus:ring-crx-green/20 focus:border-crx-green ${missing ? 'border-red-600' : 'border-gray-200'}`}
                           />
+                          {/* Text, not number: a number box reports a half-typed "1e" as empty, so Save could not see it. */}
                           <input
-                            type="number"
-                            min="0"
-                            step="any"
+                            inputMode="decimal"
                             value={row.quantity_from_lot}
                             onChange={(e) => updateLot(p.product_id, idx, { quantity_from_lot: e.target.value })}
                             placeholder="Qty (optional)"

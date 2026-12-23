@@ -396,15 +396,29 @@ describe('LotsEditorModal', () => {
       expect(mockResetKey).not.toHaveBeenCalled();
     });
 
-    // A browser gives an empty value for a number box holding "1e", so the row looks blank to the code.
-    it.each([['with no lot number', ''], ['with a lot number', 'B-2']])('refuses a half-typed quantity on a new row %s', async (_what, lot) => {
+    // A number box would report "1e" as empty, so the row would look blank or save without its quantity.
+    it.each(['1e', '-', '-2', '1,5'])('refuses the quantity %s and keeps it, with the lot number or without', async (qty) => {
       render(<LotsEditorModal open record={RECORD} onClose={vi.fn()} />);
       await screen.findByDisplayValue('EXIST-1');
       fireEvent.click(screen.getAllByRole('button', { name: 'Add lot' })[1]);
-      type('Lot number for Adjuvant B', lot);
-      Object.defineProperty(screen.getByLabelText('Quantity from lot for Adjuvant B'), 'validity', { value: { badInput: true } });
+      type('Quantity from lot for Adjuvant B', qty);
       save();
-      expect(mockToast).toHaveBeenCalledWith('error', expect.stringContaining('not a complete number'));
+      expect(mockToast).toHaveBeenLastCalledWith('error', expect.stringContaining('Adjuvant B'));
+      type('Lot number for Adjuvant B', 'B-2');
+      save();
+      expect(mockToast).toHaveBeenLastCalledWith('error', 'Invalid quantity for lot "B-2"');
+      expect(screen.getByLabelText('Quantity from lot for Adjuvant B')).toHaveValue(qty);
+      expect(mockSaveRecordLots).not.toHaveBeenCalled();
+    });
+
+    it('keeps a half-typed quantity with its own row when a row above it is removed', async () => {
+      render(<LotsEditorModal open record={RECORD} onClose={vi.fn()} />);
+      await screen.findByDisplayValue('EXIST-1');
+      fireEvent.click(screen.getAllByRole('button', { name: 'Add lot' })[0]);
+      fireEvent.change(screen.getAllByLabelText('Quantity from lot for Herbicide A')[1], { target: { value: '1e' } });
+      fireEvent.click(screen.getByRole('button', { name: 'Remove lot 1 for Herbicide A' }));
+      expect(screen.getByLabelText('Quantity from lot for Herbicide A')).toHaveValue('1e');
+      save();
       expect(mockSaveRecordLots).not.toHaveBeenCalled();
     });
 

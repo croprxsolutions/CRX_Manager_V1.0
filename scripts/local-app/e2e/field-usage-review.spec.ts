@@ -233,7 +233,7 @@ test('the office reviews usage and corrects a job; a rep and an applicator see o
     await expect(panel.getByRole('button', { name: 'Finish correction' })).toBeEnabled({ timeout: 30_000 });
     await panel.getByRole('button', { name: 'Finish correction' }).click();
     await expect(page.getByText('Finish this correction?')).toBeVisible();
-    await page.getByRole('dialog').getByRole('button', { name: 'Finish correction' }).click();
+    await page.getByRole('alertdialog').getByRole('button', { name: 'Finish correction' }).click();
     await expect(page.getByText('Correction finished.')).toBeVisible();
     // 6.1 is within 5% of the plan: no choice is needed any more and the plan bills.
     await expect(row(main.weedName)).toContainText('+1.7%');

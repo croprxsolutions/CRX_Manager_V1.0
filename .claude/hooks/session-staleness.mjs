@@ -5,7 +5,8 @@
 //     (schema-neutral cron/data-only migrations do not create a false alarm)
 //   - Uncommitted files from a prior session
 //   - core.hooksPath pointing anywhere but this checkout's .husky
-//   - The main checkout (where hooks and merge gates run) far behind origin/main
+//   - The main checkout (where hooks and merge gates run) behind origin/staging when it
+//     sits on staging, or far behind origin/main on any other branch
 //   - Weekly DB backup missing or stale. Two evidence sources, newest wins:
 //     backups/LATEST-OK.json (stamped by a locally-run scripts/backup-db.mjs)
 //     and the "Off-site DB backup" GitHub Actions workflow in
@@ -288,19 +289,43 @@ try {
   }
 } catch { /* not a git checkout, or git unavailable */ }
 
-// ─── CHECK 3b — main checkout far behind origin/main ──────────────────────
+// ─── CHECK 3b — main checkout behind the branch it follows ─────────────────
 // Every session's hooks and merge gates run from the main checkout, not the
 // worktree. When it lags, the gates enforce old rules: on 2026-11-21 it was 509
 // commits behind and refused every valid gpt-6.2-sol Sol proof (4th time).
 // Local refs only (whatever the last fetch left): no network at session start.
+// On `staging` (where it has sat since 2026-11-22) any lag is reported. Warn only, never
+// update it from here (Mason, 2026-11-22; docs/manual/decision-log.d/
+// 2026-12-23-main-folder-warn-only.md): a background update can move the wrong branch,
+// overwrite ignored files, or be killed half-way by the hook timeout.
 const MAIN_BEHIND_LIMIT = 50;
 try {
   const { resolveMainCheckoutRoot } = await import("./registry-freshness-lib.mjs");
   const mainRoot = resolveMainCheckoutRoot(projectDir);
-  if (mainRoot) {
-    const behind = Number(execFileSync("git", ["-C", mainRoot, "rev-list", "--count", "HEAD..origin/main"], {
-      encoding: "utf8", timeout: 5000, stdio: ["ignore", "pipe", "ignore"],
-    }).trim());
+  const git = (...args) => execFileSync("git", ["-C", mainRoot, ...args], {
+    encoding: "utf8", timeout: 5000, stdio: ["ignore", "pipe", "ignore"],
+  }).trim();
+  let branch = "";
+  try { if (mainRoot) branch = git("symbolic-ref", "-q", "HEAD"); } catch { /* detached HEAD */ }
+  if (mainRoot && branch === "refs/heads/staging") {
+    // Full ref name: a local tag or branch called origin/staging cannot stand in for it.
+    const [ahead, behind] = git("rev-list", "--left-right", "--count", "HEAD...refs/remotes/origin/staging").split(/\s+/).map(Number);
+    if (behind > 0) {
+      const root = mainRoot.replace(/\\/g, "/");
+      warnings.push(
+        `🕰 The main checkout ${root} is ${behind} commit(s) behind origin/staging (as of the last fetch). Every session's hooks\n` +
+        `   and merge gates run from that folder, so they may enforce outdated rules. Nothing was changed. This is a notice,\n` +
+        `   not an instruction to update it: tell Mason, and leave the folder alone in a read-only or review session.\n` +
+        (ahead > 0
+          ? `   It also has ${ahead} local commit(s) that are not on origin/staging: ask Mason before changing anything there.`
+          : `   When Mason wants it updated: check that none of its uncommitted files change upstream\n` +
+            `   (compare git -C ${root} status --short with git -C ${root} diff --name-only HEAD refs/remotes/origin/staging),\n` +
+            `   confirm it is still on staging, then run: git -C ${root} merge --ff-only --no-overwrite-ignore refs/remotes/origin/staging\n` +
+            `   If git refuses or a lock file is in the way, stop and ask Mason; never delete the lock.`)
+      );
+    }
+  } else if (mainRoot) {
+    const behind = Number(git("rev-list", "--count", "HEAD..origin/main"));
     if (behind > MAIN_BEHIND_LIMIT) {
       const root = mainRoot.replace(/\\/g, "/");
       warnings.push(

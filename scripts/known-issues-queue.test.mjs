@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Self-test for known-issues-queue's lane rules. Run: node scripts/known-issues-queue.test.mjs
 import assert from "node:assert/strict";
-import { buildQueue, classify, inFlight, parseIssue } from "./known-issues-queue.mjs";
+import { buildQueue, classify, inFlight, landed, parseIssue } from "./known-issues-queue.mjs";
 
 const issue = (over = {}) => {
   const { labels = ["fix soon", "topic:maps"], ...rest } = over;
@@ -37,9 +37,17 @@ assert.equal(lane({ body: "Blocked by another change." }), "SKIP");
 assert.equal(lane({ assignees: [{ login: "someone" }] }), "SKIP");
 
 // In flight: a PR that names the issue by number or link, never a longer number.
-const prs = [{ number: 1, title: "fix #100", body: "" }, { number: 2, title: "", body: "see https://github.com/o/r/issues/100" }, { number: 3, title: "#1001", body: "" }];
+const prs = [{ number: 1, title: "fix #100", body: "" }, { number: 2, title: "", body: "see https://github.com/croprxsolutions/CRX_Manager_V1.0/issues/100" }, { number: 3, title: "#1001", body: "" },
+  { number: 4, title: "", body: "see https://github.com/another/repo/issues/100 and another/repo#100" }];
 assert.deepEqual(inFlight(issue(), prs), [1, 2]);
 assert.equal(lane({}, [1]), "SKIP");
+
+// Merged to staging but not live yet: the issue is still open, so a second worker must not start.
+const merged = [{ number: 11, title: "x", body: "Part of #100" }, { number: 12, title: "x", body: "Fixes https://github.com/croprxsolutions/CRX_Manager_V1.0/issues/100" },
+  { number: 13, title: "x", body: "See also #100" }, { number: 14, title: "x", body: "Part of #1001" }];
+assert.deepEqual(landed(issue(), merged), [11, 12]);
+assert.equal(buildQueue([issue()], [], merged)[0].lane, "SKIP");
+assert.equal(buildQueue([issue()], [], [merged[2]])[0].lane, "WORK");
 
 // Order: WORK first, then the oldest issue.
 const q = buildQueue([issue({ number: 9 }), issue({ number: 5, labels: ["topic:maps"] }), issue({ number: 7 })], []);

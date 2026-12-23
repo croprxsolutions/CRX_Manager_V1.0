@@ -9,7 +9,7 @@ Since 2026-12-23 a new known issue is a **GitHub issue**, not a file here (Mason
   cosmetic, rare or nice to have, never for those.
 - **This repo is public.** No customer names, dollar amounts or private notes. Never describe how to
   use an unfixed security or permission hole: tell Mason privately instead.
-- **Close it** in the fixing PR, once the fix is live.
+- **Close it** once the fix is live. The fixing PR says `Part of #<issue>`.
 
 The entries still in this folder are being moved to issues and then removed. `README.md` is never
 read as an entry.

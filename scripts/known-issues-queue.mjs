@@ -6,6 +6,7 @@
 // skips: a wrong skip costs a look, a wrong WORK costs a PR in someone else's lane. It never
 // edits, pushes or merges. Items in the curated docs/manual/KNOWN_ISSUES.md are out of scope.
 import { spawnSync } from "node:child_process";
+import { existsSync, readdirSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { isTahaLanePath } from "../.claude/hooks/taha-lane-lib.mjs";
 
@@ -31,7 +32,7 @@ export function parseIssue(issue) {
 }
 
 // Returns { lane: "WORK" | "SKIP", reason } for one parsed issue.
-export function classify(entry, inFlightPrs = []) {
+export function classify(entry, inFlightPrs = [], landedPrs = []) {
   const { owner, author, area, title, text = "" } = entry;
   if (entry.notNow) return { lane: "SKIP", reason: "labelled not now" };
   if (!entry.fixSoon) return { lane: "SKIP", reason: "normal backlog; label it `fix soon` to queue it" };
@@ -46,12 +47,23 @@ export function classify(entry, inFlightPrs = []) {
   if (/\bparked\b|\bblocked (?:by|on)\b|\bdepends on\b/i.test(text)) return { lane: "SKIP", reason: "parked, blocked or dependent; check it by hand" };
   if (owner) return { lane: "SKIP", reason: `assigned to ${owner}` };
   if (inFlightPrs.length) return { lane: "SKIP", reason: `already in PR ${inFlightPrs.map((n) => `#${n}`).join(", ")}` };
+  if (landedPrs.length) return { lane: "SKIP", reason: `work merged to staging in PR ${landedPrs.map((n) => `#${n}`).join(", ")}; waits for a release, or check by hand what is left` };
   return { lane: "WORK", reason: "" };
 }
 
+// This repo's issues only: a bare #N, or a link or owner/repo#N that names this repo.
+const issueRef = (n) => `(?:(?<![\\w./-])#|CRX_Manager_V1\\.0(?:#|/issues/))${n}\\b`;
+
 export function inFlight(entry, prs) {
-  const re = new RegExp(`(?:#|/issues/)${entry.number}\\b`);
+  const re = new RegExp(issueRef(entry.number));
   return prs.filter((pr) => re.test(`${pr.title}\n${pr.body}`)).map((pr) => pr.number);
+}
+
+// An issue stays open until its fix is live, so a merged staging PR that says it fixes the issue
+// (not one that only mentions it) keeps a second worker from starting on it.
+export function landed(entry, mergedPrs) {
+  const re = new RegExp(`\\b(?:part of|fix(?:es|ed)?|close[sd]?|resolve[sd]?):?\\s+(?:https?://github\\.com/[\\w-]+/)?${issueRef(entry.number)}`, "i");
+  return mergedPrs.filter((pr) => re.test(`${pr.title}\n${pr.body}`)).map((pr) => pr.number);
 }
 
 function run(cmd, args) {
@@ -68,14 +80,19 @@ function ghList(kind, fields, extra = []) {
   return rows;
 }
 
-export function buildQueue(entries, prs) {
-  return entries.map((e) => ({ ...e, ...classify(e, inFlight(e, prs)) }))
+export function buildQueue(entries, prs, mergedPrs = []) {
+  return entries.map((e) => ({ ...e, ...classify(e, inFlight(e, prs), landed(e, mergedPrs)) }))
     .sort((a, b) => (a.lane === b.lane ? 0 : a.lane === "WORK" ? -1 : 1) || a.number - b.number);
 }
 
 if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
   const issues = ghList("issue", "number,title,body,labels,assignees,author,comments", ["--label", "fix soon"]);
-  const queue = buildQueue(issues.map(parseIssue), ghList("pr", "number,title,body"));
+  // The newest merged staging PRs reach back well past the last release.
+  const merged = JSON.parse(run("gh", ["pr", "list", "--state", "merged", "--base", "staging", "--limit", "500", "--json", "number,title,body"]));
+  const queue = buildQueue(issues.map(parseIssue), ghList("pr", "number,title,body"), merged);
+  const oldDir = fileURLToPath(new URL("../docs/manual/known-issues.d/", import.meta.url));
+  const old = existsSync(oldDir) ? readdirSync(oldDir).filter((f) => /^\d{4}-.*\.md$/.test(f)) : [];
+  if (old.length) console.error(`Not in this queue: ${old.length} older note(s) in docs/manual/known-issues.d/ that may not have an issue yet.`);
   if (process.argv.includes("--json")) {
     console.log(JSON.stringify(queue.map(({ text, ...q }) => q), null, 2));
   } else {

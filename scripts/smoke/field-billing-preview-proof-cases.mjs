@@ -638,8 +638,8 @@ export async function prove({ H, say, CASES, SQL, HASH, CANDIDATE, REVERSE, spaw
   choose(J17f, 'price', F17, '0', 'free sample, both cases');
   const p17i2 = codes(preview(J17f));
   recut(J17f, F17, 30);
-  same('17i', 'A $0 price asks again when the billed quantity changes', 'ZERO_PRICE complete false amount null | NOTHING_TO_BILL | ZERO_PRICE',
-    `${codes(p17i)} complete ${p17i.complete} amount ${p17i.lines[0].amount_cents} | ${p17i2} | ${codes(preview(J17f))}`);
+  same('17i', 'A $0 price asks again when the billed quantity changes', 'ZERO_PRICE complete false amount null, price no_price lapsed true | NOTHING_TO_BILL | ZERO_PRICE',
+    `${codes(p17i)} complete ${p17i.complete} amount ${p17i.lines[0].amount_cents}, price ${priceOf(p17i, F17).status} lapsed ${priceOf(p17i, F17).pick_lapsed} | ${p17i2} | ${codes(preview(J17f))}`);
 
   // An impossible amount is an answer, not a crash.
   const B17 = mkProduct(); const J17j = mkJob({ fields: [{ acres: 10 }], recipe: [{ product: B17, rate: 1, price: 1000 }] });
@@ -647,6 +647,16 @@ export async function prove({ H, say, CASES, SQL, HASH, CANDIDATE, REVERSE, spaw
   decide(J17j, B17, 'typed', 999999); choose(J17j, 'price', B17, '9999999999', 'slipped keys');
   const p17j = preview(J17j);
   same('17j', 'An amount too large to be real never bills and never breaks the preview', 'AMOUNT_NOT_SETTLED ready false amount null', `${codes(p17j)} ready ${p17j.ready} amount ${p17j.lines[0].amount_cents}`);
+
+  // The grower's own product, not planned, in a tank whose amount is unknown: its line has no quantity to print.
+  const G17 = mkProduct(); const J17k = mkJob({ fields: [{ acres: 10 }], recipe: [XLINE, { product: G17, rate: 0, cs: true }] });
+  const { load: L17k } = spray(J17k, [10], { inputs: [{ product: X, amount: 10 * XLINE.rate, line: J17k.lines[0] }, { product: G17, amount: 5, line: J17k.lines[1] }] });
+  decide(J17k, X, 'planned');
+  const known17k = codes(preview(J17k));
+  asFixture(`UPDATE public.field_load_inputs SET stock_amount=NULL, conversion_missing=true WHERE revision_id='${revision(L17k)}' AND product_id='${G17}';`);
+  const p17k = preview(J17k);
+  same('17k', 'A customer-supplied product with an unknown tank amount is named and stops the bill', '(ready) | AMOUNT_NOT_SETTLED named true complete false',
+    `${known17k} | ${codes(p17k)} named ${p17k.reasons[0].product_id === G17} complete ${p17k.complete}`);
 
   // A product marked as costing nothing (water) bills $0 with nothing asked.
   const H17 = mkProduct({ price: 0, cost: 0 });

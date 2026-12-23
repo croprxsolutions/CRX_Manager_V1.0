@@ -582,7 +582,7 @@ AS $function$
      -- A priced line that rounds to no cents is not made.
      WHERE NOT COALESCE(l.price > 0 AND l.cents = 0, false)
   ), done AS (
-    SELECT NOT EXISTS (SELECT 1 FROM lines l WHERE (NOT l.cs AND (l.qty IS NULL OR l.price IS NULL OR l.cents IS NULL)) OR (l.qty IS NOT NULL AND l.units IS NULL))
+    SELECT NOT EXISTS (SELECT 1 FROM lines l WHERE l.units IS NULL OR (NOT l.cs AND l.cents IS NULL))
        AND NOT EXISTS (SELECT 1 FROM passes p WHERE NOT EXISTS (SELECT 1 FROM pay y WHERE y.record_field_id = p.record_field_id AND y.product_share > 0)
                          OR NOT EXISTS (SELECT 1 FROM pay y WHERE y.record_field_id = p.record_field_id AND y.application_share > 0)) AS complete
   )
@@ -735,8 +735,10 @@ BEGIN
   IF v_reasons = '[]'::jsonb AND (v_calc->>'complete')::boolean AND (v_calc->>'total_cents')::bigint = 0 THEN
     v_reasons := jsonb_build_array(jsonb_build_object('code', 'NOTHING_TO_BILL'));
   ELSIF v_reasons = '[]'::jsonb AND NOT (v_calc->>'complete')::boolean THEN
-    -- Nothing above names it (an impossible amount): never ready.
-    v_reasons := jsonb_build_array(jsonb_build_object('code', 'AMOUNT_NOT_SETTLED'));
+    -- Nothing above names it: an impossible amount, or a customer-supplied product whose tank amount is unknown. Never ready.
+    v_reasons := COALESCE((SELECT jsonb_agg(jsonb_build_object('code', 'AMOUNT_NOT_SETTLED', 'product_id', l->'product_id', 'product_name', l->'name'))
+      FROM jsonb_array_elements(v_calc->'lines') l WHERE l->>'quantity' IS NULL OR (l->>'amount_cents' IS NULL AND NOT (l->>'customer_supplied')::boolean)),
+      jsonb_build_array(jsonb_build_object('code', 'AMOUNT_NOT_SETTLED')));
   END IF;
 
   SELECT v_calc || jsonb_build_object(
@@ -744,17 +746,21 @@ BEGIN
     'first_spray_day', public._field_job_first_spray_day(p_job_id),
     'ready', v_reasons = '[]'::jsonb, 'reasons', v_reasons,
     'prices', COALESCE((SELECT jsonb_agg(jsonb_build_object('product_id', pr.product_id, 'product_name', p.product_name,
-        'status', pr.status, 'price_cents', pr.price_cents, 'source', pr.source, 'source_quote_number', pr.source_quote_number,
+        'status', CASE WHEN z.lapsed THEN 'no_price' ELSE pr.status END, 'price_cents', CASE WHEN NOT z.lapsed THEN pr.price_cents END,
+        'source', CASE WHEN NOT z.lapsed THEN pr.source END, 'source_quote_number', pr.source_quote_number,
         'pick_why', to_jsonb(pr.pick_why), 'price_day', pr.price_day, 'unit', pr.stock_unit,
-        'pick', CASE WHEN pr.pick_id IS NOT NULL THEN jsonb_build_object('id', pr.pick_id, 'reason', pr.pick_reason, 'by', pr.picked_by,
+        'pick', CASE WHEN pr.pick_id IS NOT NULL AND NOT z.lapsed THEN jsonb_build_object('id', pr.pick_id, 'reason', pr.pick_reason, 'by', pr.picked_by,
             'by_name', (SELECT f.full_name FROM public.profiles f WHERE f.id = pr.picked_by), 'at', pr.picked_at) END,
-        'pick_lapsed', pr.pick_lapsed,
+        'pick_lapsed', pr.pick_lapsed OR z.lapsed,
         'options', COALESCE((SELECT jsonb_agg(jsonb_build_object('source', o.source, 'quote_id', o.quote_id, 'quote_number', o.quote_number,
               'quote_sent', o.quote_sent, 'listed_cents', o.listed_cents, 'listed_unit', o.listed_unit, 'price_cents', o.price_cents)
               ORDER BY o.source, o.quote_number, o.listed_cents, o.listed_unit)
             FROM public._field_job_price_options(p_job_id) o WHERE o.product_id = pr.product_id), '[]'::jsonb))
         ORDER BY p.product_name, pr.product_id)
-      FROM public._field_job_prices(p_job_id) pr JOIN public.products p ON p.id = pr.product_id), '[]'::jsonb),
+      FROM public._field_job_prices(p_job_id) pr JOIN public.products p ON p.id = pr.product_id
+      -- A $0 price given for another billed quantity has lapsed.
+      CROSS JOIN LATERAL (SELECT pr.status = 'ok' AND pr.price_cents = 0 AND NOT pr.no_cost AND NOT EXISTS (SELECT 1
+          FROM public._field_job_usage_lines(p_job_id) u WHERE u.product_id = pr.product_id AND u.zero_price_confirmed) AS lapsed) z), '[]'::jsonb),
     'service', (SELECT jsonb_build_object('service_id', s.service_id, 'name', s.service_name, 'billed', s.billed, 'acres', s.acres,
         'stored_rate_cents', s.stored_cents, 'rate_cents', s.rate_cents, 'source', s.source,
         'pick', CASE WHEN s.pick_id IS NOT NULL THEN jsonb_build_object('id', s.pick_id, 'reason', s.pick_reason, 'by', s.picked_by,

@@ -8,4 +8,4 @@ New migration `20270502150000_field_billing_preview.sql` (not applied anywhere l
 - **Below cost:** the preview marks the line. The cost itself is sent only to an admin.
 - **2.5's ready-to-bill check** now also names: a price to pick, a changed stock unit, a missing catalog cost, a $0 service rate, and a field with no payer. Its $0 button saves an ordinary $0 price pick.
 
-Proof: `node scripts/smoke/prove-field-billing-preview-real-schema.mjs`, 60 cases on a disposable database built from the production baseline and every earlier migration; expected cents are `docs/plans/field-application/SCENARIOS.md`. Not verified: any screen, staging or production; no live apply was made.
+Proof: `node scripts/smoke/prove-field-billing-preview-real-schema.mjs`, 61 cases on a disposable database built from the production baseline and every earlier migration; expected cents are `docs/plans/field-application/SCENARIOS.md`. Not verified: any screen, staging or production; no live apply was made.

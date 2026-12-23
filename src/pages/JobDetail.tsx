@@ -2233,7 +2233,7 @@ export default function JobDetail() {
   // to raise one for a job the operator has left, so a confirm can only ever be reached on
   // the job the prompt belongs to. A third check at the click would be unreachable — dead
   // code that reads like a guarantee and can never be shown to hold. (Codex CRX-SEC-002.)
-  const pendingOverrideReasonRef = useRef<string | null>(null);
+  const pendingLicenseSaveRef = useRef<{ reason?: string; mix: ChemRow[] } | null>(null);
   // §5: label max per product for the lines ON THIS JOB — fetched by product_id WITHOUT an
   // is_active filter (Codex P2), so a now-INACTIVE product on a saved job still gets its
   // label max for the guardrail (allProducts is active-only). Authoritative over allProducts.
@@ -3066,7 +3066,7 @@ export default function JobDetail() {
     // it here removes the window for a prompt already on screen; the gate in performSave's
     // catch is what stops a LATE rejection raising one over the next job. (Codex
     // CRX-SEC-002.)
-    pendingOverrideReasonRef.current = null;
+    pendingLicenseSaveRef.current = null;
     setShowLicenseOverrideConfirm(false);
     // Invalidate the route epoch on UNMOUNT as well as on the next route commit. Only the
     // body above bumped it, and the body does not run when the page is left entirely, so
@@ -3379,7 +3379,10 @@ export default function JobDetail() {
   // is flagged on the grid but NEVER blocks the save. BLOCK mode (owner opt-in) opens the
   // admin-override modal (admins only) so the save proceeds only with a LOGGED reason; a
   // non-admin is told to fix the rate (no silent corruption).
-  const handleSave = async () => {
+  const handleSave = () => saveAfterChecks(false);
+
+  // licenseConfirmed: the expired-license warning was accepted. It skips only that warning, never another check.
+  const saveAfterChecks = async (licenseConfirmed: boolean) => {
     if (lookupsLoading) {
       toast('error', 'Customers, fields and products are still loading. Try again in a moment.');
       return;
@@ -3447,7 +3450,23 @@ export default function JobDetail() {
       setShowOverrideModal(true);
       return;
     }
-    await runJobSave();
+    await runJobSave(undefined, licenseConfirmed);
+  };
+
+  /** Raise the expired-license warning, remembering the mix and any over-label reason it was raised for. */
+  const askAboutExpiredLicense = (overrideReasonForAudit?: string) => {
+    pendingLicenseSaveRef.current = { reason: overrideReasonForAudit, mix: chemRows };
+    setShowLicenseOverrideConfirm(true);
+  };
+
+  /** "Assign Anyway": a recipe can finish loading while the warning is open, so the mix on screen is checked again.
+   *  An over-label reason counts only for the exact mix it was given for. */
+  const confirmExpiredLicense = async () => {
+    const pending = pendingLicenseSaveRef.current;
+    pendingLicenseSaveRef.current = null;
+    setShowLicenseOverrideConfirm(false);
+    if (pending?.reason && pending.mix === chemRows) await runJobSave(pending.reason, true);
+    else await saveAfterChecks(true);
   };
 
   // §5: admin confirms the block-mode override. The reason is carried INTO the save and the
@@ -3490,7 +3509,7 @@ export default function JobDetail() {
     }
   };
 
-  const runJobSave = async (overrideReasonForAudit?: string) => {
+  const runJobSave = async (overrideReasonForAudit?: string, licenseConfirmed = false) => {
     if (sourceReadBlocksJobSave(FIELD_SOURCED_FROM_DB_READY, !isCrew, {
       isNew,
       chemicalSourcesAvailable: chemicalSourceDataAvailable,
@@ -3544,23 +3563,22 @@ export default function JobDetail() {
     if (refuseBadLoaderInputs()) return;
 
     // B5 license gate pre-check — only when assigning or CHANGING the applicator.
-    if (applicatorId && applicatorId !== (savedApplicatorId || '')) {
+    if (!licenseConfirmed && applicatorId && applicatorId !== (savedApplicatorId || '')) {
       const st = getLicenseStatus(licensesByProfile[applicatorId] || []);
       if (st.status === 'expired') {
         // §5: stash the label-override reason so confirming the license modal still
-        // records the audit (the modal's performSave(true) reads this ref). This site
+        // records the audit (confirmExpiredLicense reads it back). This site
         // needs no staleness gate: nothing above it in runJobSave awaits, and handleSave
         // reaches runJobSave without awaiting either, so it runs in the click's own tick
         // and the route cannot have moved underneath it. The post-await twin in
         // performSave's catch is the one that can go stale, and it is gated there.
         // #3541: a warning anyone who can save the job may continue past, not an admin-only block.
-        pendingOverrideReasonRef.current = overrideReasonForAudit ?? null;
-        setShowLicenseOverrideConfirm(true);
+        askAboutExpiredLicense(overrideReasonForAudit);
         return;
       }
     }
 
-    await performSave(false, overrideReasonForAudit);
+    await performSave(licenseConfirmed, overrideReasonForAudit);
   };
 
   /** Toasts and returns true when a CHANGED loader number is out of range (#10). performSave checks
@@ -3903,6 +3921,8 @@ export default function JobDetail() {
       // touches these columns, so this dedicated write is safe — it won't be
       // clobbered on the next save. RLS gates it to admin/sales_rep. Blank numeric
       // inputs persist as NULL (the worksheet then shows its "enter …" guard state).
+      // A failure here is reported at the end: it must not drop the applicator assignment, notices or audit below.
+      let crewFailure: string | null = null;
       {
         const savedJobId = isNew ? result.job_id : id!;
         // handleSave already BLOCKS an out-of-range value before we get here (same range edit_jobs
@@ -3916,11 +3936,8 @@ export default function JobDetail() {
         // would toast but NOT navigate — leaving an isNew user on /jobs/new with
         // isDirty still true. A retry there mints a FRESH idempotency key and
         // save_job INSERTS A SECOND job (silent duplicate → duplicate-invoicing
-        // risk). Instead, on failure we move the user onto the SAVED job (exactly
-        // the applicator-reassign-failure pattern below) so any retry edits the
-        // existing row rather than inserting again.
-        // Why edit_jobs skipped the job (e.g. invoiced meanwhile), so the toast can say it instead of "adjust them here".
-        let crewSkipReason: string | null = null;
+        // risk). Instead the save carries on, ends on the SAVED job with a message, and
+        // any retry edits the existing row rather than inserting again.
         try {
           // #1979: through edit_jobs; a skipped job (e.g. invoiced) counts as not saved.
           // Only the values the user changed are sent, so an untouched older value is left as it is.
@@ -3934,37 +3951,18 @@ export default function JobDetail() {
               jobIds: [savedJobId], changes: crewChanges, performedBy: profile!.id,
             });
             if (crewResult.skipped.length > 0) {
-              crewSkipReason = summarizeEditJobs(crewResult);
-              throw new Error(crewSkipReason);
+              crewFailure = `the crew/loader settings did not save: ${summarizeEditJobs(crewResult)}`;
+              throw new Error(crewFailure);
             }
           }
         } catch (crewErr) {
           Sentry.captureException(toSentryError(crewErr), { extra: { context: 'job_crew_loader_after_save' } });
-          toast('error', stillOnThisJob()
-            ? (crewSkipReason
-              ? `${isNew ? 'Job created' : 'Job saved'}, but the crew/loader settings did not save: ${crewSkipReason}`
-              : `${isNew ? 'Job created' : 'Job saved'}, but the crew/loader settings did not save — adjust them on this page.`)
-            : 'A job was saved, but its crew/loader settings did not save — open it from the Job Schedule and adjust them.');
-          // §5: the job + over-label mix DID commit (only the crew/loader sub-write failed),
-          // so still record the override audit linked to the saved job before bailing.
-          if (overrideReasonForAudit) {
-            await writeOverrideAudit(overrideReasonForAudit, isNew ? result.job_id : (id || null));
-          }
-          if (stillOnThisJob()) {
-            setIsDirty(false);
-            if (isNew) {
-              skipUnsavedPromptRef.current = true;
-              navigate(`/jobs/${result.job_id}`);
-            } else {
-              await fetchJob();
-            }
-          }
-          setSaving(false);
-          return;
+          crewFailure ??= 'the crew/loader settings did not save — adjust them on this page.';
         }
       }
 
-      if (shouldReassignApplicatorAfterSave({ licenseOverride, applicatorId, savedApplicatorId })) {
+      const assignsAfterSave = shouldReassignApplicatorAfterSave({ licenseOverride, applicatorId, savedApplicatorId });
+      if (assignsAfterSave) {
         try {
           await assignWithOverride(isNew ? result.job_id : id!);
           if (isWholeJobApplicatorReassign) {
@@ -3973,9 +3971,10 @@ export default function JobDetail() {
           }
         } catch (assignErr) {
           Sentry.captureException(toSentryError(assignErr), { extra: { context: 'assign_job_applicator_after_save' } });
-          toast('error', isNew
+          toast('error', (isNew
             ? 'Job created, but the override applicator assignment failed — assign the applicator from this page.'
-            : 'Job saved, but the override applicator change failed — retry the applicator assignment.');
+            : 'Job saved, but the override applicator change failed — retry the applicator assignment.')
+            + (crewFailure ? ` Also, ${crewFailure}` : ''));
           // §5: the job + over-label mix DID commit (only the applicator reassign failed),
           // so still record the override audit linked to the saved job before bailing.
           if (overrideReasonForAudit) {
@@ -4072,7 +4071,12 @@ export default function JobDetail() {
       // merely courteous.
       const onThisJob = stillOnThisJob();
 
-      if (isNew) {
+      if (crewFailure) {
+        const assigned = assignsAfterSave ? ' and the applicator was assigned' : '';
+        toast('error', onThisJob
+          ? `${isNew ? 'Job created' : 'Job saved'}${assigned}, but ${crewFailure}`
+          : 'A job was saved, but its crew/loader settings did not save — open it from the Job Schedule and adjust them.');
+      } else if (isNew) {
         // UNGATED — the create receipt. For a CREATE there is no record on screen to fall
         // back on, so this toast is the only evidence the job exists. A late arrival names
         // the CUSTOMER so it cannot be misread as a confirmation about whatever job is on
@@ -4118,8 +4122,7 @@ export default function JobDetail() {
         if (stillOnThisJob()) {
           // §5: the save was rejected (LICENSE_EXPIRED) — NOTHING committed — so carry the
           // label-override reason into the license-override retry to record the audit then.
-          pendingOverrideReasonRef.current = overrideReasonForAudit ?? null;
-          setShowLicenseOverrideConfirm(true);
+          askAboutExpiredLicense(overrideReasonForAudit);
         }
       // `err instanceof Error && err.message.includes('SHARE_NOT_100')` was dead
       // on arrival here: save_job's refusal arrives as a plain PostgREST object,
@@ -6491,15 +6494,8 @@ export default function JobDetail() {
       {/* Expired-license warning (B5, #3541) */}
       <ConfirmModal
         open={showLicenseOverrideConfirm}
-        onClose={() => { pendingOverrideReasonRef.current = null; setShowLicenseOverrideConfirm(false); }}
-        onConfirm={() => {
-          setShowLicenseOverrideConfirm(false);
-          // §5: pass the stashed label-override reason (if any) so the license-override save
-          // still records the over-label audit. Clear the ref after reading it.
-          const reason = pendingOverrideReasonRef.current ?? undefined;
-          pendingOverrideReasonRef.current = null;
-          performSave(true, reason);
-        }}
+        onClose={() => { pendingLicenseSaveRef.current = null; setShowLicenseOverrideConfirm(false); }}
+        onConfirm={confirmExpiredLicense}
         title="Applicator License Expired"
         message="This applicator's license has expired. Save the job and assign them anyway? This is recorded in the job history."
         confirmLabel="Assign Anyway"

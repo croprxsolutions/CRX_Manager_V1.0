@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from 'react';
+import type { ReactNode } from 'react';
 import { Beaker } from 'lucide-react';
 import Badge from '../ui/Badge';
 import DatePicker from '../ui/DatePicker';
@@ -48,9 +48,18 @@ function dateScope(from: string | null, to: string | null): string {
   return to ? `up to ${reportDate(to)}` : 'All dates';
 }
 
-export default function FieldBlendReport({ season, seasonPicker }: { season: number; seasonPicker: ReactNode }) {
-  const [from, setFrom] = useState<string | null>(null);
-  const [to, setTo] = useState<string | null>(null);
+export interface BlendDates {
+  from: string | null;
+  to: string | null;
+}
+
+export default function FieldBlendReport({ season, seasonPicker, dates, onDates }: {
+  season: number;
+  seasonPicker: ReactNode;
+  dates: BlendDates;
+  onDates: (dates: BlendDates) => void;
+}) {
+  const { from, to } = dates;
   const datesCrossed = from !== null && to !== null && from > to;
   const { reload, ...state } = useLoad(datesCrossed ? null : `field-blend:${season}:${from}:${to}`, () => loadBlendReport(season, from, to), {
     report: { tags: { source: 'fetch', action: 'load_field_blend_report' } },
@@ -63,9 +72,9 @@ export default function FieldBlendReport({ season, seasonPicker }: { season: num
       icon={<Beaker className="h-5 w-5" />}
       controls={<>
         {seasonPicker}
-        <div className="w-full sm:w-48"><DatePicker label="From" value={from} onChange={setFrom} /></div>
+        <div className="w-full sm:w-48"><DatePicker label="From" value={from} onChange={(day) => onDates({ from: day, to })} /></div>
         <div className="w-full sm:w-48">
-          <DatePicker label="To" value={to} onChange={setTo} error={datesCrossed ? 'To must be on or after From.' : undefined} />
+          <DatePicker label="To" value={to} onChange={(day) => onDates({ from, to: day })} error={datesCrossed ? 'To must be on or after From.' : undefined} />
         </div>
       </>}
       state={state}
@@ -81,7 +90,6 @@ export default function FieldBlendReport({ season, seasonPicker }: { season: num
         title: 'No field loads found',
         description: from || to ? 'No confirmed loads for this season in these dates. Try a wider date range.' : 'Loads show here once they are mixed on the Mixer Tablet or entered by the office.',
       }}
-      csv={{ filename: `field_blend_report_${season}` }}
     />
   );
 }

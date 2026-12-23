@@ -1,9 +1,9 @@
-import { useState, type ReactNode } from 'react';
+import type { ReactNode } from 'react';
 import { AlertTriangle, Sprout } from 'lucide-react';
 import Dropdown from '../ui/Dropdown';
 import SectionCard from '../ui/SectionCard';
 import { useLoad } from '../../hooks/useLoad';
-import type { UncountedJob } from '../../lib/fieldSeasonAcresChecks';
+import type { UncountedField } from '../../lib/fieldSeasonAcresChecks';
 import { loadSeasonAcresReport, type SeasonAcresRow } from '../../lib/fieldSeasonReportsApi';
 import {
   acresText, exactAcres, exactTotalAcres, fieldText, groupAcres, reportDate, seasonAcresColumns, serviceKey, serviceText, tankProductsText, totalAcresText,
@@ -42,21 +42,23 @@ function TotalsList({ title, totals }: { title: string; totals: AcresTotal[] }) 
   );
 }
 
-const notCounted = (jobs: UncountedJob[]) =>
-  `${totalAcresText(jobs)} acres on ${jobs.length} finished ${jobs.length === 1 ? 'job are' : 'jobs are'} not in this report`;
+function notCounted(fields: UncountedField[]) {
+  const jobs = new Set(fields.map((field) => field.job_number)).size;
+  return `${totalAcresText(fields)} acres on ${jobs} finished ${jobs === 1 ? 'job' : 'jobs'} are not in this report`;
+}
 
 /** Finished with Complete Job, so the acres are on the spray record but no crew entry has them. */
-function UncountedJobs({ jobs }: { jobs: UncountedJob[] }) {
+function UncountedFields({ fields }: { fields: UncountedField[] }) {
   return (
     <SectionCard id="acres-not-counted" icon={<AlertTriangle className="h-5 w-5" />} title="Acres not counted">
       <div className="space-y-2 p-4 text-sm text-nav-dark sm:p-5">
-        <p className="font-semibold">{notCounted(jobs)}.</p>
-        <p>These jobs were finished with Complete Job and have no crew entry for these acres. Add them yourself before you bill or pay from the totals.</p>
+        <p className="font-semibold">{notCounted(fields)}.</p>
+        <p>These jobs were finished with Complete Job and have no crew entry for these acres. Before you bill or pay from the totals, open each job to see who pays for the field.</p>
         <ul className="divide-y divide-gray-100">
-          {jobs.map((job) => (
-            <li key={job.job_number} className="flex items-baseline justify-between gap-4 py-2">
-              <span className="min-w-0 break-words">{job.job_number} · {job.grower_name} · {serviceText(job)}</span>
-              <span className="shrink-0 font-semibold tabular-nums">{acresText(job.acres)} ac</span>
+          {fields.map((field, i) => (
+            <li key={i} className="flex items-baseline justify-between gap-4 py-2">
+              <span className="min-w-0 break-words">{field.job_number} · {fieldText(field)} · {serviceText(field)}</span>
+              <span className="shrink-0 font-semibold tabular-nums">{acresText(field.acres)} ac</span>
             </li>
           ))}
         </ul>
@@ -65,9 +67,9 @@ function UncountedJobs({ jobs }: { jobs: UncountedJob[] }) {
   );
 }
 
-const uncountedLine = (job: UncountedJob) => ({
-  date: 'Not in the total', job: job.job_number, grower: job.grower_name, field: 'Finished with no crew entry for these acres',
-  acres: exactAcres(job.acres), service: serviceText(job),
+const uncountedLine = (field: UncountedField) => ({
+  date: 'Not counted, no crew entry', job: field.job_number, grower: 'See the job for who pays', field: fieldText(field),
+  service: serviceText(field), missing: exactAcres(field.acres),
 });
 
 const phoneRow = (row: SeasonAcresRow): ReactNode => (
@@ -83,20 +85,29 @@ const phoneRow = (row: SeasonAcresRow): ReactNode => (
   </div>
 );
 
-export default function FieldSeasonAcresReport({ season, seasonPicker }: { season: number; seasonPicker: ReactNode }) {
-  const [picked, setPicked] = useState('');
+export type PickedService = Pick<AcresTotal, 'key' | 'label'>;
+
+export default function FieldSeasonAcresReport({ season, seasonPicker, picked, onPick }: {
+  season: number;
+  seasonPicker: ReactNode;
+  picked: PickedService | null;
+  onPick: (service: PickedService | null) => void;
+}) {
   const { reload, ...state } = useLoad(`season-acres:${season}`, () => loadSeasonAcresReport(season), {
     report: { tags: { source: 'fetch', action: 'load_field_season_acres_report' } },
   });
   const all = state.status === 'loaded' ? state.data.rows : [];
   const allUncounted = state.status === 'loaded' ? state.data.uncounted : [];
-  const services = groupAcres([...all, ...allUncounted], serviceKey, serviceText);
-  // A service that has no acres in the newly picked season falls back to all services.
-  const service = services.find((s) => s.key === picked);
-  const inService = (row: SeasonAcresRow | UncountedJob) => !service || serviceKey(row) === service.key;
+  const inSeason: PickedService[] = groupAcres([...all, ...allUncounted], serviceKey, serviceText);
+  // A picked service with no acres in this season stays picked and shows none: never another applicator's lines.
+  const service = inSeason.find((s) => s.key === picked?.key) ?? picked;
+  const services = service && !inSeason.includes(service) ? [...inSeason, service] : inSeason;
+  const inService = (row: SeasonAcresRow | UncountedField) => !service || serviceKey(row) === service.key;
   const rows = all.filter(inService);
   const uncounted = allUncounted.filter(inService);
-  const serviceTotals = groupAcres(rows, serviceKey, serviceText);
+  const serviceTotals = groupAcres(rows, serviceKey, serviceText)
+    .map((t) => ({ ...t, label: services.find((s) => s.key === t.key)?.label ?? t.label }));
+  const growerTotals = groupAcres(rows, (r) => r.grower_id, (r) => r.grower_name);
   const scope = `Season ${season} · ${service?.label ?? 'All services'}`;
 
   return (
@@ -106,7 +117,7 @@ export default function FieldSeasonAcresReport({ season, seasonPicker }: { seaso
       controls={<>
         {seasonPicker}
         <div className="w-full sm:w-72">
-          <Dropdown label="Service" noHelperRow value={service?.key ?? ''} onChange={setPicked} disabled={services.length === 0}
+          <Dropdown label="Service" noHelperRow value={service?.key ?? ''} onChange={(key) => onPick(services.find((s) => s.key === key) ?? null)} disabled={services.length === 0}
             options={[{ value: '', label: 'All services' }, ...services.map((s) => ({ value: s.key, label: s.label }))]} />
         </div>
       </>}
@@ -117,16 +128,21 @@ export default function FieldSeasonAcresReport({ season, seasonPicker }: { seaso
       phoneRow={phoneRow}
       summary={`${totalAcresText(rows)} acres on ${rows.length} ${rows.length === 1 ? 'line' : 'lines'}`}
       scope={scope}
-      warning={uncounted.length > 0 && <UncountedJobs jobs={uncounted} />}
+      warning={uncounted.length > 0 && <UncountedFields fields={uncounted} />}
       totals={
         <div className="grid gap-4 lg:grid-cols-2 print:grid-cols-2">
-          <TotalsList title="Acres by service" totals={serviceTotals.map((t) => ({ ...t, label: services.find((s) => s.key === t.key)?.label ?? t.label }))} />
-          <TotalsList title="Acres by grower" totals={groupAcres(rows, (r) => r.grower_id, (r) => r.grower_name)} />
+          <TotalsList title="Acres by service" totals={serviceTotals} />
+          <TotalsList title="Acres by grower" totals={growerTotals} />
         </div>
       }
       notes={NOTES}
-      empty={EMPTY}
-      csv={{ filename: `season_acres_${season}`, extraLines: [{ date: 'Total', acres: exactTotalAcres(rows) }, ...uncounted.map(uncountedLine)] }}
+      empty={service ? { title: 'No acres for this service in this season', description: 'Pick another season, or All services.' } : EMPTY}
+      csvExtraLines={[
+        ...serviceTotals.map((t) => ({ date: 'Service total', service: t.label, total: exactTotalAcres(t.rows) })),
+        ...growerTotals.map((t) => ({ date: 'Grower total', grower: t.label, total: exactTotalAcres(t.rows) })),
+        { date: 'Report total', total: exactTotalAcres(rows) },
+        ...uncounted.map(uncountedLine),
+      ]}
     />
   );
 }

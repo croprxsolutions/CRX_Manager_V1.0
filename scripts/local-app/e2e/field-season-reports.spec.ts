@@ -163,7 +163,7 @@ test('admin: season acres by service and grower, service filter, CSV, print, emp
   await expect(byGrower).toContainText(`${farm}68.30 ac`); // 40 + 60% of 30.5 + the added field it pays for, on the neighbor's job
   await expect(byGrower).toContainText(`${neighbor}92.20 ac`); // 80 + 40% of 30.5
   await expect(page.locator('#acres-not-counted')).toContainText('25.00 acres on 1 finished job are not in this report');
-  await expect(page.locator('#acres-not-counted')).toContainText(`DONE-${tag} · ${farm} · ${ground}`);
+  await expect(page.locator('#acres-not-counted')).toContainText(`DONE-${tag} · North ${tag} · ${ground}`);
   await expect(page.getByRole('row').filter({ hasText: `East ${tag}` })).toContainText(farm);
   await expect(page.getByRole('row').filter({ hasText: `West ${tag}` })).toContainText('No tank record');
   await expect(page.getByRole('row').filter({ hasText: `North ${tag}` })).toContainText('(customer supplied)');
@@ -171,10 +171,11 @@ test('admin: season acres by service and grower, service filter, CSV, print, emp
   await shot(page, '1-admin-acres-1440');
   const all = await csv(page);
   test.info().annotations.push({ type: 'season-acres-csv', description: all.join('\n') });
-  expect(all).toHaveLength(8);
-  expect(all[6]).toContain('"Total"');
-  expect(all[6]).toContain('"160.5"');
-  expect(all[7]).toMatch(new RegExp(`Not in the total.*DONE-${tag}.*"25"`));
+  expect(all).toHaveLength(12); // the header, 5 lines, 2 service totals, 2 grower totals, the report total and the job not counted
+  const acresColumn = all[0].slice(1, -1).split('","').indexOf('Acres');
+  expect(all.slice(1).reduce((sum, line) => sum + Number(line.slice(1, -1).split('","')[acresColumn]), 0)).toBeCloseTo(160.5, 6);
+  expect(all[10]).toMatch(/^"Report total".*"160\.5"/);
+  expect(all[11]).toMatch(new RegExp(`^"Not counted.*DONE-${tag}.*"25"$`));
 
   await page.emulateMedia({ media: 'print' });
   await page.evaluate(() => window.dispatchEvent(new Event('beforeprint')));
@@ -188,10 +189,10 @@ test('admin: season acres by service and grower, service filter, CSV, print, emp
   await page.getByRole('option', { name: `${air} · ${flyer}` }).click();
   await expect(page.getByText('90.00 acres on 2 lines')).toBeVisible();
   await expect(page.locator('#acres-not-counted')).toHaveCount(0); // that job was the ground service
-  expect(await csv(page)).toHaveLength(4);
+  expect(await csv(page)).toHaveLength(7);
 
   await pickSeason(page, EMPTY_SEASON);
-  await expect(page.getByText('No sprayed acres for this season')).toBeVisible();
+  await expect(page.getByText('No acres for this service in this season')).toBeVisible();
   await expect(page.getByRole('button', { name: 'Download CSV' })).toBeDisabled();
   await shot(page, '3-admin-acres-empty');
 
@@ -211,6 +212,7 @@ test('sales rep: both reports on phone, tablet and computer widths; blend source
   await page.goto('/field-season-reports');
   await pickSeason(page, SEASON);
   await expect(page.getByText('160.50 acres on 5 lines')).toBeVisible();
+  await expect(page.locator('#acres-not-counted')).toContainText(`DONE-${tag} · North ${tag} · ${ground}`);
   for (const width of [360, 390, 430, 820, 1180, 1440]) {
     await page.setViewportSize({ width, height: 900 });
     await expect(page.getByText('160.50 acres on 5 lines')).toBeVisible();

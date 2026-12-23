@@ -32,7 +32,7 @@ export function serviceText(row: ServiceOf): string {
 /** The service and the outside company saved on the job: one custom applicator, one key. */
 export const serviceKey = (row: ServiceOf) => `${row.application_service_id ?? 'none'}|${row.outside_vendor_id ?? 'crx'}`;
 
-export function fieldText(row: SeasonAcresRow): string {
+export function fieldText(row: { field_name: string | null; note?: string | null }): string {
   return [row.field_name ?? 'No field recorded', row.note].filter(Boolean).join(' · ');
 }
 
@@ -106,6 +106,9 @@ export const seasonAcresColumns: ReportColumn<SeasonAcresRow>[] = [
   { key: 'products', header: 'Products in tank (whole pass)', text: tankProductsText },
   { key: 'service', header: 'Service', text: serviceText },
   { key: 'billed', header: 'Billed by CRX', text: (r) => (r.billed_by_crx ? 'Yes' : 'No') },
+  // Filled only under the lines, so adding up a column never mixes lines with totals or with acres that were not counted.
+  { key: 'total', header: 'Total acres', text: () => '', csvOnly: true },
+  { key: 'missing', header: 'Acres not counted', text: () => '', csvOnly: true },
 ];
 
 export const blendColumns: ReportColumn<BlendReportRow>[] = [

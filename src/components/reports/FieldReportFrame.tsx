@@ -27,7 +27,7 @@ interface FieldReportFrameProps<T> {
   phoneRow: (row: T) => ReactNode;
   /** One line on what the rows add up to. */
   summary: string;
-  /** What was picked, for the print heading. */
+  /** What was picked, for the print heading, the CSV and its file name. */
   scope: string;
   /** What the rows leave out, on screen and in print. Shown even when there are no rows. */
   warning?: ReactNode;
@@ -36,8 +36,8 @@ interface FieldReportFrameProps<T> {
   /** Limits of the report, in plain words. */
   notes: string[];
   empty: { title: string; description: string };
-  /** extraLines go under the rows, before the notes. */
-  csv: { filename: string; extraLines?: Record<string, string>[] };
+  /** CSV lines under the rows, before the notes. */
+  csvExtraLines?: Record<string, string>[];
 }
 
 // The print copy is built only while printing (Print, or the browser's own print).
@@ -82,14 +82,14 @@ function PrintCopy<T>({ title, scope, summary, warning, totals, notes, columns: 
   );
 }
 
-function downloadCsv<T>({ columns, rows, notes, csv }: FieldReportFrameProps<T>) {
+function downloadCsv<T>({ title, scope, columns, rows, notes, csvExtraLines = [] }: FieldReportFrameProps<T>) {
   const lines = [
     ...rows.map((row) => Object.fromEntries(columns.map((c) => [c.key, (c.csv ?? c.text)(row)]))),
-    ...(csv.extraLines ?? []),
+    ...csvExtraLines,
     {},
-    ...['How to read these numbers', ...notes].map((note) => ({ [columns[0].key]: note })),
+    ...[`${title} · ${scope}`, 'How to read these numbers', ...notes].map((note) => ({ [columns[0].key]: note })),
   ];
-  exportToCSV(lines, columns.map(({ key, header }) => ({ key, header })), csv.filename);
+  exportToCSV(lines, columns.map(({ key, header }) => ({ key, header })), `${title} ${scope}`.toLowerCase().replace(/[^a-z0-9]+/g, '_'));
 }
 
 function LoadedReport<T>(props: FieldReportFrameProps<T>) {

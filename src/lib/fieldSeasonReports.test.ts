@@ -21,7 +21,7 @@ vi.mock('./db', async (importOriginal) => {
 });
 
 const acresRow = (over: Partial<SeasonAcresRow> = {}): SeasonAcresRow => ({
-  record_id: 'r1', record_field_id: 'f1', application_date: '2026-10-05', job_id: 'j1', job_number: 'JOB-1', grower_id: 'g1', grower_name: 'Grower One', field_name: 'North', note: null,
+  record_id: 'r1', record_field_id: 'f1', application_date: '2026-10-05', job_id: 'j1', job_number: 'JOB-1', grower_id: 'g1', grower_name: 'Grower One', field_id: 'north', field_name: 'North', note: null,
   acres: 40, products: [{ product_name: 'Herbicide A', quantity: 6, unit: 'gal', customer_supplied: false }],
   application_service_id: 's1', application_service_name: 'Ground', outside_vendor_id: null, outside_vendor_name: null, billed_by_crx: true, ...over,
 });
@@ -31,7 +31,8 @@ const blendRow = (over: Partial<BlendReportRow> = {}): BlendReportRow => ({
   sourced_from: 'CRX stock', customer_supplied: false, ...over,
 });
 
-beforeEach(() => { rpc.mockReset(); Object.assign(tables, { rows: {}, error: null, filters: [] }); });
+const sprayedField = (id: string, over = {}) => ({ id, extra_field: false, extra_added_under_customer_id: null, customers: null, ...over });
+beforeEach(() => { rpc.mockReset(); Object.assign(tables, { rows: { job_applied_record_fields: [sprayedField('f1')] }, error: null, filters: [] }); });
 
 describe('reading the reports', () => {
   it('calls the live functions with their real arguments and returns their rows', async () => {
@@ -67,27 +68,47 @@ describe('reading the reports', () => {
 });
 
 describe('what the season acres function leaves out', () => {
-  const job = (id: string) => ({ id, job_number: `JOB-${id}`, application_service_id: 's1', application_service_vendor_id: null,
-    customers: { farm_name: 'Grower One' }, application_services: { name: 'Ground' }, vendors: null });
-  const record = (source_id: string, ...acres: number[]) => ({ id: `rec-${source_id}`, source_id, total_acres: 12, application_record_fields: acres.map((a) => ({ acres: a })) });
+  const job = (id: string, vendor: string | null = null) => ({ id, job_number: `JOB-${id}`, application_service_id: 's1', application_service_vendor_id: vendor,
+    application_services: { name: 'Ground' } });
+  const record = (source_id: string, ...fields: [string, number][]) => ({ id: `rec-${source_id}`, source_id, total_acres: 12,
+    application_record_fields: fields.map(([field_id, acres]) => ({ field_id, acres, fields: { field_name: field_id } })) });
   const load = (rows: SeasonAcresRow[]) => { rpc.mockResolvedValueOnce({ data: { rows }, error: null }); return loadSeasonAcresReport(2027); };
+  const sprayed = [sprayedField('f1')];
 
-  it('lists finished jobs whose Complete Job acres have no crew entry, in full or in part', async () => {
-    tables.rows = { jobs: ['j1', 'j2', 'j3', 'j4', 'j5'].map(job), application_records: [record('j1', 40), record('j2', 20, 5), record('j3', 30), record('j4')] };
+  it('lists fields of finished jobs whose Complete Job acres have no crew entry, in full or in part', async () => {
+    tables.rows = { job_applied_record_fields: sprayed, jobs: ['j1', 'j3', 'j4', 'j5'].map((id) => job(id)),
+      application_records: [record('j1', ['north', 40]), record('j3', ['north', 30], ['south', 5]), record('j4')] };
     const { uncounted } = await load([acresRow({ acres: 24 }), acresRow({ acres: 16, grower_id: 'g2' }), acresRow({ job_id: 'j3', acres: 10 })]);
     // j1 is fully counted across its split; j4's record has no field lines; j5 has no Complete Job record.
-    expect(uncounted.map((u) => [u.job_number, u.acres])).toEqual([['JOB-j2', 25], ['JOB-j3', 20], ['JOB-j4', 12]]);
+    expect(uncounted.map((u) => [u.job_number, u.field_name, u.acres])).toEqual([['JOB-j3', 'north', 20], ['JOB-j3', 'south', 5], ['JOB-j4', null, 12]]);
     expect(tables.filters).toContainEqual(['jobs', 'or', 'season.eq.2027,and(season.is.null,job_date.gte.2026-10-01,job_date.lte.2027-09-30)']);
     expect(tables.filters).toContainEqual(['application_records', 'is', 'job_applied_record_id', null]);
   });
 
-  it('lists a field the crew added under its saved payer', async () => {
-    tables.rows = { job_applied_record_fields: [{ id: 'f2', extra_added_under_customer_id: 'g2', customers: { farm_name: 'Grower Two' } }] };
-    const { rows } = await load([acresRow(), acresRow({ record_field_id: 'f2' })]);
-    expect(rows.map((r) => [r.grower_id, r.grower_name])).toEqual([['g1', 'Grower One'], ['g2', 'Grower Two']]);
+  it('does not let a second pass on one field hide a field nobody logged', async () => {
+    tables.rows = { job_applied_record_fields: sprayed, jobs: [job('j1')], application_records: [record('j1', ['north', 50], ['south', 50])] };
+    const { uncounted } = await load([acresRow({ acres: 50 }), acresRow({ record_id: 'r2', acres: 50 })]);
+    expect(uncounted.map((u) => [u.field_name, u.acres])).toEqual([['south', 50]]);
   });
 
-  it('fails the report when these checks cannot be read', async () => {
+  it('names an archived outside company, and fails rather than leave it out', async () => {
+    tables.rows = { jobs: [job('j1', 'v1')], application_records: [record('j1', ['north', 40])] };
+    rpc.mockResolvedValueOnce({ data: { rows: [] }, error: null }).mockResolvedValueOnce({ data: [{ id: 'v1', name: 'Air Co', archived: true }], error: null });
+    expect((await loadSeasonAcresReport(2027)).uncounted[0].outside_vendor_name).toBe('Air Co');
+    rpc.mockResolvedValueOnce({ data: { rows: [] }, error: null }).mockResolvedValueOnce({ data: [], error: null });
+    await expect(loadSeasonAcresReport(2027)).rejects.toThrow('applicator names');
+  });
+
+  it('lists a field the crew added under its saved payer', async () => {
+    tables.rows = { job_applied_record_fields: [sprayedField('f1'), sprayedField('f3', { extra_field: true }),
+      sprayedField('f2', { extra_field: true, extra_added_under_customer_id: 'g2', customers: { farm_name: 'Grower Two' } })] };
+    const { rows } = await load([acresRow(), acresRow({ record_field_id: 'f2' }), acresRow({ record_field_id: 'f3' })]);
+    expect(rows.map((r) => [r.grower_id, r.grower_name])).toEqual([['g1', 'Grower One'], ['g2', 'Grower Two'], ['g1', 'Grower One']]);
+  });
+
+  it('fails when a pass was corrected between the two reads, or a read fails', async () => {
+    tables.rows = {};
+    await expect(load([acresRow()])).rejects.toThrow('changed while the report was loading');
     tables.error = { message: 'connection lost' };
     await expect(load([acresRow()])).rejects.toMatchObject({ message: 'connection lost' });
   });

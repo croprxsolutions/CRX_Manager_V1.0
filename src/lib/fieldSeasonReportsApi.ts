@@ -1,5 +1,5 @@
 import { assertRpcResult, supabaseUntyped } from './db';
-import { loadUncountedJobs, withSavedPayers, type UncountedJob } from './fieldSeasonAcresChecks';
+import { loadUncountedFields, withSavedPayers, type UncountedField } from './fieldSeasonAcresChecks';
 
 // Rows as get_field_season_acres_report (20270423140000) and get_field_blend_report (20270419180000) return them.
 
@@ -21,6 +21,7 @@ export interface SeasonAcresRow {
   job_number: string;
   grower_id: string;
   grower_name: string;
+  field_id: string | null;
   field_name: string | null;
   note: string | null;
   acres: number;
@@ -72,7 +73,7 @@ const listOf = (v: unknown, ok: (item: Loose) => boolean) => Array.isArray(v) &&
 
 const isSeasonAcresRow = (r: Loose) =>
   [r.record_id, r.job_id, r.job_number, r.grower_id, r.grower_name].every(isText) && isDay(r.application_date) && isAmount(r.acres)
-  && [r.record_field_id, r.field_name, r.note, r.application_service_id, r.application_service_name, r.outside_vendor_id, r.outside_vendor_name].every(isTextOrNull)
+  && [r.record_field_id, r.field_id, r.field_name, r.note, r.application_service_id, r.application_service_name, r.outside_vendor_id, r.outside_vendor_name].every(isTextOrNull)
   && typeof r.billed_by_crx === 'boolean'
   && listOf(r.products, (p) => isText(p.product_name) && (p.quantity === null || isAmount(p.quantity)) && isTextOrNull(p.unit)
     && (p.customer_supplied === null || typeof p.customer_supplied === 'boolean'));
@@ -91,14 +92,14 @@ function readRows<T>(report: unknown, rpcName: string, isRow: (row: Loose) => bo
   return { denied: false, rows: report.rows as T[] };
 }
 
-export type SeasonAcresReport = FieldReport<SeasonAcresRow> & { uncounted: UncountedJob[] };
+export type SeasonAcresReport = FieldReport<SeasonAcresRow> & { uncounted: UncountedField[] };
 
 export async function loadSeasonAcresReport(season: number): Promise<SeasonAcresReport> {
   const { data, error } = await supabaseUntyped.rpc('get_field_season_acres_report', { p_season: season });
   if (isDenied(error)) return { denied: true, rows: [], uncounted: [] };
   if (error) throw error;
   const { rows } = readRows<SeasonAcresRow>(assertRpcResult(data, 'get_field_season_acres_report'), 'get_field_season_acres_report', isSeasonAcresRow);
-  const [paid, uncounted] = await Promise.all([withSavedPayers(rows), loadUncountedJobs(season, rows)]);
+  const [paid, uncounted] = await Promise.all([withSavedPayers(rows), loadUncountedFields(season, rows)]);
   return { denied: false, rows: paid, uncounted };
 }
 

@@ -37,6 +37,7 @@ Checked in `origin/staging` at `3b63191458`, which holds 2.5 (PR 4479, merged 20
 | Bill the job screen's price. If the customer has a quote for that product at another price, sent or not, the office is told and picks | Mason 2026-12-22 |
 | Pay by Field Setup's split on the spray day; the job's own split is one click away | Mason 2026-12-22 |
 | Admins and sales reps may bill a field job below cost, with a logged reason | Mason 2026-12-22 |
+| Any sales rep with job access may change the billing price or split another rep saved on a job, until it is invoiced; every pick keeps its name and time | Mason 2026-12-23 |
 | Rounding follows chemical sales: other payers round down, the job's grower takes the rest | Mason 2026-11-24 a |
 | The split in force on the day a field was sprayed decides who pays; a field with no split bills its own grower | SPEC Q3, GR5 |
 | A $0 payer gets no invoice; each payer's invoice pays that payer's own rep | Mason 2026-11-24 e |
@@ -67,7 +68,7 @@ The per-grower prices in KI-198 (2026-11-21) lose to "one price per product per 
 
 | Route | Admin | Sales rep | Everyone else | After this slice |
 |---|---|---|---|---|
-| Preview, office price, split pick | yes | yes, with job access (as 2.5) | refused | new |
+| Preview, office price, split pick | yes | yes, with job access, on any rep's job (as 2.5; Mason, 2026-12-23) | refused | new |
 | Make invoices | yes | yes; below cost with a reason (R9) | refused | new |
 | Send the unposted set back | yes | only when every invoice in it is under their name (the posting rule) | refused | new |
 | Post / unpost the set | yes | as today: only sets that are all under their name | as today (the `office` role may post) | unchanged; the preview names each invoice's rep so nobody is surprised |

@@ -10,20 +10,21 @@
  *
  * It also shows when a part of the app fails to load because a deploy removed its file (see isMissingAppFile).
  */
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useRegisterSW } from 'virtual:pwa-register/react';
 import { RefreshCw } from 'lucide-react';
 import { isMissingAppFile } from '../lib/missingAppFile';
 
 export default function UpdatePrompt() {
   const [visible, setVisible] = useState(false);
-  const [fileMissing, setFileMissing] = useState(false);
+  const registration = useRef<ServiceWorkerRegistration | undefined>(undefined);
 
   const {
     needRefresh: [needRefresh],
     updateServiceWorker,
   } = useRegisterSW({
     onRegistered(r: ServiceWorkerRegistration | undefined) {
+      registration.current = r;
       // Periodically check for updates (every 60 minutes)
       if (r) {
         setInterval(() => r.update().catch(() => {}), 60 * 60 * 1000);
@@ -40,9 +41,7 @@ export default function UpdatePrompt() {
   // Offline is not a new version, so it stays quiet then.
   useEffect(() => {
     const onLoadFailed = (event: VitePreloadErrorEvent) => {
-      if (!navigator.onLine || !isMissingAppFile(event.payload)) return;
-      setFileMissing(true);
-      setVisible(true);
+      if (navigator.onLine && isMissingAppFile(event.payload)) setVisible(true);
     };
     window.addEventListener('vite:preloadError', onLoadFailed);
     return () => window.removeEventListener('vite:preloadError', onLoadFailed);
@@ -50,8 +49,9 @@ export default function UpdatePrompt() {
 
   if (!visible) return null;
 
-  // updateServiceWorker does nothing unless a new worker is waiting, and a tab with a missing file may have none.
-  const reload = () => (fileMissing ? window.location.reload() : updateServiceWorker(true));
+  // updateServiceWorker reloads once the waiting worker takes over, and does nothing when none is waiting: a tab with
+  // a missing file may never have had one, and another tab may have used it.
+  const reload = () => (needRefresh && registration.current?.waiting ? updateServiceWorker(true) : window.location.reload());
 
   // Below md it sits above the bottom nav, and above a page's fixed action bar when there is one
   // (the bar publishes --page-bar-h, see publishPageBarHeight), so it never covers Post and the like.

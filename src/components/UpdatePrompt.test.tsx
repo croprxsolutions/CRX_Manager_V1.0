@@ -29,6 +29,7 @@ describe('UpdatePrompt', () => {
   it('shows a prominent update action above the mobile bottom navigation', async () => {
     window.innerWidth = 375;
     render(<UpdatePrompt />);
+    registerOptions.current?.onRegistered?.({ waiting: {}, update: vi.fn() } as unknown as ServiceWorkerRegistration);
 
     expect(await screen.findByText('A new version of CRX is ready')).toBeInTheDocument();
     const updateButton = await screen.findByRole('button', { name: 'Reload' });
@@ -95,6 +96,16 @@ describe('UpdatePrompt', () => {
       failToLoad('Failed to fetch dynamically imported module: https://example.test/assets/JobFieldMap-old.js');
       expect(screen.getByText('A new version of CRX is ready')).toBeInTheDocument();
       expect(reload).not.toHaveBeenCalled();
+
+      fireEvent.click(screen.getByRole('button', { name: 'Reload' }));
+      expect(reload).toHaveBeenCalledTimes(1);
+      expect(updateServiceWorker).not.toHaveBeenCalled();
+    });
+
+    it('reloads the page when another tab already used the waiting worker', () => {
+      waiting.current = true;
+      render(<UpdatePrompt />);
+      registerOptions.current?.onRegistered?.({ waiting: null, update: vi.fn() } as unknown as ServiceWorkerRegistration);
 
       fireEvent.click(screen.getByRole('button', { name: 'Reload' }));
       expect(reload).toHaveBeenCalledTimes(1);

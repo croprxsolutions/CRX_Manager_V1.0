@@ -9,7 +9,7 @@ beforeEach(() => {
 
 it('keeps the rest of the page and what was typed when the part cannot load', async () => {
   const Map = lazyPanel<{ jobId: string }>(() =>
-    Promise.reject(new TypeError('Failed to fetch dynamically imported module: https://example.test/assets/Map-old.js')));
+    Promise.reject(new TypeError('Failed to fetch dynamically imported module: https://example.test/assets/Map-old.js')), 'job-map');
   const page = (showMap: boolean) => (
     <div>
       <input aria-label="Notes" />
@@ -22,6 +22,7 @@ it('keeps the rest of the page and what was typed when the part cannot load', as
 
   expect(await screen.findByRole('heading', { name: 'Reload to open this part' })).toBeInTheDocument();
   expect(screen.getByLabelText('Notes')).toHaveValue('north end first');
+  expect(screen.getByRole('alert')).toHaveAttribute('id', 'job-map');
 });
 
 it('passes props through when the part loads', async () => {

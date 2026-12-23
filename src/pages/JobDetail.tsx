@@ -123,7 +123,7 @@ import type { DispatchLocation } from '../lib/dispatchWizard';
 // Codex #16 P2: lazy-load the map component so the mapbox bundle is only fetched when
 // the user actually opens the Map / Logs tab — not on every JobDetail page load (matters
 // on field/mobile connections). JobAttachments is light, so it stays a static import.
-const JobFieldMap = lazyPanel(() => import('../components/jobs/JobFieldMap'));
+const JobFieldMap = lazyPanel(() => import('../components/jobs/JobFieldMap'), 'job-map');
 // The picker contains Mapbox GL, so keep it out of the normal job-editor load.
 const JobFieldPickerModal = lazyPanel(() => import('../components/jobs/JobFieldPickerModal'));
 import { loaderNumberError } from '../components/jobs/jobMassEdit';

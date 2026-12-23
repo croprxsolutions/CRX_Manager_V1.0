@@ -399,9 +399,10 @@ export async function prove({ H, say, CASES, SQL, HASH, CANDIDATE, REVERSE, spaw
   const p8d = preview(J8d);
   asFixture(`UPDATE public.jobs SET customer_id='${P2}' WHERE id='${J8d.job}';`);
   const p8d2 = preview(J8d);
-  same('8d', 'The job\'s customer changed after spraying: the stored price and rate ask again; the job screen\'s price stands',
-    '(ready) 1250 spray_day 800 | PRICE_PICK_NEEDED[customer_changed],SERVICE_RATE_NEEDED 4137 job complete false',
-    `${codes(p8d)} ${priceText(p8d, W8)} ${p8d.service.rate_cents} | ${codes(p8d2)} ${priceText(p8d2, X)} complete ${p8d2.complete}`);
+  choose(J8d, 'price', X, '4137');
+  same('8d', 'The job\'s customer changed after spraying: every price and the rate ask again; the job screen\'s price is one click',
+    '(ready) 1250 spray_day 800 | PRICE_PICK_NEEDED[customer_changed],PRICE_PICK_NEEDED[customer_changed],SERVICE_RATE_NEEDED complete false | 4137 job',
+    `${codes(p8d)} ${priceText(p8d, W8)} ${p8d.service.rate_cents} | ${codes(p8d2)} complete ${p8d2.complete} | ${priceText(preview(J8d), X)}`);
 
   // The customer changes, then a correction puts a never-priced product in the tank. 2.5 prices it at the first customer's
   // tier, so it must be marked as the first customer's price and ask.
@@ -416,7 +417,7 @@ export async function prove({ H, say, CASES, SQL, HASH, CANDIDATE, REVERSE, spaw
   decide(J8e, N8e, 'actual');
   call(ADMIN, `public.finish_field_job_correction('${J8e.job}'::uuid,'${c8e.correction_id}'::uuid,'finish-${nid()}')`, 'finish 8e');
   const snap8e = val(`SELECT customer_tier||' '||unit_price_cents||' '||(customer_id='${P1}') FROM public.field_job_price_snapshots WHERE job_id='${J8e.job}' AND product_id='${N8e}';`);
-  same('8e', 'A product first priced in a correction after the customer changed carries the first customer\'s tier: marked so, and it asks', '1 2000 true | PRICE_PICK_NEEDED[customer_changed]',
+  same('8e', 'A product first priced in a correction after the customer changed carries the first customer\'s tier: marked so, and it asks', '1 2000 true | PRICE_PICK_NEEDED[customer_changed],PRICE_PICK_NEEDED[customer_changed]',
     `${snap8e} | ${codes(preview(J8e))}`);
 
   // ---------------------------------------------------------------------------------------------------------------
@@ -613,6 +614,13 @@ export async function prove({ H, say, CASES, SQL, HASH, CANDIDATE, REVERSE, spaw
   const costs17 = [];
   for (const cost of ['0', 'NULL']) { asFixture(`UPDATE public.products SET current_cost=${cost} WHERE id='${C17}';`); costs17.push(codes(preview(J17e))); }
   asFixture(`UPDATE public.products SET current_cost=12.00 WHERE id='${C17}';`);
+  // The job screen's price is not judged for a rep until it is saved under a name, on an open job or a closed one.
+  const O17 = mkJob({ fields: [{ acres: 10 }], recipe: [{ product: C17, rate: 1, price: 1000 }] });
+  pass(O17, O17.fields[0], [[tank(O17, [{ product: C17, amount: 10, line: O17.lines[0] }], { acres: 10 }), 10]]);
+  const unsaved17 = [preview(O17, REP), preview(J17e, REP), preview(J17e)];
+  same('17l', 'The job screen\'s price is not checked against cost for a rep until it is saved; an admin sees it in the costs', 'null null null | admin costs true',
+    `${unsaved17.map((p) => String(p.lines[0].below_cost)).join(' ')} | admin costs ${unsaved17[2].costs[0].below_cost}`);
+  choose(J17e, 'price', C17, '1000', null, REP);
   const admin17 = preview(J17e); const rep17 = preview(J17e, REP);
   // The fingerprint moves when a cost does, and never holds the cost: with the version put back, it is the same again.
   asFixture(`UPDATE public.products SET current_cost=11.00 WHERE id='${C17}';`);
@@ -683,16 +691,16 @@ export async function prove({ H, say, CASES, SQL, HASH, CANDIDATE, REVERSE, spaw
   // Proof 12: who may call. Then invoiced, open and unsprayed jobs, and two people at once.
   // ---------------------------------------------------------------------------------------------------------------
   const roleExprs = [previewExpr(J1), chooseExpr(J1, p1.state, 'price', X, '4000', 'r'), zero(state17, 'r', 'z-role')];
-  const allowed = [];
+  const allowed = []; const refusals = new Set();
   for (const [who, uid] of [['applicator', APP], ['driver', USERS.driver], ['jobs-denied rep', DENIED_REP], ['inactive admin', INACTIVE_ADMIN]]) {
-    roleExprs.forEach((e, i) => { if (rpc(uid, e, { commit: false }).startsWith('ok|')) allowed.push(`${who}:${i}`); });
+    roleExprs.forEach((e, i) => { const r = rpc(uid, e, { commit: false }); if (r.startsWith('ok|')) allowed.push(`${who}:${i}`); else refusals.add(code(r)); });
   }
   roleExprs.forEach((e, i) => { const r = attemptAnon(`SELECT ${e}`); if (r.status === 0 || !/permission denied/.test(r.stderr)) allowed.push(`anon:${i}`); });
   const tableRead = ['SELECT count(*)::int INTO n FROM public.field_job_billing_choices;', `DELETE FROM public.field_job_billing_choices;`]
     .map((s) => code(attempt(ADMIN, `${asUser(s)} v:='x';`))).join('/');
   const helpers = attempt(ADMIN, `${asUser(`SELECT public._field_job_billing_answer('${J1.job}') INTO r;`)} v:=r::text;`);
   same(12, 'Applicator, driver, Jobs-denied rep, inactive admin and signed-out callers are refused everywhere; nobody reads the table or a private function directly; any rep may preview',
-    'none allowed | denied denied | rep2 ok', `${allowed.join(',') || 'none'} allowed | ${/permission denied/.test(tableRead) ? 'denied' : tableRead} ${/permission denied/.test(helpers) ? 'denied' : helpers.slice(0, 40)} | rep2 ${code(rpc(REP2, previewExpr(J1)))}`);
+    'none allowed by FIELD_WORK_OFFICE_ONLY | denied denied | rep2 ok', `${allowed.join(',') || 'none'} allowed by ${[...refusals].sort().join(',')} | ${/permission denied/.test(tableRead) ? 'denied' : tableRead} ${/permission denied/.test(helpers) ? 'denied' : helpers.slice(0, 40)} | rep2 ${code(rpc(REP2, previewExpr(J1)))}`);
 
   const JO = std(); const LO = tank(JO, [{ product: X, amount: 58, line: JO.lines[0] }], { acres: 228 }); pass(JO, JO.fields[0], [[LO, 49]]);
   const po = preview(JO);

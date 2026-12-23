@@ -60,11 +60,10 @@ UPDATE public.field_job_price_snapshots s SET price_unit = p.inventory_unit FROM
 ALTER TABLE public.field_job_price_snapshots ADD COLUMN customer_id uuid REFERENCES public.customers(id) ON DELETE RESTRICT;
 ALTER TABLE public.field_job_service_rate_snapshots ADD COLUMN customer_id uuid REFERENCES public.customers(id) ON DELETE RESTRICT;
 COMMENT ON COLUMN public.field_job_price_snapshots.customer_id IS
-  'The job''s customer whose price tier this is. Billing asks for a price when the job''s customer is changed afterwards.';
+  'The job''s customer whose price tier this is; NULL when not known. Billing asks for a price when it is not the job''s customer.';
 COMMENT ON COLUMN public.field_job_service_rate_snapshots.customer_id IS
-  'The job''s customer whose rate this is. Billing asks for a rate when the job''s customer is changed afterwards.';
-UPDATE public.field_job_price_snapshots s SET customer_id = j.customer_id FROM public.jobs j WHERE j.id = s.job_id;
-UPDATE public.field_job_service_rate_snapshots s SET customer_id = j.customer_id FROM public.jobs j WHERE j.id = s.job_id;
+  'The job''s customer whose rate this is; NULL when not known. Billing asks for a rate when it is not the job''s customer.';
+-- A price stored before this column existed keeps no customer: whose tier it was is not known, so billing asks.
 
 -- One place fills it, whichever writer stores the price. The first unit stays when a correction re-reads the price for
 -- another day: the job's tank amounts are in that unit, so a later unit must stay visible as a change. The first customer
@@ -272,8 +271,8 @@ AS $function$
     SELECT d.product_id, p.inventory_unit, p.current_cost, public._is_no_cost_item(p.id) AS no_cost,
            COALESCE(sn.captured_on, public._field_job_first_spray_day(p_job_id)) AS price_day,
            (sn.id IS NOT NULL AND lower(btrim(sn.price_unit)) IS DISTINCT FROM lower(btrim(p.inventory_unit))) AS unit_changed,
-           COALESCE(sn.unit_price_cents > 0 AND sn.customer_id IS DISTINCT FROM (SELECT j.customer_id FROM public.jobs j WHERE j.id = p_job_id), false)
-             AS customer_changed
+           (sn.id IS NOT NULL AND sn.customer_id IS DISTINCT FROM (SELECT j.customer_id FROM public.jobs j WHERE j.id = p_job_id)) AS customer_changed,
+           COALESCE(sn.unit_price_cents > 0, false) AS stored_priced
       FROM (SELECT DISTINCT x.product_id FROM public._field_job_usage_detail(p_job_id) x WHERE NOT x.customer_supplied) d
       JOIN public.products p ON p.id = d.product_id
       LEFT JOIN public.field_job_price_snapshots sn ON sn.job_id = p_job_id AND sn.product_id = d.product_id
@@ -298,7 +297,8 @@ AS $function$
            array_remove(ARRAY[
              CASE WHEN a.unconvertible THEN 'job_unit' END,
              CASE WHEN a.two_prices THEN 'two_job_prices' END,
-             CASE WHEN a.customer_changed AND a.auto_source IS NULL THEN 'customer_changed' END,
+             -- The job screen's price was set for the first customer too, so it asks as well (R2).
+             CASE WHEN a.customer_changed AND (a.stored_priced OR a.auto_source IS NOT NULL) THEN 'customer_changed' END,
              CASE WHEN EXISTS (SELECT 1 FROM o WHERE o.product_id = a.product_id AND o.source = 'quote'
                                 AND o.price_cents IS DISTINCT FROM a.auto_cents) THEN 'quote' END], NULL) AS why
       FROM auto a JOIN public.jobs j ON j.id = p_job_id LEFT JOIN pick k ON k.product_id = a.product_id
@@ -501,8 +501,10 @@ REVOKE ALL ON FUNCTION public._field_job_share_line(uuid[],numeric[],uuid,bigint
 -- 3c. The one calculation (R1-R9): job lines, each payer's lines, fields and acres. Used by the preview and, in PR 2, by
 --     the invoice writer. A CRX line whose quantity or price is not settled has NULL there and complete is false.
 --     A product billed as actual or typed is shared by what each pass's tank put on the field; every other line by acres.
---     A customer-supplied product shows the job's rate x acres, or what the tanks held when the recipe has no amount; it
---     bills $0 either way, so an unknown amount never holds the bill.
+--     A customer-supplied product shows the job's rate x acres, or what the tanks held when the recipe has no amount. It
+--     bills $0, but its line must print a quantity (R7), so an unknown amount holds the bill until it is fixed.
+--     below_cost is NULL on a line whose price is the job screen's and no office price is saved: that price can be edited
+--     without a record, so it is checked against cost only once it is saved under a name (R9). costs always has the answer.
 -- ---------------------------------------------------------------------------------------------------------------
 CREATE FUNCTION public._field_job_invoice_lines(p_job_id uuid, p_flip_field uuid DEFAULT NULL)
 RETURNS jsonb LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public, pg_temp
@@ -535,7 +537,8 @@ AS $function$
            -- A $0 price given for another quantity is not a price yet.
            CASE WHEN l.customer_supplied THEN 0 WHEN pr.no_cost OR pr.price_cents > 0 OR l.zero_price_confirmed THEN pr.price_cents END AS price,
            CASE WHEN l.customer_supplied THEN 'customer_supplied' WHEN pr.no_cost OR pr.price_cents > 0 OR l.zero_price_confirmed THEN pr.source END AS price_source,
-           CASE WHEN NOT l.customer_supplied THEN pr.cost_cents END AS cost
+           CASE WHEN NOT l.customer_supplied THEN pr.cost_cents END AS cost,
+           COALESCE(pr.source = 'job' AND pr.pick_id IS NULL, false) AS unsaved
       FROM public._field_job_usage_lines(p_job_id) l
       LEFT JOIN public._field_job_prices(p_job_id) pr ON pr.product_id = l.product_id AND NOT l.customer_supplied
   ), lines AS (
@@ -545,7 +548,7 @@ AS $function$
       FROM u WHERE u.qty IS NULL OR u.qty > 0
     UNION ALL
     SELECT 'service', NULL, false, svc.service_name, 'ac', svc.acres, 'sprayed', svc.rate_cents, svc.source,
-           (SELECT NULLIF(s.cost_per_acre_cents, 0)::bigint FROM public.application_services s WHERE s.id = svc.service_id),
+           (SELECT NULLIF(s.cost_per_acre_cents, 0)::bigint FROM public.application_services s WHERE s.id = svc.service_id), false,
            CASE WHEN svc.acres * svc.rate_cents < 1e15 THEN round(svc.acres * svc.rate_cents)::bigint END, round(svc.acres * 10000)::bigint
       FROM svc WHERE svc.billed AND svc.acres > 0
   ), acre_weights AS (
@@ -592,7 +595,7 @@ AS $function$
     'lines', COALESCE((SELECT jsonb_agg(jsonb_build_object('kind', l.kind, 'product_id', l.product_id, 'name', l.product_name,
         'customer_supplied', l.cs, 'unit', l.unit, 'quantity', round(l.units / 10000.0, 4), 'billed_as', l.billed_as,
         'unit_price_cents', l.price, 'price_source', l.price_source, 'amount_cents', l.cents,
-        'below_cost', COALESCE(l.price < l.cost, false), 'shared_by',
+        'below_cost', CASE WHEN NOT l.unsaved THEN COALESCE(l.price < l.cost, false) END, 'shared_by',
         CASE WHEN EXISTS (SELECT 1 FROM by_tank b WHERE b.product_id = l.product_id AND b.cs = l.cs) THEN 'tank' ELSE 'acres' END)
         ORDER BY l.kind, l.product_name, l.product_id, l.cs) FROM lines l), '[]'::jsonb),
     'payers', COALESCE((SELECT jsonb_agg(jsonb_build_object('customer_id', c.id, 'name', c.farm_name,
@@ -613,7 +616,7 @@ AS $function$
       FROM acre_weights a JOIN public.customers c ON c.id = a.customer_id
       CROSS JOIN LATERAL (SELECT COALESCE(sum(s.cents), 0) AS cents FROM shared s WHERE s.customer_id = c.id) t), '[]'::jsonb),
     'costs', COALESCE((SELECT jsonb_agg(jsonb_build_object('kind', l.kind, 'product_id', l.product_id, 'unit_cost_cents', l.cost,
-        'cost_cents', round(round(l.qty * l.cost, 10))) ORDER BY l.kind, l.product_name, l.product_id)
+        'cost_cents', round(round(l.qty * l.cost, 10)), 'below_cost', COALESCE(l.price < l.cost, false)) ORDER BY l.kind, l.product_name, l.product_id)
         FROM lines l WHERE NOT l.cs), '[]'::jsonb))
     FROM j CROSS JOIN svc CROSS JOIN done d
 $function$;
@@ -822,7 +825,7 @@ $function$;
 REVOKE ALL ON FUNCTION public._field_job_billing_answer(uuid) FROM PUBLIC, anon, authenticated, service_role;
 
 -- What this job would bill, to whom, at what price, and what the office still has to settle. Changes nothing.
--- Costs are returned to an admin only; a sales rep sees "below cost", never the cost.
+-- Costs are returned to an admin only; a sales rep sees "below cost" for a stored or saved price, never the cost.
 CREATE FUNCTION public.preview_field_job_invoices(p_job_id uuid)
 RETURNS jsonb LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = public, pg_temp
 AS $function$

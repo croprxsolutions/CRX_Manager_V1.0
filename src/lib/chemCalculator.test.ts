@@ -1311,6 +1311,10 @@ describe('chemCalculator — job lines counted in the stock unit (contract 2026-
       expect(chemLineCostNotice(lb('1599'), product)).toBe('below_cost');
       expect(chemLineCostNotice(lb('1600'), product)).toBeNull();
     });
+    it('says nothing while the line has no amount, which the invoice skips', () => {
+      expect(chemLineCostNotice({ ...lb('1'), quantity: '0' }, product)).toBeNull();
+      expect(chemLineCostNotice({ ...lb('1'), quantity: '2' }, product)).toBe('below_cost');
+    });
     it('names a cost the invoice refuses', () => {
       for (const current_cost of [null, -1, 1.005, 0]) {
         expect(chemLineCostNotice(lb('1600'), { ...product, current_cost })).toBe('no_usable_cost');

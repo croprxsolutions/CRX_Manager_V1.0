@@ -50,6 +50,12 @@ describe('repriceForCustomer', () => {
     expect(reprice(line({ ...TYPED, product_id: 'gone' }), 2)).toMatchObject({ price: '3000', kept: ['Gallon Product'] });
   });
 
+  it('MONEY: a dry product priced per Dry oz keeps following the customer on a line counted in oz', () => {
+    const DRY = { ...GAL, inventory_unit: 'Dry oz', unit_size: 'Dry oz', product_form: 'dry' } as unknown as Product;
+    expect(reprice(line({ unit: 'oz' }), 2, DRY)).toMatchObject({ price: '2700', changed: ['Gallon Product'], cleared: [] });
+    expect(reprice(line({ unit: 'Lb' }), 2, DRY)).toMatchObject({ price: '', cleared: ['Gallon Product'] });
+  });
+
   it('says what changed and what to check', () => {
     expect(repriceMessage(NOTHING)).toBeNull();
     expect(repriceMessage({ changed: ['A'], cleared: ['D'], kept: ['B', 'C'] }))

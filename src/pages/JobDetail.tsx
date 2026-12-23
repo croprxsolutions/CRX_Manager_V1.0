@@ -57,7 +57,7 @@ import SectionCard from '../components/ui/SectionCard';
 import SectionJumpBar from '../components/ui/SectionJumpBar';
 import { parseLocalDate, todayInBusinessTz, BUSINESS_TIMEZONE } from '../lib/dateUtils';
 import { isExactDecimalText, quantitySurvivesSave, quantityTimesDollarsCents } from '../lib/money';
-import { applyChemEdit, applyChemUnitEdit, chemLineCostNotice, chemLineEntryDefect, chemUnitSizes, priceTextInLineUnit, productStockUnit, chemLineBillingHazard, chemQuantityDisagreesWithRate, chemQuantityExpectedButZero, chemUnitUnspecifiedSides, unitHasCharacterSaveJobRefuses, fieldAcresSurvivesSave, fieldAppPricedQuantity, fmt4, rateDenominatorIsUnrecognized, recomputeChemRowForAcres, sumAcres, sumAcresExact, toGallonOrLbEquivalent, type ChemBillingHazard } from '../lib/chemCalculator';
+import { applyChemEdit, applyChemUnitEdit, chemLineCostNotice, chemLineEntryDefect, chemUnitSizes, productStockUnit, chemLineBillingHazard, chemQuantityDisagreesWithRate, chemQuantityExpectedButZero, chemUnitUnspecifiedSides, unitHasCharacterSaveJobRefuses, fieldAcresSurvivesSave, fieldAppPricedQuantity, fmt4, rateDenominatorIsUnrecognized, recomputeChemRowForAcres, sumAcres, sumAcresExact, toGallonOrLbEquivalent, type ChemBillingHazard } from '../lib/chemCalculator';
 import { chemHazardText } from '../lib/chemHazardText';
 import { invoiceRoundingDefect, stockUnitDefect } from '../lib/stockUnitDefect';
 import { compareMixToMaxRates, normalizeRateUnit, overLabelRateText, phiHarvestWarning } from '../lib/labelGuardrails';
@@ -72,7 +72,7 @@ import {
 import { computeSeason } from '../utils/season';
 import { RecipeFixedTotals, type RecipeTotalChoices } from '../components/jobs/RecipeFixedTotals';
 import { previewAmountText } from '../lib/loaderWeights';
-import { pricingTierOf, repriceForCustomer, repriceMessage } from '../lib/customerReprice';
+import { catalogPriceText, pricingTierOf, repriceForCustomer, repriceMessage } from '../lib/customerReprice';
 import { needsTotalChoice, recipeItemToChemRowSeed, chemRowsToRecipeItems, recipeItemDefect, getLastRecipeId, setLastRecipeId } from '../lib/recipeHelpers';
 import { getStatedTierPriceCents } from '../lib/quoteCalc';
 import { programItemToChemRowSeed, parseCropPrograms, orderProgramsForJob, type CropProgram } from '../lib/cropProgramHelpers';
@@ -706,12 +706,10 @@ function costWhenBillableAgain(
 // a $0 or blank price is re-priced from the catalog at the customer's tier (a stated $0 included);
 // with no stated price or no known tier it is blanked and chemRowDefects asks for one, instead of
 // billing it at $0. On a batch job a $0 cost is re-costed the way save_job costs it.
-function priceWhenBillableAgain(row: ChemRow, product: PickerProduct | undefined, pricingTier: unknown): string {
+function priceWhenBillableAgain(row: ChemRow, product: Product | undefined, pricingTier: unknown): string {
   if (!row.product_id || !isBlankOrZeroAmount(row.price_per_unit_cents.trim())) return row.price_per_unit_cents;
   if (!product) return '';
-  const tier = pricingTier === 1 || pricingTier === 2 || pricingTier === 3 ? pricingTier : null;
-  const statedCents = tier == null ? null : getStatedTierPriceCents(product, tier);
-  return priceTextInLineUnit(productStockUnit(product), row.unit, statedCents);
+  return catalogPriceText(product, row.unit, pricingTierOf(pricingTier));
 }
 
 function supplierCostDraft(
@@ -4893,9 +4891,16 @@ export default function JobDetail() {
       customerSuppliedFromSourceVendor(vendorId, sourceVendorOptions) ?? row.customer_supplied,
       row.source_vendor_id !== null && vendorId === null);
   };
+  /** Picking the line's own product again must not swap an agreed price for the catalog's: the line stays as it is. */
+  const keepsAgreedLine = (row: ChemRow | undefined, productId: string): boolean => {
+    if (!row || row.product_id !== productId || row.price_from_catalog || row.price_per_unit_cents.trim() === '') return false;
+    toast('info', `${row.product_name || 'That product'} is already on this line, so its price and amounts were kept. To start over, remove the line and add it again.`);
+    return true;
+  };
   const updateChemRow = (i: number, key: keyof ChemRow, value: string) => {
     // Picking a product prices it at the customer's tier: never at a guessed one.
     const pickedProduct = key === 'product_id' ? allProducts.find((ap) => ap.id === value) : undefined;
+    if (pickedProduct && keepsAgreedLine(chemRows[i], value)) return;
     const pickTier = pickedProduct ? requirePricingTier() : null;
     if (pickedProduct && pickTier == null) return;
     const updated = [...chemRows];
@@ -5689,12 +5694,12 @@ export default function JobDetail() {
           action={canEdit && (
             <div className="flex gap-2 flex-wrap">
               {canEdit && (
-                <Button icon={<Beaker className="w-4 h-4" />} size="sm" variant="secondary" onClick={() => { setSelectedRecipeId(''); setRecipeMode('replace'); setShowRecipeModal(true); }}>
+                <Button icon={<Beaker className="w-4 h-4" />} size="sm" variant="secondary" disabled={loadingRecipe || loadingProgram} onClick={() => { setSelectedRecipeId(''); setRecipeMode('replace'); setShowRecipeModal(true); }}>
                   Select Recipe
                 </Button>
               )}
               {canEdit && cropPrograms.some((p) => p.is_active) && (
-                <Button icon={<Sprout className="w-4 h-4" />} size="sm" variant="secondary" onClick={() => { setSelectedProgramId(''); setShowProgramModal(true); }}
+                <Button icon={<Sprout className="w-4 h-4" />} size="sm" variant="secondary" disabled={loadingRecipe || loadingProgram} onClick={() => { setSelectedProgramId(''); setShowProgramModal(true); }}
                   title="Add a saved crop program's products to this job">
                   Load Program
                 </Button>

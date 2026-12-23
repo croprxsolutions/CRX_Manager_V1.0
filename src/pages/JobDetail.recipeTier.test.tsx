@@ -596,6 +596,8 @@ describe('JobDetail counts, costs and prices a job line in the stock unit (contr
     await waitFor(() => expect(lookup).toHaveBeenCalled());
     // What the recipe keeps is chosen by line, so it cannot be chosen while the lines may be replaced.
     expect(screen.getByRole('button', { name: /Save as Recipe/ })).toBeDisabled();
+    // Opened now, the picker would be filled and closed by the load already on its way.
+    expect(screen.getByRole('button', { name: /Select Recipe/ })).toBeDisabled();
     fireEvent.change(box('Total Applied'), { target: { value: '7' } });
     await act(async () => { answer({ data: [{ ...OUNCES, id: 'prod-1' }], error: null }); });
     localStorage.removeItem('crx-last-recipe-id');
@@ -745,6 +747,19 @@ describe('JobDetail counts, costs and prices a job line in the stock unit (contr
   const OLD = { ...OUNCES, id: 'prod-old', product_name: 'Old Herbicide', is_active: false };
   const openJob = () => render(<RouterProvider router={createMemoryRouter([{ path: '/jobs/:id', element: <JobDetail /> }],
     { initialEntries: ['/jobs/job-1?tab=chemicals'] })} />);
+
+  it('MONEY: picking the same product again keeps an agreed price, and says so', async () => {
+    // A quote-made line: 20 Gal at an agreed 31 dollars, where the catalog says 27.
+    const line = { ...OLD_LINE, product_id: 'prod-1', product: { product_name: 'Ounce Herbicide' }, price_per_unit_cents: 3100, driver: null };
+    serveTables(TIER_1, OUNCES, [], { ...JOB_80, job_chemicals: [line] });
+    openJob();
+    await waitFor(() => expect(priceInput().value).toBe('3100'));
+    await waitFor(() => expect((screen.getByPlaceholderText('Select product...') as HTMLInputElement).value).toMatch(/Unit: Gal/));
+    await pickProduct(/Ounce Herbicide/);
+    expect(priceInput().value).toBe('3100');
+    expect(box('Total Applied').value).toBe('20');
+    expect(mockToast).toHaveBeenCalledWith('info', expect.stringMatching(/^Ounce Herbicide is already on this line, so its price and amounts were kept/));
+  });
 
   it('MONEY: tabbing past a discontinued product does not clear its line', async () => {
     serveTables(TIER_1, OUNCES, [], { ...JOB_80, job_chemicals: [OLD_LINE] });

@@ -375,10 +375,11 @@ export function chemLineEntryDefect(
  * Admin-only information. Null = nothing to say, or not enough known to say it.
  */
 export function chemLineCostNotice(
-  row: { unit: string; price_per_unit_cents: string; customer_supplied: boolean },
+  row: { unit: string; quantity?: string; price_per_unit_cents: string; customer_supplied: boolean },
   product: { current_cost?: number | null; inventory_unit?: string | null; product_form?: ProductForm | null; no_cost_item?: boolean } | undefined,
 ): 'below_cost' | 'no_usable_cost' | null {
   if (row.customer_supplied || !product || product.current_cost === undefined) return null;
+  if (gridDecimal(row.quantity ?? '')?.coefficient === 0n) return null; // the invoice skips a line with no amount
   const cost = product.current_cost === null ? null : exactDecimal(product.current_cost);
   if (cost == null || cost.coefficient < 0n || (cost.coefficient === 0n && !product.no_cost_item)
     || exactDecimalPlaces(cost) > 2) return 'no_usable_cost';

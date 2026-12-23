@@ -17,8 +17,8 @@
 
 import { invoiceRoundingDefect, stockUnitDefect } from './stockUnitDefect';
 import type { BlendRecipeItem, Product, ProductForm } from '../types';
-import { getStatedTierPriceCents } from './quoteCalc';
-import { chemLineEntryDefect, zeroAmountDefect, chemUnitSizes, priceTextInLineUnit, productStockUnit } from './chemCalculator';
+import { catalogPriceText } from './customerReprice';
+import { chemLineEntryDefect, zeroAmountDefect, chemUnitSizes, productStockUnit } from './chemCalculator';
 import { isExactDecimalText, quantityTimesDollarsCents } from './money';
 
 /** localStorage key for the per-browser "last used recipe" shortcut. */
@@ -94,7 +94,7 @@ export function recipeItemToChemRowSeed(
   // it cannot be).
   let price = recipePrice > 0 ? recipePrice.toString() : '';
   if (recipePrice <= 0 && product) {
-    price = priceTextInLineUnit(stockUnit, unit, getStatedTierPriceCents(product, tier));
+    price = catalogPriceText(product, unit, tier);
   }
 
   // The catalog cost is per stock unit; the line's is per the recipe's unit. Blank when it cannot be

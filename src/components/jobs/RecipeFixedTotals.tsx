@@ -36,7 +36,7 @@ export function RecipeFixedTotals({ rows, choices, onChange, disabled }: {
   );
   return (
     <div className="space-y-2 text-sm text-secondary">
-      <p className="text-xs font-medium">These lines were set by their total. Choose what the next job uses.</p>
+      <p className="text-xs font-medium">These lines were set by their total. Choose what the next job uses. A line kept as a total has no rate, so a blend ticket made from this recipe needs one typed before it can be billed.</p>
       {lines.map(({ row, index }) => {
         const total = `${row.quantity} ${row.unit} on every job, whatever its acres`;
         return needsTotalChoice(row) ? (

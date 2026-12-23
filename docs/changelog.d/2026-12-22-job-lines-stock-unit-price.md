@@ -8,6 +8,7 @@ Picking a product on a job at 32 fl oz/ac over 80 acres now gives 20 Gal at the 
 - Admins see a notice when a price is below cost, on discontinued products too, until the job is finished. Sales reps and crews see no cost, as before.
 - When a total does not match its rate on the job's acres, the warning says that. It only claims a wrong unit when the numbers show one.
 - Changing the job's customer moves a price only when the screen filled it from the catalog. A typed, recipe, quoted or saved price stays, and a message names it to be checked.
+- Picking the line's own product again keeps an agreed price and its amounts, and a message says so.
 - A line the invoice would round to $0.00 is refused on the job, while it can still be fixed (#4517).
 - A discontinued product stays on its line when its box is tabbed past, and the job is not saved until that product's details are read.
 - The master mix sheet no longer combines two typed totals because their rounded rates match, and it refuses an amount too small to split even when weights could not be read.

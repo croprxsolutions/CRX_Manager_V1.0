@@ -138,7 +138,10 @@ export function CorrectionHistory({ usage, lots }: { usage: FieldJobUsage; lots:
       {lots === null && <p role="alert" className="text-sm text-red-700">Could not check which spray records need their lots entered again. Refresh to try again.</p>}
       {lots !== null && lots.length > 0 && (
         <div className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-nav-dark">
-          <p>A correction cleared the lots on {lots.map((record) => record.record_number).join(', ')}. Enter them again in the Record Book.</p>
+          <p>A correction cleared the lots on these spray records. Enter them again in the Record Book.</p>
+          <ul className="list-disc pl-5">
+            {lots.map((record) => <li key={record.id}>{record.record_number}: no lot for {record.missing.join(', ')}</li>)}
+          </ul>
           <Link to="/application-records" className="mt-1 inline-flex min-h-11 items-center font-medium text-crx-green underline">Open the Record Book</Link>
         </div>
       )}

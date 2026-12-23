@@ -65,6 +65,8 @@ describe('fieldJobUsageModel', () => {
     const line = (id: string, billable: number | null) => ({ product_id: id, product_name: id, unit: 'gal', billable, field_acres: [] });
     expect(billableChanges(correction({ billable_before: [line('A', 1), line('B', 2), line('D', null)], billable_after: [line('A', 1), line('B', 3), line('C', 4), line('D', 5)] })))
       .toEqual(['B 2 gal → 3 gal', 'D not decided → 5 gal', 'C none → 4 gal']);
+    expect(billableChanges(correction({ billable_before: [line('A', 10.00001)], billable_after: [line('A', 10.00004)] })))
+      .toEqual(['A 10 gal, changed by under 0.0001']);
   });
 
   it('gives each person what the database allows', () => {
@@ -196,10 +198,10 @@ describe('tanks, label rates and corrections', () => {
   it('shows changed usage after an invoice and the records whose lots were cleared', () => {
     const line = (billable: number) => [{ product_id: 'P1', product_name: 'Weedout', unit: 'gal', billable, field_acres: [] }];
     const value = usage({ corrections: [correction({ had_invoice: true, usage_changed: true, billable_before: line(10), billable_after: line(8) })] });
-    const { rerender } = render(<MemoryRouter><CorrectionHistory usage={value} lots={[{ id: 'A1', record_number: 'APP-7' }]} /></MemoryRouter>);
+    const { rerender } = render(<MemoryRouter><CorrectionHistory usage={value} lots={[{ id: 'A1', record_number: 'APP-7', missing: ['Weedout', 'Wetter'] }]} /></MemoryRouter>);
     expect(screen.getByText('Usage changed')).toBeInTheDocument();
     expect(screen.getByText(/Weedout 10 gal → 8 gal.*the invoice was not changed/)).toBeInTheDocument();
-    expect(screen.getByText(/cleared the lots on APP-7/)).toBeInTheDocument();
+    expect(screen.getByText('APP-7: no lot for Weedout, Wetter')).toBeInTheDocument();
     // Undecided before and after, while the acres moved: say only what is known.
     const undecided = usage({ corrections: [correction({ usage_changed: true })] });
     rerender(<MemoryRouter><CorrectionHistory usage={undecided} lots={[]} /></MemoryRouter>);

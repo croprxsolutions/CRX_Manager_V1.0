@@ -17,8 +17,8 @@ export type Send = (rpc: string, call: (key: string) => Promise<Ok>, scope: unkn
 /** Each call site checks its own reply (assertRpcResult) so the repo's RPC scan can match call and check. */
 export const replyOf = ({ error }: { error: { message: string } | null }) => { if (error) throw error; };
 
-/** A spray record whose typed lots a correction cleared and nobody has entered again. */
-export interface LotsToEnter { id: string; record_number: string }
+/** A spray record whose typed lots a correction cleared, with its products that have no lot now. */
+export interface LotsToEnter { id: string; record_number: string; missing: string[] }
 
 export interface UsageReading {
   usage: FieldJobUsage;
@@ -28,7 +28,8 @@ export interface UsageReading {
   lots: LotsToEnter[] | null;
 }
 
-/** Records a finished correction listed for lot review that still exist and still have no lots. */
+/** Records a finished correction listed for lot review that still exist and still have a product without a lot. The list does
+ *  not say which products had lots, so one that never had any is named too: better than dropping one that did. */
 async function readLotsToEnter(jobId: string): Promise<LotsToEnter[]> {
   const corrections = await supabaseUntyped.from('field_job_corrections').select('lots_to_review').eq('job_id', jobId);
   if (corrections.error) throw corrections.error;
@@ -36,13 +37,19 @@ async function readLotsToEnter(jobId: string): Promise<LotsToEnter[]> {
     .flatMap((row) => (row.lots_to_review ?? []).map((record) => record.application_record_id)))];
   if (ids.length === 0) return [];
   const [records, lots] = await Promise.all([
-    supabaseUntyped.from('application_records').select('id, record_number').in('id', ids),
-    supabaseUntyped.from('application_record_lots').select('application_record_id').in('application_record_id', ids),
+    supabaseUntyped.from('application_records').select('id, record_number, product_data').in('id', ids),
+    supabaseUntyped.from('application_record_lots').select('application_record_id, product_id').in('application_record_id', ids),
   ]);
   if (records.error) throw records.error;
   if (lots.error) throw lots.error;
-  const entered = new Set(((lots.data ?? []) as { application_record_id: string }[]).map((row) => row.application_record_id));
-  return ((records.data ?? []) as LotsToEnter[]).filter((record) => !entered.has(record.id))
+  const entered = new Set(((lots.data ?? []) as { application_record_id: string; product_id: string }[]).map((row) => `${row.application_record_id}:${row.product_id}`));
+  // A line without a catalog product cannot carry a lot; the lot editor leaves it out as well.
+  return ((records.data ?? []) as { id: string; record_number: string; product_data: { product_id: string | null; product_name: string }[] | null }[])
+    .map(({ id, record_number, product_data }) => ({
+      id, record_number,
+      missing: [...new Map((product_data ?? []).filter((p) => p.product_id && !entered.has(`${id}:${p.product_id}`)).map((p) => [p.product_id, p.product_name])).values()],
+    }))
+    .filter((record) => record.missing.length > 0)
     .sort((a, b) => a.record_number.localeCompare(b.record_number));
 }
 

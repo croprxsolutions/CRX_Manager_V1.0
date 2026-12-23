@@ -191,9 +191,10 @@ test('the office reviews usage and corrects a job; a rep and an applicator see o
     // ---- Admin corrects the tank: Correct job, the label note, the tablet, the leftover again, Finish ----
     const recordId = localSql(`SELECT id FROM public.application_records WHERE job_applied_record_id='${main.passId}';`);
     const recordNumber = localSql(`SELECT record_number FROM public.application_records WHERE id='${recordId}';`);
-    asUser(actor, `SELECT public.set_application_record_lots('${recordId}'::uuid,
-      '[{"product_id":"${main.weed}","lot_number":"LOT-${run}","quantity_from_lot":1,"unit":"gal"}]'::jsonb,'${actor}'::uuid,'{}'::jsonb,'lot-${main.job}',
+    const enterLot = (key: string) => asUser(actor, `SELECT public.set_application_record_lots('${recordId}'::uuid,
+      '[{"product_id":"${main.weed}","lot_number":"LOT-${run}","quantity_from_lot":1,"unit":"gal"}]'::jsonb,'${actor}'::uuid,'{}'::jsonb,'lot-${key}-${main.job}',
       (public.get_application_record_lot_state('${recordId}'::uuid)->>'version')) \\g /dev/null`);
+    enterLot('first');
     await panel.getByRole('button', { name: 'Correct job' }).click();
     await page.getByPlaceholder('Reason (required)').fill('Loader typed 8, the scale says 6.1');
     await page.getByRole('button', { name: 'Start correction' }).click();
@@ -241,9 +242,15 @@ test('the office reviews usage and corrects a job; a rep and an applicator see o
     expect(Number(billable(actor, main, main.weed))).toBe(6);
     await expect(panel.getByText('Usage changed', { exact: true })).toBeVisible();
     await expect(panel.getByText(`Amount to bill: ${main.weedName} 6.25 Gal → 6 Gal.`)).toBeVisible();
-    await expect(panel.getByText(`A correction cleared the lots on ${recordNumber}. Enter them again in the Record Book.`)).toBeVisible();
+    const noLot = panel.getByText(new RegExp(`^${recordNumber}: no lot for `));
+    await expect(noLot).toContainText(main.weedName);
+    await expect(noLot).toContainText(main.wetName);
     await expect(panel.getByRole('button', { name: 'Correct job' })).toBeVisible();
     await shoot(page, panel, out, '07-admin-correction-finished');
+    // One lot entered again: the reminder stays for the product that still has none.
+    enterLot('again');
+    panel = await openJob(page, main);
+    await expect(panel.getByText(`${recordNumber}: no lot for ${main.wetName}`, { exact: true })).toBeVisible();
 
     // ---- Sales rep on someone else's job: may correct it, but is not offered what the database refuses ----
     asUser(actor, `SELECT public.close_field_job('${others.job}'::uuid,'close-${others.job}') \\g /dev/null`);

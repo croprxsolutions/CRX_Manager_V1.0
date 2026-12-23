@@ -58,6 +58,17 @@ describe('MixerTablet tank log', () => {
     expect(within(dialog).getByRole('button', { name: 'Open Tank BBBBBB' })).toBeEnabled();
   });
 
+  it('names what an earlier tank carried in when nothing was added', async () => {
+    api.loadJobLoads.mockResolvedValue([{ load_id: id, confirmed_at: load().confirmed_at }]);
+    api.loadFieldLoad.mockResolvedValue(load({ carried_in_gallons: 50, carried_in_mix: [{ ...input, amount: 1.5 }],
+      revisions: [{ ...load().revisions[0], inputs: [{ ...input, amount: 0 }] }] }));
+    open('/mixer');
+    fireEvent.click(await screen.findByRole('button', { name: /all loads|loads/i }));
+    const dialog = await screen.findByRole('dialog');
+    expect(await within(dialog).findByText('No product added')).toBeInTheDocument();
+    expect(within(dialog).getByText('Carried-in mix (estimate): Weedout 1.5 gal')).toBeInTheDocument();
+  });
+
   it('offers the leftover again after a correction, and not once it is saved', async () => {
     api.loadFieldLoad.mockResolvedValue(corrected);
     api.recordLeftover.mockResolvedValue({ success: true });

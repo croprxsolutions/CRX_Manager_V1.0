@@ -816,6 +816,26 @@ describe('FieldWorkReview', () => {
     expect(toast).toHaveBeenCalledWith('error', expect.stringMatching(/^The correction is not finished\./));
   });
 
+  it('keeps asking for cleared lots until every product on the spray record has one', async () => {
+    usageRpc.mockResolvedValue({ data: usage({ status: 'completed', corrections: [{ id: 'C1', reason: 'x', had_invoice: false, opened_by_name: null,
+      opened_at: '2026-12-02T15:00:00Z', closed_at: '2026-12-02T16:00:00Z', billable_before: [], billable_after: [], usage_changed: false }] }), error: null });
+    rpc.mockResolvedValue({ data: work({ status: 'completed' }), error: null });
+    tables.field_job_corrections = [{ lots_to_review: [{ application_record_id: 'A1' }] }, { lots_to_review: null }];
+    tables.application_records = [{ id: 'A1', record_number: 'APP-7', product_data: [
+      { product_id: 'P1', product_name: 'Weedout' }, { product_id: 'P2', product_name: 'Wetter' }, { product_id: null, product_name: 'Typed by hand' }] }];
+    const first = show();
+    expect(await screen.findByText('APP-7: no lot for Weedout, Wetter')).toBeInTheDocument();
+    first.unmount();
+    tables.application_record_lots = [{ application_record_id: 'A1', product_id: 'P1' }];
+    const second = show();
+    expect(await screen.findByText('APP-7: no lot for Wetter')).toBeInTheDocument();
+    second.unmount();
+    tables.application_record_lots.push({ application_record_id: 'A1', product_id: 'P2' });
+    show();
+    expect(await screen.findByText('Corrections (1)')).toBeInTheDocument();
+    expect(screen.queryByText(/cleared the lots/)).not.toBeInTheDocument();
+  });
+
   it('Finish correction sends the open correction once the passes are the same', async () => {
     const open = { status: 'completed' as const, open_correction_id: 'C1', corrections: [{ id: 'C1', reason: 'x', had_invoice: false, opened_by_name: null,
       opened_at: '2026-12-02T15:00:00Z', closed_at: null, billable_before: [], billable_after: null, usage_changed: false }] };

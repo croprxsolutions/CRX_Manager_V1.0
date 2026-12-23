@@ -128,7 +128,10 @@ export function billableChanges(c: UsageCorrection): string[] {
   const amount = (line: FieldJobBillableLine | undefined) => (line ? (line.billable === null ? 'not decided' : quantity(line.billable, line.unit)) : 'none');
   return [...new Set([...before.keys(), ...after.keys()])].flatMap((id) => {
     const [was, now] = [before.get(id), after.get(id)];
-    return amount(was) === amount(now) ? [] : [`${(now ?? was)?.product_name} ${amount(was)} → ${amount(now)}`];
+    const name = (now ?? was)?.product_name;
+    if (amount(was) !== amount(now)) return [`${name} ${amount(was)} → ${amount(now)}`];
+    // Two amounts that read the same at 4 decimals can still differ.
+    return Math.abs(Number(was?.billable ?? 0) - Number(now?.billable ?? 0)) > 1e-9 ? [`${name} ${amount(now)}, changed by under 0.0001`] : [];
   });
 }
 

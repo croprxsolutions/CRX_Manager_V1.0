@@ -39,7 +39,8 @@ BEGIN
     RAISE EXCEPTION 'SMOKE_SETUP: need an active admin, sales rep, driver or applicator, and a priced active product';
   END IF;
 
-  INSERT INTO public.customers (id, farm_name, assigned_tier) VALUES (v_customer, '[SMOKE] last charged ' || v_suffix, 2);
+  -- Its own account number: the default draws a real one, which a rollback does not give back.
+  INSERT INTO public.customers (id, farm_name, assigned_tier, account_number) VALUES (v_customer, '[SMOKE] last charged ' || v_suffix, 2, '[SMOKE]-' || left(gen_random_uuid()::text, 13));
 
   -- P1 no-auth
   PERFORM set_config('request.jwt.claims', '', true);

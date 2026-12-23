@@ -30,8 +30,9 @@ BEGIN
     true
   );
 
-  INSERT INTO public.customers (farm_name)
-  VALUES ('[E2E] Quote Commission Guard ' || v_suffix)
+  -- Its own account number: the default draws a real one, which a rollback does not give back.
+  INSERT INTO public.customers (farm_name, account_number)
+  VALUES ('[E2E] Quote Commission Guard ' || v_suffix, '[SMOKE]-' || left(gen_random_uuid()::text, 13))
   RETURNING id INTO v_customer;
 
   BEGIN

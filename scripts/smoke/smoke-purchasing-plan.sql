@@ -97,7 +97,8 @@ BEGIN
   PERFORM set_config('request.jwt.claims', json_build_object('sub', v_admin, 'role', 'authenticated')::text, true);
   PERFORM set_config('request.jwt.claim.sub', v_admin::text, true);
 
-  INSERT INTO customers (farm_name) VALUES ('[SMOKE] Purchasing Farm ' || v_suffix) RETURNING id INTO v_customer;
+  -- Its own account number: the default draws a real one, which a rollback does not give back.
+  INSERT INTO customers (farm_name, account_number) VALUES ('[SMOKE] Purchasing Farm ' || v_suffix, '[SMOKE]-' || left(gen_random_uuid()::text, 13)) RETURNING id INTO v_customer;
   -- Products 1..51, all stocked in Gal (product 20 is sized 2.5 GL, but its stock unit is Gal: a product must have a sold unit); every product is inserted before any is priced
   -- (pricing sets a transaction-wide mode).
   FOR v_i IN 1..51 LOOP

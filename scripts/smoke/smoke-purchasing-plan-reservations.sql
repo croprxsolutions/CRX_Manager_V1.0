@@ -35,7 +35,8 @@ BEGIN
   PERFORM set_config('request.jwt.claims', json_build_object('sub', v_admin, 'role', 'authenticated')::text, true);
   PERFORM set_config('request.jwt.claim.sub', v_admin::text, true);
 
-  INSERT INTO customers (farm_name) VALUES ('[SMOKE] Reservations Farm ' || v_suffix) RETURNING id INTO v_customer;
+  -- Its own account number: the default draws a real one, which a rollback does not give back.
+  INSERT INTO customers (farm_name, account_number) VALUES ('[SMOKE] Reservations Farm ' || v_suffix, '[SMOKE]-' || left(gen_random_uuid()::text, 13)) RETURNING id INTO v_customer;
   FOR v_i IN 1..30 LOOP
     INSERT INTO products (product_name, unit_size, inventory_unit, product_form)
     VALUES ('[SMOKE] Reservations ' || lpad(v_i::text, 2, '0') || ' ' || v_suffix, 'Gal', 'Gal', 'liquid')

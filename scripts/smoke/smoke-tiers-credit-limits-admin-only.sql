@@ -13,7 +13,8 @@
 --   G  A rep's direct API insert of a booking off tier 1, or already planned, is refused
 --      QUOTE_TIER_PLANNED_VIA_SAVE_QUOTE
 --
--- HOW TO RUN: execute this whole file as ONE statement (Supabase MCP execute_sql).
+-- CONTAINER ONLY: run through prove-smoke-chains-real-schema.mjs. Step D saves new customers, which draws real account
+-- numbers that a rollback does not give back.
 -- It ALWAYS ends with RAISE EXCEPTION 'SMOKE_PASS_ROLLBACK ...', so every fixture,
 -- customer and quote is rolled back. Any other error text is a failure.
 -- ============================================================================
@@ -42,8 +43,9 @@ BEGIN
   -- Fixtures as the admin: a customer on the default tier with a $1,000 limit, and a draft booking.
   PERFORM set_config('request.jwt.claims', json_build_object('sub', v_admin, 'role', 'authenticated')::text, true);
   PERFORM set_config('request.jwt.claim.sub', v_admin::text, true);
-  INSERT INTO customers (farm_name, assigned_tier, credit_limit_cents, assigned_sales_rep)
-    VALUES ('[SMOKE] Tier Farm ' || v_suffix, v_default, 100000, v_rep) RETURNING id INTO v_c1;
+  -- Its own account number: the default draws a real one, which a rollback does not give back.
+  INSERT INTO customers (farm_name, assigned_tier, credit_limit_cents, assigned_sales_rep, account_number)
+    VALUES ('[SMOKE] Tier Farm ' || v_suffix, v_default, 100000, v_rep, '[SMOKE]-' || left(gen_random_uuid()::text, 13)) RETURNING id INTO v_c1;
   INSERT INTO quotes (quote_number, customer_id, status, tier, created_by)
     VALUES ('SMK-TIER-' || v_suffix, v_c1, 'draft', v_default, v_admin) RETURNING id INTO v_q;
 

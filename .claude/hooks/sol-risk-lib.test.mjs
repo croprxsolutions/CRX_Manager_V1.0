@@ -92,6 +92,10 @@ check("main, staging and Dev are the merge bases every gate covers", () => {
 check("an agent never merges into Dev, whatever the branch", () => {
   for (const head of ["claude/x", "staging", "main", "", undefined]) assert.match(agentMergeProblem("dev", head), /Mason, Max or Taha merges it by hand/, String(head));
 });
+check("an agent never moves Dev into staging", () => {
+  for (const head of ["Dev", "dev"]) assert.match(agentMergeProblem("staging", head), /moving Dev into staging/, head);
+  assert.equal(agentMergeProblem("staging", "claude/dev-tools"), null);
+});
 check("an agent never merges into main, whatever the branch", () => {
   for (const head of ["release/next", "hotfix/cents", "claude/x", "taha/x", "main", "", undefined]) {
     assert.match(agentMergeProblem("main", head), /never merges into main.*Taha or Mason/, String(head));

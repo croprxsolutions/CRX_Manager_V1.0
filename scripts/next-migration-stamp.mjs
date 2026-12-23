@@ -113,9 +113,9 @@ export function collect({ fetch = true, cwd = process.cwd() } = {}) {
   for (const p of run("git", ["ls-tree", "-r", "--name-only", "origin/staging", `${DIR}/`]).split("\n").map((x) => x.trim())) {
     if (p && !onMain.has(p)) { add(p, "origin/staging"); const st = stampOf(p); if (st) waiting.push(st); }
   }
-  // Seen, so staging never reuses a Dev stamp; not waiting, because Dev is not in the next release.
+  // Seen, so staging never reuses a Dev stamp. Not "origin/": Dev has not landed, so it never forces a restamp.
   if (devLive) for (const p of run("git", ["ls-tree", "-r", "--name-only", "refs/remotes/origin/Dev", `${DIR}/`]).split("\n").map((x) => x.trim())) {
-    if (p && !onMain.has(p)) add(p, "origin/Dev");
+    if (p && !onMain.has(p)) add(p, "Dev branch");
   }
 
   for (const wt of parseWorktreePorcelain(run("git", ["worktree", "list", "--porcelain"]))) {

@@ -100,28 +100,31 @@ async function checkPdf(download: Download, name: string) {
 }
 
 // T2.6 full flow: one invented customer and eight invented products with fixed, distinct tier-1 prices (integer cents).
-// The first four lines change quantity on revise; the last two (revisedQty null) are dropped.
+// The first four lines change quantity on revise; the last two (revisedQty null) are dropped. Every quantity is 2 or
+// more, so a line total never equals its own unit price on a PDF. Echo and Hotel have no manufacturer (T1.5 blank cell);
+// Golf's manufacturer is only on dropped lines, so it must not print on the order.
 const flowCustomerId = randomUUID();
 const flowFarm = `ZZ Fake Flow Farms ${run}`;
 const flowProducts = [
-  { key: 'Alpha', priceCents: 1234, costCents: 800, qty: 2, revisedQty: 5 },
-  { key: 'Bravo', priceCents: 2345, costCents: 1500, qty: 3, revisedQty: 1 },
-  { key: 'Charlie', priceCents: 789, costCents: 500, qty: 1, revisedQty: 6 },
-  { key: 'Delta', priceCents: 1567, costCents: 1000, qty: 4, revisedQty: 2 },
-  { key: 'Echo', priceCents: 999, costCents: 600, qty: 2, revisedQty: 2 },
-  { key: 'Foxtrot', priceCents: 3125, costCents: 2000, qty: 1, revisedQty: 1 },
-  { key: 'Golf', priceCents: 456, costCents: 300, qty: 5, revisedQty: null },
-  { key: 'Hotel', priceCents: 1803, costCents: 1200, qty: 3, revisedQty: null },
-].map((p) => ({ ...p, id: randomUUID(), name: `ZZ Fake ${p.key} ${run}` }));
+  { key: 'Alpha', priceCents: 1234, costCents: 800, qty: 2, revisedQty: 5, manufacturer: 'ZZ Chem Co' },
+  { key: 'Bravo', priceCents: 2345, costCents: 1500, qty: 3, revisedQty: 2, manufacturer: 'ZZ Chem Co' },
+  { key: 'Charlie', priceCents: 789, costCents: 500, qty: 2, revisedQty: 6, manufacturer: 'ZZ Agri Labs' },
+  { key: 'Delta', priceCents: 1567, costCents: 1000, qty: 4, revisedQty: 2, manufacturer: 'ZZ Crop Works' },
+  { key: 'Echo', priceCents: 999, costCents: 600, qty: 2, revisedQty: 2, manufacturer: null },
+  { key: 'Foxtrot', priceCents: 3125, costCents: 2000, qty: 2, revisedQty: 2, manufacturer: 'ZZ Agri Labs' },
+  { key: 'Golf', priceCents: 456, costCents: 300, qty: 5, revisedQty: null, manufacturer: 'ZZ Gone Maker' },
+  { key: 'Hotel', priceCents: 1803, costCents: 1200, qty: 3, revisedQty: null, manufacturer: null },
+// Short names (6 run characters) so a name fits the order PDF's narrower Product column without wrapping.
+].map((p) => ({ ...p, id: randomUUID(), name: `ZZ Fake ${p.key} ${run.slice(0, 6)}` }));
 type FlowLine = { id: string; name: string; priceCents: number; qty: number };
 const quotedLines: FlowLine[] = flowProducts;
 const revisedLines: FlowLine[] = flowProducts.flatMap((p) => p.revisedQty === null ? [] : [{ ...p, qty: p.revisedQty }]);
 // The order and invoice reads sort by product id; uuid order in PostgreSQL is the order of its lowercase hex text.
 const byId = (lines: FlowLine[]) => [...lines].sort((a, b) => (a.id < b.id ? -1 : 1));
 const linesCents = (lines: FlowLine[]) => lines.reduce((sum, line) => sum + line.priceCents * line.qty, 0);
-// 2*1234 + 3*2345 + 1*789 + 4*1567 + 2*999 + 1*3125 + 5*456 + 3*1803 = 29372 ($293.72).
+// 2*1234 + 3*2345 + 2*789 + 4*1567 + 2*999 + 2*3125 + 5*456 + 3*1803 = 33286 ($332.86).
 const quotedTotalCents = linesCents(quotedLines);
-// 5*1234 + 1*2345 + 6*789 + 2*1567 + 2*999 + 1*3125 = 21506 ($215.06).
+// 5*1234 + 2*2345 + 6*789 + 2*1567 + 2*999 + 2*3125 = 26976 ($269.76); 5+2+6+2+2+2 = 19 units delivered and billed.
 const revisedTotalCents = linesCents(revisedLines);
 // Every amount stays under $1,000, so toFixed(2) matches the PDFs' "$x.xx" without a thousands comma.
 const dollars = (cents: number) => (cents / 100).toFixed(2);
@@ -139,7 +142,7 @@ function flowFixtureSql() {
     INSERT INTO public.customers (id, farm_name, contact_name, email, assigned_tier, assigned_sales_rep, default_commission_split)
       VALUES (${sqlText(flowCustomerId)}::uuid, ${sqlText(flowFarm)}, 'Invented Flow Contact', NULL, 1, NULL, '{"splits":[]}');
     SET LOCAL session_replication_role = replica;
-    ${flowProducts.map((p) => `UPDATE public.products SET tier1_price = ${dollars(p.priceCents)}, current_cost = ${dollars(p.costCents)} WHERE id = ${sqlText(p.id)}::uuid;`).join('\n    ')}
+    ${flowProducts.map((p) => `UPDATE public.products SET tier1_price = ${dollars(p.priceCents)}, current_cost = ${dollars(p.costCents)}, manufacturer = ${p.manufacturer ? sqlText(p.manufacturer) : 'NULL'} WHERE id = ${sqlText(p.id)}::uuid;`).join('\n    ')}
     SET LOCAL session_replication_role = origin;
     COMMIT;
     SELECT count(*) FROM public.products WHERE id IN (${ids}) AND round(tier1_price * 100) > round(current_cost * 100);`;
@@ -526,6 +529,35 @@ test.describe.serial('chemical sales quote to invoice gauntlet (local invented r
             'q', total_units_needed, 'u', round(price_per_unit * 100), 't', round(total_price * 100)) ORDER BY product_id), '[]')
           FROM public.order_items WHERE order_id=${sqlText(orderId)}::uuid`));
         expectLines(orderLines, byId(revisedLines));
+        const orderNumber = localSql(`SELECT order_number FROM public.orders WHERE id=${sqlText(orderId)}::uuid`);
+        expect(localSql(`SELECT round(total_price * 100)::bigint::text FROM public.orders WHERE id=${sqlText(orderId)}::uuid`)).toBe(String(revisedTotalCents));
+
+        // Reopened: each line and the products total on screen, to the cent.
+        await page.reload();
+        for (const line of revisedLines) {
+          const row = page.getByRole('row').filter({ hasText: line.name });
+          await expect(row).toContainText(dollars(line.priceCents));
+          await expect(row).toContainText(dollars(line.priceCents * line.qty));
+        }
+        for (const line of dropped) await expect(page.getByText(line.name)).toHaveCount(0);
+        await expect(page.getByRole('row').filter({ hasText: 'Products total' })).toContainText(dollars(revisedTotalCents));
+
+        // Order summary PDF (Print menu). T1.5: the Manufacturer column is on by default (no Settings row turns it off).
+        const summaryPdf = page.waitForEvent('download');
+        await page.getByRole('button', { name: 'Print', exact: true }).click();
+        await page.getByRole('menuitem', { name: 'Order summary PDF', exact: true }).click();
+        const summary = await summaryPdf;
+        expect(summary.suggestedFilename()).toBe(`${orderNumber}_summary.pdf`);
+        const text = await pdfText(summary, 'flow-order-summary');
+        expect(text).toContain(orderNumber);
+        expectPdfLines(text, revisedLines, revisedTotalCents, dropped);
+        await test.step('T1.5 manufacturer column on order PDFs (PR #4682)', async () => {
+          expect(text).toContain('Manufacturer');
+          const makers = new Set(flowProducts.flatMap((p) => (p.revisedQty !== null && p.manufacturer ? [p.manufacturer] : [])));
+          for (const maker of makers) expect(text).toContain(maker);
+          // Golf's maker is on a dropped line only.
+          expect(text).not.toContain('ZZ Gone Maker');
+        });
       });
 
       await test.step.skip('T1.2 order from chosen lines', async () => {});
@@ -574,6 +606,8 @@ test.describe.serial('chemical sales quote to invoice gauntlet (local invented r
         invoiceId = localSql(`SELECT id::text FROM public.invoices WHERE order_id=${sqlText(orderId)}::uuid AND status='draft' ORDER BY created_at DESC LIMIT 1`);
         await page.goto(`/invoices/${invoiceId}`);
         for (const line of revisedLines) await expect(page.getByText(line.name).first()).toBeVisible();
+        // "Invoice total" shows only when the lines add up to the invoice's total (InvoiceDetail.tsx).
+        await expect(page.getByText('Invoice total', { exact: true }).locator('..')).toContainText(dollars(revisedTotalCents));
         const posting = page.waitForResponse((response) => response.url().endsWith('/rpc/post_invoice'));
         await page.getByRole('button', { name: /^Post invoice…$/i }).click();
         await page.getByRole('button', { name: /^(Post invoice|Post anyway)$/i }).last().click();
@@ -623,7 +657,6 @@ test.describe.serial('chemical sales quote to invoice gauntlet (local invented r
         expect(text).toContain(dollars(revisedTotalCents));
       });
 
-      await test.step.skip('T1.5 manufacturer column on order PDFs (PR #4682)', async () => {});
       await test.step.skip('T1.3 + T2.4 check tied to the order / held deposit on the statement', async () => {});
       await test.step.skip('T2.2 finance-charge preview (on hold)', async () => {});
     });

@@ -12,6 +12,7 @@ import FieldReportFrame from './FieldReportFrame';
 const NOTES = [
   'One line for each product and source in each mixed load. Lines with the same Load code came from one fill. "Customer supplied" is product the grower brought.',
   'Only loads mixed on the Mixer Tablet or entered by the office as field loads are listed, not blend tickets.',
+  '"Sprayed on" is what the crew logged. The office may still be checking or correcting it, and a pass logged twice shows twice, so do not bill or pay from those acres.',
   'Growers are the customers on the load\'s jobs, not each grower who shares a field.',
   'A load shared by jobs in two seasons shows its full amount in both seasons, so do not add seasons together.',
   'Product left in the tank and carried into the next load counts on the load it was first mixed in. The fields sprayed with it from the next load are not listed for it.',

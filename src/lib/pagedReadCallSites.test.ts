@@ -38,7 +38,6 @@ const SHARED_FILES = [
   'lib/deliveryLineRemaining.ts',
   'lib/epaBatchFill.ts',
   'lib/epaRegistrationSeed.ts',
-  'lib/fieldSeasonAcresChecks.ts',
   'lib/fieldsGeojsonCache.ts',
   'lib/jobSourcedFrom.ts',
   'lib/loaderWorksheetFetch.ts',

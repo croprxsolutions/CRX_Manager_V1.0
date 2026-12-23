@@ -1,4 +1,4 @@
-// The parts the season acres and blend reports share: load states, the lines table, Print and the CSV download.
+// What every report on the Season Reports page has: load states, the lines table, Print and the CSV download.
 import { useEffect, useState, type ReactNode } from 'react';
 import { createPortal, flushSync } from 'react-dom';
 import { Download, Printer } from 'lucide-react';
@@ -29,15 +29,9 @@ interface FieldReportFrameProps<T> {
   summary: string;
   /** What was picked, for the print heading, the CSV and its file name. */
   scope: string;
-  /** What the rows leave out, on screen and in print. Shown even when there are no rows. */
-  warning?: ReactNode;
-  /** Totals, on screen and in print. */
-  totals?: ReactNode;
   /** Limits of the report, in plain words. */
   notes: string[];
   empty: { title: string; description: string };
-  /** CSV lines under the rows, before the notes. */
-  csvExtraLines?: Record<string, string>[];
 }
 
 // The print copy is built only while printing (Print, or the browser's own print).
@@ -59,8 +53,7 @@ const readText = (state: LoadState<FieldReport<unknown>>) =>
 
 const align = (column: { right?: boolean }) => (column.right ? 'text-right tabular-nums' : '');
 
-function PrintCopy<T>({ state, title, scope, summary, warning, totals, notes, columns: all, rows }: FieldReportFrameProps<T>) {
-  const columns = all.filter((c) => !c.csvOnly);
+function PrintCopy<T>({ state, title, scope, summary, notes, columns, rows }: FieldReportFrameProps<T>) {
   return createPortal(
     <div className="crx-print-report hidden print:block text-[10px] text-black">
       <div className="mb-2 flex justify-between border-b border-black pb-1">
@@ -68,8 +61,6 @@ function PrintCopy<T>({ state, title, scope, summary, warning, totals, notes, co
         <span>Crop Rx Solutions · printed {new Date().toLocaleDateString('en-US')}</span>
       </div>
       <p className="mb-2">{scope} · {summary} · {readText(state)}</p>
-      {warning}
-      {totals}
       <table className="my-2 w-full border-collapse">
         <thead>
           <tr className="border-b border-black text-left">{columns.map((c) => <th key={c.key} className={`pr-2 ${align(c)}`}>{c.header}</th>)}</tr>
@@ -86,10 +77,9 @@ function PrintCopy<T>({ state, title, scope, summary, warning, totals, notes, co
   );
 }
 
-function downloadCsv<T>({ state, title, scope, columns, rows, notes, csvExtraLines = [] }: FieldReportFrameProps<T>) {
+function downloadCsv<T>({ state, title, scope, columns, rows, notes }: FieldReportFrameProps<T>) {
   const lines = [
     ...rows.map((row) => Object.fromEntries(columns.map((c) => [c.key, (c.csv ?? c.text)(row)]))),
-    ...csvExtraLines,
     {},
     ...[`${title} · ${scope} · ${readText(state)}`, 'How to read these numbers', ...notes].map((note) => ({ [columns[0].key]: note })),
   ];
@@ -97,15 +87,13 @@ function downloadCsv<T>({ state, title, scope, columns, rows, notes, csvExtraLin
 }
 
 function LoadedReport<T>(props: FieldReportFrameProps<T>) {
-  const { state, title, icon, rows, columns, renderers, phoneRow, summary, warning, totals, notes, empty } = props;
-  if (rows.length === 0) return <>{warning}<Card><EmptyState icon={icon} title={empty.title} description={empty.description} /></Card></>;
-  const tableColumns = columns.filter((c) => !c.csvOnly).map((c): Column<Record<string, unknown>> => ({
+  const { state, title, icon, rows, columns, renderers, phoneRow, summary, notes, empty } = props;
+  if (rows.length === 0) return <Card><EmptyState icon={icon} title={empty.title} description={empty.description} /></Card>;
+  const tableColumns = columns.map((c): Column<Record<string, unknown>> => ({
     key: c.key, header: c.header, className: align(c), render: (row) => (renderers?.[c.key] ?? c.text)(row as T),
   }));
   return (
     <>
-      {warning}
-      {totals}
       <Card>
         <h2 className="font-heading text-lg font-bold text-nav-dark">How to read these numbers</h2>
         <ul className="mt-2 list-disc space-y-1 pl-5 text-sm text-secondary">{notes.map((note) => <li key={note}>{note}</li>)}</ul>
@@ -133,9 +121,9 @@ function ReportBody<T>(props: FieldReportFrameProps<T>) {
 }
 
 export default function FieldReportFrame<T>(props: FieldReportFrameProps<T>) {
-  const { controls, state, rows, warning } = props;
+  const { controls, state, rows } = props;
   const printing = usePrinting();
-  const ready = state.status === 'loaded' && (rows.length > 0 || !!warning);
+  const ready = state.status === 'loaded' && rows.length > 0;
   return (
     <div className="space-y-4">
       <Card>

@@ -21399,6 +21399,7 @@ export type Database = {
           this_season_cents: number
         }[]
       }
+      get_request_status: { Args: { p_request_key: string }; Returns: Json }
       get_return_line_allowances: {
         Args: { p_customer_id: string; p_order_id: string }
         Returns: {

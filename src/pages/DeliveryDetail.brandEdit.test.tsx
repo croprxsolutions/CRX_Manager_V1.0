@@ -1,5 +1,5 @@
 /** DeliveryDetail: a delivery edit waits until unsaved brand choices are saved (an edit can recreate the lines). */
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, afterEach, beforeEach } from 'vitest';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 
@@ -495,5 +495,40 @@ describe('DeliveryDetail edit: Edit stays locked until the reload after a save l
     release();
     await waitFor(() => expect(mockToast).toHaveBeenCalledWith('info', expect.stringMatching(/Click Edit again/)));
     expect(screen.queryByRole('button', { name: /Save Changes/ })).toBeNull();
+  });
+});
+
+describe('DeliveryDetail: a sales rep on another rep\'s order (Mason, 2026-12-22)', () => {
+  const NOTE = /on another sales rep's order\. That rep or an admin can edit or cancel it\. You can still move its date/;
+  async function open(role: string, salesman: string | null, status = 'scheduled') {
+    auth.role = role; auth.profile = { id: 'user-1', role };
+    tables.data.orders = [{ id: 'ord-1', order_number: 'ORD-1', quote_id: null, salesman_id: salesman }];
+    tables.data.deliveries = [{ ...(tables.data.deliveries[0] as object), assigned_driver: null, status }];
+    render(<MemoryRouter><DeliveryDetail /></MemoryRouter>);
+    await screen.findAllByText('ORD-1', undefined, { timeout: 3000 });
+  }
+  const shown = () => [/^Edit$/, /Take Delivery/, /^Cancel$/].map((name) => screen.queryByRole('button', { name }) !== null);
+  afterEach(() => { auth.role = 'admin'; auth.profile = { id: 'user-1', role: 'admin' }; });
+
+  it.each(['scheduled', 'in_progress'])('hides Edit, Take Delivery and Cancel on a %s delivery and says who can change it', async (status) => {
+    await open('sales_rep', 'rep-2', status);
+    expect(screen.getByText(NOTE)).toBeInTheDocument();
+    expect(shown()).toEqual([false, false, false]);
+  });
+
+  it('still offers Start Delivery on it', async () => {
+    await open('sales_rep', 'rep-2');
+    expect(screen.getByRole('button', { name: /Start Delivery/ })).toBeInTheDocument();
+  });
+
+  it.each([['sales_rep', 'user-1'], ['sales_rep', null], ['admin', 'rep-2']])('keeps all three for %s when the order names %s', async (role, salesman) => {
+    await open(role, salesman);
+    expect(shown()).toEqual([true, true, true]);
+    expect(screen.queryByText(NOTE)).toBeNull();
+  });
+
+  it('shows no note once the delivery is completed', async () => {
+    await open('sales_rep', 'rep-2', 'completed');
+    expect(screen.queryByText(NOTE)).toBeNull();
   });
 });

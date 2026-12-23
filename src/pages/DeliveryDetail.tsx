@@ -108,6 +108,8 @@ interface CreateDeliveryInvoiceResult {
 }
 
 
+type ParentOrder = { id: string; order_number: string; salesman_id?: string | null };
+
 export default function DeliveryDetail() {
   const { id } = useParams<{ id: string }>();
   const navigate = useNavigate();
@@ -291,7 +293,7 @@ export default function DeliveryDetail() {
   const [orderItemContext, setOrderItemContext] = useState<Record<string, { ordered: number; delivered: number; remaining: number; otherOpen: number }>>({});
 
   // Parent order for cross-link
-  const [parentOrder, setParentOrder] = useState<{ id: string; order_number: string } | null>(null);
+  const [parentOrder, setParentOrder] = useState<ParentOrder | null>(null);
 
   // Related invoices (cross-link via shared order)
   const [relatedInvoices, setRelatedInvoices] = useState<RelatedInvoice[]>([]);
@@ -345,9 +347,14 @@ export default function DeliveryDetail() {
   const isAdminOrRep = role === 'admin' || role === 'sales_rep';
   // Billing staff (admin or office, M8) read every invoice, so they see what is left to bill and Bill the rest.
   const canBill = isAdmin || role === 'office';
-  const canEdit = isAdminOrRep && delivery?.status !== 'completed' && delivery?.status !== 'cancelled';
+  const isOpen = delivery?.status === 'scheduled' || delivery?.status === 'in_progress';
+  // A sales rep edits, takes or cancels only on their own order or one with no rep (Mason, 2026-12-22; the server
+  // refuses the rest with DELIVERY_OTHER_REP). Unknown while the order has not loaded: the server decides.
+  const otherRepsOrder = role === 'sales_rep' && !!profile && parentOrder?.id === delivery?.order_id
+    && !!parentOrder?.salesman_id && parentOrder.salesman_id !== profile.id;
+  const canEdit = isAdminOrRep && isOpen && !otherRepsOrder;
   // Only scheduled and in-progress deliveries cancel; a completed one is voided (admin-only).
-  const canCancel = isAdminOrRep && (delivery?.status === 'scheduled' || delivery?.status === 'in_progress');
+  const canCancel = canEdit;
   const canVoid = isAdmin && delivery?.status === 'completed';
   const [fixOpen, setFixOpen] = useState(false);
   const isAssignedDriver = isDriver && profile?.id === delivery?.assigned_driver;
@@ -522,7 +529,7 @@ export default function DeliveryDetail() {
             fetchOtherOpenByOrderLine(del.order_id, del.id),
             supabase
               .from('orders')
-              .select('id, order_number, quote_id')
+              .select('id, order_number, quote_id, salesman_id')
               .eq('id', del.order_id)
               .maybeSingle(),
             supabase
@@ -587,7 +594,7 @@ export default function DeliveryDetail() {
             });
             setOrderItemContext(ctx);
           }
-          setParentOrder(orderRes.data as { id: string; order_number: string } | null);
+          setParentOrder(orderRes.data as ParentOrder | null);
           setRelatedInvoices(mergeRelatedInvoices(invRes.data, byDelivery));
           setInvoicesLoaded(true);
 
@@ -1820,7 +1827,7 @@ export default function DeliveryDetail() {
     profile &&
     delivery.assigned_driver !== profile.id &&
     (delivery.status === 'scheduled' || delivery.status === 'in_progress') &&
-    (isAdminOrRep || (isDriver && !delivery.assigned_driver));
+    (canEdit || (isDriver && !delivery.assigned_driver));
 
   const canUploadPhoto =
     delivery.status !== 'cancelled' &&
@@ -2446,6 +2453,12 @@ export default function DeliveryDetail() {
             </Badge>
           </div>
         </div>
+
+        {otherRepsOrder && isOpen && (
+          <p className="mt-4 text-sm text-secondary">
+            This delivery is on another sales rep&apos;s order. That rep or an admin can edit or cancel it. You can still move its date from the Deliveries list.
+          </p>
+        )}
 
         {/* Delivery info — read mode */}
         {!editing && (

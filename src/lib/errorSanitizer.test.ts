@@ -90,6 +90,13 @@ describe('sanitizeError', () => {
       .toBe('No prices were changed. The same product appears on more than one row of the price sheet. Download a fresh price sheet and make your changes in it, without copying or pasting product rows');
   });
 
+  it('says who can change a delivery on another sales rep\'s order, and names the ones a cancel refused', () => {
+    expect(sanitizeError({ message: "DELIVERY_OTHER_REP: this delivery is on another sales rep's order" }))
+      .toMatch(/^Nothing was saved\. This delivery is on another sales rep's order\. That rep or an admin can change it; you can still move its date/);
+    expect(sanitizeError({ message: "DELIVERY_OTHER_REP: nothing was cancelled; on another sales rep's order: DEL-1, DEL-2" }))
+      .toBe("Nothing was cancelled. On another sales rep's order: DEL-1, DEL-2. That rep or an admin can cancel it");
+  });
+
   it('explains a refused delivery Unassigned in plain words', () => {
     expect(sanitizeError({ message: 'DRIVER_CHANGED: the driver was changed since the form opened; reload and try again' }))
       .toMatch(/^Nothing was saved\. The driver was changed since you opened this form/);

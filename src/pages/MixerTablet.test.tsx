@@ -390,6 +390,8 @@ describe('MixerTablet across tabs of one login', () => {
     expect(dialog).toHaveTextContent(code(x));
     expect(localStorage.getItem(slotKey)).toBeNull();
     // Escape and a backdrop tap only close it. The explicit button is what counts as checked.
+    // The dialog is on the page before it listens for Escape. Focus moves into it only after that.
+    await waitFor(() => expect(dialog).toContainElement(document.activeElement as HTMLElement));
     b.go(() => fireEvent.keyDown(document, { key: 'Escape' }));
     expect(screen.queryByRole('dialog')).toBeNull();
     b.start();

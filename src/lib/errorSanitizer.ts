@@ -209,6 +209,8 @@ const CONSTRAINT_PATTERNS: Array<[RegExp, string]> = [
    'Nothing was saved. This invoice belongs to an order that is cancelled, voided or deleted, so it cannot be changed. If you were cancelling a delivery, refresh the page and try again; if it still fails, ask the office'],
   [/^DELIVERY_CANCEL_INVOICE_HAS_APPLIED_MONEY\b/i,
    'Nothing was cancelled. An invoice on this delivery has a payment, prepay, write-off or credit recorded on it. Reverse that first, then cancel the delivery'],
+  [/^DELIVERY_CANCEL_UNPOSTED_ADMIN_ONLY\b/i,
+   'Nothing was cancelled. An invoice on this delivery was posted and then unposted, so only an admin can cancel this delivery. Ask an admin to cancel it'],
   [/^BILL_SPLIT_FROZEN\b/,
    "Nothing was changed. A delivery on this sale is complete and invoiced, so its bill split is locked. Void that delivery's invoices to change the split. Unpost a posted group first, so the sale keeps its commission"],
   [/^BILL_SPLIT_HAS_DRAFT\b/,

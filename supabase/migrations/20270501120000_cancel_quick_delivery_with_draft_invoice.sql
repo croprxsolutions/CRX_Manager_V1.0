@@ -14,6 +14,9 @@
 --   saved (never silently wiped). An audit row (invoice_cancelled) keeps the invoice's original total. When the order stays
 --   open (other live deliveries), the invoice branch is exactly as before.
 --
+--   A sales rep is refused (DELIVERY_CANCEL_UNPOSTED_ADMIN_ONLY, nothing saved) when the cancel closes the order and any invoice
+--   to cancel is unposted (posted once, then reversed); an admin is allowed, and a never-posted draft still works for a rep.
+--
 --   A governed Bill Split draft (one with a provenance row) is cancelled under the same one-transaction claim cancel_order and
 --   void_order use: claim, cancel, refresh its provenance, prove the match, drop the claim.
 --
@@ -314,6 +317,10 @@ BEGIN
       ORDER BY id FOR UPDATE
     LOOP
       IF v_invoice.status IN ('draft', 'unposted') AND v_order_final THEN
+        -- Only an admin may cancel an invoice that was posted once and then unposted (Mason, 2026-12-22): a rep is refused, nothing is saved.
+        IF v_invoice.status = 'unposted' AND v_invoice_role IS DISTINCT FROM 'admin' THEN
+          RAISE EXCEPTION 'DELIVERY_CANCEL_UNPOSTED_ADMIN_ONLY: invoice % was posted and then unposted, so only an admin can cancel this delivery; ask an admin', v_invoice.invoice_number;
+        END IF;
         -- An open draft or unposted invoice with no applied money is cancelled at zero (an unposted one was posted once; the audit row keeps its total). The update itself matches only an invoice with no
         -- payment, prepay, write-off or credit on it, so recorded money is never wiped, even by a write that lands meanwhile.
         -- A governed Bill Split draft (it has a provenance row) may change only under a same-transaction claim, as cancel_order and
@@ -387,7 +394,7 @@ DO $postflight$
 DECLARE
   v_oid oid := to_regprocedure('public._cancel_delivery_replay_impl_20261015(uuid,text,uuid,text)');
 BEGIN
-  IF (SELECT md5(replace(prosrc, chr(13), '')) FROM pg_proc WHERE oid = v_oid) IS DISTINCT FROM 'ef16b8ab30a60d4f36ee65ca54dfea89'
+  IF (SELECT md5(replace(prosrc, chr(13), '')) FROM pg_proc WHERE oid = v_oid) IS DISTINCT FROM 'f19d337ecff2039d79c3f8ad338bb93b'
      OR NOT (SELECT prosecdef FROM pg_proc WHERE oid = v_oid)
      OR (SELECT proowner FROM pg_proc WHERE oid = v_oid) IS DISTINCT FROM 'postgres'::regrole
      OR (SELECT proconfig FROM pg_proc WHERE oid = v_oid) IS DISTINCT FROM ARRAY['search_path=public, pg_temp']::text[]

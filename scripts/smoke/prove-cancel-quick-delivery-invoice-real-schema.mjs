@@ -362,7 +362,16 @@ function setupCases() {
     VALUES ('${id('fe')}', 'QD-SIBLING', '${open.order}', '${CUST}', '${ADMIN}', 'scheduled', false, ${TODAY});
     INSERT INTO public.delivery_items (delivery_id, order_item_id, product_id, quantity, unit_size) VALUES ('${id('fe')}', '${open.item}', '${PROD}', 1, 'Gal');`);
   const splitMoney = quick(); splitMoney.inv = invoice(splitMoney, { cents: 2000, paid: 50, group: id('9b'), customer: CUST2 });
-  cases = { splitMoney, one, many, repOwn, repOther, money, bulkA, bulkB, retry, posted, open };
+  // Unposted (posted once, then reversed) invoices: a rep is refused when the order would close; an admin is not.
+  const repUnposted = quick(REPA); repUnposted.invs = [invoice(repUnposted, { cents: 800 }), invoice(repUnposted, { status: 'unposted', cents: 900 })];
+  const repBulkOk = quick(REPA); repBulkOk.inv = invoice(repBulkOk, { cents: 1200 });
+  const repBulkUn = quick(REPA); repBulkUn.inv = invoice(repBulkUn, { status: 'unposted', cents: 1300 });
+  const adminUnposted = quick(REPA); adminUnposted.invs = [invoice(adminUnposted, { cents: 810 }), invoice(adminUnposted, { status: 'unposted', cents: 910 })];
+  const repOpenUn = quick(REPA); repOpenUn.inv = invoice(repOpenUn, { status: 'unposted', cents: 1400 });
+  raw(`INSERT INTO public.deliveries (id, delivery_number, order_id, customer_id, created_by, status, is_quick_delivery, scheduled_date)
+    VALUES ('${id('fd')}', 'QD-SIBLING2', '${repOpenUn.order}', '${CUST}', '${ADMIN}', 'scheduled', false, ${TODAY});
+    INSERT INTO public.delivery_items (delivery_id, order_item_id, product_id, quantity, unit_size) VALUES ('${id('fd')}', '${repOpenUn.item}', '${PROD}', 1, 'Gal');`);
+  cases = { repUnposted, repBulkOk, repBulkUn, adminUnposted, repOpenUn, splitMoney, one, many, repOwn, repOther, money, bulkA, bulkB, retry, posted, open };
 }
 
 function beforeCase() {
@@ -441,9 +450,31 @@ function afterCases() {
   console.log('[case 8] when the order stays open the draft is cancelled exactly as before (money untouched)');
 }
 
+function unpostedCases() {
+  const c = cases;
+  // 10. a rep is refused (mixed draft + unposted), nothing saved, no audit row.
+  refusedProbe(cancel(c.repUnposted.del, REPA, 'k-rep-un'), /DELIVERY_CANCEL_UNPOSTED_ADMIN_ONLY/, REPA);
+  assert.equal(state(c.repUnposted), 'scheduled/confirmed');
+  assert.equal(invState(c.repUnposted.invs[0]), 'draft:800:0:0:0:0'); assert.equal(invState(c.repUnposted.invs[1]), 'unposted:900:0:0:0:0');
+  assert.equal(auditTotal(c.repUnposted.invs[0]) + auditTotal(c.repUnposted.invs[1]), '');
+  // 11. a bulk cancel by a rep with one unposted among two is refused as a whole.
+  refusedProbe(bulk([c.repBulkOk.del, c.repBulkUn.del], REPA, 'k-rep-bulk-un'), /DELIVERY_CANCEL_UNPOSTED_ADMIN_ONLY/, REPA);
+  assert.equal(state(c.repBulkOk), 'scheduled/confirmed'); assert.equal(state(c.repBulkUn), 'scheduled/confirmed');
+  assert.equal(invState(c.repBulkOk.inv), 'draft:1200:0:0:0:0'); assert.equal(invState(c.repBulkUn.inv), 'unposted:1300:0:0:0:0');
+  // 12. an admin cancelling the same kind of mix on a rep's order is allowed: both end at zero, the audit keeps the totals.
+  committed(cancel(c.adminUnposted.del, ADMIN, 'k-admin-un'), ADMIN);
+  assert.equal(state(c.adminUnposted), 'cancelled/cancelled');
+  for (const i of c.adminUnposted.invs) assert.match(invState(i), /^cancelled:0:0:0:0:0$/);
+  assert.equal(auditTotal(c.adminUnposted.invs[1]), '910/-910');
+  // 13. a rep, an unposted invoice, but the order stays open: the old path, not blocked, money untouched.
+  committed(cancel(c.repOpenUn.del, REPA, 'k-rep-open-un'), REPA);
+  assert.equal(invState(c.repOpenUn.inv), 'cancelled:1400:0:0:0:0');
+  console.log('[cases 10-13] a rep is refused (single and bulk, nothing saved) when the cancel closes the order and an invoice is unposted; an admin is allowed; an open order is unchanged');
+}
+
 function messageCase() {
   const src = readFileSync(path.join(ROOT, 'src', 'lib', 'errorSanitizer.ts'), 'utf8');
-  assert.match(src, /DELIVERY_CANCEL_INVOICE_HAS_APPLIED_MONEY/);
+  assert.match(src, /DELIVERY_CANCEL_INVOICE_HAS_APPLIED_MONEY/); assert.match(src, /DELIVERY_CANCEL_UNPOSTED_ADMIN_ONLY/);
   console.log('[case 9] the app has plain wording for the new refusal');
 }
 
@@ -471,6 +502,7 @@ async function main() {
   assert.notEqual(again.status, 0, 'a second apply must be refused');
   console.log('[prover] candidate applied once; changed body or grants refuse it; a second apply is refused');
   afterCases();
+  unpostedCases();
   messageCase();
   console.log('CANCEL_QUICK_DELIVERY_INVOICE_PROOF_PASS');
 }

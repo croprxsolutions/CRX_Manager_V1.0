@@ -4225,7 +4225,9 @@ export default function JobDetail() {
 
   const reportCompletionFailure = (err: unknown, attempt: CompletionAttempt, stillHere: boolean) => {
     // Someone who moved on is still told, with the job named.
-    const started = `${stillHere ? '' : `Job ${jobNumber}: `}${attempt.startedHere ? 'The job was started but not completed. ' : ''}`;
+    const progress = attempt.startedHere === 'maybe' ? 'The job was not completed, but it may have been started. '
+      : attempt.startedHere ? 'The job was started but not completed. ' : '';
+    const started = `${stillHere ? '' : `Job ${jobNumber}: `}${progress}`;
     if (err instanceof CompletionReviewChangedError) {
       toast('warning', started + err.message);
       return;

@@ -123,6 +123,8 @@ describe('what counts as a change', () => {
     ['the applicator', { applicator_id: 'sam' }],
     ['a dispatch', { job_location_dispatches: [{ id: 'd1', applicator_id: 'sam' }] }],
     ['a chemical line', { job_chemicals: [{ id: 'q', quantity: 25 }] }],
+    ['the service charge setting', { application_service_bills_customer: false }],
+    ['the job date', { job_date: '2026-12-01' }],
     ['the main payer', { job_field_shares: [{ id: 's1', is_primary: true }] }],
     ['a pass moved to another field', { job_applied_records: [pass('p1', [{ field_id: 'b', applied_acres: 30 }], 30)] }],
     ['a pass replaced by one with the same acres', { job_applied_records: [pass('p9', [{ field_id: 'a', applied_acres: 30 }], 30)] }],

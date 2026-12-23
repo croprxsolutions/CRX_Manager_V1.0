@@ -14,7 +14,8 @@ export class CompletionReviewChangedError extends Error {
 }
 
 export interface CompletionAttempt {
-  startedHere: boolean;
+  /** 'maybe': Start went out and no answer came back. */
+  startedHere: boolean | 'maybe';
   /** The job was already finished when this try began: it asks for the result of an earlier try. */
   foundFinished: boolean;
 }
@@ -105,6 +106,7 @@ export function useCompletionAcres(jobId: string | undefined, office: boolean) {
         await start();
       } catch (err) {
         if (isDefinitiveRpcRejection(err)) startSentRef.current = false;
+        else attempt.startedHere = 'maybe';
         throw err;
       }
       attempt.startedHere = true;

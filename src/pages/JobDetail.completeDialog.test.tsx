@@ -436,6 +436,25 @@ describe('JobDetail — acres sprayed on Complete Job (#3269)', () => {
     expect(calls('complete_job')).toHaveLength(0);
   });
 
+  it('a lost Start reply says the job may have been started, and the next try completes it', async () => {
+    answer(done);
+    const reply = mockRpc.getMockImplementation()!;
+    let lost = false;
+    mockRpc.mockImplementation((fn: string) => {
+      const result = reply(fn);
+      if (fn !== 'start_job' || lost) return result;
+      lost = true;
+      return Promise.resolve({ data: null, error: { message: 'Failed to fetch' } });
+    });
+    const dialog = await openOn(thirtyOfEighty(), 'scheduled');
+    await box(dialog);
+    await submitAndConfirm(dialog);
+    await waitFor(() => expect(mockToast).toHaveBeenCalledWith('error', expect.stringContaining('may have been started')));
+    await submitAndConfirm(dialog);
+    await waitFor(() => expect(calls('complete_job')).toHaveLength(1));
+    expect(calls('start_job')).toHaveLength(1);
+  });
+
   it('typed acres replaced by newer logged acres are not shown as the last try', async () => {
     let dialog = await openOn(thirtyOfEighty(), 'in_progress');
     fireEvent.change(await box(dialog), { target: { value: '25' } });

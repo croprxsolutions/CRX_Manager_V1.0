@@ -6,7 +6,8 @@ The Complete Job form on the job page never asked for acres, so it filed, drew s
 - A box starts blank when the log is unclear: nothing logged for that field while others are, more logged than planned, or logged acres not tied to a field. It must be filled in; 0 means not sprayed.
 - The confirm box lists every field's acres before anything is saved.
 - A number that differs from the log or the plan shows a note and does not stop anyone. Blank or bad text, more acres than the field has, and all zeros are refused before the job is started.
-- If the job or its logged acres changed while the form was open, nothing is completed and the new figures show.
+- If the job or its logged acres changed while the form was open, nothing is completed and the new figures show (#3806). Applicators get the same check.
+- After a lost reply, trying again returns the saved result, also for an applicator (#3727, item 1) and for a job already invoiced.
 
 Screen change only; no database change. Jobs already completed are not corrected (#3266).
 

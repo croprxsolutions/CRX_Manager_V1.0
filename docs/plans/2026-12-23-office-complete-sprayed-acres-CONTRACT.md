@@ -148,3 +148,6 @@ have a version and keep access for 7 days after completion, so the earlier "send
 rules are gone; a job already invoiced counts as finished; leaving the page no longer leaves a job half done.
 Declined: a sales rep on someone else's booking with a job that has no acres or no fields is still refused after Start, as
 today, and is now told the job was started; Cancel during saving is already off, because the whole form is locked.
+Luna round 2 (0 BLOCKER, 0 HIGH, 3 MED, 1 LOW). Fixed: the service charge settings, job date, season and carrier rate are
+compared across Start; a lost Start reply says the job may have been started; acres show up to 8 decimals. Refuted: the
+500-field limit is in `stage_offline_action` (the phone's offline queue), which this form never calls; `complete_job` has none.

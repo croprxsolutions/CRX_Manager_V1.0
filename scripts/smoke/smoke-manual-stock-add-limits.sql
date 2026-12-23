@@ -34,8 +34,9 @@ BEGIN
      OR v_res IS DISTINCT FROM v_res2 THEN
     RAISE EXCEPTION 'SMOKE_FAIL: after adding 12.5, sent twice: %; second answer %', v_got, v_res2;
   END IF;
-  IF EXISTS (SELECT 1 FROM inventory_transactions WHERE product_id = v_p AND to_jsonb(inventory_transactions)::text LIKE '%987.65%')
-     OR EXISTS (SELECT 1 FROM inventory WHERE product_id = v_p AND to_jsonb(inventory)::text LIKE '%987.65%') THEN
+  -- Looked for in dollars and in cents.
+  IF EXISTS (SELECT 1 FROM inventory_transactions WHERE product_id = v_p AND to_jsonb(inventory_transactions)::text ~ '987\.65|: "?98765')
+     OR EXISTS (SELECT 1 FROM inventory WHERE product_id = v_p AND to_jsonb(inventory)::text ~ '987\.65|: "?98765') THEN
     RAISE EXCEPTION 'SMOKE_FAIL: the typed cost is in the stock row or the stock log, which sales reps can read';
   END IF;
 

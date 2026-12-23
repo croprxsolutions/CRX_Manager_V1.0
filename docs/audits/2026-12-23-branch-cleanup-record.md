@@ -4,13 +4,15 @@ Follows the review request in `2026-12-23-branch-cleanup-codex-review.md`.
 
 **Codex review, as reported by Mason:** `gpt-6.2-sol` at high effort, 19 commits verified against `origin/staging` `3b63191458ad159cf7718e2b4454d6e63036d160`. Result: 15 DELETE, 4 HOLD.
 
-**Status: NOT DELETED YET.** Mason approved the 15 below on 2026-12-23. The cloud session's GitHub access refused the deletion (HTTP 403), so the last step must run from Mason's computer. All 15 branches were still on GitHub, unchanged, after the attempt.
+**Status: DONE.** All 15 approved branches were deleted on 2026-12-23 from Mason's computer, after a cloud session was refused with HTTP 403. None were skipped. Remote branches went from 66 to 51.
 
-## Approved for deletion
+A separate check from the cloud session afterwards found all 15 gone, no other branch missing, and all 11 GitHub recovery copies at the listed commits. `main`, `staging`, `release/next`, the 13 `taha/` branches and the four HOLD branches were still there, with the HOLD branches at their recorded commits.
 
-All 15 matched the reviewed commit and had no open PR when checked on 2026-12-23.
+## Deleted branches
 
-**Recovery** is where the exact commit can still be found once the branch is gone. `refs/pull/N/head` is GitHub's own copy from the old PR.
+Just before deletion, all 15 matched the reviewed commit, had no open PR and had no local worktree with uncommitted or active work.
+
+**Recovery** is where the exact commit can still be found. `refs/pull/N/head` is GitHub's own copy from the old PR.
 
 | Branch | Commit | Recovery |
 |---|---|---|
@@ -30,18 +32,16 @@ All 15 matched the reviewed commit and had no open PR when checked on 2026-12-23
 | `parked/2026-12-06/rate-check-size-label-max` | `019e7628e49dd0a2b35975f3d37a08a0bb3ef924` | backup file |
 | `fix/gh-2952-part2-epa-clear-trigger` | `c4b7a04803d86ff5fbbf55f774cae1454821f737` | backup file |
 
-The backup file is `crx-four-branch-backup-2026-12-23.bundle`, given to Mason in the session. It was tested by restoring all four commits into a fresh copy. It is not in this repo. **Do not delete the last four branches until that file is saved somewhere safe.**
+There are two separately made backup files, neither of them in this repo:
+
+- Mason's Google Drive: `crx-four-branch-backup-2026-12-23.bundle`, SHA-256 `24cf9ffeef5a84d8087344fbb3cdbf4b42ff0d8fee49e10faf68aade92116e76`. The original was tested by restoring all four commits into a fresh copy. The uploaded copy was checked by size only.
+- Mason's computer: `C:\CRX_Backups\2026-12-23-four-branches\crx-four-branch-backup-local-2026-12-23.bundle`, SHA-256 `a3ede6a78fea9dc51275b37d2e599c424c04527cb69c125c9aeb5c1945f648c1`. The session there reported that `git bundle verify` passed and that it lists the four exact commits.
 
 Archive tags were tried first and none reached GitHub. The pre-push guard refused three (their old code fails today's code-health check), and GitHub refused the fourth with the same 403. The guard was not bypassed.
 
-## Finishing the deletion
+## How it was deleted
 
-From a checkout on Mason's computer:
-
-1. Fetch, then confirm each branch above still has the listed commit. Skip any that moved, has an open PR, or has a worktree with uncommitted or active work.
-2. For the last four, confirm the backup file is saved and passes `git bundle verify`.
-3. Delete only the listed remote branches with a normal `git push origin --delete`. No force, no guard bypass, and no change to local branches or worktrees.
-4. Count remote branches before and after, and record the result here.
+One normal `git push origin --delete`, with no force-push and no guard bypass. Local branches and worktrees, app code, the database, production and permissions were not changed.
 
 ## Preservation plan for the four HOLD branches
 

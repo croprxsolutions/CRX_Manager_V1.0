@@ -697,11 +697,30 @@ describe('JobDetail — acres sprayed on Complete Job (#3269)', () => {
       const dialog = await openOn(thirtyOfEighty(), 'scheduled');
       await act(async () => { fireEvent.click(await within(dialog).findByRole('button', { name: /current weather/i })); });
       await waitFor(() => expect(within(dialog).getByLabelText(/Temperature/)).toHaveValue(72));
+      // One reading corrected by hand: the other three must not stay behind.
+      fireEvent.change(within(dialog).getByLabelText(/Wind Speed/), { target: { value: '9' } });
       fireEvent.keyDown(await daySegment(dialog), { key: 'ArrowDown' });
       await waitFor(() => expect(within(dialog).getByLabelText(/Temperature/)).toHaveValue(null));
+      for (const name of [/Wind Speed/, /Humidity/]) expect(within(dialog).getByLabelText(name)).toHaveValue(null);
+      expect(within(dialog).getByLabelText(/Wind Direction/)).toHaveValue('');
       expect(within(dialog).queryByRole('button', { name: /current weather/i })).toBeNull();
     } finally {
       vi.unstubAllGlobals();
     }
+  });
+
+  it('a Start refused because someone cancelled the job closes the form and says so', async () => {
+    answer(done);
+    const reply = mockRpc.getMockImplementation()!;
+    mockRpc.mockImplementation((fn: string) => {
+      if (fn !== 'start_job') return reply(fn);
+      dbStatus = 'cancelled';
+      return Promise.resolve({ data: null, error: { code: 'P0001', message: 'Job cannot be started' } });
+    });
+    const dialog = await openOn(thirtyOfEighty(), 'scheduled');
+    await submitAndConfirm(dialog);
+    await waitFor(() => expect(mockToast).toHaveBeenCalledWith('warning', expect.stringMatching(/cancel/i)));
+    expect(calls('complete_job')).toHaveLength(0);
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
   });
 });

@@ -834,6 +834,8 @@ function ChemicalLineWarnings({ rowDefect, hazard, isCrew, rateUnit, unit, total
   );
 }
 
+const WEATHER_BOXES = ['wind_speed', 'wind_direction', 'temperature', 'humidity'] as const;
+
 export default function JobDetail() {
   const { id } = useParams();
   const [searchParams] = useSearchParams();
@@ -3362,6 +3364,7 @@ export default function JobDetail() {
 
   const handleFetchWeather = async () => {
     if (!jobFieldCentroid) return;
+    const before = appliedInfo;
     setFetchingWeather(true);
     const w = await fetchCurrentWeather(jobFieldCentroid.lat, jobFieldCentroid.lng);
     setFetchingWeather(false);
@@ -3375,23 +3378,25 @@ export default function JobDetail() {
       temperature: w.temperature_f.toString(),
       humidity: w.humidity_pct.toString(),
     };
-    setAppliedInfo((prev) => ({ ...prev, ...current }));
-    setCurrentWeather(current);
+    // A box someone typed in while the lookup ran keeps what they typed.
+    setAppliedInfo((prev) => {
+      const next = { ...prev };
+      for (const key of WEATHER_BOXES) if (prev[key] === before[key]) next[key] = current[key];
+      return next;
+    });
+    setTodaysWeatherUsed(true);
     toast('success', 'Weather filled from current conditions — adjust if needed');
   };
 
-  // Today's weather must not be filed for an earlier day: moving the date takes it out again, unless it was typed over.
-  const [currentWeather, setCurrentWeather] = useState<{ wind_speed: string; wind_direction: string; temperature: string; humidity: string } | null>(null);
+  // Today's weather must not be filed for an earlier day: moving the date empties all four boxes, corrected ones too.
+  const [todaysWeatherUsed, setTodaysWeatherUsed] = useState(false);
   const weatherDay = completionAcres.sprayedOn;
   useEffect(() => {
-    if (!currentWeather || !weatherDay || weatherDay === todayInBusinessTz()) return;
-    setCurrentWeather(null);
-    setAppliedInfo((prev) => {
-      const untouched = (Object.keys(currentWeather) as Array<keyof typeof currentWeather>).every((k) => prev[k] === currentWeather[k]);
-      return untouched ? { ...prev, wind_speed: '', wind_direction: '', temperature: '', humidity: '' } : prev;
-    });
-    toast('info', "Today's weather was taken out because the date sprayed is not today. Enter the weather of that day.");
-  }, [currentWeather, weatherDay, toast]);
+    if (!todaysWeatherUsed || !weatherDay || weatherDay === todayInBusinessTz()) return;
+    setTodaysWeatherUsed(false);
+    setAppliedInfo((prev) => ({ ...prev, wind_speed: '', wind_direction: '', temperature: '', humidity: '' }));
+    toast('info', 'The weather boxes were emptied because the date sprayed is not today. Enter the weather of that day.');
+  }, [todaysWeatherUsed, weatherDay, toast]);
 
   // ── Per-field customer-share validation: each field's shares must total 100% ──
   const fieldShareTotals = (() => {
@@ -4254,7 +4259,7 @@ export default function JobDetail() {
   const reportCompletionFailure = (err: unknown, attempt: CompletionAttempt, stillHere: boolean, unanswered: boolean) => {
     // Someone who moved on is still told, with the job named.
     const progress = attempt.startedHere === 'maybe' ? 'The job was not completed, but it may have been started. '
-      : attempt.startedHere ? 'The job was started but not completed. ' : '';
+      : attempt.startedHere ? `The job was started${unanswered ? '' : ' but not completed'}. ` : '';
     const started = `${stillHere ? '' : `Job ${jobNumber}: `}${progress}`;
     if (err instanceof CompletionReviewChangedError) {
       toast('warning', started + err.message);
@@ -6395,7 +6400,7 @@ export default function JobDetail() {
               <span>This job hasn&apos;t been started yet &mdash; completing it will mark it started and finished in one step (for a job sprayed earlier and recorded now).</span>
             </div>
           )}
-          <CompletionAcresFields acres={completionAcres} locked={completing || unansweredCompletion !== null} />
+          <CompletionAcresFields acres={completionAcres} locked={completing || fetchingWeather || unansweredCompletion !== null} />
           {/* Only for a job sprayed today: the current weather is not the weather of an earlier day. */}
           {jobFieldCentroid && completionAcres.sprayedOn === todayInBusinessTz() && (
             <Button icon={<CloudSun className="w-4 h-4" />} variant="ghost" size="sm" onClick={handleFetchWeather} loading={fetchingWeather}>

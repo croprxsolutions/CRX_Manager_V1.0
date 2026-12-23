@@ -130,6 +130,8 @@ export function useCompletionAcres(jobId: string | undefined, office: boolean) {
       if (isDefinitiveRpcRejection(err)) {
         startUnansweredRef.current = false;
         holdDate(...before);
+        // Refused because someone finished, cancelled or changed it: say that and show the job as it is now.
+        await recheck(false).catch((changed: unknown) => { if (changed instanceof CompletionReviewChangedError) throw changed; });
       } else attempt.startedHere = 'maybe';
       throw err;
     }

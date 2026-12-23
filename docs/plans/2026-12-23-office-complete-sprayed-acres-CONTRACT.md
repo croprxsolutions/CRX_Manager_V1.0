@@ -67,7 +67,7 @@ Field work review; `complete_job` refuses them). None changes.
   already accepts. Blank, half-typed, future and pre-2020 dates are refused; a different start day, logged day or
   job date is a note. The box follows the job on every read until someone picks a date, or this form's own Start goes out;
   then the picked or confirmed date stays. Clear entries puts the suggestion back. "Use current weather" shows only when the date is today (a
-  job finished after midnight needs it typed), and weather it filled is taken out when the date moves to another day.
+  job finished after midnight needs it typed), and once it was used, moving the date empties all four weather boxes.
 - **Same field name twice:** the farm that owns the field, then its place on the job, is added in the form, the messages and
   the confirm box.
 - **Refused on screen, naming the field, before Start or Complete:** blank or bad text, acres above the largest known size
@@ -195,3 +195,8 @@ Opus review of the date box (2 HIGH, 4 MED, 8 LOW; the first two and most others
 real start, a two-digit year, half-typed dates, Clear entries, weather on a moved date, a slow clock, two messages. Known: the
 draft invoice's application date is the job date, as before (#4681); a job started, stopped, then reopened on another
 computer suggests the start day, with a note naming the job date.
+
+Sol round 5 (2 HIGH, 6 MED, 1 LOW). Fixed: today's weather left behind after one reading was corrected, a late lookup over
+typed readings, the contradictory lost-reply message, a Start refused because the job was finished or cancelled, the job-date
+note. Open, Mason's call: the draft invoice and its harvest check use the job date, not the date sprayed. Follow-ups (#4681):
+a pass date edited in the instant before filing, a zero-acre field on someone else's booking, very long decimals.

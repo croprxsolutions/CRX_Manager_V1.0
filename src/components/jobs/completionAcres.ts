@@ -356,6 +356,6 @@ export function dateSprayedNote(review: CompletionReview, sprayedOn: string | nu
   return [
     startedOn && startedOn !== sprayedOn ? `The job was started on ${showDay(startedOn)}.` : '',
     passDates.some((day) => day !== sprayedOn) ? `Spraying is logged on ${passDates.map(showDay).join(', ')}.` : '',
-    passDates.length === 0 && jobDate && jobDate !== sprayedOn ? `The job date is ${showDay(jobDate)}.` : '',
+    jobDate && jobDate !== sprayedOn ? `The job date is ${showDay(jobDate)}.` : '',
   ].filter(Boolean).join(' ');
 }

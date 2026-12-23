@@ -92,6 +92,9 @@ export default function NewDelivery() {
   });
   const saving = deliverySave.phase === 'saving' || deliverySave.phase === 'checking';
   const earlierSaved = deliverySave.earlier?.state === 'saved';
+  // News of an earlier save belongs at the top when the form opens, and by the button once it was pressed here.
+  const [triedOrderId, setTriedOrderId] = useState('');
+  const triedHere = triedOrderId === selectedOrderId;
   const [askScheduleAnyway, setAskScheduleAnyway] = useState(false);
   const [loadingDetails, setLoadingDetails] = useState(false);
   const [rupWarnings, setRupWarnings] = useState<string[]>([]);
@@ -487,6 +490,7 @@ export default function NewDelivery() {
       p_scheduled_time: scheduledTime || undefined,
       p_delivery_notes: deliveryNotes || undefined,
     };
+    setTriedOrderId(selectedOrderId);
     finishSave(await deliverySave.run({
       content: args,
       confirmed,
@@ -515,6 +519,19 @@ export default function NewDelivery() {
     navigate(`/deliveries/${outcome.recordId}`);
   };
 
+  const noticeText = {
+    thing: 'delivery',
+    whereToCheck: "this order's deliveries",
+    earlierSaved: (deliveryId: string) => (
+      <>
+        The last delivery you scheduled for this order went through.
+        <button type="button" onClick={() => navigate(`/deliveries/${deliveryId}`)} className="ml-2 font-medium underline hover:text-green-900">
+          Open it
+        </button>
+      </>
+    ),
+  };
+
   return (
     <div className="space-y-4">
       <button
@@ -524,6 +541,8 @@ export default function NewDelivery() {
         <ArrowLeft className="w-4 h-4" />
         Back to Deliveries
       </button>
+
+      <SafeSaveNotice {...noticeText} phase="idle" earlier={triedHere ? null : deliverySave.earlier} />
 
       {/* Locked while a new record saves: an edit typed then would be neither saved nor warned about. */}
       <fieldset disabled={deliverySave.phase !== 'idle'} className="min-w-0 space-y-4">
@@ -739,20 +758,7 @@ export default function NewDelivery() {
       )}
       </fieldset>
 
-      <SafeSaveNotice
-        phase={deliverySave.phase}
-        earlier={deliverySave.earlier}
-        thing="delivery"
-        whereToCheck="this order's deliveries"
-        earlierSaved={(deliveryId) => (
-          <>
-            The last delivery you scheduled for this order went through.
-            <button type="button" onClick={() => navigate(`/deliveries/${deliveryId}`)} className="ml-2 font-medium underline hover:text-green-900">
-              Open it
-            </button>
-          </>
-        )}
-      />
+      <SafeSaveNotice {...noticeText} phase={deliverySave.phase} earlier={triedHere ? deliverySave.earlier : null} />
 
       <div className="flex justify-end gap-3">
         <Button variant="secondary" onClick={() => navigate('/deliveries')}>

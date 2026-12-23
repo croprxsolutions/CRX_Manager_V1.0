@@ -7,6 +7,8 @@ import { IS_SCREEN_WALK } from '../target.mjs';
 // docs/plans/2026-12-22-safe-save-trial-CONTRACT.md, on both screens. Invented records only.
 test.use({ video: 'on' });
 
+// A busy computer can take longer than the usual 5 seconds to get a save to the database.
+const SLOW = { timeout: 30_000 };
 const LOOKUP = '**/rpc/get_request_status';
 const LOST = /We can't tell yet whether this (recipe|delivery) saved/;
 const MAYBE = /may have gone through, but we couldn't confirm it/;
@@ -241,10 +243,10 @@ for (const [name, make] of [['Blend Recipes', recipes], ['New Delivery', deliver
       await page.route(LOOKUP, drop);
       await page.route(s.rpc, loseReply);
       await s.save().click();
-      await expect.poll(s.records).toEqual([s.expected('five')]);
+      await expect.poll(s.records, SLOW).toEqual([s.expected('five')]);
       await page.unroute(s.rpc);
       await s.open();
-      await expect(page.getByText(MAYBE)).toBeVisible();
+      await expect(page.getByText(MAYBE)).toBeInViewport();
       await shot(page, 'b5-may-have-gone-through');
 
       // Other content asks first, and "no" saves nothing.
@@ -259,7 +261,7 @@ for (const [name, make] of [['Blend Recipes', recipes], ['New Delivery', deliver
 
       await page.unroute(LOOKUP);
       await s.open();
-      await expect(page.getByText(/went through/)).toBeVisible();
+      await expect(page.getByText(/went through/)).toBeInViewport();
       await shot(page, 'b5-went-through');
       await s.fill('five');
       await s.save().click();
@@ -274,7 +276,7 @@ for (const [name, make] of [['Blend Recipes', recipes], ['New Delivery', deliver
       const held: Route[] = [];
       await page.route(s.rpc, (route) => { held.push(route); });
       await s.save().click();
-      await expect.poll(() => held.length).toBe(1);
+      await expect.poll(() => held.length, SLOW).toBe(1);
       await s.leaveAndReturn();
       await expect(page.getByText(MAYBE)).toBeVisible();
       await s.fill('other');

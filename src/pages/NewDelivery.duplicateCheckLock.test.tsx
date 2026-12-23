@@ -218,7 +218,9 @@ describe('New Delivery when the reply is lost (safe-save trial)', () => {
     await waitFor(() => expect(creates()).toHaveLength(1));
     page.unmount();
     open();
-    expect(await screen.findByText(/may have gone through/)).toBeInTheDocument();
+    // At the top of the form, not below it where nobody opening the page would see it.
+    expect((await screen.findByText(/may have gone through/)).compareDocumentPosition(notesField()))
+      .toBe(Node.DOCUMENT_POSITION_FOLLOWING);
     fireEvent.change(notesField(), { target: { value: 'Gate code' } });
     await schedule();
     fireEvent.click(await screen.findByRole('button', { name: 'Schedule anyway' }));

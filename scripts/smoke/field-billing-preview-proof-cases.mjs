@@ -187,7 +187,10 @@ export async function prove({ H, say, CASES, SQL, HASH, CANDIDATE, REVERSE, spaw
       for (const l of p.lines) {
         const parts = p.payers.flatMap((y) => y.lines.filter((x) => x.kind === l.kind && x.product_id === l.product_id && x.customer_supplied === l.customer_supplied));
         if (l.amount_cents !== 0 && sum(parts.map((x) => x.amount_cents)) !== l.amount_cents) badSums.push(`${p.job_number} ${l.name} cents`);
-        if (parts.length && l.unit_price_cents !== 1000000 && sum(parts.map((x) => units(x.quantity))) !== units(l.quantity)) badSums.push(`${p.job_number} ${l.name} units`);
+        // Only a payer who owes a cent on under 0.0001 may add 0.0001 (R5), and only a priced line of 0 cents has no payer (R4).
+        const over = sum(parts.map((x) => units(x.quantity))) - units(l.quantity);
+        const lifted = l.unit_price_cents > 0 ? parts.filter((x) => units(x.quantity) === 1).length : 0;
+        if (parts.length ? over < 0 || over > lifted : units(l.quantity) > 0 && !(l.unit_price_cents > 0 && l.amount_cents === 0)) badSums.push(`${p.job_number} ${l.name} units`);
       }
       if (sum(p.payers.map((y) => y.total_cents)) !== p.total_cents) badSums.push(`${p.job_number} payers`);
       if (sum(p.lines.map((l) => l.amount_cents)) !== p.total_cents) badSums.push(`${p.job_number} lines`);
@@ -410,6 +413,19 @@ export async function prove({ H, say, CASES, SQL, HASH, CANDIDATE, REVERSE, spaw
   same('R4', 'An exact half cent that a division leaves a hair short still rounds up, once', 'raw product under the half true | 2.5=2503',
     `raw product under the half ${under === 't'} | ${lineText(preview(JR4), X).split(':')[0]}`);
 
+  // The same on a large quantity: three 50-acre fields share 33751.75 fl oz at 1.02, exactly 3442678.5 cents.
+  const O4 = mkProduct({ price: 1.02, cost: 0.5, unit: 'fl oz' });
+  const JR4b = mkJob({ fields: [{ acres: 50 }, { acres: 50 }, { acres: 50 }], recipe: [{ product: O4, rate: 1, price: 102, priceUnit: 'fl oz' }] });
+  spray(JR4b, [50, 50, 50], { inputs: [{ product: O4, amount: 263.685546875, line: JR4b.lines[0] }] });
+  decide(JR4b, O4, 'actual');
+  same('R4b', 'A large shared quantity never loses a cent to division', '33751.75=3442679', lineText(preview(JR4b), O4).split(':')[0]);
+
+  // A payer whose service share comes to no cents has a product-only bill, so it prints their product acres.
+  const JR7 = mkJob({ fields: [{ acres: 10, split: [{ from: '2026-01-01', shares: { [P1]: [50, 99.9999], [P2]: [50, 0.0001] } }] }], service: SVC, recipe: [{ product: X, rate: 1, price: 1000 }] });
+  spray(JR7, [10]);
+  const p2r7 = preview(JR7).payers.find((y) => y.customer_id === P2);
+  same('R7', 'A payer with no service line prints product-share acres', 'product 5 ac', `${p2r7.lines.map((l) => l.kind).join(',')} ${Number(p2r7.fields[0].acres)} ac`);
+
   // The job's customer is changed after spraying: the first customer's tier price and season rate are never used.
   const J8d = mkJob({ fields: [{ acres: 10 }], service: SVC8, recipe: [{ product: X, rate: 1, price: 4137 }, { product: W8, rate: 1, price: null }] });
   spray(J8d, [10]);
@@ -625,6 +641,9 @@ export async function prove({ H, say, CASES, SQL, HASH, CANDIDATE, REVERSE, spaw
   same('R6b', 'A picked job split stays listed when Field Setup later matches it, until it is taken back', 'job_split differs false pick shown | 0 listed',
     `${kept6b} | ${preview(JS2).splits.length} listed`);
 
+  const state6d = preview(JS2).state; choose(JS2, 'split', JS2.fields[1], 'job_split'); choose(JS2, 'split', JS2.fields[1], 'auto');
+  same('R6d', 'A pick made and taken back still refuses the screen from before both', 'FIELD_BILLING_CHANGED', code(rpc(ADMIN, chooseExpr(JS2, state6d, 'split', JS2.fields[1], 'job_split'))));
+
   const JR = std({ service: mkService({ rate: 0 }) });
   spray(JR, [49, 110, 69], xIn(JR, 58));
   const pr0 = preview(JR);
@@ -742,7 +761,8 @@ export async function prove({ H, say, CASES, SQL, HASH, CANDIDATE, REVERSE, spaw
   const C17x = mkProduct(); const J17x = mkJob({ fields: [{ acres: 10 }], recipe: [{ product: C17x, rate: 1, price: 1000 }] });
   spray(J17x, [10], { inputs: [{ product: C17x, amount: 20, line: J17x.lines[0] }] });
   asFixture(`UPDATE public.products SET current_cost=NULL WHERE id='${C17x}';`);
-  same('17x', 'A missing cost is named while the quantity is still undecided', 'DECISION_NEEDED,COST_MISSING', codes(preview(J17x)));
+  same('17x', 'A missing cost is named while the quantity is still undecided, and a $0 price waits for the quantity', 'DECISION_NEEDED,COST_MISSING FIELD_BILLING_QUANTITY_FIRST',
+    `${codes(preview(J17x))} ${code(rpc(ADMIN, chooseExpr(J17x, preview(J17x).state, 'price', C17x, '0', 'free')))}`);
 
   // An impossible amount is an answer, not a crash.
   const B17 = mkProduct(); const J17j = mkJob({ fields: [{ acres: 10 }], recipe: [{ product: B17, rate: 1, price: 1000 }] });

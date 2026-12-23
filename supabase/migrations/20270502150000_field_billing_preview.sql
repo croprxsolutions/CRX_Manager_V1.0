@@ -591,8 +591,8 @@ REVOKE ALL ON FUNCTION public._field_job_supplied_amounts(uuid) FROM PUBLIC, ano
 --     A customer-supplied product shows the job's rate x acres, or what the tanks held when the recipe has no amount. It
 --     bills $0, but its line must print a quantity (R7), so an amount that is unknown, or was recorded in another stock
 --     unit, holds the bill until it is fixed.
---     qty x price is read at ten decimals of a cent before the one rounding (R4): a tank shared over acres is a division, and
---     its last digit must not tip an exact half cent down.
+--     The quantity is read at eight decimals before the one rounding (R4): a tank shared over acres is a division, whose last
+--     digits (the 12th decimal on a large quantity) times the price must not tip an exact half cent down.
 --     below_cost is NULL on a line whose price is the job screen's and no office price is saved: that price can be edited
 --     without a record, so it is checked against cost only once it is saved under a name (R9). costs always has the answer.
 -- ---------------------------------------------------------------------------------------------------------------
@@ -633,8 +633,8 @@ AS $function$
   ), lines AS (
     -- A customer-supplied amount too small to print shows 0.0001, never nothing (R7).
     -- An amount or quantity too large to be real is left blank: the job is then not complete and is never billed.
-    SELECT 'product' AS kind, u.*, CASE WHEN u.qty * u.price < 1e15 THEN round(round(u.qty * u.price, 10))::bigint END AS cents,
-           CASE WHEN u.qty < 1e11 THEN GREATEST(CASE WHEN u.cs THEN 1 ELSE 0 END, round(round(u.qty, 10) * 10000))::bigint END AS units
+    SELECT 'product' AS kind, u.*, CASE WHEN u.qty * u.price < 1e15 THEN round(round(u.qty, 8) * u.price)::bigint END AS cents,
+           CASE WHEN u.qty < 1e11 THEN GREATEST(CASE WHEN u.cs THEN 1 ELSE 0 END, round(round(u.qty, 8) * 10000))::bigint END AS units
       FROM u WHERE u.qty IS NULL OR u.qty > 0
     UNION ALL
     SELECT 'service', NULL, false, svc.service_name, 'ac', svc.acres, 'sprayed', svc.rate_cents, svc.source,
@@ -693,7 +693,7 @@ AS $function$
         'sales_rep_name', (SELECT pr.full_name FROM public.profiles pr WHERE pr.id = c.assigned_sales_rep),
         'total_cents', t.cents, 'gets_invoice', CASE WHEN d.complete THEN t.cents > 0 END,
         'fields', (SELECT jsonb_agg(jsonb_build_object('field_id', f.field_id, 'field_name', fl.field_name,
-              'acres', round(CASE WHEN svc.billed AND a.application_acres > 0 THEN f.application_acres ELSE f.product_acres END, 4),
+              'acres', round(CASE WHEN EXISTS (SELECT 1 FROM shared v WHERE v.kind = 'service' AND v.customer_id = c.id) THEN f.application_acres ELSE f.product_acres END, 4),
               'product_acres', round(f.product_acres, 4), 'application_acres', round(f.application_acres, 4))
               ORDER BY fl.field_name, f.field_id)
             FROM (SELECT p.field_id, sum(p.acres * p.product_share) AS product_acres, sum(p.acres * p.application_share) AS application_acres
@@ -706,7 +706,7 @@ AS $function$
       FROM acre_weights a JOIN public.customers c ON c.id = a.customer_id
       CROSS JOIN LATERAL (SELECT COALESCE(sum(s.cents), 0) AS cents FROM shared s WHERE s.customer_id = c.id) t), '[]'::jsonb),
     'costs', COALESCE((SELECT jsonb_agg(jsonb_build_object('kind', l.kind, 'product_id', l.product_id, 'unit_cost_cents', l.cost,
-        'cost_cents', round(round(l.qty * l.cost, 10)), 'below_cost', COALESCE(l.price < l.cost, false), 'no_cost_item', l.no_cost) ORDER BY l.kind, l.product_name, l.product_id)
+        'cost_cents', round(round(l.qty, 8) * l.cost), 'below_cost', COALESCE(l.price < l.cost, false), 'no_cost_item', l.no_cost) ORDER BY l.kind, l.product_name, l.product_id)
         FROM lines l WHERE NOT l.cs), '[]'::jsonb))
     FROM j CROSS JOIN svc CROSS JOIN done d
 $function$;
@@ -903,6 +903,8 @@ BEGIN
         FROM public._field_job_pass_payers(p_job_id) y JOIN public.customers c ON c.id = y.customer_id),
     'field_setup', (SELECT jsonb_agg(jsonb_build_array(y.record_field_id, y.customer_id, y.version_id, y.product_share, y.application_share)
           ORDER BY y.record_field_id, y.customer_id) FROM public._field_job_setup_payers(p_job_id) y),
+    -- Every pick ever saved: one put back to automatic still moves the state.
+    'picks', (SELECT jsonb_agg(c.id ORDER BY c.id) FROM public.field_job_billing_choices c WHERE c.job_id = p_job_id),
     'job_splits', (SELECT jsonb_agg(jsonb_build_array(k.field_id, k.basis, k.picked) ORDER BY k.field_id) FROM public._field_job_split_picks(p_job_id) k)
   ) INTO v_behind;
   RETURN v_answer || jsonb_build_object('state', md5((v_answer - 'costs')::text || v_behind::text));
@@ -1012,6 +1014,10 @@ BEGIN
     IF v_price.no_cost AND v_cents>0 THEN RAISE EXCEPTION 'FIELD_BILLING_TARGET_INVALID: This product is always given at $0.'; END IF;
     IF v_price.status='unit_changed' THEN
       RAISE EXCEPTION 'FIELD_BILLING_UNIT_CHANGED: This product''s stock unit is not the one its price and tank amounts were recorded in. Put the unit back first; if only a tank differs, correct the tank.';
+    END IF;
+    -- A $0 price is for a quantity (R8), so the quantity comes first.
+    IF v_cents=0 AND v_quantity IS NULL THEN
+      RAISE EXCEPTION 'FIELD_BILLING_QUANTITY_FIRST: Choose the amount to bill for this product first, then its $0 price.';
     END IF;
     v_day:=v_price.price_day; v_unit:=v_price.stock_unit;
     IF v_from IS NOT NULL THEN

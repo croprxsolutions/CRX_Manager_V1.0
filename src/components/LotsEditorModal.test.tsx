@@ -372,7 +372,8 @@ describe('LotsEditorModal', () => {
       expect(screen.getByLabelText('Lot number for Herbicide A')).toHaveAccessibleDescription('Enter the lot number, or remove this row.');
     });
 
-    it('keeps the receipt a saved lot came with when its number is cleared and typed back', async () => {
+    it.each([['the receipt it came with', RCV_1], ['no receipt, when it had none', null]])('gives a saved lot back %s when its number is cleared and typed back', async (_what, receipt) => {
+      mockFetchRecordLotState.mockResolvedValue(state([{ ...EXISTING_LOT, source_receiving_record_id: receipt }]));
       mockFetchRecentLots.mockResolvedValue([{ lot_number: 'EXIST-1', last_received_at: null, receiving_record_id: 'another-receipt', source: 'receiving' }]);
       render(<LotsEditorModal open record={RECORD} onClose={vi.fn()} />);
       await screen.findByDisplayValue('EXIST-1');
@@ -382,7 +383,7 @@ describe('LotsEditorModal', () => {
       type('Lot number for Herbicide A', 'EXIST-1');
       save();
       await waitFor(() => expect(mockSaveRecordLots).toHaveBeenCalledTimes(1));
-      expect(mockSaveRecordLots.mock.calls[0][0].p_lots).toEqual([expect.objectContaining({ lot_number: 'EXIST-1', source_receiving_record_id: RCV_1 })]);
+      expect(mockSaveRecordLots.mock.calls[0][0].p_lots).toEqual([expect.objectContaining({ lot_number: 'EXIST-1', source_receiving_record_id: receipt })]);
     });
 
     it('leaves the retry key alone when it refuses, so an earlier save with no reply keeps its protection', async () => {

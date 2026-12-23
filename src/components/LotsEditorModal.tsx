@@ -222,12 +222,13 @@ export default function LotsEditorModal({ open, onClose, record, onSaved }: Lots
 
   // When the lot text matches a suggestion, carry its receiving_record_id so the saved
   // row keeps the receipt link (and passes the RPC's source-receipt validation). A free-typed
-  // value clears the link, but typing a saved lot's own number back restores the receipt it was saved with.
+  // value clears the link, but typing a saved lot's own number back restores the
+  // receipt it was saved with, or none if it had none: a guessed receipt would show in Lot Trace as fact.
   const onLotNumberChange = (pid: string, idx: number, value: string) => {
     const { saved } = lotsByProduct[pid][idx];
-    const savedReceipt = saved && norm(saved.lot_number) === norm(value) ? saved.source_receiving_record_id : null;
     const match = (suggestionsByProduct[pid] || []).find((s) => norm(s.lot_number) === norm(value));
-    updateLot(pid, idx, { lot_number: value, source_receiving_record_id: savedReceipt ?? match?.receiving_record_id ?? null });
+    const receipt = saved && norm(saved.lot_number) === norm(value) ? saved.source_receiving_record_id : match?.receiving_record_id;
+    updateLot(pid, idx, { lot_number: value, source_receiving_record_id: receipt ?? null });
   };
 
   const handleSave = async () => {

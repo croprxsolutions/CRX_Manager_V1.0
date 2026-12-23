@@ -23,7 +23,7 @@ On Save, for each row, spaces count as blank:
 
 A refusal happens before any request is sent, and it neither uses nor resets the retry key, so an earlier save with no answer keeps its protection. The editor stays open and nothing typed is lost. Missing numbers are checked first, on every row, before the duplicate and quantity checks. After a refusal each row that still breaks the rule is marked, with a line of text beside it, until it is fixed or removed.
 
-Typing a saved lot's own number back restores the receipt it was saved with. Changing a saved number to a different one stays an ordinary correction, as today.
+Typing a saved lot's own number back restores the receipt it was saved with, or no receipt if it had none. To link an old lot to a receipt, remove its row and add it again from the list. Changing a saved number to a different one stays an ordinary correction, as today.
 
 Emptying a lot number no longer deletes the lot; the trash button does. Mason was told this on 2026-12-22, was asked to say if he wanted clearing the number to delete, and did not ask for it.
 
@@ -58,7 +58,7 @@ Unchanged. The database function `set_application_record_lots` already refuses a
 6. When the missing number is typed in after a refusal, then the mark goes away and Save sends every row once.
 7. When two products each have a row that needs a number, then both rows are marked and the message names both.
 
-8. When a saved lot that came from a receipt has its number cleared and typed back, then it is saved with the same receipt, even if another receipt has the same number.
+8. When a saved lot that came from a receipt has its number cleared and typed back, then it is saved with the same receipt, even if another receipt has the same number. A saved lot without a receipt stays without one.
 9. When a quantity box holds a half-typed number, then Save is refused, with or without a lot number.
 10. When a save is refused, then the retry key is neither used nor reset.
 

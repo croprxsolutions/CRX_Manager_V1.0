@@ -13,6 +13,9 @@ DECLARE
   v_preview jsonb;
   v_result jsonb;
   v_line record;
+  -- 20270429140000 refuses the rate itself; a database from before it refuses the oz/acre worked out from it.
+  v_refusal text := CASE WHEN EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'quote_items_actual_rate_finite_chk')
+    THEN 'quote_items_actual_rate_finite_chk' ELSE 'quote_items_oz_per_acre_finite_chk' END;
 BEGIN
   SELECT id INTO v_admin FROM public.profiles WHERE role = 'admin' AND is_active ORDER BY created_at, id LIMIT 1;
   IF v_admin IS NULL THEN RAISE EXCEPTION 'SMOKE_FAIL: active admin required'; END IF;
@@ -44,7 +47,7 @@ BEGIN
     SELECT oz_per_acre, price_per_acre INTO v_line FROM public.quote_items WHERE quote_id = (v_result->>'quote_id')::uuid;
     RAISE EXCEPTION 'SMOKE_FAIL: a NaN rate x acres line saved oz/acre % and $/acre %', v_line.oz_per_acre, v_line.price_per_acre;
   EXCEPTION WHEN check_violation THEN
-    IF SQLERRM NOT LIKE '%quote_items_actual_rate_finite_chk%' THEN RAISE; END IF;
+    IF SQLERRM NOT LIKE '%' || v_refusal || '%' THEN RAISE; END IF;
   END;
 
   -- Infinity rate.
@@ -58,7 +61,7 @@ BEGIN
     SELECT oz_per_acre, price_per_acre INTO v_line FROM public.quote_items WHERE quote_id = (v_result->>'quote_id')::uuid;
     RAISE EXCEPTION 'SMOKE_FAIL: an Infinity rate x acres line saved oz/acre % and $/acre %', v_line.oz_per_acre, v_line.price_per_acre;
   EXCEPTION WHEN check_violation THEN
-    IF SQLERRM NOT LIKE '%quote_items_actual_rate_finite_chk%' THEN RAISE; END IF;
+    IF SQLERRM NOT LIKE '%' || v_refusal || '%' THEN RAISE; END IF;
   END;
 
   -- A finite rate on the same line still saves (8 Lb = 128 oz per acre).

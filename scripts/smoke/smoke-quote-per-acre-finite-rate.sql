@@ -9,6 +9,7 @@ DECLARE
   v_result jsonb;
   v_case record;
   v_line record;
+  v_rate_refused boolean := EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'quote_items_actual_rate_finite_chk');
 BEGIN
   SELECT id INTO STRICT v_admin FROM public.profiles
    WHERE role = 'admin' AND is_active ORDER BY id LIMIT 1;
@@ -65,12 +66,13 @@ BEGIN
     END IF;
   END LOOP;
 
-  -- NaN and infinite rates are refused outright (quote_items_actual_rate_finite_chk).
+  -- NaN and infinite rates are refused outright since 20270429140000. A database from before it (the older
+  -- migration proofs run this chain there) saves the line with no per-acre figures.
   FOR v_case IN
     SELECT * FROM (VALUES ('nan', 'NaN'::numeric), ('inf', 'Infinity'::numeric), ('neginf', '-Infinity'::numeric)) AS cases(label, rate)
   LOOP
     BEGIN
-      PERFORM public.save_quote(NULL, jsonb_build_object(
+      v_result := public.save_quote(NULL, jsonb_build_object(
           'quote_number', '[SMOKE] FR-' || v_case.label || '-' || v_tag, 'customer_id', v_customer,
           'status', 'draft', 'tier', 1, 'commission_split', '{"splits": []}'::jsonb),
         jsonb_build_array(jsonb_build_object('section_name', 'Products', 'sort_order', 0,
@@ -80,9 +82,14 @@ BEGIN
             'price_per_unit', 16, 'current_cost', 12.80, 'acres', 1,
             'actual_rate', v_case.rate, 'rate_unit', 'fl oz')))),
         v_admin, 'smk-finite-save-' || v_case.label || '-' || v_tag);
-      RAISE EXCEPTION 'SMOKE_FAIL: a % rate was saved', v_case.label;
+      IF v_rate_refused THEN RAISE EXCEPTION 'SMOKE_FAIL: a % rate was saved', v_case.label; END IF;
+      SELECT oz_per_acre, price_per_acre, total_price INTO STRICT v_line FROM public.quote_items
+       WHERE quote_id = (v_result->>'quote_id')::uuid AND product_id = v_product;
+      IF v_line.oz_per_acre IS NOT NULL OR v_line.price_per_acre IS NOT NULL OR v_line.total_price IS DISTINCT FROM 800 THEN
+        RAISE EXCEPTION 'SMOKE_FAIL: a % rate was saved as %', v_case.label, v_line;
+      END IF;
     EXCEPTION WHEN check_violation THEN
-      IF SQLERRM NOT LIKE '%quote_items_actual_rate_finite_chk%' THEN RAISE; END IF;
+      IF NOT v_rate_refused OR SQLERRM NOT LIKE '%quote_items_actual_rate_finite_chk%' THEN RAISE; END IF;
     END;
   END LOOP;
 

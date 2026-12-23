@@ -2,6 +2,8 @@
 -- fixture rows made below. Disposable database and rolled-back transaction only. No production use.
 -- Fixture rows. prove-order-invoice-delivered-cap-real-schema.mjs seeds these ids itself; elsewhere the
 -- chain makes its own, priced through the app's preview and apply calls.
+-- One transaction, so a plain psql run leaves nothing behind either.
+BEGIN;
 DO $setup$
 DECLARE
   v_admin uuid := '7e320000-0000-4000-8000-000000000001';

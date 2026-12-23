@@ -1,6 +1,8 @@
 -- Disposable historical fixture; delivery measurements retain more than four places.
 -- Fixture rows. prove-order-invoice-delivered-cap-real-schema.mjs seeds these ids itself; elsewhere the
 -- chain makes its own, priced through the app's preview and apply calls.
+-- One transaction, so a plain psql run leaves nothing behind either.
+BEGIN;
 DO $setup$
 DECLARE
   v_admin uuid := '7e320000-0000-4000-8000-000000000001';
@@ -79,4 +81,5 @@ BEGIN
 END;
 $proof$;
 -- The prover runs this file inside its own transaction and expects success; the smoke job reads this line.
+ROLLBACK;
 SELECT 'SMOKE_PASS_ROLLBACK' AS result;

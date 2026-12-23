@@ -1,4 +1,4 @@
-> **PARKED DRAFT — NOT APPROVED FOR IMPLEMENTATION.** This draft predates the review findings recorded in [the parked issue handoff](2026-12-09-parked-issues-handoff.md). Revalidate the facts and resolve those findings before use.
+> **PARKED DRAFT — NOT APPROVED FOR IMPLEMENTATION.** This draft predates the review findings recorded in [the parked issue handoff](https://github.com/croprxsolutions/CRX_Manager_V1.0/blob/3b63191458ad159cf7718e2b4454d6e63036d160/docs/audits/2026-12-09-parked-issues-handoff.md) (removed 2026-12-23). Revalidate the facts and resolve those findings before use.
 
 # Recipe editor loading and save contract
 

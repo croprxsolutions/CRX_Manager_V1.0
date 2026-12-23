@@ -1,6 +1,6 @@
 # Goal 4, step 1 refreshed: what still stops at a row limit (2026-10-20)
 
-This refreshes `docs/audits/2026-10-15-goal4-row-limit-inventory.md` after Goal 4 part 1 (PRs #959, #970, #981). It keeps that audit's IDs (H = money or integrity/compliance, M = a missing record, L = low or by design), marks each one fixed or still open on `origin/main` at `875a36fe4`, and adds the places the first audit missed (N1–N13). The original audit is still the reference for each item's description; this page gives the current status and line numbers. Read-only: nothing was changed, and the live database was only read (SELECT).
+This refreshes `docs/audits/2026-10-15-goal4-row-limit-inventory.md` (removed 2026-12-23, [old copy](https://github.com/croprxsolutions/CRX_Manager_V1.0/blob/3b63191458ad159cf7718e2b4454d6e63036d160/docs/audits/2026-10-15-goal4-row-limit-inventory.md)) after Goal 4 part 1 (PRs #959, #970, #981). It keeps that audit's IDs (H = money or integrity/compliance, M = a missing record, L = low or by design), marks each one fixed or still open on `origin/main` at `875a36fe4`, and adds the places the first audit missed (N1–N13). The original audit's old copy still has the full description of each item; this page gives the current status and line numbers. Read-only: nothing was changed, and the live database was only read (SELECT).
 
 ## Summary for Mason
 

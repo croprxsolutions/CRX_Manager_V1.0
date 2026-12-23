@@ -3,7 +3,7 @@
 **Status (2026-12-02):** BUILT in part — the work shipped under the October grand plan, not this plan's own ledger: product parents, weights, chemistry and EPA registrations are live in the ledger (`20261108120000_product_parents`, `20261207100000_product_weights`, `20261209100000_product_chemistry`, `20261210100000_epa_registrations`) and released. Older text below saying no product-data migration exists is out of date. The text below is the original plan.
 
 > **UPDATE 2026-10-28: WP-1 and WP-2 refreshed; density goes first.** Read
-> `docs/plans/2026-10-28-product-data-model-REFRESH.md` before building anything here.
+> `docs/plans/2026-10-28-product-data-model-REFRESH.md` (removed 2026-12-23, [old copy](https://github.com/croprxsolutions/CRX_Manager_V1.0/blob/3b63191458ad159cf7718e2b4454d6e63036d160/docs/plans/2026-10-28-product-data-model-REFRESH.md)) before building anything here.
 > - It records Mason's 2026-10-28 decisions: density before ingredients; weight on the loader worksheet and blend ticket; one value per generic; an admin-only comparison.
 > - Its section 4 corrects about 18 stale details in WP-1 and WP-2, including grants, retry safety, write lock-down, apply gates and the brand-proposal parts.
 >
@@ -49,7 +49,7 @@ two owner decisions taken 2026-08-19)
 **Branch (original):** `claude/product-data-storage-58ba26` — now merged to `main` (see status above)
 **Intended executor:** Codex **`sol`** (`gpt-5.6-sol` when written; now `gpt-6-sol`)
 **Reviewer of record:** Claude **Opus 5** — per-package gate plus a final coverage audit
-**Design source of truth:** `docs/plans/2026-08-18-product-data-model-MASTER-RECORD.md`
+**Design source of truth:** `docs/plans/2026-08-18-product-data-model-MASTER-RECORD.md` (removed 2026-12-23, [old copy](https://github.com/croprxsolutions/CRX_Manager_V1.0/blob/3b63191458ad159cf7718e2b4454d6e63036d160/docs/plans/2026-08-18-product-data-model-MASTER-RECORD.md))
 (43 issues, every decision, and why) and `…-PRD.md` (numbered requirements + acceptance)
 
 This file is the **executable** layer. The master record says *what is wrong and why*; this

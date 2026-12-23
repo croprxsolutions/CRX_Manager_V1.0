@@ -166,3 +166,8 @@ only intended file change. The phone checklist, authenticated browser route
 proof, and credentialed staging phone/browser validation remain outstanding.
 No push, deploy, migration apply, live-data change, or production E2E mutation
 was performed.
+
+## Rules kept from the July 14 proof reports (removed 2026-12-23)
+
+- Offline work goes to office review, never automatic posting, when the phone's clock is off by more than the 14-day window or the phone has no saved snapshot. The phone keeps its copy until the server confirms permanent success.
+- When staging hits a limit, the phone keeps the local action and tries again later. It never deletes it.

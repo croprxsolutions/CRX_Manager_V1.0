@@ -1,6 +1,6 @@
 # Behavior contract: a delivered line under 0.01 beside real lines counts as zero
 
-Known issue `docs/manual/known-issues.d/2026-11-24-2324-tiny-line-beside-real-lines.md`. Read at `origin/staging` 3454db56b (includes #2324).
+Known issue `docs/manual/known-issues.d/2026-11-24-2324-tiny-line-beside-real-lines.md` (removed 2026-12-23, fixed, [old copy](https://github.com/croprxsolutions/CRX_Manager_V1.0/blob/3b63191458ad159cf7718e2b4454d6e63036d160/docs/manual/known-issues.d/2026-11-24-2324-tiny-line-beside-real-lines.md)). Read at `origin/staging` 3454db56b (includes #2324).
 
 ## Facts
 

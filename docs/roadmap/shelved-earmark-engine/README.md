@@ -1,7 +1,7 @@
 # Shelved: booking-prepay EARMARK engine (#6b) — 2026-06-14
 
 **Status (checked 2026-09-26):** still SHELVED (Mason's call, 2026-06-14). The redesign was
-first planned for "the next few days" but has not been scheduled; it is parked in `TODO.md` §3
+first planned for "the next few days" but has not been scheduled; it is parked in `TODO.md` (removed 2026-12-23, [old copy](https://github.com/croprxsolutions/CRX_Manager_V1.0/blob/3b63191458ad159cf7718e2b4454d6e63036d160/TODO.md)) §3
 ("Earmark engine") and must not be applied as-is. None of these three migrations is in the live
 ledger. These three migration files were never in `supabase/migrations/` and were NOT part of the
 G5 go-live batch.

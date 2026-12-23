@@ -1,6 +1,6 @@
 # Google Maps design for CRX (agreed by Mason 2026-11-24, pre-build)
 
-Background, options and the two earlier Sol reviews: `2026-11-24-map-provider-options.md`.
+Background, options and the two earlier Sol reviews: `2026-11-24-map-provider-options.md` (removed 2026-12-23, [old copy](https://github.com/croprxsolutions/CRX_Manager_V1.0/blob/3b63191458ad159cf7718e2b4454d6e63036d160/docs/research/2026-11-24-map-provider-options.md)).
 Status: **revision 7: Mason's additions (search, Locate me, drawing, markers) plus his answers to Sol reviews 4 and 5.** Step 0 proof merged (#2594). Step 1 engine part (MapLibre 6.19.0 swap, Mapbox and keyless USDA pictures, credits, three drawing-tool fixes) is in review; Google pictures, Google search and the drawing upgrades are not built yet.
 except the Locate me header fix (PR #2465). Google staging project, keys, budget and caps are set up (see "Revision 5").
 Build starts after the field build's slice 1 lands.
@@ -303,3 +303,11 @@ and 3. Most HIGH/MED items are folded in above. **Not adopted, for Mason to conf
 - A server proxy for tiles (only if step 0.1 fails).
 Sent to the paperwork lane: overview acre labels are mirrored north–south in today's prints
 (verified), plus the obstacle-drop, missing-field and serial-timeout risks.
+
+## Kept from the options review (removed 2026-12-23)
+
+- **Google pictures:** the terms, read 2026-11-24, do not allow tracing new content from them (section 3.2.3(c)) or storing them offline. Printing them in app-made documents is a grey area. Mason accepted that risk on 2026-11-24.
+- **USDA NAIP pictures:** public domain. Drawing, printing and offline use are all allowed with a credit line and the capture year.
+- **Mapbox:** the right to print its maps commercially was never confirmed for our account, and neither were tracing rights. The licence check is still not done.
+- **Why not Leaflet:** its engine would mean rebuilding the tuned boundary-drawing tool, and it brings no pictures, search or printing of its own.
+- **Why not Google's own engine:** Google retired its drawing tools, so the drawing tool and every map screen would be rebuilt.

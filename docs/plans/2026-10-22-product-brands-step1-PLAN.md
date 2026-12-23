@@ -9,9 +9,9 @@ cost and who picks the brand." Building starts only when Mason says so. It is To
 (`docs/manual/TO_DO_LIST.md`).
 
 **Source design.** This is the brand part (WP-3) of the August product data model, refreshed against
-`main` at `6ff53669a` on 2026-10-22: `docs/plans/2026-08-18-product-data-model-MASTER-RECORD.md`
+`main` at `6ff53669a` on 2026-10-22: `docs/plans/2026-08-18-product-data-model-MASTER-RECORD.md` (removed 2026-12-23, [old copy](https://github.com/croprxsolutions/CRX_Manager_V1.0/blob/3b63191458ad159cf7718e2b4454d6e63036d160/docs/plans/2026-08-18-product-data-model-MASTER-RECORD.md))
 (T-6, T-7, D-13, D-14, B-16, B-17, C-29), `docs/plans/2026-08-19-product-data-model-BUILD-PLAN.md`
-(WP-3, D-H, D-I, D-K, D-S) and `docs/plans/2026-08-18-product-data-model-PRD.md` (1.9a). Those
+(WP-3, D-H, D-I, D-K, D-S) and `docs/plans/2026-08-18-product-data-model-PRD.md` (removed 2026-12-23, [old copy](https://github.com/croprxsolutions/CRX_Manager_V1.0/blob/3b63191458ad159cf7718e2b4454d6e63036d160/docs/plans/2026-08-18-product-data-model-PRD.md)) (1.9a). Those
 documents keep the reasoning. Where this plan differs from them, section 9 says so and why.
 
 **Code facts** were read from `main` on 2026-10-22, with file and line, and an independent read-only review

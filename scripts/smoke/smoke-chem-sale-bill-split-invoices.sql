@@ -87,7 +87,7 @@ DECLARE
   v_rup boolean;
   v_err text;
   v_rep uuid;
-  v_schema text;  -- newest applied migration, so that older proof schemas keep their own rules
+  v_schema text;  -- newest applied migration by its file stamp (live, version is the apply time), so that older proof schemas keep their own rules
 BEGIN
   SELECT id INTO v_admin FROM profiles WHERE role = 'admin' AND is_active = true ORDER BY created_at LIMIT 1;
   SELECT id INTO v_main FROM customers WHERE is_active = true ORDER BY created_at LIMIT 1;
@@ -102,7 +102,7 @@ BEGIN
   PERFORM set_config('request.jwt.claims', jsonb_build_object('sub', v_admin, 'role', 'authenticated')::text, true);
   PERFORM set_config('request.jwt.claim.sub', v_admin::text, true);
   IF to_regclass('supabase_migrations.schema_migrations') IS NOT NULL THEN
-    EXECUTE 'SELECT max(version) FROM supabase_migrations.schema_migrations' INTO v_schema;
+    EXECUTE 'SELECT max(left(name, 14)) FROM supabase_migrations.schema_migrations WHERE name ~ ''^[0-9]{14}_''' INTO v_schema;
   END IF;
 
   -- A two-line sale, 10 units each, $7.33 above cost, with a scheduled delivery of everything.

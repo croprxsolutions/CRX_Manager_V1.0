@@ -239,8 +239,8 @@ BEGIN
   );
   -- Since 20270323130000 a whole-order sale draft records the order's salesperson, whoever was named;
   -- the older-schema provers stop short of it and keep the named one.
-  SELECT CASE WHEN max(version) < '20270323130000' THEN v_rep ELSE v_other_rep END INTO v_named
-    FROM supabase_migrations.schema_migrations;
+  SELECT CASE WHEN max(left(name, 14)) < '20270323130000' THEN v_rep ELSE v_other_rep END INTO v_named
+    FROM supabase_migrations.schema_migrations WHERE name ~ '^[0-9]{14}_';
   IF (SELECT salesman_id FROM public.invoices WHERE id = v_invoice) IS DISTINCT FROM v_named
      OR (SELECT created_by FROM public.invoices WHERE id = v_invoice) IS DISTINCT FROM v_rep
      OR (SELECT salesman_id FROM public.invoices WHERE id = v_ids[1]) IS DISTINCT FROM v_rep

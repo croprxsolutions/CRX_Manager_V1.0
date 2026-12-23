@@ -94,8 +94,9 @@ BEGIN
   IF to_regprocedure('public.is_billing_staff()') IS NOT NULL THEN
     SELECT id INTO v_office FROM profiles
     WHERE role = 'office' AND is_active = true ORDER BY created_at, id LIMIT 1;
-    IF v_office IS NULL THEN
-      RAISE EXCEPTION 'SMOKE_SETUP: active office user required';
+    IF v_office IS NULL THEN  -- no office login here: the sales rep becomes one, rolled back with the rest
+      UPDATE profiles SET role = 'office' WHERE id = v_nonadmin AND is_active = true RETURNING id INTO v_office;
+      IF v_office IS NULL THEN RAISE EXCEPTION 'SMOKE_SETUP: active office user required'; END IF;
     END IF;
     PERFORM set_config('request.jwt.claims',
       json_build_object('sub', v_office, 'role', 'authenticated')::text, true);

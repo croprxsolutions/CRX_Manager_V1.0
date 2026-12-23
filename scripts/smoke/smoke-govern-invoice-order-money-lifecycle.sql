@@ -12,7 +12,7 @@ DO $smoke$
 DECLARE
   v_dup_detail text;
   v_dup_token text;
-  v_schema text;  -- newest applied migration, so that older proof schemas keep their own wording
+  v_schema text;  -- newest applied migration by its file stamp (live, version is the apply time), so that older proof schemas keep their own wording
   v_suffix text := substr(md5(random()::text), 1, 8);
   v_admin uuid := gen_random_uuid();
   v_customer uuid;
@@ -94,7 +94,7 @@ DECLARE
   v_versioned boolean := to_regprocedure('public.post_invoice(uuid,text,text)') IS NOT NULL;
 BEGIN
   IF to_regclass('supabase_migrations.schema_migrations') IS NOT NULL THEN
-    EXECUTE 'SELECT max(version) FROM supabase_migrations.schema_migrations' INTO v_schema;
+    EXECUTE 'SELECT max(left(name, 14)) FROM supabase_migrations.schema_migrations WHERE name ~ ''^[0-9]{14}_''' INTO v_schema;
   END IF;
   -- Disposable-database mode has no users. Live mode reuses an active admin.
   SELECT id INTO v_admin

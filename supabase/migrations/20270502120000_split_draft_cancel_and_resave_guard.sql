@@ -240,8 +240,9 @@ BEGIN
   IF p_billing_set_id IS NULL THEN
     RAISE EXCEPTION 'SPLIT_CANCEL_SET_REQUIRED: choose the split to cancel' USING ERRCODE = '22023';
   END IF;
-  IF v_reason IS NULL OR v_reason !~ '[^[:space:]]' THEN
-    RAISE EXCEPTION 'SPLIT_CANCEL_REASON_REQUIRED: enter a reason' USING ERRCODE = '22023';
+  -- Something a person can read: a letter or a number. Characters that show nothing do not count (four of them pass as letters).
+  IF v_reason IS NULL OR regexp_replace(v_reason, '[\u115F\u1160\u3164\uFFA0]', '', 'g') !~ '[[:alnum:]]' THEN
+    RAISE EXCEPTION 'SPLIT_CANCEL_REASON_REQUIRED: enter a reason in words' USING ERRCODE = '22023';
   END IF;
 
   -- The same rules and spelling of the version map as post_invoice_group.

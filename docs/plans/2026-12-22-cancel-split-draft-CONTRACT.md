@@ -28,7 +28,7 @@ Checked after the replay check and the split's group lock, with every member loc
 
 ## The cancel
 One transaction:
-1. Active admin (`require_admin`), actor is the caller, a key and a non-blank reason are required, versions are a non-empty `{invoice id: version}` map (same rules as `post_invoice_group`).
+1. Active admin (`require_admin`), actor is the caller, a key and a reason with at least one letter or number are required (spaces and invisible characters are not a reason), versions are a non-empty `{invoice id: version}` map (same rules as `post_invoice_group`).
 2. Claim the key (existing bound helpers). The binding covers the actor, split and versions. **It leaves the reason out on purpose:** a retry after a lost reply returns the first answer with the first reason, even if the admin typed another one.
 3. Take the split's group lock, then lock every member by id, then their lines and inputs, in the order `post_invoice_group` uses. Check the admin again, for access removed during the wait.
 4. Refuse unless the split is exactly what the admin saw:

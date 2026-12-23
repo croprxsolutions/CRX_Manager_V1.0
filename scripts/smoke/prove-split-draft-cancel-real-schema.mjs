@@ -423,7 +423,7 @@ function cancelCases() {
   for (const who of [REPA, REPB, OFFICE, OFF]) refusedProbe(cancel(s, who, `r-${who}`, { versions: v }), /admin/i, who);
   refusedProbe(cancel(s, ADMIN, 'r1', { versions: v, actor: null }), /ACTOR_MISMATCH/, ADMIN);
   refusedProbe(cancel(s, ADMIN, 'r2', { versions: v, actor: ADMIN2 }), /ACTOR_MISMATCH/, ADMIN);
-  for (const reason of [null, '', '  \t']) refusedProbe(cancel(s, ADMIN, 'r3', { versions: v, reason }), /SPLIT_CANCEL_REASON_REQUIRED/, ADMIN);
+  for (const reason of [null, '', '  \t', '\u200b\u200c\u200d', '\u2060\ufeff\u00ad', '\u00a0\u3000', '\u200e\u202e', '\u2800', '\u3164\u115f\u1160\uffa0', '...']) refusedProbe(cancel(s, ADMIN, 'r3', { versions: v, reason }), /SPLIT_CANCEL_REASON_REQUIRED/, ADMIN);
   for (const key of [null, ' ']) refusedProbe(cancel(s, ADMIN, key, { versions: v }), /IDEMPOTENCY_KEY_REQUIRED/, ADMIN);
   for (const versions of [null, '{}', '[]', '{"x":"y"}', `{"${s.ids[0]}":1}`, `{"${s.ids[0]}":"a","${s.ids[0].toUpperCase()}":"a"}`]) refusedProbe(cancel(s, ADMIN, 'r4', { versions }), /INVOICE_VERSION_REQUIRED/, ADMIN);
   refusedProbe(cancel({ set: id('99') }, ADMIN, 'r5', { versions: v }), /SPLIT_CANCEL_NOT_FOUND/, ADMIN);
@@ -456,6 +456,8 @@ function cancelCases() {
   assert.equal(JSON.parse(committed(cancel(part, ADMIN, 's10', { reason: 'the rest' }), ADMIN)).cancelled_count, 2);
   assert.equal(state(part), 'draft-gone,draft-gone,draft-gone');
   assert.equal(reasons(part), 'the rest|the rest');
+  // Accented letters count as letters; a bare number is a reason too.
+  for (const [i, reason] of ['é', '7'].entries()) committed(cancel(newSplit(), ADMIN, `s11-${i}`, { reason }), ADMIN);
   console.log('[cancel 2] a split edited, partly removed, voided or posted since it was read is left alone; the rest of a partly removed one can be cancelled');
 
   // With a job: everything changes together, once.

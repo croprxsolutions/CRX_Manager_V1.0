@@ -122,14 +122,22 @@ export function findShortDeliveries(
  * Available here leaves out only the other orders' commitments: max(0, on hand − (prebooked − own remaining)),
  * where that other-orders share never drops below zero. Short = max(0, need − Available).
  * `ownRemaining` is the order's remaining quantity of the product, summed over its lines.
+ * Only a reservation the order still holds is added back (Sol r1): the database keeps
+ * quantity_prebooked = sum of quantity_remaining over live orders in RESERVING_ORDER_STATUSES
+ * (20261007150200 postflight); cancel_order, a quick delivery's cancel, void and Cancel Remaining release it.
+ * A cancelled, voided or fulfilled order holds nothing, so its whole need is measured against free stock.
  * No stock row: Available is unknown (null) and nothing is flagged, as before.
  */
+const RESERVING_ORDER_STATUSES = new Set(['confirmed', 'partially_fulfilled']);
+
 export function pickListStock(
   stock: { available: number; prebooked: number } | undefined,
   ownRemaining: number,
+  orderStatus: string,
 ): { available: number | null; short: number } {
   if (!stock) return { available: null, short: 0 };
-  const others = Math.max(0, stock.prebooked - ownRemaining);
+  const held = RESERVING_ORDER_STATUSES.has(orderStatus) ? ownRemaining : 0;
+  const others = Math.max(0, stock.prebooked - held);
   // Other orders' own shortage is not charged to this order: Available never drops below 0,
   // so Short is never more than this order's need.
   const available = Math.max(0, stock.available - others);

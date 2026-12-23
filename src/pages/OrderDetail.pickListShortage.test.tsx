@@ -201,4 +201,11 @@ describe('OrderDetail pick list — shortage across tier-split lines', () => {
 
     expect(pickList.items.map((i) => i.has_shortage)).toEqual([true, true]);
   });
+  it('Sol r1: a cancelled order holds no reservation, so stock reserved for another order is not its own', async () => {
+    tables.singles.orders = { ...ORDER, status: 'cancelled' };
+    tables.lists.inventory = [{ id: 'inv-1', product_id: 'product-1', quantity_available: 12, quantity_prebooked: 12 }];
+    const pickList = await printPickList();
+    expect(pickList.items.map((i) => i.inventory_available)).toEqual([0, 0]);
+    expect(pickList.items.map((i) => i.quantity_short)).toEqual([12, 12]);
+  });
 });

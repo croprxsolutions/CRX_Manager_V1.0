@@ -656,7 +656,7 @@ export default function OrderDetail() {
       delivery_addresses: addresses,
       items: items.map((it) => {
         // F15: prebooked already holds this order's own remaining; see pickListStock.
-        const stock = pickListStock(invMap[it.product_id], remainingByProduct[it.product_id] ?? Number(it.quantity_remaining));
+        const stock = pickListStock(invMap[it.product_id], remainingByProduct[it.product_id] ?? Number(it.quantity_remaining), order.status);
         return {
           product_id: it.product_id,
           product_name: it.product_name,

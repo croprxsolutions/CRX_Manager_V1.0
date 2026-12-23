@@ -466,7 +466,7 @@ export default function Orders() {
             const pid = it.product_id as string;
             const remaining = Number(it.quantity_remaining);
             // F15: prebooked already holds this order's own remaining; see pickListStock.
-            const stock = pickListStock(invMap[pid], remainingByProduct[pid] ?? remaining);
+            const stock = pickListStock(invMap[pid], remainingByProduct[pid] ?? remaining, o.status);
             return {
               product_id: pid,
               product_name: it.product_name as string,

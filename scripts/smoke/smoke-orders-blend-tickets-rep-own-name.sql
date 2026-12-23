@@ -232,7 +232,7 @@ BEGIN
     RAISE EXCEPTION 'SMOKE_FAIL: order salespeople are not what the allowed and refused updates should leave';
   END IF;
 
-  -- 4. (Holds up to 20270501210000, which limits changes to the ticket's own rep or an admin.)
+  -- 4. (Holds up to 20270501220000, which limits changes to the ticket's own rep or an admin.)
   --    Blend tickets through the browser's path (blend_tickets_office_update): a blank never takes
   --    another rep's name, another rep's name is never replaced or cleared; a blank takes the rep's
   --    own, and edits that leave the salesperson alone work on another rep's ticket.

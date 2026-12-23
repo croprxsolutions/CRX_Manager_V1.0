@@ -1,5 +1,5 @@
 -- ============================================================================
--- 20270501210000_blend_ticket_owner
+-- 20270501220000_blend_ticket_owner
 -- A blend ticket is changed by its own sales rep or an admin (Mason, 2026-12-22; #3419).
 -- ============================================================================
 -- Contract: docs/plans/2026-12-22-blend-ticket-owner-CONTRACT.md.
@@ -17,14 +17,14 @@
 --     create_application_record_from_blend_ticket, set_blend_ticket_product_quote_price,
 --     update_blend_ticket_billing_status.
 --   Row security: direct changes to tickets, their products and their fields follow the same rule; reading is unchanged.
---   Stored photos: once the ticket exists, adding, replacing and deleting its photos follow the same rule. Before that,
---   an upload works as it did: any active admin or sales rep adds, and the uploader or an admin replaces or deletes.
+--   Stored photos: only an admin adds, replaces or deletes them, before or after the ticket exists. Sales reps could
+--   before; this is a deliberate change (Mason, 2026-12-22), and no screen uploads ticket photos today.
 --   blend_tickets_guard_uploader: a signed-in person who is not an admin cannot change who entered a ticket.
 --   blend_ticket_products_guard_owner, blend_ticket_fields_guard_owner: a direct change to a product or field row locks
 --   its ticket and then asks the rule again, so an ownership change that landed during a wait counts.
 --
 -- NOT CHANGED: signatures, defaults, owners, SECURITY DEFINER, search_path, EXECUTE grants, retry-key rules, stock,
---   prices, invoices, and who can read. Billing a ticket and creating a ticket are untouched. No row changes.
+--   prices, invoices, and who can read tickets and photos. Billing a ticket and creating a ticket are untouched. No row changes.
 --
 -- idempotency-body-check: exempt -- each function keeps its own key check, receipt lookup and receipt binding.
 --

@@ -492,13 +492,13 @@ BEGIN
   UPDATE quotes SET expires_at = CURRENT_DATE + 30 WHERE id = v_q;
   PERFORM draw_down_quote(v_q, jsonb_build_array(jsonb_build_object('product_id', v_product_id, 'quantity', 4)),
     v_admin, 'smk-bljg-draw-1-' || v_suffix, NULL,
-    p_expected_row_version => (SELECT row_version FROM quotes WHERE id = v_q));
+    p_expected_row_version => (SELECT (to_jsonb(q)->>'row_version')::bigint FROM quotes q WHERE q.id = v_q));
   IF (SELECT status FROM quotes WHERE id = v_q) <> 'sent' THEN
     RAISE EXCEPTION 'SMOKE_FAIL: (D) a part draw moved the booking off sent';
   END IF;
   PERFORM draw_down_quote(v_q, jsonb_build_array(jsonb_build_object('product_id', v_product_id, 'quantity', 6)),
     v_admin, 'smk-bljg-draw-2-' || v_suffix, NULL,
-    p_expected_row_version => (SELECT row_version FROM quotes WHERE id = v_q));
+    p_expected_row_version => (SELECT (to_jsonb(q)->>'row_version')::bigint FROM quotes q WHERE q.id = v_q));
   IF (SELECT status FROM quotes WHERE id = v_q) <> 'accepted'
      OR (SELECT count(*) FROM orders WHERE quote_id = v_q) <> 2
      OR NOT EXISTS (SELECT 1 FROM jobs WHERE job_number = 'SMK-LJ2-' || v_suffix AND status = 'in_progress' AND deleted_at IS NULL) THEN

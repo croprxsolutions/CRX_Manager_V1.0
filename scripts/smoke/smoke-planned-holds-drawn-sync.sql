@@ -202,7 +202,7 @@ BEGIN
 
   -- (b) draw 250: existing FIFO decrement keeps invariant between saves
   v_res := draw_down_quote(v_q, jsonb_build_array(jsonb_build_object('product_id', v_pa, 'quantity', 250)), v_admin, 'smk-phds-draw-' || sfx,
-    p_expected_row_version => (SELECT row_version FROM quotes WHERE id = v_q));
+    p_expected_row_version => (SELECT (to_jsonb(q)->>'row_version')::bigint FROM quotes q WHERE q.id = v_q));
   SELECT COALESCE(SUM(quantity) FILTER (WHERE product_id = v_pa), 0) INTO v_pa_total
   FROM inventory_holds WHERE source_id = v_q AND is_active = true;
   IF v_pa_total <> 250 THEN

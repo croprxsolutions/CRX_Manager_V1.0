@@ -247,7 +247,7 @@ BEGIN
   BEGIN
     PERFORM draw_down_quote(v_id, jsonb_build_array(jsonb_build_object('product_id', v_p, 'quantity', 1)),
       v_admin, 'smk-lock-draw-B-' || v_suffix, NULL,
-      p_expected_row_version => (SELECT row_version FROM quotes WHERE id = v_id));
+      p_expected_row_version => (SELECT (to_jsonb(q)->>'row_version')::bigint FROM quotes q WHERE q.id = v_id));
     RAISE EXCEPTION 'SMOKE_FAIL: (B) Partial Order of an un-re-sent price change was ALLOWED';
   EXCEPTION WHEN OTHERS THEN
     v_err := SQLERRM;
@@ -449,7 +449,7 @@ BEGIN
   v_id := (v_quotes->>'M')::uuid;
   v_res := draw_down_quote(v_id, jsonb_build_array(jsonb_build_object('product_id', v_p, 'quantity', 4)),
     v_admin, 'smk-lock-draw-M-' || v_suffix, NULL,
-    p_expected_row_version => (SELECT row_version FROM quotes WHERE id = v_id));
+    p_expected_row_version => (SELECT (to_jsonb(q)->>'row_version')::bigint FROM quotes q WHERE q.id = v_id));
   SELECT oi.price_per_unit INTO v_price FROM order_items oi JOIN orders o ON o.id = oi.order_id
   WHERE o.quote_id = v_id LIMIT 1;
   IF v_price IS DISTINCT FROM 7.50 THEN

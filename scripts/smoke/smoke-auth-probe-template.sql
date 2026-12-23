@@ -211,7 +211,7 @@ BEGIN
   -- P5: positive control - honest admin draw succeeds (claims already admin)
   -- --------------------------------------------------------------------
   v_res := draw_down_quote(v_quote, v_lines, v_admin, ('smk-apt-' || v_suffix),
-    p_expected_row_version => (SELECT row_version FROM quotes WHERE id = v_quote));
+    p_expected_row_version => (SELECT (to_jsonb(q)->>'row_version')::bigint FROM quotes q WHERE q.id = v_quote));
   IF COALESCE((v_res->>'success')::boolean, false) IS NOT TRUE
      OR COALESCE((v_res->>'fully_drawn')::boolean, true) THEN
     RAISE EXCEPTION 'SMOKE_FAIL: P5 admin control draw failed or mis-reported: %', v_res;

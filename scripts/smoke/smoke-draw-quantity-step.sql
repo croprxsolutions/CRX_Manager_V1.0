@@ -67,7 +67,7 @@ BEGIN
   BEGIN
     PERFORM draw_down_quote(v_q, jsonb_build_array(jsonb_build_object('product_id', v_p, 'quantity', 3.333)),
       v_rep, 'smk-drawstep-fine-' || v_suffix, NULL,
-      p_expected_row_version => (SELECT row_version FROM quotes WHERE id = v_q));
+      p_expected_row_version => (SELECT (to_jsonb(q)->>'row_version')::bigint FROM quotes q WHERE q.id = v_q));
     v_fails := v_fails || ' (A) a draw of 3.333 was accepted;';
   EXCEPTION WHEN OTHERS THEN
     IF SQLERRM NOT LIKE 'BOOKING_QUANTITY_PRECISION:%' THEN
@@ -88,7 +88,7 @@ BEGIN
       v_i := v_i + 1;
       PERFORM draw_down_quote(v_q, jsonb_build_array(jsonb_build_object('product_id', v_p, 'quantity', v_qty)),
         v_rep, 'smk-drawstep-draw-' || v_i || '-' || v_suffix, NULL,
-        p_expected_row_version => (SELECT row_version FROM quotes WHERE id = v_q));
+        p_expected_row_version => (SELECT (to_jsonb(q)->>'row_version')::bigint FROM quotes q WHERE q.id = v_q));
     END LOOP;
   EXCEPTION WHEN OTHERS THEN
     v_fails := v_fails || ' (B) a hundredths draw was refused: ' || SQLERRM || ';';

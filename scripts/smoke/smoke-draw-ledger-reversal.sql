@@ -183,7 +183,7 @@ BEGIN
   SELECT draw_down_quote(v_q1,
     jsonb_build_array(jsonb_build_object('product_id', v_product, 'quantity', 200)),
     v_admin, 'smk-dlr-s1-first-' || v_q1::text,
-    p_expected_row_version => (SELECT row_version FROM quotes WHERE id = v_q1))
+    p_expected_row_version => (SELECT (to_jsonb(q)->>'row_version')::bigint FROM quotes q WHERE q.id = v_q1))
   INTO v_res;
   IF COALESCE((v_res->>'success')::boolean, false) IS NOT TRUE THEN
     RAISE EXCEPTION 'S1: draw failed: %', v_res;
@@ -225,7 +225,7 @@ BEGIN
   SELECT draw_down_quote(v_q1,
     jsonb_build_array(jsonb_build_object('product_id', v_product, 'quantity', 200)),
     v_admin, 'smk-dlr-s1-redraw-' || v_q1::text,
-    p_expected_row_version => (SELECT row_version FROM quotes WHERE id = v_q1))
+    p_expected_row_version => (SELECT (to_jsonb(q)->>'row_version')::bigint FROM quotes q WHERE q.id = v_q1))
   INTO v_res;
   IF COALESCE((v_res->>'success')::boolean, false) IS NOT TRUE THEN
     RAISE EXCEPTION 'S1: re-draw after void failed: %', v_res;
@@ -311,7 +311,7 @@ BEGIN
   SELECT draw_down_quote(v_q1,
     jsonb_build_array(jsonb_build_object('product_id', v_product, 'quantity', 200)),
     v_admin, 'smk-dlr-s2-first-' || v_q1::text,
-    p_expected_row_version => (SELECT row_version FROM quotes WHERE id = v_q1))
+    p_expected_row_version => (SELECT (to_jsonb(q)->>'row_version')::bigint FROM quotes q WHERE q.id = v_q1))
   INTO v_res;
   v_o3a := (v_res->>'order_id')::uuid;
   IF COALESCE((v_res->>'fully_drawn')::boolean, true) THEN
@@ -321,7 +321,7 @@ BEGIN
   SELECT draw_down_quote(v_q1,
     jsonb_build_array(jsonb_build_object('product_id', v_product, 'quantity', 300)),
     v_admin, 'smk-dlr-s2-final-' || v_q1::text,
-    p_expected_row_version => (SELECT row_version FROM quotes WHERE id = v_q1))
+    p_expected_row_version => (SELECT (to_jsonb(q)->>'row_version')::bigint FROM quotes q WHERE q.id = v_q1))
   INTO v_res;
   v_o3b := (v_res->>'order_id')::uuid;
   IF COALESCE((v_res->>'fully_drawn')::boolean, false) IS NOT TRUE THEN
@@ -360,7 +360,7 @@ BEGIN
   SELECT draw_down_quote(v_q1,
     jsonb_build_array(jsonb_build_object('product_id', v_product, 'quantity', 300)),
     v_admin, 'smk-dlr-s2-redraw-' || v_q1::text,
-    p_expected_row_version => (SELECT row_version FROM quotes WHERE id = v_q1))
+    p_expected_row_version => (SELECT (to_jsonb(q)->>'row_version')::bigint FROM quotes q WHERE q.id = v_q1))
   INTO v_res;
   IF COALESCE((v_res->>'fully_drawn')::boolean, false) IS NOT TRUE THEN
     RAISE EXCEPTION 'S2: re-draw of restored 300 did not close the booking: %', v_res;

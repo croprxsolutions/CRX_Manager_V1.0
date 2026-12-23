@@ -1283,6 +1283,8 @@
     },
     "booking_draw_limits": {
       "chain": "smoke-booking-draw-limits.sql",
+      "container_only": true,
+      "container_prover": "prove-smoke-chains-real-schema.mjs",
       "description": "Ordering part of a booking: never more than is left, nothing off the booking, no zero, negative or non-number quantity, no old screen; the order keeps the booked price and cost, and the last draw accepts the booking. Terminal rollback.",
       "covers": [
         "draw_down_quote",
@@ -1297,6 +1299,8 @@
     },
     "booking_two_prices_and_extra": {
       "chain": "smoke-booking-two-prices-and-extra.sql",
+      "container_only": true,
+      "container_prover": "prove-smoke-chains-real-schema.mjs",
       "description": "One product booked at two prices is billed line by line at each price, all partial orders add up to the quote, and units over the booking go on a separate order at the price the rep picked and today's cost. Terminal rollback.",
       "covers": [
         "draw_down_quote",

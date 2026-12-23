@@ -12,6 +12,8 @@ import { fetchAllRows, fetchAllRowsForIds, pageWithList } from '../lib/pagedRead
 import { useAuth } from '../contexts/AuthContext';
 import LotsEditorModal from '../components/LotsEditorModal';
 import { exportToCSV, fmtDateCSV } from '../lib/csvExport';
+import RecordNumber from '../components/reports/RecordNumber';
+import { correctionStatusColumn } from '../lib/beingCorrected';
 import { Sentry } from '../lib/sentry';
 import { Download } from 'lucide-react';
 import { computeSeason, seasonStartDate, seasonEndDate, getSeasonDates } from '../utils/season';
@@ -83,7 +85,8 @@ export default function ApplicationRecords() {
   // A long "All" read can finish after a narrower filter's; only the latest
   // request may set the list.
   const fetchSeq = useRef(0);
-  const fetchRecords = useCallback(async () => {
+  // Returns the rows it put on screen, or null when it failed or a newer load took over.
+  const fetchRecords = useCallback(async (): Promise<AppRecordRow[] | null> => {
     const seq = ++fetchSeq.current;
     // A thrown read (not just a returned error) must not leave the table spinning.
     try {
@@ -112,12 +115,12 @@ export default function ApplicationRecords() {
         .range(from, to));
     });
 
-    if (seq !== fetchSeq.current) return;
+    if (seq !== fetchSeq.current) return null;
     if (error) {
       Sentry.captureException(error, { tags: { source: 'fetch', action: 'load_application_records' } });
       toast('error', 'Failed to load application records');
       setLoad({ filterKey, failed: true });
-      return;
+      return null;
     }
 
     const typedRows = (data || []) as Array<Record<string, unknown> & {
@@ -151,7 +154,7 @@ export default function ApplicationRecords() {
       );
       (applicators || []).forEach((a: { id: string | null; full_name: string | null }) => { if (a.id) applicatorMap[a.id] = a.full_name || '-'; });
     }
-    if (seq !== fetchSeq.current) return;
+    if (seq !== fetchSeq.current) return null;
 
     const rows: AppRecordRow[] = typedRows.map((r) => ({
       ...r,
@@ -162,11 +165,13 @@ export default function ApplicationRecords() {
       product_count: Array.isArray(r.product_data) ? r.product_data.length : 0,
     })) as AppRecordRow[];
     setLoad({ filterKey, rows });
+    return rows;
     } catch (error) {
-      if (seq !== fetchSeq.current) return;
+      if (seq !== fetchSeq.current) return null;
       Sentry.captureException(error, { tags: { source: 'fetch', action: 'load_application_records' } });
       toast('error', 'Failed to load application records');
       setLoad({ filterKey, failed: true });
+      return null;
     }
   }, [startDate, endDate, customerFilter, filterKey, toast]);
 
@@ -190,12 +195,17 @@ export default function ApplicationRecords() {
     }
   };
 
-  const handleExport = () => {
+  const handleExport = async () => {
     if (!canExport) return;
+    // Read again first, so the file and the screen show the records as they are now, marks included. A changed filter
+    // takes over the load, and then nothing is exported.
+    const fresh = await fetchRecords();
+    if (!fresh?.length) return;
     exportToCSV(
-      records as unknown as Record<string, unknown>[],
+      fresh as unknown as Record<string, unknown>[],
       [
         { key: 'record_number', header: 'Record #' },
+        correctionStatusColumn,
         { key: 'application_date', header: 'Date', format: fmtDateCSV },
         { key: 'customer_name', header: 'Customer' },
         { key: 'field_name', header: 'Field' },
@@ -215,7 +225,7 @@ export default function ApplicationRecords() {
       key: 'record_number',
       header: 'Record #',
       sortable: true,
-      render: (r) => <span className="font-medium text-nav-dark font-mono text-xs">{r.record_number}</span>,
+      render: (r) => <RecordNumber record={r} className="font-medium text-nav-dark font-mono text-xs" />,
     },
     {
       key: 'application_date',

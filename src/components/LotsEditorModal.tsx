@@ -6,7 +6,7 @@ import { useToast } from './ui/Toast';
 import { useAuth } from '../contexts/AuthContext';
 import { useIdempotencyKey } from '../hooks/useIdempotencyKey';
 import { hasRpcCode, RpcErrorCodes, sanitizeError } from '../lib/db';
-import { fetchRecordLots, fetchRecentLots, saveRecordLots } from '../lib/lotRpc';
+import { fetchRecordLotState, fetchRecentLots, saveRecordLots } from '../lib/lotRpc';
 import type { SaveRecordLotsArgs } from '../lib/lotRpc';
 import { Sentry } from '../lib/sentry';
 import type { ApplicationProduct, ApplicationRecordLotInput, RecentLotForProduct } from '../types';
@@ -14,7 +14,9 @@ import type { ApplicationProduct, ApplicationRecordLotInput, RecentLotForProduct
 interface LotsEditorModalProps {
   open: boolean;
   onClose: () => void;
-  record: { id: string; record_number: string; product_data: ApplicationProduct[] } | null;
+  // Only the identity is taken from the list row. The products, the "being corrected" mark and the lots are read again when the
+  // editor opens: the row may be older than a correction made since, and Save replaces every lot.
+  record: { id: string; record_number: string } | null;
   onSaved?: () => void;
 }
 
@@ -30,19 +32,62 @@ interface EditableLot {
 // so suggestion matching and the local duplicate check agree with the server.
 const norm = (s: string) => s.trim().toLowerCase();
 
+interface EditorProduct {
+  product_id: string;
+  product_name: string;
+}
+
+// What the editor shows before anything is read for the record on screen.
+const NOTHING_READ = { products: [] as EditorProduct[], skippedCount: 0, beingCorrected: false };
+
 // Distinct catalog-matched products. Blend-sourced records keep one product_data entry
 // PER blend_ticket_products row, so the same product_id can appear more than once (a
 // chemical split across lots) — dedupe by product_id so each product gets ONE editor
 // section (and the save loop counts its lots once). Drops null product_id (can't carry a lot).
-function uniqueProducts(productData: ApplicationProduct[]): ApplicationProduct[] {
+// A lot saved for a product the record no longer lists still gets a section, so Save can never
+// delete a lot the person was not shown.
+function uniqueProducts(productData: ApplicationProduct[], lots: { product_id: string }[]): EditorProduct[] {
   const seen = new Set<string>();
-  const out: ApplicationProduct[] = [];
+  const out: EditorProduct[] = [];
   for (const p of productData) {
     if (!p.product_id || seen.has(p.product_id)) continue;
     seen.add(p.product_id);
-    out.push(p);
+    out.push({ product_id: p.product_id, product_name: p.product_name });
+  }
+  for (const l of lots) {
+    if (seen.has(l.product_id)) continue;
+    seen.add(l.product_id);
+    out.push({ product_id: l.product_id, product_name: 'A product no longer on this record' });
   }
   return out;
+}
+
+/** The one message that replaces the lot boxes while loading, after a failed load, on a record being corrected, or with nothing to enter. */
+function lotsStatus(state: { loading: boolean; loadError: boolean; beingCorrected: boolean; noProducts: boolean }) {
+  if (state.loading) return <div className="py-8 text-center text-sm text-secondary">Loading lots…</div>;
+  if (state.loadError) {
+    return (
+      <div className="py-8 text-center text-sm text-red-600">
+        Couldn't load this record's existing lots. Close and reopen to try again — saving is
+        disabled so nothing already recorded gets overwritten.
+      </div>
+    );
+  }
+  if (state.beingCorrected) {
+    return (
+      <div role="alert" className="py-8 text-center text-sm text-red-600">
+        This spray record is being corrected. Finish the correction, then enter its lots. Nothing can be saved here until then.
+      </div>
+    );
+  }
+  if (state.noProducts) {
+    return (
+      <div className="py-8 text-center text-sm text-secondary">
+        No catalog-matched products on this record, so lots can't be recorded here.
+      </div>
+    );
+  }
+  return null;
 }
 
 /**
@@ -55,9 +100,14 @@ export default function LotsEditorModal({ open, onClose, record, onSaved }: Lots
   const { profile } = useAuth();
   const { getKey, resetKey } = useIdempotencyKey('set_application_record_lots', profile?.id || '');
   const [lotsByProduct, setLotsByProduct] = useState<Record<string, EditableLot[]>>({});
+  // What the editor read when it opened: the lot version, the record version, the mark and the boxes to show.
   const [loadedLots, setLoadedLots] = useState<{
     recordId: string;
     version: SaveRecordLotsArgs['p_expected_lots'];
+    recordVersion: string;
+    beingCorrected: boolean;
+    products: EditorProduct[];
+    skippedCount: number;
   } | null>(null);
   const [suggestionsByProduct, setSuggestionsByProduct] = useState<Record<string, RecentLotForProduct[]>>({});
   const [loading, setLoading] = useState(false);
@@ -68,10 +118,10 @@ export default function LotsEditorModal({ open, onClose, record, onSaved }: Lots
   // would then wipe/corrupt B). Every post-await setState is guarded against this.
   const loadIdRef = useRef(0);
 
-  // Distinct catalog-matched products (one editor section each). Null-product rows can't
+  // One editor section per product, from the record as it was read when the editor opened. Null-product rows can't
   // carry a lot and are surfaced as a skipped note.
-  const products = uniqueProducts(record?.product_data || []);
-  const skippedCount = (record?.product_data || []).filter((p) => !p.product_id).length;
+  const forThisRecord = loadedLots?.recordId === record?.id ? loadedLots : null;
+  const { products, skippedCount, beingCorrected } = forThisRecord ?? NOTHING_READ;
 
   const load = useCallback(async () => {
     if (!record) return;
@@ -81,10 +131,11 @@ export default function LotsEditorModal({ open, onClose, record, onSaved }: Lots
     setLoadError(false);
     setLoadedLots(null);
     resetKey(); // each loaded snapshot starts a fresh save intent
-    const prods = uniqueProducts(record.product_data || []);
     try {
-      const existing = await fetchRecordLots(recId);
+      const state = await fetchRecordLotState(recId);
       if (loadIdRef.current !== myLoadId) return; // record switched/closed — drop stale result
+      const existing = state.lots;
+      const prods = uniqueProducts(state.product_data || [], existing);
 
       const grouped: Record<string, EditableLot[]> = {};
       existing.forEach((l) => {
@@ -99,6 +150,10 @@ export default function LotsEditorModal({ open, onClose, record, onSaved }: Lots
       setLoadedLots({
         recordId: recId,
         version: Object.fromEntries(existing.map((lot) => [lot.id, lot.source_receiving_record_id])),
+        recordVersion: state.version,
+        beingCorrected: state.being_corrected,
+        products: prods,
+        skippedCount: (state.product_data || []).filter((p) => !p.product_id).length,
       });
 
       // Suggestions are best-effort: a failure (e.g. RLS denial) must not block editing.
@@ -162,7 +217,7 @@ export default function LotsEditorModal({ open, onClose, record, onSaved }: Lots
   };
 
   const handleSave = async () => {
-    if (!record || !profile || loading || loadError || saving || loadedLots?.recordId !== record.id) return;
+    if (!record || !profile || loading || loadError || saving || !forThisRecord || beingCorrected) return;
 
     const p_lots: ApplicationRecordLotInput[] = [];
     const seen = new Set<string>();
@@ -199,7 +254,8 @@ export default function LotsEditorModal({ open, onClose, record, onSaved }: Lots
         p_application_record_id: record.id,
         p_lots,
         p_performed_by: profile.id,
-        p_expected_lots: loadedLots.version,
+        p_expected_lots: forThisRecord.version,
+        p_expected_record_version: forThisRecord.recordVersion,
         p_idempotency_key: getKey(),
       });
       // A save that committed after the editor switched records still refreshes the parent list.
@@ -213,8 +269,14 @@ export default function LotsEditorModal({ open, onClose, record, onSaved }: Lots
         Sentry.captureException(err, { tags: { source: 'rpc', action: 'set_application_record_lots' } });
         return;
       }
+      // The correction began after this editor opened: show the record as it is now, with its mark, before anyone types again.
+      if (hasRpcCode(err, RpcErrorCodes.APPLICATION_RECORD_BEING_CORRECTED)) {
+        toast('error', 'This spray record is being corrected, so your changes were NOT saved. Finish the correction, then enter its lots.');
+        await load();
+        return;
+      }
       if (hasRpcCode(err, RpcErrorCodes.APPLICATION_RECORD_LOTS_STALE)) {
-        toast('error', 'These lots changed since you opened them, so your changes were NOT saved. The newest list is shown: re-enter your changes and save again.');
+        toast('error', 'This spray record or its lots changed since you opened them, so your changes were NOT saved. The newest version is shown: re-enter your changes and save again.');
         await load();
         return;
       }
@@ -249,6 +311,8 @@ export default function LotsEditorModal({ open, onClose, record, onSaved }: Lots
     onClose();
   }, [saving, onClose]);
 
+  const status = lotsStatus({ loading, loadError, beingCorrected, noProducts: products.length === 0 });
+
   if (!record) return null;
 
   return (
@@ -259,18 +323,7 @@ export default function LotsEditorModal({ open, onClose, record, onSaved }: Lots
           Pick a received lot from the list or type one in. Multiple lots per product are allowed.
         </p>
 
-        {loading ? (
-          <div className="py-8 text-center text-sm text-secondary">Loading lots…</div>
-        ) : loadError ? (
-          <div className="py-8 text-center text-sm text-red-600">
-            Couldn't load this record's existing lots. Close and reopen to try again — saving is
-            disabled so nothing already recorded gets overwritten.
-          </div>
-        ) : products.length === 0 ? (
-          <div className="py-8 text-center text-sm text-secondary">
-            No catalog-matched products on this record, so lots can't be recorded here.
-          </div>
-        ) : (
+        {status ?? (
           <div className="space-y-4">
             {products.map((p) => {
               const rows = lotsByProduct[p.product_id] || [];
@@ -285,6 +338,7 @@ export default function LotsEditorModal({ open, onClose, record, onSaved }: Lots
                       icon={<Plus className="w-4 h-4" />}
                       showChevron={false}
                       onClick={() => addLot(p.product_id)}
+                      disabled={saving}
                     >
                       Add lot
                     </Button>
@@ -308,6 +362,7 @@ export default function LotsEditorModal({ open, onClose, record, onSaved }: Lots
                             onChange={(e) => onLotNumberChange(p.product_id, idx, e.target.value)}
                             placeholder="Lot number"
                             aria-label={`Lot number for ${p.product_name}`}
+                            disabled={saving}
                             className="flex-1 min-w-[10rem] px-3 py-2 text-sm border border-gray-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-crx-green/20 focus:border-crx-green"
                           />
                           <input
@@ -318,6 +373,7 @@ export default function LotsEditorModal({ open, onClose, record, onSaved }: Lots
                             onChange={(e) => updateLot(p.product_id, idx, { quantity_from_lot: e.target.value })}
                             placeholder="Qty (optional)"
                             aria-label={`Quantity from lot for ${p.product_name}`}
+                            disabled={saving}
                             className="w-28 px-3 py-2 text-sm border border-gray-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-crx-green/20 focus:border-crx-green"
                           />
                           <input
@@ -325,12 +381,14 @@ export default function LotsEditorModal({ open, onClose, record, onSaved }: Lots
                             onChange={(e) => updateLot(p.product_id, idx, { unit: e.target.value })}
                             placeholder="Unit"
                             aria-label={`Unit for ${p.product_name}`}
+                            disabled={saving}
                             className="w-24 px-3 py-2 text-sm border border-gray-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-crx-green/20 focus:border-crx-green"
                           />
                           <button
                             type="button"
                             onClick={() => removeLot(p.product_id, idx)}
                             aria-label={`Remove lot ${idx + 1} for ${p.product_name}`}
+                            disabled={saving}
                             className="p-2 text-secondary hover:text-red-600 transition-colors"
                           >
                             <Trash2 className="w-4 h-4" />
@@ -357,7 +415,7 @@ export default function LotsEditorModal({ open, onClose, record, onSaved }: Lots
           <Button
             showChevron={false}
             onClick={handleSave}
-            disabled={saving || loading || loadError || loadedLots?.recordId !== record.id || products.length === 0}
+            disabled={saving || loading || loadError || !forThisRecord || beingCorrected || products.length === 0}
           >
             {saving ? 'Saving…' : 'Save lots'}
           </Button>

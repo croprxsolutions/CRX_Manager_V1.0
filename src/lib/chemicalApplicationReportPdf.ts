@@ -36,8 +36,18 @@ import type { ApplicatorSheetData, FiledProductSource } from './applicatorSheetD
 const FILED_SOURCE_LABELS: Record<FiledProductSource, string> = {
   customer: 'Customer-supplied',
   crx: 'CRX stock',
+  mixed: 'CRX stock + Customer-supplied',
   unrecorded: 'Unrecorded source',
 };
+
+/** A mixed line names each part, so the grower's share is never read as CRX stock. */
+function filedSourceLabel(product: { source: FiledProductSource; split?: { crx: number; customer: number }; unit: string }): string {
+  if (product.source === 'mixed' && product.split) {
+    return [`CRX stock ${fmtAppliedAmount(product.split.crx)} ${product.unit}`.trim(),
+      `Customer-supplied ${fmtAppliedAmount(product.split.customer)} ${product.unit}`.trim()].join('\n');
+  }
+  return FILED_SOURCE_LABELS[product.source];
+}
 
 /** Format a YYYY-MM-DD as a local date string (no timezone shift). */
 function fmtDate(d: string): string {
@@ -87,7 +97,7 @@ function drawFiledPasses(
     if (!pass.products.length) return [[place, performed, 'No products filed', '—', '—', '—', '—']];
     return pass.products.map((product) => [place, performed, product.name, product.registration || '—',
       formatRatePerAcre(product.rate, product.rateUnit), `${fmtAppliedAmount(product.quantity)} ${product.unit}`.trim(),
-      [FILED_SOURCE_LABELS[product.source], product.vendor].filter(Boolean).join('\n')]);
+      [filedSourceLabel(product), product.vendor].filter(Boolean).join('\n')]);
   });
   autoTable(doc, {
     startY: y + 6,

@@ -35,7 +35,7 @@
 --  12-21  Sol round 1 fixes, run only with A2 applied: (12) an old under-credit is not handed back on later units;
 --      (13) an old credit naming no line counts at what it refunded; (14) parts keep a lot's 4 places; (15) an order-price
 --      line with a lot in another unit is refused at receive; (16) unbilled units billed later wait on a draft, then are
---      credited; (17) the credit implementation itself re-checks; (18) a draft in another unit does not hold a return;
+--      credited; (17) the credit implementation itself re-checks; (18) a draft in another unit holds a return since 20270409120000 (before it, it did not);
 --      (19) a rep gets the same words with or without a hidden draft; (20) an all-unbilled return has nothing to
 --      credit; (21) the preview lists draft lines. (8) also holds each line to its full value.
 --  20, 22-34  Sol round 2 (28 Nov): (20) an all-unbilled return closes credited at $0 with a note, no memo (Taha); (22) a
@@ -658,7 +658,7 @@ BEGIN
     v_fails := v_fails || format(' (17) setup failed: %s;', SQLERRM);
   END;
 
-  -- 18 (M12): a draft line in another unit does not hold a return of unbilled units.
+  -- 18 (M12): a draft line in another unit holds a return of unbilled units since 20270409120000; before it, it did not.
   BEGIN
     v_order := pg_temp.a2_order(v_admin, v_product.id, v_product.current_cost, v_customer, 46.80, 8, '18-' || v_suffix);
     v_inv := pg_temp.a2_deliver(v_admin, v_order, v_customer, 5, '18a-' || v_suffix);

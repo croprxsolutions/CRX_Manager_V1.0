@@ -248,7 +248,8 @@ BEGIN
       p.rate_per_acre AS suggested_rate, p.rate_unit AS suggested_rate_unit,
       COALESCE(max_size.factor, 1) AS max_factor,
       CASE
-        WHEN p.max_label_rate IS NULL THEN NULL
+        -- Zero is "none on file", as on the screen.
+        WHEN p.max_label_rate IS NULL OR p.max_label_rate <= 0 THEN NULL
         WHEN line_size.kind IS NOT NULL AND max_size.kind IS NOT NULL
           THEN CASE WHEN line_size.kind = max_size.kind THEN line_size.factor END
         WHEN normalize_rate_unit(jc.rate_unit) = normalize_rate_unit(p.max_label_rate_unit)

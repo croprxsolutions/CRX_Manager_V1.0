@@ -111,7 +111,7 @@ try {
   const DRY = product('dry', 2, 'lb/A'); const DRYOZ = product('dry', 10, 'oz/A');
   const LIQ = product('liquid', 2, 'pt/A'); const QT = product('liquid', 1, 'qt/A'); const GAL = product('liquid', 1, 'gal/A'); const FL = product('liquid', 32, 'fl oz/A');
   const CWT = product('liquid', 5, 'fl oz/cwt'); const ROW = product('dry', 1, 'oz/1000 ft row'); const EACH = product('each', 10, 'oz/A');
-  const DRYFL = product('dry', 10, 'fl oz/A'); const GRAM = product('dry', 1, 'lb/A'); const KG = product('dry', 2, 'kg/A');
+  const DRYFL = product('dry', 10, 'fl oz/A'); const GRAM = product('dry', 1, 'lb/A'); const KG = product('dry', 2, 'kg/A'); const ZERO = product('dry', 0, 'lb/A');
   expect('1 dry over: 40 Dry oz against 2 lb/A', [[DRY, 40, 'Dry oz']], [true]);
   expect('1 dry exactly at the maximum: 32 Dry oz', [[DRY, 32, 'Dry oz']], [false]);
   expect('1 dry under: 30 Dry oz', [[DRY, 30, 'Dry oz']], [false]);
@@ -149,15 +149,17 @@ try {
   expect('1 grams exactly a pound', [[GRAM, 453.59237, 'g']], [false]);
   expect('1 grams split exactly a pound', [[GRAM, 100, 'g'], [GRAM, 353.59237, 'g']], [false, false]);
   expect('1 grams just over a pound', [[GRAM, 453.59238, 'g']], [true]);
+  expect('6 a zero maximum is none on file, same unit', [[ZERO, 3, 'Lb']], [false], { wasOver: [true] });
+  expect('6 a zero maximum is none on file, other unit and split', [[ZERO, 40, 'Dry oz'], [ZERO, 3, 'Lb']], [false, false], { wasOver: [false, true] });
   expect('8 scheduled job', [[DRY, 40, 'Dry oz']], [false], { status: 'scheduled' });
   expect('8 in-progress job', [[DRY, 40, 'Dry oz']], [false], { status: 'in_progress' });
   expect('8 deleted job', [[DRY, 40, 'Dry oz']], [false], { deleted: true });
   expect('8 invoiced job', [[DRY, 40, 'Dry oz']], [true], { status: 'invoiced' });
 
   // Case 7: the suggested-rate fallback (three times the suggested rate).
-  const NOMAX = product('liquid', null, null, 10, 'oz'); const OTHERKIND = product('liquid', 2, 'lb/A', 10, 'oz'); const NOWCOMPARED = product('liquid', 1, 'gal/A', 10, 'oz');
+  const NOMAX = product('liquid', null, null, 10, 'oz'); const OTHERKIND = product('liquid', 2, 'lb/A', 10, 'oz'); const NOWCOMPARED = product('liquid', 1, 'gal/A', 10, 'oz'); const ZEROMAX = product('liquid', 0, 'oz/A', 10, 'oz');
   const [fbNoMax] = job([[NOMAX, 31, 'oz']]); const [fbKind] = job([[OTHERKIND, 31, 'oz']]);
-  const [fbNow] = job([[NOWCOMPARED, 31, 'oz']]); const [fbUnder] = job([[NOMAX, 30, 'oz']]);
+  const [fbNow] = job([[NOWCOMPARED, 31, 'oz']]); const [fbUnder] = job([[NOMAX, 30, 'oz']]); const [fbZero] = job([[ZEROMAX, 31, 'oz']]);
 
   // Case 14: one of each other flag.
   const F1 = nextId(); const F2 = nextId(); const DIV = nextId(); const PRIOR = nextId(); const CUR = nextId(); const REI = nextId();
@@ -208,7 +210,7 @@ try {
     if (f) assert.equal(f.severity, 'warning');
     if (f) assert.equal(f.natural_key, `rate_over_label:jc:${c.line}`);
   }
-  assert.equal(reason(now, fbNoMax.id), 'fallback_multiple'); assert.equal(reason(now, fbKind.id), 'fallback_multiple');
+  assert.equal(reason(now, fbNoMax.id), 'fallback_multiple'); assert.equal(reason(now, fbKind.id), 'fallback_multiple'); assert.equal(reason(now, fbZero.id), 'fallback_multiple');
   assert.equal(reason(now, fbUnder.id), null); assert.equal(reason(now, fbNow.id), null, 'under a maximum it is now compared with: no fallback flag');
   for (const l of [fbNoMax.id, fbKind.id]) assert.equal(now.find((f) => f.line === l).message, oldLabel.find((f) => f.line === l).message);
   assert.deepEqual(otherFlags(), oldOther, 'another flag type changed');
@@ -263,6 +265,8 @@ try {
   const FORMS = ['liquid', 'dry', 'each'];
   const grid = [];
   let n = 0;
+  // A zero maximum is "none on file" on both sides.
+  for (const form of FORMS) { const p = product(form, 0, 'oz/A'); for (const unit of UNITS) grid.push(job([[p, 32, unit || null]])); }
   for (const form of FORMS) for (const maxUnit of UNITS) {
     const p = product(form, 2, maxUnit || null);
     for (const unit of UNITS) {

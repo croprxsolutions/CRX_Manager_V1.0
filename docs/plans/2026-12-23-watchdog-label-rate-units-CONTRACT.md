@@ -110,8 +110,9 @@ None. Mason set the rule for the screens in PR #4514 and asked for the same in W
 
 ## Accepted limits
 
-- A maximum of zero still flags any same-kind rate, as today for matching units; the screen treats it as "none on file".
-  No live product has one.
+- A maximum of zero is "none on file", as on the screen: such a line is checked against three times the suggested rate
+  instead. It used to flag any rate in the same unit. No live product has one (2026-12-23).
+- The retry receipt is bound inside the function, not by the receipt trigger's list, which does not name this function.
 - Two package sizes of one product are two products here, so their lines are not added up, as on the screen.
 - A dry product whose maximum is written in fluid ounces: a bare "oz" line used to match it by text and could be
   flagged. It now reads as weight against volume and is not compared, as on the screen. Live has no such product
@@ -138,13 +139,14 @@ Astra (`gpt-6.3-astra`, high), 2026-12-23: 74 findings on the first draft. Settl
   866 products (55); receipts use the approved helpers, which serialize, expire and bind (45, 46, 48, 49);
   service_role's grant was read live and is pinned (52); no other object depends on the function, and live has no cron
   job for it (63); the wrapper is one transaction with a 5 second lock wait (69).
+- **Changed after Luna's first round:** a zero maximum now follows the screen (21).
 - **Became proof cases:** 6 is limited to unchanged answers (26, 61); mixed comparable and not comparable lines (33);
   message units and rounding (34, 35); the parity grid (62); the timed full sweep (58); the deployed calls (54); stable
   values, not ids or times, for the other flags (59); a sales rep's sweep (50, 51).
 - **Older behavior, unchanged here:** the sweep-then-post window, the stale clean list, concurrent sweeps and paging,
   dismissed rows being refreshed, recurrence after a correction, no trigger at completion, a failed banner refresh, and
   the meaning of `flags_deleted` (3, 5, 6, 37-44, 60).
-- **Accepted:** current label and form, by Mason's 2026-12-22 decision (23-25); a zero maximum (21); the lost fallback
+- **Accepted:** current label and form, by Mason's 2026-12-22 decision (23-25); the lost fallback
   flag, rule 6 (32); malformed double denominators (16, 18); matching unsized units add up, as on the screen (17);
   negative or non-finite stored values: live has none (22, 31, 56).
 - **Declined:** a rollback that keeps the new signature (64-67, 72). The reverse script is an emergency tool that puts

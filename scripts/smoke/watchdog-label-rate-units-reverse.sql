@@ -22,7 +22,7 @@ BEGIN
   END IF;
   -- Only what the migration left behind: a later change to either function must be undone first.
   IF (SELECT md5(replace(prosrc, chr(13), '')) FROM pg_proc WHERE oid = to_regprocedure('public.refresh_watchdog_flags(uuid,numeric,numeric,text)'))
-       IS DISTINCT FROM '319a2027e32882bf3a49b20cb8c74bfb'
+       IS DISTINCT FROM '28cb36c17f3107a153ebd13febda8d8b'
      OR (SELECT md5(replace(prosrc, chr(13), '')) FROM pg_proc WHERE oid = to_regprocedure('public._watchdog_rate_unit(text,text)'))
        IS DISTINCT FROM '50e1f9be71bde57bef0d67cd3a7b1a0e'
      OR EXISTS (SELECT 1 FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace

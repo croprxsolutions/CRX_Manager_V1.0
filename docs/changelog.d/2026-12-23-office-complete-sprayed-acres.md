@@ -2,8 +2,9 @@
 
 The Complete Job form on the job page never asked for acres, so it filed, drew stock and billed the full plan even when the crew had logged less. The phone form already asked. Now:
 
-- The form shows one "Acres sprayed" box for each field, with the planned and logged acres beside it. It starts at the logged acres, or at the plan when nothing is logged.
-- A box starts blank when the log is unclear: nothing logged for that field while others are, more logged than planned, or logged acres not tied to a field. It must be filled in; 0 means not sprayed.
+- The form shows one "Acres sprayed" box for each field, with the planned and logged acres beside it. It starts at the plan when nothing is logged or the log agrees.
+- Where the logged acres differ from the plan the box starts blank. The person taps "Use logged acres" or types the number, so the log never becomes the bill by itself (Mason, 2026-12-23). 0 means not sprayed.
+- The button leaves a box alone when its log is unclear: nothing logged for that field, more logged than planned, or logged acres not tied to a field.
 - The confirm box lists every field's acres before anything is saved.
 - A number that differs from the log, or is above the plan, shows a note and does not stop anyone. Blank or bad text, more acres than the field has, and all zeros on a job with planned acres or product are refused before the job is started.
 - Two fields with the same name show their farm, so one grower's acres cannot be mistaken for another's.

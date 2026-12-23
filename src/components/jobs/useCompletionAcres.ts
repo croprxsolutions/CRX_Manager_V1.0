@@ -4,7 +4,7 @@ import { sanitizeError } from '../../lib/db';
 import { isDefinitiveRpcRejection } from '../../lib/idempotency';
 import { toSentryError } from '../../lib/sentryError';
 import {
-  CompletionAcresUnreadableError, CompletionJobGoneError, acresNotes, checkAcres, readCompletionReview, suggestAcres,
+  CompletionAcresUnreadableError, CompletionJobGoneError, acresNotes, checkAcres, loggedAcres, readCompletionReview, suggestAcres,
   type CheckedAcres, type CompletionReview, type TypedAcres,
 } from './completionAcres';
 
@@ -129,6 +129,7 @@ export function useCompletionAcres(jobId: string | undefined, office: boolean) {
     return (await recheck(true)).updatedAt;
   };
 
+  const offered = review ? loggedAcres(review) : {};
   const checked = useMemo<CheckedAcres | null>(() => (review ? checkAcres(review, typed) : null), [review, typed]);
 
   return {
@@ -141,6 +142,12 @@ export function useCompletionAcres(jobId: string | undefined, office: boolean) {
     setAcres: (fieldId: string, value: string) => {
       touchedRef.current = true;
       setTyped((prev) => ({ ...prev, [fieldId]: value }));
+    },
+    /** Some box does not hold its logged acres yet. */
+    canUseLogged: Object.keys(offered).some((k) => typed[k] !== offered[k]),
+    useLogged: () => {
+      touchedRef.current = true;
+      setTyped((prev) => ({ ...prev, ...offered }));
     },
     /** True when every box can be sent; otherwise the messages show beside the boxes. */
     validate: () => {

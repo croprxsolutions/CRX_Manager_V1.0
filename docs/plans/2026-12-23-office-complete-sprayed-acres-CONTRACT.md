@@ -49,10 +49,12 @@ Field work review; `complete_job` refuses them). None changes.
 - **The boxes.** One per job field, planned and logged acres beside it. Logged acres of a pass follow the page's own rule:
   its field lines, else its typed total.
   - No pass logged: starts at the planned acres, as on the phone.
-  - Passes logged: a field starts at its logged sum. It starts **blank** when nothing is logged for it, or when the logged
-    sum is above its plan (repeat coverage and overspray look the same).
-  - Any logged acres not tied to a field on the job (a total with no field line, or a field since removed): every box
-    starts blank and the form shows that number. Exception: a one-field job whose passes name no other field.
+  - Passes logged: a field starts at its plan only when its logged sum equals it. Otherwise it starts **blank**, and the
+    person types the acres or taps **Use logged acres**, which fills every field whose log is clear (Mason, 2026-12-23: "One-tap
+    button"). The log never becomes the bill without someone choosing it.
+  - A field's log is clear when passes name it and their sum is not above its plan (repeat coverage and overspray look the
+    same). Any logged acres not tied to a field on the job (a total with no field line, or a field since removed) make the
+    whole log unclear, and the form shows that number. Exception: a one-field job whose passes name no other field.
   - A 0 logged on a field is a known 0, not blank. A total of 0 with no field line is what a weather-only entry saves, so it
     is not.
   - The number in the box when the person confirms is what is filed. The log is only a suggestion (decision 1).
@@ -100,7 +102,7 @@ Rollback is reverting the PR.
 
 ## Proof cases
 
-1. When 30 of 80 acres are logged and the office completes, the box starts at 30, and the record, stock and invoice show
+1. When 30 of 80 acres are logged and the office completes, the box starts blank, one tap fills 30, and the record, stock and invoice show
    30: 7.5 gal of a $27.00 product ($202.50) and 30 acres of spraying at $8.00 ($240.00), $442.50 in all. On the
    unfixed screen the same case bills all 80. (Browser, local database, real invoice.)
 2. When nothing is logged, the box starts at plan and the bill equals plan.
@@ -124,7 +126,7 @@ are proven by `scripts/smoke/prove-job-sprayed-acres-real-schema.mjs` and the KI
 
 ## Open business decisions
 
-None. Where the log is unclear the box starts blank. The prefill from logged passes follows Mason's request of 2026-12-23 and stays a suggestion the office confirms.
+None. Where the log is unclear the box starts blank. Settled 2026-12-23: where the log differs from the plan, the office taps a button or types the acres.
 
 ## Challenge
 
@@ -165,7 +167,7 @@ not taken for this form's own; Clear while loading, closing while loading, a job
 applicator, long decimals, both notes at once, the customer name without fields, test cleanup and a zero-acre grower.
 Kept: an acreage so small that a product line rounds to zero can complete and then not transfer (the phone form allows the
 same); the two service-billing columns are read outright, because their migration is applied before this can merge.
-One HIGH is about an older rule outside this screen and is settled with Mason privately.
+One HIGH, that the log filled the boxes by itself, was settled by Mason's one-tap button (2026-12-23).
 
 Sol round 2 (2 HIGH, 5 MED, 2 LOW). The second HIGH and all MED and LOW are fixed: same-name fields; exact decimals; an
 unanswered Complete is repeated as it was sent instead of rebuilt; an unanswered Start is asked again; a failed read after

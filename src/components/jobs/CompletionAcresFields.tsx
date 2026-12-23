@@ -19,9 +19,12 @@ export default function CompletionAcresFields({ acres }: { acres: CompletionAcre
   if (review.fields.length === 0) return null;
   return (
     <section aria-labelledby={`${base}-title`} className="space-y-2">
-      <div>
-        <h3 id={`${base}-title`} className="text-sm font-semibold text-nav-dark">Acres sprayed</h3>
-        <p className="text-xs text-secondary">The spray record, stock and bill use these acres.</p>
+      <div className="flex flex-wrap items-start justify-between gap-2">
+        <div>
+          <h3 id={`${base}-title`} className="text-sm font-semibold text-nav-dark">Acres sprayed</h3>
+          <p className="text-xs text-secondary">The spray record, stock and bill use these acres.</p>
+        </div>
+        {acres.canUseLogged && <Button size="sm" variant="secondary" onClick={acres.useLogged}>Use logged acres</Button>}
       </div>
       {acres.draft === 'replaced' && (
         <p className="p-2.5 rounded-lg bg-amber-50 text-xs text-nav-dark">

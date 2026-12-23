@@ -1,8 +1,8 @@
 /**
  * The acres sprayed on each field, as Job Detail's Complete Job form reads, suggests and checks them (#3269).
  * Contract: docs/plans/2026-12-23-office-complete-sprayed-acres-CONTRACT.md. complete_job files, draws stock and bills
- * these acres; without them it falls back to the plan. Logged passes are only a suggestion: where they are unclear the
- * box starts blank.
+ * these acres; without them it falls back to the plan. Where logged passes differ from the plan the box starts blank and
+ * the person chooses.
  */
 import { supabase } from '../../lib/db';
 
@@ -220,13 +220,19 @@ export async function readCompletionReview(jobId: string, office: boolean): Prom
   });
 }
 
-/** What each box starts at: the plan with nothing logged, the logged acres when they are clear, else blank. */
+/** The logged acres that are clear enough to offer: tied to a field and within its plan. */
+export function loggedAcres(review: CompletionReview): TypedAcres {
+  if (review.unassigned > 0) return {};
+  return Object.fromEntries(review.fields.filter((f) => f.logged !== null && f.logged <= f.planned).map((f) => [f.fieldId, acresText(f.logged!)]));
+}
+
+/**
+ * What each box starts at: the plan, unless passes are logged that do not agree with it. Then it starts blank and the
+ * person types the acres or taps "Use logged acres": the log never becomes the bill by itself (Mason, 2026-12-23).
+ */
 export function suggestAcres(review: CompletionReview): TypedAcres {
-  return Object.fromEntries(review.fields.map((f) => {
-    if (!review.hasPasses) return [f.fieldId, acresText(f.planned)];
-    const clear = review.unassigned === 0 && f.logged !== null && f.logged <= f.planned;
-    return [f.fieldId, clear ? acresText(f.logged!) : ''];
-  }));
+  const agrees = (f: CompletionField) => !review.hasPasses || (review.unassigned === 0 && f.logged === f.planned);
+  return Object.fromEntries(review.fields.map((f) => [f.fieldId, agrees(f) ? acresText(f.planned) : '']));
 }
 
 export interface CheckedAcres {

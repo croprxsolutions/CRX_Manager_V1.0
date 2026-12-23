@@ -3,7 +3,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 const { from } = vi.hoisted(() => ({ from: vi.fn() }));
 vi.mock('../../lib/db', () => ({ supabase: { from } }));
 
-import { CompletionAcresUnreadableError, acresNotes, checkAcres, confirmAcresMessage, readCompletionReview, suggestAcres } from './completionAcres';
+import { CompletionAcresUnreadableError, acresNotes, checkAcres, confirmAcresMessage, loggedAcres, readCompletionReview, suggestAcres } from './completionAcres';
 
 type Line = { field_id: string; applied_acres: number | string };
 const field = (id: string, planned: number | null, size: Partial<{ total_acres: number; override_acres: number; measured_acres: number }> = {}, sort = 0) => ({
@@ -36,38 +36,42 @@ describe('what the boxes start at', () => {
     expect(suggestAcres(r)).toEqual({ a: '80', b: '40', c: '0' });
     expect(r.plannedTotal).toBe(120);
   });
-  it('is the logged acres when they are logged, not the plan', async () => {
-    const r = await review({ job_applied_records: [pass('p1', [{ field_id: 'a', applied_acres: 30 }], 30)] });
-    expect(suggestAcres(r)).toEqual({ a: '30' });
+  it('is blank when the log differs from the plan, and the plan when they agree', async () => {
+    const r = await review({
+      job_fields: [field('a', 80), field('b', 40, {}, 1)],
+      job_applied_records: [pass('p1', [{ field_id: 'a', applied_acres: 30 }, { field_id: 'b', applied_acres: 40 }])],
+    });
+    expect(suggestAcres(r)).toEqual({ a: '', b: '40' });
+    expect(loggedAcres(r)).toEqual({ a: '30', b: '40' });
   });
-  it('is blank for a field with no log beside one that has it, and 0 where 0 was logged', async () => {
+  it('offers a logged 0, and nothing for a field with no log', async () => {
     const r = await review({
       job_fields: [field('a', 80), field('b', 40, {}, 1), field('c', 20, {}, 2)],
       job_applied_records: [pass('p1', [{ field_id: 'a', applied_acres: 30 }, { field_id: 'c', applied_acres: 0 }])],
     });
-    expect(suggestAcres(r)).toEqual({ a: '30', b: '', c: '0' });
+    expect(suggestAcres(r)).toEqual({ a: '', b: '', c: '' });
+    expect(loggedAcres(r)).toEqual({ a: '30', c: '0' });
   });
-  it('is blank only for the field logged above its plan', async () => {
+  it('does not offer a log above the plan', async () => {
     const r = await review({
       job_fields: [field('a', 40), field('b', 30, {}, 1)],
       job_applied_records: [pass('p1', [{ field_id: 'a', applied_acres: 45 }, { field_id: 'b', applied_acres: 20 }])],
     });
-    expect(suggestAcres(r)).toEqual({ a: '', b: '20' });
+    expect(loggedAcres(r)).toEqual({ b: '20' });
     expect(acresNotes(r, suggestAcres(r)).a).toMatch(/More acres are logged than planned/);
   });
-  it('uses a typed pass total for a one-field job, but not when a pass names a removed field', async () => {
-    expect(suggestAcres(await review({ job_applied_records: [pass('p1', [], 30)] }))).toEqual({ a: '30' });
+  it('offers a typed pass total for a one-field job, but not when a pass names a removed field', async () => {
+    expect(loggedAcres(await review({ job_applied_records: [pass('p1', [], 30)] }))).toEqual({ a: '30' });
     const removed = await review({ job_applied_records: [pass('p1', [{ field_id: 'gone', applied_acres: 30 }], 30)] });
-    expect(suggestAcres(removed)).toEqual({ a: '' });
-    expect(removed.unassigned).toBe(30);
+    expect([loggedAcres(removed), suggestAcres(removed), removed.unassigned]).toEqual([{}, { a: '' }, 30]);
   });
-  it('is blank everywhere when a multi-field job has acres tied to no field', async () => {
+  it('offers nothing when a multi-field job has acres tied to no field', async () => {
     const r = await review({
       job_fields: [field('a', 80), field('b', 40, {}, 1)],
-      job_applied_records: [pass('p1', [{ field_id: 'a', applied_acres: 30 }]), pass('p2', [], 20)],
+      job_applied_records: [pass('p1', [{ field_id: 'a', applied_acres: 80 }]), pass('p2', [], 20)],
     });
-    expect(suggestAcres(r)).toEqual({ a: '', b: '' });
-    expect([r.unassigned, r.loggedTotal]).toEqual([20, 50]);
+    expect([loggedAcres(r), suggestAcres(r)]).toEqual([{}, { a: '', b: '' }]);
+    expect([r.unassigned, r.loggedTotal]).toEqual([20, 100]);
   });
   it('adds 0.1 and 0.2 to exactly 0.3 and counts the passes', async () => {
     const r = await review({ job_fields: [field('a', 0.3)], job_applied_records: [pass('p1', [{ field_id: 'a', applied_acres: 0.1 }]), pass('p2', [{ field_id: 'a', applied_acres: '0.2' }])] });
@@ -80,11 +84,11 @@ describe('what the boxes start at', () => {
       expect(suggestAcres(plan)).toEqual({ a: String(value) });
       expect(checkAcres(plan, suggestAcres(plan)).errors).toEqual({});
     }
-    expect(suggestAcres(await review({ job_applied_records: [pass('p1', [{ field_id: 'a', applied_acres: 30.0000000091 }])] }))).toEqual({ a: '30.0000000091' });
+    expect(loggedAcres(await review({ job_applied_records: [pass('p1', [{ field_id: 'a', applied_acres: 30.0000000091 }])] }))).toEqual({ a: '30.0000000091' });
   });
   it('counts only the passes that hold acres', async () => {
     const r = await review({ job_applied_records: [pass('p1', [{ field_id: 'a', applied_acres: 30 }]), pass('p2', [], 0)] });
-    expect([suggestAcres(r), r.fields[0].passCount]).toEqual([{ a: '30' }, 1]);
+    expect([loggedAcres(r), r.fields[0].passCount]).toEqual([{ a: '30' }, 1]);
   });
 });
 

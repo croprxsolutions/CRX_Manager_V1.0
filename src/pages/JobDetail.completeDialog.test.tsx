@@ -245,12 +245,18 @@ async function openOn(job: Record<string, unknown>, status: string) {
   serveJob({ ...job, status });
   mountAt('/jobs/job-x');
   await screen.findByRole('heading', { name: 'J-0001' });
-  return openDialog();
+  const dialog = await openDialog();
+  // The log says 30 of 80, so the box starts blank until someone takes the logged acres.
+  expect(await box(dialog)).toHaveValue('');
+  await takeLogged(dialog);
+  expect(await box(dialog)).toHaveValue('30');
+  return dialog;
 }
+const takeLogged = async (dialog: HTMLElement) => { fireEvent.click(await within(dialog).findByRole('button', { name: 'Use logged acres' })); };
 const box = (dialog: HTMLElement) => within(dialog).findByLabelText(/North/);
 
 describe('JobDetail — acres sprayed on Complete Job (#3269)', () => {
-  it('with 30 of 80 acres logged, starts at 30, lists it in the confirm box and sends it with the job version', async () => {
+  it('with 30 of 80 acres logged, one tap fills 30, then the confirm box lists it in the confirm box and sends it with the job version', async () => {
     answer(done);
     const dialog = await openOn(thirtyOfEighty(), 'in_progress');
     expect(await box(dialog)).toHaveValue('30');
@@ -302,6 +308,8 @@ describe('JobDetail — acres sprayed on Complete Job (#3269)', () => {
     await submitAndConfirm(dialog);
     await waitFor(() => expect(mockToast).toHaveBeenCalledWith('warning', expect.stringContaining('changed while the form was open')));
     expect([calls('start_job').length, calls('complete_job').length]).toEqual([0, 0]);
+    expect(await box(dialog)).toHaveValue('');
+    await takeLogged(dialog);
     expect(await box(dialog)).toHaveValue('45');
   });
 
@@ -314,6 +322,7 @@ describe('JobDetail — acres sprayed on Complete Job (#3269)', () => {
     await submitAndConfirm(dialog);
     await waitFor(() => expect(mockToast).toHaveBeenCalledWith('warning', expect.stringContaining('started but not completed')));
     expect(calls('complete_job')).toHaveLength(0);
+    await takeLogged(dialog);
     await submitAndConfirm(dialog);
     await waitFor(() => expect(calls('complete_job')).toHaveLength(1));
     expect(calls('start_job')).toHaveLength(1);
@@ -351,18 +360,18 @@ describe('JobDetail — acres sprayed on Complete Job (#3269)', () => {
     expect(within(dialog).getByRole('button', { name: /Complete Job/ })).toBeDisabled();
     readError = null;
     await act(async () => { fireEvent.click(within(dialog).getByRole('button', { name: 'Try again' })); });
-    expect(await box(dialog)).toHaveValue('30');
+    expect(await box(dialog)).toHaveValue('');
     expect(within(dialog).getByRole('button', { name: /Complete Job/ })).toBeEnabled();
   });
 
-  it('typed acres survive Cancel, count as entries, and Clear entries puts the logged acres back', async () => {
+  it('typed acres survive Cancel, count as entries, and Clear entries empties the box again', async () => {
     let dialog = await openOn(thirtyOfEighty(), 'in_progress');
     fireEvent.change(await box(dialog), { target: { value: '25' } });
     fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }));
     dialog = await openDialog();
     expect(await box(dialog)).toHaveValue('25');
     fireEvent.click(within(dialog).getByRole('button', { name: 'Clear entries' }));
-    expect(await box(dialog)).toHaveValue('30');
+    expect(await box(dialog)).toHaveValue('');
   });
 
   it.each(['completed', 'invoiced'])('after a lost reply, a job found %s returns the saved result with the same key and acres', async (after) => {
@@ -469,7 +478,7 @@ describe('JobDetail — acres sprayed on Complete Job (#3269)', () => {
     fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }));
     current = { ...current, job_applied_records: [logged('p1', 45)] };
     dialog = await openDialog();
-    expect(await box(dialog)).toHaveValue('45');
+    expect(await box(dialog)).toHaveValue('');
     expect(within(dialog).getByText(/the acres you typed were replaced/)).toBeInTheDocument();
     expect(within(dialog).queryByText(/entries from your last try/)).toBeNull();
   });
@@ -534,7 +543,7 @@ describe('JobDetail — acres sprayed on Complete Job (#3269)', () => {
     dialog = await openDialog();
     fireEvent.click(within(dialog).getByRole('button', { name: 'Clear entries' }));
     await act(async () => { release(); });
-    expect(await box(dialog)).toHaveValue('30');
+    expect(await box(dialog)).toHaveValue('');
   });
 
   it('a read that lands after the form was closed does not drop the typed acres unseen', async () => {
@@ -545,7 +554,7 @@ describe('JobDetail — acres sprayed on Complete Job (#3269)', () => {
     dialog = await openDialog();
     fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }));
     dialog = await openDialog();
-    expect(await box(dialog)).toHaveValue('45');
+    expect(await box(dialog)).toHaveValue('');
   });
 
   it('a repeated request the server refuses closes the form and unlocks it', async () => {

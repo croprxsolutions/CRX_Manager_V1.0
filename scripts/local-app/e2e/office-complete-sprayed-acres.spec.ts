@@ -1,7 +1,7 @@
 /**
  * #3269: completing a spray job from its own page files, draws stock and bills the acres sprayed, not the acres planned.
  * Invented data on the local test copy. Product 32 fl oz/ac at $27.00/Gal, spraying $8.00/ac.
- *  1. 30 of 80 acres logged: 7.5 Gal, $202.50 + $240.00 = $442.50 (the plan would bill 20 Gal, $1,180.00).
+ *  1. 30 of 80 acres logged, taken with one tap: 7.5 Gal, $202.50 + $240.00 = $442.50 (the plan would bill 20 Gal, $1,180.00).
  *  2. Two growers, unequal acres typed over the suggestion: each is billed for their own field.
  *  3. An assigned applicator, who cannot read the jobs row, gets the same boxes.
  *  4. A pass corrected while the form is open stops the completion; a lost reply then a second try files it once.
@@ -137,6 +137,8 @@ test('30 of 80 logged acres are filed, drawn and billed as 30', async ({ page })
   try {
     insertJob(c, { status: 'scheduled' });
     const form = await openCompletion(page, c, process.env.LOCAL_TEST_EMAIL!, process.env.LOCAL_TEST_PASSWORD!);
+    await expect(form.getByLabel(/Invented North/)).toHaveValue('');
+    await form.getByRole('button', { name: 'Use logged acres' }).click();
     await expect(form.getByLabel(/Invented North/)).toHaveValue('30');
     await page.screenshot({ path: test.info().outputPath('form.png') });
     await confirmAndSend(page, 'Invented North: 30. Total 30 of 80 planned acres.');
@@ -153,6 +155,8 @@ test('two growers are each billed for the acres typed for their own field', asyn
   try {
     insertJob(c, { status: 'in_progress', twoGrowers: true });
     const form = await openCompletion(page, c, process.env.LOCAL_TEST_EMAIL!, process.env.LOCAL_TEST_PASSWORD!);
+    await expect(form.getByLabel(/Invented North/)).toHaveValue('');
+    await form.getByRole('button', { name: 'Use logged acres' }).click();
     await expect(form.getByLabel(/Invented North/)).toHaveValue('30');
     await expect(form.getByLabel(/Invented South/)).toHaveValue('');
     await form.getByRole('button', complete).click();
@@ -175,6 +179,8 @@ test('a grower whose field was not sprayed gets no bill', async ({ page }) => {
   try {
     insertJob(c, { status: 'in_progress', twoGrowers: true });
     const form = await openCompletion(page, c, process.env.LOCAL_TEST_EMAIL!, process.env.LOCAL_TEST_PASSWORD!);
+    await expect(form.getByLabel(/Invented North/)).toHaveValue('');
+    await form.getByRole('button', { name: 'Use logged acres' }).click();
     await expect(form.getByLabel(/Invented North/)).toHaveValue('30');
     await form.getByLabel(/Invented South/).fill('0');
     await confirmAndSend(page, 'Invented North: 30; Invented South: 0. Total 30 of 80 planned acres.');
@@ -190,6 +196,7 @@ test('two fields with the same name are told apart by their farm', async ({ page
     insertJob(c, { status: 'in_progress', twoGrowers: true });
     localSql(`UPDATE public.fields SET field_name = 'Invented Home' WHERE id IN ('${c.north}', '${c.south}');`);
     const form = await openCompletion(page, c, process.env.LOCAL_TEST_EMAIL!, process.env.LOCAL_TEST_PASSWORD!);
+    await form.getByRole('button', { name: 'Use logged acres' }).click();
     await expect(form.getByLabel(/Invented Home \(Invented North Farm\)/)).toHaveValue('30');
     await expect(form.getByLabel(/Invented Home \(Invented South Farm\)/)).toHaveValue('');
     await page.screenshot({ path: test.info().outputPath('same-name.png') });
@@ -205,6 +212,8 @@ test('an assigned applicator completes from the job page with the acres sprayed'
     insertJob(c, { status: 'in_progress', applicator: true });
     await page.setViewportSize({ width: 390, height: 844 });
     const form = await openCompletion(page, c, c.crewEmail, c.crewPassword);
+    await expect(form.getByLabel(/Invented North/)).toHaveValue('');
+    await form.getByRole('button', { name: 'Use logged acres' }).click();
     await expect(form.getByLabel(/Invented North/)).toHaveValue('30');
     await page.screenshot({ path: test.info().outputPath('phone.png') });
     await form.getByLabel(/Invented North/).fill('25.5');
@@ -222,6 +231,7 @@ test('a corrected pass stops the completion, and a lost reply is not filed twice
     insertJob(c, { status: 'in_progress' });
     const form = await openCompletion(page, c, process.env.LOCAL_TEST_EMAIL!, process.env.LOCAL_TEST_PASSWORD!);
     const acres = form.getByLabel(/Invented North/);
+    await form.getByRole('button', { name: 'Use logged acres' }).click();
     await expect(acres).toHaveValue('30');
     localSql(`UPDATE public.job_applied_record_fields SET applied_acres = 40 WHERE application_record_id = '${c.pass}';`);
     const send = async () => {
@@ -230,6 +240,8 @@ test('a corrected pass stops the completion, and a lost reply is not filed twice
     };
     await send();
     await expect(page.getByText(/changed while the form was open/)).toBeVisible();
+    await expect(acres).toHaveValue('');
+    await form.getByRole('button', { name: 'Use logged acres' }).click();
     await expect(acres).toHaveValue('40');
     expect(localSql(`SELECT status FROM public.jobs WHERE id = '${c.job}';`)).toBe('in_progress');
 

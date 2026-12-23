@@ -69,7 +69,7 @@ let server: {
   /** The by-id read of one stock row. */
   row: () => Reply | Promise<Reply>;
   holds: unknown[];
-  stock: () => Reply;
+  stock: () => Reply | Promise<Reply>;
 };
 
 const answering = (reply: () => Reply | Promise<Reply>) => {
@@ -481,8 +481,8 @@ describe('Delete an inventory item', () => {
   it('B11: Try again after the quantity changed sends nothing, says why until dismissed, and reloads', async () => {
     const retry = await unclearDelete();
     server.row = () => row(40);
-    let reloaded = (_reply: unknown) => {};
-    server.stock = () => new Promise((resolve) => { reloaded = resolve; });
+    let reloaded = (_reply: Reply) => {};
+    server.stock = () => new Promise<Reply>((resolve) => { reloaded = resolve; });
     fireEvent.click(retry);
     await waitFor(() => expect(mocks.toast).toHaveBeenCalledWith('error', expect.stringMatching(/Product A.*changed/), { sticky: true }));
     // The list still shows the old quantity, so the item cannot be deleted from it yet.

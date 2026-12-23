@@ -3053,7 +3053,7 @@ const MIGRATION_ONLY_RPCS_WITH_IDEMPOTENCY = new Set<string>([
   'save_field_work_pass',
   'save_restricted_use_state_prompt',
   'set_field_job_done',
-  // 20270501130000 (Field 2.5 lite, local candidate): keyed office RPCs not in generated live types yet; each also keeps
+  // 20270502010000 (Field 2.5 lite, local candidate): keyed office RPCs not in generated live types yet; each also keeps
   // its key on the row it writes. Prune each entry once the generated types cover its current signature.
   'confirm_field_job_zero_price',
   'decide_field_job_product',
@@ -3091,6 +3091,8 @@ const MIGRATION_ONLY_RPCS_WITH_IDEMPOTENCY = new Set<string>([
  * as soon as the inventory no longer needs them.
  */
 const MUTATOR_INVENTORY_EXEMPT: Record<string, string> = {
+  _end_no_cost_eligibility:
+    'AFTER row trigger on sale, purchase, stock, job, blend, rebate and pricing-evidence tables; only turns products.no_cost_eligible off, inside the writing RPC\'s own transaction, so a replay writes nothing. RETURNS trigger; all API-role EXECUTE is revoked.',
   // 20270430130000 re-emits these two (only the invoice-line unit comparisons change); both stay private.
   _return_price_from_invoice_lines_20270315:
     'private A2 pricing helper called only inside the keyed create, receive and credit return RPCs; every API-role EXECUTE is revoked (stated again in 20270430130000)',
@@ -3113,7 +3115,7 @@ const MUTATOR_INVENTORY_EXEMPT: Record<string, string> = {
     'private load-add price-snapshot trigger called by load confirmation; API-role EXECUTE is revoked',
   _field_work_capture_prices:
     'private price-snapshot helper called within keyed work mutations; API-role EXECUTE is revoked',
-  // 20270501130000 (Field 2.5 lite): close and Finish share these private helpers; API-role EXECUTE is revoked.
+  // 20270502010000 (Field 2.5 lite): close and Finish share these private helpers; API-role EXECUTE is revoked.
   _field_job_capture_close_prices:
     'private first-spray price capture called only inside the keyed close_field_job and finish_field_job_correction; API-role EXECUTE is revoked',
   _field_job_file_records:

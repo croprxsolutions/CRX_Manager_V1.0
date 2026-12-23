@@ -1,4 +1,4 @@
--- Reverse of 20270501130000_field_25_lite_usage_and_corrections.sql (Field Application 2.5 lite).
+-- Reverse of 20270502010000_field_25_lite_usage_and_corrections.sql (Field Application 2.5 lite).
 -- Re-emits the seven write-side bodies it replaced (copied unchanged from 20270417120000_field_work_entries.sql,
 -- review_field_work_pass from 20270418020000_field_pass_closure_race.sql and set_application_record_lots from
 -- 20270417025000_reject_stale_application_record_lots.sql) and the seven
@@ -20,7 +20,7 @@ SET LOCAL lock_timeout = '5s';
 DO $reverse_preflight$
 BEGIN
   IF to_regclass('public.field_job_corrections') IS NULL OR to_regprocedure('public.get_field_job_usage(uuid)') IS NULL THEN
-    RAISE EXCEPTION 'FIELD_25_REVERSE: 20270501130000 is not applied here';
+    RAISE EXCEPTION 'FIELD_25_REVERSE: 20270502010000 is not applied here';
   END IF;
   -- Sol r2: replace only the 2.5 bodies this file reverses; a later migration that changed one of them must be
   -- reversed or reconciled first, or this would silently erase its fix.

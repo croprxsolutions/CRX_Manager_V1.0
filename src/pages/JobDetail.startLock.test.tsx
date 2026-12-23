@@ -136,6 +136,45 @@ beforeEach(() => {
   mockRpc.mockResolvedValue({ data: null, error: null });
 });
 
+describe('JobDetail — editing while a job saves (#4401)', () => {
+  it('locks the form until the saved job has reloaded, then lets editing resume', async () => {
+    serveJob(makeJob({}), makeJob({ notes: 'server notes' }));
+    let reply: (v: { data: unknown; error: unknown }) => void = () => {};
+    mockRpc.mockImplementation((fn: string) => (fn === 'save_job'
+      ? new Promise((resolve) => { reply = resolve; })
+      : Promise.resolve({ data: null, error: null })));
+    mountAt('/jobs/job-x');
+    await screen.findByRole('heading', { name: 'J-0001' });
+    const notes = () => screen.getByPlaceholderText('Job notes...') as HTMLTextAreaElement;
+    fireEvent.click(await screen.findByRole('button', { name: /Save as worksheet/ }));
+    const worksheetTank = () => screen.getByLabelText('Tank capacity (gal)') as HTMLInputElement;
+    fireEvent.change(worksheetTank(), { target: { value: '777' } });
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: /Save Changes/ })); });
+    await waitFor(() => expect(mockRpc).toHaveBeenCalledWith('save_job', expect.anything()));
+    expect(notes().disabled).toBe(true);
+    expect(screen.getByRole('button', { name: /Save Changes/ })).toBeDisabled();
+    await act(async () => { reply({ data: { job_id: 'job-x' }, error: null }); });
+    await waitFor(() => expect(notes().value).toBe('server notes'));
+    await waitFor(() => expect(notes().disabled).toBe(false));
+    // The separate worksheet draft is untouched by the lock.
+    expect(worksheetTank().value).toBe('777');
+  });
+
+  it('a refused save unlocks the form and keeps what was typed', async () => {
+    serveJob(makeJob({}));
+    mockRpc.mockImplementation((fn: string) => Promise.resolve(fn === 'save_job'
+      ? { data: null, error: { code: 'P0001', message: 'Refused', details: null, hint: null } } : { data: null, error: null }));
+    mountAt('/jobs/job-x');
+    await screen.findByRole('heading', { name: 'J-0001' });
+    const notes = () => screen.getByPlaceholderText('Job notes...') as HTMLTextAreaElement;
+    fireEvent.change(notes(), { target: { value: 'typed' } });
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: /Save Changes/ })); });
+    await waitFor(() => expect(mockToast).toHaveBeenCalledWith('error', expect.any(String)));
+    expect(notes().disabled).toBe(false);
+    expect(notes().value).toBe('typed');
+  });
+});
+
 describe('JobDetail — editing while Start saves (#3804)', () => {
   it('pauses editing until the started job has reloaded, then lets it resume', async () => {
     serveJob(makeJob({}), makeJob({ status: 'in_progress', notes: 'server notes' }));

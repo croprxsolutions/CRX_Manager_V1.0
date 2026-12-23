@@ -22,7 +22,7 @@ const TANK_FLAG = '20270419170000_field_tank_flag_not_refuse.sql';
 const WITH_TANK_FLAG = process.env.PROVE_WITHOUT_TANK_FLAG !== '1';
 // Field 2.5 lite changes 2.2's correction and close rules on purpose; it has its own proof
 // (scripts/smoke/prove-field-25-lite-real-schema.mjs), so this 2.2 proof stops before it.
-const FIELD_25 = '20270501130000_field_25_lite_usage_and_corrections.sql';
+const FIELD_25 = '20270502010000_field_25_lite_usage_and_corrections.sql';
 const STAGING_REF = 'origin/staging';
 const PROOF_DIR = 'C:\\CRX_wt\\field-db-proof\\2.2';
 const LOG_PATH = path.join(PROOF_DIR, 'full.log');

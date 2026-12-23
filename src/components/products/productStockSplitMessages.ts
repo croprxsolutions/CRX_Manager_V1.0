@@ -12,6 +12,7 @@ const MESSAGES: Record<string, string> = {
   STOCK_SPLIT_BRANDS_REQUIRED: 'Both products need a parent with at least one active brand.',
   STOCK_SPLIT_BRANDS_DIFFER: "The brands don't match: one product's brands (name and EPA number) must include all of the other's.",
   STOCK_SPLIT_CONTAINERS_INVALID: 'Enter a whole number of containers, 1 or more.',
+  STOCK_SPLIT_NOT_ALLOWED: 'Stock cannot be moved between these two products. Ask an admin.',
   STOCK_SPLIT_NO_STOCK: 'This product has no stock at Main Warehouse.',
   STOCK_SPLIT_COUNT_OPEN: 'A stock count that includes one of these products is open. Finish or cancel the count first.',
   STOCK_SPLIT_BUSY: 'Another stock change is in progress. Wait a moment, then confirm again.',

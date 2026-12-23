@@ -107,6 +107,13 @@ export interface Product {
   container_type: ContainerType | null;
   current_cost?: number | null;
   cost_updated_date?: string | null;
+  /** Admin only (get_admin_cost_fields): a permanent $0-cost product, sold at $0 (2026-12-21). */
+  no_cost_item?: boolean;
+  no_cost_item_reason?: string | null;
+  no_cost_item_marked_by?: string | null;
+  // Admin only: added after no-cost items existed and never had a cost or price above $0.
+  no_cost_eligible?: boolean;
+  no_cost_item_marked_at?: string | null;
   /** Supplier MSRP in whole cents per inventory unit. Some projections omit it. */
   msrp_cents?: number | null;
   tier1_price: number | null;
@@ -2843,12 +2850,12 @@ export interface BlendTicket {
   manually_corrected_fields: string[];
   created_at: string;
   updated_at: string;
-  uploader?: Pick<Profile, 'id' | 'full_name'> | null;
+  uploader?: (Pick<Profile, 'id' | 'full_name'> & { role?: string | null; is_active?: boolean | null }) | null;
   reviewer?: Pick<Profile, 'id' | 'full_name'> | null;
   customer?: Pick<Customer, 'id' | 'farm_name'> | null;
   field?: Pick<Field, 'id' | 'field_name'> | null;
   job?: Job;
-  salesman?: Pick<Profile, 'id' | 'full_name'> | null;
+  salesman?: (Pick<Profile, 'id' | 'full_name'> & { role?: string | null; is_active?: boolean | null }) | null;
   applicator?: Profile;
   vehicle?: Vehicle;
   application_service?: ApplicationService;
@@ -4034,7 +4041,7 @@ export interface ApplicationRecord {
   invoice_id: string | null;
   /** Whether the source operation actually deducted inventory (20270413210000). */
   stock_deducted: boolean;
-  /** True from Start to Finish of a correction on the record's job (20270501130000). */
+  /** True from Start to Finish of a correction on the record's job (20270502010000). */
   being_corrected?: boolean;
   /** One-to-one link from the batch work pass closed into this legal record. */
   job_applied_record_id?: string | null;
@@ -4668,7 +4675,7 @@ export interface FieldJobServiceRateSnapshot {
   updated_at: string;
 }
 
-// Field Application 2.5 (lite), 20270501130000. Office read only; every write goes through the RPCs.
+// Field Application 2.5 (lite), 20270502010000. Office read only; every write goes through the RPCs.
 export interface FieldJobBillingDecision {
   id: string;
   job_id: string;
@@ -5101,7 +5108,7 @@ export interface LogbookRow {
   season: number | null;
   source_type: string;
   created_at: string;
-  /** True while the job is being corrected (20270501130000): the row may still hold the old numbers. */
+  /** True while the job is being corrected (20270502010000): the row may still hold the old numbers. */
   being_corrected?: boolean;
 }
 

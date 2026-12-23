@@ -2944,6 +2944,30 @@ describe('QuoteBuilder', () => {
     expect(sentLines(1).map((line) => line.id)).toEqual(['saved-1-0', 'saved-1-1']);
   });
 
+  // T1.1 (Taha, 23 Dec): a same-product line saved under a removed line's id keeps that line's level on the server,
+  // so after a save the chips show what the server holds, not the section's level.
+  it('shows each line\'s level as the save left it on the server', async () => {
+    const { quote, product, section, item } = makeQuoteFixture('draft', 7);
+    let saved = false;
+    mockFrom.mockImplementation((table: string) => buildChain({ data: table === 'quotes' ? quote : table === 'quote_sections' ? [section]
+      : table === 'quote_items' ? [{ ...item, confidence: saved ? 'firm' : null }]
+        : table === 'customers' ? [{ id: 'customer-1', farm_name: 'Farm', assigned_tier: 1, is_active: true }] : table === 'products' ? [product] : [], error: null }));
+    mockRpc.mockImplementation((name: string, args: { p_sections?: Array<{ items: Array<{ client_key: string }> }> }) => {
+      if (name !== 'save_quote') return Promise.resolve({ data: null, error: null });
+      saved = true;
+      const itemIds = Object.fromEntries((args.p_sections ?? []).flatMap((sec) => sec.items).map((line) => [line.client_key, item.id]));
+      return Promise.resolve({ data: { status: 'saved', quote_id: quote.id, row_version: 8, item_ids: itemIds }, error: null });
+    });
+
+    renderQuoteBuilder(quote.id);
+    const chips = await screen.findByRole('group', { name: /Level for line 1/ });
+    expect(within(chips).getByRole('button', { name: 'Firm' })).toHaveAttribute('aria-pressed', 'false');
+    fireEvent.change(await screen.findByDisplayValue('Version test header'), { target: { value: 'An edit' } });
+    fireEvent.click(screen.getByText('Save draft'));
+    await waitFor(() => expect(within(screen.getByRole('group', { name: /Level for line 1/ })).getByRole('button', { name: 'Firm' }))
+      .toHaveAttribute('aria-pressed', 'true'));
+  });
+
   // save_quote kept a section (and the spray job scheduled from it) only when the save names it (20270125110000).
   it('names each saved section on every save and installs the ids the save returns', async () => {
     const { quote, product, section, item } = makeQuoteFixture('draft', 7);

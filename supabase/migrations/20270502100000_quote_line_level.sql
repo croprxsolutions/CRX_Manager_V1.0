@@ -14,8 +14,8 @@
 --      naming the growers whose holds use the stock. Each change is logged (source 'line').
 --   3. Readers switch from the section level to the effective level, nothing else changed:
 --      _booking_line_remaining (draw order: Firm first; a job draw comes off its section's Firm or Maybe lines only),
---      _sync_planned_holds (holds follow Firm), get_purchasing_plan (committed vs shown), rollover (3b, carries a
---      line's own level forward), the Firm quantity a rollover records (3c) and the nightly expiry (3d: a booking with a
+--      _sync_planned_holds (holds follow Firm), get_purchasing_plan (committed vs shown), rollover (3b: its draw split
+--      reads the old booking's line levels; the new season's lines start at their section's level), the Firm quantity a rollover records (3c) and the nightly expiry (3d: a booking with a
 --      Firm line stays open). md5 pinned before and after.
 -- NOT CHANGED: save_quote (it re-inserts kept lines under their ids; two triggers carry a line's own level across
 --   that in the same section, 1b; a line under a new id or in a new section starts at its section's level), quote PDF
@@ -871,8 +871,9 @@ BEGIN
 END;
 $function$;
 
--- 3b. Rollover keeps each line's own level (Mason, 2026-11-20 rule 9: "Roll over keeps the level"), and its
---     draw split and turned-off-product note read the line's level. Nothing else in it changed.
+-- 3b. Rollover's draw split and turned-off-product note read the old booking's line levels. The new season's lines
+--     start at their section's level, which rollover keeps (Mason, 2026-11-20 rule 9); the rep sets lines again on
+--     the draft before sending (Taha, 23 Dec: the first-Send checks read the section). Nothing else in it changed.
 CREATE OR REPLACE FUNCTION public._rollover_quote_to_season_replay_impl_20261015(p_quote_id uuid, p_new_season integer, p_performed_by uuid, p_idempotency_key text DEFAULT NULL::text)
  RETURNS jsonb
  LANGUAGE plpgsql
@@ -1172,38 +1173,26 @@ BEGIN
         INSERT INTO quote_items (
           quote_id, section_id, product_id, sort_order, notes,
           price_per_unit, current_cost, suggested_rate, actual_rate, rate_unit,
-          acres, calc_mode, price_unit, total_units_needed, confidence
+          acres, calc_mode, price_unit, total_units_needed
         ) VALUES (
           v_new_quote_id, v_new_section_id, v_item.product_id, v_line_pos,
           v_item.notes, v_tier_price, v_current_cost, v_item.suggested_rate,
           v_item.actual_rate, v_item.rate_unit, v_new_acres,
-          v_item.calc_mode, v_item.price_unit, v_new_tun,
-          -- T1.1: rollover keeps the level, a line's own level too.
-          CASE WHEN v_carry THEN v_item.confidence END
-        
+          v_item.calc_mode, v_item.price_unit, v_new_tun
         ) RETURNING id INTO v_new_item_id;
       ELSE
         INSERT INTO quote_items (
           quote_id, section_id, product_id, sort_order, notes,
           price_per_unit, current_cost, suggested_rate, actual_rate, rate_unit,
-          acres, calc_mode, price_unit, total_units_needed, confidence
+          acres, calc_mode, price_unit, total_units_needed
         ) VALUES (
           v_new_quote_id, v_new_section_id, v_item.product_id, v_line_pos,
           v_item.notes, v_tier_price, v_current_cost, v_item.suggested_rate,
           v_item.actual_rate, v_item.rate_unit, v_item.acres,
           -- ROLLOVER KEEPS LEVELS: an undrawn line keeps its quantity too (B7: "plus quantities"); without it a
           -- units_direct line (quantity typed, no rate) came over empty and a Firm section held nothing.
-          v_item.calc_mode, v_item.price_unit, v_item.total_units_needed,
-          CASE WHEN v_carry THEN v_item.confidence END
-        
+          v_item.calc_mode, v_item.price_unit, v_item.total_units_needed
         ) RETURNING id INTO v_new_item_id;
-      END IF;
-      -- T1.1: a carried line level gets its own history row, as the section's does.
-      -- The log records effective levels (Just quoting = NULL), like set_quote_line_levels.
-      IF v_carry AND v_item.confidence IS NOT NULL THEN
-        INSERT INTO quote_section_confidence_changes (quote_id, section_id, section_name, from_level, to_level, changed_by, source, item_id)
-        VALUES (v_new_quote_id, v_new_section_id, COALESCE(v_section.section_name, 'Section'), NULL,
-          NULLIF(v_item.confidence, 'none'), v_actor, 'rollover', v_new_item_id);
       END IF;
       v_line_pos := v_line_pos + 1;
     END LOOP;
@@ -1489,6 +1478,8 @@ DECLARE
   v_firm_items uuid[] := '{}';
   v_seen uuid[] := '{}';
   v_drawn_before uuid[] := '{}';
+  v_taken_before jsonb;
+  v_moved_product text;
   v_warnings jsonb;
   v_result jsonb;
 BEGIN
@@ -1550,7 +1541,9 @@ BEGIN
 
   -- Which lines the booking's draws come off, read once before any change: a batch is judged on the booking as it
   -- stands, whatever order its lines come in (Sol r1 HIGH 8).
-  SELECT COALESCE(array_agg(r.item_id), '{}') INTO v_drawn_before
+  SELECT COALESCE(array_agg(r.item_id), '{}'),
+         COALESCE(jsonb_object_agg(r.item_id::text, r.booked - r.remaining) FILTER (WHERE r.remaining < r.booked), '{}')
+    INTO v_drawn_before, v_taken_before
     FROM _booking_line_remaining(p_quote_id) r WHERE r.remaining < r.booked;
 
   FOR v_entry IN SELECT e FROM jsonb_array_elements(p_levels) e LOOP
@@ -1592,6 +1585,13 @@ BEGIN
           (SELECT product_name FROM products WHERE id = v_item.product_id),
           COALESCE(initcap(v_from), 'Just quoting');
       END IF;
+      -- A rolled-over booking's first Send checks need dates by section (Taha, 23 Dec): a line goes Firm on it only
+      -- in a section with a need date, so its hold has an expiry.
+      IF v_to = 'firm' AND v_section.needed_by_date IS NULL
+         AND EXISTS (SELECT 1 FROM quote_rollover_sources r WHERE r.quote_id = p_quote_id AND r.send_checked_at IS NULL) THEN
+        RAISE EXCEPTION 'ROLLOVER_FIRM_NEEDS_DATE: % has no need date. Give it a need date before making a line Firm.',
+          COALESCE(NULLIF(btrim(v_section.section_name), ''), 'This section') USING ERRCODE = 'P0001';
+      END IF;
       INSERT INTO quote_section_confidence_changes (quote_id, section_id, section_name, from_level, to_level, changed_by, source, item_id)
       VALUES (p_quote_id, v_item.section_id, COALESCE(v_section.section_name, ''), v_from, v_to, v_actor, 'line', v_item_id);
     END IF;
@@ -1601,6 +1601,17 @@ BEGIN
       v_firm_items := v_firm_items || v_item_id;
     END IF;
   END LOOP;
+
+  -- What is already ordered or scheduled stays on the lines it came off: a change that would move it onto another
+  -- line (and so free or re-hold stock) is refused (Taha, 23 Dec; Sol r1 HIGH 8, r2 HIGH 4).
+  SELECT pr.product_name INTO v_moved_product
+    FROM _booking_line_remaining(p_quote_id) r JOIN products pr ON pr.id = r.product_id
+   WHERE (r.booked - r.remaining) IS DISTINCT FROM COALESCE((v_taken_before ->> r.item_id::text)::numeric, 0)
+   ORDER BY pr.product_name LIMIT 1;
+  IF FOUND THEN
+    RAISE EXCEPTION 'LINE_DRAW_WOULD_MOVE: this change would move % already ordered or scheduled onto another line. Revise the booking to change it.',
+      v_moved_product USING ERRCODE = 'P0001';
+  END IF;
 
   -- Nothing changed: no version bump and no hold rebuild, so another editor's page stays current (Sol r1 MED 23).
   IF v_changed = 0 THEN
@@ -1661,7 +1672,7 @@ BEGIN
         ('public._booking_line_remaining(uuid)', 'f6956a56712ab08f680da5f6b9dde4b6'),
         ('public._sync_planned_holds(uuid,uuid)', 'ff34aa519c7c3dc5f5769079c9d8bf1b'),
         ('public.get_purchasing_plan(integer)', 'fc4416dfe078e0ca55b937a770a37a4b'),
-        ('public._rollover_quote_to_season_replay_impl_20261015(uuid,integer,uuid,text)', '65aeddf64d1294f60495f2c77f91e99b'),
+        ('public._rollover_quote_to_season_replay_impl_20261015(uuid,integer,uuid,text)', '15af45da1bc652267255ae8f592eef8c'),
         ('public._rollover_firm_qty_20270417(uuid)', '042dedb419d089f693d027407e56de96'),
         ('public.auto_expire_quotes(text)', '39a3ef0f6444e56149feb42bfc66b680')) AS pin(sig, body_md5)
       LEFT JOIN pg_proc p ON p.oid = to_regprocedure(pin.sig)

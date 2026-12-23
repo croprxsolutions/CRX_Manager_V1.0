@@ -3686,6 +3686,18 @@ function QuoteBuilder() {
         // The save recorded any changed price; read the record the database will check.
         await refreshPriceChanges(result.quote_id);
         if (editingSessionChanged()) return null;
+        // T1.1 (Taha, 23 Dec): show the level each line has after the save. A same-product line saved under a removed
+        // line's id keeps that line's level on the server, so the screen shows it instead of the section's.
+        // ponytail: one read, capped at the API's 1,000 rows; page it like the loader if a quote ever has more lines.
+        const { data: levelRows, error: levelError } = await supabase.from('quote_items').select('id, confidence').eq('quote_id', result.quote_id);
+        if (editingSessionChanged()) return null;
+        if (levelError) {
+          // The save is in; only the read of its levels failed, so the chips may be out of date until a reload.
+          Sentry.captureException(levelError, { tags: { source: 'query', action: 'reload_line_levels' } });
+          toast('warning', 'Saved. Reload the quote to see each line\'s Firm / Maybe level.');
+        } else if (levelRows) {
+          setLineLevels(Object.fromEntries(levelRows.map((row) => [row.id, (row.confidence ?? null) as QuoteLineLevel | null])));
+        }
       }
       // save_quote answers each section's id (section_ids, 20270125110000); the next save names them
       // so the section, and any job scheduled from it, is kept. A reply without the map (a receipt

@@ -27,15 +27,15 @@ export function lineLevelWarningText(warnings: LineLevelWarning[]): string | nul
 
 const MESSAGES: [RegExp, string][] = [
   [/^QUOTE_STALE_WRITE/, 'This quote changed since you opened it. Reload it, then set the level again.'],
-  [/^CONFIDENCE_VIA_REVISE/, 'Another rep\'s booking: change Firm / Maybe / Just quoting by revising it.'],
+  [/^CONFIDENCE_VIA_REVISE/, 'Another rep\'s booking: an admin or its rep changes Firm / Maybe / Just quoting.'],
   [/^BOOKING_CLOSED/, 'This booking is closed, so its lines\' levels can no longer change.'],
 ];
 
-/** The server's refusal in plain words; LINE_ALREADY_DRAWN already names the product and its level. */
+/** The server's refusal in plain words; the codes below already name the product or section in plain words. */
 export function lineLevelErrorMessage(err: unknown): string {
   const message = err && typeof err === 'object' && 'message' in err ? String((err as { message: unknown }).message) : String(err ?? '');
   const known = MESSAGES.find(([pattern]) => pattern.test(message));
   if (known) return known[1];
-  if (/^LINE_ALREADY_DRAWN:/.test(message)) return message.slice(message.indexOf(':') + 1).trim();
+  if (/^(LINE_ALREADY_DRAWN|LINE_DRAW_WOULD_MOVE|ROLLOVER_FIRM_NEEDS_DATE):/.test(message)) return message.slice(message.indexOf(':') + 1).trim();
   return sanitizeError(err);
 }

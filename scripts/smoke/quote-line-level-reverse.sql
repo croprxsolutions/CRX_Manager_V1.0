@@ -18,7 +18,7 @@ BEGIN
         ('public._booking_line_remaining(uuid)', 'f6956a56712ab08f680da5f6b9dde4b6'),
         ('public._sync_planned_holds(uuid,uuid)', 'ff34aa519c7c3dc5f5769079c9d8bf1b'),
         ('public.get_purchasing_plan(integer)', 'fc4416dfe078e0ca55b937a770a37a4b'),
-        ('public._rollover_quote_to_season_replay_impl_20261015(uuid,integer,uuid,text)', '65aeddf64d1294f60495f2c77f91e99b'),
+        ('public._rollover_quote_to_season_replay_impl_20261015(uuid,integer,uuid,text)', '15af45da1bc652267255ae8f592eef8c'),
         ('public._rollover_firm_qty_20270417(uuid)', '042dedb419d089f693d027407e56de96'),
         ('public.auto_expire_quotes(text)', '39a3ef0f6444e56149feb42bfc66b680')) AS pin(sig, body_md5)
       LEFT JOIN pg_proc p ON p.oid = to_regprocedure(pin.sig)

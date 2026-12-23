@@ -25,7 +25,11 @@ describe('lineLevelWarningText', () => {
 describe('lineLevelErrorMessage', () => {
   it('turns refusals into plain words', () => {
     expect(lineLevelErrorMessage({ message: 'QUOTE_STALE_WRITE: this quote changed' })).toMatch(/Reload it/);
-    expect(lineLevelErrorMessage({ message: 'CONFIDENCE_VIA_REVISE: x' })).toMatch(/revising it/);
+    expect(lineLevelErrorMessage({ message: 'CONFIDENCE_VIA_REVISE: x' })).toMatch(/an admin or its rep/);
+    expect(lineLevelErrorMessage({ message: 'LINE_DRAW_WOULD_MOVE: this change would move ZZ Product already ordered or scheduled onto another line. Revise the booking to change it.' }))
+      .toMatch(/^this change would move ZZ Product/);
+    expect(lineLevelErrorMessage({ message: 'ROLLOVER_FIRM_NEEDS_DATE: Corn has no need date. Give it a need date before making a line Firm.' }))
+      .toBe('Corn has no need date. Give it a need date before making a line Firm.');
     expect(lineLevelErrorMessage({ message: 'LINE_ALREADY_DRAWN: ZZ Product has already been ordered from this line; its level stays Firm' }))
       .toBe('ZZ Product has already been ordered from this line; its level stays Firm');
   });

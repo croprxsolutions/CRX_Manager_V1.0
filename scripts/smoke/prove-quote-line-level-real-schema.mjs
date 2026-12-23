@@ -175,9 +175,10 @@ try {
     (SELECT row_version FROM public.quotes WHERE id = '${sq}'))`), 'draw 4 from the split booking');
   assert.equal(scalar(`SELECT quote_item_id FROM public.order_items oi JOIN public.orders o ON o.id = oi.order_id WHERE o.quote_id = '${sq}';`), early);
   refused(setLevels(REP, sq, [{ item_id: late, level: 'firm' }, { item_id: early, level: 'maybe' }]), 'LINE_ALREADY_DRAWN', 'bypass in one call');
-  must(setLevels(REP, sq, [{ item_id: late, level: 'firm' }]), 'the other line Firm');
-  refused(setLevels(REP, sq, [{ item_id: early, level: 'maybe' }]), 'LINE_ALREADY_DRAWN', 'bypass in two calls');
-  console.log('[qll] the ordered line keeps its level even after another line of the product goes Firm');
+  // Taha, 23 Dec: making the later line Firm would move the draw onto it (Firm first, latest first), so it is refused.
+  refused(setLevels(REP, sq, [{ item_id: late, level: 'firm' }]), 'LINE_DRAW_WOULD_MOVE', 'a change that moves the draw');
+  assert.equal(scalar(`SELECT string_agg(COALESCE(confidence, '-'), ',') FROM public.quote_items WHERE quote_id = '${sq}';`), '-,-', 'nothing changed');
+  console.log('[qll] the ordered line keeps its level; a change that would move the draw onto another line is refused');
 
   // Short stock: warn with the other grower's name, never block.
   const other = book('other', 'firm', [products[6]]);
@@ -237,25 +238,26 @@ try {
   assert.equal(Number(dupRes.warnings[0].short_by), 5, '20 Firm against 15 on hand');
   console.log('[qll] short-stock warning counts every Firm line of the product on the booking');
 
-  // Rollover keeps the level (Mason rule 9), a line's own level too.
+  // Rollover keeps the section's level (Mason rule 9); next season's lines start at it (Taha, 23 Dec).
   const roll = book('roll', 'maybe', products.slice(0, 3));
   const rids = lineIds(roll);
   must(setLevels(REP, roll, [{ item_id: rids[0], level: 'firm' }, { item_id: rids[1], level: 'none' }]), 'roll levels');
   const rolled = must(rpc(REP, `public.rollover_quote_to_season('${roll}', 2028, '${REP}', '${key('roll')}')`), 'rollover').quote_id;
   assert.equal(scalar(`SELECT string_agg(COALESCE(confidence, '-'), ',' ORDER BY sort_order) FROM public.quote_items WHERE quote_id = '${rolled}';`),
-    'firm,none,-', 'rolled-over lines keep their own levels');
-  assert.equal(scalar(`SELECT count(*) FROM public.quote_section_confidence_changes WHERE quote_id = '${rolled}' AND source = 'rollover' AND item_id IS NOT NULL;`),
-    '2', 'each carried line level has its own history row');
-  console.log('[qll] rollover keeps each line\'s own level');
+    '-,-,-', 'next season\'s lines start at their section\'s level');
+  assert.equal(scalar(`SELECT count(*) FROM public.quote_section_confidence_changes WHERE quote_id = '${rolled}' AND item_id IS NOT NULL;`),
+    '0', 'no line history on the new draft');
+  console.log('[qll] rollover: next season\'s lines start at their section\'s level');
 
-  // Sol r1 HIGH 1: rollover records a line's own Firm, so the successor's first Send compares it with what is left.
-  assert.equal(scalar(`SELECT trim_scale((copied_firm->>'${products[0]}')::numeric) FROM public.quote_rollover_sources WHERE quote_id = '${rolled}';`), '10',
-    'the copied Firm quantity counts the line made Firm in a Maybe section');
-  must(rpc(REP, `public.draw_down_quote('${roll}', '[{"product_id": "${products[0]}", "quantity": 4}]'::jsonb, '${REP}', '${key('draw')}', NULL,
-    (SELECT row_version FROM public.quotes WHERE id = '${roll}'))`), 'draw 4 from last season');
-  refused(rpc(REP, `public.create_quote_version('${rolled}', '${REP}', 'presented', '${key('send')}', (SELECT row_version FROM public.quotes WHERE id = '${rolled}'))`),
-    'ROLLOVER_SOURCE_CHANGED', 'successor holding 10 Firm with 6 left');
-  console.log('[qll] rollover: a line\'s own Firm is recorded; the successor cannot send more Firm than is left');
+  // Sol r1 HIGH 1, r2 HIGH 2: the successor records no line Firm, and a line goes Firm on it before the first Send only
+  // in a section with a need date (that Send checks dates by section).
+  assert.equal(scalar(`SELECT COALESCE(copied_firm->>'${products[0]}', 'none') FROM public.quote_rollover_sources WHERE quote_id = '${rolled}';`), 'none');
+  const rolledLine = lineIds(rolled)[0];
+  psql(`UPDATE public.quote_sections SET needed_by_date = NULL WHERE quote_id = '${rolled}';`);
+  refused(setLevels(REP, rolled, [{ item_id: rolledLine, level: 'firm' }]), 'ROLLOVER_FIRM_NEEDS_DATE', 'Firm line in an undated section of a rolled-over draft');
+  psql(`UPDATE public.quote_sections SET needed_by_date = '2028-05-01' WHERE quote_id = '${rolled}';`);
+  must(setLevels(REP, rolled, [{ item_id: rolledLine, level: 'firm' }]), 'Firm line once the section has a date');
+  console.log('[qll] rolled-over draft: a line goes Firm only in a dated section');
 
   // Sol r1 HIGH 2: a job draw comes off its section's Firm or Maybe lines, never a Just quoting line.
   const jq = book('job', 'maybe', [products[2], products[2]]);
@@ -268,7 +270,9 @@ try {
     INSERT INTO public.job_product_draws (job_id, quote_id, product_id, quantity_drawn) VALUES ('${job}', '${jq}', '${products[2]}', 10);`);
   assert.equal(scalar(`SELECT string_agg(trim_scale(remaining)::text, ',' ORDER BY item_id = '${jNone}' DESC)
     FROM public._booking_line_remaining('${jq}');`), '10,0', 'the job takes the Firm line; the Just quoting line is untouched');
-  console.log('[qll] a job draw comes off the Firm line, not the Just quoting one');
+  // Sol r2 HIGH 4: making the earlier line Maybe would move the job's draw onto it and re-hold the Firm line: refused.
+  refused(setLevels(REP, jq, [{ item_id: jNone, level: 'maybe' }]), 'LINE_DRAW_WOULD_MOVE', 'a change that moves a job draw');
+  console.log('[qll] a job draw comes off the Firm line, not the Just quoting one, and no change moves it');
 
   // Sol r1 HIGH 3: a booking with a Firm line is not expired by the nightly sweep; an all-Maybe one still is.
   const exp = book('exp', 'maybe', [products[2]]);

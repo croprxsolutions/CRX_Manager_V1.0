@@ -3,8 +3,10 @@
 - Before: a booking's level was set per section, so committing to 4 of 8 products meant splitting the section or
   revising the quote.
 - Now each line can be Firm, Maybe or Just quoting on a sent quote, one tap, with no re-send and no price change.
-  Only Firm lines hold stock; moving a line to Maybe releases its hold. A line already ordered from keeps its level.
-  The Purchasing plan, the Firm-first draw order and Roll over follow the line's level.
+  Only Firm lines hold stock; moving a line to Maybe releases its hold. A line already ordered from keeps its level,
+  and a change that would move what is already ordered onto another line is refused.
+  The Purchasing plan and the Firm-first draw order follow the line's level. Roll over gives next season's lines
+  their section's level; set lines again on the new draft before sending.
   A booking with any Firm line is no longer expired by the nightly sweep. Only an admin or the booking's saved rep
   changes levels. The short-stock note uses the warehouse's own balance (prebooked orders count, expired holds don't).
 - Migration `20270502100000_quote_line_level`; proof `prove-quote-line-level-real-schema.mjs`.

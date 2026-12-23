@@ -2403,8 +2403,8 @@ export default function OrderDetail() {
         orderNumber={order.order_number}
         subtitle={`${customer?.farm_name || 'Unknown'} · ${items.length} ${items.length === 1 ? 'product' : 'products'}`}
         defaultShowManufacturer={printDialogDefault ?? true}
-        getSummaryData={() => buildSummaryData(true)}
-        getPickListData={() => buildPickListData(true)}
+        getSummaryData={buildSummaryData}
+        getPickListData={buildPickListData}
       />
 
       <QuickTaskModal

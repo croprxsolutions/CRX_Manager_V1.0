@@ -24,9 +24,9 @@ interface PrintOrderDialogProps {
   subtitle: string;
   /** The Settings value (print_manufacturer_on_orders); the chip starts here on every opening. */
   defaultShowManufacturer: boolean;
-  /** The PDFs' data with manufacturers filled in; read once per opening. */
-  getSummaryData: () => Promise<OrderSummaryData>;
-  getPickListData: () => Promise<PickListData>;
+  /** The PDFs' data, with manufacturers filled in only when asked; read once per opening and chip value. */
+  getSummaryData: (withManufacturer: boolean) => Promise<OrderSummaryData>;
+  getPickListData: (withManufacturer: boolean) => Promise<PickListData>;
 }
 
 /**
@@ -59,19 +59,17 @@ function PrintOptions({ defaultShowManufacturer, getSummaryData, getPickListData
   const [attempt, setAttempt] = useState(0);
   const radios = useRef<Record<DocKind, HTMLButtonElement | null>>({ summary: null, pick: null });
 
-  // Each document's data is read once per opening; the chip and switch only rebuild the PDF.
+  // Each document's data is read once per opening and chip value: a print without the column never waits on
+  // (or fails on) the manufacturer lookup; with it on, a failed lookup refuses rather than print blanks.
   // A failed read is dropped from the cache, so the next rebuild or Download reads again.
-  const dataRef = useRef<{ summary?: Promise<OrderSummaryData>; pick?: Promise<PickListData> }>({});
-  const summaryData = () => {
-    const read = (dataRef.current.summary ??= getSummaryData());
-    read.catch(() => { if (dataRef.current.summary === read) dataRef.current.summary = undefined; });
+  const dataRef = useRef<Record<string, Promise<OrderSummaryData | PickListData> | undefined>>({});
+  const cached = <T extends OrderSummaryData | PickListData>(key: string, get: () => Promise<T>): Promise<T> => {
+    const read = (dataRef.current[key] ??= get()) as Promise<T>;
+    read.catch(() => { if (dataRef.current[key] === read) dataRef.current[key] = undefined; });
     return read;
   };
-  const pickData = () => {
-    const read = (dataRef.current.pick ??= getPickListData());
-    read.catch(() => { if (dataRef.current.pick === read) dataRef.current.pick = undefined; });
-    return read;
-  };
+  const summaryData = () => cached(`summary:${showManufacturer}`, () => getSummaryData(showManufacturer));
+  const pickData = () => cached(`pick:${showManufacturer}`, () => getPickListData(showManufacturer));
 
   useEffect(() => {
     let cancelled = false;

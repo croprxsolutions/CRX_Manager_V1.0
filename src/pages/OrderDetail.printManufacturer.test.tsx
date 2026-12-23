@@ -152,6 +152,8 @@ describe('OrderDetail Print menu (T1.5)', () => {
     const [data, options] = mockDownloadSummary.mock.calls[0];
     expect(options).toEqual({ showManufacturer: on });
     if (on) expect(data.items.map((i: { manufacturer?: string | null }) => i.manufacturer ?? '')).toEqual(['Albaugh', '']);
+    // Off never reads products.manufacturer, so a failed lookup can't block it (Luna r1 MED).
+    if (!on) expect(mockFrom).not.toHaveBeenCalledWith('products');
   });
 
   it.each([
@@ -164,6 +166,8 @@ describe('OrderDetail Print menu (T1.5)', () => {
     const [data, options] = mockDownloadPickList.mock.calls[0];
     expect(options).toEqual({ showManufacturer: on });
     if (on) expect(data.items.map((i: { manufacturer?: string | null }) => i.manufacturer ?? '')).toEqual(['Albaugh', '']);
+    // Off never reads products.manufacturer, so a failed lookup can't block it (Luna r1 MED).
+    if (!on) expect(mockFrom).not.toHaveBeenCalledWith('products');
   });
 
   it('Print with options opens the dialog at the Settings value', async () => {

@@ -28,7 +28,7 @@ const SUMMARY = { order_number: 'ORD-2210', items: [] } as never;
 const PICK = { order_number: 'ORD-2210', items: [] } as never;
 const fakeDoc = { output: () => new Blob(['%PDF']) };
 
-function Harness({ defaultOn = true, getSummaryData = () => Promise.resolve(SUMMARY) }: { defaultOn?: boolean; getSummaryData?: () => Promise<never> }) {
+function Harness({ defaultOn = true, getSummaryData = () => Promise.resolve(SUMMARY) }: { defaultOn?: boolean; getSummaryData?: (withManufacturer: boolean) => Promise<never> }) {
   const [open, setOpen] = useState(false);
   return (
     <>
@@ -46,7 +46,7 @@ function Harness({ defaultOn = true, getSummaryData = () => Promise.resolve(SUMM
   );
 }
 
-function openDialog(defaultOn = true, getSummaryData?: () => Promise<never>) {
+function openDialog(defaultOn = true, getSummaryData?: (withManufacturer: boolean) => Promise<never>) {
   render(<Harness defaultOn={defaultOn} getSummaryData={getSummaryData} />);
   const print = screen.getByRole('button', { name: 'Print' });
   print.focus();
@@ -191,6 +191,30 @@ describe('PrintOrderDialog', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Download PDF' }));
     await waitFor(() => expect(pdf.downloadSummary).toHaveBeenCalledWith(SUMMARY, { showManufacturer: true }));
     expect(read).toHaveBeenCalledTimes(2);
+  });
+
+  // Luna r1 MED: a print without the column must not need the manufacturer lookup.
+  it('with the column off, a failed manufacturer lookup does not block the preview or Download', async () => {
+    const read = vi.fn((withManufacturer: boolean) => (withManufacturer ? Promise.reject(new Error('mfr offline')) : Promise.resolve(SUMMARY)));
+    openDialog(false, read as never);
+    expect(await screen.findByTestId('pdf-preview')).toBeInTheDocument();
+    expect(read).toHaveBeenCalledWith(false);
+    expect(read).not.toHaveBeenCalledWith(true);
+    fireEvent.click(screen.getByRole('button', { name: 'Download PDF' }));
+    await waitFor(() => expect(pdf.downloadSummary).toHaveBeenCalledWith(SUMMARY, { showManufacturer: false }));
+    expect(read).not.toHaveBeenCalledWith(true);
+  });
+
+  it('with the column on and the lookup failed, it refuses: load-failed preview and no download', async () => {
+    const read = vi.fn((withManufacturer: boolean) => (withManufacturer ? Promise.reject(new Error('mfr offline')) : Promise.resolve(SUMMARY)));
+    openDialog(false, read as never);
+    await screen.findByTestId('pdf-preview');
+    fireEvent.click(chip());
+    expect(await screen.findByText('The PDF could not be built')).toBeInTheDocument();
+    expect(read).toHaveBeenCalledWith(true);
+    fireEvent.click(screen.getByRole('button', { name: 'Download PDF' }));
+    await waitFor(() => expect(toast).toHaveBeenCalledWith('error', 'Failed to generate PDF'));
+    expect(pdf.downloadSummary).not.toHaveBeenCalled();
   });
 
   it("hides the old preview while the new one builds, so it can't be read under the new choice", async () => {

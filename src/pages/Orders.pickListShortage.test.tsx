@@ -238,6 +238,9 @@ describe('Orders bulk prints follow the Order printing setting (T1.5)', () => {
     expect(mockDownloadPickList.mock.calls[0][1]).toEqual({ showManufacturer: on });
     const [pickList] = mockDownloadPickList.mock.calls[0][0] as PickListData[];
     if (on) expect(pickList.items.map((i) => i.manufacturer)).toEqual(['Albaugh', 'Albaugh']);
+    // Off never reads products.manufacturer, so a failed lookup can't block it (Luna r1 MED).
+    if (!on) expect(mockFrom).not.toHaveBeenCalledWith('products');
+    else expect(mockFrom).toHaveBeenCalledWith('products');
   });
 
   it.each([
@@ -251,6 +254,9 @@ describe('Orders bulk prints follow the Order printing setting (T1.5)', () => {
     expect(mockDownloadSummaries.mock.calls[0][1]).toEqual({ showManufacturer: on });
     const [summary] = mockDownloadSummaries.mock.calls[0][0] as { items: { manufacturer?: string | null }[] }[];
     if (on) expect(summary.items.map((i) => i.manufacturer)).toEqual(['Albaugh', 'Albaugh']);
+    // Off never reads products.manufacturer, so a failed lookup can't block it (Luna r1 MED).
+    if (!on) expect(mockFrom).not.toHaveBeenCalledWith('products');
+    else expect(mockFrom).toHaveBeenCalledWith('products');
   });
 
   it('a failed setting read prints with the column and warns', async () => {

@@ -9,7 +9,7 @@ BEGIN
   IF NOT EXISTS (
     SELECT 1 FROM pg_catalog.pg_policies
     WHERE schemaname = 'public' AND tablename = 'app_settings' AND policyname = 'settings_select'
-      AND md5(qual) = '02e48b8ecaa61269ad37c52fcc01a1ba'
+      AND md5(qual) = 'e07813a26b4e044f05ab0c307f85d019'
   ) THEN
     RAISE EXCEPTION 'PRINT_MFR_SETTING_READ_REVERSE_PREFLIGHT: the installed policy is not the 20270502200000 one; nothing to reverse';
   END IF;

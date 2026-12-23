@@ -1,6 +1,6 @@
 -- Rolled-back proof for 20270502200000_print_manufacturer_setting_readable (T1.5): with print_manufacturer_on_orders
--- = 'false', every active role present (sales rep required; driver, applicator and office when one exists) reads
--- 'false'; none of them reads a non-listed key (auto_draft_invoice_on_job_completion); anon reads nothing; admin reads
+-- = 'false', every active staff role present (sales rep required; driver, applicator and office when one exists)
+-- reads 'false'; an active entity-recipient login (when one exists) reads no row; none of them reads a non-listed key (auto_draft_invoice_on_job_completion); anon reads nothing; admin reads
 -- both; a sales rep's UPDATE changes 0 rows. The terminal exception rolls back the setting rows it wrote.
 -- Container proof (red before, green after, inactive profile, rep INSERT, reverse): prove-print-manufacturer-setting-readable-real-schema.mjs.
 
@@ -33,6 +33,15 @@ BEGIN
       RESET ROLE; RAISE EXCEPTION 'SMOKE_FAIL: % read the non-listed key auto_draft_invoice_on_job_completion', v_role;
     END IF;
     RESET ROLE;
+  END LOOP;
+
+  -- Staff roles only: an active entity-recipient login reads no settings row at all (20270311020000).
+  FOR v_uid IN SELECT id FROM public.profiles WHERE is_active AND role = 'entity_recipient' ORDER BY created_at LIMIT 1 LOOP
+    PERFORM set_config('request.jwt.claims', json_build_object('sub', v_uid, 'role', 'authenticated')::text, true);
+    SET LOCAL ROLE authenticated;
+    SELECT count(*) INTO v_n FROM public.app_settings;
+    RESET ROLE;
+    IF v_n <> 0 THEN RAISE EXCEPTION 'SMOKE_FAIL: an entity-recipient login read % setting row(s)', v_n; END IF;
   END LOOP;
 
   -- Writes stay admin only.

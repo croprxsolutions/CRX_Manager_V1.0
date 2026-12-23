@@ -10,8 +10,8 @@
  *   AUTOCOMMIT / EXTRA POLICY / RLS OFF: the file refuses at its preflight and changes nothing.
  *   APPLY:         POSTFLIGHT_OK; a second apply is refused by the preflight (md5 pin).
  *   AFTER (green): sales rep, driver, applicator and office read 'false'; nobody but admin reads a non-listed key
- *                  (auto_draft_invoice_on_job_completion); every other key each role reads is unchanged; an inactive
- *                  profile and anon read nothing; admin unchanged; a rep's UPDATE changes 0 rows and INSERT is refused.
+ *                  (auto_draft_invoice_on_job_completion); every other key each role reads is unchanged; an active
+ *                  entity-recipient login, an inactive profile of each staff role and anon read nothing; admin unchanged; a rep's UPDATE changes 0 rows and INSERT is refused.
  *   SMOKE:         smoke-print-manufacturer-setting-readable.sql fails before the apply and passes (rolled back) after.
  *   REVERSE:       the -reverse.sql script restores the old qual and the rep reads no row again.
  *
@@ -34,6 +34,8 @@ const KEY = 'print_manufacturer_on_orders';
 const UNLISTED = 'auto_draft_invoice_on_job_completion';
 const OFFICE = id('b5');
 const INACTIVE_REP = id('b6');
+const RECIPIENT = id('b7');
+const INACTIVE = { rep: INACTIVE_REP, driver: id('b8'), applicator: id('b9'), office: id('ba') };
 
 const asUser = (uid, sql) => `BEGIN; ${claims(uid)} SET LOCAL ROLE authenticated; ${sql} ROLLBACK;`;
 const valueFor = (uid, key) => scalar(asUser(uid, `SELECT coalesce((SELECT setting_value FROM public.app_settings WHERE setting_key = '${key}'), '<none>');`));
@@ -58,15 +60,20 @@ try {
   seedUsers();
   psql(`INSERT INTO auth.users (id, email, raw_user_meta_data) VALUES
     ('${OFFICE}', 'pmsr-office@example.invalid', '{"full_name":"[PMSR] Office","role":"office"}'::jsonb),
-    ('${INACTIVE_REP}', 'pmsr-inactive@example.invalid', '{"full_name":"[PMSR] Inactive rep","role":"sales_rep"}'::jsonb);
+    ('${RECIPIENT}', 'pmsr-recipient@example.invalid', '{"full_name":"[PMSR] Entity recipient","role":"entity_recipient"}'::jsonb),
+    ('${INACTIVE.rep}', 'pmsr-inactive-rep@example.invalid', '{"full_name":"[PMSR] Inactive rep","role":"sales_rep"}'::jsonb),
+    ('${INACTIVE.driver}', 'pmsr-inactive-driver@example.invalid', '{"full_name":"[PMSR] Inactive driver","role":"driver"}'::jsonb),
+    ('${INACTIVE.applicator}', 'pmsr-inactive-applicator@example.invalid', '{"full_name":"[PMSR] Inactive applicator","role":"applicator"}'::jsonb),
+    ('${INACTIVE.office}', 'pmsr-inactive-office@example.invalid', '{"full_name":"[PMSR] Inactive office","role":"office"}'::jsonb);
     INSERT INTO public.app_settings (setting_key, setting_value) VALUES ('${KEY}', 'false'), ('${UNLISTED}', 'true'), ('company_name', 'ZZ Test Farms (fake)')
       ON CONFLICT (setting_key) DO UPDATE SET setting_value = EXCLUDED.setting_value;`);
-  psql(`SET session_replication_role = replica; UPDATE public.profiles SET is_active = false WHERE id = '${INACTIVE_REP}';`, { user: 'supabase_admin' });
-  assert.equal(scalar(`SELECT string_agg(role || ':' || is_active, ',' ORDER BY role) FROM public.profiles WHERE id IN ('${OFFICE}', '${INACTIVE_REP}');`),
-    'office:true,sales_rep:false');
+  psql(`SET session_replication_role = replica; UPDATE public.profiles SET is_active = false WHERE id IN ('${Object.values(INACTIVE).join("','")}');`, { user: 'supabase_admin' });
+  assert.equal(scalar(`SELECT string_agg(role || ':' || is_active, ',' ORDER BY role, is_active) FROM public.profiles WHERE id IN ('${OFFICE}', '${RECIPIENT}', '${Object.values(INACTIVE).join("','")}');`),
+    'applicator:false,driver:false,entity_recipient:true,office:false,office:true,sales_rep:false');
 
   const oldMd5 = qualMd5();
   console.log(`[pin] settings_select qual md5 before: ${oldMd5}`);
+  assert.equal(valueFor(RECIPIENT, KEY), '<none>');
   assert.equal(OLD_PIN, oldMd5, 'the migration preflight must pin the replayed 20270311020000 qual');
 
   // BEFORE (red): no non-admin role reads the key, so their prints fell back to ON.
@@ -97,7 +104,6 @@ try {
   assert.equal(applied.status, 0, applied.out); assert.match(applied.out, /POSTFLIGHT_OK/);
   const newMd5 = qualMd5();
   console.log(`[pin] settings_select qual md5 after: ${newMd5}`);
-  assert.equal(NEW_PIN, newMd5, 'the reverse script must pin the applied qual');
   const again = applyFile(MIGRATION, 'again.sql');
   assert.notEqual(again.status, 0); assert.match(again.out, /PRINT_MFR_SETTING_READ_PRECHECK_FAIL/);
   console.log('[apply] POSTFLIGHT_OK; a second apply is refused');
@@ -111,15 +117,20 @@ try {
     const plus = keysBefore[k].split(',').filter(Boolean).concat(KEY).filter((v, i, a) => a.indexOf(v) === i).sort().join(',');
     assert.equal(keysFor(uid), plus, `${k}: only the new key is added`);
   }
-  assert.equal(valueFor(INACTIVE_REP, KEY), '<none>');
-  assert.equal(keysFor(INACTIVE_REP), '');
+  // Staff roles only: an active entity-recipient login still reads no settings row at all (20270311020000).
+  assert.equal(valueFor(RECIPIENT, KEY), '<none>', 'an entity-recipient login must not read the key');
+  assert.equal(keysFor(RECIPIENT), '');
+  for (const [k, uid] of Object.entries(INACTIVE)) {
+    assert.equal(valueFor(uid, KEY), '<none>', `inactive ${k}`);
+    assert.equal(keysFor(uid), '', `inactive ${k}`);
+  }
   const anon = docker(['exec', '-i', NAME, 'psql', '-U', 'postgres', '-d', 'postgres', '-X', '-q', '-A', '-t'],
     { input: `BEGIN; SET LOCAL ROLE anon; SELECT count(*) FROM public.app_settings; ROLLBACK;`, allowFailure: true });
   // anon has no SELECT grant on app_settings at all; either way it reads no row.
   assert.ok(/permission denied for table app_settings/.test(anon.stderr) || anon.stdout.trim() === '0', `anon must read nothing: ${anon.stdout}${anon.stderr}`);
   assert.equal(smoke(), 'SMOKE_PASS_ROLLBACK');
   console.log('[after] smoke-print-manufacturer-setting-readable.sql: SMOKE_PASS_ROLLBACK');
-  console.log('[after] rep, driver, applicator and office read false; unlisted key still admin only; other keys unchanged; inactive and anon read nothing');
+  console.log('[after] rep, driver, applicator and office read false; unlisted key still admin only; other keys unchanged; entity recipient, every inactive role and anon read nothing');
 
   // Writes stay admin only.
   assert.equal(scalar(asUser(USERS.rep, `WITH u AS (UPDATE public.app_settings SET setting_value = 'true' WHERE setting_key = '${KEY}' RETURNING 1) SELECT count(*) FROM u;`)), '0');
@@ -129,6 +140,8 @@ try {
   assert.equal(scalar(asUser(USERS.admin, `WITH u AS (UPDATE public.app_settings SET setting_value = 'true' WHERE setting_key = '${KEY}' RETURNING 1) SELECT count(*) FROM u;`)), '1');
   assert.equal(valueFor(USERS.admin, KEY), 'false', 'the admin update rolled back');
   console.log('[writes] a rep UPDATE changes 0 rows, a rep INSERT is refused by RLS, an admin UPDATE changes 1 row');
+
+  assert.equal(NEW_PIN, newMd5, 'the reverse script must pin the applied qual');
 
   // REVERSE (and mutation check: without the branch the rep reads nothing again).
   const rev = applyFile(REVERSE, 'reverse.sql');

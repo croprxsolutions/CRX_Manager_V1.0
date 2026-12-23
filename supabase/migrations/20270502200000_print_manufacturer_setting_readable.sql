@@ -1,13 +1,15 @@
--- Migration: every active profile can read the order printing setting (T1.5)
+-- Migration: every active staff role can read the order printing setting (T1.5)
 -- STATUS: LOCAL CANDIDATE — NOT APPLIED
 -- Record: docs/reference/migrations.d/20270502200000_print_manufacturer_setting_readable.md
 --
 -- WHAT: settings_select (20270311020000) lets non-admins read only the keys listed for their role, so a sales rep,
 --   driver, applicator or office user printing an order summary or pick list got no 'print_manufacturer_on_orders'
 --   row and the app fell back to ON, even when the admin had turned the column off. One more branch inside the
---   active-profile group makes this one key readable by every active profile.
--- BEHAVIOR: an active profile of any role reads 'print_manufacturer_on_orders'; every other key reads exactly as
---   before; inactive profiles and anon still read nothing; admin unchanged.
+--   active-profile group makes this one key readable by the staff roles: sales rep, driver, applicator, office
+--   (admin already reads every key).
+-- BEHAVIOR: an active sales rep, driver, applicator or office user reads 'print_manufacturer_on_orders'; every
+--   other key reads exactly as before; entity-recipient logins, inactive profiles and anon still read nothing;
+--   admin unchanged.
 -- NOT CHANGED: settings_insert / settings_update (admin only), grants, data, functions. The rest of the USING
 --   expression is the 20270311020000 one, re-emitted unchanged.
 -- ROLLBACK: scripts/smoke/20270502200000_print_manufacturer_setting_readable-reverse.sql restores the 20270311020000
@@ -73,7 +75,10 @@ ALTER POLICY settings_select ON public.app_settings
           'post_application_notice_template'
         )
       )
-      OR setting_key = 'print_manufacturer_on_orders'
+      OR (
+        ((SELECT public.is_sales_rep()) OR (SELECT public.is_driver()) OR (SELECT public.is_applicator()) OR (SELECT public.is_office()))
+        AND setting_key = 'print_manufacturer_on_orders'
+      )
     )
   );
 
@@ -91,7 +96,7 @@ BEGIN
     WHERE schemaname = 'public' AND tablename = 'app_settings' AND policyname = 'settings_select'
       AND cmd = 'SELECT' AND permissive = 'PERMISSIVE' AND roles = ARRAY['authenticated']::name[]
       AND qual LIKE ALL (ARRAY['%is_active_profile()%', '%is_admin()%', '%is_sales_rep()%', '%is_driver()%',
-        '%is_applicator()%', '%print_manufacturer_on_orders%',
+        '%is_applicator()%', '%is_office()%', '%print_manufacturer_on_orders%',
         '%company_name%', '%company_phone%', '%company_email%', '%company_address%',
         '%label_rate_guardrail_mode%', '%applicator_print_options%', '%applicator_sheet_custom%',
         '%default_tier%', '%default_quote_valid_days%', '%booking_timing_windows%', '%sales_tax_rate%',

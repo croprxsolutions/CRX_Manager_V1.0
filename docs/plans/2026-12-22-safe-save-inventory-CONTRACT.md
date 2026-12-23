@@ -47,7 +47,7 @@ One migration, after the trial's. No table, column, policy, scheduled job or fla
 - A release answered `already_released` carries no id, so the page adds the hold it asked about before handing the reply to the hook. That answer writes nothing and stores no receipt; if it is lost, **Try again** gets it again.
 - **Try again** on a delete first reads the row, under the same lock as the send.
   - Same quantity as the person confirmed, or no row: the same request is sent again, and the database answers with its receipt or its refusal.
-  - Another quantity: nothing is sent, the line ends with a message that stays until dismissed, and stock reloads so that a new delete shows the new quantity.
+  - Another quantity: nothing is sent, a message says so and stays until dismissed, and the line stays until stock has reloaded, so that a new delete shows the new quantity.
   - The read fails: nothing is sent and the line stays.
 
 ## State and failure

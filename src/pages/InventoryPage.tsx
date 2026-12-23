@@ -1584,7 +1584,7 @@ export default function InventoryPage() {
   const holdPickerProducts = createHoldIntent.isIntentLocked ? filteredProducts : filteredProducts.filter((product) => product.is_active);
 
   // First in both views, so React keeps the lines (and their requests) while the page swaps between them.
-  const stockActionLines = <StockActionLines actions={stockActions} userId={profile?.id ?? ''} onEnd={endStockAction} />;
+  const stockActionLines = <StockActionLines actions={stockActions} userId={profile?.id ?? ''} onEnd={endStockAction} reloadStock={fetchInventory} />;
 
   if (loading) {
     return (

@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import Button from '../ui/Button';
 import { useToast } from '../ui/Toast';
 import { refusalText, useSafeSave, type SafeSaveOutcome, type SafeSaveRequest } from '../../hooks/useSafeSave';
-import { supabase } from '../../lib/db';
+import { assertRpcResult, supabase } from '../../lib/db';
 import { Sentry } from '../../lib/sentry';
 
 /**
@@ -50,9 +50,10 @@ function buildRequest(action: StockAction, userId: string): Pick<SafeSaveRequest
     content: args,
     send: async (key, signal) => {
       const { data, error } = await supabase.rpc('release_inventory_hold', { ...args, p_idempotency_key: key }).abortSignal(signal);
+      if (error) return { data: null, error };
+      const reply = assertRpcResult<object>(data, 'release_inventory_hold');
       // This answer names no hold, and an answer without the record's id counts as unclear.
-      const named = !error && isAlreadyReleased(data) ? { ...(data as object), hold_id: action.recordId } : data;
-      return { data: named, error };
+      return { data: isAlreadyReleased(reply) ? { ...reply, hold_id: action.recordId } : reply, error: null };
     },
   };
 }
@@ -70,8 +71,8 @@ async function readBeforeRepeat(inventoryId: string, quantity: number): Promise<
   }
 }
 
-function StockActionLine({ action, userId, onEnd }: {
-  action: StockAction; userId: string; onEnd: (lineId: string, settled: boolean) => void;
+function StockActionLine({ action, userId, onEnd, reloadStock }: {
+  action: StockAction; userId: string; onEnd: (lineId: string, settled: boolean) => void; reloadStock: () => Promise<void>;
 }) {
   const { toast } = useToast();
   const words = WORDS[action.kind];
@@ -119,18 +120,22 @@ function StockActionLine({ action, userId, onEnd }: {
       readingRef.current = true;
       setReading(true);
       const found = await readBeforeRepeat(action.recordId, action.quantity);
-      readingRef.current = false;
       if (!shownRef.current) return;
-      setReading(false);
       if (found === 'unread') {
+        readingRef.current = false;
+        setReading(false);
         toast('error', `The stock for ${action.label} could not be checked, so nothing was sent. Try again in a moment.`);
         return;
       }
       if (found === 'changed') {
         toast('error', `${action.label}: the quantity has changed since you confirmed the delete, so it was not sent again. Check the inventory list before you delete it.`, { sticky: true });
-        onEnd(action.lineId, true);
+        // The item cannot be deleted again while its line is here, so the next delete starts from the new quantity.
+        await reloadStock();
+        if (shownRef.current) onEnd(action.lineId, false);
         return;
       }
+      readingRef.current = false;
+      setReading(false);
     }
     settle(await retry());
   };
@@ -158,16 +163,16 @@ function StockActionLine({ action, userId, onEnd }: {
   );
 }
 
-/** `onEnd`: the line is finished. `settled` is false when the person dismissed it without an answer. */
-export default function StockActionLines({ actions, userId, onEnd }: {
-  actions: StockAction[]; userId: string; onEnd: (lineId: string, settled: boolean) => void;
+/** `onEnd`: the line is finished. `settled` is true when the lists behind it have to be read again. */
+export default function StockActionLines({ actions, userId, onEnd, reloadStock }: {
+  actions: StockAction[]; userId: string; onEnd: (lineId: string, settled: boolean) => void; reloadStock: () => Promise<void>;
 }) {
   return (
     // Always on the page, so a screen reader announces a line that appears or changes inside it.
     <div role="status">
       {actions.length > 0 && (
         <ul aria-label="Stock changes in progress" className="mb-4 space-y-2">
-          {actions.map((action) => <StockActionLine key={action.lineId} action={action} userId={userId} onEnd={onEnd} />)}
+          {actions.map((action) => <StockActionLine key={action.lineId} action={action} userId={userId} onEnd={onEnd} reloadStock={reloadStock} />)}
         </ul>
       )}
     </div>

@@ -173,7 +173,6 @@ const ALLOWED_REASONS: Record<string, Reason[]> = {
   'src/pages/CycleCounts.tsx': ['throw-on-error', 'recovery'],
   // Each binding-rejection reset is the intent/actor form (replay-binding batch 2,
   // 20261016140000) inside an `if (error)` branch — verified in source, not asserted.
-  'src/pages/InventoryPage.tsx': ['recovery'],
   'src/components/receiving/ReceivingLogPanel.tsx': ['recovery'],
   // Replay-binding batch 1 (20261016060000): each is `if (getIdempotencyBindingRejection(error))
   // <key>.resetKey();` inside the `if (error)` branch that then rethrows. Invoices.tsx and

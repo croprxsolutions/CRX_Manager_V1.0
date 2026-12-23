@@ -480,8 +480,10 @@ function unpostedCases() {
   assert.equal(state(c.adminUnposted), 'cancelled/cancelled');
   for (const i of c.adminUnposted.invs) assert.match(invState(i), /^cancelled:0:0:0:0:0$/);
   assert.equal(auditTotal(c.adminUnposted.invs[1]), '910/-910');
-  // 13. a rep, an unposted invoice, but the order stays open: the old path, not blocked, money untouched.
-  committed(cancel(c.repOpenUn.del, REPA, 'k-rep-open-un'), REPA);
+  // 13. a rep, an unposted invoice, the order stays open: refused too (Mason, 2026-12-22: both paths); an admin may, money untouched.
+  refusedProbe(cancel(c.repOpenUn.del, REPA, 'k-rep-open-un'), /DELIVERY_CANCEL_UNPOSTED_ADMIN_ONLY/, REPA);
+  assert.equal(invState(c.repOpenUn.inv), 'unposted:1400:0:0:0:0');
+  committed(cancel(c.repOpenUn.del, ADMIN, 'k-admin-open-un'), ADMIN);
   assert.equal(invState(c.repOpenUn.inv), 'cancelled:1400:0:0:0:0');
   // 15. the same bulk cancel by a rep cannot get around the rule by cancelling the open-order sibling first: refused as a whole, nothing saved.
   refusedProbe(bulk([id('fc'), c.repBatchUn.del], REPA, 'k-rep-batch-un'), /DELIVERY_CANCEL_UNPOSTED_ADMIN_ONLY/, REPA);
@@ -499,7 +501,7 @@ function unpostedCases() {
   committed(cancel(c.repOtherInv.del, ADMIN, 'k-other-inv-admin'), ADMIN);
   assert.equal(invState(c.repOtherInv.inv), 'cancelled:0:0:0:0:0');
   console.log('[case 14] a rep is refused when the draft belongs to another rep (nothing saved); an admin may cancel it');
-  console.log('[cases 10-13] a rep is refused (single and bulk, nothing saved) when the cancel closes the order and an invoice is unposted; an admin is allowed; an open order is unchanged');
+  console.log('[cases 10-13] a rep is refused (single and bulk, nothing saved) when the cancel closes the order and an invoice is unposted; an admin is allowed; the same refusal when the order stays open');
 }
 
 function messageCase() {

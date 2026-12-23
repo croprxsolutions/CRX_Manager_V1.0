@@ -54,7 +54,7 @@ import { downloadOrderSummaryPdf } from '../lib/orderSummaryPdf';
 import { downloadPickListPdf } from '../lib/orderPickListPdf';
 import { loadManufacturerByProduct, loadPrintManufacturer, PRINT_SETTING_READ_FAILED, PRINT_SETTING_READ_FAILED_DIALOG } from '../lib/orderPrintOptions';
 import PrintOrderDialog from '../components/orders/PrintOrderDialog';
-import { pickListStock, sumNeedByProduct } from '../lib/inventoryShortage';
+import { liveOrderStatus, pickListStock, sumNeedByProduct } from '../lib/inventoryShortage';
 import { buildInvoicePostTargets } from '../lib/invoiceBatchPosting';
 import { postInvoiceTarget } from '../lib/invoicePostVersion';
 import type { OrderSummaryData } from '../lib/orderSummaryPdf';
@@ -593,7 +593,9 @@ export default function OrderDetail() {
     // Fetch customer addresses + inventory in parallel. Every row is read, page by
     // page: one request stops at the server's row cap, and a product past it would
     // print as out of stock (Goal 4 M62).
-    const [addrRes, invRes, manufacturers] = await Promise.all([
+    // The order's status and its lines' quantities are read with the stock: the page state may predate a
+    // delivery or a cancel that moved the reservation (Sol r1 re-review).
+    const [addrRes, invRes, manufacturers, statusRes, linesRes] = await Promise.all([
       fetchAllRows((from, to) => supabase
         .from('customer_addresses')
         .select('*', { count: 'exact' })
@@ -607,10 +609,26 @@ export default function OrderDetail() {
         .order('id')
         .range(from, to)),
       manufacturersFor(withManufacturer),
+      supabase.from('orders').select('status, deleted_at').eq('id', order.id).maybeSingle(),
+      fetchAllRows<{ id: string; total_units_needed: number; quantity_delivered: number; quantity_remaining: number }>((from, to) => supabase
+        .from('order_items')
+        .select('id, total_units_needed, quantity_delivered, quantity_remaining', { count: 'exact' })
+        .eq('order_id', order.id)
+        .order('id')
+        .range(from, to)),
     ]);
     // A pick list printed from part of the stock would flag false shortages.
     if (invRes.error) throw new Error(`Stock could not be loaded: ${invRes.error.message}`);
     if (addrRes.error) throw new Error(`Customer addresses could not be loaded: ${addrRes.error.message}`);
+    if (statusRes.error) throw new Error(`Order status could not be loaded: ${statusRes.error.message}`);
+    if (linesRes.error) throw new Error(`Order lines could not be loaded: ${linesRes.error.message}`);
+    const orderStatus = liveOrderStatus(statusRes.data ?? undefined);
+    // ponytail: names and units come from the page; a line deleted since is dropped, one added since is not printed.
+    const freshLines = new Map((linesRes.data || []).map((l) => [l.id, l]));
+    const printItems = items.flatMap((it) => {
+      const fresh = freshLines.get(it.id);
+      return fresh ? [{ ...it, total_units_needed: Number(fresh.total_units_needed), quantity_delivered: Number(fresh.quantity_delivered), quantity_remaining: Number(fresh.quantity_remaining) }] : [];
+    });
 
     // Build inventory map
     const invMap: Record<string, { available: number; prebooked: number }> = {};
@@ -628,7 +646,7 @@ export default function OrderDetail() {
     // See src/lib/inventoryShortage.ts.
     const remainingByProduct: Record<string, number> = {};
     for (const need of sumNeedByProduct(
-      items.map((it) => ({
+      printItems.map((it) => ({
         productId: it.product_id,
         label: it.product_name,
         quantity: Number(it.quantity_remaining),
@@ -656,9 +674,9 @@ export default function OrderDetail() {
       contact_name: customer.contact_name || null,
       phone: customer.phone || null,
       delivery_addresses: addresses,
-      items: items.map((it) => {
+      items: printItems.map((it) => {
         // F15: prebooked already holds this order's own remaining; see pickListStock.
-        const stock = pickListStock(invMap[it.product_id], remainingByProduct[it.product_id] ?? Number(it.quantity_remaining), order.status);
+        const stock = pickListStock(invMap[it.product_id], remainingByProduct[it.product_id] ?? Number(it.quantity_remaining), orderStatus);
         return {
           product_id: it.product_id,
           product_name: it.product_name,

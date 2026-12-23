@@ -130,6 +130,14 @@ export function findShortDeliveries(
  */
 const RESERVING_ORDER_STATUSES = new Set(['confirmed', 'partially_fulfilled']);
 
+/**
+ * The status to pass to pickListStock, from the order row read at print time (with the stock), never from
+ * a list or page loaded earlier (Sol r1 re-review). A deleted or unreadable order holds nothing.
+ */
+export function liveOrderStatus(row: { status: string; deleted_at: string | null } | undefined): string {
+  return row && !row.deleted_at ? row.status : 'not_holding';
+}
+
 export function pickListStock(
   stock: { available: number; prebooked: number } | undefined,
   ownRemaining: number,

@@ -36,7 +36,7 @@ const { mockFrom, mockRpc, mockToast, mockDownloadPickList, mockDownloadSummarie
     notes: null,
     program_notes: null,
   },
-  tables: { data: {} as Record<string, unknown[]> },
+  tables: { data: {} as Record<string, unknown[]>, failing: new Set<string>() },
 }));
 
 vi.mock('../lib/db', () => ({
@@ -119,8 +119,9 @@ function serveTables() {
     const chain = buildChain({ data: rows, error: null });
     // The page reads every row page by page; serve each .range() as a slice so
     // the read ends on an empty page however many times the table is asked.
-    chain.range = vi.fn((from: number, to: number) =>
-      Promise.resolve({ data: rows.slice(from, to + 1), error: null }));
+    chain.range = vi.fn((from: number, to: number) => Promise.resolve(tables.failing.has(table)
+      ? { data: null, error: new Error(`${table} read failed`) }
+      : { data: rows.slice(from, to + 1), error: null }));
     // A single-row read (the Order printing setting): the first row or none.
     chain.maybeSingle = vi.fn(() => Promise.resolve({ data: rows[0] ?? null, error: null }));
     return chain;
@@ -143,8 +144,10 @@ async function printPickList(): Promise<PickListData[]> {
 describe('Orders pick list — shortage across tier-split lines', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    tables.failing.clear();
     tables.data = {
-      orders: [],
+      // The click-time status read (Sol r1 re-review B1): the order still holds its reservation.
+      orders: [{ id: 'order-1', status: 'confirmed', deleted_at: null }],
       order_items: tierSplitLines(),
       customers: [{
         id: 'customer-1', farm_name: 'Tier Farm',
@@ -203,18 +206,35 @@ describe('Orders pick list — shortage across tier-split lines', () => {
   });
 
   it('Sol r1: a cancelled order holds no reservation, so stock reserved for another order is not its own', async () => {
-    // Quick Delivery cancelled: the order is cancelled, its 12 released; 12 on hand all reserved for another order.
-    selectedOrder.status = 'cancelled';
+    // Quick Delivery cancelled after the list loaded: the row still says confirmed, the click-time read says cancelled.
+    expect(selectedOrder.status).toBe('confirmed');
+    tables.data.orders = [{ id: 'order-1', status: 'cancelled', deleted_at: null }];
     tables.data.inventory = [
       { product_id: 'product-1', quantity_available: 12, quantity_prebooked: 12 },
     ];
-    try {
-      const [pickList] = await printPickList();
-      expect(pickList.items.map((i) => i.inventory_available)).toEqual([0, 0]);
-      expect(pickList.items.map((i) => i.quantity_short)).toEqual([12, 12]);
-    } finally {
-      selectedOrder.status = 'confirmed';
-    }
+    const [pickList] = await printPickList();
+    expect(pickList.items.map((i) => i.inventory_available)).toEqual([0, 0]);
+    expect(pickList.items.map((i) => i.quantity_short)).toEqual([12, 12]);
+  });
+
+  it('Sol r1 re-review: a deleted order holds no reservation either', async () => {
+    tables.data.orders = [{ id: 'order-1', status: 'confirmed', deleted_at: '2026-12-24T00:00:00Z' }];
+    tables.data.inventory = [
+      { product_id: 'product-1', quantity_available: 12, quantity_prebooked: 12 },
+    ];
+    const [pickList] = await printPickList();
+    expect(pickList.items.map((i) => i.inventory_available)).toEqual([0, 0]);
+  });
+
+  it('Sol r1 re-review: a failed status read refuses the print instead of using the list row', async () => {
+    tables.failing.add('orders');
+    tables.data.inventory = [
+      { product_id: 'product-1', quantity_available: 12, quantity_prebooked: 12 },
+    ];
+    serveTables();
+    fireEvent.click(await screen.findByRole('button', { name: /Print Pick Lists/i }));
+    await waitFor(() => expect(mockToast).toHaveBeenCalledWith('error', 'orders read failed'));
+    expect(mockDownloadPickList).not.toHaveBeenCalled();
   });
 
   it('still counts prebooked stock against the combined need', async () => {
@@ -232,8 +252,10 @@ describe('Orders pick list — shortage across tier-split lines', () => {
 describe('Orders bulk prints follow the Order printing setting (T1.5)', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    tables.failing.clear();
     tables.data = {
-      orders: [],
+      // The click-time status read (Sol r1 re-review B1): the order still holds its reservation.
+      orders: [{ id: 'order-1', status: 'confirmed', deleted_at: null }],
       order_items: tierSplitLines(),
       customers: [{ id: 'customer-1', farm_name: 'ZZ Test Farms (fake)', contact_name: null, phone: null, billing_address: null }],
       customer_addresses: [],

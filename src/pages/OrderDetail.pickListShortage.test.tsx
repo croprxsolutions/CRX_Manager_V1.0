@@ -24,6 +24,7 @@ const { mockFrom, mockRpc, mockToast, mockDownloadPickList, tables } = vi.hoiste
   tables: {
     lists: {} as Record<string, unknown[]>,
     singles: {} as Record<string, unknown>,
+    failing: new Set<string>(),
   },
 }));
 
@@ -32,7 +33,7 @@ const { mockFrom, mockRpc, mockToast, mockDownloadPickList, tables } = vi.hoiste
  * the header and again as a list for the field picker — so the chain has to
  * answer each shape correctly or an unrelated list read explodes mid-test.
  */
-function buildChain(list: unknown[], single: unknown): Record<string, unknown> {
+function buildChain(list: unknown[], single: unknown, failing = false): Record<string, unknown> {
   const self: Record<string, unknown> = {};
   const method = (..._args: unknown[]) => self;
   for (const m of [
@@ -42,7 +43,7 @@ function buildChain(list: unknown[], single: unknown): Record<string, unknown> {
     'csv', 'returns', 'textSearch', 'overlaps', 'abortSignal',
   ]) self[m] = method;
   const settle = (data: unknown) => {
-    const promise = Promise.resolve({ data, error: null });
+    const promise = Promise.resolve(failing ? { data: null, error: new Error('read failed') } : { data, error: null });
     return {
       then: promise.then.bind(promise),
       catch: promise.catch.bind(promise),
@@ -114,11 +115,13 @@ function tierSplitLines() {
   ];
 }
 
-async function printPickList(): Promise<PickListData> {
+/** `afterLoad` changes what the database holds after the page loaded and before the click. */
+async function printPickList(afterLoad?: () => void): Promise<PickListData> {
   mockFrom.mockImplementation((table: string) =>
     buildChain(
       (tables.lists[table] ?? []) as unknown[],
       tables.singles[table] ?? null,
+      tables.failing.has(table),
     ));
 
   render(
@@ -128,6 +131,7 @@ async function printPickList(): Promise<PickListData> {
   );
 
   fireEvent.click(await screen.findByRole('button', { name: 'Print' }));
+  afterLoad?.();
   fireEvent.click(screen.getByRole('menuitem', { name: 'Pick list PDF' }));
   await waitFor(() => expect(mockDownloadPickList).toHaveBeenCalled());
   return mockDownloadPickList.mock.calls[0][0] as PickListData;
@@ -136,6 +140,7 @@ async function printPickList(): Promise<PickListData> {
 describe('OrderDetail pick list — shortage across tier-split lines', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    tables.failing.clear();
     tables.lists = { order_items: tierSplitLines(), customer_addresses: [], inventory: [] };
     tables.singles = {
       orders: ORDER,
@@ -202,10 +207,37 @@ describe('OrderDetail pick list — shortage across tier-split lines', () => {
     expect(pickList.items.map((i) => i.has_shortage)).toEqual([true, true]);
   });
   it('Sol r1: a cancelled order holds no reservation, so stock reserved for another order is not its own', async () => {
-    tables.singles.orders = { ...ORDER, status: 'cancelled' };
+    // The page loaded the order as confirmed; its Quick Delivery is cancelled before the click (re-review B1).
     tables.lists.inventory = [{ id: 'inv-1', product_id: 'product-1', quantity_available: 12, quantity_prebooked: 12 }];
-    const pickList = await printPickList();
+    const pickList = await printPickList(() => { tables.singles.orders = { ...ORDER, status: 'cancelled', deleted_at: null }; });
     expect(pickList.items.map((i) => i.inventory_available)).toEqual([0, 0]);
     expect(pickList.items.map((i) => i.quantity_short)).toEqual([12, 12]);
+  });
+
+  it("Sol r1 re-review: the lines' remaining quantities are read at the click, with the stock", async () => {
+    // 4 of line A delivered after the page loaded: 2 + 6 remain, all 8 still reserved by this order.
+    tables.lists.inventory = [{ id: 'inv-1', product_id: 'product-1', quantity_available: 0, quantity_prebooked: 8 }];
+    const pickList = await printPickList(() => {
+      tables.lists.order_items = tierSplitLines().map((l) => (l.id === 'line-a' ? { ...l, quantity_delivered: 4, quantity_remaining: 2 } : l));
+    });
+    expect(pickList.items.map((i) => i.quantity_remaining)).toEqual([2, 6]);
+    expect(pickList.items.map((i) => i.quantity_delivered)).toEqual([4, 0]);
+    expect(pickList.items.map((i) => i.quantity_short)).toEqual([8, 8]);
+  });
+
+  it('Sol r1 re-review: a failed status read refuses the print instead of using the page state', async () => {
+    tables.lists.inventory = [{ id: 'inv-1', product_id: 'product-1', quantity_available: 12, quantity_prebooked: 12 }];
+    mockFrom.mockImplementation((table: string) =>
+      buildChain((tables.lists[table] ?? []) as unknown[], tables.singles[table] ?? null, tables.failing.has(table)));
+    render(
+      <MemoryRouter initialEntries={['/orders/ord-tier']}>
+        <Routes><Route path="/orders/:id" element={<OrderDetail />} /></Routes>
+      </MemoryRouter>,
+    );
+    fireEvent.click(await screen.findByRole('button', { name: 'Print' }));
+    tables.failing.add('orders');
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Pick list PDF' }));
+    await waitFor(() => expect(mockToast).toHaveBeenCalledWith('error', 'Failed to generate pick list'));
+    expect(mockDownloadPickList).not.toHaveBeenCalled();
   });
 });

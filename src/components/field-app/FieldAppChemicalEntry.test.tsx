@@ -427,4 +427,13 @@ describe('FieldAppChemicalEntry', () => {
     });
     expect(screen.queryByText(/Over label rate|rate not checked/)).not.toBeInTheDocument();
   });
+
+  it('warns on both lines when one product on two lines is over the label maximum together', async () => {
+    const base = { product_id: 'prod-split', product_form: 'liquid' as const, max_label_rate: 1, max_label_rate_unit: 'qt/A' };
+    await renderEntry({ chemicals: [
+      makeLine({ ...base, id: 'split-1', rate_per_acre: 24, rate_unit: 'oz' }),
+      makeLine({ ...base, id: 'split-2', rate_per_acre: 1.5, rate_unit: 'Pt' }),
+    ] });
+    expect(screen.getAllByText("Over label rate (1.5 qt/A with this product's other lines > 1 qt/A)")).toHaveLength(2);
+  });
 });

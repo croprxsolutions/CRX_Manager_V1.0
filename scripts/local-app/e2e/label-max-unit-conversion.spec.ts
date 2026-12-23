@@ -38,6 +38,7 @@ test.afterAll(() => {
   sql(`BEGIN; SET LOCAL session_replication_role = replica;
     DELETE FROM public.idempotency_keys WHERE (result->>'job_id')::uuid IN (${jobs});
     DELETE FROM public.activity_feed WHERE related_entity_id IN (${jobs});
+    DELETE FROM public.inventory_holds WHERE product_id IN (${ids});
     DELETE FROM public.job_chemicals WHERE job_id IN (${jobs});
     DELETE FROM public.job_fields WHERE job_id IN (${jobs});
     DELETE FROM public.jobs WHERE customer_id = '${customer}';
@@ -59,18 +60,19 @@ test('the job screen warns over the label maximum across units, stays quiet unde
 
   const row = (i: number) => page.locator('#job-chemicals div.space-y-3 > div.border.rounded-lg').nth(i);
   const box = (i: number, label: string) => row(i).locator(`div:has(> label:text-is("${label}")) input`);
-  for (const [i, p] of products.entries()) {
+  const addChemical = async (i: number, p: { name: string; rateUnit: string }, rate: string) => {
     await page.getByRole('button', { name: 'Add Chemical' }).click();
     await row(i).getByPlaceholder('Select product...').fill(p.name);
     await page.getByRole('option', { name: new RegExp(p.name) }).first().click();
     await row(i).locator('div:has(> label:text-is("Rate Unit")) select').selectOption(p.rateUnit);
     await row(i).locator('div:has(> label:text-is("Unit")) select').selectOption(p.rateUnit);
-    await box(i, 'Rate/ac').fill('40');
+    await box(i, 'Rate/ac').fill(rate);
     await expect(async () => {
       await box(i, 'Price ¢/unit').fill('100');
       await expect(box(i, 'Price ¢/unit')).toHaveValue('100', { timeout: 1000 });
     }).toPass({ timeout: 10_000 });
-  }
+  };
+  for (const [i, p] of products.entries()) await addChemical(i, p, '40');
   await page.locator('#job-chemicals').screenshot({ path: test.info().outputPath('job-over-label.png') });
   await expect(row(0)).toContainText('Over label rate (40 Dry oz > 2 lb/A)');
   await expect(row(1)).toContainText('Over label rate (40 oz > 1 qt/A)');
@@ -85,8 +87,14 @@ test('the job screen warns over the label maximum across units, stays quiet unde
   }
   await page.locator('#job-chemicals').screenshot({ path: test.info().outputPath('job-within-label.png') });
 
-  for (const i of [0, 1]) await box(i, 'Rate/ac').fill('40');
-  await expect(row(1)).toContainText('Over label rate');
+  // The same product on a second line: 24 oz and 1.5 pt are each under 1 qt, and 1.5 qt together.
+  await box(1, 'Rate/ac').fill('24');
+  await addChemical(2, { name: products[1].name, rateUnit: 'Pt' }, '1.5');
+  for (const i of [1, 2]) await expect(row(i)).toContainText("Over label rate (1.5 qt/A with this product's other lines > 1 qt/A)");
+  await page.locator('#job-chemicals').screenshot({ path: test.info().outputPath('job-split-lines.png') });
+
+  await box(0, 'Rate/ac').fill('40');
+  await expect(row(0)).toContainText('Over label rate');
   const saved = page.waitForResponse((r) => new URL(r.url()).pathname.endsWith('/rpc/save_job'));
   await page.getByRole('button', { name: /Save Job/ }).click();
   expect((await saved).ok()).toBe(true);

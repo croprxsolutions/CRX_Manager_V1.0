@@ -15,7 +15,8 @@ import { toGallonOrLbEquivalent, fieldAppPricedQuantity } from '../../lib/chemCa
 import { rateUnitOptionsForProduct } from '../../lib/units';
 import { isTierPriceMissing } from '../../lib/quoteCalc';
 import {
-  compareToMaxRate,
+  compareMixToMaxRates,
+  overLabelRateText,
   phiHarvestWarning,
   formatRei,
   formatPhi,
@@ -71,6 +72,8 @@ export interface ChemicalLine {
    */
   max_label_rate?: number | null;
   max_label_rate_unit?: string | null;
+  /** The product's form today, for reading a bare "oz" in the label check; a reopened line's saved form may be blank. */
+  label_product_form?: ProductForm | null;
   rei_hours?: number | null;
   phi_days?: number | null;
   /** UI-only, NOT persisted: the picked product's tier prices, so the missing-price warning follows
@@ -356,6 +359,7 @@ export default function FieldAppChemicalEntry({
       // the line. All nullable — a product with no label data shows "no label max on file".
       max_label_rate: product.max_label_rate ?? null,
       max_label_rate_unit: product.max_label_rate_unit ?? null,
+      label_product_form: product.product_form,
       rei_hours: product.rei_hours ?? null,
       phi_days: product.phi_days ?? null,
     });
@@ -371,10 +375,10 @@ export default function FieldAppChemicalEntry({
   // renders the warnings. (Pure functions; recomputed only when inputs change.)
   const overRateProducts: string[] = [];
   let phiHarvestWarnCount = 0;
-  for (const c of chemicals) {
+  const rateComparisons = compareMixToMaxRates(chemicals);
+  for (const [i, c] of chemicals.entries()) {
     if (c.product_id == null) continue;
-    const cmp = compareToMaxRate(c.rate_per_acre, c.rate_unit, c.max_label_rate ?? null, c.max_label_rate_unit ?? null, c.product_form);
-    if (cmp.status === 'over') overRateProducts.push(c.product_name || 'Unnamed product');
+    if (rateComparisons[i].status === 'over') overRateProducts.push(c.product_name || 'Unnamed product');
     const phi = phiHarvestWarning(c.phi_days ?? null, earliestHarvestDate, applicationDate);
     if (phi.status === 'inside_window') phiHarvestWarnCount += 1;
   }
@@ -432,17 +436,11 @@ export default function FieldAppChemicalEntry({
             </tr>
           </thead>
           <tbody className="divide-y">
-            {chemicals.map((line) => {
+            {chemicals.map((line, lineIndex) => {
             // §5 guardrail evaluation for this line (pure, unit-safe). Compares units of
             // the same kind (oz with pt, Dry oz with lb); anything else => 'cannot_compare'
             // (no false over-rate flag). A missing max => 'no_label_max' (soft note).
-            const rateCmp = compareToMaxRate(
-              line.rate_per_acre,
-              line.rate_unit,
-              line.max_label_rate ?? null,
-              line.max_label_rate_unit ?? null,
-              line.product_form,
-            );
+            const rateCmp = rateComparisons[lineIndex];
             const phiCheck = phiHarvestWarning(line.phi_days ?? null, earliestHarvestDate, applicationDate);
             const hasGuardrailInfo =
               line.product_id != null &&
@@ -663,10 +661,10 @@ export default function FieldAppChemicalEntry({
                       {rateCmp.status === 'over' && (
                         <span
                           className={`inline-flex items-center gap-1 rounded px-2 py-0.5 font-medium ${guardrailMode === 'block' ? 'bg-red-100 text-red-700' : 'bg-amber-100 text-amber-800'}`}
-                          title={`Entered rate ${rateCmp.rate} ${line.rate_unit} exceeds the label max ${rateCmp.maxRate} ${line.max_label_rate_unit}`}
+                          title="This rate is above the product's maximum label rate."
                         >
                           <ShieldAlert className="w-3 h-3" />
-                          {guardrailMode === 'block' ? 'OVER LABEL RATE — override required' : 'Over label rate'} ({rateCmp.rate} {line.rate_unit} &gt; {rateCmp.maxRate} {line.max_label_rate_unit})
+                          {guardrailMode === 'block' ? 'OVER LABEL RATE — override required' : 'Over label rate'} ({overLabelRateText(rateCmp, line)})
                         </span>
                       )}
                       {rateCmp.status === 'no_label_max' && (

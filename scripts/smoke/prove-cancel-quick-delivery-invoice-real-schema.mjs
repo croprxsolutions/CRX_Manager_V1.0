@@ -374,7 +374,12 @@ function setupCases() {
   // An unassigned order whose draft invoice is assigned to another rep.
   const repOtherInv = quick(); repOtherInv.inv = invoice(repOtherInv, { cents: 1500 });
   raw(`UPDATE public.invoices SET salesman_id = '${REPB}' WHERE id = '${repOtherInv.inv.id}';`);
-  cases = { repOtherInv, repUnposted, repBulkOk, repBulkUn, adminUnposted, repOpenUn, splitMoney, one, many, repOwn, repOther, money, bulkA, bulkB, retry, posted, open };
+  // A rep's bulk cancel of a sibling delivery and the quick delivery: the first leaves the order open and cancels the unposted order-level invoice, the last closes the order.
+  const repBatchUn = quick(REPA); repBatchUn.inv = invoice(repBatchUn, { status: 'unposted', cents: 1700, onDelivery: false });
+  raw(`INSERT INTO public.deliveries (id, delivery_number, order_id, customer_id, created_by, status, is_quick_delivery, scheduled_date)
+    VALUES ('${id('fc')}', 'QD-SIBLING3', '${repBatchUn.order}', '${CUST}', '${ADMIN}', 'scheduled', false, ${TODAY});
+    INSERT INTO public.delivery_items (delivery_id, order_item_id, product_id, quantity, unit_size) VALUES ('${id('fc')}', '${repBatchUn.item}', '${PROD}', 1, 'Gal');`);
+  cases = { repBatchUn, repOtherInv, repUnposted, repBulkOk, repBulkUn, adminUnposted, repOpenUn, splitMoney, one, many, repOwn, repOther, money, bulkA, bulkB, retry, posted, open };
 }
 
 function beforeCase() {
@@ -472,6 +477,10 @@ function unpostedCases() {
   // 13. a rep, an unposted invoice, but the order stays open: the old path, not blocked, money untouched.
   committed(cancel(c.repOpenUn.del, REPA, 'k-rep-open-un'), REPA);
   assert.equal(invState(c.repOpenUn.inv), 'cancelled:1400:0:0:0:0');
+  // 15. the same bulk cancel by a rep cannot get around the rule by cancelling the open-order sibling first: refused as a whole, nothing saved.
+  refusedProbe(bulk([id('fc'), c.repBatchUn.del], REPA, 'k-rep-batch-un'), /DELIVERY_CANCEL_UNPOSTED_ADMIN_ONLY/, REPA);
+  assert.equal(state(c.repBatchUn), 'scheduled/confirmed'); assert.equal(invState(c.repBatchUn.inv), 'unposted:1700:0:0:0:0');
+  console.log('[case 15] a rep\'s bulk cancel that closes the order cannot go around the unposted rule (refused as a whole, nothing saved)');
   // 14. a rep may not zero another rep's invoice through an unassigned order; the owner and an admin may.
   refusedProbe(cancel(c.repOtherInv.del, REPA, 'k-other-inv'), /DELIVERY_CANCEL_INVOICE_OF_OTHER_REP/, REPA);
   assert.equal(state(c.repOtherInv), 'scheduled/confirmed'); assert.equal(invState(c.repOtherInv.inv), 'draft:1500:0:0:0:0');

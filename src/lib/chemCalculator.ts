@@ -115,7 +115,8 @@ export interface ChemUnitSizes { from: number; to: number }
 /**
  * How a per-acre rate unit carries into a line unit: quantity = applied × from / to. Null when it
  * cannot be converted, so the caller leaves the worked-out side blank instead of guessing: a blank or
- * per-area line unit, a non-acre rate, a fluid ounce on a dry product (even on both sides), or two
+ * per-area line unit, a non-acre rate, a fluid ounce on a dry product or a dry ounce on any other (even
+ * on both sides), or two
  * different units that are not both sized for a known liquid or dry form.
  */
 export function chemUnitSizes(
@@ -131,6 +132,7 @@ export function chemUnitSizes(
   const from = normalizeRateUnit(rateBase);
   const to = normalizeRateUnit(lineUnit);
   if (from == null || to == null) return null;
+  if (productForm != null && productForm !== 'dry' && (from === 'dry oz' || to === 'dry oz')) return null;
   if (from === to) return { from: 1, to: 1 };
   if (productForm !== 'dry' && productForm !== 'liquid') return null;
   const sizes = productForm === 'dry' ? DRY_UNIT_SIZE : LIQUID_UNIT_SIZE;
@@ -973,13 +975,20 @@ export interface ChemBillingHazard {
   /** How many times too high the bill would be, when both units size in a known form. */
   billedRatio: number | null;
   /**
-   * True when the quantity IS rate × acres in the rate's own unit. False means it only fails to match,
-   * for example after the acres changed, so no message may claim which unit it was counted in.
+   * What the numbers prove, so no message claims more: 'rate_unit' = the quantity IS rate × acres in the
+   * rate's own unit; 'no_acres' = nothing to check it against yet; 'mismatch' = it only fails to match,
+   * for example after the acres changed.
    */
-  countedInRateUnit: boolean;
+  reason: 'rate_unit' | 'no_acres' | 'mismatch' | null;
 }
 
-const NO_HAZARD: ChemBillingHazard = { hazard: false, quantityUnit: '', priceUnit: '', billedRatio: null, countedInRateUnit: false };
+const NO_HAZARD: ChemBillingHazard = { hazard: false, quantityUnit: '', priceUnit: '', billedRatio: null, reason: null };
+
+/** Wording only. The slack covers a 4-decimal rate worked back from a typed total. */
+function hazardReason(quantity: number, rate: number, acres: number): ChemBillingHazard['reason'] {
+  if (!(acres > 0)) return 'no_acres';
+  return Math.abs(quantity - rate * acres) <= Math.max(0.1, quantity * 0.001) ? 'rate_unit' : 'mismatch';
+}
 
 /**
  * Detect a row whose quantity is measured in one unit but priced per another.
@@ -1076,7 +1085,7 @@ export function chemLineBillingHazard(
       quantityUnit: (rateBaseRaw ?? '').trim() || quantityUnit,
       priceUnit: String(row.unit ?? '').trim() || priceUnit,
       billedRatio: null,
-      countedInRateUnit: true,
+      reason: 'rate_unit',
     };
   }
 
@@ -1119,7 +1128,6 @@ export function chemLineBillingHazard(
     quantityUnit,
     priceUnit,
     billedRatio: correctlyPriced != null && correctlyPriced !== 0 ? qty / correctlyPriced : null,
-    // Wording only. The slack covers a 4-decimal rate worked back from a typed total.
-    countedInRateUnit: Math.abs(qty - rate * Number(acres)) <= Math.max(0.1, qty * 0.001),
+    reason: hazardReason(qty, rate, Number(acres)),
   };
 }

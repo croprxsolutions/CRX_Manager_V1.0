@@ -100,6 +100,7 @@ describe('recipeItemToChemRowSeed', () => {
     const perGal = product({ unit_size: 'pt', inventory_unit: 'Gal', product_form: 'liquid', current_cost: 12.8 });
     expect(recipeItemToChemRowSeed(recipeItem({ unit: 'qt' }), perGal, 1).cost_per_unit_cents).toBe('320');
     expect(recipeItemToChemRowSeed(recipeItem({ unit: 'lb' }), perGal, 1).cost_per_unit_cents).toBe('');
+    expect(recipeItemToChemRowSeed(recipeItem({ unit: '' }), perGal, 1).cost_per_unit_cents).toBe('');
   });
 
   it('keeps a blank recipe unit blank instead of inventing one', () => {
@@ -213,6 +214,17 @@ describe('recipeItemDefect', () => {
     expect(recipeItemDefect({ ...row, quantity: '-1' }, 'liquid')).toMatch(/not a plain number/);
     expect(recipeItemDefect({ ...row, quantity: '1.00001' }, 'liquid')).toMatch(/4 decimal/);
     expect(recipeItemDefect({ ...row, price_per_unit_cents: '27.5' }, 'liquid')).toMatch(/whole number of cents/);
+    expect(recipeItemDefect({ ...row, rate_per_acre: '0' }, 'liquid')).toMatch(/rate is 0/);
+  });
+  it('STOCK: refuses a total the recipe table would change when it rounds to 2 decimals', () => {
+    const totalOnly = { ...row, rate_per_acre: '', driver: 'qty' as const };
+    expect(recipeItemDefect({ ...totalOnly, quantity: '0.0469' }, 'liquid')).toMatch(/would change 0\.0469 Gal to 0\.05/);
+    expect(recipeItemDefect({ ...totalOnly, quantity: '20.125' }, 'liquid')).toMatch(/2 decimals/);
+    expect(recipeItemDefect({ ...totalOnly, quantity: '20.12' }, 'liquid')).toBeNull();
+    // With a rate the next job works the total out again, so only a real change is refused.
+    expect(recipeItemDefect({ ...row, quantity: '20.3125' }, 'liquid')).toBeNull();
+    expect(recipeItemDefect({ ...row, quantity: '0.0469' }, 'liquid')).toMatch(/2 decimals/);
+    expect(recipeItemDefect({ ...row, quantity: '0.004' }, 'liquid')).toMatch(/to 0\b/);
   });
 });
 

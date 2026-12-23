@@ -438,6 +438,70 @@ describe('JobDetail counts, costs and prices a job line in the stock unit (contr
     expect((document.getElementById('cust-supp-0') as HTMLInputElement).checked).toBe(false);
   });
 
+  it('MONEY: re-picking the product after a unit change brings the catalog rate back in its own unit', async () => {
+    // 32 fl oz/ac must never come back as 32 pt/ac: 320 Gal instead of 20.
+    serveTables(TIER_1, OUNCES, [], JOB_80);
+    await openChemicalLine();
+    await pickProduct(/Ounce Herbicide/);
+    await waitFor(() => expect(box('Total Applied').value).toBe('20'));
+    const pint = Array.from(rateUnit().options).find((o) => /^pt/i.test(o.value))!.value;
+    fireEvent.change(rateUnit(), { target: { value: pint } });
+    expect(box('Rate/ac').value).toBe('');
+    await pickProduct(/Ounce Herbicide/);
+    await waitFor(() => expect(box('Rate/ac').value).toBe('32'));
+    expect(rateUnit().value).toMatch(/^fl oz/);
+    expect(box('Total Applied').value).toBe('20');
+  });
+
+  it('STOCK: a total typed first is not replaced by the catalog rate', async () => {
+    serveTables(TIER_1, OUNCES, [], JOB_80);
+    await openChemicalLine();
+    fireEvent.change(box('Total Applied'), { target: { value: '10' } });
+    await pickProduct(/Ounce Herbicide/);
+    await waitFor(() => expect(box('Rate/ac').value).toBe('16'));
+    expect(box('Total Applied').value).toBe('10');
+    expect(rateUnit().value).toMatch(/^fl oz/);
+  });
+
+  it('a total typed before any fields is kept, and the line asks for the fields', async () => {
+    serveTables(TIER_1, OUNCES);
+    await openChemicalLine();
+    fireEvent.change(box('Total Applied'), { target: { value: '10' } });
+    await pickProduct(/Ounce Herbicide/);
+    await waitFor(() => expect(priceInput().value).toBe('2700'));
+    expect(box('Total Applied').value).toBe('10');
+    expect(box('Rate/ac').value).toBe('');
+    expect(screen.queryByText(/does not match its rate/)).toBeNull();
+  });
+
+  it('MONEY: an admin sees the cost notice on a discontinued product, and not on a finished job', async () => {
+    authRole.current = 'admin';
+    const line = {
+      id: 'jc-1', product_id: 'prod-old', product: { product_name: 'Old Herbicide' }, quantity: 20, unit: 'Gal', rate_per_acre: 32,
+      rate_unit: 'fl oz/ac', cost_per_unit_cents: 2000, price_per_unit_cents: 1999, customer_supplied: false, sort_order: 0, driver: 'rate',
+    };
+    const OLD = { ...OUNCES, id: 'prod-old', product_name: 'Old Herbicide', is_active: false };
+    const openWith = (status: string) => {
+      serveTables(TIER_1, OUNCES, [], { ...JOB_80, status, job_chemicals: [line] });
+      const serve = mockFrom.getMockImplementation()!;
+      // Only a read by id finds the discontinued product.
+      mockFrom.mockImplementation((table: string) => {
+        const chain = serve(table) as Record<string, unknown>;
+        if (table === 'products') chain.in = () => buildChain({ data: [OLD], error: null });
+        return chain;
+      });
+      const router = createMemoryRouter([{ path: '/jobs/:id', element: <JobDetail /> }], { initialEntries: ['/jobs/job-1?tab=chemicals'] });
+      return render(<RouterProvider router={router} />);
+    };
+    const first = openWith('scheduled');
+    expect(await screen.findByText(/Priced below cost/)).toBeInTheDocument();
+    first.unmount();
+    openWith('completed');
+    expect((await screen.findAllByDisplayValue('1999')).length).toBeGreaterThan(0);
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 50)); });
+    expect(screen.queryByText(/Priced below cost/)).toBeNull();
+  });
+
   it('MONEY: an admin is told at once when the price is under the current catalog cost', async () => {
     authRole.current = 'admin';
     serveTables(TIER_1, OUNCES, [], JOB_80);

@@ -58,6 +58,7 @@ import SectionJumpBar from '../components/ui/SectionJumpBar';
 import { parseLocalDate, todayInBusinessTz, BUSINESS_TIMEZONE } from '../lib/dateUtils';
 import { isExactDecimalText, quantitySurvivesSave, quantityTimesDollarsCents } from '../lib/money';
 import { applyChemEdit, applyChemUnitEdit, chemLineCostNotice, chemLineEntryDefect, chemUnitSizes, priceTextInLineUnit, productStockUnit, chemLineBillingHazard, chemQuantityDisagreesWithRate, chemQuantityExpectedButZero, chemUnitUnspecifiedSides, unitHasCharacterSaveJobRefuses, fieldAcresSurvivesSave, fieldAppPricedQuantity, fmt4, rateDenominatorIsUnrecognized, recomputeChemRowForAcres, sumAcres, sumAcresExact, toGallonOrLbEquivalent, type ChemBillingHazard } from '../lib/chemCalculator';
+import { chemHazardText } from '../lib/chemHazardText';
 import { compareToMaxRate, normalizeRateUnit, phiHarvestWarning } from '../lib/labelGuardrails';
 import { rateUnitOptionsForProduct, asProductForm } from '../lib/units';
 import type { ProductForm } from '../types';
@@ -659,7 +660,7 @@ function pickedChemicalCost(
   };
 }
 
-function costAfterUnitEdit(row: ChemRow, value: string, product: PickerProduct | undefined, admin: boolean): string {
+function costAfterUnitEdit(row: ChemRow, value: string, product: Product | undefined, admin: boolean): string {
   if (!admin) return '0';
   if (!row.cost_from_catalog) return '';
   return convertedCatalogCostText(product?.current_cost ?? null,
@@ -786,9 +787,9 @@ async function rereadJobDetailWhenVersionChanges(args: {
   return { loaded, loadedVersion };
 }
 
-/** Admin only: the invoice will refuse this line. Never blocks the job's save. */
-function ChemicalCostNotice({ isAdmin, row, product }: { isAdmin: boolean; row: ChemRow; product: PickerProduct | undefined }) {
-  const notice = isAdmin ? chemLineCostNotice(row, product) : null;
+/** Shown to admins while the job can still be edited: the invoice will refuse this line. Never blocks the save. */
+function ChemicalCostNotice({ isAdmin, status, row, product }: { isAdmin: boolean; status: JobStatus; row: ChemRow; product: Product | undefined }) {
+  const notice = isAdmin && (status === 'scheduled' || status === 'in_progress') ? chemLineCostNotice(row, product) : null;
   if (!notice) return null;
   return (
     <div className="flex items-start gap-2 text-sm text-amber-900 bg-amber-50 border border-amber-300 rounded-lg px-3 py-2">
@@ -818,25 +819,13 @@ function ChemicalLineWarnings({ rowDefect, hazard, isCrew, rateUnit, unit, total
           <span><strong>{isCrew ? 'Check this chemical line' : 'This line cannot be saved'}</strong> because {rowDefect}.</span>
         </div>
       )}
-      {hazard && (
+      {hazard && !(rowDefect && hazard.reason === 'no_acres') && (
         <div className="flex items-start gap-2 text-sm text-red-800 bg-red-100 border border-red-300 rounded-lg px-3 py-2">
           <AlertTriangle className="w-4 h-4 mt-0.5 shrink-0" />
           {isCrew ? (
             <span><strong>Check the rate and total applied units.</strong> The rate unit ({rateUnit}) and total applied ({totalApplied} {unit}) do not agree.</span>
           ) : (
-            <span>
-              <strong>This line cannot be saved.</strong> {hazard.countedInRateUnit ? (
-                <>
-                  Its quantity ({totalApplied}) is counted in <strong>{hazard.quantityUnit}</strong>, but its cost and
-                  price are quoted per <strong>{hazard.priceUnit}</strong>
-                  {hazard.billedRatio && hazard.billedRatio > 1
-                    ? <> — invoicing it would charge about <strong>{fmt4(hazard.billedRatio)}×</strong> too much</>
-                    : null}
-                </>
-              ) : <>Its total ({totalApplied} {unit}) does not match its rate on these acres</>}
-              . <strong>Re-type the rate per acre</strong> to work the total out again in{' '}
-              {hazard.priceUnit}, or re-type the total to work out the rate.
-            </span>
+            <span><strong>This line cannot be saved.</strong> {chemHazardText(hazard, totalApplied, unit)}</span>
           )}
         </div>
       )}
@@ -2417,13 +2406,29 @@ export default function JobDetail() {
   // Resolve a line's product form the same inactive-safe way: the by-id fetch wins, then
   // allProducts. Every caller that feeds a UNIT CONVERSION must come through here — reading
   // allProducts directly is what mis-classified discontinued products (Codex P2, 2026-08-23).
-  const [loadedProductForms, setLoadedProductForms] = useState<ReadonlyMap<string, ProductForm | null>>(new Map());
+  // allProducts holds active products only, so a line's discontinued product is fetched by id and kept here.
+  const [discontinuedProducts, setDiscontinuedProducts] = useState<ReadonlyMap<string, Product>>(new Map());
+  const keepDiscontinuedProducts = useCallback((found: Product[]) =>
+    setDiscontinuedProducts((prev) => new Map([...prev, ...found.map((p) => [p.id, p] as const)])), []);
+  const productFor = useCallback((productId: string): Product | undefined =>
+    allProducts.find((p) => p.id === productId) ?? discontinuedProducts.get(productId), [allProducts, discontinuedProducts]);
+  const missingProductKey = lookupsLoading || isCrew ? '' : chemProductIdKey.split(',').filter((pid) => pid && !productFor(pid)).join(',');
+  useEffect(() => {
+    if (!missingProductKey) return;
+    let cancelled = false;
+    (async () => {
+      const { data, error } = await supabase.from('products').select(PRODUCT_COLUMNS).in('id', missingProductKey.split(','));
+      if (error) throw error;
+      const found = await withAdminCosts('products', (data || []) as unknown as Product[], isAdmin);
+      if (!cancelled && found.length > 0) keepDiscontinuedProducts(found);
+    })().catch((err) => Sentry.captureException(toSentryError(err), { tags: { source: 'fetch', action: 'load_job_discontinued_products' } }));
+    return () => { cancelled = true; };
+  }, [missingProductKey, isAdmin, keepDiscontinuedProducts]);
   const productFormFor = useCallback((productId: string): ProductForm | null => {
     const fromJob = jobProductLabels.get(productId);
     if (fromJob) return fromJob.product_form;
-    const form = allProducts.find((p) => p.id === productId)?.product_form ?? null;
-    return asProductForm(form) ?? loadedProductForms.get(productId) ?? null;
-  }, [jobProductLabels, allProducts, loadedProductForms]);
+    return asProductForm(productFor(productId)?.product_form ?? null);
+  }, [jobProductLabels, productFor]);
 
   // §5: aggregate guardrail state from chemRows + allProducts (the live label max). Drives
   // the BLOCK-mode save gate — computed here in the page so it's correct regardless of the
@@ -2507,7 +2512,7 @@ export default function JobDetail() {
       // BLOCKING, so an unparseable quantity stays gated (the grammar rule below also
       // refuses it on its own).
       const blankSides = chemUnitUnspecifiedSides(c.rate_unit, c.unit);
-      const lineProduct = allProducts.find((p) => p.id === c.product_id);
+      const lineProduct = productFor(c.product_id);
       const entryDefect = isCrew ? null : chemLineEntryDefect(c, exactAcres ?? '0', productFormFor(c.product_id), lineProduct?.rate_unit);
       // A recipe's rate loads with its unit blank: name the number and the usual unit instead.
       const rateNeedsUnit = entryDefect != null && c.driver === 'rate' && c.rate_unit.trim() === '';
@@ -2627,7 +2632,7 @@ export default function JobDetail() {
       }
     });
     return byIndex;
-  }, [isCrew, billedChemRows, fieldRows, allProducts, productFormFor, customerPricingTier, vendorSourcingOn]);
+  }, [isCrew, billedChemRows, fieldRows, productFor, productFormFor, customerPricingTier, vendorSourcingOn]);
 
   // SAFE-SCOPE U7: a job is "multi-owner" when its fields' billed shares span more
   // than one distinct customer — the same customer set transfer_job_to_invoice
@@ -3445,17 +3450,9 @@ export default function JobDetail() {
       const name = chemRows[firstIndex]?.product_name
         || allProducts.find((p) => p.id === chemRows[firstIndex]?.product_id)?.product_name
         || 'A chemical line';
-      const overBy = first.billedRatio && first.billedRatio > 1
-        ? ` — it would bill about ${fmt4(first.billedRatio)}x too much`
-        : '';
-      const problem = first.countedInRateUnit
-        ? `has a quantity counted in ${first.quantityUnit} but a price quoted per ${first.priceUnit}${overBy}. `
-        : 'has a total that does not match its rate on these acres. ';
       toast('error',
-        `${chemBillingHazards.size} chemical line(s) cannot be saved. On the Chemicals tab, "${name}" ` +
-        problem +
-        // Same remedy as the on-row banner.
-        `Re-type the rate per acre to work the total out again in ${first.priceUnit}, or re-type the total to work out the rate.`,
+        `${chemBillingHazards.size} chemical line(s) cannot be saved. On the Chemicals tab, "${name}": ` +
+        chemHazardText(first, chemRows[firstIndex].quantity, chemRows[firstIndex].unit),
       );
       return;
     }
@@ -4534,9 +4531,7 @@ export default function JobDetail() {
         Sentry.captureException(extraErr || extraCostErr, { tags: { source: 'fetch', action: 'load_program_inactive_products' } });
       } else {
         extraProducts.forEach((p) => byId.set(p.id, p));
-        // A discontinued product is not in the picker list, so remember its form: without it the
-        // line's rate could not be converted when the acres change.
-        setLoadedProductForms((prev) => new Map([...prev, ...extraProducts.map((p) => [p.id, asProductForm(p.product_form)] as const)]));
+        keepDiscontinuedProducts(extraProducts);
       }
       if (customerIdRef.current !== customerIdAtStart) {
         toast('error', "The job's customer changed while the products were loading. Load them again to price them for this customer.");
@@ -4575,8 +4570,10 @@ export default function JobDetail() {
   const handleSaveAsRecipe = async () => {
     if (!profile) return;
     if (!newRecipeName.trim()) { toast('error', 'Recipe name is required'); return; }
-    for (const row of chemRows) {
-      const defect = recipeItemDefect(row, productFormFor(row.product_id));
+    for (const [i, row] of chemRows.entries()) {
+      const hazard = chemBillingHazards.get(i);
+      const defect = recipeItemDefect(row, productFormFor(row.product_id))
+        ?? (hazard && hazard.reason !== 'no_acres' ? 'its total does not match its rate' : null);
       if (defect) {
         toast('error', `"${row.product_name || 'A chemical line'}" cannot go in a recipe because ${defect}. Fix the line and save the recipe again.`);
         return;
@@ -4840,8 +4837,8 @@ export default function JobDetail() {
       const beforeRaw = updated[i]?.unit;
       const beforeNorm = normalizeRateUnit(beforeRaw);
       const afterNorm = normalizeRateUnit(value);
-      lineUnitChanged = beforeNorm !== afterNorm
-        && fieldAppPricedQuantity(1, beforeNorm, afterNorm, productFormFor(updated[i].product_id)) !== 1;
+      const sizes = chemUnitSizes(beforeRaw, value, productFormFor(updated[i].product_id));
+      lineUnitChanged = (beforeNorm != null || afterNorm != null) && !(sizes && sizes.from === sizes.to);
       const carriesMoney = updated[i].catalog_cost_per_line_unit_dollars != null || updated[i].cost_from_catalog
         || (parseInt(updated[i].cost_per_unit_cents) || 0) !== 0
         || (parseInt(updated[i].price_per_unit_cents) || 0) !== 0;
@@ -4856,7 +4853,7 @@ export default function JobDetail() {
             + `so it was cleared — re-enter it per ${value} before saving.`);
       }
       if (lineUnitChanged && updated[i].cost_from_catalog) {
-        const product = allProducts.find((p) => p.id === updated[i].product_id);
+        const product = productFor(updated[i].product_id);
         updated[i] = { ...updated[i], cost_per_unit_cents: costAfterUnitEdit(updated[i], value, product, isAdmin) };
       }
     }
@@ -4884,9 +4881,11 @@ export default function JobDetail() {
         updated[i].vendor = p.vendor || '';
         updated[i].rei_hours = p.rei_hours != null ? p.rei_hours.toString() : '';
         updated[i].phi_days = p.phi_days != null ? p.phi_days.toString() : '';
-        if (p.rate_per_acre != null && !updated[i].rate_per_acre) {
-          updated[i].rate_per_acre = p.rate_per_acre.toString();
-          updated[i].driver = 'rate';
+        // The catalog's rate comes with the unit it is written in, whatever unit the line had, and
+        // never replaces a total already typed.
+        const keepsTotal = updated[i].driver !== 'rate' && parseFloat(updated[i].quantity) > 0;
+        if (p.rate_per_acre != null && !updated[i].rate_per_acre && !keepsTotal) {
+          Object.assign(updated[i], { rate_per_acre: p.rate_per_acre.toString(), rate_unit: p.rate_unit || '', driver: 'rate' });
         }
         if (p.product_form === 'seed' || p.product_form === 'each') updated[i].rate_unit = p.inventory_unit || '';
         else if (p.rate_unit && !updated[i].rate_unit) updated[i].rate_unit = p.rate_unit;
@@ -5665,7 +5664,7 @@ export default function JobDetail() {
                 return (
                   <div key={i} className={`border rounded-lg p-3 space-y-2 ${hazard || rowDefect ? 'border-red-400 bg-red-50' : 'border-gray-200'}`}>
                     <ChemicalLineWarnings rowDefect={rowDefect} hazard={hazard} isCrew={isCrew} rateUnit={c.rate_unit} unit={c.unit} totalApplied={totalApplied} />
-                    <ChemicalCostNotice isAdmin={isAdmin} row={billedChemRows[i]} product={allProducts.find((p) => p.id === c.product_id)} />
+                    <ChemicalCostNotice isAdmin={isAdmin} status={status} row={billedChemRows[i]} product={productFor(c.product_id)} />
                     <div className="grid grid-cols-12 gap-2 items-end">
                       <div className="col-span-12 md:col-span-3">
                         <label className="block text-xs font-medium text-secondary mb-1">Chemical</label>

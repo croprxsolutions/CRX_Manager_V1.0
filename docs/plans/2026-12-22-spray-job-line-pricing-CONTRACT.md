@@ -62,19 +62,19 @@ Screens only: no migration, grant, or change to who may act. **PR A** delivers 1
 
 **No fields yet.** The typed side is remembered at 0 acres and fills in when fields are added. Removing the last field sets a rate-driven total to 0, as today.
 
-**Replacing or removing the product** on a line resets everything that belonged to the old one: rate, rate unit, total, typed side, unit, price, cost, vendor, label fields, customer-supplied and supplier. Only warehouse and diluent stay. The new product then fills in as on a new line. A first product picked on a line keeps a rate or total typed before it.
+**Replacing or removing the product** on a line resets everything that belonged to the old one: rate, rate unit, total, typed side, unit, price, cost, vendor, label fields, customer-supplied and supplier. Only warehouse and diluent stay. The new product then fills in as on a new line. A first product picked on a line keeps a rate or total typed before it. The catalog's rate always fills in together with its own unit, and never over a total that is already there.
 
 **Recipes.** A recipe line keeps its own unit and price; a blank recipe unit stays blank.
 - With a rate: the rate unit loads blank and the line is refused until the person picks it, whether or not it bills, because nothing stored proves it. The message shows the number and the product's usual unit. Picking it keeps the number and works out the total from this job's acres.
 - With a total only: the total is the typed side, and the rate is worked out in the product's usual unit.
 - The cost is converted to the recipe's unit. The catalog price fallback uses the stock unit. A $0 recipe price still means "no recipe price", as today.
-- "Save as recipe" refuses, naming the line: a blank or unconvertible unit, a rate with no unit, or a number the job itself could not save.
+- "Save as recipe" refuses, naming the line: a blank or unconvertible unit, a rate with no unit or of 0, a total that does not match its rate, or a number the job itself could not save. Recipe totals are stored to 2 decimals, so it also refuses a total-only line with more, and a line with a rate whose total would change by more than 0.5%.
 
 **Price source.** Catalog tier price as today (missing tier 2/3 falls to tier 1; stated $0 kept; none stated is blank). A rate, total or acreage edit never changes a price.
 
-**Mismatch warning.** It says a total was counted in the rate's unit, and how many times over it would bill, only when the total is rate × acres in that unit. Otherwise it says the total does not match its rate on these acres. Found in the browser proof: a quote-made 20 Gal line moved to 40 acres was called ounces. The save rule is unchanged.
+**Mismatch warning.** It says a total was counted in the rate's unit, and how many times over it would bill, only when the total is rate × acres in that unit. With no acres it says to add the fields treated. Otherwise it says the total does not match its rate on these acres. Found in the browser proof: a quote-made 20 Gal line moved to 40 acres was called ounces. The save rule is unchanged.
 
-**Below-cost notice (admin only).** Worked out on screen after every edit with the invoice's own test: the exact price per stock unit against the product's **current catalog cost**, unrounded, whatever cost the line shows. Skipped only for customer-supplied lines. "No usable cost on file" shows when the invoice would refuse the cost: none, negative, a part of a cent, or $0 on a product not marked no-cost. It never blocks a save, and is not proof the invoice will pass if the cost changes later. A rep sees nothing new.
+**Below-cost notice (admin only).** Worked out on screen after every edit with the invoice's own test: the exact price per stock unit against the product's **current catalog cost**, unrounded, whatever cost the line shows. Skipped for customer-supplied lines and once the job is finished or cancelled. Discontinued products are looked up too. "No usable cost on file" shows when the invoice would refuse the cost: none, negative, a part of a cent, or $0 on a product not marked no-cost. It never blocks a save, and is not proof the invoice will pass if the cost changes later. A rep sees nothing new.
 
 **Dollars (PR B).** Text boxes, not number boxes. Whole cents stay the only stored and calculated value; the typed text lives in a separate field that no total, payload or recipe reads.
 - `parseDollarsToCents` decides. More than two decimals, a negative, unreadable text or an unsafe size shows `MONEY_PRECISION_MESSAGE`, shows the job total as unknown, and blocks both the save and "Save as recipe".

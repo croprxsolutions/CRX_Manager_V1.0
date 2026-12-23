@@ -96,7 +96,7 @@ export function recipeItemToChemRowSeed(
   // carried over, so the save asks an admin for it.
   const costSizes = chemUnitSizes(unit, stockUnit, product?.product_form);
   let cost = '0';
-  if (product?.current_cost != null && unit) {
+  if (product?.current_cost != null) {
     cost = costSizes ? quantityTimesDollarsCents(costSizes.from / costSizes.to, product.current_cost).toString() : '';
   }
   // A recipe stores its rate WITHOUT the rate's unit, and the product's usual unit may not be the one
@@ -141,6 +141,21 @@ export function chemRowToRecipeItem(row: RecipeItemSource): RecipeItemPayload | 
 }
 
 /**
+ * save_blend_recipe refuses a line with no quantity and stores 2 decimals of it. A total-only recipe is
+ * reused as that total, so it must fit exactly. With a rate the job works the total out again and only a
+ * blend ticket shows the stored one, so ordinary rounding is allowed and a real change is not.
+ */
+function recipeAmountDefect(rate: string, quantity: number, unit: string): string | null {
+  if (!(quantity > 0)) return 'its Total Applied is blank or 0';
+  if (rate !== '' && Number(rate) === 0) return 'its rate is 0. Type the rate, or clear it to keep only the total';
+  const stored = Number(quantity.toFixed(2));
+  const allowed = rate === '' ? 1e-9 : quantity * 0.005;
+  return Math.abs(stored - quantity) > allowed
+    ? `a recipe keeps totals to 2 decimals, which would change ${quantity} ${unit} to ${stored}. Use a smaller Unit`
+    : null;
+}
+
+/**
  * Why a job line cannot be saved into a recipe, or null. A recipe is reused on other jobs, so it never
  * stores a number the job itself could not save, or one whose unit is unknown.
  */
@@ -162,8 +177,7 @@ export function recipeItemDefect(
   // No acres and no price: a recipe holds neither, so only the numbers themselves are checked.
   const defect = chemLineEntryDefect({ ...row, price_per_unit_cents: '' }, 0, form);
   if (defect) return defect;
-  // save_blend_recipe refuses a line with no quantity.
-  return Number(row.quantity) > 0 ? null : 'its Total Applied is blank or 0';
+  return recipeAmountDefect(row.rate_per_acre.trim(), Number(row.quantity), row.unit);
 }
 
 /** Build the full p_items array for save_blend_recipe, dropping product-less rows. */

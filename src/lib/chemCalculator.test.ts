@@ -24,6 +24,7 @@ import {
   chemQuantityExpectedButZero,
   type ChemCalcRow,
 } from './chemCalculator';
+import { chemHazardText } from './chemHazardText';
 import { normalizeRateUnit } from './labelGuardrails';
 
 const row = (over: Partial<ChemCalcRow> = {}): ChemCalcRow => ({
@@ -1078,10 +1079,23 @@ describe('unitHasCharacterSaveJobRefuses (mirror of save_job, KI-16)', () => {
 describe('chemCalculator — job lines counted in the stock unit (contract 2026-12-22)', () => {
   it('only says a total was counted in the rate unit when it is rate × acres in that unit', () => {
     const line = (quantity: string, acres: number) => chemLineBillingHazard({ quantity, rate_per_acre: '32', rate_unit: 'fl oz', unit: 'Gal' }, acres, 'liquid');
-    expect(line('2560', 80)).toMatchObject({ hazard: true, countedInRateUnit: true });
+    expect(line('2560', 80)).toMatchObject({ hazard: true, reason: 'rate_unit' });
     // 20 Gal was right for 80 acres. On 40 acres it does not match, but it was never counted in ounces.
     expect(line('20', 80).hazard).toBe(false);
-    expect(line('20', 40)).toMatchObject({ hazard: true, countedInRateUnit: false });
+    expect(line('20', 40)).toMatchObject({ hazard: true, reason: 'mismatch' });
+  });
+
+  it('says to add the fields, not that the total is wrong, when the job has no acres', () => {
+    const hazard = chemLineBillingHazard({ quantity: '20', rate_per_acre: '32', rate_unit: 'fl oz', unit: 'Gal' }, 0, 'liquid');
+    expect(hazard).toMatchObject({ hazard: true, reason: 'no_acres' });
+    expect(chemHazardText(hazard, '20', 'Gal')).toMatch(/no acres\. Add the fields treated/);
+    expect(chemHazardText(hazard, '20', 'Gal')).not.toMatch(/does not match|too much/);
+  });
+
+  it('does not convert a dry ounce on a product that is not dry, even on both sides', () => {
+    expect(chemUnitSizes('Dry oz/ac', 'Dry oz', 'liquid')).toBeNull();
+    expect(chemUnitSizes('Dry oz/ac', 'Lb', 'liquid')).toBeNull();
+    expect(chemUnitSizes('Dry oz/ac', 'Dry oz', 'dry')).toEqual({ from: 1, to: 1 });
   });
 
   const gal = (over: Partial<ChemCalcRow> = {}): ChemCalcRow => row({ rate_unit: 'fl oz/ac', unit: 'Gal', ...over });

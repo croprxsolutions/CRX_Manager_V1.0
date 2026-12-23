@@ -25,7 +25,7 @@ export function parseIssue(issue) {
   const labels = (issue.labels || []).map((l) => l.name);
   return { number: issue.number, slug: `#${issue.number}`, title: String(issue.title || "").trim(),
     fixSoon: labels.includes("fix soon"), notNow: labels.includes("not now"),
-    hold: labels.some((l) => /hold|held|do not merge|taha/i.test(l)),
+    hold: labels.some((l) => /\b(hold|held)\b|do not merge|taha/i.test(l)),
     area: labels.filter((l) => l.startsWith("topic:")).map((l) => l.slice(6)).join(", "),
     owner: (issue.assignees || []).map((p) => p.login).join(", "), author: issue.author?.login || "",
     text: [issue.body || "", ...(issue.comments || []).map((x) => x.body || "")].join("\n") };
@@ -41,7 +41,8 @@ export function classify(entry, inFlightPrs = [], landedPrs = []) {
   if (!area) return { lane: "SKIP", reason: "no topic: label, so its lane is unknown" };
   const topic = `${title} ${area}`;
   // A fake src/ path lets the gate judge the words alone (its path prefixes cannot match free text).
-  if (TAHA_ONLY.test(`${topic}\n${text}`) || isTahaLanePath(`src/${topic}`)) return { lane: "SKIP", reason: "Taha's lane" };
+  // Each topic is also judged alone, so a field topic cannot excuse a payments one.
+  if (TAHA_ONLY.test(`${topic}\n${text}`) || [topic, ...area.split(", ")].some((t) => isTahaLanePath(`src/${t}`))) return { lane: "SKIP", reason: "Taha's lane" };
   if (WAITS_ON_MASON.test(`${title}\n${text}`)) return { lane: "SKIP", reason: "waits on a Mason decision" };
   if (NOT_CODE.test(`${topic}\n${text}`)) return { lane: "SKIP", reason: "release, rollout or pilot step, not a code fix" };
   if (/\bparked\b|\bblocked (?:by|on)\b|\bdepends on\b/i.test(text)) return { lane: "SKIP", reason: "parked, blocked or dependent; check it by hand" };
@@ -62,7 +63,7 @@ export function inFlight(entry, prs) {
 // An issue stays open until its fix is live, so a merged staging PR that says it fixes the issue
 // (not one that only mentions it) keeps a second worker from starting on it.
 export function landed(entry, mergedPrs) {
-  const re = new RegExp(`\\b(?:part of|fix(?:es|ed)?|close[sd]?|resolve[sd]?):?\\s+(?:https?://github\\.com/[\\w-]+/)?${issueRef(entry.number)}`, "i");
+  const re = new RegExp(`(?<!\\bnot |n't |\\bnever )\\b(?:part of|fix(?:es|ed)?|close[sd]?|resolve[sd]?):?\\s+(?:https?://github\\.com/[\\w-]+/)?${issueRef(entry.number)}`, "i");
   return mergedPrs.filter((pr) => re.test(`${pr.title}\n${pr.body}`)).map((pr) => pr.number);
 }
 
@@ -73,9 +74,10 @@ function run(cmd, args) {
 }
 
 const LIMIT = 1000;
+const REPO = ["-R", "croprxsolutions/CRX_Manager_V1.0"];
 // A full page may hide more rows, so the answer would be incomplete: refuse.
 function ghList(kind, fields, extra = []) {
-  const rows = JSON.parse(run("gh", [kind, "list", "--state", "open", "--limit", String(LIMIT), "--json", fields, ...extra]));
+  const rows = JSON.parse(run("gh", [kind, "list", ...REPO, "--state", "open", "--limit", String(LIMIT), "--json", fields, ...extra]));
   if (rows.length >= LIMIT) throw new Error(`${rows.length} open ${kind}s hit the ${LIMIT} limit; the list is incomplete`);
   return rows;
 }
@@ -87,9 +89,11 @@ export function buildQueue(entries, prs, mergedPrs = []) {
 
 if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
   const issues = ghList("issue", "number,title,body,labels,assignees,author,comments", ["--label", "fix soon"]);
+  // Open PRs first: one that merges between the two reads then shows in at least one list.
+  const open = ghList("pr", "number,title,body");
   // The newest merged staging PRs reach back well past the last release.
-  const merged = JSON.parse(run("gh", ["pr", "list", "--state", "merged", "--base", "staging", "--limit", "500", "--json", "number,title,body"]));
-  const queue = buildQueue(issues.map(parseIssue), ghList("pr", "number,title,body"), merged);
+  const merged = JSON.parse(run("gh", ["pr", "list", ...REPO, "--state", "merged", "--base", "staging", "--limit", String(LIMIT), "--json", "number,title,body"]));
+  const queue = buildQueue(issues.map(parseIssue), open, merged);
   const oldDir = fileURLToPath(new URL("../docs/manual/known-issues.d/", import.meta.url));
   const old = existsSync(oldDir) ? readdirSync(oldDir).filter((f) => /^\d{4}-.*\.md$/.test(f)) : [];
   if (old.length) console.error(`Not in this queue: ${old.length} older note(s) in docs/manual/known-issues.d/ that may not have an issue yet.`);

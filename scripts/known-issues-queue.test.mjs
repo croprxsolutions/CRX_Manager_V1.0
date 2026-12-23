@@ -18,6 +18,7 @@ assert.equal(lane({ labels: ["topic:maps"] }), "SKIP");
 assert.equal(lane({ labels: ["fix soon", "not now", "topic:maps"] }), "SKIP");
 assert.equal(lane({ labels: ["fix soon"] }), "SKIP");
 for (const l of ["held-off", "ready-for-taha", "HOLD: wait", "do not merge: needs #1 first"]) assert.equal(lane({ labels: ["fix soon", "topic:maps", l] }), "SKIP", l);
+assert.equal(lane({ labels: ["fix soon", "topic:thresholds"] }), "WORK");
 
 // Taha's issues and lanes.
 assert.equal(lane({ author: { login: "TahaKhanAbdalli" } }), "SKIP");
@@ -27,6 +28,8 @@ assert.equal(lane({ labels: ["fix soon", "topic:billing"], title: "Write-off can
 assert.equal(lane({ body: "The shared below-cost list misses the grower split." }), "SKIP");
 // Mason's own field billing stays workable even though it says "invoice".
 assert.equal(lane({ labels: ["fix soon", "topic:field-app"], title: "field application job invoices" }), "WORK");
+// A field topic does not excuse a payments topic beside it.
+assert.equal(lane({ labels: ["fix soon", "topic:field-app", "topic:payments"], title: "Wrong amount after editing" }), "SKIP");
 
 // Decisions, rollouts, dependencies and assignees; a comment counts as much as the body.
 assert.equal(lane({ body: "Waiting on Mason's decision before building." }), "SKIP");
@@ -44,7 +47,7 @@ assert.equal(lane({}, [1]), "SKIP");
 
 // Merged to staging but not live yet: the issue is still open, so a second worker must not start.
 const merged = [{ number: 11, title: "x", body: "Part of #100" }, { number: 12, title: "x", body: "Fixes https://github.com/croprxsolutions/CRX_Manager_V1.0/issues/100" },
-  { number: 13, title: "x", body: "See also #100" }, { number: 14, title: "x", body: "Part of #1001" }];
+  { number: 13, title: "x", body: "See also #100" }, { number: 14, title: "x", body: "Part of #1001" }, { number: 15, title: "x", body: "This does not fix #100" }];
 assert.deepEqual(landed(issue(), merged), [11, 12]);
 assert.equal(buildQueue([issue()], [], merged)[0].lane, "SKIP");
 assert.equal(buildQueue([issue()], [], [merged[2]])[0].lane, "WORK");

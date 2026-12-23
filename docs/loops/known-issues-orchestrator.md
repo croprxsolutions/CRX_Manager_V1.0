@@ -28,7 +28,8 @@ The orchestrator runs in a clean worktree on current `origin/staging` (check `gi
    - `READY #N <sha>` → re-check the PR yourself (`npm run pr-readiness -- <N>`: state OPEN, head matches, not draft); then hand it to the captain (message below) and log it.
    - `BLOCKED <slug>: <reason>` → log it, leave the item, move on (never stall the queue on one item).
    - `NEEDS MASON <slug>: <question>` → collect it for Mason's report; move on.
-5. Go back to step 2 until the queue has no WORK rows left that are not running, handed off, blocked or waiting on Mason.
+5. For each item skipped as merged to staging, check whether that fix is live now. If it is live and covers the whole issue, close the issue with a comment giving the proof; if part is left, say so in a comment and work it by hand.
+6. Go back to step 2 until the queue has no WORK rows left that are not running, handed off, blocked or waiting on Mason.
 
 ## Worker brief (fill the slug, issue number and title; send exactly this)
 

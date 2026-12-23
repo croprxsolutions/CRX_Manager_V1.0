@@ -36,6 +36,7 @@ jobs:
       contents: read
     outputs:
       failed: ${{ steps.run.outputs.failed }}
+      stopped: ${{ steps.image.outputs.stopped }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -44,6 +45,25 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: '.nvmrc'
+      # Supabase publishes the same image on three registries, and the anonymous ones have download limits (the harness's
+      # own source refused this job's first PR run). Try GitHub's registry first; a failure here is never a broken rule.
+      - name: Download the database image
+        id: image
+        shell: bash
+        run: |
+          image=$(node --input-type=module -e "import { IMAGE } from './scripts/smoke/undo-paths/harness.mjs'; console.log(IMAGE)")
+          for wait in 0 20 60; do
+            sleep "$wait"
+            for registry in ghcr.io docker.io public.ecr.aws; do
+              if timeout 300 docker pull --quiet "$registry/${image#*/}"; then
+                docker tag "$registry/${image#*/}" "$image"
+                exit 0
+              fi
+            done
+          done
+          echo "stopped=The database image could not be downloaded, so no chain ran and no rule was checked. This is not a broken rule. Re-run the job later." >> "$GITHUB_OUTPUT"
+          echo "::error title=Could not download the database::No chain ran and no rule was checked. This is not a broken rule. Re-run the job later."
+          exit 1
       - name: Build the database and run the chains
         id: run
         shell: bash # turns on pipefail, so a failed chain still fails this step through tee
@@ -76,14 +96,19 @@ jobs:
           GH_REPO: ${{ github.repository }}
           RESULT: ${{ needs.chains.result }}
           FAILED: ${{ needs.chains.outputs.failed }}
+          STOPPED: ${{ needs.chains.outputs.stopped }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
-          TITLE: Nightly database smoke chains are failing on staging
+          TITLE: Nightly database smoke chains did not pass on staging
         run: |
           open=$(gh issue list --state open --author 'github-actions[bot]' --limit 200 --json number,title --jq 'map(select(.title == env.TITLE)) | .[0].number // empty')
           if [ "$RESULT" = "success" ]; then
             [ -z "$open" ] || gh issue close "$open" --comment "Passing again: $RUN_URL"
             exit 0
           fi
-          body=$(printf 'Failed: %s\n\nRun: %s\n\nEach chain checks a money, stock, quote or permission rule on a database built from staging. Read the failing line in the run, then fix the rule, or update the chain if the rule was changed on purpose. This issue closes itself after a clean nightly run.' \
-            "${FAILED:-none named: the run stopped before a chain could fail}" "$RUN_URL")
+          if [ -n "$STOPPED" ]; then
+            body=$(printf '%s\n\nRun: %s' "$STOPPED" "$RUN_URL")
+          else
+            body=$(printf 'Failed: %s\n\nRun: %s\n\nEach chain checks a money, stock, quote or permission rule on a database built from staging. Read the failing line in the run, then fix the rule, or update the chain if the rule was changed on purpose. This issue closes itself after a clean nightly run.' \
+              "${FAILED:-none named: the run stopped before a chain could fail}" "$RUN_URL")
+          fi
           if [ -n "$open" ]; then gh issue comment "$open" --body "$body"; else gh issue create --title "$TITLE" --body "$body"; fi

@@ -1,0 +1,5 @@
+## 2026-12-21 — No-cost items: reps may infer the $0 cost
+
+**Decision (Mason, 2026-12-21):** Reps may be able to tell that a no-cost item (for example de-chlorinated water) has a $0 cost. Its lines save at $0 with no below-cost refusal, and a price above $0 is refused with `PRICE_FIXED_AT_ZERO` ("this product is always given at $0").
+**Why:** The pre-staging apply review for `20270501100000_no_cost_item_products` twice flagged that this disclosure breaks the admin-only cost rule. It cannot be removed while these items are sold at $0, which Mason chose (contract M4/M5): any product a rep can save at $0 without a below-cost refusal has a $0 cost. These items are free by nature, so the fact is not sensitive.
+**What this forbids/implies:** Only the inference above is accepted. The mark itself, its reason, who marked it and every other cost stay admin-only (no browser column grant, `get_admin_cost_fields` only, no activity-feed row). Refusals shown to reps name the price rule, never the mark or the cost.

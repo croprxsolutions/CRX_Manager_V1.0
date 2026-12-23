@@ -180,6 +180,11 @@ describe('column lists match the schema registry', () => {
   ) as { columns: Record<string, string[]>; _meta: { applied_migration_names: string[] } };
   const jobCostPending = !registry._meta.applied_migration_names
     .some((name) => name.replace(/\.sql$/, '').endsWith('_job_catalog_cost_basis'));
+  // 20270501100000_no_cost_item_products adds these admin-only product columns; the registry is regenerated from live
+  // after the apply, so until then they are expected but not yet registered.
+  const noCostPending = !registry._meta.applied_migration_names
+    .some((name) => name.replace(/\.sql$/, '').endsWith('_no_cost_item_products'));
+  const PENDING_NO_COST_COLUMNS = ['no_cost_eligible', 'no_cost_item', 'no_cost_item_reason', 'no_cost_item_marked_by', 'no_cost_item_marked_at'];
 
   for (const table of COST_TABLES) {
     it(`${table}: SAFE_COLUMNS + COST_COLUMNS is exactly the table`, () => {
@@ -187,7 +192,9 @@ describe('column lists match the schema registry', () => {
       expect(registered, `${table} missing from the registry`).toBeDefined();
       const live = table === 'job_chemicals' && jobCostPending
         ? [...new Set([...registered, ...PENDING_JOB_COST_COLUMNS])]
-        : registered;
+        : table === 'products' && noCostPending
+          ? [...new Set([...registered, ...PENDING_NO_COST_COLUMNS])]
+          : registered;
       const cost: string[] = [...COST_COLUMNS[table]];
       for (const column of cost) expect(live).toContain(column);
       const safe = SAFE_COLUMNS[table].split(',').map((c) => c.trim());

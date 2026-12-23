@@ -11898,6 +11898,11 @@ export type Database = {
           max_label_rate: number | null
           max_label_rate_unit: string | null
           msrp_cents: number | null
+          no_cost_eligible: boolean
+          no_cost_item: boolean
+          no_cost_item_marked_at: string | null
+          no_cost_item_marked_by: string | null
+          no_cost_item_reason: string | null
           notes: string | null
           packaging_variant: string | null
           phi_days: number | null
@@ -11952,6 +11957,11 @@ export type Database = {
           max_label_rate?: number | null
           max_label_rate_unit?: string | null
           msrp_cents?: number | null
+          no_cost_eligible?: boolean
+          no_cost_item?: boolean
+          no_cost_item_marked_at?: string | null
+          no_cost_item_marked_by?: string | null
+          no_cost_item_reason?: string | null
           notes?: string | null
           packaging_variant?: string | null
           phi_days?: number | null
@@ -12006,6 +12016,11 @@ export type Database = {
           max_label_rate?: number | null
           max_label_rate_unit?: string | null
           msrp_cents?: number | null
+          no_cost_eligible?: boolean
+          no_cost_item?: boolean
+          no_cost_item_marked_at?: string | null
+          no_cost_item_marked_by?: string | null
+          no_cost_item_reason?: string | null
           notes?: string | null
           packaging_variant?: string | null
           phi_days?: number | null
@@ -12048,6 +12063,13 @@ export type Database = {
             isOneToOne: false
             referencedRelation: "product_categories"
             referencedColumns: ["name"]
+          },
+          {
+            foreignKeyName: "products_no_cost_item_marked_by_fkey"
+            columns: ["no_cost_item_marked_by"]
+            isOneToOne: false
+            referencedRelation: "profiles"
+            referencedColumns: ["id"]
           },
           {
             foreignKeyName: "products_product_family_id_fkey"
@@ -21749,6 +21771,14 @@ export type Database = {
         Returns: Json
       }
       mark_overdue_invoices: { Args: never; Returns: Json }
+      mark_product_no_cost_item: {
+        Args: {
+          p_idempotency_key?: string
+          p_product_id: string
+          p_reason: string
+        }
+        Returns: Json
+      }
       match_quick_receive_items: {
         Args: { p_items: Json; p_vendor?: string }
         Returns: Json

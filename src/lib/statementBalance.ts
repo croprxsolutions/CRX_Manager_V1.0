@@ -12,7 +12,8 @@ const activityAddsUp = (tx: DetailedStatementData['transactions'][number]) =>
   isCents(tx.balance_cents) &&
   Array.isArray(tx.activity) &&
   tx.activity.every((row) => isCents(row?.amount_cents)) &&
-  tx.total_amount_cents + tx.activity.reduce((sum, row) => sum + row.amount_cents, 0) === tx.balance_cents;
+  // Summed exactly: each amount is a safe integer, but a running JS-number sum of large ones can round.
+  BigInt(tx.total_amount_cents) + tx.activity.reduce((sum, row) => sum + BigInt(row.amount_cents), 0n) === BigInt(tx.balance_cents);
 
 /** What the screen asked for; a payload for anything else is refused (never printed). */
 export type StatementRequest = { customerId: string; asOfDate: string; mode: 'summary' | 'detailed' };

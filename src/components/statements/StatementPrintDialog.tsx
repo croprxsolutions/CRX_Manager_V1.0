@@ -51,7 +51,8 @@ export default function StatementPrintDialog({
   };
 
   return (
-    <Modal open={open} onClose={onClose} title="Statement">
+    // While a download runs, nothing can change or dismiss the dialog (X, backdrop and Escape included).
+    <Modal open={open} onClose={onClose} title="Statement" closeDisabled={loading}>
       <div className="space-y-4">
         <fieldset disabled={loading}>
           <legend className="text-xs font-semibold uppercase tracking-wide text-secondary mb-1.5">Layout</legend>
@@ -83,6 +84,7 @@ export default function StatementPrintDialog({
           <DatePicker
             aria-label="Statement date"
             value={asOfDate}
+            disabled={loading}
             onChange={(value) => setAsOfDate(value ?? '')}
             helper="Open invoices, payments and credits up to the end of this day."
           />

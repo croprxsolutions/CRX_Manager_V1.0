@@ -56,6 +56,7 @@ import { DEFAULT_COMPANY_INFO } from './companyInfo';
 
 companyInfo.load.mockResolvedValue(DEFAULT_COMPANY_INFO);
 
+import autoTable from 'jspdf-autotable';
 import {
   generateStatementPdf,
   downloadStatementPdf,
@@ -190,17 +191,26 @@ describe('generateStatementPdf', () => {
     expect(doc).toBe(mockDoc);
   });
 
-  it('Net Due is the invoice balance; a finance charge is not added to it', async () => {
-    const doc = await generateStatementPdf(makeStatementData({
-      mode: 'detailed',
+  // Every table cell handed to autoTable (the mock draws nothing), as text.
+  const tableCells = () => vi.mocked(autoTable).mock.calls
+    .flatMap(([, opts]) => ((opts as { body?: unknown[][] }).body ?? []).flat())
+    .map((c) => (c && typeof c === 'object' ? String((c as { content?: unknown }).content ?? '') : String(c)));
+
+  it.each(['summary', 'detailed'] as const)('%s: a linked finance charge prints as an information line; Net Due stays the balance', async (mode) => {
+    vi.mocked(autoTable).mockClear();
+    await generateStatementPdf(makeStatementData({
+      mode,
       transactions: [makeTransaction({
         balance_cents: 50000,
         finance_charge_cents: 1500,
         net_due_cents: 50000,
       })],
     }));
-    expect(doc).toBe(mockDoc);
-    expect(printed()).not.toContain('$515.00');
+    const cells = tableCells();
+    expect(cells).toContain('Finance charges (not included in Net Due)');
+    expect(cells).toContain('$15.00');
+    expect(cells).toContain('$500.00');
+    expect([...cells, ...printed()].join(' ')).not.toContain('$515.00');
   });
 
   it('labels open invoices, credit memos and the Balance separately', async () => {

@@ -101,4 +101,21 @@ describe('StatementPrintDialog', () => {
     render(<StatementPrintDialog {...defaultProps} loading={true} />);
     expect(screen.getByRole('button', { name: /download pdf/i })).toBeDisabled();
   });
+
+  it('while loading, the date cannot change and the dialog cannot be dismissed', () => {
+    render(<StatementPrintDialog {...defaultProps} loading={true} />);
+    const day = screen.getAllByRole('spinbutton').find((s) => s.getAttribute('data-type') === 'day')!;
+    fireEvent.keyDown(day, { key: 'ArrowUp' });
+    expect(segments()).toEqual(['1', '15', '2026']);
+    expect(day).toHaveAttribute('aria-disabled', 'true');
+    fireEvent.keyDown(document, { key: 'Escape' });
+    fireEvent.click(screen.getByRole('dialog').firstElementChild!); // the backdrop
+    const closes = screen.getAllByRole('button', { name: /close/i });
+    expect(closes.length).toBeGreaterThan(0);
+    for (const close of closes) {
+      expect(close).toBeDisabled();
+      fireEvent.click(close);
+    }
+    expect(defaultProps.onClose).not.toHaveBeenCalled();
+  });
 });

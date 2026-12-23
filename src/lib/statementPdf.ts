@@ -14,7 +14,6 @@ import type {
   DetailedStatementActivity,
   DetailedStatementData,
   DetailedStatementTransaction,
-  DetailedStatementShare,
   StatementOptions,
 } from '../types';
 import type { JsPDFWithAutoTable } from './pdfTheme';
@@ -84,8 +83,9 @@ type Ctx = {
   pageH: number;
   /** Pages whose column header is already drawn. */
   headed: Set<number>;
-  /** A Full-layout invoice being drawn, and the last page it reached (so a page break can say it continues). */
-  continuing: { tx: DetailedStatementTransaction; page: number } | null;
+  /** The invoice being drawn and the last page it reached, so a page break can say it continues. The page is null
+   *  until its first row is drawn: a block moved whole to the next page is not "continued". */
+  continuing: { tx: DetailedStatementTransaction; page: number | null } | null;
 };
 
 const pageNo = (doc: JsPDFWithAutoTable) => doc.getCurrentPageInfo().pageNumber;
@@ -145,7 +145,7 @@ export async function generateStatementPdf(
   drawGridHead(ctx, y);
   y += HEAD_H;
   for (const tx of data.transactions) {
-    y = mode === 'detailed' ? drawFullInvoice(ctx, tx, y) : drawInvoiceBlock(ctx, [invoiceRow(tx), ...closingRows(tx)], y);
+    y = mode === 'detailed' ? drawFullInvoice(ctx, tx, y) : drawCondensedInvoice(ctx, tx, y);
   }
   // The totals box and the stub share the last page (about 60pt of totals above the stub).
   if (y + 9 + 60 + stubHeight(ctx) > ctx.pageH - BOTTOM) {
@@ -287,7 +287,8 @@ function drawTable(ctx: Ctx, y: number, opts: UserOptions): number {
     willDrawPage: (d) => {
       const page = pageNo(doc);
       if (!ctx.headed.has(page)) drawGridHead(ctx, GRID_TOP_CONT);
-      if (ctx.continuing && page > ctx.continuing.page && d.cursor) d.cursor.y = drawContinued(ctx, page, d.cursor.y);
+      const from = ctx.continuing?.page;
+      if (from != null && page > from && d.cursor) d.cursor.y = drawContinued(ctx, page, d.cursor.y);
     },
     // A column header lines up with its figures.
     didParseCell: (d) => {
@@ -343,16 +344,47 @@ function closingRows(tx: DetailedStatementTransaction): RowInput[] {
     { content: withReference(a), colSpan: 2, styles: rowStyle },
     { content: exactMoney(a.amount_cents), styles: rowStyle },
   ]);
+  // A linked finance charge is shown for information only; it is not part of this invoice's Net Due.
+  const muted = { ...rowStyle, textColor: MUTED };
+  const finance: RowInput[] = tx.finance_charge_cents > 0 ? [[
+    { content: 'FIN', styles: muted },
+    { content: '', styles: muted },
+    { content: 'Finance charges (not included in Net Due)', colSpan: 2, styles: muted },
+    { content: exactMoney(tx.finance_charge_cents), styles: muted },
+  ]] : [];
   const netStyle = { fontStyle: 'bold' as const, halign: 'right' as const, lineWidth: { top: 1.1, bottom: 2.25 }, lineColor: RULE_DARK };
-  return [...activity, [
+  return [...activity, ...finance, [
     { content: `Net Due (${tx.invoice_number}):`, colSpan: 4, styles: netStyle },
     { content: exactMoney(tx.balance_cents), styles: netStyle },
   ]];
 }
 
 /** Rows that stay together on one page (moved whole to the next page when they do not fit). */
-function drawInvoiceBlock(ctx: Ctx, body: RowInput[], y: number): number {
-  return drawTable(ctx, y, { body, pageBreak: 'avoid', columnStyles: GRID_COLUMNS, ...growerHooks(ctx.doc) });
+function drawInvoiceBlock(ctx: Ctx, body: RowInput[], y: number, pageBreak: UserOptions['pageBreak'] = 'avoid'): number {
+  const grower = growerHooks(ctx.doc);
+  return drawTable(ctx, y, {
+    body,
+    pageBreak,
+    columnStyles: GRID_COLUMNS,
+    willDrawCell: grower.willDrawCell,
+    didDrawCell: (d) => {
+      grower.didDrawCell?.(d);
+      // The invoice's first drawn row arms "continues on page n" for the rest of it.
+      if (ctx.continuing && ctx.continuing.page == null && d.section === 'body') ctx.continuing.page = pageNo(ctx.doc);
+    },
+  });
+}
+
+/** Condensed: the invoice row, its activity and its Net Due; one longer than a page continues like a Full invoice. */
+function drawCondensedInvoice(ctx: Ctx, tx: DetailedStatementTransaction, y: number): number {
+  const rows = [invoiceRow(tx), ...closingRows(tx)];
+  // A block that cannot fit on one page starts where it is instead of leaving this page empty.
+  // ponytail: rough height (about 17pt a row); a block of wrapped rows near a page tall may still move first.
+  const tooTall = rows.length * 17 + 10 > ctx.pageH - CONT_TOP - BOTTOM;
+  ctx.continuing = { tx, page: null };
+  const end = drawInvoiceBlock(ctx, rows, y, tooTall ? 'auto' : 'avoid');
+  ctx.continuing = null;
+  return end;
 }
 
 /** Draws the grower line's label in bold and the names in the normal font. */
@@ -395,8 +427,10 @@ function drawFullInvoice(ctx: Ctx, tx: DetailedStatementTransaction, startY: num
   // From here a page break notes "continues on page n" and repeats the invoice row (drawTable's willDrawPage).
   ctx.continuing = { tx, page: pageNo(ctx.doc) };
   if (tx.items?.length) y = drawItems(ctx, tx, y + 4);
-  y = drawJobLine(ctx, tx, y);
-  if (ctx.showShares && tx.shares?.length > 1) y = drawShares(ctx, tx, y);
+  const split = splitOf(tx);
+  // Grower shares off: no split figures at all (this account's share against the whole job reveals the others').
+  if (!split) y = drawJobLine(ctx, tx, null, y);
+  else if (ctx.showShares) y = drawShares(ctx, split, drawJobLine(ctx, tx, split, y));
   y = drawInvoiceBlock(ctx, closingRows(tx), y + 2);
   ctx.continuing = null;
   return y;
@@ -506,22 +540,60 @@ function drawItems(ctx: Ctx, tx: DetailedStatementTransaction, y: number): numbe
   });
 }
 
+/** One grower's line of a split job. */
+type ShareRow = {
+  customerId: string | null; name: string; note: string | null; pct: number | null; acres: number | null; cents: number;
+  perAcreCents: number | null;
+};
+type Split = { totalCents: number; acres: number | null; rows: ShareRow[] };
+
+/** The job this invoice belongs to: the database's job block when present (the current billing flows post one
+ *  invoice per grower, each with one 100% share), else an older invoice that carries several shares itself; null
+ *  for a single-payer invoice. */
+function splitOf(tx: DetailedStatementTransaction): Split | null {
+  if (tx.job) {
+    return {
+      totalCents: tx.job.total_cents,
+      acres: tx.job.acres,
+      rows: tx.job.shares.map((s) => ({
+        customerId: s.customer_id, name: s.customer_name, note: null, pct: s.share_pct, acres: s.acres, cents: s.amount_cents, perAcreCents: null,
+      })),
+    };
+  }
+  if ((tx.shares?.length ?? 0) < 2) return null;
+  return {
+    totalCents: tx.shares.reduce((sum, s) => sum + s.amount_cents, 0),
+    acres: tx.total_acres,
+    rows: tx.shares.map((s) => ({
+      customerId: s.customer_id, name: s.customer_name, note: s.pricing_note, pct: s.split_percentage, acres: s.acres,
+      cents: s.amount_cents, perAcreCents: s.price_per_acre_cents,
+    })),
+  };
+}
+
 // By id only: two growers can share a farm name. A share with no customer_id is never this account.
-const isThisAccount = (ctx: Ctx, s: DetailedStatementShare) => s.customer_id != null && s.customer_id === ctx.data.customer.id;
+const isThisAccount = (ctx: Ctx, customerId: string | null) => customerId != null && customerId === ctx.data.customer.id;
+
+/** Dollars per acre to the cent from exact cents, rounded half up like the database's numeric rounding
+ *  ($100.05 over 10 acres is 10.01); '' when there are no acres. Acres are numeric(12,2). */
+export function perAcreExact(cents: number, acres: number | null): string {
+  const hundredths = acres != null ? Math.round(acres * 100) : 0;
+  if (cents <= 0 || hundredths <= 0) return '';
+  const h = BigInt(hundredths);
+  return formatExactCents((2n * BigInt(cents) * 100n + h) / (2n * h)).replace('$', '');
+}
 
 /** "This account: 50.00% = $3,691.36 (the Amount above)" · "Price per acre" · "Whole job (all growers)" or "Total". */
-function drawJobLine(ctx: Ctx, tx: DetailedStatementTransaction, y: number): number {
-  const split = (tx.shares?.length ?? 0) > 1;
-  const wholeJobCents = split ? tx.shares.reduce((sum, s) => sum + s.amount_cents, 0) : tx.total_amount_cents;
-  const mine = split ? tx.shares.find((s) => isThisAccount(ctx, s)) : undefined;
+function drawJobLine(ctx: Ctx, tx: DetailedStatementTransaction, split: Split | null, y: number): number {
+  const mine = split?.rows.find((r) => isThisAccount(ctx, r.customerId));
   // "The Amount above" only when this account's share is the invoice's own total (one invoice per grower).
   const left = mine
-    ? `This account: ${fmtNum(mine.split_percentage)}% = ${exactMoney(mine.amount_cents)}${mine.amount_cents === tx.total_amount_cents ? ' (the Amount above)' : ''}`
+    ? `This account: ${mine.pct != null ? `${fmtNum(mine.pct)}% = ` : ''}${exactMoney(mine.cents)}${mine.cents === tx.total_amount_cents ? ' (the Amount above)' : ''}`
     : '';
   // A split prints the whole job's price per acre (canvas: $7,382.72 / 412.50 = 17.90), for display only.
-  const perAcre = split ? (tx.total_acres && tx.total_acres > 0 ? wholeJobCents / 100 / tx.total_acres : null) : tx.price_per_acre;
-  const middle = tx.invoice_type === 'field_application' && perAcre && perAcre > 0 ? `Price per acre: ${fmtNum(perAcre)}` : '';
-  const right = split ? `Whole job (all growers) ${exactMoney(wholeJobCents)}` : `Total ${exactMoney(tx.total_amount_cents)}`;
+  const perAcre = split ? perAcreExact(split.totalCents, split.acres) : tx.price_per_acre && tx.price_per_acre > 0 ? fmtNum(tx.price_per_acre) : '';
+  const middle = tx.invoice_type === 'field_application' && perAcre ? `Price per acre: ${perAcre}` : '';
+  const right = split ? `Whole job (all growers) ${exactMoney(split.totalCents)}` : `Total ${exactMoney(tx.total_amount_cents)}`;
   return drawTable(ctx, y, {
     margin: ITEM_TABLE.margin,
     body: [[left, middle, right]],
@@ -530,21 +602,21 @@ function drawJobLine(ctx: Ctx, tx: DetailedStatementTransaction, y: number): num
   });
 }
 
-function drawShares(ctx: Ctx, tx: DetailedStatementTransaction, y: number): number {
-  const perAcre = tx.shares.some((s) => s.price_per_acre_cents != null);
-  const total = tx.shares.reduce((sum, s) => sum + s.amount_cents, 0);
+function drawShares(ctx: Ctx, split: Split, y: number): number {
+  const perAcre = split.rows.some((r) => r.perAcreCents != null);
+  const total = split.rows.reduce((sum, r) => sum + r.cents, 0);
   const totalStyle = { fontStyle: 'bold' as const, lineWidth: { top: 0.75 }, lineColor: RULE_MID };
   return drawTable(ctx, y, {
     margin: { left: ctx.pageW - M - 330, right: M, top: CONT_TOP, bottom: BOTTOM },
     pageBreak: 'avoid',
     head: [['Grower', ...(perAcre ? ['$/Acre'] : []), 'Share', 'Acres', 'Total']],
     body: [
-      ...tx.shares.map((s) => [
-        `${s.customer_name}${isThisAccount(ctx, s) ? ' (this account)' : ''}${s.pricing_note ? `\n${s.pricing_note}` : ''}`,
-        ...(perAcre ? [s.price_per_acre_cents != null ? exactMoney(s.price_per_acre_cents) : ''] : []),
-        `${fmtNum(s.split_percentage)}%`,
-        s.acres != null ? fmtNum(s.acres) : '',
-        exactMoney(s.amount_cents),
+      ...split.rows.map((r) => [
+        `${r.name}${isThisAccount(ctx, r.customerId) ? ' (this account)' : ''}${r.note ? `\n${r.note}` : ''}`,
+        ...(perAcre ? [r.perAcreCents != null ? exactMoney(r.perAcreCents) : ''] : []),
+        r.pct != null ? `${fmtNum(r.pct)}%` : '',
+        r.acres != null ? fmtNum(r.acres) : '',
+        exactMoney(r.cents),
       ]),
       [{ content: 'Total', colSpan: perAcre ? 4 : 3, styles: totalStyle }, { content: exactMoney(total), styles: { ...totalStyle, halign: 'right' } }],
     ],
@@ -598,17 +670,20 @@ function drawRemittanceStub(ctx: Ctx, currentY: number) {
   const top = pageH - BOTTOM - stubH;
   const right = pageW - M;
 
-  // Tear-off line.
-  const cutText = 'Detach and return this part with your payment';
+  // Tear-off line; the payment instruction only when something is owed (otherwise the stub says call first).
   doc.setTextColor(...INK);
   doc.setFontSize(7);
-  const cutW = doc.getTextWidth(cutText);
-  const cutX = right - 90 - cutW - 6;
-  doc.text(cutText, cutX, top + 2.5);
   doc.setDrawColor(...INK);
   doc.setLineDashPattern([3, 2], 0);
-  doc.line(M, top, cutX - 6, top);
-  doc.line(right - 90, top, right, top);
+  if (owes) {
+    const cutText = 'Detach and return this part with your payment';
+    const cutX = right - 90 - doc.getTextWidth(cutText) - 6;
+    doc.text(cutText, cutX, top + 2.5);
+    doc.line(M, top, cutX - 6, top);
+    doc.line(right - 90, top, right, top);
+  } else {
+    doc.line(M, top, right, top);
+  }
   doc.setLineDashPattern([], 0);
 
   const sy = top + 18;

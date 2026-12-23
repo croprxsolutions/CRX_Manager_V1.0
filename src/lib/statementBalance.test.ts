@@ -205,6 +205,12 @@ describe('getStatementAccountPosition activity rows (T2.1)', () => {
     expect(() => getStatementAccountPosition(payload(tx(10_000, 10_000, [-10_000, 10_000])))).not.toThrow();
   });
 
+  it('sums the activity exactly at the largest safe amounts (Sol 6)', () => {
+    const max = Number.MAX_SAFE_INTEGER; // 9,007,199,254,740,991
+    expect(() => getStatementAccountPosition(payload(tx(max, max - 2, [-max, -2, max])))).not.toThrow();
+    expect(() => getStatementAccountPosition(payload(tx(max, max - 1, [-max, -2, max])))).toThrow(/balance disclosure is not ready/);
+  });
+
   it.each([
     ['one cent short', tx(369_136, 69_136, [-299_999])],
     ['activity missing (database not yet updated)', tx(10_000, 10_000, undefined)],

@@ -1,10 +1,11 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { DetailedStatementActivity, DetailedStatementData, DetailedStatementItem, DetailedStatementTransaction, DetailedStatementShare } from '../types';
 import { DEFAULT_COMPANY_INFO } from './companyInfo';
-import { generateStatementPdf } from './statementPdf';
+import { generateStatementPdf, perAcreExact } from './statementPdf';
 
-type Seen = { text: string; x: number; y: number; w: number; size: number; page: number; lines?: string[] };
-const textLog = vi.hoisted(() => ({ seen: [] as Array<{ text: string; x: number; y: number; w: number; size: number; page: number; lines?: string[] }> }));
+type Box = { line: string; left: number; right: number; y: number };
+type Seen = { text: string; x: number; y: number; w: number; size: number; page: number; lines?: string[]; boxes: Box[] };
+const textLog = vi.hoisted(() => ({ seen: [] as unknown[] }));
 // Same renderer, but every text() call is recorded with its page, left edge and measured width.
 vi.mock('jspdf', async (importOriginal) => {
   const actual = await importOriginal<typeof import('jspdf')>();
@@ -13,13 +14,20 @@ vi.mock('jspdf', async (importOriginal) => {
       super(...args);
       const original = this.text.bind(this) as (...a: unknown[]) => unknown;
       this.text = ((text: string | string[], x: number, y: number, ...rest: unknown[]) => {
-        const first = Array.isArray(text) ? String(text[0]) : String(text);
-        const w = this.getTextWidth(first);
         const align = (rest[0] as { align?: string } | undefined)?.align;
-        const left = align === 'right' ? Number(x) - w : align === 'center' ? Number(x) - w / 2 : Number(x);
+        // Every line of the call, each with its own left edge, right edge and baseline (multi-line text and arrays).
+        const parts = (Array.isArray(text) ? text.map(String) : [String(text)]).flatMap((t) => t.split('\n'));
+        const all = parts.length ? parts : [''];
+        const lh = this.getFontSize() * this.getLineHeightFactor();
+        const boxes = all.map((line, i) => {
+          const w = this.getTextWidth(line);
+          const left = align === 'right' ? Number(x) - w : align === 'center' ? Number(x) - w / 2 : Number(x);
+          return { line, left, right: left + w, y: Number(y) + i * lh };
+        });
+        const first = Array.isArray(text) ? String(text[0]) : String(text);
         textLog.seen.push({
-          text: first, x: left, y: Number(y), w, size: this.getFontSize(), page: this.getCurrentPageInfo().pageNumber,
-          lines: Array.isArray(text) ? text.map(String) : undefined,
+          text: first, x: boxes[0].left, y: Number(y), w: boxes[0].right - boxes[0].left, size: this.getFontSize(),
+          page: this.getCurrentPageInfo().pageNumber, lines: Array.isArray(text) ? text.map(String) : undefined, boxes,
         });
         return original(text, x, y, ...rest);
       }) as typeof this.text;
@@ -122,10 +130,10 @@ const small: DetailedStatementData = {
   amount_due_cents: 7_500,
 };
 
-async function render(data: DetailedStatementData) {
+async function render(data: DetailedStatementData, options?: Parameters<typeof generateStatementPdf>[1]) {
   textLog.seen.length = 0;
   cellLog.cells.length = 0;
-  const doc = await generateStatementPdf(data);
+  const doc = await generateStatementPdf(data, options);
   const seen = (textLog.seen as Seen[]).filter((e) => (e.lines ?? [e.text]).join(' ').trim() !== '');
   const pageText = (page: number) => seen.filter((e) => e.page === page).map((e) => (e.lines ?? [e.text]).join(' ')).join(' ');
   const allText = seen.map((e) => (e.lines ?? [e.text]).join(' ')).join(' ');
@@ -203,6 +211,31 @@ describe('condensed statement (canvas StmtCondP1/P2)', () => {
     expect(allText).toContain('Payment received: ACH \u00b7 ACH-397 -$20.00');
     expect(allText).toContain('Payment received: Check #2214 -$10.00');
     expect(allText).not.toContain('Check #2214 \u00b7 2214');
+  });
+});
+
+describe('condensed: an invoice longer than a page', () => {
+  it('60 payments: "continues on page 2", the invoice row again marked "(continued)", no row cut', async () => {
+    const payments = Array.from({ length: 60 }, (_, i) => pay('2026-08-02', String(5000 + i), -100));
+    const long = invoice('INV-LONG', '2026-08-01', 30, 10_000, { invoice_type: 'chemical_sale', description: 'Chemical Sale', grower_names: null, activity: payments });
+    const { doc, pageText, seen } = await render({
+      ...small, transactions: [long], open_credit_cents: 0,
+      outstanding_balance_cents: 4_000, net_account_position_cents: 4_000, amount_due_cents: 4_000,
+      aging: { ...small.aging, current_cents: 4_000 },
+    });
+    const pageH = doc.internal.pageSize.getHeight();
+    expect(doc.getNumberOfPages()).toBeGreaterThan(1);
+    expect(pageText(1)).toContain('INV-LONG continues on page 2');
+    expect(pageText(2)).toContain('INV-LONG (continued) 08/01/2026 Chemical Sale');
+    expect(pageText(2)).toContain('Net Due (INV-LONG): $40.00');
+    const continued = seen.find((e) => e.page === 2 && e.text === '(continued)')!;
+    expect(Math.min(...cellLog.cells.filter((c) => c.page === 2).map((c) => c.top))).toBeGreaterThan(continued.y);
+    const rowPages = new Map<string, Set<number>>();
+    for (const c of cellLog.cells) {
+      rowPages.set(`${c.table}:${c.row}`, (rowPages.get(`${c.table}:${c.row}`) ?? new Set()).add(c.page));
+      expect(c.bottom).toBeLessThanOrEqual(pageH - 30);
+    }
+    for (const [key, set] of rowPages) expect(set.size, key).toBe(1);
   });
 });
 
@@ -332,6 +365,67 @@ describe('full statement (canvas StmtFullP1/P2)', () => {
   });
 });
 
+describe('full statement: a job billed as one invoice per grower (like DB smoke case J)', () => {
+  // This account's invoice carries one 100% share; the job block carries both growers (60% / 40% of 40 acres).
+  const jobInvoice = invoice('FA-2026-0301', '2026-11-02', 43, 40_002, {
+    crop_type: 'Wheat', total_acres: 16, field_names: ['Smith West'], grower_names: ['ZZ Test Farms (fake)'],
+    shares: [{
+      customer_id: 'customer-render', customer_name: 'ZZ Test Farms (fake)', split_percentage: 100, acres: 16, amount_cents: 40_002,
+      is_primary: true, price_per_acre_cents: null, pricing_note: null,
+    }],
+    job: {
+      total_cents: 100_005, acres: 40, shares: [
+        { customer_id: 'customer-other', customer_name: 'ZZ Grain LLC (fake)', share_pct: 60, acres: 24, amount_cents: 60_003 },
+        { customer_id: 'customer-render', customer_name: 'ZZ Test Farms (fake)', share_pct: 40, acres: 16, amount_cents: 40_002 },
+      ],
+    },
+  });
+  const statementFor = (tx: DetailedStatementTransaction): DetailedStatementData => ({
+    ...small, mode: 'detailed', transactions: [tx], open_credit_cents: 0,
+    outstanding_balance_cents: tx.balance_cents, net_account_position_cents: tx.balance_cents, amount_due_cents: tx.balance_cents,
+    aging: { ...small.aging, current_cents: tx.balance_cents },
+  });
+  const asOf = { mode: 'detailed' as const, as_of_date: '2026-12-15' };
+
+  it('prints the job line and both growers from the job block, this account tagged by id', async () => {
+    const { allText } = await render(statementFor(jobInvoice), { ...asOf, show_shares: true });
+    expect(allText).toContain('This account: 40.00% = $400.02 (the Amount above)');
+    expect(allText).toContain('Price per acre: 25.00'); // $1,000.05 / 40 acres
+    expect(allText).toContain('Whole job (all growers) $1,000.05');
+    expect(allText).toContain('ZZ Grain LLC (fake) 60.00% 24.00 $600.03');
+    expect(allText).toContain('ZZ Test Farms (fake) (this account) 40.00% 16.00 $400.02');
+    expect(allText).toContain('Total $1,000.05');
+    expect(allText).toContain('Net Due (FA-2026-0301): $400.02');
+    expect(allText).not.toContain('Total $400.02');
+  });
+
+  it('Grower shares off: no job line and no share table, for a job block or an invoice with several shares', async () => {
+    const off = { ...asOf, show_shares: false };
+    const { allText } = await render(statementFor(jobInvoice), off);
+    for (const t of ['This account', 'Whole job', 'ZZ Grain LLC', '$600.03', '$1,000.05', 'Price per acre', '(this account)']) {
+      expect(allText, t).not.toContain(t);
+    }
+    expect(allText).toContain('Net Due (FA-2026-0301): $400.02');
+    const legacy = await render({ ...canvasStatement, mode: 'detailed', transactions: [{ ...canvasInvoices[0], shares: [
+      { customer_id: 'customer-render', customer_name: 'ZZ Test Farms (fake)', split_percentage: 40, acres: 165, amount_cents: 369_136, is_primary: true, price_per_acre_cents: null, pricing_note: null },
+      { customer_id: 'customer-other', customer_name: 'ZZ Grain LLC (fake)', split_percentage: 60, acres: 247.5, amount_cents: 553_704, is_primary: false, price_per_acre_cents: null, pricing_note: null },
+    ] }], outstanding_balance_cents: 69_136, net_account_position_cents: 69_136, prepay_available_cents: 0, amount_due_cents: 69_136 }, off);
+    for (const t of ['This account', 'Whole job', '$5,537.04', '$9,228.40', '(this account)']) expect(legacy.allText, t).not.toContain(t);
+  });
+
+  it('price per acre on a split is exact to the cent, rounded half up', async () => {
+    expect(perAcreExact(10_005, 10)).toBe('10.01');
+    expect(perAcreExact(738_272, 412.5)).toBe('17.90');
+    expect(perAcreExact(100_005, 40)).toBe('25.00');
+    expect(perAcreExact(0, 10)).toBe('');
+    expect(perAcreExact(10_005, null)).toBe('');
+    expect(perAcreExact(10_005, 0)).toBe('');
+    const tenAcres = { ...jobInvoice, job: { ...jobInvoice.job!, total_cents: 10_005, acres: 10 } };
+    const { allText } = await render(statementFor(tenAcres), { ...asOf, show_shares: true });
+    expect(allText).toContain('Price per acre: 10.01');
+  });
+});
+
 describe('200 invoices and a 3-line farm name', () => {
   const farm = 'ZZ Test Farms (fake) Agricultural Partnership With Several Generations And Family Branches Operating Together';
   const many = Array.from({ length: 200 }, (_, i) => invoice(`CS-2026-${String(i + 1).padStart(4, '0')}`, '2026-06-03', 30, 10_000, {
@@ -367,6 +461,8 @@ describe('200 invoices and a 3-line farm name', () => {
       expect(c.top).toBeGreaterThanOrEqual(20);
     }
     for (const [key, set] of rowPages) expect(set.size, key).toBe(1);
+    // An invoice moved whole to the next page is not "continued".
+    expect(seen.some((e) => e.text === '(continued)' || e.text.includes('continues on page'))).toBe(false);
     for (const tx of many) expect(pageText(pages) + seen.map((e) => e.text).join(' ')).toContain(`Net Due (${tx.invoice_number}):`);
   });
 
@@ -374,10 +470,13 @@ describe('200 invoices and a 3-line farm name', () => {
     const { doc, seen } = await render(big);
     const pageW = doc.internal.pageSize.getWidth();
     const pageH = doc.internal.pageSize.getHeight();
-    for (const e of seen) {
-      expect(e.x, e.text).toBeGreaterThanOrEqual(29);
-      expect(e.x + e.w, e.text).toBeLessThanOrEqual(pageW - 29);
-      expect(e.y, e.text).toBeLessThanOrEqual(pageH - 20);
+    // Every line of every text call, not just the first.
+    const boxes = seen.flatMap((e) => e.boxes).filter((b) => b.line.trim() !== '');
+    expect(boxes.length).toBeGreaterThan(seen.length);
+    for (const b of boxes) {
+      expect(b.left, b.line).toBeGreaterThanOrEqual(29);
+      expect(b.right, b.line).toBeLessThanOrEqual(pageW - 29);
+      expect(b.y, b.line).toBeLessThanOrEqual(pageH - 20);
     }
   });
 
@@ -429,6 +528,7 @@ describe('balance edge cases (real renderer)', () => {
     expect(allText).not.toContain('Amount Paid');
     expect(allText).not.toContain('9100 E 2000th Ave');
     expect(allText).toContain('CONTACT CROP RX BEFORE PAYMENT');
+    expect(allText).not.toContain('Detach and return this part with your payment');
     expect(allText).toContain(line);
     expect(allText).toContain('Call before sending payment.');
     expect(allText).toContain('Phone: 618-843-0413');

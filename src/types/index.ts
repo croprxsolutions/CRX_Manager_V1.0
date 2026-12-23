@@ -3289,7 +3289,6 @@ export type { InvoicePrintOptions } from '../../supabase/functions/_shared/pdf/i
 
 export interface StatementOptions {
   mode: 'summary' | 'detailed';
-  show_shares: boolean;
   as_of_date: string;
 }
 
@@ -3345,10 +3344,31 @@ export interface DetailedStatementTransaction {
   prepay_applied_cents: number;
   balance_cents: number;
   items: DetailedStatementItem[];
-  shares: InvoiceShare[];
+  shares: DetailedStatementShare[];
   finance_charge_cents: number;
   net_due_cents: number;
+  /** T2.1: what took the invoice from its total to its balance; total_amount_cents + sum(amount_cents) = balance_cents. */
+  activity: DetailedStatementActivity[];
   price_per_acre: number | null;
+}
+
+/** This customer's own grower share of a statement invoice, as get_detailed_statement_data sends it: an invoice
+ *  that also carries another customer's share sends none (T2.1, Taha 2026-12-23). */
+export type DetailedStatementShare = Pick<InvoiceShare,
+  'customer_name' | 'split_percentage' | 'acres' | 'amount_cents' | 'is_primary' | 'price_per_acre_cents' | 'pricing_note'
+> & { customer_id: string | null };
+
+/** One payment, prepay, credit, write-off, discount or returned check row under a statement invoice (T2.1). */
+export interface DetailedStatementActivity {
+  kind: 'payment' | 'prepay' | 'credit' | 'write_off' | 'discount' | 'returned_check';
+  /** 'YYYY-MM-DD'; null on a summary row. */
+  date: string | null;
+  reference: string | null;
+  description: string;
+  /** Reductions negative, a returned check positive. */
+  amount_cents: number;
+  /** An undated remainder row ("Earlier payments (not itemised)", "Balance adjustment"), printed last with no date. */
+  is_summary: boolean;
 }
 
 export interface DetailedStatementItem {

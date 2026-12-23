@@ -40,7 +40,7 @@ import {
   parseGuardrailMode,
   type GuardrailMode,
 } from '../lib/labelGuardrailSetting';
-import { compareToMaxRate, phiHarvestWarning } from '../lib/labelGuardrails';
+import { compareMixToMaxRates, phiHarvestWarning } from '../lib/labelGuardrails';
 import { computeSeason, seasonEndDate, seasonStartDate } from '../utils/season';
 import CustomerSharesTable from '../components/field-app/CustomerSharesTable';
 import type { CustomerSharesBasis } from '../components/field-app/customerSplit';
@@ -908,10 +908,10 @@ export default function FieldApplicationInvoice() {
     const overRateProducts: string[] = [];
     let phiHarvestWarnCount = 0;
     const appDate = jobApplicationDate ?? transactionDate;
-    for (const c of chemicals) {
+    const rateComparisons = compareMixToMaxRates(chemicals);
+    for (const [i, c] of chemicals.entries()) {
       if (c.product_id == null) continue;
-      const cmp = compareToMaxRate(c.rate_per_acre, c.rate_unit, c.max_label_rate ?? null, c.max_label_rate_unit ?? null);
-      if (cmp.status === 'over') overRateProducts.push(c.product_name || 'Unnamed product');
+      if (rateComparisons[i].status === 'over') overRateProducts.push(c.product_name || 'Unnamed product');
       if (phiHarvestWarning(c.phi_days ?? null, earliestHarvestDate, appDate).status === 'inside_window') {
         phiHarvestWarnCount += 1;
       }
@@ -1511,11 +1511,11 @@ export default function FieldApplicationInvoice() {
     const productIds = Array.from(
       new Set((items as Array<Record<string, unknown>>).map((it) => it.product_id as string | null).filter((x): x is string => !!x)),
     );
-    const labelByProduct = new Map<string, { max_label_rate: number | null; max_label_rate_unit: string | null; rei_hours: number | null; phi_days: number | null; inventory_unit: string | null }>();
+    const labelByProduct = new Map<string, { max_label_rate: number | null; max_label_rate_unit: string | null; rei_hours: number | null; phi_days: number | null; inventory_unit: string | null; product_form: string | null }>();
     if (productIds.length > 0) {
       const { data: prodRows, error: prodError } = await supabase
         .from('products')
-        .select('id, max_label_rate, max_label_rate_unit, rei_hours, phi_days, inventory_unit')
+        .select('id, max_label_rate, max_label_rate_unit, rei_hours, phi_days, inventory_unit, product_form')
         .in('id', productIds);
       if (!isCurrentLoad()) return;
       if (prodError) throw prodError;
@@ -1523,13 +1523,14 @@ export default function FieldApplicationInvoice() {
       // Every staff member reads every product, so a missing one is a bad read: its line would
       // look like it has no label maximum.
       if (prodRows.length < productIds.length) throw new Error('The product label read left out a product');
-      for (const p of prodRows as Array<{ id: string; max_label_rate: number | null; max_label_rate_unit: string | null; rei_hours: number | null; phi_days: number | null; inventory_unit: string | null }>) {
+      for (const p of prodRows as Array<{ id: string; max_label_rate: number | null; max_label_rate_unit: string | null; rei_hours: number | null; phi_days: number | null; inventory_unit: string | null; product_form: string | null }>) {
         labelByProduct.set(p.id, {
           max_label_rate: p.max_label_rate,
           max_label_rate_unit: p.max_label_rate_unit,
           rei_hours: p.rei_hours,
           phi_days: p.phi_days,
           inventory_unit: p.inventory_unit,
+          product_form: p.product_form,
         });
       }
     }
@@ -1589,6 +1590,7 @@ export default function FieldApplicationInvoice() {
           // §5: hydrated label data (null when the product has none).
           max_label_rate: label?.max_label_rate ?? null,
           max_label_rate_unit: label?.max_label_rate_unit ?? null,
+          label_product_form: asProductForm(label?.product_form ?? null),
           rei_hours: label?.rei_hours ?? null,
           phi_days: label?.phi_days ?? null,
         };

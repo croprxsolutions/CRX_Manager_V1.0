@@ -30,6 +30,10 @@ const mockDoc = {
   addPage: vi.fn(),
   getNumberOfPages: vi.fn(() => 1),
   setPage: vi.fn(),
+  getCurrentPageInfo: vi.fn(() => ({ pageNumber: 1 })),
+  getLineHeightFactor: vi.fn(() => 1.15),
+  setLineWidth: vi.fn(),
+  addImage: vi.fn(),
   save: vi.fn(),
   lastAutoTable: { finalY: 300 },
 };
@@ -52,6 +56,7 @@ import { DEFAULT_COMPANY_INFO } from './companyInfo';
 
 companyInfo.load.mockResolvedValue(DEFAULT_COMPANY_INFO);
 
+import autoTable from 'jspdf-autotable';
 import {
   generateStatementPdf,
   downloadStatementPdf,
@@ -100,6 +105,7 @@ function makeTransaction(overrides: Partial<DetailedStatementTransaction> = {}):
     shares: [],
     finance_charge_cents: 0,
     net_due_cents: 50000,
+    activity: [],
     price_per_acre: 5.0,
     ...overrides,
   };
@@ -135,6 +141,10 @@ function makeStatementData(overrides: Partial<DetailedStatementData> = {}): Deta
     amount_due_cents: 50000,
     as_of_date: '2026-03-15',
     mode: 'summary',
+    // The gate refuses aging that does not add up to the open total (Sol round 4 MED 2): follow an overridden total.
+    ...(overrides.outstanding_balance_cents != null && !overrides.aging ? { aging: {
+      current_cents: overrides.outstanding_balance_cents, days_30_cents: 0, days_60_cents: 0, days_90_cents: 0, over_120_cents: 0,
+    } } : {}),
     ...overrides,
   };
 }
@@ -157,31 +167,27 @@ describe('generateStatementPdf', () => {
     expect(doc).toBe(mockDoc);
   });
 
-  it('renders company header', async () => {
+  const printed = () => mockDoc.text.mock.calls.map(([value]) => value).flat();
+
+  it('renders the Statement of Account title and the company name', async () => {
     await generateStatementPdf(makeStatementData());
-    expect(mockDoc.text).toHaveBeenCalledWith(
-      'CROP RX SOLUTIONS',
-      expect.any(Number),
-      expect.any(Number),
-    );
+    expect(printed()).toContain('Statement of Account');
+    expect(printed()).toContain('Crop RX Solutions');
   });
 
   it('prints the company details saved in Settings', async () => {
     companyInfo.load.mockResolvedValueOnce({ name: 'Test Ag Co', phone: '555-0199', email: 'office@testag.test', address: '1 Main St, Town, IL' });
     await generateStatementPdf(makeStatementData());
-    const printed = mockDoc.text.mock.calls.map((c) => c[0]).flat();
-    expect(printed).toContain('TEST AG CO');
-    expect(printed).toContain('Agricultural Input Solutions  •  1 Main St, Town, IL  •  555-0199');
-    expect(printed).not.toContain('CROP RX SOLUTIONS');
+    expect(printed()).toContain('Test Ag Co');
+    expect(printed()).toContain('1 Main St, Town, IL');
+    expect(printed()).toContain('555-0199');
+    expect(printed()).not.toContain('Crop RX Solutions');
   });
 
   it('renders customer name', async () => {
     await generateStatementPdf(makeStatementData());
-    const textCalls = mockDoc.text.mock.calls.flat();
-    const hasCustomer = textCalls.some((arg: unknown) =>
-      typeof arg === 'string' && arg.includes('Smith Farm')
-    );
-    expect(hasCustomer).toBe(true);
+    expect(printed()).toContain('SMITH FARM');
+    expect(printed()).toContain('Smith Farm');
   });
 
   it('handles empty transactions', async () => {
@@ -189,36 +195,42 @@ describe('generateStatementPdf', () => {
     expect(doc).toBe(mockDoc);
   });
 
-  it('handles transactions with finance charges', async () => {
-    const doc = await generateStatementPdf(makeStatementData({
-      mode: 'detailed',
+  // Every table cell handed to autoTable (the mock draws nothing), as text.
+  const tableCells = () => vi.mocked(autoTable).mock.calls
+    .flatMap(([, opts]) => ((opts as { body?: unknown[][] }).body ?? []).flat())
+    .map((c) => (c && typeof c === 'object' ? String((c as { content?: unknown }).content ?? '') : String(c)));
+
+  it.each(['summary', 'detailed'] as const)('%s: a linked finance charge prints as an information line; Net Due stays the balance', async (mode) => {
+    vi.mocked(autoTable).mockClear();
+    await generateStatementPdf(makeStatementData({
+      mode,
       transactions: [makeTransaction({
         balance_cents: 50000,
         finance_charge_cents: 1500,
         net_due_cents: 50000,
       })],
     }));
-    expect(doc).toBe(mockDoc);
-    expect(mockDoc.text).toHaveBeenCalledWith('Finance Charges', expect.any(Number), expect.any(Number));
-    expect(mockDoc.text).toHaveBeenCalledWith('$15.00', expect.any(Number), expect.any(Number), { align: 'right' });
-    expect(mockDoc.text).not.toHaveBeenCalledWith('$515.00', expect.any(Number), expect.any(Number), { align: 'right' });
+    const cells = tableCells();
+    expect(cells).toContain('Finance charges (not included in Net Due)');
+    expect(cells).toContain('$15.00');
+    expect(cells).toContain('$500.00');
+    expect([...cells, ...printed()].join(' ')).not.toContain('$515.00');
   });
 
-  it('labels gross invoices, credits, and net account position separately', async () => {
+  it('labels open invoices, credit memos and the Balance separately', async () => {
     await generateStatementPdf(makeStatementData({
       outstanding_balance_cents: 50000,
       open_credit_cents: 12500,
       net_account_position_cents: 37500,
       amount_due_cents: 37500,
     }));
-
-    const labels = mockDoc.text.mock.calls.map(([value]) => value);
-    expect(labels).toContain('GROSS OPEN INVOICES');
-    expect(labels).toContain('Gross Open Invoices:');
-    expect(labels).toContain('Unapplied Credits:');
-    expect(labels).toContain('Net Account Position:');
+    const labels = printed();
+    expect(labels).toContain('Balance');
+    expect(labels).toContain('$375.00');
+    expect(labels).toContain('After -$125.00 unapplied credit memos');
+    expect(labels).toContain('Total open $500.00 \u00b7 Less credit memos -$125.00');
     expect(labels).not.toContain('BALANCE DUE');
-    expect(labels).not.toContain('Total Outstanding:');
+    expect(labels).not.toContain('Net Account Position:');
   });
 
   describe('available prepayment (#3629)', () => {
@@ -233,24 +245,14 @@ describe('generateStatementPdf', () => {
         amount_due_cents: 7499,
         transactions: [makeTransaction({ total_amount_cents: 10001, balance_cents: 10001, net_due_cents: 10001 })],
       } as unknown as Partial<DetailedStatementData>);
-    const printed = () => mockDoc.text.mock.calls.map(([value]) => value);
 
-    it.each(['summary', 'detailed'] as const)('%s: header, totals and stub show the prepayment and the $74.99 due', async (mode) => {
+    it.each(['summary', 'detailed'] as const)('%s: header and stub show the prepayment and the $74.99 balance', async (mode) => {
       await generateStatementPdf(prepayStatement(mode));
       const texts = printed();
-      // header box
-      expect(texts).toContain('Available prepayment: $25.02');
-      expect(texts).toContain('Net account position: $74.99');
-      // totals block
-      expect(texts).toContain('Available Prepayment:');
-      expect(texts).toContain('$25.02');
-      expect(texts).toContain('Net Account Position:');
+      expect(texts).toContain('After -$25.02 available prepayment');
       expect(texts).toContain('$74.99');
-      // remittance stub
-      expect(texts).toContain('Available prepayment:');
-      expect(texts).toContain('Net account position:');
-      // the stale figure must not be presented as the net
-      expect(texts).not.toContain('Net account position: $100.01');
+      expect(texts).toContain('Total open $100.01 \u00b7 Less available prepayment -$25.02');
+      expect(texts).toContain('PLEASE MAIL WITH PAYMENT TO');
     });
 
     it('prepayment larger than the invoices: no payment line, stub says credits and prepayment cover it', async () => {
@@ -263,8 +265,9 @@ describe('generateStatementPdf', () => {
         transactions: [makeTransaction({ total_amount_cents: 10000, balance_cents: 10000, net_due_cents: 10000 })],
       } as unknown as Partial<DetailedStatementData>));
       const texts = printed();
-      expect(texts).toContain('Available prepayment: $150.00');
-      expect(texts).not.toContain('Amount Paid  $');
+      expect(texts).toContain('After -$150.00 available prepayment');
+      expect(texts).toContain('-$50.00');
+      expect(texts).not.toContain('Amount Paid');
       expect(texts).toContain('Credits and prepayment cover open invoices.');
     });
 
@@ -275,7 +278,7 @@ describe('generateStatementPdf', () => {
       } as unknown as Partial<DetailedStatementData>));
       const texts = printed();
       expect(texts.filter((t) => /prepay/i.test(String(t)))).toEqual([]);
-      expect(texts).toContain('Net account position: $500.00');
+      expect(texts).toContain('$500.00');
     });
 
     it('missing prepayment figure fails closed instead of printing $0.00', async () => {
@@ -349,7 +352,7 @@ describe('generateStatementPdf', () => {
   it('respects statement options', async () => {
     const doc = await generateStatementPdf(
       makeStatementData({ mode: 'detailed' }),
-      { mode: 'summary', show_shares: false, as_of_date: '2026-03-15' },
+      { mode: 'summary', as_of_date: '2026-03-15' },
     );
     expect(doc).toBe(mockDoc);
   });

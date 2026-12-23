@@ -2,7 +2,7 @@
 
 Read this only when choosing a Codex (OpenAI) model or reasoning effort, writing a Codex prompt, or changing a script that runs `codex`. The shared owner, safety, delivery, and verification rules remain in `AGENTS.md`; the Claude equivalent is `docs/reference/claude-model-tuning.md`.
 
-Source check 2026-12-12. Use this table for project assignments. Desktop defaults and general subagent preferences are separate. Confirm the actual model and effort in the run output. Report missing evidence as unknown.
+Source check 2026-12-22 (Codex CLI 0.180.0): the four models below are the newest this account serves; `gpt-6.3-sol`, `gpt-6.2-terra`, `gpt-6.3-terra`, `gpt-6.2-luna` and `gpt-6.3-luna` are refused like a bogus name. Codex lists `gpt-5.6-sol` and `gpt-5.6-terra` as retiring on 2026-12-23. Use this table for project assignments. Desktop defaults and general subagent preferences are separate. Confirm the actual model and effort in the run output. Report missing evidence as unknown.
 
 ## Project review policy
 

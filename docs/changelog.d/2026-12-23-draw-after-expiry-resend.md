@@ -58,4 +58,4 @@
   prices must be re-sent. Ask the office."
 - Rolling back: roll the app back before the database (the new screen needs the new database functions). The
   rollback script refuses unless every function and trigger it removes is the one this migration made.
-- Migration `20270502220000_booking_draw_price_after_expiry`; proof `prove-booking-draw-after-expiry-real-schema.mjs`.
+- Migration `20270503010000_booking_draw_price_after_expiry`; proof `prove-booking-draw-after-expiry-real-schema.mjs`.

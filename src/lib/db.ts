@@ -241,7 +241,7 @@ export const RpcErrorCodes = {
   // a governed token before PostgreSQL attempts the UUID cast.
   BOOKING_PRODUCT_INVALID: 'BOOKING_PRODUCT_INVALID',
   BOOKING_QUANTITY_PRECISION: 'BOOKING_QUANTITY_PRECISION',
-  // draw_down_quote (20270502220000): extra quantity at today's price carries the price the rep was shown; the draw
+  // draw_down_quote (20270503010000): extra quantity at today's price carries the price the rep was shown; the draw
   // refuses when today's price is no longer that price. The detail names the product and the new price.
   DRAW_EXTRA_PRICE_CHANGED: 'DRAW_EXTRA_PRICE_CHANGED',
   // draw_down_quote cutover barrier (migration 20260816110000). Raised only

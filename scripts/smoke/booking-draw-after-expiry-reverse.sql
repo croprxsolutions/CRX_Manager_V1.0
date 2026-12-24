@@ -1,4 +1,4 @@
--- Rollback of 20270502220000_booking_draw_price_after_expiry.sql: drops the after-expiry price check, its two
+-- Rollback of 20270503010000_booking_draw_price_after_expiry.sql: drops the after-expiry price check, its two
 -- triggers, the per-line read (_booking_draw_tiers) and the screen's read of it (get_booking_draw_lines), and
 -- restores the draw and send bodies of 20270501100000 and 20270429180100 (the draw takes page order again).
 -- No row is touched. Run as one transaction.

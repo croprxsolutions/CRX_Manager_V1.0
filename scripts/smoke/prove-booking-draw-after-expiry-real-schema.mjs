@@ -17,7 +17,7 @@ process.env.UNDO_PATHS_CONTAINER ||= `crx-dae-${process.pid}-${Date.now().toStri
 const { buildContainer, removeContainer, seedUsers, scalar, psql, claims, USERS, ROOT, applyAsOneMessage, docker, NAME } =
   await import('./undo-paths/harness.mjs');
 
-const CANDIDATE = '20270502220000_booking_draw_price_after_expiry.sql';
+const CANDIDATE = '20270503010000_booking_draw_price_after_expiry.sql';
 const CANDIDATE_PATH = path.join(ROOT, 'supabase', 'migrations', CANDIDATE);
 const REVERSE = path.join(ROOT, 'scripts', 'smoke', 'booking-draw-after-expiry-reverse.sql');
 const { rep: REP, admin: ADMIN, driver: DRIVER, applicator: APPLICATOR } = USERS;

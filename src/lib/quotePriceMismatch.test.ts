@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { compareToQuote, parseQuotePriceForLine, quotePriceNote, type QuotePriceForLine } from './quotePriceMismatch';
+import { compareToQuote, parseQuotePriceAnswer, parseQuotePriceForLine, quotePriceNote, type QuotePriceForLine } from './quotePriceMismatch';
 
 const quote = (over: Partial<QuotePriceForLine> = {}): QuotePriceForLine => ({
   quote_id: 'q1', quote_number: 'Q-1001', quote_item_id: 'qi1', price_cents: 850, unit_size: 'gal', comparable: true,
@@ -28,7 +28,6 @@ describe('compareToQuote', () => {
     const otherUnit = compareToQuote(725, quote({ comparable: false, unit_size: '2.5 gal' }));
     expect(otherUnit).toMatchObject({ mismatch: false, comparable: false, quotedCents: 850, diffCents: 0 });
     expect(quotePriceNote(otherUnit)).toBeNull();
-    expect(compareToQuote(725, quote({ comparable: false, price_cents: null }))).toMatchObject({ mismatch: false, quotedCents: null });
   });
 
   it('a $0 line against a quote is a mismatch of the whole quoted price', () => {
@@ -80,5 +79,18 @@ describe('parseQuotePriceForLine', () => {
     for (const v of [null, 'x', 42, [], { ...quote(), quote_number: 7 }, { ...quote(), unit_size: 1 }, { ...quote(), comparable: 'true' }]) {
       expect(() => parseQuotePriceForLine(v)).toThrow(/malformed/);
     }
+  });
+});
+
+describe('parseQuotePriceAnswer (the RPC reply as it arrives)', () => {
+  it('NULL is the real answer "no presented quote": null, never an error', () => {
+    expect(parseQuotePriceAnswer(null)).toBeNull();
+  });
+
+  it('any other reply goes through parseQuotePriceForLine', () => {
+    expect(parseQuotePriceAnswer(quote())).toEqual(quote());
+    expect(() => parseQuotePriceAnswer(undefined)).toThrow(/malformed/);
+    expect(() => parseQuotePriceAnswer(quote({ price_cents: 7_036_874_417_766_401 }))).toThrow(/malformed/);
+    expect(() => parseQuotePriceAnswer({ ...quote(), price_cents: null })).toThrow(/malformed/);
   });
 });

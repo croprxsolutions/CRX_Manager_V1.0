@@ -280,14 +280,14 @@ function main() {
   const older = quote('q13-older', P13, 9);
   const conv = quote('q13-convert', P13, 8.5);
   const converted = as(ADMIN, `SELECT public.convert_quote_to_order('${conv.q}', '${ADMIN}', 't14-convert-${RUN}', ${version(conv.q)});`);
-  check('4 own quote line: an accepted quote\'s line answers $8.50 (not the newest $9); in another unit not comparable; another product\'s line ignored', () => {
+  check('4 own quote line: an accepted quote\'s line answers $8.50 (not the newest $9); in another unit not comparable; another product: nothing; unknown line falls back', () => {
     ok(converted, 'convert');
     assert.equal(scalar(`SELECT status FROM public.quotes WHERE id = '${conv.q}';`), 'accepted');
     assert.deepEqual(brief(lookup(REP, P13, 'gal')), [900, 'gal', true, older.number], 'without a quote line: the newest open quote');
     assert.deepEqual(lookup(REP, P13, 'gal', conv.item), { quote_id: conv.q, quote_number: conv.number, quote_item_id: conv.item,
       price_cents: 850, unit_size: 'gal', comparable: true, not_comparable_reason: null });
     assert.deepEqual(brief2(lookup(REP, P13, '2.5 gal', conv.item)), [false, 'different_unit']);
-    assert.deepEqual(brief(lookup(REP, P1, 'gal', conv.item)), [850, 'gal', true, q1.number], 'a quote line of another product is ignored');
+    assert.equal(lookup(REP, P1, 'gal', conv.item), null, 'M-1: this customer\'s sent line of another product anchors to its quote: nothing');
     assert.equal(lookup(REP, P13, 'gal', randomUUID()).quote_number, older.number, 'an unknown quote line is ignored');
   });
 
@@ -459,11 +459,11 @@ function main() {
   const qM = quote('q29-other', P29, 12);
   const P30 = product('p30');
   const qN = quote('q30', P30, 7);
-  check('15 own quote line on a legacy accepted quote: NULL, not the other open $12 quote; another product\'s line falls back', () => {
+  check('15 own quote line on a legacy accepted quote: NULL, not the other open $12 quote; this customer\'s lines of another product: NULL', () => {
     assert.equal(lookup(REP, P29, 'gal', qL.item), null);
     assert.deepEqual(brief(lookup(REP, P29, 'gal')), [1200, 'gal', true, qM.number], 'without the line: the open quote');
-    assert.deepEqual(brief(lookup(REP, P29, 'gal', qN.item)), [1200, 'gal', true, qM.number]);
-    assert.deepEqual(brief(lookup(REP, P30, 'gal', qL.item)), [700, 'gal', true, qN.number]);
+    assert.equal(lookup(REP, P29, 'gal', qN.item), null, 'M-1: a sent line of another product anchors: nothing');
+    assert.equal(lookup(REP, P30, 'gal', qL.item), null, 'M-1: this customer\'s legacy line anchors: nothing');
   });
 
   // 16. not_comparable_reason: two per-Unit lines at $10 and $11, sold per Ea (the same under the stock-unit rule):
@@ -479,6 +479,33 @@ function main() {
     assert.deepEqual(brief2(lookup(REP, P31, 'Ea')), [false, 'conflicting_prices']);
     assert.deepEqual(brief2(lookup(REP, P31, 'qt')), [false, 'different_unit']);
   });
+
+  // 17. (M-1) The anchor is decided by the SENT line, not the live row: quote X sent with line L at $10 for P32, quote Z
+  //     sent later at $12 for P32; L's live product then changed to P33. A sale of P32 with L answers X's sent $10
+  //     (never Z's $12); a sale of P33 with L answers nothing (P33 was never sent on L).
+  const P32 = product('p32');
+  const P33 = product('p33');
+  const qX17 = quote('q32-x', P32, 10);
+  const qZ17 = quote('q32-z', P32, 12);
+  owner(`UPDATE public.quote_items SET product_id = '${P33}' WHERE id = '${qX17.item}';`);
+  check('17 a quote line whose live product changed after the send: the sent product answers from its own quote ($10, not the other quote\'s $12); the new product: nothing', () => {
+    assert.equal(scalar(`SELECT product_id FROM public.quote_items WHERE id = '${qX17.item}';`), P33);
+    assert.deepEqual(lookup(REP, P32, 'gal', qX17.item), { quote_id: qX17.q, quote_number: qX17.number, quote_item_id: qX17.item,
+      price_cents: 1000, unit_size: 'gal', comparable: true, not_comparable_reason: null });
+    assert.equal(lookup(REP, P33, 'gal', qX17.item), null);
+    assert.deepEqual(brief(lookup(REP, P32, 'gal')), [1200, 'gal', true, qZ17.number], 'without the line: the newest open quote');
+  });
+
+  // Probe (report only, M-1 reachability): can a quote line's product change through the screens' save path, on a sent
+  // quote and on an accepted (converted) one? save_quote keeps a line's id when the payload names it.
+  const P34 = product('p34');
+  const P35 = product('p35');
+  const q34 = quote('q34', P34, 10);
+  const swapSent = resave(q34.q, P35, 10, 'p34-swap');
+  const swapSentRow = scalar(`SELECT product_id = '${P35}' FROM public.quote_items WHERE id = '${q34.item}';`);
+  const swapAccepted = resave(conv.q, P35, 8.5, 'p13-swap');
+  console.log(`[probe] save_quote product swap on a SENT quote: ${swapSent.status === 0 ? 'allowed' : `refused (${err(swapSent)})`}, same line id now P35: ${swapSentRow}`);
+  console.log(`[probe] save_quote product swap on an ACCEPTED (converted) quote: ${swapAccepted.status === 0 ? 'allowed' : `refused (${err(swapAccepted)})`}`);
 
   if (SOFT && failures) {
     console.log(`RED: ${failures} case(s) failing`);

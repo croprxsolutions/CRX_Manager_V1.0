@@ -747,6 +747,8 @@ test('admin: a converted catalog cost survives choosing a supplier and reopening
   await page.getByRole('button', { name: 'Add Chemical' }).click();
   await chemRow(page, 1).getByPlaceholder('Select product...').fill(galProductName);
   await page.getByRole('option', { name: galProductName }).first().click();
+  // A pick is counted in gallons; the saved supplier cost is per fl oz, so the line is put in the same unit.
+  await chemRow(page, 1).locator('div:has(> label:text-is("Unit")) select').selectOption('fl oz');
   await chemRow(page, 1).getByLabel('Sourced from', { exact: true }).selectOption(OTHER_VENDOR);
   await expect(money(page, 1, 'Cost')).toHaveAttribute('placeholder', 'Calculated on save');
   await money(page, 1, 'Price').fill('1.00');
@@ -767,6 +769,9 @@ test('admin: changing the unit of a sub-cent catalog line asks for a replacement
   await page.getByRole('button', { name: 'Add Chemical' }).click();
   await chemRow(page, 0).getByPlaceholder('Select product...').fill(galProductName);
   await page.getByRole('option', { name: galProductName }).first().click();
+  // A pick is counted in gallons; only an ounce line has a cost under a cent. The new unit clears the price.
+  await chemRow(page, 0).locator('div:has(> label:text-is("Unit")) select').selectOption('fl oz');
+  await money(page, 0, 'Price').fill('0.00');
   expect((await save(page, /Save Job/)).res.ok()).toBe(true);
   await expect(page).toHaveURL(/\/jobs\/[0-9a-f-]{36}$/);
   const job = page.url().split('/').at(-1)!;
@@ -825,6 +830,14 @@ test('admin: moving a Customer line to CRX stock asks for a missing catalog cost
   await expect(page.getByText(/its cost is blank/).first()).toBeVisible();
   expect(requests.length).toBe(sent);
 
+  // A gallon line of a product sold in grams is refused whatever its cost, so the entered cost is saved on a gallon product.
+  sql(`BEGIN; SET LOCAL session_replication_role = replica;
+    UPDATE public.products SET current_cost = NULL, inventory_unit = 'Gal' WHERE id = '${galProduct}';
+    COMMIT;`);
+  await page.reload();
+  await expect.poll(() => shownSources(page), { timeout: 20_000 }).toEqual([customerVendor]);
+  await source.selectOption('');
+  await money(page, 0, 'Price').fill('12.00');
   await money(page, 0, 'Cost').fill('6.00');
   const saved = await save(page, /Save Changes/);
   expect(saved.res.ok(), await saved.res.text()).toBe(true);

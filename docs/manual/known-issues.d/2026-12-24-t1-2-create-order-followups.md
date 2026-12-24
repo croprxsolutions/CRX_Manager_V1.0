@@ -1,6 +1,6 @@
 ## 2026-12-24 — Create order from a booking: follow-ups after T1.2 (job-locked pass after expiry, refusal detail, picker timing, rollback)
 
-**Severity:** MED (items 1-8, 10-13, 15, 19 and 22); HIGH, in place before this change (item 9, its own file); LOW (items 14, 16-18, 20 and 21). **Area:** Quotes, bookings, Create order, Quotes list. **Status:** OPEN.
+**Severity:** MED (items 1-8, 10-13, 15, 19, 22 and 23); HIGH, in place before this change (item 9, its own file); LOW (items 14, 16-18, 20 and 21). **Area:** Quotes, bookings, Create order, Quotes list. **Status:** OPEN.
 **Owner:** unassigned (items 1, 2, 3, 4, 8 and 9 need a business rule). **Tracked:** T1.2 (Track 1 quote to order), outside review rounds 3-5 (round 4 found no HIGH in the change on `2067c1ff4`, round 5 none in the later fix on `cb73b5c25`; every item below is a named deferral).
 
 What is billed on an order made from a booking is what was saved and sent on the quote, and extra quantity at
@@ -85,9 +85,15 @@ saved, as before T1.2; and item 9. The other items are about work being blocked,
 
 ### From the pre-staging review (the lock and the version check)
 
-22. **MED, in place before this change and wider than it — A server key can still write quote lines and sections
-    directly.** Quote versions are now closed: they are written only by the send, and neither signed-in users nor
-    the server key can change or remove one directly, so the version last sent stays the record of what the
-    grower was sent. Quote lines and sections are still writable by the server key without going through the
-    app's functions, as before this change; no such process exists in the app today. Closing that is a change to
-    how the quote tables are written, across the quote area, not part of T1.2.
+22. **MED, in place before this change and wider than it — These rules cover signed-in paths, not a server key
+    writing the quote tables directly.** The order check waits for a quote save, and every new quote version is
+    checked against today's prices, whoever inserts it. Signed-in users cannot write quote lines, sections or
+    versions directly at all. Direct writes with the server key to the quote tables, versions included, are
+    outside these rules by the repo's registered invariant (`quote-versions-rpc-owned`: the server key keeps full
+    write access, as on every table); no such process exists in the app today. Closing it would be a decision
+    about that invariant, not part of this change.
+23. **MED, in place before this change — A second tab can draw the same quantities again.** A second tab opened
+    after an unanswered save can draw the same quantities again while quantity remains on the booking. The
+    database treats it as a second ordinary draw (a tab opened BEFORE the first save landed is refused as out of
+    date; one tab keeps its retry for 24 hours). Same on staging before this change; the banner link was already
+    there under its old label.

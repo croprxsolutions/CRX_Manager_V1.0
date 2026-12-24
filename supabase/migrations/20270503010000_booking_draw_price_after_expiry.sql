@@ -1,5 +1,15 @@
 -- Written 2026-12-23. STATUS: NOT APPLIED (local candidate, T1.2). Re-read the live ledger before applying.
 --
+-- SCOPE (registered invariant): the rule "an order is made only at a price that was sent" binds every
+--   signed-in path: the public functions, and the internal version writer when it is reached with a signed-in
+--   identity (the insert trigger on quote_versions adds that). Direct table writes with the server key are
+--   outside it by the repo's registered invariant scripts/db-invariant-sweeps/predicates/quote-versions-rpc-owned.sql:
+--   "SCOPE: this is a BROWSER-role boundary. service_role keeps full write access, as it does on every table".
+--   Its service-role-write-lost branch requires service_role to keep INSERT, UPDATE and DELETE on
+--   quote_versions; this migration leaves those grants unchanged, and browser roles hold no write on the table
+--   (20260813080000). Every INSERT into quote_versions meets the send check, whoever makes it; an UPDATE or
+--   DELETE of a version by the server key or the owner is outside this rule.
+--
 -- WHAT (Mason 2026-10-14: "a price change must be re-sent before it is billed"; "an expired quote must be
 --   updated to today's prices and re-sent"; Taha 2026-12-23): a booked line keeps its quoted price until the
 --   quote's expiry date, that day included (Chicago date). After it, while a booked line still to order
@@ -59,14 +69,12 @@
 -- ROUND 6 (pre-staging security review):
 --   - H1: the order check holds the quote row (FOR KEY SHARE) before it reads the quote, so it reads the
 --     prices that stand when the order is written; a quote save in progress is waited for.
---   - H2: the send check (an expired quote with a moved catalog price) also runs where a version is written
---     (a BEFORE INSERT trigger on quote_versions), so every writer of a version meets it.
+--   - H2: the send check (an expired quote with a moved catalog price) also runs where a version is inserted
+--     (a BEFORE INSERT trigger on quote_versions), so every version insert meets it, whoever makes it.
 --   - The order check decides its refusal once: each question is asked once and the message is picked at the end.
 --
 -- ROUND 7 (second pre-staging security review):
 --   - D: the accept check judges the quote as it will be saved (its new tier and expiry dates), not as stored.
---   - E: versions are written only by the send functions; the service key keeps reading them and no
---     longer writes them directly (INSERT, UPDATE, DELETE, TRUNCATE revoked from service_role).
 --
 -- NOT CHANGED: the price rule leaves quotes not yet expired and never-sent quotes alone. How much an
 --   over-draw may take, cost, acres, each line's rounding, below-cost approval, the send itself and existing
@@ -92,13 +100,6 @@ BEGIN
                                 '_booking_draw_tiers', 'get_booking_draw_lines',
                                 '_quote_versions_refuse_expired_moved_price')) THEN
     RAISE EXCEPTION 'BOOKING_DRAW_AFTER_EXPIRY_PREFLIGHT: already applied, or one of its function names is taken';
-  END IF;
-  -- The rollback grants back exactly these four: they must be there now.
-  IF NOT (has_table_privilege('service_role', 'public.quote_versions', 'INSERT')
-          AND has_table_privilege('service_role', 'public.quote_versions', 'UPDATE')
-          AND has_table_privilege('service_role', 'public.quote_versions', 'DELETE')
-          AND has_table_privilege('service_role', 'public.quote_versions', 'TRUNCATE')) THEN
-    RAISE EXCEPTION 'BOOKING_DRAW_AFTER_EXPIRY_PREFLIGHT: service_role does not hold INSERT, UPDATE, DELETE and TRUNCATE on quote_versions';
   END IF;
   IF EXISTS (
     SELECT 1 FROM (SELECT to_regprocedure('public._draw_down_quote_below_cost_impl_20260810(uuid,jsonb,uuid,text)') AS oid) x
@@ -442,7 +443,10 @@ CREATE TRIGGER trg_quotes_refuse_accept_expired_moved_price
   EXECUTE FUNCTION public._orders_refuse_expired_quote_moved_price();
 
 -- Round 6 (H2): the send check (today's price only, the one create_quote_version makes first) also where a
--- version is written, so every writer of quote_versions meets it. The version writer inserts the version
+-- version is inserted, so every INSERT into quote_versions meets it, whoever makes it (the internal version
+-- writer reached with a signed-in identity included). Updates and deletes of a version are not checked here:
+-- see SCOPE (registered invariant) at the top of this file (quote-versions-rpc-owned, service-role-write-lost).
+-- The version writer inserts the version
 -- before it renews the quote's expiry, so the row read here still carries the expiry the quote was sent with.
 -- create_quote_version keeps its own check and message, which it raises first.
 CREATE FUNCTION public._quote_versions_refuse_expired_moved_price()
@@ -468,12 +472,6 @@ CREATE TRIGGER b_quote_versions_refuse_expired_moved_price
   BEFORE INSERT ON public.quote_versions
   FOR EACH ROW
   EXECUTE FUNCTION public._quote_versions_refuse_expired_moved_price();
-
--- Round 7 (E): versions are written only by the send functions (create_quote_version and the writer it calls),
--- which run as their owner (postgres),
--- so the service key keeps reading versions and no longer writes them directly (as 20260813080000 did for the
--- browser roles; REFERENCES, TRIGGER and MAINTAIN are left as they are).
-REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON TABLE public.quote_versions FROM service_role;
 
 -- The Create order screen's read of _booking_draw_tiers: what each line has left and what a draw of it bills.
 -- Read-only. Open to whoever may draw the booking today (draw_down_quote's own rule): an active admin or sales
@@ -2199,15 +2197,6 @@ BEGIN
                     AND t.tgfoid = to_regprocedure('public._quote_versions_refuse_expired_moved_price()')
                     AND pg_get_triggerdef(t.oid) LIKE '%BEFORE INSERT ON public.quote_versions FOR EACH ROW EXECUTE FUNCTION %_quote_versions_refuse_expired_moved_price()') THEN
     RAISE EXCEPTION 'BOOKING_DRAW_AFTER_EXPIRY_POSTFLIGHT: the price check, the per-line read or a trigger is not as written';
-  END IF;
-  IF has_table_privilege('service_role', 'public.quote_versions', 'INSERT')
-     OR has_table_privilege('service_role', 'public.quote_versions', 'UPDATE')
-     OR has_table_privilege('service_role', 'public.quote_versions', 'DELETE')
-     OR has_table_privilege('service_role', 'public.quote_versions', 'TRUNCATE')
-     OR has_any_column_privilege('service_role', 'public.quote_versions', 'INSERT')
-     OR has_any_column_privilege('service_role', 'public.quote_versions', 'UPDATE')
-     OR NOT has_table_privilege('service_role', 'public.quote_versions', 'SELECT') THEN
-    RAISE EXCEPTION 'BOOKING_DRAW_AFTER_EXPIRY_POSTFLIGHT: service_role still writes quote_versions directly, or lost SELECT';
   END IF;
 END
 $postflight$;

@@ -8,8 +8,8 @@
 // not a match; a passed picked expiry date is named in each refusal; the rollback pins what it drops.
 // Round 6 (pre-staging security review): the order check waits for a quote save in progress; the send check also
 // holds where a version is written.
-// Round 7 (second pre-staging review): the accept check judges the quote as it will be saved; the service key no
-// longer writes quote_versions directly (send, restore, rollover and quote delete work as before).
+// Round 7 (second pre-staging review): the accept check judges the quote as it will be saved. Round 8: grants on
+// quote_versions are unchanged (registered invariant quote-versions-rpc-owned); a raw service_role INSERT meets the send check.
 // Real PostgreSQL, synthetic data only: node scripts/smoke/prove-booking-draw-after-expiry-real-schema.mjs
 // While writing cases: UNDO_PATHS_CONTAINER=<name> UNDO_PATHS_REUSE=1 keeps the database (a passing run leaves it
 // rolled back, so it can be run again; remove it yourself by name). DAE_ALL=1 runs every round-3 case and lists the failures.
@@ -792,32 +792,22 @@ try {
     tier2('NULL');
   });
 
-  step('E: the service key reads quote_versions but no longer writes them; send, restore, rollover and quote delete work', () => {
-    setToday(12);
-    const q = book('e-key', 10, `${TODAY} + 30`);
-    const asKey = (sql) => psql(`BEGIN; SET LOCAL ROLE service_role; ${sql}; ROLLBACK;`, { allowFailure: true });
-    for (const [what, sql] of [
-      ['UPDATE of a snapshot', `UPDATE public.quote_versions SET snapshot_data = '{}'::jsonb WHERE quote_id = '${q}'`],
-      ['DELETE of the last version', `DELETE FROM public.quote_versions WHERE quote_id = '${q}'`],
-      ['raw INSERT', `INSERT INTO public.quote_versions (quote_id, version_number, snapshot_data) VALUES ('${q}', 99, '{}'::jsonb)`],
-    ]) {
-      const r = asKey(sql);
-      assert.notEqual(r.status, 0, `${what} as service_role is refused\n${r.stdout}${r.stderr}`);
-      assert.match(`${r.stdout}${r.stderr}`, /permission denied for table quote_versions/, what);
+  step('SCOPE: grants on quote_versions unchanged (registered invariant quote-versions-rpc-owned); a raw service_role INSERT meets the send check', () => {
+    const has = (role, priv) => scalar(`SELECT has_table_privilege('${role}', 'public.quote_versions', '${priv}');`);
+    for (const priv of ['INSERT', 'UPDATE', 'DELETE']) {
+      assert.equal(has('service_role', priv), 't', `service_role keeps ${priv}`);
+      for (const role of ['anon', 'authenticated']) assert.equal(has(role, priv), 'f', `${role} holds no ${priv}`);
     }
-    assert.equal(asKey(`SELECT count(*) FROM public.quote_versions WHERE quote_id = '${q}'`).status, 0, 'the service key still reads versions');
-    // The send marks its version trusted; restore and rollover read it.
-    assert.equal(scalar(`SELECT count(*) FROM public.quote_versions WHERE quote_id = '${q}' AND restore_trusted_at IS NOT NULL;`), '1', 'the send marks its version trusted');
-    const v = scalar(`SELECT id FROM public.quote_versions WHERE quote_id = '${q}' ORDER BY version_number DESC LIMIT 1;`);
-    must(rpc(ADMIN, `public.restore_quote_version('${q}', '${v}', '${ADMIN}', '${key('restore')}', (SELECT row_version FROM public.quotes WHERE id = '${q}'), NULL)`), 'restore');
-    must(rpc(REP, `public.rollover_quote_to_season('${q}', 2028, '${REP}', '${key('roll')}')`), 'rollover');
-    // Quote delete: the app's soft delete, and a hard delete whose cascade removes the versions.
-    const soft = psql(`BEGIN; ${claims(ADMIN)} SET LOCAL ROLE authenticated;
-      UPDATE public.quotes SET deleted_at = now() WHERE id = '${q}'; COMMIT;`, { allowFailure: true });
-    assert.equal(soft.status, 0, `the app's soft delete\n${soft.stdout}${soft.stderr}`);
-    const gone = book('e-gone', 10, `${TODAY} + 30`);
-    const hard = asKey(`DELETE FROM public.quotes WHERE id = '${gone}'`);
-    assert.equal(hard.status, 0, `a quote with versions can still be deleted; its versions go with it\n${hard.stdout}${hard.stderr}`);
+    setToday(12);
+    const q = book('scope-raw', 10, `${TODAY} - 1`);
+    setToday(15);
+    const r = psql(`BEGIN; SET LOCAL ROLE service_role;
+      INSERT INTO public.quote_versions (quote_id, version_number, snapshot_data) VALUES ('${q}', 99, '{}'::jsonb);
+      ROLLBACK;`, { allowFailure: true });
+    assert.notEqual(r.status, 0, `a raw service_role INSERT on an expired, price-moved quote is refused\n${r.stdout}${r.stderr}`);
+    assert.match(`${r.stdout}${r.stderr}`, /QUOTE_UPDATE_PRICES_REQUIRED: This quote's prices ended .* Product is now \$15 \(quoted \$12\)\./);
+    assert.equal(scalar(`SELECT count(*) FROM public.quote_versions WHERE quote_id = '${q}';`), '1', 'only the first send is recorded');
+    setToday(12);
   });
 
   // ---- ROLLBACK.
@@ -852,9 +842,6 @@ try {
   assert.equal(lines(must(draw(back, 10), 'after rollback, price moved').order_id), '10@12=120', 'rolled back: quoted price, no refusal');
   must(send(back), 'rolled back: a re-send at the old prices goes through');
   assert.equal(to_regproc(), '', 'the price check, its trigger function, _booking_draw_tiers and get_booking_draw_lines are gone');
-  assert.equal(scalar(`SELECT has_table_privilege('service_role', 'public.quote_versions', 'INSERT')
-    AND has_table_privilege('service_role', 'public.quote_versions', 'UPDATE') AND has_table_privilege('service_role', 'public.quote_versions', 'DELETE')
-    AND has_table_privilege('service_role', 'public.quote_versions', 'TRUNCATE');`), 't', 'rolled back: the service key writes quote_versions again');
   assert.equal(scalar(`SELECT count(*) FROM pg_trigger WHERE tgname IN ('trg_orders_refuse_expired_quote_moved_price', 'trg_quotes_refuse_accept_expired_moved_price');`),
     '0', 'both triggers are gone');
   const back2 = bookPasses('back2', [['maybe', [{ qty: 10 }]], ['firm', [{ qty: 10, price: 10 }]]], `${TODAY} + 5`);

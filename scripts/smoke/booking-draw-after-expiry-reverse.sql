@@ -1567,7 +1567,6 @@ GRANT EXECUTE ON FUNCTION public.create_quote_version(uuid, uuid, text, text, bi
 
 DROP FUNCTION public._expired_quote_moved_price(uuid, boolean, public.quotes);
 DROP FUNCTION public._booking_draw_tiers(uuid);
-GRANT INSERT, UPDATE, DELETE, TRUNCATE ON TABLE public.quote_versions TO service_role;
 
 DO $after$
 BEGIN
@@ -1579,11 +1578,7 @@ BEGIN
                                    '_quote_versions_refuse_expired_moved_price'))
      OR EXISTS (SELECT 1 FROM pg_trigger t WHERE t.tgname IN ('trg_orders_refuse_expired_quote_moved_price',
                                                              'trg_quotes_refuse_accept_expired_moved_price',
-                                                             'b_quote_versions_refuse_expired_moved_price'))
-     OR NOT (has_table_privilege('service_role', 'public.quote_versions', 'INSERT')
-             AND has_table_privilege('service_role', 'public.quote_versions', 'UPDATE')
-             AND has_table_privilege('service_role', 'public.quote_versions', 'DELETE')
-             AND has_table_privilege('service_role', 'public.quote_versions', 'TRUNCATE')) THEN
+                                                             'b_quote_versions_refuse_expired_moved_price')) THEN
     RAISE EXCEPTION 'BOOKING_DRAW_AFTER_EXPIRY_REVERSE: the restored bodies do not match, or a dropped function or trigger is still there';
   END IF;
 END

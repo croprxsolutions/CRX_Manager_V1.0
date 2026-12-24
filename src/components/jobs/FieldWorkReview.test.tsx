@@ -1,7 +1,10 @@
 import { describe, expect, it, vi, beforeEach } from 'vitest';
-import { render, screen, waitFor, fireEvent, within } from '@testing-library/react';
+import { MemoryRouter } from 'react-router-dom';
+import { act, render, renderHook, screen, waitFor, fireEvent, within } from '@testing-library/react';
 
 const rpc = vi.fn();
+// Read beside every get_field_job_work; its own mock keeps the ordered replies above it in step.
+const usageRpc = vi.fn();
 const toast = vi.fn();
 const creator = vi.fn(() => ({ data: { created_by: 'someone-else', customer_id: 'C1' }, error: null }));
 // Direct office reads: the job's tanks and the fields' farm / FSA tags (fieldWorkDetails).
@@ -21,7 +24,7 @@ let inputReads: number[] = [];
 let failing: Record<string, { message: string }> = {};
 vi.mock('../../lib/db', () => ({
   supabaseUntyped: {
-    rpc: (...args: unknown[]) => rpc(...args),
+    rpc: (...args: unknown[]) => (args[0] === 'get_field_job_usage' ? usageRpc(...args) : rpc(...args)),
     from: (table: string) => {
       if (table === 'jobs') return { select: () => ({ eq: () => ({ maybeSingle: async () => creator() }) }) };
       const result = () => Promise.resolve({ data: tables[table] ?? [], error: failing[table] ?? tableError });
@@ -49,6 +52,8 @@ vi.mock('../../lib/sentry', () => ({ Sentry: { captureException } }));
 import FieldWorkReview from './FieldWorkReview';
 import { fieldWorkErrorMessage, suggestedClosureAcres, type FieldJobWork, type FieldWorkPass } from './fieldWorkReviewModel';
 import { distinctLabels } from './fieldWorkDetails';
+import type { FieldJobUsage } from './fieldJobUsageModel';
+import { useFieldWork } from './useFieldWork';
 
 const pass = (over: Partial<FieldWorkPass> = {}): FieldWorkPass => ({
   record_id: 'R1', applicator_id: 'a1', vehicle_id: 'v1', spray_date: '2026-12-01', start_at: '2026-12-01T15:00:00Z',
@@ -63,11 +68,15 @@ const work = (over: Partial<FieldJobWork> = {}): FieldJobWork => ({
   fields: [{ field_id: 'F1', field_name: 'North', planned_acres: 40, sprayed_acres: 40, closed_acres: 0, acres_left: 0, reported_acres_left: 0 }],
   passes: [pass()], close_blockers: [], ...over,
 });
+const usage = (over: Partial<FieldJobUsage> = {}): FieldJobUsage => ({
+  job_id: 'J1', status: 'in_progress', invoiced: false, products: [], fields: [], tanks: [], flags: [], label_notes: [], label_over: [],
+  label_unchecked: [], corrections: [], open_correction_id: null, ready_reasons: [], ...over,
+});
 const onJobClosed = vi.fn();
 const show = (props: Partial<{ isAdmin: boolean; hasUnsavedEdits: boolean }> = {}) => render(
-  <FieldWorkReview jobId="J1" actorId="u1" applicators={[{ id: 'a1', full_name: 'Sam Spray' }]}
+  <MemoryRouter><FieldWorkReview jobId="J1" actorId="u1" applicators={[{ id: 'a1', full_name: 'Sam Spray' }]}
     vehicles={[{ id: 'v1', vehicle_name: 'Rig 3' }]} isAdmin={props.isAdmin ?? true}
-    hasUnsavedEdits={props.hasUnsavedEdits ?? false} shownCustomerId="C1" onJobClosed={onJobClosed} />,
+    hasUnsavedEdits={props.hasUnsavedEdits ?? false} shownCustomerId="C1" onJobClosed={onJobClosed} /></MemoryRouter>,
 );
 
 describe('fieldWorkReviewModel', () => {
@@ -99,7 +108,7 @@ describe('fieldWorkReviewModel', () => {
 
 describe('FieldWorkReview', () => {
   beforeEach(() => {
-    rpc.mockReset(); toast.mockReset(); onJobClosed.mockReset(); tables = defaultTables(); tableError = null; failing = {}; inputReads = []; captureException.mockReset();
+    rpc.mockReset(); usageRpc.mockReset(); usageRpc.mockResolvedValue({ data: usage(), error: null }); toast.mockReset(); onJobClosed.mockReset(); tables = defaultTables(); tableError = null; failing = {}; inputReads = []; captureException.mockReset();
     creator.mockReset(); creator.mockImplementation(() => ({ data: { created_by: 'someone-else', customer_id: 'C1' }, error: null }));
   });
 
@@ -646,10 +655,10 @@ describe('FieldWorkReview', () => {
     const view = show();
     fireEvent.click(await screen.findByRole('button', { name: 'Close job' }));
     await screen.findByText('Close this job?');
-    view.rerender(<FieldWorkReview jobId="J1" actorId="u1" applicators={[]} vehicles={[]} isAdmin hasUnsavedEdits shownCustomerId="C1" onJobClosed={onJobClosed} />);
+    view.rerender(<MemoryRouter><FieldWorkReview jobId="J1" actorId="u1" applicators={[]} vehicles={[]} isAdmin hasUnsavedEdits shownCustomerId="C1" onJobClosed={onJobClosed} /></MemoryRouter>);
     await waitFor(() => expect(screen.queryByText('Close this job?')).not.toBeInTheDocument());
     // Saving the edit must not bring the old confirmation back.
-    view.rerender(<FieldWorkReview jobId="J1" actorId="u1" applicators={[]} vehicles={[]} isAdmin hasUnsavedEdits={false} shownCustomerId="C1" onJobClosed={onJobClosed} />);
+    view.rerender(<MemoryRouter><FieldWorkReview jobId="J1" actorId="u1" applicators={[]} vehicles={[]} isAdmin hasUnsavedEdits={false} shownCustomerId="C1" onJobClosed={onJobClosed} /></MemoryRouter>);
     await screen.findByRole('button', { name: 'Close job' });
     expect(screen.queryByText('Close this job?')).not.toBeInTheDocument();
     expect(rpc.mock.calls.some((c) => c[0] === 'close_field_job')).toBe(false);
@@ -737,5 +746,161 @@ describe('FieldWorkReview', () => {
     rpc.mockResolvedValueOnce({ data: work({ status: 'cancelled', passes: [] }), error: null });
     show();
     expect(await screen.findByText('Cancelled', { selector: 'span' })).toBeInTheDocument();
+  });
+
+  it('names a tank that holds only water before Close, unless a carried mix put product in it', async () => {
+    tables.field_load_inputs = [{ load_id: 'L1', revision_id: 'V1', product_name: 'Weedout', input_amount: 0, input_unit: 'gal' }];
+    rpc.mockResolvedValue({ data: work(), error: null });
+    const first = show();
+    expect(await screen.findByText(/Tank L1, mixed .* holds only water/)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Close job' })).toBeDisabled();
+    first.unmount();
+    // The same water on top of an earlier tank that held product: the mix carries it, so Close is offered.
+    tables.field_loads = [
+      { id: 'L1', confirmed_at: '2026-12-01T14:00:00Z', finished_gallons: 300, mixed_by_name: 'Pat Mixer', current_revision_id: 'V1', carried_in_gallons: 100, carried_in_from_load_id: 'L0' },
+      { id: 'L0', confirmed_at: '2026-11-30T14:00:00Z', finished_gallons: 200, mixed_by_name: 'Pat Mixer', current_revision_id: 'V0', carried_in_gallons: 0, carried_in_from_load_id: null }];
+    tables.field_load_inputs = [...tables.field_load_inputs,
+      { load_id: 'L0', revision_id: 'V0', product_name: 'Weedout', input_amount: 10, input_unit: 'gal', stock_amount: 10, stock_unit: 'gal' }];
+    show();
+    expect(await screen.findByRole('button', { name: 'Close job' })).toBeEnabled();
+    expect(screen.queryByText(/holds only water/)).not.toBeInTheDocument();
+  });
+
+  it('a failed usage read says so and leaves the pass review working', async () => {
+    usageRpc.mockResolvedValue({ data: null, error: { message: 'FIELD_WORK_OFFICE_ONLY: Only the office can see planned and actual product.' } });
+    rpc.mockResolvedValue({ data: work(), error: null });
+    show();
+    expect(await screen.findByRole('alert')).toHaveTextContent('Only the office can see planned and actual product.');
+    expect(screen.getByRole('button', { name: 'Close job' })).toBeEnabled();
+  });
+
+  it('an open correction makes passes editable again, but never Close or End unsprayed', async () => {
+    const correction = { id: 'C1', reason: 'Wrong field', had_invoice: false, opened_by_name: 'Olive Office', opened_at: '2026-12-02T15:00:00Z', closed_at: null,
+      billable_before: [], billable_after: null, usage_changed: false };
+    usageRpc.mockResolvedValue({ data: usage({ status: 'completed', corrections: [correction], open_correction_id: 'C1' }), error: null });
+    rpc.mockResolvedValue({ data: work({ status: 'completed' }), error: null });
+    show();
+    expect(await screen.findByText('Being corrected')).toBeInTheDocument();
+    expect(screen.getByText('Reason: Wrong field')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /^Remove pass/ })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Close job' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /unsprayed/i })).not.toBeInTheDocument();
+  });
+
+  it('on a closed job hides Restore from someone the database refuses; the creator still sees it', async () => {
+    const open = { status: 'completed' as const, open_correction_id: 'C1', corrections: [{ id: 'C1', reason: 'x', had_invoice: false, opened_by_name: null,
+      opened_at: '2026-12-02T15:00:00Z', closed_at: null, billable_before: [], billable_after: null, usage_changed: false }] };
+    usageRpc.mockResolvedValue({ data: usage(open), error: null });
+    rpc.mockResolvedValue({ data: work({ status: 'completed', passes: [pass({ review_decision: 'removed', review_reason: 'dup', duplicate: true })] }), error: null });
+    const first = show({ isAdmin: false });
+    await screen.findByText('Being corrected');
+    expect(screen.queryByRole('button', { name: /^(Restore|Keep) pass/ })).not.toBeInTheDocument();
+    first.unmount();
+    creator.mockImplementation(() => ({ data: { created_by: 'u1', customer_id: 'C1' }, error: null }));
+    show({ isAdmin: false });
+    expect(await screen.findByRole('button', { name: /^Restore pass/ })).toBeInTheDocument();
+  });
+
+  it('Finish correction re-reads and refuses when the passes moved behind the confirmation', async () => {
+    const open = { status: 'completed' as const, open_correction_id: 'C1', corrections: [{ id: 'C1', reason: 'x', had_invoice: false, opened_by_name: null,
+      opened_at: '2026-12-02T15:00:00Z', closed_at: null, billable_before: [], billable_after: null, usage_changed: false }] };
+    usageRpc.mockResolvedValue({ data: usage(open), error: null });
+    const done = work({ status: 'completed' });
+    rpc.mockResolvedValueOnce({ data: done, error: null }).mockResolvedValueOnce({ data: done, error: null })
+      .mockResolvedValue({ data: { ...done, passes: [pass({ entry_version: 9 })] }, error: null });
+    show();
+    fireEvent.click(await screen.findByRole('button', { name: 'Finish correction' }));
+    await screen.findByText('Finish this correction?');
+    fireEvent.click(screen.getAllByRole('button', { name: 'Finish correction' }).at(-1)!);
+    await waitFor(() => expect(screen.queryByText('Finish this correction?')).not.toBeInTheDocument());
+    expect(rpc.mock.calls.some((c) => c[0] === 'finish_field_job_correction')).toBe(false);
+    expect(toast).toHaveBeenCalledWith('error', expect.stringMatching(/^The correction is not finished\./));
+  });
+
+  it('keeps asking for cleared lots until every product on the spray record has one', async () => {
+    usageRpc.mockResolvedValue({ data: usage({ status: 'completed', corrections: [{ id: 'C1', reason: 'x', had_invoice: false, opened_by_name: null,
+      opened_at: '2026-12-02T15:00:00Z', closed_at: '2026-12-02T16:00:00Z', billable_before: [], billable_after: [], usage_changed: false }] }), error: null });
+    rpc.mockResolvedValue({ data: work({ status: 'completed' }), error: null });
+    tables.field_job_corrections = [{ lots_to_review: [{ application_record_id: 'A1' }] }, { lots_to_review: null }];
+    tables.application_records = [{ id: 'A1', record_number: 'APP-7', product_data: [
+      { product_id: 'P1', product_name: 'Weedout' }, { product_id: 'P2', product_name: 'Wetter' }, { product_id: null, product_name: 'Typed by hand' }] }];
+    const first = show();
+    expect(await screen.findByText('APP-7: no lot for Weedout, Wetter')).toBeInTheDocument();
+    first.unmount();
+    tables.application_record_lots = [{ application_record_id: 'A1', product_id: 'P1' }];
+    const second = show();
+    expect(await screen.findByText('APP-7: no lot for Wetter')).toBeInTheDocument();
+    second.unmount();
+    Object.assign(tables.application_records[0] as object, { being_corrected: true });
+    const again = show();
+    expect(await screen.findByText('APP-7 (being corrected): no lot for Wetter')).toBeInTheDocument();
+    again.unmount();
+    tables.application_record_lots.push({ application_record_id: 'A1', product_id: 'P2' });
+    show();
+    expect(await screen.findByText('Corrections (1)')).toBeInTheDocument();
+    expect(screen.queryByText(/cleared the lots/)).not.toBeInTheDocument();
+  });
+
+  it('Finish correction sends the open correction once the passes are the same', async () => {
+    const open = { status: 'completed' as const, open_correction_id: 'C1', corrections: [{ id: 'C1', reason: 'x', had_invoice: false, opened_by_name: null,
+      opened_at: '2026-12-02T15:00:00Z', closed_at: null, billable_before: [], billable_after: null, usage_changed: false }] };
+    usageRpc.mockResolvedValue({ data: usage(open), error: null });
+    rpc.mockImplementation(async (name: string) => ({ data: name === 'finish_field_job_correction' ? { success: true } : work({ status: 'completed' }), error: null }));
+    show({ isAdmin: false });
+    expect(await screen.findByText(/Only an admin can correct a tank/)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Finish correction' }));
+    await screen.findByText('Finish this correction?');
+    fireEvent.click(screen.getAllByRole('button', { name: 'Finish correction' }).at(-1)!);
+    await waitFor(() => expect(rpc).toHaveBeenCalledWith('finish_field_job_correction', { p_job_id: 'J1', p_correction_id: 'C1', p_idempotency_key: expect.any(String) }));
+    await waitFor(() => expect(toast).toHaveBeenCalledWith('success', 'Correction finished.'));
+  });
+
+  it("another action's success leaves a label note's retry key alone, and drops the rest (Luna r2)", async () => {
+    rpc.mockResolvedValue({ data: work(), error: null });
+    const { result } = renderHook(() => useFieldWork('J1', 'u1'));
+    await waitFor(() => expect(result.current.work).not.toBeNull());
+    const used: string[] = [];
+    const attempt = (scope: string[], lost = false) => act(async () => {
+      await result.current.send(scope[0], async (key) => { used.push(key); if (lost) throw new Error('Failed to fetch'); return { success: true }; }, scope, 'Saved.');
+    });
+    const [note, decision, other] = [['save_field_job_label_note', 'J1', 'P1', 'L1', 'Agreed'], ['decide_field_job_product', 'J1', 'P1'], ['close_field_job', 'J1']];
+    await attempt(note, true); await attempt(decision, true); await attempt(other); await attempt(note); await attempt(decision); await attempt(note);
+    expect(used[3]).toBe(used[0]);
+    expect(used[4]).not.toBe(used[1]);
+    // Once the note itself was saved, the same words again are a new note.
+    expect(used[5]).not.toBe(used[0]);
+  });
+
+  it('a note or no-charge confirmation with a lost reply keeps its retry key after leaving the job (Sol)', async () => {
+    rpc.mockResolvedValue({ data: work(), error: null });
+    const used: string[] = [];
+    const visit = async (scope: string[], lost: boolean) => {
+      const { result, unmount } = renderHook(() => useFieldWork('J1', 'u1'));
+      await waitFor(() => expect(result.current.work).not.toBeNull());
+      await act(async () => {
+        await result.current.send(scope[0], async (key) => { used.push(key); if (lost) throw new Error('Failed to fetch'); return { success: true }; }, scope, 'Saved.');
+      });
+      unmount();
+    };
+    const [free, note] = [['confirm_field_job_zero_price', 'J1', 'P1', 'S1', 'Sample'], ['save_field_job_label_note', 'J1', 'P1', 'L1', 'Left']];
+    await visit(free, true); await visit(note, true); await visit(free, false); await visit(note, false);
+    expect(used[2]).toBe(used[0]);
+    expect(used[3]).toBe(used[1]);
+  });
+
+  it('Finish correction stops when an earlier tank changed what this job used (Sol)', async () => {
+    const open = { status: 'completed' as const, open_correction_id: 'C1', corrections: [{ id: 'C1', reason: 'x', had_invoice: false, opened_by_name: null,
+      opened_at: '2026-12-02T15:00:00Z', closed_at: null, billable_before: [], billable_after: null, usage_changed: false }] };
+    const tank = (used: number) => ({ load_id: 'L1', confirmed_at: '2026-12-01T14:00:00Z', vehicle_id: null, mixed_by_name: null, finished_gallons: 400, carried_in_gallons: 50,
+      leftover_gallons: null, leftover_disposition: null, contents: [{ product_id: 'P1', customer_supplied: false, used }], acres_by_job: [] });
+    usageRpc.mockResolvedValue({ data: usage({ ...open, tanks: [tank(10)] }), error: null });
+    rpc.mockImplementation(async () => ({ data: work({ status: 'completed' }), error: null }));
+    show({ isAdmin: true });
+    fireEvent.click(await screen.findByRole('button', { name: 'Finish correction' }));
+    await screen.findByText('Finish this correction?');
+    usageRpc.mockResolvedValue({ data: usage({ ...open, tanks: [tank(12)] }), error: null });
+    fireEvent.click(screen.getAllByRole('button', { name: 'Finish correction' }).at(-1)!);
+    await waitFor(() => expect(toast).toHaveBeenCalledWith('error', expect.stringMatching(/correction is not finished/)));
+    expect(rpc).not.toHaveBeenCalledWith('finish_field_job_correction', expect.anything());
   });
 });

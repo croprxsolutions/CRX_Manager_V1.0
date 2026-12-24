@@ -10,6 +10,8 @@ import type { FieldJobWork } from './fieldWorkReviewModel';
 export interface TankInfo {
   loadId: string; confirmedAt: string; gallons: number; mixedBy: string; contents: string;
   mix: 'complete' | 'missing' | 'tooLong';
+  /** Only water: nothing in it or carried into it has an amount. Close and Finish refuse a pass sprayed from it. */
+  noProduct: boolean;
 }
 export interface FieldWorkDetails {
   tanks: Map<string, TankInfo>;
@@ -149,6 +151,18 @@ function carriedProducts(load: LoadRow, loads: Map<string, LoadRow>, inputs: Inp
   return [...listed, ...missing].join(', ');
 }
 
+/** True only when every tank in the chain was read and none of their current lines has an amount (the close check's rule). */
+function holdsNoProduct(load: LoadRow, loads: Map<string, LoadRow>, inputs: InputRow[]): boolean {
+  let tank: LoadRow | undefined = load;
+  for (let depth = 0; depth <= CARRY_DEPTH; depth++) {
+    const revision: string | null | undefined = tank?.current_revision_id;
+    if (!tank || !revision || inputs.some((line) => line.revision_id === revision && Number(line.input_amount) > 0)) return false;
+    if (!carries(tank)) return true;
+    tank = loads.get(tank.carried_in_from_load_id ?? '');
+  }
+  return false;
+}
+
 /** Product id → name for the given ids. */
 async function readProductNames(ids: string[]): Promise<Map<string, string>> {
   const names = new Map<string, string>();
@@ -195,7 +209,8 @@ function tankInfo(load: LoadRow, loads: Map<string, LoadRow>, inputRows: InputRo
       carried += ' (its products could not be read)';
     } else if (products) carried += ` holding ${products}`;
   }
-  return { loadId: load.id, confirmedAt: load.confirmed_at, gallons: tankGallons(load), mixedBy: load.mixed_by_name, mix, contents: `${contents || 'no products listed'}${carried}` };
+  return { loadId: load.id, confirmedAt: load.confirmed_at, gallons: tankGallons(load), mixedBy: load.mixed_by_name, mix,
+    noProduct: holdsNoProduct(load, loads, inputRows), contents: `${contents || 'no products listed'}${carried}` };
 }
 
 /** The job's tanks, each with its full volume and contents (carried-in products included). */
@@ -233,7 +248,7 @@ async function readTanks(ids: string[]): Promise<Map<string, TankInfo>> {
 }
 
 /** A failed read holds the office's decisions, so report it: the reason only, no job, pass or person. */
-const reportFailedRead = (action: string, error: unknown) =>
+export const reportFailedRead = (action: string, error: unknown) =>
   Sentry.captureException(toSentryError(error), { tags: { source: 'fieldWorkDetails', action } });
 
 export async function readFieldWorkDetails(jobId: string, work: FieldJobWork): Promise<FieldWorkDetails> {

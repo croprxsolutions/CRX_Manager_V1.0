@@ -7,6 +7,7 @@ vi.mock('./mixerTabletApi', async (importOriginal) => ({ ...(await importOrigina
 vi.mock('../../lib/db', () => ({ supabase: {}, supabaseUntyped: {}, assertRpcResult: <T,>(data: T) => data }));
 
 import MixerLoadView from './MixerLoadView';
+import { LEFTOVER_LABELS } from './mixerLoadDraft';
 
 const input: MixInput = {
   product_id: 'p-2', product_name: 'Swapped', rate_per_acre: 1, rate_unit: 'pt/ac', amount: 3, unit: 'pt', source_label: null,
@@ -24,8 +25,8 @@ const planLine: RecipeLine = {
   warehouse: 'Main Warehouse', source_label: null, customer_supplied: false, saved_at: null,
 };
 
-function open() {
-  render(<MixerLoadView load={load} products={[]} warehouses={[{ id: 'w-main', name: 'Main Warehouse' }]} saving={false} onBack={() => {}} onCorrect={() => {}} onLeftover={() => {}} />);
+function open(shown = load) {
+  render(<MixerLoadView load={shown} products={[]} warehouses={[{ id: 'w-main', name: 'Main Warehouse' }]} saving={false} leftoverMayBeOld={false} backLabel="Back to jobs" onBack={() => {}} onCorrect={() => {}} onLeftover={() => {}} />);
   fireEvent.click(screen.getByRole('button', { name: /correct load/i }));
 }
 
@@ -40,6 +41,28 @@ describe('MixerLoadView correction plan read', () => {
     fireEvent.click(screen.getByRole('button', { name: /try again/i }));
     await waitFor(() => expect(screen.queryByText(/job plan could not be read/i)).toBeNull());
     expect(screen.getByRole('button', { name: /save correction/i })).toBeEnabled();
+  });
+
+  it('lets a substitute on a closed job change its amount, but not its product (Sol)', async () => {
+    loadRecipe.mockRejectedValue(new Error('JOB_NOT_MIXABLE: this job is closed'));
+    open();
+    const save = screen.getByRole('button', { name: /save correction/i });
+    await waitFor(() => expect(save).toBeEnabled());
+    expect(screen.queryByText(/job plan could not be read/i)).toBeNull();
+    fireEvent.change(screen.getByDisplayValue('3'), { target: { value: '4' } });
+    expect(save).toBeEnabled();
+  });
+
+  it('keeps an unsaved leftover when a correction is opened and cancelled (Sol)', async () => {
+    loadRecipe.mockResolvedValue([planLine]);
+    open({ ...load, leftover_disposition: null });
+    fireEvent.click(screen.getByRole('button', { name: /cancel correction/i }));
+    fireEvent.click(screen.getByRole('button', { name: LEFTOVER_LABELS.carried }));
+    fireEvent.change(screen.getByLabelText('Gallons left'), { target: { value: '25' } });
+    fireEvent.click(screen.getByRole('button', { name: /correct load/i }));
+    fireEvent.click(screen.getByRole('button', { name: /cancel correction/i }));
+    expect(screen.getByRole('button', { name: LEFTOVER_LABELS.carried })).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.getByLabelText('Gallons left')).toHaveValue('25');
   });
 
   it('ignores a plan read from an earlier opening of the correction (mr-b)', async () => {

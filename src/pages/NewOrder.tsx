@@ -532,10 +532,11 @@ export default function NewOrder() {
   }, [customerId, products, selectedProductKey]);
 
   // Removing the last line starts the list over (T1.6): the empty state shows and a wrong first pick is never stuck.
-  const removeItem = (key: string) => {
-    const rest = items.filter((item) => item._key !== key);
-    setItems(rest.length > 0 ? rest : [makeEmptyItem()]);
-  };
+  // From the latest list, so a Use answer in the same batch is kept (R2-2).
+  const removeItem = (key: string) => setItems((prev) => {
+    const rest = prev.filter((item) => item._key !== key);
+    return rest.length > 0 ? rest : [makeEmptyItem()];
+  });
 
   const updateItemFields = (key: string, updates: Partial<LocalItem>) => {
     // From the latest list, so two Use answers in one render batch both land (item 5).
@@ -582,19 +583,18 @@ export default function NewOrder() {
   };
 
   // T1.6: each pick is a line at the tier price (the first fills the empty starting line); answers its line number.
+  // Set from the latest list, so a Use answer in the same batch is kept (R2-2); key and line number come from this
+  // render's list, which is safe because a Use answer changes prices only, never which lines exist.
   const addPickedLine = (product: Product) => {
     const at = items.findIndex((item) => !item.product_id);
-    const line = recalcItem({
-      ...(at >= 0 ? items[at] : makeEmptyItem()),
-      product_id: product.id,
-      product_name: product.product_name,
-      price_override: null,
-      unit_cost: product.current_cost || 0,
-      unit_size: product.unit_size || null,
-    }, customerTier);
-    const next = at >= 0 ? items.map((item, n) => (n === at ? line : item)) : [...items, line];
-    setItems(next);
-    return { key: line._key, line: next.filter((item) => item.product_id).indexOf(line) + 1 };
+    const key = at >= 0 ? items[at]._key : makeEmptyItem()._key;
+    setItems((prev) => {
+      const slot = prev.findIndex((item) => !item.product_id);
+      const line = recalcItem({ ...(slot >= 0 ? prev[slot] : makeEmptyItem()), _key: key, product_id: product.id, product_name: product.product_name,
+        price_override: null, unit_cost: product.current_cost || 0, unit_size: product.unit_size || null }, customerTier);
+      return slot >= 0 ? prev.map((item, n) => (n === slot ? line : item)) : [...prev, line];
+    });
+    return { key, line: (at >= 0 ? items.slice(0, at) : items).filter((item) => item.product_id).length + 1 };
   };
 
   // Done: focus goes to the first new line's Quantity, else back to Add products (after the dialog hands focus back).

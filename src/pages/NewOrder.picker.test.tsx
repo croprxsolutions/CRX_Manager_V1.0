@@ -1,6 +1,6 @@
 // T1.6: New Order adds lines through the quote page's product picker, kept open for several picks. Fake data only.
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, screen, fireEvent, waitFor, within } from '@testing-library/react';
+import { act, render, screen, fireEvent, waitFor, within } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { IDBFactory } from 'fake-indexeddb';
 import NewOrder from './NewOrder';
@@ -283,5 +283,37 @@ describe('NewOrder picker (T1.6)', () => {
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
     dialog = await openPicker();
     expect(within(dialog).getByLabelText('Search products')).toHaveValue('');
+  });
+
+  // R2-2: a Use answer that lands just before a pick or a remove, in the same batch, is kept (lines set from the latest list).
+  const QUOTE_500 = { quote_id: 'q-9', quote_number: 'Q-1900', quote_item_id: 'qi9', price_cents: 500, unit_size: 'gal', comparable: true, not_comparable_reason: null };
+  const pressUseThen = async (other: () => void) => {
+    H.lookup.mockResolvedValue(QUOTE_500);
+    const use = await screen.findByRole('button', { name: 'Use the quoted $5.00 for Atrazine 4L' }, { timeout: 3000 });
+    let answer: (v: unknown) => void = () => {};
+    H.lookup.mockImplementation(() => new Promise((resolve) => { answer = resolve; }));
+    fireEvent.click(use);
+    await act(async () => {
+      answer(QUOTE_500);
+      for (let i = 0; i < 10; i += 1) await Promise.resolve();
+      other();
+    });
+  };
+
+  it('R2-2: a Use answer and a pick in one batch: the price is applied and the new line is added', async () => {
+    renderPage([atrazineLine], 'cust-1');
+    const dialog = await openPicker();
+    await pressUseThen(() => pick(dialog, 'Glyphosate 5.5'));
+    expect(quantities()).toHaveLength(2);
+    expect(screen.getAllByRole('spinbutton', { name: 'Price per unit' }).map((b) => (b as HTMLInputElement).value)).toEqual(['5', '4.25']);
+    expect(screen.queryByText(/Quoted \$5\.00/)).toBeNull();
+  });
+
+  it('R2-2: a Use answer and a remove of another line in one batch: the price is applied and the line is removed', async () => {
+    renderPage([atrazineLine, { ...atrazineLine, _key: 'k2', product_id: 'p-gly', product_name: 'Glyphosate 5.5', price_per_unit: 4.25, unit_cost: 3.2 }], 'cust-1');
+    await pressUseThen(() => fireEvent.click(screen.getAllByRole('button', { name: 'Remove Glyphosate 5.5' })[0]));
+    expect(quantities()).toHaveLength(1);
+    expect(screen.getAllByRole('spinbutton', { name: 'Price per unit' }).map((b) => (b as HTMLInputElement).value)).toEqual(['5']);
+    expect(screen.queryByText(/Quoted \$5\.00/)).toBeNull();
   });
 });

@@ -4,6 +4,7 @@ import { X, ArrowRight } from 'lucide-react';
 import CustomerSummaryBar from './CustomerSummaryBar';
 import { useAuth } from '../../contexts/AuthContext';
 import { hasPageAccess } from '../../lib/pagePermissions';
+import { lockPageScroll } from '../../lib/scrollLock';
 
 interface CustomerDrawerProps {
   open: boolean;
@@ -40,11 +41,11 @@ export default function CustomerDrawer({ open, customerId, customerName, onClose
       if (e.key === 'Escape') onClose();
     };
     document.addEventListener('keydown', onKey);
-    document.body.style.overflow = 'hidden';
+    const unlockPageScroll = lockPageScroll();
     return () => {
       cancelAnimationFrame(raf);
       document.removeEventListener('keydown', onKey);
-      document.body.style.overflow = '';
+      unlockPageScroll();
     };
   }, [open, onClose]);
 

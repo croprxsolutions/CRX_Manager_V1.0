@@ -7,8 +7,10 @@ import SectionCard from '../ui/SectionCard';
 import MixerField from './MixerField';
 import MixerInputRows from './MixerInputRows';
 import MixerLeftoverFields from './MixerLeftoverFields';
+import MixerMissedProducts from './MixerMissedProducts';
 import MixerRecipe from './MixerRecipe';
-import { draftProblems, leftoverGallons, leftoverProblem, toRequest, type DraftInput } from './mixerLoadDraft';
+import { draftFromRecipe, draftProblems, leftoverGallons, leftoverProblem, toRequest, type DraftInput } from './mixerLoadDraft';
+import { lineProblems, pickProduct, type TankLines } from './mixerTankLines';
 import { tankCode } from './tankCode';
 import type { Choice, ConfirmLoadRequest, LeftoverDisposition, MixableJob, RecipeLine } from './mixerTabletApi';
 
@@ -53,11 +55,18 @@ export default function MixerLoadForm(props: MixerLoadFormProps) {
     return jobs.length > 1 && new Set(jobs.map((j) => signature(j.job_id))).size > 1;
   }, [jobs, props.initialRows]);
 
+  // A planned product removed and put back is its own job line again, so its source follows the plan.
+  const tank: TankLines = {
+    start: props.initialRows, saved: [], warehouses: props.warehouses,
+    plan: jobs.flatMap((job) => draftFromRecipe((props.recipe ?? []).filter((line) => line.job_id === job.job_id), job.acres_left, props.warehouses)),
+  };
+
   const problems = [
     ...(rigId ? [] : ['Pick the rig this tank is on.']),
     ...(mixer ? [] : ['Pick who mixed it.']),
     ...gallonProblems(finished, water),
     ...draftProblems(rows, false),
+    ...lineProblems(rows, tank),
     ...(leftover ? [leftoverProblem(leftover, leftoverText)].filter((p): p is string => p != null) : []),
   ];
 
@@ -101,7 +110,9 @@ export default function MixerLoadForm(props: MixerLoadFormProps) {
 
       <MixerRecipe jobs={jobs} recipe={props.recipe} />
 
-      <MixerInputRows rows={rows} onChange={setRows} products={props.products} warehouses={props.warehouses} jobLabel={jobLabel} disabled={saving} />
+      <MixerInputRows rows={rows} onChange={setRows} products={props.products} warehouses={props.warehouses} jobLabel={jobLabel} disabled={saving}
+        onPick={(row, product) => pickProduct(row, product, rows, tank)}
+        beforeAdd={<MixerMissedProducts rows={rows} tank={tank} jobLabel={jobLabel} disabled={saving} onAdd={(row) => setRows([...rows, row])} />} />
 
       <div className="grid gap-4 md:grid-cols-2">
         <MixerField label="Gallons mixed now (not counting carry-in)" numeric value={finished} onChange={setFinished} disabled={saving} />

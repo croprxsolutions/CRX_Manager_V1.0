@@ -23,6 +23,7 @@ Read in the newest bodies: `correct_field_load` (`20270502010000`), `_field_load
    - A product with one planned line that no row has yet becomes that line, whether it is tapped, picked on a new row, or picked on a saved row. A product planned for two jobs must be tapped by job.
    - Otherwise a saved planned row changed to another product is a substitute for its own first line, as on a new tank, and any other product is unplanned CRX stock.
    - A correction is also matched to the saved tank. A row that finds an earlier row of the same product takes that row's source. The form works out the same match and stops a row that would take another source, a row the database cannot place (a third warehouse), and a set of rows the next correction could not tell apart (the same warehouse twice).
+   The new-tank form uses the same rule, so a planned product removed and put back keeps its job line and source. A new tank is matched to nothing saved, so only the plan matters there. If the plan could not be read, its lines are the ones the form opened with.
 3. **What a person set stays.** Picking a product never replaces a warehouse, unit or amount already entered. Only untouched boxes follow the plan. Putting a substituted row back to its planned product still restores that line's warehouse, the older rule mr-e.
 4. **The plan must be readable** before a product outside it can be saved, because the form cannot tell otherwise. "Try again" rereads it. On a closed job the office's correction reads the job's lines directly, which its login already may.
 5. **CRX stock beside the customer's own jug already on the saved tank** stays stopped until Mason decides.
@@ -31,7 +32,6 @@ Read in the newest bodies: `correct_field_load` (`20270502010000`), `_field_load
 ## Left out
 
 - Adding a second source, or a second planned line, of a product the saved tank already lists (rule 5) needs a database change.
-- The new-tank form does not link a removed planned product when it is added back from the full list. Unchanged here.
 
 ## Proof
 

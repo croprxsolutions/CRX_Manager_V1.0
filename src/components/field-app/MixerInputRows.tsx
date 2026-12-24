@@ -4,7 +4,7 @@ import Button from '../ui/Button';
 import Dropdown from '../ui/Dropdown';
 import SearchableSelect from '../ui/SearchableSelect';
 import MixerField from './MixerField';
-import { changeProduct, unplannedInput, type DraftInput } from './mixerLoadDraft';
+import { unplannedInput, type DraftInput } from './mixerLoadDraft';
 import type { Choice } from './mixerTabletApi';
 
 interface MixerInputRowsProps {
@@ -15,7 +15,7 @@ interface MixerInputRowsProps {
   jobLabel: (jobId: string | null) => string;
   disabled?: boolean;
   /** What picking a product does to its row. */
-  onPick?: (row: DraftInput, product: Choice) => DraftInput;
+  onPick: (row: DraftInput, product: Choice) => DraftInput;
   newRow?: () => DraftInput;
   /** Shown above "Add a product". */
   beforeAdd?: ReactNode;
@@ -23,7 +23,7 @@ interface MixerInputRowsProps {
 
 /** The tank contents: one row per product, with amount, unit and the warehouse it came from. */
 export default function MixerInputRows({
-  rows, onChange, products, warehouses, jobLabel, disabled, onPick = changeProduct, newRow = () => unplannedInput(warehouses), beforeAdd,
+  rows, onChange, products, warehouses, jobLabel, disabled, onPick, newRow = () => unplannedInput(warehouses), beforeAdd,
 }: MixerInputRowsProps) {
   const productOptions = products.map((p) => ({ value: p.id, label: p.name }));
   const warehouseOptions = warehouses.map((w) => ({ value: w.id, label: w.name }));

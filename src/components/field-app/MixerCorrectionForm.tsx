@@ -1,9 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Plus } from 'lucide-react';
 import Button from '../ui/Button';
 import MixerInputRows from './MixerInputRows';
-import { MISSED_HEADING, lineProblems, missedLines, needsLines, pickProduct, type TankLines } from './mixerTankLines';
-import { currentInputs, draftFromInputs, draftFromRecipe, draftProblems, needsPlan, newKey, toRequest, unplannedInput, withPlannedProduct, type DraftInput } from './mixerLoadDraft';
+import MixerMissedProducts from './MixerMissedProducts';
+import { lineProblems, needsLines, pickProduct, type TankLines } from './mixerTankLines';
+import { currentInputs, draftFromInputs, draftFromRecipe, draftProblems, needsPlan, toRequest, unplannedInput, withPlannedProduct, type DraftInput } from './mixerLoadDraft';
 import { isJobNotMixable, loadClosedRecipe, loadRecipe, type Choice, type FieldLoad, type LoadInputRequest, type RecipeLine } from './mixerTabletApi';
 
 interface MixerCorrectionFormProps {
@@ -59,30 +59,6 @@ function useJobPlans(load: FieldLoad) {
   return { plan, loading, failed, closed, read };
 }
 
-/** Products the jobs planned that the tank does not list, one tap each, and which case adding is for. */
-function MissedProducts({ lines, jobLabel, disabled, onAdd }: {
-  lines: DraftInput[]; jobLabel: (jobId: string | null) => string; disabled: boolean; onAdd: (line: DraftInput) => void;
-}) {
-  return (
-    <div className="space-y-3 pt-2">
-      <p className="text-base">Add a product only if it was already in this tank and was left off. Pouring it in now? Mix a new tank instead; the leftover carries in.</p>
-      {lines.length > 0 && (
-        <div role="group" aria-labelledby="missed-heading" className="space-y-2">
-          <h3 id="missed-heading" className="text-sm font-medium text-secondary">{MISSED_HEADING}</h3>
-          <div className="flex flex-wrap gap-3">
-            {lines.map((line) => (
-              <Button key={`${line.job_id}-${line.job_chemical_id}-${line.product_id}`} variant="secondary" size="lg" disabled={disabled}
-                icon={<Plus className="h-5 w-5 shrink-0" />} onClick={() => onAdd(line)}>
-                <span className="text-left">{line.product_name} · {jobLabel(line.job_id)}{line.source_label ? ` · Source: ${line.source_label}` : ''}</span>
-              </Button>
-            ))}
-          </div>
-        </div>
-      )}
-    </div>
-  );
-}
-
 /** Fix what a saved tank says went in: amounts, a wrong product, or one that was left off. What is typed stays until it saves. */
 export default function MixerCorrectionForm({ load, products, warehouses, saving, onCancel, onCorrect }: MixerCorrectionFormProps) {
   const [opened] = useState<DraftInput[]>(() => draftFromInputs(currentInputs(load), warehouses));
@@ -101,8 +77,6 @@ export default function MixerCorrectionForm({ load, products, warehouses, saving
     const job = load.jobs.find((j) => j.job_id === jobId);
     return job ? `${job.job_number} · ${job.customer_name}` : 'Job';
   };
-  // A line someone substituted for is accounted for, so it is not offered; picking its product still finds it.
-  const offered = missedLines(rows, tank).filter((line) => !line.job_chemical_id || !rows.some((row) => row.substitute_for === line.job_chemical_id));
   const problems = [...new Set([
     ...(reason.trim() ? [] : ['Enter why the load is being corrected.']),
     ...draftProblems(rows, true),
@@ -121,7 +95,12 @@ export default function MixerCorrectionForm({ load, products, warehouses, saving
       <MixerInputRows rows={rows} onChange={setRows} products={products} warehouses={warehouses} jobLabel={jobLabel} disabled={locked}
         onPick={(row, product) => pickProduct(row, product, rows, tank)}
         newRow={() => ({ ...unplannedInput(warehouses), added: true })}
-        beforeAdd={<MissedProducts lines={offered} jobLabel={jobLabel} disabled={locked} onAdd={(line) => setRows([...rows, { ...line, key: newKey(), amount: '', added: true }])} />} />
+        beforeAdd={(
+          <>
+            <p className="pt-2 text-base">Add a product only if it was already in this tank and was left off. Pouring it in now? Mix a new tank instead; the leftover carries in.</p>
+            <MixerMissedProducts rows={rows} tank={tank} jobLabel={jobLabel} disabled={locked} onAdd={(row) => setRows([...rows, row])} />
+          </>
+        )} />
       {planNeeded && (
         <p role="alert" className="rounded-lg border border-amber-300 bg-amber-50 p-3 text-sm text-amber-800">
           The job plan could not be read, and a product below needs it. Try again before saving.{' '}

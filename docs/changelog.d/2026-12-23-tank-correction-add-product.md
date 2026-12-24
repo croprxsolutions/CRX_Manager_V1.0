@@ -4,6 +4,7 @@ No database change. Field loading is still switched off.
 
 - The correction form lists what the jobs planned and the tank does not have, one tap each, and has the same "Add a product" row as a new tank. An added row can be removed. It needs an amount above 0, a unit and a warehouse.
 - A planned product keeps its job line, so a customer's own product takes no CRX stock. It links whether it is tapped or picked from the full list.
+- On a new tank too, a planned product that was removed and put back keeps its job line. Before, a customer's own product added back this way would have counted as CRX stock.
 - A tank corrected to water only is fixed the same way. The office can do it on a closed job that has a correction open.
 - The same product twice from one line and warehouse is now caught on the tablet, on a new tank too, where the database already refused it.
 - When a save gets no reply, the message now says it may have gone through and is safe to repeat. Before, it said the correction was not saved. The typed rows stay, and the retry uses the same key.

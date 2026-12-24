@@ -226,7 +226,8 @@ function keptPair() {
   return `a note: ${note}, the first one's times: ${time}, close: ${code(rpc(ADMIN, `public.close_field_job('${j.job}'::uuid,'close-${j.job}')`))}`;
 }
 
-/** Two people sprayed and filed as applicators, then moved to another role. What may still name them? */
+/** Two applicators move to another role: `person` after a pass of theirs was filed, `other` without any pass (someone to give a
+ *  pass to). The job's second pass is by APP, still an applicator. What may still name the two? */
 function formerApplicator() {
   const product = mkProduct(); const vehicle = mkVehicle(); const load = nid(); const [person, other] = [nid(), nid()];
   psql(`INSERT INTO auth.users(id,email,raw_user_meta_data) VALUES
@@ -239,8 +240,12 @@ function formerApplicator() {
   closeJob(j.job);
   psql(`BEGIN; SET LOCAL session_replication_role=replica; UPDATE public.profiles SET role='driver' WHERE id IN ('${person}','${other}'); COMMIT;`);
   const correction = start(ADMIN, j.job);
-  const filed = () => val(`SELECT ar.record_number||' '||trim_scale(ar.total_acres)||' ac by '||(SELECT r.applicator_id FROM public.job_applied_records r WHERE r.id='${theirs}') FROM public.application_records ar WHERE ar.job_applied_record_id='${theirs}';`);
+  const filed = () => val(`SELECT ar.record_number||' '||trim_scale(ar.total_acres)||' ac by '||COALESCE(ar.applicator_id::text,'nobody')||' '||COALESCE(ar.applicator_name,'no name') FROM public.application_records ar WHERE ar.job_applied_record_id='${theirs}';`);
   const was = filed();
+  const [number] = was.split(' ');
+  // The person and the name on the filed record itself.
+  const filedAs = (acres) => `${number} ${acres} ac by ${person} [CJF] Former ${person.slice(-4)}`;
+  assert.equal(was, filedAs(5), 'the first record names the applicator');
   const tryEdit = (actor, pass, applicator, { job = j.job, commit = false } = {}) => {
     const now = readPass(ADMIN, j.job, pass);
     const body = pageEdit(now, load, vehicle, 4, { extra: { applicator_id: applicator, crew_member_ids: [], rup_values: [] } });
@@ -256,9 +261,8 @@ function formerApplicator() {
   const toCrew = tryEdit(ADMIN, theirs, APP);
   const edit = tryEdit(ADMIN, theirs, person, { commit: true });
   finish(ADMIN, j.job, correction);
-  const [number, , , , by] = was.split(' ');
-  const expected = `${number} ${edit === 'ok' ? 4 : 5} ac by ${by}`;
-  return { edit: `${edit}, ${filed() === expected && by === person ? `filed ${edit === 'ok' ? 4 : 5} ac under the same number and person` : `FILED ${was} -> ${filed()}`}`,
+  const acres = edit === 'ok' ? 4 : 5;
+  return { edit: `${edit}, ${filed() === filedAs(acres) ? `filed ${acres} ac under the same number, person and name` : `FILED ${was} -> ${filed()}`}`,
     refusals: Object.entries({ ...refusals, 'their pass given to a crew applicator': toCrew }).map(([what, answer]) => `${what}: ${answer}`).join(' | ') };
 }
 const FORMER_REFUSALS = 'a new pass: FIELD_PASS_APPLICATOR_INVALID | their pass given to another former applicator: FIELD_PASS_APPLICATOR_INVALID'
@@ -348,7 +352,7 @@ function prove() {
   check('R7', '"keep" for the crew alone is refused too', 'FIELD_PASS_CREW_INVALID, nothing changed', acresOnlyEdit('crew and member renamed', 'crew'));
   check('R8', 'moving a kept pass onto the times of another leaves the old Keep standing, and both are filed', "a note: kept, the first one's times: kept, close: ok", keptPair());
   const formerBefore = formerApplicator();
-  check('R9', "an office edit of a pass whose applicator's role has changed since is refused", 'FIELD_PASS_APPLICATOR_INVALID, filed 5 ac under the same number and person', formerBefore.edit);
+  check('R9', "an office edit of a pass whose applicator's role has changed since is refused", 'FIELD_PASS_APPLICATOR_INVALID, filed 5 ac under the same number, person and name', formerBefore.edit);
   const phoneBefore = phoneSave();
   const named = val("SELECT member_id::text FROM public.job_applied_record_crew WHERE member_id IS NOT NULL LIMIT 1;");
   check('R5', 'a crew member named on a pass cannot be removed from the crew list', 'FIELD_WORK_RPC_REQUIRED',
@@ -426,7 +430,7 @@ function prove() {
   check('E13', 'moving a kept pass onto the times of another asks again; a note does not', "a note: kept, the first one's times: asked again, close: FIELD_JOB_CLOSE_DUPLICATE", keptPair());
 
   const formerAfter = formerApplicator();
-  check('E14', "an office edit keeps the pass's own applicator after that person's role changed", 'ok, filed 4 ac under the same number and person', formerAfter.edit);
+  check('E14', "an office edit keeps the pass's own applicator after that person's role changed", 'ok, filed 4 ac under the same number, person and name', formerAfter.edit);
   check('E15', 'and nothing else about them changed: the same answers as before', `${formerBefore.refusals} || ${FORMER_REFUSALS}`, `${formerAfter.refusals} || ${formerAfter.refusals}`);
 
   const after = readAs(L1);

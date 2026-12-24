@@ -321,6 +321,19 @@ export default function ApplicationServiceDetail() {
     return result;
   };
 
+  // As on a job or field invoice: after a lost reply and a changed form, open what exists and ask for the later edits again.
+  const announceCreated = () => {
+    const firstTry = unconfirmedCreateRef.current;
+    if (firstTry && JSON.stringify(firstTry) !== JSON.stringify(form)) {
+      toast('warning', 'An earlier save may already have created this service. Opening it now: check it, and re-enter any later changes.');
+    } else {
+      toast('success', 'Application service created');
+    }
+  };
+  const rememberUnconfirmedCreate = (err: unknown) => {
+    if (isNew && !isServerRefusal(err as { code?: unknown })) unconfirmedCreateRef.current ??= form;
+  };
+
   const handleSave = async () => {
     if (saving) return;
     if (!form.name.trim()) { toast('error', 'Service name is required'); return; }
@@ -359,17 +372,14 @@ export default function ApplicationServiceDetail() {
         if (profile) logActivity({ event: 'app_service_updated', description: `Application service "${form.name}" updated`, performedBy: profile.id, entityType: 'application_service', entityId: id! });
       }
       if (isNew) {
-        const firstTry = unconfirmedCreateRef.current;
-        // As on a job or field invoice: open what exists and ask for the later edits again.
-        if (firstTry && JSON.stringify(firstTry) !== JSON.stringify(form)) toast('warning', 'An earlier save may already have created this service. Opening it now: check it, and re-enter any later changes.');
-        else toast('success', 'Application service created');
+        announceCreated();
         setIsDirty(false); skipUnsavedPromptRef.current = true; navigate(`/application-services/${saved.service_id}`);
       } else {
         loadedFormRef.current = form;
         toast('success', costKnown ? 'Service saved' : 'Service saved — cost/acre left unchanged (it could not be loaded)'); setIsDirty(false);
       }
     } catch (err: unknown) {
-      if (isNew && !isServerRefusal(err as { code?: unknown })) unconfirmedCreateRef.current ??= form;
+      rememberUnconfirmedCreate(err);
       Sentry.captureException(toSentryError(err), { extra: { context: 'save_application_service' } });
       toast('error', sanitizeError(err));
     } finally {

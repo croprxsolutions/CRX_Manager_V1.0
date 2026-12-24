@@ -116,16 +116,34 @@ describe('normal carrier rate', () => {
     expect(update).not.toHaveBeenCalled();
   });
 
-  it('sends no rate for a new vehicle left blank, and shows no box while the switch is off', async () => {
-    flag.ready = false;
-    save.mockResolvedValue({ data: { id: 'vehicle-1' }, error: null });
-    render(<RouterProvider router={createMemoryRouter([{ path: '/vehicles/:id', element: <VehicleDetail /> }], { initialEntries: ['/vehicles/new'] })} />);
-    expect(screen.queryByLabelText('Normal carrier rate (gal/acre)')).toBeNull();
+  it.each([
+    ['shown and left blank', true],
+    ['hidden while the switch is off', false],
+  ])('sends no rate for a new vehicle when the box is %s', async (_name, ready) => {
+    flag.ready = ready;
+    try {
+      save.mockResolvedValue({ data: { id: 'vehicle-1' }, error: null });
+      render(<RouterProvider router={createMemoryRouter([{ path: '/vehicles/:id', element: <VehicleDetail /> }], { initialEntries: ['/vehicles/new'] })} />);
+      expect(screen.queryAllByLabelText('Normal carrier rate (gal/acre)')).toHaveLength(ready ? 1 : 0);
+      fireEvent.change(screen.getByLabelText(/Vehicle Name/), { target: { value: 'Invented Rig' } });
+      fireEvent.click(screen.getByRole('button', { name: 'Create Vehicle' }));
+      await waitFor(() => expect(insert).toHaveBeenCalled());
+      expect(insert.mock.calls[0][0]).not.toHaveProperty('default_carrier_gpa');
+    } finally {
+      flag.ready = true;
+    }
+  });
+
+  it('saves the rate a new vehicle shows, even when it equals the last vehicle opened', async () => {
+    save.mockResolvedValue({ data: { id: 'vehicle-2' }, error: null });
+    const router = createMemoryRouter([{ path: '/vehicles/:id', element: <VehicleDetail /> }], { initialEntries: ['/vehicles/vehicle-1'] });
+    render(<RouterProvider router={router} />);
+    await waitFor(() => expect(screen.getByLabelText('Normal carrier rate (gal/acre)')).toHaveValue(15));
+    await act(async () => { await router.navigate('/vehicles/new'); });
     fireEvent.change(screen.getByLabelText(/Vehicle Name/), { target: { value: 'Invented Rig' } });
+    fireEvent.change(screen.getByLabelText('Normal carrier rate (gal/acre)'), { target: { value: '15' } });
     fireEvent.click(screen.getByRole('button', { name: 'Create Vehicle' }));
-    await waitFor(() => expect(insert).toHaveBeenCalled());
-    expect(insert.mock.calls[0][0]).not.toHaveProperty('default_carrier_gpa');
-    flag.ready = true;
+    await waitFor(() => expect(insert).toHaveBeenCalledWith(expect.objectContaining({ default_carrier_gpa: 15 })));
   });
 
   it('locks a rate it could not read and leaves it out of the save', async () => {

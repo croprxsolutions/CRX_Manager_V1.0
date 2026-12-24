@@ -24,13 +24,13 @@ if (process.env.FIELDBILL_CONTAINER) process.env.UNDO_PATHS_CONTAINER = process.
 const H = await import('./undo-paths/harness.mjs');
 const { attempt, applyAsOneMessage, buildContainer, docker, id, NAME, psql, removeContainer, ROOT, scalar, seedUsers, USERS } = H;
 
-const CANDIDATE = '20270502150000_field_billing_preview.sql';
-const REVERSE = path.join(ROOT, 'scripts', 'smoke', 'field-billing-preview-reverse.sql');
+export const CANDIDATE = '20270502150000_field_billing_preview.sql';
+export const REVERSE = path.join(ROOT, 'scripts', 'smoke', 'field-billing-preview-reverse.sql');
 const KEEP = Boolean(process.env.FIELDBILL_CONTAINER);
 // Beside the checkout, outside the repository, like the 2.2 proof.
 const PROOF_DIR = process.env.FIELDBILL_PROOF_DIR || path.join(ROOT, '..', 'field-db-proof', '3.1-preview');
-const SQL = readFileSync(path.join(ROOT, 'supabase', 'migrations', CANDIDATE), 'utf8').replaceAll('\r\n', '\n');
-const HASH = createHash('sha256').update(SQL, 'utf8').digest('hex');
+export const SQL = readFileSync(path.join(ROOT, 'supabase', 'migrations', CANDIDATE), 'utf8').replaceAll('\r\n', '\n');
+export const HASH = createHash('sha256').update(SQL, 'utf8').digest('hex');
 // Sol r2 LOW: a reused template is trusted only for the exact earlier migrations it was built from.
 const MIGRATIONS_DIR = path.join(ROOT, 'supabase', 'migrations');
 const BASE_HASH = (() => {
@@ -48,10 +48,10 @@ const BASE_HASH = (() => {
   }
   return h.digest('hex');
 })();
-const OUT = [];
-const CASES = [];
+export const OUT = [];
+export const CASES = [];
 
-function say(line) { OUT.push(line); console.log(line); }
+export function say(line) { OUT.push(line); console.log(line); }
 function adminSql(sql, db = 'template1') {
   return docker(['exec', '-i', NAME, 'psql', '-U', 'supabase_admin', '-d', db, '-X', '-q', '-v', 'ON_ERROR_STOP=1'], { input: sql });
 }
@@ -64,7 +64,7 @@ function hasTemplate() {
     .stdout.trim() === BASE_HASH;
 }
 
-function prepareDatabase() {
+export function prepareDatabase() {
   if (KEEP && containerExists() && hasTemplate()) {
     // Fresh copy of the pre-candidate state for this run.
     adminSql('DROP DATABASE IF EXISTS postgres WITH (FORCE);');
@@ -102,6 +102,8 @@ function prepareDatabase() {
     say(`TEMPLATE_CREATED container=${NAME}`);
   }
 }
+
+export { H };
 
 const isMain = import.meta.url === `file://${process.argv[1].replaceAll('\\', '/')}` || process.argv[1]?.endsWith('prove-field-billing-preview-real-schema.mjs');
 if (isMain) {

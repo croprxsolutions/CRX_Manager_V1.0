@@ -8,7 +8,9 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
-export async function prove({ H, say, CASES, SQL, HASH, CANDIDATE, REVERSE, spawn }) {
+// afterApply, extra and beforeReverse let a later migration's prover (prove-field-billing-before-invoices-real-schema.mjs) run these
+// cases with that migration on top, and add its own cases before the reverse. Without them nothing changes.
+export async function prove({ H, say, CASES, SQL, HASH, CANDIDATE, REVERSE, spawn, afterApply, extra, beforeReverse }) {
   const { attempt, applyAsOneMessage, docker, id, NAME, psql, scalar, USERS } = H;
   const q = (x) => `'${String(x).replaceAll("'", "''")}'`;
   let seq = 0x7000;
@@ -60,6 +62,7 @@ export async function prove({ H, say, CASES, SQL, HASH, CANDIDATE, REVERSE, spaw
   say(`CANDIDATE_APPLY_OK ${CANDIDATE} sha256=${HASH}`);
   caseResult('0a', 'a second apply is refused by the preflight and changes nothing', 'FIELD_BILLING_PREFLIGHT already applied',
     (reapply.stderr.match(/FIELD_BILLING_PREFLIGHT[^\n]*/) ?? ['applied?'])[0], reapply.status !== 0 && reapply.stderr.includes('already applied'));
+  if (afterApply) await afterApply();
 
   // ---------------------------------------------------------------------------------------------------------------
   // Fixtures. P2 has the lowest customer id, then P3, then P1 (the job's customer), so a tie by id shows.
@@ -641,8 +644,9 @@ export async function prove({ H, say, CASES, SQL, HASH, CANDIDATE, REVERSE, spaw
   same('R6b', 'A picked job split stays listed when Field Setup later matches it, until it is taken back', 'job_split differs false pick shown | 0 listed',
     `${kept6b} | ${preview(JS2).splits.length} listed`);
 
-  const state6d = preview(JS2).state; choose(JS2, 'split', JS2.fields[1], 'job_split'); choose(JS2, 'split', JS2.fields[1], 'auto');
-  same('R6d', 'A pick made and taken back still refuses the screen from before both', 'FIELD_BILLING_CHANGED', code(rpc(ADMIN, chooseExpr(JS2, state6d, 'split', JS2.fields[1], 'job_split'))));
+  // On a field whose job split differs: 20270502230000 refuses the pick where it changes nothing.
+  const state6d = preview(JS).state; choose(JS, 'split', JS.fields[1], 'job_split'); choose(JS, 'split', JS.fields[1], 'auto');
+  same('R6d', 'A pick made and taken back still refuses the screen from before both', 'FIELD_BILLING_CHANGED', code(rpc(ADMIN, chooseExpr(JS, state6d, 'split', JS.fields[1], 'job_split'))));
 
   const JR = std({ service: mkService({ rate: 0 }) });
   spray(JR, [49, 110, 69], xIn(JR, 58));
@@ -987,6 +991,8 @@ export async function prove({ H, say, CASES, SQL, HASH, CANDIDATE, REVERSE, spaw
   same('P8b', 'The same job with a different split saved for all 30 fields previews within five seconds (the server stops a call at 8)', '7200000 true 30 splits', `${pSplits.total_cents} ${msSplits < 5000} ${pSplits.splits.filter((x) => x.differs).length} splits`);
   same('P7', 'Every complete preview adds up: payer lines to the line, lines and payers to the total', 'none wrong', badSums.length ? `${badSums.length} wrong of ${summed}: ${badSums.slice(0, 5).join('; ')}` : 'none wrong');
   say(`previews checked for sums: ${summed}`);
+  if (extra) await extra({ H, say, same, caseResult, call, rpc, code, val, asFixture, nid, q, USERS, P1, P2, P3, SOLE, HALF, mkProduct, mkService, mkJob, dropListPrice, tank, pass, close, spray, decide,
+    usage, usageLine, preview, previewExpr, choose, chooseExpr, codes, totals, priceOf, big, X, SVC, ADMIN, REP, APP, DENIED_REP });
 
   // ---------------------------------------------------------------------------------------------------------------
   // Reverse: the 2.5 bodies return (md5 checked inside), the picks stay, a $0 price is asked again.
@@ -994,6 +1000,7 @@ export async function prove({ H, say, CASES, SQL, HASH, CANDIDATE, REVERSE, spaw
   const kept = val('SELECT count(*) FROM public.field_job_billing_choices;');
   const runReverse = () => docker(['exec', '-i', NAME, 'psql', '-U', 'postgres', '-d', 'postgres', '-X', '-q', '-v', 'ON_ERROR_STOP=1'],
     { input: readFileSync(REVERSE, 'utf8').replaceAll('\r\n', '\n'), allowFailure: true });
+  if (beforeReverse) await beforeReverse(runReverse);
   const rev = runReverse();
   const left = val(`SELECT count(*) FROM pg_proc WHERE proname IN ('preview_field_job_invoices','choose_field_job_billing','_field_job_invoice_lines','_field_job_prices');`);
   const readyAfter = (J) => call(ADMIN, `public.field_job_billing_ready('${J.job}'::uuid)`, 'ready after reverse').reasons.map((r) => r.code).join(',') || '(ready)';

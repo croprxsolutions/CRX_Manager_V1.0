@@ -46,8 +46,8 @@
 --
 -- caller-analysis: get_quote_price_for_line :: NEW; no caller yet (T1.4 note screens, next PR)
 --
--- GRANTS: get_quote_price_for_line EXECUTE to authenticated only (revoked from PUBLIC, anon, service_role); the helper
---   to no API role.
+-- GRANTS: get_quote_price_for_line EXECUTE to authenticated only; the helper to no role but its owner. Every other
+--   grantee, including any role that default privileges give new functions to, loses EXECUTE on both.
 -- APPLY: as ONE transaction (the migration runner, or psql -1 with ON_ERROR_STOP). Takes no table lock beyond the catalog.
 -- ROLLBACK: scripts/smoke/quote-price-lookup-reverse.sql (one transaction) drops the two functions.
 --   Proof: node scripts/smoke/prove-quote-price-lookup-real-schema.mjs.
@@ -82,8 +82,10 @@ BEGIN
          ('quote_versions', 'snapshot_data', 'jsonb'), ('quote_versions', 'restore_trusted_at', 'timestamp with time zone'),
          ('quote_price_changes', 'quote_id', 'uuid'), ('quote_price_changes', 'quote_item_id', 'uuid'),
          ('quote_price_changes', 'product_id', 'uuid'), ('quote_price_changes', 'new_price_cents', 'bigint'),
-         ('quote_price_changes', 'sent_version', 'integer'), ('quote_price_changes', 'grower_confirmed_by', 'uuid'))) <> 23 THEN
-    RAISE EXCEPTION 'QUOTE_PRICE_LOOKUP_PREFLIGHT: a quote, product or quote-version column is missing or changed type';
+         ('quote_price_changes', 'sent_version', 'integer'), ('quote_price_changes', 'grower_confirmed_by', 'uuid'),
+         ('quote_price_changes', 'id', 'bigint'), ('quotes', 'created_at', 'timestamp with time zone'),
+         ('profiles', 'id', 'uuid'), ('profiles', 'is_active', 'boolean'), ('profiles', 'role', 'text'))) <> 28 THEN
+    RAISE EXCEPTION 'QUOTE_PRICE_LOOKUP_PREFLIGHT: a quote, product, quote-version or profile column is missing or changed type';
   END IF;
   IF to_regprocedure('public._unit_matches_stock_unit(text,text)') IS NULL THEN
     RAISE EXCEPTION 'QUOTE_PRICE_LOOKUP_PREFLIGHT: the stock-unit rule _unit_matches_stock_unit is missing';
@@ -214,4 +216,19 @@ END;
 $function$;
 ALTER FUNCTION public.get_quote_price_for_line(uuid, uuid, text, uuid) OWNER TO postgres;
 REVOKE ALL ON FUNCTION public.get_quote_price_for_line(uuid, uuid, text, uuid) FROM PUBLIC, anon, authenticated, service_role;
+-- O-1: default privileges can also give new functions to other roles (a reporting login on production): every grantee
+-- but the owner loses EXECUTE on both, then the one intended grant.
+DO $strip_grants$
+DECLARE v_grant record;
+BEGIN
+  FOR v_grant IN SELECT DISTINCT p.oid::regprocedure AS fn, a.grantee::regrole AS role
+      FROM pg_proc p CROSS JOIN LATERAL aclexplode(p.proacl) a
+     WHERE p.oid IN ('public._quote_price_for_line_20270502(uuid,uuid,text,uuid)'::regprocedure,
+                     'public.get_quote_price_for_line(uuid,uuid,text,uuid)'::regprocedure)
+       AND a.grantee <> p.proowner AND a.grantee <> 0
+  LOOP
+    EXECUTE format('REVOKE ALL ON FUNCTION %s FROM %s', v_grant.fn, v_grant.role);
+  END LOOP;
+END
+$strip_grants$;
 GRANT EXECUTE ON FUNCTION public.get_quote_price_for_line(uuid, uuid, text, uuid) TO authenticated;

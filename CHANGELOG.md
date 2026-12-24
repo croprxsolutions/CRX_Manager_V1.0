@@ -42,6 +42,7 @@ Releases of CRX Manager, newest first.
 * give 2 slow QuoteBuilder tests a 20s limit (#4164)
 
 #### 🧩 Other
+* Quote-price note: fixes for Use timing cases from #4685 (T1.4 follow-ups) (#4689)
 * Quote-price note with Use on New Order, order edit and chemical-sale invoices (T1.4, note only) (#4685)
 * Order PDFs: Manufacturer column with a Settings switch; pick list Short no longer doubled (T1.5, F15) (#4682)
 * Lot editor: a row without a lot number is refused, never dropped (#4013) (#4641)

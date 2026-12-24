@@ -4827,8 +4827,8 @@ export interface FieldJobUsageChange {
   }[];
   /** Products now over 5% off plan with no current pick; the job needs one to bill again. */
   needs_pick: { product_id: string; name: string }[];
-  /** Products with no known amount, or new ones with no price: named, with no dollar guess. */
-  unknown: { product_id: string; name: string; customer_supplied: boolean; why: 'amount' | 'price' }[];
+  /** Cannot be compared: products with no known amount, new ones with no price, and lines now too large to work out (the service has no product_id). Named, with no dollar guess. */
+  unknown: { product_id: string | null; name: string; customer_supplied: boolean; why: 'amount' | 'price' | 'too_large' }[];
 }
 
 /** get_field_job_invoices. set is null when the job has no live invoices from here. */

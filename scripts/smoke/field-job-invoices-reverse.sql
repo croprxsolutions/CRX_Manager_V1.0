@@ -35,23 +35,24 @@ BEGIN
       ('public._field_job_line_amounts(numeric,bigint,boolean)', '8574f6798c82bd40236276179e7de3c5'),
       ('public._field_job_bill_basis(uuid)', 'adcba3e4694aa7b50dc721053e33fd43'),
       ('public._field_job_invoice_as_written(uuid)', '613fdb6395c9ecd55bd66da10a4edea9'),
-      ('public._field_job_as_billed(uuid,jsonb)', '58248f4cd18a1fc76dba7e60852973fd'),
-      ('public._field_job_usage_changed(uuid)', '506e522b823bd89c0db79afb16756418'),
+      ('public._field_job_as_billed(uuid,jsonb)', 'c9489b51ee6ef3055c34b09096e21526'),
+      ('public._field_job_usage_changed(uuid)', '1334477932660f8a9ac3fbbb864bf848'),
       ('public._field_job_live_invoices(uuid)', '5ffacfd92594576038cdf72fb0f5031e'),
       ('public._field_job_set_state(uuid[])', '918a2c292931a8f08222a38cb68f0474'),
-      ('public._field_job_return_blocker(uuid,uuid[],uuid)', 'b1493949699a978168291f701551b5c7'),
+      ('public._field_job_return_blocker(uuid,uuid[],uuid)', '40f24f256d7bfcd863aa6e3344266456'),
       ('public._field_job_billing_gate(uuid)', 'c44c164338eb4d2beef0a1e0717ecd8d'),
       ('public._field_job_billing_result(uuid)', 'f93e5e6aa5eea44b3abdee55d89a730b'),
       ('public._field_job_not_billed(uuid)', 'a5e6d2a13f0bdf4f465ebf02fab8b2c9'),
-      ('public._field_job_post_blocker(uuid[],uuid)', '87eb393369de12bfb735701f030bf11b'),
+      ('public._field_job_post_blocker(uuid[],uuid)', '5fd3c35e7c97d22d9dd3e0fda8db7092'),
       ('public._field_job_billing_key_used(text)', 'a05b83a8334ae415e1f5491d12cc3c34'),
+      ('public._field_job_billed_fields(jsonb,jsonb)', '9662f1a65938ecd1b6477840afd7896e'),
       ('public._field_job_record_keeps_invoice()', '5110447bdfd7e9a7b0eb6cfd62b44e17'),
       ('public._enforce_below_cost_line()', 'd116472a528392a0a025b7acb5913a52'),
-      ('public.invoice_field_job(uuid,text,text,text)', 'c637cefdcd74e32eddccd93f3f238f30'),
-      ('public.return_field_job_invoices(uuid,uuid,text,text,text)', '2d35f43b11283139a7c773b805fc23dd'),
+      ('public.invoice_field_job(uuid,text,text,text)', 'b3192bfcb9319a2c59c4801fdc8730a9'),
+      ('public.return_field_job_invoices(uuid,uuid,text,text,text)', 'e1721fc75d1b97c0be3cae5fd6f70bd1'),
       ('public.get_field_job_invoices(uuid)', '09f8cccf2223955deca191904bd7e311'),
       ('public.set_field_billing_start_date(date,timestamptz,text)', '03cc68eb54fadb097722190b7c9d3bc4'),
-      ('public._field_job_billing_answer(uuid)', '6e071a65976c44e981a64f094689b22e'),
+      ('public._field_job_billing_answer(uuid)', '5b0b68753c27558f0fc521eef517ff3d'),
       ('public.preview_field_job_invoices(uuid)', '0776ca7c23aa5067dd50371a3aabcb59'),
       ('public._save_invoice_lineage_unaware_impl_20260827(jsonb,jsonb,text)', '825ff0c3eb0344df322dcb36490329ff'),
       ('public._transfer_invoice_to_job_replay_impl_20261015(uuid,uuid,text)', '5416f0c4177b5ecd4ff06a499af745fb')
@@ -1416,6 +1417,7 @@ DROP FUNCTION public._field_job_billing_result(uuid);
 DROP FUNCTION public._field_job_not_billed(uuid);
 DROP FUNCTION public._field_job_post_blocker(uuid[],uuid);
 DROP FUNCTION public._field_job_billing_key_used(text);
+DROP FUNCTION public._field_job_billed_fields(jsonb,jsonb);
 DROP FUNCTION public._field_job_record_keeps_invoice();
 DROP FUNCTION public._field_billing_start_date_guard();
 DROP FUNCTION public._field_billing_start_date();

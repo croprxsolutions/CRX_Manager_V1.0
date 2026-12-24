@@ -77,7 +77,7 @@ async function cases(x) {
   const oneProduct = ({ acres = 10, split = SOLE, price = 1000, cost, ...extra } = {}) => { const product = mkProduct(cost === undefined ? {} : { cost }); const J = mkJob({ fields: [{ acres, split }], recipe: [{ product, rate: 1, price }], ...extra }); return { product, J, acres }; };
   const ready = (opts) => { const j = oneProduct(opts); spray(j.J, [j.acres]); return j; };
   // The invoices, payer by payer and line by line, in the preview's own shape.
-  const wantedShape = (p) => JSON.stringify(p.payers.filter((y) => y.gets_invoice).map((y) => ({ c: y.customer_id, total: y.total_cents, fields: y.fields.filter((f) => f.product_acres > 0 || f.application_acres > 0).map((f) => f.field_name).sort(),
+  const wantedShape = (p) => JSON.stringify(p.payers.filter((y) => y.gets_invoice).map((y) => ({ c: y.customer_id, total: y.total_cents, fields: y.fields.map((f) => f.field_name).sort(),
     lines: y.lines.map((l) => [l.kind === 'service' ? 'service' : l.customer_supplied ? `${l.name} (customer supplied)` : l.product_id, Number(l.quantity), l.unit_price_cents, l.amount_cents].join(' ')).sort() })).sort((a, b) => (a.c < b.c ? -1 : 1)));
   const writtenShape = (J) => {
     const rows = JSON.parse(val(`SELECT COALESCE(jsonb_agg(jsonb_build_object('c',i.customer_id,'total',i.total_amount_cents,'fields',to_jsonb(i.field_names),'lines',(SELECT jsonb_agg(jsonb_build_object('n',CASE WHEN ii.is_application_fee THEN 'service'
@@ -911,6 +911,66 @@ async function cases(x) {
   });
 
   // -----------------------------------------------------------------------------------------------------------------
+  // Review round 4.
+  // -----------------------------------------------------------------------------------------------------------------
+  const ALICE = { [P1]: 100 }; const at = (shares) => [{ from: '2026-01-01', shares }]; const crop = (J, i, name) => asFixture(`UPDATE public.fields SET crop_type='${name}' WHERE id='${J.fields[i]}';`);
+  const fieldsShown = (J) => val(`SELECT string_agg(CASE i.customer_id WHEN '${P1}' THEN 'P1' WHEN '${P2}' THEN 'P2' ELSE 'P3' END||' '||(SELECT string_agg(split_part(f,' ',3),'+' ORDER BY f) FROM unnest(i.field_names) f)||' '||trim_scale(i.total_acres)||' ac '||i.crop_type,', ' ORDER BY i.customer_id='${P1}' DESC, i.customer_id) FROM public.invoices i WHERE i.job_id='${J.job}' AND i.status='unposted';`);
+  const shownFields = (payers) => payers.map((y) => `${y.name.slice(5, 7)} ${y.fields.map((f) => `${f.field_name.split(' ')[2]} ${Number(f.acres)}`).join('+') || '-'}`).sort().join(', ');
+  part('R7', () => {
+  // North is P1's. On South P2 buys the product and P1 is down for the application only.
+  const twoGrowers = (bills) => { const J = mkJob({ fields: [{ acres: 10, split: at(ALICE) }, { acres: 20, split: at({ [P1]: [0, 100], [P2]: [100, 0] }) }], recipe: [{ product: mkProduct(), rate: 1, price: 1000 }], service: mkService({ rate: 700, bills }) });
+    crop(J, 0, 'soybeans'); crop(J, 1, 'corn'); spray(J, [10, 20]); return J; };
+  const OFF = twoGrowers(false); const offShown = shownFields(preview(OFF).payers); make(OFF); const ON = twoGrowers(true); const onShown = shownFields(preview(ON).payers); make(ON);
+  same('R7', 'A payer listed only for the application of a field owes nothing for it when the application is not billed: neither grower\'s invoice, nor the preview, names the other\'s field, its acres or its crop; when it is billed the field is on the bill of the one who pays for it',
+    'P1 A 10, P2 B 20 | P1 A 10 ac soybeans, P2 B 20 ac corn || P1 A 10+B 20, P2 B 20 | P1 A+B 30 ac corn, P2 B 20 ac corn', `${offShown} | ${fieldsShown(OFF)} || ${onShown} | ${fieldsShown(ON)}`);
+  // The application of South then moves to P2: with no application billed nobody's bill changes.
+  const moveApplication = (J) => { const v = nid(); asFixture(`INSERT INTO public.field_billing_split_versions(id,field_id,version_number,effective_from) VALUES ('${v}','${J.fields[1]}',9,'2026-10-01'); INSERT INTO public.field_billing_split_payers(version_id,customer_id,product_share_micro_pct,application_share_micro_pct) VALUES ('${v}','${P2}',100000000,100000000);`); return usageOf(J); };
+  same('R7b', '"Usage changed" follows the same rule: who is down for an application nobody is billed for is not a change; for a billed one it is', 'no note then no note | no note then P1 -14000 (30->10 1 field), P2 14000 (0->20 1 field)', [OFF, ON].map((J) => `${usageOf(J)} then ${moveApplication(J)}`).join(' | '));
+  });
+  part('S42', () => {
+  // 100 acres at a cent an acre, $5.00 an acre in cost: P2's half acre comes to half a cent, which is no line.
+  const cheapest = (own) => { const J = mkJob({ fields: [{ acres: 99.5, split: at(ALICE) }, { acres: 0.5, split: at({ [P1]: [own ? 0 : 100, 0], [P2]: [own ? 100 : 0, 100] }) }], recipe: [{ product: mkProduct(), rate: 1, price: 1000 }], service: mkService({ rate: 1 }) });
+    spray(J, [99.5, 0.5]); const r = tryMake(J, { reason: 'introductory rate' }); if (!r.startsWith('ok|')) return r.slice(0, 200);
+    return `${val(`SELECT string_agg(CASE i.customer_id WHEN '${P1}' THEN 'P1' ELSE 'P2' END||' service '||COALESCE((SELECT ii.extended_cents||' cost '||ii.cost_cents FROM public.invoice_items ii WHERE ii.invoice_id=i.id AND ii.is_application_fee),'none')||' total cost '||i.total_cost_cents,', ' ORDER BY i.customer_id='${P1}' DESC) FROM public.invoices i WHERE i.job_id='${J.job}';`)}; short ${val(`SELECT sum(a.total_shortfall_cents) FROM public.below_cost_approvals a WHERE a.entity_id IN (SELECT i.id FROM public.invoices i WHERE i.job_id='${J.job}');`)}`; };
+  same('S42', 'A payer whose service comes to nothing keeps the cost of their own acres, with or without an invoice of their own: it is never on the other payer\'s, in the line, the header or the below-cost log',
+    'P1 service 100 cost 49750 total cost 99750; short 49650 | P1 service 100 cost 49750 total cost 99500, P2 service none total cost 250; short 49650', `${cheapest(false)} | ${cheapest(true)}`);
+  });
+  part('G6', () => {
+  // A substitute billed at a typed amount, then taken out of the tank by a correction.
+  const plan = mkProduct(); const sub = mkProduct(); const J = mkJob({ fields: [{ acres: 10, split: HALF }], recipe: [{ product: plan, rate: 1, price: 1000 }] });
+  const { load } = spray(J, [10], { inputs: [{ product: plan, amount: 10, line: J.lines[0] }, { product: sub, amount: 12 }] }); decide(J, sub, 'typed', 10); choose(J, 'price', sub, '1000', 'substitute'); make(J); const none = usageOf(J);
+  const fix = startFix(J); fixTank(J, load, plan, 10); const gone = usageOf(J); fixTank(J, load, plan, 14); const more = usageOf(J); fixTank(J, load, plan, 10); finishFix(J, fix);
+  same('G6', 'A substitute billed at a typed 10 gallons and then taken out of the tank by a correction: the typed amount stays, so no payer shows a change', 'no note | no note | no note needs a pick',
+    `${none} | ${gone} | ${more || 'no note'}${look(J).set.usage.needs_pick.length ? '' : ' needs a pick'}`);
+  });
+  part('G7', () => {
+  // A tank corrected to an amount too large to be real, on a product billed as sprayed, beside one that is billed as planned.
+  const { product, J } = oneProduct({ split: HALF }); const { load } = spray(J, [10], { inputs: [{ product, amount: 12, line: J.lines[0] }] }); decide(J, product, 'actual'); make(J);
+  const fix = startFix(J); fixTank(J, load, product, 200000000000); const u = look(J).set.usage; const seen = `${u.changed} ${u.payers.map((y) => `${y.name.slice(5, 7)} ${y.difference_cents}`).join() || 'no credit shown'}, ${u.unknown.map((e) => `${e.product_id === product ? 'named' : 'OTHER'} ${e.why}`).join() || 'NOT NAMED'}`;
+  fixTank(J, load, product, 12); finishFix(J, fix);
+  same('G7', 'A billed product corrected to an amount too large to work out is named as one that cannot be compared; no false credit is shown; put right, the note is gone', 'true no credit shown, named too_large | no note', `${seen} | ${usageOf(J)}`);
+  });
+  part('N5', () => {
+  // A rep's set where an admin gave one payer's invoice to another rep and then voided it.
+  const J = ready({ split: THIRDS }).J; make(J, { actor: REP }); const own = `${look(J, REP).set.can_send_back}`; const moved = memberIds(J)[1]; asFixture(`UPDATE public.invoices SET salesman_id='${REP2}' WHERE id='${moved}';`); voidOne(moved);
+  const s = look(J, REP).set; const mine = code(tryBack(J, { actor: REP, set: s })); const kept = `${live(J)} live`;
+  const DEL = ready({ split: THIRDS }).J; make(DEL, { actor: REP }); const dead = memberIds(DEL)[1]; asFixture(`UPDATE public.invoices SET salesman_id='${REP2}' WHERE id='${dead}';`); del([dead]);
+  same('N5', 'A rep sends back only a set whose every invoice not deleted is under their name, a voided one too, as posting asks; an admin can; one that was deleted does not count', 'true, then false NOT_YOURS, INVOICE_SCOPE_DENIED 2 live | admin ok | deleted ok',
+    `${own}, then ${s.can_send_back} ${s.send_back_blocked_by}, ${mine} ${kept} | admin ${code(tryBack(J))} | deleted ${code(tryBack(DEL, { actor: REP, set: look(DEL, REP).set }))}`);
+  });
+  part('A9', () => {
+  const J = mkThree(); const numbers = val(`SELECT string_agg(invoice_number,', ' ORDER BY invoice_number) FROM public.invoices WHERE job_id='${J.job}';`); const why = 'grower disputes the bill'; const r = code(tryBack(J, { reason: why }));
+  const entry = val(`SELECT description FROM public.activity_feed WHERE event_type='job_invoices_sent_back' AND related_entity_id='${J.job}';`);
+  same('A9', 'The activity feed says who sent which invoices back and not why; the job\'s own record and the money log keep the reason', 'ok | who which no reason | on the job, 3 in the log',
+    `${r} | ${entry.includes('[UNDO] Admin') ? 'who' : 'NO NAME'} ${entry.endsWith(numbers) ? 'which' : 'NO NUMBERS'} ${entry.includes('dispute') ? 'THE REASON' : 'no reason'} | ${val(`SELECT CASE WHEN bool_and(b.return_reason='${why}') THEN 'on the job' ELSE 'LOST' END FROM public.field_job_billings b WHERE b.job_id='${J.job}';`)}, ${val(`SELECT count(*) FROM public.financial_audit_log a WHERE a.operation_type='invoice_cancelled' AND a.description LIKE '%${why}' AND a.entity_id IN (SELECT i.id FROM public.invoices i WHERE i.job_id='${J.job}');`)} in the log`);
+  say(`the feed says: ${entry}`);
+  });
+  part('R4', () => {
+  const J = ready({ split: HALF }).J; const expr = makeExpr(J, preview(J).state, null, 'r4-1'); call(ADMIN, expr, 'r4'); back(J); const again = call(ADMIN, expr, 'r4 again');
+  same('R4', 'A retried "Make invoices" after the set was sent back answers that nothing in it is live', 'false NOTHING_LIVE', `${again.can_post} ${again.post_blocked_by}`);
+  });
+
+  // -----------------------------------------------------------------------------------------------------------------
   // Every other job that is ready: billed, and compared with its preview line by line.
   // -----------------------------------------------------------------------------------------------------------------
   asFixture("UPDATE public.application_services SET is_active=true;");
@@ -931,8 +991,12 @@ async function cases(x) {
   same('I33', 'smoke-field-job-invoices.sql passes and saves nothing', 'SMOKE_PASS_ROLLBACK', (`${smoke.stdout}${smoke.stderr}`.match(/SMOKE_\w+/g) ?? [`${smoke.stderr.slice(0, 300)}`]).at(-1));
   const pause = psql('REVOKE EXECUTE ON FUNCTION public.invoice_field_job(uuid,text,text,text) FROM authenticated;') && ready(); const paused = rpc(ADMIN, makeExpr(pause.J, preview(pause.J).state)); const stillBack = code(tryBack(PA, { set: { ...pcSet, invoice_group_id: look(PA).set.invoice_group_id } })); const S = look(G1.J).set; const sendWhilePaused = code(rpc(ADMIN, backExpr(G1.J, S)));
   psql('GRANT EXECUTE ON FUNCTION public.invoice_field_job(uuid,text,text,text) TO authenticated;');
-  same('I34', 'Once a job is billed the undo is refused; revoking the one function pauses new sets while an unposted set can still go back, and granting it resumes', 'FIELD_INVOICES_REVERSE: jobs have been billed here; pause instead (this file\'s header says how) | refused ok ok',
-    `${undoOf()} | ${/permission denied/.test(paused) ? 'refused' : paused} ${sendWhilePaused} ${code(tryMake(pause.J))}`);
+  // With a later migration in the ledger (other lanes run this on top of theirs) the undo stops at that first. Both answers, whatever is there.
+  const laterThan = () => val(`SELECT count(*) FROM supabase_migrations.schema_migrations l, supabase_migrations.schema_migrations me WHERE me.name='${MINE.replace('.sql', '')}' AND (l.version > me.version OR (l.name ~ '^[0-9]{14}_' AND l.name > me.name));`);
+  const undoStops = () => { const r = undoOf(); return r === "FIELD_INVOICES_REVERSE: jobs have been billed here; pause instead (this file's header says how)" ? (laterThan() === '0' ? 'refused' : 'MISSED THE LATER ONE') : r.startsWith('FIELD_INVOICES_REVERSE: later migrations are applied') && laterThan() !== '0' ? 'refused' : r; };
+  const undoNow = undoStops(); psql("INSERT INTO supabase_migrations.schema_migrations(version,name) VALUES ('20990101000000','20990101000000_i34_later');"); const undoLater = undoStops(); psql("DELETE FROM supabase_migrations.schema_migrations WHERE name='20990101000000_i34_later';");
+  same('I34', 'Once a job is billed the undo is refused, also with a later migration on top; revoking the one function pauses new sets while an unposted set can still go back, and granting it resumes', 'refused, refused | refused ok ok',
+    `${undoNow}, ${undoLater} | ${/permission denied/.test(paused) ? 'refused' : paused} ${sendWhilePaused} ${code(tryMake(pause.J))}`);
   assert.ok(stillBack);
   return 'stop';
 }

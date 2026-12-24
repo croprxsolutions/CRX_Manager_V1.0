@@ -4918,7 +4918,10 @@ function QuoteBuilder() {
       // proven to overbill across a restore that changes the line partition, so
       // the server refuses instead. The message explains the alternative (edit
       // the quote directly), so surface it rather than the generic toast.
-      if (hasRpcCode(error, RpcErrorCodes.QUOTE_RESTORE_BLOCKED_BY_DRAW)) {
+      // T1.1: a restored version with another customer is refused the same way a save is; show the sentence, not its code.
+      if (/^CUSTOMER_CHANGE_LINE_DRAWN:/.test(error.message ?? '')) {
+        toast('error', lineLevelErrorMessage(error));
+      } else if (hasRpcCode(error, RpcErrorCodes.QUOTE_RESTORE_BLOCKED_BY_DRAW)) {
         const errMsg = (error instanceof Error ? error.message : null)
           || (typeof error.message === 'string' ? error.message : null)
           || 'This booking has already been drawn down into an order, so an earlier version cannot be restored. Edit the quote directly instead.';

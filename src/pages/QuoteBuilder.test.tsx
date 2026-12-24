@@ -5811,6 +5811,21 @@ describe('QuoteBuilder', () => {
       ));
       await waitFor(() => expect(mockToast).toHaveBeenCalledWith('success', 'Restored from version 1'));
     });
+
+    it('a restore refused for a customer change on a drawn own-level line shows the sentence without its code', async () => {
+      const { quote, sentVersion } = configureLockedQuote();
+      sentVersion.snapshot_data.sections[0].items[0].quote_item_id = 'item-2';
+      const sentence = 'This booking already has an order or job for a product on a line with its own level, so its customer cannot change. Make a new booking for the other customer.';
+      mockRpc.mockImplementation((name: string) => Promise.resolve(name === 'restore_quote_version'
+        ? { data: null, error: { message: `CUSTOMER_CHANGE_LINE_DRAWN: ${sentence}` } }
+        : { data: null, error: null }));
+      renderQuoteBuilder(quote.id);
+      fireEvent.click(await screen.findByRole('button', { name: 'Rewind to version 1' }));
+      const dialog = await screen.findByRole('alertdialog', { name: 'Rewind to version 1?' });
+      fireEvent.click(within(dialog).getByRole('button', { name: 'Rewind to version 1' }));
+
+      await waitFor(() => expect(mockToast).toHaveBeenCalledWith('error', sentence));
+    });
   });
 
   // KI-105 (Mason, 2026-11-05): anyone may quote at a tier other than the customer's assigned one, but

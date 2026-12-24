@@ -294,6 +294,14 @@ describe('each choice gets its own look-up', () => {
     await waitFor(() => expect(carrierRate().value).toBe('15'));
   });
 
+  it('shows the name its fresh look-up returned, not the one the list was read with', async () => {
+    H.serviceRig.mockResolvedValue({ available: true, rig: { id: 'rig-1', vehicle_name: 'Rig Renamed', vehicle_type: 'ground' } });
+    open();
+    await ready();
+    await pick(service(), 'svc-1');
+    await waitFor(() => expect(vehicle()).toHaveDisplayValue('Rig Renamed (ground)'));
+  });
+
   it("saved mid-look-up, a changed service never carries the last service's vehicle or rate", async () => {
     open();
     await ready();
@@ -371,6 +379,49 @@ describe('a chosen vehicle', () => {
     expect(screen.queryByText(loading)).toBeNull();
   });
 
+  it('gets no rate while a save is running, so the form never shows a value the save did not send', async () => {
+    const reply = later<{ available: boolean; defaultGpa: number }>();
+    H.carrierDefault.mockReturnValue(reply.promise);
+    const saving = later<{ data: null; error: { message: string; code: string } }>();
+    const answer = H.rpc.getMockImplementation()!;
+    H.rpc.mockImplementation((name: string) => (name === 'save_job' ? saving.promise : answer(name)));
+    open();
+    await ready();
+    await pick(picker('Customer *'), 'cust-1');
+    await pick(vehicle(), 'rig-1');
+    await save();
+    await waitFor(() => expect(saves()).toHaveLength(1));
+    await act(async () => { reply.resolve({ available: true, defaultGpa: 15 }); });
+    expect(carrierRate().value).toBe('');
+    // The save failed, so the choice still stands and its rate is offered for the next try.
+    await act(async () => { saving.resolve({ data: null, error: { message: 'denied', code: '42501' } }); });
+    await waitFor(() => expect(carrierRate().value).toBe('15'));
+  });
+
+  it("is taken off again when it was filled from a service and is not active by the time its rate is read", async () => {
+    H.carrierDefault.mockResolvedValue({ available: true, defaultGpa: 15, retired: true });
+    H.serviceRig.mockResolvedValueOnce(rig('rig-1')).mockResolvedValue(rig(null));
+    open();
+    await ready();
+    await pick(service(), 'svc-1');
+    await waitFor(() => expect(H.carrierDefault).toHaveBeenCalledWith('rig-1'));
+    await waitFor(() => expect(vehicle().value).toBe(''));
+    expect(carrierRate().value).toBe('');
+    expect(screen.queryByText(/^Saving will put/)).toBeNull();
+  });
+
+  it('says its rate is loading when the saved vehicle is chosen again, but not when the job just opened', async () => {
+    H.carrierDefault.mockReturnValue(later<never>().promise);
+    job = savedJob({ vehicle_id: 'rig-1' });
+    open('/jobs/job-a');
+    await ready();
+    await waitFor(() => expect(vehicle().value).toBe('rig-1'));
+    expect(screen.queryByText(/^Loading this vehicle's normal carrier rate/)).toBeNull();
+    await pick(vehicle(), '');
+    await pick(vehicle(), 'rig-1');
+    expect(screen.getByText(/^Loading this vehicle's normal carrier rate/)).toBeInTheDocument();
+  });
+
   it('gets no warning from its last read once it is chosen again', async () => {
     H.carrierDefault.mockResolvedValueOnce({ available: true, defaultGpa: 15, retired: true });
     open();
@@ -399,7 +450,7 @@ describe('a chosen vehicle', () => {
 });
 
 it('keeps the billing summary when two customers share a default service', async () => {
-  H.billing.mockResolvedValue({ available: true, billing: { billsCustomer: true, outsideVendorId: null, outsideCompanyName: null } });
+  H.billing.mockResolvedValue({ available: true, billing: { billsCustomer: true, outsideVendorId: null } });
   open();
   await ready();
   await pick(picker('Customer *'), 'cust-2');

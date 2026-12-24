@@ -53,8 +53,6 @@ vi.mock('../lib/jobSourcedFrom', async (importOriginal) => {
     loadJobVendorDisplayData: async (args: {
       sourceVendorIds: readonly (string | null | undefined)[];
       includeSourceVendors: boolean;
-      outsideVendorId: unknown;
-      includeOutsideVendor: boolean;
     }) => {
       const sourceVendorIds = args.includeSourceVendors
         ? [...new Set(args.sourceVendorIds.filter((id): id is string => typeof id === 'string' && id.length > 0))]
@@ -65,8 +63,6 @@ vi.mock('../lib/jobSourcedFrom', async (importOriginal) => {
         sourceVendors: sourceVendorIds.includes('vendor-1')
           ? [{ id: 'vendor-1', name: 'Field Supplier', archived: false }]
           : [],
-        outsideVendorId: args.includeOutsideVendor && typeof args.outsideVendorId === 'string' ? args.outsideVendorId : null,
-        outsideCompanyName: null,
       };
     },
   };

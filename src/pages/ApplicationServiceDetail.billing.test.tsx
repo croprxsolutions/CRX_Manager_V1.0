@@ -341,6 +341,22 @@ describe('ApplicationServiceDetail billing fields', () => {
       expect(sent()[2]).toMatchObject({ p_outside_vendor_id: null, p_clear_outside_vendor: false });
     });
 
+    it('gets the first company stored even when the unanswered save had gone through', async () => {
+      await open(lostReply);
+      await saveWith('Outside company', 'vendor-B');
+      // The database refuses a changed edit under a spent key instead of replaying the old success:
+      // the edit's operation holds its payload (20270419180000), and check_idempotency compares it (20260714230000).
+      const answer = mocks.rpc.getMockImplementation()!;
+      mocks.rpc.mockImplementation((name: string, args: unknown) => (name === 'admin_save_application_service' && sent().length === 2
+        ? Promise.resolve({ data: null, error: { message: 'IDEMPOTENCY_CROSS_OP_KEY_REUSE: idempotency_key is already in use', code: 'P0001' } })
+        : answer(name, args)));
+      fireEvent.change(screen.getByLabelText('Outside company'), { target: { value: '' } });
+      fireEvent.click(screen.getByRole('button', { name: 'Save Changes' }));
+      await waitFor(() => expect(mocks.toast).toHaveBeenCalledWith('success', 'Service saved'));
+      expect(sent()).toHaveLength(3);
+      expect(sent()[2]).toMatchObject({ p_outside_vendor_id: null, p_clear_outside_vendor: true });
+    });
+
     it.each([
       ['the database refused it', refused, 'Outside company', 'vendor-B', ''],
       ['it had not changed the company', lostReply, 'Sort Order', '7', '8'],

@@ -8,6 +8,8 @@ interface Props {
   /** The job was already saved with this vehicle, so there is nothing new to say about choosing it. */
   isSavedVehicle: boolean;
   rateBlank: boolean;
+  /** True while the chosen vehicle's normal rate is still to be filled in. */
+  offeringRate: boolean;
   vehicleRead: ChoiceRead<VehicleCarrierDefaultRead>;
   serviceRig: ChoiceRead<ServiceRigRead>;
   /** True while a service pick is still to fill Vehicle. */
@@ -18,7 +20,7 @@ interface Props {
  * What the person should know about Vehicle before saving. It never blocks. The database puts the service's own
  * vehicle on a job whose service is new (20270419180000), so an empty Vehicle may not stay empty.
  */
-export default function JobVehicleNotice({ vehicleName, isSavedVehicle, rateBlank, vehicleRead, serviceRig, filling }: Props) {
+export default function JobVehicleNotice({ vehicleName, isSavedVehicle, rateBlank, offeringRate, vehicleRead, serviceRig, filling }: Props) {
   if (vehicleRead.status !== 'none') {
     return (
       <>
@@ -26,7 +28,7 @@ export default function JobVehicleNotice({ vehicleName, isSavedVehicle, rateBlan
           <Warning>{vehicleName ?? 'This vehicle'} is not active right now. Pick another vehicle, or save with it if that is right.</Warning>
         )}
         {rateBlank && vehicleRead.status === 'failed' && <Warning>Couldn't load this rig's default rate — enter it by hand.</Warning>}
-        {rateBlank && vehicleRead.status === 'loading' && !isSavedVehicle && (
+        {rateBlank && vehicleRead.status === 'loading' && offeringRate && (
           <Note>Loading this vehicle's normal carrier rate. If you save now, the carrier rate stays blank.</Note>
         )}
       </>

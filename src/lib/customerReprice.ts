@@ -22,6 +22,8 @@ interface PricedLine {
   product_name: string;
   unit: string;
   price_per_unit_cents: string;
+  /** Text in the price box that is not a dollar amount. It is the person's to fix, so no price replaces it. */
+  price_unreadable?: string;
   /** The screen itself filled this price from the catalog. Equal numbers prove nothing about where one came from. */
   price_from_catalog?: true;
   customer_supplied: boolean;
@@ -45,8 +47,12 @@ export function repriceForCustomer<T extends PricedLine>(
   const kept: string[] = [];
   const next = rows.map((row) => {
     const price = row.price_per_unit_cents.trim();
-    if (!row.product_id || (row.customer_supplied && (price === '' || Number(price) === 0))) return row;
     const name = row.product_name || 'A chemical line';
+    if (row.price_unreadable !== undefined) {
+      kept.push(name);
+      return row;
+    }
+    if (!row.product_id || (row.customer_supplied && (price === '' || Number(price) === 0))) return row;
     const newPrice = catalogPriceText(productFor(row.product_id), row.unit, to);
     if (price !== '' && !row.price_from_catalog) {
       if (newPrice === '' || Number(newPrice) !== Number(price)) kept.push(name);

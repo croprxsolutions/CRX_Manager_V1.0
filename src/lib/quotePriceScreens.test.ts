@@ -43,6 +43,9 @@ describe('money text', () => {
     expect(lineCents(90071992547410)).toBeNull();
     expect(lineCents(1e14)).toBeNull();
     expect(lineCents(9e13)).toBe(9e15);
+    // Item 7: printed as 1e-7, never read as 0 cents.
+    expect(lineCents(1e-7)).toBeNull();
+    expect(lineCents(0.0000001)).toBeNull();
   });
 
   it('signs a difference with a true minus or a plus', () => {

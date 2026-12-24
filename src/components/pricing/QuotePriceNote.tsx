@@ -16,7 +16,8 @@ interface Props {
    */
   lineKey: string;
   /** Asks the lookup again now; the page shows its answer as the new note. */
-  recheck: () => Promise<QuotePriceForLine | null>;
+  /** Undefined: the page dropped the answer (its line can no longer be compared); nothing is applied or said. */
+  recheck: () => Promise<QuotePriceForLine | null | undefined>;
   /** Sets the line price to the quoted one through the page's own price path. */
   onUse: (cents: number) => void;
   /** Spacing from the page, on the note itself, so a line with no note takes no room. */
@@ -37,28 +38,33 @@ const FAILED = "Couldn't check the quote. Try again.";
 export default function QuotePriceNote({ quote, chargedCents, productName, lineKey, recheck, onUse, className = '', disabled = false }: Props) {
   const [busy, setBusy] = useState(false);
   // The message belongs to the price it was shown for: a new price on the line clears it.
-  const [message, setMessage] = useState<{ text: string; forCents: number | null } | null>(null);
+  const [message, setMessage] = useState<{ text: string; forCents: number | null; forKey: string } | null>(null);
   const mounted = useRef(true);
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
   // The line as it is now, for the answer to a press: its write goes through the page's newest onUse (I1).
   // Updated before paint, so no frame sees the old line's key or handler.
+  // Any change of the line or its price after a press cancels that press, even if it later changes back (item 3).
   const latest = useRef({ lineKey, chargedCents, onUse, disabled });
-  useLayoutEffect(() => { latest.current = { lineKey, chargedCents, onUse, disabled }; });
+  const press = useRef(0);
+  useLayoutEffect(() => {
+    if (latest.current.lineKey !== lineKey || latest.current.chargedCents !== chargedCents) press.current += 1;
+    latest.current = { lineKey, chargedCents, onUse, disabled };
+  });
 
   async function use(pressed: number) {
-    const at = { lineKey, chargedCents };
+    const at = { lineKey, chargedCents, id: ++press.current };
     setBusy(true);
     setMessage(null);
     try {
       const fresh = await recheck();
       // Another line, a price typed meanwhile, or a price field no longer editable (saving, price later): the answer
       // is dropped; that line's note comes from its own lookup.
-      if (!mounted.current || latest.current.disabled || latest.current.lineKey !== at.lineKey || latest.current.chargedCents !== at.chargedCents) return;
+      if (fresh === undefined || !mounted.current || latest.current.disabled || press.current !== at.id) return;
       const apply = latest.current.onUse;
       if (fresh?.comparable && fresh.price_cents === pressed) apply(pressed);
-      else setMessage({ text: CHANGED, forCents: chargedCents });
+      else setMessage({ text: CHANGED, forCents: at.chargedCents, forKey: at.lineKey });
     } catch {
-      if (mounted.current && latest.current.lineKey === at.lineKey) setMessage({ text: FAILED, forCents: chargedCents });
+      if (mounted.current && press.current === at.id) setMessage({ text: FAILED, forCents: at.chargedCents, forKey: at.lineKey });
     } finally {
       if (mounted.current) setBusy(false);
     }
@@ -102,7 +108,7 @@ export default function QuotePriceNote({ quote, chargedCents, productName, lineK
       );
     }
   }
-  const shown = message && message.forCents === chargedCents
+  const shown = message && message.forCents === chargedCents && message.forKey === lineKey
     ? <p role="alert" className={`${className} text-[13px] font-medium text-amber-800`}>{message.text}</p>
     : null;
   if (!note && !shown) return null;

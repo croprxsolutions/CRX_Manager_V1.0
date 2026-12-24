@@ -6,7 +6,7 @@ import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { sanitizeError } from '../lib/errorSanitizer';
 
 // The order check (quoteCheckedOrderItemIds) runs for real on the mocked tables: `order` is what orders returns.
-const Q = vi.hoisted(() => ({ lookup: vi.fn(), order: { booking_draw: false, customer_id: 'cust-zz' }, invoice: {} as Record<string, unknown>, clethCents: 725, reloadable: false }));
+const Q = vi.hoisted(() => ({ lookup: vi.fn(), order: { booking_draw: false, customer_id: 'cust-zz' }, invoice: {} as Record<string, unknown>, clethCents: 725, reloadable: false, hangChecks: false }));
 vi.mock('../lib/quotePriceScreens', async (importOriginal) => ({
   ...(await importOriginal<Record<string, unknown>>()),
   fetchQuotePriceForLine: Q.lookup,
@@ -196,6 +196,7 @@ function setup() {
       return buildChain({ data: (Q.reloadable ? (invoiceCalls - 1) % 3 < 2 : invoiceCalls <= 2) ? { ...invoice, ...Q.invoice } : [], error: null });
     }
     if (table === 'invoice_items') return buildChain({ data: lines().map((l) => (l.id === 'line-cleth' ? { ...l, unit_price_cents: Q.clethCents } : l)), error: null });
+    if (table === 'order_items' && Q.hangChecks) return { select: () => ({ in: () => new Promise(() => {}) }) };
     if (table === 'order_items') {
       return buildChain({ data: [{ id: 'oi-cleth', order_id: 'ord-2210', product_id: 'prod-cleth', price_per_unit: 7.25, quote_item_id: null },
         { id: 'oi-atz', order_id: 'ord-2210', product_id: 'prod-atz', price_per_unit: 5.45, quote_item_id: 'qi-atz' }], error: null });
@@ -239,6 +240,7 @@ describe('InvoiceDetail quote-price note (T1.4)', () => {
     Q.invoice = {};
     Q.clethCents = 725;
     Q.reloadable = false;
+    Q.hangChecks = false;
   });
   afterEach(() => { authRole.value = 'admin'; });
 
@@ -331,6 +333,24 @@ describe('InvoiceDetail quote-price note (T1.4)', () => {
     await new Promise((r) => setTimeout(r, 50));
     expect(screen.getAllByRole('textbox', { name: /^Unit price for/ })).toHaveLength(1);
     expect(price('Atrazine 4L')).toHaveValue('5.20');
+  });
+
+  it('F1: Use pressed, then the set of lines changes and its new check is still running when the answer lands: no write', async () => {
+    setup();
+    await loaded();
+    typePrice('Clethodim 2EC', '7.00');
+    typePrice('Atrazine 4L', '5.20');
+    await screen.findByText('Quoted $8.50 on Q-1042; this line $7.00', undefined, { timeout: 3000 });
+    await screen.findByText('Quoted $8.50 on Q-1042; this line $5.20', undefined, { timeout: 3000 });
+    let answer!: (q: unknown) => void;
+    Q.lookup.mockImplementationOnce(() => new Promise((r) => { answer = r; }));
+    fireEvent.click(screen.getByRole('button', { name: 'Use the quoted $8.50 for Clethodim 2EC' }));
+    Q.hangChecks = true;
+    fireEvent.click(screen.getByRole('button', { name: 'Remove Atrazine 4L' }));
+    await act(async () => { answer(QUOTE); });
+    await new Promise((r) => setTimeout(r, 50));
+    expect(price('Clethodim 2EC')).toHaveValue('7.00');
+    expect(screen.queryByRole('alert')).toBeNull();
   });
 
   it.each([999999998, 999999999, 1000000000])('Use sets exactly %i cents on the line', async (cents) => {

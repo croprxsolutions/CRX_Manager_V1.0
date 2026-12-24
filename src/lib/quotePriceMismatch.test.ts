@@ -1,8 +1,9 @@
 import { describe, expect, it } from 'vitest';
-import { compareToQuote, quotePriceNote, type QuotePriceForLine } from './quotePriceMismatch';
+import { compareToQuote, parseQuotePriceForLine, quotePriceNote, type QuotePriceForLine } from './quotePriceMismatch';
 
 const quote = (over: Partial<QuotePriceForLine> = {}): QuotePriceForLine => ({
-  quote_id: 'q1', quote_number: 'Q-1001', quote_item_id: 'qi1', price_cents: 850, unit_size: 'gal', comparable: true, ...over,
+  quote_id: 'q1', quote_number: 'Q-1001', quote_item_id: 'qi1', price_cents: 850, unit_size: 'gal', comparable: true,
+  not_comparable_reason: null, ...over,
 });
 
 describe('compareToQuote', () => {
@@ -47,5 +48,37 @@ describe('compareToQuote', () => {
     expect(() => compareToQuote(7.25, quote())).toThrow(/whole cents/);
     expect(() => compareToQuote(Number.NaN, quote())).toThrow(/whole cents/);
     expect(() => compareToQuote(725, quote({ price_cents: 8.5 }))).toThrow(/whole cents/);
+  });
+});
+
+describe('parseQuotePriceForLine', () => {
+  it('accepts every answer shape the lookup returns', () => {
+    expect(parseQuotePriceForLine(quote())).toEqual(quote());
+    expect(parseQuotePriceForLine(quote({ comparable: false, not_comparable_reason: 'different_unit' }))).toMatchObject({ not_comparable_reason: 'different_unit' });
+    expect(parseQuotePriceForLine(quote({ comparable: false, not_comparable_reason: 'conflicting_prices' }))).toMatchObject({ not_comparable_reason: 'conflicting_prices' });
+    expect(parseQuotePriceForLine(quote({ price_cents: 999_999_999 }))).toMatchObject({ price_cents: 999_999_999 });
+  });
+
+  it('refuses a price that does not survive cents -> dollars -> cents exactly (Sol r1: 7,036,874,417,766,401)', () => {
+    expect(() => parseQuotePriceForLine(quote({ price_cents: 7_036_874_417_766_401 }))).toThrow(/malformed/);
+  });
+
+  it('refuses negative, fractional, unsafe or missing cents', () => {
+    for (const price_cents of [-1, 8.5, Number.MAX_SAFE_INTEGER + 2, Number.NaN, '850', null]) {
+      expect(() => parseQuotePriceForLine(quote({ price_cents } as unknown as Partial<QuotePriceForLine>))).toThrow(/malformed/);
+    }
+  });
+
+  it('refuses a reason outside the two values, or one that contradicts comparable', () => {
+    expect(() => parseQuotePriceForLine(quote({ not_comparable_reason: 'other' } as unknown as Partial<QuotePriceForLine>))).toThrow(/malformed/);
+    expect(() => parseQuotePriceForLine(quote({ not_comparable_reason: 'different_unit' }))).toThrow(/malformed/);
+    expect(() => parseQuotePriceForLine(quote({ comparable: false, not_comparable_reason: null }))).toThrow(/malformed/);
+    expect(() => parseQuotePriceForLine({ ...quote(), not_comparable_reason: undefined })).toThrow(/malformed/);
+  });
+
+  it('refuses a non-object or a missing key', () => {
+    for (const v of [null, 'x', 42, [], { ...quote(), quote_number: 7 }, { ...quote(), unit_size: 1 }, { ...quote(), comparable: 'true' }]) {
+      expect(() => parseQuotePriceForLine(v)).toThrow(/malformed/);
+    }
   });
 });

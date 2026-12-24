@@ -110,6 +110,8 @@ const newCustomer = (tag) => { const c = randomUUID(); asAdmin(`INSERT INTO publ
   VALUES ('${c}', 'ZZ Test Farms (fake) ${tag} ${RUN}', '${REP}');`); return c; };
 /** The answer without its ids, for short asserts: [price_cents, unit_size, comparable, quote_number]. */
 const brief = (a) => (a && typeof a === 'object' ? [a.price_cents, a.unit_size, a.comparable, a.quote_number] : a);
+/** [comparable, not_comparable_reason]. */
+const brief2 = (a) => (a && typeof a === 'object' ? [a.comparable, a.not_comparable_reason] : a);
 
 /** Every function, trigger, grant and policy in public, for an exact before/after comparison. */
 const catalog = () => scalar(`SELECT md5(concat_ws('|',
@@ -180,7 +182,8 @@ function main() {
   const P1 = product('p1');
   const q1 = quote('q1', P1, 8.5);
   check('1 roles: admin and sales rep get $8.50; Office and a driver 42501; signed out AUTH_REQUIRED; anon has no EXECUTE', () => {
-    const want = { quote_id: q1.q, quote_number: q1.number, quote_item_id: q1.item, price_cents: 850, unit_size: 'gal', comparable: true };
+    const want = { quote_id: q1.q, quote_number: q1.number, quote_item_id: q1.item, price_cents: 850, unit_size: 'gal', comparable: true,
+      not_comparable_reason: null };
     assert.deepEqual(lookup(ADMIN, P1, 'gal'), want);
     assert.deepEqual(lookup(REP, P1, 'gal'), want);
     assert.match(lookup(OFFICE, P1, 'gal'), /^ERR 42501 NOT_AUTHORIZED/);
@@ -256,10 +259,12 @@ function main() {
   const P12 = product('p12', 'Unit', 'Unit');
   quote('q12', P12, 10, { unit: 'Unit' });
   check('3 units: 2.5 gal vs Gal not comparable, " 2.5  Gal " is; blank quote unit = stock unit; per qt vs gal not; Unit vs Ea is; blank sale unit = stock unit', () => {
-    assert.equal(lookup(REP, P9, 'Gal').comparable, false);
+    assert.deepEqual(brief2(lookup(REP, P9, 'Gal')), [false, 'different_unit']);
     assert.equal(lookup(REP, P9, ' 2.5  Gal ').comparable, true);
     assert.deepEqual(brief(lookup(REP, P10, 'Gal')).slice(0, 3), [850, 'Gal', true]);
     assert.deepEqual(brief(lookup(REP, P11, 'gal')).slice(0, 3), [850, 'qt', false]);
+    assert.deepEqual(brief2(lookup(REP, P11, null)), [false, 'different_unit'], 'blank sale unit: the stock unit Gal against qt');
+    assert.deepEqual(brief2(lookup(REP, P12, 'Ea')), [true, null]);
     assert.deepEqual(brief(lookup(REP, P12, 'Ea')).slice(0, 3), [1000, 'Unit', true]);
     assert.equal(lookup(REP, P1, null).comparable, true);
     assert.equal(lookup(REP, P1, '').comparable, true);
@@ -275,8 +280,8 @@ function main() {
     assert.equal(scalar(`SELECT status FROM public.quotes WHERE id = '${conv.q}';`), 'accepted');
     assert.deepEqual(brief(lookup(REP, P13, 'gal')), [900, 'gal', true, older.number], 'without a quote line: the newest open quote');
     assert.deepEqual(lookup(REP, P13, 'gal', conv.item), { quote_id: conv.q, quote_number: conv.number, quote_item_id: conv.item,
-      price_cents: 850, unit_size: 'gal', comparable: true });
-    assert.equal(lookup(REP, P13, '2.5 gal', conv.item).comparable, false);
+      price_cents: 850, unit_size: 'gal', comparable: true, not_comparable_reason: null });
+    assert.deepEqual(brief2(lookup(REP, P13, '2.5 gal', conv.item)), [false, 'different_unit']);
     assert.deepEqual(brief(lookup(REP, P1, 'gal', conv.item)), [850, 'gal', true, q1.number], 'a quote line of another product is ignored');
     assert.equal(lookup(REP, P13, 'gal', randomUUID()).quote_number, older.number, 'an unknown quote line is ignored');
   });
@@ -293,7 +298,7 @@ function main() {
     assert.equal(lookup(REP, P14, 'gal', qA.item, { cust: payerNone }), null);
     assert.equal(lookup(ADMIN, P14, 'gal', qA.item, { cust: payerNone }), null);
     assert.deepEqual(lookup(REP, P14, 'gal', qA.item, { cust: payerOwn }), { quote_id: qB.q, quote_number: qB.number,
-      quote_item_id: qB.item, price_cents: 700, unit_size: 'gal', comparable: true });
+      quote_item_id: qB.item, price_cents: 700, unit_size: 'gal', comparable: true, not_comparable_reason: null });
     assert.deepEqual(brief(lookup(REP, P14, 'gal', qA.item)), [850, 'gal', true, qA.number], 'the order\'s own customer still gets its line');
   });
 
@@ -367,7 +372,7 @@ function main() {
   check('9 two same-unit lines at $8.50 and $9 on the newest quote: comparable false, the sort-order-1 line at $9', () => {
     ok(send21, 'send two lines');
     assert.deepEqual(lookup(REP, P21, 'gal'), { quote_id: q21.q, quote_number: q21.number, quote_item_id: second21,
-      price_cents: 900, unit_size: 'gal', comparable: false });
+      price_cents: 900, unit_size: 'gal', comparable: false, not_comparable_reason: 'conflicting_prices' });
   });
 
   // 10. A quote line added after the send is not in the sent version: no answer for its product, by either path.
@@ -395,6 +400,79 @@ function main() {
     assert.equal(scalar(`SELECT (SELECT created_at FROM public.quotes WHERE id = '${qX.q}') < (SELECT created_at FROM public.quotes WHERE id = '${qY.q}')
       AND (SELECT sent_at FROM public.quotes WHERE id = '${qX.q}') > (SELECT sent_at FROM public.quotes WHERE id = '${qY.q}');`), 't');
     assert.deepEqual(brief(lookup(REP, P24, 'gal')), [800, 'gal', true, qX.number]);
+  });
+
+  // 12. (Sol r1 MED :127) One unit rule: sent per "gal", the live line saved per "Gal" with a recorded reduction $12 -> $10:
+  //     the reduction counts (the live unit is the sent unit), for a sale per gal, " Gal" with a no-break space, or blank.
+  const P25 = product('p25');
+  const q25 = quote('q25', P25, 12);
+  owner(`UPDATE public.quote_items SET price_per_unit = 10, price_override = 10, unit_size = 'Gal', total_price = 100 WHERE quote_id = '${q25.q}';
+    INSERT INTO public.quote_price_changes (quote_id, quote_item_id, product_id, old_price_cents, new_price_cents, changed_by, sent_version)
+      SELECT qi.quote_id, qi.id, qi.product_id, 1200, 1000, '${ADMIN}', (SELECT max(version_number) FROM public.quote_versions WHERE quote_id = qi.quote_id)
+        FROM public.quote_items qi WHERE qi.quote_id = '${q25.q}';`);
+  check('12 sent per gal, live per Gal with a recorded $10: $10 for gal, " Gal\u00a0" and a blank sale unit', () => {
+    assert.deepEqual(brief(lookup(REP, P25, 'gal')).slice(0, 3), [1000, 'gal', true]);
+    assert.deepEqual(brief(lookup(REP, P25, ' Gal\u00a0')).slice(0, 3), [1000, 'gal', true]);
+    assert.deepEqual(brief(lookup(REP, P25, null)).slice(0, 3), [1000, 'gal', true]);
+  });
+
+  // 13. (Sol r1 MED :118) A unit that is blank after the one normalisation (no-break, ideographic, tab, zero-width
+  //     no-break spaces) is blank everywhere: on a gallon-stocked product a quote priced per qt is NOT comparable to it;
+  //     a quote unit that is only such spaces means the stock unit.
+  const P26 = product('p26');
+  quote('q26', P26, 3, { priceUnit: 'qt' });
+  const P27 = product('p27');
+  quote('q27', P27, 8.5, { unit: '\u00a0', priceUnit: '\u3000\t' });
+  check('13 sale unit of only no-break/odd spaces on a Gal product: a per-qt quote is different_unit; a quote unit of only spaces is the stock unit', () => {
+    for (const blank of ['\u00a0', '\u3000', '\t\u00a0 ', '\ufeff', '\u2007\u202f']) {
+      assert.deepEqual(brief2(lookup(REP, P26, blank)), [false, 'different_unit'], JSON.stringify(blank));
+    }
+    assert.deepEqual(brief2(lookup(REP, P27, 'Gal')), [true, null]);
+    assert.deepEqual(brief2(lookup(REP, P27, '\u00a0')), [true, null]);
+  });
+
+  // 14. (Sol r1 MED :172) "Newest" is the latest SENT VERSION's time, not the writable header sent_at: V sent first,
+  //     W sent later, then V's header sent_at moved a day ahead: W still answers.
+  const P28 = product('p28');
+  const qV = quote('q28-v', P28, 8);
+  const qW = quote('q28-w', P28, 9);
+  owner(`UPDATE public.quotes SET sent_at = now() + interval '1 day' WHERE id = '${qV.q}';`);
+  check('14 an older quote\'s header sent_at moved ahead does not change the answer: the later-sent W at $9', () => {
+    assert.deepEqual(brief(lookup(REP, P28, 'gal')), [900, 'gal', true, qW.number]);
+  });
+
+  // 15. (Sol r1 MED :182) A quote line of THIS customer for THIS product is the only baseline: its quote's snapshot has
+  //     no line ids (frozen before 20261027) and the customer has another open quote at $12: no answer, no fall-through.
+  //     A quote line of another product keeps the fallback.
+  const P29 = product('p29');
+  const qL = quote('q29-legacy', P29, 10);
+  owner(`UPDATE public.quotes SET status = 'accepted' WHERE id = '${qL.q}';
+    UPDATE public.quote_versions v SET snapshot_data = jsonb_set(v.snapshot_data, '{sections}', (
+      SELECT jsonb_agg(jsonb_set(sec, '{items}', (SELECT COALESCE(jsonb_agg(it - 'quote_item_id'), '[]'::jsonb)
+        FROM jsonb_array_elements(sec -> 'items') it))) FROM jsonb_array_elements(v.snapshot_data -> 'sections') sec))
+    WHERE v.quote_id = '${qL.q}';`);
+  const qM = quote('q29-other', P29, 12);
+  const P30 = product('p30');
+  const qN = quote('q30', P30, 7);
+  check('15 own quote line on a legacy accepted quote: NULL, not the other open $12 quote; another product\'s line falls back', () => {
+    assert.equal(lookup(REP, P29, 'gal', qL.item), null);
+    assert.deepEqual(brief(lookup(REP, P29, 'gal')), [1200, 'gal', true, qM.number], 'without the line: the open quote');
+    assert.deepEqual(brief(lookup(REP, P29, 'gal', qN.item)), [1200, 'gal', true, qM.number]);
+    assert.deepEqual(brief(lookup(REP, P30, 'gal', qL.item)), [700, 'gal', true, qN.number]);
+  });
+
+  // 16. not_comparable_reason: two per-Unit lines at $10 and $11, sold per Ea (the same under the stock-unit rule):
+  //     conflicting_prices, not different_unit.
+  const P31 = product('p31', 'Unit', 'Unit');
+  const q31 = quote('q31', P31, 10, { unit: 'Unit', sent: false });
+  asAdmin(`INSERT INTO public.quote_items (quote_id, section_id, product_id, sort_order, price_per_unit, price_override, current_cost,
+      total_units_needed, unit_size, total_price, calc_mode)
+    SELECT quote_id, section_id, product_id, 1, 11, 11, 5.00, 10, 'Unit', 110, 'units_direct' FROM public.quote_items WHERE id = '${q31.item}';`);
+  const send31 = send(q31.q, 'p31');
+  check('16 two per-Unit lines at different prices, sold per Ea: conflicting_prices; sold per qt: different_unit', () => {
+    ok(send31, 'send');
+    assert.deepEqual(brief2(lookup(REP, P31, 'Ea')), [false, 'conflicting_prices']);
+    assert.deepEqual(brief2(lookup(REP, P31, 'qt')), [false, 'different_unit']);
   });
 
   if (SOFT && failures) {

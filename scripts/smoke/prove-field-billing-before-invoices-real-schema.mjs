@@ -349,8 +349,8 @@ async function newCases(x) {
   const offers = `COALESCE((SELECT jsonb_agg(e.s || jsonb_build_object('can_use_job_split',(e.s->>'can_use_job_split')::boolean AND (e.s->>'differs')::boolean AND j.status='completed' AND j.invoice_id IS NULL) ORDER BY e.n)
     FROM jsonb_array_elements(b.answer->'splits') WITH ORDINALITY e(s,n)),'[]'::jsonb)`;
   const offered = `b.id IN ('${before.stale.J.job}','${matched.job}','${before.stale.W.job}')`; const huge = `b.id IN ('${before.huge.J.job}','${before.unit.J.job}')`; const free = `b.id='${before.cost.J.job}'`;
-  // With 20270503030000 on top a payer's fields are only those they are billed for (its cases R7 and R7b), so the answers from before are read that way too.
-  const answer = (t) => (ON_TOP && t === 'b' ? "(CASE WHEN (b.answer->>'complete')::boolean THEN public._field_job_billed_fields(b.answer) ELSE b.answer END)" : `${t}.answer`);
+  // With 20270503030000 on top a payer's fields are only those they are billed for (its cases R7, R7b and R7c), so the answers from before are read that way too.
+  const answer = (t) => (ON_TOP && t === 'b' ? "(CASE WHEN (b.answer->>'complete')::boolean THEN public._field_job_billed_fields(b.answer, public._field_job_bill_basis(b.id)) ELSE b.answer END)" : `${t}.answer`);
   const bill = (t) => `(${answer(t)} - 'state' - 'splits' - 'reasons')`;
   // With 20270503030000 on top every state is new (its own case I3), so there the rest of the preview is compared.
   const whole = (t) => (ON_TOP ? `(${answer(t)} - 'state')` : `${t}.answer`);

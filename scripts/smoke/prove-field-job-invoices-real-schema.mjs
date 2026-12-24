@@ -190,13 +190,19 @@ async function cases(x) {
   same('I2', 'A second apply is refused', 'FIELD_INVOICES_PREFLIGHT: this migration was already applied', applyMine());
   const jobs = val('SELECT count(*) FROM public.jobs;');
   // The state now also holds what the invoices print besides, so every one is new: a preview opened before the apply asks for another look.
-  // And each payer's fields are only those they are billed for (R7), worked out here from the answer before.
-  const asBilled = (a) => (a.complete ? { ...a, payers: a.payers.map((y) => { const has = (kind) => y.lines.some((l) => l.kind === kind);
-    return { ...y, fields: y.fields.map((f) => ({ ...f, product_acres: has('product') ? f.product_acres : 0, application_acres: has('service') ? f.application_acres : 0 })).filter((f) => f.product_acres > 0 || f.application_acres > 0) }; }) } : a);
-  const moved = JSON.parse(val(`SELECT COALESCE(jsonb_agg(jsonb_build_array(a.answer - 'state', n.answer - 'state')),'[]'::jsonb) FROM public.proof_before a CROSS JOIN LATERAL (SELECT public._field_job_billing_answer(a.id) AS answer) n WHERE a.answer - 'state' IS DISTINCT FROM n.answer - 'state';`));
-  say(`previews that lose a field or acres nobody is billed for: ${moved.length}`);
+  // And each payer's fields are only those something on their bill was worked out from (R7), found here from the answer before and the
+  // tanks each field got: a line shared by tank belongs to the fields those tanks were put on, one shared by acres to all the payer's.
+  const asBilled = ([a, , k]) => (a.complete ? { ...a, payers: a.payers.map((y) => { const lines = y.lines.filter((l) => l.kind === 'product');
+    const byTank = (l) => a.lines.some((j) => j.kind === 'product' && j.product_id === l.product_id && j.customer_supplied === l.customer_supplied && j.shared_by === 'tank');
+    const passesOn = (f) => k.pay.filter((p) => p.in_use && p.customer_id === y.customer_id && p.field_id === f.field_id && p.product_share > 0).map((p) => p.record_field_id);
+    const gotIt = (f, l) => k.segs.some((g) => passesOn(f).includes(g.record_field_id) && k.used.some((t) => t.load_id === g.load_id && t.product_id === l.product_id && t.customer_supplied === l.customer_supplied && t.used > 0));
+    return { ...y, fields: y.fields.map((f) => ({ ...f, product_acres: lines.some((l) => !byTank(l) || gotIt(f, l)) ? f.product_acres : 0, application_acres: y.lines.some((l) => l.kind === 'service') ? f.application_acres : 0 }))
+      .filter((f) => f.product_acres > 0 || f.application_acres > 0) }; }) } : a);
+  const eachAnswer = JSON.parse(val(`SELECT jsonb_agg(jsonb_build_array(a.answer - 'state', n.answer - 'state', (SELECT jsonb_build_object('pay',k->'pay','segs',k->'segs','used',k->'used') FROM public._field_job_bill_basis(a.id) k)))
+    FROM public.proof_before a CROSS JOIN LATERAL (SELECT public._field_job_billing_answer(a.id) AS answer) n;`));
+  say(`previews that lose a field or acres nobody is billed for: ${eachAnswer.filter(([was, now]) => JSON.stringify(was) !== JSON.stringify(now)).length} of ${eachAnswer.length}, every one compared`);
   same('I3', 'Every job\'s whole answer (lines, payers, cents, reasons) is the same after the apply, but that a payer\'s fields and acres are only those they are billed for; its state is new', `${Number(jobs)} jobs, 0 differ, ${Number(jobs)} states new`,
-    `${val('SELECT count(*) FROM public.proof_before;')} jobs, ${moved.filter(([was, now]) => JSON.stringify(asBilled(was)) !== JSON.stringify(now)).length} differ, ${val(`SELECT count(*) FILTER (WHERE a.answer->'state' IS DISTINCT FROM n.answer->'state')||' states new'
+    `${eachAnswer.length} jobs, ${eachAnswer.filter((a) => JSON.stringify(asBilled(a)) !== JSON.stringify(a[1])).length} differ, ${val(`SELECT count(*) FILTER (WHERE a.answer->'state' IS DISTINCT FROM n.answer->'state')||' states new'
       FROM public.proof_before a CROSS JOIN LATERAL (SELECT public._field_job_billing_answer(a.id) AS answer) n;`)}`);
   const unchanged = (was, now) => Object.keys(was).filter((k) => was[k] !== now[k]).sort().join(', ');
   const added = triggers().filter((t) => !triggersBefore.includes(t)).map((t) => t.split(':')[0]).sort();
@@ -214,6 +220,10 @@ async function cases(x) {
     'later migrations are applied: version 20990101000000. | later migrations are applied: 20270503030000_field_job_invoices, version 20990101000000. | the activity feed\'s insert rule was changed since. | the below-cost operation list was changed since. | still applied',
     `${undoWith(...unnamed)} | ${undoWith(...unnamed, () => errorOf(runFile(BEFORE_REVERSE)))} | ${undoWith(`ALTER POLICY activity_insert ON public.activity_feed WITH CHECK ((${feedRule}) AND event_type <> 'later_kind');`, `ALTER POLICY activity_insert ON public.activity_feed WITH CHECK (${feedRule});`)} | ${
       undoWith(`${list}${wide},'later_operation'));`, `${list}${wide}));`)} | ${val("SELECT CASE WHEN to_regclass('public.field_job_billings') IS NULL THEN 'GONE' ELSE 'still applied' END;")}`);
+  // The apply step stamps the row with the time, as production does: a lower-numbered file applied afterwards is a later one.
+  const lowLater = [`INSERT INTO ${ledger}(version,name) VALUES ('20990101000001','20270501000000_lower_number_applied_later');`, `DELETE FROM ${ledger} WHERE version='20990101000001';`];
+  same('O4', 'A migration with a lower number applied after this one holds both undo files back: what counts is when it was applied', 'later migrations are applied: 20270501000000_lower_number_applied_later. | later migrations are applied: 20270503030000_field_job_invoices, 20270501000000_lower_number_applied_later.',
+    `${undoWith(...lowLater)} | ${undoWith(...lowLater, () => errorOf(runFile(BEFORE_REVERSE)))}`);
   const undoSeen = seenDate(); const dateBefore = code(setDate(TUE, ADMIN, 'undo-date', undoSeen)); const policy = () => val("SELECT string_agg(polname||':'||COALESCE(pg_get_expr(polwithcheck,polrelid),''),' ' ORDER BY polname) FROM pg_policy WHERE polrelid='public.activity_feed'::regclass;");
   const undo1 = undoOf(); const policyUndone = policy();
   same('I5', 'The undo, before any job is billed: every answer, function and trigger is as it was; it runs once, and the migration can be applied again',
@@ -921,6 +931,10 @@ async function cases(x) {
   const ALICE = { [P1]: 100 }; const at = (shares) => [{ from: '2026-01-01', shares }]; const crop = (J, i, name) => asFixture(`UPDATE public.fields SET crop_type='${name}' WHERE id='${J.fields[i]}';`);
   const fieldsShown = (J) => val(`SELECT string_agg(CASE i.customer_id WHEN '${P1}' THEN 'P1' WHEN '${P2}' THEN 'P2' ELSE 'P3' END||' '||(SELECT string_agg(split_part(f,' ',3),'+' ORDER BY f) FROM unnest(i.field_names) f)||' '||trim_scale(i.total_acres)||' ac '||i.crop_type,', ' ORDER BY i.customer_id='${P1}' DESC, i.customer_id) FROM public.invoices i WHERE i.job_id='${J.job}' AND i.status='unposted';`);
   const shownFields = (payers) => payers.map((y) => `${y.name.slice(5, 7)} ${y.fields.map((f) => `${f.field_name.split(' ')[2]} ${Number(f.acres)}`).join('+') || '-'}`).sort().join(', ');
+  const backDate = (J, i, shares) => { const v = nid(); asFixture(`INSERT INTO public.field_billing_split_versions(id,field_id,version_number,effective_from) VALUES ('${v}','${J.fields[i]}',9,'2026-10-01'); INSERT INTO public.field_billing_split_payers(version_id,customer_id,product_share_micro_pct,application_share_micro_pct) VALUES ${Object.entries(shares).map(([c, s]) => `('${v}','${c}',${Math.round(s * 1e6)},${Math.round(s * 1e6)})`).join(',')};`); };
+  // One tank to a field: what each held, the first line of the recipe tied to its product.
+  const tankEach = (J, acres, held) => { const loads = held.map((h, i) => { const t = tank(J, h.map(([product, amount]) => ({ product, amount, ...(J.recipe.some((r) => r.product === product) ? { line: J.lines[J.recipe.findIndex((r) => r.product === product)] } : {}) })), { acres: acres[i] }); pass(J, J.fields[i], [[t, acres[i]]]); return t; }); close(J); return loads; };
+  const readAgain = (J, load, held) => call(ADMIN, `public.correct_field_load('${load}'::uuid,'${revision(load)}'::uuid,'read again',${q(JSON.stringify(held.map(([product, amount]) => { const n = J.recipe.findIndex((r) => r.product === product); return { product_id: product, amount, unit: 'gal', job_id: J.job, ...(n >= 0 ? { job_chemical_id: J.lines[n] } : {}) }; })))}::jsonb,'fix-${nid()}')`, 'read again');
   part('R7', () => {
   // North is P1's. On South P2 buys the product and P1 is down for the application only.
   const twoGrowers = (bills) => { const J = mkJob({ fields: [{ acres: 10, split: at(ALICE) }, { acres: 20, split: at({ [P1]: [0, 100], [P2]: [100, 0] }) }], recipe: [{ product: mkProduct(), rate: 1, price: 1000 }], service: mkService({ rate: 700, bills }) });
@@ -929,8 +943,21 @@ async function cases(x) {
   same('R7', 'A payer listed only for the application of a field owes nothing for it when the application is not billed: neither grower\'s invoice, nor the preview, names the other\'s field, its acres or its crop; when it is billed the field is on the bill of the one who pays for it',
     'P1 A 10, P2 B 20 | P1 A 10 ac soybeans, P2 B 20 ac corn || P1 A 10+B 20, P2 B 20 | P1 A+B 30 ac corn, P2 B 20 ac corn', `${offShown} | ${fieldsShown(OFF)} || ${onShown} | ${fieldsShown(ON)}`);
   // The application of South then moves to P2: with no application billed nobody's bill changes.
-  const moveApplication = (J) => { const v = nid(); asFixture(`INSERT INTO public.field_billing_split_versions(id,field_id,version_number,effective_from) VALUES ('${v}','${J.fields[1]}',9,'2026-10-01'); INSERT INTO public.field_billing_split_payers(version_id,customer_id,product_share_micro_pct,application_share_micro_pct) VALUES ('${v}','${P2}',100000000,100000000);`); return usageOf(J); };
+  const moveApplication = (J) => { backDate(J, 1, { [P2]: 100 }); return usageOf(J); };
   same('R7b', '"Usage changed" follows the same rule: who is down for an application nobody is billed for is not a change; for a billed one it is', 'no note then no note | no note then P1 -14000 (30->10 1 field), P2 14000 (0->20 1 field)', [OFF, ON].map((J) => `${usageOf(J)} then ${moveApplication(J)}`).join(' | '));
+  });
+  part('R7c', () => {
+  // P1 buys what went on North and has half a percent of South, where a $1.00 product went: half a cent, which is no line. P2 is the job's customer.
+  const sliver = (beside) => { const north = mkProduct(); const south = mkProduct({ price: 1, cost: 0.5 }); const more = mkProduct();
+    const J = mkJob({ customer: P2, fields: [{ acres: 10, split: at(ALICE) }, { acres: 20, split: at({ [P1]: 0.5, [P2]: 99.5 }) }], recipe: [{ product: north, rate: 1, price: 1000 }], service: mkService({ bills: false }) });
+    crop(J, 0, 'soybeans'); crop(J, 1, 'corn'); tankEach(J, [10, 20], [[[north, 10]], [[south, 1], ...(beside ? [[more, 20]] : [])]]); decide(J, north, 'actual'); decide(J, south, 'actual'); choose(J, 'price', south, '100', 'a sample');
+    if (beside) { decide(J, more, 'actual'); choose(J, 'price', more, '1000', 'substitute'); }
+    return J; };
+  const told = (J) => { const shown = shownFields(preview(J).payers); make(J); return `${shown} | ${fieldsShown(J)}`; }; const alone = sliver(false); const two = sliver(true); const both = [alone, two].map(told);
+  same('R7c', 'A payer whose share of all that went on a field rounds to nothing is billed nothing for it: the field, its acres and its crop are not on their preview or invoice, whatever else they buy; when one of two products there still bills them, the field stays with their acres of it',
+    'P1 A 10, P2 B 19.9 | P1 A 10 ac soybeans, P2 B 19.9 ac corn || P1 A 10+B 0.1, P2 B 19.9 | P1 A+B 10.1 ac corn, P2 B 19.9 ac corn', both.join(' || '));
+  const told2 = [alone, two].map((J) => { const none = usageOf(J); backDate(J, 1, { [P1]: 0.4, [P2]: 99.6 }); return `${none} then ${look(J).set.usage.payers.map((y) => `${y.name.slice(5, 7)} ${y.difference_cents} ${y.fields.map((f) => `${f.field_name.split(' ')[2]} ${f.product_acres_billed}->${f.product_acres_now}`).join('+')}`).join(', ')}`; });
+  same('R7d', '"Usage changed" leaves out the same field: a share of it that bills nothing before and after is not a change; one that bills is', 'no note then P2 0 B 19.9->19.92 | no note then P1 -20 B 0.1->0.08, P2 20 B 19.9->19.92', told2.join(' | '));
   });
   part('S42', () => {
   // 100 acres at a cent an acre, $5.00 an acre in cost: P2's half acre comes to half a cent, which is no line.
@@ -944,20 +971,31 @@ async function cases(x) {
   // A substitute billed at a typed amount, then taken out of the tank by a correction.
   const plan = mkProduct(); const sub = mkProduct(); const J = mkJob({ fields: [{ acres: 10, split: HALF }], recipe: [{ product: plan, rate: 1, price: 1000 }] });
   const { load } = spray(J, [10], { inputs: [{ product: plan, amount: 10, line: J.lines[0] }, { product: sub, amount: 12 }] }); decide(J, sub, 'typed', 10); choose(J, 'price', sub, '1000', 'substitute'); make(J); const none = usageOf(J);
-  const fix = startFix(J); fixTank(J, load, plan, 10); const gone = usageOf(J); fixTank(J, load, plan, 14); const more = usageOf(J); fixTank(J, load, plan, 10); finishFix(J, fix);
+  const fix = startFix(J); fixTank(J, load, plan, 10); const gone = usageOf(J); fixTank(J, load, plan, 14); const picks = () => { const u = look(J).set.usage; return `${usageOf(J)}, ${u.needs_pick.map((e) => (e.product_id === plan ? 'pick asked' : 'OTHER')).join() || 'no pick asked'}`; }; const more = picks(); fixTank(J, load, plan, 10); finishFix(J, fix);
   // Two owners, the substitute only in the first one's tank: with that tank read again it is still the first one's alone.
   const W = mkJob({ fields: [{ acres: 10, split: at(ALICE) }, { acres: 10, split: at({ [P2]: 100 }) }], recipe: [{ product: plan, rate: 1, price: 1000 }] });
   const tanks = [[{ product: plan, amount: 10, line: W.lines[0] }, { product: sub, amount: 12 }], [{ product: plan, amount: 10, line: W.lines[0] }]].map((held, i) => { const t = tank(W, held, { acres: 10 }); pass(W, W.fields[i], [[t, 10]]); return t; });
   close(W); decide(W, sub, 'typed', 10); choose(W, 'price', sub, '1000', 'substitute'); const wBilled = make(W) && writtenTotals(W); const wFix = startFix(W); fixTank(W, tanks[0], plan, 10); const wGone = usageOf(W); finishFix(W, wFix);
-  same('G6', 'A substitute billed at a typed 10 gallons and then taken out of the tank by a correction: the typed amount stays with the payers it was billed to, so nobody shows a change, also when only one of two owners had it', 'no note | no note | no note then no note | 30000: 20000/10000/- no note',
-    `${none} | ${gone} | ${more} then ${usageOf(J)} | ${wBilled} ${wGone}`);
+  same('G6', 'A substitute billed at a typed 10 gallons and then taken out of the tank by a correction: the typed amount stays with the payers it was billed to, so nobody shows a change, also when only one of two owners had it', 'no note | no note | no note, pick asked then no note, no pick asked | 30000: 20000/10000/- no note',
+    `${none} | ${gone} | ${more} then ${picks()} | ${wBilled} ${wGone}`);
+  });
+  part('G8', () => {
+  // The recipe names both products; the second was only in P1's tank, billed at a typed 10 gallons and so all to P1.
+  const plan = mkProduct(); const other = mkProduct(); const recipe = [plan, other].map((product) => ({ product, rate: 1, price: 1000 }));
+  const J = mkJob({ fields: [{ acres: 10, split: at(ALICE) }, { acres: 10, split: at({ [P2]: 100 }) }], recipe }); const [first] = tankEach(J, [10, 10], [[[plan, 10], [other, 12]], [[plan, 10]]]); decide(J, other, 'typed', 10); make(J); const billed = writtenTotals(J);
+  const fix = startFix(J); readAgain(J, first, [[plan, 10]]); const gone = usageOf(J); const asked = look(J).set.usage.needs_pick.map((e) => (e.product_id === other ? 'pick asked' : 'OTHER')).join() || 'no pick asked'; readAgain(J, first, [[plan, 10], [other, 12]]); const back2 = usageOf(J); finishFix(J, fix);
+  // Never in a tank: billed at a typed amount by acres, and by acres it follows a split corrected later.
+  const N = mkJob({ fields: [{ acres: 10, split: HALF }], recipe }); tankEach(N, [10], [[[plan, 10]]]); decide(N, other, 'typed', 10); make(N); const never = usageOf(N); backDate(N, 0, { [P1]: 75, [P2]: 25 });
+  same('G8', 'A product the recipe names, billed at a typed 10 gallons all to the payer whose tank held it, then taken out of that tank: it stays theirs and nobody shows a change, though the job needs a pick to bill again; one that was never in a tank was billed by acres and follows them',
+    '30000: 20000/10000/- | no note, pick asked | no note | no note then P1 5000 (5->7.5 5->7.5 1 field), P2 -5000 (5->2.5 5->2.5 1 field)', `${billed} | ${gone}, ${asked} | ${back2} | ${never} then ${usageOf(N)}`);
   });
   part('G7', () => {
   // A tank corrected to an amount too large to be real, on a product billed as sprayed: too many gallons to print, then too many dollars as well.
-  const { product, J } = oneProduct({ split: HALF }); const { load } = spray(J, [10], { inputs: [{ product, amount: 12, line: J.lines[0] }] }); decide(J, product, 'actual'); make(J);
-  const shown = (amount) => { fixTank(J, load, product, amount); const u = look(J).set.usage; return `${u.changed} ${u.payers.map((y) => `${y.name.slice(5, 7)} ${y.difference_cents}`).join() || 'no cents shown'}, ${u.unknown.map((e) => `${e.product_id === product ? 'named' : 'OTHER'} ${e.why}`).join() || 'NOT NAMED'}`; };
-  const fix = startFix(J); const seen = [200000000000, 2000000000000].map(shown).join(' ; '); fixTank(J, load, product, 12); finishFix(J, fix);
-  same('G7', 'A billed product corrected to an amount too large to work out is named as one that cannot be compared; no false credit or charge is shown; put right, the note is gone', 'true no cents shown, named too_large ; true no cents shown, named too_large | no note', `${seen} | ${usageOf(J)}`);
+  // Beside it another goes from 12 to 14 gallons at $10.00: that difference is still told.
+  const product = mkProduct(); const other = mkProduct(); const J = mkJob({ fields: [{ acres: 10, split: HALF }], recipe: [product, other].map((p) => ({ product: p, rate: 1, price: 1000 })) }); const [load] = tankEach(J, [10], [[[product, 12], [other, 12]]]); decide(J, product, 'actual'); decide(J, other, 'actual'); make(J);
+  const shown = (amount) => { readAgain(J, load, [[product, amount], [other, 14]]); const u = look(J).set.usage; return `${u.changed} ${u.payers.map((y) => `${y.name.slice(5, 7)} ${y.difference_cents}`).join() || 'no cents shown'}, ${u.unknown.map((e) => `${e.product_id === product ? 'named' : 'OTHER'} ${e.why}`).join() || 'NOT NAMED'}`; };
+  const fix = startFix(J); const seen = [200000000000, 2000000000000].map(shown).join(' ; '); readAgain(J, load, [[product, 12], [other, 12]]); finishFix(J, fix);
+  same('G7', 'A billed product corrected to an amount too large to work out is named as one that cannot be compared; no false credit or charge is shown, and the other product\'s difference still is; put right, the note is gone', 'true P1 1000,P2 1000, named too_large ; true P1 1000,P2 1000, named too_large | no note', `${seen} | ${usageOf(J)}`);
   });
   part('N5', () => {
   // A rep's set where an admin gave one payer's invoice to another rep and then voided it.

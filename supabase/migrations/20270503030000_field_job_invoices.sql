@@ -830,25 +830,44 @@ AS $function$
 $function$;
 REVOKE ALL ON FUNCTION public._field_job_bill_basis(uuid) FROM PUBLIC, anon, authenticated, service_role;
 
--- R7: a field and its acres are on a payer's bill only for what that payer is billed: product acres when they have a product line,
--- application acres when they have a service line. Drops the rest from each payer's fields. p_also: lines billed before that cannot be
--- worked out now ([{customer_id, kind}]); their payer keeps those acres.
-CREATE FUNCTION public._field_job_billed_fields(p_bill jsonb, p_also jsonb DEFAULT '[]')
+-- R7: a field and its acres are on a payer's bill only when something on that bill was worked out from it: the application (a service
+-- line), or a product line. A line shared by tank comes from the fields those tanks were put on, and one shared by acres from every field
+-- the payer has a product share of. Drops the rest from each payer's fields. p_basis: what the bill was worked out from. p_also: fields of
+-- lines billed before that cannot be worked out now ([{customer_id, kind, field_id}]); their payer keeps those acres.
+CREATE FUNCTION public._field_job_billed_fields(p_bill jsonb, p_basis jsonb, p_also jsonb DEFAULT '[]')
 RETURNS jsonb LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public, pg_temp
 AS $function$
+  WITH pay AS MATERIALIZED (
+    SELECT o.record_field_id, o.field_id, o.customer_id
+      FROM jsonb_to_recordset(p_basis->'pay') AS o(record_field_id uuid, field_id uuid, customer_id uuid, product_share numeric, in_use boolean)
+     WHERE o.in_use AND o.product_share > 0
+  ), put_on AS MATERIALIZED (
+    SELECT DISTINCT y.customer_id, y.field_id, t.product_id, t.customer_supplied AS cs
+      FROM jsonb_to_recordset(p_basis->'segs') AS g(record_field_id uuid, load_id uuid)
+      JOIN jsonb_to_recordset(p_basis->'used') AS t(load_id uuid, product_id uuid, customer_supplied boolean, used numeric) ON t.load_id = g.load_id AND t.used > 0
+      JOIN pay y ON y.record_field_id = g.record_field_id
+  ), line AS MATERIALIZED (
+    SELECT (p->>'customer_id')::uuid AS customer_id, l->>'kind' AS kind, (l->>'product_id')::uuid AS product_id, (l->>'customer_supplied')::boolean AS cs,
+           EXISTS (SELECT 1 FROM jsonb_array_elements(p_bill->'lines') j WHERE j->>'shared_by' = 'tank' AND j->>'kind' = l->>'kind'
+                      AND j->>'product_id' = l->>'product_id' AND j->'customer_supplied' = l->'customer_supplied') AS by_tank
+      FROM jsonb_array_elements(p_bill->'payers') p CROSS JOIN LATERAL jsonb_array_elements(p->'lines') l
+  ), covers AS MATERIALIZED (
+    SELECT l.customer_id, l.kind, true AS every, NULL::uuid AS field_id FROM line l WHERE NOT l.by_tank
+    UNION SELECT l.customer_id, l.kind, false, o.field_id FROM line l JOIN put_on o ON o.customer_id = l.customer_id AND o.product_id = l.product_id AND o.cs = l.cs WHERE l.by_tank
+    UNION SELECT a.customer_id, a.kind, false, a.field_id FROM jsonb_to_recordset(p_also) AS a(customer_id uuid, kind text, field_id uuid)
+  )
   SELECT p_bill || jsonb_build_object('payers', COALESCE((
       SELECT jsonb_agg(p.value || jsonb_build_object('fields', COALESCE((
           SELECT jsonb_agg(f.value || jsonb_build_object('product_acres', a.product, 'application_acres', a.application) ORDER BY f.n)
             FROM jsonb_array_elements(p.value->'fields') WITH ORDINALITY f(value, n)
+            CROSS JOIN LATERAL (SELECT COALESCE(bool_or(c.kind = 'product'), false) AS product, COALESCE(bool_or(c.kind = 'service'), false) AS service
+                                  FROM covers c WHERE c.customer_id::text = p.value->>'customer_id' AND (c.every OR c.field_id::text = f.value->>'field_id')) h
             CROSS JOIN LATERAL (SELECT CASE WHEN h.product THEN (f.value->>'product_acres')::numeric ELSE 0 END AS product,
                                        CASE WHEN h.service THEN (f.value->>'application_acres')::numeric ELSE 0 END AS application) a
            WHERE a.product > 0 OR a.application > 0), '[]'::jsonb)) ORDER BY p.n)
-        FROM jsonb_array_elements(p_bill->'payers') WITH ORDINALITY p(value, n)
-        CROSS JOIN LATERAL (SELECT COALESCE(bool_or(l.kind = 'product'), false) AS product, COALESCE(bool_or(l.kind = 'service'), false) AS service
-                              FROM (SELECT x->>'kind' AS kind FROM jsonb_array_elements(p.value->'lines') x
-                                    UNION ALL SELECT x->>'kind' FROM jsonb_array_elements(p_also) x WHERE x->>'customer_id' = p.value->>'customer_id') l) h), '[]'::jsonb))
+        FROM jsonb_array_elements(p_bill->'payers') WITH ORDINALITY p(value, n)), '[]'::jsonb))
 $function$;
-REVOKE ALL ON FUNCTION public._field_job_billed_fields(jsonb,jsonb) FROM PUBLIC, anon, authenticated, service_role;
+REVOKE ALL ON FUNCTION public._field_job_billed_fields(jsonb,jsonb,jsonb) FROM PUBLIC, anon, authenticated, service_role;
 
 -- The preview's answer: 20270503020000's body with each payer's fields as billed, and two additions to the state. The commission split:
 -- a job with none of its own is paid on its quote's. And everything else the writer copies onto an invoice. A change in any of it asks
@@ -861,7 +880,7 @@ BEGIN
   SELECT * INTO v_job FROM public.jobs WHERE id = p_job_id;
   v_basis := public._field_job_bill_basis(p_job_id);
   v_calc := public._field_job_split_bill(v_basis);
-  IF (v_calc->>'complete')::boolean THEN v_calc := public._field_job_billed_fields(v_calc); END IF;
+  IF (v_calc->>'complete')::boolean THEN v_calc := public._field_job_billed_fields(v_calc, v_basis); END IF;
   v_reasons := public._field_job_total_reasons(public._field_job_open_questions(p_job_id), v_calc);
 
   SELECT v_calc || jsonb_build_object(
@@ -1009,8 +1028,9 @@ REVOKE ALL ON FUNCTION public._field_job_invoice_as_written(uuid) FROM PUBLIC, a
 -- The job's bill as it would be now, at the prices it was billed at and each product read the way it was billed: planned and
 -- actual follow the job, a typed amount stays. Everything else (passes, tanks, who pays, the customer's own products) is today's.
 -- needs_pick: products now over 5% off plan with no current pick. unknown: products with no amount, new ones with no price, and lines
--- now too large to work out; they have no line here, so no dollars are guessed. kept: typed products gone from the tanks and the recipe.
--- With no tank left to share them by, each payer's line stays as billed.
+-- now too large to work out; they have no line here, so no dollars are guessed. kept: products billed at a typed amount by the tanks that
+-- held them, when no tank of this job holds them any more. With no tank left to share it by, each payer's line stays as billed, whether or
+-- not the recipe names the product. A typed amount that was shared by acres when billed is shared by today's acres, as any such line.
 CREATE FUNCTION public._field_job_as_billed(p_job_id uuid, p_billed jsonb)
 RETURNS jsonb LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public, pg_temp
 AS $function$
@@ -1021,35 +1041,43 @@ AS $function$
   ), usage AS MATERIALIZED (SELECT * FROM public._field_job_usage_lines(p_job_id)
   ), billed AS MATERIALIZED (
     SELECT w.* FROM jsonb_to_recordset(CASE WHEN jsonb_typeof(p_billed->'products') = 'array' THEN p_billed->'products' ELSE '[]'::jsonb END) AS w(product_id uuid, quantity numeric, billed_as text, price_cents bigint)
+  ), kept AS MATERIALIZED (
+    SELECT w.product_id FROM billed w CROSS JOIN b
+     WHERE w.billed_as = 'typed'
+       AND NOT EXISTS (SELECT 1 FROM jsonb_to_recordset(b.basis->'used') AS t(product_id uuid, customer_supplied boolean, used numeric)
+                        WHERE t.product_id = w.product_id AND NOT t.customer_supplied AND (t.used > 0 OR t.used IS NULL))
+       AND (NOT EXISTS (SELECT 1 FROM usage u WHERE u.product_id = w.product_id AND NOT u.customer_supplied)
+            OR EXISTS (SELECT 1 FROM jsonb_array_elements(p_billed->'lines') l
+                        WHERE l->>'product_id' = w.product_id::text AND NOT (l->>'customer_supplied')::boolean AND l->>'shared_by' = 'tank'))
   ), crx AS MATERIALIZED (
     SELECT u.product_id, u.product_name, u.unit, u.flagged AND u.billable IS NULL AS needs_pick,
            CASE w.billed_as WHEN 'planned' THEN u.planned WHEN 'actual' THEN u.actual WHEN 'typed' THEN w.quantity ELSE u.billable END AS qty,
            COALESCE(w.billed_as, CASE WHEN u.flagged THEN u.decision_choice ELSE 'planned' END) AS billed_as,
-           COALESCE(w.price_cents, pr.price_cents) AS price
+           COALESCE(w.price_cents, pr.price_cents) AS price, EXISTS (SELECT 1 FROM kept k WHERE k.product_id = u.product_id) AS kept
       FROM usage u
       LEFT JOIN billed w ON w.product_id = u.product_id
       LEFT JOIN public._field_job_prices(p_job_id) pr ON pr.product_id = u.product_id
      WHERE NOT u.customer_supplied
-  ), kept AS MATERIALIZED (
-    SELECT w.product_id FROM billed w WHERE w.billed_as = 'typed' AND NOT EXISTS (SELECT 1 FROM usage u WHERE u.product_id = w.product_id AND NOT u.customer_supplied)
   ), priced AS MATERIALIZED (
     SELECT 'product' AS kind, c.product_id, false AS cs, c.product_name, c.unit, c.qty, c.billed_as, c.price, false AS unsaved, a.cents, a.units
-      FROM crx c CROSS JOIN LATERAL public._field_job_line_amounts(c.qty, c.price, false) a WHERE c.qty > 0 AND c.price IS NOT NULL
+      FROM crx c CROSS JOIN LATERAL public._field_job_line_amounts(c.qty, c.price, false) a WHERE c.qty > 0 AND c.price IS NOT NULL AND NOT c.kept
     UNION ALL
     SELECT t.kind, t.product_id, t.cs, t.product_name, t.unit, t.qty, t.billed_as, r.price, false, a.cents, a.units
       FROM today t CROSS JOIN LATERAL (SELECT CASE WHEN t.kind = 'service' THEN COALESCE((p_billed->>'service_rate_cents')::bigint, t.price) ELSE t.price END AS price) r
       CROSS JOIN LATERAL public._field_job_line_amounts(t.qty, r.price, t.cs) a WHERE t.kind = 'service' OR (t.cs AND t.qty IS NOT NULL)
   ), unknown AS MATERIALIZED (
-    SELECT c.product_id, c.product_name, false AS cs, CASE WHEN c.qty IS NULL THEN 'amount' ELSE 'price' END AS why FROM crx c WHERE c.qty IS NULL OR (c.qty > 0 AND c.price IS NULL)
+    SELECT c.product_id, c.product_name, false AS cs, CASE WHEN c.qty IS NULL THEN 'amount' ELSE 'price' END AS why FROM crx c WHERE NOT c.kept AND (c.qty IS NULL OR (c.qty > 0 AND c.price IS NULL))
     UNION ALL SELECT t.product_id, t.product_name, true, 'amount' FROM today t WHERE t.cs AND t.qty IS NULL
     UNION ALL SELECT l.product_id, l.product_name, l.cs, 'too_large' FROM priced l WHERE l.units IS NULL OR (NOT l.cs AND l.cents IS NULL)
   )
   SELECT public._field_job_billed_fields(
       public._field_job_split_bill(b.basis || jsonb_build_object('lines', COALESCE((SELECT jsonb_agg(to_jsonb(l)) FROM priced l WHERE l.units IS NOT NULL AND (l.cs OR l.cents IS NOT NULL)), '[]'::jsonb))),
-      COALESCE((SELECT jsonb_agg(jsonb_build_object('customer_id', p->'customer_id', 'kind', l->'kind'))
+      b.basis,
+      COALESCE((SELECT jsonb_agg(DISTINCT jsonb_build_object('customer_id', p->'customer_id', 'kind', l->'kind', 'field_id', f->'field_id'))
         FROM jsonb_array_elements(p_billed->'payers') p CROSS JOIN LATERAL jsonb_array_elements(p->'lines') l
         JOIN (SELECT u.product_id, u.cs FROM unknown u UNION ALL SELECT e.product_id, false FROM kept e) x
-          ON x.product_id IS NOT DISTINCT FROM (l->>'product_id')::uuid AND x.cs = (l->>'customer_supplied')::boolean), '[]'::jsonb))
+          ON x.product_id IS NOT DISTINCT FROM (l->>'product_id')::uuid AND x.cs = (l->>'customer_supplied')::boolean
+        JOIN LATERAL jsonb_array_elements(p->'fields') f ON (f->>CASE l->>'kind' WHEN 'service' THEN 'application_acres' ELSE 'product_acres' END)::numeric > 0), '[]'::jsonb))
     || jsonb_build_object(
       'needs_pick', COALESCE((SELECT jsonb_agg(jsonb_build_object('product_id', c.product_id, 'name', c.product_name) ORDER BY c.product_name, c.product_id)
         FROM crx c WHERE c.needs_pick), '[]'::jsonb),

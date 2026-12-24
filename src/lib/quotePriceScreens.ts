@@ -4,7 +4,7 @@
 import { assertRpcResult, supabase } from './db';
 import { formatCents, formatCentsMinus } from './money';
 import { parseDollarsToCents } from './parseCents';
-import type { QuotePriceForLine } from './quotePriceMismatch';
+import { parseQuotePriceAnswer, type QuotePriceForLine } from './quotePriceMismatch';
 
 /** A line to look up: its product, its unit (free text) and, for a line made from a quote, that quote line. */
 export interface QuoteLookupLine {
@@ -33,18 +33,6 @@ export function signedPerUnit(cents: number, unit: string | null): string {
   return `${signedCents(cents)}/${unit?.trim() || 'unit'}`;
 }
 
-function parseQuotePrice(value: unknown): QuotePriceForLine {
-  const v = value as Record<string, unknown>;
-  const ok = typeof v === 'object' && v !== null
-    && typeof v.quote_id === 'string' && typeof v.quote_number === 'string' && typeof v.quote_item_id === 'string'
-    // A price Use could not put on a dollar field and read back as the same cents is refused (no note, no Use).
-    && (v.price_cents === null || (typeof v.price_cents === 'number' && lineCents(v.price_cents / 100) === v.price_cents))
-    && (v.unit_size === null || typeof v.unit_size === 'string') && typeof v.comparable === 'boolean'
-    && (v.comparable ? v.not_comparable_reason === null : v.not_comparable_reason === 'different_unit' || v.not_comparable_reason === 'conflicting_prices');
-  if (!ok) throw new Error('get_quote_price_for_line returned a malformed answer');
-  return v as unknown as QuotePriceForLine;
-}
-
 /** The quote price the database finds for a line, or null when the customer has no presented quote for it. */
 export async function fetchQuotePriceForLine(customerId: string, line: QuoteLookupLine): Promise<QuotePriceForLine | null> {
   const { data, error } = await supabase.rpc('get_quote_price_for_line', {
@@ -54,8 +42,9 @@ export async function fetchQuotePriceForLine(customerId: string, line: QuoteLook
     p_quote_item_id: line.quoteItemId ?? undefined,
   });
   if (error) throw error;
-  // NULL is a real answer here (no quote), so the reply is only asserted when there is one.
-  return data === null ? null : parseQuotePrice(assertRpcResult(data, 'get_quote_price_for_line'));
+  // NULL is a real answer here (no quote), so the reply is only asserted when there is one. A malformed answer
+  // throws (the shared parser), which the hook treats as a failed lookup: no note, no Use.
+  return data === null ? null : parseQuotePriceAnswer(assertRpcResult(data, 'get_quote_price_for_line'));
 }
 
 /**

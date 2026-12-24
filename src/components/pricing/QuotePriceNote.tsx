@@ -67,7 +67,7 @@ export default function QuotePriceNote({ quote, chargedCents, productName, lineK
   let note: ReactNode = null;
   if (quote && chargedCents !== null && !quote.comparable) {
     // Only a quote in another unit says so; two prices for the line's unit (conflicting_prices) shows nothing.
-    if (quote.not_comparable_reason === 'different_unit' && quote.price_cents !== null) {
+    if (quote.not_comparable_reason === 'different_unit') {
       note = (
         <p role="status" className={`${className} flex items-start gap-2 rounded-lg border border-gray-200 bg-gray-50 px-3 py-2 text-[13px] text-secondary`}>
           <Info className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />

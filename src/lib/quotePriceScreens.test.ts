@@ -74,6 +74,8 @@ describe('fetchQuotePriceForLine', () => {
   it.each([
     ['a price that does not survive cents to dollars and back (7,036,874,417,766,401 cents)', { price_cents: 7036874417766401 }],
     ['a negative price', { price_cents: -1 }],
+    ['a null price (the lookup always sends one)', { price_cents: null }],
+    ['a missing quote number', { quote_number: undefined }],
     ['a reason on a comparable answer', { not_comparable_reason: 'different_unit' }],
     ['no reason on an answer that is not comparable', { comparable: false, not_comparable_reason: null }],
     ['an unknown reason', { comparable: false, not_comparable_reason: 'other' }],

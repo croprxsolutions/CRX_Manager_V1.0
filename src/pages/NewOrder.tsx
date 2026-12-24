@@ -561,8 +561,9 @@ export default function NewOrder() {
   };
 
   const updateItemFields = (key: string, updates: Partial<LocalItem>) => {
-    setItems(
-      items.map((item) => {
+    // From the latest list, so two Use answers in one render batch both land (item 5).
+    setItems((prev) =>
+      prev.map((item) => {
         if (item._key !== key) return item;
         const merged = { ...item, ...updates };
         return recalcItem(merged, customerTier);

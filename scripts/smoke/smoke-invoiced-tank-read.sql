@@ -1,6 +1,6 @@
 -- ============================================================================
 -- ROLLED-BACK smoke: get_field_load opens a tank on an invoiced job to an active admin only, and save_field_work_pass is the
--- version whose edits keep what they leave out (#3941)
+-- version whose edits can keep the saved crew and answers (#3941)
 -- ----------------------------------------------------------------------------
 -- Migration 20270503070000_admin_reads_invoiced_tank. Before it is applied the run ends with SMOKE_PREREQ.
 --   S1  a signed-out caller is refused; role anon and service_role cannot execute the function
@@ -31,7 +31,7 @@ BEGIN
     RAISE EXCEPTION 'SMOKE_PREREQ: 20270503070000_admin_reads_invoiced_tank is not applied, or get_field_load changed since';
   END IF;
   IF (SELECT md5(replace(p.prosrc, chr(13), '')) FROM pg_proc p
-       WHERE p.oid = to_regprocedure('public.save_field_work_pass(uuid,jsonb,uuid,integer,jsonb,text)')) IS DISTINCT FROM 'bb0e9f0f6e2bd9d8a4f8d8e5f6fd436a' THEN
+       WHERE p.oid = to_regprocedure('public.save_field_work_pass(uuid,jsonb,uuid,integer,jsonb,text)')) IS DISTINCT FROM '866956668388d0d38911db1a41a4406c' THEN
     RAISE EXCEPTION 'SMOKE_PREREQ: 20270503070000_admin_reads_invoiced_tank is not applied, or save_field_work_pass changed since';
   END IF;
   SELECT id INTO v_admin FROM profiles WHERE role = 'admin' AND is_active ORDER BY created_at LIMIT 1;

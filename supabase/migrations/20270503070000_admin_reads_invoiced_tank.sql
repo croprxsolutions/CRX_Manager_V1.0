@@ -1,4 +1,4 @@
--- An admin can open a tank on an invoiced field job, and an edited pass keeps what the edit leaves out (#3941).
+-- An admin can open a tank on an invoiced field job, and an edited pass keeps what the edit does not change (#3941).
 -- Contract: docs/plans/2026-12-24-field-closed-job-fixes-CONTRACT.md.
 --
 -- 1. get_field_load. correct_field_load (20270502010000) already lets an admin correct a tank on an invoiced job while a
@@ -7,16 +7,17 @@
 --    before, in the same order.
 -- 2. save_field_work_pass, re-emitted from its latest definition (20270418020000). It rebuilt a pass's crew names and
 --    restricted-use questions from today's lists on every edit, so changing the acres could change who and what a filed spray
---    record names. Now an edit that leaves out crew_member_ids, rup_values, acres_left or resume_note keeps the saved ones as
---    they are. A caller that sends them (the crew phone always does) gets exactly what it got before. Also: a correction_id,
---    when sent, must be the open correction; the office cannot save a time in the future; an edit keeps a receipt (who, when,
---    which version), as a new pass already did.
+--    record names. Now an edit that sends the word "keep" for crew_member_ids or rup_values leaves the saved ones as they are.
+--    A caller that sends lists, or nothing, gets exactly what it got before. Also: a correction_id, when sent, must be the
+--    open correction; the office cannot save a time in the future (15 minutes of clock difference allowed); a changed start or
+--    finish clears an office Keep, as a changed date does; an edit keeps a receipt (who, when, which version), as a new pass
+--    already did.
 --
 -- Both bodies are pinned below, before and after. Owner, settings and grants are unchanged. No row, schema or money change.
 --
--- ORDER: this file first, then the job page that leaves those keys out: the old body reads a missing key as "none".
--- ROLLBACK: take the job page back first, then put the 20270413210000 body of get_field_load and the 20270418020000 body of
--- save_field_work_pass back. No data depends on this file.
+-- The job page and this file can go live, or be taken back, in either order: the earlier body refuses "keep" and changes nothing.
+-- ROLLBACK: put the 20270413210000 body of get_field_load and the 20270418020000 body of save_field_work_pass back. No data
+-- depends on this file.
 
 SET LOCAL lock_timeout = '5s';
 
@@ -95,7 +96,12 @@ DECLARE
   v_current_field uuid; v_current_date date; v_current_acres numeric;
   v_member_id uuid; v_member record; v_gauge jsonb; v_gauge_load public.field_loads%ROWTYPE;
   v_exceeds boolean; v_lock_count integer; v_review_reset boolean; v_rate numeric;
-  v_rup jsonb; v_rup_count bigint; v_receipt jsonb; v_resume_note text := NULLIF(p_pass->>'resume_note','');
+  v_rup jsonb; v_rup_count bigint; v_receipt jsonb;
+  -- #3941: "keep" in place of the crew or the answers of a saved pass leaves its rows exactly as they are: the names, the
+  -- question's wording, an answer to a question since retired. The earlier bodies refuse the word, so an edit that relies on
+  -- it can never clear them there.
+  v_keep_crew boolean := p_record_id IS NOT NULL AND COALESCE(p_pass->'crew_member_ids'='"keep"'::jsonb,false);
+  v_keep_rup boolean := p_record_id IS NOT NULL AND COALESCE(p_pass->'rup_values'='"keep"'::jsonb,false);
 BEGIN
   IF v_actor IS NULL THEN RAISE EXCEPTION 'FIELD_WORK_AUTH: Sign in before saving field work.'; END IF;
   IF p_idempotency_key IS NULL OR btrim(p_idempotency_key) = '' THEN
@@ -155,13 +161,14 @@ BEGIN
     RAISE EXCEPTION 'FIELD_PASS_SEGMENTS_REQUIRED: Send this pass''s load segments with the edit.';
   END IF;
   IF jsonb_typeof(v_segments) IS DISTINCT FROM 'array' THEN RAISE EXCEPTION 'FIELD_PASS_SEGMENTS_INVALID: Segments must be a JSON array.'; END IF;
-  IF p_pass ? 'rup_values' AND jsonb_typeof(p_pass->'rup_values') IS DISTINCT FROM 'array' THEN
+  IF NOT v_keep_rup AND p_pass ? 'rup_values' AND jsonb_typeof(p_pass->'rup_values') IS DISTINCT FROM 'array' THEN
     RAISE EXCEPTION 'FIELD_PASS_RUP_INVALID: Restricted-use answers must be an array.';
   END IF;
 
   v_fingerprint := public._replay_fingerprint_20261015(jsonb_build_object(
     'actor_id',v_actor,'job_id',p_job_id,'pass',p_pass,'record_id',p_record_id,
     'expected_version',p_expected_version,'load_finished',p_load_finished));
+  IF v_keep_rup THEN p_pass := p_pass-'rup_values'; END IF;
   v_replay := public.check_idempotency_intent(p_idempotency_key,'save_field_work_pass',v_actor,v_fingerprint);
   IF v_replay IS NOT NULL THEN
     IF jsonb_typeof(v_replay->'result') IS DISTINCT FROM 'object' THEN RAISE EXCEPTION 'FIELD_WORK_IDEMPOTENCY_RESULT: Saved retry result is invalid.'; END IF;
@@ -190,8 +197,9 @@ BEGIN
   v_receipt := public._field_work_receipt(p_idempotency_key,'save_field_work_pass',v_fingerprint);
   IF v_receipt IS NOT NULL THEN RETURN v_receipt; END IF;
   v_job := public._field_work_assert_access(p_job_id,v_actor,true);
-  -- #3941: the office form names the correction it was opened in, so it can never write into a later one. Not sent, not checked.
-  IF NULLIF(p_pass->>'correction_id','') IS NOT NULL AND (p_pass->>'correction_id')::uuid IS DISTINCT FROM public._field_job_open_correction(p_job_id) THEN
+  -- #3941: the office form names the correction it was opened in, so it can never write into a later one. Not sent, not
+  -- checked; sent blank, refused.
+  IF p_pass ? 'correction_id' AND (NULLIF(p_pass->>'correction_id','')::uuid=public._field_job_open_correction(p_job_id)) IS NOT TRUE THEN
     RAISE EXCEPTION 'FIELD_PASS_CHANGED: The correction this pass was opened in has ended. Close the pass and open it again.';
   END IF;
   -- Astra r3 #11 / Luna r18 MED: applicator and rig are checked after the replay lookup and the lock wait, so a
@@ -254,15 +262,14 @@ BEGIN
     IF v_existing.review_decision='removed' THEN
       RAISE EXCEPTION 'FIELD_PASS_REMOVED: The office removed this pass. Ask the office to undo the removal before editing it.';
     END IF;
-    -- #3941: an edit that leaves out the restricted-use answers, the acres left or the resume note keeps them exactly as
-    -- saved (the question's wording, an answer to a question since retired); on another field they start clean, as before.
-    SELECT f.field_id,r.spray_date,f.applied_acres,f.extra_added_under_customer_id,
-        CASE WHEN p_pass ? 'rup_values' OR f.field_id IS DISTINCT FROM v_field_id THEN v_rup ELSE f.rup_values END,
-        CASE WHEN p_pass ? 'acres_left' OR f.field_id IS DISTINCT FROM v_field_id THEN v_acres_left ELSE f.acres_left END,
-        CASE WHEN p_pass ? 'resume_note' OR f.field_id IS DISTINCT FROM v_field_id THEN v_resume_note ELSE f.resume_note END
-      INTO v_current_field,v_current_date,v_current_acres,v_added_under,v_rup,v_acres_left,v_resume_note
+    SELECT f.field_id,r.spray_date,f.applied_acres,f.extra_added_under_customer_id,CASE WHEN v_keep_rup THEN f.rup_values ELSE v_rup END
+      INTO v_current_field,v_current_date,v_current_acres,v_added_under,v_rup
       FROM public.job_applied_record_fields f JOIN public.job_applied_records r ON r.id=f.application_record_id
      WHERE f.application_record_id=p_record_id;
+    -- Another field can be in another state, with other questions.
+    IF v_keep_rup AND v_current_field IS DISTINCT FROM v_field_id THEN
+      RAISE EXCEPTION 'FIELD_PASS_RUP_INVALID: A pass moved to another field needs its restricted-use answers sent again.';
+    END IF;
   END IF;
   -- Sol r16 HIGH 1: a crew sent to one field of a split job records passes on its own open fields only (an unplanned
   -- extra stays allowed under its open assignment); the job's applicator and the office are not limited.
@@ -352,7 +359,9 @@ BEGIN
     -- Astra r3 #8: the rate this edit stores, computed once, so a repaired missing or zero rate also clears a kept review.
     v_rate := COALESCE(v_rate,NULLIF(v_existing.carrier_rate_gpa,0),v_job.carrier_rate_gpa);
     -- Astra r2: an office review covers what it saw; a new field, date, acres, applicator, rig or load split clears it.
+    -- #3941: so does another start or finish: two passes on one day may have been kept because their times differed.
     v_review_reset := v_current_field IS DISTINCT FROM v_field_id OR v_current_date IS DISTINCT FROM v_spray_date
+      OR v_existing.start_at IS DISTINCT FROM v_start OR v_existing.end_at IS DISTINCT FROM v_end
       OR v_current_acres IS DISTINCT FROM v_acres
       OR v_existing.applicator_id IS DISTINCT FROM NULLIF(p_pass->>'applicator_id','')::uuid
       OR v_existing.vehicle_id IS DISTINCT FROM NULLIF(p_pass->>'vehicle_id','')::uuid
@@ -389,7 +398,7 @@ BEGIN
     extra_field_note,extra_added_under_customer_id,acres_left,resume_note,rup_values)
   VALUES (v_record_id,v_field_id,v_acres,v_extra,v_field_note,
     CASE WHEN v_extra THEN COALESCE(v_added_under,v_job.customer_id) END,
-    v_acres_left,v_resume_note,v_rup)
+    v_acres_left,NULLIF(p_pass->>'resume_note',''),v_rup)
   RETURNING id INTO v_application_record_field_id;
   INSERT INTO public.job_applied_record_segments(record_field_id,load_id,sprayed_revision_id,applied_acres)
   SELECT v_application_record_field_id,NULLIF(s->>'load_id','')::uuid,NULLIF(s->>'sprayed_revision_id','')::uuid,
@@ -403,8 +412,7 @@ BEGIN
        SELECT up.carried_in_from_load_id FROM public.field_loads up JOIN chain c ON c.id=up.id
         WHERE up.carried_in_from_load_id IS NOT NULL AND up.carried_in_gallons>0)
      SELECT id FROM chain);
-  -- #3941: an edit that leaves out the crew keeps its rows: the names as they were, a member since removed included.
-  IF p_record_id IS NULL OR p_pass ? 'crew_member_ids' THEN
+  IF NOT v_keep_crew THEN
     DELETE FROM public.job_applied_record_crew WHERE application_record_id=v_record_id;
     IF jsonb_typeof(COALESCE(p_pass->'crew_member_ids','[]'::jsonb)) IS DISTINCT FROM 'array' THEN
       RAISE EXCEPTION 'FIELD_PASS_CREW_INVALID: Crew members must be an array.';
@@ -540,7 +548,7 @@ BEGIN
     RAISE EXCEPTION 'INVOICED_TANK_READ_POSTFLIGHT: get_field_load body, owner, settings or grants are not as reviewed';
   END IF;
   IF (SELECT md5(replace(p.prosrc, chr(13), '')) FROM pg_proc p WHERE p.oid = 'public.save_field_work_pass(uuid,jsonb,uuid,integer,jsonb,text)'::regprocedure)
-       IS DISTINCT FROM 'bb0e9f0f6e2bd9d8a4f8d8e5f6fd436a'
+       IS DISTINCT FROM '866956668388d0d38911db1a41a4406c'
      OR (SELECT concat_ws('|', p.prosecdef, p.provolatile, p.proowner::regrole, p.proconfig::text, coalesce(p.proacl::text, '-'))
     FROM pg_proc p WHERE p.oid = 'public.save_field_work_pass(uuid,jsonb,uuid,integer,jsonb,text)'::regprocedure) IS DISTINCT FROM current_setting('crx.save_pass_meta', true) THEN
     RAISE EXCEPTION 'INVOICED_TANK_READ_POSTFLIGHT: save_field_work_pass body, owner, settings or grants are not as reviewed';

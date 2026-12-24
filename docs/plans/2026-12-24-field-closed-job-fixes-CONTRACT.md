@@ -17,12 +17,11 @@ correct.
 
 1. **Database, one read.** `get_field_load` returns a tank on an invoiced job to an active admin. Everyone else gets the
    same refusal as today, and nothing else in the function changes. It writes nothing.
-2. **Database, the pass edit.** When an edit does not send the crew, the restricted-use answers, the acres left or the resume
-   note, `save_field_work_pass` keeps the saved ones as they are: names, crew names, the question's wording, an answer to a
-   question since retired. An edit that moves the pass to another field starts answers, acres left and resume note clean, as
-   today. A caller that sends them gets what it got before; the crew phone only adds passes and always sends them.
-   Also: a correction id, when sent, must be the open correction; the office cannot save a time in the future; each edit
-   leaves a receipt, as a new pass already did.
+2. **Database, the pass edit.** An edit that sends the word `keep` for the crew or the restricted-use answers leaves the saved
+   ones as they are: names, crew names, the question's wording, an answer to a question since retired. The job page always
+   sends it. A caller that sends lists, or neither, gets what it got before; the crew phone only adds passes and sends lists.
+   Also: a correction id, when sent, must be the open correction (a blank one is refused); the office cannot save a future
+   time; a changed start or finish clears an office Keep, as a changed date does; each edit leaves a receipt, as a new pass did.
 3. **Job page.** On an invoiced job with a correction open, an admin gets "Correct this tank", as on a closed job.
 4. **Job page.** While a correction is open, each pass that counts has **Edit pass**, and the list has **Add a missed pass**.
 
@@ -42,25 +41,34 @@ correct.
 - **Who edited.** `field_work_pass_receipts` now holds one row for each save of a pass: who, when, and the version it made.
   This settles item (b) of 2.5's list for the stock switch. No screen shows it yet.
 - **Times** are Central time on any computer. A time the clocks skipped, a finish before the start and a future time are
-  not accepted. A time the clocks repeated (1 to 2 AM on one night in fall) means the first one, and the form says so.
-- **Notes, not blocks:** a start before the tank was entered; more acres than the plan has left (with any acres closed as not
-  sprayed); weather read for a time that was changed; blank restricted-use answers; a field with no state on file; a possible
-  repeat; a pass or correction that changed after the form was opened.
+  not accepted. The form goes by the computer's own clock; the database allows the office 15 minutes, on purpose, so a clock
+  that runs a little fast stops nobody. A time the clocks repeated (1 to 2 AM on one night in fall) means the first one, and
+  the form says so.
+- **Notes, not blocks:** a start before the tank was entered; more acres than the plan has left, beyond a tenth (with any acres
+  closed as not sprayed); weather read for a time that was changed; on a missed pass, blank restricted-use answers or a field
+  with no state on file (an edit keeps the saved answers and cannot type any); a possible repeat; a pass or
+  correction that changed after the form was opened.
 - **Acres left.** Finish asks for the acres left on a field's last pass to be closed after that pass was last saved. So any
   edit of that pass, even of the wind only, asks for the same acres to be closed again. The form says so before saving.
 - **People.** A missed pass can name former applicators (who still hold the role) and former ground crew, marked and listed
-  last. Two of one name show a license number or crew, else a number. The save waits for this list; if it cannot load, the
-  form says so, offers the active applicators and lets the office go on without a ground crew.
+  last. Two of one name show a license number or crew, else a number. The form waits for this list; if it cannot load, the
+  form says so, offers the active applicators whose name nobody shares, and lets the office go on without a ground crew.
+- **Tanks.** A tank that holds only water, or has more than 100 earlier tanks behind it, is not offered for a missed pass:
+  Finish would refuse it.
+- **Same-named fields.** A pass on a field the page cannot tell from another of its name has no Edit until a Refresh can.
 - **Zero acres** is not accepted: Remove takes a pass out, with its reason and its own rule.
 - **Double tap.** The buttons lock while saving; a second request carries the same retry key and returns the first result.
+- **Lost reply.** Until an answer comes or something is changed, pressing Save again sends the very same request.
 - **Lost reply, edit.** The form stays with what was typed. The same edit sent again returns the first result if it was
   saved, or saves it if not. The form always sends the version it was opened on, so it can never replace a newer one.
 - **Lost reply, add.** One retry key serves the pass being added until an add succeeds; another save, closing the form or
   leaving the job does not drop it (reloading the browser does; the list then shows the pass). The same pass sent again returns the
   first one. A changed pass sent after the first one did save is refused with a message to check the list, never added
   beside it unseen; saving again after that adds it.
-- **Two users.** The second save of one pass is refused; the form keeps what was typed and says the pass changed. A tank
-  corrected meanwhile refuses the save. A correction finished meanwhile refuses it (`FIELD_WORK_JOB_CLOSED`), also when
+- **Two users.** The second save of one pass is refused; the form keeps what was typed and says the pass changed. A
+  correction to the tank itself meanwhile refuses the save. A correction to an earlier tank, whose mix was carried into it, does
+  not: the form names tanks, not mixes, and Finish files the mix as corrected. Planned and actual product shows it, and Finish
+  asks again when those amounts move while its confirmation is open. A correction finished meanwhile refuses it (`FIELD_WORK_JOB_CLOSED`), also when
   another one was opened since (`FIELD_PASS_CHANGED`).
 - **Same field and day.** An added pass is marked a possible duplicate, and Finish waits for Keep or Remove, as today.
 - **Finish refusals** are the database's own words, unchanged. The tank mismatch list is read again after each save, so a
@@ -68,16 +76,17 @@ correct.
 
 ## Order and undo
 
-The migration goes first, and must: the old save reads a missing crew or answer list as "none", so the new job page on the old
-database would clear them. Undo in the other order: the job page first, then the `20270413210000` body of `get_field_load` and
-the `20270418020000` body of `save_field_work_pass`. No data depends on them.
+Either order is safe. Until the migration is applied, an admin's tank link opens to today's message, and the old save refuses
+every edit from the page (it does not know `keep`) and changes nothing: the page says the database needs its update first. The
+same holds for a page still open after an undo. A missed pass saves on both; the old save only does not check its correction id. Undo: put the `20270413210000` body of `get_field_load` and the
+`20270418020000` body of `save_field_work_pass` back. No data depends on them.
 
 ## Not included
 
 Correcting a tank from the crew phone. Adding a product to a tank correction (its own branch). Changing the tank, field,
 applicator, crew or restricted-use answers of a saved pass (remove it and add the right one). A field that is not on the job yet
-(a screen rule). A pass whose applicator changed role is still refused by the database (2.5, item c); a retired question no longer stops an edit (item d). A closure that survives an edit which leaves the
-acres alone (a change to the close check). A database refusal of a pass with zero acres: the form refuses it, and Finish refuses
+(a screen rule). A pass whose applicator changed role is still refused by the database (2.5, item c); a
+retired question no longer stops an edit (item d). A closure that survives an edit which leaves the acres alone (a change to the close check). A database refusal of a pass with zero acres: the form refuses it, and Finish refuses
 one that would retire a filed record.
 
 ## Proof

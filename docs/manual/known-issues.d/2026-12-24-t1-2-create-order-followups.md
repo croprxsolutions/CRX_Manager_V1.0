@@ -1,6 +1,6 @@
 ## 2026-12-24 — Create order from a booking: follow-ups after T1.2 (job-locked pass after expiry, refusal detail, picker timing, rollback)
 
-**Severity:** MED (items 1-8, 10-13, 15 and 19); HIGH, in place before this change (item 9, its own file); LOW (items 14, 16-18, 20 and 21). **Area:** Quotes, bookings, Create order, Quotes list. **Status:** OPEN.
+**Severity:** MED (items 1-8, 10-13, 15, 19 and 22); HIGH, in place before this change (item 9, its own file); LOW (items 14, 16-18, 20 and 21). **Area:** Quotes, bookings, Create order, Quotes list. **Status:** OPEN.
 **Owner:** unassigned (items 1, 2, 3, 4, 8 and 9 need a business rule). **Tracked:** T1.2 (Track 1 quote to order), outside review rounds 3-5 (round 4 found no HIGH in the change on `2067c1ff4`, round 5 none in the later fix on `cb73b5c25`; every item below is a named deferral).
 
 What is billed on an order made from a booking is what was saved and sent on the quote, and extra quantity at
@@ -82,3 +82,12 @@ saved, as before T1.2; and item 9. The other items are about work being blocked,
 21. **LOW — The committed proof covers driver, applicator, admin and sales rep.** Office, inactive staff and a login
     with no profile were run by a separate reader on its own database (all got the plain sentence); they are not in
     the committed proof yet.
+
+### From the pre-staging review (the lock and the version check)
+
+22. **MED, in place before this change and wider than it — These rules cover the app's functions, not a server
+    key writing the quote tables directly.** The order check now waits for a quote save, and every new quote
+    version meets the send check. Signed-in users cannot write quote lines, sections or versions directly at all.
+    A process holding the server key can still change those tables without going through any of the app's
+    functions, as it can for every table; no such process exists in the app today. Closing that is a change to
+    how the quote tables are written, across the quote area, not part of T1.2.

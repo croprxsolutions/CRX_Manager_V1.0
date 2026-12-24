@@ -1,6 +1,6 @@
 # Behavior contract: billing a field job from acres sprayed (slice 3)
 
-**Master copy, rewritten 2026-12-22.** Replaces every earlier draft (git history keeps them). **Mason gave the go for PR 1 (the math and the preview) on 2026-12-22. PRs 2 to 4 each still need his go.** Numbers: `SCENARIOS.md` and `scenarios-calc.py`. Who pays: `CONTRACT-who-pays.md` (FP-1 is live). Review and corrections: `docs/plans/2026-12-21-field-25-lite-CONTRACT.md` ("2.5" below).
+**Master copy, rewritten 2026-12-22.** Replaces every earlier draft (git history keeps them). **Mason gave the go for PR 1 (the math and the preview) on 2026-12-22. PRs 2 to 4 each still need his go.** PR 2 was built as a local candidate on 2026-12-24 ("PR 2 as built"); it is not merged or applied anywhere, and nothing can be billed until he gives the start date. Numbers: `SCENARIOS.md` and `scenarios-calc.py`. Who pays: `CONTRACT-who-pays.md` (FP-1 is live). Review and corrections: `docs/plans/2026-12-21-field-25-lite-CONTRACT.md` ("2.5" below).
 
 ## Outcome
 
@@ -84,7 +84,7 @@ The server decides everything from ids: job, field, product. The screen sends no
 **Two tables** (row security on, no direct access for any login; read only through the functions below, which check job access; append-only):
 
 - `field_job_billing_choices`: job, kind (`price`, `service_rate`, `split`), product or field, value (cents, `job_split`, or "back to automatic"), where the price came from, the stock unit, reason, who, when. The latest row counts. A typed price or rate needs a reason; clicking a listed price does not. A pick is kept when a set is sent back; it lapses, and the preview says so, if the job's customer, or the product's price day or unit, changes, or if the job's split it chose changes.
-- `field_job_billings`: one row per time a job is billed: job, `invoice_group_id`, and the basis (each product's quantity, pick, price, price source and unit; the service rate; each pass's field, day, acres and split version; each payer's lines).
+- `field_job_billings`: one row per time a job is billed: job, `invoice_group_id`, its invoices, the first spray day, and the basis (each product's quantity, pick, price, price source and unit; the service rate; each pass's field, day, acres and split version; each payer's lines; each invoice's lines as written). It holds no cost. It gains one closing note, once: who sent the set back, when and why.
 
 **Functions:**
 
@@ -94,6 +94,8 @@ The server decides everything from ids: job, field, product. The screen sends no
 | `preview_field_job_invoices(job)` | Office read: 2.5's reasons, the lines per payer, price and split differences, each invoice's rep, and a `state` fingerprint of that whole answer plus everything behind it: every pass and tank revision (tanks carried in too), cost change, unit, Field Setup's split version (also while the job's split is picked), listed quote price, customer and commission split. No cost goes into the fingerprint, only the product's price version and the service's last change; costs are returned to an admin only. Jobs access is enough to see who pays, even for a rep whose Fields page is off |
 | `choose_field_job_billing(job, state, kind, target, value, reason, key, source)` | Saves an office price, rate or split pick, or returns it to automatic. `source` names the listed price that was clicked (`job`, `spray_day` or the quote's id) and is checked against the list. Refused if `state` is old, or once invoiced |
 | `invoice_field_job(job, state, below_cost_reason, key)` | Makes the whole set or nothing |
+| `get_field_job_invoices(job)` | Office read, no cost for anyone: the start date and what keeps the job from being invoiced; the live set with each member's status, `group_state`, whether this person can send it back and if not why, "Usage changed", "Invoice edited"; earlier sets |
+| `set_field_billing_start_date(date, key)` | Admin only. Sets or clears the start date while no field job has been billed |
 | `return_field_job_invoices(job, group, group_state, reason, key)` | Cancels the named set if it is still exactly as the screen showed it and every live member is unposted now with no payment, prepay or credit on it; cancels its pending commissions, clears the job and spray-record links and returns the job to `completed`. A set that was posted and then unposted qualifies. Moves no stock |
 
 2.5's $0 check (both `has_price` and its $0 confirmation) is replaced by R2 and R8, so there is one answer to "what does this cost". Its confirm button then saves an office price of $0, given for that billed quantity: a new quantity asks again, as in 2.5. The button is refused when the spray day, customer, stock unit or latest price pick changed since the screen was read, so a second person confirming the same $0 is told. A late retry of a $0 confirmed before this change returns that first result and saves nothing. On an invoiced job the button still needs an admin and an open correction, as in 2.5. A $0 confirmed before this change is asked again. The price snapshot gains the stock unit it was stored in.
@@ -154,6 +156,27 @@ FIELD25_ON_TOP=20270502130000_safe_save_request_status.sql,20270502140000_statem
 FIELD25_ON_TOP_REVERSE=field-billing-before-invoices-reverse.sql,field-billing-preview-reverse.sql \
 node scripts/smoke/prove-field-25-lite-real-schema.mjs
 ```
+
+## PR 2 as built (2026-12-24)
+
+Migration `20270503010000_field_job_invoices`. How it settles what the text above leaves open:
+
+| Point | As built |
+|---|---|
+| A set of one invoice | The billing record always has its own set id. The invoice carries a group id only when there is more than one, as Create Invoice does, so a single invoice is posted the ordinary way |
+| Lock order when billing | Retry key, this job and the jobs sharing its tanks (id order), the tanks, the caller's staff record, the fields, the products, the service, the start date. The job customer is not locked: `state` covers it, and each payer's commission split is read before the state is checked |
+| Lock order when sending back | Retry key, the set's group lock, its invoices, the job, its commissions: posting's and voiding's order. Holding the commissions makes a payout batch being created at that moment wait, or be seen |
+| An already invoiced job | Refused as already invoiced before anything else is checked, so the second person is told exactly that |
+| `group_state` | The version posting uses, of every member whatever its status |
+| A voided or deleted member | The rest can be sent back while they are unposted. A set voided one by one has no send-back note; it shows as an earlier set |
+| Service cost | Shared like the service's money. When the rate is not below cost, a rounding cent between payers never makes one line look below cost |
+| Below cost, for a rep | The reason counts only for a new line of `invoice_field_job`, from an active sales rep, typed plainly. No reason, another operation, an edit of a line and any other role are refused as before |
+| Start date | Admins can write settings directly, so the row guards itself: any direct change, rename or removal is refused. Whole dates from 2020 to 2099 |
+| A blocked send-back | An open commission payout refuses it, as voiding does. A commission already paid stays paid and every admin is told |
+| "Usage changed" | Compares each payer's lines and fields with the basis, at the billed prices. A product with no known amount now, or a new one with no price, is named and left out of the cents |
+| "Invoice edited" | A live invoice's payer, total or lines differ from what was written. Dates, notes and terms do not count |
+| A retry key after its receipt expires | Kept for good on the billing record. A billing choice (price, rate, split, quantity) checks only the choices' own keys, so it could save under a used "Make invoices" key; both late retries still get their own first result |
+| "Return to scheduling" (`transfer_invoice_to_job`) | Unchanged. On a one-invoice set it still works, under its own rule for who may use it, and leaves no send-back note |
 
 ## States, timing and undo
 

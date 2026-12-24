@@ -29,9 +29,15 @@ interface FieldReportFrameProps<T> {
   summary: string;
   /** What was picked, for the print heading, the CSV and its file name. */
   scope: string;
+  /** What the rows leave out, on screen and in print. Shown even when there are no rows. */
+  leftOut?: ReactNode;
+  /** Totals, on screen and in print. */
+  totals?: ReactNode;
   /** Limits of the report, in plain words. */
   notes: string[];
   empty: { title: string; description: string };
+  /** CSV lines under the rows, before the notes. */
+  csvExtraLines?: Record<string, string>[];
 }
 
 // The print copy is built only while printing (Print, or the browser's own print).
@@ -53,7 +59,8 @@ const readText = (state: LoadState<FieldReport<unknown>>) =>
 
 const align = (column: { right?: boolean }) => (column.right ? 'text-right tabular-nums' : '');
 
-function PrintCopy<T>({ state, title, scope, summary, notes, columns, rows }: FieldReportFrameProps<T>) {
+function PrintCopy<T>({ state, title, scope, summary, leftOut, totals, notes, columns: all, rows }: FieldReportFrameProps<T>) {
+  const columns = all.filter((c) => !c.csvOnly);
   return createPortal(
     <div className="crx-print-report hidden print:block text-[10px] text-black">
       <div className="mb-2 flex justify-between border-b border-black pb-1">
@@ -61,6 +68,8 @@ function PrintCopy<T>({ state, title, scope, summary, notes, columns, rows }: Fi
         <span>Crop Rx Solutions · printed {new Date().toLocaleDateString('en-US')}</span>
       </div>
       <p className="mb-2">{scope} · {summary} · {readText(state)}</p>
+      {leftOut}
+      {totals}
       <table className="my-2 w-full border-collapse">
         <thead>
           <tr className="border-b border-black text-left">{columns.map((c) => <th key={c.key} className={`pr-2 ${align(c)}`}>{c.header}</th>)}</tr>
@@ -77,9 +86,10 @@ function PrintCopy<T>({ state, title, scope, summary, notes, columns, rows }: Fi
   );
 }
 
-function downloadCsv<T>({ state, title, scope, columns, rows, notes }: FieldReportFrameProps<T>) {
+function downloadCsv<T>({ state, title, scope, columns, rows, notes, csvExtraLines = [] }: FieldReportFrameProps<T>) {
   const lines = [
     ...rows.map((row) => Object.fromEntries(columns.map((c) => [c.key, (c.csv ?? c.text)(row)]))),
+    ...csvExtraLines,
     {},
     ...[`${title} · ${scope} · ${readText(state)}`, 'How to read these numbers', ...notes].map((note) => ({ [columns[0].key]: note })),
   ];
@@ -96,14 +106,16 @@ function Notes({ notes }: { notes: string[] }) {
 }
 
 function LoadedReport<T>(props: FieldReportFrameProps<T>) {
-  const { state, title, icon, rows, columns, renderers, phoneRow, summary, notes, empty } = props;
+  const { state, title, icon, rows, columns, renderers, phoneRow, summary, leftOut, totals, notes, empty } = props;
   // The notes stay on an empty report: they say what is left out, which may be why it is empty.
-  if (rows.length === 0) return <><Card><EmptyState icon={icon} title={empty.title} description={empty.description} /></Card><Notes notes={notes} /></>;
-  const tableColumns = columns.map((c): Column<Record<string, unknown>> => ({
+  if (rows.length === 0) return <>{leftOut}<Card><EmptyState icon={icon} title={empty.title} description={empty.description} /></Card><Notes notes={notes} /></>;
+  const tableColumns = columns.filter((c) => !c.csvOnly).map((c): Column<Record<string, unknown>> => ({
     key: c.key, header: c.header, className: align(c), render: (row) => (renderers?.[c.key] ?? c.text)(row as T),
   }));
   return (
     <>
+      {totals}
+      {leftOut}
       <Notes notes={notes} />
       <SectionCard id="field-report-lines" icon={icon} title={title}>
         <div className="space-y-3 p-4 sm:p-5">
@@ -128,9 +140,9 @@ function ReportBody<T>(props: FieldReportFrameProps<T>) {
 }
 
 export default function FieldReportFrame<T>(props: FieldReportFrameProps<T>) {
-  const { controls, state, rows } = props;
+  const { controls, state, rows, leftOut } = props;
   const printing = usePrinting();
-  const ready = state.status === 'loaded' && rows.length > 0;
+  const ready = state.status === 'loaded' && (rows.length > 0 || !!leftOut);
   return (
     <div className="space-y-4">
       <Card>

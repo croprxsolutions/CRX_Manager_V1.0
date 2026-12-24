@@ -1,10 +1,26 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { loadBlendReport, type BlendReportRow } from './fieldSeasonReportsApi';
-import { blendAmountText, blendGrowersText, blendSourceText, blendWorkText } from './fieldSeasonReportFormatting';
+import { loadBlendReport, loadSeasonAcresReport, type BlendOnlyAcres, type BlendReportRow, type HeldPass, type SeasonAcresRow } from './fieldSeasonReportsApi';
+import { leftOutCsv, leftOutGroups, missingAcres } from './fieldSeasonLeftOut';
+import {
+  blendAmountText, blendGrowersText, blendSourceText, blendWorkText, exactAcres, exactTotalAcres, fieldText, groupAcres, serviceKey, serviceText,
+  tankProductsText, totalAcresText,
+} from './fieldSeasonReportFormatting';
 
 const rpc = vi.hoisted(() => vi.fn());
 vi.mock('./db', async (importOriginal) => ({ ...(await importOriginal<typeof import('./db')>()), supabaseUntyped: { rpc } }));
 
+const service = { application_service_id: 's1', application_service_name: 'Ground', outside_vendor_id: null, outside_vendor_name: null };
+const acresRow = (over: Partial<SeasonAcresRow> = {}): SeasonAcresRow => ({
+  source: 'crew', record_id: 'r1', application_date: '2026-10-05', job_number: 'JOB-1', grower_id: 'g1', grower_name: 'Grower One', field_name: 'North', note: null,
+  acres: 40, products: [{ product_name: 'Herbicide A', quantity: 6, unit: 'gal', customer_supplied: false }], ...service, billed_by_crx: true, ...over,
+});
+const heldPass = (over: Partial<HeldPass> = {}): HeldPass => ({
+  application_date: '2026-10-05', job_id: 'j2', job_number: 'JOB-2', customer_name: 'Grower Two', field_name: 'South', note: null, acres: 30,
+  reason: 'job_open', may_repeat: false, completed_acres_counted: false, ...service, ...over,
+});
+const ticket = (over: Partial<BlendOnlyAcres> = {}): BlendOnlyAcres => ({
+  record_number: 'AR-9', application_date: '2026-10-07', job_number: null, customer_name: 'Grower Three', field_name: 'East', acres: 22, ...service, ...over,
+});
 const blendRow = (over: Partial<BlendReportRow> = {}): BlendReportRow => ({
   load_id: 'l1', load_date: '2026-10-05', vehicle_name: 'Rig 1', jobs: [{ job_number: 'JOB-1', grower_id: 'g1', grower_name: 'Grower One' }],
   work: [{ spray_date: '2026-10-05', job_number: 'JOB-1', field_name: 'North', acres: 40 }], product_name: 'Herbicide A', amount: 10, unit: 'gal',
@@ -36,10 +52,113 @@ describe('reading the blend report', () => {
   });
 });
 
+describe('reading the season acres report', () => {
+  const answer = (over: object = {}) => ({ season: 2027, rows: [acresRow()], held: [heldPass()], blend_only: [ticket()], ...over });
+
+  it('shows the database\'s own rows, held passes and blend ticket acres, unchanged and from one call', async () => {
+    rpc.mockResolvedValueOnce({ data: answer(), error: null });
+    expect(await loadSeasonAcresReport(2027)).toEqual({ denied: false, rows: [acresRow()], held: [heldPass()], blendOnly: [ticket()], readAt: expect.any(Date) });
+    expect(rpc.mock.calls).toEqual([['get_field_season_acres_report', { p_season: 2027 }]]);
+  });
+
+  it('fails the whole report rather than dropping a line it cannot read', async () => {
+    const product = acresRow().products[0];
+    const bad = [
+      ...[{ acres: '40' }, { application_date: null }, { products: null }, { products: [{ ...product, customer_supplied: 'false' }] },
+        { products: [{ ...product, mixed_sources: true }] }, { grower_name: undefined }, { grower_id: undefined }, { source: 'other' }]
+        .map((over) => ({ rows: [acresRow(), { ...acresRow(), ...over }] })),
+      { held: [{ ...heldPass(), reason: 'new_reason' }] }, { held: [{ ...heldPass(), acres: null }] }, { blend_only: [{ ...ticket(), record_number: null }] },
+      // the function before 20270503050000 sent neither list
+      { held: undefined, blend_only: undefined },
+    ];
+    for (const over of bad) {
+      rpc.mockResolvedValueOnce({ data: answer(over), error: null });
+      await expect(loadSeasonAcresReport(2027)).rejects.toThrow('cannot read');
+    }
+  });
+
+  it('reports a refused login as denied, and any other error as a failure', async () => {
+    rpc.mockResolvedValueOnce({ data: null, error: { message: 'INSUFFICIENT_ROLE' } });
+    expect(await loadSeasonAcresReport(2027)).toEqual({ denied: true, rows: [], held: [], blendOnly: [], readAt: expect.any(Date) });
+    rpc.mockResolvedValueOnce({ data: null, error: { message: 'connection lost' } });
+    await expect(loadSeasonAcresReport(2027)).rejects.toMatchObject({ message: 'connection lost' });
+  });
+});
+
+describe('acres that are not in the totals', () => {
+  const groups = leftOutGroups([
+    heldPass({ acres: 30 }), heldPass({ acres: 12.5, may_repeat: true }),
+    heldPass({ job_number: 'JOB-3', reason: 'being_corrected', acres: 50 }),
+    heldPass({ job_number: 'JOB-4', reason: 'possible_repeat', may_repeat: true, acres: 20 }),
+    heldPass({ job_number: 'JOB-5', reason: 'possible_repeat', may_repeat: true, completed_acres_counted: true, acres: 80 }),
+    heldPass({ job_number: 'JOB-6', reason: 'no_field', field_name: null, completed_acres_counted: true, acres: 40 }),
+    heldPass({ job_number: 'JOB-7', reason: 'no_field', field_name: null, acres: 35 }),
+  ], [ticket()]);
+
+  it('groups them by what the office would do, with open work one line per job', () => {
+    expect(groups.map((g) => [g.title, g.missing, g.lines.map((l) => [l.text, l.acres])])).toEqual([
+      ['Job not finished', true, [['JOB-2 · Grower Two · 2 passes, some may be repeats', 42.5]]],
+      ['Job being corrected', true, [['JOB-3 · Grower Two · 1 pass', 50]]],
+      ['May repeat another pass', true, [['JOB-4 · South · 10/05/2026 · Ground', 20]]],
+      ['No field named', true, [['JOB-7 · No field recorded · 10/05/2026 · Ground', 35]]],
+      ['Filed only from a blend ticket', true, [['AR-9 · Grower Three · East · 10/07/2026 · Ground', 22]]],
+      ['Already counted from Complete Job', false, [['JOB-5 · South · 10/05/2026 · Ground', 80], ['JOB-6 · No field recorded · 10/05/2026 · Ground', 40]]],
+    ]);
+  });
+
+  it('does not call acres missing when Complete Job already counts them', () => {
+    expect(totalAcresText(missingAcres(groups))).toBe('169.50'); // 42.5 + 50 + 20 + 35 + 22
+    const csv = leftOutCsv(groups);
+    expect(csv).toHaveLength(8);
+    expect(csv.reduce((sum, line) => sum + Number(line.missing), 0)).toBe(169.5);
+    expect(csv[6]).toMatchObject({ job: 'JOB-5', field: 'South · 10/05/2026 · 80.00 ac', missing: '' });
+    expect(csv.every((line) => !('acres' in line) && !('total' in line))).toBe(true);
+  });
+
+  it('lists nothing when every pass counted', () => expect(leftOutGroups([], [])).toEqual([]));
+});
+
+describe('season acres text and totals', () => {
+  it('adds split shares exactly', () => {
+    const thirds = [acresRow({ acres: 33.333334 }), acresRow({ acres: 33.333333 }), acresRow({ acres: 33.333333 })];
+    expect(totalAcresText(thirds)).toBe('100.00');
+    expect(exactTotalAcres(thirds)).toBe('100');
+    expect(exactTotalAcres([acresRow({ acres: 0.1 }), acresRow({ acres: 0.2 })])).toBe('0.3');
+    expect(exactAcres(33.333333)).toBe('33.333333');
+  });
+
+  it('keeps each custom applicator on its own total, even under one service or one name', () => {
+    const rows = [
+      acresRow(),
+      acresRow({ outside_vendor_id: 'v1', outside_vendor_name: 'Air Co', acres: 10 }),
+      acresRow({ outside_vendor_id: 'v2', outside_vendor_name: 'Air Co', acres: 5, job_number: 'JOB-2' }),
+      acresRow({ application_service_id: null, application_service_name: null, acres: 1 }),
+    ];
+    expect(groupAcres(rows, serviceKey, serviceText).map((t) => [t.label, totalAcresText(t.rows)])).toEqual([
+      ['Ground', '40.00'], ['Ground · Air Co (job JOB-1)', '10.00'], ['Ground · Air Co (job JOB-2)', '5.00'], ['No service picked', '1.00'],
+    ]);
+    const sameJob = [acresRow({ record_id: 'aaaa' }), acresRow({ record_id: 'bbbb' })];
+    expect(groupAcres(sameJob, (r) => r.record_id, (r) => r.grower_name).map((t) => t.label)).toEqual(['Grower One (job JOB-1) (AAAA)', 'Grower One (job JOB-1) (BBBB)']);
+  });
+
+  it('says so when a tank, an amount or a field is missing, and when acres came from Complete Job', () => {
+    expect(tankProductsText(acresRow({ products: [] }))).toBe('No tank record');
+    expect(tankProductsText(acresRow({ source: 'complete_job', products: [] }))).toBe('From Complete Job, no crew entry');
+    expect(tankProductsText(acresRow({ products: [
+      { product_name: 'A', quantity: null, unit: null, customer_supplied: null }, { product_name: 'B', quantity: 1234.5, unit: 'gal', customer_supplied: true },
+    ] }))).toBe('A amount not known, B 1,234.5 gal (customer supplied)');
+    const mixed = { product_name: 'C', quantity: 10, unit: 'gal', customer_supplied: false, mixed_sources: true, customer_quantity: 6 };
+    expect(tankProductsText(acresRow({ products: [mixed, { ...mixed, quantity: null, customer_quantity: null }] })))
+      .toBe('C 10 gal (6 gal of it customer supplied), C amount not known (part customer supplied)');
+    expect(fieldText(acresRow({ field_name: null, note: 'Moved the rig' }))).toBe('No field recorded · Moved the rig');
+  });
+});
+
 describe('blend text', () => {
   it('names the source, each grower once, and work or its absence', () => {
     expect(blendAmountText(blendRow({ amount: 10.12345 }))).toBe('10.1235 gal');
     expect(blendAmountText(blendRow({ amount: 0.00004 }))).toBe('under 0.0001 gal');
+    expect(blendAmountText(blendRow({ amount: 0 }))).toBe('0 gal');
     expect(blendSourceText(blendRow({ customer_supplied: true, sourced_from: '(customer)' }))).toBe('Customer supplied');
     expect(blendSourceText(blendRow({ sourced_from: 'Supply Co' }))).toBe('Supply Co');
     expect(blendGrowersText(blendRow({ jobs: [...blendRow().jobs, { job_number: 'JOB-2', grower_id: 'g1', grower_name: 'Grower One' }] }))).toBe('Grower One');

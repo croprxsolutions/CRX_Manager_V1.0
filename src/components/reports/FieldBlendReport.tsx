@@ -11,13 +11,14 @@ import FieldReportFrame from './FieldReportFrame';
 
 const NOTES = [
   'One line for each product and source in each mixed load. Lines with the same Load code came from one fill. "Customer supplied" is product the grower brought.',
+  'From and To go by the day a load was mixed or entered, not the day it was sprayed.',
   'Only loads mixed on the Mixer Tablet or entered by the office as field loads are listed, not blend tickets.',
   '"Sprayed on" is what the crew logged. The office may still be checking or correcting it, and a pass logged twice shows twice, so do not bill or pay from those acres.',
   'Growers are the customers on the load\'s jobs, not each grower who shares a field.',
   'A load shared by jobs in two seasons shows its full amount in both seasons, so do not add seasons together.',
   'Product left in the tank and carried into the next load counts on the load it was first mixed in. The fields sprayed with it from the next load are not listed for it.',
-  'The same product can show on two lines if its unit was typed two ways, such as "Gal" and "gal".',
-  'A product corrected to zero is not listed, and a load with nothing else in it drops off. Older loads can show a product\'s old name after it is renamed.',
+  'A product corrected to zero is not listed, unless the load has nothing else in it: then the load stays, with the product at 0.',
+  'Products and companies show the name they have now, also on loads mixed before a rename.',
 ];
 
 const workCell = (row: BlendReportRow) => (row.work.length === 0 ? <Badge variant="warning" normalCase>{NO_WORK}</Badge> : blendWorkText(row));

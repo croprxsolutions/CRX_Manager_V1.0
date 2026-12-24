@@ -51,6 +51,11 @@
 --   - MED 8: a refusal on a quote whose picked expiry date has passed says to pick a later date, and where.
 --   - MED 13: the postflight and the rollback script pin the four new bodies and both triggers.
 --
+-- ROUND 5 (Sol r4):
+--   - MED 1: the order check's refusal names the product, its prices and the expiry date only for a login
+--     that may read the quote (an active admin or sales rep) and for a caller with no login. Any other login
+--     gets the same code with one plain sentence. Convert, Create order and Send read as before.
+--
 -- NOT CHANGED: the price rule leaves quotes not yet expired and never-sent quotes alone. How much an
 --   over-draw may take, cost, acres, each line's rounding, below-cost approval, the send itself and existing
 --   grants are as they were. No rows change.
@@ -360,6 +365,14 @@ BEGIN
     IF NOT EXISTS (SELECT 1 FROM quotes q WHERE q.id = v_quote_id AND q.status IN ('sent', 'revised')) THEN
       RETURN NEW;
     END IF;
+  END IF;
+  -- Round 5 (Sol r4 MED 1): the sentences below name a product, its prices and the expiry date. They are for
+  -- whoever may read the quote and its lines (quotes_select and qitems_select: an active admin or sales rep)
+  -- and for a caller with no login (a server job). Any other login gets the code and one plain sentence.
+  IF NOT (auth.uid() IS NULL OR public.is_admin() OR public.is_sales_rep())
+     AND COALESCE(public._expired_quote_moved_price(v_quote_id), public._expired_quote_moved_price(v_quote_id, true)) IS NOT NULL THEN
+    RAISE EXCEPTION 'QUOTE_RESEND_REQUIRED: This quote has expired and its prices must be re-sent. Ask the office.'
+      USING ERRCODE = 'P0001';
   END IF;
   -- A catalog price moved: the quote is updated and sent again.
   v_moved := public._expired_quote_moved_price(v_quote_id);
@@ -2100,7 +2113,7 @@ BEGIN
                    FROM aclexplode(p.proacl) a WHERE a.privilege_type = 'EXECUTE' ORDER BY 1) IS DISTINCT FROM want.execs
   )
      -- The four bodies and the two triggers exactly as written here: the rollback script pins the same.
-     OR md5(replace((SELECT prosrc FROM pg_proc WHERE oid = to_regprocedure('public._booking_draw_tiers(uuid)')), chr(13), '')) IS DISTINCT FROM '8b52737e110b1ea0ab59a19e92fa3226' OR md5(replace((SELECT prosrc FROM pg_proc WHERE oid = to_regprocedure('public._expired_quote_moved_price(uuid,boolean)')), chr(13), '')) IS DISTINCT FROM '768546bccab25aab5e3e5cf8f24c8fbe' OR md5(replace((SELECT prosrc FROM pg_proc WHERE oid = to_regprocedure('public._orders_refuse_expired_quote_moved_price()')), chr(13), '')) IS DISTINCT FROM 'befb89a12e2dd5ff77b8239df59013c2' OR md5(replace((SELECT prosrc FROM pg_proc WHERE oid = to_regprocedure('public.get_booking_draw_lines(uuid)')), chr(13), '')) IS DISTINCT FROM '68d66c81af5b89ee9f97164fc269186b'
+     OR md5(replace((SELECT prosrc FROM pg_proc WHERE oid = to_regprocedure('public._booking_draw_tiers(uuid)')), chr(13), '')) IS DISTINCT FROM '8b52737e110b1ea0ab59a19e92fa3226' OR md5(replace((SELECT prosrc FROM pg_proc WHERE oid = to_regprocedure('public._expired_quote_moved_price(uuid,boolean)')), chr(13), '')) IS DISTINCT FROM '768546bccab25aab5e3e5cf8f24c8fbe' OR md5(replace((SELECT prosrc FROM pg_proc WHERE oid = to_regprocedure('public._orders_refuse_expired_quote_moved_price()')), chr(13), '')) IS DISTINCT FROM 'd1d7475ac535663ac219e032d345ab43' OR md5(replace((SELECT prosrc FROM pg_proc WHERE oid = to_regprocedure('public.get_booking_draw_lines(uuid)')), chr(13), '')) IS DISTINCT FROM '68d66c81af5b89ee9f97164fc269186b'
      OR NOT EXISTS (SELECT 1 FROM pg_trigger t WHERE t.tgrelid = 'public.orders'::regclass AND t.tgname = 'trg_orders_refuse_expired_quote_moved_price'
                     AND NOT t.tgisinternal AND t.tgenabled = 'O'
                     AND t.tgfoid = to_regprocedure('public._orders_refuse_expired_quote_moved_price()')

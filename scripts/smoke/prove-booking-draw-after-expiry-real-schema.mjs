@@ -20,7 +20,7 @@ const { buildContainer, removeContainer, seedUsers, scalar, psql, claims, USERS,
 const CANDIDATE = '20270502220000_booking_draw_price_after_expiry.sql';
 const CANDIDATE_PATH = path.join(ROOT, 'supabase', 'migrations', CANDIDATE);
 const REVERSE = path.join(ROOT, 'scripts', 'smoke', 'booking-draw-after-expiry-reverse.sql');
-const { rep: REP, admin: ADMIN, driver: DRIVER } = USERS;
+const { rep: REP, admin: ADMIN, driver: DRIVER, applicator: APPLICATOR } = USERS;
 const REUSE = process.env.UNDO_PATHS_REUSE === '1';
 const RUN = Date.now().toString(36);
 const lit = (v) => `'${JSON.stringify(v).replaceAll("'", "''")}'::jsonb`;
@@ -529,7 +529,8 @@ try {
 
   // ---- ROUND 4 (Sol r3).
   /** A signed-in rep's own insert of an order row for the quote, rolled back: psql's result. */
-  const directInsert = (quote, tag) => psql(`BEGIN; ${claims(REP)} SET LOCAL ROLE authenticated;
+  // `uid` null: no login at all (a server job, this prover), as postgres.
+  const directInsert = (quote, tag, uid = REP) => psql(`BEGIN; ${uid ? `${claims(uid)} SET LOCAL ROLE authenticated;` : ''}
     INSERT INTO public.orders (order_number, quote_id, customer_id, order_date)
     VALUES ('DAE-${RUN}-${tag}', '${quote}', '${scalar(`SELECT customer_id FROM public.quotes WHERE id = '${quote}';`)}', ${TODAY});
     ROLLBACK;`, { allowFailure: true });
@@ -670,6 +671,36 @@ try {
     assert.match(over.out, /BOOKING_OVERDRAWN/);
     assert.equal(drawAsPredicted(q, 0.1, 'draw 0.10'), '0.1@100=10', 'ROUND(100 * 0.225, 2) - 12.50 = $10.00, not $10.50');
     assert.equal(drawAsPredicted(q, 0.77, 'the largest two-decimal quantity within the 0.775 left'), '0.77@100=77');
+    setToday(12);
+  });
+
+  step('Sol r4 MED 1: the refusal carries the product, prices and dates only for a login that may read the quote', () => {
+    setToday(12);
+    const q = book('private', 10, `${TODAY} - 1`);
+    setToday(15);
+    const full = /QUOTE_RESEND_REQUIRED: This quote's prices ended [A-Z][a-z]{2} \d{2}, \d{4} and \[DAE [^\]]+\] Product is now \$15 \(quoted \$12\)\. Choose "Use today's prices", save and send the quote again, then try again\./;
+    // Everything the database said from the error on (its CONTEXT lines too).
+    const said = (r) => `${r.stdout}${r.stderr}`.slice(`${r.stdout}${r.stderr}`.indexOf('ERROR')).trim();
+    const plain = /^ERROR:\s+QUOTE_RESEND_REQUIRED: This quote has expired and its prices must be re-sent\. Ask the office\.(\nCONTEXT:\s+PL\/pgSQL function [a-z_]+\(\) line \d+ at RAISE)?$/;
+    // Field logins cannot read quotes or their lines (quotes_select, qitems_select: an active admin or sales rep).
+    for (const [who, uid] of [['an applicator', APPLICATOR], ['a driver', DRIVER]]) {
+      const r = directInsert(q, `private-${who.slice(-3)}`, uid);
+      assert.notEqual(r.status, 0, `${who}'s insert is still refused\n${r.stdout}${r.stderr}`);
+      assert.match(said(r), plain, `${who} is shown the code and one sentence: no price, product or date`);
+    }
+    for (const [who, uid] of [['an admin', ADMIN], ['the rep whose quote it is', REP], ['no login (a server job)', null]]) {
+      const r = directInsert(q, `private-${who.slice(-3)}`, uid);
+      assert.notEqual(r.status, 0, who);
+      assert.match(`${r.stdout}${r.stderr}`, full, `${who} gets the whole message`);
+    }
+    // A price saved after the last send: the same, with the other sentence.
+    psql(`BEGIN; SET LOCAL session_replication_role = replica;
+      UPDATE public.quote_items SET price_per_unit = 15, price_override = 15, total_price = 15 * total_units_needed WHERE quote_id = '${q}'; COMMIT;`);
+    const hidden = directInsert(q, 'private-unsent', APPLICATOR);
+    assert.match(said(hidden), plain);
+    const shown = directInsert(q, 'private-unsent-rep', REP);
+    assert.match(`${shown.stdout}${shown.stderr}`, /QUOTE_RESEND_REQUIRED: This quote's prices ended .* and \[DAE [^\]]+\] Product's price was changed after it was last sent\. Send the quote again, then try again\./);
+    assert.equal(customerOrders(q), '0', 'no order from any of them');
     setToday(12);
   });
 

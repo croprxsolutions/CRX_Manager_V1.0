@@ -53,6 +53,9 @@
   ("recorded as sent, but the email did NOT go") with a button to send it again. When no answer came back (from the
   email, or from recording the version) it says "we could not confirm the email went" instead. The order of the steps itself is
   unchanged; see `docs/manual/known-issues.d/2026-12-24-quote-recorded-sent-before-email.md`.
+- The after-expiry refusal on an order names the product, its prices and the expiry date only for people who can
+  read the quote (admins and sales reps); anyone else gets the same refusal with "This quote has expired and its
+  prices must be re-sent. Ask the office."
 - Rolling back: roll the app back before the database (the new screen needs the new database functions). The
   rollback script refuses unless every function and trigger it removes is the one this migration made.
 - Migration `20270502220000_booking_draw_price_after_expiry`; proof `prove-booking-draw-after-expiry-real-schema.mjs`.

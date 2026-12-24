@@ -7,7 +7,8 @@
 --   3. An older completion record without the sprayed marker is read the same way.
 --   4. A job with no fields still tells its customer.
 --   5. Nobody sprayed (all 0, or ended unsprayed): NO_RECIPIENTS, and no notice, activity or retry receipt is saved.
---   6. A retry with the same key returns the first answer and saves nothing more; the applicator is still refused.
+--   6. A retry with the same key returns the first answer and saves nothing more, less any customer who does not qualify
+--      now; the applicator is still refused.
 -- This chain consumes record-number sequences even on rollback.
 -- ============================================================================
 DO $smoke$
@@ -100,6 +101,34 @@ BEGIN
       IF v_again IS DISTINCT FROM v_first OR v_n <> (SELECT count(*) FROM public.job_notifications WHERE job_id = v_job) THEN
         RAISE EXCEPTION 'SMOKE_FAIL: a retry of % did not return the first answer', v_case->>'name';
       END IF;
+    END IF;
+
+    IF v_case->>'name' = 'two growers, both sprayed' THEN
+      -- The key's first answer names A and B. Once B has no acres, a retry leaves B out; once nobody has, it is refused.
+      SET LOCAL session_replication_role = replica;
+      UPDATE public.application_record_fields SET acres = 0 WHERE field_id = v_fb
+        AND application_record_id IN (SELECT id FROM public.application_records WHERE source_type = 'job' AND source_id = v_job);
+      SET LOCAL session_replication_role = origin;
+      SET LOCAL ROLE authenticated;
+      v_again := public.record_job_post_notifications(v_job, '[SMOKE] subject', '[SMOKE] message', v_admin, v_key);
+      RESET ROLE;
+      IF v_again IS DISTINCT FROM v_first || jsonb_build_object('recipients_with_email', 1, 'recipients', jsonb_build_array(v_first->'recipients'->0))
+         OR v_again->'recipients'->0->>'customer_id' <> v_a::text THEN
+        RAISE EXCEPTION 'SMOKE_FAIL: a retry after B went to 0 returned %', v_again;
+      END IF;
+      SET LOCAL session_replication_role = replica;
+      UPDATE public.application_record_fields SET acres = 0
+        WHERE application_record_id IN (SELECT id FROM public.application_records WHERE source_type = 'job' AND source_id = v_job);
+      SET LOCAL session_replication_role = origin;
+      SET LOCAL ROLE authenticated;
+      BEGIN
+        PERFORM public.record_job_post_notifications(v_job, '[SMOKE] subject', '[SMOKE] message', v_admin, v_key);
+        RAISE EXCEPTION 'SMOKE_FAIL: a retry with nobody sprayed was not refused';
+      EXCEPTION WHEN raise_exception THEN
+        IF SQLERRM NOT LIKE 'NO_RECIPIENTS%' THEN RAISE; END IF;
+      END;
+      RESET ROLE;
+      IF (SELECT count(*) FROM public.job_notifications WHERE job_id = v_job) <> 2 THEN RAISE EXCEPTION 'SMOKE_FAIL: a retry logged a notice'; END IF;
     END IF;
 
     IF v_case->>'name' = 'two growers, the second at 0' THEN

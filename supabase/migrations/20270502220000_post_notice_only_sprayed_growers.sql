@@ -16,6 +16,7 @@
 --   Acres of a field-work pass on a field added in the field (extra_field) count for the customer stored on that pass.
 --   A job with no fields keeps its customer as before, because it has no acres per field, unless it was ended unsprayed.
 --   It only removes customers: nobody is told who was not told before.
+--   A retry with a key already used returns the first answer without the customers who do not qualify now; it logs nothing.
 --   When nobody is left it raises NO_RECIPIENTS, as it already did for a job with no customer, and saves nothing.
 --
 -- NOT CHANGED: signature, grants, role and actor checks, the status check, the retry key and its receipt, the returned
@@ -73,6 +74,7 @@ DECLARE
   v_ended_unsprayed     boolean;
   v_sprayed_record_id   uuid;
   v_recipient           record;
+  v_qualifies           uuid[] := '{}';
   v_email               text;
   v_per_email_key       text;
   v_row_id              uuid;
@@ -116,11 +118,10 @@ BEGIN
     RAISE EXCEPTION 'JOB_NOT_POST_NOTIFIABLE: job % is % (post-notice requires completed or invoiced)', p_job_id, v_job_status;
   END IF;
 
-  -- idempotency: return the cached result if this key already ran for THIS op —
-  -- ONLY reached once the lifecycle gate above has (re-)passed for the CURRENT status.
+  -- idempotency: a key that already ran for THIS op gets its cached result, less any customer
+  -- who does not qualify now (below) — ONLY reached once the lifecycle gate above has (re-)passed.
   IF p_idempotency_key IS NOT NULL THEN
     v_existing := check_idempotency(p_idempotency_key, 'record_job_post_notifications');
-    IF v_existing IS NOT NULL THEN RETURN v_existing; END IF;
   END IF;
 
   v_sprayed_record_id := _job_sprayed_record_20270418(p_job_id);
@@ -197,6 +198,9 @@ BEGIN
     JOIN customers c ON c.id = d.customer_id
     ORDER BY (c.id = v_primary_customer_id) DESC, c.farm_name NULLS LAST
   LOOP
+    v_qualifies := v_qualifies || v_recipient.customer_id;
+    CONTINUE WHEN v_existing IS NOT NULL;  -- a retry logs nothing
+
     v_email := nullif(btrim(coalesce(v_recipient.email, '')), '');
     v_per_email_key := CASE
       WHEN v_email IS NULL OR p_idempotency_key IS NULL THEN NULL
@@ -228,8 +232,21 @@ BEGIN
     );
   END LOOP;
 
+  IF v_existing IS NOT NULL THEN
+    SELECT COALESCE(jsonb_agg(x.r ORDER BY x.ord), '[]'::jsonb),
+           count(*) FILTER (WHERE (x.r->>'has_email')::boolean),
+           count(*) FILTER (WHERE NOT (x.r->>'has_email')::boolean)
+      INTO v_recipients, v_sent_count, v_failed_count
+      FROM jsonb_array_elements(v_existing->'recipients') WITH ORDINALITY x(r, ord)
+     WHERE (x.r->>'customer_id')::uuid = ANY (v_qualifies);
+  END IF;
+
   IF jsonb_array_length(v_recipients) = 0 THEN
     RAISE EXCEPTION 'NO_RECIPIENTS: no customer on this job had acres sprayed on its spray record. Nothing was sent.';
+  END IF;
+  IF v_existing IS NOT NULL THEN
+    RETURN v_existing || jsonb_build_object('recipients_with_email', v_sent_count,
+      'recipients_without_email', v_failed_count, 'recipients', v_recipients);
   END IF;
 
   INSERT INTO activity_feed

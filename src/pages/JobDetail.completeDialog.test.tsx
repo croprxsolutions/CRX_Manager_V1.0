@@ -782,14 +782,21 @@ describe('JobDetail — acres sprayed on Complete Job (#3269)', () => {
       expect(JSON.stringify(calls('record_job_post_notifications')[0][1])).not.toContain('2026-08-01');
     });
 
-    it('says plainly that nothing was sent when no customer had acres sprayed', async () => {
+    it.each([
+      ['NO_RECIPIENTS: no customer on this job had acres sprayed on its spray record. Nothing was sent.', 'Nothing was sent. No customer on this job had acres sprayed on its spray record.', false],
+      ['connection lost', 'Failed to send post-notification', true],
+    ])('a notice refused with "%s" says so; only a real failure is reported', async (message, says, reported) => {
       await show('2026-08-03T15:00:00Z');
-      mockRpc.mockResolvedValue({ data: null, error: { code: 'P0001', message: 'NO_RECIPIENTS: no customer on this job had acres sprayed on its spray record. Nothing was sent.' } });
+      const { Sentry } = await import('../lib/sentry');
+      vi.mocked(Sentry.captureException).mockClear();
+      mockRpc.mockResolvedValue({ data: null, error: { code: 'P0001', message } });
       await act(async () => { fireEvent.click(await screen.findByRole('button', { name: /Post-Notification/ })); });
       const confirm = await screen.findByRole('alertdialog');
       expect(confirm).toHaveTextContent('A customer whose fields were all recorded at 0 acres sprayed is left out.');
       await act(async () => { fireEvent.click(within(confirm).getAllByRole('button').at(-1)!); });
-      await waitFor(() => expect(mockToast).toHaveBeenCalledWith('error', 'Nothing was sent. No customer on this job had acres sprayed on its spray record.'));
+      await waitFor(() => expect(mockToast).toHaveBeenCalledWith('error', says));
+      const contexts = vi.mocked(Sentry.captureException).mock.calls.map(([, hint]) => JSON.stringify(hint));
+      expect(contexts.some((hint) => hint?.includes('"send_post_notification"'))).toBe(reported);
     });
   });
 });

@@ -8,6 +8,8 @@
  *   BEFORE:     the same three completed jobs (one payer; two growers, one at 0; nobody sprayed) and who is told.
  *   REFUSALS:   statement by statement, and against a changed notice body, nothing is replaced.
  *   APPLY:      as one message, the way it is applied live; a second apply is refused; grants are unchanged.
+ *   REPLAY:     keys used before the apply and retried after it: B at 0 is left out, a one-payer answer is identical, and
+ *               nothing is logged.
  *   AFTER:      the same three jobs again, then the smoke chain (rolled back).
  *   REVERSE:    the undo script restores the earlier body and the earlier answer.
  *
@@ -76,6 +78,12 @@ function told(j) {
     FROM jsonb_array_elements(public.record_job_post_notifications('${j}', 'Subject', 'Message', '${USERS.admin}', 'pns-${n}')->'recipients') r;`);
   return `${answer} (${scalar(`SELECT count(*) FROM public.job_notifications WHERE job_id = '${j}';`)} logged)`;
 }
+/** The whole answer for a fixed key, to compare a retry with its first try. */
+const answer = (j, key) => {
+  const raw = asAdmin(`SELECT public.record_job_post_notifications('${j}', 'Subject', 'Message', '${USERS.admin}', '${key}');`);
+  return raw.startsWith('refused') ? raw : JSON.parse(raw);
+};
+const noticeRows = () => scalar("SELECT count(*) || '/' || (SELECT count(*) FROM public.activity_feed WHERE event_type = 'job_post_notification_sent') FROM public.job_notifications;");
 /** Filed quantity of the product and the stock taken for it. */
 const filed = (j) => scalar(`SELECT 'filed ' || (ar.product_data->0->>'quantity')::numeric::float8 || ' Gal, stock ' ||
     (SELECT coalesce(sum(t.quantity), 0)::float8 FROM public.inventory_transactions t WHERE t.job_id = '${j}' AND t.transaction_type = 'job_applied')
@@ -135,6 +143,14 @@ try {
   assert.deepEqual(before, { one: 'Farm A (1 logged)', two: 'Farm A + Farm B (2 logged)', none: 'Farm A + Farm B (2 logged)' });
   assert.match(smoke(), /SMOKE_FAIL: two growers, the second at 0 told AB, expected A/);
 
+  // Three keys used before the apply, as if an email then failed and the tab stayed open.
+  const kept = { one: job([[FA, 60]]), two: job([[FA, 60], [FB, 40]]), none: job([[F0, 0], [F02, 0]]) };
+  assert.equal(complete(kept.one, [[FA, 30]]), 'true');
+  assert.equal(complete(kept.two, [[FA, 30], [FB, 0]]), 'true');
+  assert.equal(complete(kept.none, [[F0, 0], [F02, 0]]), 'true');
+  const first = { one: answer(kept.one, 'pns-kept-1'), two: answer(kept.two, 'pns-kept-2'), none: answer(kept.none, 'pns-kept-3') };
+  assert.equal(first.two.recipients.length, 2);
+
   const auto = applyFile(read(FILE), 'auto.sql', { oneTransaction: false });
   assert.notEqual(auto.status, 0);
   assert.match(auto.out, /POST_NOTICE_SPRAYED_NOT_IN_TRANSACTION/);
@@ -153,6 +169,14 @@ try {
   assert.match(again.out, /POST_NOTICE_SPRAYED_PREFLIGHT/);
   assert.equal(access(), accessBefore, 'grants, owner, security mode, arguments and return type stay as they were');
   console.log(`[apply] applied as one message; a second apply is refused; access unchanged; body ${newBody}`);
+
+  const rows = noticeRows();
+  assert.deepEqual(answer(kept.one, 'pns-kept-1'), first.one);
+  const retried = answer(kept.two, 'pns-kept-2');
+  assert.deepEqual(retried, { ...first.two, recipients_with_email: 1, recipients: first.two.recipients.filter((r) => r.customer_id === A) });
+  assert.match(answer(kept.none, 'pns-kept-3'), /refused: NO_RECIPIENTS/);
+  assert.equal(noticeRows(), rows);
+  console.log(`[replay] a key used before the apply: first ${first.two.recipients.map((r) => r.farm_name).join(' + ')}, retried ${retried.recipients.map((r) => r.farm_name).join(' + ')}; one payer: identical answer; nobody sprayed: refused; nothing logged`);
 
   const after = threeJobs();
   console.log(`[after] one payer, one field at 0: ${after.one}\n[after] two growers, B at 0: ${after.two}\n[after] nobody sprayed: ${after.none}`);

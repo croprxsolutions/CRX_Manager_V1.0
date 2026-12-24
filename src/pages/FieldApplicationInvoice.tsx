@@ -3119,7 +3119,8 @@ export default function FieldApplicationInvoice() {
       else if (hasRpcCode(err, RpcErrorCodes.JOB_NOT_POST_NOTIFIABLE)) msg = 'A post-notification can only be sent on a completed or invoiced job.';
       else if (hasRpcCode(err, RpcErrorCodes.NO_RECIPIENTS)) msg = NO_SPRAYED_CUSTOMER_MESSAGE;
       toast('error', msg);
-      Sentry.captureException(toSentryError(err), { extra: { context: 'invoice_send_post_notification', jobId } });
+      // Nobody sprayed is a normal answer, not a fault.
+      if (!hasRpcCode(err, RpcErrorCodes.NO_RECIPIENTS)) Sentry.captureException(toSentryError(err), { extra: { context: 'invoice_send_post_notification', jobId } });
     } finally {
       setSendingPostNotice(false);
     }

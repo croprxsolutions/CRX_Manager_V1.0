@@ -207,13 +207,16 @@ Sol round 6 (3 HIGH). Two are fixed; the third is open for Mason.
   bill the full typed amount however little was sprayed. Before this branch the office sent no acres, so they fell back to 0 and
   `complete_job` refused (`NOTHING_SPRAYED`). The form now refuses it before Start and says to enter the planned acres on the
   job's fields first. One field planned at 0 beside a planned field is allowed: 80 Gal over 80 planned acres, sprayed 80 + 20,
-  files 100 Gal. Jobs without product amounts are unchanged. The phone form still accepts such a job (follow-up).
+  files 100 Gal. Jobs without product amounts are unchanged.
+  **The phone form is unchanged and still open:** it accepts such a job, and stock and the bill then use the full typed amount.
+  That is older behavior. Refusing it would change what the crew can do and what is billed, so it is Mason's decision.
 - **The notice after spraying (fixed in the database).** Migration `20270502220000_post_notice_only_sprayed_growers.sql` changes
   only who `record_job_post_notifications` picks: a customer stays only when a field they were found on has more than 0 acres
   on the filed spray record. Both screens that send it, the job page and the field invoice, get the rule. It also covers a
   job ended unsprayed. When nobody is left the server saves nothing (`NO_RECIPIENTS`) and the screen says nothing was sent.
-  Nobody is told who was not told before; access, retry key, returned shape and notices already sent are unchanged. A job with no fields keeps
-  its customer. An older record filed with 0 acres because no plan was entered also counts as not sprayed.
+  Nobody is told who was not told before; access, returned shape and notices already sent are unchanged. A same-key
+  retry returns its first answer, less anyone who does not qualify now, and logs nothing. "Nobody sprayed" is not reported to error
+  monitoring. A job with no fields keeps its customer. An older record filed with 0 acres because no plan was entered also counts as not sprayed.
   Proof: `prove-post-notice-only-sprayed-growers-real-schema.mjs`.
 - **The time sent with the date sprayed when that date is today (open).** It went to Mason under the repository's stop rule.
   The date box and `completionAcresInfo` are not changed in this round.

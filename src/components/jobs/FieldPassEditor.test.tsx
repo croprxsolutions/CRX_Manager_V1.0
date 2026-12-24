@@ -4,7 +4,7 @@ import { fireEvent, render, screen, waitFor, within } from '@testing-library/rea
 
 const rpc = vi.fn();
 const toast = vi.fn();
-const crewRead = vi.fn();
+const peopleRead = vi.fn();
 const table = (rows: unknown[]) => {
   const answer = () => Promise.resolve({ data: rows, error: null });
   return { select: () => ({ eq: answer, in: answer }) };
@@ -24,7 +24,7 @@ vi.mock('../../lib/db', () => ({
   sanitizeError: () => 'Something went wrong.',
 }));
 vi.mock('../ui/Toast', () => ({ useToast: () => ({ toast }) }));
-vi.mock('../field-app/applicatorPhoneApi', () => ({ loadCrewMemberChoices: () => crewRead() }));
+vi.mock('./passPeople', () => ({ loadPassPeople: () => peopleRead() }));
 // The kit's own calendar has its own tests; here it is a plain day box.
 vi.mock('../ui/DatePicker', () => ({ default: ({ label, value, onChange }: { label: string; value: string | null; onChange: (day: string) => void }) => (
   <label>{label}<input value={value ?? ''} onChange={(e) => onChange(e.target.value)} /></label>
@@ -58,6 +58,7 @@ const show = (over: { isAdmin?: boolean; actorId?: string } = {}) => render(
   <MemoryRouter><FieldWorkReview jobId="J1" actorId={over.actorId ?? 'u1'} isAdmin={over.isAdmin ?? true} hasUnsavedEdits={false} shownCustomerId="C1" onJobClosed={vi.fn()} onPassSaved={onPassSaved}
     applicators={[{ id: 'a1', full_name: 'Sam Spray', role: 'applicator' }, { id: 'u1', full_name: 'Olive Office', role: 'admin' }]} vehicles={[{ id: 'v1', vehicle_name: 'Rig 3' }]} /></MemoryRouter>,
 );
+const PEOPLE = { applicators: [{ id: 'a1', name: 'Sam Spray', detail: null }, { id: 'a9', name: 'Fern Former', detail: 'no longer active' }], crew: [{ id: 'm1', name: 'Casey', detail: 'Crew A' }] };
 const saveCalls = () => rpc.mock.calls.filter((c) => c[0] === 'save_field_work_pass').map((c) => c[1]);
 const dialog = () => within(screen.getByRole('dialog'));
 const openEdit = async () => { fireEvent.click(await screen.findByRole('button', { name: /^Edit pass North/ })); };
@@ -79,7 +80,7 @@ describe('changing a pass on a closed job', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     workNow = work(); usageNow = usage(); readFails = false; saves = [];
-    crewRead.mockResolvedValue([{ id: 'm1', name: 'Casey', detail: 'Crew A' }]);
+    peopleRead.mockResolvedValue(PEOPLE);
     rpc.mockImplementation(async (name: string) => {
       if (name === 'get_field_job_usage') return { data: usageNow, error: null };
       if (name === 'get_field_job_work') return readFails ? { data: null, error: { message: 'FIELD_WORK_AUTH: Sign in again.' } } : { data: workNow, error: null };
@@ -129,8 +130,8 @@ describe('changing a pass on a closed job', () => {
     expect(onPassSaved).toHaveBeenCalledTimes(1);
   });
 
-  it('an edit whose reply was lost keeps the typed numbers and its key through a failed reload, and closes once the new version shows', async () => {
-    saves = [() => { readFails = true; throw new TypeError('Failed to fetch'); }, () => { readFails = false; workNow = work({ passes: [pass({ entry_version: 4, applied_acres: 32 })] }); throw new TypeError('Failed to fetch'); }];
+  it('an edit whose reply was lost keeps the typed numbers, its key and its version until the same request is answered', async () => {
+    saves = [() => { readFails = true; throw new TypeError('Failed to fetch'); }, () => { readFails = false; workNow = work({ passes: [pass({ entry_version: 4, applied_acres: 32 })] }); throw new TypeError('Failed to fetch'); }, () => ({ data: { success: true } })];
     show();
     await openEdit();
     type('Acres sprayed', '32');
@@ -139,13 +140,46 @@ describe('changing a pass on a closed job', () => {
     expect(toast).toHaveBeenLastCalledWith('error', expect.stringMatching(/may already be saved.*cannot save it twice/));
     expect(dialog().getByLabelText('Acres sprayed')).toHaveValue(32);
     fireEvent.click(dialog().getByRole('button', { name: 'Save pass' }));
-    // The second request did land: its pass has a new version, so the form does not offer the old one again.
+    // The second request did land. The form cannot know whose new version this is, so it stays and says how to find out.
+    expect(await dialog().findByText(/^The pass in the list changed after this form was opened/)).toBeInTheDocument();
+    expect(dialog().getByLabelText('Acres sprayed')).toHaveValue(32);
+    await waitFor(() => expect(dialog().getByRole('button', { name: 'Save pass' })).toBeEnabled());
+    fireEvent.click(dialog().getByRole('button', { name: 'Save pass' }));
     await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
-    const [first, second] = saveCalls();
-    expect(second.p_idempotency_key).toBe(first.p_idempotency_key);
+    const [first, second, third] = saveCalls();
+    expect(second).toEqual(first);
+    expect(third).toEqual(first);
+    expect(first.p_expected_version).toBe(3);
   });
 
-  it("a refusal keeps the form and shows the database's words; a finished correction closes it", async () => {
+  it("someone else's save keeps the typed numbers and never sends them over the new version", async () => {
+    saves = [() => { workNow = work({ passes: [pass({ entry_version: 4, notes: 'by Bob' })] }); throw new TypeError('Failed to fetch'); },
+      () => ({ error: { message: 'FIELD_PASS_CHANGED: This pass changed on another device. Reload it.', code: 'P0001' } })];
+    show();
+    await openEdit();
+    type('Acres sprayed', '32');
+    fireEvent.click(dialog().getByRole('button', { name: 'Save pass' }));
+    expect(await dialog().findByText(/^The pass in the list changed/)).toBeInTheDocument();
+    await waitFor(() => expect(dialog().getByRole('button', { name: 'Save pass' })).toBeEnabled());
+    fireEvent.click(dialog().getByRole('button', { name: 'Save pass' }));
+    await waitFor(() => expect(toast).toHaveBeenLastCalledWith('error', 'This pass changed on another device. Reload it.'));
+    expect(dialog().getByLabelText('Acres sprayed')).toHaveValue(32);
+    expect(saveCalls().map((c) => c.p_expected_version)).toEqual([3, 3]);
+  });
+
+  it('acres left can be corrected from zero, for the correction the form was opened in; crew and answers are left out', async () => {
+    show();
+    await openEdit();
+    type(/^Acres the crew said were left/, '6');
+    expect(dialog().getByText('Before Finish, close the 6 ac left on this field as not sprayed, even if you closed them before.')).toBeInTheDocument();
+    fireEvent.click(dialog().getByRole('button', { name: 'Save pass' }));
+    await waitFor(() => expect(saveCalls()).toHaveLength(1));
+    expect(saveCalls()[0].p_pass).toMatchObject({ acres_left: '6', correction_id: 'C1' });
+    for (const key of ['crew_member_ids', 'rup_values', 'resume_note']) expect(saveCalls()[0].p_pass).not.toHaveProperty(key);
+    expect(peopleRead).not.toHaveBeenCalled();
+  });
+
+  it("a refusal keeps the form and shows the database's words, also when its correction was finished meanwhile", async () => {
     saves = [() => ({ error: { message: 'FIELD_LOAD_CHANGED: This load changed.', code: 'P0001' } }),
       () => { usageNow = usage({ open_correction_id: null }); return { error: { message: 'FIELD_WORK_JOB_CLOSED: This job is closed.', code: 'P0001' } }; }];
     show();
@@ -155,8 +189,9 @@ describe('changing a pass on a closed job', () => {
     await waitFor(() => expect(toast).toHaveBeenCalledWith('error', 'This load changed.'));
     await waitFor(() => expect(dialog().getByRole('button', { name: 'Save pass' })).toBeEnabled());
     fireEvent.click(dialog().getByRole('button', { name: 'Save pass' }));
-    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
-    expect(toast).toHaveBeenLastCalledWith('error', 'This job is closed.');
+    await waitFor(() => expect(toast).toHaveBeenLastCalledWith('error', 'This job is closed.'));
+    expect(await dialog().findByText(/^The correction this form was opened in has ended/)).toBeInTheDocument();
+    expect(dialog().getByLabelText('Gallons per acre')).toHaveValue(12);
   });
 
   it('a missed pass keeps one key after a lost reply; a changed copy is refused once, then is a new pass', async () => {
@@ -183,5 +218,62 @@ describe('changing a pass on a closed job', () => {
       crew_member_ids: ['m1'], rup_values: [{ prompt_id: 'Q1', value: '55' }], segments: [{ load_id: 'L1', sprayed_revision_id: 'V2', observed_revision_id: 'V2', applied_acres: '12' }] } });
     expect(calls[1].p_idempotency_key).toBe(calls[0].p_idempotency_key);
     expect(calls[2].p_idempotency_key).not.toBe(calls[0].p_idempotency_key);
+  });
+
+  it('an add without an answer keeps its key through another save, closing the form and leaving the job', async () => {
+    saves = [() => { throw new TypeError('Failed to fetch'); }];
+    const page = show();
+    const openAdd = async () => { fireEvent.click(await screen.findByRole('button', { name: 'Add a missed pass' })); await fillMissed(); };
+    const press = async (name: string) => {
+      await waitFor(() => expect(dialog().getByRole('button', { name })).toBeEnabled());
+      fireEvent.click(dialog().getByRole('button', { name }));
+    };
+    await openAdd();
+    await press('Add pass');
+    await waitFor(() => expect(toast).toHaveBeenLastCalledWith('error', expect.stringMatching(/may already be saved/)));
+    await press('Cancel');
+    await openEdit();
+    type('Acres sprayed', '32');
+    await press('Save pass');
+    await waitFor(() => expect(toast).toHaveBeenLastCalledWith('success', 'Pass changed.'));
+    page.unmount();
+    show();
+    await openAdd();
+    await press('Add pass');
+    await waitFor(() => expect(toast).toHaveBeenLastCalledWith('success', 'Pass added.'));
+    const adds = saveCalls().filter((c) => c.p_record_id === null);
+    expect(adds).toHaveLength(2);
+    expect(adds[1]).toEqual(adds[0]);
+  });
+
+  it('a missed pass waits for the list of people, offers former staff, and can go on without the list', async () => {
+    let answer: (people: typeof PEOPLE) => void = () => {};
+    peopleRead.mockReturnValueOnce(new Promise((resolve) => { answer = resolve; }));
+    const first = show();
+    fireEvent.click(await screen.findByRole('button', { name: 'Add a missed pass' }));
+    await fillMissed();
+    expect(dialog().getByText('Wait for the list of people to load.')).toBeInTheDocument();
+    expect(dialog().getByRole('button', { name: 'Add pass' })).toBeDisabled();
+    answer(PEOPLE);
+    await waitFor(() => expect(dialog().getByRole('button', { name: 'Add pass' })).toBeEnabled());
+    await choose(/Applicator$/, /^Fern Former · no longer active$/);
+    first.unmount();
+    peopleRead.mockRejectedValueOnce(new Error('offline'));
+    show();
+    fireEvent.click(await screen.findByRole('button', { name: 'Add a missed pass' }));
+    expect(await dialog().findByText(/^The list of people could not load/)).toBeInTheDocument();
+    await fillMissed();
+    expect(dialog().getByRole('button', { name: 'Add pass' })).toBeEnabled();
+    fireEvent.click(dialog().getByRole('button', { name: 'Try again' }));
+    expect(await dialog().findByRole('checkbox', { name: /Casey/ })).toBeInTheDocument();
+  });
+
+  it('a possible duplicate can still be edited when its details could not load', async () => {
+    // No carrier rate came back for the pass, so Keep and Remove wait.
+    workNow = work({ passes: [pass({ duplicate: true }), pass({ record_id: 'R2', duplicate: true })] });
+    show();
+    expect((await screen.findAllByText(/could not load\. Refresh before keeping or removing/)).length).toBe(2);
+    expect(screen.getAllByRole('button', { name: /^Edit pass/ })).toHaveLength(2);
+    expect(screen.queryByRole('button', { name: /^(Keep|Remove) pass/ })).not.toBeInTheDocument();
   });
 });

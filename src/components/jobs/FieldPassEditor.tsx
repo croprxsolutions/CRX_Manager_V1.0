@@ -8,18 +8,20 @@ import Input from '../ui/Input';
 import Modal from '../ui/Modal';
 import { assertRpcResult, supabaseUntyped } from '../../lib/db';
 import { todayInBusinessTz } from '../../lib/dateUtils';
-import { loadCrewMemberChoices, type CrewMemberChoice } from '../field-app/applicatorPhoneApi';
 import { tankCode } from '../field-app/tankCode';
 import { when, type FieldJobUsage } from './fieldJobUsageModel';
-import { emptyPassForm, formFromPass, passNotes, passPayload, passProblem, type PassForm } from './fieldPassDraft';
+import { emptyPassForm, formFromPass, passNotes, passPayload, passProblem, type PassForm, type WeatherForm } from './fieldPassDraft';
 import type { FieldWorkDetails, JobTank } from './fieldWorkDetails';
 import type { FieldJobWork, FieldWorkField, FieldWorkPass } from './fieldWorkReviewModel';
-import { replyOf, type Ok, type Send } from './useFieldWork';
+import { loadPassPeople, type PassPeople, type PassPerson } from './passPeople';
+import { addPassScope, replyOf, type Ok, type Send } from './useFieldWork';
 
 interface FieldPassEditorProps {
   jobId: string;
   /** The pass to change; null adds a missed one. */
   pass: FieldWorkPass | null;
+  /** The correction the form was opened in: the database refuses a save into any other. */
+  correctionId: string;
   work: FieldJobWork;
   /** null when the last read failed: the form then waits, with what was typed. */
   details: FieldWorkDetails | null;
@@ -35,6 +37,7 @@ interface FieldPassEditorProps {
 
 type Change = (change: Partial<PassForm>) => void;
 interface PartProps { form: PassForm; change: Change; busy: boolean }
+type People = PassPeople | 'loading' | 'failed';
 
 function Part({ title, children }: { title: string; children: ReactNode }) {
   return (
@@ -45,17 +48,38 @@ function Part({ title, children }: { title: string; children: ReactNode }) {
   );
 }
 
+const personLabel = (person: PassPerson) => [person.name, person.detail].filter(Boolean).join(' · ');
+
+/** Everyone a missed pass can name, former staff included. */
+function usePassPeople(needed: boolean): [People, () => void] {
+  const [people, setPeople] = useState<People>('loading');
+  const load = useCallback(() => {
+    setPeople('loading');
+    loadPassPeople().then(setPeople, () => setPeople('failed'));
+  }, []);
+  useEffect(() => { if (needed) load(); }, [needed, load]);
+  return [people, load];
+}
+
 /** Who and where: fixed on a saved pass, chosen on a missed one. */
-function WhereParts({ form, change, busy, work, applicators, fieldLabels }: PartProps & Pick<FieldPassEditorProps, 'work' | 'applicators' | 'fieldLabels'>) {
+function WhereParts({ form, change, busy, work, applicators, fieldLabels, people, onRetry }: PartProps & Pick<FieldPassEditorProps, 'work' | 'applicators' | 'fieldLabels'> & { people: People; onRetry: () => void }) {
   const fields = work.fields.filter((f) => fieldLabels.get(f.field_id)).map((f) => ({ value: f.field_id, label: fieldLabels.get(f.field_id) ?? f.field_name }));
   const hidden = work.fields.length - fields.length;
   // The database takes only someone with the applicator role as the one who sprayed.
-  const crew = applicators.filter((a) => a.role === 'applicator').map((a) => ({ value: a.id, label: a.full_name ?? 'No name' }));
+  const sprayers = typeof people === 'string'
+    ? applicators.filter((a) => a.role === 'applicator').map((a) => ({ value: a.id, label: a.full_name ?? 'No name' }))
+    : people.applicators.map((a) => ({ value: a.id, label: personLabel(a) }));
   return (
     <>
       <Dropdown label="Field" value={form.fieldId || null} onChange={(fieldId) => change({ fieldId, answers: {} })} options={fields} placeholder="Choose a field" disabled={busy}
         helper={hidden > 0 ? 'A field that shares its name with another is not listed. Close this and press Refresh.' : 'The fields on this job.'} />
-      <Dropdown label="Applicator" value={form.applicatorId || null} onChange={(applicatorId) => change({ applicatorId })} options={crew} placeholder="Choose who sprayed it" disabled={busy} />
+      <Dropdown label="Applicator" value={form.applicatorId || null} onChange={(applicatorId) => change({ applicatorId })} options={sprayers} placeholder="Choose who sprayed it" disabled={busy} />
+      {people === 'failed' && (
+        <p role="alert" className="text-sm text-red-700">
+          The list of people could not load: only active applicators can be chosen, and no ground crew can be named. You can still save.{' '}
+          <Button size="sm" variant="ghost" disabled={busy} onClick={onRetry}>Try again</Button>
+        </p>
+      )}
     </>
   );
 }
@@ -96,11 +120,11 @@ function TimeParts({ form, change, busy }: PartProps) {
   );
 }
 
-function WeatherParts({ form, change, busy }: PartProps) {
-  const box = (key: keyof PassForm['weather'], label: string, numeric = true) => (
-    <Input id={`pass-${key}`} label={label} value={form.weather[key]} disabled={busy} autoComplete="off"
+function WeatherParts({ form, change, busy, end }: PartProps & { end: 'weather' | 'endWeather' }) {
+  const box = (key: keyof WeatherForm, label: string, numeric = true) => (
+    <Input id={`pass-${end}-${key}`} label={label} value={form[end][key]} disabled={busy} autoComplete="off"
       {...(numeric ? { type: 'number', inputMode: 'decimal' as const, step: 'any' } : {})}
-      onChange={(e) => change({ weather: { ...form.weather, [key]: e.target.value } })} />
+      onChange={(e) => change({ [end]: { ...form[end], [key]: e.target.value } })} />
   );
   return (
     <div className="grid grid-cols-2 gap-3">
@@ -112,27 +136,12 @@ function WeatherParts({ form, change, busy }: PartProps) {
   );
 }
 
-/** Ground crew, from the same list the crew's own form offers. */
-function CrewParts({ form, change, busy }: PartProps) {
-  const [choices, setChoices] = useState<CrewMemberChoice[] | null>(null);
-  const [failed, setFailed] = useState(false);
-  const load = useCallback(() => {
-    setFailed(false);
-    loadCrewMemberChoices().then(setChoices, () => setFailed(true));
-  }, []);
-  useEffect(() => { load(); }, [load]);
-  if (failed) {
-    return (
-      <p role="alert" className="text-sm text-red-700">
-        The ground crew list could not load, so nobody can be named on this pass.{' '}
-        <Button size="sm" variant="ghost" disabled={busy} onClick={load}>Try again</Button>
-      </p>
-    );
-  }
-  if (!choices) return <p className="text-sm text-secondary">Loading the ground crew...</p>;
-  if (choices.length === 0) return <p className="text-sm text-secondary">No ground crew members are set up.</p>;
+function CrewParts({ form, change, busy, people }: PartProps & { people: People }) {
+  if (people === 'failed') return <p className="text-sm text-secondary">The ground crew list could not load.</p>;
+  if (people === 'loading') return <p className="text-sm text-secondary">Loading the ground crew...</p>;
+  if (people.crew.length === 0) return <p className="text-sm text-secondary">No ground crew members are set up.</p>;
   const toggle = (id: string) => change({ crewIds: form.crewIds.includes(id) ? form.crewIds.filter((x) => x !== id) : [...form.crewIds, id] });
-  return choices.map((member) => (
+  return people.crew.map((member) => (
     <label key={member.id} className="flex min-h-11 cursor-pointer items-center gap-3 text-sm text-nav-dark">
       <input type="checkbox" checked={form.crewIds.includes(member.id)} disabled={busy} onChange={() => toggle(member.id)} className="h-5 w-5 shrink-0 accent-crx-green" />
       <span>{member.name}{member.detail && <span className="text-secondary"> · {member.detail}</span>}</span>
@@ -141,11 +150,11 @@ function CrewParts({ form, change, busy }: PartProps) {
 }
 
 /** What only a missed pass needs typed; a saved pass keeps its own. */
-function MissedPassParts({ form, change, busy, field }: PartProps & { field: FieldWorkField | undefined }) {
+function MissedPassParts({ form, change, busy, field, people }: PartProps & { field: FieldWorkField | undefined; people: People }) {
   const prompts = field?.rup_prompts ?? [];
   return (
     <>
-      <Part title="Ground crew (if any)"><CrewParts form={form} change={change} busy={busy} /></Part>
+      <Part title="Ground crew (if any)"><CrewParts form={form} change={change} busy={busy} people={people} /></Part>
       {prompts.length > 0 && (
         <Part title="Restricted-use questions">
           <p className="text-sm text-secondary">Answer these when a restricted-use product was sprayed.</p>
@@ -181,28 +190,30 @@ function Notes({ notes }: { notes: string[] }) {
   );
 }
 
-export default function FieldPassEditor({ jobId, pass: opened, work, details, usage, applicators, vehicles, fieldLabels, busy, send, onClose }: FieldPassEditorProps) {
-  const [initial] = useState<PassForm>(() => (opened ? formFromPass(opened) : emptyPassForm()));
+export default function FieldPassEditor({ jobId, pass, correctionId, work, details, usage, applicators, vehicles, fieldLabels, busy, send, onClose }: FieldPassEditorProps) {
+  const [initial] = useState<PassForm>(() => (pass ? formFromPass(pass) : emptyPassForm()));
   const [form, setForm] = useState(initial);
   const change: Change = (next) => setForm((now) => ({ ...now, ...next }));
-  // The same version read again is the same pass; the newest copy is the one in the list beside it.
-  const pass = opened && (work.passes.find((p) => p.record_id === opened.record_id) ?? opened);
+  const [people, loadPeople] = usePassPeople(!pass);
   const tanks = details?.jobTanks ?? NO_TANKS;
   const source = { pass, tanks };
-  const problem = passProblem(form, source);
+  const problem = passProblem(form, source) ?? (!pass && people === 'loading' ? 'Wait for the list of people to load.' : null);
   const unchanged = JSON.stringify(form) === JSON.stringify(initial);
-  const notes = passNotes(form, source, { fields: work.fields, passes: work.passes, invoiced: usage?.invoiced ?? work.status === 'invoiced' });
+  const notes = passNotes(form, source, { fields: work.fields, passes: work.passes, invoiced: usage?.invoiced ?? work.status === 'invoiced',
+    correctionEnded: usage !== null && usage.open_correction_id !== correctionId });
   const field = work.fields.find((f) => f.field_id === form.fieldId);
   const words = passWords(pass, { applicators, fieldLabels });
 
   const save = () => {
     if (problem || unchanged) return;
-    const body = passPayload(form, source);
+    // Always the version the form was opened on: sent again after a lost reply it returns the first result, and it can never
+    // replace what someone else saved meanwhile.
+    const body = passPayload(form, source, correctionId);
     void send('save_field_work_pass', async (key) => { const r = await supabaseUntyped.rpc('save_field_work_pass',
       { p_job_id: jobId, p_pass: body, p_record_id: pass?.record_id ?? null, p_expected_version: pass?.entry_version ?? null, p_load_finished: null, p_idempotency_key: key });
       replyOf(r); return assertRpcResult<Ok>(r.data, 'save_field_work_pass'); },
       // A missed pass keeps one key until it is saved: after a lost reply, a changed copy is refused instead of added beside it.
-      pass ? ['save_field_work_pass', jobId, pass.record_id, pass.entry_version, body] : ['save_field_work_pass', jobId, 'new'],
+      pass ? ['save_field_work_pass', jobId, pass.record_id, pass.entry_version, body] : addPassScope(jobId),
       words.saved).then((ok) => { if (ok) onClose(); });
   };
   const parts = { form, change, busy };
@@ -218,16 +229,15 @@ export default function FieldPassEditor({ jobId, pass: opened, work, details, us
         </div>
       )}>
       <div className="phone-touch space-y-4">
-        {!pass && <WhereParts {...parts} work={work} applicators={applicators} fieldLabels={fieldLabels} />}
+        {!pass && <WhereParts {...parts} work={work} applicators={applicators} fieldLabels={fieldLabels} people={people} onRetry={loadPeople} />}
         <TankParts {...parts} tanks={tanks} vehicles={vehicles} />
         <Input id="pass-rate" label="Gallons per acre" type="number" inputMode="decimal" min={0} step="any" value={form.rate} disabled={busy} onChange={(e) => change({ rate: e.target.value })} />
         <TimeParts {...parts} />
         <Notes notes={notes} />
-        {pass && Number(pass.field.acres_left) > 0 && (
-          <Input id="pass-acres-left" label="Acres the crew said were left" type="number" inputMode="decimal" min={0} step="any" value={form.acresLeft} disabled={busy} onChange={(e) => change({ acresLeft: e.target.value })} />
-        )}
-        <Part title="Weather at the start"><WeatherParts {...parts} /></Part>
-        {!pass && <MissedPassParts {...parts} field={field} />}
+        <Input id="pass-acres-left" label="Acres the crew said were left (if any)" type="number" inputMode="decimal" min={0} step="any" value={form.acresLeft} disabled={busy} onChange={(e) => change({ acresLeft: e.target.value })} />
+        <Part title="Weather at the start"><WeatherParts {...parts} end="weather" /></Part>
+        <Part title="Weather at the finish"><WeatherParts {...parts} end="endWeather" /></Part>
+        {!pass && <MissedPassParts {...parts} field={field} people={people} />}
       </div>
     </Modal>
   );

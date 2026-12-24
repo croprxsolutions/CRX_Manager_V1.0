@@ -6,7 +6,7 @@ import { localSql } from './local-db';
 // Fixing a tank or a pass on a closed or invoiced field job (#3941), in a real browser. An admin corrects a tank on an
 // invoiced job from the job page; on a closed job the office changes a pass's acres, rate and day and adds a missed pass,
 // with the reply lost on both; a sales rep is offered neither on an invoiced job. Every result is read from the database.
-// The computer is set to a time zone far from Central. Invented data only; the batch switch is put back afterwards.
+// The computer is set to a time zone far from Central. Invented data only; the batch switch and the applicator's name are put back afterwards.
 // Contract: docs/plans/2026-12-24-field-closed-job-fixes-CONTRACT.md.
 const PHONE = { width: 375, height: 812 };
 const DESKTOP = { width: 1440, height: 900 };
@@ -26,13 +26,13 @@ const asUser = (actor: string, sql: string) => localSql(`BEGIN;
   COMMIT;`);
 const asOwner = (sql: string) => localSql(`BEGIN; SET LOCAL session_replication_role = replica; ${sql} COMMIT;`);
 
-interface Job { job: string; number: string; load: string; product: string; productName: string; passId: string; north: string; south: string }
+interface Job { job: string; number: string; load: string; product: string; productName: string; passId: string; north: string; south: string; crew: string }
 
 /** A closed batch job, created by the rep: 40 ac on North sprayed from one 400 gal tank holding 10 gal (100 gal left over),
  *  and 20 ac on South closed as skipped. */
 function makeClosedJob(people: { rep: string; crew: string; admin: string }, tag: string): Job {
   const id = { customer: randomUUID(), north: randomUUID(), south: randomUUID(), product: randomUUID(), rig: randomUUID(), job: randomUUID(), line: randomUUID(),
-    load: randomUUID(), crew: randomUUID() };
+    load: randomUUID(), crew: randomUUID(), member: randomUUID() };
   const productName = `Weedout ${tag}`;
   asOwner(`INSERT INTO public.customers(id,farm_name,is_active,assigned_tier) VALUES ('${id.customer}','Closed Job Farm ${tag} (invented)',true,1);
     INSERT INTO public.fields(id,customer_id,field_name,total_acres,is_active,state) VALUES ('${id.north}','${id.customer}','North ${tag}',40,true,'IA'),
@@ -41,7 +41,7 @@ function makeClosedJob(people: { rep: string; crew: string; admin: string }, tag
       VALUES ('${id.product}','${productName}','liquid','Gal','Gal','gal',5,12,13,14,true,false);
     INSERT INTO public.vehicles(id,vehicle_name,vehicle_type,status) VALUES ('${id.rig}','Closed Job Rig ${tag}','ground','active');
     INSERT INTO public.ground_crews(id,name,created_by) VALUES ('${id.crew}','Closed Job Crew ${tag}','${people.admin}');
-    INSERT INTO public.ground_crew_members(crew_id,name,is_active) VALUES ('${id.crew}','Casey ${tag}',true);`);
+    INSERT INTO public.ground_crew_members(id,crew_id,name,is_active) VALUES ('${id.member}','${id.crew}','Casey ${tag}',true);`);
   localSql(`INSERT INTO public.inventory(product_id,location,quantity_available,quantity_prebooked,quantity_on_order) VALUES ('${id.product}','Main Warehouse',1000,0,0);
     INSERT INTO public.jobs(id,job_number,customer_id,job_date,status,applicator_id,vehicle_id,total_acres,carrier_rate_gpa,created_by,season)
       VALUES ('${id.job}','CJ-${tag}','${id.customer}',current_date,'scheduled','${people.crew}','${id.rig}',60,5,'${people.rep}',public.compute_season(current_date));
@@ -52,13 +52,13 @@ function makeClosedJob(people: { rep: string; crew: string; admin: string }, tag
     '${JSON.stringify([{ product_id: id.product, amount: 10, unit: 'gal', job_id: id.job, job_chemical_id: id.line }])}'::jsonb,'mix-${id.load}') \\g /dev/null`);
   const revision = localSql(`SELECT current_revision_id FROM public.field_loads WHERE id='${id.load}';`);
   const body = { applicator_id: people.crew, vehicle_id: id.rig, field_id: id.north, carrier_rate_gpa: 5, start_at: '2026-12-08T15:00:00Z', end_at: '2026-12-08T16:30:00Z',
-    notes: 'windy corner', beginning_tach: 101.5, end_tach: 103,
+    notes: 'windy corner', beginning_tach: 101.5, end_tach: 103, crew_member_ids: [id.member],
     start_weather: { time: '09:00', temp_f: 41, wind_direction: 'NW', wind_mph: 7, humidity_pct: 55, source: 'manual' },
     segments: [{ load_id: id.load, sprayed_revision_id: revision, observed_revision_id: revision, applied_acres: 40 }] };
   asUser(people.crew, `SELECT public.save_field_work_pass('${id.job}'::uuid,'${JSON.stringify(body)}'::jsonb,NULL,NULL,NULL,'pass-${id.job}') \\g /dev/null`);
   asUser(people.rep, `SELECT public.close_field_remaining_acres('${id.job}'::uuid,'${id.south}'::uuid,20,'Thought it was skipped','acres-${id.job}') \\g /dev/null
     SELECT public.close_field_job('${id.job}'::uuid,'close-${id.job}') \\g /dev/null`);
-  return { job: id.job, number: `CJ-${tag}`, load: id.load, product: id.product, productName, north: id.north, south: id.south,
+  return { job: id.job, number: `CJ-${tag}`, load: id.load, product: id.product, productName, north: id.north, south: id.south, crew: id.crew,
     passId: localSql(`SELECT id FROM public.job_applied_records WHERE job_id='${id.job}';`) };
 }
 
@@ -74,9 +74,10 @@ function markInvoiced(j: Job, admin: string): string {
 const invoiceMark = (invoice: string) => localSql(`SELECT md5((SELECT to_jsonb(i)::text FROM public.invoices i WHERE i.id='${invoice}')
   || (SELECT string_agg(to_jsonb(it)::text,'|' ORDER BY it.id) FROM public.invoice_items it WHERE it.invoice_id='${invoice}'));`);
 const stock = (j: Job) => Number(localSql(`SELECT quantity_available FROM public.inventory WHERE product_id='${j.product}' AND location='Main Warehouse';`));
-interface Filed { number: string; day: string; acres: number; gallons: number; product: number; corrected: boolean }
+interface Filed { number: string; day: string; acres: number; gallons: number; product: number; corrected: boolean; crew: string }
 const filed = (passId: string) => JSON.parse(localSql(`SELECT jsonb_build_object('number',record_number,'day',application_date,'acres',total_acres,'gallons',total_volume,
-  'product',round((product_data->0->>'quantity')::numeric,4),'corrected',being_corrected) FROM public.application_records WHERE job_applied_record_id='${passId}';`)) as Filed;
+  'product',round((product_data->0->>'quantity')::numeric,4),'corrected',being_corrected,
+  'crew',crew_members->0->>'crew_name') FROM public.application_records WHERE job_applied_record_id='${passId}';`)) as Filed;
 
 async function signIn(browser: Browser, who: 'TEST' | 'REP'): Promise<Page> {
   const page = await (await browser.newContext()).newPage();
@@ -140,7 +141,9 @@ test('the office fixes a tank on an invoiced job, and changes and adds passes on
   const people = { admin: profile(process.env.LOCAL_TEST_EMAIL!), rep: profile(process.env.LOCAL_REP_EMAIL!), crew: profile(process.env.LOCAL_APPLICATOR_EMAIL!) };
   // The seeded logins skip the trigger that fills the people directory, which the applicator list reads: name this one again.
   const crewName = 'Test Applicator (invented)';
-  asUser(people.admin, `UPDATE public.profiles SET full_name='${crewName}' WHERE id='${people.crew}';`);
+  const nameApplicator = (name: string) => asUser(people.admin, `UPDATE public.profiles SET full_name='${name.replaceAll("'", "''")}' WHERE id='${people.crew}';`);
+  const seededName = localSql(`SELECT full_name FROM public.profiles WHERE id='${people.crew}';`);
+  nameApplicator(crewName);
   expect(localSql(`SELECT role||'|'||is_active FROM public.profile_public_view WHERE id='${people.crew}';`)).toBe('applicator|true');
   const batchSwitch = localSql(`SELECT setting_value FROM public.app_settings WHERE setting_key='field_batch_stock_enabled';`);
   const run = randomUUID().slice(0, 6).toUpperCase();
@@ -190,6 +193,9 @@ test('the office fixes a tank on an invoiced job, and changes and adds passes on
 
     // ---- A pass on a closed job: the rep who made the job changes acres, rate and day; the reply is lost ----
     const was = filed(closed.passId);
+    expect(was.crew).toBe(`Closed Job Crew ${run}-B`);
+    // The ground crew is renamed after the spraying; the record keeps the name it was filed with through the edit below.
+    localSql(`UPDATE public.ground_crews SET name=name||' (new name)' WHERE id='${closed.crew}';`);
     const stockWas = stock(closed);
     panel = await openJob(rep, closed);
     await expect(rep.getByRole('button', { name: /Edit pass|missed pass/ })).toHaveCount(0);
@@ -202,12 +208,18 @@ test('the office fixes a tank on an invoiced job, and changes and adds passes on
     await dialog.getByLabel('Gallons per acre').fill('6');
     await setDay(rep, dialog.getByRole('group', { name: 'Start day' }), '12072026');
     await expect(dialog.getByText(/its prices are taken again for that day/)).toBeVisible();
-    await expect(dialog.getByText('The weather was read for the old start time. Check it.')).toBeVisible();
+    await expect(dialog.getByText('The weather at the start was read for the old start time. Check it.')).toBeVisible();
     await shootDialog(rep, out, '03-edit-pass');
     await loseNextReply(rep);
+    const flagsRead = rep.waitForRequest(/\/rpc\/get_field_job_tank_flags/);
     await dialog.getByRole('button', { name: 'Save pass' }).click();
     await expect(rep.getByText(/the pass may already be saved/)).toBeVisible();
-    // It was saved: the form for the old version closes and the new numbers show.
+    // It was saved, but the form cannot know that: it keeps what was typed, and the same request sent again settles it.
+    await expect(dialog.getByText(/^The pass in the list changed after this form was opened/)).toBeVisible({ timeout: 20_000 });
+    await expect(dialog.getByLabel('Acres sprayed')).toHaveValue('32');
+    await flagsRead;
+    await dialog.getByRole('button', { name: 'Save pass' }).click();
+    await expect(rep.getByText('Pass changed.')).toBeVisible();
     await expect(dialog).toHaveCount(0, { timeout: 20_000 });
     await expect(panel.getByText(new RegExp(`North ${run}-B · Dec 7, 2026 · 9:00 AM–10:30 AM · 32 ac`))).toBeVisible();
     const pass = (columns: string) => localSql(`SELECT ${columns} FROM public.job_applied_records r JOIN public.job_applied_record_fields f ON f.application_record_id=r.id WHERE r.id='${closed.passId}';`);
@@ -236,8 +248,9 @@ test('the office fixes a tank on an invoiced job, and changes and adds passes on
     await dialog.getByLabel('Finish time (Central)').fill('12:05 PM');
     await dialog.getByRole('checkbox', { name: new RegExp(`Casey ${run}-B`) }).check();
     await expect(dialog.getByText(/^20 ac of this field are closed as not sprayed\./)).toBeVisible();
-    await dialog.getByLabel('Wind speed (mph)').fill('8');
-    await dialog.getByLabel('Wind direction').fill('S');
+    await dialog.getByRole('group', { name: 'Weather at the start' }).getByLabel('Wind speed (mph)').fill('8');
+    await dialog.getByRole('group', { name: 'Weather at the start' }).getByLabel('Wind direction').fill('S');
+    await dialog.getByRole('group', { name: 'Weather at the finish' }).getByLabel('Wind speed (mph)').fill('11');
     await shootDialog(rep, out, '04-missed-pass');
     await loseNextReply(rep);
     await dialog.getByRole('button', { name: 'Add pass' }).click();
@@ -261,9 +274,9 @@ test('the office fixes a tank on an invoiced job, and changes and adds passes on
     // 32 ac x 6 gal and 20 ac x 5 gal, from a 400 gal tank holding 10 gal of product.
     expect(filed(closed.passId)).toEqual({ ...was, day: '2026-12-07', acres: 32, gallons: 192, product: 4.8 });
     expect(filed(missed)).toMatchObject({ day: '2026-12-08', acres: 20, gallons: 100, product: 2.5, corrected: false });
-    expect(localSql(`SELECT start_at||'|'||end_at||'|'||start_wind_mph||'|'||start_weather_time||'|'||entry_source||'|'||(created_by='${people.rep}')||'|'||(applicator_id='${people.crew}')
+    expect(localSql(`SELECT start_at||'|'||end_at||'|'||start_wind_mph||'|'||start_weather_time||'|'||end_wind_mph||'|'||end_weather_time||'|'||entry_source||'|'||(created_by='${people.rep}')||'|'||(applicator_id='${people.crew}')
       ||'|'||(SELECT string_agg(member_name_snapshot,',') FROM public.job_applied_record_crew WHERE application_record_id=r.id) FROM public.job_applied_records r WHERE id='${missed}';`))
-      .toBe(`2026-12-08 17:15:00+00|2026-12-08 18:05:00+00|8|11:15:00|office|true|true|Casey ${run}-B`);
+      .toBe(`2026-12-08 17:15:00+00|2026-12-08 18:05:00+00|8|11:15:00|11|12:05:00|office|true|true|Casey ${run}-B`);
     expect(localSql(`SELECT status||'|'||applied_acres FROM public.jobs WHERE id='${closed.job}';`)).toBe('completed|52');
     expect(stock(closed)).toBe(stockWas);
     await rep.goto('/application-records');
@@ -271,6 +284,7 @@ test('the office fixes a tank on an invoiced job, and changes and adds passes on
     await expect(rep.getByText(was.number).first()).toBeVisible({ timeout: 20_000 });
     await rep.screenshot({ path: `${out}/06-record-book-desktop.png` });
   } finally {
+    nameApplicator(seededName);
     localSql(`UPDATE public.app_settings SET setting_value='${batchSwitch.replaceAll("'", "''")}' WHERE setting_key='field_batch_stock_enabled';`);
   }
 });

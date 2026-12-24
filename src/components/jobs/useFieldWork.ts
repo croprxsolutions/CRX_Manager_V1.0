@@ -105,6 +105,9 @@ function failureText(rpc: string, error: unknown): string {
 
 /** Records that stand alone: only their own success settles them, so their retry keys outlive other saves and leaving the job. */
 const STANDS_ALONE = new Set(['save_field_job_label_note', 'confirm_field_job_zero_price']);
+/** Scope of a pass being added. It stands alone too: nothing else says whether an add without an answer was saved. */
+export const addPassScope = (jobId: string) => ['save_field_work_pass', jobId, 'new'];
+const standsAlone = (rpc: string, scope: unknown[]) => STANDS_ALONE.has(rpc) || (rpc === 'save_field_work_pass' && scope[2] === 'new');
 const standaloneKeys = new Map<string, string>();
 
 /** Reads the job's work (and creator) and sends writes; every write reloads, so the panel shows the database's state. */
@@ -170,7 +173,7 @@ export function useFieldWork(jobId: string, actorId: string) {
   useEffect(() => { void load(); }, [load]);
 
   const send: Send = async (rpc, call, scope, done) => {
-    const alone = STANDS_ALONE.has(rpc);
+    const alone = standsAlone(rpc, scope);
     const store = alone ? standaloneKeys : keys.current;
     const id = JSON.stringify(alone ? [actorId, ...scope] : scope);
     let key = store.get(id);

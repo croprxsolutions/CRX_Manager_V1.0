@@ -20,6 +20,8 @@ export interface FieldWorkField {
   closed_acres: number;
   acres_left: number;
   reported_acres_left: number;
+  /** The field's state; blank means its restricted-use questions are unknown. */
+  state?: string | null;
   /** The restricted-use questions of the field's state. */
   rup_prompts?: { prompt_id: string; label: string | null }[];
 }

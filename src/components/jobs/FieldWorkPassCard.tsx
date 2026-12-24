@@ -38,15 +38,29 @@ interface PassActionsProps {
 
 export function PassActions({ pass, number, label, busy, canRemove, canRestore, comparison, fieldKnown, onReview, onRemove, onLink, onEdit }: PassActionsProps) {
   const removed = pass.review_decision === 'removed';
+  // A look-alike that waits can still be corrected: a wrong day may be all that makes it look alike.
+  const edit = onEdit && <Button size="sm" variant="secondary" disabled={busy} aria-label={`Edit pass ${label}`} onClick={onEdit}>Edit pass</Button>;
   // Choosing between look-alike passes needs their tanks and rates on screen; without them, hold the choice.
   if (comparison?.state === 'missing') {
-    return <p className="mt-2 text-sm text-nav-dark">Tank details, gallons per acre or crew could not load. Refresh before keeping or removing this pass.</p>;
+    return (
+      <div className="mt-2 space-y-2">
+        <p className="text-sm text-nav-dark">Tank details, gallons per acre or crew could not load. Refresh before keeping or removing this pass.</p>
+        {edit}
+      </div>
+    );
   }
   // A pass on a field that shares its name with another cannot be acted on until the two can be told apart.
   if (!fieldKnown) {
     return <p className="mt-2 text-sm text-nav-dark">This field has the same name as another. Refresh to tell them apart before changing this pass.</p>;
   }
-  if (comparison?.state === 'held') return <p className="mt-2 text-sm text-nav-dark">{heldText(number, comparison.overlong)}</p>;
+  if (comparison?.state === 'held') {
+    return (
+      <div className="mt-2 space-y-2">
+        <p className="text-sm text-nav-dark">{heldText(number, comparison.overlong)}</p>
+        {edit}
+      </div>
+    );
+  }
   // Close refuses this pass while it counts, so Keep would settle nothing; Remove is its only useful decision.
   if (comparison?.state === 'removeOnly') {
     return (

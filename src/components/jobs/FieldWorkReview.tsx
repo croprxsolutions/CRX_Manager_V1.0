@@ -418,8 +418,8 @@ function UsageSections({ reading, error, work, rights, isAdmin, names, rigName, 
 }
 
 /** The pass form, while one is open. */
-function PassForm({ pending, work, ...rest }: Omit<ComponentProps<typeof FieldPassEditor>, 'pass' | 'work'> & { pending: Pending | null; work: FieldJobWork | null }) {
-  return work && pending?.kind === 'pass' ? <FieldPassEditor pass={pending.pass} work={work} {...rest} /> : null;
+function PassForm({ pending, work, ...rest }: Omit<ComponentProps<typeof FieldPassEditor>, 'pass' | 'work' | 'correctionId'> & { pending: Pending | null; work: FieldJobWork | null }) {
+  return work && pending?.kind === 'pass' ? <FieldPassEditor pass={pending.pass} correctionId={pending.correctionId} work={work} {...rest} /> : null;
 }
 
 export default function FieldWorkReview({ jobId, actorId, applicators, vehicles, isAdmin, hasUnsavedEdits, shownCustomerId, onJobClosed, onPassSaved }: FieldWorkReviewProps) {
@@ -431,18 +431,16 @@ export default function FieldWorkReview({ jobId, actorId, applicators, vehicles,
   useEffect(() => {
     if (hasUnsavedEdits) setPending((p) => (p?.kind === 'close' || p?.kind === 'unsprayed' ? null : p));
   }, [hasUnsavedEdits]);
-  // A pass that changed (or vanished) since its dialog opened withdraws it: resending the old version only fails. So does a
-  // correction that ended while its pass form was open; a failed usage read leaves the form as typed.
+  // A pass that changed (or vanished) since its dialog opened withdraws it: resending the old version only fails. The pass
+  // form stays with what was typed: only its own save closes it, and the database refuses an old version or correction.
   useEffect(() => {
     if (!work) return;
     setPending((p) => {
-      if (p?.kind !== 'remove' && p?.kind !== 'link' && p?.kind !== 'pass') return p;
-      if (p.kind === 'pass' && reading && reading.usage.open_correction_id !== p.correctionId) return null;
-      if (!p.pass) return p;
-      const now = work.passes.find((x) => x.record_id === p.pass?.record_id);
+      if (p?.kind !== 'remove' && p?.kind !== 'link') return p;
+      const now = work.passes.find((x) => x.record_id === p.pass.record_id);
       return now && now.entry_version === p.pass.entry_version ? p : null;
     });
-  }, [work, reading]);
+  }, [work]);
 
   /** Close re-reads first, so the confirmation describes the work as it is now, not as the page first loaded it. */
   const openClose = async () => {

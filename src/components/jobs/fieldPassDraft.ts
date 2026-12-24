@@ -1,11 +1,14 @@
 // The office's form for one pass on a closed job being corrected: what it starts from, what is wrong with it, and what is
-// sent. save_field_work_pass replaces the whole pass, so an edit sends back everything the form does not show exactly as it
-// was read. Contract: docs/plans/2026-12-24-field-closed-job-fixes-CONTRACT.md.
+// sent. save_field_work_pass replaces the whole pass, so an edit sends back what the form does not show exactly as it was
+// read; crew, restricted-use answers, resume note and an untouched acres left are left out, and the database keeps the saved
+// ones. Contract: docs/plans/2026-12-24-field-closed-job-fixes-CONTRACT.md.
 import { fromDate, parseDate, Time, toCalendarDate, toCalendarDateTime, toZoned } from '@internationalized/date';
 import { BUSINESS_TIMEZONE } from '../../lib/dateUtils';
 import { when } from './fieldJobUsageModel';
 import type { JobTank } from './fieldWorkDetails';
 import { acres, type FieldWorkField, type FieldWorkPass, type PassWeather } from './fieldWorkReviewModel';
+
+export interface WeatherForm { wind_mph: string; wind_direction: string; temp_f: string; humidity_pct: string }
 
 export interface PassForm {
   fieldId: string;
@@ -17,8 +20,10 @@ export interface PassForm {
   startTime: string;
   endDay: string | null;
   endTime: string;
-  weather: { wind_mph: string; wind_direction: string; temp_f: string; humidity_pct: string };
+  weather: WeatherForm;
+  endWeather: WeatherForm;
   acresLeft: string;
+  /** Ground crew of a pass being added. */
   crewIds: string[];
   /** Restricted-use answers of a pass being added, by question. */
   answers: Record<string, string>;
@@ -50,14 +55,18 @@ export function readClock(value: string): { hour: number; minute: number } | nul
   return full ? { hour: Number(full[1]), minute: Number(full[2]) } : null;
 }
 
-/** The moment a Central day and clock time mean: null for a time the clocks skipped, the first of a time they repeated. */
-export function centralInstant(day: string | null, time: string): string | null {
+/** The moment a Central day and clock time mean: null for a time the clocks skipped. A time they repeated means the first. */
+export function centralInstant(day: string | null, time: string, repeated: 'earlier' | 'later' = 'earlier'): string | null {
   const at = readClock(time);
   if (!day || !at) return null;
   const local = toCalendarDateTime(parseDate(day), new Time(at.hour, at.minute));
-  const zoned = toZoned(local, BUSINESS_TIMEZONE, 'earlier');
+  const zoned = toZoned(local, BUSINESS_TIMEZONE, repeated);
   return toCalendarDateTime(zoned).compare(local) === 0 ? zoned.toAbsoluteString() : null;
 }
+
+const weatherForm = (w: PassWeather | null | undefined): WeatherForm => ({
+  wind_mph: text(w?.wind_mph), wind_direction: text(w?.wind_direction), temp_f: text(w?.temp_f), humidity_pct: text(w?.humidity_pct),
+});
 
 export function formFromPass(pass: FieldWorkPass): PassForm {
   const start = centralParts(pass.start_at);
@@ -75,12 +84,10 @@ export function formFromPass(pass: FieldWorkPass): PassForm {
     startTime: start.time,
     endDay: end.day ?? startDay,
     endTime: end.time,
-    weather: {
-      wind_mph: text(pass.start_weather?.wind_mph), wind_direction: text(pass.start_weather?.wind_direction),
-      temp_f: text(pass.start_weather?.temp_f), humidity_pct: text(pass.start_weather?.humidity_pct),
-    },
+    weather: weatherForm(pass.start_weather),
+    endWeather: weatherForm(pass.end_weather),
     acresLeft: text(pass.field.acres_left),
-    crewIds: pass.crew_member_ids ?? [],
+    crewIds: [],
     answers: {},
     note: pass.notes ?? '',
   };
@@ -88,7 +95,7 @@ export function formFromPass(pass: FieldWorkPass): PassForm {
 
 export const emptyPassForm = (): PassForm => ({
   fieldId: '', applicatorId: '', tanks: [{ loadId: '', sprayed: null, acres: '' }], rate: '', startDay: null, startTime: '', endDay: null, endTime: '',
-  weather: { wind_mph: '', wind_direction: '', temp_f: '', humidity_pct: '' }, acresLeft: '', crewIds: [], answers: {}, note: '',
+  weather: weatherForm(null), endWeather: weatherForm(null), acresLeft: '', crewIds: [], answers: {}, note: '',
 });
 
 const savedRate = (pass: FieldWorkPass) => (Number(pass.carrier_rate_gpa) > 0 ? text(pass.carrier_rate_gpa) : '');
@@ -104,7 +111,10 @@ function momentOf(form: PassForm, pass: FieldWorkPass | null, end: 'start' | 'en
   return saved && was.day === day && was.time === time.trim() ? saved : centralInstant(day, time);
 }
 
-const weatherChanged = (form: PassForm, pass: FieldWorkPass) => JSON.stringify(form.weather) !== JSON.stringify(formFromPass(pass).weather);
+const weatherAt = (form: PassForm, pass: FieldWorkPass | null, end: 'start' | 'end') => (end === 'start'
+  ? { typed: form.weather, saved: pass?.start_weather } : { typed: form.endWeather, saved: pass?.end_weather });
+const isBlank = (typed: WeatherForm) => Object.values(typed).every((v) => !v.trim());
+const isSaved = (typed: WeatherForm, saved: PassWeather | null | undefined) => JSON.stringify(typed) === JSON.stringify(weatherForm(saved));
 
 function timeProblem(form: PassForm, pass: FieldWorkPass | null): string | null {
   if (!form.startDay) return 'Choose the day it started.';
@@ -118,7 +128,7 @@ function timeProblem(form: PassForm, pass: FieldWorkPass | null): string | null 
   return new Date(end).getTime() > Date.now() ? 'The finish time is in the future.' : null;
 }
 
-function weatherProblem({ weather: w }: PassForm): string | null {
+function weatherProblem(w: WeatherForm): string | null {
   if (w.wind_mph.trim() && !isNumber(w.wind_mph)) return 'Enter the wind speed as a number.';
   if (w.temp_f.trim() && !isNumber(w.temp_f.trim().replace(/^-/, ''))) return 'Enter the temperature as a number.';
   return w.humidity_pct.trim() && !(isNumber(w.humidity_pct) && Number(w.humidity_pct) <= 100) ? 'Enter the humidity from 0 to 100.' : null;
@@ -135,18 +145,70 @@ export function passProblem(form: PassForm, { pass, tanks }: PassSource): string
   const time = timeProblem(form, pass);
   if (time) return time;
   if (form.acresLeft.trim() && !isNumber(form.acresLeft)) return 'Enter the acres left as a number.';
-  return weatherProblem(form);
+  return weatherProblem(form.weather) ?? weatherProblem(form.endWeather);
 }
 
-interface JobNow { fields: FieldWorkField[]; passes: FieldWorkPass[]; invoiced: boolean }
+/** The job as last read. `correctionEnded`: the correction the form was opened in is no longer the open one. */
+interface JobNow { fields: FieldWorkField[]; passes: FieldWorkPass[]; invoiced: boolean; correctionEnded: boolean }
+type Note = string | false | null | undefined;
+
+const counts = (pass: FieldWorkPass) => pass.review_decision !== 'removed';
 
 /** Other counted passes on this field and day: the database asks to keep or remove a repeat, so say so first. */
 function repeatNote(form: PassForm, pass: FieldWorkPass | null, day: string | null, passes: FieldWorkPass[]): string | null {
-  const same = passes.filter((p) => p !== pass && p.review_decision !== 'removed' && Number(p.applied_acres) > 0
+  const same = passes.filter((p) => p.record_id !== pass?.record_id && counts(p) && Number(p.applied_acres) > 0
     && p.field.field_id !== null && p.field.field_id === form.fieldId && p.spray_date === day);
   if (same.length === 0) return null;
   const listed = same.map((p) => `pass ${passes.indexOf(p) + 1}, ${acres(p.applied_acres)}`).join('; ');
   return `Already in the list on this field and day: ${listed}. You will be asked to keep or remove a repeat.`;
+}
+
+/** The form was opened on something that has moved on since. */
+function staleNotes(pass: FieldWorkPass | null, job: JobNow): Note[] {
+  const now = pass && job.passes.find((p) => p.record_id === pass.record_id);
+  return [
+    now && now.entry_version !== pass.entry_version
+      && 'The pass in the list changed after this form was opened. If that was your own save, press Save pass again to confirm it. If not, close this and edit the pass as it is now.',
+    job.correctionEnded && 'The correction this form was opened in has ended, so a new save will be refused. Close this and start again.',
+  ];
+}
+
+/** The acres beside the plan, and the acres left that Finish will ask about. */
+function acresNotes(form: PassForm, pass: FieldWorkPass | null, start: string | null, field: FieldWorkField, passes: FieldWorkPass[]): Note[] {
+  const others = passes.filter((p) => p.record_id !== pass?.record_id && counts(p) && p.field.field_id === field.field_id);
+  const room = Math.max(0, field.planned_acres - field.closed_acres - others.reduce((sum, p) => sum + Number(p.applied_acres ?? 0), 0));
+  // Only a field with planned acres has a plan to compare with. A tenth of an acre is rounding, not a mistake.
+  const over = field.planned_acres > 0 && formAcres(form) > room + 0.1;
+  // Finish goes by the field's last pass, and any save of it counts as a newer report than an earlier closure.
+  const last = !others.some((p) => p.start_at && start && new Date(p.start_at).getTime() > new Date(start).getTime());
+  return [
+    over && `This is more than the ${acres(room)} the plan has left on this field.`,
+    over && field.closed_acres > 0 && `${acres(field.closed_acres)} of this field are closed as not sprayed. If they were sprayed, change the closed acres too.`,
+    last && isPositive(form.acresLeft) && `Before Finish, close the ${acres(Number(form.acresLeft))} left on this field as not sprayed${field.closed_acres > 0 ? ', even if you closed them before' : ''}.`,
+  ];
+}
+
+/** Answers stay optional (Mason 2026-12-06), so a blank one is said, not refused. An edit keeps the saved answers. */
+function answerNote(form: PassForm, field: FieldWorkField): Note {
+  const prompts = field.rup_prompts ?? [];
+  if (prompts.length === 0) return !field.state && 'This field has no state on file, so its restricted-use questions are unknown. If a restricted-use product was sprayed, set the field\'s state first.';
+  return prompts.some((p) => !form.answers[p.prompt_id]?.trim()) && 'A restricted-use question is blank. That is fine unless a restricted-use product was sprayed.';
+}
+
+function timeNotes(form: PassForm, pass: FieldWorkPass | null): Note[] {
+  const moved = (end: 'start' | 'end') => {
+    const { typed, saved } = weatherAt(form, pass, end);
+    return pass && momentOf(form, pass, end) !== pass[`${end}_at`] && isSaved(typed, saved) && !isBlank(typed);
+  };
+  const twice = ([['start', form.startDay, form.startTime], ['end', form.endDay, form.endTime]] as const).find(([end, day, time]) => {
+    const first = centralInstant(day, time);
+    return first !== centralInstant(day, time, 'later') && momentOf(form, pass, end) === first;
+  });
+  return [
+    twice && `The clocks went back that night, so ${twice[2].trim()} came twice. The first one is saved.`,
+    moved('start') && 'The weather at the start was read for the old start time. Check it.',
+    moved('end') && 'The weather at the finish was read for the old finish time. Check it.',
+  ];
 }
 
 /** What the office should know before saving. None of these stops the save. */
@@ -154,70 +216,67 @@ export function passNotes(form: PassForm, { pass, tanks }: PassSource, job: JobN
   const start = momentOf(form, pass, 'start');
   const day = centralParts(start).day;
   const field = job.fields.find((f) => f.field_id === form.fieldId);
-  const left = field ? field.acres_left + Number(pass?.applied_acres ?? 0) : 0;
   const mixedLater = form.tanks.map((tank) => tanks.get(tank.loadId)?.confirmedAt)
     .find((at) => at && start && new Date(start).getTime() < new Date(at).getTime());
-  const weatherKept = pass && start !== pass.start_at && !weatherChanged(form, pass) && Object.values(form.weather).some((v) => v.trim());
-  // Only a field with planned acres has a plan to compare with. A tenth of an acre is rounding, not a mistake.
-  const over = field !== undefined && field.planned_acres > 0 && formAcres(form) > left + 0.1;
-  const notes = [
-    over && `This is more than the ${acres(left)} the plan has left on this field.`,
-    over && field.closed_acres > 0 && `${acres(field.closed_acres)} of this field are closed as not sprayed. If they were sprayed, change the closed acres too.`,
+  const notes: Note[] = [
+    ...staleNotes(pass, job),
+    ...(field ? acresNotes(form, pass, start, field, job.passes) : []),
     mixedLater && `The start is before the tank was recorded as mixed (${when(mixedLater)}).`,
     day && repeatNote(form, pass, day, job.passes),
-    weatherKept && 'The weather was read for the old start time. Check it.',
+    ...timeNotes(form, pass),
+    !pass && field && answerNote(form, field),
     job.invoiced && 'The invoice does not change.',
     !job.invoiced && day && day !== pass?.spray_date && 'If this changes the job\'s first spray day, its prices are taken again for that day.',
   ];
   return notes.filter((note): note is string => Boolean(note));
 }
 
-function startWeather(form: PassForm, pass: FieldWorkPass | null, start: string): PassWeather | null {
-  if (pass && !weatherChanged(form, pass)) return pass.start_weather ?? null;
-  const w = form.weather;
-  if (!Object.values(w).some((v) => v.trim())) return null;
-  const at = fromDate(new Date(start), BUSINESS_TIMEZONE);
+/** Weather left alone goes back as it was read; typed weather carries the pass's own time (none when no finish is known). */
+function weatherSent(form: PassForm, pass: FieldWorkPass | null, end: 'start' | 'end'): PassWeather | null {
+  const { typed: w, saved } = weatherAt(form, pass, end);
+  if (pass && isSaved(w, saved)) return saved ?? null;
+  if (isBlank(w)) return null;
+  const moment = momentOf(form, pass, end);
+  const at = moment ? fromDate(new Date(moment), BUSINESS_TIMEZONE) : null;
   return {
-    time: `${String(at.hour).padStart(2, '0')}:${String(at.minute).padStart(2, '0')}`,
+    time: at && `${String(at.hour).padStart(2, '0')}:${String(at.minute).padStart(2, '0')}`,
     temp_f: orNull(w.temp_f), wind_direction: orNull(w.wind_direction), wind_mph: orNull(w.wind_mph), humidity_pct: orNull(w.humidity_pct), source: 'manual',
   };
 }
 
-/** What only an edit carries: everything the form does not show, exactly as it was read. */
+/** What only an edit carries: what the form does not show and the database would clear, exactly as it was read. */
 const keptFrom = (pass: FieldWorkPass) => ({
   vehicle_id: pass.vehicle_id,
-  resume_note: pass.field.resume_note,
   extra_field_note: pass.field.extra_field_note,
   notes: pass.notes,
-  rup_values: (pass.field.rup_values ?? []).map(({ prompt_id, product_id, value }) => ({ prompt_id, product_id, value })),
-  end_weather: pass.end_weather ?? null,
   beginning_tach: pass.beginning_tach ?? null,
   end_tach: pass.end_tach ?? null,
 });
 
-/** The pass as save_field_work_pass takes it. Call only while passProblem is null. */
-export function passPayload(form: PassForm, { pass, tanks }: PassSource) {
-  const start = momentOf(form, pass, 'start') ?? '';
+/** The pass as save_field_work_pass takes it, for the correction the form was opened in. Call only while passProblem is null. */
+export function passPayload(form: PassForm, { pass, tanks }: PassSource, correctionId: string) {
   return {
+    correction_id: correctionId,
     applicator_id: form.applicatorId,
     field_id: form.fieldId,
-    start_at: start,
+    start_at: momentOf(form, pass, 'start') ?? '',
     end_at: form.endTime.trim() === '' ? null : momentOf(form, pass, 'end'),
-    acres_left: orNull(form.acresLeft),
+    ...(pass && text(pass.field.acres_left) === form.acresLeft.trim() ? {} : { acres_left: orNull(form.acresLeft) }),
     // Left out, the database keeps the saved rate to its last decimal.
     ...(pass && savedRate(pass) === form.rate.trim() ? {} : { carrier_rate_gpa: form.rate.trim() }),
-    crew_member_ids: form.crewIds,
     segments: form.tanks.map((tank) => ({
       load_id: tank.loadId,
       sprayed_revision_id: tank.sprayed ?? tanks.get(tank.loadId)?.revisionId,
       observed_revision_id: tanks.get(tank.loadId)?.revisionId,
       applied_acres: tank.acres.trim(),
     })),
-    start_weather: startWeather(form, pass, start),
+    start_weather: weatherSent(form, pass, 'start'),
+    end_weather: weatherSent(form, pass, 'end'),
     ...(pass ? keptFrom(pass) : {
       // The rig that carried the tank, as the crew's own form files it.
       vehicle_id: tanks.get(form.tanks[0].loadId)?.vehicleId ?? null,
       notes: orNull(form.note),
+      crew_member_ids: form.crewIds,
       rup_values: Object.entries(form.answers).filter(([, value]) => value.trim()).map(([prompt_id, value]) => ({ prompt_id, value: value.trim() })),
     }),
   };

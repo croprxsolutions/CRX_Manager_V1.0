@@ -178,7 +178,7 @@ for (const role of ['admin', 'sales_rep']) {
     setRole(role);
     await newJob(page);
     await page.getByRole('button', { name: 'Select Recipe' }).click();
-    await page.getByLabel('Select recipe').selectOption({ label: recipeName });
+    await page.getByLabel('Select recipe', { exact: true }).selectOption({ label: recipeName });
     await page.getByRole('button', { name: 'Load Recipe' }).click();
     await expect(price(page)).toHaveValue('27.00');
     await expect(page.getByLabel(/^Cost \$\//)).toHaveCount(role === 'admin' ? 1 : 0);

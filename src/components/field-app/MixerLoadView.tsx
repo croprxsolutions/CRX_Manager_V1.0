@@ -19,6 +19,8 @@ interface MixerLoadViewProps {
   backLabel: string;
   onBack: () => void;
   onCorrect: (reason: string, inputs: LoadInputRequest[]) => void;
+  /** Calls `close` when it is safe to drop the typed correction. */
+  onCancelCorrection: (close: () => void) => void;
   onLeftover: (disposition: LeftoverDisposition, gallons: number) => void;
 }
 
@@ -68,7 +70,7 @@ function LeftoverEntry({ again, saving, onLeftover }: { again: boolean; saving: 
 }
 
 /** One confirmed load: what is in it, its flags, and the two changes a mixer may make (correct, leftover). */
-export default function MixerLoadView({ load, products, warehouses, saving, leftoverMayBeOld, backLabel, onBack, onCorrect, onLeftover }: MixerLoadViewProps) {
+export default function MixerLoadView({ load, products, warehouses, saving, leftoverMayBeOld, backLabel, onBack, onCorrect, onCancelCorrection, onLeftover }: MixerLoadViewProps) {
   const inputs = currentInputs(load);
   const [correcting, setCorrecting] = useState(false);
 
@@ -118,7 +120,7 @@ export default function MixerLoadView({ load, products, warehouses, saving, left
       )}
 
       {correcting ? (
-        <MixerCorrectionForm load={load} products={products} warehouses={warehouses} saving={saving} onCancel={() => setCorrecting(false)} onCorrect={onCorrect} />
+        <MixerCorrectionForm load={load} products={products} warehouses={warehouses} saving={saving} onCancel={() => onCancelCorrection(() => setCorrecting(false))} onCorrect={onCorrect} />
       ) : (
         <div className="flex flex-wrap gap-3">
           <Button variant="secondary" size="lg" onClick={onBack} disabled={saving}>{backLabel}</Button>

@@ -328,6 +328,62 @@ describe('MixerTablet correction save', () => {
     expect(api.correctLoad.mock.calls[1]).toEqual(api.correctLoad.mock.calls[0]);
     expect(await screen.findByText(/^4 gal · Main Warehouse/)).toBeVisible();
   });
+
+  const adjuvant = { ...input, product_id: 'p-2', product_name: 'Adjuvant', amount: 4, originating_job_chemical_id: 'line-2' };
+  /** Corrects 10 to `amount`; the reply is lost. */
+  async function loseReply(amount: string) {
+    toast.mockClear();
+    api.correctLoad.mockReset();
+    api.loadMixableJobs.mockResolvedValue([job('j-1', 40)]);
+    api.loadRecipe.mockResolvedValue([line('j-1')]);
+    api.loadFieldLoad.mockResolvedValue(saved('r-1', [input]));
+    api.correctLoad.mockRejectedValueOnce(new TypeError('Failed to fetch'));
+    render(<MemoryRouter initialEntries={[`/mixer?load=${loadId}`]}><MixerTablet /></MemoryRouter>);
+    fireEvent.click(await screen.findByRole('button', { name: 'Correct load' }));
+    await submit(amount);
+    await waitFor(() => expect(toast).toHaveBeenCalledWith('error', expect.stringMatching(/may not have been saved/)));
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Cancel correction' })).toBeEnabled());
+  }
+  async function submit(amount: string) {
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Save correction' })).toBeEnabled());
+    fireEvent.change(screen.getAllByLabelText('Tank amount')[0], { target: { value: amount } });
+    fireEvent.change(screen.getByLabelText('Reason for the correction'), { target: { value: `Really ${amount}` } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save correction' }));
+  }
+
+  it('cancelling after a lost reply shows the correction that did save, and the next one starts from it with a new key', async () => {
+    await loseReply('9');
+    api.loadFieldLoad.mockResolvedValue(saved('r-2', [{ ...input, amount: 9 }, adjuvant]));
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel correction' }));
+    expect(await screen.findByText(/^9 gal · Main Warehouse/)).toBeVisible();
+    expect(toast).toHaveBeenCalledWith('info', expect.stringMatching(/changed since you opened it, maybe by your earlier correction/));
+    api.correctLoad.mockResolvedValue(saved('r-3', [{ ...input, amount: 8 }, adjuvant]));
+    fireEvent.click(screen.getByRole('button', { name: 'Correct load' }));
+    await submit('8');
+    await waitFor(() => expect(api.correctLoad).toHaveBeenCalledTimes(2));
+    expect(api.correctLoad.mock.calls[1][1]).toBe('r-2');
+    expect(api.correctLoad.mock.calls[1][4]).not.toBe(api.correctLoad.mock.calls[0][4]);
+  });
+
+  it('cancelling after a lost reply that did not save says so and keeps the key, so a late save and a new one cannot both count', async () => {
+    await loseReply('9');
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel correction' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Correct load' }));
+    expect(toast).toHaveBeenCalledWith('info', 'No correction was saved on this tank since you opened it.');
+    api.correctLoad.mockRejectedValueOnce(new Error('IDEMPOTENCY_INTENT_MISMATCH: key was used for another request'));
+    await submit('8');
+    await waitFor(() => expect(toast).toHaveBeenCalledWith('error', 'Your earlier correction of this tank was saved, so this one was not. Tap Cancel correction to see the tank as it is now.'));
+    expect(api.correctLoad.mock.calls[1][4]).toBe(api.correctLoad.mock.calls[0][4]);
+    expect(screen.getAllByLabelText('Tank amount')[0]).toHaveValue('8');
+  });
+
+  it('keeps the form open when the tank cannot be read again after a lost reply', async () => {
+    await loseReply('9');
+    api.loadFieldLoad.mockRejectedValue(new TypeError('Failed to fetch'));
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel correction' }));
+    await waitFor(() => expect(toast).toHaveBeenCalledWith('error', expect.stringMatching(/Could not check whether the correction was saved/)));
+    expect(screen.getAllByLabelText('Tank amount')[0]).toHaveValue('9');
+  });
 });
 
 describe('MixerTablet across tabs of one login', () => {

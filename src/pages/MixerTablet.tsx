@@ -122,7 +122,37 @@ function OperatorMixer({ profileId }: { profileId?: string }) {
       correctKeys.resetKeyFor(scope);
       await afterLoadChange(load.load_id, isLoad(result) ? result : null, 'Load corrected. Stock was adjusted to match.');
     } catch (error) {
-      toast('error', mixerErrorMessage(error, 'The correction may not have been saved. Tap Save correction again; it will not be counted twice.'));
+      const said = String((error as { message?: unknown } | null)?.message ?? '');
+      // The key is only refused once an earlier request with it has saved.
+      if (/^IDEMPOTENCY_(INTENT|ARGUMENT)_MISMATCH/.test(said)) toast('error', 'Your earlier correction of this tank was saved, so this one was not. Tap Cancel correction to see the tank as it is now.');
+      else if (/^This load has changed/.test(said)) toast('error', 'This load has changed since you opened it, so nothing was saved. Tap Cancel correction to see the tank as it is now.');
+      else toast('error', mixerErrorMessage(error, 'The correction may not have been saved. Tap Save correction again; it will not be counted twice.'));
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  /**
+   * A save without a clear answer keeps its key. Leaving the form then reads the tank again: a correction that did save is
+   * shown, never lost or entered twice. If it has not saved, the key stays, so a late one and a new one cannot both count.
+   */
+  async function cancelCorrection(load: FieldLoad, close: () => void) {
+    if (!correctKeys.hasKeyFor(`${load.load_id}:${load.current_revision_id}`)) {
+      close();
+      return;
+    }
+    setSaving(true);
+    try {
+      const now = await loadFieldLoad(load.load_id);
+      if (now.current_revision_id === load.current_revision_id) {
+        close();
+        toast('info', 'No correction was saved on this tank since you opened it.');
+      } else {
+        setView({ kind: 'load', load: now });
+        toast('info', 'This tank has changed since you opened it, maybe by your earlier correction. Check it before correcting it again.');
+      }
+    } catch (error) {
+      toast('error', mixerErrorMessage(error, 'Could not check whether the correction was saved, so it is still open. Try again.'));
     } finally {
       setSaving(false);
     }
@@ -191,6 +221,7 @@ function OperatorMixer({ profileId }: { profileId?: string }) {
           backLabel={linkedJob && view.load.load_id === linkedLoad ? 'Back to the job' : 'Back to jobs'}
           onBack={() => back(view.load.load_id)}
           onCorrect={(reason, inputs) => void correct(view.load, reason, inputs)}
+          onCancelCorrection={(close) => void cancelCorrection(view.load, close)}
           onLeftover={(disposition, gallons) => void leftover(view.load, disposition, gallons)}
         />
       )}

@@ -28,6 +28,7 @@ Read in the newest bodies: `correct_field_load` (`20270502010000`), `_field_load
 4. **The plan must be readable** before a product outside it can be saved, because the form cannot tell otherwise. "Try again" rereads it. On a closed job the office's correction reads the job's lines directly, which its login already may.
 5. **CRX stock beside the customer's own jug already on the saved tank** stays stopped until Mason decides.
 6. **Nothing typed is lost** when a save is refused or gets no reply. The retry sends the same key, and the message says the save may have gone through and is safe to repeat.
+7. **Cancelling after a save with no clear answer** reads the tank again. If the earlier correction saved, the tank as it is now is shown and the next correction starts from it. If not, the form closes, says so, and keeps the key for that tank revision, so a late save and a new one cannot both count. If the tank cannot be read, the form stays open with what was typed.
 
 ## Left out
 

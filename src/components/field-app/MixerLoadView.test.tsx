@@ -26,7 +26,7 @@ const planLine: RecipeLine = {
 };
 
 function open(shown = load) {
-  render(<MixerLoadView load={shown} products={[]} warehouses={[{ id: 'w-main', name: 'Main Warehouse' }]} saving={false} leftoverMayBeOld={false} backLabel="Back to jobs" onBack={() => {}} onCorrect={() => {}} onLeftover={() => {}} />);
+  render(<MixerLoadView load={shown} products={[]} warehouses={[{ id: 'w-main', name: 'Main Warehouse' }]} saving={false} leftoverMayBeOld={false} backLabel="Back to jobs" onBack={() => {}} onCorrect={() => {}} onCancelCorrection={(close) => close()} onLeftover={() => {}} />);
   fireEvent.click(screen.getByRole('button', { name: /correct load/i }));
 }
 

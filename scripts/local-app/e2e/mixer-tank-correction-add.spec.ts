@@ -208,6 +208,27 @@ test('a tank correction adds a product that was left off', async ({ page }, info
   await saved(page);
   expect(stock(loadB)).toBe('Herbicide -10.000 Main Warehouse; Herbicide +10.000 Main Warehouse; Booster -6.000 Main Warehouse');
 
+  // 5b. A save whose reply is lost, then Cancel: the tank is read again and shows what did save; the next correction starts from it.
+  await correct(page, loadB, 'Booster was 7');
+  await row(page, 'Booster').getByLabel('Tank amount').fill('7');
+  await page.route(CORRECT, async (route) => {
+    expect((await route.fetch()).ok()).toBe(true);
+    await route.abort('connectionreset');
+  }, { times: 1 });
+  await saveCorrection(page);
+  await expect(page.getByText(/The correction may not have been saved/)).toBeVisible({ timeout: 20_000 });
+  await page.getByRole('button', { name: 'Cancel correction' }).click();
+  await expect(page.getByText('7 gal · Main Warehouse')).toBeVisible({ timeout: 20_000 });
+  const before = Number(revisions(loadB));
+  await page.getByRole('button', { name: 'Correct load' }).click();
+  await expect(page.getByRole('button', { name: 'Add a product' })).toBeEnabled({ timeout: 20_000 });
+  await row(page, 'Booster').getByLabel('Tank amount').fill('6');
+  await page.getByLabel('Reason for the correction').fill('No, 6');
+  await saveCorrection(page);
+  await saved(page);
+  expect(Number(revisions(loadB))).toBe(before + 1);
+  expect(stock(loadB)).toMatch(/; Booster -6\.000 Main Warehouse; Booster -1\.000 Main Warehouse; Booster \+1\.000 Main Warehouse$/);
+
   // 6. The job closed and the office opened a correction on it: the planned product still shows with its own source.
   localSql(`BEGIN; SET LOCAL session_replication_role = replica;
     UPDATE public.jobs SET status = 'completed', completed_at = now() WHERE id = ${id('j2')};

@@ -5,9 +5,9 @@ name: CI -- Lint, Type Check, Test, Build
 
 on:
   push:
-    branches: [main, staging]
+    branches: [main, staging, Dev]
   pull_request:
-    branches: [main, staging]
+    branches: [main, staging, Dev]
     types: [opened, reopened, synchronize, ready_for_review, edited]
 
 # Supersede stale runs only for the same pull request. Every listed PR event,

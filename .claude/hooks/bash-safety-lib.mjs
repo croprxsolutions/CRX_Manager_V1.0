@@ -567,6 +567,9 @@ function prFlagValue(args, long, short) {
   return value;
 }
 const branchName = (value) => String(value).replace(/^refs\/heads\//, "");
+// Where a PR may open: `staging`, or `Dev` for field work kept out of staging (Max and Mason, 2026-12-23).
+// GitHub branch names are case-sensitive, so `dev` is refused.
+const OPEN_PR_BASES = new Set(["staging", "Dev"]);
 // A REST field naming the PR's base: `-f base=x`, `--field=base=x`, `-fbase=x`.
 const REST_BASE_FIELD_RE = /^(?:--(?:raw-)?field=|-[fF])?base=(.*)$/;
 function currentGitBranch(cwd) {
@@ -610,8 +613,8 @@ function checkPrBaseText(text, cwd, branchOf) {
       const method = prFlagValue(words.slice(ghIndex + 2), "--method", "-X");
       if (method !== null && method.toUpperCase() === "GET") continue;
       const bases = words.map((word) => REST_BASE_FIELD_RE.exec(word)?.[1]).filter((value) => value !== undefined);
-      if (words.some((word) => word === "--input" || word.startsWith("--input=")) || bases.some((value) => branchName(value) !== "staging")) {
-        return "Blocked a raw `gh api …/pulls` call that sets a PR's target branch to something other than `staging`. Use `gh pr create --base staging` (a hotfix: `--base main --head hotfix/<name>`).";
+      if (words.some((word) => word === "--input" || word.startsWith("--input=")) || bases.some((value) => !OPEN_PR_BASES.has(branchName(value)))) {
+        return "Blocked a raw `gh api …/pulls` call that sets a PR's target branch to something other than `staging` or `Dev`. Use `gh pr create --base staging` (field work: `--base Dev`; a hotfix: `--base main --head hotfix/<name>`).";
       }
       continue;
     }
@@ -622,17 +625,17 @@ function checkPrBaseText(text, cwd, branchOf) {
     const args = words.slice(prIndex + 2);
     if (args.includes("--help") || args.includes("-h")) continue;
     const base = prFlagValue(args, "--base", "-B");
-    // A shell-expanded value (`$BASE`) is not "staging" or "main", so it is refused below.
-    if (base !== null && branchName(base) === "staging") continue;
+    // A shell-expanded value (`$BASE`) is not a known branch, so it is refused below.
+    if (base !== null && OPEN_PR_BASES.has(branchName(base))) continue;
     if (sub === "edit") {
       if (base === null) continue;
-      return "Blocked moving a PR onto a branch other than `staging`. Staging-first: feature PRs target `staging`; a hotfix opens straight into `main` from `hotfix/<name>` (AGENTS.md, ship.md › Staging).";
+      return "Blocked moving a PR onto a branch other than `staging` or `Dev`. Feature PRs target `staging`; field work targets `Dev`; a hotfix opens straight into `main` from `hotfix/<name>` (AGENTS.md, ship.md › Staging).";
     }
     if (base === null || base === "") {
-      return "Blocked `gh pr create` with no `--base`: GitHub's default branch is `main`, so it would open into `main`. Add `--base staging` (a hotfix uses `--base main --head hotfix/<name>`).";
+      return "Blocked `gh pr create` with no `--base`: GitHub's default branch is `main`, so it would open into `main`. Add `--base staging` (field work: `--base Dev`; a hotfix uses `--base main --head hotfix/<name>`).";
     }
     if (branchName(base) !== "main") {
-      return `Blocked a PR into \`${base}\`. Staging-first: PRs open into \`staging\`, or into \`main\` from a \`hotfix/<name>\` branch.`;
+      return `Blocked a PR into \`${base}\`. PRs open into \`staging\`, into \`Dev\` (field work), or into \`main\` from a \`hotfix/<name>\` branch.`;
     }
     const explicitHead = prFlagValue(args, "--head", "-H");
     const head = explicitHead !== null ? explicitHead.replace(/^[^:]+:/, "") : (changesFolder ? "" : branchOf(cwd));

@@ -101,12 +101,21 @@ export function collect({ fetch = true, cwd = process.cwd() } = {}) {
   const add = (path, source) => { const stamp = stampOf(path); if (stamp) seen.push({ stamp, source }); };
 
   if (fetch) run("git", ["fetch", "--quiet", "origin", "+refs/heads/main:refs/remotes/origin/main", "+refs/heads/staging:refs/remotes/origin/staging"]);
+  // Dev holds field work kept out of staging. It is optional, so a repository without it still gets a stamp.
+  const devLive = fetch
+    ? run("git", ["ls-remote", "--heads", "origin", "refs/heads/Dev"]).trim() !== ""
+    : spawnSync("git", ["rev-parse", "--verify", "--quiet", "refs/remotes/origin/Dev"], { cwd }).status === 0;
+  if (fetch && devLive) run("git", ["fetch", "--quiet", "origin", "+refs/heads/Dev:refs/remotes/origin/Dev"]);
   const mainFiles = run("git", ["ls-tree", "-r", "--name-only", "origin/main", `${DIR}/`]).split("\n").map((p) => p.trim()).filter(Boolean);
   for (const p of mainFiles) add(p, "origin/main");
   const onMain = new Set(mainFiles);
   const waiting = [];
   for (const p of run("git", ["ls-tree", "-r", "--name-only", "origin/staging", `${DIR}/`]).split("\n").map((x) => x.trim())) {
     if (p && !onMain.has(p)) { add(p, "origin/staging"); const st = stampOf(p); if (st) waiting.push(st); }
+  }
+  // Seen, so staging never reuses a Dev stamp. Not "origin/": Dev has not landed, so it never forces a restamp.
+  if (devLive) for (const p of run("git", ["ls-tree", "-r", "--name-only", "refs/remotes/origin/Dev", `${DIR}/`]).split("\n").map((x) => x.trim())) {
+    if (p && !onMain.has(p)) add(p, "Dev branch");
   }
 
   for (const wt of parseWorktreePorcelain(run("git", ["worktree", "list", "--porcelain"]))) {

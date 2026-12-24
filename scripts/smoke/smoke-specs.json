@@ -3055,6 +3055,24 @@
         "idempotency",
         "regression"
       ]
+    },
+    "job_split_one_writer": {
+      "chain": "smoke-job-split-one-writer.sql",
+      "container_prover": "prove-field-billing-before-invoices-real-schema.mjs",
+      "description": "REQUIRES 20270502230000. save_job is the only writer of a job's payer split: it stores a new split and a changed one, a signed-in admin's direct insert, update and delete of job_field_shares are refused, no write policy is left, and reading still works. Self-seeding, terminal rollback. The prover adds the rep and service roles, the ready list's nothing-to-bill and too-large-line answers, the refused matching split, the $0-only usage change, the quantity decision's kept key, every preview compared before and after, timing and undo.",
+      "covers": [
+        "save_job",
+        "job_field_shares",
+        "choose_field_job_billing",
+        "decide_field_job_product",
+        "field_job_billing_ready",
+        "finish_field_job_correction"
+      ],
+      "area": [
+        "billing",
+        "security",
+        "regression"
+      ]
     }
   }
 }

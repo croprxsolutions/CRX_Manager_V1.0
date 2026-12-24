@@ -1525,7 +1525,10 @@ export async function prove({ H, say, CASES, SQL, HASH, CANDIDATE, REVERSE, spaw
   pass(J27.job, J27.fields[0], 10, [[L27, 10]]);
   close(J27.job);
   const c27 = call(ADMIN, startExpr(J27.job), 'start 27');
-  call(ADMIN, correctExpr(L27, [{ product: P27, amount: 0, job: J27.job, line: J27.lines[0] }]), 'empty tank');
+  const emptied27 = rpc(ADMIN, correctExpr(L27, [{ product: P27, amount: 0, job: J27.job, line: J27.lines[0] }]));
+  // With 20270503090000 on top the tank fix itself is refused, so the tank is emptied as a fixture; Finish keeps its own check.
+  if (refused(emptied27, 'FIELD_LOAD_CORRECTION_EMPTY')) psql(`BEGIN; SET LOCAL session_replication_role=replica; UPDATE public.field_load_inputs SET input_amount=0,stock_amount=0 WHERE revision_id='${revision(L27)}'; COMMIT;`);
+  else assert.ok(emptied27.startsWith('ok|'), `empty tank: ${emptied27}`);
   const empty27 = rpc(ADMIN, finishExpr(J27.job, c27.correction_id));
   caseResult(27, 'Finish refuses a sprayed pass whose tank now holds no product', 'FIELD_JOB_CLOSE_PRODUCTS_EMPTY',
     empty27.split(':')[0].split('|').at(-1), refused(empty27, 'FIELD_JOB_CLOSE_PRODUCTS_EMPTY'));

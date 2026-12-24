@@ -4665,6 +4665,8 @@ export interface FieldJobAcreClosure {
   reason: string;
   closed_by: string;
   closed_at: string;
+  /** The field's latest pass when it was closed. NULL: no pass then, or closed before 20270503090000. */
+  settled_report: { record_id: string; applied_acres: number; acres_left: number } | null;
   created_at: string;
   updated_at: string;
 }
@@ -4777,6 +4779,8 @@ export interface FieldJobFieldAcres {
   field_id: string;
   extra_payer_id: string | null;
   acres: number;
+  /** Who pays for them, in acres. Absent on a correction from before 20270503090000. */
+  payers?: { customer_id: string; product_acres: number; application_acres: number }[];
 }
 
 export interface FieldJobPassState {

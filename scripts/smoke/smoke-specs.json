@@ -3074,6 +3074,29 @@
         "security",
         "regression"
       ]
+    },
+    "field_before_stock_switch": {
+      "chain": "smoke-field-before-stock-switch.sql",
+      "container_only": true,
+      "container_prover": "prove-field-before-stock-switch-real-schema.mjs",
+      "description": "REQUIRES 20270503090000. One batch job, sprayed and closed: acres the office closed stay closed when the pass is saved again with the same report, a completed job's price is refused and its notes save, and its sprayed tank cannot be corrected to no product, with no stock moved. Self-seeding, terminal rollback. The prover adds every rule before and after, an ordinary job's rows and cents, all roles, retries, two waiting sessions and the undo.",
+      "covers": [
+        "save_job",
+        "correct_field_load",
+        "finish_field_job_correction",
+        "close_field_remaining_acres",
+        "close_field_job",
+        "get_field_job_work",
+        "get_field_job_usage",
+        "set_application_record_lots",
+        "get_lot_application_trace",
+        "field_job_acre_closures"
+      ],
+      "area": [
+        "inventory",
+        "billing",
+        "regression"
+      ]
     }
   }
 }

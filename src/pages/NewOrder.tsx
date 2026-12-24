@@ -1515,9 +1515,9 @@ export default function NewOrder() {
                   {item.product_id && (
                     <QuotePriceNote quote={quoteFor({ productId: item.product_id, unitSize: item.unit_size })}
                       chargedCents={lineCents(item.price_per_unit)} productName={item.product_name}
-                      lineKey={JSON.stringify([customerId, item._key, item.product_id, item.unit_size])}
+                      lineKey={JSON.stringify([customerId, item._key, item.product_id, item.unit_size, priceLater])}
                       recheck={() => recheckQuote({ productId: item.product_id, unitSize: item.unit_size })}
-                      onUse={(cents) => typePrice(item, cents / 100)} disabled={saving} />
+                      onUse={(cents) => typePrice(item, cents / 100)} disabled={saving || priceLater} />
                   )}
 
                   {!isFieldStaff && item.product_id && item.quantity > 0 && (

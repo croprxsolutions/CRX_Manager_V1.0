@@ -224,6 +224,7 @@ describe('NewOrder price mismatch (T1.4)', () => {
     ['the unit is changed to qt', () => fireEvent.change(screen.getByPlaceholderText('e.g., 2.5 gal'), { target: { value: 'qt' } })],
     ['another customer is chosen', () => fireEvent.click(screen.getByRole('button', { name: 'Pick another customer' }))],
     ['a price is typed', () => fireEvent.change(screen.getByRole('spinbutton', { name: 'Price per unit' }), { target: { value: '9' } })],
+    ['"price later" is switched on (N-b)', () => fireEvent.click(screen.getByRole('checkbox', { name: /Ship now, price later/ }))],
   ])('I1: Use pressed, then %s before the answer: the late $8.50 is never written on the line', async (_what, change) => {
     renderWithDraft(7.25);
     await screen.findByText('Quoted $8.50 on Q-1042; this line $7.25', undefined, { timeout: 3000 });

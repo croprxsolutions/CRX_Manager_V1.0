@@ -144,4 +144,15 @@ describe('QuotePriceNote', () => {
     expect(first).not.toHaveBeenCalled();
     expect(second).toHaveBeenCalledWith(850);
   });
+
+  it('a price field that turned read-only (saving, price later) while the check ran: the answer is dropped', async () => {
+    const onUse = vi.fn();
+    let answer!: (q: QuotePriceForLine) => void;
+    const recheck = () => new Promise<QuotePriceForLine | null>((r) => { answer = r; });
+    const { rerender } = render(<QuotePriceNote quote={quote()} chargedCents={725} lineKey="k1" productName="X" recheck={recheck} onUse={onUse} />);
+    fireEvent.click(screen.getByRole('button', { name: /Use the quoted/ }));
+    rerender(<QuotePriceNote quote={quote()} chargedCents={725} lineKey="k1" productName="X" recheck={recheck} onUse={onUse} disabled />);
+    await act(async () => { answer(quote()); });
+    expect(onUse).not.toHaveBeenCalled();
+  });
 });

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { AlertTriangle, Info } from 'lucide-react';
 import { formatCents } from '../../lib/money';
 import { compareToQuote, quotePriceNote, type QuotePriceForLine } from '../../lib/quotePriceMismatch';
@@ -41,8 +41,9 @@ export default function QuotePriceNote({ quote, chargedCents, productName, lineK
   const mounted = useRef(true);
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
   // The line as it is now, for the answer to a press: its write goes through the page's newest onUse (I1).
-  const latest = useRef({ lineKey, chargedCents, onUse });
-  useEffect(() => { latest.current = { lineKey, chargedCents, onUse }; });
+  // Updated before paint, so no frame sees the old line's key or handler.
+  const latest = useRef({ lineKey, chargedCents, onUse, disabled });
+  useLayoutEffect(() => { latest.current = { lineKey, chargedCents, onUse, disabled }; });
 
   async function use(pressed: number) {
     const at = { lineKey, chargedCents };
@@ -50,8 +51,9 @@ export default function QuotePriceNote({ quote, chargedCents, productName, lineK
     setMessage(null);
     try {
       const fresh = await recheck();
-      // Another line, or a price typed meanwhile: the answer is dropped; that line's note comes from its own lookup.
-      if (!mounted.current || latest.current.lineKey !== at.lineKey || latest.current.chargedCents !== at.chargedCents) return;
+      // Another line, a price typed meanwhile, or a price field no longer editable (saving, price later): the answer
+      // is dropped; that line's note comes from its own lookup.
+      if (!mounted.current || latest.current.disabled || latest.current.lineKey !== at.lineKey || latest.current.chargedCents !== at.chargedCents) return;
       const apply = latest.current.onUse;
       if (fresh?.comparable && fresh.price_cents === pressed) apply(pressed);
       else setMessage({ text: CHANGED, forCents: chargedCents });

@@ -46,4 +46,10 @@ describe('ApplicationServiceBillingFields', () => {
     rerender(<ApplicationServiceBillingFields {...props} outsideVendorAvailable={false} activeVendors={null} vendorListFailed />);
     expect(screen.getByText(/Couldn't load outside companies/)).toBeInTheDocument();
   });
+
+  it('shows no ticked box for an answer it could not read', () => {
+    render(<ApplicationServiceBillingFields {...props} billingAvailable={false} outsideVendorAvailable={false} />);
+    expect(screen.queryByRole('checkbox')).toBeNull();
+    expect(screen.getByText('CRX bills the customer for this service: could not load')).toBeInTheDocument();
+  });
 });

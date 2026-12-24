@@ -9,6 +9,8 @@ export type CarrierRateOrigin = 'rig_default' | 'manual' | 'loaded' | null;
 export interface VehicleCarrierDefaultRead {
   available: boolean;
   defaultGpa: number | null;
+  /** True when the rig is no longer active, whatever a vehicle list read earlier says. */
+  retired?: boolean;
 }
 
 export interface CarrierRateDefaultResult {
@@ -27,7 +29,7 @@ export async function loadVehicleCarrierDefault(vehicleId: string): Promise<Vehi
   try {
     const { data, error } = await supabaseUntyped
       .from('vehicles')
-      .select(DEFAULT_CARRIER_COLUMN)
+      .select(`${DEFAULT_CARRIER_COLUMN}, status`)
       .eq('id', vehicleId)
       .maybeSingle();
     const row = record(data);
@@ -36,43 +38,32 @@ export async function loadVehicleCarrierDefault(vehicleId: string): Promise<Vehi
     }
     const value = row[DEFAULT_CARRIER_COLUMN];
     const defaultGpa = typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : null;
-    return { available: true, defaultGpa };
+    return { available: true, defaultGpa, retired: row.status !== 'active' };
   } catch {
     return { available: false, defaultGpa: null };
   }
 }
 
 /** `available: false` means the lookup failed, which is not the same as a service with no rig. */
-export type ServiceRigRead = { available: true; rigId: string | null } | { available: false };
+export type ServiceRigRead = { available: true; rig: { id: string; name: string } | null } | { available: false };
 
-/** The rig a job gets from an application service. */
+/** The rig the database gives a job from this service: only an active service's active rig, as in its trigger. */
 export async function loadApplicationServiceRig(serviceId: string): Promise<ServiceRigRead> {
   try {
     const { data, error } = await supabaseUntyped
       .from('application_services')
-      .select('vehicle_id, is_active')
+      .select('is_active, vehicle:vehicles(id, vehicle_name, status)')
       .eq('id', serviceId)
       .maybeSingle();
     const row = record(data);
     if (error || !row || typeof row.is_active !== 'boolean') return { available: false };
-    // A retired service fills no rig, as in the database trigger.
-    return { available: true, rigId: row.is_active && typeof row.vehicle_id === 'string' ? row.vehicle_id : null };
+    const rig = record(row.vehicle);
+    return {
+      available: true,
+      rig: row.is_active && rig?.status === 'active' ? { id: String(rig.id), name: String(rig.vehicle_name) } : null,
+    };
   } catch {
     return { available: false };
-  }
-}
-
-/** Whether a rig is still in use, read again at save time. The vehicle list on screen may be hours old. */
-export async function checkRigStillActive(vehicleId: string): Promise<'active' | 'retired' | 'unknown'> {
-  try {
-    const { data, error } = await supabaseUntyped.from('vehicles').select('status').eq('id', vehicleId).maybeSingle();
-    if (error) return 'unknown';
-    if (data === null) return 'retired';
-    const status = record(data)?.status;
-    if (typeof status !== 'string') return 'unknown';
-    return status === 'active' ? 'active' : 'retired';
-  } catch {
-    return 'unknown';
   }
 }
 

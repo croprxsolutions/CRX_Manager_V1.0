@@ -7,7 +7,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { createMemoryRouter, RouterProvider } from 'react-router-dom';
 
-type Reply = { available: true; rigId: string | null } | { available: false };
+type Reply = { available: true; rig: { id: string; name: string } | null } | { available: false };
 
 const H = vi.hoisted(() => ({
   profile: { id: 'rep-1', role: 'admin', full_name: 'Invented User', denied_pages: [] as string[] },
@@ -17,7 +17,7 @@ const H = vi.hoisted(() => ({
   navigate: vi.fn(),
   serviceRig: vi.fn(),
   carrierDefault: vi.fn(),
-  rigState: vi.fn(),
+  billing: vi.fn(),
 }));
 
 vi.mock('../lib/db', async (orig) => ({
@@ -31,11 +31,10 @@ vi.mock('../lib/vehicleCarrierDefaults', async (orig) => ({
   ...(await (orig() as Promise<Record<string, unknown>>)),
   loadApplicationServiceRig: H.serviceRig,
   loadVehicleCarrierDefault: H.carrierDefault,
-  checkRigStillActive: H.rigState,
 }));
 vi.mock('../lib/jobServiceBillingSummary', async (orig) => ({
   ...(await (orig() as Promise<Record<string, unknown>>)),
-  loadApplicationServiceBilling: vi.fn().mockResolvedValue({ available: false, billing: null }),
+  loadApplicationServiceBilling: H.billing,
 }));
 vi.mock('../lib/jobSourcedFrom', async (orig) => ({
   ...(await (orig() as Promise<Record<string, unknown>>)),
@@ -79,7 +78,8 @@ const savedJob = (overrides: Record<string, unknown> = {}) => ({
 });
 let job = savedJob();
 
-const rig = (rigId: string | null): Reply => ({ available: true, rigId });
+const RIG_NAMES: Record<string, string> = { 'rig-1': 'Rig One', 'rig-2': 'Rig Two', 'rig-new': 'Rig New' };
+const rig = (id: string | null): Reply => ({ available: true, rig: id ? { id, name: RIG_NAMES[id] } : null });
 const failed: Reply = { available: false };
 function later<T>() {
   let resolve!: (value: T) => void;
@@ -109,7 +109,7 @@ beforeEach(() => {
   job = savedJob();
   H.serviceRig.mockImplementation(async (id: string) => rig(id === 'svc-1' ? 'rig-1' : 'rig-2'));
   H.carrierDefault.mockResolvedValue({ available: true, defaultGpa: 15 });
-  H.rigState.mockResolvedValue('active');
+  H.billing.mockResolvedValue({ available: false, billing: null });
   H.rpc.mockImplementation(async (name: string) => ({
     data: name === 'save_job' ? { job_id: 'job-a' }
       : name === 'job_edit_version' ? { rev: '1', core: 'v1', dispatches: [] }
@@ -118,7 +118,11 @@ beforeEach(() => {
   }));
   H.from.mockImplementation((table: string) => chain(
     table === 'jobs' ? job
-      : table === 'customers' ? [{ id: 'cust-1', farm_name: 'Invented Farm', default_application_service_id: null }]
+      : table === 'customers' ? [
+        { id: 'cust-1', farm_name: 'Invented Farm', default_application_service_id: null },
+        { id: 'cust-2', farm_name: 'Invented Farm Two', default_application_service_id: 'svc-1' },
+        { id: 'cust-3', farm_name: 'Invented Farm Three', default_application_service_id: 'svc-1' },
+      ]
         : table === 'vehicles' ? [
           { id: 'rig-1', vehicle_name: 'Rig One', vehicle_type: 'ground', status: 'active' },
           { id: 'rig-2', vehicle_name: 'Rig Two', vehicle_type: 'ground', status: 'active' },
@@ -187,8 +191,9 @@ describe('a cleared vehicle or carrier rate stays cleared', () => {
     await pick(service(), 'svc-1');
     await pick(vehicle(), 'rig-2');
     await pick(vehicle(), '');
-    // Still unknown whether the save fills it, so Save waits.
-    expect(screen.getByRole('button', { name: /^Save Job/ })).toBeDisabled();
+    // A slow look-up never holds Save here: it says what may happen instead.
+    expect(screen.getByText(/^Checking which vehicle goes with this service/)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /^Save Job/ })).toBeEnabled();
 
     await act(async () => { reply.resolve(rig('rig-1')); });
     expect(await screen.findByText(WILL_FILL)).toBeInTheDocument();
@@ -244,7 +249,7 @@ describe('a cleared vehicle or carrier rate stays cleared', () => {
   });
 
   it('names nothing when the service has no vehicle, or one that is no longer active', async () => {
-    H.serviceRig.mockImplementation(async (id: string) => rig(id === 'svc-1' ? null : 'rig-retired'));
+    H.serviceRig.mockResolvedValue(rig(null));
     open();
     await ready();
     for (const id of ['svc-1', 'svc-2']) {
@@ -257,57 +262,93 @@ describe('a cleared vehicle or carrier rate stays cleared', () => {
   });
 });
 
-describe('a vehicle retired after the page read its list', () => {
-  it('saves nothing, takes the prefilled vehicle and its rate off, and names it', async () => {
-    H.rigState.mockResolvedValue('retired');
+describe('each choice gets its own look-up', () => {
+  it.each([
+    ['clearing the service', ''],
+    ['another service', 'svc-2'],
+  ])("never fills a vehicle from an earlier answer after %s", async (_name, between) => {
     open();
     await ready();
-    await pick(picker('Customer *'), 'cust-1');
     await pick(service(), 'svc-1');
-    await waitFor(() => expect(carrierRate().value).toBe('15'));
-    await save();
+    await waitFor(() => expect(vehicle().value).toBe('rig-1'));
+    await pick(service(), between);
 
-    expect(H.toast).toHaveBeenCalledWith('error', 'Rig One is no longer active, so it was taken off this job. Nothing was saved. Pick another vehicle, or leave it empty, then save again.');
-    expect(saves()).toHaveLength(0);
-    await waitFor(() => expect(vehicle().value).toBe(''));
-    expect(carrierRate().value).toBe('');
-    expect(screen.queryByRole('option', { name: /Rig One/ })).toBeNull();
-    expect(screen.queryByText(WILL_FILL)).toBeNull();
-
-    // Nothing is stuck: the next save goes through without it.
-    await save();
-    await waitFor(() => expect(saves()).toHaveLength(1));
-    expect(saves()[0]).toMatchObject({ vehicle_id: null });
+    // An admin moves the service to another vehicle meanwhile.
+    const reply = later<Reply>();
+    H.serviceRig.mockReturnValue(reply.promise);
+    await pick(service(), 'svc-1');
+    expect(vehicle().value).not.toBe('rig-1');
+    expect(screen.getByText(/^Looking up the vehicle for this service\. Save waits for it/)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /^Save Job/ })).toBeDisabled();
+    await act(async () => { reply.resolve(rig('rig-2')); });
+    await waitFor(() => expect(vehicle().value).toBe('rig-2'));
   });
 
-  it('saves nothing when the check itself fails, and keeps the form', async () => {
-    H.rigState.mockResolvedValueOnce('unknown');
+  it('names a vehicle that became active after the page read its list, because the save will add it', async () => {
+    H.serviceRig.mockResolvedValue(rig('rig-new'));
+    open();
+    await ready();
+    await pick(service(), 'svc-1');
+    expect(await screen.findByText(/^Saving will put Rig New on this job/)).toBeInTheDocument();
+    expect(vehicle().value).toBe('');
+  });
+});
+
+describe('a chosen vehicle', () => {
+  it('that is no longer active gets a warning, and the save is not stopped', async () => {
+    H.carrierDefault.mockResolvedValue({ available: true, defaultGpa: 15, retired: true });
     open();
     await ready();
     await pick(picker('Customer *'), 'cust-1');
     await pick(vehicle(), 'rig-1');
-    await waitFor(() => expect(carrierRate().value).toBe('15'));
-    await save();
-    expect(H.toast).toHaveBeenCalledWith('error', 'Could not check that the vehicle is still in use. Nothing was saved. Try saving again.');
-    expect(saves()).toHaveLength(0);
-    expect(vehicle().value).toBe('rig-1');
-
+    expect(await screen.findByText('Rig One is no longer active. Pick another vehicle, or save with it if that is right.')).toBeInTheDocument();
     await save();
     await waitFor(() => expect(saves()).toHaveLength(1));
     expect(saves()[0]).toMatchObject({ vehicle_id: 'rig-1' });
   });
 
-  it('does not check, or drop, a vehicle that was already saved on the job', async () => {
-    H.rigState.mockResolvedValue('retired');
+  it('already saved on the job gets no warning', async () => {
+    H.carrierDefault.mockResolvedValue({ available: true, defaultGpa: 15, retired: true });
     job = savedJob({ vehicle_id: 'rig-1' });
     open('/jobs/job-a');
     await ready();
-    await waitFor(() => expect(vehicle().value).toBe('rig-1'));
-    await save();
-    await waitFor(() => expect(saves()).toHaveLength(1));
-    expect(saves()[0]).toMatchObject({ vehicle_id: 'rig-1' });
-    expect(H.rigState).not.toHaveBeenCalled();
+    await waitFor(() => expect(H.carrierDefault).toHaveBeenCalledWith('rig-1'));
+    expect(screen.queryByText(/is no longer active/)).toBeNull();
   });
+
+  const RATE_FAILED = "Couldn't load this rig's default rate — enter it by hand.";
+  it('on a saved job says when its normal carrier rate could not be read, until a rate is typed', async () => {
+    H.carrierDefault.mockResolvedValue({ available: false, defaultGpa: null });
+    open('/jobs/job-a');
+    await ready();
+    await pick(vehicle(), 'rig-1');
+    expect(await screen.findByText(RATE_FAILED)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Save Changes' })).toBeEnabled();
+    fireEvent.change(carrierRate(), { target: { value: '12' } });
+    expect(screen.queryByText(RATE_FAILED)).toBeNull();
+  });
+
+  it('says nothing about a failed rate when the job keeps its own rate', async () => {
+    H.carrierDefault.mockResolvedValue({ available: false, defaultGpa: null });
+    job = savedJob({ carrier_rate_gpa: 9 });
+    open('/jobs/job-a');
+    await ready();
+    await waitFor(() => expect(carrierRate().value).toBe('9'));
+    await pick(vehicle(), 'rig-1');
+    await waitFor(() => expect(H.carrierDefault).toHaveBeenCalled());
+    expect(screen.queryByText(RATE_FAILED)).toBeNull();
+  });
+});
+
+it('keeps the billing summary when two customers share a default service', async () => {
+  H.billing.mockResolvedValue({ available: true, billing: { billsCustomer: true, outsideVendorId: null, outsideCompanyName: null } });
+  open();
+  await ready();
+  await pick(picker('Customer *'), 'cust-2');
+  expect(await screen.findByText('Billed by CRX: Yes')).toBeInTheDocument();
+  await pick(picker('Customer *'), 'cust-3');
+  await waitFor(() => expect(vehicle().value).toBe('rig-1'));
+  expect(screen.getByText('Billed by CRX: Yes')).toBeInTheDocument();
 });
 
 describe("another rep's job", () => {
@@ -336,5 +377,13 @@ describe("another rep's job", () => {
     await ready();
     expect(service()).toBeEnabled();
     expect(screen.queryByText(REASON)).toBeNull();
+  });
+
+  it('names the saved service even after it was retired', async () => {
+    H.profile.role = 'sales_rep';
+    job = savedJob({ created_by: 'rep-2', application_service_id: 'svc-old', application_service: { name: 'Old Airplane' } });
+    open('/jobs/job-a');
+    await ready();
+    expect(service()).toHaveDisplayValue('Old Airplane (no longer active)');
   });
 });

@@ -35,11 +35,12 @@ export default function ApplicationServiceBillingFields({
   return (
     <>
       <div className="space-y-2">
-        <label className="flex items-center gap-2 text-sm font-medium text-nav-dark">
+        {!billingAvailable && <p className="text-sm font-medium text-nav-dark">CRX bills the customer for this service: could not load</p>}
+        {billingAvailable && <label className="flex items-center gap-2 text-sm font-medium text-nav-dark">
           {/* Locked: the database refuses "not billed" until invoices skip the fee (Mason, 2026-12-06). */}
           <input type="checkbox" checked={billsCustomer} disabled readOnly aria-describedby="bills-customer-reason" />
           CRX bills the customer for this service
-        </label>
+        </label>}
         <p id="bills-customer-reason" className="text-sm text-secondary">
           {billingAvailable
             ? 'Locked on for now: every invoice still charges the service fee, so a service cannot be marked as not billed yet. Acres are always logged.'

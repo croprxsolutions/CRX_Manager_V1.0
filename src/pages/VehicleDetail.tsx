@@ -13,7 +13,7 @@ import { sanitizeError, supabase, checkMutationResult } from '../lib/db';
 import { Sentry } from '../lib/sentry';
 import type { Vehicle, VehicleType, VehicleStatus } from '../types';
 import { toSentryError } from '../lib/sentryError';
-import { loadVehicleCarrierDefault } from '../lib/vehicleCarrierDefaults';
+import { loadVehicleCarrierDefault, VEHICLE_CARRIER_DEFAULT_DB_READY } from '../lib/vehicleCarrierDefaults';
 import { loaderNumberError } from '../components/jobs/jobMassEdit';
 
 const CATEGORY_SUGGESTIONS = ['Sprayer', 'Tender', 'Spreader', 'Drone', 'Other'];
@@ -52,6 +52,9 @@ export default function VehicleDetail() {
   const [saving, setSaving] = useState(false);
   // A rate that could not be read is not a blank rate: the field locks and the save leaves it alone.
   const [carrierRateKnown, setCarrierRateKnown] = useState(true);
+  const carrierRateInputRef = useRef<HTMLInputElement>(null);
+  // The rate as last read or saved. Only a rate the user changed is sent, so another tab's newer rate survives.
+  const savedCarrierRateRef = useRef('');
   const [isDirty, setIsDirty] = useState(false);
   const initialLoadDone = useRef(false);
   // initialLoadDone's timer can fire before the effect below sees a read, and a read is not an edit.
@@ -91,6 +94,7 @@ export default function VehicleDetail() {
       notes: v.notes || '',
     };
     loadedFormRef.current = loaded;
+    savedCarrierRateRef.current = loaded.default_carrier_gpa;
     setCarrierRateKnown(carrier.available);
     setForm(loaded);
     setLoading(false);
@@ -116,7 +120,10 @@ export default function VehicleDetail() {
     }
 
     // Same range as a tank capacity: unlike a job's own rate, a vehicle's normal rate cannot be 0.
-    if (carrierRateKnown && loaderNumberError(form.default_carrier_gpa, 'capacity')) {
+    // A half-typed number such as "1e" reads as blank, so the box itself is asked too.
+    const carrierRateChanged = carrierRateKnown && form.default_carrier_gpa !== savedCarrierRateRef.current;
+    if (carrierRateInputRef.current?.validity.badInput
+      || (carrierRateChanged && loaderNumberError(form.default_carrier_gpa, 'capacity'))) {
       toast('error', 'Normal carrier rate must be blank, or a number from 0.001 to 1,000,000.');
       return;
     }
@@ -128,7 +135,7 @@ export default function VehicleDetail() {
       category: form.category || null,
       capacity_gallons: form.capacity_gallons ? parseFloat(form.capacity_gallons) : null,
       capacity_unit: form.capacity_unit || 'gallons',
-      ...(carrierRateKnown
+      ...(carrierRateChanged
         ? { default_carrier_gpa: form.default_carrier_gpa.trim() ? Number(form.default_carrier_gpa.trim()) : null }
         : {}),
       registration: form.registration || null,
@@ -150,6 +157,7 @@ export default function VehicleDetail() {
         const result = await supabase.from('vehicles').update(payload).eq('id', id!).select('id').single();
         checkMutationResult(result, 'Update vehicle');
         if (profile) logActivity({ event: 'vehicle_updated', description: `Vehicle "${form.vehicle_name}" updated`, performedBy: profile.id });
+        savedCarrierRateRef.current = form.default_carrier_gpa;
         toast('success', 'Vehicle saved');
         setIsDirty(false);
       }
@@ -270,8 +278,9 @@ export default function VehicleDetail() {
               </select>
             </div>
           </div>
-          <div>
+          {VEHICLE_CARRIER_DEFAULT_DB_READY && <div>
             <Input
+              ref={carrierRateInputRef}
               id="vehicle-carrier-rate"
               label="Normal carrier rate (gal/acre)"
               type="number"
@@ -284,7 +293,7 @@ export default function VehicleDetail() {
               error={carrierRateKnown ? undefined : 'Could not load the current rate, so it is locked and stays as it is. Reload to try again.'}
             />
             <p className="mt-1 text-xs text-secondary">Water plus product. Picking this vehicle on a job fills an empty carrier rate with it.</p>
-          </div>
+          </div>}
           <Input
             label="Registration / ID"
             value={form.registration}

@@ -4,15 +4,16 @@ import { loadApplicationServiceRig, type ServiceRigRead } from '../lib/vehicleCa
 export interface ServiceRig {
   /** 'none': no service to look up. 'failed' is never the same as a service with no rig. */
   status: 'none' | 'loading' | 'failed' | 'ready';
-  rigId: string | null;
-  retry: () => void;
+  rig: { id: string; name: string } | null;
+  /** Starts a new lookup: for each new choice on the form, and for Try again. */
+  ask: () => void;
 }
 
-/** Looks up the rig linked to one application service. A reply for an earlier service or attempt is ignored. */
+/** Looks up the rig linked to one application service. An answer counts only for the request that asked for it. */
 export function useServiceRig(serviceId: string | null): ServiceRig {
-  const [attempt, setAttempt] = useState(0);
+  const [request, setRequest] = useState(0);
   const [answer, setAnswer] = useState<{ key: string; read: ServiceRigRead } | null>(null);
-  const key = serviceId ? `${serviceId}:${attempt}` : null;
+  const key = serviceId ? `${serviceId}:${request}` : null;
 
   useEffect(() => {
     if (!serviceId || !key) return;
@@ -23,9 +24,9 @@ export function useServiceRig(serviceId: string | null): ServiceRig {
     return () => { current = false; };
   }, [serviceId, key]);
 
-  const retry = () => setAttempt((n) => n + 1);
-  if (!key) return { status: 'none', rigId: null, retry };
-  if (answer?.key !== key) return { status: 'loading', rigId: null, retry };
-  if (!answer.read.available) return { status: 'failed', rigId: null, retry };
-  return { status: 'ready', rigId: answer.read.rigId, retry };
+  const ask = () => setRequest((n) => n + 1);
+  if (!key) return { status: 'none', rig: null, ask };
+  if (answer?.key !== key) return { status: 'loading', rig: null, ask };
+  if (!answer.read.available) return { status: 'failed', rig: null, ask };
+  return { status: 'ready', rig: answer.read.rig, ask };
 }

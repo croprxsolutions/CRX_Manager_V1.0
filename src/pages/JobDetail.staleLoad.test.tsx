@@ -233,7 +233,7 @@ function deferredValue<T>() {
 }
 
 /** A lookup that worked: the service's rig, or none. */
-const rig = (rigId: string | null) => ({ available: true, rigId });
+const rig = (rigId: string | null) => ({ available: true, rig: rigId ? { id: rigId, name: rigId } : null });
 
 beforeEach(() => {
   vi.clearAllMocks();

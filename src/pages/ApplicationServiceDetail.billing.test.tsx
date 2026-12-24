@@ -108,10 +108,9 @@ describe('ApplicationServiceDetail billing fields', () => {
     const { default: ApplicationServiceDetail } = await import('./ApplicationServiceDetail');
     render(<ApplicationServiceDetail />, { wrapper });
 
-    const billedCheckbox = await screen.findByLabelText('CRX bills the customer for this service') as HTMLInputElement;
+    expect(await screen.findByText('CRX bills the customer for this service: could not load')).toBeTruthy();
+    expect(screen.queryByRole('checkbox')).toBeNull();
     const outsideCompany = screen.getByLabelText('Outside company') as HTMLSelectElement;
-    expect(billedCheckbox.checked).toBe(true);
-    expect(billedCheckbox.disabled).toBe(true);
     expect(outsideCompany.disabled).toBe(true);
     expect(mocks.billingReadQuery).toHaveBeenCalledWith('application_services', expect.stringContaining('bills_customer'));
     expect(screen.getByRole('option', { name: 'Could not load' })).toBeTruthy();
@@ -245,5 +244,50 @@ describe('ApplicationServiceDetail billing fields', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Create Service' }));
     await waitFor(() => expect(mocks.rpc).toHaveBeenCalledWith('admin_save_application_service',
       expect.objectContaining({ p_service_id: null, p_bills_customer: null, p_outside_vendor_id: 'vendor-B', p_clear_outside_vendor: false })));
+  });
+
+  describe('a create retried after a lost reply', () => {
+    const create = async (firstError: unknown) => {
+      let saves = 0;
+      mocks.rpc.mockImplementation((name: string) => {
+        if (name === 'admin_save_application_service') saves += 1;
+        return Promise.resolve(name === 'admin_save_application_service' && saves === 1
+          ? { data: null, error: firstError }
+          : { data: name === 'admin_save_application_service' ? { success: true, service_id: 'service-1', created: true } : [], error: null });
+      });
+      const { default: ApplicationServiceDetail } = await import('./ApplicationServiceDetail');
+      render(
+        <MemoryRouter initialEntries={['/application-services/new']}>
+          <Routes><Route path="/application-services/:id" element={<ApplicationServiceDetail />} /></Routes>
+        </MemoryRouter>,
+      );
+      await screen.findByRole('option', { name: 'Company B' });
+      fireEvent.change(screen.getByLabelText(/Service Name/), { target: { value: 'Invented Airplane' } });
+      fireEvent.click(screen.getByRole('button', { name: 'Create Service' }));
+      await waitFor(() => expect(mocks.toast).toHaveBeenCalledWith('error', expect.anything()));
+      await waitFor(() => expect(screen.getByRole('button', { name: 'Create Service' })).toBeEnabled());
+    };
+    const retry = () => fireEvent.click(screen.getByRole('button', { name: 'Create Service' }));
+    const lostReply = { message: 'TypeError: Failed to fetch', code: '' };
+
+    it('never claims a changed company was saved: it opens the service and asks for the later changes again', async () => {
+      await create(lostReply);
+      fireEvent.change(screen.getByLabelText('Outside company'), { target: { value: 'vendor-B' } });
+      retry();
+      await waitFor(() => expect(mocks.toast).toHaveBeenCalledWith('warning', 'An earlier save may already have created this service. Opening it now: check it, and re-enter any later changes.'));
+      expect(mocks.toast).not.toHaveBeenCalledWith('success', 'Application service created');
+      expect(await screen.findByRole('button', { name: 'Save Changes' })).toBeTruthy();
+    });
+
+    it.each([
+      ['the form is unchanged', lostReply, false],
+      ['the first try was refused, so nothing had saved', { message: 'OUTSIDE_VENDOR_INVALID: pick an active outside company', code: 'P0001' }, true],
+    ])('says created when %s', async (_name, firstError, change) => {
+      await create(firstError);
+      if (change) fireEvent.change(screen.getByLabelText('Outside company'), { target: { value: 'vendor-B' } });
+      retry();
+      await waitFor(() => expect(mocks.toast).toHaveBeenCalledWith('success', 'Application service created'));
+      expect(mocks.toast).not.toHaveBeenCalledWith('warning', expect.anything());
+    });
   });
 });

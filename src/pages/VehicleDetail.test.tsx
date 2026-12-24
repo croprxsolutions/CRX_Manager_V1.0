@@ -3,7 +3,7 @@ import { createMemoryRouter, RouterProvider } from 'react-router-dom';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import VehicleDetail from './VehicleDetail';
 
-const { toast, save, update, carrier } = vi.hoisted(() => ({ toast: vi.fn(), save: vi.fn(), update: vi.fn(), carrier: vi.fn() }));
+const { toast, save, update, insert, carrier } = vi.hoisted(() => ({ toast: vi.fn(), save: vi.fn(), update: vi.fn(), insert: vi.fn(), carrier: vi.fn() }));
 vi.mock('../hooks/useUnsavedChanges', () => ({ useUnsavedChanges: () => ({ state: 'unblocked' }) }));
 vi.mock('../contexts/AuthContext', () => ({ useAuth: () => ({ role: 'admin' }) }));
 vi.mock('../components/ui/Toast', () => ({ useToast: () => ({ toast }) }));
@@ -16,6 +16,10 @@ vi.mock('../lib/db', () => ({
           single: async () => ({ data: { vehicle_name: 'Sprayer', vehicle_type: 'ground', status: 'active' } }),
         }),
       }),
+      insert: (payload: unknown) => {
+        insert(payload);
+        return { select: () => ({ single: save }) };
+      },
       update: (payload: unknown) => {
         update(payload);
         return { eq: () => ({ select: () => ({ single: save }) }) };
@@ -23,7 +27,11 @@ vi.mock('../lib/db', () => ({
     }),
   },
 }));
-vi.mock('../lib/vehicleCarrierDefaults', () => ({ loadVehicleCarrierDefault: carrier }));
+const flag = vi.hoisted(() => ({ ready: true }));
+vi.mock('../lib/vehicleCarrierDefaults', () => ({
+  loadVehicleCarrierDefault: carrier,
+  get VEHICLE_CARRIER_DEFAULT_DB_READY() { return flag.ready; },
+}));
 
 beforeEach(() => {
   vi.clearAllMocks();
@@ -79,6 +87,45 @@ describe('normal carrier rate', () => {
     saveChanges();
     expect(toast).toHaveBeenCalledWith('error', 'Normal carrier rate must be blank, or a number from 0.001 to 1,000,000.');
     expect(update).not.toHaveBeenCalled();
+  });
+
+  it('leaves a rate the user did not touch out of the save, so a newer one from another tab survives', async () => {
+    const rate = await open();
+    const notes = screen.getByRole('textbox', { name: 'Notes' });
+    fireEvent.change(notes, { target: { value: 'Invented' } });
+    saveChanges();
+    await waitFor(() => expect(update).toHaveBeenCalledTimes(1));
+    expect(update.mock.calls[0][0]).not.toHaveProperty('default_carrier_gpa');
+
+    // Changed, saved, then put back: each is a change from what was last saved.
+    for (const value of ['20', '15']) {
+      await waitFor(() => expect(rate).toBeEnabled());
+      fireEvent.change(rate, { target: { value } });
+      saveChanges();
+      await waitFor(() => expect(update).toHaveBeenLastCalledWith(expect.objectContaining({ default_carrier_gpa: Number(value) })));
+    }
+  });
+
+  it('refuses a half-typed number instead of clearing the rate', async () => {
+    const rate = await open();
+    // Chromium shows "1e" but hands the page an empty value with badInput set.
+    fireEvent.change(rate, { target: { value: '' } });
+    Object.defineProperty(rate, 'validity', { value: { badInput: true } });
+    saveChanges();
+    expect(toast).toHaveBeenCalledWith('error', 'Normal carrier rate must be blank, or a number from 0.001 to 1,000,000.');
+    expect(update).not.toHaveBeenCalled();
+  });
+
+  it('sends no rate for a new vehicle left blank, and shows no box while the switch is off', async () => {
+    flag.ready = false;
+    save.mockResolvedValue({ data: { id: 'vehicle-1' }, error: null });
+    render(<RouterProvider router={createMemoryRouter([{ path: '/vehicles/:id', element: <VehicleDetail /> }], { initialEntries: ['/vehicles/new'] })} />);
+    expect(screen.queryByLabelText('Normal carrier rate (gal/acre)')).toBeNull();
+    fireEvent.change(screen.getByLabelText(/Vehicle Name/), { target: { value: 'Invented Rig' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Create Vehicle' }));
+    await waitFor(() => expect(insert).toHaveBeenCalled());
+    expect(insert.mock.calls[0][0]).not.toHaveProperty('default_carrier_gpa');
+    flag.ready = true;
   });
 
   it('locks a rate it could not read and leaves it out of the save', async () => {

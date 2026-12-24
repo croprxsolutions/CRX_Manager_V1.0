@@ -3061,6 +3061,10 @@ const MIGRATION_ONLY_RPCS_WITH_IDEMPOTENCY = new Set<string>([
   'save_field_job_label_note',
   'start_field_job_correction',
   'choose_field_job_billing', // 20270502150000. Keyed office pick; saves its receipt and keeps its key on the row. Prune once generated types cover it.
+  // 20270503010000. Keyed; each saves its receipt, and the first two keep their keys on the billing record. Prune once generated types cover them.
+  'invoice_field_job',
+  'return_field_job_invoices',
+  'set_field_billing_start_date',
   // Private batch save implementation shares save_job's keyed receipt across stock paths.
   '_save_job_cost_step2_batch_impl',
   'split_staging_fixture_stock', // 20270409160000. Staging-only; delegates the bound key to the PO writers.

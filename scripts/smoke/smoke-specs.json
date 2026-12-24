@@ -3056,6 +3056,24 @@
         "regression"
       ]
     },
+    "field_job_invoices": {
+      "chain": "smoke-field-job-invoices.sql",
+      "container_only": true,
+      "container_prover": "prove-field-job-invoices-real-schema.mjs",
+      "description": "REQUIRES 20270503010000. A field job that is not closed is never invoiced whatever the start date, a set that does not exist cannot be sent back, and the start date and the billing records cannot be written or read directly; nothing is written. Self-seeding, terminal rollback. The prover makes, posts, pays, voids, sends back and re-bills real sets, with races, retries, roles, below-cost reasons, usage changes and undo.",
+      "covers": [
+        "invoice_field_job",
+        "return_field_job_invoices",
+        "get_field_job_invoices",
+        "set_field_billing_start_date",
+        "field_job_billings",
+        "_enforce_below_cost_line"
+      ],
+      "area": [
+        "billing",
+        "security"
+      ]
+    },
     "job_split_one_writer": {
       "chain": "smoke-job-split-one-writer.sql",
       "container_only": true,

@@ -4748,6 +4748,119 @@ export interface FieldJobBillingChoice {
   updated_at: string;
 }
 
+// Field job billing, 20270503010000. No API role reads the table; get_field_job_invoices does.
+export interface FieldJobBilling {
+  id: string;
+  job_id: string;
+  invoice_group_id: string;
+  invoice_ids: string[];
+  first_spray_day: string;
+  total_cents: number;
+  basis: Record<string, unknown>;
+  below_cost_reason: string | null;
+  billed_by: string;
+  billed_at: string;
+  idempotency_key: string;
+  request_fingerprint: string;
+  returned_by: string | null;
+  returned_at: string | null;
+  return_reason: string | null;
+  return_key: string | null;
+  return_fingerprint: string | null;
+  return_result: Record<string, unknown> | null;
+  created_at: string;
+  updated_at: string;
+}
+
+/** invoice_field_job: the set as saved, with each invoice's status now (also on a retry). */
+export interface FieldJobInvoicesMade {
+  success: true;
+  job_id: string;
+  billing_id: string;
+  invoice_group_id: string;
+  total_cents: number;
+  sent_back: boolean;
+  invoices: { invoice_id: string; invoice_number: string; customer_id: string; name: string; total_cents: number; status: InvoiceStatus | 'deleted' }[];
+}
+
+/** return_field_job_invoices. */
+export interface FieldJobInvoicesSentBack {
+  success: true;
+  job_id: string;
+  invoice_group_id: string;
+  cancelled_invoice_ids: string[];
+  commissions_cancelled: number;
+}
+
+/** "Usage changed": only what differs. The invoices never change by themselves. */
+export interface FieldJobUsageChange {
+  changed: boolean;
+  first_spray_day_billed: string;
+  first_spray_day_now: string | null;
+  payers: {
+    customer_id: string;
+    name: string;
+    billed_cents: number;
+    now_cents: number;
+    difference_cents: number;
+    lines: {
+      kind: 'product' | 'service';
+      product_id: string | null;
+      name: string;
+      customer_supplied: boolean;
+      unit: string;
+      quantity_billed: number;
+      quantity_now: number;
+      amount_billed_cents: number;
+      amount_now_cents: number;
+    }[];
+    fields: { field_id: string; field_name: string; acres_billed: number; acres_now: number }[];
+  }[];
+  /** Products now over 5% off plan with no current pick; the job needs one to bill again. */
+  needs_pick: { product_id: string; name: string }[];
+  /** Products with no known amount, or new ones with no price: named, with no dollar guess. */
+  unknown: { product_id: string; name: string; customer_supplied: boolean; why: 'amount' | 'price' }[];
+}
+
+/** get_field_job_invoices. set is null when the job has no live invoices from here. */
+export interface FieldJobInvoicesView {
+  job_id: string;
+  status: JobStatus;
+  start_date: string | null;
+  blocked_by: 'NO_START_DATE' | 'BEFORE_START_DATE' | 'BLEND_TICKET_BILLED' | null;
+  set: {
+    invoice_group_id: string;
+    group_state: string;
+    billed_at: string;
+    billed_by_name: string | null;
+    billed_total_cents: number;
+    can_send_back: boolean;
+    send_back_blocked_by: 'NOTHING_LIVE' | 'OTHER_SET' | 'NOT_YOURS' | 'POSTED' | 'HAS_MONEY' | 'COMMISSION_BATCHED' | null;
+    invoices: {
+      invoice_id: string;
+      invoice_number: string;
+      customer_id: string;
+      name: string;
+      total_cents: number;
+      billed_cents: number;
+      live: boolean;
+      status: InvoiceStatus | 'deleted';
+      edited: boolean;
+    }[];
+    usage: FieldJobUsageChange;
+  } | null;
+  earlier_sets: {
+    invoice_group_id: string;
+    billed_at: string;
+    billed_by_name: string | null;
+    total_cents: number;
+    sent_back_at: string | null;
+    sent_back_reason: string | null;
+    sent_back_by_name: string | null;
+    invoice_numbers: string[];
+  }[];
+}
+
 export interface FieldJobLabelNote {
   id: string;
   job_id: string;

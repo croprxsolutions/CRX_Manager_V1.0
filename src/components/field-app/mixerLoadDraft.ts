@@ -23,10 +23,12 @@ export interface DraftInput {
   planned_warehouse_id: string | null;
   /** The plan, shown beside the amount box: "Plan: 0.25 gal/ac × 40 ac = 10 gal". The box itself starts blank. */
   plan_hint: string | null;
+  /** Put on by hand in a correction: it needs an amount above 0, and picking again starts it over. */
+  added?: boolean;
 }
 
 let nextKey = 0;
-const newKey = () => `input-${nextKey++}`;
+export const newKey = () => `input-${nextKey++}`;
 
 /** A per-acre unit ("fl oz/ac", "gal per acre", "GPA") as the tank-total unit the database wants ("fl oz", "gal"). */
 export function tankUnit(rateUnit: string | null): string {
@@ -232,20 +234,28 @@ export function changeProduct(row: DraftInput, product: Choice): DraftInput {
   return { ...row, product_id: product.id, product_name: product.name, job_chemical_id: null, substitute_for: line, source_label: null };
 }
 
+export const twiceProblem = (name: string) => `${name}: it is listed twice from the same warehouse. Put the total on one row.`;
+
 /** Problems a person can fix before sending; the database checks everything again. Empty when ready. */
 export function draftProblems(rows: DraftInput[], allowZero: boolean): string[] {
   const problems: string[] = [];
   if (rows.length === 0) problems.push('Add at least one product.');
+  // The same line and warehouse twice is refused by the database (FIELD_LOAD_DUPLICATE_INPUT).
+  const seen = new Set<string>();
   rows.forEach((row, index) => {
     const label = row.product_name || `Row ${index + 1}`;
     const amount = Number(row.amount);
+    const zeroOk = allowZero && !row.added;
     if (!row.product_id) problems.push(`${label}: pick a product.`);
-    if (row.amount.trim() === '' || !Number.isFinite(amount) || amount < 0 || (!allowZero && amount === 0)) {
-      problems.push(`${label}: enter the amount put in the tank${allowZero ? '' : ' (more than 0)'}.`);
+    if (row.amount.trim() === '' || !Number.isFinite(amount) || amount < 0 || (!zeroOk && amount === 0)) {
+      problems.push(`${label}: enter the amount put in the tank${zeroOk ? '' : ' (more than 0)'}.`);
     }
     if (!row.unit.trim()) problems.push(`${label}: enter the unit (for example gal or fl oz).`);
     else if (/\/|\bper\b|gpa$/i.test(row.unit.trim())) problems.push(`${label}: enter the tank total unit, not a per-acre rate.`);
     if (!row.warehouse_id) problems.push(`${label}: pick the warehouse it came from.`);
+    const place = [row.product_id, row.warehouse_id, row.job_id, row.job_chemical_id ?? row.substitute_for].join('|');
+    if (row.product_id && row.warehouse_id && seen.has(place)) problems.push(twiceProblem(label));
+    seen.add(place);
   });
   return problems;
 }

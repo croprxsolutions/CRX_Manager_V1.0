@@ -167,6 +167,30 @@ export async function loadRecipe(jobIds: string[]): Promise<RecipeLine[]> {
   }));
 }
 
+interface ClosedRecipeRow {
+  id: string; job_id: string; product_id: string; rate_per_acre: number | null; rate_unit: string | null; unit: string | null;
+  warehouse: string | null; customer_supplied: boolean; saved_at: string | null;
+  product: { product_name: string | null } | null; source: { name: string | null; is_customer_source: boolean | null } | null;
+}
+
+/**
+ * The same lines for a job that has closed, which get_mixable_job_recipe refuses. Only the office corrects a closed job's
+ * tank, and its login reads job lines directly. No price or cost is asked for.
+ */
+export async function loadClosedRecipe(jobId: string): Promise<RecipeLine[]> {
+  const { data, error } = await supabaseUntyped.from('job_chemicals')
+    .select('id, job_id, product_id, rate_per_acre, rate_unit, unit, warehouse, customer_supplied, saved_at, product:products(product_name), source:vendors(name, is_customer_source)')
+    .eq('job_id', jobId).order('sort_order').order('id');
+  if (error) throw error;
+  return ((data ?? []) as unknown as ClosedRecipeRow[]).map(({ product, source, ...line }) => {
+    const customer = source?.is_customer_source ?? line.customer_supplied;
+    return {
+      ...line, product_name: product?.product_name ?? 'Product', customer_supplied: customer,
+      source_label: customer ? '(customer)' : source?.name ?? null,
+    };
+  });
+}
+
 export async function loadProducts(): Promise<Choice[]> {
   // Read whole, page by page: one request stops silently at the server's row cap (Codex App P2).
   const { data, error } = await fetchAllRows((from, to) => supabase
@@ -284,6 +308,7 @@ const REFUSALS: Record<string, string | { mixer: string; tankSize: string }> = {
   FIELD_LOAD_WAREHOUSE_INVALID: 'Pick an active warehouse for every product.',
   FIELD_LOAD_PRODUCT_NOT_FOUND: 'A product on this load was not found. Pick it again.',
   FIELD_LOAD_DUPLICATE_INPUT: 'A product is listed twice from the same line and warehouse. Combine them into one row.',
+  FIELD_LOAD_CORRECTION_SOURCE_AMBIGUOUS: 'This tank lists a product more than once, so an extra row of it cannot be matched. Change an amount already on the tank instead.',
   FIELD_LOAD_INPUTS_INVALID: 'Add at least one product.',
   FIELD_LOAD_ID_REQUEST_MISMATCH: 'This load was already saved with different details. Refresh to see it.',
   FIELD_LOAD_CORRECTION_INVALID: 'Enter a reason and at least one product.',

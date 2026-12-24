@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { MixableJob, RecipeLine } from '../components/field-app/mixerTabletApi';
 
 const api = vi.hoisted(() => ({
-  loadMixableJobs: vi.fn(), loadRecipe: vi.fn(), loadFieldLoad: vi.fn(), confirmLoad: vi.fn(),
+  loadMixableJobs: vi.fn(), loadRecipe: vi.fn(), loadFieldLoad: vi.fn(), confirmLoad: vi.fn(), correctLoad: vi.fn(),
 }));
 const toast = vi.hoisted(() => vi.fn());
 const auth = vi.hoisted(() => ({ profile: { id: 'u1' } }));
@@ -14,6 +14,7 @@ vi.mock('../components/field-app/mixerTabletApi', async (importOriginal) => ({
   loadRecipe: api.loadRecipe,
   loadFieldLoad: api.loadFieldLoad,
   confirmLoad: api.confirmLoad,
+  correctLoad: api.correctLoad,
   loadRigs: async () => [{ id: 'r1', name: 'Rig 1' }],
   loadWarehouses: async () => [{ id: 'w-main', name: 'Main Warehouse' }],
   loadProducts: async () => [],
@@ -281,6 +282,51 @@ describe('MixerTablet start of a tank', () => {
     await waitFor(() => expect(toast).toHaveBeenCalledWith('error', expect.any(String)));
     // The closed answer wins, so the list is refreshed (a third read of the list after the mount and the start read).
     await waitFor(() => expect(api.loadMixableJobs.mock.calls.length).toBeGreaterThanOrEqual(3));
+  });
+});
+
+describe('MixerTablet correction save', () => {
+  const loadId = '33333333-3333-4333-8333-333333333333';
+  const input = {
+    product_id: 'p-1', product_name: 'Herbicide', rate_per_acre: 1, rate_unit: 'gal/ac', amount: 10, unit: 'gal', source_label: null,
+    customer_supplied: false, warehouse: 'Main Warehouse', warehouse_id: 'w-main', originating_job_id: 'j-1', originating_job_chemical_id: 'line-j-1',
+  };
+  const saved = (revision: string, inputs: object[]) => ({
+    load_id: loadId, vehicle_id: 'r1', vehicle_name: 'Rig 1', mixed_by_name: 'Sam', confirmed_at: '2026-12-05T10:00:00Z', finished_gallons: 60,
+    water_gallons: 20, carried_in_gallons: 0, leftover_gallons: null, leftover_disposition: null, current_revision_id: revision, requires_review: false,
+    review_flags: [], carried_in_mix: [], jobs: [{ job_id: 'j-1', job_number: 'J-1', customer_name: 'Acme', field_names: ['North'] }],
+    revisions: [{ revision_id: revision, revision_number: 1, kind: 'confirm', reason: null, created_at: '', inputs }],
+  });
+
+  it.each([
+    ['refused', new Error('FIELD_LOAD_WAREHOUSE_INVALID: select an active warehouse'), /Pick an active warehouse/],
+    ['lost', new TypeError('Failed to fetch'), /may not have been saved\. Tap Save correction again; it will not be counted twice/],
+  ])('keeps the added product and sends the same retry key after a %s save', async (_name, error, said) => {
+    toast.mockClear();
+    api.correctLoad.mockReset();
+    api.loadMixableJobs.mockResolvedValue([job('j-1', 40)]);
+    api.loadRecipe.mockResolvedValue([line('j-1'), { ...line('j-1'), id: 'line-2', product_id: 'p-2', product_name: 'Adjuvant' }]);
+    api.loadFieldLoad.mockResolvedValue(saved('r-1', [input]));
+    api.correctLoad.mockRejectedValueOnce(error);
+    render(<MemoryRouter initialEntries={[`/mixer?load=${loadId}`]}><MixerTablet /></MemoryRouter>);
+    fireEvent.click(await screen.findByRole('button', { name: 'Correct load' }));
+    fireEvent.click(await screen.findByRole('button', { name: /Adjuvant · J-1/ }));
+    fireEvent.change(screen.getAllByLabelText('Tank amount')[1], { target: { value: '4' } });
+    fireEvent.change(screen.getByLabelText('Reason for the correction'), { target: { value: 'Left one off' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save correction' }));
+    await waitFor(() => expect(toast).toHaveBeenCalledWith('error', expect.stringMatching(said)));
+    expect(screen.getAllByLabelText('Tank amount')[1]).toHaveValue('4');
+    expect(screen.getByLabelText('Reason for the correction')).toHaveValue('Left one off');
+
+    const after = saved('r-2', [input, { ...input, product_id: 'p-2', product_name: 'Adjuvant', amount: 4, originating_job_chemical_id: 'line-2' }]);
+    api.correctLoad.mockResolvedValue(after);
+    api.loadFieldLoad.mockResolvedValue(after);
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Save correction' })).toBeEnabled());
+    fireEvent.click(screen.getByRole('button', { name: 'Save correction' }));
+    await waitFor(() => expect(toast).toHaveBeenCalledWith('success', 'Load corrected. Stock was adjusted to match.'));
+    expect(api.correctLoad).toHaveBeenCalledTimes(2);
+    expect(api.correctLoad.mock.calls[1]).toEqual(api.correctLoad.mock.calls[0]);
+    expect(await screen.findByText(/^4 gal · Main Warehouse/)).toBeVisible();
   });
 });
 

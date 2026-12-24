@@ -1,0 +1,225 @@
+import { expect, test, type Page, type TestInfo } from '@playwright/test';
+import { randomUUID } from 'node:crypto';
+import { localSql } from './local-db';
+
+// #4649: a tank correction puts on a product that was left off, against the local database. Covers the tank, the stock
+// ledger, a save whose reply is lost, a refused save, a tank someone else changed, a water-only tank, the leftover carried
+// to the next tank, and the office's correction of a closed job. Invented data only; the local office login does the work.
+const tag = randomUUID().slice(0, 6);
+const id = (name: string) => `md5('mixer-add-${tag}-${name}')::uuid`;
+const loadA = randomUUID();
+const loadB = randomUUID();
+const email = process.env.LOCAL_TEST_EMAIL!;
+const CORRECT = '**/rest/v1/rpc/correct_field_load';
+
+const shot = (page: Page, info: TestInfo, name: string) => page.screenshot({ path: info.outputPath(`${name}.png`), fullPage: true });
+const row = (page: Page, product: string) => page.getByRole('listitem').filter({ has: page.getByRole('button', { name: `Remove ${product} ${tag}` }) });
+const missed = (page: Page, product: string) => page.getByRole('group', { name: 'Planned for this tank, but not listed' }).getByRole('button', { name: new RegExp(`${product} ${tag}`) });
+/** Every ledger row of these products, oldest first: product, a draw (-) or a credit (+), amount, warehouse. */
+const stock = (load: string) => localSql(`SELECT coalesce(string_agg(replace(p.product_name, ' ${tag}', '') || ' ' || CASE WHEN t.from_location IS NULL THEN '+' ELSE '-' END
+    || t.quantity::numeric(10,3) || ' ' || replace(coalesce(t.from_location, t.to_location), ' ${tag}', ''), '; ' ORDER BY r.revision_number, p.product_name, t.from_location NULLS LAST), '')
+  FROM public.inventory_transactions t JOIN public.products p ON p.id = t.product_id JOIN public.field_load_revisions r ON r.id = t.field_load_revision_id
+  WHERE t.field_load_id = '${load}'`);
+const onHand = (product: string, place = 'Main Warehouse') => localSql(`SELECT quantity_available::numeric(10,3) FROM public.inventory WHERE product_id = ${id(product)} AND location = '${place}'`);
+const contents = (load: string) => localSql(`SELECT string_agg(replace(i.product_name, ' ${tag}', '') || ' ' || i.input_amount::numeric(10,3) || ' ' || i.input_unit || ' = '
+    || coalesce(i.stock_amount::numeric(10,3)::text, 'none') || CASE WHEN i.source_customer_supplied THEN ' customer' ELSE '' END || CASE WHEN i.originating_job_chemical_id IS NULL THEN ' unplanned' ELSE '' END,
+    '; ' ORDER BY i.product_name, i.stock_location) FROM public.field_load_inputs i JOIN public.field_loads l ON l.current_revision_id = i.revision_id WHERE l.id = '${load}'`);
+const revisions = (load: string) => localSql(`SELECT count(*) FROM public.field_load_revisions WHERE load_id = '${load}'`);
+
+function asOffice(sql: string) {
+  const actor = localSql(`SELECT id FROM public.profiles WHERE email = '${email}'`);
+  return localSql(`BEGIN; SELECT set_config('request.jwt.claims', '{"sub":"${actor}","role":"authenticated"}', true) \\g /dev/null
+    SET LOCAL ROLE authenticated;
+    ${sql}
+    COMMIT;`);
+}
+
+async function correct(page: Page, load: string, reason: string) {
+  await page.goto(`/mixer?load=${load}`);
+  await page.getByRole('button', { name: 'Correct load' }).click();
+  await expect(page.getByRole('button', { name: 'Add a product' })).toBeEnabled({ timeout: 20_000 });
+  await page.getByLabel('Reason for the correction').fill(reason);
+}
+const saveCorrection = (page: Page) => page.getByRole('button', { name: 'Save correction' }).click();
+const saved = (page: Page) => expect(page.getByText('Load corrected. Stock was adjusted to match.').first()).toBeVisible({ timeout: 20_000 });
+async function pickProduct(page: Page, at: ReturnType<typeof row>, product: string) {
+  await at.getByRole('combobox', { name: 'Product' }).fill(`${product} ${tag}`);
+  await page.getByRole('option', { name: `${product} ${tag}` }).click();
+}
+
+test('a tank correction adds a product that was left off', async ({ page }, info) => {
+  test.setTimeout(240_000);
+  await page.setViewportSize({ width: 820, height: 1180 });
+  const product = (name: string) => `(${id(name.toLowerCase())}, '${name} ${tag}', 'liquid', 'Gal')`;
+  const line = (n: string, jobKey: string, p: string, rate: number, order: number, customer = false) =>
+    `(${id(n)}, ${id(jobKey)}, ${id(p)}, 1, 'gal', ${rate}, 'gal/ac', ${order}, 'Main Warehouse', ${customer}, ${customer ? '(SELECT id FROM public.vendors WHERE is_customer_source LIMIT 1)' : 'NULL'})`;
+  localSql(`BEGIN; SET LOCAL session_replication_role = replica;
+    INSERT INTO public.customers (id, farm_name, account_number) VALUES (${id('cust')}, 'Invented Add Farm ${tag}', 'ADD-${tag}');
+    INSERT INTO public.fields (id, customer_id, field_name, total_acres) VALUES (${id('f1')}, ${id('cust')}, 'North 40 ${tag}', 40);
+    INSERT INTO public.products (id, product_name, product_form, inventory_unit) VALUES ${['Herbicide', 'Booster', 'Adjuvant', 'Dye'].map(product).join(', ')};
+    INSERT INTO public.warehouses (id, name, is_active) VALUES (${id('shed')}, 'Shed ${tag}', true);
+    INSERT INTO public.inventory (product_id, location, quantity_available) VALUES (${id('herbicide')}, 'Main Warehouse', 100), (${id('booster')}, 'Main Warehouse', 100),
+      (${id('dye')}, 'Main Warehouse', 100), (${id('adjuvant')}, 'Main Warehouse', 100), (${id('booster')}, 'Shed ${tag}', 100);
+    INSERT INTO public.vehicles (id, vehicle_name, vehicle_type, status) VALUES (${id('rig')}, 'Add Rig ${tag}', 'ground', 'active');
+    INSERT INTO public.ground_crews (id, name) VALUES (${id('crew')}, 'Add Crew ${tag}');
+    INSERT INTO public.ground_crew_members (crew_id, name) VALUES (${id('crew')}, 'Pat ${tag}');
+    INSERT INTO public.jobs (id, job_number, customer_id, status, job_date, vehicle_id, total_acres, stock_path) VALUES
+      (${id('j1')}, 'ADD-${tag}-1', ${id('cust')}, 'scheduled', current_date, ${id('rig')}, 40, 'batch'), (${id('j2')}, 'ADD-${tag}-2', ${id('cust')}, 'scheduled', current_date, NULL, 40, 'batch');
+    INSERT INTO public.job_fields (job_id, field_id, acres_to_treat, sort_order) VALUES (${id('j1')}, ${id('f1')}, 40, 0), (${id('j2')}, ${id('f1')}, 40, 0);
+    INSERT INTO public.job_chemicals (id, job_id, product_id, quantity, unit, rate_per_acre, rate_unit, sort_order, warehouse, customer_supplied, source_vendor_id) VALUES
+      ${[line('l1', 'j1', 'herbicide', 0.25, 0), line('l2', 'j1', 'booster', 0.125, 1), line('l3', 'j1', 'adjuvant', 0.1, 2, true),
+    line('m1', 'j2', 'herbicide', 0.25, 0), line('m2', 'j2', 'adjuvant', 0.1, 1, true)].join(', ')};
+    COMMIT;`);
+  // Every tank is saved with the herbicide only: 10 gal in 300 finished gallons.
+  const confirm = (load: string, jobKey: string, lineKey: string) => `SELECT public.confirm_field_load('${load}', ${id('rig')}, 'Pat ${tag}', 300, 290, NULL, NULL, ARRAY[${id(jobKey)}],
+    jsonb_build_array(jsonb_build_object('product_id', ${id('herbicide')}, 'amount', 10, 'unit', 'gal', 'job_id', ${id(jobKey)}, 'job_chemical_id', ${id(lineKey)})), 'confirm-${load}') \\g /dev/null`;
+  asOffice(confirm(loadA, 'j1', 'l1'));
+  expect(stock(loadA)).toBe('Herbicide -10.000 Main Warehouse');
+
+  await page.goto('/login');
+  await page.fill('#email', email);
+  await page.fill('#password', process.env.LOCAL_TEST_PASSWORD!);
+  await page.getByRole('button', { name: /sign in/i }).click();
+  await expect(page).not.toHaveURL(/login/);
+
+  // 1. Two planned products and one unplanned were left off. The first save reaches the database but its reply is lost.
+  await correct(page, loadA, 'Three products were left off');
+  await missed(page, 'Booster').click();
+  await row(page, 'Booster').getByLabel('Tank amount').fill('5');
+  await missed(page, 'Adjuvant').click();
+  await expect(row(page, 'Adjuvant').getByText(/Source: \(customer\)/)).toBeVisible();
+  await row(page, 'Adjuvant').getByLabel('Tank amount').fill('4');
+  await page.getByRole('button', { name: 'Add a product' }).click();
+  const blank = page.getByRole('listitem').filter({ has: page.getByRole('button', { name: 'Remove this product' }) });
+  await blank.getByLabel('Tank amount').fill('64');
+  await saveCorrection(page);
+  await expect(page.getByText('Row 4: pick a product.')).toBeVisible();
+  await expect(page.getByText('Row 4: enter the unit (for example gal or fl oz).')).toBeVisible();
+  await pickProduct(page, blank, 'Dye');
+  await row(page, 'Dye').getByLabel('Unit').fill('fl oz');
+  await shot(page, info, '01-three-added-portrait');
+  const boxes = await page.locator('section[aria-labelledby="correct-heading"]').locator('button, input, textarea').evaluateAll((els) => els.filter((e) => e.getClientRects().length > 0).map((e) => Math.round(e.getBoundingClientRect().height)));
+  expect(Math.min(...boxes)).toBeGreaterThanOrEqual(44);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+  await page.setViewportSize({ width: 1180, height: 820 });
+  await shot(page, info, '02-three-added-landscape');
+  await page.setViewportSize({ width: 390, height: 844 });
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+  await shot(page, info, '03-three-added-phone');
+  await page.setViewportSize({ width: 820, height: 1180 });
+
+  const keys: string[] = [];
+  await page.route(CORRECT, async (route) => {
+    keys.push((route.request().postDataJSON() as { p_idempotency_key: string }).p_idempotency_key);
+    if (keys.length > 1) return route.continue();
+    expect((await route.fetch()).ok()).toBe(true);
+    return route.abort('connectionreset');
+  });
+  await saveCorrection(page);
+  await expect(page.getByText('The correction may not have been saved. Tap Save correction again; it will not be counted twice.')).toBeVisible({ timeout: 20_000 });
+  expect(revisions(loadA)).toBe('2');
+  await expect(row(page, 'Booster').getByLabel('Tank amount')).toHaveValue('5');
+  await expect(row(page, 'Dye').getByLabel('Unit')).toHaveValue('fl oz');
+  await expect(page.getByLabel('Reason for the correction')).toHaveValue('Three products were left off');
+  await shot(page, info, '04-lost-reply-keeps-rows');
+  await saveCorrection(page);
+  await saved(page);
+  await page.unroute(CORRECT);
+  expect(keys).toHaveLength(2);
+  expect(keys[1]).toBe(keys[0]);
+  // One correction, one draw for each CRX product, none for the customer's own; the herbicide did not move again.
+  expect(revisions(loadA)).toBe('2');
+  expect(stock(loadA)).toBe('Herbicide -10.000 Main Warehouse; Booster -5.000 Main Warehouse; Dye -0.500 Main Warehouse');
+  expect(contents(loadA)).toBe('Adjuvant 4.000 gal = 4.000 customer; Booster 5.000 gal = 5.000; Dye 64.000 fl oz = 0.500 unplanned; Herbicide 10.000 gal = 10.000');
+  expect([onHand('booster'), onHand('dye'), onHand('adjuvant')]).toEqual(['95.000', '99.500', '100.000']);
+  await shot(page, info, '05-tank-after-correction');
+
+  // 2. Leftover 30 of 300 gal is carried: the next tank's carried-in mix holds a tenth of every product, added ones too.
+  await page.getByRole('button', { name: 'Carried to next load' }).click();
+  await page.getByLabel('Gallons left').fill('30');
+  await page.getByRole('button', { name: 'Save leftover' }).click();
+  await expect(page.getByText('Leftover: Carried to next load, 30 gal')).toBeVisible({ timeout: 20_000 });
+  const next = randomUUID();
+  asOffice(confirm(next, 'j1', 'l1'));
+  await page.goto(`/mixer?load=${next}`);
+  await expect(page.getByText('30 gal carried in')).toBeVisible({ timeout: 20_000 });
+  await expect(page.getByText(/Carried-in mix \(estimate\)/)).toContainText(`Adjuvant ${tag} 0.4 Gal, Booster ${tag} 0.5 Gal, Dye ${tag} 0.05 Gal, Herbicide ${tag} 1 Gal`);
+  await shot(page, info, '06-next-tank-carried-in');
+
+  // 3. More booster came from the shed. The same warehouse twice is stopped on the screen; the shed closes before the
+  //    save, so the database refuses it; what was typed stays and saves once the shed is open again.
+  await correct(page, loadA, 'Some booster came from the shed');
+  await page.getByRole('button', { name: 'Add a product' }).click();
+  await pickProduct(page, blank, 'Booster');
+  const second = row(page, 'Booster').last();
+  await second.getByLabel('Tank amount').fill('3');
+  await second.getByLabel('Unit').fill('gal');
+  await saveCorrection(page);
+  await expect(page.getByText(`Booster ${tag}: it is listed twice from the same warehouse. Put the total on one row.`)).toBeVisible();
+  await second.getByRole('button', { name: /Warehouse/ }).click();
+  await page.getByRole('option', { name: `Shed ${tag}` }).click();
+  localSql(`UPDATE public.warehouses SET is_active = false WHERE id = ${id('shed')}`);
+  await saveCorrection(page);
+  await expect(page.getByText('Pick an active warehouse for every product. Nothing was saved.')).toBeVisible({ timeout: 20_000 });
+  expect(revisions(loadA)).toBe('2');
+  await expect(second.getByLabel('Tank amount')).toHaveValue('3');
+  localSql(`UPDATE public.warehouses SET is_active = true WHERE id = ${id('shed')}`);
+  await saveCorrection(page);
+  await saved(page);
+  expect(stock(loadA)).toMatch(/; Booster -3\.000 Shed$/);
+  // The tank with both rows can still be corrected afterwards.
+  await correct(page, loadA, 'Shed booster was 2');
+  const shedAmount = async () => page.getByLabel('Tank amount').nth(
+    await page.getByLabel('Tank amount').evaluateAll((els) => els.findIndex((e) => (e as HTMLInputElement).value === '3')));
+  const typed = await shedAmount();
+  await typed.fill('2');
+  // 4. The office changed this tank meanwhile: the correction is refused and nothing typed is lost.
+  asOffice(`SELECT public.correct_field_load('${loadA}', (SELECT current_revision_id FROM public.field_loads WHERE id = '${loadA}'), 'Office', (SELECT jsonb_agg(jsonb_strip_nulls(jsonb_build_object(
+      'product_id', x->'product_id', 'amount', x->'amount', 'unit', x->'unit', 'warehouse_id', x->'warehouse_id', 'job_id', x->'originating_job_id', 'job_chemical_id', x->'originating_job_chemical_id',
+      'rate_per_acre', x->'rate_per_acre', 'rate_unit', x->'rate_unit'))) FROM jsonb_array_elements(public.get_field_load('${loadA}')->'revisions'->-1->'inputs') x), 'office-${tag}') \\g /dev/null`);
+  await saveCorrection(page);
+  await expect(page.getByText('This load has changed since you opened it')).toBeVisible({ timeout: 20_000 });
+  await expect(typed).toHaveValue('2');
+  expect(onHand('booster', `Shed ${tag}`)).toBe('97.000');
+  await correct(page, loadA, 'Shed booster was 2');
+  await (await shedAmount()).fill('2');
+  await saveCorrection(page);
+  await saved(page);
+  expect(onHand('booster', `Shed ${tag}`)).toBe('98.000');
+  expect(onHand('booster')).toBe('95.000');
+  // The later tank already took that leftover: its share follows the correction (5 from Main and 2 from the shed, a tenth of each).
+  expect(asOffice(`SELECT string_agg(trim_scale((m->>'amount')::numeric)::text, ' ' ORDER BY m->>'warehouse') FROM jsonb_array_elements(public.get_field_load('${next}')->'carried_in_mix') m
+    WHERE m->>'product_id' = ${id('booster')}::text;`)).toBe('0.5 0.2');
+
+  // 5. A tank corrected to water only, then fixed by adding what went in.
+  asOffice(confirm(loadB, 'j2', 'm1'));
+  await correct(page, loadB, 'Wrong product logged');
+  await row(page, 'Herbicide').getByLabel('Tank amount').fill('0');
+  await saveCorrection(page);
+  await saved(page);
+  expect(stock(loadB)).toBe('Herbicide -10.000 Main Warehouse; Herbicide +10.000 Main Warehouse');
+  await correct(page, loadB, 'Booster went in');
+  await page.getByRole('button', { name: 'Add a product' }).click();
+  await pickProduct(page, blank, 'Booster');
+  await row(page, 'Booster').getByLabel('Tank amount').fill('6');
+  await row(page, 'Booster').getByLabel('Unit').fill('gal');
+  await shot(page, info, '07-water-only-tank');
+  await saveCorrection(page);
+  await saved(page);
+  expect(stock(loadB)).toBe('Herbicide -10.000 Main Warehouse; Herbicide +10.000 Main Warehouse; Booster -6.000 Main Warehouse');
+
+  // 6. The job closed and the office opened a correction on it: the planned product still shows with its own source.
+  localSql(`BEGIN; SET LOCAL session_replication_role = replica;
+    UPDATE public.jobs SET status = 'completed', completed_at = now() WHERE id = ${id('j2')};
+    INSERT INTO public.field_job_corrections (job_id, reason, opened_by, had_invoice, billable_before, start_key, start_fingerprint)
+      SELECT ${id('j2')}, 'Invented', id, false, '[]', 'start-${tag}', 'invented' FROM public.profiles WHERE email = '${email}'; COMMIT;`);
+  await correct(page, loadB, 'Adjuvant went in');
+  await expect(missed(page, 'Adjuvant')).toContainText('Source: (customer)');
+  await missed(page, 'Adjuvant').click();
+  await row(page, 'Adjuvant').getByLabel('Tank amount').fill('4');
+  await shot(page, info, '08-closed-job-correction');
+  await saveCorrection(page);
+  await saved(page);
+  expect(contents(loadB)).toBe('Adjuvant 4.000 gal = 4.000 customer; Booster 6.000 gal = 6.000 unplanned; Herbicide 0.000 gal = 0.000');
+  expect(onHand('adjuvant')).toBe('100.000');
+});

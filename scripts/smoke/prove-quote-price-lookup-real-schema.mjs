@@ -420,7 +420,7 @@ function main() {
   //     no-break spaces) is blank everywhere: on a gallon-stocked product a quote priced per qt is NOT comparable to it;
   //     a quote unit that is only such spaces means the stock unit.
   const P26 = product('p26');
-  quote('q26', P26, 3, { priceUnit: 'qt' });
+  quote('q26', P26, 6, { priceUnit: 'qt' });
   const P27 = product('p27');
   quote('q27', P27, 8.5, { unit: '\u00a0', priceUnit: '\u3000\t' });
   check('13 sale unit of only no-break/odd spaces on a Gal product: a per-qt quote is different_unit; a quote unit of only spaces is the stock unit', () => {

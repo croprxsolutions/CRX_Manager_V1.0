@@ -4779,8 +4779,15 @@ export interface FieldJobFieldAcres {
   field_id: string;
   extra_payer_id: string | null;
   acres: number;
-  /** Who pays for them, in acres. Absent on a correction from before 20270503090000. */
-  payers?: { customer_id: string; product_acres: number; application_acres: number }[];
+}
+
+/** What the bill is split from. The last entry of a correction's acres list; none on one from before 20270503090000. */
+export interface FieldJobBilledFrom {
+  billed_from: {
+    first_spray_day: string | null;
+    /** quantity: null while the office has not decided it. The grower's own products are left out. */
+    payers: { customer_id: string; product_acres: number; application_acres: number; products: { product_id: string; quantity: number | null }[] }[];
+  };
 }
 
 export interface FieldJobPassState {
@@ -4796,11 +4803,11 @@ export interface FieldJobCorrection {
   opened_by: string;
   opened_at: string;
   billable_before: FieldJobBillableLine[];
-  field_acres_before: FieldJobFieldAcres[];
+  field_acres_before: (FieldJobFieldAcres | FieldJobBilledFrom)[];
   closed_by: string | null;
   closed_at: string | null;
   billable_after: FieldJobBillableLine[] | null;
-  field_acres_after: FieldJobFieldAcres[] | null;
+  field_acres_after: (FieldJobFieldAcres | FieldJobBilledFrom)[] | null;
   ended_unsprayed: boolean;
   start_key: string;
   start_fingerprint: string;

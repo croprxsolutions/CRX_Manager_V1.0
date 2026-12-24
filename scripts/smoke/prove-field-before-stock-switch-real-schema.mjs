@@ -11,7 +11,7 @@
  *
  * STOCK_GAPS_CONTAINER=<name> keeps the container and a template `sg_base` (the state just before the candidate); a later run
  * with the same name starts again from it, and stops if an earlier migration, the baseline or the harness changed since.
- * STOCK_GAPS_LOG=<file> also writes the whole output there. STOCK_GAPS_BUILD_ONLY=1 stops after the template is made.
+ * STOCK_GAPS_LOG=<file> also writes the whole output there. STOCK_GAPS_BUILD_ONLY=1, with a container name, stops after the template is made.
  */
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
@@ -71,14 +71,18 @@ function prepareDatabase() {
   }
 }
 
-try {
-  prepareDatabase();
-  if (process.env.STOCK_GAPS_BUILD_ONLY === '1') { say('BUILD_ONLY_DONE'); process.exit(0); }
+async function runCases() {
   const { prove } = await import('./field-before-stock-switch-proof-cases.mjs');
   await prove({ H, say, CASES, CANDIDATE });
   const failed = CASES.filter((c) => !c.pass);
   say(failed.length ? `PROOF_FAIL ${failed.length} of ${CASES.length}: ${failed.map((c) => c.number).join(', ')}` : `PROOF_PASS ${CASES.length} cases`);
   process.exitCode = failed.length ? 1 : 0;
+}
+
+try {
+  prepareDatabase();
+  if (process.env.STOCK_GAPS_BUILD_ONLY === '1') say('BUILD_ONLY_DONE');
+  else await runCases();
 } finally {
   if (process.env.STOCK_GAPS_LOG) writeFileSync(process.env.STOCK_GAPS_LOG, `${OUT.join('\n')}\n`);
   if (!KEEP) removeContainer();

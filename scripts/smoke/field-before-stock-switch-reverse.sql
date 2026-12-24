@@ -4,12 +4,13 @@
 -- wrote and end as the body before it (md5 both ways); anything else stops the whole file.
 -- CHANGES SHOWN: acres the office closed, on a pass that was saved again with the same report, show as open again until closed again.
 -- A correction that was open while the migration went on, and was finished after it, may show "usage changed": its first list has no
--- payers and its last one does, and a finished correction is never rewritten. There are none unless the stock switch was on by then.
--- KEPT: every closure, correction and lot. An open correction's list loses its payers, so it finishes by the earlier comparison; a
--- finished one keeps both lists, so its answer stays the one first given.
+-- billed_from entry and its last one does, and a finished correction is never rewritten. There are none unless the stock switch was
+-- on by then.
+-- KEPT: every closure, correction and lot. An open correction's list loses its billed_from entry, so it finishes by the earlier
+-- comparison; a finished one keeps both lists, so its answer stays the one first given.
 -- TO APPLY 20270503090000 AGAIN: this file leaves its row in supabase_migrations.schema_migrations, and a replay skips a version
 -- recorded there. Take out the row with version 20270503090000 first, or give the migration a new version.
--- Run it before field-billing-before-invoices-reverse.sql and field-25-lite-reverse.sql.
+-- Run it before field-billing-before-invoices-reverse.sql, field-billing-preview-reverse.sql and field-25-lite-reverse.sql.
 -- Run as the migration owner (postgres). The file is its own transaction.
 
 BEGIN;
@@ -26,20 +27,20 @@ BEGIN
   -- A later migration that changed one of these bodies must be reversed first, or this would overwrite it.
   SELECT string_agg(pin.sig, ', ' ORDER BY pin.sig) INTO v_names
     FROM (VALUES
-      ('public._field_job_billable_changed(jsonb,jsonb,jsonb,jsonb)', '30f6f461171e792099096bf7dfb9b1d7'),
-      ('public._field_job_billed_plan(uuid)', '3dba0b592463c775f2a7097c5910aa16'),
+      ('public._field_job_billable_changed(jsonb,jsonb,jsonb,jsonb)', '5409177e77f938076035d12e1f1ef7db'),
+      ('public._field_job_billed_plan(uuid)', 'd8e786a83de1da8667e68de1b1a4d94d'),
       ('public._field_job_close_checks(uuid)', 'a98f2a2e974cb51054044421491e212c'),
-      ('public._field_job_field_acres(uuid)', 'ccb100a74bebe55ea06865ee56da97e7'),
-      ('public._field_job_label_check(uuid)', '5e1e799e9c6894ab8fbefbda5a3f9577'),
-      ('public._field_trace_name(uuid,text)', 'b9bc4ffa6ebe70f0fca95f825be0607d'),
-      ('public._field_work_acres_open(uuid)', 'fe30d21ebd59ae793c9f6dcdb65400e0'),
+      ('public._field_job_field_acres(uuid)', '69c6e7173ab001198394657085a5384d'),
+      ('public._field_job_label_check(uuid)', 'd950c915c868b4a4f1a02e9efdfe7eec'),
+      ('public._field_trace_name(uuid,text)', '21f8ec9da12af1a223db1d41db1f53e2'),
+      ('public._field_work_acres_open(uuid)', 'eeb7d58e70a99427614afd926c17de29'),
       ('public._field_work_latest_reports(uuid)', '1d6267a61ba7efa2884c873a1d7b2942'),
-      ('public.close_field_remaining_acres(uuid,uuid,numeric,text,text)', 'bdde612bdd5f43802c2cccca68c4481a'),
-      ('public.correct_field_load(uuid,uuid,text,jsonb,text)', '1988667ac031e1f295190c35ea43077f'),
+      ('public.close_field_remaining_acres(uuid,uuid,numeric,text,text)', 'cca56d388e2bdd3bca10b85869bebc98'),
+      ('public.correct_field_load(uuid,uuid,text,jsonb,text)', '487bee537e6315dafebc35c92bffbdd3'),
       ('public.get_field_job_work(uuid)', '958da91dcf98776057303ae97a6ca3d4'),
-      ('public.get_lot_application_trace(text)', '865ee5f638c615cead471112c3a114e9'),
-      ('public.save_job(uuid,jsonb,jsonb,jsonb,uuid,text)', 'bc2aebdfc0d172fe1126b29d9bbfa9e2'),
-      ('public.set_application_record_lots(uuid,jsonb,uuid,jsonb,text,text)', 'cd7c9c429e0192d2af60415ad0e3bd09')
+      ('public.get_lot_application_trace(text)', 'b796fd331d0927d40092092b3c2f16bd'),
+      ('public.save_job(uuid,jsonb,jsonb,jsonb,uuid,text)', '450c7d6c96812501ebc8a3cbd48e65b3'),
+      ('public.set_application_record_lots(uuid,jsonb,uuid,jsonb,text,text)', '77e5252fde8a4a37208e2224b6d27e49')
     ) AS pin(sig, body_md5)
     LEFT JOIN pg_proc p ON p.oid = to_regprocedure(pin.sig)
    WHERE p.oid IS NULL OR md5(replace(p.prosrc, chr(13), '')) IS DISTINCT FROM pin.body_md5;
@@ -73,16 +74,15 @@ END
 $put_back$;
 
 SELECT pg_temp.put_back('public.save_job(uuid,jsonb,jsonb,jsonb,uuid,text)',
-  $t$    IF v_stock_path = 'batch' THEN v_plan :=$t$, $t$  END IF;
-  IF v_stock_path = 'batch' THEN
+  $t$  IF v_stock_path = 'batch' AND EXISTS (SELECT 1 FROM public.jobs j$t$, $t$  IF v_stock_path = 'batch' THEN
     IF p_job_id IS NOT NULL$t$, '');
 SELECT pg_temp.put_back('public.save_job(uuid,jsonb,jsonb,jsonb,uuid,text)',
-  $t$  -- A completed batch job bills from its plan$t$, $t$  IF v_replay AND jsonb_typeof(v_result)$t$, '');
+  $t$  -- A completed or invoiced batch job bills from its plan$t$, $t$  IF v_replay AND jsonb_typeof(v_result)$t$, '');
 SELECT pg_temp.put_back('public.save_job(uuid,jsonb,jsonb,jsonb,uuid,text)',
   $t$  v_plan jsonb;$t$, $t$  v_expected jsonb$t$, '');
 
 SELECT pg_temp.put_back('public.correct_field_load(uuid,uuid,text,jsonb,text)',
-  $t$  -- Finish refuses a pass that sprayed acres$t$, $t$  -- The recorded leftover follows the fix$t$, '');
+  $t$  -- Finish follows a sprayed tank through 100 corrections$t$, $t$  -- The recorded leftover follows the fix$t$, '');
 
 CREATE OR REPLACE FUNCTION public._field_job_field_acres(p_job_id uuid)
 RETURNS jsonb LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public, pg_temp
@@ -96,7 +96,7 @@ $function$;
 
 SELECT pg_temp.put_back('public._field_job_billable_changed(jsonb,jsonb,jsonb,jsonb)',
   $t$    OR
-    (SELECT COALESCE(jsonb_agg(CASE WHEN k.paid$t$, $t$
+    (SELECT COALESCE(jsonb_agg(x.e ORDER BY x.o)$t$, $t$
     FROM (SELECT NOT EXISTS$t$, $t$    OR COALESCE(p_acres_before,'[]'::jsonb) IS DISTINCT FROM p_acres_after)$t$);
 SELECT pg_temp.put_back('public._field_job_billable_changed(jsonb,jsonb,jsonb,jsonb)',
   $t$ AS recorded,$t$, $t$ k
@@ -128,11 +128,19 @@ SELECT pg_temp.put_back('public.get_field_job_work(uuid)',
 $t$);
 
 SELECT pg_temp.put_back('public.close_field_remaining_acres(uuid,uuid,numeric,text,text)',
+  $t$ v_seen jsonb; v_report jsonb;$t$, $t$
+BEGIN
+$t$, '');
+SELECT pg_temp.put_back('public.close_field_remaining_acres(uuid,uuid,numeric,text,text)',
+  $t$  SELECT latest.report INTO v_seen$t$, $t$  PERFORM 1 FROM public.jobs WHERE id=p_job_id FOR NO KEY UPDATE;$t$, '');
+SELECT pg_temp.put_back('public.close_field_remaining_acres(uuid,uuid,numeric,text,text)',
+  $t$  -- As save_field_work_pass refuses$t$, $t$  -- Luna r17 MED 10: stamp after the locks$t$, '');
+SELECT pg_temp.put_back('public.close_field_remaining_acres(uuid,uuid,numeric,text,text)',
   $t$closed_by,closed_at,settled_report)$t$, $t$
     VALUES(p_job_id$t$, $t$closed_by,closed_at)$t$);
 SELECT pg_temp.put_back('public.close_field_remaining_acres(uuid,uuid,numeric,text,text)',
   $t$clock_timestamp(),
-      (SELECT latest.report$t$, $t$ RETURNING id INTO v_id;$t$, $t$clock_timestamp())$t$);
+      CASE WHEN (v_report$t$, $t$ RETURNING id INTO v_id;$t$, $t$clock_timestamp())$t$);
 
 SELECT pg_temp.put_back('public._field_job_label_check(uuid)',
   $t$    SELECT r.id AS record_id, s.id AS segment_id,$t$, $t$
@@ -146,12 +154,27 @@ SELECT pg_temp.put_back('public._field_job_label_check(uuid)',
   $t$i.input_amount / seg.tank_acres$t$, $t$ AS dose$t$, $t$i.input_amount / (seg.held / seg.carrier_rate_gpa)$t$);
 SELECT pg_temp.put_back('public._field_job_label_check(uuid)',
   $t$c.amount / seg.tank_acres$t$, $t$, c.unit$t$, $t$c.amount / (seg.held / seg.carrier_rate_gpa)$t$);
+SELECT pg_temp.put_back('public._field_job_label_check(uuid)',
+  $t$
+    UNION ALL
+    -- The mix leaves these out$t$, $t$
+  ), limits AS ($t$, '');
+SELECT pg_temp.put_back('public._field_job_label_check(uuid)',
+  $t$FILTER (WHERE ps.comparable OR$t$, $t$, p.max_label_rate, p.max_label_rate_unit,$t$, 'FILTER (WHERE ps.comparable)');
+SELECT pg_temp.put_back('public._field_job_label_check(uuid)',
+  $t$COALESCE(bool_or(round(ps.rate, 10)$t$, $t$ > p.max_label_rate), false)$t$, 'COALESCE(bool_or(ps.comparable AND round(ps.rate, 10)');
 
+SELECT pg_temp.put_back('public.set_application_record_lots(uuid,jsonb,uuid,jsonb,text,text)',
+  $t$  v_saved_at timestamptz;
+$t$, $t$BEGIN
+  IF p_idempotency_key IS NULL$t$, '');
+SELECT pg_temp.put_back('public.set_application_record_lots(uuid,jsonb,uuid,jsonb,text,text)',
+  $t$  -- When the receipt was written$t$, $t$  v_replay := public.check_idempotency_intent($t$, '');
 SELECT pg_temp.put_back('public.set_application_record_lots(uuid,jsonb,uuid,jsonb,text,text)',
   $t$    -- A correction finished after this save$t$, $t$    RETURN v_replay->'result';$t$, '');
 
 SELECT pg_temp.put_back('public.get_lot_application_trace(text)',
-  $t$from the archived copy, by the name it had then.$t$, $t$
+  $t$from the archived copy, by the name it had$t$, $t$
     COALESCE(
       CASE WHEN arl.lot_cleared$t$, $t$from the archived copy.$t$);
 SELECT pg_temp.put_back('public.get_lot_application_trace(text)',
@@ -164,12 +187,12 @@ SELECT pg_temp.put_back('public.get_lot_application_trace(text)',
 
 DROP FUNCTION pg_temp.put_back(text, text, text, text);
 
--- An open correction finishes with a list that has no payers, and the earlier comparison reads the whole list.
+-- An open correction finishes with a list that has no billed_from entry, and the earlier comparison reads the whole list.
 UPDATE public.field_job_corrections c
-   SET field_acres_before = (SELECT COALESCE(jsonb_agg(x.e - 'payers' ORDER BY x.o), '[]'::jsonb)
-                               FROM jsonb_array_elements(c.field_acres_before) WITH ORDINALITY x(e, o))
+   SET field_acres_before = (SELECT COALESCE(jsonb_agg(x.e ORDER BY x.o), '[]'::jsonb)
+                               FROM jsonb_array_elements(c.field_acres_before) WITH ORDINALITY x(e, o) WHERE NOT x.e ? 'billed_from')
  WHERE c.closed_at IS NULL AND jsonb_typeof(c.field_acres_before) = 'array'
-   AND EXISTS (SELECT 1 FROM jsonb_array_elements(c.field_acres_before) e WHERE e ? 'payers');
+   AND EXISTS (SELECT 1 FROM jsonb_array_elements(c.field_acres_before) e WHERE e ? 'billed_from');
 
 DROP FUNCTION public._field_work_acres_open(uuid);
 DROP FUNCTION public._field_work_latest_reports(uuid);

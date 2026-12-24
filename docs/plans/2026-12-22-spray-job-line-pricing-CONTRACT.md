@@ -80,13 +80,13 @@ Screens only: no migration, grant, or change to who may act. **PR A** delivers 1
 
 **Below-cost notice (admin only).** Worked out on screen after every edit with the invoice's own test: the exact price per stock unit against the product's **current catalog cost**, unrounded, whatever cost the line shows. Skipped for customer-supplied lines and once the job is finished or cancelled. Discontinued products are looked up too. "No usable cost on file" shows when the invoice would refuse the cost: none, negative, a part of a cent, or $0 on a product not marked no-cost. It never blocks a save, and is not proof the invoice will pass if the cost changes later. A rep sees nothing new.
 
-**Dollars (PR B).** Text boxes, not number boxes. Whole cents stay the only stored and calculated value; the typed text lives in a separate field that no total, payload or recipe reads.
-- `parseDollarsToCents` decides. More than two decimals, a negative, unreadable text or an unsafe size shows `MONEY_PRECISION_MESSAGE`, shows the job total as unknown, and blocks both the save and "Save as recipe".
+**Dollars (PR B).** Text boxes, not number boxes. Whole cents stay the only stored and calculated value; the typed text lives in a separate field that no total, payload or recipe reads. The box shows the typed text only while it means the same cents as the line, so anything the screen fills in always shows as the stored amount.
+- `readDollarEntry` decides (`parseDollarsToCents` drops a minus sign, so "-27" would be $27.00). "27", "27.5", "$27" and "1,234.50" are read; the box shows two decimals once it is left. More than two decimals, a negative, unreadable text or an unsafe size shows `MONEY_PRECISION_MESSAGE`, shows the job total as unknown, and blocks both the save and "Save as recipe".
 - A line with a price and a total needs a rate and acres to check the total against, also when the customer supplied it, as `save_job` requires.
 - A job is not saved, started or completed while a recipe or crop program is loading into it.
-- A blank price is a missing price; a blank cost is a missing cost. Neither ever means $0.
+- A blank price is a missing price; a blank cost is a missing cost. Neither ever means $0. On a line that bills, a missing one also makes that job total unknown.
 - An unreadable draft stays until the person fixes it or picks another product or unit; a supplier change does not hide it.
-- A price 10 times above or below the product's catalog price shows a notice to everyone who sees prices. It does not block.
+- A price 10 times (or more) above or below the product's catalog price for the customer's tier shows a notice to everyone who sees prices. Both are compared per stock unit. It does not block. Skipped, like the below-cost notice, on customer-supplied lines and finished or cancelled jobs, and when the catalog price is missing or $0.
 
 ## State and failure
 
@@ -109,7 +109,7 @@ Screens only: no migration, grant, or change to who may act. **PR A** delivers 1
 
 ## Files
 
-PR A: `src/lib/chemCalculator.ts`, `cropProgramHelpers.ts`, `recipeHelpers.ts`, `src/pages/JobDetail.tsx`, tests, the decision log. PR B: `JobDetail.tsx`, `jobChemicalPayload.ts`, tests. Both to `staging`, A first; both touch Sol-list files. No open PR edits these files (checked 4471, 4472, 4479, 4491, 4495, 4499, 4501).
+PR A: `src/lib/chemCalculator.ts`, `cropProgramHelpers.ts`, `recipeHelpers.ts`, `src/pages/JobDetail.tsx`, tests, the decision log. PR B: `src/pages/JobDetail.tsx`, `src/lib/jobPriceEntry.ts`, `src/components/jobs/JobChemicalPriceBox.tsx`, `src/lib/customerReprice.ts` (an unreadable price stays when the customer changes), tests. Both to `staging`, A first; both touch Sol-list files. No open PR edits these files (checked 4471, 4472, 4479, 4491, 4495, 4499, 4501).
 
 ## Proof cases
 

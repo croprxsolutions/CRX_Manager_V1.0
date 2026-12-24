@@ -45,7 +45,8 @@ vi.mock('../lib/jobSourcedFrom', async (importOriginal) => {
     loadJobChemicalSources: async () => sourceReadiness.chemicalSources,
     loadActiveJobSourceVendors: async () => ({
       available: true,
-      vendors: [{ id: 'vendor-1', name: 'Field Supplier', archived: false, isCustomerSource: false }],
+      vendors: [{ id: 'vendor-1', name: 'Field Supplier', archived: false, isCustomerSource: false },
+        { id: 'vendor-customer', name: 'Customer', archived: false, isCustomerSource: true }],
     }),
     loadJobVendorDisplayData: async (args: {
       sourceVendorIds: readonly (string | null | undefined)[];
@@ -216,7 +217,7 @@ describe('JobDetail office job sourcing', () => {
     await mountJob();
     fireEvent.change(await screen.findByLabelText('Sourced from'), { target: { value: '' } });
 
-    await waitFor(() => expect(screen.getByDisplayValue('2000')).toBeTruthy());
+    await waitFor(() => expect(screen.getByDisplayValue('20.00')).toBeTruthy());
     const args = await saveJob();
     expect(args.p_chemicals[0]).toMatchObject({ price_per_unit_cents: 2000, customer_supplied: false, source_vendor_id: null });
   });
@@ -229,9 +230,28 @@ describe('JobDetail office job sourcing', () => {
     await mountJob(handPricedJob);
     fireEvent.change(await screen.findByLabelText('Sourced from'), { target: { value: '' } });
 
-    await waitFor(() => expect(screen.getByDisplayValue('2500')).toBeTruthy());
+    await waitFor(() => expect(screen.getByDisplayValue('25.00')).toBeTruthy());
     const args = await saveJob();
     expect(args.p_chemicals[0].price_per_unit_cents).toBe(2500);
+  });
+
+  it('MONEY: a price and a cost that cannot be read stay, and block the save, when the supplier changes', async () => {
+    await mountJob({ ...JOB, job_chemicals: [{ ...CHEMICAL, cost_per_unit_cents: 1500, price_per_unit_cents: 2500 }] });
+    const source = await screen.findByLabelText('Sourced from');
+    fireEvent.change(screen.getByLabelText('Price $/Gal'), { target: { value: '25.005' } });
+    fireEvent.change(screen.getByLabelText('Cost $/Gal'), { target: { value: '-' } });
+    for (const supplier of ['vendor-customer', '', 'vendor-1']) {
+      fireEvent.change(source, { target: { value: supplier } });
+      expect(source).toHaveValue(supplier);
+      expect(screen.getByLabelText('Price $/Gal')).toHaveValue('25.005');
+      expect(screen.getByLabelText('Cost $/Gal')).toHaveValue('-');
+      expect(screen.getByText(/^Total Price: unknown/)).toBeTruthy();
+      expect(screen.getByText(/^Total Cost: unknown/)).toBeTruthy();
+      mockToast.mockClear();
+      await clickSave();
+      expect(mockToast).toHaveBeenCalledWith('error', expect.stringMatching(/Enter an amount with no more than two decimal places/));
+    }
+    expect(mockRpc.mock.calls.some(([name]) => name === 'save_job')).toBe(false);
   });
 
   it('bills a non-Customer vendor normally and shows no vendor-required message', async () => {

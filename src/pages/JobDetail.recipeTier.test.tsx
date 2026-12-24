@@ -185,9 +185,9 @@ async function pickProduct(name: RegExp) {
   fireEvent.click(await screen.findByRole('option', { name }));
 }
 
-// The price input follows its (unassociated) "Price ¢/unit" label.
+// Dollars, labelled with the line's unit: "Price $/Gal".
 function priceInput() {
-  return screen.getByText('Price ¢/unit').nextElementSibling as HTMLInputElement;
+  return screen.getByLabelText(/^Price \$\//) as HTMLInputElement;
 }
 
 beforeEach(() => {
@@ -210,8 +210,8 @@ describe('JobDetail recipe pricing tier', () => {
     // Every by-id read asked for the job's own customer.
     expect(new Set(customerByIdRequested)).toEqual(new Set(['cust-inactive']));
     // Tier 3 is $7.00, not tier 1's $10.00.
-    expect(screen.getByDisplayValue('700')).toBeInTheDocument();
-    expect(screen.queryByDisplayValue('1000')).not.toBeInTheDocument();
+    expect(screen.getByDisplayValue('7.00')).toBeInTheDocument();
+    expect(screen.queryByDisplayValue('10.00')).not.toBeInTheDocument();
   });
 
   it('MONEY: prices at tier 1 when the product has no price for the customer tier, not $0', async () => {
@@ -219,8 +219,8 @@ describe('JobDetail recipe pricing tier', () => {
     await loadRecipe();
 
     await waitFor(() => expect(mockToast).toHaveBeenCalledWith('success', expect.stringContaining('from recipe')));
-    expect(screen.getByDisplayValue('1000')).toBeInTheDocument();
-    expect(screen.queryByDisplayValue('0')).not.toBeInTheDocument();
+    expect(screen.getByDisplayValue('10.00')).toBeInTheDocument();
+    expect(screen.queryByDisplayValue('0.00')).not.toBeInTheDocument();
   });
 
   it('blocks pricing the recipe when the customer cannot be read, instead of using tier 1', async () => {
@@ -234,7 +234,7 @@ describe('JobDetail recipe pricing tier', () => {
     ));
     expect(mockCapture).toHaveBeenCalledWith(readError, { tags: { source: 'fetch', action: 'load_job_customer_tier' } });
     expect(recipeItemReads).toBe(0);
-    expect(screen.queryByDisplayValue('1000')).not.toBeInTheDocument();
+    expect(screen.queryByDisplayValue('10.00')).not.toBeInTheDocument();
   });
 
   it('MONEY: a product priced at $0 replaces the previous product\'s price on a picked line', async () => {
@@ -245,10 +245,10 @@ describe('JobDetail recipe pricing tier', () => {
 
     await pickProduct(/Herbicide X/);
     // Tier 3 is $7.00.
-    await waitFor(() => expect(priceInput().value).toBe('700'));
+    await waitFor(() => expect(priceInput().value).toBe('7.00'));
 
     await pickProduct(/Free Sample/);
-    await waitFor(() => expect(priceInput().value).toBe('0'));
+    await waitFor(() => expect(priceInput().value).toBe('0.00'));
   });
 
   it('MONEY: a product that states no price blanks the previous product\'s price, and the line cannot be saved', async () => {
@@ -257,16 +257,16 @@ describe('JobDetail recipe pricing tier', () => {
     await openChemicalLine();
 
     await pickProduct(/Herbicide X/);
-    await waitFor(() => expect(priceInput().value).toBe('700'));
+    await waitFor(() => expect(priceInput().value).toBe('7.00'));
 
     await pickProduct(/Unpriced Adjuvant/);
     await waitFor(() => expect(priceInput().value).toBe(''));
     fireEvent.change(screen.getByText('Total Applied').nextElementSibling as HTMLInputElement, { target: { value: '5' } });
-    expect(await screen.findByText(/its price is blank, negative, or not a whole number of cents/)).toBeInTheDocument();
+    expect(await screen.findByText(/its price is blank, negative, or not an exact dollar amount/)).toBeInTheDocument();
 
     // A customer-supplied line is never billed, so its blank price no longer blocks the save.
     fireEvent.click(document.getElementById('cust-supp-0') as HTMLInputElement);
-    await waitFor(() => expect(screen.queryByText(/its price is blank, negative, or not a whole number of cents/)).not.toBeInTheDocument());
+    await waitFor(() => expect(screen.queryByText(/its price is blank, negative, or not an exact dollar amount/)).not.toBeInTheDocument());
   });
 
   it('MONEY: un-ticking customer supplied on an unpriced product at $0 blanks the price, so it cannot bill $0', async () => {
@@ -282,7 +282,7 @@ describe('JobDetail recipe pricing tier', () => {
     fireEvent.click(document.getElementById('cust-supp-0') as HTMLInputElement);
     await waitFor(() => expect(priceInput().value).toBe(''));
     fireEvent.change(screen.getByText('Total Applied').nextElementSibling as HTMLInputElement, { target: { value: '5' } });
-    expect(await screen.findByText(/its price is blank, negative, or not a whole number of cents/)).toBeInTheDocument();
+    expect(await screen.findByText(/its price is blank, negative, or not an exact dollar amount/)).toBeInTheDocument();
   });
 
   it('MONEY: an ounce rate keeps the exact per-gallon price and is counted in gallons', async () => {
@@ -291,7 +291,7 @@ describe('JobDetail recipe pricing tier', () => {
     serveTables({ data: { id: 'cust-inactive', assigned_tier: 3 }, error: null }, PRODUCT, [PER_GAL]);
     await openChemicalLine();
     await pickProduct(/Oz Rate Chem/);
-    await waitFor(() => expect(priceInput().value).toBe('150'));
+    await waitFor(() => expect(priceInput().value).toBe('1.50'));
     expect(mockToast).not.toHaveBeenCalledWith('warning', expect.anything());
   });
 
@@ -304,7 +304,7 @@ describe('JobDetail recipe pricing tier', () => {
     await pickProduct(/Unpriced Adjuvant/);
     await waitFor(() => expect(priceInput().value).toBe(''));
     fireEvent.change(screen.getByText('Total Applied').nextElementSibling as HTMLInputElement, { target: { value: '0' } });
-    expect(await screen.findByText(/its price is blank, negative, or not a whole number of cents/)).toBeInTheDocument();
+    expect(await screen.findByText(/its price is blank, negative, or not an exact dollar amount/)).toBeInTheDocument();
   });
 
   it('MONEY: un-ticking customer supplied on a $0 line re-prices it from the catalog at the customer tier', async () => {
@@ -318,7 +318,7 @@ describe('JobDetail recipe pricing tier', () => {
 
     fireEvent.click(document.getElementById('cust-supp-0') as HTMLInputElement);
     // Tier 3 is $7.00.
-    await waitFor(() => expect(priceInput().value).toBe('700'));
+    await waitFor(() => expect(priceInput().value).toBe('7.00'));
   });
 
   it('MONEY: un-ticking customer supplied re-prices a price written as 0.0', async () => {
@@ -328,7 +328,7 @@ describe('JobDetail recipe pricing tier', () => {
     fireEvent.click(document.getElementById('cust-supp-0') as HTMLInputElement);
     fireEvent.change(priceInput(), { target: { value: '0.0' } });
     fireEvent.click(document.getElementById('cust-supp-0') as HTMLInputElement);
-    await waitFor(() => expect(priceInput().value).toBe('700'));
+    await waitFor(() => expect(priceInput().value).toBe('7.00'));
   });
 
   it('un-ticking customer supplied leaves a malformed price for the save check, not the catalog price', async () => {
@@ -336,9 +336,9 @@ describe('JobDetail recipe pricing tier', () => {
     await openChemicalLine();
     await pickProduct(/Herbicide X/);
     fireEvent.click(document.getElementById('cust-supp-0') as HTMLInputElement);
-    fireEvent.change(priceInput(), { target: { value: '0.5' } });
+    fireEvent.change(priceInput(), { target: { value: '0.005' } });
     fireEvent.click(document.getElementById('cust-supp-0') as HTMLInputElement);
-    expect(priceInput().value).toBe('0.5');
+    expect(priceInput().value).toBe('0.005');
   });
 
   it('MONEY: a typed $0 on a billable line whose product states no price cannot be saved (mirrors the server trigger)', async () => {
@@ -356,10 +356,10 @@ describe('JobDetail recipe pricing tier', () => {
     serveTables({ data: { id: 'cust-inactive', assigned_tier: 3 }, error: null }, PRODUCT, [FREE]);
     await openChemicalLine();
     await pickProduct(/Free Sample/);
-    await waitFor(() => expect(priceInput().value).toBe('0'));
+    await waitFor(() => expect(priceInput().value).toBe('0.00'));
     fireEvent.click(document.getElementById('cust-supp-0') as HTMLInputElement);
     fireEvent.click(document.getElementById('cust-supp-0') as HTMLInputElement);
-    expect(priceInput().value).toBe('0');
+    expect(priceInput().value).toBe('0.00');
   });
 
   it('MONEY: drops a recipe load whose customer changed while its products were loading', async () => {
@@ -390,7 +390,7 @@ describe('JobDetail recipe pricing tier', () => {
 
     expect(mockToast).toHaveBeenCalledWith('error', "The job's customer changed while the products were loading. Load them again to price them for this customer.");
     expect(mockToast).not.toHaveBeenCalledWith('success', expect.stringContaining('from recipe'));
-    expect(screen.queryByDisplayValue('700')).not.toBeInTheDocument();
+    expect(screen.queryByDisplayValue('7.00')).not.toBeInTheDocument();
   });
 });
 
@@ -403,6 +403,7 @@ describe('JobDetail counts, costs and prices a job line in the stock unit (contr
   };
   const PLAIN = { ...OUNCES, id: 'prod-2', product_name: 'Plain Adjuvant', rate_per_acre: null, rate_unit: 'pt/ac', tier1_price: 12, current_cost: 5 };
   const box = (label: string) => screen.getByText(label).nextElementSibling as HTMLInputElement;
+  const costInput = () => screen.getByLabelText(/^Cost \$\//) as HTMLInputElement;
   const rateUnit = () => screen.getByText('Rate Unit').parentElement!.querySelector('select')!;
 
   it('MONEY: a picked product fills 20 Gal at the exact per-gallon price, and a rep sees no cost notice', async () => {
@@ -410,10 +411,10 @@ describe('JobDetail counts, costs and prices a job line in the stock unit (contr
     await openChemicalLine();
     await pickProduct(/Ounce Herbicide/);
     await waitFor(() => expect(box('Total Applied').value).toBe('20'));
-    expect(priceInput().value).toBe('2700');
+    expect(priceInput().value).toBe('27.00');
     expect(box('Rate/ac').value).toBe('32');
     expect(screen.queryByText(/cannot be saved/)).toBeNull();
-    fireEvent.change(priceInput(), { target: { value: '1999' } });
+    fireEvent.change(priceInput(), { target: { value: '19.99' } });
     expect(screen.queryByText(/Priced below cost/)).toBeNull();
   });
 
@@ -448,7 +449,7 @@ describe('JobDetail counts, costs and prices a job line in the stock unit (contr
     await waitFor(() => expect(box('Total Applied').value).toBe('20'));
     fireEvent.click(document.getElementById('cust-supp-0') as HTMLInputElement);
     await pickProduct(/Plain Adjuvant/);
-    await waitFor(() => expect(priceInput().value).toBe('1200'));
+    await waitFor(() => expect(priceInput().value).toBe('12.00'));
     expect(box('Rate/ac').value).toBe('');
     expect(box('Total Applied').value).toBe('0');
     expect(rateUnit().value).toMatch(/^pt/);
@@ -463,11 +464,11 @@ describe('JobDetail counts, costs and prices a job line in the stock unit (contr
     await openChemicalLine();
     expect(priceInput()).toBeDisabled();
     expect(priceInput().placeholder).toBe('Pick a product');
-    expect(box('Cost ¢/unit')).toBeDisabled();
+    expect(costInput()).toBeDisabled();
     await pickProduct(/Ounce Herbicide/);
-    await waitFor(() => expect(priceInput().value).toBe('2700'));
+    await waitFor(() => expect(priceInput().value).toBe('27.00'));
     expect(priceInput()).toBeEnabled();
-    expect(box('Cost ¢/unit')).toBeEnabled();
+    expect(costInput()).toBeEnabled();
   });
 
   it('STOCK: re-picking the product after a unit change never guesses a rate, and a blank price is filled', async () => {
@@ -480,7 +481,7 @@ describe('JobDetail counts, costs and prices a job line in the stock unit (contr
     expect(box('Rate/ac').value).toBe('');
     fireEvent.change(priceInput(), { target: { value: '' } });
     await pickProduct(/Ounce Herbicide/);
-    await waitFor(() => expect(priceInput().value).toBe('2700'));
+    await waitFor(() => expect(priceInput().value).toBe('27.00'));
     expect(box('Rate/ac').value).toBe('');
     expect(rateUnit().value).toBe(pint);
     fireEvent.change(box('Rate/ac'), { target: { value: '2' } });
@@ -503,15 +504,15 @@ describe('JobDetail counts, costs and prices a job line in the stock unit (contr
     serveTables(TIER_1, OUNCES, [], JOB_80);
     await openChemicalLine();
     await pickProduct(/Ounce Herbicide/);
-    await waitFor(() => expect(priceInput().value).toBe('2700'));
-    fireEvent.change(priceInput(), { target: { value: '2500' } });
+    await waitFor(() => expect(priceInput().value).toBe('27.00'));
+    fireEvent.change(priceInput(), { target: { value: '25.00' } });
     fireEvent.click(document.getElementById('cust-supp-0') as HTMLInputElement);
     const product = () => screen.getByPlaceholderText('Select product...') as HTMLInputElement;
     fireEvent.change(product(), { target: { value: '' } });
     fireEvent.blur(product());
     expect(mockToast).toHaveBeenCalledWith('info', 'Ounce Herbicide is still on this line. Pick another product to replace it, or delete the line.');
     expect(product().value).toMatch(/Ounce Herbicide/);
-    expect(priceInput().value).toBe('2500');
+    expect(priceInput().value).toBe('25.00');
     expect((document.getElementById('cust-supp-0') as HTMLInputElement).checked).toBe(true);
   });
 
@@ -543,7 +544,7 @@ describe('JobDetail counts, costs and prices a job line in the stock unit (contr
     fireEvent.change(box('Total Applied'), { target: { value: '5' } });
     fireEvent.change(box('Total Applied'), { target: { value: '0' } });
     await pickProduct(/Ounce Herbicide/);
-    await waitFor(() => expect(priceInput().value).toBe('2700'));
+    await waitFor(() => expect(priceInput().value).toBe('27.00'));
     expect(box('Total Applied').value).toBe('0');
     expect(box('Rate/ac').value).toBe('');
   });
@@ -560,7 +561,7 @@ describe('JobDetail counts, costs and prices a job line in the stock unit (contr
     await loadRecipe();
     await waitFor(() => expect(box('Rate/ac').value).toBe('1'));
     // The recipe has no price of its own, so the discontinued product's catalog price fills in.
-    expect(priceInput().value).toBe('2700');
+    expect(priceInput().value).toBe('27.00');
     const ounce = Array.from(rateUnit().options).find((o) => /^fl oz/i.test(o.value))!.value;
     fireEvent.change(rateUnit(), { target: { value: ounce } });
     expect(box('Total Applied').value).toBe('0.625');
@@ -784,7 +785,7 @@ describe('JobDetail counts, costs and prices a job line in the stock unit (contr
     await openChemicalLine();
     fireEvent.change(box('Total Applied'), { target: { value: '10' } });
     await pickProduct(/Ounce Herbicide/);
-    await waitFor(() => expect(priceInput().value).toBe('2700'));
+    await waitFor(() => expect(priceInput().value).toBe('27.00'));
     expect(box('Total Applied').value).toBe('10');
     expect(box('Rate/ac').value).toBe('');
     expect(screen.queryByText(/does not match its rate/)).toBeNull();
@@ -813,7 +814,7 @@ describe('JobDetail counts, costs and prices a job line in the stock unit (contr
     expect(await screen.findByText(/Priced below cost/)).toBeInTheDocument();
     first.unmount();
     openWith('completed');
-    expect((await screen.findAllByDisplayValue('1999')).length).toBeGreaterThan(0);
+    expect((await screen.findAllByDisplayValue('19.99')).length).toBeGreaterThan(0);
     await act(async () => { await new Promise((resolve) => setTimeout(resolve, 50)); });
     expect(screen.queryByText(/Priced below cost/)).toBeNull();
   });
@@ -823,11 +824,11 @@ describe('JobDetail counts, costs and prices a job line in the stock unit (contr
     serveTables(TIER_1, OUNCES, [], JOB_80);
     await openChemicalLine();
     await pickProduct(/Ounce Herbicide/);
-    await waitFor(() => expect(priceInput().value).toBe('2700'));
+    await waitFor(() => expect(priceInput().value).toBe('27.00'));
     expect(screen.queryByText(/Priced below cost/)).toBeNull();
-    fireEvent.change(priceInput(), { target: { value: '1999' } });
+    fireEvent.change(priceInput(), { target: { value: '19.99' } });
     expect(await screen.findByText(/Priced below cost/)).toBeInTheDocument();
-    fireEvent.change(priceInput(), { target: { value: '2000' } });
+    fireEvent.change(priceInput(), { target: { value: '20.00' } });
     await waitFor(() => expect(screen.queryByText(/Priced below cost/)).toBeNull());
   });
 
@@ -850,10 +851,10 @@ describe('JobDetail counts, costs and prices a job line in the stock unit (contr
     serveTables({ data: { id: 'cust-inactive', assigned_tier: 3 }, error: null }, { ...OUNCES, tier3_price: 24 }, [], JOB_80);
     await openChemicalLine();
     await pickProduct(/Ounce Herbicide/);
-    await waitFor(() => expect(priceInput().value).toBe('2400'));
+    await waitFor(() => expect(priceInput().value).toBe('24.00'));
     expect(box('Total Applied').value).toBe('20');
     pickCustomer('cust-active');
-    expect(priceInput().value).toBe('2700');
+    expect(priceInput().value).toBe('27.00');
     expect(mockToast).toHaveBeenCalledWith('info', "Now at this customer's price: Ounce Herbicide.");
     // The new customer's fields are not chosen yet, so nothing is left of the old acres.
     expect(box('Total Applied').value).toBe('0');
@@ -863,21 +864,21 @@ describe('JobDetail counts, costs and prices a job line in the stock unit (contr
     serveTables({ data: { id: 'cust-inactive', assigned_tier: 3 }, error: null }, { ...OUNCES, tier3_price: 24 }, [], JOB_80);
     await openChemicalLine();
     await pickProduct(/Ounce Herbicide/);
-    fireEvent.change(priceInput(), { target: { value: '2500' } });
-    fireEvent.change(priceInput(), { target: { value: '2400' } });
+    fireEvent.change(priceInput(), { target: { value: '25.00' } });
+    fireEvent.change(priceInput(), { target: { value: '24.00' } });
     pickCustomer('cust-active');
-    expect(priceInput().value).toBe('2400');
+    expect(priceInput().value).toBe('24.00');
     expect(mockToast).toHaveBeenCalledWith('info', 'Price not changed: Ounce Herbicide. Check it is right for this customer.');
   });
 
   it.each([
-    ['its own price, equal to the catalog price, stays', 2400, '2400'],
-    ['no price takes the new customer\'s catalog price', 0, '2700'],
+    ['its own price, equal to the catalog price, stays', 2400, '24.00'],
+    ['no price takes the new customer\'s catalog price', 0, '27.00'],
   ])('MONEY: changing the customer after loading a recipe: %s', async (_name, recipeCents, want) => {
     serveTables({ data: { id: 'cust-inactive', assigned_tier: 3 }, error: null }, { ...OUNCES, id: 'prod-1', tier3_price: 24 }, [], JOB_80);
     serveRecipe({ unit: 'Gal', price_per_unit_cents: recipeCents });
     await loadRecipe();
-    await waitFor(() => expect(priceInput().value).toBe('2400'));
+    await waitFor(() => expect(priceInput().value).toBe('24.00'));
     pickCustomer('cust-active');
     expect(priceInput().value).toBe(want);
   });
@@ -889,11 +890,11 @@ describe('JobDetail counts, costs and prices a job line in the stock unit (contr
     };
     serveTables({ data: { id: 'cust-inactive', assigned_tier: 3 }, error: null }, { ...OUNCES, tier3_price: 24 }, [], { ...JOB_80, job_chemicals: [line] });
     openJob();
-    await waitFor(() => expect(priceInput().value).toBe('2400'));
+    await waitFor(() => expect(priceInput().value).toBe('24.00'));
     await pageSettled();
     await waitFor(() => expect(customerByIdReads).toBeGreaterThan(0));
     pickCustomer('cust-active');
-    expect(priceInput().value).toBe('2400');
+    expect(priceInput().value).toBe('24.00');
     expect(mockToast).toHaveBeenCalledWith('info', expect.stringMatching(/^Price not changed: Ounce Herbicide/));
   });
 
@@ -910,11 +911,11 @@ describe('JobDetail counts, costs and prices a job line in the stock unit (contr
     const line = { ...OLD_LINE, product_id: 'prod-1', product: { product_name: 'Ounce Herbicide' }, price_per_unit_cents: 3100, driver: null };
     serveTables(TIER_1, OUNCES, [], { ...JOB_80, job_chemicals: [line] });
     openJob();
-    await waitFor(() => expect(priceInput().value).toBe('3100'));
+    await waitFor(() => expect(priceInput().value).toBe('31.00'));
     await pageSettled();
     await waitFor(() => expect((screen.getByPlaceholderText('Select product...') as HTMLInputElement).value).toMatch(/Unit: Gal/));
     await pickProduct(/Ounce Herbicide/);
-    expect(priceInput().value).toBe('3100');
+    expect(priceInput().value).toBe('31.00');
     expect(box('Total Applied').value).toBe('20');
     expect(mockToast).toHaveBeenCalledWith('info', expect.stringMatching(/^Ounce Herbicide is already on this line, so its price and amounts were kept/));
   });
@@ -923,18 +924,18 @@ describe('JobDetail counts, costs and prices a job line in the stock unit (contr
     serveTables(TIER_1, OUNCES, [], { ...JOB_80, job_chemicals: [OLD_LINE] });
     serveRecipe({}, () => buildChain({ data: [OLD], error: null }));
     openJob();
-    await waitFor(() => expect(priceInput().value).toBe('2700'));
+    await waitFor(() => expect(priceInput().value).toBe('27.00'));
     await pageSettled();
     const picker = screen.getByPlaceholderText('Select product...') as HTMLInputElement;
     await waitFor(() => expect(picker.value).toMatch(/^Old Herbicide/));
     fireEvent.focus(picker);
     fireEvent.blur(picker);
-    expect(priceInput().value).toBe('2700');
+    expect(priceInput().value).toBe('27.00');
     expect(box('Rate/ac').value).toBe('32');
     // Choosing it again keeps the line too: it is not in the catalog list to fill from.
     fireEvent.click(picker);
     fireEvent.click(await screen.findByRole('option', { name: /Old Herbicide/ }));
-    fireEvent.change(priceInput(), { target: { value: '2600' } });
+    fireEvent.change(priceInput(), { target: { value: '26.00' } });
     pickCustomer('cust-active');
     expect(mockToast).toHaveBeenCalledWith('info', 'Price not changed: Old Herbicide. Check it is right for this customer.');
   });
@@ -946,7 +947,7 @@ describe('JobDetail counts, costs and prices a job line in the stock unit (contr
     await waitFor(() => expect((screen.getByPlaceholderText('Select product...') as HTMLInputElement).value).toMatch(/Unit: Gal/));
     await pageSettled();
     fireEvent.click(document.getElementById('cust-supp-0') as HTMLInputElement);
-    expect(priceInput().value).toBe('2700');
+    expect(priceInput().value).toBe('27.00');
     expect(mockToast).toHaveBeenCalledWith('info', 'Old Herbicide is billed again, at its catalog price.');
   });
 
@@ -993,7 +994,7 @@ describe('JobDetail counts, costs and prices a job line in the stock unit (contr
       const unit = screen.getByText('Unit').parentElement!.querySelector('select')!;
       await waitFor(() => expect(unit).toBeEnabled());
       fireEvent.change(unit, { target: { value: [...unit.options].find((o) => /^fl oz$/i.test(o.value))!.value } });
-      const placeholder = box('Cost ¢/unit').placeholder;
+      const placeholder = costInput().placeholder;
       unmount();
       return placeholder;
     };
@@ -1024,9 +1025,9 @@ describe('JobDetail counts, costs and prices a job line in the stock unit (contr
     serveTables({ data: { id: 'cust-inactive', assigned_tier: 3 }, error: null }, { ...OUNCES, tier3_price: 24 }, [], JOB_80);
     await openChemicalLine();
     await pickProduct(/Ounce Herbicide/);
-    fireEvent.change(priceInput(), { target: { value: '2550' } });
+    fireEvent.change(priceInput(), { target: { value: '25.50' } });
     pickCustomer('cust-active');
-    expect(priceInput().value).toBe('2550');
+    expect(priceInput().value).toBe('25.50');
     expect(mockToast).toHaveBeenCalledWith('info', 'Price not changed: Ounce Herbicide. Check it is right for this customer.');
   });
 
@@ -1062,7 +1063,7 @@ describe('JobDetail counts, costs and prices a job line in the stock unit (contr
     await waitFor(() => expect(unit).toBeEnabled());
     fireEvent.change(unit, { target: { value: [...unit.options].find((o) => /^gal$/i.test(o.value))!.value } });
     expect(box('Total Applied').value).toBe('20');
-    expect(box('Cost ¢/unit').placeholder).toBe('Calculated on save');
+    expect(costInput().placeholder).toBe('Calculated on save');
     expect(mockToast).toHaveBeenCalledWith('info', expect.stringMatching(/line's price was entered per fl oz, so it was cleared/));
     expect(priceInput().value).toBe('');
   });

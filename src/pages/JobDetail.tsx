@@ -149,6 +149,8 @@ import type { Json } from '../types/supabase';
 import type { ProductOptionPresentationModel } from '../components/products/ProductOptionPresentation';
 import { JobChemicalProductPicker } from '../components/jobs/JobChemicalProductPicker';
 import JobLabelCorrectionsNotice from '../components/jobs/JobLabelCorrectionsNotice';
+import { isJobMoneyKey, jobMoneyEdit, jobTotalUnknown, NO_UNREADABLE_MONEY, dollarsTextFromCents, unreadableMoneyDefect } from '../lib/jobPriceEntry';
+import { JobChemicalPriceBox, JobChemicalPriceNotice } from '../components/jobs/JobChemicalPriceBox';
 import { buildJobChemicalsPayload, calculateJobChemicalTotals, costTextWhenBillableAgain, jobChemicalCostFromRecord, withVendorDecidedSupply } from '../lib/jobChemicalPayload';
 import {
   FIELD_BILLING_DEFAULT_CREW_COLUMNS, JOB_CHEMICAL_COLUMNS, JOB_CHEMICAL_CREW_COLUMNS,
@@ -332,6 +334,9 @@ interface ChemRow {
   price_per_unit_cents: string;
   /** The screen filled this price from the catalog: only such a price follows a customer change. Never saved. */
   price_from_catalog?: true;
+  /** Text in the cost or price box that is not a dollar amount; its cents are blank until it is fixed. Never saved. */
+  cost_unreadable?: string;
+  price_unreadable?: string;
   /** The product's form as read with the saved job. Never saved. */
   saved_product_form?: ProductForm | null;
   // Field-app parity #1: chemical extras.
@@ -625,6 +630,7 @@ const isBlankOrZeroAmount = (raw: string) => raw === '' || (isExactDecimalText(r
 const BLANK_PRODUCT_FIELDS = {
   product_name: '', quantity: '0', unit: '', rate_per_acre: '', rate_unit: '', driver: undefined,
   cost_per_unit_cents: '0', price_per_unit_cents: '0', price_from_catalog: undefined, rei_hours: '', phi_days: '', vendor: '',
+  ...NO_UNREADABLE_MONEY,
   customer_supplied: false, source_vendor_id: null,
 } satisfies Partial<ChemRow>;
 
@@ -716,7 +722,7 @@ function costWhenBillableAgain(
 // with no stated price or no known tier it is blanked and chemRowDefects asks for one, instead of
 // billing it at $0. On a batch job a $0 cost is re-costed the way save_job costs it.
 function priceWhenBillableAgain(row: ChemRow, product: Product | undefined, pricingTier: unknown): string {
-  if (!row.product_id || !isBlankOrZeroAmount(row.price_per_unit_cents.trim())) return row.price_per_unit_cents;
+  if (!row.product_id || row.price_unreadable !== undefined || !isBlankOrZeroAmount(row.price_per_unit_cents.trim())) return row.price_per_unit_cents;
   if (!product) return '';
   return catalogPriceText(product, row.unit, pricingTierOf(pricingTier));
 }
@@ -781,17 +787,16 @@ function showsSavedCatalogCost(row: ChemRow): boolean {
   return row.catalog_cost_per_line_unit_dollars != null && !row.cost_from_catalog;
 }
 
-function jobCostInput(row: ChemRow) {
-  if (row.cost_from_catalog) return { value: '', placeholder: 'Calculated on save' };
-  if (showsSavedCatalogCost(row)) {
-    return { value: '', placeholder: `${row.cost_per_unit_cents} rounded` };
-  }
-  return { value: row.cost_per_unit_cents };
+/** What the cost box says in place of an amount. */
+function jobCostPlaceholder(row: ChemRow): string | undefined {
+  if (!row.product_id) return 'Pick a product';
+  if (row.cost_from_catalog) return 'Calculated on save';
+  return showsSavedCatalogCost(row) ? `${dollarsTextFromCents(row.cost_per_unit_cents)} rounded` : undefined;
 }
+const jobPricePlaceholder = (row: ChemRow) => (row.product_id ? undefined : 'Pick a product');
 
 /** Locked until there is a product, so picking one never replaces a typed price or cost (Mason, 2026-12-23). */
 const moneyLocked = (row: ChemRow, canEdit: boolean) => !canEdit || !row.product_id;
-const jobPriceInput = (row: ChemRow) => (row.product_id ? { value: row.price_per_unit_cents } : { value: '', placeholder: 'Pick a product' });
 
 function customerSuppliedLabel(isCrew: boolean, vendorSourcingOn: boolean): string {
   if (isCrew) return 'Customer supplied — apply it without deducting from our inventory';
@@ -2548,6 +2553,11 @@ export default function JobDetail() {
     const exactAcres = sumAcresExact(fieldRows);
     billedChemRows.forEach((c, i) => {
       if (!c.product_id) return;
+      const moneyDefect = unreadableMoneyDefect(c);
+      if (moneyDefect) {
+        byIndex.set(i, moneyDefect);
+        return;
+      }
       // Only a customer-supplied line is $0; any other vendor's line bills normally (Mason, 2026-11-30).
       // On a batch job billedChemRows already derived it from the vendor (Mason, 2026-12-02).
       const customerSuppliedForBilling = c.customer_supplied;
@@ -2672,7 +2682,7 @@ export default function JobDetail() {
         return !isExactDecimalText(raw) || !Number.isSafeInteger(Number(raw)) || Number(raw) < 0;
       });
       if (badCents) {
-        byIndex.set(i, `its ${badCents[0]} is blank, negative, or not a whole number of cents, and would not be billed correctly`);
+        byIndex.set(i, `its ${badCents[0]} is blank, negative, or not an exact dollar amount, and would not be billed correctly`);
         return;
       }
       const unitDefect = customerSuppliedForBilling || parseFloat(c.quantity) === 0 ? null
@@ -4672,7 +4682,7 @@ export default function JobDetail() {
     for (const [i, row] of recipeRows.entries()) {
       const hazard = chemBillingHazards.get(i);
       const mismatch = (hazard && hazard.reason !== 'no_acres') || (acres != null && chemQuantityDisagreesWithRate(row, acres) != null);
-      const defect = recipeItemDefect(row, productFormFor(row.product_id), productFor(row.product_id), acres)
+      const defect = unreadableMoneyDefect(row) ?? recipeItemDefect(row, productFormFor(row.product_id), productFor(row.product_id), acres)
         ?? (mismatch ? 'its total does not match its rate' : null)
         ?? noTierPriceDefect(row, productFor(row.product_id), customerPricingTier, vendorSourcingOn);
       if (defect) return `"${row.product_name || 'A chemical line'}" cannot go in a recipe because ${defect}. Fix the line and save the recipe again.`;
@@ -4955,7 +4965,7 @@ export default function JobDetail() {
     const name = row.product_name || 'That product';
     if (!productId) {
       toast('info', `${name} is still on this line. Pick another product to replace it, or delete the line.`);
-    } else if (row.price_per_unit_cents.trim() !== '') {
+    } else if (row.price_per_unit_cents.trim() !== '' || row.price_unreadable !== undefined) {
       toast('info', `${name} is already on this line, so its price and amounts were kept. To start over, delete the line and add it again.`);
     } else {
       const product = productFor(productId);
@@ -5000,12 +5010,13 @@ export default function JobDetail() {
       const product = productFor(updated[i].product_id);
       const refillsCost = lineUnitChanged && refillsCatalogCost(updated[i], isAdmin, product);
       const carriesMoney = updated[i].catalog_cost_per_line_unit_dollars != null || updated[i].cost_from_catalog
+        || unreadableMoneyDefect(updated[i]) != null
         || (parseInt(updated[i].cost_per_unit_cents) || 0) !== 0
         || (parseInt(updated[i].price_per_unit_cents) || 0) !== 0;
       if (carriesMoney && beforeNorm != null && lineUnitChanged) {
         // A non-admin cannot see or enter cost (the server derives it on save), so their line resets
         // cost to 0, not blank, or the blank-cost gate would block a save they cannot fix (CodeRabbit).
-        updated[i] = { ...updated[i], cost_per_unit_cents: isAdmin ? '' : '0', price_per_unit_cents: '', price_from_catalog: undefined };
+        updated[i] = { ...updated[i], cost_per_unit_cents: isAdmin ? '' : '0', price_per_unit_cents: '', price_from_catalog: undefined, ...NO_UNREADABLE_MONEY };
         toast('info', isAdmin && !refillsCost
           ? `The Unit changed from ${beforeRaw} to ${value}. The line's cost and price were entered per ${beforeRaw}, `
             + `so they were cleared — re-enter them per ${value} before saving.`
@@ -5025,7 +5036,7 @@ export default function JobDetail() {
       }
     } else {
       const replacesProduct = key === 'product_id' && updated[i].product_id !== '' && updated[i].product_id !== value;
-      updated[i] = { ...updated[i], ...(replacesProduct ? BLANK_PRODUCT_FIELDS : {}), [key]: value };
+      updated[i] = { ...updated[i], ...(replacesProduct ? BLANK_PRODUCT_FIELDS : {}), ...(isJobMoneyKey(key) ? jobMoneyEdit(key, value) : { [key]: value }) };
     }
     if (key === 'price_per_unit_cents') updated[i].price_from_catalog = undefined;
     if (key === 'cost_per_unit_cents' || lineUnitChanged || key === 'product_id') {
@@ -5838,6 +5849,7 @@ export default function JobDetail() {
                   <div key={i} className={`border rounded-lg p-3 space-y-2 ${hazard || rowDefect ? 'border-red-400 bg-red-50' : 'border-gray-200'}`}>
                     <ChemicalLineWarnings rowDefect={rowDefect} hazard={hazard} isCrew={isCrew} rateUnit={c.rate_unit} unit={c.unit} totalApplied={totalApplied} />
                     <ChemicalCostNotice isAdmin={isAdmin} status={status} row={billedChemRows[i]} product={productFor(c.product_id)} />
+                    <JobChemicalPriceNotice seesPrices={!isCrew} status={status} row={billedChemRows[i]} product={productFor(c.product_id)} form={previewForm} tier={customerPricingTier} />
                     <div className="grid grid-cols-12 gap-2 items-end">
                       <div className="col-span-12 md:col-span-3">
                         <label className="block text-xs font-medium text-secondary mb-1">Chemical</label>
@@ -5936,10 +5948,8 @@ export default function JobDetail() {
                       {isAdmin && (
                       <div className="col-span-6 md:col-span-2">
                         {/* An admin can override either a saved catalog rate or a new catalog estimate. */}
-                        <label className="block text-xs font-medium text-secondary mb-1">Cost ¢/unit</label>
-                        <input type="number" {...jobCostInput(c)}
-                          onChange={(e) => updateChemRow(i, 'cost_per_unit_cents', e.target.value)}
-                          disabled={moneyLocked(c, canEdit)} step="1" className="w-full px-2 py-1.5 text-sm border border-gray-200 rounded-lg disabled:bg-gray-50" />
+                        <JobChemicalPriceBox id={`job-chem-cost-${i}`} label="Cost" unit={c.unit} centsText={c.cost_per_unit_cents} unreadable={c.cost_unreadable}
+                          placeholder={jobCostPlaceholder(c)} disabled={moneyLocked(c, canEdit)} onType={(text) => updateChemRow(i, 'cost_per_unit_cents', text)} />
                         {showsSavedCatalogCost(c) && (
                           <p className="text-xs text-secondary">The total uses the full catalog rate. Type a cost to override it.</p>
                         )}
@@ -5947,9 +5957,8 @@ export default function JobDetail() {
                       )}
                       {!isCrew && (
                       <div className="col-span-6 md:col-span-2">
-                        <label className="block text-xs font-medium text-secondary mb-1">Price ¢/unit</label>
-                        <input type="number" {...jobPriceInput(c)} onChange={(e) => updateChemRow(i, 'price_per_unit_cents', e.target.value)}
-                          disabled={moneyLocked(c, canEdit)} step="1" className="w-full px-2 py-1.5 text-sm border border-gray-200 rounded-lg disabled:bg-gray-50" />
+                        <JobChemicalPriceBox id={`job-chem-price-${i}`} label="Price" unit={c.unit} centsText={c.price_per_unit_cents} unreadable={c.price_unreadable}
+                          placeholder={jobPricePlaceholder(c)} disabled={moneyLocked(c, canEdit)} onType={(text) => updateChemRow(i, 'price_per_unit_cents', text)} />
                       </div>
                       )}
                     </div>
@@ -6018,10 +6027,12 @@ export default function JobDetail() {
                 );
               })}
               <div className="flex justify-between text-sm text-secondary pt-2">
-                {isAdmin ? <span>{costCalculatedOnSave
+                {isAdmin ? <span>{jobTotalUnknown(billedChemRows, 'cost_per_unit_cents') ? 'Total Cost: unknown until every cost is entered'
+                  : costCalculatedOnSave
                   ? 'Total cost is calculated on save.'
                   : `Total Cost: $${(totalCostCents / 100).toLocaleString(undefined, { minimumFractionDigits: 2 })}`}</span> : <span />}
-                {!isCrew && <span>Total Price: ${(totalPriceCents / 100).toLocaleString(undefined, { minimumFractionDigits: 2 })}</span>}
+                {!isCrew && <span>Total Price: {jobTotalUnknown(billedChemRows, 'price_per_unit_cents') ? 'unknown until every price is entered'
+                  : `$${(totalPriceCents / 100).toLocaleString(undefined, { minimumFractionDigits: 2 })}`}</span>}
               </div>
             </div>
           )}

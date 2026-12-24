@@ -10,6 +10,7 @@ import { useAuth } from '../contexts/AuthContext';
 import { useUnsavedChanges } from '../hooks/useUnsavedChanges';
 import { logActivity } from '../lib/activityLogger';
 import { sanitizeError, supabase, checkMutationResult } from '../lib/db';
+import { isServerRefusal } from '../lib/pendingRepeatSource';
 import { Sentry } from '../lib/sentry';
 import type { Vehicle, VehicleType, VehicleStatus } from '../types';
 import { toSentryError } from '../lib/sentryError';
@@ -18,8 +19,8 @@ import { loaderNumberError } from '../components/jobs/jobMassEdit';
 
 const CATEGORY_SUGGESTIONS = ['Sprayer', 'Tender', 'Spreader', 'Drone', 'Other'];
 
-/** The rate to save: left out when unchanged, null when it is not a usable number (a half-typed "1e" reads as blank). */
-function carrierRateToSave(rate: string, savedRate: string, halfTyped: boolean): { default_carrier_gpa?: number | null } | null {
+/** The rate to save: left out when it is the saved one, null when it is not a usable number (a half-typed "1e" reads as blank). */
+function carrierRateToSave(rate: string, savedRate: string | null, halfTyped: boolean): { default_carrier_gpa?: number | null } | null {
   if (halfTyped) return null;
   if (rate === savedRate) return {};
   // Same range as a tank capacity: unlike a job's own rate, a vehicle's normal rate cannot be 0.
@@ -27,8 +28,13 @@ function carrierRateToSave(rate: string, savedRate: string, halfTyped: boolean):
   return { default_carrier_gpa: rate.trim() ? Number(rate.trim()) : null };
 }
 
-export default function VehicleDetail() {
+/** A fresh page per vehicle, as for jobs (JobDetailRoute): nothing on one vehicle's form can reach another's, or a new one. */
+export default function VehicleDetailRoute() {
   const { id } = useParams();
+  return <VehicleDetail key={id} id={id} />;
+}
+
+function VehicleDetail({ id }: { id: string | undefined }) {
   const navigate = useNavigate();
   const { toast } = useToast();
   const { role, profile } = useAuth();
@@ -63,7 +69,8 @@ export default function VehicleDetail() {
   const [carrierRateKnown, setCarrierRateKnown] = useState(true);
   const carrierRateInputRef = useRef<HTMLInputElement>(null);
   // The rate as last read or saved. Only a rate the user changed is sent, so another tab's newer rate survives.
-  const savedCarrierRateRef = useRef('');
+  // Null after a save that changed it got no answer: either rate may be stored, so the next save always sends it.
+  const savedCarrierRateRef = useRef<string | null>('');
   const [isDirty, setIsDirty] = useState(false);
   const initialLoadDone = useRef(false);
   // initialLoadDone's timer can fire before the effect below sees a read, and a read is not an edit.
@@ -77,12 +84,13 @@ export default function VehicleDetail() {
     setIsDirty(true);
   }, [form]);
 
-  const fetchVehicle = useCallback(async () => {
+  const fetchVehicle = useCallback(async (isCurrent: () => boolean) => {
     // The register view does not return the normal carrier rate, so it is read from the vehicle itself.
     const [{ data, error }, carrier] = await Promise.all([
       supabase.from('admin_vehicle_register').select('*').eq('id', id!).single(),
       loadVehicleCarrierDefault(id!),
     ]);
+    if (!isCurrent()) return;
 
     if (error || !data) {
       toast('error', 'Vehicle not found');
@@ -111,11 +119,13 @@ export default function VehicleDetail() {
   }, [id, toast, navigate]);
 
   useEffect(() => {
+    let current = true;
     if (!isNew && id) {
-      fetchVehicle();
+      void fetchVehicle(() => current);
     } else {
       setTimeout(() => { initialLoadDone.current = true; }, 0);
     }
+    return () => { current = false; };
   }, [id, isNew, fetchVehicle]);
 
   const handleSave = async () => {
@@ -128,9 +138,8 @@ export default function VehicleDetail() {
       return;
     }
 
-    // A new vehicle has no saved rate, so whatever its form shows is sent. A locked rate still equals the saved one.
     const carrierRate = carrierRateToSave(
-      form.default_carrier_gpa, isNew ? '' : savedCarrierRateRef.current, !!carrierRateInputRef.current?.validity.badInput,
+      form.default_carrier_gpa, savedCarrierRateRef.current, !!carrierRateInputRef.current?.validity.badInput,
     );
     if (!carrierRate) {
       toast('error', 'Normal carrier rate must be blank, or a number from 0.001 to 1,000,000.');
@@ -169,6 +178,7 @@ export default function VehicleDetail() {
         setIsDirty(false);
       }
     } catch (err: unknown) {
+      if ('default_carrier_gpa' in carrierRate && !isServerRefusal(err as { code?: unknown })) savedCarrierRateRef.current = null;
       Sentry.captureException(toSentryError(err), { extra: { context: 'save_vehicle' } });
       toast('error', sanitizeError(err));
     }

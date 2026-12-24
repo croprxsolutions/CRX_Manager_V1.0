@@ -333,15 +333,13 @@ export async function loadJobVendorDisplayData(args: {
     && args.outsideVendorId.length > 0
     ? args.outsideVendorId
     : null;
-  const vendorIds = [...new Set([...sourceVendorIds, ...(outsideVendorId ? [outsideVendorId] : [])])];
-  const read = await loadFieldVendorNames(vendorIds);
+  // Read apart: the outside company's name is only shown, so it must never decide whether the suppliers were read.
+  const [sources, outside] = await Promise.all([loadFieldVendorNames(sourceVendorIds), loadFieldVendorNames([outsideVendorId])]);
   return {
-    available: read.available,
+    available: sources.available,
     sourceVendorIds,
-    sourceVendors: read.available ? read.vendors.filter((vendor) => sourceVendorIds.includes(vendor.id)) : [],
+    sourceVendors: sources.vendors,
     outsideVendorId,
-    outsideCompanyName: read.available
-      ? jobSourceVendorLabel(read.vendors.find((vendor) => vendor.id === outsideVendorId))
-      : null,
+    outsideCompanyName: jobSourceVendorLabel(outside.vendors[0]),
   };
 }

@@ -22,11 +22,8 @@ export default function ApplicationServiceBillingFields({
   onOutsideVendorChange,
 }: Props) {
   if (!APPLICATION_SERVICE_BILLING_DB_READY) return null;
-  const hasInactiveSelection = Boolean(
-    outsideVendorId
-    && existingOutsideVendor
-    && !activeVendors?.some((vendor) => vendor.id === outsideVendorId),
-  );
+  // The saved company when the list lacks it. Its name may be unreadable, which is not "No outside company".
+  const unlistedCompany = outsideVendorId && !activeVendors?.some((vendor) => vendor.id === outsideVendorId);
 
   const vendorMessage = !billingAvailable || vendorListFailed
     ? "Couldn't load outside companies. The saved company stays as it is. Reload the page to try again."
@@ -58,8 +55,10 @@ export default function ApplicationServiceBillingFields({
           className="w-full px-3 py-2 text-sm border border-gray-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-crx-green/20 focus:border-crx-green"
         >
           <option value="">{billingAvailable ? 'No outside company' : 'Could not load'}</option>
-          {hasInactiveSelection && existingOutsideVendor && (
-            <option value={existingOutsideVendor.id}>{existingOutsideVendor.name}{activeVendors ? ' (archived)' : ''}</option>
+          {unlistedCompany && (
+            <option value={outsideVendorId}>
+              {existingOutsideVendor ? `${existingOutsideVendor.name}${activeVendors ? ' (archived)' : ''}` : 'Saved company (name could not load)'}
+            </option>
           )}
           {activeVendors?.map((vendor) => <option key={vendor.id} value={vendor.id}>{vendor.name}</option>)}
         </select>

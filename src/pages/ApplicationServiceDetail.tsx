@@ -50,15 +50,11 @@ const EMPTY_FORM = {
 
 // Sends only what the user changed. "CRX bills the customer" is locked on the page, so it is always sent as
 // "keep" (null). An unchanged vendor is sent as "no vendor, don't clear" (= keep) so the call never relies on RPC defaults.
-function changedBillingWrite(
-  form: { outside_vendor_id: string },
-  loaded: { outside_vendor_id: string },
-): ApplicationServiceBillingWrite {
+// A null `savedVendorId` means the stored company is not known, so the form's own answer is sent whatever it is.
+function changedBillingWrite(vendorId: string, savedVendorId: string | null): ApplicationServiceBillingWrite {
   const billsCustomer = null;
-  if (form.outside_vendor_id === loaded.outside_vendor_id) {
-    return { billsCustomer, outsideVendorId: null, clearOutsideVendor: false };
-  }
-  return { billsCustomer, outsideVendorId: form.outside_vendor_id || null, clearOutsideVendor: form.outside_vendor_id === '' };
+  if (vendorId === savedVendorId) return { billsCustomer, outsideVendorId: null, clearOutsideVendor: false };
+  return { billsCustomer, outsideVendorId: vendorId || null, clearOutsideVendor: vendorId === '' };
 }
 
 function createOverrideDraft() {
@@ -124,8 +120,11 @@ export default function ApplicationServiceDetail() {
   const skipUnsavedPromptRef = useRef(false);
   const blocker = useUnsavedChanges(hasUnsavedServiceChanges(isDirty, saving, newOverride), skipUnsavedPromptRef);
   const saveIdem = useIdempotencyKey('admin_save_application_service', profile?.id || '');
-  // The form of a create whose reply never came. It may have saved, and a retry then returns that first service.
-  const unconfirmedCreateRef = useRef<typeof form | null>(null);
+  // The form of a create whose reply never came, or 'several' once two different forms went unanswered. The retry key
+  // then returns whichever saved. It lives as long as that key (saveIdem), so leaving this record must not clear it.
+  const unconfirmedCreateRef = useRef<string | null>(null);
+  // The company as last read or saved. Null after a save that changed it got no answer: either one may be stored.
+  const savedVendorRef = useRef<string | null>('');
   const [deleteOverrideId, setDeleteOverrideId] = useState<string | null>(null);
 
   const billingControlsAvailable = APPLICATION_SERVICE_BILLING_DB_READY && billingReadAvailable;
@@ -202,6 +201,7 @@ export default function ApplicationServiceDetail() {
       outside_vendor_id: billingForm.outsideVendorId,
     };
     loadedFormRef.current = loaded;
+    savedVendorRef.current = loaded.outside_vendor_id;
     setForm(loaded);
     setTimeout(() => { if (isCurrent()) initialLoadDone.current = true; }, 0);
   }, [id, toast, navigate, isAdmin]);
@@ -236,7 +236,7 @@ export default function ApplicationServiceDetail() {
     setCostKnown(isNew);
     setOverrides([]);
     setOverridesLoadFailed(false);
-    unconfirmedCreateRef.current = null;
+    savedVendorRef.current = '';
     setBillingReadAvailable(false);
     setActiveVendors(null);
     setVendorListFailed(false);
@@ -284,7 +284,7 @@ export default function ApplicationServiceDetail() {
   const saveService = async (args: ApplicationServiceSaveArgs) => {
     const serviceScope = id ?? 'new';
     const attempt = async () => {
-      const billing = billingControlsAvailable ? changedBillingWrite(form, loadedFormRef.current ?? EMPTY_FORM) : null;
+      const billing = billingControlsAvailable ? changedBillingWrite(form.outside_vendor_id, savedVendorRef.current) : null;
       return saveApplicationService(args, billing, saveIdem.getKeyFor(serviceScope), APPLICATION_SERVICE_BILLING_DB_READY);
     };
     let result: { success: boolean; service_id: string; created: boolean };
@@ -321,17 +321,25 @@ export default function ApplicationServiceDetail() {
     return result;
   };
 
-  // As on a job or field invoice: after a lost reply and a changed form, open what exists and ask for the later edits again.
-  const announceCreated = () => {
-    const firstTry = unconfirmedCreateRef.current;
-    if (firstTry && JSON.stringify(firstTry) !== JSON.stringify(form)) {
-      toast('warning', 'An earlier save may already have created this service. Opening it now: check it, and re-enter any later changes.');
-    } else {
-      toast('success', 'Application service created');
-    }
+  // The create is confirmed. When an unanswered try sent a different form, the service may hold that one, so, as on a job
+  // or field invoice, open it and ask for the later changes again. The activity entry then claims no name.
+  const finishCreate = (serviceId: string) => {
+    const mayBeEarlier = unconfirmedCreateRef.current !== null && unconfirmedCreateRef.current !== JSON.stringify(form);
+    unconfirmedCreateRef.current = null;
+    if (profile) logActivity({ event: 'app_service_created', description: mayBeEarlier ? 'Application service created' : `Application service "${form.name}" created`, performedBy: profile.id, entityType: 'application_service', entityId: serviceId });
+    if (mayBeEarlier) toast('warning', 'An earlier save may already have created this service. Opening it now: check it, and re-enter any later changes.');
+    else toast('success', 'Application service created');
+    setIsDirty(false); skipUnsavedPromptRef.current = true; navigate(`/application-services/${serviceId}`);
   };
-  const rememberUnconfirmedCreate = (err: unknown) => {
-    if (isNew && !isServerRefusal(err as { code?: unknown })) unconfirmedCreateRef.current ??= form;
+  // A save with no answer may or may not have been stored.
+  const rememberUnanswered = (err: unknown) => {
+    if (isServerRefusal(err as { code?: unknown })) return;
+    if (isNew) {
+      const sent = JSON.stringify(form);
+      unconfirmedCreateRef.current = (unconfirmedCreateRef.current ?? sent) === sent ? sent : 'several';
+    } else if (form.outside_vendor_id !== savedVendorRef.current) {
+      savedVendorRef.current = null;
+    }
   };
 
   const handleSave = async () => {
@@ -367,19 +375,15 @@ export default function ApplicationServiceDetail() {
       });
       // The audit entry is written even if the user has already left this service.
       if (isNew) {
-        if (profile) logActivity({ event: 'app_service_created', description: `Application service "${form.name}" created`, performedBy: profile.id, entityType: 'application_service', entityId: saved.service_id });
+        finishCreate(saved.service_id);
       } else {
         if (profile) logActivity({ event: 'app_service_updated', description: `Application service "${form.name}" updated`, performedBy: profile.id, entityType: 'application_service', entityId: id! });
-      }
-      if (isNew) {
-        announceCreated();
-        setIsDirty(false); skipUnsavedPromptRef.current = true; navigate(`/application-services/${saved.service_id}`);
-      } else {
         loadedFormRef.current = form;
+        savedVendorRef.current = form.outside_vendor_id;
         toast('success', costKnown ? 'Service saved' : 'Service saved — cost/acre left unchanged (it could not be loaded)'); setIsDirty(false);
       }
     } catch (err: unknown) {
-      rememberUnconfirmedCreate(err);
+      rememberUnanswered(err);
       Sentry.captureException(toSentryError(err), { extra: { context: 'save_application_service' } });
       toast('error', sanitizeError(err));
     } finally {

@@ -52,4 +52,9 @@ describe('ApplicationServiceBillingFields', () => {
     expect(screen.queryByRole('checkbox')).toBeNull();
     expect(screen.getByText('CRX bills the customer for this service: could not load')).toBeInTheDocument();
   });
+
+  it('never shows a saved company whose name could not be read as "No outside company"', () => {
+    render(<ApplicationServiceBillingFields {...props} outsideVendorId="vendor-old" />);
+    expect(screen.getByLabelText('Outside company')).toHaveDisplayValue('Saved company (name could not load)');
+  });
 });

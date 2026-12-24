@@ -115,12 +115,13 @@ import {
 import {
   VEHICLE_CARRIER_DEFAULT_DB_READY,
   applyRigCarrierDefault,
-  serviceRigToFill,
+  JOB_VEHICLE_COLUMNS,
   carrierRateSourceLabel,
+  loadApplicationServiceRig,
   loadVehicleCarrierDefault,
   type CarrierRateOrigin,
 } from '../lib/vehicleCarrierDefaults';
-import { useServiceRig } from '../hooks/useServiceRig';
+import { useChoiceRead } from '../hooks/useChoiceRead';
 import { canChangeJobService, JOB_SERVICE_OWNER_ONLY_MESSAGE, serviceIsNewToJob } from '../lib/jobServiceRules';
 import WatchdogFlagBanner from '../components/watchdog/WatchdogFlagBanner';
 // U13 (#15-21/#111): job-scoped "Dispatch Locations" — reuses the SAME 3-step
@@ -1065,21 +1066,18 @@ export default function JobDetail() {
   // persisted via the direct .update() after save_job (frozen RPC contract).
   const [carrierRateGpa, setCarrierRateGpa] = useState('');
   const [carrierRateOrigin, setCarrierRateOrigin] = useState<CarrierRateOrigin>(null);
-  const [carrierDefaultPending, setCarrierDefaultPending] = useState<{ vehicleId: string; blocksSave: boolean } | null>(null);
-  const [carrierDefaultLoadFailedForVehicle, setCarrierDefaultLoadFailedForVehicle] = useState<string | null>(null);
-  const [retiredVehicleId, setRetiredVehicleId] = useState<string | null>(null);
   const carrierRateAutoFilledRef = useRef(false);
-  const carrierDefaultToApplyRef = useRef<string | null>(null);
+  // A vehicle just chosen, whose normal rate is still to be offered, with the hand-edit count of the rate at the choice.
+  const rateOfferRef = useRef<{ vehicleId: string; rateEdits: number } | null>(null);
   // Bumped on every hand edit, so a rig-default reply that arrives after the user typed (or cleared) never overwrites it.
   const carrierRateEditCountRef = useRef(0);
   const carrierRateValueRef = useLatestRef(carrierRateGpa);
   // The rig the last service pick filled in (null once the user picks or clears a rig by hand):
   // a later service pick may replace it, exactly as it may fill an empty rig.
   const serviceFilledRigRef = useRef<string | null>(null);
-  // A service pick still to fill the rig, with the hand-edit count of the carrier rate at the pick. Save waits for it.
+  // A service pick still to fill the rig, with the hand-edit count of the carrier rate at the pick.
   // It outlives a failed lookup, so Try again finishes it, and ends when the user picks or clears a rig by hand.
   const [serviceRigFill, setServiceRigFill] = useState<{ rateEdits: number } | null>(null);
-  const carrierRateOriginRef = useLatestRef(carrierRateOrigin);
   const [tankCapacity, setTankCapacity] = useState('');
   // The vessel selection is convenience UI only. The persisted job value remains
   // loader_tank_capacity, so a reloaded job intentionally starts at Assigned vehicle.
@@ -1978,119 +1976,73 @@ export default function JobDetail() {
   const [batchId, setBatchId] = useState('');
   const [quoteLinkage, setQuoteLinkage] = useState<{ quote_id: string; quote_number: string; section_name: string } | null>(null);
 
-  useEffect(() => {
-    if (!VEHICLE_CARRIER_DEFAULT_DB_READY || isCrew || !vehicleId) {
-      setCarrierDefaultPending(null);
-      setCarrierDefaultLoadFailedForVehicle(null);
-      return;
-    }
-    let cancelled = false;
-    const stillOnThisJob = captureRouteEpoch();
-    const applyToCurrentJob = carrierDefaultToApplyRef.current === vehicleId;
-    if (applyToCurrentJob) carrierDefaultToApplyRef.current = null;
-    const editCountAtRequest = carrierRateEditCountRef.current;
-    // A blank rate, or one auto-filled from the previous rig, will be replaced by this rig's default: wait for it.
-    const blocksSave = applyToCurrentJob && (!carrierRateValueRef.current.trim() || carrierRateAutoFilledRef.current);
-    setCarrierDefaultPending({ vehicleId, blocksSave });
-    setCarrierDefaultLoadFailedForVehicle(null);
-    void loadVehicleCarrierDefault(vehicleId).then((read) => {
-      if (cancelled || !stillOnThisJob()) return;
-      setCarrierDefaultPending((pending) => pending?.vehicleId === vehicleId ? null : pending);
-      if (!read.available) {
-        // Said only when the job is missing a rate because of it: an entered rate is kept either way.
-        if (blocksSave && carrierRateEditCountRef.current === editCountAtRequest) setCarrierDefaultLoadFailedForVehicle(vehicleId);
-        return;
-      }
-      setRetiredVehicleId(read.retired ? vehicleId : null);
-      if (!applyToCurrentJob || carrierRateEditCountRef.current !== editCountAtRequest) return;
+  const savedServiceId = savedApplicationServiceBillingSnapshot?.jobId === id ? savedApplicationServiceBillingSnapshot?.serviceId ?? null : null;
+  // Asked only while it matters: the database will take the rig from this service, and the form has none.
+  const serviceRig = useChoiceRead(VEHICLE_CARRIER_DEFAULT_DB_READY && !isCrew && !vehicleId
+    && serviceIsNewToJob(isNew, savedServiceId, applicationServiceId) ? applicationServiceId : null, loadApplicationServiceRig);
+  const vehicleRead = useChoiceRead(VEHICLE_CARRIER_DEFAULT_DB_READY && !isCrew && vehicleId ? vehicleId : null, loadVehicleCarrierDefault);
 
-      const currentValue = carrierRateValueRef.current;
-      const result = applyRigCarrierDefault(currentValue, carrierRateAutoFilledRef.current, read.defaultGpa);
-      if (result.value !== currentValue) setCarrierRateGpa(result.value);
-      carrierRateAutoFilledRef.current = result.autoFilled;
-      setCarrierRateOrigin(result.origin);
-    }).catch((error: unknown) => {
-      if (cancelled || !stillOnThisJob()) return;
-      setCarrierDefaultPending((pending) => pending?.vehicleId === vehicleId ? null : pending);
-      setCarrierDefaultLoadFailedForVehicle(vehicleId);
-      Sentry.captureException(toSentryError(error), { tags: { source: 'fetch', page: 'job-detail', context: 'vehicle_carrier_default' } });
-    });
-    return () => { cancelled = true; };
-  }, [id, vehicleId, isCrew, carrierRateValueRef, captureRouteEpoch]);
+  // Offers a chosen vehicle's normal rate. A rate typed or cleared since the choice is the user's answer.
+  useEffect(() => {
+    const offer = rateOfferRef.current;
+    if (!vehicleRead.read?.available || offer?.vehicleId !== vehicleId) return;
+    rateOfferRef.current = null;
+    if (offer.rateEdits !== carrierRateEditCountRef.current) return;
+    const result = applyRigCarrierDefault(carrierRateValueRef.current, carrierRateAutoFilledRef.current, vehicleRead.read.defaultGpa);
+    setCarrierRateGpa(result.value);
+    carrierRateAutoFilledRef.current = result.autoFilled;
+    setCarrierRateOrigin(result.origin);
+  }, [vehicleRead.read, vehicleId, carrierRateValueRef]);
 
   // Picking a service fills an empty rig with the service's active rig, as the database does on save,
-  // so the effect above offers that rig's carrier default now instead of leaving the rate blank.
-  const vehicleIdRef = useLatestRef(vehicleId);
-  const vehiclesRef = useLatestRef(vehicles);
-  // On a job load: the saved rig is the job's own, and a reply for the previous job or load never fills this one.
-  const forgetServiceRigFill = () => {
+  // so that rig's normal rate is offered before the save. The fresh look-up decides, not the vehicle list read earlier.
+  useEffect(() => {
+    if (!serviceRigFill || lookupsLoading || serviceRig.status === 'loading' || serviceRig.status === 'failed') return;
+    setServiceRigFill(null);
+    const rig = serviceRig.read?.available ? serviceRig.read.rig : null;
+    if (!rig) return;
+    setVehicles((list) => (list.some((v) => v.id === rig.id) ? list : [...list, rig]));
+    serviceFilledRigRef.current = rig.id;
+    rateOfferRef.current = { vehicleId: rig.id, rateEdits: serviceRigFill.rateEdits };
+    setVehicleId(rig.id);
+  }, [serviceRigFill, serviceRig.status, serviceRig.read, lookupsLoading]);
+
+  // On a job load and on every new choice: nothing still pending from before may fill this one.
+  const forgetVehicleFills = () => {
     serviceFilledRigRef.current = null;
+    rateOfferRef.current = null;
     setServiceRigFill(null);
   };
-  const rigIsReplaceable = () => !vehicleIdRef.current || vehicleIdRef.current === serviceFilledRigRef.current;
-  const fillRigFromService = () => {
-    serviceRig.ask();
-    setServiceRigFill(VEHICLE_CARRIER_DEFAULT_DB_READY && !isCrew && rigIsReplaceable()
-      ? { rateEdits: carrierRateEditCountRef.current } : null);
+  // A rig's default rate leaves with the rig.
+  const dropAutoFilledRate = () => {
+    if (!carrierRateAutoFilledRef.current) return;
+    carrierRateAutoFilledRef.current = false;
+    setCarrierRateGpa('');
+    setCarrierRateOrigin(null);
   };
-  const savedServiceId = savedApplicationServiceBillingSnapshot?.jobId === id ? savedApplicationServiceBillingSnapshot?.serviceId ?? null : null;
-  // Looked up only while it matters: the database will take the rig from this service, and the form has none yet.
-  const serviceRig = useServiceRig(VEHICLE_CARRIER_DEFAULT_DB_READY && !isCrew && (!vehicleId || serviceRigFill !== null)
-    && serviceIsNewToJob(isNew, savedServiceId, applicationServiceId) ? applicationServiceId : null);
 
-  // Applies a loaded service rig once the vehicle list is in, so the result never depends on which reply came first.
-  useEffect(() => {
-    if (!serviceRigFill || serviceRig.status === 'loading' || lookupsLoading) return;
-    if (serviceRig.status !== 'failed') setServiceRigFill(null);
-    if (!rigIsReplaceable()) return;
-    // A failed lookup still takes the previous service's rig off: it belongs to a service no longer picked.
-    const fill = serviceRigToFill('', serviceRig.rig?.id ?? null, vehiclesRef.current.map((v) => v.id));
-    if (fill) {
-      serviceFilledRigRef.current = fill;
-      if (fill !== vehicleIdRef.current) {
-        // The previous rig's default rate never rides onto the new rig (Sol gate r3).
-        if (carrierRateAutoFilledRef.current) {
-          carrierRateAutoFilledRef.current = false;
-          setCarrierRateGpa('');
-          setCarrierRateOrigin(null);
-        }
-        // A rate typed or cleared while the rig was loading is the user's answer.
-        carrierDefaultToApplyRef.current = serviceRigFill.rateEdits === carrierRateEditCountRef.current ? fill : null;
-        setVehicleId(fill);
-      }
-    } else if (vehicleIdRef.current) {
-      serviceFilledRigRef.current = null;
-      carrierDefaultToApplyRef.current = null;
-      // The rig's default rate leaves with the rig, as on a manual clear (Sol gate r2 MED).
-      if (carrierRateAutoFilledRef.current) {
-        carrierRateAutoFilledRef.current = false;
-        setCarrierRateGpa('');
-        setCarrierRateOrigin(null);
-      }
-      setVehicleId('');
-    }
-    // rigIsReplaceable reads refs only.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [serviceRigFill, serviceRig.status, serviceRig.rig, lookupsLoading, vehicles, vehicleIdRef, vehiclesRef]);
+  const changeService = (nextServiceId: string | null) => {
+    // Two customers can share a default service: nothing changed, so a cleared vehicle stays cleared.
+    if (nextServiceId === applicationServiceId) return;
+    setApplicationServiceId(nextServiceId);
+    if (vehicleId && vehicleId !== serviceFilledRigRef.current) return; // picked by hand
+    // The last service's rig leaves at once, so a save at any moment lets the database fill the right one.
+    forgetVehicleFills();
+    dropAutoFilledRate();
+    setVehicleId('');
+    setServiceRigFill({ rateEdits: carrierRateEditCountRef.current });
+  };
 
   const handleVehicleChange = (nextVehicleId: string) => {
-    forgetServiceRigFill(); // a manual rig choice (or clear) cancels a pending service-rig fill
-    serviceRig.ask();
-    carrierDefaultToApplyRef.current = nextVehicleId || null;
-    if (carrierRateAutoFilledRef.current) {
-      carrierRateAutoFilledRef.current = false;
-      setCarrierRateGpa('');
-      setCarrierRateOrigin(null);
-    } else if (carrierRateOriginRef.current === 'loaded') {
-      setCarrierRateOrigin('manual');
-    }
+    forgetVehicleFills();
+    if (nextVehicleId) rateOfferRef.current = { vehicleId: nextVehicleId, rateEdits: carrierRateEditCountRef.current };
+    if (carrierRateOrigin === 'loaded') setCarrierRateOrigin('manual');
+    dropAutoFilledRate();
     setVehicleId(nextVehicleId);
   };
 
   const handleCarrierRateEdit = (nextValue: string) => {
     carrierRateEditCountRef.current += 1;
-    setCarrierDefaultPending(null);
-    setCarrierDefaultLoadFailedForVehicle(null);
     carrierRateAutoFilledRef.current = false;
     setCarrierRateOrigin(nextValue.trim() ? 'manual' : null);
     setCarrierRateGpa(nextValue);
@@ -2533,12 +2485,6 @@ export default function JobDetail() {
     return { overRateCount: overRateProducts.length, overRateProducts, phiHarvestWarnCount };
   }, [chemRows, allProducts, chemRateComparisons, jobEarliestHarvestDate, jobDate]);
 
-  const carrierDefaultBlocksSave = VEHICLE_CARRIER_DEFAULT_DB_READY
-    && ((serviceRigFill !== null && serviceRig.status !== 'failed')
-      || (carrierDefaultPending !== null
-        && carrierDefaultPending.vehicleId === vehicleId
-        && carrierDefaultPending.blocksSave));
-
   // BILLING-HAZARD GUARD. A row whose quantity is counted in the RATE's unit but priced per a
   // DIFFERENT `unit` invoices wrong by exactly their ratio, because transfer_job_to_invoice
   // multiplies quantity × price_per_unit_cents with NO conversion. The calculator converts the rate
@@ -2766,7 +2712,7 @@ export default function JobDetail() {
         : fetchAllRows((from, to) => supabase.from('customers_crew').select(CREW_JOB_CUSTOMER_COLUMNS, { count: 'exact' }).eq('is_active', true).order('farm_name').order('id').range(from, to)),
       fetchAllRows((from, to) => supabase.from('fields').select('*', { count: 'exact' }).order('field_name').order('id').range(from, to)),
       fetchAllRows((from, to) => supabase.from('products').select(`${PRODUCT_COLUMNS}, product_family:product_families(name)`, { count: 'exact' }).eq('is_active', true).order('product_name').order('id').range(from, to)),
-      supabase.from('vehicles').select('id, vehicle_name, vehicle_type, category, capacity_gallons, capacity_unit, status').eq('status', 'active').order('vehicle_name'),
+      supabase.from('vehicles').select(JOB_VEHICLE_COLUMNS).eq('status', 'active').order('vehicle_name'),
       // PR-07 follow-up: applicator picker only uses a.id + a.full_name + a.role; safe via view.
       supabase.from('profile_public_view').select('id, full_name, role, is_active').in('role', ['applicator', 'admin', 'sales_rep']).eq('is_active', true).order('full_name'),
       supabase.from('blend_recipes').select('*').eq('is_active', true).order('name'),
@@ -3053,7 +2999,7 @@ export default function JobDetail() {
     setScheduledTime(j.scheduled_time || '');
     setApplicatorId(j.applicator_id || '');
     setSavedApplicatorId(j.applicator_id || null);
-    setVehicleId(j.vehicle_id || ''); forgetServiceRigFill();
+    setVehicleId(j.vehicle_id || ''); forgetVehicleFills();
     // #10: keep the assigned vehicle's id + capacity from the embed (works even if
     // the vehicle is now inactive and absent from the active-only `vehicles` lookup).
     setSavedJobVehicleId(j.vehicle_id || null);
@@ -3820,10 +3766,6 @@ export default function JobDetail() {
   };
 
   const performSave = async (licenseOverride: boolean, overrideReasonForAudit?: string) => {
-    if (carrierDefaultBlocksSave) {
-      toast('error', 'Wait for the rig and its default to finish loading before saving.');
-      return;
-    }
     if (sourceReadBlocksJobSave(FIELD_SOURCED_FROM_DB_READY, !isCrew, {
       isNew,
       chemicalSourcesAvailable: chemicalSourceDataAvailable,
@@ -5320,7 +5262,7 @@ export default function JobDetail() {
             </Button>
           )}
           {(canEdit || (saving && (isNew || canEditUnlessStarting))) && (
-            <Button icon={<Save className="w-4 h-4" />} onClick={() => handleSave(false)} loading={saving} disabled={carrierDefaultBlocksSave}>
+            <Button icon={<Save className="w-4 h-4" />} onClick={() => handleSave(false)} loading={saving}>
               {isNew ? `Save Job ${jobNumber || ''}`.trim() : 'Save Changes'}
             </Button>
           )}
@@ -5382,9 +5324,8 @@ export default function JobDetail() {
                 if (isNew && (!applicationServiceId || svcAutoFilledRef.current)) {
                   const selected = customers.find((c) => c.id === newCustomerId);
                   const def = selected?.default_application_service_id ?? null;
-                  setApplicationServiceId(def);
+                  changeService(def);
                   svcAutoFilledRef.current = def !== null;
-                  fillRigFromService();
                 }
               }}
               disabled={!canEdit}
@@ -5471,11 +5412,12 @@ export default function JobDetail() {
             </select>
             {canEdit && VEHICLE_CARRIER_DEFAULT_DB_READY && (
               <JobVehicleNotice
+                vehicleName={selectedVehicle?.vehicle_name ?? null}
+                isSavedVehicle={vehicleId === savedJobVehicleId}
+                rateBlank={!carrierRateGpa.trim()}
+                vehicleRead={vehicleRead}
                 serviceRig={serviceRig}
                 filling={serviceRigFill !== null}
-                vehicleId={vehicleId}
-                retiredName={retiredVehicleId === vehicleId && vehicleId !== savedJobVehicleId ? selectedVehicle?.vehicle_name ?? null : null}
-                rateLoadFailed={carrierDefaultLoadFailedForVehicle === vehicleId}
               />
             )}
           </div>
@@ -5496,8 +5438,7 @@ export default function JobDetail() {
                 // Any change through the picker is the user's hand — from here
                 // on, customer switches must not overwrite it (Codex P2).
                 svcAutoFilledRef.current = false;
-                setApplicationServiceId(v);
-                fillRigFromService();
+                changeService(v);
               }}
               disabled={!canEdit || !canChangeService}
             />

@@ -3,17 +3,18 @@ import { createMemoryRouter, RouterProvider } from 'react-router-dom';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import VehicleDetail from './VehicleDetail';
 
-const { toast, save, update, insert, carrier } = vi.hoisted(() => ({ toast: vi.fn(), save: vi.fn(), update: vi.fn(), insert: vi.fn(), carrier: vi.fn() }));
+const { toast, save, update, insert, carrier, register } = vi.hoisted(() => ({ register: vi.fn(), toast: vi.fn(), save: vi.fn(), update: vi.fn(), insert: vi.fn(), carrier: vi.fn() }));
 vi.mock('../hooks/useUnsavedChanges', () => ({ useUnsavedChanges: () => ({ state: 'unblocked' }) }));
 vi.mock('../contexts/AuthContext', () => ({ useAuth: () => ({ role: 'admin' }) }));
 vi.mock('../components/ui/Toast', () => ({ useToast: () => ({ toast }) }));
 vi.mock('../lib/db', () => ({
-  checkMutationResult: vi.fn(),
+  checkMutationResult: (result: { error: unknown }) => { if (result.error) throw result.error; },
+  sanitizeError: () => 'Could not save',
   supabase: {
     from: () => ({
       select: () => ({
         eq: () => ({
-          single: async () => ({ data: { vehicle_name: 'Sprayer', vehicle_type: 'ground', status: 'active' } }),
+          single: () => register(),
         }),
       }),
       insert: (payload: unknown) => {
@@ -36,6 +37,7 @@ vi.mock('../lib/vehicleCarrierDefaults', () => ({
 beforeEach(() => {
   vi.clearAllMocks();
   carrier.mockResolvedValue({ available: true, defaultGpa: 15 });
+  register.mockResolvedValue({ data: { vehicle_name: 'Sprayer', vehicle_type: 'ground', status: 'active' } });
 });
 
 it('locks edits during an existing vehicle save and restores them after it settles', async () => {
@@ -134,16 +136,22 @@ describe('normal carrier rate', () => {
     }
   });
 
-  it('saves the rate a new vehicle shows, even when it equals the last vehicle opened', async () => {
-    save.mockResolvedValue({ data: { id: 'vehicle-2' }, error: null });
-    const router = createMemoryRouter([{ path: '/vehicles/:id', element: <VehicleDetail /> }], { initialEntries: ['/vehicles/vehicle-1'] });
-    render(<RouterProvider router={router} />);
-    await waitFor(() => expect(screen.getByLabelText('Normal carrier rate (gal/acre)')).toHaveValue(15));
-    await act(async () => { await router.navigate('/vehicles/new'); });
-    fireEvent.change(screen.getByLabelText(/Vehicle Name/), { target: { value: 'Invented Rig' } });
-    fireEvent.change(screen.getByLabelText('Normal carrier rate (gal/acre)'), { target: { value: '15' } });
-    fireEvent.click(screen.getByRole('button', { name: 'Create Vehicle' }));
-    await waitFor(() => expect(insert).toHaveBeenCalledWith(expect.objectContaining({ default_carrier_gpa: 15 })));
+  it.each([
+    ['got no answer: the unanswered rate may be stored', { message: 'TypeError: Failed to fetch', code: '' }, true],
+    ['was refused: nothing was stored', { message: 'denied', code: '42501' }, false],
+  ])('puts the first rate back after a save that %s', async (_name, error, sendsRate) => {
+    const rate = await open();
+    save.mockResolvedValueOnce({ data: null, error });
+    fireEvent.change(rate, { target: { value: '20' } });
+    saveChanges();
+    await waitFor(() => expect(toast).toHaveBeenCalledWith('error', 'Could not save'));
+    await waitFor(() => expect(rate).toBeEnabled());
+
+    fireEvent.change(rate, { target: { value: '15' } });
+    saveChanges();
+    await waitFor(() => expect(update).toHaveBeenCalledTimes(2));
+    expect('default_carrier_gpa' in update.mock.calls[1][0]).toBe(sendsRate);
+    if (sendsRate) expect(update.mock.calls[1][0].default_carrier_gpa).toBe(15);
   });
 
   it('locks a rate it could not read and leaves it out of the save', async () => {
@@ -155,5 +163,41 @@ describe('normal carrier rate', () => {
     saveChanges();
     await waitFor(() => expect(update).toHaveBeenCalled());
     expect(update.mock.calls[0][0]).not.toHaveProperty('default_carrier_gpa');
+  });
+});
+
+describe('going to another vehicle', () => {
+  const go = (initial: string) => {
+    const router = createMemoryRouter([{ path: '/vehicles/:id', element: <VehicleDetail /> }], { initialEntries: [initial] });
+    render(<RouterProvider router={router} />);
+    return router;
+  };
+
+  it('starts a new vehicle blank, with an open rate box, even when the last rate could not be read', async () => {
+    carrier.mockResolvedValue({ available: false, defaultGpa: null });
+    save.mockResolvedValue({ data: { id: 'vehicle-2' }, error: null });
+    const router = go('/vehicles/vehicle-1');
+    expect(await screen.findByLabelText('Normal carrier rate (gal/acre)')).toBeDisabled();
+    await act(async () => { await router.navigate('/vehicles/new'); });
+
+    expect(screen.getByLabelText(/Vehicle Name/)).toHaveValue('');
+    const rate = screen.getByLabelText('Normal carrier rate (gal/acre)');
+    expect(rate).toBeEnabled();
+    fireEvent.change(screen.getByLabelText(/Vehicle Name/), { target: { value: 'Invented Rig' } });
+    fireEvent.change(rate, { target: { value: '15' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Create Vehicle' }));
+    await waitFor(() => expect(insert).toHaveBeenCalledWith(expect.objectContaining({ default_carrier_gpa: 15 })));
+  });
+
+  it('shows no form until its own vehicle loads, and ignores the last vehicle arriving late', async () => {
+    const replies: Array<(reply: unknown) => void> = [];
+    register.mockImplementation(() => new Promise((resolve) => { replies.push(resolve); }));
+    const router = go('/vehicles/vehicle-1');
+    await act(async () => { await router.navigate('/vehicles/vehicle-2'); });
+    const named = (vehicle_name: string) => ({ data: { vehicle_name, vehicle_type: 'ground', status: 'active' } });
+    await act(async () => { replies[0](named('First Rig')); });
+    expect(screen.queryByRole('button', { name: 'Save Changes' })).toBeNull();
+    await act(async () => { replies[1](named('Second Rig')); });
+    expect(screen.getByLabelText(/Vehicle Name/)).toHaveValue('Second Rig');
   });
 });

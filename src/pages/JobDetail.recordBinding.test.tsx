@@ -1050,7 +1050,7 @@ describe('JobDetail cross-record binding', () => {
     expect(carrierRate.value).toBe('');
   });
 
-  it('waits to save a new job with a blank carrier rate until the selected rig default resolves', async () => {
+  it('fills a blank carrier rate when the selected rig default resolves, without holding Save', async () => {
     let resolveCarrierDefault: (read: { available: boolean; defaultGpa: number | null }) => void = () => {};
     const carrierDefaultReply = new Promise<{ available: boolean; defaultGpa: number | null }>((resolve) => {
       resolveCarrierDefault = resolve;
@@ -1069,7 +1069,7 @@ describe('JobDetail cross-record binding', () => {
     const saveButton = screen.getByRole('button', { name: /Save Job/ });
     const carrierRate = screen.getByPlaceholderText('e.g. 15') as HTMLInputElement;
     expect(carrierRate.value).toBe('');
-    expect(saveButton).toBeDisabled();
+    expect(saveButton).toBeEnabled();
 
     await act(async () => {
       resolveCarrierDefault({ available: true, defaultGpa: 15 });
@@ -1080,7 +1080,7 @@ describe('JobDetail cross-record binding', () => {
     expect(saveButton).toBeEnabled();
   });
 
-  it('waits to save a new job when the rig changes after its rate was auto-filled from the previous rig', async () => {
+  it('drops a rate auto-filled from the previous rig at once when the rig changes', async () => {
     let resolveRigTwo: (read: { available: boolean; defaultGpa: number | null }) => void = () => {};
     const rigTwoReply = new Promise<{ available: boolean; defaultGpa: number | null }>((resolve) => {
       resolveRigTwo = resolve;
@@ -1106,7 +1106,8 @@ describe('JobDetail cross-record binding', () => {
 
     fireEvent.change(vehiclePicker, { target: { value: 'rig-2' } });
     await waitFor(() => expect(mockLoadVehicleCarrierDefault).toHaveBeenCalledWith('rig-2'));
-    expect(saveButton).toBeDisabled();
+    expect(carrierRate.value).toBe('');
+    expect(saveButton).toBeEnabled();
 
     await act(async () => {
       resolveRigTwo({ available: true, defaultGpa: 8 });

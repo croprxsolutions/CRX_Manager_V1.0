@@ -18,18 +18,22 @@ Read at `3bf1e5662c`. Screens only: no migration, grant or permission change. Da
 | # | Rule |
 |---|---|
 | 1 | "CRX bills the customer" shows the saved answer, is always locked, and says why. The screen never sends a value for it. An answer that could not be read shows as a failure, not a ticked box |
-| 2 | Outside company can be picked or cleared. The Customer row is not offered. A list or setting that failed to load is named as a failure and is never saved back |
-| 3 | The vehicle page has "Normal carrier rate (gal/acre)": blank, or 0.001 to 1,000,000. It is sent only when the user changed it, so a newer rate from another tab survives. A half-typed number is refused. If it could not be read it is locked and left out of the save |
+| 2 | Outside company can be picked or cleared. The Customer row is not offered. A list, setting or company name that failed to load is named as a failure and is never saved back |
+| 3 | The vehicle page has "Normal carrier rate (gal/acre)": blank, or a plain number from 0.001 to 1,000,000, so `1e2` is refused as on a job. It is sent only when the user changed it, so a newer rate from another tab survives. A half-typed number is refused. If it could not be read it is locked and left out of the save |
 | 4 | On another rep's job a sales rep sees the service, locked, with the reason. Admins and the job's own rep are unchanged |
-| 5 | Picking a service fills an empty Vehicle, or one the previous service filled; never one picked by hand. Going back to the saved service fills nothing, as in the database |
-| 6 | An answer about the service's vehicle counts only for the request made for this choice. A failed look-up of the service's vehicle shows an error with Try again. Saving stays allowed; the note says the vehicle may be added. Save waits only while a pick is still filling Vehicle, and says so |
-| 7 | A cleared Vehicle stays cleared on screen, whatever arrives late. When the database will fill it on this save, the screen names the vehicle first and says how to leave it empty |
+| 5 | Picking a service fills an empty Vehicle; never one picked by hand. A vehicle the previous service filled leaves at once, with its rate. The fresh look-up decides which vehicle, not the list read when the page opened. Going back to the saved service fills nothing, as in the database |
+| 6 | An answer about the service's vehicle counts only for the request made for this choice. A failed look-up of the service's vehicle shows an error with Try again. Saving stays allowed; the note says the vehicle may be added. |
+| 7 | A cleared Vehicle stays cleared on screen while the service is unchanged, whatever arrives late and whichever customer is picked. When the database will fill it on this save, the screen names the vehicle first and says how to leave it empty |
 | 8 | A carrier rate cleared after the service pick stays cleared when that service's vehicle arrives late |
-| 9 | A vehicle is checked when it is chosen, by the reads that already run then. A retired one is not filled in from a service; picked by hand it gets a warning. Neither stops a save. A vehicle already saved on the job gets no warning |
+| 9 | A vehicle is checked when it is chosen, by the reads that already run then. One that is not active is not filled in from a service; picked by hand it gets a warning. Neither stops a save. A vehicle already saved on the job gets no warning |
 | 10 | When a chosen vehicle's normal rate could not be read and the job has no rate, the screen says so, on new and saved jobs |
-| 11 | A new service retried after a lost reply with a changed form is opened with a warning to check it and re-enter later changes, as job and field-invoice saves do |
+| 11 | A new service retried after a lost reply is opened with a warning to check it and re-enter later changes, unless the form is the only one sent so far. Visiting another service in between does not lose the warning |
+| 12 | After a save with no answer, what is stored is not known. The next save sends the outside company, or the vehicle's normal rate, if the unanswered one changed it |
+| 13 | No look-up holds Save. While one runs, a note says what a save now would miss: the normal carrier rate |
+| 14 | The outside company's name is read apart from the chemical suppliers, so it can never stop a job from saving |
+| 15 | Each vehicle, and a new one, opens on its own form. Nothing carries over |
 
-A vehicle retired between the choice and the save can still be saved. Nothing about money or stock depends on it, and a check inside the save could stop a retry from finding its own receipt, or start a save after the form was left.
+A job saved within the moment a look-up takes can be stored without the vehicle's normal carrier rate. The rate box is then blank, and can be filled and saved again. A vehicle retired between the choice and the save can still be saved. Nothing about money or stock depends on it, and a check inside the save could stop a retry from finding its own receipt, or start a save after the form was left.
 
 ## Switches
 

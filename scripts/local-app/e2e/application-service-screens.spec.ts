@@ -198,7 +198,7 @@ test('admin: a failed look-up is an error with Try again, and a late reply refil
   await asAdmin(page);
   await openNewJob(page);
   const isRigLookup = (url: URL) => url.pathname.endsWith('/rest/v1/application_services')
-    && url.searchParams.get('select')?.replaceAll(' ', '') === 'is_active,vehicle:vehicles(id,vehicle_name,status)';
+    && url.searchParams.get('select')?.replaceAll(' ', '') === 'is_active,vehicle:vehicles(id,vehicle_name,vehicle_type,category,capacity_gallons,capacity_unit,status)';
   const failure = page.getByText(/^Couldn't check which vehicle goes with this service/);
 
   await page.route(isRigLookup, (route) => route.abort());
@@ -249,7 +249,7 @@ test('admin: a vehicle retired while the page was open is not filled in, and get
 
     // The page's own list is older, so it still offers the vehicle.
     await vehicle(page).selectOption(rig);
-    const warning = page.getByText(`${names.rig} is no longer active. Pick another vehicle, or save with it if that is right.`);
+    const warning = page.getByText(`${names.rig} is not active right now. Pick another vehicle, or save with it if that is right.`);
     await expect(warning).toBeVisible();
     await page.locator('#job-details').screenshot({ path: test.info().outputPath('retired.png') });
     await vehicle(page).selectOption('');
@@ -259,6 +259,24 @@ test('admin: a vehicle retired while the page was open is not filled in, and get
   } finally {
     sql(`UPDATE public.vehicles SET status = 'active' WHERE id = '${rig}';`);
   }
+});
+
+test('admin: a vehicle put back in use while the page was open is filled in from its service, with its rate', async ({ page }) => {
+  await asAdmin(page);
+  sql(`UPDATE public.vehicles SET status = 'inactive' WHERE id = '${rig}';`);
+  try {
+    await page.goto(`/jobs/new?customer_id=${customer}`);
+    await expect(picker(page).locator(`option[value="${service}"]`)).toHaveCount(1);
+    await expect(vehicle(page).locator(`option[value="${otherRig}"]`)).toHaveCount(1);
+    await expect(vehicle(page).locator(`option[value="${rig}"]`)).toHaveCount(0);
+  } finally {
+    sql(`UPDATE public.vehicles SET status = 'active' WHERE id = '${rig}';`);
+  }
+  await picker(page).selectOption(service);
+  await expect(vehicle(page)).toHaveValue(rig);
+  await expect(carrierRate(page)).toHaveValue('15');
+  const job = await save(page, /^Save Job/);
+  expect(savedRow(job)).toBe(`${rig}|15|${service}|true|${vendor}`);
 });
 
 test('sales rep: changes the service on their own job, and sees it locked with a reason on another rep\'s job', async ({ page }) => {

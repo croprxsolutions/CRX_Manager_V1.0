@@ -1,8 +1,8 @@
 import { supabaseUntyped } from './db';
 import {
   APPLICATION_SERVICE_BILLING_DB_READY,
-  TODO_CONFIRM_BILLS_CUSTOMER_COLUMN,
-  TODO_CONFIRM_OUTSIDE_VENDOR_ID_COLUMN,
+  BILLS_CUSTOMER_COLUMN,
+  OUTSIDE_VENDOR_ID_COLUMN,
 } from './applicationServiceBilling';
 
 export { APPLICATION_SERVICE_BILLING_DB_READY };
@@ -27,20 +27,20 @@ export async function loadApplicationServiceBilling(
   try {
     const { data, error } = await supabaseUntyped
       .from('application_services')
-      .select(`${TODO_CONFIRM_BILLS_CUSTOMER_COLUMN}, ${TODO_CONFIRM_OUTSIDE_VENDOR_ID_COLUMN}`)
+      .select(`${BILLS_CUSTOMER_COLUMN}, ${OUTSIDE_VENDOR_ID_COLUMN}`)
       .eq('id', serviceId)
       .maybeSingle();
     const row = record(data);
-    const outsideVendorId = row?.[TODO_CONFIRM_OUTSIDE_VENDOR_ID_COLUMN];
+    const outsideVendorId = row?.[OUTSIDE_VENDOR_ID_COLUMN];
     if (error || !row
-        || typeof row[TODO_CONFIRM_BILLS_CUSTOMER_COLUMN] !== 'boolean'
+        || typeof row[BILLS_CUSTOMER_COLUMN] !== 'boolean'
         || (outsideVendorId !== null && typeof outsideVendorId !== 'string')) {
       return { available: false, billing: null };
     }
     return {
       available: true,
       billing: {
-        billsCustomer: row[TODO_CONFIRM_BILLS_CUSTOMER_COLUMN] as boolean,
+        billsCustomer: row[BILLS_CUSTOMER_COLUMN] as boolean,
         outsideVendorId,
         outsideCompanyName: null,
       },

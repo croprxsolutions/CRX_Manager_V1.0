@@ -1,20 +1,19 @@
-import { assertRpcResult, supabase, supabaseUntyped } from './db';
+import { assertRpcResult, supabaseUntyped } from './db';
 import { fetchAllRows, fetchAllRowsForIds, pageWithList } from './pagedRead';
 
-// The office UI stays read-only for these fields until the database lane confirms
-// the columns and RPC argument names against its merged migration.
-export const APPLICATION_SERVICE_BILLING_DB_READY = false;
+// On since the service screens shipped: the columns and RPC arguments are in 20270419180000.
+export const APPLICATION_SERVICE_BILLING_DB_READY = true;
 
-export const TODO_CONFIRM_BILLS_CUSTOMER_COLUMN = 'bills_customer';
-export const TODO_CONFIRM_OUTSIDE_VENDOR_ID_COLUMN = 'outside_vendor_id';
-const TODO_CONFIRM_BILLS_CUSTOMER_RPC_ARGUMENT = 'p_bills_customer';
-const TODO_CONFIRM_OUTSIDE_VENDOR_ID_RPC_ARGUMENT = 'p_outside_vendor_id';
-const TODO_CONFIRM_CLEAR_OUTSIDE_VENDOR_RPC_ARGUMENT = 'p_clear_outside_vendor';
+export const BILLS_CUSTOMER_COLUMN = 'bills_customer';
+export const OUTSIDE_VENDOR_ID_COLUMN = 'outside_vendor_id';
+const BILLS_CUSTOMER_RPC_ARGUMENT = 'p_bills_customer';
+const OUTSIDE_VENDOR_ID_RPC_ARGUMENT = 'p_outside_vendor_id';
+const CLEAR_OUTSIDE_VENDOR_RPC_ARGUMENT = 'p_clear_outside_vendor';
 
 const APPLICATION_SERVICE_BILLING_COLUMNS = [
   'id',
-  TODO_CONFIRM_BILLS_CUSTOMER_COLUMN,
-  TODO_CONFIRM_OUTSIDE_VENDOR_ID_COLUMN,
+  BILLS_CUSTOMER_COLUMN,
+  OUTSIDE_VENDOR_ID_COLUMN,
   'outside_vendor:vendors(name)',
 ].join(', ');
 
@@ -57,20 +56,20 @@ function rowsFrom(value: unknown): Record<string, unknown>[] | null {
 }
 
 function parseBillingRow(value: Record<string, unknown>): ApplicationServiceBillingRow | null {
-  const outsideVendorId = value[TODO_CONFIRM_OUTSIDE_VENDOR_ID_COLUMN];
+  const outsideVendorId = value[OUTSIDE_VENDOR_ID_COLUMN];
   const outsideVendor = value.outside_vendor;
   const vendor = outsideVendor !== null && typeof outsideVendor === 'object'
     ? outsideVendor as Record<string, unknown>
     : null;
   if (
     typeof value.id !== 'string'
-    || typeof value[TODO_CONFIRM_BILLS_CUSTOMER_COLUMN] !== 'boolean'
+    || typeof value[BILLS_CUSTOMER_COLUMN] !== 'boolean'
     || (outsideVendorId !== null && typeof outsideVendorId !== 'string')
   ) return null;
 
   return {
     serviceId: value.id,
-    billsCustomer: value[TODO_CONFIRM_BILLS_CUSTOMER_COLUMN] as boolean,
+    billsCustomer: value[BILLS_CUSTOMER_COLUMN] as boolean,
     outsideVendorId: typeof outsideVendorId === 'string' ? outsideVendorId : null,
     outsideVendorName: typeof vendor?.name === 'string' ? vendor.name : null,
   };
@@ -126,17 +125,20 @@ export async function readApplicationServiceBillingIfReady(
   return readApplicationServiceBilling(serviceIds);
 }
 
+type VendorRow = ApplicationServiceVendorChoice & { is_customer_source: boolean | null };
+
 export async function loadActiveApplicationServiceVendors(): Promise<ApplicationServiceVendorChoice[] | null> {
   try {
-    const { data, error } = await fetchAllRows((from, to) => pageWithList(supabase
+    const { data, error } = await fetchAllRows<VendorRow>((from, to) => pageWithList(supabaseUntyped
       .from('vendors')
-      .select('id, name', { count: 'exact' })
+      .select('id, name, is_customer_source', { count: 'exact' })
       .is('deleted_at', null)
       .order('name')
       .order('id')
       .range(from, to)));
     if (error || !data) return null;
-    return data.map(({ id, name }) => ({ id, name }));
+    // The protected Customer row is a stock source, not a company; the database refuses it here.
+    return data.filter((vendor) => vendor.is_customer_source !== true).map(({ id, name }) => ({ id, name }));
   } catch {
     return null;
   }
@@ -191,12 +193,12 @@ export async function saveApplicationService(
   // A non-null billing value means the caller has confirmed it was read for an
   // existing service, or is a known default for a new service, and the DB lane is ready.
   if (databaseReady && billing !== null) {
-    rpcArgs[TODO_CONFIRM_BILLS_CUSTOMER_RPC_ARGUMENT] = billing.billsCustomer;
+    rpcArgs[BILLS_CUSTOMER_RPC_ARGUMENT] = billing.billsCustomer;
     if (billing.outsideVendorId !== undefined) {
-      rpcArgs[TODO_CONFIRM_OUTSIDE_VENDOR_ID_RPC_ARGUMENT] = billing.outsideVendorId;
+      rpcArgs[OUTSIDE_VENDOR_ID_RPC_ARGUMENT] = billing.outsideVendorId;
     }
     if (billing.clearOutsideVendor !== undefined) {
-      rpcArgs[TODO_CONFIRM_CLEAR_OUTSIDE_VENDOR_RPC_ARGUMENT] = billing.clearOutsideVendor;
+      rpcArgs[CLEAR_OUTSIDE_VENDOR_RPC_ARGUMENT] = billing.clearOutsideVendor;
     }
   }
 

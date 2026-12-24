@@ -13,6 +13,8 @@ import { sanitizeError, supabase, checkMutationResult } from '../lib/db';
 import { Sentry } from '../lib/sentry';
 import type { Vehicle, VehicleType, VehicleStatus } from '../types';
 import { toSentryError } from '../lib/sentryError';
+import { loadVehicleCarrierDefault } from '../lib/vehicleCarrierDefaults';
+import { loaderNumberError } from '../components/jobs/jobMassEdit';
 
 const CATEGORY_SUGGESTIONS = ['Sprayer', 'Tender', 'Spreader', 'Drone', 'Other'];
 
@@ -30,6 +32,7 @@ export default function VehicleDetail() {
     category: string;
     capacity_gallons: string;
     capacity_unit: string;
+    default_carrier_gpa: string;
     registration: string;
     status: VehicleStatus;
     notes: string;
@@ -39,6 +42,7 @@ export default function VehicleDetail() {
     category: '',
     capacity_gallons: '',
     capacity_unit: 'gallons',
+    default_carrier_gpa: '',
     registration: '',
     status: 'active',
     notes: '',
@@ -46,6 +50,8 @@ export default function VehicleDetail() {
 
   const [loading, setLoading] = useState(!isNew);
   const [saving, setSaving] = useState(false);
+  // A rate that could not be read is not a blank rate: the field locks and the save leaves it alone.
+  const [carrierRateKnown, setCarrierRateKnown] = useState(true);
   const [isDirty, setIsDirty] = useState(false);
   const initialLoadDone = useRef(false);
   // initialLoadDone's timer can fire before the effect below sees a read, and a read is not an edit.
@@ -60,11 +66,11 @@ export default function VehicleDetail() {
   }, [form]);
 
   const fetchVehicle = useCallback(async () => {
-    const { data, error } = await supabase
-      .from('admin_vehicle_register')
-      .select('*')
-      .eq('id', id!)
-      .single();
+    // The register view does not return the normal carrier rate, so it is read from the vehicle itself.
+    const [{ data, error }, carrier] = await Promise.all([
+      supabase.from('admin_vehicle_register').select('*').eq('id', id!).single(),
+      loadVehicleCarrierDefault(id!),
+    ]);
 
     if (error || !data) {
       toast('error', 'Vehicle not found');
@@ -79,11 +85,13 @@ export default function VehicleDetail() {
       category: v.category || '',
       capacity_gallons: v.capacity_gallons?.toString() || '',
       capacity_unit: v.capacity_unit || 'gallons',
+      default_carrier_gpa: carrier.defaultGpa?.toString() ?? '',
       registration: v.registration || '',
       status: v.status,
       notes: v.notes || '',
     };
     loadedFormRef.current = loaded;
+    setCarrierRateKnown(carrier.available);
     setForm(loaded);
     setLoading(false);
     setTimeout(() => { initialLoadDone.current = true; }, 0);
@@ -107,6 +115,12 @@ export default function VehicleDetail() {
       return;
     }
 
+    // Same range as a tank capacity: unlike a job's own rate, a vehicle's normal rate cannot be 0.
+    if (carrierRateKnown && loaderNumberError(form.default_carrier_gpa, 'capacity')) {
+      toast('error', 'Normal carrier rate must be blank, or a number from 0.001 to 1,000,000.');
+      return;
+    }
+
     setSaving(true);
     const payload = {
       vehicle_name: form.vehicle_name.trim(),
@@ -114,6 +128,9 @@ export default function VehicleDetail() {
       category: form.category || null,
       capacity_gallons: form.capacity_gallons ? parseFloat(form.capacity_gallons) : null,
       capacity_unit: form.capacity_unit || 'gallons',
+      ...(carrierRateKnown
+        ? { default_carrier_gpa: form.default_carrier_gpa.trim() ? Number(form.default_carrier_gpa.trim()) : null }
+        : {}),
       registration: form.registration || null,
       status: form.status,
       notes: form.notes || null,
@@ -252,6 +269,21 @@ export default function VehicleDetail() {
                 <option value="tons">Tons</option>
               </select>
             </div>
+          </div>
+          <div>
+            <Input
+              id="vehicle-carrier-rate"
+              label="Normal carrier rate (gal/acre)"
+              type="number"
+              step="any"
+              min={0}
+              value={form.default_carrier_gpa}
+              onChange={(e) => updateField('default_carrier_gpa', e.target.value)}
+              placeholder={carrierRateKnown ? 'e.g. 15' : 'Unavailable'}
+              disabled={!carrierRateKnown}
+              error={carrierRateKnown ? undefined : 'Could not load the current rate, so it is locked and stays as it is. Reload to try again.'}
+            />
+            <p className="mt-1 text-xs text-secondary">Water plus product. Picking this vehicle on a job fills an empty carrier rate with it.</p>
           </div>
           <Input
             label="Registration / ID"

@@ -14863,6 +14863,7 @@ export type Database = {
           category: string | null
           created_at: string
           created_by: string | null
+          default_carrier_gpa: number | null
           id: string
           notes: string | null
           registration: string | null
@@ -14877,6 +14878,7 @@ export type Database = {
           category?: string | null
           created_at?: string
           created_by?: string | null
+          default_carrier_gpa?: number | null
           id?: string
           notes?: string | null
           registration?: string | null
@@ -14891,6 +14893,7 @@ export type Database = {
           category?: string | null
           created_at?: string
           created_by?: string | null
+          default_carrier_gpa?: number | null
           id?: string
           notes?: string | null
           registration?: string | null

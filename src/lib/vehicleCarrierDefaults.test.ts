@@ -7,7 +7,8 @@ import {
   VEHICLE_CARRIER_DEFAULT_DB_READY,
   applyRigCarrierDefault,
   carrierRateSourceLabel,
-  loadApplicationServiceRigId,
+  checkRigStillActive,
+  loadApplicationServiceRig,
   loadVehicleCarrierDefault,
   serviceRigToFill,
 } from './vehicleCarrierDefaults';
@@ -23,8 +24,8 @@ function resultChain(result: { data: unknown; error: unknown }) {
 }
 
 describe('rig carrier defaults', () => {
-  it('keeps the feature disabled until the database lane is ready', () => {
-    expect(VEHICLE_CARRIER_DEFAULT_DB_READY).toBe(false);
+  it('is on: the column and every control behind it have shipped', () => {
+    expect(VEHICLE_CARRIER_DEFAULT_DB_READY).toBe(true);
   });
 
   it('reports an unavailable default when the new column is missing', async () => {
@@ -60,15 +61,32 @@ describe('service rig fill (mirrors the 2.3 database rule)', () => {
     expect(serviceRigToFill('', null, ['rig-1'])).toBeNull();
   });
 
-  it('reads the service rig and treats an error or a missing row as no rig', async () => {
+  it('tells a service with no rig apart from a lookup that failed', async () => {
     mockFrom.mockReturnValueOnce(resultChain({ data: { vehicle_id: 'rig-1', is_active: true }, error: null }));
-    await expect(loadApplicationServiceRigId('svc-1')).resolves.toBe('rig-1');
+    await expect(loadApplicationServiceRig('svc-1')).resolves.toEqual({ available: true, rigId: 'rig-1' });
     // A retired service fills no rig.
     mockFrom.mockReturnValueOnce(resultChain({ data: { vehicle_id: 'rig-1', is_active: false }, error: null }));
-    await expect(loadApplicationServiceRigId('svc-1')).resolves.toBeNull();
+    await expect(loadApplicationServiceRig('svc-1')).resolves.toEqual({ available: true, rigId: null });
+    mockFrom.mockReturnValueOnce(resultChain({ data: { vehicle_id: null, is_active: true }, error: null }));
+    await expect(loadApplicationServiceRig('svc-1')).resolves.toEqual({ available: true, rigId: null });
     mockFrom.mockReturnValueOnce(resultChain({ data: null, error: { message: 'denied' } }));
-    await expect(loadApplicationServiceRigId('svc-1')).resolves.toBeNull();
-    mockFrom.mockReturnValueOnce(resultChain({ data: { vehicle_id: null }, error: null }));
-    await expect(loadApplicationServiceRigId('svc-1')).resolves.toBeNull();
+    await expect(loadApplicationServiceRig('svc-1')).resolves.toEqual({ available: false });
+    mockFrom.mockReturnValueOnce(resultChain({ data: null, error: null }));
+    await expect(loadApplicationServiceRig('svc-1')).resolves.toEqual({ available: false });
+    mockFrom.mockImplementationOnce(() => { throw new Error('network down'); });
+    await expect(loadApplicationServiceRig('svc-1')).resolves.toEqual({ available: false });
+  });
+});
+
+describe('rig still in use at save time', () => {
+  it.each([
+    ['an active rig', { data: { status: 'active' }, error: null }, 'active'],
+    ['an inactive rig', { data: { status: 'inactive' }, error: null }, 'retired'],
+    ['a rig in maintenance', { data: { status: 'maintenance' }, error: null }, 'retired'],
+    ['a deleted rig', { data: null, error: null }, 'retired'],
+    ['a failed read', { data: null, error: { message: 'network down' } }, 'unknown'],
+  ])('%s', async (_name, result, expected) => {
+    mockFrom.mockReturnValueOnce(resultChain(result));
+    await expect(checkRigStillActive('rig-1')).resolves.toBe(expected);
   });
 });

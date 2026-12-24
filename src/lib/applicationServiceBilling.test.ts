@@ -36,6 +36,8 @@ describe('application service billing contract', () => {
       id: `vendor-${String(index).padStart(4, '0')}`,
       name: `Vendor ${String(index).padStart(4, '0')}`,
     }));
+    // The protected Customer row: the database refuses it as an outside company.
+    const rows = vendors.map((vendor) => ({ ...vendor, is_customer_source: vendor.id === 'vendor-0007' }));
     const ranges: Array<[number, number]> = [];
     const sortKeys: string[] = [];
     let selectedColumns = '';
@@ -58,7 +60,7 @@ describe('application service billing contract', () => {
       return builder;
     };
     builder.then = (resolve: (value: unknown) => unknown) => Promise.resolve({
-      data: vendors.slice(pageStart, pageEnd + 1),
+      data: rows.slice(pageStart, pageEnd + 1),
       error: null,
       count: vendors.length,
     }).then(resolve);
@@ -66,11 +68,11 @@ describe('application service billing contract', () => {
 
     const result = await loadActiveApplicationServiceVendors();
 
-    expect(result).toEqual(vendors);
+    expect(result).toEqual(vendors.filter((vendor) => vendor.id !== 'vendor-0007'));
     expect(ranges).toContainEqual([0, 999]);
     expect(ranges).toContainEqual([950, 1949]);
     expect(ranges.length).toBeGreaterThan(2);
-    expect(selectedColumns).toBe('id, name');
+    expect(selectedColumns).toBe('id, name, is_customer_source');
     expect(exactCountRequested).toBe(true);
     expect(deletedAtFilter).toEqual(['deleted_at', null]);
     expect(sortKeys.length).toBeGreaterThan(2);
@@ -78,13 +80,13 @@ describe('application service billing contract', () => {
     expect(sortKeys.filter((_, index) => index % 2 === 1).every((key) => key === 'id')).toBe(true);
   });
 
-  it('omits billing fields until the database lane is ready', async () => {
+  it('omits billing fields when the caller says the database is not ready', async () => {
     mocks.rpc.mockResolvedValue({
       data: { success: true, service_id: 'service-1', created: false },
       error: null,
     });
 
-    expect(APPLICATION_SERVICE_BILLING_DB_READY).toBe(false);
+    expect(APPLICATION_SERVICE_BILLING_DB_READY).toBe(true);
     await saveApplicationService({
       p_name: 'Y-Drop Nitrogen',
       p_default_rate_per_acre_cents: 1200,
@@ -97,7 +99,7 @@ describe('application service billing contract', () => {
       billsCustomer: false,
       outsideVendorId: null,
       clearOutsideVendor: false,
-    }, 'retry-key-1');
+    }, 'retry-key-1', false);
 
     expect(mocks.rpc).toHaveBeenCalledTimes(1);
     expect(mocks.rpc).toHaveBeenCalledWith('admin_save_application_service', {
@@ -234,8 +236,8 @@ describe('application service billing contract', () => {
     });
   });
 
-  it('does not query the proposed columns by default until the database lane is ready', async () => {
-    await expect(readApplicationServiceBillingIfReady(['service-1'])).resolves.toBeNull();
+  it('does not query the billing columns when the caller says the database is not ready', async () => {
+    await expect(readApplicationServiceBillingIfReady(['service-1'], false)).resolves.toBeNull();
     expect(mocks.from).not.toHaveBeenCalled();
   });
 

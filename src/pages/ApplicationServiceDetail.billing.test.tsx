@@ -18,6 +18,7 @@ const mocks = vi.hoisted(() => ({
   toast: vi.fn(),
   captureException: vi.fn(),
   billingReadQuery: vi.fn(),
+  vendorResult: null as unknown,
   billingReadResult: { data: null as unknown, error: { message: 'network unavailable' } as unknown },
 }));
 
@@ -69,7 +70,7 @@ function queryFor(table: string) {
       mocks.billingReadQuery(table, selected);
       result = mocks.billingReadResult;
     } else if (table === 'vendors') {
-      result = { data: [{ id: 'vendor-B', name: 'Company B' }], error: null, count: 1 };
+      result = mocks.vendorResult ?? { data: [{ id: 'vendor-B', name: 'Company B', is_customer_source: false }], error: null, count: 1 };
     }
     return Promise.resolve(result).then(resolve);
   };
@@ -84,6 +85,7 @@ const wrapper = ({ children }: { children: ReactNode }) => (
 
 beforeEach(() => {
   mocks.billingReadQuery.mockReset();
+  mocks.vendorResult = null;
   mocks.billingReadResult = { data: null, error: { message: 'network unavailable' } };
   mocks.from.mockImplementation((table: string) => queryFor(table));
   mocks.rpc.mockImplementation((name: string) => {
@@ -112,8 +114,9 @@ describe('ApplicationServiceDetail billing fields', () => {
     expect(billedCheckbox.disabled).toBe(true);
     expect(outsideCompany.disabled).toBe(true);
     expect(mocks.billingReadQuery).toHaveBeenCalledWith('application_services', expect.stringContaining('bills_customer'));
-    expect(screen.getAllByText('Not available yet')).toHaveLength(2);
-    expect(screen.getByText('Acres are always logged. When CRX does not bill this service, invoices carry products only, no service line.')).toBeTruthy();
+    expect(screen.getByRole('option', { name: 'Could not load' })).toBeTruthy();
+    expect(screen.getByText(/Couldn't load this service's billing settings\. They stay as they are/)).toBeTruthy();
+    expect(screen.getByText(/Couldn't load outside companies\. The saved company stays as it is\./)).toBeTruthy();
 
     fireEvent.change(screen.getByLabelText('Sort Order'), { target: { value: '42' } });
     fireEvent.click(screen.getByRole('button', { name: 'Save Changes' }));
@@ -152,6 +155,11 @@ describe('ApplicationServiceDetail billing fields', () => {
     const outsideCompany = await screen.findByLabelText('Outside company') as HTMLSelectElement;
     await screen.findByRole('option', { name: 'Company B' });
     expect(outsideCompany.disabled).toBe(false);
+    // Locked with its reason, not "failed to load": the database refuses "not billed" for now.
+    const billed = screen.getByRole('checkbox', { name: 'CRX bills the customer for this service' });
+    expect(billed).toBeDisabled();
+    expect(billed).toBeChecked();
+    expect(billed).toHaveAccessibleDescription(/^Locked on for now: every invoice still charges the service fee/);
 
     fireEvent.change(outsideCompany, { target: { value: 'vendor-B' } });
     fireEvent.click(screen.getByRole('button', { name: 'Save Changes' }));
@@ -201,5 +209,41 @@ describe('ApplicationServiceDetail billing fields', () => {
     const saveCall = mocks.rpc.mock.calls.find((call) => call[0] === 'admin_save_application_service');
     expect(saveCall?.[1]).toEqual(expect.objectContaining({ p_bills_customer: null }));
     expect(saveCall?.[1]).toMatchObject({ p_outside_vendor_id: null, p_clear_outside_vendor: false });
+  });
+
+  it('keeps the saved company, and says so, when only the company list fails to load', async () => {
+    mocks.billingReadResult = {
+      data: [{ id: 'service-1', bills_customer: true, outside_vendor_id: 'vendor-B', outside_vendor: { name: 'Company B' } }],
+      error: null,
+    };
+    mocks.vendorResult = { data: null, error: { message: 'network unavailable' } };
+    const { default: ApplicationServiceDetail } = await import('./ApplicationServiceDetail');
+    render(<ApplicationServiceDetail />, { wrapper });
+
+    const outsideCompany = await screen.findByLabelText('Outside company') as HTMLSelectElement;
+    expect(outsideCompany.disabled).toBe(true);
+    expect(screen.getByRole('option', { name: 'Company B' })).toBeTruthy();
+    expect(screen.getByText(/Couldn't load outside companies/)).toBeTruthy();
+    expect(screen.getByText(/^Locked on for now/)).toBeTruthy();
+
+    fireEvent.change(screen.getByLabelText('Sort Order'), { target: { value: '7' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save Changes' }));
+    await waitFor(() => expect(mocks.rpc).toHaveBeenCalledWith('admin_save_application_service',
+      expect.objectContaining({ p_bills_customer: null, p_outside_vendor_id: null, p_clear_outside_vendor: false })));
+  });
+
+  it('sends the chosen company and no billing answer for a new service', async () => {
+    const { default: ApplicationServiceDetail } = await import('./ApplicationServiceDetail');
+    render(
+      <MemoryRouter initialEntries={['/application-services/new']}>
+        <Routes><Route path="/application-services/:id" element={<ApplicationServiceDetail />} /></Routes>
+      </MemoryRouter>,
+    );
+    await screen.findByRole('option', { name: 'Company B' });
+    fireEvent.change(screen.getByLabelText(/Service Name/), { target: { value: 'Invented Airplane' } });
+    fireEvent.change(screen.getByLabelText('Outside company'), { target: { value: 'vendor-B' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Create Service' }));
+    await waitFor(() => expect(mocks.rpc).toHaveBeenCalledWith('admin_save_application_service',
+      expect.objectContaining({ p_service_id: null, p_bills_customer: null, p_outside_vendor_id: 'vendor-B', p_clear_outside_vendor: false })));
   });
 });

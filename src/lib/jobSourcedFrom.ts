@@ -1,3 +1,4 @@
+import { JOB_SERVICE_OWNER_ONLY_MESSAGE } from './jobServiceRules';
 import { fetchAllRows, pageWithList } from './pagedRead';
 
 // On since lane A (2026-12-07): needs 20270413210000 live, or every office job save is blocked.
@@ -32,6 +33,7 @@ function hasErrorCodePrefix(error: unknown, prefix: string): boolean {
 
 export function jobSaveErrorMessage(error: unknown): string | null {
   if (hasErrorCodePrefix(error, FIELD_PLAN_FIELD_HAS_WORK_PREFIX)) return FIELD_PLAN_FIELD_HAS_WORK_MESSAGE;
+  if (hasErrorCodePrefix(error, 'APPLICATION_SERVICE_OWNER_ONLY')) return `Nothing was saved. ${JOB_SERVICE_OWNER_ONLY_MESSAGE}`;
   const line = error && typeof error === 'object' && 'details' in error && typeof error.details === 'string' && error.details
     ? ` Check ${error.details}.`
     : '';

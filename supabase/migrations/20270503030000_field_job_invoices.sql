@@ -37,7 +37,7 @@ BEGIN
     RAISE EXCEPTION 'FIELD_INVOICES_PREFLIGHT: this migration was already applied';
   END IF;
   IF to_regprocedure('public._field_job_bill_basis(uuid)') IS NULL OR to_regprocedure('public._field_job_billing_answer(uuid)') IS NULL THEN
-    RAISE EXCEPTION 'FIELD_INVOICES_PREFLIGHT: apply 20270502230000 (field billing before invoices) first';
+    RAISE EXCEPTION 'FIELD_INVOICES_PREFLIGHT: apply 20270503020000 (field billing before invoices) first';
   END IF;
   IF to_regprocedure('public._field_app_invoice_gl_lb(numeric,text,text)') IS NULL THEN
     RAISE EXCEPTION 'FIELD_INVOICES_PREFLIGHT: apply 20270427160000 (field invoice money batch) first';
@@ -763,7 +763,7 @@ $function$;
 REVOKE ALL ON FUNCTION public._enforce_below_cost_line() FROM PUBLIC, anon, authenticated;
 
 -- ---------------------------------------------------------------------------------------------------------------
--- 4. One line's cents and printed quantity (R4, R7), in one place. _field_job_bill_basis is 20270502230000's body asking it.
+-- 4. One line's cents and printed quantity (R4, R7), in one place. _field_job_bill_basis is 20270503020000's body asking it.
 -- ---------------------------------------------------------------------------------------------------------------
 -- cents: the exact quantity x price, rounded once. units: ten-thousandths; a customer-supplied amount too small to print is one.
 -- NULL when too large to be real: the job is then not complete and is never billed.
@@ -829,7 +829,7 @@ AS $function$
 $function$;
 REVOKE ALL ON FUNCTION public._field_job_bill_basis(uuid) FROM PUBLIC, anon, authenticated, service_role;
 
--- The preview's answer: 20270502230000's body with two additions to the state. The commission split: a job with none of its own is
+-- The preview's answer: 20270503020000's body with two additions to the state. The commission split: a job with none of its own is
 -- paid on its quote's. And everything else the writer copies onto an invoice. A change in any of it asks for another look.
 CREATE OR REPLACE FUNCTION public._field_job_billing_answer(p_job_id uuid)
 RETURNS jsonb LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = public, pg_temp
@@ -1574,7 +1574,7 @@ DECLARE
   -- Job invoice cents (Mason, 2026-11-26; Taha, 2026-11-27): each product line of a job's owner invoice, by line id.
   v_job_cents jsonb := '{}'::jsonb;
   v_job_line jsonb;
-  v_tank_job boolean := false;      -- field job billing (20270503010000)
+  v_tank_job boolean := false;      -- field job billing (20270503030000)
 BEGIN
   IF v_actor IS NULL THEN RAISE EXCEPTION 'Not authenticated'; END IF;
   IF NOT (is_admin() OR is_sales_rep() OR public.is_office()) THEN
@@ -1756,7 +1756,7 @@ BEGIN
     END IF;
   END IF;
 
-  -- Field job billing (20270503010000). On a tank-stock job's invoice, a save that changes no line is a save of the header above and
+  -- Field job billing (20270503030000). On a tank-stock job's invoice, a save that changes no line is a save of the header above and
   -- nothing more: the lines, their cents and cost, the share and the commissions stay as billed, and the below-cost check, which has
   -- judged these lines already, is not asked again. The lines are compared as the invoice screen sends them back: a rate or acres of 0
   -- comes as none, and what counts is the order, not the stored number. A line's total is not compared: it follows from its quantity and

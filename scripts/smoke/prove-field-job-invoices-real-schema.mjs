@@ -1,10 +1,10 @@
 #!/usr/bin/env node
 /**
  * Disposable real-schema proof for field job billing, PR 2 (makes and sends back invoices):
- * supabase/migrations/20270503010000_field_job_invoices.sql.
+ * supabase/migrations/20270503030000_field_job_invoices.sql.
  * Contract: docs/plans/field-application/CONTRACT-field-billing.md; expected cents: SCENARIOS.md.
  *
- * Runs every case of the preview's own proof with 20270502230000 applied, then applies this migration over that data: every
+ * Runs every case of the preview's own proof with 20270503020000 applied, then applies this migration over that data: every
  * job's whole answer must be the same, and the old invoice routes must answer the same before and after. Then its own cases
  * run as the real callers (authenticated role with the caller's claims), and last every ready job left is billed and compared
  * with its preview. Invented data only.
@@ -26,9 +26,9 @@ const { applyAsOneMessage, attempt, docker, NAME, psql, ROOT } = H;
 const { prove } = await import('./field-billing-preview-proof-cases.mjs');
 
 const QUICK = process.env.FIELDBILL_QUICK === '1';
-const BEFORE = path.join(ROOT, 'supabase', 'migrations', '20270502230000_field_billing_before_invoices.sql');
+const BEFORE = path.join(ROOT, 'supabase', 'migrations', '20270503020000_field_billing_before_invoices.sql');
 const BEFORE_REVERSE = path.join(ROOT, 'scripts', 'smoke', 'field-billing-before-invoices-reverse.sql');
-const MINE = '20270503010000_field_job_invoices.sql';
+const MINE = '20270503030000_field_job_invoices.sql';
 const MINE_PATH = path.join(ROOT, 'supabase', 'migrations', MINE);
 const MINE_REVERSE = path.join(ROOT, 'scripts', 'smoke', 'field-job-invoices-reverse.sql');
 const SMOKE = path.join(ROOT, 'scripts', 'smoke', 'smoke-field-job-invoices.sql');
@@ -206,19 +206,19 @@ async function cases(x) {
   const feedRule = val("SELECT pg_get_expr(polwithcheck,polrelid) FROM pg_policy WHERE polrelid='public.activity_feed'::regclass AND polname='activity_insert';");
   const wide = `${known},'invoice_field_job'`;
   same('O2', 'The undo is refused, before it changes anything, while a later migration with no name is in the ledger (both undo files), or when the feed\'s rule or the below-cost list is no longer what this migration wrote',
-    'later migrations are applied: version 20990101000000. | later migrations are applied: 20270503010000_field_job_invoices, version 20990101000000. | the activity feed\'s insert rule was changed since. | the below-cost operation list was changed since. | still applied',
+    'later migrations are applied: version 20990101000000. | later migrations are applied: 20270503030000_field_job_invoices, version 20990101000000. | the activity feed\'s insert rule was changed since. | the below-cost operation list was changed since. | still applied',
     `${undoWith(...unnamed)} | ${undoWith(...unnamed, () => errorOf(runFile(BEFORE_REVERSE)))} | ${undoWith(`ALTER POLICY activity_insert ON public.activity_feed WITH CHECK ((${feedRule}) AND event_type <> 'later_kind');`, `ALTER POLICY activity_insert ON public.activity_feed WITH CHECK (${feedRule});`)} | ${
       undoWith(`${list}${wide},'later_operation'));`, `${list}${wide}));`)} | ${val("SELECT CASE WHEN to_regclass('public.field_job_billings') IS NULL THEN 'GONE' ELSE 'still applied' END;")}`);
   const undoSeen = seenDate(); const dateBefore = code(setDate(TUE, ADMIN, 'undo-date', undoSeen)); const policy = () => val("SELECT string_agg(polname||':'||COALESCE(pg_get_expr(polwithcheck,polrelid),''),' ' ORDER BY polname) FROM pg_policy WHERE polrelid='public.activity_feed'::regclass;");
   const undo1 = undoOf(); const policyUndone = policy();
   same('I5', 'The undo, before any job is billed: every answer, function and trigger is as it was; it runs once, and the migration can be applied again',
-    `applied | ${Number(jobs)} jobs, 0 differ | functions same, triggers same, setting 0, table gone | again FIELD_INVOICES_REVERSE: 20270503010000 is not in the ledger, so what came later is unknown | applied`,
+    `applied | ${Number(jobs)} jobs, 0 differ | functions same, triggers same, setting 0, table gone | again FIELD_INVOICES_REVERSE: 20270503030000 is not in the ledger, so what came later is unknown | applied`,
     `${undo1} | ${differ('proof_before')} | functions ${unchanged(bodiesBefore, bodies()) === '' && Object.keys(bodies()).length === Object.keys(bodiesBefore).length ? 'same' : `DIFFER ${unchanged(bodiesBefore, bodies())}`}, triggers ${JSON.stringify(triggers()) === JSON.stringify(triggersBefore) ? 'same' : 'DIFFER'}, setting ${val("SELECT count(*) FROM public.app_settings WHERE setting_key='field_billing_start_date';")}, table ${val("SELECT COALESCE(to_regclass('public.field_job_billings')::text,'gone');")} | again ${undoOf()} | ${applyMine()}`);
   same('D2', 'A start date set before an undo is not reported as set by its retry after the migration is applied again', 'ok | FIELD_BILLING_START_DATE_CHANGED none', `${dateBefore} | ${code(setDate(TUE, ADMIN, 'undo-date', undoSeen))} ${val("SELECT COALESCE(NULLIF(setting_value,''),'none') FROM public.app_settings WHERE setting_key='field_billing_start_date';")}`);
   same('F1', 'The two new kinds of activity line cannot be added by a signed-in person, nor the ones reserved before; an ordinary line still can; the undo put the rule back as it was', 'refused refused | refused refused refused refused refused | ok | same',
     `${['field_billing_start_date_set', 'job_invoices_sent_back'].map(feed).join(' ')} | ${['job_assigned', 'job_location_undispatched', 'po_received', 'payment_recorded', 'duplicate_check_recorded_anyway'].map(feed).join(' ')} | ${feed('note')} | ${policyUndone === policyBefore ? 'same' : 'CHANGED'}`);
   const before2 = errorOf(runFile(BEFORE_REVERSE));
-  same('I6', 'The undo of the migration before this one waits for this one', 'FIELD_BILLING_2_REVERSE: later migrations are applied: 20270503010000_field_job_invoices. Undo them first, newest first.', before2);
+  same('I6', 'The undo of the migration before this one waits for this one', 'FIELD_BILLING_2_REVERSE: later migrations are applied: 20270503030000_field_job_invoices. Undo them first, newest first.', before2);
   const routesAfter = oldRoutes();
   same('I7', 'On a job that takes stock at completion: Create Invoice writes the same two invoices, lines, shares and commissions as before; a one-payer invoice\'s notes-only save and "return to scheduling" by a rep answer the same; and the below-cost wall answers a sale the same for an admin and a rep',
     'ok, 2 invoices | same same same same | rep below cost with a reason: BELOW_COST_ADMIN_REQUIRED',
@@ -847,7 +847,7 @@ await prove({ H, say, CASES, SQL, HASH, CANDIDATE, REVERSE, spawn, fixturesOnly:
     const early = applyMine();
     const r = applyAsOneMessage(BEFORE, { allowFailure: true });
     assert.equal(r.status, 0, `apply failed:\n${r.stdout}\n${r.stderr}`);
-    const pass = early === 'FIELD_INVOICES_PREFLIGHT: apply 20270502230000 (field billing before invoices) first';
+    const pass = early === 'FIELD_INVOICES_PREFLIGHT: apply 20270503020000 (field billing before invoices) first';
     CASES.push({ number: 'I0', name: 'The apply is refused before the migration it needs', expected: 'refused', observed: early, pass });
     say(`CASE I0    ${pass ? 'PASS' : 'FAIL'} | The apply is refused before the migration it needs | observed=${early}`);
   },

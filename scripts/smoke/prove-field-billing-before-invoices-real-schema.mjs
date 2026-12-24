@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /**
  * Disposable real-schema proof for the database items billing PR 2 needs first:
- * supabase/migrations/20270502230000_field_billing_before_invoices.sql.
+ * supabase/migrations/20270503020000_field_billing_before_invoices.sql.
  * Contract: docs/plans/field-application/CONTRACT-field-billing.md, "Before PR 2".
  *
  * Pass 1 applies the billing preview (20270502150000) and this migration, then runs every case of the preview's own proof
@@ -14,7 +14,7 @@
  * The container and its template database are the preview proof's (see there). The container is kept. FIELDBILL_PASS=1 or 2
  * runs one pass. Invented data only.
  *
- * FIELDBILL_ON_TOP=1 runs both passes with 20270503010000_field_job_invoices.sql applied right after this migration, and its undo
+ * FIELDBILL_ON_TOP=1 runs both passes with 20270503030000_field_job_invoices.sql applied right after this migration, and its undo
  * run before this one's: the later file must change none of these answers.
  */
 import assert from 'node:assert/strict';
@@ -29,7 +29,7 @@ const { H, CASES, OUT, SQL, HASH, CANDIDATE, REVERSE, say, prepareDatabase } = B
 const { applyAsOneMessage, attempt, docker, NAME, psql, ROOT, scalar } = H;
 const { prove } = await import('./field-billing-preview-proof-cases.mjs');
 
-const MINE = '20270502230000_field_billing_before_invoices.sql';
+const MINE = '20270503020000_field_billing_before_invoices.sql';
 const MINE_PATH = path.join(ROOT, 'supabase', 'migrations', MINE);
 const MINE_REVERSE = path.join(ROOT, 'scripts', 'smoke', 'field-billing-before-invoices-reverse.sql');
 const SMOKE = path.join(ROOT, 'scripts', 'smoke', 'smoke-job-split-one-writer.sql');
@@ -44,7 +44,7 @@ function runFile(file) {
   return docker(['exec', '-i', NAME, 'psql', '-U', 'postgres', '-d', 'postgres', '-X', '-q', '-v', 'ON_ERROR_STOP=1'],
     { input: readFileSync(file, 'utf8').replaceAll('\r\n', '\n'), allowFailure: true });
 }
-const TOP = '20270503010000_field_job_invoices.sql';
+const TOP = '20270503030000_field_job_invoices.sql';
 const ON_TOP = process.env.FIELDBILL_ON_TOP === '1';
 function applyTop() {
   if (!ON_TOP) return;
@@ -350,7 +350,7 @@ async function newCases(x) {
     FROM jsonb_array_elements(b.answer->'splits') WITH ORDINALITY e(s,n)),'[]'::jsonb)`;
   const offered = `b.id IN ('${before.stale.J.job}','${matched.job}','${before.stale.W.job}')`; const huge = `b.id IN ('${before.huge.J.job}','${before.unit.J.job}')`; const free = `b.id='${before.cost.J.job}'`;
   const bill = (t) => `(${t}.answer - 'state' - 'splits' - 'reasons')`;
-  // With 20270503010000 on top every state is new (its own case I3), so there the rest of the preview is compared.
+  // With 20270503030000 on top every state is new (its own case I3), so there the rest of the preview is compared.
   const whole = (t) => (ON_TOP ? `(${t}.answer - 'state')` : `${t}.answer`);
   const compared = val(`SELECT count(*)||' jobs, '||count(*) FILTER (WHERE (${whole('a')} IS DISTINCT FROM ${whole('b')} AND b.answer->'splits' = ${offers} OR a.answer->'reasons' IS DISTINCT FROM b.answer->'reasons') AND NOT (${huge} OR ${free}))||' other previews or states differ, '
       ||count(*) FILTER (WHERE a.answer->'splits' IS DISTINCT FROM ${offers})||' offers wrong, '
@@ -443,13 +443,13 @@ async function newCases(x) {
     const undoRefusal = (change, back) => { asFixture(change); const u = runFile(MINE_REVERSE); asFixture(back); return errorOf(u); };
     const chooseDef = Buffer.from(val("SELECT encode(convert_to(pg_get_functiondef('public.choose_field_job_billing(uuid,text,text,uuid,text,text,text,text)'::regprocedure),'UTF8'),'hex');"), 'hex').toString('utf8');
     const waits = [
-      ...[['20270503000000', '20270503000000_later'], ['99990101000000', '20270401000000_applied_after']].map(([version, name]) =>
+      ...[['20270504000000', '20270504000000_later'], ['99990101000000', '20270401000000_applied_after']].map(([version, name]) =>
         undoRefusal(`INSERT INTO supabase_migrations.schema_migrations(version,name) VALUES ('${version}','${name}');`, `DELETE FROM supabase_migrations.schema_migrations WHERE version='${version}';`)),
       undoRefusal(`${chooseDef.replace('Sign in before choosing a price.', 'Sign in first.')};`, `${chooseDef};`),
     ];
     same('B15a', 'The undo is refused while the ledger holds any later migration, by its name or by when it was applied, or when one of these bodies is not the one this file wrote',
-      '20270503000000_later | 20270401000000_applied_after | choose_field_job_billing',
-      `${waits.slice(0, 2).map((w) => w.match(/later migrations are applied: (\S+)\. Undo/)?.[1] ?? w).join(' | ')} | ${/not the body 20270502230000 wrote: public\.choose_field_job_billing/.test(waits[2]) ? 'choose_field_job_billing' : waits[2]}`);
+      '20270504000000_later | 20270401000000_applied_after | choose_field_job_billing',
+      `${waits.slice(0, 2).map((w) => w.match(/later migrations are applied: (\S+)\. Undo/)?.[1] ?? w).join(' | ')} | ${/not the body 20270503020000 wrote: public\.choose_field_job_billing/.test(waits[2]) ? 'choose_field_job_billing' : waits[2]}`);
     const r = runFile(MINE_REVERSE);
     store('proof_undone');
     // Jobs made or changed since are left out: only what was stored before the apply is compared.

@@ -1,4 +1,4 @@
--- 20270503010000 (field job invoices). An invented customer, field and job; a real active admin.
+-- 20270503030000 (field job invoices). An invented customer, field and job; a real active admin.
 -- A job that is not closed is never invoiced, whatever the start date; nothing is written; a set that does not exist cannot be
 -- sent back; the start date and the billing records cannot be written or read directly, nor can
 -- the feed line about a send-back. Terminal rollback.
@@ -14,7 +14,7 @@ DECLARE
   v_tag text := substr(gen_random_uuid()::text, 1, 8);
 BEGIN
   IF to_regclass('public.field_job_billings') IS NULL THEN
-    RAISE EXCEPTION 'SMOKE_PREREQ: 20270503010000_field_job_invoices is not applied';
+    RAISE EXCEPTION 'SMOKE_PREREQ: 20270503030000_field_job_invoices is not applied';
   END IF;
   SELECT id INTO v_admin FROM public.profiles WHERE role = 'admin' AND is_active ORDER BY created_at, id LIMIT 1;
   IF v_admin IS NULL THEN RAISE EXCEPTION 'SMOKE_FAIL: active admin required'; END IF;

@@ -108,7 +108,7 @@ Quotes are not locked: a quote never sets a price by itself, so one saved during
 
 ## Before PR 2: the database items (2026-12-23)
 
-Migration `20270502230000_field_billing_before_invoices`, issue #4654. No price, rate, split, stock or invoice rule changes: every job's bill is the same, worked out faster. A preview's answer changes only where it offered a split pick the save refuses, hid an impossible quantity behind another question, or asked for a catalog cost on a job whose whole total is $0; a screen open on such a job is asked to review it again.
+Migration `20270503020000_field_billing_before_invoices`, issue #4654. No price, rate, split, stock or invoice rule changes: every job's bill is the same, worked out faster. A preview's answer changes only where it offered a split pick the save refuses, hid an impossible quantity behind another question, or asked for a catalog cost on a job whose whole total is $0; a screen open on such a job is asked to review it again.
 
 | Item | Before | After |
 |---|---|---|
@@ -152,14 +152,14 @@ FIELDBILL_CONTAINER=fbill-proof node scripts/smoke/prove-field-billing-before-in
 
 ```bash
 FIELD25_CONTAINER=f25-proof \
-FIELD25_ON_TOP=20270502130000_safe_save_request_status.sql,20270502140000_statement_activity_rows.sql,20270502150000_field_billing_preview.sql,20270502230000_field_billing_before_invoices.sql \
+FIELD25_ON_TOP=20270502130000_safe_save_request_status.sql,20270502140000_statement_activity_rows.sql,20270502150000_field_billing_preview.sql,20270503020000_field_billing_before_invoices.sql \
 FIELD25_ON_TOP_REVERSE=field-billing-before-invoices-reverse.sql,field-billing-preview-reverse.sql \
 node scripts/smoke/prove-field-25-lite-real-schema.mjs
 ```
 
 ## PR 2 as built (2026-12-24)
 
-Migration `20270503010000_field_job_invoices`. How it settles what the text above leaves open:
+Migration `20270503030000_field_job_invoices`. How it settles what the text above leaves open:
 
 | Point | As built |
 |---|---|
@@ -187,7 +187,7 @@ Migration `20270503010000_field_job_invoices`. How it settles what the text abov
 | "Return to scheduling" (`transfer_invoice_to_job`) | Tank-stock jobs go back through Send back; this action says so. Every other job: unchanged |
 | A correction that adds a pass, finished while someone is changing the job's invoices | Told in plain words to try again (`FIELD_BILLING_BUSY`); nothing is saved. Before, the two could wait for each other until the database stopped one |
 
-**Proof.** `FIELDBILL_CONTAINER=fbill-proof node scripts/smoke/prove-field-job-invoices-real-schema.mjs`. The earlier proofs also run with this file on top: the one in "Before PR 2" with `FIELDBILL_ON_TOP=1`, and 2.5's with `20270503010000_field_job_invoices.sql` added last to `FIELD25_ON_TOP` and `field-job-invoices-reverse.sql` first to `FIELD25_ON_TOP_REVERSE`.
+**Proof.** `FIELDBILL_CONTAINER=fbill-proof node scripts/smoke/prove-field-job-invoices-real-schema.mjs`. The earlier proofs also run with this file on top: the one in "Before PR 2" with `FIELDBILL_ON_TOP=1`, and 2.5's with `20270503030000_field_job_invoices.sql` added last to `FIELD25_ON_TOP` and `field-job-invoices-reverse.sql` first to `FIELD25_ON_TOP_REVERSE`.
 
 ## States, timing and undo
 

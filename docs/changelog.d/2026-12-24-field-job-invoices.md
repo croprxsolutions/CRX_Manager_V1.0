@@ -1,6 +1,6 @@
 ## 2026-12-24 - Field job billing: making the invoices, and sending them back
 
-New migration `20270503010000_field_job_invoices.sql` (not applied anywhere live). Database only: there is no button yet. **Field billing stays off**: with no start date set, no field job can be invoiced.
+New migration `20270503030000_field_job_invoices.sql` (not applied anywhere live). Database only: there is no button yet. **Field billing stays off**: with no start date set, no field job can be invoiced.
 
 - **Make invoices.** From a closed, ready field job, the office makes one unposted invoice per payer in one step, for exactly what the preview showed. If anything changed since, or any part fails, nothing is made. Pressing twice, or two people pressing at once, makes one set.
 - **Below cost.** An admin or a sales rep may bill a field job below cost with a typed reason, logged under their name. A rep is told the price is below cost, never the cost, and first saves the job screen's price as this job's price. Everywhere else below cost still needs an admin.

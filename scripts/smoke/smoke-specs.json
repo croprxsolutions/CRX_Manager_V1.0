@@ -3060,7 +3060,7 @@
       "chain": "smoke-field-job-invoices.sql",
       "container_only": true,
       "container_prover": "prove-field-job-invoices-real-schema.mjs",
-      "description": "REQUIRES 20270503010000. A field job that is not closed is never invoiced whatever the start date, a set that does not exist cannot be sent back, and the start date and the billing records cannot be written or read directly; nothing is written. Self-seeding, terminal rollback. The prover makes, posts, pays, voids, sends back and re-bills real sets, with races, retries, roles, below-cost reasons, usage changes and undo.",
+      "description": "REQUIRES 20270503030000. A field job that is not closed is never invoiced whatever the start date, a set that does not exist cannot be sent back, and the start date and the billing records cannot be written or read directly; nothing is written. Self-seeding, terminal rollback. The prover makes, posts, pays, voids, sends back and re-bills real sets, with races, retries, roles, below-cost reasons, usage changes and undo.",
       "covers": [
         "invoice_field_job",
         "return_field_job_invoices",
@@ -3078,7 +3078,7 @@
       "chain": "smoke-job-split-one-writer.sql",
       "container_only": true,
       "container_prover": "prove-field-billing-before-invoices-real-schema.mjs",
-      "description": "REQUIRES 20270502230000. save_job is the only writer of a job's payer split: it stores a new split and a changed one, a signed-in admin's direct insert, update and delete of job_field_shares are refused, no write policy is left, and reading still works. Self-seeding, terminal rollback. The prover adds the rep and service roles, the ready list's nothing-to-bill and too-large-line answers, the refused matching split, the $0-only usage change, the quantity decision's kept key, every preview compared before and after, timing and undo.",
+      "description": "REQUIRES 20270503020000. save_job is the only writer of a job's payer split: it stores a new split and a changed one, a signed-in admin's direct insert, update and delete of job_field_shares are refused, no write policy is left, and reading still works. Self-seeding, terminal rollback. The prover adds the rep and service roles, the ready list's nothing-to-bill and too-large-line answers, the refused matching split, the $0-only usage change, the quantity decision's kept key, every preview compared before and after, timing and undo.",
       "covers": [
         "save_job",
         "job_field_shares",

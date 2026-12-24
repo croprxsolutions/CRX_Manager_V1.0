@@ -308,7 +308,7 @@ export async function prove({ H, say, CASES, SQL, HASH, CANDIDATE, REVERSE, spaw
   // 6. $0 product: blocks billing until confirmed; Customer-supplied never; confirmation bound to the quantity.
   // ---------------------------------------------------------------------------------------------------------------
   // List price $0 as well: from 20270502150000 on, a blank or $0 job price bills the list price.
-  // A paid product too: from 20270502230000 on, a job whose whole total is $0 has nothing to bill.
+  // A paid product too: from 20270503020000 on, a job whose whole total is $0 has nothing to bill.
   const P6 = mkProduct({ price: 0 }); const P6cs = mkProduct(); const P6paid = mkProduct();
   const officePrices = val("SELECT to_regclass('public.field_job_billing_choices') IS NOT NULL;") === 't';
   const V6 = mkVehicle();
@@ -912,7 +912,7 @@ export async function prove({ H, say, CASES, SQL, HASH, CANDIDATE, REVERSE, spaw
     delete_invoices: 'writer', end_field_job_unsprayed: 'writer', reverse_application_record: 'writer, blend tickets',
     reverse_blend_ticket_approval: 'writer, blend tickets', save_field_app_split_invoice: 'writer',
     transfer_invoice_to_job: 'writer', transfer_job_to_invoice: 'writer; refuses batch jobs', void_invoice: 'writer', void_invoice_group: 'writer' };
-  // 20270503010000's, when it is applied on top (FIELD25_ON_TOP): they put the invoice's id on the records or take it off, and return none.
+  // 20270503030000's, when it is applied on top (FIELD25_ON_TOP): they put the invoice's id on the records or take it off, and return none.
   for (const later of ['invoice_field_job', 'return_field_job_invoices']) if (val(`SELECT count(*) FROM pg_proc WHERE pronamespace='public'::regnamespace AND proname='${later}';`) !== '0') EXEMPT[later] = 'writer';
   const reading = val(`WITH RECURSIVE f AS (SELECT oid, proname::text, prosrc, has_function_privilege('authenticated',oid,'EXECUTE') AS signed_in FROM pg_proc
       WHERE pronamespace='public'::regnamespace AND prorettype<>'trigger'::regtype),

@@ -1,4 +1,4 @@
--- Reverse of 20270502230000_field_billing_before_invoices.sql.
+-- Reverse of 20270503020000_field_billing_before_invoices.sql.
 -- Puts back the nine bodies it replaced (copied unchanged from 20270502150000_field_billing_preview.sql and
 -- 20270502010000_field_25_lite_usage_and_corrections.sql; md5 checked below) and drops the five functions it added.
 -- KEPT: direct writes to job_field_shares stay closed. save_job is the app's only writer, so nothing needs them back; opening
@@ -20,15 +20,15 @@ DECLARE v_names text;
 BEGIN
   IF to_regprocedure('public._field_job_bill_basis(uuid)') IS NULL OR to_regprocedure('public._field_job_split_bill(jsonb,uuid)') IS NULL
      OR to_regprocedure('public._field_job_total_reasons(jsonb,jsonb)') IS NULL THEN
-    RAISE EXCEPTION 'FIELD_BILLING_2_REVERSE: 20270502230000 is not applied here';
+    RAISE EXCEPTION 'FIELD_BILLING_2_REVERSE: 20270503020000 is not applied here';
   END IF;
-  IF NOT EXISTS (SELECT 1 FROM supabase_migrations.schema_migrations WHERE name = '20270502230000_field_billing_before_invoices') THEN
-    RAISE EXCEPTION 'FIELD_BILLING_2_REVERSE: 20270502230000 is not in the ledger, so what came later is unknown';
+  IF NOT EXISTS (SELECT 1 FROM supabase_migrations.schema_migrations WHERE name = '20270503020000_field_billing_before_invoices') THEN
+    RAISE EXCEPTION 'FIELD_BILLING_2_REVERSE: 20270503020000 is not in the ledger, so what came later is unknown';
   END IF;
   -- Anything later may count on what this file takes back. A row's version is its stamp, or on production the time it was applied.
   SELECT string_agg(COALESCE(l.name, 'version ' || l.version), ', ' ORDER BY l.version) INTO v_names
     FROM supabase_migrations.schema_migrations l, supabase_migrations.schema_migrations me
-   WHERE me.name = '20270502230000_field_billing_before_invoices' AND (l.version > me.version OR (l.name ~ '^[0-9]{14}_' AND l.name > me.name));
+   WHERE me.name = '20270503020000_field_billing_before_invoices' AND (l.version > me.version OR (l.name ~ '^[0-9]{14}_' AND l.name > me.name));
   IF v_names IS NOT NULL THEN
     RAISE EXCEPTION 'FIELD_BILLING_2_REVERSE: later migrations are applied: %. Undo them first, newest first.', v_names;
   END IF;
@@ -53,7 +53,7 @@ BEGIN
     LEFT JOIN pg_proc p ON p.oid = to_regprocedure(pin.sig)
    WHERE p.oid IS NULL OR md5(replace(p.prosrc, chr(13), '')) IS DISTINCT FROM pin.body_md5;
   IF v_names IS NOT NULL THEN
-    RAISE EXCEPTION 'FIELD_BILLING_2_REVERSE: a function is not the body 20270502230000 wrote: %. Find out what changed it first.', v_names;
+    RAISE EXCEPTION 'FIELD_BILLING_2_REVERSE: a function is not the body 20270503020000 wrote: %. Find out what changed it first.', v_names;
   END IF;
 END
 $reverse_preflight$;
@@ -628,6 +628,6 @@ BEGIN
 END
 $reverse_postflight$;
 
-DELETE FROM supabase_migrations.schema_migrations WHERE name = '20270502230000_field_billing_before_invoices';
+DELETE FROM supabase_migrations.schema_migrations WHERE name = '20270503020000_field_billing_before_invoices';
 
 COMMIT;

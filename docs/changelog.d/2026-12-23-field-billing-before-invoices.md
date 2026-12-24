@@ -1,6 +1,6 @@
 ## 2026-12-23 - Field job billing: the database items to finish before invoices are made
 
-New migration `20270502230000_field_billing_before_invoices.sql` (not applied anywhere live), issue #4654. It creates no invoice, and every job's bill is the same as before.
+New migration `20270503020000_field_billing_before_invoices.sql` (not applied anywhere live), issue #4654. It creates no invoice, and every job's bill is the same as before.
 
 - **Who pays on a job** (the split saved on the job) is written only when the job is saved. Direct table writes are closed; no screen used them.
 - **The ready list** now says "nothing to bill" when a job's whole total is $0, and names a line too large to be real, as the preview already did. A quantity too large to print is named also when the product has a price question or a changed stock unit. A job whose whole total is $0 is no longer asked for a missing catalog cost.

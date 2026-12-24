@@ -649,7 +649,7 @@ export async function prove({ H, say, CASES, SQL, HASH, CANDIDATE, REVERSE, spaw
   same('R6b', 'A picked job split stays listed when Field Setup later matches it, until it is taken back', 'job_split differs false pick shown | 0 listed',
     `${kept6b} | ${preview(JS2).splits.length} listed`);
 
-  // On a field whose job split differs: 20270502230000 refuses the pick where it changes nothing.
+  // On a field whose job split differs: 20270503020000 refuses the pick where it changes nothing.
   const state6d = preview(JS).state; choose(JS, 'split', JS.fields[1], 'job_split'); choose(JS, 'split', JS.fields[1], 'auto');
   same('R6d', 'A pick made and taken back still refuses the screen from before both', 'FIELD_BILLING_CHANGED', code(rpc(ADMIN, chooseExpr(JS, state6d, 'split', JS.fields[1], 'job_split'))));
 

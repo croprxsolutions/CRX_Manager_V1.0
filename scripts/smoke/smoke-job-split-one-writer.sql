@@ -1,4 +1,4 @@
--- 20270502230000 (field job billing, before PR 2). Invented customers and field; a real active admin.
+-- 20270503020000 (field job billing, before PR 2). Invented customers and field; a real active admin.
 -- A job's payer split (job_field_shares) is written only by save_job: the save stores a new split and a changed one, a
 -- signed-in admin's direct insert, update and delete are refused, no write policy is left, and reading still works.
 -- Terminal rollback.
@@ -17,7 +17,7 @@ DECLARE
   v_tag text := substr(gen_random_uuid()::text, 1, 8);
 BEGIN
   IF to_regprocedure('public._field_job_bill_basis(uuid)') IS NULL THEN
-    RAISE EXCEPTION 'SMOKE_PREREQ: 20270502230000_field_billing_before_invoices is not applied';
+    RAISE EXCEPTION 'SMOKE_PREREQ: 20270503020000_field_billing_before_invoices is not applied';
   END IF;
   SELECT id INTO v_admin FROM public.profiles WHERE role = 'admin' AND is_active ORDER BY created_at, id LIMIT 1;
   IF v_admin IS NULL THEN RAISE EXCEPTION 'SMOKE_FAIL: active admin required'; END IF;

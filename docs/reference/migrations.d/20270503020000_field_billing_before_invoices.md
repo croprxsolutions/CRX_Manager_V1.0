@@ -1,4 +1,4 @@
-**LOCAL CANDIDATE — NOT APPLIED.** `20270502230000_field_billing_before_invoices.sql` (canonical LF SQL sha256: `c52c1b29d1f6008aca29905db956ba7c412a42537b222a610a9f1e79af11e10d`). Field job billing (slice 3), the database items PR 2 needs first (issue #4654). Writes no invoice and changes no price, rate, split, stock or invoice rule.
+**LOCAL CANDIDATE — NOT APPLIED.** `20270503020000_field_billing_before_invoices.sql` (canonical LF SQL sha256: `c52c1b29d1f6008aca29905db956ba7c412a42537b222a610a9f1e79af11e10d`). Field job billing (slice 3), the database items PR 2 needs first (issue #4654). Writes no invoice and changes no price, rate, split, stock or invoice rule.
 
 **Access change:** takes every direct write of `job_field_shares` (table and column grants, and the policies `job_field_shares_insert`, `_update` and `_delete`) from `anon`, `authenticated` and `service_role`. `save_job` is the only writer; reading is unchanged. Nothing is widened.
 

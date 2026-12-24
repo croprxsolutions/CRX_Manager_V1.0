@@ -1,4 +1,4 @@
--- Undo of 20270503010000_field_job_invoices.sql. One transaction. Only while no field job has been billed with it.
+-- Undo of 20270503030000_field_job_invoices.sql. One transaction. Only while no field job has been billed with it.
 --
 -- Puts back the six functions it replaced, the below-cost operation list and the activity feed's insert rule, and takes away
 -- its own functions, triggers, table and start-date setting, with that action's saved retry answers. It takes its own row out of the migration ledger,
@@ -16,13 +16,13 @@ SET LOCAL search_path = public, pg_temp;
 DO $reverse_preflight$
 DECLARE v_names text;
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM supabase_migrations.schema_migrations WHERE name = '20270503010000_field_job_invoices') THEN
-    RAISE EXCEPTION 'FIELD_INVOICES_REVERSE: 20270503010000 is not in the ledger, so what came later is unknown';
+  IF NOT EXISTS (SELECT 1 FROM supabase_migrations.schema_migrations WHERE name = '20270503030000_field_job_invoices') THEN
+    RAISE EXCEPTION 'FIELD_INVOICES_REVERSE: 20270503030000 is not in the ledger, so what came later is unknown';
   END IF;
   -- Anything later may count on what this file takes back. A row's version is its stamp, or on production the time it was applied.
   SELECT string_agg(COALESCE(l.name, 'version ' || l.version), ', ' ORDER BY l.version) INTO v_names
     FROM supabase_migrations.schema_migrations l, supabase_migrations.schema_migrations me
-   WHERE me.name = '20270503010000_field_job_invoices' AND (l.version > me.version OR (l.name ~ '^[0-9]{14}_' AND l.name > me.name));
+   WHERE me.name = '20270503030000_field_job_invoices' AND (l.version > me.version OR (l.name ~ '^[0-9]{14}_' AND l.name > me.name));
   IF v_names IS NOT NULL THEN
     RAISE EXCEPTION 'FIELD_INVOICES_REVERSE: later migrations are applied: %. Undo them first, newest first.', v_names;
   END IF;
@@ -53,13 +53,13 @@ BEGIN
       ('public.set_field_billing_start_date(date,timestamptz,text)', '03cc68eb54fadb097722190b7c9d3bc4'),
       ('public._field_job_billing_answer(uuid)', '6799da178f3336aff8600487e7cf1475'),
       ('public.preview_field_job_invoices(uuid)', '0776ca7c23aa5067dd50371a3aabcb59'),
-      ('public._save_invoice_lineage_unaware_impl_20260827(jsonb,jsonb,text)', '76563bfc9a5426bb97173f05fa828a74'),
+      ('public._save_invoice_lineage_unaware_impl_20260827(jsonb,jsonb,text)', '4d01195bec304791cdce08432bd3feed'),
       ('public._transfer_invoice_to_job_replay_impl_20261015(uuid,uuid,text)', '5416f0c4177b5ecd4ff06a499af745fb')
     ) AS pin(sig, body_md5)
     LEFT JOIN pg_proc p ON p.oid = to_regprocedure(pin.sig)
    WHERE p.oid IS NULL OR md5(replace(p.prosrc, chr(13), '')) IS DISTINCT FROM pin.body_md5;
   IF v_names IS NOT NULL THEN
-    RAISE EXCEPTION 'FIELD_INVOICES_REVERSE: a function is not the body 20270503010000 wrote: %. Find out what changed it first.', v_names;
+    RAISE EXCEPTION 'FIELD_INVOICES_REVERSE: a function is not the body 20270503030000 wrote: %. Find out what changed it first.', v_names;
   END IF;
   -- So would a change to the feed's insert rule or the below-cost list, which are both written again below.
   IF (SELECT string_agg(polname || ' ' || polcmd::text || ' ' || polroles::regrole[]::text || ' ' || pg_get_expr(polwithcheck, polrelid), ';') FROM pg_policy
@@ -611,7 +611,7 @@ ALTER TABLE public.below_cost_approvals ADD CONSTRAINT below_cost_approvals_oper
   'convert_quote_to_order','draw_down_quote','restore_quote_version','duplicate_quote','create_invoice_from_blend_ticket',
   'field_app_grower_share'));
 
--- From 20270502230000.
+-- From 20270503020000.
 CREATE OR REPLACE FUNCTION public._field_job_bill_basis(p_job_id uuid)
 RETURNS jsonb LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public, pg_temp
 AS $function$
@@ -1423,5 +1423,5 @@ DROP FUNCTION public._field_job_line_amounts(numeric,bigint,boolean);
 DROP TABLE public.field_job_billings;
 DROP FUNCTION public._field_job_billings_final();
 
-DELETE FROM supabase_migrations.schema_migrations WHERE name = '20270503010000_field_job_invoices';
+DELETE FROM supabase_migrations.schema_migrations WHERE name = '20270503030000_field_job_invoices';
 COMMIT;

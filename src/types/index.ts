@@ -4748,7 +4748,7 @@ export interface FieldJobBillingChoice {
   updated_at: string;
 }
 
-// Field job billing, 20270503010000. No API role reads the table; get_field_job_invoices does.
+// Field job billing, 20270503030000. No API role reads the table; get_field_job_invoices does.
 export interface FieldJobBilling {
   id: string;
   job_id: string;
@@ -4892,7 +4892,7 @@ export interface FieldJobBillableLine {
   product_name: string;
   unit: string | null;
   billable: number | null;
-  /** This product bills at $0 for this quantity. Absent on a correction from before 20270502230000. */
+  /** This product bills at $0 for this quantity. Absent on a correction from before 20270503020000. */
   zero_price_confirmed?: boolean;
 }
 

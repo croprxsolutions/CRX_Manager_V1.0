@@ -506,7 +506,8 @@ try {
     assert.equal(holds(offLine), '');
   });
 
-  // Rule 2: the old booking takes no new Firm line while the booking rolled over from it waits for its first Send.
+  // Rule 2 (Taha, 24 Dec): while the booking rolled over from it waits for its first Send, the old booking's line levels
+  // are locked, up and down: a booking rolls over once, so a line lowered here could not be put back any other way.
   const src = book('rsrc', 'maybe', products.slice(0, 2));
   const [srcA, srcB] = lineIds(src);
   const succ = rollOver(src, 'roll over the all-Maybe booking');
@@ -514,27 +515,56 @@ try {
   rollOver(firmSrc, 'roll over the Firm booking');
   check('(e) Firm on the old booking before the new one is sent: refused, nothing changes', () => {
     const res = setLevels(REP, src, [{ item_id: srcA, level: 'firm' }]);
-    refused(res, 'ROLLOVER_SOURCE_FIRM_AFTER_SEND', 'Firm on a rolled-over source');
+    refused(res, 'ROLLOVER_SOURCE_LEVELS_LOCKED', 'Firm on a rolled-over source');
     const succNumber = scalar(`SELECT quote_number FROM public.quotes WHERE id = '${succ}';`);
-    assert.ok(res.out.includes(`ROLLOVER_SOURCE_FIRM_AFTER_SEND: This booking was rolled over to ${succNumber}, which is not sent yet`), `the refusal names ${succNumber}:\n${res.out}`);
+    assert.ok(res.out.includes(`ROLLOVER_SOURCE_LEVELS_LOCKED: This booking was rolled over to ${succNumber}, which is not sent yet, so line levels here are locked. Send ${succNumber} first, or delete ${succNumber}. This booking cannot be rolled over a second time.`),
+      `the refusal names ${succNumber}:\n${res.out}`);
     assert.equal(levels(src), '-,-');
     assert.equal(holds(src), '');
   });
-  check('(g) lowering a level on the old booking is allowed while the new one is unsent', () => {
-    must(setLevels(REP, src, [{ item_id: srcB, level: 'none' }]), 'Maybe to Just quoting');
-    assert.equal(levels(src).split(',')[1], 'none', 'the line is Just quoting');
-    must(setLevels(REP, firmSrc, [{ item_id: lineIds(firmSrc)[0], level: 'maybe' }]), 'Firm to Maybe');
-    assert.equal(levels(firmSrc), 'maybe', 'the line is Maybe');
-    assert.equal(holds(firmSrc), '', 'the lowered line lets its stock go');
+  check('(g) lowering a line on the old booking before the new one is sent: refused, nothing changes', () => {
+    refused(setLevels(REP, src, [{ item_id: srcB, level: 'none' }]), 'ROLLOVER_SOURCE_LEVELS_LOCKED', 'Maybe to Just quoting on a rolled-over source');
+    refused(setLevels(REP, firmSrc, [{ item_id: lineIds(firmSrc)[0], level: 'maybe' }]), 'ROLLOVER_SOURCE_LEVELS_LOCKED', 'Firm to Maybe on a rolled-over source');
+    refused(setLevels(REP, src, [{ item_id: srcB, level: 'none' }, { item_id: srcA, level: 'firm' }]), 'ROLLOVER_SOURCE_LEVELS_LOCKED', 'a mixed call on a rolled-over source');
+    assert.equal(levels(src), '-,-', 'no line changed');
+    assert.equal(levels(firmSrc), '-', 'the Firm line is still Firm');
+    assert.equal(holds(firmSrc), '2:10', 'and still holds its stock');
   });
-  check('(e) raising the lowered line back to Firm is refused too', () => {
-    refused(setLevels(REP, firmSrc, [{ item_id: lineIds(firmSrc)[0], level: null }]), 'ROLLOVER_SOURCE_FIRM_AFTER_SEND', 'back to Firm on a rolled-over source');
-    assert.equal(holds(firmSrc), '');
-  });
-  check('(f) after the new booking\'s first Send the same change is allowed', () => {
+  check('(f) after the new booking\'s first Send, raising and lowering are both allowed', () => {
     send(succ, 'first Send of the new booking');
     must(setLevels(REP, src, [{ item_id: srcA, level: 'firm' }]), 'Firm on the old booking after the first Send');
+    assert.equal(levels(src), 'firm,-');
     assert.equal(holds(src), '1:10');
+    must(setLevels(REP, src, [{ item_id: srcA, level: 'none' }]), 'Just quoting on the old booking after the first Send');
+    assert.equal(levels(src), 'none,-');
+    assert.equal(holds(src), '');
+  });
+  // The same stop reached by a Save on the old booking (Save is not changed here): it can be undone by a Save, which a
+  // lowered line could not. Each change stops the new booking's first Send; saved back, the Send goes through.
+  const saveSrc = book('rsave', 'firm', products.slice(3, 5));
+  const saveSucc = rollOver(saveSrc, 'roll over the two-line Firm booking');
+  check('(S) a Save on the old booking that lowers what is Firm stops the new booking\'s first Send; saved back, it sends', () => {
+    const firstSend = () => rpc(REP, `public.create_quote_version('${saveSucc}', '${REP}', 'presented', '${key('send-s')}',
+      (SELECT row_version FROM public.quotes WHERE id = '${saveSucc}'))`);
+    const left = () => scalar(`SELECT public._rollover_firm_remainder_20270417('${saveSrc}')::text;`);
+    const before = left();
+    const changes = {
+      'the section moved to Maybe': [(p) => { p.sections[0].confidence = 'maybe'; }, (p) => { p.sections[0].confidence = 'firm'; }],
+      'a quantity lowered': [(p) => { p.sections[0].items[0].total_units_needed = 4; }, (p) => { p.sections[0].items[0].total_units_needed = 10; }],
+      'a line removed': [(p) => { p.sections[0].items.shift(); },
+        (p) => { p.sections[0].items.unshift({ product_id: products[3], sort_order: 0, calc_mode: 'units_direct', total_units_needed: 10, unit_size: 'gal' }); p.sections[0].items[1].sort_order = 1; }],
+    };
+    for (const [what, [change, undo]] of Object.entries(changes)) {
+      let p = revise(saveSrc);
+      change(p);
+      saveRevised(saveSrc, p, `save with ${what}`);
+      refused(firstSend(), 'ROLLOVER_SOURCE_CHANGED', `first Send after ${what}`);
+      p = revise(saveSrc);
+      undo(p);
+      saveRevised(saveSrc, p, `save that undoes ${what}`);
+      assert.equal(left(), before, `Firm left on the old booking after undoing ${what}`);
+    }
+    must(firstSend(), 'first Send once every change is undone');
   });
   check('(h) an old booking whose new booking was deleted or cancelled is not blocked', () => {
     const gone = book('rgone', 'maybe', [products[0]]);

@@ -12,5 +12,5 @@
   changes levels. The short-stock note uses the warehouse's own balance (prebooked orders count, expired holds don't).
   A save that changes the booking's customer puts every line back at its section's level before holds are rebuilt,
   so the new grower gets no hold from a line's old level; the customer-change note on the quote says so. After a
-  rollover, the old booking takes no new Firm line until the new booking has been sent (lowering a line still works).
+  rollover, the old booking's line levels are locked until the new booking has been sent.
 - Migration `20270502100000_quote_line_level`; proof `prove-quote-line-level-real-schema.mjs`.

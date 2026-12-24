@@ -12,7 +12,7 @@
 --      No new version, no status change, prices untouched; the row version moves once so an open draw window
 --      reloads. A line with any draw is refused. Holds re-sync at once; a short product is saved with a warning
 --      naming the growers whose holds use the stock. Each change is logged (source 'line').
---      A booking that was rolled over takes no new Firm line until the new booking's first Send (lowering is allowed).
+--      A booking that was rolled over takes no line-level change, up or down, until the new booking's first Send.
 --   3. Readers switch from the section level to the effective level, nothing else changed:
 --      _booking_line_remaining (draw order: Firm first; a job draw comes off its section's Firm or Maybe lines only),
 --      _sync_planned_holds (holds follow Firm), get_purchasing_plan (committed vs shown), rollover (3b: its draw split
@@ -1593,13 +1593,20 @@ BEGIN
       USING ERRCODE = 'P0001';
   END IF;
 
-  -- The booking rolled over from this one, while it still waits for its first Send (a live draft): named in the
-  -- refusal below.
+  -- The mirror, on the booking it was rolled over from: until the new booking's first Send (only a live draft still
+  -- waits for it) no line level changes here, up or down. That Send checks only what was Firm here when it was copied,
+  -- so a line made Firm here would be missed and let go when this booking is closed (Sol r7 HIGH 4); a line lowered
+  -- here would stop that Send with no chip to put it back, and this booking rolls over only once (Taha, 24 Dec).
+  -- Before any write, so a call with several lines changes none. The ways out: send that booking, or delete it.
   SELECT COALESCE(nq.quote_number, 'the new booking') INTO v_unsent_successor
     FROM quote_rollover_sources r JOIN quotes nq ON nq.id = r.quote_id
    WHERE r.source_quote_id = p_quote_id AND r.send_checked_at IS NULL AND nq.deleted_at IS NULL AND nq.status = 'draft'
    ORDER BY nq.quote_number
    LIMIT 1;
+  IF v_unsent_successor IS NOT NULL THEN
+    RAISE EXCEPTION 'ROLLOVER_SOURCE_LEVELS_LOCKED: This booking was rolled over to %, which is not sent yet, so line levels here are locked. Send % first, or delete %. This booking cannot be rolled over a second time.',
+      v_unsent_successor, v_unsent_successor, v_unsent_successor USING ERRCODE = 'P0001';
+  END IF;
   -- A line asked to be Firm: hold its product row first, as Save does for each line it writes
   -- (guard_inactive_product_line), so a product being turned off right now (set_product_active locks the row) is
   -- waited for, never read as still on. After the quote row, as in Save; in product order, as set_product_active
@@ -1657,14 +1664,6 @@ BEGIN
         RAISE EXCEPTION 'LINE_ALREADY_DRAWN: % has already been ordered from this line; its level stays %',
           (SELECT product_name FROM products WHERE id = v_item.product_id),
           COALESCE(initcap(v_from), 'Just quoting');
-      END IF;
-      -- The booking rolled over from this one checks, at its first Send, only what was Firm here when it was copied: a
-      -- line made Firm here before that Send would be missed and let go when this booking is closed (Sol r7 HIGH 4;
-      -- Taha, 24 Dec). Only a live draft still waits for its first Send; lowering a level here stays allowed.
-      -- The ways out are sending that booking, or deleting it (this booking still rolls over only once).
-      IF v_to = 'firm' AND v_unsent_successor IS NOT NULL THEN
-        RAISE EXCEPTION 'ROLLOVER_SOURCE_FIRM_AFTER_SEND: This booking was rolled over to %, which is not sent yet, so a line cannot be made Firm here. Send % first. Or delete % and then make the line Firm here; this booking cannot be rolled over a second time.',
-          v_unsent_successor, v_unsent_successor, v_unsent_successor USING ERRCODE = 'P0001';
       END IF;
       -- A turned-off (off-season) product takes no new Firm commitment (Sol r5 HIGH 2), as Save refuses adding it.
       IF v_to = 'firm' AND EXISTS (SELECT 1 FROM products p WHERE p.id = v_item.product_id AND p.is_active IS NOT TRUE) THEN

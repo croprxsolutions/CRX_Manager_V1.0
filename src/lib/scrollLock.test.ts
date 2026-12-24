@@ -6,11 +6,14 @@ const html = document.documentElement;
 const locked = () => html.classList.contains('crx-scroll-locked');
 
 describe('lockPageScroll', () => {
-  afterEach(() => { html.style.overflow = ''; });
+  const releases: (() => void)[] = [];
+  const lock = () => { const release = lockPageScroll(); releases.push(release); return release; };
+  // Releases whatever a failed test left locked, so the next test starts unlocked.
+  afterEach(() => { releases.splice(0).forEach((release) => release()); html.style.overflow = ''; });
 
   it('keeps the page locked until every lock is released, in any order', () => {
-    const first = lockPageScroll();
-    const second = lockPageScroll();
+    const first = lock();
+    const second = lock();
     expect(locked()).toBe(true);
     first();
     expect(locked()).toBe(true);
@@ -24,7 +27,7 @@ describe('lockPageScroll', () => {
   // react-aria's dropdowns lock by writing <html>'s inline overflow and put the old value back on close.
   it("neither clears a react-aria dropdown's inline lock nor is cleared by it", () => {
     html.style.overflow = 'hidden';
-    const unlock = lockPageScroll();
+    const unlock = lock();
     expect(html.style.overflow).toBe('hidden');
     html.style.overflow = '';
     expect(locked()).toBe(true);

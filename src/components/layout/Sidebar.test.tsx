@@ -193,7 +193,10 @@ describe('Sidebar', () => {
     const matchMedia = vi.fn((query: string) => ({
       matches, media: query,
       addEventListener: (_type: string, listener: (event: { matches: boolean }) => void) => { listeners.push(listener); },
-      removeEventListener: (_type: string, listener: (event: { matches: boolean }) => void) => { listeners.splice(listeners.indexOf(listener), 1); },
+      removeEventListener: (_type: string, listener: (event: { matches: boolean }) => void) => {
+        const at = listeners.indexOf(listener);
+        if (at >= 0) listeners.splice(at, 1); // a wrong callback must stay listed, so a leak fails the test
+      },
     }));
     vi.stubGlobal('matchMedia', matchMedia);
     return matchMedia;

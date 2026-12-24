@@ -66,6 +66,9 @@ import { billSplitLock, canEditBillSplit, cardLiveCents, sharesLeft, sharesOverH
 import { CostAgeDot } from '../components/products/CostAgeDot';
 import { ProductOptionDetails } from '../components/products/ProductOptionPresentation';
 import { INVOICE_COLUMNS, INVOICE_POST_VERSION_COLUMNS, INVOICES_POSTABLE, PRODUCT_COLUMNS, withAdminCosts } from '../lib/costFields';
+import QuotePriceNote from '../components/pricing/QuotePriceNote';
+import { useQuotePrices } from '../hooks/useQuotePrices';
+import { lineCents as priceCents } from '../lib/quotePriceScreens';
 import type { Order, OrderItem, OrderShare, OrderItemFieldAllocation, Customer, Invoice, Delivery, Product, LinkedEntityType, InventoryPositionRow } from '../types';
 
 /** Temporary new item (not yet saved to DB — has no real id) */
@@ -214,6 +217,12 @@ export default function OrderDetail() {
   // items are locked server-side (BOOKING_DRAW_ORDER_LOCKED); void/cancel the
   // order to return quantity to the booking, then draw again.
   const canEdit = (role === 'admin' || role === 'sales_rep') && order?.status !== 'fulfilled' && order?.status !== 'cancelled' && order?.status !== 'partially_fulfilled' && !order?.booking_draw && !itemCostsFailed;
+  // T1.4: while editing (only then are the prices editable), a line priced off the customer's presented quote gets a
+  // note with "Use $X"; nothing is saved or asked. Admin and sales rep only; booking-draw orders are never checked.
+  const quoteFor = useQuotePrices(order?.customer_id ?? '', [
+    ...editItems.map((i) => ({ productId: i.product_id ?? '', unitSize: i.unit_size, quoteItemId: i.quote_item_id })),
+    ...newItems.map((i) => ({ productId: i.product_id, unitSize: i.unit_size })),
+  ], editing && (role === 'admin' || role === 'sales_rep') && !!order && !order.booking_draw);
 
   const fetchOrder = useCallback(async (reloadDraft = false): Promise<boolean> => {
     // Stale-route guard (M6): on rapid order-to-order navigation an older in-flight
@@ -1968,7 +1977,8 @@ export default function OrderDetail() {
                           const name = item.product_name || 'Line';
                           const lineTotal = editing || item.total_price == null ? exactRound2([ppu, units]) : item.total_price;
                           return (
-                            <tr key={item.id} className={rowClass}>
+                            <Fragment key={item.id}>
+                            <tr className={rowClass}>
                               <td className={`min-w-0 ${cell} xl:pl-5`}>
                                 <span className="block break-words font-medium text-nav-dark">{item.product_name}</span>
                                 {(item.unit_size || item.vendor) && (
@@ -2031,6 +2041,16 @@ export default function OrderDetail() {
                                 </td>
                               )}
                             </tr>
+                            {editing && (
+                              <tr className="block xl:table-row">
+                                <td colSpan={8} className="block px-5 xl:table-cell">
+                                  <QuotePriceNote className="mb-3" quote={quoteFor({ productId: item.product_id ?? '', unitSize: item.unit_size, quoteItemId: item.quote_item_id })}
+                                    chargedCents={priceCents(ppu)} lineUnit={item.unit_size} productName={name}
+                                    onUse={(cents) => updateEditItem(item.id, 'price_per_unit', cents / 100)} disabled={saving} />
+                                </td>
+                              </tr>
+                            )}
+                            </Fragment>
                           );
                         })}
                     </Fragment>
@@ -2040,7 +2060,8 @@ export default function OrderDetail() {
                   <tfoot className="block xl:table-footer-group">
                     {/* New items being added */}
                     {newItems.map((ni) => (
-                      <tr key={ni._tempKey} className={`${rowClass} bg-green-50/40`}>
+                      <Fragment key={ni._tempKey}>
+                      <tr className={`${rowClass} bg-green-50/40`}>
                         <td className={`${cell} xl:pl-5 font-medium text-nav-dark`}>
                           <div className="flex items-center gap-1">
                             <Plus className="w-3 h-3 text-crx-green" />
@@ -2090,6 +2111,14 @@ export default function OrderDetail() {
                           </button>
                         </td>
                       </tr>
+                      <tr className="block xl:table-row">
+                        <td colSpan={8} className="block px-5 xl:table-cell">
+                          <QuotePriceNote className="mb-3" quote={quoteFor({ productId: ni.product_id, unitSize: ni.unit_size })}
+                            chargedCents={priceCents(ni.price_per_unit)} lineUnit={ni.unit_size} productName={ni.product_name}
+                            onUse={(cents) => updateNewItem(ni._tempKey, 'price_per_unit', cents / 100)} disabled={saving} />
+                        </td>
+                      </tr>
+                      </Fragment>
                     ))}
                     {/* Add product button */}
                     <tr className="block border-t border-dashed border-gray-300 xl:table-row">

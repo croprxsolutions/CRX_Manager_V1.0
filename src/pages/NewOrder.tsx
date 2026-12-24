@@ -71,6 +71,10 @@ import { ProductOptionDetails } from '../components/products/ProductOptionPresen
 import { PRODUCT_COLUMNS, withAdminCosts } from '../lib/costFields';
 import type { Product, Customer, InventoryPositionRow } from '../types';
 import { toSentryError } from '../lib/sentryError';
+import QuotePriceNote from '../components/pricing/QuotePriceNote';
+import { useQuotePrices } from '../hooks/useQuotePrices';
+import { compareToQuote } from '../lib/quotePriceMismatch';
+import { lineCents } from '../lib/quotePriceScreens';
 
 // The order prices from the chosen customer's tier, so the picker reads it with the row.
 const ORDER_CUSTOMER_SELECT = `${CUSTOMER_SEARCH_SELECT}, assigned_tier, assigned_sales_rep`;
@@ -424,6 +428,15 @@ export default function NewOrder() {
     setRepFilledFor(repFillKey);
   }, [picksRep, salesRepsLoad, repFillKey, customerId, selectedCustomer, salesRep]);
   const customerTier = selectedCustomer?.assigned_tier || 1;
+  // T1.4: a priced line that differs from the customer's presented quote gets a note with "Use $X"; nothing is saved
+  // or asked. Admin and sales rep only (the database refuses Office the quote lookup); a rush order is priced later.
+  const quoteFor = useQuotePrices(customerId, items.filter((i) => i.product_id).map((i) => ({ productId: i.product_id, unitSize: i.unit_size })),
+    (profile?.role === 'admin' || profile?.role === 'sales_rep') && !priceLater);
+  const offQuote = (i: LocalItem) => {
+    const quote = i.product_id && i.quantity > 0 ? quoteFor({ productId: i.product_id, unitSize: i.unit_size }) : undefined;
+    const cents = lineCents(i.price_per_unit);
+    return Boolean(quote && cents !== null && compareToQuote(cents, quote).mismatch);
+  };
 
   const handleCustomerChange = useCallback((customer: OrderCustomer | null) => {
     if (!customer) {
@@ -554,6 +567,17 @@ export default function NewOrder() {
         return recalcItem(merged, customerTier);
       })
     );
+  };
+
+  // A typed price (and T1.4's "Use $X"): off the tier price it is an override, as before.
+  const typePrice = (item: LocalItem, val: number) => {
+    const prod = products.find((p) => p.id === item.product_id);
+    const tierPrice = prod ? getTierPrice(prod, customerTier) : 0;
+    const isOverride = Math.abs(val - tierPrice) > 0.001;
+    updateItemFields(item._key, {
+      price_override: isOverride ? val : null,
+      price_per_unit: val,
+    });
   };
 
   // Legacy single-field update (for notes, unit_size, etc.)
@@ -1069,6 +1093,9 @@ export default function NewOrder() {
 
   // Running total for the bar that stays on screen; field staff see no prices.
   const createBarTotal = isFieldStaff ? null : orderTotal;
+  const mismatchCount = items.filter(offQuote).length;
+  const quoteNote = mismatchCount === 0 ? undefined
+    : `${mismatchCount} ${mismatchCount === 1 ? 'price differs' : 'prices differ'} from the quote; you can still save`;
 
   // What the amber notice says, from the saved request itself, never from the form being edited.
   const previousMessage = (): string => {
@@ -1125,7 +1152,7 @@ export default function NewOrder() {
             </div>
           )}
           {!isPhone && (
-            <OrderCreateBar placement="inline" totalDollars={createBarTotal} priceLater={priceLater} saving={saving} onCreate={handleSave} pendingPrevious={showPrevious} onFinishPrevious={handleFinishPrevious} />
+            <OrderCreateBar placement="inline" totalDollars={createBarTotal} priceLater={priceLater} saving={saving} onCreate={handleSave} pendingPrevious={showPrevious} onFinishPrevious={handleFinishPrevious} quoteNote={quoteNote} />
           )}
         </div>
       </div>
@@ -1390,16 +1417,7 @@ export default function NewOrder() {
                           min={0}
                           disabled={priceLater}
                           value={item.price_per_unit || ''}
-                          onText={(text) => {
-                            const val = text ? parseFloat(text) : 0;
-                            const prod = products.find((p) => p.id === item.product_id);
-                            const tierPrice = prod ? getTierPrice(prod, customerTier) : 0;
-                            const isOverride = Math.abs(val - tierPrice) > 0.001;
-                            updateItemFields(item._key, {
-                              price_override: isOverride ? val : null,
-                              price_per_unit: val,
-                            });
-                          }}
+                          onText={(text) => typePrice(item, text ? parseFloat(text) : 0)}
                           aria-label="Price per unit"
                           // A stated $0 tier price shows as 0.00, not as a missing price.
                           placeholder={item.product_id ? '0.00' : undefined}
@@ -1492,6 +1510,12 @@ export default function NewOrder() {
                       </p>
                     );
                   })()}
+
+                  {item.product_id && (
+                    <QuotePriceNote quote={quoteFor({ productId: item.product_id, unitSize: item.unit_size })}
+                      chargedCents={lineCents(item.price_per_unit)} lineUnit={item.unit_size} productName={item.product_name}
+                      onUse={(cents) => typePrice(item, cents / 100)} disabled={saving} />
+                  )}
 
                   {!isFieldStaff && item.product_id && item.quantity > 0 && (
                     <div className="bg-gray-50 rounded-lg p-3 text-sm">
@@ -1638,7 +1662,7 @@ export default function NewOrder() {
 
       {isPhone && previousNotice(false)}
       {isPhone && (
-        <OrderCreateBar placement="bottom" totalDollars={createBarTotal} priceLater={priceLater} saving={saving} onCreate={handleSave} pendingPrevious={showPrevious} onFinishPrevious={handleFinishPrevious} />
+        <OrderCreateBar placement="bottom" totalDollars={createBarTotal} priceLater={priceLater} saving={saving} onCreate={handleSave} pendingPrevious={showPrevious} onFinishPrevious={handleFinishPrevious} quoteNote={quoteNote} />
       )}
     </div>
   );

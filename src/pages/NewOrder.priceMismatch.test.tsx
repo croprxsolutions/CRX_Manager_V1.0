@@ -1,0 +1,184 @@
+// T1.4 on New Order: the quote-price note and "Use $X" on a line. Advisory only: nothing is asked or saved, the
+// create unchanged. Fake data only.
+import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { render, screen, fireEvent, waitFor } from '@testing-library/react';
+import { MemoryRouter } from 'react-router-dom';
+import { IDBFactory } from 'fake-indexeddb';
+import NewOrder from './NewOrder';
+import { buildDirectArgs } from '../lib/newOrderIntent';
+
+const H = vi.hoisted(() => {
+  const customer = { id: 'cust-1', name: 'ZZ Test Farms (fake)', farm_name: 'ZZ Test Farms (fake)', assigned_tier: 1, assigned_sales_rep: 'rep-1' };
+  const reps = [{ id: 'rep-1', full_name: 'Casey (test)' }];
+  const calls: Array<{ name: string; args?: unknown }> = [];
+  function builder(rows: unknown): unknown {
+    const result = { data: rows, error: null, count: Array.isArray(rows) ? rows.length : 1 };
+    const proxy: unknown = new Proxy(function () {}, {
+      get(_t, prop) {
+        if (prop === 'then') return (resolve: (v: unknown) => unknown) => resolve(result);
+        if (prop === 'single' || prop === 'maybeSingle') return () => Promise.resolve({ data: null, error: null });
+        return () => proxy;
+      },
+      apply: () => proxy,
+    });
+    return proxy;
+  }
+  return {
+    supabase: {
+      from: (table: string) => builder(table === 'customers' ? [customer] : table === 'profile_public_view' ? reps : []),
+      rpc: (name: string, args?: unknown) => {
+        calls.push({ name, args });
+        return builder(name === 'create_direct_order_with_credit_notice' ? { order_id: 'ord-1', order_number: 'ORD-2210', warnings: [] } : []);
+      },
+    },
+    calls,
+    toast: vi.fn(),
+    navigate: vi.fn(),
+    role: 'admin',
+    lookup: vi.fn(),
+  };
+});
+
+vi.mock('../lib/db', async (importOriginal) => ({
+  ...(await importOriginal<Record<string, unknown>>()),
+  supabase: H.supabase,
+  supabaseUntyped: H.supabase,
+  assertRpcResult: (d: unknown) => d,
+}));
+vi.mock('../contexts/AuthContext', () => ({ useAuth: () => ({ profile: { id: 'u1', role: H.role, full_name: 'Casey (test)' } }) }));
+vi.mock('../components/ui/Toast', () => ({ useToast: () => ({ toast: H.toast }) }));
+vi.mock('../lib/sentry', () => ({ Sentry: { captureException: vi.fn(), addBreadcrumb: vi.fn() } }));
+vi.mock('../lib/orderConfirmedEmail', () => ({ sendOrderConfirmedEmail: vi.fn() }));
+vi.mock('../hooks/useGuardrails', async (importOriginal) => ({
+  ...(await importOriginal<Record<string, unknown>>()),
+  useCreditLimitCheck: () => ({ warning: null, check: () => Promise.resolve(true), dismiss: () => {} }),
+}));
+vi.mock('../lib/openBookings', () => ({ fetchOpenBookings: () => Promise.resolve([]) }));
+vi.mock('../lib/quotePriceScreens', async (importOriginal) => ({
+  ...(await importOriginal<Record<string, unknown>>()),
+  fetchQuotePriceForLine: H.lookup,
+}));
+vi.mock('react-router-dom', async (importOriginal) => ({
+  ...(await importOriginal<Record<string, unknown>>()),
+  useNavigate: () => H.navigate,
+}));
+
+const QUOTE = { quote_id: 'q1', quote_number: 'Q-1042', quote_item_id: 'qi1', price_cents: 850, unit_size: 'gal', comparable: true };
+const line = (price: number, quantity = 50) => ({
+  _key: 'k1', product_id: 'prod-1', product_name: 'Clethodim 2EC', quantity, price_per_unit: price, unit_cost: 6.1,
+  unit_size: 'gal', notes: null, profit: 0, net_margin: 0, total_price: price * 50, price_override: null,
+});
+
+function renderWithDraft(price: number, quantity = 50) {
+  localStorage.setItem('crx_form_draft_new-order', JSON.stringify({ savedAt: Date.now(), data: {
+    customerId: 'cust-1', orderName: '', orderDate: '2026-12-23', customerPoNumber: '', notes: '', priceLater: false,
+    items: [line(price, quantity)],
+  } }));
+  return render(<MemoryRouter initialEntries={['/orders/new']}><NewOrder /></MemoryRouter>);
+}
+
+const creates = () => H.calls.filter((c) => c.name.startsWith('create_'));
+const pressCreate = async () => {
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Create Order' })).toBeEnabled());
+  fireEvent.click(screen.getByRole('button', { name: 'Create Order' }));
+};
+
+describe('NewOrder price mismatch (T1.4)', () => {
+  beforeEach(() => {
+    H.navigate.mockReset();
+    H.toast.mockReset();
+    H.lookup.mockReset();
+    H.lookup.mockResolvedValue(QUOTE);
+    H.role = 'admin';
+    H.calls.length = 0;
+    localStorage.clear();
+    sessionStorage.clear();
+    globalThis.indexedDB = new IDBFactory();
+  });
+
+  it('I4: a nonsense price (cents past a safe integer) renders with no note and no throw', async () => {
+    renderWithDraft(1e14);
+    await waitFor(() => expect(H.lookup).toHaveBeenCalled());
+    await new Promise((r) => setTimeout(r, 50));
+    expect(screen.getByRole('button', { name: 'Create Order' })).toBeInTheDocument();
+    expect(screen.queryByText(/Quoted \$8\.50/)).toBeNull();
+    expect(screen.queryByText(/differs? from the quote/)).toBeNull();
+  });
+
+  it('M1: a line with quantity 0 keeps its note but is not counted', async () => {
+    renderWithDraft(7.25, 0);
+    await screen.findByText('Quoted $8.50 on Q-1042; this line $7.25');
+    expect(screen.queryByText(/differs? from the quote; you can still save/)).toBeNull();
+  });
+
+  it('a line under the quote shows the note; Use $8.50 sets the price like typing and the note goes', async () => {
+    renderWithDraft(7.25);
+    expect(await screen.findByText('Quoted $8.50 on Q-1042; this line $7.25')).toBeInTheDocument();
+    expect(H.lookup).toHaveBeenCalledWith('cust-1', { productId: 'prod-1', unitSize: 'gal', quoteItemId: null });
+    expect(screen.getByText('1 price differs from the quote; you can still save')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Use the quoted $8.50 for Clethodim 2EC' }));
+    expect(screen.getByRole('spinbutton', { name: 'Price per unit' })).toHaveValue(8.5);
+    expect(screen.queryByText(/Quoted \$8\.50 on Q-1042/)).toBeNull();
+  });
+
+  it('a line off the quote: Create runs at once with exactly what it sends today; nothing else is called', async () => {
+    renderWithDraft(7.25);
+    await screen.findByText('Quoted $8.50 on Q-1042; this line $7.25', undefined, { timeout: 3000 });
+    await pressCreate();
+    await waitFor(() => expect(H.navigate).toHaveBeenCalledWith('/orders/ord-1'), { timeout: 3000 });
+    expect(screen.queryByRole('alertdialog')).toBeNull();
+    expect(creates()).toHaveLength(1);
+    const { p_idempotency_key: key, ...sent } = creates()[0].args as Record<string, unknown>;
+    expect(key).toEqual(expect.any(String));
+    const today = buildDirectArgs({ customerId: 'cust-1', orderDate: '2026-12-23', orderName: '', notes: '', customerPoNumber: '', salesmanId: 'rep-1', items: [line(7.25)] }, 'u1');
+    expect(JSON.parse(JSON.stringify(sent))).toEqual(JSON.parse(JSON.stringify(today)));
+    expect(H.calls.map((c) => c.name).filter((n) => /price_mismatch/.test(n))).toEqual([]);
+    expect(H.toast).toHaveBeenCalledWith('success', 'Order created successfully');
+  });
+
+  it('a pricing-pending (rush) order looks nothing up and shows no note', async () => {
+    localStorage.setItem('crx_form_draft_new-order', JSON.stringify({ savedAt: Date.now(), data: {
+      customerId: 'cust-1', orderName: '', orderDate: '2026-12-23', customerPoNumber: '', notes: '', priceLater: true,
+      items: [line(7.25)],
+    } }));
+    render(<MemoryRouter initialEntries={['/orders/new']}><NewOrder /></MemoryRouter>);
+    await screen.findByRole('button', { name: 'Create Order' });
+    await new Promise((r) => setTimeout(r, 450));
+    expect(H.lookup).not.toHaveBeenCalled();
+    expect(screen.queryByText(/Quoted \$/)).toBeNull();
+  });
+
+  it('no mismatch: no note, and the create sends exactly what it sends today', async () => {
+    renderWithDraft(8.5);
+    await waitFor(() => expect(H.lookup).toHaveBeenCalled());
+    await pressCreate();
+    await waitFor(() => expect(creates()).toHaveLength(1));
+    expect(screen.queryByRole('alertdialog')).toBeNull();
+    const { p_idempotency_key: key, ...sent } = creates()[0].args as Record<string, unknown>;
+    expect(key).toEqual(expect.any(String));
+    const today = buildDirectArgs({ customerId: 'cust-1', orderDate: '2026-12-23', orderName: '', notes: '', customerPoNumber: '', salesmanId: 'rep-1', items: [line(8.5)] }, 'u1');
+    expect(JSON.parse(JSON.stringify(sent))).toEqual(JSON.parse(JSON.stringify(today)));
+  });
+
+  it('Office: no lookup at all and no note', async () => {
+    H.role = 'office';
+    renderWithDraft(7.25);
+    await pressCreate();
+    await waitFor(() => expect(creates()).toHaveLength(1));
+    expect(H.lookup).not.toHaveBeenCalled();
+    expect(screen.queryByText(/Quoted \$8\.50/)).toBeNull();
+    expect(screen.queryByRole('alertdialog')).toBeNull();
+  });
+
+  it('a failed lookup shows no note and never blocks the save', async () => {
+    H.lookup.mockRejectedValue(new Error('network'));
+    renderWithDraft(7.25);
+    // Page load plus the real 300 ms pause before the lookup: the default 1 s is short under a loaded full run.
+    await waitFor(() => expect(H.lookup).toHaveBeenCalled(), { timeout: 3000 });
+    await pressCreate();
+    await waitFor(() => expect(creates()).toHaveLength(1), { timeout: 3000 });
+    expect(screen.queryByText(/Quoted \$/)).toBeNull();
+    expect(screen.queryByRole('alertdialog')).toBeNull();
+    expect(H.toast).not.toHaveBeenCalledWith('error', expect.anything());
+  });
+});

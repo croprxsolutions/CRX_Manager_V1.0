@@ -1,0 +1,168 @@
+// T1.4 on order edit: the quote-price note and "Use $X" on a line while editing. Advisory only: nothing asked, nothing
+// saved, the save unchanged. Fake data only.
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { MemoryRouter, Route, Routes } from 'react-router-dom';
+
+const H = vi.hoisted(() => ({ role: 'sales_rep', lookup: vi.fn() }));
+vi.mock('../lib/quotePriceScreens', async (importOriginal) => ({
+  ...(await importOriginal<Record<string, unknown>>()),
+  fetchQuotePriceForLine: H.lookup,
+}));
+
+const { mockFrom, mockRpc, mockToast, mockNavigate } = vi.hoisted(() => ({
+  mockFrom: vi.fn(),
+  mockRpc: vi.fn(),
+  mockToast: vi.fn(),
+  mockNavigate: vi.fn(),
+}));
+
+function buildChain(result: { data: unknown; error: unknown }): Record<string, unknown> {
+  const self: Record<string, unknown> = {};
+  const method = () => self;
+  for (const m of ['select', 'insert', 'update', 'upsert', 'delete', 'eq', 'neq', 'gt', 'gte', 'lt', 'lte',
+    'like', 'ilike', 'is', 'in', 'contains', 'containedBy', 'range', 'filter', 'not', 'or', 'and', 'match',
+    'order', 'limit', 'offset', 'single', 'maybeSingle', 'csv', 'rollback', 'returns', 'textSearch',
+    'overlaps', 'abortSignal']) self[m] = method;
+  const promise = Promise.resolve(result);
+  self.then = promise.then.bind(promise);
+  self.catch = promise.catch.bind(promise);
+  self.finally = promise.finally.bind(promise);
+  return self;
+}
+
+vi.mock('../lib/db', () => ({
+  supabase: { from: (table: string) => mockFrom(table === 'invoices_postable' ? 'invoices' : table), rpc: mockRpc },
+  supabaseUntyped: { from: (table: string) => mockFrom(table), rpc: mockRpc },
+  checkMutationResult: vi.fn(),
+  assertRpcResult: vi.fn((d) => d),
+  describePostInvoiceBlock: vi.fn(() => null),
+  sanitizeError: vi.fn((e: unknown) => (e as Error)?.message || 'Error'),
+}));
+vi.mock('../contexts/AuthContext', () => ({
+  useAuth: () => ({ profile: { id: 'user-1', role: H.role, full_name: 'Casey (test)' }, role: H.role }),
+}));
+vi.mock('../components/ui/Toast', () => ({ useToast: () => ({ toast: mockToast }) }));
+vi.mock('react-router-dom', async () => {
+  const actual = await vi.importActual('react-router-dom');
+  return { ...actual, useNavigate: () => mockNavigate };
+});
+vi.mock('../hooks/useIdempotencyKey', () => ({
+  useIdempotencyKey: () => ({ getKey: () => 'test-idem-key', resetKey: vi.fn(), getKeyFor: () => 'test-idem-key', resetKeyFor: vi.fn() }),
+}));
+vi.mock('../lib/activityLogger', () => ({ logActivity: vi.fn() }));
+vi.mock('../lib/emailService', () => ({ sendEmail: vi.fn(), buildEmailHtml: vi.fn(() => '<p>test</p>') }));
+vi.mock('../lib/dateUtils', () => ({ parseLocalDate: vi.fn((d: string) => new Date(d)) }));
+vi.mock('../components/team/QuickTaskModal', () => ({ default: () => null }));
+vi.mock('../components/team/RelatedNotes', () => ({ default: () => null }));
+
+import OrderDetail from './OrderDetail';
+
+const orderData = {
+  row_version: 1, id: 'ord-2210', order_number: 'ORD-2210', status: 'confirmed', customer_id: 'cust-1', booking_draw: false,
+  order_date: '2026-12-23', total_price: 2145, order_name: null, notes: '', created_at: '2026-12-23T00:00:00Z',
+};
+const meso = {
+  id: 'line-meso', order_id: 'ord-2210', product_id: 'prod-meso', product_name: 'Mesotrione 4SC', vendor: 'BASF', unit_size: 'gal',
+  price_per_unit: 48, total_units_needed: 20, quantity_delivered: 0, quantity_remaining: 20, quote_item_id: null, section_name: null,
+  total_price: 960,
+};
+const QUOTE = { quote_id: 'q2', quote_number: 'Q-1077', quote_item_id: 'qi2', price_cents: 4590, unit_size: 'gal', comparable: true };
+const savedReceipt = { order_id: 'ord-2210', row_version: 2, success: true };
+const saveCalls = () => mockRpc.mock.calls.filter(([name]) => name === 'update_order_items');
+
+function setUp(order: Record<string, unknown> = orderData, lines: unknown[] = [meso]) {
+  mockFrom.mockImplementation((table: string) => buildChain(
+    table === 'orders' ? { data: order, error: null } : table === 'order_items' ? { data: lines, error: null } : { data: [], error: null }));
+  render(
+    <MemoryRouter initialEntries={['/orders/ord-2210']}>
+      <Routes><Route path="/orders/:id" element={<OrderDetail />} /></Routes>
+    </MemoryRouter>,
+  );
+}
+
+async function edit() {
+  fireEvent.click(await screen.findByRole('button', { name: 'Edit order' }));
+  await screen.findByRole('button', { name: 'Save changes' });
+}
+const priceBox = (name: string) => screen.getByRole('spinbutton', { name: `Price for ${name}` });
+const pageSave = () => screen.getAllByRole('button', { name: 'Save changes' })[0];
+
+describe('OrderDetail price mismatch while editing (T1.4)', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    H.role = 'sales_rep';
+    H.lookup.mockResolvedValue(QUOTE);
+    mockRpc.mockImplementation((name: string) => Promise.resolve(name === 'update_order_items'
+      ? { data: savedReceipt, error: null } : { data: null, error: null }));
+  });
+
+  it('no lookup while only reading the order', async () => {
+    setUp();
+    await screen.findByRole('button', { name: 'Edit order' });
+    await new Promise((r) => setTimeout(r, 400));
+    expect(H.lookup).not.toHaveBeenCalled();
+  });
+
+  it('an edited line over the quote shows the note, with its own quote line, and Use sets the price', async () => {
+    setUp();
+    await edit();
+    expect(await screen.findByText('Quoted $45.90 on Q-1077; this line $48.00')).toBeInTheDocument();
+    expect(screen.getByRole('status', { name: '' })).toHaveTextContent('(+$2.10/gal)');
+    expect(H.lookup).toHaveBeenCalledWith('cust-1', { productId: 'prod-meso', unitSize: 'gal', quoteItemId: null });
+    fireEvent.click(screen.getByRole('button', { name: 'Use the quoted $45.90 for Mesotrione 4SC' }));
+    expect(screen.getByRole('spinbutton', { name: 'Price for Mesotrione 4SC' })).toHaveValue(45.9);
+    expect(screen.queryByText(/Quoted \$45\.90/)).toBeNull();
+  });
+
+  it('an edited line off the quote: Save changes saves at once and makes no other call; Use is off while it runs', async () => {
+    let finish: (v: unknown) => void = () => {};
+    mockRpc.mockImplementation((name: string) => (name === 'update_order_items'
+      ? new Promise((r) => { finish = r; }) : Promise.resolve({ data: null, error: null })));
+    setUp();
+    await edit();
+    await screen.findByText('Quoted $45.90 on Q-1077; this line $48.00');
+    fireEvent.change(priceBox('Mesotrione 4SC'), { target: { value: '48.5' } });
+    await screen.findByText('Quoted $45.90 on Q-1077; this line $48.50');
+    fireEvent.click(pageSave());
+    await waitFor(() => expect(saveCalls()).toHaveLength(1));
+    expect(screen.queryByRole('alertdialog')).toBeNull();
+    expect(screen.getByRole('button', { name: 'Use the quoted $45.90 for Mesotrione 4SC' })).toBeDisabled();
+    expect(saveCalls()[0][1]).toMatchObject({ p_items: [expect.objectContaining({ id: 'line-meso', price_per_unit: 48.5 })] });
+    await act(async () => { finish({ data: savedReceipt, error: null }); });
+    await waitFor(() => expect(mockToast).toHaveBeenCalledWith('success', 'Order updated'));
+    expect(mockRpc.mock.calls.map(([name]) => name).filter((n) => /price_mismatch/.test(n))).toEqual([]);
+  });
+
+  it.each(['fulfilled', 'partially_fulfilled'])('a %s order (prices read only, lines invoiced): no Edit, no lookup, no note, no Use', async (status) => {
+    setUp({ ...orderData, status });
+    await screen.findAllByText('Mesotrione 4SC');
+    await new Promise((r) => setTimeout(r, 400));
+    expect(screen.queryByRole('button', { name: 'Edit order' })).toBeNull();
+    expect(H.lookup).not.toHaveBeenCalled();
+    expect(screen.queryByText(/Quoted \$/)).toBeNull();
+    expect(screen.queryByRole('button', { name: /^Use the quoted/ })).toBeNull();
+  });
+
+  it('a booking-draw order is never looked up', async () => {
+    setUp({ ...orderData, booking_draw: true });
+    await screen.findAllByText('Mesotrione 4SC');
+    await new Promise((r) => setTimeout(r, 400));
+    expect(H.lookup).not.toHaveBeenCalled();
+    expect(screen.queryByText(/Quoted \$/)).toBeNull();
+  });
+
+  it('a line at the quote price: Save changes saves at once, as today', async () => {
+    H.lookup.mockResolvedValue({ ...QUOTE, price_cents: 4800 });
+    setUp();
+    await edit();
+    await waitFor(() => expect(H.lookup).toHaveBeenCalled());
+    fireEvent.click(screen.getByRole('button', { name: 'Save changes' }));
+    await waitFor(() => expect(saveCalls()).toHaveLength(1));
+    expect(screen.queryByRole('alertdialog')).toBeNull();
+    expect(saveCalls()[0][1]).toEqual({
+      p_order_id: 'ord-2210', p_performed_by: 'user-1', p_idempotency_key: 'test-idem-key', p_expected_row_version: 1,
+      p_items: [{ id: 'line-meso', product_id: 'prod-meso', product_name: 'Mesotrione 4SC', unit_size: 'gal', cost_per_unit: undefined, price_per_unit: 48, total_units_needed: 20 }],
+    });
+  });
+});

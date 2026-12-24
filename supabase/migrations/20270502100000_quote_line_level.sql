@@ -75,7 +75,8 @@ ALTER TABLE public.quote_items ADD COLUMN confidence text NULL
   CONSTRAINT quote_items_confidence_check CHECK (confidence IN ('firm', 'maybe', 'none'));
 COMMENT ON COLUMN public.quote_items.confidence IS
   'This line''s own booking level. NULL = its section''s level; firm / maybe = its own; none = Just quoting. '
-  'Effective level: NULLIF(COALESCE(quote_items.confidence, quote_sections.confidence), ''none''). Written only by set_quote_line_levels.';
+  'Effective level: NULLIF(COALESCE(quote_items.confidence, quote_sections.confidence), ''none''). Written only by set_quote_line_levels; '
+  'a save''s triggers carry it across the save and clear it when the booking''s customer changes.';
 -- Column-carved table (20261022101000): screens read the level; only the RPC writes it (no UPDATE grant).
 GRANT SELECT (confidence) ON public.quote_items TO authenticated;
 GRANT REFERENCES (confidence) ON public.quote_items TO authenticated;
@@ -1520,6 +1521,7 @@ DECLARE
   v_drawn_before uuid[] := '{}';
   v_taken_before jsonb;
   v_moved_product text;
+  v_unsent_successor text;
   v_warnings jsonb;
   v_result jsonb;
 BEGIN
@@ -1591,6 +1593,27 @@ BEGIN
       USING ERRCODE = 'P0001';
   END IF;
 
+  -- The booking rolled over from this one, while it still waits for its first Send (a live draft): named in the
+  -- refusal below.
+  SELECT COALESCE(nq.quote_number, 'the new booking') INTO v_unsent_successor
+    FROM quote_rollover_sources r JOIN quotes nq ON nq.id = r.quote_id
+   WHERE r.source_quote_id = p_quote_id AND r.send_checked_at IS NULL AND nq.deleted_at IS NULL AND nq.status = 'draft'
+   ORDER BY nq.quote_number
+   LIMIT 1;
+  -- A line asked to be Firm: hold its product row first, as Save does for each line it writes
+  -- (guard_inactive_product_line), so a product being turned off right now (set_product_active locks the row) is
+  -- waited for, never read as still on. After the quote row, as in Save; in product order, as set_product_active
+  -- locks (Sol r7 MED 7).
+  PERFORM 1 FROM products p
+   WHERE p.id IN (SELECT qi.product_id
+                    FROM jsonb_array_elements(p_levels) e
+                    JOIN quote_items qi ON qi.quote_id = p_quote_id
+                     AND qi.id = CASE WHEN pg_input_is_valid(e ->> 'item_id', 'uuid') THEN (e ->> 'item_id')::uuid END
+                    JOIN quote_sections qs ON qs.id = qi.section_id
+                   WHERE COALESCE(e ->> 'level', qs.confidence) = 'firm')
+   ORDER BY p.id
+     FOR SHARE;
+
   SELECT COALESCE(array_agg(r.item_id), '{}'),
          COALESCE(jsonb_object_agg(r.item_id::text, r.booked - r.remaining) FILTER (WHERE r.remaining < r.booked), '{}')
     INTO v_drawn_before, v_taken_before
@@ -1638,11 +1661,10 @@ BEGIN
       -- The booking rolled over from this one checks, at its first Send, only what was Firm here when it was copied: a
       -- line made Firm here before that Send would be missed and let go when this booking is closed (Sol r7 HIGH 4;
       -- Taha, 24 Dec). Only a live draft still waits for its first Send; lowering a level here stays allowed.
-      IF v_to = 'firm' AND EXISTS (SELECT 1 FROM quote_rollover_sources r JOIN quotes nq ON nq.id = r.quote_id
-                                    WHERE r.source_quote_id = p_quote_id AND r.send_checked_at IS NULL
-                                      AND nq.deleted_at IS NULL AND nq.status = 'draft') THEN
-        RAISE EXCEPTION 'ROLLOVER_SOURCE_FIRM_AFTER_SEND: This booking was rolled over and the new booking is not sent yet, so a line cannot be made Firm here. Send the new booking first, or make the change there.'
-          USING ERRCODE = 'P0001';
+      -- The ways out are sending that booking, or deleting it (this booking still rolls over only once).
+      IF v_to = 'firm' AND v_unsent_successor IS NOT NULL THEN
+        RAISE EXCEPTION 'ROLLOVER_SOURCE_FIRM_AFTER_SEND: This booking was rolled over to %, which is not sent yet, so a line cannot be made Firm here. Send % first. Or delete % and then make the line Firm here; this booking cannot be rolled over a second time.',
+          v_unsent_successor, v_unsent_successor, v_unsent_successor USING ERRCODE = 'P0001';
       END IF;
       -- A turned-off (off-season) product takes no new Firm commitment (Sol r5 HIGH 2), as Save refuses adding it.
       IF v_to = 'firm' AND EXISTS (SELECT 1 FROM products p WHERE p.id = v_item.product_id AND p.is_active IS NOT TRUE) THEN
@@ -1762,7 +1784,12 @@ BEGIN
     OR (SELECT count(*) FROM pg_trigger WHERE tgrelid = 'public.quote_items'::regclass
          AND tgname IN ('quote_items_line_level_stash', 'quote_items_line_level_restore') AND tgenabled = 'O') <> 2
     OR NOT EXISTS (SELECT 1 FROM pg_trigger WHERE tgrelid = 'public.quotes'::regclass
-                    AND tgname = 'quotes_line_level_customer_change' AND tgenabled = 'O') THEN
+                    AND tgname = 'quotes_line_level_customer_change' AND tgenabled = 'O')
+    OR NOT EXISTS (SELECT 1 FROM pg_proc p WHERE p.oid = to_regprocedure('public._quote_line_level_customer_change()')
+                    AND p.proowner = 'postgres'::regrole AND p.prosecdef
+                    AND p.proconfig IS NOT DISTINCT FROM ARRAY['search_path=public, pg_temp']::text[])
+    OR has_function_privilege('anon', 'public._quote_line_level_customer_change()', 'EXECUTE')
+    OR has_function_privilege('authenticated', 'public._quote_line_level_customer_change()', 'EXECUTE') THEN
     RAISE EXCEPTION 'QUOTE_LINE_LEVEL_POSTFLIGHT: unexpected bodies, grants or line levels';
   END IF;
 END

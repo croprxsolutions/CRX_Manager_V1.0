@@ -29,6 +29,9 @@ BEGIN
 END;
 $pre$;
 
+-- No level change can land between picking the bookings to re-sync (below) and dropping the column (Sol r7 MED 8).
+LOCK TABLE public.quotes, public.quote_items IN ACCESS EXCLUSIVE MODE;
+
 CREATE OR REPLACE FUNCTION public._booking_line_remaining(p_quote_id uuid)
 RETURNS TABLE (item_id uuid, section_id uuid, product_id uuid, needed_by_date date, booked numeric, remaining numeric)
 LANGUAGE sql STABLE

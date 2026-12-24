@@ -4009,6 +4009,49 @@ describe('QuoteBuilder', () => {
       expect(await screen.findByRole('button', { name: /Set all lines to/ })).toBeDisabled();
     });
 
+    // Sol r7 MED 10: scheduling a job moves the quote's version, so a level set meanwhile would be refused as stale.
+    it('locks the line chips and Set all lines to while a job is being scheduled', async () => {
+      const fixture = makeQuoteFixture('sent', 7);
+      const quote = { ...fixture.quote, is_planned: true };
+      const section = { ...fixture.section, field_id: 'field-1' };
+      const item = { ...fixture.item, calc_mode: 'units_direct', total_units_needed: 40, actual_rate: 0.4, rate_unit: 'gal', acres: 100 };
+      mockFrom.mockImplementation((table: string) => buildChain({ data: table === 'quotes' ? quote
+        : table === 'quote_sections' ? [section] : table === 'quote_items' ? [item]
+          : table === 'products' ? [fixture.product] : table === 'fields' ? [HOME_QUARTER_OF_CUSTOMER_1]
+            : table === 'unit_conversions' ? [{ id: 'c-gal', unit: 'gal', factor_oz: 128, unit_type: 'liquid', notes: null }] : [], error: null }));
+      // The schedule request never answers, so the job stays "being scheduled".
+      mockRpc.mockImplementation((name: string) => (name === 'create_job_from_quote_section' ? new Promise(() => {})
+        : Promise.resolve({ data: null, error: null })));
+      renderQuoteBuilder(quote.id);
+      expect(await screen.findByRole('button', { name: /Set all lines to/ })).toBeEnabled();
+      fireEvent.click(await screen.findByRole('button', { name: 'Schedule job' }));
+      await waitFor(() => expect(mockRpc.mock.calls.some(([name]) => name === 'create_job_from_quote_section')).toBe(true));
+      await waitFor(() => expect(screen.getByRole('button', { name: /Set all lines to/ })).toBeDisabled());
+      const chips = screen.getByRole('group', { name: /Level for line 1/ });
+      expect(within(chips).getByRole('button', { name: 'Firm' })).toHaveAttribute('aria-disabled', 'true');
+      expect(chips).toHaveAccessibleDescription('Wait for the job to be scheduled.');
+    });
+
+    // Sol r7 MED 13: past 500 lines the message says how to go on.
+    it('says how to go on when Set all lines to would change more than 500 lines', async () => {
+      openLevels('sent', (f) => ({ sections: [f.section], items: Array.from({ length: 501 }, (_, i) => ({ ...f.item, id: `item-${i}`, sort_order: i })) }));
+      fireEvent.click(await screen.findByRole('button', { name: /Set all lines to/ }, { timeout: 120_000 }));
+      fireEvent.click(await screen.findByRole('option', { name: 'Firm' }));
+      await waitFor(() => expect(mockToast).toHaveBeenCalledWith('warning',
+        'More than 500 lines to change. Set some lines with their own chips first, then use Set all.'));
+      expect(mockRpc.mock.calls.some(([name]) => name === 'set_quote_line_levels')).toBe(false);
+    }, 240_000);
+
+    // Sol r7 LOW 14: the section's help says when its lines differ from it.
+    it.each([
+      { line: 'none', help: 'Buys and holds stock for this grower. Lines set to another level follow their own.' },
+      { line: null, help: 'Buys and holds stock for this grower.' },
+    ])('section help under a Firm section whose line is $line: $help', async ({ line, help }) => {
+      openLevels('sent', (f) => ({ sections: [{ ...f.section, confidence: 'firm' }], items: [{ ...f.item, confidence: line }] }));
+      await screen.findByRole('group', { name: /Level for line 1/ });
+      expect(screen.getByText(help)).toBeInTheDocument();
+    });
+
     // MED 6: the Send and Revise reminder counts a line's own level.
     const markPresented = async () => {
       await screen.findByRole('group', { name: /Level for line 1/ });

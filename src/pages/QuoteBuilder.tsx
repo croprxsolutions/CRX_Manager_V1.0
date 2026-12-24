@@ -4293,7 +4293,7 @@ function QuoteBuilder() {
       .filter((entry) => (lineLevels[entry.item_id] ?? null) !== entry.level);
     if (levels.length === 0) return;
     if (levels.length > 500) {
-      toast('warning', 'Set at most 500 lines at a time.');
+      toast('warning', 'More than 500 lines to change. Set some lines with their own chips first, then use Set all.');
       return;
     }
     const previousRowVersion = quoteRowVersionRef.current;
@@ -5817,6 +5817,8 @@ function QuoteBuilder() {
     if (lineLevelsStale) return 'Reload the quote to change levels.';
     // The level acts on the saved line: a quantity or date edited since would be held without its warning (Sol r3 MED 13).
     if (isDirty) return 'Save your changes first.';
+    // Scheduling a job moves the quote's version: a level set meanwhile would be refused as stale (Sol r7 MED 10).
+    if (schedulingJobSectionKey) return 'Wait for the job to be scheduled.';
     return undefined;
   };
   const lineLevelLockReason = (sec: LocalSection, item: LocalItem | null): string | undefined => {
@@ -7339,7 +7341,7 @@ function QuoteBuilder() {
                           );
                         })}
                       </div>
-                      <p id={helpId} className={`mt-1 text-xs ${level.value === 'firm' && currentStatus === 'draft' ? 'text-amber-800' : 'text-secondary'}`}>{help}</p>
+                      <p id={helpId} className={`mt-1 text-xs ${level.value === 'firm' && currentStatus === 'draft' ? 'text-amber-800' : 'text-secondary'}`}>{help}{sec.items.some((item) => !!item.product_id && lineLevelUnder(item, sec.confidence) !== (sec.confidence ?? null)) ? ' Lines set to another level follow their own.' : ''}</p>
                       {sec.confidence_set_at_switch_on && !sec.confidence_reviewed && (sec.confidence ?? null) === (sec.confidence_loaded ?? null) && (
                         <div className="flex flex-wrap items-center gap-x-1 text-xs text-blue-800">
                           <span id={tagId}>Set at switch-on.</span>

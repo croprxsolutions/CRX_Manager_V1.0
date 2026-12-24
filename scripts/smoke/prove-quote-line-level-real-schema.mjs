@@ -17,6 +17,8 @@ const CANDIDATE_PATH = path.join(ROOT, 'supabase', 'migrations', CANDIDATE);
 const REVERSE = path.join(ROOT, 'scripts', 'smoke', 'quote-line-level-reverse.sql');
 const { admin: ADMIN, rep: REP, driver: DRIVER } = USERS;
 const RUN = Date.now().toString(36);
+// Need dates sit in next year, so the seeded holds have not expired whenever this runs (Sol r7 LOW 16).
+const Y = Number(process.env.QLL_YEAR) || new Date().getFullYear() + 1;
 const lit = (v) => `'${JSON.stringify(v).replaceAll("'", "''")}'::jsonb`;
 const as = (uid) => `BEGIN; ${claims(uid)} SET LOCAL ROLE authenticated;`;
 let keyN = 0;
@@ -62,7 +64,7 @@ function book(tag, conf, prods = products, rep = REP) {
   psql(`INSERT INTO public.customers (id, farm_name) VALUES ('${farm}', 'ZZ ${tag} Farms (fake)');`);
   const quote = { quote_number: `QLL-${RUN}-${tag}`, status: 'draft', tier: 1, commission_split: { splits: [] },
     customer_id: farm, is_planned: false, section_ids_v1: true };
-  const sections = [{ section_name: 'Corn program', sort_order: 0, needed_by_date: '2027-05-01', ...(conf ? { confidence: conf } : {}),
+  const sections = [{ section_name: 'Corn program', sort_order: 0, needed_by_date: `${Y}-05-01`, ...(conf ? { confidence: conf } : {}),
     items: prods.map((p, i) => ({ product_id: p, sort_order: i, calc_mode: 'units_direct', total_units_needed: 10, unit_size: 'gal' })) }];
   const q = must(rpc(rep, `public.save_quote(NULL, ${lit(quote)}, ${lit(sections)}, '${rep}', '${key(tag)}')`), `create ${tag}`).quote_id;
   must(rpc(rep, `public.create_quote_version('${q}', '${rep}', 'presented', '${key('send')}',
@@ -162,9 +164,9 @@ try {
   const split = randomUUID();
   psql(`INSERT INTO public.customers (id, farm_name) VALUES ('${split}', 'ZZ split Farms (fake)');`);
   const twoSections = [
-    { section_name: 'Early', sort_order: 0, needed_by_date: '2027-04-01', confidence: 'firm',
+    { section_name: 'Early', sort_order: 0, needed_by_date: `${Y}-04-01`, confidence: 'firm',
       items: [{ product_id: products[3], sort_order: 0, calc_mode: 'units_direct', total_units_needed: 10, unit_size: 'gal' }] },
-    { section_name: 'Late', sort_order: 1, needed_by_date: '2027-06-01', confidence: 'maybe',
+    { section_name: 'Late', sort_order: 1, needed_by_date: `${Y}-06-01`, confidence: 'maybe',
       items: [{ product_id: products[3], sort_order: 0, calc_mode: 'units_direct', total_units_needed: 10, unit_size: 'gal' }] }];
   const sq = must(rpc(REP, `public.save_quote(NULL, ${lit({ quote_number: `QLL-${RUN}-split`, status: 'draft', tier: 1, commission_split: { splits: [] },
     customer_id: split, is_planned: false, section_ids_v1: true })}, ${lit(twoSections)}, '${REP}', '${key('split')}')`), 'two-section booking').quote_id;
@@ -226,7 +228,7 @@ try {
   const dupFarm = randomUUID();
   psql(`INSERT INTO public.customers (id, farm_name) VALUES ('${dupFarm}', 'ZZ dup Farms (fake)');
     UPDATE public.inventory SET quantity_available = 15 WHERE product_id = '${products[5]}';`);
-  const dupSections = ['firm', 'maybe'].map((c, i) => ({ section_name: `Pass ${i}`, sort_order: i, needed_by_date: `2027-0${4 + i}-01`, confidence: c,
+  const dupSections = ['firm', 'maybe'].map((c, i) => ({ section_name: `Pass ${i}`, sort_order: i, needed_by_date: `${Y}-0${4 + i}-01`, confidence: c,
     items: [{ product_id: products[5], sort_order: 0, calc_mode: 'units_direct', total_units_needed: 10, unit_size: 'gal' }] }));
   const dq = must(rpc(REP, `public.save_quote(NULL, ${lit({ quote_number: `QLL-${RUN}-dup`, status: 'draft', tier: 1, commission_split: { splits: [] },
     customer_id: dupFarm, is_planned: false, section_ids_v1: true })}, ${lit(dupSections)}, '${REP}', '${key('dup')}')`), 'dup booking').quote_id;
@@ -244,10 +246,10 @@ try {
   must(setLevels(REP, roll, [{ item_id: rids[0], level: 'firm' }, { item_id: rids[1], level: 'none' }]), 'roll levels');
   // Taha, 23 Dec (Sol r4 HIGH 1/2): a booking with a line set apart from its section does not roll over; once every
   // line follows its section again, it does.
-  refused(rpc(REP, `public.rollover_quote_to_season('${roll}', 2028, '${REP}', '${key('roll-mixed')}')`), 'ROLLOVER_LINES_OFF_SECTION', 'rollover of a mixed section');
+  refused(rpc(REP, `public.rollover_quote_to_season('${roll}', ${Y + 1}, '${REP}', '${key('roll-mixed')}')`), 'ROLLOVER_LINES_OFF_SECTION', 'rollover of a mixed section');
   assert.equal(scalar(`SELECT count(*) FROM public.quote_rollover_sources WHERE source_quote_id = '${roll}';`), '0', 'nothing rolled over');
   must(setLevels(REP, roll, [{ item_id: rids[0], level: null }, { item_id: rids[1], level: 'maybe' }]), 'lines follow the section again');
-  const rolled = must(rpc(REP, `public.rollover_quote_to_season('${roll}', 2028, '${REP}', '${key('roll')}')`), 'rollover').quote_id;
+  const rolled = must(rpc(REP, `public.rollover_quote_to_season('${roll}', ${Y + 1}, '${REP}', '${key('roll')}')`), 'rollover').quote_id;
   assert.equal(scalar(`SELECT string_agg(COALESCE(confidence, '-'), ',' ORDER BY sort_order) FROM public.quote_items WHERE quote_id = '${rolled}';`),
     '-,-,-', 'next season\'s lines start at their section\'s level');
   assert.equal(scalar(`SELECT count(*) FROM public.quote_section_confidence_changes WHERE quote_id = '${rolled}' AND item_id IS NOT NULL;`),
@@ -303,7 +305,7 @@ try {
   const cpQuote = JSON.parse(scalar(`SELECT jsonb_build_object('quote_number', quote_number, 'status', 'revised', 'tier', tier,
       'commission_split', commission_split, 'customer_id', customer_id, 'is_planned', is_planned, 'valid_days', valid_days,
       'row_version_expected', row_version, 'section_ids_v1', true) FROM public.quotes WHERE id = '${cp}';`));
-  const cpSections = [{ section_name: 'Corn program (copy)', sort_order: 0, needed_by_date: '2027-05-01', confidence: 'maybe',
+  const cpSections = [{ section_name: 'Corn program (copy)', sort_order: 0, needed_by_date: `${Y}-05-01`, confidence: 'maybe',
     items: [{ product_id: products[2], sort_order: 0, calc_mode: 'units_direct', total_units_needed: 10, unit_size: 'gal' }] }];
   must(rpc(REP, `public.save_quote('${cp}', ${lit(cpQuote)}, ${lit(cpSections)}, '${REP}', '${key('copy')}')`), 'save the copy alone');
   assert.equal(scalar(`SELECT string_agg(COALESCE(confidence, '-'), ',') FROM public.quote_items WHERE quote_id = '${cp}';`), '-',
@@ -371,7 +373,7 @@ try {
   const dFarm = randomUUID();
   psql(`INSERT INTO public.customers (id, farm_name) VALUES ('${dFarm}', 'ZZ draft Farms (fake)');`);
   const dq2 = must(rpc(REP, `public.save_quote(NULL, ${lit({ quote_number: `QLL-${RUN}-draft`, status: 'draft', tier: 1, commission_split: { splits: [] },
-    customer_id: dFarm, is_planned: false, section_ids_v1: true })}, ${lit([{ section_name: 'Pass', sort_order: 0, needed_by_date: '2027-05-01', confidence: 'maybe',
+    customer_id: dFarm, is_planned: false, section_ids_v1: true })}, ${lit([{ section_name: 'Pass', sort_order: 0, needed_by_date: `${Y}-05-01`, confidence: 'maybe',
     items: [{ product_id: draftP, sort_order: 0, calc_mode: 'units_direct', total_units_needed: 10, unit_size: 'gal' }] }])}, '${REP}', '${key('draft')}')`), 'draft').quote_id;
   const dw = must(setLevels(REP, dq2, [{ item_id: lineIds(dq2)[0], level: 'firm' }]), 'Firm on a draft');
   assert.equal(dw.warnings.length, 1, JSON.stringify(dw));
@@ -394,7 +396,7 @@ try {
   psql(`${as(ADMIN)} SELECT set_config('app.product_active_rpc', 'on', true); UPDATE public.products SET is_active = true WHERE id = '${offP}'; COMMIT;`);
   must(setLevels(REP, oq, [{ item_id: lineIds(oq)[0], level: 'firm' }]), 'Firm once the product is on again');
   psql(`${as(ADMIN)} UPDATE public.quotes SET status = 'expired' WHERE id = '${oq}'; COMMIT;`);
-  const oRolled = must(rpc(REP, `public.rollover_quote_to_season('${oq}', 2028, '${REP}', '${key('roll-finished')}')`), 'rollover of a finished booking').quote_id;
+  const oRolled = must(rpc(REP, `public.rollover_quote_to_season('${oq}', ${Y + 1}, '${REP}', '${key('roll-finished')}')`), 'rollover of a finished booking').quote_id;
   assert.equal(scalar(`SELECT string_agg(COALESCE(confidence, '-'), ',') FROM public.quote_items WHERE quote_id = '${oRolled}';`), '-');
   console.log('[qll] a turned-off product does not go Firm; a finished booking with a Firm line rolls over blank');
 
@@ -424,7 +426,7 @@ try {
     return p;
   };
   const saveRevised = (qid, p, what) => must(rpc(REP, `public.save_quote('${qid}', ${lit(p.quote)}, ${lit(p.sections)}, '${REP}', '${key('cust')}')`), what);
-  const rollOver = (qid, what) => must(rpc(REP, `public.rollover_quote_to_season('${qid}', 2028, '${REP}', '${key('roll8')}')`), what).quote_id;
+  const rollOver = (qid, what) => must(rpc(REP, `public.rollover_quote_to_season('${qid}', ${Y + 1}, '${REP}', '${key('roll8')}')`), what).quote_id;
   const send = (qid, what) => must(rpc(REP, `public.create_quote_version('${qid}', '${REP}', 'presented', '${key('send8')}',
     (SELECT row_version FROM public.quotes WHERE id = '${qid}'))`), what);
 
@@ -447,12 +449,16 @@ try {
   const readd = book('readd', 'maybe', [products[0]]);
   must(setLevels(REP, readd, [{ item_id: lineIds(readd)[0], level: 'firm' }]), 'readd: line Firm');
   check('(a) Firm line removed, customer changed, same product added back at 30: Maybe, nothing held', () => {
+    const removedId = lineIds(readd)[0];
     const p = revise(readd, 'readd-new');
     p.sections[0].items = [{ product_id: products[0], sort_order: 0, calc_mode: 'units_direct', total_units_needed: 30, unit_size: 'gal' }];
     saveRevised(readd, p, 'remove, change customer, add back');
     assert.equal(scalar(`SELECT string_agg(trim_scale(total_units_needed)::text, ',') FROM public.quote_items WHERE quote_id = '${readd}';`), '30');
+    assert.equal(lineIds(readd)[0], removedId, 'the line added back took the removed line\'s id');
     assert.equal(levels(readd), '-', 'the new line follows its section');
     assert.equal(holds(readd), '', 'the new grower holds nothing');
+    assert.equal(scalar(`SELECT count(*) FROM public.quote_section_confidence_changes WHERE quote_id = '${readd}'
+      AND item_id = '${removedId}' AND from_level = 'firm' AND to_level = 'maybe';`), '1', 'the reset is logged');
   });
   const firmSec = book('firmsec8', 'firm', [products[0]]);
   check('(d) a Firm section, customer changed: still Firm, held for the new grower', () => {
@@ -460,6 +466,44 @@ try {
     assert.equal(levels(firmSec), '-');
     assert.equal(holds(firmSec), '1:10');
     assert.equal(heldFor(firmSec), 'ZZ firmsec8-new Farms (fake)');
+  });
+  // A line level never outlives a customer change, also on a line an order already drew from: the booking then holds
+  // what one that never had line levels holds.
+  const [drawn, drawnTwin] = ['drawn', 'drawn-twin'].map((tag) => book(tag, 'maybe', [products[1]]));
+  must(setLevels(REP, drawn, [{ item_id: lineIds(drawn)[0], level: 'firm' }]), 'drawn: line Firm');
+  for (const qid of [drawn, drawnTwin]) {
+    must(rpc(REP, `public.draw_down_quote('${qid}', '[{"product_id": "${products[1]}", "quantity": 4}]'::jsonb, '${REP}', '${key('draw8')}', NULL,
+      (SELECT row_version FROM public.quotes WHERE id = '${qid}'))`), 'draw 4');
+  }
+  check('(A2) a drawn line with its own level, customer changed: the line follows its section, holds as by sections alone', () => {
+    assert.equal(holds(drawn), '2:6', 'before: the Firm line holds what is left');
+    for (const qid of [drawn, drawnTwin]) saveRevised(qid, revise(qid, `${qid === drawn ? 'drawn' : 'drawn-twin'}-new`), 'customer change on a drawn booking');
+    assert.equal(levels(drawn), '-');
+    assert.equal(holds(drawn), holds(drawnTwin), 'the same holds as the booking that never had a line level');
+    assert.equal(holds(drawn), '');
+  });
+  const raise = book('raise', 'firm', products.slice(0, 2));
+  must(setLevels(REP, raise, [{ item_id: lineIds(raise)[0], level: 'maybe' }, { item_id: lineIds(raise)[1], level: 'none' }]), 'raise: lines lowered');
+  check('(A3) a Firm section with lowered lines, customer changed: the lines are Firm again, held for the new grower', () => {
+    assert.equal(holds(raise), '');
+    saveRevised(raise, revise(raise, 'raise-new'), 'customer change on lowered lines');
+    assert.equal(levels(raise), '-,-');
+    assert.equal(holds(raise), '1:10,2:10');
+    assert.equal(heldFor(raise), 'ZZ raise-new Farms (fake)');
+  });
+  // A3: Save refuses a line of a turned-off product whatever its level, so the reset never makes one Firm.
+  const offLine = book('offline', 'firm', [offP]);
+  must(setLevels(REP, offLine, [{ item_id: lineIds(offLine)[0], level: 'none' }]), 'offline: line Just quoting');
+  check('(A3) a turned-off product: the customer-change save itself is refused, so its line is not made Firm', () => {
+    const p = revise(offLine, 'offline-new');
+    psql(`${as(ADMIN)} SELECT set_config('app.product_active_rpc', 'on', true); UPDATE public.products SET is_active = false WHERE id = '${offP}'; COMMIT;`);
+    try {
+      refused(rpc(REP, `public.save_quote('${offLine}', ${lit(p.quote)}, ${lit(p.sections)}, '${REP}', '${key('offline')}')`), 'PRODUCT_INACTIVE', 'a save with a turned-off product');
+    } finally {
+      psql(`${as(ADMIN)} SELECT set_config('app.product_active_rpc', 'on', true); UPDATE public.products SET is_active = true WHERE id = '${offP}'; COMMIT;`);
+    }
+    assert.equal(levels(offLine), 'none');
+    assert.equal(holds(offLine), '');
   });
 
   // Rule 2: the old booking takes no new Firm line while the booking rolled over from it waits for its first Send.
@@ -469,13 +513,18 @@ try {
   const firmSrc = book('rsrcf', 'firm', [products[1]]);
   rollOver(firmSrc, 'roll over the Firm booking');
   check('(e) Firm on the old booking before the new one is sent: refused, nothing changes', () => {
-    refused(setLevels(REP, src, [{ item_id: srcA, level: 'firm' }]), 'ROLLOVER_SOURCE_FIRM_AFTER_SEND', 'Firm on a rolled-over source');
+    const res = setLevels(REP, src, [{ item_id: srcA, level: 'firm' }]);
+    refused(res, 'ROLLOVER_SOURCE_FIRM_AFTER_SEND', 'Firm on a rolled-over source');
+    const succNumber = scalar(`SELECT quote_number FROM public.quotes WHERE id = '${succ}';`);
+    assert.ok(res.out.includes(`ROLLOVER_SOURCE_FIRM_AFTER_SEND: This booking was rolled over to ${succNumber}, which is not sent yet`), `the refusal names ${succNumber}:\n${res.out}`);
     assert.equal(levels(src), '-,-');
     assert.equal(holds(src), '');
   });
   check('(g) lowering a level on the old booking is allowed while the new one is unsent', () => {
     must(setLevels(REP, src, [{ item_id: srcB, level: 'none' }]), 'Maybe to Just quoting');
+    assert.equal(levels(src).split(',')[1], 'none', 'the line is Just quoting');
     must(setLevels(REP, firmSrc, [{ item_id: lineIds(firmSrc)[0], level: 'maybe' }]), 'Firm to Maybe');
+    assert.equal(levels(firmSrc), 'maybe', 'the line is Maybe');
     assert.equal(holds(firmSrc), '', 'the lowered line lets its stock go');
   });
   check('(e) raising the lowered line back to Firm is refused too', () => {
@@ -490,10 +539,65 @@ try {
   check('(h) an old booking whose new booking was deleted or cancelled is not blocked', () => {
     const gone = book('rgone', 'maybe', [products[0]]);
     psql(`UPDATE public.quotes SET deleted_at = now() WHERE id = '${rollOver(gone, 'roll over, then delete')}';`);
+    // As the refusal says: after that delete the old booking still cannot be rolled over again.
+    refused(rpc(REP, `public.rollover_quote_to_season('${gone}', ${Y + 1}, '${REP}', '${key('roll-again')}')`), 'ROLLOVER_ALREADY_ROLLED', 'a second rollover');
     must(setLevels(REP, gone, [{ item_id: lineIds(gone)[0], level: 'firm' }]), 'Firm after the new booking was deleted');
+    assert.equal(levels(gone), 'firm', 'the line is Firm');
+    assert.equal(holds(gone), '1:10', 'and holds stock');
     const dropped = book('rcanc', 'maybe', [products[0]]);
     psql(`UPDATE public.quotes SET status = 'cancelled' WHERE id = '${rollOver(dropped, 'roll over, then cancel')}';`);
     must(setLevels(REP, dropped, [{ item_id: lineIds(dropped)[0], level: 'firm' }]), 'Firm after the new booking was cancelled');
+    assert.equal(levels(dropped), 'firm', 'the line is Firm');
+  });
+  // Sol r7 MED 7: making a line Firm waits for the product row, as Save does, so a product being turned off right now
+  // is never held. Another session holds the row: with a 1s lock_timeout the call fails and writes nothing.
+  const lockQ = book('lock', 'maybe', [products[4]]);
+  const makeFirm = [{ item_id: lineIds(lockQ)[0], level: 'firm' }];
+  const holding = (marker) => scalar(`SELECT count(*) FROM pg_stat_activity WHERE query LIKE '%${marker}%' AND wait_event = 'PgSleep';`);
+  const background = (sql) => docker(['exec', '-d', NAME, 'psql', '-U', 'postgres', '-d', 'postgres', '-X', '-q', '-c', sql]);
+  const stop = (marker) => psql(`SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE query LIKE '%${marker}%' AND pid <> pg_backend_pid();`);
+  check('(B7) a make-Firm call waits for the product row', () => {
+    const marker = `qll-holder-${RUN}`;
+    background(`BEGIN; SELECT 1 FROM public.products WHERE id = '${products[4]}' FOR NO KEY UPDATE; SELECT pg_sleep(900) /* ${marker} */; COMMIT;`);
+    for (let i = 0; i < 60 && holding(marker) !== '1'; i += 1);
+    try {
+      assert.equal(holding(marker), '1', 'the other session holds the product row');
+      const r = psql(`${as(REP)} SET LOCAL lock_timeout = '1s';
+        SELECT public.set_quote_line_levels('${lockQ}', ${lit(makeFirm)}, '${REP}', '${key('lock')}', ${rowVersion(lockQ)}); COMMIT;`, { allowFailure: true });
+      assert.notEqual(r.status, 0, 'the call did not wait for the product row');
+      assert.match(`${r.stdout}\n${r.stderr}`, /lock timeout/);
+      assert.equal(levels(lockQ), '-', 'nothing changed');
+      assert.equal(holds(lockQ), '', 'no hold written');
+    } finally {
+      stop(marker);
+    }
+    must(setLevels(REP, lockQ, makeFirm), 'Firm once the product row is free');
+    assert.equal(holds(lockQ), '5:10');
+  });
+  // The lock comes before the read: another session turns the product off and commits only once the make-Firm call
+  // is waiting on a lock. The call then sees the product off and refuses; it never holds stock of a turned-off product.
+  const raceQ = book('race', 'maybe', [offP]);
+  check('(B7) a product turned off while the call waits is refused, not held', () => {
+    const marker = `qll-turnoff-${RUN}`;
+    background(`${as(ADMIN)} SELECT set_config('app.product_active_rpc', 'on', true) /* ${marker} */;
+      UPDATE public.products SET is_active = false WHERE id = '${offP}'; RESET ROLE;
+      DO $$ BEGIN FOR i IN 1..3000 LOOP PERFORM pg_stat_clear_snapshot();
+        EXIT WHEN EXISTS (SELECT 1 FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND query LIKE '%set_quote_line_levels%');
+        PERFORM pg_sleep(0.2); END LOOP; END $$; COMMIT;`);
+    for (let i = 0; i < 60 && holding(marker) !== '1'; i += 1);
+    try {
+      assert.equal(holding(marker), '1', 'the other session has turned the product off and not committed');
+      const r = psql(`${as(REP)} SET LOCAL lock_timeout = '300s';
+        SELECT public.set_quote_line_levels('${raceQ}', ${lit([{ item_id: lineIds(raceQ)[0], level: 'firm' }])}, '${REP}', '${key('race')}', ${rowVersion(raceQ)}); COMMIT;`,
+      { allowFailure: true });
+      assert.equal(scalar(`SELECT is_active FROM public.products WHERE id = '${offP}';`), 'f', 'the product was turned off while the call waited');
+      assert.equal(holds(raceQ), '', 'no stock held for a turned-off product');
+      assert.equal(levels(raceQ), '-', 'the line is not Firm');
+      assert.match(`${r.stdout}\n${r.stderr}`, /LINE_PRODUCT_INACTIVE/);
+    } finally {
+      stop(marker);
+      psql(`${as(ADMIN)} SELECT set_config('app.product_active_rpc', 'on', true); UPDATE public.products SET is_active = true WHERE id = '${offP}'; COMMIT;`);
+    }
   });
   assert.deepEqual(failed, [], 'customer-change and rollover-source rules');
   console.log('[qll] a customer change leaves no line its own level; a rolled-over source takes no new Firm line until the new booking is sent');

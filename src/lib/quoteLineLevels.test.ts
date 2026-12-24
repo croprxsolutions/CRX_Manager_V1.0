@@ -32,8 +32,8 @@ describe('lineLevelErrorMessage', () => {
       .toMatch(/^ZZ Product is quoted in lb/);
     expect(lineLevelErrorMessage({ message: 'ROLLOVER_LEVELS_AFTER_SEND: this booking was rolled over from last season. Send it first; then set Firm / Maybe / Just quoting per line.' }))
       .toMatch(/^this booking was rolled over from last season\. Send it first/);
-    expect(lineLevelErrorMessage({ message: 'ROLLOVER_SOURCE_FIRM_AFTER_SEND: This booking was rolled over and the new booking is not sent yet, so a line cannot be made Firm here. Send the new booking first, or make the change there.' }))
-      .toBe('This booking was rolled over and the new booking is not sent yet, so a line cannot be made Firm here. Send the new booking first, or make the change there.');
+    expect(lineLevelErrorMessage({ message: 'ROLLOVER_SOURCE_FIRM_AFTER_SEND: This booking was rolled over to Q-2028-0007, which is not sent yet, so a line cannot be made Firm here. Send Q-2028-0007 first. Or delete Q-2028-0007 and then make the line Firm here; this booking cannot be rolled over a second time.' }))
+      .toBe('This booking was rolled over to Q-2028-0007, which is not sent yet, so a line cannot be made Firm here. Send Q-2028-0007 first. Or delete Q-2028-0007 and then make the line Firm here; this booking cannot be rolled over a second time.');
     expect(lineLevelErrorMessage({ message: 'LINE_ALREADY_DRAWN: ZZ Product has already been ordered from this line; its level stays Firm' }))
       .toBe('ZZ Product has already been ordered from this line; its level stays Firm');
   });

@@ -3107,7 +3107,7 @@ const MUTATOR_INVENTORY_EXEMPT: Record<string, string> = {
     'BEFORE UPDATE OF status row trigger on quotes, first Send of a rolled-over booking only: after its checks pass it stamps quote_rollover_sources.send_checked_at once (later Sends return early), inside the Send RPC\'s own keyed transaction, so a replay writes nothing; API-role EXECUTE revoked and Postgres refuses direct calls of a trigger function.',
   // T1.1 (local candidate 20270502100000): trigger function, never an RPC.
   _quote_line_level_customer_change:
-    'AFTER UPDATE OF customer_id row trigger on quotes, only when the customer really changes: puts the booking\'s lines back at their sections\' level and logs each move, inside save_quote\'s own keyed transaction, so a replay writes nothing; PUBLIC, anon and authenticated EXECUTE revoked and Postgres refuses direct calls of a trigger function.',
+    'AFTER UPDATE OF customer_id row trigger on quotes, only when the customer really changes: puts the booking\'s lines back at their sections\' level and logs each move, inside the keyed transaction of the writer that changed the customer (save_quote; _restore_quote_version_owner_impl writes the customer after it has removed the lines, so nothing is left to move), so a replay writes nothing; PUBLIC, anon and authenticated EXECUTE revoked and Postgres refuses direct calls of a trigger function.',
   _cmp_registration_changed:
     'AFTER UPDATE trigger on parent and size registration changes. Only changes the verification time on existing memberships. Direct calls are impossible and API-role EXECUTE is revoked.',
   // 20270417120000 field-work helpers: private capture/status triggers execute only within protected work RPCs;

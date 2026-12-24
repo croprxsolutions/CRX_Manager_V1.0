@@ -25,7 +25,7 @@ interface Props {
   className?: string;
   /** While the page saves: the button is off so the price cannot change mid-save. */
   disabled?: boolean;
-  /** T1.6 (New Order): the quote is the line's open booking; "Draw from Q-… ↗" comes first and the wording says booking. */
+  /** T1.6 (New Order): the quote is the line's open booking; "Create order from Q-… ↗" comes first and the wording says booking. */
   onDraw?: () => void;
 }
 

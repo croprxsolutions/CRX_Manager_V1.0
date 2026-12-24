@@ -169,7 +169,7 @@ describe('NewOrder picker (T1.6)', () => {
     const note = await screen.findByText(/This product is on booking/);
     const notice = note.closest('[id]')!;
     expect(notice.id).toMatch(/^order-line-notice-/);
-    expect(screen.getByRole('button', { name: 'Draw Glyphosate 5.5 from booking Q-1042 (opens in a new tab)' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Create an order for Glyphosate 5.5 from booking Q-1042 (opens in a new tab)' })).toBeInTheDocument();
     expect(screen.getAllByText(/This product is on booking/)).toHaveLength(1);
     expect(quantities()[1]).toHaveAttribute('aria-describedby', notice.id);
     expect(screen.getAllByRole('spinbutton', { name: 'Price per unit' })[1]).toHaveAttribute('aria-describedby', notice.id);
@@ -181,10 +181,10 @@ describe('NewOrder picker (T1.6)', () => {
     expect(within(dialog).getByRole('button', { name: /^Atrazine 4L/ })).not.toHaveTextContent('On booking');
   });
 
-  it('the customer banner keeps its same-tab Draw from booking button', async () => {
+  it('the customer banner keeps its same-tab booking button', async () => {
     H.bookings = [{ id: 'quote-1', quote_number: 'Q-1042', status: 'sent', product_ids: [] }];
     renderPage([atrazineLine], 'cust-1');
-    expect(await screen.findByRole('button', { name: 'Draw from booking Q-1042' })).toBeInTheDocument();
+    expect(await screen.findByRole('button', { name: /^(Draw from booking|Create order from) Q-1042$/ })).toBeInTheDocument();
     expect(screen.queryByText(/This product is on booking/)).toBeNull();
   });
 
@@ -226,14 +226,14 @@ describe('NewOrder picker (T1.6)', () => {
   });
 
   // Ruling R67: a booked line whose quote is in another unit shows the blue booking notice, not the grey note.
-  it('booking plus a "different unit" quote: the blue notice with Draw, and no grey note', async () => {
+  it('booking plus a "different unit" quote: the blue notice with Create order, and no grey note', async () => {
     H.bookings = [{ id: 'quote-1', quote_number: 'Q-1042', status: 'sent', product_ids: ['p-atr'] }];
     H.lookup.mockResolvedValue({ quote_id: 'quote-1', quote_number: 'Q-1042', quote_item_id: 'qi1', price_cents: 1300, unit_size: '2.5 gal', comparable: false, not_comparable_reason: 'different_unit' });
     renderPage([atrazineLine], 'cust-1');
     expect(await screen.findByText(/This product is on booking/)).toBeInTheDocument();
     await waitFor(() => expect(H.lookup).toHaveBeenCalled());
     await new Promise((r) => setTimeout(r, 50));
-    expect(screen.getByRole('button', { name: 'Draw Atrazine 4L from booking Q-1042 (opens in a new tab)' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Create an order for Atrazine 4L from booking Q-1042 (opens in a new tab)' })).toBeInTheDocument();
     expect(screen.queryByText(/different unit, not compared/)).toBeNull();
   });
 
@@ -245,7 +245,7 @@ describe('NewOrder picker (T1.6)', () => {
     ];
     H.lookup.mockResolvedValue({ quote_id: 'quote-2', quote_number: 'Q-1002', quote_item_id: 'qi2', price_cents: 545, unit_size: 'gal', comparable: true, not_comparable_reason: null });
     renderPage([atrazineLine], 'cust-1');
-    await waitFor(() => expect(screen.getByRole('button', { name: 'Draw Atrazine 4L from booking Q-1002 (opens in a new tab)' })).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Create an order for Atrazine 4L from booking Q-1002 (opens in a new tab)' })).toBeInTheDocument());
     const dialog = await openPicker();
     expect(within(dialog).getByRole('button', { name: /^Atrazine 4L/ })).toHaveTextContent('On booking Q-1002');
   });

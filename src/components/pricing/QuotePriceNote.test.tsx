@@ -187,17 +187,17 @@ describe('QuotePriceNote', () => {
     expect(screen.queryByRole('alert')).toBeNull();
   });
 
-  it('T1.6: on a booking, the booking wording with Draw first and Use second', () => {
+  it('T1.6: on a booking, the booking wording with Create order first and Use second', () => {
     const onDraw = vi.fn();
     render(<QuotePriceNote quote={quote()} chargedCents={895} lineKey="k1" productName="Clethodim 2EC" recheck={none} onUse={() => {}} onDraw={onDraw} />);
     expect(screen.getByRole('status')).toHaveTextContent('On booking Q-1042 at $8.50; this line $8.95 (+$0.45/gal). Order from the booking?');
     expect(screen.getByText('On booking Q-1042 at $8.50; this line $8.95').tagName).toBe('STRONG');
     const buttons = screen.getAllByRole('button');
     expect(buttons.map((b) => b.getAttribute('aria-label'))).toEqual([
-      'Draw Clethodim 2EC from booking Q-1042 (opens in a new tab)', 'Use the quoted $8.50 for Clethodim 2EC',
+      'Create an order for Clethodim 2EC from booking Q-1042 (opens in a new tab)', 'Use the quoted $8.50 for Clethodim 2EC',
     ]);
-    expect(buttons[0]).toHaveTextContent('Draw from Q-1042 ↗');
-    expect(buttons[0]).toHaveAttribute('title', 'Opens Q-1042 in a new tab to draw this product at the booked price. This order stays open; remove this line after.');
+    expect(buttons[0]).toHaveTextContent('Create order from Q-1042 ↗');
+    expect(buttons[0]).toHaveAttribute('title', 'Opens Q-1042 in a new tab to order this product at the booked price. This order stays open; remove this line after.');
     fireEvent.click(buttons[0]);
     expect(onDraw).toHaveBeenCalledTimes(1);
   });

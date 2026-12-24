@@ -12,9 +12,9 @@ describe('BookingLineNotice', () => {
     const note = screen.getByRole('status');
     expect(note).toHaveTextContent('This product is on booking Q-1042. Order it from the booking?');
     expect(screen.getByText('Q-1042').tagName).toBe('STRONG');
-    const draw = screen.getByRole('button', { name: 'Draw Glyphosate 5.5 from booking Q-1042 (opens in a new tab)' });
-    expect(draw).toHaveTextContent('Draw from Q-1042 ↗');
-    expect(draw).toHaveAttribute('title', 'Opens Q-1042 in a new tab to draw this product at the booked price. This order stays open; remove this line after.');
+    const draw = screen.getByRole('button', { name: 'Create an order for Glyphosate 5.5 from booking Q-1042 (opens in a new tab)' });
+    expect(draw).toHaveTextContent('Create order from Q-1042 ↗');
+    expect(draw).toHaveAttribute('title', 'Opens Q-1042 in a new tab to order this product at the booked price. This order stays open; remove this line after.');
     fireEvent.click(draw);
     expect(open).toHaveBeenCalledWith('/quotes/quote-1?draw=1', '_blank', 'noopener');
   });

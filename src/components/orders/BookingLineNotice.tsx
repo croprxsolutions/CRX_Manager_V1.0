@@ -3,19 +3,19 @@ import { openBookingDraw } from '../../lib/bookingLines';
 import type { OpenBooking } from '../../lib/openBookings';
 
 const drawTitle = (quoteNumber: string) =>
-  `Opens ${quoteNumber} in a new tab to draw this product at the booked price. This order stays open; remove this line after.`;
+  `Opens ${quoteNumber} in a new tab to order this product at the booked price. This order stays open; remove this line after.`;
 
-/** The "Draw from Q-… ↗" button the blue notice and T1.4's amber note share. */
+/** The "Create order from Q-… ↗" button the blue notice and T1.4's amber note share. */
 export function DrawButton({ quoteNumber, productName, onDraw, className = '' }: { quoteNumber: string; productName: string; onDraw: () => void; className?: string }) {
   return (
     <button
       type="button"
       onClick={onDraw}
-      aria-label={`Draw ${productName} from booking ${quoteNumber} (opens in a new tab)`}
+      aria-label={`Create an order for ${productName} from booking ${quoteNumber} (opens in a new tab)`}
       title={drawTitle(quoteNumber)}
       className={`min-h-11 lg:min-h-10 w-full sm:w-auto whitespace-nowrap rounded-lg border bg-white px-3 text-[13px] font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-crx-green ${className}`}
     >
-      Draw from {quoteNumber} ↗
+      Create order from {quoteNumber} ↗
     </button>
   );
 }

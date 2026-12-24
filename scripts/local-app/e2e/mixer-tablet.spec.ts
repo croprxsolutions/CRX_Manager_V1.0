@@ -38,7 +38,9 @@ async function createApplicator(name: string, active: boolean) {
 async function signIn(page: Page, email: string, password: string) {
   await page.context().clearCookies();
   await page.goto('/login');
-  await page.evaluate(() => window.localStorage.clear());
+  // Both stores: the mixer keeps its place in this login's tank log in sessionStorage. Clearing only localStorage leaves a
+  // place with no log, and the tablet then rightly refuses to start a tank ("This tab lost track of earlier tanks").
+  await page.evaluate(() => { window.localStorage.clear(); window.sessionStorage.clear(); });
   await page.goto('/login');
   await page.fill('#email', email);
   await page.fill('#password', password);
@@ -80,9 +82,9 @@ test('mixer tablet: confirm, correct, leftover, carry-in, office entry, refusals
     INSERT INTO public.fields (id, customer_id, field_name, total_acres) VALUES
       (${id('f1')}, ${id('cust')}, 'North 40 ${tag}', 40), (${id('f2')}, ${id('cust')}, 'Back 5 ${tag}', 5);
     INSERT INTO public.products (id, product_name, product_form, inventory_unit) VALUES
-      (${id('herb')}, 'Invented Herbicide ${tag}', 'liquid', 'gal'),
-      (${id('adj')}, 'Invented Adjuvant ${tag}', 'liquid', 'gal'),
-      (${id('gran')}, 'Invented Granule ${tag}', 'dry', 'lb');
+      (${id('herb')}, 'Invented Herbicide ${tag}', 'liquid', 'Gal'),
+      (${id('adj')}, 'Invented Adjuvant ${tag}', 'liquid', 'Gal'),
+      (${id('gran')}, 'Invented Granule ${tag}', 'dry', 'Lb');
     INSERT INTO public.inventory (product_id, location, quantity_available) VALUES
       (${id('herb')}, 'Main Warehouse', 100), (${id('gran')}, 'Main Warehouse', 1000), (${id('herb')}, 'Invented Shed ${tag}', 100);
     INSERT INTO public.warehouses (id, name, is_active) VALUES (${id('shed')}, 'Invented Shed ${tag}', true);
@@ -401,7 +403,7 @@ test('mixer tablet: confirm, correct, leftover, carry-in, office entry, refusals
     INSERT INTO public.job_chemicals (id, job_id, product_id, quantity, unit, rate_per_acre, rate_unit, sort_order, warehouse, customer_supplied, source_vendor_id)
       VALUES (${id('l6')}, ${id('j1')}, ${id('gran')}, 40, 'lb', 1, 'lb/ac', 3, 'Main Warehouse', false, NULL); COMMIT;`);
   await page.getByRole('button', { name: 'Confirm load' }).click();
-  await expect(page.getByText(/The office changed the plan for this job while this tank was open/)).toBeVisible({ timeout: 20_000 });
+  await expect(page.getByText(/The job plan changed or could not be checked/)).toBeVisible({ timeout: 20_000 });
   expect(job1Loads()).toBe(loadsBefore);
   await shot(page, info, '12b-plan-changed-while-open');
   await page.getByRole('button', { name: 'Back to jobs' }).click();

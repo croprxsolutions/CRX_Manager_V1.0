@@ -4816,7 +4816,7 @@ export interface FieldJobUsageChange {
       amount_billed_cents: number;
       amount_now_cents: number;
     }[];
-    fields: { field_id: string; field_name: string; acres_billed: number; acres_now: number }[];
+    fields: { field_id: string; field_name: string; product_acres_billed: number; product_acres_now: number; application_acres_billed: number; application_acres_now: number }[];
   }[];
   /** Products now over 5% off plan with no current pick; the job needs one to bill again. */
   needs_pick: { product_id: string; name: string }[];
@@ -4836,9 +4836,10 @@ export interface FieldJobInvoicesView {
     billed_at: string;
     billed_by_name: string | null;
     billed_total_cents: number;
-    /** Posting's rule: admin, office, or the rep every live invoice is under. */
+    /** What group posting would answer now. MEMBER_VOIDED: it refuses a set with a voided invoice in it; send the rest back. */
     can_post: boolean;
-    /** Payers no longer billed because their invoice was voided or deleted; the others can still be posted. */
+    post_blocked_by: 'NOT_YOURS' | 'POSTED' | 'MEMBER_VOIDED' | 'PERIOD_CLOSED' | null;
+    /** Payers no longer billed because their invoice was voided or deleted since. */
     not_billed: { invoice_id: string; customer_id: string; name: string; billed_cents: number; status: 'voided' | 'cancelled' | 'deleted' }[];
     can_send_back: boolean;
     send_back_blocked_by: 'NOTHING_LIVE' | 'OTHER_SET' | 'NOT_YOURS' | 'POSTED' | 'HAS_MONEY' | 'COMMISSION_BATCHED' | null;
@@ -4865,6 +4866,8 @@ export interface FieldJobInvoicesView {
     sent_back_at: string | null;
     sent_back_reason: string | null;
     sent_back_by_name: string | null;
+    /** As in set: kept when none of its invoices is left. Not the ones its own send-back cancelled. */
+    not_billed: { invoice_id: string; customer_id: string; name: string; billed_cents: number; status: 'voided' | 'cancelled' | 'deleted' }[];
     invoice_numbers: string[];
   }[];
 }

@@ -350,7 +350,9 @@ async function newCases(x) {
     FROM jsonb_array_elements(b.answer->'splits') WITH ORDINALITY e(s,n)),'[]'::jsonb)`;
   const offered = `b.id IN ('${before.stale.J.job}','${matched.job}','${before.stale.W.job}')`; const huge = `b.id IN ('${before.huge.J.job}','${before.unit.J.job}')`; const free = `b.id='${before.cost.J.job}'`;
   const bill = (t) => `(${t}.answer - 'state' - 'splits' - 'reasons')`;
-  const compared = val(`SELECT count(*)||' jobs, '||count(*) FILTER (WHERE (a.answer IS DISTINCT FROM b.answer AND b.answer->'splits' = ${offers} OR a.answer->'reasons' IS DISTINCT FROM b.answer->'reasons') AND NOT (${huge} OR ${free}))||' other previews or states differ, '
+  // With 20270503010000 on top every state is new (its own case I3), so there the rest of the preview is compared.
+  const whole = (t) => (ON_TOP ? `(${t}.answer - 'state')` : `${t}.answer`);
+  const compared = val(`SELECT count(*)||' jobs, '||count(*) FILTER (WHERE (${whole('a')} IS DISTINCT FROM ${whole('b')} AND b.answer->'splits' = ${offers} OR a.answer->'reasons' IS DISTINCT FROM b.answer->'reasons') AND NOT (${huge} OR ${free}))||' other previews or states differ, '
       ||count(*) FILTER (WHERE a.answer->'splits' IS DISTINCT FROM ${offers})||' offers wrong, '
       ||count(*) FILTER (WHERE ${bill('a')} IS DISTINCT FROM ${bill('b')})||' bills differ, '||count(*) FILTER (WHERE a.other_answers IS DISTINCT FROM b.other_answers)||' other-split answers differ, '
       ||count(*) FILTER (WHERE a.ready IS DISTINCT FROM a.answer->'reasons')||' ready lists differ from the preview | offer changed '

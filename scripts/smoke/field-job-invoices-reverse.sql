@@ -20,7 +20,7 @@ BEGIN
     RAISE EXCEPTION 'FIELD_INVOICES_REVERSE: 20270503010000 is not in the ledger, so what came later is unknown';
   END IF;
   -- Anything later may count on what this file takes back. A row's version is its stamp, or on production the time it was applied.
-  SELECT string_agg(l.name, ', ' ORDER BY l.version) INTO v_names
+  SELECT string_agg(COALESCE(l.name, 'version ' || l.version), ', ' ORDER BY l.version) INTO v_names
     FROM supabase_migrations.schema_migrations l, supabase_migrations.schema_migrations me
    WHERE me.name = '20270503010000_field_job_invoices' AND (l.version > me.version OR (l.name ~ '^[0-9]{14}_' AND l.name > me.name));
   IF v_names IS NOT NULL THEN
@@ -30,34 +30,53 @@ BEGIN
   SELECT string_agg(pin.sig, ', ' ORDER BY pin.sig) INTO v_names
     FROM (VALUES
       ('public._field_job_billings_final()', 'dd700d277dad70e886d6673cf3e5e6ec'),
-      ('public._field_billing_start_date_guard()', 'fbf4cd1ac0d9bbccc5e6b77f92f29454'),
+      ('public._field_billing_start_date_guard()', '167263fe1b866aa561d88f6b67a6dd6f'),
       ('public._field_billing_start_date()', '0e8f86c937f6731b4ba573c385d4572d'),
       ('public._field_job_line_amounts(numeric,bigint,boolean)', '8574f6798c82bd40236276179e7de3c5'),
       ('public._field_job_bill_basis(uuid)', 'adcba3e4694aa7b50dc721053e33fd43'),
-      ('public._field_job_invoice_as_written(uuid)', '5226b4adf8b390be8d6ff6cf7684d65c'),
+      ('public._field_job_invoice_as_written(uuid)', '613fdb6395c9ecd55bd66da10a4edea9'),
       ('public._field_job_as_billed(uuid,jsonb)', '58248f4cd18a1fc76dba7e60852973fd'),
-      ('public._field_job_usage_changed(uuid)', 'dee7f50ad11f0f55386f2058dd05ecd9'),
+      ('public._field_job_usage_changed(uuid)', '506e522b823bd89c0db79afb16756418'),
       ('public._field_job_live_invoices(uuid)', '5ffacfd92594576038cdf72fb0f5031e'),
       ('public._field_job_set_state(uuid[])', '918a2c292931a8f08222a38cb68f0474'),
       ('public._field_job_return_blocker(uuid,uuid[],uuid)', 'b1493949699a978168291f701551b5c7'),
       ('public._field_job_billing_gate(uuid)', 'c44c164338eb4d2beef0a1e0717ecd8d'),
-      ('public._field_job_billing_result(uuid)', 'fc4507d73c8e8174ad303ca837d3f785'),
+      ('public._field_job_billing_result(uuid)', '0aa8b6eb5126b0bf283d7afa87a35b1b'),
+      ('public._field_job_not_billed(uuid)', '76ca2a33f6c9dd124249486cae66832f'),
+      ('public._field_job_post_blocker(uuid[],uuid)', 'f5fcc373bea9d4dcd5d82828db4c35c4'),
       ('public._field_job_billing_key_used(text)', 'a05b83a8334ae415e1f5491d12cc3c34'),
       ('public._field_job_record_keeps_invoice()', '5110447bdfd7e9a7b0eb6cfd62b44e17'),
       ('public._enforce_below_cost_line()', 'd116472a528392a0a025b7acb5913a52'),
-      ('public.invoice_field_job(uuid,text,text,text)', 'd59c284ee85bce075cc1b371e5679616'),
-      ('public.return_field_job_invoices(uuid,uuid,text,text,text)', 'a152b363618baed54409f1ab1523f4c6'),
-      ('public.get_field_job_invoices(uuid)', '614764a33abc5bae0b97ba6a4b08fa57'),
+      ('public.invoice_field_job(uuid,text,text,text)', '0a8e9bd9c304048c4bc180c222704741'),
+      ('public.return_field_job_invoices(uuid,uuid,text,text,text)', '9c4effafd0b205b72dbdebab1cbb2ab6'),
+      ('public.get_field_job_invoices(uuid)', 'd2ff5217b82bebda092633be2ca114eb'),
       ('public.set_field_billing_start_date(date,timestamptz,text)', '03cc68eb54fadb097722190b7c9d3bc4'),
-      ('public._field_job_billing_answer(uuid)', 'c6f2a8b67c7612960c9192304a803579'),
+      ('public._field_job_billing_answer(uuid)', '6799da178f3336aff8600487e7cf1475'),
       ('public.preview_field_job_invoices(uuid)', '0776ca7c23aa5067dd50371a3aabcb59'),
-      ('public._save_invoice_lineage_unaware_impl_20260827(jsonb,jsonb,text)', '1b02833d5dbbc35df90098e3399afc5b'),
+      ('public._save_invoice_lineage_unaware_impl_20260827(jsonb,jsonb,text)', '76563bfc9a5426bb97173f05fa828a74'),
       ('public._transfer_invoice_to_job_replay_impl_20261015(uuid,uuid,text)', '5416f0c4177b5ecd4ff06a499af745fb')
     ) AS pin(sig, body_md5)
     LEFT JOIN pg_proc p ON p.oid = to_regprocedure(pin.sig)
    WHERE p.oid IS NULL OR md5(replace(p.prosrc, chr(13), '')) IS DISTINCT FROM pin.body_md5;
   IF v_names IS NOT NULL THEN
     RAISE EXCEPTION 'FIELD_INVOICES_REVERSE: a function is not the body 20270503010000 wrote: %. Find out what changed it first.', v_names;
+  END IF;
+  -- So would a change to the feed's insert rule or the below-cost list, which are both written again below.
+  IF (SELECT string_agg(polname || ' ' || polcmd::text || ' ' || polroles::regrole[]::text || ' ' || pg_get_expr(polwithcheck, polrelid), ';') FROM pg_policy
+       WHERE polrelid = 'public.activity_feed'::regclass AND polcmd IN ('a','*'))
+     IS DISTINCT FROM 'activity_insert a {authenticated} ((performed_by = ( SELECT auth.uid() AS uid)) AND (event_type !~~ ''auth\_password\_reset%''::text) '
+       || 'AND (event_type <> ''duplicate_check_recorded_anyway''::text) AND (NOT _activity_is_billing(event_type, related_entity_type)) AND (event_type !~~ ''po\_%''::text) '
+       || 'AND (event_type <> ALL (ARRAY[''job_assigned''::text, ''job_location_dispatched''::text, ''job_location_undispatched''::text, '
+       || '''field_billing_start_date_set''::text, ''job_invoices_sent_back''::text])))' THEN
+    RAISE EXCEPTION 'FIELD_INVOICES_REVERSE: the activity feed''s insert rule was changed since. Find out what changed it first.';
+  END IF;
+  IF (SELECT pg_get_constraintdef(c.oid) FROM pg_constraint c
+       WHERE c.conrelid = 'public.below_cost_approvals'::regclass AND c.conname = 'below_cost_approvals_operation_check')
+     IS DISTINCT FROM 'CHECK ((operation = ANY (ARRAY[''create_direct_order''::text, ''create_rush_order''::text, ''bulk_import_order''::text, '
+       || '''update_order_items''::text, ''price_order''::text, ''save_invoice''::text, ''save_quote''::text, ''convert_quote_to_order''::text, '
+       || '''draw_down_quote''::text, ''restore_quote_version''::text, ''duplicate_quote''::text, ''create_invoice_from_blend_ticket''::text, '
+       || '''field_app_grower_share''::text, ''invoice_field_job''::text])))' THEN
+    RAISE EXCEPTION 'FIELD_INVOICES_REVERSE: the below-cost operation list was changed since. Find out what changed it first.';
   END IF;
   -- A bill being made at this moment has either saved its row, and stops the undo, or waits here and then fails whole.
   LOCK TABLE public.field_job_billings IN ACCESS EXCLUSIVE MODE;
@@ -1394,6 +1413,8 @@ DROP FUNCTION public._field_job_invoice_as_written(uuid);
 DROP FUNCTION public._field_job_set_state(uuid[]);
 DROP FUNCTION public._field_job_billing_gate(uuid);
 DROP FUNCTION public._field_job_billing_result(uuid);
+DROP FUNCTION public._field_job_not_billed(uuid);
+DROP FUNCTION public._field_job_post_blocker(uuid[],uuid);
 DROP FUNCTION public._field_job_billing_key_used(text);
 DROP FUNCTION public._field_job_record_keeps_invoice();
 DROP FUNCTION public._field_billing_start_date_guard();

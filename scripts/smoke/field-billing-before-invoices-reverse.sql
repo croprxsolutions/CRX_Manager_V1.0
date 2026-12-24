@@ -26,7 +26,7 @@ BEGIN
     RAISE EXCEPTION 'FIELD_BILLING_2_REVERSE: 20270502230000 is not in the ledger, so what came later is unknown';
   END IF;
   -- Anything later may count on what this file takes back. A row's version is its stamp, or on production the time it was applied.
-  SELECT string_agg(l.name, ', ' ORDER BY l.version) INTO v_names
+  SELECT string_agg(COALESCE(l.name, 'version ' || l.version), ', ' ORDER BY l.version) INTO v_names
     FROM supabase_migrations.schema_migrations l, supabase_migrations.schema_migrations me
    WHERE me.name = '20270502230000_field_billing_before_invoices' AND (l.version > me.version OR (l.name ~ '^[0-9]{14}_' AND l.name > me.name));
   IF v_names IS NOT NULL THEN

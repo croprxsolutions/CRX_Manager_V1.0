@@ -7,6 +7,15 @@ describe('sanitizeError', () => {
       .toBe('Someone else was changing the same records at that moment, so this was not saved. Try again');
   });
 
+  it('shows field billing refusals as the sentence alone, without the code in front', () => {
+    expect(sanitizeError({ code: 'P0001', message: 'FIELD_JOB_USE_SEND_BACK: Job J-12 takes its stock from tanks. Use Send back on the job instead.' }))
+      .toBe('Job J-12 takes its stock from tanks. Use Send back on the job instead.');
+    expect(sanitizeError({ code: 'P0001', message: "FIELD_BILLING_BUSY: Someone is changing this job's invoices right now. Nothing was saved. Try again in a moment." }))
+      .toBe("Someone is changing this job's invoices right now. Nothing was saved. Try again in a moment.");
+    expect(sanitizeError({ code: 'P0001', message: 'FIELD_BILLING_COMMISSION_SPLIT: The commission on the invoice for Two\u202E Rivers\n Farm is too small to share.' }))
+      .toBe('The commission on the invoice for Two Rivers Farm is too small to share.');
+  });
+
   it('turns a no-cost item price refusal into plain words without the product id', () => {
     const text = sanitizeError({ code: 'P0001', message: 'PRICE_FIXED_AT_ZERO:38fe6c9c-4974-40a3-96e4-d43a9e418407' });
     expect(text).toBe('Nothing was saved. A product on this line is always given at $0. Set its price to $0.00, then save again.');

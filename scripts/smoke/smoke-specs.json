@@ -2976,9 +2976,10 @@
     },
     "get_field_season_acres_report": {
       "chain": "smoke-season-acres-report-office-only.sql",
-      "description": "v0.4.0: season acres report credits each payer its share of sprayed acres, shows no price or cost, and refuses driver/applicator/office profiles. Terminal rollback.",
+      "description": "v0.4.0: season acres report holds an open job's acres, credits each payer its share of a finished job's, shows no price or cost, and refuses driver/applicator/office profiles; the blend report too. Terminal rollback.",
       "covers": [
-        "get_field_season_acres_report"
+        "get_field_season_acres_report",
+        "get_field_blend_report"
       ],
       "area": [
         "regression",

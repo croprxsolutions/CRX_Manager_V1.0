@@ -1,20 +1,22 @@
 -- ============================================================================
 -- ROLLED-BACK smoke: get_field_season_acres_report credits the payer, shows no price or cost, and answers admins and sales reps only (Office, driver and applicator refused)
--- (20270419180000 field application services, re-created by 20270423140000_season_acres_credit_payer)
+-- (20270419180000 field application services, re-created by 20270423140000_season_acres_credit_payer and
+-- 20270503050000_field_season_acres_counts_settled_work)
 -- ----------------------------------------------------------------------------
 -- Read-only report. Builds one job with two sprayed fields on a [SMOKE] grower A: a field A pays alone (10 acres) and a
 -- field split 60/40 between A and a [SMOKE] grower B (40 acres, split saved on the job). Then:
+--   0  while the job is open, its 50 acres are in held (reason job_open) and no row counts them. The job is then finished;
 --   A  an active admin and an active sales rep (Jobs shown) each get, for this job, exactly three rows: the shared
 --      field credited 24 acres to A and 16 to B (each payer's share of the sprayed acres), the solo field 10 to A;
---      the three add up to the 50 sprayed acres. Neither response (top level or any row) has a key naming a cost,
---      price, margin or profit;
+--      the three add up to the 50 sprayed acres. Nothing either report returns, at any depth, has a key naming a cost,
+--      price, margin or profit (get_field_blend_report is read here too);
 --   B  refused with INSUFFICIENT_ROLE: a driver/applicator/office profile, a sales rep with Jobs hidden (only if one
 --      exists) and an id with no active profile; no signed-in user: AUTH_REQUIRED; a missing season: SEASON_REQUIRED;
 --      signed out (anon): no EXECUTE;
 --   C  the function is SECURITY DEFINER with search_path public, pg_temp and calls _job_transfer_shares_20270207.
 -- This report has no cost or margin column at all; the chain proves that stays true for every caller. Not provable
--- here (needs the disposable replay, prove-season-acres-credit-payer-real-schema.mjs): a split totalling 99.99%, a
--- split taken from Field Setup instead of the job, the 260.50-acre service total and the removed-in-review pass.
+-- here (needs the disposable replay, prove-field-season-acres-report-real-schema.mjs): a split totalling 99.99%, a split
+-- taken from Field Setup instead of the job, repeats, corrections, Complete Job acres and blend-ticket acres.
 -- Fixtures: [SMOKE] customers, fields and one job in the current season; every row is picked out by this job's id,
 -- so real jobs in the season do not matter. Applied records are written one per field (as smoke-confirmed-program-
 -- acres.sql does). Everything rolls back.
@@ -37,6 +39,7 @@ DECLARE
   v_job uuid;
   v_rec uuid;
   v_r jsonb;
+  v_blend jsonb;
   v_rows int;
   v_shared_a numeric;
   v_shared_b numeric;
@@ -87,6 +90,18 @@ BEGIN
     VALUES (v_job, (now() AT TIME ZONE 'America/Chicago')::date, v_admin) RETURNING id INTO v_rec;
   INSERT INTO public.job_applied_record_fields (application_record_id, field_id, applied_acres) VALUES (v_rec, v_f_solo, 10);
 
+  -- 0: open work is held, whole, and counted nowhere.
+  SET LOCAL ROLE authenticated;
+  v_r := public.get_field_season_acres_report(v_season);
+  RESET ROLE;
+  SELECT count(*) INTO v_rows FROM jsonb_array_elements(v_r -> 'rows') e WHERE e ->> 'job_id' = v_job::text;
+  SELECT sum((e ->> 'acres')::numeric) INTO v_sum FROM jsonb_array_elements(v_r -> 'held') e
+   WHERE e ->> 'job_id' = v_job::text AND e ->> 'reason' = 'job_open';
+  IF v_rows <> 0 OR v_sum IS DISTINCT FROM 50 THEN
+    v_fails := v_fails || format(' (0) an open job has %s counted rows and %s held acres; want 0 rows, 50 held;', v_rows, v_sum);
+  END IF;
+  UPDATE public.jobs SET status = 'completed' WHERE id = v_job;
+
   -- A: an admin, then a sales rep with Jobs shown.
   FOREACH v_uid IN ARRAY ARRAY[v_admin, v_rep] LOOP
     v_label := (SELECT role FROM public.profiles WHERE id = v_uid);
@@ -109,12 +124,15 @@ BEGIN
     IF v_shared_a IS DISTINCT FROM 24 OR v_shared_b IS DISTINCT FROM 16 OR v_solo_a IS DISTINCT FROM 10 THEN
       v_fails := v_fails || format(' (A) %s: shared field A %s B %s, solo field A %s; want 24, 16 and 10;', v_label, v_shared_a, v_shared_b, v_solo_a);
     END IF;
-    -- No cost, price, margin or profit anywhere in what comes back (top level keys and every row's keys).
-    SELECT count(*) INTO v_money_keys FROM (
-      SELECT k FROM jsonb_object_keys(v_r) k
-      UNION ALL
-      SELECT k FROM jsonb_array_elements(v_r -> 'rows') e, LATERAL jsonb_object_keys(e) k
-    ) q WHERE q.k ~* '(cost|price|margin|profit|commission)';
+    -- No cost, price, margin or profit key at any depth, in this report or the blend report the same people read.
+    SET LOCAL ROLE authenticated;
+    v_blend := public.get_field_blend_report(v_season);
+    RESET ROLE;
+    IF jsonb_typeof(v_blend -> 'rows') IS DISTINCT FROM 'array' THEN
+      v_fails := v_fails || format(' (A) %s: the blend report returned no rows list;', v_label);
+    END IF;
+    SELECT count(*) INTO v_money_keys
+      FROM regexp_matches(v_r::text || v_blend::text, '"[^"]*(?:cost|price|margin|profit|commission)[^"]*":', 'gi');
     IF v_money_keys <> 0 THEN
       v_fails := v_fails || format(' (A) %s: %s response keys name a cost, price, margin or profit;', v_label, v_money_keys);
     END IF;
@@ -139,6 +157,12 @@ BEGIN
     v_fails := v_fails || ' (B) a driver/applicator/office profile read the report;';
   EXCEPTION WHEN OTHERS THEN
     IF SQLERRM <> 'INSUFFICIENT_ROLE' THEN v_fails := v_fails || ' (B) non-sales staff got the wrong refusal: ' || SQLERRM || ';'; END IF;
+  END;
+  BEGIN
+    PERFORM public.get_field_blend_report(v_season);
+    v_fails := v_fails || ' (B) a driver/applicator/office profile read the blend report;';
+  EXCEPTION WHEN OTHERS THEN
+    IF SQLERRM <> 'INSUFFICIENT_ROLE' THEN v_fails := v_fails || ' (B) non-sales staff got the wrong blend report refusal: ' || SQLERRM || ';'; END IF;
   END;
   RESET ROLE;
   IF v_rep_hidden IS NOT NULL THEN

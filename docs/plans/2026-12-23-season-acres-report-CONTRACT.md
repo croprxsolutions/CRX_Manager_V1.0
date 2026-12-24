@@ -1,0 +1,155 @@
+# Behavior contract: Season acres report counts in the database
+
+Issue #3231. Mason, 2026-12-23: hold the season acres screen until the database function does the counting itself; he has
+now given the go to build that. Code read at `ce72c03250` (branch of PR #4513).
+
+## Outcome
+
+`get_field_season_acres_report` returns the finished answer: the acres that count, the acres held out and why, and the
+acres only a blend ticket shows. The Season Reports page shows that answer and corrects nothing. Read only: no table,
+column, trigger, price or record changes.
+
+**Smallest change.** One migration re-creates two existing functions with the same names, arguments, owner and grants
+(`get_field_season_acres_report`, `get_field_blend_report`). No new function, no overload. Both return `jsonb`, so new
+keys need no new signature.
+
+**Who may see it: no change.** An active admin, or an active sales rep whose Job Schedule page is on
+(`_field_report_office_caller`). Office, driver, applicator, an inactive profile and a signed-out visitor are refused.
+Blend ticket lines come from filed spray records (`application_records`), which these same people can already read; they
+show the record number, not the ticket.
+
+**Callers checked.** `src/`: the Season Reports page only (blend report today, season acres again with this change). No
+Edge Function, no other database function, no scheduled job calls either one.
+
+## Facts
+
+- Crew entries: `job_applied_records` + `job_applied_record_fields`. Tank-stock (`batch`) jobs close through
+  `close_field_job`, which refuses an undecided possible repeat. Older (`at_completion`) jobs finish through
+  `complete_job` with no such check, and their entries carry no office decision.
+- `complete_job` writes one `application_records` row with no crew entry (`job_applied_record_id` is null) and one
+  `application_record_fields` row per planned field. Create Invoice bills those acres.
+- A closed tank-stock job can be reopened for a correction (`field_job_corrections.closed_at` is null while it is open);
+  its status does not change.
+- A crew-added field has `extra_field = true`. Its own split is the Field Setup split version in force on the spray day
+  (`_field_split_in_force_20270303`). A field with no split has no version.
+- A blend ticket filed as a spray record is an `application_records` row with `source_type = 'blend_ticket'`.
+
+## Decisions already made (Mason, 2026-12-23, issue #3231)
+
+Count each pass once; only settled work in the totals; Complete Job acres count field by field and never twice; a
+crew-added field follows its own split, and when that cannot be known it reads "Crew-added field: check who pays" and is
+in no grower's total; rows, totals and anything not counted come from one moment; split shares add up to the whole pass.
+
+## The rules
+
+**Season and service.** As today: a job's season is its saved season, else the season of its date. Deleted and cancelled
+jobs are left out. Passes the office removed are left out.
+
+**1. What counts (`rows`).** Only jobs that are `completed` or `invoiced` with no open correction.
+- **Crew entry:** every pass on such a job, unless rule 2 holds it out.
+- **Complete Job:** for each field on the Complete Job record, the acres above what counted crew entries already show for
+  that field on that job. No crew entry: all of it. Crew entries for as much or more: none. So crew plus Complete Job is
+  never less than the sprayed acres saved when the job was finished, and a second real pass still counts. (A job finished
+  before sprayed acres were billed can still be invoiced on its planned acres; this report shows the sprayed ones.)
+- An old Complete Job record with one total and no acres by field is compared with the whole job's crew acres, and names
+  no field when the job has more than one.
+- A pass with a note but no field and no acres stays listed at 0 acres, as today.
+
+**2. What is held out (`held`), listed with its acres and a reason, in no total.**
+
+| Reason | When |
+|---|---|
+| `job_open` | The job is scheduled or in progress, Job done or not: the office has not closed it. |
+| `being_corrected` | A correction is open on the closed job: all of that job's passes wait. |
+| `possible_repeat` | Finished job; the pass has no office decision and another live pass has the same job, field and day. The same rule the close check uses, so entries that name no field are not repeats of each other. A kept pass counts; the undecided one waits. |
+| `no_field` | Finished job; the entry names no field, and the job has Complete Job acres, so these may be the same ones. |
+
+`completed_acres_counted` is true on a held repeat or no-field entry only when the Complete Job acres in `rows` are enough
+for it: what is left on that field after the counted crew entries, against one pass for each held day (for no-field
+entries, what is left on the whole job). Then it is not missing. Otherwise the page counts it as waiting. A held pass also
+says when it may repeat another one.
+
+The office cannot keep or remove a pass on a finished older job (`review_field_work_pass` is for tank-stock jobs, and the
+job page locks its entries), so such a repeat stays listed. **Open for Mason**, below.
+
+**3. Whose total.**
+- **A field on the job:** as today and as Create Invoice: the job's saved split, else Field Setup's split. No split: the
+  job's customer.
+- **A field the crew added:** that field's own split on the spray day (application shares), whatever the job's split is.
+  No split on that day: grower "Crew-added field: check who pays", no grower id, in no grower's total. It still counts
+  for the service.
+- **Another field no longer on the job:** the same rule, reading "Field not on the job: check who pays".
+- **Acres with no field:** the job's one payer when every field on the job has the same single payer; otherwise "No field
+  recorded: check who pays".
+
+**4. Exact shares.** Shares are whole millionths of an acre by largest remainder: round each share down, then give the
+leftover millionths to the largest fractions, the job's main payer first on a tie, then by customer id (Field Setup's dated split names no main payer). They always add up to the pass exactly. A
+sole payer's line keeps the acres as saved. 100 acres in thirds is 33.333334 + 33.333333 + 33.333333.
+
+**5. One reading.** One SQL statement builds everything, so rows, held passes, blend lines and totals are one snapshot.
+
+**6. Blend tickets (`blend_only`).** A filed blend ticket's acres on a field whose job has no crew entry and no Complete
+Job acres for that field (or that has no job) are listed on their own, in no total. A crew entry that names no field does not hide them. A
+ticket with no acres by field shows its own total, unless its job has acres. A ticket whose job was cancelled or deleted
+is listed like one with no job: the filed record still stands. **Open for Mason**, below.
+
+**7. Blend report.**
+- `Gal` and `gal` are one line, shown as the product's own stock unit when it matches, else in small letters.
+- A confirmed load whose only products were all corrected to zero stays, with each at 0. In any other load a zero line
+  stays off, as today. A load holding only carried-in product stays off (it counts where it was mixed).
+- A product, and a vendor, shows its current name on every line, so a rename never shows two names.
+- A load shared by jobs in two seasons still shows in both; the page already says so.
+
+## Left as they are
+
+- Acres per individual sprayer: not returned, and the page says totals are by service.
+- Changing the service on an open job moves its acres; those acres are now held out until the job closes.
+- A field with no saved split on the job follows Field Setup's split of today, as Create Invoice does.
+- More crew acres than Complete Job acres on a field are counted in full (two real passes), so they can be above the bill.
+
+## Delivery
+
+Database first: the page needs the new answer, and fails with a plain "could not be loaded" against the old one, never a
+wrong total. The app live today calls only the blend report, whose shape does not change. Rollback: a reviewed forward
+migration re-creating both functions from `20270423140000` and `20270419180000`; no data to undo.
+
+Page: the held branch's screen (`790a9f2376`) on the current page, using this answer. `src/lib/fieldSeasonAcresChecks.ts`
+does not come back.
+
+## Proof cases (`scripts/smoke/prove-field-season-acres-report-real-schema.mjs`, real schema, expected acres worked by hand)
+
+1. When two undecided passes share a job, field and day, then neither is in a total and both are listed as possible repeats.
+2. When the office kept one of them, then the kept one counts and the other waits.
+3. When the older job behind them has Complete Job acres on that field, then those acres count once and the held passes say so.
+4. When a job is still open, or a correction is open, then its acres are held with that reason; finishing it moves them in.
+5. When Complete Job has a field with no crew entry, then its acres count; partly logged, only the rest; fully logged, none.
+6. When an entry names no field and Complete Job counts the job, then it is held and nothing doubles. When counted crew
+   entries already used up the Complete Job acres, then a held pass is never called covered. When an old record has one
+   total for two fields, then it never doubles the crew's acres.
+7. When the crew added a field with its own split, then its payers get their shares; with no split, no grower does.
+8. When three growers split 100 acres, then their shares are exact and add up to 100.
+9. When a filed blend ticket is the only record of a field, then it is listed outside the totals; when the job has acres, not.
+10. When totals are added up, then by service = every counted line, and by grower + check-who-pays = the same number.
+11. When admin and sales rep call it, then both get it; office, driver, applicator, a rep with Jobs off, an inactive
+    admin and a signed-out visitor are refused. No key names a cost or price.
+12. Blend: two spellings of a unit are one line; a zeroed-only load stays at 0; a renamed product and vendor show one name.
+
+Each case must fail on the current functions, except the ones that guard what already works. Then the page itself in the
+local app: totals, held list, blend list, print and CSV.
+
+## Open business decisions
+
+1. **Do acres filed only from a blend ticket count?** Built as: listed on their own, not in the totals. (a) Keep that: no
+   total can be too high, but someone adds them by hand. (b) Count them: fuller totals, but a ticket says what was mixed
+   for the field, not that a crew sprayed it, and its field split is not saved on the ticket. **Recommendation: (a)**
+   until field billing runs in CRX, then look at how many there are.
+2. **Acres per individual sprayer.** Not built. Passes name the person and the rig, but Complete Job acres often name
+   only one person for a whole job. **Recommendation:** decide together with how sprayers are paid.
+3. **Two entries for one field and day on an older job that is already finished.** Nobody can mark them kept or removed.
+   Built as: they wait on the list, and Complete Job acres count instead where the job has them. (a) Keep that. (b) Let
+   the office keep or remove a pass on a finished older job; that changes a spray record, so it needs its own plan.
+   **Recommendation: (a)**, because new tank-stock jobs cannot close with one undecided.
+
+## Challenge
+
+Pending: the orchestrator runs the Codex challenge on this contract and records it here.

@@ -182,6 +182,8 @@ Migration `20270503010000_field_job_invoices`. How it settles what the text abov
 | "Return to scheduling" (`transfer_invoice_to_job`) | Tank-stock jobs go back through Send back; this action says so. Every other job: unchanged |
 | A correction that adds a pass, finished while someone is changing the job's invoices | Told in plain words to try again (`FIELD_BILLING_BUSY`); nothing is saved. Before, the two could wait for each other until the database stopped one |
 
+**Proof.** `FIELDBILL_CONTAINER=fbill-proof node scripts/smoke/prove-field-job-invoices-real-schema.mjs`. The earlier proofs also run with this file on top: the one in "Before PR 2" with `FIELDBILL_ON_TOP=1`, and 2.5's with `20270503010000_field_job_invoices.sql` added last to `FIELD25_ON_TOP` and `field-job-invoices-reverse.sql` first to `FIELD25_ON_TOP_REVERSE`.
+
 ## States, timing and undo
 
 | Situation | Result |

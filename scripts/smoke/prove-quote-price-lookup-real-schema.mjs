@@ -162,6 +162,10 @@ function prepare() {
 function main() {
   prepare();
   seed();
+  // O-1: a login that default privileges give EXECUTE on every new function of the migration's owner (as a reporting
+  // login can have on production): the migration must take it back from both functions.
+  psql(`DO $r$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 't14_reporting') THEN CREATE ROLE t14_reporting NOLOGIN; END IF; END $r$;
+    ALTER DEFAULT PRIVILEGES FOR ROLE postgres IN SCHEMA public GRANT EXECUTE ON FUNCTIONS TO t14_reporting;`);
   const before = catalog();
   // Refuses outside one transaction, then applies the way the live apply sends it.
   assert.match(applyFile(MIGRATION).stderr, /QUOTE_PRICE_LOOKUP_NOT_IN_TRANSACTION/, 'outside one transaction the file refuses');
@@ -185,6 +189,32 @@ function main() {
     assert.match(lookup(null, P1, 'gal', null, { role: 'anon' }), /^ERR 42501 permission denied for function get_quote_price_for_line/);
     assert.match(lookup(null, P1, 'gal', null, { role: 'service_role' }), /^ERR 42501 permission denied for function get_quote_price_for_line/);
     assert.match(readAs(ADMIN, `public._quote_price_for_line_20270502('${customer}', '${P1}', 'gal')`), /^ERR 42501 permission denied/);
+  });
+  const reportingCan = (sig) => scalar(`SELECT has_function_privilege('t14_reporting', '${sig}', 'EXECUTE');`);
+  check('1b (O-1) a role default privileges give EXECUTE on new functions cannot execute either function; authenticated keeps the lookup only', () => {
+    assert.equal(scalar("SELECT count(*) FROM pg_default_acl d CROSS JOIN LATERAL aclexplode(d.defaclacl) a WHERE d.defaclobjtype = 'f' AND a.grantee = 't14_reporting'::regrole;"), '1');
+    assert.deepEqual(['public.get_quote_price_for_line(uuid,uuid,text,uuid)', 'public._quote_price_for_line_20270502(uuid,uuid,text,uuid)'].map(reportingCan), ['f', 'f']);
+    assert.equal(scalar(`SELECT string_agg(a.grantee::regrole::text || ':' || a.privilege_type, ',' ORDER BY a.grantee::regrole::text)
+      FROM pg_proc p CROSS JOIN LATERAL aclexplode(p.proacl) a WHERE p.oid = 'public.get_quote_price_for_line(uuid,uuid,text,uuid)'::regprocedure;`),
+      'authenticated:EXECUTE,postgres:EXECUTE');
+    assert.equal(scalar(`SELECT string_agg(a.grantee::regrole::text, ',') FROM pg_proc p CROSS JOIN LATERAL aclexplode(p.proacl) a
+      WHERE p.oid = 'public._quote_price_for_line_20270502(uuid,uuid,text,uuid)'::regprocedure;`), 'postgres');
+  });
+
+  // O-2: an inactive admin and an inactive sales rep are refused.
+  const staff = (tag, role) => { const u = id(tag);
+    psql(`INSERT INTO auth.users (id, email, raw_user_meta_data) VALUES ('${u}', 't14-${tag}@example.invalid',
+      '{"full_name":"[T14] ${tag}","role":"driver"}'::jsonb) ON CONFLICT (id) DO NOTHING;`);
+    ok(as(ADMIN, `SELECT public.admin_update_profile('${u}', '${role}', NULL, NULL, NULL, NULL, 't14-${tag}-${RUN}');`), `make ${tag}`);
+    owner(`UPDATE public.profiles SET is_active = false WHERE id = '${u}';`);
+    return u; };
+  const offAdmin = staff('e1a', 'admin');
+  const offRep = staff('e1b', 'sales_rep');
+  check('1c (O-2) an inactive admin and an inactive sales rep are refused (42501)', () => {
+    assert.equal(scalar(`SELECT string_agg(role::text || ':' || is_active, ',' ORDER BY role::text) FROM public.profiles WHERE id IN ('${offAdmin}', '${offRep}');`),
+      'admin:false,sales_rep:false');
+    assert.match(lookup(offAdmin, P1, 'gal'), /^ERR 42501 NOT_AUTHORIZED/);
+    assert.match(lookup(offRep, P1, 'gal'), /^ERR 42501 NOT_AUTHORIZED/);
   });
 
   // 2. Only sent or revised, unexpired, not deleted quotes; the newest sent one wins; a draft never sent answers nothing.
@@ -323,6 +353,48 @@ function main() {
     assert.equal(scalar(`SELECT count(*) FROM public.quote_versions v, jsonb_array_elements(v.snapshot_data -> 'sections') s,
       jsonb_array_elements(s -> 'items') i WHERE v.quote_id = '${q20.q}' AND i ? 'quote_item_id';`), '0');
     assert.deepEqual([lookup(REP, P20, 'gal'), lookup(REP, P20, 'gal', q20.item)], [null, null]);
+  });
+
+  // 9. (O-2) Two same-unit lines of the product at different prices on the compared quote: "not comparable", naming
+  //    the line the pick prefers (highest sort order).
+  const P21 = product('p21');
+  const q21 = quote('q21', P21, 8.5, { sent: false });
+  const second21 = randomUUID();
+  asAdmin(`INSERT INTO public.quote_items (id, quote_id, section_id, product_id, sort_order, price_per_unit, price_override, current_cost,
+      total_units_needed, unit_size, total_price, calc_mode)
+    SELECT '${second21}', quote_id, section_id, product_id, 1, 9, 9, 5.00, 10, 'gal', 90, 'units_direct' FROM public.quote_items WHERE id = '${q21.item}';`);
+  const send21 = send(q21.q, 'p21');
+  check('9 two same-unit lines at $8.50 and $9 on the newest quote: comparable false, the sort-order-1 line at $9', () => {
+    ok(send21, 'send two lines');
+    assert.deepEqual(lookup(REP, P21, 'gal'), { quote_id: q21.q, quote_number: q21.number, quote_item_id: second21,
+      price_cents: 900, unit_size: 'gal', comparable: false });
+  });
+
+  // 10. A quote line added after the send is not in the sent version: no answer for its product, by either path.
+  const P22 = product('p22');
+  const q22 = quote('q22', P22, 8.5);
+  const P23 = product('p23');
+  const late23 = randomUUID();
+  asAdmin(`INSERT INTO public.quote_items (id, quote_id, section_id, product_id, sort_order, price_per_unit, price_override, current_cost,
+      total_units_needed, unit_size, total_price, calc_mode)
+    SELECT '${late23}', quote_id, section_id, '${P23}', 1, 9, 9, 5.00, 10, 'gal', 90, 'units_direct' FROM public.quote_items WHERE id = '${q22.item}';`);
+  check('10 a line added after the send: no answer for it (newest-quote path and own line); the sent line still answers', () => {
+    assert.deepEqual([lookup(REP, P23, 'gal'), lookup(REP, P23, 'gal', late23)], [null, null]);
+    assert.equal(lookup(REP, P22, 'gal').price_cents, 850);
+  });
+
+  // 11. The newest quote is the one SENT last, not the one created last: Y created after X, X sent after Y.
+  const P24 = product('p24');
+  const qX = quote('q24-x', P24, 8, { sent: false });
+  const qY = quote('q24-y', P24, 9, { sent: false });
+  const sendY = send(qY.q, 'p24-y');
+  owner(`UPDATE public.quotes SET sent_at = now() - interval '1 hour' WHERE id = '${qY.q}';`);
+  const sendX = send(qX.q, 'p24-x');
+  check('11 X created first but sent last beats Y created last: answers X at $8', () => {
+    ok(sendY, 'send Y'); ok(sendX, 'send X');
+    assert.equal(scalar(`SELECT (SELECT created_at FROM public.quotes WHERE id = '${qX.q}') < (SELECT created_at FROM public.quotes WHERE id = '${qY.q}')
+      AND (SELECT sent_at FROM public.quotes WHERE id = '${qX.q}') > (SELECT sent_at FROM public.quotes WHERE id = '${qY.q}');`), 't');
+    assert.deepEqual(brief(lookup(REP, P24, 'gal')), [800, 'gal', true, qX.number]);
   });
 
   if (SOFT && failures) {

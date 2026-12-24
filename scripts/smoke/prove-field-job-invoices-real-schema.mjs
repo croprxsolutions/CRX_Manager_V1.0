@@ -190,8 +190,13 @@ async function cases(x) {
   same('I2', 'A second apply is refused', 'FIELD_INVOICES_PREFLIGHT: this migration was already applied', applyMine());
   const jobs = val('SELECT count(*) FROM public.jobs;');
   // The state now also holds what the invoices print besides, so every one is new: a preview opened before the apply asks for another look.
-  same('I3', 'Every job\'s whole answer (lines, payers, cents, reasons) is the same after the apply; only its state is new', `${Number(jobs)} jobs, 0 differ, ${Number(jobs)} states new`,
-    `${val(`SELECT count(*)||' jobs, '||count(*) FILTER (WHERE a.answer - 'state' IS DISTINCT FROM n.answer - 'state')||' differ, '||count(*) FILTER (WHERE a.answer->'state' IS DISTINCT FROM n.answer->'state')||' states new'
+  // And each payer's fields are only those they are billed for (R7), worked out here from the answer before.
+  const asBilled = (a) => (a.complete ? { ...a, payers: a.payers.map((y) => { const has = (kind) => y.lines.some((l) => l.kind === kind);
+    return { ...y, fields: y.fields.map((f) => ({ ...f, product_acres: has('product') ? f.product_acres : 0, application_acres: has('service') ? f.application_acres : 0 })).filter((f) => f.product_acres > 0 || f.application_acres > 0) }; }) } : a);
+  const moved = JSON.parse(val(`SELECT COALESCE(jsonb_agg(jsonb_build_array(a.answer - 'state', n.answer - 'state')),'[]'::jsonb) FROM public.proof_before a CROSS JOIN LATERAL (SELECT public._field_job_billing_answer(a.id) AS answer) n WHERE a.answer - 'state' IS DISTINCT FROM n.answer - 'state';`));
+  say(`previews that lose a field or acres nobody is billed for: ${moved.length}`);
+  same('I3', 'Every job\'s whole answer (lines, payers, cents, reasons) is the same after the apply, but that a payer\'s fields and acres are only those they are billed for; its state is new', `${Number(jobs)} jobs, 0 differ, ${Number(jobs)} states new`,
+    `${val('SELECT count(*) FROM public.proof_before;')} jobs, ${moved.filter(([was, now]) => JSON.stringify(asBilled(was)) !== JSON.stringify(now)).length} differ, ${val(`SELECT count(*) FILTER (WHERE a.answer->'state' IS DISTINCT FROM n.answer->'state')||' states new'
       FROM public.proof_before a CROSS JOIN LATERAL (SELECT public._field_job_billing_answer(a.id) AS answer) n;`)}`);
   const unchanged = (was, now) => Object.keys(was).filter((k) => was[k] !== now[k]).sort().join(', ');
   const added = triggers().filter((t) => !triggersBefore.includes(t)).map((t) => t.split(':')[0]).sort();

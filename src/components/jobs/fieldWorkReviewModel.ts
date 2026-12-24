@@ -20,6 +20,8 @@ export interface FieldWorkField {
   closed_acres: number;
   acres_left: number;
   reported_acres_left: number;
+  /** The restricted-use questions of the field's state. */
+  rup_prompts?: { prompt_id: string; label: string | null }[];
 }
 
 export interface PassWeather {
@@ -40,6 +42,9 @@ export interface FieldWorkPass {
   review_reason: string | null;
   notes: string | null;
   applied_acres: number | null;
+  carrier_rate_gpa?: number | null;
+  beginning_tach?: number | null;
+  end_tach?: number | null;
   duplicate: boolean;
   start_weather?: PassWeather | null;
   end_weather?: PassWeather | null;
@@ -54,7 +59,7 @@ export interface FieldWorkPass {
     rup_values?: { prompt_id: string; label: string | null; product_id: string | null; value: string }[] | null;
   };
   created_by: string | null;
-  segments: { segment_id: string; load_id: string; applied_acres: number; changed: boolean; current_revision_id?: string | null }[];
+  segments: { segment_id: string; load_id: string; applied_acres: number; changed: boolean; current_revision_id?: string | null; sprayed_revision_id?: string }[];
 }
 
 export interface FieldJobWork {

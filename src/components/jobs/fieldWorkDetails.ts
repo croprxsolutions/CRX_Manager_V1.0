@@ -13,8 +13,12 @@ export interface TankInfo {
   /** Only water: nothing in it or carried into it has an amount. Close and Finish refuse a pass sprayed from it. */
   noProduct: boolean;
 }
+/** One of the job's tanks as it is now, for typing in or changing a pass that sprayed it. */
+export interface JobTank { loadId: string; revisionId: string; vehicleId: string | null; confirmedAt: string }
 export interface FieldWorkDetails {
   tanks: Map<string, TankInfo>;
+  /** Every tank mixed for the job, sprayed or not; read only on a closed job, where a correction can add a pass. */
+  jobTanks: Map<string, JobTank>;
   /** The job has at least one confirmed tank; the database refuses End unsprayed without one. */
   jobHasLoad: boolean;
   /** Field id → "Farm · FSA farm/tract/field · County", for telling same-named fields apart. */
@@ -247,6 +251,18 @@ async function readTanks(ids: string[]): Promise<Map<string, TankInfo>> {
   return tanks;
 }
 
+/** The job's own tanks with the mix each holds now. A tank with no current mix cannot take a pass, so it is left out. */
+async function readJobTanks(ids: string[]): Promise<Map<string, JobTank>> {
+  const tanks = new Map<string, JobTank>();
+  if (ids.length === 0) return tanks;
+  const read = await supabaseUntyped.from('field_loads').select('id, confirmed_at, vehicle_id, current_revision_id').in('id', ids);
+  if (read.error) throw read.error;
+  for (const row of (read.data ?? []) as { id: string; confirmed_at: string; vehicle_id: string | null; current_revision_id: string | null }[]) {
+    if (row.current_revision_id) tanks.set(row.id, { loadId: row.id, revisionId: row.current_revision_id, vehicleId: row.vehicle_id, confirmedAt: row.confirmed_at });
+  }
+  return tanks;
+}
+
 /** A failed read holds the office's decisions, so report it: the reason only, no job, pass or person. */
 export const reportFailedRead = (action: string, error: unknown) =>
   Sentry.captureException(toSentryError(error), { tags: { source: 'fieldWorkDetails', action } });
@@ -276,5 +292,10 @@ export async function readFieldWorkDetails(jobId: string, work: FieldJobWork): P
     reportFailedRead('readTanks', error);
     return new Map<string, TankInfo>();
   });
-  return { tanks, jobHasLoad: jobLoads.length > 0, fieldTags, rates, crew, productNames };
+  const closed = work.status === 'completed' || work.status === 'invoiced';
+  const jobTanks = await readJobTanks(closed ? jobLoads : []).catch((error) => {
+    reportFailedRead('readJobTanks', error);
+    return new Map<string, JobTank>();
+  });
+  return { tanks, jobTanks, jobHasLoad: jobLoads.length > 0, fieldTags, rates, crew, productNames };
 }

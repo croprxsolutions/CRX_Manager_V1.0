@@ -4,7 +4,7 @@
 // docs/plans/2026-12-09-field-office-close-screen-CONTRACT.md and 2026-12-21-field-25-lite-CONTRACT.md.
 // shortcut: these RPCs are not in the generated Database types yet; switch to typed rpc calls once
 // src/types/supabase.ts is regenerated from staging.
-import { useEffect, useState } from 'react';
+import { useEffect, useState, type ComponentProps } from 'react';
 import { ClipboardCheck } from 'lucide-react';
 import Badge from '../ui/Badge';
 import Button from '../ui/Button';
@@ -22,11 +22,12 @@ import { distinctLabels, readFieldTags, type FieldWorkDetails } from './fieldWor
 import { usageRights, type FieldJobUsage } from './fieldJobUsageModel';
 import FieldJobUsagePanel from './FieldJobUsagePanel';
 import FieldJobTankLog from './FieldJobTankLog';
+import FieldPassEditor from './FieldPassEditor';
 import FieldJobLabelRates from './FieldJobLabelRates';
 import { CorrectionHistory, OpenCorrection, StartCorrection } from './FieldJobCorrection';
 import { replyOf, useFieldWork, type Ok, type Send, type UsageReading } from './useFieldWork';
 
-interface Person { id: string; full_name?: string | null }
+interface Person { id: string; full_name?: string | null; role?: string | null }
 interface Rig { id: string; vehicle_name?: string | null }
 
 interface FieldWorkReviewProps {
@@ -42,12 +43,16 @@ interface FieldWorkReviewProps {
   shownCustomerId: string;
   /** Called after the job is closed or ended unsprayed, so the page reloads its status. */
   onJobClosed: () => void;
+  /** Called after a pass is changed or added, so the page reads its tank flags again. */
+  onPassSaved?: () => void;
 }
 
 type Pending =
   | { kind: 'remove'; pass: FieldWorkPass }
   | { kind: 'link'; pass: FieldWorkPass }
   | { kind: 'closure'; field: FieldWorkField }
+  /** Changing a pass, or adding a missed one (pass null), inside this correction. */
+  | { kind: 'pass'; pass: FieldWorkPass | null; correctionId: string }
   | { kind: 'close'; seen: string }
   | { kind: 'unsprayed' };
 
@@ -121,12 +126,14 @@ function PanelHeader({ work, open, correcting, busy, onRefresh }: { work: FieldJ
   );
 }
 
-function PassList({ passes, details, names, untold, open, closed, busy, canRemove, who, rig, onReview, onPending }: {
+function PassList({ passes, details, names, untold, open, closed, correctionId, busy, canRemove, who, rig, onReview, onPending }: {
   passes: FieldWorkPass[]; details: FieldWorkDetails | null; names: Names; untold: (id: string) => boolean; busy: boolean;
   /** Passes can be changed: the job is open or has an open correction this person may work in. */
   open: boolean;
   /** The job itself is closed, so putting a removed pass back is limited like Remove. */
   closed: boolean;
+  /** The open correction this person may work in: passes can then be changed and added here. */
+  correctionId: string | null;
   canRemove: (pass: FieldWorkPass) => boolean; who: (pass: FieldWorkPass) => string; rig: (pass: FieldWorkPass) => string | null;
   onReview: (pass: FieldWorkPass, decision: 'kept' | 'clear', message: string) => void; onPending: (pending: Pending) => void;
 }) {
@@ -173,11 +180,13 @@ function PassList({ passes, details, names, untold, open, closed, busy, canRemov
                   fieldKnown={!pass.field.field_id || !untold(pass.field.field_id)}
                   onReview={(decision, message) => onReview(pass, decision, message)}
                   onRemove={() => onPending({ kind: 'remove', pass })}
-                  onLink={() => onPending({ kind: 'link', pass })} />
+                  onLink={() => onPending({ kind: 'link', pass })}
+                  onEdit={correctionId && pass.field.field_id && canRemove(pass) ? () => onPending({ kind: 'pass', pass, correctionId }) : undefined} />
               )} />
           );
         })}
       </ul>
+      {correctionId && <Button variant="secondary" disabled={busy} onClick={() => onPending({ kind: 'pass', pass: null, correctionId })}>Add a missed pass</Button>}
     </div>
   );
 }
@@ -361,8 +370,9 @@ const closeMessage = (work: FieldJobWork) => {
  * Distinct labels over every field on screen: the acreage rows plus fields named only by a pass (a removed pass on an
  * off-plan field drops out of the rows but still shows).
  */
-function fieldLabelsFor(work: FieldJobWork, details: FieldWorkDetails | null) {
+function fieldLabelsFor(work: FieldJobWork | null, details: FieldWorkDetails | null): Map<string, string | null> {
   const seen = new Map<string, string>();
+  if (!work) return new Map();
   for (const f of work.fields) seen.set(f.field_id, f.field_name);
   for (const p of work.passes) if (p.field.field_id && p.field.field_name !== null && !seen.has(p.field.field_id)) seen.set(p.field.field_id, p.field.field_name);
   return distinctLabels([...seen].map(([id, name]) => ({ id, name })), details?.fieldTags ?? new Map());
@@ -398,8 +408,8 @@ function UsageSections({ reading, error, work, rights, isAdmin, names, rigName, 
   return (
     <>
       <FieldJobUsagePanel usage={usage} names={names} closed={rights.closed} canDecide={rights.decide} busy={busy} send={send} />
-      {/* Once work is linked to a tank only an admin may correct it, and an invoiced job's tanks cannot be opened. */}
-      <FieldJobTankLog reading={reading} rigName={rigName} canCorrect={isAdmin && rights.editPasses && !usage.invoiced} />
+      {/* Once work is linked to a tank only an admin may correct it. */}
+      <FieldJobTankLog reading={reading} rigName={rigName} canCorrect={isAdmin && rights.editPasses} />
       <FieldJobLabelRates usage={usage} passNumber={(id) => work.passes.findIndex((p) => p.record_id === id) + 1} canNote={rights.note} busy={busy} send={send} />
       <CorrectionHistory usage={usage} lots={lots} />
       {rights.startCorrection && <StartCorrection usage={usage} hasUnsavedEdits={hasUnsavedEdits} busy={busy} send={send} />}
@@ -407,7 +417,12 @@ function UsageSections({ reading, error, work, rights, isAdmin, names, rigName, 
   );
 }
 
-export default function FieldWorkReview({ jobId, actorId, applicators, vehicles, isAdmin, hasUnsavedEdits, shownCustomerId, onJobClosed }: FieldWorkReviewProps) {
+/** The pass form, while one is open. */
+function PassForm({ pending, work, ...rest }: Omit<ComponentProps<typeof FieldPassEditor>, 'pass' | 'work'> & { pending: Pending | null; work: FieldJobWork | null }) {
+  return work && pending?.kind === 'pass' ? <FieldPassEditor pass={pending.pass} work={work} {...rest} /> : null;
+}
+
+export default function FieldWorkReview({ jobId, actorId, applicators, vehicles, isAdmin, hasUnsavedEdits, shownCustomerId, onJobClosed, onPassSaved }: FieldWorkReviewProps) {
   const { toast } = useToast();
   const { work, details, reading, usageError, current, currentUsage, createdBy, loadError, busy, setBusy, load, refresh, send } = useFieldWork(jobId, actorId);
   const [pending, setPending] = useState<Pending | null>(null);
@@ -416,15 +431,18 @@ export default function FieldWorkReview({ jobId, actorId, applicators, vehicles,
   useEffect(() => {
     if (hasUnsavedEdits) setPending((p) => (p?.kind === 'close' || p?.kind === 'unsprayed' ? null : p));
   }, [hasUnsavedEdits]);
-  // A pass that changed (or vanished) since its Remove or Link dialog opened withdraws it: resending the old version only fails.
+  // A pass that changed (or vanished) since its dialog opened withdraws it: resending the old version only fails. So does a
+  // correction that ended while its pass form was open; a failed usage read leaves the form as typed.
   useEffect(() => {
     if (!work) return;
     setPending((p) => {
-      if (p?.kind !== 'remove' && p?.kind !== 'link') return p;
-      const now = work.passes.find((x) => x.record_id === p.pass.record_id);
+      if (p?.kind !== 'remove' && p?.kind !== 'link' && p?.kind !== 'pass') return p;
+      if (p.kind === 'pass' && reading && reading.usage.open_correction_id !== p.correctionId) return null;
+      if (!p.pass) return p;
+      const now = work.passes.find((x) => x.record_id === p.pass?.record_id);
       return now && now.entry_version === p.pass.entry_version ? p : null;
     });
-  }, [work]);
+  }, [work, reading]);
 
   /** Close re-reads first, so the confirmation describes the work as it is now, not as the page first loaded it. */
   const openClose = async () => {
@@ -479,26 +497,36 @@ export default function FieldWorkReview({ jobId, actorId, applicators, vehicles,
       if (ok || (now && now.status !== 'scheduled' && now.status !== 'in_progress')) onJobClosed();
     });
 
+  const usage = reading?.usage ?? null;
+  const fieldLabels = fieldLabelsFor(work, details);
+  const names = (id: string | null, name: string) => (id && fieldLabels.get(id)) || name;
+  // Beside the panel, not in it: a failed reload replaces the panel, and must not lose what was typed.
+  const passForm = (
+    <PassForm pending={pending} jobId={jobId} work={work} details={details} usage={usage}
+      applicators={applicators} vehicles={vehicles} fieldLabels={fieldLabels} busy={busy} onClose={done}
+      send={async (...write) => { const ok = await send(...write); onPassSaved?.(); return ok; }} />
+  );
+
   if (loadError) {
     return (
-      <div role="alert" className="text-sm text-red-700 py-2">
-        Field work could not load: {loadError}{' '}
-        <button type="button" className="underline" onClick={() => { void load(); }}>Try again</button>
-      </div>
+      <>
+        <div role="alert" className="text-sm text-red-700 py-2">
+          Field work could not load: {loadError}{' '}
+          <button type="button" className="underline" onClick={() => { void load(); }}>Try again</button>
+        </div>
+        {passForm}
+      </>
     );
   }
   if (!work) return null;
 
-  const usage = reading?.usage ?? null;
   const rights = usageRights(usage, work.status, isAdmin);
   const { open } = rights;
   const canRemoveAny = isAdmin || (createdBy !== null && createdBy === actorId);
   const personName = (id: string | null) => applicators.find((a) => a.id === id)?.full_name ?? 'Applicator not on the active list';
   const rigName = (id: string | null) => vehicles.find((v) => v.id === id)?.vehicle_name ?? null;
-  const fieldLabels = fieldLabelsFor(work, details);
-  const names = (id: string | null, name: string) => (id && fieldLabels.get(id)) || name;
-
   return (
+    <>
     <section aria-labelledby="field-work-review-heading" className="phone-touch space-y-4">
       <PanelHeader work={work} open={open} correcting={rights.correcting} busy={busy} onRefresh={() => { void refresh(); }} />
 
@@ -507,6 +535,7 @@ export default function FieldWorkReview({ jobId, actorId, applicators, vehicles,
       <FieldAcresTable fields={work.fields} names={names} untold={(id) => fieldLabels.get(id) === null} open={rights.editPasses} busy={busy} onCloseAcres={(field) => setPending({ kind: 'closure', field })} />
 
       <PassList passes={work.passes} details={details} names={names} untold={(id) => fieldLabels.get(id) === null} open={rights.editPasses} closed={!open} busy={busy}
+        correctionId={rights.passCorrectionId}
         canRemove={(pass) => canRemoveAny || pass.created_by === actorId}
         who={(pass) => personName(pass.applicator_id)} rig={(pass) => rigName(pass.vehicle_id)}
         onReview={(pass, decision, message) => { void review(pass, decision, null, message); }}
@@ -553,5 +582,7 @@ export default function FieldWorkReview({ jobId, actorId, applicators, vehicles,
       <ClosureDialog jobId={jobId} field={pending?.kind === 'closure' ? pending.field : null} busy={busy} send={send} names={names} onClose={done} />
       <LinkDialog jobId={jobId} pass={pending?.kind === 'link' ? pending.pass : null} plannedFields={work.fields} busy={busy} hasUnsavedEdits={hasUnsavedEdits} send={send} onClose={done} />
     </section>
+    {passForm}
+    </>
   );
 }

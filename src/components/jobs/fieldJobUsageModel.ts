@@ -139,7 +139,7 @@ export function billableChanges(c: UsageCorrection): string[] {
 const hasRecordToCorrect = (usage: FieldJobUsage) =>
   usage.corrections.length > 0 || !usage.ready_reasons.some((r) => r.code === 'ENDED_UNSPRAYED');
 
-const NO_USAGE_RIGHTS = { closed: false, correcting: false, decide: false, note: false, startCorrection: false, finishCorrection: false };
+const NO_USAGE_RIGHTS = { closed: false, correcting: false, decide: false, note: false, startCorrection: false, finishCorrection: false, passCorrectionId: null };
 
 /** What the person on screen may do; the database checks the same rules again on every write. */
 export function usageRights(usage: FieldJobUsage | null, status: string, isAdmin: boolean) {
@@ -156,5 +156,7 @@ export function usageRights(usage: FieldJobUsage | null, status: string, isAdmin
     note: allowed && (open || correcting),
     startCorrection: closed && allowed && !correcting && hasRecordToCorrect(usage),
     finishCorrection: correcting && allowed,
+    /** The open correction in which this person may change and add passes. */
+    passCorrectionId: correcting && allowed ? usage.open_correction_id : null,
   };
 }

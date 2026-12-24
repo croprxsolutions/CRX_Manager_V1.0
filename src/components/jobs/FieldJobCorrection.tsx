@@ -19,10 +19,9 @@ const finishMessage = (work: FieldJobWork, invoiced: boolean) => [
   invoiced ? 'The invoice does not change. If the amounts changed, the job is marked so you can adjust the billing yourself.' : '',
 ].filter(Boolean).join(' ');
 
-const fixHint = (isAdmin: boolean, invoiced: boolean) => {
-  if (invoiced) return 'Fix the passes or closed acres below, then finish. The tanks of an invoiced job cannot be corrected.';
-  return isAdmin ? 'Fix the passes, closed acres or tanks below, then finish.' : 'Fix the passes or closed acres below, then finish. Only an admin can correct a tank.';
-};
+const fixHint = (isAdmin: boolean) => (isAdmin
+  ? 'Fix the passes, closed acres or tanks below, then finish.'
+  : 'Fix the passes or closed acres below, then finish. Only an admin can correct a tank.');
 
 /** The banner while a correction is open: why, what can be changed, what still stops Finish, and Finish itself. */
 export function OpenCorrection({ work, usage, isAdmin, canFinish, hasUnsavedEdits, busy, onRecheck, send }: {
@@ -56,7 +55,7 @@ export function OpenCorrection({ work, usage, isAdmin, canFinish, hasUnsavedEdit
       <p className="font-medium">Being corrected since {when(correction.opened_at)}{correction.opened_by_name ? ` by ${correction.opened_by_name}` : ''}</p>
       <p>Reason: {correction.reason}</p>
       {canFinish
-        ? <p>{fixHint(isAdmin, usage.invoiced)} If nothing needs to change, finish without changing anything.</p>
+        ? <p>{fixHint(isAdmin)} If nothing needs to change, finish without changing anything.</p>
         : <p>This job is invoiced, so only an admin can change it or finish the correction.</p>}
       {work.close_blockers.length > 0 && (
         <div>

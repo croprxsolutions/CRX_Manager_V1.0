@@ -1,0 +1,233 @@
+// Changes one pass, or adds a missed one, on a closed job whose correction is open. The database decides who may and keeps
+// the rules; Finish files the spray record again. Contract: docs/plans/2026-12-24-field-closed-job-fixes-CONTRACT.md.
+import { useCallback, useEffect, useState, type ReactNode } from 'react';
+import Button from '../ui/Button';
+import DatePicker from '../ui/DatePicker';
+import Dropdown from '../ui/Dropdown';
+import Input from '../ui/Input';
+import Modal from '../ui/Modal';
+import { assertRpcResult, supabaseUntyped } from '../../lib/db';
+import { todayInBusinessTz } from '../../lib/dateUtils';
+import { loadCrewMemberChoices, type CrewMemberChoice } from '../field-app/applicatorPhoneApi';
+import { tankCode } from '../field-app/tankCode';
+import { when, type FieldJobUsage } from './fieldJobUsageModel';
+import { emptyPassForm, formFromPass, passNotes, passPayload, passProblem, type PassForm } from './fieldPassDraft';
+import type { FieldWorkDetails, JobTank } from './fieldWorkDetails';
+import type { FieldJobWork, FieldWorkField, FieldWorkPass } from './fieldWorkReviewModel';
+import { replyOf, type Ok, type Send } from './useFieldWork';
+
+interface FieldPassEditorProps {
+  jobId: string;
+  /** The pass to change; null adds a missed one. */
+  pass: FieldWorkPass | null;
+  work: FieldJobWork;
+  /** null when the last read failed: the form then waits, with what was typed. */
+  details: FieldWorkDetails | null;
+  usage: FieldJobUsage | null;
+  applicators: { id: string; full_name?: string | null; role?: string | null }[];
+  vehicles: { id: string; vehicle_name?: string | null }[];
+  /** Null marks a field that shares its name with another and cannot be told apart. */
+  fieldLabels: Map<string, string | null>;
+  busy: boolean;
+  send: Send;
+  onClose: () => void;
+}
+
+type Change = (change: Partial<PassForm>) => void;
+interface PartProps { form: PassForm; change: Change; busy: boolean }
+
+function Part({ title, children }: { title: string; children: ReactNode }) {
+  return (
+    <fieldset className="space-y-3 border-t border-gray-100 pt-3">
+      <legend className="float-left mb-2 w-full font-medium text-nav-dark">{title}</legend>
+      <div className="clear-both space-y-3">{children}</div>
+    </fieldset>
+  );
+}
+
+/** Who and where: fixed on a saved pass, chosen on a missed one. */
+function WhereParts({ form, change, busy, work, applicators, fieldLabels }: PartProps & Pick<FieldPassEditorProps, 'work' | 'applicators' | 'fieldLabels'>) {
+  const fields = work.fields.filter((f) => fieldLabels.get(f.field_id)).map((f) => ({ value: f.field_id, label: fieldLabels.get(f.field_id) ?? f.field_name }));
+  const hidden = work.fields.length - fields.length;
+  // The database takes only someone with the applicator role as the one who sprayed.
+  const crew = applicators.filter((a) => a.role === 'applicator').map((a) => ({ value: a.id, label: a.full_name ?? 'No name' }));
+  return (
+    <>
+      <Dropdown label="Field" value={form.fieldId || null} onChange={(fieldId) => change({ fieldId, answers: {} })} options={fields} placeholder="Choose a field" disabled={busy}
+        helper={hidden > 0 ? 'A field that shares its name with another is not listed. Close this and press Refresh.' : 'The fields on this job.'} />
+      <Dropdown label="Applicator" value={form.applicatorId || null} onChange={(applicatorId) => change({ applicatorId })} options={crew} placeholder="Choose who sprayed it" disabled={busy} />
+    </>
+  );
+}
+
+function TankParts({ form, change, busy, tanks, vehicles }: PartProps & Pick<FieldPassEditorProps, 'vehicles'> & { tanks: Map<string, JobTank> }) {
+  const label = (id: string) => {
+    const tank = tanks.get(id);
+    const rig = vehicles.find((v) => v.id === tank?.vehicleId)?.vehicle_name;
+    return [tankCode(id), rig, tank && `mixed ${when(tank.confirmedAt)}`].filter(Boolean).join(' · ');
+  };
+  const choices = [...tanks.values()].sort((a, b) => a.confirmedAt.localeCompare(b.confirmedAt)).map((tank) => ({ value: tank.loadId, label: label(tank.loadId) }));
+  const setTank = (index: number, next: Partial<PassForm['tanks'][number]>) =>
+    change({ tanks: form.tanks.map((tank, i) => (i === index ? { ...tank, ...next } : tank)) });
+  return form.tanks.map((tank, index) => (
+    <div key={index} className="space-y-3">
+      {/* A tank the pass was logged from stays: a pass from another tank is removed and added again. */}
+      {tank.sprayed
+        ? <p className="text-sm text-nav-dark">{label(tank.loadId)}</p>
+        : <Dropdown label="Tank" value={tank.loadId || null} onChange={(loadId) => setTank(index, { loadId })} options={choices} placeholder="Choose the tank it came from" disabled={busy}
+            helper={choices.length === 0 ? 'No tank could be read for this job.' : 'The tanks mixed for this job.'} />}
+      <Input id={`pass-acres-${index}`} label={form.tanks.length > 1 ? `Acres from ${tankCode(tank.loadId)}` : 'Acres sprayed'} type="number" inputMode="decimal" min={0} step="any"
+        value={tank.acres} disabled={busy} onChange={(e) => setTank(index, { acres: e.target.value })} />
+    </div>
+  ));
+}
+
+function TimeParts({ form, change, busy }: PartProps) {
+  const today = todayInBusinessTz();
+  // The finish day follows the start day until it is set apart (a pass that ran past midnight).
+  const setStartDay = (startDay: string | null) => change({ startDay, ...(form.endDay === form.startDay ? { endDay: startDay } : {}) });
+  return (
+    <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+      <DatePicker label="Start day" value={form.startDay} onChange={setStartDay} maxValue={today} disabled={busy} />
+      <Input id="pass-start-time" label="Start time (Central)" value={form.startTime} disabled={busy} placeholder="9:30 AM" autoComplete="off" onChange={(e) => change({ startTime: e.target.value })} />
+      <DatePicker label="Finish day" value={form.endDay} onChange={(endDay) => change({ endDay })} maxValue={today} disabled={busy} />
+      <Input id="pass-end-time" label="Finish time (Central)" value={form.endTime} disabled={busy} placeholder="11:15 AM" autoComplete="off" onChange={(e) => change({ endTime: e.target.value })} />
+    </div>
+  );
+}
+
+function WeatherParts({ form, change, busy }: PartProps) {
+  const box = (key: keyof PassForm['weather'], label: string, numeric = true) => (
+    <Input id={`pass-${key}`} label={label} value={form.weather[key]} disabled={busy} autoComplete="off"
+      {...(numeric ? { type: 'number', inputMode: 'decimal' as const, step: 'any' } : {})}
+      onChange={(e) => change({ weather: { ...form.weather, [key]: e.target.value } })} />
+  );
+  return (
+    <div className="grid grid-cols-2 gap-3">
+      {box('wind_mph', 'Wind speed (mph)')}
+      {box('wind_direction', 'Wind direction', false)}
+      {box('temp_f', 'Temperature (°F)')}
+      {box('humidity_pct', 'Humidity (%)')}
+    </div>
+  );
+}
+
+/** Ground crew, from the same list the crew's own form offers. */
+function CrewParts({ form, change, busy }: PartProps) {
+  const [choices, setChoices] = useState<CrewMemberChoice[] | null>(null);
+  const [failed, setFailed] = useState(false);
+  const load = useCallback(() => {
+    setFailed(false);
+    loadCrewMemberChoices().then(setChoices, () => setFailed(true));
+  }, []);
+  useEffect(() => { load(); }, [load]);
+  if (failed) {
+    return (
+      <p role="alert" className="text-sm text-red-700">
+        The ground crew list could not load, so nobody can be named on this pass.{' '}
+        <Button size="sm" variant="ghost" disabled={busy} onClick={load}>Try again</Button>
+      </p>
+    );
+  }
+  if (!choices) return <p className="text-sm text-secondary">Loading the ground crew...</p>;
+  if (choices.length === 0) return <p className="text-sm text-secondary">No ground crew members are set up.</p>;
+  const toggle = (id: string) => change({ crewIds: form.crewIds.includes(id) ? form.crewIds.filter((x) => x !== id) : [...form.crewIds, id] });
+  return choices.map((member) => (
+    <label key={member.id} className="flex min-h-11 cursor-pointer items-center gap-3 text-sm text-nav-dark">
+      <input type="checkbox" checked={form.crewIds.includes(member.id)} disabled={busy} onChange={() => toggle(member.id)} className="h-5 w-5 shrink-0 accent-crx-green" />
+      <span>{member.name}{member.detail && <span className="text-secondary"> · {member.detail}</span>}</span>
+    </label>
+  ));
+}
+
+/** What only a missed pass needs typed; a saved pass keeps its own. */
+function MissedPassParts({ form, change, busy, field }: PartProps & { field: FieldWorkField | undefined }) {
+  const prompts = field?.rup_prompts ?? [];
+  return (
+    <>
+      <Part title="Ground crew (if any)"><CrewParts form={form} change={change} busy={busy} /></Part>
+      {prompts.length > 0 && (
+        <Part title="Restricted-use questions">
+          <p className="text-sm text-secondary">Answer these when a restricted-use product was sprayed.</p>
+          {prompts.map((prompt) => (
+            <Input key={prompt.prompt_id} id={`pass-answer-${prompt.prompt_id}`} label={prompt.label ?? 'Question'} value={form.answers[prompt.prompt_id] ?? ''} disabled={busy}
+              onChange={(e) => change({ answers: { ...form.answers, [prompt.prompt_id]: e.target.value } })} />
+          ))}
+        </Part>
+      )}
+      <Part title="Note (if any)">
+        <Input id="pass-note" aria-label="Note" value={form.note} disabled={busy} onChange={(e) => change({ note: e.target.value })} />
+      </Part>
+    </>
+  );
+}
+
+const NO_TANKS: Map<string, JobTank> = new Map();
+
+/** The pass's own words: what it is, and the buttons. */
+function passWords(pass: FieldWorkPass | null, { applicators, fieldLabels }: Pick<FieldPassEditorProps, 'applicators' | 'fieldLabels'>) {
+  if (!pass) return { title: 'Add a missed pass', subtitle: 'A pass the crew sprayed on this job but never logged.', save: 'Add pass', saved: 'Pass added.' };
+  const where = fieldLabels.get(pass.field.field_id ?? '') ?? pass.field.field_name;
+  const who = applicators.find((a) => a.id === pass.applicator_id)?.full_name;
+  return { title: 'Edit pass', subtitle: [where, who].filter(Boolean).join(' · '), save: 'Save pass', saved: 'Pass changed.' };
+}
+
+/** Notes never stop the save; the problem does, and shows once something was typed. */
+function BeforeSaving({ notes, problem }: { notes: string[]; problem: string | null }) {
+  return (
+    <div id="pass-save-hint" aria-live="polite" className="space-y-1 text-sm">
+      {notes.length > 0 && <ul className="list-disc space-y-1 rounded-lg border border-amber-200 bg-amber-50 p-3 pl-7 text-nav-dark">{notes.map((note) => <li key={note}>{note}</li>)}</ul>}
+      {problem && <p className="text-red-700">{problem}</p>}
+    </div>
+  );
+}
+
+export default function FieldPassEditor({ jobId, pass: opened, work, details, usage, applicators, vehicles, fieldLabels, busy, send, onClose }: FieldPassEditorProps) {
+  const [initial] = useState<PassForm>(() => (opened ? formFromPass(opened) : emptyPassForm()));
+  const [form, setForm] = useState(initial);
+  const change: Change = (next) => setForm((now) => ({ ...now, ...next }));
+  // The same version read again is the same pass; the newest copy is the one in the list beside it.
+  const pass = opened && (work.passes.find((p) => p.record_id === opened.record_id) ?? opened);
+  const tanks = details?.jobTanks ?? NO_TANKS;
+  const source = { pass, tanks };
+  const problem = passProblem(form, source);
+  const unchanged = JSON.stringify(form) === JSON.stringify(initial);
+  const notes = passNotes(form, source, { fields: work.fields, passes: work.passes, invoiced: usage?.invoiced ?? work.status === 'invoiced' });
+  const field = work.fields.find((f) => f.field_id === form.fieldId);
+  const words = passWords(pass, { applicators, fieldLabels });
+
+  const save = () => {
+    if (problem || unchanged) return;
+    const body = passPayload(form, source);
+    void send('save_field_work_pass', async (key) => { const r = await supabaseUntyped.rpc('save_field_work_pass',
+      { p_job_id: jobId, p_pass: body, p_record_id: pass?.record_id ?? null, p_expected_version: pass?.entry_version ?? null, p_load_finished: null, p_idempotency_key: key });
+      replyOf(r); return assertRpcResult<Ok>(r.data, 'save_field_work_pass'); },
+      // A missed pass keeps one key until it is saved: after a lost reply, a changed copy is refused instead of added beside it.
+      pass ? ['save_field_work_pass', jobId, pass.record_id, pass.entry_version, body] : ['save_field_work_pass', jobId, 'new'],
+      words.saved).then((ok) => { if (ok) onClose(); });
+  };
+  const parts = { form, change, busy };
+  return (
+    <Modal open onClose={() => { if (!busy) onClose(); }} closeDisabled={busy} maxWidth="max-w-2xl"
+      title={words.title} subtitle={words.subtitle}
+      footer={(
+        <div className="flex justify-end gap-2">
+          <Button variant="secondary" disabled={busy} onClick={onClose}>Cancel</Button>
+          <Button disabled={busy || unchanged || problem !== null} loading={busy} onClick={save} aria-describedby="pass-save-hint">{words.save}</Button>
+        </div>
+      )}>
+      <div className="phone-touch space-y-4">
+        {!pass && <WhereParts {...parts} work={work} applicators={applicators} fieldLabels={fieldLabels} />}
+        <TankParts {...parts} tanks={tanks} vehicles={vehicles} />
+        <Input id="pass-rate" label="Gallons per acre" type="number" inputMode="decimal" min={0} step="any" value={form.rate} disabled={busy} onChange={(e) => change({ rate: e.target.value })} />
+        <TimeParts {...parts} />
+        {pass && Number(pass.field.acres_left) > 0 && (
+          <Input id="pass-acres-left" label="Acres the crew said were left" type="number" inputMode="decimal" min={0} step="any" value={form.acresLeft} disabled={busy} onChange={(e) => change({ acresLeft: e.target.value })} />
+        )}
+        <Part title="Weather at the start"><WeatherParts {...parts} /></Part>
+        {!pass && <MissedPassParts {...parts} field={field} />}
+        <BeforeSaving notes={notes} problem={unchanged ? null : problem} />
+      </div>
+    </Modal>
+  );
+}

@@ -53,9 +53,11 @@ interface TankMismatchFlagsProps {
   actorId: string;
   isAdmin: boolean;
   vehicles: JobVehicle[];
+  /** Changes after the office changes or adds a pass, so the list is read again. */
+  workVersion?: number;
 }
 
-export default function TankMismatchFlags({ jobId, actorId, isAdmin, vehicles }: TankMismatchFlagsProps) {
+export default function TankMismatchFlags({ jobId, actorId, isAdmin, vehicles, workVersion = 0 }: TankMismatchFlagsProps) {
   const { toast } = useToast();
   const [flags, setFlags] = useState<TankFlag[]>([]);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -84,7 +86,7 @@ export default function TankMismatchFlags({ jobId, actorId, isAdmin, vehicles }:
 
   useEffect(() => {
     void load();
-  }, [load]);
+  }, [load, workVersion]);
 
   const accept = async () => {
     if (!confirming) return;

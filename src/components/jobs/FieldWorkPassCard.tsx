@@ -32,9 +32,11 @@ interface PassActionsProps {
   /** Putting a removed pass back; on a closed job the database limits it to the same people as Remove. */
   canRestore: boolean; comparison: LookAlikes | null; fieldKnown: boolean;
   onReview: (decision: 'kept' | 'clear', done: string) => void; onRemove: () => void; onLink: () => void;
+  /** Set while a correction is open and this person may change the pass. */
+  onEdit?: () => void;
 }
 
-export function PassActions({ pass, number, label, busy, canRemove, canRestore, comparison, fieldKnown, onReview, onRemove, onLink }: PassActionsProps) {
+export function PassActions({ pass, number, label, busy, canRemove, canRestore, comparison, fieldKnown, onReview, onRemove, onLink, onEdit }: PassActionsProps) {
   const removed = pass.review_decision === 'removed';
   // Choosing between look-alike passes needs their tanks and rates on screen; without them, hold the choice.
   if (comparison?.state === 'missing') {
@@ -60,16 +62,19 @@ export function PassActions({ pass, number, label, busy, canRemove, canRestore, 
   }
   // Everything offered on a removed pass puts it back, so the database's limit on that hides it all.
   if (removed && !canRestore) return null;
-  return <DecisionButtons pass={pass} label={label} busy={busy} canRemove={canRemove} onReview={onReview} onRemove={onRemove} onLink={onLink} />;
+  return <DecisionButtons pass={pass} label={label} busy={busy} canRemove={canRemove} onReview={onReview} onRemove={onRemove} onLink={onLink} onEdit={onEdit} />;
 }
 
-function DecisionButtons({ pass, label, busy, canRemove, onReview, onRemove, onLink }: Pick<PassActionsProps,
-  'pass' | 'label' | 'busy' | 'canRemove' | 'onReview' | 'onRemove' | 'onLink'>) {
+function DecisionButtons({ pass, label, busy, canRemove, onReview, onRemove, onLink, onEdit }: Pick<PassActionsProps,
+  'pass' | 'label' | 'busy' | 'canRemove' | 'onReview' | 'onRemove' | 'onLink' | 'onEdit'>) {
   const removed = pass.review_decision === 'removed';
   return (
     <div className="mt-2 flex flex-wrap gap-2">
       {pass.duplicate && (
         <Button size="sm" variant="secondary" disabled={busy} aria-label={`Keep pass ${label}`} onClick={() => onReview('kept', 'Pass kept.')}>Keep</Button>
+      )}
+      {!removed && onEdit && (
+        <Button size="sm" variant="secondary" disabled={busy} aria-label={`Edit pass ${label}`} onClick={onEdit}>Edit pass</Button>
       )}
       {!removed && canRemove && (
         <Button size="sm" variant="ghost" disabled={busy} aria-label={`Remove pass ${label}`} onClick={onRemove}>Remove</Button>

@@ -931,6 +931,8 @@ export default function JobDetail() {
   const [lookupsLoading, setLookupsLoading] = useState(true);
   const [vehicles, setVehicles] = useState<JobVehicle[]>([]);
   const [applicators, setApplicators] = useState<Profile[]>([]);
+  // Goes up when a pass is changed or added in a correction, so the tank flags are read again.
+  const [fieldWorkVersion, setFieldWorkVersion] = useState(0);
   // Staff-held license rows per profile (B5 license gates)
   const [licensesByProfile, setLicensesByProfile] = useState<Record<string, { expiry_date: string; is_active: boolean }[]>>({});
   const [recipes, setRecipes] = useState<BlendRecipe[]>([]);
@@ -6038,7 +6040,8 @@ export default function JobDetail() {
             ) : isBatchJob && isEditable && profile && hasPageAccess(role, profile.denied_pages ?? [], 'jobs') ? (
               // Batch jobs log passes on the phone and close here; the legacy editor's writes are refused on them.
               <FieldWorkReview key={id} jobId={id!} actorId={profile.id} applicators={applicators} vehicles={vehicles}
-                isAdmin={isAdmin} hasUnsavedEdits={isDirty} shownCustomerId={customerId} onJobClosed={() => { void fetchJob(); }} />
+                isAdmin={isAdmin} hasUnsavedEdits={isDirty} shownCustomerId={customerId} onJobClosed={() => { void fetchJob(); }}
+                onPassSaved={() => setFieldWorkVersion((n) => n + 1)} />
             ) : (
               <AppliedRecordsManager
                 jobId={id!}
@@ -6064,7 +6067,7 @@ export default function JobDetail() {
               isEditable is the role check (admin or sales rep), not the job's status, so closed jobs show the panel too. */}
           {!isNew && id && profile && isEditable && (
             <div className="border-t border-gray-100 p-4 sm:p-5 empty:hidden">
-              <TankMismatchFlags key={id} jobId={id} actorId={profile.id} isAdmin={isAdmin} vehicles={vehicles} />
+              <TankMismatchFlags key={id} jobId={id} actorId={profile.id} isAdmin={isAdmin} vehicles={vehicles} workVersion={fieldWorkVersion} />
             </div>
           )}
 

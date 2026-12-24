@@ -6,7 +6,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { useToast } from '../ui/Toast';
 import { markedRecordNumber } from '../../lib/beingCorrected';
 import { assertRpcResult, supabaseUntyped } from '../../lib/db';
-import { generateIdempotencyKey } from '../../lib/idempotency';
+import { generateIdempotencyKey, getIdempotencyBindingRejection, isDefinitiveRpcRejection } from '../../lib/idempotency';
 import { tankCode } from '../field-app/tankCode';
 import { fieldWorkErrorMessage, type FieldJobWork } from './fieldWorkReviewModel';
 import { readFieldWorkDetails, reportFailedRead, type FieldWorkDetails } from './fieldWorkDetails';
@@ -88,6 +88,19 @@ function waterOnlyBlockers(work: FieldJobWork, details: FieldWorkDetails | null)
       ? [`${tankCode(id)}, mixed ${when(tank.confirmedAt)}, holds only water. An admin can correct the amounts in the tank, or its passes can be removed.`]
       : [];
   });
+}
+
+/** The retry key of a pass being added already saved an earlier version of it, whose reply never arrived. */
+const savedEarlier = (rpc: string, error: unknown) => rpc === 'save_field_work_pass'
+  && (getIdempotencyBindingRejection(error) === 'intent' || /^FIELD_WORK_IDEMPOTENCY_REUSED(?::|$)/.test(String((error as { message?: unknown } | null)?.message)));
+
+function failureText(rpc: string, error: unknown): string {
+  if (savedEarlier(rpc, error)) return 'This pass was saved the first time you pressed Save. Check it in the list. If this is another pass, press Save again.';
+  // No answer is not a refusal. The key is kept, so the same pass sent again returns the first result.
+  if (rpc === 'save_field_work_pass' && !isDefinitiveRpcRejection(error)) {
+    return 'No answer came back, so the pass may already be saved. Check the list. Pressing Save again cannot save it twice.';
+  }
+  return fieldWorkErrorMessage(error);
 }
 
 /** Records that stand alone: only their own success settles them, so their retry keys outlive other saves and leaving the job. */
@@ -175,7 +188,8 @@ export function useFieldWork(jobId: string, actorId: string) {
       succeeded = true;
       toast('success', done);
     } catch (error) {
-      toast('error', fieldWorkErrorMessage(error));
+      if (savedEarlier(rpc, error)) store.delete(id);
+      toast('error', failureText(rpc, error));
     } finally {
       await load();
       setBusy(false);

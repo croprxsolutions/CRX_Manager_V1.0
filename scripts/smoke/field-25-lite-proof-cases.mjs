@@ -7,7 +7,7 @@ import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
-export async function prove({ H, say, CASES, SQL, HASH, CANDIDATE, REVERSE, spawn }) {
+export async function prove({ H, say, CASES, SQL, HASH, CANDIDATE, REVERSE, spawn, afterApply = () => {}, beforeReverse = () => {} }) {
   const { attempt, applyAsOneMessage, docker, id, NAME, psql, scalar, USERS } = H;
   const q = (x) => `'${String(x).replaceAll("'", "''")}'`;
   let seq = 0x5000;
@@ -53,6 +53,7 @@ export async function prove({ H, say, CASES, SQL, HASH, CANDIDATE, REVERSE, spaw
   caseResult('0a', 'a second apply is refused by the preflight and changes nothing',
     'FIELD_25_PREFLIGHT already applied', (reapply.stderr.match(/FIELD_25_PREFLIGHT[^\n]*/) ?? ['applied?'])[0],
     reapply.status !== 0 && reapply.stderr.includes('already applied'));
+  afterApply();
 
   // ---------------------------------------------------------------------------------------------------------------
   // Fixtures.
@@ -306,12 +307,16 @@ export async function prove({ H, say, CASES, SQL, HASH, CANDIDATE, REVERSE, spaw
   // ---------------------------------------------------------------------------------------------------------------
   // 6. $0 product: blocks billing until confirmed; Customer-supplied never; confirmation bound to the quantity.
   // ---------------------------------------------------------------------------------------------------------------
-  const P6 = mkProduct(); const P6cs = mkProduct();
+  // List price $0 as well: from 20270502150000 on, a blank or $0 job price bills the list price.
+  // A paid product too: from 20270502230000 on, a job whose whole total is $0 has nothing to bill.
+  const P6 = mkProduct({ price: 0 }); const P6cs = mkProduct(); const P6paid = mkProduct();
+  const officePrices = val("SELECT to_regclass('public.field_job_billing_choices') IS NOT NULL;") === 't';
   const V6 = mkVehicle();
-  const J6 = mkJob({ fields: [10], recipe: [{ product: P6, rate: 1, price: 0 }, { product: P6cs, rate: 0.5, cs: true }], vehicle: V6 });
+  const J6 = mkJob({ fields: [10], recipe: [{ product: P6, rate: 1, price: 0 }, { product: P6cs, rate: 0.5, cs: true }, { product: P6paid, rate: 1 }], vehicle: V6 });
   const L6 = nid();
   confirm(L6, { vehicle: V6, jobs: [J6.job], finished: 100, inputs: [
-    { product: P6, amount: 10, job: J6.job, line: J6.lines[0] }, { product: P6cs, amount: 5, job: J6.job, line: J6.lines[1] }] });
+    { product: P6, amount: 10, job: J6.job, line: J6.lines[0] }, { product: P6cs, amount: 5, job: J6.job, line: J6.lines[1] },
+    { product: P6paid, amount: 10, job: J6.job, line: J6.lines[2] }] });
   const pass6 = pass(J6.job, J6.fields[0], 10, [[L6, 10]]);
   close(J6.job);
   const before6 = codes(ready(J6.job).reasons);
@@ -323,10 +328,14 @@ export async function prove({ H, say, CASES, SQL, HASH, CANDIDATE, REVERSE, spaw
   const z6 = call(REP, `public.confirm_field_job_zero_price('${J6.job}'::uuid,'${P6}'::uuid,${q(st6)},'promo product','z6-key')`, 'zero');
   const after6 = codes(ready(J6.job).reasons);
   // 6b. Only the latest confirmation counts: a newer one for another quantity brings the block back (Sol r1).
-  psql(`INSERT INTO public.field_job_billing_decisions(job_id,product_id,kind,quantity,unit,reason,decided_by,idempotency_key,request_fingerprint)
-    VALUES ('${J6.job}','${P6}','zero_price',20,'gal','newer quantity','${REP}','z6-newer','fp');`);
+  // From 20270502150000 on, a confirmed $0 is an office price pick, kept in that migration's own table.
+  psql(officePrices
+    ? `INSERT INTO public.field_job_billing_choices(job_id,kind,product_id,choice,value_cents,source,customer_id,price_day,stock_unit,quantity,reason,decided_by,idempotency_key,request_fingerprint)
+      SELECT job_id,kind,product_id,choice,value_cents,source,customer_id,price_day,stock_unit,20,'newer quantity',decided_by,'z6-newer','fp' FROM public.field_job_billing_choices WHERE id='${z6.decision_id}';`
+    : `INSERT INTO public.field_job_billing_decisions(job_id,product_id,kind,quantity,unit,reason,decided_by,idempotency_key,request_fingerprint)
+      VALUES ('${J6.job}','${P6}','zero_price',20,'gal','newer quantity','${REP}','z6-newer','fp');`);
   const newer6 = codes(ready(J6.job).reasons);
-  call(REP, `public.confirm_field_job_zero_price('${J6.job}'::uuid,'${P6}'::uuid,${q(st6)},'promo product again','z6-again')`, 'zero again');
+  call(REP, `public.confirm_field_job_zero_price('${J6.job}'::uuid,'${P6}'::uuid,${q(line(usage(J6.job), P6).state)},'promo product again','z6-again')`, 'zero again');
   const again6 = codes(ready(J6.job).reasons);
   caseResult('6b', 'Zero price: a stale screen is refused; only the latest confirmation counts',
     'FIELD_USAGE_CHANGED; newer 20 -> ZERO_PRICE; reconfirmed 10 -> ready',
@@ -1531,6 +1540,7 @@ export async function prove({ H, say, CASES, SQL, HASH, CANDIDATE, REVERSE, spaw
   const reverseSql = readFileSync(REVERSE, 'utf8').replaceAll('\r\n', '\n');
   const runReverse = () => docker(['exec', '-i', NAME, 'psql', '-U', 'postgres', '-d', 'postgres', '-X', '-q', '-v', 'ON_ERROR_STOP=1'],
     { input: reverseSql, allowFailure: true });
+  beforeReverse();
   const rev1 = runReverse();
   const stillThere = val(`SELECT to_regprocedure('public.get_field_job_usage(uuid)') IS NOT NULL;`);
   call(ADMIN, correctExpr(L27, [{ product: P27, amount: 10, job: J27.job, line: J27.lines[0] }]), 'refill tank');

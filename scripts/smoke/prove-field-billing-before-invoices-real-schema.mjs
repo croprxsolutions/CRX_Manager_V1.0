@@ -67,7 +67,7 @@ async function passTwo() {
 }
 
 async function newCases(x) {
-  const { same, call, rpc, code, val, asFixture, nid, q, P1, P2, SOLE, HALF, mkProduct, mkJob, dropListPrice, tank, pass, close, spray, usageLine, preview, choose, chooseExpr,
+  const { same, call, rpc, code, val, asFixture, nid, q, P1, P2, SOLE, HALF, mkProduct, mkService, mkJob, dropListPrice, tank, pass, close, spray, usageLine, preview, choose, chooseExpr,
     codes, big, X, ADMIN, REP, APP } = x;
   const readyExpr = (J) => `public.field_job_billing_ready('${J.job}'::uuid)`;
   const ready = (J) => { const r = call(ADMIN, readyExpr(J), 'ready list'); return r.reasons.map((e) => e.code + (e.product_name ? '(named)' : '')).join(',') || '(ready)'; };
@@ -256,7 +256,12 @@ async function newCases(x) {
     const elsewhere = code(rpc(REP, `public.start_field_job_correction('${other.J.job}'::uuid,'price check',${q(key)})`));
     const retry = rpc(ADMIN, expr); const again = retry.startsWith('ok|') ? (JSON.stringify(JSON.parse(retry.slice(3))) === JSON.stringify(first) ? 'first result' : 'OTHER') : code(retry); dropReceipt(key);
     const otherBody = code(rpc(ADMIN, chooseExpr(J, preview(J).state, 'price', product, '800', 'phone price', key))); const otherPerson = code(rpc(REP, expr));
-    return `other action ${elsewhere}, retry ${again}, another choice ${otherBody}, another person ${otherPerson}, ${val(`SELECT count(*) FROM public.field_job_billing_choices WHERE job_id='${J.job}';`)} saved`;
+    // A rate and a split choice: the late retry gives the whole first answer.
+    const K = mkJob({ fields: [{ acres: 10, split: HALF }], recipe: [{ product: X, rate: 1, price: 1000 }], service: mkService(), shares: [{ field: 0, customer: P1, pct: 100 }] }); spray(K, [10]);
+    const late = (kind, target, value, reason) => { const k = `late-${nid()}`; const e = chooseExpr(K, preview(K).state, kind, target, value, reason, k); const saved = call(ADMIN, e, kind); dropReceipt(k);
+      const r = rpc(ADMIN, e); return r.startsWith('ok|') ? (JSON.stringify(JSON.parse(r.slice(3))) === JSON.stringify(saved) && saved.kind === kind && saved.target_id === target ? 'first result' : `OTHER ${r}`) : code(r); };
+    const kinds = `rate ${late('service_rate', null, '700', 'season deal')}, split ${late('split', K.fields[0], 'job_split', null)}`;
+    return `${kinds}, other action ${elsewhere}, retry ${again}, another choice ${otherBody}, another person ${otherPerson}, ${val(`SELECT count(*) FROM public.field_job_billing_choices WHERE job_id='${J.job}';`)} saved`;
   };
 
   const stage = () => ({ writes: directWrites(), saved: savedThroughSave(), ready: readyList(), split: splitPick(), zero: zeroOnly(), lost: zeroLost(), key: keyCase(),
@@ -328,12 +333,13 @@ async function newCases(x) {
       ||count(*) FILTER (WHERE a.ready IS DISTINCT FROM a.answer->'reasons')||' ready lists differ from the preview | offer changed '
       ||count(*) FILTER (WHERE ${offered} AND a.answer->'splits' <> b.answer->'splits')
       ||', reason added '||count(*) FILTER (WHERE ${huge} AND jsonb_array_length(a.answer->'reasons') = jsonb_array_length(b.answer->'reasons') + 1)
+      ||', new state '||count(*) FILTER (WHERE (${offered} OR ${huge} OR ${free}) AND a.answer->>'state' <> b.answer->>'state')
       ||', nothing to bill '||count(*) FILTER (WHERE ${free} AND a.answer->'reasons' = '[{"code":"NOTHING_TO_BILL"}]'::jsonb)
     FROM public.proof_before b JOIN public.proof_after a USING (id) JOIN public.jobs j USING (id);`);
   say(`jobs whose split offer changed: ${val("SELECT count(*) FROM public.proof_before b JOIN public.proof_after a USING (id) WHERE a.answer->'splits' IS DISTINCT FROM b.answer->'splits';")}`);
   say(`ready lists that differed from the preview before: ${val("SELECT count(*) FROM public.proof_before WHERE ready IS DISTINCT FROM answer->'reasons';")}`);
-  same('B3', 'Every job\'s bill and each field\'s other split answer are the same as before; the whole preview and its state too, but where a split that matches or a job in progress is no longer offered, and for the three jobs whose reasons were wrong; the ready list gives the preview\'s reasons',
-    `${jobs()} jobs, 0 other previews or states differ, 0 offers wrong, 0 bills differ, 0 other-split answers differ, 0 ready lists differ from the preview | offer changed 3, reason added 2, nothing to bill 1`, compared);
+  same('B3', 'Every job\'s bill and each field\'s other split answer are the same as before; the whole preview and its state too, but where a split that matches or a job in progress is no longer offered, and for the three jobs whose reasons were wrong, and on all six a screen already open must be reviewed again; the ready list gives the preview\'s reasons',
+    `${jobs()} jobs, 0 other previews or states differ, 0 offers wrong, 0 bills differ, 0 other-split answers differ, 0 ready lists differ from the preview | offer changed 3, reason added 2, new state 6, nothing to bill 1`, compared);
 
   // ---- After ----
   const after = stage();
@@ -381,8 +387,8 @@ async function newCases(x) {
   same('B21b', 'And together with a changed stock unit', 'UNIT_CHANGED | UNIT_CHANGED => UNIT_CHANGED | UNIT_CHANGED,AMOUNT_NOT_SETTLED', `${before.unit.text} => ${after.unit.text}`);
   same('B23', 'A job whose whole total is $0 says nothing to bill, and asks for no catalog cost; beside a product that bills, the cost is still asked for',
     'COST_MISSING, ready list COST_MISSING, with a paid product COST_MISSING => NOTHING_TO_BILL, ready list NOTHING_TO_BILL, with a paid product COST_MISSING', `${before.cost.text} => ${after.cost.text}`);
-  same('B24', 'A price choice\'s late retry gets its first result, also while another action\'s receipt holds the key; any other use of the key as a choice is refused',
-    'other action ok, retry IDEMPOTENCY_CROSS_OP_KEY_REUSE, another choice IDEMPOTENCY_KEY_REUSED, another person IDEMPOTENCY_KEY_REUSED, 1 saved => other action ok, retry first result, another choice IDEMPOTENCY_KEY_REUSED, another person IDEMPOTENCY_KEY_REUSED, 1 saved',
+  same('B24', 'A price, rate or split choice\'s late retry gets its whole first result, for a price also while another action\'s receipt holds the key; any other use of the key as a choice is refused',
+    'rate first result, split first result, other action ok, retry IDEMPOTENCY_CROSS_OP_KEY_REUSE, another choice IDEMPOTENCY_KEY_REUSED, another person IDEMPOTENCY_KEY_REUSED, 1 saved => rate first result, split first result, other action ok, retry first result, another choice IDEMPOTENCY_KEY_REUSED, another person IDEMPOTENCY_KEY_REUSED, 1 saved',
     `${before.choice} => ${after.choice}`);
   same('B21', 'A quantity too large to print is named together with the product\'s price question; an undecided one is still asked once',
     'DECISION_NEEDED,PRICE_PICK_NEEDED[two_job_prices] | PRICE_PICK_NEEDED[two_job_prices] => DECISION_NEEDED,PRICE_PICK_NEEDED[two_job_prices] | PRICE_PICK_NEEDED[two_job_prices],AMOUNT_NOT_SETTLED', `${before.huge.text} => ${after.huge.text}`);
@@ -407,19 +413,17 @@ async function newCases(x) {
   // ---- Undo ----
   return (reversePreview) => {
     const early = reversePreview();
-    // The undo waits for a later migration that uses the calculation, or that changed one of these bodies.
+    // Newest first: the undo waits for any later migration, by its name or by the time it was applied, and for a changed body.
     const undoRefusal = (change, back) => { asFixture(change); const u = runFile(MINE_REVERSE); asFixture(back); return errorOf(u); };
     const chooseDef = Buffer.from(val("SELECT encode(convert_to(pg_get_functiondef('public.choose_field_job_billing(uuid,text,text,uuid,text,text,text,text)'::regprocedure),'UTF8'),'hex');"), 'hex').toString('utf8');
     const waits = [
-      undoRefusal('CREATE FUNCTION public.proof_writer(p uuid) RETURNS jsonb LANGUAGE sql AS $f$ SELECT public._field_job_ready_reasons(p) $f$;', 'DROP FUNCTION public.proof_writer(uuid);'),
-      undoRefusal('CREATE FUNCTION public.proof_atomic(p uuid) RETURNS jsonb LANGUAGE sql BEGIN ATOMIC SELECT public._field_job_ready_reasons(p); END;', 'DROP FUNCTION public.proof_atomic(uuid);'),
-      undoRefusal('CREATE FUNCTION public.field_job_billing_ready(p uuid, q text) RETURNS jsonb LANGUAGE sql AS $f$ SELECT public._field_job_ready_reasons(p) $f$;', 'DROP FUNCTION public.field_job_billing_ready(uuid,text);'),
-      undoRefusal('CREATE SCHEMA proof_other; CREATE FUNCTION proof_other.reader(p uuid) RETURNS jsonb LANGUAGE sql AS $f$ SELECT public._field_job_ready_reasons(p) $f$;', 'DROP FUNCTION proof_other.reader(uuid); DROP SCHEMA proof_other;'),
+      ...[['20270503000000', '20270503000000_later'], ['99990101000000', '20270401000000_applied_after']].map(([version, name]) =>
+        undoRefusal(`INSERT INTO supabase_migrations.schema_migrations(version,name) VALUES ('${version}','${name}');`, `DELETE FROM supabase_migrations.schema_migrations WHERE version='${version}';`)),
       undoRefusal(`${chooseDef.replace('Sign in before choosing a price.', 'Sign in first.')};`, `${chooseDef};`),
     ];
-    same('B15a', 'The undo is refused while a later function uses the ready list, however that function is written, a new overload of a known one, in any schema; or once a later migration changed one of these bodies',
-      'proof_writer(uuid) | proof_atomic(uuid) | field_job_billing_ready(uuid,text) | proof_other.reader(uuid) | choose_field_job_billing',
-      `${waits.slice(0, 4).map((w) => w.match(/uses this calculation: ([^ ]+)\. Reverse/)?.[1] ?? w).join(' | ')} | ${/not the body 20270502230000 wrote: public\.choose_field_job_billing/.test(waits[4]) ? 'choose_field_job_billing' : waits[4]}`);
+    same('B15a', 'The undo is refused while the ledger holds any later migration, by its name or by when it was applied, or when one of these bodies is not the one this file wrote',
+      '20270503000000_later | 20270401000000_applied_after | choose_field_job_billing',
+      `${waits.slice(0, 2).map((w) => w.match(/later migrations are applied: (\S+)\. Undo/)?.[1] ?? w).join(' | ')} | ${/not the body 20270502230000 wrote: public\.choose_field_job_billing/.test(waits[2]) ? 'choose_field_job_billing' : waits[2]}`);
     const r = runFile(MINE_REVERSE);
     store('proof_undone');
     // Jobs made or changed since are left out: only what was stored before the apply is compared.
@@ -431,8 +435,7 @@ async function newCases(x) {
     same('B15', 'Undo: the preview\'s own undo waits for this one; every earlier answer returns, no new function is left, direct writes stay closed, and it runs once',
       'preview undo refused | 0, 0 answers differ, 0 left, direct write refused | again refused',
       `preview undo ${early.status ? 'refused' : 'RAN'} | ${r.status}, ${back} answers differ, ${left} left, direct write ${/permission denied/.test(closed) ? 'refused' : closed} | again ${/not applied here/.test(again2.stderr) ? 'refused' : 'RAN'}`);
-    // Applied again after its undo (whoever undoes it takes its ledger row out), then undone once more for the preview's own undo.
-    psql(`DELETE FROM supabase_migrations.schema_migrations WHERE version='${MINE.slice(0, 14)}';`);
+    // Applied again after its undo, then undone once more for the preview's own undo.
     const reapplied = errorOf(applyMine()); const readyNow = `${ready(nothing.J)}`; const undone = errorOf(runFile(MINE_REVERSE));
     same('B17', 'It can be applied again after its undo, and undone again', 'applied NOTHING_TO_BILL applied', `${reapplied} ${readyNow} ${undone}`);
   };

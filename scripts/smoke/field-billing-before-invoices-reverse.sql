@@ -3,8 +3,8 @@
 -- 20270502010000_field_25_lite_usage_and_corrections.sql; md5 checked below) and drops the five functions it added.
 -- KEPT: direct writes to job_field_shares stay closed. save_job is the app's only writer, so nothing needs them back; opening
 -- them again is an access change of its own (the migration's header has the exact statements).
--- TO APPLY 20270502230000 AGAIN: this file leaves its row in supabase_migrations.schema_migrations, and a replay skips a
--- version that is recorded there. Take out the row with version 20270502230000 first, or give the migration a new version.
+-- NEWEST FIRST: it is refused while the ledger (supabase_migrations.schema_migrations) holds any later migration. Undo that one
+-- first and take its row out. This file takes out its own row, so the migration can be applied again.
 -- CHANGES SHOWN: a correction whose only change was a $0 price stops showing "usage changed". 2.5 works a finished correction's
 -- answer out again when its receipt has expired, so a Finish retried that late, after this undo, answers false where it first
 -- answered true. That is an exception to "the same key returns the first result"; the retry still saves nothing.
@@ -22,7 +22,17 @@ BEGIN
      OR to_regprocedure('public._field_job_total_reasons(jsonb,jsonb)') IS NULL THEN
     RAISE EXCEPTION 'FIELD_BILLING_2_REVERSE: 20270502230000 is not applied here';
   END IF;
-  -- A later migration that changed one of these bodies must be reversed first, or this would overwrite it.
+  IF NOT EXISTS (SELECT 1 FROM supabase_migrations.schema_migrations WHERE name = '20270502230000_field_billing_before_invoices') THEN
+    RAISE EXCEPTION 'FIELD_BILLING_2_REVERSE: 20270502230000 is not in the ledger, so what came later is unknown';
+  END IF;
+  -- Anything later may count on what this file takes back. A row's version is its stamp, or on production the time it was applied.
+  SELECT string_agg(l.name, ', ' ORDER BY l.version) INTO v_names
+    FROM supabase_migrations.schema_migrations l, supabase_migrations.schema_migrations me
+   WHERE me.name = '20270502230000_field_billing_before_invoices' AND (l.version > me.version OR (l.name ~ '^[0-9]{14}_' AND l.name > me.name));
+  IF v_names IS NOT NULL THEN
+    RAISE EXCEPTION 'FIELD_BILLING_2_REVERSE: later migrations are applied: %. Undo them first, newest first.', v_names;
+  END IF;
+  -- A body changed outside a migration would be overwritten.
   SELECT string_agg(pin.sig, ', ' ORDER BY pin.sig) INTO v_names
     FROM (VALUES
       ('public._field_job_pass_payers(uuid,uuid)', '3210d1a81b8fd87650889524a0b195ec'),
@@ -43,19 +53,7 @@ BEGIN
     LEFT JOIN pg_proc p ON p.oid = to_regprocedure(pin.sig)
    WHERE p.oid IS NULL OR md5(replace(p.prosrc, chr(13), '')) IS DISTINCT FROM pin.body_md5;
   IF v_names IS NOT NULL THEN
-    RAISE EXCEPTION 'FIELD_BILLING_2_REVERSE: a function is not the body 20270502230000 wrote: %. Reverse the later migration first.', v_names;
-  END IF;
-  -- So must a later function that uses them (PR 2's invoice writer counts on the whole ready list), in any schema. Today's users
-  -- are named by signature, so a later overload of one of them counts as later.
-  SELECT string_agg(p.oid::regprocedure::text, ', ') INTO v_names
-    FROM pg_proc p WHERE (p.prosrc || ' ' || coalesce(pg_get_function_sqlbody(p.oid), '')) ~ '_field_job_(payer_options|pass_payers|bill_basis|split_bill|invoice_lines|open_questions|total_reasons|ready_reasons|billing_answer|billable|billable_changed)\M'
-     AND NOT EXISTS (SELECT 1 FROM unnest(ARRAY['_field_job_pass_payers(uuid,uuid)','_field_job_bill_basis(uuid)','_field_job_invoice_lines(uuid,uuid)',
-       '_field_job_open_questions(uuid)','_field_job_ready_reasons(uuid)','_field_job_billing_answer(uuid)','_field_job_correction_result(uuid)',
-       'choose_field_job_billing(uuid,text,text,uuid,text,text,text,text)','preview_field_job_invoices(uuid)','get_field_job_usage(uuid)',
-       'field_job_billing_ready(uuid)','start_field_job_correction(uuid,text,text)','finish_field_job_correction(uuid,uuid,text)']) AS today(sig)
-       WHERE to_regprocedure('public.' || today.sig) = p.oid);
-  IF v_names IS NOT NULL THEN
-    RAISE EXCEPTION 'FIELD_BILLING_2_REVERSE: a later function uses this calculation: %. Reverse that migration first.', v_names;
+    RAISE EXCEPTION 'FIELD_BILLING_2_REVERSE: a function is not the body 20270502230000 wrote: %. Find out what changed it first.', v_names;
   END IF;
 END
 $reverse_preflight$;
@@ -629,5 +627,7 @@ BEGIN
   END IF;
 END
 $reverse_postflight$;
+
+DELETE FROM supabase_migrations.schema_migrations WHERE name = '20270502230000_field_billing_before_invoices';
 
 COMMIT;

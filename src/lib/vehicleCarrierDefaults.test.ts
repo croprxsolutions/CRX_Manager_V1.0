@@ -7,7 +7,6 @@ import {
   VEHICLE_CARRIER_DEFAULT_DB_READY,
   applyRigCarrierDefault,
   carrierRateSourceLabel,
-  checkRigStillActive,
   loadApplicationServiceRig,
   loadVehicleCarrierDefault,
   serviceRigToFill,
@@ -61,32 +60,25 @@ describe('service rig fill (mirrors the 2.3 database rule)', () => {
     expect(serviceRigToFill('', null, ['rig-1'])).toBeNull();
   });
 
-  it('tells a service with no rig apart from a lookup that failed', async () => {
-    mockFrom.mockReturnValueOnce(resultChain({ data: { vehicle_id: 'rig-1', is_active: true }, error: null }));
-    await expect(loadApplicationServiceRig('svc-1')).resolves.toEqual({ available: true, rigId: 'rig-1' });
-    // A retired service fills no rig.
-    mockFrom.mockReturnValueOnce(resultChain({ data: { vehicle_id: 'rig-1', is_active: false }, error: null }));
-    await expect(loadApplicationServiceRig('svc-1')).resolves.toEqual({ available: true, rigId: null });
-    mockFrom.mockReturnValueOnce(resultChain({ data: { vehicle_id: null, is_active: true }, error: null }));
-    await expect(loadApplicationServiceRig('svc-1')).resolves.toEqual({ available: true, rigId: null });
-    mockFrom.mockReturnValueOnce(resultChain({ data: null, error: { message: 'denied' } }));
-    await expect(loadApplicationServiceRig('svc-1')).resolves.toEqual({ available: false });
-    mockFrom.mockReturnValueOnce(resultChain({ data: null, error: null }));
-    await expect(loadApplicationServiceRig('svc-1')).resolves.toEqual({ available: false });
+  it('tells a service with no active rig apart from a lookup that failed', async () => {
+    const rig = { id: 'rig-1', vehicle_name: 'Rig One', status: 'active' };
+    const read = async (data: unknown, error: unknown = null) => {
+      mockFrom.mockReturnValueOnce(resultChain({ data, error }));
+      return loadApplicationServiceRig('svc-1');
+    };
+    await expect(read({ is_active: true, vehicle: rig })).resolves.toEqual({ available: true, rig: { id: 'rig-1', name: 'Rig One' } });
+    // The database fills nothing from a retired service, a retired rig or no rig.
+    await expect(read({ is_active: false, vehicle: rig })).resolves.toEqual({ available: true, rig: null });
+    await expect(read({ is_active: true, vehicle: { ...rig, status: 'inactive' } })).resolves.toEqual({ available: true, rig: null });
+    await expect(read({ is_active: true, vehicle: null })).resolves.toEqual({ available: true, rig: null });
+    await expect(read(null, { message: 'denied' })).resolves.toEqual({ available: false });
+    await expect(read(null)).resolves.toEqual({ available: false });
     mockFrom.mockImplementationOnce(() => { throw new Error('network down'); });
     await expect(loadApplicationServiceRig('svc-1')).resolves.toEqual({ available: false });
   });
 });
 
-describe('rig still in use at save time', () => {
-  it.each([
-    ['an active rig', { data: { status: 'active' }, error: null }, 'active'],
-    ['an inactive rig', { data: { status: 'inactive' }, error: null }, 'retired'],
-    ['a rig in maintenance', { data: { status: 'maintenance' }, error: null }, 'retired'],
-    ['a deleted rig', { data: null, error: null }, 'retired'],
-    ['a failed read', { data: null, error: { message: 'network down' } }, 'unknown'],
-  ])('%s', async (_name, result, expected) => {
-    mockFrom.mockReturnValueOnce(resultChain(result));
-    await expect(checkRigStillActive('rig-1')).resolves.toBe(expected);
-  });
+it.each([['active', false], ['inactive', true], ['maintenance', true]])('a rig that is %s now reads retired: %s', async (status, retired) => {
+  mockFrom.mockReturnValueOnce(resultChain({ data: { default_carrier_gpa: 15, status }, error: null }));
+  await expect(loadVehicleCarrierDefault('rig-1')).resolves.toEqual({ available: true, defaultGpa: 15, retired });
 });

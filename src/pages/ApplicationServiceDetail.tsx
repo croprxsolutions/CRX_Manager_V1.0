@@ -18,6 +18,7 @@ import { logActivity } from '../lib/activityLogger';
 import { supabase, checkMutationResult, assertRpcResult, sanitizeError, hasRpcCode, RpcErrorCodes } from '../lib/db';
 import { MONEY_PRECISION_MESSAGE, parseDollarsToCents } from '../lib/parseCents';
 import { Sentry } from '../lib/sentry';
+import { isServerRefusal } from '../lib/pendingRepeatSource';
 import {
   formatApplicationServiceCostDollars,
   parseApplicationServiceCostCents,
@@ -123,6 +124,8 @@ export default function ApplicationServiceDetail() {
   const skipUnsavedPromptRef = useRef(false);
   const blocker = useUnsavedChanges(hasUnsavedServiceChanges(isDirty, saving, newOverride), skipUnsavedPromptRef);
   const saveIdem = useIdempotencyKey('admin_save_application_service', profile?.id || '');
+  // The form of a create whose reply never came. It may have saved, and a retry then returns that first service.
+  const unconfirmedCreateRef = useRef<typeof form | null>(null);
   const [deleteOverrideId, setDeleteOverrideId] = useState<string | null>(null);
 
   const billingControlsAvailable = APPLICATION_SERVICE_BILLING_DB_READY && billingReadAvailable;
@@ -233,6 +236,7 @@ export default function ApplicationServiceDetail() {
     setCostKnown(isNew);
     setOverrides([]);
     setOverridesLoadFailed(false);
+    unconfirmedCreateRef.current = null;
     setBillingReadAvailable(false);
     setActiveVendors(null);
     setVendorListFailed(false);
@@ -355,12 +359,17 @@ export default function ApplicationServiceDetail() {
         if (profile) logActivity({ event: 'app_service_updated', description: `Application service "${form.name}" updated`, performedBy: profile.id, entityType: 'application_service', entityId: id! });
       }
       if (isNew) {
-        toast('success', 'Application service created'); setIsDirty(false); skipUnsavedPromptRef.current = true; navigate(`/application-services/${saved.service_id}`);
+        const firstTry = unconfirmedCreateRef.current;
+        // As on a job or field invoice: open what exists and ask for the later edits again.
+        if (firstTry && JSON.stringify(firstTry) !== JSON.stringify(form)) toast('warning', 'An earlier save may already have created this service. Opening it now: check it, and re-enter any later changes.');
+        else toast('success', 'Application service created');
+        setIsDirty(false); skipUnsavedPromptRef.current = true; navigate(`/application-services/${saved.service_id}`);
       } else {
         loadedFormRef.current = form;
         toast('success', costKnown ? 'Service saved' : 'Service saved — cost/acre left unchanged (it could not be loaded)'); setIsDirty(false);
       }
     } catch (err: unknown) {
+      if (isNew && !isServerRefusal(err as { code?: unknown })) unconfirmedCreateRef.current ??= form;
       Sentry.captureException(toSentryError(err), { extra: { context: 'save_application_service' } });
       toast('error', sanitizeError(err));
     } finally {

@@ -84,8 +84,10 @@ test.beforeAll(() => {
 test.afterAll(() => {
   // Invented test rows only, in the local test database.
   sql(`BEGIN; SET LOCAL session_replication_role = replica;
-    DELETE FROM public.activity_feed WHERE related_entity_id IN (${jobIds}) OR related_entity_id IN ('${service}', '${rig}');
-    DELETE FROM public.idempotency_keys WHERE result->>'job_id' IN (SELECT id::text FROM (${jobIds}) j) OR result->>'service_id' = '${service}';
+    DELETE FROM public.activity_feed WHERE related_entity_id IN (${jobIds}) OR related_entity_id = '${service}'
+      OR description LIKE '%${run}%' OR description IN (SELECT 'Job ' || job_number || ' updated' FROM public.jobs WHERE customer_id = '${customer}');
+    DELETE FROM public.idempotency_keys k WHERE k.result->>'service_id' = '${service}'
+      OR EXISTS (SELECT 1 FROM (${jobIds}) j WHERE k.result::text LIKE '%' || j.id || '%');
     DELETE FROM public.job_applied_info WHERE job_id IN (${jobIds});
     DELETE FROM public.jobs WHERE customer_id = '${customer}';
     DELETE FROM public.application_services WHERE id IN ('${service}', '${plainService}');
@@ -135,6 +137,17 @@ test('admin: the service page locks the billing answer and saves the outside com
   const row = () => sql(`SELECT concat_ws('|', bills_customer, coalesce(outside_vendor_id::text, 'none')) FROM public.application_services WHERE id = '${service}';`);
   expect(row()).toBe(`t|${vendor}`);
 
+  // Cleared, it stays cleared through a reload; then back, for the jobs below.
+  await company.selectOption('');
+  await page.getByRole('button', { name: 'Save Changes' }).click();
+  await expect.poll(row).toBe('t|none');
+  await page.reload();
+  await expect(company).toBeEnabled();
+  await expect(company).toHaveValue('');
+  await company.selectOption(vendor);
+  await page.getByRole('button', { name: 'Save Changes' }).click();
+  await expect.poll(row).toBe(`t|${vendor}`);
+
   await page.goto('/application-services');
   await expect(page.getByRole('row').filter({ hasText: names.service })).toContainText(names.vendor);
 });
@@ -181,11 +194,11 @@ test('admin: a cleared vehicle and carrier rate stay cleared, and the screen say
   expect(savedRow(job)).toBe(`${rig}|none|${service}|true|${vendor}`);
 });
 
-test('admin: a failed look-up is an error with Try again, and a late reply refills nothing', async ({ page }) => {
+test('admin: a failed look-up is an error with Try again, and a late reply refills nothing, and the job still saves', async ({ page }) => {
   await asAdmin(page);
   await openNewJob(page);
   const isRigLookup = (url: URL) => url.pathname.endsWith('/rest/v1/application_services')
-    && url.searchParams.get('select')?.replaceAll(' ', '') === 'vehicle_id,is_active';
+    && url.searchParams.get('select')?.replaceAll(' ', '') === 'is_active,vehicle:vehicles(id,vehicle_name,status)';
   const failure = page.getByText(/^Couldn't check which vehicle goes with this service/);
 
   await page.route(isRigLookup, (route) => route.abort());
@@ -211,26 +224,36 @@ test('admin: a failed look-up is an error with Try again, and a late reply refil
   await expect(vehicle(page)).toHaveValue(rig);
   await expect(page.getByRole('button', { name: /^Save Job/ })).toBeEnabled();
   await expect(carrierRate(page)).toHaveValue('');
-});
+  await page.unroute(isRigLookup);
 
-test('admin: a prefilled vehicle retired meanwhile is caught on save', async ({ page }) => {
-  await asAdmin(page);
+  // Saving while the look-up is still failed: the job saves, and the database adds the vehicle as the note says.
+  await page.route(isRigLookup, (route) => route.abort());
   await openNewJob(page);
   await picker(page).selectOption(service);
-  await expect(carrierRate(page)).toHaveValue('15');
-  const before = sql(`SELECT count(*) FROM (${jobIds}) j;`);
+  await expect(failure).toBeVisible({ timeout: 30_000 });
+  const job = await save(page, /^Save Job/);
+  expect(savedRow(job)).toBe(`${rig}|none|${service}|true|${vendor}`);
+  await expect(vehicle(page)).toHaveValue(rig);
+});
+
+test('admin: a vehicle retired while the page was open is not filled in, and gets a warning when picked', async ({ page }) => {
+  await asAdmin(page);
+  await openNewJob(page);
   sql(`UPDATE public.vehicles SET status = 'inactive' WHERE id = '${rig}';`);
   try {
-    const caught = page.getByText(`${names.rig} is no longer active, so it was taken off this job. Nothing was saved. Pick another vehicle, or leave it empty, then save again.`);
-    const notYet = page.getByText('Checking the label-rate policy — try Save again in a moment.', { exact: true });
-    await expect(async () => {
-      if (await notYet.count() === 0) await page.getByRole('button', { name: /^Save Job/ }).click();
-      await expect(caught).toBeVisible({ timeout: 3000 });
-    }).toPass({ timeout: 30_000 });
+    await picker(page).selectOption(service);
+    await expect(page.getByText(`Outside company: ${names.vendor}`)).toBeVisible();
+    await expect(page.getByRole('button', { name: /^Save Job/ })).toBeEnabled();
     await expect(vehicle(page)).toHaveValue('');
-    await expect(vehicle(page).locator(`option[value="${rig}"]`)).toHaveCount(0);
-    expect(sql(`SELECT count(*) FROM (${jobIds}) j;`)).toBe(before);
-    await page.screenshot({ path: test.info().outputPath('retired.png') });
+    await expect(page.getByText(/^Saving will put/)).toHaveCount(0);
+
+    // The page's own list is older, so it still offers the vehicle.
+    await vehicle(page).selectOption(rig);
+    const warning = page.getByText(`${names.rig} is no longer active. Pick another vehicle, or save with it if that is right.`);
+    await expect(warning).toBeVisible();
+    await page.locator('#job-details').screenshot({ path: test.info().outputPath('retired.png') });
+    await vehicle(page).selectOption('');
+    await expect(warning).toHaveCount(0);
     const job = await save(page, /^Save Job/);
     expect(savedRow(job)).toBe(`none|none|${service}|true|${vendor}`);
   } finally {

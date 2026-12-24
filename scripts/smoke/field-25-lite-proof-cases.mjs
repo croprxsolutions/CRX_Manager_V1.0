@@ -921,14 +921,16 @@ export async function prove({ H, say, CASES, SQL, HASH, CANDIDATE, REVERSE, spaw
     delete_invoices: 'writer', end_field_job_unsprayed: 'writer', reverse_application_record: 'writer, blend tickets',
     reverse_blend_ticket_approval: 'writer, blend tickets', save_field_app_split_invoice: 'writer',
     transfer_invoice_to_job: 'writer', transfer_job_to_invoice: 'writer; refuses batch jobs', void_invoice: 'writer', void_invoice_group: 'writer' };
-  // Reads them only once 20270503090000 is on top.
-  if (val("SELECT to_regprocedure('public._field_job_billed_plan(uuid)') IS NOT NULL;") === 't') EXEMPT.correct_field_load = 'asks only whether a pass is filed';
   const reading = val(`WITH RECURSIVE f AS (SELECT oid, proname::text, prosrc, has_function_privilege('authenticated',oid,'EXECUTE') AS signed_in FROM pg_proc
       WHERE pronamespace='public'::regnamespace AND prorettype<>'trigger'::regtype),
     r AS (SELECT oid, proname, signed_in, prosrc ~ 'being_corrected' AS marked FROM f WHERE prosrc ~ 'application_records'
       UNION SELECT f.oid, f.proname, f.signed_in, f.prosrc ~ 'being_corrected' FROM r JOIN f ON NOT r.signed_in AND f.oid<>r.oid AND f.prosrc ~ ('\\m'||r.proname||'\\s*\\('))
     SELECT jsonb_build_object('unmarked',COALESCE(jsonb_agg(DISTINCT proname) FILTER (WHERE signed_in AND NOT marked),'[]'),'marked',COALESCE(jsonb_agg(DISTINCT proname) FILTER (WHERE signed_in AND marked),'[]')) FROM r;`);
   const readingNow = JSON.parse(reading);
+  // 20270503090000's, when it is applied on top: the tank fix joins them once, to ask whether a pass is filed. Any other read, or any other
+  // column of the record, is not covered.
+  const filedCheck = `regexp_count(prosrc,'application_records')=1 AND regexp_count(prosrc,'\\mar\\.')=3 AND prosrc ~ ${q(String.raw`JOIN public\.application_records ar ON ar\.source_type='job' AND ar\.source_id=c\.job_id\s+JOIN public\.job_applied_records r ON r\.id=ar\.job_applied_record_id `)}`;
+  if (val(`SELECT EXISTS (SELECT 1 FROM pg_proc WHERE oid='public.correct_field_load(uuid,uuid,text,jsonb,text)'::regprocedure AND ${filedCheck});`) === 't') EXEMPT.correct_field_load = 'asks only whether a pass is filed';
   const unlisted = readingNow.unmarked.filter((x) => !(x in EXEMPT)); const staleExempt = Object.keys(EXEMPT).filter((x) => !readingNow.unmarked.includes(x));
   caseResult(39, 'Every signed-in database function that reads filed spray records, directly or through a helper, returns the mark or is exempt with a reason',
     'unlisted none; stale exemptions none', `unlisted ${unlisted.join(',') || 'none'}; stale exemptions ${staleExempt.join(',') || 'none'}; marked ${readingNow.marked.join(',')}`,

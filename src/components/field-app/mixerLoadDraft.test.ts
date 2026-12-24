@@ -265,6 +265,23 @@ describe('proposeRows', () => {
   });
 });
 
+describe('acres opened again after the office closed them (20270503090000)', () => {
+  // 15 acres planned at 32 fl oz, 10 sprayed. The database gives 0 left while the office's closure of 5 counts, and 5 once it does not.
+  const mixable = (acres_left: number, rig_last_load: MixableJob['rig_last_load'] = null) => ({
+    job_id: 'job-1', job_number: 'J1', acres_left, rig_last_load } as MixableJob);
+  const hint = (job: MixableJob) => proposeRows([job], [line()], warehouses).rows.map((row) => row.plan_hint);
+
+  it('the plan beside the amount box follows the acres left, for a first tank and a next one', () => {
+    const input: MixInput = { product_id: 'p-1', product_name: 'Herbicide', rate_per_acre: 32, rate_unit: 'fl oz/ac', amount: 320, unit: 'fl oz',
+      originating_job_id: 'job-1', originating_job_chemical_id: 'line-1' } as MixInput;
+    const last = { load_id: 'load-1', confirmed_at: TANK, current_revision_id: 'rev-1', revisions: [{ revision_id: 'rev-1', inputs: [input] }] } as unknown as MixableJob['rig_last_load'];
+    for (const load of [null, last]) {
+      expect(hint(mixable(0, load))).toEqual([null]);
+      expect(hint(mixable(5, load))).toEqual(['Plan: 32 fl oz/ac × 5 ac = 160 fl oz']);
+    }
+  });
+});
+
 describe('planFingerprint', () => {
   it('changes when the office adds, removes or re-saves a line, not when the order of reading changes (Luna HIGH)', () => {
     const plan = [line(), line({ id: 'line-2' })];

@@ -7,9 +7,9 @@
 -- switch was on by then.
 -- KEPT: every closure, correction and lot. An open correction's list loses its billed_from entry, so it finishes by the earlier
 -- comparison; a finished one keeps both lists, so its answer stays the one first given.
--- TO APPLY 20270503090000 AGAIN: this file leaves its row in supabase_migrations.schema_migrations, and a replay skips a version
--- recorded there. Take out the row with version 20270503090000 first, or give the migration a new version.
--- Run it before field-billing-before-invoices-reverse.sql, field-billing-preview-reverse.sql and field-25-lite-reverse.sql.
+-- It takes the migration's own row out of the ledger, so the migration can be applied again and the undo of an earlier one can go on.
+-- Run it before field-job-invoices-reverse.sql (when 20270503010000 is applied; that one refuses while a later migration is listed),
+-- field-billing-before-invoices-reverse.sql, field-billing-preview-reverse.sql and field-25-lite-reverse.sql.
 -- Run as the migration owner (postgres). The file is its own transaction.
 
 BEGIN;
@@ -184,5 +184,7 @@ BEGIN
   END IF;
 END
 $reverse_postflight$;
+
+DELETE FROM supabase_migrations.schema_migrations WHERE version = '20270503090000' OR name = '20270503090000_field_before_stock_switch';
 
 COMMIT;

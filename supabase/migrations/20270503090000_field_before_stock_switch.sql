@@ -4,7 +4,8 @@
 --   B1. A completed batch job keeps what it bills from when the job is saved again.
 --   B2. A sprayed tank of a closed job keeps at least one product when it is corrected.
 --   B3. "Usage changed" also shows when a correction changes what any payer is billed from.
---   B4. A field's acres left, on the job screen, the crew phone and the mixer, no longer take off a closure a later pass save reopened.
+--   B4. A field's acres left, on the job screen, the crew phone and the mixer, no longer take off a closure that no longer counts at
+--       close.
 --   B5. A pass whose rate cannot be worked out is listed as not compared with the label maximum.
 --   B6. A repeated lot save does not answer "saved" once a correction has filed the record again.
 --   B7. Lot Trace names an archived lot's field by the name it was archived with, and tells same-named fields apart.
@@ -580,7 +581,8 @@ $function$;
 
 -- ---------------------------------------------------------------------------------------------------------------
 -- B4. Acres left. Body of 20270418030000; one subquery differs. The job screen and the crew phone both read this. When a closure
---     counts is unchanged: any later save of a pass that reports acres left opens them again, and the office closes them again.
+--     counts is unchanged, and is close's own rule: the field's last pass by spray time decides. When that pass reports acres left and
+--     was saved after the closure, the acres are open again, and the office closes them again. An earlier pass opens nothing.
 --     The mixer's job list (body of 20270417120000) takes the same test, so it proposes product for the acres that are left.
 -- ---------------------------------------------------------------------------------------------------------------
 CREATE OR REPLACE FUNCTION public.get_field_job_work(p_job_id uuid)

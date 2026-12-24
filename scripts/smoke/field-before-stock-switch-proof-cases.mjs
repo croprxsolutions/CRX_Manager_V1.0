@@ -492,13 +492,14 @@ export async function prove({ H, say, CASES, CANDIDATE }) {
 
   // --- Two real sessions: the first holds its locks for a moment, the second must wait ---------------------------------
   function sessions(name) {
-    const session = (n, statement, hold) => {
+    const session = (n, statement, hold, { between = '', then = null, raw = null } = {}) => {
       const child = spawn('docker', ['exec', '-i', NAME, 'psql', '-U', 'postgres', '-d', 'postgres', '-X', '-q', '-A', '-t', '-v', 'ON_ERROR_STOP=1'], { stdio: ['pipe', 'ignore', 'pipe'] });
       let err = ''; child.stderr.setEncoding('utf8'); child.stderr.on('data', (x) => { err += x; });
-      child.stdin.end(`BEGIN; SELECT set_config('request.jwt.claims','{"sub":"${ADMIN}","role":"authenticated"}',true); SELECT set_config('application_name','sg-${name}-${n}',true);
-        DO $race$ DECLARE r jsonb; BEGIN SET LOCAL ROLE authenticated; SELECT ${statement} INTO r; RESET ROLE; RAISE NOTICE 'RACE|ok|'; EXCEPTION WHEN OTHERS THEN RAISE NOTICE 'RACE|error|%',SQLERRM; END $race$;
+      const ask = (s) => `DO $race$ DECLARE r jsonb; BEGIN SET LOCAL ROLE authenticated; SELECT ${s} INTO r; RESET ROLE; RAISE NOTICE 'RACE|ok|'; EXCEPTION WHEN OTHERS THEN RAISE NOTICE 'RACE|error|%',SQLERRM; END $race$;`;
+      child.stdin.end(raw ? `${raw} DO $race$ BEGIN RAISE NOTICE 'RACE|ok|'; END $race$;` : `BEGIN; SELECT set_config('request.jwt.claims','{"sub":"${ADMIN}","role":"authenticated"}',true); SELECT set_config('application_name','sg-${name}-${n}',false);
+        ${ask(statement)} ${between} ${then ? ask(then) : ''}
         ${hold ? 'SELECT pg_sleep(4);' : ''} COMMIT;`);
-      return new Promise((resolve, reject) => { child.once('error', reject); child.once('close', () => resolve(code((err.match(/RACE\|([^\r\n]*)/)?.[1] ?? err).replace(/\|$/, '|')))); });
+      return new Promise((resolve, reject) => { child.once('error', reject); child.once('close', () => resolve([...err.matchAll(/RACE\|([^\r\n]*)/g)].map((m) => code(m[1])).join(' ') || code(err))); });
     };
     const seen = async (n, what) => { for (let i = 0; i < 400; i += 1) {
       if (val(`SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE application_name='sg-${name}-${n}' AND ${what});`) === 't') return true;
@@ -627,7 +628,20 @@ export async function prove({ H, say, CASES, CANDIDATE }) {
   runRules('undone', 0);
   const ordinaryUndone = ordinary();
   same('ORD.undone', 'An ordinary job after the undo', ordinaryBefore.summary, ordinaryUndone.summary);
-  psql(`DELETE FROM supabase_migrations.schema_migrations WHERE version='${CANDIDATE.slice(0, 14)}';`);
   const reapplied = applyAsOneMessage(file, { allowFailure: true });
   same('REAPPLY', 'It applies again after the undo', '0', String(reapplied.status));
+  // The other order: the undo has taken its lock and rewritten the functions, not yet committed, when a session that has already started
+  // one correction starts another. Its insert waits for the undo before it reads the lists, so it keeps the earlier list.
+  const Y = closedJob({ split }); const Z = closedJob({ split }); const late = sessions('late');
+  const startOf = (J) => `public.start_field_job_correction('${J.job}'::uuid,'proof correction','start-${nid()}')`;
+  const text = lf(path.join(ROOT, 'scripts', 'smoke', 'field-before-stock-switch-reverse.sql')).replace(/\nCOMMIT;\s*$/, "\nSELECT pg_sleep(4);\nCOMMIT;\n"); assert.ok(text.includes('pg_sleep(4)'), 'the undo has no last COMMIT');
+  // Started through a client that is already connected and warm.
+  const warm = late.session(2, startOf(Y.J), false, { between: "SELECT pg_sleep(3); COMMIT; BEGIN; SELECT set_config('request.jwt.claims','{\"sub\":\"" + ADMIN + "\",\"role\":\"authenticated\"}',true);", then: startOf(Z.J) });
+  assert.ok(await late.seen(2, "wait_event='PgSleep'"), 'late: the warm session did not reach its pause');
+  await new Promise((r) => { setTimeout(r, 1200); });
+  const last = late.session(1, null, false, { raw: `SELECT set_config('application_name','sg-late-1',false);${text}` });
+  const waited = await late.seen(2, "wait_event_type='Lock'"); const [lastDone, both] = [await last, await warm];
+  const kept = val(`SELECT count(*) FROM public.field_job_corrections c WHERE c.job_id IN ('${Y.J.job}','${Z.J.job}') AND c.field_acres_before::text LIKE '%billed_from%';`);
+  const ends = [Y, Z].map((x) => call(ADMIN, finishExpr(x.J, val(`SELECT id FROM public.field_job_corrections WHERE job_id='${x.J.job}' AND closed_at IS NULL;`)), 'finish').usage_changed);
+  same('RACE.late', 'A correction started before the undo begins and one started while it holds its lock, by one session', 'undo ok, starts ok ok, second waited true, kept lists 0, usage changed false,false', `undo ${lastDone}, starts ${both}, second waited ${waited}, kept lists ${kept}, usage changed ${ends}`);
 }

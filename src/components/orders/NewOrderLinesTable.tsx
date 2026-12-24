@@ -37,7 +37,7 @@ function LineRow({ item, n, notesOpen, onOpenNotes, ...p }: RowProps) {
       <td className={`${TD} pt-4 text-sm text-secondary tabular-nums`}>{n}</td>
       <td className={`${TD} min-w-0`}>
         <p className="truncate text-sm font-medium text-nav-dark" title={item.product_name}>{item.product_name}</p>
-        <ProductSubline item={item} product={p.productFor(item.product_id)} stock={p.stockFor(item.product_id)} />
+        <ProductSubline product={p.productFor(item.product_id)} stock={p.stockFor(item.product_id)} />
         {!p.priceLater && !notesOpen && <NoteButton item={item} onOpen={onOpenNotes} />}
       </td>
       <td className={TD}><QuantityBox item={item} updateItem={p.updateItem} describedBy={notice?.id} /></td>

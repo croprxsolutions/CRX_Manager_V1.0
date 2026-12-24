@@ -1,11 +1,10 @@
-// T1.6 after the outside review, round 1: the booking opened in a new tab, the duplicate check on return, the Create
-// confirm, Use feedback, the stock unit, the hidden starting line, the bar count and a missing tier price. Fake data only.
+// T1.6 after the outside reviews: no line control opens a booking, Use feedback kept on the line (also across a
+// table/cards switch), the stock unit, the hidden starting line, the bar count and a missing tier price. Fake data only.
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { act, render, screen, fireEvent, waitFor, within } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { IDBFactory } from 'fake-indexeddb';
 import NewOrder from './NewOrder';
-import { buildDirectArgs } from '../lib/newOrderIntent';
 
 const H = vi.hoisted(() => {
   const products = [
@@ -105,20 +104,32 @@ function renderPage(items: unknown[], customerId = 'cust-1') {
   } }));
   return render(<MemoryRouter initialEntries={['/orders/new']}><NewOrder /></MemoryRouter>);
 }
+// A width that can change while the page is open: the media-query listeners hear it, as in a browser.
+const widthListeners = new Set<() => void>();
+let width = 1280;
 const atWidth = (w: number) => {
+  width = w;
   window.matchMedia = ((query: string) => ({
-    matches: w <= Number(/max-width:\s*(\d+)px/.exec(query)?.[1] ?? Infinity), media: query,
-    addEventListener: () => {}, removeEventListener: () => {}, addListener: () => {}, removeListener: () => {},
+    get matches() { return width <= Number(/max-width:\s*(\d+)px/.exec(query)?.[1] ?? Infinity); }, media: query,
+    addEventListener: (_e: string, fn: () => void) => widthListeners.add(fn), removeEventListener: (_e: string, fn: () => void) => widthListeners.delete(fn),
+    addListener: (fn: () => void) => widthListeners.add(fn), removeListener: (fn: () => void) => widthListeners.delete(fn),
   })) as unknown as typeof window.matchMedia;
 };
+const resizeTo = (w: number) => act(() => { width = w; widthListeners.forEach((fn) => fn()); });
+const deferred = <T,>() => {
+  let resolve!: (v: T) => void;
+  let reject!: (e: unknown) => void;
+  const promise = new Promise<T>((res, rej) => { resolve = res; reject = rej; });
+  return { promise, resolve, reject };
+};
+const quoted = { quote_id: 'q-9', quote_number: 'Q-1900', quote_item_id: 'qi9', price_cents: 500, unit_size: 'gal', comparable: true, not_comparable_reason: null };
+const NOT_CHANGED = 'The price was not changed. Press Use again.';
+const CHANGED = 'The quote changed. Check the new price.';
+const priceBox = () => screen.getByRole('spinbutton', { name: 'Price per unit' });
 const creates = () => H.calls.filter((c) => c.name.startsWith('create_'));
 const createButton = () => screen.getAllByRole('button', { name: 'Create Order' })[0];
-const OPENED = 'Opened Q-1042 in a new tab. If you ordered Atrazine 4L there, remove this line so it is not ordered twice.';
-const pressBookingButton = async () => {
-  fireEvent.click(await screen.findByRole('button', { name: 'Create an order for Atrazine 4L from booking Q-1042 (opens in a new tab)' }, { timeout: 3000 }));
-};
 
-describe('NewOrder after the outside review, round 1 (T1.6)', () => {
+describe('NewOrder after the outside reviews (T1.6)', () => {
   beforeEach(() => {
     H.toast.mockReset();
     H.navigate.mockReset();
@@ -130,6 +141,7 @@ describe('NewOrder after the outside review, round 1 (T1.6)', () => {
     H.recent.items = [];
     H.recent.reads = 0;
     H.open.mockReset();
+    widthListeners.clear();
     vi.spyOn(window, 'open').mockImplementation(H.open as unknown as typeof window.open);
     localStorage.clear();
     sessionStorage.clear();
@@ -140,109 +152,79 @@ describe('NewOrder after the outside review, round 1 (T1.6)', () => {
     vi.restoreAllMocks();
   });
 
-  // HIGH, item 1.
-  it.each([1280, 390])('at %i: the booking button leaves a lasting instruction with Remove line, and the button stays', async (w) => {
+  // HIGH x3 (second outside review): the per-line booking button is gone; the blue notice is information only.
+  it.each([1280, 390])('at %i: the blue notice only says the booking; no control on the line opens a tab', async (w) => {
     atWidth(w);
     renderPage([line(), glyLine]);
-    await pressBookingButton();
-    expect(H.open).toHaveBeenCalledWith('/quotes/quote-1?draw=1', '_blank', 'noopener');
-    expect(await screen.findByText(OPENED)).toBeInTheDocument();
-    expect(screen.queryByText(/This product is on booking/)).toBeNull();
-    expect(screen.getByRole('button', { name: 'Create an order for Atrazine 4L from booking Q-1042 (opens in a new tab)' })).toBeInTheDocument();
-    const remove = screen.getByRole('button', { name: 'Remove Atrazine 4L from this order' });
-    expect(remove).toHaveTextContent('Remove line');
-    fireEvent.click(remove);
-    await waitFor(() => expect(screen.queryByText(OPENED)).toBeNull());
-    expect(screen.queryAllByRole('spinbutton', { name: 'Quantity' })).toHaveLength(1);
-  });
-
-  it('the opened state wins over the quote note', async () => {
-    H.lookup.mockResolvedValue({ quote_id: 'quote-1', quote_number: 'Q-1042', quote_item_id: 'qi1', price_cents: 500, unit_size: 'gal', comparable: true, not_comparable_reason: null });
-    renderPage([line(), glyLine]);
-    await screen.findByText('On booking Q-1042 at $5.00; this line $5.45', undefined, { timeout: 3000 });
-    await pressBookingButton();
-    expect(await screen.findByText(OPENED)).toBeInTheDocument();
-    expect(screen.queryByText(/On booking Q-1042 at/)).toBeNull();
-  });
-
-  // HIGH, item 2.
-  it.each(['visibilitychange', 'focus'])('the duplicate check runs again on %s and names the product ordered meanwhile', async (event) => {
-    renderPage([line(), glyLine]);
-    await waitFor(() => expect(H.recent.reads).toBe(1), { timeout: 3000 });
-    expect(screen.queryByText(/possible duplicate/)).toBeNull();
-    H.recent.orders = [{ id: 'ord-0' }];
-    H.recent.items = [{ product_id: 'p-atr' }];
-    await act(async () => {
-      if (event === 'focus') window.dispatchEvent(new Event('focus'));
-      else document.dispatchEvent(new Event('visibilitychange'));
-    });
-    expect(await screen.findByText('This customer ordered Atrazine 4L in the last 2 days — possible duplicate.', undefined, { timeout: 3000 })).toBeInTheDocument();
-  });
-
-  // HIGH, item 3.
-  it('the bar says a line was opened on a booking, and stops when the line is removed', async () => {
-    renderPage([line(), glyLine]);
-    await pressBookingButton();
-    expect(await screen.findByText('1 line was opened on a booking: remove it if you ordered it there.')).toBeInTheDocument();
-    fireEvent.click(screen.getByRole('button', { name: 'Remove Atrazine 4L from this order' }));
-    await waitFor(() => expect(screen.queryByText(/opened on a booking/)).toBeNull());
-  });
-
-  // HIGH, item 4.
-  it('Create with an opened line: one confirm, nothing sent; Remove the line removes it and the next Create has no confirm', async () => {
-    renderPage([line(), glyLine]);
-    await pressBookingButton();
-    await waitFor(() => expect(createButton()).toBeEnabled(), { timeout: 3000 });
-    fireEvent.click(createButton());
-    const dialog = await screen.findByRole('alertdialog', { name: 'Order it here as well?' });
-    expect(dialog).toHaveTextContent('Atrazine 4L was opened on Q-1042. Order it here as well?');
-    await waitFor(() => expect(within(dialog).getByRole('button', { name: 'Remove the line' })).toHaveFocus());
-    expect(creates()).toHaveLength(0);
-    fireEvent.click(within(dialog).getByRole('button', { name: 'Remove the line' }));
-    await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
-    expect(screen.queryAllByRole('spinbutton', { name: 'Quantity' })).toHaveLength(1);
-    expect(creates()).toHaveLength(0);
-    fireEvent.click(createButton());
-    await waitFor(() => expect(creates()).toHaveLength(1), { timeout: 3000 });
-    expect(screen.queryByRole('alertdialog', { name: 'Order it here as well?' })).toBeNull();
-  });
-
-  it('Order it here too sends the create once, with what an unwrapped Create sends', async () => {
-    renderPage([line(), glyLine]);
-    await pressBookingButton();
-    await waitFor(() => expect(createButton()).toBeEnabled(), { timeout: 3000 });
-    fireEvent.click(createButton());
-    const dialog = await screen.findByRole('alertdialog', { name: 'Order it here as well?' });
-    fireEvent.click(within(dialog).getByRole('button', { name: 'Order it here too' }));
-    await waitFor(() => expect(creates()).toHaveLength(1), { timeout: 3000 });
-    const { p_idempotency_key: key, ...sent } = creates()[0].args as Record<string, unknown>;
-    expect(key).toEqual(expect.any(String));
-    const today = buildDirectArgs({ customerId: 'cust-1', orderDate: '2026-12-23', orderName: '', notes: '', customerPoNumber: '', salesmanId: 'rep-1', items: [line(), glyLine] }, 'u1');
-    expect(JSON.parse(JSON.stringify(sent))).toEqual(JSON.parse(JSON.stringify(today)));
-  });
-
-  it('Esc on the confirm sends nothing and removes nothing; focus goes back to Create', async () => {
-    renderPage([line(), glyLine]);
-    await pressBookingButton();
-    await waitFor(() => expect(createButton()).toBeEnabled(), { timeout: 3000 });
-    createButton().focus(); // a real click focuses the button
-    fireEvent.click(createButton());
-    const dialog = await screen.findByRole('alertdialog', { name: 'Order it here as well?' });
-    fireEvent.keyDown(dialog, { key: 'Escape' });
-    await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
-    await waitFor(() => expect(createButton()).toHaveFocus());
-    expect(screen.queryAllByRole('spinbutton', { name: 'Quantity' })).toHaveLength(2);
-    expect(creates()).toHaveLength(0);
-  });
-
-  it('a Create with no opened line runs at once', async () => {
-    renderPage([line(), glyLine]);
-    await waitFor(() => expect(createButton()).toBeEnabled(), { timeout: 3000 });
+    const note = await screen.findByText((_t, el) => el?.getAttribute('role') === 'status' && /^This product is on open booking Q-1042\.$/.test(el.textContent ?? ''), undefined, { timeout: 3000 });
+    expect(within(note).queryByRole('button')).toBeNull();
+    expect(screen.queryByRole('button', { name: /Create an order for|Create order from/ })).toBeNull();
+    expect(screen.queryByText(/Order it from the booking/)).toBeNull();
     fireEvent.click(createButton());
     await waitFor(() => expect(creates()).toHaveLength(1), { timeout: 3000 });
     expect(screen.queryByRole('alertdialog')).toBeNull();
+    expect(H.open).not.toHaveBeenCalled(); // the page-top banner from another PR keeps its own draw button
   });
 
+  it('a booked line whose price differs shows the plain quote note with Use only', async () => {
+    H.lookup.mockResolvedValue({ ...quoted, quote_id: 'quote-1', quote_number: 'Q-1042' });
+    renderPage([line()]);
+    const use = await screen.findByRole('button', { name: 'Use the quoted $5.00 for Atrazine 4L' }, { timeout: 3000 });
+    const note = use.closest('[role="status"]') as HTMLElement;
+    expect(within(note).getAllByRole('button')).toEqual([use]);
+    expect(note).not.toHaveTextContent(/On booking|Order from the booking/);
+  });
+
+  // MED 3a (raised twice): a Use press whose note goes away before the answer (table <-> cards at 1024) is never silent.
+  it.each([[1280, 900], [900, 1280]])('Use at %i, the layout switches to %i before the answer: the line says so, the price is kept', async (from, to) => {
+    atWidth(from);
+    H.bookings = [];
+    H.lookup.mockResolvedValue(quoted);
+    renderPage([line()]);
+    const use = await screen.findByRole('button', { name: 'Use the quoted $5.00 for Atrazine 4L' }, { timeout: 3000 });
+    const answer = deferred<unknown>();
+    H.lookup.mockImplementationOnce(() => answer.promise);
+    fireEvent.click(use);
+    await resizeTo(to);
+    await act(async () => { answer.resolve(quoted); });
+    expect(await screen.findByText(NOT_CHANGED)).toBeInTheDocument();
+    expect(priceBox()).toHaveValue(5.45);
+    expect(screen.getByRole('button', { name: 'Use the quoted $5.00 for Atrazine 4L' })).toBeEnabled();
+  });
+
+  it('a failed check after the layout switched says so beside the Use button of the new layout (S-3)', async () => {
+    atWidth(1280);
+    H.bookings = [];
+    H.lookup.mockResolvedValue(quoted);
+    renderPage([line()]);
+    const use = await screen.findByRole('button', { name: 'Use the quoted $5.00 for Atrazine 4L' }, { timeout: 3000 });
+    const answer = deferred<unknown>();
+    H.lookup.mockImplementationOnce(() => answer.promise);
+    fireEvent.click(use);
+    await resizeTo(900);
+    await act(async () => { answer.reject(new Error('fake outage')); });
+    expect(await screen.findByText("Couldn't check the quote. Try again.")).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Use the quoted $5.00 for Atrazine 4L' })).toBeEnabled();
+  });
+
+  // LOW 3b: a kept message is cleared on the first change of the line's price, quantity or unit.
+  it.each([
+    ['quantity', () => fireEvent.change(screen.getByRole('spinbutton', { name: 'Quantity' }), { target: { value: '11' } }), () => fireEvent.change(screen.getByRole('spinbutton', { name: 'Quantity' }), { target: { value: '10' } })],
+    ['price', () => fireEvent.change(priceBox(), { target: { value: '5.5' } }), () => fireEvent.change(priceBox(), { target: { value: '5.45' } })],
+  ])('a kept Use message is cleared by a %s change and does not come back when it is changed back', async (_what, change, back) => {
+    H.bookings = [];
+    H.lookup.mockResolvedValue(quoted);
+    renderPage([line()]);
+    const use = await screen.findByRole('button', { name: 'Use the quoted $5.00 for Atrazine 4L' }, { timeout: 3000 });
+    H.lookup.mockResolvedValue(null);
+    fireEvent.click(use);
+    expect(await screen.findByText(CHANGED)).toBeInTheDocument();
+    change();
+    await waitFor(() => expect(screen.queryByText(CHANGED)).toBeNull());
+    back();
+    await act(async () => {});
+    expect(screen.queryByText(CHANGED)).toBeNull();
+  });
   // MED: Use feedback lost.
   it('a Use press whose fresh answer leaves no note still says the quote changed, until the price changes', async () => {
     H.bookings = [];

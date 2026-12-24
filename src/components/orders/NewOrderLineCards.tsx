@@ -41,7 +41,7 @@ function LineCard({ item, n, notesOpen, onOpenNotes, ...p }: NewOrderLinesProps 
       <div className="flex items-start gap-2">
         <div className="min-w-0 flex-1">
           <h3 className="break-words text-sm font-semibold text-nav-dark">{n}. {item.product_name}</h3>
-          <ProductSubline item={item} product={p.productFor(item.product_id)} stock={p.stockFor(item.product_id)} />
+          <ProductSubline product={p.productFor(item.product_id)} stock={p.stockFor(item.product_id)} />
         </div>
         <RemoveButton item={item} removeItem={p.removeItem} />
       </div>

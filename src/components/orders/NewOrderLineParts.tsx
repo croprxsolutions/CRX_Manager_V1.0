@@ -50,7 +50,7 @@ const ICON_BUTTON = 'inline-flex h-11 w-11 lg:h-10 lg:w-10 shrink-0 items-center
  * "Manufacturer · 300 gal in stock": one line, the full maker in the title; then the shared exact-SKU details. The
  * count is in the product's own stock unit, never the line's editable unit size; no stock unit shows the number alone.
  */
-export function ProductSubline({ product, stock }: { item: NewOrderLine; product: Product | undefined; stock: number | undefined }) {
+export function ProductSubline({ product, stock }: { product: Product | undefined; stock: number | undefined }) {
   const maker = product?.manufacturer?.trim() ?? '';
   const unit = product?.inventory_unit?.trim();
   const stockText = stock === undefined ? '' : ` · ${stock.toLocaleString()}${unit ? ` ${unit}` : ''} in stock`;

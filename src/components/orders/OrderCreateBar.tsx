@@ -20,8 +20,6 @@ interface OrderCreateBarProps {
   productCount?: number;
   /** T1.6: picked lines with no quantity, which the request leaves out: "· 1 without a quantity will not be ordered". */
   unorderedCount?: number;
-  /** T1.6: "1 line was opened on a booking: remove it if you ordered it there." */
-  openedNote?: string;
   /** T1.6: the order's profit, for an admin; left out when not passed. */
   profitDollars?: number;
 }
@@ -72,27 +70,16 @@ function BottomBar({ total, profit, button, stack }: { total: ReactNode; profit:
  * New Order's running total beside its Create Order button, kept on screen like the Quote
  * Builder's bars. Display only: the total is the page's own computed value.
  */
-/** The total column: "Order total · N products", the total, and the quote and opened-booking lines. */
-function summary({ totalDollars, priceLater, placement, quoteNote, productCount, unorderedCount, openedNote }: OrderCreateBarProps): ReactNode {
-  const opened = openedNote && <span className="text-xs font-medium text-amber-800">{openedNote}</span>;
-  const column = `flex flex-col ${placement === 'bottom' ? 'min-w-0 flex-1' : 'items-end'}`;
-  // Field staff see no total, but the opened-booking line still shows.
-  if (totalDollars === null) return opened ? <div className={column} aria-live="polite">{opened}</div> : null;
-  return (
-    <div className={column} aria-live="polite">
+export default function OrderCreateBar({ totalDollars, priceLater, saving, onCreate, pendingPrevious = false, onFinishPrevious, placement, quoteNote, productCount, unorderedCount, profitDollars }: OrderCreateBarProps) {
+  const total = totalDollars === null ? null : (
+    <div className={`flex flex-col ${placement === 'bottom' ? 'min-w-0 flex-1' : 'items-end'}`} aria-live="polite">
       <span className="text-xs text-secondary"><span>Order total</span><ProductCount count={productCount} unordered={unorderedCount} /></span>
       <span className="font-mono text-lg font-semibold leading-tight text-nav-dark tabular-nums">
         {priceLater ? 'Priced later' : fmtUsd(totalDollars)}
       </span>
       {quoteNote && <span className="text-xs text-amber-800">{quoteNote}</span>}
-      {opened}
     </div>
   );
-}
-
-export default function OrderCreateBar(props: OrderCreateBarProps) {
-  const { totalDollars, priceLater, saving, onCreate, pendingPrevious = false, onFinishPrevious, placement, unorderedCount, openedNote, profitDollars } = props;
-  const total = summary(props);
   const profit = totalDollars === null || priceLater || profitDollars === undefined ? null : <Profit dollars={profitDollars} placement={placement} />;
   const button = (
     <>
@@ -120,7 +107,7 @@ export default function OrderCreateBar(props: OrderCreateBarProps) {
   if (placement === 'bottom') {
     // Phone: sticky above MobileBottomNav (min-h-11 + 1px border + safe area); -mx-4 undoes AppLayout main p-4.
     // It sits in the page flow, so it never covers the last content. Same bar as the Quote Builder's.
-    return <BottomBar total={total} profit={profit} button={button} stack={!!openedNote || (unorderedCount ?? 0) > 0} />;
+    return <BottomBar total={total} profit={profit} button={button} stack={!!unorderedCount} />;
   }
   return (
     <div className="flex items-center gap-4">

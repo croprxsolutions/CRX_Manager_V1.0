@@ -63,7 +63,6 @@ import { fetchAllRows } from '../lib/pagedRead';
 import { fetchOpenBookings, type OpenBooking } from '../lib/openBookings';
 import { bookingForProduct } from '../lib/bookingLines';
 import { useLineNotices } from '../components/orders/useLineNotices';
-import { useReturnTick } from '../hooks/useReturnTick';
 import { validateInventoryPositionShape } from '../lib/inventoryPositionValidator';
 import { exactRound2, getQuoteTierPrice, isTierPriceMissing, pricedLine } from '../lib/quoteCalc';
 import { inventoryPositionByProduct } from '../lib/inventoryPositionLookup';
@@ -480,7 +479,6 @@ export default function NewOrder() {
   const selectedProductKey = [...new Set(items.map((item) => item.product_id).filter(Boolean))]
     .sort()
     .join(',');
-  const returnTick = useReturnTick(); // Coming back to this tab checks again (T1.6: a booking ordered in another tab).
   useEffect(() => {
     if (!customerId || !selectedProductKey) {
       setDuplicateProductNames([]);
@@ -530,7 +528,7 @@ export default function NewOrder() {
       cancelled = true;
       window.clearTimeout(timer);
     };
-  }, [customerId, products, selectedProductKey, returnTick]);
+  }, [customerId, products, selectedProductKey]);
 
   // Removing the last line starts the list over (T1.6): the empty state shows and a wrong first pick is never stuck.
   // From the latest list, so a Use answer in the same batch is kept (R2-2).
@@ -1058,7 +1056,7 @@ export default function NewOrder() {
   // The booking a product's line is on, by one rule for the line's notice and the picker's tag (the newest line's unit).
   const bookingForLine = (productId: string, unitSize = pickedItems.filter((i) => i.product_id === productId).pop()?.unit_size ?? null) =>
     bookingForProduct(openBookings, productId, quoteFor({ productId, unitSize })?.quote_id);
-  const lineNotices = useLineNotices({ lines: pickedItems, quoteFor, recheck: recheckQuote, bookingFor: bookingForLine, customerId, priceLater, saving, typePrice, removeItem, onCreate: handleSave });
+  const lineNotices = useLineNotices({ lines: pickedItems, quoteFor, recheck: recheckQuote, bookingFor: bookingForLine, customerId, priceLater, saving, typePrice });
   // Order totals
   const validItems = items.filter((i) => i.product_id && i.quantity > 0);
   // Summed in whole cents: each line is already exact to the cent.
@@ -1135,7 +1133,7 @@ export default function NewOrder() {
             </div>
           )}
           {!isPhone && (
-            <OrderCreateBar placement="inline" totalDollars={createBarTotal} priceLater={priceLater} saving={saving} onCreate={lineNotices.createPress} pendingPrevious={showPrevious} onFinishPrevious={handleFinishPrevious} quoteNote={quoteNote} productCount={validItems.length} unorderedCount={pickedItems.length - validItems.length} openedNote={lineNotices.barNote} profitDollars={isAdmin ? orderProfit : undefined} />
+            <OrderCreateBar placement="inline" totalDollars={createBarTotal} priceLater={priceLater} saving={saving} onCreate={handleSave} pendingPrevious={showPrevious} onFinishPrevious={handleFinishPrevious} quoteNote={quoteNote} productCount={validItems.length} unorderedCount={pickedItems.length - validItems.length} profitDollars={isAdmin ? orderProfit : undefined} />
           )}
         </div>
       </div>
@@ -1416,10 +1414,9 @@ export default function NewOrder() {
         onClose={closePicker}
       />
 
-      {lineNotices.confirm}
       {isPhone && previousNotice(false)}
       {isPhone && (
-        <OrderCreateBar placement="bottom" totalDollars={createBarTotal} priceLater={priceLater} saving={saving} onCreate={lineNotices.createPress} pendingPrevious={showPrevious} onFinishPrevious={handleFinishPrevious} quoteNote={quoteNote} productCount={validItems.length} unorderedCount={pickedItems.length - validItems.length} openedNote={lineNotices.barNote} profitDollars={isAdmin ? orderProfit : undefined} />
+        <OrderCreateBar placement="bottom" totalDollars={createBarTotal} priceLater={priceLater} saving={saving} onCreate={handleSave} pendingPrevious={showPrevious} onFinishPrevious={handleFinishPrevious} quoteNote={quoteNote} productCount={validItems.length} unorderedCount={pickedItems.length - validItems.length} profitDollars={isAdmin ? orderProfit : undefined} />
       )}
     </div>
   );

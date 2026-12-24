@@ -3,7 +3,6 @@ import { AlertTriangle, Info } from 'lucide-react';
 import { formatCents } from '../../lib/money';
 import { compareToQuote, quotePriceNote, type QuotePriceForLine } from '../../lib/quotePriceMismatch';
 import { quoteNoteKind, signedPerUnit } from '../../lib/quotePriceScreens';
-import { DrawButton } from '../orders/BookingLineNotice';
 
 interface Props {
   /** The lookup's answer; undefined while it loads or after it failed (no note then). */
@@ -25,11 +24,10 @@ interface Props {
   className?: string;
   /** While the page saves: the button is off so the price cannot change mid-save. */
   disabled?: boolean;
-  /** T1.6 (New Order): the quote is the line's open booking; "Create order from Q-… ↗" comes first and the wording says booking. */
-  onDraw?: () => void;
   /**
-   * T1.6 (New Order): told every message this note shows or clears, also when the answer arrives after the note itself
-   * is gone (the fresh answer leaves the line no note), so the page can keep showing it in the note's place.
+   * T1.6 (New Order): the page shows this note's messages itself, per line, so they outlive the note (a table/cards
+   * switch, or an answer that leaves the line no note). Told every message, also once the note is gone; the note then
+   * shows none of its own.
    */
   onMessage?: (message: QuoteNoteMessage | null) => void;
 }
@@ -39,6 +37,7 @@ export interface QuoteNoteMessage { text: string; forCents: number | null }
 
 const CHANGED = 'The quote changed. Check the new price.';
 const FAILED = "Couldn't check the quote. Try again.";
+const NOT_CHANGED = 'The price was not changed. Press Use again.';
 
 /**
  * T1.4: the note on a sale line whose price differs from the customer's presented quote (board MisOrder). Information
@@ -46,7 +45,7 @@ const FAILED = "Couldn't check the quote. Try again.";
  * lookup again and applies the price only when the fresh answer still quotes exactly that price (R74): the note may
  * be an answer from earlier, the price applied never is.
  */
-export default function QuotePriceNote({ quote, chargedCents, productName, lineKey, recheck, onUse, className = '', disabled = false, onDraw, onMessage }: Props) {
+export default function QuotePriceNote({ quote, chargedCents, productName, lineKey, recheck, onUse, className = '', disabled = false, onMessage }: Props) {
   const [busy, setBusy] = useState(false);
   // The message belongs to the price it was shown for: a new price on the line clears it.
   const [message, setMessage] = useState<{ text: string; forCents: number | null; forKey: string } | null>(null);
@@ -77,8 +76,9 @@ export default function QuotePriceNote({ quote, chargedCents, productName, lineK
       // is dropped; that line's note comes from its own lookup.
       if (fresh === undefined || latest.current.disabled || press.current !== at.id) return;
       const applies = fresh?.comparable && fresh.price_cents === pressed;
-      // A note gone before its answer applies nothing; only a page that listens still hears "changed" (T1.6).
-      if (!mounted.current) { if (!applies) say(CHANGED); return; }
+      // A note gone before its answer applies nothing (its line may have changed unseen); a page that listens hears
+      // why, so the press is never silent (T1.6).
+      if (!mounted.current) { say(applies ? NOT_CHANGED : CHANGED); return; }
       if (applies) latest.current.onUse(pressed);
       else say(CHANGED);
     } catch {
@@ -108,11 +108,9 @@ export default function QuotePriceNote({ quote, chargedCents, productName, lineK
         <div role="status" className={`${className} flex flex-wrap items-center gap-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-[13px] text-amber-800`}>
           <AlertTriangle className="h-4 w-4 shrink-0" aria-hidden="true" />
           <span className="min-w-[200px] flex-1">
-            <strong>{onDraw ? `On booking ${quote.quote_number} at ${quoted}; this line ${formatCents(c.chargedCents)}` : sentence}</strong>{' '}
+            <strong>{sentence}</strong>{' '}
             <span className="tabular-nums">({signedPerUnit(c.diffCents, quote.unit_size)})</span>
-            {onDraw && '. Order from the booking?'}
           </span>
-          {onDraw && <DrawButton quoteNumber={quote.quote_number} productName={productName} onDraw={onDraw} className="border-amber-300 text-amber-800 hover:bg-amber-100" />}
           <button
             type="button"
             aria-label={`Use the quoted ${quoted} for ${productName}`}
@@ -127,7 +125,7 @@ export default function QuotePriceNote({ quote, chargedCents, productName, lineK
       );
     }
   }
-  const shown = message && message.forCents === chargedCents && message.forKey === lineKey
+  const shown = !onMessage && message && message.forCents === chargedCents && message.forKey === lineKey
     ? <p role="alert" className={`${className} text-[13px] font-medium text-amber-800`}>{message.text}</p>
     : null;
   if (!note && !shown) return null;

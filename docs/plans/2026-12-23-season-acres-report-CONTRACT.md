@@ -231,3 +231,17 @@ total that print and the CSV had. All three now show the report total.
   stay, with a note that it does not say an invoice was made.
 - *14, no split and Create Invoice:* the words in rule 3 were wrong and are corrected. The rule did not change.
 - *Older LOW, the smoke with batch stock on:* left out. Its fixture would have to go through the field work functions.
+
+**Codex Sol on the fix commit (2026-12-24, `00ef5d073c`, advisory): no BLOCKER or HIGH, 4 MED, 2 LOW.** The SQL did not change.
+
+- *1, the carry trace stops after 100 loads:* refuted. It is the limit the dose itself uses (`_field_load_carried_mix`,
+  `20270417120000:1860`), and a job cannot close past it (`FIELD_JOB_CLOSE_HISTORY_TOO_LONG`, `20270502010000:789`).
+- *2, carried gallons with no source load:* refuted. `confirm_field_load` is the only writer and takes both from one source
+  row (`20270413210000:1509`). Nothing updates either column, no login can write the table (`:582`), and a source load
+  cannot be deleted (`ON DELETE RESTRICT`). Only the proof's own early fixture had that shape.
+- *3, two proof runs in one container:* the proof says one run at a time.
+- *4, blank ids passed the page's check:* fixed. Only typed names may be blank.
+- *5, the import day at the Chicago date edge:* pinned with an import at 01:00 UTC.
+- *6, the function reference:* corrected.
+- *One filed record per pass:* `application_records_job_pass_unique_idx` (`20270417120000:114`) allows only one. A correction
+  updates that record, or files a new one after the old one was deleted (`20270502010000:1091`).

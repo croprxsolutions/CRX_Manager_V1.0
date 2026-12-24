@@ -37,7 +37,7 @@ describe('reading the blend report', () => {
   });
 
   it('fails the whole report rather than dropping a row it cannot read', async () => {
-    const badRows = [{ work: undefined }, { amount: '10' }, { load_date: null }, { customer_supplied: null }];
+    const badRows = [{ work: undefined }, { amount: '10' }, { load_date: null }, { customer_supplied: null }, { load_id: '' }];
     for (const data of [[], {}, ...badRows.map((bad) => ({ rows: [blendRow(), { ...blendRow(), ...bad }] }))]) {
       rpc.mockResolvedValueOnce({ data, error: null });
       await expect(loadBlendReport(2027, null, null)).rejects.toThrow('cannot read');
@@ -68,7 +68,7 @@ describe('reading the season acres report', () => {
     const product = acresRow().products[0];
     const bad = [
       ...[{ acres: '40' }, { application_date: null }, { products: null }, { products: [{ ...product, customer_supplied: 'false' }] },
-        { products: [{ ...product, mixed_sources: true }] }, { grower_name: undefined }, { grower_id: undefined }, { record_number: undefined }, { source: 'other' }]
+        { products: [{ ...product, mixed_sources: true }] }, { grower_name: undefined }, { grower_id: undefined }, { record_number: undefined }, { record_number: '' }, { record_id: '' }, { grower_id: ' ' }, { source: 'other' }]
         .map((over) => ({ rows: [acresRow(), { ...acresRow(), ...over }] })),
       { held: [{ ...heldPass(), reason: 'new_reason' }] }, { held: [{ ...heldPass(), acres: null }] }, { held: [{ ...heldPass(), completed_acres_in_totals: true }] },
       { blend_only: [{ ...ticket(), record_number: null }] }, { blend_only: [{ ...ticket(), reason: 'new_reason' }] },

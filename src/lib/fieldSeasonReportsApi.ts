@@ -114,8 +114,10 @@ export type FieldReport<T> = { denied: boolean; rows: T[]; readAt: Date };
 
 type Loose = Record<string, unknown>;
 const isObject = (v: unknown): v is Loose => v !== null && typeof v === 'object' && !Array.isArray(v);
-/** A name saved as only spaces is still readable: it must not hide everyone else's lines. */
-const isText = (v: unknown): v is string => typeof v === 'string';
+const isText = (v: unknown): v is string => typeof v === 'string' && v.trim() !== '';
+/** Names people type. One saved as only spaces must not hide everyone else's lines. */
+const isName = (v: unknown): v is string => typeof v === 'string';
+const isIdOrNull = (v: unknown) => v === null || isText(v);
 const isTextOrNull = (v: unknown) => v === null || typeof v === 'string';
 const isAmount = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v) && v >= 0;
 const isDay = (v: unknown): v is string => typeof v === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(v);
@@ -125,31 +127,31 @@ const isService = (r: Loose) =>
   [r.application_service_id, r.application_service_name, r.outside_vendor_id, r.outside_vendor_name].every(isTextOrNull);
 
 const isSeasonAcresRow = (r: Loose) =>
-  [r.record_id, r.job_number, r.grower_name].every(isText) && isDay(r.application_date) && isAmount(r.acres) && isService(r)
-  && [r.grower_id, r.record_number, r.field_name, r.note].every(isTextOrNull) && (r.source === 'crew' || r.source === 'complete_job')
+  [r.record_id, r.job_number].every(isText) && isName(r.grower_name) && isDay(r.application_date) && isAmount(r.acres) && isService(r)
+  && [r.grower_id, r.record_number].every(isIdOrNull) && [r.field_name, r.note].every(isTextOrNull) && (r.source === 'crew' || r.source === 'complete_job')
   && typeof r.billed_by_crx === 'boolean'
-  && listOf(r.products, (p) => isText(p.product_name) && (p.quantity === null || isAmount(p.quantity)) && isTextOrNull(p.unit)
+  && listOf(r.products, (p) => isName(p.product_name) && (p.quantity === null || isAmount(p.quantity)) && isTextOrNull(p.unit)
     && (p.customer_supplied === null || typeof p.customer_supplied === 'boolean')
     && (p.mixed_sources === undefined || (p.mixed_sources === true && (p.customer_quantity === null || isAmount(p.customer_quantity)))));
 
 const HELD_REASONS = ['job_open', 'being_corrected', 'possible_repeat', 'no_field'];
 const isHeldPass = (r: Loose) =>
-  [r.record_id, r.job_id, r.job_number, r.customer_name].every(isText) && isDay(r.application_date) && isAmount(r.acres) && isService(r)
+  [r.record_id, r.job_id, r.job_number].every(isText) && isName(r.customer_name) && isDay(r.application_date) && isAmount(r.acres) && isService(r)
   && [r.field_name, r.note].every(isTextOrNull) && HELD_REASONS.includes(r.reason as string)
   && typeof r.may_repeat === 'boolean' && isAmount(r.completed_acres_in_totals);
 
 const isBlendOnlyAcres = (r: Loose) =>
-  [r.record_number, r.customer_name].every(isText) && isDay(r.application_date) && isAmount(r.acres) && isService(r)
+  isText(r.record_number) && isName(r.customer_name) && isDay(r.application_date) && isAmount(r.acres) && isService(r)
   && [r.job_number, r.field_name].every(isTextOrNull) && (r.reason === 'ticket_only' || r.reason === 'may_be_job_acres');
 
 const isTotals = (r: Loose) => isAmount(r.acres)
-  && listOf(r.totals_by_grower, (g) => isText(g.grower_id) && isText(g.grower_name) && isAmount(g.acres))
+  && listOf(r.totals_by_grower, (g) => isText(g.grower_id) && isName(g.grower_name) && isAmount(g.acres))
   && listOf(r.payer_not_known, (u) => isText(u.reason) && isAmount(u.acres));
 
 const isBlendReportRow = (r: Loose) =>
-  [r.load_id, r.vehicle_name, r.product_name, r.unit].every(isText) && isDay(r.load_date) && isAmount(r.amount)
+  [r.load_id, r.unit].every(isText) && [r.vehicle_name, r.product_name].every(isName) && isDay(r.load_date) && isAmount(r.amount)
   && isTextOrNull(r.sourced_from) && typeof r.customer_supplied === 'boolean'
-  && listOf(r.jobs, (j) => [j.job_number, j.grower_id, j.grower_name].every(isText))
+  && listOf(r.jobs, (j) => [j.job_number, j.grower_id].every(isText) && isName(j.grower_name))
   && listOf(r.work, (w) => isDay(w.spray_date) && isText(w.job_number) && isTextOrNull(w.field_name) && isAmount(w.acres));
 
 const isDenied = (error: { message?: string } | null) => !!error?.message?.includes('INSUFFICIENT_ROLE');

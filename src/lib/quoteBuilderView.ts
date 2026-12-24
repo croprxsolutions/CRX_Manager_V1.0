@@ -90,12 +90,16 @@ export function sectionDrawnBlockReason(a: {
   return `${worst.drawn}${worst.unit ? ` ${worst.unit}` : ''} of ${worst.name} was already drawn from this booking, so this section stays.`;
 }
 
-/** Toast copy after "Use today's prices". Totals are the page's own rounded totals; only formatted here. */
-export function todaysPricesMessage(a: { changedCount: number; beforeTotal: number; afterTotal: number; tier: number }): { title: string; body: string } {
-  const { changedCount: n, beforeTotal, afterTotal, tier } = a;
-  if (n === 0) return { title: `Prices already match today's Tier ${tier} prices`, body: 'Nothing changed.' };
+/**
+ * Toast copy after "Use today's prices". Totals are the page's own rounded totals; only formatted here.
+ * `skippedCount`: lines whose product has no catalog price for the tier, so they kept their price.
+ */
+export function todaysPricesMessage(a: { changedCount: number; skippedCount?: number; beforeTotal: number; afterTotal: number; tier: number }): { title: string; body: string } {
+  const { changedCount: n, skippedCount: k = 0, beforeTotal, afterTotal, tier } = a;
+  const skipped = k === 0 ? '' : `${k} ${k === 1 ? 'line has no catalog price and keeps its price' : 'lines have no catalog price and keep their price'}`;
+  if (n === 0) return { title: skipped || `Prices already match today's Tier ${tier} prices`, body: 'Nothing changed.' };
   return {
     title: `${n} ${n === 1 ? 'line now uses' : 'lines now use'} today's Tier ${tier} prices`,
-    body: `Total went from ${formatUSD(beforeTotal)} to ${formatUSD(afterTotal)}. Save draft to keep it.`,
+    body: `Total went from ${formatUSD(beforeTotal)} to ${formatUSD(afterTotal)}.${skipped && ` ${skipped}.`} Save draft to keep it.`,
   };
 }

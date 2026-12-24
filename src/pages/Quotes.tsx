@@ -351,7 +351,7 @@ export default function Quotes() {
     } catch (err: unknown) {
       if (isBelowCostApprovalHandledError(err)) return;
       if (hasRpcCode(err, RpcErrorCodes.BOOKING_PARTIALLY_DRAWN)) {
-        toast('warning', 'This booking has already been partly drawn. Open it and use Draw from booking for what is left instead of drawing the whole booking.');
+        toast('warning', 'This booking has already been partly drawn. Open it and use Create order for what is left instead of drawing the whole booking.');
       } else if (hasRpcCode(err, RpcErrorCodes.BOOKING_CLOSED)) {
         toast('error', 'This booking is closed. You can draw only from a sent or revised quote.');
       } else if (hasRpcCode(err, RpcErrorCodes.QUOTE_RESEND_REQUIRED)) {

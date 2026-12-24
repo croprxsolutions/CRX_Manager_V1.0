@@ -2,7 +2,7 @@
 
 Releases of CRX Manager, newest first.
 
-## v0.6.0 (2026-12-24)
+## v0.6.0 (2026-12-25)
 
 #### 🐛 Bug Fixes
 * the page behind a dialog no longer scrolls (T1.0 F2) (#4683)

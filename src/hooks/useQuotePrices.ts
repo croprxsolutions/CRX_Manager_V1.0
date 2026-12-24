@@ -18,7 +18,11 @@ const ask = (customerId: string, line: QuoteLookupLine) =>
  * `recheck` asks again now, for the Use button: the price a person applies is never a remembered answer.
  */
 export function useQuotePrices(customerId: string, lines: QuoteLookupLine[], enabled: boolean, session: number | string = 0) {
-  const scope = JSON.stringify([customerId, session]);
+  // Every change of customer or session is a new round, so A -> B -> A never shows the first A round's answers.
+  const key = JSON.stringify([customerId, session]);
+  const [round, setRound] = useState({ key, n: 0 });
+  if (round.key !== key) setRound({ key, n: round.n + 1 });
+  const scope = JSON.stringify([key, round.key === key ? round.n : round.n + 1]);
   const [answers, setAnswers] = useState<{ scope: string; byKey: ReadonlyMap<string, QuotePriceForLine | null> }>(
     () => ({ scope: '', byKey: new Map() }),
   );

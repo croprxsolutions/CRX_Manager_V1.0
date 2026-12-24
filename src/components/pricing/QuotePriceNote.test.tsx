@@ -11,7 +11,7 @@ const quote = (over: Partial<QuotePriceForLine> = {}): QuotePriceForLine => ({
 
 describe('QuotePriceNote', () => {
   it('under the quote: the bold sentence, the signed per-unit difference and the Use button', () => {
-    render(<QuotePriceNote quote={quote()} chargedCents={725} productName="Clethodim 2EC" recheck={none} onUse={() => {}} />);
+    render(<QuotePriceNote quote={quote()} chargedCents={725} lineKey="k1" productName="Clethodim 2EC" recheck={none} onUse={() => {}} />);
     const note = screen.getByRole('status');
     expect(note).toHaveTextContent('Quoted $8.50 on Q-1042; this line $7.25 (\u2212$1.25/gal)');
     expect(screen.getByText('Quoted $8.50 on Q-1042; this line $7.25').tagName).toBe('STRONG');
@@ -19,35 +19,35 @@ describe('QuotePriceNote', () => {
   });
 
   it('over the quote shows a plus', () => {
-    render(<QuotePriceNote quote={quote({ price_cents: 520 })} chargedCents={545} productName="Atrazine 4L" recheck={none} onUse={() => {}} />);
+    render(<QuotePriceNote quote={quote({ price_cents: 520 })} chargedCents={545} lineKey="k1" productName="Atrazine 4L" recheck={none} onUse={() => {}} />);
     expect(screen.getByRole('status')).toHaveTextContent('Quoted $5.20 on Q-1042; this line $5.45 (+$0.25/gal)');
     expect(screen.getByRole('button', { name: 'Use the quoted $5.20 for Atrazine 4L' })).toBeInTheDocument();
   });
 
   it('another unit (different_unit): the grey note, no button', () => {
-    render(<QuotePriceNote quote={quote({ price_cents: 3800, unit_size: '2.5 gal', comparable: false, not_comparable_reason: 'different_unit' })} chargedCents={1600} productName="NIS 90 surfactant" recheck={none} onUse={() => {}} />);
+    render(<QuotePriceNote quote={quote({ price_cents: 3800, unit_size: '2.5 gal', comparable: false, not_comparable_reason: 'different_unit' })} chargedCents={1600} lineKey="k1" productName="NIS 90 surfactant" recheck={none} onUse={() => {}} />);
     expect(screen.getByRole('status')).toHaveTextContent('Quoted $38.00 per 2.5 gal on Q-1042; different unit, not compared.');
     expect(screen.queryByRole('button')).toBeNull();
   });
 
   it('nothing for an equal price, no quote, a lookup still loading or failed, a price it cannot read, or an unclear same-unit quote', () => {
-    const { container, rerender } = render(<QuotePriceNote quote={quote()} chargedCents={850} productName="X" recheck={none} onUse={() => {}} />);
+    const { container, rerender } = render(<QuotePriceNote quote={quote()} chargedCents={850} lineKey="k1" productName="X" recheck={none} onUse={() => {}} />);
     expect(container).toBeEmptyDOMElement();
-    rerender(<QuotePriceNote quote={null} chargedCents={725} productName="X" recheck={none} onUse={() => {}} />);
+    rerender(<QuotePriceNote quote={null} chargedCents={725} lineKey="k1" productName="X" recheck={none} onUse={() => {}} />);
     expect(container).toBeEmptyDOMElement();
-    rerender(<QuotePriceNote quote={undefined} chargedCents={725} productName="X" recheck={none} onUse={() => {}} />);
+    rerender(<QuotePriceNote quote={undefined} chargedCents={725} lineKey="k1" productName="X" recheck={none} onUse={() => {}} />);
     expect(container).toBeEmptyDOMElement();
-    rerender(<QuotePriceNote quote={quote()} chargedCents={null} productName="X" recheck={none} onUse={() => {}} />);
+    rerender(<QuotePriceNote quote={quote()} chargedCents={null} lineKey="k1" productName="X" recheck={none} onUse={() => {}} />);
     expect(container).toBeEmptyDOMElement();
     // Two prices for this unit on the newest quote (conflicting_prices): not "another unit" either.
-    rerender(<QuotePriceNote quote={quote({ comparable: false, not_comparable_reason: 'conflicting_prices' })} chargedCents={725} productName="X" recheck={none} onUse={() => {}} />);
+    rerender(<QuotePriceNote quote={quote({ comparable: false, not_comparable_reason: 'conflicting_prices' })} chargedCents={725} lineKey="k1" productName="X" recheck={none} onUse={() => {}} />);
     expect(container).toBeEmptyDOMElement();
   });
 
   it('the database\'s reason decides, not the screen: conflicting_prices on Unit vs Ea shows nothing; different_unit with a blank sale unit shows the grey note', () => {
-    const { container, rerender } = render(<QuotePriceNote quote={quote({ unit_size: 'Unit', comparable: false, not_comparable_reason: 'conflicting_prices' })} chargedCents={725} productName="X" recheck={none} onUse={() => {}} />);
+    const { container, rerender } = render(<QuotePriceNote quote={quote({ unit_size: 'Unit', comparable: false, not_comparable_reason: 'conflicting_prices' })} chargedCents={725} lineKey="k1" productName="X" recheck={none} onUse={() => {}} />);
     expect(container).toBeEmptyDOMElement();
-    rerender(<QuotePriceNote quote={quote({ unit_size: 'gal', comparable: false, not_comparable_reason: 'different_unit' })} chargedCents={725} productName="X" recheck={none} onUse={() => {}} />);
+    rerender(<QuotePriceNote quote={quote({ unit_size: 'gal', comparable: false, not_comparable_reason: 'different_unit' })} chargedCents={725} lineKey="k1" productName="X" recheck={none} onUse={() => {}} />);
     expect(screen.getByRole('status')).toHaveTextContent('Quoted $8.50 per gal on Q-1042; different unit, not compared.');
   });
 
@@ -56,7 +56,7 @@ describe('QuotePriceNote', () => {
     const [q, setQ] = useState<QuotePriceForLine | null>(start);
     // As the pages do: the fresh answer becomes the note.
     const ask = async () => { const fresh = await recheck(); setQ(fresh); return fresh; };
-    return <QuotePriceNote quote={q} chargedCents={cents} productName="Clethodim 2EC" recheck={ask} onUse={(c) => { onUse(c); setCents(c); }} />;
+    return <QuotePriceNote quote={q} chargedCents={cents} lineKey="k1" productName="Clethodim 2EC" recheck={ask} onUse={(c) => { onUse(c); setCents(c); }} />;
   }
 
   it('Use $X asks again; the same fresh price is applied once and the note goes', async () => {
@@ -102,10 +102,46 @@ describe('QuotePriceNote', () => {
 
   it('a failed fresh lookup applies nothing and says so', async () => {
     const onUse = vi.fn();
-    render(<QuotePriceNote quote={quote()} chargedCents={725} productName="X" recheck={async () => { throw new Error('network'); }} onUse={onUse} />);
+    render(<QuotePriceNote quote={quote()} chargedCents={725} lineKey="k1" productName="X" recheck={async () => { throw new Error('network'); }} onUse={onUse} />);
     await act(async () => { fireEvent.click(screen.getByRole('button', { name: /Use the quoted/ })); });
     expect(onUse).not.toHaveBeenCalled();
     expect(screen.getByRole('alert')).toHaveTextContent("Couldn't check the quote. Try again.");
     expect(screen.getByRole('button', { name: /Use the quoted/ })).toBeEnabled();
+  });
+
+  function Pressable({ recheck, onUse }: { recheck: () => Promise<QuotePriceForLine | null>; onUse: (c: number) => void }) {
+    const [cents, setCents] = useState(725);
+    const [key, setKey] = useState('gal-line');
+    return (
+      <>
+        <button type="button" onClick={() => setKey('qt-line')}>Change unit</button>
+        <button type="button" onClick={() => setCents(700)}>Type 7.00</button>
+        <QuotePriceNote quote={quote()} chargedCents={cents} lineKey={key} productName="Clethodim 2EC" recheck={recheck} onUse={onUse} />
+      </>
+    );
+  }
+
+  it.each(['Change unit', 'Type 7.00'])('I1: %s while the check runs: the late answer is dropped, no message', async (what) => {
+    const onUse = vi.fn();
+    let answer!: (q: QuotePriceForLine) => void;
+    render(<Pressable recheck={() => new Promise((r) => { answer = r; })} onUse={onUse} />);
+    fireEvent.click(screen.getByRole('button', { name: /Use the quoted/ }));
+    fireEvent.click(screen.getByRole('button', { name: what }));
+    await act(async () => { answer(quote()); });
+    expect(onUse).not.toHaveBeenCalled();
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+
+  it('I1: the answer is written through the newest onUse (the line\'s current position), not the one from the press', async () => {
+    const first = vi.fn();
+    const second = vi.fn();
+    let answer!: (q: QuotePriceForLine) => void;
+    const recheck = () => new Promise<QuotePriceForLine | null>((r) => { answer = r; });
+    const { rerender } = render(<QuotePriceNote quote={quote()} chargedCents={725} lineKey="k1" productName="X" recheck={recheck} onUse={first} />);
+    fireEvent.click(screen.getByRole('button', { name: /Use the quoted/ }));
+    rerender(<QuotePriceNote quote={quote()} chargedCents={725} lineKey="k1" productName="X" recheck={recheck} onUse={second} />);
+    await act(async () => { answer(quote()); });
+    expect(first).not.toHaveBeenCalled();
+    expect(second).toHaveBeenCalledWith(850);
   });
 });

@@ -2049,6 +2049,7 @@ export default function OrderDetail() {
                                 <td colSpan={8} className="block px-5 xl:table-cell">
                                   <QuotePriceNote className="mb-3" quote={quoteFor({ productId: item.product_id ?? '', unitSize: item.unit_size, quoteItemId: item.quote_item_id })}
                                     chargedCents={priceCents(ppu)} productName={name}
+                                    lineKey={JSON.stringify([order?.customer_id, item.id, item.product_id, item.unit_size, item.quote_item_id])}
                                     recheck={() => recheckQuote({ productId: item.product_id ?? '', unitSize: item.unit_size, quoteItemId: item.quote_item_id })}
                                     onUse={(cents) => updateEditItem(item.id, 'price_per_unit', cents / 100)} disabled={saving} />
                                 </td>
@@ -2119,6 +2120,7 @@ export default function OrderDetail() {
                         <td colSpan={8} className="block px-5 xl:table-cell">
                           <QuotePriceNote className="mb-3" quote={quoteFor({ productId: ni.product_id, unitSize: ni.unit_size })}
                             chargedCents={priceCents(ni.price_per_unit)} productName={ni.product_name}
+                            lineKey={JSON.stringify([order?.customer_id, ni._tempKey, ni.product_id, ni.unit_size])}
                             recheck={() => recheckQuote({ productId: ni.product_id, unitSize: ni.unit_size })}
                             onUse={(cents) => updateNewItem(ni._tempKey, 'price_per_unit', cents / 100)} disabled={saving} />
                         </td>

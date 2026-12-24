@@ -47,6 +47,22 @@ describe('useQuotePrices', () => {
     expect(mocks.fetchQuotePriceForLine).toHaveBeenLastCalledWith('c2', { productId: 'p1', unitSize: 'gal', quoteItemId: null });
   });
 
+  it('customer A -> B -> A inside the pause: A\'s first answers are never drawn again, and a late one never lands', async () => {
+    let lateA!: (q: unknown) => void;
+    mocks.fetchQuotePriceForLine.mockImplementationOnce(() => new Promise((r) => { lateA = r; }));
+    const { result, rerender } = renderHook(({ c }) => useQuotePrices(c, [a], true).quoteFor, { initialProps: { c: 'c1' } });
+    await settle();
+    rerender({ c: 'c2' });
+    rerender({ c: 'c1' });
+    await act(async () => { lateA({ ...QUOTE, price_cents: 1200 }); });
+    expect(result.current(a)).toBeUndefined();
+    await settle();
+    expect(result.current(a)).toEqual(QUOTE);
+    rerender({ c: 'c2' });
+    rerender({ c: 'c1' });
+    expect(result.current(a)).toBeUndefined();
+  });
+
   it('makes no call at all when off (Office, booking draw) or without a customer or product', async () => {
     renderHook(() => useQuotePrices('c1', [a], false));
     renderHook(() => useQuotePrices('', [a], true));

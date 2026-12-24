@@ -1,7 +1,7 @@
 // T1.4 on New Order: the quote-price note and "Use $X" on a line. Advisory only: nothing is asked or saved, the
 // create unchanged. Fake data only.
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, screen, fireEvent, waitFor } from '@testing-library/react';
+import { act, render, screen, fireEvent, waitFor } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { IDBFactory } from 'fake-indexeddb';
 import NewOrder from './NewOrder';
@@ -57,6 +57,12 @@ vi.mock('../lib/openBookings', () => ({ fetchOpenBookings: () => Promise.resolve
 vi.mock('../lib/quotePriceScreens', async (importOriginal) => ({
   ...(await importOriginal<Record<string, unknown>>()),
   fetchQuotePriceForLine: H.lookup,
+}));
+vi.mock('../components/customers/CustomerSearchPicker', async (importOriginal) => ({
+  ...(await importOriginal<Record<string, unknown>>()),
+  default: ({ onSelect }: { onSelect: (c: Record<string, unknown>) => void }) => (
+    <button type="button" onClick={() => onSelect({ id: 'cust-2', name: 'YY Test Farms (fake)', farm_name: 'YY Test Farms (fake)', assigned_tier: 1 })}>Pick another customer</button>
+  ),
 }));
 vi.mock('react-router-dom', async (importOriginal) => ({
   ...(await importOriginal<Record<string, unknown>>()),
@@ -212,5 +218,21 @@ describe('NewOrder price mismatch (T1.4)', () => {
     expect(screen.queryByText(/Quoted \$/)).toBeNull();
     expect(screen.queryByRole('alertdialog')).toBeNull();
     expect(H.toast).not.toHaveBeenCalledWith('error', expect.anything());
+  });
+
+  it.each([
+    ['the unit is changed to qt', () => fireEvent.change(screen.getByPlaceholderText('e.g., 2.5 gal'), { target: { value: 'qt' } })],
+    ['another customer is chosen', () => fireEvent.click(screen.getByRole('button', { name: 'Pick another customer' }))],
+    ['a price is typed', () => fireEvent.change(screen.getByRole('spinbutton', { name: 'Price per unit' }), { target: { value: '9' } })],
+  ])('I1: Use pressed, then %s before the answer: the late $8.50 is never written on the line', async (_what, change) => {
+    renderWithDraft(7.25);
+    await screen.findByText('Quoted $8.50 on Q-1042; this line $7.25', undefined, { timeout: 3000 });
+    let answer!: (q: unknown) => void;
+    H.lookup.mockImplementationOnce(() => new Promise((r) => { answer = r; }));
+    fireEvent.click(screen.getByRole('button', { name: 'Use the quoted $8.50 for Clethodim 2EC' }));
+    change();
+    await act(async () => { answer(QUOTE); });
+    await new Promise((r) => setTimeout(r, 50));
+    expect(screen.getByRole('spinbutton', { name: 'Price per unit' })).not.toHaveValue(8.5);
   });
 });

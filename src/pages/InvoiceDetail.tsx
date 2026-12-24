@@ -3177,6 +3177,7 @@ function InvoiceDetail({ routeArea }: InvoiceDetailProps) {
                                 {item.price_reason_error ? 'Add a reason to save this price.' : 'Logged with your name and both prices.'}
                               </p>
                               <QuotePriceNote quote={quote} chargedCents={item.unit_price_cents} productName={name} recheck={lineRecheck(item)}
+                                lineKey={JSON.stringify([invoice.customer_id, item.id ?? item.order_item_id, item.product_id, item.unit_size, item.order_quote_item_id, item.price_draft ?? null])}
                                 onUse={(cents) => { updateItem(idx, 'price_draft', null); updateItem(idx, 'unit_price_cents', cents); }} disabled={saving} />
                             </div>
                           </td>

@@ -1,7 +1,7 @@
 // T1.4 on the chemical-sale invoice: a line re-priced off its order line gets the quote-price note and "Use $X" under
 // its Why reason. Advisory only: the save is unchanged and nothing else is called. Fake data only.
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { sanitizeError } from '../lib/errorSanitizer';
 
@@ -316,6 +316,21 @@ describe('InvoiceDetail quote-price note (T1.4)', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Use the quoted $8.50 for Clethodim 2EC' }));
     expect(await screen.findByRole('alert', {}, { timeout: 3000 })).toHaveTextContent("Couldn't check the quote. Try again.");
     expect(price('Clethodim 2EC')).toHaveValue('7.00');
+  });
+
+  it('I1: the line above is removed while the check runs: the late answer is written on no line', async () => {
+    setup();
+    await loaded();
+    typePrice('Atrazine 4L', '5.20');
+    await screen.findByText('Quoted $8.50 on Q-1042; this line $5.20', undefined, { timeout: 3000 });
+    let answer!: (q: unknown) => void;
+    Q.lookup.mockImplementationOnce(() => new Promise((r) => { answer = r; }));
+    fireEvent.click(screen.getByRole('button', { name: 'Use the quoted $8.50 for Atrazine 4L' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Remove Clethodim 2EC' }));
+    await act(async () => { answer(QUOTE); });
+    await new Promise((r) => setTimeout(r, 50));
+    expect(screen.getAllByRole('textbox', { name: /^Unit price for/ })).toHaveLength(1);
+    expect(price('Atrazine 4L')).toHaveValue('5.20');
   });
 
   it.each([999999998, 999999999, 1000000000])('Use sets exactly %i cents on the line', async (cents) => {

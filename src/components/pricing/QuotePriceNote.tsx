@@ -10,6 +10,11 @@ interface Props {
   /** The line's price in whole cents, or null when it cannot be read exactly. */
   chargedCents: number | null;
   productName: string;
+  /**
+   * The line as Use sees it: customer, line identity (never its position), product, unit, quote line and anything
+   * else that makes it another line. A late answer is applied only if this and the price are unchanged since the press.
+   */
+  lineKey: string;
   /** Asks the lookup again now; the page shows its answer as the new note. */
   recheck: () => Promise<QuotePriceForLine | null>;
   /** Sets the line price to the quoted one through the page's own price path. */
@@ -29,23 +34,29 @@ const FAILED = "Couldn't check the quote. Try again.";
  * lookup again and applies the price only when the fresh answer still quotes exactly that price (R74): the note may
  * be an answer from earlier, the price applied never is.
  */
-export default function QuotePriceNote({ quote, chargedCents, productName, recheck, onUse, className = '', disabled = false }: Props) {
+export default function QuotePriceNote({ quote, chargedCents, productName, lineKey, recheck, onUse, className = '', disabled = false }: Props) {
   const [busy, setBusy] = useState(false);
   // The message belongs to the price it was shown for: a new price on the line clears it.
   const [message, setMessage] = useState<{ text: string; forCents: number | null } | null>(null);
   const mounted = useRef(true);
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
+  // The line as it is now, for the answer to a press: its write goes through the page's newest onUse (I1).
+  const latest = useRef({ lineKey, chargedCents, onUse });
+  useEffect(() => { latest.current = { lineKey, chargedCents, onUse }; });
 
   async function use(pressed: number) {
+    const at = { lineKey, chargedCents };
     setBusy(true);
     setMessage(null);
     try {
       const fresh = await recheck();
-      if (!mounted.current) return;
-      if (fresh?.comparable && fresh.price_cents === pressed) onUse(pressed);
+      // Another line, or a price typed meanwhile: the answer is dropped; that line's note comes from its own lookup.
+      if (!mounted.current || latest.current.lineKey !== at.lineKey || latest.current.chargedCents !== at.chargedCents) return;
+      const apply = latest.current.onUse;
+      if (fresh?.comparable && fresh.price_cents === pressed) apply(pressed);
       else setMessage({ text: CHANGED, forCents: chargedCents });
     } catch {
-      if (mounted.current) setMessage({ text: FAILED, forCents: chargedCents });
+      if (mounted.current && latest.current.lineKey === at.lineKey) setMessage({ text: FAILED, forCents: chargedCents });
     } finally {
       if (mounted.current) setBusy(false);
     }

@@ -85,6 +85,7 @@ import FieldWorkReview from '../components/jobs/FieldWorkReview';
 import CrewCustomerContact from '../components/jobs/CrewCustomerContact';
 import type { JobFieldPickerSelection } from '../components/jobs/jobFieldPicker';
 import ApplicationServicePicker from '../components/field-app/ApplicationServicePicker';
+import ServiceRigNotice from '../components/jobs/ServiceRigNotice';
 import { ApplicationServiceBillingSummary, RigCarrierSourceHint, SourcedFromControl } from '../components/jobs/JobDetailOfficeAdditions';
 import {
   APPLICATION_SERVICE_BILLING_DB_READY,
@@ -114,12 +115,14 @@ import {
 import {
   VEHICLE_CARRIER_DEFAULT_DB_READY,
   applyRigCarrierDefault,
-  loadApplicationServiceRigId,
+  checkRigStillActive,
   serviceRigToFill,
   carrierRateSourceLabel,
   loadVehicleCarrierDefault,
   type CarrierRateOrigin,
 } from '../lib/vehicleCarrierDefaults';
+import { useServiceRig } from '../hooks/useServiceRig';
+import { canChangeJobService, JOB_SERVICE_OWNER_ONLY_MESSAGE, serviceIsNewToJob } from '../lib/jobServiceRules';
 import WatchdogFlagBanner from '../components/watchdog/WatchdogFlagBanner';
 // U13 (#15-21/#111): job-scoped "Dispatch Locations" — reuses the SAME 3-step
 // wizard the Dispatch Board uses, pre-scoped + pre-selected to this job.
@@ -198,6 +201,7 @@ interface JobDbRow {
   recipe_id?: string | null;
   /** U3 (#52): drives the per-acre service fee on transfer_job_to_invoice. */
   application_service_id?: string | null;
+  created_by?: string | null;
   [TODO_CONFIRM_JOB_APPLICATION_SERVICE_BILLS_CUSTOMER_COLUMN]?: boolean | null;
   [TODO_CONFIRM_JOB_APPLICATION_SERVICE_VENDOR_ID_COLUMN]?: string | null;
   application_service?: { name: string } | null;
@@ -418,6 +422,7 @@ type JobApplicationServiceBillingColumnsRead =
 
 type JobApplicationServiceBillingSnapshot = {
   jobId: string;
+  createdBy: string | null;
   serviceId: string | null;
   billing: ApplicationServiceBilling | null;
   loadFailed: boolean;
@@ -1067,12 +1072,12 @@ export default function JobDetail() {
   // Bumped on every hand edit, so a rig-default reply that arrives after the user typed (or cleared) never overwrites it.
   const carrierRateEditCountRef = useRef(0);
   const carrierRateValueRef = useLatestRef(carrierRateGpa);
-  const serviceRigRequestRef = useRef(0);
   // The rig the last service pick filled in (null once the user picks or clears a rig by hand):
   // a later service pick may replace it, exactly as it may fill an empty rig.
   const serviceFilledRigRef = useRef<string | null>(null);
-  // A service pick whose rig is still loading (rigId undefined) or waiting for the vehicle list. Save waits for it.
-  const [serviceRigFill, setServiceRigFill] = useState<{ request: number; rigId: string | null | undefined } | null>(null);
+  // A service pick still to fill the rig, with the hand-edit count of the carrier rate at the pick. Save waits for it.
+  // It outlives a failed lookup, so Try again finishes it, and ends when the user picks or clears a rig by hand.
+  const [serviceRigFill, setServiceRigFill] = useState<{ rateEdits: number } | null>(null);
   const carrierRateOriginRef = useLatestRef(carrierRateOrigin);
   const [tankCapacity, setTankCapacity] = useState('');
   // The vessel selection is convenience UI only. The persisted job value remains
@@ -2018,30 +2023,25 @@ export default function JobDetail() {
   // On a job load: the saved rig is the job's own, and a reply for the previous job or load never fills this one.
   const forgetServiceRigFill = () => {
     serviceFilledRigRef.current = null;
-    serviceRigRequestRef.current += 1;
     setServiceRigFill(null);
   };
   const rigIsReplaceable = () => !vehicleIdRef.current || vehicleIdRef.current === serviceFilledRigRef.current;
-  const fillRigFromService = (serviceId: string | null) => {
-    const request = ++serviceRigRequestRef.current;
-    setServiceRigFill(null);
-    if (!VEHICLE_CARRIER_DEFAULT_DB_READY || isCrew || !rigIsReplaceable()) return;
-    // No service: nothing to load, but a rig the previous service filled in goes with it.
-    setServiceRigFill({ request, rigId: serviceId ? undefined : null });
-    if (!serviceId) return;
-    const stillOnThisJob = captureRouteEpoch();
-    void loadApplicationServiceRigId(serviceId).then((rigId) => {
-      if (request !== serviceRigRequestRef.current || !stillOnThisJob()) return;
-      setServiceRigFill({ request, rigId });
-    });
+  const fillRigFromService = () => {
+    setServiceRigFill(VEHICLE_CARRIER_DEFAULT_DB_READY && !isCrew && rigIsReplaceable()
+      ? { rateEdits: carrierRateEditCountRef.current } : null);
   };
+  const savedServiceId = savedApplicationServiceBillingSnapshot?.jobId === id ? savedApplicationServiceBillingSnapshot?.serviceId ?? null : null;
+  // Looked up only while it matters: the database will take the rig from this service, and the form has none yet.
+  const serviceRig = useServiceRig(VEHICLE_CARRIER_DEFAULT_DB_READY && !isCrew && (!vehicleId || serviceRigFill !== null)
+    && serviceIsNewToJob(isNew, savedServiceId, applicationServiceId) ? applicationServiceId : null);
 
   // Applies a loaded service rig once the vehicle list is in, so the result never depends on which reply came first.
   useEffect(() => {
-    if (!serviceRigFill || serviceRigFill.rigId === undefined || lookupsLoading) return;
-    setServiceRigFill(null);
-    if (serviceRigFill.request !== serviceRigRequestRef.current || !rigIsReplaceable()) return;
-    const fill = serviceRigToFill('', serviceRigFill.rigId, vehiclesRef.current.map((v) => v.id));
+    if (!serviceRigFill || serviceRig.status === 'loading' || lookupsLoading) return;
+    if (serviceRig.status !== 'failed') setServiceRigFill(null);
+    if (!rigIsReplaceable()) return;
+    // A failed lookup still takes the previous service's rig off: it belongs to a service no longer picked.
+    const fill = serviceRigToFill('', serviceRig.rigId, vehiclesRef.current.map((v) => v.id));
     if (fill) {
       serviceFilledRigRef.current = fill;
       if (fill !== vehicleIdRef.current) {
@@ -2051,7 +2051,8 @@ export default function JobDetail() {
           setCarrierRateGpa('');
           setCarrierRateOrigin(null);
         }
-        carrierDefaultToApplyRef.current = fill;
+        // A rate typed or cleared while the rig was loading is the user's answer.
+        carrierDefaultToApplyRef.current = serviceRigFill.rateEdits === carrierRateEditCountRef.current ? fill : null;
         setVehicleId(fill);
       }
     } else if (vehicleIdRef.current) {
@@ -2067,7 +2068,20 @@ export default function JobDetail() {
     }
     // rigIsReplaceable reads refs only.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [serviceRigFill, lookupsLoading, vehicles, vehicleIdRef, vehiclesRef]);
+  }, [serviceRigFill, serviceRig.status, serviceRig.rigId, lookupsLoading, vehicles, vehicleIdRef, vehiclesRef]);
+
+  const handleVehicleChange = (nextVehicleId: string) => {
+    forgetServiceRigFill(); // a manual rig choice (or clear) cancels a pending service-rig fill
+    carrierDefaultToApplyRef.current = nextVehicleId || null;
+    if (carrierRateAutoFilledRef.current) {
+      carrierRateAutoFilledRef.current = false;
+      setCarrierRateGpa('');
+      setCarrierRateOrigin(null);
+    } else if (carrierRateOriginRef.current === 'loaded') {
+      setCarrierRateOrigin('manual');
+    }
+    setVehicleId(nextVehicleId);
+  };
 
   const handleCarrierRateEdit = (nextValue: string) => {
     carrierRateEditCountRef.current += 1;
@@ -2516,7 +2530,8 @@ export default function JobDetail() {
   }, [chemRows, allProducts, chemRateComparisons, jobEarliestHarvestDate, jobDate]);
 
   const carrierDefaultBlocksSave = VEHICLE_CARRIER_DEFAULT_DB_READY
-    && (serviceRigFill !== null
+    && ((serviceRigFill !== null && serviceRig.status !== 'failed')
+      || (serviceRig.status === 'loading' && !vehicleId)
       || (carrierDefaultPending !== null
         && carrierDefaultPending.vehicleId === vehicleId
         && carrierDefaultPending.blocksSave));
@@ -3022,6 +3037,7 @@ export default function JobDetail() {
     setSavedSourceVendorIds(vendorDisplay.sourceVendorIds);
     setSavedApplicationServiceBillingSnapshot({
       jobId: id!,
+      createdBy: j.created_by ?? null,
       serviceId: j.application_service_id || null,
       billing: savedApplicationServiceBilling,
       loadFailed: billingColumnsLoadFailed,
@@ -3694,6 +3710,24 @@ export default function JobDetail() {
     return loaderError !== null;
   };
 
+  /** Toasts and returns true when a rig new to this job was retired after the page read its vehicle list. */
+  const refuseRetiredRig = async (stillOnThisJob: () => boolean): Promise<boolean> => {
+    if (!vehicleId || (!isNew && vehicleId === savedJobVehicleId)) return false;
+    const rigState = await checkRigStillActive(vehicleId);
+    if (rigState === 'active') return false;
+    if (rigState === 'unknown') {
+      toast('error', 'Could not check that the vehicle is still in use. Nothing was saved. Try saving again.');
+      return true;
+    }
+    const rigName = vehicles.find((v) => v.id === vehicleId)?.vehicle_name ?? 'The vehicle';
+    toast('error', `${rigName} is no longer active, so it was taken off this job. Nothing was saved. Pick another vehicle, or leave it empty, then save again.`);
+    if (stillOnThisJob()) {
+      setVehicles((list) => list.filter((v) => v.id !== vehicleId));
+      handleVehicleChange('');
+    }
+    return true;
+  };
+
   /** Assign the applicator after the expired-license warning was confirmed (B5, #3541). */
   const assignWithOverride = async (jobId: string) => {
     // One key per job, applicator and confirmed-assign count: an exact retry reuses it, a different pick gets its own.
@@ -3852,6 +3886,10 @@ export default function JobDetail() {
 
     setSaving(true);
     try {
+      if (await refuseRetiredRig(stillOnThisJob)) {
+        setSaving(false);
+        return;
+      }
       // One decision for the marker and the line sources: batch save_job refuses a batch save without both.
       const sourceAwareSave = vendorSourcingOn && chemicalSourceDataAvailable;
       const payload = {
@@ -5117,6 +5155,10 @@ export default function JobDetail() {
   // #3804: locked while Start saves and reloads the job: that reload would wipe an edit typed meanwhile.
   // #4401: the same while Save runs: its reload would silently drop anything typed meanwhile.
   const canEdit = canEditUnlessStarting && !starting && !saving;
+  const canChangeService = canChangeJobService(
+    { isNew, createdBy: savedApplicationServiceBillingSnapshot?.jobId === id ? savedApplicationServiceBillingSnapshot?.createdBy : null },
+    { isAdmin, id: profile?.id },
+  );
   // U12: the assigned applicator (job-level applicator_id match — mirrors the
   // existing AppliedRecordsManager canEdit gate a few hundred lines down) can
   // see Start/Complete on THEIR OWN job even though isEditable is office-only.
@@ -5362,7 +5404,7 @@ export default function JobDetail() {
                   setApplicationServiceBillingPreview(null);
                   setApplicationServiceId(def);
                   svcAutoFilledRef.current = def !== null;
-                  fillRigFromService(def);
+                  fillRigFromService();
                 }
               }}
               disabled={!canEdit}
@@ -5438,21 +5480,7 @@ export default function JobDetail() {
             <label className="block text-sm font-medium text-nav-dark mb-1">Vehicle</label>
             <select
               value={vehicleId}
-              onChange={(e) => {
-                const nextVehicleId = e.target.value;
-                serviceRigRequestRef.current += 1; // a manual rig choice (or clear) cancels a pending service-rig fill
-                serviceFilledRigRef.current = null;
-                setServiceRigFill(null);
-                carrierDefaultToApplyRef.current = nextVehicleId || null;
-                if (carrierRateAutoFilledRef.current) {
-                  carrierRateAutoFilledRef.current = false;
-                  setCarrierRateGpa('');
-                  setCarrierRateOrigin(null);
-                } else if (carrierRateOriginRef.current === 'loaded') {
-                  setCarrierRateOrigin('manual');
-                }
-                setVehicleId(nextVehicleId);
-              }}
+              onChange={(e) => handleVehicleChange(e.target.value)}
               disabled={!canEdit}
               className="w-full px-3 py-2 text-sm border border-gray-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-crx-green/20 focus:border-crx-green disabled:bg-gray-50"
             >
@@ -5461,6 +5489,7 @@ export default function JobDetail() {
                 <option key={v.id} value={v.id}>{v.vehicle_name} ({v.vehicle_type})</option>
               ))}
             </select>
+            {canEdit && <ServiceRigNotice serviceRig={serviceRig} vehicleId={vehicleId} vehicles={vehicles} filling={serviceRigFill !== null} />}
           </div>
           {isCrew ? (
             applicationServiceId && (
@@ -5480,10 +5509,11 @@ export default function JobDetail() {
                 svcAutoFilledRef.current = false;
                 setApplicationServiceBillingPreview(null);
                 setApplicationServiceId(v);
-                fillRigFromService(v);
+                fillRigFromService();
               }}
-              disabled={!canEdit}
+              disabled={!canEdit || !canChangeService}
             />
+            {!canChangeService && <p className="mt-1 text-xs text-secondary">{JOB_SERVICE_OWNER_ONLY_MESSAGE}</p>}
             <ApplicationServiceBillingSummary
               isOffice={!isCrew}
               billing={applicationServiceBilling}

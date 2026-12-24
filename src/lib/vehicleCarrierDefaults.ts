@@ -1,7 +1,8 @@
 import { supabaseUntyped } from './db';
 
-export const VEHICLE_CARRIER_DEFAULT_DB_READY = false;
-const TODO_CONFIRM_VEHICLE_DEFAULT_CARRIER_COLUMN = 'default_carrier_gpa' as const;
+// On since the service screens shipped: vehicles.default_carrier_gpa is in 20270419180000.
+export const VEHICLE_CARRIER_DEFAULT_DB_READY = true;
+const DEFAULT_CARRIER_COLUMN = 'default_carrier_gpa' as const;
 
 export type CarrierRateOrigin = 'rig_default' | 'manual' | 'loaded' | null;
 
@@ -26,14 +27,14 @@ export async function loadVehicleCarrierDefault(vehicleId: string): Promise<Vehi
   try {
     const { data, error } = await supabaseUntyped
       .from('vehicles')
-      .select(TODO_CONFIRM_VEHICLE_DEFAULT_CARRIER_COLUMN)
+      .select(DEFAULT_CARRIER_COLUMN)
       .eq('id', vehicleId)
       .maybeSingle();
     const row = record(data);
-    if (error || !row || !(TODO_CONFIRM_VEHICLE_DEFAULT_CARRIER_COLUMN in row)) {
+    if (error || !row || !(DEFAULT_CARRIER_COLUMN in row)) {
       return { available: false, defaultGpa: null };
     }
-    const value = row[TODO_CONFIRM_VEHICLE_DEFAULT_CARRIER_COLUMN];
+    const value = row[DEFAULT_CARRIER_COLUMN];
     const defaultGpa = typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : null;
     return { available: true, defaultGpa };
   } catch {
@@ -41,8 +42,11 @@ export async function loadVehicleCarrierDefault(vehicleId: string): Promise<Vehi
   }
 }
 
-/** The rig linked to an application service, or null when none, unreadable, or not loaded. */
-export async function loadApplicationServiceRigId(serviceId: string): Promise<string | null> {
+/** `available: false` means the lookup failed, which is not the same as a service with no rig. */
+export type ServiceRigRead = { available: true; rigId: string | null } | { available: false };
+
+/** The rig a job gets from an application service. */
+export async function loadApplicationServiceRig(serviceId: string): Promise<ServiceRigRead> {
   try {
     const { data, error } = await supabaseUntyped
       .from('application_services')
@@ -50,10 +54,25 @@ export async function loadApplicationServiceRigId(serviceId: string): Promise<st
       .eq('id', serviceId)
       .maybeSingle();
     const row = record(data);
+    if (error || !row || typeof row.is_active !== 'boolean') return { available: false };
     // A retired service fills no rig, as in the database trigger.
-    return !error && row && row.is_active === true && typeof row.vehicle_id === 'string' ? row.vehicle_id : null;
+    return { available: true, rigId: row.is_active && typeof row.vehicle_id === 'string' ? row.vehicle_id : null };
   } catch {
-    return null;
+    return { available: false };
+  }
+}
+
+/** Whether a rig is still in use, read again at save time. The vehicle list on screen may be hours old. */
+export async function checkRigStillActive(vehicleId: string): Promise<'active' | 'retired' | 'unknown'> {
+  try {
+    const { data, error } = await supabaseUntyped.from('vehicles').select('status').eq('id', vehicleId).maybeSingle();
+    if (error) return 'unknown';
+    if (data === null) return 'retired';
+    const status = record(data)?.status;
+    if (typeof status !== 'string') return 'unknown';
+    return status === 'active' ? 'active' : 'retired';
+  } catch {
+    return 'unknown';
   }
 }
 

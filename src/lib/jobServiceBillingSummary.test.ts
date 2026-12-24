@@ -21,8 +21,8 @@ function resultChain(result: unknown) {
 }
 
 describe('application service billing details', () => {
-  it('keeps the feature hidden until the database lane is ready', () => {
-    expect(APPLICATION_SERVICE_BILLING_DB_READY).toBe(false);
+  it('is on: the columns and every control behind it have shipped', () => {
+    expect(APPLICATION_SERVICE_BILLING_DB_READY).toBe(true);
   });
 
   it('uses the office billing settings flag, not a copy of it', () => {

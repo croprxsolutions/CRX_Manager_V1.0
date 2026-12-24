@@ -176,15 +176,37 @@ describe('ApplicationServices cost gating', () => {
     expect(H.toast).toHaveBeenCalledWith('error', 'Failed to load application service costs');
   });
 
-  it('hides the billing and outside company columns until the database lane is ready', async () => {
+  it('shows who bills and which outside company does each service', async () => {
     H.role.current = 'sales_rep';
+    H.billingRead.mockResolvedValue({ available: true, byServiceId: new Map([['svc-1', {
+      serviceId: 'svc-1', billsCustomer: true, outsideVendorId: 'vendor-1', outsideVendorName: 'Invented Air',
+    }]]) });
     await renderPage();
 
     expect(await screen.findByText('Y-Drop Nitrogen')).toBeTruthy();
-    expect(screen.queryByText('Billed by CRX')).toBeNull();
-    expect(screen.queryByText('Outside Company')).toBeNull();
-    expect(screen.queryByText('Not available yet')).toBeNull();
+    expect(screen.getByText('Billed by CRX')).toBeTruthy();
+    expect(screen.getByRole('cell', { name: 'Yes' })).toBeTruthy();
+    expect(screen.getByRole('cell', { name: 'Invented Air' })).toBeTruthy();
     expect(H.toast).not.toHaveBeenCalled();
-    expect(H.billingRead).toHaveBeenCalledWith(['svc-1'], false);
+    expect(H.billingRead).toHaveBeenCalledWith(['svc-1'], true);
+  });
+
+  it('says the billing details could not load instead of guessing them', async () => {
+    H.role.current = 'sales_rep';
+    H.billingRead.mockResolvedValue({ available: false, byServiceId: new Map() });
+    await renderPage();
+
+    expect(await screen.findByText('Y-Drop Nitrogen')).toBeTruthy();
+    expect(screen.getAllByText('Could not load')).toHaveLength(2);
+    expect(screen.queryByRole('cell', { name: 'Yes' })).toBeNull();
+  });
+
+  it('never shows a company whose name is unreadable as no company', async () => {
+    H.role.current = 'sales_rep';
+    H.billingRead.mockResolvedValue({ available: true, byServiceId: new Map([['svc-1', {
+      serviceId: 'svc-1', billsCustomer: true, outsideVendorId: 'vendor-1', outsideVendorName: null,
+    }]]) });
+    await renderPage();
+    expect(await screen.findByText('Name could not load')).toBeTruthy();
   });
 });

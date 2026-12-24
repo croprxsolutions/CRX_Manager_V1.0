@@ -165,7 +165,7 @@ vi.mock('../lib/vehicleCarrierDefaults', async (importOriginal) => {
     ...actual,
     VEHICLE_CARRIER_DEFAULT_DB_READY: true,
     loadVehicleCarrierDefault: mockLoadVehicleCarrierDefault,
-    loadApplicationServiceRigId: mockLoadServiceRig,
+    loadApplicationServiceRig: mockLoadServiceRig,
   };
 });
 vi.mock('../lib/jobServiceBillingSummary', async (importOriginal) => {
@@ -232,12 +232,15 @@ function deferredValue<T>() {
   return { promise, resolve };
 }
 
+/** A lookup that worked: the service's rig, or none. */
+const rig = (rigId: string | null) => ({ available: true, rigId });
+
 beforeEach(() => {
   vi.clearAllMocks();
   dirtyStates.length = 0;
   mockRpc.mockResolvedValue({ data: null, error: null });
   mockLoadVehicleCarrierDefault.mockResolvedValue({ available: false, defaultGpa: null });
-  mockLoadServiceRig.mockResolvedValue(null);
+  mockLoadServiceRig.mockResolvedValue(rig(null));
   mockBillingReady.current = false;
 });
 
@@ -305,7 +308,7 @@ describe('JobDetail cross-record stale-load guard', () => {
 
   it("picking a service fills an empty rig with the service's rig and offers its carrier default", async () => {
     mockRigsAndServices();
-    mockLoadServiceRig.mockResolvedValue('rig-r');
+    mockLoadServiceRig.mockResolvedValue(rig('rig-r'));
     mockLoadVehicleCarrierDefault.mockResolvedValue({ available: true, defaultGpa: 15 });
 
     mountAt('/jobs/new');
@@ -321,7 +324,7 @@ describe('JobDetail cross-record stale-load guard', () => {
 
   it('picking a service never replaces a rig already chosen', async () => {
     mockRigsAndServices();
-    mockLoadServiceRig.mockResolvedValue('rig-r');
+    mockLoadServiceRig.mockResolvedValue(rig('rig-r'));
 
     mountAt('/jobs/new');
     const rigSelect = await selectWithOption('rig-s');
@@ -336,7 +339,7 @@ describe('JobDetail cross-record stale-load guard', () => {
   it("a late service-rig reply never refills a rig the user cleared while it was loading", async () => {
     mockRigsAndServices();
     let reply: (rig: string | null) => void = () => {};
-    mockLoadServiceRig.mockReturnValue(new Promise<string | null>((resolve) => { reply = resolve; }));
+    mockLoadServiceRig.mockReturnValue(new Promise((resolve) => { reply = (rigId) => resolve(rig(rigId)); }));
 
     mountAt('/jobs/new');
     const serviceSelect = await selectWithOption('svc-1');
@@ -352,7 +355,7 @@ describe('JobDetail cross-record stale-load guard', () => {
   it('keeps Save off while a picked service is still loading its rig (Sol early #4)', async () => {
     mockRigsAndServices();
     let reply: (rig: string | null) => void = () => {};
-    mockLoadServiceRig.mockReturnValue(new Promise<string | null>((resolve) => { reply = resolve; }));
+    mockLoadServiceRig.mockReturnValue(new Promise((resolve) => { reply = (rigId) => resolve(rig(rigId)); }));
     mockLoadVehicleCarrierDefault.mockResolvedValue({ available: true, defaultGpa: null });
 
     mountAt('/jobs/new');
@@ -371,7 +374,7 @@ describe('JobDetail cross-record stale-load guard', () => {
       { id: 'svc-1', name: 'Ground Spray', default_rate_per_acre_cents: 700, is_active: true },
       { id: 'svc-2', name: 'High Boy', default_rate_per_acre_cents: 900, is_active: true },
     ]);
-    mockLoadServiceRig.mockImplementation(async (serviceId: string) => (serviceId === 'svc-1' ? 'rig-r' : 'rig-s'));
+    mockLoadServiceRig.mockImplementation(async (serviceId: string) => rig(serviceId === 'svc-1' ? 'rig-r' : 'rig-s'));
     mockLoadVehicleCarrierDefault.mockResolvedValue({ available: true, defaultGpa: null });
 
     mountAt('/jobs/new');
@@ -388,7 +391,7 @@ describe('JobDetail cross-record stale-load guard', () => {
       { id: 'svc-1', name: 'Ground Spray', default_rate_per_acre_cents: 700, is_active: true },
       { id: 'svc-2', name: 'High Boy', default_rate_per_acre_cents: 900, is_active: true },
     ]);
-    mockLoadServiceRig.mockImplementation(async (serviceId: string) => (serviceId === 'svc-1' ? 'rig-r' : null));
+    mockLoadServiceRig.mockImplementation(async (serviceId: string) => rig(serviceId === 'svc-1' ? 'rig-r' : null));
     mockLoadVehicleCarrierDefault.mockResolvedValue({ available: true, defaultGpa: 15 });
 
     mountAt('/jobs/new');
@@ -407,7 +410,7 @@ describe('JobDetail cross-record stale-load guard', () => {
       { id: 'svc-1', name: 'Ground Spray', default_rate_per_acre_cents: 700, is_active: true },
       { id: 'svc-2', name: 'High Boy', default_rate_per_acre_cents: 900, is_active: true },
     ]);
-    mockLoadServiceRig.mockImplementation(async (serviceId: string) => (serviceId === 'svc-1' ? 'rig-r' : 'rig-s'));
+    mockLoadServiceRig.mockImplementation(async (serviceId: string) => rig(serviceId === 'svc-1' ? 'rig-r' : 'rig-s'));
     mockLoadVehicleCarrierDefault.mockImplementation(async (rigId: string) => (
       rigId === 'rig-r' ? { available: true, defaultGpa: 15 } : { available: false, defaultGpa: null }));
 
@@ -426,7 +429,7 @@ describe('JobDetail cross-record stale-load guard', () => {
       { id: 'svc-1', name: 'Ground Spray', default_rate_per_acre_cents: 700, is_active: true },
       { id: 'svc-2', name: 'High Boy', default_rate_per_acre_cents: 900, is_active: true },
     ]);
-    mockLoadServiceRig.mockImplementation(async (serviceId: string) => (serviceId === 'svc-1' ? 'rig-r' : 'rig-s'));
+    mockLoadServiceRig.mockImplementation(async (serviceId: string) => rig(serviceId === 'svc-1' ? 'rig-r' : 'rig-s'));
     mockLoadVehicleCarrierDefault.mockResolvedValue({ available: true, defaultGpa: null });
 
     mountAt('/jobs/new');

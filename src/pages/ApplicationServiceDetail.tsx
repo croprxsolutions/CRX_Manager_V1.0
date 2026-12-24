@@ -47,13 +47,13 @@ const EMPTY_FORM = {
   bills_customer: true, outside_vendor_id: '',
 };
 
-// Sends only the billing settings the user changed. An unchanged vendor is sent as
-// "no vendor, don't clear" (= keep) so the call never relies on RPC defaults.
+// Sends only what the user changed. "CRX bills the customer" is locked on the page, so it is always sent as
+// "keep" (null). An unchanged vendor is sent as "no vendor, don't clear" (= keep) so the call never relies on RPC defaults.
 function changedBillingWrite(
-  form: { bills_customer: boolean; outside_vendor_id: string },
-  loaded: { bills_customer: boolean; outside_vendor_id: string },
+  form: { outside_vendor_id: string },
+  loaded: { outside_vendor_id: string },
 ): ApplicationServiceBillingWrite {
-  const billsCustomer = form.bills_customer !== loaded.bills_customer ? form.bills_customer : null;
+  const billsCustomer = null;
   if (form.outside_vendor_id === loaded.outside_vendor_id) {
     return { billsCustomer, outsideVendorId: null, clearOutsideVendor: false };
   }
@@ -101,6 +101,7 @@ export default function ApplicationServiceDetail() {
   const [vehicles, setVehicles] = useState<Pick<Vehicle, 'id' | 'vehicle_name'>[]>([]);
   const [billingReadAvailable, setBillingReadAvailable] = useState(false);
   const [activeVendors, setActiveVendors] = useState<ApplicationServiceVendorChoice[] | null>(null);
+  const [vendorListFailed, setVendorListFailed] = useState(false);
   const [existingOutsideVendor, setExistingOutsideVendor] = useState<ApplicationServiceVendorChoice | null>(null);
   const [overrides, setOverrides] = useState<(CustomerApplicationRate & { _dirty?: boolean })[]>([]);
   const [overridesLoadFailed, setOverridesLoadFailed] = useState(false);
@@ -151,6 +152,7 @@ export default function ApplicationServiceDetail() {
     setBillingReadAvailable(billingForm.available);
     setExistingOutsideVendor(billingForm.existingVendor);
     setActiveVendors(billingForm.activeVendors);
+    setVendorListFailed(billingForm.activeVendors === null);
     // cost_per_acre_cents is admin-only at the column-grant level (migration
     // 20260729015706), so it never comes back on the table read — it is fetched
     // through the admin-gated RPC instead.
@@ -233,6 +235,7 @@ export default function ApplicationServiceDetail() {
     setOverridesLoadFailed(false);
     setBillingReadAvailable(false);
     setActiveVendors(null);
+    setVendorListFailed(false);
     setExistingOutsideVendor(null);
     setNewOverride(createOverrideDraft());
     setNewOverrideCustomerName('');
@@ -253,7 +256,9 @@ export default function ApplicationServiceDetail() {
       setActiveVendors(null);
       if (APPLICATION_SERVICE_BILLING_DB_READY) {
         void loadActiveApplicationServiceVendors().then((vendors) => {
-          if (isCurrent()) setActiveVendors(vendors);
+          if (!isCurrent()) return;
+          setActiveVendors(vendors);
+          setVendorListFailed(vendors === null);
         });
       }
     }
@@ -426,9 +431,9 @@ export default function ApplicationServiceDetail() {
           outsideVendorId={form.outside_vendor_id}
           billingAvailable={billingControlsAvailable}
           outsideVendorAvailable={outsideVendorControlAvailable}
+          vendorListFailed={vendorListFailed}
           activeVendors={activeVendors}
           existingOutsideVendor={existingOutsideVendor}
-          onBillsCustomerChange={(value) => updateField('bills_customer', value)}
           onOutsideVendorChange={(value) => updateField('outside_vendor_id', value)}
         />
       </div></Card>

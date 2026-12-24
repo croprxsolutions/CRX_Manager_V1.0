@@ -940,8 +940,12 @@ async function cases(x) {
   const plan = mkProduct(); const sub = mkProduct(); const J = mkJob({ fields: [{ acres: 10, split: HALF }], recipe: [{ product: plan, rate: 1, price: 1000 }] });
   const { load } = spray(J, [10], { inputs: [{ product: plan, amount: 10, line: J.lines[0] }, { product: sub, amount: 12 }] }); decide(J, sub, 'typed', 10); choose(J, 'price', sub, '1000', 'substitute'); make(J); const none = usageOf(J);
   const fix = startFix(J); fixTank(J, load, plan, 10); const gone = usageOf(J); fixTank(J, load, plan, 14); const more = usageOf(J); fixTank(J, load, plan, 10); finishFix(J, fix);
-  same('G6', 'A substitute billed at a typed 10 gallons and then taken out of the tank by a correction: the typed amount stays, so no payer shows a change', 'no note | no note | no note needs a pick',
-    `${none} | ${gone} | ${more || 'no note'}${look(J).set.usage.needs_pick.length ? '' : ' needs a pick'}`);
+  // Two owners, the substitute only in the first one's tank: with that tank read again it is still the first one's alone.
+  const W = mkJob({ fields: [{ acres: 10, split: at(ALICE) }, { acres: 10, split: at({ [P2]: 100 }) }], recipe: [{ product: plan, rate: 1, price: 1000 }] });
+  const tanks = [[{ product: plan, amount: 10, line: W.lines[0] }, { product: sub, amount: 12 }], [{ product: plan, amount: 10, line: W.lines[0] }]].map((held, i) => { const t = tank(W, held, { acres: 10 }); pass(W, W.fields[i], [[t, 10]]); return t; });
+  close(W); decide(W, sub, 'typed', 10); choose(W, 'price', sub, '1000', 'substitute'); const wBilled = make(W) && writtenTotals(W); const wFix = startFix(W); fixTank(W, tanks[0], plan, 10); const wGone = usageOf(W); finishFix(W, wFix);
+  same('G6', 'A substitute billed at a typed 10 gallons and then taken out of the tank by a correction: the typed amount stays with the payers it was billed to, so nobody shows a change, also when only one of two owners had it', 'no note | no note | no note then no note | 30000: 20000/10000/- no note',
+    `${none} | ${gone} | ${more} then ${usageOf(J)} | ${wBilled} ${wGone}`);
   });
   part('G7', () => {
   // A tank corrected to an amount too large to be real, on a product billed as sprayed, beside one that is billed as planned.

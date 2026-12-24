@@ -156,13 +156,11 @@ function OperatorMixer({ profileId }: { profileId?: string }) {
     setSaving(true);
     try {
       const now = await loadFieldLoad(load.load_id);
-      if (now.current_revision_id === load.current_revision_id) {
-        close();
-        toast('info', 'Your correction is not on this tank yet, but it may still go through. Open the tank again to check before correcting it.');
-      } else {
-        setView({ kind: 'load', load: now });
-        toast('info', 'This tank has changed since you opened it, maybe by your earlier correction. Check it before correcting it again.');
-      }
+      setView({ kind: 'load', load: now });
+      close();
+      toast('info', now.current_revision_id === load.current_revision_id
+        ? 'Your correction is not on this tank yet, but it may still go through. Open the tank again to check before correcting it.'
+        : 'This tank has changed since you opened it, maybe by your earlier correction. Check it before correcting it again.');
     } catch {
       toast('error', 'Could not check whether the correction was saved, so it is still open. Try again.');
     } finally {

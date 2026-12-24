@@ -40,11 +40,12 @@ const confirm = () => fireEvent.click(screen.getByRole('button', { name: 'Confir
 describe('MixerLoadForm: a planned product removed and put back', () => {
   beforeEach(() => { onConfirm.mockReset(); });
 
-  it("picked from the full list, it is its own job line again, so the customer's product takes no CRX stock", () => {
+  it("one tap puts back the row it was, plan hint included, so the customer's product takes no CRX stock", () => {
     open([line(), jug]);
+    expect(screen.queryByText('Planned for this tank, but not listed')).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: 'Remove Adjuvant' }));
-    fireEvent.click(screen.getByRole('button', { name: 'Add a product' }));
-    pick(rowsOnForm()[1], 'Adjuvant');
+    fireEvent.click(screen.getByRole('button', { name: 'Adjuvant · J-1 · Acme · Source: (customer)' }));
+    expect(rowsOnForm()[1].getByText('Plan: 0.1 gal/ac × 40 ac = 4 gal')).toBeVisible();
     fill('4');
     confirm();
     expect(onConfirm.mock.lastCall?.[0].inputs[1]).toEqual({
@@ -52,36 +53,24 @@ describe('MixerLoadForm: a planned product removed and put back', () => {
     });
   });
 
-  it('is offered with one tap, plan hint included', () => {
-    open([line(), jug]);
-    expect(screen.queryByText('Left off this tank')).toBeNull();
-    fireEvent.click(screen.getByRole('button', { name: 'Remove Adjuvant' }));
-    fireEvent.click(screen.getByRole('button', { name: /Adjuvant · J-1 · Acme · Source: \(customer\)/ }));
-    expect(rowsOnForm()[1].getByText('Plan: 0.1 gal/ac × 40 ac = 4 gal')).toBeVisible();
-  });
-
-  it('planned for two jobs, it must be tapped by job', () => {
-    open([line(), { ...line({ id: 'a2', product_id: 'p-2', product_name: 'Adjuvant' }) }, { ...jug, id: 'b2', job_id: 'job-2' }], [job(1), job(2)]);
+  it('planned for two jobs, each has its own button', () => {
+    open([line(), line({ id: 'a2', product_id: 'p-2', product_name: 'Adjuvant' }), { ...jug, id: 'b2', job_id: 'job-2' }], [job(1), job(2)]);
     screen.getAllByRole('button', { name: 'Remove Adjuvant' }).forEach(() => fireEvent.click(screen.getAllByRole('button', { name: 'Remove Adjuvant' })[0]));
-    fireEvent.click(screen.getByRole('button', { name: 'Add a product' }));
-    pick(rowsOnForm()[1], 'Adjuvant');
-    fireEvent.change(rowsOnForm()[1].getByLabelText('Unit'), { target: { value: 'gal' } });
+    fireEvent.click(screen.getByRole('button', { name: /Adjuvant · J-2/ }));
     fill('4');
     confirm();
-    expect(screen.getByRole('alert')).toHaveTextContent('Adjuvant: it is a line of its own on this tank.');
-    expect(onConfirm).not.toHaveBeenCalled();
+    expect(onConfirm.mock.lastCall?.[0].inputs[1]).toMatchObject({ product_id: 'p-2', job_id: 'job-2', job_chemical_id: 'b2' });
+    expect(screen.getByRole('button', { name: /Adjuvant · J-1/ })).toBeEnabled();
   });
 
-  it("one job's row on the tank and the other's removed: picking the product never guesses the job (Sol r1 MED 2)", () => {
-    open([line(), { ...line({ id: 'a2', product_id: 'p-2', product_name: 'Adjuvant' }) }, { ...jug, id: 'b2', job_id: 'job-2' }], [job(1), job(2)]);
-    fireEvent.click(screen.getAllByRole('button', { name: 'Remove Adjuvant' })[1]);
-    fireEvent.click(screen.getByRole('button', { name: 'Add a product' }));
-    pick(rowsOnForm()[2], 'Adjuvant');
-    fireEvent.change(rowsOnForm()[2].getByLabelText('Unit'), { target: { value: 'gal' } });
+  it('a line someone substituted for is not offered, and the product can be changed back on its row', () => {
+    open([line(), jug]);
+    pick(rowsOnForm()[1], 'Dye');
+    expect(screen.queryByText('Planned for this tank, but not listed')).toBeNull();
+    pick(rowsOnForm()[1], 'Adjuvant');
     fill('4');
     confirm();
-    expect(screen.getByRole('alert')).toHaveTextContent('Adjuvant: it is a line of its own on this tank.');
-    expect(onConfirm).not.toHaveBeenCalled();
+    expect(onConfirm.mock.lastCall?.[0].inputs[1]).toMatchObject({ product_id: 'p-2', job_chemical_id: 'line-2' });
   });
 
   it('a planned product the catalog no longer sells shows its name and survives a tap in and out', () => {
@@ -93,18 +82,5 @@ describe('MixerLoadForm: a planned product removed and put back', () => {
     fill('4');
     confirm();
     expect(onConfirm.mock.lastCall?.[0].inputs).toEqual([expect.objectContaining({ product_id: 'p-old', job_chemical_id: 'line-1' })]);
-  });
-
-  it('leaves a substitute and an unplanned product as they were', () => {
-    open([line(), jug]);
-    pick(rowsOnForm()[0], 'Dye');
-    fireEvent.click(screen.getByRole('button', { name: 'Add a product' }));
-    pick(rowsOnForm()[2], 'Dye');
-    fireEvent.change(rowsOnForm()[2].getByLabelText('Unit'), { target: { value: 'gal' } });
-    fill('4');
-    confirm();
-    const { inputs } = onConfirm.mock.lastCall![0];
-    expect(inputs[0]).toMatchObject({ product_id: 'p-3', substitute_for: 'line-1' });
-    expect(inputs[2]).toEqual({ product_id: 'p-3', amount: 4, unit: 'gal', warehouse_id: 'w-main' });
   });
 });

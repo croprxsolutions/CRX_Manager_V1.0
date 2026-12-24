@@ -18,30 +18,36 @@ Read in the newest bodies: `correct_field_load` (`20270502010000`), `_field_load
 
 ## Rules on the screen
 
-1. **The same row as a new tank** (`MixerInputRows`) with the same checks (`draftProblems`). An added product needs more than 0, as on a new tank. A saved row may still go to 0.
-2. **A correction only adds a product the tank does not have** (`mixerTankLines.ts`). The database reads a row's supplier, job and rate from the job line it names. A row that names none is matched to an earlier row of that product and takes that row's supplier, job and rate. So the form never sends an unnamed row of a product the tank has:
-   - A planned line that was left off is added by its button, or by picking the product when just one missed line fits and no other row has the product. Otherwise it must be tapped, by job.
-   - It is not offered when the saved tank already has that product for that job, because the database would file it under the row already there. The same product planned for another job is offered: the database keeps that line's own supplier, job and rate.
-   - A product nobody planned can be added only when no row, saved or added, has it. Otherwise: "this product is already on the tank. Change its amount instead." The same check applies when a saved row that names no line is changed to another product.
-   - A saved planned row changed to another product is a substitute for its own first line, as on a new tank. It names that line, so the database never matches it to another row, and the product may already be on the tank (`mixer-tablet.spec.ts`, step 8).
-   - A tank that already has several rows of one product keeps them, and their amounts can be corrected.
-   The new-tank form uses the same picking rule, so a planned product removed and put back keeps its job line and source. A new tank has nothing saved to be matched to, so the same product from two warehouses is still allowed there.
-3. **What a person set stays.** Picking a product never replaces an amount, or a unit or warehouse the person set on this form. Untouched ones follow the plan. A saved amount keeps its saved unit. Undoing a substitute still restores the planned line's warehouse (mr-e), unless the person picked one.
-4. **The plan must be readable and current** before a row that was added or changed can be saved. It is read again at Save. If the office changed it meanwhile, nothing is saved, the rows are matched to the new plan, and the form asks to save again. An amount on a saved row needs no plan. On a closed job the office's correction reads the job's lines directly, which its login already may.
-5. **A saved row may stay in a warehouse that has closed since.** Its box says "(closed)", and its amount can be corrected.
+1. **Saved rows behave as they did before this change:** the same product change, substitute, unit and warehouse. Picking a product on a saved row never moves it to another planned line.
+2. **An added row never takes its job or supplier from a product's name.** The database gives a row that names no job line the supplier, job and rate of an earlier row of that product, so the form never adds such a row for a product the tank has. Added rows come from two places only (`MixerCorrectionForm.tsx`):
+   - **A button for each planned line with no row on the tank.** The row carries that line, its product and its source. Its product cannot be changed; remove the row instead. The unit and warehouse start as planned and can be changed. The button is not offered when that job already has the product on the saved tank, because the database would file the new row under the old one. The same product planned for another job is offered, and keeps its own supplier, job and rate.
+   - **"Add a product that was not planned".** Its list leaves out every product that is on the saved tank, on the form, or in any plan of the tank's jobs, and the row says where to find those. It is always unplanned CRX stock.
+   An added row needs more than 0. A saved row may still go to 0.
+3. **A plan that cannot be read adds nothing.** If any job's plan cannot be read, there are no buttons and no list. Amounts can still be corrected. A closed job's plan is read from its lines directly, which the office may do; a login that may not gets no lines back, and that counts as unreadable.
+4. **A saved row removed on the form can be put back** with one tap, exactly as it was. Buttons that would read the same also show amount, warehouse and rate, and are numbered if that is not enough.
+5. **A new tank** has the same button for a planned line that no row stands for, so a planned product that was removed goes back as its own line. Its "Add a product" list is unchanged.
 6. **Nothing typed is lost** when a save is refused or gets no reply. The retry sends the same key, and the message says the save may have gone through and is safe to repeat.
-7. **Refused, or no answer.** Only an answer with a database code counts as refused; then nothing was saved, and Cancel closes at once. No reply, or a gateway's error page, means the save may still land. Cancel then reads the tank again. If it has changed, the tank as it is now is shown. If not, the form closes, says the correction may still go through, and keeps the key for that tank revision, so a late save and a new one cannot both count. If the tank cannot be read, the form stays open with what was typed.
+7. **Refused, or no answer.** Only an answer with a database code counts as refused; then nothing was saved, and Cancel closes at once. No reply, or a gateway's error page, means the save may still land. Cancel then reads the tank again and always shows what it read. If the correction is not there, it says the correction may still go through, and keeps the key for that tank revision, so a late save and a new one cannot both count. If the tank cannot be read, the form stays open with what was typed.
 8. **A repeated save is answered with the tank as it was then.** If the tank cannot be read afterwards, the tablet returns to the job list, not to that old answer.
+
+## Accepted gap: the office changes the plan while the form is open
+
+The plan is read when the correction opens, not again at Save. The new-tank form has the same small gap, between its check at Confirm and the save.
+
+- A line the office saved again has a new id, so an added row naming the old one is refused. Nothing is saved, and the tablet says the plan changed.
+- A product added as "not planned" that the office has just planned is saved as unplanned CRX stock. What the office sees afterwards, on the job's planned-against-actual panel once the tank is sprayed (`_field_job_usage_lines`, `20270502010000`):
+  - planned as the customer's own: the CRX stock is its own line, flagged "Not on the plan", and the job cannot be billed until the office chooses an amount;
+  - planned as CRX stock: it counts toward that planned amount and is flagged only when the two differ by more than 5%. The tank also carries "Mix differs from the job recipe" (`_field_load_create_revision`, `20270417120000`), but that flag is not specific to this.
 
 ## Left out
 
-- A correction cannot add a second warehouse, a second source, or a second planned line for the same job, of a product the tank already has. This is rare, and nothing wrong is saved: the form says to change the amount instead. It needs a database change (`docs/manual/known-issues.d/2026-12-23-tank-correction-second-source.md`).
-- That record also names a case the database still guesses at, which adding a product does not reach.
+Listed in `docs/manual/known-issues.d/2026-12-23-tank-correction-second-source.md`: a second warehouse, source or same-job line of a product already on the tank; a row whose warehouse has closed; and older cases where a saved row or a new tank's list can still file a product wrongly.
 
 ## Proof
 
-Component tests for add, remove, duplicate, no unit, refused save, lost reply and retry. A browser run on the local database for the tank, stock rows, retry and the next tank's carried-in mix: `scripts/local-app/e2e/mixer-tank-correction-add.spec.ts`.
+Component tests for each rule. Browser runs on the local database, reading every row's supplier, job, rate, source and warehouse, the stock rows, the retry, and the next tank's carried-in mix: `scripts/local-app/e2e/mixer-tank-correction-add.spec.ts` and `mixer-tablet.spec.ts`.
 
 ## Settled for Luna
 
 - **Second planned line of the same job not offered (Luna r1 MED 2): refuted.** Naming the second line does not save it as that line. After reading it, `_field_load_store_inputs` looks for the same product on the same job in the saved tank and overwrites the line, source and rate with that row's (`20270413210000`, the block that sets `v_line_id := v_previous_input.originating_job_chemical_id`). Both lines are offered when the saved tank has neither. The second test in `mixer-tank-correction-add.spec.ts` shows both.
+- **Plan not read again at Save (Sol r1 MED 7, Sol r2 MED 6 to 10): accepted.** Reading it again made new faults and still left a gap. See "Accepted gap".

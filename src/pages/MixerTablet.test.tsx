@@ -370,6 +370,16 @@ describe('MixerTablet correction save', () => {
     expect(api.correctLoad.mock.calls[1][4]).not.toBe(api.correctLoad.mock.calls[0][4]);
   });
 
+  it('cancelling after a lost reply shows the tank just read, even when only its leftover changed (Sol r2 MED 11)', async () => {
+    await loseReply('9');
+    expect(screen.getByText(/not recorded yet/)).toBeInTheDocument();
+    api.loadFieldLoad.mockResolvedValue({ ...saved('r-1', [input]), leftover_disposition: 'to_tote', leftover_gallons: 5 });
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel correction' }));
+    expect(await screen.findByText(/To tote, 5 gal|, 5 gal/)).toBeVisible();
+    expect(screen.queryByRole('button', { name: 'Save leftover' })).toBeNull();
+    expect(screen.getByRole('button', { name: 'Correct load' })).toBeVisible();
+  });
+
   it('cancelling while the first save may still arrive never says it was not saved, and keeps the key, so a late save and a new one cannot both count', async () => {
     await loseReply('9');
     fireEvent.click(screen.getByRole('button', { name: 'Cancel correction' }));

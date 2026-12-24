@@ -184,6 +184,8 @@ export async function loadClosedRecipe(jobId: string): Promise<RecipeLine[]> {
     .eq('job_id', jobId).order('sort_order').order('id');
   if (error) throw error;
   const rows = (data ?? []) as unknown as ClosedRecipeRow[];
+  // A login that may not read these lines gets none, not a refusal. That is a plan it cannot read, never an empty one.
+  if (rows.length === 0) throw new Error('No plan could be read for this closed job.');
   // A sales rep cannot read an archived supplier in the vendor list; its name comes from the field work name lookup.
   const { vendors } = await loadFieldVendorNames(rows.map((row) => (row.source ? null : row.source_vendor_id)));
   return rows.map(({ product, source, source_vendor_id, ...line }) => {
@@ -313,7 +315,7 @@ const REFUSALS: Record<string, string | { mixer: string; tankSize: string }> = {
   FIELD_LOAD_WAREHOUSE_INVALID: 'Pick an active warehouse for every product.',
   FIELD_LOAD_PRODUCT_NOT_FOUND: 'A product on this load was not found. Pick it again.',
   FIELD_LOAD_DUPLICATE_INPUT: 'A product is listed twice from the same line and warehouse. Combine them into one row.',
-  FIELD_LOAD_CORRECTION_SOURCE_AMBIGUOUS: 'This tank lists a product more than once, so an extra row of it cannot be matched. Change an amount already on the tank instead.',
+  FIELD_LOAD_JOB_LINE_INVALID: 'The job plan changed while this was open. Go back and start again from the new plan.',
   FIELD_LOAD_INPUTS_INVALID: 'Add at least one product.',
   FIELD_LOAD_ID_REQUEST_MISMATCH: 'This load was already saved with different details. Refresh to see it.',
   FIELD_LOAD_CORRECTION_INVALID: 'Enter a reason and at least one product.',

@@ -1,9 +1,11 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Plus } from 'lucide-react';
 import Button from '../ui/Button';
 import MixerInputRows from './MixerInputRows';
-import MixerMissedProducts from './MixerMissedProducts';
-import { lineProblems, needsLines, pickAgain, pickProduct, tankProducts, type TankLines } from './mixerTankLines';
-import { currentInputs, draftFromInputs, draftFromRecipe, draftProblems, needsPlan, planFingerprint, toRequest, unplannedInput, withPlannedProduct, type DraftInput } from './mixerLoadDraft';
+import MixerLineButtons from './MixerLineButtons';
+import {
+  currentInputs, draftFromInputs, draftFromRecipe, draftProblems, needsPlan, toRequest, unplannedInput, withOwnProducts, withPlannedProduct, type DraftInput,
+} from './mixerLoadDraft';
 import { isJobNotMixable, loadClosedRecipe, loadRecipe, type Choice, type FieldLoad, type LoadInputRequest, type RecipeLine } from './mixerTabletApi';
 
 interface MixerCorrectionFormProps {
@@ -15,125 +17,110 @@ interface MixerCorrectionFormProps {
   onCorrect: (reason: string, inputs: LoadInputRequest[]) => void;
 }
 
-/** An open job's lines, or a closed one's for the office's correction. Throws the "closed" answer when this login cannot read those. */
-function readJobPlan(jobId: string): Promise<RecipeLine[]> {
-  return loadRecipe([jobId]).catch((error: unknown) => {
-    if (!isJobNotMixable(error)) throw error;
-    return loadClosedRecipe(jobId).catch(() => { throw error; });
-  });
+/** One job's plan: the lines its saved rows use, and the lines a product can be added from (none when it cannot be read). */
+async function readJobPlan(jobId: string) {
+  try {
+    const lines = await loadRecipe([jobId]);
+    return { lines, failed: false, closed: false, toAdd: lines as RecipeLine[] | null };
+  } catch (error) {
+    const closed = isJobNotMixable(error);
+    return { lines: [] as RecipeLine[], failed: !closed, closed, toAdd: closed ? await loadClosedRecipe(jobId).catch(() => null) : null };
+  }
 }
 
-/** The plans of a load's jobs, read one job at a time: one that has closed since is refused without hiding the others' plans. */
-function useJobPlans(load: FieldLoad) {
-  const [plan, setPlan] = useState<RecipeLine[]>([]);
+/**
+ * Fix what a saved tank says went in, or put on a product that was left off. An added product never takes its job or
+ * supplier from its name: it comes from its own planned line's button, or it is CRX stock nobody planned.
+ */
+export default function MixerCorrectionForm({ load, products, warehouses, saving, onCancel, onCorrect }: MixerCorrectionFormProps) {
+  const [saved, setSaved] = useState<DraftInput[]>(() => draftFromInputs(currentInputs(load), warehouses));
+  const [rows, setRows] = useState<DraftInput[]>(saved);
+  // The list as it was at opening, so a refresh behind the form never reads the plan again under what was typed.
+  const [places] = useState(warehouses);
+  const [reason, setReason] = useState('');
+  const [tried, setTried] = useState(false);
   // Rows wait for the plan, so a product picked meanwhile keeps its planned source (Sol r1 MED).
-  const [loading, setLoading] = useState(true);
-  const [failed, setFailed] = useState(false);
-  const [closed, setClosed] = useState(false);
+  const [planLoading, setPlanLoading] = useState(true);
+  // A plan read that failed while a substitute row still needs it: saving waits for a read that works (mr-c).
+  const [planReadFailed, setPlanReadFailed] = useState(false);
+  // A closed job's plan can never be read: a substitute may change its amount, but not its product.
+  const [planClosed, setPlanClosed] = useState(false);
+  // The lines a product can be added from; null when any job's plan could not be read.
+  const [plan, setPlan] = useState<RecipeLine[] | null>(null);
   // Only the newest read may be used (mr-b); leaving the form drops the one in flight.
   const readSeq = useRef(0);
   const jobIds = load.jobs.map((job) => job.job_id).join(',');
-  /** Reads the plans again. Answers with what was read, or nothing once the form is gone or a newer read has started. */
-  const read = useCallback(async () => {
-    const seq = ++readSeq.current;
-    setLoading(true);
-    setFailed(false);
-    setClosed(false);
-    const perJob = await Promise.all(jobIds.split(',').filter(Boolean).map((jobId) => readJobPlan(jobId).then(
-      (lines) => ({ lines, failed: false, closed: false }),
-      (error: unknown) => {
-        const isClosed = isJobNotMixable(error);
-        return { lines: [] as RecipeLine[], failed: !isClosed, closed: isClosed };
-      },
-    )));
-    if (seq !== readSeq.current) return null;
-    const now = { lines: perJob.flatMap((job) => job.lines), failed: perJob.some((job) => job.failed), closed: perJob.some((job) => job.closed) };
-    setPlan(now.lines);
-    setFailed(now.failed);
-    setClosed(now.closed);
-    setLoading(false);
-    return now;
-  }, [jobIds]);
-  useEffect(() => {
-    void read();
-    return () => { readSeq.current += 1; };
-  }, [read]);
-  return { plan, loading, failed, closed, read };
-}
 
-/** Fix what a saved tank says went in: amounts, a wrong product, or one that was left off. What is typed stays until it saves. */
-export default function MixerCorrectionForm({ load, products, warehouses, saving, onCancel, onCorrect }: MixerCorrectionFormProps) {
-  const [opened] = useState<DraftInput[]>(() => draftFromInputs(currentInputs(load), warehouses));
-  const [rows, setRows] = useState<DraftInput[]>(opened);
-  const [reason, setReason] = useState('');
-  const [tried, setTried] = useState(false);
-  const [planChanged, setPlanChanged] = useState(false);
-  const plans = useJobPlans(load);
-  // The acres this tank covered are not known here, so no planned total is worked out.
-  const tankOn = (plan: RecipeLine[]): TankLines => ({ start: opened, plan: draftFromRecipe(plan, 0, warehouses), warehouses, correction: true });
-  const tank = tankOn(plans.plan);
-  // A warehouse that has closed since: a saved row may stay in it, and the box still shows its name.
-  const closedWarehouses = currentInputs(load).flatMap((input) => (input.warehouse_id && !warehouses.some((w) => w.id === input.warehouse_id)
-    ? [{ id: input.warehouse_id, name: `${input.warehouse ?? 'Warehouse'} (closed)` }] : []))
-    .filter((w, index, all) => all.findIndex((other) => other.id === w.id) === index);
-  const inClosed = (row: DraftInput) => closedWarehouses.some((w) => w.id === row.warehouse_id)
-    && opened.some((o) => o.key === row.key && o.product_id === row.product_id && o.warehouse_id === row.warehouse_id);
+  const readPlan = useCallback(async () => {
+    const seq = ++readSeq.current;
+    setPlanLoading(true);
+    setPlanReadFailed(false);
+    setPlanClosed(false);
+    // A substitute's own line is not in the saved input; the plan names it, so picking the planned product again
+    // restores the line and its source (Codex App P2). One job at a time: a load's job that has closed since is refused
+    // (JOB_NOT_MIXABLE) without hiding the others' plans.
+    const perJob = await Promise.all(jobIds.split(',').filter(Boolean).map(readJobPlan));
+    if (seq !== readSeq.current) return;
+    const lines = perJob.flatMap((job) => job.lines);
+    const named = (current: DraftInput[]) => current.map((row) => withPlannedProduct(row, lines, places));
+    setSaved(named);
+    setRows(named);
+    setPlanReadFailed(perJob.some((job) => job.failed));
+    setPlanClosed(perJob.some((job) => job.closed));
+    setPlan(perJob.some((job) => job.toAdd === null) ? null : perJob.flatMap((job) => job.toAdd ?? []));
+    setPlanLoading(false);
+  }, [jobIds, places]);
+  useEffect(() => {
+    void readPlan();
+    return () => { readSeq.current += 1; };
+  }, [readPlan]);
+
+  // The acres this tank covered are not known here, so no planned total is shown.
+  const planned = useMemo(() => draftFromRecipe(plan ?? [], 0, warehouses).map((row): DraftInput => ({ ...row, added: 'planned' })), [plan, warehouses]);
+  // Not when that job already has the product on the saved tank: the database would file the new row under that one.
+  const leftOff = planned.filter((line) => !rows.some((row) => row.job_chemical_id === line.job_chemical_id)
+    && !saved.some((row) => row.product_id === line.product_id && row.job_id === line.job_id));
+  const takenOff = saved.filter((row) => !rows.some((r) => r.key === row.key));
+  const taken = new Set([...saved, ...rows, ...planned].map((row) => row.product_id));
+  const allProducts = withOwnProducts(products, [...saved, ...planned]);
+
   const jobLabel = (jobId: string | null) => {
     const job = load.jobs.find((j) => j.job_id === jobId);
     return job ? `${job.job_number} · ${job.customer_name}` : 'Job';
   };
-  const problems = [...new Set([
-    ...(reason.trim() ? [] : ['Enter why the load is being corrected.']),
-    ...draftProblems(rows, true),
-    ...lineProblems(rows, tank),
-  ])];
-  // A plan read that failed while a row still needs it: saving waits for a read that works (mr-c).
-  const lost = (row: DraftInput) => needsPlan([withPlannedProduct(row, plans.plan)]);
-  const planNeeded = (plans.failed && rows.some(lost)) || ((plans.failed || plans.closed) && needsLines(rows, tank));
-  // A closed job's plan this login cannot read: a substitute may change its amount, but not its product.
-  const productLocked = plans.closed && rows.some((row) => lost(row) && opened.find((o) => o.key === row.key)?.product_id !== row.product_id);
-  const locked = saving || plans.loading;
-
-  async function save() {
-    setTried(true);
-    setPlanChanged(false);
-    if (problems.length > 0) return;
-    // A row put on or changed here takes its source from the plan, so the plan is read again first (Sol 7).
-    if (needsLines(rows, tank)) {
-      const before = planFingerprint(plans.plan);
-      const now = await plans.read();
-      if (!now || now.failed || now.closed) return;
-      if (planFingerprint(now.lines) !== before) {
-        setRows(pickAgain(rows, tankOn(now.lines)));
-        setPlanChanged(true);
-        return;
-      }
-    }
-    onCorrect(reason.trim(), toRequest(rows, rows.filter(inClosed)));
-  }
+  const problems = [...(reason.trim() ? [] : ['Enter why the load is being corrected.']), ...draftProblems(rows, true)];
+  const planFailed = planReadFailed && needsPlan(rows);
+  const productLocked = planClosed && rows.some((row) => needsPlan([row]) && saved.find((s) => s.key === row.key)?.product_id !== row.product_id);
+  const locked = saving || planLoading;
+  const add = (row: DraftInput) => setRows((current) => [...current, row]);
+  const buttons = { products: allProducts, warehouses, jobLabel, disabled: locked, onAdd: add };
 
   return (
     <section aria-labelledby="correct-heading" className="space-y-4">
       <h2 id="correct-heading" className="font-heading text-xl font-bold">Correct this load</h2>
       <p className="text-sm text-gray-600">Fix what really went in. Set a product to 0 if it was never added. Stock is put back or taken to match.</p>
-      <MixerInputRows rows={rows} onChange={setRows} products={tankProducts(products, tank)} warehouses={[...warehouses, ...closedWarehouses]} jobLabel={jobLabel} disabled={locked}
-        onPick={(row, product) => pickProduct(row, product, rows, tank)}
-        newRow={() => ({ ...unplannedInput(warehouses), added: true })}
-        beforeAdd={(
-          <>
-            <p className="pt-2 text-base">Add a product only if it was already in this tank and was left off. Pouring it in now? Mix a new tank instead; the leftover carries in.</p>
-            <MixerMissedProducts rows={rows} tank={tank} jobLabel={jobLabel} disabled={locked} onAdd={(row) => setRows([...rows, row])} />
-          </>
-        )} />
-      {planNeeded && (
-        <p role="alert" className="rounded-lg border border-amber-300 bg-amber-50 p-3 text-sm text-amber-800">
-          The job plan could not be read, and a product below needs it. Try again before saving.{' '}
-          <button type="button" className="min-h-11 px-2 font-semibold underline" onClick={() => void plans.read()}>Try again</button>
+      <MixerInputRows rows={rows} onChange={setRows} products={allProducts} warehouses={warehouses} jobLabel={jobLabel} disabled={locked} allowAdd={false}
+        unplannedProducts={products.filter((p) => !taken.has(p.id))} />
+      <MixerLineButtons id="taken-off-heading" heading="Removed just now: tap to put it back" rows={takenOff} {...buttons} />
+      {plan && (
+        <>
+          <p className="text-base">Add a product only if it was already in this tank and was left off. Pouring it in now? Mix a new tank instead; the leftover carries in.</p>
+          <MixerLineButtons id="left-off-heading" heading="Planned for this tank, but not listed" rows={leftOff} {...buttons} />
+          <Button variant="secondary" size="lg" icon={<Plus className="h-5 w-5" />} disabled={locked} onClick={() => add({ ...unplannedInput(warehouses), added: 'unplanned' })}>
+            Add a product that was not planned
+          </Button>
+        </>
+      )}
+      {!plan && !planLoading && !planFailed && (
+        <p role="status" className="rounded-lg border border-amber-300 bg-amber-50 p-3 text-sm text-amber-800">
+          A product cannot be added here, because the job&apos;s plan could not be read. Amounts can still be corrected.{' '}
+          <button type="button" className="min-h-11 px-2 font-semibold underline" onClick={() => void readPlan()}>Try again</button>
         </p>
       )}
-      {planChanged && (
+      {planFailed && (
         <p role="alert" className="rounded-lg border border-amber-300 bg-amber-50 p-3 text-sm text-amber-800">
-          The office changed the job plan while this was open, so nothing was saved yet. Check the products above, then save again.
+          The job plan could not be read, and a substitute below needs it. Try again before saving.{' '}
+          <button type="button" className="min-h-11 px-2 font-semibold underline" onClick={() => void readPlan()}>Try again</button>
         </p>
       )}
       {productLocked && (
@@ -143,7 +130,7 @@ export default function MixerCorrectionForm({ load, products, warehouses, saving
       )}
       <label className="block text-sm font-medium text-secondary">
         Reason for the correction
-        <textarea value={reason} onChange={(e) => setReason(e.target.value)} disabled={locked} rows={2}
+        <textarea value={reason} onChange={(e) => setReason(e.target.value)} disabled={saving} rows={2}
           className="mt-1 w-full rounded-lg border border-gray-300 px-3 py-2 text-base focus:border-crx-green focus:outline-none focus:ring-2 focus:ring-crx-green/20" />
       </label>
       {tried && problems.length > 0 && (
@@ -153,7 +140,10 @@ export default function MixerCorrectionForm({ load, products, warehouses, saving
       )}
       <div className="flex flex-wrap gap-3">
         <Button variant="secondary" size="lg" onClick={onCancel} disabled={saving}>Cancel correction</Button>
-        <Button size="lg" loading={saving} disabled={plans.loading || planNeeded || productLocked} onClick={() => void save()}>
+        <Button size="lg" loading={saving} disabled={planLoading || planFailed || productLocked} onClick={() => {
+          setTried(true);
+          if (problems.length === 0) onCorrect(reason.trim(), toRequest(rows));
+        }}>
           Save correction
         </Button>
       </div>

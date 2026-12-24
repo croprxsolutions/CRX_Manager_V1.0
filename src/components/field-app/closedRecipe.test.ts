@@ -23,6 +23,11 @@ describe('loadClosedRecipe', () => {
     expect(db.rpc).toHaveBeenCalledWith('get_field_vendor_names', { p_vendor_ids: ['v1'] });
   });
 
+  it('a login that may not read the lines gets none back: that is no plan, not an empty one (Sol r2 MED 12)', async () => {
+    db.rows = [];
+    await expect(loadClosedRecipe('j1')).rejects.toThrow(/No plan could be read/);
+  });
+
   it('never calls a supplied line plain CRX stock when the name cannot be read', async () => {
     db.rows = [row({ source_vendor_id: 'v1' })];
     db.rpc.mockResolvedValue({ data: null, error: { message: 'INSUFFICIENT_ROLE' } });

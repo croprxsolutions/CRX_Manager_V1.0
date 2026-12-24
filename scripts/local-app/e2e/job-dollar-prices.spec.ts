@@ -1,5 +1,7 @@
 import { randomUUID } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 import { expect, test, type Page } from '@playwright/test';
+import { getDocument } from 'pdfjs-dist/legacy/build/pdf.mjs';
 import { localSql as sql } from './local-db';
 
 // Issue 4516 (docs/plans/2026-12-22-spray-job-line-pricing-CONTRACT.md, "Dollars (PR B)"): a chemical price typed in
@@ -14,21 +16,39 @@ const jobIds = `SELECT id FROM public.jobs WHERE customer_id = '${customer}'`;
 let actor = '';
 let startRole = 'admin';
 
-const setRole = (role: string) => sql(`BEGIN; SET LOCAL session_replication_role = replica;
-  UPDATE public.profiles SET role = '${role}' WHERE id = '${actor}';
-  UPDATE public.profile_public_directory SET role = '${role}' WHERE id = '${actor}';
-  COMMIT;`);
+function setRole(role: string) {
+  sql(`BEGIN; SET LOCAL session_replication_role = replica;
+    UPDATE public.profiles SET role = '${role}' WHERE id = '${actor}';
+    UPDATE public.profile_public_directory SET role = '${role}' WHERE id = '${actor}';
+    COMMIT;`);
+  expect(sql(`SELECT role FROM public.profiles WHERE id = '${actor}';`)).toBe(role);
+}
 const row = (page: Page) => page.locator('#job-chemicals div.space-y-3 > div.border.rounded-lg').first();
 const box = (page: Page, label: string) => row(page).locator(`div:has(> label:text-is("${label}")) input`);
 const price = (page: Page) => page.getByLabel(/^Price \$\//);
 const stock = () => Number(sql(`SELECT quantity_available FROM public.inventory WHERE product_id = '${product}';`));
 
-async function newJob(page: Page) {
+async function pdfText(path: string) {
+  const load = getDocument({ data: new Uint8Array(readFileSync(path)) });
+  const pdf = await load.promise;
+  try {
+    const pages = await Promise.all(Array.from({ length: pdf.numPages }, async (_, i) => (await pdf.getPage(i + 1)).getTextContent()));
+    return pages.flatMap((pg) => pg.items.map((item) => ('str' in item ? item.str : ''))).filter((x) => x.trim()).join(' | ').replace(/ {2,}/g, ' ');
+  } finally {
+    await load.destroy();
+  }
+}
+
+async function signIn(page: Page) {
   await page.goto('/login');
   await page.locator('#email').fill(email);
   await page.locator('#password').fill(process.env.LOCAL_TEST_PASSWORD!);
   await page.getByRole('button', { name: /sign in/i }).click();
   await expect(page).not.toHaveURL(/login/);
+}
+
+async function newJob(page: Page) {
+  await signIn(page);
   await page.goto(`/jobs/new?customer_id=${customer}`);
   await expect(page.getByRole('heading', { name: /New Job/ })).toBeVisible();
   await page.getByRole('button', { name: 'Add Field' }).click();
@@ -38,12 +58,20 @@ async function newJob(page: Page) {
 }
 
 async function saveJob(page: Page): Promise<string> {
-  await expect(async () => {
-    const response = page.waitForResponse((r) => new URL(r.url()).pathname.endsWith('/rpc/save_job'), { timeout: 3000 });
+  // One listener for the one save, however slow. Save is pressed again only when the screen says it sent nothing yet.
+  const response = page.waitForResponse((r) => new URL(r.url()).pathname.endsWith('/rpc/save_job'), { timeout: 60_000 });
+  const notYet = page.getByText('Checking the label-rate policy — try Save again in a moment.', { exact: true }).first();
+  const refused = () => Promise.race([
+    response.then(() => false),
+    notYet.waitFor({ state: 'visible', timeout: 2000 }).then(() => true, () => false),
+  ]);
+  await page.getByRole('button', { name: /^Save Job/ }).click();
+  while (await refused()) {
+    await notYet.waitFor({ state: 'hidden' });
     await page.getByRole('button', { name: /^Save Job/ }).click();
-    const saved = await response;
-    expect(saved.status(), await saved.text()).toBe(200);
-  }).toPass({ timeout: 20_000 });
+  }
+  const saved = await response;
+  expect(saved.status(), await saved.text()).toBe(200);
   await expect(page).toHaveURL(/\/jobs\/[0-9a-f-]{36}$/);
   return page.url().split('/').at(-1)!;
 }
@@ -93,7 +121,7 @@ test.beforeAll(() => {
     INSERT INTO public.customers (id, farm_name, assigned_tier, assigned_sales_rep) VALUES ('${customer}', 'Invented Dollar Farm ${run}', 1, '${actor}');
     INSERT INTO public.fields (id, customer_id, field_name, total_acres) VALUES ('${farmField}', '${customer}', '${fieldName}', 80);
     INSERT INTO public.products (id, product_name, product_form, inventory_unit, unit_size, rate_unit, rate_per_acre, current_cost, tier1_price)
-      VALUES ('${product}', '${productName}', 'liquid', 'Gal', 'Gal', 'fl oz', 32, 20, 30);
+      VALUES ('${product}', '${productName}', 'liquid', 'Gal', 'Gal', 'fl oz', 32, 19.37, 30);
     INSERT INTO public.inventory (product_id, location, quantity_available) VALUES ('${product}', 'Main Warehouse', 1000);
     COMMIT;`);
 });
@@ -125,9 +153,11 @@ test.afterAll(() => {
 });
 
 test('admin: $27.00 typed on a gallon product is saved, reopened, stocked and billed as $540.00, then kept as a recipe', async ({ page }) => {
+  setRole('admin');
   await newJob(page);
   await page.getByRole('button', { name: 'Add Chemical' }).click();
   await expect(price(page)).toBeDisabled();
+  await expect(page.getByLabel(/^Cost \$\//)).toHaveCount(1); // only an admin has this box
   await row(page).getByPlaceholder('Select product...').fill(productName);
   await page.getByRole('option', { name: productName }).first().click();
   await expect(page.getByLabel('Price $/Gal', { exact: true })).toHaveValue('30.00');
@@ -189,3 +219,44 @@ for (const role of ['admin', 'sales_rep']) {
     await completeAndBill(page, await saveJob(page), `recipe-${role}`);
   });
 }
+
+test('crew: the field sheet and loader worksheet show 20 Gal, and no price or cost', async ({ page }) => {
+  setRole('admin');
+  const job = randomUUID();
+  const jobNumber = `DP-${run}`;
+  sql(`BEGIN; SET LOCAL session_replication_role = replica;
+    INSERT INTO public.jobs (id, job_number, customer_id, status, job_date, applicator_id, total_acres, total_price_cents, total_cost_cents,
+      carrier_rate_gpa, loader_tank_capacity) VALUES ('${job}', '${jobNumber}', '${customer}', 'scheduled', current_date, '${actor}', 80, 54000, 38740, 15, 1200);
+    INSERT INTO public.job_fields (job_id, field_id, acres_to_treat, sort_order) VALUES ('${job}', '${farmField}', 80, 0);
+    INSERT INTO public.job_field_shares (job_id, field_id, customer_id, split_pct, is_primary) VALUES ('${job}', '${farmField}', '${customer}', 100, true);
+    INSERT INTO public.job_chemicals (job_id, product_id, quantity, unit, rate_per_acre, rate_unit, price_per_unit_cents, cost_per_unit_cents, sort_order, driver)
+      VALUES ('${job}', '${product}', 20, 'Gal', 32, 'fl oz', 2700, 1937, 0, 'rate');
+    COMMIT;`);
+  const papers = async () => {
+    await page.goto(`/jobs/${job}`);
+    await expect(page.getByText(jobNumber).first()).toBeVisible();
+    await expect(box(page, 'Total Applied')).toHaveValue('20');
+    const text: Record<string, string> = {};
+    const download = async (name: string, press: () => Promise<void>) => {
+      const [file] = await Promise.all([page.waitForEvent('download'), press()]);
+      await file.saveAs(test.info().outputPath(file.suggestedFilename()));
+      text[name] = await pdfText((await file.path())!);
+    };
+    await download('field sheet', async () => {
+      await page.getByRole('button', { name: 'Field Sheet', exact: true }).click();
+      await page.getByRole('dialog', { name: 'Print Applicator Field Sheet' }).getByRole('button', { name: /^Print/ }).click();
+    });
+    await download('loader worksheet', () => page.getByRole('button', { name: 'Loader', exact: true }).click());
+    return text;
+  };
+
+  setRole('applicator');
+  await signIn(page);
+  const crew = await papers();
+  await expect(page.getByText(/(Price|Cost) \$\/|Total (Price|Cost)/)).toHaveCount(0);
+  for (const [name, text] of Object.entries(crew)) {
+    expect(text, name).toContain(productName);
+    expect(text, name).toMatch(/\b20(\.0+)? (\| )?gal\b/i);
+    expect(text, name).not.toMatch(/\$|\bprice\b|\bcost\b|27\.00|\b2700\b|540\.00|\b54000\b|19\.37|\b1937\b|387\.4/i);
+  }
+});

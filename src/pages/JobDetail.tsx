@@ -5149,8 +5149,10 @@ export default function JobDetail() {
         // A non-admin cannot see or enter cost (the server derives it on save), so their line resets
         // cost to 0, not blank, or the blank-cost gate would block a save they cannot fix (CodeRabbit).
         toast('info', unitChangeNotice(updated[i], value, isAdmin, refillsCost));
-        updated[i] = { ...updated[i], cost_per_unit_cents: isAdmin ? '' : '0', price_per_unit_cents: '', price_from_catalog: undefined, ...NO_UNREADABLE_MONEY };
+        updated[i] = { ...updated[i], cost_per_unit_cents: isAdmin ? '' : '0', price_per_unit_cents: '', price_from_catalog: undefined };
       }
+      // Also when a blank unit is named: an amount can wait for its unit, text that is not one cannot.
+      if (lineUnitChanged) updated[i] = { ...updated[i], ...NO_UNREADABLE_MONEY };
       if (refillsCost) {
         updated[i] = { ...updated[i], cost_from_catalog: true };
         updated[i].cost_per_unit_cents = costAfterUnitEdit(updated[i], value, product, isAdmin);

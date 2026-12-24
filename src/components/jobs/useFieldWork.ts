@@ -95,6 +95,10 @@ const savedEarlier = (rpc: string, error: unknown) => rpc === 'save_field_work_p
   && (getIdempotencyBindingRejection(error) === 'intent' || /^FIELD_WORK_IDEMPOTENCY_REUSED(?::|$)/.test(String((error as { message?: unknown } | null)?.message)));
 
 function failureText(rpc: string, error: unknown): string {
+  // The pass save before 20270503070000 does not know "keep". It refuses it, so nothing was changed.
+  if (/^FIELD_PASS_RUP_INVALID: Restricted-use answers must be an array/.test(String((error as { message?: unknown } | null)?.message))) {
+    return 'Changing a pass is not available yet: the database needs its update first. Nothing was changed.';
+  }
   if (savedEarlier(rpc, error)) return 'This pass was saved the first time you pressed Save. Check it in the list. If this is another pass, press Save again.';
   // No answer is not a refusal. The key is kept, so the same pass sent again returns the first result.
   if (rpc === 'save_field_work_pass' && !isDefinitiveRpcRejection(error)) {

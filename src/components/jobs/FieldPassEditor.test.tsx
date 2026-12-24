@@ -9,14 +9,16 @@ const table = (rows: unknown[]) => {
   const answer = () => Promise.resolve({ data: rows, error: null });
   return { select: () => ({ eq: answer, in: answer }) };
 };
+/** The tank's current revision and what it holds. */
+const tank = vi.hoisted(() => ({ revision: 'V2', amount: 10 }));
 vi.mock('../../lib/db', () => ({
   supabaseUntyped: {
     rpc: (...args: unknown[]) => rpc(...args),
     from: (name: string) => {
       if (name === 'jobs') return { select: () => ({ eq: () => ({ maybeSingle: async () => ({ data: { created_by: 'boss' }, error: null }) }) }) };
       if (name === 'field_load_jobs') return table([{ load_id: 'L1' }]);
-      if (name === 'field_loads') return table([{ id: 'L1', confirmed_at: '2026-06-01T14:00:00Z', finished_gallons: 400, mixed_by_name: 'Pat', current_revision_id: 'V2', vehicle_id: 'v1' }]);
-      if (name === 'field_load_inputs') return { select: () => ({ in: () => ({ order: () => ({ range: async () => ({ data: [], count: 0, error: null }) }) }) }) };
+      if (name === 'field_loads') return table([{ id: 'L1', confirmed_at: '2026-06-01T14:00:00Z', finished_gallons: 400, mixed_by_name: 'Pat', current_revision_id: tank.revision, vehicle_id: 'v1' }]);
+      if (name === 'field_load_inputs') return { select: () => ({ in: () => ({ order: () => ({ range: async () => ({ data: [{ id: 'i1', load_id: 'L1', revision_id: tank.revision, product_name: 'Weedout', input_amount: tank.amount, input_unit: 'gal', stock_amount: tank.amount, stock_unit: 'gal' }], count: 1, error: null }) }) }) }) };
       return table([]);
     },
   },
@@ -54,9 +56,9 @@ let readFails = false;
 /** Replies to save_field_work_pass, in order. */
 let saves: (() => Reply)[] = [];
 const onPassSaved = vi.fn();
-const show = (over: { isAdmin?: boolean; actorId?: string } = {}) => render(
+const show = (over: { isAdmin?: boolean; actorId?: string; extra?: { id: string; full_name: string; role: string }[] } = {}) => render(
   <MemoryRouter><FieldWorkReview jobId="J1" actorId={over.actorId ?? 'u1'} isAdmin={over.isAdmin ?? true} hasUnsavedEdits={false} shownCustomerId="C1" onJobClosed={vi.fn()} onPassSaved={onPassSaved}
-    applicators={[{ id: 'a1', full_name: 'Sam Spray', role: 'applicator' }, { id: 'u1', full_name: 'Olive Office', role: 'admin' }]} vehicles={[{ id: 'v1', vehicle_name: 'Rig 3' }]} /></MemoryRouter>,
+    applicators={[{ id: 'a1', full_name: 'Sam Spray', role: 'applicator' }, { id: 'u1', full_name: 'Olive Office', role: 'admin' }, ...(over.extra ?? [])]} vehicles={[{ id: 'v1', vehicle_name: 'Rig 3' }]} /></MemoryRouter>,
 );
 const PEOPLE = { applicators: [{ id: 'a1', name: 'Sam Spray', detail: null }, { id: 'a9', name: 'Fern Former', detail: 'no longer active' }], crew: [{ id: 'm1', name: 'Casey', detail: 'Crew A' }] };
 const saveCalls = () => rpc.mock.calls.filter((c) => c[0] === 'save_field_work_pass').map((c) => c[1]);
@@ -79,7 +81,7 @@ const fillMissed = async () => {
 describe('changing a pass on a closed job', () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    workNow = work(); usageNow = usage(); readFails = false; saves = [];
+    workNow = work(); usageNow = usage(); readFails = false; saves = []; Object.assign(tank, { revision: 'V2', amount: 10 });
     peopleRead.mockResolvedValue(PEOPLE);
     rpc.mockImplementation(async (name: string) => {
       if (name === 'get_field_job_usage') return { data: usageNow, error: null };
@@ -130,8 +132,9 @@ describe('changing a pass on a closed job', () => {
     expect(onPassSaved).toHaveBeenCalledTimes(1);
   });
 
-  it('an edit whose reply was lost keeps the typed numbers, its key and its version until the same request is answered', async () => {
-    saves = [() => { readFails = true; throw new TypeError('Failed to fetch'); }, () => { readFails = false; workNow = work({ passes: [pass({ entry_version: 4, applied_acres: 32 })] }); throw new TypeError('Failed to fetch'); }, () => ({ data: { success: true } })];
+  it('an edit whose reply was lost keeps the typed numbers and sends the very same request until it is answered', async () => {
+    // The tank is corrected between the first try and the next read: the request still goes again as it was.
+    saves = [() => { readFails = true; tank.revision = 'V3'; throw new TypeError('Failed to fetch'); }, () => { readFails = false; workNow = work({ passes: [pass({ entry_version: 4, applied_acres: 32 })] }); throw new TypeError('Failed to fetch'); }, () => ({ data: { success: true } })];
     show();
     await openEdit();
     type('Acres sprayed', '32');
@@ -167,15 +170,14 @@ describe('changing a pass on a closed job', () => {
     expect(saveCalls().map((c) => c.p_expected_version)).toEqual([3, 3]);
   });
 
-  it('acres left can be corrected from zero, for the correction the form was opened in; crew and answers are left out', async () => {
+  it('acres left can be corrected from zero, for the correction the form was opened in; crew and answers are kept', async () => {
     show();
     await openEdit();
     type(/^Acres the crew said were left/, '6');
     expect(dialog().getByText('Before Finish, close the 6 ac left on this field as not sprayed, even if you closed them before.')).toBeInTheDocument();
     fireEvent.click(dialog().getByRole('button', { name: 'Save pass' }));
     await waitFor(() => expect(saveCalls()).toHaveLength(1));
-    expect(saveCalls()[0].p_pass).toMatchObject({ acres_left: '6', correction_id: 'C1' });
-    for (const key of ['crew_member_ids', 'rup_values', 'resume_note']) expect(saveCalls()[0].p_pass).not.toHaveProperty(key);
+    expect(saveCalls()[0].p_pass).toMatchObject({ acres_left: '6', correction_id: 'C1', crew_member_ids: 'keep', rup_values: 'keep' });
     expect(peopleRead).not.toHaveBeenCalled();
   });
 
@@ -192,6 +194,35 @@ describe('changing a pass on a closed job', () => {
     await waitFor(() => expect(toast).toHaveBeenLastCalledWith('error', 'This job is closed.'));
     expect(await dialog().findByText(/^The correction this form was opened in has ended/)).toBeInTheDocument();
     expect(dialog().getByLabelText('Gallons per acre')).toHaveValue(12);
+  });
+
+  it('a database that does not know "keep" yet refuses the edit, and the page says so in plain words', async () => {
+    saves = [() => ({ error: { message: 'FIELD_PASS_RUP_INVALID: Restricted-use answers must be an array.', code: 'P0001' } })];
+    show();
+    await openEdit();
+    type('Acres sprayed', '32');
+    fireEvent.click(dialog().getByRole('button', { name: 'Save pass' }));
+    await waitFor(() => expect(toast).toHaveBeenCalledWith('error', 'Changing a pass is not available yet: the database needs its update first. Nothing was changed.'));
+  });
+
+  it('a refused request is made anew from the tank as it is now', async () => {
+    saves = [() => { tank.revision = 'V3'; return { error: { message: 'FIELD_LOAD_CHANGED: This load changed.', code: 'P0001' } }; }];
+    show();
+    await openEdit();
+    type('Acres sprayed', '32');
+    fireEvent.click(dialog().getByRole('button', { name: 'Save pass' }));
+    await waitFor(() => expect(toast).toHaveBeenCalledWith('error', 'This load changed.'));
+    await waitFor(() => expect(dialog().getByRole('button', { name: 'Save pass' })).toBeEnabled());
+    fireEvent.click(dialog().getByRole('button', { name: 'Save pass' }));
+    await waitFor(() => expect(saveCalls()).toHaveLength(2));
+    expect(saveCalls().map((c) => c.p_pass.segments[0].observed_revision_id)).toEqual(['V2', 'V3']);
+  });
+
+  it('a tank that holds only water is not offered for a missed pass', async () => {
+    tank.amount = 0;
+    show();
+    fireEvent.click(await screen.findByRole('button', { name: 'Add a missed pass' }));
+    expect(dialog().getByText('The tanks mixed for this job. Not listed, because a pass from them cannot be filed: 1.')).toBeInTheDocument();
   });
 
   it('a missed pass keeps one key after a lost reply; a changed copy is refused once, then is a new pass', async () => {
@@ -251,17 +282,21 @@ describe('changing a pass on a closed job', () => {
     peopleRead.mockReturnValueOnce(new Promise((resolve) => { answer = resolve; }));
     const first = show();
     fireEvent.click(await screen.findByRole('button', { name: 'Add a missed pass' }));
-    await fillMissed();
-    expect(dialog().getByText('Wait for the list of people to load.')).toBeInTheDocument();
-    expect(dialog().getByRole('button', { name: 'Add pass' })).toBeDisabled();
+    expect(dialog().getByRole('button', { name: /Applicator$/ })).toBeDisabled();
     answer(PEOPLE);
-    await waitFor(() => expect(dialog().getByRole('button', { name: 'Add pass' })).toBeEnabled());
+    await waitFor(() => expect(dialog().getByRole('button', { name: /Applicator$/ })).toBeEnabled());
+    await fillMissed();
+    expect(dialog().getByRole('button', { name: 'Add pass' })).toBeEnabled();
     await choose(/Applicator$/, /^Fern Former · no longer active$/);
     first.unmount();
     peopleRead.mockRejectedValueOnce(new Error('offline'));
-    show();
+    show({ extra: [{ id: 'a7', full_name: 'Pat Twin', role: 'applicator' }, { id: 'a8', full_name: 'Pat Twin', role: 'applicator' }] });
     fireEvent.click(await screen.findByRole('button', { name: 'Add a missed pass' }));
     expect(await dialog().findByText(/^The list of people could not load/)).toBeInTheDocument();
+    // Two of one name cannot be told apart without the list, so neither is offered.
+    fireEvent.click(dialog().getByRole('button', { name: /Applicator$/ }));
+    expect((await screen.findAllByRole('option')).map((o) => o.textContent)).toEqual(['Sam Spray']);
+    fireEvent.click(screen.getByRole('option', { name: 'Sam Spray' }));
     await fillMissed();
     expect(dialog().getByRole('button', { name: 'Add pass' })).toBeEnabled();
     fireEvent.click(dialog().getByRole('button', { name: 'Try again' }));
@@ -275,5 +310,13 @@ describe('changing a pass on a closed job', () => {
     expect((await screen.findAllByText(/could not load\. Refresh before keeping or removing/)).length).toBe(2);
     expect(screen.getAllByRole('button', { name: /^Edit pass/ })).toHaveLength(2);
     expect(screen.queryByRole('button', { name: /^(Keep|Remove) pass/ })).not.toBeInTheDocument();
+  });
+
+  it('a pass on a field that cannot be told from another of its name has no Edit', async () => {
+    const twin = { ...pass({ record_id: 'R2', duplicate: true }), field: { ...pass().field, field_id: 'F2' } };
+    workNow = work({ passes: [pass({ duplicate: true }), twin] });
+    show();
+    expect((await screen.findAllByText(/could not load\. Refresh before keeping or removing/)).length).toBe(2);
+    expect(screen.queryByRole('button', { name: /^Edit pass/ })).not.toBeInTheDocument();
   });
 });

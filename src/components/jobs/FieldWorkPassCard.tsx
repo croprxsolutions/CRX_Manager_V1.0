@@ -39,7 +39,7 @@ interface PassActionsProps {
 export function PassActions({ pass, number, label, busy, canRemove, canRestore, comparison, fieldKnown, onReview, onRemove, onLink, onEdit }: PassActionsProps) {
   const removed = pass.review_decision === 'removed';
   // A look-alike that waits can still be corrected: a wrong day may be all that makes it look alike.
-  const edit = onEdit && <Button size="sm" variant="secondary" disabled={busy} aria-label={`Edit pass ${label}`} onClick={onEdit}>Edit pass</Button>;
+  const edit = onEdit && fieldKnown && <Button size="sm" variant="secondary" disabled={busy} aria-label={`Edit pass ${label}`} onClick={onEdit}>Edit pass</Button>;
   // Choosing between look-alike passes needs their tanks and rates on screen; without them, hold the choice.
   if (comparison?.state === 'missing') {
     return (

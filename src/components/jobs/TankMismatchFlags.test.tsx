@@ -119,6 +119,18 @@ describe('TankMismatchFlags', () => {
     await waitFor(() => expect(rpc).toHaveBeenCalledTimes(3));
   });
 
+  it('when the list cannot be read after an acceptance, the old rows go and it can be tried again', async () => {
+    rpc.mockResolvedValueOnce({ data: [flag()], error: null }).mockResolvedValueOnce({ data: { success: true }, error: null })
+      .mockResolvedValueOnce({ data: null, error: { message: 'FIELD_WORK_AUTH: Sign in again.' } }).mockResolvedValueOnce({ data: [flag({ accepted: true })], error: null });
+    show(true);
+    fireEvent.click(await screen.findByRole('button', { name: /^Accept mismatch for / }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Accept mismatch' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('Sign in again.');
+    expect(screen.queryByRole('button', { name: /^Accept mismatch for / })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+    expect(await screen.findByText(/^Accepted/)).toBeInTheDocument();
+  });
+
   it('says why the list could not load, in the database words', async () => {
     rpc.mockResolvedValueOnce({ data: null, error: { message: 'FIELD_WORK_OFFICE_ONLY: Only the office can view tank flags.' } });
     show(false);

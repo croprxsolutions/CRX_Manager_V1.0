@@ -13,8 +13,8 @@ const saved: FieldWorkPass = {
   segments: [{ segment_id: 'S1', load_id: 'L1', sprayed_revision_id: 'V1', current_revision_id: 'V2', applied_acres: 40, changed: true }],
 };
 const tanks = new Map([
-  ['L1', { loadId: 'L1', revisionId: 'V2', vehicleId: 'v1', confirmedAt: '2026-06-01T14:00:00Z' }],
-  ['L2', { loadId: 'L2', revisionId: 'V9', vehicleId: 'v2', confirmedAt: '2026-06-02T14:00:00Z' }],
+  ['L1', { loadId: 'L1', revisionId: 'V2', vehicleId: 'v1', confirmedAt: '2026-06-01T14:00:00Z', noProduct: false, mix: 'complete' as const }],
+  ['L2', { loadId: 'L2', revisionId: 'V9', vehicleId: 'v2', confirmedAt: '2026-06-02T14:00:00Z', noProduct: false, mix: 'complete' as const }],
 ]);
 const field: FieldWorkField = { field_id: 'F1', field_name: 'North', planned_acres: 50, sprayed_acres: 40, closed_acres: 0, acres_left: 10, reported_acres_left: 0 };
 const job = { fields: [field], passes: [saved], invoiced: false, correctionEnded: false };
@@ -49,20 +49,20 @@ describe('times', () => {
 describe('an edited pass', () => {
   const kept = {
     correction_id: 'C1', applicator_id: 'a1', vehicle_id: 'v1', field_id: 'F1', start_at: saved.start_at, end_at: saved.end_at,
-    extra_field_note: 'by the creek', notes: ' windy corner ', start_weather: saved.start_weather, end_weather: saved.end_weather,
+    extra_field_note: 'by the creek', notes: ' windy corner ', resume_note: 'start at the gate', acres_left: '0', crew_member_ids: 'keep', rup_values: 'keep', start_weather: saved.start_weather, end_weather: saved.end_weather,
     beginning_tach: 101.5, end_tach: 103,
     segments: [{ load_id: 'L1', sprayed_revision_id: 'V1', observed_revision_id: 'V2', applied_acres: '40' }],
   };
 
-  it('leaves out crew, restricted-use answers, resume note and acres left, and sends the rest back exactly as it was read', () => {
+  it('says keep for the crew and the restricted-use answers, and sends the rest back exactly as it was read', () => {
     expect(send(edit())).toEqual(kept);
   });
 
-  it('sends the acres left only when they were changed: from zero, from blank, or to blank', () => {
+  it('changes the acres left from zero, from blank, or to blank', () => {
     expect(send(edit({ acresLeft: '6' }))).toEqual({ ...kept, acres_left: '6' });
     expect(send(edit({ acresLeft: '' }))).toEqual({ ...kept, acres_left: null });
     const none = { ...saved, field: { ...saved.field, acres_left: null } };
-    expect(send(formFromPass(none), none)).toEqual(kept);
+    expect(send(formFromPass(none), none)).toEqual({ ...kept, acres_left: null });
     expect(send({ ...formFromPass(none), acresLeft: '6' }, none)).toEqual({ ...kept, acres_left: '6' });
   });
 
@@ -133,6 +133,9 @@ describe('an edited pass', () => {
     const later = { ...saved, record_id: 'R2', start_at: '2026-06-02T14:00:00Z', spray_date: '2026-06-02', applied_acres: 0 };
     expect(notes([left, later])).toEqual([]);
     expect(notes([left, { ...later, review_decision: 'removed' }])).toHaveLength(1);
+    // Two that start together: Finish goes by the higher id.
+    expect(notes([left, { ...later, start_at: left.start_at }])).toEqual([]);
+    expect(notes([left, { ...later, record_id: 'R0', start_at: left.start_at }])).toHaveLength(1);
   });
 
   it('says when the pass or its correction moved on after the form was opened', () => {
@@ -150,6 +153,13 @@ describe('a missed pass', () => {
       // No finish time was typed, so the reading has none either.
       end_weather: { time: null, temp_f: null, wind_direction: null, wind_mph: '9', humidity_pct: null, source: 'manual' },
       segments: [{ load_id: 'L2', sprayed_revision_id: 'V9', observed_revision_id: 'V9', applied_acres: '12' }] });
+  });
+
+  it('refuses a tank Finish would refuse: only water in it, or too many tanks behind it', () => {
+    const problem = (over: object) => passProblem(missed(), { pass: null, tanks: new Map(tanks).set('L2', { ...tanks.get('L2')!, ...over }) });
+    expect(problem({ noProduct: true })).toMatch(/cannot be filed/);
+    expect(problem({ mix: 'tooLong' })).toMatch(/cannot be filed/);
+    expect(problem({ mix: 'missing' })).toBeNull();
   });
 
   it('asks for what is missing, top to bottom, and names a pass already on that field and day', () => {

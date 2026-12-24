@@ -12,13 +12,11 @@ export interface TankInfo {
   mix: 'complete' | 'missing' | 'tooLong';
   /** Only water: nothing in it or carried into it has an amount. Close and Finish refuse a pass sprayed from it. */
   noProduct: boolean;
+  revisionId: string | null; vehicleId: string | null;
 }
-/** One of the job's tanks as it is now, for typing in or changing a pass that sprayed it. */
-export interface JobTank { loadId: string; revisionId: string; vehicleId: string | null; confirmedAt: string }
 export interface FieldWorkDetails {
+  /** The tanks the passes sprayed; on a closed job, where a correction can add a pass, every tank mixed for the job. */
   tanks: Map<string, TankInfo>;
-  /** Every tank mixed for the job, sprayed or not; read only on a closed job, where a correction can add a pass. */
-  jobTanks: Map<string, JobTank>;
   /** The job has at least one confirmed tank; the database refuses End unsprayed without one. */
   jobHasLoad: boolean;
   /** Field id → "Farm · FSA farm/tract/field · County", for telling same-named fields apart. */
@@ -105,13 +103,13 @@ async function readPassRates(recordIds: string[]): Promise<Map<string, number | 
 
 interface LoadRow {
   id: string; confirmed_at: string; finished_gallons: number; mixed_by_name: string; current_revision_id: string | null;
-  carried_in_gallons: number | null; carried_in_from_load_id: string | null;
+  carried_in_gallons: number | null; carried_in_from_load_id: string | null; vehicle_id: string | null;
 }
 interface InputRow {
   load_id: string; revision_id: string; product_name: string; input_amount: number; input_unit: string; is_carried_in?: boolean;
   stock_amount: number | null; stock_unit: string | null;
 }
-const LOAD_COLUMNS = 'id, confirmed_at, finished_gallons, mixed_by_name, current_revision_id, carried_in_gallons, carried_in_from_load_id';
+const LOAD_COLUMNS = 'id, confirmed_at, finished_gallons, mixed_by_name, current_revision_id, carried_in_gallons, carried_in_from_load_id, vehicle_id';
 /** The same depth limit as the database's carried-mix walk (_field_load_carried_mix). */
 const CARRY_DEPTH = 100;
 const TOO_LONG = Symbol('history beyond filing limit');
@@ -213,7 +211,7 @@ function tankInfo(load: LoadRow, loads: Map<string, LoadRow>, inputRows: InputRo
       carried += ' (its products could not be read)';
     } else if (products) carried += ` holding ${products}`;
   }
-  return { loadId: load.id, confirmedAt: load.confirmed_at, gallons: tankGallons(load), mixedBy: load.mixed_by_name, mix,
+  return { loadId: load.id, revisionId: load.current_revision_id, vehicleId: load.vehicle_id, confirmedAt: load.confirmed_at, gallons: tankGallons(load), mixedBy: load.mixed_by_name, mix,
     noProduct: holdsNoProduct(load, loads, inputRows), contents: `${contents || 'no products listed'}${carried}` };
 }
 
@@ -251,18 +249,6 @@ async function readTanks(ids: string[]): Promise<Map<string, TankInfo>> {
   return tanks;
 }
 
-/** The job's own tanks with the mix each holds now. A tank with no current mix cannot take a pass, so it is left out. */
-async function readJobTanks(ids: string[]): Promise<Map<string, JobTank>> {
-  const tanks = new Map<string, JobTank>();
-  if (ids.length === 0) return tanks;
-  const read = await supabaseUntyped.from('field_loads').select('id, confirmed_at, vehicle_id, current_revision_id').in('id', ids);
-  if (read.error) throw read.error;
-  for (const row of (read.data ?? []) as { id: string; confirmed_at: string; vehicle_id: string | null; current_revision_id: string | null }[]) {
-    if (row.current_revision_id) tanks.set(row.id, { loadId: row.id, revisionId: row.current_revision_id, vehicleId: row.vehicle_id, confirmedAt: row.confirmed_at });
-  }
-  return tanks;
-}
-
 /** A failed read holds the office's decisions, so report it: the reason only, no job, pass or person. */
 export const reportFailedRead = (action: string, error: unknown) =>
   Sentry.captureException(toSentryError(error), { tags: { source: 'fieldWorkDetails', action } });
@@ -271,8 +257,9 @@ export async function readFieldWorkDetails(jobId: string, work: FieldJobWork): P
   const links = await supabaseUntyped.from('field_load_jobs').select('load_id').eq('job_id', jobId);
   if (links.error) throw links.error;
   const jobLoads = ((links.data ?? []) as { load_id: string }[]).map((row) => row.load_id);
-  // Only pass cards display mixes. A job with no passes needs just the confirmed link.
-  const ids = unique(work.passes.flatMap((pass) => pass.segments.map((segment) => segment.load_id)));
+  // Only pass cards display mixes, and only the pass form on a closed job needs the other tanks.
+  const closed = work.status === 'completed' || work.status === 'invoiced';
+  const ids = unique([...work.passes.flatMap((pass) => pass.segments.map((segment) => segment.load_id)), ...(closed ? jobLoads : [])]);
   // A tag read failure only leaves same-named fields untold (and unactionable); the tanks still show.
   const fieldTags = await readFieldTags([...work.fields.map((f) => f.field_id), ...work.passes.map((p) => p.field.field_id ?? '')])
     .catch(() => new Map<string, string>());
@@ -292,10 +279,5 @@ export async function readFieldWorkDetails(jobId: string, work: FieldJobWork): P
     reportFailedRead('readTanks', error);
     return new Map<string, TankInfo>();
   });
-  const closed = work.status === 'completed' || work.status === 'invoiced';
-  const jobTanks = await readJobTanks(closed ? jobLoads : []).catch((error) => {
-    reportFailedRead('readJobTanks', error);
-    return new Map<string, JobTank>();
-  });
-  return { tanks, jobTanks, jobHasLoad: jobLoads.length > 0, fieldTags, rates, crew, productNames };
+  return { tanks, jobHasLoad: jobLoads.length > 0, fieldTags, rates, crew, productNames };
 }

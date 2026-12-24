@@ -143,11 +143,11 @@ test('the office fixes a tank on an invoiced job, and changes and adds passes on
   const crewName = 'Test Applicator (invented)';
   const nameApplicator = (name: string) => asUser(people.admin, `UPDATE public.profiles SET full_name='${name.replaceAll("'", "''")}' WHERE id='${people.crew}';`);
   const seededName = localSql(`SELECT full_name FROM public.profiles WHERE id='${people.crew}';`);
-  nameApplicator(crewName);
-  expect(localSql(`SELECT role||'|'||is_active FROM public.profile_public_view WHERE id='${people.crew}';`)).toBe('applicator|true');
   const batchSwitch = localSql(`SELECT setting_value FROM public.app_settings WHERE setting_key='field_batch_stock_enabled';`);
   const run = randomUUID().slice(0, 6).toUpperCase();
   try {
+    nameApplicator(crewName);
+    expect(localSql(`SELECT role||'|'||is_active FROM public.profile_public_view WHERE id='${people.crew}';`)).toBe('applicator|true');
     localSql(`UPDATE public.app_settings SET setting_value='true' WHERE setting_key='field_batch_stock_enabled';`);
     const billed = makeClosedJob(people, `${run}-A`);
     const closed = makeClosedJob(people, `${run}-B`);
@@ -284,7 +284,10 @@ test('the office fixes a tank on an invoiced job, and changes and adds passes on
     await expect(rep.getByText(was.number).first()).toBeVisible({ timeout: 20_000 });
     await rep.screenshot({ path: `${out}/06-record-book-desktop.png` });
   } finally {
-    nameApplicator(seededName);
-    localSql(`UPDATE public.app_settings SET setting_value='${batchSwitch.replaceAll("'", "''")}' WHERE setting_key='field_batch_stock_enabled';`);
+    try {
+      localSql(`UPDATE public.app_settings SET setting_value='${batchSwitch.replaceAll("'", "''")}' WHERE setting_key='field_batch_stock_enabled';`);
+    } finally {
+      nameApplicator(seededName);
+    }
   }
 });

@@ -1,11 +1,11 @@
 // The office's form for one pass on a closed job being corrected: what it starts from, what is wrong with it, and what is
 // sent. save_field_work_pass replaces the whole pass, so an edit sends back what the form does not show exactly as it was
-// read; crew, restricted-use answers, resume note and an untouched acres left are left out, and the database keeps the saved
-// ones. Contract: docs/plans/2026-12-24-field-closed-job-fixes-CONTRACT.md.
+// read, and "keep" for the crew and the restricted-use answers, whose names and questions it would take from today's lists.
+// Contract: docs/plans/2026-12-24-field-closed-job-fixes-CONTRACT.md.
 import { fromDate, parseDate, Time, toCalendarDate, toCalendarDateTime, toZoned } from '@internationalized/date';
 import { BUSINESS_TIMEZONE } from '../../lib/dateUtils';
 import { when } from './fieldJobUsageModel';
-import type { JobTank } from './fieldWorkDetails';
+import type { TankInfo } from './fieldWorkDetails';
 import { acres, type FieldWorkField, type FieldWorkPass, type PassWeather } from './fieldWorkReviewModel';
 
 export interface WeatherForm { wind_mph: string; wind_direction: string; temp_f: string; humidity_pct: string }
@@ -30,8 +30,13 @@ export interface PassForm {
   note: string;
 }
 
-/** The pass being edited (null = a missed pass being added) and the job's tanks as they are now. */
+/** One of the job's tanks as it is now. */
+export type JobTank = Pick<TankInfo, 'loadId' | 'revisionId' | 'vehicleId' | 'confirmedAt' | 'noProduct' | 'mix'>;
+/** The pass being edited (null = a missed pass being added) and the job's tanks. */
 export interface PassSource { pass: FieldWorkPass | null; tanks: Map<string, JobTank> }
+
+/** Finish files no pass from a tank that holds only water or has more than 100 earlier tanks behind it. */
+export const canBeFiled = (tank: JobTank) => !tank.noProduct && tank.mix !== 'tooLong';
 
 const text = (value: number | string | null | undefined) => (value === null || value === undefined ? '' : String(value));
 
@@ -139,7 +144,8 @@ export function passProblem(form: PassForm, { pass, tanks }: PassSource): string
   if (!form.fieldId) return 'Choose the field.';
   if (!form.applicatorId) return 'Choose who sprayed it.';
   if (form.tanks.some((tank) => !tank.loadId)) return 'Choose the tank it came from.';
-  if (form.tanks.some((tank) => !tanks.has(tank.loadId))) return 'The tanks could not load. Close this, press Refresh and try again.';
+  if (form.tanks.some((tank) => !tanks.get(tank.loadId)?.revisionId)) return 'The tanks could not load. Close this, press Refresh and try again.';
+  if (!pass && form.tanks.some((tank) => { const now = tanks.get(tank.loadId); return now && !canBeFiled(now); })) return 'A pass from that tank cannot be filed as the tank is now. Choose another, or have an admin correct the tank.';
   if (form.tanks.some((tank) => !isPositive(tank.acres))) return pass ? 'Enter acres above zero. To take the pass out, use Remove.' : 'Enter the acres sprayed.';
   if (!isPositive(form.rate)) return 'Enter the gallons per acre.';
   const time = timeProblem(form, pass);
@@ -179,8 +185,13 @@ function acresNotes(form: PassForm, pass: FieldWorkPass | null, start: string | 
   const room = Math.max(0, field.planned_acres - field.closed_acres - others.reduce((sum, p) => sum + Number(p.applied_acres ?? 0), 0));
   // Only a field with planned acres has a plan to compare with. A tenth of an acre is rounding, not a mistake.
   const over = field.planned_acres > 0 && formAcres(form) > room + 0.1;
-  // Finish goes by the field's last pass, and any save of it counts as a newer report than an earlier closure.
-  const last = !others.some((p) => p.start_at && start && new Date(p.start_at).getTime() > new Date(start).getTime());
+  // Finish goes by the field's last pass (of two that start together, the higher id), and any save of it counts as a newer
+  // report than an earlier closure.
+  const later = (p: FieldWorkPass) => {
+    const gap = p.start_at && start ? new Date(p.start_at).getTime() - new Date(start).getTime() : -1;
+    return gap > 0 || (gap === 0 && pass !== null && p.record_id > pass.record_id);
+  };
+  const last = !others.some(later);
   return [
     over && `This is more than the ${acres(room)} the plan has left on this field.`,
     over && field.closed_acres > 0 && `${acres(field.closed_acres)} of this field are closed as not sprayed. If they were sprayed, change the closed acres too.`,
@@ -248,6 +259,9 @@ function weatherSent(form: PassForm, pass: FieldWorkPass | null, end: 'start' | 
 const keptFrom = (pass: FieldWorkPass) => ({
   vehicle_id: pass.vehicle_id,
   extra_field_note: pass.field.extra_field_note,
+  resume_note: pass.field.resume_note,
+  crew_member_ids: 'keep',
+  rup_values: 'keep',
   notes: pass.notes,
   beginning_tach: pass.beginning_tach ?? null,
   end_tach: pass.end_tach ?? null,
@@ -261,7 +275,7 @@ export function passPayload(form: PassForm, { pass, tanks }: PassSource, correct
     field_id: form.fieldId,
     start_at: momentOf(form, pass, 'start') ?? '',
     end_at: form.endTime.trim() === '' ? null : momentOf(form, pass, 'end'),
-    ...(pass && text(pass.field.acres_left) === form.acresLeft.trim() ? {} : { acres_left: orNull(form.acresLeft) }),
+    acres_left: orNull(form.acresLeft),
     // Left out, the database keeps the saved rate to its last decimal.
     ...(pass && savedRate(pass) === form.rate.trim() ? {} : { carrier_rate_gpa: form.rate.trim() }),
     segments: form.tanks.map((tank) => ({

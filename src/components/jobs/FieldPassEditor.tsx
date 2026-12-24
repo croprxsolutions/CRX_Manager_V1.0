@@ -1,6 +1,6 @@
 // Changes one pass, or adds a missed one, on a closed job whose correction is open. The database decides who may and keeps
 // the rules; Finish files the spray record again. Contract: docs/plans/2026-12-24-field-closed-job-fixes-CONTRACT.md.
-import { useCallback, useEffect, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import Button from '../ui/Button';
 import DatePicker from '../ui/DatePicker';
 import Dropdown from '../ui/Dropdown';
@@ -8,10 +8,11 @@ import Input from '../ui/Input';
 import Modal from '../ui/Modal';
 import { assertRpcResult, supabaseUntyped } from '../../lib/db';
 import { todayInBusinessTz } from '../../lib/dateUtils';
+import { isDefinitiveRpcRejection } from '../../lib/idempotency';
 import { tankCode } from '../field-app/tankCode';
 import { when, type FieldJobUsage } from './fieldJobUsageModel';
-import { emptyPassForm, formFromPass, passNotes, passPayload, passProblem, type PassForm, type WeatherForm } from './fieldPassDraft';
-import type { FieldWorkDetails, JobTank } from './fieldWorkDetails';
+import { canBeFiled, emptyPassForm, formFromPass, passNotes, passPayload, passProblem, type JobTank, type PassForm, type WeatherForm } from './fieldPassDraft';
+import type { FieldWorkDetails } from './fieldWorkDetails';
 import type { FieldJobWork, FieldWorkField, FieldWorkPass } from './fieldWorkReviewModel';
 import { loadPassPeople, type PassPeople, type PassPerson } from './passPeople';
 import { addPassScope, replyOf, type Ok, type Send } from './useFieldWork';
@@ -65,18 +66,20 @@ function usePassPeople(needed: boolean): [People, () => void] {
 function WhereParts({ form, change, busy, work, applicators, fieldLabels, people, onRetry }: PartProps & Pick<FieldPassEditorProps, 'work' | 'applicators' | 'fieldLabels'> & { people: People; onRetry: () => void }) {
   const fields = work.fields.filter((f) => fieldLabels.get(f.field_id)).map((f) => ({ value: f.field_id, label: fieldLabels.get(f.field_id) ?? f.field_name }));
   const hidden = work.fields.length - fields.length;
-  // The database takes only someone with the applicator role as the one who sprayed.
-  const sprayers = typeof people === 'string'
-    ? applicators.filter((a) => a.role === 'applicator').map((a) => ({ value: a.id, label: a.full_name ?? 'No name' }))
-    : people.applicators.map((a) => ({ value: a.id, label: personLabel(a) }));
+  // The database takes only someone with the applicator role as the one who sprayed. Without the full list two people of one
+  // name cannot be told apart, so neither is offered.
+  const active = applicators.filter((a) => a.role === 'applicator');
+  const sprayers = typeof people === 'object'
+    ? people.applicators.map((a) => ({ value: a.id, label: personLabel(a) }))
+    : active.filter((a) => people === 'failed' && active.filter((b) => b.full_name === a.full_name).length === 1).map((a) => ({ value: a.id, label: a.full_name ?? 'No name' }));
   return (
     <>
       <Dropdown label="Field" value={form.fieldId || null} onChange={(fieldId) => change({ fieldId, answers: {} })} options={fields} placeholder="Choose a field" disabled={busy}
         helper={hidden > 0 ? 'A field that shares its name with another is not listed. Close this and press Refresh.' : 'The fields on this job.'} />
-      <Dropdown label="Applicator" value={form.applicatorId || null} onChange={(applicatorId) => change({ applicatorId })} options={sprayers} placeholder="Choose who sprayed it" disabled={busy} />
+      <Dropdown label="Applicator" value={form.applicatorId || null} onChange={(applicatorId) => change({ applicatorId })} options={sprayers} placeholder={people === 'loading' ? 'Loading...' : 'Choose who sprayed it'} disabled={busy || people === 'loading'} />
       {people === 'failed' && (
         <p role="alert" className="text-sm text-red-700">
-          The list of people could not load: only active applicators can be chosen, and no ground crew can be named. You can still save.{' '}
+          The list of people could not load: only active applicators whose name nobody shares can be chosen, and no ground crew can be named. You can still save.{' '}
           <Button size="sm" variant="ghost" disabled={busy} onClick={onRetry}>Try again</Button>
         </p>
       )}
@@ -90,7 +93,9 @@ function TankParts({ form, change, busy, tanks, vehicles }: PartProps & Pick<Fie
     const rig = vehicles.find((v) => v.id === tank?.vehicleId)?.vehicle_name;
     return [tankCode(id), rig, tank && `mixed ${when(tank.confirmedAt)}`].filter(Boolean).join(' · ');
   };
-  const choices = [...tanks.values()].sort((a, b) => a.confirmedAt.localeCompare(b.confirmedAt)).map((tank) => ({ value: tank.loadId, label: label(tank.loadId) }));
+  const filable = [...tanks.values()].filter(canBeFiled);
+  const hidden = tanks.size - filable.length;
+  const choices = filable.sort((a, b) => a.confirmedAt.localeCompare(b.confirmedAt)).map((tank) => ({ value: tank.loadId, label: label(tank.loadId) }));
   const setTank = (index: number, next: Partial<PassForm['tanks'][number]>) =>
     change({ tanks: form.tanks.map((tank, i) => (i === index ? { ...tank, ...next } : tank)) });
   return form.tanks.map((tank, index) => (
@@ -99,7 +104,7 @@ function TankParts({ form, change, busy, tanks, vehicles }: PartProps & Pick<Fie
       {tank.sprayed
         ? <p className="text-sm text-nav-dark">{label(tank.loadId)}</p>
         : <Dropdown label="Tank" value={tank.loadId || null} onChange={(loadId) => setTank(index, { loadId })} options={choices} placeholder="Choose the tank it came from" disabled={busy}
-            helper={choices.length === 0 ? 'No tank could be read for this job.' : 'The tanks mixed for this job.'} />}
+            helper={hidden > 0 ? `The tanks mixed for this job. Not listed, because a pass from them cannot be filed: ${hidden}.` : choices.length === 0 ? 'No tank could be read for this job.' : 'The tanks mixed for this job.'} />}
       <Input id={`pass-acres-${index}`} label={form.tanks.length > 1 ? `Acres from ${tankCode(tank.loadId)}` : 'Acres sprayed'} type="number" inputMode="decimal" min={0} step="any"
         value={tank.acres} disabled={busy} onChange={(e) => setTank(index, { acres: e.target.value })} />
     </div>
@@ -195,7 +200,7 @@ export default function FieldPassEditor({ jobId, pass, correctionId, work, detai
   const [form, setForm] = useState(initial);
   const change: Change = (next) => setForm((now) => ({ ...now, ...next }));
   const [people, loadPeople] = usePassPeople(!pass);
-  const tanks = details?.jobTanks ?? NO_TANKS;
+  const tanks = details?.tanks ?? NO_TANKS;
   const source = { pass, tanks };
   const problem = passProblem(form, source) ?? (!pass && people === 'loading' ? 'Wait for the list of people to load.' : null);
   const unchanged = JSON.stringify(form) === JSON.stringify(initial);
@@ -204,13 +209,19 @@ export default function FieldPassEditor({ jobId, pass, correctionId, work, detai
   const field = work.fields.find((f) => f.field_id === form.fieldId);
   const words = passWords(pass, { applicators, fieldLabels });
 
+  // What was sent for the form as it stands. Without an answer the same request goes again, whatever was read since; an answer
+  // or a change makes a new one.
+  const sent = useRef<{ form: PassForm; body: ReturnType<typeof passPayload> } | null>(null);
+
   const save = () => {
     if (problem || unchanged) return;
     // Always the version the form was opened on: sent again after a lost reply it returns the first result, and it can never
     // replace what someone else saved meanwhile.
-    const body = passPayload(form, source, correctionId);
+    if (sent.current?.form !== form) sent.current = { form, body: passPayload(form, source, correctionId) };
+    const { body } = sent.current;
     void send('save_field_work_pass', async (key) => { const r = await supabaseUntyped.rpc('save_field_work_pass',
       { p_job_id: jobId, p_pass: body, p_record_id: pass?.record_id ?? null, p_expected_version: pass?.entry_version ?? null, p_load_finished: null, p_idempotency_key: key });
+      if (isDefinitiveRpcRejection(r.error)) sent.current = null;
       replyOf(r); return assertRpcResult<Ok>(r.data, 'save_field_work_pass'); },
       // A missed pass keeps one key until it is saved: after a lost reply, a changed copy is refused instead of added beside it.
       pass ? ['save_field_work_pass', jobId, pass.record_id, pass.entry_version, body] : addPassScope(jobId),

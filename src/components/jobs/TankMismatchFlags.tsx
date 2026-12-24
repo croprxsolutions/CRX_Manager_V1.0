@@ -70,7 +70,7 @@ export default function TankMismatchFlags({ jobId, actorId, isAdmin, vehicles, w
 
   // Only the newest read may set the list, so a slow earlier reply cannot undo a later one.
   const latestLoad = useRef(0);
-  const load = useCallback(async (onFailure: (message: string) => void = setLoadError) => {
+  const load = useCallback(async () => {
     const mine = ++latestLoad.current;
     setLoading(true);
     try {
@@ -82,7 +82,7 @@ export default function TankMismatchFlags({ jobId, actorId, isAdmin, vehicles, w
       setFlags(notBatch ? [] : assertRpcResult<TankFlag[] | null>(data, 'get_field_job_tank_flags') ?? []);
       setLoadError(null);
     } catch (thrown) {
-      if (mine === latestLoad.current) onFailure(tankFlagErrorMessage(thrown));
+      if (mine === latestLoad.current) setLoadError(tankFlagErrorMessage(thrown));
     } finally {
       if (mine === latestLoad.current) setLoading(false);
     }
@@ -115,7 +115,7 @@ export default function TankMismatchFlags({ jobId, actorId, isAdmin, vehicles, w
       setConfirming(null);
       // Reload either way: a changed tank shows its new numbers and needs a fresh look before accepting.
       // Buttons stay disabled until the fresh list is in, so a stale row cannot be accepted twice.
-      await load((message) => toast('error', `Tank flags could not reload: ${message}`));
+      await load();
       setAccepting(false);
     }
   };
@@ -176,7 +176,7 @@ export default function TankMismatchFlags({ jobId, actorId, isAdmin, vehicles, w
           : ''}
         confirmLabel="Accept mismatch"
         variant="warning"
-        loading={accepting}
+        loading={accepting || loading}
       />
     </div>
   );

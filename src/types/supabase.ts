@@ -21377,6 +21377,15 @@ export type Database = {
           quote_item_id: string
         }[]
       }
+      get_quote_price_for_line: {
+        Args: {
+          p_customer_id: string
+          p_product_id: string
+          p_quote_item_id?: string
+          p_unit_size: string | null
+        }
+        Returns: Json
+      }
       get_quote_versions: {
         Args: { p_quote_id: string }
         Returns: {

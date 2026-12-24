@@ -3056,6 +3056,17 @@
         "regression"
       ]
     },
+    "refresh_watchdog_flags": {
+      "chain": "smoke-watchdog-label-rate-units.sql",
+      "description": "REQUIRES 20270502190000. On invented completed jobs, one-job sweeps flag a dry line in ounces over a pound maximum, a liquid line in ounces over a pint maximum and two lines of one product over a quart maximum only together; a rate exactly at the maximum and weight against a volume maximum are not flagged; a repeat with the same key returns the first answer without a new sweep, other arguments are refused, and anon cannot run it. Self-seeding, terminal rollback.",
+      "covers": [
+        "refresh_watchdog_flags"
+      ],
+      "area": [
+        "regression",
+        "idempotency"
+      ]
+    },
     "get_request_status": {
       "chain": "smoke-safe-save-request-status.sql",
       "description": "REQUIRES 20270502130000. Safe-save trial: after a real save_blend_recipe the read-only lookup answers saved with that recipe's id only, the receipt lasts 30 days and the same request makes no second recipe; an unknown key is not_found and a receipt with no recorded person is unclear, never saved; another person's key, another operation's key, an empty key and a signed-out caller are refused; other operations keep 24 hours; anon cannot execute it. Self-seeding, terminal rollback.",

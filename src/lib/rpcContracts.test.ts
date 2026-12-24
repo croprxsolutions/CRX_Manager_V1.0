@@ -1518,6 +1518,7 @@ const MUTATING_RPCS_WITH_IDEMPOTENCY: string[] = [
   'receive_return',
   'record_invoice_payment',
   'record_vendor_payment',
+  'refresh_watchdog_flags', // optional key; a repeat of the same request returns its first answer (20270502190000)
   'reject_supplier_price_import', // Supplier Pricing 1b follow-ups (live) — see approve_supplier_price_import note
   'release_inventory_hold',
   'reopen_accounting_period',
@@ -3325,7 +3326,6 @@ const MUTATOR_INVENTORY_EXEMPT: Record<string, string> = {
   // Pruned 2026-10-22: guard_invoice_terminal_order, re-emitted by 20261021150000, which is now in
   //   the applied-name snapshot (registry regenerated from live in PR #1033), so it left the inventory.
   reconcile_prepay_balances: 'convergent repair sets balances to recomputed ledger truth',
-  refresh_watchdog_flags: 'convergent watchdog rebuild deduplicates flags by persisted natural key',
   release_expired_quote_holds: 'maintenance releases only holds that remain in the expired state',
   reserve_job_inventory: 'frontend-callable wrapper over rebuild-from-scratch _sync_job_holds; replays converge and return current shortfalls',
   retry_failed_notifications: 'service-role retry worker advances persisted failed-notification state',

@@ -16,4 +16,4 @@ No database change. Field loading is still switched off.
 - A tank or planned product that has since been discontinued shows its name. Before, its box was blank and tapping in and out cleared it.
 - The product, warehouse and remove controls in a tank row are at least 44px tall at every width.
 
-Contract: `docs/plans/2026-12-23-tank-correction-add-product-CONTRACT.md`. Local browser proof: `mixer-tank-correction-add.spec.ts`. `mixer-tablet.spec.ts` runs to the end again after three test fixes: stock units the database accepts, clearing both browser stores between sign-ins, and one message reworded by #4195.
+Contract: `docs/plans/2026-12-23-tank-correction-add-product-CONTRACT.md`. Local browser proof: `mixer-tank-correction-add.spec.ts`. `mixer-tablet.spec.ts` runs to the end again after four test fixes: stock units the database accepts, clearing both browser stores between sign-ins, one message reworded by #4195, and waiting for a save instead of the last one's message.

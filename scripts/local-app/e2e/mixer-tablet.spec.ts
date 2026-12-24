@@ -343,7 +343,9 @@ test('mixer tablet: confirm, correct, leftover, carry-in, office entry, refusals
   await shot(page, info, '11-correction-restores-planned-product');
   // Saved: the herbicide substitute's 4 gal go back; the Customer-supplied adjuvant takes no CRX stock.
   await page.getByRole('button', { name: 'Save correction' }).click();
-  await expect(page.getByText('Load corrected. Stock was adjusted to match.')).toBeVisible({ timeout: 20_000 });
+  // The message of the correction before may still be up, so wait for the form to close too.
+  await expect(page.getByRole('button', { name: 'Correct load' })).toBeVisible({ timeout: 20_000 });
+  await expect(page.getByText('Load corrected. Stock was adjusted to match.').first()).toBeVisible({ timeout: 20_000 });
   expect(stockRows().endsWith(`Invented Herbicide ${tag} Main Warehouse 4.00; Invented Herbicide ${tag} +Main Warehouse 4.00`)).toBe(true);
   expect(stockRows()).not.toContain('Invented Adjuvant');
 

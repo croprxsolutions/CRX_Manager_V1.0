@@ -32,6 +32,10 @@ interface ProductPickerModalProps {
   showTier2?: boolean;
   /** Right-hand detail per row, e.g. the tier price. */
   trailing?: (product: Product) => ReactNode;
+  /** T1.6: passed through to the dialog's footer (New Order's line count, total and Done). */
+  footer?: ReactNode;
+  /** T1.6: a polite line under the chips, e.g. "X is already on line 3: added again as line 5". */
+  status?: string;
 }
 
 /**
@@ -40,7 +44,7 @@ interface ProductPickerModalProps {
  * (Mason, 2026-12-15).
  */
 export default function ProductPickerModal({
-  open, onClose, products, onPick, keepOpen, onKeepOpenChange, showTier2, trailing,
+  open, onClose, products, onPick, keepOpen, onKeepOpenChange, showTier2, trailing, footer, status,
 }: ProductPickerModalProps) {
   const [query, setQuery] = useState('');
   const [category, setCategory] = useState<ProductCategoryFilter>('All');
@@ -121,7 +125,7 @@ export default function ProductPickerModal({
   const narrowedBy = [category !== 'All' ? category : null, timingLabel, manufacturers.find((m) => m.value === manufacturer)?.label].filter(Boolean).join(' · ');
 
   return (
-    <Modal open={open} onClose={onClose} title="Select" accent="Product" maxWidth="max-w-2xl">
+    <Modal open={open} onClose={onClose} title="Select" accent="Product" maxWidth="max-w-2xl" footer={footer}>
       <div className="space-y-3">
         <div className="relative">
           <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-gray-400" />
@@ -175,6 +179,7 @@ export default function ProductPickerModal({
             ))}
           </div>
         )}
+        {status && <p role="status" aria-live="polite" className="text-sm text-secondary">{status}</p>}
         <div ref={listRef} onScroll={(e) => { scrollTop.current = e.currentTarget.scrollTop; }} onKeyDown={(e) => moveFocus(e, 'list')} className="max-h-80 overflow-y-auto divide-y divide-gray-50">
           {filtered.length === 0 ? (
             <p className="text-sm text-secondary py-4 text-center">

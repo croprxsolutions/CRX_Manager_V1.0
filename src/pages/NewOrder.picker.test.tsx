@@ -1,0 +1,154 @@
+// T1.6: New Order adds lines through the quote page's product picker, kept open for several picks. Fake data only.
+import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { render, screen, fireEvent, waitFor, within } from '@testing-library/react';
+import { MemoryRouter } from 'react-router-dom';
+import { IDBFactory } from 'fake-indexeddb';
+import NewOrder from './NewOrder';
+
+const H = vi.hoisted(() => {
+  const products = [
+    { id: 'p-gly', product_name: 'Glyphosate 5.5', manufacturer: 'ZZ Maker (fake)', unit_size: 'gal', current_cost: 3.2, tier1_price: 4.25, tier2_price: null, tier3_price: null, category: 'Herbicide', sku: 'HERB-GLY' },
+    { id: 'p-atr', product_name: 'Atrazine 4L', manufacturer: 'ZZ Maker (fake)', unit_size: 'gal', current_cost: 4.05, tier1_price: 5.45, tier2_price: null, tier3_price: null, category: 'Herbicide', sku: 'HERB-ATR' },
+  ];
+  function builder(rows: unknown): unknown {
+    const result = { data: rows, error: null, count: Array.isArray(rows) ? rows.length : 1 };
+    const proxy: unknown = new Proxy(function () {}, {
+      get(_t, prop) {
+        if (prop === 'then') return (resolve: (v: unknown) => unknown) => resolve(result);
+        if (prop === 'single' || prop === 'maybeSingle') return () => Promise.resolve({ data: null, error: null });
+        return () => proxy;
+      },
+      apply: () => proxy,
+    });
+    return proxy;
+  }
+  return {
+    supabase: {
+      from: (table: string) => builder(table === 'products' ? products : []),
+      rpc: () => builder([]),
+    },
+    toast: vi.fn(),
+  };
+});
+
+vi.mock('../lib/db', async (importOriginal) => ({
+  ...(await importOriginal<Record<string, unknown>>()),
+  supabase: H.supabase,
+  supabaseUntyped: H.supabase,
+  assertRpcResult: (d: unknown) => d,
+}));
+vi.mock('../lib/costFields', async (importOriginal) => ({
+  ...(await importOriginal<Record<string, unknown>>()),
+  withAdminCosts: (_t: string, rows: unknown[]) => Promise.resolve([...rows]),
+}));
+vi.mock('../contexts/AuthContext', () => ({ useAuth: () => ({ profile: { id: 'u1', role: 'admin', full_name: 'Casey (test)' } }) }));
+vi.mock('../components/ui/Toast', () => ({ useToast: () => ({ toast: H.toast }) }));
+vi.mock('../lib/sentry', () => ({ Sentry: { captureException: vi.fn(), addBreadcrumb: vi.fn() } }));
+vi.mock('../lib/openBookings', async (importOriginal) => ({
+  ...(await importOriginal<Record<string, unknown>>()),
+  fetchOpenBookings: () => Promise.resolve([]),
+}));
+vi.mock('../lib/productUseTimings', () => ({ listProductUseTimingOptions: () => Promise.resolve([]) }));
+vi.mock('../lib/productParents', () => ({ useProductParents: () => ({ index: new Map() }) }));
+vi.mock('../components/products/CostAgeDot', () => ({ CostAgeDot: () => null }));
+
+function renderPage(draftItems?: unknown[]) {
+  if (draftItems) {
+    localStorage.setItem('crx_form_draft_new-order', JSON.stringify({ savedAt: Date.now(), data: {
+      customerId: '', orderName: '', orderDate: '2026-12-23', customerPoNumber: '', notes: '', priceLater: false, items: draftItems,
+    } }));
+  }
+  return render(<MemoryRouter initialEntries={['/orders/new']}><NewOrder /></MemoryRouter>);
+}
+
+const atrazineLine = { _key: 'k1', product_id: 'p-atr', product_name: 'Atrazine 4L', quantity: 10, price_per_unit: 5.45, unit_cost: 4.05,
+  unit_size: 'gal', notes: null, profit: 14, net_margin: 25.7, total_price: 54.5, price_override: null };
+
+const openPicker = async () => {
+  await waitFor(() => expect(screen.getAllByRole('button', { name: 'Add products' })[0]).toBeEnabled());
+  fireEvent.click(screen.getAllByRole('button', { name: 'Add products' })[0]);
+  return screen.findByRole('dialog');
+};
+const pick = (dialog: HTMLElement, name: string) =>
+  fireEvent.click(within(dialog).getByRole('button', { name: new RegExp(`^${name}`) }));
+const quantities = () => screen.queryAllByRole('spinbutton', { name: 'Quantity' });
+
+describe('NewOrder picker (T1.6)', () => {
+  beforeEach(() => {
+    H.toast.mockReset();
+    localStorage.clear();
+    sessionStorage.clear();
+    globalThis.indexedDB = new IDBFactory();
+  });
+
+  it('shows the empty state with no starting line drawn', async () => {
+    renderPage();
+    expect(await screen.findByText('No products yet')).toBeInTheDocument();
+    expect(screen.getByText('Search the catalog, filter by manufacturer or type, and keep the picker open to add several in one go.')).toBeInTheDocument();
+    expect(screen.getByText('Tip: arrow keys move through results, Enter adds.')).toBeInTheDocument();
+    expect(quantities()).toHaveLength(0);
+  });
+
+  it('lists products A to Z; the first pick fills the empty line, the second appends, and the picker stays open', async () => {
+    renderPage();
+    const dialog = await openPicker();
+    const rows = within(dialog).getAllByRole('button').filter((b) => /^(Atrazine|Glyphosate)/.test(b.textContent ?? ''));
+    expect(rows.map((r) => r.textContent?.slice(0, 7))).toEqual(['Atrazin', 'Glyphos']);
+    pick(dialog, 'Glyphosate 5.5');
+    expect(quantities()).toHaveLength(1);
+    pick(dialog, 'Atrazine 4L');
+    expect(quantities()).toHaveLength(2);
+    expect(screen.getByRole('dialog')).toBeInTheDocument();
+    expect(within(dialog).getByRole('button', { name: /^Glyphosate 5\.5/ })).toHaveTextContent('On order · line 1');
+  });
+
+  it('with Keep open off, a pick closes the picker', async () => {
+    renderPage();
+    const dialog = await openPicker();
+    fireEvent.click(within(dialog).getByRole('checkbox', { name: /Keep open/ }));
+    pick(dialog, 'Atrazine 4L');
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    expect(quantities()).toHaveLength(1);
+  });
+
+  it('a repeat pick adds a second line and the status names both line numbers', async () => {
+    renderPage([atrazineLine]);
+    const dialog = await openPicker();
+    expect(within(dialog).getByRole('status')).toHaveTextContent('Picking a product that is already on the order adds a second line and says so here.');
+    pick(dialog, 'Atrazine 4L');
+    expect(quantities()).toHaveLength(2);
+    expect(within(dialog).getByRole('status')).toHaveTextContent('Atrazine 4L is already on line 1: added again as line 2. Change one quantity or remove a line if that was a slip.');
+    expect(within(dialog).getByRole('button', { name: /^Atrazine 4L/ })).toHaveTextContent('On order · line 2');
+  });
+
+  it('the footer counts lines with a product and shows the total; Done moves focus to the first new Quantity', async () => {
+    renderPage([atrazineLine]);
+    const dialog = await openPicker();
+    expect(within(dialog).getByText(/1 line/)).toHaveTextContent('1 line on this order · $54.50');
+    pick(dialog, 'Glyphosate 5.5');
+    pick(dialog, 'Atrazine 4L');
+    expect(within(dialog).getByText(/3 lines/)).toHaveTextContent('3 lines on this order · $54.50');
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Done' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    await waitFor(() => expect(document.activeElement).toBe(quantities()[1]));
+  });
+
+  it('Done with nothing added hands focus back to Add products', async () => {
+    renderPage([atrazineLine]);
+    const dialog = await openPicker();
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Done' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Add products' })));
+  });
+
+  it('a picked line is built from the product: tier price, catalog cost and unit size', async () => {
+    renderPage();
+    const dialog = await openPicker();
+    pick(dialog, 'Glyphosate 5.5');
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Done' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    expect(screen.getByRole('spinbutton', { name: 'Price per unit' })).toHaveValue(4.25);
+    expect(screen.getByDisplayValue('gal')).toBeInTheDocument();
+    expect(screen.getByDisplayValue('3.2')).toBeInTheDocument();
+  });
+});

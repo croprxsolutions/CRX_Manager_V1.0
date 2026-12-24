@@ -475,7 +475,7 @@ describe('NewOrder: one sale per draft when the reply is lost (#2826)', () => {
 
     fireEvent.change(screen.getByPlaceholderText('e.g., Corn Burndown'), { target: { value: 'Newer name' } });
     fireEvent.change(screen.getByLabelText(/Requested delivery/), { target: { value: '2026-12-20' } });
-    fireEvent.click(screen.getByRole('button', { name: /Add Item/ }));
+    fireEvent.click(screen.getByRole('button', { name: /Add products/ }));
     await waitFor(() => expect(savedDraft()?.requestedDeliveryDate).toBe('2026-12-20'));
     await act(async () => { deliverReply(); });
 

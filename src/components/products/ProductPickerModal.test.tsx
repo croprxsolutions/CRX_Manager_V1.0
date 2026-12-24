@@ -68,4 +68,17 @@ describe('ProductPickerModal', () => {
     fireEvent.click(within(screen.getByRole('group', { name: 'Product category' })).getByRole('button', { name: 'Fungicide' }));
     expect(screen.getByText('No products found in Fungicide · Post-Emerge Corn. Try All and Any timing.')).toBeInTheDocument();
   });
+
+  it('T1.6: a footer and a polite status line show only when passed', () => {
+    const props = { onClose: vi.fn(), products, onPick: vi.fn(), keepOpen: true, onKeepOpenChange: vi.fn() };
+    const { rerender } = render(<ProductPickerModal open {...props} />);
+    expect(screen.queryByRole('status')).toBeNull();
+    expect(document.querySelector('[data-modal-footer]')).toBeNull();
+    rerender(<ProductPickerModal open {...props} status="Idle help" footer={<button type="button">Done</button>} />);
+    const status = screen.getByRole('status');
+    expect(status).toHaveTextContent('Idle help');
+    expect(status).toHaveAttribute('aria-live', 'polite');
+    expect(status.tagName).toBe('P');
+    expect(document.querySelector('[data-modal-footer]')).toContainElement(screen.getByRole('button', { name: 'Done' }));
+  });
 });

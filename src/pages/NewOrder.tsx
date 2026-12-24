@@ -4,7 +4,6 @@ import {
   ArrowLeft,
   Plus,
   Trash2,
-  Search,
   RotateCcw,
   AlertTriangle,
   X,
@@ -14,7 +13,6 @@ import Card, { CardHeader } from '../components/ui/Card';
 import Button from '../components/ui/Button';
 import Input from '../components/ui/Input';
 import NumberBox from '../components/quotes/NumberBox';
-import Modal from '../components/ui/Modal';
 import { useToast } from '../components/ui/Toast';
 import { useAuth } from '../contexts/AuthContext';
 import { useBelowCostApproval } from '../contexts/BelowCostApprovalContext';
@@ -53,6 +51,7 @@ import { useFormDraft } from '../hooks/useFormDraft';
 import { useCreditLimitCheck } from '../hooks/useGuardrails';
 import GuardrailBanner from '../components/ui/GuardrailBanner';
 import OrderCreateBar from '../components/orders/OrderCreateBar';
+import NewOrderPicker from '../components/orders/NewOrderPicker';
 import { useIsPhone } from '../hooks/useIsPhone';
 import { warnIfSavedDirectOrderOverCreditLimit } from '../lib/creditLimit';
 import { sendOrderConfirmedEmail } from '../lib/orderConfirmedEmail';
@@ -66,7 +65,6 @@ import { fetchOpenBookings, type OpenBooking } from '../lib/openBookings';
 import { validateInventoryPositionShape } from '../lib/inventoryPositionValidator';
 import { exactRound2, getQuoteTierPrice, isTierPriceMissing, pricedLine } from '../lib/quoteCalc';
 import { inventoryPositionByProduct } from '../lib/inventoryPositionLookup';
-import { CostAgeDot } from '../components/products/CostAgeDot';
 import { ProductOptionDetails } from '../components/products/ProductOptionPresentation';
 import { PRODUCT_COLUMNS, withAdminCosts } from '../lib/costFields';
 import type { Product, Customer, InventoryPositionRow } from '../types';
@@ -256,8 +254,6 @@ export default function NewOrder() {
   const [openBookings, setOpenBookings] = useState<OpenBooking[]>([]);
   const [openBookingsDismissed, setOpenBookingsDismissed] = useState(false);
   const [showProductModal, setShowProductModal] = useState(false);
-  const [selectedItemKey, setSelectedItemKey] = useState<string | null>(null);
-  const [productSearch, setProductSearch] = useState('');
   const [inventoryByProduct, setInventoryByProduct] = useState<Record<string, { available: number; prebooked: number; onOrder: number }>>({});
 
   // Only the newest load may install the product list: a role change re-runs this loader while an
@@ -548,10 +544,6 @@ export default function NewOrder() {
     };
   }, [customerId, products, selectedProductKey]);
 
-  const addItem = () => {
-    setItems([...items, makeEmptyItem()]);
-  };
-
   const removeItem = (key: string) => {
     if (items.length === 1) {
       toast('error', 'Cannot remove last item');
@@ -587,7 +579,7 @@ export default function NewOrder() {
     updateItemFields(key, { [field]: value });
   };
 
-  const openProductModal = (itemKey: string) => {
+  const openProductModal = () => {
     if (productsLoadFailed) {
       toast('error', 'Products failed to load. Refresh the page before adding products.');
       return;
@@ -601,32 +593,29 @@ export default function NewOrder() {
       toast('error', customerLoadError);
       return;
     }
-    setSelectedItemKey(itemKey);
     setShowProductModal(true);
-    setProductSearch('');
   };
 
-  const selectProduct = (product: Product) => {
-    if (!selectedItemKey) return;
+  // T1.6: each pick is a line at the tier price (the first fills the empty starting line); answers its line number.
+  const addPickedLine = (product: Product) => {
+    const at = items.findIndex((item) => !item.product_id);
+    const line = recalcItem({
+      ...(at >= 0 ? items[at] : makeEmptyItem()),
+      product_id: product.id,
+      product_name: product.product_name,
+      price_override: null,
+      unit_cost: product.current_cost || 0,
+      unit_size: product.unit_size || null,
+    }, customerTier);
+    const next = at >= 0 ? items.map((item, n) => (n === at ? line : item)) : [...items, line];
+    setItems(next);
+    return { key: line._key, line: next.filter((item) => item.product_id).indexOf(line) + 1 };
+  };
 
-    setItems(
-      items.map((item) => {
-        if (item._key !== selectedItemKey) return item;
-        // Reset override when swapping product — fresh start with tier price
-        const merged: LocalItem = {
-          ...item,
-          product_id: product.id,
-          product_name: product.product_name,
-          price_override: null,
-          unit_cost: product.current_cost || 0,
-          unit_size: product.unit_size || null,
-        };
-        return recalcItem(merged, customerTier);
-      })
-    );
-
+  // Done: focus goes to the first new line's Quantity, else back to Add products (after the dialog hands focus back).
+  const closePicker = (firstAddedKey: string | null) => {
     setShowProductModal(false);
-    setSelectedItemKey(null);
+    requestAnimationFrame(() => document.getElementById(firstAddedKey ? `order-line-qty-${firstAddedKey}` : 'order-add-products')?.focus());
   };
 
   // ── Create Order (#2826) ──────────────────────────────────────────────────────────────────────────────────
@@ -1066,18 +1055,12 @@ export default function NewOrder() {
     salesRep.restore(null, null, null);
   };
 
-  const filteredProducts = productSearch
-    ? products.filter(
-        (p) =>
-          p.product_name.toLowerCase().includes(productSearch.toLowerCase()) ||
-          p.manufacturer?.toLowerCase().includes(productSearch.toLowerCase())
-      )
-    : products;
-
   // Currency formatter
   const fmtUsd = (n: number) =>
     new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD', minimumFractionDigits: 2 }).format(n);
 
+  // T1.6: a line shows once it has a product; the empty starting line waits behind the empty state.
+  const pickedItems = items.filter((i) => i.product_id);
   // Order totals
   const validItems = items.filter((i) => i.product_id && i.quantity > 0);
   // Summed in whole cents: each line is already exact to the cent.
@@ -1348,9 +1331,9 @@ export default function NewOrder() {
         <CardHeader
           title="Order Items"
           action={
-            <Button variant="secondary" size="sm" onClick={addItem} disabled={productsLoadFailed || (!!customerLoadError && !selectedCustomer)}>
+            <Button variant="secondary" size="sm" id="order-add-products" onClick={openProductModal} disabled={productsLoadFailed || (!!customerLoadError && !selectedCustomer)} className="min-h-11 lg:min-h-10">
               <Plus className="w-4 h-4" />
-              Add Item
+              Add products
             </Button>
           }
         />
@@ -1358,7 +1341,18 @@ export default function NewOrder() {
           {productsLoadFailed && (
             <p role="alert" className="text-sm text-red-600">Products failed to load. Refresh the page before adding products or saving this order.</p>
           )}
-          {items.map((item) => (
+          {pickedItems.length === 0 && (
+            <div className="rounded-lg border border-dashed border-gray-300 px-4 py-8 text-center">
+              <PackageOpen className="mx-auto h-8 w-8 text-gray-400" aria-hidden="true" />
+              <h3 className="mt-2 text-base font-semibold text-nav-dark">No products yet</h3>
+              <p className="mx-auto mt-1 max-w-md text-sm text-secondary">Search the catalog, filter by manufacturer or type, and keep the picker open to add several in one go.</p>
+              <Button className="mt-4 min-h-11 lg:min-h-10" onClick={openProductModal} disabled={productsLoadFailed || (!!customerLoadError && !selectedCustomer)}>
+                Add products
+              </Button>
+              <p className="mt-3 text-xs text-secondary max-lg:hidden">Tip: arrow keys move through results, Enter adds.</p>
+            </div>
+          )}
+          {pickedItems.map((item) => (
             <div
               key={item._key}
               className="border border-gray-200 rounded-lg p-4 space-y-3"
@@ -1370,21 +1364,10 @@ export default function NewOrder() {
                       <label className="block text-xs font-medium text-secondary mb-1">
                         Product *
                       </label>
-                      <button
-                        type="button"
-                        onClick={() => openProductModal(item._key)}
-                        className="w-full px-3 py-2 text-left border border-gray-200 rounded-lg hover:border-crx-green transition-colors focus:outline-none focus:ring-2 focus:ring-crx-green/20"
-                      >
-                        {item.product_name ? <>
-                          <span>{item.product_name}</span>
-                          {products.find((product) => product.id === item.product_id) && <ProductOptionDetails product={products.find((product) => product.id === item.product_id)!} />}
-                        </> : (
-                          <span className="text-secondary flex items-center gap-2">
-                            <Search className="w-4 h-4" />
-                            Select product...
-                          </span>
-                        )}
-                      </button>
+                      <div className="w-full px-3 py-2 text-left">
+                        <span>{item.product_name}</span>
+                        {products.find((product) => product.id === item.product_id) && <ProductOptionDetails product={products.find((product) => product.id === item.product_id)!} />}
+                      </div>
                     </div>
 
                     <div>
@@ -1394,6 +1377,7 @@ export default function NewOrder() {
                       {/* Keeps what is typed: 0.05 stayed 5 when "0.0" showed as empty (Mason's QA, 2026-12-16). */}
                       <NumberBox
                         key={item.product_id ?? ''}
+                        id={`order-line-qty-${item._key}`}
                         step="0.01"
                         aria-label="Quantity"
                         value={item.quantity || ''}
@@ -1604,65 +1588,17 @@ export default function NewOrder() {
         </Card>
       )}
 
-      <Modal
+      <NewOrderPicker
         open={showProductModal}
-        onClose={() => setShowProductModal(false)}
-        title="Select Product"
-        size="large"
-      >
-        <div className="space-y-4">
-          <Input
-            value={productSearch}
-            onChange={(e) => setProductSearch(e.target.value)}
-            placeholder="Search products..."
-          />
-
-          <div className="max-h-96 overflow-y-auto space-y-2">
-            {filteredProducts.map((product) => {
-              const tierPrice = getTierPrice(product, customerTier);
-              const inv = inventoryByProduct[product.id];
-              const onFloor = inv ? inv.available : 0;
-              const netPos = inv ? inv.onOrder + inv.available - inv.prebooked : 0;
-
-              return (
-              <button
-                key={product.id}
-                onClick={() => selectProduct(product)}
-                className="w-full text-left p-3 border border-gray-200 rounded-lg hover:border-crx-green hover:bg-gray-50 transition-colors"
-              >
-                <div className="flex flex-wrap items-center gap-x-2 font-medium text-nav-dark">{product.product_name}<CostAgeDot productId={product.id} /></div>
-                <ProductOptionDetails product={product} />
-                {product.manufacturer && (
-                  <div className="text-xs text-secondary mt-1">{product.manufacturer}</div>
-                )}
-                <div className="flex items-center gap-4 mt-2 text-xs text-secondary">
-                  {product.unit_size && <span>Size: {product.unit_size}</span>}
-                  {!isFieldStaff && tierPrice > 0 && (
-                    <span className="text-crx-green font-medium">
-                      Price:{' '}
-                      {new Intl.NumberFormat('en-US', {
-                        style: 'currency',
-                        currency: 'USD',
-                      }).format(tierPrice)}
-                    </span>
-                  )}
-                  <span className={onFloor > 0 ? 'text-blue-600' : 'text-gray-400'}>
-                    On Floor: {onFloor.toLocaleString()}
-                  </span>
-                  <span className={netPos > 0 ? 'text-emerald-600' : netPos < 0 ? 'text-red-600' : 'text-gray-400'}>
-                    Net: {netPos.toLocaleString()}
-                  </span>
-                </div>
-              </button>
-              );
-            })}
-          </div>
-
-          {filteredProducts.length === 0 && (
-            <div className="text-center py-8 text-secondary">No products found</div>
-          )}
-        </div>
-      </Modal>
+        products={products}
+        lines={pickedItems}
+        totalDollars={isFieldStaff ? null : orderTotal}
+        tier={customerTier}
+        stockFor={(productId) => inventoryByProduct[productId]?.available}
+        bookingFor={() => null}
+        onAdd={addPickedLine}
+        onClose={closePicker}
+      />
 
       {isPhone && previousNotice(false)}
       {isPhone && (

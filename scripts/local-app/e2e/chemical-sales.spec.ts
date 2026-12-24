@@ -101,8 +101,9 @@ async function checkPdf(download: Download, name: string) {
 
 // T2.6 full flow: one invented customer and eight invented products with fixed, distinct tier-1 prices (integer cents).
 // The first four lines change quantity on revise; the last two (revisedQty null) are dropped. Every quantity is 2 or
-// more, so a line total never equals its own unit price on a PDF. Echo and Hotel have no manufacturer (T1.5 blank cell);
-// Golf's manufacturer is only on dropped lines, so it must not print on the order.
+// more, so a line total never equals its own unit price on a PDF. Echo and Hotel have no manufacturer and Golf's is on a
+// dropped line only. The T1.5 step proves: the Manufacturer header is present, each maker on the order prints, and the
+// dropped line's maker does not (makers are checked as a set; blank cells are not checked per row).
 const flowCustomerId = randomUUID();
 const flowFarm = `ZZ Fake Flow Farms ${run}`;
 const flowProducts = [
@@ -144,6 +145,8 @@ function flowFixtureSql() {
     SET LOCAL session_replication_role = replica;
     ${flowProducts.map((p) => `UPDATE public.products SET tier1_price = ${dollars(p.priceCents)}, current_cost = ${dollars(p.costCents)}, manufacturer = ${p.manufacturer ? sqlText(p.manufacturer) : 'NULL'} WHERE id = ${sqlText(p.id)}::uuid;`).join('\n    ')}
     SET LOCAL session_replication_role = origin;
+    -- The local database persists between runs: a stale OFF from a by-hand walk-through would hide the column; a fresh stack has no row and this changes nothing.
+    UPDATE public.app_settings SET setting_value = 'true' WHERE setting_key = 'print_manufacturer_on_orders' AND setting_value = 'false';
     COMMIT;
     SELECT count(*) FROM public.products WHERE id IN (${ids}) AND round(tier1_price * 100) > round(current_cost * 100);`;
 }
@@ -542,7 +545,7 @@ test.describe.serial('chemical sales quote to invoice gauntlet (local invented r
         for (const line of dropped) await expect(page.getByText(line.name)).toHaveCount(0);
         await expect(page.getByRole('row').filter({ hasText: 'Products total' })).toContainText(dollars(revisedTotalCents));
 
-        // Order summary PDF (Print menu). T1.5: the Manufacturer column is on by default (no Settings row turns it off).
+        // Order summary PDF (Print menu). T1.5: the fixture keeps the Manufacturer column on.
         const summaryPdf = page.waitForEvent('download');
         await page.getByRole('button', { name: 'Print', exact: true }).click();
         await page.getByRole('menuitem', { name: 'Order summary PDF', exact: true }).click();

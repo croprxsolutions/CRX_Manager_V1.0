@@ -113,6 +113,8 @@ async function cases(x) {
   const store = (name) => psql(`CREATE TABLE public.${name} AS SELECT j.id, public._field_job_billing_answer(j.id) AS answer FROM public.jobs j; REVOKE ALL ON public.${name} FROM PUBLIC, anon, authenticated, service_role;`);
   const differ = (name) => val(`SELECT count(*)||' jobs, '||count(*) FILTER (WHERE a.answer IS DISTINCT FROM public._field_job_billing_answer(a.id))||' differ' FROM public.${name} a;`);
 
+  // The preview's cases mark one job invoiced by hand, which no route could have done; put it back, or the apply is rightly refused.
+  asFixture("UPDATE public.jobs SET status='completed' WHERE stock_path='batch' AND status='invoiced' AND invoice_id IS NULL;");
   const twoLine = std(); spray(twoLine, [49, 110, 69], { inputs: [{ product: X, amount: 58, line: twoLine.lines[0] }] }); savePrices(twoLine);
   const routesBefore = oldRoutes(); const bodiesBefore = bodies(); const triggersBefore = triggers();
   store('proof_before');
@@ -120,8 +122,8 @@ async function cases(x) {
   const refusedApply = (change, undo) => { asFixture(change); const r = applyMine(); asFixture(undo); return r.replace(/^FIELD_INVOICES_PREFLIGHT: /, ''); };
   const list = "ALTER TABLE public.below_cost_approvals DROP CONSTRAINT below_cost_approvals_operation_check; ALTER TABLE public.below_cost_approvals ADD CONSTRAINT below_cost_approvals_operation_check CHECK (operation IN (";
   const known = "'create_direct_order','create_rush_order','bulk_import_order','update_order_items','price_order','save_invoice','save_quote','convert_quote_to_order','draw_down_quote','restore_quote_version','duplicate_quote','create_invoice_from_blend_ticket','field_app_grower_share'";
-  same('I1', 'The apply is refused when a replaced body or the below-cost operation list is not as reviewed', 'a replaced function is not the reviewed body: _enforce_below_cost_line | the below-cost operation list is not the reviewed one',
-    `${refusedApply(`${wallDef.replace('BELOW_COST_TRIGGER_TABLE_INVALID', 'BELOW_COST_OTHER')};`, `${wallDef};`)} | ${refusedApply(`${list}${known},'later_operation'));`, `${list}${known}));`)}`);
+  same('I1', 'The apply is refused when a replaced body or the below-cost operation list is not as reviewed, or a tank-stock job is already invoiced', 'a replaced function is not the reviewed body: _enforce_below_cost_line | the below-cost operation list is not the reviewed one | a tank-stock job is already invoiced; nothing could have invoiced it',
+    `${refusedApply(`${wallDef.replace('BELOW_COST_TRIGGER_TABLE_INVALID', 'BELOW_COST_OTHER')};`, `${wallDef};`)} | ${refusedApply(`${list}${known},'later_operation'));`, `${list}${known}));`)} | ${refusedApply(`UPDATE public.jobs SET status='invoiced' WHERE id='${twoLine.job}';`, `UPDATE public.jobs SET status='completed' WHERE id='${twoLine.job}';`)}`);
   assert.equal(applyMine(), 'applied');
   say(`CANDIDATE_APPLY_OK ${MINE} sha256=${MINE_HASH}`);
   same('I2', 'A second apply is refused', 'FIELD_INVOICES_PREFLIGHT: this migration was already applied', applyMine());

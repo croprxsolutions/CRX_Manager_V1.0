@@ -88,6 +88,8 @@ describe('an edited pass', () => {
     // 10 acres are left beside this pass's own 40.
     expect(notes({ tanks: [{ loadId: 'L1', sprayed: 'V1', acres: '50' }] })).toEqual([]);
     expect(notes({ tanks: [{ loadId: 'L1', sprayed: 'V1', acres: '51' }] })).toEqual(['This is more than the 50 ac the plan has left on this field.']);
+    expect(passNotes(edit({ tanks: [{ loadId: 'L1', sprayed: 'V1', acres: '51' }] }), { pass: saved, tanks }, { ...job, fields: [{ ...field, closed_acres: 10, acres_left: 0 }] }))
+      .toEqual(['This is more than the 40 ac the plan has left on this field.', '10 ac of this field are closed as not sprayed. If they were sprayed, change the closed acres too.']);
     expect(notes({ startDay: '2026-05-30' })).toEqual([expect.stringMatching(/^The start is before the tank/), expect.stringMatching(/^The weather was read/), expect.stringMatching(/prices are taken again/)]);
   });
 });

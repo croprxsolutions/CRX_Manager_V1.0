@@ -158,9 +158,11 @@ export function passNotes(form: PassForm, { pass, tanks }: PassSource, job: JobN
   const mixedLater = form.tanks.map((tank) => tanks.get(tank.loadId)?.confirmedAt)
     .find((at) => at && start && new Date(start).getTime() < new Date(at).getTime());
   const weatherKept = pass && start !== pass.start_at && !weatherChanged(form, pass) && Object.values(form.weather).some((v) => v.trim());
+  // Only a field with planned acres has a plan to compare with. A tenth of an acre is rounding, not a mistake.
+  const over = field !== undefined && field.planned_acres > 0 && formAcres(form) > left + 0.1;
   const notes = [
-    // Only a field with planned acres has a plan to compare with. A tenth of an acre is rounding, not a mistake.
-    field && field.planned_acres > 0 && formAcres(form) > left + 0.1 && `This is more than the ${acres(left)} the plan has left on this field.`,
+    over && `This is more than the ${acres(left)} the plan has left on this field.`,
+    over && field.closed_acres > 0 && `${acres(field.closed_acres)} of this field are closed as not sprayed. If they were sprayed, change the closed acres too.`,
     mixedLater && `The start is before the tank was recorded as mixed (${when(mixedLater)}).`,
     day && repeatNote(form, pass, day, job.passes),
     weatherKept && 'The weather was read for the old start time. Check it.',

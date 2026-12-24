@@ -172,12 +172,11 @@ function passWords(pass: FieldWorkPass | null, { applicators, fieldLabels }: Pic
   return { title: 'Edit pass', subtitle: [where, who].filter(Boolean).join(' · '), save: 'Save pass', saved: 'Pass changed.' };
 }
 
-/** Notes never stop the save; the problem does, and shows once something was typed. */
-function BeforeSaving({ notes, problem }: { notes: string[]; problem: string | null }) {
+/** Worth knowing before saving; none of these stops it. */
+function Notes({ notes }: { notes: string[] }) {
   return (
-    <div id="pass-save-hint" aria-live="polite" className="space-y-1 text-sm">
-      {notes.length > 0 && <ul className="list-disc space-y-1 rounded-lg border border-amber-200 bg-amber-50 p-3 pl-7 text-nav-dark">{notes.map((note) => <li key={note}>{note}</li>)}</ul>}
-      {problem && <p className="text-red-700">{problem}</p>}
+    <div aria-live="polite">
+      {notes.length > 0 && <ul className="list-disc space-y-1 rounded-lg border border-amber-200 bg-amber-50 p-3 pl-7 text-sm text-nav-dark">{notes.map((note) => <li key={note}>{note}</li>)}</ul>}
     </div>
   );
 }
@@ -211,7 +210,9 @@ export default function FieldPassEditor({ jobId, pass: opened, work, details, us
     <Modal open onClose={() => { if (!busy) onClose(); }} closeDisabled={busy} maxWidth="max-w-2xl"
       title={words.title} subtitle={words.subtitle}
       footer={(
-        <div className="flex justify-end gap-2">
+        <div className="flex flex-wrap items-center justify-end gap-2">
+          {/* Beside the button it holds back, so it shows wherever the form is scrolled to. */}
+          <p id="pass-save-hint" aria-live="polite" className="mr-auto text-sm text-red-700">{unchanged ? '' : problem}</p>
           <Button variant="secondary" disabled={busy} onClick={onClose}>Cancel</Button>
           <Button disabled={busy || unchanged || problem !== null} loading={busy} onClick={save} aria-describedby="pass-save-hint">{words.save}</Button>
         </div>
@@ -221,12 +222,12 @@ export default function FieldPassEditor({ jobId, pass: opened, work, details, us
         <TankParts {...parts} tanks={tanks} vehicles={vehicles} />
         <Input id="pass-rate" label="Gallons per acre" type="number" inputMode="decimal" min={0} step="any" value={form.rate} disabled={busy} onChange={(e) => change({ rate: e.target.value })} />
         <TimeParts {...parts} />
+        <Notes notes={notes} />
         {pass && Number(pass.field.acres_left) > 0 && (
           <Input id="pass-acres-left" label="Acres the crew said were left" type="number" inputMode="decimal" min={0} step="any" value={form.acresLeft} disabled={busy} onChange={(e) => change({ acresLeft: e.target.value })} />
         )}
         <Part title="Weather at the start"><WeatherParts {...parts} /></Part>
         {!pass && <MissedPassParts {...parts} field={field} />}
-        <BeforeSaving notes={notes} problem={unchanged ? null : problem} />
       </div>
     </Modal>
   );

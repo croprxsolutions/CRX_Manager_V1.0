@@ -32,7 +32,8 @@ Code read at `c164e40d0c` (field 2.5 screens, PR #4650). Rules stay those of `20
 - **Edit keeps** field, applicator, rig, crew, restricted-use answers, end weather, tachometer, notes and the mix sprayed
   exactly as saved. Weather left alone is not touched; changed weather is stored as typed by hand.
 - **Times** are Central time on any computer. A time the clocks skipped, a finish before the start and a future time are
-  not accepted. A start before the tank was entered, and more acres than the plan has left, are notes, not blocks.
+  not accepted. A start before the tank was entered, and more acres than the plan has left (with any acres closed as
+  not sprayed), are notes, not blocks.
 - **Zero acres** is not accepted: Remove takes a pass out, with its reason and its own rule.
 - **Double tap.** The buttons lock while saving; a second request carries the same retry key and returns the first result.
 - **Lost reply, edit.** The job is read again. If the edit was saved, the pass has a new version, the form closes and the

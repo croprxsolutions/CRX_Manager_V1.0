@@ -1,3 +1,4 @@
+import type { ReactNode } from 'react';
 import { Save } from 'lucide-react';
 import Button from '../ui/Button';
 
@@ -39,6 +40,28 @@ function Profit({ dollars, placement }: { dollars?: number; placement: OrderCrea
   );
 }
 
+const BOTTOM_BAR = 'sticky bottom-[calc(2.75rem+1px+env(safe-area-inset-bottom))] z-20 -mx-4 flex gap-3 border-t border-gray-200 bg-white px-4 pb-3.5 pt-2.5 shadow-[0_-1px_4px_rgba(0,0,0,0.08)]';
+
+// Phone: sticky above MobileBottomNav (min-h-11 + 1px border + safe area); -mx-4 undoes AppLayout main p-4.
+// It sits in the page flow, so it never covers the last content. Same bar as the Quote Builder's.
+// T1.6: with a profit it stacks as drawn (figures, then buttons), so nothing crowds a 360 px screen.
+function BottomBar({ total, profit, button }: { total: ReactNode; profit: ReactNode; button: ReactNode }) {
+  if (profit) {
+    return (
+      <div data-testid="order-bottom-bar" className={`${BOTTOM_BAR} flex-col`}>
+        <div data-testid="order-bar-figures" className="flex items-start justify-between gap-3">{total}{profit}</div>
+        <div className="flex items-center gap-3">{button}</div>
+      </div>
+    );
+  }
+  return (
+    <div data-testid="order-bottom-bar" className={`${BOTTOM_BAR} items-center`}>
+      {total}
+      {button}
+    </div>
+  );
+}
+
 /**
  * New Order's running total beside its Create Order button, kept on screen like the Quote
  * Builder's bars. Display only: the total is the page's own computed value.
@@ -53,7 +76,7 @@ export default function OrderCreateBar({ totalDollars, priceLater, saving, onCre
       {quoteNote && <span className="text-xs text-amber-800">{quoteNote}</span>}
     </div>
   );
-  const profit = totalDollars === null || priceLater ? null : <Profit dollars={profitDollars} placement={placement} />;
+  const profit = totalDollars === null || priceLater || profitDollars === undefined ? null : <Profit dollars={profitDollars} placement={placement} />;
   const button = (
     <>
       {pendingPrevious && (
@@ -80,13 +103,7 @@ export default function OrderCreateBar({ totalDollars, priceLater, saving, onCre
   if (placement === 'bottom') {
     // Phone: sticky above MobileBottomNav (min-h-11 + 1px border + safe area); -mx-4 undoes AppLayout main p-4.
     // It sits in the page flow, so it never covers the last content. Same bar as the Quote Builder's.
-    return (
-      <div data-testid="order-bottom-bar" className="sticky bottom-[calc(2.75rem+1px+env(safe-area-inset-bottom))] z-20 -mx-4 flex items-center gap-3 border-t border-gray-200 bg-white px-4 pb-3.5 pt-2.5 shadow-[0_-1px_4px_rgba(0,0,0,0.08)]">
-        {total}
-        {profit}
-        {button}
-      </div>
-    );
+    return <BottomBar total={total} profit={profit} button={button} />;
   }
   return (
     <div className="flex items-center gap-4">

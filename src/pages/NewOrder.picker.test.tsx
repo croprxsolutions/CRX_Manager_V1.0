@@ -249,4 +249,39 @@ describe('NewOrder picker (T1.6)', () => {
     const dialog = await openPicker();
     expect(within(dialog).getByRole('button', { name: /^Atrazine 4L/ })).toHaveTextContent('On booking Q-1002');
   });
+
+  // Fix round 2 (Luna r1).
+  it('at 390: the phone bar shows the profit too', async () => {
+    window.matchMedia = ((query: string) => ({
+      matches: 390 <= Number(/max-width:\s*(\d+)px/.exec(query)?.[1] ?? Infinity), media: query,
+      addEventListener: () => {}, removeEventListener: () => {}, addListener: () => {}, removeListener: () => {},
+    })) as unknown as typeof window.matchMedia;
+    try {
+      renderPage([atrazineLine]);
+      const bar = await screen.findByTestId('order-bottom-bar');
+      expect(bar).toHaveTextContent('Profit');
+      expect(bar).toHaveTextContent('$14.00');
+    } finally {
+      delete (window as { matchMedia?: unknown }).matchMedia;
+    }
+  });
+
+  it('price-later mode: the picker footer says Priced later and shows no dollar total', async () => {
+    renderPage([atrazineLine]);
+    fireEvent.click(await screen.findByRole('checkbox', { name: /Ship now, price later/ }));
+    const dialog = await openPicker();
+    const footer = within(dialog).getByText(/1 line/);
+    expect(footer).toHaveTextContent('1 line on this order · Priced later');
+    expect(footer).not.toHaveTextContent('$');
+  });
+
+  it('reopening the picker starts with a clean search', async () => {
+    renderPage([atrazineLine]);
+    let dialog = await openPicker();
+    fireEvent.change(within(dialog).getByLabelText('Search products'), { target: { value: 'Atra' } });
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Done' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    dialog = await openPicker();
+    expect(within(dialog).getByLabelText('Search products')).toHaveValue('');
+  });
 });

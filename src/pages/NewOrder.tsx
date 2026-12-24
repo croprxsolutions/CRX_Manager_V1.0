@@ -1425,6 +1425,7 @@ export default function NewOrder() {
         products={products}
         lines={pickedItems}
         totalDollars={isFieldStaff ? null : orderTotal}
+        priceLater={priceLater}
         tier={customerTier}
         stockFor={(productId) => inventoryByProduct[productId]?.available}
         bookingFor={(productId) => bookingForLine(productId)?.quote_number ?? null}
@@ -1434,7 +1435,7 @@ export default function NewOrder() {
 
       {isPhone && previousNotice(false)}
       {isPhone && (
-        <OrderCreateBar placement="bottom" totalDollars={createBarTotal} priceLater={priceLater} saving={saving} onCreate={handleSave} pendingPrevious={showPrevious} onFinishPrevious={handleFinishPrevious} quoteNote={quoteNote} productCount={pickedItems.length} />
+        <OrderCreateBar placement="bottom" totalDollars={createBarTotal} priceLater={priceLater} saving={saving} onCreate={handleSave} pendingPrevious={showPrevious} onFinishPrevious={handleFinishPrevious} quoteNote={quoteNote} productCount={pickedItems.length} profitDollars={isAdmin ? orderProfit : undefined} />
       )}
     </div>
   );

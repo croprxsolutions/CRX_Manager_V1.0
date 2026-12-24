@@ -15,6 +15,8 @@ interface Props {
   lines: ReadonlyArray<{ product_id: string }>;
   /** The order total in dollars, or null for someone who sees no prices. */
   totalDollars: number | null;
+  /** A rush order: the footer says "Priced later" instead of a total, as the create bar does. */
+  priceLater: boolean;
   tier: number;
   stockFor: (productId: string) => number | undefined;
   /** The open booking a product is on ("Q-1042"), or null. */
@@ -31,7 +33,7 @@ const tagClass = 'inline-flex items-center rounded-full px-2 py-0.5 text-xs font
  * T1.6: New Order's wrapper round the quote page's product picker: kept open for several picks, each pick a line,
  * row tags for products already on the order or on a booking, and a footer with the line count, total and Done.
  */
-export default function NewOrderPicker({ open, products, lines, totalDollars, tier, stockFor, bookingFor, onAdd, onClose }: Props) {
+export default function NewOrderPicker({ open, products, lines, totalDollars, priceLater, tier, stockFor, bookingFor, onAdd, onClose }: Props) {
   const [keepOpen, setKeepOpen] = useState(true);
   const [status, setStatus] = useState(IDLE_STATUS);
   const firstAdded = useRef<string | null>(null);
@@ -60,15 +62,17 @@ export default function NewOrderPicker({ open, products, lines, totalDollars, ti
     <div className="flex w-full items-center justify-between gap-3">
       <span className="text-sm text-secondary tabular-nums">
         {count} {count === 1 ? 'line' : 'lines'}<span className="max-md:hidden"> on this order</span>
-        {totalDollars !== null && ` · ${formatUSD(totalDollars)}`}
+        {totalDollars !== null && ` · ${priceLater ? 'Priced later' : formatUSD(totalDollars)}`}
       </span>
       <Button onClick={close} className="min-h-11 md:min-h-10">Done</Button>
     </div>
   );
 
+  // Mounted only while open, so each opening starts with a clean search and filters (the quote page keeps its own).
+  if (!open) return null;
   return (
     <ProductPickerModal
-      open={open}
+      open
       onClose={close}
       products={sorted}
       onPick={pick}

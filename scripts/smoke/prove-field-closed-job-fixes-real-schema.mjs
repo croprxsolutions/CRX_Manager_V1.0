@@ -10,11 +10,11 @@
  *   node scripts/smoke/prove-field-closed-job-fixes-real-schema.mjs
  *
  * CLOSED_JOB_CONTAINER=<name> keeps the container and a template `cjf_base` (the state just before the candidate); a later
- * run with the same name starts again from it. CLOSED_JOB_LOG=<file> also writes the whole output there.
+ * run with the same name starts again from it, and stops if an earlier migration, the baseline or the harness changed since. CLOSED_JOB_LOG=<file> also writes the whole output there.
  */
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { readFileSync, writeFileSync } from 'node:fs';
+import { readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 
 const KEEP = process.env.CLOSED_JOB_CONTAINER;
@@ -30,9 +30,21 @@ const CASES = [];
 const say = (line) => { OUT.push(line); console.log(line); };
 const adminSql = (sql) => docker(['exec', '-i', NAME, 'psql', '-U', 'supabase_admin', '-d', 'template1', '-X', '-q', '-A', '-t', '-v', 'ON_ERROR_STOP=1'], { input: sql });
 
+/** What the template was built from: every earlier migration, the baseline and the harness, as this checkout has them. */
+function fingerprint() {
+  const hash = createHash('sha256');
+  const add = (...parts) => hash.update(parts.at(-1)).update(readFileSync(path.join(ROOT, ...parts)));
+  const files = (...dir) => readdirSync(path.join(ROOT, ...dir)).filter((f) => !f.startsWith('.')).sort();
+  files('supabase', 'migrations').filter((f) => f.endsWith('.sql') && f < CANDIDATE).forEach((f) => add('supabase', 'migrations', f));
+  files('supabase', 'baselines').forEach((f) => add('supabase', 'baselines', f));
+  add('scripts', 'smoke', 'undo-paths', 'harness.mjs');
+  return `closed-job ${hash.digest('hex')}`;
+}
+
 function prepareDatabase() {
   if (KEEP && docker(['inspect', NAME], { allowFailure: true }).status === 0) {
-    assert.equal(adminSql("SELECT count(*) FROM pg_database WHERE datname='cjf_base';").stdout.trim(), '1', `${NAME} has no cjf_base template`);
+    assert.equal(adminSql("SELECT shobj_description(oid,'pg_database') FROM pg_database WHERE datname='cjf_base';").stdout.trim(), fingerprint(),
+      `${NAME} has no cjf_base template built from this checkout, so nothing in it was touched. Remove it if it is yours, or use another name`);
     adminSql('DROP DATABASE IF EXISTS postgres WITH (FORCE);');
     adminSql('CREATE DATABASE postgres OWNER postgres TEMPLATE cjf_base;');
     say(`DATABASE_RESET_FROM_TEMPLATE container=${NAME}`);
@@ -42,7 +54,7 @@ function prepareDatabase() {
   seedUsers();
   if (KEEP) {
     adminSql(`SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname='postgres' AND pid<>pg_backend_pid();
-      CREATE DATABASE cjf_base TEMPLATE postgres;`);
+      CREATE DATABASE cjf_base TEMPLATE postgres; COMMENT ON DATABASE cjf_base IS '${fingerprint()}';`);
     say(`TEMPLATE_CREATED container=${NAME}`);
   }
 }
@@ -140,6 +152,85 @@ function markInvoiced(j) {
   return invoice;
 }
 
+/** The job page's edit of a saved pass: what was read, new numbers, and no crew, restricted-use answers, acres left or resume note. */
+function pageEdit(saved, load, vehicle, acres, { extra = {}, ...options } = {}) {
+  const { crew_member_ids: _crew, rup_values: _answers, ...body } = passBody(load, vehicle, saved.field.field_id, acres, options);
+  return { ...body, notes: saved.notes, extra_field_note: saved.field.extra_field_note, beginning_tach: saved.beginning_tach, end_tach: saved.end_tach,
+    start_weather: saved.start_weather, end_weather: saved.end_weather, ...extra };
+}
+const readPass = (actor, job, pass) => call(actor, `public.get_field_job_work('${job}'::uuid)`, 'work').passes.find((p) => p.record_id === pass);
+function mkCrew() {
+  const crew = nid(); const member = nid(); const prompt = nid();
+  psql(`INSERT INTO public.ground_crews(id,name,created_by) VALUES ('${crew}','[CJF] Crew ${crew.slice(-4)}','${ADMIN}');
+    INSERT INTO public.ground_crew_members(id,crew_id,name,is_active) VALUES ('${member}','${crew}','Member ${member.slice(-4)}',true);
+    INSERT INTO public.restricted_use_state_prompts(id,state,field_key,label) VALUES ('${prompt}','IA','cjf_${prompt.slice(-4)}','Question ${prompt.slice(-4)}');`);
+  return { crew, member, prompt };
+}
+
+// What can happen to today's lists after a pass was sprayed and filed.
+const LATER = {
+  'crew and member renamed': (c) => `UPDATE public.ground_crews SET name=name||' (new)' WHERE id='${c.crew}'; UPDATE public.ground_crew_members SET name='Renamed' WHERE id='${c.member}';`,
+  // The database refuses to remove a member a batch pass names (R5), so this one is forced.
+  'member removed': (c) => `BEGIN; SET LOCAL session_replication_role=replica; UPDATE public.job_applied_record_crew SET member_id=NULL WHERE member_id='${c.member}';
+    DELETE FROM public.ground_crew_members WHERE id='${c.member}'; COMMIT;`,
+  'question reworded': (c) => `UPDATE public.restricted_use_state_prompts SET label='Reworded' WHERE id='${c.prompt}';`,
+  'question retired': (c) => `UPDATE public.restricted_use_state_prompts SET is_active=false WHERE id='${c.prompt}';`,
+};
+/** A filed pass, then a change to the lists, then an acres-only edit and Finish: is the filed crew and answer as it was? */
+function acresOnlyEdit(later, leftOut) {
+  const product = mkProduct(); const vehicle = mkVehicle(); const load = nid(); const c = mkCrew();
+  const j = mkJob({ acres: [10], product, vehicle });
+  mix(load, { job: j, vehicle, amount: 10 });
+  const pass = call(APP, saveExpr(j.job, passBody(load, vehicle, j.fields[0], 10, { extra: { crew_member_ids: [c.member], rup_values: [{ prompt_id: c.prompt, value: 'A-1' }] } }),
+    `pass-${nid()}`), 'history pass').record_id;
+  closeJob(j.job);
+  // The member's id goes away with the member; the names are the record.
+  const filed = () => JSON.parse(val(`SELECT jsonb_build_object('acres',total_acres,'answers',rup_values,
+      'crew',(SELECT jsonb_agg(m-'member_id') FROM jsonb_array_elements(crew_members) m)) FROM public.application_records WHERE job_applied_record_id='${pass}';`));
+  const was = filed();
+  assert.ok(was.crew?.length === 1 && was.answers.length === 1, 'the first record names the crew member and the answer');
+  psql(LATER[later](c));
+  const correction = start(ADMIN, j.job);
+  const saved = readPass(ADMIN, j.job, pass);
+  const sentBack = { crew_member_ids: saved.crew_member_ids, rup_values: saved.field.rup_values };
+  const save = rpc(ADMIN, saveExpr(j.job, pageEdit(saved, load, vehicle, 9, leftOut ? {} : { extra: sentBack }), `edit-${nid()}`, pass, saved.entry_version));
+  if (!save.startsWith('ok|')) return code(save);
+  finish(ADMIN, j.job, correction);
+  const now = filed();
+  const same = (key) => (JSON.stringify(now[key]) === JSON.stringify(was[key]) ? `${key} same` : now[key]?.length ? `${key} CHANGED` : `${key} LOST`);
+  return `${Number(now.acres)} ac, ${same('crew')}, ${same('answers')}`;
+}
+const editsAfter = (leftOut) => Object.keys(LATER).map((later) => `${later}: ${acresOnlyEdit(later, leftOut)}`).join(' | ');
+
+/** The crew phone's own save (buildWorkPassPayload sends every key, with the tank's gauge), and everything it stored, without ids. */
+function phoneSave() {
+  const product = mkProduct(); const vehicle = mkVehicle(); const load = nid(); const c = mkCrew();
+  const j = mkJob({ acres: [10], product, vehicle });
+  call(APP, `public.confirm_field_load('${load}'::uuid,'${vehicle}'::uuid,'[UNDO] Applicator',200,0,NULL,NULL,ARRAY['${j.job}'::uuid],${input(j, 10)}::jsonb,'mix-${load}')`, 'phone mix');
+  const body = passBody(load, vehicle, j.fields[0], 6, { extra: { acres_left: '4', resume_note: 'start at the gate', notes: null, crew_member_ids: [c.member],
+    rup_values: [{ prompt_id: c.prompt, value: 'A-1' }], start_weather: { time: '09:00', temp_f: '61', wind_direction: 'NW', wind_mph: '7', humidity_pct: '55', source: 'manual' } } });
+  const gauge = { load_id: load, observed_revision_id: revision(load), leftover_gallons: '140', disposition: 'carried' };
+  const saveIt = `public.save_field_work_pass('${j.job}'::uuid,${q(JSON.stringify(body))}::jsonb,NULL,NULL,${q(JSON.stringify(gauge))}::jsonb,'phone-${load}')`;
+  const reply = call(APP, saveIt, 'phone save');
+  const again = call(APP, saveIt, 'phone save sent again');
+  const pass = reply.record_id;
+  const stored = val(`SELECT jsonb_build_object(
+      'pass',to_jsonb(r)-ARRAY['id','job_id','vehicle_id','created_at','updated_at'],
+      'field',to_jsonb(f)-ARRAY['id','application_record_id','field_id','created_at','updated_at'],
+      'crew',(SELECT jsonb_agg(jsonb_build_array(member_name_snapshot,crew_name_snapshot,member_id IS NOT NULL,crew_id_snapshot IS NOT NULL)) FROM public.job_applied_record_crew WHERE application_record_id=r.id),
+      'tanks',(SELECT jsonb_agg(applied_acres) FROM public.job_applied_record_segments WHERE record_field_id=f.id),
+      'gauge',(SELECT jsonb_build_array(l.leftover_gallons,l.leftover_disposition,l.work_ever_linked_at IS NOT NULL) FROM public.field_loads l WHERE l.id='${load}'),
+      'receipts',(SELECT count(*) FROM public.field_work_pass_receipts WHERE record_id=r.id),
+      'passes',(SELECT count(*) FROM public.job_applied_records WHERE job_id=r.job_id))
+    FROM public.job_applied_records r JOIN public.job_applied_record_fields f ON f.application_record_id=r.id WHERE r.id='${pass}';`);
+  // A phone whose clock runs an hour fast is not refused (rolled back).
+  const soon = new Date(Date.now() + 3_600_000).toISOString();
+  const fast = code(rpc(APP, saveExpr(j.job, { ...body, start_at: soon, end_at: soon }, `fast-${load}`), { commit: false }));
+  const noCrew = code(rpc(APP, saveExpr(j.job, { ...body, crew_member_ids: [nid()] }, `crew-${load}`), { commit: false }));
+  const relabel = (text) => [c.crew, c.member, c.prompt].reduce((t, x) => t.replaceAll(x, 'X').replaceAll(x.slice(-4), 'X'), text);
+  return relabel(JSON.stringify({ stored, reply: { ...reply, job_id: '', record_id: '' }, again: again.record_id === pass, fast, noCrew }));
+}
+
 function prove() {
   psql(`INSERT INTO auth.users(id,email,raw_user_meta_data) VALUES
       ('${INACTIVE_ADMIN}','cjf-inactive@example.invalid','{"full_name":"[CJF] Inactive Admin","role":"admin"}'::jsonb),
@@ -183,12 +274,77 @@ function prove() {
   const before = JSON.stringify({ open: readAs(L2), closed: readAs(L3) });
   assert.ok(JSON.parse(before).open.admin.startsWith('ok|') && JSON.parse(before).closed.rep.startsWith('ok|'), 'the unchanged reads really return a tank');
 
+  // The save function as it was: an acres-only edit cannot leave the crew and the answers alone, whatever it sends.
+  const SENT_BACK = 'crew and member renamed: 9 ac, crew CHANGED, answers same | member removed: FIELD_PASS_CREW_INVALID | question reworded: 9 ac, crew same, answers CHANGED | question retired: FIELD_PASS_RUP_INVALID';
+  const sentBackBefore = editsAfter(false);
+  check('R3', 'an acres-only edit that sends the crew and answers back as read: the filed names change or the edit is refused', SENT_BACK, sentBackBefore);
+  check('R4', 'an acres-only edit that leaves them out: the filed record loses them', Object.keys(LATER).map((later) => `${later}: 9 ac, crew LOST, answers LOST`).join(' | '), editsAfter(true));
+  const phoneBefore = phoneSave();
+  const named = val("SELECT member_id::text FROM public.job_applied_record_crew WHERE member_id IS NOT NULL LIMIT 1;");
+  check('R5', 'a crew member named on a pass cannot be removed from the crew list', 'FIELD_WORK_RPC_REQUIRED',
+    code(attempt(ADMIN, `SET LOCAL ROLE authenticated; DELETE FROM public.ground_crew_members WHERE id='${named}'; RESET ROLE; v:='removed';`)));
+
   const applied = applyAsOneMessage(FILE, { allowFailure: true });
   assert.equal(applied.status, 0, `candidate apply failed:\n${applied.stdout}\n${applied.stderr}`);
   say(`CANDIDATE_APPLY_OK ${CANDIDATE} sha256=${HASH}`);
   say('--- AFTER the migration ---');
   const again = applyAsOneMessage(FILE, { allowFailure: true });
   check('A0', 'a second apply is refused and changes nothing', true, again.status !== 0 && again.stderr.includes('INVOICED_TANK_READ_PREFLIGHT'));
+
+  // ---- An edit changes only what it sends. ----
+  check('E1', 'an acres-only edit that leaves the crew and answers out: the filed record keeps both, word for word',
+    Object.keys(LATER).map((later) => `${later}: 9 ac, crew same, answers same`).join(' | '), editsAfter(true));
+  check('E2', 'a caller that sends them gets exactly what it got before', sentBackBefore, editsAfter(false));
+  const phoneAfter = phoneSave();
+  check('E3', "the crew phone's own save stores and answers exactly as before, sent twice, with a fast clock and with an unknown crew member", phoneBefore, phoneAfter);
+  assert.ok(phoneBefore.includes('start at the gate') && phoneBefore.includes('"fast":"ok"') && phoneBefore.includes('"noCrew":"FIELD_PASS_CREW_INVALID"'), 'the phone save really stored its report');
+
+  // An open job: 6 of 10 acres sprayed, 4 left, a resume note, one crew member, one answer. The rep who made the job edits.
+  const P5 = mkProduct(); const V5 = mkVehicle(); const C5 = mkCrew(); const L5 = nid();
+  const J5 = mkJob({ acres: [10, 5], product: P5, vehicle: V5, createdBy: REP });
+  mix(L5, { job: J5, vehicle: V5, amount: 10 });
+  const answers5 = [{ prompt_id: C5.prompt, value: 'A-1' }];
+  const report = { acres_left: '4', resume_note: 'start at the gate', crew_member_ids: [C5.member], rup_values: answers5 };
+  const pass5 = call(APP, saveExpr(J5.job, passBody(L5, V5, J5.fields[0], 6, { extra: report }), `pass-${nid()}`), 'pass 5').record_id;
+  const look5 = () => val(`SELECT concat_ws(', ',trim_scale(r.applied_acres)||' ac',COALESCE(trim_scale(f.acres_left)::text,'none')||' left',COALESCE(f.resume_note,'no note'),jsonb_array_length(f.rup_values)||' answers',
+      (SELECT count(*) FROM public.job_applied_record_crew c WHERE c.application_record_id=r.id)||' crew') FROM public.job_applied_records r
+    JOIN public.job_applied_record_fields f ON f.application_record_id=r.id WHERE r.id='${pass5}';`);
+  const edit5 = (extra, { field = 0, acres = 5 } = {}) => {
+    const now = readPass(REP, J5.job, pass5);
+    call(REP, saveExpr(J5.job, { ...pageEdit(now, L5, V5, acres, { extra }), field_id: J5.fields[field] }, `edit-${nid()}`, pass5, now.entry_version), 'edit 5');
+    return look5();
+  };
+  check('E4', 'left out: acres left, resume note, answers and crew all stay', '5 ac, 4 left, start at the gate, 1 answers, 1 crew', edit5({}));
+  check('E5', 'only the acres left sent: only they change, from a number to another, to blank and back', '5 ac, 2 left, start at the gate, 1 answers, 1 crew / 5 ac, none left, start at the gate, 1 answers, 1 crew / 5 ac, 3 left, start at the gate, 1 answers, 1 crew',
+    [edit5({ acres_left: '2' }), edit5({ acres_left: null }), edit5({ acres_left: '3' })].join(' / '));
+  check('E6', 'sent empty, they are cleared; sent again, they are set', '5 ac, none left, no note, 0 answers, 0 crew / 5 ac, 4 left, start at the gate, 1 answers, 1 crew',
+    [edit5({ acres_left: null, resume_note: null, crew_member_ids: [], rup_values: [] }), edit5(report)].join(' / '));
+  check('E7', "moved to another field, the first field's acres left, note and answers do not go along; the crew does", '5 ac, none left, no note, 0 answers, 1 crew', edit5({}, { field: 1 }));
+  check('E8', 'who changed a pass, and to which version, stays on file', `${APP}:1, ${[2, 3, 4, 5, 6, 7, 8].map((v) => `${REP}:${v}`).join(', ')}`,
+    val(`SELECT string_agg(actor_id||':'||(result->>'entry_version'),', ' ORDER BY (result->>'entry_version')::int) FROM public.field_work_pass_receipts WHERE record_id='${pass5}';`));
+  const tomorrow = new Date(Date.now() + 86_400_000).toISOString();
+  const now5 = readPass(REP, J5.job, pass5);
+  check('E9', 'the office cannot save a start or a finish in the future', 'FIELD_PASS_TIME_INVALID/FIELD_PASS_TIME_INVALID',
+    [{ start_at: tomorrow, end_at: null }, { end_at: tomorrow }].map((extra) => code(rpc(REP, saveExpr(J5.job, pageEdit(now5, L5, V5, 5, { extra }), `future-${nid()}`, pass5, now5.entry_version)))).join('/'));
+
+  // A form opened in one correction, sent after another one opened.
+  const P6 = mkProduct(); const V6 = mkVehicle(); const L6 = nid();
+  const J6 = mkJob({ acres: [10], product: P6, vehicle: V6 });
+  mix(L6, { job: J6, vehicle: V6, amount: 10 });
+  const pass6 = call(APP, saveExpr(J6.job, passBody(L6, V6, J6.fields[0], 10), `pass-${nid()}`), 'pass 6').record_id;
+  closeJob(J6.job);
+  const [firstCorrection, now6] = [start(ADMIN, J6.job), readPass(ADMIN, J6.job, pass6)];
+  finish(ADMIN, J6.job, firstCorrection);
+  const secondCorrection = start(ADMIN, J6.job);
+  const edit6 = (correction) => pageEdit(now6, L6, V6, 9, { extra: correction ? { correction_id: correction } : {} });
+  const stale6 = [saveExpr(J6.job, edit6(firstCorrection), 'stale-edit', pass6, now6.entry_version),
+    saveExpr(J6.job, passBody(L6, V6, J6.fields[0], 1, { extra: { correction_id: firstCorrection } }), 'stale-add')].map((sql) => code(rpc(ADMIN, sql)));
+  check('E10', 'an edit and an added pass from an earlier correction are refused; the open one, or none named, is accepted', 'FIELD_PASS_CHANGED/FIELD_PASS_CHANGED/ok/ok',
+    [...stale6, ...[secondCorrection, null].map((correction) => code(rpc(ADMIN, saveExpr(J6.job, edit6(correction), `open-${nid()}`, pass6, now6.entry_version), { commit: false })))].join('/'));
+  const kept6 = saveExpr(J6.job, edit6(secondCorrection), 'kept-6', pass6, now6.entry_version);
+  call(ADMIN, kept6, 'edit 6');
+  finish(ADMIN, J6.job, secondCorrection);
+  check('E11', 'an edit whose reply was lost, sent again after its correction finished, returns the first result', String(now6.entry_version + 1), String(call(ADMIN, kept6, 'edit 6 sent again').entry_version));
 
   const after = readAs(L1);
   check('A1', 'the invoiced tank opens for an admin only', `admin:ok, ${REFUSED}`, codes(after));
@@ -241,9 +397,8 @@ function prove() {
     JOIN public.job_applied_record_segments s ON s.record_field_id=f.id WHERE r.id='${pass3}';`);
   const kept3 = kept();
   const saved = call(REP, `public.get_field_job_work('${J3.job}'::uuid)`, 'work 3').passes.find((p) => p.record_id === pass3);
-  // What the job page sends: everything read, with new acres, gallons per acre and day.
-  const edit = { ...passBody(L3, V3, J3.fields[0], 8, { day: '2026-11-18', rate: 12 }), notes: saved.notes, beginning_tach: saved.beginning_tach, end_tach: saved.end_tach,
-    start_weather: saved.start_weather, end_weather: saved.end_weather, crew_member_ids: saved.crew_member_ids, rup_values: saved.field.rup_values };
+  // What the job page sends: the pass as read with new acres, gallons per acre and day; crew, answers and acres left out.
+  const edit = pageEdit(saved, L3, V3, 8, { day: '2026-11-18', rate: 12, extra: { correction_id: correction3 } });
   const record3 = record(pass3);
   check('C1', 'crew cannot change a pass on a closed job', 'FIELD_WORK_JOB_CLOSED', code(rpc(APP, saveExpr(J3.job, edit, 'crew', pass3, saved.entry_version))));
   const edited = call(REP, saveExpr(J3.job, edit, 'edit-3', pass3, saved.entry_version), 'edit 3');
@@ -274,7 +429,7 @@ function prove() {
   const repStart = rpc(REP, `public.start_field_job_correction('${J3.job}'::uuid,'rep','rep-start')`);
   const correction3b = start(ADMIN, J3.job);
   const version = val(`SELECT entry_version FROM public.job_applied_records WHERE id='${pass3}';`);
-  const last = { ...edit, start_at: at('2026-11-16', '09'), end_at: at('2026-11-16', '10') };
+  const last = { ...edit, correction_id: correction3b, start_at: at('2026-11-16', '09'), end_at: at('2026-11-16', '10') };
   const repSave = rpc(REP, saveExpr(J3.job, last, 'rep-inv', pass3, version));
   const repAdd = rpc(REP, saveExpr(J3.job, passBody(L3, V3, J3.fields[1], 1), 'rep-inv-add'));
   call(ADMIN, saveExpr(J3.job, last, 'admin-inv', pass3, version), 'admin edit on the invoiced job');

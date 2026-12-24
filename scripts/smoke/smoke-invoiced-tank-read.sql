@@ -1,11 +1,13 @@
 -- ============================================================================
--- ROLLED-BACK smoke: get_field_load opens a tank on an invoiced job to an active admin only (#3941)
+-- ROLLED-BACK smoke: get_field_load opens a tank on an invoiced job to an active admin only, and save_field_work_pass is the
+-- version whose edits keep what they leave out (#3941)
 -- ----------------------------------------------------------------------------
 -- Migration 20270503070000_admin_reads_invoiced_tank. Before it is applied the run ends with SMOKE_PREREQ.
 --   S1  a signed-out caller is refused; role anon and service_role cannot execute the function
 --   S2  an unknown tank is "not found" for an admin
 --   S3  where an invoiced job has a tank: an active admin reads it, an active sales rep is refused
--- Reads only. Every role, the correction itself, stock and the invoice are proven on a disposable database by
+--   S4  the pass save refuses a signed-out caller, a future time from the office, and an unknown job; anon cannot execute it
+-- Writes nothing. Every role, the correction itself, pass edits, stock and the invoice are proven on a disposable database by
 -- prove-field-closed-job-fixes-real-schema.mjs.
 --
 -- HOW TO RUN: execute this whole file as ONE statement, as the table owner. It ALWAYS ends with
@@ -21,11 +23,16 @@ DECLARE
   v_error text;
   v_s3 text := 'no invoiced job has a tank';
   v_fails text := '';
+  v_pass jsonb;
 BEGIN
   IF to_regprocedure('public.get_field_load(uuid)') IS NULL
      OR (SELECT md5(replace(p.prosrc, chr(13), '')) FROM pg_proc p WHERE p.oid = to_regprocedure('public.get_field_load(uuid)'))
           IS DISTINCT FROM '4d4bb79c077eea0bcf377ccb7b8d317e' THEN
     RAISE EXCEPTION 'SMOKE_PREREQ: 20270503070000_admin_reads_invoiced_tank is not applied, or get_field_load changed since';
+  END IF;
+  IF (SELECT md5(replace(p.prosrc, chr(13), '')) FROM pg_proc p
+       WHERE p.oid = to_regprocedure('public.save_field_work_pass(uuid,jsonb,uuid,integer,jsonb,text)')) IS DISTINCT FROM 'bb0e9f0f6e2bd9d8a4f8d8e5f6fd436a' THEN
+    RAISE EXCEPTION 'SMOKE_PREREQ: 20270503070000_admin_reads_invoiced_tank is not applied, or save_field_work_pass changed since';
   END IF;
   SELECT id INTO v_admin FROM profiles WHERE role = 'admin' AND is_active ORDER BY created_at LIMIT 1;
   SELECT id INTO v_rep FROM profiles WHERE role = 'sales_rep' AND is_active
@@ -72,7 +79,31 @@ BEGIN
     END IF;
   END IF;
 
+  -- S4
+  PERFORM set_config('request.jwt.claims', '', true);
+  PERFORM set_config('request.jwt.claim.sub', '', true);
+  BEGIN
+    v_error := 'answered';
+    v_read := save_field_work_pass(gen_random_uuid(), '{}'::jsonb, NULL, NULL, NULL, 'smoke-pass-1');
+  EXCEPTION WHEN OTHERS THEN v_error := SQLERRM; END;
+  IF v_error NOT LIKE 'FIELD_WORK_AUTH:%' THEN v_fails := v_fails || format(' S4 signed out: %s;', v_error); END IF;
+  PERFORM set_config('request.jwt.claims', json_build_object('sub', v_admin, 'role', 'authenticated')::text, true);
+  PERFORM set_config('request.jwt.claim.sub', v_admin::text, true);
+  v_pass := jsonb_build_object('applicator_id', v_admin, 'start_at', to_char((now() + interval '1 day') AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"'));
+  SELECT j.id INTO v_tank FROM jobs j WHERE j.stock_path = 'batch' AND j.deleted_at IS NULL LIMIT 1;
+  BEGIN
+    v_error := 'answered';
+    v_read := save_field_work_pass(COALESCE(v_tank, gen_random_uuid()), v_pass, NULL, NULL, NULL, 'smoke-pass-2');
+  EXCEPTION WHEN OTHERS THEN v_error := SQLERRM; END;
+  -- With no batch job to name, the unknown job is refused first.
+  IF v_error NOT LIKE (CASE WHEN v_tank IS NULL THEN 'FIELD_WORK_JOB_NOT_FOUND:%' ELSE 'FIELD_PASS_TIME_INVALID: The start or finish time is in the future.%' END) THEN
+    v_fails := v_fails || format(' S4 future time: %s;', v_error);
+  END IF;
+  IF has_function_privilege('anon', 'public.save_field_work_pass(uuid,jsonb,uuid,integer,jsonb,text)', 'EXECUTE') THEN
+    v_fails := v_fails || ' S4: anon can execute the pass save;';
+  END IF;
+
   IF v_fails <> '' THEN RAISE EXCEPTION 'SMOKE_FAIL:%', v_fails; END IF;
-  RAISE EXCEPTION 'SMOKE_PASS_ROLLBACK invoiced tank read: S1 S2 ok, S3 %', v_s3;
+  RAISE EXCEPTION 'SMOKE_PASS_ROLLBACK invoiced tank read and pass save: S1 S2 S4 ok, S3 %', v_s3;
 END;
 $smoke$;

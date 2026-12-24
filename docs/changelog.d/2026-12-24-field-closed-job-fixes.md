@@ -2,14 +2,18 @@
 
 New migration `20270503070000_admin_reads_invoiced_tank.sql` (not applied anywhere live): an admin can open a tank on an
 invoiced field job, so it can be corrected on the tablet like a tank on a closed job. Everyone else is refused as before.
+The same migration makes an edit of a pass keep the crew, the restricted-use answers, the acres left and the resume note it does
+not send, exactly as saved. It must be applied before the new job page is live.
 
 Job page, while a correction is open:
 
 - **Correct this tank** now also shows to an admin on an invoiced job.
-- **Edit pass** changes a pass's acres per tank, gallons per acre, start, finish and start weather. Everything else on the
-  pass stays exactly as saved. Shown to the people who may already remove that pass.
-- **Add a missed pass** adds a pass the crew never logged, on a field and tank of the job.
-- The tank mismatch list is read again after a pass is saved.
+- **Edit pass** changes a pass's acres per tank, gallons per acre, start, finish, weather and acres left. Everything else on
+  the pass stays exactly as saved, crew names and restricted-use questions included. Shown to the people who may already remove that pass.
+- **Add a missed pass** adds a pass the crew never logged, on a field and tank of the job. Former
+  applicators and ground crew can be named, marked as no longer active.
+- The tank mismatch list is read again after a pass is saved, and can be tried again when it could not load.
+- Each edit of a pass now leaves a receipt: who, when, and which version.
 
 Finish files the changed spray records again. No invoice changes, and a pass moves no stock. A pass sent twice, or sent again
 after a lost reply, is saved once. Contract: `docs/plans/2026-12-24-field-closed-job-fixes-CONTRACT.md` (#3941).

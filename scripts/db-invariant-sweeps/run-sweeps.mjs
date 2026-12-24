@@ -37,6 +37,9 @@
  *   node run-sweeps.mjs --explain <p>   # print one predicate's header + SQL + allowlist entries
  *   node run-sweeps.mjs --json          # (psql mode) emit machine-readable result summary
  *   node run-sweeps.mjs --strict        # require a real linked-live run; exit 2 (not print-only) if live unreachable
+ *   node run-sweeps.mjs --strict --quiet # (psql mode) print only each predicate's status and counts: never a row,
+ *                                       #   a violation key, raw psql output or a database error text. For logs
+ *                                       #   anyone can read (the public GitHub workflow db-health-checks.yml).
  *   node run-sweeps.mjs --adjudicate <captured.json> # apply the SAME matcher to captured MCP sweep_result packets
  *
  * Exit codes: 0 = all clear (or Claude-mode print, which never fails the build on its own),
@@ -45,11 +48,12 @@
  *                 but a real linked-live run was not possible (live unreachable).
  */
 
-import { readFileSync, readdirSync, existsSync } from 'node:fs';
+import { readFileSync, readdirSync, existsSync, writeFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, join, basename } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { assertRequestedContracts, buildSweepQuery, subtractAllowlist } from './allowlist-match.mjs';
+import { quietError } from './quiet.mjs';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const PREDICATE_DIR = join(__dirname, 'predicates');
@@ -140,7 +144,9 @@ function runViaPsql(predicate, entries) {
     { encoding: 'utf8', maxBuffer: 32 * 1024 * 1024 },
   );
   if (res.status !== 0) {
-    return { rows: null, function_contracts: [], error: (res.stderr || res.stdout || 'psql failed').trim() };
+    // `error` (full text) goes only to the private report; --quiet prints `publicError`.
+    return { rows: null, function_contracts: [], error: (res.stderr || res.stdout || 'psql failed').trim(),
+      publicError: quietError(res.status, res.stderr) };
   }
   try {
     const packet = JSON.parse(res.stdout.trim());
@@ -152,7 +158,8 @@ function runViaPsql(predicate, entries) {
     assertRequestedContracts(predicate.name, entries, packet.function_contracts);
     return { ...packet, error: null };
   } catch (e) {
-    return { rows: null, error: `could not parse psql JSON output: ${e.message}\n${res.stdout}` };
+    return { rows: null, error: `could not parse psql JSON output: ${e.message}\n${res.stdout}`,
+      publicError: 'could not read the result packet' };
   }
 }
 
@@ -170,6 +177,23 @@ function assertReadOnly(predicate) {
 // ---------- CLI ----------
 
 const args = process.argv.slice(2);
+// --quiet: the public CI log. Only predicate names, statuses and counts are printed (see runViaPsql).
+const quiet = args.includes('--quiet');
+if (quiet && (args.includes('--json') || args.includes('--adjudicate') || args.includes('--explain'))) {
+  console.error('--quiet prints counts only; it cannot be combined with --json, --adjudicate or --explain.');
+  process.exit(2);
+}
+// --report-file <path>: the full result (rows, keys, error text) for the private Sentry report
+// (sentry-report.mjs). It stays on the machine that ran it; the workflow never uploads it.
+const reportFile = args.includes('--report-file') ? args[args.indexOf('--report-file') + 1] : null;
+if (args.includes('--report-file') && (!reportFile || reportFile.startsWith('--'))) {
+  console.error('--report-file requires a file path.');
+  process.exit(2);
+}
+if (quiet && !(args.includes('--strict') || process.env.DB_SWEEPS_REQUIRE_LIVE === '1')) {
+  console.error('--quiet is for an unattended live run; add --strict so a print-only run can never pass.');
+  process.exit(2);
+}
 const allowlist = readAllowlist();
 const predicates = discoverPredicates();
 
@@ -355,18 +379,18 @@ const summary = [];
 for (const p of selectedPredicates) {
   assertReadOnly(p);
   const entries = allowlistFor(allowlist, p.name);
-  const { rows, function_contracts, error } = runViaPsql(p, entries);
+  const { rows, function_contracts, error, publicError } = runViaPsql(p, entries);
   if (error) {
     failed = true;
     summary.push({ predicate: p.name, status: 'ERROR', error });
-    if (!jsonMode) console.error(`✗ ${p.name}: ERROR\n  ${error}`);
+    if (!jsonMode) console.error(`✗ ${p.name}: ERROR\n  ${quiet ? publicError : error}`);
     continue;
   }
   let remaining;
   try {
     remaining = subtractAllowlist(p.name, rows, entries, function_contracts);
   } catch (contractError) {
-    console.error(`Invalid predicate contract for ${p.name}: ${contractError.message}`);
+    console.error(`Invalid predicate contract for ${p.name}${quiet ? '' : `: ${contractError.message}`}`);
     process.exit(2);
   }
   const status = remaining.length === 0 ? 'PASS' : 'FAIL';
@@ -383,13 +407,17 @@ for (const p of selectedPredicates) {
       console.log(`✓ ${p.name}: PASS (${rows.length} flagged, ${rows.length} allowlisted)`);
     } else {
       console.error(
-        `✗ ${p.name}: FAIL — ${remaining.length} unallowlisted violation(s):`,
+        `✗ ${p.name}: FAIL — ${remaining.length} unallowlisted violation(s)${quiet ? '' : ':'}`,
       );
-      for (const r of remaining) console.error(`    ${r.violation_key}  ${JSON.stringify(r)}`);
+      if (!quiet) for (const r of remaining) console.error(`    ${r.violation_key}  ${JSON.stringify(r)}`);
     }
   }
 }
 
+if (reportFile) {
+  const complete = selectedPredicates.length === predicates.length;
+  writeFileSync(reportFile, `${JSON.stringify({ ok: !failed, complete, execution: 'psql', summary }, null, 2)}\n`, { mode: 0o600 });
+}
 if (jsonMode) console.log(JSON.stringify({ ok: !failed, summary }, null, 2));
 else
   console.log(

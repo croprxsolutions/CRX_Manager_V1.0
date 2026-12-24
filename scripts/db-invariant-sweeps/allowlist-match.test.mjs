@@ -325,7 +325,7 @@ try {
     const fakeHooks = path.join(scratch, '.claude', 'hooks');
     mkdirSync(fakePredicates, { recursive: true });
     mkdirSync(fakeHooks, { recursive: true });
-    for (const f of ['run-sweeps.mjs', 'allowlist-match.mjs', 'allowlist.json']) {
+    for (const f of ['run-sweeps.mjs', 'allowlist-match.mjs', 'quiet.mjs', 'allowlist.json']) {
       copyFileSync(path.join(root, 'scripts/db-invariant-sweeps', f), path.join(fakeDir, f));
     }
     copyFileSync(path.join(root, '.claude/hooks/live-testdata-lib.mjs'), path.join(fakeHooks, 'live-testdata-lib.mjs'));

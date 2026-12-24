@@ -129,10 +129,83 @@ business-data predicates carry no such guard, so treat their whole output as pri
 
 ## When it runs
 
-1. **Post-apply in `/ship`** — right after a reviewed migration is applied live, before the commit.
+1. **Post-apply in `/ship`** — right after a reviewed migration is applied live, the lander starts the
+   `Database health checks` workflow from `main` with `checks_ref` set to the release or hotfix branch,
+   and waits for it to pass (`.claude/commands/ship.md` Step 5 item 7). `npm run db-sweeps:live` is the
+   fallback only when that workflow cannot run.
 2. **Before EVERY Codex handoff** — so round 1 starts from a clean live catalog instead of Codex
    rediscovering a deterministic class.
-3. **Weekly** — drift check against accumulated live state.
+3. **Weekly and after every push to `main`** — `.github/workflows/db-health-checks.yml` (below).
+4. **After every staging `Database` run** — the same workflow, against staging.
+
+## Scheduled runs in GitHub (`db-health-checks.yml`)
+
+Since 2026-12-24 GitHub runs all the checks, with no agent and no personal token:
+
+| When | Database | Login |
+|---|---|---|
+| Monday 13:00 UTC (07:00 Chicago in winter), every push to `main`, "Run workflow" from `main` | live | `crx_sweeps_ro`, secret `LIVE_SWEEPS_DB_URL`, environment `live-db-readonly` (main only) |
+| After each successful staging `Database` run, "Run workflow" with target `staging` | staging | `crx_sweeps_ro`, secret `STAGING_SWEEPS_DB_URL`, environment `staging-db-readonly` |
+
+Each run:
+
+1. `login-check.mjs` refuses a login that can write, is not in a read-only session, cannot read a table,
+   or meets row rules without BYPASSRLS. It prints the row count of each core table (numbers only) and
+   refuses when one is zero. A login that row rules hold back would see empty tables, and every money
+   and stock check would "pass".
+2. `run-sweeps.mjs --strict --quiet --report-file <runner temp>` runs every check. `--quiet` prints only
+   each check's name, status and counts: never a row, a violation key, raw psql output or a database
+   error message (only its SQLSTATE code). The public log is therefore safe.
+3. On a failure, `sentry-report.mjs` sends one Sentry event per failing check, environment
+   `db-health-live` or `db-health-staging`, with the full detail (first 25 rows in the event, every row
+   as an attachment). Only the Sentry team can read it. It uses the existing `VITE_SENTRY_DSN` secret.
+   The detail file is deleted at the end of the job and never uploaded.
+4. A failed run is red, and `slack-alerts.yml` posts it to `#crx-alerts`.
+
+The repository variable `DB_HEALTH_CHECKS` switches each target on (`live`, `staging`, or
+`live staging`). With it unset the jobs do nothing. Scheduled and `workflow_run` runs use `main`'s copy
+of the workflow, so nothing runs until this file reaches `main`.
+
+### Setup (Mason, once per database)
+
+Do this for live (project `rhyzpcqhnizqbxphqdkr`), and again for staging (`fsnjredpmakbmhwowjjt`).
+
+1. **Create the login.** Supabase dashboard → the project → SQL Editor. Make a long random password (a
+   password manager's generator), put it in place of `<password>`, and run:
+
+   ```sql
+   CREATE ROLE crx_sweeps_ro LOGIN PASSWORD '<password>' BYPASSRLS;
+   GRANT pg_read_all_data TO crx_sweeps_ro;
+   ALTER ROLE crx_sweeps_ro SET default_transaction_read_only = on;
+   ALTER ROLE crx_sweeps_ro SET statement_timeout = '120s';
+   ```
+
+   If the `GRANT pg_read_all_data` line is refused, run these three lines in its place:
+
+   ```sql
+   GRANT USAGE ON SCHEMA public TO crx_sweeps_ro;
+   GRANT SELECT ON ALL TABLES IN SCHEMA public TO crx_sweeps_ro;
+   ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT SELECT ON TABLES TO crx_sweeps_ro;
+   ```
+
+   BYPASSRLS lets it see every row through the row rules; it still cannot change anything.
+2. **Build the connection string.** Dashboard → Connect → "Session pooler". Copy the URI, then change
+   the user from `postgres.<project ref>` to `crx_sweeps_ro.<project ref>` and put in the password.
+   It looks like `postgresql://crx_sweeps_ro.<ref>:<password>@aws-<n>-<region>.pooler.supabase.com:5432/postgres`.
+3. **Store it in GitHub.** Repository → Settings → Environments.
+   - Live: New environment `live-db-readonly`. Deployment branches and tags → "Selected branches and
+     tags" → add `main`. Add the environment secret `LIVE_SWEEPS_DB_URL` = the live connection string.
+     No required reviewers (they would stop the weekly run).
+   - Staging: open the existing `staging-db-readonly` and add the secret `STAGING_SWEEPS_DB_URL`.
+     Leave `STAGING_DB_READONLY_URL` alone: that is the schema check's narrower login.
+4. **Switch it on.** Settings → Secrets and variables → Actions → Variables → New repository variable
+   `DB_HEALTH_CHECKS` = `live staging` (or just one of them).
+5. **First run.** Actions → Database health checks → Run workflow (branch `main`, target `live`). The log
+   shows the core tables' row counts and every check's result. A Sentry issue appears for each failing
+   check.
+
+To stop it: delete the variable. To revoke the login: `DROP ROLE crx_sweeps_ro;` in the SQL Editor, and
+delete the secret.
 
 ## How to run it
 

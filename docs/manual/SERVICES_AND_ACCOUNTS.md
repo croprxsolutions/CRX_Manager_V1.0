@@ -20,7 +20,7 @@ account lookups. Anything not visible that way is marked **Mason to confirm**.
 | **Supabase Edge Function secrets** (project `rhyzpcqhnizqbxphqdkr`) | Keys the server-side functions use: email, OCR, error reporting, CORS | Supabase org members |
 | **GitHub Actions secrets**, app repo `croprxsolutions/CRX_Manager_V1.0` | Values for CI builds and the paused browser tests | Repo admins (Mason) |
 | **GitHub Actions secrets**, private backup repo `masonwells1/CRX_Backups` | Database and file-storage backup credentials, backup passphrase | Repo admins (Mason) |
-| **Mason's Windows Credential Manager** | Mason's Supabase CLI login token (target `Supabase CLI:supabase`), used by agents to apply migrations, run the read-only db-invariant sweeps and the read-only ledger drift check (`npm run db-drift:live`), and refresh the schema registry read-only | Mason's Windows login only |
+| **Mason's Windows Credential Manager** | Mason's Supabase CLI login token (target `Supabase CLI:supabase`), used by agents to apply migrations, run the read-only db-invariant sweeps by hand (GitHub runs them on its own login since 2026-12-24) and the read-only ledger drift check (`npm run db-drift:live`), and refresh the schema registry read-only | Mason's Windows login only |
 | **Mason's password manager** | The backup decryption passphrase and account passwords | Mason only |
 
 A local `.env` file (git-ignored) holds a developer's own copy of the browser values. The
@@ -42,6 +42,12 @@ template is `.env.example`.
   The CI job "E2E Smoke Tests" also reads `STAGING_SUPABASE_URL` and
   `STAGING_SUPABASE_ANON_KEY`. Those two are **not set**; the job is switched off
   (`if: false`) until they are set. CI otherwise uses GitHub's built-in token.
+- **Environments in the app repo for the database health checks** (`db-health-checks.yml`, since
+  2026-12-24): `live-db-readonly` (main only) holds `LIVE_SWEEPS_DB_URL`, and `staging-db-readonly`
+  holds `STAGING_SWEEPS_DB_URL` next to the schema check's `STAGING_DB_READONLY_URL`. Both are the
+  read-only `crx_sweeps_ro` login, which Mason creates and stores himself
+  (`scripts/db-invariant-sweeps/README.md`, "Scheduled runs in GitHub"). The repository variable
+  `DB_HEALTH_CHECKS` switches each on. Failing-check detail goes to Sentry through `VITE_SENTRY_DSN`.
 - **Secrets in `CRX_Backups`:** `SUPABASE_DB_URL` (database connection string for the weekly
   encrypted dump), `BACKUP_PASSPHRASE` (encrypts the dump; **losing it makes every backup
   unreadable**), `SUPABASE_S3_ACCESS_KEY_ID` and `SUPABASE_S3_SECRET_ACCESS_KEY` (copy the

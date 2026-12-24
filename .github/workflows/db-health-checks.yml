@@ -1,0 +1,167 @@
+# The money and stock health checks (scripts/db-invariant-sweeps/, 33 checks), run by GitHub instead of
+# by hand (Mason, 2026-12-24; plan: docs/plans/2026-12-22-db-health-checks-in-ci.md).
+#
+# Live: weekly (Monday 07:00 Chicago in winter, 08:00 in summer), on every push to main (each release
+# and hotfix after it lands), and on "Run workflow" from main. A lander starts it after a live apply,
+# pointing "checks_ref" at the release or hotfix branch, so the new checks run against the new schema.
+# Staging: after every successful staging "Database" run, and on "Run workflow" (target staging).
+#
+# This repository is public, so the log shows counts only (run-sweeps --quiet). The full detail of each
+# failing check (rows, keys, error text) goes to Sentry, environment db-health-<target>, where only the
+# Sentry team can read it. The detail file stays on the runner and is never uploaded as an artifact.
+# A failure turns the run red, and slack-alerts.yml posts it to #crx-alerts.
+#
+# Each target is switched on by the repository variable DB_HEALTH_CHECKS (for example "live staging"),
+# after Mason creates its read-only login (step-by-step: scripts/db-invariant-sweeps/README.md,
+# "Scheduled runs in GitHub"). The logins can only read, and must see every row (login-check.mjs).
+name: Database health checks
+
+on:
+  schedule:
+    - cron: '0 13 * * 1'
+  push:
+    branches: [main]
+  workflow_run:
+    workflows: [Database]
+    types: [completed]
+    branches: [staging]
+  workflow_dispatch:
+    inputs:
+      target:
+        description: Which database to check
+        type: choice
+        options: [live, staging]
+        default: live
+      checks_ref:
+        description: "Branch whose checks to run: main, release/next or hotfix/<name> (live); staging (staging)"
+        required: false
+        default: ''
+
+permissions: {}
+
+concurrency:
+  group: db-health-${{ github.event_name == 'workflow_run' && 'staging' || inputs.target || 'live' }}
+  cancel-in-progress: false
+
+jobs:
+  live:
+    name: Health checks on live
+    if: >-
+      github.ref == 'refs/heads/main' && (
+        github.event_name == 'schedule' || github.event_name == 'push' ||
+        (github.event_name == 'workflow_dispatch' && inputs.target == 'live'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    # Only main may use this environment (its branch rule), so code on a branch or pull request
+    # never reaches the live login.
+    environment: live-db-readonly
+    permissions:
+      contents: read
+    env:
+      SWITCH: ${{ vars.DB_HEALTH_CHECKS }}
+      CHECKS_REF: ${{ inputs.checks_ref }}
+    steps:
+      - id: on
+        env:
+          DB_URL: ${{ secrets.LIVE_SWEEPS_DB_URL }}
+        run: |
+          case " $SWITCH " in *" live "*) ;; *) echo "::notice::Live health checks not switched on yet (DB_HEALTH_CHECKS)."; exit 0 ;; esac
+          if [ -z "$DB_URL" ]; then echo "::error::LIVE_SWEEPS_DB_URL is missing from the live-db-readonly environment."; exit 1; fi
+          # Only protected branches whose code went through review may run with the live login.
+          ref="${CHECKS_REF:-main}"
+          if ! printf '%s' "$ref" | grep -Eq '^(main|release/next|hotfix/[A-Za-z0-9._-]+)$'; then
+            echo "::error::checks_ref must be main, release/next or hotfix/<name>."; exit 1
+          fi
+          echo "ref=$ref" >> "$GITHUB_OUTPUT"
+          echo "yes=1" >> "$GITHUB_OUTPUT"
+      - if: steps.on.outputs.yes
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event_name == 'workflow_dispatch' && steps.on.outputs.ref || github.sha }}
+          persist-credentials: false
+      - if: steps.on.outputs.yes
+        uses: actions/setup-node@v7
+        with:
+          node-version-file: '.nvmrc'
+      - name: Check the login is read-only and sees every row
+        if: steps.on.outputs.yes
+        env:
+          SUPABASE_DB_URL: ${{ secrets.LIVE_SWEEPS_DB_URL }}
+          PGOPTIONS: -c default_transaction_read_only=on
+        run: |
+          psql --version
+          git log -1 --format='Checks from commit %h'
+          node scripts/db-invariant-sweeps/login-check.mjs
+      - name: Run the health checks (counts only)
+        if: steps.on.outputs.yes
+        env:
+          SUPABASE_DB_URL: ${{ secrets.LIVE_SWEEPS_DB_URL }}
+          PGOPTIONS: -c default_transaction_read_only=on
+        run: node scripts/db-invariant-sweeps/run-sweeps.mjs --strict --quiet --report-file "$RUNNER_TEMP/db-health-report.json"
+      - name: Send the failing checks' detail to Sentry
+        if: failure() && steps.on.outputs.yes
+        env:
+          SENTRY_DSN: ${{ secrets.VITE_SENTRY_DSN }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: node scripts/db-invariant-sweeps/sentry-report.mjs "$RUNNER_TEMP/db-health-report.json" --target live --run-url "$RUN_URL"
+      - name: Delete the detail file
+        if: always() && steps.on.outputs.yes
+        run: rm -f "$RUNNER_TEMP/db-health-report.json"
+
+  staging:
+    name: Health checks on staging
+    if: >-
+      (github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'success' &&
+        github.event.workflow_run.head_branch == 'staging' && github.event.workflow_run.event != 'pull_request') ||
+      (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.target == 'staging')
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    environment: staging-db-readonly
+    permissions:
+      contents: read
+    env:
+      SWITCH: ${{ vars.DB_HEALTH_CHECKS }}
+    steps:
+      - id: on
+        env:
+          DB_URL: ${{ secrets.STAGING_SWEEPS_DB_URL }}
+        run: |
+          case " $SWITCH " in *" staging "*) ;; *) echo "::notice::Staging health checks not switched on yet (DB_HEALTH_CHECKS)."; exit 0 ;; esac
+          # Not STAGING_DB_READONLY_URL: that login (crx_drift_ro) reads only the catalog and ledger,
+          # so every money and stock check would see empty tables and pass.
+          if [ -z "$DB_URL" ]; then echo "::error::STAGING_SWEEPS_DB_URL is missing from the staging-db-readonly environment."; exit 1; fi
+          echo "yes=1" >> "$GITHUB_OUTPUT"
+      # The staging commit the Database run just applied, or the staging branch for "Run workflow".
+      - if: steps.on.outputs.yes
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event_name == 'workflow_run' && github.event.workflow_run.head_sha || 'staging' }}
+          persist-credentials: false
+      - if: steps.on.outputs.yes
+        uses: actions/setup-node@v7
+        with:
+          node-version-file: '.nvmrc'
+      - name: Check the login is read-only and sees every row
+        if: steps.on.outputs.yes
+        env:
+          SUPABASE_DB_URL: ${{ secrets.STAGING_SWEEPS_DB_URL }}
+          PGOPTIONS: -c default_transaction_read_only=on
+        run: |
+          psql --version
+          git log -1 --format='Checks from commit %h'
+          node scripts/db-invariant-sweeps/login-check.mjs
+      - name: Run the health checks (counts only)
+        if: steps.on.outputs.yes
+        env:
+          SUPABASE_DB_URL: ${{ secrets.STAGING_SWEEPS_DB_URL }}
+          PGOPTIONS: -c default_transaction_read_only=on
+        run: node scripts/db-invariant-sweeps/run-sweeps.mjs --strict --quiet --report-file "$RUNNER_TEMP/db-health-report.json"
+      - name: Send the failing checks' detail to Sentry
+        if: failure() && steps.on.outputs.yes
+        env:
+          SENTRY_DSN: ${{ secrets.VITE_SENTRY_DSN }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: node scripts/db-invariant-sweeps/sentry-report.mjs "$RUNNER_TEMP/db-health-report.json" --target staging --run-url "$RUN_URL"
+      - name: Delete the detail file
+        if: always() && steps.on.outputs.yes
+        run: rm -f "$RUNNER_TEMP/db-health-report.json"

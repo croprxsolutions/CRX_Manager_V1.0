@@ -18,6 +18,15 @@ import { loaderNumberError } from '../components/jobs/jobMassEdit';
 
 const CATEGORY_SUGGESTIONS = ['Sprayer', 'Tender', 'Spreader', 'Drone', 'Other'];
 
+/** The rate to save: left out when unchanged, null when it is not a usable number (a half-typed "1e" reads as blank). */
+function carrierRateToSave(rate: string, savedRate: string, halfTyped: boolean): { default_carrier_gpa?: number | null } | null {
+  if (halfTyped) return null;
+  if (rate === savedRate) return {};
+  // Same range as a tank capacity: unlike a job's own rate, a vehicle's normal rate cannot be 0.
+  if (loaderNumberError(rate, 'capacity')) return null;
+  return { default_carrier_gpa: rate.trim() ? Number(rate.trim()) : null };
+}
+
 export default function VehicleDetail() {
   const { id } = useParams();
   const navigate = useNavigate();
@@ -119,11 +128,11 @@ export default function VehicleDetail() {
       return;
     }
 
-    // Same range as a tank capacity: unlike a job's own rate, a vehicle's normal rate cannot be 0.
-    // A half-typed number such as "1e" reads as blank, so the box itself is asked too.
-    const carrierRateChanged = carrierRateKnown && form.default_carrier_gpa !== savedCarrierRateRef.current;
-    if (carrierRateInputRef.current?.validity.badInput
-      || (carrierRateChanged && loaderNumberError(form.default_carrier_gpa, 'capacity'))) {
+    // A new vehicle has no saved rate, so whatever its form shows is sent. A locked rate still equals the saved one.
+    const carrierRate = carrierRateToSave(
+      form.default_carrier_gpa, isNew ? '' : savedCarrierRateRef.current, !!carrierRateInputRef.current?.validity.badInput,
+    );
+    if (!carrierRate) {
       toast('error', 'Normal carrier rate must be blank, or a number from 0.001 to 1,000,000.');
       return;
     }
@@ -135,9 +144,7 @@ export default function VehicleDetail() {
       category: form.category || null,
       capacity_gallons: form.capacity_gallons ? parseFloat(form.capacity_gallons) : null,
       capacity_unit: form.capacity_unit || 'gallons',
-      ...(carrierRateChanged
-        ? { default_carrier_gpa: form.default_carrier_gpa.trim() ? Number(form.default_carrier_gpa.trim()) : null }
-        : {}),
+      ...carrierRate,
       registration: form.registration || null,
       status: form.status,
       notes: form.notes || null,

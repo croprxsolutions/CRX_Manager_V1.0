@@ -3055,6 +3055,17 @@
         "idempotency",
         "regression"
       ]
+    },
+    "get_field_load": {
+      "chain": "smoke-invoiced-tank-read.sql",
+      "description": "REQUIRES 20270503070000 (#3941). A tank on an invoiced field job opens for an active admin and is refused to a sales rep, a signed-out caller and an unknown tank as before; anon and service_role cannot execute it. Reads only. Every role, the correction, stock, carryover and the unchanged invoice run in scripts/smoke/prove-field-closed-job-fixes-real-schema.mjs. Terminal rollback.",
+      "covers": [
+        "get_field_load"
+      ],
+      "area": [
+        "security",
+        "regression"
+      ]
     }
   }
 }

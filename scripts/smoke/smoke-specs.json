@@ -3067,6 +3067,17 @@
         "idempotency",
         "regression"
       ]
+    },
+    "get_quote_price_for_line": {
+      "chain": "smoke-quote-price-lookup.sql",
+      "description": "REQUIRES 20270502230000. T1.4 quote price note lookup: an admin is answered (an unknown customer has no quote price, with or without a quote line); a signed-out caller is refused; authenticated only, anon and service_role cannot execute it, and no API role can execute the helper. Needs an existing active admin (stops at SMOKE_SETUP without one); seeds nothing, terminal rollback.",
+      "covers": [
+        "get_quote_price_for_line"
+      ],
+      "area": [
+        "security",
+        "regression"
+      ]
     }
   }
 }

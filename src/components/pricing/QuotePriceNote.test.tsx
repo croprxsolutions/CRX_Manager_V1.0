@@ -155,4 +155,36 @@ describe('QuotePriceNote', () => {
     await act(async () => { answer(quote()); });
     expect(onUse).not.toHaveBeenCalled();
   });
+
+  it('item 3: the line changed and changed back during the check: the press is cancelled', async () => {
+    const onUse = vi.fn();
+    let answer!: (q: QuotePriceForLine) => void;
+    const recheck = () => new Promise<QuotePriceForLine | null>((r) => { answer = r; });
+    const at = (key: string) => <QuotePriceNote quote={quote()} chargedCents={725} lineKey={key} productName="X" recheck={recheck} onUse={onUse} />;
+    const { rerender } = render(at('gal'));
+    fireEvent.click(screen.getByRole('button', { name: /Use the quoted/ }));
+    rerender(at('qt'));
+    rerender(at('gal'));
+    await act(async () => { answer(quote()); });
+    expect(onUse).not.toHaveBeenCalled();
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+
+  it('item 10: the "quote changed" line goes when the line moves to another customer or unit at the same price', async () => {
+    const at = (key: string) => <QuotePriceNote quote={quote()} chargedCents={725} lineKey={key} productName="X" recheck={async () => null} onUse={() => {}} />;
+    const { rerender } = render(at('c1-gal'));
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: /Use the quoted/ })); });
+    expect(screen.getByRole('alert')).toHaveTextContent('The quote changed.');
+    rerender(at('c2-gal'));
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+
+  it('F1: an answer the page dropped (undefined) applies nothing and says nothing', async () => {
+    const onUse = vi.fn();
+    render(<QuotePriceNote quote={quote()} chargedCents={725} lineKey="k1" productName="X" recheck={async () => undefined} onUse={onUse} />);
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: /Use the quoted/ })); });
+    expect(onUse).not.toHaveBeenCalled();
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
 });
+

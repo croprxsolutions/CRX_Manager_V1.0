@@ -173,3 +173,70 @@ describe('useInvoiceQuotePrices', () => {
     expect(mocks.quoteCheckedOrderItemIds).toHaveBeenCalledTimes(1);
   });
 });
+
+describe('follow-ups (Sol r2 items 4, 6, 11)', () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+    mocks.fetchQuotePriceForLine.mockReset();
+    mocks.captureException.mockReset();
+    mocks.quoteCheckedOrderItemIds.mockReset();
+    mocks.fetchQuotePriceForLine.mockResolvedValue(QUOTE);
+  });
+  afterEach(() => vi.useRealTimers());
+
+  it('item 4: two checks of one key that return out of order: the newest request\'s answer stays', async () => {
+    const { result } = renderHook(() => useQuotePrices('c1', [a], true));
+    await settle();
+    const replies: ((q: unknown) => void)[] = [];
+    mocks.fetchQuotePriceForLine.mockImplementation(() => new Promise((r) => { replies.push(r); }));
+    let older!: Promise<unknown>;
+    let newer!: Promise<unknown>;
+    act(() => { older = result.current.recheck(a); newer = result.current.recheck(a); });
+    await act(async () => { replies[1]({ ...QUOTE, price_cents: 900 }); await newer; });
+    await act(async () => { replies[0]({ ...QUOTE, price_cents: 1000 }); await older; });
+    expect(result.current.quoteFor(a)).toMatchObject({ price_cents: 900 });
+  });
+
+  it('item 6: lines back to a set checked before: no answer until its new check returns, none if it fails', async () => {
+    const x = { orderItemId: 'oi-x', productId: 'p1', unitSize: 'gal', quoteItemId: null };
+    const y = { orderItemId: 'oi-y', productId: 'p2', unitSize: 'gal', quoteItemId: null };
+    mocks.quoteCheckedOrderItemIds.mockResolvedValueOnce(new Set(['oi-x']));
+    const { result, rerender } = renderHook(({ lines }) => useInvoiceQuotePrices('c1', lines, true).quoteFor, { initialProps: { lines: [x] } });
+    await settle();
+    await settle();
+    expect(result.current(x)).toEqual(QUOTE);
+    mocks.quoteCheckedOrderItemIds.mockReturnValueOnce(new Promise(() => {}));
+    rerender({ lines: [x, y] });
+    mocks.quoteCheckedOrderItemIds.mockRejectedValueOnce(new Error('denied'));
+    rerender({ lines: [x] });
+    expect(result.current(x)).toBeUndefined();
+    await settle();
+    expect(result.current(x)).toBeUndefined();
+  });
+
+  it('item 11: a plain error object is logged by its message and code', async () => {
+    mocks.fetchQuotePriceForLine.mockRejectedValue({ message: 'permission denied', code: '42501', details: null });
+    renderHook(() => useQuotePrices('c1', [a], true));
+    await settle();
+    expect(mocks.captureException.mock.calls[0][0]).toEqual(new Error('permission denied (42501)'));
+  });
+
+  it('F1: Use pressed, then the invoice\'s set of lines changes before the answer: the answer is dropped (undefined)', async () => {
+    const x = { orderItemId: 'oi-x', productId: 'p1', unitSize: 'gal', quoteItemId: null };
+    const y = { orderItemId: 'oi-y', productId: 'p2', unitSize: 'gal', quoteItemId: null };
+    mocks.quoteCheckedOrderItemIds.mockResolvedValueOnce(new Set(['oi-x', 'oi-y']));
+    const { result, rerender } = renderHook(({ lines }) => useInvoiceQuotePrices('c1', lines, true), { initialProps: { lines: [x, y] } });
+    await settle();
+    await settle();
+    expect(result.current.quoteFor(x)).toEqual(QUOTE);
+    let answer!: (q: unknown) => void;
+    mocks.fetchQuotePriceForLine.mockImplementationOnce(() => new Promise((r) => { answer = r; }));
+    let fresh: Promise<unknown> = Promise.resolve();
+    act(() => { fresh = result.current.recheck(x); });
+    mocks.quoteCheckedOrderItemIds.mockReturnValueOnce(new Promise(() => {}));
+    rerender({ lines: [x] });
+    await act(async () => { answer(QUOTE); });
+    await expect(fresh).resolves.toBeUndefined();
+  });
+});
+

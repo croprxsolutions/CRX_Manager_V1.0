@@ -269,14 +269,29 @@ describe('MixerCorrectionForm: a product left off the tank (#4649)', () => {
     refused(ON_TANK);
   });
 
-  it('never adds an unplanned product twice, nor changes a saved row to a product another row has', async () => {
-    await open([], tank([saved(), saved({ product_id: 'p-2', product_name: 'Adjuvant', originating_job_chemical_id: 'line-2' })]));
+  it('never adds an unplanned product twice, nor changes a row off the plan to a product another row has', async () => {
+    await open([], tank([saved({ originating_job_id: null, originating_job_chemical_id: null }), saved({ product_id: 'p-2', product_name: 'Adjuvant', originating_job_chemical_id: 'line-2' })]));
     addFromList('Dye');
     addFromList('Dye');
     refused(ON_TANK);
     fireEvent.click(screen.getAllByRole('button', { name: 'Remove Dye' })[0]);
     fireEvent.click(screen.getByRole('button', { name: 'Remove Dye' }));
     pickProduct(within(screen.getAllByLabelText('Tank amount')[0].closest('li')!), 'Adjuvant');
+    refused(ON_TANK);
+  });
+
+  it('a planned row may become a substitute of a product already on the tank: it names its line, so nothing is guessed', async () => {
+    await open([line(), customerAdjuvant], tank([saved(), saved({ product_id: 'p-2', product_name: 'Adjuvant', customer_supplied: true, source_label: '(customer)', originating_job_chemical_id: 'line-2' })]));
+    pickProduct(lastRow(), 'Herbicide');
+    await saveNew();
+    expect(sent()?.[1]).toMatchObject({ product_id: 'p-1', substitute_for: 'line-2' });
+    expect(sent()?.[1]).not.toHaveProperty('job_chemical_id');
+  });
+
+  it("a substitute put back to its line's own product is stopped when that job has the product on another row", async () => {
+    await open([line(), line({ id: 'line-1b', customer_supplied: true, source_label: '(customer)' })],
+      tank([saved(), saved({ product_id: 'p-3', product_name: 'Dye', originating_job_chemical_id: 'line-1b', substitute_for: 'line-1b' })]));
+    pickProduct(lastRow(), 'Herbicide');
     refused(ON_TANK);
   });
 

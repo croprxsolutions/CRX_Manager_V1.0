@@ -79,7 +79,9 @@ export function lineProblems(rows: DraftInput[], tank: TankLines): string[] {
     if (missed.some((line) => line.product_id === row.product_id)) {
       return [`${row.product_name}: it is a line of its own on this tank. Remove this row and tap it under “${MISSED_HEADING}”.`];
     }
-    const twice = tank.correction && rows.some((r) => r.key !== row.key && r.product_id === row.product_id);
+    // A substitute names the line it stands for, so the database never matches it to another row. A line's own product is no substitute.
+    const substitute = row.substitute_for && !tank.plan.some((l) => l.job_chemical_id === row.substitute_for && l.product_id === row.product_id);
+    const twice = tank.correction && !substitute && rows.some((r) => r.key !== row.key && r.product_id === row.product_id);
     return twice ? [`${row.product_name}: this product is already on the tank. Change its amount instead.`] : [];
   });
 }

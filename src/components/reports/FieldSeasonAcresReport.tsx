@@ -12,7 +12,7 @@ import {
 import FieldReportFrame from './FieldReportFrame';
 
 const NOTES = [
-  'Only finished jobs are in the totals. Acres on open jobs, jobs being corrected and possible repeats are listed under "Not in the totals" until the office settles them.',
+  'Only finished jobs are in the totals. Acres on open jobs, jobs being corrected and possible repeats are listed under "Not in the totals" with the reason.',
   'Totals are by the service picked on the job (a CRX sprayer or an outside applicator), not by the rig or person who sprayed.',
   'A line "From Complete Job" is acres the job was finished with that no crew entry shows.',
   'A field split between growers has one line for each grower, with that grower\'s share of the acres. The shares add up to the whole pass.',

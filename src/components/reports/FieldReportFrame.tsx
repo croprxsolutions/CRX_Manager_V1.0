@@ -68,8 +68,7 @@ function PrintCopy<T>({ state, title, scope, summary, leftOut, totals, notes, co
         <span>Crop Rx Solutions · printed {new Date().toLocaleDateString('en-US')}</span>
       </div>
       <p className="mb-2">{scope} · {summary} · {readText(state)}</p>
-      {leftOut}
-      {totals}
+      <div className="space-y-2">{totals}{leftOut}</div>
       <table className="my-2 w-full border-collapse">
         <thead>
           <tr className="border-b border-black text-left">{columns.map((c) => <th key={c.key} className={`pr-2 ${align(c)}`}>{c.header}</th>)}</tr>

@@ -85,9 +85,9 @@ saved, as before T1.2; and item 9. The other items are about work being blocked,
 
 ### From the pre-staging review (the lock and the version check)
 
-22. **MED, in place before this change and wider than it — These rules cover the app's functions, not a server
-    key writing the quote tables directly.** The order check now waits for a quote save, and every new quote
-    version meets the send check. Signed-in users cannot write quote lines, sections or versions directly at all.
-    A process holding the server key can still change those tables without going through any of the app's
-    functions, as it can for every table; no such process exists in the app today. Closing that is a change to
+22. **MED, in place before this change and wider than it — A server key can still write quote lines and sections
+    directly.** Quote versions are now closed: they are written only by the send, and neither signed-in users nor
+    the server key can change or remove one directly, so the version last sent stays the record of what the
+    grower was sent. Quote lines and sections are still writable by the server key without going through the
+    app's functions, as before this change; no such process exists in the app today. Closing that is a change to
     how the quote tables are written, across the quote area, not part of T1.2.

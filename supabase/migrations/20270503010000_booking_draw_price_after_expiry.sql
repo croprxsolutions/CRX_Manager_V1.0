@@ -63,6 +63,11 @@
 --     (a BEFORE INSERT trigger on quote_versions), so every writer of a version meets it.
 --   - The order check decides its refusal once: each question is asked once and the message is picked at the end.
 --
+-- ROUND 7 (second pre-staging security review):
+--   - D: the accept check judges the quote as it will be saved (its new tier and expiry dates), not as stored.
+--   - E: versions are written only by the send functions; the service key keeps reading them and no
+--     longer writes them directly (INSERT, UPDATE, DELETE, TRUNCATE revoked from service_role).
+--
 -- NOT CHANGED: the price rule leaves quotes not yet expired and never-sent quotes alone. How much an
 --   over-draw may take, cost, acres, each line's rounding, below-cost approval, the send itself and existing
 --   grants are as they were. No rows change.
@@ -87,6 +92,13 @@ BEGIN
                                 '_booking_draw_tiers', 'get_booking_draw_lines',
                                 '_quote_versions_refuse_expired_moved_price')) THEN
     RAISE EXCEPTION 'BOOKING_DRAW_AFTER_EXPIRY_PREFLIGHT: already applied, or one of its function names is taken';
+  END IF;
+  -- The rollback grants back exactly these four: they must be there now.
+  IF NOT (has_table_privilege('service_role', 'public.quote_versions', 'INSERT')
+          AND has_table_privilege('service_role', 'public.quote_versions', 'UPDATE')
+          AND has_table_privilege('service_role', 'public.quote_versions', 'DELETE')
+          AND has_table_privilege('service_role', 'public.quote_versions', 'TRUNCATE')) THEN
+    RAISE EXCEPTION 'BOOKING_DRAW_AFTER_EXPIRY_PREFLIGHT: service_role does not hold INSERT, UPDATE, DELETE and TRUNCATE on quote_versions';
   END IF;
   IF EXISTS (
     SELECT 1 FROM (SELECT to_regprocedure('public._draw_down_quote_below_cost_impl_20260810(uuid,jsonb,uuid,text)') AS oid) x
@@ -249,7 +261,11 @@ REVOKE ALL ON FUNCTION public._booking_draw_tiers(uuid) FROM PUBLIC, anon, authe
 --   - MED 8: when the quote carries an expiry date the rep picked and that date has passed, the sentence says
 --     so and where to change it, because the send that follows refuses it (QUOTE_EXPIRY_IN_PAST).
 -- It asks nothing about the quote's status: its callers decide which quotes are checked.
-CREATE FUNCTION public._expired_quote_moved_price(p_quote_id uuid, p_as_sent boolean DEFAULT false)
+-- Round 7 (D): p_quote, when given, is the quote row as it will be saved (the quotes trigger's NEW row): its
+-- tier and expiry dates are read from it, not from the table, which still holds the row before the update.
+-- The lines are read from the table: a save writes them before it updates the quote row.
+CREATE FUNCTION public._expired_quote_moved_price(p_quote_id uuid, p_as_sent boolean DEFAULT false,
+                                                  p_quote public.quotes DEFAULT NULL)
 RETURNS text
 LANGUAGE plpgsql
 SET search_path TO 'public', 'pg_temp'
@@ -262,7 +278,11 @@ DECLARE
   v_today date := (now() AT TIME ZONE 'America/Chicago')::date;
   v_pick text := '';
 BEGIN
-  SELECT q.tier, q.expires_at, q.chosen_expiry_date INTO v_quote FROM quotes q WHERE q.id = p_quote_id;
+  IF p_quote.id IS NOT NULL THEN
+    SELECT p_quote.tier, p_quote.expires_at, p_quote.chosen_expiry_date INTO v_quote;
+  ELSE
+    SELECT q.tier, q.expires_at, q.chosen_expiry_date INTO v_quote FROM quotes q WHERE q.id = p_quote_id;
+  END IF;
   IF NOT FOUND OR v_quote.expires_at IS NULL
      OR v_quote.expires_at >= v_today
      OR NOT EXISTS (SELECT 1 FROM quote_versions v WHERE v.quote_id = p_quote_id) THEN
@@ -335,7 +355,7 @@ BEGIN
     to_char(v_quote.expires_at, 'Mon DD, YYYY'), v_line.product_name, v_pick);
 END;
 $helper$;
-REVOKE ALL ON FUNCTION public._expired_quote_moved_price(uuid, boolean) FROM PUBLIC, anon, authenticated, service_role;
+REVOKE ALL ON FUNCTION public._expired_quote_moved_price(uuid, boolean, public.quotes) FROM PUBLIC, anon, authenticated, service_role;
 
 -- Every order made from a quote (Convert, Create order, a direct insert) checks it: one rule for every route.
 -- So does an order row moved onto a quote afterwards (an UPDATE that changes quote_id to another quote). An
@@ -362,10 +382,13 @@ DECLARE
   v_quote_id uuid;
   v_moved text;
   v_fix text;
+  v_row public.quotes;
 BEGIN
   IF TG_TABLE_NAME = 'quotes' THEN
     -- The trigger's WHEN lets through only sent or revised -> accepted. The row is already held by its update.
+    -- Round 7 (D): the quote is judged as it will be saved (a save can change its tier as it accepts it).
     v_quote_id := NEW.id;
+    v_row := NEW;
   ELSE
     IF TG_OP = 'UPDATE' AND NEW.quote_id IS NOT DISTINCT FROM OLD.quote_id THEN
       RETURN NEW;
@@ -384,11 +407,11 @@ BEGIN
   END IF;
   -- A catalog price moved: the quote is updated and sent again. Else a price saved after the last send: it
   -- only needs sending.
-  v_moved := public._expired_quote_moved_price(v_quote_id);
+  v_moved := public._expired_quote_moved_price(v_quote_id, false, v_row);
   IF v_moved IS NOT NULL THEN
     v_fix := 'Choose "Use today''s prices", save and send the quote again, then try again.';
   ELSE
-    v_moved := public._expired_quote_moved_price(v_quote_id, true);
+    v_moved := public._expired_quote_moved_price(v_quote_id, true, v_row);
     v_fix := 'Send the quote again, then try again.';
   END IF;
   IF v_moved IS NULL THEN
@@ -445,6 +468,12 @@ CREATE TRIGGER b_quote_versions_refuse_expired_moved_price
   BEFORE INSERT ON public.quote_versions
   FOR EACH ROW
   EXECUTE FUNCTION public._quote_versions_refuse_expired_moved_price();
+
+-- Round 7 (E): versions are written only by the send functions (create_quote_version and the writer it calls),
+-- which run as their owner (postgres),
+-- so the service key keeps reading versions and no longer writes them directly (as 20260813080000 did for the
+-- browser roles; REFERENCES, TRIGGER and MAINTAIN are left as they are).
+REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON TABLE public.quote_versions FROM service_role;
 
 -- The Create order screen's read of _booking_draw_tiers: what each line has left and what a draw of it bills.
 -- Read-only. Open to whoever may draw the booking today (draw_down_quote's own rule): an active admin or sales
@@ -2144,7 +2173,7 @@ BEGIN
   IF EXISTS (
     SELECT 1 FROM (VALUES
         ('public._booking_draw_tiers(uuid)', '_booking_draw_tiers', false, ARRAY['postgres']),
-        ('public._expired_quote_moved_price(uuid,boolean)', '_expired_quote_moved_price', false, ARRAY['postgres']),
+        ('public._expired_quote_moved_price(uuid,boolean,public.quotes)', '_expired_quote_moved_price', false, ARRAY['postgres']),
         ('public._orders_refuse_expired_quote_moved_price()', '_orders_refuse_expired_quote_moved_price', true, ARRAY['postgres']),
         ('public.get_booking_draw_lines(uuid)', 'get_booking_draw_lines', true, ARRAY['authenticated', 'postgres']),
         ('public._quote_versions_refuse_expired_moved_price()', '_quote_versions_refuse_expired_moved_price', true, ARRAY['postgres'])
@@ -2158,7 +2187,7 @@ BEGIN
                    FROM aclexplode(p.proacl) a WHERE a.privilege_type = 'EXECUTE' ORDER BY 1) IS DISTINCT FROM want.execs
   )
      -- The five bodies and the three triggers exactly as written here: the rollback script pins the same.
-     OR md5(replace((SELECT prosrc FROM pg_proc WHERE oid = to_regprocedure('public._booking_draw_tiers(uuid)')), chr(13), '')) IS DISTINCT FROM '8b52737e110b1ea0ab59a19e92fa3226' OR md5(replace((SELECT prosrc FROM pg_proc WHERE oid = to_regprocedure('public._expired_quote_moved_price(uuid,boolean)')), chr(13), '')) IS DISTINCT FROM '768546bccab25aab5e3e5cf8f24c8fbe' OR md5(replace((SELECT prosrc FROM pg_proc WHERE oid = to_regprocedure('public._orders_refuse_expired_quote_moved_price()')), chr(13), '')) IS DISTINCT FROM 'ead096932eed26129aac2c411ca2c202' OR md5(replace((SELECT prosrc FROM pg_proc WHERE oid = to_regprocedure('public.get_booking_draw_lines(uuid)')), chr(13), '')) IS DISTINCT FROM '68d66c81af5b89ee9f97164fc269186b' OR md5(replace((SELECT prosrc FROM pg_proc WHERE oid = to_regprocedure('public._quote_versions_refuse_expired_moved_price()')), chr(13), '')) IS DISTINCT FROM 'f5cee811c0db6d619ab4f7342a3c9911'
+     OR md5(replace((SELECT prosrc FROM pg_proc WHERE oid = to_regprocedure('public._booking_draw_tiers(uuid)')), chr(13), '')) IS DISTINCT FROM '8b52737e110b1ea0ab59a19e92fa3226' OR md5(replace((SELECT prosrc FROM pg_proc WHERE oid = to_regprocedure('public._expired_quote_moved_price(uuid,boolean,public.quotes)')), chr(13), '')) IS DISTINCT FROM '035635b5085d5b904c3f3ceec5e2206b' OR md5(replace((SELECT prosrc FROM pg_proc WHERE oid = to_regprocedure('public._orders_refuse_expired_quote_moved_price()')), chr(13), '')) IS DISTINCT FROM '0bae9704a396706ea36fe3483da5a1fb' OR md5(replace((SELECT prosrc FROM pg_proc WHERE oid = to_regprocedure('public.get_booking_draw_lines(uuid)')), chr(13), '')) IS DISTINCT FROM '68d66c81af5b89ee9f97164fc269186b' OR md5(replace((SELECT prosrc FROM pg_proc WHERE oid = to_regprocedure('public._quote_versions_refuse_expired_moved_price()')), chr(13), '')) IS DISTINCT FROM 'f5cee811c0db6d619ab4f7342a3c9911'
      OR NOT EXISTS (SELECT 1 FROM pg_trigger t WHERE t.tgrelid = 'public.orders'::regclass AND t.tgname = 'trg_orders_refuse_expired_quote_moved_price'
                     AND NOT t.tgisinternal AND t.tgenabled = 'O'
                     AND t.tgfoid = to_regprocedure('public._orders_refuse_expired_quote_moved_price()')
@@ -2170,6 +2199,15 @@ BEGIN
                     AND t.tgfoid = to_regprocedure('public._quote_versions_refuse_expired_moved_price()')
                     AND pg_get_triggerdef(t.oid) LIKE '%BEFORE INSERT ON public.quote_versions FOR EACH ROW EXECUTE FUNCTION %_quote_versions_refuse_expired_moved_price()') THEN
     RAISE EXCEPTION 'BOOKING_DRAW_AFTER_EXPIRY_POSTFLIGHT: the price check, the per-line read or a trigger is not as written';
+  END IF;
+  IF has_table_privilege('service_role', 'public.quote_versions', 'INSERT')
+     OR has_table_privilege('service_role', 'public.quote_versions', 'UPDATE')
+     OR has_table_privilege('service_role', 'public.quote_versions', 'DELETE')
+     OR has_table_privilege('service_role', 'public.quote_versions', 'TRUNCATE')
+     OR has_any_column_privilege('service_role', 'public.quote_versions', 'INSERT')
+     OR has_any_column_privilege('service_role', 'public.quote_versions', 'UPDATE')
+     OR NOT has_table_privilege('service_role', 'public.quote_versions', 'SELECT') THEN
+    RAISE EXCEPTION 'BOOKING_DRAW_AFTER_EXPIRY_POSTFLIGHT: service_role still writes quote_versions directly, or lost SELECT';
   END IF;
 END
 $postflight$;

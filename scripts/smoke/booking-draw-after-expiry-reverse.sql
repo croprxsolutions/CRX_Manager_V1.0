@@ -9,7 +9,7 @@ DO $guard$
 BEGIN
   IF md5(replace((SELECT prosrc FROM pg_proc WHERE oid = to_regprocedure('public._draw_down_quote_below_cost_impl_20260810(uuid,jsonb,uuid,text)')), chr(13), '')) IS DISTINCT FROM 'eb705578a633963c8c430a61baef7771'
      OR md5(replace((SELECT prosrc FROM pg_proc WHERE oid = to_regprocedure('public.create_quote_version(uuid,uuid,text,text,bigint)')), chr(13), '')) IS DISTINCT FROM '2d5cabfbc51ec2dbae8dffc05ef7fc20'
-     OR md5(replace((SELECT prosrc FROM pg_proc WHERE oid = to_regprocedure('public._booking_draw_tiers(uuid)')), chr(13), '')) IS DISTINCT FROM '8b52737e110b1ea0ab59a19e92fa3226' OR md5(replace((SELECT prosrc FROM pg_proc WHERE oid = to_regprocedure('public._expired_quote_moved_price(uuid,boolean)')), chr(13), '')) IS DISTINCT FROM '768546bccab25aab5e3e5cf8f24c8fbe' OR md5(replace((SELECT prosrc FROM pg_proc WHERE oid = to_regprocedure('public._orders_refuse_expired_quote_moved_price()')), chr(13), '')) IS DISTINCT FROM 'ead096932eed26129aac2c411ca2c202' OR md5(replace((SELECT prosrc FROM pg_proc WHERE oid = to_regprocedure('public.get_booking_draw_lines(uuid)')), chr(13), '')) IS DISTINCT FROM '68d66c81af5b89ee9f97164fc269186b' OR md5(replace((SELECT prosrc FROM pg_proc WHERE oid = to_regprocedure('public._quote_versions_refuse_expired_moved_price()')), chr(13), '')) IS DISTINCT FROM 'f5cee811c0db6d619ab4f7342a3c9911'
+     OR md5(replace((SELECT prosrc FROM pg_proc WHERE oid = to_regprocedure('public._booking_draw_tiers(uuid)')), chr(13), '')) IS DISTINCT FROM '8b52737e110b1ea0ab59a19e92fa3226' OR md5(replace((SELECT prosrc FROM pg_proc WHERE oid = to_regprocedure('public._expired_quote_moved_price(uuid,boolean,public.quotes)')), chr(13), '')) IS DISTINCT FROM '035635b5085d5b904c3f3ceec5e2206b' OR md5(replace((SELECT prosrc FROM pg_proc WHERE oid = to_regprocedure('public._orders_refuse_expired_quote_moved_price()')), chr(13), '')) IS DISTINCT FROM '0bae9704a396706ea36fe3483da5a1fb' OR md5(replace((SELECT prosrc FROM pg_proc WHERE oid = to_regprocedure('public.get_booking_draw_lines(uuid)')), chr(13), '')) IS DISTINCT FROM '68d66c81af5b89ee9f97164fc269186b' OR md5(replace((SELECT prosrc FROM pg_proc WHERE oid = to_regprocedure('public._quote_versions_refuse_expired_moved_price()')), chr(13), '')) IS DISTINCT FROM 'f5cee811c0db6d619ab4f7342a3c9911'
      OR NOT EXISTS (SELECT 1 FROM pg_trigger t WHERE t.tgrelid = 'public.orders'::regclass AND t.tgname = 'trg_orders_refuse_expired_quote_moved_price'
                     AND NOT t.tgisinternal AND t.tgenabled = 'O'
                     AND t.tgfoid = to_regprocedure('public._orders_refuse_expired_quote_moved_price()')
@@ -1565,8 +1565,9 @@ REVOKE EXECUTE ON FUNCTION public.create_quote_version(uuid, uuid, text, text, b
 GRANT EXECUTE ON FUNCTION public.create_quote_version(uuid, uuid, text, text, bigint)
   TO authenticated, service_role;
 
-DROP FUNCTION public._expired_quote_moved_price(uuid, boolean);
+DROP FUNCTION public._expired_quote_moved_price(uuid, boolean, public.quotes);
 DROP FUNCTION public._booking_draw_tiers(uuid);
+GRANT INSERT, UPDATE, DELETE, TRUNCATE ON TABLE public.quote_versions TO service_role;
 
 DO $after$
 BEGIN
@@ -1578,7 +1579,11 @@ BEGIN
                                    '_quote_versions_refuse_expired_moved_price'))
      OR EXISTS (SELECT 1 FROM pg_trigger t WHERE t.tgname IN ('trg_orders_refuse_expired_quote_moved_price',
                                                              'trg_quotes_refuse_accept_expired_moved_price',
-                                                             'b_quote_versions_refuse_expired_moved_price')) THEN
+                                                             'b_quote_versions_refuse_expired_moved_price'))
+     OR NOT (has_table_privilege('service_role', 'public.quote_versions', 'INSERT')
+             AND has_table_privilege('service_role', 'public.quote_versions', 'UPDATE')
+             AND has_table_privilege('service_role', 'public.quote_versions', 'DELETE')
+             AND has_table_privilege('service_role', 'public.quote_versions', 'TRUNCATE')) THEN
     RAISE EXCEPTION 'BOOKING_DRAW_AFTER_EXPIRY_REVERSE: the restored bodies do not match, or a dropped function or trigger is still there';
   END IF;
 END

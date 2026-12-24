@@ -8,6 +8,8 @@
 // not a match; a passed picked expiry date is named in each refusal; the rollback pins what it drops.
 // Round 6 (pre-staging security review): the order check waits for a quote save in progress; the send check also
 // holds where a version is written.
+// Round 7 (second pre-staging review): the accept check judges the quote as it will be saved; the service key no
+// longer writes quote_versions directly (send, restore, rollover and quote delete work as before).
 // Real PostgreSQL, synthetic data only: node scripts/smoke/prove-booking-draw-after-expiry-real-schema.mjs
 // While writing cases: UNDO_PATHS_CONTAINER=<name> UNDO_PATHS_REUSE=1 keeps the database (a passing run leaves it
 // rolled back, so it can be run again; remove it yourself by name). DAE_ALL=1 runs every round-3 case and lists the failures.
@@ -83,7 +85,7 @@ const lines = (orderId) => scalar(`SELECT string_agg(trim_scale(total_units_need
   ',' ORDER BY sort_order) FROM public.order_items WHERE order_id = '${orderId}';`);
 const orders = (q) => scalar(`SELECT count(*) FROM public.orders WHERE quote_id = '${q}';`);
 /** Every order of the quote's customer, the separate over-draw order (no quote_id) included. */
-const to_regproc = () => scalar(`SELECT concat_ws(',', to_regprocedure('public._expired_quote_moved_price(uuid,boolean)'),
+const to_regproc = () => scalar(`SELECT concat_ws(',', to_regprocedure('public._expired_quote_moved_price(uuid,boolean,public.quotes)'),
   to_regprocedure('public._expired_quote_moved_price(uuid)'), to_regprocedure('public._booking_draw_tiers(uuid)'),
   to_regprocedure('public.get_booking_draw_lines(uuid)'), to_regprocedure('public._orders_refuse_expired_quote_moved_price()'));`);
 const customerOrders = (q) => scalar(`SELECT count(*) FROM public.orders WHERE customer_id = (SELECT customer_id FROM public.quotes WHERE id = '${q}');`);
@@ -764,6 +766,60 @@ try {
     setToday(12);
   });
 
+  // ---- ROUND 7 (second pre-staging security review).
+  step('D: a save that changes the tier as it accepts an expired quote is judged at the new tier; plain accepts pass', () => {
+    setToday(12);
+    const tier2 = (price) => psql(`BEGIN; ALTER TABLE public.products DISABLE TRIGGER trigger_y_require_governed_product_pricing;
+      UPDATE public.products SET tier2_price = ${price} WHERE id = '${product}';
+      ALTER TABLE public.products ENABLE TRIGGER trigger_y_require_governed_product_pricing; COMMIT;`);
+    tier2(10);
+    // An order is linked already (the accepted-needs-an-order rule; not a booking draw, so the fully-drawn rule
+    // does not apply and all 10 are still to order), then the date passes.
+    const q = book('d-tier', 10, `${TODAY} + 30`);
+    psql(`INSERT INTO public.orders (order_number, quote_id, customer_id, order_date)
+      SELECT 'DAE-${RUN}-d-linked', id, customer_id, ${TODAY} FROM public.quotes WHERE id = '${q}';`);
+    expire(q);
+    // save_quote writes tier and status in its one UPDATE of the quote (its lines are written before it): the same here.
+    const accept = (set) => psql(`BEGIN; ${claims(ADMIN)}
+      UPDATE public.quotes SET ${set}, status = 'accepted' WHERE id = '${q}'; ROLLBACK;`, { allowFailure: true });
+    const moved = accept('tier = 2');
+    assert.notEqual(moved.status, 0, `tier 2 is $10, the line is $12: refused\n${moved.stdout}${moved.stderr}`);
+    assert.match(`${moved.stdout}${moved.stderr}`, /QUOTE_RESEND_REQUIRED: This quote's prices ended .* \[DAE [^\]]+\] Product is now \$10 \(quoted \$12\)\./);
+    const same = accept('tier = 1');
+    assert.equal(same.status, 0, `the same tier, the price unmoved: the legacy accepted save with a linked order passes\n${same.stdout}${same.stderr}`);
+    const c = book('d-convert', 10, `${TODAY} - 1`);
+    must(convert(c), 'Convert of an expired quote whose price did not move');
+    tier2('NULL');
+  });
+
+  step('E: the service key reads quote_versions but no longer writes them; send, restore, rollover and quote delete work', () => {
+    setToday(12);
+    const q = book('e-key', 10, `${TODAY} + 30`);
+    const asKey = (sql) => psql(`BEGIN; SET LOCAL ROLE service_role; ${sql}; ROLLBACK;`, { allowFailure: true });
+    for (const [what, sql] of [
+      ['UPDATE of a snapshot', `UPDATE public.quote_versions SET snapshot_data = '{}'::jsonb WHERE quote_id = '${q}'`],
+      ['DELETE of the last version', `DELETE FROM public.quote_versions WHERE quote_id = '${q}'`],
+      ['raw INSERT', `INSERT INTO public.quote_versions (quote_id, version_number, snapshot_data) VALUES ('${q}', 99, '{}'::jsonb)`],
+    ]) {
+      const r = asKey(sql);
+      assert.notEqual(r.status, 0, `${what} as service_role is refused\n${r.stdout}${r.stderr}`);
+      assert.match(`${r.stdout}${r.stderr}`, /permission denied for table quote_versions/, what);
+    }
+    assert.equal(asKey(`SELECT count(*) FROM public.quote_versions WHERE quote_id = '${q}'`).status, 0, 'the service key still reads versions');
+    // The send marks its version trusted; restore and rollover read it.
+    assert.equal(scalar(`SELECT count(*) FROM public.quote_versions WHERE quote_id = '${q}' AND restore_trusted_at IS NOT NULL;`), '1', 'the send marks its version trusted');
+    const v = scalar(`SELECT id FROM public.quote_versions WHERE quote_id = '${q}' ORDER BY version_number DESC LIMIT 1;`);
+    must(rpc(ADMIN, `public.restore_quote_version('${q}', '${v}', '${ADMIN}', '${key('restore')}', (SELECT row_version FROM public.quotes WHERE id = '${q}'), NULL)`), 'restore');
+    must(rpc(REP, `public.rollover_quote_to_season('${q}', 2028, '${REP}', '${key('roll')}')`), 'rollover');
+    // Quote delete: the app's soft delete, and a hard delete whose cascade removes the versions.
+    const soft = psql(`BEGIN; ${claims(ADMIN)} SET LOCAL ROLE authenticated;
+      UPDATE public.quotes SET deleted_at = now() WHERE id = '${q}'; COMMIT;`, { allowFailure: true });
+    assert.equal(soft.status, 0, `the app's soft delete\n${soft.stdout}${soft.stderr}`);
+    const gone = book('e-gone', 10, `${TODAY} + 30`);
+    const hard = asKey(`DELETE FROM public.quotes WHERE id = '${gone}'`);
+    assert.equal(hard.status, 0, `a quote with versions can still be deleted; its versions go with it\n${hard.stdout}${hard.stderr}`);
+  });
+
   // ---- ROLLBACK.
   {
     docker(['cp', REVERSE, `${NAME}:/tmp/dae-reverse.sql`]);
@@ -772,7 +828,7 @@ try {
     for (const [what, change] of [
       ['the trigger function was changed in place', `CREATE OR REPLACE FUNCTION public._orders_refuse_expired_quote_moved_price() RETURNS trigger
          LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $x$ BEGIN RETURN NEW; END; $x$;`],
-      ['the price check was changed in place', `CREATE OR REPLACE FUNCTION public._expired_quote_moved_price(p_quote_id uuid, p_as_sent boolean DEFAULT false) RETURNS text
+      ['the price check was changed in place', `CREATE OR REPLACE FUNCTION public._expired_quote_moved_price(p_quote_id uuid, p_as_sent boolean DEFAULT false, p_quote public.quotes DEFAULT NULL) RETURNS text
          LANGUAGE plpgsql SET search_path TO 'public', 'pg_temp' AS $x$ BEGIN RETURN NULL; END; $x$;`],
       ['the order trigger was replaced', `DROP TRIGGER trg_orders_refuse_expired_quote_moved_price ON public.orders;
          CREATE TRIGGER trg_orders_refuse_expired_quote_moved_price BEFORE INSERT ON public.orders
@@ -796,6 +852,9 @@ try {
   assert.equal(lines(must(draw(back, 10), 'after rollback, price moved').order_id), '10@12=120', 'rolled back: quoted price, no refusal');
   must(send(back), 'rolled back: a re-send at the old prices goes through');
   assert.equal(to_regproc(), '', 'the price check, its trigger function, _booking_draw_tiers and get_booking_draw_lines are gone');
+  assert.equal(scalar(`SELECT has_table_privilege('service_role', 'public.quote_versions', 'INSERT')
+    AND has_table_privilege('service_role', 'public.quote_versions', 'UPDATE') AND has_table_privilege('service_role', 'public.quote_versions', 'DELETE')
+    AND has_table_privilege('service_role', 'public.quote_versions', 'TRUNCATE');`), 't', 'rolled back: the service key writes quote_versions again');
   assert.equal(scalar(`SELECT count(*) FROM pg_trigger WHERE tgname IN ('trg_orders_refuse_expired_quote_moved_price', 'trg_quotes_refuse_accept_expired_moved_price');`),
     '0', 'both triggers are gone');
   const back2 = bookPasses('back2', [['maybe', [{ qty: 10 }]], ['firm', [{ qty: 10, price: 10 }]]], `${TODAY} + 5`);

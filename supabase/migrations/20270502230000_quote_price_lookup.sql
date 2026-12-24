@@ -215,7 +215,7 @@ AS $function$
     SELECT l.*, public._quote_units_same_20270502(l.price_unit, (SELECT unit FROM sale)) AS same_unit
       FROM sent l
   ), own AS (
-    -- Path a: the anchored line as sent, or nothing.
+    -- Path a: the anchored line as sent, or nothing. If hand-edited data puts its id in two quotes' sent copies, the later-sent wins (1b-1).
     SELECT j.* FROM judged j WHERE j.id = p_quote_item_id AND j.quote_id IN (SELECT quote_id FROM anchor)
   ), quote AS (
     -- Path b, Sol r1 MED :172: newest by the latest sent version's time, not the header's writable sent_at.
@@ -237,7 +237,7 @@ AS $function$
     (SELECT jsonb_build_object('quote_id', o.quote_id, 'quote_number', o.quote_number, 'quote_item_id', o.id,
               'price_cents', o.cents, 'unit_size', o.price_unit, 'comparable', o.same_unit,
               'not_comparable_reason', CASE WHEN o.same_unit THEN NULL ELSE 'different_unit' END)
-       FROM own o LIMIT 1)
+       FROM own o ORDER BY o.version_sent_at DESC, o.quote_id DESC LIMIT 1)
   ELSE
     (SELECT jsonb_build_object(
            'quote_id', q.id,

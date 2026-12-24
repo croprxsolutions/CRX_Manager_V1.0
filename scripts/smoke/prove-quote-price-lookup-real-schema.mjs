@@ -496,6 +496,24 @@ function main() {
     assert.deepEqual(brief(lookup(REP, P32, 'gal')), [1200, 'gal', true, qZ17.number], 'without the line: the newest open quote');
   });
 
+  // 18. (1b-1) Hand-edited data: one line id in the latest sent copies of two of the customer's quotes (A sent first at
+  //     $10, B sent later at $12). The anchored answer is the later-sent quote's line, the same on every call.
+  const P36 = product('p36');
+  const qA18 = quote('q36-a', P36, 10);
+  const qB18 = quote('q36-b', P36, 12);
+  const shared18 = randomUUID();
+  owner(`UPDATE public.quote_versions v SET snapshot_data = jsonb_set(v.snapshot_data, '{sections}', (
+      SELECT jsonb_agg(jsonb_set(sec, '{items}', (SELECT COALESCE(jsonb_agg(jsonb_set(it, '{quote_item_id}', '"${shared18}"')), '[]'::jsonb)
+        FROM jsonb_array_elements(sec -> 'items') it))) FROM jsonb_array_elements(v.snapshot_data -> 'sections') sec))
+    WHERE v.quote_id IN ('${qA18.q}', '${qB18.q}');`);
+  check('18 one line id in two quotes\' sent copies (hand-edited): the later-sent quote\'s line answers, on every call', () => {
+    assert.equal(scalar(`SELECT count(DISTINCT v.quote_id) FROM public.quote_versions v, jsonb_array_elements(v.snapshot_data -> 'sections') s,
+      jsonb_array_elements(s -> 'items') i WHERE i ->> 'quote_item_id' = '${shared18}';`), '2');
+    const want = { quote_id: qB18.q, quote_number: qB18.number, quote_item_id: shared18, price_cents: 1200, unit_size: 'gal',
+      comparable: true, not_comparable_reason: null };
+    for (let n = 0; n < 3; n += 1) assert.deepEqual(lookup(REP, P36, 'gal', shared18), want, `call ${n + 1}`);
+  });
+
   // Probe (report only, M-1 reachability): can a quote line's product change through the screens' save path, on a sent
   // quote and on an accepted (converted) one? save_quote keeps a line's id when the payload names it.
   const P34 = product('p34');

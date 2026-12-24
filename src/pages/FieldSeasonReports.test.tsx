@@ -18,8 +18,8 @@ const acres = (over: Partial<AcresLine> & { record_id?: string; billed_by_crx?: 
   acres: 40, products: [], ...service, billed_by_crx: true, ...over,
 });
 const held = (over = {}) => ({
-  application_date: '2026-10-05', job_id: 'j9', job_number: 'JOB-9', customer_name: 'Grower Nine', field_name: 'North', note: null, acres: 25,
-  reason: 'job_open', may_repeat: false, completed_acres_counted: false, ...service, ...over,
+  record_id: 'r9', application_date: '2026-10-05', job_id: 'j9', job_number: 'JOB-9', customer_name: 'Grower Nine', field_name: 'North', note: null, acres: 25,
+  reason: 'job_open', may_repeat: false, completed_acres_in_totals: 0, ...service, ...over,
 });
 /** What the database adds up from the rows. */
 const totalsOf = (rows: AcresLine[]) => {
@@ -67,7 +67,7 @@ describe('season acres', () => {
       { date: 'Report total', total: '12.5' }, {},
       { date: expect.stringMatching(new RegExp(`^Season acres · Season ${computeSeason()} · Ground · Air Co · Figures read \\d`)) }, { date: 'How to read these numbers' },
     ]);
-    expect(columns).toHaveLength(11);
+    expect(columns).toHaveLength(14);
     expect(filename).toBe(`season_acres_season_${computeSeason()}_ground_air_co`);
 
     // The service stays picked in a season it has no acres in, and on the other tab and back.
@@ -82,20 +82,23 @@ describe('season acres', () => {
   });
 
   it('shows acres that are not in the totals on screen, in print and in the CSV, even when nothing counts yet', async () => {
-    answerAcres([], { held: [held(), held({ job_id: 'j8', job_number: 'JOB-8', reason: 'no_field', field_name: null, completed_acres_counted: true, acres: 60 })] });
+    answerAcres([], { held: [held(), held({ job_id: 'j8', job_number: 'JOB-8', reason: 'no_field', field_name: null, completed_acres_in_totals: 55, acres: 60 })] });
     render(<FieldSeasonReports />);
     expect(await screen.findByText('25.00 acres are waiting and are not in the totals.')).toBeInTheDocument();
     expect(screen.getByText('No finished acres for this season')).toBeInTheDocument();
+    expect(document.querySelector('#acres-acres-by-service')).toHaveTextContent('Report total0.00 ac');
     fireEvent(window, new Event('beforeprint'));
     const print = document.querySelector('.crx-print-report');
+    expect(print).toHaveTextContent('Report total0.00 ac');
     expect(print).toHaveTextContent('Job not finished25.00 ac');
     expect(print).toHaveTextContent('JOB-9 · Grower Nine · 1 pass25.00 ac');
-    expect(print).toHaveTextContent('Already counted from Complete Job60.00 ac');
+    expect(print).toHaveTextContent('Beside Complete Job acres60.00 ac');
+    expect(print).toHaveTextContent('60.00 acres may already be in the totals another way. The records do not say.');
     fireEvent.click(screen.getByRole('button', { name: 'Download CSV' }));
     expect(exportToCSV.mock.calls[0][0].slice(0, 3)).toEqual([
       { date: 'Report total', total: '0' },
       expect.objectContaining({ date: 'Not in totals: job not finished', job: 'JOB-9', missing: '25' }),
-      expect.objectContaining({ date: 'Not in totals: already counted from complete job', job: 'JOB-8', missing: '' }),
+      expect.objectContaining({ date: 'Not in totals: beside complete job acres', job: 'JOB-8', maybe: '60', completed: '55' }),
     ]);
   });
 
@@ -103,11 +106,13 @@ describe('season acres', () => {
     answerAcres([acres(), acres({ record_id: 'r2', grower_id: null, grower_name: 'Crew-added field: check who pays', acres: 17 })]);
     render(<FieldSeasonReports />);
     await screen.findByText('57.00 acres on 2 lines');
-    expect(document.querySelector('#acres-acres-by-service')).toHaveTextContent('Ground57.00 ac');
+    expect(document.querySelector('#acres-acres-by-service')).toHaveTextContent('Ground57.00 acReport total57.00 ac');
     fireEvent(window, new Event('beforeprint'));
-    const growers = document.querySelectorAll('#acres-acres-by-grower dl');
-    const unknown = document.querySelectorAll('#acres-check-who-pays');
+    const growers = document.querySelectorAll('#acres-acres-by-grower dl, #print-acres-acres-by-grower dl');
+    const unknown = document.querySelectorAll('#acres-check-who-pays, #print-acres-check-who-pays');
     expect([growers.length, unknown.length]).toEqual([2, 2]); // the screen and the print copy
+    const ids = [...document.querySelectorAll('[id]')].map((el) => el.id);
+    expect(ids.filter((id, i) => ids.indexOf(id) !== i)).toEqual([]);
     growers.forEach((list) => expect(list).toHaveTextContent(/^Grower One40.00 ac$/));
     unknown.forEach((card) => expect(card).toHaveTextContent("in no grower's total.Crew-added field: check who pays17.00 ac"));
     fireEvent.click(screen.getByRole('button', { name: 'Download CSV' }));
@@ -168,9 +173,15 @@ describe('blend report', () => {
   });
 
   it('shows a failed read as a failure with a retry, never as an empty report', async () => {
+    // The page opens on Season acres, so only the blend read fails: a one-time failure would be used up there.
+    answer([]);
+    render(<FieldSeasonReports />);
+    await screen.findByText('No finished acres for this season');
     rpc.mockResolvedValueOnce({ data: null, error: { message: 'connection lost' } });
-    openBlend();
+    fireEvent.click(screen.getByRole('tab', { name: 'Blend report' }));
     expect(await screen.findByText('Blend report could not be loaded')).toBeInTheDocument();
+    expect(rpc).toHaveBeenLastCalledWith('get_field_blend_report', expect.anything());
+    await expect(rpc.mock.results.at(-1)!.value).resolves.toMatchObject({ error: { message: 'connection lost' } });
     expect(screen.getByRole('button', { name: 'Print' })).toBeDisabled();
     answer([blend()]);
     fireEvent.click(screen.getByRole('button', { name: 'Try again' }));

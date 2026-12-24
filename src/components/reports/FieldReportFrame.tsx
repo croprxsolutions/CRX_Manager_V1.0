@@ -29,10 +29,10 @@ interface FieldReportFrameProps<T> {
   summary: string;
   /** What was picked, for the print heading, the CSV and its file name. */
   scope: string;
-  /** What the rows leave out, on screen and in print. Shown even when there are no rows. */
-  leftOut?: ReactNode;
+  /** What the rows leave out, on screen and in print. Shown even when there are no rows. The prefix keeps ids unique. */
+  leftOut?: (idPrefix: string) => ReactNode;
   /** Totals, on screen and in print. */
-  totals?: ReactNode;
+  totals?: (idPrefix: string) => ReactNode;
   /** Limits of the report, in plain words. */
   notes: string[];
   empty: { title: string; description: string };
@@ -68,7 +68,7 @@ function PrintCopy<T>({ state, title, scope, summary, leftOut, totals, notes, co
         <span>Crop Rx Solutions · printed {new Date().toLocaleDateString('en-US')}</span>
       </div>
       <p className="mb-2">{scope} · {summary} · {readText(state)}</p>
-      <div className="space-y-2">{totals}{leftOut}</div>
+      <div className="space-y-2">{totals?.('print-')}{leftOut?.('print-')}</div>
       <table className="my-2 w-full border-collapse">
         <thead>
           <tr className="border-b border-black text-left">{columns.map((c) => <th key={c.key} className={`pr-2 ${align(c)}`}>{c.header}</th>)}</tr>
@@ -107,14 +107,14 @@ function Notes({ notes }: { notes: string[] }) {
 function LoadedReport<T>(props: FieldReportFrameProps<T>) {
   const { state, title, icon, rows, columns, renderers, phoneRow, summary, leftOut, totals, notes, empty } = props;
   // The notes stay on an empty report: they say what is left out, which may be why it is empty.
-  if (rows.length === 0) return <>{leftOut}<Card><EmptyState icon={icon} title={empty.title} description={empty.description} /></Card><Notes notes={notes} /></>;
+  if (rows.length === 0) return <>{leftOut && totals?.('')}{leftOut?.('')}<Card><EmptyState icon={icon} title={empty.title} description={empty.description} /></Card><Notes notes={notes} /></>;
   const tableColumns = columns.filter((c) => !c.csvOnly).map((c): Column<Record<string, unknown>> => ({
     key: c.key, header: c.header, className: align(c), render: (row) => (renderers?.[c.key] ?? c.text)(row as T),
   }));
   return (
     <>
-      {totals}
-      {leftOut}
+      {totals?.('')}
+      {leftOut?.('')}
       <Notes notes={notes} />
       <SectionCard id="field-report-lines" icon={icon} title={title}>
         <div className="space-y-3 p-4 sm:p-5">

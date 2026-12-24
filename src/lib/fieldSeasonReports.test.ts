@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { loadBlendReport, loadSeasonAcresReport, type BlendOnlyAcres, type BlendReportRow, type HeldPass, type SeasonAcresRow } from './fieldSeasonReportsApi';
-import { leftOutCsv, leftOutGroups, missingAcres } from './fieldSeasonLeftOut';
+import { entriesOf, leftOutCsv, leftOutGroups } from './fieldSeasonLeftOut';
 import {
   blendAmountText, blendGrowersText, blendSourceText, blendWorkText, exactAcres, exactTotalAcres, fieldText, groupAcres, serviceKey, serviceText,
   tankProductsText, totalAcresText,
@@ -15,11 +15,11 @@ const acresRow = (over: Partial<SeasonAcresRow> = {}): SeasonAcresRow => ({
   acres: 40, products: [{ product_name: 'Herbicide A', quantity: 6, unit: 'gal', customer_supplied: false }], ...service, billed_by_crx: true, ...over,
 });
 const heldPass = (over: Partial<HeldPass> = {}): HeldPass => ({
-  application_date: '2026-10-05', job_id: 'j2', job_number: 'JOB-2', customer_name: 'Grower Two', field_name: 'South', note: null, acres: 30,
-  reason: 'job_open', may_repeat: false, completed_acres_counted: false, ...service, ...over,
+  record_id: 'abcdef1234', application_date: '2026-10-05', job_id: 'j2', job_number: 'JOB-2', customer_name: 'Grower Two', field_name: 'South', note: null, acres: 30,
+  reason: 'job_open', may_repeat: false, completed_acres_in_totals: 0, ...service, ...over,
 });
 const ticket = (over: Partial<BlendOnlyAcres> = {}): BlendOnlyAcres => ({
-  record_number: 'AR-9', application_date: '2026-10-07', job_number: null, customer_name: 'Grower Three', field_name: 'East', acres: 22, ...service, ...over,
+  reason: 'ticket_only', record_number: 'AR-9', application_date: '2026-10-07', job_number: null, customer_name: 'Grower Three', field_name: 'East', acres: 22, ...service, ...over,
 });
 const blendRow = (over: Partial<BlendReportRow> = {}): BlendReportRow => ({
   load_id: 'l1', load_date: '2026-10-05', vehicle_name: 'Rig 1', jobs: [{ job_number: 'JOB-1', grower_id: 'g1', grower_name: 'Grower One' }],
@@ -70,7 +70,8 @@ describe('reading the season acres report', () => {
       ...[{ acres: '40' }, { application_date: null }, { products: null }, { products: [{ ...product, customer_supplied: 'false' }] },
         { products: [{ ...product, mixed_sources: true }] }, { grower_name: undefined }, { grower_id: undefined }, { source: 'other' }]
         .map((over) => ({ rows: [acresRow(), { ...acresRow(), ...over }] })),
-      { held: [{ ...heldPass(), reason: 'new_reason' }] }, { held: [{ ...heldPass(), acres: null }] }, { blend_only: [{ ...ticket(), record_number: null }] },
+      { held: [{ ...heldPass(), reason: 'new_reason' }] }, { held: [{ ...heldPass(), acres: null }] }, { held: [{ ...heldPass(), completed_acres_in_totals: true }] },
+      { blend_only: [{ ...ticket(), record_number: null }] }, { blend_only: [{ ...ticket(), reason: 'new_reason' }] },
       { acres: undefined }, { payer_not_known: [{ reason: null, acres: 1 }] }, { totals_by_grower: [{ grower_id: null, grower_name: 'Check who pays', acres: 1 }] },
       { totals_by_service: [{ ...byService[0], outside_vendor_id: undefined }] }, { totals_by_service: [{ ...byService[0], payer_not_known: undefined }] },
       // the function before 20270503050000 sent neither list
@@ -93,31 +94,42 @@ describe('reading the season acres report', () => {
 
 describe('acres that are not in the totals', () => {
   const groups = leftOutGroups([
-    heldPass({ acres: 30 }), heldPass({ acres: 12.5, may_repeat: true }),
+    heldPass({ acres: 30 }), heldPass({ acres: 12.5 }), heldPass({ field_name: 'North', acres: 11, may_repeat: true }), heldPass({ field_name: 'North', acres: 11, may_repeat: true }),
     heldPass({ job_number: 'JOB-3', reason: 'being_corrected', acres: 50 }),
     heldPass({ job_number: 'JOB-4', reason: 'possible_repeat', may_repeat: true, acres: 20 }),
-    heldPass({ job_number: 'JOB-5', reason: 'possible_repeat', may_repeat: true, completed_acres_counted: true, acres: 80 }),
-    heldPass({ job_number: 'JOB-6', reason: 'no_field', field_name: null, completed_acres_counted: true, acres: 40 }),
+    heldPass({ job_number: 'JOB-5', reason: 'possible_repeat', may_repeat: true, completed_acres_in_totals: 60, acres: 12.345678 }),
+    heldPass({ job_number: 'JOB-6', reason: 'no_field', field_name: null, completed_acres_in_totals: 40, acres: 40 }),
     heldPass({ job_number: 'JOB-7', reason: 'no_field', field_name: null, acres: 35 }),
-  ], [ticket()]);
+  ], [ticket(), ticket({ record_number: 'AR-10' }), ticket({ record_number: 'AR-11', reason: 'may_be_job_acres', field_name: null, acres: 80 })]);
 
-  it('groups them by what the office would do, with open work one line per job', () => {
-    expect(groups.map((g) => [g.title, g.missing, g.lines.map((l) => [l.text, l.acres])])).toEqual([
-      ['Job not finished', true, [['JOB-2 · Grower Two · 2 passes, some may be repeats', 42.5]]],
-      ['Job being corrected', true, [['JOB-3 · Grower Two · 1 pass', 50]]],
-      ['May repeat another pass', true, [['JOB-4 · South · 10/05/2026 · Ground', 20]]],
-      ['No field named', true, [['JOB-7 · No field recorded · 10/05/2026 · Ground', 35]]],
-      ['Filed only from a blend ticket', true, [['AR-9 · Grower Three · East · 10/07/2026 · Ground', 22]]],
-      ['Already counted from Complete Job', false, [['JOB-5 · South · 10/05/2026 · Ground', 80], ['JOB-6 · No field recorded · 10/05/2026 · Ground', 40]]],
+  it('groups them by what the office would do, and marks each pass that may be a repeat', () => {
+    const repeat = 'JOB-2 · North · 10/05/2026 · Ground · may repeat another pass';
+    expect(groups.map((g) => [g.title, g.maybeCounted, g.lines.map((l) => [l.text, l.acres])])).toEqual([
+      ['Job not finished', false, [['JOB-2 · Grower Two · 2 passes', 42.5], [repeat, 11], [repeat, 11]]],
+      ['Job being corrected', false, [['JOB-3 · Grower Two · 1 pass', 50]]],
+      ['May repeat another pass', false, [['JOB-4 · South · 10/05/2026 · Ground · may repeat another pass', 20]]],
+      ['No field named', false, [['JOB-7 · No field recorded · 10/05/2026 · Ground', 35]]],
+      ['Filed only from a blend ticket', false, [['AR-9 · Grower Three · East · 10/07/2026 · Ground', 22], ['AR-10 · Grower Three · East · 10/07/2026 · Ground', 22]]],
+      ['Beside Complete Job acres', true, [
+        ['JOB-5 · South · 10/05/2026 · Ground · may repeat another pass · 60.00 ac from Complete Job in the totals beside it', 12.345678],
+        ['JOB-6 · No field recorded · 10/05/2026 · Ground · 40.00 ac from Complete Job in the totals beside it', 40]]],
+      ['Blend tickets that may match their job', true, [['AR-11 · Grower Three · No field recorded · 10/07/2026 · Ground', 80]]],
     ]);
   });
 
-  it('does not call acres missing when Complete Job already counts them', () => {
-    expect(totalAcresText(missingAcres(groups))).toBe('169.50'); // 42.5 + 50 + 20 + 35 + 22
+  it('keeps acres that may already be counted apart from those that are not', () => {
+    expect(totalAcresText(entriesOf(groups, false))).toBe('213.50'); // 42.5 + 22 + 50 + 20 + 35 + 44
+    expect(totalAcresText(entriesOf(groups, true))).toBe('132.35'); // 12.345678 + 40 + 80
+  });
+
+  it('puts every pass in the spreadsheet with its record, exact acres and repeat mark', () => {
     const csv = leftOutCsv(groups);
-    expect(csv).toHaveLength(8);
-    expect(csv.reduce((sum, line) => sum + Number(line.missing), 0)).toBe(169.5);
-    expect(csv[6]).toMatchObject({ job: 'JOB-5', field: 'South · 10/05/2026 · 80.00 ac', missing: '' });
+    expect(csv).toHaveLength(12);
+    const sum = (key: string) => csv.reduce((total, line) => total + Number(line[key] ?? 0), 0);
+    expect([sum('missing'), sum('maybe')]).toEqual([213.5, 132.345678]);
+    expect(csv.filter((line) => line.repeat === 'Yes')).toHaveLength(4);
+    expect(csv.filter((line) => line.pass.startsWith('AR-')).map((line) => line.pass)).toEqual(['AR-9', 'AR-10', 'AR-11']);
+    expect(csv.find((line) => line.job === 'JOB-5')).toMatchObject({ pass: 'ABCDEF12', maybe: '12.345678', repeat: 'Yes', completed: '60', field: 'South · 10/05/2026' });
     expect(csv.every((line) => !('acres' in line) && !('total' in line))).toBe(true);
   });
 

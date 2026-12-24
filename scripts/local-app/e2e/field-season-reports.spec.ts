@@ -204,6 +204,8 @@ test('admin: season acres from the menu, what is not in the totals, service filt
   expect(all).toHaveLength(16); // the header, 6 lines, 2 service totals, 2 growers and the added field, the report total, 2 passes and a ticket
   expect(sumOf(all, 'Acres')).toBeCloseTo(185.5, 6);
   expect(sumOf(all, 'Acres not counted')).toBeCloseTo(30, 6);
+  expect(all.filter((line) => line.startsWith('"Not in totals: may repeat') && line.includes('"Yes"'))).toHaveLength(2);
+  expect(all[15]).toContain(`"TICKET-${tag}"`); // the filed record number
   expect(all.filter((line) => line.startsWith('"Grower total"'))).toHaveLength(2);
   expect(all[11]).toMatch(/^"In no grower total".*Crew-added field: check who pays.*"10"/);
   expect(all[12]).toMatch(/^"Report total".*"185\.5"/);
@@ -212,8 +214,8 @@ test('admin: season acres from the menu, what is not in the totals, service filt
   await page.emulateMedia({ media: 'print' });
   await page.evaluate(() => window.dispatchEvent(new Event('beforeprint')));
   await expect(page.locator('.crx-print-report')).toContainText('185.50 acres on 6 lines');
-  await expect(page.locator('.crx-print-report #acres-acres-by-grower')).not.toContainText('check who pays');
-  await expect(page.locator('.crx-print-report #acres-check-who-pays')).toContainText('10.00 ac');
+  await expect(page.locator('.crx-print-report #print-acres-acres-by-grower')).not.toContainText('check who pays');
+  await expect(page.locator('.crx-print-report #print-acres-check-who-pays')).toContainText('10.00 ac');
   await expect(page.locator('.crx-print-report')).toContainText('30.00 acres are waiting and are not in the totals.');
   await shot(page, '04-admin-acres-print');
   await page.pdf({ path: test.info().outputPath('04-admin-acres-print.pdf'), format: 'Letter' });

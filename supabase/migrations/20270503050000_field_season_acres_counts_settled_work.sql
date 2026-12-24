@@ -84,21 +84,20 @@ BEGIN
       LEFT JOIN public.job_applied_record_fields f ON f.application_record_id = r.id
      WHERE r.review_decision IS DISTINCT FROM 'removed'
   ), completion AS MATERIALIZED (
-    -- What Complete Job saved: the record Create Invoice bills from, else the job's oldest. A crew pass's own spray
-    -- record names its pass and is not one of these.
-    SELECT DISTINCT ON (ar.source_id) ar.id, ar.source_id AS job_id, ar.application_date AS day, ar.field_id, ar.total_acres
+    -- What Complete Job saved: one record for a job, because a job is completed once (its status only moves forward). A crew
+    -- pass's own spray record names its pass and is not one of these.
+    SELECT DISTINCT ON (ar.source_id) ar.id, ar.source_id AS job_id, ar.application_date AS day, ar.total_acres
       FROM public.application_records ar
       JOIN season_job j ON j.id = ar.source_id AND j.finished
      WHERE ar.source_type = 'job' AND ar.job_applied_record_id IS NULL
      ORDER BY ar.source_id, (ar.sprayed_revision IS NULL), ar.created_at, ar.id
   ), completed_field AS MATERIALIZED (
-    SELECT cr.id AS record_id, cr.job_id, cr.day, arf.field_id, false AS whole_job, round(sum(arf.acres), 6) AS acres
+    SELECT cr.id AS record_id, cr.job_id, cr.day, arf.field_id, round(sum(arf.acres), 6) AS acres
       FROM completion cr JOIN public.application_record_fields arf ON arf.application_record_id = cr.id
      GROUP BY cr.id, cr.job_id, cr.day, arf.field_id HAVING sum(arf.acres) > 0
     UNION ALL
-    -- An old record with one total and no field rows: its acres are the whole job's, on its field only when the job has one.
-    SELECT cr.id, cr.job_id, cr.day,
-           CASE WHEN (SELECT count(*) FROM public.job_fields jf WHERE jf.job_id = cr.job_id) <= 1 THEN cr.field_id END, true, round(cr.total_acres, 6)
+    -- A job with no fields: its record has one total, and names no field
+    SELECT cr.id, cr.job_id, cr.day, NULL, round(cr.total_acres, 6)
       FROM completion cr
      WHERE cr.total_acres > 0
        AND NOT EXISTS (SELECT 1 FROM public.application_record_fields arf WHERE arf.application_record_id = cr.id)
@@ -120,27 +119,14 @@ BEGIN
            END AS held_reason
       FROM pass p
   ), completed_left AS MATERIALIZED (
-    -- Complete Job acres above what counted crew entries show for that field
+    -- Complete Job acres above what counted crew entries show for that field. A total with no field is the whole job's, so
+    -- every counted entry on the job is part of it.
     SELECT cf.*, greatest(cf.acres - logged.acres, 0) AS acres_left
       FROM completed_field cf
       JOIN season_job j ON j.id = cf.job_id AND NOT j.being_corrected
       CROSS JOIN LATERAL (SELECT COALESCE(sum(g.acres), 0) AS acres FROM judged g
                            WHERE g.held_reason IS NULL AND g.job_id = cf.job_id
-                             AND (cf.whole_job OR g.field_id IS NOT DISTINCT FROM cf.field_id)) logged
-  ), doubt AS MATERIALIZED (
-    -- What the held passes of a finished job stand for at least: one pass for each field and day, and every no-field entry
-    SELECT d.job_id, d.field_id, sum(d.acres) AS acres
-      FROM (SELECT g.job_id, g.field_id, CASE WHEN g.field_id IS NULL THEN sum(g.acres) ELSE max(g.acres) END AS acres
-              FROM judged g WHERE g.held_reason IN ('possible_repeat', 'no_field') GROUP BY g.job_id, g.field_id, g.day) d
-     GROUP BY d.job_id, d.field_id
-  ), covered AS MATERIALIZED (
-    -- ... and whether the Complete Job acres in rows are enough for them
-    SELECT d.job_id, d.field_id,
-           CASE WHEN d.field_id IS NULL OR bool_or(cl.whole_job)
-                THEN sum(cl.acres_left) >= (SELECT sum(o.acres) FROM doubt o WHERE o.job_id = d.job_id)
-                ELSE COALESCE(sum(cl.acres_left) FILTER (WHERE cl.field_id = d.field_id), 0) >= d.acres END AS by_completion
-      FROM doubt d JOIN completed_left cl ON cl.job_id = d.job_id
-     GROUP BY d.job_id, d.field_id, d.acres
+                             AND (cf.field_id IS NULL OR g.field_id = cf.field_id)) logged
   ), counted AS MATERIALIZED (
     SELECT row_number() OVER () AS line_no, x.* FROM (
       SELECT 'crew'::text AS source, g.record_id, g.record_field_id, g.job_id, g.day, g.field_id, g.extra_field, g.note, g.acres
@@ -211,7 +197,9 @@ BEGIN
     SELECT ar.id AS record_id, ar.record_number, ar.application_date, j.id AS job_id, j.job_number, c.farm_name AS customer_name,
            b.field_id, fl.field_name, round(b.acres, 6) AS acres,
            s.id AS application_service_id, s.name AS application_service_name,
-           vn.id AS outside_vendor_id, vn.name AS outside_vendor_name
+           vn.id AS outside_vendor_id, vn.name AS outside_vendor_name,
+           -- The ticket, or acres on its job, name no field: they may be the same acres, and nothing says so either way
+           CASE WHEN on_job.any_acres AND (b.field_id IS NULL OR on_job.no_field) THEN 'may_be_job_acres' ELSE 'ticket_only' END AS reason
       FROM public.application_records ar
       LEFT JOIN public.blend_tickets bt ON bt.id = ar.source_id
       -- a cancelled or deleted job is no job here: its filed ticket still stands
@@ -221,30 +209,31 @@ BEGIN
         SELECT arf.field_id, sum(arf.acres) AS acres FROM public.application_record_fields arf
          WHERE arf.application_record_id = ar.id GROUP BY arf.field_id
         UNION ALL
-        -- no acres by field: the ticket's own total, on its field when it names one
-        SELECT COALESCE(ar.field_id, (SELECT min(arf.field_id::text)::uuid FROM public.application_record_fields arf
-                                       WHERE arf.application_record_id = ar.id HAVING count(DISTINCT arf.field_id) = 1)), ar.total_acres
+        -- No acres by field: the ticket's own total. With fields listed at 0 nothing says which field it is for.
+        SELECT CASE WHEN NOT EXISTS (SELECT 1 FROM public.application_record_fields arf WHERE arf.application_record_id = ar.id) THEN ar.field_id END,
+               ar.total_acres
          WHERE NOT EXISTS (SELECT 1 FROM public.application_record_fields arf WHERE arf.application_record_id = ar.id AND arf.acres > 0)) b
+      CROSS JOIN LATERAL (
+        -- the ticket's job: live crew entries and spray records with acres
+        SELECT count(*) > 0 AS any_acres, COALESCE(bool_or(x.field_id IS NULL), false) AS no_field, COALESCE(bool_or(x.field_id = b.field_id), false) AS same_field
+          FROM (SELECT f.field_id FROM public.job_applied_records r
+                  LEFT JOIN public.job_applied_record_fields f ON f.application_record_id = r.id
+                 WHERE r.job_id = j.id AND r.review_decision IS DISTINCT FROM 'removed'
+                   AND CASE WHEN f.id IS NULL THEN r.applied_acres ELSE f.applied_acres END > 0
+                UNION ALL
+                SELECT f.field_id FROM public.application_records jr
+                  LEFT JOIN public.application_record_fields f ON f.application_record_id = jr.id
+                 WHERE jr.source_type = 'job' AND jr.source_id = j.id AND COALESCE(f.acres, jr.total_acres) > 0) x) on_job
       LEFT JOIN public.fields fl ON fl.id = b.field_id
-      LEFT JOIN public.application_services s ON s.id = COALESCE(j.application_service_id, bt.application_service_id)
-      -- the outside company saved on the job; a ticket saves none, so its own service's
-      LEFT JOIN public.vendors vn ON vn.id = CASE WHEN j.application_service_id IS NULL THEN s.outside_vendor_id
-                                                  ELSE j.application_service_vendor_id END
+      -- a ticket on a live job follows the job, even when the job picked no service; with no job, its own service's company
+      LEFT JOIN public.application_services s ON s.id = CASE WHEN j.id IS NULL THEN bt.application_service_id ELSE j.application_service_id END
+      LEFT JOIN public.vendors vn ON vn.id = CASE WHEN j.id IS NULL THEN s.outside_vendor_id ELSE j.application_service_vendor_id END
      WHERE ar.source_type = 'blend_ticket' AND b.acres > 0
        AND CASE WHEN j.id IS NULL THEN COALESCE(ar.season, public.compute_season(ar.application_date))
                 ELSE COALESCE(j.season, public.compute_season(COALESCE(j.job_date, j.created_at::date))) END = p_season
        AND (p_application_service_id IS NULL OR s.id = p_application_service_id)
-       -- "only": the job has no live crew entry and no spray record of its own on this field (or at all, when the ticket names none)
-       AND NOT EXISTS (SELECT 1 FROM public.job_applied_records r
-                         LEFT JOIN public.job_applied_record_fields f ON f.application_record_id = r.id
-                        WHERE r.job_id = j.id AND r.review_decision IS DISTINCT FROM 'removed'
-                          AND CASE WHEN f.id IS NULL THEN r.applied_acres ELSE f.applied_acres END > 0
-                          AND (b.field_id IS NULL OR f.field_id = b.field_id))
-       AND NOT EXISTS (SELECT 1 FROM public.application_records jr
-                         LEFT JOIN public.application_record_fields f ON f.application_record_id = jr.id
-                        WHERE jr.source_type = 'job' AND jr.source_id = j.id
-                          AND COALESCE(f.acres, jr.total_acres) > 0
-                          AND (b.field_id IS NULL OR COALESCE(f.field_id, jr.field_id) = b.field_id))
+       -- the job's own acres for the field are already in rows or held
+       AND NOT on_job.same_field
   ), part AS MATERIALIZED (
     -- Counted acres by service, outside company and payer. Every total below adds these up.
     SELECT application_service_id, application_service_name, outside_vendor_id, outside_vendor_name, grower_id, grower_name, sum(acres) AS acres
@@ -261,12 +250,13 @@ BEGIN
           'job_id', g.job_id, 'job_number', j.job_number, 'customer_name', j.customer_name,
           'field_id', g.field_id, 'field_name', fl.field_name, 'note', g.note, 'acres', trim_scale(g.acres),
           'reason', g.held_reason, 'may_repeat', g.may_repeat,
-          'completed_acres_counted', g.held_reason IN ('possible_repeat', 'no_field') AND COALESCE(cv.by_completion, false),
+          -- a fact, not a verdict: Complete Job acres in rows for this field, or for the whole job when either names no field
+          'completed_acres_in_totals', COALESCE((SELECT trim_scale(sum(cl.acres_left)) FROM completed_left cl
+             WHERE cl.job_id = g.job_id AND (g.field_id IS NULL OR cl.field_id IS NULL OR cl.field_id = g.field_id)), 0),
           'application_service_id', j.application_service_id, 'application_service_name', j.application_service_name,
           'outside_vendor_id', j.outside_vendor_id, 'outside_vendor_name', j.outside_vendor_name)
           ORDER BY g.day, j.job_number, fl.field_name, g.record_id, g.record_field_id)
         FROM judged g JOIN season_job j ON j.id = g.job_id LEFT JOIN public.fields fl ON fl.id = g.field_id
-        LEFT JOIN covered cv ON cv.job_id = g.job_id AND cv.field_id IS NOT DISTINCT FROM g.field_id
        WHERE g.held_reason IS NOT NULL), '[]'::jsonb),
     'blend_only', COALESCE((SELECT jsonb_agg(to_jsonb(b) || jsonb_build_object('acres', trim_scale(b.acres))
           ORDER BY b.application_date, b.record_number, b.field_name, b.field_id) FROM blend b), '[]'::jsonb),
@@ -324,7 +314,7 @@ BEGIN
   WITH load AS (
     SELECT l.id, l.current_revision_id, l.confirmed_at,
            (l.confirmed_at AT TIME ZONE 'America/Chicago')::date AS load_date,
-           l.vehicle_id, v.vehicle_name
+           l.vehicle_id, v.vehicle_name, l.carried_in_gallons
       FROM public.field_loads l
       JOIN public.vehicles v ON v.id = l.vehicle_id
      WHERE (p_from IS NULL OR (l.confirmed_at AT TIME ZONE 'America/Chicago')::date >= p_from)
@@ -342,7 +332,7 @@ BEGIN
            CASE WHEN i.source_customer_supplied THEN '(customer)'
                 WHEN i.source_vendor_id IS NULL THEN 'CRX stock'
                 ELSE COALESCE(vn.name, i.source_vendor_name) END AS sourced_from,
-           bool_or(i.input_amount > 0) OVER (PARTITION BY ld.id) AS load_has_product
+           ld.carried_in_gallons > 0 OR bool_or(i.input_amount > 0) OVER (PARTITION BY ld.id) AS load_has_product
       FROM load ld
       JOIN public.field_load_inputs i ON i.revision_id = ld.current_revision_id
       LEFT JOIN public.products p ON p.id = i.product_id
@@ -352,7 +342,8 @@ BEGIN
     SELECT i.load_id, i.load_date, i.confirmed_at, i.vehicle_id, i.vehicle_name, i.product_id, max(i.product_name) AS product_name,
            i.unit, sum(i.input_amount) AS amount, i.customer_supplied, i.source_vendor_id, max(i.sourced_from) AS sourced_from
       FROM input i
-     -- a line corrected to zero was not in the tank; a load where every line was is still a load, so it stays at zero
+     -- A line corrected to zero was not in the tank. A load where every line was is still a load, so it stays at zero, unless
+     -- the tank held carried-in product: that counts on the load it was mixed in.
      WHERE i.input_amount > 0 OR NOT i.load_has_product
      GROUP BY i.load_id, i.load_date, i.confirmed_at, i.vehicle_id, i.vehicle_name, i.product_id, i.unit, i.customer_supplied, i.source_vendor_id
   )

@@ -42,6 +42,7 @@ export interface SeasonAcresRow extends ServiceOf {
 
 /** A crew pass that is in no total yet, whole, with the reason. */
 export interface HeldPass extends ServiceOf {
+  record_id: string;
   application_date: string;
   job_id: string;
   job_number: string;
@@ -52,12 +53,14 @@ export interface HeldPass extends ServiceOf {
   acres: number;
   reason: 'job_open' | 'being_corrected' | 'possible_repeat' | 'no_field';
   may_repeat: boolean;
-  /** Complete Job acres in the totals are enough for this pass, so it is not missing. */
-  completed_acres_counted: boolean;
+  /** Complete Job acres in the totals for this field, or for the whole job when either names no field. They may be the same acres. */
+  completed_acres_in_totals: number;
 }
 
-/** Acres a filed blend ticket shows on a field with no other record. In no total. */
+/** Acres a filed blend ticket shows that its job does not show for the same field. In no total. */
 export interface BlendOnlyAcres extends ServiceOf {
+  /** may_be_job_acres: the ticket, or acres on its job, name no field, so they may be the same acres. */
+  reason: 'ticket_only' | 'may_be_job_acres';
   record_number: string;
   application_date: string;
   job_number: string | null;
@@ -128,13 +131,13 @@ const isSeasonAcresRow = (r: Loose) =>
 
 const HELD_REASONS = ['job_open', 'being_corrected', 'possible_repeat', 'no_field'];
 const isHeldPass = (r: Loose) =>
-  [r.job_id, r.job_number, r.customer_name].every(isText) && isDay(r.application_date) && isAmount(r.acres) && isService(r)
+  [r.record_id, r.job_id, r.job_number, r.customer_name].every(isText) && isDay(r.application_date) && isAmount(r.acres) && isService(r)
   && [r.field_name, r.note].every(isTextOrNull) && HELD_REASONS.includes(r.reason as string)
-  && typeof r.may_repeat === 'boolean' && typeof r.completed_acres_counted === 'boolean';
+  && typeof r.may_repeat === 'boolean' && isAmount(r.completed_acres_in_totals);
 
 const isBlendOnlyAcres = (r: Loose) =>
   [r.record_number, r.customer_name].every(isText) && isDay(r.application_date) && isAmount(r.acres) && isService(r)
-  && [r.job_number, r.field_name].every(isTextOrNull);
+  && [r.job_number, r.field_name].every(isTextOrNull) && (r.reason === 'ticket_only' || r.reason === 'may_be_job_acres');
 
 const isTotals = (r: Loose) => isAmount(r.acres)
   && listOf(r.totals_by_grower, (g) => isText(g.grower_id) && isText(g.grower_name) && isAmount(g.acres))

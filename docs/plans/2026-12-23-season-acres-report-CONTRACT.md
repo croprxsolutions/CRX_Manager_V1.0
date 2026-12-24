@@ -51,8 +51,12 @@ jobs are left out. Passes the office removed are left out.
   that field on that job. No crew entry: all of it. Crew entries for as much or more: none. So crew plus Complete Job is
   never less than the sprayed acres saved when the job was finished, and a second real pass still counts. (A job finished
   before sprayed acres were billed can still be invoiced on its planned acres; this report shows the sprayed ones.)
-- An old Complete Job record with one total and no acres by field is compared with the whole job's crew acres, and names
-  no field when the job has more than one.
+- A job has one Complete Job record: its status only moves forward (`20260620150000:37`), Complete Job needs `in_progress`
+  (`20270429140000:963`), and only the database functions write these records (`20260714230100:90`). Create Invoice's
+  refusal of two of them guards hand edits.
+- Every Complete Job record names its fields' acres. The older kind that did not was cleared from live on 2026-11-24
+  (`20270301100000:120`). The exception is a job with no fields: its one total is the whole job's, so every counted
+  crew entry on the job is part of it and only the rest counts, with no field.
 - A pass with a note but no field and no acres stays listed at 0 acres, as today.
 
 **2. What is held out (`held`), listed with its acres and a reason, in no total.**
@@ -64,10 +68,11 @@ jobs are left out. Passes the office removed are left out.
 | `possible_repeat` | Finished job; the pass has no office decision and another live pass has the same job, field and day. The same rule the close check uses, so entries that name no field are not repeats of each other. A kept pass counts; the undecided one waits. |
 | `no_field` | Finished job; the entry names no field, and the job has Complete Job acres, so these may be the same ones. |
 
-`completed_acres_counted` is true on a held repeat or no-field entry only when the Complete Job acres in `rows` are enough
-for it: what is left on that field after the counted crew entries, against one pass for each held day (for no-field
-entries, what is left on the whole job). Then it is not missing. Otherwise the page counts it as waiting. A held pass also
-says when it may repeat another one.
+**When the record does not prove the field, service or coverage, the report does not guess.** The acres are listed as not
+counted, with the plain reason, and never dropped. So a held pass says a fact, not a verdict: `completed_acres_in_totals` is
+the Complete Job acres in `rows` for its field (for the whole job when either names no field). When there are some, the page
+lists the pass under "Beside Complete Job acres" and says the acres may already be in the totals; otherwise it is waiting.
+Each held pass also says when it may repeat another one, on screen, in print and in the CSV.
 
 The office cannot keep or remove a pass on a finished older job (`review_field_work_pass` is for tank-stock jobs, and the
 job page locks its entries), so such a repeat stays listed. **Open for Mason**, below.
@@ -96,16 +101,21 @@ are one snapshot. The database returns every counted total and the page prints t
   a box of their own, "Check who pays"; the CSV line says "In no grower total".
 - Waiting acres have no database total to disagree with: the page adds the lines it lists, which are whole millionths.
 
-**6. Blend tickets (`blend_only`).** A filed blend ticket's acres on a field whose job has no crew entry and no Complete
-Job acres for that field (or that has no job) are listed on their own, in no total. A crew entry that names no field does not hide them. A
-ticket with no acres by field shows its own total, unless its job has acres. A ticket whose job was cancelled or deleted
-is listed like one with no job: the filed record still stands. With no job, the outside company is the one on the ticket's
-service. **Open for Mason**, below.
+**6. Blend tickets (`blend_only`).** A filed ticket's acres are listed on their own, in no total, unless its live job shows
+acres for that same field. **Open for Mason**, below. `reason` says what is known:
+- `ticket_only`: the job shows no acres for them, or there is no job.
+- `may_be_job_acres`: the ticket, or acres on its job, name no field, so they may be the same acres.
+
+A ticket whose fields are all at 0 shows its own total with no field, because nothing says which field it is for. A ticket
+on a live job has the job's service and company, even when the job picked none. A cancelled or deleted job is no job here:
+the filed record still stands, with the company of the ticket's own service. Per-field acres are used as filed; a ticket
+total that differs from them is not shown.
 
 **7. Blend report.**
 - `Gal` and `gal` are one line, shown as the product's own stock unit when it matches, else in small letters.
 - A confirmed load whose only products were all corrected to zero stays, with each at 0. In any other load a zero line
-  stays off, as today. A load holding only carried-in product stays off (it counts where it was mixed).
+  stays off, as today. A load holding only carried-in product stays off (it counts where it was mixed), also when
+  a new product on it was corrected to 0.
 - A product, and a vendor, shows its current name on every line, so a rename never shows two names.
 - A load shared by jobs in two seasons still shows in both; the page already says so.
 
@@ -133,11 +143,14 @@ does not come back.
 4. When a job is still open, or a correction is open, then its acres are held with that reason; finishing it moves them in.
 5. When Complete Job has a field with no crew entry, then its acres count; partly logged, only the rest; fully logged, none.
 6. When an entry names no field and Complete Job counts the job, then it is held and nothing doubles. When counted crew
-   entries already used up the Complete Job acres, then a held pass is never called covered. When an old record has one
-   total for two fields, then it never doubles the crew's acres.
+   entries already used up the Complete Job acres, then none are offered beside a held pass. When another field has repeats,
+   then what is said of an entry with no field does not change.
+   When a job with no fields has one total of 33 and the crew named a field for 14, then 33 count, not 47.
 7. When the crew added a field with its own split, then its payers get their shares; with no split, no grower does.
 8. When three growers split 100 acres, then their shares are exact and add up to 100.
-9. When a filed blend ticket is the only record of a field, then it is listed outside the totals; when the job has acres, not.
+9. When a filed blend ticket is the only record of a field, then it is listed outside the totals; when the job has acres for
+   that field, not. When the ticket or its job names no field, then it is listed as "may be the job's acres". When its live
+   job picked no service, then it has none.
 10. When totals are added up, then by service = every counted line, and by grower + check-who-pays = the same number. When one service was
     flown by two outside companies, then each has its own total and growers. When nobody is known to pay for a crew-added
     field, then its acres are in the report total and `payer_not_known`, in no grower's. Adding up the lines gives every total.
@@ -171,4 +184,17 @@ local app: totals, held list, blend list, print and CSV.
    entry per service and company, and the page now prints the database's totals. The same check on the other lists found
    that a blend ticket with no job left out its service's outside company; fixed too. Growers were already kept apart by id.
 
-Sol has not read this yet.
+**Codex Luna, round 2 (2026-12-24, head `67c3492776`): 1 LOW, fixed.** With only waiting acres, the screen left out the zero
+total that print and the CSV had. All three now show the report total.
+
+**Codex Sol, round 1 (2026-12-24, head `67c3492776`, advisory): no BLOCKER or HIGH, 6 MED, 5 LOW.** Nine fixed, two refuted.
+
+- *1, 3, 5, coverage, field and service inferred:* fixed by the one rule above; the coverage calculation is gone.
+- *2, two sprayed completion records:* cannot occur; the lines are in rule 1. Nothing was built for it.
+- *4, an old completion with one total hides a ticket:* that record cannot exist any more; the line is in rule 1. The special
+  handling of such records was removed, and a ticket is now hidden only by acres on its own field.
+- *6, a load holding only carried-in product shown at zero:* fixed; it stays off.
+- *7, 8, CSV and print:* fixed. Each CSV line has its record number, exact acres and repeat mark; screen and print list
+  each pass that may be a repeat.
+- *9, 10, 11:* fixed. The blend retry test fails only the blend read, the smoke reads keys and not note text, and the print
+  copy has ids of its own.

@@ -88,7 +88,8 @@ BEGIN
   INSERT INTO public.job_applied_record_fields (application_record_id, field_id, applied_acres) VALUES (v_rec, v_f_shared, 40);
   INSERT INTO public.job_applied_records (job_id, application_date, created_by)
     VALUES (v_job, (now() AT TIME ZONE 'America/Chicago')::date, v_admin) RETURNING id INTO v_rec;
-  INSERT INTO public.job_applied_record_fields (application_record_id, field_id, applied_acres) VALUES (v_rec, v_f_solo, 10);
+  -- the note reads like a cost key on purpose: only real keys may fail the check below
+  INSERT INTO public.job_applied_record_fields (application_record_id, field_id, applied_acres, extra_field_note) VALUES (v_rec, v_f_solo, 10, 'Cost": approved');
 
   -- 0: open work is held, whole, and counted nowhere.
   SET LOCAL ROLE authenticated;
@@ -131,8 +132,14 @@ BEGIN
     IF jsonb_typeof(v_blend -> 'rows') IS DISTINCT FROM 'array' THEN
       v_fails := v_fails || format(' (A) %s: the blend report returned no rows list;', v_label);
     END IF;
-    SELECT count(*) INTO v_money_keys
-      FROM regexp_matches(v_r::text || v_blend::text, '"[^"]*(?:cost|price|margin|profit|commission)[^"]*":', 'gi');
+    WITH RECURSIVE part(key, value) AS (
+      SELECT ''::text, v_r || jsonb_build_object('blend_report', v_blend)
+      UNION ALL
+      SELECT n.key, n.value FROM part p CROSS JOIN LATERAL (
+        SELECT o.key, o.value FROM jsonb_each(CASE WHEN jsonb_typeof(p.value) = 'object' THEN p.value ELSE '{}'::jsonb END) o
+        UNION ALL
+        SELECT '', a.value FROM jsonb_array_elements(CASE WHEN jsonb_typeof(p.value) = 'array' THEN p.value ELSE '[]'::jsonb END) a) n)
+    SELECT count(*) INTO v_money_keys FROM part WHERE part.key ~* '(cost|price|margin|profit|commission)';
     IF v_money_keys <> 0 THEN
       v_fails := v_fails || format(' (A) %s: %s response keys name a cost, price, margin or profit;', v_label, v_money_keys);
     END IF;

@@ -3,7 +3,7 @@ import { AlertTriangle, Sprout } from 'lucide-react';
 import Dropdown from '../ui/Dropdown';
 import SectionCard from '../ui/SectionCard';
 import { useLoad } from '../../hooks/useLoad';
-import { leftOutCsv, leftOutGroups, missingAcres, type LeftOutGroup } from '../../lib/fieldSeasonLeftOut';
+import { entriesOf, leftOutCsv, leftOutGroups, type LeftOutGroup } from '../../lib/fieldSeasonLeftOut';
 import { loadSeasonAcresReport, NO_TOTALS, type SeasonAcresRow, type ServiceOf } from '../../lib/fieldSeasonReportsApi';
 import {
   acresText, exactAcres, fieldText, groupAcres, reportDate, seasonAcresColumns, serviceKey, serviceText, tankProductsText, totalAcresText,
@@ -35,9 +35,9 @@ interface TotalLine {
   acres: number;
 }
 
-function TotalsList({ title, help, totals }: { title: string; help?: string; totals: TotalLine[] }) {
+function TotalsList({ idPrefix, title, help, totals }: { idPrefix: string; title: string; help?: string; totals: TotalLine[] }) {
   return (
-    <SectionCard id={`acres-${title.toLowerCase().replaceAll(' ', '-')}`} icon={<Sprout className="h-5 w-5" />} title={title}>
+    <SectionCard id={`${idPrefix}acres-${title.toLowerCase().replaceAll(' ', '-')}`} icon={<Sprout className="h-5 w-5" />} title={title}>
       {help && <p className="px-4 pt-4 text-sm text-secondary sm:px-5">{help}</p>}
       <dl className="divide-y divide-gray-100 px-4 py-2 text-sm sm:px-5">
         {totals.map((t) => (
@@ -51,12 +51,16 @@ function TotalsList({ title, help, totals }: { title: string; help?: string; tot
   );
 }
 
-function NotInTotals({ groups }: { groups: LeftOutGroup[] }) {
-  const missing = missingAcres(groups);
+function NotInTotals({ idPrefix, groups }: { idPrefix: string; groups: LeftOutGroup[] }) {
+  const missing = entriesOf(groups, false);
+  const maybe = entriesOf(groups, true);
   return (
-    <SectionCard id="acres-not-in-totals" icon={<AlertTriangle className="h-5 w-5" />} title="Not in the totals">
+    <SectionCard id={`${idPrefix}acres-not-in-totals`} icon={<AlertTriangle className="h-5 w-5" />} title="Not in the totals">
       <div className="space-y-4 p-4 text-sm text-nav-dark sm:p-5">
-        <p className="font-semibold">{missing.length > 0 ? `${totalAcresText(missing)} acres are waiting and are not in the totals.` : 'No acres are waiting.'}</p>
+        <div className="font-semibold">
+          {missing.length > 0 && <p>{totalAcresText(missing)} acres are waiting and are not in the totals.</p>}
+          {maybe.length > 0 && <p>{totalAcresText(maybe)} acres may already be in the totals another way. The records do not say.</p>}
+        </div>
         {groups.map((group) => (
           <div key={group.title}>
             <div className="flex items-baseline justify-between gap-4">
@@ -142,15 +146,15 @@ export default function FieldSeasonAcresReport({ season, seasonPicker, picked, o
       phoneRow={phoneRow}
       summary={`${acresText(totals.acres)} acres on ${rows.length} ${rows.length === 1 ? 'line' : 'lines'}`}
       scope={`Season ${season} · ${service?.label ?? 'All services'}`}
-      leftOut={leftOut.length > 0 && <NotInTotals groups={leftOut} />}
-      totals={
+      leftOut={leftOut.length > 0 ? (idPrefix) => <NotInTotals idPrefix={idPrefix} groups={leftOut} /> : undefined}
+      totals={(idPrefix) => (
         <div className="grid gap-4 lg:grid-cols-2 print:grid-cols-2">
-          <TotalsList title="Acres by service" totals={serviceTotals} />
-          {growerTotals.length > 0 && <TotalsList title="Acres by grower" totals={growerTotals} />}
-          {payerNotKnown.length > 0 && <TotalsList title="Check who pays" totals={payerNotKnown}
+          <TotalsList idPrefix={idPrefix} title="Acres by service" totals={[...serviceTotals, { key: 'report', label: 'Report total', acres: totals.acres }]} />
+          {growerTotals.length > 0 && <TotalsList idPrefix={idPrefix} title="Acres by grower" totals={growerTotals} />}
+          {payerNotKnown.length > 0 && <TotalsList idPrefix={idPrefix} title="Check who pays" totals={payerNotKnown}
             help="These acres are in the service totals and the report total, and in no grower's total." />}
         </div>
-      }
+      )}
       notes={NOTES}
       empty={service ? { title: 'No finished acres for this service in this season', description: 'Pick another season, or All services.' } : EMPTY}
       csvExtraLines={[

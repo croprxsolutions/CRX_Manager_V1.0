@@ -56,7 +56,7 @@ export interface AcresTotal<T> {
 }
 
 /** Enough of a record's id to tell two alike apart. A load's starts with the 6-character tank code the crew sees. */
-const shortId = (id: string) => id.slice(0, 8).toUpperCase();
+export const shortId = (id: string) => id.slice(0, 8).toUpperCase();
 
 /** Adds something to the labels that more than one group has. */
 const tellApart = <T>(totals: AcresTotal<T>[], extra: (total: AcresTotal<T>) => string) =>
@@ -112,13 +112,16 @@ export const seasonAcresColumns: ReportColumn<SeasonAcresRow>[] = [
   { key: 'grower', header: 'Grower', text: (r) => r.grower_name },
   { key: 'field', header: 'Field', text: fieldText },
   { key: 'acres', header: 'Acres', text: (r) => acresText(r.acres), csv: (r) => exactAcres(r.acres), right: true },
-  { key: 'pass', header: 'Pass', text: (r) => shortId(r.record_id), csvOnly: true },
+  { key: 'pass', header: 'Pass or record', text: (r) => shortId(r.record_id), csvOnly: true },
   { key: 'products', header: 'Products in tank (whole pass)', text: tankProductsText },
   { key: 'service', header: 'Service', text: serviceText },
   { key: 'billed', header: 'Billed by CRX', text: (r) => (r.billed_by_crx ? 'Yes' : 'No') },
   // Filled only under the lines, so adding up a column never mixes lines with totals or with acres that were not counted.
   { key: 'total', header: 'Total acres', text: () => '', csvOnly: true },
   { key: 'missing', header: 'Acres not counted', text: () => '', csvOnly: true },
+  { key: 'maybe', header: 'Acres that may already be counted', text: () => '', csvOnly: true },
+  { key: 'repeat', header: 'May repeat another pass', text: () => '', csvOnly: true },
+  { key: 'completed', header: 'Complete Job acres in totals beside it', text: () => '', csvOnly: true },
 ];
 
 export const blendColumns: ReportColumn<BlendReportRow>[] = [

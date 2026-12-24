@@ -6,7 +6,8 @@ export interface QuotePriceForLine {
   quote_id: string;
   quote_number: string;
   quote_item_id: string;
-  price_cents: number | null;
+  /** Never null: every answer, comparable or not, carries the sent price in whole cents. */
+  price_cents: number;
   unit_size: string | null;
   comparable: boolean;
   /** Why the line is not compared: null whenever comparable is true. */
@@ -29,6 +30,15 @@ export interface QuotePriceComparison {
  * non-negative whole cents surviving cents -> dollars -> cents exactly in JavaScript (Sol r1: 7,036,874,417,766,401
  * cents prints a neighbouring cent once divided by 100).
  */
+/**
+ * The RPC reply as it arrives: NULL is the real answer "no presented quote" (no note); anything else must pass
+ * parseQuotePriceForLine. Screens call this, not parseQuotePriceForLine, on get_quote_price_for_line's data.
+ */
+export function parseQuotePriceAnswer(data: unknown): QuotePriceForLine | null {
+  return data === null ? null : parseQuotePriceForLine(data);
+}
+
+/** One non-NULL answer; a NULL reply is handled first by parseQuotePriceAnswer (here it is malformed). */
 export function parseQuotePriceForLine(value: unknown): QuotePriceForLine {
   const v = value as Record<string, unknown>;
   const cents = v?.price_cents;
@@ -55,11 +65,11 @@ function assertCents(value: number, label: string): void {
  */
 export function compareToQuote(chargedCents: number, quote: QuotePriceForLine | null): QuotePriceComparison {
   assertCents(chargedCents, 'chargedCents');
-  const comparable = !!quote && quote.comparable && quote.price_cents !== null;
+  const comparable = !!quote && quote.comparable;
   if (!quote || !comparable) {
     return { mismatch: false, comparable: false, quotedCents: quote?.price_cents ?? null, chargedCents, diffCents: 0, quoteNumber: quote?.quote_number ?? null };
   }
-  const quotedCents = quote.price_cents as number;
+  const quotedCents = quote.price_cents;
   assertCents(quotedCents, 'quote price_cents');
   assertCents(chargedCents - quotedCents, 'the difference');
   return {

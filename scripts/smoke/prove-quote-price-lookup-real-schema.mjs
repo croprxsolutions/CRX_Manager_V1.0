@@ -502,9 +502,10 @@ function main() {
   const P35 = product('p35');
   const q34 = quote('q34', P34, 10);
   const swapSent = resave(q34.q, P35, 10, 'p34-swap');
-  const swapSentRow = scalar(`SELECT product_id = '${P35}' FROM public.quote_items WHERE id = '${q34.item}';`);
+  const swapSentRow = scalar(`SELECT COALESCE((SELECT product_id::text FROM public.quote_items WHERE id = '${q34.item}'), 'gone')
+    || ' / lines of P35: ' || (SELECT count(*) FROM public.quote_items WHERE quote_id = '${q34.q}' AND product_id = '${P35}');`);
   const swapAccepted = resave(conv.q, P35, 8.5, 'p13-swap');
-  console.log(`[probe] save_quote product swap on a SENT quote: ${swapSent.status === 0 ? 'allowed' : `refused (${err(swapSent)})`}, same line id now P35: ${swapSentRow}`);
+  console.log(`[probe] save_quote product swap on a SENT quote: ${swapSent.status === 0 ? 'allowed' : `refused (${err(swapSent)})`}, old line id now: ${swapSentRow === 'gone' ? swapSentRow : swapSentRow.replace(P35, 'P35').replace(P34, 'P34')}`);
   console.log(`[probe] save_quote product swap on an ACCEPTED (converted) quote: ${swapAccepted.status === 0 ? 'allowed' : `refused (${err(swapAccepted)})`}`);
 
   if (SOFT && failures) {

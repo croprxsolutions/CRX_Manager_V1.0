@@ -16,11 +16,13 @@
 --      case, or _unit_matches_stock_unit says so (e.g. Unit and Ea). A blank unit never matches anything here: each
 --      caller first replaces a blank unit with the product's stock unit (also through (1)).
 --   3. _quote_price_for_line_20270502(customer, product, unit_size text, quote_item_id uuid DEFAULT NULL): the helper.
---      a. A quote line of THIS customer's quote for THIS product (any status or expiry): that quote is the only
---         baseline (R36: a line made from a quote line compares to it; convert marks its quote 'accepted'). The answer
---         is that line as sent, or NULL (the quote is deleted, never sent, last sent to another customer, or its
---         snapshot does not carry that line id, e.g. frozen before 20261027). Never another quote of the customer.
---      b. No quote line, an unknown one, or one of another customer or another product (ignored, never an error):
+--      a. A quote line of one of THIS customer's quotes (any status or expiry), found as a live row or in that quote's
+--         latest sent snapshot, whatever its live product (M-1): that quote is the only baseline (R36: a line made
+--         from a quote line compares to it; convert marks its quote 'accepted'). The answer is that line as sent when
+--         it was sent as the product asked, else NULL (the quote is deleted, never sent, last sent to another
+--         customer, its snapshot does not carry that line id, e.g. frozen before 20261027, or carries it as another
+--         product). Never another quote of the customer.
+--      b. No quote line, an unknown one, or one of another customer's quote (ignored, never an error):
 --         the newest presented quote of this customer for this product (status sent or revised, expires_at on or
 --         after today in Chicago, not deleted), newest by its latest sent version's sent_at (quote_versions, which no
 --         client can update; not the header's writable quotes.sent_at), then created_at, then id. So a customer id
@@ -153,9 +155,19 @@ AS $function$
   ), sale AS (
     SELECT COALESCE(public._quote_unit_text_20270502(p_unit_size), (SELECT stock FROM product)) AS unit
   ), anchor AS (
-    -- Path a (Sol r1 MED :182): a quote line of THIS customer for THIS product makes its quote the only baseline.
+    -- Path a (Sol r1 MED :182, M-1): a quote line of one of THIS customer's quotes makes that quote the only baseline,
+    -- whatever the line's live product: found as a live row, or in the quote's latest sent snapshot. The answer then
+    -- comes only from that snapshot's line, so only for the product the line was sent as.
     SELECT oq.quote_id FROM public.quote_items oq JOIN public.quotes aq ON aq.id = oq.quote_id
-     WHERE oq.id = p_quote_item_id AND aq.customer_id = p_customer_id AND oq.product_id = p_product_id
+     WHERE oq.id = p_quote_item_id AND aq.customer_id = p_customer_id
+    UNION
+    SELECT sq.id FROM public.quotes sq
+     CROSS JOIN LATERAL (SELECT sv.snapshot_data FROM public.quote_versions sv WHERE sv.quote_id = sq.id
+                          ORDER BY sv.version_number DESC LIMIT 1) sv
+     CROSS JOIN LATERAL jsonb_array_elements(COALESCE(sv.snapshot_data -> 'sections', '[]'::jsonb)) ss(section)
+     CROSS JOIN LATERAL jsonb_array_elements(COALESCE(ss.section -> 'items', '[]'::jsonb)) si(item)
+     WHERE p_quote_item_id IS NOT NULL AND sq.customer_id = p_customer_id
+       AND si.item ->> 'quote_item_id' = p_quote_item_id::text
   ), sent AS (
     -- This customer's quotes (not deleted), each as its latest sent version's lines for this product.
     SELECT q.id AS quote_id, q.quote_number, q.status, q.expires_at, v.sent_at AS version_sent_at, q.created_at,

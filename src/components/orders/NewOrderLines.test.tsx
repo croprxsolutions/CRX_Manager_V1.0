@@ -17,7 +17,7 @@ const LINES = [
   line({ _key: 'k3', product_id: 'p3', product_name: LONG, total_price: 1185, profit: 255 }),
 ];
 const PRODUCTS: Record<string, Partial<Product>> = {
-  p1: { manufacturer: 'ZZ Maker (fake)' }, p2: { manufacturer: 'ZZ Maker (fake)' }, p3: { manufacturer: '  ' },
+  p1: { manufacturer: 'ZZ Maker (fake)', inventory_unit: 'gal' }, p2: { manufacturer: 'ZZ Maker (fake)' }, p3: { manufacturer: '  ' },
 };
 
 let width = 1280;

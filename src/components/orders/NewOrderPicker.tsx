@@ -2,7 +2,7 @@ import { useMemo, useRef, useState } from 'react';
 import Button from '../ui/Button';
 import ProductPickerModal from '../products/ProductPickerModal';
 import { formatUSD } from '../../lib/money';
-import { getQuoteTierPrice } from '../../lib/quoteCalc';
+import { getQuoteTierPrice, isTierPriceMissing } from '../../lib/quoteCalc';
 import type { Product } from '../../types';
 
 const IDLE_STATUS = 'Picking a product that is already on the order adds a second line and says so here.';
@@ -86,7 +86,9 @@ export default function NewOrderPicker({ open, products, lines, totalDollars, pr
         const stock = stockFor(p.id);
         return (
           <span className="flex flex-wrap items-center gap-x-3 gap-y-1">
-            {totalDollars !== null && <span className="tabular-nums text-crx-green">Tier {tier} {formatUSD(getQuoteTierPrice(p, tier))}</span>}
+            {totalDollars !== null && (isTierPriceMissing(p, tier)
+              ? <span className="text-amber-800">No tier price</span>
+              : <span className="tabular-nums text-crx-green">Tier {tier} {formatUSD(getQuoteTierPrice(p, tier))}</span>)}
             {stock !== undefined && <span className="tabular-nums">{stock.toLocaleString()} in stock</span>}
             {booking && <span className={`${tagClass} bg-sky-50 text-sky-800`}>On booking {booking}</span>}
             {line > 0 && <span className={`${tagClass} bg-gray-100 text-nav-dark`}>On order · line {line}</span>}

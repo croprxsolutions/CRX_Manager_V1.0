@@ -27,7 +27,15 @@ interface Props {
   disabled?: boolean;
   /** T1.6 (New Order): the quote is the line's open booking; "Create order from Q-… ↗" comes first and the wording says booking. */
   onDraw?: () => void;
+  /**
+   * T1.6 (New Order): told every message this note shows or clears, also when the answer arrives after the note itself
+   * is gone (the fresh answer leaves the line no note), so the page can keep showing it in the note's place.
+   */
+  onMessage?: (message: QuoteNoteMessage | null) => void;
 }
+
+/** A Use press's message, for the price it was shown for. */
+export interface QuoteNoteMessage { text: string; forCents: number | null }
 
 const CHANGED = 'The quote changed. Check the new price.';
 const FAILED = "Couldn't check the quote. Try again.";
@@ -38,7 +46,7 @@ const FAILED = "Couldn't check the quote. Try again.";
  * lookup again and applies the price only when the fresh answer still quotes exactly that price (R74): the note may
  * be an answer from earlier, the price applied never is.
  */
-export default function QuotePriceNote({ quote, chargedCents, productName, lineKey, recheck, onUse, className = '', disabled = false, onDraw }: Props) {
+export default function QuotePriceNote({ quote, chargedCents, productName, lineKey, recheck, onUse, className = '', disabled = false, onDraw, onMessage }: Props) {
   const [busy, setBusy] = useState(false);
   // The message belongs to the price it was shown for: a new price on the line clears it.
   const [message, setMessage] = useState<{ text: string; forCents: number | null; forKey: string } | null>(null);
@@ -47,27 +55,34 @@ export default function QuotePriceNote({ quote, chargedCents, productName, lineK
   // The line as it is now, for the answer to a press: its write goes through the page's newest onUse (I1).
   // Updated before paint, so no frame sees the old line's key or handler.
   // Any change of the line or its price after a press cancels that press, even if it later changes back (item 3).
-  const latest = useRef({ lineKey, chargedCents, onUse, disabled });
+  const latest = useRef({ lineKey, chargedCents, onUse, disabled, onMessage });
   const press = useRef(0);
   useLayoutEffect(() => {
     if (latest.current.lineKey !== lineKey || latest.current.chargedCents !== chargedCents) press.current += 1;
-    latest.current = { lineKey, chargedCents, onUse, disabled };
+    latest.current = { lineKey, chargedCents, onUse, disabled, onMessage };
   });
 
   async function use(pressed: number) {
     const at = { lineKey, chargedCents, id: ++press.current };
+    // Shown here while the note is on screen; the page's onMessage hears it too, even once the note is gone.
+    const say = (text: string | null) => {
+      if (mounted.current) setMessage(text === null ? null : { text, forCents: at.chargedCents, forKey: at.lineKey });
+      latest.current.onMessage?.(text === null ? null : { text, forCents: at.chargedCents });
+    };
     setBusy(true);
-    setMessage(null);
+    say(null);
     try {
       const fresh = await recheck();
       // Another line, a price typed meanwhile, or a price field no longer editable (saving, price later): the answer
       // is dropped; that line's note comes from its own lookup.
-      if (fresh === undefined || !mounted.current || latest.current.disabled || press.current !== at.id) return;
-      const apply = latest.current.onUse;
-      if (fresh?.comparable && fresh.price_cents === pressed) apply(pressed);
-      else setMessage({ text: CHANGED, forCents: at.chargedCents, forKey: at.lineKey });
+      if (fresh === undefined || latest.current.disabled || press.current !== at.id) return;
+      const applies = fresh?.comparable && fresh.price_cents === pressed;
+      // A note gone before its answer applies nothing; only a page that listens still hears "changed" (T1.6).
+      if (!mounted.current) { if (!applies) say(CHANGED); return; }
+      if (applies) latest.current.onUse(pressed);
+      else say(CHANGED);
     } catch {
-      if (mounted.current && press.current === at.id) setMessage({ text: FAILED, forCents: at.chargedCents, forKey: at.lineKey });
+      if (press.current === at.id) say(FAILED);
     } finally {
       if (mounted.current) setBusy(false);
     }

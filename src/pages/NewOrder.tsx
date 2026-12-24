@@ -61,18 +61,18 @@ import { localToday } from '../lib/dateUtils';
 import CustomerSearchPicker, { CUSTOMER_SEARCH_SELECT, type CustomerSearchResult } from '../components/customers/CustomerSearchPicker';
 import { fetchAllRows } from '../lib/pagedRead';
 import { fetchOpenBookings, type OpenBooking } from '../lib/openBookings';
-import { bookingForProduct, openBookingDraw } from '../lib/bookingLines';
-import BookingLineNotice from '../components/orders/BookingLineNotice';
+import { bookingForProduct } from '../lib/bookingLines';
+import { useLineNotices } from '../components/orders/useLineNotices';
+import { useReturnTick } from '../hooks/useReturnTick';
 import { validateInventoryPositionShape } from '../lib/inventoryPositionValidator';
 import { exactRound2, getQuoteTierPrice, isTierPriceMissing, pricedLine } from '../lib/quoteCalc';
 import { inventoryPositionByProduct } from '../lib/inventoryPositionLookup';
 import { PRODUCT_COLUMNS, withAdminCosts } from '../lib/costFields';
 import type { Product, Customer, InventoryPositionRow } from '../types';
 import { toSentryError } from '../lib/sentryError';
-import QuotePriceNote from '../components/pricing/QuotePriceNote';
 import { useQuotePrices } from '../hooks/useQuotePrices';
 import { compareToQuote } from '../lib/quotePriceMismatch';
-import { lineCents, quoteNoteKind } from '../lib/quotePriceScreens';
+import { lineCents } from '../lib/quotePriceScreens';
 
 // The order prices from the chosen customer's tier, so the picker reads it with the row.
 const ORDER_CUSTOMER_SELECT = `${CUSTOMER_SEARCH_SELECT}, assigned_tier, assigned_sales_rep`;
@@ -480,6 +480,7 @@ export default function NewOrder() {
   const selectedProductKey = [...new Set(items.map((item) => item.product_id).filter(Boolean))]
     .sort()
     .join(',');
+  const returnTick = useReturnTick(); // Coming back to this tab checks again (T1.6: a booking ordered in another tab).
   useEffect(() => {
     if (!customerId || !selectedProductKey) {
       setDuplicateProductNames([]);
@@ -529,7 +530,7 @@ export default function NewOrder() {
       cancelled = true;
       window.clearTimeout(timer);
     };
-  }, [customerId, products, selectedProductKey]);
+  }, [customerId, products, selectedProductKey, returnTick]);
 
   // Removing the last line starts the list over (T1.6): the empty state shows and a wrong first pick is never stuck.
   // From the latest list, so a Use answer in the same batch is kept (R2-2).
@@ -590,7 +591,8 @@ export default function NewOrder() {
     const key = at >= 0 ? items[at]._key : makeEmptyItem()._key;
     setItems((prev) => {
       const slot = prev.findIndex((item) => !item.product_id);
-      const line = recalcItem({ ...(slot >= 0 ? prev[slot] : makeEmptyItem()), _key: key, product_id: product.id, product_name: product.product_name,
+      // The hidden starting line gives only its key: nothing typed into it before a product carries over (r1 MED).
+      const line = recalcItem({ ...makeEmptyItem(), _key: key, product_id: product.id, product_name: product.product_name,
         price_override: null, unit_cost: product.current_cost || 0, unit_size: product.unit_size || null }, customerTier);
       return slot >= 0 ? prev.map((item, n) => (n === slot ? line : item)) : [...prev, line];
     });
@@ -1056,26 +1058,7 @@ export default function NewOrder() {
   // The booking a product's line is on, by one rule for the line's notice and the picker's tag (the newest line's unit).
   const bookingForLine = (productId: string, unitSize = pickedItems.filter((i) => i.product_id === productId).pop()?.unit_size ?? null) =>
     bookingForProduct(openBookings, productId, quoteFor({ productId, unitSize })?.quote_id);
-  // One notice per line (T1.6): T1.4's quote note when it shows (with Draw first when that quote is the line's booking),
-  // else the blue booking notice. The id goes on the line's Quantity and Price boxes.
-  const noticeFor = (item: LocalItem) => {
-    const quote = quoteFor({ productId: item.product_id, unitSize: item.unit_size });
-    const chargedCents = lineCents(item.price_per_unit);
-    const kind = quoteNoteKind(quote, chargedCents);
-    const booking = bookingForLine(item.product_id, item.unit_size);
-    const id = `order-line-notice-${item._key}`;
-    // R67: the grey "different unit" note carries no action, so a booked line shows the blue notice with Draw instead.
-    if (kind === 'none' || (kind === 'grey' && booking)) return booking ? { id, node: <BookingLineNotice booking={booking} productName={item.product_name} /> } : null;
-    const onDraw = booking && kind === 'amber' && booking.id === quote?.quote_id ? () => openBookingDraw(booking.id) : undefined;
-    const node = (
-      <QuotePriceNote quote={quote}
-        chargedCents={chargedCents} productName={item.product_name}
-        lineKey={JSON.stringify([customerId, item._key, item.product_id, item.unit_size, priceLater])}
-        recheck={() => recheckQuote({ productId: item.product_id, unitSize: item.unit_size })}
-        onUse={(cents) => typePrice(item, cents / 100)} disabled={saving || priceLater} onDraw={onDraw} />
-    );
-    return { id, node };
-  };
+  const lineNotices = useLineNotices({ lines: pickedItems, quoteFor, recheck: recheckQuote, bookingFor: bookingForLine, customerId, priceLater, saving, typePrice, removeItem, onCreate: handleSave });
   // Order totals
   const validItems = items.filter((i) => i.product_id && i.quantity > 0);
   // Summed in whole cents: each line is already exact to the cent.
@@ -1152,7 +1135,7 @@ export default function NewOrder() {
             </div>
           )}
           {!isPhone && (
-            <OrderCreateBar placement="inline" totalDollars={createBarTotal} priceLater={priceLater} saving={saving} onCreate={handleSave} pendingPrevious={showPrevious} onFinishPrevious={handleFinishPrevious} quoteNote={quoteNote} productCount={pickedItems.length} profitDollars={isAdmin ? orderProfit : undefined} />
+            <OrderCreateBar placement="inline" totalDollars={createBarTotal} priceLater={priceLater} saving={saving} onCreate={lineNotices.createPress} pendingPrevious={showPrevious} onFinishPrevious={handleFinishPrevious} quoteNote={quoteNote} productCount={validItems.length} unorderedCount={pickedItems.length - validItems.length} openedNote={lineNotices.barNote} profitDollars={isAdmin ? orderProfit : undefined} />
           )}
         </div>
       </div>
@@ -1374,7 +1357,7 @@ export default function NewOrder() {
               stockFor={(productId) => inventoryByProduct[productId]?.available}
               tierPriceFor={(item) => { const prod = productFor(item.product_id); return prod ? getTierPrice(prod, customerTier) : 0; }}
               tierWarningFor={tierWarningFor}
-              noticeFor={noticeFor}
+              noticeFor={lineNotices.noticeFor}
               isAdmin={isAdmin}
               isFieldStaff={isFieldStaff}
               priceLater={priceLater}
@@ -1433,9 +1416,10 @@ export default function NewOrder() {
         onClose={closePicker}
       />
 
+      {lineNotices.confirm}
       {isPhone && previousNotice(false)}
       {isPhone && (
-        <OrderCreateBar placement="bottom" totalDollars={createBarTotal} priceLater={priceLater} saving={saving} onCreate={handleSave} pendingPrevious={showPrevious} onFinishPrevious={handleFinishPrevious} quoteNote={quoteNote} productCount={pickedItems.length} profitDollars={isAdmin ? orderProfit : undefined} />
+        <OrderCreateBar placement="bottom" totalDollars={createBarTotal} priceLater={priceLater} saving={saving} onCreate={lineNotices.createPress} pendingPrevious={showPrevious} onFinishPrevious={handleFinishPrevious} quoteNote={quoteNote} productCount={validItems.length} unorderedCount={pickedItems.length - validItems.length} openedNote={lineNotices.barNote} profitDollars={isAdmin ? orderProfit : undefined} />
       )}
     </div>
   );

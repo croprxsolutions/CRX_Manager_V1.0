@@ -953,11 +953,11 @@ async function cases(x) {
     `${none} | ${gone} | ${more} then ${usageOf(J)} | ${wBilled} ${wGone}`);
   });
   part('G7', () => {
-  // A tank corrected to an amount too large to be real, on a product billed as sprayed, beside one that is billed as planned.
+  // A tank corrected to an amount too large to be real, on a product billed as sprayed: too many gallons to print, then too many dollars as well.
   const { product, J } = oneProduct({ split: HALF }); const { load } = spray(J, [10], { inputs: [{ product, amount: 12, line: J.lines[0] }] }); decide(J, product, 'actual'); make(J);
-  const fix = startFix(J); fixTank(J, load, product, 200000000000); const u = look(J).set.usage; const seen = `${u.changed} ${u.payers.map((y) => `${y.name.slice(5, 7)} ${y.difference_cents}`).join() || 'no credit shown'}, ${u.unknown.map((e) => `${e.product_id === product ? 'named' : 'OTHER'} ${e.why}`).join() || 'NOT NAMED'}`;
-  fixTank(J, load, product, 12); finishFix(J, fix);
-  same('G7', 'A billed product corrected to an amount too large to work out is named as one that cannot be compared; no false credit is shown; put right, the note is gone', 'true no credit shown, named too_large | no note', `${seen} | ${usageOf(J)}`);
+  const shown = (amount) => { fixTank(J, load, product, amount); const u = look(J).set.usage; return `${u.changed} ${u.payers.map((y) => `${y.name.slice(5, 7)} ${y.difference_cents}`).join() || 'no cents shown'}, ${u.unknown.map((e) => `${e.product_id === product ? 'named' : 'OTHER'} ${e.why}`).join() || 'NOT NAMED'}`; };
+  const fix = startFix(J); const seen = [200000000000, 2000000000000].map(shown).join(' ; '); fixTank(J, load, product, 12); finishFix(J, fix);
+  same('G7', 'A billed product corrected to an amount too large to work out is named as one that cannot be compared; no false credit or charge is shown; put right, the note is gone', 'true no cents shown, named too_large ; true no cents shown, named too_large | no note', `${seen} | ${usageOf(J)}`);
   });
   part('N5', () => {
   // A rep's set where an admin gave one payer's invoice to another rep and then voided it.

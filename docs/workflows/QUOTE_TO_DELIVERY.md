@@ -69,7 +69,7 @@ therefore fails earlier and with a clearer error, while the trigger remains auth
 - **expired**: Past the `expires_at` date.
 - **cancelled**: Quote was cancelled before fulfillment. It is terminal and reachable from `draft`, `sent`, and `revised`.
 
-The dashboard counts all three labels together as **sent**. The stored value stays `sent` for order and draw actions. The quote's **Create order** button opens the picker titled "Create order from Q-…" (`draw_down_quote`): the rep ticks lines and types quantities, and what is not ordered stays on the booking. For an admin, the quote's menu also has "Convert whole booking" (`convert_quote_to_order`: every line, Maybe included). The Quotes list row action is "Draw whole booking"; New Order's open-booking notice offers "Create order from Q-…", which opens the same picker; a clean draft's one-step "Book and draw all" sends it and draws the whole booking.
+The dashboard counts all three labels together as **sent**. The stored value stays `sent` for order and draw actions. The quote's **Create order** button opens the picker titled "Create order from Q-…" (`draw_down_quote`): the rep ticks lines and types quantities, and what is not ordered stays on the booking. For an admin, the quote's menu also has "Convert whole booking" (`convert_quote_to_order`: every line, Maybe included). The Quotes list row action "Draw whole booking" (the same RPC) is also for admins only on the screen; New Order's open-booking notice offers "Create order from Q-…", which opens the same picker; a clean draft's one-step "Book and draw all" sends it and draws the whole booking.
 
 ### Key RPC
 - `save_quote()` — atomic save of header + sections + items in one transaction

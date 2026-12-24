@@ -78,11 +78,12 @@ interface QuoteRow extends Pick<Quote, 'id' | 'quote_number' | 'customer_id' | '
   product_names: string;
 }
 
-// Today's row actions and conditions: Draw whole booking only for sent and revised.
+// Today's row actions and conditions: Draw whole booking only for sent and revised, and only when the page passes
+// onConvert (admins only, the same rule as "Convert whole booking" on the quote).
 // A component (not an inline items list) so the handlers stay event props, never render-time calls.
-function RowMenu({ row, onConvert, onDuplicate }: { row: QuoteRow; onConvert: (row: QuoteRow) => void; onDuplicate: (id: string) => void }) {
+function RowMenu({ row, onConvert, onDuplicate }: { row: QuoteRow; onConvert?: (row: QuoteRow) => void; onDuplicate: (id: string) => void }) {
   const items: ActionMenuItem[] = [
-    ...(row.status === 'sent' || row.status === 'revised'
+    ...(onConvert && (row.status === 'sent' || row.status === 'revised')
       ? [{ id: 'convert', label: 'Draw whole booking', icon: <PackageCheck className="w-4 h-4" />, onAction: () => onConvert(row) }]
       : []),
     { id: 'duplicate', label: 'Duplicate', icon: <Copy className="w-4 h-4" />, onAction: () => onDuplicate(row.id) },
@@ -630,7 +631,7 @@ export default function Quotes() {
     </Badge>
   );
 
-  const rowMenu = (row: QuoteRow) => <RowMenu row={row} onConvert={openConvert} onDuplicate={handleDuplicate} />;
+  const rowMenu = (row: QuoteRow) => <RowMenu row={row} onConvert={profile?.role === 'admin' ? openConvert : undefined} onDuplicate={handleDuplicate} />;
 
   const dataColumns: Column<QuoteRow>[] = [
     {

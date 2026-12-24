@@ -198,7 +198,7 @@ async function cases(x) {
     const gotIt = (f, l) => k.segs.some((g) => passesOn(f).includes(g.record_field_id) && k.used.some((t) => t.load_id === g.load_id && t.product_id === l.product_id && t.customer_supplied === l.customer_supplied && t.used > 0));
     return { ...y, fields: y.fields.map((f) => ({ ...f, product_acres: lines.some((l) => !byTank(l) || gotIt(f, l)) ? f.product_acres : 0, application_acres: y.lines.some((l) => l.kind === 'service') ? f.application_acres : 0 }))
       .filter((f) => f.product_acres > 0 || f.application_acres > 0) }; }) } : a);
-  const eachAnswer = JSON.parse(val(`SELECT jsonb_agg(jsonb_build_array(a.answer - 'state', n.answer - 'state', (SELECT jsonb_build_object('pay',k->'pay','segs',k->'segs','used',k->'used') FROM public._field_job_bill_basis(a.id) k)))
+  const eachAnswer = JSON.parse(val(`SELECT COALESCE(jsonb_agg(jsonb_build_array(a.answer - 'state', n.answer - 'state', (SELECT jsonb_build_object('pay',k->'pay','segs',k->'segs','used',k->'used') FROM public._field_job_bill_basis(a.id) k))),'[]'::jsonb)
     FROM public.proof_before a CROSS JOIN LATERAL (SELECT public._field_job_billing_answer(a.id) AS answer) n;`));
   say(`previews that lose a field or acres nobody is billed for: ${eachAnswer.filter(([was, now]) => JSON.stringify(was) !== JSON.stringify(now)).length} of ${eachAnswer.length}, every one compared`);
   same('I3', 'Every job\'s whole answer (lines, payers, cents, reasons) is the same after the apply, but that a payer\'s fields and acres are only those they are billed for; its state is new', `${Number(jobs)} jobs, 0 differ, ${Number(jobs)} states new`,
@@ -976,7 +976,8 @@ async function cases(x) {
   const W = mkJob({ fields: [{ acres: 10, split: at(ALICE) }, { acres: 10, split: at({ [P2]: 100 }) }], recipe: [{ product: plan, rate: 1, price: 1000 }] });
   const tanks = [[{ product: plan, amount: 10, line: W.lines[0] }, { product: sub, amount: 12 }], [{ product: plan, amount: 10, line: W.lines[0] }]].map((held, i) => { const t = tank(W, held, { acres: 10 }); pass(W, W.fields[i], [[t, 10]]); return t; });
   close(W); decide(W, sub, 'typed', 10); choose(W, 'price', sub, '1000', 'substitute'); const wBilled = make(W) && writtenTotals(W); const wFix = startFix(W); fixTank(W, tanks[0], plan, 10); const wGone = usageOf(W); finishFix(W, wFix);
-  same('G6', 'A substitute billed at a typed 10 gallons and then taken out of the tank by a correction: the typed amount stays with the payers it was billed to, so nobody shows a change, also when only one of two owners had it', 'no note | no note | no note, pick asked then no note, no pick asked | 30000: 20000/10000/- no note',
+  same('G6', 'A substitute billed at a typed 10 gallons and then taken out of the tank by a correction: it is named as one that cannot be compared and no payer shows a dollar for it, also when only one of two owners had it',
+    'no note | unknown shared_differently | needs a pick unknown shared_differently, pick asked then unknown shared_differently, no pick asked | 30000: 20000/10000/- unknown shared_differently',
     `${none} | ${gone} | ${more} then ${picks()} | ${wBilled} ${wGone}`);
   });
   part('G8', () => {
@@ -986,8 +987,22 @@ async function cases(x) {
   const fix = startFix(J); readAgain(J, first, [[plan, 10]]); const gone = usageOf(J); const asked = look(J).set.usage.needs_pick.map((e) => (e.product_id === other ? 'pick asked' : 'OTHER')).join() || 'no pick asked'; readAgain(J, first, [[plan, 10], [other, 12]]); const back2 = usageOf(J); finishFix(J, fix);
   // Never in a tank: billed at a typed amount by acres, and by acres it follows a split corrected later.
   const N = mkJob({ fields: [{ acres: 10, split: HALF }], recipe }); tankEach(N, [10], [[[plan, 10]]]); decide(N, other, 'typed', 10); make(N); const never = usageOf(N); backDate(N, 0, { [P1]: 75, [P2]: 25 });
-  same('G8', 'A product the recipe names, billed at a typed 10 gallons all to the payer whose tank held it, then taken out of that tank: it stays theirs and nobody shows a change, though the job needs a pick to bill again; one that was never in a tank was billed by acres and follows them',
-    '30000: 20000/10000/- | no note, pick asked | no note | no note then P1 5000 (5->7.5 5->7.5 1 field), P2 -5000 (5->2.5 5->2.5 1 field)', `${billed} | ${gone}, ${asked} | ${back2} | ${never} then ${usageOf(N)}`);
+  // The same, by acres between two owners, and only then found in the first one's tank.
+  const F = mkJob({ fields: [{ acres: 10, split: at(ALICE) }, { acres: 10, split: at({ [P2]: 100 }) }], recipe }); const [firstOf] = tankEach(F, [10, 10], [[[plan, 10]], [[plan, 10]]]); decide(F, other, 'typed', 10); make(F); const fWas = usageOf(F);
+  const fFix = startFix(F); readAgain(F, firstOf, [[plan, 10], [other, 10]]); const found = look(F).set.usage; const fNow = `${found.payers.length} payers changed, ${found.unknown.map((e) => `${e.product_id === other ? 'named' : 'OTHER'} ${e.why}`).join()}`; finishFix(F, fFix);
+  same('G8', 'A typed amount is worked out again only when it is shared as it was billed. Shared by tank and then in no tank, though the recipe names it: named, no dollars, and the job needs a pick to bill again; put back, the note is gone. Shared by acres and still so: it follows a split corrected later. Shared by acres and then found in one owner\'s tank: named, no dollars',
+    '30000: 20000/10000/- | needs a pick unknown shared_differently, pick asked | no note | no note then P1 5000 (5->7.5 5->7.5 1 field), P2 -5000 (5->2.5 5->2.5 1 field) | no note then 0 payers changed, named shared_differently',
+    `${billed} | ${gone}, ${asked} | ${back2} | ${never} then ${usageOf(N)} | ${fWas} then ${fNow}`);
+  });
+  part('G9', () => {
+  // A substitute at a typed amount on North, a product billed as sprayed on South; every line is shared by tank. A tank read again as holding
+  // neither holds a new product (a tank is never empty), whose amount nobody has picked yet: it cannot be compared either.
+  const y = mkProduct(); const x2 = mkProduct(); const z = mkProduct(); const two = () => { const J = mkJob({ fields: [{ acres: 10, split: at(ALICE) }, { acres: 20, split: at(ALICE) }], recipe: [{ product: y, rate: 1, price: 1000 }] });
+    const loads = tankEach(J, [10, 20], [[[x2, 12]], [[y, 20]]]); decide(J, y, 'actual'); decide(J, x2, 'typed', 10); choose(J, 'price', x2, '1000', 'substitute'); make(J); return { J, loads }; };
+  const fieldsNow = (J) => { const u = look(J).set.usage; return `${u.payers.map((e) => `${e.difference_cents} ${e.fields.map((f) => `${f.field_name.split(' ')[2]} ${f.product_acres_billed}->${f.product_acres_now}`).join('+')}`).join() || 'no payer'}, ${u.unknown.map((e) => `${e.product_id === x2 ? 'substitute' : e.product_id === z ? 'new one' : 'OTHER'} ${e.why}`).sort().join(' + ') || 'nothing named'}`; };
+  const S = two(); const sFix = startFix(S.J); readAgain(S.J, S.loads[0], [[y, 20]]); readAgain(S.J, S.loads[1], [[z, 1]]); const swapped = fieldsNow(S.J); finishFix(S.J, sFix);
+  const O = two(); const oFix = startFix(O.J); readAgain(O.J, O.loads[0], [[z, 1]]); const only = fieldsNow(O.J); finishFix(O.J, oFix);
+  same('G9', 'A product that cannot be compared neither hides nor makes a field change: with it gone and the other product moved from South to North, South shows as gone; with it gone alone, no field changes', '0 B 20->0, new one amount + substitute shared_differently | no payer, new one amount + substitute shared_differently', `${swapped} | ${only}`);
   });
   part('G7', () => {
   // A tank corrected to an amount too large to be real, on a product billed as sprayed: too many gallons to print, then too many dollars as well.

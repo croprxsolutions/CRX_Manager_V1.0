@@ -17,6 +17,7 @@ const mocks = vi.hoisted(() => ({
   rpc: vi.fn(),
   toast: vi.fn(),
   captureException: vi.fn(),
+  log: vi.fn(),
   billingReadQuery: vi.fn(),
   vendorResult: null as unknown,
   billingReadResult: { data: null as unknown, error: { message: 'network unavailable' } as unknown },
@@ -53,7 +54,7 @@ vi.mock('../hooks/useUnsavedChanges', () => ({
 vi.mock('../hooks/useIdempotencyKey', () => ({
   useIdempotencyKey: () => ({ getKeyFor: () => 'retry-key-1', resetKeyFor: vi.fn() }),
 }));
-vi.mock('../lib/activityLogger', () => ({ logActivity: vi.fn() }));
+vi.mock('../lib/activityLogger', () => ({ logActivity: mocks.log }));
 vi.mock('../components/customers/CustomerSearchPicker', () => ({
   default: () => <div>Customer picker</div>,
 }));
@@ -98,6 +99,7 @@ beforeEach(() => {
     });
   });
   mocks.toast.mockReset();
+  mocks.log.mockReset();
   mocks.captureException.mockReset();
 });
 
@@ -247,11 +249,11 @@ describe('ApplicationServiceDetail billing fields', () => {
   });
 
   describe('a create retried after a lost reply', () => {
-    const create = async (firstError: unknown) => {
+    const create = async (firstError: unknown, failures = 1) => {
       let saves = 0;
       mocks.rpc.mockImplementation((name: string) => {
         if (name === 'admin_save_application_service') saves += 1;
-        return Promise.resolve(name === 'admin_save_application_service' && saves === 1
+        return Promise.resolve(name === 'admin_save_application_service' && saves <= failures
           ? { data: null, error: firstError }
           : { data: name === 'admin_save_application_service' ? { success: true, service_id: 'service-1', created: true } : [], error: null });
       });
@@ -276,7 +278,23 @@ describe('ApplicationServiceDetail billing fields', () => {
       retry();
       await waitFor(() => expect(mocks.toast).toHaveBeenCalledWith('warning', 'An earlier save may already have created this service. Opening it now: check it, and re-enter any later changes.'));
       expect(mocks.toast).not.toHaveBeenCalledWith('success', 'Application service created');
+      // The reply may be the earlier service, so the activity entry claims no name.
+      expect(mocks.log).toHaveBeenCalledWith(expect.objectContaining({ description: 'Application service created', entityId: 'service-1' }));
       expect(await screen.findByRole('button', { name: 'Save Changes' })).toBeTruthy();
+    });
+
+    it('warns after two different forms went unanswered, whichever one is sent again', async () => {
+      await create(lostReply, 2);
+      const company = screen.getByLabelText('Outside company');
+      fireEvent.change(company, { target: { value: 'vendor-B' } });
+      retry();
+      await waitFor(() => expect(mocks.toast).toHaveBeenCalledTimes(2));
+      await waitFor(() => expect(screen.getByRole('button', { name: 'Create Service' })).toBeEnabled());
+      // Back to the first form: the second one may be the one that saved.
+      fireEvent.change(company, { target: { value: '' } });
+      retry();
+      await waitFor(() => expect(mocks.toast).toHaveBeenCalledWith('warning', expect.stringMatching(/^An earlier save may already/)));
+      expect(mocks.toast).not.toHaveBeenCalledWith('success', expect.anything());
     });
 
     it.each([
@@ -288,6 +306,49 @@ describe('ApplicationServiceDetail billing fields', () => {
       retry();
       await waitFor(() => expect(mocks.toast).toHaveBeenCalledWith('success', 'Application service created'));
       expect(mocks.toast).not.toHaveBeenCalledWith('warning', expect.anything());
+    });
+  });
+
+  describe('an edit after a save that got no answer', () => {
+    const lostReply = { message: 'TypeError: Failed to fetch', code: '' };
+    const refused = { message: 'OUTSIDE_VENDOR_INVALID: pick an active outside company', code: 'P0001' };
+    const sent = () => mocks.rpc.mock.calls.filter(([name]) => name === 'admin_save_application_service').map(([, args]) => args);
+    const open = async (firstError: unknown) => {
+      mocks.billingReadResult = { data: [{ id: 'service-1', bills_customer: true, outside_vendor_id: null, outside_vendor: null }], error: null };
+      const answer = mocks.rpc.getMockImplementation()!;
+      mocks.rpc.mockImplementation((name: string, args: unknown) => (name === 'admin_save_application_service' && sent().length === 1
+        ? Promise.resolve({ data: null, error: firstError }) : answer(name, args)));
+      const { default: ApplicationServiceDetail } = await import('./ApplicationServiceDetail');
+      render(<ApplicationServiceDetail />, { wrapper });
+      await screen.findByRole('option', { name: 'Company B' });
+    };
+    const saveWith = async (label: string, value: string) => {
+      const count = sent().length;
+      fireEvent.change(screen.getByLabelText(label), { target: { value } });
+      fireEvent.click(screen.getByRole('button', { name: 'Save Changes' }));
+      await waitFor(() => expect(sent()).toHaveLength(count + 1));
+      await waitFor(() => expect(screen.getByRole('button', { name: 'Save Changes' })).toBeEnabled());
+    };
+
+    it('sends the company itself when it is put back, because the unanswered one may be stored', async () => {
+      await open(lostReply);
+      await saveWith('Outside company', 'vendor-B');
+      await saveWith('Outside company', '');
+      expect(sent()[1]).toMatchObject({ p_outside_vendor_id: null, p_clear_outside_vendor: true });
+      expect(mocks.toast).toHaveBeenCalledWith('success', 'Service saved');
+      // Confirmed now, so an unrelated edit keeps the company again.
+      await saveWith('Sort Order', '7');
+      expect(sent()[2]).toMatchObject({ p_outside_vendor_id: null, p_clear_outside_vendor: false });
+    });
+
+    it.each([
+      ['the database refused it', refused, 'Outside company', 'vendor-B', ''],
+      ['it had not changed the company', lostReply, 'Sort Order', '7', '8'],
+    ])('still leaves the company alone when %s', async (_name, error, label, first, second) => {
+      await open(error);
+      await saveWith(label, first);
+      await saveWith(label, second);
+      expect(sent()[1]).toMatchObject({ p_outside_vendor_id: null, p_clear_outside_vendor: false });
     });
   });
 });

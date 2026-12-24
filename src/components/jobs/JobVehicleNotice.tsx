@@ -1,49 +1,57 @@
 import Button from '../ui/Button';
-import type { ServiceRig } from '../../hooks/useServiceRig';
+import type { ChoiceRead } from '../../hooks/useChoiceRead';
+import type { ServiceRigRead, VehicleCarrierDefaultRead } from '../../lib/vehicleCarrierDefaults';
 
 interface Props {
-  serviceRig: ServiceRig;
-  /** True while a service pick is still to fill Vehicle. Save waits for it. */
+  /** Name of the vehicle chosen on the form, or null when Vehicle is empty. */
+  vehicleName: string | null;
+  /** The job was already saved with this vehicle, so there is nothing new to say about choosing it. */
+  isSavedVehicle: boolean;
+  rateBlank: boolean;
+  vehicleRead: ChoiceRead<VehicleCarrierDefaultRead>;
+  serviceRig: ChoiceRead<ServiceRigRead>;
+  /** True while a service pick is still to fill Vehicle. */
   filling: boolean;
-  /** The vehicle chosen on the form, or ''. */
-  vehicleId: string;
-  /** Name of a chosen vehicle that is no longer active, unless the job was already saved with it. */
-  retiredName: string | null;
-  /** The chosen vehicle's normal carrier rate could not be read, and the job needs one. */
-  rateLoadFailed: boolean;
 }
 
 /**
  * What the person should know about Vehicle before saving. It never blocks. The database puts the service's own
  * vehicle on a job whose service is new (20270419180000), so an empty Vehicle may not stay empty.
  */
-export default function JobVehicleNotice({ serviceRig, filling, vehicleId, retiredName, rateLoadFailed }: Props) {
-  if (serviceRig.status === 'loading' && filling) {
-    return <Note>Looking up the vehicle for this service. Save waits for it, or pick a vehicle yourself.</Note>;
-  }
-  if (vehicleId) {
+export default function JobVehicleNotice({ vehicleName, isSavedVehicle, rateBlank, vehicleRead, serviceRig, filling }: Props) {
+  if (vehicleRead.status !== 'none') {
     return (
       <>
-        {retiredName && <Warning>{retiredName} is no longer active. Pick another vehicle, or save with it if that is right.</Warning>}
-        {rateLoadFailed && <Warning>Couldn't load this rig's default rate — enter it by hand.</Warning>}
+        {vehicleRead.read?.retired && !isSavedVehicle && (
+          <Warning>{vehicleName ?? 'This vehicle'} is not active right now. Pick another vehicle, or save with it if that is right.</Warning>
+        )}
+        {rateBlank && vehicleRead.status === 'failed' && <Warning>Couldn't load this rig's default rate — enter it by hand.</Warning>}
+        {rateBlank && vehicleRead.status === 'loading' && !isSavedVehicle && (
+          <Note>Loading this vehicle's normal carrier rate. If you save now, the carrier rate stays blank.</Note>
+        )}
       </>
     );
   }
   if (serviceRig.status === 'loading') {
-    return <Note>Checking which vehicle goes with this service. If you save now with Vehicle empty, it may be added to this job.</Note>;
+    return (
+      <Note>
+        Checking which vehicle goes with this service. If you save now, that vehicle may be added to this job without its normal carrier rate.
+      </Note>
+    );
   }
   if (serviceRig.status === 'failed') {
     return (
       <div role="alert" className="mt-1 space-y-1 text-xs text-red-700">
         <p>Couldn't check which vehicle goes with this service. If you save now with Vehicle empty, that vehicle may be added to this job.</p>
-        <Button size="sm" variant="secondary" onClick={serviceRig.ask}>Try again</Button>
+        <Button size="sm" variant="secondary" onClick={serviceRig.retry}>Try again</Button>
       </div>
     );
   }
-  if (!serviceRig.rig || filling) return null;
+  const rig = serviceRig.read?.available ? serviceRig.read.rig : null;
+  if (!rig || filling) return null;
   return (
     <Note>
-      Saving will put {serviceRig.rig.name} on this job, because it goes with this service. To leave Vehicle empty, save first, then clear it and save again.
+      Saving will put {rig.vehicle_name} on this job, because it goes with this service. To leave Vehicle empty, save first, then clear it and save again.
     </Note>
   );
 }

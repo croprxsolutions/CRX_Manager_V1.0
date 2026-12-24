@@ -26,6 +26,7 @@ import {
   jobStockPathForSourcing,
   jobSupportsVendorSourcing,
   loadFieldVendorNames,
+  loadJobVendorDisplayData,
   loadNewJobStockPath,
   loadJobChemicalSources,
   loadCrewJobStockPath,
@@ -266,6 +267,21 @@ describe('job sourced-from readiness', () => {
   it('treats a failed vendor-name lookup as unavailable for the label', async () => {
     mockRpc.mockResolvedValue({ data: null, error: { message: 'RPC denied' } });
     await expect(loadFieldVendorNames(['vendor-1'])).resolves.toEqual({ available: false, vendors: [] });
+  });
+
+  it('never lets the outside company name decide whether the chemical suppliers were read', async () => {
+    mockRpc.mockImplementation((_name: string, args: { p_vendor_ids: string[] }) => Promise.resolve(args.p_vendor_ids.includes('air-1')
+      ? { data: null, error: { message: 'RPC denied' } }
+      : { data: [{ id: 'vendor-1', name: 'Current Supplier', archived: false }], error: null }));
+    await expect(loadJobVendorDisplayData({
+      sourceVendorIds: ['vendor-1'], includeSourceVendors: true, outsideVendorId: 'air-1', includeOutsideVendor: true,
+    })).resolves.toEqual({
+      available: true,
+      sourceVendorIds: ['vendor-1'],
+      sourceVendors: [{ id: 'vendor-1', name: 'Current Supplier', archived: false }],
+      outsideVendorId: 'air-1',
+      outsideCompanyName: null,
+    });
   });
 
   it('treats a successful RPC that omits a linked vendor as unavailable', async () => {

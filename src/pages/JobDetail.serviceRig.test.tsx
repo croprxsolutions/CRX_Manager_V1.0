@@ -7,7 +7,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { createMemoryRouter, RouterProvider } from 'react-router-dom';
 
-type Reply = { available: true; rig: { id: string; name: string } | null } | { available: false };
+type Reply = { available: true; rig: { id: string; vehicle_name: string; vehicle_type: string } | null } | { available: false };
 
 const H = vi.hoisted(() => ({
   profile: { id: 'rep-1', role: 'admin', full_name: 'Invented User', denied_pages: [] as string[] },
@@ -79,7 +79,7 @@ const savedJob = (overrides: Record<string, unknown> = {}) => ({
 let job = savedJob();
 
 const RIG_NAMES: Record<string, string> = { 'rig-1': 'Rig One', 'rig-2': 'Rig Two', 'rig-new': 'Rig New' };
-const rig = (id: string | null): Reply => ({ available: true, rig: id ? { id, name: RIG_NAMES[id] } : null });
+const rig = (id: string | null): Reply => ({ available: true, rig: id ? { id, vehicle_name: RIG_NAMES[id], vehicle_type: 'ground' } : null });
 const failed: Reply = { available: false };
 function later<T>() {
   let resolve!: (value: T) => void;
@@ -100,6 +100,7 @@ const ready = () => screen.findByRole('option', { name: /High Boy/ });
 const save = () => act(async () => { fireEvent.click(screen.getByRole('button', { name: /^Save (Job|Changes)/ })); });
 const saves = () => H.rpc.mock.calls.filter(([name]) => name === 'save_job').map(([, args]) => args.p_job_payload);
 const WILL_FILL = /^Saving will put Rig One on this job/;
+const CHECKING = /^Checking which vehicle goes with this service\. If you save now/;
 const LOOKUP_FAILED = /^Couldn't check which vehicle goes with this service/;
 
 beforeEach(() => {
@@ -192,7 +193,7 @@ describe('a cleared vehicle or carrier rate stays cleared', () => {
     await pick(vehicle(), 'rig-2');
     await pick(vehicle(), '');
     // A slow look-up never holds Save here: it says what may happen instead.
-    expect(screen.getByText(/^Checking which vehicle goes with this service/)).toBeInTheDocument();
+    expect(screen.getByText(CHECKING)).toBeInTheDocument();
     expect(screen.getByRole('button', { name: /^Save Job/ })).toBeEnabled();
 
     await act(async () => { reply.resolve(rig('rig-1')); });
@@ -278,19 +279,47 @@ describe('each choice gets its own look-up', () => {
     H.serviceRig.mockReturnValue(reply.promise);
     await pick(service(), 'svc-1');
     expect(vehicle().value).not.toBe('rig-1');
-    expect(screen.getByText(/^Looking up the vehicle for this service\. Save waits for it/)).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: /^Save Job/ })).toBeDisabled();
+    expect(screen.getByText(CHECKING)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /^Save Job/ })).toBeEnabled();
     await act(async () => { reply.resolve(rig('rig-2')); });
     await waitFor(() => expect(vehicle().value).toBe('rig-2'));
   });
 
-  it('names a vehicle that became active after the page read its list, because the save will add it', async () => {
+  it('fills a vehicle that became active after the page read its list, and offers its rate', async () => {
     H.serviceRig.mockResolvedValue(rig('rig-new'));
     open();
     await ready();
     await pick(service(), 'svc-1');
-    expect(await screen.findByText(/^Saving will put Rig New on this job/)).toBeInTheDocument();
+    await waitFor(() => expect(vehicle()).toHaveDisplayValue('Rig New (ground)'));
+    await waitFor(() => expect(carrierRate().value).toBe('15'));
+  });
+
+  it("saved mid-look-up, a changed service never carries the last service's vehicle or rate", async () => {
+    open();
+    await ready();
+    await pick(picker('Customer *'), 'cust-1');
+    await pick(service(), 'svc-1');
+    await waitFor(() => expect(carrierRate().value).toBe('15'));
+    H.serviceRig.mockReturnValue(later<Reply>().promise);
+    await pick(service(), 'svc-2');
+    expect(carrierRate().value).toBe('');
+    await save();
+    await waitFor(() => expect(saves()).toHaveLength(1));
+    // Empty, so the database puts svc-2's own vehicle on the job.
+    expect(saves()[0]).toMatchObject({ vehicle_id: null, application_service_id: 'svc-2' });
+  });
+
+  it('leaves a cleared vehicle cleared when the next customer has the same default service', async () => {
+    open();
+    await ready();
+    await pick(picker('Customer *'), 'cust-2');
+    await waitFor(() => expect(vehicle().value).toBe('rig-1'));
+    await pick(vehicle(), '');
+    await screen.findByText(WILL_FILL);
+    await pick(picker('Customer *'), 'cust-3');
+    expect(service().value).toBe('svc-1');
     expect(vehicle().value).toBe('');
+    expect(screen.getByText(WILL_FILL)).toBeInTheDocument();
   });
 });
 
@@ -301,7 +330,7 @@ describe('a chosen vehicle', () => {
     await ready();
     await pick(picker('Customer *'), 'cust-1');
     await pick(vehicle(), 'rig-1');
-    expect(await screen.findByText('Rig One is no longer active. Pick another vehicle, or save with it if that is right.')).toBeInTheDocument();
+    expect(await screen.findByText('Rig One is not active right now. Pick another vehicle, or save with it if that is right.')).toBeInTheDocument();
     await save();
     await waitFor(() => expect(saves()).toHaveLength(1));
     expect(saves()[0]).toMatchObject({ vehicle_id: 'rig-1' });
@@ -313,7 +342,7 @@ describe('a chosen vehicle', () => {
     open('/jobs/job-a');
     await ready();
     await waitFor(() => expect(H.carrierDefault).toHaveBeenCalledWith('rig-1'));
-    expect(screen.queryByText(/is no longer active/)).toBeNull();
+    expect(screen.queryByText(/is not active right now/)).toBeNull();
   });
 
   const RATE_FAILED = "Couldn't load this rig's default rate — enter it by hand.";
@@ -328,7 +357,34 @@ describe('a chosen vehicle', () => {
     expect(screen.queryByText(RATE_FAILED)).toBeNull();
   });
 
-  it('says nothing about a failed rate when the job keeps its own rate', async () => {
+  it('says while its normal rate is loading that a save now leaves the rate blank, without stopping the save', async () => {
+    const reply = later<{ available: boolean; defaultGpa: number }>();
+    H.carrierDefault.mockReturnValue(reply.promise);
+    open();
+    await ready();
+    await pick(vehicle(), 'rig-1');
+    const loading = "Loading this vehicle's normal carrier rate. If you save now, the carrier rate stays blank.";
+    expect(screen.getByText(loading)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /^Save Job/ })).toBeEnabled();
+    await act(async () => { reply.resolve({ available: true, defaultGpa: 15 }); });
+    expect(carrierRate().value).toBe('15');
+    expect(screen.queryByText(loading)).toBeNull();
+  });
+
+  it('gets no warning from its last read once it is chosen again', async () => {
+    H.carrierDefault.mockResolvedValueOnce({ available: true, defaultGpa: 15, retired: true });
+    open();
+    await ready();
+    await pick(vehicle(), 'rig-1');
+    await screen.findByText(/is not active right now/);
+    await pick(vehicle(), '');
+    H.carrierDefault.mockResolvedValue({ available: false, defaultGpa: null });
+    await pick(vehicle(), 'rig-1');
+    await screen.findByText(RATE_FAILED);
+    expect(screen.queryByText(/is not active right now/)).toBeNull();
+  });
+
+  it('says a rate could not be read only while the job has none', async () => {
     H.carrierDefault.mockResolvedValue({ available: false, defaultGpa: null });
     job = savedJob({ carrier_rate_gpa: 9 });
     open('/jobs/job-a');
@@ -337,6 +393,8 @@ describe('a chosen vehicle', () => {
     await pick(vehicle(), 'rig-1');
     await waitFor(() => expect(H.carrierDefault).toHaveBeenCalled());
     expect(screen.queryByText(RATE_FAILED)).toBeNull();
+    fireEvent.change(carrierRate(), { target: { value: '' } });
+    expect(await screen.findByText(RATE_FAILED)).toBeInTheDocument();
   });
 });
 
@@ -384,6 +442,6 @@ describe("another rep's job", () => {
     job = savedJob({ created_by: 'rep-2', application_service_id: 'svc-old', application_service: { name: 'Old Airplane' } });
     open('/jobs/job-a');
     await ready();
-    expect(service()).toHaveDisplayValue('Old Airplane (no longer active)');
+    expect(service()).toHaveDisplayValue('Old Airplane (not in the active list)');
   });
 });

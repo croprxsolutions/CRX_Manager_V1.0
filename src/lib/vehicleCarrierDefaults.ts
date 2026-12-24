@@ -1,4 +1,5 @@
 import { supabaseUntyped } from './db';
+import type { JobVehicle } from '../types';
 
 // On since the service screens shipped: vehicles.default_carrier_gpa is in 20270419180000.
 export const VEHICLE_CARRIER_DEFAULT_DB_READY = true;
@@ -9,7 +10,7 @@ export type CarrierRateOrigin = 'rig_default' | 'manual' | 'loaded' | null;
 export interface VehicleCarrierDefaultRead {
   available: boolean;
   defaultGpa: number | null;
-  /** True when the rig is no longer active, whatever a vehicle list read earlier says. */
+  /** True when the rig is not active now, whatever a vehicle list read earlier says. */
   retired?: boolean;
 }
 
@@ -45,40 +46,26 @@ export async function loadVehicleCarrierDefault(vehicleId: string): Promise<Vehi
 }
 
 /** `available: false` means the lookup failed, which is not the same as a service with no rig. */
-export type ServiceRigRead = { available: true; rig: { id: string; name: string } | null } | { available: false };
+export type ServiceRigRead = { available: true; rig: JobVehicle | null } | { available: false };
+
+/** What the job screen reads of a vehicle, for its list and for a service's own rig. */
+export const JOB_VEHICLE_COLUMNS = 'id, vehicle_name, vehicle_type, category, capacity_gallons, capacity_unit, status';
 
 /** The rig the database gives a job from this service: only an active service's active rig, as in its trigger. */
 export async function loadApplicationServiceRig(serviceId: string): Promise<ServiceRigRead> {
   try {
     const { data, error } = await supabaseUntyped
       .from('application_services')
-      .select('is_active, vehicle:vehicles(id, vehicle_name, status)')
+      .select(`is_active, vehicle:vehicles(${JOB_VEHICLE_COLUMNS})`)
       .eq('id', serviceId)
       .maybeSingle();
     const row = record(data);
     if (error || !row || typeof row.is_active !== 'boolean') return { available: false };
-    const rig = record(row.vehicle);
-    return {
-      available: true,
-      rig: row.is_active && rig?.status === 'active' ? { id: String(rig.id), name: String(rig.vehicle_name) } : null,
-    };
+    const rig = record(row.vehicle) as JobVehicle | null;
+    return { available: true, rig: row.is_active && rig?.status === 'active' ? rig : null };
   } catch {
     return { available: false };
   }
-}
-
-/**
- * Mirrors the database rule (20270419180000 a0_copy_job_application_service): picking a service
- * fills the job's rig only when the job has none and the service's rig is active. The screen fills
- * it too so the rig's carrier default is offered before the save.
- */
-export function serviceRigToFill(
-  currentVehicleId: string,
-  serviceRigId: string | null,
-  activeVehicleIds: readonly string[],
-): string | null {
-  if (currentVehicleId || !serviceRigId || !activeVehicleIds.includes(serviceRigId)) return null;
-  return serviceRigId;
 }
 
 export function applyRigCarrierDefault(

@@ -179,6 +179,7 @@ vi.mock('../lib/jobServiceBillingSummary', async (importOriginal) => {
 import { createMemoryRouter, RouterProvider } from 'react-router-dom';
 import { Sentry } from '../lib/sentry';
 import JobDetail from './JobDetail';
+import JobDetailRoute from '../components/JobDetailRoute';
 
 /**
  * Two jobs whose every visible value differs, so a contaminated form is unambiguous:
@@ -233,7 +234,7 @@ function deferredValue<T>() {
 }
 
 /** A lookup that worked: the service's rig, or none. */
-const rig = (rigId: string | null) => ({ available: true, rig: rigId ? { id: rigId, name: rigId } : null });
+const rig = (rigId: string | null) => ({ available: true, rig: rigId ? { id: rigId, vehicle_name: rigId, vehicle_type: 'sprayer' } : null });
 
 beforeEach(() => {
   vi.clearAllMocks();
@@ -352,7 +353,7 @@ describe('JobDetail cross-record stale-load guard', () => {
     expect(rigSelect.value).toBe('');
   });
 
-  it('keeps Save off while a picked service is still loading its rig (Sol early #4)', async () => {
+  it('says a save now misses the rate while a picked service is still loading its rig, and never stops it', async () => {
     mockRigsAndServices();
     let reply: (rig: string | null) => void = () => {};
     mockLoadServiceRig.mockReturnValue(new Promise((resolve) => { reply = (rigId) => resolve(rig(rigId)); }));
@@ -361,7 +362,8 @@ describe('JobDetail cross-record stale-load guard', () => {
     mountAt('/jobs/new');
     const serviceSelect = await selectWithOption('svc-1');
     await act(async () => { fireEvent.change(serviceSelect, { target: { value: 'svc-1' } }); });
-    expect(screen.getByRole('button', { name: /Save Job/ })).toBeDisabled();
+    expect(screen.getByText(/^Checking which vehicle goes with this service\. If you save now/)).toBeTruthy();
+    expect(screen.getByRole('button', { name: /Save Job/ })).toBeEnabled();
 
     await act(async () => { reply('rig-r'); });
     const rigSelect = await selectWithOption('rig-r');
@@ -494,7 +496,7 @@ describe('JobDetail cross-record stale-load guard', () => {
     });
 
     const router = createMemoryRouter(
-      [{ path: '/jobs/:id', element: <JobDetail /> }],
+      [{ path: '/jobs/:id', element: <JobDetailRoute /> }],
       { initialEntries: ['/jobs/job-a'] },
     );
     render(

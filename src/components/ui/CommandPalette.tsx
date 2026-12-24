@@ -46,6 +46,7 @@ import type { GlobalSearchResult, SearchEntityType } from '../../types';
 import { fetchProductListPrices, searchQuotesForPalette, type PaletteQuoteResult } from '../../lib/paletteSearch';
 import { formatUSD } from '../../lib/money';
 import { quoteDisplayStatus, quoteStatusLabel } from '../../lib/quoteStatusLabel';
+import { lockPageScroll } from '../../lib/scrollLock';
 
 // ── Types ──────────────────────────────────────────────────────────
 
@@ -256,14 +257,10 @@ export default function CommandPalette({ open, onClose }: CommandPaletteProps) {
     }
   }, [open]);
 
-  // Lock body scroll
+  // Lock page scroll
   useEffect(() => {
-    if (open) {
-      document.body.style.overflow = 'hidden';
-    } else {
-      document.body.style.overflow = '';
-    }
-    return () => { document.body.style.overflow = ''; };
+    if (!open) return undefined;
+    return lockPageScroll();
   }, [open]);
 
   // Debounced entity search with stale-response guard

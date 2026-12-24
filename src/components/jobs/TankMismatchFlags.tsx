@@ -89,6 +89,8 @@ export default function TankMismatchFlags({ jobId, actorId, isAdmin, vehicles, w
   }, [jobId]);
 
   useEffect(() => {
+    // An open acceptance shows the numbers being replaced.
+    setConfirming(null);
     void load();
   }, [load, workVersion]);
 
@@ -176,7 +178,7 @@ export default function TankMismatchFlags({ jobId, actorId, isAdmin, vehicles, w
           : ''}
         confirmLabel="Accept mismatch"
         variant="warning"
-        loading={accepting || loading}
+        loading={accepting}
       />
     </div>
   );

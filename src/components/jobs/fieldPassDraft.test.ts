@@ -13,8 +13,8 @@ const saved: FieldWorkPass = {
   segments: [{ segment_id: 'S1', load_id: 'L1', sprayed_revision_id: 'V1', current_revision_id: 'V2', applied_acres: 40, changed: true }],
 };
 const tanks = new Map([
-  ['L1', { loadId: 'L1', revisionId: 'V2', vehicleId: 'v1', confirmedAt: '2026-06-01T14:00:00Z', noProduct: false, mix: 'complete' as const }],
-  ['L2', { loadId: 'L2', revisionId: 'V9', vehicleId: 'v2', confirmedAt: '2026-06-02T14:00:00Z', noProduct: false, mix: 'complete' as const }],
+  ['L1', { loadId: 'L1', revisionId: 'V2', vehicleId: 'v1', confirmedAt: '2026-06-01T14:00:00Z', gallons: 400, noProduct: false, mix: 'complete' as const }],
+  ['L2', { loadId: 'L2', revisionId: 'V9', vehicleId: 'v2', confirmedAt: '2026-06-02T14:00:00Z', gallons: 400, noProduct: false, mix: 'complete' as const }],
 ]);
 const field: FieldWorkField = { field_id: 'F1', field_name: 'North', planned_acres: 50, sprayed_acres: 40, closed_acres: 0, acres_left: 10, reported_acres_left: 0 };
 const job = { fields: [field], passes: [saved], invoiced: false, correctionEnded: false };
@@ -71,6 +71,28 @@ describe('an edited pass', () => {
     expect(passProblem(form, { pass: saved, tanks })).toBeNull();
     expect(send(form)).toEqual({ ...kept, carrier_rate_gpa: '12', start_at: '2026-05-30T14:30:00.000Z', end_at: '2026-05-30T16:00:00.000Z',
       segments: [{ ...kept.segments[0], applied_acres: '32.5' }] });
+  });
+
+  it('weather nobody touched is not checked and does not hold up another change', () => {
+    const odd = { ...saved, start_weather: { ...saved.start_weather!, humidity_pct: 101 } };
+    const form = { ...formFromPass(odd), rate: '12' };
+    expect(passProblem(form, { pass: odd, tanks })).toBeNull();
+    expect(send(form, odd).start_weather).toEqual(odd.start_weather);
+    expect(passProblem({ ...form, weather: { ...form.weather, wind_mph: '3' } }, { pass: odd, tanks })).toMatch(/0 to 100/);
+  });
+
+  it('numbers nobody touched go back digit for digit, as any number an app wrote or a person types does', () => {
+    for (const digits of ['12.3456789012345', '0.1', '33.333333333333336', '1234567.891']) {
+      const read = { ...saved, segments: [{ ...saved.segments[0], applied_acres: JSON.parse(digits) }], field: { ...saved.field, acres_left: JSON.parse(digits) } };
+      const sent = send({ ...formFromPass(read), rate: '12' }, read);
+      expect([sent.segments[0].applied_acres, sent.acres_left]).toEqual([digits, digits]);
+    }
+  });
+
+  it('crew and answers go in one order, however they were entered', () => {
+    const one = { ...missed(), crewIds: ['m2', 'm1'], answers: { Q2: 'b', Q1: 'a' } };
+    const other = { ...missed(), crewIds: ['m1', 'm2'], answers: { Q1: 'a', Q2: 'b' } };
+    expect(JSON.stringify(passPayload(one, { pass: null, tanks }, 'C1'))).toBe(JSON.stringify(passPayload(other, { pass: null, tanks }, 'C1')));
   });
 
   it('changed weather is stored as typed by hand, at the start time; cleared weather is cleared', () => {
@@ -155,9 +177,10 @@ describe('a missed pass', () => {
       segments: [{ load_id: 'L2', sprayed_revision_id: 'V9', observed_revision_id: 'V9', applied_acres: '12' }] });
   });
 
-  it('refuses a tank Finish would refuse: only water in it, or too many tanks behind it', () => {
+  it('refuses a tank Finish would refuse: only water in it, no gallons, or too many tanks behind it', () => {
     const problem = (over: object) => passProblem(missed(), { pass: null, tanks: new Map(tanks).set('L2', { ...tanks.get('L2')!, ...over }) });
     expect(problem({ noProduct: true })).toMatch(/cannot be filed/);
+    expect(problem({ gallons: 0 })).toMatch(/cannot be filed/);
     expect(problem({ mix: 'tooLong' })).toMatch(/cannot be filed/);
     expect(problem({ mix: 'missing' })).toBeNull();
   });

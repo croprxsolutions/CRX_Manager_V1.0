@@ -27,7 +27,7 @@ interface FieldPassEditorProps {
   /** null when the last read failed: the form then waits, with what was typed. */
   details: FieldWorkDetails | null;
   usage: FieldJobUsage | null;
-  applicators: { id: string; full_name?: string | null; role?: string | null }[];
+  applicators: { id: string; full_name?: string | null }[];
   vehicles: { id: string; vehicle_name?: string | null }[];
   /** Null marks a field that shares its name with another and cannot be told apart. */
   fieldLabels: Map<string, string | null>;
@@ -54,32 +54,31 @@ const personLabel = (person: PassPerson) => [person.name, person.detail].filter(
 /** Everyone a missed pass can name, former staff included. */
 function usePassPeople(needed: boolean): [People, () => void] {
   const [people, setPeople] = useState<People>('loading');
+  // Only the newest read may set the list.
+  const latest = useRef(0);
   const load = useCallback(() => {
-    setPeople('loading');
-    loadPassPeople().then(setPeople, () => setPeople('failed'));
+    const mine = ++latest.current;
+    const set = (read: People) => { if (mine === latest.current) setPeople(read); };
+    set('loading');
+    loadPassPeople().then(set, () => set('failed'));
   }, []);
   useEffect(() => { if (needed) load(); }, [needed, load]);
   return [people, load];
 }
 
 /** Who and where: fixed on a saved pass, chosen on a missed one. */
-function WhereParts({ form, change, busy, work, applicators, fieldLabels, people, onRetry }: PartProps & Pick<FieldPassEditorProps, 'work' | 'applicators' | 'fieldLabels'> & { people: People; onRetry: () => void }) {
+function WhereParts({ form, change, busy, work, fieldLabels, people, onRetry }: PartProps & Pick<FieldPassEditorProps, 'work' | 'fieldLabels'> & { people: People; onRetry: () => void }) {
   const fields = work.fields.filter((f) => fieldLabels.get(f.field_id)).map((f) => ({ value: f.field_id, label: fieldLabels.get(f.field_id) ?? f.field_name }));
   const hidden = work.fields.length - fields.length;
-  // The database takes only someone with the applicator role as the one who sprayed. Without the full list two people of one
-  // name cannot be told apart, so neither is offered.
-  const active = applicators.filter((a) => a.role === 'applicator');
-  const sprayers = typeof people === 'object'
-    ? people.applicators.map((a) => ({ value: a.id, label: personLabel(a) }))
-    : active.filter((a) => people === 'failed' && active.filter((b) => b.full_name === a.full_name).length === 1).map((a) => ({ value: a.id, label: a.full_name ?? 'No name' }));
+  const sprayers = typeof people === 'object' ? people.applicators.map((a) => ({ value: a.id, label: personLabel(a) })) : [];
   return (
     <>
       <Dropdown label="Field" value={form.fieldId || null} onChange={(fieldId) => change({ fieldId, answers: {} })} options={fields} placeholder="Choose a field" disabled={busy}
         helper={hidden > 0 ? 'A field that shares its name with another is not listed. Close this and press Refresh.' : 'The fields on this job.'} />
-      <Dropdown label="Applicator" value={form.applicatorId || null} onChange={(applicatorId) => change({ applicatorId })} options={sprayers} placeholder={people === 'loading' ? 'Loading...' : 'Choose who sprayed it'} disabled={busy || people === 'loading'} />
+      <Dropdown label="Applicator" value={form.applicatorId || null} onChange={(applicatorId) => change({ applicatorId })} options={sprayers} placeholder={people === 'loading' ? 'Loading...' : 'Choose who sprayed it'} disabled={busy || typeof people !== 'object'} />
       {people === 'failed' && (
         <p role="alert" className="text-sm text-red-700">
-          The list of people could not load: only active applicators whose name nobody shares can be chosen, and no ground crew can be named. You can still save.{' '}
+          The list of people could not load, so nobody can be chosen yet.{' '}
           <Button size="sm" variant="ghost" disabled={busy} onClick={onRetry}>Try again</Button>
         </p>
       )}
@@ -202,26 +201,26 @@ export default function FieldPassEditor({ jobId, pass, correctionId, work, detai
   const [people, loadPeople] = usePassPeople(!pass);
   const tanks = details?.tanks ?? NO_TANKS;
   const source = { pass, tanks };
-  const problem = passProblem(form, source) ?? (!pass && people === 'loading' ? 'Wait for the list of people to load.' : null);
+  // What was sent for the form as it stands. Without an answer the same request goes again, whatever was read since or could
+  // not be read; an answer or a change makes a new one.
+  const [sent, setSent] = useState<{ form: PassForm; body: ReturnType<typeof passPayload> } | null>(null);
+  const waiting = sent?.form === form ? sent : null;
+  const problem = waiting ? null : passProblem(form, source);
   const unchanged = JSON.stringify(form) === JSON.stringify(initial);
   const notes = passNotes(form, source, { fields: work.fields, passes: work.passes, invoiced: usage?.invoiced ?? work.status === 'invoiced',
     correctionEnded: usage !== null && usage.open_correction_id !== correctionId });
   const field = work.fields.find((f) => f.field_id === form.fieldId);
   const words = passWords(pass, { applicators, fieldLabels });
 
-  // What was sent for the form as it stands. Without an answer the same request goes again, whatever was read since; an answer
-  // or a change makes a new one.
-  const sent = useRef<{ form: PassForm; body: ReturnType<typeof passPayload> } | null>(null);
-
   const save = () => {
     if (problem || unchanged) return;
     // Always the version the form was opened on: sent again after a lost reply it returns the first result, and it can never
     // replace what someone else saved meanwhile.
-    if (sent.current?.form !== form) sent.current = { form, body: passPayload(form, source, correctionId) };
-    const { body } = sent.current;
+    const body = waiting?.body ?? passPayload(form, source, correctionId);
+    setSent({ form, body });
     void send('save_field_work_pass', async (key) => { const r = await supabaseUntyped.rpc('save_field_work_pass',
       { p_job_id: jobId, p_pass: body, p_record_id: pass?.record_id ?? null, p_expected_version: pass?.entry_version ?? null, p_load_finished: null, p_idempotency_key: key });
-      if (isDefinitiveRpcRejection(r.error)) sent.current = null;
+      if (isDefinitiveRpcRejection(r.error)) setSent(null);
       replyOf(r); return assertRpcResult<Ok>(r.data, 'save_field_work_pass'); },
       // A missed pass keeps one key until it is saved: after a lost reply, a changed copy is refused instead of added beside it.
       pass ? ['save_field_work_pass', jobId, pass.record_id, pass.entry_version, body] : addPassScope(jobId),
@@ -240,7 +239,7 @@ export default function FieldPassEditor({ jobId, pass, correctionId, work, detai
         </div>
       )}>
       <div className="phone-touch space-y-4">
-        {!pass && <WhereParts {...parts} work={work} applicators={applicators} fieldLabels={fieldLabels} people={people} onRetry={loadPeople} />}
+        {!pass && <WhereParts {...parts} work={work} fieldLabels={fieldLabels} people={people} onRetry={loadPeople} />}
         <TankParts {...parts} tanks={tanks} vehicles={vehicles} />
         <Input id="pass-rate" label="Gallons per acre" type="number" inputMode="decimal" min={0} step="any" value={form.rate} disabled={busy} onChange={(e) => change({ rate: e.target.value })} />
         <TimeParts {...parts} />

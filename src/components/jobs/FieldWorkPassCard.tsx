@@ -70,7 +70,10 @@ export function PassActions({ pass, number, label, busy, canRemove, canRestore, 
           {' '}If it is real spraying, do not remove it, even when another pass is the repeat: leave them and {REPORT_IT}.
           {!canRemove && ' Only an admin, the job\'s creator or whoever entered this pass can remove it.'}
         </p>
-        {canRemove && <Button size="sm" variant="ghost" disabled={busy} aria-label={`Remove pass ${label}`} onClick={onRemove}>Remove</Button>}
+        <div className="flex flex-wrap gap-2">
+          {edit}
+          {canRemove && <Button size="sm" variant="ghost" disabled={busy} aria-label={`Remove pass ${label}`} onClick={onRemove}>Remove</Button>}
+        </div>
       </div>
     );
   }

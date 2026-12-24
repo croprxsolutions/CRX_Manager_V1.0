@@ -10,13 +10,14 @@ const table = (rows: unknown[]) => {
   return { select: () => ({ eq: answer, in: answer }) };
 };
 /** The tank's current revision and what it holds. */
-const tank = vi.hoisted(() => ({ revision: 'V2', amount: 10 }));
+const tank = vi.hoisted(() => ({ revision: 'V2', amount: 10, fails: false }));
 vi.mock('../../lib/db', () => ({
   supabaseUntyped: {
     rpc: (...args: unknown[]) => rpc(...args),
     from: (name: string) => {
       if (name === 'jobs') return { select: () => ({ eq: () => ({ maybeSingle: async () => ({ data: { created_by: 'boss' }, error: null }) }) }) };
       if (name === 'field_load_jobs') return table([{ load_id: 'L1' }]);
+      if (name === 'field_loads' && tank.fails) return { select: () => ({ in: async () => ({ data: null, error: { message: 'offline' } }) }) };
       if (name === 'field_loads') return table([{ id: 'L1', confirmed_at: '2026-06-01T14:00:00Z', finished_gallons: 400, mixed_by_name: 'Pat', current_revision_id: tank.revision, vehicle_id: 'v1' }]);
       if (name === 'field_load_inputs') return { select: () => ({ in: () => ({ order: () => ({ range: async () => ({ data: [{ id: 'i1', load_id: 'L1', revision_id: tank.revision, product_name: 'Weedout', input_amount: tank.amount, input_unit: 'gal', stock_amount: tank.amount, stock_unit: 'gal' }], count: 1, error: null }) }) }) }) };
       return table([]);
@@ -56,9 +57,9 @@ let readFails = false;
 /** Replies to save_field_work_pass, in order. */
 let saves: (() => Reply)[] = [];
 const onPassSaved = vi.fn();
-const show = (over: { isAdmin?: boolean; actorId?: string; extra?: { id: string; full_name: string; role: string }[] } = {}) => render(
+const show = (over: { isAdmin?: boolean; actorId?: string } = {}) => render(
   <MemoryRouter><FieldWorkReview jobId="J1" actorId={over.actorId ?? 'u1'} isAdmin={over.isAdmin ?? true} hasUnsavedEdits={false} shownCustomerId="C1" onJobClosed={vi.fn()} onPassSaved={onPassSaved}
-    applicators={[{ id: 'a1', full_name: 'Sam Spray', role: 'applicator' }, { id: 'u1', full_name: 'Olive Office', role: 'admin' }, ...(over.extra ?? [])]} vehicles={[{ id: 'v1', vehicle_name: 'Rig 3' }]} /></MemoryRouter>,
+    applicators={[{ id: 'a1', full_name: 'Sam Spray', role: 'applicator' }, { id: 'u1', full_name: 'Olive Office', role: 'admin' }]} vehicles={[{ id: 'v1', vehicle_name: 'Rig 3' }]} /></MemoryRouter>,
 );
 const PEOPLE = { applicators: [{ id: 'a1', name: 'Sam Spray', detail: null }, { id: 'a9', name: 'Fern Former', detail: 'no longer active' }], crew: [{ id: 'm1', name: 'Casey', detail: 'Crew A' }] };
 const saveCalls = () => rpc.mock.calls.filter((c) => c[0] === 'save_field_work_pass').map((c) => c[1]);
@@ -81,7 +82,7 @@ const fillMissed = async () => {
 describe('changing a pass on a closed job', () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    workNow = work(); usageNow = usage(); readFails = false; saves = []; Object.assign(tank, { revision: 'V2', amount: 10 });
+    workNow = work(); usageNow = usage(); readFails = false; saves = []; Object.assign(tank, { revision: 'V2', amount: 10, fails: false });
     peopleRead.mockResolvedValue(PEOPLE);
     rpc.mockImplementation(async (name: string) => {
       if (name === 'get_field_job_usage') return { data: usageNow, error: null };
@@ -202,7 +203,21 @@ describe('changing a pass on a closed job', () => {
     await openEdit();
     type('Acres sprayed', '32');
     fireEvent.click(dialog().getByRole('button', { name: 'Save pass' }));
-    await waitFor(() => expect(toast).toHaveBeenCalledWith('error', 'Changing a pass is not available yet: the database needs its update first. Nothing was changed.'));
+    await waitFor(() => expect(toast).toHaveBeenCalledWith('error', 'Changing a pass is not available: the database needs its update first. This try changed nothing.'));
+  });
+
+  it('without an answer the same request can go again even when the tanks can no longer be read', async () => {
+    saves = [() => { tank.fails = true; throw new TypeError('Failed to fetch'); }];
+    show();
+    await openEdit();
+    type('Acres sprayed', '32');
+    fireEvent.click(dialog().getByRole('button', { name: 'Save pass' }));
+    await waitFor(() => expect(toast).toHaveBeenCalledWith('error', expect.stringMatching(/may already be saved/)));
+    await waitFor(() => expect(dialog().getByRole('button', { name: 'Save pass' })).toBeEnabled());
+    // A change makes it a new request, and that one needs the tanks.
+    type('Acres sprayed', '33');
+    expect(dialog().getByText(/^The tanks could not load/)).toBeInTheDocument();
+    expect(dialog().getByRole('button', { name: 'Save pass' })).toBeDisabled();
   });
 
   it('a refused request is made anew from the tank as it is now', async () => {
@@ -251,6 +266,32 @@ describe('changing a pass on a closed job', () => {
     expect(calls[2].p_idempotency_key).not.toBe(calls[0].p_idempotency_key);
   });
 
+  it('a pass that landed earlier keeps its key until the list could be read again', async () => {
+    const mismatch = () => ({ error: { message: 'IDEMPOTENCY_INTENT_MISMATCH', code: 'P0001' } });
+    saves = [() => { throw new TypeError('Failed to fetch'); }, () => { readFails = true; return mismatch(); }, () => { readFails = false; return mismatch(); }];
+    show();
+    fireEvent.click(await screen.findByRole('button', { name: 'Add a missed pass' }));
+    await waitFor(() => expect(dialog().getByRole('button', { name: /Applicator$/ })).toBeEnabled());
+    await fillMissed();
+    const add = async (calls: number) => {
+      await waitFor(() => expect(dialog().getByRole('button', { name: 'Add pass' })).toBeEnabled());
+      fireEvent.click(dialog().getByRole('button', { name: 'Add pass' }));
+      await waitFor(() => expect(saveCalls()).toHaveLength(calls));
+    };
+    await add(1);
+    await waitFor(() => expect(dialog().getByRole('button', { name: 'Add pass' })).toBeEnabled());
+    type('Acres sprayed', '13');
+    await add(2);
+    expect(await screen.findByText(/Field work could not load/)).toBeInTheDocument();
+    await add(3);
+    await waitFor(() => expect(screen.queryByText(/Field work could not load/)).not.toBeInTheDocument());
+    await add(4);
+    const keys = saveCalls().map((c) => c.p_idempotency_key);
+    expect(keys[1]).toBe(keys[0]);
+    expect(keys[2]).toBe(keys[0]);
+    expect(keys[3]).not.toBe(keys[0]);
+  });
+
   it('an add without an answer keeps its key through another save, closing the form and leaving the job', async () => {
     saves = [() => { throw new TypeError('Failed to fetch'); }];
     const page = show();
@@ -277,7 +318,7 @@ describe('changing a pass on a closed job', () => {
     expect(adds[1]).toEqual(adds[0]);
   });
 
-  it('a missed pass waits for the list of people, offers former staff, and can go on without the list', async () => {
+  it('a missed pass waits for the list of people, offers former staff, and offers nobody without the list', async () => {
     let answer: (people: typeof PEOPLE) => void = () => {};
     peopleRead.mockReturnValueOnce(new Promise((resolve) => { answer = resolve; }));
     const first = show();
@@ -290,17 +331,15 @@ describe('changing a pass on a closed job', () => {
     await choose(/Applicator$/, /^Fern Former · no longer active$/);
     first.unmount();
     peopleRead.mockRejectedValueOnce(new Error('offline'));
-    show({ extra: [{ id: 'a7', full_name: 'Pat Twin', role: 'applicator' }, { id: 'a8', full_name: 'Pat Twin', role: 'applicator' }] });
+    show();
     fireEvent.click(await screen.findByRole('button', { name: 'Add a missed pass' }));
     expect(await dialog().findByText(/^The list of people could not load/)).toBeInTheDocument();
-    // Two of one name cannot be told apart without the list, so neither is offered.
-    fireEvent.click(dialog().getByRole('button', { name: /Applicator$/ }));
-    expect((await screen.findAllByRole('option')).map((o) => o.textContent)).toEqual(['Sam Spray']);
-    fireEvent.click(screen.getByRole('option', { name: 'Sam Spray' }));
-    await fillMissed();
-    expect(dialog().getByRole('button', { name: 'Add pass' })).toBeEnabled();
+    expect(dialog().getByRole('button', { name: /Applicator$/ })).toBeDisabled();
+    expect(dialog().getByRole('button', { name: 'Add pass' })).toBeDisabled();
     fireEvent.click(dialog().getByRole('button', { name: 'Try again' }));
     expect(await dialog().findByRole('checkbox', { name: /Casey/ })).toBeInTheDocument();
+    await fillMissed();
+    expect(dialog().getByRole('button', { name: 'Add pass' })).toBeEnabled();
   });
 
   it('a possible duplicate can still be edited when its details could not load', async () => {

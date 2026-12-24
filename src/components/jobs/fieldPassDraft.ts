@@ -31,12 +31,12 @@ export interface PassForm {
 }
 
 /** One of the job's tanks as it is now. */
-export type JobTank = Pick<TankInfo, 'loadId' | 'revisionId' | 'vehicleId' | 'confirmedAt' | 'noProduct' | 'mix'>;
+export type JobTank = Pick<TankInfo, 'loadId' | 'revisionId' | 'vehicleId' | 'confirmedAt' | 'gallons' | 'noProduct' | 'mix'>;
 /** The pass being edited (null = a missed pass being added) and the job's tanks. */
 export interface PassSource { pass: FieldWorkPass | null; tanks: Map<string, JobTank> }
 
-/** Finish files no pass from a tank that holds only water or has more than 100 earlier tanks behind it. */
-export const canBeFiled = (tank: JobTank) => !tank.noProduct && tank.mix !== 'tooLong';
+/** Finish files no pass from a tank that holds only water, has no gallons, or has more than 100 earlier tanks behind it. */
+export const canBeFiled = (tank: JobTank) => !tank.noProduct && tank.gallons > 0 && tank.mix !== 'tooLong';
 
 const text = (value: number | string | null | undefined) => (value === null || value === undefined ? '' : String(value));
 
@@ -151,7 +151,8 @@ export function passProblem(form: PassForm, { pass, tanks }: PassSource): string
   const time = timeProblem(form, pass);
   if (time) return time;
   if (form.acresLeft.trim() && !isNumber(form.acresLeft)) return 'Enter the acres left as a number.';
-  return weatherProblem(form.weather) ?? weatherProblem(form.endWeather);
+  // Weather nobody touched goes back as it was, whatever it reads.
+  return (['start', 'end'] as const).map((end) => weatherAt(form, pass, end)).map(({ typed, saved }) => (isSaved(typed, saved) ? null : weatherProblem(typed))).find(Boolean) ?? null;
 }
 
 /** The job as last read. `correctionEnded`: the correction the form was opened in is no longer the open one. */
@@ -290,8 +291,9 @@ export function passPayload(form: PassForm, { pass, tanks }: PassSource, correct
       // The rig that carried the tank, as the crew's own form files it.
       vehicle_id: tanks.get(form.tanks[0].loadId)?.vehicleId ?? null,
       notes: orNull(form.note),
-      crew_member_ids: form.crewIds,
-      rup_values: Object.entries(form.answers).filter(([, value]) => value.trim()).map(([prompt_id, value]) => ({ prompt_id, value: value.trim() })),
+      // In one order, however they were entered: the same pass typed again after a lost reply is then the same request.
+      crew_member_ids: [...form.crewIds].sort(),
+      rup_values: Object.entries(form.answers).sort(([a], [b]) => (a < b ? -1 : 1)).filter(([, value]) => value.trim()).map(([prompt_id, value]) => ({ prompt_id, value: value.trim() })),
     }),
   };
 }

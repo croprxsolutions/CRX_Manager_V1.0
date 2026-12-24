@@ -95,9 +95,9 @@ const savedEarlier = (rpc: string, error: unknown) => rpc === 'save_field_work_p
   && (getIdempotencyBindingRejection(error) === 'intent' || /^FIELD_WORK_IDEMPOTENCY_REUSED(?::|$)/.test(String((error as { message?: unknown } | null)?.message)));
 
 function failureText(rpc: string, error: unknown): string {
-  // The pass save before 20270503070000 does not know "keep". It refuses it, so nothing was changed.
+  // The pass save before 20270503070000 does not know "keep", and refuses it.
   if (/^FIELD_PASS_RUP_INVALID: Restricted-use answers must be an array/.test(String((error as { message?: unknown } | null)?.message))) {
-    return 'Changing a pass is not available yet: the database needs its update first. Nothing was changed.';
+    return 'Changing a pass is not available: the database needs its update first. This try changed nothing.';
   }
   if (savedEarlier(rpc, error)) return 'This pass was saved the first time you pressed Save. Check it in the list. If this is another pass, press Save again.';
   // No answer is not a refusal. The key is kept, so the same pass sent again returns the first result.
@@ -187,6 +187,7 @@ export function useFieldWork(jobId: string, actorId: string) {
     }
     setBusy(true);
     let succeeded = false;
+    let landedEarlier = false;
     try {
       if ((await call(key)).success !== true) throw new Error(`The change was not recorded (${rpc}). Reload the job and try again.`);
       // A confirmed success moves the job on; a key kept from an earlier lost reply would now replay a stale request.
@@ -195,10 +196,11 @@ export function useFieldWork(jobId: string, actorId: string) {
       succeeded = true;
       toast('success', done);
     } catch (error) {
-      if (savedEarlier(rpc, error)) store.delete(id);
+      landedEarlier = savedEarlier(rpc, error);
       toast('error', failureText(rpc, error));
     } finally {
-      await load();
+      // The key of a pass that landed earlier goes only once the list was read and can show that pass.
+      if (await load() && landedEarlier) store.delete(id);
       setBusy(false);
     }
     return succeeded;

@@ -3,8 +3,8 @@
 New migration `20270503070000_admin_reads_invoiced_tank.sql` (not applied anywhere live): an admin can open a tank on an
 invoiced field job, so it can be corrected on the tablet like a tank on a closed job. Everyone else is refused as before.
 The same migration lets an edit of a pass keep the crew and the restricted-use answers exactly as saved, and a changed start or
-finish now clears an office Keep, as a changed date did. The page and the migration can go live in either order: the old save
-refuses the page's edit and changes nothing.
+finish now clears an office Keep, as a changed date did. The migration goes first, then the page: until then the old save
+refuses the page's edits and changes nothing.
 
 Job page, while a correction is open:
 

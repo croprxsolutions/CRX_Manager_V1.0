@@ -15,7 +15,8 @@
 --
 -- Both bodies are pinned below, before and after. Owner, settings and grants are unchanged. No row, schema or money change.
 --
--- The job page and this file can go live, or be taken back, in either order: the earlier body refuses "keep" and changes nothing.
+-- ORDER: this file first, then the job page; undo the job page first. Until then the earlier body refuses every edit from the
+-- page ("keep") and changes nothing, and does not check which correction an added pass belongs to.
 -- ROLLBACK: put the 20270413210000 body of get_field_load and the 20270418020000 body of save_field_work_pass back. No data
 -- depends on this file.
 

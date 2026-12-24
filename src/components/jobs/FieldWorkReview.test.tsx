@@ -20,6 +20,7 @@ let tables = defaultTables();
 let tableError: { message: string } | null = null;
 // How many tanks each input read asked for.
 let inputReads: number[] = [];
+let loadReads: number[] = [];
 // Only these tables fail to read.
 let failing: Record<string, { message: string }> = {};
 vi.mock('../../lib/db', () => ({
@@ -28,9 +29,9 @@ vi.mock('../../lib/db', () => ({
     from: (table: string) => {
       if (table === 'jobs') return { select: () => ({ eq: () => ({ maybeSingle: async () => creator() }) }) };
       const result = () => Promise.resolve({ data: tables[table] ?? [], error: failing[table] ?? tableError });
-      if (table === 'field_loads') return { select: () => ({ in: (_: string, ids: string[]) => Promise.resolve({
+      if (table === 'field_loads') return { select: () => ({ in: (_: string, ids: string[]) => { loadReads.push(ids.length); return Promise.resolve({
         data: tables.field_loads.filter((row) => ids.includes((row as { id: string }).id)), error: tableError,
-      }) }) };
+      }); } }) };
       if (table === 'field_load_inputs') {
         const rows = tables[table];
         const range = (from: number, to: number) => Promise.resolve({
@@ -380,6 +381,18 @@ describe('FieldWorkReview', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Remove pass' }));
     await waitFor(() => expect(rpc).toHaveBeenCalledWith('review_field_work_pass', expect.objectContaining({ p_record_id: 'R1', p_decision: 'removed', p_reason: 'Logged twice', p_expected_version: 3 })));
     expect(await screen.findByRole('button', { name: /^Restore pass .*, pass 1$/ })).toBeVisible();
+  });
+
+  it('a closed job with many tanks reads them in short requests, and a pass past the filing limit can be edited or removed', async () => {
+    overlongTank();
+    tables.field_load_jobs = tables.field_loads.map((row) => ({ load_id: (row as { id: string }).id }));
+    usageRpc.mockResolvedValueOnce({ data: usage({ status: 'completed', open_correction_id: 'C1' }), error: null });
+    rpc.mockResolvedValueOnce({ data: work({ status: 'completed', passes: [from('R1', 'L1'), from('R2', 'OK')] }), error: null });
+    loadReads = [];
+    show({ isAdmin: true });
+    expect(await screen.findByRole('button', { name: /^Edit pass .*, pass 1$/ })).toBeVisible();
+    expect(screen.getByRole('button', { name: /^Remove pass .*, pass 1$/ })).toBeVisible();
+    expect(loadReads).toEqual([50, 50, 3]);
   });
 
   it('a readable pass beside two over-long ones is told the same next step as they are', async () => {

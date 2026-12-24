@@ -49,22 +49,28 @@ correct.
   with no state on file (an edit keeps the saved answers and cannot type any); a possible repeat; a pass or
   correction that changed after the form was opened.
 - **Acres left.** Finish asks for the acres left on a field's last pass to be closed after that pass was last saved. So any
-  edit of that pass, even of the wind only, asks for the same acres to be closed again. The form says so before saving.
+  edit of that pass, even of the wind only, asks for the same acres to be closed again. The form says so before saving. This
+  note is a best effort: it looks at the pass in the form only, so moving a pass can make an earlier one the last without a
+  note. Finish checks, and its refusal says what to close.
 - **People.** A missed pass can name former applicators (who still hold the role) and former ground crew, marked and listed
   last. Two of one name show a license number or crew, else a number. The form waits for this list; if it cannot load, the
-  form says so, offers the active applicators whose name nobody shares, and lets the office go on without a ground crew.
-- **Tanks.** A tank that holds only water, or has more than 100 earlier tanks behind it, is not offered for a missed pass:
+  form says so, offers nobody and has Try again.
+- **Restricted-use answers** of a missed pass belong to the question, not its wording: a question reworded while the form is
+  open is filed as worded at the save, as from the crew's phone.
+- **Untouched numbers** go back as read, digit for digit up to 15 digits. Weather nobody touched is not checked again.
+- **Tanks.** A tank that holds only water, has no gallons, or has more than 100 earlier tanks behind it, is not offered for a missed pass:
   Finish would refuse it.
 - **Same-named fields.** A pass on a field the page cannot tell from another of its name has no Edit until a Refresh can.
 - **Zero acres** is not accepted: Remove takes a pass out, with its reason and its own rule.
 - **Double tap.** The buttons lock while saving; a second request carries the same retry key and returns the first result.
-- **Lost reply.** Until an answer comes or something is changed, pressing Save again sends the very same request.
+- **Lost reply.** Until an answer comes or something is changed, pressing Save again sends the very same request, even when the
+  job or its tanks can no longer be read.
 - **Lost reply, edit.** The form stays with what was typed. The same edit sent again returns the first result if it was
   saved, or saves it if not. The form always sends the version it was opened on, so it can never replace a newer one.
 - **Lost reply, add.** One retry key serves the pass being added until an add succeeds; another save, closing the form or
   leaving the job does not drop it (reloading the browser does; the list then shows the pass). The same pass sent again returns the
-  first one. A changed pass sent after the first one did save is refused with a message to check the list, never added
-  beside it unseen; saving again after that adds it.
+  first one, whatever order its crew and answers were entered in. A changed pass sent after the first one did save is refused
+  with a message to check the list, never added beside it unseen; saving again adds it only once the list was read again.
 - **Two users.** The second save of one pass is refused; the form keeps what was typed and says the pass changed. A
   correction to the tank itself meanwhile refuses the save. A correction to an earlier tank, whose mix was carried into it, does
   not: the form names tanks, not mixes, and Finish files the mix as corrected. Planned and actual product shows it, and Finish
@@ -76,10 +82,12 @@ correct.
 
 ## Order and undo
 
-Either order is safe. Until the migration is applied, an admin's tank link opens to today's message, and the old save refuses
-every edit from the page (it does not know `keep`) and changes nothing: the page says the database needs its update first. The
-same holds for a page still open after an undo. A missed pass saves on both; the old save only does not check its correction id. Undo: put the `20270413210000` body of `get_field_load` and the
-`20270418020000` body of `save_field_work_pass` back. No data depends on them.
+The migration goes first, then the job page. Until it is applied, an admin's tank link opens to today's message, and the old
+save refuses every edit from the page (it does not know `keep`) and changes nothing: the page says the database needs its
+update first. A missed pass does save there, but the old save does not check which correction it was opened in. Undo in the
+other order: the job page first, then put the `20270413210000` body of `get_field_load` and the `20270418020000` body of
+`save_field_work_pass` back. No data depends on them. An edit whose reply was lost just before an undo is refused when it is sent
+again, although it did save; the list shows it.
 
 ## Not included
 

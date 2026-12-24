@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { changeProduct, draftFromInputs, needsPlan, planFingerprint, proposeRows, draftFromRecipe, draftProblems, leftoverGallons, leftoverProblem, tankUnit, toRequest, withPlannedProduct } from './mixerLoadDraft';
+import { draftFromInputs, needsPlan, type DraftInput, planFingerprint, proposeRows, draftFromRecipe, draftProblems, leftoverGallons, leftoverProblem, tankUnit, toRequest, withPlannedProduct } from './mixerLoadDraft';
+import { pickProduct } from './mixerTankLines';
 import { mixerErrorMessage, type MixInput, type MixableJob, type RecipeLine } from './mixerTabletApi';
 
 const BEFORE_TANK = '2026-12-01T10:00:00Z';
@@ -10,6 +11,9 @@ const line = (patch: Partial<RecipeLine> = {}): RecipeLine => ({
   id: 'line-1', job_id: 'job-1', product_id: 'p-1', product_name: 'Herbicide', rate_per_acre: 32, rate_unit: 'fl oz/ac', unit: null,
   warehouse: 'East Shed', source_label: null, customer_supplied: false, saved_at: BEFORE_TANK, ...patch,
 });
+/** Picks a product by id on the only row of a form that opened with `start`. */
+const pickOn = (start: DraftInput, plan: RecipeLine[]) => (row: DraftInput, id: string) =>
+  pickProduct(row, { id, name: id }, [row], { start: [start], plan: draftFromRecipe(plan, 10, warehouses), warehouses, correction: false });
 
 describe('tankUnit', () => {
   it('turns a per-acre rate unit into the tank total unit', () => {
@@ -26,7 +30,7 @@ describe('needsPlan', () => {
     const [planned] = draftFromRecipe([line()], 10, warehouses);
     expect(needsPlan([planned])).toBe(false);
     expect(needsPlan([{ ...planned, job_chemical_id: null, substitute_for: 'line-1', planned_product_id: null }])).toBe(true);
-    expect(needsPlan([withPlannedProduct({ ...planned, job_chemical_id: null, substitute_for: 'line-1', planned_product_id: null }, [line()], warehouses)])).toBe(false);
+    expect(needsPlan([withPlannedProduct({ ...planned, job_chemical_id: null, substitute_for: 'line-1', planned_product_id: null }, [line()])])).toBe(false);
   });
 });
 
@@ -56,12 +60,13 @@ describe('draftFromRecipe', () => {
   });
 });
 
-describe('changeProduct', () => {
+describe('pickProduct', () => {
   it('makes a swapped planned product a substitute for its line, and undoes it', () => {
     const [row] = draftFromRecipe([line({ customer_supplied: true })], 10, warehouses);
-    const swapped = changeProduct(row, { id: 'p-2', name: 'Other' });
+    const pick = pickOn(row, [line({ customer_supplied: true })]);
+    const swapped = pick(row, 'p-2');
     expect(swapped).toMatchObject({ product_id: 'p-2', job_chemical_id: null, substitute_for: 'line-1', source_label: null });
-    const back = changeProduct(swapped, { id: 'p-1', name: 'Herbicide' });
+    const back = pick(swapped, 'p-1');
     expect(back).toMatchObject({ product_id: 'p-1', job_chemical_id: 'line-1', substitute_for: null, source_label: '(customer)' });
   });
 });
@@ -90,18 +95,21 @@ describe('draftFromInputs', () => {
 
   it('a corrected substitute picked back to the planned product restores its line and source (Codex App P2)', () => {
     const [row] = draftFromInputs([input({ product_id: 'p-2', substitute_for: 'line-1', originating_job_chemical_id: 'line-1' })], warehouses);
-    const restored = changeProduct(withPlannedProduct(row, [line({ customer_supplied: true })], warehouses), { id: 'p-1', name: 'Herbicide' });
+    const restored = pickOn(row, [line({ customer_supplied: true })])(row, 'p-1');
     expect(restored).toMatchObject({ product_id: 'p-1', job_chemical_id: 'line-1', substitute_for: null, source_label: '(customer)' });
-    expect(changeProduct(row, { id: 'p-1', name: 'Herbicide' })).toMatchObject({ substitute_for: 'line-1', job_chemical_id: null });
+    expect(pickOn(row, [])(row, 'p-1')).toMatchObject({ substitute_for: 'line-1', job_chemical_id: null });
   });
 
   it('restoring the planned product also restores the planned line\'s warehouse, not the substitute\'s (mr-e)', () => {
     const [row] = draftFromInputs([input({ product_id: 'p-2', substitute_for: 'line-1', originating_job_chemical_id: 'line-1', warehouse_id: 'w-main' })], warehouses);
-    const restored = changeProduct(withPlannedProduct(row, [line({ warehouse: 'East Shed' })], warehouses), { id: 'p-1', name: 'Herbicide' });
+    const restored = pickOn(row, [line({ warehouse: 'East Shed' })])(row, 'p-1');
     expect(restored).toMatchObject({ product_id: 'p-1', job_chemical_id: 'line-1', warehouse_id: 'w-east' });
     // A fresh planned row swapped and swapped back keeps its own warehouse.
     const [planned] = draftFromRecipe([line()], 10, warehouses);
-    expect(changeProduct(changeProduct(planned, { id: 'p-2', name: 'Other' }), { id: 'p-1', name: 'Herbicide' }).warehouse_id).toBe('w-east');
+    const pick = pickOn(planned, [line()]);
+    expect(pick(pick(planned, 'p-2'), 'p-1').warehouse_id).toBe('w-east');
+    // One a person picked on this form stays (Sol 6).
+    expect(pickOn(row, [line({ warehouse: 'East Shed' })])({ ...row, chosen: { warehouse: true } }, 'p-1').warehouse_id).toBe('w-main');
   });
 });
 
@@ -167,7 +175,9 @@ describe('proposeRows', () => {
     const { rows } = proposeRows([job({ rig_last_load: lastLoad })], [line()], warehouses);
     expect(rows.map((r) => [r.product_id, r.substitute_for, r.amount])).toEqual([['p-sub', 'line-1', '']]);
     // The customer's planned product is back: picking it restores the line and its Customer source (Sol r3 HIGH 3).
-    const restored = changeProduct(proposeRows([job({ rig_last_load: lastLoad })], [line({ customer_supplied: true })], warehouses).rows[0], { id: 'p-1', name: 'Herbicide' });
+    const plan = [line({ customer_supplied: true })];
+    const [repeated] = proposeRows([job({ rig_last_load: lastLoad })], plan, warehouses).rows;
+    const restored = pickOn(repeated, plan)(repeated, 'p-1');
     expect(restored).toMatchObject({ job_chemical_id: 'line-1', substitute_for: null, source_label: '(customer)' });
   });
 

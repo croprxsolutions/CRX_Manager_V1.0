@@ -14,7 +14,7 @@ const CORRECT = '**/rest/v1/rpc/correct_field_load';
 
 const shot = (page: Page, info: TestInfo, name: string) => page.screenshot({ path: info.outputPath(`${name}.png`), fullPage: true });
 const row = (page: Page, product: string) => page.getByRole('listitem').filter({ has: page.getByRole('button', { name: `Remove ${product} ${tag}` }) });
-const missed = (page: Page, product: string) => page.getByRole('group', { name: 'Planned for this tank, but not listed' }).getByRole('button', { name: new RegExp(`${product} ${tag}`) });
+const missed = (page: Page, product: string) => page.getByRole('group', { name: 'Left off this tank' }).getByRole('button', { name: new RegExp(`${product} ${tag}`) });
 /** Every ledger row of these products, oldest first: product, a draw (-) or a credit (+), amount, warehouse. */
 const stock = (load: string) => localSql(`SELECT coalesce(string_agg(replace(p.product_name, ' ${tag}', '') || ' ' || CASE WHEN t.from_location IS NULL THEN '+' ELSE '-' END
     || t.quantity::numeric(10,3) || ' ' || replace(coalesce(t.from_location, t.to_location), ' ${tag}', ''), '; ' ORDER BY r.revision_number, p.product_name, t.from_location NULLS LAST), '')
@@ -24,6 +24,10 @@ const onHand = (product: string, place = 'Main Warehouse') => localSql(`SELECT q
 const contents = (load: string) => localSql(`SELECT string_agg(replace(i.product_name, ' ${tag}', '') || ' ' || i.input_amount::numeric(10,3) || ' ' || i.input_unit || ' = '
     || coalesce(i.stock_amount::numeric(10,3)::text, 'none') || CASE WHEN i.source_customer_supplied THEN ' customer' ELSE '' END || CASE WHEN i.originating_job_chemical_id IS NULL THEN ' unplanned' ELSE '' END,
     '; ' ORDER BY i.product_name, i.stock_location) FROM public.field_load_inputs i JOIN public.field_loads l ON l.current_revision_id = i.revision_id WHERE l.id = '${load}'`);
+/** How every row of the tank as it is now is filed: product, amount, supplier, job, rate, warehouse. */
+const filed = (load: string) => localSql(`SELECT replace(string_agg(concat_ws(' | ', i.product_name, i.input_amount::numeric(10,3), CASE WHEN i.source_customer_supplied THEN 'customer' ELSE coalesce(i.source_vendor_name, 'crx') END,
+    coalesce(right(j.job_number, 1), 'no job'), coalesce(trim_scale(i.rate_per_acre) || ' ' || i.rate_unit, 'no rate'), i.stock_location), E'\\n' ORDER BY i.product_name, j.job_number), ' ${tag}', '')
+  FROM public.field_load_inputs i JOIN public.field_loads l ON l.current_revision_id = i.revision_id LEFT JOIN public.jobs j ON j.id = i.originating_job_id WHERE l.id = '${load}'`).split('\n').map((row) => row.trim());
 const revisions = (load: string) => localSql(`SELECT count(*) FROM public.field_load_revisions WHERE load_id = '${load}'`);
 
 function asOffice(sql: string) {
@@ -51,24 +55,26 @@ test('a tank correction adds a product that was left off', async ({ page }, info
   test.setTimeout(240_000);
   await page.setViewportSize({ width: 820, height: 1180 });
   const product = (name: string) => `(${id(name.toLowerCase())}, '${name} ${tag}', 'liquid', 'Gal')`;
-  const line = (n: string, jobKey: string, p: string, rate: number, order: number, customer = false) =>
-    `(${id(n)}, ${id(jobKey)}, ${id(p)}, 1, 'gal', ${rate}, 'gal/ac', ${order}, 'Main Warehouse', ${customer}, ${customer ? '(SELECT id FROM public.vendors WHERE is_customer_source LIMIT 1)' : 'NULL'})`;
+  const line = (n: string, jobKey: string, p: string, rate: number, order: number, customer = false, vendor = '') =>
+    `(${id(n)}, ${id(jobKey)}, ${id(p)}, 1, 'gal', ${rate}, 'gal/ac', ${order}, 'Main Warehouse', ${customer}, ${customer ? '(SELECT id FROM public.vendors WHERE is_customer_source LIMIT 1)' : vendor ? id(vendor) : 'NULL'})`;
   localSql(`BEGIN; SET LOCAL session_replication_role = replica;
+    INSERT INTO public.vendors (id, name) VALUES (${id('va')}, 'Vendor A ${tag}'), (${id('vb')}, 'Vendor B ${tag}');
     INSERT INTO public.customers (id, farm_name, account_number) VALUES (${id('cust')}, 'Invented Add Farm ${tag}', 'ADD-${tag}');
     INSERT INTO public.fields (id, customer_id, field_name, total_acres) VALUES (${id('f1')}, ${id('cust')}, 'North 40 ${tag}', 40);
-    INSERT INTO public.products (id, product_name, product_form, inventory_unit) VALUES ${['Herbicide', 'Booster', 'Adjuvant', 'Dye'].map(product).join(', ')};
+    INSERT INTO public.products (id, product_name, product_form, inventory_unit) VALUES ${['Herbicide', 'Booster', 'Adjuvant', 'Dye', 'Foam'].map(product).join(', ')};
     INSERT INTO public.warehouses (id, name, is_active) VALUES (${id('shed')}, 'Shed ${tag}', true);
     INSERT INTO public.inventory (product_id, location, quantity_available) VALUES (${id('herbicide')}, 'Main Warehouse', 100), (${id('booster')}, 'Main Warehouse', 100),
-      (${id('dye')}, 'Main Warehouse', 100), (${id('adjuvant')}, 'Main Warehouse', 100), (${id('booster')}, 'Shed ${tag}', 100);
+      (${id('dye')}, 'Main Warehouse', 100), (${id('adjuvant')}, 'Main Warehouse', 100), (${id('foam')}, 'Shed ${tag}', 100);
     INSERT INTO public.vehicles (id, vehicle_name, vehicle_type, status) VALUES (${id('rig')}, 'Add Rig ${tag}', 'ground', 'active');
     INSERT INTO public.ground_crews (id, name) VALUES (${id('crew')}, 'Add Crew ${tag}');
     INSERT INTO public.ground_crew_members (crew_id, name) VALUES (${id('crew')}, 'Pat ${tag}');
     INSERT INTO public.jobs (id, job_number, customer_id, status, job_date, vehicle_id, total_acres, stock_path) VALUES
-      (${id('j1')}, 'ADD-${tag}-1', ${id('cust')}, 'scheduled', current_date, ${id('rig')}, 40, 'batch'), (${id('j2')}, 'ADD-${tag}-2', ${id('cust')}, 'scheduled', current_date, NULL, 40, 'batch');
-    INSERT INTO public.job_fields (job_id, field_id, acres_to_treat, sort_order) VALUES (${id('j1')}, ${id('f1')}, 40, 0), (${id('j2')}, ${id('f1')}, 40, 0);
+      (${id('j1')}, 'ADD-${tag}-1', ${id('cust')}, 'scheduled', current_date, ${id('rig')}, 40, 'batch'), (${id('j2')}, 'ADD-${tag}-2', ${id('cust')}, 'scheduled', current_date, NULL, 40, 'batch'),
+      (${id('j3')}, 'ADD-${tag}-3', ${id('cust')}, 'scheduled', current_date, NULL, 40, 'batch');
+    INSERT INTO public.job_fields (job_id, field_id, acres_to_treat, sort_order) VALUES (${id('j1')}, ${id('f1')}, 40, 0), (${id('j2')}, ${id('f1')}, 40, 0), (${id('j3')}, ${id('f1')}, 40, 0);
     INSERT INTO public.job_chemicals (id, job_id, product_id, quantity, unit, rate_per_acre, rate_unit, sort_order, warehouse, customer_supplied, source_vendor_id) VALUES
-      ${[line('l1', 'j1', 'herbicide', 0.25, 0), line('l2', 'j1', 'booster', 0.125, 1), line('l3', 'j1', 'adjuvant', 0.1, 2, true),
-    line('m1', 'j2', 'herbicide', 0.25, 0), line('m2', 'j2', 'adjuvant', 0.1, 1, true)].join(', ')};
+      ${[line('l1', 'j1', 'herbicide', 0.25, 0), line('l2', 'j1', 'booster', 0.125, 1, false, 'va'), line('l3', 'j1', 'adjuvant', 0.1, 2, true),
+    line('m1', 'j2', 'herbicide', 0.25, 0), line('m2', 'j2', 'adjuvant', 0.1, 1, true), line('n1', 'j3', 'booster', 0.2, 0, false, 'vb')].join(', ')};
     COMMIT;`);
   // Every tank is saved with the herbicide only: 10 gal in 300 finished gallons.
   const confirm = (load: string, jobKey: string, lineKey: string) => `SELECT public.confirm_field_load('${load}', ${id('rig')}, 'Pat ${tag}', 300, 290, NULL, NULL, ARRAY[${id(jobKey)}],
@@ -131,6 +137,11 @@ test('a tank correction adds a product that was left off', async ({ page }, info
   expect(revisions(loadA)).toBe('2');
   expect(stock(loadA)).toBe('Herbicide -10.000 Main Warehouse; Booster -5.000 Main Warehouse; Dye -0.500 Main Warehouse');
   expect(contents(loadA)).toBe('Adjuvant 4.000 gal = 4.000 customer; Booster 5.000 gal = 5.000; Dye 64.000 fl oz = 0.500 unplanned; Herbicide 10.000 gal = 10.000');
+  // Each row keeps its own supplier, job and rate.
+  expect(filed(loadA)).toEqual([
+    'Adjuvant | 4.000 | customer | 1 | 0.1 gal/ac | Main Warehouse', 'Booster | 5.000 | Vendor A | 1 | 0.125 gal/ac | Main Warehouse',
+    'Dye | 64.000 | crx | no job | no rate | Main Warehouse', 'Herbicide | 10.000 | crx | 1 | 0.25 gal/ac | Main Warehouse',
+  ]);
   expect([onHand('booster'), onHand('dye'), onHand('adjuvant')]).toEqual(['95.000', '99.500', '100.000']);
   await shot(page, info, '05-tank-after-correction');
 
@@ -146,50 +157,60 @@ test('a tank correction adds a product that was left off', async ({ page }, info
   await expect(page.getByText(/Carried-in mix \(estimate\)/)).toContainText(`Adjuvant ${tag} 0.4 Gal, Booster ${tag} 0.5 Gal, Dye ${tag} 0.05 Gal, Herbicide ${tag} 1 Gal`);
   await shot(page, info, '06-next-tank-carried-in');
 
-  // 3. More booster came from the shed. The same warehouse twice is stopped on the screen; the shed closes before the
-  //    save, so the database refuses it; what was typed stays and saves once the shed is open again.
-  await correct(page, loadA, 'Some booster came from the shed');
+  // 3. More booster from the shed is stopped: the database would file it as Vendor A's. Foam from the shed is added, but the
+  //    shed closes before the save, so the database refuses it; what was typed stays and saves once the shed is open again.
+  await correct(page, loadA, 'Foam came from the shed');
   await page.getByRole('button', { name: 'Add a product' }).click();
   await pickProduct(page, blank, 'Booster');
   const second = row(page, 'Booster').last();
   await second.getByLabel('Tank amount').fill('3');
   await second.getByLabel('Unit').fill('gal');
+  const fromShed = async (at: ReturnType<typeof row>) => {
+    await at.getByRole('button', { name: /Warehouse/ }).click();
+    await page.getByRole('option', { name: `Shed ${tag}` }).click();
+  };
+  await fromShed(second);
   await saveCorrection(page);
-  await expect(page.getByText(`Booster ${tag}: it is listed twice from the same warehouse. Put the total on one row.`)).toBeVisible();
-  await second.getByRole('button', { name: /Warehouse/ }).click();
-  await page.getByRole('option', { name: `Shed ${tag}` }).click();
+  await expect(page.getByText(`Booster ${tag}: this product is already on the tank. Change its amount instead.`)).toBeVisible();
+  await shot(page, info, '07-already-on-the-tank');
+  await pickProduct(page, second, 'Foam');
   localSql(`UPDATE public.warehouses SET is_active = false WHERE id = ${id('shed')}`);
   await saveCorrection(page);
   await expect(page.getByText('Pick an active warehouse for every product. Nothing was saved.')).toBeVisible({ timeout: 20_000 });
   expect(revisions(loadA)).toBe('2');
-  await expect(second.getByLabel('Tank amount')).toHaveValue('3');
+  await expect(row(page, 'Foam').getByLabel('Tank amount')).toHaveValue('3');
   localSql(`UPDATE public.warehouses SET is_active = true WHERE id = ${id('shed')}`);
   await saveCorrection(page);
   await saved(page);
-  expect(stock(loadA)).toMatch(/; Booster -3\.000 Shed$/);
-  // The tank with both rows can still be corrected afterwards.
-  await correct(page, loadA, 'Shed booster was 2');
-  const shedAmount = async () => page.getByLabel('Tank amount').nth(
-    await page.getByLabel('Tank amount').evaluateAll((els) => els.findIndex((e) => (e as HTMLInputElement).value === '3')));
-  const typed = await shedAmount();
+  expect(stock(loadA)).toMatch(/; Foam -3\.000 Shed$/);
+  // The shed has closed since: the row still says so, and its amount can be corrected.
+  localSql(`UPDATE public.warehouses SET is_active = false WHERE id = ${id('shed')}`);
+  await correct(page, loadA, 'Shed foam was 2');
+  await expect(row(page, 'Foam').getByRole('button', { name: /Warehouse/ })).toContainText(`Shed ${tag} (closed)`);
+  const typed = row(page, 'Foam').getByLabel('Tank amount');
   await typed.fill('2');
   // 4. The office changed this tank meanwhile: the correction is refused and nothing typed is lost.
   asOffice(`SELECT public.correct_field_load('${loadA}', (SELECT current_revision_id FROM public.field_loads WHERE id = '${loadA}'), 'Office', (SELECT jsonb_agg(jsonb_strip_nulls(jsonb_build_object(
-      'product_id', x->'product_id', 'amount', x->'amount', 'unit', x->'unit', 'warehouse_id', x->'warehouse_id', 'job_id', x->'originating_job_id', 'job_chemical_id', x->'originating_job_chemical_id',
+      'product_id', x->'product_id', 'amount', x->'amount', 'unit', x->'unit', 'job_id', x->'originating_job_id', 'job_chemical_id', x->'originating_job_chemical_id',
       'rate_per_acre', x->'rate_per_acre', 'rate_unit', x->'rate_unit'))) FROM jsonb_array_elements(public.get_field_load('${loadA}')->'revisions'->-1->'inputs') x), 'office-${tag}') \\g /dev/null`);
   await saveCorrection(page);
   await expect(page.getByText('This load has changed since you opened it')).toBeVisible({ timeout: 20_000 });
   await expect(typed).toHaveValue('2');
-  expect(onHand('booster', `Shed ${tag}`)).toBe('97.000');
-  await correct(page, loadA, 'Shed booster was 2');
-  await (await shedAmount()).fill('2');
+  expect(onHand('foam', `Shed ${tag}`)).toBe('97.000');
+  await correct(page, loadA, 'Shed foam was 2');
+  await typed.fill('2');
   await saveCorrection(page);
   await saved(page);
-  expect(onHand('booster', `Shed ${tag}`)).toBe('98.000');
+  expect(onHand('foam', `Shed ${tag}`)).toBe('98.000');
   expect(onHand('booster')).toBe('95.000');
-  // The later tank already took that leftover: its share follows the correction (5 from Main and 2 from the shed, a tenth of each).
-  expect(asOffice(`SELECT string_agg(trim_scale((m->>'amount')::numeric)::text, ' ' ORDER BY m->>'warehouse') FROM jsonb_array_elements(public.get_field_load('${next}')->'carried_in_mix') m
-    WHERE m->>'product_id' = ${id('booster')}::text;`)).toBe('0.5 0.2');
+  expect(filed(loadA)).toEqual([
+    'Adjuvant | 4.000 | customer | 1 | 0.1 gal/ac | Main Warehouse', 'Booster | 5.000 | Vendor A | 1 | 0.125 gal/ac | Main Warehouse',
+    'Dye | 64.000 | crx | no job | no rate | Main Warehouse', 'Foam | 2.000 | crx | no job | no rate | Shed', 'Herbicide | 10.000 | crx | 1 | 0.25 gal/ac | Main Warehouse',
+  ]);
+  localSql(`UPDATE public.warehouses SET is_active = true WHERE id = ${id('shed')}`);
+  // The later tank already took that leftover: its share follows the correction, a tenth of each product.
+  expect(asOffice(`SELECT string_agg(trim_scale((m->>'amount')::numeric)::text, ' ' ORDER BY m->>'product_name') FROM jsonb_array_elements(public.get_field_load('${next}')->'carried_in_mix') m
+    WHERE m->>'product_id' IN (${id('booster')}::text, ${id('foam')}::text);`)).toBe('0.5 0.2');
 
   // 5. A tank corrected to water only, then fixed by adding what went in.
   asOffice(confirm(loadB, 'j2', 'm1'));
@@ -203,7 +224,7 @@ test('a tank correction adds a product that was left off', async ({ page }, info
   await pickProduct(page, blank, 'Booster');
   await row(page, 'Booster').getByLabel('Tank amount').fill('6');
   await row(page, 'Booster').getByLabel('Unit').fill('gal');
-  await shot(page, info, '07-water-only-tank');
+  await shot(page, info, '08-water-only-tank');
   await saveCorrection(page);
   await saved(page);
   expect(stock(loadB)).toBe('Herbicide -10.000 Main Warehouse; Herbicide +10.000 Main Warehouse; Booster -6.000 Main Warehouse');
@@ -238,21 +259,48 @@ test('a tank correction adds a product that was left off', async ({ page }, info
   await expect(missed(page, 'Adjuvant')).toContainText('Source: (customer)');
   await missed(page, 'Adjuvant').click();
   await row(page, 'Adjuvant').getByLabel('Tank amount').fill('4');
-  await shot(page, info, '08-closed-job-correction');
+  await shot(page, info, '09-closed-job-correction');
   await saveCorrection(page);
   await saved(page);
   expect(contents(loadB)).toBe('Adjuvant 4.000 gal = 4.000 customer; Booster 6.000 gal = 6.000 unplanned; Herbicide 0.000 gal = 0.000');
   expect(onHand('adjuvant')).toBe('100.000');
+
+  // 7. A tank for two jobs has the first job's booster from Vendor A. The second job's was left off: picking booster from the
+  //    list never guesses the job, and tapping it keeps Vendor B, that job and its rate, now and in the next correction.
+  const loadC = randomUUID();
+  asOffice(`SELECT public.confirm_field_load('${loadC}', ${id('rig')}, 'Pat ${tag}', 300, 290, NULL, NULL, ARRAY[${id('j1')}, ${id('j3')}],
+    jsonb_build_array(jsonb_build_object('product_id', ${id('booster')}, 'amount', 5, 'unit', 'gal', 'job_id', ${id('j1')}, 'job_chemical_id', ${id('l2')})), 'confirm-${loadC}') \\g /dev/null`);
+  await correct(page, loadC, 'The other booster was left off');
+  await page.getByRole('button', { name: 'Add a product' }).click();
+  await pickProduct(page, blank, 'Booster');
+  const picked = row(page, 'Booster').last();
+  await picked.getByLabel('Tank amount').fill('8');
+  await picked.getByLabel('Unit').fill('gal');
+  await saveCorrection(page);
+  await expect(page.getByText(`Booster ${tag}: it is a line of its own on this tank.`)).toBeVisible();
+  await picked.getByRole('button', { name: `Remove Booster ${tag}` }).click();
+  await expect(missed(page, 'Booster')).toContainText(`ADD-${tag}-3 · Invented Add Farm ${tag} · Source: Vendor B ${tag}`);
+  await missed(page, 'Booster').click();
+  await row(page, 'Booster').last().getByLabel('Tank amount').fill('8');
+  await shot(page, info, '10-two-jobs-two-suppliers');
+  await saveCorrection(page);
+  await saved(page);
+  const both = (amount: number) => ['Booster | 5.000 | Vendor A | 1 | 0.125 gal/ac | Main Warehouse', `Booster | ${amount}.000 | Vendor B | 3 | 0.2 gal/ac | Main Warehouse`];
+  expect(filed(loadC)).toEqual(both(8));
+  await correct(page, loadC, 'It was 9');
+  await row(page, 'Booster').filter({ hasText: `ADD-${tag}-3` }).getByLabel('Tank amount').fill('9');
+  await saveCorrection(page);
+  await saved(page);
+  expect(filed(loadC)).toEqual(both(9));
 });
 
-// The form's rule copies how the database matches a correction to the saved tank. These are the cases it leans on: if the
-// database ever changes them, this fails and src/components/field-app/mixerTankLines.ts must follow. No screen is used.
-test('how the database files a second line, a customer line beside CRX stock, and a third warehouse', () => {
+// Why the form only adds a product the tank does not have (mixerTankLines.ts): what the database does with one it has. No screen is used.
+test('how the database files a row of a product the tank already has', () => {
   const key = (name: string) => id(`db-${name}`);
   localSql(`BEGIN; SET LOCAL session_replication_role = replica;
     INSERT INTO public.customers (id, farm_name, account_number) VALUES (${key('cust')}, 'Invented Match Farm ${tag}', 'MAT-${tag}');
     INSERT INTO public.products (id, product_name, product_form, inventory_unit) VALUES (${key('two')}, 'Two-line ${tag}', 'liquid', 'Gal'), (${key('jug')}, 'Jug ${tag}', 'liquid', 'Gal');
-    INSERT INTO public.warehouses (id, name, is_active) VALUES (${key('w2')}, 'Second ${tag}', true), (${key('w3')}, 'Third ${tag}', true);
+    INSERT INTO public.warehouses (id, name, is_active) VALUES (${key('w2')}, 'Second ${tag}', true);
     INSERT INTO public.vehicles (id, vehicle_name, vehicle_type, status) VALUES (${key('rig')}, 'Match Rig ${tag}', 'ground', 'active');
     INSERT INTO public.ground_crews (id, name) VALUES (${key('crew')}, 'Match Crew ${tag}');
     INSERT INTO public.ground_crew_members (crew_id, name) VALUES (${key('crew')}, 'Lee ${tag}');
@@ -282,24 +330,19 @@ test('how the database files a second line, a customer line beside CRX stock, an
   fix(neither, [input('jug', 1, on('jugline')), input('two', 5, on('crx')), input('two', 7, on('own'))]);
   expect(rows(neither)).toBe('1 customer jug-line; 5 crx crx-line; 7 customer own-line');
 
-  // CRX stock beside the customer's jug, both new: filed apart, and still apart in the next correction.
-  const beside = randomUUID();
-  mix(beside, [input('two', 5, on('crx'))]);
-  fix(beside, [input('two', 5, on('crx')), input('jug', 6, on('jugline')), input('jug', 7)]);
-  expect(rows(beside)).toBe('5 crx crx-line; 6 customer jug-line; 7 crx no line');
-  fix(beside, [input('two', 5, on('crx')), input('jug', 6, on('jugline')), input('jug', 8)]);
-  expect(rows(beside)).toBe('5 crx crx-line; 6 customer jug-line; 8 crx no line');
-  // With no rate on the planned line, the next correction cannot tell them apart.
+  // A row that names no line takes the job and rate of the row already there; a supplier is copied the same way.
+  const unnamed = randomUUID();
+  mix(unnamed, [input('jug', 6, on('jugline'))]);
+  fix(unnamed, [input('jug', 6, on('jugline')), input('jug', 7, from('w2'))]);
+  expect(rows(unnamed)).toBe('6 customer jug-line; 7 customer no line');
+
+  // KNOWN GAP, not reached by adding a product: a NEW tank can hold the customer's jug, on a line with no rate, beside CRX
+  // stock of it from another warehouse. Moving the CRX row to the jug's warehouse in a correction then files it as the customer's.
   localSql(`BEGIN; SET LOCAL session_replication_role = replica; UPDATE public.job_chemicals SET rate_per_acre = NULL, rate_unit = NULL WHERE id = ${key('jugline')}; COMMIT;`);
   const noRate = randomUUID();
-  mix(noRate, [input('jug', 6, on('jugline')), input('jug', 7)]);
-  expect(() => fix(noRate, [input('jug', 6, on('jugline')), input('jug', 8)])).toThrow(/FIELD_LOAD_CORRECTION_SOURCE_AMBIGUOUS/);
-
-  // One product from two warehouses can be corrected; a third warehouse cannot be matched.
-  const places = randomUUID();
-  mix(places, [input('two', 5, on('crx'))]);
-  fix(places, [input('two', 5, on('crx')), input('two', 6, from('w2'))]);
-  expect(rows(places)).toBe('5 crx crx-line; 6 crx no line');
-  expect(() => fix(places, [input('two', 5, on('crx')), input('two', 6, `, 'job_id', ${key('job')}` + from('w2')), input('two', 7, from('w3'))])).toThrow(/FIELD_LOAD_CORRECTION_SOURCE_AMBIGUOUS/);
-  expect(rows(places)).toBe('5 crx crx-line; 6 crx no line');
+  mix(noRate, [input('jug', 6, on('jugline')), input('jug', 7, from('w2'))]);
+  fix(noRate, [input('jug', 6, on('jugline')), input('jug', 8, from('w2'))]);
+  expect(rows(noRate)).toBe('6 customer jug-line; 8 crx no line');
+  fix(noRate, [input('jug', 6, on('jugline')), input('jug', 8, `, 'warehouse_id', (SELECT id FROM public.warehouses WHERE name = 'Main Warehouse')`)]);
+  expect(rows(noRate)).toBe('6 customer jug-line; 8 customer no line');
 });

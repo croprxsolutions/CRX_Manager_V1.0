@@ -16,11 +16,8 @@ export interface DraftInput {
   rate_unit: string | null;
   warehouse_id: string;
   source_label: string | null;
-  /** The line's own product and source, so a substitute can be undone. */
+  /** The line's own product; unknown for a substitute until the plan is read. */
   planned_product_id: string | null;
-  planned_source_label: string | null;
-  /** The planned line's own warehouse, put back with its product when a substitute is undone (mr-e). */
-  planned_warehouse_id: string | null;
   /** The plan, shown beside the amount box: "Plan: 0.25 gal/ac × 40 ac = 10 gal". The box itself starts blank. */
   plan_hint: string | null;
   /** Put on by hand in a correction: it needs an amount above 0, and picking again starts it over. */
@@ -80,8 +77,6 @@ export function draftFromRecipe(lines: RecipeLine[], acres: number, warehouses: 
     warehouse_id: warehouseIdFor(line.warehouse, warehouses),
     source_label: line.customer_supplied ? '(customer)' : line.source_label,
     planned_product_id: line.product_id,
-    planned_source_label: line.customer_supplied ? '(customer)' : line.source_label,
-    planned_warehouse_id: warehouseIdFor(line.warehouse, warehouses),
     plan_hint: planHint(line.rate_per_acre, line.rate_unit, acres),
   }));
 }
@@ -111,9 +106,9 @@ export function draftFromInputs(inputs: MixInput[], warehouses: Choice[], next?:
       source_label: input.customer_supplied ? '(customer)' : input.source_label,
       // A substitute's planned product is not in the saved input; undoing it means removing the row.
       planned_product_id: input.substitute_for ? null : input.product_id,
-      planned_source_label: input.substitute_for ? null : (input.customer_supplied ? '(customer)' : input.source_label),
-      planned_warehouse_id: input.substitute_for ? null : (input.warehouse_id ?? warehouseIdFor(input.warehouse, warehouses)),
       plan_hint: next ? planHint(input.rate_per_acre, input.rate_unit, next.acres) : null,
+      // A saved amount means nothing without its unit, so the two stay together.
+      chosen: next ? undefined : { unit: true },
       };
     });
 }
@@ -153,7 +148,7 @@ export function proposeRows(jobs: MixableJob[], recipe: RecipeLine[] | null, war
     const offPlan = !sharedLoads.has(last.load_id);
     sharedLoads.add(last.load_id);
     rows.push(...draftFromInputs(lastInputs, warehouses, { jobId: job.job_id, acres: job.acres_left, offPlan })
-      .map((row) => withPlannedProduct(row, lines, warehouses)));
+      .map((row) => withPlannedProduct(row, lines)));
   }
   return { rows, noPlan, changedPlan };
 }
@@ -190,16 +185,10 @@ function planChangedSince(lines: RecipeLine[], lastInputs: MixInput[], jobId: st
   });
 }
 
-/**
- * A substitute carried over from the last tank remembers its planned line's own product and source, so picking the
- * planned product again (say the customer's product has arrived) restores the line, not a CRX substitute (Sol r3 HIGH 3).
- */
-export function withPlannedProduct(row: DraftInput, lines: RecipeLine[], warehouses: Choice[]): DraftInput {
+/** A substitute carried over from the last tank remembers its planned line's own product (Sol r3 HIGH 3). */
+export function withPlannedProduct(row: DraftInput, lines: RecipeLine[]): DraftInput {
   const line = row.substitute_for ? lines.find((l) => l.id === row.substitute_for) : undefined;
-  return line ? {
-    ...row, planned_product_id: line.product_id, planned_source_label: line.customer_supplied ? '(customer)' : line.source_label,
-    planned_warehouse_id: warehouseIdFor(line.warehouse, warehouses),
-  } : row;
+  return line ? { ...row, planned_product_id: line.product_id } : row;
 }
 
 /**
@@ -215,28 +204,11 @@ export function unplannedInput(warehouses: Choice[]): DraftInput {
   return {
     key: newKey(), product_id: '', product_name: '', amount: '', unit: '', job_id: null, job_chemical_id: null,
     substitute_for: null, rate_per_acre: null, rate_unit: null, warehouse_id: warehouseIdFor(null, warehouses), source_label: null,
-    planned_product_id: null, planned_source_label: null, planned_warehouse_id: null, plan_hint: null,
+    planned_product_id: null, plan_hint: null,
   };
 }
 
-/**
- * Picking another product on a planned row makes it a substitute for that row's line (CRX stock, flagged for the
- * office); picking the planned product again puts the line back, with its own source.
- */
-export function changeProduct(row: DraftInput, product: Choice): DraftInput {
-  const line = row.job_chemical_id ?? row.substitute_for;
-  if (!line) return { ...row, product_id: product.id, product_name: product.name };
-  if (product.id === row.planned_product_id) {
-    // The planned line's own warehouse comes back with it; the substitute's warehouse is not the line's (mr-e).
-    return {
-      ...row, product_id: product.id, product_name: product.name, job_chemical_id: line, substitute_for: null,
-      source_label: row.planned_source_label, warehouse_id: row.planned_warehouse_id ?? row.warehouse_id,
-    };
-  }
-  return { ...row, product_id: product.id, product_name: product.name, job_chemical_id: null, substitute_for: line, source_label: null };
-}
-
-export const twiceProblem = (name: string) => `${name}: it is listed twice from the same warehouse. Put the total on one row.`;
+const twiceProblem = (name: string) => `${name}: it is listed twice from the same warehouse. Put the total on one row.`;
 
 /** Problems a person can fix before sending; the database checks everything again. Empty when ready. */
 export function draftProblems(rows: DraftInput[], allowZero: boolean): string[] {
@@ -262,9 +234,11 @@ export function draftProblems(rows: DraftInput[], allowZero: boolean): string[] 
   return problems;
 }
 
-export function toRequest(rows: DraftInput[]): LoadInputRequest[] {
+/** `closed` are the saved rows still in a warehouse that has closed since: left unnamed, the database keeps the saved one. */
+export function toRequest(rows: DraftInput[], closed: DraftInput[] = []): LoadInputRequest[] {
   return rows.map((row) => {
-    const input: LoadInputRequest = { product_id: row.product_id, amount: Number(row.amount), unit: row.unit.trim(), warehouse_id: row.warehouse_id };
+    const input: LoadInputRequest = { product_id: row.product_id, amount: Number(row.amount), unit: row.unit.trim() };
+    if (!closed.includes(row)) input.warehouse_id = row.warehouse_id;
     if (row.job_id) input.job_id = row.job_id;
     if (row.job_chemical_id) input.job_chemical_id = row.job_chemical_id;
     if (row.substitute_for) input.substitute_for = row.substitute_for;

@@ -57,7 +57,7 @@ export default function MixerLoadForm(props: MixerLoadFormProps) {
 
   // A planned product removed and put back is its own job line again, so its source follows the plan.
   const tank: TankLines = {
-    start: props.initialRows, saved: [], warehouses: props.warehouses,
+    start: props.initialRows, correction: false, warehouses: props.warehouses,
     plan: jobs.flatMap((job) => draftFromRecipe((props.recipe ?? []).filter((line) => line.job_id === job.job_id), job.acres_left, props.warehouses)),
   };
 

@@ -298,9 +298,14 @@ describe('MixerTablet correction save', () => {
     revisions: [{ revision_id: revision, revision_number: 1, kind: 'confirm', reason: null, created_at: '', inputs }],
   });
 
+  /** A refusal as the database sends it: with its code. */
+  const refusal = (message: string) => Object.assign(new Error(message), { code: 'P0001' });
+  const UNCERTAIN = /may not have been saved\. Tap Save correction again; it will not be counted twice/;
+
   it.each([
-    ['refused', new Error('FIELD_LOAD_WAREHOUSE_INVALID: select an active warehouse'), /Pick an active warehouse/],
-    ['lost', new TypeError('Failed to fetch'), /may not have been saved\. Tap Save correction again; it will not be counted twice/],
+    ['refused', refusal('FIELD_LOAD_WAREHOUSE_INVALID: select an active warehouse'), /Pick an active warehouse/],
+    ['lost', new TypeError('Failed to fetch'), UNCERTAIN],
+    ['timed-out', { message: 'Gateway Timeout' }, UNCERTAIN],
   ])('keeps the added product and sends the same retry key after a %s save', async (_name, error, said) => {
     toast.mockClear();
     api.correctLoad.mockReset();
@@ -330,18 +335,18 @@ describe('MixerTablet correction save', () => {
   });
 
   const adjuvant = { ...input, product_id: 'p-2', product_name: 'Adjuvant', amount: 4, originating_job_chemical_id: 'line-2' };
-  /** Corrects 10 to `amount`; the reply is lost. */
-  async function loseReply(amount: string) {
+  /** Corrects 10 to `amount`; the reply is lost, or is the error given. */
+  async function loseReply(amount: string, error: Error = new TypeError('Failed to fetch'), said = UNCERTAIN) {
     toast.mockClear();
     api.correctLoad.mockReset();
     api.loadMixableJobs.mockResolvedValue([job('j-1', 40)]);
     api.loadRecipe.mockResolvedValue([line('j-1')]);
     api.loadFieldLoad.mockResolvedValue(saved('r-1', [input]));
-    api.correctLoad.mockRejectedValueOnce(new TypeError('Failed to fetch'));
+    api.correctLoad.mockRejectedValueOnce(error);
     render(<MemoryRouter initialEntries={[`/mixer?load=${loadId}`]}><MixerTablet /></MemoryRouter>);
     fireEvent.click(await screen.findByRole('button', { name: 'Correct load' }));
     await submit(amount);
-    await waitFor(() => expect(toast).toHaveBeenCalledWith('error', expect.stringMatching(/may not have been saved/)));
+    await waitFor(() => expect(toast).toHaveBeenCalledWith('error', expect.stringMatching(said)));
     await waitFor(() => expect(screen.getByRole('button', { name: 'Cancel correction' })).toBeEnabled());
   }
   async function submit(amount: string) {
@@ -365,16 +370,41 @@ describe('MixerTablet correction save', () => {
     expect(api.correctLoad.mock.calls[1][4]).not.toBe(api.correctLoad.mock.calls[0][4]);
   });
 
-  it('cancelling after a lost reply that did not save says so and keeps the key, so a late save and a new one cannot both count', async () => {
+  it('cancelling while the first save may still arrive never says it was not saved, and keeps the key, so a late save and a new one cannot both count', async () => {
     await loseReply('9');
     fireEvent.click(screen.getByRole('button', { name: 'Cancel correction' }));
     fireEvent.click(await screen.findByRole('button', { name: 'Correct load' }));
-    expect(toast).toHaveBeenCalledWith('info', 'No correction was saved on this tank since you opened it.');
-    api.correctLoad.mockRejectedValueOnce(new Error('IDEMPOTENCY_INTENT_MISMATCH: key was used for another request'));
+    expect(toast).toHaveBeenCalledWith('info', 'Your correction is not on this tank yet, but it may still go through. Open the tank again to check before correcting it.');
+    api.correctLoad.mockRejectedValueOnce(refusal('IDEMPOTENCY_INTENT_MISMATCH'));
     await submit('8');
     await waitFor(() => expect(toast).toHaveBeenCalledWith('error', 'Your earlier correction of this tank was saved, so this one was not. Tap Cancel correction to see the tank as it is now.'));
     expect(api.correctLoad.mock.calls[1][4]).toBe(api.correctLoad.mock.calls[0][4]);
     expect(screen.getAllByLabelText('Tank amount')[0]).toHaveValue('8');
+  });
+
+  it('cancelling after a plain refusal closes at once, even offline: nothing was saved', async () => {
+    await loseReply('9', refusal('FIELD_LOAD_WAREHOUSE_INVALID: select an active warehouse'), /Pick an active warehouse/);
+    api.loadFieldLoad.mockRejectedValue(new TypeError('Failed to fetch'));
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel correction' }));
+    expect(await screen.findByRole('button', { name: 'Correct load' })).toBeVisible();
+    expect(toast).not.toHaveBeenCalledWith('info', expect.anything());
+  });
+
+  it('cancelling after the tank had changed shows it as it is now', async () => {
+    await loseReply('9', refusal('This load has changed since you opened it. Refresh and try again.'), /This load has changed/);
+    api.loadFieldLoad.mockResolvedValue(saved('r-2', [{ ...input, amount: 12 }]));
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel correction' }));
+    expect(await screen.findByText(/^12 gal · Main Warehouse/)).toBeVisible();
+  });
+
+  it('a repeated save never shows its old answer as the tank now when the tank cannot be read', async () => {
+    await loseReply('9');
+    api.correctLoad.mockResolvedValue(saved('r-2', [{ ...input, amount: 9 }]));
+    api.loadFieldLoad.mockRejectedValue(new TypeError('Failed to fetch'));
+    fireEvent.click(screen.getByRole('button', { name: 'Save correction' }));
+    await waitFor(() => expect(toast).toHaveBeenCalledWith('success', 'Load corrected. Stock was adjusted to match.'));
+    expect(await screen.findByLabelText('Mix for J-1')).toBeVisible();
+    expect(screen.queryByText(/^9 gal/)).toBeNull();
   });
 
   it('keeps the form open when the tank cannot be read again after a lost reply', async () => {

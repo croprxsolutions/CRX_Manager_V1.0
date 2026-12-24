@@ -54,7 +54,7 @@ describe('MixerLoadForm: a planned product removed and put back', () => {
 
   it('is offered with one tap, plan hint included', () => {
     open([line(), jug]);
-    expect(screen.queryByText('Planned for this tank, but not listed')).toBeNull();
+    expect(screen.queryByText('Left off this tank')).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: 'Remove Adjuvant' }));
     fireEvent.click(screen.getByRole('button', { name: /Adjuvant · J-1 · Acme · Source: \(customer\)/ }));
     expect(rowsOnForm()[1].getByText('Plan: 0.1 gal/ac × 40 ac = 4 gal')).toBeVisible();
@@ -68,7 +68,19 @@ describe('MixerLoadForm: a planned product removed and put back', () => {
     fireEvent.change(rowsOnForm()[1].getByLabelText('Unit'), { target: { value: 'gal' } });
     fill('4');
     confirm();
-    expect(screen.getByRole('alert')).toHaveTextContent('Adjuvant: it is planned for a job on this tank.');
+    expect(screen.getByRole('alert')).toHaveTextContent('Adjuvant: it is a line of its own on this tank.');
+    expect(onConfirm).not.toHaveBeenCalled();
+  });
+
+  it("one job's row on the tank and the other's removed: picking the product never guesses the job (Sol r1 MED 2)", () => {
+    open([line(), { ...line({ id: 'a2', product_id: 'p-2', product_name: 'Adjuvant' }) }, { ...jug, id: 'b2', job_id: 'job-2' }], [job(1), job(2)]);
+    fireEvent.click(screen.getAllByRole('button', { name: 'Remove Adjuvant' })[1]);
+    fireEvent.click(screen.getByRole('button', { name: 'Add a product' }));
+    pick(rowsOnForm()[2], 'Adjuvant');
+    fireEvent.change(rowsOnForm()[2].getByLabelText('Unit'), { target: { value: 'gal' } });
+    fill('4');
+    confirm();
+    expect(screen.getByRole('alert')).toHaveTextContent('Adjuvant: it is a line of its own on this tank.');
     expect(onConfirm).not.toHaveBeenCalled();
   });
 

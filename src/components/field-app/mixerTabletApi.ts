@@ -3,6 +3,7 @@
 // shortcut: these RPCs are not in the generated Database types yet (types come from staging later); upgrade to
 // typed rpc calls once src/types/supabase.ts is regenerated from staging.
 import { assertRpcResult, supabase, supabaseUntyped } from '../../lib/db';
+import { loadFieldVendorNames } from '../../lib/jobSourcedFrom';
 import { fetchAllRows } from '../../lib/pagedRead';
 
 export type LeftoverDisposition = 'ran_dry' | 'carried' | 'to_tote' | 'none';
@@ -169,7 +170,7 @@ export async function loadRecipe(jobIds: string[]): Promise<RecipeLine[]> {
 
 interface ClosedRecipeRow {
   id: string; job_id: string; product_id: string; rate_per_acre: number | null; rate_unit: string | null; unit: string | null;
-  warehouse: string | null; customer_supplied: boolean; saved_at: string | null;
+  warehouse: string | null; customer_supplied: boolean; saved_at: string | null; source_vendor_id: string | null;
   product: { product_name: string | null } | null; source: { name: string | null; is_customer_source: boolean | null } | null;
 }
 
@@ -179,14 +180,18 @@ interface ClosedRecipeRow {
  */
 export async function loadClosedRecipe(jobId: string): Promise<RecipeLine[]> {
   const { data, error } = await supabaseUntyped.from('job_chemicals')
-    .select('id, job_id, product_id, rate_per_acre, rate_unit, unit, warehouse, customer_supplied, saved_at, product:products(product_name), source:vendors(name, is_customer_source)')
+    .select('id, job_id, product_id, rate_per_acre, rate_unit, unit, warehouse, customer_supplied, saved_at, source_vendor_id, product:products(product_name), source:vendors(name, is_customer_source)')
     .eq('job_id', jobId).order('sort_order').order('id');
   if (error) throw error;
-  return ((data ?? []) as unknown as ClosedRecipeRow[]).map(({ product, source, ...line }) => {
+  const rows = (data ?? []) as unknown as ClosedRecipeRow[];
+  // A sales rep cannot read an archived supplier in the vendor list; its name comes from the field work name lookup.
+  const { vendors } = await loadFieldVendorNames(rows.map((row) => (row.source ? null : row.source_vendor_id)));
+  return rows.map(({ product, source, source_vendor_id, ...line }) => {
     const customer = source?.is_customer_source ?? line.customer_supplied;
+    const hidden = source_vendor_id && (vendors.find((v) => v.id === source_vendor_id)?.name ?? 'Supplier name not available');
     return {
       ...line, product_name: product?.product_name ?? 'Product', customer_supplied: customer,
-      source_label: customer ? '(customer)' : source?.name ?? null,
+      source_label: customer ? '(customer)' : source?.name ?? hidden,
     };
   });
 }

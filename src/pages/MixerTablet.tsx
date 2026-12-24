@@ -6,6 +6,7 @@ import { LoadFailedState } from '../components/ui/EmptyState';
 import { SkeletonCard } from '../components/ui/Skeleton';
 import { useToast } from '../components/ui/Toast';
 import { useAuth } from '../contexts/AuthContext';
+import { isDefinitiveRpcRejection } from '../lib/idempotency';
 import { useIdempotencyKey } from '../hooks/useIdempotencyKey';
 import MixerJobList from '../components/field-app/MixerJobList';
 import MixerLoadForm from '../components/field-app/MixerLoadForm';
@@ -46,6 +47,8 @@ function OperatorMixer({ profileId }: { profileId?: string }) {
   const { toast } = useToast();
   const actor = profileId ?? 'signed-out';
   const correctKeys = useIdempotencyKey('correct_field_load', actor);
+  // Corrections whose save got no answer, or was refused because the tank had changed: the tank may not be as shown here.
+  const uncertain = useRef(new Set<string>());
   const leftoverKeys = useIdempotencyKey('record_field_load_leftover', actor);
   const mixer = useMixerJobs();
   const { jobs, choices, loading, loadFailed, selected, setSelected, refresh } = mixer;
@@ -120,24 +123,33 @@ function OperatorMixer({ profileId }: { profileId?: string }) {
     try {
       const result = await correctLoad(load.load_id, load.current_revision_id, reason, inputs, correctKeys.getKeyFor(scope));
       correctKeys.resetKeyFor(scope);
-      await afterLoadChange(load.load_id, isLoad(result) ? result : null, 'Load corrected. Stock was adjusted to match.');
+      // A repeated save is answered with the tank as it was then; someone may have corrected it since, so never show that.
+      const current = isLoad(result) && !uncertain.current.has(scope) ? result : null;
+      uncertain.current.delete(scope);
+      await afterLoadChange(load.load_id, current, 'Load corrected. Stock was adjusted to match.');
     } catch (error) {
       const said = String((error as { message?: unknown } | null)?.message ?? '');
+      const refused = isDefinitiveRpcRejection(error);
+      const mismatch = /^IDEMPOTENCY_(INTENT|ARGUMENT)_MISMATCH/.test(said);
+      const changed = /^This load has changed/.test(said);
+      if (!refused || mismatch || changed) uncertain.current.add(scope);
       // The key is only refused once an earlier request with it has saved.
-      if (/^IDEMPOTENCY_(INTENT|ARGUMENT)_MISMATCH/.test(said)) toast('error', 'Your earlier correction of this tank was saved, so this one was not. Tap Cancel correction to see the tank as it is now.');
-      else if (/^This load has changed/.test(said)) toast('error', 'This load has changed since you opened it, so nothing was saved. Tap Cancel correction to see the tank as it is now.');
-      else toast('error', mixerErrorMessage(error, 'The correction may not have been saved. Tap Save correction again; it will not be counted twice.'));
+      if (mismatch) toast('error', 'Your earlier correction of this tank was saved, so this one was not. Tap Cancel correction to see the tank as it is now.');
+      else if (changed) toast('error', 'This load has changed since you opened it, so nothing was saved. Tap Cancel correction to see the tank as it is now.');
+      else if (refused) toast('error', mixerErrorMessage(error, 'The correction was not saved.'));
+      // No answer, or one from a gateway in between: only the database can say it was refused.
+      else toast('error', 'The correction may not have been saved. Tap Save correction again; it will not be counted twice.');
     } finally {
       setSaving(false);
     }
   }
 
   /**
-   * A save without a clear answer keeps its key. Leaving the form then reads the tank again: a correction that did save is
-   * shown, never lost or entered twice. If it has not saved, the key stays, so a late one and a new one cannot both count.
+   * Leaving the form after a save without a clear answer reads the tank again: a correction that did save is shown, never
+   * lost or entered twice. One that is not there yet may still arrive, so its key stays: it and a new one cannot both count.
    */
   async function cancelCorrection(load: FieldLoad, close: () => void) {
-    if (!correctKeys.hasKeyFor(`${load.load_id}:${load.current_revision_id}`)) {
+    if (!uncertain.current.has(`${load.load_id}:${load.current_revision_id}`)) {
       close();
       return;
     }
@@ -146,13 +158,13 @@ function OperatorMixer({ profileId }: { profileId?: string }) {
       const now = await loadFieldLoad(load.load_id);
       if (now.current_revision_id === load.current_revision_id) {
         close();
-        toast('info', 'No correction was saved on this tank since you opened it.');
+        toast('info', 'Your correction is not on this tank yet, but it may still go through. Open the tank again to check before correcting it.');
       } else {
         setView({ kind: 'load', load: now });
         toast('info', 'This tank has changed since you opened it, maybe by your earlier correction. Check it before correcting it again.');
       }
-    } catch (error) {
-      toast('error', mixerErrorMessage(error, 'Could not check whether the correction was saved, so it is still open. Try again.'));
+    } catch {
+      toast('error', 'Could not check whether the correction was saved, so it is still open. Try again.');
     } finally {
       setSaving(false);
     }

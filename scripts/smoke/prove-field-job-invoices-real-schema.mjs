@@ -1,0 +1,560 @@
+#!/usr/bin/env node
+/**
+ * Disposable real-schema proof for field job billing, PR 2 (makes and sends back invoices):
+ * supabase/migrations/20270503010000_field_job_invoices.sql.
+ * Contract: docs/plans/field-application/CONTRACT-field-billing.md; expected cents: SCENARIOS.md.
+ *
+ * Runs every case of the preview's own proof with 20270502230000 applied, then applies this migration over that data: every
+ * job's whole answer must be the same, and the old invoice routes must answer the same before and after. Then its own cases
+ * run as the real callers (authenticated role with the caller's claims), and last every ready job left is billed and compared
+ * with its preview. Invented data only.
+ *
+ *   FIELDBILL_CONTAINER=fbill-proof node scripts/smoke/prove-field-job-invoices-real-schema.mjs
+ *
+ * FIELDBILL_QUICK=1 skips the preview's cases (for working on this file; not a full proof).
+ */
+import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { spawn } from 'node:child_process';
+import path from 'node:path';
+
+if (!process.env.FIELDBILL_CONTAINER) throw new Error('Set FIELDBILL_CONTAINER: this proof keeps its container and resets it from a template.');
+const Base = await import('./prove-field-billing-preview-real-schema.mjs');
+const { H, CASES, OUT, SQL, HASH, CANDIDATE, REVERSE, say, prepareDatabase } = Base;
+const { applyAsOneMessage, attempt, docker, NAME, psql, ROOT } = H;
+const { prove } = await import('./field-billing-preview-proof-cases.mjs');
+
+const QUICK = process.env.FIELDBILL_QUICK === '1';
+const BEFORE = path.join(ROOT, 'supabase', 'migrations', '20270502230000_field_billing_before_invoices.sql');
+const BEFORE_REVERSE = path.join(ROOT, 'scripts', 'smoke', 'field-billing-before-invoices-reverse.sql');
+const MINE = '20270503010000_field_job_invoices.sql';
+const MINE_PATH = path.join(ROOT, 'supabase', 'migrations', MINE);
+const MINE_REVERSE = path.join(ROOT, 'scripts', 'smoke', 'field-job-invoices-reverse.sql');
+const SMOKE = path.join(ROOT, 'scripts', 'smoke', 'smoke-field-job-invoices.sql');
+const MINE_HASH = createHash('sha256').update(readFileSync(MINE_PATH, 'utf8').replaceAll('\r\n', '\n'), 'utf8').digest('hex');
+const PROOF_DIR = process.env.FIELDBILL_PROOF_DIR || path.join(ROOT, '..', 'field-db-proof', '3.3-invoices');
+
+const errorOf = (r) => (r.status === 0 ? 'applied' : (r.stderr.match(/FIELD_INVOICES_\w+[^\n]*/) ?? r.stderr.match(/FIELD_BILLING_2_\w+[^\n]*/) ?? r.stderr.match(/ERROR[^\n]*/) ?? [r.stderr.slice(0, 200)])[0].trim());
+const applyMine = () => errorOf(applyAsOneMessage(MINE_PATH, { allowFailure: true }));
+function runFile(file) {
+  return docker(['exec', '-i', NAME, 'psql', '-U', 'postgres', '-d', 'postgres', '-X', '-q', '-v', 'ON_ERROR_STOP=1'],
+    { input: readFileSync(file, 'utf8').replaceAll('\r\n', '\n'), allowFailure: true });
+}
+
+async function cases(x) {
+  const { same, caseResult, call, rpc, code, val, asFixture, nid, q, USERS, P1, P2, P3, SOLE, HALF, THIRDS, mkProduct, mkService, mkJob, tank, pass, close, spray, decide, usageLine, preview, choose, chooseExpr, codes,
+    X, Y, SVC, XLINE, std, ADMIN, REP, REP2, APP, DENIED_REP, INACTIVE_ADMIN, revision, saveExpr, raceInOrder, attemptAnon, TUE, WED, THU } = x;
+  const text = (raw) => raw.split('|').slice(1).join('|');
+  const said = (race) => race.results.map((r) => { const m = /RACE_RESULT\|(ok|error)\|([^\n]*)/.exec(r.stderr); return m ? (m[1] === 'ok' ? 'ok' : m[2].split(':')[0]) : `no answer ${r.stderr.slice(0, 200)}`; });
+  const sql = (expression) => `SELECT ${expression} INTO r;`;
+  const makeExpr = (J, state, reason = null, key = `make-${nid()}`) => `public.invoice_field_job('${J.job}'::uuid,${state === null ? 'NULL' : q(state)},${reason === null ? 'NULL' : q(reason)},${key === null ? 'NULL' : q(key)})`;
+  // A sales rep first saves each job screen price as this job's price, one click each (R9).
+  const savePrices = (J) => { for (const l of preview(J, REP).lines.filter((e) => e.below_cost === null)) choose(J, 'price', l.product_id, String(l.unit_price_cents), null, REP); return J; };
+  const make = (J, { actor = ADMIN, reason = null, key } = {}) => (actor === ADMIN || savePrices(J)) && call(actor, makeExpr(J, preview(J, actor).state, reason, key), `make ${J.job}`);
+  const tryMake = (J, { actor = ADMIN, reason = null, key, state } = {}) => rpc(actor, makeExpr(J, state ?? preview(J).state, reason, key));
+  const look = (J, actor = ADMIN) => call(actor, `public.get_field_job_invoices('${J.job}'::uuid)`, `look ${J.job}`);
+  const backExpr = (J, set, reason = 'wrong tank amount', key = `back-${nid()}`) => `public.return_field_job_invoices('${J.job}'::uuid,'${set.invoice_group_id}'::uuid,${q(set.group_state)},${reason === null ? 'NULL' : q(reason)},${key === null ? 'NULL' : q(key)})`;
+  const back = (J, actor = ADMIN) => call(actor, backExpr(J, look(J, actor).set), `send back ${J.job}`);
+  const tryBack = (J, { actor = ADMIN, set, reason, key } = {}) => rpc(actor, backExpr(J, set ?? look(J).set, reason, key));
+  const setDate = (day, actor = ADMIN, key = `date-${nid()}`) => rpc(actor, `public.set_field_billing_start_date(${day ? `'${day}'::date` : 'NULL'},${q(key)})`);
+  const dropReceipt = (key) => psql(`DELETE FROM public.idempotency_keys WHERE idempotency_key='${key}';`);
+  const live = (J) => val(`SELECT count(*) FROM public.invoices WHERE job_id='${J.job}' AND status NOT IN ('voided','cancelled') AND deleted_at IS NULL;`);
+  const statusOf = (J) => val(`SELECT status||COALESCE(CASE WHEN invoice_id IS NOT NULL THEN ' linked' END,'') FROM public.jobs WHERE id='${J.job}';`);
+  // Everything billing writes, counted: a refused or failed call must leave all of it as it was.
+  const footprint = () => val(`SELECT concat_ws('/',(SELECT count(*) FROM public.invoices),(SELECT count(*) FROM public.invoice_items),(SELECT count(*) FROM public.invoice_shares),(SELECT count(*) FROM public.commissions),
+    (SELECT count(*) FROM public.field_job_billings),(SELECT count(*) FROM public.financial_audit_log),(SELECT count(*) FROM public.activity_feed),(SELECT count(*) FROM public.below_cost_approvals),
+    (SELECT count(*) FROM public.application_records WHERE invoice_id IS NOT NULL),(SELECT count(*) FROM public.jobs WHERE status='invoiced'));`);
+  const stock = () => val(`SELECT md5(concat_ws('|',(SELECT string_agg(i::text,',' ORDER BY i.id) FROM public.inventory i),(SELECT string_agg(h::text,',' ORDER BY h.id) FROM public.inventory_holds h),
+    (SELECT string_agg(t::text,',' ORDER BY t.id) FROM public.inventory_transactions t)));`);
+  const startFix = (J) => call(ADMIN, `public.start_field_job_correction('${J.job}'::uuid,'tank read again','start-${nid()}')`, 'start').correction_id;
+  const finishFix = (J, fix) => rpc(ADMIN, `public.finish_field_job_correction('${J.job}'::uuid,'${fix}'::uuid,'finish-${nid()}')`);
+  const fixTank = (J, load, product, amount) => call(ADMIN, `public.correct_field_load('${load}'::uuid,'${revision(load)}'::uuid,'read again',${q(JSON.stringify([{ product_id: product, amount, unit: 'gal', job_id: J.job, job_chemical_id: J.lines[0] }]))}::jsonb,'fix-${nid()}')`, 'fix tank');
+  const oneProduct = ({ acres = 10, split = SOLE, price = 1000, cost, ...extra } = {}) => { const product = mkProduct(cost === undefined ? {} : { cost }); const J = mkJob({ fields: [{ acres, split }], recipe: [{ product, rate: 1, price }], ...extra }); return { product, J, acres }; };
+  const ready = (opts) => { const j = oneProduct(opts); spray(j.J, [j.acres]); return j; };
+  // The invoices, payer by payer and line by line, in the preview's own shape.
+  const wantedShape = (p) => JSON.stringify(p.payers.filter((y) => y.gets_invoice).map((y) => ({ c: y.customer_id, total: y.total_cents, fields: y.fields.filter((f) => f.product_acres > 0 || f.application_acres > 0).map((f) => f.field_name).sort(),
+    lines: y.lines.map((l) => [l.kind === 'service' ? 'service' : l.customer_supplied ? `${l.name} (customer supplied)` : l.product_id, Number(l.quantity), l.unit_price_cents, l.amount_cents].join(' ')).sort() })).sort((a, b) => (a.c < b.c ? -1 : 1)));
+  const writtenShape = (J) => {
+    const rows = JSON.parse(val(`SELECT COALESCE(jsonb_agg(jsonb_build_object('c',i.customer_id,'total',i.total_amount_cents,'fields',to_jsonb(i.field_names),'lines',(SELECT jsonb_agg(jsonb_build_object('n',CASE WHEN ii.is_application_fee THEN 'service'
+        WHEN ii.product_id IS NULL THEN ii.description ELSE ii.product_id::text END,'q',ii.quantity,'p',ii.unit_price_cents,'a',ii.extended_cents)) FROM public.invoice_items ii WHERE ii.invoice_id=i.id)) ORDER BY i.customer_id),'[]'::jsonb)
+      FROM public.invoices i WHERE i.job_id='${J.job}' AND i.status='unposted';`));
+    return JSON.stringify(rows.map((r) => ({ c: r.c, total: r.total, fields: [...r.fields].sort(), lines: r.lines.map((l) => [l.n, Number(l.q), l.p, l.a].join(' ')).sort() })));
+  };
+  const writtenTotals = (J) => { const m = Object.fromEntries(val(`SELECT COALESCE(string_agg(customer_id||'='||total_amount_cents,','),'') FROM public.invoices WHERE job_id='${J.job}' AND status IN ('unposted','posted','overdue','paid');`).split(',').map((r) => r.split('=')));
+    return `${Object.values(m).reduce((s, n) => s + Number(n), 0)}: ${[P1, P2, P3].map((c) => m[c] ?? '-').join('/')}`; };
+  const jobOf = (job) => ({ job });
+
+  // -----------------------------------------------------------------------------------------------------------------
+  // The old routes and every job's answer, before and after the migration.
+  // -----------------------------------------------------------------------------------------------------------------
+  const oldRoutes = () => {
+    const product = mkProduct({ price: 20, cost: 8 }); const service = mkService();
+    const J = mkJob({ fields: [{ acres: 10, split: HALF }, { acres: 5, split: SOLE }], recipe: [{ product, rate: 1, price: 2000, cost: 800 }], service, shares: [{ field: 0, customer: P1, pct: 50 }, { field: 0, customer: P2, pct: 50 }, { field: 1, customer: P1, pct: 100 }] });
+    asFixture(`UPDATE public.jobs SET status='completed', stock_path='at_completion', commission_split='{"splits":[{"recipient":"[UNDO] Rep","recipient_user_id":"${REP}","percentage":100}]}'::jsonb WHERE id='${J.job}'; UPDATE public.job_chemicals SET quantity=15 WHERE job_id='${J.job}';`);
+    const moved = code(rpc(ADMIN, `public.transfer_job_to_invoice('${J.job}'::uuid,'${ADMIN}'::uuid,'old-${nid()}')`)); if (moved !== 'ok') say(`old transfer: ${rpc(ADMIN, `public.transfer_job_to_invoice('${J.job}'::uuid,'${ADMIN}'::uuid,'old-${nid()}')`).slice(0, 300)}`);
+    // The whole result but ids, numbers and times.
+    const made = val(`SELECT COALESCE(string_agg(((to_jsonb(i) - ARRAY['id','invoice_number','created_at','updated_at','job_id','invoice_group_id','application_service_id','field_names','post_version']) || jsonb_build_object(
+        'lines',(SELECT jsonb_agg(to_jsonb(l) - ARRAY['id','invoice_id','product_id','description','created_at','updated_at','epa_registration'] ORDER BY l.sort_order) FROM public.invoice_items l WHERE l.invoice_id=i.id),
+        'shares',(SELECT jsonb_agg(to_jsonb(s) - ARRAY['id','invoice_id','created_at','updated_at']) FROM public.invoice_shares s WHERE s.invoice_id=i.id),
+        'commissions',(SELECT jsonb_agg(to_jsonb(c) - ARRAY['id','invoice_id','job_id','created_at','updated_at']) FROM public.commissions c WHERE c.invoice_id=i.id)))::text, ' @@ ' ORDER BY i.customer_id),'none') FROM public.invoices i WHERE i.job_id='${J.job}';`);
+    const money = JSON.stringify([code(rpc(ADMIN, `public.post_invoice('${val(`SELECT id FROM public.invoices WHERE job_id='${J.job}' ORDER BY customer_id LIMIT 1;`)}'::uuid,'x','p-${nid()}')`)), statusOf(J)]);
+    // The other payer's draft, saved again by its maker with its product line at another price.
+    const draft = val(`SELECT id FROM public.invoices WHERE job_id='${J.job}' ORDER BY customer_id DESC LIMIT 1;`);
+    const sale = (actor, price, reason) => { asFixture(`UPDATE public.invoices SET created_by='${actor}' WHERE id='${draft}';`);
+      const r = attempt(actor, `SET LOCAL ROLE authenticated; SELECT jsonb_build_object('id',i.id,'customer_id',i.customer_id,'invoice_type',i.invoice_type,'status',i.status,'season',i.season,'invoice_date',i.invoice_date) INTO r FROM public.invoices i WHERE i.id='${draft}'; RESET ROLE;
+        SELECT jsonb_agg(to_jsonb(ii) || CASE WHEN ii.product_id IS NULL THEN '{}'::jsonb ELSE jsonb_build_object('unit_price_cents',${price},'extended_cents',round(ii.quantity*${price})) END ${reason ? `|| jsonb_build_object('below_cost_reason',${q(reason)})` : ''}) INTO r2 FROM public.invoice_items ii WHERE ii.invoice_id='${draft}';
+        SET LOCAL ROLE authenticated; PERFORM public.save_invoice(r,r2,'sale-${nid()}'); SET CONSTRAINTS ALL IMMEDIATE; RESET ROLE; v:='saved';`);
+      return r.replace(/[0-9a-f]{8}-[0-9a-f-]{27}/g, 'ID').replace(/Product \w+/g, 'Product').replace(/"shown": "\w+"/, '"shown": "LIST"'); };
+    return { moved, made, money, wall: [sale(ADMIN, 900), sale(ADMIN, 700), sale(ADMIN, 700, 'match a competitor'), sale(REP, 900), sale(REP, 700), sale(REP, 700, 'match a competitor')].join('\n') };
+  };
+  const bodies = () => JSON.parse(val(`SELECT jsonb_object_agg(p.oid::regprocedure::text, md5(p.prosrc)||coalesce(p.proacl::text,'')||coalesce(p.proconfig::text,'')||p.prosecdef) FROM pg_proc p WHERE p.pronamespace='public'::regnamespace;`));
+  const triggers = () => JSON.parse(val(`SELECT jsonb_agg(t.tgrelid::regclass||'.'||t.tgname||':'||md5(pg_get_triggerdef(t.oid))||t.tgenabled::text ORDER BY t.tgrelid::regclass::text, t.tgname) FROM pg_trigger t JOIN pg_class c ON c.oid=t.tgrelid WHERE c.relnamespace='public'::regnamespace AND NOT t.tgisinternal;`));
+  const store = (name) => psql(`CREATE TABLE public.${name} AS SELECT j.id, public._field_job_billing_answer(j.id) AS answer FROM public.jobs j; REVOKE ALL ON public.${name} FROM PUBLIC, anon, authenticated, service_role;`);
+  const differ = (name) => val(`SELECT count(*)||' jobs, '||count(*) FILTER (WHERE a.answer IS DISTINCT FROM public._field_job_billing_answer(a.id))||' differ' FROM public.${name} a;`);
+
+  const twoLine = std(); spray(twoLine, [49, 110, 69], { inputs: [{ product: X, amount: 58, line: twoLine.lines[0] }] }); savePrices(twoLine);
+  const routesBefore = oldRoutes(); const bodiesBefore = bodies(); const triggersBefore = triggers();
+  store('proof_before');
+  const wallDef = Buffer.from(val("SELECT encode(convert_to(pg_get_functiondef('public._enforce_below_cost_line()'::regprocedure),'UTF8'),'hex');"), 'hex').toString('utf8');
+  const refusedApply = (change, undo) => { asFixture(change); const r = applyMine(); asFixture(undo); return r.replace(/^FIELD_INVOICES_PREFLIGHT: /, ''); };
+  const list = "ALTER TABLE public.below_cost_approvals DROP CONSTRAINT below_cost_approvals_operation_check; ALTER TABLE public.below_cost_approvals ADD CONSTRAINT below_cost_approvals_operation_check CHECK (operation IN (";
+  const known = "'create_direct_order','create_rush_order','bulk_import_order','update_order_items','price_order','save_invoice','save_quote','convert_quote_to_order','draw_down_quote','restore_quote_version','duplicate_quote','create_invoice_from_blend_ticket','field_app_grower_share'";
+  same('I1', 'The apply is refused when a replaced body or the below-cost operation list is not as reviewed', 'a replaced function is not the reviewed body: _enforce_below_cost_line | the below-cost operation list is not the reviewed one',
+    `${refusedApply(`${wallDef.replace('BELOW_COST_TRIGGER_TABLE_INVALID', 'BELOW_COST_OTHER')};`, `${wallDef};`)} | ${refusedApply(`${list}${known},'later_operation'));`, `${list}${known}));`)}`);
+  assert.equal(applyMine(), 'applied');
+  say(`CANDIDATE_APPLY_OK ${MINE} sha256=${MINE_HASH}`);
+  same('I2', 'A second apply is refused', 'FIELD_INVOICES_PREFLIGHT: this migration was already applied', applyMine());
+  const jobs = val('SELECT count(*) FROM public.jobs;');
+  same('I3', 'Every job\'s whole answer (lines, payers, cents, reasons, state) is the same after the apply', `${Number(jobs)} jobs, 0 differ`, differ('proof_before'));
+  const unchanged = (was, now) => Object.keys(was).filter((k) => was[k] !== now[k]).sort().join(', ');
+  const added = triggers().filter((t) => !triggersBefore.includes(t)).map((t) => t.split(':')[0]).sort();
+  same('I4', 'Only two existing functions changed, no existing trigger did, and three triggers were added to existing or new tables (four with the record\'s own two)',
+    '_enforce_below_cost_line(), _field_job_bill_basis(uuid) | app_settings.field_billing_start_date_guard, application_records.field_job_record_keeps_invoice, field_job_billings.field_job_billings_final, field_job_billings.set_field_job_billings_updated_at, 0 gone',
+    `${unchanged(bodiesBefore, bodies())} | ${added.join(', ')}, ${triggersBefore.filter((t) => !triggers().includes(t)).length} gone`);
+  const undoOf = () => errorOf(runFile(MINE_REVERSE));
+  const undo1 = undoOf();
+  same('I5', 'The undo, before any job is billed: every answer, function and trigger is as it was; it runs once, and the migration can be applied again',
+    `applied | ${Number(jobs)} jobs, 0 differ | functions same, triggers same, setting 0, table gone | again FIELD_INVOICES_REVERSE: 20270503010000 is not in the ledger, so what came later is unknown | applied`,
+    `${undo1} | ${differ('proof_before')} | functions ${unchanged(bodiesBefore, bodies()) === '' && Object.keys(bodies()).length === Object.keys(bodiesBefore).length ? 'same' : `DIFFER ${unchanged(bodiesBefore, bodies())}`}, triggers ${JSON.stringify(triggers()) === JSON.stringify(triggersBefore) ? 'same' : 'DIFFER'}, setting ${val("SELECT count(*) FROM public.app_settings WHERE setting_key='field_billing_start_date';")}, table ${val("SELECT COALESCE(to_regclass('public.field_job_billings')::text,'gone');")} | again ${undoOf()} | ${applyMine()}`);
+  const before2 = errorOf(runFile(BEFORE_REVERSE));
+  same('I6', 'The undo of the migration before this one waits for this one', 'FIELD_BILLING_2_REVERSE: later migrations are applied: 20270503010000_field_job_invoices. Undo them first, newest first.', before2);
+  const routesAfter = oldRoutes();
+  same('I7', 'Create Invoice on a job that takes stock at completion writes the same two invoices, lines, shares and commissions as before, and the below-cost wall answers a sale the same for an admin and a rep',
+    'ok, 2 invoices | same same same | rep below cost with a reason: BELOW_COST_ADMIN_REQUIRED',
+    `${routesAfter.moved}, ${routesAfter.made.split(' @@ ').length} invoices | ${['made', 'money', 'wall'].map((k) => (routesBefore[k] === routesAfter[k] ? 'same' : `DIFFERENT ${routesBefore[k]} => ${routesAfter[k]}`)).join(' ')} | rep below cost with a reason: ${routesAfter.wall.split('\n').at(-1).split(':')[0].split('|').at(-1)}`);
+  say(`below-cost wall answers: ${routesAfter.wall.split('\n').join(' ; ').slice(0, 900)}`);
+
+  // -----------------------------------------------------------------------------------------------------------------
+  // The start date (R10, proof 11, S31). Nothing has been billed yet.
+  // -----------------------------------------------------------------------------------------------------------------
+  const f0 = footprint();
+  same('I8', 'With no start date nothing can be invoiced: an admin and a rep are refused on a ready job, and nothing is written', 'NO_START_DATE null | FIELD_BILLING_NOT_STARTED FIELD_BILLING_NOT_STARTED | same',
+    `${look(twoLine).blocked_by} ${look(twoLine).start_date} | ${code(tryMake(twoLine))} ${code(tryMake(twoLine, { actor: REP }))} | ${footprint() === f0 ? 'same' : 'WRITTEN'}`);
+  const direct = (statement, uid = ADMIN) => { const r = attempt(uid, `SET LOCAL ROLE authenticated; ${statement} GET DIAGNOSTICS n = ROW_COUNT; RESET ROLE; v:=n||' row';`); return r.startsWith('ok|') ? r.slice(3) : code(r); };
+  const service = (statement) => { const r = docker(['exec', '-i', NAME, 'psql', '-U', 'postgres', '-d', 'postgres', '-X', '-q', '-v', 'ON_ERROR_STOP=1'], { input: `BEGIN; SET LOCAL ROLE service_role; ${statement} ROLLBACK;`, allowFailure: true });
+    return r.status === 0 ? 'ok' : (r.stderr.match(/ERROR:\s+(\w+)/) ?? ['', r.stderr.slice(0, 100)])[1]; };
+  const key = "setting_key='field_billing_start_date'";
+  same('I9', 'The date cannot be written, renamed, deleted or replaced directly by an admin or the service role; another setting still saves, and saving the same value changes nothing',
+    'GUARDED GUARDED GUARDED GUARDED | FIELD_BILLING_START_DATE_GUARDED FIELD_BILLING_START_DATE_GUARDED | 1 row 1 row',
+    `${[direct(`UPDATE public.app_settings SET setting_value='2026-01-01' WHERE ${key};`), direct(`UPDATE public.app_settings SET setting_key='x' WHERE ${key};`), direct(`UPDATE public.app_settings SET setting_key='field_billing_start_date' WHERE setting_key='field_batch_stock_enabled';`),
+      direct(`INSERT INTO public.app_settings(setting_key,setting_value) VALUES ('field_billing_start_date','2026-01-01') ON CONFLICT (setting_key) DO UPDATE SET setting_value=EXCLUDED.setting_value;`)].map((r) => r.replace('FIELD_BILLING_START_DATE_', '')).join(' ')} | ${
+      service(`UPDATE public.app_settings SET setting_value='2026-01-01' WHERE ${key};`)} ${service(`DELETE FROM public.app_settings WHERE ${key};`)} | ${
+      direct("UPDATE public.app_settings SET updated_at=now() WHERE setting_key='field_batch_stock_enabled';")} ${direct(`UPDATE public.app_settings SET setting_value='' WHERE ${key};`)}`);
+  same('I10', 'Only an admin sets it, to a real date or none, and a retry key belongs to one request',
+    'FIELD_BILLING_ADMIN_ONLY FIELD_BILLING_ADMIN_ONLY FIELD_BILLING_START_DATE_INVALID FIELD_BILLING_START_DATE_INVALID | ok ok IDEMPOTENCY_INTENT_MISMATCH ok | null',
+    `${code(setDate(TUE, REP))} ${code(setDate(TUE, INACTIVE_ADMIN))} ${code(setDate('infinity'))} ${code(setDate('0202-11-17'))} | ${code(setDate(THU, ADMIN, 'date-a'))} ${code(setDate(THU, ADMIN, 'date-a'))} ${code(setDate(WED, ADMIN, 'date-a'))} ${code(setDate(null))} | ${look(twoLine).start_date}`);
+  setDate(WED);
+  same('I11', 'A job first sprayed the day before the start date is refused; on the start date it is not blocked', 'BEFORE_START_DATE FIELD_BILLING_BEFORE_START | null', `${look(twoLine).blocked_by} ${code(tryMake(twoLine))} | ${setDate(TUE) && look(twoLine).blocked_by}`);
+  const twoState = preview(twoLine).state;
+  const crossed1 = await raceInOrder(sql(`public.set_field_billing_start_date('${THU}'::date,'date-${nid()}')`), ADMIN, sql(makeExpr(twoLine, twoState)), REP, 'date-first');
+  setDate('2026-01-01');
+  const crossed2 = await raceInOrder(sql(makeExpr(twoLine, twoState)), REP, sql(`public.set_field_billing_start_date('${THU}'::date,'date-${nid()}')`), ADMIN, 'bill-first');
+  same('I12', 'A date change and the first bill never cross: the bill waits and sees the new date; the change waits and is refused', 'true ok/FIELD_BILLING_BEFORE_START | true ok/FIELD_BILLING_START_DATE_LOCKED | 2026-01-01',
+    `${crossed1.waited} ${said(crossed1).join('/')} | ${crossed2.waited} ${said(crossed2).join('/')} | ${look(twoLine).start_date}`);
+
+  // -----------------------------------------------------------------------------------------------------------------
+  // What a set looks like (proof 1, 8; S1, S3, S9, S24).
+  // -----------------------------------------------------------------------------------------------------------------
+  const s1 = JSON.parse(val(`SELECT jsonb_build_object(
+      'invoices',(SELECT count(*)||' '||string_agg(DISTINCT i.status,',')||' '||string_agg(DISTINCT i.invoice_type,',')||' '||count(DISTINCT i.invoice_group_id)||' group, dated today '||bool_and(i.invoice_date=(now() AT TIME ZONE 'America/Chicago')::date)
+         ||', sprayed '||string_agg(DISTINCT i.application_date::text,',')||', due by the payer''s terms '||bool_and(i.due_date IS NOT NULL)||', by the maker '||bool_and(i.created_by='${REP}' AND i.salesman_id IS NULL)||', applicator '||string_agg(DISTINCT i.applicator_name,',')||', rig '||string_agg(DISTINCT i.vehicle_name,',')||', season '||string_agg(DISTINCT i.season::text,',') FROM public.invoices i WHERE i.job_id=j.id),
+      'acres',(SELECT string_agg(i.total_acres::numeric(10,4)::text||'/'||cardinality(i.field_names),' ' ORDER BY i.total_amount_cents DESC) FROM public.invoices i WHERE i.job_id=j.id),
+      'shares',(SELECT count(*)||' at '||string_agg(DISTINCT s.split_percentage::numeric(5,0)::text,',')||'%, adding up '||bool_and(s.amount_cents=i.total_amount_cents) FROM public.invoice_shares s JOIN public.invoices i ON i.id=s.invoice_id WHERE i.job_id=j.id),
+      'lines',(SELECT string_agg(DISTINCT concat_ws(' ',CASE WHEN ii.is_application_fee THEN 'service' ELSE 'product' END,ii.unit_price_cents,ii.unit_size,'rate',ii.rate_per_acre::numeric(10,2),ii.rate_unit,ii.price_source,CASE WHEN ii.is_application_fee THEN ii.total_applied IS NULL ELSE ii.total_applied=ii.quantity END),'; ') FROM public.invoice_items ii JOIN public.invoices i ON i.id=ii.invoice_id WHERE i.job_id=j.id),
+      'cost',(SELECT sum(i.total_cost_cents) FROM public.invoices i WHERE i.job_id=j.id),
+      'job',j.status||' '||(j.invoice_id=(SELECT i.id FROM public.invoices i WHERE i.job_id=j.id AND i.customer_id='${P1}')),
+      'records',(SELECT count(*)||' '||bool_and(a.invoice_id=j.invoice_id) FROM public.application_records a WHERE a.source_type='job' AND a.source_id=j.id),
+      'audit',(SELECT count(*)||' '||sum(f.total_impact_cents) FROM public.financial_audit_log f WHERE f.operation_type='invoice_created' AND f.actor_user_id='${REP}' AND f.entity_id IN (SELECT i.id FROM public.invoices i WHERE i.job_id=j.id)),
+      'feed',(SELECT count(*) FROM public.activity_feed a WHERE a.event_type='job_invoiced' AND a.related_entity_id=j.id)) FROM public.jobs j WHERE j.id='${twoLine.job}';`));
+  same('S1', 'S1\'s three invoices: the scenario\'s cents, one unposted group, dated today, sprayed on the first day, each with one 100% share, only its own fields and acres, the job and its spray records linked, one audit row each',
+    '435309: 242478/148920/43911 | 3 unposted field_application 1 group, dated today true, sprayed 2026-11-17, due by the payer\'s terms true, by the maker true, applicator [UNDO] Applicator, rig [FB] Rig, season 2026 | 127.0000/3 78.0000/2 23.0000/1 | 3 at 100%, adding up true | invoiced true | 3 true | 3 435309 | 1',
+    `${writtenTotals(twoLine)} | ${s1.invoices} | ${s1.acres} | ${s1.shares} | ${s1.job} | ${s1.records} | ${s1.audit} | ${s1.feed}`);
+  // Products: 57 gal x $5.00; service: 228 ac x $5.00.
+  same('S1b', 'Its lines print the job\'s rate and unit; "total applied" is the line\'s quantity; cost is the billed amount at today\'s cost', 'product 4137 Gal rate 32.00 fl oz manual t; service 875 acre rate 875.00 acre tier t | 142500',
+    `${s1.lines} | ${s1.cost}`);
+  const billAs = (J) => { const p = preview(J); const w = wantedShape(p); const r = tryMake(J, { reason: 'below cost check' }); return `${r.startsWith('ok|') ? writtenTotals(J) : r}${writtenShape(J) === w ? '' : ` DIFFERENT from the preview ${w} => ${writtenShape(J)}`}`; };
+  const xIn = (J, amount) => ({ inputs: [{ product: X, amount, line: J.lines[0] }] });
+  const S3 = std({ splitB: [{ from: '2026-01-01', shares: { [P1]: [50, 100], [P2]: [50, 0] } }], splitC: [{ from: '2026-01-01', shares: { [P1]: [33.333334, 50], [P2]: [33.333333, 50], [P3]: [33.333333, 0] } }] }); spray(S3, [49, 110, 69], xIn(S3, 58));
+  const S9 = std({ splitC: HALF }); spray(S9, [49, 110, 69], xIn(S9, 58));
+  const S24 = std(); spray(S24, [49, 100, 69], xIn(S24, 58));
+  const s24open = tryMake(S24); decide(S24, X, 'planned');
+  same('S24', 'The invoices match the preview line by line: S3 (product and application split differently), S9 (P3 gone), S24 (6.42% over, planned picked)', '435309: 300664/110858/23787 | 435309: 264432/170877/- | 416217: 232932/139374/43911',
+    [S3, S9, S24].map((J) => billAs(J)).join(' | '));
+  same(2, 'A product over 5% off plan with no pick is refused by name; then planned, actual and typed each bill that amount', 'FIELD_BILLING_NOT_READY: DECISION_NEEDED named | planned 10000 actual 12000 typed 11000',
+    `${code(s24open)}: ${/DECISION_NEEDED \(\[FB\] Product/.test(s24open) ? 'DECISION_NEEDED named' : s24open} | ${['planned', 'actual', 'typed'].map((pick) => { const o = oneProduct(); spray(o.J, [10], { inputs: [{ product: o.product, amount: 12, line: o.J.lines[0] }] }); decide(o.J, o.product, pick, pick === 'typed' ? 11 : null); make(o.J); return `${pick} ${writtenTotals(o.J).split(':')[0]}`; }).join(' ')}`);
+  const picked = oneProduct(); spray(picked.J, [10], { inputs: [{ product: picked.product, amount: 12, line: picked.J.lines[0] }] }); decide(picked.J, picked.product, 'actual'); make(picked.J);
+  same('S24b', 'The job\'s rate is not printed on a line billed as actual', 't 12', val(`SELECT (ii.rate_per_acre IS NULL)||' '||ii.total_applied::numeric(10,0) FROM public.invoice_items ii JOIN public.invoices i ON i.id=ii.invoice_id WHERE i.job_id='${picked.J.job}';`).replace('true', 't'));
+  const solo = ready({ price: 1000 }); make(solo.J, { actor: REP });
+  same('I13', 'One payer: one invoice with no group, as Create Invoice writes it; the job\'s own list still finds it', '1 ungrouped, set of 1 with its own id',
+    `${val(`SELECT count(*)||' '||CASE WHEN bool_and(invoice_group_id IS NULL) THEN 'ungrouped' ELSE 'GROUPED' END FROM public.invoices WHERE job_id='${solo.J.job}';`)}, set of ${look(solo.J).set.invoices.length} with its own ${look(solo.J).set.invoice_group_id ? 'id' : 'NONE'}`);
+  const free = ready(); choose(free.J, 'price', free.product, '0', 'free sample');
+  same('I14', 'A job whose whole bill is $0 is refused as nothing to bill and stays completed', 'NOTHING_TO_BILL completed', `${code(tryMake(free.J))} ${statusOf(free.J)}`);
+
+  // -----------------------------------------------------------------------------------------------------------------
+  // Two people, lost replies and reused keys (proof 3, S23).
+  // -----------------------------------------------------------------------------------------------------------------
+  const R1 = ready({ split: HALF }); savePrices(R1.J); const r1State = preview(R1.J).state;
+  const race1 = await raceInOrder(sql(makeExpr(R1.J, r1State, null, 'press-a')), ADMIN, sql(makeExpr(R1.J, r1State, null, 'press-b')), REP, 'two-people');
+  const R2 = ready({ split: HALF }); savePrices(R2.J); const r2State = preview(R2.J).state;
+  const race2 = await raceInOrder(sql(makeExpr(R2.J, r2State, null, 'press-c')), REP, sql(makeExpr(R2.J, r2State, null, 'press-c')), REP, 'one-key');
+  const ids = race2.results.map((r) => /"billing_id": "([0-9a-f-]+)"/.exec(r.stderr)?.[1]);
+  same(3, 'Two people at once make one set and the second is told; the same press twice returns the same set', 'true ok/FIELD_BILLING_INVOICED 2 invoices | true ok/ok same set, 2 invoices',
+    `${race1.waited} ${said(race1).join('/')} ${live(R1.J)} invoices | ${race2.waited} ${said(race2).join('/')} ${ids[0] && ids[0] === ids[1] ? 'same set' : 'OTHER'}, ${live(R2.J)} invoices`);
+  const L1 = ready({ split: HALF }); savePrices(L1.J); const lost = makeExpr(L1.J, preview(L1.J).state, null, 'lost-1'); const first = call(REP, lost, 'first press'); dropReceipt('lost-1');
+  const late = JSON.parse(text(rpc(REP, lost)));
+  const reused = { person: code(rpc(ADMIN, lost)), state: code(rpc(REP, makeExpr(L1.J, 'other', null, 'lost-1'))), job: code(rpc(REP, makeExpr(solo.J, 'other', null, 'lost-1'))), reason: code(rpc(REP, makeExpr(L1.J, first.state ?? 'x', 'because', 'lost-1'))) };
+  const pickKey = `pick-${nid()}`; const K1 = ready(); call(ADMIN, chooseExpr(K1.J, preview(K1.J).state, 'price', K1.product, '900', 'phone price', pickKey), 'pick'); dropReceipt(pickKey);
+  reused.pick = code(tryMake(K1.J, { key: pickKey })); reused.none = code(tryMake(K1.J, { key: null }));
+  reused.choice = code(rpc(ADMIN, chooseExpr(K1.J, preview(K1.J).state, 'price', K1.product, '950', 'phone price', 'lost-1')));
+  same('I15', 'A lost reply\'s late retry gets its own set back, with no new one; the key is refused for another person, state, job or reason, a price pick\'s key makes no invoice, and no key is refused',
+    'same set, 2 live | KEY_REUSED KEY_REUSED KEY_REUSED KEY_REUSED | pick KEY_REUSED, none FIELD_WORK_IDEMPOTENCY',
+    `${late.billing_id === first.billing_id && JSON.stringify(late.invoices) === JSON.stringify(first.invoices) ? 'same set' : 'OTHER'}, ${live(L1.J)} live | ${[reused.person, reused.state, reused.job, reused.reason].map((c) => c.replace('IDEMPOTENCY_', '')).join(' ')} | pick ${reused.pick.replace('IDEMPOTENCY_', '')}, none ${reused.none}`);
+  say(`a price pick with a used "Make invoices" key: ${reused.choice}`);
+
+  // -----------------------------------------------------------------------------------------------------------------
+  // Something changed after the preview (proof 4): refused, and nothing written.
+  // -----------------------------------------------------------------------------------------------------------------
+  const changedBy = (name, change, opts = {}) => {
+    const j = ready({ split: HALF, ...opts }); const state = preview(j.J).state; change(j); const was = footprint();
+    const r = tryMake(j.J, { state }); return `${name} ${code(r).replace('FIELD_BILLING_', '')}${footprint() === was ? '' : ' WRITTEN'}`;
+  };
+  const quote = (J, product, dollars) => { const id = nid(); asFixture(`INSERT INTO public.quotes(id,quote_number,customer_id,created_by,status,created_at) VALUES ('${id}','PQ-${id.slice(-4)}','${P1}','${ADMIN}','draft','2026-11-01T12:00:00Z');
+    INSERT INTO public.quote_items(quote_id,section_id,product_id,price_per_unit,unit_size,price_unit) VALUES ('${id}','${nid()}','${product}',${dollars},'Gal','Gal');`); };
+  same(4, 'A price pick, split, pass, commission split, product cost, customer, quote or tank changed after the preview: refused, nothing written',
+    'pick CHANGED, split CHANGED, pass CHANGED, commission CHANGED, cost CHANGED, customer NOT_READY, quote NOT_READY, tank CHANGED',
+    [changedBy('pick', (j) => choose(j.J, 'price', j.product, '900', 'phone price')),
+      changedBy('split', (j) => { const v = nid(); asFixture(`INSERT INTO public.field_billing_split_versions(id,field_id,version_number,effective_from) VALUES ('${v}','${j.J.fields[0]}',9,'2026-10-01'); INSERT INTO public.field_billing_split_payers(version_id,customer_id,product_share_micro_pct,application_share_micro_pct) VALUES ('${v}','${P3}',100000000,100000000);`); }),
+      changedBy('pass', (j) => asFixture(`UPDATE public.job_applied_records SET entry_version=entry_version+1 WHERE job_id='${j.J.job}';`)),
+      changedBy('commission', () => asFixture(`UPDATE public.customers SET default_commission_split='{"splits":[{"recipient":"[UNDO] Rep","recipient_user_id":"${REP}","percentage":100}]}'::jsonb WHERE id='${P2}';`)),
+      changedBy('cost', (j) => asFixture(`UPDATE public.products SET current_cost=6.25, pricing_version=pricing_version+1 WHERE id='${j.product}';`)),
+      changedBy('customer', (j) => asFixture(`UPDATE public.jobs SET customer_id='${P2}' WHERE id='${j.J.job}';`)),
+      changedBy('quote', (j) => quote(j.J, j.product, 11)),
+      changedBy('tank', (j) => { const fix = startFix(j.J); fixTank(j.J, val(`SELECT load_id FROM public.field_load_jobs WHERE job_id='${j.J.job}';`), j.product, 10.1); finishFix(j.J, fix); })].join(', '));
+  asFixture(`UPDATE public.customers SET default_commission_split=NULL WHERE id IN ('${P1}','${P2}','${P3}');`);
+
+  // -----------------------------------------------------------------------------------------------------------------
+  // All or none (S22): the second of three invoices fails.
+  // -----------------------------------------------------------------------------------------------------------------
+  const fail = (table, when) => psql(`CREATE FUNCTION public.proof_fail() RETURNS trigger LANGUAGE plpgsql AS $f$ BEGIN RAISE EXCEPTION 'PROOF_HOOK: refused'; END $f$;
+    CREATE TRIGGER zzz_proof_fail BEFORE INSERT ON public.${table} FOR EACH ROW WHEN (${when}) EXECUTE FUNCTION public.proof_fail();`);
+  const heal = (table) => psql(`DROP TRIGGER zzz_proof_fail ON public.${table}; DROP FUNCTION public.proof_fail();`);
+  const H1 = ready({ split: THIRDS, price: 1001 }); const h1 = makeExpr(H1.J, preview(H1.J).state, null, 'half-1');
+  const h1Was = footprint();
+  const half = ['invoices', 'commissions', 'field_job_billings', 'activity_feed'].map((t) => { const need = t === 'commissions';
+    if (need) asFixture(`UPDATE public.customers SET default_commission_split='{"splits":[{"recipient":"[UNDO] Rep","recipient_user_id":"${REP}","percentage":100}]}'::jsonb WHERE id='${P3}';`);
+    const expr = need ? makeExpr(H1.J, preview(H1.J).state) : h1;
+    fail(t, { invoices: `NEW.customer_id='${P2}'`, commissions: 'true', field_job_billings: 'true', activity_feed: "NEW.event_type='job_invoiced'" }[t]);
+    const r = code(rpc(ADMIN, expr)); heal(t); if (need) asFixture(`UPDATE public.customers SET default_commission_split=NULL WHERE id='${P3}';`);
+    return `${t} ${r}${footprint() === h1Was ? '' : ' LEFT'} ${statusOf(H1.J)}`; });
+  same('S22', 'A failure on the second invoice, a commission, the billing record or the last log line leaves nothing behind; the same press then works', 'invoices PROOF_HOOK completed, commissions PROOF_HOOK completed, field_job_billings PROOF_HOOK completed, activity_feed PROOF_HOOK completed | ok 3 invoices',
+    `${half.join(', ')} | ${code(rpc(ADMIN, h1))} ${live(H1.J)} invoices`);
+
+  // -----------------------------------------------------------------------------------------------------------------
+  // Below cost (proof 6, S37).
+  // -----------------------------------------------------------------------------------------------------------------
+  const cheap = (extra = {}) => ready({ price: 4137, cost: 42.1, split: HALF, ...extra });
+  const C1 = cheap(); const unsaved = tryMake(C1.J, { actor: REP, reason: 'cost went up' });
+  choose(C1.J, 'price', C1.product, '4137', null, REP);
+  const noReason = tryMake(C1.J, { actor: REP }); const marked = tryMake(C1.J, { actor: REP, reason: 'ok [shown:0123456789abcdef0123456789abcdef]' }); const blank = tryMake(C1.J, { actor: REP, reason: ' .-. ' }); const long = tryMake(C1.J, { actor: REP, reason: 'x'.repeat(501) });
+  const c1Was = val('SELECT count(*) FROM public.below_cost_approvals;');
+  make(C1.J, { actor: REP, reason: ' cost went up ' });
+  const logged = (J, uid) => val(`SELECT count(*)||' as '||string_agg(DISTINCT a.operation,',')||' by the caller '||bool_and(a.actor_user_id='${uid}')||' "'||string_agg(DISTINCT a.reason,',')||'" '||sum(a.total_shortfall_cents) FROM public.below_cost_approvals a WHERE a.entity_id IN (SELECT i.id FROM public.invoices i WHERE i.job_id='${J.job}');`);
+  same(6, 'A rep below cost: a price nobody saved is asked to be saved first; then a plain reason is needed; the product is named, the cost never; it saves and is logged once per line under their name',
+    'FIELD_BILLING_PRICE_NOT_SAVED FIELD_BILLING_BELOW_COST FIELD_BILLING_INVALID FIELD_BILLING_BELOW_COST FIELD_BILLING_INVALID | named, no cost | 41370: 20685/20685/- | 2 as invoice_field_job by the caller true "cost went up" 730',
+    `${[unsaved, noReason, marked, blank, long].map(code).join(' ')} | ${[unsaved, noReason].every((r) => r.includes(`Product ${C1.product.slice(-4)}`)) ? 'named' : 'NOT NAMED'}, ${/42\.?1|4210|below/i.test(unsaved) || /42\.?1|4210/.test(noReason + marked + blank) ? 'COST SHOWN' : 'no cost'} | ${writtenTotals(C1.J)} | ${logged(C1.J, REP)}`);
+  assert.equal(c1Was, val(`SELECT count(*)-2 FROM public.below_cost_approvals;`));
+  const C2 = cheap(); const admin = [code(tryMake(C2.J)), code(tryMake(C2.J, { reason: 'match' }))];
+  const cheapService = mkService({ rate: 400 }); const C3 = ready({ service: cheapService, split: THIRDS }); savePrices(C3.J); const c3 = [code(tryMake(C3.J, { actor: REP })), code(tryMake(C3.J, { actor: REP, reason: 'long-time customer' }))];
+  const fair = mkService({ rate: 500 }); const C4 = ready({ service: fair, split: THIRDS, acres: 10.01 }); savePrices(C4.J); const c4 = code(tryMake(C4.J, { actor: REP }));
+  same('S37', 'An admin needs the reason too, with no price saved first; a service rate below its cost is asked and logged per payer; a service at exactly its cost is not, however the cents split between payers', 'FIELD_BILLING_BELOW_COST ok 2 | FIELD_BILLING_BELOW_COST ok 3 | ok 0',
+    `${admin.join(' ')} ${logged(C2.J, ADMIN).split(' ')[0]} | ${c3.join(' ')} ${logged(C3.J, REP).split(' ')[0]} | ${c4} ${val(`SELECT count(*) FROM public.below_cost_approvals a WHERE a.entity_id IN (SELECT i.id FROM public.invoices i WHERE i.job_id='${C4.J.job}');`)}`);
+  // The branch opens for that one operation, table, write and role, whatever else is set.
+  const wall = (uid, operation, reason, statement) => code(attempt(uid, `PERFORM set_config('app.crx_below_cost_operation',${q(operation)},true); PERFORM set_config('app.crx_below_cost_reason',${q(reason)},true); ${statement} v:='wrote';`));
+  const openInvoice = val(`SELECT id FROM public.invoices WHERE job_id='${solo.J.job}' LIMIT 1;`); const openLine = val(`SELECT id FROM public.invoice_items WHERE invoice_id='${openInvoice}' LIMIT 1;`);
+  const newLine = `INSERT INTO public.invoice_items(invoice_id,product_id,description,quantity,unit_price_cents,extended_cents,cost_cents) VALUES ('${openInvoice}','${solo.product}','x',1,100,100,500);`;
+  same('I16', 'The rep\'s reason counts for a new line of this one operation only: not with no reason, a marked reason, another operation, an edit of a line, or another role',
+    'ok | BELOW_COST_ADMIN_REQUIRED BELOW_COST_ADMIN_REQUIRED BELOW_COST_ADMIN_REQUIRED BELOW_COST_ADMIN_REQUIRED BELOW_COST_ADMIN_REQUIRED',
+    `${wall(REP, 'invoice_field_job', 'why', newLine)} | ${[[REP, 'invoice_field_job', '', newLine], [REP, 'invoice_field_job', `why [shown:${'0'.repeat(32)}]`, newLine], [REP, 'save_invoice', 'why', newLine],
+      [REP, 'invoice_field_job', 'why', `UPDATE public.invoice_items SET unit_price_cents=100, extended_cents=1000 WHERE id='${openLine}';`], [USERS.driver, 'invoice_field_job', 'why', newLine]].map((a) => wall(...a)).join(' ')}`);
+  // That setting is not reachable from the app: the rep's own invoice save below cost is still refused.
+  const saveInvoice = (uid, inv, header = {}, change = {}) => {
+    const now = JSON.parse(val(`SELECT jsonb_build_object('i',jsonb_build_object('id',i.id,'customer_id',i.customer_id,'invoice_type',i.invoice_type,'status',i.status,'season',i.season,'invoice_date',i.invoice_date,'header_notes',i.header_notes),
+      'l',(SELECT jsonb_agg(to_jsonb(ii) ORDER BY ii.sort_order) FROM public.invoice_items ii WHERE ii.invoice_id=i.id)) FROM public.invoices i WHERE i.id='${inv}';`));
+    return code(rpc(uid, `to_jsonb(public.save_invoice(${q(JSON.stringify({ ...now.i, ...header }))}::jsonb,${q(JSON.stringify(now.l.map((l) => ({ ...l, ...change }))))}::jsonb,'save-${nid()}'))`));
+  };
+  const soloEdit = saveInvoice(REP, openInvoice, {}, { unit_price_cents: 100, extended_cents: 1000 });
+  same('I17', 'A rep\'s edit of the same invoice below cost, on the invoice screen, is still refused', 'BELOW_COST_ADMIN_REQUIRED', soloEdit);
+
+  // -----------------------------------------------------------------------------------------------------------------
+  // Who may (proof 12).
+  // -----------------------------------------------------------------------------------------------------------------
+  const W1 = ready({ split: HALF }); const W2 = ready({ split: HALF }); make(W2.J); const w1State = preview(W1.J).state; const w2Set = look(W2.J).set;
+  const OFFICE = nid();
+  asFixture(`INSERT INTO auth.users(id,email,raw_user_meta_data) VALUES ('${OFFICE}','fbill-office@example.invalid','{"full_name":"[FB] Office"}'::jsonb); INSERT INTO public.profiles(id,email,full_name,role,is_active) VALUES ('${OFFICE}','fbill-office@example.invalid','[FB] Office','office',true)
+    ON CONFLICT (id) DO UPDATE SET role='office', is_active=true;`);
+  const fns = [makeExpr(W1.J, w1State), backExpr(W2.J, w2Set), `public.get_field_job_invoices('${W2.J.job}'::uuid)`, `public.set_field_billing_start_date('2026-01-01'::date,'who-${nid()}')`];
+  const who = { applicator: APP, driver: USERS.driver, office: OFFICE, 'rep without jobs': DENIED_REP, 'inactive admin': INACTIVE_ADMIN };
+  const wWas = footprint();
+  const answers = Object.entries(who).map(([name, uid]) => `${name} ${fns.map((f) => (rpc(uid, f, { commit: false }).startsWith('ok|') ? 'ALLOWED' : 'refused')).join('/')}`);
+  const anon = fns.map((f) => (/permission denied/.test(attemptAnon(`SELECT ${f}`).stderr) ? 'refused' : 'ALLOWED')).join('/');
+  const reads = ['authenticated', 'service_role', 'anon'].map((role) => { const r = docker(['exec', '-i', NAME, 'psql', '-U', 'postgres', '-d', 'postgres', '-X', '-q', '-v', 'ON_ERROR_STOP=1'], { input: `BEGIN; SELECT set_config('request.jwt.claims','{"sub":"${ADMIN}","role":"${role}"}',true); SET LOCAL ROLE ${role}; SELECT count(*) FROM public.field_job_billings; ROLLBACK;`, allowFailure: true }); return /permission denied/.test(r.stderr) ? 'refused' : 'READ'; }).join('/');
+  same(12, 'Applicator, driver, office role, a rep without job access, an inactive admin and a signed-out caller are refused by all four functions; no API role reads the table; nothing is written',
+    `${Object.keys(who).map((n) => `${n} refused/refused/refused/refused`).join(', ')}, signed out refused/refused/refused/refused | table refused/refused/refused | same`, `${answers.join(', ')}, signed out ${anon} | table ${reads} | ${footprint() === wWas ? 'same' : 'WRITTEN'}`);
+  const seenBy = (uid) => JSON.stringify(look(W2.J, uid));
+  same('I18', 'No answer names a cost, to an admin or a rep', 'false false false', `${/cost/i.test(seenBy(ADMIN))} ${/cost/i.test(seenBy(REP))} ${/cost/i.test(JSON.stringify(first))}`);
+  same('I19', 'A billing record can never be changed or deleted, even by the database owner; only the send-back note is added, once', 'FINAL FINAL FINAL', ['UPDATE public.field_job_billings SET total_cents=1', 'DELETE FROM public.field_job_billings', "UPDATE public.field_job_billings SET billed_at=now(), returned_at=now()"]
+    .map((s) => code(attempt(ADMIN, `${s} WHERE job_id='${W2.J.job}';`)).replace('FIELD_BILLING_RECORD_', '')).join(' '));
+  same(13, 'The old routes still refuse a tank-stock job', 'transfer refused, split billing refused, still ready',
+    `transfer ${code(rpc(ADMIN, `public.transfer_job_to_invoice('${W1.J.job}'::uuid,'${ADMIN}'::uuid,'old-${nid()}')`)) === 'ok' ? 'ALLOWED' : 'refused'}, split billing ${code(rpc(ADMIN,
+      `public.save_field_app_split_invoice(NULL,'${W1.J.job}'::uuid,'{}'::jsonb,'[]'::jsonb,'[]'::jsonb,'${ADMIN}'::uuid,NULL,'split-${nid()}')`)) === 'ok' ? 'ALLOWED' : 'refused'}, ${statusOf(W1.J) === 'completed' && preview(W1.J).state === w1State ? 'still ready' : 'CHANGED'}`);
+  const T1 = ready(); const ticket = nid();
+  asFixture(`INSERT INTO public.blend_tickets(id,ticket_number,uploaded_by,customer_id,job_id,payment_status) VALUES ('${ticket}','BT-${ticket.slice(-4)}','${ADMIN}','${P1}','${T1.J.job}','billed');`);
+  const billedTicket = `${look(T1.J).blocked_by} ${code(tryMake(T1.J))}`; asFixture(`UPDATE public.blend_tickets SET payment_status='unbilled' WHERE id='${ticket}';`);
+  same('I20', 'A billed blend ticket on the job refuses; once it is not billed, the job bills (R11)', 'BLEND_TICKET_BILLED BLEND_TICKET_ALREADY_BILLED | ok', `${billedTicket} | ${code(tryMake(T1.J))}`);
+
+  // -----------------------------------------------------------------------------------------------------------------
+  // Send back (proof 9, S39) and commissions (proof 15).
+  // -----------------------------------------------------------------------------------------------------------------
+  const splitTo = (uid, name, pct) => `'{"splits":[{"recipient":"${name}","recipient_user_id":"${uid}","percentage":${pct}}]}'::jsonb`;
+  asFixture(`UPDATE public.customers SET default_commission_split=${splitTo(REP, '[UNDO] Rep', 100)} WHERE id='${P1}'; UPDATE public.customers SET default_commission_split=${splitTo(REP2, '[FB] Rep Two', 100)} WHERE id='${P2}';`);
+  const commissions = (J) => val(`SELECT COALESCE(string_agg(CASE c.customer_id WHEN '${P1}' THEN 'P1' WHEN '${P2}' THEN 'P2' ELSE 'P3' END||' '||c.recipient||' '||c.commission_amount::numeric(10,2)||' '||c.status, ', ' ORDER BY c.customer_id='${P1}' DESC, c.customer_id, c.status),'none') FROM public.commissions c WHERE c.job_id='${J.job}';`);
+  const M1 = std(); spray(M1, [49, 110, 69], xIn(M1, 58)); const m1Stock = stock(); savePrices(M1); const m1Make = makeExpr(M1, preview(M1).state, null, 'make-m1'); const m1 = call(REP, m1Make, 'make M1');
+  // Profit per payer = its product cents less its gallons at $5.00: P1 131351-15875, P2 80671-9750. Service earns nothing.
+  same(15, 'Each payer\'s commission goes to that payer\'s own rep on that payer\'s product profit; a payer with no split earns none', 'P1 [UNDO] Rep 1154.76 pending, P2 [FB] Rep Two 709.21 pending', commissions(M1));
+  const versions = (J) => val(`SELECT jsonb_object_agg(id,public._invoice_post_version(id)) FROM public.invoices WHERE job_id='${J.job}' AND status NOT IN ('voided','cancelled');`);
+  const postExpr = (J, uid) => `public.post_invoice_group('${look(J).set.invoice_group_id}'::uuid,'${uid}'::uuid,${q(versions(J))}::jsonb,'post-${nid()}')`;
+  const post = (J, uid = ADMIN) => rpc(uid, postExpr(J, uid));
+  const unpost = (J, uid = ADMIN) => rpc(uid, `public.unpost_invoice_group('${look(J).set.invoice_group_id}'::uuid,'${uid}'::uuid,'unpost-${nid()}')`);
+  const stale = look(M1).set; const notMine = `${look(M1, REP2).set.send_back_blocked_by} ${code(tryBack(M1, { actor: REP2 }))}`;
+  const reasons = [code(tryBack(M1, { reason: null })), code(tryBack(M1, { reason: ' - ' }))].join(' ');
+  asFixture(`UPDATE public.invoices SET header_notes='changed meanwhile' WHERE id='${stale.invoices[1].invoice_id}';`);
+  const staleBack = code(tryBack(M1, { set: stale }));
+  const m1Set = look(M1, REP).set; const m1Back = backExpr(M1, m1Set, 'wrong tank amount', 'back-m1'); const sent = call(REP, m1Back, 'send back');
+  const after = val(`SELECT concat_ws(' ',(SELECT count(*) FILTER (WHERE status='cancelled' AND void_reason='wrong tank amount')||' cancelled' FROM public.invoices WHERE job_id=j.id),j.status,j.invoice_id IS NULL,
+    (SELECT count(*) FROM public.application_records a WHERE a.source_id=j.id AND a.invoice_id IS NOT NULL)||' records linked',(SELECT count(*) FROM public.financial_audit_log f WHERE f.operation_type='invoice_cancelled' AND f.actor_user_id='${REP}' AND f.entity_id IN (SELECT i.id FROM public.invoices i WHERE i.job_id=j.id))||' audited') FROM public.jobs j WHERE j.id='${M1.job}';`);
+  same(9, 'Another rep, a missing reason and an older view are refused; the maker sends the set back: all cancelled, commissions cancelled at $0, the job completed and unlinked, stock untouched, billable again',
+    'NOT_YOURS INVOICE_SCOPE_DENIED | FIELD_BILLING_REASON_REQUIRED FIELD_BILLING_REASON_REQUIRED | FIELD_BILLING_SET_CHANGED | 3 cancelled completed t 0 records linked 3 audited | P1 [UNDO] Rep 0.00 cancelled, P2 [FB] Rep Two 0.00 cancelled | stock same | (ready) null',
+    `${notMine} | ${reasons} | ${staleBack} | ${after} | ${commissions(M1)} | stock ${stock() === m1Stock ? 'same' : 'MOVED'} | ${codes(preview(M1))} ${look(M1).blocked_by}`);
+  dropReceipt('back-m1');
+  const lateBack = rpc(REP, m1Back); const again = make(M1); const m1Now = look(M1); const m1Retry = JSON.parse(text(rpc(REP, m1Make)));
+  same('I21', 'Its late retry returns the first result, also after its receipt is gone; another press on the same set is told; the key cannot make or send back anything else; the job bills again on new numbers and shows the earlier set with who sent it back and why; the first "Make invoices" press\'s retry shows its set sent back and cancelled',
+    'same | FIELD_BILLING_SENT_BACK | IDEMPOTENCY_KEY_REUSED IDEMPOTENCY_KEY_REUSED | 435309: 242478/148920/43911, 3 new numbers | 1 earlier by [UNDO] Rep: wrong tank amount | retry true cancelled/cancelled/cancelled, 3 live',
+    `${lateBack === `ok|${JSON.stringify(sent)}` || JSON.stringify(JSON.parse(text(lateBack))) === JSON.stringify(sent) ? 'same' : lateBack} | ${code(rpc(ADMIN, backExpr(M1, m1Set)))} | ${code(tryMake(K1.J, { actor: REP, key: 'back-m1' }))} ${code(rpc(REP, backExpr(W2.J, look(W2.J).set, 'x1', 'back-m1')))} | ${writtenTotals(M1)}, ${
+      again.invoices.filter((i) => !m1.invoices.some((o) => o.invoice_number === i.invoice_number)).length} new numbers | ${m1Now.earlier_sets.length} earlier by ${m1Now.earlier_sets[0].sent_back_by_name}: ${m1Now.earlier_sets[0].sent_back_reason} | retry ${m1Retry.sent_back} ${m1Retry.invoices.map((i) => i.status).join('/')}, ${live(M1)} live`);
+  // Posted, then unposted; each kind of money on it.
+  const posted = code(post(M1)); const whilePosted = `${look(M1).set.send_back_blocked_by} ${code(tryBack(M1))}`; const unposted = code(unpost(M1)); const m1b = look(M1).set.can_send_back; back(M1);
+  same('I22', 'A posted set is refused; once unposted as a set it can be sent back', 'ok POSTED FIELD_BILLING_POSTED ok true completed', `${posted} ${whilePosted} ${unposted} ${m1b} ${statusOf(M1)}`);
+  // S25: the payment lands after the office opened the page.
+  const Q1 = std(); spray(Q1, [49, 110, 69], xIn(Q1, 58)); make(Q1); const early = look(Q1).set; post(Q1);
+  const p2inv = val(`SELECT id FROM public.invoices WHERE job_id='${Q1.job}' AND customer_id='${P2}' AND status='posted';`);
+  const pay = (inv, cents, customer) => rpc(ADMIN, `public.allocate_payment('${customer}'::uuid,${cents},'check','ref-${nid()}',NULL,NULL,NULL,jsonb_build_array(jsonb_build_object('invoice_id','${inv}','amount_cents',${cents})),'${ADMIN}'::uuid,'pay-${nid()}')`);
+  const paid = code(pay(p2inv, 100000, P2)); const paidBack = code(tryBack(Q1, { set: early })); const paidUnpost = code(unpost(Q1));
+  const paymentSet = val(`SELECT allocation_set_id FROM public.invoice_line_allocations WHERE invoice_id='${p2inv}' LIMIT 1;`);
+  const undone = code(rpc(ADMIN, `public.void_payment('${paymentSet}'::uuid,'wrong bill','${ADMIN}'::uuid,'voidpay-${nid()}')`)); const unposted2 = code(unpost(Q1)); const backNow = code(tryBack(Q1));
+  make(Q1);
+  same('S25', 'A payment recorded after the page was opened: send-back and unpost are refused; with the payment voided, the set unposts, goes back and bills again', 'ok FIELD_BILLING_POSTED refused | ok ok ok | 435309: 242478/148920/43911',
+    `${paid} ${paidBack} ${paidUnpost === 'ok' ? 'UNPOSTED' : 'refused'} | ${undone} ${unposted2} ${backNow} | ${writtenTotals(Q1)}`);
+  const moneyOn = (statement) => { const j = ready({ split: HALF }); make(j.J); const set = look(j.J).set; const inv = set.invoices[0].invoice_id; asFixture(statement(inv, j)); const now = look(j.J).set; const r = `${now.send_back_blocked_by} ${code(tryBack(j.J, { set }))} ${code(tryBack(j.J, { set: now }))}`; return r === 'HAS_MONEY FIELD_BILLING_HAS_MONEY FIELD_BILLING_HAS_MONEY' && live(j.J) === '2' ? 'refused' : r; };
+  const memo = val(`SELECT id FROM public.invoices WHERE job_id='${solo.J.job}' LIMIT 1;`);
+  same('I23', 'On an unposted set, any payment, prepay, credit, credit application or write-off refuses the send-back, on the view from before it and on a new one', 'refused refused refused refused refused refused', [
+    (i) => `UPDATE public.invoices SET paid_amount_cents=1 WHERE id='${i}';`, (i) => `UPDATE public.invoices SET prepay_applied_cents=1 WHERE id='${i}';`,
+    (i) => `INSERT INTO public.prepay_applications(prepay_credit_id,invoice_id,applied_amount_cents,applied_by) VALUES ('${nid()}','${i}',1,'${ADMIN}');`,
+    (i) => `INSERT INTO public.credit_memo_applications(credit_memo_id,target_invoice_id,amount_cents,applied_by) VALUES ('${memo}','${i}',1,'${ADMIN}');`,
+    (i) => `INSERT INTO public.write_offs(invoice_id,customer_id,amount_cents,reason) VALUES ('${i}','${P1}',1,'x');`,
+    (i) => { const s = nid(); return `INSERT INTO public.allocation_sets(id,entity_type,entity_id,customer_id,payment_date,version) VALUES ('${s}','payment','${P1}','${P1}','2026-12-01',900); INSERT INTO public.invoice_line_allocations(allocation_set_id,invoice_id,bill_to_customer_id,split_percentage,amount_cents) VALUES ('${s}','${i}','${P1}',100,1);`; },
+  ].map(moneyOn).join(' '));
+  // Send-back and posting at the same moment, both orders; two send-backs.
+  const mkSet = () => { const j = ready({ split: HALF }); make(j.J); return j.J; };
+  const PA = mkSet(); const pa = await raceInOrder(sql(postExpr(PA, ADMIN)), ADMIN, sql(backExpr(PA, look(PA).set)), ADMIN, 'post-then-back');
+  const PB = mkSet(); const pbPost = postExpr(PB, ADMIN); const pb = await raceInOrder(sql(backExpr(PB, look(PB).set)), ADMIN, sql(pbPost), ADMIN, 'back-then-post');
+  const PC = mkSet(); const pcSet = look(PC).set; const pc = await raceInOrder(sql(backExpr(PC, pcSet)), ADMIN, sql(backExpr(PC, pcSet)), REP2, 'back-twice');
+  const PD = mkSet(); const pdSet = look(PD).set; const pd = await raceInOrder(sql(backExpr(PD, pdSet, 'one press', 'back-pd')), ADMIN, sql(backExpr(PD, pdSet, 'one press', 'back-pd')), ADMIN, 'back-one-key');
+  same('I24', 'Posting and sending back at the same moment, in both orders, and two send-backs, never deadlock and leave the set whole: posted, or cancelled', 'true ok/FIELD_BILLING_POSTED 2 posted | true ok/refused 2 cancelled | true ok/refused | true ok/ok',
+    `${pa.waited} ${said(pa).join('/')} ${val(`SELECT count(*)||' '||string_agg(DISTINCT status,',') FROM public.invoices WHERE job_id='${PA.job}';`)} | ${pb.waited} ${said(pb).map((s) => (s === 'ok' ? s : 'refused')).join('/')} ${val(`SELECT count(*)||' '||string_agg(DISTINCT status,',') FROM public.invoices WHERE job_id='${PB.job}';`)} | ${pc.waited} ${said(pc).map((s) => (s === 'ok' ? s : 'refused')).join('/')} | ${pd.waited} ${said(pd).join('/')}`);
+  say(`posting after a send-back says: ${said(pb)[1]}; a second person's send-back: ${said(pc)[1]}`);
+  // Commissions already in a payout, or paid.
+  const batch = (J) => { const c = val(`SELECT id FROM public.commissions WHERE job_id='${J.job}' AND status='pending' LIMIT 1;`); const p = nid();
+    asFixture(`INSERT INTO public.commission_payments(id,payment_number,recipient_id,total_amount) VALUES ('${p}','CP-${p.slice(-4)}','${REP}',1); INSERT INTO public.commission_payment_items(commission_payment_id,commission_id,amount) VALUES ('${p}','${c}',1);`); return p; };
+  const B1 = mkSet(); const batchId = batch(B1); const batched = `${look(B1).set.send_back_blocked_by} ${code(tryBack(B1))}`; asFixture(`UPDATE public.commission_payments SET status='voided', voided_at=now(), voided_by='${ADMIN}' WHERE id='${batchId}';`);
+  const B2 = mkSet(); asFixture(`UPDATE public.commissions SET status='paid', paid_date='2026-12-01' WHERE job_id='${B2.job}' AND customer_id='${P1}';`); const told = val("SELECT count(*) FROM public.notifications WHERE notification_type='commission_review';"); back(B2);
+  same('I25', 'A commission in an open payout refuses the send-back, as voiding does; a paid one stays paid and every admin is told', 'COMMISSION_BATCHED JOB_HAS_BATCHED_COMMISSIONS ok | paid 1, cancelled 1, admins told true',
+    `${batched} ${code(tryBack(B1))} | ${val(`SELECT 'paid '||count(*) FILTER (WHERE status='paid')||', cancelled '||count(*) FILTER (WHERE status='cancelled') FROM public.commissions WHERE job_id='${B2.job}';`)}, admins told ${Number(val("SELECT count(*) FROM public.notifications WHERE notification_type='commission_review';")) > Number(told)}`);
+
+  const today = val("SELECT (now() AT TIME ZONE 'America/Chicago')::date;");
+  // A payout batch being made at the same moment as the send-back. Payouts are switched off today (M16), so this does what the
+  // batch maker does: hold the commission, check it is still pending, then put it in a payment.
+  const payout = (J) => { const p = nid(); return `RESET ROLE; SET LOCAL session_replication_role=replica; PERFORM 1 FROM public.commissions c WHERE c.job_id='${J.job}' ORDER BY c.id FOR UPDATE;
+    IF NOT EXISTS (SELECT 1 FROM public.commissions c WHERE c.job_id='${J.job}' AND c.status='pending') THEN RAISE EXCEPTION 'PAYOUT_STALE: no longer pending'; END IF;
+    INSERT INTO public.commission_payments(id,payment_number,recipient_id,total_amount) VALUES ('${p}','CP-${p.slice(-4)}','${REP}',1);
+    INSERT INTO public.commission_payment_items(commission_payment_id,commission_id,amount) SELECT '${p}',c.id,c.commission_amount FROM public.commissions c WHERE c.job_id='${J.job}' AND c.status='pending'; r:='{}';`; };
+  const inBatch = (J) => val(`SELECT count(*) FILTER (WHERE c.status='cancelled')||' cancelled in a payout, '||(count(*)>0)::text FROM public.commissions c JOIN public.commission_payment_items i ON i.commission_id=c.id WHERE c.job_id='${J.job}';`);
+  const PE = mkSet(); const pe = await raceInOrder(payout(PE), ADMIN, sql(backExpr(PE, look(PE).set)), ADMIN, 'payout-then-back');
+  const PF = mkSet(); const pf = await raceInOrder(sql(backExpr(PF, look(PF).set)), ADMIN, payout(PF), ADMIN, 'back-then-payout');
+  same('I35', 'A payout batch made at the same moment as a send-back, both orders: whichever is first stands, and no commission is cancelled inside a payout', 'true ok/JOB_HAS_BATCHED_COMMISSIONS 0 cancelled in a payout, true | true ok/PAYOUT_STALE 0 cancelled in a payout, false',
+    `${pe.waited} ${said(pe).join('/')} ${inBatch(PE)} | ${pf.waited} ${said(pf).join('/')} ${inBatch(PF)}`);
+
+  // -----------------------------------------------------------------------------------------------------------------
+  // One member voided (proof 10).
+  // -----------------------------------------------------------------------------------------------------------------
+  const voidOne = (id) => code(attempt(ADMIN, `SET LOCAL ROLE authenticated; PERFORM public.void_invoice('${id}'::uuid,'proof void','void-${nid()}'); RESET ROLE; v:='voided';`, { commit: true }));
+  const memberIds = (J) => val(`SELECT string_agg(id::text,',' ORDER BY customer_id='${P1}' DESC, customer_id) FROM public.invoices WHERE job_id='${J.job}' AND status NOT IN ('voided','cancelled');`).split(',');
+  const V1 = std(); spray(V1, [49, 110, 69], xIn(V1, 58)); make(V1); post(V1); const v1 = memberIds(V1);
+  const shownOf = (J) => { const s = look(J).set; return s ? `${s.invoices.filter((i) => !i.live).length} of ${s.invoices.length} voided` : 'no set'; };
+  const shown = () => shownOf(V1);
+  const steps = [];
+  for (const one of v1) { steps.push(`${voidOne(one)} ${shown()} ${statusOf(V1)}`); if (one === v1[0]) steps.push(`bill again ${code(tryMake(V1, { state: 'x' }))}`); }
+  same(10, 'One of three posted members voided (the job\'s own customer first): the other two stand and the job stays invoiced; void the rest and the job returns to completed once, and bills again',
+    'ok 1 of 3 voided invoiced linked, bill again FIELD_BILLING_INVOICED, ok 2 of 3 voided invoiced linked, ok no set completed | ok | 435309: 242478/148920/43911', `${steps.join(', ')} | ${code(tryMake(V1))} | ${writtenTotals(V1)}`);
+  const V2 = std(); spray(V2, [49, 110, 69], xIn(V2, 58)); make(V2); const v2 = memberIds(V2); const v2early = look(V2).set; voidOne(v2[1]); const v2set = look(V2).set; const v2old = code(tryBack(V2, { set: v2early })); const v2back = call(ADMIN, backExpr(V2, v2set), 'two left');
+  same('I26', 'One unposted member voided: the older view is refused, then the other two are sent back together', 'FIELD_BILLING_SET_CHANGED | 2 cancelled now, 3 in all, completed', `${v2old} | ${v2back.cancelled_invoice_ids.length} cancelled now, ${val(`SELECT count(*) FROM public.invoices WHERE job_id='${V2.job}' AND status='cancelled';`)} in all, ${statusOf(V2)}`);
+
+  // Today's "Delete" on the invoice list (admin) also works on these sets, one invoice or all of them.
+  const del = (ids) => code(rpc(ADMIN, `to_jsonb(public.delete_invoices(ARRAY[${ids.map((i) => `'${i}'`).join(',')}]::uuid[],'${ADMIN}'::uuid,'del-${nid()}'))`));
+  const pendingOf = (J) => val(`SELECT count(*) FROM public.commissions WHERE job_id='${J.job}' AND status='pending';`);
+  const V3 = std(); spray(V3, [49, 110, 69], xIn(V3, 58)); make(V3); const v3 = memberIds(V3); const v3early = look(V3).set; const v3del = del([v3[0]]); const v3mid = `${shownOf(V3)} ${statusOf(V3)}`;
+  const v3old = code(tryBack(V3, { set: v3early })); const v3back = code(tryBack(V3)); const v3end = `${statusOf(V3)} ${pendingOf(V3)} pending`;
+  const V4 = std(); spray(V4, [49, 110, 69], xIn(V4, 58)); make(V4); const v4del = del(memberIds(V4));
+  same('I36', 'One unposted member deleted from the invoice list: the job stays invoiced on the other two, an older view is refused and a new one sends both back; all three deleted: the job returns and bills again', 'ok 1 of 3 voided invoiced linked | FIELD_BILLING_SET_CHANGED ok completed 0 pending | ok completed 0 pending ok',
+    `${v3del} ${v3mid} | ${v3old} ${v3back} ${v3end} | ${v4del} ${statusOf(V4)} ${pendingOf(V4)} pending ${code(tryMake(V4))}`);
+
+  // -----------------------------------------------------------------------------------------------------------------
+  // "Usage changed" and "Invoice edited" (R12, proof 14 and 19).
+  // -----------------------------------------------------------------------------------------------------------------
+  const usageOf = (J) => { const u = look(J).set.usage; const name = { [P1]: 'P1', [P2]: 'P2', [P3]: 'P3' };
+    return u.changed ? `${u.first_spray_day_billed === u.first_spray_day_now ? '' : `day ${u.first_spray_day_billed} -> ${u.first_spray_day_now} `}${u.payers.map((p) => `${name[p.customer_id]} ${p.difference_cents} (${p.lines.map((l) => `${Number(l.quantity_billed)}->${Number(l.quantity_now)}`).join(' ')}${p.fields.length ? ` ${p.fields.length} field` : ''})`).join(', ')}${u.needs_pick.length ? ' needs a pick' : ''}${u.unknown.length ? ` unknown ${u.unknown.map((e) => e.why)}` : ''}`.trim() : 'no note'; };
+  const invoicesNow = (J) => val(`SELECT md5(string_agg(to_jsonb(i)::text||(SELECT string_agg(to_jsonb(ii)::text,',' ORDER BY ii.id) FROM public.invoice_items ii WHERE ii.invoice_id=i.id),'|' ORDER BY i.id)) FROM public.invoices i WHERE i.job_id='${J.job}';`);
+  const dayFix = (J, passId, load, acres, day) => rpc(ADMIN, saveExpr(J, J.fields[0], [[load, acres]], { day, record: passId }));
+  const D1 = oneProduct({ split: HALF }); const d1Spray = spray(D1.J, [10]); make(D1.J); const d1Was = invoicesNow(D1.J); const d1None = usageOf(D1.J);
+  const fix1 = startFix(D1.J); const d1a = dayFix(D1.J, d1Spray.passes[0], d1Spray.load, 10, WED); const f1 = finishFix(D1.J, fix1); const d1Moved = usageOf(D1.J);
+  const fix2 = startFix(D1.J); dayFix(D1.J, d1Spray.passes[0], d1Spray.load, 10, TUE); finishFix(D1.J, fix2);
+  same(19, 'A correction on an invoiced job that moves only the first spray day: the invoices do not change and "Usage changed" names both days with no cent; put back, the note is gone',
+    'no note | ok ok | day 2026-11-17 -> 2026-11-18 | no note | invoices same, record still linked', `${d1None} | ${code(d1a)} ${code(f1)} | ${d1Moved} | ${usageOf(D1.J)} | invoices ${invoicesNow(D1.J) === d1Was ? 'same' : 'CHANGED'}, record ${val(`SELECT bool_and(a.invoice_id=j.invoice_id) FROM public.application_records a JOIN public.jobs j ON j.id=a.source_id WHERE a.source_type='job' AND j.id='${D1.J.job}';`) === 't' ? 'still linked' : 'UNLINKED'}`);
+  const A1 = oneProduct({ split: HALF }); const a1Spray = spray(A1.J, [10], { inputs: [{ product: A1.product, amount: 12, line: A1.J.lines[0] }] }); decide(A1.J, A1.product, 'actual'); make(A1.J);
+  const A2 = oneProduct({ split: HALF }); const a2Spray = spray(A2.J, [10]); make(A2.J); const was = [A1, A2].map((a) => invoicesNow(a.J));
+  const fixes = [startFix(A1.J), startFix(A2.J)]; fixTank(A1.J, a1Spray.load, A1.product, 14); fixTank(A2.J, a2Spray.load, A2.product, 14); const mid = [usageOf(A1.J), `${usageOf(A2.J)}, ${look(A2.J).set.usage.needs_pick.length ? 'marked' : 'NOT marked'} for a pick`];
+  fixTank(A1.J, a1Spray.load, A1.product, 12); fixTank(A2.J, a2Spray.load, A2.product, 10); const undoneFix = [usageOf(A1.J), usageOf(A2.J)]; finishFix(A1.J, fixes[0]); finishFix(A2.J, fixes[1]);
+  same(14, 'A tank corrected after billing: billed as actual, each payer\'s difference shows; billed as planned, no cent moves and the product only needs a pick to bill again; put back, the notes are gone, and no invoice changed',
+    'P1 1000 (6->7), P2 1000 (6->7) needs a pick | no note, marked for a pick | no note no note | same same',
+    `${mid[0]} | ${mid[1]} | ${undoneFix.join(' ')} | ${[A1, A2].map((a, i) => (invoicesNow(a.J) === was[i] ? 'same' : 'CHANGED')).join(' ')}`);
+  const G1 = ready({ split: HALF }); make(G1.J); const g = nid();
+  asFixture(`INSERT INTO public.field_billing_split_versions(id,field_id,version_number,effective_from) VALUES ('${g}','${G1.J.fields[0]}',9,'2026-10-01'); INSERT INTO public.field_billing_split_payers(version_id,customer_id,product_share_micro_pct,application_share_micro_pct) VALUES ('${g}','${P1}',75000000,75000000),('${g}','${P3}',25000000,25000000);`);
+  same('I27', 'A split back-dated after billing: each payer\'s difference in cents, quantity and fields, the new payer too', 'P1 2500 (5->7.5 1 field), P2 -5000 (5->0 1 field), P3 2500 (0->2.5 1 field)', usageOf(G1.J));
+  asFixture(`UPDATE public.products SET tier1_price=99,tier2_price=99,tier3_price=99,current_cost=1 WHERE id='${D1.product}';`);
+  same('I28', 'A catalog price or cost changed after billing is not a usage change', 'no note', usageOf(D1.J));
+  const E1 = ready({ split: HALF });
+  // The job's own season holds its invoices' dates, as today: November is in season 2027.
+  asFixture(`UPDATE public.jobs SET season=2027 WHERE id='${E1.J.job}';`); make(E1.J); const e1 = memberIds(E1.J); const edited = () => look(E1.J).set.invoices.map((i) => i.edited).join(' ');
+  const e0 = edited(); const cents = () => val(`SELECT string_agg(total_amount_cents::text,'/' ORDER BY id) FROM public.invoices WHERE job_id='${E1.J.job}';`); const c0 = cents();
+  const dated = saveInvoice(ADMIN, e1[0], { invoice_date: '2026-11-22' }); const e2 = edited(); const c2 = cents();
+  const repriced = saveInvoice(ADMIN, e1[0], {}, { unit_price_cents: 1100, extended_cents: 5500 }); const e3 = edited(); const e3Usage = usageOf(E1.J);
+  same('S28', '"Invoice edited": not when only its date is changed, and its cents stay; shown when a line\'s price is, beside no usage change', 'false false | ok false false same | ok true false no note',
+    `${e0} | ${dated} ${e2} ${c2 === c0 ? 'same' : 'CHANGED'} | ${repriced} ${e3} ${e3Usage}`);
+  // S16: another job on the same tank logs more acres later.
+  const shareTank = (pick) => { const product = mkProduct(); const A = mkJob({ fields: [{ acres: 10, split: SOLE }], recipe: [{ product, rate: 1, price: 1000 }] }); const B = mkJob({ fields: [{ acres: 10, split: SOLE }, { acres: 10, split: SOLE }], recipe: [{ product, rate: 1, price: 1000 }] });
+    const load = nid(); call(ADMIN, `public.confirm_field_load('${load}'::uuid,'${x.V}'::uuid,'[UNDO] Applicator',300,0,0,'ran_dry',ARRAY['${A.job}'::uuid,'${B.job}'::uuid],${q(JSON.stringify([{ product_id: product, amount: 24, unit: 'gal', job_id: A.job, job_chemical_id: A.lines[0] }]))}::jsonb,'c-${load}')`, 'shared tank');
+    pass(A, A.fields[0], [[load, 10]]); pass(B, B.fields[0], [[load, 10]]); close(A); decide(A, product, pick); make(A); const beforeMore = usageOf(A); pass(B, B.fields[1], [[load, 10]]); return `${beforeMore} then ${usageOf(A)}`; };
+  same('S16', 'A shared tank: more acres logged on the other job after billing. Billed as actual the difference shows; billed as planned nothing does; the invoices stay', 'no note then P1 -4000 (12->8) needs a pick | no note then no note', `${shareTank('actual')} | ${shareTank('planned')}`);
+
+  // -----------------------------------------------------------------------------------------------------------------
+  // A new pass filed by a correction on an invoiced job, and a job billed once whose day then moves before the start date.
+  // -----------------------------------------------------------------------------------------------------------------
+  const N1 = mkJob({ fields: [{ acres: 15, split: SOLE }], recipe: [{ product: X, rate: 1, price: 1000 }] });
+  const n1Load = tank(N1, [{ product: X, amount: 15, line: N1.lines[0] }], { acres: 15 }); pass(N1, N1.fields[0], [[n1Load, 10]]); close(N1); decide(N1, X, 'planned'); make(N1);
+  const nfix = startFix(N1); const added2 = code(rpc(ADMIN, saveExpr(N1, N1.fields[0], [[n1Load, 5]], { day: WED }))); const nDone = code(finishFix(N1, nfix));
+  same('I29', 'A pass added by a correction on an invoiced job is filed as a spray record on the same invoice; the new acres show as a usage change', 'ok ok | 2 records, all linked | P1 5000 (10->15 1 field)',
+    `${added2} ${nDone} | ${val(`SELECT count(*)||' records, '||CASE WHEN bool_and(a.invoice_id=j.invoice_id) THEN 'all linked' ELSE 'NOT LINKED' END FROM public.application_records a JOIN public.jobs j ON j.id=a.source_id WHERE a.source_type='job' AND j.id='${N1.job}' GROUP BY j.id;`)} | ${usageOf(N1)}`);
+  const openFix = startFix(N1); const during = code(tryBack(N1)); finishFix(N1, openFix); const dup = code(tryMake(N1));
+  asFixture(`UPDATE public.job_applied_records SET spray_date='2025-12-30', application_date='2025-12-30' WHERE job_id='${N1.job}';`);
+  const N2 = ready(); asFixture(`UPDATE public.job_applied_records SET spray_date='2025-12-30', application_date='2025-12-30' WHERE job_id='${N2.J.job}';`);
+  same('I30', 'A set can be sent back while a correction is open, and the job then bills with the new acres; a job CRX billed before stays billable when its first day moves before the start date, one never billed does not', 'ok ok | null BEFORE_START_DATE', `${during} ${dup} | ${back(N1) && look(N1).blocked_by} ${look(N2.J).blocked_by}`);
+
+  // -----------------------------------------------------------------------------------------------------------------
+  // Billing beside a split save, a tank fix, a close on a shared tank, and the old "return to scheduling" (proof 5).
+  // -----------------------------------------------------------------------------------------------------------------
+  const splitExpr = (J) => `public.set_field_billing_split('${J.fields[0]}'::uuid,'${today}'::date,'[{"customer_id":"${P1}","product_share_micro_pct":60000000,"application_share_micro_pct":60000000},{"customer_id":"${P2}","product_share_micro_pct":40000000,"application_share_micro_pct":40000000}]'::jsonb,NULL,'proof','split-${nid()}')`;
+  const probe = rpc(ADMIN, splitExpr(ready().J), { commit: false }); if (!probe.startsWith('ok|')) say(`split save answered: ${probe.slice(0, 200)}`);
+  const beside = async (name, other, setup) => { const out = [];
+    for (const order of [0, 1]) { const j = setup(); savePrices(j.J); const bill = sql(makeExpr(j.J, preview(j.J).state)); const o = sql(other(j)); const r = await raceInOrder(order ? o : bill, ADMIN, order ? bill : o, order ? REP : ADMIN, `${name}${order}`);
+      out.push(`${said(r).join('/')} ${live(j.J)}`); }
+    return `${name}: ${out.join(' ; ')}`; };
+  const sharedClose = () => { const product = mkProduct(); const A = mkJob({ fields: [{ acres: 10, split: SOLE }], recipe: [{ product, rate: 1, price: 1000 }] }); const B = mkJob({ fields: [{ acres: 10, split: SOLE }], recipe: [{ product, rate: 1, price: 1000 }] }); const load = nid();
+    call(ADMIN, `public.confirm_field_load('${load}'::uuid,'${x.V}'::uuid,'[UNDO] Applicator',300,0,0,'ran_dry',ARRAY['${A.job}'::uuid,'${B.job}'::uuid],${q(JSON.stringify([{ product_id: product, amount: 20, unit: 'gal', job_id: A.job, job_chemical_id: A.lines[0] }]))}::jsonb,'c-${load}')`, 'shared tank');
+    pass(A, A.fields[0], [[load, 10]]); pass(B, B.fields[0], [[load, 10]]); close(A); return { J: A, B, load, product }; };
+  const fixExpr = (j) => `public.start_field_job_correction('${j.J.job}'::uuid,'tank read again','start-${nid()}')`;
+  const splitRace = await beside('split', (j) => splitExpr(j.J), () => ready({ split: HALF }));
+  const closeRace = await beside('close', (j) => `public.close_field_job('${j.B.job}'::uuid,'close-${nid()}')`, sharedClose);
+  const fixRace = await beside('correction', fixExpr, () => ready());
+  const priceRace = await beside('price', (j) => chooseExpr(j.J, preview(j.J).state, 'price', j.product, '900', 'phone price'), () => ready());
+  same(5, 'Billing and a split save, a close on a shared tank, the start of a correction or a price pick at the same moment, in both orders: no deadlock; each result is whole, and the bill is either made or told to look again',
+    'split: ok/ok 2 ; ok/ok 2 | close: ok/ok 1 ; ok/ok 1 | correction: ok/ok 1 ; ok/FIELD_BILLING_NOT_READY 0 | price: ok/refused 1 ; ok/FIELD_BILLING_CHANGED 0',
+    [splitRace, closeRace, fixRace, priceRace.replace(/^(price: ok\/)[A-Z_]+( 1)/, '$1refused$2')].join(' | '));
+  say(`after a bill, the waiting price pick was told: ${priceRace}`);
+  const U1 = ready(); make(U1.J); const u1inv = memberIds(U1.J)[0]; const u1 = code(rpc(ADMIN, `public.transfer_invoice_to_job('${u1inv}'::uuid,'${ADMIN}'::uuid,'old-${nid()}')`));
+  same('I31', 'Today\'s "return to scheduling" on a one-payer invoice works as it did; the job is billable here again', `ok completed null 1 earlier, ok`, `${u1} ${statusOf(U1.J)} ${look(U1.J).blocked_by} ${look(U1.J).earlier_sets.length} earlier, ${code(tryMake(U1.J))}`);
+
+  // -----------------------------------------------------------------------------------------------------------------
+  // Every other job that is ready: billed, and compared with its preview line by line.
+  // -----------------------------------------------------------------------------------------------------------------
+  asFixture("UPDATE public.application_services SET is_active=true;");
+  const left = val(`SELECT COALESCE(string_agg(j.id::text,',' ORDER BY j.job_number),'') FROM public.jobs j WHERE j.stock_path='batch' AND j.status='completed' AND (public._field_job_billing_answer(j.id)->>'ready')::boolean AND public._field_job_billing_gate(j.id) IS NULL;`).split(',').filter(Boolean);
+  const stockWas = stock(); const wrong = []; let payers = 0; let slowest = [0, ''];
+  for (const job of left) { const J = jobOf(job); const p = preview(J); const t0 = Date.now(); const r = tryMake(J, { reason: 'checked below cost', state: p.state }); if (Date.now() - t0 > slowest[0]) slowest = [Date.now() - t0, `${p.job_number}, ${p.lines.length} lines, ${p.payers.length} payers`]; const now = r.startsWith('ok|') ? writtenShape(J) : r;
+    if (now !== wantedShape(p) || Number(writtenTotals(J).split(':')[0]) !== p.total_cents) wrong.push(`${p.job_number}: ${now.slice(0, 300)}`); payers += p.payers.filter((y) => y.gets_invoice).length; }
+  say(`jobs billed and compared with their preview: ${left.length}, ${payers} invoices; slowest bill ${slowest[0]} ms (${slowest[1]})`);
+  same(1, 'Every ready job left is billed as its preview shows, line by line, and its invoices add up to its total; no stock moved', `${left.length} jobs, 0 wrong, stock same`, `${left.length} jobs, ${wrong.length} wrong${wrong.length ? ` ${wrong.slice(0, 3).join(' ; ')}` : ''}, stock ${stock() === stockWas ? 'same' : 'MOVED'}`);
+  same('I32', 'Over the whole run: every set\'s invoices came to its reviewed total, every line to its invoice, every share row to its invoice; no invoice was made for $0', '0 0 0 0', val(`SELECT concat_ws(' ',
+    (SELECT count(*) FROM public.field_job_billings b WHERE b.total_cents <> (SELECT sum((v.value->>'total_cents')::bigint) FROM jsonb_each(b.basis->'invoices') v)),
+    (SELECT count(*) FROM public.field_job_billings b, jsonb_each(b.basis->'invoices') v WHERE (v.value->>'total_cents')::bigint <> (SELECT sum((l->>'amount_cents')::bigint) FROM jsonb_array_elements(v.value->'lines') l)),
+    (SELECT count(*) FROM public.field_job_billings b JOIN public.invoices i ON i.id = ANY(b.invoice_ids) JOIN public.invoice_shares s ON s.invoice_id=i.id WHERE s.amount_cents <> i.total_amount_cents AND i.status NOT IN ('voided','cancelled')),
+    (SELECT count(*) FROM public.field_job_billings b, jsonb_each(b.basis->'invoices') v WHERE (v.value->>'total_cents')::bigint = 0));`));
+
+  // The smoke chain, and the undo once jobs are billed.
+  const smoke = runFile(SMOKE);
+  same('I33', 'smoke-field-job-invoices.sql passes and saves nothing', 'SMOKE_PASS_ROLLBACK', (`${smoke.stdout}${smoke.stderr}`.match(/SMOKE_\w+/g) ?? [`${smoke.stderr.slice(0, 300)}`]).at(-1));
+  const pause = psql('REVOKE EXECUTE ON FUNCTION public.invoice_field_job(uuid,text,text,text) FROM authenticated;') && ready(); const paused = rpc(ADMIN, makeExpr(pause.J, preview(pause.J).state)); const stillBack = code(tryBack(PA, { set: { ...pcSet, invoice_group_id: look(PA).set.invoice_group_id } })); const S = look(G1.J).set; const sendWhilePaused = code(rpc(ADMIN, backExpr(G1.J, S)));
+  psql('GRANT EXECUTE ON FUNCTION public.invoice_field_job(uuid,text,text,text) TO authenticated;');
+  same('I34', 'Once a job is billed the undo is refused; revoking the one function pauses new sets while an unposted set can still go back, and granting it resumes', 'FIELD_INVOICES_REVERSE: jobs have been billed here; pause instead (this file\'s header says how) | refused ok ok',
+    `${undoOf()} | ${/permission denied/.test(paused) ? 'refused' : paused} ${sendWhilePaused} ${code(tryMake(pause.J))}`);
+  assert.ok(stillBack);
+  return 'stop';
+}
+
+prepareDatabase();
+await prove({ H, say, CASES, SQL, HASH, CANDIDATE, REVERSE, spawn, fixturesOnly: QUICK,
+  afterApply: () => {
+    const early = applyMine();
+    const r = applyAsOneMessage(BEFORE, { allowFailure: true });
+    assert.equal(r.status, 0, `apply failed:\n${r.stdout}\n${r.stderr}`);
+    const pass = early === 'FIELD_INVOICES_PREFLIGHT: apply 20270502230000 (field billing before invoices) first';
+    CASES.push({ number: 'I0', name: 'The apply is refused before the migration it needs', expected: 'refused', observed: early, pass });
+    say(`CASE I0    ${pass ? 'PASS' : 'FAIL'} | The apply is refused before the migration it needs | observed=${early}`);
+  },
+  extra: cases });
+assert.ok(CASES.length > 0, 'no case ran');
+const failed = CASES.filter((c) => !c.pass);
+say(failed.length ? `PROOF_FAIL ${failed.length} of ${CASES.length}: ${failed.map((c) => c.number).join(', ')}` : `${QUICK ? 'QUICK_PASS (not a full proof)' : 'PROOF_PASS'} ${CASES.length} cases candidate_sha256=${MINE_HASH}`);
+mkdirSync(PROOF_DIR, { recursive: true });
+writeFileSync(path.join(PROOF_DIR, 'cases.json'), `${JSON.stringify({ candidate: MINE, sha256: MINE_HASH, cases: CASES }, null, 2)}\n`);
+writeFileSync(path.join(PROOF_DIR, 'full.log'), `${OUT.join('\n')}\n`);
+process.exitCode = failed.length ? 1 : 0;

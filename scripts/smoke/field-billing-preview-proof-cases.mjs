@@ -9,8 +9,9 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 
 // afterApply, extra and beforeReverse let a later migration's prover (prove-field-billing-before-invoices-real-schema.mjs) run these
-// cases with that migration on top, and add its own cases before the reverse. Without them nothing changes.
-export async function prove({ H, say, CASES, SQL, HASH, CANDIDATE, REVERSE, spawn, afterApply, extra, beforeReverse }) {
+// cases with that migration on top, and add its own cases before the reverse. extra may answer 'stop' to end there. fixturesOnly
+// skips this file's own cases and goes straight to extra. Without them nothing changes.
+export async function prove({ H, say, CASES, SQL, HASH, CANDIDATE, REVERSE, spawn, afterApply, extra, beforeReverse, fixturesOnly }) {
   const { attempt, applyAsOneMessage, docker, id, NAME, psql, scalar, USERS } = H;
   const q = (x) => `'${String(x).replaceAll("'", "''")}'`;
   let seq = 0x7000;
@@ -234,6 +235,10 @@ export async function prove({ H, say, CASES, SQL, HASH, CANDIDATE, REVERSE, spaw
   const YLINE = { product: Y, rate: 24, rateUnit: 'fl oz', price: 2319 };
   const std = ({ a = 51, b = 110, c = 71, splitB = HALF, splitC = THIRDS, recipe = [XLINE], service = SVC, shares = [] } = {}) =>
     mkJob({ fields: [{ acres: a, split: SOLE }, { acres: b, split: splitB }, { acres: c, split: splitC }], recipe, service, shares });
+  const tools = { H, say, same, caseResult, call, rpc, code, val, asFixture, nid, q, USERS, P1, P2, P3, SOLE, HALF, THIRDS, mkProduct, mkService, mkJob, dropListPrice, tank, pass, close, spray, decide,
+    usage, usageLine, preview, previewExpr, choose, chooseExpr, codes, totals, table, priceOf, X, Y, SVC, XLINE, YLINE, std, ADMIN, REP, REP2, APP, DENIED_REP, INACTIVE_ADMIN, revision, saveExpr, raceInOrder,
+    attemptAnon, V, TUE, WED, THU };
+  if (fixturesOnly) { await extra(tools); return; }
   const xIn = (J, amount) => ({ inputs: [{ product: X, amount, line: J.lines[0] }] });
   const SVC_STD = '228=199500: 111127(127.0002)/68249(77.9999)/20124(22.9999)';
   const X_STD = '57=235809: 131351(31.7502)/80671(19.4999)/23787(5.7499)';
@@ -991,8 +996,7 @@ export async function prove({ H, say, CASES, SQL, HASH, CANDIDATE, REVERSE, spaw
   same('P8b', 'The same job with a different split saved for all 30 fields previews within five seconds (the server stops a call at 8)', '7200000 true 30 splits', `${pSplits.total_cents} ${msSplits < 5000} ${pSplits.splits.filter((x) => x.differs).length} splits`);
   same('P7', 'Every complete preview adds up: payer lines to the line, lines and payers to the total', 'none wrong', badSums.length ? `${badSums.length} wrong of ${summed}: ${badSums.slice(0, 5).join('; ')}` : 'none wrong');
   say(`previews checked for sums: ${summed}`);
-  if (extra) await extra({ H, say, same, caseResult, call, rpc, code, val, asFixture, nid, q, USERS, P1, P2, P3, SOLE, HALF, mkProduct, mkService, mkJob, dropListPrice, tank, pass, close, spray, decide,
-    usage, usageLine, preview, previewExpr, choose, chooseExpr, codes, totals, priceOf, big, X, SVC, ADMIN, REP, APP, DENIED_REP });
+  if (extra && await extra({ ...tools, big }) === 'stop') return;
 
   // ---------------------------------------------------------------------------------------------------------------
   // Reverse: the 2.5 bodies return (md5 checked inside), the picks stay, a $0 price is asked again.

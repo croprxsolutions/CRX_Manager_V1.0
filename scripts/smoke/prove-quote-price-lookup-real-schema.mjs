@@ -202,6 +202,11 @@ function main() {
       'authenticated:EXECUTE,postgres:EXECUTE');
     assert.equal(scalar(`SELECT string_agg(a.grantee::regrole::text, ',') FROM pg_proc p CROSS JOIN LATERAL aclexplode(p.proacl) a
       WHERE p.oid = 'public._quote_price_for_line_20270502(uuid,uuid,text,uuid)'::regprocedure;`), 'postgres');
+    for (const sig of ['public._quote_units_same_20270502(text,text)', 'public._quote_unit_text_20270502(text)']) {
+      assert.equal(reportingCan(sig), 'f', sig);
+      assert.equal(scalar(`SELECT string_agg(a.grantee::regrole::text, ',') FROM pg_proc p CROSS JOIN LATERAL aclexplode(p.proacl) a
+        WHERE p.oid = '${sig}'::regprocedure;`), 'postgres', sig);
+    }
   });
 
   // O-2: an inactive admin and an inactive sales rep are refused.

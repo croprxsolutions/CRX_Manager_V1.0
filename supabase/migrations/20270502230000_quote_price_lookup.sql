@@ -8,48 +8,56 @@
 --   The log, its trigger, the reasons and the report do NOT ship here (Sol r4: they need Mason's rules for an
 --   invoiced line and a split-bill payer; kept on taha/t1-4-price-mismatch for after the release).
 --
--- WHAT (two functions, read-only, the same bodies, signatures and grants as 20270502210000_quote_price_mismatch_log
---   at 1a766b533, which was never applied):
---   1. _quote_price_for_line_20270502(customer, product, unit_size text, quote_item_id uuid DEFAULT NULL): the helper.
---      With a quote line of THAT customer's quote (not deleted, any status or expiry) for THAT product, the answer is
---      that line (R36: a line that came from a quote line compares to it; convert marks its quote 'accepted').
---      Otherwise, or when the quote line belongs to another customer or product (ignored, never an error), the newest
---      presented quote for that customer and product (status sent or revised, expires_at on or after today in
---      Chicago, not deleted; newest by sent time, then created time). So a customer id that is not the quote line's
---      customer, sent with that quote line (a split-bill payer), answers from that customer's own newest open quote,
---      or NULL; never from the other customer's quote line (R71: the screen does not ask in that shape at all).
---      Both paths read the price and unit the customer was SENT: the quote's latest quote_versions snapshot (highest
---      version_number) (R50). Priced as the sent-price lock (_assert_quote_prices_as_sent) prices it: the line's
---      current price when the lock would accept it (a lower price, or a raise the grower confirmed, recorded in
---      quote_price_changes since that send), else the snapshot price; the current price counts only while the live
---      line's unit is the snapshot line's unit, else the snapshot's price and unit (R59, Sol r3). Only a price THIS
---      customer was sent: the snapshot's customer must be the customer asked for, so a quote moved to another customer
---      and not re-sent answers nothing (R63/R64). Only the line's own quote and the customer's open quotes are read.
---      A quote with no sent version, a line not in that snapshot and a snapshot line without quote_item_id (versions
---      frozen before 20261027) are no answer. Returns NULL or {quote_id, quote_number, quote_item_id, price_cents,
---      unit_size, comparable}; unit_size is the unit the quoted price is per (price_unit, else unit_size, else the
---      product's stock unit). comparable is false when that unit is not the sale's unit (blank sale unit = stock
---      unit; same when equal trimmed, spaces collapsed, lower-case, or _unit_matches_stock_unit says so, e.g. Unit
---      and Ea), or, on the newest-quote path, when its same-unit lines carry different prices.
---      price_cents = round(price_per_unit * 100).
---   2. get_quote_price_for_line(same arguments): the screen's call. Active admin or sales rep only (Office reads no
+-- WHAT (four functions, read-only; the lookup and its gate grew out of the never-applied 20270502210000 at 1a766b533):
+--   1. _quote_unit_text_20270502(text): THE unit normalisation, the only one the lookup uses. Every whitespace
+--      character (ASCII, no-break, ideographic, the U+2000 spaces, zero-width and BOM) becomes one space and the ends
+--      are trimmed; a unit that is then empty is NULL (blank). Case is kept for display.
+--   2. _quote_units_same_20270502(a, b): two units are the same when both are non-blank after (1) and equal ignoring
+--      case, or _unit_matches_stock_unit says so (e.g. Unit and Ea). A blank unit never matches anything here: each
+--      caller first replaces a blank unit with the product's stock unit (also through (1)).
+--   3. _quote_price_for_line_20270502(customer, product, unit_size text, quote_item_id uuid DEFAULT NULL): the helper.
+--      a. A quote line of THIS customer's quote for THIS product (any status or expiry): that quote is the only
+--         baseline (R36: a line made from a quote line compares to it; convert marks its quote 'accepted'). The answer
+--         is that line as sent, or NULL (the quote is deleted, never sent, last sent to another customer, or its
+--         snapshot does not carry that line id, e.g. frozen before 20261027). Never another quote of the customer.
+--      b. No quote line, an unknown one, or one of another customer or another product (ignored, never an error):
+--         the newest presented quote of this customer for this product (status sent or revised, expires_at on or
+--         after today in Chicago, not deleted), newest by its latest sent version's sent_at (quote_versions, which no
+--         client can update; not the header's writable quotes.sent_at), then created_at, then id. So a customer id
+--         that is not the quote line's customer, sent with that quote line (a split-bill payer), answers from that
+--         customer's own newest open quote, or NULL; never from the other customer's line (R71: the screens never ask
+--         in that shape).
+--      Both paths read the price and unit the customer was SENT: the quote's latest quote_versions snapshot (R50),
+--      priced as the sent-price lock (_assert_quote_prices_as_sent) prices it: the line's current price when the lock
+--      would accept it (a lower price, or a raise the grower confirmed, recorded in quote_price_changes since that
+--      send) and the live line's unit is the snapshot line's unit under (2), else the snapshot's price (R59, Sol r3).
+--      Only a price THIS customer was sent: the snapshot's customer must be the customer asked for (R63/R64).
+--      Returns NULL or {quote_id, quote_number, quote_item_id, price_cents, unit_size, comparable,
+--      not_comparable_reason}. unit_size is the unit the quoted price is per (price_unit, else unit_size, else the
+--      product's stock unit, each through (1)). The sale's unit is p_unit_size through (1), else the stock unit.
+--      comparable is true when (2) says the two are the same and, on path b, the quote's same-unit lines for the
+--      product carry one price. not_comparable_reason: NULL when comparable, else 'different_unit' (the units differ)
+--      or 'conflicting_prices' (path b only: same unit, more than one price). price_cents = round(price_per_unit * 100).
+--   4. get_quote_price_for_line(same arguments): the screens' call. Active admin or sales rep only (Office reads no
 --      quote: Taha 10 Dec, R44); AUTH_REQUIRED signed out, NOT_AUTHORIZED (42501) otherwise.
 --
--- KNOWN LIMIT (Sol r4 MED): a version is frozen and the quote marked sent BEFORE the email goes out
---   (QuoteBuilder.tsx); when the email then fails, that version is still the compare price. The data cannot tell a
---   delivered send from a failed one cheaply: email_log has no quote or version column (only the send-email
---   function's send_lock_key text names the quote, since 20261110), a "Mark as presented" version has no email at all,
---   and a failed send may be retried later. The note is advisory; a rep can re-send.
+-- KNOWN LIMITS (the note is advisory; nothing is saved or blocked by it):
+--   - A quote version is frozen and marked sent before its email goes out, so a version whose email then failed is
+--     still the compare price (Sol r4 MED): email_log has no quote or version column (only the send-email function's
+--     send_lock_key text names the quote, since 20261110), and a "Mark as presented" version has no email at all.
+--   - The note shows the last answer. "Use $X" asks again before it applies (R74), but a quote revised between that
+--     check and the save is not caught: nothing on the server checks a saved price against the quote.
 --
 -- NOT CHANGED: every existing function, table, column, policy and grant. No rows change.
 -- INDEXES: the existing idx_quotes_customer and idx_qversions_quote; nothing added.
 --
--- caller-analysis: get_quote_price_for_line :: NEW; no caller yet (T1.4 note screens, next PR)
+-- caller-analysis: get_quote_price_for_line :: NEW; called by New Order, Order Detail (Edit Order) and Invoice Detail
+--   (chemical-sale invoice), all through fetchQuotePriceForLine in src/lib/quotePriceScreens.ts.
 --
--- GRANTS: get_quote_price_for_line EXECUTE to authenticated only; the helper to no role but its owner. Every other
---   grantee, including any role that default privileges give new functions to, loses EXECUTE on both.
+-- GRANTS: get_quote_price_for_line EXECUTE to authenticated only; the three helpers to no role but their owner. Every
+--   other grantee, including any role that default privileges give new functions to, loses EXECUTE on all four.
 -- APPLY: as ONE transaction (the migration runner, or psql -1 with ON_ERROR_STOP). Takes no table lock beyond the catalog.
--- ROLLBACK: scripts/smoke/quote-price-lookup-reverse.sql (one transaction) drops the two functions.
+-- ROLLBACK: scripts/smoke/quote-price-lookup-reverse.sql (one transaction) drops the four functions.
 --   Proof: node scripts/smoke/prove-quote-price-lookup-real-schema.mjs.
 -- ============================================================================
 
@@ -67,7 +75,8 @@ BEGIN
     RAISE EXCEPTION 'QUOTE_PRICE_LOOKUP_NOT_IN_TRANSACTION: apply this file as one transaction';
   END IF;
   IF EXISTS (SELECT 1 FROM pg_proc WHERE pronamespace = 'public'::regnamespace
-              AND proname IN ('get_quote_price_for_line', '_quote_price_for_line_20270502')) THEN
+              AND proname IN ('get_quote_price_for_line', '_quote_price_for_line_20270502', '_quote_unit_text_20270502',
+                              '_quote_units_same_20270502')) THEN
     RAISE EXCEPTION 'QUOTE_PRICE_LOOKUP_PREFLIGHT: already applied, or a name is taken';
   END IF;
   -- The columns the lookup reads, with the types it converts from.
@@ -84,7 +93,8 @@ BEGIN
          ('quote_price_changes', 'product_id', 'uuid'), ('quote_price_changes', 'new_price_cents', 'bigint'),
          ('quote_price_changes', 'sent_version', 'integer'), ('quote_price_changes', 'grower_confirmed_by', 'uuid'),
          ('quote_price_changes', 'id', 'bigint'), ('quotes', 'created_at', 'timestamp with time zone'),
-         ('profiles', 'id', 'uuid'), ('profiles', 'is_active', 'boolean'), ('profiles', 'role', 'text'))) <> 28 THEN
+         ('profiles', 'id', 'uuid'), ('profiles', 'is_active', 'boolean'), ('profiles', 'role', 'text'),
+         ('quote_versions', 'sent_at', 'timestamp with time zone'))) <> 29 THEN
     RAISE EXCEPTION 'QUOTE_PRICE_LOOKUP_PREFLIGHT: a quote, product, quote-version or profile column is missing or changed type';
   END IF;
   IF to_regprocedure('public._unit_matches_stock_unit(text,text)') IS NULL THEN
@@ -92,6 +102,33 @@ BEGIN
   END IF;
 END
 $preflight$;
+
+-- ---------------------------------------------------------------------------
+-- The one unit rule (Sol r1 MED :118, :127).
+-- ---------------------------------------------------------------------------
+CREATE FUNCTION public._quote_unit_text_20270502(p_unit text)
+RETURNS text
+LANGUAGE sql
+IMMUTABLE
+SET search_path = public, pg_temp
+AS $function$
+  SELECT NULLIF(btrim(regexp_replace(COALESCE(p_unit, ''),
+    '[\s\u0085\u00a0\u1680\u180e\u2000-\u200d\u2028\u2029\u202f\u205f\u2060\u3000\ufeff]+', ' ', 'g'), ' '), '');
+$function$;
+ALTER FUNCTION public._quote_unit_text_20270502(text) OWNER TO postgres;
+REVOKE ALL ON FUNCTION public._quote_unit_text_20270502(text) FROM PUBLIC, anon, authenticated, service_role;
+
+CREATE FUNCTION public._quote_units_same_20270502(p_a text, p_b text)
+RETURNS boolean
+LANGUAGE sql
+STABLE
+SET search_path = public, pg_temp
+AS $function$
+  SELECT k.a IS NOT NULL AND k.b IS NOT NULL AND (lower(k.a) = lower(k.b) OR public._unit_matches_stock_unit(k.a, k.b))
+    FROM (SELECT public._quote_unit_text_20270502(p_a) AS a, public._quote_unit_text_20270502(p_b) AS b) k;
+$function$;
+ALTER FUNCTION public._quote_units_same_20270502(text, text) OWNER TO postgres;
+REVOKE ALL ON FUNCTION public._quote_units_same_20270502(text, text) FROM PUBLIC, anon, authenticated, service_role;
 
 -- ---------------------------------------------------------------------------
 -- The lookup. One read: the customer's quotes (idx_quotes_customer) and their versions (idx_qversions_quote).
@@ -104,28 +141,34 @@ STABLE
 SECURITY DEFINER
 SET search_path = public, pg_temp
 AS $function$
-  -- Units (M-1, Codex MED): the quote price is per the line's price_unit, else its unit_size, else the product's stock
-  -- unit (inventory_unit, else unit_size, as 20270121110000_line_unit_is_stock_unit fills order lines). The sale's blank
-  -- unit is the stock unit too. Same unit: equal trimmed, spaces collapsed, lower-case, or the stock-unit rule says so.
+  -- Every unit goes through _quote_unit_text_20270502 and every unit comparison through _quote_units_same_20270502;
+  -- a blank unit is the product's stock unit (inventory_unit, else unit_size), as 20270121110000 fills order lines.
   -- R50/R59: every quote line read here is the one in the quote's latest sent version (quote_versions.snapshot_data),
   -- priced as the sent-price lock (_assert_quote_prices_as_sent, latest 20261101100000) prices it: the line's current
   -- price when the lock would accept it (equal to the sent price, or the latest quote_price_changes row since that send,
   -- not above the sent price unless the grower confirmed a raise to at least it), else the sent price.
   WITH product AS (
-    SELECT COALESCE(NULLIF(btrim(p.inventory_unit), ''), NULLIF(btrim(p.unit_size), '')) AS stock
+    SELECT COALESCE(public._quote_unit_text_20270502(p.inventory_unit), public._quote_unit_text_20270502(p.unit_size)) AS stock
       FROM public.products p WHERE p.id = p_product_id
   ), sale AS (
-    SELECT COALESCE(NULLIF(btrim(p_unit_size), ''), (SELECT stock FROM product)) AS raw
+    SELECT COALESCE(public._quote_unit_text_20270502(p_unit_size), (SELECT stock FROM product)) AS unit
+  ), anchor AS (
+    -- Path a (Sol r1 MED :182): a quote line of THIS customer for THIS product makes its quote the only baseline.
+    SELECT oq.quote_id FROM public.quote_items oq JOIN public.quotes aq ON aq.id = oq.quote_id
+     WHERE oq.id = p_quote_item_id AND aq.customer_id = p_customer_id AND oq.product_id = p_product_id
   ), sent AS (
     -- This customer's quotes (not deleted), each as its latest sent version's lines for this product.
-    SELECT q.id AS quote_id, q.quote_number, q.status, q.expires_at, q.sent_at, q.created_at,
+    SELECT q.id AS quote_id, q.quote_number, q.status, q.expires_at, v.sent_at AS version_sent_at, q.created_at,
            (i.item ->> 'quote_item_id')::uuid AS id, COALESCE((i.item ->> 'sort_order')::integer, 0) AS sort_order,
            CASE WHEN v.restore_trusted_at IS NOT NULL
                  AND (v.snapshot_data -> 'quote' ->> 'customer_id') = q.customer_id::text
                  AND qi.product_id::text = i.item ->> 'product_id'
-                 -- Sol r3 MED: the live price only in the unit it was sent in.
-                 AND COALESCE(NULLIF(btrim(qi.price_unit), ''), NULLIF(btrim(qi.unit_size), ''))
-                     IS NOT DISTINCT FROM COALESCE(NULLIF(btrim(i.item ->> 'price_unit'), ''), NULLIF(btrim(i.item ->> 'unit_size'), ''))
+                 -- Sol r3 MED, Sol r1 MED :127: the live price only in the unit it was sent in, under the one unit rule.
+                 AND public._quote_units_same_20270502(
+                       COALESCE(public._quote_unit_text_20270502(qi.price_unit), public._quote_unit_text_20270502(qi.unit_size),
+                                (SELECT stock FROM product)),
+                       COALESCE(public._quote_unit_text_20270502(i.item ->> 'price_unit'),
+                                public._quote_unit_text_20270502(i.item ->> 'unit_size'), (SELECT stock FROM product)))
                  AND ((i.item ->> 'price_per_unit')::numeric = qi.price_per_unit
                       OR (round(qi.price_per_unit * 100) = (
                             SELECT c.new_price_cents FROM public.quote_price_changes c
@@ -139,9 +182,10 @@ AS $function$
                                              AND c.new_price_cents >= round(qi.price_per_unit * 100)))))
                 THEN round(qi.price_per_unit * 100)::bigint
                 ELSE round((i.item ->> 'price_per_unit')::numeric * 100)::bigint END AS cents,
-           COALESCE(NULLIF(btrim(i.item ->> 'price_unit'), ''), NULLIF(btrim(i.item ->> 'unit_size'), ''), (SELECT stock FROM product)) AS price_unit
+           COALESCE(public._quote_unit_text_20270502(i.item ->> 'price_unit'), public._quote_unit_text_20270502(i.item ->> 'unit_size'),
+                    (SELECT stock FROM product)) AS price_unit
       FROM public.quotes q
-     CROSS JOIN LATERAL (SELECT v.snapshot_data, v.version_number, v.restore_trusted_at FROM public.quote_versions v
+     CROSS JOIN LATERAL (SELECT v.snapshot_data, v.version_number, v.restore_trusted_at, v.sent_at FROM public.quote_versions v
                           WHERE v.quote_id = q.id ORDER BY v.version_number DESC LIMIT 1) v
      CROSS JOIN LATERAL jsonb_array_elements(COALESCE(v.snapshot_data -> 'sections', '[]'::jsonb)) sec(section)
      CROSS JOIN LATERAL jsonb_array_elements(COALESCE(sec.section -> 'items', '[]'::jsonb)) i(item)
@@ -149,27 +193,25 @@ AS $function$
      WHERE q.customer_id = p_customer_id AND q.deleted_at IS NULL
        -- R63/R64: only a price THIS customer was sent (a quote moved to another customer and not re-sent is no baseline).
        AND (v.snapshot_data -> 'quote' ->> 'customer_id') = p_customer_id::text
-       -- Sol r2 MED: read only what can be a baseline: the line's own quote, or an open (sent/revised, unexpired) one.
-       AND (q.id = (SELECT oq.quote_id FROM public.quote_items oq WHERE oq.id = p_quote_item_id)
-            OR (q.status IN ('sent', 'revised') AND q.expires_at >= (now() AT TIME ZONE 'America/Chicago')::date))
+       -- Read only what can be a baseline: the anchored quote (path a), else the open (sent/revised, unexpired) ones.
+       AND (CASE WHEN EXISTS (SELECT 1 FROM anchor) THEN q.id IN (SELECT quote_id FROM anchor)
+                 ELSE q.status IN ('sent', 'revised') AND q.expires_at >= (now() AT TIME ZONE 'America/Chicago')::date END)
        AND i.item ->> 'product_id' = p_product_id::text
        AND NULLIF(i.item ->> 'quote_item_id', '') IS NOT NULL AND NULLIF(i.item ->> 'price_per_unit', '') IS NOT NULL
   ), judged AS (
-    -- Deliberate: a price_unit label unlike the sale's unit ("$8.50/qt" sold per gal) is NOT comparable, no row (T1.4 R3 #7).
-    SELECT l.*, (lower(regexp_replace(btrim(COALESCE(l.price_unit, '')), '\s+', ' ', 'g'))
-                   = lower(regexp_replace(btrim(COALESCE((SELECT raw FROM sale), '')), '\s+', ' ', 'g'))
-                 OR (NULLIF(btrim(l.price_unit), '') IS NOT NULL AND NULLIF(btrim((SELECT raw FROM sale)), '') IS NOT NULL
-                     AND public._unit_matches_stock_unit(l.price_unit, (SELECT raw FROM sale)))) AS same_unit
+    -- Deliberate: a price_unit label unlike the sale's unit ("$8.50/qt" sold per gal) is NOT comparable (T1.4 R3 #7).
+    SELECT l.*, public._quote_units_same_20270502(l.price_unit, (SELECT unit FROM sale)) AS same_unit
       FROM sent l
   ), own AS (
-    -- The line's own quote line (R36), as sent: only one of this customer's quotes, any status, for this product.
-    SELECT j.* FROM judged j WHERE p_quote_item_id IS NOT NULL AND j.id = p_quote_item_id
+    -- Path a: the anchored line as sent, or nothing.
+    SELECT j.* FROM judged j WHERE j.id = p_quote_item_id AND j.quote_id IN (SELECT quote_id FROM anchor)
   ), quote AS (
+    -- Path b, Sol r1 MED :172: newest by the latest sent version's time, not the header's writable sent_at.
     SELECT j.quote_id AS id, j.quote_number
       FROM judged j
      WHERE j.status IN ('sent', 'revised')
        AND j.expires_at >= (now() AT TIME ZONE 'America/Chicago')::date
-     ORDER BY COALESCE(j.sent_at, j.created_at) DESC, j.created_at DESC, j.quote_id DESC
+     ORDER BY j.version_sent_at DESC, j.created_at DESC, j.quote_id DESC
      LIMIT 1
   ), pick AS (
     SELECT l.*, (SELECT count(DISTINCT s.cents) FROM judged s WHERE s.quote_id = l.quote_id AND s.same_unit) AS same_unit_prices
@@ -179,17 +221,23 @@ AS $function$
      LIMIT 1
   )
   -- unit_size in the answer is the unit the quoted price is per.
-  SELECT COALESCE(
+  SELECT CASE WHEN EXISTS (SELECT 1 FROM anchor) THEN
     (SELECT jsonb_build_object('quote_id', o.quote_id, 'quote_number', o.quote_number, 'quote_item_id', o.id,
-              'price_cents', o.cents, 'unit_size', o.price_unit, 'comparable', o.same_unit) FROM own o LIMIT 1),
+              'price_cents', o.cents, 'unit_size', o.price_unit, 'comparable', o.same_unit,
+              'not_comparable_reason', CASE WHEN o.same_unit THEN NULL ELSE 'different_unit' END)
+       FROM own o LIMIT 1)
+  ELSE
     (SELECT jsonb_build_object(
            'quote_id', q.id,
            'quote_number', q.quote_number,
            'quote_item_id', p.id,
            'price_cents', p.cents,
            'unit_size', p.price_unit,
-           'comparable', p.same_unit AND p.same_unit_prices = 1)
-       FROM quote q CROSS JOIN pick p));
+           'comparable', p.same_unit AND p.same_unit_prices = 1,
+           'not_comparable_reason', CASE WHEN NOT p.same_unit THEN 'different_unit'
+                                         WHEN p.same_unit_prices <> 1 THEN 'conflicting_prices' END)
+       FROM quote q CROSS JOIN pick p)
+  END;
 $function$;
 ALTER FUNCTION public._quote_price_for_line_20270502(uuid, uuid, text, uuid) OWNER TO postgres;
 REVOKE ALL ON FUNCTION public._quote_price_for_line_20270502(uuid, uuid, text, uuid) FROM PUBLIC, anon, authenticated, service_role;
@@ -217,14 +265,16 @@ $function$;
 ALTER FUNCTION public.get_quote_price_for_line(uuid, uuid, text, uuid) OWNER TO postgres;
 REVOKE ALL ON FUNCTION public.get_quote_price_for_line(uuid, uuid, text, uuid) FROM PUBLIC, anon, authenticated, service_role;
 -- O-1: default privileges can also give new functions to other roles (a reporting login on production): every grantee
--- but the owner loses EXECUTE on both, then the one intended grant.
+-- but the owner loses EXECUTE on all four, then the one intended grant.
 DO $strip_grants$
 DECLARE v_grant record;
 BEGIN
   FOR v_grant IN SELECT DISTINCT p.oid::regprocedure AS fn, a.grantee::regrole AS role
       FROM pg_proc p CROSS JOIN LATERAL aclexplode(p.proacl) a
      WHERE p.oid IN ('public._quote_price_for_line_20270502(uuid,uuid,text,uuid)'::regprocedure,
-                     'public.get_quote_price_for_line(uuid,uuid,text,uuid)'::regprocedure)
+                     'public.get_quote_price_for_line(uuid,uuid,text,uuid)'::regprocedure,
+                     'public._quote_unit_text_20270502(text)'::regprocedure,
+                     'public._quote_units_same_20270502(text,text)'::regprocedure)
        AND a.grantee <> p.proowner AND a.grantee <> 0
   LOOP
     EXECUTE format('REVOKE ALL ON FUNCTION %s FROM %s', v_grant.fn, v_grant.role);

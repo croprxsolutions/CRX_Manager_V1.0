@@ -1,4 +1,5 @@
 import { formatExactCents } from './money';
+import { parseDollarsToCents } from './parseCents';
 
 /** What get_quote_price_for_line returns for a line (NULL when the customer has no presented quote for the product). */
 export interface QuotePriceForLine {
@@ -8,6 +9,8 @@ export interface QuotePriceForLine {
   price_cents: number | null;
   unit_size: string | null;
   comparable: boolean;
+  /** Why the line is not compared: null whenever comparable is true. */
+  not_comparable_reason: 'different_unit' | 'conflicting_prices' | null;
 }
 
 export interface QuotePriceComparison {
@@ -18,6 +21,26 @@ export interface QuotePriceComparison {
   /** charged - quoted; 0 when there is nothing to compare. */
   diffCents: number;
   quoteNumber: string | null;
+}
+
+/**
+ * Checks the lookup's answer (not NULL) before a screen shows it. Refused, so no note and no "Use $X": a missing or
+ * mistyped key, a reason other than the two (or one that contradicts comparable), and a price that is not
+ * non-negative whole cents surviving cents -> dollars -> cents exactly in JavaScript (Sol r1: 7,036,874,417,766,401
+ * cents prints a neighbouring cent once divided by 100).
+ */
+export function parseQuotePriceForLine(value: unknown): QuotePriceForLine {
+  const v = value as Record<string, unknown>;
+  const cents = v?.price_cents;
+  const exact = typeof cents === 'number' && Number.isSafeInteger(cents) && cents >= 0
+    && Math.round((cents / 100) * 100) === cents && parseDollarsToCents(String(cents / 100)) === cents;
+  const reason = v?.not_comparable_reason;
+  const ok = typeof v === 'object' && v !== null && !Array.isArray(v)
+    && typeof v.quote_id === 'string' && typeof v.quote_number === 'string' && typeof v.quote_item_id === 'string'
+    && exact && (v.unit_size === null || typeof v.unit_size === 'string') && typeof v.comparable === 'boolean'
+    && (v.comparable ? reason === null : reason === 'different_unit' || reason === 'conflicting_prices');
+  if (!ok) throw new Error('get_quote_price_for_line returned a malformed answer');
+  return v as unknown as QuotePriceForLine;
 }
 
 function assertCents(value: number, label: string): void {

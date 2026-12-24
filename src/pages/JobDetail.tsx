@@ -5016,13 +5016,15 @@ export default function JobDetail() {
       if (carriesMoney && beforeNorm != null && lineUnitChanged) {
         // A non-admin cannot see or enter cost (the server derives it on save), so their line resets
         // cost to 0, not blank, or the blank-cost gate would block a save they cannot fix (CodeRabbit).
-        updated[i] = { ...updated[i], cost_per_unit_cents: isAdmin ? '' : '0', price_per_unit_cents: '', price_from_catalog: undefined, ...NO_UNREADABLE_MONEY };
+        updated[i] = { ...updated[i], cost_per_unit_cents: isAdmin ? '' : '0', price_per_unit_cents: '', price_from_catalog: undefined };
         toast('info', isAdmin && !refillsCost
           ? `The Unit changed from ${beforeRaw} to ${value}. The line's cost and price were entered per ${beforeRaw}, `
             + `so they were cleared — re-enter them per ${value} before saving.`
           : `The Unit changed from ${beforeRaw} to ${value}. The line's price was entered per ${beforeRaw}, `
             + `so it was cleared — re-enter it per ${value} before saving.`);
       }
+      // Also when a blank unit is named: an amount can wait for its unit, text that is not one cannot.
+      if (lineUnitChanged) updated[i] = { ...updated[i], ...NO_UNREADABLE_MONEY };
       if (refillsCost) {
         updated[i] = { ...updated[i], cost_from_catalog: true };
         updated[i].cost_per_unit_cents = costAfterUnitEdit(updated[i], value, product, isAdmin);

@@ -88,6 +88,7 @@ const RECIPE_ITEM = {
 const PROGRAMS = JSON.stringify([{ id: 'prog-1', name: 'Corn Post', crop_type: 'Corn', season: 2026, is_active: true,
   items: [{ product_id: 'prod-1', product_name: 'Ounce Herbicide', rate: 32, rate_unit: 'fl oz/ac' }] }]);
 
+let customerById: () => unknown = () => buildChain({ data: null, error: null });
 let recipeItems: () => unknown = () => buildChain({ data: [RECIPE_ITEM], error: null });
 
 async function pageSettled() {
@@ -102,7 +103,9 @@ async function openJob(job: object = JOB) {
     const list = (data: unknown) => buildChain({ data, error: null });
     if (table === 'jobs') return list(job);
     if (table === 'customers') {
-      return list([{ id: 'cust-1', farm_name: 'Farm One', assigned_tier: 1, is_active: true }, { id: 'cust-3', farm_name: 'Farm Three', assigned_tier: 3, is_active: true }]);
+      const chain = list([{ id: 'cust-1', farm_name: 'Farm One', assigned_tier: 1, is_active: true }, { id: 'cust-3', farm_name: 'Farm Three', assigned_tier: 3, is_active: true }]);
+      chain.maybeSingle = () => customerById();
+      return chain;
     }
     if (table === 'products') return list([PRODUCT, OTHER]);
     if (table === 'unit_conversions') {
@@ -145,6 +148,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   vi.stubGlobal('fetch', network);
   authRole.current = 'sales_rep';
+  customerById = () => buildChain({ data: null, error: null });
   recipeItems = () => buildChain({ data: [RECIPE_ITEM], error: null });
   mockRpc.mockImplementation((fn: string) => Promise.resolve({
     data: fn === 'save_job' ? { success: true, job_id: 'job-1', is_new: false } : fn === 'save_blend_recipe' ? { recipe_id: 'recipe-2', created: true } : null,
@@ -248,6 +252,25 @@ describe('text that cannot be read', () => {
     expect(mockToast).toHaveBeenCalledWith('info', expect.stringMatching(/price was entered per Gal, so it was cleared/));
     await save();
     expect(savedJob()).toHaveLength(0);
+  });
+
+  it('goes when a blank unit is named, while an amount typed before it stays', async () => {
+    authRole.current = 'admin';
+    await openJob();
+    type(selectAfter('Unit'), '');
+    type(priceBox(), '27.005');
+    type(costBox(), '-');
+    type(selectAfter('Unit'), 'Gal');
+    expect(screen.getByLabelText('Price $/Gal')).toHaveValue('');
+    expect(screen.getByLabelText('Cost $/Gal')).toHaveValue('');
+    expect(screen.queryByText(MONEY_PRECISION_MESSAGE)).toBeNull();
+    await save();
+    expect(savedJob()).toHaveLength(0);
+    type(selectAfter('Unit'), '');
+    type(priceBox(), '27');
+    type(selectAfter('Unit'), 'Gal');
+    fireEvent.blur(priceBox());
+    expect(priceBox()).toHaveValue('27.00');
   });
 
   it('goes when another product is picked, and that one shows its own price', async () => {
@@ -372,6 +395,35 @@ describe('the notice for a price far from the catalog', () => {
     expect(screen.getByText('Check this price.').parentElement).toHaveTextContent('10 or more times below');
     type(priceBox(), '26');
     expect(screen.queryByText('Check this price.')).toBeNull();
+  });
+
+  it("waits for the customer's tier, then judges by that tier and not tier 1", async () => {
+    let answer: (value: unknown) => void = () => {};
+    const held = new Promise((resolve) => { answer = resolve; });
+    customerById = () => ({ then: held.then.bind(held) });
+    await openJob({ ...JOB, customer_id: 'cust-inactive' });
+    // 10 times tier 3 ($24.00) but not 10 times tier 1 ($27.00); then 10 times either.
+    for (const typed of ['245', '2700']) {
+      type(priceBox(), typed);
+      expect(screen.queryByText('Check this price.')).toBeNull();
+    }
+    type(priceBox(), '245');
+    await act(async () => { answer({ data: { id: 'cust-inactive', assigned_tier: 3 }, error: null }); });
+    expect(await screen.findByText('Check this price.')).toBeInTheDocument();
+    expect(screen.getByText('Check this price.').parentElement).toHaveTextContent('$245.00/Gal is 10 or more times above the catalog price of $24.00/Gal.');
+  });
+
+  it("says nothing when the customer's tier could not be read", async () => {
+    customerById = () => buildChain({ data: null, error: { message: 'offline' } });
+    await openJob({ ...JOB, customer_id: 'cust-inactive' });
+    type(priceBox(), '2700');
+    expect(screen.queryByText('Check this price.')).toBeNull();
+  });
+
+  it.each(['90071992547409.90', '90071992547409.91'])('shows the same cents as the box for %s', async (typed) => {
+    await openJob();
+    type(priceBox(), typed);
+    expect(screen.getByText('Check this price.').parentElement).toHaveTextContent(`$90,071,992,547,409.${typed.slice(-2)}/Gal is`);
   });
 
   it.each(['completed', 'cancelled'])('is not shown on a %s job, whose price cannot be changed', async (status) => {

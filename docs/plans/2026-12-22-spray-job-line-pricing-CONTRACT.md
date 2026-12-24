@@ -85,8 +85,8 @@ Screens only: no migration, grant, or change to who may act. **PR A** delivers 1
 - A line with a price and a total needs a rate and acres to check the total against, also when the customer supplied it, as `save_job` requires.
 - A job is not saved, started or completed while a recipe or crop program is loading into it.
 - A blank price is a missing price; a blank cost is a missing cost. Neither ever means $0. On a line that bills, a missing one also makes that job total unknown.
-- An unreadable draft stays until the person fixes it or picks another product or unit; a supplier change does not hide it.
-- A price 10 times (or more) above or below the product's catalog price for the customer's tier shows a notice to everyone who sees prices. Both are compared per stock unit. It does not block. Skipped, like the below-cost notice, on customer-supplied lines and finished or cancelled jobs, and when the catalog price is missing or $0.
+- An unreadable draft stays until the person fixes it or picks another product or unit, naming a blank unit included; a supplier change does not hide it.
+- A price 10 times (or more) above or below the product's catalog price for the customer's tier shows a notice to everyone who sees prices. Both are compared per stock unit. It does not block. Skipped, like the below-cost notice, on customer-supplied lines and finished or cancelled jobs, when the catalog price is missing or $0, and until the customer's tier is known (tier 1 is never guessed).
 
 ## State and failure
 

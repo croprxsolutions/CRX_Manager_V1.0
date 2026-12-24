@@ -142,10 +142,10 @@ test('applicator screens read no prices; admin still does', async ({ page }) => 
     expect(adminJob?.text).toContain(`"total_price_cents":${TOTAL_PRICE}`);
     expect(adminJob?.text).toContain('PR3 SECRET MEMO');
     expect(adminJob?.text).toMatch(new RegExp(`"price_per_unit_cents": ?${CHEM_PRICE}`));
-    // And the admin screen shows them: the memo, the chemical's price and cost (in cents) and the 60/40 split fill their fields.
+    // And the admin screen shows them: the memo, the chemical's price and cost (in dollars) and the 60/40 split fill their fields.
     const shownValues = () => page.evaluate(() => [...document.querySelectorAll('input, textarea')].map(e => (e as HTMLInputElement).value));
     await expect.poll(shownValues).toContain('PR3 SECRET MEMO');
-    await expect.poll(shownValues).toEqual(expect.arrayContaining([String(CHEM_PRICE), String(CHEM_COST), '60', '40'])); // cents price and cost, billing split
+    await expect.poll(shownValues).toEqual(expect.arrayContaining([(CHEM_PRICE / 100).toFixed(2), (CHEM_COST / 100).toFixed(2), '60', '40'])); // dollar price and cost, billing split
   } finally {
     // A failed cleanup is logged here (never hiding an earlier failure) and fails an otherwise passing run below.
     try { localSql(`BEGIN; SET LOCAL session_replication_role = replica;

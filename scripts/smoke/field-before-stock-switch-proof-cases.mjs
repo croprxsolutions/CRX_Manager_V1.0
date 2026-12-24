@@ -76,14 +76,15 @@ export async function prove({ H, say, CASES, CANDIDATE }) {
         INSERT INTO public.field_billing_split_payers(version_id,customer_id,product_share_micro_pct,application_share_micro_pct) VALUES ('${v}','${who}',100000000,100000000);`; }).join('\n')}`);
     return f;
   }
+  const GROWERS = val('SELECT id::text FROM public.vendors WHERE is_customer_source LIMIT 1;');
   let jobNo = 1;
-  function mkJob({ fields, product, rate = 1, carrier = 10, service = null }) {
+  function mkJob({ fields, product, rate = 1, carrier = 10, service = null, supplied = false }) {
     const job = nid(); const line = nid();
     psql(`INSERT INTO public.jobs(id,job_number,customer_id,job_date,status,applicator_id,vehicle_id,total_acres,carrier_rate_gpa,created_by,season,application_service_id)
         VALUES ('${job}','SG-${String(jobNo++).padStart(3, '0')}','${P1}','${TUE}','scheduled','${APP}','${V}',${fields.reduce((s, f) => s + f.acres, 0)},${carrier ?? 'NULL'},'${ADMIN}',2027,${service ? `'${service}'` : 'NULL'});
       INSERT INTO public.job_fields(job_id,field_id,acres_to_treat,sort_order) VALUES ${fields.map((f, i) => `('${job}','${f.id}',${f.acres},${i})`).join(',')};
-      INSERT INTO public.job_chemicals(id,job_id,product_id,quantity,unit,rate_per_acre,rate_unit,customer_supplied,cost_per_unit_cents,price_per_unit_cents,sort_order,warehouse)
-        VALUES ('${line}','${job}','${product}',${rate * fields.reduce((s, f) => s + f.acres, 0)},'gal',${rate},'gal',false,500,1250,0,'${MAIN}');`);
+      INSERT INTO public.job_chemicals(id,job_id,product_id,quantity,unit,rate_per_acre,rate_unit,customer_supplied,source_vendor_id,cost_per_unit_cents,price_per_unit_cents,sort_order,warehouse)
+        VALUES ('${line}','${job}','${product}',${rate * fields.reduce((s, f) => s + f.acres, 0)},'gal',${rate || 'NULL'},${rate ? "'gal'" : 'NULL'},${supplied ? `true,'${GROWERS}',0,0` : 'false,NULL,500,1250'},0,'${MAIN}');`);
     assert.equal(val(`SELECT stock_path FROM public.jobs WHERE id='${job}';`), 'batch');
     return { job, line, product, fields: fields.map((f) => f.id) };
   }
@@ -99,7 +100,7 @@ export async function prove({ H, say, CASES, CANDIDATE }) {
     const r = revision(load);
     const body = { applicator_id: APP, vehicle_id: V, start_at: at(day), end_at: at(day), field_id: field, extra_field_note: null, applied_acres: acres, notes,
       crew_member_ids: [], acres_left: left, resume_note: null, rup_values: [], start_weather: null, end_weather: null, ...(rate ? { carrier_rate_gpa: rate } : {}),
-      segments: [{ load_id: load, sprayed_revision_id: r, observed_revision_id: r, applied_acres: acres }] };
+      segments: acres ? [{ load_id: load, sprayed_revision_id: r, observed_revision_id: r, applied_acres: acres }] : [] };
     return `public.save_field_work_pass('${J.job}'::uuid,${q(JSON.stringify(body))}::jsonb,${record ? `'${record}'::uuid` : 'NULL'},
       ${record ? `(SELECT entry_version FROM public.job_applied_records WHERE id='${record}')` : 'NULL'},NULL,'pass-${nid()}')`;
   }
@@ -108,6 +109,11 @@ export async function prove({ H, say, CASES, CANDIDATE }) {
   const start = (J) => call(ADMIN, `public.start_field_job_correction('${J.job}'::uuid,'proof correction','start-${nid()}')`, 'start').correction_id;
   const finishExpr = (J, correction) => `public.finish_field_job_correction('${J.job}'::uuid,'${correction}'::uuid,'finish-${nid()}')`;
   const fixExpr = (J, load, amount, key = `fix-${nid()}`) => `public.correct_field_load('${load}'::uuid,'${revision(load)}'::uuid,'proof tank fix',${q(JSON.stringify([input(J, amount)]))}::jsonb,'${key}')`;
+  // The same tank corrected again and again, in one session.
+  const many = (J, load, times) => call(ADMIN, `pg_temp.many('${load}'::uuid,${q(JSON.stringify(input(J, 9)))}::jsonb)`, `${times} corrections`,
+    `CREATE FUNCTION pg_temp.many(p_load uuid,p_input jsonb) RETURNS jsonb LANGUAGE plpgsql AS $many$ BEGIN FOR i IN 1..${times} LOOP
+      PERFORM public.correct_field_load(p_load,(SELECT current_revision_id FROM public.field_loads WHERE id=p_load),'proof '||i,jsonb_build_array(p_input),'many-'||p_load||'-'||i);
+    END LOOP; RETURN '{}'::jsonb; END $many$;`);
   const removeExpr = (record) => `public.review_field_work_pass('${record}'::uuid,'removed','proof removal',(SELECT entry_version FROM public.job_applied_records WHERE id='${record}'),'review-${nid()}')`;
   const ready = (J) => call(ADMIN, `public.field_job_billing_ready('${J.job}'::uuid)`, 'ready').reasons.map((r) => r.code).join('+') || 'ready';
   // One field, one tank, sprayed and closed.
@@ -170,15 +176,19 @@ export async function prove({ H, say, CASES, CANDIDATE }) {
       const again = rpc(ADMIN, frozen);
       asFixture(`UPDATE public.jobs SET status='invoiced' WHERE id='${J.job}';`);
       const invoiced = rpc(ADMIN, saveExpr(J.job, oneLine({ price_per_unit_cents: 100 })));
-      return `open ${open}, retry ${code(again)} replayed ${JSON.parse(again.slice(3)).replayed}, invoiced ${invoiced.startsWith('ok|') ? 'SAVED' : 'refused'}, price kept ${val(`SELECT price_per_unit_cents FROM public.job_chemicals WHERE job_id='${J.job}';`)}`;
+      const notes = rpc(ADMIN, saveExpr(J.job, { set: { notes: 'called the grower' } }), { commit: false });
+      return `open ${open}, retry ${code(again)} replayed ${JSON.parse(again.slice(3)).replayed}, invoiced ${invoiced.startsWith('ok|') ? 'SAVED' : 'refused'}, invoiced notes only ${notes.startsWith('ok|') ? 'SAVED' : 'refused'}, price kept ${val(`SELECT price_per_unit_cents FROM public.job_chemicals WHERE job_id='${J.job}';`)}`;
     },
-    'B1e|An invoiced batch job with no planned fields, lines or split, and notes on a job whose stored rate a browser cannot send back exactly': () => {
+    'B1e|An invoiced batch job with no planned fields, lines or split; a rate moved by less than a hair; and the Primary payer switched': () => {
       const { J } = closedJob(); asFixture(`UPDATE public.jobs SET status='invoiced' WHERE id='${J.job}'; DELETE FROM public.job_chemicals WHERE job_id='${J.job}';
         DELETE FROM public.job_field_shares WHERE job_id='${J.job}'; DELETE FROM public.job_fields WHERE job_id='${J.job}';`);
       const invoiced = code(rpc(ADMIN, saveExpr(J.job, { set: { customer_id: P2 } }), { commit: false }));
-      const notes = (sql) => { const x = closedJob(); asFixture(`UPDATE public.job_chemicals SET ${sql} WHERE job_id='${x.J.job}';`);
-        return code(rpc(ADMIN, saveExpr(x.J.job, { set: { notes: 'called' }, lines: (l) => l.map((e) => ({ ...e, rate_unit: e.rate_unit.trim() })) }), { commit: false })); };
-      return `invoiced customer ${invoiced}; notes with a long rate ${notes('rate_per_acre=0.33333333333333333333,quantity=3.3333333333')}, with a space after its rate unit ${notes("rate_unit='gal '")}`;
+      const x = closedJob(); asFixture(`UPDATE public.job_chemicals SET rate_per_acre=0.50000024996,quantity=5 WHERE job_id='${x.J.job}';`);
+      const rate = (n) => code(rpc(ADMIN, saveExpr(x.J.job, { ...oneLine({ rate_per_acre: n }), set: { notes: 'called' } }), { commit: false }));
+      const y = closedJob(); const shares = (first) => [P1, P2].map((c) => ({ field_id: y.J.fields[0], customer_id: c, split_pct: 50, is_primary: c === first }));
+      asFixture(`INSERT INTO public.job_field_shares(job_id,field_id,customer_id,split_pct,is_primary) VALUES ('${y.J.job}','${y.J.fields[0]}','${P1}',50,true),('${y.J.job}','${y.J.fields[0]}','${P2}',50,false);`);
+      const primary = (c) => code(rpc(ADMIN, saveExpr(y.J.job, { shares: shares(c), set: { notes: 'called' } }), { commit: false }));
+      return `invoiced customer ${invoiced}; same rate ${rate(0.50000024996)}, nearly the same ${rate(0.50000025004)}; same Primary ${primary(P1)}, other Primary ${primary(P2)}`;
     },
     'B2a|A sprayed tank of a closed job corrected to no product': () => {
       const p = mkProduct(); const J = mkJob({ fields: [{ id: mkField(10), acres: 10 }, { id: mkField(10), acres: 10 }], product: p });
@@ -211,67 +221,99 @@ export async function prove({ H, say, CASES, CANDIDATE }) {
       const O = mkJob({ fields: [{ id: mkField(10), acres: 10 }], product: mkProduct() }); const o = tank(O, 10); pass(O, O.fields[0], o, 10);
       return `unused ${unused}, smaller ${less}, finish ${done}, open ${code(rpc(ADMIN, fixExpr(O, o, 0)))}`;
     },
-    'B2d|The 101st correction of a tank a closed job sprayed': () => {
-      const { J, load, record } = closedJob(); const c = start(J);
-      call(ADMIN, `pg_temp.many('${load}'::uuid,${q(JSON.stringify(input(J, 9)))}::jsonb)`, '100 corrections',
-        `CREATE FUNCTION pg_temp.many(p_load uuid,p_input jsonb) RETURNS jsonb LANGUAGE plpgsql AS $many$ BEGIN FOR i IN 1..100 LOOP
-          PERFORM public.correct_field_load(p_load,(SELECT current_revision_id FROM public.field_loads WHERE id=p_load),'proof '||i,jsonb_build_array(p_input),'many-'||p_load||'-'||i);
-        END LOOP; RETURN '{}'::jsonb; END $many$;`);
-      const was = stock(J.product); const zero = code(rpc(ADMIN, fixExpr(J, load, 0))); const moved = stock(J.product) - was;
-      const done = code(rpc(ADMIN, finishExpr(J, c)));
-      if (zero === 'ok') return `emptied ${zero}, stock +${moved}, finish ${done}`;
+    'B2d|The 100th and the 101st correction of a tank a closed job sprayed': () => {
+      const run = (before) => { const { J, load, record } = closedJob(); const c = start(J); many(J, load, before); return { J, load, record, c }; };
+      const a = run(99); const last = code(rpc(ADMIN, fixExpr(a.J, a.load, 8))); const filed = code(rpc(ADMIN, finishExpr(a.J, a.c)));
+      const { J, load, record, c } = run(100); const was = stock(J.product); const zero = code(rpc(ADMIN, fixExpr(J, load, 0))); const moved = stock(J.product) - was;
+      const done = code(rpc(ADMIN, finishExpr(J, c))); const out = `100th ${last}, finish ${filed}; 101st to no product ${zero}, stock +${moved}, finish ${done}`;
+      if (zero === 'ok') return out;
       const c2 = start(J); const eight = () => code(rpc(ADMIN, fixExpr(J, load, 8))); const smaller = eight();
       pass(J, J.fields[0], load, 10, { record });
-      return `emptied ${zero}, stock +${moved}, finish ${done}; smaller ${smaller}; pass saved on the current mix: smaller ${eight()}, finish ${code(rpc(ADMIN, finishExpr(J, c2)))}`;
+      return `${out}; 101st smaller ${smaller}; pass saved on the current mix: smaller ${eight()}, finish ${code(rpc(ADMIN, finishExpr(J, c2)))}`;
+    },
+    'B2e|A tank with 100, then 101 carried-in tanks behind it': () => {
+      const p = mkProduct(); const up = mkJob({ fields: [{ id: mkField(10), acres: 10 }], product: p }); const J = mkJob({ fields: [{ id: mkField(5), acres: 5 }], product: p });
+      const spare = tank(up, 5, { finished: 50, leftover: 1, disposition: 'to_tote' }); const chain = Array.from({ length: 100 }, () => nid());
+      call(ADMIN, `pg_temp.chain('{${chain}}'::uuid[],${q(JSON.stringify([input(up, 5)]))}::jsonb)`, '100 tanks', `CREATE FUNCTION pg_temp.chain(p_loads uuid[],p_inputs jsonb) RETURNS jsonb LANGUAGE plpgsql AS $chain$ DECLARE v uuid; BEGIN FOREACH v IN ARRAY p_loads LOOP
+          PERFORM public.confirm_field_load(v,'${V}'::uuid,'[UNDO] Applicator',50,0,1,'carried',ARRAY['${up.job}'::uuid],p_inputs,'chain-'||v);
+        END LOOP; RETURN '{}'::jsonb; END $chain$;`);
+      const load = tank(J, 5, { finished: 50 });
+      // Tanks confirmed in one transaction share a time, so the order they were carried in is set here.
+      const carriedFrom = (to, from) => `UPDATE public.field_loads SET carried_in_from_load_id=${from ? `'${from}'` : 'NULL'},carried_in_gallons=${from ? 1 : 0} WHERE id='${to}';`;
+      asFixture([...chain, load].map((to, n) => carriedFrom(to, chain[n - 1])).join('\n'));
+      pass(J, J.fields[0], load, 5); call(ADMIN, closeExpr(J), 'close'); const c = start(J);
+      const at100 = code(rpc(ADMIN, fixExpr(J, load, 4))); const filed = code(rpc(ADMIN, finishExpr(J, c))); const c2 = start(J);
+      asFixture(carriedFrom(chain[0], spare)); const was = stock(p);
+      return `100 behind it: fixed ${at100}, finish ${filed}; 101: fixed ${code(rpc(ADMIN, fixExpr(J, load, 3)))}, stock +${stock(p) - was}, finish ${code(rpc(ADMIN, finishExpr(J, c2)))}`;
+    },
+    'B2f|A filed pass edited to no acres, then its tank, or the tank its tank was carried from, corrected to no product': () => {
+      const own = (extra) => {
+        const { J, load, record } = closedJob(); const c = start(J); pass(J, J.fields[0], load, 0, { record }); if (extra) many(J, load, 101); const was = stock(J.product);
+        const zero = code(rpc(ADMIN, fixExpr(J, load, 0))); const moved = stock(J.product) - was; const done = code(rpc(ADMIN, finishExpr(J, c)));
+        if (zero === 'ok') return `${zero} stock +${moved} finish ${done}`;
+        const less = code(rpc(ADMIN, fixExpr(J, load, 7), { commit: false })); call(ADMIN, removeExpr(record), 'remove');
+        return `${zero} stock +${moved} finish ${done}, smaller ${less}; pass removed: ${code(rpc(ADMIN, fixExpr(J, load, 0)))}`;
+      };
+      const carried = (amount) => {
+        const p = mkProduct(); const up = mkJob({ fields: [{ id: mkField(5), acres: 5 }], product: p }); const J = mkJob({ fields: [{ id: mkField(5), acres: 5 }], product: p });
+        const a = tank(up, 10, { finished: 100, leftover: 50, disposition: 'carried' }); pass(up, up.fields[0], a, 5); const b = tank(J, amount || 1, { finished: 50 });
+        if (!amount) { call(ADMIN, fixExpr(J, b, 0), 'empty while open'); call(ADMIN, `public.record_field_load_leftover('${b}'::uuid,'${revision(b)}'::uuid,0,'ran_dry','left-${nid()}')`, 'leftover'); }
+        const record = pass(J, J.fields[0], b, 5); call(ADMIN, closeExpr(J), 'close'); start(J); pass(J, J.fields[0], b, 0, { record });
+        return code(rpc(ADMIN, fixExpr(up, a, 0), { commit: false }));
+      };
+      return `its tank ${own(false)} | after 101 corrections ${own(true)} | carried from, nothing else in it ${carried(0)}, product of its own ${carried(5)}`;
     },
     'B3|"Usage changed" on a finished correction': () => {
       const run = (edit) => { const x = closedJob({ split: [['2026-01-01', P1], [WED, P2]] }); const c = start(x.J); edit(x); return call(ADMIN, finishExpr(x.J, c), 'finish').usage_changed; };
       return `other payer ${run((x) => pass(x.J, x.J.fields[0], x.load, 10, { day: WED, record: x.record }))}, notes only ${run((x) => pass(x.J, x.J.fields[0], x.load, 10, { notes: 'dusty', record: x.record }))}, nothing ${
         run(() => {})}, fewer acres ${run((x) => { call(ADMIN, closeAcres(x.J, x.J.fields[0], 0), 'c'); pass(x.J, x.J.fields[0], x.load, 9, { record: x.record }); })}`;
     },
-    'B3b|"Usage changed" when only who pays for which tank, the first spray day, or a sliver of a split moves': () => {
+    'B3b|"Usage changed" when only one input of the bill moves': () => {
+      const decide = (J) => { const line = call(ADMIN, `public.get_field_job_usage('${J.job}'::uuid)`, 'usage').products.find((l) => l.product_id === J.product);
+        if (line.flagged) call(ADMIN, `public.decide_field_job_product('${J.job}'::uuid,'${J.product}'::uuid,'actual',${q(line.state)},NULL,NULL,'decide-${nid()}')`, 'decide'); };
+      const corrected = (J, edit) => { const c = start(J); edit(); return call(ADMIN, finishExpr(J, c), 'finish').usage_changed; };
+      const dated = [['2026-01-01', P1], [WED, P2]];
       // Two passes on one field, on days with other payers, from tanks holding other amounts; the office bills what was used.
-      const swap = (move) => {
-        const J = mkJob({ fields: [{ id: mkField(20, { split: [['2026-01-01', P1], [WED, P2]] }), acres: 20 }], product: mkProduct() }); const f = J.fields[0];
-        const [a, b] = [tank(J, 5, { finished: 100 }), tank(J, 25, { finished: 100 })];
-        const [x, y] = [pass(J, f, a, 10), pass(J, f, b, 10, { day: WED })]; call(ADMIN, closeExpr(J), 'close');
-        const line = call(ADMIN, `public.get_field_job_usage('${J.job}'::uuid)`, 'usage').products.find((l) => l.product_id === J.product);
-        call(ADMIN, `public.decide_field_job_product('${J.job}'::uuid,'${J.product}'::uuid,'actual',${q(line.state)},NULL,NULL,'decide-${nid()}')`, 'decide');
-        const c = start(J); if (move) { pass(J, f, a, 10, { day: WED, record: x }); pass(J, f, b, 10, { day: TUE, record: y }); }
-        return call(ADMIN, finishExpr(J, c), 'finish').usage_changed;
+      const swap = (one, two, move) => {
+        const J = mkJob({ fields: [{ id: mkField(20, { split: dated }), acres: 20 }], product: mkProduct() }); const f = J.fields[0];
+        const [a, b] = [tank(J, one, { finished: 100 }), tank(J, two, { finished: 100 })];
+        const [x, y] = [pass(J, f, a, 10), pass(J, f, b, 10, { day: WED })]; call(ADMIN, closeExpr(J), 'close'); decide(J);
+        return corrected(J, () => { if (move) { pass(J, f, a, 10, { day: WED, record: x }); pass(J, f, b, 10, { day: TUE, record: y }); } });
       };
-      const day = () => { const x = closedJob(); const c = start(x.J); pass(x.J, x.J.fields[0], x.load, 10, { day: WED, record: x.record }); return call(ADMIN, finishExpr(x.J, c), 'finish').usage_changed; };
+      // Two equal fields from one tank, sprayed on days with other payers; the days are swapped, so each payer has the other field.
+      const fields = () => {
+        const J = mkJob({ fields: [10, 10].map((acres) => ({ id: mkField(acres, { split: dated }), acres })), product: mkProduct() }); const load = tank(J, 20); const [f, g] = J.fields;
+        const [x, y] = [pass(J, f, load, 10), pass(J, g, load, 10, { day: WED })]; call(ADMIN, closeExpr(J), 'close');
+        return corrected(J, () => { pass(J, f, load, 10, { day: WED, record: x }); pass(J, g, load, 10, { day: TUE, record: y }); });
+      };
+      const day = (first, from, to) => {
+        const J = mkJob({ fields: [{ id: mkField(20), acres: 20 }], product: mkProduct() }); const load = tank(J, 20); if (first) pass(J, J.fields[0], load, 10);
+        const y = pass(J, J.fields[0], load, first ? 10 : 20, { day: from }); call(ADMIN, closeExpr(J), 'close');
+        return corrected(J, () => pass(J, J.fields[0], load, first ? 10 : 20, { day: to, record: y }));
+      };
       const sliver = () => {
         const f = mkField(20); const J = mkJob({ fields: [{ id: f, acres: 20 }], product: mkProduct() }); const load = tank(J, 20);
         [['2026-01-01', 50000000], [THU, 50000001]].forEach(([from, share], n) => { const v = nid(); asFixture(`INSERT INTO public.field_billing_split_versions(id,field_id,version_number,effective_from) VALUES ('${v}','${f}',${n + 1},'${from}');
           INSERT INTO public.field_billing_split_payers(version_id,customer_id,product_share_micro_pct,application_share_micro_pct) VALUES ('${v}','${P1}',${share},${share}),('${v}','${P2}',${100000000 - share},${100000000 - share});`); });
         pass(J, f, load, 10); const y = pass(J, f, load, 10, { day: WED }); call(ADMIN, closeExpr(J), 'close');
-        const c = start(J); pass(J, f, load, 10, { day: THU, record: y }); return call(ADMIN, finishExpr(J, c), 'finish').usage_changed;
+        return corrected(J, () => pass(J, f, load, 10, { day: THU, record: y }));
       };
-      return `tanks swapped ${swap(true)}, not swapped ${swap(false)}, other first day ${day()}, sliver ${sliver()}`;
+      // The grower's own product, no planned rate, on a job that bills its service.
+      const grower = (to) => {
+        const J = mkJob({ fields: [{ id: mkField(10), acres: 10 }], product: mkProduct(), service: mkService(875), rate: 0, supplied: true }); const load = tank(J, 4); pass(J, J.fields[0], load, 10); call(ADMIN, closeExpr(J), 'close');
+        return corrected(J, () => { if (to) call(ADMIN, fixExpr(J, load, to), 'fix'); });
+      };
+      return `tanks swapped ${swap(5, 25, true)}, by a hair ${swap(10.00001, 10.00009, true)}, not swapped ${swap(5, 25, false)}; fields swapped ${fields()}; first day ${day(false, TUE, WED)}, a later day ${
+        day(true, WED, THU)}; sliver of a split ${sliver()}; grower's own 4 to 5 ${grower(5)}, left at 4 ${grower(0)}`;
     },
-    'B4|Acres the office closed, after the pass is saved again': () => {
-      const J = mkJob({ fields: [{ id: mkField(20), acres: 20 }], product: mkProduct() }); const load = tank(J, 10); const f = J.fields[0];
-      const record = pass(J, f, load, 10, { left: 5 });
-      const state = () => { const shown = call(ADMIN, `public.get_field_job_work('${J.job}'::uuid)`, 'work').close_blockers.includes('Reported acres remain open.');
-        const closes = code(rpc(ADMIN, closeExpr(J), { commit: false })); return `${shown ? 'open' : 'closed'}/${closes === 'ok' ? 'closes' : closes}`; };
-      const out = [`reported ${state()}`]; call(ADMIN, closeAcres(J, f, 5), 'close acres'); out.push(`closed ${state()}`);
-      pass(J, f, load, 10, { left: 5, notes: 'south wind', record }); out.push(`notes ${state()}`);
-      pass(J, f, load, 10, { left: 6, record }); out.push(`6 left ${state()}`); call(ADMIN, closeAcres(J, f, 6), 'close acres');
-      pass(J, f, load, 9, { left: 6, record }); out.push(`9 sprayed ${state()}`); call(ADMIN, closeAcres(J, f, 6), 'close acres');
-      pass(J, f, load, 1, { left: 4, day: WED }); out.push(`newer pass ${state()}`);
-      return out.join(', ');
-    },
-    'B4b|Only the newest closure of a field counts, and only for the report it settled': () => {
-      const open = (J) => (code(rpc(ADMIN, closeExpr(J), { commit: false })) === 'ok' ? 'closes' : 'open');
-      const make = (acres = 20) => { const J = mkJob({ fields: [{ id: mkField(acres), acres }], product: mkProduct() }); return { J, f: J.fields[0], load: tank(J, 10) }; };
-      const shut = (x, n) => call(ADMIN, closeAcres(x.J, x.f, n), 'close acres');
-      const a = make(); const ra = pass(a.J, a.f, a.load, 10, { left: 5 }); shut(a, 5); pass(a.J, a.f, a.load, 10, { left: 6, record: ra }); shut(a, 0); pass(a.J, a.f, a.load, 10, { left: 5, record: ra });
-      const b = make(); pass(b.J, b.f, b.load, 5, { left: 3 }); const rb = pass(b.J, b.f, b.load, 5, { left: 3, day: WED }); shut(b, 3); const settled = open(b.J); call(ADMIN, removeExpr(rb), 'remove');
-      const c = make(); const other = mkField(10); psql(`INSERT INTO public.job_fields(job_id,field_id,acres_to_treat,sort_order) VALUES ('${c.J.job}','${other}',10,1);`);
-      pass(c.J, c.f, c.load, 10); call(ADMIN, closeAcres(c.J, other, 10), 'no pass'); const noPass = open(c.J); const rc = pass(c.J, other, c.load, 1, { left: 5 }); const late = open(c.J);
-      call(ADMIN, closeAcres(c.J, other, 9), 'more than reported'); const more = open(c.J); pass(c.J, other, c.load, 1, { left: 5, notes: 'again', record: rc });
-      return `reopened with 0, then the first report again: ${open(a.J)}; settled ${settled}, its pass removed: ${open(b.J)}; no pass ${noPass}, then a pass ${late}, more closed than reported ${more}, pass saved again ${open(c.J)}`;
+    'B4|Acres left after the office closed some, for the office and the crew': () => {
+      const make = (acres, sprayed, left) => { const J = mkJob({ fields: [{ id: mkField(acres), acres }], product: mkProduct() }); const load = tank(J, sprayed); return { J, f: J.fields[0], load, sprayed, left, record: pass(J, J.fields[0], load, sprayed, { left }) }; };
+      const state = (x) => { const read = (who) => { const w = call(who, `public.get_field_job_work('${x.J.job}'::uuid)`, 'work'); return `${w.fields[0].closed_acres} closed ${w.fields[0].acres_left} left${w.close_blockers.includes('Reported acres remain open.') ? ' open' : ''}`; };
+        const [office, crew] = [read(ADMIN), read(APP)]; return `${office}${crew === office ? '' : ` (crew ${crew})`} ${code(rpc(ADMIN, closeExpr(x.J), { commit: false }))}`; };
+      const again = (x, notes) => pass(x.J, x.f, x.load, x.sprayed, { left: x.left, notes, record: x.record }); const shut = (x) => call(ADMIN, closeAcres(x.J, x.f, 5), 'close acres');
+      const a = make(15, 10, 5); shut(a); const closed = state(a); again(a, 'south wind'); const saved = state(a); shut(a); const twice = state(a);
+      const b = make(15, 10, 0); shut(b); again(b, 'south wind');
+      return `5 closed: ${closed}; pass saved again: ${saved}; closed again: ${twice}; nothing reported left, pass saved again: ${state(b)}`;
     },
     'B5|Label comparison of a pass with no rate': () => {
       const p = mkProduct({ max: 0.5 }); const J = mkJob({ fields: [{ id: mkField(10), acres: 10 }, { id: mkField(10), acres: 10 }], product: p, carrier: null });
@@ -334,6 +376,15 @@ export async function prove({ H, say, CASES, CANDIDATE }) {
           FROM public.get_lot_application_trace('${lot}') t) x;`).split('\n').at(-1));
       return Object.entries(rows).map(([k, v]) => `${k}: [${v.replaceAll(tag, '#')}]`).sort().join(', ');
     },
+    'B7c|Lot search: one of two same-named fields was sold after its lot was archived': () => {
+      const tag = nid().slice(-4); const lot = `LOT-${tag}`; const p = mkProduct(); const [a, b] = [1, 2].map(() => mkField(10, { name: `Twin ${tag}` }));
+      const J = mkJob({ fields: [a, b].map((id) => ({ id, acres: 10 })), product: p }); const load = tank(J, 20); const records = [a, b].map((f) => pass(J, f, load, 10)); call(ADMIN, closeExpr(J), 'close');
+      records.forEach((x) => call(ADMIN, lotExpr(val(`SELECT id FROM public.application_records WHERE job_applied_record_id='${x}';`), p, lot), 'lot'));
+      const c = start(J); pass(J, a, load, 10, { day: WED, record: records[0] }); call(ADMIN, finishExpr(J, c), 'finish');
+      const trace = () => JSON.parse(val(`SELECT set_config('request.jwt.claims','{"sub":"${ADMIN}","role":"authenticated"}',false); SELECT jsonb_agg((CASE WHEN x.lot_cleared THEN 'old ' ELSE '' END)||x.field_names ORDER BY x.lot_cleared) FROM public.get_lot_application_trace('${lot}') x;`).split('\n').at(-1)).join(' ; ').replaceAll(tag, '#');
+      asFixture(`UPDATE public.fields SET customer_id='${P2}' WHERE id='${a}';`); const one = trace(); asFixture(`UPDATE public.fields SET customer_id='${P2}' WHERE id='${b}';`);
+      return `one sold: ${one} | both sold: ${trace()}`;
+    },
   };
   function closeAcres(J, field, acres) { return `public.close_field_remaining_acres('${J.job}'::uuid,'${field}'::uuid,${acres},'office closed them','acres-${nid()}')`; }
   // Everything the editor sends is fixed when it is built, so sending it twice is one save and its retry.
@@ -391,7 +442,7 @@ export async function prove({ H, say, CASES, CANDIDATE }) {
     // The closed job is not being corrected (lots and notes save); the other one is (its tank and its acres may be fixed).
     const { J, record } = closedJob(); const rec = val(`SELECT id FROM public.application_records WHERE job_applied_record_id='${record}';`); const lots = lotExpr(rec, J.product, 'LOT-WHO');
     const { J: K, load } = closedJob(); start(K);
-    const calls = { save_job: (a) => saveExpr(J.job, { set: { notes: 'x' }, actor: a }), correct_field_load: () => fixExpr(K, load, 9), close_field_remaining_acres: () => closeAcres(K, K.fields[0], 0),
+    const calls = { save_job: (a) => saveExpr(J.job, { set: { notes: 'x' }, actor: a }), correct_field_load: () => fixExpr(K, load, 9),
       get_field_job_work: () => `public.get_field_job_work('${J.job}'::uuid)`, set_application_record_lots: () => lots,
       get_lot_application_trace: () => `(SELECT to_jsonb(count(*)) FROM public.get_lot_application_trace('none'))` };
     const people = { admin: ADMIN, rep: REP, 'denied rep': DENIED_REP, 'inactive admin': INACTIVE_ADMIN, driver: DRIVER, applicator: APP, office: OFFICE };
@@ -424,14 +475,20 @@ export async function prove({ H, say, CASES, CANDIDATE }) {
   // ---------------------------------------------------------------------------------------------------------------
   // Run: before, apply, after, races, undo, after the undo, apply again.
   // ---------------------------------------------------------------------------------------------------------------
-  const EXPECT_ROLES = 'save_job: admin, rep; correct_field_load: admin; close_field_remaining_acres: admin, rep; get_field_job_work: admin, rep, applicator; set_application_record_lots: admin, rep, denied rep; get_lot_application_trace: admin, rep';
+  const EXPECT_ROLES = 'save_job: admin, rep; correct_field_load: admin; get_field_job_work: admin, rep, applicator; set_application_record_lots: admin, rep, denied rep; get_lot_application_trace: admin, rep';
   const EXPECT = {
-    B1e: ['invoiced customer ok; notes with a long rate ok, with a space after its rate unit ok', `invoiced customer ${LOCK}; notes with a long rate ok, with a space after its rate unit ok`],
-    B2d: ['emptied ok, stock +9, finish FIELD_JOB_CLOSE_HISTORY_TOO_LONG',
-      'emptied FIELD_LOAD_CORRECTION_LIMIT, stock +0, finish ok; smaller FIELD_LOAD_CORRECTION_LIMIT; pass saved on the current mix: smaller ok, finish ok'],
-    B3b: ['tanks swapped false, not swapped false, other first day false, sliver false', 'tanks swapped true, not swapped false, other first day true, sliver true'],
-    B4b: ['reopened with 0, then the first report again: open; settled closes, its pass removed: closes; no pass closes, then a pass open, more closed than reported closes, pass saved again open',
-      'reopened with 0, then the first report again: open; settled closes, its pass removed: open; no pass closes, then a pass open, more closed than reported closes, pass saved again open'],
+    B1e: ['invoiced customer ok; same rate ok, nearly the same ok; same Primary ok, other Primary ok', `invoiced customer ${LOCK}; same rate ok, nearly the same ${LOCK}; same Primary ok, other Primary ${LOCK}`],
+    B2d: ['100th ok, finish ok; 101st to no product ok, stock +9, finish FIELD_JOB_CLOSE_HISTORY_TOO_LONG',
+      '100th ok, finish ok; 101st to no product FIELD_LOAD_CORRECTION_LIMIT, stock +0, finish ok; 101st smaller FIELD_LOAD_CORRECTION_LIMIT; pass saved on the current mix: smaller ok, finish ok'],
+    B2e: ['100 behind it: fixed ok, finish ok; 101: fixed ok, stock +1, finish FIELD_JOB_CLOSE_HISTORY_TOO_LONG', '100 behind it: fixed ok, finish ok; 101: fixed FIELD_LOAD_CORRECTION_LIMIT, stock +0, finish FIELD_JOB_CLOSE_HISTORY_TOO_LONG'],
+    B2f: ['its tank ok stock +10 finish FIELD_CORRECTION_ZERO_ACRES | after 101 corrections ok stock +9 finish FIELD_CORRECTION_ZERO_ACRES | carried from, nothing else in it ok, product of its own ok',
+      'its tank FIELD_LOAD_CORRECTION_EMPTY stock +0 finish FIELD_CORRECTION_ZERO_ACRES, smaller ok; pass removed: ok | after 101 corrections FIELD_LOAD_CORRECTION_EMPTY stock +0 finish FIELD_CORRECTION_ZERO_ACRES, smaller ok; pass removed: ok | carried from, nothing else in it FIELD_LOAD_CORRECTION_EMPTY, product of its own ok'],
+    B3b: ["tanks swapped false, by a hair false, not swapped false; fields swapped false; first day false, a later day false; sliver of a split false; grower's own 4 to 5 false, left at 4 false",
+      "tanks swapped true, by a hair true, not swapped false; fields swapped true; first day true, a later day true; sliver of a split true; grower's own 4 to 5 true, left at 4 false"],
+    B4: ['5 closed: 5 closed 0 left ok; pass saved again: 5 closed 0 left open FIELD_JOB_CLOSE_ACRES_LEFT; closed again: 5 closed 0 left ok; nothing reported left, pass saved again: 5 closed 0 left ok',
+      '5 closed: 5 closed 0 left ok; pass saved again: 0 closed 5 left open FIELD_JOB_CLOSE_ACRES_LEFT; closed again: 5 closed 0 left ok; nothing reported left, pass saved again: 5 closed 0 left ok'],
+    B7c: ['one sold: Twin # ; old Twin # | both sold: Twin # ; old Twin #',
+      'one sold: Twin # (10 ac field, no. 2 in setup order) ; old Twin # (10 ac field, no. 1 in setup order) | both sold: Twin # (10 ac field, no. 2 in setup order) ; old Twin # (10 ac field, no. 1 in setup order)'],
     B5b: ['carried only: gallons 0 not compared, 0 over; pounds of a liquid 0 not compared, 0 over | on top of its own over the maximum: gallons 0 not compared, 1 over; pounds of a liquid 0 not compared, 1 over',
       'carried only: gallons 0 not compared, 0 over; pounds of a liquid 1 not compared, 0 over | on top of its own over the maximum: gallons 0 not compared, 1 over; pounds of a liquid 1 not compared, 1 over'],
     B6b: ['ok', 'APPLICATION_RECORD_LOTS_STALE'],
@@ -441,14 +498,12 @@ export async function prove({ H, say, CASES, CANDIDATE }) {
       'price locked, rate and acres, same quantity locked, rate unit locked, rate and quantity locked, customer locked, season locked, service locked, no service locked, half on another field locked, split locked, notes ok, date ok'],
     B1b: ['rep price ok, rep notes ok, in correction price ok, notes ok', `rep price ${LOCK}, rep notes ok, in correction price ${LOCK}, notes ok`],
     B1c: ['ready; add ok, ready; then a correction finishes FIELD_JOB_CLOSE_MISSING_FIELD', `ready; add ${LOCK}, ready; then a correction finishes ok`],
-    B1d: ['open ok, retry ok replayed true, invoiced refused, price kept 1500', null],
+    B1d: ['open ok, retry ok replayed true, invoiced refused, invoiced notes only refused, price kept 1500', null],
     B2a: ['ok, stock +10, tank changed, finish FIELD_JOB_CLOSE_PRODUCTS_EMPTY',
       'FIELD_LOAD_CORRECTION_EMPTY, stock +0, tank unchanged, finish ok; pass removed: ok, retry ok, stock +10, finish ok'],
     B2b: ['leftover only ok stock +10 finish FIELD_JOB_CLOSE_PRODUCTS_EMPTY; own product ok stock +10 finish ok', 'leftover only FIELD_LOAD_CORRECTION_EMPTY stock +0 finish ok; own product ok stock +10 finish ok'],
     B2c: ['unused ok, smaller ok, finish ok, open ok', null],
     B3: ['other payer false, notes only false, nothing false, fewer acres true', 'other payer true, notes only false, nothing false, fewer acres true'],
-    B4: ['reported open/FIELD_JOB_CLOSE_ACRES_LEFT, closed closed/closes, notes open/FIELD_JOB_CLOSE_ACRES_LEFT, 6 left open/FIELD_JOB_CLOSE_ACRES_LEFT, 9 sprayed open/FIELD_JOB_CLOSE_ACRES_LEFT, newer pass open/FIELD_JOB_CLOSE_ACRES_LEFT',
-      'reported open/FIELD_JOB_CLOSE_ACRES_LEFT, closed closed/closes, notes closed/closes, 6 left open/FIELD_JOB_CLOSE_ACRES_LEFT, 9 sprayed open/FIELD_JOB_CLOSE_ACRES_LEFT, newer pass open/FIELD_JOB_CLOSE_ACRES_LEFT'],
     B5: ['not compared none, over rated', 'not compared no rate, over rated'],
     B6: ['at once ok/ok (1 lot), during a correction ok/ok (1 lot), after a correction that kept the record ok/ok (1 lot), after one that filed it again ok/ok (0 lot)',
       'at once ok/ok (1 lot), during a correction ok/ok (1 lot), after a correction that kept the record ok/ok (1 lot), after one that filed it again ok/APPLICATION_RECORD_LOTS_STALE (0 lot)'],
@@ -465,17 +520,13 @@ export async function prove({ H, say, CASES, CANDIDATE }) {
   }
 
   batchSwitch('true');
-  // Rows that live through the apply: a correction opened before it, one finished before it, and a closure saved before it.
+  // Rows that live through the apply: a correction opened before it and one finished before it.
   const split = [['2026-01-01', P1], [WED, P2]];
   const openAcross = closedJob({ split }); const openFix = start(openAcross.J);
   const doneAcross = closedJob({ split }); const doneFix = start(doneAcross.J);
   pass(doneAcross.J, doneAcross.J.fields[0], doneAcross.load, 10, { day: WED, record: doneAcross.record });
   call(ADMIN, finishExpr(doneAcross.J, doneFix), 'finish');
   const answer = (fix) => val(`SELECT public._field_job_correction_result('${fix}'::uuid)->>'usage_changed';`);
-  const oldAcres = mkJob({ fields: [{ id: mkField(20), acres: 20 }], product: mkProduct() }); const oldLoad = tank(oldAcres, 10);
-  const oldPass = pass(oldAcres, oldAcres.fields[0], oldLoad, 10, { left: 5 }); call(ADMIN, closeAcres(oldAcres, oldAcres.fields[0], 5), 'old closure');
-  const shut = (J) => code(rpc(ADMIN, closeExpr(J), { commit: false }));
-
   runRules('before', 0);
   const ordinaryBefore = ordinary(); const rolesBefore = roles();
 
@@ -496,7 +547,7 @@ export async function prove({ H, say, CASES, CANDIDATE }) {
   same('ROLES', 'Every role gets the same answer from every replaced function', rolesBefore, rolesAfter);
   same('ROLES.ok', 'and who is let through, by function', EXPECT_ROLES, rolesAfter.split(' ; ').map((x) => `${x.split(':')[0]}: ${[...x.matchAll(/([a-z][a-z ]*) ok(?=,|$)/g)].map((m) => m[1].trim()).join(', ')}`).join('; '));
   same('HELPERS', 'No API role can run a helper', 'authenticated 0, service_role 0, anon 0', ['authenticated', 'service_role', 'anon'].map((r) => `${r} ${val(`SELECT count(*) FROM pg_proc p WHERE p.proname IN
-    ('_field_job_billed_plan','_field_work_latest_reports','_field_work_acres_open','_field_trace_name','_field_job_field_acres','_field_job_billable_changed','_field_job_close_checks','_field_job_label_check') AND has_function_privilege('${r}',p.oid,'EXECUTE');`)}`).join(', '));
+    ('_field_job_billed_plan','_field_trace_name','_field_job_field_acres','_field_job_billable_changed','_field_job_label_check') AND has_function_privilege('${r}',p.oid,'EXECUTE');`)}`).join(', '));
 
   const smoke = container(lf(path.join(ROOT, 'scripts', 'smoke', 'smoke-field-before-stock-switch.sql')));
   same('SMOKE', 'The smoke chain', 'SMOKE_PASS_ROLLBACK', smoke.stderr.match(/SMOKE_PASS_ROLLBACK/)?.[0] ?? smoke.stderr.slice(0, 400).replaceAll('\n', ' '));
@@ -504,9 +555,7 @@ export async function prove({ H, say, CASES, CANDIDATE }) {
   // Rows from before the apply.
   pass(openAcross.J, openAcross.J.fields[0], openAcross.load, 10, { day: WED, record: openAcross.record });
   const openDone = call(ADMIN, finishExpr(openAcross.J, openFix), 'finish').usage_changed;
-  const early = shut(oldAcres); pass(oldAcres, oldAcres.fields[0], oldLoad, 10, { left: 5, notes: 'again', record: oldPass });
-  same('OLD', 'A correction opened before the apply compares as it did, one finished before keeps its answer, an old closure keeps the older rule until closed again',
-    'open false, finished false, closure ok then FIELD_JOB_CLOSE_ACRES_LEFT then ok', `open ${openDone}, finished ${answer(doneFix)}, closure ${early} then ${shut(oldAcres)} then ${(call(ADMIN, closeAcres(oldAcres, oldAcres.fields[0], 5), 'x'), shut(oldAcres))}`);
+  same('OLD', 'A correction opened before the apply compares as it did, one finished before keeps its answer', 'open false, finished false', `open ${openDone}, finished ${answer(doneFix)}`);
 
   // Races.
   const O = mkJob({ fields: [{ id: mkField(10), acres: 10 }], product: mkProduct() }); pass(O, O.fields[0], tank(O, 10), 10);
@@ -517,11 +566,6 @@ export async function prove({ H, say, CASES, CANDIDATE }) {
   same('RACE.lots', 'A lot save repeated while the correction is being finished', 'first ok, second waited true then APPLICATION_RECORD_LOTS_STALE', await race('lots', finishExpr(R.J, rFix), lots));
   const F = closedJob(); start(F.J);
   same('RACE.tank', 'A tank emptied while its pass is being removed', 'first ok, second waited true then ok', await race('tank', removeExpr(F.record), fixExpr(F.J, F.load, 0)));
-  const A = mkJob({ fields: [{ id: mkField(20), acres: 20 }], product: mkProduct() }); const aLoad = tank(A, 10); const aPass = pass(A, A.fields[0], aLoad, 10, { left: 5 });
-  const acreRace = await race('acres', passExpr(A, A.fields[0], aLoad, 10, { left: 4, record: aPass }), closeAcres(A, A.fields[0], 5));
-  same('RACE.acres', 'Acres closed while the pass is saved with another report', 'first ok, second waited true then FIELD_WORK_CLOSURE_CHANGED, 0 closures; sent again ok',
-    `${acreRace}, ${val(`SELECT count(*) FROM public.field_job_acre_closures WHERE job_id='${A.job}';`)} closures; sent again ${code(rpc(ADMIN, closeAcres(A, A.fields[0], 5)))}`);
-
   // Undo, with an open and a finished correction from after the apply.
   const U = closedJob({ split }); const uFix = start(U.J);
   const K = closedJob({ split }); const kFix = start(K.J); pass(K.J, K.J.fields[0], K.load, 10, { day: WED, record: K.record }); call(ADMIN, finishExpr(K.J, kFix), 'finish');

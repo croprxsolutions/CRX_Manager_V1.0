@@ -1,11 +1,10 @@
 -- Reverse of 20270503090000_field_before_stock_switch.sql.
--- Puts back the ten bodies it replaced, drops the four functions it added, and drops field_job_acre_closures.settled_report.
+-- Puts back the eight bodies it replaced and drops the two functions it added.
 -- Each body is made from the one in place by taking out exactly what the migration put in. It must start as the body the migration
 -- wrote and end as the body before it (md5 both ways); anything else stops the whole file.
--- CHANGES SHOWN: acres the office closed, on a pass that was saved again with the same report, show as open again until closed again.
--- A correction that was open while the migration went on, and was finished after it, may show "usage changed": its first list has no
--- billed_from entry and its last one does, and a finished correction is never rewritten. There are none unless the stock switch was
--- on by then.
+-- CHANGES SHOWN: a correction that was open while the migration went on, and was finished after it, may show "usage changed": its first
+-- list has no billed_from entry and its last one does, and a finished correction is never rewritten. There are none unless the stock
+-- switch was on by then.
 -- KEPT: every closure, correction and lot. An open correction's list loses its billed_from entry, so it finishes by the earlier
 -- comparison; a finished one keeps both lists, so its answer stays the one first given.
 -- TO APPLY 20270503090000 AGAIN: this file leaves its row in supabase_migrations.schema_migrations, and a replay skips a version
@@ -28,17 +27,13 @@ BEGIN
   SELECT string_agg(pin.sig, ', ' ORDER BY pin.sig) INTO v_names
     FROM (VALUES
       ('public._field_job_billable_changed(jsonb,jsonb,jsonb,jsonb)', '5409177e77f938076035d12e1f1ef7db'),
-      ('public._field_job_billed_plan(uuid)', 'd8e786a83de1da8667e68de1b1a4d94d'),
-      ('public._field_job_close_checks(uuid)', 'a98f2a2e974cb51054044421491e212c'),
-      ('public._field_job_field_acres(uuid)', '69c6e7173ab001198394657085a5384d'),
+      ('public._field_job_billed_plan(uuid)', '5fef8c374aa4a462fed20cb3a1f5bb7c'),
+      ('public._field_job_field_acres(uuid)', '1523fe83b1aa13e02396ccbf74686948'),
       ('public._field_job_label_check(uuid)', 'd950c915c868b4a4f1a02e9efdfe7eec'),
-      ('public._field_trace_name(uuid,text)', '21f8ec9da12af1a223db1d41db1f53e2'),
-      ('public._field_work_acres_open(uuid)', 'eeb7d58e70a99427614afd926c17de29'),
-      ('public._field_work_latest_reports(uuid)', '1d6267a61ba7efa2884c873a1d7b2942'),
-      ('public.close_field_remaining_acres(uuid,uuid,numeric,text,text)', 'cca56d388e2bdd3bca10b85869bebc98'),
-      ('public.correct_field_load(uuid,uuid,text,jsonb,text)', '487bee537e6315dafebc35c92bffbdd3'),
-      ('public.get_field_job_work(uuid)', '958da91dcf98776057303ae97a6ca3d4'),
-      ('public.get_lot_application_trace(text)', 'b796fd331d0927d40092092b3c2f16bd'),
+      ('public._field_trace_name(uuid,text,uuid)', '8659b84dfd7707dff09c7259f32656b7'),
+      ('public.correct_field_load(uuid,uuid,text,jsonb,text)', 'cdc9e8107a5813fc27a4aba7900d0ccc'),
+      ('public.get_field_job_work(uuid)', '2efcbc7f749c4343b38a845316079a6e'),
+      ('public.get_lot_application_trace(text)', '14030617fd0a454b4ea520e74c49df3d'),
       ('public.save_job(uuid,jsonb,jsonb,jsonb,uuid,text)', '450c7d6c96812501ebc8a3cbd48e65b3'),
       ('public.set_application_record_lots(uuid,jsonb,uuid,jsonb,text,text)', '77e5252fde8a4a37208e2224b6d27e49')
     ) AS pin(sig, body_md5)
@@ -50,10 +45,9 @@ BEGIN
   -- So must a later function that uses what this file takes away.
   SELECT string_agg(p.oid::regprocedure::text, ', ') INTO v_names
     FROM pg_proc p WHERE (p.prosrc || ' ' || coalesce(pg_get_function_sqlbody(p.oid), ''))
-           ~ '(_field_job_billed_plan|_field_work_latest_reports|_field_work_acres_open|_field_trace_name|settled_report)\M'
-     AND NOT EXISTS (SELECT 1 FROM unnest(ARRAY['_field_work_latest_reports(uuid)','_field_work_acres_open(uuid)','_field_job_close_checks(uuid)',
-       'get_field_job_work(uuid)','close_field_remaining_acres(uuid,uuid,numeric,text,text)','get_lot_application_trace(text)',
-       'save_job(uuid,jsonb,jsonb,jsonb,uuid,text)']) AS today(sig) WHERE to_regprocedure('public.' || today.sig) = p.oid);
+           ~ '(_field_job_billed_plan|_field_trace_name)\M'
+     AND NOT EXISTS (SELECT 1 FROM unnest(ARRAY['get_lot_application_trace(text)','save_job(uuid,jsonb,jsonb,jsonb,uuid,text)'])
+       AS today(sig) WHERE to_regprocedure('public.' || today.sig) = p.oid);
   IF v_names IS NOT NULL THEN
     RAISE EXCEPTION 'FIELD_BEFORE_SWITCH_REVERSE: a later function uses these helpers: %. Reverse that migration first.', v_names;
   END IF;
@@ -82,7 +76,7 @@ SELECT pg_temp.put_back('public.save_job(uuid,jsonb,jsonb,jsonb,uuid,text)',
   $t$  v_plan jsonb;$t$, $t$  v_expected jsonb$t$, '');
 
 SELECT pg_temp.put_back('public.correct_field_load(uuid,uuid,text,jsonb,text)',
-  $t$  -- Finish follows a sprayed tank through 100 corrections$t$, $t$  -- The recorded leftover follows the fix$t$, '');
+  $t$  -- Finish refuses a sprayed tank with more than 100 corrections$t$, $t$  -- The recorded leftover follows the fix$t$, '');
 
 CREATE OR REPLACE FUNCTION public._field_job_field_acres(p_job_id uuid)
 RETURNS jsonb LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public, pg_temp
@@ -102,45 +96,12 @@ SELECT pg_temp.put_back('public._field_job_billable_changed(jsonb,jsonb,jsonb,js
   $t$ AS recorded,$t$, $t$ k
 $t$, $t$ AS recorded)$t$);
 
-SELECT pg_temp.put_back('public._field_job_close_checks(uuid)',
-  $t$  IF public._field_work_acres_open(p_job_id) THEN$t$, $t$  IF EXISTS (SELECT 1 FROM public.job_applied_records r JOIN public.job_applied_record_fields f ON f.application_record_id=r.id
-      WHERE r.job_id=p_job_id AND r.review_decision IS DISTINCT FROM 'removed' AND f.applied_acres>0
-        AND (f.field_id IS NULL$t$, $t$  IF EXISTS (
-    SELECT 1 FROM (
-      SELECT DISTINCT ON(f.field_id) f.field_id,f.acres_left,r.updated_at
-        FROM public.job_applied_records r JOIN public.job_applied_record_fields f ON f.application_record_id=r.id
-       WHERE r.job_id=p_job_id AND r.review_decision IS DISTINCT FROM 'removed' AND f.field_id IS NOT NULL
-       ORDER BY f.field_id,r.start_at DESC NULLS LAST,r.id DESC
-    ) latest WHERE COALESCE(latest.acres_left,0)>COALESCE((SELECT c.acres_closed FROM public.field_job_acre_closures c
-      WHERE c.job_id=p_job_id AND c.field_id=latest.field_id AND c.closed_at>latest.updated_at
-      ORDER BY c.closed_at DESC,c.id DESC LIMIT 1),0)
-  ) THEN RAISE EXCEPTION 'FIELD_JOB_CLOSE_ACRES_LEFT: Reported acres remain open. Close the remaining acres first.'; END IF;
-$t$);
-
 SELECT pg_temp.put_back('public.get_field_job_work(uuid)',
-  $t$      (CASE WHEN public._field_work_acres_open(v_job.id)$t$, $t$        THEN 'Reported acres remain open.'$t$, $t$      (CASE WHEN EXISTS(SELECT 1 FROM (
-        SELECT DISTINCT ON (f.field_id) f.field_id,f.acres_left,r.updated_at
-          FROM public.job_applied_records r JOIN public.job_applied_record_fields f ON f.application_record_id=r.id
-         WHERE r.job_id=v_job.id AND r.review_decision IS DISTINCT FROM 'removed' AND f.field_id IS NOT NULL
-         ORDER BY f.field_id,r.start_at DESC NULLS LAST,r.id DESC
-      ) latest WHERE COALESCE(latest.acres_left,0)>
-        COALESCE((SELECT c.acres_closed FROM public.field_job_acre_closures c WHERE c.job_id=v_job.id AND c.field_id=latest.field_id AND c.closed_at>latest.updated_at ORDER BY c.closed_at DESC,c.id DESC LIMIT 1),0))
-$t$);
-
-SELECT pg_temp.put_back('public.close_field_remaining_acres(uuid,uuid,numeric,text,text)',
-  $t$ v_seen jsonb; v_report jsonb;$t$, $t$
-BEGIN
-$t$, '');
-SELECT pg_temp.put_back('public.close_field_remaining_acres(uuid,uuid,numeric,text,text)',
-  $t$  SELECT latest.report INTO v_seen$t$, $t$  PERFORM 1 FROM public.jobs WHERE id=p_job_id FOR NO KEY UPDATE;$t$, '');
-SELECT pg_temp.put_back('public.close_field_remaining_acres(uuid,uuid,numeric,text,text)',
-  $t$  -- As save_field_work_pass refuses$t$, $t$  -- Luna r17 MED 10: stamp after the locks$t$, '');
-SELECT pg_temp.put_back('public.close_field_remaining_acres(uuid,uuid,numeric,text,text)',
-  $t$closed_by,closed_at,settled_report)$t$, $t$
-    VALUES(p_job_id$t$, $t$closed_by,closed_at)$t$);
-SELECT pg_temp.put_back('public.close_field_remaining_acres(uuid,uuid,numeric,text,text)',
-  $t$clock_timestamp(),
-      CASE WHEN (v_report$t$, $t$ RETURNING id INTO v_id;$t$, $t$clock_timestamp())$t$);
+  $t$        -- Close asks again for acres a pass reports left$t$, $t$        COALESCE((SELECT c.acres_closed$t$, '');
+SELECT pg_temp.put_back('public.get_field_job_work(uuid)',
+  $t$
+            AND NOT EXISTS (SELECT 1 FROM (SELECT rf.acres_left,r.updated_at$t$, $t$
+          ORDER BY c.closed_at DESC,c.id DESC LIMIT 1),0) AS closed_acres$t$, '');
 
 SELECT pg_temp.put_back('public._field_job_label_check(uuid)',
   $t$    SELECT r.id AS record_id, s.id AS segment_id,$t$, $t$
@@ -178,7 +139,7 @@ SELECT pg_temp.put_back('public.get_lot_application_trace(text)',
     COALESCE(
       CASE WHEN arl.lot_cleared$t$, $t$from the archived copy.$t$);
 SELECT pg_temp.put_back('public.get_lot_application_trace(text)',
-  $t$public._field_trace_name(o.field_id, o.field_name)$t$, $t$, ', ' ORDER BY o.sort_order)$t$, $t$COALESCE(f3.field_name, o.field_name)$t$);
+  $t$public._field_trace_name(o.field_id, o.field_name, ar.customer_id)$t$, $t$, ', ' ORDER BY o.sort_order)$t$, $t$COALESCE(f3.field_name, o.field_name)$t$);
 SELECT pg_temp.put_back('public.get_lot_application_trace(text)',
   $t$ AS o(field_id uuid, field_name text, sort_order integer)$t$, $t$) END,$t$,
   $t$ AS o(field_id uuid, field_name text, sort_order integer) LEFT JOIN fields f3 ON f3.id = o.field_id$t$);
@@ -194,11 +155,8 @@ UPDATE public.field_job_corrections c
  WHERE c.closed_at IS NULL AND jsonb_typeof(c.field_acres_before) = 'array'
    AND EXISTS (SELECT 1 FROM jsonb_array_elements(c.field_acres_before) e WHERE e ? 'billed_from');
 
-DROP FUNCTION public._field_work_acres_open(uuid);
-DROP FUNCTION public._field_work_latest_reports(uuid);
 DROP FUNCTION public._field_job_billed_plan(uuid);
-DROP FUNCTION public._field_trace_name(uuid, text);
-ALTER TABLE public.field_job_acre_closures DROP COLUMN settled_report;
+DROP FUNCTION public._field_trace_name(uuid, text, uuid);
 
 DO $reverse_postflight$
 DECLARE v_names text;
@@ -209,9 +167,7 @@ BEGIN
       ('public.correct_field_load(uuid,uuid,text,jsonb,text)', 'ec49e62f6459f82e7af3f0e696b8912c'),
       ('public._field_job_field_acres(uuid)', '5c7b1f573ac3a3fe9607cba0dbcdd602'),
       ('public._field_job_billable_changed(jsonb,jsonb,jsonb,jsonb)', '49938c956cd0180431ae7aacfd6989cd'),
-      ('public._field_job_close_checks(uuid)', '73daf6a49d9206ad5991a5feaecdecee'),
       ('public.get_field_job_work(uuid)', 'fefa09ad798dc0e94474adf9678a35ce'),
-      ('public.close_field_remaining_acres(uuid,uuid,numeric,text,text)', '1ef0a73c165468ccf5547664fee7c125'),
       ('public._field_job_label_check(uuid)', '5e441dcf34c7db61bb72fa7b42ac9aa5'),
       ('public.set_application_record_lots(uuid,jsonb,uuid,jsonb,text,text)', '6bc0dd39cebcbd8711d72ea1d6fc3c10'),
       ('public.get_lot_application_trace(text)', '9c110744ba2d95bed08f118c91339223')

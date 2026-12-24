@@ -1,5 +1,5 @@
 -- 20270503090000 (field jobs, before the stock switch). Invented customer, field, product, rig and crew member; a real active admin.
--- One batch job, sprayed and closed: acres the office closed stay closed when the pass is saved again unchanged; the completed job's
+-- One batch job, sprayed and closed: acres the office closed count until the pass is saved again; the completed job's
 -- price is refused and its notes save; its sprayed tank cannot be corrected to no product and no stock moves.
 -- The stock switch is turned on inside this transaction only. Terminal rollback.
 DO $smoke$
@@ -56,12 +56,12 @@ BEGIN
       jsonb_build_object('load_id', v_load, 'sprayed_revision_id', v_revision, 'observed_revision_id', v_revision, 'applied_acres', 10)));
   v_record := (public.save_field_work_pass(v_job, v_pass, NULL, NULL, NULL, 'smk-switch-pass-' || v_tag)->>'record_id')::uuid;
 
-  IF NOT public._field_work_acres_open(v_job) THEN RAISE EXCEPTION 'SMOKE_FAIL: 5 reported acres left do not show as open'; END IF;
   PERFORM public.close_field_remaining_acres(v_job, v_field, 5, 'wet corner', 'smk-switch-acres-' || v_tag);
-  IF public._field_work_acres_open(v_job) THEN RAISE EXCEPTION 'SMOKE_FAIL: the closed acres still show as open'; END IF;
-  -- As a later save would leave the pass: newer than the closure, with the same report.
+  IF public.get_field_job_work(v_job) #>> '{fields,0,closed_acres}' IS DISTINCT FROM '5' THEN RAISE EXCEPTION 'SMOKE_FAIL: the closed acres do not show'; END IF;
+  -- As a later save would leave the pass: newer than the closure. Its acres show as open again, and the office closes them again.
   UPDATE public.field_job_acre_closures SET closed_at = now() - interval '1 hour' WHERE job_id = v_job;
-  IF public._field_work_acres_open(v_job) THEN RAISE EXCEPTION 'SMOKE_FAIL: a pass saved again with the same report opened its closed acres'; END IF;
+  IF public.get_field_job_work(v_job) #>> '{fields,0,closed_acres}' IS DISTINCT FROM '0' THEN RAISE EXCEPTION 'SMOKE_FAIL: a closure from before the last save still counts'; END IF;
+  PERFORM public.close_field_remaining_acres(v_job, v_field, 5, 'wet corner', 'smk-switch-acres-2-' || v_tag);
 
   PERFORM public.close_field_job(v_job, 'smk-switch-close-' || v_tag);
   BEGIN

@@ -4,18 +4,18 @@
 --   B1. A completed batch job keeps what it bills from when the job is saved again.
 --   B2. A sprayed tank of a closed job keeps at least one product when it is corrected.
 --   B3. "Usage changed" also shows when a correction changes what any payer is billed from.
---   B4. Acres the office closed stay closed while the pass's own report is the same.
+--   B4. A field's acres left, on the job screen and the crew phone, no longer take off a closure a later pass save reopened.
 --   B5. A pass whose rate cannot be worked out is listed as not compared with the label maximum.
 --   B6. A repeated lot save does not answer "saved" once a correction has filed the record again.
 --   B7. Lot Trace names an archived lot's field by the name it was archived with, and tells same-named fields apart.
 --
 -- Batch jobs only (jobs.stock_path = 'batch'); an ordinary job saves, completes, bills and edits as before. No role gains or
--- loses an action, no grant widens, no row is changed. One nullable column is added (field_job_acre_closures.settled_report).
+-- loses an action, no grant widens, no row or table is changed.
 --
 -- ROLLBACK: scripts/smoke/field-before-stock-switch-reverse.sql. Run it before field-billing-before-invoices-reverse.sql.
 -- actor-binding-check: exempt (no new public RPC; the replaced ones read the caller from auth.uid())
 -- idempotency-body-check: exempt -- save_job and set_application_record_lots hand their key to their private save bodies, which
--- record it, as before; the other two that write check and record theirs here, and the rest only read.
+-- record it, as before; correct_field_load checks and records its own here, and the rest only read.
 
 SET LOCAL lock_timeout = '5s';
 
@@ -40,9 +40,7 @@ BEGIN
       ('correct_field_load', 'public.correct_field_load(uuid,uuid,text,jsonb,text)', 'ec49e62f6459f82e7af3f0e696b8912c'),
       ('_field_job_field_acres', 'public._field_job_field_acres(uuid)', '5c7b1f573ac3a3fe9607cba0dbcdd602'),
       ('_field_job_billable_changed', 'public._field_job_billable_changed(jsonb,jsonb,jsonb,jsonb)', '49938c956cd0180431ae7aacfd6989cd'),
-      ('_field_job_close_checks', 'public._field_job_close_checks(uuid)', '73daf6a49d9206ad5991a5feaecdecee'),
       ('get_field_job_work', 'public.get_field_job_work(uuid)', 'fefa09ad798dc0e94474adf9678a35ce'),
-      ('close_field_remaining_acres', 'public.close_field_remaining_acres(uuid,uuid,numeric,text,text)', '1ef0a73c165468ccf5547664fee7c125'),
       ('_field_job_label_check', 'public._field_job_label_check(uuid)', '5e441dcf34c7db61bb72fa7b42ac9aa5'),
       ('set_application_record_lots', 'public.set_application_record_lots(uuid,jsonb,uuid,jsonb,text,text)', '6bc0dd39cebcbd8711d72ea1d6fc3c10'),
       ('get_lot_application_trace', 'public.get_lot_application_trace(text)', '9c110744ba2d95bed08f118c91339223')
@@ -61,8 +59,7 @@ $preflight$;
 --     batch job it now holds everything the bill is worked out from.
 -- ---------------------------------------------------------------------------------------------------------------
 
--- What a batch job bills from, in one fixed order. Two saves that bill the same give the same value: a rate is read at ten
--- decimals, because a browser keeps about fifteen digits, and a blank rate unit is no unit.
+-- What a batch job bills from, in one fixed order. Two saves that bill the same give the same value.
 CREATE FUNCTION public._field_job_billed_plan(p_job_id uuid)
 RETURNS jsonb LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public, pg_temp
 AS $function$
@@ -71,9 +68,9 @@ AS $function$
     'fields', (SELECT jsonb_agg(x.e ORDER BY x.e::text) FROM (
        SELECT jsonb_build_array(jf.field_id, trim_scale(jf.acres_to_treat)) AS e FROM public.job_fields jf WHERE jf.job_id = p_job_id) x),
     'split', (SELECT jsonb_agg(x.e ORDER BY x.e::text) FROM (
-       SELECT jsonb_build_array(s.field_id, s.customer_id, trim_scale(s.split_pct)) AS e FROM public.job_field_shares s WHERE s.job_id = p_job_id) x),
+       SELECT jsonb_build_array(s.field_id, s.customer_id, trim_scale(s.split_pct), s.is_primary) AS e FROM public.job_field_shares s WHERE s.job_id = p_job_id) x),
     'lines', (SELECT jsonb_agg(x.e ORDER BY x.e::text) FROM (
-       SELECT jsonb_build_array(jc.product_id, trim_scale(jc.quantity), jc.unit, trim_scale(round(jc.rate_per_acre, 10)), NULLIF(btrim(jc.rate_unit), ''),
+       SELECT jsonb_build_array(jc.product_id, trim_scale(jc.quantity), jc.unit, trim_scale(jc.rate_per_acre), jc.rate_unit,
          jc.price_per_unit_cents, jc.customer_supplied, jc.source_vendor_id) AS e
          FROM public.job_chemicals jc WHERE jc.job_id = p_job_id) x))
 $function$;
@@ -444,8 +441,8 @@ BEGIN
      WHERE jsonb_typeof(e->'quantity') IS DISTINCT FROM 'number') THEN
     RAISE EXCEPTION 'FIELD_LOAD_CORRECTION_UNIT: Enter each product''s sources in units that convert to one another.';
   END IF;
-  -- Finish follows a sprayed tank through 100 corrections (_field_work_history_too_long). Past that it could not file the pass, and
-  -- the check below would read an older mix. Saving the pass again starts it from the tank as it is now.
+  -- Finish refuses a sprayed tank with more than 100 corrections or carried-in tanks behind it. The same test, so the fix that would
+  -- pass that limit is refused; the check below would read an older mix. Saving the pass again starts it from the current mix.
   IF (v_closed_link OR v_closed_chain) AND EXISTS (
       SELECT 1 FROM (WITH RECURSIVE down AS (
             SELECT p_load_id AS id
@@ -455,26 +452,39 @@ BEGIN
             JOIN public.jobs j ON j.id=r.job_id
            WHERE r.review_decision IS DISTINCT FROM 'removed' AND f.applied_acres>0 AND j.status IN ('completed','invoiced')) t
        WHERE public._field_work_history_too_long(t.job_id)) THEN
-    RAISE EXCEPTION 'FIELD_LOAD_CORRECTION_LIMIT: A completed job sprayed a tank that has 100 corrections or carried-in tanks behind it. Save that pass again on the tank''s current mix, then correct this one. Nothing was saved.';
+    RAISE EXCEPTION 'FIELD_LOAD_CORRECTION_LIMIT: A tank a completed job sprayed would have more than 100 corrections or carried-in tanks behind it. Save that pass again on the tank''s current mix, then correct this one. Nothing was saved.';
   END IF;
-  -- Finish refuses a pass that sprayed acres from a tank with no product in it or carried into it (_field_job_file_records).
-  -- The same test here, on this tank and every tank its leftover went into, so a fix that cannot be filed is refused whole.
-  IF (v_closed_link OR v_closed_chain) AND EXISTS (
+  -- Finish refuses a pass that sprayed acres from a tank with no product in it or carried into it (_field_job_file_records), and a
+  -- filed pass that now has no acres until they are put back or it is removed. So this tank, and every tank its leftover went into,
+  -- keeps product while either kind of pass is on it. A pass with no acres has no tank of its own any more: the tank it had when the
+  -- correction opened counts (the list also names the tanks behind that one), with the mix it holds now.
+  IF EXISTS (
       SELECT 1 FROM (WITH RECURSIVE down AS (
             SELECT p_load_id AS id
             UNION SELECT l.id FROM public.field_loads l JOIN down d ON l.carried_in_from_load_id=d.id AND l.carried_in_gallons>0)
-          SELECT DISTINCT s.sprayed_revision_id,l.carried_in_from_load_id,l.carried_in_gallons
-            FROM down JOIN public.field_loads l ON l.id=down.id
-            JOIN public.job_applied_record_segments s ON s.load_id=l.id AND s.applied_acres>0
+          SELECT down.id,public._field_work_effective_revision(s.sprayed_revision_id) AS revision_id
+            FROM down JOIN public.job_applied_record_segments s ON s.load_id=down.id AND s.applied_acres>0
             JOIN public.job_applied_record_fields f ON f.id=s.record_field_id JOIN public.job_applied_records r ON r.id=f.application_record_id
             JOIN public.jobs j ON j.id=r.job_id
-           WHERE r.review_decision IS DISTINCT FROM 'removed' AND f.applied_acres>0 AND j.status IN ('completed','invoiced')) t
-       WHERE NOT EXISTS (SELECT 1 FROM public.field_load_inputs i
-                          WHERE i.revision_id=public._field_work_effective_revision(t.sprayed_revision_id) AND i.input_amount>0)
-         AND NOT (t.carried_in_from_load_id IS NOT NULL AND t.carried_in_gallons>0
-                  AND EXISTS (SELECT 1 FROM jsonb_to_recordset(public._field_load_carried_mix(t.carried_in_from_load_id,t.carried_in_gallons))
+           WHERE r.review_decision IS DISTINCT FROM 'removed' AND f.applied_acres>0 AND j.status IN ('completed','invoiced')
+          UNION
+          SELECT down.id,l.current_revision_id
+            FROM public.field_job_corrections c
+            JOIN public.application_records ar ON ar.source_type='job' AND ar.source_id=c.job_id
+            JOIN public.job_applied_records r ON r.id=ar.job_applied_record_id AND r.review_decision IS DISTINCT FROM 'removed'
+            JOIN down ON c.pass_tanks_before->(r.id::text)->'tanks' @> jsonb_build_array(jsonb_build_object('load_id',down.id))
+            JOIN public.field_loads l ON l.id=down.id
+           WHERE c.closed_at IS NULL
+             AND NOT EXISTS (SELECT 1 FROM public.job_applied_record_fields f WHERE f.application_record_id=r.id AND f.applied_acres>0)
+             AND NOT EXISTS (SELECT 1 FROM jsonb_to_recordset(c.pass_tanks_before->(r.id::text)->'tanks') AS k(load_id uuid)
+                               JOIN public.field_loads next ON next.id=k.load_id
+                              WHERE next.carried_in_from_load_id=down.id AND next.carried_in_gallons>0)) t
+        JOIN public.field_loads l ON l.id=t.id
+       WHERE NOT EXISTS (SELECT 1 FROM public.field_load_inputs i WHERE i.revision_id=t.revision_id AND i.input_amount>0)
+         AND NOT (l.carried_in_from_load_id IS NOT NULL AND l.carried_in_gallons>0
+                  AND EXISTS (SELECT 1 FROM jsonb_to_recordset(public._field_load_carried_mix(l.carried_in_from_load_id,l.carried_in_gallons))
                                 AS c(amount numeric) WHERE c.amount>0))) THEN
-    RAISE EXCEPTION 'FIELD_LOAD_CORRECTION_EMPTY: A completed job sprayed acres from this tank or its leftover, so it must keep at least one product. Remove that pass, or enter the product on the tank that held it and move the pass there, then correct this one. Nothing was saved.';
+    RAISE EXCEPTION 'FIELD_LOAD_CORRECTION_EMPTY: A completed job''s pass is on this tank or its leftover, so it must keep at least one product. Remove that pass, or enter the product on the tank that held it and move the pass there, then correct this one. Nothing was saved.';
   END IF;
   -- The recorded leftover follows the fix when a closed job used the tank, or when its leftover was already carried into
   -- another tank (no gauge writer can re-record a carry with a tank behind it; Sol r1).
@@ -490,29 +500,43 @@ END;
 $function$;
 
 -- ---------------------------------------------------------------------------------------------------------------
--- B3. "Usage changed". Start and Finish of a correction keep the acres on each field. The list now ends with what each payer is
---     billed from, read from the bill's own calculation, so a change that moves money between payers is a change too.
+-- B3. "Usage changed". Start and Finish of a correction keep the acres on each field. The list now ends with what the bill is worked
+--     out from, as the bill's own calculation reads it (_field_job_bill_basis) and before it rounds or shares anything. The two are
+--     compared whole: this may flag a change that moves no cents, and cannot miss a changed input of the bill.
 -- ---------------------------------------------------------------------------------------------------------------
 
--- The acres sprayed on each field, then one billed_from entry: the first spray day (prices follow it) and, for each payer, the acres
--- they pay for (product and application apart) and their quantity of each product that is not the grower's own. Acres are kept to
--- 12 decimals, finer than any split Field Setup can store, because a cent can turn on them.
+-- The acres sprayed on each field, then one billed_from entry: the job's customer; each line's quantity; and for each pass its acres,
+-- its field, day and payers with their shares, and each tank it drew from with everything that tank held, the grower's own products
+-- too. No ids of passes or tanks, so a pass entered again the same way is the same. Prices follow the days and are not in it.
 CREATE OR REPLACE FUNCTION public._field_job_field_acres(p_job_id uuid)
 RETURNS jsonb LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public, pg_temp
 AS $function$
-  WITH bill AS MATERIALIZED (SELECT public._field_job_invoice_lines(p_job_id) AS calc)
+  WITH basis AS MATERIALIZED (SELECT public._field_job_bill_basis(p_job_id) AS b
+  ), tanks AS (
+    SELECT g.e->'record_field_id' AS pass, jsonb_build_object('acres', g.e->'acres',
+             'all_acres', (SELECT t.e->'acres' FROM jsonb_array_elements(basis.b->'tank_acres') t(e) WHERE t.e->'load_id' = g.e->'load_id'),
+             'held', (SELECT jsonb_agg(u.e - 'load_id' ORDER BY (u.e - 'load_id')::text) FROM jsonb_array_elements(basis.b->'used') u(e)
+                       WHERE u.e->'load_id' = g.e->'load_id')) AS tank
+      FROM basis, jsonb_array_elements(basis.b->'segs') g(e)
+  ), passes AS (
+    SELECT jsonb_build_object('acres', p.e->'acres',
+             'paid_by', (SELECT jsonb_agg(x.e ORDER BY x.e::text) FROM (
+                SELECT jsonb_build_object('field_id', o.e->'field_id', 'spray_day', o.e->'spray_day', 'customer_id', o.e->'customer_id',
+                         'product_share', o.e->'product_share', 'application_share', o.e->'application_share') AS e
+                  FROM jsonb_array_elements(basis.b->'pay') o(e)
+                 WHERE o.e->'record_field_id' = p.e->'record_field_id' AND (o.e->>'in_use')::boolean) x),
+             'tanks', (SELECT jsonb_agg(t.tank ORDER BY t.tank::text) FROM tanks t WHERE t.pass = p.e->'record_field_id')) AS pass
+      FROM basis, jsonb_array_elements(basis.b->'passes') p(e)
+  ), lines AS (
+    SELECT jsonb_build_object('kind', l.e->'kind', 'product_id', l.e->'product_id', 'customer_supplied', l.e->'cs', 'unit', l.e->'unit',
+             'quantity', l.e->'qty', 'billed_as', l.e->'billed_as') AS line
+      FROM basis, jsonb_array_elements(basis.b->'lines') l(e)
+  )
   SELECT COALESCE(jsonb_agg(to_jsonb(a) ORDER BY a.field_id, a.extra_payer_id), '[]'::jsonb)
          || jsonb_build_array(jsonb_build_object('billed_from', jsonb_build_object(
-           'first_spray_day', public._field_job_first_spray_day(p_job_id),
-           'payers', COALESCE((SELECT jsonb_agg(jsonb_build_object('customer_id', p.customer_id, 'product_acres', p.product_acres,
-               'application_acres', p.application_acres, 'products', COALESCE((
-                 SELECT jsonb_agg(jsonb_build_object('product_id', l->'product_id', 'quantity', l->'quantity') ORDER BY l->>'product_id')
-                   FROM bill, jsonb_array_elements(bill.calc->'payers') y, jsonb_array_elements(y->'lines') l
-                  WHERE y->>'customer_id' = p.customer_id::text AND l->>'kind' = 'product' AND NOT (l->>'customer_supplied')::boolean), '[]'::jsonb))
-               ORDER BY p.customer_id)
-             FROM (SELECT o.customer_id, round(sum(o.acres * o.product_share), 12) AS product_acres,
-                          round(sum(o.acres * o.application_share), 12) AS application_acres
-                     FROM public._field_job_pass_payers(p_job_id) o GROUP BY o.customer_id) p), '[]'::jsonb))))
+              'customer_id', (SELECT basis.b->'customer_id' FROM basis),
+              'lines', (SELECT COALESCE(jsonb_agg(l.line ORDER BY l.line::text), '[]'::jsonb) FROM lines l),
+              'passes', (SELECT COALESCE(jsonb_agg(p.pass ORDER BY p.pass::text), '[]'::jsonb) FROM passes p))))
     FROM (SELECT f.field_id, CASE WHEN f.extra_field THEN f.extra_added_under_customer_id END AS extra_payer_id, sum(f.applied_acres) AS acres
             FROM public.job_applied_records r JOIN public.job_applied_record_fields f ON f.application_record_id = r.id
            WHERE r.job_id = p_job_id AND r.review_decision IS DISTINCT FROM 'removed' AND f.applied_acres > 0
@@ -544,202 +568,9 @@ AS $function$
 $function$;
 
 -- ---------------------------------------------------------------------------------------------------------------
--- B4. Closed acres. A closure of exactly the acres left that a field's latest pass reports now keeps that report, so saving the pass
---     again with the same report does not open them. Only the field's newest closure ever counts. One with no report kept (closed
---     before this file, with no pass on the field, or with other acres than reported) must be newer than the pass's last save, as
---     before.
+-- B4. Acres left. Body of 20270418030000; one subquery differs. The job screen and the crew phone both read this. When a closure
+--     counts is unchanged: any later save of a pass that reports acres left opens them again, and the office closes them again.
 -- ---------------------------------------------------------------------------------------------------------------
-ALTER TABLE public.field_job_acre_closures
-  ADD COLUMN settled_report jsonb,
-  ADD CONSTRAINT field_job_acre_closures_settled_report_check CHECK (settled_report IS NULL OR jsonb_typeof(settled_report) = 'object');
-COMMENT ON COLUMN public.field_job_acre_closures.settled_report IS
-  'The report these acres settle, the field''s latest pass then: record_id, applied_acres, acres_left. NULL: no pass then, other acres than it reported left, or closed before this was kept.';
-
--- Each field's latest kept pass and what it reports, in the order close has always used.
-CREATE FUNCTION public._field_work_latest_reports(p_job_id uuid)
-RETURNS TABLE(field_id uuid, acres_left numeric, saved_at timestamptz, report jsonb)
-LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public, pg_temp
-AS $function$
-  SELECT DISTINCT ON (f.field_id) f.field_id, COALESCE(f.acres_left, 0), r.updated_at,
-         jsonb_build_object('record_id', r.id, 'applied_acres', COALESCE(f.applied_acres, 0), 'acres_left', COALESCE(f.acres_left, 0))
-    FROM public.job_applied_records r JOIN public.job_applied_record_fields f ON f.application_record_id = r.id
-   WHERE r.job_id = p_job_id AND r.review_decision IS DISTINCT FROM 'removed' AND f.field_id IS NOT NULL
-   ORDER BY f.field_id, r.start_at DESC NULLS LAST, r.id DESC
-$function$;
-REVOKE ALL ON FUNCTION public._field_work_latest_reports(uuid) FROM PUBLIC, anon, authenticated, service_role;
-
--- True while a field's latest pass reports more acres left than the field's newest closure settles. The one test for the job
--- screen's list and for close.
-CREATE FUNCTION public._field_work_acres_open(p_job_id uuid)
-RETURNS boolean LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public, pg_temp
-AS $function$
-  SELECT EXISTS (
-    SELECT 1 FROM public._field_work_latest_reports(p_job_id) latest
-     WHERE latest.acres_left > COALESCE((SELECT CASE WHEN c.settled_report = latest.report
-         OR (c.settled_report IS NULL AND c.closed_at > latest.saved_at) THEN c.acres_closed END
-       FROM public.field_job_acre_closures c WHERE c.job_id = p_job_id AND c.field_id = latest.field_id
-       ORDER BY c.closed_at DESC, c.id DESC LIMIT 1), 0))
-$function$;
-REVOKE ALL ON FUNCTION public._field_work_acres_open(uuid) FROM PUBLIC, anon, authenticated, service_role;
-
--- Body of 20270417120000; the closure also keeps the report it settles, and a report that changed while this waited is refused.
-CREATE OR REPLACE FUNCTION public.close_field_remaining_acres(
-  p_job_id uuid,p_field_id uuid,p_acres numeric,p_reason text,p_idempotency_key text DEFAULT NULL)
-RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp
-AS $function$
-DECLARE v_actor uuid:=auth.uid(); v_job public.jobs%ROWTYPE; v_fp text; v_replay jsonb; v_result jsonb; v_id uuid; v_seen jsonb; v_report jsonb;
-BEGIN
-  IF v_actor IS NULL THEN RAISE EXCEPTION 'FIELD_WORK_AUTH: Sign in before closing remaining acres.'; END IF;
-  IF NOT public._field_work_is_office(v_actor) THEN RAISE EXCEPTION 'FIELD_WORK_OFFICE_ONLY: Only the office can close reported acres.'; END IF;
-  IF p_idempotency_key IS NULL OR btrim(p_idempotency_key)='' THEN RAISE EXCEPTION 'FIELD_WORK_IDEMPOTENCY: A retry key is required.'; END IF;
-  IF p_acres IS NULL OR p_acres<0 OR p_acres::text IN ('NaN','Infinity','-Infinity') OR NULLIF(btrim(p_reason),'') IS NULL THEN
-    RAISE EXCEPTION 'FIELD_WORK_CLOSURE_INVALID: Enter finite non-negative acres and a reason.';
-  END IF;
-  v_job:=public._field_work_assert_access(p_job_id,v_actor,false);
-  -- Astra r3 #13: field scope is checked only under the job lock below, after the receipt, so a retry of a committed
-  -- closure returns its receipt even if the field left the scope meanwhile.
-  v_fp:=public._replay_fingerprint_20261015(jsonb_build_object('actor_id',v_actor,'job_id',p_job_id,'field_id',p_field_id,'acres',p_acres,'reason',p_reason));
-  v_replay:=public.check_idempotency_intent(p_idempotency_key,'close_field_remaining_acres',v_actor,v_fp);
-  IF v_replay IS NOT NULL THEN RETURN v_replay->'result'; END IF;
-  SELECT latest.report INTO v_seen FROM public._field_work_latest_reports(p_job_id) latest WHERE latest.field_id=p_field_id;
-  PERFORM 1 FROM public.jobs WHERE id=p_job_id FOR NO KEY UPDATE;
-  v_job:=public._field_work_assert_access(p_job_id,v_actor,false);
-  v_replay:=public.check_idempotency_intent(p_idempotency_key,'close_field_remaining_acres',v_actor,v_fp);
-  IF v_replay IS NOT NULL THEN RETURN v_replay->'result'; END IF;
-  v_replay:=public._field_work_receipt(p_idempotency_key,'close_field_remaining_acres',v_fp);
-  IF v_replay IS NOT NULL THEN RETURN v_replay; END IF;
-  v_job:=public._field_work_assert_access(p_job_id,v_actor,true);
-  -- Luna r19 HIGH: the office role is re-checked after the lock wait.
-  IF NOT public._field_work_is_office(v_actor) THEN RAISE EXCEPTION 'FIELD_WORK_OFFICE_ONLY: Only the office can close reported acres.'; END IF;
-  -- Check scope under the job lock: a plan edit may have removed the field while we waited. Astra r3 #12: any field
-  -- with an active pass is in scope, as close checks its reported acres even after it left the plan.
-  IF NOT EXISTS(SELECT 1 FROM public.job_fields WHERE job_id=p_job_id AND field_id=p_field_id)
-    AND NOT EXISTS(SELECT 1 FROM public.job_applied_records r JOIN public.job_applied_record_fields f ON f.application_record_id=r.id
-      WHERE r.job_id=p_job_id AND f.field_id=p_field_id AND r.review_decision IS DISTINCT FROM 'removed') THEN
-    RAISE EXCEPTION 'FIELD_WORK_CLOSURE_FIELD: This field is not in the job close scope.';
-  END IF;
-  -- A closure settles unsprayed planned acres or the latest reported acres left; it may not exceed both (Astra r2:
-  -- planned acres less the field's active sprayed acres, not the whole plan).
-  IF p_acres>GREATEST(COALESCE(public._field_work_planned_acres(p_job_id,p_field_id),0)
-      -COALESCE((SELECT sum(rf.applied_acres) FROM public.job_applied_records r JOIN public.job_applied_record_fields rf ON rf.application_record_id=r.id
-        WHERE r.job_id=p_job_id AND rf.field_id=p_field_id AND r.review_decision IS DISTINCT FROM 'removed'),0),
-      COALESCE((SELECT rf.acres_left FROM public.job_applied_records r JOIN public.job_applied_record_fields rf ON rf.application_record_id=r.id
-        WHERE r.job_id=p_job_id AND rf.field_id=p_field_id AND r.review_decision IS DISTINCT FROM 'removed'
-        ORDER BY r.start_at DESC NULLS LAST,r.id DESC LIMIT 1),0)) THEN
-    RAISE EXCEPTION 'FIELD_WORK_CLOSURE_TOO_LARGE: Closed acres cannot exceed the field''s planned or reported remaining acres.';
-  END IF;
-  -- As save_field_work_pass refuses when acres were closed while it waited: the office typed its acres against the earlier report.
-  SELECT latest.report INTO v_report FROM public._field_work_latest_reports(p_job_id) latest WHERE latest.field_id=p_field_id;
-  IF v_report IS DISTINCT FROM v_seen THEN
-    RAISE EXCEPTION 'FIELD_WORK_CLOSURE_CHANGED: A pass on this field was just saved. Look at its acres left, then close them again.';
-  END IF;
-  -- Luna r17 MED 10: stamp after the locks, so a pass edit that committed while this waited sorts before the closure.
-  INSERT INTO public.field_job_acre_closures(job_id,field_id,acres_closed,reason,closed_by,closed_at,settled_report)
-    VALUES(p_job_id,p_field_id,p_acres,btrim(p_reason),v_actor,clock_timestamp(),
-      CASE WHEN (v_report->>'acres_left')::numeric=p_acres THEN v_report END) RETURNING id INTO v_id;
-  v_result:=jsonb_build_object('success',true,'job_id',p_job_id,'field_id',p_field_id,'closure_id',v_id,'acres_closed',p_acres);
-  PERFORM public.save_idempotency(p_idempotency_key,'close_field_remaining_acres',v_result);
-  INSERT INTO public.field_work_pass_receipts(actor_id,idempotency_key,operation,fingerprint,result)
-    VALUES (v_actor,p_idempotency_key,'close_field_remaining_acres',v_fp,v_result);
-  PERFORM public._bind_replay_receipt_20261015(p_idempotency_key,'close_field_remaining_acres',v_fp);
-  RETURN v_result;
-END;
-$function$;
-
--- Body of 20270502010000; the acres-left check reads the shared test.
-CREATE OR REPLACE FUNCTION public._field_job_close_checks(p_job_id uuid)
-RETURNS void LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp
-AS $function$
-DECLARE v_active_total numeric;
-BEGIN
-  -- Every planned field needs a kept/active pass, unless an office closure accounts for all planned acres.
-  IF EXISTS (
-    SELECT 1 FROM public.job_fields jf WHERE jf.job_id=p_job_id
-      -- Sol r3: a pass corrected to zero acres does not account for its field; it needs sprayed acres or a closure.
-      AND NOT EXISTS (SELECT 1 FROM public.job_applied_records r JOIN public.job_applied_record_fields f ON f.application_record_id=r.id
-                       WHERE r.job_id=p_job_id AND f.field_id=jf.field_id AND r.review_decision IS DISTINCT FROM 'removed'
-                         AND f.applied_acres>0)
-      AND COALESCE((SELECT c.acres_closed FROM public.field_job_acre_closures c WHERE c.job_id=p_job_id AND c.field_id=jf.field_id
-                     ORDER BY c.closed_at DESC,c.id DESC LIMIT 1),0)<public._field_work_planned_acres(jf.job_id,jf.field_id)) THEN
-    RAISE EXCEPTION 'FIELD_JOB_CLOSE_MISSING_FIELD: Every planned field needs a pass or a full-acre closure.';
-  END IF;
-  IF EXISTS (
-    SELECT 1 FROM public.job_applied_records r JOIN public.job_applied_record_fields f ON f.application_record_id=r.id
-     WHERE r.job_id=p_job_id AND r.review_decision IS DISTINCT FROM 'removed'
-       AND f.field_id IS NOT NULL AND f.extra_field
-       AND NOT EXISTS (SELECT 1 FROM public.job_applied_records r2 JOIN public.job_applied_record_fields f2 ON f2.application_record_id=r2.id
-                        WHERE r2.job_id=p_job_id AND f2.field_id=f.field_id AND r2.review_decision IS DISTINCT FROM 'removed')
-  ) THEN RAISE EXCEPTION 'FIELD_JOB_CLOSE_MISSING_FIELD: Every named extra field needs an active pass.'; END IF;
-  IF public._field_work_acres_open(p_job_id) THEN
-    RAISE EXCEPTION 'FIELD_JOB_CLOSE_ACRES_LEFT: Reported acres remain open. Close the remaining acres first.';
-  END IF;
-  IF EXISTS (SELECT 1 FROM public.job_applied_records r JOIN public.job_applied_record_fields f ON f.application_record_id=r.id
-      WHERE r.job_id=p_job_id AND r.review_decision IS DISTINCT FROM 'removed' AND f.applied_acres>0
-        AND (f.field_id IS NULL OR NOT EXISTS(SELECT 1 FROM public.job_applied_record_segments s WHERE s.record_field_id=f.id))) THEN
-    RAISE EXCEPTION 'FIELD_JOB_CLOSE_SEGMENTS_REQUIRED: Every positive-acre pass needs a field and at least one load segment.';
-  END IF;
-  IF public._field_work_history_too_long(p_job_id) THEN
-    RAISE EXCEPTION 'FIELD_JOB_CLOSE_HISTORY_TOO_LONG: A sprayed tank has more than 100 carried-in tanks or corrections behind it, so its dose cannot be filed yet.';
-  END IF;
-  -- Sol r16 HIGH 2: an unreviewed possible duplicate (same field and date, both with acres) would file its acres twice.
-  IF EXISTS(SELECT 1 FROM public.job_applied_records r JOIN public.job_applied_record_fields f ON f.application_record_id=r.id
-          JOIN public.job_applied_records o ON o.job_id=r.job_id AND o.id<>r.id AND o.review_decision IS DISTINCT FROM 'removed'
-          JOIN public.job_applied_record_fields ofl ON ofl.application_record_id=o.id AND ofl.field_id=f.field_id
-        WHERE r.job_id=p_job_id AND r.review_decision IS NULL AND f.applied_acres>0 AND ofl.applied_acres>0
-          AND COALESCE(o.spray_date,o.application_date)=COALESCE(r.spray_date,r.application_date)) THEN
-    RAISE EXCEPTION 'FIELD_JOB_CLOSE_DUPLICATE: A pass may duplicate another on the same field and date. Keep or remove it first.';
-  END IF;
-  -- Codex App P2: with no carrier rate, chemical carried in from the previous tank cannot be dosed; refuse instead of omitting it.
-  IF EXISTS(SELECT 1 FROM public.job_applied_records r JOIN public.job_applied_record_fields f ON f.application_record_id=r.id
-        JOIN public.job_applied_record_segments s ON s.record_field_id=f.id JOIN public.field_loads l ON l.id=s.load_id
-        WHERE r.job_id=p_job_id AND r.review_decision IS DISTINCT FROM 'removed' AND f.applied_acres>0 AND COALESCE(r.carrier_rate_gpa,0)<=0
-          AND l.carried_in_from_load_id IS NOT NULL AND l.carried_in_gallons>0) THEN
-    RAISE EXCEPTION 'FIELD_JOB_CLOSE_CARRIER_RATE_REQUIRED: A pass sprayed a tank with carried-in mix but has no carrier rate. Set the job carrier rate, then re-save that pass.';
-  END IF;
-  IF EXISTS(SELECT 1 FROM public.job_applied_records r JOIN public.job_applied_record_fields f ON f.application_record_id=r.id
-        JOIN public.job_applied_record_segments s ON s.record_field_id=f.id JOIN public.field_loads l ON l.id=s.load_id
-        WHERE r.job_id=p_job_id AND r.review_decision IS DISTINCT FROM 'removed' AND f.applied_acres>0
-          AND l.carried_in_from_load_id IS NOT NULL AND l.carried_in_gallons>0
-          AND public._field_work_carried_unconverted(l.carried_in_from_load_id)) THEN
-    RAISE EXCEPTION 'FIELD_JOB_CLOSE_CARRIED_UNIT: A pass sprayed carried-in mix holding a product with no stock-unit conversion. Correct that load first.';
-  END IF;
-  -- Astra r2 #3 / Taha review LOW 3 / Luna r19 MED: every load on the job, sprayed or not; customer-supplied draws no stock.
-  IF EXISTS(SELECT 1 FROM public.field_load_jobs lj JOIN public.field_loads l ON l.id=lj.load_id
-        JOIN public.field_load_inputs i ON i.revision_id=l.current_revision_id
-      WHERE lj.job_id=p_job_id AND i.stock_amount IS NULL AND i.input_amount>0 AND NOT COALESCE(i.source_customer_supplied,false)) THEN
-    RAISE EXCEPTION 'FIELD_JOB_CLOSE_STOCK_UNIT: A load on this job holds a product with no stock-unit conversion, so no stock was taken. Correct that load first.';
-  END IF;
-  IF EXISTS(SELECT 1 FROM public.job_applied_records r JOIN public.job_applied_record_fields f ON f.application_record_id=r.id
-        JOIN public.job_applied_record_segments s ON s.record_field_id=f.id
-        WHERE r.job_id=p_job_id AND r.review_decision IS DISTINCT FROM 'removed' AND f.applied_acres>0
-          AND public._field_work_load_has_add(s.load_id)) THEN
-    RAISE EXCEPTION 'FIELD_JOB_CLOSE_MID_TANK_ADD: A pass sprayed a load that had product added mid-tank. Closing such a job is not supported yet.';
-  END IF;
-  IF public._field_work_dose_unmeasured(p_job_id) THEN
-    RAISE EXCEPTION 'FIELD_JOB_CLOSE_MEASURED_DOSE_REQUIRED: Every pass needs a carrier rate and every load it sprayed needs its tank gallons. Set the job carrier rate and re-save the pass, or correct the load.';
-  END IF;
-  IF public._field_work_load_overdrawn(p_job_id) THEN
-    RAISE EXCEPTION 'FIELD_JOB_CLOSE_LEFTOVER_TOO_LARGE: A tank this job sprayed or carried from has more gallons sprayed plus leftover than it held, or a pass with no carrier rate. Correct the pass acres, rate or leftover.';
-  END IF;
-  -- Sol r8 HIGH 4 (Mason "Block close until filing undone"): a filed blend ticket is already a legal record for this job.
-  IF EXISTS(SELECT 1 FROM public.application_records ar JOIN public.blend_tickets bt ON bt.id=ar.source_id
-        WHERE ar.source_type='blend_ticket' AND bt.job_id=p_job_id) THEN
-    RAISE EXCEPTION 'FIELD_JOB_CLOSE_TICKET_FILED: This job''s blend ticket is already filed as a spray record. Undo that filing before closing.';
-  END IF;
-  IF EXISTS (SELECT 1 FROM public.field_load_jobs lj JOIN public.field_loads l ON l.id=lj.load_id
-      WHERE lj.job_id=p_job_id AND (l.leftover_disposition IS NULL OR l.leftover_recorded_revision_id IS DISTINCT FROM l.current_revision_id)) THEN
-    RAISE EXCEPTION 'FIELD_JOB_CLOSE_LEFTOVER_REQUIRED: Record a leftover disposition for every current load mix.';
-  END IF;
-  SELECT COALESCE(sum(f.applied_acres),0) INTO v_active_total FROM public.job_applied_records r
-    JOIN public.job_applied_record_fields f ON f.application_record_id=r.id
-   WHERE r.job_id=p_job_id AND r.review_decision IS DISTINCT FROM 'removed';
-  IF v_active_total<=0 THEN RAISE EXCEPTION 'FIELD_JOB_CLOSE_ZERO_ACRES: A job with zero sprayed acres must use the unsprayed end action.'; END IF;
-  -- Label maximum (Mason, 2026-12-21, option B): a warning, never a block. Passes over a size's label maximum show in
-  -- get_field_job_usage (label_over, LABEL_RATE_OVER) with an optional office note; a hard gate is a named follow-up.
-END;
-$function$;
-
--- Body of 20270418030000; the acres-left blocker reads the shared test.
 CREATE OR REPLACE FUNCTION public.get_field_job_work(p_job_id uuid)
 RETURNS jsonb LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = public, pg_temp
 AS $function$
@@ -769,7 +600,12 @@ BEGIN
           ELSE COALESCE(jf.acres_to_treat,f.override_acres,f.measured_acres,f.total_acres,0) END AS planned_acres,
         COALESCE((SELECT sum(rf.applied_acres) FROM public.job_applied_records r JOIN public.job_applied_record_fields rf ON rf.application_record_id=r.id
           WHERE r.job_id=v_job.id AND rf.field_id=scope.field_id AND r.review_decision IS DISTINCT FROM 'removed'),0) AS sprayed_acres,
+        -- Close asks again for acres a pass reports left when that pass was saved after the closure; this total follows it.
         COALESCE((SELECT c.acres_closed FROM public.field_job_acre_closures c WHERE c.job_id=v_job.id AND c.field_id=scope.field_id
+            AND NOT EXISTS (SELECT 1 FROM (SELECT rf.acres_left,r.updated_at FROM public.job_applied_records r
+                JOIN public.job_applied_record_fields rf ON rf.application_record_id=r.id
+               WHERE r.job_id=v_job.id AND rf.field_id=scope.field_id AND r.review_decision IS DISTINCT FROM 'removed'
+               ORDER BY r.start_at DESC NULLS LAST,r.id DESC LIMIT 1) latest WHERE latest.acres_left>0 AND latest.updated_at>=c.closed_at)
           ORDER BY c.closed_at DESC,c.id DESC LIMIT 1),0) AS closed_acres,
         COALESCE((SELECT rf.acres_left FROM public.job_applied_records r JOIN public.job_applied_record_fields rf ON rf.application_record_id=r.id
           WHERE r.job_id=v_job.id AND rf.field_id=scope.field_id AND r.review_decision IS DISTINCT FROM 'removed'
@@ -875,7 +711,13 @@ BEGIN
         WHERE r.job_id=v_job.id AND r.review_decision IS DISTINCT FROM 'removed' AND f.applied_acres>0
           AND (f.field_id IS NULL OR NOT EXISTS(SELECT 1 FROM public.job_applied_record_segments s WHERE s.record_field_id=f.id)))
         THEN 'A positive-acre pass needs a field and a load segment.' END),
-      (CASE WHEN public._field_work_acres_open(v_job.id)
+      (CASE WHEN EXISTS(SELECT 1 FROM (
+        SELECT DISTINCT ON (f.field_id) f.field_id,f.acres_left,r.updated_at
+          FROM public.job_applied_records r JOIN public.job_applied_record_fields f ON f.application_record_id=r.id
+         WHERE r.job_id=v_job.id AND r.review_decision IS DISTINCT FROM 'removed' AND f.field_id IS NOT NULL
+         ORDER BY f.field_id,r.start_at DESC NULLS LAST,r.id DESC
+      ) latest WHERE COALESCE(latest.acres_left,0)>
+        COALESCE((SELECT c.acres_closed FROM public.field_job_acre_closures c WHERE c.job_id=v_job.id AND c.field_id=latest.field_id AND c.closed_at>latest.updated_at ORDER BY c.closed_at DESC,c.id DESC LIMIT 1),0))
         THEN 'Reported acres remain open.' END)) AS blockers(msg) WHERE msg IS NOT NULL),'[]'::jsonb) END
   ) INTO v_result;
   RETURN v_result;
@@ -1047,13 +889,14 @@ $function$;
 -- ---------------------------------------------------------------------------------------------------------------
 
 -- A field's name for a recall list: the name it was archived with (none for a live record), today's name after it when that
--- differs, and, when the customer has another field of either name, what Field Setup holds that tells this one apart. When fields
+-- differs, and, when the grower on the record has another field of either name, what Field Setup holds that tells this one apart. When fields
 -- of one name are alike in all of that, each also gets its number in the order they were set up, which a later field never changes.
-CREATE FUNCTION public._field_trace_name(p_field_id uuid, p_archived_name text)
+-- The grower's fields are the ones they own today and the ones on their spray records, so a field that changed owner still counts.
+CREATE FUNCTION public._field_trace_name(p_field_id uuid, p_archived_name text, p_customer_id uuid)
 RETURNS text LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public, pg_temp
 AS $function$
   WITH n AS (
-    SELECT NULLIF(btrim(p_archived_name), '') AS archived, f.id, f.customer_id, btrim(f.field_name) AS today
+    SELECT NULLIF(btrim(p_archived_name), '') AS archived, f.id, btrim(f.field_name) AS today
       FROM (SELECT p_field_id AS id) x LEFT JOIN public.fields f ON f.id = x.id
   ), alike AS (
     SELECT o.id, lower(btrim(o.field_name)) = lower(n.today) AS same_name,
@@ -1063,7 +906,9 @@ AS $function$
              trim_scale(COALESCE(o.override_acres, o.measured_acres, o.total_acres))::text || ' ac field') AS details,
            o.created_at
       FROM n JOIN public.fields o ON o.id = n.id
-        OR (o.customer_id = n.customer_id AND lower(btrim(o.field_name)) IN (lower(n.today), lower(n.archived)))
+        OR (lower(btrim(o.field_name)) IN (lower(n.today), lower(n.archived)) AND (o.customer_id = p_customer_id
+            OR EXISTS (SELECT 1 FROM public.application_records r JOIN public.application_record_fields rf ON rf.application_record_id = r.id
+                        WHERE r.customer_id = p_customer_id AND rf.field_id = o.id)))
   ), numbered AS (
     SELECT a.id, a.details, row_number() OVER w AS number, count(*) OVER (PARTITION BY a.same_name, a.details) AS same
       FROM alike a WINDOW w AS (PARTITION BY a.same_name, a.details ORDER BY a.created_at, a.id)
@@ -1076,7 +921,7 @@ AS $function$
                      CASE WHEN m.same > 1 THEN 'no. ' || m.number || ' in setup order' END) FROM numbered m WHERE m.id = n.id) END), '') || ')', '') END
     FROM n
 $function$;
-REVOKE ALL ON FUNCTION public._field_trace_name(uuid, text) FROM PUBLIC, anon, authenticated, service_role;
+REVOKE ALL ON FUNCTION public._field_trace_name(uuid, text, uuid) FROM PUBLIC, anon, authenticated, service_role;
 
 CREATE OR REPLACE FUNCTION public.get_lot_application_trace(p_lot_number text)
  RETURNS TABLE(application_record_id uuid, record_number text, product_id uuid, product_name text, lot_number text, quantity_from_lot numeric, unit text, application_date date, customer_id uuid, customer_name text, applicator_id uuid, applicator_name text, field_names text, invoice_id uuid, source_receiving_record_id uuid, being_corrected boolean, lot_cleared boolean)
@@ -1115,9 +960,9 @@ BEGIN
     -- when that copy was archived (a record keeps no name when it is filed). A batch job's record (job_applied_record_id) also tells
     -- same-named fields of one customer apart; other records read as before.
     COALESCE(
-      CASE WHEN arl.lot_cleared THEN (SELECT string_agg(public._field_trace_name(o.field_id, o.field_name), ', ' ORDER BY o.sort_order)
+      CASE WHEN arl.lot_cleared THEN (SELECT string_agg(public._field_trace_name(o.field_id, o.field_name, ar.customer_id), ', ' ORDER BY o.sort_order)
          FROM jsonb_to_recordset(arl.old_fields) AS o(field_id uuid, field_name text, sort_order integer)) END,
-      (SELECT string_agg(CASE WHEN ar.job_applied_record_id IS NULL THEN f.field_name ELSE public._field_trace_name(f.id, NULL) END, ', ' ORDER BY arf.sort_order)
+      (SELECT string_agg(CASE WHEN ar.job_applied_record_id IS NULL THEN f.field_name ELSE public._field_trace_name(f.id, NULL, ar.customer_id) END, ', ' ORDER BY arf.sort_order)
          FROM application_record_fields arf
          JOIN fields f ON f.id = arf.field_id
         WHERE NOT arl.lot_cleared AND arf.application_record_id = ar.id),
@@ -1198,10 +1043,9 @@ DO $postflight$
 DECLARE v_names text;
 BEGIN
   SELECT string_agg(x.fn, ', ') INTO v_names FROM (VALUES
-      ('_field_job_billed_plan', false, false), ('_field_work_latest_reports', false, false), ('_field_work_acres_open', false, false),
-      ('_field_trace_name', false, false), ('_field_job_field_acres', false, false), ('_field_job_billable_changed', false, false),
-      ('_field_job_close_checks', false, false), ('_field_job_label_check', false, false),
-      ('correct_field_load', true, false), ('close_field_remaining_acres', true, false), ('get_field_job_work', true, false),
+      ('_field_job_billed_plan', false, false), ('_field_trace_name', false, false), ('_field_job_field_acres', false, false), ('_field_job_billable_changed', false, false),
+      ('_field_job_label_check', false, false),
+      ('correct_field_load', true, false), ('get_field_job_work', true, false),
       ('get_lot_application_trace', true, true), ('save_job', true, true), ('set_application_record_lots', true, true)
     ) AS x(fn, staff, service)
    WHERE (SELECT count(*) FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace AND p.proname = x.fn AND p.prosecdef

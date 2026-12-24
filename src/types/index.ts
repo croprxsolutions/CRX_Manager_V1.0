@@ -4665,8 +4665,6 @@ export interface FieldJobAcreClosure {
   reason: string;
   closed_by: string;
   closed_at: string;
-  /** The field's latest pass when it was closed. NULL: no pass then, or closed before 20270503090000. */
-  settled_report: { record_id: string; applied_acres: number; acres_left: number } | null;
   created_at: string;
   updated_at: string;
 }
@@ -4781,12 +4779,18 @@ export interface FieldJobFieldAcres {
   acres: number;
 }
 
-/** What the bill is split from. The last entry of a correction's acres list; none on one from before 20270503090000. */
+/** What the bill is worked out from. The last entry of a correction's acres list; none on one from before 20270503090000. */
 export interface FieldJobBilledFrom {
   billed_from: {
-    first_spray_day: string | null;
-    /** quantity: null while the office has not decided it. The grower's own products are left out. */
-    payers: { customer_id: string; product_acres: number; application_acres: number; products: { product_id: string; quantity: number | null }[] }[];
+    customer_id: string;
+    /** quantity: null while the office has not decided it. */
+    lines: { kind: 'product' | 'service'; product_id: string | null; customer_supplied: boolean; unit: string | null; quantity: number | null; billed_as: string | null }[];
+    /** paid_by: null when nobody is set to pay. all_acres: every job's acres on that tank. used: null when an amount is unknown. */
+    passes: {
+      acres: number;
+      paid_by: { field_id: string | null; spray_day: string; customer_id: string; product_share: number; application_share: number }[] | null;
+      tanks: { acres: number; all_acres: number; held: { product_id: string; customer_supplied: boolean; used: number | null }[] | null }[] | null;
+    }[];
   };
 }
 

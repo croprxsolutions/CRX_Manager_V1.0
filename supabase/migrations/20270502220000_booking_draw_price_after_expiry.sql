@@ -9,6 +9,9 @@
 --   QUOTE_RESEND_REQUIRED, by a BEFORE INSERT trigger on orders, so every route gets the same rule.
 --   The trigger also fires on an UPDATE of orders.quote_id, and refuses the same way when the row is moved
 --   onto another quote; an update that leaves the row on its quote passes.
+--   The rule is for sent and revised quotes (round 4). Convert accepts the quote before it inserts the
+--   order, so Convert is checked by the same function as a BEFORE UPDATE OF status trigger on quotes, at the
+--   step sent or revised -> accepted.
 --   Sending the quote again while a line still to order differs from today's catalog price is refused with
 --   QUOTE_UPDATE_PRICES_REQUIRED (create_quote_version re-emitted with that one check), so a re-send at the
 --   old prices cannot clear the rule. "Use today's prices", save and send clears it.
@@ -36,11 +39,24 @@
 --   - The order refusal asks for what fixes it: a moved catalog price says "Use today's prices", save and
 --     send again; a price saved after the last send says only send again.
 --
+-- ROUND 4 (Sol r3):
+--   - MED 5: extra quantity at today's price. The screen sends the price the rep saw with the choice
+--     (extra_price = {"choice": "today", "price": "12.00"}); if today's price is no longer that price at
+--     commit the draw is refused with DRAW_EXTRA_PRICE_CHANGED and nothing is ordered. The plain 'today' of
+--     an older screen bills today's price as before. The receipt check comes first, so a replay of a key
+--     returns its stored order whatever the catalog says now.
+--   - MED 10: an accepted quote is not checked. A legacy accepted quote with no order, past its expiry
+--     with a moved price, converts as before this change (it can be neither edited nor sent).
+--   - MED 14: a last sent version with no line ids that cannot tell its lines apart is not a match.
+--   - MED 8: a refusal on a quote whose picked expiry date has passed says to pick a later date, and where.
+--   - MED 13: the postflight and the rollback script pin the four new bodies and both triggers.
+--
 -- NOT CHANGED: the price rule leaves quotes not yet expired and never-sent quotes alone. How much an
 --   over-draw may take, cost, acres, each line's rounding, below-cost approval, the send itself and existing
 --   grants are as they were. No rows change.
 --
--- ROLLBACK: scripts/smoke/booking-draw-after-expiry-reverse.sql (refuses unless these bodies are in place).
+-- ROLLBACK: scripts/smoke/booking-draw-after-expiry-reverse.sql (refuses unless these bodies and triggers are
+--   in place). Roll the app back first: this change's Create order screen reads get_booking_draw_lines.
 -- ORDERING: apply after every older pending migration.
 
 SET LOCAL lock_timeout = '5s';
@@ -213,6 +229,13 @@ REVOKE ALL ON FUNCTION public._booking_draw_tiers(uuid) FROM PUBLIC, anon, authe
 --          price, has not been sent to the grower yet. The order check asks both, this one second, so each
 --          refusal names its own fix: update and re-send, or only re-send (round 3b).
 -- Each booked product's catalog row is held FOR SHARE first, so a price change waits for the caller's transaction.
+-- Round 4 (Sol r3):
+--   - MED 14: a version sent before versions recorded line ids can match a line only by product. When it cannot
+--     say which line was sent at which price (a product on two lines, then or now, or lines added or removed
+--     since), that is not a match, the rule _assert_quote_prices_as_sent uses (20261101100000).
+--   - MED 8: when the quote carries an expiry date the rep picked and that date has passed, the sentence says
+--     so and where to change it, because the send that follows refuses it (QUOTE_EXPIRY_IN_PAST).
+-- It asks nothing about the quote's status: its callers decide which quotes are checked.
 CREATE FUNCTION public._expired_quote_moved_price(p_quote_id uuid, p_as_sent boolean DEFAULT false)
 RETURNS text
 LANGUAGE plpgsql
@@ -223,12 +246,18 @@ DECLARE
   v_line record;
   v_sent jsonb;
   v_sent_has_ids boolean;
+  v_today date := (now() AT TIME ZONE 'America/Chicago')::date;
+  v_pick text := '';
 BEGIN
-  SELECT q.tier, q.expires_at INTO v_quote FROM quotes q WHERE q.id = p_quote_id;
+  SELECT q.tier, q.expires_at, q.chosen_expiry_date INTO v_quote FROM quotes q WHERE q.id = p_quote_id;
   IF NOT FOUND OR v_quote.expires_at IS NULL
-     OR v_quote.expires_at >= (now() AT TIME ZONE 'America/Chicago')::date
+     OR v_quote.expires_at >= v_today
      OR NOT EXISTS (SELECT 1 FROM quote_versions v WHERE v.quote_id = p_quote_id) THEN
     RETURN NULL;
+  END IF;
+  IF v_quote.chosen_expiry_date < v_today THEN
+    v_pick := format(' The expiry date picked for this quote (%s) has passed: under "Expires", pick a later date or the season end before sending it.',
+      to_char(v_quote.chosen_expiry_date, 'Mon DD, YYYY'));
   END IF;
   PERFORM 1 FROM products p
    WHERE p.id IN (SELECT qi.product_id FROM quote_items qi WHERE qi.quote_id = p_quote_id)
@@ -251,8 +280,8 @@ BEGIN
    ORDER BY p.product_name, t.quote_item_id
    LIMIT 1;
   IF FOUND THEN
-    RETURN format('This quote''s prices ended %s and %s is now $%s (quoted $%s).',
-      to_char(v_quote.expires_at, 'Mon DD, YYYY'), v_line.product_name, trim_scale(v_line.today), trim_scale(v_line.quoted));
+    RETURN format('This quote''s prices ended %s and %s is now $%s (quoted $%s).%s',
+      to_char(v_quote.expires_at, 'Mon DD, YYYY'), v_line.product_name, trim_scale(v_line.today), trim_scale(v_line.quoted), v_pick);
   END IF;
   RETURN NULL;
   END IF;
@@ -267,6 +296,15 @@ BEGIN
    CROSS JOIN LATERAL jsonb_array_elements(COALESCE(s.section->'items', '[]'::jsonb)) AS i(item);
   v_sent_has_ids := jsonb_array_length(v_sent) > 0
     AND NOT EXISTS (SELECT 1 FROM jsonb_array_elements(v_sent) AS i(item) WHERE NULLIF(i.item->>'quote_item_id', '') IS NULL);
+  -- No line ids, and the lines cannot be told apart: not a match (Sol r3 MED 14). Only while a line is still to order.
+  IF NOT v_sent_has_ids
+     AND EXISTS (SELECT 1 FROM public._booking_draw_tiers(p_quote_id) t WHERE t.units_left > 0)
+     AND ((SELECT count(*) FROM quote_items qi WHERE qi.quote_id = p_quote_id) <> jsonb_array_length(v_sent)
+          OR EXISTS (SELECT 1 FROM quote_items qi WHERE qi.quote_id = p_quote_id GROUP BY qi.product_id HAVING count(*) > 1)
+          OR EXISTS (SELECT 1 FROM jsonb_array_elements(v_sent) AS i(item) GROUP BY i.item->>'product_id' HAVING count(*) > 1)) THEN
+    RETURN format('This quote''s prices ended %s and the version last sent cannot tell its lines apart, so their prices cannot be checked.%s',
+      to_char(v_quote.expires_at, 'Mon DD, YYYY'), v_pick);
+  END IF;
   SELECT p.product_name
     INTO v_line
     FROM public._booking_draw_tiers(p_quote_id) t
@@ -280,8 +318,8 @@ BEGIN
    ORDER BY p.product_name, t.quote_item_id
    LIMIT 1;
   IF NOT FOUND THEN RETURN NULL; END IF;
-  RETURN format('This quote''s prices ended %s and %s''s price was changed after it was last sent.',
-    to_char(v_quote.expires_at, 'Mon DD, YYYY'), v_line.product_name);
+  RETURN format('This quote''s prices ended %s and %s''s price was changed after it was last sent.%s',
+    to_char(v_quote.expires_at, 'Mon DD, YYYY'), v_line.product_name, v_pick);
 END;
 $helper$;
 REVOKE ALL ON FUNCTION public._expired_quote_moved_price(uuid, boolean) FROM PUBLIC, anon, authenticated, service_role;
@@ -293,6 +331,14 @@ REVOKE ALL ON FUNCTION public._expired_quote_moved_price(uuid, boolean) FROM PUB
 -- SECURITY DEFINER so the check runs for whoever inserts the row: with invoker rights a signed-in user's direct
 -- insert stopped at "permission denied" on the private helper instead of the real answer (Sol r2 MED 15).
 -- It reads only; no API role may call it.
+-- Round 4 (Sol r3 MED 10): the rule is for sent and revised quotes. An accepted quote is one the grower took at
+-- its prices, so an order for it is made as before this change (a legacy accepted quote with no order can still
+-- be converted). Convert accepts the quote before it inserts the order, so the order row alone would see every
+-- converted quote as accepted: the same function is also the trigger on quotes for the step sent or revised ->
+-- accepted, where it reads the quote as it was sent. So:
+--   on orders: checked when the quote is sent or revised (Create order, a direct insert, a row moved onto it);
+--   on quotes: checked when a sent or revised quote becomes accepted (Convert; the last draw, when nothing is
+--              left to order, so it passes).
 CREATE FUNCTION public._orders_refuse_expired_quote_moved_price()
 RETURNS trigger
 LANGUAGE plpgsql
@@ -300,19 +346,29 @@ SECURITY DEFINER
 SET search_path = public, pg_temp
 AS $trigger$
 DECLARE
+  v_quote_id uuid;
   v_moved text;
 BEGIN
-  IF TG_OP = 'UPDATE' AND NEW.quote_id IS NOT DISTINCT FROM OLD.quote_id THEN
-    RETURN NEW;
+  IF TG_TABLE_NAME = 'quotes' THEN
+    -- The trigger's WHEN lets through only sent or revised -> accepted.
+    v_quote_id := NEW.id;
+  ELSE
+    IF TG_OP = 'UPDATE' AND NEW.quote_id IS NOT DISTINCT FROM OLD.quote_id THEN
+      RETURN NEW;
+    END IF;
+    v_quote_id := NEW.quote_id;
+    IF NOT EXISTS (SELECT 1 FROM quotes q WHERE q.id = v_quote_id AND q.status IN ('sent', 'revised')) THEN
+      RETURN NEW;
+    END IF;
   END IF;
   -- A catalog price moved: the quote is updated and sent again.
-  v_moved := public._expired_quote_moved_price(NEW.quote_id);
+  v_moved := public._expired_quote_moved_price(v_quote_id);
   IF v_moved IS NOT NULL THEN
     RAISE EXCEPTION 'QUOTE_RESEND_REQUIRED: % Choose "Use today''s prices", save and send the quote again, then try again.', v_moved
       USING ERRCODE = 'P0001';
   END IF;
   -- A price was saved after the last send: it only needs sending.
-  v_moved := public._expired_quote_moved_price(NEW.quote_id, true);
+  v_moved := public._expired_quote_moved_price(v_quote_id, true);
   IF v_moved IS NOT NULL THEN
     RAISE EXCEPTION 'QUOTE_RESEND_REQUIRED: % Send the quote again, then try again.', v_moved
       USING ERRCODE = 'P0001';
@@ -325,6 +381,12 @@ REVOKE ALL ON FUNCTION public._orders_refuse_expired_quote_moved_price() FROM PU
 CREATE TRIGGER trg_orders_refuse_expired_quote_moved_price
   BEFORE INSERT OR UPDATE OF quote_id ON public.orders
   FOR EACH ROW WHEN (NEW.quote_id IS NOT NULL)
+  EXECUTE FUNCTION public._orders_refuse_expired_quote_moved_price();
+
+-- Convert accepts the quote first and inserts the order second: this is where it is checked (see above).
+CREATE TRIGGER trg_quotes_refuse_accept_expired_moved_price
+  BEFORE UPDATE OF status ON public.quotes
+  FOR EACH ROW WHEN (OLD.status IN ('sent', 'revised') AND NEW.status = 'accepted')
   EXECUTE FUNCTION public._orders_refuse_expired_quote_moved_price();
 
 -- The Create order screen's read of _booking_draw_tiers: what each line has left and what a draw of it bills.
@@ -399,6 +461,8 @@ DECLARE
   v_item_notes text;
   -- T1.2 round 3b: the price of the last line this product's draw took units from.
   v_extra_line_price numeric;
+  -- T1.2 round 4: today's price for extra quantity as the screen showed it, when the request carries it.
+  v_extra_seen numeric;
   v_line_cost numeric;
   v_shortfalls text[] := '{}';
   v_lines jsonb := '[]'::jsonb;
@@ -636,6 +700,23 @@ BEGIN
     -- the request is refused as before. A booking with nothing left is still refused.
     v_extra := 0;
     v_extra_choice := v_draw ->> 'extra_price';
+    -- T1.2 round 4 (Sol r3 MED 5): the screen sends today's price as the rep saw it, in the same field:
+    -- {"choice": "today", "price": "12.00"}. draw_down_quote fingerprints extra_price as text, so the price
+    -- seen is part of the request its receipt is bound to; a replay of the key returns the stored order before
+    -- this line is reached. The plain 'today' of an older screen bills today's price unchecked, as before.
+    v_extra_seen := NULL;
+    IF jsonb_typeof(v_draw -> 'extra_price') = 'object' THEN
+      v_extra_choice := v_draw -> 'extra_price' ->> 'choice';
+      IF v_extra_choice IS DISTINCT FROM 'today'
+         OR NOT COALESCE(pg_input_is_valid(v_draw -> 'extra_price' ->> 'price', 'numeric'), false) THEN
+        RAISE EXCEPTION 'DRAW_EXTRA_PRICE_INVALID: extra_price as an object must be choice today with the price shown';
+      END IF;
+      v_extra_seen := (v_draw -> 'extra_price' ->> 'price')::numeric;
+      -- NaN sorts above every number, so only the upper bound refuses it.
+      IF NOT (v_extra_seen >= 0 AND v_extra_seen < 'Infinity'::numeric) THEN
+        RAISE EXCEPTION 'DRAW_EXTRA_PRICE_INVALID: extra_price as an object must be choice today with the price shown';
+      END IF;
+    END IF;
     IF v_extra_choice IS NOT NULL AND v_extra_choice NOT IN ('today', 'booked') THEN
       RAISE EXCEPTION 'DRAW_EXTRA_PRICE_INVALID: extra_price must be today or booked';
     END IF;
@@ -1647,6 +1728,14 @@ BEGIN
           INTO v_extra_price
           FROM products p WHERE p.id = v_product_id;
       END IF;
+      -- T1.2 round 4 (Sol r3 MED 5): the rep confirmed the extra at the price the screen showed. When
+      -- today's price is no longer that price, nothing is ordered; the screen reads the prices again.
+      IF v_extra_seen IS NOT NULL AND v_extra_price IS DISTINCT FROM v_extra_seen THEN
+        RAISE EXCEPTION 'DRAW_EXTRA_PRICE_CHANGED: Today''s price for % changed to $% since you opened this. Review and create the order again.',
+          COALESCE(v_product_name, 'this product'),
+          CASE WHEN scale(trim_scale(v_extra_price)) > 2 THEN trim_scale(v_extra_price)::text
+               ELSE to_char(v_extra_price, 'FM999999990.00') END;
+      END IF;
       SELECT current_cost INTO v_extra_cost FROM products WHERE id = v_product_id;
       IF v_extra_cost IS NULL THEN
         RAISE EXCEPTION 'COST_BASIS_REQUIRED:%', v_product_id;
@@ -1971,7 +2060,7 @@ BEGIN
       LEFT JOIN pg_proc p ON p.oid = x.oid
      WHERE p.oid IS NULL
         OR (SELECT count(*) FROM pg_proc o WHERE o.pronamespace = 'public'::regnamespace AND o.proname = '_draw_down_quote_below_cost_impl_20260810') <> 1
-        OR md5(replace(p.prosrc, chr(13), '')) IS DISTINCT FROM '139acb79d071f9e9eb21491e80ca2691'
+        OR md5(replace(p.prosrc, chr(13), '')) IS DISTINCT FROM 'eb705578a633963c8c430a61baef7771'
         OR p.proowner <> 'postgres'::regrole OR NOT p.prosecdef
         OR p.proconfig IS DISTINCT FROM ARRAY['search_path=public, pg_temp']::text[]
         OR ARRAY(SELECT DISTINCT CASE WHEN a.grantee = 0 THEN 'PUBLIC' ELSE a.grantee::regrole::text END
@@ -2009,14 +2098,17 @@ BEGIN
         OR p.proconfig IS DISTINCT FROM ARRAY['search_path=public, pg_temp']::text[]
         OR ARRAY(SELECT DISTINCT CASE WHEN a.grantee = 0 THEN 'PUBLIC' ELSE a.grantee::regrole::text END
                    FROM aclexplode(p.proacl) a WHERE a.privilege_type = 'EXECUTE' ORDER BY 1) IS DISTINCT FROM want.execs
-  ) OR NOT EXISTS (SELECT 1 FROM pg_trigger t WHERE t.tgrelid = 'public.orders'::regclass
-                    AND t.tgname = 'trg_orders_refuse_expired_quote_moved_price' AND t.tgenabled = 'O'
+  )
+     -- The four bodies and the two triggers exactly as written here: the rollback script pins the same.
+     OR md5(replace((SELECT prosrc FROM pg_proc WHERE oid = to_regprocedure('public._booking_draw_tiers(uuid)')), chr(13), '')) IS DISTINCT FROM '8b52737e110b1ea0ab59a19e92fa3226' OR md5(replace((SELECT prosrc FROM pg_proc WHERE oid = to_regprocedure('public._expired_quote_moved_price(uuid,boolean)')), chr(13), '')) IS DISTINCT FROM '768546bccab25aab5e3e5cf8f24c8fbe' OR md5(replace((SELECT prosrc FROM pg_proc WHERE oid = to_regprocedure('public._orders_refuse_expired_quote_moved_price()')), chr(13), '')) IS DISTINCT FROM 'befb89a12e2dd5ff77b8239df59013c2' OR md5(replace((SELECT prosrc FROM pg_proc WHERE oid = to_regprocedure('public.get_booking_draw_lines(uuid)')), chr(13), '')) IS DISTINCT FROM '68d66c81af5b89ee9f97164fc269186b'
+     OR NOT EXISTS (SELECT 1 FROM pg_trigger t WHERE t.tgrelid = 'public.orders'::regclass AND t.tgname = 'trg_orders_refuse_expired_quote_moved_price'
+                    AND NOT t.tgisinternal AND t.tgenabled = 'O'
                     AND t.tgfoid = to_regprocedure('public._orders_refuse_expired_quote_moved_price()')
-                    -- row-level, BEFORE, INSERT OR UPDATE, and the UPDATE is OF quote_id only
-                    AND t.tgtype = 23
-                    AND t.tgattr::text = (SELECT a.attnum::text FROM pg_attribute a
-                                           WHERE a.attrelid = 'public.orders'::regclass AND a.attname = 'quote_id')) THEN
-    RAISE EXCEPTION 'BOOKING_DRAW_AFTER_EXPIRY_POSTFLIGHT: the price check, the per-line read or the trigger is not as written';
+                    AND pg_get_triggerdef(t.oid) LIKE '%BEFORE INSERT OR UPDATE OF quote_id ON public.orders FOR EACH ROW WHEN ((new.quote_id IS NOT NULL)) EXECUTE FUNCTION %_orders_refuse_expired_quote_moved_price()') OR NOT EXISTS (SELECT 1 FROM pg_trigger t WHERE t.tgrelid = 'public.quotes'::regclass AND t.tgname = 'trg_quotes_refuse_accept_expired_moved_price'
+                    AND NOT t.tgisinternal AND t.tgenabled = 'O'
+                    AND t.tgfoid = to_regprocedure('public._orders_refuse_expired_quote_moved_price()')
+                    AND pg_get_triggerdef(t.oid) LIKE '%BEFORE UPDATE OF status ON public.quotes FOR EACH ROW WHEN (((old.status = ANY (ARRAY[''sent''::text, ''revised''::text])) AND (new.status = ''accepted''::text))) EXECUTE FUNCTION %_orders_refuse_expired_quote_moved_price()') THEN
+    RAISE EXCEPTION 'BOOKING_DRAW_AFTER_EXPIRY_POSTFLIGHT: the price check, the per-line read or a trigger is not as written';
   END IF;
 END
 $postflight$;

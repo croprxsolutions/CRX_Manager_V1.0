@@ -1035,8 +1035,13 @@ describe('M9 refund and returned-check refusals', () => {
     expect(sanitizeError({ message: 'QUOTE_FIRST_SEND_NOT_READY: "Atra\u202Ezine\n4L" in "Pre-plant" has a rate but no acres. Nothing was sent.' }))
       .toBe('"Atrazine 4L" in "Pre-plant" has a rate but no acres. Nothing was sent.');
   });
-  it('keeps the passed-expiry send refusal', () => {
+  // Sol r3 MED 8: the send refuses a picked expiry date that has passed; the screen says where to change it.
+  it('keeps the passed-expiry send refusal and says where to pick the new date', () => {
     expect(sanitizeError({ message: 'QUOTE_EXPIRY_IN_PAST: quote Q-2027-0042 expires on 2026-12-01, which has passed; pick a later date or season end' }))
-      .toBe('Quote Q-2027-0042 expires on 2026-12-01, which has passed; pick a later date or season end');
+      .toBe('Quote Q-2027-0042 expires on 2026-12-01, which has passed; pick a later date or season end under "Expires" on the quote, save, then send it again.');
+  });
+  it('shows the draw\'s changed-price refusal as the database wrote it (Sol r3 MED 5)', () => {
+    expect(sanitizeError({ message: "DRAW_EXTRA_PRICE_CHANGED: Today's price for Atrazine 4L changed to $15.00 since you opened this. Review and create the order again." }))
+      .toBe("Today's price for Atrazine 4L changed to $15.00 since you opened this. Review and create the order again.");
   });
 });

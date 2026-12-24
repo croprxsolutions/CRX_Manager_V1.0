@@ -511,10 +511,26 @@ function priceRaise(
   return toCents > fromCents ? { fromCents, toCents } : null;
 }
 
-type DrawRequestLine = { product_id: string; quantity: number; extra_price?: 'today' | 'booked' };
+// Extra quantity at today's price carries the price the rep saw: the database refuses the order when today's price
+// is no longer that price (Sol r3 MED 5). A plain 'today' is a note kept by an earlier version of this screen.
+type DrawRequestLine = { product_id: string; quantity: number; extra_price?: 'today' | 'booked' | { choice: 'today'; price: string } };
 const isDrawRequest = (request: unknown): request is DrawRequestLine[] => Array.isArray(request)
   && request.every((line) => typeof line?.product_id === 'string' && Number.isFinite(line.quantity) && line.quantity > 0
-    && (line.extra_price === undefined || line.extra_price === 'today' || line.extra_price === 'booked'));
+    && (line.extra_price === undefined || line.extra_price === 'today' || line.extra_price === 'booked'
+      || (line.extra_price?.choice === 'today' && typeof line.extra_price.price === 'string')));
+
+/**
+ * One product of a draw request. The price choice is sent only for a quantity over what is left, so every other
+ * draw is the same request as before. Today's price goes with the price in the picker's "Today's price" choice, as
+ * the catalog read sent it.
+ */
+const drawRequestLine = (d: DrawRow & { quantity: number }): DrawRequestLine => ({
+  product_id: d.product_id,
+  quantity: d.quantity,
+  ...(d.quantity > d.remaining ? {
+    extra_price: d.extraPrice === 'today' && d.todayPrice != null ? { choice: 'today' as const, price: String(d.todayPrice) } : d.extraPrice,
+  } : {}),
+});
 
 const isRowVersionNote = (request: unknown): request is number => Number.isSafeInteger(request) && (request as number) > 0;
 
@@ -641,9 +657,12 @@ async function readTodayPrices(productIds: (string | null)[]): Promise<Map<strin
   return new Map((data || []).map((p) => [p.id, p]));
 }
 
-/** The rep's ticks and quantities to bring back on reopen: after a re-send refusal on the same quote (Luna r1 MED 6). */
-const keptDrawPick = (refused: boolean, sameQuote: boolean, rows: DrawRow[]) =>
-  new Map(refused && sameQuote ? rows.map((r) => [r.product_id, r]) : []);
+/**
+ * The rep's ticks and quantities to bring back on reopen, on the same quote: only when the rep asked for it with
+ * "Re-send the quote first", or the picker reloads itself for a changed price (Luna r1 MED 6, Sol r3 LOW 15).
+ */
+const keptDrawPick = (keep: boolean, sameQuote: boolean, rows: DrawRow[]) =>
+  new Map(keep && sameQuote ? rows.map((r) => [r.product_id, r]) : []);
 
 /** Today's catalog price for the tier, or null when the product states none (nothing to update to). */
 function todayTierPrice(product: Product | undefined, fresh: Partial<Product> | undefined, tier: number): number | null {
@@ -675,7 +694,8 @@ function buildPickerRows(p: {
   [...drawLines].sort((a, b) => a.draw_position - b.draw_position).forEach((l) => {
     const line: DrawLine = {
       level: l.level === 'firm' || l.level === 'maybe' ? l.level : null,
-      price: Number(l.price), unitsLeft: Number(l.units_left), priorUnits: Number(l.prior_units), priorMoney: Number(l.prior_money),
+      // The quantities and dollars exactly as the database sent them: the picker never rounds them (Sol r3 MED 3).
+      price: Number(l.price), unitsLeft: l.units_left, priorUnits: l.prior_units, priorMoney: l.prior_money,
     };
     byProduct.set(l.product_id, [...(byProduct.get(l.product_id) ?? []), line]);
   });
@@ -850,8 +870,13 @@ function QuoteBuilder() {
   // T1.2: a refusal shown in the picker (prices changed since sending), with the picker kept as it was. The
   // database refuses for the quote, whatever is ticked, so it stays until the picker is opened again (a fresh read).
   const [drawRefusal, setDrawRefusal] = useState<string | null>(null);
-  // "Re-send the quote first" from the screen's own price check keeps the rep's ticks for the next open (Sol r1 MED 8).
+  // "Re-send the quote first" keeps the rep's ticks for the next open (Sol r1 MED 8); nothing else does.
   const keepDrawPickRef = useRef(false);
+  // One number per opening of the picker. A draw closes the picker and opens its order only while the picker it was
+  // sent from is still the latest one (Sol r3 MED 7).
+  const drawPickerRunRef = useRef(0);
+  // Sol r3 HIGH 1: the quote whose version was recorded as sent while its email did not go. Stays until an email goes.
+  const [sentNotEmailedFor, setSentNotEmailedFor] = useState<string | null>(null);
   const currentQuoteIdRef = useRef<string | undefined>(undefined);
   // Unlike the dialog's open/closed state, this latch survives "Keep Editing".
   // Only a complete, stable Quote reload may clear it.
@@ -2602,6 +2627,9 @@ function QuoteBuilder() {
     })));
   };
 
+  const todaysPricesRunRef = useRef(0);
+  const latestSectionsRef = useLatestRef(sections);
+  const latestTierRef = useLatestRef(tier);
   // "Use today's prices" for the whole quote (Mason, 2026-10-14): every line, manual prices included, takes today's
   // tier price, read from the catalog now, as the Create order picker reads it (Sol r2 MED 12). A line whose
   // product states no catalog price for the tier keeps its price: there is nothing to update it to (Sol r2 MED 13).
@@ -2612,15 +2640,20 @@ function QuoteBuilder() {
       return;
     }
     const forQuote = id;
+    const run = (todaysPricesRunRef.current += 1);
     let fresh: Map<string, Partial<Product>>;
     try {
       fresh = await readTodayPrices(sections.flatMap((sec) => sec.items.map((item) => item.product_id)));
     } catch (error: unknown) {
+      if (run !== todaysPricesRunRef.current) return;
       Sentry.captureException(error, { tags: { source: 'fetch', action: 'read_todays_prices' } });
       toast('error', "Today's prices could not be read, so nothing changed. Try again.");
       return;
     }
-    if (currentQuoteIdRef.current !== forQuote) return;
+    // The reply is for the lines and tier it was asked for. A later request, or any change to the lines or the tier
+    // while it was out, makes it stale: it is dropped and the rep's newer entry stands (Sol r3 MED 4).
+    if (currentQuoteIdRef.current !== forQuote || run !== todaysPricesRunRef.current
+        || latestSectionsRef.current !== sections || latestTierRef.current !== tier) return;
     setProducts((prev) => prev.map((product) => (fresh.has(product.id) ? { ...product, ...fresh.get(product.id) } : product)));
     const todayProduct = (item: LocalItem) => {
       const product = item.product || products.find((pr) => pr.id === item.product_id);
@@ -4486,6 +4519,10 @@ function QuoteBuilder() {
       toast('warning', `Quote ${quoteNumber} was NOT emailed. Reopen it and send again.`);
       return false;
     };
+    // Set once create_quote_version has recorded this send, cleared when the email goes: a send that stops in
+    // between leaves the lasting "recorded as sent, but the email did NOT go" message (Sol r3 HIGH 1).
+    let versionRecorded = false;
+    let emailed = false;
     try {
       // KI-193: a draft never sent is saved first, as Mark presented does, so it goes out at today's tier price and
       // passes Save's line checks. A save that priced a line differently from the screen stops here and asks for a
@@ -4524,8 +4561,13 @@ function QuoteBuilder() {
         p_idempotency_key: freezeAttempt.key,
         p_expected_row_version: freezeAttempt.expectedRowVersion,
       });
+      if (freezeErr) {
+        if (!emailMayContinue()) return;
+        throw freezeErr;
+      }
+      // The version is recorded: the quote is Sent with a new expiry, whatever happens to the email from here.
+      versionRecorded = true;
       if (!emailMayContinue()) return;
-      if (freezeErr) throw freezeErr;
       const freezeResult = freezeVer;
       setStatus('sent');
       clearSentExpiry(quoteId);
@@ -4589,6 +4631,7 @@ function QuoteBuilder() {
         idempotency_key: idemKey,
         attachments: [{ filename: `Quote-${quoteNumber}.pdf`, content: base64 }],
       });
+      emailed = true;
       emailQuoteIdem.resetKeyFor(emailingFor);
       // Codex round-8 P2: reset the version idem key only now that the whole send
       // succeeded — a failure before this point keeps the key so a retry replays the
@@ -4626,10 +4669,28 @@ function QuoteBuilder() {
         toast('error', sanitizeError(err));
       }
     } finally {
+      if (emailed) setSentNotEmailedFor((current) => (current === emailingFor ? null : current));
+      else if (versionRecorded) setSentNotEmailedFor(emailingFor);
       emailingQuoteIdsRef.current.delete(emailingFor);
       setEmailingQuoteIds(new Set(emailingQuoteIdsRef.current));
     }
   };
+
+  // Sol r3 HIGH 1: shown on the page and in Preview & send until an email for this quote goes.
+  const emailNotSentNotice = (retry: boolean) => (quoteId !== null && sentNotEmailedFor === quoteId ? (
+    <div role="alert" className="flex flex-col gap-2 rounded-lg border border-red-200 bg-red-50 px-3.5 py-2.5 text-sm text-red-800 sm:flex-row sm:items-center sm:justify-between">
+      <p>
+        This quote is recorded as sent, but the email did NOT go: {selectedCustomer?.email || 'the grower'} has not received this version.
+        {retry ? ' Email it again.' : ' Use Email to grower to send it again.'}
+      </p>
+      {retry && (
+        <Button variant="secondary" size="sm" showChevron={false} onClick={() => withLevelReminder('Email', () => { void handleEmailToGrower(); })}
+          disabled={emailingGrower || emailBlockedReason !== null || markingPresented} className="min-h-11 shrink-0 md:min-h-10">
+          {emailingGrower ? 'Sending…' : 'Email it again'}
+        </Button>
+      )}
+    </div>
+  ) : null);
 
   // Hand-set prices are named before Mark as presented saves.
   const confirmPresentPrices = async () => priceLocked || confirmManualPrices('Keep prices and mark as presented');
@@ -4997,6 +5058,8 @@ function QuoteBuilder() {
   // T1.2 (D16): the quoted prices hold until the quote's expiry date, that day included (Chicago date).
   const drawExpiresAt = drawSnapshot && drawSnapshot.quoteId === id ? drawSnapshot.expiresAt : null;
   const drawExpired = !!drawExpiresAt && drawExpiresAt.slice(0, 10) < todayInBusinessTz();
+  // Sol r3 MED 8: the send refuses a picked expiry date that has passed (QUOTE_EXPIRY_IN_PAST), so say it beforehand.
+  const pickedExpiryPassed = !!chosenExpiryDate && chosenExpiryDate.slice(0, 10) < todayInBusinessTz();
   // Mason, 2026-10-14: a moved price is re-sent before it is billed, so the picker stops before the server would.
   const drawPriceMoved = drawExpired && !drawLoading && drawRows.some(priceMoved);
   const drawExpiryDate = drawExpiresAt
@@ -5015,8 +5078,10 @@ function QuoteBuilder() {
     }
     let loaded = false;
     // After "Re-send the quote first", the rep's ticks and quantities come back with the fresh balance (Luna r1 MED 6).
-    const kept = keptDrawPick(!!drawRefusal || keepDrawPickRef.current, drawSnapshot?.quoteId === id, drawRows);
+    // Cancel after a refusal does not keep them (Sol r3 LOW 15).
+    const kept = keptDrawPick(keepDrawPickRef.current, drawSnapshot?.quoteId === id, drawRows);
     keepDrawPickRef.current = false;
+    drawPickerRunRef.current += 1;
     setPendingDraw(loadPendingRetry(drawPendingName, isDrawRequest));
     setDrawSnapshot(null);
     setDrawRefusal(null);
@@ -5033,7 +5098,10 @@ function QuoteBuilder() {
       // What each booked line has left and has already billed, worked out by the database exactly as a draw bills
       // it (get_booking_draw_lines): job reservations, voided and cancelled orders are already in it, so the
       // picker's balance and totals are the server's own (Sol r2 HIGH 4).
-      const linesRes = await supabase.rpc('get_booking_draw_lines', { p_quote_id: id });
+      // Read page by page past the 1,000-row cap, as the builder reads its lines: a failed or changing read fails
+      // whole, so the picker never opens on part of a booking (Sol r3 MED 11).
+      const linesRes = await fetchAllRows<BookingDrawLineRow>((from, to) => pageWithList(
+        supabase.rpc('get_booking_draw_lines', { p_quote_id: id }, { count: 'exact' }).order('draw_position').range(from, to)));
       if (linesRes.error) throw linesRes.error;
       const drawLines = assertRpcResult<BookingDrawLineRow[]>(linesRes.data, 'get_booking_draw_lines');
       // Today's price is read now, not from the page's product list: the order is made at the catalog price of the
@@ -5107,16 +5175,29 @@ function QuoteBuilder() {
   // server returns the order it already made or makes it once (S14).
   // Phase 3.3: credit limit check after an order is made — warn (not block) if exceeded. Convert and Create order
   // both run it (Sol r1 MED 13).
-  const warnCreditAfterOrder = async (stillWanted: () => boolean = () => true) => {
+  // Sol r3 MED 5: today's price moved since the picker read it. The database names the product and the new price,
+  // and nothing was ordered. The picker the draw came from reads the prices again, with the rep's ticks and
+  // quantities kept.
+  const showChangedExtraPrice = async (error: unknown, fromThisPicker: boolean) => {
+    toast('error', rpcCodeDetail(error, RpcErrorCodes.DRAW_EXTRA_PRICE_CHANGED)
+      || "Today's price changed since you opened this. Nothing was ordered. Review and create the order again.");
+    if (!fromThisPicker) return;
+    keepDrawPickRef.current = true;
+    await openDrawDownModal();
+  };
+
+  // The notice to the admins belongs to the order, which is made: it goes whether or not the rep is still on the
+  // quote. Only the warning on screen is for the screen the order was made from (Sol r3 MED 6).
+  const warnCreditAfterOrder = async (stillOnScreen: () => boolean = () => true) => {
     if (!customerId) return;
     try {
       const { data: creditCheck } = await supabase.rpc('check_customer_credit_limit', {
         p_customer_id: customerId,
       });
       const cl = assertRpcResult<{ exceeded?: boolean; farm_name?: string; outstanding_ar?: number; credit_limit?: number } | null>(creditCheck, 'check_customer_credit_limit');
-      if (cl && cl.exceeded && stillWanted()) {
+      if (cl && cl.exceeded) {
         const fmtCl = (n: number) => new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD', maximumFractionDigits: 0 }).format(n);
-        toast('warning', `Credit limit warning: ${selectedCustomer?.farm_name || 'Customer'} outstanding AR ${fmtCl(cl.outstanding_ar ?? 0)} exceeds limit ${fmtCl(cl.credit_limit ?? 0)}`);
+        if (stillOnScreen()) toast('warning', `Credit limit warning: ${selectedCustomer?.farm_name || 'Customer'} outstanding AR ${fmtCl(cl.outstanding_ar ?? 0)} exceeds limit ${fmtCl(cl.credit_limit ?? 0)}`);
         notifyCreditLimitExceeded(selectedCustomer?.farm_name || 'Customer', cl.outstanding_ar ?? 0, cl.credit_limit ?? 0, customerId);
       }
     } catch {
@@ -5127,6 +5208,7 @@ function QuoteBuilder() {
   const handleDrawDown = async (resume?: PendingRetry<DrawRequestLine[]>) => {
     if (!id) return;
     const drawQuoteId = id;
+    const drawPickerRun = drawPickerRunRef.current;
     let drawPayload: DrawRequestLine[];
     if (resume) {
       drawPayload = resume.request;
@@ -5145,13 +5227,7 @@ function QuoteBuilder() {
         toast('error', `${closed.product_name}: nothing left on this booking`);
         return;
       }
-      // The price choice is sent only for a quantity over what is left, so every other draw
-      // is the same request as before.
-      drawPayload = draws.map((d) => ({
-        product_id: d.product_id,
-        quantity: d.quantity,
-        ...(d.quantity > d.remaining ? { extra_price: d.extraPrice } : {}),
-      }));
+      drawPayload = draws.map(drawRequestLine);
     }
     setDrawing(true);
     // One key per quote: the server binds this key to its request, so edited details after a lost reply are refused with the committed result (a re-entered quantity can newly exceed what is left).
@@ -5216,9 +5292,9 @@ function QuoteBuilder() {
       drawDownIdem.resetKeyFor(drawScope);
       clearDrawNotes(drawKey);
       // The order is made. From here the page acts on its own state (the kept-draw note on screen, the credit
-      // check, closing the picker, opening the order) only while it still shows the quote the draw was for
-      // (Sol r2 MED 9).
-      const onDrawQuote = () => currentQuoteIdRef.current === drawQuoteId;
+      // warning, closing the picker, opening the order) only while it still shows the quote the draw was for
+      // (Sol r2 MED 9) and no picker has been opened since the one this draw was sent from (Sol r3 MED 7).
+      const onDrawQuote = () => currentQuoteIdRef.current === drawQuoteId && drawPickerRunRef.current === drawPickerRun;
       if (onDrawQuote()) setPendingDraw(null);
       const sentProducts = drawPayload.length;
       toast('success', `Order ${result.order_number || ''} created: ${sentProducts} ${sentProducts === 1 ? 'product' : 'products'}.`
@@ -5240,7 +5316,7 @@ function QuoteBuilder() {
       // Same alerts as Convert (Sol r1 MED 13): the large-order alert for each order made, then the credit check.
       void notifyLargeDrawOrders([result.order_id!, result.extra_order_id].filter((orderId): orderId is string => !!orderId),
         selectedCustomer?.farm_name || 'customer');
-      if (onDrawQuote()) await warnCreditAfterOrder(onDrawQuote);
+      await warnCreditAfterOrder(onDrawQuote);
       if (onDrawQuote()) {
         setIsDirty(false);
         setShowDrawModal(false);
@@ -5258,7 +5334,9 @@ function QuoteBuilder() {
       }
       // QUOTE_RESEND_REQUIRED comes after the receipt check (draw_down_quote replays a committed key first), so no
       // order exists under this key even after a lost reply: forget the kept draw (Sol r1 MED 11).
-      if (hasRpcCode(error, RpcErrorCodes.QUOTE_RESEND_REQUIRED) && currentQuoteIdRef.current === drawQuoteId) {
+      // DRAW_EXTRA_PRICE_CHANGED comes at the same point: nothing was made under this key either (Sol r3 MED 5).
+      if ((hasRpcCode(error, RpcErrorCodes.QUOTE_RESEND_REQUIRED) || hasRpcCode(error, RpcErrorCodes.DRAW_EXTRA_PRICE_CHANGED))
+          && currentQuoteIdRef.current === drawQuoteId) {
         clearDrawNotes(drawKey);
         setPendingDraw(null);
       }
@@ -5365,6 +5443,8 @@ function QuoteBuilder() {
       } else if (hasRpcCode(error, RpcErrorCodes.QUOTE_RESEND_REQUIRED)) {
         // Shown in the picker, which keeps the rep's ticks and quantities; only on the quote it was sent for.
         if (currentQuoteIdRef.current === drawQuoteId) setDrawRefusal(resendRequiredMessage(error));
+      } else if (hasRpcCode(error, RpcErrorCodes.DRAW_EXTRA_PRICE_CHANGED)) {
+        await showChangedExtraPrice(error, currentQuoteIdRef.current === drawQuoteId && drawPickerRunRef.current === drawPickerRun);
       } else if (hasRpcCode(error, RpcErrorCodes.BOOKED_PRICE_REQUIRED)) {
         // Server message names the product and says what to fix — surface as-is.
         toast('error', errMsg);
@@ -6292,6 +6372,8 @@ function QuoteBuilder() {
         <GuardrailBanner warning={staleWarning} onDismiss={dismissStaleWarning} />
       )}
 
+      {emailNotSentNotice(true)}
+
       {draftEditLocked && (
         <Notice tone="warn" icon={<Lock className="h-4.5 w-4.5" aria-hidden="true" />}>
           <span>{DRAFT_EDIT_PERMISSION_MESSAGE} You can still use available job actions.</span>
@@ -6468,7 +6550,9 @@ function QuoteBuilder() {
                 value={chosenExpiryDate}
                 minValue={todayInBusinessTz()}
                 onChange={(v) => { pickedBeforeValidDaysRef.current = false; setChosenExpiryDate(v || seasonEnd); }}
-                helper={status !== 'draft' && 'A change applies when the quote is sent again.'}
+                helper={pickedExpiryPassed
+                  ? <span className="text-red-600">This date has passed, so the quote cannot be sent. Pick a later date or the season end, then save.</span>
+                  : status !== 'draft' && 'A change applies when the quote is sent again.'}
                 disabled={editLocked}
               />
             )}
@@ -7994,6 +8078,7 @@ function QuoteBuilder() {
                 {saveProblemList}
               </div>
             )}
+            {emailNotSentNotice(false)}
             <Button
               variant={previewNeedsSave ? 'secondary' : 'primary'}
               icon={<Send className="w-4 h-4" />}
@@ -8108,7 +8193,7 @@ function QuoteBuilder() {
             {drawRefusal && (
               <div role="alert" className="bg-red-50 border border-red-200 rounded-lg p-3 text-red-800 text-sm">
                 <p className="font-medium">Prices changed since this quote was sent: re-send the quote first.</p>
-                <p>No order was made. {drawRefusal} Your ticks and quantities are kept for when you come back.</p>
+                <p>No order was made. {drawRefusal} Choose "Re-send the quote first" to keep your ticks and quantities for when you come back.</p>
               </div>
             )}
             {drawExpired && !drawLoading && (
@@ -8116,6 +8201,7 @@ function QuoteBuilder() {
                 className={drawPriceMoved ? 'bg-red-50 border border-red-200 rounded-lg p-3 text-red-800 text-sm' : 'bg-amber-50 border border-amber-200 rounded-lg p-3 text-amber-800 text-sm'}>
                 This quote's prices ended {drawExpiryDate}. Lines are ordered at their quoted prices while those still match today's.
                 {drawPriceMoved && ' A price on this quote has changed since: choose "Use today\'s prices", save and send the quote again before ordering from it.'}
+                {drawPriceMoved && pickedExpiryPassed && ' The expiry date picked for this quote has passed: under "Expires", pick a later date or the season end before sending it.'}
               </div>
             )}
             <p className="text-sm text-secondary">

@@ -1,20 +1,29 @@
--- Rollback of 20270502220000_booking_draw_price_after_expiry.sql: drops the after-expiry price check, its
--- trigger, the per-line read (_booking_draw_tiers) and the screen's read of it (get_booking_draw_lines), and
+-- Rollback of 20270502220000_booking_draw_price_after_expiry.sql: drops the after-expiry price check, its two
+-- triggers, the per-line read (_booking_draw_tiers) and the screen's read of it (get_booking_draw_lines), and
 -- restores the draw and send bodies of 20270501100000 and 20270429180100 (the draw takes page order again).
 -- No row is touched. Run as one transaction.
+-- It refuses unless every body it replaces or drops, and both triggers, are the ones that migration created
+-- (Sol r3 MED 13): a later fix made in place to any of them is never dropped by this script.
+-- Roll the app back first: the Create order screen of this change reads get_booking_draw_lines.
 DO $guard$
 BEGIN
-  IF md5(replace((SELECT prosrc FROM pg_proc WHERE oid = to_regprocedure('public._draw_down_quote_below_cost_impl_20260810(uuid,jsonb,uuid,text)')), chr(13), '')) IS DISTINCT FROM '139acb79d071f9e9eb21491e80ca2691'
+  IF md5(replace((SELECT prosrc FROM pg_proc WHERE oid = to_regprocedure('public._draw_down_quote_below_cost_impl_20260810(uuid,jsonb,uuid,text)')), chr(13), '')) IS DISTINCT FROM 'eb705578a633963c8c430a61baef7771'
      OR md5(replace((SELECT prosrc FROM pg_proc WHERE oid = to_regprocedure('public.create_quote_version(uuid,uuid,text,text,bigint)')), chr(13), '')) IS DISTINCT FROM '2d5cabfbc51ec2dbae8dffc05ef7fc20'
-     OR to_regprocedure('public._expired_quote_moved_price(uuid,boolean)') IS NULL
-     OR to_regprocedure('public._booking_draw_tiers(uuid)') IS NULL
-     OR to_regprocedure('public.get_booking_draw_lines(uuid)') IS NULL THEN
-    RAISE EXCEPTION 'BOOKING_DRAW_AFTER_EXPIRY_REVERSE: the bodies are not the ones this rollback undoes';
+     OR md5(replace((SELECT prosrc FROM pg_proc WHERE oid = to_regprocedure('public._booking_draw_tiers(uuid)')), chr(13), '')) IS DISTINCT FROM '8b52737e110b1ea0ab59a19e92fa3226' OR md5(replace((SELECT prosrc FROM pg_proc WHERE oid = to_regprocedure('public._expired_quote_moved_price(uuid,boolean)')), chr(13), '')) IS DISTINCT FROM '768546bccab25aab5e3e5cf8f24c8fbe' OR md5(replace((SELECT prosrc FROM pg_proc WHERE oid = to_regprocedure('public._orders_refuse_expired_quote_moved_price()')), chr(13), '')) IS DISTINCT FROM 'befb89a12e2dd5ff77b8239df59013c2' OR md5(replace((SELECT prosrc FROM pg_proc WHERE oid = to_regprocedure('public.get_booking_draw_lines(uuid)')), chr(13), '')) IS DISTINCT FROM '68d66c81af5b89ee9f97164fc269186b'
+     OR NOT EXISTS (SELECT 1 FROM pg_trigger t WHERE t.tgrelid = 'public.orders'::regclass AND t.tgname = 'trg_orders_refuse_expired_quote_moved_price'
+                    AND NOT t.tgisinternal AND t.tgenabled = 'O'
+                    AND t.tgfoid = to_regprocedure('public._orders_refuse_expired_quote_moved_price()')
+                    AND pg_get_triggerdef(t.oid) LIKE '%BEFORE INSERT OR UPDATE OF quote_id ON public.orders FOR EACH ROW WHEN ((new.quote_id IS NOT NULL)) EXECUTE FUNCTION %_orders_refuse_expired_quote_moved_price()') OR NOT EXISTS (SELECT 1 FROM pg_trigger t WHERE t.tgrelid = 'public.quotes'::regclass AND t.tgname = 'trg_quotes_refuse_accept_expired_moved_price'
+                    AND NOT t.tgisinternal AND t.tgenabled = 'O'
+                    AND t.tgfoid = to_regprocedure('public._orders_refuse_expired_quote_moved_price()')
+                    AND pg_get_triggerdef(t.oid) LIKE '%BEFORE UPDATE OF status ON public.quotes FOR EACH ROW WHEN (((old.status = ANY (ARRAY[''sent''::text, ''revised''::text])) AND (new.status = ''accepted''::text))) EXECUTE FUNCTION %_orders_refuse_expired_quote_moved_price()') THEN
+    RAISE EXCEPTION 'BOOKING_DRAW_AFTER_EXPIRY_REVERSE: the bodies or triggers are not the ones this rollback undoes';
   END IF;
 END
 $guard$;
 
 DROP TRIGGER trg_orders_refuse_expired_quote_moved_price ON public.orders;
+DROP TRIGGER trg_quotes_refuse_accept_expired_moved_price ON public.quotes;
 DROP FUNCTION public._orders_refuse_expired_quote_moved_price();
 DROP FUNCTION public.get_booking_draw_lines(uuid);
 
@@ -1560,8 +1569,10 @@ BEGIN
      OR md5(replace((SELECT prosrc FROM pg_proc WHERE oid = to_regprocedure('public.create_quote_version(uuid,uuid,text,text,bigint)')), chr(13), '')) IS DISTINCT FROM '8fbcf91c63dbc4b49a9e11dd9d99e363'
      OR EXISTS (SELECT 1 FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace
                  AND p.proname IN ('_expired_quote_moved_price', '_orders_refuse_expired_quote_moved_price',
-                                   '_booking_draw_tiers', 'get_booking_draw_lines')) THEN
-    RAISE EXCEPTION 'BOOKING_DRAW_AFTER_EXPIRY_REVERSE: the restored bodies do not match, or a dropped function is still there';
+                                   '_booking_draw_tiers', 'get_booking_draw_lines'))
+     OR EXISTS (SELECT 1 FROM pg_trigger t WHERE t.tgname IN ('trg_orders_refuse_expired_quote_moved_price',
+                                                             'trg_quotes_refuse_accept_expired_moved_price')) THEN
+    RAISE EXCEPTION 'BOOKING_DRAW_AFTER_EXPIRY_REVERSE: the restored bodies do not match, or a dropped function or trigger is still there';
   END IF;
 END
 $after$;

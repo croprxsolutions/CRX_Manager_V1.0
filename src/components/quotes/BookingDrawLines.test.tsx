@@ -9,7 +9,7 @@ const line = (unitsLeft: number, price: number, level: DrawLine['level'], priorU
   ({ unitsLeft, price, level, priorUnits, priorMoney });
 const row = (id: string, name: string, lines: DrawLine[], todayPrice: number | null = 99): DrawRow => buildDrawRow({
   product_id: id, product_name: name, unit: 'gal', lines,
-  booked: lines.reduce((s, l) => s + l.unitsLeft + l.priorUnits, 0), todayPrice,
+  booked: lines.reduce((s, l) => s + Number(l.unitsLeft) + Number(l.priorUnits), 0), todayPrice,
 });
 const ROWS = [
   row('a', 'Atrazine 4L', [line(60, 5.2, 'firm'), line(40, 5.2, 'maybe')]),
@@ -135,6 +135,35 @@ describe('Create order picker', () => {
     expect(screen.queryByRole('radio', { name: /Today's price/ })).not.toBeInTheDocument();
     expect(screen.queryByText(/\$0\.00/)).not.toBeInTheDocument();
     expect(screen.getByText(/Separate order \(over the booking\)/)).toHaveTextContent('$52.00');
+  });
+
+  it('a quantity over lines at two prices shows each part at its price, never one price beside the total (Sol r3 LOW 16)', () => {
+    const mixed = [row('a', 'Atrazine 4L', [line(10, 10, 'firm'), line(10, 12, 'maybe')])];
+    const { unmount } = render(<Harness rows={mixed} stacked />);
+    expect(screen.getByText(/Order now/)).toHaveTextContent('gal × $10.00'); // the Firm 10 only: one price
+    fireEvent.change(qty('Atrazine 4L'), { target: { value: '20' } });
+    const card = screen.getByText(/Order now/);
+    expect(card).toHaveTextContent('10 × $10.00');
+    expect(card).toHaveTextContent('10 × $12.00');
+    expect(card).not.toHaveTextContent('gal × $10.00');
+    expect(screen.getByText(/Order total · 1 product\b/)).toHaveTextContent('$220.00');
+    unmount();
+    render(<Harness rows={mixed} />);
+    fireEvent.change(qty('Atrazine 4L'), { target: { value: '20' } });
+    const cells = within(screen.getByRole('rowgroup', { name: 'Firm' })).getAllByRole('cell');
+    expect(cells.some((c) => c.textContent === '10 × $10.0010 × $12.00')).toBe(true);
+  });
+
+  it('a line left with a finer quantity than a draw can take: what is left is shown exactly and the fill is one a draw accepts (Sol r3 MED 3)', () => {
+    render(<Harness rows={[row('f', 'Fine product', [line(0.875, 100, 'firm', 0.125, 12.5)])]} stacked />);
+    expect(qty('Fine product')).toHaveValue('0.87');
+    expect(screen.getByText('0.875 gal left of 1 booked · 0.125 ordered or on jobs')).toBeInTheDocument();
+    fireEvent.change(qty('Fine product'), { target: { value: '0.10' } });
+    expect(screen.getByText(/Order total · 1 product\b/)).toHaveTextContent('$10.00');
+    fireEvent.click(tick('Fine product'));
+    fireEvent.change(qty('Fine product'), { target: { value: '' } });
+    fireEvent.click(tick('Fine product'));
+    expect(qty('Fine product')).toHaveValue('0.87');
   });
 
   it('the footer counts products, as the picker lists them (Sol r2 LOW 21)', () => {

@@ -2,9 +2,9 @@ import { describe, expect, it } from 'vitest';
 import { buildDrawRow, firmDoneMaybeLeft, levelLeft, pickerTotals, priceMoved, rowAmounts, type DrawLine, type DrawRow } from './bookingDrawPicker';
 
 /** One line as get_booking_draw_lines returns it; a test lists a product's lines in draw order. */
-const line = (unitsLeft: number, price: number, level: DrawLine['level'], priorUnits = 0, priorMoney = 0): DrawLine =>
+const line = (unitsLeft: number | string, price: number, level: DrawLine['level'], priorUnits: number | string = 0, priorMoney: number | string = 0): DrawLine =>
   ({ unitsLeft, price, level, priorUnits, priorMoney });
-const row = (lines: DrawLine[], patch: Partial<DrawRow> = {}, booked = lines.reduce((s, l) => s + l.unitsLeft + l.priorUnits, 0)): DrawRow => ({
+const row = (lines: DrawLine[], patch: Partial<DrawRow> = {}, booked = lines.reduce((s, l) => s + Number(l.unitsLeft) + Number(l.priorUnits), 0)): DrawRow => ({
   ...buildDrawRow({
     product_id: 'p1', product_name: 'Atrazine 4L', unit: 'gal', lines, booked, todayPrice: 5.45,
   }),
@@ -61,7 +61,7 @@ describe('buildDrawRow', () => {
 describe('rowAmounts', () => {
   it('extra at the booked price bills at the line the order finishes on: 10 + 490 extra after the Firm 10 were ordered is $12 a gal, not $10', () => {
     const r = row([line(0, 10, 'firm', 10, 100), line(10, 12, 'maybe')], { checked: true, qty: '500', extraPrice: 'booked' });
-    expect(rowAmounts(r)).toEqual({ units: 1000, cents: 12000, overUnits: 49000, overCents: 588000 });
+    expect(rowAmounts(r)).toEqual({ units: 10, cents: 12000, overUnits: 490, overCents: 588000, parts: [{ units: 10, price: 12 }] });
   });
 
   it('prices to the cent, as each key is typed', () => {
@@ -122,8 +122,48 @@ describe('rowAmounts', () => {
 
   it('over what is left: the extra at the price the rep picked, on a separate order', () => {
     const base = row([line(50, 11.85, 'firm', 50, 592.5)], { qty: '70', todayPrice: 12.4 });
-    expect(rowAmounts(base)).toMatchObject({ units: 5000, cents: 59250, overUnits: 2000, overCents: 24800 });
+    expect(rowAmounts(base)).toMatchObject({ units: 50, cents: 59250, overUnits: 20, overCents: 24800 });
     expect(rowAmounts({ ...base, extraPrice: 'booked' }).overCents).toBe(23700);
+  });
+});
+
+// The rows the database returns after: 1 gal booked at $100, 0.50 drawn, 0.125 delivered, the undelivered rest
+// cancelled (prove-booking-draw-after-expiry, "MED 3"): 0.875 left, 0.125 billed for $12.50.
+describe('a line left with a finer quantity than a draw can take (Sol r3 MED 3)', () => {
+  const fine = () => row([line(0.875, 100, 'firm', 0.125, 12.5)], {}, 1);
+
+  it('shows what is left as the database holds it and fills the largest quantity a draw accepts', () => {
+    const r = fine();
+    expect([r.remaining, r.firmLeft, r.drawn, r.checked, r.qty]).toEqual([0.875, 0.875, 0.125, true, '0.87']);
+    expect(levelLeft(r)).toBe(0.87);
+  });
+
+  it('previews what the draw bills: 0.10 gal is $10.00 (ROUND(100 x 0.225, 2) - 12.50), not $10.50', () => {
+    expect(rowAmounts({ ...fine(), qty: '0.10' })).toMatchObject({ units: 0.1, cents: 1000, overUnits: 0 });
+    expect(rowAmounts(fine())).toMatchObject({ units: 0.87, cents: 8700, overUnits: 0 }); // the prefilled 0.87: 99.50 - 12.50
+  });
+
+  it('0.88 is over the 0.875 left: 0.875 on this order and 0.005 on the separate one, as the database splits it', () => {
+    expect(rowAmounts({ ...fine(), qty: '0.88', todayPrice: 100 })).toMatchObject({ units: 0.875, cents: 8750, overUnits: 0.005, overCents: 50 });
+  });
+
+  it('reads the figures exactly whether they arrive as numbers or as decimal text', () => {
+    const asText = row([line('0.875', 100, 'firm', '0.125', '12.50')], { qty: '0.10' }, 1);
+    expect(rowAmounts(asText)).toMatchObject({ units: 0.1, cents: 1000 });
+    // Thirds of a cent of quantity add up exactly: 0.1 + 0.2 left is 0.3, never 0.30000000000000004.
+    expect(row([line(0.1, 5, 'firm'), line(0.2, 5, 'firm')]).remaining).toBe(0.3);
+  });
+});
+
+describe('the quantity by the price each part is billed at (Sol r3 LOW 16)', () => {
+  it('10 Firm at $10 and 10 Maybe at $12: 20 is 10 x $10.00 and 10 x $12.00, $220.00', () => {
+    const r = row([line(10, 10, 'firm'), line(10, 12, 'maybe')], { qty: '20' });
+    expect(rowAmounts(r)).toMatchObject({ cents: 22000, parts: [{ units: 10, price: 10 }, { units: 10, price: 12 }] });
+    expect(rowAmounts({ ...r, qty: '10' }).parts).toEqual([{ units: 10, price: 10 }]);
+  });
+
+  it('lines at one price are one part', () => {
+    expect(rowAmounts(row([line(60, 5.2, 'firm'), line(40, 5.2, 'maybe')], { qty: '100' })).parts).toEqual([{ units: 100, price: 5.2 }]);
   });
 });
 

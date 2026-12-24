@@ -28,4 +28,28 @@
 - Create order screen: after the database refuses an order, the refusal stays on screen while lines are ticked or
   changed (the refusal is about the quote, not the ticks); opening the screen again reads the booking afresh.
 - An order line made with Create order keeps its pass name, rate and notes, as Convert's lines do.
+- Extra quantity at "today's price": the order is made at the price the Create order screen showed. If the catalog
+  price changed while the screen was open, nothing is ordered, the message names the product and the new price, and
+  the screen reads the prices again with the ticks and quantities kept. Before, the order was billed at the new
+  price without a word.
+- The after-expiry rule is for sent and revised quotes. A quote that is already accepted converts as before (this
+  matters for old accepted quotes that never got an order: they can be neither edited nor sent).
+- An old sent version that does not record which line was sent at which price (the same product on two lines, or a
+  different number of lines) does not count as "sent at this price" in the after-expiry check: the quote is sent
+  again first. Create order and Convert already refused such a version through the sent-price check; the
+  after-expiry check now uses the same rule, so it cannot pass what that check refuses.
+- When the expiry date picked for the quote has passed, the refusals say so and where to change it ("Expires": a
+  later date or the season end), and the date field says the same before the send is tried.
+- Create order screen: quantities are the database's own, never rounded (a delivery can leave 0.875 to order; the
+  screen showed 0.88, which could not be ordered, and a total 50 cents off). A booking with more than 1,000 lines
+  is read in full or the screen does not open. A quantity that takes lines at two prices shows each part at its
+  price. Cancel after a refusal no longer keeps the quantities; "Re-send the quote first" does.
+- An order made from a booking sends its credit-limit notice to the admins even when the rep has moved to another
+  quote; an order that finishes late no longer closes a Create order screen opened after it.
+- "Use today's prices": a price read that comes back after a newer edit, or after a newer click, is dropped.
+- Email to grower: when the email does not go after the version was recorded, the quote shows a message that stays
+  ("recorded as sent, but the email did NOT go") with a button to send it again. The order of the steps itself is
+  unchanged; see `docs/manual/known-issues.d/2026-12-24-quote-recorded-sent-before-email.md`.
+- Rolling back: roll the app back before the database (the new screen needs the new database functions). The
+  rollback script refuses unless every function and trigger it removes is the one this migration made.
 - Migration `20270502220000_booking_draw_price_after_expiry`; proof `prove-booking-draw-after-expiry-real-schema.mjs`.

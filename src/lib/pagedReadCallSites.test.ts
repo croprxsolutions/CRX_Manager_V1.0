@@ -226,6 +226,7 @@ const COLUMN_CHECK_EXEMPT: Record<string, { sites: number; reason: string }> = {
   'src/pages/Invoices.tsx': { sites: 1, reason: 'reads the invoices_postable view through the INVOICES_POSTABLE constant; views are not in the registry' },
   'src/pages/Jobs.tsx': { sites: 2, reason: 'one RPC read; the job list is built by the baseQuery() helper' },
   'src/pages/OfficeCockpit.tsx': { sites: 2, reason: RPC },
+  'src/pages/QuoteBuilder.tsx': { sites: 1, reason: RPC },
   'src/pages/Reports.tsx': { sites: 5, reason: RPC },
   'src/pages/SalesReports.tsx': { sites: 1, reason: RPC },
   'src/pages/WatchdogExceptions.tsx': { sites: 1, reason: RPC },

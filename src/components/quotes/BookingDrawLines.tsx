@@ -29,7 +29,7 @@ const GROUPS: { level: DrawLevel; hint: string }[] = [
 
 /** The unit price the next unit is billed at: the first line in draw order with something left. */
 const unitPrice = (row: DrawRow): number | null =>
-  (row.lines.find((line) => line.unitsLeft > 0) ?? row.lines.at(-1))?.price ?? null;
+  (row.lines.find((line) => Number(line.unitsLeft) > 0) ?? row.lines.at(-1))?.price ?? null;
 
 /** The cells of one picker row and each group's header, shared by the table and the stacked list. */
 function drawRowCells({ rows, onChange, drawing, stacked, expired }: BookingDrawLinesProps) {
@@ -50,7 +50,7 @@ function drawRowCells({ rows, onChange, drawing, stacked, expired }: BookingDraw
     return (
       <div className="text-xs text-secondary">
         <p>
-          {withUnit(a.overUnits / 100, row.unit)} over what is left. The extra goes on a separate order
+          {withUnit(a.overUnits, row.unit)} over what is left. The extra goes on a separate order
           {' '}({row.todayPrice != null ? `${formatUSD(row.todayPrice)} today` : 'no catalog price today'}, {row.bookedPrice != null ? formatUSD(row.bookedPrice) : 'not set'} booked) at:
         </p>
         <div className="mt-1 flex flex-wrap gap-4">
@@ -120,11 +120,18 @@ function drawRowCells({ rows, onChange, drawing, stacked, expired }: BookingDraw
     );
   };
 
+  /** A quantity that takes lines at more than one price (Sol r3 LOW 16). */
+  const mixedPrices = (row: DrawRow) => rowAmounts(row).parts.length > 1;
+
   const price = (row: DrawRow) => {
     const quoted = unitPrice(row);
+    const { parts } = rowAmounts(row);
     return (
       <>
-        <span>{quoted != null ? formatUSD(quoted) : '—'}</span>
+        {parts.length > 1
+          // The total spans lines at different prices: each part at its own price, never one price beside it.
+          ? parts.map((part, i) => <span key={i} className="block">{part.units} × {formatUSD(part.price)}</span>)
+          : <span>{quoted != null ? formatUSD(quoted) : '—'}</span>}
         {expired && priceMoved(row) && row.todayPrice != null && (
           <span className="block text-xs text-red-700">Now {formatUSD(row.todayPrice)}: update and re-send the quote first</span>
         )}
@@ -160,7 +167,7 @@ function drawRowCells({ rows, onChange, drawing, stacked, expired }: BookingDraw
     };
   };
 
-  return { checkbox, qtyInput, price, total, split, extraChoice, groupHead };
+  return { checkbox, qtyInput, price, mixedPrices, total, split, extraChoice, groupHead };
 }
 
 /**
@@ -171,7 +178,7 @@ export default function BookingDrawLines(props: BookingDrawLinesProps) {
   const { rows, stacked } = props;
   // A ticked Just quoting line (kept from before a re-send) is on the order, so its group opens with it (Sol r2 MED 6).
   const [showQuoting, setShowQuoting] = useState(() => rows.some((r) => r.level === null && r.checked));
-  const { checkbox, qtyInput, price, total, split, extraChoice, groupHead } = drawRowCells(props);
+  const { checkbox, qtyInput, price, mixedPrices, total, split, extraChoice, groupHead } = drawRowCells(props);
   const quoting = rows.filter((r) => r.level === null);
   const groups = GROUPS
     .filter((g) => g.level !== null || showQuoting)
@@ -213,7 +220,7 @@ export default function BookingDrawLines(props: BookingDrawLinesProps) {
                       </div>
                     </div>
                     <label className="flex flex-wrap items-center gap-2 text-sm text-secondary">
-                      Order now {qtyInput(row)} {row.unit} × {price(row)}
+                      Order now {qtyInput(row)} {row.unit} {mixedPrices(row) ? <span>{price(row)}</span> : <>× {price(row)}</>}
                     </label>
                     {extraChoice(row)}
                   </li>

@@ -3,6 +3,9 @@
 // Round 3: one per-line answer (_booking_draw_tiers) for the draw, that check and the screen; Firm lines are billed first.
 // Round 3b: extra at the booked price takes the price of the line the draw finishes on; a spray job's gallons come
 // off its own pass first; each refusal names its own fix.
+// Round 4 (Sol r3): extra at today's price is billed at the price the rep saw or refused; an accepted quote is not
+// checked (Convert is checked where it accepts the quote); a last sent version that cannot tell its lines apart is
+// not a match; a passed picked expiry date is named in each refusal; the rollback pins what it drops.
 // Real PostgreSQL, synthetic data only: node scripts/smoke/prove-booking-draw-after-expiry-real-schema.mjs
 // While writing cases: UNDO_PATHS_CONTAINER=<name> UNDO_PATHS_REUSE=1 keeps the database (a passing run leaves it
 // rolled back, so it can be run again; remove it yourself by name). DAE_ALL=1 runs every round-3 case and lists the failures.
@@ -524,9 +527,171 @@ try {
   });
   setToday(12);
 
+  // ---- ROUND 4 (Sol r3).
+  /** A signed-in rep's own insert of an order row for the quote, rolled back: psql's result. */
+  const directInsert = (quote, tag) => psql(`BEGIN; ${claims(REP)} SET LOCAL ROLE authenticated;
+    INSERT INTO public.orders (order_number, quote_id, customer_id, order_date)
+    VALUES ('DAE-${RUN}-${tag}', '${quote}', '${scalar(`SELECT customer_id FROM public.quotes WHERE id = '${quote}';`)}', ${TODAY});
+    ROLLBACK;`, { allowFailure: true });
+
+  step('MED 5: extra quantity at today\'s price is billed at the price the rep saw, or refused when the catalog moved since', () => {
+    setToday(12);
+    const q = book('seen', 10, `${TODAY} + 5`);
+    const seen = (price) => ({ choice: 'today', price });
+    setToday(15);
+    const k = key('seen');
+    const refused = draw(q, 30, k, seen('12.00'));
+    assert.equal(refused.ok, false, `the rep saw $12 and today's price is $15: refused\n${refused.out}`);
+    assert.match(refused.out, /DRAW_EXTRA_PRICE_CHANGED: Today's price for \[DAE [^\]]+\] Product changed to \$15\.00 since you opened this\. Review and create the order again\./);
+    assert.equal(customerOrders(q), '0', 'neither the booked order nor the separate order is written');
+    // The screen reads the prices again and the rep confirms $15 (the refused send left no receipt under the key).
+    const made = must(draw(q, 30, k, seen('15')), 'the rep saw $15');
+    assert.equal(lines(made.order_id), '10@12=120', 'the 10 left on the booking at the booked price');
+    assert.equal(extraLines(q), '20@15=300', 'the 20 extra at the $15 the rep saw');
+    // A replay of the key returns the stored order, whatever the catalog says now.
+    setToday(18);
+    assert.equal(must(draw(q, 30, k, seen('15')), 'replay of the same request').order_id, made.order_id);
+    assert.equal(customerOrders(q), '2', 'a replay writes nothing');
+    // The price seen is part of the request: the same key with another price is another request, and is refused.
+    const other = draw(q, 30, k, seen('18'));
+    assert.equal(other.ok, false, 'the same key with another price seen is not a replay');
+    assert.match(other.out, /IDEMPOTENCY/);
+    assert.equal(customerOrders(q), '2');
+    // An older screen's plain 'today' bills today's price, as before.
+    const old = book('seenold', 10, `${TODAY} + 5`);
+    must(draw(old, 14, key('over'), 'today'), 'plain today');
+    assert.equal(extraLines(old), '4@18=72', 'plain today: today\'s price at commit, as before');
+    // With nothing over the booking the price seen is not looked at.
+    const within = book('seenwithin', 10, `${TODAY} + 5`);
+    assert.equal(lines(must(draw(within, 4, key('in'), seen('1')), 'a draw within what is left').order_id), '4@18=72');
+    const bad = book('seenbad', 10, `${TODAY} + 5`);
+    for (const value of [{ choice: 'booked', price: '12' }, { choice: 'today' }, { choice: 'today', price: 'abc' },
+      { choice: 'today', price: 'NaN' }, { choice: 'today', price: '-1' }, { choice: 'today', price: 'Infinity' }]) {
+      const r = draw(bad, 14, key('bad'), value);
+      assert.equal(r.ok, false, `${JSON.stringify(value)} is refused`);
+      assert.match(r.out, /DRAW_EXTRA_PRICE_INVALID/, JSON.stringify(value));
+    }
+    assert.equal(customerOrders(bad), '0');
+    setToday(12);
+  });
+
+  step('MED 10: an accepted quote is not checked: a legacy accepted quote with no order converts after expiry though its price moved; a sent one is still refused', () => {
+    setToday(12);
+    const legacy = book('accepted', 10, `${TODAY} - 1`);
+    const sent = book('acceptedsent', 10, `${TODAY} - 1`);
+    // Accepted with no order, as rows from before 20261029090000 are: seeded past the guards that now forbid it.
+    psql(`BEGIN; SET LOCAL session_replication_role = replica; UPDATE public.quotes SET status = 'accepted' WHERE id = '${legacy}'; COMMIT;`);
+    setToday(15);
+    const made = convert(legacy);
+    assert.ok(made.ok, `the grower accepted $12: the accepted quote converts\n${made.out}`);
+    assert.equal(lines(made.json.order_id), '10@12=120', 'at the accepted price');
+    // Convert accepts a sent quote before it inserts the order: the check stops it at that step.
+    const refused = convert(sent);
+    assert.equal(refused.ok, false, 'a sent quote past its expiry with a moved price is still refused');
+    assert.match(refused.out, /QUOTE_RESEND_REQUIRED: This quote's prices ended .* is now \$15 \(quoted \$12\)\. Choose "Use today's prices", save and send the quote again, then try again\./);
+    assert.equal(`${customerOrders(sent)}|${scalar(`SELECT status FROM public.quotes WHERE id = '${sent}';`)}`, '0|sent', 'no order, still sent');
+    // A row inserted for the accepted quote is not checked either, as before this change.
+    const r = directInsert(legacy, 'acceptedrow');
+    assert.equal(r.status, 0, `${r.stdout}${r.stderr}`);
+    setToday(12);
+  });
+
+  step('MED 14: a last sent version with no line ids that cannot tell its lines apart is not a match', () => {
+    setToday(10);
+    // Sent on two passes at $10 and $12 by a version with no line ids; only the $12 pass remains, saved at $10.
+    const q = bookPasses('ambig', [['firm', [{ qty: 10, price: 10 }]], ['firm', [{ qty: 10, price: 12 }]]], `${TODAY} - 1`);
+    const stripIds = (quote) => psql(`BEGIN; SET LOCAL session_replication_role = replica;
+      UPDATE public.quote_versions v SET snapshot_data = jsonb_set(v.snapshot_data, '{sections}',
+        (SELECT jsonb_agg(jsonb_set(sec, '{items}', (SELECT jsonb_agg(i - 'quote_item_id') FROM jsonb_array_elements(sec->'items') i)))
+           FROM jsonb_array_elements(v.snapshot_data->'sections') sec))
+       WHERE v.quote_id = '${quote}'; COMMIT;`);
+    stripIds(q);
+    psql(`BEGIN; SET LOCAL session_replication_role = replica;
+      DELETE FROM public.quote_items WHERE quote_id = '${q}' AND price_per_unit = 10;
+      UPDATE public.quote_items SET price_per_unit = 10, price_override = 10, total_price = 10 * total_units_needed WHERE quote_id = '${q}';
+      COMMIT;`);
+    assert.equal(scalar(`SELECT count(*) || '|' || trim_scale(max(price_per_unit)) FROM public.quote_items WHERE quote_id = '${q}';`), '1|10');
+    const r = directInsert(q, 'ambig');
+    assert.notEqual(r.status, 0, `the snapshot names the product at $10 and at $12 and cannot say which line this is: refused\n${r.stdout}`);
+    assert.match(`${r.stdout}${r.stderr}`, /QUOTE_RESEND_REQUIRED: This quote's prices ended .* and the version last sent cannot tell its lines apart, so their prices cannot be checked\. Send the quote again, then try again\./);
+    // One product on one line, sent by a version with no line ids, at the same price: still a match.
+    const plain = book('legacyplain', 10, `${TODAY} - 1`);
+    stripIds(plain);
+    const ok = directInsert(plain, 'legacyplain');
+    assert.equal(ok.status, 0, `${ok.stdout}${ok.stderr}`);
+    // Sent again, the new version records line ids and the order goes through.
+    must(send(q), 'send the quote again');
+    psql(`UPDATE public.quotes SET expires_at = ${TODAY} - 1 WHERE id = '${q}';`);
+    const after = directInsert(q, 'ambigsent');
+    assert.equal(after.status, 0, `${after.stdout}${after.stderr}`);
+    setToday(12);
+  });
+
+  step('MED 8: a picked expiry date that has passed is named in each refusal, with where to change it; a later date, then update and send, clears it', () => {
+    setToday(12);
+    const q = book('picked', 10, `${TODAY} + 5`);
+    assert.equal(lines(must(draw(q, 4), 'part-drawn in date').order_id), '4@12=48');
+    psql(`UPDATE public.quotes SET chosen_expiry_date = ${TODAY} - 1, expires_at = ${TODAY} - 1 WHERE id = '${q}';`);
+    setToday(9);
+    const pick = String.raw`The expiry date picked for this quote \([A-Z][a-z]{2} \d\d, \d{4}\) has passed: under "Expires", pick a later date or the season end before sending it\.`;
+    const d = draw(q, 2);
+    assert.equal(d.ok, false);
+    assert.match(d.out, new RegExp(String.raw`QUOTE_RESEND_REQUIRED: .* is now \$9 \(quoted \$12\)\. ${pick} Choose "Use today's prices", save and send the quote again, then try again\.`));
+    assert.match(send(q).out, new RegExp(String.raw`QUOTE_UPDATE_PRICES_REQUIRED: .* is now \$9 \(quoted \$12\)\. ${pick} Choose "Use today's prices", save, then send the quote\.`));
+    // "Use today's prices" and Save: saved, not sent, and the refusal still names the date.
+    saveLines(q, { use_todays_price: true });
+    assert.match(draw(q, 2).out, new RegExp(String.raw`price was changed after it was last sent\. ${pick} Send the quote again, then try again\.`));
+    // The send itself refuses the passed date (the rule of 20261029100000, unchanged).
+    const early = send(q);
+    assert.equal(early.ok, false, 'the send refuses a picked date that has passed');
+    assert.match(early.out, /QUOTE_EXPIRY_IN_PAST/);
+    // A later date picked under "Expires" and saved: the send goes through and the booking draws at the new price.
+    psql(`UPDATE public.quotes SET chosen_expiry_date = ${TODAY} + 30 WHERE id = '${q}';`);
+    must(send(q), 'send with a later picked date');
+    assert.equal(drawAsPredicted(q, 2, 'draw after the re-send'), '2@9=18');
+    // A quote with no picked date gets no such sentence.
+    const season = book('pickednone', 10, `${TODAY} - 1`);
+    setToday(15);
+    assert.doesNotMatch(draw(season, 2).out, /expiry date picked/);
+    setToday(12);
+  });
+
+  step('MED 3: a line left with a finer quantity than a draw can take: the read keeps the exact figures and a draw bills what they predict', () => {
+    setToday(100);
+    const q = book('fine', 1, `${TODAY} + 5`);
+    const first = must(draw(q, 0.5), 'draw 0.50').order_id;
+    deliverAndPost(q, first, 0.125);
+    must(rpc(ADMIN, `public.cancel_order('${first}', '${ADMIN}', '${key('cancel')}')`), 'cancel the undelivered rest');
+    // These figures are the rows src/lib/bookingDrawPicker.test.ts builds its picker from ("Sol r3 MED 3").
+    assert.deepEqual(JSON.parse(readLines(REP, q).rows).map((l) => [l.units_left, l.prior_units, l.prior_money]), [[0.875, 0.125, 12.5]],
+      'the screen is sent 0.875 left and 0.125 billed for $12.50, not 0.88 and 0.13');
+    const over = draw(q, 0.88);
+    assert.equal(over.ok, false, '0.88 is more than the 0.875 left');
+    assert.match(over.out, /BOOKING_OVERDRAWN/);
+    assert.equal(drawAsPredicted(q, 0.1, 'draw 0.10'), '0.1@100=10', 'ROUND(100 * 0.225, 2) - 12.50 = $10.00, not $10.50');
+    assert.equal(drawAsPredicted(q, 0.77, 'the largest two-decimal quantity within the 0.775 left'), '0.77@100=77');
+    setToday(12);
+  });
+
   // ---- ROLLBACK.
   {
     docker(['cp', REVERSE, `${NAME}:/tmp/dae-reverse.sql`]);
+    // Sol r3 MED 13: the rollback refuses when a body or a trigger it would drop is not the one this migration made.
+    // Each change is made and the script run in one transaction that is never committed.
+    for (const [what, change] of [
+      ['the trigger function was changed in place', `CREATE OR REPLACE FUNCTION public._orders_refuse_expired_quote_moved_price() RETURNS trigger
+         LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $x$ BEGIN RETURN NEW; END; $x$;`],
+      ['the price check was changed in place', `CREATE OR REPLACE FUNCTION public._expired_quote_moved_price(p_quote_id uuid, p_as_sent boolean DEFAULT false) RETURNS text
+         LANGUAGE plpgsql SET search_path TO 'public', 'pg_temp' AS $x$ BEGIN RETURN NULL; END; $x$;`],
+      ['the order trigger was replaced', `DROP TRIGGER trg_orders_refuse_expired_quote_moved_price ON public.orders;
+         CREATE TRIGGER trg_orders_refuse_expired_quote_moved_price BEFORE INSERT ON public.orders
+           FOR EACH ROW EXECUTE FUNCTION public._orders_refuse_expired_quote_moved_price();`],
+      ['the quote trigger is switched off', 'ALTER TABLE public.quotes DISABLE TRIGGER trg_quotes_refuse_accept_expired_moved_price;'],
+    ]) {
+      const t = psql(`BEGIN;\n${change}\n\\i /tmp/dae-reverse.sql\nSELECT 'REVERSE_RAN';\nROLLBACK;`, { allowFailure: true });
+      assert.notEqual(t.status, 0, `${what}: the rollback must refuse\n${t.stdout}`);
+      assert.match(`${t.stdout}${t.stderr}`, /BOOKING_DRAW_AFTER_EXPIRY_REVERSE: the bodies or triggers are not the ones this rollback undoes/, what);
+    }
     const r2 = docker(['exec', '-i', NAME, 'psql', '-U', 'postgres', '-d', 'postgres', '-X', '-q', '-v', 'ON_ERROR_STOP=1', '-1', '-f', '/tmp/dae-reverse.sql'],
       { allowFailure: true });
     assert.equal(r2.status, 0, `${r2.stdout}\n${r2.stderr}`);
@@ -540,6 +705,8 @@ try {
   assert.equal(lines(must(draw(back, 10), 'after rollback, price moved').order_id), '10@12=120', 'rolled back: quoted price, no refusal');
   must(send(back), 'rolled back: a re-send at the old prices goes through');
   assert.equal(to_regproc(), '', 'the price check, its trigger function, _booking_draw_tiers and get_booking_draw_lines are gone');
+  assert.equal(scalar(`SELECT count(*) FROM pg_trigger WHERE tgname IN ('trg_orders_refuse_expired_quote_moved_price', 'trg_quotes_refuse_accept_expired_moved_price');`),
+    '0', 'both triggers are gone');
   const back2 = bookPasses('back2', [['maybe', [{ qty: 10 }]], ['firm', [{ qty: 10, price: 10 }]]], `${TODAY} + 5`);
   assert.equal(lines(must(draw(back2, 10), 'after rollback, Maybe above Firm').order_id), '10@18=180', 'rolled back: page order again');
   setToday(12);

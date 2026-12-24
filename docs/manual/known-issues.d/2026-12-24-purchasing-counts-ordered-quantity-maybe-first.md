@@ -1,6 +1,6 @@
 ## 2026-12-24 — The Purchasing plan and the holds charge an order to different lines of a booking
 
-**Severity:** HIGH as raised in review (the plan can show up to the ordered quantity too much). **Area:** Purchasing plan / Bookings. **Status:** PROPOSED (not accepted; awaiting Taha).
+**Severity:** HIGH as raised in review (the plan can show up to the ordered quantity too much). **Area:** Purchasing plan / Bookings. **Status:** ACCEPTED (Taha, 2026-12-24, for T1.1).
 **Owner:** unassigned.
 
 When part of a booking's product has already been ordered, two readers decide which line that order came off, and

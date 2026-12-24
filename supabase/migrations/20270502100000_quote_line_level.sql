@@ -134,7 +134,8 @@ CREATE TRIGGER quote_items_line_level_restore BEFORE INSERT ON public.quote_item
 --     (LINE_ALREADY_DRAWN, LINE_DRAW_WOULD_MOVE in set_quote_line_levels). _booking_line_remaining splits draws per
 --     product, so a draw can move only among the lines of a product that has one. The test here is wider than the
 --     chips': a line with its own level, of a product this booking has an order or job draw on, or named by an open
---     order. The whole save is then refused and nothing is reset.
+--     order. The whole save is then refused and nothing is reset. A level this same save already dropped counts as
+--     well (the line moved to another section, or sent without its id): it is read from 1b's stash.
 CREATE FUNCTION public._quote_line_level_customer_change() RETURNS trigger
 LANGUAGE plpgsql SECURITY DEFINER SET search_path TO 'public', 'pg_temp'
 AS $function$
@@ -146,8 +147,17 @@ BEGIN
                      OR EXISTS (SELECT 1 FROM job_product_draws d
                                  WHERE d.quote_id = NEW.id AND d.product_id = qi.product_id AND COALESCE(d.quantity_drawn, 0) <> 0)
                      OR EXISTS (SELECT 1 FROM order_items oi JOIN orders o ON o.id = oi.order_id
-                                 WHERE oi.quote_item_id = qi.id AND o.deleted_at IS NULL AND o.status NOT IN ('cancelled', 'voided')))) THEN
-    RAISE EXCEPTION 'CUSTOMER_CHANGE_LINE_DRAWN: This booking already has an order or job on a line with its own level, so its customer cannot change. Make a new booking for the other customer.'
+                                 WHERE oi.quote_item_id = qi.id AND o.deleted_at IS NULL AND o.status NOT IN ('cancelled', 'voided'))))
+     OR EXISTS (SELECT 1
+                  FROM jsonb_each(COALESCE(NULLIF(current_setting('crx.quote_line_level_stash', true), ''), '{}')::jsonb) k
+                 WHERE (k.value ->> 'q')::uuid = NEW.id AND (k.value ->> 'c') IS NOT NULL
+                   AND (EXISTS (SELECT 1 FROM quote_product_draws d
+                                 WHERE d.quote_id = NEW.id AND d.product_id = (k.value ->> 'p')::uuid AND COALESCE(d.quantity_drawn, 0) <> 0)
+                        OR EXISTS (SELECT 1 FROM job_product_draws d
+                                    WHERE d.quote_id = NEW.id AND d.product_id = (k.value ->> 'p')::uuid AND COALESCE(d.quantity_drawn, 0) <> 0)
+                        OR EXISTS (SELECT 1 FROM order_items oi JOIN orders o ON o.id = oi.order_id
+                                    WHERE oi.quote_item_id = k.key::uuid AND o.deleted_at IS NULL AND o.status NOT IN ('cancelled', 'voided')))) THEN
+    RAISE EXCEPTION 'CUSTOMER_CHANGE_LINE_DRAWN: This booking already has an order or job for a product on a line with its own level, so its customer cannot change. Make a new booking for the other customer.'
       USING ERRCODE = 'P0001';
   END IF;
   INSERT INTO quote_section_confidence_changes (quote_id, section_id, section_name, from_level, to_level, changed_by, source, item_id)

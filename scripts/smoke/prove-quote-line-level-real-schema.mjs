@@ -470,7 +470,7 @@ try {
   // Sol r8 HIGH 3 (Taha, 24 Dec): putting lines back at their section's level can move what an order or job already
   // took onto another line, which the chips refuse. So the customer does not change while a line with its own level
   // is of a product this booking has a draw on: the whole save is refused and nothing is reset.
-  const SENTENCE = 'CUSTOMER_CHANGE_LINE_DRAWN: This booking already has an order or job on a line with its own level, so its customer cannot change. Make a new booking for the other customer.';
+  const SENTENCE = 'CUSTOMER_CHANGE_LINE_DRAWN: This booking already has an order or job for a product on a line with its own level, so its customer cannot change. Make a new booking for the other customer.';
   const customerOf = (qid) => scalar(`SELECT customer_id FROM public.quotes WHERE id = '${qid}';`);
   const passLevels = (qid) => scalar(`SELECT string_agg(COALESCE(qi.confidence, '-'), ',' ORDER BY qs.sort_order, qi.sort_order)
     FROM public.quote_items qi JOIN public.quote_sections qs ON qs.id = qi.section_id WHERE qi.quote_id = '${qid}';`);
@@ -479,10 +479,14 @@ try {
   const draw4 = (qid, product) => must(rpc(REP, `public.draw_down_quote('${qid}', '[{"product_id": "${product}", "quantity": 4}]'::jsonb, '${REP}', '${key('draw8')}', NULL,
     (SELECT row_version FROM public.quotes WHERE id = '${qid}'))`), 'draw 4');
   /** A save for another grower that must be refused, leaving the customer, the levels and the holds as they were. */
-  const customerChangeRefused = (qid, tag) => {
+  const customerChangeRefused = (qid, tag, change = () => {}) => {
     const before = [customerOf(qid), passLevels(qid), holdsByDate(qid)];
     const p = revise(qid, tag);
+    change(p);
     const res = rpc(REP, `public.save_quote('${qid}', ${lit(p.quote)}, ${lit(p.sections)}, '${REP}', '${key('cust')}')`);
+    if (!res.out.includes('CUSTOMER_CHANGE_LINE_DRAWN')) {
+      console.log(`[qll]   got: ${res.ok ? 'saved' : res.out.split('\n').find((l) => /ERROR/.test(l))?.slice(0, 200)}; levels ${passLevels(qid)}; holds ${holdsByDate(qid)}`);
+    }
     refused(res, 'CUSTOMER_CHANGE_LINE_DRAWN', 'a customer change with a drawn own-level line');
     assert.ok(res.out.includes(SENTENCE), `the refusal in plain words:\n${res.out}`);
     assert.deepEqual([customerOf(qid), passLevels(qid), holdsByDate(qid)], before, 'customer, levels and holds unchanged');
@@ -533,6 +537,61 @@ try {
     assert.equal(levels(mix), '-,-');
     assert.equal(holds(mix), '6:6,7:10');
     assert.equal(heldFor(mix), 'ZZ mix-new Farms (fake)');
+  });
+  // Reviewer, 24 Dec: the same save can drop a line's own level before the customer is written, by moving the line to
+  // another section or by sending it without its id. The refusal counts a level the save dropped, too.
+  // April is Firm (10 gal); June is Maybe with its line Firm (10 gal); 4 gal drawn, off June (Firm, latest first).
+  const twoPass = (tag) => {
+    const farm = randomUUID();
+    psql(`INSERT INTO public.customers (id, farm_name) VALUES ('${farm}', 'ZZ ${tag} Farms (fake)');`);
+    const q = must(rpc(REP, `public.save_quote(NULL, ${lit({ quote_number: `QLL-${RUN}-${tag}`, status: 'draft', tier: 1, commission_split: { splits: [] },
+      customer_id: farm, is_planned: false, section_ids_v1: true })}, ${lit([
+      { section_name: 'April', sort_order: 0, needed_by_date: `${Y}-04-01`, confidence: 'firm',
+        items: [{ product_id: products[7], sort_order: 0, calc_mode: 'units_direct', total_units_needed: 10, unit_size: 'gal' }] },
+      { section_name: 'June', sort_order: 1, needed_by_date: `${Y}-06-01`, confidence: 'maybe',
+        items: [{ product_id: products[7], sort_order: 0, calc_mode: 'units_direct', total_units_needed: 10, unit_size: 'gal' }] }])}, '${REP}', '${key(tag)}')`), `create ${tag}`).quote_id;
+    must(rpc(REP, `public.create_quote_version('${q}', '${REP}', 'presented', '${key('send')}', (SELECT row_version FROM public.quotes WHERE id = '${q}'))`), `send ${tag}`);
+    const june = scalar(`SELECT qi.id FROM public.quote_items qi JOIN public.quote_sections qs ON qs.id = qi.section_id WHERE qi.quote_id = '${q}' AND qs.section_name = 'June';`);
+    must(setLevels(REP, q, [{ item_id: june, level: 'firm' }]), `${tag}: June line Firm`);
+    draw4(q, products[7]);
+    assert.equal(passLevels(q), '-,firm', tag);
+    assert.equal(holdsByDate(q), `10 until ${Y}-04-15, 6 until ${Y}-06-15`, tag);
+    return q;
+  };
+  const juneOf = (p) => p.sections.find((sec) => sec.section_name === 'June');
+  /** The June line, under its id, sent in a new Maybe section instead of its own. */
+  const moveJuneLine = (p) => { const june = juneOf(p); delete june.id; june.section_name = 'June, moved'; };
+  const [movedCust, readded, movedOnly] = ['moved9', 'readded9', 'movedonly9'].map(twoPass);
+  check('(r9 v) the own-level line moved to another section in the save that changes the customer: refused, nothing changes', () => {
+    customerChangeRefused(movedCust, 'moved9-new', moveJuneLine);
+  });
+  check('(r9 vi) the own-level line removed and added back without its id in that save: refused, nothing changes', () => {
+    customerChangeRefused(readded, 'readded9-new', (p) => { delete juneOf(p).items[0].id; });
+  });
+  // A job on the pass: Save itself refuses a customer change while a booking has a live job (BOOKING_HAS_JOB), before
+  // the customer is written, so that refusal comes first. Cancelling the job takes its draw away with it.
+  const jobQ = book('jobcust', 'firm', [products[2]]);
+  must(setLevels(REP, jobQ, [{ item_id: lineIds(jobQ)[0], level: 'maybe' }]), 'jobcust: line Maybe');
+  const custJob = randomUUID();
+  psql(`INSERT INTO public.jobs (id, job_number, customer_id, job_date, quote_id, quote_section_id)
+      SELECT '${custJob}', 'QLL-${RUN}-JC', customer_id, (now() AT TIME ZONE 'America/Chicago')::date + 7, id,
+             (SELECT id FROM public.quote_sections WHERE quote_id = '${jobQ}') FROM public.quotes WHERE id = '${jobQ}';
+    INSERT INTO public.job_product_draws (job_id, quote_id, product_id, quantity_drawn) VALUES ('${custJob}', '${jobQ}', '${products[2]}', 4);`);
+  check('(r9 vii) a scheduled job that drew a product with an own-level line: the customer change is refused by Save first', () => {
+    const before = [customerOf(jobQ), passLevels(jobQ), holdsByDate(jobQ)];
+    const p = revise(jobQ, 'jobcust-new');
+    refused(rpc(REP, `public.save_quote('${jobQ}', ${lit(p.quote)}, ${lit(p.sections)}, '${REP}', '${key('cust')}')`), 'BOOKING_HAS_JOB', 'a customer change with a scheduled job');
+    assert.deepEqual([customerOf(jobQ), passLevels(jobQ), holdsByDate(jobQ)], before, 'customer, levels and holds unchanged');
+  });
+  // Not changed here: without a customer change the same move still saves, as Save does on staging for sections.
+  check('(r9 viii) the same move without a customer change still saves', () => {
+    const p = revise(movedOnly);
+    moveJuneLine(p);
+    saveRevised(movedOnly, p, 'move the own-level line to another section, same customer');
+    console.log(`[qll]   after the move: levels ${passLevels(movedOnly)}; holds ${holdsByDate(movedOnly)}`);
+    assert.equal(passLevels(movedOnly), '-,-', 'the moved line follows its new section');
+    assert.equal(holdsByDate(movedOnly), `6 until ${Y}-04-15`, 'April, the only Firm line left, takes the draw');
+    assert.equal(heldFor(movedOnly), 'ZZ movedonly9 Farms (fake)');
   });
   const raise = book('raise', 'firm', products.slice(0, 2));
   must(setLevels(REP, raise, [{ item_id: lineIds(raise)[0], level: 'maybe' }, { item_id: lineIds(raise)[1], level: 'none' }]), 'raise: lines lowered');

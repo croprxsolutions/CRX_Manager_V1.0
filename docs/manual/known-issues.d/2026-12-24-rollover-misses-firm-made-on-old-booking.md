@@ -1,6 +1,6 @@
 ## 2026-12-24 — A section made Firm on the old booking after a rollover is not seen by the new booking's first Send
 
-**Severity:** HIGH as raised in review (a Firm commitment's hold can be let go at close). **Area:** Bookings / Rollover. **Status:** PROPOSED (not accepted; awaiting Taha).
+**Severity:** HIGH as raised in review (a Firm commitment's hold can be let go at close). **Area:** Bookings / Rollover. **Status:** ACCEPTED (Taha, 2026-12-24, for T1.1).
 **Owner:** unassigned.
 
 A rollover records what was Firm on the old booking at the moment of the copy, and the new booking's first Send

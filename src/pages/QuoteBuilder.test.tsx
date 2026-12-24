@@ -3973,9 +3973,9 @@ describe('QuoteBuilder', () => {
       openFirmLine('revised');
       await pickSouthFarm();
       mockRpc.mockImplementation((name: string) => Promise.resolve(name === 'save_quote'
-        ? { data: null, error: { message: 'CUSTOMER_CHANGE_LINE_DRAWN: This booking already has an order or job on a line with its own level, so its customer cannot change. Make a new booking for the other customer.' } } : { data: null, error: null }));
+        ? { data: null, error: { message: 'CUSTOMER_CHANGE_LINE_DRAWN: This booking already has an order or job for a product on a line with its own level, so its customer cannot change. Make a new booking for the other customer.' } } : { data: null, error: null }));
       fireEvent.click(screen.getByRole('button', { name: /^Save (draft|changes)$/i }));
-      await waitFor(() => expect(mockToast).toHaveBeenCalledWith('error', 'This booking already has an order or job on a line with its own level, so its customer cannot change. Make a new booking for the other customer.'));
+      await waitFor(() => expect(mockToast).toHaveBeenCalledWith('error', 'This booking already has an order or job for a product on a line with its own level, so its customer cannot change. Make a new booking for the other customer.'));
     });
 
     // The change is judged against the customer the quote was saved with: emptying the box first is still a change.

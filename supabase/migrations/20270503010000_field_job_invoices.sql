@@ -8,9 +8,12 @@
 --   4. return_field_job_invoices cancels a whole unposted set and gives the job back. No stock moves in either.
 --   5. get_field_job_invoices: the set, whether it can go back, "Usage changed" and "Invoice edited". Read only.
 --   6. A spray record filed by a correction on an invoiced job is linked to its invoice like the job's other records.
+--   7. A tank-stock job's one-payer invoice keeps its cents through a notes-only save, as a set's invoices already do; and
+--      tank-stock jobs go back through Send back, so "return to scheduling" refuses them. Other jobs: both exactly as before.
 --
 -- PERMISSION CHANGE: the below-cost wall takes an active sales rep's typed reason for the operation invoice_field_job, and for
--- nothing else (Mason, 2026-12-22). Every other route is judged exactly as before.
+-- nothing else (Mason, 2026-12-22). Every other route is judged exactly as before. And two activity-feed event types are reserved
+-- for the database.
 --
 -- No money is worked out here: invoices are written from _field_job_billing_answer, the preview's own answer. The cents and
 -- printed quantity of one line move from _field_job_bill_basis into _field_job_line_amounts, so "Usage changed" asks the same one.
@@ -36,11 +39,15 @@ BEGIN
   IF to_regprocedure('public._field_job_bill_basis(uuid)') IS NULL OR to_regprocedure('public._field_job_billing_answer(uuid)') IS NULL THEN
     RAISE EXCEPTION 'FIELD_INVOICES_PREFLIGHT: apply 20270502230000 (field billing before invoices) first';
   END IF;
-  -- The two bodies replaced below must be the reviewed ones, each with one overload.
+  -- The bodies replaced below must be the reviewed ones, each with one overload.
   SELECT string_agg(pin.fn, ', ' ORDER BY pin.fn) INTO v_names
     FROM (VALUES
       ('_field_job_bill_basis', 'public._field_job_bill_basis(uuid)', '16fbd221f7223ad950f30af885ecff5b'),
-      ('_enforce_below_cost_line', 'public._enforce_below_cost_line()', 'edb02d3d924a28a6e3cb3753220919ab')
+      ('_enforce_below_cost_line', 'public._enforce_below_cost_line()', 'edb02d3d924a28a6e3cb3753220919ab'),
+      ('_field_job_billing_answer', 'public._field_job_billing_answer(uuid)', '4d357cd01552f90ceb002dc12ec704b8'),
+      ('preview_field_job_invoices', 'public.preview_field_job_invoices(uuid)', '4e2e756e13322d3f05592aaf4f9438c5'),
+      ('_save_invoice_lineage_unaware_impl_20260827', 'public._save_invoice_lineage_unaware_impl_20260827(jsonb,jsonb,text)', '583101c1540c5f4964c4aa0038595f99'),
+      ('_transfer_invoice_to_job_replay_impl_20261015', 'public._transfer_invoice_to_job_replay_impl_20261015(uuid,uuid,text)', '7394bd0343c19e98bf746576a56bf6e4')
     ) AS pin(fn, sig, body_md5)
     LEFT JOIN pg_proc p ON p.oid = to_regprocedure(pin.sig)
    WHERE p.oid IS NULL OR md5(replace(p.prosrc, chr(13), '')) IS DISTINCT FROM pin.body_md5 OR NOT p.prosecdef
@@ -49,12 +56,21 @@ BEGIN
     RAISE EXCEPTION 'FIELD_INVOICES_PREFLIGHT: a replaced function is not the reviewed body: %', v_names;
   END IF;
   -- The operation list widened below must be the reviewed one: a value added meanwhile would be lost.
-  IF (SELECT md5(string_agg(m.value, ',' ORDER BY m.value)) FROM pg_constraint c
-        CROSS JOIN LATERAL (SELECT (regexp_matches(pg_get_constraintdef(c.oid), '''([a-z_]+)''::text', 'g'))[1] AS value) m
+  IF (SELECT pg_get_constraintdef(c.oid) FROM pg_constraint c
        WHERE c.conrelid = 'public.below_cost_approvals'::regclass AND c.conname = 'below_cost_approvals_operation_check')
-     IS DISTINCT FROM md5('bulk_import_order,convert_quote_to_order,create_direct_order,create_invoice_from_blend_ticket,create_rush_order,draw_down_quote,'
-       || 'duplicate_quote,field_app_grower_share,price_order,restore_quote_version,save_invoice,save_quote,update_order_items') THEN
+     IS DISTINCT FROM 'CHECK ((operation = ANY (ARRAY[''create_direct_order''::text, ''create_rush_order''::text, ''bulk_import_order''::text, '
+       || '''update_order_items''::text, ''price_order''::text, ''save_invoice''::text, ''save_quote''::text, ''convert_quote_to_order''::text, '
+       || '''draw_down_quote''::text, ''restore_quote_version''::text, ''duplicate_quote''::text, ''create_invoice_from_blend_ticket''::text, '
+       || '''field_app_grower_share''::text])))' THEN
     RAISE EXCEPTION 'FIELD_INVOICES_PREFLIGHT: the below-cost operation list is not the reviewed one';
+  END IF;
+  -- The feed's one insert rule, re-written below with two more reserved kinds, must be 20270430110100's.
+  IF (SELECT string_agg(polname || ' ' || polcmd::text || ' ' || polroles::regrole[]::text || ' ' || pg_get_expr(polwithcheck, polrelid), ';') FROM pg_policy
+       WHERE polrelid = 'public.activity_feed'::regclass AND polcmd IN ('a','*'))
+     IS DISTINCT FROM 'activity_insert a {authenticated} ((performed_by = ( SELECT auth.uid() AS uid)) AND (event_type !~~ ''auth\_password\_reset%''::text) '
+       || 'AND (event_type <> ''duplicate_check_recorded_anyway''::text) AND (NOT _activity_is_billing(event_type, related_entity_type)) AND (event_type !~~ ''po\_%''::text) '
+       || 'AND (event_type <> ALL (ARRAY[''job_assigned''::text, ''job_location_dispatched''::text, ''job_location_undispatched''::text])))' THEN
+    RAISE EXCEPTION 'FIELD_INVOICES_PREFLIGHT: the activity feed''s insert rule is not the reviewed one';
   END IF;
   IF EXISTS (SELECT 1 FROM public.app_settings WHERE setting_key = 'field_billing_start_date') THEN
     RAISE EXCEPTION 'FIELD_INVOICES_PREFLIGHT: field_billing_start_date already exists';
@@ -174,7 +190,9 @@ AS $function$
 $function$;
 REVOKE ALL ON FUNCTION public._field_billing_start_date() FROM PUBLIC, anon, authenticated, service_role;
 
-CREATE FUNCTION public.set_field_billing_start_date(p_start_date date, p_idempotency_key text DEFAULT NULL)
+-- p_shown_updated_at is app_settings.updated_at of the row as the admin's screen read it. A change since then, also one that put
+-- the same date back, refuses this one: a late retry never undoes a newer decision, so the action needs no record of its own.
+CREATE FUNCTION public.set_field_billing_start_date(p_start_date date, p_shown_updated_at timestamptz, p_idempotency_key text DEFAULT NULL)
 RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp
 AS $function$
 DECLARE v_actor uuid := auth.uid(); v_fp text; v_replay jsonb; v_result jsonb; v_before date;
@@ -188,11 +206,14 @@ BEGIN
   IF NOT EXISTS (SELECT 1 FROM public.profiles p WHERE p.id = v_actor AND p.is_active AND p.role = 'admin') THEN
     RAISE EXCEPTION 'FIELD_BILLING_ADMIN_ONLY: Only an admin can set the field billing start date.';
   END IF;
-  v_fp := public._replay_fingerprint_20261015(jsonb_build_object('actor_id', v_actor, 'start_date', p_start_date));
+  v_fp := public._replay_fingerprint_20261015(jsonb_build_object('actor_id', v_actor, 'start_date', p_start_date, 'shown', p_shown_updated_at));
   v_replay := public.check_idempotency_intent(p_idempotency_key, 'set_field_billing_start_date', v_actor, v_fp);
   IF v_replay IS NOT NULL THEN RETURN v_replay->'result'; END IF;
   -- The first bill holds this row, so a change and the first bill run one after the other.
   PERFORM 1 FROM public.app_settings WHERE setting_key = 'field_billing_start_date' FOR UPDATE;
+  IF p_shown_updated_at IS NULL OR p_shown_updated_at IS DISTINCT FROM (SELECT s.updated_at FROM public.app_settings s WHERE s.setting_key = 'field_billing_start_date') THEN
+    RAISE EXCEPTION 'FIELD_BILLING_START_DATE_CHANGED: The start date was changed since you opened this. Look at it again before you change it.';
+  END IF;
   v_before := public._field_billing_start_date();
   IF v_before IS DISTINCT FROM p_start_date THEN
     PERFORM set_config('crx.field_billing_start_date', 'set', true);
@@ -804,6 +825,126 @@ AS $function$
 $function$;
 REVOKE ALL ON FUNCTION public._field_job_bill_basis(uuid) FROM PUBLIC, anon, authenticated, service_role;
 
+-- The preview's answer: 20270502230000's body with one change, the commission split in the state. A job with none of its own is
+-- paid on its quote's, so a change there now asks for another look too.
+CREATE OR REPLACE FUNCTION public._field_job_billing_answer(p_job_id uuid)
+RETURNS jsonb LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = public, pg_temp
+AS $function$
+DECLARE v_job public.jobs%ROWTYPE; v_basis jsonb; v_calc jsonb; v_answer jsonb; v_reasons jsonb; v_behind jsonb;
+BEGIN
+  SELECT * INTO v_job FROM public.jobs WHERE id = p_job_id;
+  v_basis := public._field_job_bill_basis(p_job_id);
+  v_calc := public._field_job_split_bill(v_basis);
+  v_reasons := public._field_job_total_reasons(public._field_job_open_questions(p_job_id), v_calc);
+
+  SELECT v_calc || jsonb_build_object(
+    'job_id', v_job.id, 'job_number', v_job.job_number, 'status', v_job.status, 'job_customer_id', v_job.customer_id,
+    'first_spray_day', public._field_job_first_spray_day(p_job_id),
+    'ready', v_reasons = '[]'::jsonb, 'reasons', v_reasons,
+    'prices', COALESCE((SELECT jsonb_agg(jsonb_build_object('product_id', pr.product_id, 'product_name', p.product_name,
+        'status', pr.status, 'price_cents', pr.price_cents, 'source', pr.source, 'source_quote_number', pr.source_quote_number,
+        'pick_why', to_jsonb(pr.pick_why), 'price_day', pr.price_day, 'unit', pr.stock_unit,
+        'pick', CASE WHEN pr.pick_id IS NOT NULL THEN jsonb_build_object('id', pr.pick_id, 'reason', pr.pick_reason, 'by', pr.picked_by,
+            'by_name', (SELECT f.full_name FROM public.profiles f WHERE f.id = pr.picked_by), 'at', pr.picked_at) END,
+        'pick_lapsed', pr.pick_lapsed,
+        'options', COALESCE((SELECT jsonb_agg(jsonb_build_object('source', o.source, 'quote_id', o.quote_id, 'quote_number', o.quote_number,
+              'quote_was_sent', o.quote_was_sent, 'listed_cents', o.listed_cents, 'listed_unit', o.listed_unit, 'price_cents', o.price_cents)
+              ORDER BY o.source, o.quote_number, o.listed_cents, o.listed_unit)
+            FROM public._field_job_price_options(p_job_id) o WHERE o.product_id = pr.product_id), '[]'::jsonb))
+        ORDER BY p.product_name, pr.product_id)
+      FROM public._field_job_prices(p_job_id) pr JOIN public.products p ON p.id = pr.product_id), '[]'::jsonb),
+    'service', (SELECT jsonb_build_object('service_id', s.service_id, 'name', s.service_name, 'billed', s.billed, 'acres', s.acres,
+        'stored_rate_cents', s.stored_cents, 'rate_cents', s.rate_cents, 'source', s.source,
+        'pick', CASE WHEN s.pick_id IS NOT NULL THEN jsonb_build_object('id', s.pick_id, 'reason', s.pick_reason, 'by', s.picked_by,
+            'by_name', (SELECT f.full_name FROM public.profiles f WHERE f.id = s.picked_by), 'at', s.picked_at) END,
+        'pick_lapsed', s.pick_lapsed) FROM public._field_job_service_rate(p_job_id) s WHERE s.service_id IS NOT NULL),
+    -- Fields whose saved job split differs from Field Setup, with each payer's dollars both ways, and any split pick, in use or lapsed.
+    'splits', COALESCE((SELECT jsonb_agg(jsonb_build_object('field_id', k.field_id, 'field_name', fl.field_name,
+        'using', CASE WHEN k.picked THEN 'job_split' ELSE 'field_setup' END, 'differs', k.differs,
+        'can_use_job_split', k.usable AND k.differs AND v_job.status = 'completed' AND v_job.invoice_id IS NULL,
+        'pick', CASE WHEN k.pick_id IS NOT NULL THEN jsonb_build_object('id', k.pick_id, 'reason', k.pick_reason, 'by', k.picked_by,
+            'by_name', (SELECT f.full_name FROM public.profiles f WHERE f.id = k.picked_by), 'at', k.picked_at) END,
+        'pick_lapsed', k.pick_lapsed,
+        'job_split', COALESCE((SELECT jsonb_agg(jsonb_build_object('customer_id', s.customer_id, 'name', c.farm_name, 'percent', s.split_pct)
+              ORDER BY c.farm_name, s.customer_id) FROM public.job_field_shares s JOIN public.customers c ON c.id = s.customer_id
+             WHERE s.job_id = p_job_id AND s.field_id = k.field_id), '[]'::jsonb),
+        'field_setup', COALESCE((SELECT jsonb_agg(jsonb_build_object('spray_day', s.spray_day, 'customer_id', s.customer_id, 'name', c.farm_name,
+              'product_percent', round(s.product_share * 100, 6), 'application_percent', round(s.application_share * 100, 6), 'source', s.source)
+              ORDER BY s.spray_day, c.farm_name, s.customer_id, s.source, s.product_share, s.application_share)
+            FROM (SELECT DISTINCT y.spray_day, y.customer_id, y.product_share, y.application_share, y.source
+                    FROM public._field_job_setup_payers(p_job_id) y WHERE y.field_id = k.field_id) s
+            JOIN public.customers c ON c.id = s.customer_id), '[]'::jsonb),
+        'payer_totals', (SELECT jsonb_agg(jsonb_build_object('customer_id', e->'customer_id', 'name', e->'name', 'total_cents', e->'total_cents'))
+            FROM jsonb_array_elements(v_calc->'payers') e),
+        'payer_totals_other', CASE WHEN k.usable THEN (SELECT jsonb_agg(jsonb_build_object('customer_id', e->'customer_id', 'name', e->'name',
+              'total_cents', e->'total_cents'))
+            FROM jsonb_array_elements(public._field_job_split_bill(v_basis, k.field_id)->'payers') e) END)
+        ORDER BY fl.field_name, k.field_id)
+      FROM public._field_job_split_picks(p_job_id) k JOIN public.fields fl ON fl.id = k.field_id
+     WHERE k.differs OR k.picked OR k.pick_lapsed), '[]'::jsonb)
+  ) INTO v_answer;
+
+  -- No cost goes into the fingerprint, only a mark that moves when one changes: a rep who holds the rest of the answer
+  -- could otherwise work the cost out from it.
+  SELECT jsonb_build_object(
+    'job', jsonb_build_object('customer', v_job.customer_id, 'commission', COALESCE(v_job.commission_split,
+        (SELECT q.commission_split FROM public.quotes q WHERE q.id = v_job.quote_id)), 'service', v_job.application_service_id,
+      'bills', v_job.application_service_bills_customer,
+      'service_version', (SELECT s.updated_at FROM public.application_services s WHERE s.id = v_job.application_service_id)),
+    'passes', (SELECT jsonb_agg(jsonb_build_array(r.id, r.entry_version, COALESCE(r.spray_date, r.application_date), f.id, f.field_id, f.applied_acres,
+          (SELECT jsonb_agg(jsonb_build_array(s.load_id, s.applied_acres) ORDER BY s.load_id, s.applied_acres)
+             FROM public.job_applied_record_segments s WHERE s.record_field_id = f.id)) ORDER BY r.id, f.id)
+        FROM public.job_applied_records r JOIN public.job_applied_record_fields f ON f.application_record_id = r.id
+       WHERE r.job_id = p_job_id AND r.review_decision IS DISTINCT FROM 'removed' AND f.applied_acres > 0),
+    'tanks', (SELECT jsonb_agg(jsonb_build_array(l.id, l.current_revision_id, l.finished_gallons, l.carried_in_gallons, l.leftover_gallons,
+          l.leftover_disposition, (SELECT jsonb_agg(to_jsonb(t) ORDER BY t.product_id, t.customer_supplied) FROM public._field_job_tank_used(ARRAY[l.id]) t),
+          (SELECT sum(s.applied_acres) FROM public.job_applied_record_segments s JOIN public.job_applied_record_fields f ON f.id = s.record_field_id
+             JOIN public.job_applied_records r ON r.id = f.application_record_id
+            WHERE s.load_id = l.id AND r.review_decision IS DISTINCT FROM 'removed' AND s.applied_acres > 0)) ORDER BY l.id)
+        FROM public.field_loads l WHERE l.id IN (SELECT lj.load_id FROM public.field_load_jobs lj WHERE lj.job_id = p_job_id)),
+    -- Tanks carried into those, up the chain: any fix to one refuses an old screen too.
+    'carried', (WITH RECURSIVE chain(load_id, depth) AS (
+        SELECT lj.load_id, 0 FROM public.field_load_jobs lj WHERE lj.job_id = p_job_id
+        UNION
+        SELECT l.carried_in_from_load_id, chain.depth + 1 FROM chain JOIN public.field_loads l ON l.id = chain.load_id
+         WHERE l.carried_in_from_load_id IS NOT NULL AND l.carried_in_gallons > 0 AND chain.depth < 100)
+      SELECT jsonb_agg(DISTINCT jsonb_build_array(l.id, l.current_revision_id)) FROM chain JOIN public.field_loads l ON l.id = chain.load_id WHERE chain.depth > 0),
+    'products', (SELECT jsonb_agg(jsonb_build_array(u.product_id, u.customer_supplied, u.state, u.billable, p.pricing_version, p.inventory_unit)
+          ORDER BY u.product_id, u.customer_supplied)
+        FROM public._field_job_usage_lines(p_job_id) u JOIN public.products p ON p.id = u.product_id),
+    'payers', (SELECT jsonb_agg(jsonb_build_array(y.record_field_id, y.customer_id, y.version_id, y.product_share, y.application_share,
+          c.default_commission_split) ORDER BY y.record_field_id, y.customer_id)
+        FROM public._field_job_pass_payers(p_job_id) y JOIN public.customers c ON c.id = y.customer_id),
+    'field_setup', (SELECT jsonb_agg(jsonb_build_array(y.record_field_id, y.customer_id, y.version_id, y.product_share, y.application_share)
+          ORDER BY y.record_field_id, y.customer_id) FROM public._field_job_setup_payers(p_job_id) y),
+    -- Every pick ever saved: one put back to automatic still moves the state.
+    'picks', (SELECT jsonb_agg(c.id ORDER BY c.id) FROM public.field_job_billing_choices c WHERE c.job_id = p_job_id),
+    'job_splits', (SELECT jsonb_agg(jsonb_build_array(k.field_id, k.basis, k.picked) ORDER BY k.field_id) FROM public._field_job_split_picks(p_job_id) k)
+  ) INTO v_behind;
+  RETURN v_answer || jsonb_build_object('state', md5((v_answer - 'costs')::text || v_behind::text));
+END;
+$function$;
+REVOKE ALL ON FUNCTION public._field_job_billing_answer(uuid) FROM PUBLIC, anon, authenticated, service_role;
+
+-- The preview: 20270502150000's body, also naming the person looking. The invoices go under whoever makes them, as Create
+-- Invoice's do, and posting follows that name; each payer's sales_rep is the customer's own rep. Outside the state: it is the
+-- same bill whoever looks.
+CREATE OR REPLACE FUNCTION public.preview_field_job_invoices(p_job_id uuid)
+RETURNS jsonb LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = public, pg_temp
+AS $function$
+DECLARE v_actor uuid:=auth.uid(); v_job public.jobs%ROWTYPE; v_answer jsonb;
+BEGIN
+  IF v_actor IS NULL THEN RAISE EXCEPTION 'FIELD_WORK_AUTH: Sign in to preview a bill.'; END IF;
+  IF NOT public._field_work_is_office(v_actor) THEN RAISE EXCEPTION 'FIELD_WORK_OFFICE_ONLY: Only the office can preview a bill.'; END IF;
+  v_job:=public._field_work_assert_access(p_job_id,v_actor,false);
+  v_answer:=public._field_job_billing_answer(p_job_id);
+  IF NOT EXISTS (SELECT 1 FROM public.profiles p WHERE p.id=v_actor AND p.is_active AND p.role='admin') THEN
+    v_answer:=v_answer-'costs';
+  END IF;
+  RETURN v_answer||jsonb_build_object('invoices_under_name',(SELECT p.full_name FROM public.profiles p WHERE p.id=v_actor));
+END;
+$function$;
+
 -- ---------------------------------------------------------------------------------------------------------------
 -- 5. What was billed against what the job says now (R12). Read only; nothing here changes an invoice.
 -- ---------------------------------------------------------------------------------------------------------------
@@ -814,8 +955,10 @@ RETURNS jsonb LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public, pg_
 AS $function$
   SELECT jsonb_build_object('customer_id', i.customer_id, 'total_cents', i.total_amount_cents, 'lines', COALESCE((
       SELECT jsonb_agg(l.line ORDER BY l.line::text) FROM (
-        SELECT jsonb_build_object('product_id', ii.product_id, 'description', CASE WHEN ii.product_id IS NULL THEN btrim(ii.description) END,
+        SELECT jsonb_build_object('product_id', ii.product_id, 'description', btrim(ii.description),
           'quantity', ii.quantity, 'unit', lower(btrim(ii.unit_size)), 'unit_price_cents', ii.unit_price_cents, 'amount_cents', ii.extended_cents,
+          'rate', trim_scale(ii.rate_per_acre), 'rate_unit', ii.rate_unit, 'total_applied', trim_scale(ii.total_applied), 'total_applied_unit', ii.total_applied_unit,
+          'epa', ii.epa_registration,
           'service', COALESCE(ii.is_application_fee, false)) AS line
           FROM public.invoice_items ii WHERE ii.invoice_id = i.id) l), '[]'::jsonb))
     FROM public.invoices i WHERE i.id = p_invoice_id
@@ -839,7 +982,7 @@ AS $function$
            COALESCE(w.billed_as, CASE WHEN u.flagged THEN u.decision_choice ELSE 'planned' END) AS billed_as,
            COALESCE(w.price_cents, pr.price_cents) AS price
       FROM public._field_job_usage_lines(p_job_id) u
-      LEFT JOIN jsonb_to_recordset(p_billed->'products') AS w(product_id uuid, quantity numeric, billed_as text, price_cents bigint) ON w.product_id = u.product_id
+      LEFT JOIN jsonb_to_recordset(CASE WHEN jsonb_typeof(p_billed->'products') = 'array' THEN p_billed->'products' ELSE '[]'::jsonb END) AS w(product_id uuid, quantity numeric, billed_as text, price_cents bigint) ON w.product_id = u.product_id
       LEFT JOIN public._field_job_prices(p_job_id) pr ON pr.product_id = u.product_id
      WHERE NOT u.customer_supplied
   ), lines AS (
@@ -948,7 +1091,7 @@ AS $function$
                      OR EXISTS (SELECT 1 FROM public.write_offs w WHERE w.invoice_id = i.id AND w.reversed_at IS NULL)
                      -- A voided payment keeps its rows as history on an inactive payment set, as unposting reads them.
                      OR EXISTS (SELECT 1 FROM public.invoice_line_allocations a
-                                 WHERE (a.invoice_id = i.id OR a.invoice_item_id IN (SELECT ii.id FROM public.invoice_items ii WHERE ii.invoice_id = i.id))
+                                 WHERE (a.invoice_id = i.id OR a.split_invoice_id = i.id OR a.invoice_item_id IN (SELECT ii.id FROM public.invoice_items ii WHERE ii.invoice_id = i.id))
                                    AND NOT EXISTS (SELECT 1 FROM public.allocation_sets s WHERE s.id = a.allocation_set_id AND s.entity_type = 'payment' AND NOT s.is_active))) THEN 'HAS_MONEY'
     WHEN EXISTS (SELECT 1 FROM public.commissions c JOIN public.commission_payment_items ci ON ci.commission_id = c.id JOIN public.commission_payments cp ON cp.id = ci.commission_payment_id
                   WHERE c.job_id = p_job_id AND c.invoice_id = ANY (p_invoice_ids) AND c.status = 'pending' AND cp.status <> 'voided') THEN 'COMMISSION_BATCHED'
@@ -971,16 +1114,15 @@ AS $function$
 $function$;
 REVOKE ALL ON FUNCTION public._field_job_billing_gate(uuid) FROM PUBLIC, anon, authenticated, service_role;
 
--- The saved answer to "Make invoices", with each invoice's status now. The first answer and every retry come from here.
+-- The saved answer to "Make invoices": payers, numbers and cents as first made, with each invoice's status now. The first answer
+-- and every retry come from here.
 CREATE FUNCTION public._field_job_billing_result(p_billing_id uuid)
 RETURNS jsonb LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public, pg_temp
 AS $function$
   SELECT jsonb_build_object('success', true, 'job_id', b.job_id, 'billing_id', b.id, 'invoice_group_id', b.invoice_group_id, 'total_cents', b.total_cents,
-    'sent_back', b.returned_at IS NOT NULL,
-    'invoices', (SELECT jsonb_agg(jsonb_build_object('invoice_id', i.id, 'invoice_number', i.invoice_number, 'customer_id', i.customer_id,
-        'name', (SELECT c.farm_name FROM public.customers c WHERE c.id = i.customer_id), 'total_cents', i.total_amount_cents,
-        'status', CASE WHEN i.deleted_at IS NOT NULL THEN 'deleted' ELSE i.status END) ORDER BY x.n)
-      FROM unnest(b.invoice_ids) WITH ORDINALITY x(id, n) JOIN public.invoices i ON i.id = x.id))
+    'reason_saved', b.below_cost_reason IS NOT NULL, 'sent_back', b.returned_at IS NOT NULL,
+    'invoices', (SELECT jsonb_agg(m.value || jsonb_build_object('status', CASE WHEN i.deleted_at IS NOT NULL THEN 'deleted' ELSE i.status END) ORDER BY m.n)
+      FROM jsonb_array_elements(b.basis->'made') WITH ORDINALITY m(value, n) JOIN public.invoices i ON i.id = (m.value->>'invoice_id')::uuid))
     FROM public.field_job_billings b WHERE b.id = p_billing_id
 $function$;
 REVOKE ALL ON FUNCTION public._field_job_billing_result(uuid) FROM PUBLIC, anon, authenticated, service_role;
@@ -1008,6 +1150,7 @@ DECLARE v_actor uuid := auth.uid(); v_role text; v_job public.jobs%ROWTYPE; v_fp
   v_below boolean; v_operation text; v_wall_reason text; v_payer jsonb; v_customer uuid; v_group uuid := gen_random_uuid(); v_many boolean;
   v_invoice uuid; v_number text; v_acres numeric; v_total bigint; v_cost bigint; v_profit bigint; v_sum bigint := 0; v_ids uuid[] := '{}'; v_anchor uuid;
   v_season integer; v_crop text; v_fields text[]; v_applicator text; v_vehicle text; v_order integer := 0;
+  v_svc_cost bigint; v_svc_all numeric; v_svc_seen numeric := 0; v_svc_mine numeric; v_svc_share bigint;
 BEGIN
   IF v_actor IS NULL THEN RAISE EXCEPTION 'FIELD_WORK_AUTH: Sign in before making invoices.'; END IF;
   IF p_idempotency_key IS NULL OR btrim(p_idempotency_key) = '' THEN RAISE EXCEPTION 'FIELD_WORK_IDEMPOTENCY: A retry key is required.'; END IF;
@@ -1055,13 +1198,13 @@ BEGIN
   ELSIF v_gate = 'BEFORE_START_DATE' THEN RAISE EXCEPTION 'FIELD_BILLING_BEFORE_START: This job was first sprayed before the field billing start date. It is not billed in CRX.';
   ELSIF v_gate = 'BLEND_TICKET_BILLED' THEN RAISE EXCEPTION 'BLEND_TICKET_ALREADY_BILLED: A blend ticket for this job is already billed, so invoicing the job too would bill the work twice.';
   END IF;
-  -- Who earns each payer's commission is read before the answer. A change in between moves the state, so it is refused below.
-  v_job_split := COALESCE(v_job.commission_split, CASE WHEN v_job.quote_id IS NOT NULL THEN (SELECT q.commission_split FROM public.quotes q WHERE q.id = v_job.quote_id)
-    ELSE (SELECT c.default_commission_split FROM public.customers c WHERE c.id = v_job.customer_id) END);
-  SELECT jsonb_object_agg(c.id, c.default_commission_split) INTO v_splits FROM public.customers c
-   WHERE c.id IN (SELECT y.customer_id FROM public._field_job_pass_payers(p_job_id) y);
-
-  v_answer := public._field_job_billing_answer(p_job_id);
+  -- The answer and who earns each payer's commission (the job's split, else its quote's or its customer's, and each payer's own)
+  -- come from one statement, so from one moment: the splits paid are the very ones in the state checked below.
+  SELECT public._field_job_billing_answer(p_job_id),
+         COALESCE(v_job.commission_split, CASE WHEN v_job.quote_id IS NOT NULL THEN (SELECT q.commission_split FROM public.quotes q WHERE q.id = v_job.quote_id)
+           ELSE (SELECT c.default_commission_split FROM public.customers c WHERE c.id = v_job.customer_id) END),
+         (SELECT jsonb_object_agg(c.id, c.default_commission_split) FROM public.customers c WHERE c.id IN (SELECT y.customer_id FROM public._field_job_pass_payers(p_job_id) y))
+    INTO v_answer, v_job_split, v_splits;
   v_reasons := v_answer->'reasons';
   IF v_reasons = '[{"code": "NOTHING_TO_BILL"}]'::jsonb THEN RAISE EXCEPTION 'NOTHING_TO_BILL: Everything on this job is $0, so there is nothing to invoice.'; END IF;
   IF (v_answer->>'ready')::boolean IS NOT TRUE THEN
@@ -1087,6 +1230,11 @@ BEGIN
   SELECT v.vehicle_name INTO v_vehicle FROM public.vehicles v WHERE v.id = v_job.vehicle_id;
   v_season := COALESCE(v_job.season, extract(year FROM v_today)::integer + CASE WHEN extract(month FROM v_today) >= 10 THEN 1 ELSE 0 END);
   v_many := (SELECT count(*) > 1 FROM jsonb_array_elements(v_answer->'payers') p WHERE (p->>'gets_invoice')::boolean);
+  -- The service's cost for the job, shared by each payer's service cents (by acres on a $0 rate) with running totals: the shares add
+  -- up to it exactly, and none is over its line unless the rate itself is below cost.
+  v_svc_cost := COALESCE((SELECT (c->>'cost_cents')::bigint FROM jsonb_array_elements(v_answer->'costs') c WHERE c->>'kind' = 'service'), 0);
+  SELECT COALESCE(NULLIF(sum((l->>'amount_cents')::numeric), 0), sum((l->>'quantity')::numeric)) INTO v_svc_all
+    FROM jsonb_array_elements(v_answer->'payers') p CROSS JOIN LATERAL jsonb_array_elements(p->'lines') l WHERE (p->>'gets_invoice')::boolean AND l->>'kind' = 'service';
   v_operation := current_setting('app.crx_below_cost_operation', true); v_wall_reason := current_setting('app.crx_below_cost_reason', true);
   PERFORM set_config('app.crx_below_cost_operation', 'invoice_field_job', true);
   PERFORM set_config('app.crx_below_cost_reason', CASE WHEN v_below THEN v_reason ELSE '' END, true);
@@ -1096,6 +1244,11 @@ BEGIN
     SELECT sum((f->>'acres')::numeric), array_agg(f->>'field_name' ORDER BY f->>'field_name'), mode() WITHIN GROUP (ORDER BY fl.crop_type)
       INTO v_acres, v_fields, v_crop FROM jsonb_array_elements(v_payer->'fields') f LEFT JOIN public.fields fl ON fl.id = (f->>'field_id')::uuid
      WHERE (f->>'product_acres')::numeric > 0 OR (f->>'application_acres')::numeric > 0;
+    SELECT CASE WHEN (SELECT (s->>'amount_cents')::bigint FROM jsonb_array_elements(v_answer->'lines') s WHERE s->>'kind' = 'service') > 0
+                THEN (l->>'amount_cents')::numeric ELSE (l->>'quantity')::numeric END
+      INTO v_svc_mine FROM jsonb_array_elements(v_payer->'lines') l WHERE l->>'kind' = 'service';
+    v_svc_share := COALESCE(div(v_svc_cost * (v_svc_seen + v_svc_mine), v_svc_all) - div(v_svc_cost * v_svc_seen, v_svc_all), 0);
+    v_svc_seen := v_svc_seen + COALESCE(v_svc_mine, 0);
     v_number := public.next_invoice_number('field_application');
     INSERT INTO public.invoices(invoice_number, customer_id, invoice_type, status, invoice_date, due_date, total_amount_cents, total_cost_cents, paid_amount_cents,
         prepay_applied_cents, field_names, crop_type, total_acres, applicator_name, vehicle_name, application_date, header_notes, season, created_by, job_id,
@@ -1109,10 +1262,8 @@ BEGIN
         rate_per_acre, rate_unit, total_applied, total_applied_unit, total_applied_gl_lb, gl_lb_unit, epa_registration, product_form, is_application_fee, price_source)
     SELECT v_invoice, CASE WHEN l.kind = 'product' AND NOT l.customer_supplied THEN l.product_id END, l.name || CASE WHEN l.customer_supplied THEN ' (customer supplied)' ELSE '' END,
            l.quantity, CASE WHEN l.kind = 'service' THEN 'acre' ELSE l.unit END, l.unit_price_cents, l.amount_cents,
-           -- A product's cost is per stock unit. The service's is for the line; when the rate itself is not below cost, a cent of
-           -- rounding between the payers must not make one line look as if it were.
-           CASE WHEN l.customer_supplied THEN 0 WHEN l.kind = 'product' THEN c.unit_cost_cents
-                ELSE LEAST(round(l.quantity * COALESCE(c.unit_cost_cents, 0))::bigint, CASE WHEN NOT c.below_cost THEN l.amount_cents END) END,
+           -- A product's cost is per stock unit; the service's is for the line.
+           CASE WHEN l.customer_supplied THEN 0 WHEN l.kind = 'product' THEN c.unit_cost_cents ELSE v_svc_share END,
            row_number() OVER (ORDER BY l.kind, l.name, l.product_id, l.customer_supplied), v_acres,
            CASE WHEN l.kind = 'service' THEN l.unit_price_cents ELSE r.rate_per_acre END, CASE WHEN l.kind = 'service' THEN 'acre' ELSE r.rate_unit END,
            CASE WHEN l.kind = 'product' THEN l.quantity END, CASE WHEN l.kind = 'product' THEN l.unit END, g.converted_value, g.converted_unit,
@@ -1163,11 +1314,15 @@ BEGIN
   INSERT INTO public.field_job_billings(job_id, invoice_group_id, invoice_ids, first_spray_day, total_cents, below_cost_reason, billed_by, idempotency_key, request_fingerprint, basis)
     VALUES (p_job_id, v_group, v_ids, (v_answer->>'first_spray_day')::date, v_sum, CASE WHEN v_below THEN v_reason END, v_actor, p_idempotency_key, v_fp, jsonb_build_object(
       'job_customer_id', v_job.customer_id, 'state', v_answer->>'state', 'lines', v_answer->'lines', 'payers', v_answer->'payers', 'prices', v_answer->'prices',
-      'products', (SELECT jsonb_agg(jsonb_build_object('product_id', q.product_id, 'quantity', q.billable, 'billed_as', CASE WHEN q.flagged THEN q.choice ELSE 'planned' END,
-          'price_cents', (SELECT pr->'price_cents' FROM jsonb_array_elements(v_answer->'prices') pr WHERE pr->>'product_id' = q.product_id::text)) ORDER BY q.product_id)
+      'products', (SELECT COALESCE(jsonb_agg(jsonb_build_object('product_id', q.product_id, 'quantity', q.billable, 'billed_as', CASE WHEN q.flagged THEN q.choice ELSE 'planned' END,
+          'price_cents', (SELECT pr->'price_cents' FROM jsonb_array_elements(v_answer->'prices') pr WHERE pr->>'product_id' = q.product_id::text)) ORDER BY q.product_id), '[]'::jsonb)
         FROM public._field_job_billed_quantities(p_job_id) q WHERE NOT q.cs),
       'service_id', v_job.application_service_id, 'service_rate_cents', (SELECT l->'unit_price_cents' FROM jsonb_array_elements(v_answer->'lines') l WHERE l->>'kind' = 'service'),
       'passes', (SELECT jsonb_agg(to_jsonb(y) ORDER BY y.spray_day, y.record_field_id, y.customer_id) FROM public._field_job_pass_payers(p_job_id) y),
+      -- The first answer, kept: a retry returns these payers, numbers and cents whatever is edited later.
+      'made', (SELECT jsonb_agg(jsonb_build_object('invoice_id', i.id, 'invoice_number', i.invoice_number, 'customer_id', i.customer_id,
+          'name', (SELECT p->>'name' FROM jsonb_array_elements(v_answer->'payers') p WHERE p->>'customer_id' = i.customer_id::text), 'total_cents', i.total_amount_cents) ORDER BY x.n)
+        FROM unnest(v_ids) WITH ORDINALITY x(id, n) JOIN public.invoices i ON i.id = x.id),
       'invoices', (SELECT jsonb_object_agg(x.id, public._field_job_invoice_as_written(x.id)) FROM unnest(v_ids) x(id))))
     RETURNING * INTO v_row;
   INSERT INTO public.activity_feed(event_type, description, performed_by, related_entity_type, related_entity_id, customer_id)
@@ -1285,9 +1440,18 @@ BEGIN
     v_blocker := public._field_job_return_blocker(p_job_id, v_row.invoice_ids, v_actor);
     v_set := jsonb_build_object('invoice_group_id', v_row.invoice_group_id, 'group_state', public._field_job_set_state(v_row.invoice_ids),
       'billed_at', v_row.billed_at, 'billed_by_name', (SELECT p.full_name FROM public.profiles p WHERE p.id = v_row.billed_by), 'billed_total_cents', v_row.total_cents,
+      -- Posting's own rule: an admin or the office role, or the rep every live invoice is under (its rep, else who made it).
+      'can_post', EXISTS (SELECT 1 FROM public.profiles p WHERE p.id = v_actor AND p.role IN ('admin','office'))
+        OR NOT EXISTS (SELECT 1 FROM public._field_job_live_invoices(p_job_id) i WHERE COALESCE(i.salesman_id, i.created_by) IS DISTINCT FROM v_actor),
+      -- A payer whose invoice was voided or deleted is no longer billed, though the others can still be posted.
+      'not_billed', COALESCE((SELECT jsonb_agg(jsonb_build_object('invoice_id', i.id, 'customer_id', m.value->>'customer_id', 'name', m.value->>'name',
+            'billed_cents', m.value->'total_cents', 'status', CASE WHEN i.deleted_at IS NOT NULL THEN 'deleted' ELSE i.status END) ORDER BY m.n)
+          FROM jsonb_array_elements(v_row.basis->'made') WITH ORDINALITY m(value, n) JOIN public.invoices i ON i.id = (m.value->>'invoice_id')::uuid
+         WHERE i.status IN ('voided','cancelled') OR i.deleted_at IS NOT NULL), '[]'::jsonb),
       'can_send_back', v_blocker IS NULL, 'send_back_blocked_by', v_blocker,
       'invoices', (SELECT jsonb_agg(jsonb_build_object('invoice_id', i.id, 'invoice_number', i.invoice_number, 'customer_id', i.customer_id,
           'name', (SELECT c.farm_name FROM public.customers c WHERE c.id = i.customer_id), 'total_cents', i.total_amount_cents,
+          'under_name', (SELECT p.full_name FROM public.profiles p WHERE p.id = COALESCE(i.salesman_id, i.created_by)),
           'billed_cents', (v_row.basis->'invoices'->(i.id::text)->>'total_cents')::bigint, 'live', x.live, 'status', CASE WHEN i.deleted_at IS NOT NULL THEN 'deleted' ELSE i.status END,
           'edited', x.live AND public._field_job_invoice_as_written(i.id) IS DISTINCT FROM v_row.basis->'invoices'->(i.id::text)) ORDER BY u.n)
         FROM unnest(v_row.invoice_ids) WITH ORDINALITY u(id, n) JOIN public.invoices i ON i.id = u.id
@@ -1312,7 +1476,12 @@ RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_t
 AS $function$
 BEGIN
   NEW.invoice_id := (SELECT j.invoice_id FROM public.jobs j WHERE j.id = NEW.source_id);
+  -- Whoever sends back, voids or posts holds the invoice and may then want the job, which a correction being finished already holds.
+  -- So it does not wait for them: it says so at once.
+  IF NEW.invoice_id IS NOT NULL THEN PERFORM 1 FROM public.invoices i WHERE i.id = NEW.invoice_id FOR KEY SHARE NOWAIT; END IF;
   RETURN NEW;
+EXCEPTION WHEN lock_not_available THEN
+  RAISE EXCEPTION 'FIELD_BILLING_BUSY: Someone is changing this job''s invoices right now. Nothing was saved. Try again in a moment.';
 END;
 $function$;
 REVOKE ALL ON FUNCTION public._field_job_record_keeps_invoice() FROM PUBLIC, anon, authenticated, service_role;
@@ -1321,21 +1490,654 @@ CREATE TRIGGER field_job_record_keeps_invoice BEFORE INSERT ON public.applicatio
   EXECUTE FUNCTION public._field_job_record_keeps_invoice();
 
 -- ---------------------------------------------------------------------------------------------------------------
--- 11. Grants and checks.
+-- 11. Two of today's functions, each with one more condition for tank-stock jobs. Every other invoice and job: as before.
+-- ---------------------------------------------------------------------------------------------------------------
+-- The invoice editor (20270416180000's body): a job line's stored cents are kept on an unchanged line of a tank-stock job's invoice
+-- also when it has one payer and so no group. Its cents come from the exact quantity, not the four decimals printed.
+CREATE OR REPLACE FUNCTION public._save_invoice_lineage_unaware_impl_20260827(p_invoice jsonb, p_items jsonb DEFAULT '[]'::jsonb, p_idempotency_key text DEFAULT NULL::text)
+ RETURNS uuid
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO 'public', 'pg_temp'
+AS $function$
+DECLARE
+  v_actor uuid := auth.uid(); v_invoice_id uuid; v_is_new boolean := false; v_item jsonb;
+  v_total_cents bigint := 0; v_qty numeric; v_unit_price bigint; v_extended bigint;
+  v_cost_cents bigint; v_product record; v_order_id uuid; v_blend_id uuid; v_existing jsonb;
+  v_total_cost bigint := 0;
+  v_is_field boolean := false;
+  v_is_fee boolean;
+  v_from_scratch boolean := false;  -- Goal 3 (20261021050000)
+  v_charge_type text;               -- Goal 3 (20261021050000)
+  -- #13: each order-linked line of this draft, keyed by line id, before the rebuild.
+  v_kept jsonb := '{}'::jsonb;
+  v_kept_line jsonb;
+  v_order_item_id uuid;
+  -- Job invoice cents (Mason, 2026-11-26; Taha, 2026-11-27): each product line of a job's owner invoice, by line id.
+  v_job_cents jsonb := '{}'::jsonb;
+  v_job_line jsonb;
+BEGIN
+  IF v_actor IS NULL THEN RAISE EXCEPTION 'Not authenticated'; END IF;
+  IF NOT (is_admin() OR is_sales_rep() OR public.is_office()) THEN
+    RAISE EXCEPTION 'Not authorized: admin or sales role required to save invoices';
+  END IF;
+
+  IF p_idempotency_key IS NOT NULL THEN
+    v_existing := check_idempotency(p_idempotency_key, 'save_invoice');
+    IF v_existing IS NOT NULL THEN RETURN (v_existing->>'invoice_id')::uuid; END IF;
+  END IF;
+
+  v_invoice_id := (p_invoice->>'id')::uuid;
+  v_order_id := (p_invoice->>'order_id')::uuid;
+  v_blend_id := (p_invoice->>'blend_ticket_id')::uuid;
+
+  IF v_invoice_id IS NULL THEN
+    -- PARKED-002 (codex-driven cycle 1 #1 MED): credit memos must come exclusively
+    -- from issue_return_credit (the ONLY caller that derives the credit from a
+    -- 'received' return and gates on check_period_open). save_invoice's NEW-invoice
+    -- branch otherwise allows an admin/sales-rep to forge a posted credit memo by
+    -- riding on the enforce_invoice_draft_on_insert credit_memo exemption. Reject
+    -- BEFORE the order/blend check so the error surfaced is the intent-mismatch one.
+    IF (p_invoice->>'invoice_type') = 'credit_memo' THEN
+      RAISE EXCEPTION 'CREDIT_MEMO_VIA_SAVE_INVOICE: credit memos can only be created via issue_return_credit (from a received Return)';
+    END IF;
+    -- Manual miscellaneous charges are the one controlled orderless invoice
+    -- type. Chemical sales still require a source order/blend ticket.
+    IF v_order_id IS NULL
+       AND v_blend_id IS NULL
+       AND COALESCE(NULLIF(p_invoice->>'invoice_type', ''), 'chemical_sale') <> 'misc_charge' THEN
+      RAISE EXCEPTION 'Invoices must link to an order or blend ticket. Provide order_id or blend_ticket_id in p_invoice payload.';
+    END IF;
+    IF COALESCE(NULLIF(p_invoice->>'invoice_type', ''), 'chemical_sale') = 'misc_charge'
+       AND COALESCE(NULLIF(p_invoice->>'status', ''), 'draft') <> 'draft' THEN
+      RAISE EXCEPTION 'MISC_CHARGE_MUST_START_DRAFT: orderless miscellaneous charges must be reviewed before posting';
+    END IF;
+    v_is_new := true;
+    INSERT INTO invoices (order_id, blend_ticket_id, customer_id, invoice_type, status, season, salesman_id,
+      invoice_date, due_date, payment_terms, purchase_order_ref, header_notes, footer_notes, total_amount_cents, created_by)
+    VALUES (v_order_id, v_blend_id, (p_invoice->>'customer_id')::uuid,
+      COALESCE(p_invoice->>'invoice_type', 'chemical_sale'),
+      COALESCE(p_invoice->>'status', 'draft'),
+      -- Season follows the SAME date this row is stamped with (2026-09-04). It previously read
+      -- the current-season helper, which is compute_season of the UTC current-date built-in --
+      -- an INDEPENDENT clock read of the UTC calendar day. From 7 pm America/Chicago on 2026-09-30
+      -- the helper returns 2027 while the line below stamps invoice_date 2026-09-30 (season 2026),
+      -- and season drives customer_application_rates lookups and year-end statements.
+      -- A caller-supplied season still wins; only the fallback changes. This is the INSERT path:
+      -- the UPDATE path below still keeps whatever season the row already carries.
+      COALESCE((p_invoice->>'season')::int,
+               compute_season(COALESCE((p_invoice->>'invoice_date')::date, (now() AT TIME ZONE 'America/Chicago')::date))),
+      (p_invoice->>'salesman_id')::uuid,
+      COALESCE((p_invoice->>'invoice_date')::date, (now() AT TIME ZONE 'America/Chicago')::date),  -- fallback is the America/Chicago business date, never UTC (2026-09-03)
+      (p_invoice->>'due_date')::date,
+      NULLIF(btrim(COALESCE(p_invoice->>'payment_terms', '')), ''),
+      p_invoice->>'purchase_order_ref',
+      p_invoice->>'header_notes',
+      p_invoice->>'footer_notes',
+      0, v_actor) RETURNING id INTO v_invoice_id;
+  ELSE
+    -- An orderless miscellaneous charge must remain a miscellaneous charge.
+    -- The edit payload does not carry source IDs, so enforce this against the
+    -- stored invoice rather than trusting the client to keep the type locked.
+    IF EXISTS (
+      SELECT 1
+       FROM invoices
+       WHERE id = v_invoice_id
+         AND invoice_type = 'misc_charge'
+         AND order_id IS NULL
+         AND blend_ticket_id IS NULL
+         AND COALESCE(NULLIF(p_invoice->>'invoice_type', ''), invoice_type) <> 'misc_charge'
+    ) THEN
+      RAISE EXCEPTION 'ORDERLESS_INVOICE_TYPE_LOCKED: an orderless miscellaneous charge cannot be reclassified';
+    END IF;
+
+    -- PARKED-002 (Codex r3): EXPLICIT pre-UPDATE guard on the credit_memo boundary.
+    -- A silent CASE-keep would swallow an attempted chemical_sale -> credit_memo flip
+    -- (other payload fields still save) so the caller never sees the rejection. Fail
+    -- LOUDLY with CREDIT_MEMO_VIA_SAVE_INVOICE whenever OLD or NEW crosses 'credit_memo'.
+    -- Mirrors how enforce_field_application_type_lock errors on its boundary cross,
+    -- except this is RPC-side because credit_memo is born 'posted' and the trigger only
+    -- fires on UPDATE OF invoice_type (a posted credit_memo never gets here at all).
+    -- PARKED-002 (Codex r4): drop the status filter — surface the boundary cross even
+    -- when the target invoice is posted/voided/etc. The existing post-UPDATE
+    -- "NOT EXISTS ... status IN ('draft','unposted')" path would otherwise silently
+    -- no-op a posted-invoice credit_memo attempt; the caller deserves a clear error.
+    IF EXISTS (
+      SELECT 1 FROM invoices
+       WHERE id = v_invoice_id
+         AND (
+              invoice_type = 'credit_memo'
+           OR COALESCE(p_invoice->>'invoice_type', invoice_type) = 'credit_memo'
+         )
+         AND invoice_type IS DISTINCT FROM COALESCE(p_invoice->>'invoice_type', invoice_type)
+    ) THEN
+      RAISE EXCEPTION 'CREDIT_MEMO_VIA_SAVE_INVOICE: credit memos can only be created via issue_return_credit (from a received Return)';
+    END IF;
+
+    UPDATE invoices SET
+      customer_id = CASE WHEN invoice_type = 'field_application'
+                         THEN customer_id
+                         ELSE COALESCE((p_invoice->>'customer_id')::uuid, customer_id) END,
+      -- PARKED-002 (Codex r2): symmetric lock — credit_memo is a SEGREGATION boundary like
+      -- field_application. The pre-UPDATE guard above ALREADY rejected any cross-boundary
+      -- attempt with CREDIT_MEMO_VIA_SAVE_INVOICE; this CASE is the second-line invariant
+      -- so a bug in the guard can't silently let the column flip. Stacks on top of DELTA-F.
+      invoice_type = CASE
+        WHEN invoice_type = 'field_application'
+          OR COALESCE(p_invoice->>'invoice_type', invoice_type) = 'field_application'
+        THEN invoice_type
+        WHEN invoice_type = 'credit_memo'
+          OR COALESCE(p_invoice->>'invoice_type', invoice_type) = 'credit_memo'
+        THEN invoice_type
+        ELSE COALESCE(p_invoice->>'invoice_type', invoice_type) END,
+      season = COALESCE((p_invoice->>'season')::int, season),
+      salesman_id = (p_invoice->>'salesman_id')::uuid,
+      invoice_date = COALESCE((p_invoice->>'invoice_date')::date, invoice_date),
+      due_date = CASE WHEN p_invoice ? 'due_date' THEN (p_invoice->>'due_date')::date ELSE due_date END,
+      payment_terms = CASE WHEN p_invoice ? 'payment_terms' THEN NULLIF(btrim(p_invoice->>'payment_terms'), '') ELSE payment_terms END,
+      purchase_order_ref = p_invoice->>'purchase_order_ref',
+      header_notes = p_invoice->>'header_notes',
+      footer_notes = p_invoice->>'footer_notes',
+      updated_at = now()
+    WHERE id = v_invoice_id AND status IN ('draft', 'unposted');
+  END IF;
+
+  IF NOT v_is_new THEN
+    -- Posted, voided or cancelled since it was opened (Sol, M8 round 2): refuse, never a silent "saved".
+    IF NOT EXISTS (SELECT 1 FROM invoices WHERE id = v_invoice_id AND status IN ('draft', 'unposted')) THEN
+      RAISE EXCEPTION 'INVOICE_SAVE_NOT_DRAFT: this invoice is no longer a draft (it was posted, voided or cancelled after you opened it); nothing was saved. Reload it to see the current version'
+        USING ERRCODE = '55000';
+    END IF;
+  END IF;
+
+  v_is_field := (SELECT invoice_type FROM invoices WHERE id = v_invoice_id) = 'field_application';
+  -- M8: Office bills chemical sales and charges; a field application invoice is saved by an admin or sales rep.
+  IF v_is_field AND public.is_office() THEN
+    RAISE EXCEPTION 'OFFICE_FIELD_INVOICE_REFUSED: a field application invoice is saved by an admin or sales rep';
+  END IF;
+
+  IF (SELECT invoice_type FROM invoices WHERE id = v_invoice_id) = 'field_application' THEN
+    DECLARE v_share_n int; v_has_ovr boolean;
+    BEGIN
+      SELECT count(*), COALESCE(bool_or(price_per_acre_cents IS NOT NULL), false)
+        INTO v_share_n, v_has_ovr
+        FROM invoice_shares WHERE invoice_id = v_invoice_id;
+      IF v_share_n > 1 OR v_has_ovr THEN
+        RAISE EXCEPTION 'FIELD_INVOICE_SPLIT_LOCKED: this field invoice is split across growers (or has a fixed-price grower) — void and reissue to change it';
+      END IF;
+    END;
+  END IF;
+
+  -- Goal 3 (Mason, 2026-10-14 6e; 2026-10-15): an invoice made from scratch -- a misc_charge or
+  -- chemical_sale invoice with no order and no delivery behind it -- carries no product lines.
+  -- Each of its lines is a typed charge line (freight, application fee, service, other) with a
+  -- description and an amount. Judged on the stored row after the header write above, so a new
+  -- and an edited invoice are treated alike. The invoice_items trigger
+  -- trg_refuse_from_scratch_invoice_product_lines enforces the product half on every other path.
+  SELECT i.invoice_type IN ('misc_charge', 'chemical_sale')
+         AND i.order_id IS NULL
+         AND i.delivery_id IS NULL
+    INTO v_from_scratch
+    FROM invoices i
+   WHERE i.id = v_invoice_id;
+  IF v_from_scratch THEN
+    IF EXISTS (
+      SELECT 1 FROM jsonb_array_elements(p_items) AS line(item)
+       WHERE NULLIF(btrim(line.item->>'product_id'), '') IS NOT NULL
+    ) THEN
+      RAISE EXCEPTION 'FROM_SCRATCH_INVOICE_PRODUCT_LINE_REFUSED: an invoice with no order or delivery cannot carry product lines; sell product through an order or a quick delivery'
+        USING ERRCODE = 'check_violation';
+    END IF;
+    IF EXISTS (
+      SELECT 1 FROM jsonb_array_elements(p_items) AS line(item)
+       WHERE NULLIF(btrim(line.item->>'charge_type'), '') IS NULL
+    ) THEN
+      RAISE EXCEPTION 'FROM_SCRATCH_INVOICE_CHARGE_TYPE_REQUIRED: every line on an invoice with no order or delivery must be a charge line with a type (freight, application fee, service, other)'
+        USING ERRCODE = 'check_violation';
+    END IF;
+  END IF;
+
+  -- #13 (bug list): a draft is rebuilt line by line, and a product line used to take today's
+  -- product cost. An order-linked line saved back as the same product and unit keeps the cost it
+  -- was invoiced at and its order line, so a later cost change neither re-costs the draft nor
+  -- makes the below-cost check refuse a note edit. Only a line no larger than it was saved keeps
+  -- them, and each saved line is kept once. d8/15 (Mason, 2026-11-22/23; Taha, 2026-12-01): a line
+  -- whose price changed keeps them too, so the below-cost check sees the order line and judges a
+  -- lower price against the kept cost; a re-save still cannot lower a price without the check.
+  SELECT COALESCE(jsonb_object_agg(ii.id::text, jsonb_build_object(
+           'order_item_id', ii.order_item_id, 'product_id', ii.product_id,
+           'unit_size', ii.unit_size, 'cost_cents', ii.cost_cents,
+           'quantity', ii.quantity, 'unit_price_cents', ii.unit_price_cents)), '{}'::jsonb)
+    INTO v_kept
+    FROM invoice_items ii
+   WHERE ii.invoice_id = v_invoice_id
+     AND ii.order_item_id IS NOT NULL
+     AND ii.quantity > 0;
+
+  -- Job invoice cents (Mason, 2026-11-26; Taha, 2026-11-27): Create Invoice shares a job line's cents between its
+  -- owners' invoices, so an owner's line can differ from round(quantity x price). A line of such an invoice saved back as
+  -- the same product in the same unit at its saved quantity and unit price keeps its stored cents (once per saved line),
+  -- the way S16b keeps an order line's; a changed unit, quantity or price is re-rounded as before.
+  IF v_is_field AND EXISTS (SELECT 1 FROM invoices i
+                             WHERE i.id = v_invoice_id AND i.job_id IS NOT NULL AND (i.invoice_group_id IS NOT NULL
+                                    OR EXISTS (SELECT 1 FROM jobs j WHERE j.id = i.job_id AND j.stock_path = 'batch'))) THEN
+    SELECT COALESCE(jsonb_object_agg(ii.id::text, jsonb_build_object(
+             'product_id', ii.product_id, 'unit_size', ii.unit_size, 'quantity', ii.quantity,
+             'unit_price_cents', ii.unit_price_cents, 'extended_cents', ii.extended_cents)), '{}'::jsonb)
+      INTO v_job_cents
+      FROM invoice_items ii
+     WHERE ii.invoice_id = v_invoice_id
+       AND ii.product_id IS NOT NULL
+       AND NOT COALESCE(ii.is_application_fee, false);
+  END IF;
+
+  DELETE FROM invoice_items WHERE invoice_id = v_invoice_id;
+
+  FOR v_item IN SELECT * FROM jsonb_array_elements(p_items) LOOP
+    v_qty := COALESCE((v_item->>'quantity')::numeric, 0);
+    IF v_qty <= 0 THEN RAISE EXCEPTION 'Invoice line item quantity must be greater than zero'; END IF;
+    v_unit_price := COALESCE((v_item->>'unit_price_cents')::bigint, 0);
+    v_is_fee := COALESCE((v_item->>'is_application_fee')::boolean, false) AND (v_item->>'product_id') IS NULL;
+    v_extended := ROUND(v_qty * v_unit_price)::bigint;
+    IF v_is_fee
+       AND (v_item->>'extended_cents') IS NOT NULL
+       AND ABS((v_item->>'extended_cents')::bigint - v_extended) <= CEIL(v_qty)::bigint + 1 THEN
+      v_extended := (v_item->>'extended_cents')::bigint;
+    END IF;
+    -- Keyed by the id as a uuid, so any spelling Postgres accepts finds its line. Only on a job owner invoice being
+    -- edited, whose line ids _save_invoice_scoped_impl has already cast and checked, so the cast cannot fail here.
+    v_job_line := CASE WHEN v_job_cents <> '{}'::jsonb AND NULLIF(v_item->>'id', '') IS NOT NULL
+                       THEN v_job_cents -> ((v_item->>'id')::uuid)::text END;
+    IF v_job_line IS NOT NULL THEN
+      v_job_cents := v_job_cents - ((v_item->>'id')::uuid)::text;  -- used up by the first entry with its id, kept or not
+      IF (v_job_line->>'product_id')::uuid IS NOT DISTINCT FROM (v_item->>'product_id')::uuid
+         AND (v_job_line->>'unit_size') IS NOT DISTINCT FROM (v_item->>'unit_size')
+         AND (v_job_line->>'quantity')::numeric = v_qty
+         AND (v_job_line->>'unit_price_cents')::bigint = v_unit_price THEN
+        v_extended := (v_job_line->>'extended_cents')::bigint;
+      END IF;
+    END IF;
+    v_cost_cents := COALESCE((v_item->>'cost_cents')::bigint, 0);
+    IF (v_item->>'product_id') IS NOT NULL AND NOT v_is_field THEN
+      SELECT * INTO v_product FROM products WHERE id = (v_item->>'product_id')::uuid;
+      IF FOUND AND v_product.current_cost IS NOT NULL THEN
+        v_cost_cents := (v_product.current_cost * 100)::bigint;
+      END IF;
+    END IF;
+    v_kept_line := v_kept -> lower(NULLIF(v_item->>'id', ''));
+    IF v_kept_line IS NOT NULL THEN
+      v_kept := v_kept - lower(v_item->>'id');  -- the first entry with a saved line's id uses it up, kept or not
+    END IF;
+    v_order_item_id := NULL;
+    IF v_kept_line IS NOT NULL AND NOT v_is_field
+       AND (v_kept_line->>'product_id')::uuid IS NOT DISTINCT FROM (v_item->>'product_id')::uuid
+       AND (v_kept_line->>'unit_size') IS NOT DISTINCT FROM (v_item->>'unit_size')
+       AND v_qty <= (v_kept_line->>'quantity')::numeric THEN
+      v_cost_cents := (v_kept_line->>'cost_cents')::bigint;
+      v_order_item_id := (v_kept_line->>'order_item_id')::uuid;
+    END IF;
+    -- A charge line carries no cost (Mason, 2026-10-15); the shape CHECK refuses anything else.
+    v_charge_type := NULLIF(btrim(v_item->>'charge_type'), '');
+    IF v_charge_type IS NOT NULL THEN
+      v_cost_cents := 0;
+    END IF;
+    INSERT INTO invoice_items (invoice_id, product_id, description, quantity, unit_price_cents, extended_cents,
+      cost_cents, sort_order, rate_per_acre, acres, unit_size, notes,
+      rate_unit, is_application_fee, total_applied, total_applied_unit,
+      total_applied_gl_lb, gl_lb_unit, epa_registration, product_form,
+      price_source, quoted_price_cents, charge_type, order_item_id)
+    VALUES (v_invoice_id, (v_item->>'product_id')::uuid,
+      COALESCE(v_item->>'description', ''),
+      v_qty, v_unit_price, v_extended, v_cost_cents,
+      COALESCE((v_item->>'sort_order')::int, 0),
+      (v_item->>'rate_per_acre')::numeric, (v_item->>'acres')::numeric,
+      v_item->>'unit_size', v_item->>'notes',
+      v_item->>'rate_unit',
+      v_is_fee,
+      (v_item->>'total_applied')::numeric,
+      v_item->>'total_applied_unit',
+      (v_item->>'total_applied_gl_lb')::numeric,
+      v_item->>'gl_lb_unit',
+      v_item->>'epa_registration',
+      v_item->>'product_form',
+      CASE WHEN v_item->>'price_source' IN ('quoted','tier','manual') THEN v_item->>'price_source' ELSE NULL END,
+      (v_item->>'quoted_price_cents')::bigint,
+      v_charge_type,
+      v_order_item_id);
+    v_total_cents := v_total_cents + v_extended;
+    v_total_cost := v_total_cost + CASE
+      WHEN v_is_fee THEN v_cost_cents
+      ELSE ROUND(v_cost_cents * v_qty)::bigint END;
+  END LOOP;
+
+  UPDATE invoices SET total_amount_cents = v_total_cents,
+    total_cost_cents = CASE WHEN invoice_type = 'field_application' THEN v_total_cost ELSE total_cost_cents END,
+    updated_at = now()
+  WHERE id = v_invoice_id AND status IN ('draft', 'unposted');
+
+  IF (SELECT invoice_type FROM invoices WHERE id = v_invoice_id) = 'field_application' THEN
+    WITH s AS (
+      SELECT id, COALESCE(amount_cents, 0) AS amount_cents,
+             row_number() OVER (ORDER BY is_primary DESC, sort_order, id) AS rn,
+             SUM(COALESCE(amount_cents, 0)) OVER () AS tot
+      FROM invoice_shares WHERE invoice_id = v_invoice_id
+    ),
+    alloc AS (
+      SELECT id, rn,
+             CASE WHEN tot > 0 THEN ROUND(v_total_cents * amount_cents / tot)::bigint
+                  WHEN rn = 1 THEN v_total_cents ELSE 0 END AS part
+      FROM s
+    ),
+    recon AS (
+      SELECT id, rn, part, v_total_cents - COALESCE(SUM(part) OVER (), 0) AS rem
+      FROM alloc
+    )
+    UPDATE invoice_shares isr
+       SET amount_cents = r.part + CASE WHEN r.rn = 1 THEN r.rem ELSE 0 END
+      FROM recon r WHERE isr.id = r.id;
+  END IF;
+
+  -- U8<<< (Codex R2 P1): a job-born field_application invoice stays editable while
+  -- draft/unposted, and the items rewrite above changes chemical-line profit without
+  -- touching the pending job commissions minted at transfer time. Recompute them from
+  -- the just-written lines — the exact mirror of update_order_items' commission-
+  -- recompute-on-edit (20260617040000), including its batch-freeze guard. Scoped by
+  -- commissions.invoice_id (generation-precise): order-channel rows and other
+  -- generations are untouched, and a non-job invoice simply matches zero rows.
+  IF (SELECT invoice_type FROM invoices WHERE id = v_invoice_id) = 'field_application' THEN
+    DECLARE
+      v_u8_profit numeric;
+    BEGIN
+      -- Codex R6 P2: an edit while any of this generation's pending commissions sit
+      -- in an active payout batch would leave that batch stale (post_commission_payment
+      -- pays the OLD amount) — block, mirroring the reversal paths' guard.
+      IF EXISTS (
+        SELECT 1 FROM commissions c
+        JOIN commission_payment_items cpi ON cpi.commission_id = c.id
+        JOIN commission_payments cp ON cp.id = cpi.commission_payment_id
+        WHERE c.invoice_id = v_invoice_id AND c.job_id IS NOT NULL
+          AND c.status = 'pending' AND cp.status <> 'voided'
+      ) THEN
+        RAISE EXCEPTION 'JOB_HAS_BATCHED_COMMISSIONS: this invoice''s pending commissions are in an active payout batch — void that commission payment before editing';
+      END IF;
+      -- Codex R7 P1: commissions already PAID against this still-unposted invoice
+      -- must also block the edit — the recompute below only touches pending rows,
+      -- so an edit would silently strand the paid ledger on the old profit. Fully
+      -- recoverable: void the commission payment (rows reset to pending because
+      -- this invoice is live), edit, then re-batch.
+      IF EXISTS (
+        SELECT 1 FROM commissions c
+        WHERE c.invoice_id = v_invoice_id AND c.job_id IS NOT NULL AND c.status = 'paid'
+      ) THEN
+        RAISE EXCEPTION 'JOB_COMMISSIONS_PAID: this invoice''s commissions were already paid out — void that commission payment before editing the invoice';
+      END IF;
+
+      -- Codex R6 P2: COGS per line is cost_cents × quantity (save_invoice stores
+      -- per-unit cost — the SAME math its own v_total_cost uses); transfer-minted
+      -- lines carry quantity=1 with line-total cost, so ×1 is identical there.
+      SELECT COALESCE(SUM(COALESCE(ii.extended_cents, 0) - ROUND(COALESCE(ii.cost_cents, 0) * COALESCE(ii.quantity, 1))::bigint), 0)::numeric / 100.0
+        INTO v_u8_profit
+      FROM invoice_items ii
+      WHERE ii.invoice_id = v_invoice_id
+        AND COALESCE(ii.is_application_fee, false) = false
+        AND ii.product_id IS NOT NULL;
+
+      UPDATE commissions c
+         SET order_profit      = ROUND(COALESCE(v_u8_profit, 0), 2),
+             commission_amount = calc.new_amount
+        FROM (
+          SELECT x.id,
+                 -- Codex R5 P2: mirror the mint's last-row penny reconciliation so the
+                 -- recomputed rows sum EXACTLY to the rounded profit (a 33.33/33.33/33.34
+                 -- split of $0.02 must not round up to $0.03). Only safe when the eligible
+                 -- pending rows ARE the whole generation (x.cnt = x.cnt_all, and cnt_all
+                 -- counts EVERY non-deleted row of the generation regardless of status —
+                 -- drift-review R6 H1: a sibling already PAID via a posted batch must
+                 -- force the per-row fallback, or the last pending row would absorb the
+                 -- paid recipient's entire share, not a penny). The mixed case keeps the
+                 -- per-row math (update_order_items parity).
+                 CASE WHEN x.rn = x.cnt AND x.cnt = x.cnt_all THEN
+                     GREATEST(ROUND(COALESCE(v_u8_profit, 0), 2), 0)
+                     - COALESCE(SUM(compute_commission_amount(v_u8_profit, x.split_percentage))
+                         OVER (ORDER BY x.rn ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING), 0)
+                   ELSE compute_commission_amount(v_u8_profit, x.split_percentage)
+                 END AS new_amount
+          FROM (
+            SELECT c2.id, c2.split_percentage,
+                   row_number() OVER (ORDER BY c2.id) AS rn,
+                   count(*) OVER () AS cnt,
+                   (SELECT count(*) FROM commissions c3
+                     WHERE c3.invoice_id = v_invoice_id AND c3.job_id IS NOT NULL
+                       AND c3.deleted_at IS NULL) AS cnt_all
+            FROM commissions c2
+            WHERE c2.invoice_id = v_invoice_id
+              AND c2.job_id IS NOT NULL
+              AND c2.status = 'pending'
+              AND c2.deleted_at IS NULL
+              AND NOT EXISTS (
+                SELECT 1 FROM commission_payment_items cpi
+                JOIN commission_payments cp ON cp.id = cpi.commission_payment_id
+                WHERE cpi.commission_id = c2.id AND cp.status <> 'voided'
+              )
+          ) x
+        ) calc
+       WHERE c.id = calc.id;
+    END;
+  END IF;
+  -- >>>U8
+
+  IF v_is_new THEN
+    INSERT INTO activity_feed (event_type, description, performed_by, related_entity_type, related_entity_id, customer_id)
+    VALUES ('invoice_created',
+      'Invoice ' || (SELECT invoice_number FROM invoices WHERE id = v_invoice_id) || ' created',
+      v_actor, 'invoice', v_invoice_id, (p_invoice->>'customer_id')::uuid);
+  END IF;
+
+  IF p_idempotency_key IS NOT NULL THEN
+    PERFORM save_idempotency(p_idempotency_key, 'save_invoice', jsonb_build_object('invoice_id', v_invoice_id, 'is_new', v_is_new));
+  END IF;
+
+  RETURN v_invoice_id;
+END;
+$function$;
+REVOKE ALL ON FUNCTION public._save_invoice_lineage_unaware_impl_20260827(jsonb,jsonb,text) FROM PUBLIC, anon, authenticated, service_role;
+
+-- "Return to scheduling" (20260707140000's body): tank-stock jobs go back through Send back.
+CREATE OR REPLACE FUNCTION public._transfer_invoice_to_job_replay_impl_20261015(p_invoice_id uuid, p_performed_by uuid, p_idempotency_key text DEFAULT NULL::text)
+ RETURNS jsonb
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO 'public', 'pg_temp'
+AS $function$
+DECLARE
+  v_inv RECORD;
+  v_job RECORD;
+  v_existing jsonb;
+  v_result jsonb;
+  v_actor_role text;
+  v_commissions_cancelled integer := 0;  -- U8 (#99)
+BEGIN
+  -- Role gate (active admin/sales_rep) on the authenticated user.
+  SELECT role INTO v_actor_role FROM profiles
+    WHERE id = auth.uid() AND is_active = true AND role IN ('admin','sales_rep');
+  IF v_actor_role IS NULL THEN
+    RAISE EXCEPTION 'Not authorized: requires admin,sales_rep role';
+  END IF;
+
+  -- Strict actor: the recorded performer must be the authenticated user
+  -- (mirrors transfer_job_to_invoice / complete_job / save_field_app_invoice).
+  IF p_performed_by IS DISTINCT FROM auth.uid() THEN
+    RAISE EXCEPTION 'ACTOR_MISMATCH: p_performed_by must match the authenticated user';
+  END IF;
+
+  IF p_idempotency_key IS NOT NULL THEN
+    v_existing := check_idempotency(p_idempotency_key, 'transfer_invoice_to_job');
+    IF v_existing IS NOT NULL THEN RETURN v_existing; END IF;
+  END IF;
+
+  SELECT * INTO v_inv FROM invoices WHERE id = p_invoice_id FOR UPDATE;
+  IF NOT FOUND THEN RAISE EXCEPTION 'Invoice not found: %', p_invoice_id; END IF;
+
+  IF v_inv.invoice_type IS DISTINCT FROM 'field_application' THEN
+    RAISE EXCEPTION 'Only a field application invoice can be transferred back to a job';
+  END IF;
+  IF v_inv.job_id IS NULL THEN
+    RAISE EXCEPTION 'This invoice was not created from a job, so it cannot be returned to scheduling';
+  END IF;
+  IF v_inv.status NOT IN ('draft', 'unposted') THEN
+    RAISE EXCEPTION 'Only a draft or unposted invoice can be returned to scheduling (status: %). Void the invoice first.', v_inv.status;
+  END IF;
+
+  -- Lock the source job and confirm it still owns this invoice (no race / double reverse).
+  SELECT * INTO v_job FROM jobs WHERE id = v_inv.job_id FOR UPDATE;
+  IF NOT FOUND THEN RAISE EXCEPTION 'Source job not found: %', v_inv.job_id; END IF;
+  IF v_job.stock_path = 'batch' THEN
+    RAISE EXCEPTION 'FIELD_JOB_USE_SEND_BACK: Job % takes its stock from tanks. Use Send back on the job instead.', v_job.job_number;
+  END IF;
+  IF v_job.status <> 'invoiced' THEN
+    RAISE EXCEPTION 'Source job % is no longer invoiced (status: %); cannot return this invoice to scheduling', v_job.job_number, v_job.status;
+  END IF;
+  IF v_job.invoice_id IS DISTINCT FROM p_invoice_id THEN
+    RAISE EXCEPTION 'Source job % no longer points at this invoice; refusing to reverse', v_job.job_number;
+  END IF;
+
+  -- U7: a multi-owner split cannot be reversed member-by-member here (it would release the
+  -- job while sibling owner-invoices stay live). Direct the office to void the owner
+  -- invoices instead -- voiding the LAST live member reopens the job (group-aware void).
+  IF v_inv.invoice_group_id IS NOT NULL AND EXISTS (
+    SELECT 1 FROM invoices o
+    WHERE o.job_id = v_inv.job_id AND o.id <> p_invoice_id
+      AND o.invoice_type = 'field_application'
+      AND o.status NOT IN ('voided', 'cancelled') AND o.deleted_at IS NULL
+  ) THEN
+    RAISE EXCEPTION 'JOB_BILLED_AS_GROUP: job % was invoiced as a multi-owner split; return it to scheduling by voiding each owner invoice (voiding the last one reopens the job).', v_job.job_number;
+  END IF;
+
+  -- Detach the as-applied legal records from this invoice (inverse of the forward
+  -- UPDATE application_records SET invoice_id = v_invoice_id ...).
+  UPDATE application_records SET invoice_id = NULL
+    WHERE source_type = 'job' AND source_id = v_inv.job_id AND invoice_id = p_invoice_id;
+
+  -- Tear down the invoice contents the forward transfer built.
+  DELETE FROM invoice_shares WHERE invoice_id = p_invoice_id;
+  DELETE FROM invoice_items  WHERE invoice_id = p_invoice_id;
+
+  -- Cancel the invoice (draft|unposted -> cancelled is an allowed transition; no override).
+  -- total/paid/prepay are already 0 on a never-posted invoice; zero them defensively.
+  -- total_cost_cents (the internal COGS header) is ALSO zeroed here (P3 remediation) so a
+  -- cancelled, line-less invoice does not keep a stale forward cost total on its PDF.
+  UPDATE invoices SET
+    status = 'cancelled',
+    void_reason = 'Returned to scheduling (job ' || v_job.job_number || ')',
+    total_amount_cents = 0,
+    paid_amount_cents = 0,
+    prepay_applied_cents = 0,
+    total_cost_cents = 0,
+    updated_at = now()
+  WHERE id = p_invoice_id;
+
+  -- U8<<< (#99): the forward transfer minted this invoice's pending commissions —
+  -- reverse them with it (a re-transfer creates a fresh pending set). Codex R1 P1:
+  -- scoped by commissions.invoice_id so only THIS invoice's generation is touched.
+  -- Codex R6 P1: order-channel payout protections (batched-pending blocks; paid
+  -- rows stay + admins notified).
+  IF EXISTS (
+    SELECT 1 FROM commissions c
+    JOIN commission_payment_items cpi ON cpi.commission_id = c.id
+    JOIN commission_payments cp ON cp.id = cpi.commission_payment_id
+    WHERE c.job_id = v_inv.job_id AND c.invoice_id = p_invoice_id
+      AND c.status = 'pending' AND cp.status <> 'voided'
+  ) THEN
+    RAISE EXCEPTION 'JOB_HAS_BATCHED_COMMISSIONS: this job invoice''s pending commissions are in an active payout batch — void that commission payment first';
+  END IF;
+  IF EXISTS (
+    SELECT 1 FROM commissions
+    WHERE job_id = v_inv.job_id AND invoice_id = p_invoice_id AND status = 'paid'
+  ) THEN
+    INSERT INTO notifications (user_id, title, message, notification_type, related_entity_type, related_entity_id)
+    SELECT p.id, 'Job invoice returned to scheduling — commissions already paid',
+      'Invoice ' || v_inv.invoice_number || ' was returned to scheduling but its commissions were already paid out. Manual review needed before the job is re-invoiced.',
+      'commission_review', 'invoice', p_invoice_id
+    FROM profiles p WHERE p.role = 'admin' AND p.is_active = true;
+  END IF;
+  UPDATE commissions SET status = 'cancelled', commission_amount = 0
+    WHERE job_id = v_inv.job_id AND invoice_id = p_invoice_id AND status = 'pending';
+  GET DIAGNOSTICS v_commissions_cancelled = ROW_COUNT;
+  -- >>>U8
+
+  -- Return the job to 'completed' so it is editable / re-transferable. The reverse
+  -- invoiced -> completed transition is only sanctioned via the admin-override GUC
+  -- (SET LOCAL = transaction-scoped); RESET immediately after the single UPDATE.
+  SET LOCAL app.admin_override = 'true';
+  UPDATE jobs SET status = 'completed', invoice_id = NULL WHERE id = v_inv.job_id;
+  RESET app.admin_override;
+
+  -- Append-only money ledger: record the cancellation (mirrors void_invoice's
+  -- draft/unposted -> cancelled audit row), with the source-job provenance.
+  INSERT INTO financial_audit_log (
+    operation_type, entity_type, entity_id, actor_user_id, actor_role,
+    old_values, new_values, total_impact_cents, description
+  ) VALUES (
+    'invoice_cancelled', 'invoice', p_invoice_id, auth.uid(), v_actor_role,
+    jsonb_build_object('status', v_inv.status, 'total_cents', v_inv.total_amount_cents, 'job_id', v_inv.job_id),
+    jsonb_build_object('status', 'cancelled', 'reason', 'transfer_to_scheduling', 'job_id', v_inv.job_id, 'commissions_cancelled', v_commissions_cancelled),
+    -1 * COALESCE(v_inv.total_amount_cents, 0),
+    'Invoice ' || v_inv.invoice_number || ' returned to scheduling (job ' || v_job.job_number || ')'
+  );
+
+  INSERT INTO activity_feed (event_type, description, performed_by, related_entity_type, related_entity_id, customer_id)
+  VALUES ('invoice_transferred_to_scheduling',
+    'Invoice ' || v_inv.invoice_number || ' returned to scheduling — job ' || v_job.job_number || ' reopened',
+    COALESCE(p_performed_by, auth.uid()), 'job', v_inv.job_id, v_inv.customer_id);
+
+  v_result := jsonb_build_object(
+    'success', true,
+    'invoice_id', p_invoice_id,
+    'job_id', v_inv.job_id,
+    'job_number', v_job.job_number,
+    'invoice_status', 'cancelled',
+    'job_status', 'completed',
+    'commissions_cancelled', v_commissions_cancelled
+  );
+
+  IF p_idempotency_key IS NOT NULL THEN
+    PERFORM save_idempotency(p_idempotency_key, 'transfer_invoice_to_job', v_result);
+  END IF;
+
+  RETURN v_result;
+END;
+$function$;
+REVOKE ALL ON FUNCTION public._transfer_invoice_to_job_replay_impl_20261015(uuid,uuid,text) FROM PUBLIC, anon, authenticated, service_role;
+
+-- ---------------------------------------------------------------------------------------------------------------
+-- 12. Activity feed: this file's two new kinds of line are written only by its functions. 20270430110100's rule, two names longer.
+-- ---------------------------------------------------------------------------------------------------------------
+ALTER POLICY activity_insert ON public.activity_feed
+  WITH CHECK (performed_by = (SELECT auth.uid()) AND event_type NOT LIKE 'auth\_password\_reset%'
+              AND event_type <> 'duplicate_check_recorded_anyway'
+              AND NOT public._activity_is_billing(event_type, related_entity_type)
+              AND event_type NOT LIKE 'po\_%'
+              AND event_type NOT IN ('job_assigned', 'job_location_dispatched', 'job_location_undispatched',
+                                     'field_billing_start_date_set', 'job_invoices_sent_back'));
+
+-- ---------------------------------------------------------------------------------------------------------------
+-- 13. Grants and checks.
 -- ---------------------------------------------------------------------------------------------------------------
 REVOKE ALL ON FUNCTION public.invoice_field_job(uuid,text,text,text), public.return_field_job_invoices(uuid,uuid,text,text,text),
-  public.get_field_job_invoices(uuid), public.set_field_billing_start_date(date,text) FROM PUBLIC, anon, authenticated, service_role;
+  public.get_field_job_invoices(uuid), public.set_field_billing_start_date(date,timestamptz,text) FROM PUBLIC, anon, authenticated, service_role;
 GRANT EXECUTE ON FUNCTION public.invoice_field_job(uuid,text,text,text), public.return_field_job_invoices(uuid,uuid,text,text,text),
-  public.get_field_job_invoices(uuid), public.set_field_billing_start_date(date,text) TO authenticated;
+  public.get_field_job_invoices(uuid), public.set_field_billing_start_date(date,timestamptz,text) TO authenticated;
 
 DO $postflight$
 DECLARE v_private text[] := ARRAY['_field_job_billings_final','_field_billing_start_date_guard','_field_billing_start_date','_field_job_line_amounts','_field_job_bill_basis',
     '_field_job_invoice_as_written','_field_job_as_billed','_field_job_usage_changed','_field_job_live_invoices','_field_job_set_state','_field_job_return_blocker',
-    '_field_job_billing_gate','_field_job_billing_result','_field_job_billing_key_used','_field_job_record_keeps_invoice'];
-  v_public text[] := ARRAY['invoice_field_job','return_field_job_invoices','get_field_job_invoices','set_field_billing_start_date'];
+    '_field_job_billing_gate','_field_job_billing_result','_field_job_billing_key_used','_field_job_record_keeps_invoice','_field_job_billing_answer',
+    '_save_invoice_lineage_unaware_impl_20260827','_transfer_invoice_to_job_replay_impl_20261015'];
+  v_public text[] := ARRAY['invoice_field_job','return_field_job_invoices','get_field_job_invoices','set_field_billing_start_date','preview_field_job_invoices'];
 BEGIN
   IF (SELECT count(*) FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace AND p.prosecdef AND p.proname = ANY (v_private || v_public)
-        AND p.proconfig @> ARRAY['search_path=public, pg_temp']) <> cardinality(v_private || v_public) THEN
+        AND p.proconfig @> ARRAY['search_path=public, pg_temp']) <> cardinality(v_private || v_public)
+     OR (SELECT count(*) FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace AND p.proname = ANY (v_private || v_public)) <> cardinality(v_private || v_public) THEN
     RAISE EXCEPTION 'FIELD_INVOICES_POSTFLIGHT: a function is missing, overloaded, or runs without its settings';
   END IF;
   IF EXISTS (SELECT 1 FROM pg_proc p CROSS JOIN unnest(ARRAY['anon','authenticated','service_role']) a(role) WHERE p.pronamespace = 'public'::regnamespace

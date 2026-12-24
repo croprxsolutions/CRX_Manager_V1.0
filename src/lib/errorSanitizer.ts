@@ -385,6 +385,9 @@ const CONSTRAINT_PATTERNS: Array<[RegExp, string]> = [
   // Two writers added the same order line to one delivery at once (20270126110000, KI-161).
   [/delivery_items_one_line_per_order_line/i,
    'Nothing was saved. This order line is already on the delivery'],
+  // PostgreSQL stopped one of two saves that were each waiting for the other.
+  [/^deadlock detected$/i,
+   'Someone else was changing the same records at that moment, so this was not saved. Try again'],
   [/duplicate key value violates unique constraint "[^"]+"/i,
    'A record with this information already exists'],
   [/violates foreign key constraint "job_payer_program_links_saved_split_fk"/i,

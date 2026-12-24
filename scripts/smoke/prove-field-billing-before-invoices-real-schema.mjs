@@ -13,6 +13,9 @@
  *
  * The container and its template database are the preview proof's (see there). The container is kept. FIELDBILL_PASS=1 or 2
  * runs one pass. Invented data only.
+ *
+ * FIELDBILL_ON_TOP=1 runs both passes with 20270503010000_field_job_invoices.sql applied right after this migration, and its undo
+ * run before this one's: the later file must change none of these answers.
  */
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
@@ -41,6 +44,23 @@ function runFile(file) {
   return docker(['exec', '-i', NAME, 'psql', '-U', 'postgres', '-d', 'postgres', '-X', '-q', '-v', 'ON_ERROR_STOP=1'],
     { input: readFileSync(file, 'utf8').replaceAll('\r\n', '\n'), allowFailure: true });
 }
+const TOP = '20270503010000_field_job_invoices.sql';
+const ON_TOP = process.env.FIELDBILL_ON_TOP === '1';
+function applyTop() {
+  if (!ON_TOP) return;
+  // Its preflight refuses a job already marked invoiced (these cases mark some by hand), so those are set aside meanwhile.
+  const marked = scalar("SELECT COALESCE(string_agg(quote_literal(id::text),','),'') FROM public.jobs WHERE stock_path='batch' AND status='invoiced';");
+  const mark = (status) => marked && psql(`BEGIN; SET LOCAL session_replication_role=replica; UPDATE public.jobs SET status='${status}' WHERE id IN (${marked}); COMMIT;`);
+  mark('completed'); const r = applyAsOneMessage(path.join(ROOT, 'supabase', 'migrations', TOP), { allowFailure: true }); mark('invoiced');
+  assert.equal(r.status, 0, `on-top apply failed:\n${r.stdout}\n${r.stderr}`);
+  say(`ON_TOP_APPLY_OK ${TOP} sha256=${createHash('sha256').update(readFileSync(path.join(ROOT, 'supabase', 'migrations', TOP), 'utf8').replaceAll('\r\n', '\n'), 'utf8').digest('hex')}`);
+}
+function undoTop() {
+  if (!ON_TOP) return;
+  const r = runFile(path.join(ROOT, 'scripts', 'smoke', 'field-job-invoices-reverse.sql'));
+  assert.equal(r.status, 0, `on-top reverse failed:\n${r.stderr}`);
+  say('ON_TOP_REVERSE_OK field-job-invoices-reverse.sql');
+}
 const tag = (from, label) => { for (const c of CASES.slice(from)) c.number = `${label}${c.number}`; };
 
 async function passOne() {
@@ -50,8 +70,10 @@ async function passOne() {
       const r = applyMine();
       assert.equal(r.status, 0, `apply failed:\n${r.stdout}\n${r.stderr}`);
       say(`CANDIDATE_APPLY_OK ${MINE} sha256=${MINE_HASH}`);
+      applyTop();
     },
     beforeReverse: () => {
+      undoTop();
       const r = runFile(MINE_REVERSE);
       assert.equal(r.status, 0, `reverse failed:\n${r.stderr}`);
       say('REVERSE_OK field-billing-before-invoices-reverse.sql');
@@ -318,6 +340,7 @@ async function newCases(x) {
   assert.equal(applied.status, 0, `apply failed:\n${applied.stdout}\n${applied.stderr}`);
   say(`CANDIDATE_APPLY_OK ${MINE} sha256=${MINE_HASH}`);
   same('B2', 'A second apply is refused', 'FIELD_BILLING_2_PREFLIGHT: this migration was already applied', errorOf(applyMine()));
+  applyTop();
 
   // ---- Same bill, same state ----
   store('proof_after');
@@ -412,6 +435,7 @@ async function newCases(x) {
 
   // ---- Undo ----
   return (reversePreview) => {
+    undoTop();
     const early = reversePreview();
     // Newest first: the undo waits for any later migration, by its name or by the time it was applied, and for a changed body.
     const undoRefusal = (change, back) => { asFixture(change); const u = runFile(MINE_REVERSE); asFixture(back); return errorOf(u); };

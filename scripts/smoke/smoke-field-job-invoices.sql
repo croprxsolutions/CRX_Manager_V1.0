@@ -1,6 +1,7 @@
 -- 20270503010000 (field job invoices). An invented customer, field and job; a real active admin.
 -- A job that is not closed is never invoiced, whatever the start date; nothing is written; a set that does not exist cannot be
--- sent back; the start date and the billing records cannot be written or read directly. Terminal rollback.
+-- sent back; the start date and the billing records cannot be written or read directly, nor can
+-- the feed line about a send-back. Terminal rollback.
 DO $smoke$
 DECLARE
   v_admin uuid;
@@ -53,8 +54,13 @@ BEGIN
     v_open := v_open + 1;
   EXCEPTION WHEN insufficient_privilege THEN NULL;
   END;
+  BEGIN
+    INSERT INTO public.activity_feed(event_type, description, performed_by) VALUES ('job_invoices_sent_back', 'smoke', v_admin);
+    v_open := v_open + 1;
+  EXCEPTION WHEN insufficient_privilege THEN NULL;
+  END;
   RESET ROLE;
-  IF v_open <> 0 THEN RAISE EXCEPTION 'SMOKE_FAIL: % of 4 refused steps were allowed', v_open; END IF;
+  IF v_open <> 0 THEN RAISE EXCEPTION 'SMOKE_FAIL: % of 5 refused steps were allowed', v_open; END IF;
   IF (SELECT count(*) FROM public.invoices) + (SELECT count(*) FROM public.field_job_billings) <> v_before THEN RAISE EXCEPTION 'SMOKE_FAIL: a refused step wrote something'; END IF;
   RAISE EXCEPTION 'SMOKE_PASS_ROLLBACK';
 END

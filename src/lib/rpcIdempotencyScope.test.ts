@@ -380,6 +380,9 @@ const OTHER_OPERATION_REFERENCES: Record<string, string[]> = {
   // orphan existing receipts.
   _manual_inventory_add_replay_impl_20261015: ['manual_inventory_add'],
   _complete_job_replay_impl_20261015: ['complete_job'],
+  // 20261102180000 renamed transfer_invoice_to_job's body to this private name behind the public wrapper; 20270503010000 re-emits it
+  // under that name (tank-stock jobs go back through Send back) with its own operation key unchanged.
+  _transfer_invoice_to_job_replay_impl_20261015: ['transfer_invoice_to_job'],
   // Same rename for create_application_record_from_blend_ticket (20261016140000), which kept its documented
   // alias literal. 20270410150000 (count once) re-emits the body only to count a job's stock once.
   _create_app_record_from_bt_replay_impl_20261015: ['create_app_record_from_bt'],

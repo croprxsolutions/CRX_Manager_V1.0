@@ -2,6 +2,11 @@ import { describe, it, expect } from 'vitest';
 import { isCommissionPayoutsOff, sanitizeError } from './errorSanitizer';
 
 describe('sanitizeError', () => {
+  it('says a save that crossed another one can be tried again', () => {
+    expect(sanitizeError({ code: '40P01', message: 'deadlock detected' }))
+      .toBe('Someone else was changing the same records at that moment, so this was not saved. Try again');
+  });
+
   it('turns a no-cost item price refusal into plain words without the product id', () => {
     const text = sanitizeError({ code: 'P0001', message: 'PRICE_FIXED_AT_ZERO:38fe6c9c-4974-40a3-96e4-d43a9e418407' });
     expect(text).toBe('Nothing was saved. A product on this line is always given at $0. Set its price to $0.00, then save again.');

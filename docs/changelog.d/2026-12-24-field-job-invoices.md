@@ -6,6 +6,9 @@ New migration `20270503010000_field_job_invoices.sql` (not applied anywhere live
 - **Below cost.** An admin or a sales rep may bill a field job below cost with a typed reason, logged under their name. A rep is told the price is below cost, never the cost, and first saves the job screen's price as this job's price. Everywhere else below cost still needs an admin.
 - **Send back.** An unposted set can be cancelled as a whole with a reason, and the job is ready to bill again. A set that is posted, or has a payment, prepay, credit or write-off on it, is refused. Commissions are cancelled with it. No stock moves when invoices are made or sent back.
 - **After billing.** The job can show "Usage changed" (each payer's difference, also when only the first spray day moved) and "Invoice edited". No invoice changes by itself.
-- **Start date.** Only an admin sets it, and it cannot change once a job has been billed.
+- **If one payer's invoice is voided or deleted,** the job says which payer and amount are no longer billed.
+- **Send back is the way back.** Tank-stock jobs go back through Send back; the older "return to scheduling" says so. It is unchanged for every other job.
+- **Saving notes.** Saving an invoice's notes keeps every cent on a one-payer field job invoice, as it already did on a split one.
+- **Start date.** Only an admin sets it, it cannot change once a job has been billed, and a change made from an out-of-date screen is refused.
 
-Existing invoice, posting, payment and commission routes are unchanged. Proof: `scripts/smoke/prove-field-job-invoices-real-schema.mjs` on a disposable database. Not verified: any screen, staging or production; no live apply was made.
+For every other job and invoice, today's invoice, posting, payment and commission routes are unchanged. Proof: `scripts/smoke/prove-field-job-invoices-real-schema.mjs` on a disposable database. Not verified: any screen, staging or production; no live apply was made.

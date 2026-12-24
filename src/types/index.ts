@@ -4772,13 +4772,15 @@ export interface FieldJobBilling {
   updated_at: string;
 }
 
-/** invoice_field_job: the set as saved, with each invoice's status now (also on a retry). */
+/** invoice_field_job: the set as first made; only each invoice's status is live (also on a retry). */
 export interface FieldJobInvoicesMade {
   success: true;
   job_id: string;
   billing_id: string;
   invoice_group_id: string;
   total_cents: number;
+  /** False when a reason was typed but nothing was below cost. */
+  reason_saved: boolean;
   sent_back: boolean;
   invoices: { invoice_id: string; invoice_number: string; customer_id: string; name: string; total_cents: number; status: InvoiceStatus | 'deleted' }[];
 }
@@ -4834,6 +4836,10 @@ export interface FieldJobInvoicesView {
     billed_at: string;
     billed_by_name: string | null;
     billed_total_cents: number;
+    /** Posting's rule: admin, office, or the rep every live invoice is under. */
+    can_post: boolean;
+    /** Payers no longer billed because their invoice was voided or deleted; the others can still be posted. */
+    not_billed: { invoice_id: string; customer_id: string; name: string; billed_cents: number; status: 'voided' | 'cancelled' | 'deleted' }[];
     can_send_back: boolean;
     send_back_blocked_by: 'NOTHING_LIVE' | 'OTHER_SET' | 'NOT_YOURS' | 'POSTED' | 'HAS_MONEY' | 'COMMISSION_BATCHED' | null;
     invoices: {
@@ -4842,6 +4848,8 @@ export interface FieldJobInvoicesView {
       customer_id: string;
       name: string;
       total_cents: number;
+      /** Whose name it is under for posting: its rep, else who made it. */
+      under_name: string | null;
       billed_cents: number;
       live: boolean;
       status: InvoiceStatus | 'deleted';

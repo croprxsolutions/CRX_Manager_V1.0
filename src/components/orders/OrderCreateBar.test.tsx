@@ -46,4 +46,16 @@ describe('OrderCreateBar', () => {
     expect(onFinish).toHaveBeenCalledTimes(1);
     expect(onCreate).not.toHaveBeenCalled();
   });
+
+  it('T1.6: adds the product count and the profit only when passed', () => {
+    const { rerender } = render(<OrderCreateBar placement="inline" totalDollars={3474.5} priceLater={false} saving={false} onCreate={vi.fn()} productCount={6} profitDollars={782.5} />);
+    expect(screen.getByText('Order total').parentElement).toHaveTextContent(/^Order total · 6 products$/);
+    expect(screen.getByText('Profit')).toBeInTheDocument();
+    expect(screen.getByText('$782.50')).toBeInTheDocument();
+    rerender(<OrderCreateBar placement="inline" totalDollars={3474.5} priceLater={false} saving={false} onCreate={vi.fn()} productCount={1} />);
+    expect(screen.getByText('Order total').parentElement).toHaveTextContent(/^Order total · 1 product$/);
+    expect(screen.queryByText('Profit')).toBeNull();
+    rerender(<OrderCreateBar placement="inline" totalDollars={3474.5} priceLater={false} saving={false} onCreate={vi.fn()} />);
+    expect(screen.getByText('Order total').parentElement).toHaveTextContent(/^Order total$/);
+  });
 });

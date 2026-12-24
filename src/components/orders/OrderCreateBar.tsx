@@ -15,25 +15,45 @@ interface OrderCreateBarProps {
   placement: 'inline' | 'bottom';
   /** T1.4: "2 prices differ from the quote; you can still save". */
   quoteNote?: string;
+  /** T1.6: "Order total · 6 products"; left out when not passed. */
+  productCount?: number;
+  /** T1.6: the order's profit, for an admin; left out when not passed. */
+  profitDollars?: number;
 }
 
 const fmtUsd = (n: number) =>
   new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD', minimumFractionDigits: 2 }).format(n);
 
+function ProductCount({ count }: { count?: number }) {
+  if (count === undefined) return null;
+  return <span>{` · ${count} ${count === 1 ? 'product' : 'products'}`}</span>;
+}
+
+function Profit({ dollars, placement }: { dollars?: number; placement: OrderCreateBarProps['placement'] }) {
+  if (dollars === undefined) return null;
+  return (
+    <div className={`flex flex-col ${placement === 'bottom' ? 'shrink-0' : 'items-end'}`}>
+      <span className="text-xs text-secondary">Profit</span>
+      <span className={`font-mono text-sm font-semibold leading-tight tabular-nums ${dollars >= 0 ? 'text-emerald-700' : 'text-red-600'}`}>{fmtUsd(dollars)}</span>
+    </div>
+  );
+}
+
 /**
  * New Order's running total beside its Create Order button, kept on screen like the Quote
  * Builder's bars. Display only: the total is the page's own computed value.
  */
-export default function OrderCreateBar({ totalDollars, priceLater, saving, onCreate, pendingPrevious = false, onFinishPrevious, placement, quoteNote }: OrderCreateBarProps) {
+export default function OrderCreateBar({ totalDollars, priceLater, saving, onCreate, pendingPrevious = false, onFinishPrevious, placement, quoteNote, productCount, profitDollars }: OrderCreateBarProps) {
   const total = totalDollars === null ? null : (
     <div className={`flex flex-col ${placement === 'bottom' ? 'min-w-0 flex-1' : 'items-end'}`} aria-live="polite">
-      <span className="text-xs text-secondary">Order total</span>
+      <span className="text-xs text-secondary"><span>Order total</span><ProductCount count={productCount} /></span>
       <span className="font-mono text-lg font-semibold leading-tight text-nav-dark tabular-nums">
         {priceLater ? 'Priced later' : fmtUsd(totalDollars)}
       </span>
       {quoteNote && <span className="text-xs text-amber-800">{quoteNote}</span>}
     </div>
   );
+  const profit = totalDollars === null || priceLater ? null : <Profit dollars={profitDollars} placement={placement} />;
   const button = (
     <>
       {pendingPrevious && (
@@ -63,6 +83,7 @@ export default function OrderCreateBar({ totalDollars, priceLater, saving, onCre
     return (
       <div data-testid="order-bottom-bar" className="sticky bottom-[calc(2.75rem+1px+env(safe-area-inset-bottom))] z-20 -mx-4 flex items-center gap-3 border-t border-gray-200 bg-white px-4 pb-3.5 pt-2.5 shadow-[0_-1px_4px_rgba(0,0,0,0.08)]">
         {total}
+        {profit}
         {button}
       </div>
     );
@@ -70,6 +91,7 @@ export default function OrderCreateBar({ totalDollars, priceLater, saving, onCre
   return (
     <div className="flex items-center gap-4">
       {total}
+      {profit}
       {button}
     </div>
   );

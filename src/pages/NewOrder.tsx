@@ -3,8 +3,6 @@ import { useNavigate, useSearchParams } from 'react-router-dom';
 import {
   ArrowLeft,
   Plus,
-  Trash2,
-  RotateCcw,
   AlertTriangle,
   X,
   PackageOpen,
@@ -12,7 +10,6 @@ import {
 import Card, { CardHeader } from '../components/ui/Card';
 import Button from '../components/ui/Button';
 import Input from '../components/ui/Input';
-import NumberBox from '../components/quotes/NumberBox';
 import { useToast } from '../components/ui/Toast';
 import { useAuth } from '../contexts/AuthContext';
 import { useBelowCostApproval } from '../contexts/BelowCostApprovalContext';
@@ -52,6 +49,8 @@ import { useCreditLimitCheck } from '../hooks/useGuardrails';
 import GuardrailBanner from '../components/ui/GuardrailBanner';
 import OrderCreateBar from '../components/orders/OrderCreateBar';
 import NewOrderPicker from '../components/orders/NewOrderPicker';
+import NewOrderLines from '../components/orders/NewOrderLines';
+import type { NewOrderLine } from '../components/orders/NewOrderLineParts';
 import { useIsPhone } from '../hooks/useIsPhone';
 import { warnIfSavedDirectOrderOverCreditLimit } from '../lib/creditLimit';
 import { sendOrderConfirmedEmail } from '../lib/orderConfirmedEmail';
@@ -65,7 +64,6 @@ import { fetchOpenBookings, type OpenBooking } from '../lib/openBookings';
 import { validateInventoryPositionShape } from '../lib/inventoryPositionValidator';
 import { exactRound2, getQuoteTierPrice, isTierPriceMissing, pricedLine } from '../lib/quoteCalc';
 import { inventoryPositionByProduct } from '../lib/inventoryPositionLookup';
-import { ProductOptionDetails } from '../components/products/ProductOptionPresentation';
 import { PRODUCT_COLUMNS, withAdminCosts } from '../lib/costFields';
 import type { Product, Customer, InventoryPositionRow } from '../types';
 import { toSentryError } from '../lib/sentryError';
@@ -78,20 +76,7 @@ import { lineCents } from '../lib/quotePriceScreens';
 const ORDER_CUSTOMER_SELECT = `${CUSTOMER_SEARCH_SELECT}, assigned_tier, assigned_sales_rep`;
 type OrderCustomer = CustomerSearchResult & Pick<Customer, 'assigned_tier' | 'assigned_sales_rep'>;
 
-interface LocalItem {
-  _key: string;
-  product_id: string;
-  product_name: string;
-  quantity: number;
-  price_per_unit: number;
-  price_override: number | null;
-  unit_cost: number;
-  unit_size: string | null;
-  notes: string | null;
-  profit: number;
-  net_margin: number;
-  total_price: number;
-}
+type LocalItem = NewOrderLine;
 
 let keyCounter = 0;
 function nextKey() {
@@ -1061,6 +1046,25 @@ export default function NewOrder() {
 
   // T1.6: a line shows once it has a product; the empty starting line waits behind the empty state.
   const pickedItems = items.filter((i) => i.product_id);
+  const productFor = (productId: string) => products.find((p) => p.id === productId);
+  // Early warning only: the database refuses this line on save (ORDER_PRICE_MISSING).
+  const tierWarningFor = (item: LocalItem) => {
+    const prod = productFor(item.product_id);
+    if (priceLater || !prod || item.price_per_unit || !isTierPriceMissing(prod, customerTier)) return null;
+    return `${prod.product_name} has no tier ${customerTier} price. Type a price per unit before saving.`;
+  };
+  // T1.4's quote note, kept per line exactly as before.
+  const noticeFor = (item: LocalItem) => {
+    const quote = quoteFor({ productId: item.product_id, unitSize: item.unit_size });
+    const node = (
+      <QuotePriceNote quote={quote}
+        chargedCents={lineCents(item.price_per_unit)} productName={item.product_name}
+        lineKey={JSON.stringify([customerId, item._key, item.product_id, item.unit_size, priceLater])}
+        recheck={() => recheckQuote({ productId: item.product_id, unitSize: item.unit_size })}
+        onUse={(cents) => typePrice(item, cents / 100)} disabled={saving || priceLater} />
+    );
+    return { id: `order-line-notice-${item._key}`, node };
+  };
   // Order totals
   const validItems = items.filter((i) => i.product_id && i.quantity > 0);
   // Summed in whole cents: each line is already exact to the cent.
@@ -1137,7 +1141,7 @@ export default function NewOrder() {
             </div>
           )}
           {!isPhone && (
-            <OrderCreateBar placement="inline" totalDollars={createBarTotal} priceLater={priceLater} saving={saving} onCreate={handleSave} pendingPrevious={showPrevious} onFinishPrevious={handleFinishPrevious} quoteNote={quoteNote} />
+            <OrderCreateBar placement="inline" totalDollars={createBarTotal} priceLater={priceLater} saving={saving} onCreate={handleSave} pendingPrevious={showPrevious} onFinishPrevious={handleFinishPrevious} quoteNote={quoteNote} productCount={pickedItems.length} profitDollars={isAdmin ? orderProfit : undefined} />
           )}
         </div>
       </div>
@@ -1352,206 +1356,23 @@ export default function NewOrder() {
               <p className="mt-3 text-xs text-secondary max-lg:hidden">Tip: arrow keys move through results, Enter adds.</p>
             </div>
           )}
-          {pickedItems.map((item) => (
-            <div
-              key={item._key}
-              className="border border-gray-200 rounded-lg p-4 space-y-3"
-            >
-              <div className="flex items-start gap-3">
-                <div className="flex-1 space-y-3">
-                  <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-                    <div>
-                      <label className="block text-xs font-medium text-secondary mb-1">
-                        Product *
-                      </label>
-                      <div className="w-full px-3 py-2 text-left">
-                        <span>{item.product_name}</span>
-                        {products.find((product) => product.id === item.product_id) && <ProductOptionDetails product={products.find((product) => product.id === item.product_id)!} />}
-                      </div>
-                    </div>
-
-                    <div>
-                      <label className="block text-xs font-medium text-secondary mb-1">
-                        Quantity *
-                      </label>
-                      {/* Keeps what is typed: 0.05 stayed 5 when "0.0" showed as empty (Mason's QA, 2026-12-16). */}
-                      <NumberBox
-                        key={item.product_id ?? ''}
-                        id={`order-line-qty-${item._key}`}
-                        step="0.01"
-                        aria-label="Quantity"
-                        value={item.quantity || ''}
-                        onText={(text) => updateItem(item._key, 'quantity', parseFloat(text) || 0)}
-                        className="w-full px-3 py-2.5 text-sm text-nav-dark bg-white border border-gray-300 rounded-lg placeholder:text-gray-500 focus:outline-none focus:ring-2 focus:ring-crx-green/20 focus:border-crx-green disabled:opacity-50 disabled:bg-gray-50 transition-colors duration-150"
-                      />
-                    </div>
-                  </div>
-
-                  <div className="grid grid-cols-1 md:grid-cols-4 gap-3">
-                    {/* #2 (Codex round 2 BLOCKER): HIDE price/cost inputs from field
-                        staff — a disabled input still renders its value (raw cost +
-                        tier sell price) as legible greyed text. */}
-                    {!isFieldStaff && (<>
-                    <div>
-                      <label className="block text-xs font-medium text-secondary mb-1">
-                        Price per Unit
-                      </label>
-                      <div className="flex items-center gap-1">
-                        <NumberBox
-                          key={item.product_id ?? ''}
-                          step="any"
-                          min={0}
-                          disabled={priceLater}
-                          value={item.price_per_unit || ''}
-                          onText={(text) => typePrice(item, text ? parseFloat(text) : 0)}
-                          aria-label="Price per unit"
-                          // A stated $0 tier price shows as 0.00, not as a missing price.
-                          placeholder={item.product_id ? '0.00' : undefined}
-                          className={`w-full px-3 py-2 text-sm border rounded-lg focus:outline-none focus:ring-2 focus:ring-crx-green/20 focus:border-crx-green ${
-                            item.price_override != null
-                              ? 'border-amber-400 bg-amber-50'
-                              : 'border-gray-200'
-                          }`}
-                        />
-                        {item.price_override != null && (
-                          <button
-                            onClick={() =>
-                              updateItemFields(item._key, { price_override: null })
-                            }
-                            title={`Reset to tier ${customerTier} price: ${fmtUsd(
-                              products.find((p) => p.id === item.product_id)
-                                ? getTierPrice(products.find((p) => p.id === item.product_id)!, customerTier)
-                                : 0
-                            )}`}
-                            aria-label="Reset price to catalog"
-                            className="p-1.5 rounded text-amber-500 hover:text-amber-700 hover:bg-amber-100 transition-colors shrink-0"
-                          >
-                            <RotateCcw className="w-4 h-4" />
-                          </button>
-                        )}
-                      </div>
-                    </div>
-
-                    {/* Wave A (ordering-cycle review 2026-08-09): unit cost is
-                        display-only. create_direct_order now resolves cost from
-                        products.current_cost and discards whatever the payload
-                        carries, so an editable field here would show the rep a
-                        profit and margin the saved order will not have. Read the
-                        catalogue value, do not let it be typed over.
-                        Cost is admin-only (Mason, 2026-10-15). */}
-                    {isAdmin && (
-                    <div>
-                      <label className="block text-xs font-medium text-secondary mb-1">
-                        Unit Cost
-                      </label>
-                      <Input
-                        type="number"
-                        step="0.01"
-                        value={item.unit_cost || ''}
-                        disabled
-                        readOnly
-                        title="Cost comes from the product catalog and cannot be edited here. Update the product to change it."
-                      />
-                    </div>
-                    )}
-                    </>)}
-
-                    <div>
-                      <label className="block text-xs font-medium text-secondary mb-1">
-                        Unit Size
-                      </label>
-                      <Input
-                        value={item.unit_size || ''}
-                        onChange={(e) => updateItem(item._key, 'unit_size', e.target.value)}
-                        placeholder="e.g., 2.5 gal"
-                      />
-                    </div>
-
-                    {/* Codex round-4 P2: hide per-item Notes in rush/price-later
-                        mode — create_rush_order takes only {product_id, qty} per
-                        line and never stores item notes, so the field would be
-                        silently discarded. */}
-                    {!priceLater && (
-                      <div>
-                        <label className="block text-xs font-medium text-secondary mb-1">
-                          Notes
-                        </label>
-                        <Input
-                          value={item.notes || ''}
-                          onChange={(e) => updateItem(item._key, 'notes', e.target.value)}
-                          placeholder="Item notes..."
-                        />
-                      </div>
-                    )}
-                  </div>
-
-                  {(() => {
-                    // Early warning only: the database refuses this line on save (ORDER_PRICE_MISSING)
-                    const prod = products.find((p) => p.id === item.product_id);
-                    if (priceLater || !prod || item.price_per_unit || !isTierPriceMissing(prod, customerTier)) return null;
-                    return (
-                      <p role="status" className="flex items-start gap-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-800">
-                        <AlertTriangle className="w-4 h-4 mt-0.5 shrink-0" />
-                        {prod.product_name} has no tier {customerTier} price. Type a price per unit before saving.
-                      </p>
-                    );
-                  })()}
-
-                  {item.product_id && (
-                    <QuotePriceNote quote={quoteFor({ productId: item.product_id, unitSize: item.unit_size })}
-                      chargedCents={lineCents(item.price_per_unit)} productName={item.product_name}
-                      lineKey={JSON.stringify([customerId, item._key, item.product_id, item.unit_size, priceLater])}
-                      recheck={() => recheckQuote({ productId: item.product_id, unitSize: item.unit_size })}
-                      onUse={(cents) => typePrice(item, cents / 100)} disabled={saving || priceLater} />
-                  )}
-
-                  {!isFieldStaff && item.product_id && item.quantity > 0 && (
-                    <div className="bg-gray-50 rounded-lg p-3 text-sm">
-                      <div className="flex flex-wrap gap-x-6 gap-y-1">
-                        <div className="flex items-center gap-2">
-                          <span className="text-secondary">Total:</span>
-                          <span className="font-medium font-mono">
-                            {fmtUsd(item.total_price)}
-                          </span>
-                        </div>
-                        {/* #2 (Codex round 2 BLOCKER): never show cost/profit/margin
-                            to field staff (driver/applicator) — recalcItem computes
-                            real values from product cost/tier price even in rush mode.
-                            Cost is admin-only (Mason, 2026-10-15). */}
-                        {isAdmin && (<>
-                        <div className="flex items-center gap-2">
-                          <span className="text-secondary">Profit:</span>
-                          <span className={`font-medium font-mono ${item.profit >= 0 ? 'text-emerald-600' : 'text-red-600'}`}>
-                            {fmtUsd(item.profit)}
-                          </span>
-                        </div>
-                        <div className="flex items-center gap-2">
-                          <span className="text-secondary">Margin:</span>
-                          <span className={`font-medium font-mono ${
-                            item.net_margin >= 20 ? 'text-emerald-600' : item.net_margin >= 10 ? 'text-amber-600' : 'text-red-600'
-                          }`}>
-                            {item.net_margin.toFixed(1)}%
-                          </span>
-                        </div>
-                        </>)}
-                        {!isFieldStaff && item.price_override != null && (
-                          <span className="text-xs text-amber-600 italic">price overridden</span>
-                        )}
-                      </div>
-                    </div>
-                  )}
-                </div>
-
-                <button
-                  onClick={() => removeItem(item._key)}
-                  className="p-2 text-red-600 hover:bg-red-50 rounded-lg transition-colors"
-                  title="Remove item"
-                >
-                  <Trash2 className="w-4 h-4" />
-                </button>
-              </div>
-            </div>
-          ))}
+          {pickedItems.length > 0 && (
+            <NewOrderLines
+              items={pickedItems}
+              productFor={productFor}
+              stockFor={(productId) => inventoryByProduct[productId]?.available}
+              tierPriceFor={(item) => { const prod = productFor(item.product_id); return prod ? getTierPrice(prod, customerTier) : 0; }}
+              tierWarningFor={tierWarningFor}
+              noticeFor={noticeFor}
+              isAdmin={isAdmin}
+              isFieldStaff={isFieldStaff}
+              priceLater={priceLater}
+              updateItem={updateItem}
+              typePrice={typePrice}
+              updateItemFields={updateItemFields}
+              removeItem={removeItem}
+            />
+          )}
         </div>
       </Card>
 
@@ -1602,7 +1423,7 @@ export default function NewOrder() {
 
       {isPhone && previousNotice(false)}
       {isPhone && (
-        <OrderCreateBar placement="bottom" totalDollars={createBarTotal} priceLater={priceLater} saving={saving} onCreate={handleSave} pendingPrevious={showPrevious} onFinishPrevious={handleFinishPrevious} quoteNote={quoteNote} />
+        <OrderCreateBar placement="bottom" totalDollars={createBarTotal} priceLater={priceLater} saving={saving} onCreate={handleSave} pendingPrevious={showPrevious} onFinishPrevious={handleFinishPrevious} quoteNote={quoteNote} productCount={pickedItems.length} />
       )}
     </div>
   );

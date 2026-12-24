@@ -1,8 +1,9 @@
 -- Written 2026-12-23. STATUS: NOT APPLIED (local candidate, T1.2). Re-read the live ledger before applying.
 --
--- SCOPE (registered invariant): the rule "an order is made only at a price that was sent" binds every
---   signed-in path: the public functions, and the internal version writer when it is reached with a signed-in
---   identity (the insert trigger on quote_versions adds that). Direct table writes with the server key are
+-- SCOPE (registered invariant): the after-expiry rule below (after the expiry date, a line whose price has
+--   moved, or whose saved price is not the price last sent, must be updated and re-sent before an order is
+--   made) binds every signed-in path: the public functions, and the internal version writer when it is
+--   reached with a signed-in identity (the insert trigger on quote_versions adds that). Direct table writes with the server key are
 --   outside it by the repo's registered invariant scripts/db-invariant-sweeps/predicates/quote-versions-rpc-owned.sql:
 --   "SCOPE: this is a BROWSER-role boundary. service_role keeps full write access, as it does on every table".
 --   Its service-role-write-lost branch requires service_role to keep INSERT, UPDATE and DELETE on
@@ -22,7 +23,7 @@
 --   The rule is for sent and revised quotes (round 4). Convert accepts the quote before it inserts the
 --   order, so Convert is checked by the same function as a BEFORE UPDATE OF status trigger on quotes, at the
 --   step sent or revised -> accepted.
---   Sending the quote again while a line still to order differs from today's catalog price is refused with
+--   Sending an expired quote again while a line still to order differs from today's catalog price is refused with
 --   QUOTE_UPDATE_PRICES_REQUIRED (create_quote_version re-emitted with that one check), so a re-send at the
 --   old prices cannot clear the rule. "Use today's prices", save and send clears it.
 --   A product with no stated catalog price for the tier is not a moved price.
@@ -358,7 +359,8 @@ END;
 $helper$;
 REVOKE ALL ON FUNCTION public._expired_quote_moved_price(uuid, boolean, public.quotes) FROM PUBLIC, anon, authenticated, service_role;
 
--- Every order made from a quote (Convert, Create order, a direct insert) checks it: one rule for every route.
+-- Every order made from a sent or revised quote (Convert, Create order, a direct insert) is checked: one rule for
+-- every route, which refuses only after the quote's expiry date.
 -- So does an order row moved onto a quote afterwards (an UPDATE that changes quote_id to another quote). An
 -- UPDATE that leaves the row on its quote (a status change, notes, the same quote_id written back) is not a
 -- new order from the quote and passes, as does taking the row off its quote.
@@ -442,7 +444,7 @@ CREATE TRIGGER trg_quotes_refuse_accept_expired_moved_price
   FOR EACH ROW WHEN (OLD.status IN ('sent', 'revised') AND NEW.status = 'accepted')
   EXECUTE FUNCTION public._orders_refuse_expired_quote_moved_price();
 
--- Round 6 (H2): the send check (today's price only, the one create_quote_version makes first) also where a
+-- Round 6 (H2): the send check (after the expiry date, today's price only: the one create_quote_version makes first) also where a
 -- version is inserted, so every INSERT into quote_versions meets it, whoever makes it (the internal version
 -- writer reached with a signed-in identity included). Updates and deletes of a version are not checked here:
 -- see SCOPE (registered invariant) at the top of this file (quote-versions-rpc-owned, service-role-write-lost).

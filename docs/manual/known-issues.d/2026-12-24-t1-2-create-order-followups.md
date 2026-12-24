@@ -3,8 +3,9 @@
 **Severity:** MED (items 1-8, 10-13, 15, 19, 22 and 23); HIGH, in place before this change (item 9, its own file); LOW (items 14, 16-18, 20 and 21). **Area:** Quotes, bookings, Create order, Quotes list. **Status:** OPEN.
 **Owner:** unassigned (items 1, 2, 3, 4, 8 and 9 need a business rule). **Tracked:** T1.2 (Track 1 quote to order), outside review rounds 3-5 (round 4 found no HIGH in the change on `2067c1ff4`, round 5 none in the later fix on `cb73b5c25`; every item below is a named deferral).
 
-What is billed on an order made from a booking is what was saved and sent on the quote, and extra quantity at
-today's price bills the price the rep saw in the picker. Two exceptions, both named: a browser tab left open from
+An order made from a booking bills the quote's saved price while the quote is in date; after its expiry date, an
+order is refused until the quote is updated and re-sent when a line's price has moved or was saved and not sent.
+Extra quantity at today's price bills the price the rep saw in the picker. Two exceptions, both named: a browser tab left open from
 before the release sends no price with extra quantity, so that one order bills today's price at the moment it is
 saved, as before T1.2; and item 9. The other items are about work being blocked, messages, and timing on the screen.
 

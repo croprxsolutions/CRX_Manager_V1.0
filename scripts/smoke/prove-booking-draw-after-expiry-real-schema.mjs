@@ -7,7 +7,7 @@
 // checked (Convert is checked where it accepts the quote); a last sent version that cannot tell its lines apart is
 // not a match; a passed picked expiry date is named in each refusal; the rollback pins what it drops.
 // Round 6 (pre-staging security review): the order check waits for a quote save in progress; the send check also
-// holds where a version is written.
+// holds where a version is inserted.
 // Round 7 (second pre-staging review): the accept check judges the quote as it will be saved. Round 8: grants on
 // quote_versions are unchanged (registered invariant quote-versions-rpc-owned); a raw service_role INSERT meets the send check.
 // Real PostgreSQL, synthetic data only: node scripts/smoke/prove-booking-draw-after-expiry-real-schema.mjs
@@ -798,12 +798,24 @@ try {
       assert.equal(has('service_role', priv), 't', `service_role keeps ${priv}`);
       for (const role of ['anon', 'authenticated']) assert.equal(has(role, priv), 'f', `${role} holds no ${priv}`);
     }
+    // A valid row: every NOT NULL column set (sent_by, sent_at, snapshot_data a copy of the version last sent).
+    const raw = (q) => psql(`BEGIN; SET LOCAL ROLE service_role;
+      INSERT INTO public.quote_versions (quote_id, version_number, sent_by, sent_at, sent_method, snapshot_data)
+        SELECT quote_id, 99, '${REP}', now(), 'email', snapshot_data FROM public.quote_versions
+         WHERE quote_id = '${q}' ORDER BY version_number DESC LIMIT 1;
+      SELECT 'RAW_ROWS=' || count(*) FROM public.quote_versions WHERE quote_id = '${q}';
+      ROLLBACK;`, { allowFailure: true });
     setToday(12);
+    // Controls: the same raw insert on quotes the rule does not cover goes in.
+    for (const [what, q] of [['in date', book('scope-in-date', 10, `${TODAY} + 30`)],
+                             ['expired, no moved price', book('scope-unmoved', 10, `${TODAY} - 1`)]]) {
+      const ok = raw(q);
+      assert.equal(ok.status, 0, `${what}: the raw service_role INSERT goes in\n${ok.stdout}${ok.stderr}`);
+      assert.match(ok.stdout, /RAW_ROWS=2/, what);
+    }
     const q = book('scope-raw', 10, `${TODAY} - 1`);
     setToday(15);
-    const r = psql(`BEGIN; SET LOCAL ROLE service_role;
-      INSERT INTO public.quote_versions (quote_id, version_number, snapshot_data) VALUES ('${q}', 99, '{}'::jsonb);
-      ROLLBACK;`, { allowFailure: true });
+    const r = raw(q);
     assert.notEqual(r.status, 0, `a raw service_role INSERT on an expired, price-moved quote is refused\n${r.stdout}${r.stderr}`);
     assert.match(`${r.stdout}${r.stderr}`, /QUOTE_UPDATE_PRICES_REQUIRED: This quote's prices ended .* Product is now \$15 \(quoted \$12\)\./);
     assert.equal(scalar(`SELECT count(*) FROM public.quote_versions WHERE quote_id = '${q}';`), '1', 'only the first send is recorded');

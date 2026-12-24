@@ -456,8 +456,8 @@ BEGIN
   END IF;
   -- Finish refuses a pass that sprayed acres from a tank with no product in it or carried into it (_field_job_file_records), and a
   -- filed pass that now has no acres until they are put back or it is removed. So this tank, and every tank its leftover went into,
-  -- keeps product while either kind of pass is on it. A pass with no acres has no tank of its own any more: the tank it had when the
-  -- correction opened counts (the list also names the tanks behind that one), with the mix it holds now.
+  -- keeps product while either kind of pass is on it. A pass with no acres has no tank of its own any more: the tank it had acres from
+  -- when the correction opened counts (the list also names the tanks behind that one), with the mix it holds now.
   IF EXISTS (
       SELECT 1 FROM (WITH RECURSIVE down AS (
             SELECT p_load_id AS id
@@ -470,8 +470,7 @@ BEGIN
           UNION
           SELECT down.id,l.current_revision_id
             FROM public.field_job_corrections c
-            JOIN public.application_records ar ON ar.source_type='job' AND ar.source_id=c.job_id
-            JOIN public.job_applied_records r ON r.id=ar.job_applied_record_id AND r.review_decision IS DISTINCT FROM 'removed'
+            JOIN public.job_applied_records r ON r.job_id=c.job_id AND r.review_decision IS DISTINCT FROM 'removed'
             JOIN down ON c.pass_tanks_before->(r.id::text)->'tanks' @> jsonb_build_array(jsonb_build_object('load_id',down.id))
             JOIN public.field_loads l ON l.id=down.id
            WHERE c.closed_at IS NULL

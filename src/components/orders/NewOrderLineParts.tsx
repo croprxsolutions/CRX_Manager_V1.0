@@ -169,7 +169,7 @@ export function RemoveButton({ item, removeItem }: { item: NewOrderLine; removeI
 export function NoteButton({ item, onOpen }: { item: NewOrderLine; onOpen: (key: string) => void }) {
   return (
     <button type="button" onClick={() => onOpen(item._key)} aria-label={`+ Note for ${item.product_name}`}
-      className="inline-flex min-h-11 lg:min-h-8 items-center rounded-lg px-1 text-xs font-medium text-crx-green hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-crx-green">
+      className="inline-flex min-h-11 lg:min-h-10 items-center rounded-lg px-2 text-xs font-medium text-crx-green hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-crx-green">
       + Note
     </button>
   );

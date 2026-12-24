@@ -154,9 +154,10 @@ export default function ProductPickerModal({
               type="checkbox"
               checked={keepOpen}
               onChange={(e) => onKeepOpenChange(e.target.checked)}
+              aria-label="Keep open to add several"
               className="rounded border-gray-300 text-crx-green focus:ring-crx-green"
             />
-            Keep open to add several
+            Keep open<span className="max-md:hidden"> to add several</span>
           </label>
         </div>
         <div role="group" aria-label="Product category" className="flex flex-wrap gap-2">

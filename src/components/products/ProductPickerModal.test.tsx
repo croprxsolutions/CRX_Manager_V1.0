@@ -81,4 +81,11 @@ describe('ProductPickerModal', () => {
     expect(status.tagName).toBe('P');
     expect(document.querySelector('[data-modal-footer]')).toContainElement(screen.getByRole('button', { name: 'Done' }));
   });
+
+  it('T1.6: Keep open keeps its full name; phones see the short label', () => {
+    render(<ProductPickerModal open onClose={vi.fn()} products={products} onPick={vi.fn()} keepOpen onKeepOpenChange={vi.fn()} />);
+    const box = screen.getByRole('checkbox', { name: 'Keep open to add several' });
+    expect(box.closest('label')).toHaveTextContent('Keep open to add several');
+    expect(screen.getByText('to add several', { exact: false }).className).toContain('max-md:hidden');
+  });
 });

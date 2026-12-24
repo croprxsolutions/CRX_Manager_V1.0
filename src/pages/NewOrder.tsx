@@ -531,12 +531,10 @@ export default function NewOrder() {
     };
   }, [customerId, products, selectedProductKey]);
 
+  // Removing the last line starts the list over (T1.6): the empty state shows and a wrong first pick is never stuck.
   const removeItem = (key: string) => {
-    if (items.length === 1) {
-      toast('error', 'Cannot remove last item');
-      return;
-    }
-    setItems(items.filter((item) => item._key !== key));
+    const rest = items.filter((item) => item._key !== key);
+    setItems(rest.length > 0 ? rest : [makeEmptyItem()]);
   };
 
   const updateItemFields = (key: string, updates: Partial<LocalItem>) => {
@@ -1055,15 +1053,19 @@ export default function NewOrder() {
     if (priceLater || !prod || item.price_per_unit || !isTierPriceMissing(prod, customerTier)) return null;
     return `${prod.product_name} has no tier ${customerTier} price. Type a price per unit before saving.`;
   };
+  // The booking a product's line is on, by one rule for the line's notice and the picker's tag (the newest line's unit).
+  const bookingForLine = (productId: string, unitSize = pickedItems.filter((i) => i.product_id === productId).pop()?.unit_size ?? null) =>
+    bookingForProduct(openBookings, productId, quoteFor({ productId, unitSize })?.quote_id);
   // One notice per line (T1.6): T1.4's quote note when it shows (with Draw first when that quote is the line's booking),
   // else the blue booking notice. The id goes on the line's Quantity and Price boxes.
   const noticeFor = (item: LocalItem) => {
     const quote = quoteFor({ productId: item.product_id, unitSize: item.unit_size });
     const chargedCents = lineCents(item.price_per_unit);
     const kind = quoteNoteKind(quote, chargedCents);
-    const booking = bookingForProduct(openBookings, item.product_id, quote?.quote_id);
+    const booking = bookingForLine(item.product_id, item.unit_size);
     const id = `order-line-notice-${item._key}`;
-    if (kind === 'none') return booking ? { id, node: <BookingLineNotice booking={booking} productName={item.product_name} /> } : null;
+    // R67: the grey "different unit" note carries no action, so a booked line shows the blue notice with Draw instead.
+    if (kind === 'none' || (kind === 'grey' && booking)) return booking ? { id, node: <BookingLineNotice booking={booking} productName={item.product_name} /> } : null;
     const onDraw = booking && kind === 'amber' && booking.id === quote?.quote_id ? () => openBookingDraw(booking.id) : undefined;
     const node = (
       <QuotePriceNote quote={quote}
@@ -1342,7 +1344,7 @@ export default function NewOrder() {
 
       <Card>
         <CardHeader
-          title="Order Items"
+          title={pickedItems.length > 0 ? `Order Items · ${pickedItems.length} ${pickedItems.length === 1 ? 'product' : 'products'}` : 'Order Items'}
           action={
             <Button variant="secondary" size="sm" id="order-add-products" onClick={openProductModal} disabled={productsLoadFailed || (!!customerLoadError && !selectedCustomer)} className="min-h-11 lg:min-h-10">
               <Plus className="w-4 h-4" />
@@ -1425,7 +1427,7 @@ export default function NewOrder() {
         totalDollars={isFieldStaff ? null : orderTotal}
         tier={customerTier}
         stockFor={(productId) => inventoryByProduct[productId]?.available}
-        bookingFor={(productId) => bookingForProduct(openBookings, productId, undefined)?.quote_number ?? null}
+        bookingFor={(productId) => bookingForLine(productId)?.quote_number ?? null}
         onAdd={addPickedLine}
         onClose={closePicker}
       />

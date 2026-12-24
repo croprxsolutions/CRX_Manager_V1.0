@@ -13,7 +13,7 @@ export function DrawButton({ quoteNumber, productName, onDraw, className = '' }:
       onClick={onDraw}
       aria-label={`Draw ${productName} from booking ${quoteNumber} (opens in a new tab)`}
       title={drawTitle(quoteNumber)}
-      className={`min-h-11 lg:min-h-9 w-full sm:w-auto whitespace-nowrap rounded-lg border bg-white px-3 text-[13px] font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-crx-green ${className}`}
+      className={`min-h-11 lg:min-h-10 w-full sm:w-auto whitespace-nowrap rounded-lg border bg-white px-3 text-[13px] font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-crx-green ${className}`}
     >
       Draw from {quoteNumber} ↗
     </button>

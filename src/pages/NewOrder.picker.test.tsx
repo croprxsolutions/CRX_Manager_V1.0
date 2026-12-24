@@ -30,6 +30,7 @@ const H = vi.hoisted(() => {
     },
     toast: vi.fn(),
     bookings: [] as unknown[],
+    lookup: vi.fn(),
   };
 });
 
@@ -49,6 +50,10 @@ vi.mock('../lib/sentry', () => ({ Sentry: { captureException: vi.fn(), addBreadc
 vi.mock('../lib/openBookings', async (importOriginal) => ({
   ...(await importOriginal<Record<string, unknown>>()),
   fetchOpenBookings: () => Promise.resolve(H.bookings),
+}));
+vi.mock('../lib/quotePriceScreens', async (importOriginal) => ({
+  ...(await importOriginal<Record<string, unknown>>()),
+  fetchQuotePriceForLine: H.lookup,
 }));
 vi.mock('../lib/productUseTimings', () => ({ listProductUseTimingOptions: () => Promise.resolve([]) }));
 vi.mock('../lib/productParents', () => ({ useProductParents: () => ({ index: new Map() }) }));
@@ -79,6 +84,8 @@ describe('NewOrder picker (T1.6)', () => {
   beforeEach(() => {
     H.toast.mockReset();
     H.bookings = [];
+    H.lookup.mockReset();
+    H.lookup.mockResolvedValue(null);
     localStorage.clear();
     sessionStorage.clear();
     globalThis.indexedDB = new IDBFactory();
@@ -179,5 +186,67 @@ describe('NewOrder picker (T1.6)', () => {
     renderPage([atrazineLine], 'cust-1');
     expect(await screen.findByRole('button', { name: 'Draw from booking Q-1042' })).toBeInTheDocument();
     expect(screen.queryByText(/This product is on booking/)).toBeNull();
+  });
+
+  // Fix round 1 (I-1): a wrong first pick can be removed; the page goes back to its fresh state, draft included.
+  it.each([1280, 390])('at %i: removing the only line brings back the empty state, no toast, and a fresh draft line', async (w) => {
+    window.matchMedia = ((query: string) => ({
+      matches: w <= Number(/max-width:\s*(\d+)px/.exec(query)?.[1] ?? Infinity), media: query,
+      addEventListener: () => {}, removeEventListener: () => {}, addListener: () => {}, removeListener: () => {},
+    })) as unknown as typeof window.matchMedia;
+    try {
+      renderPage();
+      const dialog = await openPicker();
+      pick(dialog, 'Atrazine 4L');
+      fireEvent.click(within(dialog).getByRole('button', { name: 'Done' }));
+      await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+      expect(w < 1024 ? screen.getByRole('article', { name: 'Line 1: Atrazine 4L' }) : screen.getByRole('table')).toBeInTheDocument();
+      fireEvent.click(screen.getByRole('button', { name: 'Remove Atrazine 4L' }));
+      expect(await screen.findByText('No products yet')).toBeInTheDocument();
+      expect(quantities()).toHaveLength(0);
+      expect(H.toast).not.toHaveBeenCalledWith('error', 'Cannot remove last item');
+      await waitFor(() => {
+        const saved = JSON.parse(localStorage.getItem('crx_form_draft_new-order') ?? 'null');
+        expect(saved?.data.items.map(({ _key, ...rest }: { _key: string }) => rest)).toEqual([{
+          product_id: '', product_name: '', quantity: 0, price_per_unit: 0, price_override: null, unit_cost: 0,
+          unit_size: null, notes: null, profit: 0, net_margin: 0, total_price: 0,
+        }]);
+      });
+    } finally {
+      delete (window as { matchMedia?: unknown }).matchMedia;
+    }
+  });
+
+  it('the Order Items heading counts the lines with a product', async () => {
+    renderPage([atrazineLine]);
+    expect(await screen.findByRole('heading', { name: 'Order Items · 1 product' })).toBeInTheDocument();
+    const dialog = await openPicker();
+    pick(dialog, 'Glyphosate 5.5');
+    expect(screen.getByRole('heading', { name: 'Order Items · 2 products' })).toBeInTheDocument();
+  });
+
+  // Ruling R67: a booked line whose quote is in another unit shows the blue booking notice, not the grey note.
+  it('booking plus a "different unit" quote: the blue notice with Draw, and no grey note', async () => {
+    H.bookings = [{ id: 'quote-1', quote_number: 'Q-1042', status: 'sent', product_ids: ['p-atr'] }];
+    H.lookup.mockResolvedValue({ quote_id: 'quote-1', quote_number: 'Q-1042', quote_item_id: 'qi1', price_cents: 1300, unit_size: '2.5 gal', comparable: false, not_comparable_reason: 'different_unit' });
+    renderPage([atrazineLine], 'cust-1');
+    expect(await screen.findByText(/This product is on booking/)).toBeInTheDocument();
+    await waitFor(() => expect(H.lookup).toHaveBeenCalled());
+    await new Promise((r) => setTimeout(r, 50));
+    expect(screen.getByRole('button', { name: 'Draw Atrazine 4L from booking Q-1042 (opens in a new tab)' })).toBeInTheDocument();
+    expect(screen.queryByText(/different unit, not compared/)).toBeNull();
+  });
+
+  // M-2: the picker tag names the same booking as the line's notice when two bookings list the product.
+  it('two bookings list the product: the tag and the notice both name the one the quote lookup picks', async () => {
+    H.bookings = [
+      { id: 'quote-1', quote_number: 'Q-1001', status: 'sent', product_ids: ['p-atr'] },
+      { id: 'quote-2', quote_number: 'Q-1002', status: 'sent', product_ids: ['p-atr'] },
+    ];
+    H.lookup.mockResolvedValue({ quote_id: 'quote-2', quote_number: 'Q-1002', quote_item_id: 'qi2', price_cents: 545, unit_size: 'gal', comparable: true, not_comparable_reason: null });
+    renderPage([atrazineLine], 'cust-1');
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Draw Atrazine 4L from booking Q-1002 (opens in a new tab)' })).toBeInTheDocument());
+    const dialog = await openPicker();
+    expect(within(dialog).getByRole('button', { name: /^Atrazine 4L/ })).toHaveTextContent('On booking Q-1002');
   });
 });

@@ -44,12 +44,14 @@ const H = vi.hoisted(() => {
     crashAfterDraft: { armed: false, reads: 0 },
     // The Direct over-limit follow-up after a save; a test may hold it to type during the post-save work.
     creditNotice: vi.fn(() => Promise.resolve()),
+    // The catalog: empty except where a test picks a product (P20).
+    products: [] as unknown[],
   };
 });
 
 vi.mock('../lib/db', async (importOriginal) => {
   const supabase = {
-    from: (table: string) => H.builder(table === 'customers' ? [H.customer] : table === 'profile_public_view' ? H.reps : []),
+    from: (table: string) => H.builder(table === 'customers' ? [H.customer] : table === 'profile_public_view' ? H.reps : table === 'products' ? H.products : []),
     rpc: (name: string, args: Record<string, unknown> = {}) => {
       H.calls.push({ name, args });
       if (name.startsWith('create_')) {
@@ -152,6 +154,7 @@ const notesField = () => screen.getByPlaceholderText('Additional notes...');
 
 describe('NewOrder: one sale per draft when the reply is lost (#2826)', () => {
   beforeEach(() => {
+    H.products = [];
     H.calls.length = 0;
     H.createReplies.length = 0;
     H.navigate.mockReset();
@@ -469,20 +472,25 @@ describe('NewOrder: one sale per draft when the reply is lost (#2826)', () => {
     H.createReplies.push(() => new Promise<RpcReply>((resolve) => {
       deliverReply = () => resolve({ data: { order_id: 'order-1', order_number: 'SO-1' }, error: null });
     }));
+    H.products = [{ id: 'prod-2', product_name: 'ZZ Picked Product (fake)', unit_size: 'gal', current_cost: 4, tier1_price: 6, tier2_price: null, tier3_price: null }];
     await openFilledForm();
     press();
     await waitFor(() => expect(createCalls()).toHaveLength(1));
 
     fireEvent.change(screen.getByPlaceholderText('e.g., Corn Burndown'), { target: { value: 'Newer name' } });
     fireEvent.change(screen.getByLabelText(/Requested delivery/), { target: { value: '2026-12-20' } });
+    // T1.6: a line is added through the picker while the reply is still out.
     fireEvent.click(screen.getByRole('button', { name: /Add products/ }));
+    fireEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: /^ZZ Picked Product \(fake\)/ }));
     await waitFor(() => expect(savedDraft()?.requestedDeliveryDate).toBe('2026-12-20'));
+    await waitFor(() => expect((savedDraft()?.items as Array<{ product_id: string }>).map((i) => i.product_id)).toEqual(['prod-1', 'prod-2']));
     await act(async () => { deliverReply(); });
 
     await waitFor(() => expect(screen.getByRole('button', { name: 'Create Order' })).toBeEnabled());
     expect(H.navigate).not.toHaveBeenCalledWith('/orders/order-1');
     expect(savedDraft()?.orderName).toBe('Newer name');
     expect(savedDraft()?.requestedDeliveryDate).toBe('2026-12-20');
+    expect((savedDraft()?.items as Array<{ product_id: string }>).map((i) => i.product_id)).toEqual(['prod-1', 'prod-2']);
     expect(screen.getByPlaceholderText('e.g., Corn Burndown')).toHaveValue('Newer name');
   });
 

@@ -1,6 +1,7 @@
 # Office Complete records the acres sprayed (issue #3269) — behavior contract
 
-Read at `origin/staging` `d850af030a`. Screen only: no migration, no grant, no new function.
+Read at `origin/staging` `d850af030a`. The completion form is screen only. Two small migrations came later: the invoice date (round 5) and who gets
+the notice after spraying (round 6).
 
 ## Outcome and authority
 
@@ -72,7 +73,7 @@ Field work review; `complete_job` refuses them). None changes.
   the confirm box.
 - **Refused on screen, naming the field, before Start or Complete:** blank or bad text, acres above the largest known size
   (the server's rule: override, measured, recorded or planned; no cap when all are 0), all zeros on a job with planned
-  acres or product, a stored plan or log that is not a number of 0 or more, and negative gallons.
+  acres, any acres on a job with product amounts but a planned total of 0 (round 6), a stored plan or log that is not a number of 0 or more, and negative gallons.
 - **Warned, never blocked:** a box that differs from its logged acres, a box above plan, and a total below the logged total.
 - **Confirm** lists EVERY field with its acres, then the total of the planned total, and says stock and the bill follow it.
   It names the customer when the caller can read the job. Editing means confirming again. This is the review that `acres_confirmed: true` reports.
@@ -199,6 +200,23 @@ Sol round 5 (2 HIGH, 6 MED, 1 LOW). Fixed: today's weather left behind after one
 typed readings, the contradictory lost-reply message, a Start refused because the job was finished or cancelled, the job-date
 note. Follow-ups (#4681):
 a pass date edited in the instant before filing, a zero-acre field on someone else's booking, very long decimals.
+
+Sol round 6 (3 HIGH). Two are fixed; the third is open for Mason.
+- **Product with a planned total of 0 (fixed on screen).** `_job_sprayed_qty_20270418` multiplies a product amount by sprayed /
+  planned acres of the whole job, and leaves it as typed when the plan is 0. With acres sent, such a job would file, draw and
+  bill the full typed amount however little was sprayed. Before this branch the office sent no acres, so they fell back to 0 and
+  `complete_job` refused (`NOTHING_SPRAYED`). The form now refuses it before Start and says to enter the planned acres on the
+  job's fields first. One field planned at 0 beside a planned field is allowed: 80 Gal over 80 planned acres, sprayed 80 + 20,
+  files 100 Gal. Jobs without product amounts are unchanged. The phone form still accepts such a job (follow-up).
+- **The notice after spraying (fixed in the database).** Migration `20270502220000_post_notice_only_sprayed_growers.sql` changes
+  only who `record_job_post_notifications` picks: a customer stays only when a field they were found on has more than 0 acres
+  on the filed spray record. Both screens that send it, the job page and the field invoice, get the rule. It also covers a
+  job ended unsprayed. When nobody is left the server saves nothing (`NO_RECIPIENTS`) and the screen says nothing was sent.
+  Nobody is told who was not told before; access, retry key, returned shape and notices already sent are unchanged. A job with no fields keeps
+  its customer. An older record filed with 0 acres because no plan was entered also counts as not sprayed.
+  Proof: `prove-post-notice-only-sprayed-growers-real-schema.mjs`.
+- **The time sent with the date sprayed when that date is today (open).** It went to Mason under the repository's stop rule.
+  The date box and `completionAcresInfo` are not changed in this round.
 
 **Dates after completion (Mason, 2026-12-23: "Date sprayed").**
 - Job page: the harvest warning counts from the later of the planned day and the day the record is filed under; the grower's

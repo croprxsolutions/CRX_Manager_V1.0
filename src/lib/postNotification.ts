@@ -184,7 +184,8 @@ export function describePostNotificationSend(alreadySentCount: number): {
   const baseMessage =
     'Email an after-application notice to this job’s billed customer(s)? '
     + 'Each notification is recorded in the log below. Customers with no email on '
-    + 'file are logged but not emailed.';
+    + 'file are logged but not emailed. A customer whose fields were all recorded at '
+    + '0 acres sprayed is left out.';
   if (alreadySentCount > 0) {
     const plural = alreadySentCount === 1 ? 'customer' : 'customers';
     return {
@@ -206,6 +207,10 @@ export function describePostNotificationSend(alreadySentCount: number): {
     confirmLabel: 'Send Post-Notification',
   };
 }
+
+/** Shown when the server finds nobody to notify (NO_RECIPIENTS): it saves and sends nothing. */
+export const NO_SPRAYED_CUSTOMER_MESSAGE =
+  'Nothing was sent. No customer on this job had acres sprayed on its spray record.';
 
 /** Minimal HTML escaping so a customer/job value with <, >, & renders safely. */
 function escapeHtml(s: string): string {

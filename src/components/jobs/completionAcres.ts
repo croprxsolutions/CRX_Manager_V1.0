@@ -289,8 +289,11 @@ export function checkAcres(review: CompletionReview, typed: TypedAcres): Checked
     total += value;
     payload.push({ field_id: f.fieldId, acres_applied: text });
   }
-  if (Object.keys(errors).length === 0 && review.fields.length > 0 && total === 0n
-    && (review.plannedTotal > 0 || review.hasProduct)) {
+  if (review.fields.length > 0 && review.plannedTotal === 0 && review.hasProduct) {
+    // The server scales each product by sprayed / planned acres over the whole job. With a plan of 0 it cannot, and would
+    // draw and bill the full typed amount. One field planned at 0 beside a planned one is fine: the job has a plan.
+    errors[''] = "This job has product amounts but no planned acres, so stock and the bill cannot follow the acres sprayed. Enter the planned acres on the job's fields first (an applicator can ask the office). If nothing was sprayed, cancel the job instead.";
+  } else if (Object.keys(errors).length === 0 && review.fields.length > 0 && total === 0n && review.plannedTotal > 0) {
     errors[''] = 'Every field has 0 acres sprayed. Enter the acres sprayed, or cancel the job instead.';
   }
   return { errors, payload, total: acres(total) };

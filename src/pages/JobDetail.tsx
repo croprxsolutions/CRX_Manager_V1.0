@@ -168,6 +168,7 @@ import {
   buildPostNotificationEmailPayload,
   countSentPostNotifications,
   describePostNotificationSend,
+  NO_SPRAYED_CUSTOMER_MESSAGE,
 } from '../lib/postNotification';
 
 // Only the customer columns this page uses (Taha audit 30 Nov, MED 1). Crew read names from customers_crew, which has no
@@ -1499,6 +1500,7 @@ export default function JobDetail() {
       let msg = err instanceof Error ? err.message : 'Failed to send post-notification';
       if (hasRpcCode(err, RpcErrorCodes.INSUFFICIENT_ROLE)) msg = 'Only admin or sales can send notifications.';
       else if (hasRpcCode(err, RpcErrorCodes.JOB_NOT_POST_NOTIFIABLE)) msg = 'A post-notification can only be sent on a completed or invoiced job.';
+      else if (hasRpcCode(err, RpcErrorCodes.NO_RECIPIENTS)) msg = NO_SPRAYED_CUSTOMER_MESSAGE;
       toast('error', msg);
       Sentry.captureException(toSentryError(err), { extra: { context: 'send_post_notification', jobId: id } });
     } finally {

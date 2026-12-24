@@ -67,6 +67,7 @@ import { sendEmail, buildInvoiceEmailPayload, invoiceEmailSnapshot, isInvoiceEma
 import {
   countSentPostNotifications,
   describePostNotificationSend,
+  NO_SPRAYED_CUSTOMER_MESSAGE,
 } from '../lib/postNotification';
 // §6: "Your Field Was Sprayed" rich proof — assembled from get_job_proof_data and
 // sent through the SAME record/confirm post-notification RPCs (office one-tap, not auto).
@@ -3116,6 +3117,7 @@ export default function FieldApplicationInvoice() {
       let msg = err instanceof Error ? err.message : 'Failed to send post-notification';
       if (hasRpcCode(err, RpcErrorCodes.INSUFFICIENT_ROLE)) msg = 'Only admin or sales can send notifications.';
       else if (hasRpcCode(err, RpcErrorCodes.JOB_NOT_POST_NOTIFIABLE)) msg = 'A post-notification can only be sent on a completed or invoiced job.';
+      else if (hasRpcCode(err, RpcErrorCodes.NO_RECIPIENTS)) msg = NO_SPRAYED_CUSTOMER_MESSAGE;
       toast('error', msg);
       Sentry.captureException(toSentryError(err), { extra: { context: 'invoice_send_post_notification', jobId } });
     } finally {

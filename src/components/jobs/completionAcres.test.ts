@@ -119,8 +119,20 @@ describe('what may be sent', () => {
     expect(text).toContain('Home (North Farm): 40; Home (South Farm), field 2 of 4: 0');
   });
   it('has no cap for a field with no known size', async () => {
-    const r = await review({ job_fields: [field('a', 0)] });
+    const r = await review({ job_fields: [field('a', 0)], job_chemicals: [] });
     expect(checkAcres(r, { a: '15' }).errors).toEqual({});
+  });
+  it('refuses a job with product and no planned acres, whatever is typed: the server cannot scale the amount', async () => {
+    for (const job_fields of [[field('a', 0)], [field('a', null)], [field('a', 0, { measured_acres: 80 }), field('b', 0, {}, 1)]]) {
+      const r = await review({ job_fields });
+      for (const a of ['', '0', '15']) expect(checkAcres(r, { a, b: '5' }).errors['']).toMatch(/Enter the planned acres on the job's fields first/);
+    }
+  });
+  it('allows a field planned at 0 beside a planned one, and product lines with no amount', async () => {
+    const mixed = await review({ job_fields: [field('a', 80), field('b', 0, {}, 1)] });
+    expect(checkAcres(mixed, { a: '80', b: '20' })).toMatchObject({ errors: {}, total: 100 });
+    expect(checkAcres(mixed, { a: '0', b: '20' }).errors).toEqual({});
+    expect(checkAcres(await review({ job_fields: [field('a', 0)], job_chemicals: [{ id: 'q', quantity: 0 }] }), { a: '15' }).errors).toEqual({});
   });
   it('refuses all zeros, except on a job with no plan and no product', async () => {
     expect(checkAcres(await review(), { a: '0' }).errors['']).toMatch(/cancel the job/);

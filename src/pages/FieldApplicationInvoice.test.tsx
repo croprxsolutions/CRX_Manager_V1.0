@@ -67,6 +67,7 @@ vi.mock('../lib/db', () => ({
     INVOICE_FILED_SEASON_CHANGE_NOT_ALLOWED: 'INVOICE_FILED_SEASON_CHANGE_NOT_ALLOWED',
     FIELD_APP_PAYER_CHANGED: 'FIELD_APP_PAYER_CHANGED',
     FIELD_APP_DRAFT_CHANGED: 'FIELD_APP_DRAFT_CHANGED',
+    NO_RECIPIENTS: 'NO_RECIPIENTS',
   },
   rpcCodeDetail: (err: unknown, code: string) => {
     const m = err instanceof Error ? err.message : String((err as { message?: string } | null)?.message ?? err ?? '');
@@ -858,7 +859,7 @@ describe('FieldApplicationInvoice — #33 discount on a NEW invoice reaches the 
 });
 
 describe('FieldApplicationInvoice — proof preview', () => {
-  it.each(['success', 'failure'])('keeps the preview open through send until %s', async (outcome) => {
+  it.each(['success', 'failure', 'nobody sprayed'])('keeps the preview open through send until %s', async (outcome) => {
     mockUseParams.mockReturnValue({ id: 'inv-solo' });
     mockFrom.mockImplementation(makeFromMock({
       invoices: { data: [{
@@ -873,6 +874,9 @@ describe('FieldApplicationInvoice — proof preview', () => {
       if (name === 'get_job_proof_data') return { data: {
         job_id: 'job-1', job_number: 'J-1', application_date: '2026-04-29', fields: [], products: [],
       }, error: null };
+      if (name === 'record_job_post_notifications' && outcome === 'nobody sprayed') {
+        return { data: null, error: { code: 'P0001', message: 'NO_RECIPIENTS: no customer on this job had acres sprayed on its spray record. Nothing was sent.' } };
+      }
       if (name === 'record_job_post_notifications') return { data: {
         recipients_with_email: 1, recipients_without_email: 0,
         recipients: [{ customer_id: 'cust-1', has_email: true, email: 'test@example.invalid',
@@ -896,6 +900,11 @@ describe('FieldApplicationInvoice — proof preview', () => {
     const preview = within(dialog);
     const send = preview.getByRole('button', { name: 'Send Proof' });
     fireEvent.click(send);
+    if (outcome === 'nobody sprayed') {
+      await waitFor(() => expect(mockToast).toHaveBeenCalledWith('error', 'Nothing was sent. No customer on this job had acres sprayed on its spray record.'));
+      expect(sendEmail).not.toHaveBeenCalled();
+      return;
+    }
     await waitFor(() => expect(sendEmail).toHaveBeenCalledOnce());
     expect(send).toBeDisabled();
     expect(preview.getByRole('button', { name: 'Cancel' })).toBeDisabled();

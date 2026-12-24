@@ -709,6 +709,24 @@ describe('JobDetail — acres sprayed on Complete Job (#3269)', () => {
     }
   });
 
+  it('a job with product and no planned acres is stopped before Start, and says what to enter', async () => {
+    who.role = 'sales_rep'; // an admin's cost columns are a second read this file does not serve
+    answer(done);
+    dbStatus = 'scheduled';
+    serveJob(makeJob({
+      status: 'scheduled', updated_at: 't1', total_acres: 0, job_fields: [acresField('f1', 'North', 0)], job_applied_records: [],
+      job_chemicals: [{ id: 'c1', product_id: 'p1', quantity: 20, unit: 'Gal', rate_per_acre: null, rate_unit: null, sort_order: 0, product: { id: 'p1', product_name: 'Typed amount' } }],
+    }));
+    mountAt('/jobs/job-x');
+    await screen.findByRole('heading', { name: 'J-0001' });
+    const dialog = await openDialog();
+    fireEvent.change(await box(dialog), { target: { value: '30' } });
+    await act(async () => { fireEvent.click(within(dialog).getByRole('button', { name: /Complete Job/ })); });
+    expect(within(dialog).getByText(/Enter the planned acres on the job's fields first/)).toBeInTheDocument();
+    expect(screen.queryByRole('alertdialog')).toBeNull();
+    expect([...calls('start_job'), ...calls('complete_job')]).toHaveLength(0);
+  });
+
   it('a Start refused because someone cancelled the job closes the form and says so', async () => {
     answer(done);
     const reply = mockRpc.getMockImplementation()!;
@@ -762,6 +780,16 @@ describe('JobDetail — acres sprayed on Complete Job (#3269)', () => {
       await waitFor(() => expect(calls('record_job_post_notifications')).toHaveLength(1));
       expect(JSON.stringify(calls('record_job_post_notifications')[0][1])).toContain('2026-08-03');
       expect(JSON.stringify(calls('record_job_post_notifications')[0][1])).not.toContain('2026-08-01');
+    });
+
+    it('says plainly that nothing was sent when no customer had acres sprayed', async () => {
+      await show('2026-08-03T15:00:00Z');
+      mockRpc.mockResolvedValue({ data: null, error: { code: 'P0001', message: 'NO_RECIPIENTS: no customer on this job had acres sprayed on its spray record. Nothing was sent.' } });
+      await act(async () => { fireEvent.click(await screen.findByRole('button', { name: /Post-Notification/ })); });
+      const confirm = await screen.findByRole('alertdialog');
+      expect(confirm).toHaveTextContent('A customer whose fields were all recorded at 0 acres sprayed is left out.');
+      await act(async () => { fireEvent.click(within(confirm).getAllByRole('button').at(-1)!); });
+      await waitFor(() => expect(mockToast).toHaveBeenCalledWith('error', 'Nothing was sent. No customer on this job had acres sprayed on its spray record.'));
     });
   });
 });

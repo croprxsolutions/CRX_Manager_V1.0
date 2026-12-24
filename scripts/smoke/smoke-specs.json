@@ -2004,6 +2004,16 @@
         "regression"
       ]
     },
+    "post_notice_only_sprayed_growers": {
+      "chain": "smoke-post-notice-only-sprayed-growers.sql",
+      "container_prover": "prove-post-notice-only-sprayed-growers-real-schema.mjs",
+      "description": "Migration 20270502220000 (#3269): jobs completed through complete_job, then record_job_post_notifications tells only customers with more than 0 acres on the filed spray record (one payer; two growers with either at 0; shared field; job-only payer; added field-work field; older record without the sprayed marker; no fields). All zero or ended unsprayed gives NO_RECIPIENTS with no notice, activity or receipt; a same-key retry returns the first answer; an applicator is refused. The container prover adds the answers before the apply, the refusals, unchanged grants and the reverse script. Terminal rollback; consumes record-number sequences.",
+      "covers": ["record_job_post_notifications", "_record_job_post_notifications_replay_impl_20261015"],
+      "area": [
+        "lifecycle",
+        "regression"
+      ]
+    },
     "print_manufacturer_setting_readable": {
       "chain": "smoke-print-manufacturer-setting-readable.sql",
       "container_prover": "prove-print-manufacturer-setting-readable-real-schema.mjs",

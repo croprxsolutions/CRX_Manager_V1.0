@@ -1,0 +1,13 @@
+## 2026-12-23 - The notice after spraying goes only to growers who had acres sprayed (#3269)
+
+- When a job had two growers and one grower's fields were all recorded at 0 acres, that grower could still be sent "your field application is complete". Now only customers with more than 0 acres on the filed spray record are told. This covers the job page and the proof sent from a field invoice.
+- A job ended unsprayed no longer offers a notice to its customers. When nobody had acres sprayed, nothing is logged or sent and the screen says so.
+- The confirm box says that a customer whose fields were all recorded at 0 acres is left out.
+- The Complete Job form refuses a job that has product amounts but no planned acres, before it is started, and says to enter the planned acres first. Without a plan the server would take and bill the full typed amount whatever was sprayed.
+
+Notices already sent are not changed. Migration `20270502220000_post_notice_only_sprayed_growers.sql`, not applied yet.
+
+Proof: `node scripts/smoke/prove-post-notice-only-sprayed-growers-real-schema.mjs` on a local copy of the database with invented data. Before: with grower B at 0 acres, both A and B were told. After: only A. Nobody sprayed: refused, nothing logged.
+Not verified: a real email (the send itself is unchanged) and the phone form, which still accepts a job with product and no planned acres.
+
+Plan: `docs/plans/2026-12-23-office-complete-sprayed-acres-CONTRACT.md`.

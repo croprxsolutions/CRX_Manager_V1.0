@@ -34,6 +34,8 @@ describe('lineLevelErrorMessage', () => {
       .toMatch(/^this booking was rolled over from last season\. Send it first/);
     expect(lineLevelErrorMessage({ message: 'ROLLOVER_SOURCE_LEVELS_LOCKED: This booking was rolled over to Q-2028-0007, which is not sent yet, so line levels here are locked. Send Q-2028-0007 first, or delete Q-2028-0007. This booking cannot be rolled over a second time.' }))
       .toBe('This booking was rolled over to Q-2028-0007, which is not sent yet, so line levels here are locked. Send Q-2028-0007 first, or delete Q-2028-0007. This booking cannot be rolled over a second time.');
+    expect(lineLevelErrorMessage({ message: 'CUSTOMER_CHANGE_LINE_DRAWN: This booking already has an order or job on a line with its own level, so its customer cannot change. Make a new booking for the other customer.' }))
+      .toBe('This booking already has an order or job on a line with its own level, so its customer cannot change. Make a new booking for the other customer.');
     expect(lineLevelErrorMessage({ message: 'LINE_ALREADY_DRAWN: ZZ Product has already been ordered from this line; its level stays Firm' }))
       .toBe('ZZ Product has already been ordered from this line; its level stays Firm');
   });

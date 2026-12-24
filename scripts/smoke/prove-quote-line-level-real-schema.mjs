@@ -467,20 +467,72 @@ try {
     assert.equal(holds(firmSec), '1:10');
     assert.equal(heldFor(firmSec), 'ZZ firmsec8-new Farms (fake)');
   });
-  // A line level never outlives a customer change, also on a line an order already drew from: the booking then holds
-  // what one that never had line levels holds.
+  // Sol r8 HIGH 3 (Taha, 24 Dec): putting lines back at their section's level can move what an order or job already
+  // took onto another line, which the chips refuse. So the customer does not change while a line with its own level
+  // is of a product this booking has a draw on: the whole save is refused and nothing is reset.
+  const SENTENCE = 'CUSTOMER_CHANGE_LINE_DRAWN: This booking already has an order or job on a line with its own level, so its customer cannot change. Make a new booking for the other customer.';
+  const customerOf = (qid) => scalar(`SELECT customer_id FROM public.quotes WHERE id = '${qid}';`);
+  const passLevels = (qid) => scalar(`SELECT string_agg(COALESCE(qi.confidence, '-'), ',' ORDER BY qs.sort_order, qi.sort_order)
+    FROM public.quote_items qi JOIN public.quote_sections qs ON qs.id = qi.section_id WHERE qi.quote_id = '${qid}';`);
+  const holdsByDate = (qid) => scalar(`SELECT COALESCE(string_agg(trim_scale(quantity) || ' until ' || COALESCE(expires_at::date::text, '-'), ', ' ORDER BY expires_at), '')
+    FROM public.inventory_holds WHERE is_active AND hold_type = 'crop_program' AND source_id = '${qid}';`);
+  const draw4 = (qid, product) => must(rpc(REP, `public.draw_down_quote('${qid}', '[{"product_id": "${product}", "quantity": 4}]'::jsonb, '${REP}', '${key('draw8')}', NULL,
+    (SELECT row_version FROM public.quotes WHERE id = '${qid}'))`), 'draw 4');
+  /** A save for another grower that must be refused, leaving the customer, the levels and the holds as they were. */
+  const customerChangeRefused = (qid, tag) => {
+    const before = [customerOf(qid), passLevels(qid), holdsByDate(qid)];
+    const p = revise(qid, tag);
+    const res = rpc(REP, `public.save_quote('${qid}', ${lit(p.quote)}, ${lit(p.sections)}, '${REP}', '${key('cust')}')`);
+    refused(res, 'CUSTOMER_CHANGE_LINE_DRAWN', 'a customer change with a drawn own-level line');
+    assert.ok(res.out.includes(SENTENCE), `the refusal in plain words:\n${res.out}`);
+    assert.deepEqual([customerOf(qid), passLevels(qid), holdsByDate(qid)], before, 'customer, levels and holds unchanged');
+  };
   const [drawn, drawnTwin] = ['drawn', 'drawn-twin'].map((tag) => book(tag, 'maybe', [products[1]]));
   must(setLevels(REP, drawn, [{ item_id: lineIds(drawn)[0], level: 'firm' }]), 'drawn: line Firm');
-  for (const qid of [drawn, drawnTwin]) {
-    must(rpc(REP, `public.draw_down_quote('${qid}', '[{"product_id": "${products[1]}", "quantity": 4}]'::jsonb, '${REP}', '${key('draw8')}', NULL,
-      (SELECT row_version FROM public.quotes WHERE id = '${qid}'))`), 'draw 4');
-  }
-  check('(A2) a drawn line with its own level, customer changed: the line follows its section, holds as by sections alone', () => {
+  for (const qid of [drawn, drawnTwin]) draw4(qid, products[1]);
+  check('(A2) a drawn line with its own level: the customer change is refused; with no line level it goes through', () => {
     assert.equal(holds(drawn), '2:6', 'before: the Firm line holds what is left');
-    for (const qid of [drawn, drawnTwin]) saveRevised(qid, revise(qid, `${qid === drawn ? 'drawn' : 'drawn-twin'}-new`), 'customer change on a drawn booking');
-    assert.equal(levels(drawn), '-');
-    assert.equal(holds(drawn), holds(drawnTwin), 'the same holds as the booking that never had a line level');
-    assert.equal(holds(drawn), '');
+    customerChangeRefused(drawn, 'drawn-new');
+    assert.equal(levels(drawn), 'firm');
+    assert.equal(holds(drawn), '2:6');
+    assert.equal(heldFor(drawn), 'ZZ drawn Farms (fake)');
+    const twinBefore = customerOf(drawnTwin);
+    saveRevised(drawnTwin, revise(drawnTwin, 'drawn-twin-new'), 'customer change on a drawn booking with no line level');
+    assert.notEqual(customerOf(drawnTwin), twinBefore, 'a drawn booking with no line level still changes customer');
+  });
+  // Sol's case: the April pass is Maybe with its line Firm, the June pass is Firm with its line Maybe; 4 gal drawn (off
+  // April, the Firm line). Cleared, June would be Firm and take the draw: the new grower would hold 6 of 10.
+  const solFarm = randomUUID();
+  psql(`INSERT INTO public.customers (id, farm_name) VALUES ('${solFarm}', 'ZZ twopass Farms (fake)');`);
+  const solQ = must(rpc(REP, `public.save_quote(NULL, ${lit({ quote_number: `QLL-${RUN}-twopass`, status: 'draft', tier: 1, commission_split: { splits: [] },
+    customer_id: solFarm, is_planned: false, section_ids_v1: true })}, ${lit([
+    { section_name: 'April', sort_order: 0, needed_by_date: `${Y}-04-01`, confidence: 'maybe',
+      items: [{ product_id: products[7], sort_order: 0, calc_mode: 'units_direct', total_units_needed: 10, unit_size: 'gal' }] },
+    { section_name: 'June', sort_order: 1, needed_by_date: `${Y}-06-01`, confidence: 'firm',
+      items: [{ product_id: products[7], sort_order: 0, calc_mode: 'units_direct', total_units_needed: 10, unit_size: 'gal' }] }])}, '${REP}', '${key('twopass')}')`), 'two-pass booking').quote_id;
+  must(rpc(REP, `public.create_quote_version('${solQ}', '${REP}', 'presented', '${key('send')}', (SELECT row_version FROM public.quotes WHERE id = '${solQ}'))`), 'send two-pass');
+  const [aprilLine, juneLine] = scalar(`SELECT string_agg(qi.id::text, ',' ORDER BY qs.sort_order) FROM public.quote_items qi
+    JOIN public.quote_sections qs ON qs.id = qi.section_id WHERE qi.quote_id = '${solQ}';`).split(',');
+  must(setLevels(REP, solQ, [{ item_id: aprilLine, level: 'firm' }, { item_id: juneLine, level: 'maybe' }]), 'two-pass: April line Firm, June line Maybe');
+  draw4(solQ, products[7]);
+  check('(r9 i) two passes with swapped line levels and a draw: the customer change is refused, nothing changes', () => {
+    assert.equal(passLevels(solQ), 'firm,maybe');
+    // A hold ends 14 days after its pass's need date.
+    assert.equal(holdsByDate(solQ), `6 until ${Y}-04-15`, 'before: April holds what is left of its 10');
+    customerChangeRefused(solQ, 'twopass-new');
+    assert.equal(heldFor(solQ), 'ZZ twopass Farms (fake)');
+  });
+  // Not "any draw at all": the draw is on a product whose lines all follow their section; the own-level line is of
+  // another product. The customer changes and the line goes back to its section's level, as before.
+  const mix = book('mix', 'firm', products.slice(5, 7));
+  must(setLevels(REP, mix, [{ item_id: lineIds(mix)[1], level: 'maybe' }]), 'mix: second line Maybe');
+  draw4(mix, products[5]);
+  check('(r9 iv) a draw on one product, an own-level line of another: the customer changes and the line is reset', () => {
+    assert.equal(holds(mix), '6:6');
+    saveRevised(mix, revise(mix, 'mix-new'), 'customer change with a draw on another product');
+    assert.equal(levels(mix), '-,-');
+    assert.equal(holds(mix), '6:6,7:10');
+    assert.equal(heldFor(mix), 'ZZ mix-new Farms (fake)');
   });
   const raise = book('raise', 'firm', products.slice(0, 2));
   must(setLevels(REP, raise, [{ item_id: lineIds(raise)[0], level: 'maybe' }, { item_id: lineIds(raise)[1], level: 'none' }]), 'raise: lines lowered');
@@ -630,7 +682,7 @@ try {
     }
   });
   assert.deepEqual(failed, [], 'customer-change and rollover-source rules');
-  console.log('[qll] a customer change leaves no line its own level; a rolled-over source takes no new Firm line until the new booking is sent');
+  console.log('[qll] a customer change leaves no line its own level, or is refused when such a line has a draw; a rolled-over booking\'s line levels stay locked until the new booking is sent');
 
   // ---- ROLLBACK.
   const reversed = applyText('reverse.sql', readFileSync(REVERSE, 'utf8'));

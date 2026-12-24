@@ -2360,12 +2360,14 @@ function QuoteBuilder() {
   // A save for another customer leaves no line its own level (the database clears them; Taha, 24 Dec, Sol r7 HIGH 3),
   // and a Firm section then holds stock for the new grower (Sol r6 HIGH 2). The change is judged against the customer
   // the quote was saved with, so emptying the box first is still a change. Shown when a line is Firm now (its own
-  // saved level, else the section's on screen) or has its own saved level, which the save will drop.
+  // saved level, else the section's on screen) or a saved line has its own level, which the save will drop. That is
+  // read from the saved booking, not the rows on screen: Save gives a line added back the removed line's id and
+  // level (Sol r8 MED 11).
   const warnFirmForNewCustomer = (cust: QuoteCustomer) => {
     const saved = savedCustomerRef.current;
     if (!quoteId || saved?.quoteId !== quoteId || !saved.customerId || saved.customerId === cust.id) return;
-    if (!sections.some((sec) => sec.items.some((item) => !!item.product_id
-      && (lineLevelUnder(item, sec.confidence) === 'firm' || (lineLevels[lineSavedId(item) ?? ''] ?? null) !== null)))) return;
+    if (!Object.values(lineLevels).some((level) => level !== null)
+      && !sections.some((sec) => sec.items.some((item) => !!item.product_id && lineLevelUnder(item, sec.confidence) === 'firm'))) return;
     // A draft holds nothing until it is sent.
     toast('warning', `The customer changed. Lines with their own level go back to their section's level when you save. Firm sections will hold stock for ${cust.farm_name} ${currentStatus === 'draft' ? 'once this booking is sent' : 'when you save'}. Check each line's level.`);
   };
@@ -3649,7 +3651,8 @@ function QuoteBuilder() {
           say('error', repMessage);
           return null;
         }
-        say('error', error.message || 'Failed to save quote');
+        // T1.1: the customer does not change while a line with its own level has a draw; the database says so in plain words.
+        say('error', /^CUSTOMER_CHANGE_LINE_DRAWN:/.test(error.message ?? '') ? lineLevelErrorMessage(error) : error.message || 'Failed to save quote');
         return null;
       }
 
@@ -7380,13 +7383,14 @@ function QuoteBuilder() {
                         return earliest == null || hold.expires_at < earliest ? hold.expires_at : earliest;
                       }, null);
                       const unit = products.find((product) => product.id === productId)?.inventory_unit;
-                      const isLapsed = earliestExpiry != null && earliestExpiry.slice(0, 10) <= localToday();
+                      // A hold counts through its last day, as the database counts it; the date is the earliest of the product's holds (Sol r8 MED 13).
+                      const isLapsed = earliestExpiry != null && earliestExpiry.slice(0, 10) < localToday();
                       // The total is the booking's: say so when another pass's Firm line shares it (Sol r6 HIGH 3).
                       const allPasses = sections.filter((other) => firmProductIds(other).includes(productId)).length > 1;
                       return (
                         <span key={productId}>
                           Held for this booking{allPasses ? ', all passes' : ''}: {heldQuantity}{unit ? ` ${unit}` : ''} &middot; {earliestExpiry ? (
-                            <>expires <span className={isLapsed ? 'text-red-600 font-medium' : undefined}>{parseLocalDate(earliestExpiry.slice(0, 10)).toLocaleDateString()}{isLapsed ? ' (lapsed)' : ''}</span></>
+                            <>earliest hold ends <span className={isLapsed ? 'text-red-600 font-medium' : undefined}>{parseLocalDate(earliestExpiry.slice(0, 10)).toLocaleDateString()}{isLapsed ? ' (lapsed)' : ''}</span></>
                           ) : 'no expiry (no needed-by date)'}
                         </span>
                       );

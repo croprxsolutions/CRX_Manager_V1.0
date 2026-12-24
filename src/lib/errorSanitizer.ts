@@ -545,7 +545,11 @@ export function sanitizeError(error: unknown): string {
   if (rollover) {
     // Product and section names are typed by users: fold line breaks and drop direction and invisible characters.
     const text = rollover.replace(/\p{Cc}+/gu, ' ').replace(/[\u061C\u200B-\u200F\u202A-\u202E\u2060-\u2069\uFEFF]/g, '').replace(/\s+/g, ' ').trim();
-    return text.charAt(0).toUpperCase() + text.slice(1);
+    const shown = text.charAt(0).toUpperCase() + text.slice(1);
+    // T1.1 (Sol r8 MED 4): a line already on an order or a finished job can be neither moved nor matched.
+    return message.startsWith('ROLLOVER_LINES_OFF_SECTION:')
+      ? `${shown} If a line is already on an order or a finished job and cannot be changed, this booking cannot be rolled over: make next season's booking by hand.`
+      : shown;
   }
   // #2063 (20270224130000): the server names only invoices the caller may read and what to do; keep it whole.
   if (/^BLEND_TICKET_ALREADY_BILLED:/.test(message)) {

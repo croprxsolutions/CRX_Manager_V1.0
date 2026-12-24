@@ -20,8 +20,8 @@
 --      Firm line stays open). md5 pinned before and after.
 -- NOT CHANGED: save_quote (it re-inserts kept lines under their ids; two triggers carry a line's own level across
 --   that in the same section, 1b; a line under a new id or in a new section starts at its section's level; when the
---   save changes the booking's customer a trigger on quotes puts every line back at its section's level, 1c), quote PDF
---   and grower view, prices, versions, draws.
+--   save changes the booking's customer a trigger on quotes puts every line back at its section's level, or refuses
+--   the save while a line with its own level has a draw, 1c), quote PDF and grower view, prices, versions, draws.
 --   Restoring an older version rebuilds every section anew, so its lines start at their section's level
 --   (version snapshots never held line levels); a duplicate's copy starts blank as before.
 -- ROLLBACK: scripts/smoke/quote-line-level-reverse.sql (refuses unless these bodies are still in place).
@@ -129,10 +129,27 @@ CREATE TRIGGER quote_items_line_level_restore BEFORE INSERT ON public.quote_item
 --     level chosen for one grower would hold stock for the next, also on a line re-added under a removed line's id.
 --     save_quote re-inserts the lines (1b restores their levels), then writes the customer, then rebuilds holds; this
 --     runs at the customer write, so the holds follow the sections alone. Each line whose level moves is logged.
+--     Not while a draw could move (Sol r8 HIGH 3; Taha, 24 Dec): putting a line back at its section's level can move
+--     what an order or job already took onto another line and under-hold the new grower, which the chips refuse
+--     (LINE_ALREADY_DRAWN, LINE_DRAW_WOULD_MOVE in set_quote_line_levels). _booking_line_remaining splits draws per
+--     product, so a draw can move only among the lines of a product that has one. The test here is wider than the
+--     chips': a line with its own level, of a product this booking has an order or job draw on, or named by an open
+--     order. The whole save is then refused and nothing is reset.
 CREATE FUNCTION public._quote_line_level_customer_change() RETURNS trigger
 LANGUAGE plpgsql SECURITY DEFINER SET search_path TO 'public', 'pg_temp'
 AS $function$
 BEGIN
+  IF EXISTS (SELECT 1 FROM quote_items qi
+              WHERE qi.quote_id = NEW.id AND qi.confidence IS NOT NULL
+                AND (EXISTS (SELECT 1 FROM quote_product_draws d
+                              WHERE d.quote_id = NEW.id AND d.product_id = qi.product_id AND COALESCE(d.quantity_drawn, 0) <> 0)
+                     OR EXISTS (SELECT 1 FROM job_product_draws d
+                                 WHERE d.quote_id = NEW.id AND d.product_id = qi.product_id AND COALESCE(d.quantity_drawn, 0) <> 0)
+                     OR EXISTS (SELECT 1 FROM order_items oi JOIN orders o ON o.id = oi.order_id
+                                 WHERE oi.quote_item_id = qi.id AND o.deleted_at IS NULL AND o.status NOT IN ('cancelled', 'voided')))) THEN
+    RAISE EXCEPTION 'CUSTOMER_CHANGE_LINE_DRAWN: This booking already has an order or job on a line with its own level, so its customer cannot change. Make a new booking for the other customer.'
+      USING ERRCODE = 'P0001';
+  END IF;
   INSERT INTO quote_section_confidence_changes (quote_id, section_id, section_name, from_level, to_level, changed_by, source, item_id)
   SELECT qi.quote_id, qs.id, COALESCE(qs.section_name, ''), NULLIF(qi.confidence, 'none'), NULLIF(qs.confidence, 'none'), auth.uid(), 'line', qi.id
     FROM quote_items qi JOIN quote_sections qs ON qs.id = qi.section_id

@@ -3898,6 +3898,19 @@ describe('QuoteBuilder', () => {
       expect(screen.queryByText(/Held for this booking: /)).not.toBeInTheDocument();
     });
 
+    // Sol r8 MED 13: the date shown is the earliest of the product's holds, and a hold counts through its last day.
+    it.each([
+      { ends: '2026-03-16', lapsed: false },
+      { ends: '2026-03-15', lapsed: true },
+    ])('names the earliest hold end and marks it lapsed only after that day ($ends)', async ({ ends, lapsed }) => {
+      openLevels('sent', (f) => ({ sections: [{ ...f.section, confidence: 'firm' }], items: [f.item],
+        holds: [{ product_id: f.product.id, quantity: 10, expires_at: ends }, { product_id: f.product.id, quantity: 6, expires_at: '2026-06-01' }] }));
+      const held = await screen.findByText(/Held for this booking: 16 gal/);
+      expect(held).toHaveTextContent(`earliest hold ends ${new Date(2026, 2, Number(ends.slice(8))).toLocaleDateString()}`);
+      if (lapsed) expect(held).toHaveTextContent('(lapsed)');
+      else expect(held).not.toHaveTextContent('(lapsed)');
+    });
+
     it('keeps the plain held line when the product is Firm in one pass only', async () => {
       openLevels('sent', (f) => twoPasses(f, null));
       expect(await screen.findByText(/Held for this booking: 16 gal/)).toBeInTheDocument();
@@ -3941,6 +3954,28 @@ describe('QuoteBuilder', () => {
       openLevels('revised', (f) => ({ sections: [{ ...f.section, confidence: 'firm' }], items: [{ ...f.item, confidence: 'maybe' }] }));
       await pickSouthFarm();
       expect(mockToast).toHaveBeenCalledWith('warning', FIRM_FOR_NEW_CUSTOMER);
+    });
+
+    // Sol r8 MED 11: Save can give a line added back the removed line's id and level, so the saved lines decide.
+    it('still warns after the saved line with its own level was removed on screen', async () => {
+      openLevels('revised', (f) => ({ sections: [{ ...f.section, section_name: 'April' }], items: [{ ...f.item, confidence: 'firm' }] }));
+      await screen.findByRole('group', { name: /Level for line 1/ });
+      fireEvent.click(screen.getByRole('button', { name: 'Actions for line 1 in April' }));
+      fireEvent.click(screen.getByRole('menuitem', { name: /^Remove line/ }));
+      fireEvent.click(within(await screen.findByRole('alertdialog', { name: 'Remove this line?' })).getByRole('button', { name: 'Remove line' }));
+      await waitFor(() => expect(screen.queryByRole('group', { name: /Level for line/ })).not.toBeInTheDocument());
+      await pickCustomer('South', /South Farm/, 'South Farm');
+      expect(mockToast).toHaveBeenCalledWith('warning', FIRM_FOR_NEW_CUSTOMER);
+    });
+
+    // Sol r8 HIGH 3: the database refuses the customer change while a line with its own level has a draw.
+    it('shows the refusal in plain words when Save is refused because a line with its own level has a draw', async () => {
+      openFirmLine('revised');
+      await pickSouthFarm();
+      mockRpc.mockImplementation((name: string) => Promise.resolve(name === 'save_quote'
+        ? { data: null, error: { message: 'CUSTOMER_CHANGE_LINE_DRAWN: This booking already has an order or job on a line with its own level, so its customer cannot change. Make a new booking for the other customer.' } } : { data: null, error: null }));
+      fireEvent.click(screen.getByRole('button', { name: /^Save (draft|changes)$/i }));
+      await waitFor(() => expect(mockToast).toHaveBeenCalledWith('error', 'This booking already has an order or job on a line with its own level, so its customer cannot change. Make a new booking for the other customer.'));
     });
 
     // The change is judged against the customer the quote was saved with: emptying the box first is still a change.

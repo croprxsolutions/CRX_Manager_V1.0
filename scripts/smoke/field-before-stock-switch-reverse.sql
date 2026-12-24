@@ -1,5 +1,5 @@
 -- Reverse of 20270503090000_field_before_stock_switch.sql.
--- Puts back the eight bodies it replaced and drops the two functions it added.
+-- Puts back the nine bodies it replaced and drops the two functions it added.
 -- Each body is made from the one in place by taking out exactly what the migration put in. It must start as the body the migration
 -- wrote and end as the body before it (md5 both ways); anything else stops the whole file.
 -- CHANGES SHOWN: a correction that was open while the migration went on, and was finished after it, may show "usage changed": its first
@@ -14,6 +14,9 @@
 
 BEGIN;
 SET LOCAL lock_timeout = '5s';
+-- No correction may start or finish until this is done: one that started now would keep a list the earlier comparison misreads. This
+-- waits for one that is being saved, and gives up after five seconds.
+LOCK TABLE public.field_job_corrections IN EXCLUSIVE MODE;
 -- A body is put back in steps, so it is not checked while half done; the md5 check at the end proves each finished one.
 SET LOCAL check_function_bodies = off;
 
@@ -30,12 +33,13 @@ BEGIN
       ('public._field_job_billed_plan(uuid)', '5fef8c374aa4a462fed20cb3a1f5bb7c'),
       ('public._field_job_field_acres(uuid)', '1523fe83b1aa13e02396ccbf74686948'),
       ('public._field_job_label_check(uuid)', 'd950c915c868b4a4f1a02e9efdfe7eec'),
-      ('public._field_trace_name(uuid,text,uuid)', '8659b84dfd7707dff09c7259f32656b7'),
-      ('public.correct_field_load(uuid,uuid,text,jsonb,text)', '689482da85f88280c067e85c2ea78812'),
+      ('public._field_trace_name(uuid,text,uuid)', '09892922a6a144c35ce081744fdb54d3'),
+      ('public.correct_field_load(uuid,uuid,text,jsonb,text)', '3ac0ac836e7ad788e4d9b30736a02524'),
       ('public.get_field_job_work(uuid)', '2efcbc7f749c4343b38a845316079a6e'),
+      ('public.get_mixable_jobs()', 'f4d28ed0fa1cb9c5cf9df9741d42131c'),
       ('public.get_lot_application_trace(text)', '14030617fd0a454b4ea520e74c49df3d'),
       ('public.save_job(uuid,jsonb,jsonb,jsonb,uuid,text)', '450c7d6c96812501ebc8a3cbd48e65b3'),
-      ('public.set_application_record_lots(uuid,jsonb,uuid,jsonb,text,text)', '77e5252fde8a4a37208e2224b6d27e49')
+      ('public.set_application_record_lots(uuid,jsonb,uuid,jsonb,text,text)', 'c5ca970e5e96cc00845648a5e1acd54b')
     ) AS pin(sig, body_md5)
     LEFT JOIN pg_proc p ON p.oid = to_regprocedure(pin.sig)
    WHERE p.oid IS NULL OR md5(replace(p.prosrc, chr(13), '')) IS DISTINCT FROM pin.body_md5;
@@ -76,7 +80,9 @@ SELECT pg_temp.put_back('public.save_job(uuid,jsonb,jsonb,jsonb,uuid,text)',
   $t$  v_plan jsonb;$t$, $t$  v_expected jsonb$t$, '');
 
 SELECT pg_temp.put_back('public.correct_field_load(uuid,uuid,text,jsonb,text)',
-  $t$  -- Finish refuses a sprayed tank with more than 100 corrections$t$, $t$  -- The recorded leftover follows the fix$t$, '');
+  $t$  -- Finish refuses a whole job when any tank it sprayed$t$, $t$  -- The recorded leftover follows the fix$t$, '');
+SELECT pg_temp.put_back('public.correct_field_load(uuid,uuid,text,jsonb,text)', $t$ v_long uuid[];$t$, $t$
+BEGIN$t$, '');
 
 CREATE OR REPLACE FUNCTION public._field_job_field_acres(p_job_id uuid)
 RETURNS jsonb LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public, pg_temp
@@ -103,6 +109,9 @@ SELECT pg_temp.put_back('public.get_field_job_work(uuid)',
             AND NOT EXISTS (SELECT 1 FROM (SELECT rf.acres_left,r.updated_at$t$, $t$
           ORDER BY c.closed_at DESC,c.id DESC LIMIT 1),0) AS closed_acres$t$, '');
 
+SELECT pg_temp.put_back('public.get_mixable_jobs()',
+  $t$              AND NOT EXISTS (SELECT 1 FROM (SELECT rf.acres_left,r.updated_at$t$, $t$              ORDER BY c.closed_at DESC,c.id DESC LIMIT 1),0)))$t$, '');
+
 SELECT pg_temp.put_back('public._field_job_label_check(uuid)',
   $t$    SELECT r.id AS record_id, s.id AS segment_id,$t$, $t$
       FROM public.job_applied_records r$t$, $t$    SELECT r.id AS record_id, s.id AS segment_id, l.id AS load_id, r.carrier_rate_gpa,
@@ -126,13 +135,7 @@ SELECT pg_temp.put_back('public._field_job_label_check(uuid)',
   $t$COALESCE(bool_or(round(ps.rate, 10)$t$, $t$ > p.max_label_rate), false)$t$, 'COALESCE(bool_or(ps.comparable AND round(ps.rate, 10)');
 
 SELECT pg_temp.put_back('public.set_application_record_lots(uuid,jsonb,uuid,jsonb,text,text)',
-  $t$  v_saved_at timestamptz;
-$t$, $t$BEGIN
-  IF p_idempotency_key IS NULL$t$, '');
-SELECT pg_temp.put_back('public.set_application_record_lots(uuid,jsonb,uuid,jsonb,text,text)',
-  $t$  -- When the receipt was written$t$, $t$  v_replay := public.check_idempotency_intent($t$, '');
-SELECT pg_temp.put_back('public.set_application_record_lots(uuid,jsonb,uuid,jsonb,text,text)',
-  $t$    -- A correction finished after this save$t$, $t$    RETURN v_replay->'result';$t$, '');
+  $t$    -- A correction that filed the record again$t$, $t$    RETURN v_replay->'result';$t$, '');
 
 SELECT pg_temp.put_back('public.get_lot_application_trace(text)',
   $t$from the archived copy, by the name it had$t$, $t$
@@ -168,6 +171,7 @@ BEGIN
       ('public._field_job_field_acres(uuid)', '5c7b1f573ac3a3fe9607cba0dbcdd602'),
       ('public._field_job_billable_changed(jsonb,jsonb,jsonb,jsonb)', '49938c956cd0180431ae7aacfd6989cd'),
       ('public.get_field_job_work(uuid)', 'fefa09ad798dc0e94474adf9678a35ce'),
+      ('public.get_mixable_jobs()', '8bd299da01b7e4c7fcb9fc58d9dcf557'),
       ('public._field_job_label_check(uuid)', '5e441dcf34c7db61bb72fa7b42ac9aa5'),
       ('public.set_application_record_lots(uuid,jsonb,uuid,jsonb,text,text)', '6bc0dd39cebcbd8711d72ea1d6fc3c10'),
       ('public.get_lot_application_trace(text)', '9c110744ba2d95bed08f118c91339223')

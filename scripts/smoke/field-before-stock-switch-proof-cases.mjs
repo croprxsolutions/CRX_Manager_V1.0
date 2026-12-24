@@ -9,6 +9,14 @@ import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 
+// The commit a proof ran on. "clean" only when git answered both questions.
+export function checkout(dir) {
+  const git = (...a) => { const x = spawnSync('git', a, { cwd: dir, encoding: 'utf8' }); return x.status === 0 ? x.stdout.trim() : null; };
+  const [head, changes] = [git('rev-parse', 'HEAD'), git('status', '--porcelain')];
+  if (!head || changes === null) return 'commit=UNKNOWN (git did not answer)';
+  return `commit=${head}${changes ? ' WITH UNCOMMITTED CHANGES' : ' clean'}`;
+}
+
 export async function prove({ H, say, CASES, CANDIDATE }) {
   const { attempt, applyAsOneMessage, docker, id, NAME, psql, ROOT, scalar: val, USERS } = H;
   const file = path.join(ROOT, 'supabase', 'migrations', CANDIDATE);
@@ -96,11 +104,10 @@ export async function prove({ H, say, CASES, CANDIDATE }) {
     return load;
   }
   const revision = (load) => val(`SELECT current_revision_id::text FROM public.field_loads WHERE id='${load}';`);
-  function passExpr(J, field, load, acres, { day = TUE, notes = null, left = null, rate = null, record = null } = {}) {
-    const r = revision(load);
+  function passExpr(J, field, load, acres, { day = TUE, notes = null, left = null, rate = null, record = null, second = null } = {}) {
     const body = { applicator_id: APP, vehicle_id: V, start_at: at(day), end_at: at(day), field_id: field, extra_field_note: null, applied_acres: acres, notes,
       crew_member_ids: [], acres_left: left, resume_note: null, rup_values: [], start_weather: null, end_weather: null, ...(rate ? { carrier_rate_gpa: rate } : {}),
-      segments: acres ? [{ load_id: load, sprayed_revision_id: r, observed_revision_id: r, applied_acres: acres }] : [] };
+      segments: (acres ? (second ? [load, second] : [load]) : []).map((l) => ({ load_id: l, sprayed_revision_id: revision(l), observed_revision_id: revision(l), applied_acres: acres / (second ? 2 : 1) })) };
     return `public.save_field_work_pass('${J.job}'::uuid,${q(JSON.stringify(body))}::jsonb,${record ? `'${record}'::uuid` : 'NULL'},
       ${record ? `(SELECT entry_version FROM public.job_applied_records WHERE id='${record}')` : 'NULL'},NULL,'pass-${nid()}')`;
   }
@@ -241,10 +248,13 @@ export async function prove({ H, say, CASES, CANDIDATE }) {
       // Tanks confirmed in one transaction share a time, so the order they were carried in is set here.
       const carriedFrom = (to, from) => `UPDATE public.field_loads SET carried_in_from_load_id=${from ? `'${from}'` : 'NULL'},carried_in_gallons=${from ? 1 : 0} WHERE id='${to}';`;
       asFixture([...chain, load].map((to, n) => carriedFrom(to, chain[n - 1])).join('\n'));
-      pass(J, J.fields[0], load, 5); call(ADMIN, closeExpr(J), 'close'); const c = start(J);
+      const record = pass(J, J.fields[0], load, 5); call(ADMIN, closeExpr(J), 'close'); const c = start(J);
       const at100 = code(rpc(ADMIN, fixExpr(J, load, 4))); const filed = code(rpc(ADMIN, finishExpr(J, c))); const c2 = start(J);
       asFixture(carriedFrom(chain[0], spare)); const was = stock(p);
-      return `100 behind it: fixed ${at100}, finish ${filed}; 101: fixed ${code(rpc(ADMIN, fixExpr(J, load, 3)))}, stock +${stock(p) - was}, finish ${code(rpc(ADMIN, finishExpr(J, c2)))}`;
+      const fixed = code(rpc(ADMIN, fixExpr(J, load, 3))); const out = `100 behind it: fixed ${at100}, finish ${filed}; 101: fixed ${fixed}, stock +${stock(p) - was}, finish ${code(rpc(ADMIN, finishExpr(J, c2)))}`;
+      if (fixed === 'ok') return out;
+      pass(J, J.fields[0], load, 5, { record }); const saved = code(rpc(ADMIN, fixExpr(J, load, 3))); call(ADMIN, removeExpr(record), 'remove');
+      return `${out}; pass saved again: ${saved}; pass removed: ${code(rpc(ADMIN, fixExpr(J, load, 3)))}`;
     },
     'B2f|A filed pass edited to no acres, then its tank, or the tank its tank was carried from, corrected to no product': () => {
       const own = (extra) => {
@@ -262,6 +272,16 @@ export async function prove({ H, say, CASES, CANDIDATE }) {
         return code(rpc(ADMIN, fixExpr(up, a, 0), { commit: false }));
       };
       return `its tank ${own(false)} | after 101 corrections ${own(true)} | carried from, nothing else in it ${carried(0)}, product of its own ${carried(5)}`;
+    },
+    'B2g|A pass on two tanks, one carried into the other, edited to no acres; and a pass that was never filed': () => {
+      const p = mkProduct(); const J = mkJob({ fields: [{ id: mkField(10), acres: 10 }], product: p }); const a = tank(J, 10, { finished: 100, leftover: 50, disposition: 'carried' }); const b = tank(J, 5, { finished: 50 });
+      const record = pass(J, J.fields[0], a, 10, { second: b }); call(ADMIN, closeExpr(J), 'close'); start(J); pass(J, J.fields[0], a, 0, { record });
+      const was = stock(p); const first = code(rpc(ADMIN, fixExpr(J, a, 0), { commit: false })); const second = code(rpc(ADMIN, fixExpr(J, b, 0), { commit: false })); const less = code(rpc(ADMIN, fixExpr(J, a, 8), { commit: false }));
+      call(ADMIN, removeExpr(record), 'remove'); const gone = code(rpc(ADMIN, fixExpr(J, a, 0)));
+      const K = mkJob({ fields: [{ id: mkField(10), acres: 10 }], product: mkProduct() }); const [wrong, right] = [tank(K, 10), tank(K, 10)]; const never = pass(K, K.fields[0], wrong, 10); call(ADMIN, removeExpr(never), 'remove');
+      pass(K, K.fields[0], right, 10); call(ADMIN, closeExpr(K), 'close'); const c = start(K);
+      call(ADMIN, `public.review_field_work_pass('${never}'::uuid,'clear',NULL,(SELECT entry_version FROM public.job_applied_records WHERE id='${never}'),'review-${nid()}')`, 'restore'); pass(K, K.fields[0], wrong, 0, { record: never });
+      return `the tank carried from ${first}, the other, which keeps what was carried in ${second}, smaller ${less}; pass removed: ${gone}, stock +${stock(p) - was} | never filed: ${code(rpc(ADMIN, fixExpr(K, wrong, 0)))}, finish ${code(rpc(ADMIN, finishExpr(K, c)))}`;
     },
     'B3|"Usage changed" on a finished correction': () => {
       const run = (edit) => { const x = closedJob({ split: [['2026-01-01', P1], [WED, P2]] }); const c = start(x.J); edit(x); return call(ADMIN, finishExpr(x.J, c), 'finish').usage_changed; };
@@ -306,10 +326,11 @@ export async function prove({ H, say, CASES, CANDIDATE }) {
       return `tanks swapped ${swap(5, 25, true)}, by a hair ${swap(10.00001, 10.00009, true)}, not swapped ${swap(5, 25, false)}; fields swapped ${fields()}; first day ${day(false, TUE, WED)}, a later day ${
         day(true, WED, THU)}; sliver of a split ${sliver()}; grower's own 4 to 5 ${grower(5)}, left at 4 ${grower(0)}`;
     },
-    'B4|Acres left after the office closed some, for the office and the crew': () => {
+    'B4|Acres left after the office closed some, for the office, the crew and the mixer': () => {
       const make = (acres, sprayed, left) => { const J = mkJob({ fields: [{ id: mkField(acres), acres }], product: mkProduct() }); const load = tank(J, sprayed); return { J, f: J.fields[0], load, sprayed, left, record: pass(J, J.fields[0], load, sprayed, { left }) }; };
       const state = (x) => { const read = (who) => { const w = call(who, `public.get_field_job_work('${x.J.job}'::uuid)`, 'work'); return `${w.fields[0].closed_acres} closed ${w.fields[0].acres_left} left${w.close_blockers.includes('Reported acres remain open.') ? ' open' : ''}`; };
-        const [office, crew] = [read(ADMIN), read(APP)]; return `${office}${crew === office ? '' : ` (crew ${crew})`} ${code(rpc(ADMIN, closeExpr(x.J), { commit: false }))}`; };
+        const [office, crew] = [read(ADMIN), read(APP)]; const mixer = val(`SELECT set_config('request.jwt.claims','{"sub":"${APP}","role":"authenticated"}',false); SELECT acres_left FROM public.get_mixable_jobs() WHERE job_id='${x.J.job}';`).split('\n').at(-1);
+        return `${office}${crew === office ? '' : ` (crew ${crew})`}, mixer ${Number(mixer)} ${code(rpc(ADMIN, closeExpr(x.J), { commit: false }))}`; };
       const again = (x, notes) => pass(x.J, x.f, x.load, x.sprayed, { left: x.left, notes, record: x.record }); const shut = (x) => call(ADMIN, closeAcres(x.J, x.f, 5), 'close acres');
       const a = make(15, 10, 5); shut(a); const closed = state(a); again(a, 'south wind'); const saved = state(a); shut(a); const twice = state(a);
       const b = make(15, 10, 0); shut(b); again(b, 'south wind');
@@ -348,6 +369,12 @@ export async function prove({ H, say, CASES, CANDIDATE }) {
           DECLARE v jsonb; BEGIN v:=public.check_idempotency_intent_real(p_key,p_operation,p_actor,p_fingerprint); DELETE FROM public.idempotency_keys WHERE idempotency_key=p_key; RETURN v; END $gone$;
         SET LOCAL ROLE authenticated; SELECT ${save} INTO r; RESET ROLE; v:=r::text;`, { commit: false }));
     },
+    'B6c|A lot save repeated after a correction the clock puts before it, and one made after a correction': () => {
+      const x = closedJob(); const rec = val(`SELECT id FROM public.application_records WHERE job_applied_record_id='${x.record}';`); const save = lotExpr(rec, x.J.product, 'LOT-6C'); call(ADMIN, save, 'lots');
+      const c = start(x.J); pass(x.J, x.J.fields[0], x.load, 10, { day: WED, record: x.record }); call(ADMIN, finishExpr(x.J, c), 'finish');
+      asFixture(`UPDATE public.application_record_history SET archived_at=archived_at-interval '1 day' WHERE application_record_id='${rec}';`);
+      const back = code(rpc(ADMIN, save)); const later = lotExpr(rec, x.J.product, 'LOT-6D'); const once = code(rpc(ADMIN, later)); return `clock set back ${back}; made after it ${once}/${code(rpc(ADMIN, later))}`;
+    },
     'B7|Field names in the lot search': () => {
       const p = mkProduct(); const tag = nid().slice(-4); const North = `North ${tag}`; const lot = `LOT-${tag}`;
       const [a, twin, plain] = [mkField(10, { name: North }), mkField(10, { name: North }), mkField(10, { name: `Plain ${tag}` })];
@@ -384,6 +411,16 @@ export async function prove({ H, say, CASES, CANDIDATE }) {
       const trace = () => JSON.parse(val(`SELECT set_config('request.jwt.claims','{"sub":"${ADMIN}","role":"authenticated"}',false); SELECT jsonb_agg((CASE WHEN x.lot_cleared THEN 'old ' ELSE '' END)||x.field_names ORDER BY x.lot_cleared) FROM public.get_lot_application_trace('${lot}') x;`).split('\n').at(-1)).join(' ; ').replaceAll(tag, '#');
       asFixture(`UPDATE public.fields SET customer_id='${P2}' WHERE id='${a}';`); const one = trace(); asFixture(`UPDATE public.fields SET customer_id='${P2}' WHERE id='${b}';`);
       return `one sold: ${one} | both sold: ${trace()}`;
+    },
+    'B7d|Lot search: both records moved to other fields and both fields sold; and one county name in two states': () => {
+      const tag = nid().slice(-4); const lot = `LOT-${tag}`; const p = mkProduct(); const [a, b, c, d] = ['Twin', 'Twin', 'East', 'West'].map((n) => mkField(10, { name: `${n} ${tag}` }));
+      const J = mkJob({ fields: [a, b, c, d].map((f) => ({ id: f, acres: 10 })), product: p }); const load = tank(J, 20); const records = [a, b].map((f) => pass(J, f, load, 10)); [c, d].forEach((f) => call(ADMIN, closeAcres(J, f, 10), 'acres')); call(ADMIN, closeExpr(J), 'close');
+      records.forEach((x) => call(ADMIN, lotExpr(val(`SELECT id FROM public.application_records WHERE job_applied_record_id='${x}';`), p, lot), 'lot'));
+      const fix = start(J); [c, d].forEach((f, n) => pass(J, f, load, 10, { record: records[n] })); [a, b].forEach((f) => call(ADMIN, closeAcres(J, f, 10), 'acres')); call(ADMIN, finishExpr(J, fix), 'finish');
+      const trace = () => JSON.parse(val(`SELECT set_config('request.jwt.claims','{"sub":"${ADMIN}","role":"authenticated"}',false); SELECT jsonb_agg((CASE WHEN x.lot_cleared THEN 'old ' ELSE '' END)||x.field_names ORDER BY x.field_names) FROM public.get_lot_application_trace('${lot}') x;`).split('\n').at(-1)).join(' ; ').replaceAll(tag, '#');
+      asFixture(`UPDATE public.fields SET customer_id='${P2}' WHERE id IN ('${a}','${b}');`); const sold = trace();
+      asFixture(`UPDATE public.fields SET county='Lake' WHERE id IN ('${a}','${b}'); UPDATE public.fields SET state='IL' WHERE id='${b}';`);
+      return `both moved and sold: ${sold} | two states: ${trace()}`;
     },
   };
   function closeAcres(J, field, acres) { return `public.close_field_remaining_acres('${J.job}'::uuid,'${field}'::uuid,${acres},'office closed them','acres-${nid()}')`; }
@@ -443,7 +480,7 @@ export async function prove({ H, say, CASES, CANDIDATE }) {
     const { J, record } = closedJob(); const rec = val(`SELECT id FROM public.application_records WHERE job_applied_record_id='${record}';`); const lots = lotExpr(rec, J.product, 'LOT-WHO');
     const { J: K, load } = closedJob(); start(K);
     const calls = { save_job: (a) => saveExpr(J.job, { set: { notes: 'x' }, actor: a }), correct_field_load: () => fixExpr(K, load, 9),
-      get_field_job_work: () => `public.get_field_job_work('${J.job}'::uuid)`, set_application_record_lots: () => lots,
+      get_field_job_work: () => `public.get_field_job_work('${J.job}'::uuid)`, get_mixable_jobs: () => '(SELECT to_jsonb(count(*)) FROM public.get_mixable_jobs())', set_application_record_lots: () => lots,
       get_lot_application_trace: () => `(SELECT to_jsonb(count(*)) FROM public.get_lot_application_trace('none'))` };
     const people = { admin: ADMIN, rep: REP, 'denied rep': DENIED_REP, 'inactive admin': INACTIVE_ADMIN, driver: DRIVER, applicator: APP, office: OFFICE };
     return Object.entries(calls).map(([fn, expr]) => {
@@ -454,7 +491,7 @@ export async function prove({ H, say, CASES, CANDIDATE }) {
   }
 
   // --- Two real sessions: the first holds its locks for a moment, the second must wait ---------------------------------
-  async function race(name, first, second) {
+  function sessions(name) {
     const session = (n, statement, hold) => {
       const child = spawn('docker', ['exec', '-i', NAME, 'psql', '-U', 'postgres', '-d', 'postgres', '-X', '-q', '-A', '-t', '-v', 'ON_ERROR_STOP=1'], { stdio: ['pipe', 'ignore', 'pipe'] });
       let err = ''; child.stderr.setEncoding('utf8'); child.stderr.on('data', (x) => { err += x; });
@@ -466,6 +503,10 @@ export async function prove({ H, say, CASES, CANDIDATE }) {
     const seen = async (n, what) => { for (let i = 0; i < 400; i += 1) {
       if (val(`SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE application_name='sg-${name}-${n}' AND ${what});`) === 't') return true;
       await new Promise((r) => { setTimeout(r, 20); }); } return false; };
+    return { session, seen };
+  }
+  async function race(name, first, second) {
+    const { session, seen } = sessions(name);
     const a = session(1, first, true); assert.ok(await seen(1, "wait_event='PgSleep'"), `${name}: the first session did not reach its hold`);
     const b = session(2, second, false); const waited = await seen(2, "wait_event_type='Lock'");
     const [x, y] = await Promise.all([a, b]);
@@ -475,25 +516,30 @@ export async function prove({ H, say, CASES, CANDIDATE }) {
   // ---------------------------------------------------------------------------------------------------------------
   // Run: before, apply, after, races, undo, after the undo, apply again.
   // ---------------------------------------------------------------------------------------------------------------
-  const EXPECT_ROLES = 'save_job: admin, rep; correct_field_load: admin; get_field_job_work: admin, rep, applicator; set_application_record_lots: admin, rep, denied rep; get_lot_application_trace: admin, rep';
+  const EXPECT_ROLES = 'save_job: admin, rep; correct_field_load: admin; get_field_job_work: admin, rep, applicator; get_mixable_jobs: admin, rep, applicator; set_application_record_lots: admin, rep, denied rep; get_lot_application_trace: admin, rep';
   const EXPECT = {
     B1e: ['invoiced customer ok; same rate ok, nearly the same ok; same Primary ok, other Primary ok', `invoiced customer ${LOCK}; same rate ok, nearly the same ${LOCK}; same Primary ok, other Primary ${LOCK}`],
     B2d: ['100th ok, finish ok; 101st to no product ok, stock +9, finish FIELD_JOB_CLOSE_HISTORY_TOO_LONG',
       '100th ok, finish ok; 101st to no product FIELD_LOAD_CORRECTION_LIMIT, stock +0, finish ok; 101st smaller FIELD_LOAD_CORRECTION_LIMIT; pass saved on the current mix: smaller ok, finish ok'],
-    B2e: ['100 behind it: fixed ok, finish ok; 101: fixed ok, stock +1, finish FIELD_JOB_CLOSE_HISTORY_TOO_LONG', '100 behind it: fixed ok, finish ok; 101: fixed FIELD_LOAD_CORRECTION_LIMIT, stock +0, finish FIELD_JOB_CLOSE_HISTORY_TOO_LONG'],
+    B2e: ['100 behind it: fixed ok, finish ok; 101: fixed ok, stock +1, finish FIELD_JOB_CLOSE_HISTORY_TOO_LONG', '100 behind it: fixed ok, finish ok; 101: fixed FIELD_LOAD_CORRECTION_CARRY_LIMIT, stock +0, finish FIELD_JOB_CLOSE_HISTORY_TOO_LONG; pass saved again: FIELD_LOAD_CORRECTION_CARRY_LIMIT; pass removed: ok'],
     B2f: ['its tank ok stock +10 finish FIELD_CORRECTION_ZERO_ACRES | after 101 corrections ok stock +9 finish FIELD_CORRECTION_ZERO_ACRES | carried from, nothing else in it ok, product of its own ok',
-      'its tank FIELD_LOAD_CORRECTION_EMPTY stock +0 finish FIELD_CORRECTION_ZERO_ACRES, smaller ok; pass removed: ok | after 101 corrections FIELD_LOAD_CORRECTION_EMPTY stock +0 finish FIELD_CORRECTION_ZERO_ACRES, smaller ok; pass removed: ok | carried from, nothing else in it FIELD_LOAD_CORRECTION_EMPTY, product of its own ok'],
+      'its tank FIELD_LOAD_CORRECTION_EMPTY stock +0 finish FIELD_CORRECTION_ZERO_ACRES, smaller ok; pass removed: ok | after 101 corrections FIELD_LOAD_CORRECTION_EMPTY stock +0 finish FIELD_CORRECTION_ZERO_ACRES, smaller ok; pass removed: ok | carried from, nothing else in it FIELD_LOAD_CORRECTION_EMPTY, product of its own FIELD_LOAD_CORRECTION_EMPTY'],
+    B2g: ['the tank carried from ok, the other, which keeps what was carried in ok, smaller ok; pass removed: ok, stock +10 | never filed: ok, finish ok',
+      'the tank carried from FIELD_LOAD_CORRECTION_EMPTY, the other, which keeps what was carried in ok, smaller ok; pass removed: ok, stock +10 | never filed: ok, finish ok'],
     B3b: ["tanks swapped false, by a hair false, not swapped false; fields swapped false; first day false, a later day false; sliver of a split false; grower's own 4 to 5 false, left at 4 false",
       "tanks swapped true, by a hair true, not swapped false; fields swapped true; first day true, a later day true; sliver of a split true; grower's own 4 to 5 true, left at 4 false"],
-    B4: ['5 closed: 5 closed 0 left ok; pass saved again: 5 closed 0 left open FIELD_JOB_CLOSE_ACRES_LEFT; closed again: 5 closed 0 left ok; nothing reported left, pass saved again: 5 closed 0 left ok',
-      '5 closed: 5 closed 0 left ok; pass saved again: 0 closed 5 left open FIELD_JOB_CLOSE_ACRES_LEFT; closed again: 5 closed 0 left ok; nothing reported left, pass saved again: 5 closed 0 left ok'],
+    B4: ['5 closed: 5 closed 0 left, mixer 0 ok; pass saved again: 5 closed 0 left open, mixer 0 FIELD_JOB_CLOSE_ACRES_LEFT; closed again: 5 closed 0 left, mixer 0 ok; nothing reported left, pass saved again: 5 closed 0 left, mixer 0 ok',
+      '5 closed: 5 closed 0 left, mixer 0 ok; pass saved again: 0 closed 5 left open, mixer 5 FIELD_JOB_CLOSE_ACRES_LEFT; closed again: 5 closed 0 left, mixer 0 ok; nothing reported left, pass saved again: 5 closed 0 left, mixer 0 ok'],
     B7c: ['one sold: Twin # ; old Twin # | both sold: Twin # ; old Twin #',
-      'one sold: Twin # (10 ac field, no. 2 in setup order) ; old Twin # (10 ac field, no. 1 in setup order) | both sold: Twin # (10 ac field, no. 2 in setup order) ; old Twin # (10 ac field, no. 1 in setup order)'],
+      'one sold: Twin # (IA, 10 ac field, no. 2 in setup order) ; old Twin # (IA, 10 ac field, no. 1 in setup order) | both sold: Twin # (IA, 10 ac field, no. 2 in setup order) ; old Twin # (IA, 10 ac field, no. 1 in setup order)'],
+    B7d: ['both moved and sold: old Twin # ; old Twin # | two states: old Twin # ; old Twin #',
+      'both moved and sold: old Twin # (IA, 10 ac field, no. 1 in setup order) ; old Twin # (IA, 10 ac field, no. 2 in setup order) | two states: old Twin # (Lake County, IA, 10 ac field) ; old Twin # (Lake County, IL, 10 ac field)'],
     B5b: ['carried only: gallons 0 not compared, 0 over; pounds of a liquid 0 not compared, 0 over | on top of its own over the maximum: gallons 0 not compared, 1 over; pounds of a liquid 0 not compared, 1 over',
       'carried only: gallons 0 not compared, 0 over; pounds of a liquid 1 not compared, 0 over | on top of its own over the maximum: gallons 0 not compared, 1 over; pounds of a liquid 1 not compared, 1 over'],
     B6b: ['ok', 'APPLICATION_RECORD_LOTS_STALE'],
+    B6c: ['clock set back ok; made after it ok/ok', 'clock set back APPLICATION_RECORD_LOTS_STALE; made after it ok/ok'],
     B7b: ['east: [East #], renamed: [Second #], set up first: [Same #], set up second: [Same #], spaced: [Spaced # ]',
-      'east: [East #], renamed: [Second #], set up first: [Same # (10 ac field, no. 1 in setup order)], set up second: [Same # (10 ac field, no. 2 in setup order)], spaced: [Spaced #]'],
+      'east: [East #], renamed: [Second #], set up first: [Same # (IA, 10 ac field, no. 1 in setup order)], set up second: [Same # (IA, 10 ac field, no. 2 in setup order)], spaced: [Spaced #]'],
     B1a: ['price ok, rate and acres, same quantity ok, rate unit ok, rate and quantity locked, customer ok, season ok, service ok, no service ok, half on another field ok, split ok, notes ok, date ok',
       'price locked, rate and acres, same quantity locked, rate unit locked, rate and quantity locked, customer locked, season locked, service locked, no service locked, half on another field locked, split locked, notes ok, date ok'],
     B1b: ['rep price ok, rep notes ok, in correction price ok, notes ok', `rep price ${LOCK}, rep notes ok, in correction price ${LOCK}, notes ok`],
@@ -508,7 +554,7 @@ export async function prove({ H, say, CASES, CANDIDATE }) {
     B6: ['at once ok/ok (1 lot), during a correction ok/ok (1 lot), after a correction that kept the record ok/ok (1 lot), after one that filed it again ok/ok (0 lot)',
       'at once ok/ok (1 lot), during a correction ok/ok (1 lot), after a correction that kept the record ok/ok (1 lot), after one that filed it again ok/APPLICATION_RECORD_LOTS_STALE (0 lot)'],
     B7: ['North # ; North # ; Plain # | renamed: North # ; Plain # ; old Creek #',
-      'North # (FSA farm 77, 10 ac field) ; North # (NW 1-1-1, Polk County, 10 ac field) ; Plain # | renamed: North # ; Plain # ; old North # (now Creek #; NW 1-1-1, Polk County, 10 ac field)'],
+      'North # (FSA farm 77, IA, 10 ac field) ; North # (NW 1-1-1, Polk County, IA, 10 ac field) ; Plain # | renamed: North # ; Plain # ; old North # (now Creek #; NW 1-1-1, Polk County, IA, 10 ac field)'],
   };
   // A scenario that stops part way is a failed case, not the end of the run.
   const attemptText = (scenario) => { try { return scenario(); } catch (e) { return `STOPPED ${String(e.message).slice(0, 300)}`; } };
@@ -532,8 +578,7 @@ export async function prove({ H, say, CASES, CANDIDATE }) {
 
   const applied = applyAsOneMessage(file, { allowFailure: true });
   assert.equal(applied.status, 0, `candidate apply failed:\n${applied.stdout}\n${applied.stderr}`);
-  const git = (...a) => spawnSync('git', a, { cwd: ROOT, encoding: 'utf8' }).stdout.trim();
-  say(`CANDIDATE_APPLY_OK ${CANDIDATE} sha256=${createHash('sha256').update(lf(file)).digest('hex')} commit=${git('rev-parse', 'HEAD')}${git('status', '--porcelain') ? ' WITH UNCOMMITTED CHANGES' : ' clean'}`);
+  say(`CANDIDATE_APPLY_OK ${CANDIDATE} sha256=${createHash('sha256').update(lf(file)).digest('hex')} ${checkout(ROOT)}`);
   const again = applyAsOneMessage(file, { allowFailure: true });
   same('APPLY', 'A second apply is refused and changes nothing', 'already applied', again.stderr.match(/already applied/)?.[0] ?? `status ${again.status}`);
 
@@ -570,7 +615,12 @@ export async function prove({ H, say, CASES, CANDIDATE }) {
   const U = closedJob({ split }); const uFix = start(U.J);
   const K = closedJob({ split }); const kFix = start(K.J); pass(K.J, K.J.fields[0], K.load, 10, { day: WED, record: K.record }); call(ADMIN, finishExpr(K.J, kFix), 'finish');
   const reverse = () => container(lf(path.join(ROOT, 'scripts', 'smoke', 'field-before-stock-switch-reverse.sql')));
+  // A correction being started in another session when the undo begins: the undo waits for it, then takes its added entry out too.
+  const W = closedJob({ split }); const undoing = sessions('undo'); const starting = undoing.session(1, `public.start_field_job_correction('${W.J.job}'::uuid,'proof correction','start-${nid()}')`, true);
+  assert.ok(await undoing.seen(1, "wait_event='PgSleep'"), 'undo: the first session did not reach its hold');
   const undone = reverse(); assert.equal(undone.status, 0, `reverse failed: ${undone.stderr.slice(0, 600)}`);
+  const started = await starting; const wFix = val(`SELECT id FROM public.field_job_corrections WHERE job_id='${W.J.job}' AND closed_at IS NULL;`);
+  same('RACE.undo', 'A correction started while the undo begins, then finished with nothing changed', 'start ok, usage changed false', `start ${started}, usage changed ${call(ADMIN, finishExpr(W.J, wFix), 'finish').usage_changed}`);
   const second = reverse();
   same('UNDO', 'The reverse runs once; an open correction then compares as before, a finished one keeps its answer', 'once, open false, finished true',
     `${second.stderr.includes('not applied here') ? 'once' : `twice ${second.stderr.slice(0, 80)}`}, open ${call(ADMIN, finishExpr(U.J, uFix), 'finish').usage_changed}, finished ${answer(kFix)}`);

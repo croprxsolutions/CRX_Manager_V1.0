@@ -3087,6 +3087,7 @@
         "close_field_remaining_acres",
         "close_field_job",
         "get_field_job_work",
+        "get_mixable_jobs",
         "get_field_job_usage",
         "set_application_record_lots",
         "get_lot_application_trace",

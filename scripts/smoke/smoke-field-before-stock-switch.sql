@@ -61,6 +61,7 @@ BEGIN
   -- As a later save would leave the pass: newer than the closure. Its acres show as open again, and the office closes them again.
   UPDATE public.field_job_acre_closures SET closed_at = now() - interval '1 hour' WHERE job_id = v_job;
   IF public.get_field_job_work(v_job) #>> '{fields,0,closed_acres}' IS DISTINCT FROM '0' THEN RAISE EXCEPTION 'SMOKE_FAIL: a closure from before the last save still counts'; END IF;
+  IF (SELECT m.acres_left FROM public.get_mixable_jobs() m WHERE m.job_id = v_job) IS DISTINCT FROM 10 THEN RAISE EXCEPTION 'SMOKE_FAIL: the mixer still takes off a closure from before the last save'; END IF;
   PERFORM public.close_field_remaining_acres(v_job, v_field, 5, 'wet corner', 'smk-switch-acres-2-' || v_tag);
 
   PERFORM public.close_field_job(v_job, 'smk-switch-close-' || v_tag);

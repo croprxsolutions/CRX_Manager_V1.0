@@ -89,8 +89,9 @@ correct.
 The migration goes first, then the job page. Until it is applied, an admin's tank link opens to today's message, and the old
 save refuses every edit from the page (it does not know `keep`) and changes nothing: the page says the database needs its
 update first. A missed pass does save there, but the old save does not check which correction it was opened in. Undo in the
-other order: the job page first, then put the `20270413210000` body of `get_field_load` and the `20270418020000` body of
-`save_field_work_pass` back. No data depends on them. An edit whose reply was lost just before an undo is refused when it is sent
+other order: the job page first, then `scripts/smoke/field-closed-job-fixes-reverse.sql`. It refuses while a later migration is
+applied or a body is not the one this migration wrote, puts both earlier bodies back and takes the migration out of the ledger, all
+or nothing. No data depends on them. An edit whose reply was lost just before an undo is refused when it is sent
 again, although it did save; the list shows it.
 
 ## Not included
@@ -104,5 +105,5 @@ zero acres: the form refuses it, and Finish refuses one that would retire a file
 ## Proof
 
 `scripts/smoke/prove-field-closed-job-fixes-real-schema.mjs` (roles before and after, stock, carryover, invoice, records,
-retries, an acres-only edit after the crew or a question changed on the old and the new function, the phone's own save on both)
-and `scripts/local-app/e2e/field-closed-job-fixes.spec.ts` (both screens, results read from the database).
+retries, an acres-only edit after the crew or a question changed on the old and the new function, the phone's own save on both,
+the undo with its refusals, and the migration applied again) and `scripts/local-app/e2e/field-closed-job-fixes.spec.ts` (both screens, results read from the database).

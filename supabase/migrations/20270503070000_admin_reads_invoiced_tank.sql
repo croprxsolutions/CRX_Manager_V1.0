@@ -17,8 +17,8 @@
 --
 -- ORDER: this file first, then the job page; undo the job page first. Until then the earlier body refuses every edit from the
 -- page ("keep") and changes nothing, and does not check which correction an added pass belongs to.
--- ROLLBACK: put the 20270413210000 body of get_field_load and the 20270418020000 body of save_field_work_pass back. No data
--- depends on this file.
+-- ROLLBACK: scripts/smoke/field-closed-job-fixes-reverse.sql, after the job page has gone back. It puts both earlier bodies
+-- back and takes this file's row out of the ledger. No data depends on this file.
 
 SET LOCAL lock_timeout = '5s';
 

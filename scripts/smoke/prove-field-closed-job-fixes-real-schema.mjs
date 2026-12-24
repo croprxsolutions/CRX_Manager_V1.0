@@ -24,6 +24,7 @@ const { attempt, applyAsOneMessage, buildContainer, docker, id, NAME, psql, remo
 
 const CANDIDATE = '20270503070000_admin_reads_invoiced_tank.sql';
 const FILE = path.join(ROOT, 'supabase', 'migrations', CANDIDATE);
+const REVERSE = path.join(ROOT, 'scripts', 'smoke', 'field-closed-job-fixes-reverse.sql');
 const HASH = createHash('sha256').update(readFileSync(FILE, 'utf8').replaceAll('\r\n', '\n')).digest('hex');
 const OUT = [];
 const CASES = [];
@@ -268,6 +269,58 @@ function formerApplicator() {
 const FORMER_REFUSALS = 'a new pass: FIELD_PASS_APPLICATOR_INVALID | their pass given to another former applicator: FIELD_PASS_APPLICATOR_INVALID'
   + " | another's pass given to them: FIELD_PASS_APPLICATOR_INVALID | their pass sent for another job: FIELD_PASS_APPLICATOR_INVALID | a crew login: FIELD_PASS_APPLICATOR_SCOPE | their pass given to a crew applicator: ok";
 
+const PINNED = "('public.get_field_load(uuid)'::regprocedure,'public.save_field_work_pass(uuid,jsonb,uuid,integer,jsonb,text)'::regprocedure)";
+/** Both functions whole (text, owner, access, comment), and the ledger: what the undo must put back exactly. */
+const functionState = () => val(`SELECT (SELECT md5(string_agg(concat_ws('|',pg_get_functiondef(p.oid),p.proowner,p.proacl::text,obj_description(p.oid,'pg_proc')),'#' ORDER BY p.oid))
+    FROM pg_proc p WHERE p.oid IN ${PINNED})||' '||(SELECT md5(string_agg(version||name,'#' ORDER BY version)) FROM supabase_migrations.schema_migrations);`);
+/** Every pass, its parts and receipts, every filed record and correction. */
+const dataState = () => val(`SELECT md5(${['job_applied_records', 'job_applied_record_fields', 'job_applied_record_segments', 'job_applied_record_crew', 'field_work_pass_receipts',
+  'field_loads', 'application_records', 'application_record_history', 'field_job_corrections'].map((t) => `COALESCE((SELECT string_agg(md5(to_jsonb(x)::text),'' ORDER BY md5(to_jsonb(x)::text)) FROM public.${t} x),'none')`).join('||')});`);
+const undo = () => {
+  const run = psql(readFileSync(REVERSE, 'utf8').replaceAll('\r\n', '\n'), { allowFailure: true });
+  return run.status === 0 ? 'undone' : (/CLOSED_JOB_FIXES_REVERSE: [^\n]*/.exec(run.stderr) ?? [run.stderr])[0].replace('CLOSED_JOB_FIXES_REVERSE: ', '').trim();
+};
+
+/** The undo file: what it refuses, that it puts everything back, and that the migration goes on again. */
+function proveUndo({ stateBefore, readTank, readBefore, readAfter }) {
+  say('--- UNDO ---');
+  const stateAfter = functionState();
+  const refused = (setup, cleanup) => {
+    psql(setup);
+    const [was, answer] = [functionState(), undo()];
+    const same = functionState() === was;
+    psql(cleanup);
+    return `${answer}${same ? '' : ' BUT SOMETHING CHANGED'}`;
+  };
+  const row = (version, name) => [`INSERT INTO supabase_migrations.schema_migrations(version,name,statements) VALUES ('${version}','${name}',ARRAY[]::text[]);`,
+    `DELETE FROM supabase_migrations.schema_migrations WHERE version='${version}';`];
+  const later = (name) => `later migrations are applied: ${name}. Undo them first, newest first.`;
+  check('U1', 'the undo is refused while a later migration is in the ledger, by its stamp or, as on production, by the time it was applied',
+    `${later('20270503090000_later')} | ${later('20270503090000_later')} | ${later('20260101000000_older_file')}`,
+    [refused(...row('20270503090000', '20270503090000_later')), refused(...row('20261201000000', '20270503090000_later')), refused(...row('20270601000000', '20260101000000_older_file'))].join(' | '));
+  const drift = (sig, from) => refused(`CREATE SCHEMA cjf_undo; CREATE TABLE cjf_undo.def AS SELECT pg_get_functiondef('${sig}'::regprocedure) AS def;
+      DO $drift$ BEGIN EXECUTE (SELECT replace(def,'${from}','${from}_X') FROM cjf_undo.def); END $drift$;`,
+    'DO $drift$ BEGIN EXECUTE (SELECT def FROM cjf_undo.def); END $drift$; DROP SCHEMA cjf_undo CASCADE;');
+  const [LOAD, SAVE] = ['public.get_field_load(uuid)', 'public.save_field_work_pass(uuid,jsonb,uuid,integer,jsonb,text)'];
+  check('U2', 'and when either body is not the one the migration wrote', [LOAD, SAVE].map((sig) => `a function is not the body 20270503070000 wrote: ${sig}`).join(' | '),
+    [drift(LOAD, 'AUTH_REQUIRED'), drift(SAVE, 'FIELD_PASS_CHANGED')].join(' | '));
+  assert.equal(functionState(), stateAfter, 'the refusals left the migration as it was');
+
+  const data = dataState();
+  const answer = undo();
+  check('U3', 'the undo puts back both functions whole, their access and comments, and the ledger; no pass, record or receipt changes', 'undone, as before the migration, data same',
+    `${answer}, ${functionState() === stateBefore ? 'as before the migration' : 'NOT AS BEFORE'}, data ${dataState() === data ? 'same' : 'CHANGED'}`);
+  check('U4', 'a second undo is refused', '20270503070000 is not in the ledger, so it is not applied here or what came later is unknown', undo());
+  const old = formerApplicator();
+  check('U5', "the old behavior is back: nobody opens the invoiced tank, the page's edit is refused, a changed role is refused, a moved pass stays kept",
+    `${readBefore} || FIELD_PASS_RUP_INVALID, nothing changed || FIELD_PASS_APPLICATOR_INVALID, filed 5 ac under the same number, person and name || a note: kept, the first one's times: kept, close: ok`,
+    [readTank(), acresOnlyEdit('question reworded', 'keep'), old.edit, keptPair()].join(' || '));
+
+  const again = applyAsOneMessage(FILE, { allowFailure: true });
+  check('U6', 'the migration goes on again as the first time, and works', `applied, same || ${readAfter} || 9 ac, crew same, answers same || ok, filed 4 ac under the same number, person and name`,
+    [again.status === 0 ? `applied, ${functionState() === stateAfter ? 'same' : 'DIFFERENT'}` : again.stderr.trim(), readTank(), acresOnlyEdit('question reworded', 'keep'), formerApplicator().edit].join(' || '));
+}
+
 /** The crew phone's own save (buildWorkPassPayload sends every key, with the tank's gauge), and everything it stored, without ids. */
 function phoneSave() {
   const product = mkProduct(); const vehicle = mkVehicle(); const load = nid(); const c = mkCrew();
@@ -358,6 +411,7 @@ function prove() {
   check('R5', 'a crew member named on a pass cannot be removed from the crew list', 'FIELD_WORK_RPC_REQUIRED',
     code(attempt(ADMIN, `SET LOCAL ROLE authenticated; DELETE FROM public.ground_crew_members WHERE id='${named}'; RESET ROLE; v:='removed';`)));
 
+  const stateBefore = functionState();
   const applied = applyAsOneMessage(FILE, { allowFailure: true });
   assert.equal(applied.status, 0, `candidate apply failed:\n${applied.stdout}\n${applied.stderr}`);
   say(`CANDIDATE_APPLY_OK ${CANDIDATE} sha256=${HASH}`);
@@ -524,6 +578,8 @@ function prove() {
   check('D1', 'on an invoiced job a rep can neither start, edit nor add', Array(3).fill('FIELD_JOB_INVOICED_ADMIN_ONLY').join('/'), [repStart, repSave, repAdd].map(code).join('/'));
   check('D2', 'an admin\'s edit is filed; the invoice and the captured price day stay', `2026-11-16, ${mark3}, 2026-11-18`,
     `${record(pass3).day}, ${invoiceMark(J3.job, invoice3)}, ${priceDay(J3.job)}`);
+
+  proveUndo({ stateBefore, readTank: () => codes(readAs(L1)), readBefore: `admin:FIELD_LOAD_ALREADY_INVOICED, ${REFUSED}`, readAfter: `admin:ok, ${REFUSED}` });
 }
 
 try {

@@ -146,11 +146,11 @@ describe('an edited pass', () => {
     expect(notes('40')).toEqual([]);
   });
 
-  it("says when Finish will ask for the acres left to be closed: any save of the field's last pass with acres left", () => {
+  it("says when the acres left may have to be closed again: a save of the field's last pass with acres left", () => {
     const left = { ...saved, field: { ...saved.field, acres_left: 10 } };
     const notes = (passes: FieldWorkPass[], closed = 10) => passNotes({ ...formFromPass(left), rate: '12' }, { pass: left, tanks }, { ...job, passes, fields: [{ ...field, closed_acres: closed }] });
-    expect(notes([left])).toEqual(['Before Finish, close the 10 ac left on this field as not sprayed, even if you closed them before.']);
-    expect(notes([left], 0)).toEqual(['Before Finish, close the 10 ac left on this field as not sprayed.']);
+    expect(notes([left])).toEqual(['Before Finish, you may need to close the 10 ac left on this field as not sprayed, even if you closed them before.']);
+    expect(notes([left], 0)).toEqual(['Before Finish, you may need to close the 10 ac left on this field as not sprayed.']);
     // A later pass on the field reports what is left now.
     const later = { ...saved, record_id: 'R2', start_at: '2026-06-02T14:00:00Z', spray_date: '2026-06-02', applied_acres: 0 };
     expect(notes([left, later])).toEqual([]);

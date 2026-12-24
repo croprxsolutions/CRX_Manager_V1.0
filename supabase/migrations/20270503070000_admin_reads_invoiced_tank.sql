@@ -11,7 +11,7 @@
 --    A caller that sends lists, or nothing, gets exactly what it got before. Also: a correction_id, when sent, must be the
 --    open correction; the office cannot save a time in the future (15 minutes of clock difference allowed); a changed start or
 --    finish clears an office Keep, as a changed date does; an edit keeps a receipt (who, when, which version), as a new pass
---    already did.
+--    already did; an office edit may keep the applicator a pass already names after that person's role changed.
 --
 -- Both bodies are pinned below, before and after. Owner, settings and grants are unchanged. No row, schema or money change.
 --
@@ -209,8 +209,12 @@ BEGIN
   IF NOT public._field_work_is_office(v_actor) AND (p_pass->>'applicator_id')::uuid IS DISTINCT FROM v_actor THEN
     RAISE EXCEPTION 'FIELD_PASS_APPLICATOR_SCOPE: You can only save work under your own applicator name.';
   END IF;
-  IF NULLIF(p_pass->>'applicator_id','') IS NULL OR NOT EXISTS(SELECT 1 FROM public.profiles p
-      WHERE p.id=(p_pass->>'applicator_id')::uuid AND p.role='applicator' AND (p.is_active OR public._field_work_is_office(v_actor))) THEN
+  -- #3941: an office edit may keep the applicator the pass already names, whatever role that person has since. A new pass, or
+  -- a pass given to someone else, still needs someone with the applicator role.
+  IF NULLIF(p_pass->>'applicator_id','') IS NULL OR NOT (EXISTS(SELECT 1 FROM public.profiles p
+      WHERE p.id=(p_pass->>'applicator_id')::uuid AND p.role='applicator' AND (p.is_active OR public._field_work_is_office(v_actor)))
+    OR (public._field_work_is_office(v_actor) AND EXISTS(SELECT 1 FROM public.job_applied_records r
+      WHERE r.id=p_record_id AND r.job_id=p_job_id AND r.applicator_id=(p_pass->>'applicator_id')::uuid))) THEN
     RAISE EXCEPTION 'FIELD_PASS_APPLICATOR_INVALID: Choose an active applicator for the pass.';
   END IF;
   IF NULLIF(p_pass->>'vehicle_id','') IS NOT NULL AND NOT EXISTS(SELECT 1 FROM public.vehicles v
@@ -549,7 +553,7 @@ BEGIN
     RAISE EXCEPTION 'INVOICED_TANK_READ_POSTFLIGHT: get_field_load body, owner, settings or grants are not as reviewed';
   END IF;
   IF (SELECT md5(replace(p.prosrc, chr(13), '')) FROM pg_proc p WHERE p.oid = 'public.save_field_work_pass(uuid,jsonb,uuid,integer,jsonb,text)'::regprocedure)
-       IS DISTINCT FROM '866956668388d0d38911db1a41a4406c'
+       IS DISTINCT FROM '4647420655a10663a9af98a973b25229'
      OR (SELECT concat_ws('|', p.prosecdef, p.provolatile, p.proowner::regrole, p.proconfig::text, coalesce(p.proacl::text, '-'))
     FROM pg_proc p WHERE p.oid = 'public.save_field_work_pass(uuid,jsonb,uuid,integer,jsonb,text)'::regprocedure) IS DISTINCT FROM current_setting('crx.save_pass_meta', true) THEN
     RAISE EXCEPTION 'INVOICED_TANK_READ_POSTFLIGHT: save_field_work_pass body, owner, settings or grants are not as reviewed';

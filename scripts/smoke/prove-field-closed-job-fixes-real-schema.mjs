@@ -226,6 +226,44 @@ function keptPair() {
   return `a note: ${note}, the first one's times: ${time}, close: ${code(rpc(ADMIN, `public.close_field_job('${j.job}'::uuid,'close-${j.job}')`))}`;
 }
 
+/** Two people sprayed and filed as applicators, then moved to another role. What may still name them? */
+function formerApplicator() {
+  const product = mkProduct(); const vehicle = mkVehicle(); const load = nid(); const [person, other] = [nid(), nid()];
+  psql(`INSERT INTO auth.users(id,email,raw_user_meta_data) VALUES
+    ${[person, other].map((p) => `('${p}','cjf-${p.slice(-4)}@example.invalid','{"full_name":"[CJF] Former ${p.slice(-4)}","role":"applicator"}'::jsonb)`).join(',')};`);
+  const j = mkJob({ acres: [5, 5], product, vehicle });
+  const elsewhere = mkJob({ acres: [10], product, vehicle });
+  mix(load, { job: j, vehicle, amount: 10 });
+  const add = (applicator, field) => call(ADMIN, saveExpr(j.job, passBody(load, vehicle, j.fields[field], 5, { extra: { applicator_id: applicator } }), `former-${nid()}`), 'former pass').record_id;
+  const [theirs, crews] = [add(person, 0), add(APP, 1)];
+  closeJob(j.job);
+  psql(`BEGIN; SET LOCAL session_replication_role=replica; UPDATE public.profiles SET role='driver' WHERE id IN ('${person}','${other}'); COMMIT;`);
+  const correction = start(ADMIN, j.job);
+  const filed = () => val(`SELECT ar.record_number||' '||trim_scale(ar.total_acres)||' ac by '||(SELECT r.applicator_id FROM public.job_applied_records r WHERE r.id='${theirs}') FROM public.application_records ar WHERE ar.job_applied_record_id='${theirs}';`);
+  const was = filed();
+  const tryEdit = (actor, pass, applicator, { job = j.job, commit = false } = {}) => {
+    const now = readPass(ADMIN, j.job, pass);
+    const body = pageEdit(now, load, vehicle, 4, { extra: { applicator_id: applicator, crew_member_ids: [], rup_values: [] } });
+    return code(rpc(actor, saveExpr(job, body, `former-${nid()}`, pass, now.entry_version), { commit }));
+  };
+  const refusals = {
+    'a new pass': code(rpc(ADMIN, saveExpr(j.job, passBody(load, vehicle, j.fields[0], 1, { extra: { applicator_id: person } }), `former-${nid()}`), { commit: false })),
+    'their pass given to another former applicator': tryEdit(ADMIN, theirs, other),
+    "another's pass given to them": tryEdit(ADMIN, crews, person),
+    'their pass sent for another job': tryEdit(ADMIN, theirs, person, { job: elsewhere.job }),
+    'a crew login': tryEdit(APP, theirs, person),
+  };
+  const toCrew = tryEdit(ADMIN, theirs, APP);
+  const edit = tryEdit(ADMIN, theirs, person, { commit: true });
+  finish(ADMIN, j.job, correction);
+  const [number, , , , by] = was.split(' ');
+  const expected = `${number} ${edit === 'ok' ? 4 : 5} ac by ${by}`;
+  return { edit: `${edit}, ${filed() === expected && by === person ? `filed ${edit === 'ok' ? 4 : 5} ac under the same number and person` : `FILED ${was} -> ${filed()}`}`,
+    refusals: Object.entries({ ...refusals, 'their pass given to a crew applicator': toCrew }).map(([what, answer]) => `${what}: ${answer}`).join(' | ') };
+}
+const FORMER_REFUSALS = 'a new pass: FIELD_PASS_APPLICATOR_INVALID | their pass given to another former applicator: FIELD_PASS_APPLICATOR_INVALID'
+  + " | another's pass given to them: FIELD_PASS_APPLICATOR_INVALID | their pass sent for another job: FIELD_PASS_APPLICATOR_INVALID | a crew login: FIELD_PASS_APPLICATOR_SCOPE | their pass given to a crew applicator: ok";
+
 /** The crew phone's own save (buildWorkPassPayload sends every key, with the tank's gauge), and everything it stored, without ids. */
 function phoneSave() {
   const product = mkProduct(); const vehicle = mkVehicle(); const load = nid(); const c = mkCrew();
@@ -309,6 +347,8 @@ function prove() {
     Object.keys(LATER).map((later) => `${later}: FIELD_PASS_RUP_INVALID, nothing changed`).join(' | '), editsAfter('keep'));
   check('R7', '"keep" for the crew alone is refused too', 'FIELD_PASS_CREW_INVALID, nothing changed', acresOnlyEdit('crew and member renamed', 'crew'));
   check('R8', 'moving a kept pass onto the times of another leaves the old Keep standing, and both are filed', "a note: kept, the first one's times: kept, close: ok", keptPair());
+  const formerBefore = formerApplicator();
+  check('R9', "an office edit of a pass whose applicator's role has changed since is refused", 'FIELD_PASS_APPLICATOR_INVALID, filed 5 ac under the same number and person', formerBefore.edit);
   const phoneBefore = phoneSave();
   const named = val("SELECT member_id::text FROM public.job_applied_record_crew WHERE member_id IS NOT NULL LIMIT 1;");
   check('R5', 'a crew member named on a pass cannot be removed from the crew list', 'FIELD_WORK_RPC_REQUIRED',
@@ -384,6 +424,10 @@ function prove() {
   check('E12', 'a blank correction id is refused on an open job too', 'FIELD_PASS_CHANGED',
     code(rpc(REP, saveExpr(J5.job, pageEdit(now5, L5, V5, 5, { extra: { correction_id: '' } }), 'blank-5', pass5, now5.entry_version))));
   check('E13', 'moving a kept pass onto the times of another asks again; a note does not', "a note: kept, the first one's times: asked again, close: FIELD_JOB_CLOSE_DUPLICATE", keptPair());
+
+  const formerAfter = formerApplicator();
+  check('E14', "an office edit keeps the pass's own applicator after that person's role changed", 'ok, filed 4 ac under the same number and person', formerAfter.edit);
+  check('E15', 'and nothing else about them changed: the same answers as before', `${formerBefore.refusals} || ${FORMER_REFUSALS}`, `${formerAfter.refusals} || ${formerAfter.refusals}`);
 
   const after = readAs(L1);
   check('A1', 'the invoiced tank opens for an admin only', `admin:ok, ${REFUSED}`, codes(after));

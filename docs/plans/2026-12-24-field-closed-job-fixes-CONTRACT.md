@@ -21,7 +21,8 @@ correct.
    ones as they are: names, crew names, the question's wording, an answer to a question since retired. The job page always
    sends it. A caller that sends lists, or neither, gets what it got before; the crew phone only adds passes and sends lists.
    Also: a correction id, when sent, must be the open correction (a blank one is refused); the office cannot save a future
-   time; a changed start or finish clears an office Keep, as a changed date does; each edit leaves a receipt, as a new pass did.
+   time; a changed start or finish clears an office Keep, as a changed date does; each edit leaves a receipt, as a new pass did; and an
+   office edit may keep an applicator whose role has changed since (2.5, item c).
 3. **Job page.** On an invoiced job with a correction open, an admin gets "Correct this tank", as on a closed job.
 4. **Job page.** While a correction is open, each pass that counts has **Edit pass**, and the list has **Add a missed pass**.
 
@@ -48,10 +49,13 @@ correct.
   closed as not sprayed); weather read for a time that was changed; on a missed pass, blank restricted-use answers or a field
   with no state on file (an edit keeps the saved answers and cannot type any); a possible repeat; a pass or
   correction that changed after the form was opened.
-- **Acres left.** Finish asks for the acres left on a field's last pass to be closed after that pass was last saved. So any
-  edit of that pass, even of the wind only, asks for the same acres to be closed again. The form says so before saving. This
-  note is a best effort: it looks at the pass in the form only, so moving a pass can make an earlier one the last without a
-  note. Finish checks, and its refusal says what to close.
+- **Acres left.** After an edit of a field's last pass, the acres it left may have to be closed again. As built, any edit of that
+  pass asks for it, even of the wind only. `20270503090000` narrows that to a change of its acres sprayed or left, another pass
+  becoming the last, or a closure of other acres than the pass reported. The form says "you may need to" before saving, which
+  is true with both. The note is a best effort: it looks at the pass in the form only, so moving a pass can make an earlier one
+  the last without a note. Finish checks, and its refusal says what to close.
+- **Changed role.** An office edit may keep the applicator the pass already names, whatever role that person has since. A new
+  pass, or a pass given to someone else, still needs someone with the applicator role.
 - **People.** A missed pass can name former applicators (who still hold the role) and former ground crew, marked and listed
   last. Two of one name show a license number or crew, else a number. The form waits for this list; if it cannot load, the
   form says so, offers nobody and has Try again.
@@ -93,9 +97,9 @@ again, although it did save; the list shows it.
 
 Correcting a tank from the crew phone. Adding a product to a tank correction (its own branch). Changing the tank, field,
 applicator, crew or restricted-use answers of a saved pass (remove it and add the right one). A field that is not on the job yet
-(a screen rule). A pass whose applicator changed role is still refused by the database (2.5, item c); a
-retired question no longer stops an edit (item d). A closure that survives an edit which leaves the acres alone (a change to the close check). A database refusal of a pass with zero acres: the form refuses it, and Finish refuses
-one that would retire a filed record.
+(a screen rule). A list of answers sent with an edit still cannot name a retired question; the page sends `keep`, which leaves it
+(2.5, item d). A closure that survives an edit which leaves the acres alone (`20270503090000`). A database refusal of a pass with
+zero acres: the form refuses it, and Finish refuses one that would retire a filed record.
 
 ## Proof
 

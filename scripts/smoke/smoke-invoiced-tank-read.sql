@@ -35,7 +35,7 @@ BEGIN
     RAISE EXCEPTION 'SMOKE_PREREQ: 20270503070000_admin_reads_invoiced_tank is not applied, or get_field_load changed since';
   END IF;
   IF (SELECT md5(replace(p.prosrc, chr(13), '')) FROM pg_proc p
-       WHERE p.oid = to_regprocedure('public.save_field_work_pass(uuid,jsonb,uuid,integer,jsonb,text)')) IS DISTINCT FROM '866956668388d0d38911db1a41a4406c' THEN
+       WHERE p.oid = to_regprocedure('public.save_field_work_pass(uuid,jsonb,uuid,integer,jsonb,text)')) IS DISTINCT FROM '4647420655a10663a9af98a973b25229' THEN
     RAISE EXCEPTION 'SMOKE_PREREQ: 20270503070000_admin_reads_invoiced_tank is not applied, or save_field_work_pass changed since';
   END IF;
   SELECT id INTO v_admin FROM profiles WHERE role = 'admin' AND is_active ORDER BY created_at LIMIT 1;

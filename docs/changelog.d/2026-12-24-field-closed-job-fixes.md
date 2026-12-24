@@ -15,6 +15,9 @@ Job page, while a correction is open:
   applicators and ground crew can be named, marked as no longer active.
 - The tank mismatch list is read again after a pass is saved, and can be tried again when it could not load.
 - Each edit of a pass now leaves a receipt: who, when, and which version.
+- The office can edit a pass whose applicator has another role now, keeping that applicator.
+
+Mixer tablet: when a correction gets no answer, the message says it may have been saved and that tapping again is safe.
 
 Finish files the changed spray records again. No invoice changes, and a pass moves no stock. A pass sent twice, or sent again
 after a lost reply, is saved once. Contract: `docs/plans/2026-12-24-field-closed-job-fixes-CONTRACT.md` (#3941).

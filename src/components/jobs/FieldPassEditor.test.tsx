@@ -175,7 +175,7 @@ describe('changing a pass on a closed job', () => {
     show();
     await openEdit();
     type(/^Acres the crew said were left/, '6');
-    expect(dialog().getByText('Before Finish, close the 6 ac left on this field as not sprayed, even if you closed them before.')).toBeInTheDocument();
+    expect(dialog().getByText('Before Finish, you may need to close the 6 ac left on this field as not sprayed, even if you closed them before.')).toBeInTheDocument();
     fireEvent.click(dialog().getByRole('button', { name: 'Save pass' }));
     await waitFor(() => expect(saveCalls()).toHaveLength(1));
     expect(saveCalls()[0].p_pass).toMatchObject({ acres_left: '6', correction_id: 'C1', crew_member_ids: 'keep', rup_values: 'keep' });

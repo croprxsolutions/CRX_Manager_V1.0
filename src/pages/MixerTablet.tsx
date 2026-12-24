@@ -122,7 +122,7 @@ function OperatorMixer({ profileId }: { profileId?: string }) {
       correctKeys.resetKeyFor(scope);
       await afterLoadChange(load.load_id, isLoad(result) ? result : null, 'Load corrected. Stock was adjusted to match.');
     } catch (error) {
-      toast('error', mixerErrorMessage(error, 'The correction was not saved.'));
+      toast('error', mixerErrorMessage(error, 'The correction may not have been saved. Check the tank before changing anything, or tap Save correction again; it will not be counted twice.'));
     } finally {
       setSaving(false);
     }

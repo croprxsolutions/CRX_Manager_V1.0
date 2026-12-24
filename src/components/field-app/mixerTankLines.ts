@@ -17,6 +17,16 @@ export interface TankLines {
   warehouses: Choice[];
 }
 
+/**
+ * The products to pick from. The catalog list holds active ones only, so this tank's and plan's own come first when they
+ * are missing: a product box with no matching entry shows blank, and leaving it clears the row.
+ */
+export function tankProducts(products: Choice[], tank: TankLines): Choice[] {
+  const listed = new Set(products.map((product) => product.id));
+  const own = [...tank.start, ...tank.plan].filter((row) => row.product_id && !listed.has(row.product_id));
+  return [...new Map(own.map((row) => [row.product_id, { id: row.product_id, name: row.product_name }])).values(), ...products];
+}
+
 const isCustomer = (row: DraftInput) => row.source_label === '(customer)';
 const unplanned = (row: DraftInput) => !row.job_id && !row.job_chemical_id && !row.substitute_for;
 const startRow = (row: DraftInput, tank: TankLines) => tank.start.find((o) => o.key === row.key);

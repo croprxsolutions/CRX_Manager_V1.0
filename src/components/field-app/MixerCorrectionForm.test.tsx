@@ -281,6 +281,20 @@ describe('MixerCorrectionForm: a product left off the tank (#4649)', () => {
     expect(sent()?.[1]).toMatchObject({ job_chemical_id: 'line-2', warehouse_id: 'w-shed', unit: 'qt' });
   });
 
+  it('a product the catalog no longer sells keeps its name, survives a tap in and out, and can be picked back', async () => {
+    await open([line()], tank([saved({ product_id: 'p-old', product_name: 'Discontinued' })]));
+    const row = lastRow();
+    const box = row.getByRole('combobox', { name: 'Product' });
+    expect(box).toHaveValue('Discontinued');
+    fireEvent.focus(box);
+    fireEvent.blur(box);
+    expect(box).toHaveValue('Discontinued');
+    pickProduct(row, 'Dye');
+    pickProduct(row, 'Discontinued');
+    save();
+    expect(sent()).toEqual([expect.objectContaining({ product_id: 'p-old', amount: 10, job_chemical_id: 'line-1' })]);
+  });
+
   it('an untouched warehouse still follows the planned line', async () => {
     await open([line(), { ...customerAdjuvant, warehouse: 'Shed' }]);
     const row = add();

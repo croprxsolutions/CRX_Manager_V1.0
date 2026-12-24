@@ -10,7 +10,7 @@ import MixerLeftoverFields from './MixerLeftoverFields';
 import MixerMissedProducts from './MixerMissedProducts';
 import MixerRecipe from './MixerRecipe';
 import { draftFromRecipe, draftProblems, leftoverGallons, leftoverProblem, toRequest, type DraftInput } from './mixerLoadDraft';
-import { lineProblems, pickProduct, type TankLines } from './mixerTankLines';
+import { lineProblems, pickProduct, tankProducts, type TankLines } from './mixerTankLines';
 import { tankCode } from './tankCode';
 import type { Choice, ConfirmLoadRequest, LeftoverDisposition, MixableJob, RecipeLine } from './mixerTabletApi';
 
@@ -110,7 +110,7 @@ export default function MixerLoadForm(props: MixerLoadFormProps) {
 
       <MixerRecipe jobs={jobs} recipe={props.recipe} />
 
-      <MixerInputRows rows={rows} onChange={setRows} products={props.products} warehouses={props.warehouses} jobLabel={jobLabel} disabled={saving}
+      <MixerInputRows rows={rows} onChange={setRows} products={tankProducts(props.products, tank)} warehouses={props.warehouses} jobLabel={jobLabel} disabled={saving}
         onPick={(row, product) => pickProduct(row, product, rows, tank)}
         beforeAdd={<MixerMissedProducts rows={rows} tank={tank} jobLabel={jobLabel} disabled={saving} onAdd={(row) => setRows([...rows, row])} />} />
 

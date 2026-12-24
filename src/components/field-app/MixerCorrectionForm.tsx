@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import Button from '../ui/Button';
 import MixerInputRows from './MixerInputRows';
 import MixerMissedProducts from './MixerMissedProducts';
-import { lineProblems, needsLines, pickProduct, type TankLines } from './mixerTankLines';
+import { lineProblems, needsLines, pickProduct, tankProducts, type TankLines } from './mixerTankLines';
 import { currentInputs, draftFromInputs, draftFromRecipe, draftProblems, needsPlan, toRequest, unplannedInput, withPlannedProduct, type DraftInput } from './mixerLoadDraft';
 import { isJobNotMixable, loadClosedRecipe, loadRecipe, type Choice, type FieldLoad, type LoadInputRequest, type RecipeLine } from './mixerTabletApi';
 
@@ -92,7 +92,7 @@ export default function MixerCorrectionForm({ load, products, warehouses, saving
     <section aria-labelledby="correct-heading" className="space-y-4">
       <h2 id="correct-heading" className="font-heading text-xl font-bold">Correct this load</h2>
       <p className="text-sm text-gray-600">Fix what really went in. Set a product to 0 if it was never added. Stock is put back or taken to match.</p>
-      <MixerInputRows rows={rows} onChange={setRows} products={products} warehouses={warehouses} jobLabel={jobLabel} disabled={locked}
+      <MixerInputRows rows={rows} onChange={setRows} products={tankProducts(products, tank)} warehouses={warehouses} jobLabel={jobLabel} disabled={locked}
         onPick={(row, product) => pickProduct(row, product, rows, tank)}
         newRow={() => ({ ...unplannedInput(warehouses), added: true })}
         beforeAdd={(

@@ -72,6 +72,17 @@ describe('MixerLoadForm: a planned product removed and put back', () => {
     expect(onConfirm).not.toHaveBeenCalled();
   });
 
+  it('a planned product the catalog no longer sells shows its name and survives a tap in and out', () => {
+    open([line({ product_id: 'p-old', product_name: 'Discontinued' })]);
+    const box = rowsOnForm()[0].getByRole('combobox', { name: 'Product' });
+    expect(box).toHaveValue('Discontinued');
+    fireEvent.focus(box);
+    fireEvent.blur(box);
+    fill('4');
+    confirm();
+    expect(onConfirm.mock.lastCall?.[0].inputs).toEqual([expect.objectContaining({ product_id: 'p-old', job_chemical_id: 'line-1' })]);
+  });
+
   it('leaves a substitute and an unplanned product as they were', () => {
     open([line(), jug]);
     pick(rowsOnForm()[0], 'Dye');

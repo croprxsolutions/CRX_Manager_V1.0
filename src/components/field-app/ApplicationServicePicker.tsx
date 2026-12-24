@@ -60,6 +60,10 @@ export default function ApplicationServicePicker({
       className="w-full px-3 py-2 border rounded-lg text-sm bg-white disabled:bg-gray-50 disabled:text-gray-400"
     >
       <option value="">{loading ? 'Loading services...' : 'No service fee'}</option>
+      {/* A retired service, or a list that failed to load, must not read as "No service fee". */}
+      {value && !loading && !services.some((s) => s.id === value) && (
+        <option value={value}>Current service (not in the active list)</option>
+      )}
       {services.map((s) => (
         <option key={s.id} value={s.id}>
           {s.name} ({fmt(s.default_rate_per_acre_cents)}/ac default)

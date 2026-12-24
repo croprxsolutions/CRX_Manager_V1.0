@@ -26,12 +26,14 @@ export const PAGE_PERMISSIONS: PagePermission[] = PAGES.flatMap((page) =>
 );
 
 // Standalone routes and stored restrictions share the keys of the consolidated pages.
+// Season Reports shares Job Schedule's switch, because that is the one its database function checks.
 const LEGACY_PAGE_KEYS = new Map([
   ['receiving-hub', 'receiving'],
   ['prepayments', 'prepay'],
   ['prepay-workspace', 'prepay'],
   ['integrity-report', 'integrity'],
   ['integrity-cleanup', 'integrity'],
+  ['field-season-reports', 'jobs'],
 ]);
 
 function canonicalPageKey(key: string): string {

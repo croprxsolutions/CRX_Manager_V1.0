@@ -42,9 +42,9 @@ const split = (name, number, from, payers) => {
   payers.forEach(([who, share]) => sql.push(`INSERT INTO public.field_billing_split_payers (version_id, customer_id, product_share_micro_pct, application_share_micro_pct)
     VALUES ('${u(`${name} v${number}`)}', '${u(who)}', ${share}, ${share});`));
 };
-const job = (name, { who = 'Grower A', status = 'completed', path: stock = 'at_completion', service = 'svc', season = 2027, fields = [], shares = [] } = {}) => {
-  sql.push(`INSERT INTO public.jobs (id, job_number, customer_id, job_date, season, status, stock_path, application_service_id, application_service_bills_customer, carrier_rate_gpa)
-    VALUES ('${u(name)}', '${name}', '${u(who)}', '${day(10)}', ${season}, '${status}', '${stock}', '${u(service)}', true, 10);`);
+const job = (name, { who = 'Grower A', status = 'completed', path: stock = 'at_completion', service = 'svc', vendor = null, season = 2027, fields = [], shares = [] } = {}) => {
+  sql.push(`INSERT INTO public.jobs (id, job_number, customer_id, job_date, season, status, stock_path, application_service_id, application_service_vendor_id, application_service_bills_customer, carrier_rate_gpa)
+    VALUES ('${u(name)}', '${name}', '${u(who)}', '${day(10)}', ${season}, '${status}', '${stock}', '${u(service)}', ${vendor ? `'${u(vendor)}'` : 'NULL'}, true, 10);`);
   fields.forEach((f) => sql.push(`INSERT INTO public.job_fields (job_id, field_id, acres_to_treat) VALUES ('${u(name)}', '${u(f)}', 100);`));
   shares.forEach(([f, who2, pct], i) => sql.push(`INSERT INTO public.job_field_shares (job_id, field_id, customer_id, split_pct, is_primary)
     VALUES ('${u(name)}', '${u(f)}', '${u(who2)}', ${pct}, ${i === 0});`));
@@ -63,8 +63,8 @@ const record = (name, type, source, lines, { who = 'Grower A', on = 11 } = {}) =
     VALUES ('${u(name)}', '${name}', '${type}', '${u(source)}', '${u(who)}', '${day(on)}', ${lines.reduce((sum, [, acres]) => sum + acres, 0)}, 2027);`);
   lines.forEach(([f, acres], i) => f && sql.push(`INSERT INTO public.application_record_fields (application_record_id, field_id, acres, sort_order) VALUES ('${u(name)}', '${u(f)}', ${acres}, ${i});`));
 };
-const ticket = (name, jobName) => sql.push(`INSERT INTO public.blend_tickets (id, ticket_number, uploaded_by, customer_id, ticket_date, job_id)
-  VALUES ('${u(name)}', '${name}', '${USERS.admin}', '${u('Grower A')}', '${day(12)}', ${jobName ? `'${u(jobName)}'` : 'NULL'});`);
+const ticket = (name, jobName, service) => sql.push(`INSERT INTO public.blend_tickets (id, ticket_number, uploaded_by, customer_id, ticket_date, job_id, application_service_id)
+  VALUES ('${u(name)}', '${name}', '${USERS.admin}', '${u('Grower A')}', '${day(12)}', ${jobName ? `'${u(jobName)}'` : 'NULL'}, ${service ? `'${u(service)}'` : 'NULL'});`);
 /** A confirmed load: [product, amount, unit, saved product name, { vendor, vendorName, carried }]. */
 const load = (name, jobs, inputs, on) => {
   sql.push(`INSERT INTO public.field_loads (id, vehicle_id, mixed_by_name, confirmed_by, confirmed_at, finished_gallons, water_gallons, confirmation_fingerprint)
@@ -80,6 +80,8 @@ const load = (name, jobs, inputs, on) => {
 function fixtures() {
   ['Grower A', 'Grower B', 'Grower C'].forEach(customer);
   sql.push(`INSERT INTO public.application_services (id, name, default_rate_per_acre_cents, bills_customer) VALUES ('${u('svc')}', 'Ground', 800, true), ('${u('svc air')}', 'Air', 900, true);
+    INSERT INTO public.vendors (id, name) VALUES ('${u('flyer one')}', 'Flyer One'), ('${u('flyer two')}', 'Flyer Two');
+    INSERT INTO public.application_services (id, name, default_rate_per_acre_cents, bills_customer, outside_vendor_id) VALUES ('${u('svc hired')}', 'Hired', 900, false, '${u('flyer two')}');
     INSERT INTO public.vehicles (id, vehicle_name, vehicle_type, status) VALUES ('${u('rig')}', 'Rig', 'ground', 'active');
     INSERT INTO public.vendors (id, name) VALUES ('${u('vendor')}', 'Acme Supply');
     INSERT INTO public.products (id, product_name, product_form, inventory_unit) VALUES ('${u('renamed')}', 'Alpha New', 'liquid', 'Gal'), ('${u('dry')}', 'Dry Mix', 'dry', 'Oz');`);
@@ -178,6 +180,18 @@ function fixtures() {
   pass('solo', 'J-SOLO', null, 8);
   job('J-SHARED', { service: 'svc air', fields: ['Shared AB'] });
   pass('shared', 'J-SHARED', null, 9);
+
+  // One service, two outside companies: it was flown by one, then the service was moved to the other. Each job keeps its own.
+  // The second job also has a field the crew added with nobody known to pay for it, and acres typed to seven decimals.
+  ['Hired A', 'Hired B', 'Hired added'].forEach((f) => field(f, 'Grower A'));
+  setup('Hired B', [['Grower B', 100]]);
+  job('J-FLY1', { service: 'svc hired', vendor: 'flyer one', path: 'batch', fields: ['Hired A'] });
+  pass('fly one', 'J-FLY1', 'Hired A', 33);
+  job('J-FLY2', { service: 'svc hired', vendor: 'flyer two', path: 'batch', fields: ['Hired B'] });
+  pass('fly two', 'J-FLY2', 'Hired B', 21.0000004);
+  pass('fly added', 'J-FLY2', 'Hired added', 10, { extra: true });
+  ticket('T-HIRED', null, 'svc hired');
+  record('B-HIRED', 'blend_ticket', 'T-HIRED', [['Hired A', 7]]);
 
   // Filed blend tickets: no job; a job that already has the field's acres; a job whose crew entry is waiting.
   field('Ticket only', 'Grower A');
@@ -291,19 +305,43 @@ const CASES = [
     SELECT string_agg(x.f || '=' || x.acres, ', ' ORDER BY x.f COLLATE "C") INTO v FROM (SELECT e->>'field_name' AS f, sum((e->>'acres')::numeric) AS acres
       FROM jsonb_array_elements(r->'rows') e WHERE e->>'job_number' = 'J-SHARES' GROUP BY 1) x;
     ${expect('Sixty forty=20.5, Thirds micro=100.000000, Thirds rough=10.000000')}` },
-  { name: '9 blend tickets on their own: 22 with no job, 6 on a field the job never sprayed, 60 beside an entry with no field, 80 from a total over zero rows, 13 from a cancelled job; not the 25 or the open 40', body: `${read()}
+  { name: '9 blend tickets on their own: 22 with no job, 6 on a field the job never sprayed, 60 beside an entry with no field, 80 from a total over zero rows, 13 from a cancelled job, 7 on a service with an outside company; not the 25 or the open 40', body: `${read()}
     SELECT string_agg((e->>'record_number') || '|' || (e->>'field_name') || '|' || (e->>'acres'), ', ' ORDER BY e->>'record_number') INTO v FROM jsonb_array_elements(r->'blend_only') e;
-    ${expect('B-ALONE|Ticket only|22, B-BESIDE|Beside unnamed|60, B-DONE|Ticket only|6, B-GONE|Twice|13, B-ZERO|Zero row|80')}` },
+    ${expect('B-ALONE|Ticket only|22, B-BESIDE|Beside unnamed|60, B-DONE|Ticket only|6, B-GONE|Twice|13, B-HIRED|Hired A|7, B-ZERO|Zero row|80')}` },
   // By hand. Ground: kept 30 + covered 80 + correct 50 + done 15 + 25 + 30 + 100 + no field 40 + used up 100 + unnamed 60 + rigs 22
-  // + old total 90 + added 12 + 50 + 17 + 5 + shares 130.5 = 856.5. Air: 8 + 9 = 17.
-  // A: 30 + 80 + 50 + 170 + 40 + 100 + 60 + 22 + 90 + 33.333334 + 3.333334 + 12.3 = 690.966668. B: 12 + 30 + 33.333333 + 3.333333
-  // + 8.2 + 8 = 94.866666. C: 20 + 33.333333 + 3.333333 = 56.666666. Nobody: 17 + 5 + 9 = 31. All four: 873.5 = 856.5 + 17.
+  // + old total 90 + added 12 + 50 + 17 + 5 + shares 130.5 = 856.5. Air: 8 + 9 = 17. Hired: 33 by Flyer One, 21 + 10 by Flyer Two.
+  // A: 30 + 80 + 50 + 170 + 40 + 100 + 60 + 22 + 90 + 33.333334 + 3.333334 + 12.3 + 33 = 723.966668. B: 12 + 30 + 33.333333
+  // + 3.333333 + 8.2 + 8 + 21 = 115.866666. C: 20 + 33.333333 + 3.333333 = 56.666666. Nobody: 17 + 5 + 9 + 10 = 41.
+  // All four: 937.5 = 856.5 + 17 + 33 + 31.
   { name: '10 totals: services = every counted line; growers + check-who-pays = the same number', body: `${read()}
-    SELECT string_agg((e->>'application_service_name') || '=' || trim_scale((e->>'acres')::numeric), ', ' ORDER BY e->>'application_service_name') INTO v FROM jsonb_array_elements(r->'totals_by_service') e;
+    SELECT string_agg((e->>'application_service_name') || COALESCE(' by ' || (e->>'outside_vendor_name'), '') || '=' || trim_scale((e->>'acres')::numeric), ', ' ORDER BY e->>'application_service_name', e->>'outside_vendor_name') INTO v FROM jsonb_array_elements(r->'totals_by_service') e;
     SELECT v || ' GROWERS ' || string_agg((e->>'grower_name') || '=' || trim_scale((e->>'acres')::numeric), ', ' ORDER BY e->>'grower_name') INTO v FROM jsonb_array_elements(r->'totals_by_grower') e;
     SELECT v || ' NOBODY ' || sum((e->>'acres')::numeric) || ' LINES ' || (SELECT trim_scale(sum((l->>'acres')::numeric)) FROM jsonb_array_elements(r->'rows') l) INTO v
       FROM jsonb_array_elements(r->'rows') e WHERE e->>'grower_id' IS NULL;
-    ${expect('Air=17, Ground=856.5 GROWERS Grower A=690.966668, Grower B=94.866666, Grower C=56.666666 NOBODY 31 LINES 873.5')}` },
+    ${expect('Air=17, Ground=856.5, Hired by Flyer One=33, Hired by Flyer Two=31 GROWERS Grower A=723.966668, Grower B=115.866666, Grower C=56.666666 NOBODY 41 LINES 937.5')}` },
+  { name: '10b one service, two outside companies: each has its own total and its own growers, 33 to A and 21 to B', body: `${read()}
+    SELECT string_agg((e->>'outside_vendor_name') || ' ' || (e->>'acres') || ' = ' || COALESCE((SELECT string_agg((g->>'grower_name') || ' ' || (g->>'acres'), ' + ')
+        FROM jsonb_array_elements(e->'totals_by_grower') g), 'none') || ' + unknown ' || COALESCE((SELECT string_agg(k->>'acres', ',') FROM jsonb_array_elements(e->'payer_not_known') k), '0'), ', '
+        ORDER BY e->>'outside_vendor_name') INTO v FROM jsonb_array_elements(r->'totals_by_service') e WHERE e->>'application_service_name' = 'Hired';
+    SELECT v || ' TICKET ' || (e->>'outside_vendor_name') INTO v FROM jsonb_array_elements(r->'blend_only') e WHERE e->>'record_number' = 'B-HIRED';
+    ${expect('Flyer One 33 = Grower A 33 + unknown 0, Flyer Two 31 = Grower B 21 + unknown 10 TICKET Flyer Two')}` },
+  { name: '10c a crew-added field nobody is known to pay for is in the report total and its own list, in no grower total', body: `${read()}
+    SELECT string_agg((e->>'reason') || ' ' || (e->>'acres'), ', ' ORDER BY e->>'reason') || ' OF ' || (r->>'acres') INTO v FROM jsonb_array_elements(r->'payer_not_known') e;
+    SELECT v || ' GROWERS WITHOUT ID ' || count(*) FILTER (WHERE e->>'grower_id' IS NULL OR e->>'grower_name' LIKE '%check who pays%') INTO v FROM jsonb_array_elements(r->'totals_by_grower') e;
+    ${expect('Crew-added field: check who pays 27, Field not on the job: check who pays 5, No field recorded: check who pays 9 OF 937.5 GROWERS WITHOUT ID 0')}` },
+  { name: '10d adding up the lines sent back gives every total sent back, for each service, outside company and payer', body: `${read()}
+    WITH line AS (SELECT e->>'application_service_id' AS s, e->>'outside_vendor_id' AS o, e->>'grower_id' AS g, CASE WHEN e->>'grower_id' IS NULL THEN e->>'grower_name' END AS why, (e->>'acres')::numeric AS acres
+        FROM jsonb_array_elements(r->'rows') e),
+      line_total AS (SELECT s, o, g, why, sum(acres) AS acres FROM line GROUP BY 1, 2, 3, 4),
+      sent AS (SELECT svc->>'application_service_id' AS s, svc->>'outside_vendor_id' AS o, x->>'grower_id' AS g, x->>'reason' AS why, (x->>'acres')::numeric AS acres
+        FROM jsonb_array_elements(r->'totals_by_service') svc, jsonb_array_elements((svc->'totals_by_grower') || (svc->'payer_not_known')) x),
+      sent_all AS (SELECT x->>'grower_id' AS g, x->>'reason' AS why, (x->>'acres')::numeric AS acres FROM jsonb_array_elements((r->'totals_by_grower') || (r->'payer_not_known')) x)
+    SELECT concat_ws(' ', (SELECT count(*) FROM (SELECT * FROM line_total EXCEPT SELECT * FROM sent) a), (SELECT count(*) FROM (SELECT * FROM sent EXCEPT SELECT * FROM line_total) b),
+      (SELECT count(*) FROM (SELECT g, why, sum(acres) FROM line GROUP BY 1, 2 EXCEPT SELECT * FROM sent_all) c), (SELECT count(*) FROM (SELECT * FROM sent_all EXCEPT SELECT g, why, sum(acres) FROM line GROUP BY 1, 2) d),
+      (SELECT count(*) FROM jsonb_array_elements(r->'totals_by_service') svc WHERE (svc->>'acres')::numeric IS DISTINCT FROM (SELECT sum(l.acres) FROM line l
+         WHERE l.s IS NOT DISTINCT FROM svc->>'application_service_id' AND l.o IS NOT DISTINCT FROM svc->>'outside_vendor_id')),
+      (r->>'acres')::numeric = (SELECT sum(acres) FROM line)) INTO v;
+    ${expect('0 0 0 0 0 t')}` },
   { name: '11a the service filter answers for that service alone, held and blend lines too', body: `${read('r', `public.get_field_season_acres_report(2027, '${u('svc air')}')`)}
     SELECT string_agg(DISTINCT e->>'job_number', ',' ORDER BY e->>'job_number') || '|' || jsonb_array_length(r->'held') || '|' || jsonb_array_length(r->'blend_only') INTO v FROM jsonb_array_elements(r->'rows') e;
     ${expect('J-SHARED,J-SOLO|0|0')}` },

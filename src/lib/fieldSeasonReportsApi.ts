@@ -66,6 +66,17 @@ export interface BlendOnlyAcres extends ServiceOf {
   acres: number;
 }
 
+/** Added up by the database from the rows: acres = growers + payer_not_known. */
+export interface AcresTotals {
+  acres: number;
+  totals_by_grower: { grower_id: string; grower_name: string; acres: number }[];
+  /** Counted acres in no grower's total, by the reason nobody is known to pay for them. */
+  payer_not_known: { reason: string; acres: number }[];
+}
+
+/** One service flown or sprayed by CRX, or by one outside company. */
+export type ServiceTotals = ServiceOf & AcresTotals;
+
 interface BlendReportJob {
   job_number: string;
   grower_id: string;
@@ -125,6 +136,10 @@ const isBlendOnlyAcres = (r: Loose) =>
   [r.record_number, r.customer_name].every(isText) && isDay(r.application_date) && isAmount(r.acres) && isService(r)
   && [r.job_number, r.field_name].every(isTextOrNull);
 
+const isTotals = (r: Loose) => isAmount(r.acres)
+  && listOf(r.totals_by_grower, (g) => isText(g.grower_id) && isText(g.grower_name) && isAmount(g.acres))
+  && listOf(r.payer_not_known, (u) => isText(u.reason) && isAmount(u.acres));
+
 const isBlendReportRow = (r: Loose) =>
   [r.load_id, r.vehicle_name, r.product_name, r.unit].every(isText) && isDay(r.load_date) && isAmount(r.amount)
   && isTextOrNull(r.sourced_from) && typeof r.customer_supplied === 'boolean'
@@ -139,19 +154,29 @@ function readRows<T>(report: unknown, rpcName: string, isRow: (row: Loose) => bo
   return { denied: false, rows: report.rows as T[], readAt: new Date() };
 }
 
-export type SeasonAcresReport = FieldReport<SeasonAcresRow> & { held: HeldPass[]; blendOnly: BlendOnlyAcres[] };
+export const NO_TOTALS: AcresTotals = { acres: 0, totals_by_grower: [], payer_not_known: [] };
+export type SeasonAcresReport = FieldReport<SeasonAcresRow> & {
+  held: HeldPass[];
+  blendOnly: BlendOnlyAcres[];
+  totals: AcresTotals;
+  byService: ServiceTotals[];
+};
 
 export async function loadSeasonAcresReport(season: number): Promise<SeasonAcresReport> {
   const { data, error } = await supabaseUntyped.rpc('get_field_season_acres_report', { p_season: season });
-  if (isDenied(error)) return { denied: true, rows: [], readAt: new Date(), held: [], blendOnly: [] };
+  if (isDenied(error)) return { denied: true, rows: [], readAt: new Date(), held: [], blendOnly: [], totals: NO_TOTALS, byService: [] };
   if (error) throw error;
   const report: unknown = assertRpcResult(data, 'get_field_season_acres_report');
   const read = readRows<SeasonAcresRow>(report, 'get_field_season_acres_report', isSeasonAcresRow);
   // An answer without these lists is the older function, whose rows mix in work that is not settled.
-  if (!isObject(report) || !listOf(report.held, isHeldPass) || !listOf(report.blend_only, isBlendOnlyAcres)) {
+  if (!isObject(report) || !listOf(report.held, isHeldPass) || !listOf(report.blend_only, isBlendOnlyAcres)
+    || !isTotals(report) || !listOf(report.totals_by_service, (t) => isService(t) && isTotals(t))) {
     throw new Error('get_field_season_acres_report returned rows this screen cannot read');
   }
-  return { ...read, held: report.held as HeldPass[], blendOnly: report.blend_only as BlendOnlyAcres[] };
+  return {
+    ...read, held: report.held as HeldPass[], blendOnly: report.blend_only as BlendOnlyAcres[],
+    totals: report as unknown as AcresTotals, byService: report.totals_by_service as ServiceTotals[],
+  };
 }
 
 export async function loadBlendReport(season: number, from: string | null, to: string | null): Promise<FieldReport<BlendReportRow>> {

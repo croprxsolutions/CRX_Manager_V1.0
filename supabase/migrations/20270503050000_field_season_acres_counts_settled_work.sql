@@ -6,7 +6,7 @@
 --      undecided possible repeat, open work and work being corrected come back in a new `held` list with the reason;
 --      Complete Job acres with no crew entry count field by field; a crew-added field is credited by its own split, or
 --      to no grower when it has none; split shares add up to the pass exactly; acres only a blend ticket shows come
---      back in a new `blend_only` list, in no total.
+--      back in a new `blend_only` list, in no total; service totals keep each outside company apart.
 --   2. get_field_blend_report (from 20270419180000): one line per unit whatever its letter case, a confirmed load whose
 --      products were all corrected to zero stays listed, and products and vendors show their current name.
 -- Read only: no table, column, row, price or permission changes. New keys only; every key returned before is still there.
@@ -39,6 +39,7 @@ END $preflight$;
 --   rows        acres that count: one line per pass (or Complete Job field) and paying grower.
 --   held        passes that wait, whole, with a reason: job_open, being_corrected, possible_repeat, no_field.
 --   blend_only  filed blend ticket acres on a field with no other record. In no total.
+--   acres, totals_by_grower, payer_not_known, totals_by_service   the totals of rows. The page shows these.
 -- No price or cost column.
 CREATE OR REPLACE FUNCTION public.get_field_season_acres_report(
   p_season integer,
@@ -76,7 +77,8 @@ BEGIN
     -- An older entry with acres only on the record (no per-field rows) is one line with no field (Sol gate r2).
     SELECT r.id AS record_id, f.id AS record_field_id, r.job_id, COALESCE(r.spray_date, r.application_date) AS day,
            f.field_id, COALESCE(f.extra_field, false) AS extra_field, f.extra_field_note AS note, r.review_decision,
-           COALESCE(CASE WHEN f.id IS NULL THEN r.applied_acres ELSE f.applied_acres END, 0) AS acres
+           -- acres are read to a millionth everywhere, so the lines sent back always add up to the totals sent back
+           round(COALESCE(CASE WHEN f.id IS NULL THEN r.applied_acres ELSE f.applied_acres END, 0), 6) AS acres
       FROM public.job_applied_records r
       JOIN season_job j ON j.id = r.job_id
       LEFT JOIN public.job_applied_record_fields f ON f.application_record_id = r.id
@@ -90,13 +92,13 @@ BEGIN
      WHERE ar.source_type = 'job' AND ar.job_applied_record_id IS NULL
      ORDER BY ar.source_id, (ar.sprayed_revision IS NULL), ar.created_at, ar.id
   ), completed_field AS MATERIALIZED (
-    SELECT cr.id AS record_id, cr.job_id, cr.day, arf.field_id, false AS whole_job, sum(arf.acres) AS acres
+    SELECT cr.id AS record_id, cr.job_id, cr.day, arf.field_id, false AS whole_job, round(sum(arf.acres), 6) AS acres
       FROM completion cr JOIN public.application_record_fields arf ON arf.application_record_id = cr.id
      GROUP BY cr.id, cr.job_id, cr.day, arf.field_id HAVING sum(arf.acres) > 0
     UNION ALL
     -- An old record with one total and no field rows: its acres are the whole job's, on its field only when the job has one.
     SELECT cr.id, cr.job_id, cr.day,
-           CASE WHEN (SELECT count(*) FROM public.job_fields jf WHERE jf.job_id = cr.job_id) <= 1 THEN cr.field_id END, true, cr.total_acres
+           CASE WHEN (SELECT count(*) FROM public.job_fields jf WHERE jf.job_id = cr.job_id) <= 1 THEN cr.field_id END, true, round(cr.total_acres, 6)
       FROM completion cr
      WHERE cr.total_acres > 0
        AND NOT EXISTS (SELECT 1 FROM public.application_record_fields arf WHERE arf.application_record_id = cr.id)
@@ -193,9 +195,8 @@ BEGIN
                                        WHEN ct.extra_field THEN 'Crew-added field: check who pays'
                                        ELSE 'Field not on the job: check who pays' END) AS grower_name,
            ct.field_id, fl.field_name, ct.note,
-           trim_scale(CASE WHEN COALESCE(po.payers, 1) = 1 THEN ct.acres  -- a sole payer keeps the acres as saved
-                           ELSE (po.whole + CASE WHEN po.turn <= trunc(ct.acres * 1000000) - po.whole_total THEN 1 ELSE 0 END) / 1000000
-                                + CASE WHEN po.turn = 1 THEN ct.acres - trunc(ct.acres, 6) ELSE 0 END END) AS acres,
+           trim_scale(CASE WHEN COALESCE(po.payers, 1) = 1 THEN ct.acres
+                           ELSE (po.whole + CASE WHEN po.turn <= ct.acres * 1000000 - po.whole_total THEN 1 ELSE 0 END) / 1000000 END) AS acres,
            j.application_service_id, j.application_service_name, j.outside_vendor_id, j.outside_vendor_name, j.billed_by_crx
       FROM counted ct
       JOIN season_job j ON j.id = ct.job_id
@@ -208,9 +209,9 @@ BEGIN
       FROM (SELECT DISTINCT ct.record_id FROM counted ct WHERE ct.source = 'crew') x
   ), blend AS (
     SELECT ar.id AS record_id, ar.record_number, ar.application_date, j.id AS job_id, j.job_number, c.farm_name AS customer_name,
-           b.field_id, fl.field_name, b.acres,
+           b.field_id, fl.field_name, round(b.acres, 6) AS acres,
            s.id AS application_service_id, s.name AS application_service_name,
-           j.application_service_vendor_id AS outside_vendor_id, vn.name AS outside_vendor_name
+           vn.id AS outside_vendor_id, vn.name AS outside_vendor_name
       FROM public.application_records ar
       LEFT JOIN public.blend_tickets bt ON bt.id = ar.source_id
       -- a cancelled or deleted job is no job here: its filed ticket still stands
@@ -226,7 +227,9 @@ BEGIN
          WHERE NOT EXISTS (SELECT 1 FROM public.application_record_fields arf WHERE arf.application_record_id = ar.id AND arf.acres > 0)) b
       LEFT JOIN public.fields fl ON fl.id = b.field_id
       LEFT JOIN public.application_services s ON s.id = COALESCE(j.application_service_id, bt.application_service_id)
-      LEFT JOIN public.vendors vn ON vn.id = j.application_service_vendor_id
+      -- the outside company saved on the job; a ticket saves none, so its own service's
+      LEFT JOIN public.vendors vn ON vn.id = CASE WHEN j.application_service_id IS NULL THEN s.outside_vendor_id
+                                                  ELSE j.application_service_vendor_id END
      WHERE ar.source_type = 'blend_ticket' AND b.acres > 0
        AND CASE WHEN j.id IS NULL THEN COALESCE(ar.season, public.compute_season(ar.application_date))
                 ELSE COALESCE(j.season, public.compute_season(COALESCE(j.job_date, j.created_at::date))) END = p_season
@@ -242,6 +245,10 @@ BEGIN
                         WHERE jr.source_type = 'job' AND jr.source_id = j.id
                           AND COALESCE(f.acres, jr.total_acres) > 0
                           AND (b.field_id IS NULL OR COALESCE(f.field_id, jr.field_id) = b.field_id))
+  ), part AS MATERIALIZED (
+    -- Counted acres by service, outside company and payer. Every total below adds these up.
+    SELECT application_service_id, application_service_name, outside_vendor_id, outside_vendor_name, grower_id, grower_name, sum(acres) AS acres
+      FROM entry GROUP BY 1, 2, 3, 4, 5, 6
   )
   SELECT jsonb_build_object(
     'season', p_season,
@@ -263,16 +270,25 @@ BEGIN
        WHERE g.held_reason IS NOT NULL), '[]'::jsonb),
     'blend_only', COALESCE((SELECT jsonb_agg(to_jsonb(b) || jsonb_build_object('acres', trim_scale(b.acres))
           ORDER BY b.application_date, b.record_number, b.field_name, b.field_id) FROM blend b), '[]'::jsonb),
-    'totals_by_service', COALESCE((SELECT jsonb_agg(jsonb_build_object(
-          'application_service_id', t.application_service_id, 'application_service_name', t.application_service_name,
-          'acres', t.acres) ORDER BY t.application_service_name NULLS LAST, t.application_service_id)
-        FROM (SELECT application_service_id, application_service_name, sum(acres) AS acres
-                FROM entry GROUP BY application_service_id, application_service_name) t), '[]'::jsonb),
-    -- acres whose payer is not known are in rows and in the service totals, never here
+    -- Totals: the whole report's, then the same three for each service and outside company. Acres whose payer is not known
+    -- are in acres and in payer_not_known, never in totals_by_grower: acres = growers + payer_not_known.
+    'acres', (SELECT COALESCE(trim_scale(sum(acres)), 0) FROM part),
     'totals_by_grower', COALESCE((SELECT jsonb_agg(jsonb_build_object(
           'grower_id', t.grower_id, 'grower_name', t.grower_name, 'acres', t.acres) ORDER BY t.grower_name, t.grower_id)
-        FROM (SELECT grower_id, grower_name, sum(acres) AS acres FROM entry
-               WHERE grower_id IS NOT NULL GROUP BY grower_id, grower_name) t), '[]'::jsonb)
+        FROM (SELECT grower_id, grower_name, trim_scale(sum(acres)) AS acres FROM part
+               WHERE grower_id IS NOT NULL GROUP BY grower_id, grower_name) t), '[]'::jsonb),
+    'payer_not_known', COALESCE((SELECT jsonb_agg(jsonb_build_object('reason', t.reason, 'acres', t.acres) ORDER BY t.reason)
+        FROM (SELECT grower_name AS reason, trim_scale(sum(acres)) AS acres FROM part
+               WHERE grower_id IS NULL GROUP BY grower_name) t), '[]'::jsonb),
+    'totals_by_service', COALESCE((SELECT jsonb_agg(to_jsonb(t)
+          ORDER BY t.application_service_name NULLS LAST, t.application_service_id, t.outside_vendor_name NULLS FIRST, t.outside_vendor_id)
+        FROM (SELECT application_service_id, application_service_name, outside_vendor_id, outside_vendor_name,
+                     trim_scale(sum(acres)) AS acres,
+                     COALESCE(jsonb_agg(jsonb_build_object('grower_id', grower_id, 'grower_name', grower_name, 'acres', trim_scale(acres))
+                       ORDER BY grower_name, grower_id) FILTER (WHERE grower_id IS NOT NULL), '[]'::jsonb) AS totals_by_grower,
+                     COALESCE(jsonb_agg(jsonb_build_object('reason', grower_name, 'acres', trim_scale(acres))
+                       ORDER BY grower_name) FILTER (WHERE grower_id IS NULL), '[]'::jsonb) AS payer_not_known
+                FROM part GROUP BY 1, 2, 3, 4) t), '[]'::jsonb)
   ) INTO v_result;
   RETURN v_result;
 END;

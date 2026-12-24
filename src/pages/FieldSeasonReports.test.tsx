@@ -11,8 +11,9 @@ const blend = (over = {}) => ({
   load_id: 'l1', load_date: '2026-10-05', vehicle_name: 'Rig 1', jobs: [{ job_number: 'JOB-1', grower_id: 'g1', grower_name: 'Grower One' }],
   work: [], product_name: 'Herbicide A', amount: 10.12345, unit: 'gal', sourced_from: '(customer)', customer_supplied: true, ...over,
 });
+type AcresLine = { acres: number; grower_id: string | null; grower_name: string; outside_vendor_id: string | null; outside_vendor_name: string | null };
 const service = { application_service_id: 's1', application_service_name: 'Ground', outside_vendor_id: null, outside_vendor_name: null };
-const acres = (over = {}) => ({
+const acres = (over: Partial<AcresLine> & { record_id?: string; billed_by_crx?: boolean } = {}) => ({
   source: 'crew', record_id: 'r1', application_date: '2026-10-05', job_number: 'JOB-1', grower_id: 'g1', grower_name: 'Grower One', field_name: 'North', note: null,
   acres: 40, products: [], ...service, billed_by_crx: true, ...over,
 });
@@ -20,10 +21,29 @@ const held = (over = {}) => ({
   application_date: '2026-10-05', job_id: 'j9', job_number: 'JOB-9', customer_name: 'Grower Nine', field_name: 'North', note: null, acres: 25,
   reason: 'job_open', may_repeat: false, completed_acres_counted: false, ...service, ...over,
 });
+/** What the database adds up from the rows. */
+const totalsOf = (rows: AcresLine[]) => {
+  const sum = (list: { acres: number }[]) => list.reduce((total, row) => total + row.acres, 0);
+  const names = (list: typeof rows) => [...new Set(list.map((r) => r.grower_name))].sort();
+  const known = rows.filter((r) => r.grower_id !== null);
+  const unknown = rows.filter((r) => r.grower_id === null);
+  return {
+    acres: sum(rows),
+    totals_by_grower: names(known).map((n) => ({ grower_id: known.find((r) => r.grower_name === n)!.grower_id, grower_name: n, acres: sum(known.filter((r) => r.grower_name === n)) })),
+    payer_not_known: names(unknown).map((n) => ({ reason: n, acres: sum(unknown.filter((r) => r.grower_name === n)) })),
+  };
+};
+const seasonAnswer = (rows: AcresLine[], notIn: { held?: unknown[]; blend_only?: unknown[] } = {}) => ({
+  rows, held: [], blend_only: [], ...notIn, ...totalsOf(rows),
+  totals_by_service: [...new Set(rows.map((r) => r.outside_vendor_id))].map((vendor) => {
+    const own = rows.filter((r) => r.outside_vendor_id === vendor);
+    return { ...service, outside_vendor_id: vendor, outside_vendor_name: own[0].outside_vendor_name, ...totalsOf(own) };
+  }),
+});
 const answer = (rows: unknown[]) => rpc.mockImplementation((name: string) => Promise.resolve({
-  data: name === 'get_field_blend_report' ? { rows } : { rows: [], held: [], blend_only: [] }, error: null }));
-const answerAcres = (rows: unknown[], notIn: { held?: unknown[]; blend_only?: unknown[] } = {}) =>
-  rpc.mockResolvedValue({ data: { rows, held: [], blend_only: [], ...notIn }, error: null });
+  data: name === 'get_field_blend_report' ? { rows } : seasonAnswer([]), error: null }));
+const answerAcres = (rows: AcresLine[], notIn: { held?: unknown[]; blend_only?: unknown[] } = {}) =>
+  rpc.mockResolvedValue({ data: seasonAnswer(rows, notIn), error: null });
 const openBlend = () => { render(<FieldSeasonReports />); fireEvent.click(screen.getByRole('tab', { name: 'Blend report' })); };
 const SUMMARY = '1 product line from 1 load; 1 load has no spraying logged';
 
@@ -79,11 +99,31 @@ describe('season acres', () => {
     ]);
   });
 
-  it('gives acres nobody is known to pay for a line of their own', async () => {
+  it('keeps acres nobody is known to pay for out of every grower total, on screen, in print and in the CSV', async () => {
     answerAcres([acres(), acres({ record_id: 'r2', grower_id: null, grower_name: 'Crew-added field: check who pays', acres: 17 })]);
     render(<FieldSeasonReports />);
     await screen.findByText('57.00 acres on 2 lines');
-    expect(document.querySelector('#acres-acres-by-grower')).toHaveTextContent('Crew-added field: check who pays17.00 acGrower One40.00 ac');
+    expect(document.querySelector('#acres-acres-by-service')).toHaveTextContent('Ground57.00 ac');
+    fireEvent(window, new Event('beforeprint'));
+    const growers = document.querySelectorAll('#acres-acres-by-grower dl');
+    const unknown = document.querySelectorAll('#acres-check-who-pays');
+    expect([growers.length, unknown.length]).toEqual([2, 2]); // the screen and the print copy
+    growers.forEach((list) => expect(list).toHaveTextContent(/^Grower One40.00 ac$/));
+    unknown.forEach((card) => expect(card).toHaveTextContent("in no grower's total.Crew-added field: check who pays17.00 ac"));
+    fireEvent.click(screen.getByRole('button', { name: 'Download CSV' }));
+    expect(exportToCSV.mock.calls[0][0].slice(2, 6)).toEqual([
+      { date: 'Service total', service: 'Ground', total: '57' }, { date: 'Grower total', grower: 'Grower One', total: '40' },
+      { date: 'In no grower total', field: 'Crew-added field: check who pays', total: '17' }, { date: 'Report total', total: '57' },
+    ]);
+  });
+
+  it('prints the database totals, never its own sum of the rows', async () => {
+    const report = seasonAnswer([acres()]);
+    rpc.mockResolvedValue({ data: { ...report, acres: 41, totals_by_grower: [{ ...report.totals_by_grower[0], acres: 42 }], totals_by_service: [{ ...report.totals_by_service[0], acres: 43 }] }, error: null });
+    render(<FieldSeasonReports />);
+    expect(await screen.findByText('41.00 acres on 1 line')).toBeInTheDocument();
+    expect(document.querySelector('#acres-acres-by-grower')).toHaveTextContent('Grower One42.00 ac');
+    expect(document.querySelector('#acres-acres-by-service')).toHaveTextContent('Ground43.00 ac');
   });
 
   it('shows a failed read as a failure with a retry, never as an empty report', async () => {

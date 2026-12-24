@@ -174,7 +174,9 @@ test('admin: season acres from the menu, what is not in the totals, service filt
   await expect(byService).toContainText(`${ground}25.00 ac`);
   await expect(byGrower).toContainText(`${farm}25.00 ac`);
   await expect(byGrower).toContainText(`${neighbor}80.00 ac`);
-  await expect(byGrower).toContainText('Crew-added field: check who pays10.00 ac'); // in no grower's total
+  const whoPays = page.locator('#acres-check-who-pays');
+  await expect(byGrower).not.toContainText('check who pays');
+  await expect(whoPays).toContainText('Crew-added field: check who pays10.00 ac'); // 25 + 80 + 10 = the report's 115
   await expect(waiting).toContainText('100.50 acres are waiting and are not in the totals.');
   await expect(waiting).toContainText(`GROUND-${tag} · ${farm} · 2 passes70.50 ac`);
   await expect(waiting).toContainText('May repeat another pass24.00 ac');
@@ -202,12 +204,16 @@ test('admin: season acres from the menu, what is not in the totals, service filt
   expect(all).toHaveLength(16); // the header, 6 lines, 2 service totals, 2 growers and the added field, the report total, 2 passes and a ticket
   expect(sumOf(all, 'Acres')).toBeCloseTo(185.5, 6);
   expect(sumOf(all, 'Acres not counted')).toBeCloseTo(30, 6);
+  expect(all.filter((line) => line.startsWith('"Grower total"'))).toHaveLength(2);
+  expect(all[11]).toMatch(/^"In no grower total".*Crew-added field: check who pays.*"10"/);
   expect(all[12]).toMatch(/^"Report total".*"185\.5"/);
   await shot(page, '03-admin-acres-finished');
 
   await page.emulateMedia({ media: 'print' });
   await page.evaluate(() => window.dispatchEvent(new Event('beforeprint')));
   await expect(page.locator('.crx-print-report')).toContainText('185.50 acres on 6 lines');
+  await expect(page.locator('.crx-print-report #acres-acres-by-grower')).not.toContainText('check who pays');
+  await expect(page.locator('.crx-print-report #acres-check-who-pays')).toContainText('10.00 ac');
   await expect(page.locator('.crx-print-report')).toContainText('30.00 acres are waiting and are not in the totals.');
   await shot(page, '04-admin-acres-print');
   await page.pdf({ path: test.info().outputPath('04-admin-acres-print.pdf'), format: 'Letter' });

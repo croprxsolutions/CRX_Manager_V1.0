@@ -4,9 +4,9 @@ import Dropdown from '../ui/Dropdown';
 import SectionCard from '../ui/SectionCard';
 import { useLoad } from '../../hooks/useLoad';
 import { leftOutCsv, leftOutGroups, missingAcres, type LeftOutGroup } from '../../lib/fieldSeasonLeftOut';
-import { loadSeasonAcresReport, type SeasonAcresRow, type ServiceOf } from '../../lib/fieldSeasonReportsApi';
+import { loadSeasonAcresReport, NO_TOTALS, type SeasonAcresRow, type ServiceOf } from '../../lib/fieldSeasonReportsApi';
 import {
-  acresText, exactTotalAcres, fieldText, groupAcres, reportDate, seasonAcresColumns, serviceKey, serviceText, tankProductsText, totalAcresText,
+  acresText, exactAcres, fieldText, groupAcres, reportDate, seasonAcresColumns, serviceKey, serviceText, tankProductsText, totalAcresText,
   type AcresTotal,
 } from '../../lib/fieldSeasonReportFormatting';
 import FieldReportFrame from './FieldReportFrame';
@@ -16,7 +16,7 @@ const NOTES = [
   'Totals are by the service picked on the job (a CRX sprayer or an outside applicator), not by the rig or person who sprayed.',
   'A line "From Complete Job" is acres the job was finished with that no crew entry shows.',
   'A field split between growers has one line for each grower, with that grower\'s share of the acres. The shares add up to the whole pass.',
-  'Growers are who pays for the field. A field the crew added follows its own split in Field Setup on the day it was sprayed. With no split it says "check who pays", and its acres are in no grower\'s total.',
+  'Growers are who pays for the field. A field the crew added follows its own split in Field Setup on the day it was sprayed. With no split it says "check who pays": its acres are in the service and report totals and in no grower\'s total.',
   'If a field\'s payer changes in Field Setup, past acres on jobs with no saved split move to the new payer and can differ from an invoice already made.',
   'Product amounts are for the whole pass and repeat on every line of that pass, so do not add them up.',
   '"No tank record" means the pass was logged without a mixed load. Its acres still count.',
@@ -29,14 +29,21 @@ const EMPTY = {
   description: 'Acres show here once the office finishes that season\'s spray jobs.',
 };
 
-function TotalsList({ title, totals }: { title: string; totals: AcresTotal<SeasonAcresRow>[] }) {
+interface TotalLine {
+  key: string;
+  label: string;
+  acres: number;
+}
+
+function TotalsList({ title, help, totals }: { title: string; help?: string; totals: TotalLine[] }) {
   return (
     <SectionCard id={`acres-${title.toLowerCase().replaceAll(' ', '-')}`} icon={<Sprout className="h-5 w-5" />} title={title}>
+      {help && <p className="px-4 pt-4 text-sm text-secondary sm:px-5">{help}</p>}
       <dl className="divide-y divide-gray-100 px-4 py-2 text-sm sm:px-5">
         {totals.map((t) => (
           <div key={t.key} className="flex items-baseline justify-between gap-4 py-2">
             <dt className="min-w-0 break-words text-nav-dark">{t.label}</dt>
-            <dd className="shrink-0 font-semibold tabular-nums text-nav-dark">{totalAcresText(t.rows)} ac</dd>
+            <dd className="shrink-0 font-semibold tabular-nums text-nav-dark">{acresText(t.acres)} ac</dd>
           </div>
         ))}
       </dl>
@@ -87,7 +94,7 @@ const phoneRow = (row: SeasonAcresRow): ReactNode => (
 
 export type PickedService = Pick<AcresTotal<SeasonAcresRow>, 'key' | 'label'>;
 
-const NOTHING = { rows: [], held: [], blendOnly: [] };
+const NOTHING = { rows: [], held: [], blendOnly: [], totals: NO_TOTALS, byService: [] };
 
 export default function FieldSeasonAcresReport({ season, seasonPicker, picked, onPick }: {
   season: number;
@@ -107,9 +114,15 @@ export default function FieldSeasonAcresReport({ season, seasonPicker, picked, o
   const inService = (row: ServiceOf) => !service || serviceKey(row) === service.key;
   const rows = report.rows.filter(inService);
   const leftOut = leftOutGroups(report.held.filter(inService), report.blendOnly.filter(inService));
-  const serviceTotals = groupAcres(rows, serviceKey, serviceText)
-    .map((t) => ({ ...t, label: services.find((s) => s.key === t.key)?.label ?? t.label }));
-  const growerTotals = groupAcres(rows, (r) => r.grower_id ?? r.grower_name, (r) => r.grower_name);
+  // Every total is the database's own. The rows only tell apart two growers, or two companies, with the same name.
+  const byService = report.byService.filter(inService);
+  const totals = service ? byService[0] ?? NO_TOTALS : report.totals;
+  const serviceTotals: TotalLine[] = byService
+    .map((t) => ({ key: serviceKey(t), label: services.find((s) => s.key === serviceKey(t))?.label ?? serviceText(t), acres: t.acres }));
+  const growers = groupAcres(rows, (r) => r.grower_id ?? '', (r) => r.grower_name);
+  const growerTotals: TotalLine[] = totals.totals_by_grower
+    .map((t) => ({ key: t.grower_id, label: growers.find((g) => g.key === t.grower_id)?.label ?? t.grower_name, acres: t.acres }));
+  const payerNotKnown: TotalLine[] = totals.payer_not_known.map((t) => ({ key: t.reason, label: t.reason, acres: t.acres }));
 
   return (
     <FieldReportFrame
@@ -127,21 +140,24 @@ export default function FieldSeasonAcresReport({ season, seasonPicker, picked, o
       rows={rows}
       columns={seasonAcresColumns}
       phoneRow={phoneRow}
-      summary={`${totalAcresText(rows)} acres on ${rows.length} ${rows.length === 1 ? 'line' : 'lines'}`}
+      summary={`${acresText(totals.acres)} acres on ${rows.length} ${rows.length === 1 ? 'line' : 'lines'}`}
       scope={`Season ${season} · ${service?.label ?? 'All services'}`}
       leftOut={leftOut.length > 0 && <NotInTotals groups={leftOut} />}
       totals={
         <div className="grid gap-4 lg:grid-cols-2 print:grid-cols-2">
           <TotalsList title="Acres by service" totals={serviceTotals} />
-          <TotalsList title="Acres by grower" totals={growerTotals} />
+          {growerTotals.length > 0 && <TotalsList title="Acres by grower" totals={growerTotals} />}
+          {payerNotKnown.length > 0 && <TotalsList title="Check who pays" totals={payerNotKnown}
+            help="These acres are in the service totals and the report total, and in no grower's total." />}
         </div>
       }
       notes={NOTES}
       empty={service ? { title: 'No finished acres for this service in this season', description: 'Pick another season, or All services.' } : EMPTY}
       csvExtraLines={[
-        ...serviceTotals.map((t) => ({ date: 'Service total', service: t.label, total: exactTotalAcres(t.rows) })),
-        ...growerTotals.map((t) => ({ date: 'Grower total', grower: t.label, total: exactTotalAcres(t.rows) })),
-        { date: 'Report total', total: exactTotalAcres(rows) },
+        ...serviceTotals.map((t) => ({ date: 'Service total', service: t.label, total: exactAcres(t.acres) })),
+        ...growerTotals.map((t) => ({ date: 'Grower total', grower: t.label, total: exactAcres(t.acres) })),
+        ...payerNotKnown.map((t) => ({ date: 'In no grower total', field: t.label, total: exactAcres(t.acres) })),
+        { date: 'Report total', total: exactAcres(totals.acres) },
         ...leftOutCsv(leftOut),
       ]}
     />

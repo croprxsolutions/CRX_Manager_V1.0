@@ -8,7 +8,7 @@ export const reportDate = (day: string) =>
 const amountText = (amount: number) =>
   (amount > 0 && amount < 0.00005 ? 'under 0.0001' : amount.toLocaleString('en-US', { maximumFractionDigits: 4 }));
 
-// Shares come from the database rounded to a millionth of an acre, so sums are whole millionths, never floating point.
+// Every acres figure comes from the database rounded to a millionth, so sums are whole millionths, never floating point.
 const MILLION = 1_000_000;
 const millionths = (acres: number) => Math.round(acres * MILLION);
 const sumMillionths = (rows: { acres: number }[]) => rows.reduce((sum, row) => sum + millionths(row.acres), 0);

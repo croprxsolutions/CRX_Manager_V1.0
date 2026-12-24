@@ -84,14 +84,23 @@ job page locks its entries), so such a repeat stays listed. **Open for Mason**, 
 
 **4. Exact shares.** Shares are whole millionths of an acre by largest remainder: round each share down, then give the
 leftover millionths to the largest fractions, the job's main payer first on a tie, then by customer id (Field Setup's dated split names no main payer). They always add up to the pass exactly. A
-sole payer's line keeps the acres as saved. 100 acres in thirds is 33.333334 + 33.333333 + 33.333333.
+sole payer's line keeps all the acres. Saved acres are read to a millionth everywhere. 100 acres in thirds is 33.333334 + 33.333333 + 33.333333.
 
-**5. One reading.** One SQL statement builds everything, so rows, held passes, blend lines and totals are one snapshot.
+**5. One reading, one set of totals.** One SQL statement builds everything, so rows, held passes, blend lines and totals
+are one snapshot. The database returns every counted total and the page prints those, never a sum of its own:
+- `acres`, `totals_by_grower` and `payer_not_known` for the whole report, and the same three inside each entry of
+  `totals_by_service`. In each, acres = growers + payer not known.
+- `totals_by_service` has one entry per service **and** outside company saved on the job, so two companies that flew under
+  one service are never added together.
+- Acres nobody is known to pay for are only in `payer_not_known` and the service and report totals. The page shows them in
+  a box of their own, "Check who pays"; the CSV line says "In no grower total".
+- Waiting acres have no database total to disagree with: the page adds the lines it lists, which are whole millionths.
 
 **6. Blend tickets (`blend_only`).** A filed blend ticket's acres on a field whose job has no crew entry and no Complete
 Job acres for that field (or that has no job) are listed on their own, in no total. A crew entry that names no field does not hide them. A
 ticket with no acres by field shows its own total, unless its job has acres. A ticket whose job was cancelled or deleted
-is listed like one with no job: the filed record still stands. **Open for Mason**, below.
+is listed like one with no job: the filed record still stands. With no job, the outside company is the one on the ticket's
+service. **Open for Mason**, below.
 
 **7. Blend report.**
 - `Gal` and `gal` are one line, shown as the product's own stock unit when it matches, else in small letters.
@@ -129,7 +138,9 @@ does not come back.
 7. When the crew added a field with its own split, then its payers get their shares; with no split, no grower does.
 8. When three growers split 100 acres, then their shares are exact and add up to 100.
 9. When a filed blend ticket is the only record of a field, then it is listed outside the totals; when the job has acres, not.
-10. When totals are added up, then by service = every counted line, and by grower + check-who-pays = the same number.
+10. When totals are added up, then by service = every counted line, and by grower + check-who-pays = the same number. When one service was
+    flown by two outside companies, then each has its own total and growers. When nobody is known to pay for a crew-added
+    field, then its acres are in the report total and `payer_not_known`, in no grower's. Adding up the lines gives every total.
 11. When admin and sales rep call it, then both get it; office, driver, applicator, a rep with Jobs off, an inactive
     admin and a signed-out visitor are refused. No key names a cost or price.
 12. Blend: two spellings of a unit are one line; a zeroed-only load stays at 0; a renamed product and vendor show one name.
@@ -152,4 +163,12 @@ local app: totals, held list, blend list, print and CSV.
 
 ## Challenge
 
-Pending: the orchestrator runs the Codex challenge on this contract and records it here.
+**Codex Luna, round 1 (2026-12-24, head `18b832eb76`): no BLOCKER or HIGH, 2 MED. Both were right; both fixed.**
+
+1. *Acres with no known payer were grouped into "Acres by grower", and the CSV called them "Grower total".* Fixed as rule 5
+   says: their own box and CSV line, in no grower's total, and still in the report total.
+2. *`totals_by_service` merged two outside companies under one service, while the page added up its own totals.* Fixed: one
+   entry per service and company, and the page now prints the database's totals. The same check on the other lists found
+   that a blend ticket with no job left out its service's outside company; fixed too. Growers were already kept apart by id.
+
+Sol has not read this yet.

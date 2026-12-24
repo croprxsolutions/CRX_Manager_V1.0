@@ -53,11 +53,14 @@ describe('reading the blend report', () => {
 });
 
 describe('reading the season acres report', () => {
-  const answer = (over: object = {}) => ({ season: 2027, rows: [acresRow()], held: [heldPass()], blend_only: [ticket()], ...over });
+  const totals = { acres: 40, totals_by_grower: [{ grower_id: 'g1', grower_name: 'Grower One', acres: 40 }], payer_not_known: [] };
+  const byService = [{ ...service, ...totals }];
+  const answer = (over: object = {}) => ({ season: 2027, rows: [acresRow()], held: [heldPass()], blend_only: [ticket()], ...totals, totals_by_service: byService, ...over });
 
   it('shows the database\'s own rows, held passes and blend ticket acres, unchanged and from one call', async () => {
     rpc.mockResolvedValueOnce({ data: answer(), error: null });
-    expect(await loadSeasonAcresReport(2027)).toEqual({ denied: false, rows: [acresRow()], held: [heldPass()], blendOnly: [ticket()], readAt: expect.any(Date) });
+    expect(await loadSeasonAcresReport(2027)).toEqual({
+      denied: false, rows: [acresRow()], held: [heldPass()], blendOnly: [ticket()], totals: expect.objectContaining(totals), byService, readAt: expect.any(Date) });
     expect(rpc.mock.calls).toEqual([['get_field_season_acres_report', { p_season: 2027 }]]);
   });
 
@@ -68,6 +71,8 @@ describe('reading the season acres report', () => {
         { products: [{ ...product, mixed_sources: true }] }, { grower_name: undefined }, { grower_id: undefined }, { source: 'other' }]
         .map((over) => ({ rows: [acresRow(), { ...acresRow(), ...over }] })),
       { held: [{ ...heldPass(), reason: 'new_reason' }] }, { held: [{ ...heldPass(), acres: null }] }, { blend_only: [{ ...ticket(), record_number: null }] },
+      { acres: undefined }, { payer_not_known: [{ reason: null, acres: 1 }] }, { totals_by_grower: [{ grower_id: null, grower_name: 'Check who pays', acres: 1 }] },
+      { totals_by_service: [{ ...byService[0], outside_vendor_id: undefined }] }, { totals_by_service: [{ ...byService[0], payer_not_known: undefined }] },
       // the function before 20270503050000 sent neither list
       { held: undefined, blend_only: undefined },
     ];
@@ -79,7 +84,8 @@ describe('reading the season acres report', () => {
 
   it('reports a refused login as denied, and any other error as a failure', async () => {
     rpc.mockResolvedValueOnce({ data: null, error: { message: 'INSUFFICIENT_ROLE' } });
-    expect(await loadSeasonAcresReport(2027)).toEqual({ denied: true, rows: [], held: [], blendOnly: [], readAt: expect.any(Date) });
+    expect(await loadSeasonAcresReport(2027)).toEqual({ denied: true, rows: [], held: [], blendOnly: [], byService: [], readAt: expect.any(Date),
+      totals: { acres: 0, totals_by_grower: [], payer_not_known: [] } });
     rpc.mockResolvedValueOnce({ data: null, error: { message: 'connection lost' } });
     await expect(loadSeasonAcresReport(2027)).rejects.toMatchObject({ message: 'connection lost' });
   });

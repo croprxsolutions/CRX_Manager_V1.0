@@ -153,6 +153,15 @@ export async function prove({ H, say, CASES, SQL, HASH, CANDIDATE, REVERSE, spaw
   const finishExpr = (job, correction, key = `finish-${nid()}`) => `public.finish_field_job_correction('${job}'::uuid,'${correction}'::uuid,${q(key)})`;
   const correctExpr = (load, inputs, key = `correct-${nid()}`) => `public.correct_field_load('${load}'::uuid,'${revision(load)}'::uuid,'proof tank fix',
     ${q(JSON.stringify(inputs.map((x) => ({ product_id: x.product, amount: x.amount, unit: x.unit ?? 'gal', job_id: x.job, ...(x.line ? { job_chemical_id: x.line } : {}) }))))}::jsonb,${q(key)})`;
+  // Corrects a closed job's sprayed tank to no product. With 20270503090000 on top the fix itself is refused, so there the
+  // tank is corrected to 1 and that revision emptied as a fixture: Finish keeps its own check.
+  function emptyTank(load, input) {
+    const raw = rpc(ADMIN, correctExpr(load, [input]));
+    if (raw.includes('FIELD_LOAD_CORRECTION_EMPTY')) {
+      call(ADMIN, correctExpr(load, [{ ...input, amount: 1 }]), 'tank to 1');
+      psql(`BEGIN; SET LOCAL session_replication_role=replica; UPDATE public.field_load_inputs SET input_amount=0,stock_amount=0 WHERE revision_id='${revision(load)}'; COMMIT;`);
+    } else assert.ok(raw.startsWith('ok|'), `empty tank: ${raw}`);
+  }
   const near = (a, b, eps = 1e-12) => a !== null && Math.abs(Number(a) - b) < eps;
   const inv = (product) => val(`SELECT quantity_available::text FROM public.inventory WHERE product_id='${product}' AND location='${MAIN}';`);
   const holds = (job) => val(`SELECT COALESCE(string_agg(product_id::text||':'||quantity::text, ',' ORDER BY product_id),'none')
@@ -953,7 +962,7 @@ export async function prove({ H, say, CASES, SQL, HASH, CANDIDATE, REVERSE, spaw
   pass(J34.job, J34.fields[0], 20, [[L34a, 10], [L34b, 10]]);
   close(J34.job);
   const c34 = call(ADMIN, startExpr(J34.job, 'tank A was water only'), 'start 34');
-  call(ADMIN, correctExpr(L34a, [{ product: P34, amount: 0, job: J34.job, line: J34.lines[0] }]), 'tank A water only');
+  emptyTank(L34a, { product: P34, amount: 0, job: J34.job, line: J34.lines[0] });
   const fin34 = rpc(ADMIN, finishExpr(J34.job, c34.correction_id), { commit: false });
   caseResult(34, 'A pass on two tanks, one corrected to water only: Finish refuses rather than file the other tank\'s product over all its acres',
     'FIELD_JOB_CLOSE_PRODUCTS_EMPTY', fin34.split(':')[0].split('|').at(-1), refused(fin34, 'FIELD_JOB_CLOSE_PRODUCTS_EMPTY'));
@@ -1525,10 +1534,7 @@ export async function prove({ H, say, CASES, SQL, HASH, CANDIDATE, REVERSE, spaw
   pass(J27.job, J27.fields[0], 10, [[L27, 10]]);
   close(J27.job);
   const c27 = call(ADMIN, startExpr(J27.job), 'start 27');
-  const emptied27 = rpc(ADMIN, correctExpr(L27, [{ product: P27, amount: 0, job: J27.job, line: J27.lines[0] }]));
-  // With 20270503090000 on top the tank fix itself is refused, so the tank is emptied as a fixture; Finish keeps its own check.
-  if (refused(emptied27, 'FIELD_LOAD_CORRECTION_EMPTY')) psql(`BEGIN; SET LOCAL session_replication_role=replica; UPDATE public.field_load_inputs SET input_amount=0,stock_amount=0 WHERE revision_id='${revision(L27)}'; COMMIT;`);
-  else assert.ok(emptied27.startsWith('ok|'), `empty tank: ${emptied27}`);
+  emptyTank(L27, { product: P27, amount: 0, job: J27.job, line: J27.lines[0] });
   const empty27 = rpc(ADMIN, finishExpr(J27.job, c27.correction_id));
   caseResult(27, 'Finish refuses a sprayed pass whose tank now holds no product', 'FIELD_JOB_CLOSE_PRODUCTS_EMPTY',
     empty27.split(':')[0].split('|').at(-1), refused(empty27, 'FIELD_JOB_CLOSE_PRODUCTS_EMPTY'));

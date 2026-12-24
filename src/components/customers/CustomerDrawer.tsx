@@ -4,6 +4,7 @@ import { X, ArrowRight } from 'lucide-react';
 import CustomerSummaryBar from './CustomerSummaryBar';
 import { useAuth } from '../../contexts/AuthContext';
 import { hasPageAccess } from '../../lib/pagePermissions';
+import { lockPageScroll } from '../../lib/scrollLock';
 
 interface CustomerDrawerProps {
   open: boolean;
@@ -29,7 +30,7 @@ export default function CustomerDrawer({ open, customerId, customerName, onClose
   // `shown` drives the slide-in: mount off-screen (translate-x-full), then flip on next frame.
   const [shown, setShown] = useState(false);
 
-  // Close on Escape + lock body scroll while open; trigger the enter transition.
+  // Close on Escape + lock page scroll (shared lock on <html>) while open; trigger the enter transition.
   useEffect(() => {
     if (!open) {
       setShown(false);
@@ -40,11 +41,11 @@ export default function CustomerDrawer({ open, customerId, customerName, onClose
       if (e.key === 'Escape') onClose();
     };
     document.addEventListener('keydown', onKey);
-    document.body.style.overflow = 'hidden';
+    const unlockPageScroll = lockPageScroll();
     return () => {
       cancelAnimationFrame(raf);
       document.removeEventListener('keydown', onKey);
-      document.body.style.overflow = '';
+      unlockPageScroll();
     };
   }, [open, onClose]);
 

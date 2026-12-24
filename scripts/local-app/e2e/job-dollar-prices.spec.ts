@@ -254,9 +254,11 @@ test('crew: the field sheet and loader worksheet show 20 Gal, and no price or co
   await signIn(page);
   const crew = await papers();
   await expect(page.getByText(/(Price|Cost) \$\/|Total (Price|Cost)/)).toHaveCount(0);
+  // The field sheet writes the total as "20 Gal"; the loader worksheet puts the unit beside the product and 20 in both the load and batch columns.
+  expect(crew['field sheet']).toContain(`${productName} | — | 32 fl oz/ac | 20 Gal`);
+  expect(crew['loader worksheet']).toMatch(new RegExp(`${productName} \\(Gal\\) \\| 20 \\| (?:[^|]* \\| )?20 \\|`));
   for (const [name, text] of Object.entries(crew)) {
     expect(text, name).toContain(productName);
-    expect(text, name).toMatch(/\b20(\.0+)? (\| )?gal\b/i);
     expect(text, name).not.toMatch(/\$|\bprice\b|\bcost\b|27\.00|\b2700\b|540\.00|\b54000\b|19\.37|\b1937\b|387\.4/i);
   }
 });

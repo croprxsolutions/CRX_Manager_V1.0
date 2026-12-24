@@ -114,7 +114,8 @@ test('applicator screens read no prices; admin still does', async ({ page }) => 
     await signIn(page);
     for (const route of ['/jobs', `/jobs/${job}`, '/field', '/dispatch']) {
       await page.goto(route);
-      await expect(page.getByText(jobNumber).first()).toBeVisible({ timeout: 20_000 });
+      // The dispatch screen also keeps a hidden phone copy of each card, so look for the copy a person can see.
+      await expect(page.getByText(jobNumber).filter({ visible: true }).first()).toBeVisible({ timeout: 20_000 });
       await settle();
     }
     expect(bodies.some(b => b.path.endsWith('/rest/v1/jobs_crew') && b.text.includes(jobNumber))).toBe(true);

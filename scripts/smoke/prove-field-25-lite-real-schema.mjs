@@ -15,7 +15,8 @@
  * stops after the template is made.
  *
  * FIELD25_ON_TOP=<migration file>[,<migration file>] runs the same cases with those later migrations applied, in that order, right
- * after the candidate; each named migration's reverse, FIELD25_ON_TOP_REVERSE=<smoke file>[,...], runs before 2.5's own.
+ * after the candidate; their reverses, newest first in FIELD25_ON_TOP_REVERSE=<smoke file>[,...], run before
+ * 2.5's own. CONTRACT-field-billing.md, "Before PR 2", has the whole command for 20270502230000.
  */
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';

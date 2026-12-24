@@ -9,7 +9,7 @@
  * Pass 2 starts again with the preview alone: each fix is shown failing, every job's whole preview is stored, this migration
  * is applied over that data, and the same steps run again. A case passes only when both halves are as expected.
  *
- *   FIELDBILL_CONTAINER=<name> node scripts/smoke/prove-field-billing-before-invoices-real-schema.mjs
+ *   FIELDBILL_CONTAINER=fbill-proof node scripts/smoke/prove-field-billing-before-invoices-real-schema.mjs
  *
  * The container and its template database are the preview proof's (see there). The container is kept. FIELDBILL_PASS=1 or 2
  * runs one pass. Invented data only.
@@ -160,6 +160,10 @@ async function newCases(x) {
   // 6. Two products that bill at $0, one of them marked as costing nothing, and the marked one again with no pick of its own:
   // every answer a sales rep can read on them, line by line, with only the product's own id, name and fingerprint left out.
   const markNoCost = (p) => asFixture(`UPDATE public.products SET tier1_price=0,tier2_price=0,tier3_price=0,current_cost=0,no_cost_item=true,no_cost_item_reason='water',no_cost_item_marked_by='${ADMIN}',no_cost_item_marked_at=now() WHERE id='${p}';`);
+  const lineOf = (rows, p) => { const l = { ...rows.find((e) => e.product_id === p) }; assert.ok(l.product_id, 'the product is in the list'); for (const k of ['product_id', 'product_name', 'state']) delete l[k];
+    if (l.decision) l.decision = { ...l.decision, decided_at: null }; return JSON.stringify(l); };
+  const alikeIn = (rows, plain, others) => (others.every((p) => lineOf(rows, p) === lineOf(rows, plain)) ? 'alike' : 'DIFFERENT');
+  const savedCorrection = (fix) => JSON.parse(attempt(REP, `SET LOCAL ROLE authenticated; SELECT to_jsonb(c) INTO r FROM public.field_job_corrections c WHERE c.id='${fix}'; RESET ROLE; v:=r::text;`).replace(/^ok\|/, ''));
   const alike = () => {
     const plain = mkProduct(); const marked = mkProduct({ price: 0, cost: 0 }); const unpicked = mkProduct({ price: 0, cost: 0 });
     markNoCost(marked); markNoCost(unpicked);
@@ -169,9 +173,7 @@ async function newCases(x) {
     const fix = call(REP, `public.start_field_job_correction('${J.job}'::uuid,'price check','start-${nid()}')`, 'start').correction_id;
     const finish = call(REP, `public.finish_field_job_correction('${J.job}'::uuid,'${fix}'::uuid,'finish-${nid()}')`, 'finish');
     const use = call(REP, `public.get_field_job_usage('${J.job}'::uuid)`, 'usage'); const list = call(REP, readyExpr(J), 'ready');
-    const row = JSON.parse(attempt(REP, `SET LOCAL ROLE authenticated; SELECT to_jsonb(c) INTO r FROM public.field_job_corrections c WHERE c.id='${fix}'; RESET ROLE; v:=r::text;`).replace(/^ok\|/, ''));
-    const lineOf = (rows, p) => { const l = { ...rows.find((e) => e.product_id === p) }; assert.ok(l.product_id, 'the product is in the list'); for (const k of ['product_id', 'product_name', 'state']) delete l[k]; return JSON.stringify(l); };
-    const compare = (rows, others = [marked, unpicked]) => (others.every((p) => lineOf(rows, p) === lineOf(rows, plain)) ? 'alike' : 'DIFFERENT');
+    const row = savedCorrection(fix); const compare = (rows) => alikeIn(rows, plain, [marked, unpicked]);
     const button = [plain, marked, unpicked].map((p) => code(rpc(REP, `public.confirm_field_job_zero_price('${J.job}'::uuid,'${p}'::uuid,${q(use.products.find((e) => e.product_id === p).state)},'free','z-${nid()}')`, { commit: false })));
     const reasons = JSON.stringify([use.ready_reasons, list.reasons]);
     const spoken = JSON.stringify([use, list, row, finish]);
@@ -181,7 +183,22 @@ async function newCases(x) {
       `reasons ${[plain, marked, unpicked].some((p) => reasons.includes(p)) ? 'NAME ONE' : 'name none'}`, `mark ${/no_c(harge|ost)/.test(spoken) ? 'NAMED' : 'not named'}`].join(', ');
   };
 
-  // 7. The mark itself put on or taken off while a correction is open: a change exactly when the bill changes.
+  // 6b. The same at a billed quantity of 0: a marked product, an unmarked one with no $0 price saved, and one whose $0 price is
+  // saved during a correction. Nothing bills for any of them, so that correction changed nothing.
+  const alikeAtNone = () => {
+    const plain = mkProduct(); const picked = mkProduct(); const marked = mkProduct({ price: 0, cost: 0 }); markNoCost(marked); const all = [plain, picked, marked];
+    const J = mkJob({ fields: [{ acres: 10 }], recipe: all.map((product) => ({ product, rate: 1, price: null, cost: 0 })) });
+    dropListPrice(plain); dropListPrice(picked); spray(J, [10], { inputs: all.map((product, i) => ({ product, amount: 20, line: J.lines[i] })) });
+    for (const p of all) call(ADMIN, `public.decide_field_job_product('${J.job}'::uuid,'${p}'::uuid,'typed',${q(usageLine(J, p).state)},0,'not billed',${q(`d-${nid()}`)})`, 'typed 0');
+    const fix = call(REP, `public.start_field_job_correction('${J.job}'::uuid,'price check','start-${nid()}')`, 'start').correction_id;
+    choose(J, 'price', picked, '0', 'free sample', REP);
+    const finish = call(REP, `public.finish_field_job_correction('${J.job}'::uuid,'${fix}'::uuid,'finish-${nid()}')`, 'finish');
+    const use = call(REP, `public.get_field_job_usage('${J.job}'::uuid)`, 'usage'); const row = savedCorrection(fix); const compare = (rows) => alikeIn(rows, plain, [picked, marked]);
+    return { alike: `usage ${compare(use.products)}, ready list ${compare(call(REP, readyExpr(J), 'ready').billable)}, correction ${compare(row.billable_before)}/${compare(row.billable_after)}`, changed: finish.usage_changed };
+  };
+
+  // 7. The comparison alone, on invented data the app refuses to make (triggers off): the mark put on or taken off while a
+  // correction is open. In the app a product with a job line can never be marked, and a mark can never be taken off.
   const markMoved = () => {
     const free = freeJob(); asFixture(`UPDATE public.jobs SET status='completed' WHERE id='${free.J.job}';`);
     confirmZero(free.J, free.product); const on = startFix(free.J); markNoCost(free.product);
@@ -193,14 +210,17 @@ async function newCases(x) {
     return `added to a $0 product ${added}, removed (${free0} to ${total()} cents) ${finishFix(J, off)}`;
   };
 
-  // 8. A picked job split edited until it matches Field Setup: what the preview offers and what the save answers.
+  // 8. A picked job split edited until it matches Field Setup, and a different one on a job still in progress: what the preview
+  // offers and what the save answers.
   const staleSplit = () => {
     const J = mkJob({ fields: [{ acres: 10, split: HALF }], recipe: [{ product: X, rate: 1, price: 1000 }], shares: [{ field: 0, customer: P1, pct: 100 }] }); spray(J, [10]);
     choose(J, 'split', J.fields[0], 'job_split'); const offered = () => preview(J).splits[0].can_use_job_split;
     const first = offered();
     asFixture(`UPDATE public.job_field_shares SET split_pct=50 WHERE job_id='${J.job}'; INSERT INTO public.job_field_shares(job_id,field_id,customer_id,split_pct) VALUES ('${J.job}','${J.fields[0]}','${P2}',50);`);
     const s = preview(J).splits[0];
-    return { J, text: `differs: offered ${first}; matches: ${s.using}${s.pick_lapsed ? ' lapsed' : ''}, offered ${s.can_use_job_split}, save ${code(rpc(ADMIN, chooseExpr(J, preview(J).state, 'split', J.fields[0], 'job_split'), { commit: false }))}` };
+    const W = mkJob({ fields: [{ acres: 10, split: HALF }], recipe: [{ product: X, rate: 1, price: 1000 }], shares: [{ field: 0, customer: P1, pct: 100 }] });
+    pass(W, W.fields[0], [[tank(W, [{ product: X, amount: 10, line: W.lines[0] }], { acres: 10 }), 10]]); const w = preview(W);
+    return { J, W, open: `in progress: offered ${w.splits[0].can_use_job_split}, save ${code(rpc(ADMIN, chooseExpr(W, w.state, 'split', W.fields[0], 'job_split'), { commit: false }))}`, text: `differs: offered ${first}; matches: ${s.using}${s.pick_lapsed ? ' lapsed' : ''}, offered ${s.can_use_job_split}, save ${code(rpc(ADMIN, chooseExpr(J, preview(J).state, 'split', J.fields[0], 'job_split'), { commit: false }))}` };
   };
 
   // 9. A quantity too large to print on a product that also has a price question.
@@ -213,8 +233,34 @@ async function newCases(x) {
     return { J, text: `${undecided} | ${codes(preview(J))}` };
   };
 
+  // 10. The same beside a changed stock unit.
+  const hugeUnit = () => {
+    const { product, J } = oneProduct(); spray(J, [10], { inputs: [{ product, amount: 30, line: J.lines[0] }] });
+    asFixture(`UPDATE public.products SET inventory_unit='Qt' WHERE id='${product}';`); const undecided = codes(preview(J));
+    call(ADMIN, `public.decide_field_job_product('${J.job}'::uuid,'${product}'::uuid,'typed',${q(usageLine(J, product).state)},100000000000,'slipped keys',${q(`d-${nid()}`)})`, 'typed');
+    return { J, text: `${undecided} | ${codes(preview(J))}` };
+  };
+
+  // 11. A missing catalog cost on a job whose whole total is $0, and beside a product that bills.
+  const freeNoCost = () => {
+    const make = (extra) => { const free = mkProduct(); const J = mkJob({ fields: [{ acres: 10 }], recipe: [{ product: free, rate: 1, price: 1000 }, ...extra] }); spray(J, [10]);
+      choose(J, 'price', free, '0', 'free sample'); asFixture(`UPDATE public.products SET current_cost=NULL WHERE id='${free}';`); return J; };
+    const J = make([]); const paid = make([{ product: X, rate: 1, price: 1000 }]);
+    return { J, text: `${codes(preview(J))}, ready list ${ready(J).replace('(named)', '')}, with a paid product ${codes(preview(paid))}` };
+  };
+
+  // 12. A price choice retried after its receipt expired, while another action's receipt holds the key.
+  const choiceRetry = () => {
+    const { product, J } = oneProduct(); spray(J, [10]); const other = oneProduct(); spray(other.J, [10]); const key = `choice-${nid()}`;
+    const expr = chooseExpr(J, preview(J).state, 'price', product, '900', 'phone price', key); const first = call(ADMIN, expr, 'choice'); dropReceipt(key);
+    const elsewhere = code(rpc(REP, `public.start_field_job_correction('${other.J.job}'::uuid,'price check',${q(key)})`));
+    const retry = rpc(ADMIN, expr); const again = retry.startsWith('ok|') ? (JSON.stringify(JSON.parse(retry.slice(3))) === JSON.stringify(first) ? 'first result' : 'OTHER') : code(retry); dropReceipt(key);
+    const otherBody = code(rpc(ADMIN, chooseExpr(J, preview(J).state, 'price', product, '800', 'phone price', key))); const otherPerson = code(rpc(REP, expr));
+    return `other action ${elsewhere}, retry ${again}, another choice ${otherBody}, another person ${otherPerson}, ${val(`SELECT count(*) FROM public.field_job_billing_choices WHERE job_id='${J.job}';`)} saved`;
+  };
+
   const stage = () => ({ writes: directWrites(), saved: savedThroughSave(), ready: readyList(), split: splitPick(), zero: zeroOnly(), lost: zeroLost(), key: keyCase(),
-    alike: alike(), mark: markMoved(), stale: staleSplit(), huge: hugeAsking() });
+    alike: alike(), none: alikeAtNone(), mark: markMoved(), stale: staleSplit(), huge: hugeAsking(), unit: hugeUnit(), cost: freeNoCost(), choice: choiceRetry() });
 
   // ---- Before ----
   const before = stage();
@@ -270,18 +316,24 @@ async function newCases(x) {
 
   // ---- Same bill, same state ----
   store('proof_after');
-  // Three jobs were made to differ: two hold a job split that matches Field Setup, one a quantity too large to print.
-  const offered = `b.id IN ('${before.stale.J.job}','${matched.job}')`; const huge = `b.id='${before.huge.J.job}'`;
+  // Every offer must be the earlier one, taken back where the split matches or the job is not closed. Reasons may differ on three
+  // jobs only: two hold a quantity too large to print, one is free with no catalog cost.
+  const offers = `COALESCE((SELECT jsonb_agg(e.s || jsonb_build_object('can_use_job_split',(e.s->>'can_use_job_split')::boolean AND (e.s->>'differs')::boolean AND j.status='completed' AND j.invoice_id IS NULL) ORDER BY e.n)
+    FROM jsonb_array_elements(b.answer->'splits') WITH ORDINALITY e(s,n)),'[]'::jsonb)`;
+  const offered = `b.id IN ('${before.stale.J.job}','${matched.job}','${before.stale.W.job}')`; const huge = `b.id IN ('${before.huge.J.job}','${before.unit.J.job}')`; const free = `b.id='${before.cost.J.job}'`;
   const bill = (t) => `(${t}.answer - 'state' - 'splits' - 'reasons')`;
-  const compared = val(`SELECT count(*)||' jobs, '||count(*) FILTER (WHERE a.answer IS DISTINCT FROM b.answer AND NOT (${offered} OR ${huge}))||' other previews or states differ, '
+  const compared = val(`SELECT count(*)||' jobs, '||count(*) FILTER (WHERE (a.answer IS DISTINCT FROM b.answer AND b.answer->'splits' = ${offers} OR a.answer->'reasons' IS DISTINCT FROM b.answer->'reasons') AND NOT (${huge} OR ${free}))||' other previews or states differ, '
+      ||count(*) FILTER (WHERE a.answer->'splits' IS DISTINCT FROM ${offers})||' offers wrong, '
       ||count(*) FILTER (WHERE ${bill('a')} IS DISTINCT FROM ${bill('b')})||' bills differ, '||count(*) FILTER (WHERE a.other_answers IS DISTINCT FROM b.other_answers)||' other-split answers differ, '
       ||count(*) FILTER (WHERE a.ready IS DISTINCT FROM a.answer->'reasons')||' ready lists differ from the preview | offer changed '
-      ||count(*) FILTER (WHERE ${offered} AND a.answer->'reasons' = b.answer->'reasons' AND a.answer->'splits' = replace((b.answer->'splits')::text,'"can_use_job_split": true','"can_use_job_split": false')::jsonb AND a.answer->'splits' <> b.answer->'splits')
-      ||', reason added '||count(*) FILTER (WHERE ${huge} AND a.answer->'splits' = b.answer->'splits' AND jsonb_array_length(a.answer->'reasons') = jsonb_array_length(b.answer->'reasons') + 1)
-    FROM public.proof_before b JOIN public.proof_after a USING (id);`);
+      ||count(*) FILTER (WHERE ${offered} AND a.answer->'splits' <> b.answer->'splits')
+      ||', reason added '||count(*) FILTER (WHERE ${huge} AND jsonb_array_length(a.answer->'reasons') = jsonb_array_length(b.answer->'reasons') + 1)
+      ||', nothing to bill '||count(*) FILTER (WHERE ${free} AND a.answer->'reasons' = '[{"code":"NOTHING_TO_BILL"}]'::jsonb)
+    FROM public.proof_before b JOIN public.proof_after a USING (id) JOIN public.jobs j USING (id);`);
+  say(`jobs whose split offer changed: ${val("SELECT count(*) FROM public.proof_before b JOIN public.proof_after a USING (id) WHERE a.answer->'splits' IS DISTINCT FROM b.answer->'splits';")}`);
   say(`ready lists that differed from the preview before: ${val("SELECT count(*) FROM public.proof_before WHERE ready IS DISTINCT FROM answer->'reasons';")}`);
-  same('B3', 'Every job\'s bill and each field\'s other split answer are the same as before; the whole preview and its state too, but for the two jobs whose matching split is no longer offered and the one whose impossible quantity is now named; the ready list gives the preview\'s reasons',
-    `${jobs()} jobs, 0 other previews or states differ, 0 bills differ, 0 other-split answers differ, 0 ready lists differ from the preview | offer changed 2, reason added 1`, compared);
+  same('B3', 'Every job\'s bill and each field\'s other split answer are the same as before; the whole preview and its state too, but where a split that matches or a job in progress is no longer offered, and for the three jobs whose reasons were wrong; the ready list gives the preview\'s reasons',
+    `${jobs()} jobs, 0 other previews or states differ, 0 offers wrong, 0 bills differ, 0 other-split answers differ, 0 ready lists differ from the preview | offer changed 3, reason added 2, nothing to bill 1`, compared);
 
   // ---- After ----
   const after = stage();
@@ -317,10 +369,21 @@ async function newCases(x) {
   const oneAnswer = 'usage alike, ready list alike, correction read by the table alike/alike, on the job screen alike/alike, finish alike/alike, $0 button alike ok, reasons name none, mark not named';
   same('B18', 'As a sales rep: job usage, the ready list, a correction read from its table and on the job screen, its finish result and the $0 button say the same about a marked and an unmarked $0 product, with or without a pick of its own',
     `${oneAnswer.replace('usage alike', 'usage DIFFERENT').replace('button alike ok', 'button DIFFERENT ok/FIELD_USAGE_PRICE_NOT_ZERO/FIELD_USAGE_PRICE_NOT_ZERO')} => ${oneAnswer}`, `${before.alike} => ${after.alike}`);
-  same('B19', 'The always-$0 mark put on or taken off during a correction is a usage change exactly when the bill changes',
+  same('B18b', 'At a billed quantity of 0 those answers are the same too, for a marked product and an unmarked one with or without a saved $0 price', 'usage DIFFERENT, ready list alike, correction alike/alike => usage alike, ready list alike, correction alike/alike',
+    `${before.none.alike} => ${after.none.alike}`);
+  same('B18c', 'A correction that only saves a $0 price for a billed quantity of 0 changed nothing', 'false => false', `${before.none.changed} => ${after.none.changed}`);
+  same('B19', 'The comparison alone, on invented data the app refuses to make: an always-$0 mark that moved during a correction counts exactly when the bill changed',
     'added to a $0 product false, removed (0 to 10000 cents) false => added to a $0 product false, removed (0 to 10000 cents) true', `${before.mark} => ${after.mark}`);
   same('B20', 'The preview offers the job\'s split only where the save takes it',
     'differs: offered true; matches: field_setup lapsed, offered true, save ok => differs: offered true; matches: field_setup lapsed, offered false, save FIELD_BILLING_SPLIT_SAME', `${before.stale.text} => ${after.stale.text}`);
+  same('B20b', 'On a job still in progress the job\'s split is not offered, as the save refuses it',
+    'in progress: offered true, save FIELD_USAGE_JOB_NOT_CLOSED => in progress: offered false, save FIELD_USAGE_JOB_NOT_CLOSED', `${before.stale.open} => ${after.stale.open}`);
+  same('B21b', 'And together with a changed stock unit', 'UNIT_CHANGED | UNIT_CHANGED => UNIT_CHANGED | UNIT_CHANGED,AMOUNT_NOT_SETTLED', `${before.unit.text} => ${after.unit.text}`);
+  same('B23', 'A job whose whole total is $0 says nothing to bill, and asks for no catalog cost; beside a product that bills, the cost is still asked for',
+    'COST_MISSING, ready list COST_MISSING, with a paid product COST_MISSING => NOTHING_TO_BILL, ready list NOTHING_TO_BILL, with a paid product COST_MISSING', `${before.cost.text} => ${after.cost.text}`);
+  same('B24', 'A price choice\'s late retry gets its first result, also while another action\'s receipt holds the key; any other use of the key as a choice is refused',
+    'other action ok, retry IDEMPOTENCY_CROSS_OP_KEY_REUSE, another choice IDEMPOTENCY_KEY_REUSED, another person IDEMPOTENCY_KEY_REUSED, 1 saved => other action ok, retry first result, another choice IDEMPOTENCY_KEY_REUSED, another person IDEMPOTENCY_KEY_REUSED, 1 saved',
+    `${before.choice} => ${after.choice}`);
   same('B21', 'A quantity too large to print is named together with the product\'s price question; an undecided one is still asked once',
     'DECISION_NEEDED,PRICE_PICK_NEEDED[two_job_prices] | PRICE_PICK_NEEDED[two_job_prices] => DECISION_NEEDED,PRICE_PICK_NEEDED[two_job_prices] | PRICE_PICK_NEEDED[two_job_prices],AMOUNT_NOT_SETTLED', `${before.huge.text} => ${after.huge.text}`);
   same('B22', 'The retry key has its own index', 'btree (idempotency_key)', val("SELECT substring(indexdef from 'btree.*') FROM pg_indexes WHERE indexname='field_job_billing_decisions_key_idx';"));
@@ -328,7 +391,7 @@ async function newCases(x) {
   same('B13', 'No API role may run the new private functions', '0', val(`SELECT count(*) FROM unnest(ARRAY[${helpers.map((h) => `'public.${h}'`).join(',')}]) f(sig), unnest(ARRAY['anon','authenticated','service_role']) r(role)
     WHERE has_function_privilege(r.role, f.sig, 'EXECUTE');`));
 
-  // ---- The live-safe smoke chain: not applied yet, then passing ----
+  // ---- The smoke chain (container only): not applied yet, then passing ----
   const smokeAfter = smoke();
   same('B16', 'smoke-job-split-one-writer.sql says "not applied" before and passes after, saving nothing', 'SMOKE_PREREQ => SMOKE_PASS_ROLLBACK, 0 rows left',
     `${smokeBefore} => ${smokeAfter}, ${val("SELECT count(*) FROM public.customers WHERE farm_name LIKE '[SMOKE] Split%';")} rows left`);
@@ -350,10 +413,13 @@ async function newCases(x) {
     const waits = [
       undoRefusal('CREATE FUNCTION public.proof_writer(p uuid) RETURNS jsonb LANGUAGE sql AS $f$ SELECT public._field_job_ready_reasons(p) $f$;', 'DROP FUNCTION public.proof_writer(uuid);'),
       undoRefusal('CREATE FUNCTION public.proof_atomic(p uuid) RETURNS jsonb LANGUAGE sql BEGIN ATOMIC SELECT public._field_job_ready_reasons(p); END;', 'DROP FUNCTION public.proof_atomic(uuid);'),
+      undoRefusal('CREATE FUNCTION public.field_job_billing_ready(p uuid, q text) RETURNS jsonb LANGUAGE sql AS $f$ SELECT public._field_job_ready_reasons(p) $f$;', 'DROP FUNCTION public.field_job_billing_ready(uuid,text);'),
+      undoRefusal('CREATE SCHEMA proof_other; CREATE FUNCTION proof_other.reader(p uuid) RETURNS jsonb LANGUAGE sql AS $f$ SELECT public._field_job_ready_reasons(p) $f$;', 'DROP FUNCTION proof_other.reader(uuid); DROP SCHEMA proof_other;'),
       undoRefusal(`${chooseDef.replace('Sign in before choosing a price.', 'Sign in first.')};`, `${chooseDef};`),
     ];
-    same('B15a', 'The undo is refused while a later function uses the ready list, however that function is written, or once a later migration changed one of these bodies', 'proof_writer(uuid) | proof_atomic(uuid) | choose_field_job_billing',
-      `${/uses this calculation: proof_writer\(uuid\)/.test(waits[0]) ? 'proof_writer(uuid)' : waits[0]} | ${/uses this calculation: proof_atomic\(uuid\)/.test(waits[1]) ? 'proof_atomic(uuid)' : waits[1]} | ${/not the body 20270502230000 wrote: public\.choose_field_job_billing/.test(waits[2]) ? 'choose_field_job_billing' : waits[2]}`);
+    same('B15a', 'The undo is refused while a later function uses the ready list, however that function is written, a new overload of a known one, in any schema; or once a later migration changed one of these bodies',
+      'proof_writer(uuid) | proof_atomic(uuid) | field_job_billing_ready(uuid,text) | proof_other.reader(uuid) | choose_field_job_billing',
+      `${waits.slice(0, 4).map((w) => w.match(/uses this calculation: ([^ ]+)\. Reverse/)?.[1] ?? w).join(' | ')} | ${/not the body 20270502230000 wrote: public\.choose_field_job_billing/.test(waits[4]) ? 'choose_field_job_billing' : waits[4]}`);
     const r = runFile(MINE_REVERSE);
     store('proof_undone');
     // Jobs made or changed since are left out: only what was stored before the apply is compared.

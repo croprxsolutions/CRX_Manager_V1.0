@@ -10,7 +10,8 @@
 --   7. Job usage describes every product that bills at $0 the same way, whatever makes it $0.
 --
 -- No price, rate, split, stock or invoice rule changes: every job's bill is the same as before. The preview's answer, and its
--- state, change only where it offered a split pick the save refuses, or hid an impossible quantity behind a price question.
+-- state, change only where it offered a split pick the save refuses, hid an impossible quantity behind another question, or asked
+-- for a catalog cost on a job whose whole total is $0.
 --
 -- ACCESS CHANGE: section 1 takes direct write grants and policies away from the API roles on an existing table. Nothing is
 -- widened. The app, in production too, writes the table only through save_job.
@@ -355,26 +356,27 @@ AS $function$
 $function$;
 REVOKE ALL ON FUNCTION public._field_job_open_questions(uuid) FROM PUBLIC, anon, authenticated, service_role;
 
--- The open questions plus what the calculation says: nothing to bill, or a line with an impossible amount. A price question
--- does not answer for a quantity that is too large, so both are named.
+-- The open questions plus what the calculation says: nothing to bill, or a line with an impossible amount. A missing catalog cost
+-- is asked for so that invoice lines can record it (R9); a job whose whole total is $0 makes none, so there it is not asked.
 CREATE FUNCTION public._field_job_total_reasons(p_questions jsonb, p_calc jsonb)
 RETURNS jsonb LANGUAGE plpgsql IMMUTABLE SECURITY DEFINER SET search_path = public, pg_temp
 AS $function$
 DECLARE v_reasons jsonb := p_questions;
 BEGIN
-  IF v_reasons = '[]'::jsonb AND (p_calc->>'complete')::boolean AND (p_calc->>'total_cents')::bigint = 0 THEN
+  IF (p_calc->>'complete')::boolean AND (p_calc->>'total_cents')::bigint = 0
+     AND NOT EXISTS (SELECT 1 FROM jsonb_array_elements(v_reasons) r WHERE r->>'code' <> 'COST_MISSING') THEN
     v_reasons := jsonb_build_array(jsonb_build_object('code', 'NOTHING_TO_BILL'));
   ELSIF NOT (p_calc->>'complete')::boolean THEN
-    -- Beside the reasons above, each line whose own question is not already listed: an impossible amount. Never ready.
+    -- Beside the reasons above, each line that is blank although everything it is made of is known: an impossible amount. A
+    -- quantity still undecided, or a price or rate still asked for, has its own question above. Never ready.
     v_reasons := v_reasons || COALESCE((SELECT jsonb_agg(jsonb_build_object('code', 'AMOUNT_NOT_SETTLED', 'product_id', l->'product_id', 'product_name', l->'name')
           ORDER BY l->>'name', l->>'product_id', l->>'customer_supplied')
       FROM jsonb_array_elements(p_calc->'lines') l
-     WHERE (l->>'quantity' IS NULL OR (l->>'amount_cents' IS NULL AND NOT (l->>'customer_supplied')::boolean))
-       AND NOT EXISTS (SELECT 1 FROM jsonb_array_elements(v_reasons) r
-         WHERE (l->>'kind' = 'service' AND r->>'code' = 'SERVICE_RATE_NEEDED')
-            OR (r->>'product_id' = l->>'product_id' AND CASE WHEN (l->>'customer_supplied')::boolean THEN r->>'code' = 'AMOUNT_NOT_SETTLED'
-              WHEN l->>'quantity' IS NULL THEN r->>'code' IN ('DECISION_NEEDED','UNIT_CHANGED')
-              ELSE r->>'code' IN ('ZERO_PRICE','PRICE_PICK_NEEDED','UNIT_CHANGED') END))), '[]'::jsonb);
+     WHERE CASE WHEN l->>'quantity' IS NULL THEN l->>'billed_as' IS NOT NULL
+                ELSE l->>'amount_cents' IS NULL AND l->>'unit_price_cents' IS NOT NULL AND NOT (l->>'customer_supplied')::boolean END
+       -- A customer's own product with an unknown amount is one of the questions above.
+       AND NOT ((l->>'customer_supplied')::boolean AND EXISTS (SELECT 1 FROM jsonb_array_elements(p_questions) r
+         WHERE r->>'code' = 'AMOUNT_NOT_SETTLED' AND r->>'product_id' = l->>'product_id'))), '[]'::jsonb);
     IF v_reasons = '[]'::jsonb THEN v_reasons := jsonb_build_array(jsonb_build_object('code', 'AMOUNT_NOT_SETTLED')); END IF;
   END IF;
   RETURN v_reasons;
@@ -391,7 +393,7 @@ $function$;
 REVOKE ALL ON FUNCTION public._field_job_ready_reasons(uuid) FROM PUBLIC, anon, authenticated, service_role;
 
 -- The preview's whole answer with its state, as in 20270502150000; it now reads the basis once and takes its reasons from above,
--- and can_use_job_split is true only where choose_field_job_billing takes the pick (section 4).
+-- and can_use_job_split is true only where choose_field_job_billing takes the pick (section 4): on a closed job not invoiced yet.
 CREATE OR REPLACE FUNCTION public._field_job_billing_answer(p_job_id uuid)
 RETURNS jsonb LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = public, pg_temp
 AS $function$
@@ -425,7 +427,8 @@ BEGIN
         'pick_lapsed', s.pick_lapsed) FROM public._field_job_service_rate(p_job_id) s WHERE s.service_id IS NOT NULL),
     -- Fields whose saved job split differs from Field Setup, with each payer's dollars both ways, and any split pick, in use or lapsed.
     'splits', COALESCE((SELECT jsonb_agg(jsonb_build_object('field_id', k.field_id, 'field_name', fl.field_name,
-        'using', CASE WHEN k.picked THEN 'job_split' ELSE 'field_setup' END, 'differs', k.differs, 'can_use_job_split', k.usable AND k.differs,
+        'using', CASE WHEN k.picked THEN 'job_split' ELSE 'field_setup' END, 'differs', k.differs,
+        'can_use_job_split', k.usable AND k.differs AND v_job.status = 'completed' AND v_job.invoice_id IS NULL,
         'pick', CASE WHEN k.pick_id IS NOT NULL THEN jsonb_build_object('id', k.pick_id, 'reason', k.pick_reason, 'by', k.picked_by,
             'by_name', (SELECT f.full_name FROM public.profiles f WHERE f.id = k.picked_by), 'at', k.picked_at) END,
         'pick_lapsed', k.pick_lapsed,
@@ -490,7 +493,8 @@ $function$;
 REVOKE ALL ON FUNCTION public._field_job_billing_answer(uuid) FROM PUBLIC, anon, authenticated, service_role;
 
 -- ---------------------------------------------------------------------------------------------------------------
--- 4. choose_field_job_billing: 20270502150000's body with one more refusal, "use the job's split" where it changes nothing.
+-- 4. choose_field_job_billing: 20270502150000's body with one more refusal, "use the job's split" where it changes nothing, and
+--    the caller's own saved choice answering its retry before the shared receipts, as in section 6.
 -- ---------------------------------------------------------------------------------------------------------------
 CREATE OR REPLACE FUNCTION public.choose_field_job_billing(p_job_id uuid, p_state text, p_kind text, p_target_id uuid, p_value text,
   p_reason text DEFAULT NULL, p_idempotency_key text DEFAULT NULL, p_source text DEFAULT NULL)
@@ -520,19 +524,22 @@ BEGIN
   v_job:=public._field_work_assert_access(p_job_id,v_actor,false);
   v_fp:=public._replay_fingerprint_20261015(jsonb_build_object('actor_id',v_actor,'job_id',p_job_id,'state',btrim(p_state),
     'kind',p_kind,'target_id',p_target_id,'value',CASE WHEN v_choice='amount' THEN v_cents::text ELSE v_value END,'reason',v_reason,'source',v_from));
+  -- The caller's own saved choice answers its retry first: once its receipt expired, another action can hold the key.
+  SELECT * INTO v_row FROM public.field_job_billing_choices c
+   WHERE c.decided_by=v_actor AND c.idempotency_key=p_idempotency_key AND c.request_fingerprint=v_fp AND c.job_id=p_job_id;
+  IF FOUND THEN
+    RETURN jsonb_build_object('success',true,'job_id',v_row.job_id,'kind',v_row.kind,'target_id',COALESCE(v_row.product_id,v_row.field_id),
+      'choice_id',v_row.id,'choice',v_row.choice,'value_cents',v_row.value_cents,'source',v_row.source);
+  END IF;
   v_replay:=public.check_idempotency_intent(p_idempotency_key,'choose_field_job_billing',v_actor,v_fp);
   IF v_replay IS NOT NULL THEN RETURN v_replay->'result'; END IF;
   PERFORM 1 FROM public.jobs WHERE id=p_job_id FOR NO KEY UPDATE;
   v_replay:=public.check_idempotency_intent(p_idempotency_key,'choose_field_job_billing',v_actor,v_fp);
   IF v_replay IS NOT NULL THEN RETURN v_replay->'result'; END IF;
-  -- The key kept on the row: a retry after the shared receipt expired returns the first result. The fingerprint holds the person.
-  SELECT * INTO v_row FROM public.field_job_billing_choices c WHERE c.idempotency_key=p_idempotency_key;
-  IF FOUND THEN
-    IF v_row.request_fingerprint IS DISTINCT FROM v_fp OR v_row.job_id<>p_job_id THEN
-      RAISE EXCEPTION 'IDEMPOTENCY_KEY_REUSED: this key was already used for a different choice';
-    END IF;
-    RETURN jsonb_build_object('success',true,'job_id',v_row.job_id,'kind',v_row.kind,'target_id',COALESCE(v_row.product_id,v_row.field_id),
-      'choice_id',v_row.id,'choice',v_row.choice,'value_cents',v_row.value_cents,'source',v_row.source);
+  -- The key kept on the row: any other use of it, by anyone, is refused for good (the retry check above holds a lock on the
+  -- key, and a second copy of this same request returned there).
+  IF EXISTS (SELECT 1 FROM public.field_job_billing_choices c WHERE c.idempotency_key=p_idempotency_key) THEN
+    RAISE EXCEPTION 'IDEMPOTENCY_KEY_REUSED: this key was already used for a different choice';
   END IF;
   -- Nor may a key 2.5 kept for a quantity, or for a $0 confirmed before this file, save a different action.
   IF EXISTS (SELECT 1 FROM public.field_job_billing_decisions b WHERE b.idempotency_key=p_idempotency_key) THEN
@@ -624,12 +631,12 @@ $function$;
 
 -- ---------------------------------------------------------------------------------------------------------------
 -- 5. "Usage changed" also when a correction confirms a $0 price and nothing else, or loses one (the first spray day moved, so
---    the $0 has to be given again). The list a correction keeps at Start and at Finish now says whether each product's current
---    price is $0, and says it alike for every product that bills at $0. A product taken off, or put on, an always-$0 list during
---    a correction is then a change exactly when its bill changes.
+--    the $0 has to be given again). The list a correction keeps at Start and at Finish now says whether each product bills at
+--    $0, and says it alike for every product that does.
 -- ---------------------------------------------------------------------------------------------------------------
 -- has_price: the product has a price above zero, or its price question is not "is this free?". zero_price_confirmed: it bills at
--- $0 for this billed quantity. Both now come from the price alone, so nothing here tells one $0 product from another.
+-- $0 for this billed quantity; false when the quantity is undecided or 0, because then nothing bills. Both now come from the price
+-- alone, so neither one tells one $0 product from another.
 CREATE OR REPLACE FUNCTION public._field_job_usage_lines(p_job_id uuid)
 RETURNS TABLE(product_id uuid, customer_supplied boolean, product_name text, unit text, planned numeric, actual numeric,
   flagged boolean, flag_reason text, decision_id uuid, decision_choice text, decision_quantity numeric,
@@ -642,7 +649,7 @@ AS $function$
               WHEN l.planned = 0 THEN 'not_planned' ELSE 'off_plan' END,
          l.dec_id, l.choice, l.dec_qty, l.dec_reason, l.dec_by, l.dec_at, l.is_current, l.billable,
          COALESCE(pr.status IN ('pick_needed','unit_changed') OR pr.price_cents > 0, false),
-         COALESCE(pr.status = 'ok' AND pr.price_cents = 0 AND l.billable IS NOT NULL, false),
+         COALESCE(pr.status = 'ok' AND pr.price_cents = 0 AND l.billable > 0, false),
          md5(concat_ws('|', l.product_id::text, l.cs::text, COALESCE(l.planned::text, '-'), COALESCE(l.actual::text, '-'), COALESCE(l.dec_id::text, '-'),
            COALESCE(pr.price_day::text, '-'), (SELECT j.customer_id::text FROM public.jobs j WHERE j.id = p_job_id), COALESCE(p.inventory_unit, '-'),
            COALESCE((SELECT c.id::text FROM public.field_job_billing_choices c WHERE c.job_id = p_job_id AND c.kind = 'price' AND c.product_id = l.product_id

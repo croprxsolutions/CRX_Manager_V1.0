@@ -5,8 +5,9 @@
 -- them again is an access change of its own (the migration's header has the exact statements).
 -- TO APPLY 20270502230000 AGAIN: this file leaves its row in supabase_migrations.schema_migrations, and a replay skips a
 -- version that is recorded there. Take out the row with version 20270502230000 first, or give the migration a new version.
--- CHANGES SHOWN: a correction whose only change was a $0 price stops showing "usage changed", also when its Finish is retried
--- after the first receipt expired.
+-- CHANGES SHOWN: a correction whose only change was a $0 price stops showing "usage changed". 2.5 works a finished correction's
+-- answer out again when its receipt has expired, so a Finish retried that late, after this undo, answers false where it first
+-- answered true. That is an exception to "the same key returns the first result"; the retry still saves nothing.
 -- KEPT too: what corrections and decisions recorded meanwhile. The older comparison ignores the $0 mark they hold.
 -- Run it before field-billing-preview-reverse.sql, which refuses while these functions exist.
 -- Run as the migration owner (postgres). The file is its own transaction.
@@ -27,30 +28,32 @@ BEGIN
       ('public._field_job_pass_payers(uuid,uuid)', '3210d1a81b8fd87650889524a0b195ec'),
       ('public._field_job_invoice_lines(uuid,uuid)', 'c714dc48e285124d98f54a4db1843b6b'),
       ('public._field_job_ready_reasons(uuid)', '5786828b65d2f860baaa6de779ab0ff0'),
-      ('public._field_job_billing_answer(uuid)', 'e0ff205acd15b55fc5d86b31f3f84098'),
-      ('public._field_job_usage_lines(uuid)', 'eaa34648ceac055c4811409324c94111'),
+      ('public._field_job_billing_answer(uuid)', '4d357cd01552f90ceb002dc12ec704b8'),
+      ('public._field_job_usage_lines(uuid)', '09883d57b0a718c99f0e9a31beb37ec3'),
       ('public._field_job_billable(uuid)', 'a1dede316432a4042faa21e140baef78'),
       ('public._field_job_billable_changed(jsonb,jsonb,jsonb,jsonb)', '49938c956cd0180431ae7aacfd6989cd'),
       ('public.decide_field_job_product(uuid,uuid,text,text,numeric,text,text)', 'aa0d06cd5ca328289179a3f15ade4403'),
-      ('public.choose_field_job_billing(uuid,text,text,uuid,text,text,text,text)', 'f25f49b98e89911426058dce7880a9d5'),
+      ('public.choose_field_job_billing(uuid,text,text,uuid,text,text,text,text)', 'ce3dc29beb45a083336e4be2f25ba82f'),
       ('public._field_job_payer_options(uuid)', 'e94a0fd2b128fed0f1d87addb1269687'),
       ('public._field_job_bill_basis(uuid)', '16fbd221f7223ad950f30af885ecff5b'),
       ('public._field_job_split_bill(jsonb,uuid)', '410228fa4ce0c71916a72735c1f29b83'),
       ('public._field_job_open_questions(uuid)', 'b247c8785ef7947b5f52b0f9617164b7'),
-      ('public._field_job_total_reasons(jsonb,jsonb)', '9e67e9a67ee850510e958e95349c8c53')
+      ('public._field_job_total_reasons(jsonb,jsonb)', 'a17834bb71273b1211a66e5e0d06369c')
     ) AS pin(sig, body_md5)
     LEFT JOIN pg_proc p ON p.oid = to_regprocedure(pin.sig)
    WHERE p.oid IS NULL OR md5(replace(p.prosrc, chr(13), '')) IS DISTINCT FROM pin.body_md5;
   IF v_names IS NOT NULL THEN
     RAISE EXCEPTION 'FIELD_BILLING_2_REVERSE: a function is not the body 20270502230000 wrote: %. Reverse the later migration first.', v_names;
   END IF;
-  -- So must a later function that uses them (PR 2's invoice writer counts on the whole ready list). These are today's users.
+  -- So must a later function that uses them (PR 2's invoice writer counts on the whole ready list), in any schema. Today's users
+  -- are named by signature, so a later overload of one of them counts as later.
   SELECT string_agg(p.oid::regprocedure::text, ', ') INTO v_names
-    FROM pg_proc p WHERE p.pronamespace='public'::regnamespace
-     AND (p.prosrc || ' ' || coalesce(pg_get_function_sqlbody(p.oid), '')) ~ '_field_job_(payer_options|pass_payers|bill_basis|split_bill|invoice_lines|open_questions|total_reasons|ready_reasons|billing_answer|billable|billable_changed)\M'
-     AND p.proname NOT IN ('_field_job_pass_payers','_field_job_bill_basis','_field_job_invoice_lines','_field_job_open_questions','_field_job_ready_reasons',
-       '_field_job_billing_answer','_field_job_correction_result','choose_field_job_billing','preview_field_job_invoices','get_field_job_usage',
-       'field_job_billing_ready','start_field_job_correction','finish_field_job_correction');
+    FROM pg_proc p WHERE (p.prosrc || ' ' || coalesce(pg_get_function_sqlbody(p.oid), '')) ~ '_field_job_(payer_options|pass_payers|bill_basis|split_bill|invoice_lines|open_questions|total_reasons|ready_reasons|billing_answer|billable|billable_changed)\M'
+     AND NOT EXISTS (SELECT 1 FROM unnest(ARRAY['_field_job_pass_payers(uuid,uuid)','_field_job_bill_basis(uuid)','_field_job_invoice_lines(uuid,uuid)',
+       '_field_job_open_questions(uuid)','_field_job_ready_reasons(uuid)','_field_job_billing_answer(uuid)','_field_job_correction_result(uuid)',
+       'choose_field_job_billing(uuid,text,text,uuid,text,text,text,text)','preview_field_job_invoices(uuid)','get_field_job_usage(uuid)',
+       'field_job_billing_ready(uuid)','start_field_job_correction(uuid,text,text)','finish_field_job_correction(uuid,uuid,text)']) AS today(sig)
+       WHERE to_regprocedure('public.' || today.sig) = p.oid);
   IF v_names IS NOT NULL THEN
     RAISE EXCEPTION 'FIELD_BILLING_2_REVERSE: a later function uses this calculation: %. Reverse that migration first.', v_names;
   END IF;

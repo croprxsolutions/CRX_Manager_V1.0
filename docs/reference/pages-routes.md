@@ -88,7 +88,7 @@
 | `/field-invoices` | FieldInvoices | Admin/sales. Field-application invoices area (as-applied billing) with five tabs (`?tab=`): **Unbilled** (`unbilled`: applied-but-unbilled field work awaiting an invoice), **Drafts** (`drafts`: unposted field invoices), **Posted** (`posted`), **By Customer** (`customer`: combined Customer Invoice Summary of unposted chem sales + unposted field-app), **All Invoices** (`all`: the original all-status list with CSV/report actions) |
 | `/field-invoices/:id` | InvoiceDetail (`routeArea="field"`) | Admin/sales. Field-invoice detail: the generic invoice editor under the field-invoices permission (job-built quantity invoices and posted field invoices) |
 | `/split-billing/new` | FieldAppSplitInvoiceEditor | Per-line split-billing editor (flag-gated: per_line_split_billing_enabled; renders a not-enabled notice when OFF). Roles: admin/sales_rep. Added 2026-07-20 (inherited from main merge) |
-| `/split-billing/:id` | FieldAppSplitInvoiceEditor | Edit an existing per-line split-billing set (same flag gate) |
+| `/split-billing/:id` | FieldAppSplitInvoiceEditor | A saved split: read-only review, Post, and an admin-only Cancel draft while it is unposted (same flag gate and roles) |
 | `/field-invoices/unposted` | Redirect -> `/field-invoices?tab=drafts` | Admin/sales. Old bookmark |
 | `/field-invoices/posted` | Redirect -> `/field-invoices?tab=posted` | Admin/sales. Old bookmark |
 | `/field-invoices/summary` | Redirect -> `/field-invoices?tab=customer` | Admin/sales. Old bookmark |

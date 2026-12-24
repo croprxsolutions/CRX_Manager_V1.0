@@ -187,7 +187,7 @@ const FRONTEND_GUARDS: { file: string; pattern: RegExp; bug: string }[] = [
   },
   {
     file: 'src/pages/FieldAppSplitInvoiceEditor.tsx',
-    pattern: /activeLoadSetIdRef/,
+    pattern: /const load = \+\+activeLoadRef\.current;\s*const stale = \(\) => activeLoadRef\.current !== load;/,
     bug: 'Fable adversarial — fast open A-then-B race rendered stale draft (latest-load-wins guard)',
   },
   {

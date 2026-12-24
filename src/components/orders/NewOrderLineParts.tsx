@@ -2,6 +2,7 @@ import type { ReactNode } from 'react';
 import { AlertTriangle, RotateCcw, Trash2 } from 'lucide-react';
 import Input from '../ui/Input';
 import NumberBox from '../quotes/NumberBox';
+import { ProductOptionDetails } from '../products/ProductOptionPresentation';
 import { formatUSD } from '../../lib/money';
 import type { Product } from '../../types';
 
@@ -45,14 +46,17 @@ export interface NewOrderLinesProps {
 const BOX = 'w-full min-h-11 lg:min-h-10 px-3 py-2 text-sm text-nav-dark bg-white border rounded-lg placeholder:text-gray-500 focus:outline-none focus:ring-2 focus:ring-crx-green/20 focus:border-crx-green disabled:opacity-50 disabled:bg-gray-50';
 const ICON_BUTTON = 'inline-flex h-11 w-11 lg:h-10 lg:w-10 shrink-0 items-center justify-center rounded-lg transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-crx-green';
 
-/** "Manufacturer · 300 gal in stock": one line, the full maker in the title. */
+/** "Manufacturer · 300 gal in stock": one line, the full maker in the title; then the shared exact-SKU details. */
 export function ProductSubline({ item, product, stock }: { item: NewOrderLine; product: Product | undefined; stock: number | undefined }) {
   const maker = product?.manufacturer?.trim() ?? '';
   const stockText = stock === undefined ? '' : ` · ${stock.toLocaleString()}${item.unit_size ? ` ${item.unit_size}` : ''} in stock`;
   return (
-    <p className="min-w-0 truncate text-xs text-secondary" title={maker}>
-      {maker || 'No manufacturer'}{stockText}
-    </p>
+    <>
+      <p className="min-w-0 truncate text-xs text-secondary" title={maker}>
+        {maker || 'No manufacturer'}{stockText}
+      </p>
+      {product && <ProductOptionDetails product={product} />}
+    </>
   );
 }
 

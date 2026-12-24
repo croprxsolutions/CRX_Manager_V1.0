@@ -464,11 +464,16 @@ async function newCases(x) {
     // Applied again after its undo, then undone once more for the preview's own undo.
     const reapplied = errorOf(applyMine()); const readyNow = `${ready(nothing.J)}`; const undone = errorOf(runFile(MINE_REVERSE));
     same('B17', 'It can be applied again after its undo, and undone again', 'applied NOTHING_TO_BILL applied', `${reapplied} ${readyNow} ${undone}`);
+    same('B18', 'With staging\'s 20270502230000 and another branch\'s 20270503010000 in the ledger, this file applies and is undone all the same, and leaves their rows', 'applied applied, 2 rows',
+      `${reapplied} ${undone}, ${val(`SELECT count(*) FROM supabase_migrations.schema_migrations WHERE name IN (${EARLIER.map((name) => `'${name}'`).join(',')});`)} rows`);
   };
 }
 
-if (PASSES.includes('1')) { prepareDatabase(); await passOne(); }
-if (PASSES.includes('2')) { prepareDatabase(); await passTwo(); }
+// Staging's own migration with this file's first number, and one another branch holds: earlier than this file, so in nobody's way.
+const EARLIER = ['20270502230000_quote_price_lookup', '20270503010000_on_another_branch'];
+const freshDatabase = () => { prepareDatabase(); psql(EARLIER.map((name) => `INSERT INTO supabase_migrations.schema_migrations(version,name) VALUES ('${name.slice(0, 14)}','${name}');`).join(' ')); };
+if (PASSES.includes('1')) { freshDatabase(); await passOne(); }
+if (PASSES.includes('2')) { freshDatabase(); await passTwo(); }
 assert.ok(CASES.length > 0, 'no case ran');
 const failed = CASES.filter((c) => !c.pass);
 say(failed.length ? `PROOF_FAIL ${failed.length} of ${CASES.length}: ${failed.map((c) => c.number).join(', ')}` : `PROOF_PASS ${CASES.length} cases candidate_sha256=${MINE_HASH}`);

@@ -4772,7 +4772,10 @@ export interface FieldJobBilling {
   updated_at: string;
 }
 
-/** invoice_field_job: the set as first made; only each invoice's status is live (also on a retry). */
+/** Why a set cannot be posted now. Best effort: posting decides. MEMBER_VOIDED: it refuses a set with a voided invoice in it; send the rest back. */
+export type FieldJobPostBlocker = 'NOTHING_LIVE' | 'NOT_YOURS' | 'POSTED' | 'MEMBER_VOIDED' | 'PERIOD_CLOSED' | 'PAYER_INACTIVE';
+
+/** invoice_field_job: the set as first made; each invoice's status and whether it can be posted are live (also on a retry). */
 export interface FieldJobInvoicesMade {
   success: true;
   job_id: string;
@@ -4782,6 +4785,10 @@ export interface FieldJobInvoicesMade {
   /** False when a reason was typed but nothing was below cost. */
   reason_saved: boolean;
   sent_back: boolean;
+  /** Whose name the set is under: whoever made it. */
+  under_name: string | null;
+  can_post: boolean;
+  post_blocked_by: FieldJobPostBlocker | null;
   invoices: { invoice_id: string; invoice_number: string; customer_id: string; name: string; total_cents: number; status: InvoiceStatus | 'deleted' }[];
 }
 
@@ -4829,6 +4836,7 @@ export interface FieldJobInvoicesView {
   job_id: string;
   status: JobStatus;
   start_date: string | null;
+  /** Only for a job that is otherwise ready; what it still needs is in the preview. */
   blocked_by: 'NO_START_DATE' | 'BEFORE_START_DATE' | 'BLEND_TICKET_BILLED' | null;
   set: {
     invoice_group_id: string;
@@ -4836,10 +4844,9 @@ export interface FieldJobInvoicesView {
     billed_at: string;
     billed_by_name: string | null;
     billed_total_cents: number;
-    /** What group posting would answer now. MEMBER_VOIDED: it refuses a set with a voided invoice in it; send the rest back. */
     can_post: boolean;
-    post_blocked_by: 'NOT_YOURS' | 'POSTED' | 'MEMBER_VOIDED' | 'PERIOD_CLOSED' | null;
-    /** Payers no longer billed because their invoice was voided or deleted since. */
+    post_blocked_by: FieldJobPostBlocker | null;
+    /** Payers no longer billed because their invoice was voided or deleted since, with its last amount. */
     not_billed: { invoice_id: string; customer_id: string; name: string; billed_cents: number; status: 'voided' | 'cancelled' | 'deleted' }[];
     can_send_back: boolean;
     send_back_blocked_by: 'NOTHING_LIVE' | 'OTHER_SET' | 'NOT_YOURS' | 'POSTED' | 'HAS_MONEY' | 'COMMISSION_BATCHED' | null;

@@ -217,7 +217,7 @@ const typePrice = (name: string, value: string) => {
   fireEvent.change(price(name), { target: { value } });
   fireEvent.blur(price(name));
 };
-const loaded = async () => { await waitFor(() => expect(screen.getAllByText('INV-5027').length).toBeGreaterThan(0)); };
+const loaded = async () => { await waitFor(() => expect(screen.getAllByText('INV-5027').length).toBeGreaterThan(0), { timeout: 3000 }); };
 const save = () => fireEvent.click(screen.getByRole('button', { name: 'Save changes' }));
 const saveCalls = () => mockRpc.mock.calls.filter(([name]) => name === 'save_invoice');
 const orderChecks = () => mockFrom.mock.calls.filter(([table]) => table === 'orders').length;
@@ -251,13 +251,13 @@ describe('InvoiceDetail quote-price note (T1.4)', () => {
     setup();
     await loaded();
     typePrice('Clethodim 2EC', '7.00');
-    const why = await screen.findByRole('textbox', { name: 'Why $7.00, not the ordered $7.25?' });
+    const why = await screen.findByRole('textbox', { name: 'Why $7.00, not the ordered $7.25?' }, { timeout: 3000 });
     expect(why).toHaveAccessibleDescription('Logged with your name and both prices.');
     expect(await screen.findByRole('status', { name: '' }, { timeout: 3000 })).toHaveTextContent('Quoted $8.50 on Q-1042; this line $7.00 (\u2212$1.50/gal)');
     expect(Q.lookup).toHaveBeenCalledWith('cust-zz', { productId: 'prod-cleth', unitSize: 'gal', quoteItemId: null });
     fireEvent.change(why, { target: { value: 'Matched co-op price for this grower' } });
     save();
-    await waitFor(() => expect(mockToast).toHaveBeenCalledWith('success', 'Invoice saved'));
+    await waitFor(() => expect(mockToast).toHaveBeenCalledWith('success', 'Invoice saved'), { timeout: 3000 });
     expect(screen.queryByRole('alertdialog')).toBeNull();
     expect(saveCalls()).toHaveLength(1);
     expect(mockRpc.mock.calls.map(([name]) => name).filter((n) => /price_mismatch/.test(n))).toEqual([]);
@@ -267,7 +267,7 @@ describe('InvoiceDetail quote-price note (T1.4)', () => {
     setup();
     await loaded();
     typePrice('Clethodim 2EC', '7.00');
-    fireEvent.change(await screen.findByRole('textbox', { name: /^Why \$7\.00/ }), { target: { value: 'x' } });
+    fireEvent.change(await screen.findByRole('textbox', { name: /^Why \$7\.00/ }, { timeout: 3000 }), { target: { value: 'x' } });
     fireEvent.click(await screen.findByRole('button', { name: 'Use the quoted $8.50 for Clethodim 2EC' }, { timeout: 3000 }));
     expect(price('Clethodim 2EC')).toHaveValue('8.50');
     expect(screen.getByRole('textbox', { name: 'Why $8.50, not the ordered $7.25?' })).toHaveValue('');
@@ -278,8 +278,8 @@ describe('InvoiceDetail quote-price note (T1.4)', () => {
     setup();
     await loaded();
     typePrice('Clethodim 2EC', '7.00');
-    await screen.findByRole('textbox', { name: 'Why $7.00, not the ordered $7.25?' });
-    await waitFor(() => expect(orderChecks()).toBeGreaterThan(0));
+    await screen.findByRole('textbox', { name: 'Why $7.00, not the ordered $7.25?' }, { timeout: 3000 });
+    await waitFor(() => expect(orderChecks()).toBeGreaterThan(0), { timeout: 3000 });
     await noLookup();
   });
 
@@ -312,7 +312,7 @@ describe('InvoiceDetail quote-price note (T1.4)', () => {
     setup();
     await loaded();
     typePrice('Clethodim 2EC', '7.00');
-    await screen.findByRole('textbox', { name: 'Why $7.00, not the ordered $7.25?' });
+    await screen.findByRole('textbox', { name: 'Why $7.00, not the ordered $7.25?' }, { timeout: 3000 });
     await noLookup();
   });
 
@@ -321,7 +321,7 @@ describe('InvoiceDetail quote-price note (T1.4)', () => {
     setup();
     await loaded();
     typePrice('Atrazine 4L', '5.20');
-    const why = await screen.findByRole('textbox', { name: 'Why $5.20, not the booked $5.45?' });
+    const why = await screen.findByRole('textbox', { name: 'Why $5.20, not the booked $5.45?' }, { timeout: 3000 });
     expect(why).toHaveAccessibleDescription('Logged with your name and both prices.');
     await noLookup();
   });

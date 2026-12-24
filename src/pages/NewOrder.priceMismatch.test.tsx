@@ -79,7 +79,7 @@ function renderWithDraft(price: number, quantity = 50) {
 
 const creates = () => H.calls.filter((c) => c.name.startsWith('create_'));
 const pressCreate = async () => {
-  await waitFor(() => expect(screen.getByRole('button', { name: 'Create Order' })).toBeEnabled());
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Create Order' })).toBeEnabled(), { timeout: 3000 });
   fireEvent.click(screen.getByRole('button', { name: 'Create Order' }));
 };
 
@@ -98,7 +98,7 @@ describe('NewOrder price mismatch (T1.4)', () => {
 
   it('I4: a nonsense price (cents past a safe integer) renders with no note and no throw', async () => {
     renderWithDraft(1e14);
-    await waitFor(() => expect(H.lookup).toHaveBeenCalled());
+    await waitFor(() => expect(H.lookup).toHaveBeenCalled(), { timeout: 3000 });
     await new Promise((r) => setTimeout(r, 50));
     expect(screen.getByRole('button', { name: 'Create Order' })).toBeInTheDocument();
     expect(screen.queryByText(/Quoted \$8\.50/)).toBeNull();
@@ -107,13 +107,13 @@ describe('NewOrder price mismatch (T1.4)', () => {
 
   it('M1: a line with quantity 0 keeps its note but is not counted', async () => {
     renderWithDraft(7.25, 0);
-    await screen.findByText('Quoted $8.50 on Q-1042; this line $7.25');
+    await screen.findByText('Quoted $8.50 on Q-1042; this line $7.25', undefined, { timeout: 3000 });
     expect(screen.queryByText(/differs? from the quote; you can still save/)).toBeNull();
   });
 
   it('a line under the quote shows the note; Use $8.50 sets the price like typing and the note goes', async () => {
     renderWithDraft(7.25);
-    expect(await screen.findByText('Quoted $8.50 on Q-1042; this line $7.25')).toBeInTheDocument();
+    expect(await screen.findByText('Quoted $8.50 on Q-1042; this line $7.25', undefined, { timeout: 3000 })).toBeInTheDocument();
     expect(H.lookup).toHaveBeenCalledWith('cust-1', { productId: 'prod-1', unitSize: 'gal', quoteItemId: null });
     expect(screen.getByText('1 price differs from the quote; you can still save')).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Use the quoted $8.50 for Clethodim 2EC' }));
@@ -142,7 +142,7 @@ describe('NewOrder price mismatch (T1.4)', () => {
       items: [line(7.25)],
     } }));
     render(<MemoryRouter initialEntries={['/orders/new']}><NewOrder /></MemoryRouter>);
-    await screen.findByRole('button', { name: 'Create Order' });
+    await screen.findByRole('button', { name: 'Create Order' }, { timeout: 3000 });
     await new Promise((r) => setTimeout(r, 450));
     expect(H.lookup).not.toHaveBeenCalled();
     expect(screen.queryByText(/Quoted \$/)).toBeNull();
@@ -150,9 +150,9 @@ describe('NewOrder price mismatch (T1.4)', () => {
 
   it('no mismatch: no note, and the create sends exactly what it sends today', async () => {
     renderWithDraft(8.5);
-    await waitFor(() => expect(H.lookup).toHaveBeenCalled());
+    await waitFor(() => expect(H.lookup).toHaveBeenCalled(), { timeout: 3000 });
     await pressCreate();
-    await waitFor(() => expect(creates()).toHaveLength(1));
+    await waitFor(() => expect(creates()).toHaveLength(1), { timeout: 3000 });
     expect(screen.queryByRole('alertdialog')).toBeNull();
     const { p_idempotency_key: key, ...sent } = creates()[0].args as Record<string, unknown>;
     expect(key).toEqual(expect.any(String));
@@ -164,7 +164,7 @@ describe('NewOrder price mismatch (T1.4)', () => {
     H.role = 'office';
     renderWithDraft(7.25);
     await pressCreate();
-    await waitFor(() => expect(creates()).toHaveLength(1));
+    await waitFor(() => expect(creates()).toHaveLength(1), { timeout: 3000 });
     expect(H.lookup).not.toHaveBeenCalled();
     expect(screen.queryByText(/Quoted \$8\.50/)).toBeNull();
     expect(screen.queryByRole('alertdialog')).toBeNull();

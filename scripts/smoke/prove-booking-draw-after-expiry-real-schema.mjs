@@ -6,10 +6,13 @@
 // Round 4 (Sol r3): extra at today's price is billed at the price the rep saw or refused; an accepted quote is not
 // checked (Convert is checked where it accepts the quote); a last sent version that cannot tell its lines apart is
 // not a match; a passed picked expiry date is named in each refusal; the rollback pins what it drops.
+// Round 6 (pre-staging security review): the order check waits for a quote save in progress; the send check also
+// holds where a version is written.
 // Real PostgreSQL, synthetic data only: node scripts/smoke/prove-booking-draw-after-expiry-real-schema.mjs
 // While writing cases: UNDO_PATHS_CONTAINER=<name> UNDO_PATHS_REUSE=1 keeps the database (a passing run leaves it
 // rolled back, so it can be run again; remove it yourself by name). DAE_ALL=1 runs every round-3 case and lists the failures.
 import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 
@@ -159,6 +162,14 @@ function saveLines(q, extra) {
   must(rpc(REP, `public.save_quote('${q}', ${lit(b.quote)}, ${lit(b.sections)}, '${REP}', '${key('save')}')`), 'save the lines');
 }
 const failures = [];
+/** step() for a case that runs two sessions at once. */
+async function stepAsync(name, fn) {
+  try { await fn(); console.log(`[dae] ${name}`); } catch (e) {
+    if (process.env.DAE_ALL !== '1') throw e;
+    failures.push(name);
+    console.log(`[dae] FAIL ${name}\n      ${String(e.message).split(/\r?\n/).filter(Boolean).slice(0, 8).join('\n      ')}`);
+  }
+}
 /** One named round-3 case. */
 function step(name, fn) {
   try { fn(); console.log(`[dae] ${name}`); } catch (e) {
@@ -701,6 +712,55 @@ try {
     const shown = directInsert(q, 'private-unsent-rep', REP);
     assert.match(`${shown.stdout}${shown.stderr}`, /QUOTE_RESEND_REQUIRED: This quote's prices ended .* and \[DAE [^\]]+\] Product's price was changed after it was last sent\. Send the quote again, then try again\./);
     assert.equal(customerOrders(q), '0', 'no order from any of them');
+    setToday(12);
+  });
+
+  // ---- ROUND 6 (pre-staging security review).
+  await stepAsync('H1: a direct order insert started during a quote save waits for it and is checked against the saved price', async () => {
+    // H1: session 1 is a quote save in progress (it holds the quote FOR UPDATE, as save_quote does first, and
+    // changes the line's price); session 2's direct order insert starts while it is open. The insert waits for
+    // the save and is then checked against the saved price.
+    setToday(12);
+    const q = book('h1', 10, `${TODAY} - 1`);
+    // One -c string, no stdin: this process is blocked in session 2 while session 1 runs.
+    const s1 = spawn('docker', ['exec', NAME, 'psql', '-U', 'postgres', '-d', 'postgres', '-X', '-q', '-v', 'ON_ERROR_STOP=1', '-c',
+      `BEGIN;
+      SELECT 1 FROM public.quotes WHERE id = '${q}' FOR UPDATE;
+      SET LOCAL session_replication_role = replica;
+      UPDATE public.quote_items SET price_per_unit = 15, price_override = 15, total_price = 15 * total_units_needed WHERE quote_id = '${q}';
+      SELECT pg_sleep(4) /* dae-h1-hold */;
+      COMMIT;`], { cwd: ROOT, stdio: ['ignore', 'pipe', 'pipe'] });
+    let s1out = '';
+    s1.stdout.on('data', (d) => { s1out += d; });
+    s1.stderr.on('data', (d) => { s1out += d; });
+    const s1done = new Promise((resolve) => s1.on('close', resolve));
+    const held = () => scalar(`SELECT count(*) FROM pg_stat_activity
+      WHERE query LIKE '%dae-h1-hold%' AND state = 'active' AND pid <> pg_backend_pid();`) === '1';
+    for (let i = 0; i < 100 && !held(); i += 1) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 100);
+    assert.ok(held(), `session 1 holds the quote\n${s1out}`);
+    const started = Date.now();
+    const r = directInsert(q, 'h1', REP);
+    const waited = Date.now() - started;
+    assert.equal(await s1done, 0, `session 1's save committed\n${s1out}`);
+    assert.ok(waited >= 1000, `session 2 waited for session 1 (${waited} ms)`);
+    assert.notEqual(r.status, 0, `the insert that waited is checked against the saved price\n${r.stdout}${r.stderr}`);
+    assert.match(`${r.stdout}${r.stderr}`, /QUOTE_RESEND_REQUIRED: This quote's prices ended .* \[DAE [^\]]+\] Product is now \$12 \(quoted \$15\)\./);
+    assert.equal(customerOrders(q), '0', 'no order');
+  });
+  step('H2: the version writer called as service_role for a signed-in rep meets the send check', () => {
+    setToday(12);
+    const q = book('h2', 10, `${TODAY} - 1`);
+    const write = () => psql(`BEGIN; ${claims(REP)} SET LOCAL ROLE service_role;
+      SELECT public._create_quote_version_owner_impl('${q}', '${REP}', 'presented', NULL);
+      ROLLBACK;`, { allowFailure: true });
+    const ok = write();
+    assert.equal(ok.status, 0, `prices unmoved: the writer records a version\n${ok.stdout}${ok.stderr}`);
+    setToday(15);
+    const r = write();
+    assert.notEqual(r.status, 0, `a moved catalog price is refused at the write\n${r.stdout}${r.stderr}`);
+    assert.match(`${r.stdout}${r.stderr}`,
+      /QUOTE_UPDATE_PRICES_REQUIRED: This quote's prices ended .* \[DAE [^\]]+\] Product is now \$15 \(quoted \$12\)\. Choose "Use today's prices", save, then send the quote\./);
+    assert.equal(scalar(`SELECT count(*) FROM public.quote_versions WHERE quote_id = '${q}';`), '1', 'only the first send is recorded');
     setToday(12);
   });
 

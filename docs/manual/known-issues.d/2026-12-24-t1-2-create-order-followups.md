@@ -1,6 +1,6 @@
 ## 2026-12-24 — Create order from a booking: follow-ups after T1.2 (job-locked pass after expiry, refusal detail, picker timing, rollback)
 
-**Severity:** MED (items 1-8, 10-13, 15, 19 and 20); HIGH, in place before this change (item 9, its own file); LOW (items 14, 16-18, 21 and 22). **Area:** Quotes, bookings, Create order, Quotes list. **Status:** OPEN.
+**Severity:** MED (items 1-8, 10-13, 15 and 19); HIGH, in place before this change (item 9, its own file); LOW (items 14, 16-18, 20 and 21). **Area:** Quotes, bookings, Create order, Quotes list. **Status:** OPEN.
 **Owner:** unassigned (items 1, 2, 3, 4, 8 and 9 need a business rule). **Tracked:** T1.2 (Track 1 quote to order), outside review rounds 3-5 (round 4 found no HIGH in the change on `2067c1ff4`, round 5 none in the later fix on `cb73b5c25`; every item below is a named deferral).
 
 What is billed on an order made from a booking is what was saved and sent on the quote, and extra quantity at
@@ -75,13 +75,10 @@ saved, as before T1.2; and item 9. The other items are about work being blocked,
 
 ### From round 5 (the refusal detail fix)
 
-19. **MED — The reduced refusal should decide what to show once.** For a login that cannot read the quote, the
-    after-expiry check reads the quote more than once. In a rare overlap with another save the fuller message could
-    still be returned. The fix is one read and one decision.
-20. **MED, in place before the fix — The plain refusal still says the quote is waiting for a re-send.** A login that
+19. **MED, in place before the fix — The plain refusal still says the quote is waiting for a re-send.** A login that
     cannot read the quote learns that much from being refused by this rule.
-21. **LOW — "No login" is recognised by a missing user id.** It should be recognised by the caller's role. Every
+20. **LOW — "No login" is recognised by a missing user id.** It should be recognised by the caller's role. Every
     normal login carries a user id.
-22. **LOW — The committed proof covers driver, applicator, admin and sales rep.** Office, inactive staff and a login
+21. **LOW — The committed proof covers driver, applicator, admin and sales rep.** Office, inactive staff and a login
     with no profile were run by a separate reader on its own database (all got the plain sentence); they are not in
     the committed proof yet.

@@ -56,6 +56,8 @@
 - The after-expiry refusal on an order names the product, its prices and the expiry date only for people who can
   read the quote (admins and sales reps); anyone else gets the same refusal with "This quote has expired and its
   prices must be re-sent. Ask the office."
+- An order linked to a quote waits for a save of that quote in progress and is checked against what was saved, and
+  every way of recording a sent version now meets the "update to today's prices first" rule, not only the Send button.
 - Rolling back: roll the app back before the database (the new screen needs the new database functions). The
   rollback script refuses unless every function and trigger it removes is the one this migration made.
 - Migration `20270503010000_booking_draw_price_after_expiry`; proof `prove-booking-draw-after-expiry-real-schema.mjs`.

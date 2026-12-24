@@ -33,6 +33,8 @@ vi.mock('../lib/db', async (importOriginal) => {
   return {
     ...actual,
     supabase: { from: mockFrom, rpc: mockRpc, storage: { from: vi.fn() } },
+    // Left real, the loader worksheet panel's reads went to the network and could end in another test.
+    supabaseUntyped: { from: mockFrom, rpc: mockRpc, storage: { from: vi.fn() } },
   };
 });
 vi.mock('../lib/jobSourcedFrom', async (importOriginal) => {

@@ -192,11 +192,22 @@ replaced, unassigned acres without fields, test cleanup. Answered: the API retur
 decimals. Accepted: the Start instant above.
 
 Opus review of the date box (2 HIGH, 4 MED, 8 LOW; the first two and most others reproduced). Fixed: a kept form missed the
-real start, a two-digit year, half-typed dates, Clear entries, weather on a moved date, a slow clock, two messages. Known: the
-draft invoice's application date is the job date, as before (#4681); a job started, stopped, then reopened on another
+real start, a two-digit year, half-typed dates, Clear entries, weather on a moved date, a slow clock, two messages. Known: a job started, stopped, then reopened on another
 computer suggests the start day, with a note naming the job date.
 
 Sol round 5 (2 HIGH, 6 MED, 1 LOW). Fixed: today's weather left behind after one reading was corrected, a late lookup over
 typed readings, the contradictory lost-reply message, a Start refused because the job was finished or cancelled, the job-date
-note. Open, Mason's call: the draft invoice and its harvest check use the job date, not the date sprayed. Follow-ups (#4681):
+note. Follow-ups (#4681):
 a pass date edited in the instant before filing, a zero-acre field on someone else's booking, very long decimals.
+
+**Dates after completion (Mason, 2026-12-23: "Date sprayed").**
+- Job page: the harvest warning counts from the later of the planned day and the day the record is filed under; the grower's
+  post-notice states the day it is filed under. This is the harvest check office users reach: an invoice made from a job opens
+  on `InvoiceDetail`, which has none, and `FieldApplicationInvoice` sends such an invoice there.
+- Invoice: migration `20270502210000_field_invoice_date_sprayed.sql`, one trigger on `invoices`. A draft or unposted
+  field-application invoice with a source job stores the completion record's date, for Transfer to Invoice and the split save
+  alike. No screen or PDF prints it today. Amounts, due dates, seasons and posted invoices are unchanged, nothing is
+  backfilled, and the split save still decides whether a quote price is valid by the planned day.
+- The screen works before and after the apply. Proof: `prove-field-invoice-date-sprayed-real-schema.mjs`.
+- Follow-ups (#4681): the proof email's own date (`get_job_proof_data`), printed job papers that show the planned day, jobs
+  sprayed over several days, and the date for field-work (batch) jobs once they can be billed.

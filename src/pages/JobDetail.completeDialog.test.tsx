@@ -723,4 +723,45 @@ describe('JobDetail — acres sprayed on Complete Job (#3269)', () => {
     expect(calls('complete_job')).toHaveLength(0);
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
   });
+
+  describe('after completion, planned the 1st', () => {
+    const finished = (start: string | null) => makeJob({
+      job_date: '2026-08-01', status: 'completed', updated_at: 't9', total_acres: 80, job_fields: [acresField('f1', 'North', 80)],
+      applied_info: start ? { actual_start_time: start } : null,
+      job_chemicals: [{ id: 'c1', product_id: 'p1', quantity: 20, unit: 'Gal', rate_per_acre: 32, rate_unit: 'fl oz', phi_days: 14, sort_order: 0, product: { id: 'p1', product_name: 'Fourteen day product' } }],
+    });
+    const show = async (start: string | null) => {
+      who.role = 'sales_rep'; // an admin's cost columns are a second read this file does not serve
+      dbStatus = 'completed';
+      serveJob(finished(start));
+      const serve = mockFrom.getMockImplementation()!;
+      mockFrom.mockImplementation((table: string) => (table === 'field_crop_history'
+        ? buildChain({ data: [{ harvest_date: '2026-08-15' }], error: null }) : serve(table)));
+      mountAt('/jobs/job-x');
+      await screen.findByRole('heading', { name: 'J-0001' });
+      await waitFor(() => expect(mockFrom.mock.calls.some(([table]) => table === 'field_crop_history')).toBe(true));
+      await act(async () => {});
+    };
+
+    it.each([
+      // 14 days from the 1st clears a harvest on the 15th; from the 3rd it does not.
+      ['the day sprayed', '2026-08-03T15:00:00Z', true],
+      ['the planned day when no start was kept', null, false],
+      ['the planned day when the job was started before it', '2026-07-30T15:00:00Z', false],
+    ])('the harvest warning counts from %s', async (_name, start, warns) => {
+      await show(start);
+      if (warns) expect(await screen.findByText(/Harvest 2026-08-15 is inside the 14-day PHI window/)).toBeInTheDocument();
+      else expect(screen.queryByText(/inside the 14-day PHI window/)).toBeNull();
+    });
+
+    it("the grower's notice names the day sprayed", async () => {
+      await show('2026-08-03T15:00:00Z');
+      await act(async () => { fireEvent.click(await screen.findByRole('button', { name: /Post-Notification/ })); });
+      const confirm = await screen.findByRole('alertdialog');
+      await act(async () => { fireEvent.click(within(confirm).getAllByRole('button').at(-1)!); });
+      await waitFor(() => expect(calls('record_job_post_notifications')).toHaveLength(1));
+      expect(JSON.stringify(calls('record_job_post_notifications')[0][1])).toContain('2026-08-03');
+      expect(JSON.stringify(calls('record_job_post_notifications')[0][1])).not.toContain('2026-08-01');
+    });
+  });
 });

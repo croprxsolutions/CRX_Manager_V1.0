@@ -129,6 +129,9 @@ async function invoiceTotals(page: Page, c: Case) {
   const response = await reply;
   expect(response.status(), await response.text()).toBe(200);
   await expect(page).toHaveURL(/invoice/, { timeout: 20_000 });
+  // Every grower's draft carries the day sprayed (the spray record's), not the planned day.
+  expect(localSql(`SELECT count(*) FROM public.invoices i WHERE i.job_id = '${c.job}' AND i.application_date IS DISTINCT FROM
+    (SELECT ar.application_date FROM public.application_records ar WHERE ar.source_type = 'job' AND ar.source_id = '${c.job}');`)).toBe('0');
   return JSON.parse(localSql(`SELECT jsonb_object_agg(cu.farm_name, i.total_amount_cents) FROM public.invoices i
     JOIN public.customers cu ON cu.id = i.customer_id WHERE i.job_id = '${c.job}' AND i.deleted_at IS NULL;`));
 }

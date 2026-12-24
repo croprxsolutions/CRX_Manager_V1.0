@@ -1,0 +1,6 @@
+## 2026-12-23 — A field invoice made from a job uses the date sprayed
+
+**Decision (Mason, 2026-12-23):** "Date sprayed", chosen on a card. The question he answered: a job planned for June 1 but sprayed June 3 has a spray record that says June 3 while the draft invoice says June 1, and the invoice's harvest check counts from June 1; which date should the invoice use? The other choice was to leave the planned date.
+**Why:** the invoice and the spray record must agree, and a harvest check that counts from the planned day can miss a harvest that is too soon.
+**Correction to the question:** it said the invoice's harvest check counts from the invoice date. Invoices made from a job open on a page with no harvest check; the check people see is on the job page, and it used the planned day. The same rule is applied there and in the grower's notice.
+**What this forbids/implies:** after a job is completed, its draft invoice, the job page's harvest warning and the grower's notice use the date sprayed; the harvest warning never counts from earlier than the planned day. The invoice rule is in the database (`20270502210000_field_invoice_date_sprayed.sql`). The invoice date used for billing, due dates and seasons is a different date and does not change. Invoices already made are not backfilled.

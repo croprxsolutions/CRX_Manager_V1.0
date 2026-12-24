@@ -1994,6 +1994,16 @@
         "regression"
       ]
     },
+    "field_invoice_date_sprayed": {
+      "chain": "smoke-field-invoice-date-sprayed.sql",
+      "container_prover": "prove-field-invoice-date-sprayed-real-schema.mjs",
+      "description": "Migration 20270502210000 (#3269): a draft or unposted field-application invoice with a source job stores the date on that job's completion record (the day sprayed) as its application_date, on insert and when the planned date is written again, as the split save does; an unrelated update moves nothing; the record that kept sprayed acres wins; a job without a completion record, an invoice without a job and another invoice type keep the date sent. The container prover adds the red run before the apply, the autocommit and changed-body refusals, a refused second apply and the reverse script. Terminal rollback.",
+      "covers": ["_field_invoice_date_sprayed_20270502"],
+      "area": [
+        "billing",
+        "regression"
+      ]
+    },
     "print_manufacturer_setting_readable": {
       "chain": "smoke-print-manufacturer-setting-readable.sql",
       "container_prover": "prove-print-manufacturer-setting-readable-real-schema.mjs",

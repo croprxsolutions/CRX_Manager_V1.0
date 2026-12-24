@@ -261,6 +261,7 @@ interface JobDbRow {
     humidity?: number | null;
     actual_gallons_applied?: number | null;
     notes?: string | null;
+    actual_start_time?: string | null;
   }> | {
     wind_speed?: number | null;
     wind_direction?: string | null;
@@ -268,6 +269,7 @@ interface JobDbRow {
     humidity?: number | null;
     actual_gallons_applied?: number | null;
     notes?: string | null;
+    actual_start_time?: string | null;
   } | null;
   quote_id?: string | null;
   quote_section_id?: string | null;
@@ -997,6 +999,10 @@ export default function JobDetail() {
     return null;
   };
   const [jobDate, setJobDate] = useState(todayInBusinessTz);
+  // The day the spray record is filed under (the start's day, Central); jobDate is only the day it was planned for.
+  const [sprayedDay, setSprayedDay] = useState<string | null>(null);
+  // Never earlier than the planned day: a job sprayed over several days is filed under its first.
+  const harvestWaitFrom = sprayedDay && sprayedDay > jobDate ? sprayedDay : jobDate;
   const [scheduledTime, setScheduledTime] = useState('');
   const [applicatorId, setApplicatorId] = useState('');
   // Scheduling fields (Locations tab)
@@ -1378,7 +1384,7 @@ export default function JobDetail() {
       const recorded = renderPostNotification(template, {
         customer: primaryFarm,
         jobNumber,
-        jobDate,
+        jobDate: sprayedDay ?? jobDate,
       });
 
       // 1) Record the per-recipient log (admin/sales only; resolves recipients).
@@ -1425,7 +1431,7 @@ export default function JobDetail() {
           const rendered = renderPostNotification(template, {
             customer: r.farm_name ?? primaryFarm,
             jobNumber,
-            jobDate,
+            jobDate: sprayedDay ?? jobDate,
           });
           const payload = buildPostNotificationEmailPayload({
             customerEmail: r.email,
@@ -2439,12 +2445,12 @@ export default function JobDetail() {
     for (const [i, c] of chemRows.entries()) {
       if (!c.product_id) continue;
       if (chemRateComparisons[i].status === 'over') overRateProducts.push(c.product_name || allProducts.find((p) => p.id === c.product_id)?.product_name || 'Unnamed product');
-      if (phiHarvestWarning(parseFloat(c.phi_days) || null, jobEarliestHarvestDate, jobDate).status === 'inside_window') {
+      if (phiHarvestWarning(parseFloat(c.phi_days) || null, jobEarliestHarvestDate, harvestWaitFrom).status === 'inside_window') {
         phiHarvestWarnCount += 1;
       }
     }
     return { overRateCount: overRateProducts.length, overRateProducts, phiHarvestWarnCount };
-  }, [chemRows, allProducts, chemRateComparisons, jobEarliestHarvestDate, jobDate]);
+  }, [chemRows, allProducts, chemRateComparisons, jobEarliestHarvestDate, harvestWaitFrom]);
 
   const carrierDefaultBlocksSave = VEHICLE_CARRIER_DEFAULT_DB_READY
     && (serviceRigFill !== null
@@ -3025,6 +3031,7 @@ export default function JobDetail() {
     setChemRows(structuredClone(savedChemRowsRef.current));
 
     const aiData = Array.isArray(j.applied_info) ? j.applied_info[0] : j.applied_info;
+    setSprayedDay(aiData?.actual_start_time ? todayInBusinessTz(new Date(aiData.actual_start_time)) : null);
     if (aiData) {
       setAppliedInfo({
         wind_speed: aiData.wind_speed?.toString() || '',
@@ -5875,7 +5882,7 @@ export default function JobDetail() {
                     {(() => {
                       if (!c.product_id) return null;
                       const cmp = chemRateComparisons[i];
-                      const phi = phiHarvestWarning(parseFloat(c.phi_days) || null, jobEarliestHarvestDate, jobDate);
+                      const phi = phiHarvestWarning(parseFloat(c.phi_days) || null, jobEarliestHarvestDate, harvestWaitFrom);
                       if (cmp.status === 'no_rate' && phi.status !== 'inside_window') return null;
                       return (
                         <div className="flex flex-wrap items-center gap-2 text-xs pt-1">

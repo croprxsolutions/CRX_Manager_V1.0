@@ -1,7 +1,7 @@
 ## 2026-12-24 — A quote is recorded as sent before its email reaches the grower
 
 **Severity:** HIGH. **Area:** Quotes (Email to grower), bookings, Create order. **Status:** OPEN.
-**Owner:** unassigned (needs a business rule: what counts as "sent"). **Tracked:** T1.2 (Track 2 December close), outside review round 3, finding 1.
+**Owner:** unassigned (needs a business rule: what counts as "sent"). **Tracked:** T1.2 (Track 1 quote to order), outside review round 3, finding 1.
 
 Email to grower works in this order: the quote's new version is recorded and the quote becomes Sent with a new
 expiry date; then the PDF is built; then the email goes out. If the PDF or the email fails, the first step stays:

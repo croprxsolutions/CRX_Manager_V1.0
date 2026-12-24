@@ -10,6 +10,7 @@ const H = vi.hoisted(() => {
     { id: 'p-gly', product_name: 'Glyphosate 5.5', manufacturer: 'ZZ Maker (fake)', unit_size: 'gal', current_cost: 3.2, tier1_price: 4.25, tier2_price: null, tier3_price: null, category: 'Herbicide', sku: 'HERB-GLY' },
     { id: 'p-atr', product_name: 'Atrazine 4L', manufacturer: 'ZZ Maker (fake)', unit_size: 'gal', current_cost: 4.05, tier1_price: 5.45, tier2_price: null, tier3_price: null, category: 'Herbicide', sku: 'HERB-ATR' },
   ];
+  const customer = { id: 'cust-1', name: 'ZZ Test Farms (fake)', farm_name: 'ZZ Test Farms (fake)', assigned_tier: 1, assigned_sales_rep: null };
   function builder(rows: unknown): unknown {
     const result = { data: rows, error: null, count: Array.isArray(rows) ? rows.length : 1 };
     const proxy: unknown = new Proxy(function () {}, {
@@ -24,10 +25,11 @@ const H = vi.hoisted(() => {
   }
   return {
     supabase: {
-      from: (table: string) => builder(table === 'products' ? products : []),
+      from: (table: string) => builder(table === 'products' ? products : table === 'customers' ? [customer] : []),
       rpc: () => builder([]),
     },
     toast: vi.fn(),
+    bookings: [] as unknown[],
   };
 });
 
@@ -46,16 +48,16 @@ vi.mock('../components/ui/Toast', () => ({ useToast: () => ({ toast: H.toast }) 
 vi.mock('../lib/sentry', () => ({ Sentry: { captureException: vi.fn(), addBreadcrumb: vi.fn() } }));
 vi.mock('../lib/openBookings', async (importOriginal) => ({
   ...(await importOriginal<Record<string, unknown>>()),
-  fetchOpenBookings: () => Promise.resolve([]),
+  fetchOpenBookings: () => Promise.resolve(H.bookings),
 }));
 vi.mock('../lib/productUseTimings', () => ({ listProductUseTimingOptions: () => Promise.resolve([]) }));
 vi.mock('../lib/productParents', () => ({ useProductParents: () => ({ index: new Map() }) }));
 vi.mock('../components/products/CostAgeDot', () => ({ CostAgeDot: () => null }));
 
-function renderPage(draftItems?: unknown[]) {
+function renderPage(draftItems?: unknown[], customerId = '') {
   if (draftItems) {
     localStorage.setItem('crx_form_draft_new-order', JSON.stringify({ savedAt: Date.now(), data: {
-      customerId: '', orderName: '', orderDate: '2026-12-23', customerPoNumber: '', notes: '', priceLater: false, items: draftItems,
+      customerId, orderName: '', orderDate: '2026-12-23', customerPoNumber: '', notes: '', priceLater: false, items: draftItems,
     } }));
   }
   return render(<MemoryRouter initialEntries={['/orders/new']}><NewOrder /></MemoryRouter>);
@@ -76,6 +78,7 @@ const quantities = () => screen.queryAllByRole('spinbutton', { name: 'Quantity' 
 describe('NewOrder picker (T1.6)', () => {
   beforeEach(() => {
     H.toast.mockReset();
+    H.bookings = [];
     localStorage.clear();
     sessionStorage.clear();
     globalThis.indexedDB = new IDBFactory();
@@ -150,5 +153,31 @@ describe('NewOrder picker (T1.6)', () => {
     expect(screen.getByRole('spinbutton', { name: 'Price per unit' })).toHaveValue(4.25);
     expect(screen.getByDisplayValue('gal')).toBeInTheDocument();
     expect(screen.getByDisplayValue('3.2')).toBeInTheDocument();
+  });
+
+  it('booking: row tags read On booking then On order; the line gets the blue notice tied to its Qty and Price', async () => {
+    H.bookings = [{ id: 'quote-1', quote_number: 'Q-1042', status: 'sent', product_ids: ['p-gly'] }];
+    const glyLine = { ...atrazineLine, _key: 'k2', product_id: 'p-gly', product_name: 'Glyphosate 5.5', price_per_unit: 4.25 };
+    renderPage([atrazineLine, glyLine], 'cust-1');
+    const note = await screen.findByText(/This product is on booking/);
+    const notice = note.closest('[id]')!;
+    expect(notice.id).toMatch(/^order-line-notice-/);
+    expect(screen.getByRole('button', { name: 'Draw Glyphosate 5.5 from booking Q-1042 (opens in a new tab)' })).toBeInTheDocument();
+    expect(screen.getAllByText(/This product is on booking/)).toHaveLength(1);
+    expect(quantities()[1]).toHaveAttribute('aria-describedby', notice.id);
+    expect(screen.getAllByRole('spinbutton', { name: 'Price per unit' })[1]).toHaveAttribute('aria-describedby', notice.id);
+    expect(quantities()[0]).not.toHaveAttribute('aria-describedby');
+
+    const dialog = await openPicker();
+    const tags = within(within(dialog).getByRole('button', { name: /^Glyphosate 5\.5/ })).getAllByText(/^On /).map((t) => t.textContent);
+    expect(tags).toEqual(['On booking Q-1042', 'On order · line 2']);
+    expect(within(dialog).getByRole('button', { name: /^Atrazine 4L/ })).not.toHaveTextContent('On booking');
+  });
+
+  it('the customer banner keeps its same-tab Draw from booking button', async () => {
+    H.bookings = [{ id: 'quote-1', quote_number: 'Q-1042', status: 'sent', product_ids: [] }];
+    renderPage([atrazineLine], 'cust-1');
+    expect(await screen.findByRole('button', { name: 'Draw from booking Q-1042' })).toBeInTheDocument();
+    expect(screen.queryByText(/This product is on booking/)).toBeNull();
   });
 });

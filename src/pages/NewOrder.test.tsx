@@ -60,7 +60,7 @@ vi.mock('../lib/orderSalesRep', async (importOriginal) => {
 });
 vi.mock('../hooks/useIsPhone', () => ({ useIsPhone: () => H.isPhone }));
 vi.mock('../lib/openBookings', () => ({
-  fetchOpenBookings: () => Promise.resolve([{ id: 'booking-9', quote_number: 'Q-9', status: 'sent' }]),
+  fetchOpenBookings: () => Promise.resolve([{ id: 'booking-9', quote_number: 'Q-9', status: 'sent', product_ids: [] }]),
 }));
 vi.mock('react-router-dom', async (importOriginal) => ({
   ...(await importOriginal<Record<string, unknown>>()),

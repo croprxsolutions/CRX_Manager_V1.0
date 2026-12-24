@@ -2,7 +2,8 @@ import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 're
 import { AlertTriangle, Info } from 'lucide-react';
 import { formatCents } from '../../lib/money';
 import { compareToQuote, quotePriceNote, type QuotePriceForLine } from '../../lib/quotePriceMismatch';
-import { signedPerUnit } from '../../lib/quotePriceScreens';
+import { quoteNoteKind, signedPerUnit } from '../../lib/quotePriceScreens';
+import { DrawButton } from '../orders/BookingLineNotice';
 
 interface Props {
   /** The lookup's answer; undefined while it loads or after it failed (no note then). */
@@ -24,6 +25,8 @@ interface Props {
   className?: string;
   /** While the page saves: the button is off so the price cannot change mid-save. */
   disabled?: boolean;
+  /** T1.6 (New Order): the quote is the line's open booking; "Draw from Q-… ↗" comes first and the wording says booking. */
+  onDraw?: () => void;
 }
 
 const CHANGED = 'The quote changed. Check the new price.';
@@ -35,7 +38,7 @@ const FAILED = "Couldn't check the quote. Try again.";
  * lookup again and applies the price only when the fresh answer still quotes exactly that price (R74): the note may
  * be an answer from earlier, the price applied never is.
  */
-export default function QuotePriceNote({ quote, chargedCents, productName, lineKey, recheck, onUse, className = '', disabled = false }: Props) {
+export default function QuotePriceNote({ quote, chargedCents, productName, lineKey, recheck, onUse, className = '', disabled = false, onDraw }: Props) {
   const [busy, setBusy] = useState(false);
   // The message belongs to the price it was shown for: a new price on the line clears it.
   const [message, setMessage] = useState<{ text: string; forCents: number | null; forKey: string } | null>(null);
@@ -71,17 +74,16 @@ export default function QuotePriceNote({ quote, chargedCents, productName, lineK
   }
 
   let note: ReactNode = null;
-  if (quote && chargedCents !== null && !quote.comparable) {
-    // Only a quote in another unit says so; two prices for the line's unit (conflicting_prices) shows nothing.
-    if (quote.not_comparable_reason === 'different_unit') {
-      note = (
-        <p role="status" className={`${className} flex items-start gap-2 rounded-lg border border-gray-200 bg-gray-50 px-3 py-2 text-[13px] text-secondary`}>
-          <Info className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
-          Quoted {formatCents(quote.price_cents)} per {quote.unit_size} on {quote.quote_number}; different unit, not compared.
-        </p>
-      );
-    }
-  } else if (quote && chargedCents !== null) {
+  // quoteNoteKind is the one rule for which note shows (T1.6 reads it too, so a line never gets two notices).
+  const kind = quoteNoteKind(quote, chargedCents);
+  if (quote && kind === 'grey') {
+    note = (
+      <p role="status" className={`${className} flex items-start gap-2 rounded-lg border border-gray-200 bg-gray-50 px-3 py-2 text-[13px] text-secondary`}>
+        <Info className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+        Quoted {formatCents(quote.price_cents)} per {quote.unit_size} on {quote.quote_number}; different unit, not compared.
+      </p>
+    );
+  } else if (quote && chargedCents !== null && kind === 'amber') {
     const c = compareToQuote(chargedCents, quote);
     const sentence = quotePriceNote(c);
     const quotedCents = c.quotedCents;
@@ -91,9 +93,11 @@ export default function QuotePriceNote({ quote, chargedCents, productName, lineK
         <div role="status" className={`${className} flex flex-wrap items-center gap-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-[13px] text-amber-800`}>
           <AlertTriangle className="h-4 w-4 shrink-0" aria-hidden="true" />
           <span className="min-w-[200px] flex-1">
-            <strong>{sentence}</strong>{' '}
+            <strong>{onDraw ? `On booking ${quote.quote_number} at ${quoted}; this line ${formatCents(c.chargedCents)}` : sentence}</strong>{' '}
             <span className="tabular-nums">({signedPerUnit(c.diffCents, quote.unit_size)})</span>
+            {onDraw && '. Order from the booking?'}
           </span>
+          {onDraw && <DrawButton quoteNumber={quote.quote_number} productName={productName} onDraw={onDraw} className="border-amber-300 text-amber-800 hover:bg-amber-100" />}
           <button
             type="button"
             aria-label={`Use the quoted ${quoted} for ${productName}`}

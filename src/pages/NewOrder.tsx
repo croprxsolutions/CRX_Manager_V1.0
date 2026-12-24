@@ -61,6 +61,8 @@ import { localToday } from '../lib/dateUtils';
 import CustomerSearchPicker, { CUSTOMER_SEARCH_SELECT, type CustomerSearchResult } from '../components/customers/CustomerSearchPicker';
 import { fetchAllRows } from '../lib/pagedRead';
 import { fetchOpenBookings, type OpenBooking } from '../lib/openBookings';
+import { bookingForProduct, openBookingDraw } from '../lib/bookingLines';
+import BookingLineNotice from '../components/orders/BookingLineNotice';
 import { validateInventoryPositionShape } from '../lib/inventoryPositionValidator';
 import { exactRound2, getQuoteTierPrice, isTierPriceMissing, pricedLine } from '../lib/quoteCalc';
 import { inventoryPositionByProduct } from '../lib/inventoryPositionLookup';
@@ -70,7 +72,7 @@ import { toSentryError } from '../lib/sentryError';
 import QuotePriceNote from '../components/pricing/QuotePriceNote';
 import { useQuotePrices } from '../hooks/useQuotePrices';
 import { compareToQuote } from '../lib/quotePriceMismatch';
-import { lineCents } from '../lib/quotePriceScreens';
+import { lineCents, quoteNoteKind } from '../lib/quotePriceScreens';
 
 // The order prices from the chosen customer's tier, so the picker reads it with the row.
 const ORDER_CUSTOMER_SELECT = `${CUSTOMER_SEARCH_SELECT}, assigned_tier, assigned_sales_rep`;
@@ -1053,17 +1055,24 @@ export default function NewOrder() {
     if (priceLater || !prod || item.price_per_unit || !isTierPriceMissing(prod, customerTier)) return null;
     return `${prod.product_name} has no tier ${customerTier} price. Type a price per unit before saving.`;
   };
-  // T1.4's quote note, kept per line exactly as before.
+  // One notice per line (T1.6): T1.4's quote note when it shows (with Draw first when that quote is the line's booking),
+  // else the blue booking notice. The id goes on the line's Quantity and Price boxes.
   const noticeFor = (item: LocalItem) => {
     const quote = quoteFor({ productId: item.product_id, unitSize: item.unit_size });
+    const chargedCents = lineCents(item.price_per_unit);
+    const kind = quoteNoteKind(quote, chargedCents);
+    const booking = bookingForProduct(openBookings, item.product_id, quote?.quote_id);
+    const id = `order-line-notice-${item._key}`;
+    if (kind === 'none') return booking ? { id, node: <BookingLineNotice booking={booking} productName={item.product_name} /> } : null;
+    const onDraw = booking && kind === 'amber' && booking.id === quote?.quote_id ? () => openBookingDraw(booking.id) : undefined;
     const node = (
       <QuotePriceNote quote={quote}
-        chargedCents={lineCents(item.price_per_unit)} productName={item.product_name}
+        chargedCents={chargedCents} productName={item.product_name}
         lineKey={JSON.stringify([customerId, item._key, item.product_id, item.unit_size, priceLater])}
         recheck={() => recheckQuote({ productId: item.product_id, unitSize: item.unit_size })}
-        onUse={(cents) => typePrice(item, cents / 100)} disabled={saving || priceLater} />
+        onUse={(cents) => typePrice(item, cents / 100)} disabled={saving || priceLater} onDraw={onDraw} />
     );
-    return { id: `order-line-notice-${item._key}`, node };
+    return { id, node };
   };
   // Order totals
   const validItems = items.filter((i) => i.product_id && i.quantity > 0);
@@ -1416,7 +1425,7 @@ export default function NewOrder() {
         totalDollars={isFieldStaff ? null : orderTotal}
         tier={customerTier}
         stockFor={(productId) => inventoryByProduct[productId]?.available}
-        bookingFor={() => null}
+        bookingFor={(productId) => bookingForProduct(openBookings, productId, undefined)?.quote_number ?? null}
         onAdd={addPickedLine}
         onClose={closePicker}
       />

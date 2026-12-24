@@ -10,7 +10,7 @@ vi.mock('./db', () => ({
 }));
 vi.mock('./sentry', () => ({ Sentry: { captureException: mocks.captureException } }));
 
-import { fetchQuotePriceForLine, lineCents, signedPerUnit, quoteCheckedOrderItemIds } from './quotePriceScreens';
+import { fetchQuotePriceForLine, lineCents, quoteNoteKind, signedPerUnit, quoteCheckedOrderItemIds } from './quotePriceScreens';
 
 const QUOTE = { quote_id: 'q1', quote_number: 'Q-1042', quote_item_id: 'qi1', price_cents: 850, unit_size: 'gal', comparable: true, not_comparable_reason: null };
 
@@ -123,5 +123,18 @@ describe('quoteCheckedOrderItemIds', () => {
     mocks.from.mockReturnValue(rowsQuery([]));
     await expect(quoteCheckedOrderItemIds(['oi1'], 'c1')).resolves.toEqual(new Set());
     expect(mocks.from.mock.calls.map(([t]) => t)).toEqual(['order_items']);
+  });
+});
+
+describe('quoteNoteKind (T1.6: which T1.4 note a line shows)', () => {
+  const q = { quote_id: 'q1', quote_number: 'Q-1042', quote_item_id: 'qi1', price_cents: 850, unit_size: 'gal', comparable: true, not_comparable_reason: null };
+  it('amber for a comparable different price, grey only for another unit, none otherwise', () => {
+    expect(quoteNoteKind(q, 895)).toBe('amber');
+    expect(quoteNoteKind(q, 850)).toBe('none');
+    expect(quoteNoteKind(null, 895)).toBe('none');
+    expect(quoteNoteKind(undefined, 895)).toBe('none');
+    expect(quoteNoteKind(q, null)).toBe('none');
+    expect(quoteNoteKind({ ...q, comparable: false, unit_size: '2.5 gal', not_comparable_reason: 'different_unit' }, 1600)).toBe('grey');
+    expect(quoteNoteKind({ ...q, comparable: false, not_comparable_reason: 'conflicting_prices' }, 725)).toBe('none');
   });
 });

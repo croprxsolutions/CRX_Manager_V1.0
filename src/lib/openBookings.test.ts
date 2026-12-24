@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-const { mockCaptureException, mockEq, mockFrom, mockIn, mockIs, mockOrder } = vi.hoisted(() => {
+const { mockCaptureException, mockEq, mockFrom, mockIn, mockIs, mockOrder, mockSelect } = vi.hoisted(() => {
   const mockOrder = vi.fn().mockResolvedValue({ data: [], error: null });
   const mockIs = vi.fn();
   const mockIn = vi.fn();
@@ -10,9 +10,10 @@ const { mockCaptureException, mockEq, mockFrom, mockIn, mockIs, mockOrder } = vi
   mockIn.mockReturnValue(chain);
   mockIs.mockReturnValue(chain);
 
-  const mockFrom = vi.fn().mockReturnValue({ select: vi.fn().mockReturnValue(chain) });
+  const mockSelect = vi.fn().mockReturnValue(chain);
+  const mockFrom = vi.fn().mockReturnValue({ select: mockSelect });
   const mockCaptureException = vi.fn();
-  return { mockCaptureException, mockEq, mockFrom, mockIn, mockIs, mockOrder };
+  return { mockCaptureException, mockEq, mockFrom, mockIn, mockIs, mockOrder, mockSelect };
 });
 
 vi.mock('./db', () => ({ supabase: { from: mockFrom } }));
@@ -26,14 +27,19 @@ describe('fetchOpenBookings', () => {
     mockOrder.mockResolvedValue({ data: [], error: null });
   });
 
-  it('returns sent and revised booking rows', async () => {
-    const bookings = [
-      { id: 'quote-1', quote_number: 'Q-1001', status: 'sent' },
-      { id: 'quote-2', quote_number: 'Q-1002', status: 'revised' },
-    ];
-    mockOrder.mockResolvedValueOnce({ data: bookings, error: null });
+  it('returns sent and revised booking rows, each with its distinct product ids (T1.6)', async () => {
+    mockOrder.mockResolvedValueOnce({ data: [
+      { id: 'quote-1', quote_number: 'Q-1001', status: 'sent', quote_items: [{ product_id: 'p1' }, { product_id: 'p2' }, { product_id: 'p1' }] },
+      { id: 'quote-2', quote_number: 'Q-1002', status: 'revised', quote_items: null },
+      { id: 'quote-3', quote_number: 'Q-1003', status: 'sent' },
+    ], error: null });
 
-    await expect(fetchOpenBookings('customer-1')).resolves.toEqual(bookings);
+    await expect(fetchOpenBookings('customer-1')).resolves.toEqual([
+      { id: 'quote-1', quote_number: 'Q-1001', status: 'sent', product_ids: ['p1', 'p2'] },
+      { id: 'quote-2', quote_number: 'Q-1002', status: 'revised', product_ids: [] },
+      { id: 'quote-3', quote_number: 'Q-1003', status: 'sent', product_ids: [] },
+    ]);
+    expect(mockSelect).toHaveBeenCalledWith('id, quote_number, status, quote_items(product_id)');
     expect(mockFrom).toHaveBeenCalledWith('quotes');
     expect(mockEq).toHaveBeenCalledWith('customer_id', 'customer-1');
     expect(mockIn).toHaveBeenCalledWith('status', ['sent', 'revised']);

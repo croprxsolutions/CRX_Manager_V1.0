@@ -6,7 +6,11 @@ export interface OpenBooking {
   id: string;
   quote_number: string;
   status: string;
+  /** T1.6: the distinct products on the booking; [] when the read gives none (nothing is tagged then). */
+  product_ids: string[];
 }
+
+type OpenBookingRow = Omit<OpenBooking, 'product_ids'> & { quote_items?: Array<{ product_id: string | null }> | null };
 
 /**
  * Per the quote lifecycle, a sent/revised quote is an OPEN BOOKING that can be
@@ -17,7 +21,7 @@ export async function fetchOpenBookings(customerId: string): Promise<OpenBooking
   try {
     const { data, error } = await supabase
       .from('quotes')
-      .select('id, quote_number, status')
+      .select('id, quote_number, status, quote_items(product_id)')
       .eq('customer_id', customerId)
       .in('status', ['sent', 'revised'])
       .is('deleted_at', null)
@@ -28,7 +32,10 @@ export async function fetchOpenBookings(customerId: string): Promise<OpenBooking
       return [];
     }
 
-    return (data || []) as OpenBooking[];
+    return ((data || []) as OpenBookingRow[]).map(({ quote_items: lines, ...booking }) => ({
+      ...booking,
+      product_ids: [...new Set((lines ?? []).map((line) => line.product_id).filter((id): id is string => !!id))],
+    }));
   } catch (error) {
     Sentry.captureException(
       toSentryError(error),

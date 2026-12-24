@@ -13,6 +13,9 @@
  * Iterating: FIELD25_CONTAINER=<name> keeps the container and a template database `f25_base` (state just before the
  * candidate); a later run with the same name resets from the template instead of rebuilding. FIELD25_BUILD_ONLY=1
  * stops after the template is made.
+ *
+ * FIELD25_ON_TOP=<migration file>[,<migration file>] runs the same cases with those later migrations applied, in that order, right
+ * after the candidate; each named migration's reverse, FIELD25_ON_TOP_REVERSE=<smoke file>[,...], runs before 2.5's own.
  */
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
@@ -50,6 +53,9 @@ const BASE_HASH = (() => {
 })();
 const OUT = [];
 const CASES = [];
+const onTop = (name, ...dir) => (process.env[name] || '').split(',').filter(Boolean).map((f) => path.join(ROOT, ...dir, f));
+const LATER = onTop('FIELD25_ON_TOP', 'supabase', 'migrations');
+const LATER_REVERSE = onTop('FIELD25_ON_TOP_REVERSE', 'scripts', 'smoke');
 
 function say(line) { OUT.push(line); console.log(line); }
 function adminSql(sql, db = 'template1') {
@@ -98,7 +104,13 @@ if (isMain) {
     prepareDatabase();
     if (process.env.FIELD25_BUILD_ONLY === '1') { say('BUILD_ONLY_DONE'); process.exit(0); }
     const { prove } = await import('./field-25-lite-proof-cases.mjs');
-    await prove({ H, say, CASES, SQL, HASH, CANDIDATE, REVERSE, spawn });
+    await prove({ H, say, CASES, SQL, HASH, CANDIDATE, REVERSE, spawn,
+      afterApply: () => LATER.forEach((file) => {
+        const r = applyAsOneMessage(file, { allowFailure: true });
+        assert.equal(r.status, 0, `${file} failed:\n${r.stderr}`);
+        say(`ON_TOP_APPLY_OK ${path.basename(file)} sha256=${createHash('sha256').update(readFileSync(file, 'utf8').replaceAll('\r\n', '\n'), 'utf8').digest('hex')}`);
+      }),
+      beforeReverse: () => LATER_REVERSE.forEach((file) => psql(readFileSync(file, 'utf8').replaceAll('\r\n', '\n'))) });
     const failed = CASES.filter((c) => !c.pass);
     say(failed.length ? `PROOF_FAIL ${failed.length} of ${CASES.length}` : `PROOF_PASS ${CASES.length} cases candidate_sha256=${HASH}`);
     mkdirSync(PROOF_DIR, { recursive: true });

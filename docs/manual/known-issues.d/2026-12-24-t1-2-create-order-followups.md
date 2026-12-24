@@ -1,11 +1,12 @@
 ## 2026-12-24 — Create order from a booking: follow-ups after T1.2 (job-locked pass after expiry, refusal detail, picker timing, rollback)
 
-**Severity:** MED (items 1-8 and 10-15); HIGH, in place before this change (item 9, its own file); LOW (items 16-18). **Area:** Quotes, bookings, Create order, Quotes list. **Status:** OPEN.
-**Owner:** unassigned (items 1, 3, 8 and 9 need a business rule). **Tracked:** T1.2 (Track 1 quote to order), outside review rounds 3-4 (round 4 found no HIGH in the change on `2067c1ff4`; every item below is a named deferral).
+**Severity:** MED (items 1-8, 10-13, 15, 19 and 20); HIGH, in place before this change (item 9, its own file); LOW (items 14, 16-18, 21 and 22). **Area:** Quotes, bookings, Create order, Quotes list. **Status:** OPEN.
+**Owner:** unassigned (items 1, 2, 3, 4, 8 and 9 need a business rule). **Tracked:** T1.2 (Track 1 quote to order), outside review rounds 3-5 (round 4 found no HIGH in the change on `2067c1ff4`, round 5 none in the later fix on `cb73b5c25`; every item below is a named deferral).
 
 What is billed on an order made from a booking is what was saved and sent on the quote, and extra quantity at
-today's price bills the price the rep saw in the picker. None of the items below changes that. They are about work
-being blocked, messages, and timing on the screen.
+today's price bills the price the rep saw in the picker. Two exceptions, both named: a browser tab left open from
+before the release sends no price with extra quantity, so that one order bills today's price at the moment it is
+saved, as before T1.2; and item 9. The other items are about work being blocked, messages, and timing on the screen.
 
 ### Rules to decide
 
@@ -13,10 +14,11 @@ being blocked, messages, and timing on the screen.
    An existing rule freezes prices on a pass that has a job that is not cancelled. T1.2's rule says that after the
    printed expiry date a moved price must be updated and re-sent before an order. On a pass with a job and a moved
    price the two rules block each other: the order is refused, and saving the new price is refused. Until decided:
-   cancel the job, update and re-send the quote, then schedule the job again. The rule to decide: is a pass with a
+   cancel the job, update and re-send the quote, then schedule the job again. A job that is already on a field load
+   cannot be cancelled, so for such a pass there is no workaround until the rule is decided. The rule to decide: is a pass with a
    job exempt from the re-send rule (its price is already committed), or may its price be updated after expiry?
-2. **MED — Convert whole booking has no role check in the database.** The Quote Builder and the Quotes list show it
-   to admins only. The database still accepts a sales rep's request, as it did before T1.2, so a browser tab left
+2. **MED — Convert whole booking is limited to admins on the screens only.** The Quote Builder and the Quotes list
+   show it to admins only. The database still accepts a sales rep's request (it refuses field roles), as it did before T1.2, so a browser tab left
    open from before the release can still convert a whole booking, Maybe lines included.
 3. **MED — After expiry, a raised price needs the "Grower agreed" tick before it can be saved and sent.** Both
    checks are existing rules. Together they mean the rep attests agreement before the grower has seen the new quote.
@@ -55,9 +57,9 @@ being blocked, messages, and timing on the screen.
     open the new order, or put a refusal into the closed window where the rep does not see it.
 13. **MED — "Use today's prices" still loading while Preview and send is opened.** The send uses the saved prices;
     the editor can then show the fresh prices as applied. Check the prices in Preview and send before sending.
-14. **MED — Extra quantity at today's price is compared without holding the price row on a quote still in date.**
-    The order bills exactly the price the rep saw. A catalog change landing in the same instant does not reach that
-    order, the same as an order made a moment earlier.
+14. **LOW — Extra quantity at today's price: the compare and a catalog change in the same instant.** The order
+    bills exactly the price the rep saw. Round 5 of the outside review read the save as already taking its turn
+    with a catalog change when it also writes a booked line for that product. Not re-proven for every case.
 15. **MED — Rolling the app back while an order's answer is still unknown.** The older app does not understand the
     saved retry for an order with extra quantity at today's price and drops it, so the rep is not told the order was
     already made. Roll the app back before the database, and check the booking's orders after a rollback.
@@ -70,3 +72,16 @@ being blocked, messages, and timing on the screen.
     number. No real order is that size; the input should refuse it.
 18. **LOW — The rollback script checks function bodies and the trigger, not grants or settings.** If a later
     migration changes only who may run one of these functions, the rollback would not notice.
+
+### From round 5 (the refusal detail fix)
+
+19. **MED — The reduced refusal should decide what to show once.** For a login that cannot read the quote, the
+    after-expiry check reads the quote more than once. In a rare overlap with another save the fuller message could
+    still be returned. The fix is one read and one decision.
+20. **MED, in place before the fix — The plain refusal still says the quote is waiting for a re-send.** A login that
+    cannot read the quote learns that much from being refused by this rule.
+21. **LOW — "No login" is recognised by a missing user id.** It should be recognised by the caller's role. Every
+    normal login carries a user id.
+22. **LOW — The committed proof covers driver, applicator, admin and sales rep.** Office, inactive staff and a login
+    with no profile were run by a separate reader on its own database (all got the plain sentence); they are not in
+    the committed proof yet.

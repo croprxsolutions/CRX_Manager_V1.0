@@ -1,6 +1,6 @@
 ## 2026-12-24 — A quote is recorded as sent before its email reaches the grower
 
-**Severity:** HIGH. **Area:** Quotes (Email to grower), bookings, Create order. **Status:** OPEN.
+**Severity:** HIGH. **Area:** Quotes (Email to grower), bookings, Create order. **Status:** OPEN, accepted for the 29 Dec 2026 release (decided 24 Dec 2026); fix planned right after it: a quote version counts as sent only once its email is confirmed.
 **Owner:** unassigned (needs a business rule: what counts as "sent"). **Tracked:** T1.2 (Track 1 quote to order), outside review round 3, finding 1.
 
 Email to grower works in this order: the quote's new version is recorded and the quote becomes Sent with a new

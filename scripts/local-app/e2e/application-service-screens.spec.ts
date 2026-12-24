@@ -265,5 +265,5 @@ test('sales rep: changes the service on their own job, and sees it locked with a
   // The rest of the job still saves for the rep, and the service stays.
   await vehicle(page).selectOption(otherRig);
   await save(page, /^Save Changes$/);
-  expect(savedRow(othersJob)).toBe(`${otherRig}|15|${service}|true|${vendor}`);
+  expect(savedRow(othersJob)).toBe(`${otherRig}|none|${service}|true|${vendor}`);
 });

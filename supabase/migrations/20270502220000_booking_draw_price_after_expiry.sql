@@ -7,6 +7,8 @@
 --   - carries a price that is not the price in the version last sent (saved, not sent: Sol r2 HIGH 1),
 --   any order made from the quote (Convert, Create order, a direct insert) is refused with
 --   QUOTE_RESEND_REQUIRED, by a BEFORE INSERT trigger on orders, so every route gets the same rule.
+--   The trigger also fires on an UPDATE of orders.quote_id, and refuses the same way when the row is moved
+--   onto another quote; an update that leaves the row on its quote passes.
 --   Sending the quote again while a line still to order differs from today's catalog price is refused with
 --   QUOTE_UPDATE_PRICES_REQUIRED (create_quote_version re-emitted with that one check), so a re-send at the
 --   old prices cannot clear the rule. "Use today's prices", save and send clears it.
@@ -285,6 +287,9 @@ $helper$;
 REVOKE ALL ON FUNCTION public._expired_quote_moved_price(uuid, boolean) FROM PUBLIC, anon, authenticated, service_role;
 
 -- Every order made from a quote (Convert, Create order, a direct insert) checks it: one rule for every route.
+-- So does an order row moved onto a quote afterwards (an UPDATE that changes quote_id to another quote). An
+-- UPDATE that leaves the row on its quote (a status change, notes, the same quote_id written back) is not a
+-- new order from the quote and passes, as does taking the row off its quote.
 -- SECURITY DEFINER so the check runs for whoever inserts the row: with invoker rights a signed-in user's direct
 -- insert stopped at "permission denied" on the private helper instead of the real answer (Sol r2 MED 15).
 -- It reads only; no API role may call it.
@@ -297,6 +302,9 @@ AS $trigger$
 DECLARE
   v_moved text;
 BEGIN
+  IF TG_OP = 'UPDATE' AND NEW.quote_id IS NOT DISTINCT FROM OLD.quote_id THEN
+    RETURN NEW;
+  END IF;
   -- A catalog price moved: the quote is updated and sent again.
   v_moved := public._expired_quote_moved_price(NEW.quote_id);
   IF v_moved IS NOT NULL THEN
@@ -315,7 +323,7 @@ $trigger$;
 REVOKE ALL ON FUNCTION public._orders_refuse_expired_quote_moved_price() FROM PUBLIC, anon, authenticated, service_role;
 
 CREATE TRIGGER trg_orders_refuse_expired_quote_moved_price
-  BEFORE INSERT ON public.orders
+  BEFORE INSERT OR UPDATE OF quote_id ON public.orders
   FOR EACH ROW WHEN (NEW.quote_id IS NOT NULL)
   EXECUTE FUNCTION public._orders_refuse_expired_quote_moved_price();
 
@@ -2003,7 +2011,11 @@ BEGIN
                    FROM aclexplode(p.proacl) a WHERE a.privilege_type = 'EXECUTE' ORDER BY 1) IS DISTINCT FROM want.execs
   ) OR NOT EXISTS (SELECT 1 FROM pg_trigger t WHERE t.tgrelid = 'public.orders'::regclass
                     AND t.tgname = 'trg_orders_refuse_expired_quote_moved_price' AND t.tgenabled = 'O'
-                    AND t.tgfoid = to_regprocedure('public._orders_refuse_expired_quote_moved_price()')) THEN
+                    AND t.tgfoid = to_regprocedure('public._orders_refuse_expired_quote_moved_price()')
+                    -- row-level, BEFORE, INSERT OR UPDATE, and the UPDATE is OF quote_id only
+                    AND t.tgtype = 23
+                    AND t.tgattr::text = (SELECT a.attnum::text FROM pg_attribute a
+                                           WHERE a.attrelid = 'public.orders'::regclass AND a.attname = 'quote_id')) THEN
     RAISE EXCEPTION 'BOOKING_DRAW_AFTER_EXPIRY_POSTFLIGHT: the price check, the per-line read or the trigger is not as written';
   END IF;
 END

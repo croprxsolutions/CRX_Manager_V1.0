@@ -2451,6 +2451,31 @@ describe('QuoteBuilder', () => {
       expect(mockRpc.mock.calls.some(([name]) => name === 'draw_down_quote')).toBe(false);
     });
 
+    it('after the database refuses, a tick does not bring Create order back; opening the picker again does', async () => {
+      const refusal = 'This quote\'s prices ended Dec 01, 2026 and Product is now $11 (quoted $10). Choose "Use today\'s prices", save and send the quote again, then try again.';
+      const fixture = configureDrawDownFixture({ message: `QUOTE_RESEND_REQUIRED: ${refusal}` });
+      await submitOneUnitDraw(fixture.quote.id);
+      const dialog = screen.getByRole('dialog', { name: /^Create order from/ });
+      expect(await within(dialog).findByText(/^Prices changed since this quote was sent/)).toBeInTheDocument();
+      const drawCalls = () => mockRpc.mock.calls.filter(([name]) => name === 'draw_down_quote').length;
+      expect(drawCalls()).toBe(1);
+      // The refusal is about the quote, not about what is ticked: unticking, ticking and a new quantity leave it.
+      fireEvent.click(within(dialog).getByRole('checkbox', { name: 'Order Product' }));
+      fireEvent.click(within(dialog).getByRole('checkbox', { name: 'Order Product' }));
+      fireEvent.change(within(dialog).getByRole('textbox', { name: 'Quantity to order for Product' }), { target: { value: '2' } });
+      expect(within(dialog).getByText(/^Prices changed since this quote was sent/)).toBeInTheDocument();
+      expect(within(dialog).queryByRole('button', { name: 'Create order' })).not.toBeInTheDocument();
+      // Its own action closes the picker; the next open reads the booking again and starts without the refusal.
+      fireEvent.click(within(dialog).getByRole('button', { name: 'Re-send the quote first' }));
+      await waitFor(() => expect(screen.queryByRole('dialog', { name: /^Create order from/ })).not.toBeInTheDocument());
+      fireEvent.click(screen.getAllByRole('button', { name: 'Create order' })[0]);
+      const again = await screen.findByRole('dialog', { name: /^Create order from/ });
+      expect(await within(again).findByRole('textbox', { name: 'Quantity to order for Product' })).toHaveValue('2');
+      expect(within(again).queryByText(/^Prices changed since this quote was sent/)).not.toBeInTheDocument();
+      expect(within(again).getByRole('button', { name: 'Create order' })).toBeInTheDocument();
+      expect(drawCalls()).toBe(1);
+    });
+
     it('after the screen\'s own price check, Re-send the quote first keeps the rep\'s quantities for next time (Sol r1 MED 8)', async () => {
       const dialog = await openDrawAndEnter('1.5', { expired: true });
       fireEvent.click(within(dialog).getByRole('button', { name: 'Re-send the quote first' }));

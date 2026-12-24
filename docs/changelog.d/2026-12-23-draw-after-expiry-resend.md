@@ -23,5 +23,9 @@
 - "Use today's prices" now says how many lines have no catalog price and kept their price, instead of saying the
   prices already match.
 - A signed-in user who inserts an order row directly gets the same refusal message, not a permission error.
+- The same check runs when an existing order row is moved onto another quote. Changing anything else on an order
+  (its status, its notes) is not checked again.
+- Create order screen: after the database refuses an order, the refusal stays on screen while lines are ticked or
+  changed (the refusal is about the quote, not the ticks); opening the screen again reads the booking afresh.
 - An order line made with Create order keeps its pass name, rate and notes, as Convert's lines do.
 - Migration `20270502220000_booking_draw_price_after_expiry`; proof `prove-booking-draw-after-expiry-real-schema.mjs`.

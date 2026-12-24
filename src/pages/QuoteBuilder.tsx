@@ -847,7 +847,8 @@ function QuoteBuilder() {
   // KI-190: the booking version the open Partial Order dialog was prepared from, read from the
   // database before its balance, and the quote it belongs to.
   const [drawSnapshot, setDrawSnapshot] = useState<{ quoteId: string; rowVersion: number; expiresAt: string | null } | null>(null);
-  // T1.2: a refusal shown in the picker (prices changed since sending), with the picker kept as it was.
+  // T1.2: a refusal shown in the picker (prices changed since sending), with the picker kept as it was. The
+  // database refuses for the quote, whatever is ticked, so it stays until the picker is opened again (a fresh read).
   const [drawRefusal, setDrawRefusal] = useState<string | null>(null);
   // "Re-send the quote first" from the screen's own price check keeps the rep's ticks for the next open (Sol r1 MED 8).
   const keepDrawPickRef = useRef(false);
@@ -8157,7 +8158,7 @@ function QuoteBuilder() {
             {drawLoading ? (
               <p className="text-sm text-secondary">Loading booking balance…</p>
             ) : (
-              <BookingDrawLines rows={drawRows} onChange={(next) => { setDrawRows(next); setDrawRefusal(null); }} drawing={drawing} stacked={isPhone} expired={drawExpired} />
+              <BookingDrawLines rows={drawRows} onChange={setDrawRows} drawing={drawing} stacked={isPhone} expired={drawExpired} />
             )}
           </div>
         </Modal>

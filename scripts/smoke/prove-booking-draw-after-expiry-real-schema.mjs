@@ -471,6 +471,40 @@ try {
     assert.equal(r2.status, 0, `${r2.stdout}${r2.stderr}`);
   });
 
+  step('an order row pointed at the quote by a later UPDATE gets the same refusal; an update that leaves its quote alone does not', () => {
+    setToday(12);
+    const q = book('relink', 20, `${TODAY} - 1`);
+    const fresh = book('relinkok', 10, `${TODAY} + 5`);
+    const drawn = must(draw(q, 5), 'an unchanged price still draws').order_id;
+    setToday(15);
+    const customer = scalar(`SELECT customer_id FROM public.quotes WHERE id = '${q}';`);
+    // An admin may update an order's header (20261022101000). A row made with no quote, then pointed at one.
+    const relink = (quote, tag) => psql(`BEGIN; ${claims(ADMIN)} SET LOCAL ROLE authenticated;
+      INSERT INTO public.orders (order_number, customer_id, order_date) VALUES ('DAE-${RUN}-${tag}', '${customer}', ${TODAY});
+      UPDATE public.orders SET quote_id = '${quote}' WHERE order_number = 'DAE-${RUN}-${tag}';
+      SELECT 'LINKED|' || count(*) FROM public.orders WHERE order_number = 'DAE-${RUN}-${tag}' AND quote_id = '${quote}';
+      ROLLBACK;`, { allowFailure: true });
+    const r = relink(q, 'relink');
+    assert.notEqual(r.status, 0, `pointing an order at the expired quote is refused:\n${r.stdout}`);
+    assert.match(`${r.stdout}${r.stderr}`, /QUOTE_RESEND_REQUIRED: This quote's prices ended .* is now \$15 \(quoted \$12\)/);
+    const ok = relink(fresh, 'relinkok');
+    assert.match(ok.stdout, /LINKED\|1/, `a quote not yet expired: the update goes through\n${ok.stdout}${ok.stderr}`);
+    // Updates that do not move the order to another quote: its notes, its own quote_id written back, taking it
+    // off the quote, and a real status change (cancel), all on the expired quote whose price moved.
+    const kept = psql(`BEGIN; ${claims(ADMIN)} SET LOCAL ROLE authenticated;
+      UPDATE public.orders SET notes = 'DAE note' WHERE id = '${drawn}';
+      UPDATE public.orders SET quote_id = quote_id, notes = 'DAE note 2' WHERE id = '${drawn}';
+      SELECT 'KEPT|' || count(*) FROM public.orders WHERE id = '${drawn}' AND quote_id = '${q}' AND notes = 'DAE note 2';
+      UPDATE public.orders SET quote_id = NULL WHERE id = '${drawn}';
+      SELECT 'OFF|' || count(*) FROM public.orders WHERE id = '${drawn}' AND quote_id IS NULL;
+      ROLLBACK;`, { allowFailure: true });
+    assert.equal(kept.status, 0, `${kept.stdout}${kept.stderr}`);
+    assert.match(kept.stdout, /KEPT\|1/);
+    assert.match(kept.stdout, /OFF\|1/);
+    must(rpc(ADMIN, `public.cancel_order('${drawn}', '${ADMIN}', '${key('cancel')}')`), 'cancel an order of the expired quote');
+    assert.equal(scalar(`SELECT status || '|' || (quote_id = '${q}') FROM public.orders WHERE id = '${drawn}';`), 'cancelled|true');
+  });
+
   step('F11: a drawn order and its over-draw order carry the booking\'s rep and commission split', () => {
     setToday(12);
     const q = book('rep', 10, `${TODAY} + 5`);

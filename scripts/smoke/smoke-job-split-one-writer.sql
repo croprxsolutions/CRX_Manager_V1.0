@@ -37,6 +37,8 @@ BEGIN
       jsonb_build_object('field_id', v_field, 'customer_id', v_grower, 'split_pct', 70, 'is_primary', true),
       jsonb_build_object('field_id', v_field, 'customer_id', v_landlord, 'split_pct', 30, 'is_primary', false))),
     v_fields, '[]'::jsonb, v_admin, 'smk-split-new-' || v_tag)->>'job_id')::uuid;
+  SELECT string_agg(s.split_pct::numeric(6,0)::text, '/' ORDER BY s.split_pct DESC) INTO v_split FROM public.job_field_shares s WHERE s.job_id = v_job;
+  IF v_split IS DISTINCT FROM '70/30' THEN RAISE EXCEPTION 'SMOKE_FAIL: a new job stored the split %, not 70/30', v_split; END IF;
   PERFORM public.save_job(v_job, v_payload || jsonb_build_object('expected_version', public.job_edit_version(v_job), 'field_shares', jsonb_build_array(
       jsonb_build_object('field_id', v_field, 'customer_id', v_grower, 'split_pct', 60, 'is_primary', true),
       jsonb_build_object('field_id', v_field, 'customer_id', v_landlord, 'split_pct', 40, 'is_primary', false))),

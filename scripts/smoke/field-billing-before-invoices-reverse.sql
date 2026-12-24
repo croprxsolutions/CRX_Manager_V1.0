@@ -1,9 +1,12 @@
 -- Reverse of 20270502230000_field_billing_before_invoices.sql.
--- Puts back the eight bodies it replaced (copied unchanged from 20270502150000_field_billing_preview.sql and
+-- Puts back the nine bodies it replaced (copied unchanged from 20270502150000_field_billing_preview.sql and
 -- 20270502010000_field_25_lite_usage_and_corrections.sql; md5 checked below) and drops the five functions it added.
 -- KEPT: direct writes to job_field_shares stay closed. save_job is the app's only writer, so nothing needs them back; opening
--- them again is an access change of its own.
---   20270502230000 may be applied again afterwards; it accepts writes that are already closed.
+-- them again is an access change of its own (the migration's header has the exact statements).
+-- TO APPLY 20270502230000 AGAIN: this file leaves its row in supabase_migrations.schema_migrations, and a replay skips a
+-- version that is recorded there. Take out the row with version 20270502230000 first, or give the migration a new version.
+-- CHANGES SHOWN: a correction whose only change was a $0 price stops showing "usage changed", also when its Finish is retried
+-- after the first receipt expired.
 -- KEPT too: what corrections and decisions recorded meanwhile. The older comparison ignores the $0 mark they hold.
 -- Run it before field-billing-preview-reverse.sql, which refuses while these functions exist.
 -- Run as the migration owner (postgres). The file is its own transaction.
@@ -24,16 +27,17 @@ BEGIN
       ('public._field_job_pass_payers(uuid,uuid)', '3210d1a81b8fd87650889524a0b195ec'),
       ('public._field_job_invoice_lines(uuid,uuid)', 'c714dc48e285124d98f54a4db1843b6b'),
       ('public._field_job_ready_reasons(uuid)', '5786828b65d2f860baaa6de779ab0ff0'),
-      ('public._field_job_billing_answer(uuid)', 'e3f6f6ac3d75ad98dba1f35d1ec9c277'),
+      ('public._field_job_billing_answer(uuid)', 'e0ff205acd15b55fc5d86b31f3f84098'),
+      ('public._field_job_usage_lines(uuid)', 'eaa34648ceac055c4811409324c94111'),
       ('public._field_job_billable(uuid)', 'a1dede316432a4042faa21e140baef78'),
       ('public._field_job_billable_changed(jsonb,jsonb,jsonb,jsonb)', '49938c956cd0180431ae7aacfd6989cd'),
-      ('public.decide_field_job_product(uuid,uuid,text,text,numeric,text,text)', 'cfecbed7e461831898cbcc5a707e53ba'),
+      ('public.decide_field_job_product(uuid,uuid,text,text,numeric,text,text)', 'aa0d06cd5ca328289179a3f15ade4403'),
       ('public.choose_field_job_billing(uuid,text,text,uuid,text,text,text,text)', 'f25f49b98e89911426058dce7880a9d5'),
       ('public._field_job_payer_options(uuid)', 'e94a0fd2b128fed0f1d87addb1269687'),
       ('public._field_job_bill_basis(uuid)', '16fbd221f7223ad950f30af885ecff5b'),
       ('public._field_job_split_bill(jsonb,uuid)', '410228fa4ce0c71916a72735c1f29b83'),
       ('public._field_job_open_questions(uuid)', 'b247c8785ef7947b5f52b0f9617164b7'),
-      ('public._field_job_total_reasons(jsonb,jsonb)', '7cd897e290b1124334e3b39f2f45b410')
+      ('public._field_job_total_reasons(jsonb,jsonb)', '9e67e9a67ee850510e958e95349c8c53')
     ) AS pin(sig, body_md5)
     LEFT JOIN pg_proc p ON p.oid = to_regprocedure(pin.sig)
    WHERE p.oid IS NULL OR md5(replace(p.prosrc, chr(13), '')) IS DISTINCT FROM pin.body_md5;
@@ -43,7 +47,7 @@ BEGIN
   -- So must a later function that uses them (PR 2's invoice writer counts on the whole ready list). These are today's users.
   SELECT string_agg(p.oid::regprocedure::text, ', ') INTO v_names
     FROM pg_proc p WHERE p.pronamespace='public'::regnamespace
-     AND p.prosrc ~ '_field_job_(payer_options|pass_payers|bill_basis|split_bill|invoice_lines|open_questions|total_reasons|ready_reasons|billing_answer|billable|billable_changed)\M'
+     AND (p.prosrc || ' ' || coalesce(pg_get_function_sqlbody(p.oid), '')) ~ '_field_job_(payer_options|pass_payers|bill_basis|split_bill|invoice_lines|open_questions|total_reasons|ready_reasons|billing_answer|billable|billable_changed)\M'
      AND p.proname NOT IN ('_field_job_pass_payers','_field_job_bill_basis','_field_job_invoice_lines','_field_job_open_questions','_field_job_ready_reasons',
        '_field_job_billing_answer','_field_job_correction_result','choose_field_job_billing','preview_field_job_invoices','get_field_job_usage',
        'field_job_billing_ready','start_field_job_correction','finish_field_job_correction');
@@ -477,6 +481,28 @@ BEGIN
 END;
 $function$;
 
+CREATE OR REPLACE FUNCTION public._field_job_usage_lines(p_job_id uuid)
+RETURNS TABLE(product_id uuid, customer_supplied boolean, product_name text, unit text, planned numeric, actual numeric,
+  flagged boolean, flag_reason text, decision_id uuid, decision_choice text, decision_quantity numeric,
+  decision_reason text, decided_by uuid, decided_at timestamptz, decision_current boolean, billable numeric,
+  has_price boolean, zero_price_confirmed boolean, state text)
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public, pg_temp
+AS $function$
+  SELECT l.product_id, l.cs, p.product_name, p.inventory_unit, l.planned, l.actual, l.flagged,
+         CASE WHEN NOT l.flagged THEN NULL WHEN l.planned IS NULL THEN 'planned_unknown' WHEN l.actual IS NULL THEN 'actual_unknown'
+              WHEN l.planned = 0 THEN 'not_planned' ELSE 'off_plan' END,
+         l.dec_id, l.choice, l.dec_qty, l.dec_reason, l.dec_by, l.dec_at, l.is_current, l.billable,
+         COALESCE(pr.no_cost OR pr.status IN ('pick_needed','unit_changed') OR pr.price_cents > 0, false),
+         COALESCE(pr.status = 'ok' AND NOT pr.no_cost AND pr.price_cents = 0 AND l.billable IS NOT NULL, false),
+         md5(concat_ws('|', l.product_id::text, l.cs::text, COALESCE(l.planned::text, '-'), COALESCE(l.actual::text, '-'), COALESCE(l.dec_id::text, '-'),
+           COALESCE(pr.price_day::text, '-'), (SELECT j.customer_id::text FROM public.jobs j WHERE j.id = p_job_id), COALESCE(p.inventory_unit, '-'),
+           COALESCE((SELECT c.id::text FROM public.field_job_billing_choices c WHERE c.job_id = p_job_id AND c.kind = 'price' AND c.product_id = l.product_id
+             AND NOT l.cs ORDER BY c.decided_at DESC, c.id DESC LIMIT 1), '-')))
+    FROM public._field_job_billed_quantities(p_job_id) l JOIN public.products p ON p.id = l.product_id
+    LEFT JOIN public._field_job_prices(p_job_id) pr ON pr.product_id = l.product_id AND NOT l.cs
+   ORDER BY p.product_name, l.product_id, l.cs
+$function$;
+
 -- From 20270502010000.
 CREATE OR REPLACE FUNCTION public._field_job_billable(p_job_id uuid)
 RETURNS jsonb LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public, pg_temp
@@ -571,6 +597,7 @@ BEGIN
 END;
 $function$;
 
+DROP INDEX public.field_job_billing_decisions_key_idx;
 DROP FUNCTION public._field_job_split_bill(jsonb,uuid);
 DROP FUNCTION public._field_job_bill_basis(uuid);
 DROP FUNCTION public._field_job_payer_options(uuid);
@@ -586,6 +613,7 @@ BEGIN
       ('public._field_job_invoice_lines(uuid,uuid)', 'bffaf675f724d1c06dd35cf2ecd4202e'),
       ('public._field_job_ready_reasons(uuid)', 'b247c8785ef7947b5f52b0f9617164b7'),
       ('public._field_job_billing_answer(uuid)', 'ae511d4ea43cdaf6f83fe47d42fba4dd'),
+      ('public._field_job_usage_lines(uuid)', '8d0c3e9e93199d6233e6fe26c7525ca8'),
       ('public._field_job_billable(uuid)', 'b87cc8348e53523133b3c8057492afed'),
       ('public._field_job_billable_changed(jsonb,jsonb,jsonb,jsonb)', 'a7578d6c81f4afb0f2cc57dbbad92e98'),
       ('public.decide_field_job_product(uuid,uuid,text,text,numeric,text,text)', '3704ae3fd9e25a0c21e7b56a33c429bf'),

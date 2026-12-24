@@ -6,15 +6,23 @@
 --   3. The ready list gives the preview's whole answer: "nothing to bill" and a line too large to bill included.
 --   4. "Use the job's split" is refused on a field where it already matches Field Setup.
 --   5. A correction that only confirms a $0 price shows "Usage changed".
---   6. A quantity decision's retry key stays used for good.
+--   6. A quantity decision's retry key stays used for good, and has an index.
+--   7. Job usage describes every product that bills at $0 the same way, whatever makes it $0.
 --
--- No price, rate, split, stock or invoice rule changes: every job's preview, and its state, is the same as before.
+-- No price, rate, split, stock or invoice rule changes: every job's bill is the same as before. The preview's answer, and its
+-- state, change only where it offered a split pick the save refuses, or hid an impossible quantity behind a price question.
 --
 -- ACCESS CHANGE: section 1 takes direct write grants and policies away from the API roles on an existing table. Nothing is
 -- widened. The app, in production too, writes the table only through save_job.
 --
--- ROLLBACK: scripts/smoke/field-billing-before-invoices-reverse.sql (puts the eight bodies back; the direct writes stay
--- closed). Run it before field-billing-preview-reverse.sql.
+-- ROLLBACK: scripts/smoke/field-billing-before-invoices-reverse.sql (puts the nine bodies back; the direct writes stay
+-- closed). Run it before field-billing-preview-reverse.sql. Its header says how to apply this file again.
+-- Section 1 as it was, should the direct writes ever have to come back (as a new migration; it widens access):
+--   GRANT INSERT, UPDATE, DELETE ON public.job_field_shares TO authenticated;
+--   GRANT INSERT, UPDATE, DELETE, TRUNCATE ON public.job_field_shares TO service_role;
+--   CREATE POLICY job_field_shares_insert ON public.job_field_shares FOR INSERT TO authenticated WITH CHECK (is_admin() OR is_sales_rep());
+--   CREATE POLICY job_field_shares_update ON public.job_field_shares FOR UPDATE TO authenticated USING (is_admin() OR is_sales_rep()) WITH CHECK (is_admin() OR is_sales_rep());
+--   CREATE POLICY job_field_shares_delete ON public.job_field_shares FOR DELETE TO authenticated USING (is_admin() OR is_sales_rep());
 -- actor-binding-check: exempt (no public RPC takes an actor; callers are read from auth.uid())
 
 SET LOCAL lock_timeout = '5s';
@@ -42,6 +50,7 @@ BEGIN
       ('_field_job_invoice_lines', 'public._field_job_invoice_lines(uuid,uuid)', 'bffaf675f724d1c06dd35cf2ecd4202e'),
       ('_field_job_ready_reasons', 'public._field_job_ready_reasons(uuid)', 'b247c8785ef7947b5f52b0f9617164b7'),
       ('_field_job_billing_answer', 'public._field_job_billing_answer(uuid)', 'ae511d4ea43cdaf6f83fe47d42fba4dd'),
+      ('_field_job_usage_lines', 'public._field_job_usage_lines(uuid)', '8d0c3e9e93199d6233e6fe26c7525ca8'),
       ('_field_job_billable', 'public._field_job_billable(uuid)', 'b87cc8348e53523133b3c8057492afed'),
       ('_field_job_billable_changed', 'public._field_job_billable_changed(jsonb,jsonb,jsonb,jsonb)', 'a7578d6c81f4afb0f2cc57dbbad92e98'),
       ('decide_field_job_product', 'public.decide_field_job_product(uuid,uuid,text,text,numeric,text,text)', '3704ae3fd9e25a0c21e7b56a33c429bf'),
@@ -346,7 +355,8 @@ AS $function$
 $function$;
 REVOKE ALL ON FUNCTION public._field_job_open_questions(uuid) FROM PUBLIC, anon, authenticated, service_role;
 
--- The open questions plus what the calculation says: nothing to bill, or a line with an impossible amount.
+-- The open questions plus what the calculation says: nothing to bill, or a line with an impossible amount. A price question
+-- does not answer for a quantity that is too large, so both are named.
 CREATE FUNCTION public._field_job_total_reasons(p_questions jsonb, p_calc jsonb)
 RETURNS jsonb LANGUAGE plpgsql IMMUTABLE SECURITY DEFINER SET search_path = public, pg_temp
 AS $function$
@@ -363,7 +373,8 @@ BEGIN
        AND NOT EXISTS (SELECT 1 FROM jsonb_array_elements(v_reasons) r
          WHERE (l->>'kind' = 'service' AND r->>'code' = 'SERVICE_RATE_NEEDED')
             OR (r->>'product_id' = l->>'product_id' AND CASE WHEN (l->>'customer_supplied')::boolean THEN r->>'code' = 'AMOUNT_NOT_SETTLED'
-              ELSE r->>'code' IN ('DECISION_NEEDED','ZERO_PRICE','PRICE_PICK_NEEDED','UNIT_CHANGED') END))), '[]'::jsonb);
+              WHEN l->>'quantity' IS NULL THEN r->>'code' IN ('DECISION_NEEDED','UNIT_CHANGED')
+              ELSE r->>'code' IN ('ZERO_PRICE','PRICE_PICK_NEEDED','UNIT_CHANGED') END))), '[]'::jsonb);
     IF v_reasons = '[]'::jsonb THEN v_reasons := jsonb_build_array(jsonb_build_object('code', 'AMOUNT_NOT_SETTLED')); END IF;
   END IF;
   RETURN v_reasons;
@@ -379,7 +390,8 @@ AS $function$
 $function$;
 REVOKE ALL ON FUNCTION public._field_job_ready_reasons(uuid) FROM PUBLIC, anon, authenticated, service_role;
 
--- The preview's whole answer with its state, as in 20270502150000; it now reads the basis once and takes its reasons from above.
+-- The preview's whole answer with its state, as in 20270502150000; it now reads the basis once and takes its reasons from above,
+-- and can_use_job_split is true only where choose_field_job_billing takes the pick (section 4).
 CREATE OR REPLACE FUNCTION public._field_job_billing_answer(p_job_id uuid)
 RETURNS jsonb LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = public, pg_temp
 AS $function$
@@ -413,7 +425,7 @@ BEGIN
         'pick_lapsed', s.pick_lapsed) FROM public._field_job_service_rate(p_job_id) s WHERE s.service_id IS NOT NULL),
     -- Fields whose saved job split differs from Field Setup, with each payer's dollars both ways, and any split pick, in use or lapsed.
     'splits', COALESCE((SELECT jsonb_agg(jsonb_build_object('field_id', k.field_id, 'field_name', fl.field_name,
-        'using', CASE WHEN k.picked THEN 'job_split' ELSE 'field_setup' END, 'differs', k.differs, 'can_use_job_split', k.usable,
+        'using', CASE WHEN k.picked THEN 'job_split' ELSE 'field_setup' END, 'differs', k.differs, 'can_use_job_split', k.usable AND k.differs,
         'pick', CASE WHEN k.pick_id IS NOT NULL THEN jsonb_build_object('id', k.pick_id, 'reason', k.pick_reason, 'by', k.picked_by,
             'by_name', (SELECT f.full_name FROM public.profiles f WHERE f.id = k.picked_by), 'at', k.picked_at) END,
         'pick_lapsed', k.pick_lapsed,
@@ -613,8 +625,34 @@ $function$;
 -- ---------------------------------------------------------------------------------------------------------------
 -- 5. "Usage changed" also when a correction confirms a $0 price and nothing else, or loses one (the first spray day moved, so
 --    the $0 has to be given again). The list a correction keeps at Start and at Finish now says whether each product's current
---    price is a confirmed $0.
+--    price is $0, and says it alike for every product that bills at $0. A product taken off, or put on, an always-$0 list during
+--    a correction is then a change exactly when its bill changes.
 -- ---------------------------------------------------------------------------------------------------------------
+-- has_price: the product has a price above zero, or its price question is not "is this free?". zero_price_confirmed: it bills at
+-- $0 for this billed quantity. Both now come from the price alone, so nothing here tells one $0 product from another.
+CREATE OR REPLACE FUNCTION public._field_job_usage_lines(p_job_id uuid)
+RETURNS TABLE(product_id uuid, customer_supplied boolean, product_name text, unit text, planned numeric, actual numeric,
+  flagged boolean, flag_reason text, decision_id uuid, decision_choice text, decision_quantity numeric,
+  decision_reason text, decided_by uuid, decided_at timestamptz, decision_current boolean, billable numeric,
+  has_price boolean, zero_price_confirmed boolean, state text)
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public, pg_temp
+AS $function$
+  SELECT l.product_id, l.cs, p.product_name, p.inventory_unit, l.planned, l.actual, l.flagged,
+         CASE WHEN NOT l.flagged THEN NULL WHEN l.planned IS NULL THEN 'planned_unknown' WHEN l.actual IS NULL THEN 'actual_unknown'
+              WHEN l.planned = 0 THEN 'not_planned' ELSE 'off_plan' END,
+         l.dec_id, l.choice, l.dec_qty, l.dec_reason, l.dec_by, l.dec_at, l.is_current, l.billable,
+         COALESCE(pr.status IN ('pick_needed','unit_changed') OR pr.price_cents > 0, false),
+         COALESCE(pr.status = 'ok' AND pr.price_cents = 0 AND l.billable IS NOT NULL, false),
+         md5(concat_ws('|', l.product_id::text, l.cs::text, COALESCE(l.planned::text, '-'), COALESCE(l.actual::text, '-'), COALESCE(l.dec_id::text, '-'),
+           COALESCE(pr.price_day::text, '-'), (SELECT j.customer_id::text FROM public.jobs j WHERE j.id = p_job_id), COALESCE(p.inventory_unit, '-'),
+           COALESCE((SELECT c.id::text FROM public.field_job_billing_choices c WHERE c.job_id = p_job_id AND c.kind = 'price' AND c.product_id = l.product_id
+             AND NOT l.cs ORDER BY c.decided_at DESC, c.id DESC LIMIT 1), '-')))
+    FROM public._field_job_billed_quantities(p_job_id) l JOIN public.products p ON p.id = l.product_id
+    LEFT JOIN public._field_job_prices(p_job_id) pr ON pr.product_id = l.product_id AND NOT l.cs
+   ORDER BY p.product_name, l.product_id, l.cs
+$function$;
+REVOKE ALL ON FUNCTION public._field_job_usage_lines(uuid) FROM PUBLIC, anon, authenticated, service_role;
+
 CREATE OR REPLACE FUNCTION public._field_job_billable(p_job_id uuid)
 RETURNS jsonb LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public, pg_temp
 AS $function$
@@ -647,8 +685,11 @@ REVOKE ALL ON FUNCTION public._field_job_billable_changed(jsonb,jsonb,jsonb,json
 
 -- ---------------------------------------------------------------------------------------------------------------
 -- 6. decide_field_job_product: 2.5's body, but the key kept on the row is one person's one action for good, as in
---    choose_field_job_billing and confirm_field_job_zero_price.
+--    choose_field_job_billing and confirm_field_job_zero_price. Those two look the key up as well, so it gets an index: the
+--    table's unique key starts with the person.
 -- ---------------------------------------------------------------------------------------------------------------
+CREATE INDEX field_job_billing_decisions_key_idx ON public.field_job_billing_decisions(idempotency_key);
+
 CREATE OR REPLACE FUNCTION public.decide_field_job_product(p_job_id uuid, p_product_id uuid, p_choice text, p_state text,
   p_quantity numeric DEFAULT NULL, p_reason text DEFAULT NULL, p_idempotency_key text DEFAULT NULL)
 RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp
@@ -675,22 +716,24 @@ BEGIN
   v_job:=public._field_work_assert_access(p_job_id,v_actor,false);
   v_fp:=public._replay_fingerprint_20261015(jsonb_build_object('actor_id',v_actor,'job_id',p_job_id,'product_id',p_product_id,
     'choice',p_choice,'state',btrim(p_state),'quantity',p_quantity,'reason',NULLIF(btrim(p_reason),'')));
+  -- The caller's own saved decision answers its retry first: before this file two people could each keep the same key, and the
+  -- second one's receipt would refuse the first one's retry.
+  SELECT * INTO v_row FROM public.field_job_billing_decisions b
+   WHERE b.decided_by=v_actor AND b.kind='quantity' AND b.idempotency_key=p_idempotency_key
+     AND b.request_fingerprint=v_fp AND b.job_id=p_job_id;
+  IF FOUND THEN
+    RETURN jsonb_build_object('success',true,'job_id',v_row.job_id,'product_id',v_row.product_id,'decision_id',v_row.id,
+      'choice',v_row.choice,'quantity',v_row.quantity);
+  END IF;
   v_replay:=public.check_idempotency_intent(p_idempotency_key,'decide_field_job_product',v_actor,v_fp);
   IF v_replay IS NOT NULL THEN RETURN v_replay->'result'; END IF;
   PERFORM 1 FROM public.jobs WHERE id=p_job_id FOR NO KEY UPDATE;
   v_replay:=public.check_idempotency_intent(p_idempotency_key,'decide_field_job_product',v_actor,v_fp);
   IF v_replay IS NOT NULL THEN RETURN v_replay->'result'; END IF;
-  -- The key kept on the row: a retry after the shared receipt expired returns the first result. Anyone else's use of the key,
-  -- or another action's, is refused (the retry check above holds a lock on the key). The caller's own row first: before this
-  -- file two people could each keep the same key.
-  SELECT * INTO v_row FROM public.field_job_billing_decisions b WHERE b.idempotency_key=p_idempotency_key
-   ORDER BY (b.decided_by=v_actor AND b.kind='quantity') DESC LIMIT 1;
-  IF FOUND THEN
-    IF v_row.request_fingerprint IS DISTINCT FROM v_fp OR v_row.job_id<>p_job_id THEN
-      RAISE EXCEPTION 'IDEMPOTENCY_KEY_REUSED: this key was already used for a different decision';
-    END IF;
-    RETURN jsonb_build_object('success',true,'job_id',v_row.job_id,'product_id',v_row.product_id,'decision_id',v_row.id,
-      'choice',v_row.choice,'quantity',v_row.quantity);
+  -- The key kept on the row: any other use of it, by anyone, is refused for good (the retry check above holds a lock on the
+  -- key, and a second copy of this same request returned there).
+  IF EXISTS (SELECT 1 FROM public.field_job_billing_decisions b WHERE b.idempotency_key=p_idempotency_key) THEN
+    RAISE EXCEPTION 'IDEMPOTENCY_KEY_REUSED: this key was already used for a different decision';
   END IF;
   IF EXISTS (SELECT 1 FROM public.field_job_billing_choices c WHERE c.idempotency_key=p_idempotency_key) THEN
     RAISE EXCEPTION 'IDEMPOTENCY_KEY_REUSED: this key was already used for a different decision';
@@ -741,7 +784,7 @@ BEGIN
   IF (SELECT count(*) FROM pg_proc p WHERE p.pronamespace='public'::regnamespace AND p.prosecdef
        AND p.proname IN ('_field_job_payer_options','_field_job_pass_payers','_field_job_bill_basis','_field_job_split_bill','_field_job_invoice_lines',
          '_field_job_open_questions','_field_job_total_reasons','_field_job_ready_reasons','_field_job_billing_answer','_field_job_billable',
-         '_field_job_billable_changed','choose_field_job_billing','decide_field_job_product')) <> 13 THEN
+         '_field_job_billable_changed','_field_job_usage_lines','choose_field_job_billing','decide_field_job_product')) <> 14 THEN
     RAISE EXCEPTION 'FIELD_BILLING_2_POSTFLIGHT: a function is missing or overloaded';
   END IF;
   -- Every private helper: no API role may run it (they return costs and other people's jobs).
@@ -749,7 +792,7 @@ BEGIN
        WHERE p.pronamespace='public'::regnamespace
          AND p.proname IN ('_field_job_payer_options','_field_job_pass_payers','_field_job_bill_basis','_field_job_split_bill','_field_job_invoice_lines',
            '_field_job_open_questions','_field_job_total_reasons','_field_job_ready_reasons','_field_job_billing_answer','_field_job_billable',
-           '_field_job_billable_changed')
+           '_field_job_billable_changed','_field_job_usage_lines')
          AND has_function_privilege(a.role, p.oid, 'EXECUTE')) THEN
     RAISE EXCEPTION 'FIELD_BILLING_2_POSTFLIGHT: a private helper is executable by an API role';
   END IF;

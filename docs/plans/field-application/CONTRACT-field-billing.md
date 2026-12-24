@@ -77,7 +77,7 @@ The per-grower prices in KI-198 (2026-11-21) lose to "one price per product per 
 | `save_invoice` price or line edit on one unposted member | as today | as today | as today | unchanged; the job shows "Invoice edited" (R12). An unchanged line keeps its cents (`save_invoice` already does this) |
 | Hand-typed field invoice for the same work | as today | as today | as today | unchanged; an overlap warning is a follow-up |
 
-The server decides everything from ids: job, field, product. The screen sends no amount except an office price or rate, which is stored with who, when and why. Costs are never returned to a sales rep, nor is a product's no-cost mark: a rep sees a $0 price with no source, a $0 or automatic pick on it saves like any other, and only a price above $0 is refused ("always given at $0"; Mason, 2026-12-21).
+The server decides everything from ids: job, field, product. The screen sends no amount except an office price or rate, which is stored with who, when and why. Costs are never returned to a sales rep, nor is a product's no-cost mark: a rep sees a $0 price with no source, a $0 or automatic pick on it saves like any other, and only a price above $0 is refused ("always given at $0"; Mason, 2026-12-21). Job usage, the ready list and a correction's lists and result describe every product that bills at $0 the same way.
 
 ## What gets built
 
@@ -106,33 +106,39 @@ Quotes are not locked: a quote never sets a price by itself, so one saved during
 
 ## Before PR 2: the database items (2026-12-23)
 
-Migration `20270502230000_field_billing_before_invoices`, issue #4654. No price, rate, split, stock or invoice rule changes: every job's preview gives the same answer, faster.
+Migration `20270502230000_field_billing_before_invoices`, issue #4654. No price, rate, split, stock or invoice rule changes: every job's bill is the same, worked out faster. A preview's answer changes only where it offered a split pick the save refuses, or hid an impossible quantity behind a price question; a screen open on such a job is asked to review it again.
 
 | Item | Before | After |
 |---|---|---|
 | Who writes a job's split (`job_field_shares`) | `save_job`, and direct table grants | Only `save_job`: every direct write is taken from the API roles and the three write policies go, as `20270303110000` did for `jobs` and `job_fields` (here the service role's too). Reading is unchanged. No screen, in production or here, writes the table directly |
 | `NOTHING_TO_BILL`, and a line too large to bill | Preview only | The ready list (`field_job_billing_ready`, `get_field_job_usage`) gives the same reasons as the preview, from one function |
-| "Use the job's split" on a field where it already matches Field Setup | Accepted | Refused (`FIELD_BILLING_SPLIT_SAME`). A pick already saved stays, is shown, and can be put back to automatic |
+| A quantity too large to print, on a product that also has a price question | Only the price question shows | Both show |
+| "Use the job's split" on a field where it already matches Field Setup | Accepted | Refused (`FIELD_BILLING_SPLIT_SAME`). A pick already saved stays, is shown, and can be put back to automatic. The preview's `can_use_job_split` is true only where the save takes the pick |
 | Preview when many fields have a different split saved | The whole bill is worked out again for each field | What no split can change is worked out once |
-| "Usage changed" when a correction only confirms a $0 price, or loses one (the first spray day moved) | Not shown | Shown: the before and after lists also hold whether the product's $0 price was confirmed. When either list was kept without this migration (a correction opened before it, or finished after its undo), only quantity and acres are compared |
-| A quantity decision's retry key after its receipt expires | Can be used again for something else, and the first late retry is then refused | Kept for good among the billing choices (quantity, price, rate, split): refused for any other one, and the first late retry returns the first result |
+| "Usage changed" when a correction only confirms a $0 price, or loses one (the first spray day moved) | Not shown | Shown: the before and after lists also hold whether the product bills at $0, whatever makes it $0. So putting a product on or off the always-$0 list during a correction shows exactly when what it would bill changes. When either list was kept without this migration (a correction opened before it, or finished after its undo), only quantity and acres are compared |
+| A quantity decision's retry key after its receipt expires | Can be used again for something else, and the first late retry is then refused | Kept for good among the billing choices (quantity, price, rate, split): refused for any other one, and the first late retry returns the first result, also while another person's older receipt for the same key lives. The key has its own index |
+| How job usage describes a $0 product (`has_price`, `zero_price_confirmed`) | From the price and the product's own setting | From the price alone, so every product that bills at $0 for its quantity reads the same. The $0 button answers the same for each |
 
 **Other ways in.** Only `save_job`'s own private bodies write `job_field_shares` (checked in the migrated database; the preflight refuses if a caller-rights function writes it). The lock on an invoiced job's split is unchanged.
 
-**Undo.** `scripts/smoke/field-billing-before-invoices-reverse.sql` puts the eight bodies back and leaves the direct writes closed; the migration can be applied again after it. It refuses while a later function uses the calculation or the ready list, or once a later migration changed one of these bodies. Run it before the preview's own reverse.
+**Undo.** `scripts/smoke/field-billing-before-invoices-reverse.sql` puts the nine bodies back and leaves the direct writes closed (the migration's header keeps the statements that opened them). To apply the migration again, first take its row out of the migration ledger; the undo's header says so. After an undo, a correction whose only change was a $0 price no longer shows "Usage changed". It refuses while a later function uses the calculation or the ready list, or once a later migration changed one of these bodies. Run it before the preview's own reverse.
 
 **Notes for PR 2 (what `invoice_field_job` must honor):**
 
 1. **R9.** For a sales rep, a line whose `below_cost` is null in `_field_job_invoice_lines` is a job screen price nobody has saved. Refuse, name the product and ask the rep to save it as this job's price first. Never answer "below cost" on such a line, by a message, another error or the reason box. An admin is not asked: `costs` has the answer.
 2. **Ready.** `_field_job_ready_reasons` is now the whole list, the job's total included.
-3. **Usage changed (R12)** compares prices itself; the correction's own mark covers only quantity, acres and a confirmed $0.
+3. **Usage changed (R12).** On an invoiced job PR 2's comparison with `field_job_billings` decides, not the correction's own mark, which covers only quantity, acres per field and whether a product bills at $0. Two changes need PR 2:
+   - **The first spray day.** Finish keeps an invoiced job's stored prices, so a day-only correction moves no quantity and lapses no $0, and the mark stays off. The invoice prints that day (R7) and who pays goes by day (R5). Store the first spray day in the basis; when it differs, show "Usage changed" naming both days, also when no cent differs.
+   - **A product put on or off the always-$0 list after billing.** The billed price stands (R12), so it is no difference by itself, even when the correction's mark says so.
+
+   Proof case 19.
 
 **Open questions (nothing built):**
 
 - **Mason: a lapsed split pick.** When the job's split changes after the office picked it, the pick drops out and Field Setup's split bills. Today the preview marks the pick lapsed and the job stays ready. Keep that, or make the job wait for a new pick, as a lapsed $0 does? Recommended: wait, because the payers changed without anyone choosing it.
 - **The quotes owner: a quote's written-on date.** R2 uses it to decide which quotes count, and only the quotes side stores it. Field billing has no second record to check it against, so it cannot be made safe here.
 
-**Proof.** `node scripts/smoke/prove-field-billing-before-invoices-real-schema.mjs`: all of PR 1's cases with this migration applied on top; then each row above failing before and passing after, every job's preview compared before and after, and the timing with 30 different splits.
+**Proof.** `node scripts/smoke/prove-field-billing-before-invoices-real-schema.mjs`: all of PR 1's cases with this migration applied on top; then each row above failing before and passing after, every job's preview compared before and after, and the timing with 30 different splits. `FIELD25_ON_TOP` runs 2.5's own proof with this migration applied.
 
 ## States, timing and undo
 
@@ -220,6 +226,7 @@ Run as the real caller on a migrated Docker database unless marked. Expected cen
 16. (Staging, browser) When the ledger journey in PR 4 runs, then each payer's PDF shows only their fields and lines; and stock, invoice totals, balances, payments, commissions and statements are right before, during and after the undo.
 17. When one product is partly customer-supplied (in a different field's tank), is a customer-supplied substitute, has an unknown tank amount, changed unit, has no catalog cost, or is exactly 5% off plan, then each gives the answer in R2, R5, R7 and R9 or 2.5's contract, and never a silent $0.
 18. When a job has one payer, a tie for the largest share, no share for its customer, or a payer under a cent, then every line adds up to the once-rounded amount.
+19. When a correction on an invoiced job moves only the first spray day, then the invoices do not change and "Usage changed" names both days, also when no cent differs; when the day is put back, then the note is gone. When a product is put on or off the always-$0 list after billing and nothing else changes, then no difference shows.
 
 ## Questions Mason answered
 

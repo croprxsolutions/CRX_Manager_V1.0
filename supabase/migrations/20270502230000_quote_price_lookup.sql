@@ -37,8 +37,9 @@
 --
 -- KNOWN LIMIT (Sol r4 MED): a version is frozen and the quote marked sent BEFORE the email goes out
 --   (QuoteBuilder.tsx); when the email then fails, that version is still the compare price. The data cannot tell a
---   delivered send from a failed one cheaply: email_log rows name the quote, not the version, a "Mark as presented"
---   version has no email at all, and a failed send may be retried later. The note is advisory; a rep can re-send.
+--   delivered send from a failed one cheaply: email_log has no quote or version column (only the send-email
+--   function's send_lock_key text names the quote, since 20261110), a "Mark as presented" version has no email at all,
+--   and a failed send may be retried later. The note is advisory; a rep can re-send.
 --
 -- NOT CHANGED: every existing function, table, column, policy and grant. No rows change.
 -- INDEXES: the existing idx_quotes_customer and idx_qversions_quote; nothing added.
@@ -59,8 +60,10 @@ CREATE TEMP TABLE quote_price_lookup_tx ON COMMIT DROP AS SELECT pg_current_xact
 DO $preflight$
 BEGIN
   -- Under autocommit the ON COMMIT DROP marker is already gone here: refuse before any change.
-  IF to_regclass('pg_temp.quote_price_lookup_tx') IS NULL
-     OR (SELECT transaction_id FROM pg_temp.quote_price_lookup_tx) IS DISTINCT FROM pg_current_xact_id()::text THEN
+  IF to_regclass('pg_temp.quote_price_lookup_tx') IS NULL THEN
+    RAISE EXCEPTION 'QUOTE_PRICE_LOOKUP_NOT_IN_TRANSACTION: apply this file as one transaction';
+  END IF;
+  IF (SELECT transaction_id FROM pg_temp.quote_price_lookup_tx) IS DISTINCT FROM pg_current_xact_id()::text THEN
     RAISE EXCEPTION 'QUOTE_PRICE_LOOKUP_NOT_IN_TRANSACTION: apply this file as one transaction';
   END IF;
   IF EXISTS (SELECT 1 FROM pg_proc WHERE pronamespace = 'public'::regnamespace

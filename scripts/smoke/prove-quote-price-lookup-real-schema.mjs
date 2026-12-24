@@ -115,9 +115,9 @@ const brief = (a) => (a && typeof a === 'object' ? [a.price_cents, a.unit_size, 
 const catalog = () => scalar(`SELECT md5(concat_ws('|',
   (SELECT string_agg(p.oid::regprocedure::text || md5(pg_get_functiondef(p.oid)) || COALESCE(p.proacl::text, ''), ',' ORDER BY p.oid::regprocedure::text)
      FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace AND p.prokind = 'f'),
-  (SELECT string_agg(pg_get_triggerdef(t.oid) || t.tgenabled, ',' ORDER BY pg_get_triggerdef(t.oid)) FROM pg_trigger t JOIN pg_class c ON c.oid = t.tgrelid
+  (SELECT string_agg(pg_get_triggerdef(t.oid) || t.tgenabled::text, ',' ORDER BY pg_get_triggerdef(t.oid)) FROM pg_trigger t JOIN pg_class c ON c.oid = t.tgrelid
     WHERE c.relnamespace = 'public'::regnamespace AND NOT t.tgisinternal),
-  (SELECT string_agg(c.relname || COALESCE(c.relacl::text, '') || c.relrowsecurity, ',' ORDER BY c.relname) FROM pg_class c WHERE c.relnamespace = 'public'::regnamespace),
+  (SELECT string_agg(c.relname || COALESCE(c.relacl::text, '') || c.relrowsecurity::text, ',' ORDER BY c.relname) FROM pg_class c WHERE c.relnamespace = 'public'::regnamespace),
   (SELECT string_agg(pol.polname || pol.polrelid::regclass::text || COALESCE(pg_get_expr(pol.polqual, pol.polrelid), '')
      || COALESCE(pg_get_expr(pol.polwithcheck, pol.polrelid), ''), ',' ORDER BY pol.polname, pol.polrelid::regclass::text) FROM pg_policy pol)));`);
 

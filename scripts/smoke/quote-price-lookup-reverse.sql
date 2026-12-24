@@ -9,8 +9,10 @@ CREATE TEMP TABLE quote_price_lookup_reverse_tx ON COMMIT DROP AS SELECT pg_curr
 
 DO $pre$
 BEGIN
-  IF to_regclass('pg_temp.quote_price_lookup_reverse_tx') IS NULL
-     OR (SELECT transaction_id FROM pg_temp.quote_price_lookup_reverse_tx) IS DISTINCT FROM pg_current_xact_id()::text THEN
+  IF to_regclass('pg_temp.quote_price_lookup_reverse_tx') IS NULL THEN
+    RAISE EXCEPTION 'QUOTE_PRICE_LOOKUP_REVERSE: run this file as one transaction (psql -1)';
+  END IF;
+  IF (SELECT transaction_id FROM pg_temp.quote_price_lookup_reverse_tx) IS DISTINCT FROM pg_current_xact_id()::text THEN
     RAISE EXCEPTION 'QUOTE_PRICE_LOOKUP_REVERSE: run this file as one transaction (psql -1)';
   END IF;
   IF to_regprocedure('public.get_quote_price_for_line(uuid,uuid,text,uuid)') IS NULL

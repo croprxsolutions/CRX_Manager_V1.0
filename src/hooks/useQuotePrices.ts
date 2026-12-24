@@ -4,55 +4,73 @@ import { fetchQuotePriceForLine, quoteCheckedOrderItemIds, type QuoteLookupLine 
 import type { QuotePriceForLine } from '../lib/quotePriceMismatch';
 
 const lookupKey = (line: QuoteLookupLine) => JSON.stringify([line.productId, line.unitSize ?? '', line.quoteItemId ?? '']);
+const report = (error: unknown, context: string) =>
+  Sentry.captureException(error instanceof Error ? error : new Error(String(error)), { extra: { context } });
+const ask = (customerId: string, line: QuoteLookupLine) =>
+  fetchQuotePriceForLine(customerId, { productId: line.productId, unitSize: line.unitSize, quoteItemId: line.quoteItemId ?? null });
 
 /**
  * T1.4: the quote price for each line on screen (get_quote_price_for_line), one call per distinct product, unit and
- * quote line, kept for the page and started again for a new customer. `enabled` is the caller's gate: an admin or a
- * sales rep (the database refuses Office) on a sale that is not a booking draw. The answer for a line is undefined
- * while loading or after a failed lookup, so a screen shows no note and asks nothing: a lookup never blocks a sale.
+ * quote line. `enabled` is the caller's gate: an admin or a sales rep (the database refuses Office) on a sale that is
+ * not a booking draw. `session` is the page's edit session (Edit Order opened, invoice loaded, draft restored): a new
+ * value, or a new customer, throws every answer away and asks again (R74). The answer for a line is undefined while
+ * loading or after a failed lookup, so a screen shows no note and asks nothing: a lookup never blocks a sale.
+ * `recheck` asks again now, for the Use button: the price a person applies is never a remembered answer.
  */
-export function useQuotePrices(customerId: string, lines: QuoteLookupLine[], enabled: boolean) {
-  const [answers, setAnswers] = useState<{ customerId: string; byKey: ReadonlyMap<string, QuotePriceForLine | null> }>(
-    () => ({ customerId: '', byKey: new Map() }),
+export function useQuotePrices(customerId: string, lines: QuoteLookupLine[], enabled: boolean, session: number | string = 0) {
+  const scope = JSON.stringify([customerId, session]);
+  const [answers, setAnswers] = useState<{ scope: string; byKey: ReadonlyMap<string, QuotePriceForLine | null> }>(
+    () => ({ scope: '', byKey: new Map() }),
   );
-  // The keys already asked for this customer, answered or not, so a failure is not retried on every render.
-  const asked = useRef<{ customerId: string; keys: Set<string> }>({ customerId: '', keys: new Set() });
+  // The keys asked in this session, so a lookup is not repeated on every render. A failed key is taken out again:
+  // it is asked at the next session or the next change of the lines.
+  const asked = useRef<{ scope: string; keys: Set<string> }>({ scope: '', keys: new Set() });
   const wanted = enabled && customerId
     ? JSON.stringify([...new Map(lines.filter((l) => l.productId).map((l) => [lookupKey(l), l])).values()])
     : '[]';
+
+  const store = useCallback((key: string, answer: QuotePriceForLine | null) => {
+    if (asked.current.scope !== scope) return;
+    setAnswers((prev) => ({ scope, byKey: new Map(prev.scope === scope ? prev.byKey : []).set(key, answer) }));
+  }, [scope]);
 
   useEffect(() => {
     const todo = (JSON.parse(wanted) as QuoteLookupLine[]);
     if (todo.length === 0) return;
     // A short pause, so a unit typed letter by letter is looked up once.
     const timer = setTimeout(() => {
-      if (asked.current.customerId !== customerId) asked.current = { customerId, keys: new Set() };
+      if (asked.current.scope !== scope) asked.current = { scope, keys: new Set() };
       const round = asked.current;
       for (const line of todo) {
         const key = lookupKey(line);
         if (round.keys.has(key)) continue;
         round.keys.add(key);
-        fetchQuotePriceForLine(customerId, { productId: line.productId, unitSize: line.unitSize, quoteItemId: line.quoteItemId ?? null })
-          .then((answer) => {
-            if (asked.current !== round) return;
-            setAnswers((prev) => ({
-              customerId,
-              byKey: new Map(prev.customerId === customerId ? prev.byKey : []).set(key, answer),
-            }));
-          }, (error: unknown) => {
-            Sentry.captureException(error instanceof Error ? error : new Error(String(error)), { extra: { context: 'get_quote_price_for_line' } });
-          });
+        ask(customerId, line).then((answer) => store(key, answer), (error: unknown) => {
+          round.keys.delete(key);
+          report(error, 'get_quote_price_for_line');
+        });
       }
     }, 300);
     return () => clearTimeout(timer);
-  }, [customerId, wanted]);
+  }, [customerId, scope, wanted, store]);
 
-  return useCallback(
+  const quoteFor = useCallback(
     (line: QuoteLookupLine): QuotePriceForLine | null | undefined => (
-      enabled && answers.customerId === customerId ? answers.byKey.get(lookupKey(line)) : undefined
+      enabled && answers.scope === scope ? answers.byKey.get(lookupKey(line)) : undefined
     ),
-    [enabled, answers, customerId],
+    [enabled, answers, scope],
   );
+  const recheck = useCallback(async (line: QuoteLookupLine): Promise<QuotePriceForLine | null> => {
+    try {
+      const answer = await ask(customerId, line);
+      store(lookupKey(line), answer);
+      return answer;
+    } catch (error) {
+      report(error, 'get_quote_price_for_line (Use)');
+      throw error;
+    }
+  }, [customerId, store]);
+  return { quoteFor, recheck };
 }
 
 /** An invoice line as the check sees it: its order line, whose quote line (if any) it is compared with. */
@@ -63,21 +81,23 @@ interface InvoiceLookupLine extends QuoteLookupLine {
 /**
  * The invoice's version: the lines' order lines are read first, and only a line of the invoice customer's own order
  * that is not a booking draw is looked up and answered (`quoteCheckedOrderItemIds`): a split-bill payer's invoice gets
- * no note. Until that read answers, or if it fails, nothing is looked up.
+ * no note. Until that read answers, or if it fails, nothing is looked up. `session` as in `useQuotePrices`.
  */
-export function useInvoiceQuotePrices(customerId: string, lines: InvoiceLookupLine[], enabled: boolean) {
+export function useInvoiceQuotePrices(customerId: string, lines: InvoiceLookupLine[], enabled: boolean, session: number | string = 0) {
   const [checked, setChecked] = useState<{ key: string; ids: ReadonlySet<string> } | null>(null);
-  const orderItemKey = enabled && customerId ? JSON.stringify([customerId, ...new Set(lines.map((l) => l.orderItemId))]) : '';
+  const orderItemKey = enabled && customerId ? JSON.stringify([customerId, String(session), ...new Set(lines.map((l) => l.orderItemId))]) : '';
   useEffect(() => {
     if (!orderItemKey) return;
-    const [forCustomer, ...ids] = JSON.parse(orderItemKey) as string[];
+    const [forCustomer, , ...ids] = JSON.parse(orderItemKey) as string[];
     let live = true;
-    quoteCheckedOrderItemIds(ids, forCustomer).then((ok) => { if (live) setChecked({ key: orderItemKey, ids: ok }); }, (error: unknown) => {
-      Sentry.captureException(error instanceof Error ? error : new Error(String(error)), { extra: { context: 'invoice_quote_checked_lines' } });
-    });
+    quoteCheckedOrderItemIds(ids, forCustomer).then((ok) => { if (live) setChecked({ key: orderItemKey, ids: ok }); },
+      (error: unknown) => report(error, 'invoice_quote_checked_lines'));
     return () => { live = false; };
   }, [orderItemKey]);
   const known = checked?.key === orderItemKey ? checked.ids : null;
-  const quoteFor = useQuotePrices(customerId, known ? lines.filter((l) => known.has(l.orderItemId)) : [], enabled && known !== null);
-  return useCallback((line: InvoiceLookupLine) => (known?.has(line.orderItemId) ? quoteFor(line) : undefined), [known, quoteFor]);
+  const { quoteFor, recheck } = useQuotePrices(customerId, known ? lines.filter((l) => known.has(l.orderItemId)) : [], enabled && known !== null, session);
+  return {
+    quoteFor: useCallback((line: InvoiceLookupLine) => (known?.has(line.orderItemId) ? quoteFor(line) : undefined), [known, quoteFor]),
+    recheck: useCallback(async (line: InvoiceLookupLine) => (known?.has(line.orderItemId) ? recheck(line) : null), [known, recheck]),
+  };
 }

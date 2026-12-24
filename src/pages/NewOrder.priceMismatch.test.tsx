@@ -63,7 +63,7 @@ vi.mock('react-router-dom', async (importOriginal) => ({
   useNavigate: () => H.navigate,
 }));
 
-const QUOTE = { quote_id: 'q1', quote_number: 'Q-1042', quote_item_id: 'qi1', price_cents: 850, unit_size: 'gal', comparable: true };
+const QUOTE = { quote_id: 'q1', quote_number: 'Q-1042', quote_item_id: 'qi1', price_cents: 850, unit_size: 'gal', comparable: true, not_comparable_reason: null };
 const line = (price: number, quantity = 50) => ({
   _key: 'k1', product_id: 'prod-1', product_name: 'Clethodim 2EC', quantity, price_per_unit: price, unit_cost: 6.1,
   unit_size: 'gal', notes: null, profit: 0, net_margin: 0, total_price: price * 50, price_override: null,
@@ -117,8 +117,40 @@ describe('NewOrder price mismatch (T1.4)', () => {
     expect(H.lookup).toHaveBeenCalledWith('cust-1', { productId: 'prod-1', unitSize: 'gal', quoteItemId: null });
     expect(screen.getByText('1 price differs from the quote; you can still save')).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Use the quoted $8.50 for Clethodim 2EC' }));
-    expect(screen.getByRole('spinbutton', { name: 'Price per unit' })).toHaveValue(8.5);
+    await waitFor(() => expect(screen.getByRole('spinbutton', { name: 'Price per unit' })).toHaveValue(8.5), { timeout: 3000 });
     expect(screen.queryByText(/Quoted \$8\.50 on Q-1042/)).toBeNull();
+    expect(H.lookup).toHaveBeenCalledTimes(2);
+  });
+
+  it('R74 (outside review): Quoted $12, the quote lowered to $10 meanwhile: Use $12 applies nothing, says so, and the $10 note is the one offered', async () => {
+    H.lookup.mockResolvedValue({ ...QUOTE, price_cents: 1200 });
+    renderWithDraft(15);
+    await screen.findByText('Quoted $12.00 on Q-1042; this line $15.00', undefined, { timeout: 3000 });
+    H.lookup.mockResolvedValue({ ...QUOTE, price_cents: 1000 });
+    fireEvent.click(screen.getByRole('button', { name: 'Use the quoted $12.00 for Clethodim 2EC' }));
+    expect(await screen.findByRole('alert', {}, { timeout: 3000 })).toHaveTextContent('The quote changed. Check the new price.');
+    expect(screen.getByRole('spinbutton', { name: 'Price per unit' })).toHaveValue(15);
+    fireEvent.click(screen.getByRole('button', { name: 'Use the quoted $10.00 for Clethodim 2EC' }));
+    await waitFor(() => expect(screen.getByRole('spinbutton', { name: 'Price per unit' })).toHaveValue(10), { timeout: 3000 });
+  });
+
+  it('the fresh lookup fails: Use applies nothing and says so', async () => {
+    renderWithDraft(7.25);
+    await screen.findByText('Quoted $8.50 on Q-1042; this line $7.25', undefined, { timeout: 3000 });
+    H.lookup.mockRejectedValue(new Error('network'));
+    fireEvent.click(screen.getByRole('button', { name: 'Use the quoted $8.50 for Clethodim 2EC' }));
+    expect(await screen.findByRole('alert', {}, { timeout: 3000 })).toHaveTextContent("Couldn't check the quote. Try again.");
+    expect(screen.getByRole('spinbutton', { name: 'Price per unit' })).toHaveValue(7.25);
+  });
+
+  it.each([999999998, 999999999, 1000000000])('Use sets exactly %i cents and Create sends it', async (cents) => {
+    H.lookup.mockResolvedValue({ ...QUOTE, price_cents: cents });
+    renderWithDraft(7.25);
+    fireEvent.click(await screen.findByRole('button', { name: /^Use the quoted/ }, { timeout: 3000 }));
+    await waitFor(() => expect(screen.getByRole('spinbutton', { name: 'Price per unit' })).toHaveValue(cents / 100), { timeout: 3000 });
+    await pressCreate();
+    await waitFor(() => expect(creates()).toHaveLength(1), { timeout: 3000 });
+    expect(JSON.stringify(creates()[0])).toContain(`"price_per_unit":${String(cents / 100)}`);
   });
 
   it('a line off the quote: Create runs at once with exactly what it sends today; nothing else is called', async () => {

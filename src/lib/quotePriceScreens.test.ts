@@ -12,7 +12,7 @@ vi.mock('./sentry', () => ({ Sentry: { captureException: mocks.captureException 
 
 import { fetchQuotePriceForLine, lineCents, signedPerUnit, quoteCheckedOrderItemIds } from './quotePriceScreens';
 
-const QUOTE = { quote_id: 'q1', quote_number: 'Q-1042', quote_item_id: 'qi1', price_cents: 850, unit_size: 'gal', comparable: true };
+const QUOTE = { quote_id: 'q1', quote_number: 'Q-1042', quote_item_id: 'qi1', price_cents: 850, unit_size: 'gal', comparable: true, not_comparable_reason: null };
 
 /** A `from(table).select().eq()/in()` chain that resolves to the given rows. */
 function rowsQuery(rows: unknown[], error: unknown = null) {
@@ -69,6 +69,27 @@ describe('fetchQuotePriceForLine', () => {
     await expect(fetchQuotePriceForLine('c1', { productId: 'p1', unitSize: null })).rejects.toBeTruthy();
     mocks.rpc.mockResolvedValueOnce({ data: { ...QUOTE, price_cents: 8.5 }, error: null });
     await expect(fetchQuotePriceForLine('c1', { productId: 'p1', unitSize: null })).rejects.toThrow(/malformed/);
+  });
+
+  it.each([
+    ['a price that does not survive cents to dollars and back (7,036,874,417,766,401 cents)', { price_cents: 7036874417766401 }],
+    ['a negative price', { price_cents: -1 }],
+    ['a reason on a comparable answer', { not_comparable_reason: 'different_unit' }],
+    ['no reason on an answer that is not comparable', { comparable: false, not_comparable_reason: null }],
+    ['an unknown reason', { comparable: false, not_comparable_reason: 'other' }],
+    ['no reason key at all', { not_comparable_reason: undefined }],
+  ])('refuses %s', async (_name, over) => {
+    mocks.rpc.mockResolvedValueOnce({ data: { ...QUOTE, ...over }, error: null });
+    await expect(fetchQuotePriceForLine('c1', { productId: 'p1', unitSize: null })).rejects.toThrow(/malformed/);
+  });
+
+  it.each([999999998, 999999999, 1000000000])('accepts %i cents and both reasons on an answer that is not comparable', async (cents) => {
+    for (const reason of ['different_unit', 'conflicting_prices']) {
+      const answer = { ...QUOTE, price_cents: cents, comparable: false, not_comparable_reason: reason };
+      mocks.rpc.mockResolvedValueOnce({ data: answer, error: null });
+      await expect(fetchQuotePriceForLine('c1', { productId: 'p1', unitSize: null })).resolves.toEqual(answer);
+    }
+    expect(lineCents(cents / 100)).toBe(cents);
   });
 });
 

@@ -219,10 +219,13 @@ export default function OrderDetail() {
   const canEdit = (role === 'admin' || role === 'sales_rep') && order?.status !== 'fulfilled' && order?.status !== 'cancelled' && order?.status !== 'partially_fulfilled' && !order?.booking_draw && !itemCostsFailed;
   // T1.4: while editing (only then are the prices editable), a line priced off the customer's presented quote gets a
   // note with "Use $X"; nothing is saved or asked. Admin and sales rep only; booking-draw orders are never checked.
-  const quoteFor = useQuotePrices(order?.customer_id ?? '', [
-    ...editItems.map((i) => ({ productId: i.product_id ?? '', unitSize: i.unit_size, quoteItemId: i.quote_item_id })),
+  // A rush line still pricing_pending is priced by Finalize Pricing, never here. Every Edit order opens a new
+  // session: the answers from an earlier edit are thrown away and asked again (R74).
+  const [editSession, setEditSession] = useState(0);
+  const { quoteFor, recheck: recheckQuote } = useQuotePrices(order?.customer_id ?? '', [
+    ...editItems.filter((i) => !i.pricing_pending).map((i) => ({ productId: i.product_id ?? '', unitSize: i.unit_size, quoteItemId: i.quote_item_id })),
     ...newItems.map((i) => ({ productId: i.product_id, unitSize: i.unit_size })),
-  ], editing && (role === 'admin' || role === 'sales_rep') && !!order && !order.booking_draw);
+  ], editing && (role === 'admin' || role === 'sales_rep') && !!order && !order.booking_draw, editSession);
 
   const fetchOrder = useCallback(async (reloadDraft = false): Promise<boolean> => {
     // Stale-route guard (M6): on rapid order-to-order navigation an older in-flight
@@ -1665,7 +1668,7 @@ export default function OrderDetail() {
                   showChevron={false}
                   // Wait for the planned toggle's reload, or the editor would open on the pre-toggle version.
                   disabled={togglingPlanned}
-                  onClick={() => { setEditing(true); }}
+                  onClick={() => { setEditSession((n) => n + 1); setEditing(true); }}
                 >
                   Edit order
                 </Button>
@@ -2041,11 +2044,12 @@ export default function OrderDetail() {
                                 </td>
                               )}
                             </tr>
-                            {editing && (
+                            {editing && !item.pricing_pending && (
                               <tr className="block xl:table-row">
                                 <td colSpan={8} className="block px-5 xl:table-cell">
                                   <QuotePriceNote className="mb-3" quote={quoteFor({ productId: item.product_id ?? '', unitSize: item.unit_size, quoteItemId: item.quote_item_id })}
-                                    chargedCents={priceCents(ppu)} lineUnit={item.unit_size} productName={name}
+                                    chargedCents={priceCents(ppu)} productName={name}
+                                    recheck={() => recheckQuote({ productId: item.product_id ?? '', unitSize: item.unit_size, quoteItemId: item.quote_item_id })}
                                     onUse={(cents) => updateEditItem(item.id, 'price_per_unit', cents / 100)} disabled={saving} />
                                 </td>
                               </tr>
@@ -2114,7 +2118,8 @@ export default function OrderDetail() {
                       <tr className="block xl:table-row">
                         <td colSpan={8} className="block px-5 xl:table-cell">
                           <QuotePriceNote className="mb-3" quote={quoteFor({ productId: ni.product_id, unitSize: ni.unit_size })}
-                            chargedCents={priceCents(ni.price_per_unit)} lineUnit={ni.unit_size} productName={ni.product_name}
+                            chargedCents={priceCents(ni.price_per_unit)} productName={ni.product_name}
+                            recheck={() => recheckQuote({ productId: ni.product_id, unitSize: ni.unit_size })}
                             onUse={(cents) => updateNewItem(ni._tempKey, 'price_per_unit', cents / 100)} disabled={saving} />
                         </td>
                       </tr>

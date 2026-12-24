@@ -321,14 +321,17 @@ function InvoiceDetail({ routeArea }: InvoiceDetailProps) {
   // T1.4: an order-linked chemical-sale line re-priced off its order price gets the quote-price note under its Why box
   // (admin and sales rep; Office keeps today's wording). Only a line whose Why box shows is checked, so a posted
   // invoice reads nothing. Lines of a booking draw, or of another customer's order (a split-bill payer's invoice),
-  // are never looked up.
-  const quoteFor = useInvoiceQuotePrices(invoice.customer_id ?? '', items.flatMap((it) => {
+  // are never looked up. Each load or reload of the invoice starts a new session: every answer is asked again (R74).
+  const [quoteSession, setQuoteSession] = useState(0);
+  const { quoteFor, recheck: recheckQuote } = useInvoiceQuotePrices(invoice.customer_id ?? '', items.flatMap((it) => {
     const ref = referencePrice(it);
     return ref && it.product_id && it.order_item_id && it.unit_price_cents !== ref.booked && showsWhy(it)
       ? [{ orderItemId: it.order_item_id, productId: it.product_id, unitSize: it.unit_size, quoteItemId: it.order_quote_item_id ?? null }] : [];
-  }), isAdminOrRep && routeArea !== 'field' && invoice.invoice_type === 'chemical_sale');
-  const lineQuote = (it: LineItem) => (it.product_id && it.order_item_id
-    ? quoteFor({ orderItemId: it.order_item_id, productId: it.product_id, unitSize: it.unit_size, quoteItemId: it.order_quote_item_id ?? null }) : undefined);
+  }), isAdminOrRep && routeArea !== 'field' && invoice.invoice_type === 'chemical_sale', quoteSession);
+  const quoteLine = (it: LineItem) => (it.product_id && it.order_item_id
+    ? { orderItemId: it.order_item_id, productId: it.product_id, unitSize: it.unit_size, quoteItemId: it.order_quote_item_id ?? null } : null);
+  const lineQuote = (it: LineItem) => { const line = quoteLine(it); return line ? quoteFor(line) : undefined; };
+  const lineRecheck = (it: LineItem) => async () => { const line = quoteLine(it); return line ? recheckQuote(line) : null; };
   const [loading, setLoading] = useState(!isNew);
   // The invoice id whose load failed: the editor is replaced by "could not be loaded" (To-Do 10.5),
   // so Save cannot write an empty or another invoice's line list over the real one.
@@ -1126,6 +1129,7 @@ function InvoiceDetail({ routeArea }: InvoiceDetailProps) {
     // to B) must not take a request number: that would cancel B's load and leave its spinner up.
     if (activeInvoiceIdRef.current !== invoiceId) return;
     const request = ++invoiceLoadSeqRef.current;
+    setQuoteSession(request);
     setLoading(true);
     setLoadFailedId(null);
     try {
@@ -3172,7 +3176,7 @@ function InvoiceDetail({ routeArea }: InvoiceDetailProps) {
                                 {item.price_reason_error && <AlertCircle className="h-3.5 w-3.5 flex-none" aria-hidden="true" />}
                                 {item.price_reason_error ? 'Add a reason to save this price.' : 'Logged with your name and both prices.'}
                               </p>
-                              <QuotePriceNote quote={quote} chargedCents={item.unit_price_cents} lineUnit={item.unit_size} productName={name}
+                              <QuotePriceNote quote={quote} chargedCents={item.unit_price_cents} productName={name} recheck={lineRecheck(item)}
                                 onUse={(cents) => { updateItem(idx, 'price_draft', null); updateItem(idx, 'unit_price_cents', cents); }} disabled={saving} />
                             </div>
                           </td>

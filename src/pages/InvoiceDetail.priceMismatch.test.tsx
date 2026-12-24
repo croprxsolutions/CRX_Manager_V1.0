@@ -6,7 +6,7 @@ import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { sanitizeError } from '../lib/errorSanitizer';
 
 // The order check (quoteCheckedOrderItemIds) runs for real on the mocked tables: `order` is what orders returns.
-const Q = vi.hoisted(() => ({ lookup: vi.fn(), order: { booking_draw: false, customer_id: 'cust-zz' }, invoice: {} as Record<string, unknown>, clethCents: 725 }));
+const Q = vi.hoisted(() => ({ lookup: vi.fn(), order: { booking_draw: false, customer_id: 'cust-zz' }, invoice: {} as Record<string, unknown>, clethCents: 725, reloadable: false }));
 vi.mock('../lib/quotePriceScreens', async (importOriginal) => ({
   ...(await importOriginal<Record<string, unknown>>()),
   fetchQuotePriceForLine: Q.lookup,
@@ -186,14 +186,14 @@ const invoice = {
   total_amount_cents: 68950, balance_cents: 68950, header_notes: '', footer_notes: '', purchase_order_ref: '',
   created_at: '2026-12-22T00:00:00Z',
 };
-const QUOTE = { quote_id: 'q1', quote_number: 'Q-1042', quote_item_id: 'qi1', price_cents: 850, unit_size: 'gal', comparable: true };
+const QUOTE = { quote_id: 'q1', quote_number: 'Q-1042', quote_item_id: 'qi1', price_cents: 850, unit_size: 'gal', comparable: true, not_comparable_reason: null };
 
 function setup() {
   let invoiceCalls = 0;
   mockFrom.mockImplementation((table: string) => {
     if (table === 'invoices') {
       invoiceCalls += 1;
-      return buildChain({ data: invoiceCalls <= 2 ? { ...invoice, ...Q.invoice } : [], error: null });
+      return buildChain({ data: (Q.reloadable ? (invoiceCalls - 1) % 3 < 2 : invoiceCalls <= 2) ? { ...invoice, ...Q.invoice } : [], error: null });
     }
     if (table === 'invoice_items') return buildChain({ data: lines().map((l) => (l.id === 'line-cleth' ? { ...l, unit_price_cents: Q.clethCents } : l)), error: null });
     if (table === 'order_items') {
@@ -238,6 +238,7 @@ describe('InvoiceDetail quote-price note (T1.4)', () => {
     Q.order = { booking_draw: false, customer_id: 'cust-zz' };
     Q.invoice = {};
     Q.clethCents = 725;
+    Q.reloadable = false;
   });
   afterEach(() => { authRole.value = 'admin'; });
 
@@ -269,8 +270,61 @@ describe('InvoiceDetail quote-price note (T1.4)', () => {
     typePrice('Clethodim 2EC', '7.00');
     fireEvent.change(await screen.findByRole('textbox', { name: /^Why \$7\.00/ }, { timeout: 3000 }), { target: { value: 'x' } });
     fireEvent.click(await screen.findByRole('button', { name: 'Use the quoted $8.50 for Clethodim 2EC' }, { timeout: 3000 }));
-    expect(price('Clethodim 2EC')).toHaveValue('8.50');
+    await waitFor(() => expect(price('Clethodim 2EC')).toHaveValue('8.50'), { timeout: 3000 });
     expect(screen.getByRole('textbox', { name: 'Why $8.50, not the ordered $7.25?' })).toHaveValue('');
+    expect(Q.lookup).toHaveBeenCalledTimes(2);
+  });
+
+  it('R74 (outside review): Quoted $12, saved and reloaded, the quote lowered to $10: the old $12 is never offered again', async () => {
+    // Each load reads the invoice twice (preflight, row), then its order's invoice list.
+    Q.reloadable = true;
+    Q.lookup.mockResolvedValue({ ...QUOTE, price_cents: 1200 });
+    setup();
+    await loaded();
+    typePrice('Clethodim 2EC', '7.00');
+    fireEvent.change(await screen.findByRole('textbox', { name: /^Why \$7\.00/ }, { timeout: 3000 }), { target: { value: 'Matched co-op price' } });
+    await screen.findByText('Quoted $12.00 on Q-1042; this line $7.00', undefined, { timeout: 3000 });
+    Q.clethCents = 700;
+    save();
+    await waitFor(() => expect(mockToast).toHaveBeenCalledWith('success', 'Invoice saved'), { timeout: 3000 });
+    await waitFor(() => expect(screen.queryByText(/Quoted \$12/)).toBeNull(), { timeout: 3000 });
+    Q.lookup.mockResolvedValue({ ...QUOTE, price_cents: 1000 });
+    typePrice('Clethodim 2EC', '7.10');
+    await screen.findByRole('textbox', { name: /^Why \$7\.10/ }, { timeout: 3000 });
+    expect(screen.queryByText(/Quoted \$12/)).toBeNull();
+    expect(await screen.findByText('Quoted $10.00 on Q-1042; this line $7.10', undefined, { timeout: 3000 })).toBeInTheDocument();
+  });
+
+  it('the quote changed since the note was drawn: Use applies nothing, says so and shows the new note', async () => {
+    setup();
+    await loaded();
+    typePrice('Clethodim 2EC', '7.00');
+    await screen.findByText('Quoted $8.50 on Q-1042; this line $7.00', undefined, { timeout: 3000 });
+    Q.lookup.mockResolvedValue({ ...QUOTE, price_cents: 800 });
+    fireEvent.click(screen.getByRole('button', { name: 'Use the quoted $8.50 for Clethodim 2EC' }));
+    expect(await screen.findByRole('alert', {}, { timeout: 3000 })).toHaveTextContent('The quote changed. Check the new price.');
+    expect(price('Clethodim 2EC')).toHaveValue('7.00');
+    expect(screen.getByText('Quoted $8.00 on Q-1042; this line $7.00')).toBeInTheDocument();
+  });
+
+  it('the fresh lookup fails: Use applies nothing and says so', async () => {
+    setup();
+    await loaded();
+    typePrice('Clethodim 2EC', '7.00');
+    await screen.findByText('Quoted $8.50 on Q-1042; this line $7.00', undefined, { timeout: 3000 });
+    Q.lookup.mockRejectedValue(new Error('network'));
+    fireEvent.click(screen.getByRole('button', { name: 'Use the quoted $8.50 for Clethodim 2EC' }));
+    expect(await screen.findByRole('alert', {}, { timeout: 3000 })).toHaveTextContent("Couldn't check the quote. Try again.");
+    expect(price('Clethodim 2EC')).toHaveValue('7.00');
+  });
+
+  it.each([999999998, 999999999, 1000000000])('Use sets exactly %i cents on the line', async (cents) => {
+    Q.lookup.mockResolvedValue({ ...QUOTE, price_cents: cents });
+    setup();
+    await loaded();
+    typePrice('Clethodim 2EC', '7.00');
+    fireEvent.click(await screen.findByRole('button', { name: /^Use the quoted/ }, { timeout: 3000 }));
+    await waitFor(() => expect(price('Clethodim 2EC')).toHaveValue((cents / 100).toFixed(2)), { timeout: 3000 });
   });
 
   it('a split-bill payer\'s invoice (its customer is not the order\'s): the order is checked, no lookup, no note', async () => {

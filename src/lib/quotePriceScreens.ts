@@ -33,18 +33,14 @@ export function signedPerUnit(cents: number, unit: string | null): string {
   return `${signedCents(cents)}/${unit?.trim() || 'unit'}`;
 }
 
-/** Units as the database compares them: trimmed, spaces collapsed, lower-case. */
-export function sameUnit(a: string | null | undefined, b: string | null | undefined): boolean {
-  const norm = (u: string | null | undefined) => (u ?? '').trim().replace(/\s+/g, ' ').toLowerCase();
-  return norm(a) === norm(b);
-}
-
 function parseQuotePrice(value: unknown): QuotePriceForLine {
   const v = value as Record<string, unknown>;
   const ok = typeof v === 'object' && v !== null
     && typeof v.quote_id === 'string' && typeof v.quote_number === 'string' && typeof v.quote_item_id === 'string'
-    && (v.price_cents === null || Number.isSafeInteger(v.price_cents))
-    && (v.unit_size === null || typeof v.unit_size === 'string') && typeof v.comparable === 'boolean';
+    // A price Use could not put on a dollar field and read back as the same cents is refused (no note, no Use).
+    && (v.price_cents === null || (typeof v.price_cents === 'number' && lineCents(v.price_cents / 100) === v.price_cents))
+    && (v.unit_size === null || typeof v.unit_size === 'string') && typeof v.comparable === 'boolean'
+    && (v.comparable ? v.not_comparable_reason === null : v.not_comparable_reason === 'different_unit' || v.not_comparable_reason === 'conflicting_prices');
   if (!ok) throw new Error('get_quote_price_for_line returned a malformed answer');
   return v as unknown as QuotePriceForLine;
 }

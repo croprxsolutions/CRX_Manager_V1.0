@@ -25,7 +25,7 @@ describe('useQuotePrices', () => {
   afterEach(() => vi.useRealTimers());
 
   it('looks up each distinct product, unit and quote line once, and caches it for the page', async () => {
-    const { result, rerender } = renderHook(({ lines }) => useQuotePrices('c1', lines, true), { initialProps: { lines: [a, b, { ...a }] } });
+    const { result, rerender } = renderHook(({ lines }) => useQuotePrices('c1', lines, true).quoteFor, { initialProps: { lines: [a, b, { ...a }] } });
     expect(result.current(a)).toBeUndefined();
     await settle();
     expect(mocks.fetchQuotePriceForLine).toHaveBeenCalledTimes(2);
@@ -38,7 +38,7 @@ describe('useQuotePrices', () => {
   });
 
   it('runs again for a new customer and never shows the old customer\'s answer', async () => {
-    const { result, rerender } = renderHook(({ c }) => useQuotePrices(c, [a], true), { initialProps: { c: 'c1' } });
+    const { result, rerender } = renderHook(({ c }) => useQuotePrices(c, [a], true).quoteFor, { initialProps: { c: 'c1' } });
     await settle();
     expect(result.current(a)).toEqual(QUOTE);
     rerender({ c: 'c2' });
@@ -57,12 +57,54 @@ describe('useQuotePrices', () => {
 
   it('a failed lookup stays "no answer", is reported once, and is not retried on every render', async () => {
     mocks.fetchQuotePriceForLine.mockRejectedValue(new Error('network'));
-    const { result, rerender } = renderHook(({ lines }) => useQuotePrices('c1', lines, true), { initialProps: { lines: [a] } });
+    const { result, rerender } = renderHook(({ lines }) => useQuotePrices('c1', lines, true).quoteFor, { initialProps: { lines: [a] } });
     await settle();
     rerender({ lines: [{ ...a }] });
     await settle();
     expect(result.current(a)).toBeUndefined();
     expect(mocks.fetchQuotePriceForLine).toHaveBeenCalledTimes(1);
+    expect(mocks.captureException).toHaveBeenCalledTimes(1);
+  });
+  it('a new edit session throws every answer away and asks again (R74: reopening never offers the old quote)', async () => {
+    const LOWER = { ...QUOTE, price_cents: 1000 };
+    const { result, rerender } = renderHook(({ s }) => useQuotePrices('c1', [a], true, s).quoteFor, { initialProps: { s: 1 } });
+    await settle();
+    expect(result.current(a)).toEqual(QUOTE);
+    mocks.fetchQuotePriceForLine.mockResolvedValue(LOWER);
+    rerender({ s: 2 });
+    expect(result.current(a)).toBeUndefined();
+    await settle();
+    expect(mocks.fetchQuotePriceForLine).toHaveBeenCalledTimes(2);
+    expect(result.current(a)).toEqual(LOWER);
+  });
+
+  it('a failed lookup is asked again at the next session and when the lines change', async () => {
+    mocks.fetchQuotePriceForLine.mockRejectedValueOnce(new Error('network'));
+    const { result, rerender } = renderHook(({ s, lines }) => useQuotePrices('c1', lines, true, s).quoteFor, { initialProps: { s: 1, lines: [a] } });
+    await settle();
+    expect(result.current(a)).toBeUndefined();
+    rerender({ s: 2, lines: [a] });
+    await settle();
+    expect(mocks.fetchQuotePriceForLine).toHaveBeenCalledTimes(2);
+    expect(result.current(a)).toEqual(QUOTE);
+    mocks.fetchQuotePriceForLine.mockRejectedValueOnce(new Error('network'));
+    rerender({ s: 2, lines: [a, b] });
+    await settle();
+    rerender({ s: 2, lines: [a, b, { productId: 'p3', unitSize: 'gal' }] });
+    await settle();
+    expect(mocks.fetchQuotePriceForLine.mock.calls.filter(([, l]) => l.productId === 'p2')).toHaveLength(2);
+  });
+
+  it('recheck asks now, returns the fresh answer and shows it; a failed recheck throws and is reported', async () => {
+    const { result } = renderHook(() => useQuotePrices('c1', [a], true));
+    await settle();
+    mocks.fetchQuotePriceForLine.mockResolvedValue({ ...QUOTE, price_cents: 1000 });
+    let fresh: unknown;
+    await act(async () => { fresh = await result.current.recheck(a); });
+    expect(fresh).toMatchObject({ price_cents: 1000 });
+    expect(result.current.quoteFor(a)).toMatchObject({ price_cents: 1000 });
+    mocks.fetchQuotePriceForLine.mockRejectedValue(new Error('network'));
+    await act(async () => { await expect(result.current.recheck(a)).rejects.toThrow('network'); });
     expect(mocks.captureException).toHaveBeenCalledTimes(1);
   });
 });
@@ -82,7 +124,7 @@ describe('useInvoiceQuotePrices', () => {
   afterEach(() => vi.useRealTimers());
 
   it('never looks up or answers a line the order check leaves out (booking draw, split-bill payer); looks up the others', async () => {
-    const { result } = renderHook(() => useInvoiceQuotePrices('c1', [draw, direct], true));
+    const { result } = renderHook(() => useInvoiceQuotePrices('c1', [draw, direct], true).quoteFor);
     await settle();
     await settle();
     expect(mocks.quoteCheckedOrderItemIds).toHaveBeenCalledWith(['oi-draw', 'oi-direct'], 'c1');
@@ -92,6 +134,17 @@ describe('useInvoiceQuotePrices', () => {
     expect(result.current(draw)).toBeUndefined();
     // Same product, unit and quote line as a checked line: still no answer for the line left out.
     expect(result.current({ ...direct, orderItemId: 'oi-draw' })).toBeUndefined();
+  });
+
+  it('a recheck for a line the order check left out asks nothing', async () => {
+    const { result } = renderHook(() => useInvoiceQuotePrices('c1', [draw, direct], true));
+    await settle();
+    await settle();
+    mocks.fetchQuotePriceForLine.mockClear();
+    let fresh: unknown = 'unset';
+    await act(async () => { fresh = await result.current.recheck(draw); });
+    expect(fresh).toBeNull();
+    expect(mocks.fetchQuotePriceForLine).not.toHaveBeenCalled();
   });
 
   it('looks nothing up when the order check fails, or when off', async () => {

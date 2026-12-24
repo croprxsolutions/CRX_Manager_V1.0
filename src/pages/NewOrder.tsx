@@ -430,8 +430,9 @@ export default function NewOrder() {
   const customerTier = selectedCustomer?.assigned_tier || 1;
   // T1.4: a priced line that differs from the customer's presented quote gets a note with "Use $X"; nothing is saved
   // or asked. Admin and sales rep only (the database refuses Office the quote lookup); a rush order is priced later.
-  const quoteFor = useQuotePrices(customerId, items.filter((i) => i.product_id).map((i) => ({ productId: i.product_id, unitSize: i.unit_size })),
-    (profile?.role === 'admin' || profile?.role === 'sales_rep') && !priceLater);
+  // A new customer, or the draft restored, starts a new session: every answer is asked again (R74).
+  const { quoteFor, recheck: recheckQuote } = useQuotePrices(customerId, items.filter((i) => i.product_id).map((i) => ({ productId: i.product_id, unitSize: i.unit_size })),
+    (profile?.role === 'admin' || profile?.role === 'sales_rep') && !priceLater, draftRestored ? 'draft' : 'new');
   const offQuote = (i: LocalItem) => {
     const quote = i.product_id && i.quantity > 0 ? quoteFor({ productId: i.product_id, unitSize: i.unit_size }) : undefined;
     const cents = lineCents(i.price_per_unit);
@@ -1513,7 +1514,8 @@ export default function NewOrder() {
 
                   {item.product_id && (
                     <QuotePriceNote quote={quoteFor({ productId: item.product_id, unitSize: item.unit_size })}
-                      chargedCents={lineCents(item.price_per_unit)} lineUnit={item.unit_size} productName={item.product_name}
+                      chargedCents={lineCents(item.price_per_unit)} productName={item.product_name}
+                      recheck={() => recheckQuote({ productId: item.product_id, unitSize: item.unit_size })}
                       onUse={(cents) => typePrice(item, cents / 100)} disabled={saving} />
                   )}
 

@@ -19,6 +19,7 @@ const {
   dirtyStates,
   mockGenerateQuotePdf,
   mockSendEmail,
+  MockEmailUnconfirmedError,
   mockNotifyLargeOrder,
   mockNotifyCreditLimitExceeded,
   mockTrackBusinessEvent,
@@ -55,6 +56,7 @@ const {
     dirtyStates: [] as boolean[],
     mockGenerateQuotePdf: vi.fn(() => ({ output: () => new Blob(['quote']) })),
     mockSendEmail: vi.fn(),
+    MockEmailUnconfirmedError: class extends Error {},
     mockNotifyLargeOrder: vi.fn(),
     mockNotifyCreditLimitExceeded: vi.fn(),
     mockTrackBusinessEvent: vi.fn(),
@@ -380,7 +382,7 @@ vi.mock('../components/quotes/PdfPagePreview', () => ({
   default: ({ blob }: { blob: Blob & { tag?: string } }) => <div data-testid="pdf-preview" data-tag={blob.tag} />,
 }));
 vi.mock('../lib/quotePdf', () => ({ downloadQuotePdf: vi.fn(), generateQuotePdf: mockGenerateQuotePdf }));
-vi.mock('../lib/emailService', () => ({ sendEmail: mockSendEmail, pdfToBase64: vi.fn(), buildEmailHtml: vi.fn(() => '<p>test</p>') }));
+vi.mock('../lib/emailService', () => ({ sendEmail: mockSendEmail, EmailUnconfirmedError: MockEmailUnconfirmedError, pdfToBase64: vi.fn(), buildEmailHtml: vi.fn(() => '<p>test</p>') }));
 vi.mock('../lib/rupCompliance', () => ({
   checkRUPCompliance: vi.fn().mockResolvedValue({ compliant: true, warnings: [], rupProductNames: [] }),
 }));
@@ -5243,6 +5245,77 @@ describe('QuoteBuilder', () => {
     expect(mockToast).toHaveBeenCalledWith('success', expect.stringContaining('Quote emailed'));
   });
 
+  // Reader r1: "did NOT go" is said only when the email step certainly failed. A reply that never came does not say.
+  const sentQuoteTables = (fixture: ReturnType<typeof makeQuoteFixture>, versions: () => unknown[] = () => []) => {
+    const { quote, product, section, item } = fixture;
+    let quoteReads = 0;
+    mockFrom.mockImplementation((table: string) => buildChain({
+      data: table === 'quotes'
+        ? (++quoteReads <= 2 ? quote : { ...quote, status: 'sent', row_version: 8 })
+        : table === 'quote_sections' ? [section]
+          : table === 'quote_items' ? [item]
+            : table === 'customers' ? [{ id: 'customer-1', farm_name: 'Farm', email: 'grower@example.com', assigned_tier: 1, is_active: true }]
+              : table === 'products' ? [product]
+                : table === 'quote_versions' ? versions()
+                  : [],
+      error: null,
+    }));
+  };
+  const unconfirmed = /The quote is recorded as sent, but we could not confirm the email went\. Check with the grower or send it again\./;
+
+  it('says the email could not be confirmed, not that it did NOT go, when the email reply never came', async () => {
+    const fixture = makeQuoteFixture('sent', 7);
+    sentQuoteTables(fixture);
+    mockRpc.mockImplementation((name: string) => Promise.resolve(name === 'create_quote_version'
+      ? { data: { version_number: 1, status: 'created', row_version: 8 }, error: null }
+      : { data: null, error: null }));
+    mockSendEmail
+      .mockRejectedValueOnce(new MockEmailUnconfirmedError('Lost the connection to the email service; this email may have been sent'))
+      .mockResolvedValueOnce({ deduplicated: true });
+
+    renderQuoteBuilder(fixture.quote.id);
+    fireEvent.click(await screen.findByRole('button', { name: 'Preview & send' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Email to grower' }));
+    await waitFor(() => expect(screen.getAllByRole('alert').some((el) => unconfirmed.test(el.textContent ?? ''))).toBe(true));
+    expect(screen.queryByText(/did NOT go/)).not.toBeInTheDocument();
+
+    // Sending again re-uses the version and the email key, so the grower never gets it twice.
+    fireEvent.click(screen.getByRole('button', { name: 'Email to grower' }));
+    await waitFor(() => expect(mockSendEmail).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(screen.queryByText(unconfirmed)).not.toBeInTheDocument());
+    expect(mockSendEmail.mock.calls[1][0].idempotency_key).toBe(mockSendEmail.mock.calls[0][0].idempotency_key);
+    const versionCalls = mockRpc.mock.calls.filter(([name]) => name === 'create_quote_version');
+    expect(versionCalls[1][1].p_idempotency_key).toBe(versionCalls[0][1].p_idempotency_key);
+  });
+
+  it('shows the unconfirmed notice when the version reply is lost and the quote read again has a new version', async () => {
+    const fixture = makeQuoteFixture('sent', 7);
+    let createVersionCalls = 0;
+    // The version was recorded although its reply never came: the next read of the versions has it.
+    sentQuoteTables(fixture, () => (createVersionCalls === 0 ? [] : [{ id: 'version-1', version_number: 1, sent_at: '2026-12-24T10:00:00Z' }]));
+    mockRpc.mockImplementation((name: string) => {
+      if (name !== 'create_quote_version') return Promise.resolve({ data: null, error: null });
+      createVersionCalls += 1;
+      return Promise.resolve(createVersionCalls === 1
+        ? { data: null, error: { message: 'network response lost' } }
+        : { data: { version_number: 1, status: 'duplicate', row_version: 8 }, error: null });
+    });
+    mockSendEmail.mockResolvedValue({ deduplicated: false });
+
+    renderQuoteBuilder(fixture.quote.id);
+    fireEvent.click(await screen.findByRole('button', { name: 'Preview & send' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Email to grower' }));
+    await waitFor(() => expect(mockToast).toHaveBeenCalledWith('error', 'network response lost'));
+    await waitFor(() => expect(screen.getAllByRole('alert').some((el) => unconfirmed.test(el.textContent ?? ''))).toBe(true));
+    expect(mockSendEmail).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Email to grower' }));
+    await waitFor(() => expect(mockSendEmail).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(screen.queryByText(unconfirmed)).not.toBeInTheDocument());
+    const versionCalls = mockRpc.mock.calls.filter(([name]) => name === 'create_quote_version');
+    expect(versionCalls[1][1].p_idempotency_key).toBe(versionCalls[0][1].p_idempotency_key);
+  });
+
   it('uses the cached post token when the first lifecycle response is lost', async () => {
     const { quote, product, section, item } = makeQuoteFixture('sent', 7); // sent: a never-sent draft is saved first (KI-193), covered there
     let quoteReads = 0;
@@ -5289,6 +5362,8 @@ describe('QuoteBuilder', () => {
     // waits on the reason the server actually gave.
     await waitFor(() => expect(mockToast).toHaveBeenCalledWith('error', 'network response lost'));
     expect(mockSendEmail).not.toHaveBeenCalled();
+    // The quote read again shows no new version: nothing was recorded, so no "recorded as sent" notice.
+    expect(screen.queryByText(/recorded as sent/)).not.toBeInTheDocument();
     // The message reaching the operator went through the REAL sanitizer, so a
     // raw schema identifier could never have been passed along with it.
     const shownHere = mockToast.mock.calls.map((c) => String(c[1])).join(' | ');

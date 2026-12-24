@@ -104,7 +104,7 @@ import { loadQuoteValidDays, pickedExpiryStart, loadTimingWindows, timingWindowS
 import Select from '../components/ui/Select';
 import { downloadQuotePdf, generateQuotePdf } from '../lib/quotePdf';
 import { PER_ACRE_LAYOUT } from '../lib/quotePdfLayout';
-import { sendEmail, pdfToBase64, buildEmailHtml } from '../lib/emailService';
+import { sendEmail, pdfToBase64, buildEmailHtml, EmailUnconfirmedError } from '../lib/emailService';
 import { escapeHtml } from '../lib/proofNotification';
 import { checkRUPCompliance } from '../lib/rupCompliance';
 import { preferredQuoteNotes } from '../lib/quoteNotes';
@@ -876,7 +876,8 @@ function QuoteBuilder() {
   // sent from is still the latest one (Sol r3 MED 7).
   const drawPickerRunRef = useRef(0);
   // Sol r3 HIGH 1: the quote whose version was recorded as sent while its email did not go. Stays until an email goes.
-  const [sentNotEmailedFor, setSentNotEmailedFor] = useState<string | null>(null);
+  // `sure` is false when the email step, or the version call itself, never answered: it may have gone.
+  const [sentNotEmailed, setSentNotEmailed] = useState<{ quoteId: string; sure: boolean } | null>(null);
   const currentQuoteIdRef = useRef<string | undefined>(undefined);
   // Unlike the dialog's open/closed state, this latch survives "Keep Editing".
   // Only a complete, stable Quote reload may clear it.
@@ -4487,6 +4488,14 @@ function QuoteBuilder() {
 
   // #3 Stage A: email the quote PDF to the grower via the send-email Edge Function.
   // The Edge Function records the send in email_log and dedupes on the idempotency key.
+  // After a version call whose reply never came: true when the quote now has more versions than this page has read.
+  const newVersionRecorded = async (forQuote: string) => {
+    if (versionsQuoteIdRef.current !== forQuote) return false;
+    const { data, error } = await supabase.rpc('get_quote_versions', { p_quote_id: forQuote });
+    if (error || data == null) return false;
+    return assertRpcResult<QuoteVersionRow[]>(data, 'get_quote_versions').length > quoteVersions.length + unreadableQuoteVersions.length;
+  };
+
   const handleEmailToGrower = async () => {
     if (draftEditLocked) { toast('error', DRAFT_EDIT_PERMISSION_MESSAGE); return; }
     if (!quoteId) { toast('warning', 'Save the quote before emailing it.'); return; }
@@ -4523,6 +4532,7 @@ function QuoteBuilder() {
     // between leaves the lasting "recorded as sent, but the email did NOT go" message (Sol r3 HIGH 1).
     let versionRecorded = false;
     let emailed = false;
+    let emailUnconfirmed = false;
     try {
       // KI-193: a draft never sent is saved first, as Mark presented does, so it goes out at today's tier price and
       // passes Save's line checks. A save that priced a line differently from the screen stops here and asks for a
@@ -4562,6 +4572,11 @@ function QuoteBuilder() {
         p_expected_row_version: freezeAttempt.expectedRowVersion,
       });
       if (freezeErr) {
+        // A reply that never came does not say whether the version was recorded: the versions read again do.
+        if (!isDefinitiveRpcRejection(freezeErr) && await newVersionRecorded(emailingFor)) {
+          versionRecorded = true;
+          emailUnconfirmed = true;
+        }
         if (!emailMayContinue()) return;
         throw freezeErr;
       }
@@ -4653,6 +4668,8 @@ function QuoteBuilder() {
         customerId,
       });
     } catch (err) {
+      // The email request left and no answer came back: it may have been sent.
+      if (err instanceof EmailUnconfirmedError) emailUnconfirmed = true;
       // A named refusal (e.g. a line with no quantity) is shown to the rep; it is not a fault (same as Mark as presented).
       if (!isNamedSendRefusal(err)) {
         Sentry.captureException(err instanceof Error ? err : new Error(String(err)), { tags: { source: 'critical_action', action: 'email_quote_to_grower' } });
@@ -4669,20 +4686,23 @@ function QuoteBuilder() {
         toast('error', sanitizeError(err));
       }
     } finally {
-      if (emailed) setSentNotEmailedFor((current) => (current === emailingFor ? null : current));
-      else if (versionRecorded) setSentNotEmailedFor(emailingFor);
+      if (emailed) setSentNotEmailed((current) => (current?.quoteId === emailingFor ? null : current));
+      else if (versionRecorded) setSentNotEmailed({ quoteId: emailingFor, sure: !emailUnconfirmed });
       emailingQuoteIdsRef.current.delete(emailingFor);
       setEmailingQuoteIds(new Set(emailingQuoteIdsRef.current));
     }
   };
 
-  // Sol r3 HIGH 1: shown on the page and in Preview & send until an email for this quote goes.
-  const emailNotSentNotice = (retry: boolean) => (quoteId !== null && sentNotEmailedFor === quoteId ? (
+  // Sol r3 HIGH 1: shown on the page and in Preview & send until an email for this quote goes. "Did NOT go" is said
+  // only when the PDF or email step certainly failed.
+  const emailNotSentNotice = (retry: boolean) => (quoteId !== null && sentNotEmailed?.quoteId === quoteId ? (
     <div role="alert" className="flex flex-col gap-2 rounded-lg border border-red-200 bg-red-50 px-3.5 py-2.5 text-sm text-red-800 sm:flex-row sm:items-center sm:justify-between">
-      <p>
-        This quote is recorded as sent, but the email did NOT go: {selectedCustomer?.email || 'the grower'} has not received this version.
-        {retry ? ' Email it again.' : ' Use Email to grower to send it again.'}
-      </p>
+      {sentNotEmailed.sure ? (
+        <p>
+          This quote is recorded as sent, but the email did NOT go: {selectedCustomer?.email || 'the grower'} has not received this version.
+          {retry ? ' Email it again.' : ' Use Email to grower to send it again.'}
+        </p>
+      ) : <p>The quote is recorded as sent, but we could not confirm the email went. Check with the grower or send it again.</p>}
       {retry && (
         <Button variant="secondary" size="sm" showChevron={false} onClick={() => withLevelReminder('Email', () => { void handleEmailToGrower(); })}
           disabled={emailingGrower || emailBlockedReason !== null || markingPresented} className="min-h-11 shrink-0 md:min-h-10">

@@ -31,7 +31,9 @@
 - Extra quantity at "today's price": the order is made at the price the Create order screen showed. If the catalog
   price changed while the screen was open, nothing is ordered, the message names the product and the new price, and
   the screen reads the prices again with the ticks and quantities kept. Before, the order was billed at the new
-  price without a word.
+  price without a word. On purpose, a request that asks for today's price without the price shown (a Create order
+  screen left open from before this change) is still billed at today's price unchecked, so a tab open across the
+  deploy keeps working.
 - The after-expiry rule is for sent and revised quotes. A quote that is already accepted converts as before (this
   matters for old accepted quotes that never got an order: they can be neither edited nor sent).
 - An old sent version that does not record which line was sent at which price (the same product on two lines, or a
@@ -48,7 +50,8 @@
   quote; an order that finishes late no longer closes a Create order screen opened after it.
 - "Use today's prices": a price read that comes back after a newer edit, or after a newer click, is dropped.
 - Email to grower: when the email does not go after the version was recorded, the quote shows a message that stays
-  ("recorded as sent, but the email did NOT go") with a button to send it again. The order of the steps itself is
+  ("recorded as sent, but the email did NOT go") with a button to send it again. When no answer came back (from the
+  email, or from recording the version) it says "we could not confirm the email went" instead. The order of the steps itself is
   unchanged; see `docs/manual/known-issues.d/2026-12-24-quote-recorded-sent-before-email.md`.
 - Rolling back: roll the app back before the database (the new screen needs the new database functions). The
   rollback script refuses unless every function and trigger it removes is the one this migration made.

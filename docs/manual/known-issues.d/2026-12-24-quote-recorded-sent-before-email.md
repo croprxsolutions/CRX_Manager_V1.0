@@ -20,7 +20,8 @@ it prints the expiry date, and that date is worked out by the database when the 
 
 What T1.2 added on the screen: when the email does not go after the version was recorded, the quote shows a message
 that stays ("recorded as sent, but the email did NOT go") with a button to send it again, on the page and in the
-Preview & send window. Sending again re-uses the version already recorded. The message lives in the open page only:
+Preview & send window. When no answer came back from the email, or from recording the version, it says "we could
+not confirm the email went" instead. Sending again re-uses the version already recorded. The message lives in the open page only:
 it is gone after a reload, and another rep opening the quote does not see it.
 
 Until this is fixed: after an Email to grower error, send again from the same page before doing anything else, and

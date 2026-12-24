@@ -1,4 +1,5 @@
 import { supabaseUntyped } from './db';
+import { jobSourceVendorLabel, loadFieldVendorNames } from './jobSourcedFrom';
 import {
   APPLICATION_SERVICE_BILLING_DB_READY,
   BILLS_CUSTOMER_COLUMN,
@@ -12,7 +13,12 @@ export const TODO_CONFIRM_JOB_APPLICATION_SERVICE_VENDOR_ID_COLUMN = 'applicatio
 export interface ApplicationServiceBilling {
   billsCustomer: boolean;
   outsideVendorId: string | null;
-  outsideCompanyName: string | null;
+}
+
+/** Read apart from the job: the name is only shown, so a slow or failed read never holds or blocks a save. */
+export async function loadOutsideCompanyName(vendorId: string): Promise<{ available: boolean; name: string | null }> {
+  const { available, vendors } = await loadFieldVendorNames([vendorId]);
+  return { available, name: jobSourceVendorLabel(vendors[0]) };
 }
 
 function record(value: unknown): Record<string, unknown> | null {
@@ -42,7 +48,6 @@ export async function loadApplicationServiceBilling(
       billing: {
         billsCustomer: row[BILLS_CUSTOMER_COLUMN] as boolean,
         outsideVendorId,
-        outsideCompanyName: null,
       },
     };
   } catch {

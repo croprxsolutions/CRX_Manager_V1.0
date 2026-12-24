@@ -25,12 +25,12 @@ Read at `3bf1e5662c`. Screens only: no migration, grant or permission change. Da
 | 6 | An answer about the service's vehicle counts only for the request made for this choice. A failed look-up of the service's vehicle shows an error with Try again. Saving stays allowed; the note says the vehicle may be added. |
 | 7 | A cleared Vehicle stays cleared on screen while the service is unchanged, whatever arrives late and whichever customer is picked. When the database will fill it on this save, the screen names the vehicle first and says how to leave it empty |
 | 8 | A carrier rate cleared after the service pick stays cleared when that service's vehicle arrives late |
-| 9 | A vehicle is checked when it is chosen, by the reads that already run then. One that is not active is not filled in from a service; picked by hand it gets a warning. Neither stops a save. A vehicle already saved on the job gets no warning |
+| 9 | A vehicle is checked when it is chosen, by the reads that already run then. One that is not active is not filled in from a service, and leaves again if its rate read finds it inactive; picked by hand it gets a warning. Neither stops a save. A vehicle already saved on the job gets no warning |
 | 10 | When a chosen vehicle's normal rate could not be read and the job has no rate, the screen says so, on new and saved jobs |
 | 11 | A new service retried after a lost reply is opened with a warning to check it and re-enter later changes, unless the form is the only one sent so far. Visiting another service in between does not lose the warning |
 | 12 | After a save with no answer, what is stored is not known. The next save sends the outside company, or the vehicle's normal rate, if the unanswered one changed it |
-| 13 | No look-up holds Save. While one runs, a note says what a save now would miss: the normal carrier rate |
-| 14 | The outside company's name is read apart from the chemical suppliers, so it can never stop a job from saving |
+| 13 | No look-up holds Save. While one runs, a note says what a save now would miss: the normal carrier rate. An answer that arrives during a save waits until the save ends |
+| 14 | The outside company's name is read by its own line on the screen, after the job is open, so it can never stop or delay a save |
 | 15 | Each vehicle, and a new one, opens on its own form. Nothing carries over |
 
 A job saved within the moment a look-up takes can be stored without the vehicle's normal carrier rate. The rate box is then blank, and can be filled and saved again. A vehicle retired between the choice and the save can still be saved. Nothing about money or stock depends on it, and a check inside the save could stop a retry from finding its own receipt, or start a save after the form was left.

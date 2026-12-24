@@ -6,7 +6,8 @@ vi.mock('../../lib/jobSourcedFrom', async (importOriginal) => ({
   FIELD_SOURCED_FROM_DB_READY: true,
 }));
 vi.mock('../../lib/vehicleCarrierDefaults', () => ({ VEHICLE_CARRIER_DEFAULT_DB_READY: true }));
-vi.mock('../../lib/jobServiceBillingSummary', () => ({ APPLICATION_SERVICE_BILLING_DB_READY: true }));
+const companyName = vi.hoisted(() => vi.fn());
+vi.mock('../../lib/jobServiceBillingSummary', () => ({ APPLICATION_SERVICE_BILLING_DB_READY: true, loadOutsideCompanyName: companyName }));
 
 import {
   ApplicationServiceBillingSummary,
@@ -142,15 +143,20 @@ describe('Job Detail office additions', () => {
     expect(screen.getByText("(this job's rate)")).toBeInTheDocument();
   });
 
-  it('shows the selected service billing status and outside company read-only', () => {
-    render(<ApplicationServiceBillingSummary isOffice billing={{ billsCustomer: true, outsideVendorId: 'vendor-1', outsideCompanyName: 'Spray Partner' }} />);
+  it('shows the selected service billing status at once, and the outside company when its name arrives', async () => {
+    let answer!: (read: unknown) => void;
+    companyName.mockReturnValue(new Promise((resolve) => { answer = resolve; }));
+    render(<ApplicationServiceBillingSummary isOffice billing={{ billsCustomer: true, outsideVendorId: 'vendor-1' }} />);
     expect(screen.getByText('Billed by CRX: Yes')).toBeInTheDocument();
-    expect(screen.getByText('Outside company: Spray Partner')).toBeInTheDocument();
+    expect(screen.getByText('Outside company: Loading…')).toBeInTheDocument();
+    answer({ available: true, name: 'Spray Partner' });
+    expect(await screen.findByText('Outside company: Spray Partner')).toBeInTheDocument();
   });
 
-  it('does not label a linked outside vendor as None when its name could not be loaded', () => {
-    render(<ApplicationServiceBillingSummary isOffice billing={{ billsCustomer: false, outsideVendorId: 'vendor-1', outsideCompanyName: null }} />);
-    expect(screen.getByText('Outside company: Could not load vendor name')).toBeInTheDocument();
+  it('does not label a linked outside vendor as None when its name could not be loaded', async () => {
+    companyName.mockResolvedValue({ available: false, name: null });
+    render(<ApplicationServiceBillingSummary isOffice billing={{ billsCustomer: false, outsideVendorId: 'vendor-1' }} />);
+    expect(await screen.findByText('Outside company: Could not load vendor name')).toBeInTheDocument();
     expect(screen.queryByText('Outside company: None')).not.toBeInTheDocument();
   });
 
@@ -237,7 +243,7 @@ describe('Job Detail office additions', () => {
         <RigCarrierSourceHint isOffice={false} label="(rig default)" />
         <ApplicationServiceBillingSummary
           isOffice={false}
-          billing={{ billsCustomer: true, outsideVendorId: 'vendor-1', outsideCompanyName: 'Spray Partner' }}
+          billing={{ billsCustomer: true, outsideVendorId: 'vendor-1' }}
         />
       </>,
     );

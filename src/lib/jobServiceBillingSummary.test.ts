@@ -52,7 +52,7 @@ describe('application service billing details', () => {
     }));
     await expect(loadApplicationServiceBilling('service-1')).resolves.toEqual({
       available: true,
-      billing: { billsCustomer: true, outsideVendorId: 'vendor-1', outsideCompanyName: null },
+      billing: { billsCustomer: true, outsideVendorId: 'vendor-1' },
     });
     expect(mockFrom).toHaveBeenCalledWith('application_services');
   });

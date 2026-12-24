@@ -1,5 +1,7 @@
+import { useChoiceRead } from '../../hooks/useChoiceRead';
 import {
   APPLICATION_SERVICE_BILLING_DB_READY,
+  loadOutsideCompanyName,
   type ApplicationServiceBilling,
 } from '../../lib/jobServiceBillingSummary';
 import {
@@ -95,6 +97,7 @@ export function ApplicationServiceBillingSummary({
   billing: ApplicationServiceBilling | null;
   loadFailed?: boolean;
 }) {
+  const company = useChoiceRead(isOffice ? billing?.outsideVendorId ?? null : null, loadOutsideCompanyName);
   if (!isOffice || !APPLICATION_SERVICE_BILLING_DB_READY) return null;
   if (loadFailed) {
     return (
@@ -107,7 +110,7 @@ export function ApplicationServiceBillingSummary({
   return (
     <div className="mt-1 flex flex-wrap gap-x-4 text-xs text-secondary" aria-label="Application service billing">
       <span>Billed by CRX: {billing.billsCustomer ? 'Yes' : 'No'}</span>
-      <span>Outside company: {billing.outsideVendorId !== null ? billing.outsideCompanyName ?? 'Could not load vendor name' : 'None'}</span>
+      <span>Outside company: {company.status === 'none' ? 'None' : company.status === 'loading' ? 'Loading…' : company.read?.name ?? 'Could not load vendor name'}</span>
     </div>
   );
 }

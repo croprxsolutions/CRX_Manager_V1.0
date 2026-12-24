@@ -316,30 +316,14 @@ export async function loadFieldVendorNames(
 export async function loadJobVendorDisplayData(args: {
   sourceVendorIds: readonly (string | null | undefined)[];
   includeSourceVendors: boolean;
-  outsideVendorId: unknown;
-  includeOutsideVendor: boolean;
 }): Promise<{
   available: boolean;
   sourceVendorIds: string[];
   sourceVendors: JobSourceVendor[];
-  outsideVendorId: string | null;
-  outsideCompanyName: string | null;
 }> {
   const sourceVendorIds = args.includeSourceVendors
     ? [...new Set(args.sourceVendorIds.filter((id): id is string => typeof id === 'string' && id.length > 0))]
     : [];
-  const outsideVendorId = args.includeOutsideVendor
-    && typeof args.outsideVendorId === 'string'
-    && args.outsideVendorId.length > 0
-    ? args.outsideVendorId
-    : null;
-  // Read apart: the outside company's name is only shown, so it must never decide whether the suppliers were read.
-  const [sources, outside] = await Promise.all([loadFieldVendorNames(sourceVendorIds), loadFieldVendorNames([outsideVendorId])]);
-  return {
-    available: sources.available,
-    sourceVendorIds,
-    sourceVendors: sources.vendors,
-    outsideVendorId,
-    outsideCompanyName: jobSourceVendorLabel(outside.vendors[0]),
-  };
+  const read = await loadFieldVendorNames(sourceVendorIds);
+  return { available: read.available, sourceVendorIds, sourceVendors: read.vendors };
 }

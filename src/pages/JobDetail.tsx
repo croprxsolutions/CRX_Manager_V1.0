@@ -572,15 +572,9 @@ async function fetchJobDetailSupplementalReads(
   const vendorDisplay = await loadJobVendorDisplayData({
     sourceVendorIds: sourceReadCoversRows ? Object.values(sourceRead.sourcesByChemicalId) : [],
     includeSourceVendors: sourceReadCoversRows && FIELD_SOURCED_FROM_DB_READY && !isCrew,
-    outsideVendorId: billingColumnsRead?.available ? billingColumnsRead.outsideVendorId : null,
-    includeOutsideVendor: billingColumnsRead?.available === true,
   });
   const savedApplicationServiceBilling = billingColumnsRead?.available
-    ? {
-      billsCustomer: billingColumnsRead.billsCustomer,
-      outsideVendorId: vendorDisplay.outsideVendorId,
-      outsideCompanyName: vendorDisplay.outsideCompanyName,
-    }
+    ? { billsCustomer: billingColumnsRead.billsCustomer, outsideVendorId: billingColumnsRead.outsideVendorId }
     : null;
   return {
     shares: sharesRead.shares,
@@ -1068,7 +1062,7 @@ export default function JobDetail() {
   const [carrierRateOrigin, setCarrierRateOrigin] = useState<CarrierRateOrigin>(null);
   const carrierRateAutoFilledRef = useRef(false);
   // A vehicle just chosen, whose normal rate is still to be offered, with the hand-edit count of the rate at the choice.
-  const rateOfferRef = useRef<{ vehicleId: string; rateEdits: number } | null>(null);
+  const [rateOffer, setRateOffer] = useState<{ vehicleId: string; rateEdits: number } | null>(null);
   // Bumped on every hand edit, so a rig-default reply that arrives after the user typed (or cleared) never overwrites it.
   const carrierRateEditCountRef = useRef(0);
   const carrierRateValueRef = useLatestRef(carrierRateGpa);
@@ -1983,34 +1977,40 @@ export default function JobDetail() {
   const vehicleRead = useChoiceRead(VEHICLE_CARRIER_DEFAULT_DB_READY && !isCrew && vehicleId ? vehicleId : null, loadVehicleCarrierDefault);
 
   // Offers a chosen vehicle's normal rate. A rate typed or cleared since the choice is the user's answer.
+  // This and the fill below wait out a running save: its values are already taken, so the form must not move on.
   useEffect(() => {
-    const offer = rateOfferRef.current;
-    if (!vehicleRead.read?.available || offer?.vehicleId !== vehicleId) return;
-    rateOfferRef.current = null;
-    if (offer.rateEdits !== carrierRateEditCountRef.current) return;
+    if (saving || !vehicleRead.read?.available || rateOffer?.vehicleId !== vehicleId) return;
+    setRateOffer(null);
+    if (vehicleRead.read.retired && serviceFilledRigRef.current === vehicleId) {
+      // Retired since the service look-up: not filled in, as in the database.
+      serviceFilledRigRef.current = null;
+      setVehicleId('');
+      return;
+    }
+    if (rateOffer.rateEdits !== carrierRateEditCountRef.current) return;
     const result = applyRigCarrierDefault(carrierRateValueRef.current, carrierRateAutoFilledRef.current, vehicleRead.read.defaultGpa);
     setCarrierRateGpa(result.value);
     carrierRateAutoFilledRef.current = result.autoFilled;
     setCarrierRateOrigin(result.origin);
-  }, [vehicleRead.read, vehicleId, carrierRateValueRef]);
+  }, [saving, rateOffer, vehicleRead.read, vehicleId, carrierRateValueRef]);
 
   // Picking a service fills an empty rig with the service's active rig, as the database does on save,
   // so that rig's normal rate is offered before the save. The fresh look-up decides, not the vehicle list read earlier.
   useEffect(() => {
-    if (!serviceRigFill || lookupsLoading || serviceRig.status === 'loading' || serviceRig.status === 'failed') return;
+    if (saving || !serviceRigFill || lookupsLoading || serviceRig.status === 'loading' || serviceRig.status === 'failed') return;
     setServiceRigFill(null);
     const rig = serviceRig.read?.available ? serviceRig.read.rig : null;
     if (!rig) return;
-    setVehicles((list) => (list.some((v) => v.id === rig.id) ? list : [...list, rig]));
+    setVehicles((list) => (list.some((v) => v.id === rig.id) ? list.map((v) => (v.id === rig.id ? rig : v)) : [...list, rig]));
     serviceFilledRigRef.current = rig.id;
-    rateOfferRef.current = { vehicleId: rig.id, rateEdits: serviceRigFill.rateEdits };
+    setRateOffer({ vehicleId: rig.id, rateEdits: serviceRigFill.rateEdits });
     setVehicleId(rig.id);
-  }, [serviceRigFill, serviceRig.status, serviceRig.read, lookupsLoading]);
+  }, [saving, serviceRigFill, serviceRig.status, serviceRig.read, lookupsLoading]);
 
   // On a job load and on every new choice: nothing still pending from before may fill this one.
   const forgetVehicleFills = () => {
     serviceFilledRigRef.current = null;
-    rateOfferRef.current = null;
+    setRateOffer(null);
     setServiceRigFill(null);
   };
   // A rig's default rate leaves with the rig.
@@ -2035,7 +2035,7 @@ export default function JobDetail() {
 
   const handleVehicleChange = (nextVehicleId: string) => {
     forgetVehicleFills();
-    if (nextVehicleId) rateOfferRef.current = { vehicleId: nextVehicleId, rateEdits: carrierRateEditCountRef.current };
+    if (nextVehicleId) setRateOffer({ vehicleId: nextVehicleId, rateEdits: carrierRateEditCountRef.current });
     if (carrierRateOrigin === 'loaded') setCarrierRateOrigin('manual');
     dropAutoFilledRate();
     setVehicleId(nextVehicleId);
@@ -2067,19 +2067,7 @@ export default function JobDetail() {
         setApplicationServiceBillingPreview({ jobKey, serviceId, billing: null, loadFailed: true });
         return;
       }
-      const vendorDisplay = await loadJobVendorDisplayData({
-        sourceVendorIds: [],
-        includeSourceVendors: false,
-        outsideVendorId: read.billing.outsideVendorId,
-        includeOutsideVendor: true,
-      });
-      if (cancelled) return;
-      setApplicationServiceBillingPreview({
-        jobKey,
-        serviceId,
-        billing: { ...read.billing, outsideCompanyName: vendorDisplay.outsideCompanyName },
-        loadFailed: false,
-      });
+      setApplicationServiceBillingPreview({ jobKey, serviceId, billing: read.billing, loadFailed: false });
     })().catch((error: unknown) => {
       if (cancelled) return;
       setApplicationServiceBillingPreview({ jobKey, serviceId, billing: null, loadFailed: true });
@@ -5415,6 +5403,7 @@ export default function JobDetail() {
                 vehicleName={selectedVehicle?.vehicle_name ?? null}
                 isSavedVehicle={vehicleId === savedJobVehicleId}
                 rateBlank={!carrierRateGpa.trim()}
+                offeringRate={rateOffer !== null}
                 vehicleRead={vehicleRead}
                 serviceRig={serviceRig}
                 filling={serviceRigFill !== null}

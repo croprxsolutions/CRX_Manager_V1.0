@@ -78,10 +78,10 @@ async function cases(x) {
   const writtenShape = (J) => {
     const rows = JSON.parse(val(`SELECT COALESCE(jsonb_agg(jsonb_build_object('c',i.customer_id,'total',i.total_amount_cents,'fields',to_jsonb(i.field_names),'lines',(SELECT jsonb_agg(jsonb_build_object('n',CASE WHEN ii.is_application_fee THEN 'service'
         WHEN ii.product_id IS NULL THEN ii.description ELSE ii.product_id::text END,'q',ii.quantity,'p',ii.unit_price_cents,'a',ii.extended_cents)) FROM public.invoice_items ii WHERE ii.invoice_id=i.id)) ORDER BY i.customer_id),'[]'::jsonb)
-      FROM public.invoices i WHERE i.job_id='${J.job}' AND i.status='unposted';`));
+      FROM public.invoices i WHERE i.job_id='${J.job}' AND i.status='unposted' AND i.deleted_at IS NULL;`));
     return JSON.stringify(rows.map((r) => ({ c: r.c, total: r.total, fields: [...r.fields].sort(), lines: r.lines.map((l) => [l.n, Number(l.q), l.p, l.a].join(' ')).sort() })));
   };
-  const writtenTotals = (J) => { const m = Object.fromEntries(val(`SELECT COALESCE(string_agg(customer_id||'='||total_amount_cents,','),'') FROM public.invoices WHERE job_id='${J.job}' AND status IN ('unposted','posted','overdue','paid');`).split(',').map((r) => r.split('=')));
+  const writtenTotals = (J) => { const m = Object.fromEntries(val(`SELECT COALESCE(string_agg(customer_id||'='||total_amount_cents,','),'') FROM public.invoices WHERE job_id='${J.job}' AND status IN ('unposted','posted','overdue','paid') AND deleted_at IS NULL;`).split(',').map((r) => r.split('=')));
     return `${Object.values(m).reduce((s, n) => s + Number(n), 0)}: ${[P1, P2, P3].map((c) => m[c] ?? '-').join('/')}`; };
   const jobOf = (job) => ({ job });
 
@@ -420,7 +420,7 @@ async function cases(x) {
   // One member voided (proof 10).
   // -----------------------------------------------------------------------------------------------------------------
   const voidOne = (id) => code(attempt(ADMIN, `SET LOCAL ROLE authenticated; PERFORM public.void_invoice('${id}'::uuid,'proof void','void-${nid()}'); RESET ROLE; v:='voided';`, { commit: true }));
-  const memberIds = (J) => val(`SELECT string_agg(id::text,',' ORDER BY customer_id='${P1}' DESC, customer_id) FROM public.invoices WHERE job_id='${J.job}' AND status NOT IN ('voided','cancelled');`).split(',');
+  const memberIds = (J) => val(`SELECT string_agg(id::text,',' ORDER BY customer_id='${P1}' DESC, customer_id) FROM public.invoices WHERE job_id='${J.job}' AND status NOT IN ('voided','cancelled') AND deleted_at IS NULL;`).split(',');
   const V1 = std(); spray(V1, [49, 110, 69], xIn(V1, 58)); make(V1); post(V1); const v1 = memberIds(V1);
   const shownOf = (J) => { const s = look(J).set; return s ? `${s.invoices.filter((i) => !i.live).length} of ${s.invoices.length} voided` : 'no set'; };
   const shown = () => shownOf(V1);

@@ -48,6 +48,18 @@ describe('TankMismatchFlags', () => {
     expect(screen.getByRole('button', { name: /^Accept mismatch for / })).toBeEnabled();
   });
 
+  it('an open acceptance waits while the list is read again', async () => {
+    rpc.mockResolvedValueOnce({ data: [flag()], error: null }).mockReturnValueOnce(new Promise(() => {}));
+    const { rerender } = show(true);
+    fireEvent.click(await screen.findByRole('button', { name: /^Accept mismatch for / }));
+    const accept = await screen.findByRole('button', { name: 'Accept mismatch' });
+    expect(accept).toBeEnabled();
+    rerender(panel(true, 1));
+    expect(accept).toBeDisabled();
+    fireEvent.click(accept);
+    expect(rpc.mock.calls.map((c) => c[0])).toEqual(['get_field_job_tank_flags', 'get_field_job_tank_flags']);
+  });
+
   it('a list that could not load can be tried again', async () => {
     rpc.mockResolvedValueOnce({ data: null, error: { message: 'FIELD_WORK_AUTH: Sign in again.' } }).mockResolvedValueOnce({ data: [flag()], error: null });
     show(true);

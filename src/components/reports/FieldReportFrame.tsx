@@ -107,7 +107,7 @@ function Notes({ notes }: { notes: string[] }) {
 function LoadedReport<T>(props: FieldReportFrameProps<T>) {
   const { state, title, icon, rows, columns, renderers, phoneRow, summary, leftOut, totals, notes, empty } = props;
   // The notes stay on an empty report: they say what is left out, which may be why it is empty.
-  if (rows.length === 0) return <>{leftOut && totals?.('')}{leftOut?.('')}<Card><EmptyState icon={icon} title={empty.title} description={empty.description} /></Card><Notes notes={notes} /></>;
+  if (rows.length === 0) return <>{leftOut && totals?.('')}{leftOut?.('')}<Card><EmptyState icon={icon} title={empty.title} description={empty.description} /><p className="text-center text-sm text-secondary">{readText(state)}</p></Card><Notes notes={notes} /></>;
   const tableColumns = columns.filter((c) => !c.csvOnly).map((c): Column<Record<string, unknown>> => ({
     key: c.key, header: c.header, className: align(c), render: (row) => (renderers?.[c.key] ?? c.text)(row as T),
   }));

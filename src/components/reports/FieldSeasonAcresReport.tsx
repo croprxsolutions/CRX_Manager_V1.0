@@ -6,7 +6,7 @@ import { useLoad } from '../../hooks/useLoad';
 import { entriesOf, leftOutCsv, leftOutGroups, type LeftOutGroup } from '../../lib/fieldSeasonLeftOut';
 import { loadSeasonAcresReport, NO_TOTALS, type SeasonAcresRow, type ServiceOf } from '../../lib/fieldSeasonReportsApi';
 import {
-  acresText, exactAcres, fieldText, groupAcres, reportDate, seasonAcresColumns, serviceKey, serviceText, tankProductsText, totalAcresText,
+  acresText, exactAcres, fieldText, groupAcres, nameText, reportDate, seasonAcresColumns, serviceKey, serviceText, tankProductsText, totalAcresText,
   type AcresTotal,
 } from '../../lib/fieldSeasonReportFormatting';
 import FieldReportFrame from './FieldReportFrame';
@@ -16,7 +16,9 @@ const NOTES = [
   'Totals are by the service picked on the job (a CRX sprayer or an outside applicator), not by the rig or person who sprayed.',
   'A line "From Complete Job" is acres the job was finished with that no crew entry shows.',
   'A field split between growers has one line for each grower, with that grower\'s share of the acres. The shares add up to the whole pass.',
-  'Growers are who pays for the field. A field the crew added follows its own split in Field Setup on the day it was sprayed. With no split it says "check who pays": its acres are in the service and report totals and in no grower\'s total.',
+  'Growers are who pays for the field. A field the crew added follows its own split in Field Setup on the day it was sprayed. When the split for that day is not known it says "check who pays": its acres are in the service and report totals and in no grower\'s total.',
+  'A field on the job with no split counts for the job\'s customer. Create Invoice still asks for a split first.',
+  '"Billed by CRX" is the setting saved on the job. It does not say an invoice was made.',
   'If a field\'s payer changes in Field Setup, past acres on jobs with no saved split move to the new payer and can differ from an invoice already made.',
   'Product amounts are for the whole pass and repeat on every line of that pass, so do not add them up.',
   '"No tank record" means the pass was logged without a mixed load. Its acres still count.',
@@ -86,7 +88,7 @@ function NotInTotals({ idPrefix, groups }: { idPrefix: string; groups: LeftOutGr
 const phoneRow = (row: SeasonAcresRow): ReactNode => (
   <div className="space-y-1 p-4 text-sm">
     <div className="flex items-baseline justify-between gap-3">
-      <p className="min-w-0 break-words font-semibold text-nav-dark">{row.grower_name}</p>
+      <p className="min-w-0 break-words font-semibold text-nav-dark">{nameText(row.grower_name)}</p>
       <p className="shrink-0 font-semibold tabular-nums text-nav-dark">{acresText(row.acres)} ac</p>
     </div>
     <p className="break-words text-nav-dark">{fieldText(row)}</p>
@@ -123,9 +125,9 @@ export default function FieldSeasonAcresReport({ season, seasonPicker, picked, o
   const totals = service ? byService[0] ?? NO_TOTALS : report.totals;
   const serviceTotals: TotalLine[] = byService
     .map((t) => ({ key: serviceKey(t), label: services.find((s) => s.key === serviceKey(t))?.label ?? serviceText(t), acres: t.acres }));
-  const growers = groupAcres(rows, (r) => r.grower_id ?? '', (r) => r.grower_name);
+  const growers = groupAcres(rows, (r) => r.grower_id ?? '', (r) => nameText(r.grower_name));
   const growerTotals: TotalLine[] = totals.totals_by_grower
-    .map((t) => ({ key: t.grower_id, label: growers.find((g) => g.key === t.grower_id)?.label ?? t.grower_name, acres: t.acres }));
+    .map((t) => ({ key: t.grower_id, label: growers.find((g) => g.key === t.grower_id)?.label ?? nameText(t.grower_name), acres: t.acres }));
   const payerNotKnown: TotalLine[] = totals.payer_not_known.map((t) => ({ key: t.reason, label: t.reason, acres: t.acres }));
 
   return (
@@ -136,7 +138,7 @@ export default function FieldSeasonAcresReport({ season, seasonPicker, picked, o
         {seasonPicker}
         <div className="w-full sm:w-72">
           <Dropdown label="Service" noHelperRow value={service?.key ?? ''} onChange={(key) => onPick(services.find((s) => s.key === key) ?? null)} disabled={services.length === 0}
-            options={[{ value: '', label: 'All services' }, ...services.map((s) => ({ value: s.key, label: s.label }))]} />
+            options={[{ value: '', label: 'All services' }, ...services.map((s) => ({ value: s.key, label: inSeason.includes(s) ? s.label : `${s.label} (none this season)` }))]} />
         </div>
       </>}
       state={state}

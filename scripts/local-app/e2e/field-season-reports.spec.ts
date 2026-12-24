@@ -178,9 +178,10 @@ test('admin: season acres from the menu, what is not in the totals, service filt
   await expect(byGrower).not.toContainText('check who pays');
   await expect(whoPays).toContainText('Crew-added field: check who pays10.00 ac'); // 25 + 80 + 10 = the report's 115
   await expect(waiting).toContainText('100.50 acres are waiting and are not in the totals.');
-  await expect(waiting).toContainText(`GROUND-${tag} · ${farm} · 2 passes70.50 ac`);
+  await expect(waiting).toContainText(`GROUND-${tag} · ${farm} · North ${tag} · 12/08/2026 · ${ground}40.00 ac`);
+  await expect(waiting).toContainText(`GROUND-${tag} · ${farm} · South ${tag} · 12/08/2026 · ${ground}30.50 ac`);
   await expect(waiting).toContainText('May repeat another pass24.00 ac');
-  await expect(waiting).toContainText('Filed only from a blend ticket6.00 ac');
+  await expect(waiting).toContainText('Filed from a blend ticket6.00 ac');
   await expect(page.getByRole('row').filter({ hasText: `North ${tag}` })).toContainText('From Complete Job, no crew entry');
   await expect(page.getByRole('row').filter({ hasText: `West ${tag}` })).toContainText('No tank record');
   await noSidewaysScroll(page);
@@ -205,6 +206,7 @@ test('admin: season acres from the menu, what is not in the totals, service filt
   expect(sumOf(all, 'Acres')).toBeCloseTo(185.5, 6);
   expect(sumOf(all, 'Acres not counted')).toBeCloseTo(30, 6);
   expect(all.filter((line) => line.startsWith('"Not in totals: may repeat') && line.includes('"Yes"'))).toHaveLength(2);
+  expect(all.filter((line) => line.includes(`"INVENTED-${tag}"`))).toHaveLength(1); // the Complete Job line's record number
   expect(all[15]).toContain(`"TICKET-${tag}"`); // the filed record number
   expect(all.filter((line) => line.startsWith('"Grower total"'))).toHaveLength(2);
   expect(all[11]).toMatch(/^"In no grower total".*Crew-added field: check who pays.*"10"/);

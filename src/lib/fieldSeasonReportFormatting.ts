@@ -29,6 +29,9 @@ export function serviceText(row: ServiceOf): string {
 /** The service and the outside company saved on the job: one custom applicator, one key. */
 export const serviceKey = (row: ServiceOf) => `${row.application_service_id ?? 'none'}|${row.outside_vendor_id ?? 'crx'}`;
 
+/** Customer Detail can save a name of only spaces. */
+export const nameText = (name: string) => (name.trim() === '' ? 'Customer name missing' : name);
+
 export function fieldText(row: { field_name: string | null; note?: string | null }): string {
   return [row.field_name ?? 'No field recorded', row.note].filter(Boolean).join(' · ');
 }
@@ -80,7 +83,7 @@ export const blendLoadText = (row: BlendReportRow) => shortId(row.load_id);
 export const blendJobsText = (row: BlendReportRow) => row.jobs.map((j) => j.job_number).join(', ');
 
 export const blendGrowersText = (row: BlendReportRow) =>
-  [...new Map(row.jobs.map((j) => [j.grower_id, j.grower_name])).values()].join(', ');
+  [...new Map(row.jobs.map((j) => [j.grower_id, nameText(j.grower_name)])).values()].join(', ');
 
 export const blendAmountText = (row: BlendReportRow) => `${amountText(row.amount)} ${row.unit}`;
 
@@ -109,10 +112,10 @@ export interface ReportColumn<T> {
 export const seasonAcresColumns: ReportColumn<SeasonAcresRow>[] = [
   { key: 'date', header: 'Date', text: (r) => reportDate(r.application_date) },
   { key: 'job', header: 'Job', text: (r) => r.job_number },
-  { key: 'grower', header: 'Grower', text: (r) => r.grower_name },
+  { key: 'grower', header: 'Grower', text: (r) => nameText(r.grower_name) },
   { key: 'field', header: 'Field', text: fieldText },
   { key: 'acres', header: 'Acres', text: (r) => acresText(r.acres), csv: (r) => exactAcres(r.acres), right: true },
-  { key: 'pass', header: 'Pass or record', text: (r) => shortId(r.record_id), csvOnly: true },
+  { key: 'pass', header: 'Pass or record', text: (r) => r.record_number ?? shortId(r.record_id), csvOnly: true },
   { key: 'products', header: 'Products in tank (whole pass)', text: tankProductsText },
   { key: 'service', header: 'Service', text: serviceText },
   { key: 'billed', header: 'Billed by CRX', text: (r) => (r.billed_by_crx ? 'Yes' : 'No') },

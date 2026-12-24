@@ -28,6 +28,8 @@ export interface SeasonAcresRow extends ServiceOf {
   /** complete_job: acres the office finished the job with that no crew entry shows. */
   source: 'crew' | 'complete_job';
   record_id: string;
+  /** The number the Record Book shows. Null for a pass that was not filed as a record. */
+  record_number: string | null;
   application_date: string;
   job_number: string;
   /** Null when who pays is not known; grower_name then says why, and the acres are in no grower's total. */
@@ -59,7 +61,7 @@ export interface HeldPass extends ServiceOf {
 
 /** Acres a filed blend ticket shows that its job does not show for the same field. In no total. */
 export interface BlendOnlyAcres extends ServiceOf {
-  /** may_be_job_acres: the ticket, or acres on its job, name no field, so they may be the same acres. */
+  /** may_be_job_acres: its job has acres in the totals, and they or the ticket name no field, so they may be the same acres. */
   reason: 'ticket_only' | 'may_be_job_acres';
   record_number: string;
   application_date: string;
@@ -112,7 +114,8 @@ export type FieldReport<T> = { denied: boolean; rows: T[]; readAt: Date };
 
 type Loose = Record<string, unknown>;
 const isObject = (v: unknown): v is Loose => v !== null && typeof v === 'object' && !Array.isArray(v);
-const isText = (v: unknown): v is string => typeof v === 'string' && v.trim() !== '';
+/** A name saved as only spaces is still readable: it must not hide everyone else's lines. */
+const isText = (v: unknown): v is string => typeof v === 'string';
 const isTextOrNull = (v: unknown) => v === null || typeof v === 'string';
 const isAmount = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v) && v >= 0;
 const isDay = (v: unknown): v is string => typeof v === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(v);
@@ -123,7 +126,7 @@ const isService = (r: Loose) =>
 
 const isSeasonAcresRow = (r: Loose) =>
   [r.record_id, r.job_number, r.grower_name].every(isText) && isDay(r.application_date) && isAmount(r.acres) && isService(r)
-  && [r.grower_id, r.field_name, r.note].every(isTextOrNull) && (r.source === 'crew' || r.source === 'complete_job')
+  && [r.grower_id, r.record_number, r.field_name, r.note].every(isTextOrNull) && (r.source === 'crew' || r.source === 'complete_job')
   && typeof r.billed_by_crx === 'boolean'
   && listOf(r.products, (p) => isText(p.product_name) && (p.quantity === null || isAmount(p.quantity)) && isTextOrNull(p.unit)
     && (p.customer_supplied === null || typeof p.customer_supplied === 'boolean')

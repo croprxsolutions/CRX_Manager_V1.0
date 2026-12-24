@@ -14,7 +14,7 @@ const blend = (over = {}) => ({
 type AcresLine = { acres: number; grower_id: string | null; grower_name: string; outside_vendor_id: string | null; outside_vendor_name: string | null };
 const service = { application_service_id: 's1', application_service_name: 'Ground', outside_vendor_id: null, outside_vendor_name: null };
 const acres = (over: Partial<AcresLine> & { record_id?: string; billed_by_crx?: boolean } = {}) => ({
-  source: 'crew', record_id: 'r1', application_date: '2026-10-05', job_number: 'JOB-1', grower_id: 'g1', grower_name: 'Grower One', field_name: 'North', note: null,
+  source: 'crew', record_id: 'r1', record_number: null, application_date: '2026-10-05', job_number: 'JOB-1', grower_id: 'g1', grower_name: 'Grower One', field_name: 'North', note: null,
   acres: 40, products: [], ...service, billed_by_crx: true, ...over,
 });
 const held = (over = {}) => ({
@@ -75,6 +75,8 @@ describe('season acres', () => {
     fireEvent.click(screen.getByRole('button', { name: new RegExp(String(computeSeason())) }));
     fireEvent.click(await screen.findByRole('option', { name: String(computeSeason() - 1) }));
     expect(await screen.findByText('No finished acres for this service in this season')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: /Ground · Air Co/ }));
+    fireEvent.click(await screen.findByRole('option', { name: 'Ground · Air Co (none this season)' }));
     fireEvent.click(screen.getByRole('tab', { name: 'Blend report' }));
     fireEvent.click(screen.getByRole('tab', { name: 'Season acres' }));
     expect(await screen.findByText('No finished acres for this service in this season')).toBeInTheDocument();
@@ -86,12 +88,13 @@ describe('season acres', () => {
     render(<FieldSeasonReports />);
     expect(await screen.findByText('25.00 acres are waiting and are not in the totals.')).toBeInTheDocument();
     expect(screen.getByText('No finished acres for this season')).toBeInTheDocument();
+    expect(screen.getByText(/^Figures read \d/)).toBeInTheDocument();
     expect(document.querySelector('#acres-acres-by-service')).toHaveTextContent('Report total0.00 ac');
     fireEvent(window, new Event('beforeprint'));
     const print = document.querySelector('.crx-print-report');
     expect(print).toHaveTextContent('Report total0.00 ac');
     expect(print).toHaveTextContent('Job not finished25.00 ac');
-    expect(print).toHaveTextContent('JOB-9 · Grower Nine · 1 pass25.00 ac');
+    expect(print).toHaveTextContent('JOB-9 · Grower Nine · North · 10/05/2026 · Ground25.00 ac');
     expect(print).toHaveTextContent('Beside Complete Job acres60.00 ac');
     expect(print).toHaveTextContent('60.00 acres may already be in the totals another way. The records do not say.');
     fireEvent.click(screen.getByRole('button', { name: 'Download CSV' }));

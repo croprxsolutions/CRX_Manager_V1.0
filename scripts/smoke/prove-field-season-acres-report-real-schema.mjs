@@ -10,9 +10,12 @@
  *
  *   node scripts/smoke/prove-field-season-acres-report-real-schema.mjs
  *
- * SEASON_ACRES_KEEP=1 keeps the container and a template of the state before the candidate, for a quick second run.
+ * SEASON_ACRES_KEEP=1 keeps the container and a template of the state before the candidate, for a quick second run. A kept
+ * container is reused only when its template carries this checkout's fingerprint; any other container is left untouched.
  */
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import { readdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 
 process.env.UNDO_PATHS_CONTAINER ||= 'crx-f-season';
@@ -36,9 +39,10 @@ const field = (name, owner) => sql.push(`INSERT INTO public.fields (id, customer
 /** Field Setup's split of today, which Create Invoice reads. */
 const setup = (name, payers) => payers.forEach(([who, pct], i) => sql.push(
   `INSERT INTO public.field_billing_defaults (field_id, customer_id, split_pct, is_primary) VALUES ('${u(name)}', '${u(who)}', ${pct}, ${i === 0});`));
-/** A dated Field Setup split, in micro-percent. */
-const split = (name, number, from, payers) => {
-  sql.push(`INSERT INTO public.field_billing_split_versions (id, field_id, version_number, effective_from) VALUES ('${u(`${name} v${number}`)}', '${u(name)}', ${number}, '${from}');`);
+/** A dated Field Setup split, in micro-percent. importedOn: the split found there when history began, with no known start. */
+const split = (name, number, from, payers, importedOn = null) => {
+  sql.push(`INSERT INTO public.field_billing_split_versions (id, field_id, version_number, effective_from, history_known, created_at)
+    VALUES ('${u(`${name} v${number}`)}', '${u(name)}', ${number}, '${from}', ${!importedOn}, ${importedOn ? `'${importedOn} 18:00+00'` : 'now()'});`);
   payers.forEach(([who, share]) => sql.push(`INSERT INTO public.field_billing_split_payers (version_id, customer_id, product_share_micro_pct, application_share_micro_pct)
     VALUES ('${u(`${name} v${number}`)}', '${u(who)}', ${share}, ${share});`));
 };
@@ -111,6 +115,20 @@ function fixtures() {
   job('J-CORRECT', { path: 'batch', fields: ['Correct me'] });
   pass('correct pass', 'J-CORRECT', 'Correct me', 50);
 
+  // Sol r2 #1: a closed job's filed pass is removed during a correction; its filed ticket for the same field must then show.
+  field('Removed later', 'Grower A');
+  job('J-REMOVED', { path: 'batch', fields: ['Removed later'] });
+  pass('removed later', 'J-REMOVED', 'Removed later', 3);
+  record('R-REMOVED', 'job', 'J-REMOVED', [['Removed later', 3]]);
+  sql.push(`UPDATE public.application_records SET job_applied_record_id = '${u('removed later')}' WHERE id = '${u('R-REMOVED')}';`);
+  ticket('T-REMOVED', 'J-REMOVED');
+  record('B-REMOVED', 'blend_ticket', 'T-REMOVED', [['Removed later', 3]]);
+  // Sol r2 #9: 40 acres, and an undecided entry too small to survive rounding, on one field and day.
+  field('Tiny twice', 'Grower A');
+  job('J-TINY', { fields: ['Tiny twice'] });
+  pass('tiny 1', 'J-TINY', 'Tiny twice', 40);
+  pass('tiny 2', 'J-TINY', 'Tiny twice', 0.0000004);
+
   // Complete Job, field by field.
   ['None logged', 'Part logged', 'All logged', 'Sprayed twice'].forEach((f) => field(f, 'Grower A'));
   job('J-DONE', { status: 'invoiced', fields: ['None logged', 'Part logged', 'All logged', 'Sprayed twice'] });
@@ -173,6 +191,13 @@ function fixtures() {
   pass('left', 'J-ADDED', 'Left the job', 5);
   pass('note only', 'J-ADDED', null, 0, { note: 'Ditch by the road' });
 
+  // Sol r2 #5: a split imported on day 5 says who paid on that day. A crew-added field sprayed on day 5 is not known; day 6 is.
+  field('Imported split', 'Grower B');
+  split('Imported split', 1, '1900-01-01', [['Grower B', 100000000]], day(5));
+  job('J-IMPORTED', { path: 'batch' });
+  pass('import day', 'J-IMPORTED', 'Imported split', 4, { extra: true, on: 5 });
+  pass('day after', 'J-IMPORTED', 'Imported split', 6, { extra: true, on: 6 });
+
   // Exact shares: 100 in Field Setup micro-percent thirds, 10 in 33.33 / 33.33 / 33.33 (totals 99.99), 20.5 at 60/40.
   ['Thirds micro', 'Thirds rough', 'Sixty forty'].forEach((f) => field(f, 'Grower A'));
   split('Thirds micro', 1, '2027-01-01', [['Grower A', 33333334], ['Grower B', 33333333], ['Grower C', 33333333]]);
@@ -232,6 +257,9 @@ function fixtures() {
     record(name.replace('T-', 'B-'), 'blend_ticket', name, [['Listed north', 0], ['Listed south', 0]]);
     sql.push(`UPDATE public.application_records SET total_acres = 80, field_id = '${u('Listed north')}' WHERE id = '${u(name.replace('T-', 'B-'))}';`);
   });
+  // Beside 22 counted acres that name no field: these 9 may be some of them. (On J-BESIDE the 40 are only waiting.)
+  ticket('T-RIGS', 'J-RIGS');
+  record('B-RIGS', 'blend_ticket', 'T-RIGS', [['Used 60', 9]]);
   // A ticket for a flown service, on a job where nobody picked a service.
   job('J-NOSVC', { service: null });
   ticket('T-NOSVC', 'J-NOSVC', 'svc hired');
@@ -252,7 +280,13 @@ function fixtures() {
   load('LOAD-ZERO', ['J-OPEN'], [['renamed', 0, 'gal', 'Zeta Old']], 2);
   load('LOAD-MIXED', ['J-OPEN'], [['renamed', 7, 'gal', 'Alpha New'], ['dry', 0, 'lb', 'Dry Mix']], 3);
   load('LOAD-CARRIED-ZERO', ['J-OPEN'], [['renamed', 0, 'gal', 'Alpha New']], 5);
-  sql.push(`UPDATE public.field_loads SET carried_in_gallons = 30 WHERE id = '${u('LOAD-CARRIED-ZERO')}';`);
+  const carry = (name, from) => sql.push(`UPDATE public.field_loads SET carried_in_gallons = 30, carried_in_from_load_id = '${u(from)}' WHERE id = '${u(name)}';`);
+  carry('LOAD-CARRIED-ZERO', 'LOAD-MIXED');
+  // Sol r2 #2: every product was corrected to zero on both tanks, so the carry was water. Then product carried through two tanks.
+  load('LOAD-WATER', ['J-OPEN'], [['dry', 0, 'lb', 'Dry Mix']], 6);
+  carry('LOAD-WATER', 'LOAD-ZERO');
+  load('LOAD-SECOND-CARRY', ['J-OPEN'], [['renamed', 0, 'gal', 'Alpha New']], 7);
+  carry('LOAD-SECOND-CARRY', 'LOAD-CARRIED-ZERO');
   load('LOAD-CARRIED', ['J-OPEN'], [['renamed', 2, 'gal', 'Alpha New', { carried: true }]], 4);
 }
 
@@ -304,6 +338,18 @@ const CASES = [
       filed_record_ids = '[]', lots_to_review = '[]' WHERE job_id = '${u('J-CORRECT')}';`)}
     ${read()} ${counted('J-CORRECT')} ${held('J-CORRECT')} v := t || ' THEN ' || v;
     ${expect('Correct me|Grower A|50 THEN HELD Correct me|50|being_corrected THEN Correct me|Grower A|50 HELD')}` },
+  { name: '4c a pass removed in an open correction leaves the lists, and its filed ticket for that field shows (3 acres)', body: `${read()} ${counted('J-REMOVED')} t := v;
+    ${asUser(`PERFORM public.start_field_job_correction('${u('J-REMOVED')}', 'Wrong field', 'sa-removed');`)}
+    ${settle(`UPDATE public.job_applied_records SET review_decision = 'removed', review_by = '${USERS.admin}', review_at = now() WHERE id = '${u('removed later')}';`)}
+    ${read()} ${counted('J-REMOVED')} ${held('J-REMOVED')}
+    SELECT t || ' THEN ' || v || ' TICKET ' || COALESCE(string_agg((e->>'field_name') || '|' || (e->>'acres') || '|' || (e->>'reason'), ', '), 'hidden') INTO v
+      FROM jsonb_array_elements(r->'blend_only') e WHERE e->>'record_number' = 'B-REMOVED';
+    ${expect('Removed later|Grower A|3 THEN HELD TICKET Removed later|3|ticket_only')}` },
+  { name: '1b an undecided entry of 0.0000004 acres still makes its field and day a possible repeat, as the close check says',
+    body: `${read()} ${counted('J-TINY')} ${held('J-TINY')} ${expect('HELD Tiny twice|0|possible_repeat, Tiny twice|40|possible_repeat')}` },
+  { name: '5c each line carries the record number the Record Book shows: Complete Job and a closed job\'s pass; an unfiled pass has none', body: `${read()}
+    SELECT string_agg(DISTINCT (e->>'source') || ' ' || COALESCE(e->>'record_number', 'none'), ', ' ORDER BY (e->>'source') || ' ' || COALESCE(e->>'record_number', 'none')) INTO v
+      FROM jsonb_array_elements(r->'rows') e WHERE e->>'job_number' IN ('J-DONE', 'J-REMOVED'); ${expect('complete_job R-DONE, crew none, crew R-REMOVED')}` },
   { name: '5a Complete Job field by field: none logged 25, part logged 10 + 20, all logged 15, two real passes 50 + 50',
     body: `${read()} ${counted('J-DONE')} ${held('J-DONE')}
     ${expect('All logged|Grower A|15, None logged|Grower A|25, Part logged|Grower A|20, Part logged|Grower A|10, Sprayed twice|Grower A|50, Sprayed twice|Grower A|50 HELD')}` },
@@ -328,6 +374,8 @@ const CASES = [
     body: `${read()} ${counted('J-MIXED')} ${held('J-MIXED')} ${expect('Mixed south|Grower A|40 HELD Mixed north|15|possible_repeat, Mixed north|15|possible_repeat, no field|40|no_field+40')}` },
   { name: '7a who pays: planned 12 to B; the added field by its own spray-day split 30 B + 20 C; no split 17 and off the job 5 to nobody',
     body: `${read()} ${counted('J-ADDED')} ${expect('Added none|Crew-added field: check who pays|17, Added split|Grower B|30, Added split|Grower C|20, Left the job|Field not on the job: check who pays|5, Planned|Grower B|12, no field|Grower B|0')}` },
+  { name: '7c a split imported on day 5 does not prove who paid that day (4 to nobody), only from the next day (6 to B)',
+    body: `${read()} ${counted('J-IMPORTED')} ${expect('Imported split|Crew-added field: check who pays|4, Imported split|Grower B|6')}` },
   { name: '7b acres with no field: 8 to the one grower who pays for the job, 9 to nobody when two do',
     body: `${read()} ${counted(['J-SOLO', 'J-SHARED'])} ${expect('no field|Grower B|8, no field|No field recorded: check who pays|9')}` },
   { name: '8a 100 acres in thirds: 33.333334 + 33.333333 + 33.333333; 10 acres at 33.33 each: 3.333334 + 3.333333 + 3.333333',
@@ -336,20 +384,20 @@ const CASES = [
     SELECT string_agg(x.f || '=' || x.acres, ', ' ORDER BY x.f COLLATE "C") INTO v FROM (SELECT e->>'field_name' AS f, sum((e->>'acres')::numeric) AS acres
       FROM jsonb_array_elements(r->'rows') e WHERE e->>'job_number' = 'J-SHARES' GROUP BY 1) x;
     ${expect('Sixty forty=20.5, Thirds micro=100.000000, Thirds rough=10.000000')}` },
-  { name: '9 blend tickets on their own: 22 with no job, 6 on a field the job never sprayed, 60 beside an entry with no field (it may be the same acres), 80 over fields at zero on no field (one of them on a job with acres), 13 from a cancelled job, 7 on a service with an outside company; not the 25 or the open 40', body: `${read()}
+  { name: '9 blend tickets on their own: 22 with no job, 6 on a field the job never sprayed, 60 beside an entry with no field that only waits, 9 beside counted acres with no field (they may be the same), 80 over fields at zero on no field (one of them on a job with acres), 13 from a cancelled job, 7 on a service with an outside company; not the 25 or the open 40', body: `${read()}
     SELECT string_agg((e->>'record_number') || '|' || COALESCE(e->>'field_name', 'no field') || '|' || (e->>'acres') || CASE e->>'reason' WHEN 'ticket_only' THEN '' ELSE '|' || (e->>'reason') END, ', ' ORDER BY e->>'record_number') INTO v FROM jsonb_array_elements(r->'blend_only') e;
-    ${expect('B-ALONE|Ticket only|22, B-BESIDE|Beside unnamed|60|may_be_job_acres, B-DONE|Ticket only|6, B-GONE|Twice|13, B-HIRED|Hired A|7, B-LISTED|no field|80|may_be_job_acres, B-LOOSE|no field|80, B-NOSVC|Ticket only|5, B-ZERO|no field|80')}` },
-  // By hand. Ground: kept 30 + covered 80 + correct 50 + done 15 + 25 + 30 + 100 + no field 40 + used up 100 + unnamed 60 + rigs 22
-  // + no fields 33 + named 14 + 19 + mixed 40 + listed 80 + added 12 + 50 + 17 + 5 + shares 130.5 = 952.5. Air: 8 + 9 = 17. Hired: 33 by Flyer One, 21 + 10 by Flyer Two.
-  // A: 30 + 80 + 50 + 170 + 40 + 100 + 60 + 22 + 33 + 19 + 40 + 80 + 33.333334 + 3.333334 + 12.3 + 33 = 805.966668. B: 12 + 30 + 33.333333
-  // + 3.333333 + 8.2 + 8 + 21 = 115.866666. C: 20 + 33.333333 + 3.333333 = 56.666666. Nobody: 17 + 5 + 14 + 9 + 10 = 55.
-  // All four: 1033.5 = 952.5 + 17 + 33 + 31.
+    ${expect('B-ALONE|Ticket only|22, B-BESIDE|Beside unnamed|60, B-DONE|Ticket only|6, B-GONE|Twice|13, B-HIRED|Hired A|7, B-LISTED|no field|80|may_be_job_acres, B-LOOSE|no field|80, B-NOSVC|Ticket only|5, B-RIGS|Used 60|9|may_be_job_acres, B-ZERO|no field|80')}` },
+  // By hand. Ground: kept 30 + covered 80 + correct 50 + removed later 3 + done 15 + 25 + 30 + 100 + no field 40 + used up 100 + unnamed 60 + rigs 22
+  // + no fields 33 + named 14 + 19 + mixed 40 + listed 80 + added 12 + 50 + 17 + 5 + imported 4 + 6 + shares 130.5 = 965.5. Air: 8 + 9 = 17. Hired: 33 by Flyer One, 21 + 10 by Flyer Two.
+  // A: 30 + 80 + 50 + 3 + 170 + 40 + 100 + 60 + 22 + 33 + 19 + 40 + 80 + 33.333334 + 3.333334 + 12.3 + 33 = 808.966668. B: 12 + 30 + 6 + 33.333333
+  // + 3.333333 + 8.2 + 8 + 21 = 121.866666. C: 20 + 33.333333 + 3.333333 = 56.666666. Nobody: 17 + 5 + 4 + 14 + 9 + 10 = 59.
+  // All four: 1046.5 = 965.5 + 17 + 33 + 31.
   { name: '10 totals: services = every counted line; growers + check-who-pays = the same number', body: `${read()}
     SELECT string_agg((e->>'application_service_name') || COALESCE(' by ' || (e->>'outside_vendor_name'), '') || '=' || trim_scale((e->>'acres')::numeric), ', ' ORDER BY e->>'application_service_name', e->>'outside_vendor_name') INTO v FROM jsonb_array_elements(r->'totals_by_service') e;
     SELECT v || ' GROWERS ' || string_agg((e->>'grower_name') || '=' || trim_scale((e->>'acres')::numeric), ', ' ORDER BY e->>'grower_name') INTO v FROM jsonb_array_elements(r->'totals_by_grower') e;
     SELECT v || ' NOBODY ' || sum((e->>'acres')::numeric) || ' LINES ' || (SELECT trim_scale(sum((l->>'acres')::numeric)) FROM jsonb_array_elements(r->'rows') l) INTO v
       FROM jsonb_array_elements(r->'rows') e WHERE e->>'grower_id' IS NULL;
-    ${expect('Air=17, Ground=952.5, Hired by Flyer One=33, Hired by Flyer Two=31 GROWERS Grower A=805.966668, Grower B=115.866666, Grower C=56.666666 NOBODY 55 LINES 1033.5')}` },
+    ${expect('Air=17, Ground=965.5, Hired by Flyer One=33, Hired by Flyer Two=31 GROWERS Grower A=808.966668, Grower B=121.866666, Grower C=56.666666 NOBODY 59 LINES 1046.5')}` },
   { name: '10b one service, two outside companies: each has its own total and its own growers, 33 to A and 21 to B', body: `${read()}
     SELECT string_agg((e->>'outside_vendor_name') || ' ' || (e->>'acres') || ' = ' || COALESCE((SELECT string_agg((g->>'grower_name') || ' ' || (g->>'acres'), ' + ')
         FROM jsonb_array_elements(e->'totals_by_grower') g), 'none') || ' + unknown ' || COALESCE((SELECT string_agg(k->>'acres', ',') FROM jsonb_array_elements(e->'payer_not_known') k), '0'), ', '
@@ -362,7 +410,7 @@ const CASES = [
   { name: '10c a crew-added field nobody is known to pay for is in the report total and its own list, in no grower total', body: `${read()}
     SELECT string_agg((e->>'reason') || ' ' || (e->>'acres'), ', ' ORDER BY e->>'reason') || ' OF ' || (r->>'acres') INTO v FROM jsonb_array_elements(r->'payer_not_known') e;
     SELECT v || ' GROWERS WITHOUT ID ' || count(*) FILTER (WHERE e->>'grower_id' IS NULL OR e->>'grower_name' LIKE '%check who pays%') INTO v FROM jsonb_array_elements(r->'totals_by_grower') e;
-    ${expect('Crew-added field: check who pays 27, Field not on the job: check who pays 19, No field recorded: check who pays 9 OF 1033.5 GROWERS WITHOUT ID 0')}` },
+    ${expect('Crew-added field: check who pays 31, Field not on the job: check who pays 19, No field recorded: check who pays 9 OF 1046.5 GROWERS WITHOUT ID 0')}` },
   { name: '10d adding up the lines sent back gives every total sent back, for each service, outside company and payer', body: `${read()}
     WITH line AS (SELECT e->>'application_service_id' AS s, e->>'outside_vendor_id' AS o, e->>'grower_id' AS g, CASE WHEN e->>'grower_id' IS NULL THEN e->>'grower_name' END AS why, (e->>'acres')::numeric AS acres
         FROM jsonb_array_elements(r->'rows') e),
@@ -401,8 +449,8 @@ const CASES = [
   { name: '11f a cancelled job, a removed pass and another season stay out', regression: true, body: `${read()}
     SELECT count(*)::text INTO v FROM jsonb_array_elements((r->'rows') || COALESCE(r->'held', '[]'::jsonb)) e
      WHERE e->>'job_number' IN ('J-CANCELLED', 'J-OTHER') OR (e->>'acres')::numeric IN (99, 500, 600); ${expect('0')}` },
-  { name: '12 blend report: Gal and gal are one line (8 Gal), one product and one vendor name, a zeroed-only load stays at 0; a load holding only carried-in product does not, even with a new product corrected to 0', body: `
-    ${asUser(blendLoads)} ${expect('01 Alpha New 8 Gal CRX stock / 01 Dry Mix 6 lb Acme Supply / 02 Alpha New 0 Gal CRX stock / 03 Alpha New 7 Gal CRX stock')}` },
+  { name: '12 blend report: Gal and gal are one line (8 Gal), one product and one vendor name, a zeroed-only load stays at 0, also when it carried in only water; a load holding carried-in product does not, even through two tanks', body: `
+    ${asUser(blendLoads)} ${expect('01 Alpha New 8 Gal CRX stock / 01 Dry Mix 6 lb Acme Supply / 02 Alpha New 0 Gal CRX stock / 03 Alpha New 7 Gal CRX stock / 06 Dry Mix 0 lb CRX stock')}` },
 ];
 
 function runCases(phase) {
@@ -417,14 +465,27 @@ function runCases(phase) {
 /** Runs SQL as the superuser on another database, to copy or restore the template. */
 const onTemplate = (statement) => docker(['exec', '-i', NAME, 'psql', '-U', 'supabase_admin', '-d', 'template1', '-X', '-A', '-t', '-q', '-v', 'ON_ERROR_STOP=1'], { input: statement });
 
+/** What the template was built from: every earlier migration, the baseline and the harness, as this checkout has them. */
+const fingerprint = () => {
+  const hash = createHash('sha256');
+  const add = (...parts) => hash.update(parts.at(-1)).update(readFileSync(path.join(ROOT, ...parts)));
+  const files = (...dir) => readdirSync(path.join(ROOT, ...dir)).filter((f) => !f.startsWith('.')).sort();
+  files('supabase', 'migrations').filter((f) => f.endsWith('.sql') && f < CANDIDATE).forEach((f) => add('supabase', 'migrations', f));
+  files('supabase', 'baselines').forEach((f) => add('supabase', 'baselines', f));
+  add('scripts', 'smoke', 'undo-paths', 'harness.mjs');
+  return `season-acres ${hash.digest('hex')}`;
+};
+
 function prepare() {
   if (KEEP && docker(['inspect', NAME], { allowFailure: true }).status === 0) {
+    const template = onTemplate("SELECT shobj_description(oid, 'pg_database') FROM pg_database WHERE datname = 'season_base';").stdout.trim();
+    assert.equal(template, fingerprint(), `${NAME} has no template this checkout built, so nothing in it was touched. Remove it if it is yours, or use another name`);
     onTemplate('DROP DATABASE IF EXISTS postgres WITH (FORCE); CREATE DATABASE postgres OWNER postgres TEMPLATE season_base;');
     return;
   }
   buildContainer({ stopBefore: CANDIDATE });
   seedUsers();
-  if (KEEP) onTemplate("SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = 'postgres'; CREATE DATABASE season_base TEMPLATE postgres;");
+  if (KEEP) onTemplate(`SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = 'postgres'; CREATE DATABASE season_base TEMPLATE postgres; COMMENT ON DATABASE season_base IS '${fingerprint()}';`);
 }
 
 try {
